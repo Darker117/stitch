@@ -5,6 +5,7 @@ import { create } from 'zustand'
 import type { Asset, Character, CharacterFlow, CharacterVoice, FlowNode, GenJob, ID, RecipeInfo } from '@shared/types'
 import { errorText, invoke, parseJsonLoose } from '@/lib/api'
 import { pickEditRecipe, pickTextImageRecipe, takesImages } from '@/lib/characters'
+import { buildPrompt, promptFormat, tagsFor } from '@/lib/prompt-format'
 import { defaultLlm } from '@/lib/llm'
 import { db } from '@/stores/db'
 import { useGen, waitForJob } from '@/stores/gen'
@@ -118,17 +119,29 @@ async function runPortrait(flowId: ID, node: FlowNode, inputs: Record<string, un
   const withRef = !!ref && takesImages(recipe)
   const d = node.data
   const keep = withRef ? (recipe.id === 'flux2-klein' ? 'Keep the exact same person from image 1: identical face, hair and skin tone' : 'Keep the exact same person from <image1>: identical face, hair and skin tone') : ''
-  const prompt = [
-    keep,
-    FRAMING[str(d.framing)] ?? FRAMING.half,
-    look,
-    str(d.style) && `Style: ${str(d.style)}`,
-    'Plain soft studio background, even lighting, sharp focus, highly detailed',
-    mv?.words.length ? mv.words.join(', ') : ''
-  ]
-    .filter(Boolean)
-    .join('. ')
+  // Written the way the chosen model reads prompts: Danbooru tags for anime checkpoints, prose for the rest.
+  const fmt = promptFormat(recipe.id, mv?.recipeId === recipe.id ? mv.model : undefined, { refs: withRef })
+  const tagged = fmt.format === 'danbooru' || fmt.format === 'pony' || fmt.format === 'anima'
+  const prompt = tagged
+    ? buildPrompt(fmt, {
+        subjects: [{ tags: await tagsFor(look, defaultLlm()), view: 'front' }],
+        cameraTags: [str(d.framing) === 'full' ? 'full body' : str(d.framing) === 'head' ? 'portrait' : 'upper body', 'looking at viewer', 'standing'],
+        settingTags: ['simple background', 'grey background'],
+        style: str(d.style) || undefined,
+        extra: mv?.words.length ? mv.words.join(', ') : undefined
+      })
+    : [
+        keep,
+        FRAMING[str(d.framing)] ?? FRAMING.half,
+        look,
+        str(d.style) && `Style: ${str(d.style)}`,
+        'Plain soft studio background, even lighting, sharp focus, highly detailed',
+        mv?.words.length ? mv.words.join(', ') : ''
+      ]
+        .filter(Boolean)
+        .join('. ')
   const params: Record<string, unknown> = { prompt, aspect: str(d.aspect) || '3:4', ...modelParams(mv, recipe) }
+  if (fmt.negative && recipe.params.some((p) => p.key === 'negative')) params.negative = fmt.negative
   if (withRef) params.images = [ref]
   const out = await render(flowId, node, recipe, params, Number(d.count ?? 4), `${brief?.name || 'Character'} · Portrait`, sig)
   await keepResults(flowId, node, sig, out)

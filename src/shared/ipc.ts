@@ -777,6 +777,10 @@ export interface IpcInvoke {
   'editor:cancelExport': [[exportId: string], void]
   /** Short-GOP preview copy of a video asset for smooth scrubbing (null if ffmpeg is missing). */
   'editor:proxy': [[assetId: ID], string | null]
+  /** A clip's last frame as a PNG path (cached) — story clips in the same place start from it. */
+  'editor:lastFrame': [[assetId: ID], string]
+  /** Copy of a still / clip with full-frame transparent PNG overlays burned in (each shown start..end s; untimed = always). */
+  'editor:burnIn': [[assetId: ID, layers: { png: Uint8Array; start?: number; end?: number }[], meta?: Partial<Asset>], Asset]
 
   // phone remote (Settings → Phone). Pairing-management channels are not callable from phones.
   'remote:status': [[], RemoteStatus]

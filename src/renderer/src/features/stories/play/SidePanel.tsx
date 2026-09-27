@@ -35,7 +35,7 @@ import { storyText } from '../engine/text'
 import { adventureBackupJson, saveFile } from '../engine/io'
 import { activeScriptIds } from '../engine/scripts/library'
 import { StoryCardsBoard } from '../components/cards'
-import { CastList } from '../components/cast'
+import { CastList, StoryCharactersPanel } from '../components/cast'
 import { PlotComponentsEditor, PlotCard } from '../components/plot'
 import { StoryDetails } from '../components/details'
 import { AdventureScripts } from '../components/scripts/AdventureScripts'
@@ -44,6 +44,7 @@ import { TEXT_STYLES, THEMES, type ThemeDef } from '../themes'
 import { Accordion } from './bits'
 import { StoryModelSettings } from './ModelSettings'
 import { InstallMissingButton } from '../../models/install'
+import { AspectPicker } from '../../generate/params'
 
 type Change = (p: Partial<Adventure> | ((cur: Adventure) => Partial<Adventure>)) => void
 
@@ -120,8 +121,15 @@ function AdventureTab({
           {sub === 'cards' && (
             <div className="flex flex-col gap-5">
               <CastList cards={adv.cards} onChange={(fn) => change((cur) => ({ cards: fn(cur.cards) }))} onAdd={cast?.onAdd} join={cast ? { busy: cast.busy } : undefined} />
+              <StoryCharactersPanel story={{ kind: 'adventures', id: adv.id }} doc={adv} onSettings={(storyCast) => change((cur) => ({ settings: { ...cur.settings, storyCast } }))} />
               <div className="h-px bg-line" />
-              <StoryCardsBoard columns={2} cards={adv.cards} onChange={(next) => change((cur) => ({ cards: typeof next === 'function' ? next(cur.cards) : next }))} info={info} />
+              <StoryCardsBoard
+                columns={2}
+                story={{ kind: 'adventures', id: adv.id }}
+                cards={adv.cards}
+                onChange={(next) => change((cur) => ({ cards: typeof next === 'function' ? next(cur.cards) : next }))}
+                info={info}
+              />
             </div>
           )}
           {sub === 'details' && (
@@ -168,16 +176,22 @@ const SCENE_HELP: Record<SceneMode, string> = {
 
 type GenPrefs = { model?: string; loras?: LoraRef[]; trigger?: string; duration?: number }
 
-/** Recipe, checkpoint, LoRA stack and trigger words for one media kind. */
+/** Recipe, checkpoint, LoRA stack and trigger words for one media kind. LoRAs work on Automatic too. */
 function SceneModel({ kind, recipeId, prefs, onRecipe, onPrefs }: { kind: GenKind; recipeId?: string; prefs: GenPrefs; onRecipe: (id: string | undefined) => void; onPrefs: (p: GenPrefs) => void }): React.JSX.Element {
   const all = useGen((st) => st.recipes)
   const recipes = useMemo(() => all.filter((r) => r.kind === kind && r.mode !== 'image-edit'), [all, kind])
   const recipe = recipes.find((r) => r.id === recipeId)
   const modelSpec = recipe?.params.find((p) => p.type === 'model')
-  const hasLoras = !!recipe?.params.some((p) => p.type === 'loras')
+  // Automatic: every video recipe is MiniMax H3, so video LoRAs are filtered to it; image LoRAs made for
+  // another family than the model Automatic picks are skipped at render time.
+  const hasLoras = recipe ? recipe.params.some((p) => p.type === 'loras') : true
+  const loraMatch = recipe?.baseModelMatch ?? (kind === 'video' ? recipes.find((r) => r.baseModelMatch)?.baseModelMatch : undefined)
   const [trigger, setTrigger] = useState(prefs.trigger ?? '')
   useEffect(() => setTrigger(prefs.trigger ?? ''), [prefs.trigger])
-  const auto = kind === 'image' ? 'Best installed model; locked characters are used as references.' : 'Reference video when characters are locked and its weights are installed, otherwise FastH3 from the scene still.'
+  const auto =
+    kind === 'image'
+      ? 'Best installed model. With characters (or a place seen before) it uses an edit model with their references for the angle each is seen from; LoRAs made for another model than the one it picks are skipped.'
+      : 'H3 Reference when characters are locked and its weights are installed, otherwise FastH3 from a keyframe — or from the previous clip’s last frame. LoRAs apply to either.'
   return (
     <div className="flex flex-col gap-4">
       <Field label={kind === 'image' ? 'Image model' : 'Video model'}>
@@ -192,7 +206,7 @@ function SceneModel({ kind, recipeId, prefs, onRecipe, onPrefs }: { kind: GenKin
       </Field>
       <AnimatePresence mode="wait" initial={false}>
         <motion.div key={recipe?.id ?? 'auto'} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.2, ease }} className="flex flex-col gap-4">
-          {!recipe && <p className="-mt-2 text-[12px] leading-relaxed text-fg-3">{auto} Pick a specific model to choose checkpoints and LoRAs.</p>}
+          {!recipe && <p className="-mt-2 text-[12px] leading-relaxed text-fg-3">{auto} Pick a specific model to choose its checkpoint.</p>}
           {recipe && !recipe.available && (
             <div className="-mt-2 space-y-2">
               <p className="text-[12px] text-warning">Missing: {recipe.missing?.join(', ') || 'model files'} — grab them from the Models page.</p>
@@ -205,11 +219,11 @@ function SceneModel({ kind, recipeId, prefs, onRecipe, onPrefs }: { kind: GenKin
             </Field>
           )}
           {hasLoras && (
-            <Field label="LoRAs" help="Stack as many as you like — each has its own strength.">
+            <Field label="LoRAs" help={recipe ? 'Stack as many as you like — each has its own strength.' : 'Applied to whichever model runs, when they were made for it.'}>
               <LoraStack
                 value={prefs.loras ?? []}
                 onChange={(loras) => onPrefs({ loras })}
-                baseModelMatch={recipe?.baseModelMatch}
+                baseModelMatch={loraMatch}
                 onInsertWords={(words) => {
                   const have = trigger.split(',').map((w) => w.trim().toLowerCase())
                   const next = [trigger.trim(), ...words.filter((w) => !have.includes(w.trim().toLowerCase()))].filter(Boolean).join(', ')
@@ -230,9 +244,21 @@ function SceneModel({ kind, recipeId, prefs, onRecipe, onPrefs }: { kind: GenKin
   )
 }
 
+const BUBBLE_HELP: Record<NonNullable<AdventureSettings['bubbles']>, string> = {
+  off: 'No bubbles. The lines are still spoken in clips.',
+  auto: 'Speech and thought bubbles with the story’s exact words on anime and comic styles (model, LoRAs, style words or story tags).',
+  always: 'Speech and thought bubbles on every still and clip that has dialogue.'
+}
+
 function ScenesSection({ s, set }: { s: AdventureSettings; set: (p: Partial<AdventureSettings>) => void }): React.JSX.Element {
   const mode: SceneMode = s.autoSee && s.autoAnimate ? 'both' : s.autoSee ? 'images' : s.autoAnimate ? 'video' : 'off'
   const [tab, setTab] = useState<'image' | 'video'>(mode === 'video' ? 'video' : 'image')
+  const recipes = useGen((st) => st.recipes)
+  const models = useGen((st) => st.models.diffusion_models)
+  const ref2va = useMemo(() => recipes.some((r) => r.id === 'h3-reference' && r.available) && (models ?? []).some((m) => /ref2va/i.test(m)), [recipes, models])
+  const bubbles = s.bubbles ?? 'auto'
+  const v = s.videoGen ?? {}
+  const video = (p: Partial<NonNullable<AdventureSettings['videoGen']>>): void => set({ videoGen: { ...s.videoGen, ...p } })
   return (
     <>
       <div className="flex flex-col gap-2">
@@ -273,25 +299,67 @@ function ScenesSection({ s, set }: { s: AdventureSettings; set: (p: Partial<Adve
       <AnimatePresence mode="wait" initial={false}>
         <motion.div key={tab} initial={{ opacity: 0, x: tab === 'video' ? 12 : -12 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: tab === 'video' ? -12 : 12 }} transition={{ duration: 0.22, ease }}>
           {tab === 'image' ? (
-            <SceneModel kind="image" recipeId={s.imageRecipeId} prefs={s.imageGen ?? {}} onRecipe={(imageRecipeId) => set({ imageRecipeId, imageGen: { ...s.imageGen, model: undefined } })} onPrefs={(p) => set({ imageGen: { ...s.imageGen, ...p } })} />
+            <div className="flex flex-col gap-4">
+              <SceneModel kind="image" recipeId={s.imageRecipeId} prefs={s.imageGen ?? {}} onRecipe={(imageRecipeId) => set({ imageRecipeId, imageGen: { ...s.imageGen, model: undefined } })} onPrefs={(p) => set({ imageGen: { ...s.imageGen, ...p } })} />
+              <Field label="Aspect ratio" help="Clips follow it unless you give them their own.">
+                <AspectPicker value={s.imageGen?.aspect ?? '16:9'} onChange={(aspect) => set({ imageGen: { ...s.imageGen, aspect } })} />
+              </Field>
+            </div>
           ) : (
             <div className="flex flex-col gap-4">
-              <SceneModel kind="video" recipeId={s.videoRecipeId} prefs={s.videoGen ?? {}} onRecipe={(videoRecipeId) => set({ videoRecipeId, videoGen: { ...s.videoGen, model: undefined } })} onPrefs={(p) => set({ videoGen: { ...s.videoGen, ...p } })} />
+              <SceneModel kind="video" recipeId={s.videoRecipeId} prefs={v} onRecipe={(videoRecipeId) => set({ videoRecipeId, videoGen: { ...s.videoGen, model: undefined } })} onPrefs={(p) => video(p)} />
+              <SwitchRow label="Same aspect as stills" help={`Clips are ${s.imageGen?.aspect ?? '16:9'} like the stills, so a turn’s still can start its clip.`} checked={!v.aspect} onChange={(same) => video({ aspect: same ? undefined : (s.imageGen?.aspect ?? '16:9') })} />
+              <AnimatePresence initial={false}>
+                {v.aspect && (
+                  <motion.div key="aspect" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.22, ease }} className="-mt-1 overflow-hidden">
+                    <AspectPicker value={v.aspect} onChange={(aspect) => video({ aspect })} />
+                  </motion.div>
+                )}
+              </AnimatePresence>
+              <SwitchRow label="Characters speak their lines" help="The shot’s dialogue, word for word, in each character’s voice (the narrator’s for anyone without one), lip-synced from the first frame. The clip lasts as long as the lines." checked={v.voices !== false} onChange={(voices) => video({ voices })} />
+              <SwitchRow label="Continuous shots" help="In the same place, a clip starts on the last frame of the one before, so they play on without a jump. A new place starts fresh." checked={v.continuity !== false} onChange={(continuity) => video({ continuity })} />
+              <SwitchRow
+                label="Previous clip as reference"
+                help={ref2va ? 'H3 Reference also watches the previous shot (<Video 1>) for motion and sound. Slower.' : 'Needs the H3 Reference (ref2va) model.'}
+                checked={!!v.refClip && ref2va}
+                disabled={!ref2va}
+                onChange={(refClip) => video({ refClip })}
+              />
               <SliderField
                 label="Clip length"
-                help="Longer clips take proportionally longer to render."
-                value={s.videoGen?.duration ?? 5}
-                onChange={(duration) => set({ videoGen: { ...s.videoGen, duration } })}
+                help="For shots without dialogue — with lines, a clip lasts as long as they take (up to 15 s). Longer clips take proportionally longer to render."
+                value={v.duration ?? 5}
+                onChange={(duration) => video({ duration })}
                 min={2}
                 max={15}
                 step={0.5}
                 defaultValue={5}
-                format={(v) => `${v} s`}
+                format={(x) => `${x} s`}
               />
             </div>
           )}
         </motion.div>
       </AnimatePresence>
+      <div className="h-px bg-line" />
+      <div className="flex flex-col gap-2">
+        <div className="label-caps">Speech bubbles</div>
+        <Segmented
+          caps
+          className="w-full [&>button]:flex-1 [&>button]:justify-center"
+          value={bubbles}
+          onChange={(b) => set({ bubbles: b })}
+          items={[
+            { value: 'off', label: 'Off' },
+            { value: 'auto', label: 'Auto' },
+            { value: 'always', label: 'Always' }
+          ]}
+        />
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.p key={bubbles} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.2 }} className="text-[12px] text-fg-2">
+            {BUBBLE_HELP[bubbles]}
+          </motion.p>
+        </AnimatePresence>
+      </div>
     </>
   )
 }

@@ -576,6 +576,9 @@ const h3Ref: RecipeDef = {
     P.prompt('e.g. “<Picture 1> walks into the tavern and says, in the voice of <Audio 1>: ‘Evening.’”'),
     { key: 'images', label: 'Reference images', type: 'images', maxItems: 9, required: true },
     { key: 'audios', label: 'Voice references', type: 'audios', maxItems: 3 },
+    { key: 'firstFrame', label: 'First frame', type: 'image', advanced: true, help: 'Start the clip on this exact frame (e.g. the previous clip’s last frame) so shots join without a jump.' },
+    { key: 'voiceGuide', label: 'Voice line (audio guide)', type: 'audio', advanced: true, help: 'Anchor a pre-recorded line from the first frame so the character says exactly it, in that voice.' },
+    { key: 'refVideo', label: 'Reference clip', type: 'video', advanced: true, help: '2–15 s clip referenced as <Video 1> (its soundtrack as the <Audio> right before it) — e.g. the previous shot for motion and continuity.' },
     { key: 'duration', label: 'Duration (s)', type: 'number', default: 5, min: 2, max: 15, step: 0.5 },
     P.aspect('16:9'),
     P.quality(0.4, H3_QUALITY),
@@ -611,8 +614,24 @@ const h3Ref: RecipeDef = {
     list(p.audios).slice(0, 3).forEach((name, i) => {
       inputs[`ref_audios.ref_audio_${i}`] = out(g.add('LoadAudio', { audio: name }))
     })
+    // The previous shot as <Video 1>, with its soundtrack (labelled as the <Audio> right before it).
+    if (str(p.refVideo)) {
+      const parts = g.add('GetVideoComponents', { video: out(g.add('LoadVideo', { file: str(p.refVideo) })) })
+      inputs['ref_videos.ref_video_0'] = out(parts, 0)
+      if (p.refVideoAudio !== false) inputs['ref_video_audios.ref_video_audio_0'] = out(parts, 1)
+    }
     const cond = g.add('MiniMaxH3ReferenceToVideo', inputs)
-    const guider = g.add('BasicGuider', { model, conditioning: out(cond, 0) })
+    // Anchors on the reference latent: the exact first frame (continuity) and the spoken line from frame 0.
+    let positive: [string, number] = out(cond, 0)
+    if (str(p.firstFrame)) {
+      const img = g.add('LoadImage', { image: str(p.firstFrame) })
+      positive = out(g.add('MiniMaxH3AddGuide', { positive, vae: out(vvae), latent: out(cond, 1), frame_idx: 0, image: out(img) }))
+    }
+    if (str(p.voiceGuide)) {
+      const audio = g.add('LoadAudio', { audio: str(p.voiceGuide) })
+      positive = out(g.add('MiniMaxH3AddGuide', { positive, latent: out(cond, 1), frame_idx: 0, audio_vae: out(avae), audio: out(audio) }))
+    }
+    const guider = g.add('BasicGuider', { model, conditioning: positive })
     const sched = g.add('BasicScheduler', { model, scheduler: str(p.scheduler, 'beta'), steps: turbo ? 4 : num(p.steps, 20), denoise: 1 })
     const sampler = g.add('KSamplerSelect', { sampler_name: 'res_multistep' })
     const noise = g.add('RandomNoise', { noise_seed: seedOf(p.seed) })

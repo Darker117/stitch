@@ -72,7 +72,12 @@ export async function startAdventure(scenario: Scenario): Promise<Adventure> {
     redo: [],
     memories: [],
     player: { name: settings?.userName ?? 'You', persona: settings?.persona?.personality?.trim() || undefined, choices: {} },
-    settings: { ...defaultSettings(scenario.contentRating), ...(settings?.defaultLlm ? { llm: settings.defaultLlm } : {}) },
+    settings: {
+      ...defaultSettings(scenario.contentRating),
+      ...(settings?.defaultLlm ? { llm: settings.defaultLlm } : {}),
+      // Story characters settings carry over from the scenario (the adventure keeps its own record of handled cards).
+      ...(scenario.storyCast ? { storyCast: { ...scenario.storyCast, seen: undefined } } : {})
+    },
     contentRating: scenario.contentRating,
     // The scenario's enabled scripts, in run order (they can be disabled per adventure, not removed).
     scripts: scenarioRefsForAdventure(scenario),

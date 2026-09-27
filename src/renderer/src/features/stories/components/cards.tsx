@@ -40,7 +40,8 @@ import { nanoid } from 'nanoid'
 import { CARD_TYPES, DEFAULT_GENERATOR, LIMITS, cardTypeLabel, newCard } from '../engine/defaults'
 import { extractAppearance, generateCard, type StoryInfo } from '../engine/ai'
 import { detachIfEdited } from '../engine/cast'
-import { initialsName } from './cast'
+import type { StoryRef } from '../engine/story-characters'
+import { initialsName, StoryCharChip, StoryCharEditor, StoryCharMenuItems } from './cast'
 import { useCharacterFace, useCharacters, faceAssetId } from '../hooks'
 import { useDoc } from '@/stores/db'
 import { fileUrl } from '@/lib/api'
@@ -119,7 +120,7 @@ function CardFace({ id, size = 26 }: { id?: string; size?: number }): React.JSX.
   )
 }
 
-function CardMenu({ card, onEdit, onDuplicate, onDelete }: { card: StoryCard; onEdit: () => void; onDuplicate: () => void; onDelete: () => void }): React.JSX.Element {
+function CardMenu({ card, story, onEdit, onDuplicate, onDelete }: { card: StoryCard; story?: StoryRef; onEdit: () => void; onDuplicate: () => void; onDelete: () => void }): React.JSX.Element {
   return (
     <Menu
       align="end"
@@ -129,6 +130,7 @@ function CardMenu({ card, onEdit, onDuplicate, onDelete }: { card: StoryCard; on
         </button>
       }
     >
+      {story && card.type === 'character' && <StoryCharMenuItems story={story} card={card} />}
       <MenuItem icon={<SlidersHorizontal />} onSelect={onEdit}>
         Edit
       </MenuItem>
@@ -143,14 +145,17 @@ function CardMenu({ card, onEdit, onDuplicate, onDelete }: { card: StoryCard; on
   )
 }
 
-function CardTile({ card, view, onOpen, onDuplicate, onDelete }: { card: StoryCard; view: View; onOpen: () => void; onDuplicate: () => void; onDelete: () => void }): React.JSX.Element {
-  const menu = <CardMenu card={card} onEdit={onOpen} onDuplicate={onDuplicate} onDelete={onDelete} />
+function CardTile({ card, view, story, onOpen, onDuplicate, onDelete }: { card: StoryCard; view: View; story?: StoryRef; onOpen: () => void; onDuplicate: () => void; onDelete: () => void }): React.JSX.Element {
+  const menu = <CardMenu card={card} story={story} onEdit={onOpen} onDuplicate={onDuplicate} onDelete={onDelete} />
+  // Character cards in a story: Make character, render progress, the voice.
+  const chip = story && card.type === 'character' ? <StoryCharChip story={story} card={card} /> : null
   if (view === 'list') {
     return (
       <div onClick={onOpen} className="group flex h-12 cursor-default items-center gap-3 rounded-xl border border-line bg-white/[0.025] px-3 transition-colors hover:border-line-strong hover:bg-white/[0.05]">
         <span className="grid size-7 place-items-center rounded-lg bg-white/[0.06] text-fg-2 [&>svg]:size-3.5">{CARD_ICON[card.type]}</span>
         <span className="min-w-0 flex-1 truncate font-serif text-[14px] font-semibold">{card.name || 'Untitled card'}</span>
         <span className="hidden max-w-[40%] truncate text-[11.5px] text-fg-3 md:block">{card.triggers}</span>
+        {chip && <span className="flex min-w-0 shrink [&>span]:ml-0">{chip}</span>}
         <CardFace id={card.characterId} size={22} />
         <Badge>{cardTypeLabel(card)}</Badge>
         {menu}
@@ -174,12 +179,14 @@ function CardTile({ card, view, onOpen, onDuplicate, onDelete }: { card: StoryCa
         {menu}
       </div>
       {!compact && <p className="st-fade-mask mt-1.5 line-clamp-3 flex-1 text-[12.5px] leading-relaxed text-fg-2">{card.entry || <span className="text-fg-3 italic">No entry yet</span>}</p>}
-      <div className={cn('flex items-center gap-1.5', compact ? 'mt-auto' : 'mt-2')}>
-        <Badge className="gap-1 [&>svg]:size-3">
+      <div className={cn('flex min-w-0 items-center gap-1.5', compact ? 'mt-auto' : 'mt-2')}>
+        {/* With the story character chip the type shows as its icon alone. */}
+        <Badge className={cn('shrink-0 gap-1 [&>svg]:size-3', chip && 'px-1')}>
           {CARD_ICON[card.type]}
-          {cardTypeLabel(card)}
+          {!chip && cardTypeLabel(card)}
         </Badge>
         {!card.entry.trim() && <Badge tone="warning">Empty</Badge>}
+        {chip}
       </div>
     </div>
   )
@@ -192,13 +199,16 @@ export function StoryCardsBoard({
   onChange,
   info,
   columns = 3,
-  toolbarExtra
+  toolbarExtra,
+  story
 }: {
   cards: StoryCard[]
   onChange: (cards: StoryCard[] | ((cur: StoryCard[]) => StoryCard[])) => void
   info: StoryInfo
   columns?: 2 | 3
   toolbarExtra?: ReactNode
+  /** The scenario / adventure these cards belong to: character cards can become story characters. */
+  story?: StoryRef
 }): React.JSX.Element {
   const [types, setTypes] = useState<StoryCardType[]>([])
   const [view, setView] = useState<View>('grid')
@@ -213,9 +223,20 @@ export function StoryCardsBoard({
       .sort((a, b) => b.updatedAt - a.updatedAt)
   }, [cards, types, q])
 
-  // A cast card edited by hand keeps the story's version (it stops following its character).
-  const save = (card: StoryCard): void =>
-    onChange((cur) => (cur.some((c) => c.id === card.id) ? cur.map((c) => (c.id === card.id ? { ...detachIfEdited(card, c), updatedAt: Date.now() } : c)) : [...cur, { ...card, updatedAt: Date.now() }]))
+  // A cast card edited by hand keeps the story's version (it stops following its character). A link made
+  // in the background while the editor was open (a story character) stays unless the editor unlinked it.
+  const save = (card: StoryCard): void => {
+    const openedLinked = editing?.card.id === card.id ? editing.card.characterId : undefined
+    onChange((cur) =>
+      cur.some((c) => c.id === card.id)
+        ? cur.map((c) => {
+            if (c.id !== card.id) return c
+            const next = !card.characterId && c.characterId && !openedLinked ? { ...card, characterId: c.characterId } : card
+            return { ...detachIfEdited(next, c), updatedAt: Date.now() }
+          })
+        : [...cur, { ...card, updatedAt: Date.now() }]
+    )
+  }
   const remove = (id: string): void => onChange((cur) => cur.filter((c) => c.id !== id))
   const duplicate = (card: StoryCard): StoryCard => {
     const copy = { ...card, id: nanoid(10), name: `${card.name} (copy)`, createdAt: Date.now(), updatedAt: Date.now() }
@@ -287,7 +308,7 @@ export function StoryCardsBoard({
         <AnimatePresence initial={false} mode="popLayout">
           {list.map((c) => (
             <motion.div key={c.id} layout initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.94 }} transition={springSoft}>
-              <CardTile card={c} view={view} onOpen={() => setEditing({ card: c, isNew: false })} onDuplicate={() => duplicate(c)} onDelete={() => remove(c.id)} />
+              <CardTile card={c} view={view} story={story} onOpen={() => setEditing({ card: c, isNew: false })} onDuplicate={() => duplicate(c)} onDelete={() => remove(c.id)} />
             </motion.div>
           ))}
         </AnimatePresence>
@@ -301,6 +322,7 @@ export function StoryCardsBoard({
 
       <StoryCardModal
         state={editing}
+        story={story}
         info={{ ...info, cards }}
         onClose={() => setEditing(null)}
         onSave={save}
@@ -330,6 +352,7 @@ function AiLink({ onClick, busy, children }: { onClick: () => void; busy: boolea
 
 export function StoryCardModal({
   state,
+  story,
   info,
   onClose,
   onSave,
@@ -339,6 +362,8 @@ export function StoryCardModal({
   onNew
 }: {
   state: { card: StoryCard; isNew: boolean } | null
+  /** The story the card belongs to: its character can be made from the story (portrait, sheet, voice). */
+  story?: StoryRef
   info: StoryInfo
   onClose: () => void
   onSave: (c: StoryCard) => void
@@ -568,10 +593,14 @@ export function StoryCardModal({
                           {draft.cast.syncedAt !== undefined ? 'On the cast — this card follows their profile. Editing the text here keeps the story’s own version instead.' : 'On the cast, with this story’s own version of the card.'}
                         </p>
                       )}
-                      {!draft.characterId && (
-                        <Button size="sm" variant="ghost" className="mt-2 -ml-1 text-accent" loading={busy === 'character'} icon={<Plus className="size-3.5" />} onClick={() => void createCharacter()}>
-                          Create character from this card
-                        </Button>
+                      {story ? (
+                        <StoryCharEditor story={story} card={draft} onMade={(c) => set({ characterId: c.id })} />
+                      ) : (
+                        !draft.characterId && (
+                          <Button size="sm" variant="ghost" className="mt-2 -ml-1 text-accent" loading={busy === 'character'} icon={<Plus className="size-3.5" />} onClick={() => void createCharacter()}>
+                            Create character from this card
+                          </Button>
+                        )
                       )}
                     </motion.div>
                   )}

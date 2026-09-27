@@ -2,24 +2,42 @@
 // adventure — the list (side panel, scenario editor), the picker, the play
 // screen's quick-add button, the start flow's tiles and the sync hook that
 // keeps following cards up to date with their characters.
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { Check, Mic, RefreshCw, ScanFace, SquareArrowOutUpRight, Trash2, UserPlus, UsersRound } from 'lucide-react'
-import type { Character, ID, StoryCard } from '@shared/types'
+import { AlertTriangle, Check, ChevronDown, ImagePlus, Mic, RefreshCw, ScanFace, Sparkles, SquareArrowOutUpRight, Trash2, UserPlus, UsersRound, Volume2, WandSparkles } from 'lucide-react'
+import type { Character, ID, StoryCard, StoryCastSettings } from '@shared/types'
+import { EqBars, playPreview, stopPreview, usePreviewKey } from '@/components/audio'
 import { AssetThumb } from '@/components/media'
 import { Button, IconButton } from '@/components/ui/button'
-import { Switch } from '@/components/ui/controls'
+import { Segmented, Switch, SwitchRow } from '@/components/ui/controls'
 import { SearchField } from '@/components/ui/input'
-import { Dialog, Popover, Tooltip } from '@/components/ui/overlay'
-import { Avatar, EmptyState } from '@/components/ui/misc'
+import { Dialog, MenuItem, MenuSeparator, Popover, Tooltip } from '@/components/ui/overlay'
+import { Avatar, EmptyState, ProgressRing } from '@/components/ui/misc'
+import { errorText, fileUrl } from '@/lib/api'
 import { characterRefs } from '@/lib/characters'
 import { cn } from '@/lib/utils'
-import { pop, spring, springSoft } from '@/lib/motion'
+import { ease, pop, spring, springSoft } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
 import { useCollection, useDoc } from '@/stores/db'
-import { useToasts } from '@/stores/toast'
+import { toast, useToasts } from '@/stores/toast'
 import { addToCast, castIds, castMembers, castOutdated, isCastCard, refreshCastCard, removeFromCast, syncCast } from '../engine/cast'
+import {
+  isUnfinished,
+  makeAllStoryCharacters,
+  makeStoryCharacter,
+  makeStoryVoice,
+  ownedBy,
+  PHASE_LABEL,
+  refreshStoryLook,
+  storyCastOf,
+  storyCharacterCandidates,
+  useStoryCardStatus,
+  useStoryCharRuns,
+  type StoryCardStatus,
+  type StoryDoc,
+  type StoryRef
+} from '../engine/story-characters'
 import { hasVoice } from '../engine/voices'
 import { faceAssetId, useCharacterFace, useCharacters } from '../hooks'
 
@@ -390,5 +408,352 @@ export function CastButton({ cards, onChange, onAdd, busy }: { cards: StoryCard[
       </Popover>
       <CastPicker open={picking} onClose={() => setPicking(false)} cards={cards} onAdd={onAdd} join={{ busy }} />
     </>
+  )
+}
+
+// ─── Story characters ────────────────────────────────────────────────────────
+// Character cards the story made into Stitch characters (engine/story-characters.ts): the chip on
+// each card tile, its menu items, the actions in the card editor and the settings panel.
+
+/** Play / stop a character's voice sample. */
+export function VoiceSampleButton({ character, size = 'sm', className }: { character: Character; size?: 'xs' | 'sm'; className?: string }): React.JSX.Element | null {
+  const asset = useDoc('assets', character.voice?.sampleAssetId)
+  const playingKey = usePreviewKey()
+  if (!asset) return null
+  const key = `story-voice:${asset.id}`
+  const playing = playingKey === key
+  return (
+    <IconButton
+      label={playing ? 'Stop' : `Play ${character.name}'s voice`}
+      size={size}
+      onClick={(e) => {
+        e.stopPropagation()
+        if (playing) stopPreview()
+        else void playPreview(fileUrl(asset.path), key)
+      }}
+      className={cn('max-md:size-8', playing && 'text-accent', className)}
+    >
+      {playing ? <EqBars className="h-3" /> : <Volume2 className="size-3.5" />}
+    </IconButton>
+  )
+}
+
+function useStoryActions(
+  story: StoryRef,
+  card: StoryCard
+): {
+  make: () => Promise<Character | undefined>
+  refresh: (id: ID, reroll?: boolean) => void
+  voice: (id: ID) => void
+} {
+  return {
+    make: async () => {
+      try {
+        const r = await makeStoryCharacter(story, card.id, { card })
+        r?.done.catch((err) => toast.error(`${card.name.trim() || 'The character'} isn't finished`, errorText(err)))
+        return r?.character
+      } catch (err) {
+        toast.error('Could not make the character', errorText(err))
+        return undefined
+      }
+    },
+    refresh: (id, reroll) => void refreshStoryLook(story, id, { reroll }).catch((err) => toast.error('Could not refresh the sheet', errorText(err))),
+    voice: (id) => void makeStoryVoice(story, id).catch((err) => toast.error('Could not make the voice', errorText(err)))
+  }
+}
+
+const CHIP = 'inline-flex h-6 min-w-0 items-center gap-1 rounded-full border px-2 text-[11px] font-semibold whitespace-nowrap transition-colors [&>svg]:size-3 [&>svg]:shrink-0 max-md:h-8 max-md:px-2.5'
+const CHIP_ACCENT = 'border-[color-mix(in_oklab,var(--accent)_40%,transparent)] bg-[color-mix(in_oklab,var(--accent)_10%,transparent)] text-accent hover:bg-[color-mix(in_oklab,var(--accent)_17%,transparent)]'
+
+function phaseText(st: StoryCardStatus): string {
+  if (!st.phase) return ''
+  if ((st.phase === 'sheet' || st.phase === 'portrait') && st.progress && st.progress.total > 1) return `${PHASE_LABEL[st.phase]} ${st.progress.done}/${st.progress.total}`
+  return PHASE_LABEL[st.phase]
+}
+
+/** Status / quick action on a character card tile: Make character, render progress, problems, a changed look, the voice. */
+export function StoryCharChip({ story, card }: { story: StoryRef; card: StoryCard }): React.JSX.Element | null {
+  const st = useStoryCardStatus(story, card)
+  const act = useStoryActions(story, card)
+  const [starting, setStarting] = useState(false)
+  if (card.type !== 'character' || card.cast) return null
+  let key = ''
+  let body: ReactNode = null
+  if (!st.character) {
+    key = 'make'
+    body = (
+      <button
+        onClick={(e) => {
+          e.stopPropagation()
+          setStarting(true)
+          void act.make().finally(() => setStarting(false))
+        }}
+        disabled={starting}
+        className={cn(CHIP, CHIP_ACCENT, 'disabled:opacity-60')}
+      >
+        {starting ? <ProgressRing size={12} stroke={2} /> : <WandSparkles />}
+        <span className="truncate">Make character</span>
+      </button>
+    )
+  } else if (st.phase) {
+    key = `phase-${st.phase}`
+    body = (
+      <span className={cn(CHIP, 'border-line bg-white/[0.04] text-fg-2')}>
+        <ProgressRing value={st.progress?.value ? st.progress.value : undefined} size={12} stroke={2} />
+        <span className="truncate">{phaseText(st)}</span>
+      </span>
+    )
+  } else if (st.error && st.ours) {
+    key = 'error'
+    body = (
+      <Tooltip content={st.error}>
+        <span className={cn(CHIP, 'border-warning/30 bg-warning/10 text-warning')}>
+          <AlertTriangle />
+          <span className="truncate">{st.error.split(':')[0] || 'Problem'}</span>
+        </span>
+      </Tooltip>
+    )
+  } else if (st.lookChanged && st.ours) {
+    key = 'look'
+    body = (
+      <Tooltip content="The story changed how they look — update the portrait and sheet">
+        <button
+          onClick={(e) => {
+            e.stopPropagation()
+            act.refresh(st.character!.id)
+          }}
+          className={cn(CHIP, CHIP_ACCENT)}
+        >
+          <RefreshCw />
+          <span className="truncate">Look changed</span>
+        </button>
+      </Tooltip>
+    )
+  }
+  return (
+    <span className="ml-auto flex min-w-0 items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
+      <AnimatePresence mode="wait" initial={false}>
+        {body && (
+          <motion.span key={key} initial={{ opacity: 0, y: 3, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -3, scale: 0.97 }} transition={{ duration: 0.18, ease }} className="flex min-w-0">
+            {body}
+          </motion.span>
+        )}
+      </AnimatePresence>
+      {st.character && <VoiceSampleButton character={st.character} size="xs" />}
+    </span>
+  )
+}
+
+/** Card menu entries for a character card in a story. */
+export function StoryCharMenuItems({ story, card }: { story: StoryRef; card: StoryCard }): React.JSX.Element | null {
+  const navigate = useNavigate()
+  const st = useStoryCardStatus(story, card)
+  const act = useStoryActions(story, card)
+  const sample = useDoc('assets', st.character?.voice?.sampleAssetId)
+  if (card.type !== 'character') return null
+  const c = st.character
+  if (!c) {
+    if (card.cast) return null
+    return (
+      <>
+        <MenuItem icon={<WandSparkles />} onSelect={() => void act.make()} description="Portrait, sheet and voice from how the story describes them">
+          Make character
+        </MenuItem>
+        <MenuSeparator />
+      </>
+    )
+  }
+  const busy = !!st.phase
+  return (
+    <>
+      {st.ours && (
+        <>
+          <MenuItem icon={<RefreshCw />} disabled={busy} onSelect={() => act.refresh(c.id)} description={st.lookChanged ? 'Apply the story’s changes to their look' : undefined}>
+            {st.lookChanged ? 'Update sheet' : 'Refresh sheet'}
+          </MenuItem>
+          <MenuItem icon={<ImagePlus />} disabled={busy} onSelect={() => act.refresh(c.id, true)}>
+            New portrait &amp; sheet
+          </MenuItem>
+          <MenuItem icon={<Mic />} disabled={st.phase === 'voice'} onSelect={() => act.voice(c.id)}>
+            {c.voice?.sampleAssetId ? 'Redo voice' : 'Make voice'}
+          </MenuItem>
+        </>
+      )}
+      {sample && (
+        <MenuItem icon={<Volume2 />} onSelect={() => void playPreview(fileUrl(sample.path), `story-voice:${sample.id}`)}>
+          Play voice sample
+        </MenuItem>
+      )}
+      <MenuItem icon={<SquareArrowOutUpRight />} onSelect={() => navigate(`/characters/${c.id}`)}>
+        Open character
+      </MenuItem>
+      <MenuSeparator />
+    </>
+  )
+}
+
+/** Card editor: make the card's character, or its status and actions once it's linked. */
+export function StoryCharEditor({ story, card, onMade }: { story: StoryRef; card: StoryCard; onMade: (c: Character) => void }): React.JSX.Element | null {
+  const st = useStoryCardStatus(story, card)
+  const act = useStoryActions(story, card)
+  const [starting, setStarting] = useState(false)
+  if (card.cast) return null
+  const c = st.character
+  if (!c) {
+    return (
+      <div className="mt-3 flex items-start gap-3 rounded-xl border border-[color-mix(in_oklab,var(--accent)_25%,transparent)] bg-[color-mix(in_oklab,var(--accent)_6%,transparent)] p-3 max-md:flex-col max-md:items-stretch">
+        <p className="min-w-0 flex-1 text-[12px] leading-snug text-fg-2">Let the story model read how they look and sound, then render a portrait in this story’s image style, a character sheet and a voice.</p>
+        <Button
+          size="sm"
+          variant="primary"
+          icon={<WandSparkles className="size-3.5" />}
+          loading={starting}
+          disabled={!card.name.trim()}
+          onClick={() => {
+            setStarting(true)
+            void act
+              .make()
+              .then((made) => made && onMade(made))
+              .finally(() => setStarting(false))
+          }}
+          className="max-md:h-9"
+        >
+          Make character
+        </Button>
+      </div>
+    )
+  }
+  const busy = !!st.phase
+  return (
+    <div className="mt-3 flex flex-col gap-2.5">
+      <AnimatePresence mode="wait" initial={false}>
+        {(st.phase || st.error || st.lookChanged) && (
+          <motion.div
+            key={st.phase ?? (st.error ? 'error' : 'look')}
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.2, ease }}
+            className={cn('flex items-center gap-2 text-[12px] leading-snug', st.phase ? 'text-fg-2' : st.error ? 'text-warning' : 'text-accent')}
+          >
+            {st.phase ? (
+              <ProgressRing value={st.progress?.value ? st.progress.value : undefined} size={14} stroke={2} />
+            ) : st.error ? (
+              <AlertTriangle className="size-3.5 shrink-0" />
+            ) : (
+              <RefreshCw className="size-3.5 shrink-0" />
+            )}
+            <span className="min-w-0">{st.phase ? `${phaseText(st)}…` : st.error ? st.error : 'The story changed how they look — update the sheet to match.'}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {st.ours && (
+          <>
+            <Button size="sm" variant="secondary" icon={<RefreshCw className="size-3.5" />} disabled={busy} onClick={() => act.refresh(c.id)} className="max-md:h-9">
+              {st.lookChanged ? 'Update sheet' : 'Refresh sheet'}
+            </Button>
+            <Button size="sm" variant="ghost" icon={<ImagePlus className="size-3.5" />} disabled={busy} onClick={() => act.refresh(c.id, true)} className="max-md:h-9">
+              New portrait
+            </Button>
+            <Button size="sm" variant="ghost" icon={<Mic className="size-3.5" />} disabled={st.phase === 'voice'} onClick={() => act.voice(c.id)} className="max-md:h-9">
+              {c.voice?.sampleAssetId ? 'Redo voice' : 'Make voice'}
+            </Button>
+          </>
+        )}
+        <VoiceSampleButton character={c} />
+      </div>
+    </div>
+  )
+}
+
+/** "Story characters": what the story made, Make all, and the automatic settings. */
+export function StoryCharactersPanel({ story, doc, onSettings, className }: { story: StoryRef; doc: StoryDoc; onSettings: (s: StoryCastSettings) => void; className?: string }): React.JSX.Element {
+  const s = storyCastOf(doc)
+  const characters = useCollection('characters')
+  const runs = useStoryCharRuns((st) => st.runs)
+  const ours = useMemo(() => characters.filter((c) => ownedBy(c, story)).sort((a, b) => a.createdAt - b.createdAt), [characters, story.kind, story.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  const candidates = storyCharacterCandidates(doc)
+  const working = (c: Character): boolean => !!(runs[c.id] || c.fromStory?.pending || c.fromStory?.voicePending)
+  const busy = ours.filter(working).length
+  // Linked but missing their portrait, sheet or voice (say ComfyUI was off): Make all tries them again.
+  const unfinished = ours.filter((c) => !working(c) && isUnfinished(c, s) && doc.cards.some((card) => card.characterId === c.id && card.id === c.fromStory?.cardId && !card.cast)).length
+  const todo = candidates.length + unfinished
+  const [open, setOpen] = useState(false)
+  const set = (patch: Partial<StoryCastSettings>): void => onSettings({ ...s, ...patch })
+  const summary = [ours.length ? `${ours.length} made` : 'None yet', busy ? `${busy} in progress` : '', s.auto ? 'automatic' : ''].filter(Boolean).join(' · ')
+  const makeAll = (): void => {
+    void makeAllStoryCharacters(story, (name, err) => toast.error(`${name} isn't finished`, errorText(err))).then((n) => {
+      if (n) toast.info(n === 1 ? 'Making 1 character' : `Making ${n} characters`, 'Portraits, sheets and voices render in the background.')
+    })
+  }
+  return (
+    <div className={cn('rounded-2xl border border-line bg-white/[0.025] p-3', className)}>
+      <div className="flex items-center gap-2.5">
+        <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-grad-soft text-accent [&>svg]:size-4">
+          <WandSparkles />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-[13px] font-semibold">Story characters</div>
+          <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
+            {ours.length > 0 && (
+              <span className="flex shrink-0 -space-x-1">
+                <AnimatePresence initial={false}>
+                  {ours.slice(-5).map((c) => (
+                    <motion.span key={c.id} layout initial={{ scale: 0.4, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.4, opacity: 0 }} transition={spring} className="relative rounded-full ring-[1.5px] ring-[var(--panel-strong)]">
+                      <Face id={c.id} size={16} />
+                      {working(c) && <span className="absolute -inset-0.5 animate-pulse rounded-full ring-2 ring-[color-mix(in_oklab,var(--accent)_65%,transparent)]" />}
+                    </motion.span>
+                  ))}
+                </AnimatePresence>
+              </span>
+            )}
+            <span className="truncate text-[11px] text-fg-3">{summary}</span>
+          </div>
+        </div>
+        <Button size="sm" variant="secondary" icon={<Sparkles className="size-3.5" />} disabled={!todo} onClick={makeAll} className="max-md:h-9">
+          {todo ? `Make all · ${todo}` : 'Make all'}
+        </Button>
+        <IconButton label={open ? 'Hide settings' : 'Story characters settings'} size="sm" onClick={() => setOpen((o) => !o)} className="max-md:size-9">
+          <ChevronDown className={cn('size-4 transition-transform duration-300', open && 'rotate-180')} />
+        </IconButton>
+      </div>
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.28, ease }} className="overflow-hidden">
+            <div className="mt-3 flex flex-col gap-3.5 border-t border-line pt-3.5">
+              <SwitchRow
+                label="Make them automatically"
+                help="New character cards and people the story names become characters, and follow the story when it changes how they look."
+                checked={s.auto}
+                onChange={(auto) => {
+                  set({ auto })
+                  if (auto && candidates.length) toast.info(`${candidates.length} character card${candidates.length === 1 ? '' : 's'} will become characters`, 'Turn this off to make them one by one instead.')
+                }}
+              />
+              <SwitchRow label="Portrait & sheet" help="A portrait in this story’s image style, then the sheet’s angles from it." checked={s.sheets} onChange={(sheets) => set({ sheets })} />
+              <AnimatePresence initial={false}>
+                {s.sheets && (
+                  <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.22, ease }} className="-mt-1 overflow-hidden">
+                    <Segmented
+                      size="sm"
+                      className="w-full [&>button]:flex-1 [&>button]:justify-center max-md:[&>button]:h-8"
+                      value={s.sheetDetail ?? 'angles'}
+                      onChange={(sheetDetail) => set({ sheetDetail })}
+                      items={[
+                        { value: 'quick', label: 'Quick · 4' },
+                        { value: 'angles', label: 'Angles · 9' },
+                        { value: 'full', label: 'Full · 19' }
+                      ]}
+                    />
+                  </motion.div>
+                )}
+              </AnimatePresence>
+              <SwitchRow label="Voice" help="Designed from how the story says they sound — narration, dialogue and clips use it." checked={s.voices} onChange={(voices) => set({ voices })} />
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
   )
 }

@@ -13,13 +13,14 @@ import { db, useCollectionLoaded, useDoc } from '@/stores/db'
 import { toast } from '@/stores/toast'
 import { StoryStyles } from './components/StoryStyles'
 import { StoryCardsBoard } from './components/cards'
-import { CastList, useCastSync } from './components/cast'
+import { CastList, StoryCharactersPanel, useCastSync } from './components/cast'
 import { PlotComponentsEditor } from './components/plot'
 import { OpeningEditor } from './components/opening'
 import { StoryDetails } from './components/details'
 import { CoverArt } from './components/art'
 import { FrostHeader } from './components/frost'
 import { useCoverProgress } from './engine/cover'
+import { useStoryCharacters } from './engine/story-characters'
 import { startAdventure } from './engine/adventure'
 import type { StoryInfo } from './engine/ai'
 import { exportScenarioBackup, saveFile } from './engine/io'
@@ -103,6 +104,8 @@ function Editor({ id }: { id: string | undefined }): React.JSX.Element {
 
   // Cast cards that follow their character stay in step with profile edits.
   useCastSync(s?.cards, (fn) => change((cur) => ({ cards: fn(cur.cards) })))
+  // Story characters: character cards made into characters, kept in step with their cards.
+  useStoryCharacters('scenarios', s, change)
 
   const info: StoryInfo = useMemo(
     () => ({ title: s?.title ?? '', description: s?.description ?? '', opening: s?.opening ?? '', plot: s?.plot ?? { plotEssentials: '', storySummary: '', aiInstructions: '' }, cards: s?.cards ?? [] }),
@@ -240,7 +243,13 @@ function Editor({ id }: { id: string | undefined }): React.JSX.Element {
             {tab === 'cards' && (
               <div className="flex flex-col gap-5">
                 <CastList cards={scenario.cards} onChange={(fn) => change((cur) => ({ cards: fn(cur.cards) }))} className="rounded-2xl border border-line bg-white/[0.025] p-4 max-md:p-3" />
-                <StoryCardsBoard cards={scenario.cards} onChange={(next) => change((cur) => ({ cards: typeof next === 'function' ? next(cur.cards) : next }))} info={info} />
+                <StoryCharactersPanel story={{ kind: 'scenarios', id: scenario.id }} doc={scenario} onSettings={(storyCast) => change({ storyCast })} className="-mt-2 p-4 max-md:p-3" />
+                <StoryCardsBoard
+                  story={{ kind: 'scenarios', id: scenario.id }}
+                  cards={scenario.cards}
+                  onChange={(next) => change((cur) => ({ cards: typeof next === 'function' ? next(cur.cards) : next }))}
+                  info={info}
+                />
               </div>
             )}
             {tab === 'details' && (

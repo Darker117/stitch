@@ -1,6 +1,7 @@
 // Character consistency: sheet slots, reference selection and scene requests
 // that keep characters on-model across images and video.
-import type { Character, GenJob, GenRequest, ID, RecipeInfo, SheetSlot } from '@shared/types'
+import type { Character, GenJob, GenRequest, ID, LoraRef, RecipeInfo, SheetSlot } from '@shared/types'
+import { invoke } from '@/lib/api'
 import { db } from '@/stores/db'
 import { useGen, waitForJob } from '@/stores/gen'
 
@@ -47,10 +48,11 @@ export function pickEditRecipe(recipes: RecipeInfo[] = useGen.getState().recipes
   return recipes.find((r) => r.id === 'qwen21-edit' && ok(r)) ?? recipes.find((r) => r.id === 'flux2-klein' && ok(r)) ?? recipes.find((r) => r.id === 'qwen21-edit' && r.available) ?? recipes.find((r) => r.id === 'flux2-klein' && r.available)
 }
 
+const T2I_ORDER = ['krea2-t2i', 'flux2-klein', 'qwen21-t2i', 'anima-t2i', 'sdxl-checkpoint']
+
 export function pickTextImageRecipe(recipes: RecipeInfo[] = useGen.getState().recipes): RecipeInfo | undefined {
   // Automatic picks skip recipes whose only installed models are NSFW finetunes, unless nothing else is available.
-  const order = ['krea2-t2i', 'flux2-klein', 'qwen21-t2i', 'anima-t2i', 'sdxl-checkpoint']
-  return order.map((id) => recipes.find((r) => r.id === id && r.available && !r.autoNsfw)).find(Boolean) ?? order.map((id) => recipes.find((r) => r.id === id && r.available)).find(Boolean)
+  return T2I_ORDER.map((id) => recipes.find((r) => r.id === id && r.available && !r.autoNsfw)).find(Boolean) ?? T2I_ORDER.map((id) => recipes.find((r) => r.id === id && r.available)).find(Boolean)
 }
 
 /** Best identity references for a character, most useful first. */
@@ -63,6 +65,42 @@ export function characterRefs(c: Character, max = 3): ID[] {
     if (out.length >= max) break
   }
   return out
+}
+
+/** Sheet slots that show a character from each angle, closest first. */
+const ANGLE_ORDER: Partial<Record<SheetSlot, SheetSlot[]>> = {
+  front: ['front', 'expr-neutral', 'three-quarter-left', 'three-quarter-right'],
+  'three-quarter-left': ['three-quarter-left', 'profile-left', 'front'],
+  'three-quarter-right': ['three-quarter-right', 'profile-right', 'front'],
+  'profile-left': ['profile-left', 'three-quarter-left', 'front'],
+  'profile-right': ['profile-right', 'three-quarter-right', 'front'],
+  back: ['back', 'full-body', 'front'],
+  'full-body': ['full-body', 'front'],
+  'low-angle': ['low-angle', 'front', 'full-body'],
+  'high-angle': ['high-angle', 'front']
+}
+
+/**
+ * References for how the shot shows a character: the sheet angle that matches first (their back when
+ * they walk away, a profile when side-on), then their face straight on for identity.
+ */
+export function characterRefsFor(c: Character, angle: SheetSlot | undefined, max = 2): ID[] {
+  if (!angle || angle === 'front') return characterRefs(c, max)
+  const have = (id: ID | undefined): id is ID => !!id && !!db.get('assets', id)
+  const out: ID[] = []
+  const add = (id: ID | undefined): void => {
+    if (have(id) && !out.includes(id)) out.push(id)
+  }
+  add((ANGLE_ORDER[angle] ?? []).map((s) => c.sheet[s]).find(have))
+  // Identity: the face straight on (or the portrait they were made from).
+  if (out.length < max) add(c.sheet.front ?? c.referenceAssetId)
+  for (const id of characterRefs(c, max + 1)) if (out.length < max) add(id)
+  return out.slice(0, max)
+}
+
+/** Did the angle-matched reference exist, or is it a stand-in (the prompt must then say the angle)? */
+export function hasAngle(c: Character, angle: SheetSlot | undefined): boolean {
+  return !!angle && !!c.sheet[angle] && !!db.get('assets', c.sheet[angle]!)
 }
 
 /** Recipes that take reference images (edit / reference models), so they can render sheets and edits. */
@@ -87,6 +125,97 @@ export function sheetSlotRequest(c: Character, slot: SlotDef, recipe: RecipeInfo
   }
 }
 
+// ─── LoRAs on any recipe ─────────────────────────────────────────────────────
+
+/** A LoRA with the base model it was made for (from its Civitai metadata, else guessed from its name). */
+export interface LoraInfo {
+  ref: LoraRef
+  base?: string
+}
+
+const FAMILY_HINTS: [RegExp, string][] = [
+  [/minimax|(^|[^a-z])h3([^a-z0-9]|$)|fasth3/i, 'MiniMax H3'],
+  [/krea/i, 'Krea 2'],
+  [/anima/i, 'Anima'],
+  [/klein|flux[._ -]?2/i, 'Flux.2 Klein'],
+  [/kontext/i, 'Flux.1 Kontext'],
+  [/qwen|qi2\.?1/i, 'Qwen'],
+  [/illustrious|noob|pony|sdxl|(^|[^a-z])(il|xl)([^a-z]|$)/i, 'Illustrious']
+]
+
+/** Look up what each LoRA was made for. */
+export async function loraInfo(loras: LoraRef[] | undefined): Promise<LoraInfo[]> {
+  if (!loras?.length) return []
+  const local = await invoke('models:local', false).catch(() => [])
+  const base = (n: string): string => n.split(/[\\/]/).pop()!.toLowerCase()
+  return loras.map((ref) => {
+    const m = local.find((x) => x.folder === 'loras' && (x.name === ref.name || base(x.name) === base(ref.name)))
+    return { ref, base: m?.meta?.baseModel ?? FAMILY_HINTS.find(([re]) => re.test(ref.name))?.[1] }
+  })
+}
+
+/** Does a LoRA fit this recipe? Unknown bases fit (the user picked it). */
+export function loraFits(info: LoraInfo, recipe: RecipeInfo | undefined): boolean {
+  if (!recipe?.baseModelMatch || !info.base) return true
+  try {
+    return new RegExp(recipe.baseModelMatch, 'i').test(info.base)
+  } catch {
+    return true
+  }
+}
+
+/** The LoRAs from a stack that fit the recipe that will run. */
+export function lorasFor(recipe: RecipeInfo | undefined, infos: LoraInfo[]): LoraRef[] {
+  return infos.filter((i) => loraFits(i, recipe)).map((i) => i.ref)
+}
+
+// ─── Scene stills ────────────────────────────────────────────────────────────
+
+/**
+ * Which recipe a scene still runs on: the chosen one; on Automatic an edit model when there are
+ * references (characters or the place), else the best text-to-image model — preferring one whose family
+ * fits the user's LoRAs. `model` is the file the recipe will load when known (for prompt formats).
+ */
+export function resolveSceneRecipe(opts: { recipeId?: string; refs: boolean; placeOnly?: boolean; loras?: LoraInfo[]; model?: string }): { recipe?: RecipeInfo; auto: boolean; refs: boolean; model?: string } {
+  const recipes = useGen.getState().recipes
+  if (opts.recipeId) {
+    const recipe = recipes.find((r) => r.id === opts.recipeId)
+    return { recipe, auto: false, refs: opts.refs && takesImages(recipe), model: opts.model || autoModel(recipe) }
+  }
+  // Text-to-image: the family most of the user's LoRAs were made for, when it's installed.
+  const known = (opts.loras ?? []).filter((l) => l.base)
+  const forLoras = known.length
+    ? T2I_ORDER.map((id) => recipes.find((r) => r.id === id && r.available))
+        .filter((r): r is RecipeInfo => !!r)
+        .map((r) => ({ r, n: known.filter((l) => loraFits(l, r)).length }))
+        .filter((x) => x.n > 0)
+        .sort((a, b) => b.n - a.n)[0]?.r
+    : undefined
+  if (opts.refs) {
+    const edit = pickEditRecipe(recipes)
+    // Only the place to keep (no character references): LoRAs made for another family win — the look the user chose.
+    const lorasElsewhere = opts.placeOnly && forLoras && edit && !known.some((l) => loraFits(l, edit))
+    if (edit && !lorasElsewhere) return { recipe: edit, auto: true, refs: true, model: autoModel(edit) }
+  }
+  const recipe = forLoras ?? pickTextImageRecipe(recipes)
+  return { recipe, auto: true, refs: false, model: autoModel(recipe) }
+}
+
+/** The model file a recipe loads on its own, where it matters for the prompt format. */
+function autoModel(recipe: RecipeInfo | undefined): string | undefined {
+  if (!recipe) return undefined
+  const models = useGen.getState().models
+  if (recipe.id === 'sdxl-checkpoint') {
+    const list = (models.checkpoints ?? []).filter((m) => !/stable_audio|yue|ace_?step|audio/i.test(m))
+    return list.find((m) => /illustrious/i.test(m)) ?? list[0]
+  }
+  if (recipe.id === 'anima-t2i') {
+    const list = models.diffusion_models ?? []
+    return list.find((m) => /^anima-base/i.test(m)) ?? list.find((m) => /anima/i.test(m))
+  }
+  return undefined
+}
+
 /**
  * Scene still with any number of locked characters. Uses an edit model with
  * their references when available, otherwise folds their appearance into text.
@@ -101,6 +230,18 @@ interface SceneOpts {
   recipeId?: string
   /** Model / LoRA params for recipeId — merged only when that recipe is the one used. */
   extraParams?: Record<string, unknown>
+  /** How each character appears in the shot: their references are picked for that sheet angle. */
+  angles?: Record<ID, SheetSlot>
+  /** A still of the place: edit models keep the setting looking the same. */
+  placeRef?: ID
+  /** LoRAs applied to whichever recipe runs (already filtered for its family). */
+  loras?: LoraRef[]
+  /** Negative prompt, for recipes that take one. */
+  negative?: string
+  /** The prompt is complete in the model's format: don't append looks or style. */
+  formatted?: boolean
+  /** Extra job params that ride along to the asset (e.g. the shot's dialogue lines). */
+  meta?: Record<string, unknown>
 }
 
 export function sceneImageRequest(opts: SceneOpts): GenRequest {
@@ -109,25 +250,59 @@ export function sceneImageRequest(opts: SceneOpts): GenRequest {
     const extra = Object.fromEntries(Object.entries(opts.extraParams).filter(([, v]) => v !== undefined && !(Array.isArray(v) && !v.length)))
     req.params = { ...req.params, ...extra }
   }
+  const recipe = useGen.getState().recipes.find((r) => r.id === req.recipeId)
+  if (opts.loras?.length && recipe?.params.some((p) => p.type === 'loras')) req.params.loras = opts.loras
+  if (opts.negative && recipe?.params.some((p) => p.key === 'negative') && !req.params.negative) req.params.negative = opts.negative
+  if (opts.meta) req.params = { ...req.params, ...opts.meta }
   return req
+}
+
+const angleWords: Partial<Record<SheetSlot, string>> = {
+  back: 'seen from behind',
+  'profile-left': 'in profile',
+  'profile-right': 'in profile',
+  'three-quarter-left': 'in three-quarter view',
+  'three-quarter-right': 'in three-quarter view',
+  'full-body': 'full body',
+  'low-angle': 'from a low angle',
+  'high-angle': 'from above'
 }
 
 function buildSceneRequest(opts: SceneOpts): GenRequest {
   const recipes = useGen.getState().recipes
   const withRefs = opts.characters.filter((c) => characterRefs(c, 1).length)
   const edit = opts.recipeId ? recipes.find((r) => r.id === opts.recipeId && r.mode === 'reference') : pickEditRecipe(recipes)
-  const style = opts.style ? ` Style: ${opts.style}.` : ''
-  if (withRefs.length && edit && (!opts.recipeId || edit.id === opts.recipeId)) {
+  const style = opts.style && !opts.formatted ? ` Style: ${opts.style}.` : ''
+  const placeRef = opts.placeRef && db.get('assets', opts.placeRef) ? opts.placeRef : undefined
+  if ((withRefs.length || placeRef) && edit && (!opts.recipeId || edit.id === opts.recipeId)) {
+    const klein = edit.id === 'flux2-klein'
+    const cap = edit.params.find((p) => p.key === 'images')?.maxItems ?? (klein ? 4 : 6)
+    const label = (n: number): string => (klein ? `image ${n}` : `<image${n}>`)
+    const budget = Math.max(1, cap - (placeRef ? 1 : 0))
+    const people = withRefs.slice(0, budget)
+    // Two references each (the shot's angle + the face) when the model takes enough of them.
+    const each = Math.max(1, Math.min(2, Math.floor(budget / Math.max(1, people.length))))
     const images: ID[] = []
     const names: string[] = []
-    for (const c of withRefs.slice(0, edit.id === 'flux2-klein' ? 4 : 6)) {
-      const ref = characterRefs(c, 1)[0]
-      images.push(ref)
-      names.push(edit.id === 'flux2-klein' ? `${c.name} is the person in image ${images.length}` : `${c.name} is the person in <image${images.length}>`)
+    for (const c of people) {
+      const angle = opts.angles?.[c.id]
+      const refs = characterRefsFor(c, angle, each).filter((id) => !images.includes(id))
+      if (!refs.length) continue
+      const first = images.length + 1
+      images.push(...refs)
+      const where = refs.map((_, i) => label(first + i)).join(' and ')
+      const view = angle && angle !== 'front' ? angleWords[angle] : ''
+      names.push(`${c.name} is the person in ${where}${view ? ` — show them ${view}` : ''}`)
     }
+    let place = ''
+    if (placeRef) {
+      images.push(placeRef)
+      place = ` ${klein ? `Image ${images.length}` : label(images.length)} shows the place: keep its layout, architecture, colours and light, but not the people in it.`
+    }
+    const keep = names.length ? ` ${names.join('; ')}. Keep each character's face, hair and outfit exactly as in their reference.` : ''
     return {
       recipeId: edit.id,
-      params: { prompt: `${opts.prompt}${style} ${names.join('; ')}. Keep each character's face, hair and outfit exactly as in their reference.`, images, aspect: opts.aspect ?? '16:9', quality: '1' },
+      params: { prompt: `${opts.prompt}${style}${keep}${place}`, images, aspect: opts.aspect ?? '16:9', quality: '1' },
       label: 'Scene',
       origin: opts.origin,
       characterIds: opts.characters.map((c) => c.id),
@@ -136,7 +311,7 @@ function buildSceneRequest(opts: SceneOpts): GenRequest {
   }
   const t2i = (opts.recipeId && recipes.find((r) => r.id === opts.recipeId)) || pickTextImageRecipe(recipes)
   if (!t2i) throw new Error('No image model is available. Start ComfyUI and check Connectors.')
-  const looks = opts.characters.filter((c) => c.appearance).map((c) => `${c.name}: ${c.appearance}`)
+  const looks = opts.formatted ? [] : opts.characters.filter((c) => c.appearance).map((c) => `${c.name}: ${c.appearance}`)
   return {
     recipeId: t2i.id,
     params: { prompt: `${opts.prompt}${style}${looks.length ? ` Characters — ${looks.join('; ')}.` : ''}`, aspect: opts.aspect ?? '16:9' },
@@ -145,6 +320,19 @@ function buildSceneRequest(opts: SceneOpts): GenRequest {
     characterIds: opts.characters.map((c) => c.id),
     projectId: opts.projectId
   }
+}
+
+// ─── Clips ───────────────────────────────────────────────────────────────────
+
+/** Is the H3 reference-to-video model (ref2va) installed, so characters can be referenced directly? */
+export function hasRef2va(): boolean {
+  const ref = useGen.getState().recipes.find((r) => r.id === 'h3-reference' && r.available)
+  return !!ref && (ref.missing ?? []).length === 0 && hasModel(/ref2va/i)
+}
+
+/** The H3 path a clip takes: 'reference' (ref2va with the characters' pictures and voices) or 'fast' (a keyframe animated by FastH3). */
+export function clipPath(opts: { videoRecipeId?: string; characters: Character[] }): 'reference' | 'fast' {
+  return hasRef2va() && (!opts.videoRecipeId || opts.videoRecipeId === 'h3-reference') && opts.characters.some((c) => characterRefs(c, 1).length) ? 'reference' : 'fast'
 }
 
 /**
@@ -168,30 +356,76 @@ export async function animateScene(opts: {
   /** Recipe + model / LoRAs for the keyframe still. */
   imageRecipeId?: string
   imageParams?: Record<string, unknown>
+  /** The keyframe still's request, when the caller built it (story shots); else one is made from `prompt`. */
+  keyframeRequest?: GenRequest
+  /** Sheet angle per character (reference path: angle-matched pictures). */
+  angles?: Record<ID, SheetSlot>
+  /** A still of the place, referenced as a picture (reference path). */
+  placeRef?: ID
+  /** Start on exactly this frame (asset id or file path) — the previous clip's last frame. */
+  firstFrame?: string
+  /** Exact spoken lines (audio asset), anchored from frame 0 so they're said word for word. */
+  voiceGuide?: ID
+  /** Only these characters' voice samples become <Audio> references (default: everyone voiced). */
+  voiceIds?: ID[]
+  /** A previous clip referenced as <Video 1> (reference path). */
+  refVideo?: ID
+  /** LoRAs applied to whichever H3 recipe runs. */
+  loras?: LoraRef[]
+  /** Builds the final prompt for the path taken; `tags` are the <Picture i>/<Audio j> bindings (reference path). */
+  promptFor?: (path: 'reference' | 'fast', tags: string) => string
+  /** Extra job params that ride along to the clip's asset (dialogue lines, chain source). */
+  meta?: Record<string, unknown>
 }): Promise<GenJob> {
-  const { recipes, submit } = useGen.getState()
+  const { submit } = useGen.getState()
   const extras = (id: string): Record<string, unknown> =>
     opts.videoParams && opts.videoRecipeId === id ? Object.fromEntries(Object.entries(opts.videoParams).filter(([, v]) => v !== undefined && !(Array.isArray(v) && !v.length))) : {}
-  const ref = recipes.find((r) => r.id === 'h3-reference' && r.available)
-  const hasRef2va = !!ref && (ref.missing ?? []).length === 0 && hasModel(/ref2va/i)
-  if (hasRef2va && (!opts.videoRecipeId || opts.videoRecipeId === 'h3-reference') && opts.characters.some((c) => characterRefs(c, 1).length)) {
+  const common = (id: string): Record<string, unknown> => ({
+    ...(opts.loras?.length ? { loras: opts.loras } : {}),
+    ...extras(id),
+    ...(opts.voiceGuide ? { voiceGuide: opts.voiceGuide } : {}),
+    ...(opts.meta ?? {})
+  })
+  if (clipPath(opts) === 'reference') {
     const images: ID[] = []
     const audios: ID[] = []
     const tags: string[] = []
+    const people = opts.characters.filter((c) => characterRefs(c, 1).length)
+    const room = 9 - (opts.placeRef ? 1 : 0)
+    const each = Math.max(1, Math.min(2, Math.floor(room / Math.max(1, people.length))))
     for (const c of opts.characters) {
-      const r = characterRefs(c, 1)[0]
-      if (r) {
-        images.push(r)
-        tags.push(`<Picture ${images.length}> is ${c.name}`)
+      const refs = characterRefsFor(c, opts.angles?.[c.id], each).filter((id) => !images.includes(id)).slice(0, Math.max(0, room - images.length))
+      if (refs.length) {
+        const first = images.length + 1
+        images.push(...refs)
+        tags.push(`${refs.map((_, i) => `<Picture ${first + i}>`).join(' and ')} ${refs.length > 1 ? 'show' : 'is'} ${c.name}`)
       }
-      if (c.voice?.sampleAssetId && audios.length < 3) {
+      const speaks = !opts.voiceIds || opts.voiceIds.includes(c.id)
+      if (speaks && c.voice?.sampleAssetId && audios.length < 3) {
         audios.push(c.voice.sampleAssetId)
-        tags.push(`${c.name} speaks with the voice of <Audio ${audios.length}>`)
+        tags.push(`${c.name} speaks with the voice of <Audio ${audios.length + (opts.refVideo ? 1 : 0)}>`)
       }
     }
+    if (opts.placeRef && db.get('assets', opts.placeRef)) {
+      images.push(opts.placeRef)
+      tags.push(`<Picture ${images.length}> shows the place where it happens`)
+    }
+    // The reference clip's soundtrack is <Audio 1>, labelled right before <Video 1>; standalone voices follow it.
+    if (opts.refVideo) tags.push('<Video 1> is the previous shot: continue from it')
+    const tagText = tags.join('. ')
+    const prompt = opts.promptFor ? opts.promptFor('reference', tagText) : `${tagText}. ${opts.prompt}`
     const [job] = await submit({
       recipeId: 'h3-reference',
-      params: { prompt: `${tags.join('. ')}. ${opts.prompt}`, images, audios, duration: opts.duration ?? 5, aspect: opts.aspect ?? '16:9', ...extras('h3-reference') },
+      params: {
+        prompt,
+        images,
+        audios,
+        duration: opts.duration ?? 5,
+        aspect: opts.aspect ?? '16:9',
+        ...(opts.firstFrame ? { firstFrame: opts.firstFrame } : {}),
+        ...(opts.refVideo ? { refVideo: opts.refVideo } : {}),
+        ...common('h3-reference')
+      },
       label: 'Animated scene',
       origin: opts.origin,
       characterIds: opts.characters.map((c) => c.id),
@@ -201,9 +435,12 @@ export async function animateScene(opts: {
     return waitForJob(job.id)
   }
 
-  let keyframe = opts.keyframeAssetId
+  let keyframe: string | undefined = opts.firstFrame ?? opts.keyframeAssetId
   if (!keyframe) {
-    const [kf] = await submit(sceneImageRequest({ prompt: opts.prompt, characters: opts.characters, aspect: opts.aspect ?? '16:9', projectId: opts.projectId, recipeId: opts.imageRecipeId, extraParams: opts.imageParams }))
+    const req =
+      opts.keyframeRequest ??
+      sceneImageRequest({ prompt: opts.prompt, characters: opts.characters, aspect: opts.aspect ?? '16:9', projectId: opts.projectId, recipeId: opts.imageRecipeId, extraParams: opts.imageParams, angles: opts.angles })
+    const [kf] = await submit(req)
     opts.onStage?.('keyframe', kf)
     const done = await waitForJob(kf.id)
     if (done.status !== 'done' || !done.outputs[0]) return done
@@ -211,7 +448,7 @@ export async function animateScene(opts: {
   }
   const [job] = await submit({
     recipeId: 'h3-fast',
-    params: { prompt: opts.prompt, firstFrame: keyframe, duration: opts.duration ?? 5, aspect: opts.aspect ?? '16:9', ...extras('h3-fast') },
+    params: { prompt: opts.promptFor ? opts.promptFor('fast', '') : opts.prompt, firstFrame: keyframe, duration: opts.duration ?? 5, aspect: opts.aspect ?? '16:9', ...common('h3-fast') },
     label: 'Animated scene',
     origin: opts.origin,
     characterIds: opts.characters.map((c) => c.id),

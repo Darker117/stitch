@@ -11,7 +11,7 @@ import { db } from '@/stores/db'
 import { LIMITS, newCard } from './defaults'
 
 /** Leading words that are titles rather than names ("Captain Oren Vale" → "Oren"). */
-const TITLES = new Set(
+export const TITLES = new Set(
   'the a an sir dame lady lord mr mrs ms miss mx dr doctor prof professor captain capt cap commander general major sergeant sgt lieutenant lt officer agent detective king queen prince princess duke duchess count countess baron baroness father mother brother sister saint st master mistress madam madame uncle aunt old young little big'.split(' ')
 )
 
@@ -68,12 +68,16 @@ export function castIds(cards: StoryCard[]): ID[] {
   return out
 }
 
-/** One entry per character in the story, cast members first. */
+/**
+ * One entry per character in the story, cast members first. Characters a story made from its own cards
+ * (story characters) show with those cards instead — unless they were added to the cast.
+ */
 export function castMembers(cards: StoryCard[]): { characterId: ID; card: StoryCard }[] {
   const seen = new Set<ID>()
   const out: { characterId: ID; card: StoryCard }[] = []
   for (const card of [...cards.filter(isCastCard), ...cards.filter((c) => c.characterId && !isCastCard(c))]) {
     if (!card.characterId || seen.has(card.characterId)) continue
+    if (!isCastCard(card) && db.get('characters', card.characterId)?.fromStory) continue
     seen.add(card.characterId)
     out.push({ characterId: card.characterId, card })
   }

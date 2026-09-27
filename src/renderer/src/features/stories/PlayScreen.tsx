@@ -17,6 +17,7 @@ import { toast } from '@/stores/toast'
 import { StoryStyles } from './components/StoryStyles'
 import { LogoMark } from '@/components/shell/logo'
 import { useCastSync } from './components/cast'
+import { useStoryCharacters } from './engine/story-characters'
 import { finalizeAdventure, needsSetup } from './engine/adventure'
 import { addToCast } from './engine/cast'
 import { storyModel } from './engine/llm'
@@ -157,6 +158,8 @@ function Play({ id }: { id: string | undefined }): React.JSX.Element {
 
   // Cast cards that follow their character stay in step with profile edits.
   useCastSync(adv?.cards, (fn) => change((cur) => ({ cards: fn(cur.cards) })))
+  // Story characters: cards made into characters (automatically if the story says so), kept in step with the story.
+  useStoryCharacters('adventures', adv, change)
   const addCast = useCallback(
     (characters: Character[], announce: boolean) => {
       change((cur) => ({ cards: addToCast(cur.cards, characters) }))

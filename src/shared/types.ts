@@ -452,6 +452,32 @@ export interface Character {
   locked: boolean
   voice?: CharacterVoice
   tags: string[]
+  /** Their look as Danbooru tags, for tag-trained image models (`lib/prompt-format.ts`); story characters get them from the story model. */
+  appearanceTags?: string[]
+  /** Made from a story's character card (Stories → Story characters): where from, and its portrait / sheet / voice run. */
+  fromStory?: StoryCharacterOrigin
+}
+
+/** A character a story introduced, and its background run (persisted so renders resume after a restart). */
+export interface StoryCharacterOrigin {
+  adventureId?: ID
+  scenarioId?: ID
+  cardId: ID
+  /** Story title when it was made (the "From …" label if the story is gone). */
+  title: string
+  /** The card text their look was last read from. */
+  sourceSig?: string
+  /** How the story says they sound, and a line in character — used to design their voice. */
+  voiceDesign?: string
+  voiceLine?: string
+  /** Visible changes the story made since the sheet was rendered (an edit instruction for the next refresh). */
+  lookEdit?: string
+  /** Renders in flight. `replace`: a refresh — the new portrait and panels swap in only when all are done; `edit`: the look change it applies. */
+  pending?: { step: 'portrait' | 'sheet'; jobs: Record<string, ID>; replace?: boolean; portrait?: ID; edit?: string; at: number }
+  /** A voice is being designed (redone after a restart). */
+  voicePending?: boolean
+  /** Last failure, shown on the story card. */
+  error?: string
 }
 
 // ─── Character Studio (node workflows) ───────────────────────────────────────
@@ -570,6 +596,8 @@ export interface Scenario {
   scriptsEnabled?: boolean
   /** Scripts attached to this scenario, in run order (top runs first). */
   scripts?: ScriptRef[]
+  /** Story characters settings; adventures started from it begin with them. */
+  storyCast?: StoryCastSettings
 }
 
 // ─── Story scripts (AI Dungeon-compatible) ───────────────────────────────────
@@ -616,6 +644,83 @@ export interface StoryAction {
   /** Hidden model thinking for this passage (shown behind “Show thinking”). */
   reasoning?: string
   thinkingMs?: number
+  /** The scene director's plan for this turn's latest still / clip (`engine/director.ts`). */
+  shot?: StoryShot
+}
+
+// ─── Scene director (story stills and clips) ─────────────────────────────────
+
+/** Character sheet angles a shot can ask for. */
+export type ShotAngle = 'front' | 'three-quarter-left' | 'three-quarter-right' | 'profile-left' | 'profile-right' | 'back' | 'full-body' | 'low-angle' | 'high-angle'
+
+/** A line in a shot, verbatim from the passage. `x`/`start`/`end` place its bubble in frame and time. */
+export interface ShotLine {
+  text: string
+  kind: 'speech' | 'thought'
+  /** Name as the story says it; undefined = someone the story doesn't name. */
+  speaker?: string
+  characterId?: ID
+  /** The player ("you"). */
+  player?: boolean
+  /** Speaker's place across the frame 0..1 (undefined = off screen). */
+  x?: number
+  /** Seconds into a clip where it is heard (clips only). */
+  start?: number
+  end?: number
+}
+
+export interface ShotSubject {
+  name: string
+  characterId?: ID
+  player?: boolean
+  position: 'left' | 'center' | 'right'
+  /** In screen terms: camera, away, left, right, three-quarter-left, three-quarter-right. */
+  facing: string
+  /** Sheet angle whose reference matches how they appear. */
+  angle: ShotAngle
+  action?: string
+  expression?: string
+  /** Visible looks (words / Danbooru tags) for people without a reference sheet. */
+  look?: string
+  tags?: string[]
+}
+
+export interface StoryShot {
+  location: { id: string; name: string; description: string; tags?: string[] }
+  /** Where this shot is compared with the story's previous one. */
+  change: 'same' | 'new' | 'revisit'
+  /** Follows straight on from the previous shot (no cut in time). */
+  continuous: boolean
+  time?: string
+  lighting?: string
+  weather?: string
+  camera: { shot: string; angle: string; lens?: string; view: 'third-person' | 'pov' | 'over-the-shoulder'; motion?: string }
+  subjects: ShotSubject[]
+  lines: ShotLine[]
+  sound?: string
+  mood?: string
+  /** The planner's prompt for the still's image model (already in that model's format). */
+  prompt?: string
+  createdAt: number
+}
+
+/** A place the story has been, with the still that established its look. */
+export interface StoryPlace {
+  id: string
+  name: string
+  description: string
+  tags?: string[]
+  stillAssetId?: ID
+  seenAt: number
+}
+
+/** Where the story is now (the scene director keeps it up to date). */
+export interface StoryScene {
+  locationId?: string
+  time?: string
+  lighting?: string
+  weather?: string
+  places: StoryPlace[]
 }
 
 export type SafetyLevel = 'safe' | 'moderate' | 'mature'
@@ -646,10 +751,16 @@ export interface AdventureSettings {
   autoSee: boolean
   /** Also render a short video clip for every new AI passage. */
   autoAnimate?: boolean
-  /** Model + LoRA stack for story stills (applies when the image recipe is used). */
-  imageGen?: { model?: string; loras?: LoraRef[]; /** Activation words / style tags appended to every scene prompt. */ trigger?: string }
-  /** Model, LoRA stack and length for story clips (applies to the chosen video recipe). */
-  videoGen?: { model?: string; loras?: LoraRef[]; trigger?: string; duration?: number }
+  /** Model + LoRA stack for story stills (model: the chosen recipe only; LoRAs: whichever recipe runs, when they fit its family). */
+  imageGen?: { model?: string; loras?: LoraRef[]; /** Activation words / style tags appended to every scene prompt. */ trigger?: string; /** Aspect ratio of stills (default 16:9). */ aspect?: string }
+  /**
+   * Model, LoRA stack and length for story clips. `aspect` defaults to the stills'; `continuity` (default on) starts a clip in
+   * the same place from the previous clip's last frame; `voices` (default on) speaks the shot's lines in the characters'
+   * voices as an audio guide; `refClip` passes the previous clip to the H3 reference model as <Video 1>.
+   */
+  videoGen?: { model?: string; loras?: LoraRef[]; trigger?: string; duration?: number; aspect?: string; continuity?: boolean; voices?: boolean; refClip?: boolean }
+  /** Speech / thought bubbles drawn over stills and clips with the story's exact words (default auto = anime / comic styles). */
+  bubbles?: 'off' | 'auto' | 'always'
   /** Voice used by Narrate / Auto Narrate. */
   narrator?: CharacterVoice
   /** Samplers beyond temperature / top K / top P (unset = the server's default). */
@@ -658,6 +769,22 @@ export interface AdventureSettings {
   reasoning?: LlmReasoning
   /** How LM Studio loads the story model (flash attention, KV cache, batch size); unset = LM Studio's default. */
   load?: LlmLoadOptions
+  /** Story characters: character cards (and people the scene director names) become Stitch characters. */
+  storyCast?: StoryCastSettings
+}
+
+/** Story characters (`features/stories/engine/story-characters.ts`). Unset = manual only, with portrait, angles and voice. */
+export interface StoryCastSettings {
+  /** Make characters on their own for new character cards and named people, and refresh them when the story changes their look. */
+  auto: boolean
+  /** Render a portrait in the story's image style and a character sheet. */
+  sheets: boolean
+  /** Design a voice from how the story describes them. */
+  voices: boolean
+  /** quick = 4 key angles, angles = all 9 angles, full = angles + expressions + lighting. */
+  sheetDetail?: 'quick' | 'angles' | 'full'
+  /** Cards the automatic mode already handled (one unlinked by hand isn't made again). */
+  seen?: ID[]
 }
 
 export interface MemoryEntry {
@@ -699,6 +826,8 @@ export interface Adventure {
   scriptState?: Record<string, unknown>
   /** Last full context sent to the model — for "Inspect input". */
   lastInput?: { system: string; messages: { role: string; content: string }[]; tokens: number; droppedCards: number }
+  /** Where the story is, for stills and clips that match it (`engine/director.ts`). */
+  scene?: StoryScene
 }
 
 // ─── Projects, chats, skills, timelines ──────────────────────────────────────

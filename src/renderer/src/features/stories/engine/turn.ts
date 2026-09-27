@@ -20,7 +20,7 @@ export interface TurnHandle {
 
 /** Models seen emitting reasoning: they get extra output headroom (thinking eats tokens on some servers). */
 const reasoners = new Set<string>()
-const REASONING_HINT = /(think|reason|r1|qwq|qwen3|gpt-oss|magistral|deepseek|o[134]-|o[134]$)/i
+const REASONING_HINT = /(think|reason|r1\b|qwq|qwen3|gpt-oss|magistral|deepseek|o[134]-|o[134]$)/i
 export function isReasoner(model: string): boolean {
   return reasoners.has(model) || REASONING_HINT.test(model)
 }

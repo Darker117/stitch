@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { CircleCheck, Images, ImagePlus, Lock, Mic2, Plus, ScanFace, Sparkles, UserRound, Users, Wand2, Workflow, Zap } from 'lucide-react'
+import { ArrowRight, BookOpen, CircleCheck, Images, ImagePlus, Lock, Mic2, Plus, ScanFace, Sparkles, UserRound, Users, Wand2, Workflow, Zap } from 'lucide-react'
 import type { Asset, Character, SheetSlot } from '@shared/types'
 import { errorText, fileUrl } from '@/lib/api'
 import { characterRefs, pickEditRecipe, SHEET_SLOTS } from '@/lib/characters'
@@ -21,6 +21,7 @@ import { toast } from '@/stores/toast'
 import { CharacterGenerations, useCharacterGenerations } from './Generations'
 import { createCharacter, generateSheet } from './sheet'
 import { Silhouette } from './Silhouette'
+import { storyOriginLabel } from '../stories/engine/story-characters'
 
 // The node editor is heavy; load it when the Studio tab opens.
 const CharacterStudio = lazy(() => import('./studio/Studio').then((m) => ({ default: m.CharacterStudio })))
@@ -188,6 +189,57 @@ function CharacterCard({ c }: { c: Character }): React.JSX.Element {
   )
 }
 
+/** Characters a story made from its cards, one group per story (newest story first). */
+function useStoryGroups(characters: Character[]): { own: Character[]; groups: { key: string; title: string; to?: string; list: Character[] }[] } {
+  const adventures = useCollection('adventures')
+  const scenarios = useCollection('scenarios')
+  return useMemo(() => {
+    const own: Character[] = []
+    const by = new Map<string, { key: string; title: string; to?: string; list: Character[] }>()
+    for (const c of characters) {
+      const fs = c.fromStory
+      if (!fs) {
+        own.push(c)
+        continue
+      }
+      const key = fs.adventureId ?? fs.scenarioId ?? fs.title
+      const label = storyOriginLabel(c)
+      const g = by.get(key) ?? { key, title: label?.title ?? fs.title, to: label?.to, list: [] }
+      g.list.push(c)
+      by.set(key, g)
+    }
+    return { own, groups: [...by.values()] }
+    // The story titles come from the adventures and scenarios.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [characters, adventures, scenarios])
+}
+
+function StoryGroup({ title, to, list }: { title: string; to?: string; list: Character[] }): React.JSX.Element {
+  const navigate = useNavigate()
+  return (
+    <motion.section variants={rise} className="mt-9 max-md:mt-7">
+      <div className="mb-3 flex items-center gap-2">
+        <BookOpen className="size-3.5 text-fg-3" />
+        <div className="label-caps min-w-0 truncate">
+          From <span className="text-fg-2 normal-case">{title}</span>
+        </div>
+        <span className="text-[11.5px] text-fg-3 tabular-nums">{list.length}</span>
+        <div className="flex-1" />
+        {to && (
+          <button onClick={() => navigate(to)} className="flex items-center gap-1 text-[12px] font-semibold text-fg-2 transition hover:text-fg max-md:py-2">
+            Open story <ArrowRight className="size-3.5" />
+          </button>
+        )}
+      </div>
+      <motion.div variants={stagger(0.04)} initial="initial" animate="animate" className="grid grid-cols-4 gap-4 max-md:grid-cols-2 max-md:gap-3 min-[440px]:max-md:grid-cols-3">
+        {list.map((c) => (
+          <CharacterCard key={c.id} c={c} />
+        ))}
+      </motion.div>
+    </motion.section>
+  )
+}
+
 export function CharactersPage(): React.JSX.Element {
   const characters = useCollection('characters')
   const assets = useCollection('assets')
@@ -204,6 +256,7 @@ export function CharactersPage(): React.JSX.Element {
   // Phones: with characters to show, lead with them; the hero and sheet board are for first visits.
   const listFirst = compact && characters.length > 0
   const gens = useCharacterGenerations()
+  const { own, groups } = useStoryGroups(characters)
   const genCount = useMemo(() => new Set(gens.flatMap((g) => g.items.map((a) => a.id))).size, [gens])
 
   // Show the most recent character's sheet in the hero board.
@@ -289,8 +342,9 @@ export function CharactersPage(): React.JSX.Element {
                 )}
                 {tab === 'mine' &&
                   (characters.length ? (
+                    <>
                     <motion.div variants={stagger(0.04)} initial="initial" animate="animate" className="grid grid-cols-4 gap-4 max-md:grid-cols-2 max-md:gap-3 min-[440px]:max-md:grid-cols-3">
-                      {characters.map((c) => (
+                      {own.map((c) => (
                         <CharacterCard key={c.id} c={c} />
                       ))}
                       <motion.button
@@ -306,6 +360,13 @@ export function CharactersPage(): React.JSX.Element {
                         <span className="text-[12.5px] font-medium">Blank character</span>
                       </motion.button>
                     </motion.div>
+                    {/* Characters the stories made from their cards, under their story. */}
+                    <motion.div variants={stagger(0.05)} initial="initial" animate="animate">
+                      {groups.map((g) => (
+                        <StoryGroup key={g.key} title={g.title} to={g.to} list={g.list} />
+                      ))}
+                    </motion.div>
+                    </>
                   ) : (
                     <EmptyState icon={<Users />} title="No characters yet" body="Upload a reference above to lock your first character." />
                   ))}

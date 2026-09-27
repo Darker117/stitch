@@ -17,6 +17,7 @@ import { getSettings } from '../settings'
 import { db } from '../store'
 import { newAssetPath, probeMedia, registerAsset } from './assets'
 import { detectFfmpeg } from './system'
+import { registerStoryFrames } from './story-frames'
 
 // ─── Filter graph ────────────────────────────────────────────────────────────
 
@@ -457,4 +458,5 @@ export function registerEditor(): void {
   })
 
   handle('editor:proxy', (assetId) => ensureProxy(assetId))
+  registerStoryFrames()
 }

@@ -3,7 +3,8 @@ import { nanoid } from 'nanoid'
 import type { LlmMessage, LlmTool } from '@shared/ipc'
 import type { Asset, Character, Chat, ChatMessage, ChatToolCall, GenJob, ID, Scenario } from '@shared/types'
 import { invoke, streamLlm, type StreamHandle } from '@/lib/api'
-import { animateScene, characterRefs, pickEditRecipe, sceneImageRequest } from '@/lib/characters'
+import { animateScene, characterRefs, pickEditRecipe, pickTextImageRecipe, sceneImageRequest } from '@/lib/characters'
+import { FORMATS, promptFormat } from '@/lib/prompt-format'
 import { defaultLlm } from '@/lib/llm'
 import { runWebTool, WEB_GUIDE, WEB_TOOL_NAMES, WEB_TOOLS, webEnabled } from '@/lib/web'
 import { db } from '@/stores/db'
@@ -134,6 +135,15 @@ export const TOOLS: LlmTool[] = [
   }
 ]
 
+/** How to write `generate_image` prompts for the image model that will actually run them. */
+function imageGuide(): string {
+  const t2i = pickTextImageRecipe()
+  const fmt = promptFormat(t2i?.id)
+  const lead = `- Image prompts (${t2i?.name ?? 'the image model'} reads ${fmt.label.toLowerCase()}): ${fmt.guide}`
+  // With saved characters an edit model renders the picture from their references, and it reads plain English.
+  return fmt.format === 'natural' ? lead : `${lead}\n  When you pass \`characters\`, write the prompt in plain English instead — an edit model draws them from their reference images.`
+}
+
 export function systemPrompt(projectStyle?: string): string {
   const characters = db.all('characters')
   const roster = characters.length
@@ -145,8 +155,8 @@ How to work:
 - Be concise and warm. Say briefly what you'll make, then call tools. After tools finish, describe the results in one or two lines and suggest a next step.
 - Prefer doing over asking. Ask one short clarifying question only when the request is genuinely ambiguous.
 - Keep characters consistent: whenever a saved character appears, pass their name in \`characters\`. If the user describes a recurring person who isn't saved, offer to create them.
-- Image prompts: concrete subject, action, setting, camera/composition, lighting and style in one rich sentence or two.
-- Video prompts (MiniMax H3): write shots like "[Shot 1] … [Shot 2] At 00:02.5 the camera cuts to …", include camera motion, and end with the soundscape: ambient sound, effects, music; put dialogue in quotes with the speaker. Durations 4–8 s work best.
+${imageGuide()}
+- Video prompts (MiniMax H3): ${FORMATS.h3.guide} More shots can follow as "[Shot 2] At 00:02.5 the camera cuts to …". Durations 4–8 s work best.
 - To animate a picture you just made, pass its asset id as first_frame_asset_id.
 - Tool results include asset ids you can reuse.
 ${webEnabled() ? `${WEB_GUIDE}

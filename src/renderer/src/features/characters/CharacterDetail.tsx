@@ -21,6 +21,7 @@ import { toast } from '@/stores/toast'
 import { Grid, isCharacterGeneration } from './Generations'
 import { generateSheet, useSlotJobs } from './sheet'
 import { Silhouette } from './Silhouette'
+import { storyOriginLabel } from '../stories/engine/story-characters'
 
 type VoicePickerProps = { value: CharacterVoice | undefined; onChange: (v: CharacterVoice) => void; characterName?: string }
 const pickerModules = import.meta.glob<{ VoicePicker: ComponentType<VoicePickerProps> }>('../../components/voice-picker.tsx')
@@ -82,6 +83,27 @@ function SlotTile({ c, def, onOpen }: { c: Character; def: SlotDef; onOpen: (id:
         </button>
       )}
     </motion.div>
+  )
+}
+
+/** "From <story>": this character was made from a story's card (and follows it while the story is open). */
+function FromStory({ c }: { c: Character }): React.JSX.Element {
+  const navigate = useNavigate()
+  useCollection('adventures')
+  useCollection('scenarios')
+  const origin = storyOriginLabel(c)
+  return (
+    <button
+      disabled={!origin?.to}
+      onClick={() => origin?.to && navigate(origin.to)}
+      className="flex w-full items-center gap-2.5 rounded-xl border border-line bg-white/[0.03] px-3 py-2.5 text-left transition-colors hover:border-line-strong hover:bg-white/[0.05] disabled:pointer-events-none max-md:order-2"
+    >
+      <BookOpen className="size-3.5 shrink-0 text-accent" />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[12.5px] font-medium">From {origin?.title ?? c.fromStory?.title}</span>
+        <span className="block text-[11px] text-fg-3">Made from the story’s card — it keeps their look in step with the story.</span>
+      </span>
+    </button>
   )
 }
 
@@ -255,6 +277,8 @@ export function CharacterDetail(): React.JSX.Element {
               <span className="absolute top-2.5 left-2.5 rounded-md bg-black/55 px-1.5 py-0.5 font-mono text-[9px] tracking-[0.18em] text-white/80 backdrop-blur">REFERENCE</span>
             </button>
           </DropZone>
+
+          {c.fromStory && <FromStory c={c} />}
 
           <Field
             className="max-md:order-2"
