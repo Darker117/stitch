@@ -3,11 +3,12 @@
 // options, and a live resource monitor.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, Reorder, useDragControls } from 'motion/react'
-import { Activity, Cpu, GripVertical, Layers, MemoryStick, Monitor, RotateCcw, Server, SlidersHorizontal } from 'lucide-react'
+import { Activity, Cpu, Eraser, GripVertical, Layers, MemoryStick, Monitor, RotateCcw, Server, SlidersHorizontal } from 'lucide-react'
 import type { LlamaDevice } from '@shared/ipc'
 import { LLAMA_STRATEGIES, llamaLoadSig, llamaOrder, llamaStrategy } from '@shared/llama'
 import type { AppSettings } from '@shared/types'
 import { errorText, invoke } from '@/lib/api'
+import { freeAllGpuMemory } from '@/lib/gpu-memory'
 import { cn, formatBytes } from '@/lib/utils'
 import { ease, springSoft } from '@/lib/motion'
 import { Button } from '@/components/ui/button'
@@ -149,6 +150,12 @@ export function EngineHardware({ layers }: { layers?: number }): React.JSX.Eleme
   const hw = useLlamaHardware(true)
   const strategy = llamaStrategy(cfg)
   const off = cfg.off ?? []
+  const [freeing, setFreeing] = useState(false)
+  const freeGpu = async (): Promise<void> => {
+    setFreeing(true)
+    await freeAllGpuMemory()
+    setFreeing(false)
+  }
 
   // Priority order, kept locally while dragging and saved when the drag ends.
   const ordered = useMemo(() => llamaOrder(devices, cfg.order), [devices, cfg.order])
@@ -190,7 +197,16 @@ export function EngineHardware({ layers }: { layers?: number }): React.JSX.Eleme
   return (
     <div className="space-y-7">
       <div className="space-y-3">
-        <SectionTitle icon={<Cpu />}>This PC</SectionTitle>
+        <SectionTitle
+          icon={<Cpu />}
+          action={
+            <Button size="sm" variant="secondary" icon={<Eraser className="size-3.5" />} loading={freeing} disabled={freeing} onClick={() => void freeGpu()}>
+              Free GPU memory
+            </Button>
+          }
+        >
+          This PC
+        </SectionTitle>
         <div className="glass hairline rounded-2xl p-4 max-md:p-3.5">
           <div className="flex items-start gap-3">
             <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-grad text-white">

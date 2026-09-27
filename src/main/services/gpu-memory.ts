@@ -1,0 +1,228 @@
+// Free GPU memory: finds everything that holds models on the GPUs — Stitch's llama.cpp engine, its
+// voice engine, every ComfyUI (this PC's and linked PCs'), LM Studio and Ollama — and asks each to
+// let go. Nothing is killed: ComfyUI gets POST /free (it unloads after the job it's running), LM
+// Studio and Ollama unload through their APIs, the voice server through /unload, and the llama.cpp
+// engine stops (it loads again on the next chat). Other programs using the GPU are only listed.
+import { app } from 'electron'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import type { GpuFreeResult, GpuHolder, GpuMemory } from '@shared/ipc'
+import type { LlmConnector } from '@shared/types'
+import { handle } from '../ipc'
+import { getSecret } from '../settings'
+import { db } from '../store'
+import { linkedNodes } from '../cluster'
+import { gpuStats } from '../cluster/hardware'
+import { allInstances } from './comfy'
+import { llamaState, stopLlama } from './llama'
+import { lmStudioLoaded, lmStudioUnloadAll } from './llm/lmstudio'
+import { ollamaLoaded, ollamaUnloadAll } from './llm/ollama'
+import { engineStatus, engineUrl, isLocalUrl } from './voice/engine'
+
+const run = promisify(execFile)
+const short = (name: string): string => name.replace(/NVIDIA GeForce /i, '').replace(/NVIDIA /i, '')
+const host = (url: string): string => {
+  try {
+    return new URL(url).host
+  } catch {
+    return url
+  }
+}
+
+function llmConnectors(kind: 'lmstudio' | 'ollama'): LlmConnector[] {
+  return db('connectors')
+    .list()
+    .filter((c): c is LlmConnector => c.category === 'llm' && c.kind === kind && c.enabled)
+}
+
+// ─── What holds memory ───────────────────────────────────────────────────────
+
+async function comfyHolders(): Promise<GpuHolder[]> {
+  const out = await Promise.all(
+    allInstances()
+      .filter((i) => i.online && i.connector.enabled)
+      .map(async (i): Promise<GpuHolder> => {
+        // torch_vram_total = what this ComfyUI's PyTorch has reserved (vram_total - vram_free is the whole GPU).
+        let bytes: number | undefined
+        try {
+          const res = await fetch(`${i.connector.url.replace(/\/+$/, '')}/system_stats`, { signal: AbortSignal.timeout(3000) })
+          const j = (await res.json()) as { devices?: { torch_vram_total?: number }[] }
+          bytes = j.devices?.[0]?.torch_vram_total
+        } catch {
+          /* just unknown */
+        }
+        const node = i.connector.node ? linkedNodes().find((l) => l.id === i.connector.node!.node) : undefined
+        return {
+          id: `comfy:${i.connector.id}`,
+          kind: 'comfy',
+          label: i.connector.name,
+          detail: i.gpu ? short(i.gpu) : host(i.connector.url),
+          pc: node ? node.rec.name : undefined,
+          bytes,
+          busy: i.queueRemaining > 0
+        }
+      })
+  )
+  return out
+}
+
+async function lmStudioHolders(): Promise<GpuHolder[]> {
+  const out: GpuHolder[] = []
+  for (const c of llmConnectors('lmstudio')) {
+    const loaded = await lmStudioLoaded(c, getSecret(c.id)).catch(() => [])
+    if (!loaded.length) continue
+    out.push({
+      id: `lmstudio:${c.id}`,
+      kind: 'lmstudio',
+      label: c.name,
+      detail: loaded.map((m) => m.name).join(', '),
+      bytes: loaded.reduce((n, m) => n + (m.bytes ?? 0) * m.instances.length, 0) || undefined
+    })
+  }
+  return out
+}
+
+async function ollamaHolders(): Promise<GpuHolder[]> {
+  const out: GpuHolder[] = []
+  for (const c of llmConnectors('ollama')) {
+    const loaded = await ollamaLoaded(c).catch(() => [])
+    if (!loaded.length) continue
+    out.push({ id: `ollama:${c.id}`, kind: 'ollama', label: c.name, detail: loaded.map((m) => m.name).join(', '), bytes: loaded.reduce((n, m) => n + m.vram, 0) || undefined })
+  }
+  return out
+}
+
+async function voiceHolder(): Promise<GpuHolder | null> {
+  if (!engineStatus().running) return null
+  const url = engineUrl()
+  try {
+    const res = await fetch(`${url}/health`, { signal: AbortSignal.timeout(3000) })
+    const h = (await res.json()) as { loaded?: string[] }
+    if (!h.loaded?.length) return null
+    return { id: 'voice', kind: 'voice', label: 'Stitch Voice', detail: h.loaded.join(', '), pc: isLocalUrl(url) ? undefined : host(url), busy: engineStatus().busy === 'generating' }
+  } catch {
+    return null
+  }
+}
+
+function llamaHolder(): GpuHolder | null {
+  const s = llamaState()
+  if (s.state !== 'running' && s.state !== 'starting') return null
+  const onGpu = s.placement?.devices.filter((d) => !/^cpu/i.test(d.name)).reduce((n, d) => n + d.model + d.context + d.compute, 0)
+  const nodes = s.devices?.filter((d) => !d.key.startsWith('local:')).length
+  return {
+    id: 'llama',
+    kind: 'llama',
+    label: 'llama.cpp text engine',
+    detail: [s.modelId, nodes ? `also on ${nodes} GPU${nodes > 1 ? 's' : ''} of linked PCs` : ''].filter(Boolean).join(' · ') || undefined,
+    bytes: onGpu || undefined,
+    busy: s.state === 'starting'
+  }
+}
+
+/** Dedicated GPU memory per process, from Windows' GPU counters (WMI class names aren't localized). */
+async function otherPrograms(): Promise<GpuMemory['others']> {
+  if (process.platform !== 'win32') return []
+  const script = [
+    "$r = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory -ErrorAction Stop",
+    '$by = @{}',
+    "foreach ($x in $r) { if ($x.Name -match '^pid_(\\d+)_') { $p = [int]$Matches[1]; $by[$p] = [int64]$by[$p] + [int64]$x.DedicatedUsage } }",
+    '$out = foreach ($k in $by.Keys) { if ($by[$k] -ge 64MB) { $pr = Get-Process -Id $k -ErrorAction SilentlyContinue; [pscustomobject]@{ pid = $k; name = if ($pr.Description) { $pr.Description } else { $pr.ProcessName }; exe = $pr.ProcessName; bytes = $by[$k] } } }',
+    '@($out) | ConvertTo-Json -Compress'
+  ].join('\n')
+  try {
+    const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 15_000 })
+    const raw = JSON.parse(stdout.trim() || '[]') as { pid: number; name?: string; exe?: string; bytes: number }[] | { pid: number; name?: string; exe?: string; bytes: number }
+    const list = Array.isArray(raw) ? raw : [raw]
+    const self = new Set([process.pid, ...app.getAppMetrics().map((m) => m.pid)])
+    return list
+      // Model servers (Stitch's and LM Studio's llama-server, Ollama's runners) are the holders above.
+      .filter((p) => p && p.pid && !/^(llama-server|ollama|ollama_llama_server|ollama app)$/i.test(p.exe ?? ''))
+      .map((p) => ({ pid: p.pid, name: p.name || p.exe || `Process ${p.pid}`, bytes: Number(p.bytes) || 0, ...(self.has(p.pid) ? { self: true } : {}) }))
+      .sort((a, b) => b.bytes - a.bytes)
+      .slice(0, 12)
+  } catch {
+    return []
+  }
+}
+
+export async function gpuMemory(): Promise<GpuMemory> {
+  const [local, comfy, lms, oll, voice, others] = await Promise.all([gpuStats(), comfyHolders(), lmStudioHolders(), ollamaHolders(), voiceHolder(), otherPrograms()])
+  const gpus: GpuMemory['gpus'] = local.map((g) => ({ key: `local:${g.index}`, label: short(g.name), pc: 'This PC', used: g.memUsed, total: g.memTotal }))
+  for (const l of linkedNodes()) {
+    if (!l.online) continue
+    for (const g of l.hw?.gpus ?? []) gpus.push({ key: `${l.id}:${g.index}`, label: short(g.name), pc: l.rec.name, used: g.memUsed, total: g.memTotal })
+  }
+  const holders = [llamaHolder(), voice, ...comfy, ...lms, ...oll].filter((h): h is GpuHolder => !!h)
+  return { gpus, holders, others }
+}
+
+// ─── Letting go ──────────────────────────────────────────────────────────────
+
+async function freeOne(h: GpuHolder): Promise<{ ok: boolean; error?: string; note?: string }> {
+  const [, id] = h.id.split(/:(.*)/s)
+  switch (h.kind) {
+    case 'llama':
+      stopLlama()
+      return { ok: true, note: 'It loads again on your next chat.' }
+    case 'voice': {
+      const res = await fetch(`${engineUrl()}/unload`, { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(60_000) })
+      if (!res.ok) throw new Error(`the voice engine answered ${res.status}`)
+      return { ok: true }
+    }
+    case 'comfy': {
+      const inst = allInstances().find((i) => i.connector.id === id)
+      if (!inst) throw new Error('that ComfyUI is gone')
+      const res = await fetch(`${inst.connector.url.replace(/\/+$/, '')}/free`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ unload_models: true, free_memory: true }),
+        signal: AbortSignal.timeout(10_000)
+      })
+      if (!res.ok) throw new Error(`ComfyUI answered ${res.status}`)
+      return { ok: true, note: inst.queueRemaining > 0 ? 'Frees up after the generation it’s running.' : undefined }
+    }
+    case 'lmstudio': {
+      const c = db('connectors').get(id)
+      if (c?.category !== 'llm') throw new Error('that LM Studio connector is gone')
+      const n = await lmStudioUnloadAll(c, getSecret(c.id))
+      return { ok: true, note: `${n} model${n === 1 ? '' : 's'} unloaded` }
+    }
+    case 'ollama': {
+      const c = db('connectors').get(id)
+      if (c?.category !== 'llm') throw new Error('that Ollama connector is gone')
+      const n = await ollamaUnloadAll(c)
+      return { ok: true, note: `${n} model${n === 1 ? '' : 's'} unloaded` }
+    }
+  }
+}
+
+const usedHere = (list: Awaited<ReturnType<typeof gpuStats>>): number => list.reduce((n, g) => n + g.memUsed, 0)
+
+export async function freeGpuMemory(ids?: string[]): Promise<GpuFreeResult> {
+  const { holders } = await gpuMemory()
+  const before = usedHere(await gpuStats())
+  const chosen = ids ? holders.filter((h) => ids.includes(h.id)) : holders
+  const results = await Promise.all(
+    chosen.map(async (h) => {
+      try {
+        return { id: h.id, label: h.pc ? `${h.label} (${h.pc})` : h.label, ...(await freeOne(h)) }
+      } catch (err) {
+        return { id: h.id, label: h.label, ok: false, error: err instanceof Error ? err.message : String(err) }
+      }
+    })
+  )
+  // Give processes a moment to hand memory back to the driver before measuring.
+  let after = before
+  for (let i = 0; i < 6; i++) {
+    await new Promise((r) => setTimeout(r, 700))
+    after = usedHere(await gpuStats())
+    if (before - after > 256 * 2 ** 20 && i >= 2) break
+  }
+  return { results, before, after }
+}
+
+export function registerGpuMemory(): void {
+  handle('gpu:memory', () => gpuMemory())
+  handle('gpu:free', (ids) => freeGpuMemory(ids))
+}

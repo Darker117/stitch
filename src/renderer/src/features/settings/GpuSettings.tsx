@@ -16,6 +16,7 @@ import { useClusterLive, useLlama } from '@/stores/cluster'
 import { useGen } from '@/stores/gen'
 import { useAppSettings, useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
+import { GpuMemoryPanel } from './GpuMemory'
 
 type Work = GpuWorkload | 'text'
 
@@ -179,6 +180,8 @@ export function GpuSettings(): React.JSX.Element {
 
   return (
     <div className="space-y-8">
+      <GpuMemoryPanel />
+
       <div>
         <SectionTitle icon={<Cpu />}>Graphics cards</SectionTitle>
         <p className="mt-1 text-[12.5px] text-fg-3">Choose which GPUs Stitch may use. Each selected GPU gets its own ComfyUI so image and video jobs can run at the same time.</p>

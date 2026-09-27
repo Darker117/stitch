@@ -2,11 +2,13 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { BookOpen, Blocks, Clapperboard, FolderOpen, Image, Layers, MessageSquare, Music, Plus, ScanFace, Search, Settings, Sparkles, Video, Zap } from 'lucide-react'
+import { BookOpen, Blocks, Clapperboard, Eraser, FolderOpen, Image, Layers, MessageSquare, Music, Plus, ScanFace, Search, Settings, Sparkles, Video, Zap } from 'lucide-react'
+import { freeAllGpuMemory } from '@/lib/gpu-memory'
 import { cn } from '@/lib/utils'
 import { ease, springSoft } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
 import { useCollection } from '@/stores/db'
+import { toast } from '@/stores/toast'
 import { Kbd } from '../ui/misc'
 
 interface Cmd {
@@ -49,7 +51,19 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       { id: 'pro', label: 'Projects', icon: <Layers />, group: 'Go to', run: go('/projects') },
       { id: 'ski', label: 'Skills', icon: <Zap />, group: 'Go to', run: go('/skills') },
       { id: 'con', label: 'Connectors', icon: <Blocks />, group: 'Go to', run: go('/connectors') },
-      { id: 'set', label: 'Settings', icon: <Settings />, group: 'Go to', run: go('/settings') }
+      { id: 'set', label: 'Settings', icon: <Settings />, group: 'Go to', run: go('/settings') },
+      {
+        id: 'freegpu',
+        label: 'Free GPU memory',
+        hint: 'Unload every model',
+        icon: <Eraser />,
+        group: 'Actions',
+        run: () => {
+          onClose()
+          toast.info('Freeing GPU memory…')
+          void freeAllGpuMemory()
+        }
+      }
     ]
     return [
       ...nav,

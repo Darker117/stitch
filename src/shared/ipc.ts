@@ -540,6 +540,37 @@ export interface LlamaDevice {
   node?: string
 }
 
+/** Something that holds GPU memory and can let go of it on request (Free GPU memory). */
+export interface GpuHolder {
+  /** 'llama' | 'voice' | 'comfy:<connectorId>' | 'lmstudio:<connectorId>' | 'ollama:<connectorId>' */
+  id: string
+  kind: 'llama' | 'voice' | 'comfy' | 'lmstudio' | 'ollama'
+  label: string
+  /** What is loaded (model names), or where it runs. */
+  detail?: string
+  /** A linked PC's name when it runs there. */
+  pc?: string
+  /** Roughly how much GPU memory it holds. */
+  bytes?: number
+  /** Working right now: it lets go once the current job is done. */
+  busy?: boolean
+}
+
+export interface GpuMemory {
+  /** Every GPU: this PC's and linked PCs'. */
+  gpus: { key: string; label: string; pc: string; used: number; total: number }[]
+  holders: GpuHolder[]
+  /** Other programs holding dedicated GPU memory on this PC (Windows only, ≥ 64 MB). */
+  others: { pid: number; name: string; bytes: number; self?: boolean }[]
+}
+
+export interface GpuFreeResult {
+  results: { id: string; label: string; ok: boolean; error?: string; note?: string }[]
+  /** GPU memory in use on this PC's GPUs before and after (bytes). */
+  before: number
+  after: number
+}
+
 export interface LlamaStatus {
   state: 'missing' | 'installing' | 'stopped' | 'starting' | 'running' | 'error'
   installed?: { tag: string; flavor: string }
@@ -636,6 +667,10 @@ export interface IpcInvoke {
   /** Rebuild Stitch-managed ComfyUI instances from settings.gpu and (re)launch them. */
   'gpu:apply': [[], void]
   'gpu:list': [[], DetectResult['gpus']]
+  /** What holds GPU memory (Stitch's engines, ComfyUI, LM Studio, Ollama) and which other programs use it. */
+  'gpu:memory': [[], GpuMemory]
+  /** Unload models to free GPU memory: the given holder ids, or all of them. */
+  'gpu:free': [[ids?: string[]], GpuFreeResult]
 
   // app updates (GitHub Releases via electron-updater)
   'update:get': [[], UpdateState]

@@ -22,6 +22,7 @@ import { registerWeb, shutdownWeb } from './services/web'
 import { registerRemote, shutdownRemote } from './remote'
 import { registerCluster, shutdownCluster } from './cluster'
 import { registerLlama, shutdownLlama } from './services/llama'
+import { registerGpuMemory } from './services/gpu-memory'
 
 registerSchemePrivileges()
 // Dev runs are electron.exe: a separate taskbar identity keeps Windows from filing the installed
@@ -213,6 +214,7 @@ void app.whenReady().then(() => {
   registerRemote()
   registerCluster()
   registerLlama()
+  registerGpuMemory()
 
   createWindow()
   autoLaunchComfy()

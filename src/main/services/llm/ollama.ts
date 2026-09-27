@@ -137,3 +137,22 @@ async function ollamaShow(c: LlmConnector, model: string): Promise<Partial<LlmMo
     return {}
   }
 }
+
+/** Models Ollama holds in memory right now (`/api/ps`), for Free GPU memory. */
+export async function ollamaLoaded(c: LlmConnector): Promise<{ name: string; vram: number }[]> {
+  const res = await fetch(`${baseUrl(c)}/api/ps`, { signal: AbortSignal.timeout(4000) })
+  await ensureOk(res, 'Ollama running models')
+  const j = (await res.json()) as { models?: { name: string; size_vram?: number }[] }
+  return (j.models ?? []).map((m) => ({ name: m.name, vram: m.size_vram ?? 0 }))
+}
+
+/** Unload every model Ollama holds (keep_alive 0). Returns how many it dropped. */
+export async function ollamaUnloadAll(c: LlmConnector): Promise<number> {
+  const loaded = await ollamaLoaded(c)
+  for (const m of loaded) {
+    const res = await fetch(`${baseUrl(c)}/api/generate`, { method: 'POST', body: JSON.stringify({ model: m.name, keep_alive: 0 }), signal: AbortSignal.timeout(30_000) })
+    await ensureOk(res, `Ollama unload ${m.name}`)
+    await res.text()
+  }
+  return loaded.length
+}

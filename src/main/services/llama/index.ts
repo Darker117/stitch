@@ -909,6 +909,11 @@ function stopNodes(): void {
   usedNodes = []
 }
 
+/** The engine's status right now (Free GPU memory lists what it holds). */
+export function llamaState(): LlamaStatus {
+  return status
+}
+
 export function stopLlama(): LlamaStatus {
   generation++
   set({ state: installedLlama() ? 'stopped' : 'missing', step: undefined, unloadAt: undefined, pending: undefined, placement: undefined })

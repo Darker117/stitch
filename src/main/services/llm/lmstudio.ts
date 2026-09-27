@@ -250,3 +250,30 @@ export async function prepareLmStudio(c: LlmConnector, key: string | undefined, 
     job.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop))
   })
 }
+
+/** Models LM Studio holds in memory, for Free GPU memory. */
+export async function lmStudioLoaded(c: LlmConnector, key: string | undefined): Promise<{ key: string; name: string; bytes?: number; instances: string[] }[]> {
+  const models = await v1Models(c, key, AbortSignal.timeout(4000))
+  return models
+    .filter((m) => m.loaded_instances?.length)
+    .map((m) => ({ key: m.key, name: m.display_name ?? m.key, bytes: m.size_bytes, instances: m.loaded_instances!.map((i) => i.id) }))
+}
+
+/** Unload every instance LM Studio holds (waits for a load of the same model to finish). Returns how many. */
+export async function lmStudioUnloadAll(c: LlmConnector, key: string | undefined): Promise<number> {
+  let n = 0
+  for (const m of await lmStudioLoaded(c, key)) {
+    await exclusive(slot(c, m.key), async () => {
+      const now = find(await v1Models(c, key), m.key)
+      for (const i of now?.m.loaded_instances ?? []) {
+        await post(c, key, '/api/v1/models/unload', { instance_id: i.id }, 'LM Studio unload').catch((err) => {
+          if (!(err instanceof HttpError && err.status === 404)) throw err
+        })
+        n++
+      }
+      live.delete(slot(c, m.key))
+      publish({ connectorId: c.id, model: m.key, state: 'unloaded', maxContextLength: now?.m.max_context_length })
+    })
+  }
+  return n
+}
