@@ -52,13 +52,35 @@ export function localAssets(): Asset[] {
   return Object.values(useLocalAssets.getState().items).map((x) => x.asset)
 }
 
+/**
+ * The engines write their results into the app's cache folder, which Android may clear under storage pressure —
+ * a picture waiting for the next sync moves into the data folder (ours from then on).
+ */
+async function secure(path: string, id: string, ext: string): Promise<{ path: string; owned: boolean } | null> {
+  if (!useDevice.getState().native || !/\/cache\//.test(path)) return null
+  try {
+    const moved = await writeBytes(`offline/files/${id}.${ext}`, await readBytes(path))
+    void StitchDevice.deleteFile({ path }).catch(() => {})
+    return { path: moved, owned: true }
+  } catch (err) {
+    console.warn('[offline] could not move', path, err)
+    return null
+  }
+}
+
 /** Keep a file made on the phone as a local asset (it goes to the PC library on the next sync). */
 export async function keepLocal(path: string, kind: AssetKind, ext: string, meta: Partial<Asset>, owned = false): Promise<Asset> {
+  const id = `${LOCAL}${nanoid(12)}`
+  const safe = owned ? null : await secure(path, id, ext.replace(/^\./, '') || 'bin')
+  if (safe) {
+    path = safe.path
+    owned = true
+  }
   const asset: Asset = {
     name: 'Made on this phone',
     source: 'generated',
     ...meta,
-    id: `${LOCAL}${nanoid(12)}`,
+    id,
     kind,
     path,
     createdAt: Date.now()

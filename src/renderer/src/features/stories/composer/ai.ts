@@ -385,13 +385,24 @@ ${draftDigest(d)}`
 
 // ─── Web research (Skills → Web search) ─────────────────────────────────────
 
+/** A placeholder a small model wrote instead of leaving a field out. */
+const EMPTY = /^(none|null|n\/a|undefined|nothing|empty|-)$/i
+
 /** The user plainly asks for a lookup — small models don't always ask for the search themselves. */
 const LOOKUP = /\b(search (?:for|the web|online|about|up)|web search|look (?:[\w-]+ )?up|google|research (?:about|on|into|how|what|who|when|where|real)|find (?:out|info|information|facts|details) (?:about|on)|on the (?:web|internet))\b/i
 
 function lookupQuery(asked: unknown, userText: string): string | undefined {
   const q = typeof asked === 'string' ? asked.replace(/\s+/g, ' ').trim() : ''
   if (q && !/^(none|null|n\/a|no)$/i.test(q)) return q.slice(0, 160)
-  if (!LOOKUP.test(userText)) return undefined
+  const m = LOOKUP.exec(userText)
+  if (!m) return undefined
+  // "… Search for famous 1940s jazz clubs." → what follows the ask, up to the end of that sentence.
+  const after = userText
+    .slice(m.index + m[0].length)
+    .replace(/^[\s:,-]+/, '')
+    .split(/[.!?\n]/)[0]
+    .trim()
+  if (after.split(/\s+/).length >= 2) return after.slice(0, 160)
   const plain = userText
     .replace(LOOKUP, ' ')
     .replace(/^\W*(please|can you|could you|would you|and|then)\b/gi, ' ')
@@ -416,6 +427,8 @@ async function research(query: string): Promise<Research> {
     results?: { title?: string; url?: string; snippet?: string }[]
   }
   if (found.ok === false) throw new Error(found.error || 'Web search failed')
+  // Nothing found (e.g. the phone's own search without internet): say so rather than answer as if it had looked.
+  if (!found.results?.length && !found.answers?.length && !found.infobox) throw new Error((found as { note?: string }).note?.replace(/^No results — /, '') || 'no results')
   const results = (found.results ?? []).filter((r): r is { title?: string; url: string; snippet?: string } => !!r.url).slice(0, 5)
   let page = ''
   if (results[0]) {
@@ -451,34 +464,41 @@ export async function composeTurn(
   ]
   const web = webEnabled()
   const stream = { ...opts, onText: (full: string) => opts.onReply?.(partialString(full, 'reply') ?? '') }
-  const first = await runJson<Record<string, unknown>>({ system: composerSystem(d, focus, web), messages, maxTokens: 2600, temperature: 0.85 }, stream)
-  let { data, reasoning } = first
+  const looked = `${composerSystem(d, focus)}\n\nYou looked this up on the web for the user. Use the facts that help (in your own words, consistent with the story) and say briefly what you found.`
+  const withResults = (found: Research): LlmMessage[] => [...messages, { role: 'user', content: `${found.text}\n\nNow answer my message above with the JSON object.` }]
   let sources: ComposerTurnResult['sources']
   let searchError: string | undefined
-  // The composer asked to look something up (or the user did): search, then answer again with what it found.
-  const query = web ? lookupQuery(data.search, userText) : undefined
-  if (query) {
+  const lookUp = async (query: string): Promise<Research | undefined> => {
     opts.onSearch?.(query)
     try {
       const found = await research(query)
       if (opts.signal?.aborted) throw new AbortedError()
       sources = found.sources
-      opts.onReply?.('')
-      const again = await runJson<Record<string, unknown>>(
-        {
-          system: `${composerSystem(d, focus)}\n\nYou looked this up on the web for the user. Use the facts that help (in your own words, consistent with the story) and say briefly what you found.`,
-          messages: [...messages, { role: 'user', content: `${found.text}\n\nNow answer my message above with the JSON object.` }],
-          maxTokens: 2600,
-          temperature: 0.8
-        },
-        stream
-      )
-      data = again.data
-      reasoning = [reasoning, again.reasoning].filter(Boolean).join('\n\n') || undefined
+      return found
     } catch (err) {
       if (isAborted(err)) throw err
       searchError = err instanceof Error ? err.message : String(err)
+      return undefined
     }
+  }
+  // Asked outright ("search for …"): look it up first and answer once — one model call less, which on a phone's own
+  // model is many seconds, and the lookup doesn't depend on a small model writing a `search` field.
+  const upfront = web ? lookupQuery(undefined, userText) : undefined
+  const early = upfront ? await lookUp(upfront) : undefined
+  if (upfront) opts.onReply?.('')
+  const first = await runJson<Record<string, unknown>>(
+    early ? { system: looked, messages: withResults(early), maxTokens: 2600, temperature: 0.8 } : { system: composerSystem(d, focus, web && !upfront), messages, maxTokens: 2600, temperature: 0.85 },
+    stream
+  )
+  let { data, reasoning } = first
+  // The composer asked to look something up itself: search, then answer again with what it found.
+  const query = web && !upfront ? lookupQuery(data.search, '') : undefined
+  const found = query ? await lookUp(query) : undefined
+  if (found) {
+    opts.onReply?.('')
+    const again = await runJson<Record<string, unknown>>({ system: looked, messages: withResults(found), maxTokens: 2600, temperature: 0.8 }, stream)
+    data = again.data
+    reasoning = [reasoning, again.reasoning].filter(Boolean).join('\n\n') || undefined
   }
   const u = (data.updates && typeof data.updates === 'object' ? data.updates : {}) as Record<string, unknown>
   const core = coreFrom(u, d.openingType)
@@ -493,10 +513,13 @@ export async function composeTurn(
   const removeCards = strList(u.removeCards ?? data.removeCards, 30)
   const script = str(data.script, 1500)
   return {
-    reply: str(data.reply, 2000),
+    // (Small models sometimes write a literal None / null.)
+    reply: EMPTY.test(str(data.reply, 20).trim()) ? '' : str(data.reply, 2000),
     patch,
     removeCards,
-    suggestions: strList(data.suggestions, 3).map((s) => s.slice(0, 90)),
+    suggestions: strList(data.suggestions, 3)
+      .filter((s) => !EMPTY.test(s.trim()))
+      .map((s) => s.slice(0, 90)),
     script: script && !/^(none|null|n\/a)$/i.test(script) ? script : undefined,
     reasoning,
     sources,

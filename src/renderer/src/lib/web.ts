@@ -57,7 +57,11 @@ export async function runWebTool(name: string, args: Record<string, unknown>): P
       answers: r.answers.length ? r.answers.slice(0, 3) : undefined,
       infobox: r.infobox ? { title: r.infobox.title, text: r.infobox.text.slice(0, 700), url: r.infobox.url } : undefined,
       results: r.results.map((x, i) => ({ n: i + 1, title: x.title, url: x.url, snippet: x.snippet.slice(0, 320), published: x.published })),
-      note: r.results.length ? undefined : 'No results — try different words.'
+      note: r.results.length
+        ? undefined
+        : r.unresponsive?.length && r.unresponsive.every((e) => /connection|timeout|unreachable|network/i.test(e))
+          ? "No results — the search engines couldn't be reached; is this device online?"
+          : 'No results — try different words.'
     })
   }
   if (name === 'open_page') {
