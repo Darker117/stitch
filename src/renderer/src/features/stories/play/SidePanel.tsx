@@ -28,7 +28,7 @@ import { cn } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
 import type { LlmChoice } from '@/lib/llm'
-import { useGen } from '@/stores/gen'
+import { useGen, useHasRecipeKind } from '@/stores/gen'
 import { SAFETY_TEXT } from '../engine/defaults'
 import type { StoryInfo } from '../engine/ai'
 import { storyText } from '../engine/text'
@@ -251,8 +251,11 @@ const BUBBLE_HELP: Record<NonNullable<AdventureSettings['bubbles']>, string> = {
 }
 
 function ScenesSection({ s, set }: { s: AdventureSettings; set: (p: Partial<AdventureSettings>) => void }): React.JSX.Element {
-  const mode: SceneMode = s.autoSee && s.autoAnimate ? 'both' : s.autoSee ? 'images' : s.autoAnimate ? 'video' : 'off'
-  const [tab, setTab] = useState<'image' | 'video'>(mode === 'video' ? 'video' : 'image')
+  // No video recipe listed at all (the phone app offline): only stills are offered; the saved clip settings stay as they are.
+  const clips = useHasRecipeKind('video')
+  const mode: SceneMode = s.autoSee && s.autoAnimate && clips ? 'both' : s.autoSee ? 'images' : s.autoAnimate && clips ? 'video' : 'off'
+  const [chosenTab, setTab] = useState<'image' | 'video'>(mode === 'video' ? 'video' : 'image')
+  const tab = clips ? chosenTab : 'image'
   const recipes = useGen((st) => st.recipes)
   const models = useGen((st) => st.models.diffusion_models)
   const ref2va = useMemo(() => recipes.some((r) => r.id === 'h3-reference' && r.available) && (models ?? []).some((m) => /ref2va/i.test(m)), [recipes, models])
@@ -268,40 +271,47 @@ function ScenesSection({ s, set }: { s: AdventureSettings; set: (p: Partial<Adve
           className="w-full [&>button]:flex-1 [&>button]:justify-center"
           value={mode}
           onChange={(m) => {
-            set({ autoSee: m === 'images' || m === 'both', autoAnimate: m === 'video' || m === 'both' })
+            // Without clips, the clip half of the saved choice is kept for when they're back.
+            set(clips ? { autoSee: m === 'images' || m === 'both', autoAnimate: m === 'video' || m === 'both' } : { autoSee: m === 'images' })
             if (m === 'video') setTab('video')
             else if (m === 'images') setTab('image')
           }}
           items={[
             { value: 'off', label: 'Off' },
             { value: 'images', label: 'Images' },
-            { value: 'video', label: 'Video' },
-            { value: 'both', label: 'Both' }
+            ...(clips
+              ? [
+                  { value: 'video' as const, label: 'Video' },
+                  { value: 'both' as const, label: 'Both' }
+                ]
+              : [])
           ]}
         />
         <AnimatePresence mode="wait" initial={false}>
           <motion.p key={mode} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.2 }} className="text-[12px] text-fg-2">
-            {SCENE_HELP[mode]}
+            {clips ? SCENE_HELP[mode] : mode === 'images' ? SCENE_HELP.images : 'Nothing renders on its own — use See on any passage whenever you want.'}
           </motion.p>
         </AnimatePresence>
       </div>
       <div className="h-px bg-line" />
-      <Segmented
-        size="sm"
-        className="self-start"
-        value={tab}
-        onChange={setTab}
-        items={[
-          { value: 'image', label: 'Stills', icon: <ImageIcon className="size-3.5" /> },
-          { value: 'video', label: 'Clips', icon: <Film className="size-3.5" /> }
-        ]}
-      />
+      {clips && (
+        <Segmented
+          size="sm"
+          className="self-start"
+          value={tab}
+          onChange={setTab}
+          items={[
+            { value: 'image', label: 'Stills', icon: <ImageIcon className="size-3.5" /> },
+            { value: 'video', label: 'Clips', icon: <Film className="size-3.5" /> }
+          ]}
+        />
+      )}
       <AnimatePresence mode="wait" initial={false}>
         <motion.div key={tab} initial={{ opacity: 0, x: tab === 'video' ? 12 : -12 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: tab === 'video' ? -12 : 12 }} transition={{ duration: 0.22, ease }}>
           {tab === 'image' ? (
             <div className="flex flex-col gap-4">
               <SceneModel kind="image" recipeId={s.imageRecipeId} prefs={s.imageGen ?? {}} onRecipe={(imageRecipeId) => set({ imageRecipeId, imageGen: { ...s.imageGen, model: undefined } })} onPrefs={(p) => set({ imageGen: { ...s.imageGen, ...p } })} />
-              <Field label="Aspect ratio" help="Clips follow it unless you give them their own.">
+              <Field label="Aspect ratio" help={clips ? 'Clips follow it unless you give them their own.' : undefined}>
                 <AspectPicker value={s.imageGen?.aspect ?? '16:9'} onChange={(aspect) => set({ imageGen: { ...s.imageGen, aspect } })} />
               </Field>
             </div>
@@ -366,6 +376,8 @@ function ScenesSection({ s, set }: { s: AdventureSettings; set: (p: Partial<Adve
 
 function AiModelsTab({ adv, set, model, onModel, onInspect }: { adv: Adventure; set: (p: Partial<AdventureSettings>) => void; model?: LlmChoice; onModel: (c: LlmChoice) => void; onInspect: () => void }): React.JSX.Element {
   const s = adv.settings
+  const clips = useHasRecipeKind('video')
+  const auto = { see: s.autoSee, clips: !!s.autoAnimate && clips }
   return (
     <div className="flex flex-col gap-3">
       {/* Story generator, Memory system (context + LM Studio load state) and Model settings (every sampler). */}
@@ -386,7 +398,7 @@ function AiModelsTab({ adv, set, model, onModel, onInspect }: { adv: Adventure; 
         </AnimatePresence>
       </Accordion>
 
-      <Accordion title="Scenes while playing" icon={<ImageIcon />} aside={s.autoSee || s.autoAnimate ? <Badge tone="accent">{s.autoSee && s.autoAnimate ? 'Stills + clips' : s.autoSee ? 'Stills' : 'Clips'}</Badge> : undefined}>
+      <Accordion title="Scenes while playing" icon={<ImageIcon />} aside={auto.see || auto.clips ? <Badge tone="accent">{auto.see && auto.clips ? 'Stills + clips' : auto.see ? 'Stills' : 'Clips'}</Badge> : undefined}>
         <ScenesSection s={s} set={set} />
       </Accordion>
 

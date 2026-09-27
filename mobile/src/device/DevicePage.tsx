@@ -164,12 +164,12 @@ function DeviceOnlyCard(): React.JSX.Element {
   )
 }
 
-function BackendPicker({ task }: { task: DeviceTask }): React.JSX.Element {
+export function BackendPicker({ task, label = 'Run on' }: { task: DeviceTask; label?: string }): React.JSX.Element {
   const pref = useDevice((s) => s.prefs.backends[task])
   const info = useDevice((s) => s.info)
   return (
     <div>
-      <div className="label-caps mb-2">Run on</div>
+      <div className="label-caps mb-2">{label}</div>
       <div className="grid grid-cols-4 gap-1.5">
         {BACKENDS.map((o) => {
           const available = o.id === 'auto' || backendAvailable(task, o.id)
@@ -764,7 +764,7 @@ function Hint({ children }: { children: React.ReactNode }): React.JSX.Element {
   return <div className="rounded-xl border border-dashed border-line px-3.5 py-4 text-[12px] leading-relaxed text-fg-3">{children}</div>
 }
 
-function TokenField(): React.JSX.Element {
+export function TokenField(): React.JSX.Element {
   const token = useDevice((s) => s.prefs.hfToken)
   const [value, setValue] = useState(token ?? '')
   const [open, setOpen] = useState(false)

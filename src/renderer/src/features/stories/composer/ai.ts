@@ -5,6 +5,7 @@ import type { LlmMessage } from '@shared/ipc'
 import type { LlmConnector } from '@shared/types'
 import { streamLlm } from '@/lib/api'
 import { defaultLlm, type LlmChoice } from '@/lib/llm'
+import { runWebTool, webEnabled } from '@/lib/web'
 import { db } from '@/stores/db'
 import { NoModelError } from '../engine/llm'
 import { stripThinking } from '../engine/text'
@@ -333,6 +334,10 @@ export interface ComposerTurnResult {
   /** A game mechanic the user asked for — the composer writes it as a script. */
   script?: string
   reasoning?: string
+  /** Web pages the turn read (the composer looked something up). */
+  sources?: { title: string; url: string }[]
+  /** The web search it tried couldn't run (the turn went on without it). */
+  searchError?: string
 }
 
 const SECTION_NAMES: Record<SectionId, string> = {
@@ -344,7 +349,7 @@ const SECTION_NAMES: Record<SectionId, string> = {
   scripts: 'Scripts (game mechanics)'
 }
 
-function composerSystem(d: ScenarioDraft, focus: SectionId): string {
+function composerSystem(d: ScenarioDraft, focus: SectionId, web = false): string {
   return `You are the Scenario Composer in Stitch: a warm, sharp co-author who builds a scenario for an AI Dungeon-style interactive story together with the user. The scenario has these sections: Premise (title, pitch, tags), World (plot essentials, backstory summary), Cast & places (story cards), Opening, Rules (narrator instructions, author's note) and Scripts (game mechanics written as code by a separate tool).
 
 Each turn:
@@ -364,7 +369,12 @@ Reply with ONE JSON object:
     "removeCards": [names of cards to delete]
   },
   "suggestions": ["2-3 very short replies the user might send next"],
-  "script": "ONLY when the user asks for a game mechanic, rule system, tracker or automation (e.g. HP, inventory, inner thoughts, auto story cards): a precise one-paragraph spec of the script to write. Otherwise omit."
+  "script": "ONLY when the user asks for a game mechanic, rule system, tracker or automation (e.g. HP, inventory, inner thoughts, auto story cards): a precise one-paragraph spec of the script to write. Otherwise omit."${
+    web
+      ? `,
+  "search": "ONLY when the user asks you to look something up, or the scenario draws on real-world facts you aren't sure of (a real place, period, event, person, franchise or technology): a short web search query. You get the results and answer again. Otherwise omit."`
+      : ''
+  }
 }
 
 Section in focus: ${SECTION_NAMES[focus]}
@@ -373,22 +383,103 @@ Current draft:
 ${draftDigest(d)}`
 }
 
-/** One conversational turn. `onReply` streams the reply text as it is written. */
+// ─── Web research (Skills → Web search) ─────────────────────────────────────
+
+/** The user plainly asks for a lookup — small models don't always ask for the search themselves. */
+const LOOKUP = /\b(search (?:for|the web|online|about|up)|web search|look (?:[\w-]+ )?up|google|research (?:about|on|into|how|what|who|when|where|real)|find (?:out|info|information|facts|details) (?:about|on)|on the (?:web|internet))\b/i
+
+function lookupQuery(asked: unknown, userText: string): string | undefined {
+  const q = typeof asked === 'string' ? asked.replace(/\s+/g, ' ').trim() : ''
+  if (q && !/^(none|null|n\/a|no)$/i.test(q)) return q.slice(0, 160)
+  if (!LOOKUP.test(userText)) return undefined
+  const plain = userText
+    .replace(LOOKUP, ' ')
+    .replace(/^\W*(please|can you|could you|would you|and|then)\b/gi, ' ')
+    .replace(/\b(for me|please)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return (plain || userText).slice(0, 160)
+}
+
+interface Research {
+  text: string
+  sources: { title: string; url: string }[]
+}
+
+/** Search the web (the PC's SearXNG, or the phone's own), read the best page, and write it up for the model. */
+async function research(query: string): Promise<Research> {
+  const found = JSON.parse(await runWebTool('web_search', { query })) as {
+    ok?: boolean
+    error?: string
+    answers?: string[]
+    infobox?: { title?: string; text?: string }
+    results?: { title?: string; url?: string; snippet?: string }[]
+  }
+  if (found.ok === false) throw new Error(found.error || 'Web search failed')
+  const results = (found.results ?? []).filter((r): r is { title?: string; url: string; snippet?: string } => !!r.url).slice(0, 5)
+  let page = ''
+  if (results[0]) {
+    try {
+      const p = JSON.parse(await runWebTool('open_page', { url: results[0].url })) as { ok?: boolean; title?: string; text?: string }
+      if (p.ok !== false && p.text) page = `\n\nFrom "${p.title || results[0].title || results[0].url}":\n${p.text.replace(/\s+/g, ' ').slice(0, 1800)}`
+    } catch {
+      /* the snippets are enough */
+    }
+  }
+  const lines = [
+    ...(found.answers ?? []).slice(0, 2).map((a) => `Answer: ${a}`),
+    ...(found.infobox?.text ? [`${found.infobox.title ?? 'Info'}: ${found.infobox.text.slice(0, 500)}`] : []),
+    ...results.map((r, i) => `${i + 1}. ${r.title || r.url} — ${(r.snippet ?? '').slice(0, 260)} (${r.url})`)
+  ]
+  return {
+    text: `WEB RESULTS for "${query}":\n${lines.join('\n') || 'No results.'}${page}`,
+    sources: results.map((r) => ({ title: r.title || r.url, url: r.url }))
+  }
+}
+
+/** One conversational turn. `onReply` streams the reply text as it is written; `onSearch` says what it looks up on the web. */
 export async function composeTurn(
   d: ScenarioDraft,
   history: { role: 'user' | 'assistant'; text: string }[],
   userText: string,
   focus: SectionId,
-  opts: RunOpts & { onReply?: (text: string) => void } = {}
+  opts: RunOpts & { onReply?: (text: string) => void; onSearch?: (query: string) => void } = {}
 ): Promise<ComposerTurnResult> {
   const messages: LlmMessage[] = [
     ...history.slice(-10).map((m) => ({ role: m.role, content: m.text.slice(0, 1500) }) as LlmMessage),
     { role: 'user', content: userText }
   ]
-  const { data, reasoning } = await runJson<Record<string, unknown>>(
-    { system: composerSystem(d, focus), messages, maxTokens: 2600, temperature: 0.85 },
-    { ...opts, onText: (full) => opts.onReply?.(partialString(full, 'reply') ?? '') }
-  )
+  const web = webEnabled()
+  const stream = { ...opts, onText: (full: string) => opts.onReply?.(partialString(full, 'reply') ?? '') }
+  const first = await runJson<Record<string, unknown>>({ system: composerSystem(d, focus, web), messages, maxTokens: 2600, temperature: 0.85 }, stream)
+  let { data, reasoning } = first
+  let sources: ComposerTurnResult['sources']
+  let searchError: string | undefined
+  // The composer asked to look something up (or the user did): search, then answer again with what it found.
+  const query = web ? lookupQuery(data.search, userText) : undefined
+  if (query) {
+    opts.onSearch?.(query)
+    try {
+      const found = await research(query)
+      if (opts.signal?.aborted) throw new AbortedError()
+      sources = found.sources
+      opts.onReply?.('')
+      const again = await runJson<Record<string, unknown>>(
+        {
+          system: `${composerSystem(d, focus)}\n\nYou looked this up on the web for the user. Use the facts that help (in your own words, consistent with the story) and say briefly what you found.`,
+          messages: [...messages, { role: 'user', content: `${found.text}\n\nNow answer my message above with the JSON object.` }],
+          maxTokens: 2600,
+          temperature: 0.8
+        },
+        stream
+      )
+      data = again.data
+      reasoning = [reasoning, again.reasoning].filter(Boolean).join('\n\n') || undefined
+    } catch (err) {
+      if (isAborted(err)) throw err
+      searchError = err instanceof Error ? err.message : String(err)
+    }
+  }
   const u = (data.updates && typeof data.updates === 'object' ? data.updates : {}) as Record<string, unknown>
   const core = coreFrom(u, d.openingType)
   const patch: Partial<ScenarioDraft> = {}
@@ -407,6 +498,8 @@ export async function composeTurn(
     removeCards,
     suggestions: strList(data.suggestions, 3).map((s) => s.slice(0, 90)),
     script: script && !/^(none|null|n\/a)$/i.test(script) ? script : undefined,
-    reasoning
+    reasoning,
+    sources,
+    searchError
   }
 }

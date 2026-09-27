@@ -8,6 +8,8 @@ import { cn } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
 import { Page } from '@/components/shell/page'
+import { OfflineNote } from '@/components/offline'
+import { useOffline } from '@/lib/offline'
 import { LogoLockup } from '@/components/shell/logo'
 import { ModelPicker } from '@/components/model-picker'
 import { Button } from '@/components/ui/button'
@@ -28,15 +30,16 @@ import { UpdateSettings } from './UpdateSettings'
 
 type Tab = 'general' | 'appearance' | 'gpus' | 'computers' | 'engine' | 'storage' | 'phone' | 'updates' | 'about'
 
-const TABS: { value: Tab; label: string; icon: React.ReactNode }[] = [
+/** `pc`: settings of the PC itself — hidden while the phone app runs without it (`lib/offline.ts`). */
+const TABS: { value: Tab; label: string; icon: React.ReactNode; pc?: boolean }[] = [
   { value: 'general', label: 'General', icon: <SlidersHorizontal /> },
   { value: 'appearance', label: 'Appearance', icon: <Palette /> },
-  { value: 'gpus', label: 'GPUs', icon: <Cpu /> },
-  { value: 'computers', label: 'Computers', icon: <Network /> },
-  { value: 'engine', label: 'Text engine', icon: <BrainCircuit /> },
-  { value: 'storage', label: 'Models & storage', icon: <FolderCog /> },
+  { value: 'gpus', label: 'GPUs', icon: <Cpu />, pc: true },
+  { value: 'computers', label: 'Computers', icon: <Network />, pc: true },
+  { value: 'engine', label: 'Text engine', icon: <BrainCircuit />, pc: true },
+  { value: 'storage', label: 'Models & storage', icon: <FolderCog />, pc: true },
   { value: 'phone', label: 'Phone', icon: <Smartphone /> },
-  { value: 'updates', label: 'Updates', icon: <Sparkles /> },
+  { value: 'updates', label: 'Updates', icon: <Sparkles />, pc: true },
   { value: 'about', label: 'About', icon: <Info /> }
 ]
 
@@ -176,7 +179,9 @@ function About({ onUpdates }: { onUpdates: () => void }): React.JSX.Element {
 export function SettingsPage(): React.JSX.Element {
   const [params, setParams] = useSearchParams()
   const updateReady = useUpdate((s) => s.state?.status === 'downloaded' || s.state?.status === 'available')
-  const tab = (TABS.find((t) => t.value === params.get('tab'))?.value ?? 'general') as Tab
+  const offline = useOffline((s) => s.offline)
+  const tabs = offline ? TABS.filter((t) => !t.pc) : TABS
+  const tab = (tabs.find((t) => t.value === params.get('tab'))?.value ?? 'general') as Tab
   const compact = useCompact()
   const rail = useRef<HTMLDivElement>(null)
   // Phone: the tab row scrolls sideways — keep the active pill in view.
@@ -190,7 +195,7 @@ export function SettingsPage(): React.JSX.Element {
       <nav className="w-[220px] shrink-0 border-r border-line p-4 max-md:w-full max-md:border-r-0 max-md:border-b max-md:px-0 max-md:pt-5 max-md:pb-3">
         <div className="display px-2 pb-4 text-[20px] max-md:px-4 max-md:pb-3 max-md:text-[23px]">Settings</div>
         <div ref={rail} className="max-md:flex max-md:gap-1.5 max-md:overflow-x-auto max-md:px-4 max-md:[scrollbar-width:none]">
-          {TABS.map((t) => (
+          {tabs.map((t) => (
             <button
               key={t.value}
               data-tab={t.value}
@@ -208,10 +213,12 @@ export function SettingsPage(): React.JSX.Element {
             </button>
           ))}
         </div>
+        {offline && <p className="mt-3 px-2.5 text-[11.5px] leading-snug text-fg-3 max-md:mt-2.5 max-md:px-4">GPUs, Computers, Text engine, Models & storage and Updates belong to your PC — they’re back when it is.</p>}
       </nav>
       <div className="min-w-0 flex-1 overflow-y-auto max-md:min-h-0">
         <AnimatePresence mode="wait">
           <motion.div key={tab} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.28, ease }} className="mx-auto max-w-[860px] px-10 py-8 max-md:px-4 max-md:pt-5 max-md:pb-10">
+            <OfflineNote className="mb-5 w-fit max-w-full">Offline — changes apply here and sync later</OfflineNote>
             {tab === 'general' && <General />}
             {tab === 'appearance' && <AppearanceSettings />}
             {tab === 'gpus' && <GpuSettings />}

@@ -20,6 +20,12 @@ export interface ComposerMsg {
   suggestions?: string[]
   pending?: boolean
   error?: string
+  /** Looking this up on the web right now. */
+  searching?: string
+  /** Pages the reply used (web research). */
+  sources?: { title: string; url: string }[]
+  /** The web search couldn't run. */
+  searchError?: string
 }
 
 export type Busy =
@@ -132,6 +138,7 @@ export const useComposer = create<ComposerState>((set, get) => {
           llm: get().llm,
           signal,
           onReasoning: (r) => patchMsg({ reasoning: r }),
+          onSearch: (q) => patchMsg({ searching: q, text: '' }),
           onReply: (t) => {
             if (t && !thinkingEnd) thinkingEnd = Date.now()
             patchMsg({ text: t })
@@ -145,7 +152,7 @@ export const useComposer = create<ComposerState>((set, get) => {
         const replyText =
           res.reply ||
           (script ? 'On it — I’m writing a script for that. You’ll see the code under Scripts.' : changed.length ? 'Updated the draft — take a look.' : 'Tell me a little more about what you have in mind.')
-        patchMsg({ text: replyText, reasoning: res.reasoning, thinkingMs: res.reasoning ? (thinkingEnd || Date.now()) - t0 : undefined, changed, suggestions: res.suggestions, pending: false })
+        patchMsg({ text: replyText, reasoning: res.reasoning, thinkingMs: res.reasoning ? (thinkingEnd || Date.now()) - t0 : undefined, changed, suggestions: res.suggestions, pending: false, searching: undefined, sources: res.sources, searchError: res.searchError })
         // Advance the focus to the next empty section once this one has content.
         const cur = get().focus
         if (changed.includes(cur)) {
@@ -155,8 +162,8 @@ export const useComposer = create<ComposerState>((set, get) => {
         set({ busy: null })
         if (script) await composeScriptRequest(script, text)
       } catch (err) {
-        if (isAborted(err)) patchMsg({ pending: false, text: get().messages.find((m) => m.id === reply.id)?.text || 'Stopped.' })
-        else patchMsg({ pending: false, error: errorText(err) })
+        if (isAborted(err)) patchMsg({ pending: false, searching: undefined, text: get().messages.find((m) => m.id === reply.id)?.text || 'Stopped.' })
+        else patchMsg({ pending: false, searching: undefined, error: errorText(err) })
       } finally {
         if (get().busy?.kind === 'chat') set({ busy: null })
       }

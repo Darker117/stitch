@@ -52,7 +52,12 @@ const T2I_ORDER = ['krea2-t2i', 'flux2-klein', 'qwen21-t2i', 'anima-t2i', 'sdxl-
 
 export function pickTextImageRecipe(recipes: RecipeInfo[] = useGen.getState().recipes): RecipeInfo | undefined {
   // Automatic picks skip recipes whose only installed models are NSFW finetunes, unless nothing else is available.
-  return T2I_ORDER.map((id) => recipes.find((r) => r.id === id && r.available && !r.autoNsfw)).find(Boolean) ?? T2I_ORDER.map((id) => recipes.find((r) => r.id === id && r.available)).find(Boolean)
+  return (
+    T2I_ORDER.map((id) => recipes.find((r) => r.id === id && r.available && !r.autoNsfw)).find(Boolean) ??
+    T2I_ORDER.map((id) => recipes.find((r) => r.id === id && r.available)).find(Boolean) ??
+    // None of those: any other text-to-image recipe that can run (e.g. the phone's own models while its PC is away).
+    recipes.find((r) => r.kind === 'image' && r.mode === 'text' && r.available)
+  )
 }
 
 /** Best identity references for a character, most useful first. */
@@ -178,10 +183,9 @@ export function lorasFor(recipe: RecipeInfo | undefined, infos: LoraInfo[]): Lor
  */
 export function resolveSceneRecipe(opts: { recipeId?: string; refs: boolean; placeOnly?: boolean; loras?: LoraInfo[]; model?: string }): { recipe?: RecipeInfo; auto: boolean; refs: boolean; model?: string } {
   const recipes = useGen.getState().recipes
-  if (opts.recipeId) {
-    const recipe = recipes.find((r) => r.id === opts.recipeId)
-    return { recipe, auto: false, refs: opts.refs && takesImages(recipe), model: opts.model || autoModel(recipe) }
-  }
+  const chosen = opts.recipeId ? recipes.find((r) => r.id === opts.recipeId) : undefined
+  // A chosen recipe that isn't listed at all (e.g. a PC model while the phone is offline) resolves like Automatic.
+  if (chosen) return { recipe: chosen, auto: false, refs: opts.refs && takesImages(chosen), model: opts.model || autoModel(chosen) }
   // Text-to-image: the family most of the user's LoRAs were made for, when it's installed.
   const known = (opts.loras ?? []).filter((l) => l.base)
   const forLoras = known.length

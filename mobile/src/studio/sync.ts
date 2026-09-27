@@ -1,7 +1,6 @@
 // Phone-studio chats live on the phone until the PC is reachable, then become normal Stitch chats.
 import { Preferences } from '@capacitor/preferences'
 import type { Chat, ChatMessage } from '@shared/types'
-import { invoke } from '@/lib/api'
 import { toast } from '@/stores/toast'
 import { link } from '@mobile/bridge/connection'
 import { PHONE_LLM_ID } from '@mobile/device/llm'
@@ -45,7 +44,8 @@ async function syncChats(): Promise<void> {
       messages: c.messages as ChatMessage[]
     }
     try {
-      await invoke('db:put', 'chats', chat)
+      // Straight to the PC (not through the offline copy's journal: these never were PC chats).
+      await link.call('db:put', ['chats', chat])
     } catch {
       left.push(c)
     }

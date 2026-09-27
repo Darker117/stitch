@@ -10,6 +10,7 @@ import { nanoid } from 'nanoid'
 import type { Adventure, Character, ID, ShotAngle, ShotLine, ShotSubject, StoryAction, StoryPlace, StoryScene, StoryShot } from '@shared/types'
 import { characterRefs } from '@/lib/characters'
 import type { FormatInfo } from '@/lib/prompt-format'
+import { useOffline } from '@/lib/offline'
 import { db } from '@/stores/db'
 import { cardKeys, triggeredCards } from './context'
 import { extractQuotes, findPerson, passageText, storyPeople, verbatim, type Person, type Quote } from './dialogue'
@@ -328,6 +329,8 @@ Only people who are physically present and visible go in "subjects" (at most 4).
     .join('\n\n')
 
   let raw: RawShot | null = null
+  // An on-device model (the phone app while its PC is away) would spend minutes on this plan: build it from the text instead.
+  if (useOffline.getState().slowText) return normalizeShot(null, { adv, target, quotes, people, passage, here, prev, third, pname, pc, focus: input.focus })
   try {
     const reply = await complete({ system: `${system}\n\nReply with a single JSON object only — no prose, no code fences.`, prompt, json: true, temperature: 0.35, maxTokens: tags ? 1800 : 1500, llm: storyModel(adv) })
     raw = parsePlan(reply)

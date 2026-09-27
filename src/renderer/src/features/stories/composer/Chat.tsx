@@ -1,11 +1,14 @@
 // Composer chat: the conversational side of building a scenario.
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowUp, ChevronDown, RotateCcw, Sparkles, Square } from 'lucide-react'
+import { ArrowUp, ChevronDown, Globe, RotateCcw, Sparkles, Square } from 'lucide-react'
 import { ModelPicker } from '@/components/model-picker'
 import { Button, Chip, IconButton } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/input'
 import { Menu, MenuItem } from '@/components/ui/overlay'
+import { Spinner } from '@/components/ui/misc'
+import { OfflineNote } from '@/components/offline'
+import { invoke } from '@/lib/api'
 import { LogoMark } from '@/components/shell/logo'
 import { useDefaultLlm } from '@/lib/llm'
 import { cn } from '@/lib/utils'
@@ -57,6 +60,52 @@ function Typing(): React.JSX.Element {
   )
 }
 
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '')
+  } catch {
+    return url
+  }
+}
+
+/** What the composer looked up on the web for this reply (and the pages it read). */
+function Research({ m }: { m: ComposerMsg }): React.JSX.Element | null {
+  const searching = m.pending && m.searching
+  if (!searching && !m.sources?.length && !m.searchError) return null
+  return (
+    <motion.div layout initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.25, ease }} className="flex flex-col gap-1">
+      {searching ? (
+        <div className="flex items-center gap-2 text-[12px] text-fg-2">
+          <Globe className="size-3.5 text-accent" />
+          <span className="min-w-0 truncate">Searching the web for “{m.searching}”</span>
+          <Spinner className="size-3 text-fg-3" />
+        </div>
+      ) : m.searchError ? (
+        <div className="flex items-center gap-2 text-[11.5px] text-fg-3">
+          <Globe className="size-3.5 shrink-0" />
+          <span className="min-w-0">Couldn’t search the web ({m.searchError}) — answered without it.</span>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="flex items-center gap-1 text-[11px] text-fg-3">
+            <Globe className="size-3" /> Looked up
+          </span>
+          {m.sources!.slice(0, 4).map((x) => (
+            <button
+              key={x.url}
+              title={x.title}
+              onClick={() => void invoke('sys:openExternal', x.url)}
+              className="max-w-[180px] truncate rounded-full border border-line bg-white/[0.04] px-2 py-0.5 text-[11px] font-medium text-fg-2 transition hover:text-fg max-md:px-2.5 max-md:py-1"
+            >
+              {hostOf(x.url)}
+            </button>
+          ))}
+        </div>
+      )}
+    </motion.div>
+  )
+}
+
 function Msg({ m, onRetry, onOpenSection }: { m: ComposerMsg; onRetry: () => void; onOpenSection?: (id: SectionId) => void }): React.JSX.Element {
   const setFocus = useComposer((s) => s.setFocus)
   if (m.role === 'user') {
@@ -71,6 +120,7 @@ function Msg({ m, onRetry, onOpenSection }: { m: ComposerMsg; onRetry: () => voi
       <Avatar />
       <div className="flex min-w-0 flex-1 flex-col gap-1.5 pt-0.5">
         {m.reasoning && <ThinkingBlock reasoning={m.reasoning} ms={m.thinkingMs} live={!!m.pending && !m.text} />}
+        <Research m={m} />
         {m.pending && !m.text ? <Typing /> : m.text && <p className="selectable text-[13px] leading-relaxed whitespace-pre-wrap text-fg">{m.text}</p>}
         {m.error && (
           <div className="flex items-start gap-2 rounded-xl border border-danger/25 bg-danger/10 px-3 py-2 text-[12px] text-danger">
@@ -200,6 +250,7 @@ export function ChatPanel({ initial, onOpenSection }: { initial?: string; onOpen
           )}
         </span>
       </div>
+      <OfflineNote className="mx-3 mt-2.5 w-fit max-w-[calc(100%-24px)]">Offline — written and searched on this phone</OfflineNote>
 
       <div
         ref={scroller}

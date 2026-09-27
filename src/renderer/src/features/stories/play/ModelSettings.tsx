@@ -26,6 +26,7 @@ import {
   type LlmSamplers
 } from '@shared/llm-params'
 import type { Adventure, AdventureSettings, LlmConnector, LlmKind, LlmModelInfo } from '@shared/types'
+import { PhoneModelNote } from '@/components/offline'
 import { Button } from '@/components/ui/button'
 import { Segmented, Slider, SliderField, SwitchRow } from '@/components/ui/controls'
 import { Input } from '@/components/ui/input'
@@ -592,6 +593,7 @@ export function StoryModelSettings({ adv, set, model, onModel }: { adv: Adventur
             {changing ? 'Close' : 'Change'}
           </Button>
         </div>
+        <PhoneModelNote className="mt-3" />
         <AnimatePresence initial={false}>
           {changing && (
             <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.3, ease }} className="overflow-hidden">

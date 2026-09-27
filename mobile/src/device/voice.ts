@@ -2,10 +2,14 @@
 // characters, narration and Create → Voice. Clips are saved to the PC library like any voice line.
 import type { SpeakRequest, VoiceEngineInfo, VoiceInfo } from '@shared/ipc'
 import type { VoiceConnector } from '@shared/types'
+import type { Asset } from '@shared/types'
+import { isOffline } from '@/lib/offline'
 import { useSettings } from '@/stores/settings'
+import { link } from '@mobile/bridge/connection'
 import { override, merge, PASS } from '@mobile/bridge/router'
+import { readBytes } from '@mobile/offline/fsio'
+import { keepLocal } from '@mobile/offline/local-assets'
 import type { CatalogModel } from './catalog'
-import { sendToPc } from './outbox'
 import { StitchDevice } from './plugin'
 import { BACKEND_LABEL, catalogFor, deviceOnly, isReady, modelById, readyModels, resolveBackend, useDevice } from './store'
 
@@ -67,7 +71,8 @@ export function phoneVoiceEngine(): VoiceEngineInfo {
 }
 
 function targetsPhone(req: SpeakRequest): boolean {
-  if (deviceOnly()) return true
+  // "Only this phone", or the PC away with a phone voice ready (narration keeps working offline).
+  if (deviceOnly() || (isOffline() && readyModels('voice').length > 0)) return true
   if (req.connectorId) return req.connectorId === PHONE_VOICE_ID
   if (req.voice?.connectorId) return req.voice.connectorId === PHONE_VOICE_ID
   return useSettings.getState().settings?.defaultVoice?.connectorId === PHONE_VOICE_ID
@@ -91,7 +96,7 @@ async function speak(req: SpeakRequest): Promise<unknown> {
     voice,
     config: m.config
   })
-  const asset = await sendToPc(res.path, 'audio', 'wav', {
+  const asset = await save(res.path, {
     source: 'voice',
     name: req.name ?? (req.text.length > 40 ? `${req.text.slice(0, 40)}…` : req.text),
     prompt: req.text,
@@ -102,9 +107,22 @@ async function speak(req: SpeakRequest): Promise<unknown> {
     tags: req.preview ? ['voice-preview'] : undefined,
     params: { voice: req.voice?.voiceId, model: m.id, backend: res.backend, device: useDevice.getState().info?.model }
   })
-  if (asset) return asset
-  // PC unreachable: hand back the phone copy (it uploads on the next connection).
-  return { id: `phone-${Date.now().toString(36)}`, kind: 'audio', path: res.path, name: req.text.slice(0, 40), createdAt: Date.now(), source: 'voice', duration: res.duration }
+  return asset
+}
+
+/** Into the PC library when it's reachable, else kept on the phone (it uploads on the next sync). */
+async function save(path: string, meta: Partial<Asset>): Promise<Asset> {
+  if (link.ready && !isOffline()) {
+    try {
+      const bytes = await readBytes(path)
+      const asset = (await link.call('assets:saveBytes', [bytes, 'audio', 'wav', meta])) as Asset
+      void StitchDevice.deleteFile({ path }).catch(() => {})
+      return asset
+    } catch {
+      /* the PC went away meanwhile: keep it here */
+    }
+  }
+  return keepLocal(path, 'audio', 'wav', meta)
 }
 
 export function installVoice(): void {

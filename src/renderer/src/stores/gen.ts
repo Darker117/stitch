@@ -1,7 +1,7 @@
 // Generation jobs, recipes and ComfyUI instance status.
 import { create } from 'zustand'
 import type { ComfyStatus } from '@shared/ipc'
-import type { GenJob, GenRequest, RecipeInfo } from '@shared/types'
+import type { GenJob, GenKind, GenRequest, RecipeInfo } from '@shared/types'
 import { invoke, on } from '@/lib/api'
 
 interface GenState {
@@ -58,6 +58,18 @@ export const useGen = create<GenState>((set, get) => ({
     set((s) => ({ jobs: Object.fromEntries(Object.entries(s.jobs).filter(([, j]) => j.status === 'queued' || j.status === 'running')) }))
   }
 }))
+
+/**
+ * Is any recipe of this kind listed at all? The PC always lists its video recipes (installed or not); the
+ * phone app offline lists only its own image models — then clip options stay out of the way.
+ */
+export function useHasRecipeKind(kind: GenKind): boolean {
+  return useGen((s) => s.recipes.some((r) => r.kind === kind))
+}
+
+export function hasRecipeKind(kind: GenKind): boolean {
+  return useGen.getState().recipes.some((r) => r.kind === kind)
+}
 
 export function isActive(j: GenJob): boolean {
   return j.status === 'queued' || j.status === 'running'

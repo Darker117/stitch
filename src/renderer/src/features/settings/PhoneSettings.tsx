@@ -15,11 +15,13 @@ import { toast } from '@/stores/toast'
 import { useAppSettings, useSettings } from '@/stores/settings'
 import { RemoteAccess } from './RemoteAccess'
 import { isPhone } from '@/lib/platform'
+import { phoneSlots } from '@/lib/offline'
 
 function useRemote(): [RemoteStatus | null, (s: RemoteStatus) => void] {
   const [status, setStatus] = useState<RemoteStatus | null>(null)
   useEffect(() => {
-    void invoke('remote:status').then(setStatus)
+    // (The phone app while its PC is away can't ask: it shows its own settings meanwhile.)
+    void invoke('remote:status').then(setStatus, () => {})
     return on('remote:changed', setStatus)
   }, [])
   return [status, setStatus]
@@ -248,8 +250,17 @@ export function PhoneSettings(): React.JSX.Element {
   }
 
   const hosts = useMemo(() => status?.hosts ?? [], [status])
-  // The phone's own preference doesn't need the PC.
-  if (!status) return isPhone ? <GenerateOnPhone /> : <div />
+  // The phone's own settings don't need the PC (they work while it's away).
+  const PhoneOwn = phoneSlots.settings
+  if (!status)
+    return isPhone ? (
+      <div className="space-y-6">
+        <GenerateOnPhone />
+        {PhoneOwn && <PhoneOwn />}
+      </div>
+    ) : (
+      <div />
+    )
 
   // On the phone itself: what it's connected to, and the settings a phone may change.
   // (Turning the server off, the port and unpairing other phones stay on the PC.)
@@ -268,6 +279,7 @@ export function PhoneSettings(): React.JSX.Element {
             </div>
           </div>
         </div>
+        {PhoneOwn && <PhoneOwn />}
         <RemoteAccess status={status} onStatus={setStatus} />
         <BackgroundRow />
         <div className="space-y-3">

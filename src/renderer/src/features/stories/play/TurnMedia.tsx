@@ -10,7 +10,7 @@ import { fileUrl } from '@/lib/api'
 import { cn, formatDuration } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { useDoc } from '@/stores/db'
-import { isActive, useGen } from '@/stores/gen'
+import { isActive, useGen, useHasRecipeKind } from '@/stores/gen'
 import { bubblesOn, storyLines } from '../engine/bubbles'
 import { clipAspect, stillAspect } from '../engine/media'
 import { BubbleOverlay } from './Bubbles'
@@ -140,6 +140,7 @@ export function TurnMedia({
   autoplay: string | null
 }): React.JSX.Element | null {
   const jobs = useGen((s) => s.jobs)
+  const clips = useHasRecipeKind('video')
   const active = useMemo(
     () =>
       Object.values(jobs)
@@ -161,7 +162,7 @@ export function TurnMedia({
       <div className={cn('grid gap-2.5', tiles > 1 ? 'grid-cols-2' : 'grid-cols-1', tiles === 2 && 'max-md:grid-cols-1', 'max-md:gap-2')}>
         <AnimatePresence initial={false}>
           {visuals.map((m) =>
-            m.kind === 'video' ? <Clip key={m.assetId} adv={adv} id={m.assetId} onOpen={onOpen} /> : <Still key={m.assetId} adv={adv} id={m.assetId} onOpen={onOpen} onAnimate={onAnimate} animating={animating} />
+            m.kind === 'video' ? <Clip key={m.assetId} adv={adv} id={m.assetId} onOpen={onOpen} /> : <Still key={m.assetId} adv={adv} id={m.assetId} onOpen={onOpen} onAnimate={clips ? onAnimate : undefined} animating={animating} />
           )}
           {writing && <JobCard key="writing" ratio={aspectRatio(pending?.animate === 'prompt' ? clipAspect(adv) : stillAspect(adv))} label={pending?.animate === 'prompt' ? 'Directing the shot…' : 'Directing the scene…'} />}
           {active.map((j) => (

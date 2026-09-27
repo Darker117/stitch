@@ -2,7 +2,7 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { Blocks, Check, Cloud, Cpu, RefreshCw } from 'lucide-react'
+import { Blocks, Check, Cloud, Cpu, RefreshCw, Smartphone } from 'lucide-react'
 import type { LlmConnector } from '@shared/types'
 import { Button } from '@/components/ui/button'
 import { Badge, Spinner } from '@/components/ui/misc'
@@ -26,7 +26,7 @@ function Group({ connector, current, selected, onSelect }: { connector: LlmConne
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-2 px-1">
-        <span className="text-fg-3">{isLocalKind(connector.kind) ? <Cpu className="size-3.5" /> : <Cloud className="size-3.5" />}</span>
+        <span className="text-fg-3">{connector.kind === 'device' ? <Smartphone className="size-3.5" /> : isLocalKind(connector.kind) ? <Cpu className="size-3.5" /> : <Cloud className="size-3.5" />}</span>
         <span className="label-caps text-fg-2">{connector.name}</span>
         {LLM_KIND_LABEL[connector.kind] !== connector.name && <span className="text-[10.5px] text-fg-3">{LLM_KIND_LABEL[connector.kind]}</span>}
         <button onClick={refresh} className="ml-auto grid size-6 place-items-center rounded-md text-fg-3 hover:bg-white/10 hover:text-fg" title="Refresh models">
@@ -34,13 +34,14 @@ function Group({ connector, current, selected, onSelect }: { connector: LlmConne
         </button>
       </div>
       {error && <div className="px-1 text-[11.5px] text-fg-3">{/fetch failed|ECONNREFUSED|network/i.test(error) ? 'Not reachable — is it running?' : error}</div>}
-      {!error && !loading && !models.length && <div className="px-1 text-[11.5px] text-fg-3">No models found — is it running?</div>}
+      {!error && !loading && !models.length && <div className="px-1 text-[11.5px] text-fg-3">{connector.kind === 'device' ? 'No model downloaded on this phone yet.' : 'No models found — is it running?'}</div>}
       <div className="grid grid-cols-1 gap-1.5">
         <AnimatePresence initial={false}>
           {list.map((m) => {
             const choice = { connectorId: connector.id, model: m.id }
             const sel = selected?.connectorId === connector.id && selected.model === m.id
-            const tags = [ctxLabel(m.contextLength), LLM_KIND_LABEL[connector.kind], isLocalKind(connector.kind) ? 'Local' : 'Cloud'].filter(Boolean) as string[]
+            // (The phone app's own models: 'device' — neither a local server nor the cloud.)
+            const tags = [ctxLabel(m.contextLength), LLM_KIND_LABEL[connector.kind], connector.kind === 'device' ? undefined : isLocalKind(connector.kind) ? 'Local' : 'Cloud'].filter(Boolean) as string[]
             return (
               <motion.button
                 key={m.id}

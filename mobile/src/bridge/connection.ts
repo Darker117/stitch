@@ -353,6 +353,14 @@ class Link {
     ws.send('{"t":"ping"}')
   }
 
+  /** Reject the calls waiting for the link to come back (the offline copy takes them over). */
+  failWaiting(err: Error): void {
+    for (const w of this.waiting.splice(0)) {
+      clearTimeout(w.timer)
+      w.fail(err)
+    }
+  }
+
   private failAll(err: Error): void {
     for (const [, pend] of this.pending) {
       clearTimeout(pend.timer)

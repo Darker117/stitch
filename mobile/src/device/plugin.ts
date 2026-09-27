@@ -4,6 +4,7 @@
 // downloads the files it is handed, and runs the formats below. Plus web search: SearXNG on the phone (`web.ts`).
 import { registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import type { WebPage, WebSearchRequest, WebSearchResult } from '@shared/ipc'
+import { DEVICE_STUB } from '@mobile/dev/flags'
 
 export type DeviceTask = 'text' | 'image' | 'voice'
 /** npu = Qualcomm Hexagon NPU through QNN. */
@@ -246,4 +247,8 @@ export interface StitchDevicePlugin {
   addListener(event: 'webStatus', fn: (e: PhoneWebStatus) => void): Promise<PluginListenerHandle>
 }
 
-export const StitchDevice = registerPlugin<StitchDevicePlugin>('StitchDevice')
+export const StitchDevice = registerPlugin<StitchDevicePlugin>(
+  'StitchDevice',
+  // Dev only: the web build can stand in for a phone (never bundled into the APK's behaviour).
+  import.meta.env.DEV && DEVICE_STUB ? { web: () => import('../dev/device-stub').then((m) => m.createDeviceStub()) } : {}
+)

@@ -19,7 +19,12 @@ export const useUpdate = create<UpdateStore>((set) => ({
     if (started) return
     started = true
     on('update:state', (state) => set({ state }))
-    set({ state: await invoke('update:get') })
+    try {
+      set({ state: await invoke('update:get') })
+    } catch {
+      // Not reachable right now (the phone app without its PC): ask again next time.
+      started = false
+    }
   },
   check: async () => {
     const state = await invoke('update:check')

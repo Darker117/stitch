@@ -4,6 +4,7 @@ import type { LlmConnector, LlmModelInfo } from '@shared/types'
 import { errorText, invoke } from './api'
 import { db, useCollection } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
+import { useOffline } from './offline'
 
 export interface LlmChoice {
   connectorId: string
@@ -91,5 +92,9 @@ export function modelLabel(choice: LlmChoice | undefined): string {
 export function contextWindow(choice: LlmChoice | undefined): number | undefined {
   if (!choice) return undefined
   const c = db.get('connectors', choice.connectorId) as LlmConnector | undefined
-  return c?.models?.find((x) => x.id === choice.model)?.contextLength
+  const own = c?.models?.find((x) => x.id === choice.model)?.contextLength
+  // The phone app offline answers PC models with its own, smaller model: budget for that one.
+  const off = useOffline.getState()
+  if (off.offline && off.phoneContext && c?.kind !== 'device') return Math.min(off.phoneContext, own ?? Infinity)
+  return own
 }

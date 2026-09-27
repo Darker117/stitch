@@ -6,7 +6,7 @@ import { nanoid } from 'nanoid'
 import type { ActionType, Adventure, GenJob, StoryAction } from '@shared/types'
 import { errorText } from '@/lib/api'
 import { db } from '@/stores/db'
-import { waitForJob } from '@/stores/gen'
+import { hasRecipeKind, waitForJob } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { action as makeAction } from '../engine/adventure'
 import { joinAction, syncAdventureCast } from '../engine/cast'
@@ -324,7 +324,9 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
         }
         const fresh = latest(advId)
         if (fresh && !stopped.current) {
-          const { autoSee, autoAnimate, autoNarrate } = fresh.settings
+          const { autoSee, autoNarrate } = fresh.settings
+          // No video recipe listed at all (the phone app offline): clips are skipped, stills still render.
+          const autoAnimate = fresh.settings.autoAnimate && hasRecipeKind('video')
           if (autoSee && autoAnimate) void seeThenAnimate(targetId)
           else if (autoSee) void see(targetId)
           else if (autoAnimate) void animate(targetId)

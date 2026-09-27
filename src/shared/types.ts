@@ -364,6 +364,8 @@ export interface RecipeInfo {
   baseModelMatch?: string
   /** Its automatic model pick is a file Civitai flags NSFW (only NSFW finetunes of this family are installed). */
   autoNsfw?: boolean
+  /** How prompts for it are written, when the recipe knows better than its id and model name (phone recipes, from their catalog family). */
+  promptFormat?: 'danbooru' | 'pony' | 'anima' | 'natural'
 }
 
 export type JobStatus = 'queued' | 'running' | 'done' | 'error' | 'canceled'

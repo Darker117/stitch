@@ -2,13 +2,33 @@
 // llm:* calls with the on-device model instead of the PC.
 import type { LlmEvent, LlmMessage, LlmRequest, LlmResult, LlmTool } from '@shared/ipc'
 import type { LlmConnector } from '@shared/types'
+import { isOffline } from '@/lib/offline'
 import { emitLocal, override, PASS } from '@mobile/bridge/router'
 import type { PluginListenerHandle } from '@capacitor/core'
+import type { CatalogModel } from './catalog'
 import { StitchDevice, type ChatTurn } from './plugin'
 import { deviceOnly, modelById, readyModels, resolveBackend, useDevice, BACKEND_LABEL } from './store'
 import { thinkSplitter } from './think'
 
 export const PHONE_LLM_ID = 'phone-llm'
+
+/** Stories budget at most this much context on the phone (prompt processing is the slow part on-device). */
+export const PHONE_STORY_CONTEXT = 4096
+
+/**
+ * The on-device model that answers requests meant for PC models (while the PC is away, or with "Only this
+ * phone"): the one picked in Settings → Phone, else a recommended one, else the first downloaded.
+ */
+export function phoneTextModel(): CatalogModel | undefined {
+  const ready = readyModels('text')
+  const want = useDevice.getState().prefs.textModel
+  return ready.find((m) => m.id === want) ?? ready.find((m) => m.recommended) ?? ready[0]
+}
+
+/** Does this request run on the phone (its own connector, "Only this phone", or the PC is away)? */
+function onPhone(req: LlmRequest): boolean {
+  return req.connectorId === PHONE_LLM_ID || deviceOnly() || isOffline()
+}
 
 export function phoneLlmConnector(): LlmConnector {
   const { prefs } = useDevice.getState()
@@ -79,8 +99,9 @@ function turns(req: LlmRequest): { system?: string; messages: ChatTurn[] } {
 const running = new Map<string, { off: Promise<PluginListenerHandle> }>()
 
 async function generate(req: LlmRequest, requestId: string, onDelta: (t: string) => void, onReasoning: (t: string) => void): Promise<LlmResult> {
-  const m = modelById(req.model) ?? readyModels('text')[0]
-  if (!m) throw new Error('No on-device text model yet — download one in More → This phone.')
+  const own = req.connectorId === PHONE_LLM_ID
+  const m = (own ? modelById(req.model) : undefined) ?? phoneTextModel()
+  if (!m) throw new Error(isOffline() ? 'Your PC is away and this phone has no text model yet — get one in More → This phone (Qwen3 0.6B is a small start).' : 'No on-device text model yet — download one in More → This phone.')
   const st = useDevice.getState().status[m.id]
   if (!st?.ready) throw new Error(`${m.name} isn't downloaded yet — get it in More → This phone.`)
   const backend = resolveBackend('text', m)
@@ -105,7 +126,8 @@ async function generate(req: LlmRequest, requestId: string, onDelta: (t: string)
       topP: req.topP,
       topK: req.topK,
       stop: req.stop,
-      contextLength: req.contextLength ?? m.contextLength,
+      // A PC model's context doesn't fit a phone model: never ask for more than the phone's own.
+      contextLength: own ? (req.contextLength ?? m.contextLength) : Math.min(req.contextLength ?? m.contextLength ?? PHONE_STORY_CONTEXT, m.contextLength ?? PHONE_STORY_CONTEXT),
       config: m.config
     })
     split.end()
@@ -128,8 +150,8 @@ export function installLlm(): void {
 
   override('llm:stream', ([r, rid]) => {
     const req = r as LlmRequest
-    // "This phone only": PC models are answered here too, with the phone's model.
-    if (req.connectorId !== PHONE_LLM_ID && !deviceOnly()) return PASS
+    // "This phone only" or the PC away: PC models are answered here too, with the phone's model.
+    if (!onPhone(req)) return PASS
     const requestId = String(rid)
     const send = (ev: LlmEvent): void => emitLocal('llm:event', ev)
     // Resolve the invoke right away; the reply streams as llm:event, like the PC does.
@@ -146,7 +168,7 @@ export function installLlm(): void {
 
   override('llm:complete', async ([r]) => {
     const req = r as LlmRequest
-    if (req.connectorId !== PHONE_LLM_ID && !deviceOnly()) return PASS
+    if (!onPhone(req)) return PASS
     return generate(req, `c-${Math.random().toString(36).slice(2)}`, () => {}, () => {})
   })
 

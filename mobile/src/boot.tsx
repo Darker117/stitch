@@ -1,5 +1,5 @@
 // Boot: restore the pairing, connect to the PC, then mount the desktop app with phone chrome.
-import { StrictMode, useEffect, useMemo, useState } from 'react'
+import { StrictMode, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createHashRouter } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
@@ -21,6 +21,8 @@ import { loadPairing, type Pairing } from './bridge/pairing'
 import { installSystem } from './bridge/system'
 import { installDevice } from './device'
 import { DevicePage } from './device/DevicePage'
+import { engage, installOffline, offlineCopyExists, useOfflineMode } from './offline'
+import { guardRoutes } from './offline/guard'
 import { ConnectScreen, pairFromQr } from './pair/ConnectScreen'
 import { installBackButton } from './shell/back'
 import { installInsets } from './shell/insets'
@@ -53,11 +55,19 @@ function Root({ initial }: { initial: Pairing | null }): React.JSX.Element {
   const state = useLink((s) => s.state)
   const failures = useLink((s) => s.failures)
   const [paired, setPaired] = useState(!!initial)
-  const [everReady, setEverReady] = useState(false)
+  const [readyOnce, setEverReady] = useState(false)
+  // Synchronous too: the render where the link turns ready must not flip away from the app for a frame.
+  const everReady = readyOnce || state === 'ready'
+  // Once the app is up (online or from the offline copy) it stays up until the phone is re-paired.
+  const appUp = useRef(false)
   const [slow, setSlow] = useState(false)
   const [studio, setStudio] = useState(false)
+  // Running from the offline copy (the PC can't be reached, but this phone has its stories).
+  const engaged = useOfflineMode((s) => s.engaged)
+  const copyReady = useOfflineMode((s) => s.ready)
 
   const repair = (): void => {
+    appUp.current = false
     link.stop()
     setPaired(false)
     setEverReady(false)
@@ -66,7 +76,7 @@ function Root({ initial }: { initial: Pairing | null }): React.JSX.Element {
   const router = useMemo(
     () =>
       createHashRouter([
-        { element: <MobileShell onPair={repair} />, children: [...shellRoutes, { path: '/phone', element: <DevicePage /> }] },
+        { element: <MobileShell onPair={repair} />, children: [...guardRoutes(shellRoutes), { path: '/phone', element: <DevicePage /> }] },
         { element: <MobileImmersive onPair={repair} />, children: immersiveRoutes }
       ]),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -82,17 +92,25 @@ function Root({ initial }: { initial: Pairing | null }): React.JSX.Element {
     return () => clearTimeout(t)
   }, [paired])
 
-  // Catch up after every reconnect (not the first connect).
+  // Catch up after every reconnect (not the first connect — unless the app opened offline before it).
   useEffect(() => {
     let first = true
     return link.onReady(() => {
-      if (first) {
+      if (first && !useOfflineMode.getState().coldStart) {
         first = false
         return
       }
+      first = false
       void resync().catch(() => {})
     })
   }, [])
+
+  // A cold start that can't reach the PC opens the app from the offline copy (the connect screen and the
+  // phone studio are for phones without one).
+  const cantConnect = paired && !everReady && (slow || failures >= 3) && state !== 'unpaired'
+  useEffect(() => {
+    if (cantConnect && !engaged && offlineCopyExists()) engage(true)
+  }, [cantConnect, engaged, copyReady])
 
   // stitch://pair?d=… links (camera app scanning the PC's QR code).
   useEffect(() => {
@@ -119,9 +137,11 @@ function Root({ initial }: { initial: Pairing | null }): React.JSX.Element {
   let view: 'connect' | 'splash' | 'offline' | 'app' | 'studio'
   if (studio) view = 'studio'
   else if (!paired || (state === 'unpaired' && !everReady)) view = 'connect'
-  else if (everReady) view = 'app'
-  else if (slow || failures >= 3) view = 'offline'
+  else if (everReady || engaged || appUp.current) view = 'app'
+  else if (slow || failures >= 3) view = offlineCopyExists() ? 'splash' : 'offline'
   else view = 'splash'
+
+  if (view === 'app') appUp.current = true
 
   return (
     <AnimatePresence mode="wait">
@@ -156,6 +176,7 @@ export async function boot(): Promise<void> {
   installStudioSync()
   installBackButton()
   await installInsets()
+  await installOffline()
 
   if (Capacitor.isNativePlatform()) {
     void CapApp.addListener('appStateChange', ({ isActive }) => {

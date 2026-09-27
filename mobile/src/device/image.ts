@@ -1,12 +1,15 @@
 // On-device image generation as ordinary recipes: they appear in Create → Image under "On this phone",
 // run through the same job tray (live previews, cancel), and the results land in the PC library.
-import { Capacitor } from '@capacitor/core'
 import type { PluginListenerHandle } from '@capacitor/core'
 import { nanoid } from 'nanoid'
-import type { GenJob, GenRequest, ParamSpec, RecipeInfo } from '@shared/types'
+import type { Asset, GenJob, GenRequest, ParamSpec, RecipeInfo } from '@shared/types'
+import { isOffline } from '@/lib/offline'
+import { link } from '@mobile/bridge/connection'
 import { emitLocal, merge, override, PASS } from '@mobile/bridge/router'
+import { readBytes } from '@mobile/offline/fsio'
+import { attachResults } from '@mobile/offline/hooks'
+import { keepLocal } from '@mobile/offline/local-assets'
 import type { CatalogModel } from './catalog'
-import { sendToPc } from './outbox'
 import { StitchDevice, type DeviceBackend } from './plugin'
 import { backendAvailable, BACKEND_LABEL, catalogFor, isReady, modelById, resolveBackend, useDevice } from './store'
 
@@ -24,6 +27,18 @@ function backendParam(m: CatalogModel): ParamSpec {
     options.push({ value: b, label: `${BACKEND_LABEL[b]}${ok ? '' : ' — not on this phone'}` })
   }
   return { key: 'backend', label: 'Run on', type: 'select', default: 'auto', options, help: 'NPU uses Qualcomm QNN on Snapdragon chips.' }
+}
+
+/**
+ * How the model reads prompts, from its catalog entry: anime checkpoints of the Stable Diffusion families were
+ * trained on Danbooru tags (Pony ones on Pony's), everything else reads plain descriptions.
+ */
+export function phonePromptFormat(m: CatalogModel): RecipeInfo['promptFormat'] {
+  const hay = `${m.name} ${m.family}`
+  if (/pony/i.test(hay)) return 'pony'
+  if (/illustrious|noob/i.test(hay)) return 'danbooru'
+  const sd = /\bSD\b|SDXL|stable diffusion/i.test(m.family) || m.format === 'sd-cpp' || m.format === 'sd-onnx'
+  return sd && (m.tags ?? []).includes('anime') ? 'danbooru' : 'natural'
 }
 
 function recipeFor(m: CatalogModel): RecipeInfo {
@@ -52,13 +67,17 @@ function recipeFor(m: CatalogModel): RecipeInfo {
     missing: ready ? [] : [`Download ${m.name} in More → This phone`],
     // Per-step seconds at 512 px (Pixel 8a CPU: ONNX ≈6 s, stable-diffusion.cpp ≈10–20 s), scaled by the model's area.
     estSeconds: Math.round((m.steps ?? 4) * (b === 'npu' ? 0.6 : b === 'gpu' ? 1.8 : m.format === 'sd-cpp' ? 16 : 6) * ((m.resolution ?? 512) / 512) ** 2),
-    builtin: true
+    builtin: true,
+    promptFormat: phonePromptFormat(m)
   }
 }
 
+/** The phone's image models as recipes: downloaded ones first (the chosen / recommended one leading). */
 export function phoneRecipes(): RecipeInfo[] {
   if (!useDevice.getState().native) return []
-  return catalogFor('image').map(recipeFor)
+  const chosen = useDevice.getState().prefs.imageModel
+  const rank = (m: CatalogModel): number => (isReady(m) ? 0 : 4) + (m.id === chosen ? 0 : m.recommended ? 1 : 2)
+  return [...catalogFor('image')].sort((a, b) => rank(a) - rank(b)).map(recipeFor)
 }
 
 /** Output size near the model's native area, snapped to multiples of 64. */
@@ -93,6 +112,24 @@ function patch(id: string, p: Partial<GenJob>): GenJob | undefined {
   const next = { ...cur, ...p }
   put(next)
   return next
+}
+
+/**
+ * Into the PC library when it's reachable; otherwise kept on the phone as a local asset (it renders from the
+ * phone file and uploads on the next sync, with every reference remapped).
+ */
+async function save(path: string, meta: Partial<Asset>): Promise<Asset> {
+  if (link.ready && !isOffline()) {
+    try {
+      const bytes = await readBytes(path)
+      const asset = (await link.call('assets:saveBytes', [bytes, 'image', 'png', meta])) as Asset
+      void StitchDevice.deleteFile({ path }).catch(() => {})
+      return asset
+    } catch {
+      /* the PC went away meanwhile: keep it here */
+    }
+  }
+  return keepLocal(path, 'image', 'png', meta)
 }
 
 function slug(s: string): string {
@@ -138,7 +175,7 @@ async function run(job: GenJob): Promise<void> {
     })
     if (jobs.get(job.id)?.status === 'canceled') return
     patch(job.id, { progress: { value: steps, max: steps, node: 'saving' } })
-    const asset = await sendToPc(res.path, 'image', 'png', {
+    const asset = await save(res.path, {
       source: 'generated',
       name: slug(String(p.prompt ?? '')),
       prompt: String(p.prompt ?? ''),
@@ -150,14 +187,9 @@ async function run(job: GenJob): Promise<void> {
       width: res.width,
       height: res.height
     })
-    patch(job.id, {
-      status: 'done',
-      finishedAt: Date.now(),
-      outputs: asset ? [asset.id] : [],
-      // Not uploaded yet: keep showing the phone copy.
-      preview: asset ? undefined : Capacitor.convertFileSrc(res.path),
-      error: asset ? undefined : 'Saved on the phone — it will upload to your PC when connected.'
-    })
+    // Like the PC's job hooks: the still lands on its story turn / cover / sheet slot, even if that screen is closed.
+    await attachResults(job, [asset])
+    patch(job.id, { status: 'done', finishedAt: Date.now(), outputs: [asset.id], preview: undefined, error: undefined })
   } catch (err) {
     if (jobs.get(job.id)?.status === 'canceled') return
     const msg = err instanceof Error ? err.message : String(err)

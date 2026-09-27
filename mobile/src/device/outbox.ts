@@ -1,11 +1,12 @@
-// Phone-made files go to the PC's library. If the PC can't be reached, they wait here and upload on
-// the next connection (the file stays on the phone until then).
-import { Capacitor } from '@capacitor/core'
+// Phone-made files queued by earlier app versions while the PC was away: uploaded on the next connection.
+// (New ones become local assets in the offline copy — `src/offline/local-assets.ts` — which render offline
+// and sync with every reference remapped.)
 import { Preferences } from '@capacitor/preferences'
 import type { Asset, AssetKind } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { toast } from '@/stores/toast'
 import { link } from '@mobile/bridge/connection'
+import { readBytes } from '@mobile/offline/fsio'
 import { StitchDevice } from './plugin'
 
 interface Pending {
@@ -31,27 +32,6 @@ async function store(list: Pending[]): Promise<void> {
   await Preferences.set({ key: KEY, value: JSON.stringify(list) })
 }
 
-export async function readPhoneFile(path: string): Promise<Uint8Array> {
-  const res = await fetch(Capacitor.convertFileSrc(path))
-  if (!res.ok) throw new Error(`Couldn't read ${path}`)
-  return new Uint8Array(await res.arrayBuffer())
-}
-
-/** Upload a phone file into the PC library; on failure queue it and return null. */
-export async function sendToPc(path: string, kind: AssetKind, ext: string, meta: Partial<Asset>): Promise<Asset | null> {
-  try {
-    const bytes = await readPhoneFile(path)
-    const asset = await invoke('assets:saveBytes', bytes, kind, ext, meta)
-    void StitchDevice.deleteFile({ path }).catch(() => {})
-    return asset
-  } catch {
-    const list = await load()
-    list.push({ path, kind, ext, meta, at: Date.now() })
-    await store(list)
-    return null
-  }
-}
-
 let flushing = false
 
 export async function flushOutbox(): Promise<void> {
@@ -63,14 +43,18 @@ export async function flushOutbox(): Promise<void> {
     const left: Pending[] = []
     let sent = 0
     for (const p of list) {
+      let bytes: Uint8Array
       try {
-        const bytes = await readPhoneFile(p.path)
+        bytes = await readBytes(p.path)
+      } catch {
+        continue // Missing file: drop it.
+      }
+      try {
         await invoke('assets:saveBytes', bytes, p.kind, p.ext, p.meta)
         void StitchDevice.deleteFile({ path: p.path }).catch(() => {})
         sent++
-      } catch (err) {
-        // Missing file: drop it. Anything else: keep for next time.
-        if (!(err instanceof Error && err.message.startsWith("Couldn't read"))) left.push(p)
+      } catch {
+        left.push(p)
       }
     }
     await store(left)

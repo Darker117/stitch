@@ -2,6 +2,7 @@
 import { Capacitor } from '@capacitor/core'
 import { Preferences } from '@capacitor/preferences'
 import { create } from 'zustand'
+import { DEVICE_STUB } from '@mobile/dev/flags'
 import { CATALOG, type CatalogModel } from './catalog'
 import { StitchDevice, type DeviceBackend, type DeviceInfo, type DeviceTask, type DownloadEvent, type ModelStatus, type SystemVoice } from './plugin'
 
@@ -14,6 +15,10 @@ export interface DevicePrefs {
   hfToken?: string
   /** Run every generation (text, images, voice) on this phone's own hardware instead of the PC. */
   deviceOnly?: boolean
+  /** The phone text model that stands in for PC models (offline, or Only this phone); unset = a recommended one. */
+  textModel?: string
+  /** The phone image model that stands in for PC image models; unset = a recommended one. */
+  imageModel?: string
 }
 
 interface DeviceState {
@@ -34,7 +39,8 @@ const CUSTOM_KEY = 'stitch.device.custom'
 const DEFAULT_PREFS: DevicePrefs = { backends: { text: 'auto', image: 'auto', voice: 'auto' }, enabled: { text: true, voice: true } }
 
 export const useDevice = create<DeviceState>(() => ({
-  native: Capacitor.isNativePlatform(),
+  // The web build can pretend to be a phone (dev only, `src/dev/device-stub.ts`).
+  native: Capacitor.isNativePlatform() || DEVICE_STUB,
   ready: false,
   info: null,
   status: {},
@@ -123,7 +129,8 @@ export async function setPrefs(patch: Partial<DevicePrefs>): Promise<void> {
   await savePrefs(next)
   if (patch.enabled?.text !== undefined || patch.backends?.text) changed('text')
   if (patch.enabled?.voice !== undefined || patch.backends?.voice) changed('voice')
-  if (patch.backends?.image) changed('image')
+  if (patch.backends?.image || patch.imageModel !== undefined) changed('image')
+  if (patch.textModel !== undefined) changed('text')
   if (patch.deviceOnly !== undefined) for (const t of ['text', 'image', 'voice'] as DeviceTask[]) changed(t)
 }
 

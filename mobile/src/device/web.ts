@@ -43,7 +43,7 @@ function safeLevel(v: unknown): 0 | 1 | 2 {
  * the PC's SearXNG answering with an error (null). */
 function pcUnavailable(err: unknown): 'unreachable' | 'unsupported' | null {
   const msg = errorText(err)
-  if (/lost connection to your pc|can't reach your pc|didn't answer|not paired/i.test(msg)) return 'unreachable'
+  if (/lost connection to your pc|can't reach your pc|didn't answer|not paired|your pc is away|needs your pc/i.test(msg)) return 'unreachable'
   if (/unknown channel: web:|web:\w+ is only available on the pc/i.test(msg)) return 'unsupported'
   return null
 }

@@ -12,6 +12,9 @@ import { ProgressRing } from '@/components/ui/misc'
 import { cn } from '@/lib/utils'
 import { ease, spring, stagger, rise } from '@/lib/motion'
 import { useUploads } from '@mobile/bridge/system'
+import { needsPc } from '@mobile/offline/guard'
+import { useOfflineMode } from '@mobile/offline/state'
+import { SyncSheet } from '@mobile/offline/SyncSheet'
 import { FolderPickerSheet } from './FolderPicker'
 import { JobDock } from './JobDock'
 import { LinkBanner, LinkSheet, PcPill } from './LinkStatus'
@@ -46,11 +49,14 @@ function TopBar({ onMenu, onSearch, onPc }: { onMenu: () => void; onSearch: () =
 function MoreSheet({ open, onClose }: { open: boolean; onClose: () => void }): React.JSX.Element {
   const navigate = useNavigate()
   const { pathname } = useLocation()
+  const engaged = useOfflineMode((s) => s.engaged)
   return (
     <Sheet open={open} onClose={onClose} title="Everything else">
       <motion.div variants={stagger(0.03, 0.05)} initial="initial" animate="animate" className="grid grid-cols-2 gap-2.5 px-4 pt-3 pb-5 min-[600px]:grid-cols-3 min-[600px]:gap-3 min-[600px]:px-5">
         {MORE.map((m) => {
           const active = m.match(pathname)
+          // Offline: PC-only places stay listed (so nothing seems lost) but say they need the PC.
+          const pc = engaged && needsPc(m.to)
           return (
             <motion.button
               key={m.to}
@@ -61,12 +67,12 @@ function MoreSheet({ open, onClose }: { open: boolean; onClose: () => void }): R
                 onClose()
                 navigate(m.to)
               }}
-              className={cn('relative flex items-center gap-3 overflow-hidden rounded-2xl border p-3 text-left', active ? 'border-[color-mix(in_oklab,var(--accent)_45%,transparent)] bg-white/[0.07]' : 'border-line bg-white/[0.03]')}
+              className={cn('relative flex items-center gap-3 overflow-hidden rounded-2xl border p-3 text-left', active ? 'border-[color-mix(in_oklab,var(--accent)_45%,transparent)] bg-white/[0.07]' : 'border-line bg-white/[0.03]', pc && 'opacity-55')}
             >
               <span className={cn('grid size-10 shrink-0 place-items-center rounded-xl border [&>svg]:size-[18px] min-[600px]:size-12 min-[600px]:[&>svg]:size-[22px]', active ? 'border-transparent bg-grad text-white' : 'border-line bg-white/[0.05] text-fg-2')}>{m.icon}</span>
               <span className="min-w-0">
                 <span className="block truncate text-[13.5px] font-semibold">{m.label}</span>
-                <span className="block truncate text-[11.5px] text-fg-3">{m.hint}</span>
+                <span className="block truncate text-[11.5px] text-fg-3">{pc ? 'Needs your PC' : m.hint}</span>
               </span>
             </motion.button>
           )
@@ -186,6 +192,7 @@ export function MobileShell({ onPair }: { onPair: () => void }): React.JSX.Eleme
       <Drawer open={drawer} onClose={closeDrawer} onSearch={() => setPalette(true)} />
       <MoreSheet open={more} onClose={closeMore} />
       <LinkSheet open={pc} onClose={() => setPc(false)} />
+      <SyncSheet />
       <FolderPickerSheet />
       <CommandPalette open={palette} onClose={closePalette} />
     </div>
@@ -199,6 +206,7 @@ export function MobileImmersive({ onPair }: { onPair: () => void }): React.JSX.E
       <Outlet />
       <LinkBanner onPair={onPair} />
       <JobDock floating />
+      <SyncSheet />
     </div>
   )
 }

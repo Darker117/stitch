@@ -6,6 +6,7 @@
 // the LLM how to write, `buildPrompt` assembles one from structured parts, `negative` fills the
 // recipe's negative prompt.
 import { invoke } from '@/lib/api'
+import { useGen } from '@/stores/gen'
 
 export type PromptFormat = 'danbooru' | 'pony' | 'anima' | 'natural' | 'edit' | 'h3'
 
@@ -32,6 +33,9 @@ const PHOTOREAL_SDXL = /juggernaut|realvis|realistic|photon|epicreal|zavy|dreams
 export function promptFormat(recipeId: string | undefined, model?: string, opts: { refs?: boolean } = {}): FormatInfo {
   const m = model ?? ''
   const id = recipeId ?? ''
+  // Recipes that say how they read prompts (the phone's own image models, from their catalog family).
+  const hinted = id ? useGen.getState().recipes.find((r) => r.id === id)?.promptFormat : undefined
+  if (hinted && FORMATS[hinted]) return FORMATS[hinted]
   // Model names alone can't decide H3: Krea finetunes like "darkBeastH3Director…KREA2" contain "H3".
   if (/^h3-/.test(id) || (!id && /fasth3|ref2va|minimax_h3/i.test(m))) return FORMATS.h3
   if (id === 'flux-kontext' || id === 'qwen21-edit' || (opts.refs && (id === 'flux2-klein' || /edit|kontext/i.test(m)))) return FORMATS.edit

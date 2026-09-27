@@ -20,4 +20,6 @@ interface Window {
 interface ImportMetaEnv {
   readonly VITE_STITCH_PC?: string
   readonly VITE_STITCH_TOKEN?: string
+  /** Dev only: '1' = pretend to be a phone (src/dev/device-stub.ts). */
+  readonly VITE_STITCH_DEVICE_STUB?: string
 }

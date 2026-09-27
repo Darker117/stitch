@@ -21,6 +21,7 @@ import { setCover, useCoverProgress } from './engine/cover'
 import { StoryStyles } from './components/StoryStyles'
 import { deleteScenarioTree, duplicateScenarioTree, scenarioTree, startAdventure } from './engine/adventure'
 import { importScenarioBackup, saveFile } from './engine/io'
+import { OfflineNote } from '@/components/offline'
 import { isAiAction } from './engine/text'
 import { createFromTemplate, TEMPLATES, type TemplateId } from './templates'
 import { useAdventures, useScenarios } from './hooks'
@@ -348,6 +349,7 @@ export function StoriesHome(): React.JSX.Element {
       )}
 
       <div className={cn('flex flex-col gap-10 px-10 pt-8 pb-16 max-md:gap-8 max-md:px-4 max-md:pb-10', showHero ? 'max-md:pt-6' : 'max-md:pt-4')}>
+        <OfflineNote className="-mb-4 w-fit max-w-full max-md:-mb-3" />
         {/* Continue playing */}
         <AnimatePresence initial={false}>
           {adventures.length > 0 && (

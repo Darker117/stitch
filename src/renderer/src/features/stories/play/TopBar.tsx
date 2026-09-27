@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'motion/react'
-import { Check, Clapperboard, Feather, Link2, LogOut, Pencil, Redo2, Settings2, Undo2 } from 'lucide-react'
+import { Check, Clapperboard, Feather, Link2, LogOut, Pencil, Redo2, Settings2, Smartphone, Undo2 } from 'lucide-react'
 import type { Adventure, Character, StoryCard } from '@shared/types'
 import { Button, IconButton } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -13,6 +13,8 @@ import { cn, pluralize } from '@/lib/utils'
 import { ease } from '@/lib/motion'
 import { modelLabel, type LlmChoice } from '@/lib/llm'
 import { LogoMark } from '@/components/shell/logo'
+import { PhoneModelNote } from '@/components/offline'
+import { useOffline } from '@/lib/offline'
 import { useDoc } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
 import { CoverArt } from '../components/art'
@@ -128,6 +130,9 @@ export function TopBar({
 }): React.JSX.Element {
   const navigate = useNavigate()
   const [modelsOpen, setModelsOpen] = useState(false)
+  // The phone app offline: turns are written by the phone's own model.
+  const offline = useOffline((s) => s.offline)
+  const phoneModel = useOffline((s) => s.phoneModel)
   // Playing as yourself: the story's player name follows the profile (it may have been a placeholder
   // when the adventure started, or the profile changed since).
   const me = useSelf(adv)
@@ -184,12 +189,17 @@ export function TopBar({
 
       <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, ease, delay: 0.15 }} className="no-drag absolute top-[7px] right-[150px] z-[60] flex items-center gap-1 rounded-xl border border-line bg-[var(--panel)] p-0.5 backdrop-blur-xl max-md:top-[calc(var(--sat,0px)+8px)] max-md:right-3 max-md:gap-0.5 max-md:rounded-[14px]">
         <Popover open={modelsOpen} onOpenChange={setModelsOpen} side="bottom" align="end" className="w-[400px] p-3" trigger={
-          <button aria-label={`Story model: ${modelLabel(model)}`} className="flex h-8 items-center gap-1.5 rounded-[10px] px-2.5 text-[12px] font-medium text-fg-2 transition hover:bg-white/[0.07] hover:text-fg max-md:size-9 max-md:justify-center max-md:px-0">
-            <Feather className="size-3.5 max-md:size-4" />
-            <span className="max-w-[140px] truncate max-md:hidden">{modelLabel(model)}</span>
+          <button
+            aria-label={offline ? `Story model: on this phone${phoneModel ? ` (${phoneModel})` : ''}` : `Story model: ${modelLabel(model)}`}
+            className={cn('relative flex h-8 items-center gap-1.5 rounded-[10px] px-2.5 text-[12px] font-medium text-fg-2 transition hover:bg-white/[0.07] hover:text-fg max-md:size-9 max-md:justify-center max-md:px-0', offline && 'text-accent')}
+          >
+            {offline ? <Smartphone className="size-3.5 max-md:size-4" /> : <Feather className="size-3.5 max-md:size-4" />}
+            <span className="max-w-[140px] truncate max-md:hidden">{offline ? 'On this phone' : modelLabel(model)}</span>
+            {offline && <span className={cn('absolute top-1 right-1 size-1.5 rounded-full md:hidden', phoneModel ? 'bg-accent shadow-[0_0_6px_var(--accent)]' : 'bg-warning')} />}
           </button>
         }>
           <div className="label-caps px-1 pb-3">Story models</div>
+          <PhoneModelNote className="mb-3" />
           <div className="max-h-[62vh] overflow-y-auto px-0.5 pb-0.5 max-md:max-h-[58vh]">
             <ModelChooser current={model} onUse={onModel} onDone={() => setModelsOpen(false)} />
           </div>

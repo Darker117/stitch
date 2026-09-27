@@ -7,6 +7,7 @@ import { Tooltip } from '@/components/ui/overlay'
 import { cn } from '@/lib/utils'
 import { ease } from '@/lib/motion'
 import { isTouch, useCompact } from '@/lib/platform'
+import { useHasRecipeKind } from '@/stores/gen'
 import { ThinkingBlock } from '@/features/create/Messages'
 import { isAiAction, playerLine } from '../engine/text'
 import { ActionIcon } from './bits'
@@ -163,6 +164,8 @@ const Passage = memo(function Passage({
   onSelect: (id: ID | null) => void
 }): React.JSX.Element {
   const [editing, setEditing] = useState(false)
+  // Clips only where a video recipe exists (not on the phone offline).
+  const clips = useHasRecipeKind('video')
   const ai = isAiAction(a)
   const live = streaming?.retry && streaming.targetId === a.id
   const pending = ctl.pending[a.id]
@@ -182,7 +185,7 @@ const Passage = memo(function Passage({
     ...(ai
       ? [
           { label: 'See this moment', icon: <Eye className="size-3.5" />, onClick: () => void ctl.see(a.id), disabled: !!pending?.see },
-          { label: 'Animate', icon: <Clapperboard className="size-3.5" />, onClick: () => void ctl.animate(a.id), disabled: !!pending?.animate },
+          ...(clips ? [{ label: 'Animate', icon: <Clapperboard className="size-3.5" />, onClick: () => void ctl.animate(a.id), disabled: !!pending?.animate }] : []),
           { label: 'Narrate', icon: <Volume2 className="size-3.5" />, onClick: () => void ctl.narrate(a.id), disabled: !!pending?.narrate }
         ]
       : []),

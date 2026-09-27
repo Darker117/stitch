@@ -1,7 +1,7 @@
 // The PC link, visible: a status pill in the top bar, a detail sheet, and a reconnect banner.
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Globe, Laptop, Link2Off, RefreshCw, ScanLine, Unplug, X } from 'lucide-react'
+import { CloudOff, Globe, Laptop, Link2Off, RefreshCw, ScanLine, Smartphone, Unplug, X } from 'lucide-react'
 import { cn, timeAgo } from '@/lib/utils'
 import { spring } from '@/lib/motion'
 import { Button } from '@/components/ui/button'
@@ -9,6 +9,9 @@ import { StatusDot } from '@/components/ui/misc'
 import { invoke } from '@/lib/api'
 import { link, useLink } from '@mobile/bridge/connection'
 import { clearPairing, routeOf } from '@mobile/bridge/pairing'
+import { useOfflineMode } from '@mobile/offline/state'
+import { reopen } from '@mobile/offline/sync'
+import { mirror } from '@mobile/offline/mirror'
 import { Sheet } from './Sheet'
 import { tap } from './haptics'
 
@@ -36,18 +39,25 @@ export function PcPill({ onClick }: { onClick: () => void }): React.JSX.Element 
   const state = useLink((s) => s.state)
   const route = useLink((s) => s.route)
   const downFor = useDownFor()
+  const engaged = useOfflineMode((s) => s.engaged)
+  const pending = useOfflineMode((s) => s.pending)
+  const phase = useOfflineMode((s) => s.sync)
   const ready = state === 'ready'
-  const away = !ready && state !== 'idle' && (state === 'unpaired' || downFor > BANNER_MS)
+  // Running from the offline copy shows at once; a plain reconnect only after the banner had its moment.
+  const away = !ready && state !== 'idle' && (engaged || state === 'unpaired' || downFor > BANNER_MS)
+  // Back online with offline edits the user put aside: the pill offers the sync sheet again.
+  const sync = ready && pending > 0 && phase === 'idle'
   return (
     <button
       onClick={() => {
         tap()
-        onClick()
+        if (sync) void reopen()
+        else onClick()
       }}
-      aria-label={ready ? 'Connected to your PC' : 'PC connection'}
+      aria-label={sync ? `Sync ${pending} offline change${pending === 1 ? '' : 's'}` : ready ? 'Connected to your PC' : 'PC connection'}
       className={cn(
         'relative flex h-10 min-w-10 items-center justify-center gap-1.5 rounded-xl text-fg-2 transition-[transform,background-color] active:scale-90 active:bg-white/[0.06] min-[600px]:h-12 min-[600px]:min-w-12',
-        away && 'px-2.5'
+        (away || sync) && 'px-2.5'
       )}
     >
       <span className="relative grid place-items-center">
@@ -56,9 +66,10 @@ export function PcPill({ onClick }: { onClick: () => void }): React.JSX.Element 
           <StatusDot state={ready ? 'online' : state === 'unpaired' ? 'offline' : 'warn'} />
         </span>
       </span>
-      <AnimatePresence initial={false}>
-        {away && (
+      <AnimatePresence initial={false} mode="popLayout">
+        {away ? (
           <motion.span
+            key="away"
             initial={{ opacity: 0, x: -4 }}
             animate={{ opacity: 1, x: 0 }}
             exit={{ opacity: 0, x: -4 }}
@@ -67,9 +78,57 @@ export function PcPill({ onClick }: { onClick: () => void }): React.JSX.Element 
           >
             {state === 'unpaired' ? 'Unpaired' : 'Offline'}
           </motion.span>
-        )}
+        ) : sync ? (
+          <motion.span
+            key="sync"
+            initial={{ opacity: 0, x: -4 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: -4 }}
+            transition={spring}
+            className="flex items-center gap-1 rounded-full bg-[color-mix(in_oklab,var(--accent)_16%,transparent)] px-2 py-0.5 text-[11.5px] font-semibold whitespace-nowrap text-accent min-[600px]:text-[12.5px]"
+          >
+            <RefreshCw className="size-3" /> Sync {pending}
+          </motion.span>
+        ) : null}
       </AnimatePresence>
     </button>
+  )
+}
+
+/** What the offline copy holds, and the offline changes waiting to sync. */
+function OfflineInfo({ onClose }: { onClose: () => void }): React.JSX.Element | null {
+  const engaged = useOfflineMode((s) => s.engaged)
+  const pending = useOfflineMode((s) => s.pending)
+  const ready = useLink((s) => s.state === 'ready')
+  const synced = mirror.meta?.syncedAt
+  if (!engaged && !pending && !synced) return null
+  return (
+    <div className={cn('flex items-start gap-3 rounded-2xl border p-3.5', engaged ? 'border-[color-mix(in_oklab,var(--accent)_35%,transparent)] bg-[color-mix(in_oklab,var(--accent)_7%,transparent)]' : 'border-line bg-white/[0.03]')}>
+      <span className={cn('grid size-9 shrink-0 place-items-center rounded-xl', engaged ? 'bg-grad text-white' : 'border border-line bg-white/[0.05] text-fg-2')}>{engaged ? <Smartphone className="size-4" /> : <CloudOff className="size-4" />}</span>
+      <div className="min-w-0 flex-1">
+        <div className="text-[13px] font-semibold">{engaged ? 'Offline — using this phone' : 'Offline copy'}</div>
+        <p className="mt-0.5 text-[11.5px] leading-relaxed text-fg-3">
+          {engaged
+            ? 'Stories, the composer, characters and settings keep working from the copy on this phone; text and stills are made here. Changes sync when your PC is back.'
+            : `Kept up to date${synced ? ` (last ${timeAgo(synced)})` : ''} so stories keep working if your PC goes away.`}
+        </p>
+        {pending > 0 && (
+          <Button
+            size="sm"
+            variant={ready ? 'primary' : 'secondary'}
+            className="mt-2.5"
+            icon={<RefreshCw className="size-3.5" />}
+            disabled={!ready}
+            onClick={() => {
+              onClose()
+              void reopen()
+            }}
+          >
+            {ready ? `Review ${pending} change${pending === 1 ? '' : 's'} from this phone` : `${pending} change${pending === 1 ? '' : 's'} waiting for your PC`}
+          </Button>
+        )}
+      </div>
+    </div>
   )
 }
 
@@ -100,6 +159,7 @@ export function LinkSheet({ open, onClose }: { open: boolean; onClose: () => voi
           <Info label="Paired" value={s.pairing?.pairedAt ? timeAgo(s.pairing.pairedAt) : '—'} />
           <Info label="Addresses" value={s.pairing?.endpoints.map((e) => e.replace(/^https?:\/\//, '')).join(', ') ?? '—'} wide />
         </div>
+        <OfflineInfo onClose={onClose} />
         <p className="text-[12px] leading-relaxed text-fg-3">
           Everything you do here runs on the PC and stays in its library.{' '}
           {s.pairing?.endpoints.some((e) => routeOf(e) === 'Internet')
@@ -164,6 +224,7 @@ export function LinkBanner({ onPair }: { onPair: () => void }): React.JSX.Elemen
   const downSince = useLink((s) => s.downSince)
   const name = useLink((s) => s.pcName)
   const error = useLink((s) => s.error)
+  const engaged = useOfflineMode((s) => s.engaged)
   const downFor = useDownFor()
   // Dismissals last for this outage (or this unpairing) only.
   const [dismissed, setDismissed] = useState<string | null>(null)
@@ -191,6 +252,15 @@ export function LinkBanner({ onPair }: { onPair: () => void }): React.JSX.Elemen
                 <span className="font-medium">Unpaired from {name || 'the PC'}</span>
                 <Button size="xs" variant="primary" icon={<ScanLine className="size-3" />} onClick={onPair}>
                   Pair again
+                </Button>
+                {close}
+              </>
+            ) : engaged ? (
+              <>
+                <Smartphone className="size-3.5 text-accent" />
+                <span className="font-medium">Offline — using this phone</span>
+                <Button size="xs" variant="ghost" onClick={() => link.kick()}>
+                  Retry
                 </Button>
                 {close}
               </>
