@@ -6,6 +6,7 @@ import { db } from '../../store'
 import { listAnthropicModels, streamAnthropic } from './anthropic'
 import { listOllamaModels, streamOllama } from './ollama'
 import { listOpenAiModels, streamOpenAi } from './openai'
+import { lmStudioLoad, lmStudioLoadState, prepareLmStudio } from './lmstudio'
 import { ThinkSplitter, type ThinkSink } from './think'
 import { llamaModels, llamaReady } from '../llama'
 
@@ -24,12 +25,15 @@ function connector(id: string): LlmConnector {
  */
 export async function runLlm(req: LlmRequest, sink: ThinkSink, signal: AbortSignal): Promise<LlmResult> {
   let c = connector(req.connectorId)
-  // Stitch's llama.cpp engine starts on demand (its port may change between runs).
+  // Stitch's llama.cpp engine starts on demand (its port may change between runs)
+  // with the requested model and at least the requested context.
   if (c.kind === 'llamacpp') {
-    await llamaReady()
+    await llamaReady({ model: req.model, contextLength: req.contextLength })
     c = connector(req.connectorId)
   }
   const key = getSecret(c.id)
+  // LM Studio: load the model with the requested context / load options first, then talk to that instance.
+  if (c.kind === 'lmstudio') req = { ...req, model: await prepareLmStudio(c, key, req, signal) }
   const splitter = new ThinkSplitter(sink)
   let native = ''
   const onDelta = (t: string): void => splitter.push(t)
@@ -127,6 +131,18 @@ export function registerLlm(): void {
   })
 
   handle('llm:complete', (req) => completeLlm(req))
+
+  handle('llm:loadState', async (id, model) => {
+    const c = connector(id)
+    if (c.kind !== 'lmstudio') return { connectorId: id, model, state: 'unsupported' as const }
+    return lmStudioLoadState(c, getSecret(c.id), model)
+  })
+
+  handle('llm:load', async (id, model, target) => {
+    const c = connector(id)
+    if (c.kind !== 'lmstudio') return { connectorId: id, model, state: 'unsupported' as const }
+    return lmStudioLoad(c, getSecret(c.id), model, target)
+  })
 
   handle('llm:abort', (requestId) => {
     active.get(requestId)?.abort()

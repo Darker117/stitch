@@ -11,6 +11,7 @@ import { registerConnectors, seedConnectors } from './services/connectors'
 import { registerEditor } from './services/editor'
 import { registerLlm } from './services/llm'
 import { registerModels } from './services/models'
+import { registerGgufHub } from './services/models/gguf-hub'
 import { registerSkills } from './services/skills'
 import { registerScripts } from './services/scripts'
 import { registerSystem } from './services/system'
@@ -206,6 +207,7 @@ void app.whenReady().then(() => {
   registerScripts()
   registerEditor()
   registerModels()
+  registerGgufHub()
   registerUpdater()
   registerWeb()
   registerRemote()

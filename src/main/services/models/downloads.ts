@@ -391,7 +391,7 @@ export function catalogDest(f: CatalogFile, base?: string): string {
 }
 
 /** Queue a Hugging Face file to an exact destination (e.g. a GGUF for the llama.cpp text engine). */
-export function startHubFile(f: { repo: string; path: string; revision?: string; size?: number; sha256?: string; dest: string; folder: string; label?: string }, onDone: () => void): DownloadState {
+export function startHubFile(f: { repo: string; path: string; revision?: string; size?: number; sha256?: string; dest: string; folder: string; label?: string; group?: string }, onDone: () => void): DownloadState {
   const existing = downloadFor(f.dest)
   if (existing) return existing
   if (existsSync(f.dest)) throw new Error(`${f.path.split('/').pop()} is already downloaded.`)
@@ -404,7 +404,8 @@ export function startHubFile(f: { repo: string; path: string; revision?: string;
     status: 'queued',
     path: f.dest,
     startedAt: Date.now(),
-    source: 'huggingface'
+    source: 'huggingface',
+    group: f.group
   }
   return enqueue(state, { dest: f.dest, size: f.size || undefined, sha256: f.sha256, open: (signal, offset) => openHf(f.repo, f.path, f.revision, signal, offset) }, () => undefined, onDone)
 }

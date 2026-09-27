@@ -1,21 +1,25 @@
-import { useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useLocation, useNavigate, useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { AudioLines, CheckSquare, Clapperboard, FolderOpen, ImageIcon, Layers, ListChecks, SlidersHorizontal, Sparkles, Trash2, Upload, X } from 'lucide-react'
-import type { Asset, AssetKind } from '@shared/types'
+import { AudioLines, Clapperboard, ImageIcon, ListChecks, SlidersHorizontal, Sparkles, Upload } from 'lucide-react'
+import type { Asset, AssetKind, ID, Project } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { useCompact } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { Page, PageHeader } from '@/components/shell/page'
-import { AssetLightbox, AssetThumb, DropZone, importFiles, ACCEPT } from '@/components/media'
+import { AssetLightbox, DropZone, importFiles, ACCEPT } from '@/components/media'
 import { Button, Chip, IconButton } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/controls'
 import { SearchField } from '@/components/ui/input'
 import { EmptyState } from '@/components/ui/misc'
-import { Dialog, Menu, MenuItem, MenuSeparator, Select } from '@/components/ui/overlay'
-import { db, useCollection } from '@/stores/db'
-import { toast } from '@/stores/toast'
+import { Dialog, Select } from '@/components/ui/overlay'
+import { db, useCollection, useCollectionLoaded } from '@/stores/db'
+import { toast, useToasts } from '@/stores/toast'
+import { DeleteDialog } from './DeleteDialog'
+import { SelectionBar } from './SelectionBar'
+import { buildTiles, tileIds, type Tile } from './stacks'
+import { AssetTile, StackHeader, StackTile, type SelectState } from './Tiles'
 
 type KindFilter = 'all' | AssetKind
 type SourceFilter = 'all' | Asset['source']
@@ -27,6 +31,8 @@ const SOURCES: { value: SourceFilter; label: string }[] = [
   { value: 'edited', label: 'Studio exports' },
   { value: 'imported', label: 'Imported' }
 ]
+
+const items = (n: number): string => `${n} ${n === 1 ? 'item' : 'items'}`
 
 /** Phone: source + character filters as a bottom sheet of chips. */
 function FilterSheet({
@@ -67,7 +73,7 @@ function FilterSheet({
           </Button>
           <div className="flex-1" />
           <Button variant="primary" className="h-10 px-5" onClick={onClose}>
-            Show {results} {results === 1 ? 'item' : 'items'}
+            Show {items(results)}
           </Button>
         </>
       }
@@ -103,22 +109,35 @@ function FilterSheet({
   )
 }
 
+/** Where the page scrolls (the shell's scrolling page body). */
+function scroller(el: HTMLElement | null): HTMLElement | null {
+  return (el?.closest('.overflow-y-auto') as HTMLElement | null) ?? null
+}
+
 export function AssetsPage(): React.JSX.Element {
   const assets = useCollection('assets')
   const projects = useCollection('projects')
   const characters = useCollection('characters')
+  const flows = useCollection('flows')
+  const assetsLoaded = useCollectionLoaded('assets')
+  const charactersLoaded = useCollectionLoaded('characters')
+  const flowsLoaded = useCollectionLoaded('flows')
+  const loaded = assetsLoaded && charactersLoaded && flowsLoaded
   const navigate = useNavigate()
+  const location = useLocation()
+  const [params, setParams] = useSearchParams()
   const compact = useCompact()
   const [kind, setKind] = useState<KindFilter>('all')
   const [source, setSource] = useState<SourceFilter>('all')
   const [character, setCharacter] = useState<string>('all')
   const [q, setQ] = useState('')
-  const [selected, setSelected] = useState<string[]>([])
-  // Phone: explicit selection mode (entered from the toolbar or by long-pressing a tile).
-  const [selectMode, setSelectMode] = useState(false)
   const [filters, setFilters] = useState(false)
   const [lightbox, setLightbox] = useState<string | null>(null)
-  const press = useRef<{ timer?: ReturnType<typeof setTimeout>; fired: boolean }>({ fired: false })
+  // The delete dialog keeps its items while it animates out.
+  const [confirm, setConfirm] = useState<{ ids: ID[]; before: Asset[] }>({ ids: [], before: [] })
+  const [confirmOpen, setConfirmOpen] = useState(false)
+  const root = useRef<HTMLDivElement>(null)
+  const gridScroll = useRef(0)
 
   const list = useMemo(() => {
     const t = q.trim().toLowerCase()
@@ -131,14 +150,125 @@ export function AssetsPage(): React.JSX.Element {
     )
   }, [assets, kind, source, character, q])
 
-  const selecting = selected.length > 0 || selectMode
-  const toggle = (id: string): void => setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]))
-  const clearSelection = (): void => {
-    setSelected([])
-    setSelectMode(false)
-  }
-  const filtered = source !== 'all' || character !== 'all'
+  // Character renders collapse into one stack per character — unless the list is already one character's.
+  const { tiles, stacks } = useMemo(() => buildTiles(list, characters, flows, character === 'all'), [list, characters, flows, character])
 
+  // An opened stack lives in the URL (?stack=…) so Back — and the phone's back button — close it.
+  const focus = params.get('stack')
+  const focused = focus ? stacks.get(focus) : undefined
+  const openStack = (key: string): void => {
+    gridScroll.current = scroller(root.current)?.scrollTop ?? 0
+    setParams({ stack: key }, { state: { stack: true } })
+  }
+  const closeStack = (): void => {
+    if ((location.state as { stack?: boolean } | null)?.stack) navigate(-1)
+    else setParams({}, { replace: true })
+  }
+  useEffect(() => {
+    // The stack emptied out or a filter split it up: back to the grid.
+    if (loaded && focus && !focused) setParams({}, { replace: true })
+  }, [loaded, focus, focused, setParams])
+
+  const viewTiles: Tile[] = useMemo(() => (focused ? focused.items.map((a) => ({ key: a.id, asset: a })) : tiles), [focused, tiles])
+  const viewIds = useMemo(() => viewTiles.flatMap(tileIds), [viewTiles])
+
+  // ─── Selection ──────────────────────────────────────────────────────────────
+  // A Set keeps click order (a Studio cut follows it). Only items the filters still show count.
+  const [sel, setSel] = useState<ReadonlySet<ID>>(() => new Set())
+  // Explicit selection mode: the Select button or a long-press, before anything is picked.
+  const [selectMode, setSelectMode] = useState(false)
+  const anchor = useRef<number | null>(null)
+  const press = useRef<{ timer?: ReturnType<typeof setTimeout>; fired: boolean }>({ fired: false })
+  const listIds = useMemo(() => new Set(list.map((a) => a.id)), [list])
+  const selected = useMemo(() => [...sel].filter((id) => listIds.has(id)), [sel, listIds])
+  const selecting = selectMode || selected.length > 0
+  const allInView = viewIds.length > 0 && viewIds.every((id) => sel.has(id))
+  useEffect(() => {
+    anchor.current = null
+  }, [focus])
+
+  const setMany = (ids: ID[], on: boolean): void =>
+    setSel((s) => {
+      const next = new Set(s)
+      for (const id of ids) {
+        if (on) next.add(id)
+        else next.delete(id)
+      }
+      return next
+    })
+  const toggleTile = (ids: ID[]): void => setMany(ids, !ids.every((id) => sel.has(id)))
+  const stateOf = (ids: ID[]): SelectState => {
+    const n = ids.reduce((k, id) => k + (sel.has(id) ? 1 : 0), 0)
+    return n === 0 ? 'none' : n === ids.length ? 'all' : 'some'
+  }
+  const selectAll = (): void => setMany(viewIds, true)
+  const clearSelection = (): void => {
+    setSel(new Set())
+    setSelectMode(false)
+    anchor.current = null
+  }
+
+  const onTileClick = (i: number, tile: Tile, e: React.MouseEvent): void => {
+    const ids = tileIds(tile)
+    if (e.shiftKey && !compact) {
+      // Range from the last clicked tile (stacks bring all their items).
+      const from = anchor.current ?? i
+      setMany(viewTiles.slice(Math.min(from, i), Math.max(from, i) + 1).flatMap(tileIds), true)
+      anchor.current ??= i
+      return
+    }
+    if (e.ctrlKey || e.metaKey || selecting) {
+      toggleTile(ids)
+      anchor.current = i
+      return
+    }
+    anchor.current = i
+    if (tile.stack) openStack(tile.stack.key)
+    else setLightbox(tile.asset.id)
+  }
+  const onTileToggle = (i: number, tile: Tile, e: React.MouseEvent): void => {
+    if (e.shiftKey && !compact && anchor.current !== null) return onTileClick(i, tile, e)
+    toggleTile(tileIds(tile))
+    anchor.current = i
+  }
+
+  // Touch long-press on a tile starts selecting with it.
+  const pressStart = (e: React.PointerEvent, ids: ID[]): void => {
+    if (!compact || e.pointerType !== 'touch') return
+    press.current.fired = false
+    clearTimeout(press.current.timer)
+    press.current.timer = setTimeout(() => {
+      press.current.fired = true
+      setSelectMode(true)
+      setMany(ids, true)
+      navigator.vibrate?.(8)
+    }, 450)
+  }
+  const pressEnd = (): void => clearTimeout(press.current.timer)
+
+  // Keyboard: Ctrl/⌘+A selects everything in view, Esc leaves selection (then an opened stack).
+  const keys = useRef({ selectAll, clearSelection, closeStack, selecting, focused: !!focused, lightbox: !!lightbox })
+  keys.current = { selectAll, clearSelection, closeStack, selecting, focused: !!focused, lightbox: !!lightbox }
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      const k = keys.current
+      const t = e.target
+      if (e.defaultPrevented || k.lightbox || (t instanceof Element && t.closest('input, textarea, select, [contenteditable="true"]'))) return
+      if (document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')) return
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault()
+        k.selectAll()
+      } else if (e.key === 'Escape' && (k.selecting || k.focused)) {
+        e.preventDefault()
+        if (k.selecting) k.clearSelection()
+        else k.closeStack()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  // ─── Actions ────────────────────────────────────────────────────────────────
   const toTimeline = async (): Promise<void> => {
     const chosen = selected.map((id) => db.get('assets', id)).filter((a): a is Asset => !!a)
     const now = Date.now()
@@ -147,7 +277,7 @@ export function AssetsPage(): React.JSX.Element {
     let t = 0
     let ta = 0
     const clips = chosen.map((a, i) => {
-      const dur = a.kind === 'image' ? 4 : a.duration ?? 4
+      const dur = a.kind === 'image' ? 4 : (a.duration ?? 4)
       const onAudio = a.kind === 'audio'
       const start = onAudio ? ta : t
       if (onAudio) ta += dur
@@ -158,18 +288,47 @@ export function AssetsPage(): React.JSX.Element {
     await db.put('timelines', tl)
     navigate(`/studio/${tl.id}`)
   }
-  const addToProject = async (p: { id: string; name: string }): Promise<void> => {
+  const addToProject = async (p: Project): Promise<void> => {
     for (const id of selected) await db.patch('assets', id, { projectId: p.id })
-    toast.success(`Added to ${p.name}`)
+    toast.success(`Added ${items(selected.length)} to ${p.name}`)
     clearSelection()
   }
   const showSelected = (): void => {
-    if (selected[0]) void invoke('sys:showInFolder', db.get('assets', selected[0])!.path)
+    const a = selected[0] ? db.get('assets', selected[0]) : undefined
+    if (a) void invoke('sys:showInFolder', a.path)
   }
-  const deleteSelected = async (fromDisk: boolean): Promise<void> => {
-    for (const id of selected) await invoke('assets:delete', id, fromDisk)
-    if (fromDisk) toast.info(`Deleted ${selected.length} item${selected.length === 1 ? '' : 's'}`)
+  const restore = async (docs: Asset[]): Promise<void> => {
+    for (const d of docs) await db.put('assets', d)
+    toast.success(`${items(docs.length)} back in your library`)
+  }
+  const removed = (before: Asset[], res: { deleted: number; kept: number }): void => {
+    const n = res.deleted + res.kept
+    useToasts.getState().push({
+      title: `Removed ${items(n)} from your library`,
+      body: 'The files stay on disk.',
+      action: before.length ? { label: 'Undo', run: () => void restore(before) } : undefined,
+      ms: 8000
+    })
+  }
+  const removeSelected = async (): Promise<void> => {
+    const ids = selected
+    const before = ids.map((id) => db.get('assets', id)).filter((a): a is Asset => !!a)
+    const res = await invoke('assets:deleteMany', ids, false)
     clearSelection()
+    removed(before, res)
+  }
+  const askDelete = (): void => {
+    const ids = selected
+    setConfirm({ ids, before: ids.map((id) => db.get('assets', id)).filter((a): a is Asset => !!a) })
+    setConfirmOpen(true)
+  }
+  const onDeleted = (res: { deleted: number; kept: number }, files: boolean): void => {
+    const before = confirm.before
+    setConfirmOpen(false)
+    clearSelection()
+    if (!files) return removed(before, res)
+    if (!res.deleted) toast.success(`Removed ${items(res.kept)} from your library`, 'In use — they keep working where they’re used.')
+    else toast.info(`Deleted ${items(res.deleted)}`, res.kept ? `${res.kept} in use ${res.kept === 1 ? 'was' : 'were'} only removed from your library and keep${res.kept === 1 ? 's' : ''} working.` : undefined)
   }
 
   const importAssets = async (): Promise<void> => {
@@ -180,26 +339,24 @@ export function AssetsPage(): React.JSX.Element {
     }
   }
 
-  // Touch long-press on a tile starts selecting with that tile.
-  const pressStart = (e: React.PointerEvent, id: string): void => {
-    if (!compact || e.pointerType !== 'touch') return
-    press.current.fired = false
-    clearTimeout(press.current.timer)
-    press.current.timer = setTimeout(() => {
-      press.current.fired = true
-      setSelectMode(true)
-      setSelected((s) => (s.includes(id) ? s : [...s, id]))
-      navigator.vibrate?.(8)
-    }, 450)
-  }
-  const pressEnd = (): void => clearTimeout(press.current.timer)
-
   const kindItems = [
     { value: 'all' as const, label: 'All', count: assets.length },
     { value: 'image' as const, label: 'Images', icon: compact ? undefined : <ImageIcon /> },
     { value: 'video' as const, label: 'Videos', icon: compact ? undefined : <Clapperboard /> },
     { value: 'audio' as const, label: 'Audio', icon: compact ? undefined : <AudioLines /> }
   ]
+  const filtered = source !== 'all' || character !== 'all'
+  const selectButton = (
+    <IconButton
+      label={selecting ? 'Done selecting' : 'Select'}
+      variant="secondary"
+      active={selecting}
+      className={compact ? 'size-10 rounded-[10px]' : 'size-9 rounded-[10px]'}
+      onClick={() => (selecting ? clearSelection() : setSelectMode(true))}
+    >
+      <ListChecks className="size-4" />
+    </IconButton>
+  )
 
   return (
     <Page>
@@ -210,17 +367,18 @@ export function AssetsPage(): React.JSX.Element {
           compact ? (
             <>
               <SearchField value={q} onChange={setQ} placeholder="Search assets" className="min-w-0 flex-1 [&_input]:h-10" />
-              <IconButton label={selectMode ? 'Done selecting' : 'Select'} variant="secondary" active={selectMode} className="size-10 rounded-[10px]" onClick={() => (selecting ? clearSelection() : setSelectMode(true))}>
-                <ListChecks className="size-4" />
-              </IconButton>
+              {selectButton}
               <Button className="h-10" icon={<Upload className="size-3.5" />} onClick={() => void importAssets()}>
                 Import
               </Button>
             </>
           ) : (
-            <Button icon={<Upload className="size-3.5" />} onClick={() => void importAssets()}>
-              Import
-            </Button>
+            <>
+              {selectButton}
+              <Button icon={<Upload className="size-3.5" />} onClick={() => void importAssets()}>
+                Import
+              </Button>
+            </>
           )
         }
       />
@@ -245,176 +403,100 @@ export function AssetsPage(): React.JSX.Element {
         )}
       </div>
 
-      <DropZone kinds={['image', 'video', 'audio']} onAssets={(a) => a.length && toast.success(`Imported ${a.length}`)} className={cn('min-h-[60vh] px-8 py-6 max-md:px-4 max-md:py-4', selecting && 'max-md:pb-36')}>
-        {list.length ? (
-          <motion.div layout className="columns-5 gap-3 [&>*]:mb-3 max-md:columns-2 max-md:gap-2.5 max-md:[&>*]:mb-2.5 min-[440px]:max-md:columns-3">
-            <AnimatePresence initial={false}>
-              {list.map((a, i) => (
-                <motion.div
-                  key={a.id}
-                  layout
-                  initial={{ opacity: 0, y: 12 }}
-                  animate={{ opacity: 1, y: 0, transition: { duration: 0.45, ease, delay: Math.min(i, 15) * 0.02 } }}
-                  exit={{ opacity: 0, scale: 0.95 }}
-                  className="break-inside-avoid"
-                >
-                  <div
-                    draggable={!compact}
-                    onDragStart={(e) => e.dataTransfer.setData('application/x-stitch-asset', a.id)}
-                    onPointerDown={(e) => pressStart(e, a.id)}
-                    onPointerUp={pressEnd}
-                    onPointerLeave={pressEnd}
-                    onPointerCancel={pressEnd}
-                    onContextMenu={compact ? (e) => e.preventDefault() : undefined}
-                    onClickCapture={(e) => {
-                      // The tap that ends a long-press must not also toggle / open the tile.
-                      if (press.current.fired) {
-                        press.current.fired = false
-                        e.stopPropagation()
-                      }
-                    }}
-                    style={{ aspectRatio: a.kind === 'audio' ? '16 / 8' : a.width && a.height ? `${a.width} / ${a.height}` : '1 / 1' }}
-                  >
-                    <AssetThumb asset={a} className="size-full" selected={selected.includes(a.id)} onClick={() => (selecting ? toggle(a.id) : setLightbox(a.id))}>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          toggle(a.id)
-                        }}
-                        className={cn(
-                          'absolute top-2 left-2 grid size-5 place-items-center rounded-md border border-white/40 bg-black/40 text-white backdrop-blur transition',
-                          selected.includes(a.id) ? 'opacity-0' : 'opacity-0 group-hover:opacity-100',
-                          selecting && !selected.includes(a.id) && 'max-md:opacity-100'
-                        )}
-                        title="Select"
-                      />
-                    </AssetThumb>
-                  </div>
+      <DropZone kinds={['image', 'video', 'audio']} onAssets={(a) => a.length && toast.success(`Imported ${a.length}`)} className={cn('min-h-[60vh] px-8 py-6 max-md:px-4 max-md:py-4', selecting && 'pb-24 max-md:pb-44')}>
+        <div ref={root}>
+          <AnimatePresence
+            mode="wait"
+            initial={false}
+            onExitComplete={() => {
+              // Swap views while nothing shows: an opened stack starts at the top, the grid comes back where it was.
+              const el = scroller(root.current)
+              if (el) el.scrollTop = focus ? 0 : gridScroll.current
+            }}
+          >
+            <motion.div
+              key={focused ? focused.key : 'grid'}
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0, transition: { duration: 0.35, ease } }}
+              exit={{ opacity: 0, y: -6, transition: { duration: 0.16, ease } }}
+            >
+              {focused && <StackHeader stack={focused} onBack={closeStack} />}
+              {viewTiles.length ? (
+                <motion.div layout className="columns-5 gap-3 select-none [&>*]:mb-3 max-md:columns-2 max-md:gap-2.5 max-md:[&>*]:mb-2.5 min-[440px]:max-md:columns-3">
+                  <AnimatePresence>
+                    {viewTiles.map((t, i) => {
+                      const ids = tileIds(t)
+                      const state = stateOf(ids)
+                      // An opened stack deals its cards out; the grid just rises in.
+                      const tilt = focused ? (i % 2 ? 2.5 : -2.5) : 0
+                      return (
+                        <motion.div
+                          key={t.key}
+                          layout
+                          initial={{ opacity: 0, y: focused ? 22 : 12, scale: focused ? 0.94 : 1, rotate: tilt }}
+                          animate={{ opacity: 1, y: 0, scale: 1, rotate: 0, transition: { ...spring, opacity: { duration: 0.35, ease }, delay: Math.min(i, 15) * (focused ? 0.03 : 0.02) } }}
+                          exit={{ opacity: 0, scale: 0.94, transition: { duration: 0.2, ease } }}
+                          className="break-inside-avoid"
+                        >
+                          <div
+                            draggable={!compact && !!t.asset}
+                            onDragStart={(e) => t.asset && e.dataTransfer.setData('application/x-stitch-asset', t.asset.id)}
+                            onPointerDown={(e) => pressStart(e, ids)}
+                            onPointerUp={pressEnd}
+                            onPointerLeave={pressEnd}
+                            onPointerCancel={pressEnd}
+                            onContextMenu={compact ? (e) => e.preventDefault() : undefined}
+                            onClickCapture={(e) => {
+                              // The tap that ends a long-press must not also toggle / open the tile.
+                              if (press.current.fired) {
+                                press.current.fired = false
+                                e.stopPropagation()
+                              }
+                            }}
+                          >
+                            {t.stack ? (
+                              <StackTile
+                                stack={t.stack}
+                                state={state}
+                                picked={ids.filter((id) => sel.has(id)).length}
+                                selecting={selecting}
+                                onClick={(e) => onTileClick(i, t, e)}
+                                onToggle={(e) => onTileToggle(i, t, e)}
+                              />
+                            ) : (
+                              <AssetTile asset={t.asset} selected={state === 'all'} selecting={selecting} onClick={(e) => onTileClick(i, t, e)} onToggle={(e) => onTileToggle(i, t, e)} />
+                            )}
+                          </div>
+                        </motion.div>
+                      )
+                    })}
+                  </AnimatePresence>
                 </motion.div>
-              ))}
-            </AnimatePresence>
-          </motion.div>
-        ) : (
-          <EmptyState
-            icon={<Sparkles />}
-            title={assets.length ? 'Nothing matches' : 'Your library is empty'}
-            body={assets.length ? 'Try another filter.' : compact ? 'Generate something, or tap Import to add files.' : 'Generate something, or drop files here to import them.'}
-          />
-        )}
+              ) : (
+                <EmptyState
+                  icon={<Sparkles />}
+                  title={assets.length ? 'Nothing matches' : 'Your library is empty'}
+                  body={assets.length ? 'Try another filter.' : compact ? 'Generate something, or tap Import to add files.' : 'Generate something, or drop files here to import them.'}
+                />
+              )}
+            </motion.div>
+          </AnimatePresence>
+        </div>
       </DropZone>
 
-      <AnimatePresence>
-        {selecting &&
-          (compact ? (
-            <motion.div
-              initial={{ y: 40, opacity: 0 }}
-              animate={{ y: 0, opacity: 1 }}
-              exit={{ y: 40, opacity: 0 }}
-              transition={spring}
-              className="glass-strong fixed inset-x-2.5 bottom-2.5 z-40 rounded-[20px] p-2 shadow-[var(--shadow-pop)]"
-            >
-              <div className="flex items-center gap-2 pb-2 pl-2.5">
-                <CheckSquare className="size-4 text-accent" />
-                <span className="text-[13px] font-medium">{selected.length ? `${selected.length} selected` : 'Tap items to select'}</span>
-                <div className="flex-1" />
-                {list.length > 0 && (
-                  <button
-                    onClick={() => setSelected(selected.length === list.length ? [] : list.map((a) => a.id))}
-                    className="h-9 rounded-lg px-2.5 text-[12px] font-semibold text-accent transition active:bg-white/10"
-                  >
-                    {selected.length === list.length ? 'Select none' : 'Select all'}
-                  </button>
-                )}
-                <IconButton label="Done selecting" className="size-9" onClick={clearSelection}>
-                  <X className="size-4" />
-                </IconButton>
-              </div>
-              <div className="flex gap-1.5 [&>*]:h-auto [&>*]:min-w-0 [&>*]:flex-1 [&>*]:flex-col [&>*]:gap-1 [&>*]:py-2.5 [&>*]:text-[11px]">
-                <Button size="sm" disabled={!selected.length} icon={<Clapperboard className="size-4" />} onClick={() => void toTimeline()}>
-                  Studio cut
-                </Button>
-                {projects.length > 0 && (
-                  <Menu
-                    side="top"
-                    trigger={
-                      <Button size="sm" disabled={!selected.length} icon={<Layers className="size-4" />}>
-                        Project
-                      </Button>
-                    }
-                  >
-                    {projects.map((p) => (
-                      <MenuItem key={p.id} onSelect={() => void addToProject(p)}>
-                        {p.name}
-                      </MenuItem>
-                    ))}
-                  </Menu>
-                )}
-                <Button size="sm" disabled={!selected.length} icon={<FolderOpen className="size-4" />} onClick={showSelected}>
-                  Open
-                </Button>
-                <Menu
-                  side="top"
-                  align="end"
-                  trigger={
-                    <Button size="sm" variant="danger" disabled={!selected.length} icon={<Trash2 className="size-4" />}>
-                      Delete
-                    </Button>
-                  }
-                >
-                  <MenuItem danger icon={<Trash2 />} onSelect={() => void deleteSelected(true)}>
-                    Delete files from disk
-                  </MenuItem>
-                  <MenuSeparator />
-                  <MenuItem onSelect={() => void deleteSelected(false)}>Remove from library only</MenuItem>
-                </Menu>
-              </div>
-            </motion.div>
-          ) : (
-            <motion.div initial={{ y: 40, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 40, opacity: 0 }} transition={spring} className="glass-strong fixed bottom-5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 rounded-2xl p-2 pl-4 shadow-[var(--shadow-pop)]">
-              <CheckSquare className="size-4 text-accent" />
-              <span className="mr-2 text-[12.5px] font-medium">{selected.length} selected</span>
-              <Button size="sm" icon={<Clapperboard className="size-3.5" />} onClick={() => void toTimeline()}>
-                New Studio cut
-              </Button>
-              {projects.length > 0 && (
-                <Menu
-                  side="top"
-                  trigger={
-                    <Button size="sm" icon={<Layers className="size-3.5" />}>
-                      Add to project
-                    </Button>
-                  }
-                >
-                  {projects.map((p) => (
-                    <MenuItem key={p.id} onSelect={() => void addToProject(p)}>
-                      {p.name}
-                    </MenuItem>
-                  ))}
-                </Menu>
-              )}
-              <Button size="sm" icon={<FolderOpen className="size-3.5" />} onClick={showSelected}>
-                Show
-              </Button>
-              <Menu
-                side="top"
-                trigger={
-                  <Button size="sm" variant="danger" icon={<Trash2 className="size-3.5" />}>
-                    Delete
-                  </Button>
-                }
-              >
-                <MenuItem danger icon={<Trash2 />} onSelect={() => void deleteSelected(true)}>
-                  Delete files from disk
-                </MenuItem>
-                <MenuSeparator />
-                <MenuItem onSelect={() => void deleteSelected(false)}>Remove from library only</MenuItem>
-              </Menu>
-              <button onClick={clearSelection} className="grid size-8 place-items-center rounded-lg text-fg-3 hover:bg-white/10 hover:text-fg">
-                <X className="size-4" />
-              </button>
-            </motion.div>
-          ))}
-      </AnimatePresence>
+      <SelectionBar
+        open={selecting}
+        compact={compact}
+        count={selected.length}
+        viewCount={viewIds.length}
+        allInView={allInView}
+        projects={projects}
+        onSelectAll={selectAll}
+        onSelectNone={() => setMany(viewIds, false)}
+        onClose={clearSelection}
+        actions={{ onCut: () => void toTimeline(), onProject: (p) => void addToProject(p), onReveal: showSelected, onRemove: () => void removeSelected(), onDelete: askDelete }}
+      />
+      <DeleteDialog ids={confirm.ids} open={confirmOpen} onClose={() => setConfirmOpen(false)} onDone={onDeleted} />
       <FilterSheet open={filters} onClose={() => setFilters(false)} source={source} setSource={setSource} character={character} setCharacter={setCharacter} results={list.length} />
       <AssetLightbox assetId={lightbox} onClose={() => setLightbox(null)} />
     </Page>

@@ -1,49 +1,38 @@
-// Settings → Computers → Text engine: Stitch's llama.cpp, with layers spread over this PC's GPUs and
-// linked PCs' GPUs. The running server appears in every model picker as "llama.cpp".
+// Settings → Text engine: Stitch's llama.cpp. Every GGUF on this PC is a model under "llama.cpp" in
+// the pickers; a chat that asks for another one loads it on demand. Engine (models, placement
+// plan, loading rules), Hardware (GPUs, priority, strategy, resource monitor) and Runtime (builds).
 import { useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { Check, Download, FolderOpen, MessageSquareText, Play, RefreshCw, ScrollText, Search, Square, Zap } from 'lucide-react'
-import type { GgufFile, LlamaDevice } from '@shared/ipc'
+import { BrainCircuit, ChevronRight, Download, FolderOpen, Layers, Play, RefreshCw, RotateCcw, ScrollText, Search, ShieldCheck, Square, Timer, Zap } from 'lucide-react'
+import type { GgufFile } from '@shared/ipc'
+import { llamaLoadSig } from '@shared/llama'
+import type { AppSettings } from '@shared/types'
 import { errorText, invoke, on } from '@/lib/api'
 import { cn, formatBytes } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { isPhone } from '@/lib/platform'
 import { Button, IconButton } from '@/components/ui/button'
-import { SwitchRow } from '@/components/ui/controls'
+import { Segmented, SwitchRow, Tabs } from '@/components/ui/controls'
 import { Input } from '@/components/ui/input'
 import { Badge, Field, ProgressBar, SectionTitle, Spinner, StatusDot } from '@/components/ui/misc'
 import { Dialog, Select } from '@/components/ui/overlay'
-import { useLlama } from '@/stores/cluster'
+import { useClusterLive, useLlama } from '@/stores/cluster'
 import { useAppSettings, useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
+import { ctxLabel, PlanView, useCountdown, usePlan } from '../engine/common'
+import { EngineHardware } from '../engine/EngineHardware'
+import { EngineRuntime } from '../engine/EngineRuntime'
 
-const CONTEXTS = [2048, 4096, 8192, 16384, 32768, 65536, 131072]
-
-/** Split preview: one segment per device, sized by its share of the layers. */
-function SplitBar({ parts }: { parts: { key: string; label: string; share: number }[] }): React.JSX.Element {
-  return (
-    <div className="space-y-1.5">
-      <div className="flex h-2 overflow-hidden rounded-full bg-white/[0.06]">
-        {parts.map((p, i) => (
-          <motion.div
-            key={p.key}
-            layout
-            transition={spring}
-            className="h-full border-r border-bg last:border-r-0"
-            style={{ flexGrow: p.share, flexBasis: 0, background: i % 2 ? 'var(--accent-2)' : 'var(--accent)', opacity: 0.55 + 0.45 * ((i + 1) / parts.length) }}
-          />
-        ))}
-      </div>
-      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-fg-3">
-        {parts.map((p) => (
-          <span key={p.key} className="tabular-nums">
-            {p.label} {Math.round(p.share * 100)}%
-          </span>
-        ))}
-      </div>
-    </div>
-  )
-}
+const CONTEXTS = [2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144]
+const IDLE = [0, 5, 10, 15, 30, 60]
+type Guard = NonNullable<AppSettings['llama']['guardrail']>
+const GUARDS: { value: Guard; label: string; help: string }[] = [
+  { value: 'strict', label: 'Strict', help: 'Loads only what fits the free VRAM plus most of the free RAM, with headroom left for everything else.' },
+  { value: 'balanced', label: 'Balanced', help: 'Loads what fits the free VRAM plus the free RAM.' },
+  { value: 'relaxed', label: 'Relaxed', help: 'Also counts RAM other apps could give back — Windows pages them out, which can make the PC sluggish.' },
+  { value: 'off', label: 'Off', help: 'No checks. A model far too big for this PC can freeze it.' }
+]
 
 function HfDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }): React.JSX.Element {
   const [repo, setRepo] = useState('Qwen/Qwen2.5-1.5B-Instruct-GGUF')
@@ -97,57 +86,43 @@ function HfDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boo
   )
 }
 
-export function TextEngine(): React.JSX.Element {
+const stateLabel = (s: string | undefined): string =>
+  s === 'running' ? 'Loaded' : s === 'installing' ? 'Installing llama.cpp' : s === 'starting' ? 'Loading' : s === 'error' ? 'Stopped with an error' : s === 'missing' ? 'Not installed yet' : 'No model loaded'
+
+function EngineTab({ onLayers }: { onLayers: (n: number | undefined) => void }): React.JSX.Element {
   const settings = useAppSettings()
   const update = useSettings((s) => s.update)
   const llama = useLlama()
   const cfg = settings.llama
   const [models, setModels] = useState<GgufFile[]>([])
-  const [devices, setDevices] = useState<LlamaDevice[]>([])
   const [hf, setHf] = useState(false)
   const [logs, setLogs] = useState<string[] | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState<string | null>(null)
+  const plan = usePlan(cfg.model, cfg.ctx, llama)
+  const unloadIn = useCountdown(llama?.unloadAt)
+  useEffect(() => onLayers(plan?.model?.layers), [plan?.model?.layers])
 
   const loadModels = (refresh = false): void => void invoke('llama:models', refresh).then(setModels)
   useEffect(() => {
     loadModels(true)
-    void invoke('llama:devices').then(setDevices)
-    const t = setInterval(() => void invoke('llama:devices').then(setDevices), 5000)
     // A finished GGUF download shows up in the list.
-    const off = on('download:progress', (d) => d.status === 'done' && d.folder === 'llm' && loadModels(true))
-    return () => {
-      clearInterval(t)
-      off()
-    }
+    return on('download:progress', (d) => d.status === 'done' && d.folder === 'llm' && loadModels(true))
   }, [])
 
   const running = llama?.state === 'running'
   const working = llama?.state === 'starting' || llama?.state === 'installing'
-  const chosen = devices.filter((d) => cfg.devices.includes(d.key))
-  const custom = !!cfg.split && Object.values(cfg.split).some((v) => v > 0)
-  const preview = useMemo(() => {
-    const w = chosen.map((d) => {
-      const c = cfg.split?.[d.key]
-      return c && c > 0 ? c : Math.max(0.5, d.memFree / 2 ** 30)
-    })
-    const sum = w.reduce((a, b) => a + b, 0) || 1
-    return chosen.map((d, i) => ({ key: d.key, label: `${d.label}${d.pc === 'This PC' ? '' : ` (${d.pc})`}`, share: w[i] / sum }))
-  }, [chosen, cfg.split])
-  const shown = running && llama?.devices?.length ? llama.devices.map((d) => ({ key: d.key, label: d.label, share: d.split })) : preview
+  const loadedPath = running || working ? llama?.model : undefined
+  // Placement settings changed since this model loaded.
+  const stale = running && !!llama?.sig && llama.sig !== llamaLoadSig(cfg)
 
-  const toggle = (key: string): void => void update({ llama: { devices: cfg.devices.includes(key) ? cfg.devices.filter((k) => k !== key) : [...cfg.devices, key] } })
-  const setWeight = (key: string, v: number): void => void update({ llama: { split: { [key]: v } } })
-  const autoSplit = (): void => void update({ llama: { split: Object.fromEntries(Object.keys(cfg.split ?? {}).map((k) => [k, 0])) } })
-
-  const start = async (): Promise<void> => {
-    setBusy(true)
+  const load = async (model?: string, ctx?: number): Promise<void> => {
+    setBusy(model ?? 'default')
     try {
-      await invoke('llama:start')
-      toast.success('Text engine running', 'Pick “llama.cpp” in any model picker.')
+      await invoke('llama:load', { model, ctx })
     } catch (err) {
       toast.error('Text engine', errorText(err))
     } finally {
-      setBusy(false)
+      setBusy(null)
     }
   }
 
@@ -161,19 +136,17 @@ export function TextEngine(): React.JSX.Element {
 
   const modelOptions = models.map((m) => ({ value: m.path, label: m.name, hint: `${formatBytes(m.size)} · ${m.where}` }))
   if (cfg.model && !models.some((m) => m.path === cfg.model)) modelOptions.unshift({ value: cfg.model, label: cfg.model.split(/[\\/]/).pop()!.replace(/\.gguf$/i, ''), hint: 'Chosen file' })
+  const guard = GUARDS.find((g) => g.value === (cfg.guardrail ?? 'balanced'))!
+  const sorted = useMemo(() => [...models].sort((a, b) => Number(b.path === loadedPath) - Number(a.path === loadedPath)), [models, loadedPath])
 
   return (
-    <div className="space-y-4">
-      <SectionTitle icon={<MessageSquareText />}>Text engine · llama.cpp</SectionTitle>
-      <p className="-mt-2 text-[12.5px] text-fg-3">Run a GGUF model with its layers spread over this PC’s GPUs and your linked PCs’. Linked GPUs join through Stitch’s authenticated link — llama.cpp’s own RPC port is never opened to the network.</p>
-
-      <div className="glass hairline space-y-5 rounded-2xl p-4 max-md:p-3.5">
+    <div className="space-y-7">
+      <div className="glass hairline space-y-4 rounded-2xl p-4 max-md:p-3.5">
         <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
           <StatusDot state={running ? 'online' : working ? 'busy' : llama?.state === 'error' ? 'warn' : 'offline'} />
-          <span className="font-medium">
-            {running ? 'Running' : llama?.state === 'installing' ? 'Installing llama.cpp' : llama?.state === 'starting' ? 'Starting' : llama?.state === 'error' ? 'Stopped with an error' : llama?.state === 'missing' ? 'Not installed yet' : 'Stopped'}
-          </span>
-          {llama?.installed && <Badge tone="outline">{`${llama.installed.tag} · ${llama.installed.flavor.replace('cuda', 'CUDA ')}`}</Badge>}
+          <span className="font-medium">{stateLabel(llama?.state)}</span>
+          {(running || working) && llama?.modelId && <span className="min-w-0 truncate text-fg-2">{llama.modelId}</span>}
+          {(running || working) && llama?.ctx && <Badge tone="outline">{ctxLabel(llama.ctx)} context</Badge>}
           <AnimatePresence>
             {running && llama?.tokensPerSecond !== undefined && (
               <motion.span initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }} transition={spring}>
@@ -187,20 +160,29 @@ export function TextEngine(): React.JSX.Element {
             <Button size="sm" variant="ghost" className="max-md:h-9" icon={<ScrollText className="size-3.5" />} onClick={async () => setLogs(await invoke('llama:logs'))}>
               Log
             </Button>
+            <AnimatePresence>
+              {stale && (
+                <motion.span initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.9 }} transition={spring}>
+                  <Button size="sm" variant="secondary" className="max-md:h-9" loading={busy === llama?.model} icon={<RotateCcw className="size-3.5" />} onClick={() => void load(llama?.model, llama?.ctx)}>
+                    Reload to apply
+                  </Button>
+                </motion.span>
+              )}
+            </AnimatePresence>
             {running || working ? (
               <Button size="sm" className="max-md:ml-auto max-md:h-9" icon={<Square className="size-3" />} onClick={() => void invoke('llama:stop')}>
-                Stop
+                {running ? 'Unload' : 'Stop'}
               </Button>
             ) : (
-              <Button size="sm" variant="primary" className="max-md:ml-auto max-md:h-9" loading={busy} disabled={!cfg.model} icon={<Play className="size-3" />} onClick={() => void start()}>
-                Start
+              <Button size="sm" variant="primary" className="max-md:ml-auto max-md:h-9" loading={busy === 'default'} disabled={!cfg.model} icon={<Play className="size-3" />} onClick={() => void load()}>
+                Load
               </Button>
             )}
           </div>
         </div>
 
         <AnimatePresence initial={false}>
-          {(working && llama?.step) || (llama?.state === 'error' && llama.error) ? (
+          {(working && llama?.step) || (llama?.state === 'error' && llama.error) || llama?.pending || (running && unloadIn) ? (
             <motion.div key="step" initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.25, ease }} className="space-y-2">
               {working && llama?.step && (
                 <>
@@ -211,12 +193,22 @@ export function TextEngine(): React.JSX.Element {
                   <ProgressBar value={llama.step.progress} />
                 </>
               )}
+              {llama?.pending && (
+                <div className="flex items-center gap-2 text-[12px] text-fg-2">
+                  <Spinner className="size-3.5" /> Switching to {llama.pending.model} ({ctxLabel(llama.pending.ctx)}) after the reply in progress…
+                </div>
+              )}
+              {running && unloadIn && !llama?.pending && (
+                <div className="flex items-center gap-2 text-[11.5px] text-fg-3">
+                  <Timer className="size-3.5" /> Unloads after {unloadIn} more without requests.
+                </div>
+              )}
               {llama?.state === 'error' && llama.error && <div className="rounded-xl border border-danger/25 bg-danger/[0.07] px-3 py-2.5 text-[12px] text-danger">{llama.error}</div>}
             </motion.div>
           ) : null}
         </AnimatePresence>
 
-        <Field label="Model">
+        <Field label="Default model" help="Loaded by Load, and for chats that don’t pick a model. Every GGUF below is also a model under “llama.cpp” in the model pickers.">
           <div className="flex gap-2 max-md:flex-wrap">
             <Select value={cfg.model} onChange={(model) => void update({ llama: { model } })} options={modelOptions} placeholder={models.length ? 'Choose a GGUF…' : 'No GGUF models found yet'} className="flex-1 max-md:basis-full" />
             <IconButton label="Rescan" variant="secondary" className="size-9 max-md:size-10" onClick={() => loadModels(true)}>
@@ -233,76 +225,72 @@ export function TextEngine(): React.JSX.Element {
           </div>
         </Field>
 
-        <Field label="Context" help="Tokens the model keeps in mind. Larger contexts use more VRAM.">
-          <Select value={String(cfg.ctx)} onChange={(v) => void update({ llama: { ctx: Number(v) } })} options={CONTEXTS.map((c) => ({ value: String(c), label: `${c >= 1024 ? `${c / 1024}k` : c} tokens` }))} className="w-48 max-md:w-full" />
+        <Field label="Default context" help="Tokens the model keeps in mind. A chat that asks for more reloads the model with that much.">
+          <Select value={String(cfg.ctx)} onChange={(v) => void update({ llama: { ctx: Number(v) } })} options={CONTEXTS.map((c) => ({ value: String(c), label: `${ctxLabel(c)} tokens` }))} className="w-48 max-md:w-full" />
         </Field>
 
         <div className="space-y-2">
-          <div className="label-caps">Devices that hold layers</div>
-          <div className="grid gap-2 sm:grid-cols-2">
-            {devices.map((d) => {
-              const on = cfg.devices.includes(d.key)
+          <div className="label-caps">Where it goes</div>
+          {cfg.model ? <PlanView plan={plan} llama={llama} /> : <p className="text-[12px] text-fg-3">Pick a model to see how it splits across your GPUs.</p>}
+        </div>
+      </div>
+
+      <div className="space-y-3">
+        <SectionTitle icon={<Layers />}>Models on this PC</SectionTitle>
+        {sorted.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-line px-4 py-5 text-center text-[12.5px] text-fg-3">No GGUF models yet — get one from Hugging Face, or put .gguf files in LM Studio’s models folder.</div>
+        ) : (
+          <div className="max-h-[360px] space-y-1.5 overflow-y-auto pr-1 max-md:max-h-none">
+            {sorted.map((m) => {
+              const isLoaded = m.path === loadedPath
               return (
-                <motion.button
-                  key={d.key}
-                  whileTap={{ scale: 0.985 }}
-                  onClick={() => toggle(d.key)}
-                  className={cn(
-                    'relative flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition-[border-color,background] duration-300',
-                    on ? 'border-[color-mix(in_oklab,var(--accent)_50%,transparent)] bg-[color-mix(in_oklab,var(--accent)_8%,transparent)]' : 'border-line bg-white/[0.02] hover:bg-white/[0.04]',
-                    !d.online && 'opacity-50'
+                <motion.div key={m.path} layout transition={spring} className={cn('flex items-center gap-3 rounded-xl border px-3 py-2.5 max-md:flex-wrap', isLoaded ? 'border-[color-mix(in_oklab,var(--accent)_45%,transparent)] bg-[color-mix(in_oklab,var(--accent)_7%,transparent)]' : 'border-line bg-white/[0.02]')}>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="truncate text-[12.5px] font-medium">{m.name}</span>
+                      {m.path === cfg.model && <Badge tone="outline">Default</Badge>}
+                      {isLoaded && <Badge tone={running ? 'success' : 'accent'}>{running ? 'Loaded' : 'Loading'}</Badge>}
+                    </div>
+                    <div className="truncate text-[11px] text-fg-3 tabular-nums">
+                      {formatBytes(m.size)} · {m.where}
+                    </div>
+                  </div>
+                  {!isLoaded && (
+                    <Button size="sm" variant="ghost" className="max-md:ml-auto max-md:h-9" loading={busy === m.path} disabled={working} icon={<Play className="size-3" />} onClick={() => void load(m.path, cfg.ctx)}>
+                      Load
+                    </Button>
                   )}
-                >
-                  <span className={cn('grid size-5 shrink-0 place-items-center rounded-md border transition-all duration-300', on ? 'border-transparent bg-grad text-white' : 'border-line-strong')}>{on && <Check className="size-3" strokeWidth={3} />}</span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[12.5px] font-medium">{d.label}</span>
-                    <span className="block truncate text-[11px] text-fg-3">
-                      {d.pc} · {formatBytes(d.memFree)} free of {formatBytes(d.memTotal)}
-                      {!d.online && ' · offline'}
-                    </span>
-                  </span>
-                </motion.button>
+                </motion.div>
               )
             })}
           </div>
-          {!chosen.length && <p className="text-[11.5px] text-fg-3">No GPU selected — the model runs on this PC’s CPU.</p>}
-        </div>
-
-        {shown.length > 1 && (
-          <div className="space-y-3">
-            <div className="flex items-center gap-2">
-              <div className="label-caps">Layer split</div>
-              <span className="text-[11px] text-fg-3">{running ? 'in use now' : custom ? 'your weights' : 'by free VRAM'}</span>
-              {custom && (
-                <button className="ml-auto text-[11px] font-semibold tracking-wide text-accent uppercase hover:brightness-125" onClick={autoSplit}>
-                  Automatic
-                </button>
-              )}
-            </div>
-            <SplitBar parts={shown} />
-            <div className="grid gap-x-4 gap-y-2 sm:grid-cols-2">
-              {chosen.map((d) => (
-                <label key={d.key} className="flex items-center gap-2 text-[11.5px] text-fg-2">
-                  <span className="min-w-0 flex-1 truncate">
-                    {d.label} <span className="text-fg-3">· {d.pc}</span>
-                  </span>
-                  <Input
-                    type="number"
-                    min={0}
-                    max={100}
-                    value={cfg.split?.[d.key] || ''}
-                    placeholder="auto"
-                    onChange={(e) => setWeight(d.key, Math.max(0, Math.min(100, Number(e.target.value) || 0)))}
-                    className="h-7.5 w-20 text-right font-mono text-[12px] max-md:h-9"
-                  />
-                </label>
-              ))}
-            </div>
-          </div>
         )}
+      </div>
 
-        <SwitchRow label="Start with Stitch" help="Load the model when Stitch opens (after linked PCs connect). Chats also start it on demand." checked={cfg.autoStart} onChange={(autoStart) => void update({ llama: { autoStart } })} />
-        {running && <p className="text-[11.5px] text-fg-3">Changes apply the next time the engine starts.</p>}
+      <div className="space-y-3">
+        <SectionTitle icon={<ShieldCheck />}>Loading</SectionTitle>
+        <div className="glass hairline space-y-5 rounded-2xl p-4 max-md:p-3.5">
+          <SwitchRow label="Load models on request" help="A chat or story that picks another GGUF loads it just in time (the current one unloads after its reply). Off: only the loaded model answers." checked={cfg.autoLoad !== false} onChange={(autoLoad) => void update({ llama: { autoLoad } })} />
+          <div className="flex items-start justify-between gap-4 max-md:flex-col max-md:gap-2">
+            <div className="min-w-0">
+              <div className="label-caps">Unload when idle</div>
+              <div className="mt-1 text-[12px] leading-snug font-medium text-fg-2">Frees VRAM for images and video; the next request loads the model again.</div>
+            </div>
+            <Select value={String(cfg.idleUnload ?? 0)} onChange={(v) => void update({ llama: { idleUnload: Number(v) } })} options={IDLE.map((m) => ({ value: String(m), label: m ? `After ${m} min` : 'Never' }))} className="w-40 shrink-0 max-md:w-full" />
+          </div>
+          <SwitchRow label="Load with Stitch" help="Load the default model when Stitch opens (after linked PCs connect)." checked={cfg.autoStart} onChange={(autoStart) => void update({ llama: { autoStart } })} />
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-3 max-md:flex-col max-md:items-start">
+              <div className="label-caps">Guardrails</div>
+              <Segmented value={guard.value} onChange={(guardrail) => void update({ llama: { guardrail } })} items={GUARDS.map((g) => ({ value: g.value, label: g.label }))} size="sm" />
+            </div>
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.p key={guard.value} initial={{ opacity: 0, y: 3 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.2, ease }} className="text-[12px] leading-snug font-medium text-fg-2">
+                {guard.help}
+              </motion.p>
+            </AnimatePresence>
+          </div>
+        </div>
       </div>
 
       <HfDialog open={hf} onOpenChange={setHf} />
@@ -310,5 +298,76 @@ export function TextEngine(): React.JSX.Element {
         <pre className="selectable max-h-[60vh] overflow-auto p-5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-fg-2">{logs?.join('\n') || 'No output yet.'}</pre>
       </Dialog>
     </div>
+  )
+}
+
+type Part = 'engine' | 'hardware' | 'runtime'
+
+/** Settings → Text engine. */
+export function TextEngine(): React.JSX.Element {
+  // Keeps llama:status events flowing and linked PCs' hardware fresh while the page is open.
+  useClusterLive()
+  const [params, setParams] = useSearchParams()
+  const part = (['engine', 'hardware', 'runtime'] as Part[]).find((p) => p === params.get('part')) ?? 'engine'
+  const [layers, setLayers] = useState<number | undefined>()
+  return (
+    <div className="space-y-6">
+      <div className="relative overflow-hidden rounded-2xl border border-line bg-white/[0.02] p-5 max-md:p-4">
+        <div className="pointer-events-none absolute -top-20 -right-12 size-64 rounded-full bg-[radial-gradient(circle,var(--accent),transparent_65%)] opacity-20 blur-2xl" />
+        <div className="relative flex items-start gap-4 max-md:gap-3.5">
+          <div className="grid size-11 shrink-0 place-items-center rounded-2xl bg-grad text-white shadow-[0_10px_30px_-10px_var(--accent)]">
+            <BrainCircuit className="size-5" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-[15px] font-semibold">Text engine · llama.cpp</div>
+            <p className="mt-1 text-[12.5px] leading-relaxed text-fg-2">
+              Runs GGUF models on your GPUs — this PC’s first, linked PCs’ when a model needs more — and runs what doesn’t fit from RAM. Chats and stories load the model they pick on demand.
+            </p>
+          </div>
+        </div>
+      </div>
+      <Tabs
+        value={part}
+        onChange={(p) => setParams({ tab: 'engine', part: p }, { replace: true })}
+        items={[
+          { value: 'engine', label: 'Engine' },
+          { value: 'hardware', label: 'Hardware' },
+          { value: 'runtime', label: 'Runtime' }
+        ]}
+      />
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.div key={part} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.24, ease }}>
+          {part === 'engine' && <EngineTab onLayers={setLayers} />}
+          {part === 'hardware' && <EngineHardware layers={layers} />}
+          {part === 'runtime' && <EngineRuntime />}
+        </motion.div>
+      </AnimatePresence>
+    </div>
+  )
+}
+
+/** Settings → Computers: the text engine lives in its own section; this card links there. */
+export function TextEngineLink(): React.JSX.Element {
+  const llama = useLlama()
+  const [, setParams] = useSearchParams()
+  const running = llama?.state === 'running'
+  return (
+    <motion.button
+      whileTap={{ scale: 0.99 }}
+      onClick={() => setParams({ tab: 'engine', part: 'hardware' })}
+      className="glass hairline flex w-full items-center gap-3 rounded-2xl p-4 text-left transition-[background] duration-200 hover:bg-white/[0.04] max-md:p-3.5"
+    >
+      <div className="grid size-10 shrink-0 place-items-center rounded-xl bg-grad text-white">
+        <BrainCircuit className="size-4.5" />
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2 text-[13.5px] font-semibold">
+          Text engine · llama.cpp
+          {running && <Badge tone="success">{llama?.modelId ?? 'Loaded'}</Badge>}
+        </div>
+        <div className="mt-0.5 text-[12px] text-fg-3">Spreads text models over this PC’s GPUs and your linked PCs’ — GPUs, priority and strategy in Settings → Text engine.</div>
+      </div>
+      <ChevronRight className="size-4 shrink-0 text-fg-3" />
+    </motion.button>
   )
 }

@@ -26,7 +26,26 @@ function defaults(): AppSettings {
     remote: { enabled: false, port: 47847 },
     web: { enabled: true, safeSearch: 1, maxResults: 6 },
     cluster: { role: 'main' },
-    llama: { ctx: 8192, devices: [], port: 8480, autoStart: false }
+    // `strategy` has no default on purpose: services/llama resolves it (older settings with custom weights stay 'manual').
+    llama: {
+      ctx: 8192,
+      devices: [],
+      port: 8480,
+      autoStart: false,
+      gpuLayers: 'auto',
+      dedicatedOnly: true,
+      fitMargin: 1024,
+      kvOffload: true,
+      flashAttn: 'auto',
+      kvType: 'f16',
+      mlock: false,
+      moeCpu: 0,
+      guardrail: 'balanced',
+      autoLoad: true,
+      idleUnload: 0,
+      flavor: 'auto',
+      autoUpdate: false
+    }
   }
 }
 

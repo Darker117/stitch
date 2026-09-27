@@ -17,7 +17,7 @@ import { useCluster, useClusterLive } from '@/stores/cluster'
 import { useAppSettings, useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
 import { PcCard, shortGpu } from './computers/hardware'
-import { TextEngine } from './computers/TextEngine'
+import { TextEngineLink } from './computers/TextEngine'
 
 function Countdown({ until }: { until: number }): React.JSX.Element {
   const [now, setNow] = useState(Date.now())
@@ -77,7 +77,7 @@ function LinkDialog({ pc, onClose }: { pc: FoundPc | null; onClose: () => void }
                 <Check className="size-7" strokeWidth={2.5} />
               </motion.div>
               <div className="text-[16px] font-semibold">{done.name} is linked</div>
-              <p className="max-w-xs text-[12.5px] text-fg-2">Its GPUs are ready. Add them to your layout under GPUs, or give them layers in the text engine below.</p>
+              <p className="max-w-xs text-[12.5px] text-fg-2">Its GPUs are ready. Add them to your layout under GPUs; the text engine uses them when a model needs more than this PC has.</p>
               <Button className="mt-1" onClick={onClose}>
                 Done
               </Button>
@@ -531,7 +531,7 @@ export function ComputersSettings(): React.JSX.Element {
           {role === 'main' ? (
             <>
               <MainView status={status} />
-              <TextEngine />
+              <TextEngineLink />
             </>
           ) : (
             <NodeView status={status} />

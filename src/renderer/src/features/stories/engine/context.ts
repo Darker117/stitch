@@ -1,7 +1,7 @@
 // Context assembly for one generation — pure and deterministic.
 //
 // system  = AI instructions + POV + safety + player + plot essentials
-//           + story summary + memories + triggered story cards
+//           + cast roster + story summary + memories + triggered story cards
 // history = actions as alternating assistant (story) / user (player) messages,
 //           fitted newest-first into (contextLength − responseLength).
 // Author's note rides on the final user message; Continue adds a short cue.
@@ -9,6 +9,7 @@
 // Story scripts see the same context rendered the AI Dungeon way (`aidContext`)
 // and may rewrite it; `fromAidContext` turns their text back into model input.
 import type { AdventureSettings, MemoryEntry, PlotComponents, StoryAction, StoryCard } from '@shared/types'
+import { CAST_NOTE, castRoster } from './cast'
 import { DEFAULT_INSTRUCTIONS, SAFETY_TEXT, cardTypeLabel, povInstruction } from './defaults'
 import { contextLine, isAiAction, playerLine, tokens } from './text'
 
@@ -48,7 +49,7 @@ export interface ContextResult {
   /** AI instructions + POV + safety: the system prompt without story sections. */
   instructions: string
   /** The pieces that made it in, for the AI Dungeon rendering. */
-  parts: { plotEssentials: string; player: string; summary: string; authorsNote: string; frontMemory: string; history: StoryAction[] }
+  parts: { plotEssentials: string; player: string; cast: string; summary: string; authorsNote: string; frontMemory: string; history: StoryAction[] }
 }
 
 export const CONTINUE_CUE = '[Continue the story from exactly where it left off.]'
@@ -151,6 +152,9 @@ export function buildContext(input: ContextInput): ContextResult {
   let core = instructions
   core += section('Player character', playerBlock)
   core += section('Plot essentials', plot.plotEssentials)
+  // Characters the user added to the story: always named, so the AI knows they're in it.
+  const cast = castRoster(input.cards)
+  core += section('Cast', cast && `${CAST_NOTE}\n${cast}`)
   core += section('Story so far', plot.storySummary)
 
   // ── History candidates ────────────────────────────────────────────────────
@@ -248,6 +252,7 @@ export function buildContext(input: ContextInput): ContextResult {
     parts: {
       plotEssentials: plot.plotEssentials.trim(),
       player: playerBlock,
+      cast,
       summary: plot.storySummary.trim(),
       authorsNote: plot.authorsNote.trim(),
       frontMemory: front,
@@ -286,7 +291,7 @@ export interface AidContext {
  */
 export function aidContext(res: ContextResult): AidContext {
   const p = res.parts
-  const memory = [p.plotEssentials, p.player && `Player character:\n${p.player}`].filter(Boolean).join('\n\n')
+  const memory = [p.plotEssentials, p.player && `Player character:\n${p.player}`, p.cast && `Cast:\n${p.cast}`].filter(Boolean).join('\n\n')
   const blocks: string[] = []
   if (memory) blocks.push(memory)
   const lore = res.included.map((c) => c.entry.trim()).filter(Boolean)

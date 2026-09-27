@@ -42,6 +42,9 @@ function toAnthropicMessages(req: LlmRequest): { role: 'user' | 'assistant'; con
   return out
 }
 
+/** Models that refused temperature + top_p together — learned from their first 400, then top_p is left out. */
+const noTopP = new Set<string>()
+
 export async function streamAnthropic(
   c: LlmConnector,
   key: string | undefined,
@@ -50,7 +53,9 @@ export async function streamAnthropic(
   signal: AbortSignal,
   onReasoning?: (t: string) => void
 ): Promise<LlmResult> {
-  const build = (minimal: boolean): Record<string, unknown> => {
+  // level 0 = everything, 1 = without top_p (newer Claude models refuse temperature + top_p together), 2 = minimal.
+  const build = (level: 0 | 1 | 2): Record<string, unknown> => {
+    const minimal = level === 2
     let system = req.system ?? ''
     if (req.json) system += '\n\nRespond with a single JSON object only, no prose and no code fences.'
     const body: Record<string, unknown> = {
@@ -61,8 +66,9 @@ export async function streamAnthropic(
     }
     if (system.trim()) body.system = system.trim()
     if (!minimal) {
-      if (req.temperature !== undefined) body.temperature = Math.min(1, req.temperature)
-      if (req.topK !== undefined) body.top_k = req.topK
+      if (req.temperature !== undefined) body.temperature = Math.max(0, Math.min(1, req.temperature))
+      if (req.topP !== undefined && req.topP < 1 && level === 0 && !noTopP.has(req.model)) body.top_p = req.topP
+      if (req.topK !== undefined && req.topK > 0) body.top_k = Math.round(req.topK)
       if (req.stop?.length) body.stop_sequences = req.stop
     }
     if (req.tools?.length) {
@@ -71,11 +77,11 @@ export async function streamAnthropic(
     return body
   }
 
-  const send = async (minimal: boolean): Promise<Response> => {
+  const send = async (level: 0 | 1 | 2): Promise<Response> => {
     const res = await fetch(`${baseUrl(c)}/v1/messages`, {
       method: 'POST',
       headers: headers(key),
-      body: JSON.stringify(build(minimal)),
+      body: JSON.stringify(build(level)),
       signal
     })
     await ensureOk(res, 'Anthropic request')
@@ -84,10 +90,17 @@ export async function streamAnthropic(
 
   let res: Response
   try {
-    res = await send(false)
+    res = await send(0)
   } catch (err) {
     if (!isParamError(err)) throw err
-    res = await send(true)
+    const topP = err instanceof Error && /top_p/i.test(err.message) && 'top_p' in build(0)
+    if (topP) noTopP.add(req.model)
+    try {
+      res = await send(topP ? 1 : 2)
+    } catch (err2) {
+      if (!topP || !isParamError(err2)) throw err2
+      res = await send(2)
+    }
   }
 
   let text = ''

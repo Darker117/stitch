@@ -1,17 +1,23 @@
-// The llama.cpp text engine: llama-server on 127.0.0.1 with a GGUF model, its layers split across
-// this PC's GPUs and GPUs on linked nodes. Each node GPU runs llama.cpp's rpc-server on the node's
-// loopback; llama-server reaches it through a local tunnel over the authenticated link (rpc-server
-// itself has no authentication, so it is never exposed to the network). The running server is the
-// `llamacpp` text connector (OpenAI-compatible), so it shows up in every model picker.
+// The llama.cpp text engine: llama-server on 127.0.0.1 with one GGUF model loaded at a time, its
+// layers placed on this PC's GPUs and, when they aren't enough, GPUs on linked nodes (plan.ts).
+// Each node GPU runs llama.cpp's rpc-server on the node's loopback; llama-server reaches it through
+// a local tunnel over the authenticated link (rpc-server itself has no authentication, so it is
+// never exposed to the network).
+//
+// The server is the `llamacpp` text connector (OpenAI-compatible). Every local GGUF is one of its
+// models: a request for another model (or a longer context) loads it just in time — replies in
+// flight finish first, concurrent requests share one load, and an idle model can unload itself.
 import { app } from 'electron'
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
-import { homedir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { freemem, homedir, totalmem } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import type { GgufFile, LlamaDevice, LlamaStatus } from '@shared/ipc'
+import type { GgufFile, GpuLive, LlamaDevice, LlamaStatus } from '@shared/ipc'
+import type { LlamaPlacement, LlamaPlan } from '@shared/llama'
+import { llamaLoadSig, llamaStrategy } from '@shared/llama'
 import type { LlmConnector, LlmModelInfo } from '@shared/types'
 import { emit, handle } from '../../ipc'
 import { getSecret, getSettings, setSecret } from '../../settings'
@@ -21,18 +27,60 @@ import { gpuStats } from '../../cluster/hardware'
 import { HF_ORIGIN, hfToken } from '../models/hf'
 import { startHubFile } from '../models/downloads'
 import { modelsHome } from '../models/home'
-import { ensureLlama, exe, installedLlama, llamaRoot, type LlamaInstall } from './install'
+import { ggufMeta, peekGgufMeta } from './gguf'
+import { llamaHardware, setLlamaCpuFeatures } from './hardware'
+import {
+  checkLlamaUpdates,
+  ensureLlama,
+  exe,
+  failNext,
+  installedLlama,
+  lastLlamaCheck,
+  llamaForFlavor,
+  llamaRoot,
+  nextLlama,
+  promoteNext,
+  removeLlamaBuild,
+  runtimeInfo,
+  startLlamaAutoUpdate,
+  updateLlama,
+  useLlamaBuild,
+  wantedFlavor,
+  type LlamaInstall
+} from './install'
+import { planLoad, type PlanModel } from './plan'
 
 const run = promisify(execFile)
 export const LLAMA_CONNECTOR = 'llamacpp'
-const MAX_LOG = 800
+const MAX_LOG = 3000
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
 // Filled in by registerLlama(): userData isn't final (dev profiles) until the app has started.
 let status: LlamaStatus = { state: 'stopped', connectorId: 'llamacpp' }
 let proc: ChildProcess | null = null
-let starting: Promise<LlamaStatus> | null = null
-let usedNodes: { node: string; gpu: number }[] = []
 const logs: string[] = []
+
+/** The model llama-server has loaded (or is loading). */
+interface Loaded {
+  entry: ModelEntry
+  ctx: number
+  port: number
+  inst: LlamaInstall
+  /** llamaLoadSig() of the settings it loaded with. */
+  sig: string
+}
+let loaded: Loaded | null = null
+/** The last model that ran, for requests that don't name one after an idle unload. */
+let recent: { path: string; ctx: number } | null = null
+/** The load or switch in progress; concurrent requests wait on it instead of starting their own. */
+let op: Promise<void> | null = null
+let lastFail: { path: string; ctx: number; at: number; error: Error } | null = null
+/** A request was just handed the loaded model (it's about to send): don't evict it. */
+let lastGrant = 0
+let lastActivity = 0
+/** Bumped by Stop: a switch still waiting for replies in flight is called off. */
+let generation = 0
+let usedNodes: { node: string; gpu: number; tag: string }[] = []
 
 function initialStatus(): LlamaStatus {
   const inst = installedLlama()
@@ -57,31 +105,56 @@ export function llamaRunning(): boolean {
 
 const short = (name: string): string => name.replace(/NVIDIA GeForce /i, '').replace(/NVIDIA /i, '')
 
+/**
+ * Memory CUDA (and so llama.cpp) can't use on each GPU of this PC beyond what nvidia-smi calls used —
+ * Windows' display driver model keeps some back. Measured from llama.cpp's own device list.
+ */
+const reserve = new Map<number, number>()
+/** The same for linked PCs' GPUs (device key), read from their rpc-servers. */
+const nodeReserve = new Map<string, number>()
+/** What the previous load held on linked PCs' GPUs when it was switched out. */
+let freed: { at: number; bytes: Map<string, number> } = { at: 0, bytes: new Map() }
+let calibrated = false
+
+function calibrate(listed: { name: string; desc: string }[], visible: number[], gpus: GpuLive[]): void {
+  for (const d of listed) {
+    const m = /^CUDA(\d+)$/.exec(d.name)
+    const f = /\((\d+) MiB, (\d+) MiB free\)\s*$/.exec(d.desc)
+    const g = m ? gpus.find((x) => x.index === visible[Number(m[1])]) : undefined
+    if (!m || !f || !g) continue
+    reserve.set(g.index, Math.max(0, g.memTotal - g.memUsed - Number(f[2]) * 2 ** 20))
+    calibrated = true
+  }
+}
+
+/** Once per session, before the first plan that counts: what llama.cpp sees free on each GPU. */
+async function ensureCalibrated(inst: LlamaInstall | undefined): Promise<void> {
+  if (calibrated || !inst?.flavor.startsWith('cuda') || proc) return
+  calibrated = true
+  const gpus = await gpuStats()
+  const visible = gpus.map((g) => g.index)
+  try {
+    calibrate(await listDevices(inst, { ...process.env, CUDA_DEVICE_ORDER: 'PCI_BUS_ID', CUDA_VISIBLE_DEVICES: visible.join(',') }, ''), visible, gpus)
+  } catch {
+    /* keep nvidia-smi's figures */
+  }
+}
+
 /** GPUs that can hold layers: every GPU on this PC plus the shared GPUs of linked nodes. */
 export async function llamaDevices(): Promise<LlamaDevice[]> {
-  const out: LlamaDevice[] = (await gpuStats()).map((g) => ({ key: `local:${g.index}`, label: short(g.name), pc: 'This PC', memTotal: g.memTotal, memFree: Math.max(0, g.memTotal - g.memUsed), online: true }))
+  const out: LlamaDevice[] = (await gpuStats()).map((g) => ({ key: `local:${g.index}`, label: short(g.name), pc: 'This PC', memTotal: g.memTotal, memFree: Math.max(0, g.memTotal - g.memUsed - (reserve.get(g.index) ?? 0)), online: true, index: g.index }))
   for (const l of linkedNodes()) {
     for (const g of l.hw?.gpus ?? []) {
       if (g.shared === false) continue
-      out.push({ key: `${l.id}:${g.index}`, label: short(g.name), pc: l.rec.name, memTotal: g.memTotal, memFree: Math.max(0, g.memTotal - g.memUsed), online: l.online })
+      const key = `${l.id}:${g.index}`
+      const back = l.hw && l.hw.at < freed.at ? (freed.bytes.get(key) ?? 0) : 0
+      out.push({ key, label: short(g.name), pc: l.rec.name, memTotal: g.memTotal, memFree: Math.min(g.memTotal, Math.max(0, g.memTotal - g.memUsed - (nodeReserve.get(key) ?? 0)) + back), online: l.online, index: g.index, node: l.id })
     }
   }
   return out
 }
 
-interface Parsed {
-  key: string
-  node?: string
-  gpu: number
-}
-
-function parseKey(key: string): Parsed | null {
-  const m = /^(.+):(\d+)$/.exec(key)
-  if (!m) return null
-  return m[1] === 'local' ? { key, gpu: Number(m[2]) } : { key, node: m[1], gpu: Number(m[2]) }
-}
-
-/** `llama-server --list-devices` → device names in llama.cpp's order (CUDA0…, RPC…). */
+/** `llama-server --list-devices` → device names in llama.cpp's order (CUDA0…, Vulkan0…, RPC…). */
 async function listDevices(inst: LlamaInstall, env: NodeJS.ProcessEnv, rpc: string): Promise<{ name: string; desc: string }[]> {
   // --list-devices acts as soon as it's parsed, so the RPC servers must come first.
   const args = rpc ? ['--rpc', rpc, '--list-devices'] : ['--list-devices']
@@ -101,24 +174,379 @@ async function listDevices(inst: LlamaInstall, env: NodeJS.ProcessEnv, rpc: stri
 
 function freePort(prefer: number): Promise<number> {
   const tryPort = (port: number): Promise<number> =>
-    new Promise((resolve, reject) => {
+    new Promise((resolvePort, reject) => {
       const s = createServer()
       s.once('error', reject)
       s.listen(port, '127.0.0.1', () => {
         const p = (s.address() as { port: number }).port
-        s.close(() => resolve(p))
+        s.close(() => resolvePort(p))
       })
     })
   return tryPort(prefer).catch(() => tryPort(0))
 }
 
-// ─── Start / stop ────────────────────────────────────────────────────────────
+// ─── What this build understands (flags come and go between llama.cpp versions) ─
+
+interface Caps {
+  fit: boolean
+  loadMode: boolean
+  faValue: boolean
+  nglWords: boolean
+  splitTensor: boolean
+  verbosity: boolean
+  noWebui: boolean
+}
+
+const capsCache = new Map<string, Promise<Caps>>()
+
+function buildCaps(inst: LlamaInstall): Promise<Caps> {
+  let p = capsCache.get(inst.dir)
+  if (!p) {
+    p = (async () => {
+      const file = join(inst.dir, 'stitch-caps.json')
+      try {
+        return JSON.parse(readFileSync(file, 'utf8')) as Caps
+      } catch {
+        /* first run of this build */
+      }
+      let help = ''
+      try {
+        const r = await run(join(inst.dir, exe('llama-server')), ['--help'], { cwd: inst.dir, windowsHide: true, timeout: 60_000, maxBuffer: 8 * 1024 * 1024 })
+        help = `${r.stdout}\n${r.stderr}`
+      } catch (err) {
+        help = String((err as { stdout?: string }).stdout ?? '')
+      }
+      const caps: Caps = {
+        fit: /--fit \[on\|off\]/.test(help),
+        loadMode: /--load-mode/.test(help) && /mmap\+mlock/.test(help),
+        faValue: /--flash-attn \[on\|off\|auto\]/.test(help),
+        nglWords: /'auto', or 'all'/.test(help),
+        splitTensor: /--split-mode \{[^}]*tensor/.test(help),
+        verbosity: /--log-verbosity/.test(help),
+        noWebui: /--no-webui/.test(help)
+      }
+      if (help) writeFileSync(file, JSON.stringify(caps, null, 2))
+      return caps
+    })()
+    capsCache.set(inst.dir, p)
+  }
+  return p
+}
+
+// ─── Models ──────────────────────────────────────────────────────────────────
+
+interface ModelEntry {
+  /** Connector model id: the file name (plus its folder when two share a name). */
+  id: string
+  name: string
+  path: string
+  size: number
+  where: string
+}
+
+const aliasOf = (p: string): string => basename(p).replace(/(-\d{5}-of-\d{5})?\.gguf$/i, '')
+
+/** A vision model's projector: an mmproj GGUF next to the model (LM Studio and HF repos keep them there). F16/BF16 first. */
+function mmprojFor(model: string): string | undefined {
+  let names: string[]
+  try {
+    names = readdirSync(dirname(model)).filter((n) => /mmproj.*\.gguf$/i.test(n))
+  } catch {
+    return undefined
+  }
+  const rank = (n: string): number => (/bf16|f16/i.test(n) ? 0 : /q8/i.test(n) ? 1 : /f32/i.test(n) ? 2 : 3)
+  const best = names.sort((a, b) => rank(a) - rank(b))[0]
+  return best ? join(dirname(model), best) : undefined
+}
+const samePath = (a: string, b: string): boolean => resolve(a).toLowerCase() === resolve(b).toLowerCase()
+
+/** Size of a model including every shard of a split GGUF. */
+function modelSize(path: string): number {
+  const m = /^(.*)-(\d{5})-of-(\d{5})\.gguf$/i.exec(basename(path))
+  try {
+    if (!m) return statSync(path).size
+    let n = 0
+    for (let i = 1; i <= Number(m[3]); i++) {
+      const part = join(dirname(path), `${m[1]}-${String(i).padStart(5, '0')}-of-${m[3]}.gguf`)
+      if (existsSync(part)) n += statSync(part).size
+    }
+    return n
+  } catch {
+    return 0
+  }
+}
+
+function modelEntries(): ModelEntry[] {
+  const files = listGguf()
+  const counts = new Map<string, number>()
+  for (const f of files) counts.set(aliasOf(f.path).toLowerCase(), (counts.get(aliasOf(f.path).toLowerCase()) ?? 0) + 1)
+  const used = new Set<string>()
+  const out = files.map((f) => {
+    let id = aliasOf(f.path)
+    if ((counts.get(id.toLowerCase()) ?? 0) > 1) id = `${id} (${basename(dirname(f.path))})`
+    const base = id
+    for (let n = 2; used.has(id.toLowerCase()); n++) id = `${base} ${n}`
+    used.add(id.toLowerCase())
+    return { id, name: id, path: f.path, size: f.size, where: f.where }
+  })
+  const chosen = getSettings().llama.model
+  if (chosen && existsSync(chosen) && !out.some((e) => samePath(e.path, chosen))) out.unshift({ id: aliasOf(chosen), name: aliasOf(chosen), path: chosen, size: modelSize(chosen), where: 'Chosen file' })
+  return out
+}
+
+/** A connector model id, a GGUF path, or an older alias → the file. */
+function resolveModel(ref: string | undefined): ModelEntry | undefined {
+  if (!ref?.trim()) return undefined
+  const r = ref.trim()
+  const list = modelEntries()
+  const hit =
+    list.find((e) => e.id === r) ??
+    list.find((e) => /[\\/]/.test(r) && samePath(e.path, r)) ??
+    list.find((e) => e.id.toLowerCase() === r.toLowerCase()) ??
+    list.find((e) => aliasOf(e.path).toLowerCase() === r.toLowerCase())
+  if (hit) return hit
+  if (/\.gguf$/i.test(r) && existsSync(r)) return { id: aliasOf(r), name: aliasOf(r), path: r, size: modelSize(r), where: 'File' }
+  return undefined
+}
+
+function planModel(e: ModelEntry): PlanModel {
+  return { path: e.path, id: e.id, name: e.name, size: e.size, meta: ggufMeta(e.path) }
+}
+
+const fmtGb = (n: number): string => `${(n / 2 ** 30).toFixed(1)} GB`
+
+function modelInfos(): LlmModelInfo[] {
+  const cfg = getSettings().llama
+  const list = modelEntries()
+  const def = cfg.model ? list.find((e) => samePath(e.path, cfg.model!)) : undefined
+  const ordered = def ? [def, ...list.filter((e) => e !== def)] : list
+  warmMeta(ordered)
+  return ordered.map((e) => {
+    const meta = peekGgufMeta(e.path)
+    const vision = !!mmprojFor(e.path)
+    return { id: e.id, name: e.name, contextLength: meta?.trainedCtx ?? cfg.ctx, description: `${fmtGb(e.size)} · ${e.where}${meta?.sizeLabel ? ` · ${meta.sizeLabel}` : ''}${vision ? ' · vision' : ''}`, ...(vision ? { vision } : {}) }
+  })
+}
+
+// Read GGUF headers in the background (a few ms each), then refresh the connector's model list.
+let warming = false
+function warmMeta(list: ModelEntry[]): void {
+  const todo = list.filter((e) => peekGgufMeta(e.path) === undefined)
+  if (warming || !todo.length) return
+  warming = true
+  const step = (i: number): void => {
+    if (i >= todo.length) {
+      warming = false
+      syncConnector()
+      return
+    }
+    ggufMeta(todo[i].path)
+    setTimeout(() => step(i + 1), 5)
+  }
+  setTimeout(() => step(0), 5)
+}
+
+/** The connector document: every local GGUF as a model; the base URL follows the running server. */
+function syncConnector(port?: number, infos?: LlmModelInfo[]): void {
+  const col = db('connectors')
+  const prev = col.get(LLAMA_CONNECTOR) as LlmConnector | undefined
+  const models = infos ?? modelInfos()
+  if (!prev && !models.length && !port) return
+  // Not set up yet: no llama.cpp in the pickers (a chat would start a runtime download out of the blue).
+  if (!prev && !port && !installedLlama() && !getSettings().llama.model) return
+  const next: LlmConnector = {
+    id: LLAMA_CONNECTOR,
+    name: 'llama.cpp',
+    category: 'llm',
+    kind: 'llamacpp',
+    baseUrl: port ? `http://127.0.0.1:${port}/v1` : (prev?.baseUrl ?? `http://127.0.0.1:${getSettings().llama.port}/v1`),
+    hasKey: true,
+    enabled: prev?.enabled ?? true,
+    createdAt: prev?.createdAt ?? Date.now(),
+    models
+  }
+  if (JSON.stringify(prev) !== JSON.stringify(next)) col.put(next)
+}
+
+/** Model list for the connector: every GGUF on this PC (the default one first). */
+export function llamaModels(): LlmModelInfo[] {
+  const infos = modelInfos()
+  syncConnector(undefined, infos)
+  return infos
+}
+
+// ─── Just-in-time loading ────────────────────────────────────────────────────
+
+interface Want {
+  entry: ModelEntry
+  ctx: number
+  /** Exactly this context (a load from Settings), not "at least". */
+  exact?: boolean
+}
+
+const roundCtx = (n: number): number => Math.ceil(n / 1024) * 1024
+
+function wantFor(opts: { model?: string; contextLength?: number } | undefined, exact = false): Want {
+  const cfg = getSettings().llama
+  let entry = resolveModel(opts?.model)
+  if (!entry && opts?.model) log(`[stitch] "${opts.model}" isn't a GGUF on this PC — using ${loaded?.entry.id ?? 'the default model'}`)
+  entry ??= (loaded ? resolveModel(loaded.entry.path) : undefined) ?? resolveModel(recent?.path) ?? resolveModel(cfg.model)
+  if (!entry) throw new Error('The llama.cpp text engine has no model yet — pick one in Settings → Text engine.')
+  if (exact) return { entry, ctx: Math.max(512, roundCtx(opts?.contextLength ?? cfg.ctx)), exact }
+  // A request's context counts up to what the model was trained for; the default applies at least.
+  const trained = peekGgufMeta(entry.path)?.trainedCtx ?? ggufMeta(entry.path)?.trainedCtx
+  const asked = opts?.contextLength ? roundCtx(opts.contextLength) : 0
+  let ctx = Math.max(cfg.ctx, trained ? Math.min(asked, trained) : asked)
+  // Same model already loaded with more context: keep it.
+  if (loaded && samePath(loaded.entry.path, entry.path) && loaded.ctx >= ctx) ctx = loaded.ctx
+  return { entry, ctx }
+}
+
+function satisfied(w: Want): boolean {
+  if (!loaded || !llamaRunning() || !samePath(loaded.entry.path, w.entry.path)) return false
+  // A load from Settings also re-applies changed placement settings.
+  return w.exact ? loaded.ctx === w.ctx && loaded.sig === llamaLoadSig(getSettings().llama) : loaded.ctx >= w.ctx
+}
+
+function touch(): void {
+  lastGrant = lastActivity = Date.now()
+  scheduleIdle()
+}
+
+/**
+ * Text requests to the llama.cpp connector call this first: it starts the engine, or switches to
+ * `model` (a connector model id or GGUF path) and/or reloads with at least `contextLength`.
+ */
+export async function llamaReady(opts?: { model?: string; contextLength?: number }): Promise<void> {
+  for (let tries = 0; tries < 8; tries++) {
+    const cfg = getSettings().llama
+    // A load or switch is under way: wait for it (while a switch waits for replies in flight, new
+    // requests for the old model queue too — otherwise a busy chat could hold the switch off forever).
+    if (op) {
+      await op.catch(() => {})
+      // The load everyone waited on failed for this very model: don't try it again per request.
+      const w = wantFor(opts)
+      if (lastFail && samePath(lastFail.path, w.entry.path) && lastFail.ctx >= w.ctx && Date.now() - lastFail.at < 10_000) throw lastFail.error
+      continue
+    }
+    const want = wantFor(opts)
+    // Auto-load off: whatever is loaded answers; a stopped engine starts with the request's model.
+    if (!cfg.autoLoad && loaded && llamaRunning()) {
+      if (!samePath(loaded.entry.path, want.entry.path) && opts?.model && resolveModel(opts.model)) {
+        throw new Error(`${want.entry.name} isn't loaded and automatic model loading is off — load it in Settings → Text engine (${loaded.entry.name} is loaded).`)
+      }
+      touch()
+      return
+    }
+    if (satisfied(want)) {
+      touch()
+      return
+    }
+    const mine = switchTo(want).finally(() => (op = null))
+    op = mine
+    await mine
+    // Our own load: this request goes first (other waiters resume a tick later).
+    if (satisfied(want)) {
+      touch()
+      return
+    }
+  }
+  throw new Error('The text engine is busy switching models — try again in a moment.')
+}
+
+/** Load (or switch to) a model now, from Settings. */
+export async function loadLlama(opts?: { model?: string; ctx?: number }): Promise<LlamaStatus> {
+  const cfg = getSettings().llama
+  for (let tries = 0; tries < 4; tries++) {
+    const want = wantFor({ model: opts?.model ?? (loaded ? loaded.entry.path : cfg.model), contextLength: opts?.ctx ?? (opts?.model || !loaded ? cfg.ctx : loaded.ctx) }, true)
+    if (satisfied(want)) return status
+    if (op) {
+      await op.catch(() => {})
+      continue
+    }
+    op = switchTo(want).finally(() => (op = null))
+    await op
+    return status
+  }
+  return status
+}
 
 export function startLlama(): Promise<LlamaStatus> {
   if (llamaRunning()) return Promise.resolve(status)
-  starting ??= doStart().finally(() => (starting = null))
-  return starting
+  return loadLlama()
 }
+
+async function slotsBusy(): Promise<boolean> {
+  if (!loaded || !proc) return false
+  try {
+    const r = await fetch(`http://127.0.0.1:${loaded.port}/slots`, { headers: { Authorization: `Bearer ${getSecret(LLAMA_CONNECTOR) ?? ''}` }, signal: AbortSignal.timeout(2500) })
+    if (!r.ok) return false
+    const slots = (await r.json()) as { is_processing?: boolean }[]
+    return Array.isArray(slots) && slots.some((s) => s.is_processing)
+  } catch {
+    return false
+  }
+}
+
+/** Let replies in flight finish before the model goes (up to 10 minutes). */
+async function drain(): Promise<void> {
+  const until = Date.now() + 10 * 60_000
+  let said = false
+  while (proc && Date.now() < until) {
+    const busy = Date.now() - lastGrant < 3000 || (await slotsBusy())
+    if (!busy) return
+    if (!said) {
+      log('[stitch] waiting for replies in flight before switching…')
+      said = true
+    }
+    await sleep(500)
+  }
+}
+
+function exited(p: ChildProcess | null, ms: number): Promise<void> {
+  if (!p || p.exitCode !== null) return Promise.resolve()
+  return new Promise((r) => {
+    const t = setTimeout(r, ms)
+    p.once('exit', () => {
+      clearTimeout(t)
+      r()
+    })
+  })
+}
+
+async function switchTo(want: Want): Promise<void> {
+  const gen = generation
+  if (proc && loaded) {
+    // A model the guardrail refuses never evicts the one that works (its memory counts as free).
+    const pre = await planFor({ model: want.entry.path, ctx: want.ctx }, true)
+    if (pre.blocked) throw new LoadError(pre.blocked, true)
+    set({ pending: { model: want.entry.id, ctx: want.ctx } })
+    await drain()
+    if (gen !== generation) {
+      set({ pending: undefined })
+      throw new Error('The text engine was stopped')
+    }
+    log(`[stitch] ${samePath(loaded.entry.path, want.entry.path) ? `reloading ${want.entry.id} with ${want.ctx} tokens of context` : `switching ${loaded.entry.id} → ${want.entry.id}`}`)
+    // Linked PCs report their VRAM every few seconds: until a fresh report, count what this load used there as free.
+    freed = { at: Date.now(), bytes: new Map((status.plan?.devices ?? []).filter((d) => d.pc !== 'This PC').map((d) => [d.key, d.bytes])) }
+    const old = proc
+    killProc()
+    await exited(old, 15_000)
+    // Let the driver hand the VRAM back before measuring free memory again.
+    await sleep(1600)
+  }
+  try {
+    await doLoad(want)
+    lastFail = null
+  } catch (err) {
+    lastFail = { path: want.entry.path, ctx: want.ctx, at: Date.now(), error: err instanceof Error ? err : new Error(String(err)) }
+    throw err
+  } finally {
+    if (status.pending) set({ pending: undefined })
+  }
+}
+
+// ─── Loading ─────────────────────────────────────────────────────────────────
 
 let keyFile: string | undefined
 
@@ -140,158 +568,332 @@ function removeKeyFile(): void {
   keyFile = undefined
 }
 
-async function doStart(): Promise<LlamaStatus> {
-  const cfg = getSettings().llama
+class LoadError extends Error {
+  /** Not the build's fault (memory, guardrail, missing file): don't blame an update. */
+  readonly notBuild: boolean
+  constructor(message: string, notBuild = false) {
+    super(message)
+    this.notBuild = notBuild
+  }
+}
+
+const progress = (label: string, p?: number): void => set({ state: 'installing', step: { label, progress: p } })
+
+/** The build for this load: a pending update first (it's validated by this load), else the one in use. */
+async function buildForLoad(): Promise<{ inst: LlamaInstall; isNext: boolean }> {
+  const next = nextLlama()
+  if (next) return { inst: next, isNext: true }
+  let inst = installedLlama()
+  // The build in use isn't the flavor the settings ask for (Auto included, e.g. back from a Vulkan
+  // test): switch to it, downloading it when needed.
+  if (inst) {
+    const want = await wantedFlavor()
+    if (inst.flavor !== want) inst = await llamaForFlavor(want, progress)
+  }
+  inst ??= await ensureLlama(progress)
+  return { inst, isNext: false }
+}
+
+async function doLoad(want: Want): Promise<void> {
+  const { entry } = want
+  if (!existsSync(entry.path)) throw new LoadError(`${entry.path} is gone — pick another model.`, true)
+  log(`[stitch] ── loading ${entry.id} (${want.ctx} tokens of context) ──`)
+  set({ state: 'starting', step: { label: 'Preparing llama.cpp' }, error: undefined, tokensPerSecond: undefined, promptPerSecond: undefined, modelId: entry.id, model: entry.path, ctx: want.ctx, plan: undefined, placement: undefined, unloadAt: undefined, pending: undefined })
   try {
-    if (!cfg.model || !existsSync(cfg.model)) throw new Error('Pick a GGUF model for the text engine first (Settings → Computers).')
-    logs.length = 0
-    set({ state: 'starting', step: { label: 'Preparing llama.cpp' }, error: undefined, tokensPerSecond: undefined, promptPerSecond: undefined })
-    const inst = await ensureLlama((label, progress) => set({ state: 'installing', step: { label, progress } }))
-    set({ state: 'starting', installed: { tag: inst.tag, flavor: inst.flavor }, step: { label: 'Preparing devices' } })
-
-    const devices = cfg.devices.map(parseKey).filter((d): d is Parsed => !!d)
-    const available = await llamaDevices()
-    const free = (key: string): number => available.find((d) => d.key === key)?.memFree ?? 0
-
-    // Nodes: start rpc-server on each GPU (installing the same llama.cpp build there first).
-    const rpc: { key: string; port: number; node: string; gpu: number }[] = []
-    usedNodes = []
-    for (const d of devices.filter((x) => x.node)) {
-      const link = nodeLink(d.node!)
-      if (!link) throw new Error('A PC in the text engine’s devices is no longer linked — update the devices.')
-      if (!link.online) throw new Error(`${link.rec.name} is offline — start Stitch there or remove its GPU from the text engine.`)
-      set({ step: { label: `Getting ${link.rec.name} ready` } })
-      const t = setInterval(() => {
-        const svc = link.service('rpc', d.gpu)
-        if (svc?.state === 'installing') set({ step: { label: `${link.rec.name}: downloading llama.cpp`, progress: svc.progress } })
-      }, 700)
-      try {
-        await link.call('rpc.start', { gpu: d.gpu, tag: inst.tag }, 30 * 60_000)
-      } finally {
-        clearInterval(t)
+    const build = await buildForLoad()
+    try {
+      await loadWith(build.inst, want)
+      if (build.isNext) {
+        promoteNext(build.inst)
+        log(`[stitch] llama.cpp ${build.inst.tag} works — it's now the build in use`)
       }
-      const port = await link.tunnel('rpc', d.gpu)
-      rpc.push({ key: d.key, port, node: d.node!, gpu: d.gpu })
-      usedNodes.push({ node: d.node!, gpu: d.gpu })
-      log(`[stitch] ${link.rec.name} GPU ${d.gpu} → rpc via 127.0.0.1:${port}`)
+    } catch (err) {
+      const cur = installedLlama()
+      const userStop = status.state === 'stopped' || status.state === 'missing'
+      if (!build.isNext || userStop || (err instanceof LoadError && err.notBuild) || !cur) throw err
+      const msg = err instanceof Error ? err.message : String(err)
+      failNext(msg)
+      log(`[stitch] llama.cpp ${build.inst.tag} couldn't load the model (${msg}) — back to ${cur.tag}`)
+      killProc()
+      await loadWith(cur, want)
     }
-
-    const localGpus = devices.filter((x) => !x.node).map((x) => x.gpu).sort((a, b) => a - b)
-    const env: NodeJS.ProcessEnv = { ...process.env, CUDA_DEVICE_ORDER: 'PCI_BUS_ID', CUDA_VISIBLE_DEVICES: localGpus.length ? localGpus.join(',') : '-1' }
-    const rpcArg = rpc.map((r) => `127.0.0.1:${r.port}`).join(',')
-
-    // Name every device the way llama.cpp does, then pin the order: node GPUs first (llama.cpp's own
-    // default), this PC last so it holds the output layer.
-    set({ step: { label: 'Checking devices' } })
-    const listed = inst.flavor === 'cpu' && !rpc.length ? [] : await listDevices(inst, env, rpcArg)
-    log(`[stitch] llama.cpp devices: ${listed.map((d) => `${d.name} (${d.desc})`).join('; ') || 'CPU only'}`)
-    const rpcListed = listed.filter((d) => /^RPC/i.test(d.name))
-    const order: { key: string; name: string; label: string }[] = []
-    rpc.forEach((r, i) => {
-      const hit = rpcListed.find((d) => d.name.includes(`:${r.port}`) || d.desc.includes(`:${r.port}`)) ?? rpcListed[i]
-      if (!hit) throw new Error(`llama.cpp couldn't reach the GPU on ${nodeLink(r.node)?.rec.name ?? 'a linked PC'} — see the log`)
-      order.push({ key: r.key, name: hit.name, label: `${nodeLink(r.node)?.rec.name ?? 'Node'} · ${available.find((a) => a.key === r.key)?.label ?? `GPU ${r.gpu}`}` })
-    })
-    localGpus.forEach((g, j) => {
-      const name = `CUDA${j}`
-      if (!listed.some((d) => d.name === name)) throw new Error(`llama.cpp doesn't see GPU ${g} on this PC (${inst.flavor} build) — see the log`)
-      order.push({ key: `local:${g}`, name, label: `This PC · ${available.find((a) => a.key === `local:${g}`)?.label ?? `GPU ${g}`}` })
-    })
-
-    const weights = order.map((o) => {
-      const w = cfg.split?.[o.key]
-      return w && w > 0 ? w : Math.max(0.5, free(o.key) / 2 ** 30)
-    })
-    const sum = weights.reduce((a, b) => a + b, 0) || 1
-    const port = await freePort(cfg.port)
-    const alias = basename(cfg.model).replace(/(-\d{5}-of-\d{5})?\.gguf$/i, '')
-    // RPC servers first: llama.cpp resolves --device names while parsing.
-    const args = rpcArg ? ['--rpc', rpcArg] : []
-    // Loopback only, and an API key: llama-server allows every browser origin, so without one any web page
-    // could use the model. The key lives in the encrypted secrets (the connector sends it); llama-server
-    // reads it from a file that is removed once it's up, so it never shows on a command line.
-    keyFile = writeKeyFile()
-    args.push('-m', cfg.model, '--host', '127.0.0.1', '--port', String(port), '-c', String(cfg.ctx), '--alias', alias, '--jinja', '--no-webui', '--api-key-file', keyFile)
-    if (order.length) {
-      args.push('-ngl', '999', '--device', order.map((o) => o.name).join(','))
-      if (order.length > 1) args.push('--tensor-split', weights.map((w) => (w / sum).toFixed(3)).join(','))
-    } else args.push('-ngl', '0', '--device', 'none')
-
-    set({ step: { label: 'Loading the model' }, devices: order.map((o, i) => ({ key: o.key, label: o.label, split: weights[i] / sum })) })
-    log(`[stitch] llama-server ${args.join(' ')}`)
-    const child = spawn(join(inst.dir, exe('llama-server')), args, { cwd: inst.dir, env, windowsHide: true })
-    proc = child
-    const onData = (b: Buffer): void => {
-      for (const line of b.toString('utf8').split(/\r?\n/)) {
-        if (!line.trim()) continue
-        log(line)
-        // "… | prompt eval time = … 637.21 tokens per second)" and "… |        eval time = … 112.14 tokens per second)"
-        const pe = /prompt eval time =.*?([\d.]+) tokens per second/.exec(line)
-        if (pe) set({ promptPerSecond: Number(pe[1]) })
-        else {
-          const ev = /(?:^|\|)\s*eval time =.*?([\d.]+) tokens per second/.exec(line)
-          if (ev) set({ tokensPerSecond: Number(ev[1]) })
-        }
-      }
-    }
-    child.stdout?.on('data', onData)
-    child.stderr?.on('data', onData)
-    child.on('exit', (code) => {
-      if (proc !== child) return
-      proc = null
-      log(`[stitch] llama-server exited with code ${code}`)
-      const tail = logs.slice(-12).find((l) => /error|failed|out of memory|abort/i.test(l))
-      set(status.state === 'stopped' ? { step: undefined } : { state: 'error', step: undefined, error: tail ? tail.replace(/^.*?(error|failed)/i, '$1') : `llama-server stopped (code ${code})` })
-    })
-
-    // Wait until the model is loaded (/health turns 200).
-    const until = Date.now() + 15 * 60_000
-    for (;;) {
-      if (proc !== child) throw new Error(status.error ?? 'llama-server stopped while loading — see the log')
-      if (Date.now() > until) throw new Error('The model took too long to load')
-      const ok = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2000) })
-        .then((r) => r.ok)
-        .catch(() => false)
-      if (ok) break
-      await new Promise((r) => setTimeout(r, 500))
-    }
-    removeKeyFile()
-
-    upsertConnector(port, alias, cfg.ctx)
-    set({ state: 'running', step: undefined, port, model: cfg.model, error: undefined })
-    return status
   } catch (err) {
     removeKeyFile()
     const message = err instanceof Error ? err.message : String(err)
     log(`[stitch] ${message}`)
     killProc()
     stopNodes()
+    loaded = null
     // Stop pressed while loading: that's not an error.
     if (status.state !== 'stopped' && status.state !== 'missing') set({ state: 'error', step: undefined, error: message })
     throw err
   }
 }
 
-function upsertConnector(port: number, alias: string, ctx: number): void {
-  const col = db('connectors')
-  const prev = col.get(LLAMA_CONNECTOR)
-  const next: LlmConnector = {
-    id: LLAMA_CONNECTOR,
-    name: 'llama.cpp',
-    category: 'llm',
-    kind: 'llamacpp',
-    baseUrl: `http://127.0.0.1:${port}/v1`,
-    hasKey: true,
-    enabled: prev?.enabled ?? true,
-    createdAt: prev?.createdAt ?? Date.now(),
-    models: [{ id: alias, name: alias, contextLength: ctx }]
+function explain(tail: string[], entry: ModelEntry, ctx: number, tag: string): string {
+  const text = tail.join('\n')
+  const arch = /unknown model architecture: '([^']+)'/.exec(text)
+  if (arch) return `llama.cpp ${tag} doesn't support the ${arch[1]} architecture yet — check for a llama.cpp update under Text engine → Runtime.`
+  if (/gguf_init_from_reader|failed to read tensor|invalid magic|tensor .* has invalid|unknown type|failed to load model/i.test(text))
+    return `llama.cpp ${tag} can't read ${entry.name} — it may need a newer llama.cpp (Text engine → Runtime) or the file is damaged.`
+  if (/out of memory|failed to allocate|cudaMalloc|ErrorOutOfDeviceMemory|unable to allocate/i.test(text))
+    return `Not enough memory for ${entry.name} with ${Math.round(ctx / 1024)}k context — use Automatic GPU layers, a smaller context, or turn another GPU on.`
+  const line = [...tail].reverse().find((l) => /\berror\b|failed|abort/i.test(l))
+  return line ? line.replace(/^[\d.]+\s+[EWI]\s+/, '').replace(/^.*?(error|failed)/i, '$1') : 'llama-server stopped while loading — see the log'
+}
+
+async function loadWith(inst: LlamaInstall, want: Want): Promise<void> {
+  const cfg = getSettings().llama
+  const { entry, ctx } = want
+  set({ state: 'starting', installed: { tag: inst.tag, flavor: inst.flavor }, step: { label: 'Planning where the model goes' } })
+  const caps = await buildCaps(inst)
+  await ensureCalibrated(inst)
+  const devices = await llamaDevices()
+  const cudaBuild = inst.flavor.startsWith('cuda')
+  const vulkanBlind = inst.flavor === 'vulkan' && !devices.some((d) => !d.node)
+  const { plan, use } = planLoad({ cfg, devices, model: planModel(entry), ctx, ram: { total: totalmem(), free: freemem() }, cpuOnly: inst.flavor === 'cpu' })
+  log(`[stitch] plan (${plan.strategy}): ${plan.summary}`)
+  for (const w of plan.warnings) log(`[stitch] note: ${w}`)
+  set({ plan })
+  if (plan.blocked) throw new LoadError(plan.blocked, true)
+
+  // Nodes: rpc-server on each chosen GPU (installing the same llama.cpp build there first). A GPU
+  // still serving an older build from a previous load restarts on this one (RPC must match).
+  const rpc: { key: string; port: number; node: string; gpu: number; label: string }[] = []
+  const keep: typeof usedNodes = []
+  for (const d of use.devices.filter((x) => x.node)) {
+    const link = nodeLink(d.node!)
+    if (!link) throw new LoadError('A linked PC the text engine planned to use is no longer linked.', true)
+    if (!link.online) throw new LoadError(`${link.rec.name} is offline — start Stitch there or turn its GPU off for the text engine.`, true)
+    set({ step: { label: `Getting ${link.rec.name} ready` } })
+    const prev = usedNodes.find((u) => u.node === d.node && u.gpu === d.index)
+    if (!prev || prev.tag !== inst.tag) await link.call('rpc.stop', { gpu: d.index }).catch(() => {})
+    const t = setInterval(() => {
+      const svc = link.service('rpc', d.index!)
+      if (svc?.state === 'installing') set({ step: { label: `${link.rec.name}: downloading llama.cpp ${inst.tag}`, progress: svc.progress } })
+    }, 700)
+    try {
+      await link.call('rpc.start', { gpu: d.index, tag: inst.tag }, 30 * 60_000)
+    } finally {
+      clearInterval(t)
+    }
+    const port = await link.tunnel('rpc', d.index!)
+    rpc.push({ key: d.key, port, node: d.node!, gpu: d.index!, label: `${link.rec.name} · ${d.label}` })
+    keep.push({ node: d.node!, gpu: d.index!, tag: inst.tag })
+    log(`[stitch] ${link.rec.name} GPU ${d.index} → rpc via 127.0.0.1:${port}`)
   }
-  col.put(next)
+  // Node GPUs the new plan doesn't need go back to their PCs.
+  for (const u of usedNodes) {
+    if (keep.some((k) => k.node === u.node && k.gpu === u.gpu)) continue
+    const l = nodeLink(u.node)
+    l?.closeTunnel('rpc', u.gpu)
+    if (l?.online) void l.call('rpc.stop', { gpu: u.gpu }).catch(() => {})
+  }
+  usedNodes = keep
+
+  // This PC's GPUs stay visible unless the user turned them off; --device picks the ones in the plan.
+  const off = new Set(cfg.off ?? [])
+  const gpus = await gpuStats()
+  const visible = gpus.map((g) => g.index).filter((i) => !off.has(`local:${i}`))
+  const env: NodeJS.ProcessEnv = { ...process.env, CUDA_DEVICE_ORDER: 'PCI_BUS_ID' }
+  if (cudaBuild) env.CUDA_VISIBLE_DEVICES = visible.length ? visible.join(',') : '-1'
+  const rpcArg = rpc.map((r) => `127.0.0.1:${r.port}`).join(',')
+
+  // Name every device the way llama.cpp does, in the plan's order.
+  set({ step: { label: 'Checking devices' } })
+  const listed = use.devices.length || rpc.length ? await listDevices(inst, env, rpcArg) : []
+  if (cudaBuild) calibrate(listed, visible, gpus)
+  log(`[stitch] llama.cpp devices: ${listed.map((d) => `${d.name} (${d.desc})`).join('; ') || 'CPU only'}`)
+  const rpcListed = listed.filter((d) => /^RPC/i.test(d.name))
+  const taken = new Set<string>()
+  const order: { key: string; name: string; label: string }[] = []
+  for (const d of use.devices) {
+    if (d.node) {
+      const r = rpc.find((x) => x.key === d.key)!
+      const hit = rpcListed.find((x) => !taken.has(x.name) && (x.name.includes(`:${r.port}`) || x.desc.includes(`:${r.port}`))) ?? rpcListed.find((x) => !taken.has(x.name))
+      if (!hit) throw new Error(`llama.cpp couldn't reach the GPU on ${nodeLink(r.node)?.rec.name ?? 'a linked PC'} — see the log`)
+      taken.add(hit.name)
+      // The rpc-server reports what CUDA sees free there: calibrate that GPU for later plans.
+      const f = /\((\d+) MiB, (\d+) MiB free\)\s*\)?\s*$/.exec(hit.desc)
+      if (f) nodeReserve.set(d.key, Math.max(0, d.memFree + (nodeReserve.get(d.key) ?? 0) - Number(f[2]) * 2 ** 20))
+      order.push({ key: d.key, name: hit.name, label: r.label })
+      continue
+    }
+    const gpuName = gpus.find((g) => g.index === d.index)?.name ?? ''
+    let name: string | undefined
+    if (cudaBuild) name = `CUDA${visible.indexOf(d.index!)}`
+    else name = listed.find((x) => !taken.has(x.name) && !/^RPC/i.test(x.name) && gpuName && x.desc.startsWith(gpuName))?.name
+    if (!name || !listed.some((x) => x.name === name)) throw new Error(`llama.cpp doesn't see GPU ${d.index} on this PC (${inst.flavor} build) — see the log`)
+    taken.add(name)
+    order.push({ key: d.key, name, label: `This PC · ${d.label}` })
+  }
+
+  const port = await freePort(cfg.port)
+  // RPC servers first: llama.cpp resolves --device names while parsing.
+  const args = rpcArg ? ['--rpc', rpcArg] : []
+  // Loopback only, and an API key: llama-server allows every browser origin, so without one any web page
+  // could use the model. The key lives in the encrypted secrets (the connector sends it); llama-server
+  // reads it from a file that is removed once it's up, so it never shows on a command line.
+  keyFile = writeKeyFile()
+  args.push('-m', entry.path, '--host', '127.0.0.1', '--port', String(port), '-c', String(ctx), '--alias', entry.id, '--jinja', '--api-key-file', keyFile)
+  if (caps.noWebui) args.push('--no-webui')
+  // Vision models: load the projector so chats can send images (never fetched from the internet).
+  const proj = mmprojFor(entry.path)
+  if (proj) args.push('--mmproj', proj)
+  // Level 4 logs the buffers each device gets, which the placement view reads.
+  if (caps.verbosity) args.push('-lv', '4')
+  if (order.length) {
+    args.push('--device', order.map((o) => o.name).join(','))
+    if (use.splitMode === 'tensor' && caps.splitTensor) args.push('-sm', 'tensor')
+    if (use.ts && order.length > 1) args.push('--tensor-split', use.ts.join(','))
+  } else if (!vulkanBlind) args.push('--device', 'none')
+  if (use.ngl !== undefined) args.push('-ngl', use.ngl === 'all' ? (caps.nglWords ? 'all' : '999') : String(use.ngl))
+  else if (!order.length && !vulkanBlind) args.push('-ngl', '0')
+  else if (!caps.fit) args.push('-ngl', plan.fit === 'gpu' ? '999' : String(Math.max(0, Math.floor((plan.model?.layers ?? 0) * (1 - plan.cpu / Math.max(1, plan.need.total))))))
+  if (caps.fit && order.length) {
+    // The projector lands on the first GPU after the fit: keep room for it there.
+    const projMiB = proj ? Math.ceil(statSync(proj).size / 2 ** 20) + 128 : 0
+    const target = projMiB && order.length > 1 ? [use.fitTarget + projMiB, ...order.slice(1).map(() => use.fitTarget)].join(',') : String(use.fitTarget + projMiB)
+    if (use.fit) args.push('--fit', 'on', '--fit-target', target)
+    else args.push('--fit', 'off')
+  }
+  if (cfg.kvOffload === false) args.push('-nkvo')
+  const kv = cfg.kvType ?? 'f16'
+  let fa = cfg.flashAttn ?? 'auto'
+  if (kv !== 'f16' && fa === 'auto') fa = 'on'
+  if (fa !== 'auto') args.push(...(caps.faValue ? ['-fa', fa] : fa === 'on' ? ['-fa'] : []))
+  if (kv !== 'f16') {
+    args.push('-ctk', kv)
+    if (fa !== 'off') args.push('-ctv', kv)
+  }
+  if (cfg.mlock) args.push(...(caps.loadMode ? ['-lm', 'mmap+mlock'] : ['--mlock']))
+  if ((cfg.moeCpu ?? 0) === -1) args.push('--cpu-moe')
+  else if ((cfg.moeCpu ?? 0) > 0) args.push('--n-cpu-moe', String(cfg.moeCpu))
+
+  set({ step: { label: `Loading ${entry.name}` }, devices: plan.devices.map((d) => ({ key: d.key, label: order.find((o) => o.key === d.key)?.label ?? d.label, split: d.bytes / Math.max(1, plan.devices.reduce((n, x) => n + x.bytes, 0)) })) })
+  log(`[stitch] ${cudaBuild ? `CUDA_VISIBLE_DEVICES=${env.CUDA_VISIBLE_DEVICES} ` : ''}llama-server ${args.map((a) => (a === keyFile ? '<key file>' : /\s/.test(a) ? `"${a}"` : a)).join(' ')}`)
+  const child = spawn(join(inst.dir, exe('llama-server')), args, { cwd: inst.dir, env, windowsHide: true })
+  proc = child
+  const sig = llamaLoadSig(cfg)
+  loaded = { entry, ctx, port, inst, sig }
+  const placement = placementParser(order)
+  const since = logs.length
+  const onData = (b: Buffer): void => {
+    for (const line of b.toString('utf8').split(/\r?\n/)) {
+      if (!line.trim()) continue
+      log(line)
+      placement.feed(line)
+      // "… | prompt eval time = … 637.21 tokens per second)" and "… |        eval time = … 112.14 tokens per second)"
+      const pe = /prompt eval time =.*?([\d.]+) tokens per second/.exec(line)
+      if (pe) set({ promptPerSecond: Number(pe[1]) })
+      else {
+        const ev = /(?:^|\|)\s*eval time =.*?([\d.]+) tokens per second/.exec(line)
+        if (ev) {
+          lastActivity = Date.now()
+          set({ tokensPerSecond: Number(ev[1]) })
+          scheduleIdle()
+        }
+      }
+    }
+  }
+  child.stdout?.on('data', onData)
+  child.stderr?.on('data', onData)
+  child.on('exit', (code) => {
+    if (proc !== child) return
+    proc = null
+    loaded = null
+    log(`[stitch] llama-server exited with code ${code}`)
+    set(status.state === 'stopped' ? { step: undefined } : { state: 'error', step: undefined, error: explain(logs.slice(since).slice(-40), entry, ctx, inst.tag), unloadAt: undefined })
+  })
+
+  // Wait until the model is loaded (/health turns 200).
+  const until = Date.now() + 15 * 60_000
+  for (;;) {
+    if (proc !== child) throw new LoadError(status.state === 'error' && status.error ? status.error : explain(logs.slice(since).slice(-40), entry, ctx, inst.tag), /^Not enough memory/.test(status.error ?? ''))
+    if (Date.now() > until) throw new Error('The model took too long to load')
+    const ok = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2000) })
+      .then((r) => r.ok)
+      .catch(() => false)
+    if (ok) break
+    const pct = placement.progress()
+    if (pct !== undefined) set({ step: { label: `Loading ${entry.name}`, progress: pct } })
+    await sleep(500)
+  }
+  removeKeyFile()
+
+  const placed = placement.result()
+  if (placed.cpuFeatures) setLlamaCpuFeatures(placed.cpuFeatures)
+  recent = { path: entry.path, ctx }
+  syncConnector(port)
+  lastActivity = Date.now()
+  set({ state: 'running', step: undefined, port, model: entry.path, modelId: entry.id, ctx, error: undefined, placement: placed, sig })
+  scheduleIdle()
+}
+
+/** Reads llama.cpp's load log: buffers per device, layers on GPU, CPU features. */
+function placementParser(order: { key: string; name: string; label: string }[]): { feed: (line: string) => void; result: () => LlamaPlacement; progress: () => number | undefined } {
+  const devs = new Map<string, { model: number; context: number; compute: number }>()
+  let layers: LlamaPlacement['layers']
+  let cpuFeatures: string[] | undefined
+  let stage = 0
+  const MiB = 2 ** 20
+  const labelOf = (name: string): string => {
+    if (/^(CPU|Host|CUDA_Host|CPU_Mapped|CPU_REPACK|Vulkan_Host)/i.test(name)) return 'RAM'
+    // Tensor parallelism: one meta device spanning the GPUs.
+    if (/^Meta\(/.test(name)) return order.map((o) => o.label.replace(/^This PC · /, '')).join(' + ')
+    const o = order.find((x) => name === x.name || name.startsWith(`${x.name}[`) || (x.name.startsWith('RPC') && name.startsWith('RPC') && name.includes(x.name.slice(3))))
+    return o?.label ?? name
+  }
+  const add = (name: string, kind: 'model' | 'context' | 'compute', mib: number): void => {
+    const key = labelOf(name)
+    const d = devs.get(key) ?? { model: 0, context: 0, compute: 0 }
+    d[kind] += mib * MiB
+    devs.set(key, d)
+  }
+  return {
+    feed(line) {
+      let m = /(\S+) model buffer size =\s*([\d.]+) MiB/.exec(line)
+      if (m) {
+        add(m[1], 'model', Number(m[2]))
+        stage = Math.max(stage, 1)
+        return
+      }
+      m = /(\S+) (?:KV|RS) buffer size =\s*([\d.]+) MiB/.exec(line)
+      if (m) {
+        add(m[1], 'context', Number(m[2]))
+        stage = Math.max(stage, 2)
+        return
+      }
+      m = /(\S+) compute buffer size =\s*([\d.]+) MiB/.exec(line)
+      if (m) {
+        add(m[1], 'compute', Number(m[2]))
+        stage = 3
+        return
+      }
+      m = /offloaded (\d+)\/(\d+) layers to GPU/.exec(line)
+      if (m) {
+        layers = { gpu: Number(m[1]), total: Number(m[2]) }
+        return
+      }
+      m = /system_info:.*?\|\s*CPU : (.*)$/.exec(line)
+      if (m) {
+        cpuFeatures = m[1]
+          .split('|')
+          .map((s) => /^\s*([A-Z0-9_]+)\s*=\s*1\s*$/.exec(s)?.[1])
+          .filter((s): s is string => !!s && !/^(LLAMAFILE|OPENMP|REPACK|ACCELERATE|KLEIDIAI)$/.test(s))
+          .map((s) => s.replace('_', '-'))
+        stage = Math.max(stage, 0)
+      }
+    },
+    result: () => ({ devices: [...devs.entries()].map(([label, d]) => ({ name: label, label, ...d })), layers, cpuFeatures }),
+    progress: () => (stage ? [0.15, 0.55, 0.85, 0.95][stage] : undefined)
+  }
 }
 
 function killProc(): void {
   const p = proc
   proc = null
+  loaded = null
   if (!p || p.exitCode !== null) return
   if (process.platform === 'win32' && p.pid) execFile('taskkill', ['/pid', String(p.pid), '/T', '/F'], () => {})
   else p.kill()
@@ -308,27 +910,31 @@ function stopNodes(): void {
 }
 
 export function stopLlama(): LlamaStatus {
-  set({ state: installedLlama() ? 'stopped' : 'missing', step: undefined })
+  generation++
+  set({ state: installedLlama() ? 'stopped' : 'missing', step: undefined, unloadAt: undefined, pending: undefined, placement: undefined })
   killProc()
   stopNodes()
   return status
 }
 
-/** Text requests to the llama.cpp connector start the engine on demand. */
-export async function llamaReady(): Promise<void> {
-  if (llamaRunning()) return
-  if (!getSettings().llama.model) throw new Error('The llama.cpp text engine has no model yet — pick one in Settings → Computers.')
-  await startLlama()
+// ─── Idle unload ─────────────────────────────────────────────────────────────
+
+function scheduleIdle(): void {
+  const mins = getSettings().llama.idleUnload ?? 0
+  const at = mins > 0 && llamaRunning() ? lastActivity + mins * 60_000 : undefined
+  if (status.unloadAt !== at) set({ unloadAt: at })
 }
 
-/** Model list for the connector (the loaded GGUF). */
-export function llamaModels(): LlmModelInfo[] {
-  const c = db('connectors').get(LLAMA_CONNECTOR)
-  if (c?.category === 'llm' && c.models?.length) return c.models
-  const m = getSettings().llama.model
-  if (!m) return []
-  const alias = basename(m).replace(/(-\d{5}-of-\d{5})?\.gguf$/i, '')
-  return [{ id: alias, name: alias, contextLength: getSettings().llama.ctx }]
+async function idleTick(): Promise<void> {
+  const mins = getSettings().llama.idleUnload ?? 0
+  if (!mins || !llamaRunning() || op) return scheduleIdle()
+  if (await slotsBusy()) {
+    lastActivity = Date.now()
+    return scheduleIdle()
+  }
+  if (Date.now() - lastActivity < mins * 60_000) return scheduleIdle()
+  log(`[stitch] idle for ${mins} min — unloading ${loaded?.entry.id ?? 'the model'} (the next request loads it again)`)
+  stopLlama()
 }
 
 // ─── GGUF files ──────────────────────────────────────────────────────────────
@@ -351,6 +957,7 @@ function ggufDirs(): { dir: string; where: string }[] {
 
 let ggufCache: { at: number; files: GgufFile[] } | null = null
 
+/** GGUF models on this PC (split models once, with every part's size; vision projectors left out). */
 export function listGguf(refresh = false): GgufFile[] {
   if (!refresh && ggufCache && Date.now() - ggufCache.at < 30_000) return ggufCache.files
   const files = new Map<string, GgufFile>()
@@ -366,17 +973,18 @@ export function listGguf(refresh = false): GgufFile[] {
       const p = join(dir, e.name)
       if (e.isDirectory()) walk(p, where, depth + 1)
       else if (/\.gguf$/i.test(e.name) && !/mmproj/i.test(e.name) && !/-000(0[2-9]|[1-9]\d)-of-\d{5}\.gguf$/i.test(e.name)) {
-        try {
-          files.set(p.toLowerCase(), { path: p, name: e.name.replace(/\.gguf$/i, ''), size: statSync(p).size, where })
-        } catch {
-          /* unreadable */
-        }
+        // The first folder that has it names it (LM Studio before "Chosen folder").
+        const size = files.has(p.toLowerCase()) ? 0 : modelSize(p)
+        if (size) files.set(p.toLowerCase(), { path: p, name: e.name.replace(/(-\d{5}-of-\d{5})?\.gguf$/i, ''), size, where })
       }
     }
   }
   for (const d of ggufDirs()) walk(d.dir, d.where, 0)
   const list = [...files.values()].sort((a, b) => a.name.localeCompare(b.name))
+  const changed = !ggufCache || JSON.stringify(ggufCache.files) !== JSON.stringify(list)
   ggufCache = { at: Date.now(), files: list }
+  // New or removed GGUFs show up in every model picker.
+  if (changed && registered) setTimeout(() => syncConnector(), 0)
   return list
 }
 
@@ -397,13 +1005,36 @@ async function hfFiles(repo: string): Promise<{ path: string; size: number; sha2
     .sort((a, b) => a.size - b.size)
 }
 
+// ─── Plans, hardware ─────────────────────────────────────────────────────────
+
+async function planFor(opts?: { model?: string; ctx?: number }, replacing = false): Promise<LlamaPlan> {
+  const cfg = getSettings().llama
+  const entry = resolveModel(opts?.model) ?? resolveModel(cfg.model)
+  const flavor = loaded?.inst.flavor ?? installedLlama()?.flavor ?? (await wantedFlavor())
+  await ensureCalibrated(installedLlama())
+  let devices = await llamaDevices()
+  // While a model is loaded its own VRAM counts as free for the preview of that same model (and for
+  // whatever replaces it).
+  if (loaded && entry && (replacing || samePath(loaded.entry.path, entry.path)) && status.plan) {
+    devices = devices.map((d) => {
+      const mine = status.plan!.devices.find((p) => p.key === d.key)
+      return mine ? { ...d, memFree: Math.min(d.memTotal, d.memFree + mine.bytes) } : d
+    })
+  }
+  const ramBack = replacing && loaded ? (status.plan?.cpu ?? 0) : 0
+  return planLoad({ cfg, devices, model: entry ? planModel(entry) : undefined, ctx: opts?.ctx ?? cfg.ctx, ram: { total: totalmem(), free: Math.min(totalmem(), freemem() + ramBack) }, cpuOnly: flavor === 'cpu' }).plan
+}
+
 // ─── Registration ────────────────────────────────────────────────────────────
 
+let registered = false
+
 export function registerLlama(): void {
+  registered = true
   status = initialStatus()
   handle('llama:status', () => status)
   handle('llama:install', async () => {
-    const inst = await ensureLlama((label, progress) => set({ state: 'installing', step: { label, progress } }))
+    const inst = await ensureLlama(progress)
     set({ state: llamaRunning() ? 'running' : 'stopped', step: undefined, installed: { tag: inst.tag, flavor: inst.flavor } })
     return status
   })
@@ -416,42 +1047,80 @@ export function registerLlama(): void {
     if (!info) throw new Error(`${path} isn't in ${clean}`)
     const dest = join(llmDir(), clean.replace('/', '__'), basename(path))
     return startHubFile({ repo: clean, path, size: info.size, sha256: info.sha256, dest, folder: 'llm', label: basename(path) }, () => {
-      ggufCache = null
+      listGguf(true)
       emit('llama:status', status)
     })
   })
   handle('llama:start', () => startLlama())
   handle('llama:stop', () => stopLlama())
   handle('llama:logs', () => [...logs])
+  handle('llama:plan', (opts) => planFor(opts))
+  handle('llama:load', (opts) => loadLlama(opts))
+  handle('llama:runtime', async (refresh) => {
+    // The first look this session asks GitHub in the background (the answer arrives as an event).
+    if (refresh) await checkLlamaUpdates()
+    else if (!lastLlamaCheck()) void checkLlamaUpdates()
+    return runtimeInfo()
+  })
+  handle('llama:update', async () => {
+    await updateLlama()
+    return runtimeInfo()
+  })
+  handle('llama:useBuild', (id) => {
+    useLlamaBuild(id)
+    const inst = installedLlama()
+    if (inst && !llamaRunning()) set({ installed: { tag: inst.tag, flavor: inst.flavor } })
+    return runtimeInfo()
+  })
+  handle('llama:removeBuild', (id) => {
+    removeLlamaBuild(id, loaded?.inst.dir)
+    return runtimeInfo()
+  })
+  handle('llama:hardware', () => llamaHardware(proc?.pid ?? undefined))
 
-  // A node the engine uses went away: llama-server would block on the lost RPC peer, so stop it
-  // (requests then fail fast) and start again once every node it needs is back.
-  let resume = false
+  // A node the engine uses went away: llama-server would block on the lost RPC peer, so stop it.
+  // Planned placements reload right away without it; manual splits wait for the node to return.
+  let resume: { spec: Want; node: string } | null = null
   onClusterChange(() => {
-    if (llamaRunning() && usedNodes.length) {
-      const lost = usedNodes.map((u) => nodeLink(u.node)).find((l) => !l?.online)
-      if (lost === undefined) return
-      resume = true
+    if (llamaRunning() && usedNodes.length && loaded) {
+      const lostUse = usedNodes.find((u) => !nodeLink(u.node)?.online)
+      if (!lostUse) return
+      const spec: Want = { entry: loaded.entry, ctx: loaded.ctx }
+      const name = nodeLink(lostUse.node)?.rec.name ?? 'A linked PC'
       killProc()
       stopNodes()
-      set({ state: 'error', step: undefined, error: `${lost?.rec.name ?? 'A linked PC'} went offline — the text engine restarts when it's back.` })
+      if (llamaStrategy(getSettings().llama) !== 'manual' && !op) {
+        log(`[stitch] ${name} went offline — reloading without it`)
+        op = doLoad(spec)
+          .catch((err) => console.warn('[llama] reload without a lost node failed:', err.message))
+          .finally(() => (op = null))
+        return
+      }
+      resume = { spec, node: lostUse.node }
+      set({ state: 'error', step: undefined, error: `${name} went offline — the text engine restarts when it's back.` })
       return
     }
-    if (!resume || starting || llamaRunning()) return
-    const needed = getSettings().llama.devices.map(parseKey).filter((d) => d?.node)
-    if (!needed.every((d) => nodeLink(d!.node!)?.online)) return
-    resume = false
-    void startLlama().catch((err) => console.warn('[llama] restart after a node came back failed:', err.message))
+    if (!resume || op || llamaRunning() || !nodeLink(resume.node)?.online) return
+    const { spec } = resume
+    resume = null
+    op = doLoad(spec)
+      .catch((err) => console.warn('[llama] restart after a node came back failed:', err.message))
+      .finally(() => (op = null))
   })
+
+  setInterval(() => void idleTick(), 30_000).unref()
+  startLlamaAutoUpdate()
+  // Every local GGUF becomes a model in the pickers (after startup settles).
+  setTimeout(() => syncConnector(), 2500)
 
   const cfg = getSettings().llama
   if (cfg.autoStart && cfg.model) {
-    // Give linked nodes a moment to connect first.
+    // Give linked nodes a moment to connect first (a plan may want their GPUs).
     setTimeout(() => {
-      const needed = cfg.devices.map(parseKey).filter((d) => d?.node)
       let tries = 0
       const tick = (): void => {
-        const ready = needed.every((d) => nodeLink(d!.node!)?.online)
+        const nodes = linkedNodes()
+        const ready = nodes.every((l) => l.online)
         if (ready || ++tries > 30) void startLlama().catch((err) => console.warn('[llama] auto-start failed:', err.message))
         else setTimeout(tick, 1000)
       }
@@ -465,6 +1134,7 @@ export function shutdownLlama(): void {
   stopNodes()
   const p = proc
   proc = null
+  loaded = null
   if (p?.pid && p.exitCode === null) {
     try {
       if (process.platform === 'win32') execFileSync('taskkill', ['/pid', String(p.pid), '/T', '/F'], { windowsHide: true })
@@ -473,4 +1143,5 @@ export function shutdownLlama(): void {
       /* gone */
     }
   }
+  removeKeyFile()
 }

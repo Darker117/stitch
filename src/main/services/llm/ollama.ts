@@ -1,8 +1,26 @@
 // Ollama native chat API (gives us num_ctx and top_k, which /v1 doesn't).
 import { readFileSync } from 'node:fs'
 import type { LlmRequest, LlmResult, LlmToolCall } from '@shared/ipc'
+import { SAMPLER_KEYS, supportsParam, type LlmParamKey } from '@shared/llm-params'
 import type { LlmConnector, LlmModelInfo } from '@shared/types'
-import { baseUrl, ensureOk, ndjson } from './common'
+import { baseUrl, ensureOk, HttpError, isParamError, ndjson } from './common'
+
+/** Ollama option name for each sampler it takes (`llm-params.ts` PARAM_SUPPORT.ollama). */
+const OPTION: Partial<Record<LlmParamKey, string>> = {
+  temperature: 'temperature',
+  topP: 'top_p',
+  topK: 'top_k',
+  minP: 'min_p',
+  typicalP: 'typical_p',
+  repeatPenalty: 'repeat_penalty',
+  repeatLastN: 'repeat_last_n',
+  presencePenalty: 'presence_penalty',
+  frequencyPenalty: 'frequency_penalty',
+  seed: 'seed',
+  mirostat: 'mirostat',
+  mirostatTau: 'mirostat_tau',
+  mirostatEta: 'mirostat_eta'
+}
 
 export async function streamOllama(
   c: LlmConnector,
@@ -24,20 +42,41 @@ export async function streamOllama(
         ...(m.images?.length ? { images: m.images.map((p) => readFileSync(p).toString('base64')) } : {})
       })
   }
-  const options: Record<string, unknown> = {}
-  if (req.temperature !== undefined) options.temperature = req.temperature
-  if (req.topK !== undefined) options.top_k = req.topK
-  if (req.topP !== undefined) options.top_p = req.topP
-  if (req.maxTokens) options.num_predict = req.maxTokens
-  if (req.contextLength) options.num_ctx = req.contextLength
-  if (req.stop?.length) options.stop = req.stop
-
-  const body: Record<string, unknown> = { model: req.model, messages, stream: true, options }
-  if (req.json) body.format = 'json'
-  if (req.tools?.length) body.tools = req.tools.map((t) => ({ type: 'function', function: t }))
-
-  const res = await fetch(`${baseUrl(c)}/api/chat`, { method: 'POST', body: JSON.stringify(body), signal })
-  await ensureOk(res, 'Ollama request')
+  // level 0 = everything, 1 = without `think` (the model can't switch thinking), 2 = minimal.
+  const build = (level: 0 | 1 | 2): Record<string, unknown> => {
+    const minimal = level === 2
+    const options: Record<string, unknown> = {}
+    if (!minimal) {
+      for (const k of ['temperature', 'topP', 'topK', ...SAMPLER_KEYS] as LlmParamKey[]) {
+        const v = req[k]
+        const name = OPTION[k]
+        if (name && typeof v === 'number' && Number.isFinite(v) && supportsParam('ollama', k)) options[name] = k === 'topK' || k === 'seed' || k === 'repeatLastN' ? Math.round(v) : v
+      }
+      if (req.stop?.length) options.stop = req.stop
+      if (req.load?.evalBatchSize) options.num_batch = req.load.evalBatchSize
+    }
+    if (req.maxTokens) options.num_predict = req.maxTokens
+    if (req.contextLength) options.num_ctx = req.contextLength
+    const body: Record<string, unknown> = { model: req.model, messages, stream: true, options }
+    // Thinking models take `think` (gpt-oss: low / medium / high); others refuse it.
+    if (req.reasoning && level === 0) body.think = req.reasoning === 'off' ? false : req.reasoning === 'on' ? true : req.reasoning
+    if (req.json) body.format = 'json'
+    if (req.tools?.length) body.tools = req.tools.map((t) => ({ type: 'function', function: t }))
+    return body
+  }
+  const send = async (level: 0 | 1 | 2): Promise<Response> => {
+    const res = await fetch(`${baseUrl(c)}/api/chat`, { method: 'POST', body: JSON.stringify(build(level)), signal })
+    await ensureOk(res, 'Ollama request')
+    return res
+  }
+  let res: Response
+  try {
+    res = await send(0)
+  } catch (err) {
+    const think = !!req.reasoning && err instanceof HttpError && err.status === 400 && /think/i.test(err.message)
+    if (!think && !isParamError(err)) throw err
+    res = await send(think ? 1 : 2)
+  }
 
   let text = ''
   let stopReason: string | undefined
@@ -66,9 +105,35 @@ export async function streamOllama(
 export async function listOllamaModels(c: LlmConnector): Promise<LlmModelInfo[]> {
   const res = await fetch(`${baseUrl(c)}/api/tags`)
   await ensureOk(res, 'Ollama model list')
-  const j = (await res.json()) as { models: { name: string; details?: { parameter_size?: string; family?: string } }[] }
-  return j.models.map((m) => ({
-    id: m.name,
-    description: [m.details?.family, m.details?.parameter_size].filter(Boolean).join(' · ') || undefined
-  }))
+  const j = (await res.json()) as { models: { name: string; size?: number; details?: { parameter_size?: string; family?: string; quantization_level?: string } }[] }
+  return Promise.all(
+    j.models.map(async (m) => ({
+      id: m.name,
+      description: [m.details?.family, m.details?.parameter_size, m.details?.quantization_level].filter(Boolean).join(' · ') || undefined,
+      sizeBytes: m.size,
+      quant: m.details?.quantization_level,
+      paramsString: m.details?.parameter_size,
+      ...(await ollamaShow(c, m.name))
+    }))
+  )
+}
+
+/** Maximum context and capabilities (thinking, vision, tools) from /api/show. */
+async function ollamaShow(c: LlmConnector, model: string): Promise<Partial<LlmModelInfo>> {
+  try {
+    const res = await fetch(`${baseUrl(c)}/api/show`, { method: 'POST', body: JSON.stringify({ model }), signal: AbortSignal.timeout(4000) })
+    if (!res.ok) return {}
+    const j = (await res.json()) as { capabilities?: string[]; model_info?: Record<string, unknown> }
+    const ctxKey = Object.keys(j.model_info ?? {}).find((k) => k.endsWith('.context_length'))
+    const ctx = ctxKey ? Number(j.model_info![ctxKey]) : undefined
+    const caps = j.capabilities ?? []
+    return {
+      contextLength: ctx && Number.isFinite(ctx) ? ctx : undefined,
+      vision: caps.includes('vision') || undefined,
+      toolUse: caps.includes('tools') || undefined,
+      reasoning: caps.includes('thinking') ? { options: ['off', 'on'] } : undefined
+    }
+  } catch {
+    return {}
+  }
 }

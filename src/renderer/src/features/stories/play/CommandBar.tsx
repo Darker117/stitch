@@ -57,11 +57,26 @@ function ModeTabs({ mode, onChange }: { mode: TurnMode; onChange: (m: TurnMode) 
   )
 }
 
-export function CommandBar({ ctl, settings, open, setOpen }: { ctl: PlayController; settings: AdventureSettings; open: boolean; setOpen: (o: boolean) => void }): React.JSX.Element {
+export function CommandBar({
+  ctl,
+  settings,
+  open,
+  setOpen,
+  onDraft
+}: {
+  ctl: PlayController
+  settings: AdventureSettings
+  open: boolean
+  setOpen: (o: boolean) => void
+  /** Whether a turn is typed but not sent (the bar stays put while it is). */
+  onDraft?: (has: boolean) => void
+}): React.JSX.Element {
   const t = useTheme()
   const phone = useCompact()
   const [mode, setMode] = useState<TurnMode>('do')
   const [text, setText] = useState('')
+  const hasDraft = text.trim().length > 0
+  useEffect(() => onDraft?.(hasDraft), [hasDraft, onDraft])
   const area = useRef<HTMLTextAreaElement>(null)
   const compact = settings.compactButtons
   const m = MODES.find((x) => x.value === mode)!

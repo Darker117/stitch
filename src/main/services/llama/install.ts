@@ -1,29 +1,51 @@
-// Stitch-managed llama.cpp: the official Windows build from ggml-org/llama.cpp GitHub releases,
-// downloaded on demand (llama zip + matching cudart zip), checked against the SHA-256 digests
-// GitHub publishes for each asset, and unpacked to <userData>/bin/llama.cpp/<tag>-<flavor>/.
+// Stitch-managed llama.cpp builds: the official Windows builds from ggml-org/llama.cpp GitHub
+// releases, downloaded on demand (llama zip + matching cudart zip for CUDA), checked against the
+// SHA-256 digests GitHub publishes for each asset, and unpacked to <userData>/bin/llama.cpp/<tag>-<flavor>/.
 //
-// Flavor: CUDA 12.4 by default; CUDA 13 when a GPU is Blackwell or newer (compute 12.x, which the
-// 12.4 build has no kernels for) and the driver supports CUDA 13; CPU when there's no NVIDIA GPU.
-// A node installs exactly the tag its main runs so the RPC protocol matches.
+// Flavors: CUDA 12.4, CUDA 13 (needed for Blackwell / RTX 50, driver 580+), Vulkan (any GPU) and
+// CPU. 'auto' picks CUDA 13 / CUDA 12 on NVIDIA, Vulkan on other GPUs, CPU without a GPU.
+//
+// current.json names the build in use. An update lands in next.json and is tried on the next load;
+// it replaces current.json only once a model has loaded with it (index.ts), so a broken build never
+// strands the engine. A node installs exactly the tag its main runs so the RPC protocol matches.
 import { app } from 'electron'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
+import type { LlamaBuild, LlamaRuntime } from '@shared/llama'
+import type { LlamaFlavorSetting } from '@shared/types'
+import { emit } from '../../ipc'
+import { getSettings } from '../../settings'
 
 const run = promisify(execFile)
 const API = 'https://api.github.com/repos/ggml-org/llama.cpp'
 const UA = 'Stitch (+desktop)'
+const RELEASES = 'https://github.com/ggml-org/llama.cpp/releases'
 
-export type LlamaFlavor = 'cuda12' | 'cuda13' | 'cpu'
+export type LlamaFlavor = 'cuda12' | 'cuda13' | 'vulkan' | 'cpu'
+const BUILD_RE = /^(b\d+)-(cuda12|cuda13|vulkan|cpu)$/
 
 export interface LlamaInstall {
   tag: string
   flavor: LlamaFlavor
   dir: string
+}
+
+interface Next extends LlamaInstall {
+  failed?: string
+}
+
+/** Written into each build folder. */
+interface BuildInfo {
+  tag: string
+  flavor: LlamaFlavor
+  installedAt: number
+  /** The CUDA runtime zip it came with (reused by later builds with the same one). */
+  cudart?: { name: string; digest?: string; files: string[] }
 }
 
 interface Asset {
@@ -37,31 +59,70 @@ interface Release {
   tag_name: string
   draft: boolean
   prerelease: boolean
+  published_at?: string
+  html_url?: string
   assets: Asset[]
 }
 
 export const llamaRoot = (): string => join(app.getPath('userData'), 'bin', 'llama.cpp')
 const marker = (): string => join(llamaRoot(), 'current.json')
+const nextMarker = (): string => join(llamaRoot(), 'next.json')
+const arch = (): 'x64' | 'arm64' => (process.arch === 'arm64' ? 'arm64' : 'x64')
 
-/** The newest complete install on disk (llama-server + rpc-server present). */
+function readJson<T>(file: string): T | undefined {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8')) as T
+  } catch {
+    return undefined
+  }
+}
+
+/** The build in use (llama-server + rpc-server present); with `tag`, any complete build of that tag. */
 export function installedLlama(tag?: string): LlamaInstall | undefined {
+  const cur = readJson<LlamaInstall>(marker())
+  if (cur && (!tag || cur.tag === tag) && complete(cur.dir)) return cur
+  // No (valid) marker: the newest complete build on disk. A node may hold several tags (one per
+  // main version); with `tag`, look for that one.
+  return tag ? listBuilds().find((b) => b.tag === tag) : listBuilds()[0]
+}
+
+/** A downloaded update waiting for its first load (unset when none, or when it failed). */
+export function nextLlama(): LlamaInstall | undefined {
+  const n = readJson<Next>(nextMarker())
+  if (!n || n.failed || !complete(n.dir)) return undefined
+  return { tag: n.tag, flavor: n.flavor, dir: n.dir }
+}
+
+/** The update loaded a model: it becomes the build in use; old builds beyond one fallback go. */
+export function promoteNext(inst: LlamaInstall): void {
+  writeFileSync(marker(), JSON.stringify(inst, null, 2))
+  rmSync(nextMarker(), { force: true })
+  prune(inst.dir)
+  changed()
+}
+
+/** The update couldn't load a model that the current build loads: keep it aside, marked. */
+export function failNext(error: string): void {
+  const n = readJson<Next>(nextMarker())
+  if (!n) return
+  writeFileSync(nextMarker(), JSON.stringify({ ...n, failed: error.slice(0, 300) }, null, 2))
+  changed()
+}
+
+function listBuilds(): LlamaInstall[] {
   try {
-    const cur = JSON.parse(readFileSync(marker(), 'utf8')) as LlamaInstall
-    if ((!tag || cur.tag === tag) && complete(cur.dir)) return cur
+    return readdirSync(llamaRoot(), { withFileTypes: true })
+      .filter((e) => e.isDirectory() && BUILD_RE.test(e.name))
+      .map((e) => {
+        const m = BUILD_RE.exec(e.name)!
+        const dir = findBinDir(join(llamaRoot(), e.name)) ?? join(llamaRoot(), e.name)
+        return { tag: m[1], flavor: m[2] as LlamaFlavor, dir }
+      })
+      .filter((b) => complete(b.dir))
+      .sort((a, b) => Number(b.tag.slice(1)) - Number(a.tag.slice(1)))
   } catch {
-    /* none yet */
+    return []
   }
-  if (!tag) return undefined
-  // A node may hold several tags (one per main version); look for the wanted one.
-  try {
-    for (const name of readdirSync(llamaRoot())) {
-      const m = /^(b\d+)-(cuda12|cuda13|cpu)$/.exec(name)
-      if (m && m[1] === tag && complete(join(llamaRoot(), name))) return { tag, flavor: m[2] as LlamaFlavor, dir: join(llamaRoot(), name) }
-    }
-  } catch {
-    /* no root */
-  }
-  return undefined
 }
 
 function complete(dir: string): boolean {
@@ -75,33 +136,106 @@ export function rpcServer(dir: string): string | undefined {
   return ['ggml-rpc-server', 'rpc-server'].map((n) => join(dir, exe(n))).find((p) => existsSync(p))
 }
 
-/** Which build fits this PC's GPUs and driver. */
-export async function pickFlavor(): Promise<LlamaFlavor> {
-  try {
-    const { stdout } = await run('nvidia-smi', ['--query-gpu=compute_cap,driver_version', '--format=csv,noheader'], { windowsHide: true, timeout: 8000 })
-    const rows = stdout.split(/\r?\n/).filter((l) => l.trim()).map((l) => l.split(',').map((s) => s.trim()))
-    if (!rows.length) return 'cpu'
-    const newest = Math.max(...rows.map((r) => Number(r[0]) || 0))
-    const driver = Number((rows[0][1] ?? '0').split('.')[0])
-    // CUDA 13 needs driver 580+.
-    return newest >= 12 && driver >= 580 ? 'cuda13' : 'cuda12'
-  } catch {
-    return 'cpu'
-  }
+// ─── Flavors ─────────────────────────────────────────────────────────────────
+
+interface GpuSupport {
+  nvidia: boolean
+  /** Newest compute capability (12 = Blackwell). */
+  compute: number
+  driver: number
+  /** Non-NVIDIA GPUs Windows reports (AMD, Intel Arc…). */
+  others: string[]
 }
+
+let support: Promise<GpuSupport> | null = null
+
+function gpuSupport(): Promise<GpuSupport> {
+  support ??= (async () => {
+    const out: GpuSupport = { nvidia: false, compute: 0, driver: 0, others: [] }
+    try {
+      const { stdout } = await run('nvidia-smi', ['--query-gpu=compute_cap,driver_version', '--format=csv,noheader'], { windowsHide: true, timeout: 8000 })
+      const rows = stdout.split(/\r?\n/).filter((l) => l.trim()).map((l) => l.split(',').map((s) => s.trim()))
+      if (rows.length) {
+        out.nvidia = true
+        out.compute = Math.max(...rows.map((r) => Number(r[0]) || 0))
+        out.driver = Number((rows[0][1] ?? '0').split('.')[0])
+      }
+    } catch {
+      /* no NVIDIA driver */
+    }
+    if (process.platform === 'win32') {
+      try {
+        const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(Get-CimInstance Win32_VideoController).Name'], { windowsHide: true, timeout: 15_000 })
+        out.others = stdout
+          .split(/\r?\n/)
+          .map((s) => s.trim())
+          .filter((s) => s && !/nvidia|microsoft basic|remote display|virtual/i.test(s))
+      } catch {
+        /* no WMI */
+      }
+    }
+    return out
+  })()
+  return support
+}
+
+/** Which build fits this PC's GPUs and driver ('auto'). */
+export async function pickFlavor(): Promise<LlamaFlavor> {
+  const s = await gpuSupport()
+  if (s.nvidia) return s.compute >= 12 && s.driver >= 580 ? 'cuda13' : 'cuda12'
+  // AMD / Intel Arc: Vulkan. Integrated Intel graphics alone: CPU is as fast and safer.
+  return s.others.some((n) => /radeon|amd|arc/i.test(n)) ? 'vulkan' : 'cpu'
+}
+
+/** The flavor the settings ask for, falling back to 'auto' when this PC can't run it. */
+export async function wantedFlavor(): Promise<LlamaFlavor> {
+  const f = getSettings().llama.flavor ?? 'auto'
+  if (f !== 'auto') {
+    const opt = (await flavorOptions()).find((o) => o.value === f)
+    if (opt?.ok) return f
+  }
+  return pickFlavor()
+}
+
+async function flavorOptions(): Promise<LlamaRuntime['flavors']> {
+  const s = await gpuSupport()
+  const x64 = arch() === 'x64'
+  const auto = await pickFlavor()
+  const label: Record<LlamaFlavor, string> = { cuda13: 'CUDA 13', cuda12: 'CUDA 12', vulkan: 'Vulkan', cpu: 'CPU' }
+  return [
+    { value: 'auto', label: `Automatic (${label[auto]})`, ok: true },
+    {
+      value: 'cuda13',
+      label: 'CUDA 13',
+      ok: s.nvidia && s.driver >= 580,
+      note: !s.nvidia ? 'Needs an NVIDIA GPU' : s.driver < 580 ? `Needs NVIDIA driver 580 or newer (you have ${s.driver})` : 'Fastest on RTX 50 (Blackwell) and newer drivers'
+    },
+    {
+      value: 'cuda12',
+      label: 'CUDA 12',
+      ok: s.nvidia && x64 && s.compute < 12,
+      note: !s.nvidia ? 'Needs an NVIDIA GPU' : !x64 ? 'Not built for ARM' : s.compute >= 12 ? 'Can’t run RTX 50-series GPUs — use CUDA 13' : 'Widest NVIDIA driver support'
+    },
+    { value: 'vulkan', label: 'Vulkan', ok: x64 && (s.nvidia || s.others.length > 0), note: !x64 ? 'Not built for ARM' : 'Any GPU (AMD, Intel, NVIDIA) — usually slower than CUDA on NVIDIA' },
+    { value: 'cpu', label: 'CPU', ok: true, note: 'No GPU offload' }
+  ]
+}
+
+// ─── GitHub releases ─────────────────────────────────────────────────────────
 
 function assetsFor(r: Release, flavor: LlamaFlavor): Asset[] | null {
   const tag = r.tag_name
-  if (flavor === 'cpu') {
-    const a = r.assets.find((x) => x.name === `llama-${tag}-bin-win-cpu-x64.zip`)
-    return a ? [a] : null
+  const a = arch()
+  if (flavor === 'cpu' || flavor === 'vulkan') {
+    const x = r.assets.find((y) => y.name === `llama-${tag}-bin-win-${flavor}-${a}.zip`)
+    return x ? [x] : null
   }
   const major = flavor === 'cuda13' ? '13' : '12'
-  const re = new RegExp(`^llama-${tag}-bin-win-cuda-(${major}\\.\\d+)-x64\\.zip$`)
-  const main = r.assets.map((a) => ({ a, m: re.exec(a.name) })).filter((x) => x.m).sort((x, y) => Number(y.m![1].split('.')[1]) - Number(x.m![1].split('.')[1]))[0]
+  const re = new RegExp(`^llama-${tag}-bin-win-cuda-(${major}\\.\\d+)-${a}\\.zip$`)
+  const main = r.assets.map((x) => ({ x, m: re.exec(x.name) })).filter((y) => y.m).sort((p, q) => Number(q.m![1].split('.')[1]) - Number(p.m![1].split('.')[1]))[0]
   if (!main) return null
-  const rt = r.assets.find((a) => a.name === `cudart-llama-bin-win-cuda-${main.m![1]}-x64.zip`)
-  return rt ? [main.a, rt] : null
+  const rt = r.assets.find((x) => x.name === `cudart-llama-bin-win-cuda-${main.m![1]}-${a}.zip`)
+  return rt ? [main.x, rt] : null
 }
 
 async function gh<T>(path: string): Promise<T> {
@@ -112,28 +246,176 @@ async function gh<T>(path: string): Promise<T> {
 }
 
 /** The release to install: an exact tag, or the newest build that has this flavor. */
-async function findRelease(flavor: LlamaFlavor, tag?: string): Promise<{ release: Release; assets: Asset[] }> {
+async function findRelease(flavor: LlamaFlavor, tag?: string): Promise<{ release: Release; assets: Asset[]; flavor: LlamaFlavor }> {
   if (tag) {
     const r = await gh<Release>(`/releases/tags/${encodeURIComponent(tag)}`)
-    const assets = assetsFor(r, flavor) ?? (flavor === 'cuda13' ? assetsFor(r, 'cuda12') : null)
-    if (!assets) throw new Error(`llama.cpp ${tag} has no Windows ${flavor} build`)
-    return { release: r, assets }
+    // Older tags may lack a flavor: CUDA 13 → CUDA 12 → CPU keeps a node able to join.
+    for (const f of flavor === 'cuda13' ? (['cuda13', 'cuda12'] as LlamaFlavor[]) : [flavor]) {
+      const assets = assetsFor(r, f)
+      if (assets) return { release: r, assets, flavor: f }
+    }
+    throw new Error(`llama.cpp ${tag} has no Windows ${flavor} build`)
   }
   // "latest" is a source-only release; the binaries live on the bNNNNN build tags.
   const list = await gh<Release[]>('/releases?per_page=20')
   for (const r of list) {
     if (r.draft || !/^b\d+$/.test(r.tag_name)) continue
     const assets = assetsFor(r, flavor)
-    if (assets) return { release: r, assets }
+    if (assets) return { release: r, assets, flavor }
   }
   throw new Error('No llama.cpp release with a Windows build was found')
 }
+
+// ─── Runtime state (Settings → Text engine → Runtime) ────────────────────────
+
+let latest: { tag: string; publishedAt?: string; url: string; flavor: LlamaFlavor } | undefined
+let checkedAt: number | undefined
+let checkError: string | undefined
+let downloading: LlamaRuntime['downloading']
+let checking: Promise<void> | null = null
+
+function changed(): void {
+  void runtimeInfo()
+    .then((r) => emit('llama:runtime', r))
+    .catch(() => {})
+}
+
+/** When GitHub was last asked (unset = not this session). */
+export const lastLlamaCheck = (): number | undefined => checkedAt
+
+/** Ask GitHub for the newest build of the chosen flavor. */
+export function checkLlamaUpdates(): Promise<void> {
+  checking ??= (async () => {
+    try {
+      const flavor = await wantedFlavor()
+      const { release } = await findRelease(flavor)
+      latest = { tag: release.tag_name, publishedAt: release.published_at, url: release.html_url ?? `${RELEASES}/tag/${release.tag_name}`, flavor }
+      checkError = undefined
+    } catch (err) {
+      checkError = err instanceof Error ? err.message : String(err)
+    } finally {
+      checkedAt = Date.now()
+      checking = null
+      changed()
+    }
+  })()
+  return checking
+}
+
+function dirSize(dir: string): number {
+  let n = 0
+  try {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, e.name)
+      n += e.isDirectory() ? dirSize(p) : statSync(p).size
+    }
+  } catch {
+    /* gone */
+  }
+  return n
+}
+
+const sizes = new Map<string, number>()
+
+export async function runtimeInfo(): Promise<LlamaRuntime> {
+  const cur = installedLlama()
+  const nx = readJson<Next>(nextMarker())
+  const builds: LlamaBuild[] = listBuilds().map((b) => {
+    const id = `${b.tag}-${b.flavor}`
+    if (!sizes.has(id)) sizes.set(id, dirSize(join(llamaRoot(), id)))
+    return {
+      id,
+      tag: b.tag,
+      flavor: b.flavor,
+      size: sizes.get(id),
+      current: !!cur && cur.dir === b.dir,
+      next: !!nx && nx.dir === b.dir && !nx.failed,
+      failed: nx && nx.dir === b.dir ? nx.failed : undefined
+    }
+  })
+  const flavor = getSettings().llama.flavor ?? 'auto'
+  const want = await wantedFlavor()
+  const newest = [cur, nx && !nx.failed ? nx : undefined].filter((b): b is LlamaInstall => !!b && b.flavor === want).map((b) => Number(b.tag.slice(1)))
+  const have = newest.length ? Math.max(...newest) : 0
+  return {
+    platform: process.platform,
+    builds,
+    flavor,
+    auto: await pickFlavor(),
+    flavors: await flavorOptions(),
+    latest: latest && latest.flavor === want ? { tag: latest.tag, publishedAt: latest.publishedAt, url: latest.url } : undefined,
+    checkedAt,
+    checkError,
+    downloading,
+    updateAvailable: !!latest && latest.flavor === want && Number(latest.tag.slice(1)) > have,
+    autoUpdate: !!getSettings().llama.autoUpdate
+  }
+}
+
+/** Download the newest build for the chosen flavor; it's tried on the next load. */
+export async function updateLlama(): Promise<void> {
+  if (process.platform !== 'win32') throw new Error('Stitch installs llama.cpp on Windows only.')
+  const flavor = await wantedFlavor()
+  const { release } = await findRelease(flavor)
+  const cur = installedLlama()
+  if (cur && cur.tag === release.tag_name && cur.flavor === flavor) {
+    rmSync(nextMarker(), { force: true })
+    changed()
+    return
+  }
+  const inst = await ensureLlamaBuild(release.tag_name, flavor, (label, progress) => {
+    downloading = { tag: release.tag_name, flavor, label, progress }
+    changed()
+  }).finally(() => {
+    downloading = undefined
+  })
+  if (!cur) writeFileSync(marker(), JSON.stringify(inst, null, 2))
+  else writeFileSync(nextMarker(), JSON.stringify(inst, null, 2))
+  changed()
+}
+
+/** Make an installed build the one in use (from the next load). */
+export function useLlamaBuild(id: string): void {
+  const b = listBuilds().find((x) => `${x.tag}-${x.flavor}` === id)
+  if (!b) throw new Error('That llama.cpp build is no longer installed')
+  writeFileSync(marker(), JSON.stringify(b, null, 2))
+  const nx = readJson<Next>(nextMarker())
+  if (nx && (nx.dir === b.dir || Number(nx.tag.slice(1)) <= Number(b.tag.slice(1)))) rmSync(nextMarker(), { force: true })
+  changed()
+}
+
+export function removeLlamaBuild(id: string, inUse?: string): void {
+  if (!BUILD_RE.test(id)) throw new Error('Unknown build')
+  const cur = installedLlama()
+  const dir = join(llamaRoot(), id)
+  if (cur && cur.dir.startsWith(dir)) throw new Error('That build is in use — switch to another one first.')
+  if (inUse && inUse.startsWith(dir)) throw new Error('The text engine is running on that build — stop it first.')
+  const nx = readJson<Next>(nextMarker())
+  if (nx && nx.dir.startsWith(dir)) rmSync(nextMarker(), { force: true })
+  rmSync(dir, { recursive: true, force: true })
+  sizes.delete(id)
+  changed()
+}
+
+/** Auto-update: check now and then, download in the background, switch on the next load. */
+export function startLlamaAutoUpdate(): void {
+  const tick = async (): Promise<void> => {
+    if (!getSettings().llama.autoUpdate || downloading || !installedLlama() || process.platform !== 'win32') return
+    if (!checkedAt || Date.now() - checkedAt > 6 * 3600_000) await checkLlamaUpdates()
+    const r = await runtimeInfo()
+    if (r.updateAvailable) await updateLlama().catch((err) => console.warn('[llama] auto-update failed:', err.message))
+  }
+  setTimeout(() => void tick(), 60_000)
+  setInterval(() => void tick(), 3 * 3600_000).unref()
+}
+
+// ─── Install ─────────────────────────────────────────────────────────────────
 
 export interface InstallProgress {
   (label: string, progress?: number): void
 }
 
-let installing: Promise<LlamaInstall> | null = null
+const installing = new Map<string, Promise<LlamaInstall>>()
 
 /**
  * Make sure llama.cpp is installed (a specific tag for nodes). Concurrent callers share one
@@ -143,25 +425,60 @@ export function ensureLlama(onProgress: InstallProgress, tag?: string): Promise<
   const have = installedLlama(tag)
   if (have) return Promise.resolve(have)
   if (process.platform !== 'win32') return Promise.reject(new Error('Stitch installs llama.cpp on Windows only — put llama-server on this PC yourself.'))
-  installing ??= install(onProgress, tag).finally(() => (installing = null))
-  return installing
+  return (async () => {
+    const flavor = await wantedFlavor()
+    // No build marked in use: take an installed one before downloading another.
+    const local = tag ? undefined : (listBuilds().find((b) => b.flavor === flavor) ?? listBuilds()[0])
+    const inst = local ?? (await ensureLlamaBuild(tag, flavor, onProgress))
+    // First install (or the marked one vanished): it's the build in use.
+    if (!installedLlama()) writeFileSync(marker(), JSON.stringify(inst, null, 2))
+    return inst
+  })()
 }
 
-async function install(onProgress: InstallProgress, tag?: string): Promise<LlamaInstall> {
-  const flavor = await pickFlavor()
+/** A build of `flavor` (newest, or `tag`) on disk, downloading it when needed. */
+export function ensureLlamaBuild(tag: string | undefined, flavor: LlamaFlavor, onProgress: InstallProgress): Promise<LlamaInstall> {
+  const have = listBuilds().find((b) => b.flavor === flavor && (!tag || b.tag === tag))
+  if (have && tag) return Promise.resolve(have)
+  const key = `${tag ?? 'latest'}-${flavor}`
+  let p = installing.get(key)
+  if (!p) {
+    p = install(onProgress, flavor, tag).finally(() => installing.delete(key))
+    installing.set(key, p)
+  }
+  return p
+}
+
+/** Another flavor than the build in use: an installed one of that flavor, or the newest download. */
+export async function llamaForFlavor(flavor: LlamaFlavor, onProgress: InstallProgress): Promise<LlamaInstall> {
+  const have = listBuilds().find((b) => b.flavor === flavor)
+  const inst = have ?? (await ensureLlamaBuild(undefined, flavor, onProgress))
+  writeFileSync(marker(), JSON.stringify(inst, null, 2))
+  changed()
+  return inst
+}
+
+async function install(onProgress: InstallProgress, flavor: LlamaFlavor, tag?: string): Promise<LlamaInstall> {
   onProgress('Finding the llama.cpp build', undefined)
-  const { release, assets } = await findRelease(flavor, tag)
-  const realFlavor: LlamaFlavor = assets[0].name.includes('cuda-13') ? 'cuda13' : assets[0].name.includes('cuda-12') ? 'cuda12' : 'cpu'
+  const found = await findRelease(flavor, tag)
+  const { release, assets } = found
+  const realFlavor = found.flavor
   const root = llamaRoot()
   const dir = join(root, `${release.tag_name}-${realFlavor}`)
+  const have = listBuilds().find((b) => b.tag === release.tag_name && b.flavor === realFlavor)
+  if (have) return have
   const tmp = join(root, 'download')
   mkdirSync(tmp, { recursive: true })
-  const total = assets.reduce((n, a) => n + a.size, 0)
+  // The CUDA runtime zip rarely changes between builds: reuse its DLLs from an installed build.
+  const rt = assets.find((a) => a.name.startsWith('cudart-'))
+  const donor = rt ? reusableCudart(rt) : undefined
+  const fetchList = assets.filter((a) => !(donor && a === rt))
+  const total = fetchList.reduce((n, a) => n + a.size, 0)
   let done = 0
-  const zips: string[] = []
-  for (const a of assets) {
+  const zips: { asset: Asset; file: string }[] = []
+  for (const a of fetchList) {
     const file = join(tmp, a.name)
-    zips.push(file)
+    zips.push({ asset: a, file })
     const base = done
     await download(a, file, (got) => onProgress(`Downloading llama.cpp ${release.tag_name}`, total ? (base + got) / total : undefined))
     done += a.size
@@ -169,16 +486,36 @@ async function install(onProgress: InstallProgress, tag?: string): Promise<Llama
   onProgress('Unpacking llama.cpp', undefined)
   rmSync(dir, { recursive: true, force: true })
   mkdirSync(dir, { recursive: true })
-  for (const z of zips) await unzip(z, dir)
+  let cudart: BuildInfo['cudart']
+  for (const z of zips) {
+    await unzip(z.file, dir)
+    if (z.asset === rt) cudart = { name: rt.name, digest: rt.digest, files: await zipFiles(z.file) }
+  }
   // Some builds nest everything in a folder; flatten to where llama-server.exe is.
   const binDir = findBinDir(dir)
   if (!binDir) throw new Error('The llama.cpp download did not contain llama-server')
+  if (donor && rt) {
+    for (const f of donor.files) copyFileSync(join(donor.dir, f), join(binDir, f))
+    cudart = { name: rt.name, digest: rt.digest, files: donor.files }
+  }
   const result: LlamaInstall = { tag: release.tag_name, flavor: realFlavor, dir: binDir }
   if (!complete(binDir)) throw new Error('The llama.cpp download did not contain rpc-server')
-  writeFileSync(marker(), JSON.stringify(result, null, 2))
-  for (const z of zips) rmSync(z, { force: true })
-  prune(dir)
+  const info: BuildInfo = { tag: release.tag_name, flavor: realFlavor, installedAt: Date.now(), cudart }
+  writeFileSync(join(binDir, 'stitch-build.json'), JSON.stringify(info, null, 2))
+  for (const z of zips) rmSync(z.file, { force: true })
+  sizes.delete(`${release.tag_name}-${realFlavor}`)
   return result
+}
+
+function reusableCudart(rt: Asset): { dir: string; files: string[] } | undefined {
+  for (const b of listBuilds()) {
+    const info = readJson<BuildInfo>(join(b.dir, 'stitch-build.json'))
+    const c = info?.cudart
+    if (!c || c.name !== rt.name || !c.files.length) continue
+    if (rt.digest && c.digest && rt.digest !== c.digest) continue
+    if (c.files.every((f) => existsSync(join(b.dir, f)))) return { dir: b.dir, files: c.files }
+  }
+  return undefined
 }
 
 async function download(a: Asset, file: string, onBytes: (n: number) => void): Promise<void> {
@@ -230,15 +567,28 @@ async function sha256(file: string): Promise<string> {
   return hash.digest('hex')
 }
 
+const tarExe = (): string => {
+  const tar = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe')
+  return existsSync(tar) ? tar : 'tar'
+}
+
 /** Windows 10+ ships bsdtar, which reads zip files. */
 async function unzip(zip: string, dest: string): Promise<void> {
-  const tar = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe')
-  await run(existsSync(tar) ? tar : 'tar', ['-xf', zip, '-C', dest], { windowsHide: true, timeout: 10 * 60_000, maxBuffer: 16 * 1024 * 1024 })
+  await run(tarExe(), ['-xf', zip, '-C', dest], { windowsHide: true, timeout: 10 * 60_000, maxBuffer: 16 * 1024 * 1024 })
+}
+
+async function zipFiles(zip: string): Promise<string[]> {
+  const { stdout } = await run(tarExe(), ['-tf', zip], { windowsHide: true, timeout: 60_000, maxBuffer: 16 * 1024 * 1024 })
+  return stdout
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter((s) => s && !s.endsWith('/'))
+    .map((s) => s.split('/').pop()!)
 }
 
 function findBinDir(dir: string, depth = 0): string | null {
   if (existsSync(join(dir, exe('llama-server')))) return dir
-  if (depth > 2) return null
+  if (depth > 2 || !existsSync(dir)) return null
   for (const e of readdirSync(dir, { withFileTypes: true })) {
     if (!e.isDirectory()) continue
     const hit = findBinDir(join(dir, e.name), depth + 1)
@@ -256,15 +606,19 @@ function findBinDir(dir: string, depth = 0): string | null {
   return null
 }
 
-/** Keep the new install plus at most one other (a node may serve mains on two versions). */
+/** Keep the build in use, a pending update and one fallback (a node may serve mains on two versions). */
 function prune(keep: string): void {
   try {
+    const nx = readJson<Next>(nextMarker())
     const dirs = readdirSync(llamaRoot(), { withFileTypes: true })
-      .filter((e) => e.isDirectory() && /^b\d+-/.test(e.name) && join(llamaRoot(), e.name) !== keep)
-      .map((e) => ({ p: join(llamaRoot(), e.name), t: statSync(join(llamaRoot(), e.name)).mtimeMs }))
+      .filter((e) => e.isDirectory() && BUILD_RE.test(e.name))
+      .map((e) => join(llamaRoot(), e.name))
+      .filter((p) => !keep.startsWith(p) && !(nx && nx.dir.startsWith(p)))
+      .map((p) => ({ p, t: statSync(p).mtimeMs }))
       .sort((a, b) => b.t - a.t)
     for (const d of dirs.slice(1)) rmSync(d.p, { recursive: true, force: true })
   } catch {
     /* in use or gone */
   }
 }
+

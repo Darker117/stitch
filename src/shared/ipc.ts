@@ -27,6 +27,8 @@ import type {
   WallpaperItem
 } from './types'
 import type { SceneData, WorkshopDownload, WorkshopEnvironment, WorkshopItem, WorkshopPage, WorkshopQuery } from './wallpaper'
+import type { LlmLoadOptions, LlmLoadState, LlmLoadTarget, LlmReasoning, LlmSamplers } from './llm-params'
+import type { LlamaHardware, LlamaPlacement, LlamaPlan, LlamaRuntime } from './llama'
 
 export type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K] }
 
@@ -54,7 +56,8 @@ export interface LlmTool {
   parameters: Record<string, unknown>
 }
 
-export interface LlmRequest {
+/** Samplers (`LlmSamplers`: minP, typicalP, repeatPenalty, seed, mirostat*, dry*, xtc*…) are sent only when set and supported (`llm-params.ts`). */
+export interface LlmRequest extends LlmSamplers {
   connectorId: ID
   model: string
   system?: string
@@ -65,8 +68,12 @@ export interface LlmRequest {
   topK?: number
   stop?: string[]
   tools?: LlmTool[]
-  /** Context window to request from local servers (Ollama num_ctx). */
+  /** Context window for local servers: Ollama num_ctx, LM Studio loads the model with it, llama.cpp (re)starts with at least it. */
   contextLength?: number
+  /** Thinking on/off for models that can switch it (unset = the model's default). */
+  reasoning?: LlmReasoning
+  /** How LM Studio loads the model (unset = its defaults); Ollama takes the batch size. */
+  load?: LlmLoadOptions
   /** Ask the model for a JSON object back. */
   json?: boolean
 }
@@ -229,6 +236,13 @@ export interface VoiceEngineStatus {
 }
 
 // ─── Editor ──────────────────────────────────────────────────────────────────
+
+/** Something that still shows an asset: deleting it from the library keeps it working there. */
+export interface AssetUse {
+  kind: 'avatar' | 'portrait' | 'sheet' | 'voice' | 'cover' | 'card'
+  /** e.g. "Your profile avatar", "Elara's sheet", "Cover of The Sunken City". */
+  label: string
+}
 
 export interface MediaProbe {
   duration?: number
@@ -520,6 +534,10 @@ export interface LlamaDevice {
   memTotal: number
   memFree: number
   online: boolean
+  /** nvidia-smi index on its PC. */
+  index?: number
+  /** Linked PC id (unset = this PC). */
+  node?: string
 }
 
 export interface LlamaStatus {
@@ -536,6 +554,18 @@ export interface LlamaStatus {
   /** Speed of the last reply. */
   tokensPerSecond?: number
   promptPerSecond?: number
+  /** Loaded model (connector model id) and the context it was loaded with. */
+  modelId?: string
+  ctx?: number
+  /** The plan it was loaded with, and what llama.cpp actually placed. */
+  plan?: LlamaPlan
+  placement?: LlamaPlacement
+  /** Idle unload: the model unloads at this time unless it's used. */
+  unloadAt?: number
+  /** A model switch or larger-context reload waiting for replies in flight. */
+  pending?: { model: string; ctx: number }
+  /** llamaLoadSig() of the settings it loaded with (differs from the current one → "Reload to apply"). */
+  sig?: string
 }
 
 // ─── Contract ────────────────────────────────────────────────────────────────
@@ -573,7 +603,12 @@ export interface IpcInvoke {
   // assets
   'assets:import': [[paths: string[], meta?: Partial<Asset>], Asset[]]
   'assets:saveBytes': [[bytes: Uint8Array, kind: AssetKind, ext: string, meta?: Partial<Asset>], Asset]
+  /** Assets still in use (avatar, character, cover…) only leave the library — see `Asset.hidden`. */
   'assets:delete': [[id: ID, deleteFile: boolean], void]
+  /** Bulk delete / remove from library (`deleteFiles: false` keeps the files on disk). */
+  'assets:deleteMany': [[ids: ID[], deleteFiles: boolean], { deleted: number; kept: number }]
+  /** What still uses each asset, for ids that are in use. */
+  'assets:usage': [[ids: ID[]], Record<ID, AssetUse[]>]
   'assets:probe': [[path: string], MediaProbe]
   'assets:copyTo': [[id: ID, dest: string], void]
 
@@ -587,6 +622,10 @@ export interface IpcInvoke {
   'llm:stream': [[req: LlmRequest, requestId: string], void]
   'llm:complete': [[req: LlmRequest], LlmResult]
   'llm:abort': [[requestId: string], void]
+  /** Is the model loaded on its server, and how (LM Studio; other kinds answer `unsupported`)? */
+  'llm:loadState': [[connectorId: ID, model: string], LlmLoadState]
+  /** Load the model with exactly this context/options now (LM Studio), replacing its old instance. */
+  'llm:load': [[connectorId: ID, model: string, target: LlmLoadTarget], LlmLoadState]
 
   // comfy
   'comfy:status': [[], ComfyStatus[]]
@@ -689,6 +728,15 @@ export interface IpcInvoke {
   'models:comfyYaml': [[], string]
   'hf:status': [[], { hasToken: boolean; username?: string }]
   'hf:setToken': [[token: string | null], { ok: boolean; message: string }]
+  // Hugging Face GGUF browser (Models → Text models, services/models/gguf-hub.ts)
+  /** Search GGUF repos, or the live staff-picks feed when there's no query. */
+  'gguf:search': [[q: import('./gguf').GgufSearchQuery], import('./gguf').GgufSearchPage]
+  /** Card, quants (sized, fit-rated, on-disk state), vision projectors and download destinations. */
+  'gguf:repo': [[repo: string, refresh?: boolean], import('./gguf').GgufRepoDetail]
+  /** Download a quant (every split part, plus the vision projector); progress via download:progress. */
+  'gguf:download': [[req: import('./gguf').GgufDownloadRequest], DownloadState[]]
+  /** Avatar URLs of Hugging Face users/orgs (null when they have none). */
+  'gguf:avatars': [[names: string[]], Record<string, string | null>]
 
   'editor:export': [[timelineId: ID, outPath: string], { exportId: string }]
   'editor:cancelExport': [[exportId: string], void]
@@ -762,12 +810,26 @@ export interface IpcInvoke {
   'llama:start': [[], LlamaStatus]
   'llama:stop': [[], LlamaStatus]
   'llama:logs': [[], string[]]
+  /** Where a model would go with the current settings (default model and context when unset). */
+  'llama:plan': [[opts?: { model?: string; ctx?: number }], LlamaPlan]
+  /** Load or switch to a model now (`model` = a GGUF path or connector model id). */
+  'llama:load': [[opts?: { model?: string; ctx?: number }], LlamaStatus]
+  /** Installed builds, the newest llama.cpp release and the flavors this PC can run (refresh = ask GitHub now). */
+  'llama:runtime': [[refresh?: boolean], LlamaRuntime]
+  /** Download the newest build for the chosen flavor; the engine switches to it on the next load. */
+  'llama:update': [[], LlamaRuntime]
+  'llama:useBuild': [[id: string], LlamaRuntime]
+  'llama:removeBuild': [[id: string], LlamaRuntime]
+  /** CPU, RAM and GPUs (this PC and linked PCs) with live usage, for the resource monitor. */
+  'llama:hardware': [[], LlamaHardware]
 }
 
 export interface IpcEvents {
   'settings:changed': AppSettings
   'db:changed': DbChange
   'llm:event': LlmEvent
+  /** A model started/finished loading on its server (LM Studio), or failed to. */
+  'llm:loadState': LlmLoadState
   'comfy:status': ComfyStatus[]
   'gen:job': GenJob
   'voice:engine': VoiceEngineStatus
@@ -784,6 +846,7 @@ export interface IpcEvents {
   'wallpaper:download': WorkshopDownload
   'cluster:changed': ClusterStatus
   'llama:status': LlamaStatus
+  'llama:runtime': LlamaRuntime
 }
 
 export type InvokeChannel = keyof IpcInvoke

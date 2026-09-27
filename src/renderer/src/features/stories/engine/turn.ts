@@ -2,6 +2,7 @@
 // of passages that fell out of the window and the memory bank. Story scripts'
 // Context hook runs between building the context and calling the model.
 import type { Adventure, StoryAction } from '@shared/types'
+import { pickLoad, pickSamplers, reasoningOptions } from '@shared/llm-params'
 import { streamLlm, type StreamHandle } from '@/lib/api'
 import { contextWindow, type LlmChoice } from '@/lib/llm'
 import { db } from '@/stores/db'
@@ -48,6 +49,8 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
     return { done: Promise.reject(new NoModelError()), abort: () => {} }
   }
   const window = contextWindow(llm)
+  const conn = db.get('connectors', llm.connectorId)
+  const canThink = conn?.category === 'llm' && reasoningOptions(conn.kind, conn.models?.find((m) => m.id === llm.model)).length > 1
   const s = adv.settings
   let sent: Pick<ScriptedInput, 'system' | 'messages' | 'tokens'>
   const request = (extra: number) => ({
@@ -58,7 +61,13 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
     maxTokens: s.responseLength + extra,
     temperature: s.temperature,
     topP: s.topP,
-    topK: s.topK > 0 ? s.topK : undefined,
+    // 0 = off: sent as 0 so local servers really switch it off instead of using their default.
+    topK: Math.max(0, Math.round(s.topK)),
+    // Extra samplers, thinking and LM Studio load options — each backend sends what its server accepts.
+    ...pickSamplers(s.samplers),
+    // Only to models that can switch thinking (a stored "Off" must not reach one that can't).
+    reasoning: canThink ? s.reasoning : undefined,
+    load: pickLoad(s.load),
     contextLength: Math.min(s.contextLength, window ?? Infinity)
   })
   const onReason = (t: string): void => {
@@ -74,7 +83,7 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
     const scripted = await runContextScripts(adv.id, history, ctx)
     if (scripted) sent = scripted
     if (aborted) throw new Error('Stopped')
-    handle = streamLlm(request(isReasoner(llm.model) ? 1536 : 0), (full) => onText(streamingDisplay(full)), onReason)
+    handle = streamLlm(request(!(canThink && s.reasoning === 'off') && isReasoner(llm.model) ? 1536 : 0), (full) => onText(streamingDisplay(full)), onReason)
     // Record exactly what was sent, for Inspect Input.
     void db.patch('adventures', adv.id, {
       lastInput: { system: sent.system, messages: sent.messages, tokens: sent.tokens, droppedCards: ctx.droppedCards }

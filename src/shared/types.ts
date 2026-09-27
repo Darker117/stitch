@@ -1,4 +1,5 @@
 // Domain types shared by the main process and the renderer.
+import type { LlmLoadOptions, LlmParamKey, LlmReasoning, LlmSamplers } from './llm-params'
 
 export type ID = string
 
@@ -116,22 +117,54 @@ export interface AppSettings {
     /** Node: GPUs a linked main may use (nvidia-smi indices); unset = all. */
     share?: number[]
   }
-  /** Stitch-managed llama.cpp text engine (Settings → Computers → Text engine). */
+  /** Stitch-managed llama.cpp text engine (Settings → Text engine). */
   llama: {
-    /** GGUF file to load. */
+    /** GGUF file loaded by default (when a request names no model, and by Start). */
     model?: string
-    /** Context size in tokens. */
+    /** Default context size in tokens (a request asking for more reloads with that). */
     ctx: number
-    /** Devices that hold layers: 'local:<gpu>' or '<nodeId>:<gpu>'. Empty = CPU only. */
+    /** Before 0.5: the devices that held layers. Superseded by `off` + `order`; only read by 'manual' when `off` is unset. */
     devices: string[]
-    /** Relative layer share per device key; unset = by free VRAM. */
+    /** 'manual' strategy: relative layer share per device key; unset = by free VRAM. */
     split?: Record<string, number>
     /** llama-server port on 127.0.0.1. */
     port: number
     /** Start the text engine when Stitch opens. */
     autoStart: boolean
+    /** How layers are placed. Unset = 'manual' when older settings have custom split weights, else 'auto'. */
+    strategy?: LlamaStrategy
+    /** GPU priority (device keys, first = preferred). Unlisted GPUs follow: this PC's, then linked PCs'. */
+    order?: string[]
+    /** GPUs the text engine never uses (device keys: 'local:<gpu>' or '<nodeId>:<gpu>'). */
+    off?: string[]
+    /** Layers on GPUs: 'auto' = llama.cpp fits what it can and runs the rest from RAM. */
+    gpuLayers?: 'auto' | 'all' | number
+    /** Stay inside dedicated VRAM, keeping `fitMargin` MiB free per GPU (off = allow shared-memory spill). */
+    dedicatedOnly?: boolean
+    fitMargin?: number
+    /** Keep the KV cache on the GPUs (off = in RAM: slower, frees VRAM). */
+    kvOffload?: boolean
+    flashAttn?: 'auto' | 'on' | 'off'
+    kvType?: 'f16' | 'q8_0' | 'q4_0'
+    /** Lock the model in RAM so Windows never pages it out. */
+    mlock?: boolean
+    /** Mixture-of-experts weights kept in RAM: 0 = automatic, -1 = all, n = the first n layers'. */
+    moeCpu?: number
+    /** Refuse to load a model that won't fit this PC's RAM + VRAM. */
+    guardrail?: 'strict' | 'balanced' | 'relaxed' | 'off'
+    /** Requests for another GGUF load it on demand (one model stays loaded). */
+    autoLoad?: boolean
+    /** Unload after this many idle minutes to free VRAM (0 = keep it loaded). */
+    idleUnload?: number
+    /** llama.cpp build flavor ('auto' = picked for this PC's GPUs). */
+    flavor?: LlamaFlavorSetting
+    /** Download new llama.cpp builds by itself (switches on the next load). */
+    autoUpdate?: boolean
   }
 }
+
+export type LlamaStrategy = 'auto' | 'priority' | 'even' | 'tensor' | 'manual'
+export type LlamaFlavorSetting = 'auto' | 'cuda12' | 'cuda13' | 'vulkan' | 'cpu'
 
 // ─── App updates ─────────────────────────────────────────────────────────────
 
@@ -217,8 +250,20 @@ export type Connector = LlmConnector | ComfyConnector | VoiceConnector
 export interface LlmModelInfo {
   id: string
   name?: string
+  /** The model's maximum context (LM Studio: `max_context_length`, not the currently loaded one). */
   contextLength?: number
   description?: string
+  /** Capabilities, when the server reports them (LM Studio, Ollama, OpenRouter). */
+  vision?: boolean
+  toolUse?: boolean
+  /** Thinking modes the model accepts (e.g. ['off', 'on']) and its default. */
+  reasoning?: { options: LlmReasoning[]; default?: LlmReasoning }
+  /** Samplers this model accepts, when the server lists them per model (OpenRouter); unset = the kind's table in `llm-params.ts`. */
+  samplers?: LlmParamKey[]
+  /** Local servers: file size, quantization and parameter count. */
+  sizeBytes?: number
+  quant?: string
+  paramsString?: string
 }
 
 // ─── Assets ──────────────────────────────────────────────────────────────────
@@ -248,6 +293,12 @@ export interface Asset {
   favorite?: boolean
   /** Where it was made from, e.g. an adventure turn. `sub: 'cover'` on a scenario/adventure sets its cover. */
   origin?: { type: 'adventure' | 'scenario' | 'character' | 'chat' | 'studio' | 'timeline' | 'flow'; id: ID; sub?: ID }
+  /**
+   * Deleted from the library while still in use (profile avatar, a character, a cover…): left out of
+   * `useCollection('assets')` lists but still found by id, so what uses it keeps working. Main drops it
+   * once nothing uses it any more (`services/assets.ts`).
+   */
+  hidden?: boolean
 }
 
 // ─── Generation ──────────────────────────────────────────────────────────────
@@ -459,6 +510,14 @@ export interface StoryCard {
   notes: string
   /** Linked Charlock character — gives the card a face and a voice. */
   characterId?: ID
+  /**
+   * Set on cards added from the cast picker ("Add character"): the linked character is on the
+   * story's cast, so the AI is told they're part of the story even before they're mentioned.
+   */
+  cast?: {
+    /** The character's `updatedAt` the entry was built from — the card follows the character until its text is edited here. */
+    syncedAt?: number
+  }
   imageAssetId?: ID
   generator?: StoryCardGenerator
   createdAt: number
@@ -593,6 +652,12 @@ export interface AdventureSettings {
   videoGen?: { model?: string; loras?: LoraRef[]; trigger?: string; duration?: number }
   /** Voice used by Narrate / Auto Narrate. */
   narrator?: CharacterVoice
+  /** Samplers beyond temperature / top K / top P (unset = the server's default). */
+  samplers?: LlmSamplers
+  /** Thinking on/off for models that can switch it (unset = the model's default). */
+  reasoning?: LlmReasoning
+  /** How LM Studio loads the story model (flash attention, KV cache, batch size); unset = LM Studio's default. */
+  load?: LlmLoadOptions
 }
 
 export interface MemoryEntry {

@@ -59,7 +59,7 @@ export function AssetThumb({
 }: {
   asset: Asset
   className?: string
-  onClick?: () => void
+  onClick?: (e: React.MouseEvent) => void
   selected?: boolean
   children?: ReactNode
   fit?: 'cover' | 'contain'
@@ -427,9 +427,10 @@ export function MediaList({
   max?: number
   label?: string
 }): React.JSX.Element {
-  const assets = useCollection('assets')
+  useCollection('assets')
   const [picker, setPicker] = useState(false)
-  const items = value.map((id) => assets.find((a) => a.id === id)).filter(Boolean) as Asset[]
+  // By id, so an input that was deleted from the library while in use (`Asset.hidden`) still shows.
+  const items = value.map((id) => db.get('assets', id)).filter(Boolean) as Asset[]
   return (
     <DropZone kinds={[kind]} onAssets={(a) => onChange([...value, ...a.map((x) => x.id)].slice(0, max))}>
       <div className={cn('grid gap-2', kind === 'audio' ? 'grid-cols-2' : 'grid-cols-4')}>

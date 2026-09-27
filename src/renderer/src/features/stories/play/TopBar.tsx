@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'motion/react'
 import { Check, Clapperboard, Feather, Link2, LogOut, Pencil, Redo2, Settings2, Undo2 } from 'lucide-react'
-import type { Adventure } from '@shared/types'
+import type { Adventure, Character, StoryCard } from '@shared/types'
 import { Button, IconButton } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverClose, Tooltip } from '@/components/ui/overlay'
@@ -17,6 +17,7 @@ import { useDoc } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
 import { CoverArt } from '../components/art'
 import { CharacterLinkPicker } from '../components/cards'
+import { CastButton } from '../components/cast'
 import { useCharacterFace } from '../hooks'
 import { ModelChooser } from './ModelChooser'
 
@@ -107,7 +108,9 @@ export function TopBar({
   onUndo,
   onRedo,
   onStudio,
-  busy
+  busy,
+  onCards,
+  onAddCast
 }: {
   adv: Adventure
   model?: LlmChoice
@@ -119,6 +122,9 @@ export function TopBar({
   onRedo: () => void
   onStudio: () => void
   busy: boolean
+  /** Edit the story's cards (the cast lives there). */
+  onCards: (fn: (cur: StoryCard[]) => StoryCard[]) => void
+  onAddCast: (characters: Character[], announce: boolean) => void
 }): React.JSX.Element {
   const navigate = useNavigate()
   const [modelsOpen, setModelsOpen] = useState(false)
@@ -134,7 +140,7 @@ export function TopBar({
 
   return (
     <>
-      <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, ease, delay: 0.1 }} className="no-drag absolute top-[7px] left-3 z-[60] max-md:top-[calc(var(--sat,0px)+8px)] max-md:max-w-[calc(100%-188px)]">
+      <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, ease, delay: 0.1 }} className="no-drag absolute top-[7px] left-3 z-[60] max-md:top-[calc(var(--sat,0px)+8px)] max-md:max-w-[calc(100%-228px)]">
         <Popover
           side="bottom"
           align="start"
@@ -188,6 +194,7 @@ export function TopBar({
             <ModelChooser current={model} onUse={onModel} onDone={() => setModelsOpen(false)} />
           </div>
         </Popover>
+        <CastButton cards={adv.cards} onChange={onCards} onAdd={onAddCast} busy={busy} />
         <Tooltip content="Undo">
           <IconButton label="Undo" size="md" onClick={onUndo} disabled={!canUndo} className="size-8 max-md:size-9">
             <Undo2 className="size-4" />

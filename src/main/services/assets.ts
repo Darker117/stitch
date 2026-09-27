@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { basename, extname, join } from 'node:path'
+import { copyFileSync, existsSync, mkdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { basename, extname, join, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
+import { app, shell } from 'electron'
 import { nanoid } from 'nanoid'
-import type { MediaProbe } from '@shared/ipc'
-import type { Asset, AssetKind } from '@shared/types'
+import type { AssetUse, MediaProbe } from '@shared/ipc'
+import type { Asset, AssetKind, ID } from '@shared/types'
 import { handle } from '../ipc'
 import { getSettings } from '../settings'
 import { db } from '../store'
@@ -139,6 +140,115 @@ export function getAsset(id: string): Asset {
   return a
 }
 
+// ─── Deleting ────────────────────────────────────────────────────────────────
+// Deleting an asset that something still shows (the profile avatar, a character's portrait, sheet or
+// voice, a story cover or card) only takes it out of the library: the doc stays, marked `hidden`, so
+// everything that looks it up by id keeps working, and "delete files" moves its file out of the
+// library folder into <userData>/kept. Once nothing uses it any more, the next launch drops it.
+
+/** Files of assets deleted from the library that are still in use. */
+const keptDir = (): string => join(app.getPath('userData'), 'kept')
+
+function inside(dir: string, p: string): boolean {
+  const d = resolve(dir).toLowerCase()
+  return resolve(p).toLowerCase().startsWith(d.endsWith(sep) ? d : d + sep)
+}
+
+/** Everything that shows an asset by id and must keep working after it leaves the library. */
+export function assetUsage(): Map<ID, AssetUse[]> {
+  const out = new Map<ID, AssetUse[]>()
+  const add = (id: ID | undefined, use: AssetUse): void => {
+    if (!id) return
+    const list = out.get(id)
+    if (!list) out.set(id, [use])
+    else if (!list.some((u) => u.label === use.label)) list.push(use)
+  }
+  add(getSettings().persona?.avatarAssetId, { kind: 'avatar', label: 'Your profile avatar' })
+  for (const c of db('characters').list()) {
+    add(c.referenceAssetId, { kind: 'portrait', label: `${c.name}’s portrait` })
+    for (const id of Object.values(c.sheet ?? {})) add(id, { kind: 'sheet', label: `${c.name}’s sheet` })
+    add(c.voice?.sampleAssetId, { kind: 'voice', label: `${c.name}’s voice` })
+  }
+  for (const s of [...db('scenarios').list(), ...db('adventures').list()]) {
+    add(s.coverAssetId, { kind: 'cover', label: `Cover of ${s.title || 'a story'}` })
+    for (const card of s.cards ?? []) add(card.imageAssetId, { kind: 'card', label: `${card.name || 'A story'} card` })
+  }
+  for (const p of db('projects').list()) add(p.coverAssetId, { kind: 'cover', label: `Cover of ${p.name}` })
+  for (const k of db('skills').list()) add(k.coverAssetId, { kind: 'cover', label: `Cover of ${k.name}` })
+  return out
+}
+
+function unlinkQuiet(p: string | undefined): void {
+  if (!p || !existsSync(p) || !statSync(p).isFile()) return
+  try {
+    unlinkSync(p)
+  } catch {
+    /* in use */
+  }
+}
+
+/** Move a file out of the library into the kept folder; returns its new path (or the old one if it can't move). */
+function keep(p: string | undefined): string | undefined {
+  if (!p || !existsSync(p) || inside(keptDir(), p)) return p
+  try {
+    const dir = keptDir()
+    mkdirSync(dir, { recursive: true })
+    const ext = extname(p)
+    let dest = join(dir, basename(p))
+    for (let i = 2; existsSync(dest); i++) dest = join(dir, `${basename(p, ext)}-${i}${ext}`)
+    try {
+      renameSync(p, dest)
+    } catch {
+      // Another drive (or the file is open): copy, then let the library copy go if Windows allows.
+      copyFileSync(p, dest)
+      unlinkQuiet(p)
+    }
+    return dest
+  } catch {
+    return p
+  }
+}
+
+/** Delete (or, with `deleteFile` off, only unlist) one asset. In-use assets are hidden instead. */
+function removeAsset(id: ID, deleteFile: boolean, uses: Map<ID, AssetUse[]>): 'deleted' | 'kept' | null {
+  const a = db('assets').get(id)
+  if (!a) return null
+  if (uses.has(id)) {
+    const patch: Partial<Asset> = { hidden: true }
+    if (deleteFile) {
+      patch.path = keep(a.path) ?? a.path
+      if (a.thumbPath) patch.thumbPath = keep(a.thumbPath)
+    }
+    db('assets').patch(id, patch)
+    return 'kept'
+  }
+  db('assets').delete(id)
+  if (deleteFile) {
+    unlinkQuiet(a.path)
+    unlinkQuiet(a.thumbPath)
+  }
+  return 'deleted'
+}
+
+/** Drop hidden assets nothing uses any more. Kept files go to the Recycle Bin, never straight to oblivion. */
+export function sweepHiddenAssets(): number {
+  const hidden = db('assets')
+    .list()
+    .filter((a) => a.hidden)
+  if (!hidden.length) return 0
+  const uses = assetUsage()
+  let n = 0
+  for (const a of hidden) {
+    if (uses.has(a.id)) continue
+    db('assets').delete(a.id)
+    n++
+    for (const p of [a.path, a.thumbPath]) {
+      if (p && inside(keptDir(), p) && existsSync(p)) void shell.trashItem(p).catch(() => {})
+    }
+  }
+  return n
+}
+
 export function registerAssets(): void {
   handle('assets:import', async (paths, meta) => {
     const out: Asset[] = []
@@ -147,21 +257,32 @@ export function registerAssets(): void {
   })
   handle('assets:saveBytes', (bytes, kind, ext, meta) => saveBytes(bytes, kind, ext, meta))
   handle('assets:delete', (id, deleteFile) => {
-    const a = db('assets').get(id)
-    if (!a) return
-    db('assets').delete(id)
-    if (deleteFile) {
-      for (const p of [a.path, a.thumbPath]) {
-        if (p && existsSync(p) && statSync(p).isFile()) {
-          try {
-            unlinkSync(p)
-          } catch {
-            /* in use */
-          }
-        }
-      }
-    }
+    removeAsset(id, deleteFile, assetUsage())
   })
+  handle('assets:deleteMany', (ids, deleteFiles) => {
+    const uses = assetUsage()
+    let deleted = 0
+    let kept = 0
+    for (const id of ids) {
+      const r = removeAsset(id, deleteFiles, uses)
+      if (r === 'deleted') deleted++
+      else if (r === 'kept') kept++
+    }
+    return { deleted, kept }
+  })
+  handle('assets:usage', (ids) => {
+    const uses = assetUsage()
+    return Object.fromEntries(ids.filter((id) => uses.has(id)).map((id) => [id, uses.get(id)!]))
+  })
+  // Settle hidden assets whose last user went away (avatar changed, character deleted…) once the app is up.
+  setTimeout(() => {
+    try {
+      const n = sweepHiddenAssets()
+      if (n) console.log(`[assets] dropped ${n} hidden asset${n === 1 ? '' : 's'} nothing uses any more`)
+    } catch (err) {
+      console.error('[assets] sweep failed', err)
+    }
+  }, 20_000)
   handle('assets:probe', (p) => probeMedia(p))
   handle('assets:copyTo', (id, dest) => {
     copyFileSync(getAsset(id).path, dest)

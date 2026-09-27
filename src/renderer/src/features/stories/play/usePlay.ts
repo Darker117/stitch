@@ -9,6 +9,7 @@ import { db } from '@/stores/db'
 import { waitForJob } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { action as makeAction } from '../engine/adventure'
+import { joinAction, syncAdventureCast } from '../engine/cast'
 import type { ContextResult } from '../engine/context'
 import { animateAction, narrateAction, seeAction } from '../engine/media'
 import { runTurn, upkeep, type TurnHandle } from '../engine/turn'
@@ -63,6 +64,8 @@ export interface PlayController {
   animate: (id: string) => Promise<void>
   narrate: (id: string) => Promise<void>
   generateOpening: () => Promise<void>
+  /** Opt-in "X joins the story." line when characters are added mid-play (never while a turn is written). */
+  announce: (names: string[]) => Promise<void>
 }
 
 function latest(id: string): Adventure | undefined {
@@ -234,6 +237,8 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
   async function generateInner(advId: string, retryId?: string): Promise<void> {
     {
       await flush()
+      // Cast cards that follow their character pick up profile edits before the AI reads them.
+      await syncAdventureCast(advId)
       const adv = latest(advId)
       if (!adv) return
       const idx = retryId ? adv.actions.findIndex((a) => a.id === retryId) : -1
@@ -461,6 +466,15 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
     await generate()
   }, [generate])
 
+  const announce = useCallback(
+    async (names: string[]) => {
+      if (!advId || running.current || !names.length) return
+      setFreshId(undefined)
+      await append(joinAction(names))
+    },
+    [advId, append]
+  )
+
   return {
     streaming,
     busy: !!streaming || scripting,
@@ -482,6 +496,7 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
     see,
     animate,
     narrate,
-    generateOpening
+    generateOpening,
+    announce
   }
 }

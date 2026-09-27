@@ -13,6 +13,7 @@ import { db, useCollectionLoaded, useDoc } from '@/stores/db'
 import { toast } from '@/stores/toast'
 import { StoryStyles } from './components/StoryStyles'
 import { StoryCardsBoard } from './components/cards'
+import { CastList, useCastSync } from './components/cast'
 import { PlotComponentsEditor } from './components/plot'
 import { OpeningEditor } from './components/opening'
 import { StoryDetails } from './components/details'
@@ -99,6 +100,9 @@ function Editor({ id }: { id: string | undefined }): React.JSX.Element {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [flush])
+
+  // Cast cards that follow their character stay in step with profile edits.
+  useCastSync(s?.cards, (fn) => change((cur) => ({ cards: fn(cur.cards) })))
 
   const info: StoryInfo = useMemo(
     () => ({ title: s?.title ?? '', description: s?.description ?? '', opening: s?.opening ?? '', plot: s?.plot ?? { plotEssentials: '', storySummary: '', aiInstructions: '' }, cards: s?.cards ?? [] }),
@@ -233,7 +237,12 @@ function Editor({ id }: { id: string | undefined }): React.JSX.Element {
                 <PlotComponentsEditor plot={scenario.plot} onChange={(plot) => change({ plot })} />
               </div>
             )}
-            {tab === 'cards' && <StoryCardsBoard cards={scenario.cards} onChange={(next) => change((cur) => ({ cards: typeof next === 'function' ? next(cur.cards) : next }))} info={info} />}
+            {tab === 'cards' && (
+              <div className="flex flex-col gap-5">
+                <CastList cards={scenario.cards} onChange={(fn) => change((cur) => ({ cards: fn(cur.cards) }))} className="rounded-2xl border border-line bg-white/[0.025] p-4 max-md:p-3" />
+                <StoryCardsBoard cards={scenario.cards} onChange={(next) => change((cur) => ({ cards: typeof next === 'function' ? next(cur.cards) : next }))} info={info} />
+              </div>
+            )}
             {tab === 'details' && (
               <StoryDetails doc={scenario} change={storyChange} collection="scenarios" template={scenario.template} info={info} onExportBackup={exportBackup} onExportText={exportText} />
             )}

@@ -93,11 +93,14 @@ export function finalizeAdventure(adv: Adventure, resolved: Scenario, values: Re
   for (const [k, v] of Object.entries(values)) if (k.startsWith('character.') && v) choices[k] = v
   const name = playerName?.trim() || values['character.name'] || adv.player.name
   const isMenuOnly = resolved.openingType === 'multipleChoice'
+  const cards = fillCards(resolved.cards, values)
+  // Cast members added before setup finished stay in the story.
+  const cast = adv.cards.filter((c) => c.cast && c.characterId && !cards.some((x) => x.characterId === c.characterId))
   return {
     ...adv,
     coverAssetId: adv.coverAssetId ?? resolved.coverAssetId,
     plot: fillPlot(resolved.plot, values),
-    cards: fillCards(resolved.cards, values),
+    cards: [...cards, ...cast],
     actions: opening && !isMenuOnly ? [action('start', opening)] : [],
     // A character-creator hero isn't the user, so their profile personality no longer applies.
     player: { ...adv.player, name, persona: name === adv.player.name ? adv.player.persona : undefined, choices },

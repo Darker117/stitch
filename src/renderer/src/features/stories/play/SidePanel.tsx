@@ -13,11 +13,10 @@ import {
   MousePointerClick,
   ScanSearch,
   ShieldCheck,
-  SlidersHorizontal,
   Trash2,
   X
 } from 'lucide-react'
-import type { Adventure, AdventureSettings, GenKind, LoraRef, Scenario } from '@shared/types'
+import type { Adventure, AdventureSettings, Character, GenKind, LoraRef, Scenario } from '@shared/types'
 import { LoraStack, ModelFilePicker } from '@/components/model-library'
 import { Button, IconButton } from '@/components/ui/button'
 import { Segmented, SliderField, SwitchRow, Tabs } from '@/components/ui/controls'
@@ -28,25 +27,28 @@ import { VoicePicker } from '@/components/voice-picker'
 import { cn } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
-import { contextWindow, LLM_KIND_LABEL, modelLabel, type LlmChoice } from '@/lib/llm'
-import { db } from '@/stores/db'
+import type { LlmChoice } from '@/lib/llm'
 import { useGen } from '@/stores/gen'
-import { DEFAULT_CONTEXT, DEFAULT_RESPONSE, SAFETY_TEXT } from '../engine/defaults'
+import { SAFETY_TEXT } from '../engine/defaults'
 import type { StoryInfo } from '../engine/ai'
 import { storyText } from '../engine/text'
 import { adventureBackupJson, saveFile } from '../engine/io'
 import { activeScriptIds } from '../engine/scripts/library'
 import { StoryCardsBoard } from '../components/cards'
+import { CastList } from '../components/cast'
 import { PlotComponentsEditor, PlotCard } from '../components/plot'
 import { StoryDetails } from '../components/details'
 import { AdventureScripts } from '../components/scripts/AdventureScripts'
 import type { StoryChange } from '../hooks'
 import { TEXT_STYLES, THEMES, type ThemeDef } from '../themes'
 import { Accordion } from './bits'
-import { ModelChooser } from './ModelChooser'
+import { StoryModelSettings } from './ModelSettings'
 import { InstallMissingButton } from '../../models/install'
 
 type Change = (p: Partial<Adventure> | ((cur: Adventure) => Partial<Adventure>)) => void
+
+/** Adding cast members while playing (with the opt-in "joins the story" line). */
+type CastProps = { onAdd: (characters: Character[], announce: boolean) => void; busy: boolean }
 
 // ─── Adventure tab ───────────────────────────────────────────────────────────
 
@@ -71,7 +73,23 @@ function Memories({ adv, change }: { adv: Adventure; change: Change }): React.JS
   )
 }
 
-function AdventureTab({ adv, change, scenario, info, onStudio, studioBusy }: { adv: Adventure; change: Change; scenario?: Scenario; info: StoryInfo; onStudio: () => void; studioBusy: boolean }): React.JSX.Element {
+function AdventureTab({
+  adv,
+  change,
+  scenario,
+  info,
+  onStudio,
+  studioBusy,
+  cast
+}: {
+  adv: Adventure
+  change: Change
+  scenario?: Scenario
+  info: StoryInfo
+  onStudio: () => void
+  studioBusy: boolean
+  cast?: CastProps
+}): React.JSX.Element {
   const [sub, setSub] = useState<'plot' | 'cards' | 'scripts' | 'details'>('plot')
   const scripts = activeScriptIds(adv, scenario).length
   const mediaCount = adv.actions.reduce((n, a) => n + (a.media?.length ?? 0), 0)
@@ -99,7 +117,13 @@ function AdventureTab({ adv, change, scenario, info, onStudio, studioBusy }: { a
             </div>
           )}
           {sub === 'scripts' && <AdventureScripts adv={adv} scenario={scenario} change={change} />}
-          {sub === 'cards' && <StoryCardsBoard columns={2} cards={adv.cards} onChange={(next) => change((cur) => ({ cards: typeof next === 'function' ? next(cur.cards) : next }))} info={info} />}
+          {sub === 'cards' && (
+            <div className="flex flex-col gap-5">
+              <CastList cards={adv.cards} onChange={(fn) => change((cur) => ({ cards: fn(cur.cards) }))} onAdd={cast?.onAdd} join={cast ? { busy: cast.busy } : undefined} />
+              <div className="h-px bg-line" />
+              <StoryCardsBoard columns={2} cards={adv.cards} onChange={(next) => change((cur) => ({ cards: typeof next === 'function' ? next(cur.cards) : next }))} info={info} />
+            </div>
+          )}
           {sub === 'details' && (
             <StoryDetails
               doc={adv}
@@ -274,59 +298,10 @@ function ScenesSection({ s, set }: { s: AdventureSettings; set: (p: Partial<Adve
 
 function AiModelsTab({ adv, set, model, onModel, onInspect }: { adv: Adventure; set: (p: Partial<AdventureSettings>) => void; model?: LlmChoice; onModel: (c: LlmChoice) => void; onInspect: () => void }): React.JSX.Element {
   const s = adv.settings
-  const [changing, setChanging] = useState(false)
-  const conn = model ? db.get('connectors', model.connectorId) : undefined
-  const window = contextWindow(model)
-  const maxCtx = Math.max(2048, window ?? 131072)
   return (
     <div className="flex flex-col gap-3">
-      <div className="rounded-2xl border border-line bg-white/[0.03] p-4">
-        <div className="label-caps">Story generator</div>
-        <div className="mt-2 flex items-center gap-3">
-          <div className="min-w-0 flex-1">
-            <div className="truncate font-serif text-[17px] font-semibold">{modelLabel(model)}</div>
-            <div className="truncate text-[11.5px] text-fg-3">
-              {conn ? `${conn.name}${conn.category === 'llm' && LLM_KIND_LABEL[conn.kind] !== conn.name ? ` · ${LLM_KIND_LABEL[conn.kind]}` : ''}` : 'Pick a model to play'}
-              {window ? ` · ${Math.round(window / 1024)}k context` : ''}
-            </div>
-          </div>
-          <Button size="sm" variant={changing ? 'secondary' : 'glass'} onClick={() => setChanging((c) => !c)}>
-            {changing ? 'Close' : 'Change'}
-          </Button>
-        </div>
-        <AnimatePresence initial={false}>
-          {changing && (
-            <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.3, ease }} className="overflow-hidden">
-              <div className="pt-4">
-                <ModelChooser current={model} onUse={onModel} onDone={() => setChanging(false)} />
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-
-      <Accordion title="Memory system" icon={<Brain />} defaultOpen>
-        <SliderField
-          label="Context length"
-          help="How much of the story the AI can see at once."
-          value={Math.min(s.contextLength, maxCtx)}
-          onChange={(v) => set({ contextLength: v })}
-          min={1024}
-          max={maxCtx}
-          step={256}
-          defaultValue={Math.min(DEFAULT_CONTEXT, maxCtx)}
-          format={(v) => `${v.toLocaleString()} tokens`}
-        />
-        <SwitchRow label="Memory bank" help="Save durable facts every few turns and recall them when relevant." checked={s.memoryBank} onChange={(v) => set({ memoryBank: v })} />
-        <SwitchRow label="Auto summarization" help="Fold older passages into the Story Summary as they leave the context." checked={s.autoSummarize} onChange={(v) => set({ autoSummarize: v })} />
-      </Accordion>
-
-      <Accordion title="Model settings" icon={<SlidersHorizontal />}>
-        <SliderField label="Response length" help="Maximum length of each AI reply." value={s.responseLength} onChange={(v) => set({ responseLength: v })} min={32} max={1024} step={8} defaultValue={DEFAULT_RESPONSE} format={(v) => `${v} tokens`} />
-        <SliderField label="Temperature" help="Higher is more surprising, lower is more focused." value={s.temperature} onChange={(v) => set({ temperature: v })} min={0} max={2} step={0.05} defaultValue={0.9} format={(v) => v.toFixed(2)} />
-        <SliderField label="Top K" help="Only sample from the K most likely words. 0 turns it off." value={s.topK} onChange={(v) => set({ topK: v })} min={0} max={200} step={1} defaultValue={40} format={(v) => (v === 0 ? 'Off' : String(v))} />
-        <SliderField label="Top P" help="Nucleus sampling — lower keeps the AI on the likeliest paths." value={s.topP} onChange={(v) => set({ topP: v })} min={0.05} max={1} step={0.01} defaultValue={0.95} format={(v) => v.toFixed(2)} />
-      </Accordion>
+      {/* Story generator, Memory system (context + LM Studio load state) and Model settings (every sampler). */}
+      <StoryModelSettings adv={adv} set={set} model={model} onModel={onModel} />
 
       <Accordion title="Safety" icon={<ShieldCheck />} aside={<Badge>{SAFETY_TEXT[s.safety].label}</Badge>}>
         <Segmented
@@ -411,7 +386,7 @@ function AppearanceTab({ s, set, dynamicVars }: { s: AdventureSettings; set: (p:
         <SwitchRow label="Larger accessibility sizes" help="Bigger story text and controls." checked={s.largeText} onChange={(v) => set({ largeText: v })} />
       </Accordion>
       <Accordion title="Behavior" icon={<MousePointerClick />}>
-        <SwitchRow label="Sticky turn input" help="Keep the input open after you take a turn." checked={s.stickyInput} onChange={(v) => set({ stickyInput: v })} />
+        <SwitchRow label="Sticky turn input" help="Keep the input open after you take a turn. Otherwise the bar slides away while you scroll back through the story." checked={s.stickyInput} onChange={(v) => set({ stickyInput: v })} />
         <SwitchRow label="Compact buttons" help="Hide labels on the command buttons." checked={s.compactButtons} onChange={(v) => set({ compactButtons: v })} />
       </Accordion>
     </div>
@@ -431,7 +406,8 @@ export function SidePanel({
   onInspect,
   onStudio,
   studioBusy,
-  dynamicVars
+  dynamicVars,
+  cast
 }: {
   open: boolean
   onClose: () => void
@@ -444,6 +420,7 @@ export function SidePanel({
   onStudio: () => void
   studioBusy: boolean
   dynamicVars: CSSProperties
+  cast?: CastProps
 }): React.JSX.Element {
   const [tab, setTab] = useState<'adventure' | 'gameplay'>('adventure')
   const [sub, setSub] = useState<'models' | 'appearance'>('models')
@@ -517,7 +494,7 @@ export function SidePanel({
             <AnimatePresence mode="wait" initial={false}>
               <motion.div key={tab} initial={{ opacity: 0, x: tab === 'adventure' ? -12 : 12 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: tab === 'adventure' ? -12 : 12 }} transition={{ duration: 0.22, ease }}>
                 {tab === 'adventure' ? (
-                  <AdventureTab adv={adv} change={change} scenario={scenario} info={info} onStudio={onStudio} studioBusy={studioBusy} />
+                  <AdventureTab adv={adv} change={change} scenario={scenario} info={info} onStudio={onStudio} studioBusy={studioBusy} cast={cast} />
                 ) : (
                   <div className="flex flex-col gap-4">
                     <Segmented

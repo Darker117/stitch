@@ -1,8 +1,10 @@
 // OpenAI Chat Completions — also used for OpenRouter, LM Studio, Gemini's
 // OpenAI endpoint and any other OpenAI-compatible server.
 import type { LlmMessage, LlmRequest, LlmResult, LlmToolCall } from '@shared/ipc'
-import type { LlmConnector, LlmModelInfo } from '@shared/types'
+import { SAMPLER_KEYS, supportsParam, type LlmParamKey, type LlmReasoning } from '@shared/llm-params'
+import type { LlmConnector, LlmKind, LlmModelInfo } from '@shared/types'
 import { baseUrl, ensureOk, imageData, isParamError, sseEvents } from './common'
+import { listLmStudioModels } from './lmstudio'
 
 function headers(c: LlmConnector, key?: string): Record<string, string> {
   const h: Record<string, string> = { 'Content-Type': 'application/json' }
@@ -44,6 +46,64 @@ function toOpenAiMessages(req: LlmRequest): unknown[] {
   return out
 }
 
+/** OpenAI-style / llama.cpp field name for each parameter. */
+const NAMES: Record<LlmParamKey, string> = {
+  temperature: 'temperature',
+  topP: 'top_p',
+  topK: 'top_k',
+  minP: 'min_p',
+  typicalP: 'typical_p',
+  topA: 'top_a',
+  topNSigma: 'top_n_sigma',
+  repeatPenalty: 'repeat_penalty',
+  repeatLastN: 'repeat_last_n',
+  presencePenalty: 'presence_penalty',
+  frequencyPenalty: 'frequency_penalty',
+  seed: 'seed',
+  mirostat: 'mirostat',
+  mirostatTau: 'mirostat_tau',
+  mirostatEta: 'mirostat_eta',
+  dryMultiplier: 'dry_multiplier',
+  dryBase: 'dry_base',
+  dryAllowedLength: 'dry_allowed_length',
+  dryPenaltyLastN: 'dry_penalty_last_n',
+  xtcProbability: 'xtc_probability',
+  xtcThreshold: 'xtc_threshold'
+}
+
+const INTEGER = new Set<LlmParamKey>(['topK', 'seed', 'repeatLastN', 'mirostat', 'dryAllowedLength', 'dryPenaltyLastN'])
+
+/** The request's samplers under this kind's field names — only what the kind accepts (`llm-params.ts`). */
+export function samplerFields(kind: LlmKind, req: LlmRequest): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const k of ['temperature', 'topP', 'topK', ...SAMPLER_KEYS] as LlmParamKey[]) {
+    const v = req[k]
+    if (typeof v !== 'number' || !Number.isFinite(v) || !supportsParam(kind, k)) continue
+    if (k === 'repeatPenalty' && kind === 'openrouter') out.repetition_penalty = v
+    else if (k === 'topNSigma') out.top_n_sigma = v > 0 ? v : -1
+    else out[NAMES[k]] = INTEGER.has(k) ? Math.round(v) : v
+    // Generic servers disagree on the name: vLLM, TabbyAPI and text-generation-webui read repetition_penalty.
+    if (k === 'repeatPenalty' && kind === 'openai-compatible') out.repetition_penalty = v
+  }
+  return out
+}
+
+/** Thinking on/off in each server's dialect. */
+export function reasoningFields(kind: LlmKind, r: LlmReasoning): Record<string, unknown> {
+  switch (kind) {
+    // LM Studio 0.4.8+: reasoning_effort (none | minimal | low | medium | high | xhigh).
+    case 'lmstudio':
+      return { reasoning_effort: r === 'off' ? 'none' : r === 'on' ? 'medium' : r }
+    case 'openrouter':
+      return { reasoning: r === 'off' ? { effort: 'none' } : r === 'on' ? { enabled: true } : { effort: r } }
+    // llama-server hands chat_template_kwargs to the model's Jinja template (Qwen3-style enable_thinking).
+    case 'llamacpp':
+      return { chat_template_kwargs: { enable_thinking: r !== 'off' }, ...(r === 'low' || r === 'medium' || r === 'high' ? { reasoning_effort: r } : {}) }
+    default:
+      return {}
+  }
+}
+
 export async function streamOpenAi(
   c: LlmConnector,
   key: string | undefined,
@@ -57,10 +117,9 @@ export async function streamOpenAi(
     const official = c.kind === 'openai'
     if (req.maxTokens) body[official || minimal ? 'max_completion_tokens' : 'max_tokens'] = req.maxTokens
     if (!minimal) {
-      if (req.temperature !== undefined) body.temperature = req.temperature
-      if (req.topP !== undefined) body.top_p = req.topP
-      if (req.topK !== undefined && !official && c.kind !== 'gemini') body.top_k = req.topK
+      Object.assign(body, samplerFields(c.kind, req))
       if (req.stop?.length) body.stop = req.stop.slice(0, 4)
+      if (req.reasoning) Object.assign(body, reasoningFields(c.kind, req.reasoning))
     }
     if (req.tools?.length) {
       body.tools = req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }))
@@ -138,19 +197,42 @@ export async function streamOpenAi(
   return { text, toolCalls: toolCalls.length ? toolCalls : undefined, stopReason }
 }
 
+/** OpenRouter lists the parameters and inputs each model takes. */
+function openRouterCaps(m: { supported_parameters?: string[]; architecture?: { input_modalities?: string[] } }): Partial<LlmModelInfo> {
+  const sp = m.supported_parameters
+  if (!sp?.length) return {}
+  const names: Record<string, LlmParamKey> = {
+    temperature: 'temperature',
+    top_p: 'topP',
+    top_k: 'topK',
+    min_p: 'minP',
+    top_a: 'topA',
+    repetition_penalty: 'repeatPenalty',
+    presence_penalty: 'presencePenalty',
+    frequency_penalty: 'frequencyPenalty',
+    seed: 'seed'
+  }
+  return {
+    samplers: sp.map((p) => names[p]).filter((k): k is LlmParamKey => !!k),
+    reasoning: sp.includes('reasoning') ? { options: ['off', 'on'] } : undefined,
+    toolUse: sp.includes('tools'),
+    vision: m.architecture?.input_modalities?.includes('image')
+  }
+}
+
 const NON_CHAT = /embed|whisper|tts|dall-e|davinci|babbage|moderation|image|audio|transcribe|realtime|search|sora|computer-use/i
 
 export async function listOpenAiModels(c: LlmConnector, key?: string): Promise<LlmModelInfo[]> {
-  // LM Studio exposes context sizes on its native endpoint.
+  // LM Studio's v1 API: every downloaded model with its maximum context and capabilities.
   if (c.kind === 'lmstudio') {
+    const v1 = await listLmStudioModels(c, key)
+    if (v1) return v1
     try {
       const root = baseUrl(c).replace(/\/v1$/, '')
       const res = await fetch(`${root}/api/v0/models`, { headers: headers(c, key) })
       if (res.ok) {
-        const j = (await res.json()) as { data: { id: string; type?: string; max_context_length?: number; loaded_context_length?: number }[] }
-        return j.data
-          .filter((m) => m.type !== 'embeddings')
-          .map((m) => ({ id: m.id, contextLength: m.loaded_context_length ?? m.max_context_length }))
+        const j = (await res.json()) as { data: { id: string; type?: string; max_context_length?: number }[] }
+        return j.data.filter((m) => m.type !== 'embeddings').map((m) => ({ id: m.id, contextLength: m.max_context_length }))
       }
     } catch {
       /* fall through */
@@ -158,12 +240,15 @@ export async function listOpenAiModels(c: LlmConnector, key?: string): Promise<L
   }
   const res = await fetch(`${baseUrl(c)}/models`, { headers: headers(c, key) })
   await ensureOk(res, `${c.name} model list`)
-  const j = (await res.json()) as { data?: { id: string; name?: string; context_length?: number; description?: string }[] }
-  let models = (j.data ?? []).map((m) => ({
+  const j = (await res.json()) as {
+    data?: { id: string; name?: string; context_length?: number; description?: string; supported_parameters?: string[]; architecture?: { input_modalities?: string[] } }[]
+  }
+  let models: LlmModelInfo[] = (j.data ?? []).map((m) => ({
     id: c.kind === 'gemini' ? m.id.replace(/^models\//, '') : m.id,
     name: m.name,
     contextLength: m.context_length,
-    description: m.description?.slice(0, 200)
+    description: m.description?.slice(0, 200),
+    ...(c.kind === 'openrouter' ? openRouterCaps(m) : {})
   }))
   if (c.kind === 'openai' || c.kind === 'gemini') models = models.filter((m) => !NON_CHAT.test(m.id))
   return models.sort((a, b) => a.id.localeCompare(b.id))

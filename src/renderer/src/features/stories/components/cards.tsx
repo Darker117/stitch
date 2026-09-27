@@ -39,6 +39,8 @@ import { toast } from '@/stores/toast'
 import { nanoid } from 'nanoid'
 import { CARD_TYPES, DEFAULT_GENERATOR, LIMITS, cardTypeLabel, newCard } from '../engine/defaults'
 import { extractAppearance, generateCard, type StoryInfo } from '../engine/ai'
+import { detachIfEdited } from '../engine/cast'
+import { initialsName } from './cast'
 import { useCharacterFace, useCharacters, faceAssetId } from '../hooks'
 import { useDoc } from '@/stores/db'
 import { fileUrl } from '@/lib/api'
@@ -58,7 +60,7 @@ type View = 'grid' | 'compact' | 'list'
 
 function CharacterAvatar({ c, size = 28 }: { c: Character; size?: number }): React.JSX.Element {
   const asset = useDoc('assets', faceAssetId(c))
-  return <Avatar src={asset ? fileUrl(asset.path) : undefined} name={c.name} size={size} />
+  return <Avatar src={asset ? fileUrl(asset.path) : undefined} name={initialsName(c.name)} size={size} />
 }
 
 export function CharacterLinkPicker({ value, onChange, children }: { value?: string; onChange: (id: string | undefined) => void; children: ReactNode }): React.JSX.Element {
@@ -112,7 +114,7 @@ function CardFace({ id, size = 26 }: { id?: string; size?: number }): React.JSX.
   if (!character) return null
   return (
     <span title={`Linked to ${character.name}`}>
-      <Avatar src={src} name={character.name} size={size} className="ring-2 ring-[color-mix(in_oklab,var(--accent)_45%,transparent)]" />
+      <Avatar src={src} name={initialsName(character.name)} size={size} className="ring-2 ring-[color-mix(in_oklab,var(--accent)_45%,transparent)]" />
     </span>
   )
 }
@@ -211,7 +213,9 @@ export function StoryCardsBoard({
       .sort((a, b) => b.updatedAt - a.updatedAt)
   }, [cards, types, q])
 
-  const save = (card: StoryCard): void => onChange((cur) => (cur.some((c) => c.id === card.id) ? cur.map((c) => (c.id === card.id ? { ...card, updatedAt: Date.now() } : c)) : [...cur, { ...card, updatedAt: Date.now() }]))
+  // A cast card edited by hand keeps the story's version (it stops following its character).
+  const save = (card: StoryCard): void =>
+    onChange((cur) => (cur.some((c) => c.id === card.id) ? cur.map((c) => (c.id === card.id ? { ...detachIfEdited(card, c), updatedAt: Date.now() } : c)) : [...cur, { ...card, updatedAt: Date.now() }]))
   const remove = (id: string): void => onChange((cur) => cur.filter((c) => c.id !== id))
   const duplicate = (card: StoryCard): StoryCard => {
     const copy = { ...card, id: nanoid(10), name: `${card.name} (copy)`, createdAt: Date.now(), updatedAt: Date.now() }
@@ -559,6 +563,11 @@ export function StoryCardModal({
                         <ScanFace className="size-3.5" /> Stitch character
                       </div>
                       <LinkedCharacterRow card={draft} onLink={(id) => set({ characterId: id })} />
+                      {draft.cast && draft.characterId && (
+                        <p className="mt-2 text-[11.5px] leading-snug text-fg-3">
+                          {draft.cast.syncedAt !== undefined ? 'On the cast — this card follows their profile. Editing the text here keeps the story’s own version instead.' : 'On the cast, with this story’s own version of the card.'}
+                        </p>
+                      )}
                       {!draft.characterId && (
                         <Button size="sm" variant="ghost" className="mt-2 -ml-1 text-accent" loading={busy === 'character'} icon={<Plus className="size-3.5" />} onClick={() => void createCharacter()}>
                           Create character from this card
@@ -595,7 +604,7 @@ function LinkedCharacterRow({ card, onLink }: { card: StoryCard; onLink: (id: st
     <div className="flex items-center gap-3">
       {character ? (
         <>
-          <Avatar src={src} name={character.name} size={40} className="ring-2 ring-[color-mix(in_oklab,var(--accent)_45%,transparent)]" />
+          <Avatar src={src} name={initialsName(character.name)} size={40} className="ring-2 ring-[color-mix(in_oklab,var(--accent)_45%,transparent)]" />
           <div className="min-w-0 flex-1">
             <div className="truncate text-[13px] font-semibold">{character.name}</div>
             <div className="truncate text-[11.5px] text-fg-3">{character.locked ? 'Locked — stays consistent in See, Animate and Narrate' : 'Not locked yet'}</div>

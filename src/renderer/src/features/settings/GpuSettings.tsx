@@ -24,7 +24,7 @@ const WORKLOADS: { key: Work; label: string; hint: string; icon: React.ReactNode
   { key: 'video', label: 'Video', hint: 'MiniMax H3 / FastH3 with audio', icon: <Clapperboard /> },
   { key: 'audio', label: 'Music & SFX', hint: 'ACE-Step, Stable Audio', icon: <AudioLines /> },
   { key: 'voice', label: 'Voice engine', hint: 'Qwen3-TTS cloning & design', icon: <Mic2 /> },
-  { key: 'text', label: 'Text · llama.cpp', hint: 'Layers split across every ticked GPU', icon: <MessageSquareText /> }
+  { key: 'text', label: 'Text · llama.cpp', hint: 'GPUs it may use — it takes what each model needs', icon: <MessageSquareText /> }
 ]
 
 function short(name: string): string {
@@ -52,7 +52,8 @@ export function GpuSettings(): React.JSX.Element {
   const llama = useLlama()
   const [gpus, setGpus] = useState<DetectResult['gpus']>([])
   const [draft, setDraft] = useState<Gpu>(settings.gpu)
-  const [text, setText] = useState<string[]>(settings.llama.devices)
+  // Text engine GPUs that are turned off (settings.llama.off); every other GPU may hold layers.
+  const [text, setText] = useState<string[]>(settings.llama.off ?? [])
   const [applying, setApplying] = useState(false)
   const [logs, setLogs] = useState<{ id: string; lines: string[] } | null>(null)
   const compact = useCompact()
@@ -61,7 +62,7 @@ export function GpuSettings(): React.JSX.Element {
     void invoke('gpu:list').then(setGpus)
   }, [])
   useEffect(() => setDraft(settings.gpu), [settings.gpu])
-  useEffect(() => setText(settings.llama.devices), [settings.llama.devices])
+  useEffect(() => setText(settings.llama.off ?? []), [settings.llama.off])
 
   const enabled = draft.enabled.length ? draft.enabled : gpus.slice(0, 1).map((g) => g.index)
   const remote = draft.remote ?? []
@@ -74,7 +75,7 @@ export function GpuSettings(): React.JSX.Element {
       .filter((r) => nodes.some((n) => n.id === r.node))
       .map((r) => ({ key: `${r.node}:${r.gpu}`, target: r, label: short(nodeGpu(r)?.name ?? `GPU ${r.gpu}`), pc: nodes.find((n) => n.id === r.node)?.name, node: r.node }))
   ]
-  const dirty = JSON.stringify(draft) !== JSON.stringify(settings.gpu) || JSON.stringify(text) !== JSON.stringify(settings.llama.devices)
+  const dirty = JSON.stringify(draft) !== JSON.stringify(settings.gpu) || JSON.stringify(text) !== JSON.stringify(settings.llama.off ?? [])
   const managed = comfy.filter((c) => c.managed)
 
   const assign = (w: GpuWorkload, v: GpuTarget): void => setDraft((d) => ({ ...d, assign: { ...d.assign, [w]: v } }))
@@ -97,10 +98,10 @@ export function GpuSettings(): React.JSX.Element {
   const apply = async (): Promise<void> => {
     setApplying(true)
     try {
-      await update({ gpu: { ...draft, enabled }, llama: { devices: text } })
+      await update({ gpu: { ...draft, enabled }, llama: { off: text } })
       await invoke('gpu:apply')
       toast.success(draft.managed || remote.length ? 'GPU layout applied' : 'Using your own ComfyUI', draft.managed || remote.length ? 'Stitch is starting ComfyUI on the selected GPUs.' : undefined)
-      if (llama?.state === 'running' && JSON.stringify(text) !== JSON.stringify(settings.llama.devices)) toast.info('Text engine', 'Restart it in Settings → Computers to use the new GPUs.')
+      if (llama?.state === 'running' && JSON.stringify(text) !== JSON.stringify(settings.llama.off ?? [])) toast.info('Text engine', 'The new GPUs apply the next time a model loads.')
     } catch (err) {
       toast.error('Could not apply', errorText(err))
     } finally {
@@ -117,7 +118,7 @@ export function GpuSettings(): React.JSX.Element {
     return cols.map((c) => ({
       key: c.key,
       work: WORKLOADS.filter((w) => {
-        if (w.key === 'text') return text.includes(c.key)
+        if (w.key === 'text') return !text.includes(c.key)
         if (w.key === 'voice' && c.node) return false
         const a = pinned(w.key)
         return a === 'auto' || same(a, c.target)
@@ -248,7 +249,7 @@ export function GpuSettings(): React.JSX.Element {
                       </Chip>
                     )}
                     {opts.map((c) => {
-                      const active = w.key === 'text' ? text.includes(c.key) : pinned && same(c.target, cur!)
+                      const active = w.key === 'text' ? !text.includes(c.key) : pinned && same(c.target, cur!)
                       return (
                         <Chip key={c.key} active={active} icon={active && w.key === 'text' ? <Check /> : undefined} onClick={() => (w.key === 'text' ? toggleText(c.key) : assign(w.key as GpuWorkload, c.target))} className="h-9">
                           {c.label}
@@ -285,9 +286,9 @@ export function GpuSettings(): React.JSX.Element {
                   </div>
                   {w.key === 'text' ? (
                     <>
-                      <div className="py-3 text-center text-[11px] text-fg-3">{text.some((k) => cols.some((c) => c.key === k)) ? '' : 'CPU'}</div>
+                      <div className="py-3 text-center text-[11px] text-fg-3">{cols.some((c) => !text.includes(c.key)) ? '' : 'CPU'}</div>
                       {cols.map((c) => {
-                        const on = text.includes(c.key)
+                        const on = !text.includes(c.key)
                         return (
                           <div key={c.key} className="flex justify-center py-3">
                             <button onClick={() => toggleText(c.key)} className={cn('relative grid size-6 place-items-center rounded-md border transition-all duration-300', on ? 'border-transparent bg-grad' : 'border-line-strong hover:border-white/30')} aria-label={`${c.label} holds text layers`}>

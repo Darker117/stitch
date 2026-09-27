@@ -1,0 +1,252 @@
+// LM Studio model loading through its REST API v1 (LM Studio 0.4+). A request
+// that carries a context length (or load options) first makes sure the model
+// is loaded that way — reusing an instance that already fits, otherwise
+// unloading that model's old instance(s) and loading it again — so what the
+// user set in Stitch is what LM Studio shows. Other models are never touched.
+// Loads are serialized per model; the renderer debounces slider drags.
+import type { LlmRequest } from '@shared/ipc'
+import type { LlmLoadOptions, LlmLoadState, LlmLoadTarget, LlmReasoning } from '@shared/llm-params'
+import { pickLoad } from '@shared/llm-params'
+import type { LlmConnector, LlmModelInfo } from '@shared/types'
+import { emit } from '../../ipc'
+import { baseUrl, ensureOk, HttpError } from './common'
+
+interface V1Instance {
+  id: string
+  config?: { context_length?: number; flash_attention?: boolean; offload_kv_cache_to_gpu?: boolean; eval_batch_size?: number; parallel?: number; num_experts?: number }
+}
+
+interface V1Model {
+  type: 'llm' | 'embedding'
+  key: string
+  display_name?: string
+  publisher?: string
+  architecture?: string
+  quantization?: { name?: string; bits_per_weight?: number } | null
+  size_bytes?: number
+  params_string?: string | null
+  loaded_instances?: V1Instance[]
+  max_context_length?: number
+  capabilities?: { vision?: boolean; trained_for_tool_use?: boolean; reasoning?: { allowed_options?: string[]; default?: string } }
+  variants?: string[]
+  selected_variant?: string
+}
+
+const REASONING = new Set<LlmReasoning>(['off', 'on', 'low', 'medium', 'high'])
+
+function root(c: LlmConnector): string {
+  return baseUrl(c).replace(/\/v1$/, '')
+}
+
+function headers(key?: string): Record<string, string> {
+  const h: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (key) h.Authorization = `Bearer ${key}`
+  return h
+}
+
+/** Every model LM Studio has downloaded, with its loaded instances. Throws when v1 isn't there. */
+async function v1Models(c: LlmConnector, key?: string, signal?: AbortSignal): Promise<V1Model[]> {
+  const res = await fetch(`${root(c)}/api/v1/models`, { headers: headers(key), signal: signal ?? AbortSignal.timeout(8000) })
+  await ensureOk(res, 'LM Studio model list')
+  const j = (await res.json()) as { models?: V1Model[] }
+  if (!Array.isArray(j.models)) throw new HttpError(404, 'LM Studio model list: no v1 API')
+  return j.models
+}
+
+export function toModelInfo(m: V1Model): LlmModelInfo {
+  const r = m.capabilities?.reasoning
+  const options = (r?.allowed_options ?? []).filter((o): o is LlmReasoning => REASONING.has(o as LlmReasoning))
+  return {
+    id: m.key,
+    name: m.display_name,
+    contextLength: m.max_context_length,
+    description: [m.params_string, m.quantization?.name, m.architecture].filter(Boolean).join(' · ') || undefined,
+    vision: m.capabilities?.vision,
+    toolUse: m.capabilities?.trained_for_tool_use,
+    reasoning: options.length ? { options, default: REASONING.has(r?.default as LlmReasoning) ? (r!.default as LlmReasoning) : undefined } : undefined,
+    sizeBytes: m.size_bytes,
+    quant: m.quantization?.name,
+    paramsString: m.params_string ?? undefined
+  }
+}
+
+/** Chat models via the v1 API (max context + capabilities), or undefined on an LM Studio without it. */
+export async function listLmStudioModels(c: LlmConnector, key?: string): Promise<LlmModelInfo[] | undefined> {
+  try {
+    const models = await v1Models(c, key)
+    return models.filter((m) => m.type === 'llm').map(toModelInfo)
+  } catch {
+    return undefined
+  }
+}
+
+function find(models: V1Model[], id: string): { m: V1Model; inst?: V1Instance } | undefined {
+  for (const m of models) {
+    if (m.type !== 'llm') continue
+    const inst = m.loaded_instances?.find((i) => i.id === id)
+    if (inst || m.key === id || m.selected_variant === id || m.variants?.includes(id)) return { m, inst }
+  }
+  return undefined
+}
+
+function options(i: V1Instance): LlmLoadState['options'] {
+  const c = i.config ?? {}
+  return { flashAttention: c.flash_attention, offloadKvCache: c.offload_kv_cache_to_gpu, evalBatchSize: c.eval_batch_size, parallel: c.parallel }
+}
+
+/** Does this loaded instance serve `t`? `exact` = the context must match (an explicit "apply"), else at least it (before a request). */
+function fits(i: V1Instance, t: LlmLoadTarget, exact: boolean): boolean {
+  const c = i.config ?? {}
+  if (t.contextLength !== undefined && c.context_length !== undefined) {
+    if (exact ? c.context_length !== t.contextLength : c.context_length < t.contextLength) return false
+  }
+  if (t.flashAttention !== undefined && c.flash_attention !== undefined && c.flash_attention !== t.flashAttention) return false
+  if (t.offloadKvCache !== undefined && c.offload_kv_cache_to_gpu !== undefined && c.offload_kv_cache_to_gpu !== t.offloadKvCache) return false
+  if (t.evalBatchSize !== undefined && c.eval_batch_size !== undefined && c.eval_batch_size !== t.evalBatchSize) return false
+  return true
+}
+
+// ─── State ───────────────────────────────────────────────────────────────────
+
+/** Loads in progress and recent failures, per connector + model key. */
+const live = new Map<string, LlmLoadState>()
+const locks = new Map<string, Promise<unknown>>()
+const slot = (c: LlmConnector, key: string): string => `${c.id}|${key}`
+
+function exclusive<T>(k: string, fn: () => Promise<T>): Promise<T> {
+  const run = (locks.get(k) ?? Promise.resolve()).catch(() => {}).then(fn)
+  const tail = run.catch(() => {})
+  locks.set(k, tail)
+  void tail.then(() => {
+    if (locks.get(k) === tail) locks.delete(k)
+  })
+  return run
+}
+
+function publish(s: LlmLoadState): LlmLoadState {
+  emit('llm:loadState', s)
+  return s
+}
+
+function loadedState(c: LlmConnector, model: string, m: V1Model, inst: V1Instance | undefined): LlmLoadState {
+  if (!inst) return { connectorId: c.id, model, state: 'unloaded', maxContextLength: m.max_context_length }
+  return { connectorId: c.id, model, state: 'loaded', instanceId: inst.id, contextLength: inst.config?.context_length, maxContextLength: m.max_context_length, options: options(inst) }
+}
+
+/** Is `model` loaded in LM Studio, and with what context? */
+export async function lmStudioLoadState(c: LlmConnector, key: string | undefined, model: string): Promise<LlmLoadState> {
+  let models: V1Model[]
+  try {
+    models = await v1Models(c, key)
+  } catch (err) {
+    if (err instanceof HttpError) return { connectorId: c.id, model, state: 'unsupported', error: 'Update LM Studio to 0.4 or newer to load models from Stitch.' }
+    return { connectorId: c.id, model, state: 'offline', error: `LM Studio isn't reachable at ${root(c)} — start its server (Developer → Status: Running).` }
+  }
+  const hit = find(models, model)
+  if (!hit) return { connectorId: c.id, model, state: 'error', error: `LM Studio has no model called ${model}.` }
+  const busy = live.get(slot(c, hit.m.key))
+  if (busy?.state === 'loading') return { ...busy, model, maxContextLength: hit.m.max_context_length }
+  const inst = hit.inst ?? hit.m.loaded_instances?.[0]
+  if (!inst && busy?.state === 'error') return { ...busy, model, maxContextLength: hit.m.max_context_length }
+  return loadedState(c, model, hit.m, inst)
+}
+
+/** A load that LM Studio refused (as opposed to LM Studio not being reachable). */
+class LoadError extends Error {}
+
+async function post(c: LlmConnector, key: string | undefined, path: string, body: unknown, what: string): Promise<unknown> {
+  const res = await fetch(`${root(c)}${path}`, { method: 'POST', headers: headers(key), body: JSON.stringify(body) })
+  await ensureOk(res, what)
+  return res.json()
+}
+
+/**
+ * Make sure `model` is loaded to serve `target`. Returns the instance id to
+ * send requests to. `exact` = reload unless the context matches exactly.
+ */
+async function ensureLoaded(c: LlmConnector, key: string | undefined, model: string, target: LlmLoadTarget, exact: boolean): Promise<{ state: LlmLoadState; id: string }> {
+  const first = find(await v1Models(c, key), model)
+  if (!first) return { state: { connectorId: c.id, model, state: 'error', error: `LM Studio has no model called ${model}.` }, id: model }
+  const k = slot(c, first.m.key)
+  return exclusive(k, async () => {
+    // Re-read inside the lock: a load that was running may already have done the job.
+    const hit = find(await v1Models(c, key), model) ?? first
+    const m = hit.m
+    const want: LlmLoadTarget = { ...target }
+    if (want.contextLength !== undefined) want.contextLength = Math.max(512, Math.min(Math.round(want.contextLength), m.max_context_length ?? Infinity))
+    const instances = m.loaded_instances ?? []
+    const ok = (hit.inst && fits(hit.inst, want, exact) ? hit.inst : undefined) ?? instances.find((i) => fits(i, want, exact))
+    if (ok) {
+      live.delete(k)
+      return { state: loadedState(c, model, m, ok), id: ok.id }
+    }
+    const since = Date.now()
+    publish({ connectorId: c.id, model, state: 'loading', target: want, since, maxContextLength: m.max_context_length, contextLength: instances[0]?.config?.context_length })
+    live.set(k, { connectorId: c.id, model, state: 'loading', target: want, since, maxContextLength: m.max_context_length })
+    try {
+      // Replace this model's old instance(s) — they'd hold the VRAM the new one needs.
+      for (const i of instances) {
+        await post(c, key, '/api/v1/models/unload', { instance_id: i.id }, 'LM Studio unload').catch((err) => {
+          if (!(err instanceof HttpError && err.status === 404)) throw err
+        })
+      }
+      const body: Record<string, unknown> = { model: m.key, echo_load_config: true }
+      if (want.contextLength !== undefined) body.context_length = want.contextLength
+      if (want.flashAttention !== undefined) body.flash_attention = want.flashAttention
+      if (want.offloadKvCache !== undefined) body.offload_kv_cache_to_gpu = want.offloadKvCache
+      if (want.evalBatchSize !== undefined) body.eval_batch_size = want.evalBatchSize
+      const res = (await post(c, key, '/api/v1/models/load', body, 'LM Studio load')) as { instance_id?: string; load_config?: V1Instance['config'] }
+      const inst: V1Instance = { id: res.instance_id ?? m.key, config: res.load_config ?? { context_length: want.contextLength } }
+      live.delete(k)
+      return { state: publish(loadedState(c, model, m, inst)), id: inst.id }
+    } catch (err) {
+      const detail = (err instanceof Error ? err.message : String(err)).replace(/^LM Studio load failed \(\d+\): /, '')
+      const ctx = want.contextLength ? ` with ${Math.round(want.contextLength / 1024)}k context` : ''
+      const error = `LM Studio couldn't load ${m.display_name ?? m.key}${ctx}: ${detail}${want.contextLength && want.contextLength > 8192 ? ' — try a smaller context length.' : ''}`
+      const s: LlmLoadState = { connectorId: c.id, model, state: 'error', error, target: want, maxContextLength: m.max_context_length }
+      live.set(k, s)
+      publish(s)
+      throw new LoadError(error)
+    }
+  })
+}
+
+/** Explicit "apply now" from the UI: load with exactly this context/options. */
+export async function lmStudioLoad(c: LlmConnector, key: string | undefined, model: string, target: LlmLoadTarget): Promise<LlmLoadState> {
+  try {
+    return (await ensureLoaded(c, key, model, { contextLength: target.contextLength, ...pickLoad(target) }, true)).state
+  } catch (err) {
+    if (err instanceof LoadError) throw err
+    return lmStudioLoadState(c, key, model)
+  }
+}
+
+function hasLoadOptions(o: LlmLoadOptions | undefined): boolean {
+  return !!pickLoad(o)
+}
+
+/**
+ * Before a chat request: load the model with the request's context length
+ * (and load options) unless an instance already serves it. Returns the model
+ * id to send — the matching instance. Without v1 (older LM Studio) or without
+ * a context/options in the request, LM Studio's own just-in-time loading applies.
+ */
+export async function prepareLmStudio(c: LlmConnector, key: string | undefined, req: LlmRequest, signal: AbortSignal): Promise<string> {
+  if (!req.contextLength && !hasLoadOptions(req.load)) return req.model
+  const target: LlmLoadTarget = { contextLength: req.contextLength, ...pickLoad(req.load) }
+  const job = ensureLoaded(c, key, req.model, target, false).then(
+    (r) => r.id,
+    (err) => {
+      // LM Studio refused the load: say why. Anything else (no v1 API on an older
+      // LM Studio, server down): let the request itself answer as before.
+      if (err instanceof LoadError) throw err
+      return req.model
+    }
+  )
+  if (signal.aborted) throw new Error('Stopped')
+  return new Promise<string>((resolve, reject) => {
+    const stop = (): void => reject(new Error('Stopped'))
+    signal.addEventListener('abort', stop, { once: true })
+    job.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop))
+  })
+}

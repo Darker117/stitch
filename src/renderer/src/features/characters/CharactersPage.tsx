@@ -15,7 +15,7 @@ import { Tabs } from '@/components/ui/controls'
 import { Input } from '@/components/ui/input'
 import { Badge, EmptyState, Spinner } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/overlay'
-import { useCollection, useDoc } from '@/stores/db'
+import { db, useCollection, useDoc } from '@/stores/db'
 import { useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { CharacterGenerations, useCharacterGenerations } from './Generations'
@@ -212,7 +212,8 @@ export function CharactersPage(): React.JSX.Element {
     if (!featured) return undefined
     const out: Partial<Record<SheetSlot, string>> = {}
     for (const [slot, id] of Object.entries(featured.sheet)) {
-      const a = assets.find((x) => x.id === id)
+      // By id: sheet panels deleted from the library stay on the sheet (`Asset.hidden`).
+      const a = db.get('assets', id)
       if (a) out[slot as SheetSlot] = fileUrl(a.path)
     }
     return out

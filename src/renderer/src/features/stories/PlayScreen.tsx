@@ -2,21 +2,23 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import { useNavigate, useParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
 import { FastForward } from 'lucide-react'
-import type { Adventure, Scenario } from '@shared/types'
+import type { Adventure, Character, Scenario } from '@shared/types'
 import { onColor } from '@shared/theme'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/misc'
 import { AssetLightbox } from '@/components/media'
 import { errorText, fileUrl } from '@/lib/api'
 import { accentsForBackground } from '@/lib/theme'
-import { ease } from '@/lib/motion'
+import { ease, spring, springSoft } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
 import type { LlmChoice } from '@/lib/llm'
 import { db, useCollection, useCollectionLoaded, useDoc } from '@/stores/db'
 import { toast } from '@/stores/toast'
 import { StoryStyles } from './components/StoryStyles'
 import { LogoMark } from '@/components/shell/logo'
+import { useCastSync } from './components/cast'
 import { finalizeAdventure, needsSetup } from './engine/adventure'
+import { addToCast } from './engine/cast'
 import { storyModel } from './engine/llm'
 import { buildTimeline } from './engine/media'
 import { useAutosave } from './hooks'
@@ -29,6 +31,7 @@ import { SidePanel } from './play/SidePanel'
 import { StartFlow } from './play/StartFlow'
 import { StoryView } from './play/StoryView'
 import { TopBar } from './play/TopBar'
+import { useBarAutoHide } from './play/useBarAutoHide'
 import { usePlay } from './play/usePlay'
 
 /** Accent colours sampled from the cover, for the Dynamic theme. */
@@ -96,6 +99,8 @@ function Play({ id }: { id: string | undefined }): React.JSX.Element {
   const [lightbox, setLightbox] = useState<string | null>(null)
   const [inspect, setInspect] = useState(false)
   const [studioBusy, setStudioBusy] = useState(false)
+  const [draft, setDraft] = useState(false)
+  const [typing, setTyping] = useState(false)
   const scroller = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
   const width = useWidth()
@@ -135,11 +140,31 @@ function Play({ id }: { id: string | undefined }): React.JSX.Element {
     return () => ro.disconnect()
   }, [compact, phase])
 
+  // Scrolling back to read slides the turn bar away (unless the input is sticky).
+  const bar = useBarAutoHide({
+    scroller,
+    enabled: phase === 'play' && !adv?.settings.stickyInput,
+    hold: input || typing || draft || ctl.busy,
+    reveal: adv?.actions.length
+  })
+
   const onScroll = (): void => {
     const el = scroller.current
     if (!el) return
     pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140
+    bar.onScroll()
   }
+
+  // Cast cards that follow their character stay in step with profile edits.
+  useCastSync(adv?.cards, (fn) => change((cur) => ({ cards: fn(cur.cards) })))
+  const addCast = useCallback(
+    (characters: Character[], announce: boolean) => {
+      change((cur) => ({ cards: addToCast(cur.cards, characters) }))
+      if (announce) void ctl.announce(characters.map((c) => c.name.trim()).filter(Boolean))
+      toast.success(characters.length === 1 ? `${characters[0].name} joined the story` : `${characters.length} characters joined the story`)
+    },
+    [change, ctl]
+  )
 
   // Keyboard: Enter opens the turn input, Esc closes things, Ctrl+Z / Ctrl+Y undo/redo.
   useEffect(() => {
@@ -167,10 +192,11 @@ function Play({ id }: { id: string | undefined }): React.JSX.Element {
   }, [phase, input, panel, ctl])
 
   const setupDone = useCallback(
-    async (resolved: Scenario, values: Record<string, string>, name: string) => {
+    async (resolved: Scenario, values: Record<string, string>, name: string, cast: Character[] = []) => {
       const cur = id ? db.get('adventures', id) : undefined
       if (!cur) return
-      const next = finalizeAdventure(cur, resolved, values, name)
+      const done = finalizeAdventure(cur, resolved, values, name)
+      const next = cast.length ? { ...done, cards: addToCast(done.cards, cast) } : done
       await db.put('adventures', next)
       if (resolved.openingType === 'characterCreator' || !next.actions.length) setTimeout(() => void ctl.generateOpening(), 450)
     },
@@ -237,6 +263,8 @@ function Play({ id }: { id: string | undefined }): React.JSX.Element {
               onRedo={() => void ctl.redo()}
               onStudio={() => void sendToStudio()}
               busy={ctl.busy}
+              onCards={(fn) => change((cur) => ({ cards: fn(cur.cards) }))}
+              onAddCast={addCast}
             />
 
             <div
@@ -247,7 +275,7 @@ function Play({ id }: { id: string | undefined }): React.JSX.Element {
             >
               <motion.div animate={{ x: shift }} transition={{ type: 'spring', stiffness: 320, damping: 36 }} className="mx-auto min-h-full px-6 max-md:px-5" style={{ maxWidth: 820 + 48 }}>
                 {phase === 'setup' && scenario ? (
-                  <StartFlow root={scenario} defaultName={adv.player.name} onDone={(r, v, n) => void setupDone(r, v, n)} />
+                  <StartFlow root={scenario} defaultName={adv.player.name} onDone={(r, v, n, cast) => void setupDone(r, v, n, cast)} />
                 ) : (
                   <motion.div
                     initial={{ opacity: 0, y: 14 }}
@@ -285,7 +313,18 @@ function Play({ id }: { id: string | undefined }): React.JSX.Element {
                 style={{ maxWidth: 820 + 48, fontSize: large ? 15 : undefined }}
               >
                 <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6, ease, delay: 0.25 }}>
-                  <CommandBar ctl={ctl} settings={adv.settings} open={input} setOpen={setInput} />
+                  {/* Slides away while reading back (see useBarAutoHide); inert so it can't be tabbed into while gone. */}
+                  <motion.div
+                    data-bar={bar.hidden ? 'hidden' : 'shown'}
+                    inert={bar.hidden}
+                    initial={false}
+                    animate={bar.hidden ? { y: '140%', opacity: 0 } : { y: 0, opacity: 1 }}
+                    transition={bar.hidden ? { ...springSoft, opacity: { duration: 0.22, ease } } : { ...spring, opacity: { duration: 0.2, ease } }}
+                    onFocusCapture={(e) => e.target instanceof HTMLTextAreaElement && setTyping(true)}
+                    onBlurCapture={(e) => e.target instanceof HTMLTextAreaElement && setTyping(false)}
+                  >
+                    <CommandBar ctl={ctl} settings={adv.settings} open={input} setOpen={setInput} onDraft={setDraft} />
+                  </motion.div>
                 </motion.div>
               </motion.div>
             )}
@@ -302,6 +341,7 @@ function Play({ id }: { id: string | undefined }): React.JSX.Element {
               onStudio={() => void sendToStudio()}
               studioBusy={studioBusy}
               dynamicVars={dynamicVars}
+              cast={{ onAdd: addCast, busy: ctl.busy }}
             />
             <InspectDialog open={inspect} onClose={() => setInspect(false)} adv={adv} />
           </>

@@ -1,4 +1,5 @@
 import { useId } from 'react'
+import { SUNSET } from '@shared/theme'
 import { cn } from '@/lib/utils'
 import { useSettings } from '@/stores/settings'
 import { LOCKUP, MARK, MARK_FILL, WORDMARK } from './logo-paths'
@@ -23,10 +24,18 @@ function AccentFill({ id }: { id: string }): React.JSX.Element {
   )
 }
 
-/** Wallpaper, image and video backgrounds recolour the mark with their accents. */
+/**
+ * The mark wears the theme's accents unless the theme is the stock sunset palette (which the painted
+ * brand fill already matches). Media backgrounds always recolour it: video sampling changes the live
+ * accents without saving them.
+ */
 function useAccentMark(): boolean {
-  const type = useSettings((s) => s.settings?.theme.background.type)
-  return type === 'image' || type === 'video' || type === 'web'
+  return useSettings((s) => {
+    const t = s.settings?.theme
+    if (!t) return false
+    if (t.background.type !== 'gradient' && t.background.type !== 'none') return true
+    return t.accent.toLowerCase() !== SUNSET.accent || t.accent2.toLowerCase() !== SUNSET.accent2
+  })
 }
 
 const fade = { transition: 'opacity 1.2s cubic-bezier(0.22, 1, 0.36, 1)' }

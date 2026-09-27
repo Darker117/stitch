@@ -53,13 +53,18 @@ function sortKey(d: unknown): number {
   return o.updatedAt ?? o.createdAt ?? 0
 }
 
+/** Assets deleted from the library but still in use (`Asset.hidden`) stay out of lists; `useDoc`/`db.get` still find them. */
+function listed(name: CollectionName, d: unknown): boolean {
+  return name !== 'assets' || !(d as { hidden?: boolean }).hidden
+}
+
 /** All docs in a collection, newest first. */
 export function useCollection<N extends CollectionName>(name: N): CollectionMap[N][] {
   useEffect(() => {
     void loadCollection(name)
   }, [name])
   const rec = useDbStore((s) => s.data[name] ?? EMPTY)
-  return useMemo(() => (Object.values(rec) as CollectionMap[N][]).sort((a, b) => sortKey(b) - sortKey(a)), [rec])
+  return useMemo(() => (Object.values(rec).filter((d) => listed(name, d)) as CollectionMap[N][]).sort((a, b) => sortKey(b) - sortKey(a)), [rec, name])
 }
 
 export function useCollectionLoaded(name: CollectionName): boolean {

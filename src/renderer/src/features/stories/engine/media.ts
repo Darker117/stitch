@@ -10,6 +10,7 @@ import { scenePrompt } from './ai'
 import { cardMatches, triggeredCards } from './context'
 import { storyModel } from './llm'
 import { isPlayerAction, playerLine } from './text'
+import { castNarration } from './voices'
 
 /** Linked Stitch characters whose cards are mentioned in `text`. */
 export function charactersIn(adv: Adventure, text: string): Character[] {
@@ -96,30 +97,41 @@ export async function animateAction(adv: Adventure, target: StoryAction, onStage
   })
 }
 
-/** Speak a turn aloud with the narrator voice and attach the clip. */
+/**
+ * Speak a turn aloud and attach the clip: the narrator's voice, with quoted
+ * dialogue of voiced characters in the story in their own voices.
+ */
 export async function narrateAction(adv: Adventure, target: StoryAction): Promise<Asset> {
   const text = isPlayerAction(target) ? playerLine(target.type, target.text) : target.text
   const settings = useSettings.getState().settings
   const voice = adv.settings.narrator ?? { connectorId: settings?.defaultVoice?.connectorId }
   const characters = charactersIn(adv, text)
-  const asset = await invoke('voice:speak', {
-    connectorId: voice.connectorId ?? settings?.defaultVoice?.connectorId,
-    text,
-    voice,
-    name: `${adv.title} · narration`,
-    origin: { type: 'adventure', id: adv.id, sub: target.id },
-    projectId: adv.projectId,
-    characterIds: characters.map((c) => c.id)
+  const connectorId = voice.connectorId ?? settings?.defaultVoice?.connectorId
+  // A character voice that can't speak (connector off, engine missing) falls back to the narrator alone.
+  const voiced = await castNarration(adv, target, text, { connectorId, voice }, characters.map((c) => c.id)).catch((err) => {
+    console.warn('[stories] character voices failed, narrating plainly', err)
+    return null
   })
+  const assets = voiced ?? [
+    await invoke('voice:speak', {
+      connectorId,
+      text,
+      voice,
+      name: `${adv.title} · narration`,
+      origin: { type: 'adventure', id: adv.id, sub: target.id },
+      projectId: adv.projectId,
+      characterIds: characters.map((c) => c.id)
+    })
+  ]
   await db.update('adventures', adv.id, (cur) => ({
     ...cur,
     actions: cur.actions.map((a) =>
-      a.id === target.id && !(a.media ?? []).some((m) => m.assetId === asset.id)
-        ? { ...a, media: [...(a.media ?? []), { assetId: asset.id, kind: 'audio' as const, role: 'narrate' as const }] }
+      a.id === target.id
+        ? { ...a, media: [...(a.media ?? []), ...assets.filter((x) => !(a.media ?? []).some((m) => m.assetId === x.id)).map((x) => ({ assetId: x.id, kind: 'audio' as const, role: 'narrate' as const }))] }
         : a
     )
   }))
-  return asset
+  return assets[0]
 }
 
 async function durationOf(asset: Asset): Promise<number> {

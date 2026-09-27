@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { ArrowLeft, ArrowRight, Dices, Play } from 'lucide-react'
-import type { CreatorField, Scenario, StoryCard } from '@shared/types'
+import type { Character, CreatorField, ID, Scenario, StoryCard } from '@shared/types'
 import { Button, IconButton } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
@@ -13,9 +13,12 @@ import { CARD_TYPES } from '../engine/defaults'
 import { mergeScenario, scenarioTexts } from '../engine/adventure'
 import { characterKey, findPrompts, isNamePrompt, promptLabel } from '../engine/placeholders'
 import { CARD_ICON } from '../components/cards'
+import { CharacterTiles } from '../components/cast'
+import { castIds } from '../engine/cast'
+import { useCharacters } from '../hooks'
 import { LogoMark } from '@/components/shell/logo'
 
-type Step = { kind: 'name' } | { kind: 'field'; field: CreatorField; options: StoryCard[] } | { kind: 'prompt'; key: string }
+type Step = { kind: 'name' } | { kind: 'field'; field: CreatorField; options: StoryCard[] } | { kind: 'prompt'; key: string } | { kind: 'cast' }
 
 function optionsFor(s: Scenario, f: CreatorField): StoryCard[] {
   return s.cards.filter((c) => c.type === f.cardType && (f.cardType !== 'custom' || (c.customType ?? '').toLowerCase() === (f.customType ?? f.label).toLowerCase()) && c.name.trim())
@@ -27,7 +30,8 @@ function preview(text: string): string {
   return (para.match(/[^.!?]+[.!?]+["”’]?\s*/g) ?? [para]).filter((s) => !s.includes('${')).join('').trim()
 }
 
-function stepsFor(s: Scenario): Step[] {
+/** `cast`: the user has characters of their own — offer to bring them along (last, optional). */
+function stepsFor(s: Scenario, cast: boolean): Step[] {
   const steps: Step[] = []
   if (s.openingType === 'characterCreator') {
     steps.push({ kind: 'name' })
@@ -37,6 +41,7 @@ function stepsFor(s: Scenario): Step[] {
     }
   }
   for (const key of findPrompts(scenarioTexts(s))) steps.push({ kind: 'prompt', key })
+  if (cast) steps.push({ kind: 'cast' })
   return steps
 }
 
@@ -46,13 +51,28 @@ const slide = {
   exit: (d: number) => ({ opacity: 0, x: d * -28, filter: 'blur(4px)', transition: { duration: 0.2, ease } })
 }
 
-export function StartFlow({ root, defaultName, onDone }: { root: Scenario; defaultName: string; onDone: (resolved: Scenario, values: Record<string, string>, playerName: string) => void }): React.JSX.Element {
+export function StartFlow({
+  root,
+  defaultName,
+  onDone
+}: {
+  root: Scenario
+  defaultName: string
+  /** `cast`: the user's own characters picked to come along. */
+  onDone: (resolved: Scenario, values: Record<string, string>, playerName: string, cast: Character[]) => void
+}): React.JSX.Element {
+  const characters = useCharacters()
   const [path, setPath] = useState<Scenario[]>([root])
   const [resolved, setResolved] = useState<Scenario | null>(() => (root.openingType === 'multipleChoice' && root.choices.length ? null : root))
   const [step, setStep] = useState(0)
   const [dir, setDir] = useState(1)
   const [values, setValues] = useState<Record<string, string>>({ 'character.name': defaultName })
-  const steps = useMemo(() => (resolved ? stepsFor(resolved) : []), [resolved])
+  const [cast, setCast] = useState<ID[]>([])
+  const hasCharacters = characters.length > 0
+  const steps = useMemo(() => (resolved ? stepsFor(resolved, hasCharacters) : []), [resolved, hasCharacters])
+  const picked = (): Character[] => cast.map((id) => characters.find((c) => c.id === id)).filter((c): c is Character => !!c)
+  // Characters the scenario already links to cards are in the story from the start.
+  const inStory = useMemo(() => castIds(resolved?.cards ?? []), [resolved])
 
   const node = path[path.length - 1]
   const merged = path.slice(1).reduce((acc, s) => mergeScenario(acc, s), path[0])
@@ -65,7 +85,7 @@ export function StartFlow({ root, defaultName, onDone }: { root: Scenario; defau
     const res = mergeScenario(merged, child)
     setResolved(res)
     setStep(0)
-    if (!stepsFor(res).length) onDone(res, values, defaultName)
+    if (!stepsFor(res, hasCharacters).length) onDone(res, values, defaultName, [])
   }
 
   const back = (): void => {
@@ -83,7 +103,7 @@ export function StartFlow({ root, defaultName, onDone }: { root: Scenario; defau
     if (!resolved) return
     const nameKey = steps.find((s) => s.kind === 'prompt' && isNamePrompt(s.key))
     const name = values['character.name']?.trim() || (nameKey && nameKey.kind === 'prompt' ? values[nameKey.key] : '') || defaultName
-    onDone(resolved, values, name)
+    onDone(resolved, values, name, picked())
   }
 
   const next = (): void => {
@@ -95,7 +115,8 @@ export function StartFlow({ root, defaultName, onDone }: { root: Scenario; defau
   const cur = resolved ? steps[step] : undefined
   const canBack = (resolved && step > 0) || path.length > 1
   const set = (k: string, v: string): void => setValues((x) => ({ ...x, [k]: v }))
-  const valueOf = (s: Step): string => (s.kind === 'name' ? (values['character.name'] ?? '') : s.kind === 'field' ? (values[characterKey(s.field.label)] ?? '') : (values[s.key] ?? ''))
+  const valueOf = (s: Step): string =>
+    s.kind === 'name' ? (values['character.name'] ?? '') : s.kind === 'field' ? (values[characterKey(s.field.label)] ?? '') : s.kind === 'prompt' ? (values[s.key] ?? '') : 'optional'
   const ready = cur ? valueOf(cur).trim().length > 0 : false
 
   const menu = !resolved ? node : null
@@ -207,6 +228,20 @@ export function StartFlow({ root, defaultName, onDone }: { root: Scenario; defau
                     {promptLabel(cur.key)}
                   </h2>
                   <Input autoFocus value={valueOf(cur)} onChange={(e) => set(cur.key, e.target.value)} onKeyDown={(e) => e.key === 'Enter' && ready && next()} placeholder="Type your answer" className="mt-6 h-12 font-serif text-[17px]" />
+                </>
+              )}
+              {cur.kind === 'cast' && (
+                <>
+                  <h2 className="font-serif text-[26px] font-semibold tracking-tight max-md:text-[23px] max-md:leading-snug" style={{ color: 'var(--st-text)' }}>
+                    Bring anyone along?
+                  </h2>
+                  <p className="mt-2 text-[13px] leading-relaxed text-fg-2">Pick characters of your own to join this story — or just begin. You can add or remove them any time while you play.</p>
+                  <CharacterTiles
+                    className="mt-6 max-md:mt-5"
+                    selected={cast}
+                    inStory={inStory}
+                    onToggle={(id) => setCast((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]))}
+                  />
                 </>
               )}
             </motion.div>

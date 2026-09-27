@@ -1,11 +1,11 @@
 // Models: the local library (Stability Matrix / ComfyUI folders), a Civitai
-// browser with downloads and the model manager (every location, recipe
-// models from Hugging Face, voice engines), sharing one "hide NSFW
-// thumbnails" switch.
+// browser with downloads, a Hugging Face GGUF browser for text models and the
+// model manager (every location, recipe models from Hugging Face, voice
+// engines), sharing one "hide NSFW thumbnails" switch.
 import { useEffect, useMemo } from 'react'
 import { useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { BadgeCheck, Boxes, Ellipsis, EyeOff, Globe, HardDrive, KeyRound } from 'lucide-react'
+import { BadgeCheck, Boxes, Ellipsis, EyeOff, Globe, HardDrive, KeyRound, MessageSquareText } from 'lucide-react'
 import { formatBytes } from '@/lib/utils'
 import { rise, stagger } from '@/lib/motion'
 import { Page } from '@/components/shell/page'
@@ -21,10 +21,14 @@ import { LocalLibrary } from './LocalLibrary'
 import { ModelManager } from './ModelManager'
 import { CivitaiKeyDialog, CivitaiMark, DownloadsButton } from './parts'
 import { useCivitai } from './store'
+import { TextModelBrowser } from './TextModelBrowser'
+
+const TABS = ['local', 'civitai', 'text', 'manage'] as const
+type ModelsTab = (typeof TABS)[number]
 
 export function ModelsPage(): React.JSX.Element {
   const [params, setParams] = useSearchParams()
-  const tab = params.get('tab') === 'civitai' ? 'civitai' : params.get('tab') === 'manage' ? 'manage' : 'local'
+  const tab: ModelsTab = TABS.find((t) => t === params.get('tab')) ?? 'local'
   const hide = useHideNsfw()
   const update = useSettings((s) => s.update)
   const status = useCivitai((s) => s.status)
@@ -127,6 +131,7 @@ export function ModelsPage(): React.JSX.Element {
             items={[
               { value: 'local', label: 'My models', icon: <HardDrive />, count: stats.files },
               { value: 'civitai', label: compact ? 'Civitai' : 'Browse Civitai', icon: <Globe /> },
+              { value: 'text', label: 'Text models', icon: <MessageSquareText /> },
               { value: 'manage', label: compact ? 'Manage' : 'Manage & install', icon: <Boxes /> }
             ]}
             className="border-b-0 max-md:overflow-x-auto max-md:pb-px max-md:[&>button]:h-10 max-md:[&>button]:shrink-0 max-md:[&>button]:whitespace-nowrap"
@@ -135,7 +140,7 @@ export function ModelsPage(): React.JSX.Element {
       </div>
 
       <AnimatePresence mode="wait" initial={false}>
-        {tab === 'local' ? <LocalLibrary key="local" /> : tab === 'civitai' ? <CivitaiBrowser key="civitai" /> : <ModelManager key="manage" />}
+        {tab === 'local' ? <LocalLibrary key="local" /> : tab === 'civitai' ? <CivitaiBrowser key="civitai" /> : tab === 'text' ? <TextModelBrowser key="text" /> : <ModelManager key="manage" />}
       </AnimatePresence>
       <CivitaiKeyDialog />
     </Page>
