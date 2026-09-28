@@ -4,26 +4,44 @@ import { useMemo } from 'react'
 import type { Asset, ID, Timeline } from '@shared/types'
 import { fileUrl } from '@/lib/api'
 import { useCollection } from '@/stores/db'
-import { timelineDuration } from './model'
+import { DEFAULT_STILL, timelineDuration } from './model'
 
 // ─── Drag & drop of assets onto the timeline ─────────────────────────────────
 
 export const ASSET_MIME = 'application/x-stitch-asset'
 
-/** The asset being dragged inside this window (dataTransfer is unreadable during dragover). */
-export const dragState: { asset: Asset | null; range?: { in?: number; out?: number } } = { asset: null }
+/** The asset being dragged inside this window (dataTransfer is unreadable during dragover). A stack drags all its items. */
+export const dragState: { asset: Asset | null; assets?: Asset[]; range?: { in?: number; out?: number } } = { asset: null }
 
 export function startAssetDrag(e: DragEvent, asset: Asset, range?: { in?: number; out?: number }): void {
   e.dataTransfer.setData(ASSET_MIME, asset.id)
   e.dataTransfer.setData('text/plain', asset.name)
   e.dataTransfer.effectAllowed = 'copy'
   dragState.asset = asset
+  dragState.assets = undefined
   dragState.range = range
+}
+
+/** Drag several assets at once (a stack): they land one after another, in the order given. */
+export function startAssetsDrag(e: DragEvent, assets: Asset[]): void {
+  if (!assets.length) return
+  e.dataTransfer.setData(ASSET_MIME, assets.map((a) => a.id).join(','))
+  e.dataTransfer.setData('text/plain', assets.map((a) => a.name).join(', '))
+  e.dataTransfer.effectAllowed = 'copy'
+  dragState.asset = assets[0]
+  dragState.assets = assets
+  dragState.range = undefined
 }
 
 export function endAssetDrag(): void {
   dragState.asset = null
+  dragState.assets = undefined
   dragState.range = undefined
+}
+
+/** Seconds an asset takes on the timeline by default. */
+export function assetLength(a: Asset): number {
+  return a.kind === 'image' ? DEFAULT_STILL : a.duration && a.duration > 0 ? a.duration : DEFAULT_STILL
 }
 
 // ─── Posters ─────────────────────────────────────────────────────────────────

@@ -25,7 +25,7 @@ export const useGen = create<GenState>((set, get) => ({
   recipes: [],
   comfy: [],
   models: {},
-  loadModels: async (folders = ['diffusion_models', 'loras', 'checkpoints', 'text_encoders', 'vae']) => {
+  loadModels: async (folders = ['diffusion_models', 'loras', 'checkpoints', 'text_encoders', 'vae', 'upscale_models']) => {
     const entries = await Promise.all(folders.map(async (f) => [f, await invoke('comfy:models', f).catch(() => [] as string[])] as const))
     set((s) => ({ models: { ...s.models, ...Object.fromEntries(entries) } }))
   },
@@ -35,11 +35,19 @@ export const useGen = create<GenState>((set, get) => ({
     on('gen:job', (job) => set((s) => ({ jobs: { ...s.jobs, [job.id]: job } })))
     on('models:changed', () => void get().refreshRecipes())
     on('comfy:status', (comfy) => {
-      const wasOnline = get().comfy.some((c) => c.online)
+      const sig = (list: ComfyStatus[]): string => list.map((c) => `${c.connectorId}:${c.online}`).join('|')
+      const before = get().comfy
       set({ comfy })
-      if (comfy.some((c) => c.online) !== wasOnline) {
+      if (comfy.some((c) => c.online) !== before.some((c) => c.online)) {
         void get().refreshRecipes()
         void get().loadModels()
+      }
+      // A ComfyUI came or went: re-read the jobs shown here, so a card never keeps an outcome this window missed
+      // (only known ones — a card dismissed here stays dismissed).
+      if (sig(comfy) !== sig(before)) {
+        void invoke('gen:jobs').then((list) =>
+          set((s) => ({ jobs: { ...s.jobs, ...Object.fromEntries(list.filter((j) => s.jobs[j.id]).map((j) => [j.id, j])) } }))
+        )
       }
     })
     const [jobs, recipes, comfy] = await Promise.all([invoke('gen:jobs'), invoke('gen:recipes'), invoke('comfy:status')])
@@ -73,6 +81,38 @@ export function hasRecipeKind(kind: GenKind): boolean {
 
 export function isActive(j: GenJob): boolean {
   return j.status === 'queued' || j.status === 'running'
+}
+
+/**
+ * Started on the Generate page. Stories, chats, characters, the Studio, the phone's own pages and other
+ * background work show in the job tray only. Older jobs carry no origin: the Generate page was the one
+ * sender with neither an origin nor a label.
+ */
+export function isGenerateJob(j: GenJob): boolean {
+  return j.origin?.type === 'generate' || (!j.origin && !j.label)
+}
+
+/** What a job is doing, as ComfyUI reports it — never "Loading models…" unless it is. */
+export function jobStatusText(j: GenJob): string {
+  const steps = j.progress?.max ? `${j.progress.value}/${j.progress.max}` : ''
+  switch (j.status) {
+    case 'queued':
+      if (j.promptId) return 'In ComfyUI’s queue'
+      if (j.waiting === 'comfy') return 'Waiting for ComfyUI'
+      return 'Queued'
+    case 'running':
+      // Phone renders report their own steps; before the first one the phone loads its model.
+      if (j.recipeId.startsWith('phone:')) return steps ? `Step ${steps}` : 'Loading the model…'
+      if (!j.phase) return steps ? `Step ${steps}` : 'Running in ComfyUI…'
+      if (j.phase === 'Sampling') return steps ? `Step ${steps}` : 'Sampling…'
+      return steps ? `${j.phase.replace(/…$/, '')} · ${steps}` : j.phase
+    case 'done':
+      return 'Done'
+    case 'canceled':
+      return 'Canceled'
+    default:
+      return j.error ?? 'Failed'
+  }
 }
 
 /** Wait for a job to finish (resolves with the final job). */

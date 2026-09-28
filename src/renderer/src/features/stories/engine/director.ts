@@ -9,6 +9,7 @@
 import { nanoid } from 'nanoid'
 import type { Adventure, Character, ID, ShotAngle, ShotLine, ShotSubject, StoryAction, StoryPlace, StoryScene, StoryShot } from '@shared/types'
 import { characterRefs } from '@/lib/characters'
+import type { LlmChoice } from '@/lib/llm'
 import type { FormatInfo } from '@/lib/prompt-format'
 import { useOffline } from '@/lib/offline'
 import { db } from '@/stores/db'
@@ -16,6 +17,7 @@ import { cardKeys, triggeredCards } from './context'
 import { extractQuotes, findPerson, passageText, storyPeople, verbatim, type Person, type Quote } from './dialogue'
 import { invoke, parseJsonLoose } from '@/lib/api'
 import { complete, storyModel } from './llm'
+import { playerCharacter } from './player'
 import { noteStoryPeople } from './story-characters'
 import { isPlayerAction, playerLine } from './text'
 
@@ -233,6 +235,8 @@ export interface PlanInput {
   format: FormatInfo
   /** Planning for a clip: ask for camera movement and sound. */
   clip?: boolean
+  /** The text model the story's automation plan picked (`lib/flows.ts`); unset = the story's model. */
+  llm?: LlmChoice
 }
 
 function lookOf(p: Person): string {
@@ -252,7 +256,8 @@ export async function planShot(input: PlanInput): Promise<StoryShot> {
   // Where the story was at the previous shot (for an older turn that's not the scene's current place).
   const here = placeBefore(adv, prev)
   const third = !!(adv.plot.enabled?.thirdPerson && adv.plot.thirdPerson)
-  const pc = adv.player.characterId ? db.get('characters', adv.player.characterId) : undefined
+  // The player's character, or the persona when its avatar can stand in as their picture.
+  const pc = playerCharacter(adv)
   const pname = adv.player.name?.trim() || pc?.name || ''
   const tags = format.format === 'danbooru' || format.format === 'pony' || format.format === 'anima'
 
@@ -332,7 +337,7 @@ Only people who are physically present and visible go in "subjects" (at most 4).
   // An on-device model (the phone app while its PC is away) would spend minutes on this plan: build it from the text instead.
   if (useOffline.getState().slowText) return normalizeShot(null, { adv, target, quotes, people, passage, here, prev, third, pname, pc, focus: input.focus })
   try {
-    const reply = await complete({ system: `${system}\n\nReply with a single JSON object only — no prose, no code fences.`, prompt, json: true, temperature: 0.35, maxTokens: tags ? 1800 : 1500, llm: storyModel(adv) })
+    const reply = await complete({ system: `${system}\n\nReply with a single JSON object only — no prose, no code fences.`, prompt, json: true, temperature: 0.35, maxTokens: tags ? 1800 : 1500, llm: input.llm ?? storyModel(adv) })
     raw = parsePlan(reply)
     if (!raw) console.warn('[stories] the scene director did not reply with JSON, using a plain plan:', reply.slice(0, 400))
   } catch (err) {

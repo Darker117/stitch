@@ -92,4 +92,6 @@ export interface ScriptLogEntry {
   hook: HookName | 'library'
   level: LogLevel
   message: string
+  /** change: what a hook did to the story cards; hint: Stitch explaining why a script is idle. */
+  kind?: 'change' | 'hint'
 }

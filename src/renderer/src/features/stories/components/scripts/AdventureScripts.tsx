@@ -1,31 +1,27 @@
 // Play panel → Scripts, like AI Dungeon's Edit Adventure → Scripts: the
 // scenario's scripts (can be switched off here, not removed), this
-// adventure's own scripts, the recent script log and the script state.
+// adventure's own scripts, Inner Self's minds, the script console and state.
 import { useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Braces, Eraser, Plus, RotateCcw, ScrollText, TriangleAlert } from 'lucide-react'
+import { Braces, Plus, RotateCcw, TriangleAlert } from 'lucide-react'
 import type { Adventure, Scenario } from '@shared/types'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/misc'
 import { ease } from '@/lib/motion'
+import { INNER_SELF_ID } from '../../engine/scripts/innerself'
 import { adventureScriptRefs, activeScriptIds, overlapWarning, useScripts, type AdventureScriptRef } from '../../engine/scripts/library'
-import { resetScriptState, useScriptLog, useScriptLogStore } from '../../engine/scripts/play'
-import { HOOK_LABEL } from '../../engine/scripts/runtime'
+import { resetScriptState } from '../../engine/scripts/play'
+import { InnerSelfMinds } from './InnerSelfMinds'
 import { RunOrderList, type RunOrderItem } from './RunOrder'
+import { ScriptConsole } from './ScriptConsole'
 import { ScriptEditor } from './ScriptEditor'
 import { ScriptLibrary } from './ScriptLibrary'
-import { LogLine } from './TestConsole'
 
 type Change = (p: Partial<Adventure> | ((cur: Adventure) => Partial<Adventure>)) => void
-
-function time(at: number): string {
-  return new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-}
 
 export function AdventureScripts({ adv, scenario, change }: { adv: Adventure; scenario?: Scenario; change: Change }): React.JSX.Element {
   const all = useScripts()
   const byId = useMemo(() => new Map(all.map((s) => [s.id, s])), [all])
-  const log = useScriptLog(adv.id)
   const [picker, setPicker] = useState(false)
   const [editor, setEditor] = useState<{ id: string; n: number } | null>(null)
   const [showState, setShowState] = useState(false)
@@ -86,33 +82,15 @@ export function AdventureScripts({ adv, scenario, change }: { adv: Adventure; sc
         )}
       </AnimatePresence>
 
-      <div className="flex flex-col gap-2">
-        <div className="flex items-center justify-between">
-          <span className="label-caps flex items-center gap-1.5">
-            <ScrollText className="size-3.5" /> Script log
-          </span>
-          {log.length > 0 && (
-            <button onClick={() => useScriptLogStore.getState().clear(adv.id)} className="flex items-center gap-1 text-[11px] font-medium text-fg-3 hover:text-fg">
-              <Eraser className="size-3" /> Clear
-            </button>
-          )}
-        </div>
-        {log.length ? (
-          <div className="max-h-[300px] divide-y divide-line overflow-y-auto rounded-xl border border-line bg-black/20">
-            <AnimatePresence initial={false}>
-              {[...log].reverse().map((l) => (
-                <motion.div key={l.id} initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2, ease }}>
-                  <LogLine level={l.level} meta={`${time(l.at)} · ${l.script} · ${HOOK_LABEL[l.hook]}`}>
-                    {l.message}
-                  </LogLine>
-                </motion.div>
-              ))}
-            </AnimatePresence>
-          </div>
-        ) : (
-          <p className="text-[12px] text-fg-3">Logs, errors and messages from this session&apos;s turns show up here.</p>
+      <AnimatePresence initial={false}>
+        {running.includes(INNER_SELF_ID) && (
+          <motion.div initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.2, ease }}>
+            <InnerSelfMinds adv={adv} change={change} />
+          </motion.div>
         )}
-      </div>
+      </AnimatePresence>
+
+      <ScriptConsole advId={adv.id} />
 
       <div className="flex flex-col gap-2">
         <div className="flex items-center justify-between">

@@ -608,8 +608,29 @@ async function gpuList(): Promise<DetectResult['gpus']> {
   return gpuCache.list
 }
 
+/** An automated flow (services/flows) runs the engine on this GPU, or the CPU, while it lasts. */
+let override: { owner: string; device: number | 'cpu' } | null = null
+
+export function setVoiceDevice(owner: string, device: number | 'cpu'): void {
+  override = { owner, device }
+}
+
+export function clearVoiceDevice(owner: string): void {
+  if (override?.owner === owner) override = null
+}
+
+/** Where the engine runs now (or would start), for the flow planner. */
+export async function voiceDeviceState(): Promise<{ running: boolean; gpu?: number; cpu: boolean; busy: boolean; planned?: number }> {
+  const planned = (await plannedGpu())?.index
+  const busy = inflight > 0 || st.busy === 'starting' || st.busy === 'loading-model' || st.busy === 'installing'
+  return { running: st.running && !!child, gpu: child ? spawnedGpu : undefined, cpu: !!child && spawnedGpu === undefined, busy, planned }
+}
+
 async function plannedGpu(): Promise<{ index: number; name: string } | undefined> {
   const list = await gpuList()
+  if (override?.device === 'cpu') return undefined
+  const pinned = override ? list.find((x) => x.index === override!.device) : undefined
+  if (pinned) return { index: pinned.index, name: pinned.name }
   const idx = voiceGpu(list.map((g) => g.index))
   const g = list.find((x) => x.index === idx)
   return g ? { index: g.index, name: g.name } : undefined
@@ -1080,7 +1101,7 @@ async function doStart(): Promise<void> {
   logLine(`▸ Starting Stitch Voice on ${gpuLabel(gpu)} (port ${st.port})`)
   changed()
 
-  const env = engineEnv({ CUDA_VISIBLE_DEVICES: gpu ? String(gpu.index) : undefined })
+  const env = engineEnv({ CUDA_VISIBLE_DEVICES: gpu ? String(gpu.index) : override?.device === 'cpu' ? '-1' : undefined })
   let proc: ChildProcess
   try {
     proc = spawn(venvPython(), [serverDest(), '--host', '127.0.0.1', '--port', String(st.port), '--idle-unload', '600'], {

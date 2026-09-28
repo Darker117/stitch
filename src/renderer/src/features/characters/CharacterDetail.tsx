@@ -346,7 +346,8 @@ export function CharacterDetail(): React.JSX.Element {
                   try {
                     const missing = slots.filter((s) => !c.sheet[s.slot]).map((s) => s.slot)
                     const n = await generateSheet(c, missing.length ? missing : undefined)
-                    toast.success(`${n} panels queued`)
+                    // 0 = cancelled at its automation plan.
+                    if (n) toast.success(`${n} panels queued`)
                   } catch (err) {
                     toast.error('Could not generate', errorText(err))
                   }

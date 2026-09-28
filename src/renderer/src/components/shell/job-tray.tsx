@@ -6,7 +6,7 @@ import type { GenJob } from '@shared/types'
 import { cn, formatEta } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { useCollection } from '@/stores/db'
-import { isActive, useGen } from '@/stores/gen'
+import { isActive, jobStatusText, useGen } from '@/stores/gen'
 import { AssetLightbox, AssetThumb } from '../media'
 import { ProgressBar, ProgressRing } from '../ui/misc'
 
@@ -41,13 +41,10 @@ export function JobRow({ job, onOpen }: { job: GenJob; onOpen: (id: string) => v
           {job.status === 'done' && <Check className="size-3.5 text-success" />}
         </div>
         <div className="truncate text-[11px] text-fg-3" title={job.error}>
-          {job.status === 'queued' && 'Waiting in queue…'}
-          {job.status === 'running' && (pct !== undefined ? `Step ${job.progress!.value}/${job.progress!.max}` : 'Loading models…') + (eta ? ` · ${formatEta(eta)} left` : '')}
-          {job.status === 'done' && `${recipe?.name ?? 'Done'}`}
-          {job.status === 'error' && job.error}
-          {job.status === 'canceled' && 'Canceled'}
+          {job.status === 'done' ? `${recipe?.name ?? 'Done'}` : jobStatusText(job) + (job.status === 'running' && eta ? ` · ${formatEta(eta)} left` : '')}
         </div>
-        {isActive(job) && <ProgressBar value={pct} className="mt-1.5" />}
+        {/* Waiting for a ComfyUI isn't progress: the bar starts once ComfyUI has the job. */}
+        {isActive(job) && (job.status === 'running' || job.promptId ? <ProgressBar value={pct} className="mt-1.5" /> : <div className="mt-1.5 h-[3px] rounded-full bg-white/10" />)}
       </div>
       {isActive(job) && (
         <button onClick={() => void cancel(job.id)} className="grid size-6 place-items-center rounded-md text-fg-3 transition hover:bg-white/10 hover:text-fg" title="Cancel">
@@ -90,7 +87,11 @@ export function JobTray(): React.JSX.Element | null {
         <button onClick={() => setOpen((o) => !o)} className="flex h-11 w-full items-center gap-2.5 px-3 text-left">
           {active.length ? <ProgressRing value={pct} size={22} /> : <Layers className="size-4 text-fg-2" />}
           <span className="text-[12.5px] font-medium whitespace-nowrap">
-            {active.length ? `${active.length} generating` : `${recent.length} finished`}
+            {!active.length
+              ? `${recent.length} finished`
+              : active.every((j) => j.status === 'queued' && j.waiting === 'comfy')
+                ? `${active.length} waiting for ComfyUI`
+                : `${active.length} generating`}
           </span>
           {running?.preview && !open && <img src={running.preview} className="size-7 rounded-md object-cover ring-1 ring-line" />}
           <ChevronDown className={cn('ml-auto size-3.5 text-fg-3 transition-transform duration-300', !open && 'rotate-180')} />

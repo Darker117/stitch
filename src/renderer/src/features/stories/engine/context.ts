@@ -9,6 +9,7 @@
 // Story scripts see the same context rendered the AI Dungeon way (`aidContext`)
 // and may rewrite it; `fromAidContext` turns their text back into model input.
 import type { AdventureSettings, MemoryEntry, PlotComponents, StoryAction, StoryCard } from '@shared/types'
+import { storySkillInstructions } from '@/lib/skills'
 import { CAST_NOTE, castRoster } from './cast'
 import { DEFAULT_INSTRUCTIONS, SAFETY_TEXT, cardTypeLabel, povInstruction } from './defaults'
 import { contextLine, isAiAction, playerLine, tokens } from './text'
@@ -20,7 +21,7 @@ export interface ContextInput {
   /** History in order. The newest player action (if any) is already the last item. */
   actions: StoryAction[]
   settings: Pick<AdventureSettings, 'contextLength' | 'responseLength' | 'safety' | 'memoryBank'>
-  player: { name: string; persona?: string; choices: Record<string, string> }
+  player: { name: string; persona?: string; appearance?: string; choices: Record<string, string> }
   /** Model context window, when known. */
   modelWindow?: number
   /** Script front memory (`state.memory.frontMemory`): after the last action. */
@@ -60,13 +61,13 @@ function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-/** Trigger keys for a card: its comma-separated triggers plus its name. */
-export function cardKeys(card: Pick<StoryCard, 'name' | 'triggers'>): string[] {
+/** Trigger keys for a card: its comma-separated triggers plus its name (script-made cards: triggers only, as in AI Dungeon). */
+export function cardKeys(card: Pick<StoryCard, 'name' | 'triggers' | 'fromScript'>): string[] {
   const keys = card.triggers
     .split(',')
     .map((k) => k.trim())
     .filter(Boolean)
-  if (card.name.trim()) keys.push(card.name.trim())
+  if (card.name.trim() && !card.fromScript) keys.push(card.name.trim())
   return [...new Set(keys.map((k) => k.toLowerCase()))]
 }
 
@@ -146,9 +147,17 @@ export function buildContext(input: ContextInput): ContextResult {
   const choiceLines = Object.entries(player.choices)
     .filter(([, v]) => v)
     .map(([k, v]) => `${k.replace(/^character\./, '').replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase())}: ${v}`)
-  const playerBlock = [player.name ? `Name: ${player.name}` : '', player.persona ? `Personality: ${player.persona}` : '', ...choiceLines.filter((l) => !/^Name:/i.test(l))].filter(Boolean).join('\n')
+  const playerBlock = [
+    player.name ? `Name: ${player.name}` : '',
+    player.appearance ? `Appearance: ${player.appearance}` : '',
+    player.persona ? `Personality: ${player.persona}` : '',
+    ...choiceLines.filter((l) => !/^Name:/i.test(l))
+  ]
+    .filter(Boolean)
+    .join('\n')
 
-  const instructions = (plot.aiInstructions.trim() || DEFAULT_INSTRUCTIONS) + `\n- ${povInstruction(thirdPerson, player.name)}\n- ${SAFETY_TEXT[settings.safety].addendum}`
+  // Story skills (narration styles…) the user turned on, globally or for this story (`lib/skills.ts`).
+  const instructions = (plot.aiInstructions.trim() || DEFAULT_INSTRUCTIONS) + `\n- ${povInstruction(thirdPerson, player.name)}\n- ${SAFETY_TEXT[settings.safety].addendum}` + storySkillInstructions(settings)
   let core = instructions
   core += section('Player character', playerBlock)
   core += section('Plot essentials', plot.plotEssentials)
@@ -315,7 +324,7 @@ export function aidContext(res: ContextResult): AidContext {
 
 /** Tells the model how to read a script-built context. */
 export const AID_CONTEXT_NOTE =
-  'The user message is the story context in AI Dungeon format: plot essentials, World Lore, Story Summary and Memories, then Recent Story. Continue the story from exactly where Recent Story ends, following any instructions embedded in the context.'
+  'The user message is the story context in AI Dungeon format: plot essentials, World Lore, Story Summary and Memories, then Recent Story. Continue the story from exactly where Recent Story ends, following any instructions embedded in the context. <SYSTEM> blocks come from the adventure’s scripts and take priority over the rules above, including any reply format they ask for.'
 
 export interface ScriptedInput {
   system: string

@@ -2,8 +2,14 @@
 // a hard timeout per run (terminate + replace), structured-clone messaging.
 import type { AidEnv, SandboxRequest, SandboxResponse } from './types'
 
-/** Per script, per hook. AI Dungeon allows about two seconds; we stay a little under. */
-export const HOOK_TIMEOUT_MS = 1500
+/**
+ * Per script, per hook — it only has to stop runaway loops. Measured in the
+ * Electron sandbox (fresh worker, 440 KB library, 160 actions, 80 cards):
+ * Inner Self 10–80 ms, Auto-Cards 10–40 ms. Phones run the same renderer
+ * several times slower and a busy PC can stall a worker, so the budget is
+ * generous rather than AI Dungeon-tight.
+ */
+export const HOOK_TIMEOUT_MS = 4000
 const SPARES = 2
 const SPAWN_TIMEOUT_MS = 10_000
 const IDLE_MS = 3 * 60_000

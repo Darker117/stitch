@@ -1,14 +1,17 @@
 // Left column: the asset browser (filters, search, import, drag to timeline,
-// live generation tiles) and the list of timelines.
-import { memo, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
+// live generation tiles) and the list of timelines. The video / image / audio
+// tabs stack related media like the Assets page (per character, workflow, story,
+// voice lines per character, renders of one prompt); All lists everything flat.
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { useLocation, useNavigate, useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { AudioLines, ChevronDown, Film, ImageIcon, LayoutGrid, Plus, Upload, X } from 'lucide-react'
-import type { Asset, GenJob } from '@shared/types'
-import { fileUrl, invoke } from '@/lib/api'
+import { AudioLines, BookOpen, ChevronDown, ChevronLeft, Clapperboard, Film, ImageIcon, Layers, LayoutGrid, ListPlus, Plus, Sparkles, Upload, UserRound, Workflow, X } from 'lucide-react'
+import type { Asset, GenJob, ID } from '@shared/types'
+import { fileUrl, invoke, thumbUrl } from '@/lib/api'
+import { characterRefs } from '@/lib/characters'
 import { cn } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
-import { useCollection } from '@/stores/db'
+import { useCollection, useCollectionLoaded, useDoc } from '@/stores/db'
 import { isActive, useGen } from '@/stores/gen'
 import { ACCEPT, DropZone, importFiles } from '@/components/media'
 import { IconButton } from '@/components/ui/button'
@@ -16,17 +19,34 @@ import { SearchField } from '@/components/ui/input'
 import { Segmented } from '@/components/ui/controls'
 import { ProgressRing } from '@/components/ui/misc'
 import { Tooltip } from '@/components/ui/overlay'
+import { buildTiles, stackGroups, visual, type Stack, type StackOptions } from '../assets/stacks'
 import { NewTimelineDialog, TimelineThumb } from './common'
-import { endAssetDrag, startAssetDrag, useAssetMap } from './helpers'
+import { endAssetDrag, startAssetDrag, startAssetsDrag, useAssetMap } from './helpers'
 import { frameAt, getFrames, useFrames } from './media-cache'
-import { appendAsset } from './actions'
+import { appendAsset, placeAssets } from './actions'
 import { editor, useEditor } from './store'
-import { shortDuration, timelineDuration } from './model'
+import { clipEnd, shortDuration, timelineDuration } from './model'
 
 type Filter = 'all' | 'video' | 'image' | 'audio'
 
+/** Stack items in the order they were made (they land on the timeline that way). */
+const chronological = (s: Stack): Asset[] => [...s.items].reverse()
+
+/** Extend a library clip: the latest use of it on the timeline, else it's appended when queued. */
+function extendAsset(asset: Asset): void {
+  const tl = editor.get().tl
+  const use = tl?.clips.filter((c) => c.assetId === asset.id && !c.text).sort((a, b) => clipEnd(b) - clipEnd(a))[0]
+  editor.openExtend({ assetId: asset.id, clipId: use?.id })
+}
+
 export function AssetsPanel(): React.JSX.Element {
   const assets = useCollection('assets')
+  const characters = useCollection('characters')
+  const flows = useCollection('flows')
+  const adventures = useCollection('adventures')
+  const scenarios = useCollection('scenarios')
+  const timelines = useCollection('timelines')
+  const loaded = [useCollectionLoaded('assets'), useCollectionLoaded('characters'), useCollectionLoaded('flows')].every(Boolean)
   const tlId = useEditor((s) => s.tl?.id)
   const clips = useEditor((s) => s.tl?.clips)
   const used = useMemo(() => new Set((clips ?? []).map((c) => c.assetId)), [clips])
@@ -34,11 +54,75 @@ export function AssetsPanel(): React.JSX.Element {
   const [filter, setFilter] = useState<Filter>('all')
   const [query, setQuery] = useState('')
   const jobs = useGen((s) => s.jobs)
+  const stacking = filter !== 'all'
 
+  const opts = useMemo<StackOptions>(() => {
+    const stories = new Map<string, { title: string; coverAssetId?: ID }>()
+    for (const a of adventures) stories.set(`adventure:${a.id}`, { title: a.title, coverAssetId: a.coverAssetId })
+    for (const s of scenarios) stories.set(`scenario:${s.id}`, { title: s.title, coverAssetId: s.coverAssetId })
+    return { extended: true, stories, timelines: new Map(timelines.map((t) => [t.id, t.name])) }
+  }, [adventures, scenarios, timelines])
+
+  const kindList = useMemo(() => assets.filter((a) => filter === 'all' || a.kind === filter), [assets, filter])
+
+  // Search looks inside stacks too — at each item and at the stack's name — and a stack keeps only its matches.
   const list = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return assets.filter((a) => (filter === 'all' || a.kind === filter) && (!q || a.name.toLowerCase().includes(q) || a.prompt?.toLowerCase().includes(q)))
-  }, [assets, filter, query])
+    if (!q) return kindList
+    const hit = (a: Asset): boolean => a.name.toLowerCase().includes(q) || !!a.prompt?.toLowerCase().includes(q)
+    if (!stacking) return kindList.filter(hit)
+    const { keyOf, groups } = stackGroups(kindList, characters, flows, opts)
+    return kindList.filter((a) => {
+      if (hit(a)) return true
+      const k = keyOf.get(a.id)
+      const g = k ? groups.get(k) : undefined
+      return !!g && g.items.length > 1 && g.name.toLowerCase().includes(q)
+    })
+  }, [kindList, query, stacking, characters, flows, opts])
+
+  const { tiles, stacks } = useMemo(() => buildTiles(list, characters, flows, stacking, opts), [list, characters, flows, stacking, opts])
+
+  // An opened stack lives in the URL (?stack=…) so Back — and the phone's back button — close it.
+  const [params, setParams] = useSearchParams()
+  const location = useLocation()
+  const navigate = useNavigate()
+  const focusKey = stacking ? params.get('stack') : null
+  const focused = focusKey ? stacks.get(focusKey) : undefined
+  const scroller = useRef<HTMLDivElement>(null)
+  const gridScroll = useRef(0)
+  const openStack = (key: string): void => {
+    gridScroll.current = scroller.current?.scrollTop ?? 0
+    setParams(
+      (p) => {
+        const n = new URLSearchParams(p)
+        n.set('stack', key)
+        return n
+      },
+      { state: { stack: true } }
+    )
+  }
+  const dropParam = (): void =>
+    setParams(
+      (p) => {
+        const n = new URLSearchParams(p)
+        n.delete('stack')
+        return n
+      },
+      { replace: true }
+    )
+  const closeStack = (): void => {
+    if ((location.state as { stack?: boolean } | null)?.stack) navigate(-1)
+    else dropParam()
+  }
+  useEffect(() => {
+    // The stack emptied out, a search split it up, or All is showing: back to the grid.
+    if (loaded && params.get('stack') && !focused) dropParam()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded, focused, params])
+  useEffect(() => {
+    const el = scroller.current
+    if (el) el.scrollTop = focused ? 0 : gridScroll.current
+  }, [focused])
 
   const live = useMemo(
     () =>
@@ -58,6 +142,8 @@ export function AssetsPanel(): React.JSX.Element {
     const paths = await invoke('sys:pickFiles', { multi: true, title: 'Import media', filters: [{ name: 'Media', extensions: Object.values(ACCEPT).flat() }] })
     if (paths.length) await importFiles(paths)
   }
+
+  const empty = list.length === 0 && live.length === 0
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -87,39 +173,198 @@ export function AssetsPanel(): React.JSX.Element {
         <SearchField value={query} onChange={setQuery} placeholder="Search assets" className="[&_input]:h-8 [&_input]:text-[12px]" />
       </div>
       <DropZone kinds={['video', 'image', 'audio']} onAssets={() => {}} className="min-h-0 flex-1">
-        <div className="scroll-fade h-full overflow-y-auto px-3 pt-1 pb-4">
-          {list.length === 0 && live.length === 0 ? (
-            <div className="flex flex-col items-center gap-2 px-3 py-10 text-center">
-              <div className="glass hairline grid size-10 place-items-center rounded-xl text-fg-2">
-                <Upload className="size-4" />
-              </div>
-              <div className="text-[12.5px] font-medium text-fg-2">{query ? 'Nothing matches' : 'No media yet'}</div>
-              <div className="text-[11.5px] text-fg-3">Drop files here, import, or generate in Gen Space.</div>
-            </div>
-          ) : (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(88px,1fr))] gap-2">
-              <AnimatePresence initial={false}>
-                {live.map((j) => (
-                  <JobTile key={j.id} job={j} highlight={j.origin?.type === 'timeline' && j.origin.id === tlId} />
-                ))}
-              </AnimatePresence>
-              {list.map((a, i) => (
-                <AssetTile key={a.id} asset={a} index={i} active={a.id === sourceId} used={used.has(a.id)} />
-              ))}
-            </div>
-          )}
+        <div ref={scroller} className="scroll-fade h-full overflow-y-auto px-3 pt-1 pb-4">
+          <AnimatePresence mode="wait" initial={false}>
+            {focused ? (
+              <motion.div key={`stack:${focused.key}`} initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 16 }} transition={{ duration: 0.22, ease }}>
+                <StackHeader stack={focused} onBack={closeStack} />
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(88px,1fr))] gap-2">
+                  {focused.items.map((a, i) => (
+                    <AssetTile key={a.id} asset={a} index={i} active={a.id === sourceId} used={used.has(a.id)} />
+                  ))}
+                </div>
+              </motion.div>
+            ) : empty ? (
+              <motion.div key="empty" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="flex flex-col items-center gap-2 px-3 py-10 text-center">
+                <div className="glass hairline grid size-10 place-items-center rounded-xl text-fg-2">
+                  <Upload className="size-4" />
+                </div>
+                <div className="text-[12.5px] font-medium text-fg-2">{query ? 'Nothing matches' : 'No media yet'}</div>
+                <div className="text-[11.5px] text-fg-3">Drop files here, import, or generate in Gen Space.</div>
+              </motion.div>
+            ) : (
+              <motion.div key={`grid:${filter}`} initial={{ opacity: 0, x: -12 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -12 }} transition={{ duration: 0.22, ease }}>
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(88px,1fr))] gap-2">
+                  <AnimatePresence initial={false}>
+                    {live.map((j) => (
+                      <JobTile key={j.id} job={j} highlight={j.origin?.type === 'timeline' && j.origin.id === tlId} />
+                    ))}
+                  </AnimatePresence>
+                  {tiles.map((t, i) =>
+                    t.stack ? (
+                      <StackTile key={t.key} stack={t.stack} index={i} used={t.stack.items.some((a) => used.has(a.id))} onOpen={() => openStack(t.stack.key)} />
+                    ) : (
+                      <AssetTile key={t.key} asset={t.asset} index={i} active={t.asset.id === sourceId} used={used.has(t.asset.id)} />
+                    )
+                  )}
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
       </DropZone>
     </div>
   )
 }
 
+// ─── Stacks ──────────────────────────────────────────────────────────────────
+
+const KIND_LABEL: Record<NonNullable<Stack['kind']>, string> = { character: 'Character', flow: 'Character Studio', story: 'Story', batch: 'Same prompt', timeline: 'Exports' }
+
+function countLine(items: Asset[]): string {
+  const by = { image: 0, video: 0, audio: 0 }
+  for (const a of items) by[a.kind]++
+  return [by.video && `${by.video} ${by.video === 1 ? 'clip' : 'clips'}`, by.image && `${by.image} ${by.image === 1 ? 'image' : 'images'}`, by.audio && `${by.audio} audio`].filter(Boolean).join(' · ')
+}
+
+/** A stack's face: the character, the story's cover, or a glyph. */
+function StackFace({ stack, className }: { stack: Stack; className?: string }): React.JSX.Element {
+  const faceId = stack.character ? characterRefs(stack.character, 1)[0] : stack.story?.coverAssetId
+  const face = useDoc('assets', faceId)
+  const src = face ? thumbUrl(face.kind === 'video' ? face.thumbPath : face.path, 96) : ''
+  return (
+    <span className={cn('relative grid shrink-0 place-items-center overflow-hidden rounded-full bg-grad ring-1 ring-white/25', stack.kind === 'story' && 'rounded-[6px]', className)}>
+      {src ? (
+        <img src={src} alt="" draggable={false} className="absolute inset-0 size-full object-cover" />
+      ) : stack.kind === 'story' ? (
+        <BookOpen className="size-[52%] text-white" />
+      ) : stack.kind === 'flow' ? (
+        <Workflow className="size-[52%] text-white" />
+      ) : stack.kind === 'batch' ? (
+        <Layers className="size-[50%] text-white" />
+      ) : stack.kind === 'timeline' ? (
+        <Clapperboard className="size-[50%] text-white" />
+      ) : (
+        <UserRound className="size-[56%] text-white" />
+      )}
+    </span>
+  )
+}
+
+const posterOf = (a: Asset): string => (a.kind === 'image' ? fileUrl(a.path) : a.thumbPath ? fileUrl(a.thumbPath) : '')
+
+// Cards behind the cover, peeking out above it inside the tile's own box (so the grid stays even);
+// they fan out on hover. Nearest first.
+const BACK = [
+  { inset: 'inset-x-[5%] top-[4px] bottom-[4px]', rest: { rotate: 0, x: 0, y: 0 }, fan: { rotate: 3, x: 5, y: -2 } },
+  { inset: 'inset-x-[10%] top-0 bottom-[8px]', rest: { rotate: 0, x: 0, y: 0 }, fan: { rotate: -4, x: -6, y: -3 } }
+]
+/** A lone card behind the cover. */
+const BACK_ONE = { inset: 'inset-x-[6%] top-0 bottom-[4px]', rest: { rotate: 0, x: 0, y: 0 }, fan: { rotate: 3, x: 5, y: -2 } }
+
+const StackTile = memo(function StackTile({ stack, index, used, onOpen }: { stack: Stack; index: number; used: boolean; onOpen: () => void }): React.JSX.Element {
+  const faces = stack.items.filter(visual)
+  const cover = faces[0] ?? stack.items[0]
+  const back = (faces.length ? faces.slice(1, 3) : stack.items.slice(1, 3)).slice(0, 2)
+  const n = stack.items.length
+  const poster = posterOf(cover)
+  return (
+    <motion.div layout="position" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35, ease, delay: Math.min(index, 16) * 0.018 }}>
+      <motion.div initial={false} animate="rest" whileHover="fan" className="relative">
+        <div className="relative aspect-video">
+          {back
+            .map((a, i) => ({ a, i, card: back.length === 1 ? BACK_ONE : BACK[i] }))
+            .map(({ a, i, card }) => (
+              <motion.div
+                key={a.id}
+                variants={{ rest: card.rest, fan: card.fan }}
+                transition={spring}
+                style={{ transformOrigin: '50% 100%' }}
+                className={cn('pointer-events-none absolute overflow-hidden rounded-[9px] bg-[var(--panel-solid)] shadow-[0_6px_16px_-8px_rgb(0_0_0/0.9)] ring-1 ring-white/[0.16]', card.inset)}
+              >
+                {a.kind === 'audio' ? <div className="size-full bg-grad-soft opacity-70" /> : posterOf(a) && <img src={posterOf(a)} alt="" loading="lazy" draggable={false} className={cn('size-full object-cover', i ? 'opacity-45' : 'opacity-65')} />}
+              </motion.div>
+            ))
+            .reverse()}
+          <div
+            draggable
+            onDragStart={(e) => startAssetsDrag(e, chronological(stack))}
+            onDragEnd={endAssetDrag}
+            onClick={onOpen}
+            className={cn(
+              'group absolute inset-x-0 bottom-0 cursor-pointer overflow-hidden rounded-[10px] bg-white/[0.04] shadow-[0_-6px_18px_-10px_rgb(0_0_0/0.9)] ring-1 ring-line transition-[box-shadow] duration-200 hover:ring-line-strong active:cursor-grabbing',
+              back.length > 1 ? 'top-[8px]' : back.length ? 'top-[4px]' : 'top-0'
+            )}
+            title={`${stack.name} · ${countLine(stack.items)} — open, or drag them all onto the timeline`}
+          >
+            {cover.kind === 'audio' ? (
+              <AudioTileArt asset={cover} />
+            ) : poster ? (
+              <img src={poster} alt="" draggable={false} loading="lazy" className="pointer-events-none size-full object-cover" />
+            ) : (
+              <div className="grid size-full place-items-center text-fg-3">
+                <Film className="size-4" />
+              </div>
+            )}
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-black/80 via-black/40 to-transparent" />
+            <div className="pointer-events-none absolute right-1 bottom-1 left-1 flex items-center gap-1">
+              <StackFace stack={stack} className="size-4" />
+              <span className="min-w-0 flex-1 truncate text-[10px] font-semibold text-white/95">{stack.name}</span>
+              <span className="flex h-4 shrink-0 items-center gap-0.5 rounded-full bg-black/55 px-1 font-mono text-[9.5px] font-semibold text-white ring-1 ring-white/15">
+                <Layers className="size-2.5" />
+                {n}
+              </span>
+            </div>
+            {used && <span className="pointer-events-none absolute top-1.5 left-1.5 size-1.5 rounded-full bg-accent shadow-[0_0_0_2px_rgb(0_0_0/0.45),0_0_8px_var(--accent)]" title="Some are in this timeline" />}
+            <button
+              onClick={(e) => {
+                e.stopPropagation()
+                placeAssets(chronological(stack), { append: true })
+              }}
+              className="absolute top-1 right-1 grid size-5.5 place-items-center rounded-md bg-black/55 text-white opacity-0 backdrop-blur transition hover:bg-black/80 group-hover:opacity-100 max-md:size-7 max-md:rounded-lg max-md:opacity-100 max-md:active:scale-90"
+              title="Append all to the timeline"
+              aria-label="Append all to the timeline"
+            >
+              <ListPlus className="size-3 max-md:size-3.5" />
+            </button>
+          </div>
+        </div>
+      </motion.div>
+    </motion.div>
+  )
+})
+
+function StackHeader({ stack, onBack }: { stack: Stack; onBack: () => void }): React.JSX.Element {
+  return (
+    <div className="mb-2.5 flex items-center gap-2">
+      <IconButton label="Back to all" size="sm" variant="secondary" className="max-md:size-9" onClick={onBack}>
+        <ChevronLeft className="size-3.5" />
+      </IconButton>
+      <StackFace stack={stack} className="size-7" />
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-[12.5px] leading-tight font-semibold">{stack.name}</div>
+        <div className="truncate text-[10.5px] text-fg-3">
+          {stack.kind ? `${KIND_LABEL[stack.kind]} · ` : ''}
+          {countLine(stack.items)}
+        </div>
+      </div>
+      <Tooltip content="Append all to the timeline">
+        <IconButton label="Append all to the timeline" size="sm" className="max-md:size-9" onClick={() => placeAssets(chronological(stack), { append: true })}>
+          <ListPlus className="size-3.5" />
+        </IconButton>
+      </Tooltip>
+    </div>
+  )
+}
+
+// ─── Single assets ───────────────────────────────────────────────────────────
+
 const AssetTile = memo(function AssetTile({ asset, index, active, used }: { asset: Asset; index: number; active: boolean; used: boolean }): React.JSX.Element {
   const [hover, setHover] = useState(false)
   const [scrub, setScrub] = useState<number | null>(null)
   const ref = useRef<HTMLDivElement>(null)
   const frames = useFrames(asset, hover)
-  const poster = asset.kind === 'image' ? fileUrl(asset.path) : asset.thumbPath ? fileUrl(asset.thumbPath) : ''
+  const poster = posterOf(asset)
   const hoverUrl = frames && scrub !== null && asset.duration ? frameAt(frames, scrub * asset.duration) : undefined
   return (
     <motion.div
@@ -174,17 +419,34 @@ const AssetTile = memo(function AssetTile({ asset, index, active, used }: { asse
       {scrub !== null && asset.kind === 'video' && (
         <div className="pointer-events-none absolute inset-y-0 w-px bg-white/80" style={{ left: `${scrub * 100}%` }} />
       )}
-      <button
-        onClick={(e) => {
-          e.stopPropagation()
-          appendAsset(asset)
-        }}
-        className="absolute top-1 right-1 grid size-5.5 place-items-center rounded-md bg-black/55 text-white opacity-0 backdrop-blur transition hover:bg-black/80 group-hover:opacity-100 max-md:size-7 max-md:rounded-lg max-md:opacity-100 max-md:active:scale-90"
-        title="Append to timeline"
-        aria-label="Append to timeline"
-      >
-        <Plus className="size-3 max-md:size-3.5" />
-      </button>
+      <div className="absolute top-1 right-1 flex items-center gap-1 opacity-0 transition group-hover:opacity-100 max-md:opacity-100">
+        {asset.kind === 'video' && (
+          <button
+            onClick={(e) => {
+              e.stopPropagation()
+              extendAsset(asset)
+            }}
+            onDoubleClick={(e) => e.stopPropagation()}
+            className="grid size-5.5 place-items-center rounded-md bg-black/55 text-white backdrop-blur transition hover:bg-[color-mix(in_oklab,var(--accent)_45%,black)] max-md:size-7 max-md:rounded-lg max-md:active:scale-90"
+            title="Extend clip"
+            aria-label="Extend clip"
+          >
+            <Sparkles className="size-3 text-accent max-md:size-3.5" />
+          </button>
+        )}
+        <button
+          onClick={(e) => {
+            e.stopPropagation()
+            appendAsset(asset)
+          }}
+          onDoubleClick={(e) => e.stopPropagation()}
+          className="grid size-5.5 place-items-center rounded-md bg-black/55 text-white backdrop-blur transition hover:bg-black/80 max-md:size-7 max-md:rounded-lg max-md:active:scale-90"
+          title="Append to timeline"
+          aria-label="Append to timeline"
+        >
+          <Plus className="size-3 max-md:size-3.5" />
+        </button>
+      </div>
     </div>
     </motion.div>
   )
@@ -298,4 +560,3 @@ export function TimelinesList({ defaultOpen = true }: { defaultOpen?: boolean } 
     </div>
   )
 }
-

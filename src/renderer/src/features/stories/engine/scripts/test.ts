@@ -5,9 +5,9 @@ import { aidContext, fromAidContext, type ContextResult, type ScriptedInput } fr
 import { contextFor } from '../turn'
 import { newCard } from '../defaults'
 import { action } from '../adventure'
-import { aidInputText, envFor, HOOK_LABEL, hookCode, runHook, type HookOutcome } from './runtime'
+import { aidInputText, diffCards, envFor, HOOK_LABEL, hookCode, runHook, type CardDiff, type HookOutcome } from './runtime'
 import { runSandboxed } from './sandbox'
-import { HOOKS, type AidCard, type AidEnv, type HookName } from './types'
+import { HOOKS, type AidEnv, type HookName } from './types'
 
 type Sources = Pick<StoryScript, 'library' | 'input' | 'context' | 'output'>
 
@@ -88,22 +88,7 @@ export function testEnv(hook: HookName, adv: Adventure, text: string, state?: Re
   return env
 }
 
-export interface CardDiff {
-  added: AidCard[]
-  changed: { before: AidCard; after: AidCard }[]
-  removed: AidCard[]
-}
-
-export function diffCards(before: AidCard[], after: AidCard[]): CardDiff {
-  const b = new Map(before.map((c) => [c.id, c]))
-  const a = new Map(after.map((c) => [c.id, c]))
-  const same = (x: AidCard, y: AidCard): boolean => x.title === y.title && x.keys === y.keys && x.entry === y.entry && x.type === y.type && x.description === y.description
-  return {
-    added: after.filter((c) => !c.id || !b.has(c.id)),
-    changed: after.filter((c) => b.has(c.id) && !same(b.get(c.id)!, c)).map((c) => ({ before: b.get(c.id)!, after: c })),
-    removed: before.filter((c) => !a.has(c.id))
-  }
-}
+export { diffCards, type CardDiff }
 
 export interface TestRun {
   hook: HookName

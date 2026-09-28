@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { BookOpen, Copy, Ellipsis, FileJson, ImagePlus, Images, Layers, LayoutTemplate, List, MessagesSquare, Pencil, Play, Plus, Sparkles, Trash2, Upload, Users, WandSparkles } from 'lucide-react'
+import { BookOpen, Copy, Ellipsis, FileJson, ImagePlus, Images, Layers, LayoutTemplate, List, MessagesSquare, Palette, Pencil, Play, Plus, Sparkles, Trash2, Upload, Users, WandSparkles } from 'lucide-react'
 import type { Adventure, Scenario } from '@shared/types'
 import { Page } from '@/components/shell/page'
 import { Button, IconButton } from '@/components/ui/button'
@@ -17,6 +17,7 @@ import { LogoMark } from '@/components/shell/logo'
 import { AssetPicker } from '@/components/media'
 import { CoverArt, TemplateArt } from './components/art'
 import { CoverProgressLayer, useCanPaint, useCoverActions } from './components/cover'
+import { CoverStudio } from './components/cover-studio'
 import { setCover, useCoverProgress } from './engine/cover'
 import { StoryStyles } from './components/StoryStyles'
 import { deleteScenarioTree, duplicateScenarioTree, scenarioTree, startAdventure } from './engine/adventure'
@@ -71,6 +72,8 @@ function HeroStack({ scenarios }: { scenarios: Scenario[] }): React.JSX.Element 
 
 function AdventureCard({ a, onPlay }: { a: Adventure; onPlay: () => void }): React.JSX.Element {
   const scenario = a.scenarioId ? db.get('scenarios', a.scenarioId) : undefined
+  const target = useMemo(() => ({ collection: 'adventures' as const, id: a.id }), [a.id])
+  const [studio, setStudio] = useState(false)
   const turns = a.actions.filter((x) => x.type !== 'start').length
   const media = a.actions.reduce((n, x) => n + (x.media?.length ?? 0), 0)
   const snippet = lastPassage(a)
@@ -114,6 +117,9 @@ function AdventureCard({ a, onPlay }: { a: Adventure; onPlay: () => void }): Rea
           <MenuItem icon={<Play />} onSelect={onPlay}>
             Continue
           </MenuItem>
+          <MenuItem icon={<Palette />} onSelect={() => setStudio(true)}>
+            Design a cover…
+          </MenuItem>
           <MenuItem icon={<FileJson />} onSelect={() => void saveFile(a.title || 'adventure', JSON.stringify({ kind: 'stitch-adventure', version: 1, adventure: a }, null, 2), 'json')}>
             Export backup
           </MenuItem>
@@ -123,6 +129,7 @@ function AdventureCard({ a, onPlay }: { a: Adventure; onPlay: () => void }): Rea
           </MenuItem>
         </Menu>
       </div>
+      <CoverStudio open={studio} onClose={() => setStudio(false)} target={target} />
     </motion.div>
   )
 }
@@ -135,6 +142,7 @@ function ScenarioCard({ s, onPlay, playing }: { s: Scenario; onPlay: () => void;
   const cover = useCoverActions(target, s.projectId)
   const canPaint = useCanPaint()
   const [picker, setPicker] = useState(false)
+  const [studio, setStudio] = useState(false)
   const compact = useCompact()
   const running = progress.phase !== 'idle'
   return (
@@ -169,6 +177,9 @@ function ScenarioCard({ s, onPlay, playing }: { s: Scenario; onPlay: () => void;
             >
               <MenuItem icon={<WandSparkles />} onSelect={cover.paint} disabled={!canPaint} hint={canPaint ? undefined : 'ComfyUI offline'}>
                 Paint from story
+              </MenuItem>
+              <MenuItem icon={<Palette />} onSelect={() => setStudio(true)}>
+                Design a cover…
               </MenuItem>
               <MenuItem icon={<Upload />} onSelect={() => void cover.upload()}>
                 Upload image
@@ -221,6 +232,9 @@ function ScenarioCard({ s, onPlay, playing }: { s: Scenario; onPlay: () => void;
             <MenuItem icon={<WandSparkles />} onSelect={cover.paint} disabled={!canPaint || running} hint={canPaint ? undefined : 'ComfyUI offline'}>
               {s.coverAssetId ? 'Paint a new cover' : 'Paint a cover'}
             </MenuItem>
+            <MenuItem icon={<Palette />} onSelect={() => setStudio(true)}>
+              Design a cover…
+            </MenuItem>
             <MenuItem icon={<Upload />} onSelect={() => void cover.upload()}>
               Upload cover
             </MenuItem>
@@ -253,6 +267,7 @@ function ScenarioCard({ s, onPlay, playing }: { s: Scenario; onPlay: () => void;
         </div>
       </div>
       <AssetPicker open={picker} onClose={() => setPicker(false)} kinds={['image', 'video']} onPick={(a) => a[0] && void setCover(target, a[0].id)} title="Choose a cover" />
+      <CoverStudio open={studio} onClose={() => setStudio(false)} target={target} />
     </motion.div>
   )
 }

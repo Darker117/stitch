@@ -23,13 +23,13 @@ const LEVEL: Record<LogLevel, { icon: React.ReactNode; tone: string }> = {
   error: { icon: <CircleAlert className="size-3.5 text-danger" />, tone: 'text-danger' }
 }
 
-export function LogLine({ level, children, meta }: { level: LogLevel; children: React.ReactNode; meta?: React.ReactNode }): React.JSX.Element {
+export function LogLine({ level, children, meta, icon, tone }: { level: LogLevel; children: React.ReactNode; meta?: React.ReactNode; icon?: React.ReactNode; tone?: string }): React.JSX.Element {
   return (
     <div className="flex items-start gap-2 px-2.5 py-1.5">
-      <span className="grid w-3.5 shrink-0 place-items-center pt-px">{LEVEL[level].icon}</span>
+      <span className="grid w-3.5 shrink-0 place-items-center pt-px">{icon ?? LEVEL[level].icon}</span>
       <div className="min-w-0 flex-1">
         {meta && <div className="text-[10.5px] text-fg-3">{meta}</div>}
-        <div className={cn('selectable font-mono text-[11.5px] leading-relaxed break-words whitespace-pre-wrap', LEVEL[level].tone)}>{children}</div>
+        <div className={cn('selectable font-mono text-[11.5px] leading-relaxed break-words whitespace-pre-wrap', tone ?? LEVEL[level].tone)}>{children}</div>
       </div>
     </div>
   )

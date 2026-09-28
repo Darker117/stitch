@@ -259,6 +259,36 @@ export async function lmStudioLoaded(c: LlmConnector, key: string | undefined): 
     .map((m) => ({ key: m.key, name: m.display_name ?? m.key, bytes: m.size_bytes, instances: m.loaded_instances!.map((i) => i.id) }))
 }
 
+/** Every chat model LM Studio has, with its loaded instances (for the flow planner, services/flows). */
+export async function lmStudioInventory(
+  c: LlmConnector,
+  key: string | undefined
+): Promise<{ key: string; name: string; publisher?: string; bytes?: number; params?: string; loaded: { id: string; ctx?: number }[] }[]> {
+  const models = await v1Models(c, key, AbortSignal.timeout(4000))
+  return models
+    .filter((m) => m.type === 'llm')
+    .map((m) => ({ key: m.key, name: m.display_name ?? m.key, publisher: m.publisher, bytes: m.size_bytes, params: m.params_string ?? undefined, loaded: (m.loaded_instances ?? []).map((i) => ({ id: i.id, ctx: i.config?.context_length })) }))
+}
+
+/** Unload every instance of one model (waits for a load of it to finish). Returns how many. */
+export async function lmStudioUnloadModel(c: LlmConnector, key: string | undefined, model: string): Promise<number> {
+  const first = find(await v1Models(c, key), model)
+  if (!first) return 0
+  let n = 0
+  await exclusive(slot(c, first.m.key), async () => {
+    const now = find(await v1Models(c, key), model)
+    for (const i of now?.m.loaded_instances ?? []) {
+      await post(c, key, '/api/v1/models/unload', { instance_id: i.id }, 'LM Studio unload').catch((err) => {
+        if (!(err instanceof HttpError && err.status === 404)) throw err
+      })
+      n++
+    }
+    live.delete(slot(c, first.m.key))
+    publish({ connectorId: c.id, model: first.m.key, state: 'unloaded', maxContextLength: now?.m.max_context_length })
+  })
+  return n
+}
+
 /** Unload every instance LM Studio holds (waits for a load of the same model to finish). Returns how many. */
 export async function lmStudioUnloadAll(c: LlmConnector, key: string | undefined): Promise<number> {
   let n = 0

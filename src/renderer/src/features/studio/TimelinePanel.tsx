@@ -12,6 +12,7 @@ import {
   Film,
   ListChecks,
   Lock,
+  Sparkles,
   Magnet,
   Maximize2,
   MonitorPlay,
@@ -35,15 +36,30 @@ import { ease, spring } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
 import { db } from '@/stores/db'
 import { ACCEPT, importFiles } from '@/components/media'
-import { IconButton } from '@/components/ui/button'
+import { Button, IconButton } from '@/components/ui/button'
 import { Menu, MenuCheck, MenuItem, MenuSeparator, Tooltip } from '@/components/ui/overlay'
 import { Slider } from '@/components/ui/controls'
 import { Kbd } from '@/components/ui/misc'
 import { clock } from './clock'
 import { ClipView } from './ClipView'
-import { ASSET_MIME, dragState, endAssetDrag, useAssetMap } from './helpers'
+import { ASSET_MIME, assetLength, dragState, endAssetDrag, useAssetMap } from './helpers'
 import { timelineControls } from './controls'
-import { addTitle, addTrackOf, deleteSelection, duplicateSelection, jumpToEdit, patchTrack, placeAsset, removeTrack, selectAll, splitAtPlayhead } from './actions'
+import {
+  addTitle,
+  addTrackOf,
+  deleteSelection,
+  duplicateSelection,
+  extendSelected,
+  extendableSelection,
+  jumpToEdit,
+  patchTrack,
+  placeAsset,
+  placeAssets,
+  removeTrack,
+  selectAll,
+  splitAtPlayhead
+} from './actions'
+import { LanePending } from './Pending'
 import { editor, useEditor } from './store'
 import {
   DEFAULT_STILL,
@@ -661,11 +677,13 @@ export function TimelinePanel(): React.JSX.Element {
       const kind: ClipKind | null = asset ? asset.kind : null
       const z = zoomRef.current
       const range = dragState.range
-      const dur = asset
-        ? asset.kind === 'image'
-          ? DEFAULT_STILL
-          : (range?.out ?? asset.duration ?? DEFAULT_STILL) - (range?.in ?? 0)
-        : DEFAULT_STILL
+      const dur = dragState.assets?.length
+        ? dragState.assets.reduce((n, a) => n + assetLength(a), 0)
+        : asset
+          ? asset.kind === 'image'
+            ? DEFAULT_STILL
+            : (range?.out ?? asset.duration ?? DEFAULT_STILL) - (range?.in ?? 0)
+          : DEFAULT_STILL
       let start = frameRound(timeAt(e.clientX) - (isAsset ? 0 : 0), tlRef.current.fps)
       const lane = laneAt(e.clientY)
       let trackId: ID | null = null
@@ -711,6 +729,12 @@ export function TimelinePanel(): React.JSX.Element {
       const range = dragState.range
       endAssetDrag()
       const start = g?.start ?? frameRound(timeAt(e.clientX), tlRef.current.fps)
+      if (id.includes(',')) {
+        // A whole stack: its items one after another.
+        const list = id.split(',').map((x) => db.get('assets', x)).filter((a): a is Asset => !!a)
+        placeAssets(list, { start, trackId: g?.trackId ?? undefined, newTrack: !!g?.newKind })
+        return
+      }
       if (id) {
         const a = db.get('assets', id)
         if (a) placeAsset(a, { start, trackId: g?.trackId ?? undefined, newTrack: !!g?.newKind, range })
@@ -839,6 +863,7 @@ export function TimelinePanel(): React.JSX.Element {
                   compact={compact}
                   onDown={onClipDown}
                 />
+                <LanePending trackId={l.track.id} pending={tl.pending} clips={tl.clips} zoom={zoom} height={l.h} compact={compact} />
               </div>
             </div>
           ))}
@@ -1049,6 +1074,29 @@ const ClipItem = memo(function ClipItem({
       onDoubleClick={() => asset && editor.setSource(asset.id)}
     >
       <ClipView clip={clip} asset={asset} kind={kind} zoom={zoom} height={h} selected={selected} dragging={dragging} locked={locked} dimmed={dimmed} />
+      <AnimatePresence>
+        {!compact && kind === 'video' && asset && selected && !locked && !dragging && w > 56 && (
+          <motion.button
+            key="extend"
+            initial={{ opacity: 0, scale: 0.7 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.7 }}
+            transition={spring}
+            onPointerDown={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation()
+              editor.openExtend({ assetId: asset.id, clipId: clip.id })
+            }}
+            className="absolute top-[3px] right-[10px] z-[2] flex h-[18px] origin-right items-center gap-1 rounded-full bg-black/65 px-1.5 text-[10px] leading-none font-semibold text-white shadow-[0_2px_8px_rgb(0_0_0/0.5)] ring-1 ring-white/15 backdrop-blur transition-colors hover:bg-[color-mix(in_oklab,var(--accent)_40%,black)]"
+            title="Extend clip (E)"
+            aria-label="Extend clip"
+          >
+            <Sparkles className="size-2.5 text-accent" />
+            {w > 130 && 'Extend'}
+          </motion.button>
+        )}
+      </AnimatePresence>
       {compact ? (
         <AnimatePresence>{selected && !locked && <TouchHandles key="handles" clip={clip} flush={clip.start * zoom < 14} onDown={onDown} />}</AnimatePresence>
       ) : !locked && w > 14 && (
@@ -1244,6 +1292,7 @@ function CompactToolbar({
   onFit: () => void
 }): React.JSX.Element {
   const single = useEditor((s) => (s.selection.length === 1 ? s.tl?.clips.find((c) => c.id === s.selection[0]) : undefined))
+  const canExtend = useEditor((s) => !!extendableSelection(s.tl, s.selection))
   const btn = 'size-8 shrink-0 rounded-[10px] active:bg-white/[0.08] [&>svg]:size-4'
   return (
     <div className="flex h-11 shrink-0 items-center gap-0.5 overflow-x-auto border-b border-line px-1.5">
@@ -1273,6 +1322,9 @@ function CompactToolbar({
       </IconButton>
       <IconButton label="Delete" className={btn} disabled={!hasSelection} onClick={() => deleteSelection(false)}>
         <Trash2 />
+      </IconButton>
+      <IconButton label="Extend clip" className={cn(btn, canExtend && 'text-accent')} disabled={!canExtend} onClick={() => extendSelected()}>
+        <Sparkles />
       </IconButton>
       <IconButton label="Add title" className={btn} onClick={addTitle}>
         <Type />
@@ -1353,6 +1405,7 @@ function Toolbar({
       {key && <Kbd>{key}</Kbd>}
     </span>
   )
+  const canExtend = useEditor((s) => !!extendableSelection(s.tl, s.selection))
   return (
     <div className="flex h-11 shrink-0 items-center gap-1 border-b border-line px-2.5">
       <Tooltip content={tip('Undo', 'Ctrl Z')}>
@@ -1380,6 +1433,11 @@ function Toolbar({
         <IconButton label="Delete" size="sm" disabled={!hasSelection} onClick={(e) => deleteSelection(e.shiftKey)}>
           <Trash2 className="size-3.5" />
         </IconButton>
+      </Tooltip>
+      <Tooltip content={tip(canExtend ? 'Extend clip — continue it with H3' : 'Select a video clip to extend it', 'E')}>
+        <Button size="sm" variant="ghost" className={cn('ml-0.5 h-7 px-2', canExtend && 'text-fg')} icon={<Sparkles className={cn('size-3.5', canExtend && 'text-accent')} />} disabled={!canExtend} onClick={() => extendSelected()}>
+          Extend
+        </Button>
       </Tooltip>
       <div className="mx-1.5 h-4 w-px bg-line" />
       <Tooltip content={tip('Add title', 'T')}>

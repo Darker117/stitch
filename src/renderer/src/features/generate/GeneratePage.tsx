@@ -23,9 +23,10 @@ import {
   Wand2,
   X
 } from 'lucide-react'
-import type { Asset, Character, GenJob, GenKind, RecipeInfo } from '@shared/types'
+import type { Asset, Character, GenJob, GenKind, ParamSpec, RecipeInfo } from '@shared/types'
 import { errorText, invoke, streamLlm } from '@/lib/api'
 import { sceneImageRequest } from '@/lib/characters'
+import { isFlowCanceled, startFlow, type FlowRun } from '@/lib/flows'
 import { defaultLlm } from '@/lib/llm'
 import { useCompact } from '@/lib/platform'
 import { cn, formatBytes, formatEta } from '@/lib/utils'
@@ -38,11 +39,13 @@ import { Textarea } from '@/components/ui/input'
 import { Badge, EmptyState, Field, ProgressBar, Spinner } from '@/components/ui/misc'
 import { Dialog, Menu, MenuItem, MenuSeparator, Popover, Tooltip } from '@/components/ui/overlay'
 import { db, useCollection } from '@/stores/db'
-import { isActive, useGen } from '@/stores/gen'
+import { isActive, isGenerateJob, jobStatusText, useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { InstallModelsCard, useInstallSizes } from '../models/install'
 import { LiveDot, Pane, PaneTabs } from './mobile'
 import { CastPicker, ParamControl, StyleTags } from './params'
+import { ParamSections } from './sections'
+import { autoSize, changed, groupOf, keptOnReset, resolved, visible } from './spec'
 
 // Voice panel is built separately; load it only if present.
 const voiceModules = import.meta.glob<{ VoicePanel: ComponentType }>('./VoicePanel.tsx')
@@ -56,10 +59,18 @@ interface FormState {
   params: Record<string, Record<string, unknown>>
   prompt: Partial<Record<GenKind, string>>
   cast: string[]
+  /** Batch count: runs queued at once (each with the next seed when the seed is locked). */
   count: number
+  /** Open settings sections (Sampling, Hires. fix…), by id. */
+  open: Record<string, boolean>
+  /** Per recipe: the seeds of the result whose settings were reused, for "reuse seed". */
+  seedsFrom: Record<string, Record<string, number>>
   set: (fn: (s: FormState) => Partial<FormState>) => void
 }
-const useForm = create<FormState>((set) => ({ recipe: {}, params: {}, prompt: {}, cast: [], count: 1, set: (fn) => set(fn) }))
+const useForm = create<FormState>((set) => ({ recipe: {}, params: {}, prompt: {}, cast: [], count: 1, open: {}, seedsFrom: {}, set: (fn) => set(fn) }))
+
+/** Most runs queued by one click of Generate (the job queue takes at most 8). */
+const MAX_COUNT = 8
 
 const TAB_META: Record<Tab, { label: string; icon: React.ReactNode }> = {
   image: { label: 'Image', icon: <ImageIcon /> },
@@ -230,7 +241,7 @@ function JobCard({ job, onOpen, onReuse, onAnimate }: { job: GenJob; onOpen: (id
         ))
       ) : (
         <div className="relative overflow-hidden rounded-xl bg-white/[0.03] ring-1 ring-line" style={{ aspectRatio: job.kind === 'audio' ? audioAspect : aspect }}>
-          {job.preview ? <img src={job.preview} className="absolute inset-0 size-full object-cover" /> : <div className="shimmer absolute inset-0" />}
+          {job.preview ? <img src={job.preview} className="absolute inset-0 size-full object-cover" /> : isActive(job) && (job.status === 'running' || job.promptId) && <div className="shimmer absolute inset-0" />}
           <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 to-transparent p-3 pt-12">
             {job.status === 'error' ? (
               <div className="flex items-start gap-2 text-[11.5px] text-danger">
@@ -241,11 +252,16 @@ function JobCard({ job, onOpen, onReuse, onAnimate }: { job: GenJob; onOpen: (id
               <div className="text-[11.5px] text-white/60">Canceled</div>
             ) : (
               <>
-                <div className="mb-1.5 flex items-center justify-between text-[11px] font-medium text-white/85">
-                  <span>{job.status === 'queued' ? 'Queued' : job.progress ? `Step ${job.progress.value}/${job.progress.max}` : 'Loading models…'}</span>
+                <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] font-medium text-white/85">
+                  <AnimatePresence mode="wait" initial={false}>
+                    <motion.span key={jobStatusText(job).replace(/[\d/]+$/, '')} initial={{ opacity: 0, y: 3 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -3 }} transition={{ duration: 0.18 }} className="min-w-0 truncate">
+                      {jobStatusText(job)}
+                    </motion.span>
+                  </AnimatePresence>
                   <span className="tabular-nums">{pct !== undefined ? `${Math.round(pct * 100)}%` : ''}</span>
                 </div>
-                <ProgressBar value={pct} />
+                {/* Waiting isn't progress: no bar until ComfyUI takes the job. */}
+                {job.status === 'running' || job.promptId ? <ProgressBar value={pct} /> : <div className="h-[3px] rounded-full bg-white/10" />}
               </>
             )}
           </div>
@@ -255,7 +271,7 @@ function JobCard({ job, onOpen, onReuse, onAnimate }: { job: GenJob; onOpen: (id
             </button>
           )}
           {!isActive(job) && (
-            <button onClick={() => void invoke('db:delete', 'jobs', job.id).then(() => useGen.setState((s) => { const j = { ...s.jobs }; delete j[job.id]; return { jobs: j } }))} className="absolute top-2 right-2 grid size-7 place-items-center rounded-lg bg-black/50 text-white/80 opacity-0 backdrop-blur transition group-hover:opacity-100 max-md:top-1.5 max-md:right-1.5 max-md:size-9 max-md:rounded-full max-md:opacity-100" title="Dismiss">
+            <button onClick={() => void invoke('db:delete', 'jobs', job.id).then(() => useGen.setState((s) => { const j = { ...s.jobs }; delete j[job.id]; return { jobs: j } }))} aria-label="Dismiss" className="absolute top-2 right-2 grid size-7 place-items-center rounded-lg bg-black/50 text-white/80 opacity-0 backdrop-blur transition group-hover:opacity-100 max-md:top-1.5 max-md:right-1.5 max-md:size-9 max-md:rounded-full max-md:opacity-100" title="Dismiss">
               <X className="size-3.5" />
             </button>
           )}
@@ -272,7 +288,6 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
   const submit = useGen((s) => s.submit)
   const jobs = useGen((s) => s.jobs)
   const form = useForm()
-  const [advanced, setAdvanced] = useState(false)
   const [busy, setBusy] = useState(false)
   const [enhancing, setEnhancing] = useState(false)
   const [lightbox, setLightbox] = useState<string | null>(null)
@@ -289,9 +304,25 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
   const hasRefs = !!recipe?.params.some((p) => p.type === 'images')
   /** Song recipes (style tags + lyrics) get genre/mood/vocal tag chips. */
   const music = kind === 'audio' && !!recipe?.params.some((p) => p.key === 'lyrics')
-  const setParam = (key: string, v: unknown): void => {
+  /** Every param's value, defaults included (what the recipe will use). */
+  const values = useMemo(() => resolved(recipe, params), [recipe, params])
+  const patch = (next: Record<string, unknown>): void => {
     if (!recipe) return
-    form.set((s) => ({ params: { ...s.params, [recipe.id]: { ...(s.params[recipe.id] ?? {}), [key]: v } } }))
+    form.set((s) => ({ params: { ...s.params, [recipe.id]: { ...(s.params[recipe.id] ?? {}), ...next } } }))
+  }
+  const setParam = (key: string, v: unknown): void => {
+    const next: Record<string, unknown> = { [key]: v }
+    // An aspect or quality preset replaces an exact size; a new upscale factor replaces an exact hires size.
+    if (key === 'aspect' || key === 'quality') Object.assign(next, { width: 0, height: 0 })
+    if (key === 'hiresScale') Object.assign(next, { hiresWidth: 0, hiresHeight: 0 })
+    // A mask belongs to the picture it was painted on.
+    if (key === 'initImage' && v !== params.initImage) next.mask = undefined
+    patch(next)
+  }
+  const resetDefaults = (): void => {
+    if (!recipe) return
+    const keep = Object.fromEntries(recipe.params.filter(keptOnReset).map((s) => [s.key, params[s.key]]))
+    form.set((s) => ({ params: { ...s.params, [recipe.id]: keep } }))
   }
 
   // Arrive with a cast from a character page.
@@ -312,26 +343,50 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
     }
   }, [kind, incoming, kindRecipes, form])
 
-  // Free-form generations only: character sheets and Character Studio renders live with their characters.
-  const feed = useMemo(() => Object.values(jobs).filter((j) => j.kind === kind && j.origin?.type !== 'character' && j.origin?.type !== 'flow').sort((a, b) => b.createdAt - a.createdAt).slice(0, 60), [jobs, kind])
+  // Only what was started here: stories, chats, characters, the Studio and other background work live in the job tray.
+  const feed = useMemo(() => Object.values(jobs).filter((j) => j.kind === kind && isGenerateJob(j)).sort((a, b) => b.createdAt - a.createdAt).slice(0, 60), [jobs, kind])
   const running = feed.filter(isActive).length
+  const failed = feed.filter((j) => j.status === 'error' || j.status === 'canceled')
+  const dismiss = (ids: string[]): void => {
+    for (const id of ids) void invoke('db:delete', 'jobs', id)
+    useGen.setState((s) => {
+      const next = { ...s.jobs }
+      for (const id of ids) delete next[id]
+      return { jobs: next }
+    })
+  }
+
+  // "Reuse seed": the seeds of the result whose settings were reused, else of the latest result of this model.
+  const lastSeeds = useMemo(() => {
+    if (!recipe) return {}
+    const reused = form.seedsFrom[recipe.id]
+    if (reused) return reused
+    return feed.find((j) => j.recipeId === recipe.id && j.seeds)?.seeds ?? {}
+  }, [recipe, form.seedsFrom, feed])
 
   const enhance = async (): Promise<void> => {
-    const llm = defaultLlm()
-    if (!llm) return toast.error('No text model', 'Add one in Connectors to enhance prompts.')
+    if (!defaultLlm()) return toast.error('No text model', 'Add one in Connectors to enhance prompts.')
     if (!prompt.trim()) return
     setEnhancing(true)
     const original = prompt
+    let run: FlowRun | undefined
     try {
-      const h = streamLlm({ connectorId: llm.connectorId, model: llm.model, system: ENHANCE[kind] ?? ENHANCE.image, messages: [{ role: 'user', content: original }], maxTokens: 400, temperature: 0.8 }, (full) =>
-        form.set((s) => ({ prompt: { ...s.prompt, [kind]: full } }))
+      // An automation (lib/flows.ts): the text model goes where it fits next to the model that renders next,
+      // so rewriting the prompt doesn't push the image / video model out. Generate itself stays as it is.
+      const next = recipe?.kind === 'image' ? { image: { intent: original, recipeId: recipe.id } } : recipe?.kind === 'video' ? { video: { recipeId: recipe.id } } : {}
+      run = await startFlow({ kind: 'generate-enhance', label: 'Enhance', prompt: original, needs: { text: { purpose: 'creative', context: 2048 }, ...next } })
+      const llm = run.llm ?? defaultLlm()!
+      const r = await run.step('text', () =>
+        streamLlm({ connectorId: llm.connectorId, model: llm.model, system: ENHANCE[kind] ?? ENHANCE.image, messages: [{ role: 'user', content: original }], maxTokens: 400, temperature: 0.8 }, (full) =>
+          form.set((s) => ({ prompt: { ...s.prompt, [kind]: full } }))
+        ).done
       )
-      const r = await h.done
       form.set((s) => ({ prompt: { ...s.prompt, [kind]: r.text.trim() || original } }))
     } catch (err) {
       form.set((s) => ({ prompt: { ...s.prompt, [kind]: original } }))
-      toast.error('Enhance failed', errorText(err))
+      if (!isFlowCanceled(err)) toast.error('Enhance failed', errorText(err))
     } finally {
+      run?.done()
       setEnhancing(false)
     }
   }
@@ -340,11 +395,18 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
     if (!recipe) return
     if (promptSpec && !prompt.trim()) return toast.info('Write a prompt first')
     setBusy(true)
+    // The feed shows only jobs started here.
+    const origin = { type: 'generate' as const, id: kind }
     try {
       const cast = form.cast.map((id) => db.get('characters', id)).filter((c): c is Character => !!c)
       if (kind === 'image' && cast.length) {
-        const req = sceneImageRequest({ prompt, characters: cast, aspect: String(params.aspect ?? '3:4') })
-        await submit({ ...req, batch: form.count, label: undefined })
+        const req = sceneImageRequest({ prompt, characters: cast, aspect: String(values.aspect ?? '3:4') })
+        // The scene picked this very model: keep every setting made here (the scene's prompt and references win).
+        if (req.recipeId === recipe.id) {
+          const { prompt: _p, images: _i, ...mine } = params
+          req.params = { ...req.params, ...mine }
+        }
+        await submit({ ...req, batch: form.count, label: undefined, origin })
       } else {
         const p = { ...params }
         if (promptSpec) p[promptSpec.key] = prompt
@@ -353,7 +415,7 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
           const refs = cast.flatMap((c) => (c.referenceAssetId ? [c.referenceAssetId] : c.sheet.front ? [c.sheet.front] : []))
           p.images = [...refs, ...((p.images as string[]) ?? [])]
         }
-        await submit({ recipeId: recipe.id, params: p, batch: kind === 'image' ? form.count : 1, characterIds: form.cast })
+        await submit({ recipeId: recipe.id, params: p, batch: kind === 'image' ? form.count : 1, characterIds: form.cast, origin })
       }
       // Phone: follow the new job to Results so its live preview is on screen.
       if (compact) {
@@ -372,7 +434,20 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
     if (!r) return
     const pKey = r.params.find((p) => p.type === 'prompt')?.key ?? 'prompt'
     const { [pKey]: pr, ...rest } = j.params
-    form.set((s) => ({ recipe: { ...s.recipe, [kind]: r.id }, params: { ...s.params, [r.id]: { ...rest, seed: -1 } }, prompt: { ...s.prompt, [kind]: String(pr ?? '') } }))
+    // Pictures deleted since (an init image, a mask) can't come back.
+    for (const s of r.params) {
+      const v = rest[s.key]
+      if ((s.type === 'image' || s.type === 'mask') && typeof v === 'string' && !db.get('assets', v)) delete rest[s.key]
+      if (s.type === 'images' && Array.isArray(v)) rest[s.key] = v.filter((id) => typeof id !== 'string' || !!db.get('assets', id))
+    }
+    // Settings come back with a random seed; the seeds it used wait behind "reuse seed".
+    const seeds = Object.fromEntries(r.params.filter((p) => p.type === 'seed').map((p) => [p.key, -1]))
+    form.set((s) => ({
+      recipe: { ...s.recipe, [kind]: r.id },
+      params: { ...s.params, [r.id]: { ...rest, seed: -1, ...seeds } },
+      prompt: { ...s.prompt, [kind]: String(pr ?? '') },
+      seedsFrom: { ...s.seedsFrom, [r.id]: j.seeds ?? Object.fromEntries(Object.entries(j.params).filter(([k, v]) => k in seeds && typeof v === 'number' && v >= 0)) as Record<string, number> }
+    }))
     if (compact) {
       setView('create')
       controlsScroll.current?.scrollTo({ top: 0, behavior: 'smooth' })
@@ -387,8 +462,22 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
     form.set((s) => ({ prompt: { ...s.prompt, [kind]: [cur.trim(), add.join(', ')].filter(Boolean).join(cur.trim() ? ', ' : '') } }))
   }
 
-  const mainParams = recipe?.params.filter((p) => !p.advanced && p.type !== 'prompt') ?? []
-  const advParams = recipe?.params.filter((p) => p.advanced) ?? []
+  // Essentials stay visible; everything else sits in the recipe's sections (Sampling, Size & batch, Hires. fix…).
+  const mainParams = recipe?.params.filter((p) => !groupOf(p) && p.type !== 'prompt' && visible(p, values)) ?? []
+  const control = (spec: ParamSpec): React.JSX.Element => (
+    <ParamControl
+      key={`${recipe!.id}-${spec.key}`}
+      spec={spec}
+      value={params[spec.key]}
+      onChange={(v) => setParam(spec.key, v)}
+      baseModelMatch={recipe!.baseModelMatch}
+      onInsertWords={insertWords}
+      values={values}
+      onPatch={patch}
+      lastSeed={lastSeeds[spec.key]}
+      auto={spec.type === 'size' ? autoSize(recipe, spec, values) : undefined}
+    />
+  )
 
   const controls = (
     <div className="flex w-[380px] shrink-0 flex-col border-r border-line max-md:h-full max-md:w-full max-md:border-r-0">
@@ -425,40 +514,50 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
             <CastPicker value={form.cast} onChange={(cast) => form.set(() => ({ cast }))} />
           </Field>
         )}
-        {mainParams.map((spec) => (
-          <ParamControl key={`${recipe!.id}-${spec.key}`} spec={spec} value={params[spec.key]} onChange={(v) => setParam(spec.key, v)} baseModelMatch={recipe!.baseModelMatch} onInsertWords={insertWords} />
-        ))}
-        {advParams.length > 0 && (
-          <div className="rounded-xl border border-line">
-            <button onClick={() => setAdvanced((a) => !a)} className="flex h-10 w-full items-center justify-between px-3.5 text-[12px] font-semibold text-fg-2 hover:text-fg">
-              Advanced
-              <ChevronDown className={cn('size-3.5 transition-transform duration-300', advanced && 'rotate-180')} />
-            </button>
-            <AnimatePresence initial={false}>
-              {advanced && (
-                <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.3, ease }} className="overflow-hidden">
-                  <div className="space-y-4 border-t border-line p-3.5">
-                    {advParams.map((spec) => (
-                      <ParamControl key={`${recipe!.id}-${spec.key}`} spec={spec} value={params[spec.key]} onChange={(v) => setParam(spec.key, v)} baseModelMatch={recipe!.baseModelMatch} onInsertWords={insertWords} />
-                    ))}
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
+        {mainParams.map(control)}
+        {recipe && (
+          <div className="space-y-2">
+            <div className="flex h-5 items-center justify-between">
+              <span className="label-caps">Settings</span>
+              <AnimatePresence initial={false}>
+                {changed(recipe, params) && (
+                  <motion.button
+                    initial={{ opacity: 0, x: 6 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    exit={{ opacity: 0, x: 6 }}
+                    transition={{ duration: 0.2, ease }}
+                    onClick={resetDefaults}
+                    className="flex items-center gap-1 text-[11px] font-semibold tracking-wide text-accent uppercase transition hover:brightness-125"
+                  >
+                    <RotateCcw className="size-3" /> Reset to defaults
+                  </motion.button>
+                )}
+              </AnimatePresence>
+            </div>
+            <ParamSections
+              recipe={recipe}
+              values={values}
+              open={form.open}
+              onOpen={(id, open) => form.set((s) => ({ open: { ...s.open, [id]: open } }))}
+              onToggle={(key, on) => setParam(key, on)}
+              render={control}
+            />
           </div>
         )}
       </div>
       <div className="flex items-center gap-2 border-t border-line p-4 max-md:px-3 max-md:py-3">
         {kind === 'image' && (
-          <div className="flex h-11 items-center rounded-xl border border-line max-md:h-12 max-md:bg-white/[0.03]">
-            <button onClick={() => form.set((s) => ({ count: Math.max(1, s.count - 1) }))} aria-label="Fewer images" className="grid h-full w-8 place-items-center text-fg-3 hover:text-fg max-md:w-10 max-md:active:text-fg">
-              <Minus className="size-3.5" />
-            </button>
-            <span className="w-5 text-center text-[13px] font-semibold tabular-nums">{form.count}</span>
-            <button onClick={() => form.set((s) => ({ count: Math.min(4, s.count + 1) }))} aria-label="More images" className="grid h-full w-8 place-items-center text-fg-3 hover:text-fg max-md:w-10 max-md:active:text-fg">
-              <Plus className="size-3.5" />
-            </button>
-          </div>
+          <Tooltip content={`Batch count: ${form.count} run${form.count === 1 ? '' : 's'}${values.seed !== undefined && Number(values.seed) >= 0 ? ', each with the next seed' : ''}`}>
+            <div className="flex h-11 items-center rounded-xl border border-line max-md:h-12 max-md:bg-white/[0.03]">
+              <button onClick={() => form.set((s) => ({ count: Math.max(1, s.count - 1) }))} aria-label="Fewer runs" className="grid h-full w-8 place-items-center text-fg-3 hover:text-fg max-md:w-10 max-md:active:text-fg">
+                <Minus className="size-3.5" />
+              </button>
+              <span className="w-5 text-center text-[13px] font-semibold tabular-nums">{form.count}</span>
+              <button onClick={() => form.set((s) => ({ count: Math.min(MAX_COUNT, s.count + 1) }))} aria-label="More runs" className="grid h-full w-8 place-items-center text-fg-3 hover:text-fg max-md:w-10 max-md:active:text-fg">
+                <Plus className="size-3.5" />
+              </button>
+            </div>
+          </Tooltip>
         )}
         <Button variant="primary" size="lg" className="flex-1 max-md:h-12" loading={busy} disabled={!recipe || !recipe.available} icon={<Sparkles className="size-4" />} onClick={() => void generate()}>
           Generate
@@ -475,11 +574,18 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
           {feed.length ? `${feed.length} generation${feed.length === 1 ? '' : 's'}` : 'Your generations'}
           {running > 0 && <span className="ml-2 text-accent">· {running} running</span>}
         </div>
-        {feed.some((j) => !isActive(j)) && (
-          <Button size="sm" variant="ghost" icon={<Copy className="size-3.5" />} onClick={() => navigate('/assets')}>
-            Open library
-          </Button>
-        )}
+        <div className="flex items-center gap-1">
+          {failed.length > 0 && (
+            <Button size="sm" variant="ghost" icon={<Trash2 className="size-3.5" />} onClick={() => dismiss(failed.map((j) => j.id))}>
+              Clear {failed.length} failed
+            </Button>
+          )}
+          {feed.some((j) => j.status === 'done') && (
+            <Button size="sm" variant="ghost" icon={<Copy className="size-3.5" />} onClick={() => navigate('/assets')} className="max-md:hidden">
+              Open library
+            </Button>
+          )}
+        </div>
       </div>
       {feed.length === 0 ? (
         <EmptyState

@@ -159,7 +159,8 @@ export async function gpuMemory(): Promise<GpuMemory> {
 
 // ─── Letting go ──────────────────────────────────────────────────────────────
 
-async function freeOne(h: GpuHolder): Promise<{ ok: boolean; error?: string; note?: string }> {
+/** Let go of one holder (also used by automated flows, services/flows, to make room). */
+export async function freeOne(h: GpuHolder): Promise<{ ok: boolean; error?: string; note?: string }> {
   const [, id] = h.id.split(/:(.*)/s)
   switch (h.kind) {
     case 'llama':

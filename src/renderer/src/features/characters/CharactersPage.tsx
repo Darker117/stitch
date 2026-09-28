@@ -1,10 +1,10 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowRight, BookOpen, CircleCheck, Images, ImagePlus, Lock, Mic2, Plus, ScanFace, Sparkles, UserRound, Users, Wand2, Workflow, Zap } from 'lucide-react'
-import type { Asset, Character, SheetSlot } from '@shared/types'
+import { ArrowRight, BookOpen, CircleCheck, Images, ImagePlus, Lock, Mic2, Sparkles, UserRound, Users, Wand2, Workflow, Zap } from 'lucide-react'
+import type { Asset, Character } from '@shared/types'
 import { errorText, fileUrl } from '@/lib/api'
-import { characterRefs, pickEditRecipe, SHEET_SLOTS } from '@/lib/characters'
+import { characterRefs, pickEditRecipe } from '@/lib/characters'
 import { useCompact } from '@/lib/platform'
 import { cn, timeAgo } from '@/lib/utils'
 import { ease, rise, spring, stagger } from '@/lib/motion'
@@ -15,57 +15,18 @@ import { Tabs } from '@/components/ui/controls'
 import { Input } from '@/components/ui/input'
 import { Badge, EmptyState, Spinner } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/overlay'
-import { db, useCollection, useDoc } from '@/stores/db'
+import { useCollection, useDoc } from '@/stores/db'
 import { useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { CharacterGenerations, useCharacterGenerations } from './Generations'
 import { createCharacter, generateSheet } from './sheet'
-import { Silhouette } from './Silhouette'
 import { storyOriginLabel } from '../stories/engine/story-characters'
 
 // The node editor is heavy; load it when the Studio tab opens.
 const CharacterStudio = lazy(() => import('./studio/Studio').then((m) => ({ default: m.CharacterStudio })))
 
-const PREVIEW_SLOTS: SheetSlot[] = ['front', 'three-quarter-left', 'three-quarter-right', 'profile-left', 'profile-right', 'back', 'low-angle', 'high-angle', 'full-body']
-
-/** The decorative "CHARACTER SHEET — LOCKED" board. */
-export function SheetBoard({ images, className, animate = true }: { images?: Partial<Record<SheetSlot, string>>; className?: string; animate?: boolean }): React.JSX.Element {
-  const [hi, setHi] = useState(4)
-  return (
-    <div className={cn('rounded-2xl border border-line bg-[color-mix(in_oklab,var(--panel-solid)_70%,transparent)] p-5 max-md:p-3.5', className)}>
-      <div className="mb-4 flex items-center justify-between font-mono text-[9.5px] tracking-[0.22em] text-fg-3 max-md:mb-3">
-        <span>CHARACTER SHEET</span>
-        <span className="text-accent">LOCKED</span>
-      </div>
-      <motion.div variants={stagger(0.05, 0.1)} initial={animate ? 'initial' : false} animate="animate" className="grid grid-cols-3 gap-2.5 max-md:gap-2">
-        {PREVIEW_SLOTS.map((slot, i) => {
-          const def = SHEET_SLOTS.find((s) => s.slot === slot)!
-          const img = images?.[slot]
-          return (
-            <motion.div
-              key={slot}
-              variants={rise}
-              onHoverStart={() => setHi(i)}
-              className={cn('relative aspect-[5/4] overflow-hidden rounded-xl border bg-white/[0.02] transition-colors duration-300', hi === i ? 'border-[color-mix(in_oklab,var(--accent)_55%,transparent)]' : 'border-line')}
-            >
-              {img ? (
-                <img src={img} className="absolute inset-0 size-full object-cover" />
-              ) : (
-                <div className="absolute inset-x-0 top-2 bottom-5">
-                  <Silhouette slot={slot} />
-                </div>
-              )}
-              <div className="absolute inset-x-0 bottom-1.5 text-center font-mono text-[8.5px] tracking-[0.2em] text-fg-3 uppercase">{def.label}</div>
-            </motion.div>
-          )
-        })}
-      </motion.div>
-      <div className="mt-4 font-mono text-[9px] tracking-[0.22em] text-fg-3 max-md:mt-3">ONE REFERENCE — EVERY POSE LOCKED</div>
-    </div>
-  )
-}
-
-function UploadCard({ bare }: { bare?: boolean } = {}): React.JSX.Element {
+/** New character from a photo: reference, name, sheet detail → the sheet renders and the character page opens. */
+function UploadCard(): React.JSX.Element {
   const navigate = useNavigate()
   const [ref, setRef] = useState<Asset | null>(null)
   const [name, setName] = useState('')
@@ -80,7 +41,7 @@ function UploadCard({ bare }: { bare?: boolean } = {}): React.JSX.Element {
     try {
       const c = await createCharacter({ name: name || 'New character', referenceAssetId: ref.id, detail })
       const n = await generateSheet(c)
-      toast.success(`Locking ${c.name}`, `${n} sheet panels queued`)
+      if (n) toast.success(`Locking ${c.name}`, `${n} sheet panels queued`)
       navigate(`/characters/${c.id}`)
     } catch (err) {
       toast.error('Could not start the sheet', errorText(err))
@@ -90,7 +51,7 @@ function UploadCard({ bare }: { bare?: boolean } = {}): React.JSX.Element {
   }
 
   return (
-    <div className={bare ? 'p-4 pt-2' : 'glass hairline rounded-[22px] p-4'}>
+    <div className="p-4 pt-2">
       <DropZone kinds={['image']} onAssets={(a) => a[0] && setRef(a[0])} className="rounded-2xl">
         <button
           onClick={async () => {
@@ -240,96 +201,68 @@ function StoryGroup({ title, to, list }: { title: string; to?: string; list: Cha
   )
 }
 
+/** Dashed "make one" tile at the end of the grid. */
+function NewTile({ icon, label, sub, onClick }: { icon: React.ReactNode; label: string; sub: string; onClick: () => void }): React.JSX.Element {
+  return (
+    <motion.button
+      variants={rise}
+      whileHover={{ y: -4 }}
+      whileTap={{ scale: 0.98 }}
+      onClick={onClick}
+      className="group flex aspect-[4/5] flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-line-strong px-3 text-center text-fg-3 transition hover:border-[color-mix(in_oklab,var(--accent)_50%,transparent)] hover:bg-white/[0.02] hover:text-fg-2"
+    >
+      <span className="grid size-10 place-items-center rounded-full border border-line bg-white/[0.03] transition-transform duration-300 group-hover:scale-105 [&>svg]:size-[18px]">{icon}</span>
+      <span className="text-[12.5px] font-medium">{label}</span>
+      <span className="text-[11px] leading-snug text-fg-3 max-md:hidden">{sub}</span>
+    </motion.button>
+  )
+}
+
 export function CharactersPage(): React.JSX.Element {
   const characters = useCollection('characters')
-  const assets = useCollection('assets')
   const navigate = useNavigate()
   const compact = useCompact()
-  const [tab, setTab] = useState<'studio' | 'mine' | 'gens'>(characters.length ? 'mine' : 'studio')
+  const [tab, setTab] = useState<'studio' | 'mine' | 'gens'>('mine')
   const [lightbox, setLightbox] = useState<string | null>(null)
   const [newOpen, setNewOpen] = useState(false)
-  // Characters load after first paint: land on the list once they arrive, unless a tab was picked.
-  const picked = useRef(false)
-  useEffect(() => {
-    if (characters.length && !picked.current) setTab('mine')
-  }, [characters.length])
-  // Phones: with characters to show, lead with them; the hero and sheet board are for first visits.
-  const listFirst = compact && characters.length > 0
   const gens = useCharacterGenerations()
   const { own, groups } = useStoryGroups(characters)
   const genCount = useMemo(() => new Set(gens.flatMap((g) => g.items.map((a) => a.id))).size, [gens])
 
-  // Show the most recent character's sheet in the hero board.
-  const featured = characters.find((c) => Object.keys(c.sheet).length >= 3)
-  const featuredImages = useMemo(() => {
-    if (!featured) return undefined
-    const out: Partial<Record<SheetSlot, string>> = {}
-    for (const [slot, id] of Object.entries(featured.sheet)) {
-      // By id: sheet panels deleted from the library stay on the sheet (`Asset.hidden`).
-      const a = db.get('assets', id)
-      if (a) out[slot as SheetSlot] = fileUrl(a.path)
-    }
-    return out
-  }, [featured, assets])
+  const blank = async (): Promise<void> => {
+    const c = await createCharacter({ name: 'New character', detail: 'studio' })
+    navigate(`/characters/${c.id}`)
+  }
 
   return (
     <Page>
-      <div className="mx-auto max-w-[1180px] px-10 pt-10 pb-20 max-md:px-4 max-md:pt-6 max-md:pb-10">
-        {listFirst ? (
-          <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, ease }} className="-mt-1 flex items-center gap-2">
-            <h1 className="display min-w-0 flex-1 truncate text-[23px]">Characters</h1>
-            <Button variant="primary" className="h-10 rounded-xl px-4" icon={<Plus className="size-4" />} onClick={() => setNewOpen(true)}>
-              New
-            </Button>
-          </motion.div>
-        ) : (
-        <>
-        <div className="grid grid-cols-[1fr_1.15fr] items-center gap-10 max-md:grid-cols-1 max-md:gap-6">
-          <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.7, ease }} className="max-md:px-1">
-            <div className="label-caps flex items-center gap-2 text-fg-2">
-              <ScanFace className="size-4" /> Character lock
-            </div>
-            <h1 className="display mt-4 text-[46px] max-md:mt-3 max-md:text-[36px]">
-              Lock your character.
-              <br />
-              <span className="text-grad">Forever.</span>
-            </h1>
-            <p className="mt-4 max-w-md text-[14px] leading-relaxed text-fg-2 max-md:mt-3 max-md:text-[13px]">One reference image → a full studio character sheet. Headshots, poses, expressions, lighting and a voice — locked to your character and reused in every story, scene and video.</p>
-          </motion.div>
-          <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.8, ease, delay: 0.1 }}>
-            <UploadCard />
-          </motion.div>
-        </div>
-
-        <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.8, ease, delay: 0.2 }} className="mx-auto mt-10 max-w-[620px] max-md:mt-6">
-          <SheetBoard images={featuredImages} />
+      <div className="mx-auto max-w-[1180px] px-10 pt-9 pb-20 max-md:px-4 max-md:pt-5 max-md:pb-10">
+        <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.45, ease }} className="flex items-end gap-3 max-md:items-center max-md:gap-2">
+          <div className="min-w-0 flex-1">
+            <h1 className="display truncate text-[30px] max-md:text-[23px]">Characters</h1>
+            <p className="mt-1.5 max-w-xl text-[13px] text-fg-2 max-md:hidden">Reference sheets, looks and voices that stay the same in every story, scene and video.</p>
+          </div>
+          <Button variant="secondary" icon={<Wand2 className="size-3.5" />} onClick={() => void blank()} className="max-md:hidden">
+            Blank character
+          </Button>
+          <Button variant="primary" icon={<ImagePlus className="size-4" />} onClick={() => setNewOpen(true)} className="max-md:h-10 max-md:rounded-xl max-md:px-4">
+            <span className="max-md:hidden">New from photo</span>
+            <span className="md:hidden">New</span>
+          </Button>
         </motion.div>
-        </>
-        )}
 
-        <div className={listFirst ? 'mt-4' : 'mt-14 max-md:mt-9'}>
+        <div className="mt-7 max-md:mt-4">
           {/* Phones: shorter labels, no icons; the strip scrolls sideways if it still doesn't fit. */}
           <div className="max-md:-mx-4 max-md:overflow-x-auto max-md:px-4 max-md:[scrollbar-width:none]!">
             <Tabs
               value={tab}
-              onChange={(t) => {
-                picked.current = true
-                setTab(t)
-              }}
+              onChange={setTab}
               className="max-md:w-max max-md:min-w-full max-md:gap-0.5 max-md:[&>button]:h-10 max-md:[&>button]:px-2"
-              items={
-                listFirst
-                  ? [
-                      { value: 'mine', label: 'Characters', count: characters.length },
-                      { value: 'studio', label: 'Studio' },
-                      { value: 'gens', label: 'Generations', count: genCount }
-                    ]
-                  : [
-                      { value: 'mine', label: compact ? 'Characters' : 'My characters', icon: compact ? undefined : <Users />, count: characters.length },
-                      { value: 'studio', label: compact ? 'Studio' : 'Character Studio', icon: compact ? undefined : <Workflow /> },
-                      { value: 'gens', label: compact ? 'Generations' : 'Generations', icon: compact ? undefined : <Images />, count: genCount }
-                    ]
-              }
+              items={[
+                { value: 'mine', label: compact ? 'Characters' : 'My characters', icon: compact ? undefined : <Users />, count: characters.length },
+                { value: 'studio', label: compact ? 'Studio' : 'Character Studio', icon: compact ? undefined : <Workflow /> },
+                { value: 'gens', label: 'Generations', icon: compact ? undefined : <Images />, count: genCount }
+              ]}
             />
           </div>
           <div className="pt-8 max-md:pt-5">
@@ -347,18 +280,8 @@ export function CharactersPage(): React.JSX.Element {
                       {own.map((c) => (
                         <CharacterCard key={c.id} c={c} />
                       ))}
-                      <motion.button
-                        variants={rise}
-                        whileHover={{ y: -4 }}
-                        onClick={async () => {
-                          const c = await createCharacter({ name: 'New character', detail: 'studio' })
-                          navigate(`/characters/${c.id}`)
-                        }}
-                        className="flex aspect-[4/5] flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-line-strong text-fg-3 transition hover:border-[color-mix(in_oklab,var(--accent)_50%,transparent)] hover:text-fg-2"
-                      >
-                        <Wand2 className="size-5" />
-                        <span className="text-[12.5px] font-medium">Blank character</span>
-                      </motion.button>
+                      <NewTile icon={<ImagePlus />} label="New from photo" sub="One reference → a full sheet" onClick={() => setNewOpen(true)} />
+                      <NewTile icon={<Wand2 />} label="Blank character" sub="Describe them, add a reference later" onClick={() => void blank()} />
                     </motion.div>
                     {/* Characters the stories made from their cards, under their story. */}
                     <motion.div variants={stagger(0.05)} initial="initial" animate="animate">
@@ -368,7 +291,21 @@ export function CharactersPage(): React.JSX.Element {
                     </motion.div>
                     </>
                   ) : (
-                    <EmptyState icon={<Users />} title="No characters yet" body="Upload a reference above to lock your first character." />
+                    <EmptyState
+                      icon={<Users />}
+                      title="No characters yet"
+                      body="Start from a photo — Stitch renders a sheet of angles, expressions and lighting from it — or start blank and build them up. Character Studio has node workflows for both."
+                      action={
+                        <div className="flex flex-wrap justify-center gap-2">
+                          <Button variant="primary" icon={<ImagePlus className="size-4" />} onClick={() => setNewOpen(true)}>
+                            New from photo
+                          </Button>
+                          <Button variant="secondary" icon={<Wand2 className="size-3.5" />} onClick={() => void blank()}>
+                            Blank character
+                          </Button>
+                        </div>
+                      }
+                    />
                   ))}
                 {tab === 'gens' && <CharacterGenerations onOpen={setLightbox} />}
               </motion.div>
@@ -377,8 +314,8 @@ export function CharactersPage(): React.JSX.Element {
         </div>
       </div>
       <AssetLightbox assetId={lightbox} onClose={() => setLightbox(null)} />
-      <Dialog open={newOpen} onOpenChange={setNewOpen} title="New character" description="One reference image → a full character sheet.">
-        <UploadCard bare />
+      <Dialog open={newOpen} onOpenChange={setNewOpen} title="New character" description="Upload a reference image — the sheet renders from it and the character opens.">
+        <UploadCard />
       </Dialog>
     </Page>
   )

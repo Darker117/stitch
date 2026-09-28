@@ -1,14 +1,14 @@
-// Story covers in the editor and on story cards: upload, library, or paint one
-// from the story. Rendering progress comes from the job queue, so it shows
-// wherever the story appears — and the cover lands even if you navigate away.
+// Story covers in the editor and on story cards: upload, library, paint one
+// from the story in one click, or design one in the cover studio (any model,
+// characters on it — `cover-studio.tsx`). Rendering progress comes from the job
+// queue, so it shows wherever the story appears — and the cover lands even if
+// you navigate away.
 import { useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Images, Palette, Trash2, Upload, WandSparkles, X } from 'lucide-react'
 import type { ID } from '@shared/types'
 import { Button, IconButton } from '@/components/ui/button'
-import { Textarea } from '@/components/ui/input'
-import { Popover, PopoverClose } from '@/components/ui/overlay'
-import { ProgressBar } from '@/components/ui/misc'
+import { ProgressBar, ProgressRing } from '@/components/ui/misc'
 import { AssetPicker, DropZone, pickAndImport } from '@/components/media'
 import { pickTextImageRecipe } from '@/lib/characters'
 import { cn } from '@/lib/utils'
@@ -19,6 +19,7 @@ import type { StoryInfo } from '../engine/ai'
 import { cancelCover, COVER_PHASE_LABEL, generateCover, setCover, useCoverProgress, type CoverProgress, type CoverTarget } from '../engine/cover'
 import type { StoryDoc } from '../hooks'
 import { CoverArt } from './art'
+import { CoverStudio, useCoverStudioStatus } from './cover-studio'
 
 /** Can covers be painted right now? (an image recipe with its models, and ComfyUI running or set to auto-launch) */
 export function useCanPaint(): boolean {
@@ -74,39 +75,37 @@ export function CoverProgressLayer({ progress, compact }: { progress: CoverProgr
   )
 }
 
-/** Optional art direction for a painted cover. */
-function ArtDirection({ onPaint, disabled, className }: { onPaint: (steer: string) => void; disabled?: boolean; className?: string }): React.JSX.Element {
-  const [steer, setSteer] = useState('')
+/** "Painting 2 covers…" / "3 new covers — choose one": opens the studio. */
+function StudioStatus({ target, onOpen }: { target: CoverTarget; onOpen: () => void }): React.JSX.Element {
+  const { running, fresh } = useCoverStudioStatus(target)
+  const text = running ? `Painting ${running} cover${running === 1 ? '' : 's'}…` : fresh ? `${fresh} new cover${fresh === 1 ? '' : 's'} — choose one` : ''
   return (
-    <Popover
-      align="center"
-      side="bottom"
-      className="w-[320px] p-3"
-      trigger={
-        <IconButton label="Paint with art direction" variant="glass" size="sm" disabled={disabled} className={cn('rounded-full bg-black/35 text-white/85 hover:text-white', className)}>
-          <Palette className="size-3.5" />
-        </IconButton>
-      }
-    >
-      <div className="label-caps px-0.5 pb-2">Art direction</div>
-      <Textarea value={steer} onChange={(e) => setSteer(e.target.value)} minRows={3} maxRows={6} placeholder="e.g. watercolour, the lighthouse at dusk, lonely and warm" autoFocus />
-      <div className="mt-2.5 flex justify-end">
-        <PopoverClose asChild>
-          <Button size="sm" variant="primary" icon={<WandSparkles className="size-3.5" />} onClick={() => onPaint(steer)}>
-            Paint cover
-          </Button>
-        </PopoverClose>
-      </div>
-    </Popover>
+    <AnimatePresence>
+      {text && (
+        <motion.button
+          key="status"
+          initial={{ opacity: 0, y: 6, scale: 0.96 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: 6, scale: 0.96 }}
+          transition={{ duration: 0.25, ease }}
+          onClick={onOpen}
+          className="absolute bottom-3 left-3 z-10 flex h-8 items-center gap-2 rounded-full border border-white/10 bg-black/50 pr-3 pl-2 text-[11.5px] font-medium text-white/90 backdrop-blur-md transition hover:bg-black/65 hover:text-white max-md:bottom-2 max-md:left-2 max-md:h-9"
+        >
+          {running ? <ProgressRing size={16} /> : <Images className="size-3.5 text-accent" />}
+          {text}
+        </motion.button>
+      )}
+    </AnimatePresence>
   )
 }
 
-/** The Details-tab cover: big art with upload / library / paint actions. */
+/** The Details-tab cover: big art with upload / library / paint / design actions. */
 export function CoverEditor({ doc, collection, template, info }: { doc: StoryDoc; collection: 'scenarios' | 'adventures'; template?: string; info: StoryInfo }): React.JSX.Element {
   const target: CoverTarget = useMemo(() => ({ collection, id: doc.id }), [collection, doc.id])
   const progress = useCoverProgress(target)
   const canPaint = useCanPaint()
   const [picker, setPicker] = useState(false)
+  const [studio, setStudio] = useState(false)
   const running = progress.phase !== 'idle'
   const has = !!doc.coverAssetId
   const hasStory = !!(info.title.trim() || info.description.trim() || info.opening.trim())
@@ -115,7 +114,7 @@ export function CoverEditor({ doc, collection, template, info }: { doc: StoryDoc
     const [a] = await pickAndImport('image', false, { projectId: doc.projectId })
     if (a) await setCover(target, a.id)
   }
-  const paint = (steer?: string): void => void generateCover(target, { info, steer })
+  const paint = (): void => void generateCover(target, { info })
   const paintHint = !canPaint ? 'Start ComfyUI (Connectors) to paint covers' : !hasStory ? 'Write a title or description first' : undefined
 
   return (
@@ -137,12 +136,14 @@ export function CoverEditor({ doc, collection, template, info }: { doc: StoryDoc
                 >
                   <div className="label-caps text-white/55">No cover yet</div>
                   <div className="font-serif text-[20px] leading-tight font-semibold text-white">Give your story a face</div>
-                  <p className="max-w-[400px] text-[12px] leading-relaxed text-white/65">Paint one from your title, description and opening — or upload an image, pick one from your library, or drop it right here.</p>
+                  <p className="max-w-[420px] text-[12px] leading-relaxed text-white/65">Paint one from your title, description and opening, or design it — any image model, your characters on it. Or upload an image, pick one from your library, or drop it right here.</p>
                   <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
                     <Button size="sm" variant="primary" icon={<WandSparkles className="size-3.5" />} disabled={!!paintHint} onClick={() => paint()} title={paintHint} className="max-md:h-9">
                       Paint from story
                     </Button>
-                    <ArtDirection onPaint={paint} disabled={!!paintHint} className="max-md:size-9" />
+                    <Button size="sm" variant="glass" icon={<Palette className="size-3.5" />} onClick={() => setStudio(true)} className="bg-black/35 text-white max-md:h-9">
+                      Design…
+                    </Button>
                     <Button size="sm" variant="glass" icon={<Upload className="size-3.5" />} onClick={() => void upload()} className="bg-black/35 text-white max-md:h-9">
                       Upload
                     </Button>
@@ -168,7 +169,9 @@ export function CoverEditor({ doc, collection, template, info }: { doc: StoryDoc
                 <IconButton label={paintHint ?? 'Paint a new cover from the story'} size="sm" disabled={!!paintHint} onClick={() => paint()} className="rounded-full text-white/85 hover:bg-white/15 hover:text-white">
                   <WandSparkles className="size-3.5" />
                 </IconButton>
-                <ArtDirection onPaint={paint} disabled={!!paintHint} className="border-0 bg-transparent" />
+                <IconButton label="Design a cover — model, characters, prompt" size="sm" onClick={() => setStudio(true)} className="rounded-full text-white/85 hover:bg-white/15 hover:text-white">
+                  <Palette className="size-3.5" />
+                </IconButton>
                 <IconButton label="Upload an image" size="sm" onClick={() => void upload()} className="rounded-full text-white/85 hover:bg-white/15 hover:text-white">
                   <Upload className="size-3.5" />
                 </IconButton>
@@ -182,9 +185,11 @@ export function CoverEditor({ doc, collection, template, info }: { doc: StoryDoc
               </motion.div>
             )}
           </AnimatePresence>
+          {!running && <StudioStatus target={target} onOpen={() => setStudio(true)} />}
         </div>
       </DropZone>
       <AssetPicker open={picker} onClose={() => setPicker(false)} kinds={['image', 'video']} onPick={(a) => a[0] && void setCover(target, a[0].id)} title="Choose a cover" />
+      <CoverStudio open={studio} onClose={() => setStudio(false)} target={target} />
     </div>
   )
 }

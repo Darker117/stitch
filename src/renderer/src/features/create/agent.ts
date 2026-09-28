@@ -1,12 +1,16 @@
 // The Create agent: an LLM with tools that drive Stitch's generators.
 import { nanoid } from 'nanoid'
+import type { FlowNeeds } from '@shared/flows'
 import type { LlmMessage, LlmTool } from '@shared/ipc'
 import type { Asset, Character, Chat, ChatMessage, ChatToolCall, GenJob, ID, Scenario } from '@shared/types'
 import { invoke, streamLlm, type StreamHandle } from '@/lib/api'
 import { animateScene, characterRefs, pickEditRecipe, pickTextImageRecipe, sceneImageRequest } from '@/lib/characters'
-import { FORMATS, promptFormat } from '@/lib/prompt-format'
+import { passthroughRun, startFlow, type FlowRun } from '@/lib/flows'
+import { promptFormat } from '@/lib/prompt-format'
 import { defaultLlm } from '@/lib/llm'
 import { runWebTool, WEB_GUIDE, WEB_TOOL_NAMES, WEB_TOOLS, webEnabled } from '@/lib/web'
+import { chatSkillsGuide, ensureSkills } from '@/lib/skills'
+import { chatSkillLlmTools, chatSkillToolNames, executeSkillCall, skillCallNeedsApproval } from '@/lib/skills-tools'
 import { db } from '@/stores/db'
 import { useGen, waitForJob } from '@/stores/gen'
 
@@ -135,6 +139,9 @@ export const TOOLS: LlmTool[] = [
   }
 ]
 
+/** Built-in tool names: skill tools never shadow them (`lib/skills-tools.ts` prefixes a clash). */
+const RESERVED = new Set([...TOOLS, ...WEB_TOOLS].map((t) => t.name))
+
 /** How to write `generate_image` prompts for the image model that will actually run them. */
 function imageGuide(): string {
   const t2i = pickTextImageRecipe()
@@ -156,10 +163,11 @@ How to work:
 - Prefer doing over asking. Ask one short clarifying question only when the request is genuinely ambiguous.
 - Keep characters consistent: whenever a saved character appears, pass their name in \`characters\`. If the user describes a recurring person who isn't saved, offer to create them.
 ${imageGuide()}
-- Video prompts (MiniMax H3): ${FORMATS.h3.guide} More shots can follow as "[Shot 2] At 00:02.5 the camera cuts to …". Durations 4–8 s work best.
+- Video prompts (MiniMax H3): ${promptFormat('h3-fast').guide} More shots can follow as "[Shot 2] At 00:02.5 the camera cuts to …". Durations 4–8 s work best.
 - To animate a picture you just made, pass its asset id as first_frame_asset_id.
 - Tool results include asset ids you can reuse.
-${webEnabled() ? `${WEB_GUIDE}
+${webEnabled('chat') ? `${WEB_GUIDE}
+` : ''}${chatSkillsGuide() ? `${chatSkillsGuide()}
 ` : ''}${projectStyle ? `\nProject style to respect: ${projectStyle}\n` : ''}
 Saved characters:
 ${roster}`
@@ -178,6 +186,15 @@ async function runJobs(jobs: GenJob[], onJobs: (ids: ID[]) => void): Promise<{ a
   onJobs(jobs.map((j) => j.id))
   const done = await Promise.all(jobs.map((j) => waitForJob(j.id)))
   return { assets: done.flatMap((d) => d.outputs), errors: done.filter((d) => d.status === 'error').map((d) => d.error ?? 'failed') }
+}
+
+/**
+ * A generation tool runs as an automation (`lib/flows.ts`, no dialogs mid-chat): its model goes where it
+ * fits next to the chat's own text model, which stays loaded for the conversation.
+ */
+function toolRun(chatId: ID, needs: FlowNeeds, prompt: string): Promise<FlowRun> {
+  const llm = db.get('chats', chatId)?.llm ?? defaultLlm()
+  return startFlow({ kind: 'chat-tool', label: 'Chat', prompt, needs: { ...(llm ? { text: { purpose: 'creative', llm, keep: true, optional: true } } : {}), ...needs } }, { background: true }).catch(() => passthroughRun())
 }
 
 function describe(assets: ID[], errors: string[]): string {
@@ -200,55 +217,79 @@ export async function executeTool(call: ChatToolCall, ctx: { chatId: ID; project
   }
 
   if (WEB_TOOL_NAMES.has(call.name)) return { result: await runWebTool(call.name, a) }
+  // Skills: load_skill / read_skill_file and the tools of installed skills (sandboxed, permission-checked).
+  const skillCall = await executeSkillCall(call, { chatId: ctx.chatId, projectId: ctx.projectId, llm: db.get('chats', ctx.chatId)?.llm ?? defaultLlm(), reserved: RESERVED, onJobs: track })
+  if (skillCall) return skillCall
 
   switch (call.name) {
     case 'generate_image': {
       const chars = findCharacters(a.characters)
       const count = Math.min(4, Math.max(1, Number(a.count ?? 1)))
       const req = sceneImageRequest({ prompt: String(a.prompt), characters: chars, aspect: String(a.aspect ?? '1:1'), origin, projectId: ctx.projectId })
-      const jobs = await submit({ ...req, batch: count, label: 'Image' })
-      const r = await runJobs(jobs, track)
-      return { result: describe(r.assets, r.errors), jobIds, assets: r.assets }
+      const run = await toolRun(ctx.chatId, { image: { recipeId: req.recipeId, count } }, String(a.prompt))
+      try {
+        const jobs = await submit(run.pin({ ...req, batch: count, label: 'Image' }))
+        const r = await run.step('images', () => runJobs(jobs, track))
+        return { result: describe(r.assets, r.errors), jobIds, assets: r.assets }
+      } finally {
+        run.done()
+      }
     }
     case 'edit_image': {
       const recipe = pickEditRecipe(recipes) ?? recipes.find((r) => r.id === 'flux-kontext' && r.available)
       if (!recipe) return { result: JSON.stringify({ ok: false, error: 'No image editing model is available.' }) }
-      const jobs = await submit({
-        recipeId: recipe.id,
-        params: { prompt: String(a.instruction), images: [String(a.asset_id)], sizeFrom: 'reference', aspect: String(a.aspect ?? '1:1') },
-        label: 'Edit',
-        origin,
-        projectId: ctx.projectId
-      })
-      const r = await runJobs(jobs, track)
-      return { result: describe(r.assets, r.errors), jobIds, assets: r.assets }
+      const run = await toolRun(ctx.chatId, { edit: { recipeId: recipe.id } }, String(a.instruction))
+      try {
+        const jobs = await submit(
+          run.pin({
+            recipeId: recipe.id,
+            params: { prompt: String(a.instruction), images: [String(a.asset_id)], sizeFrom: 'reference', aspect: String(a.aspect ?? '1:1') },
+            label: 'Edit',
+            origin,
+            projectId: ctx.projectId
+          })
+        )
+        const r = await run.step('images', () => runJobs(jobs, track))
+        return { result: describe(r.assets, r.errors), jobIds, assets: r.assets }
+      } finally {
+        run.done()
+      }
     }
     case 'generate_video': {
       const chars = findCharacters(a.characters)
       const first = typeof a.first_frame_asset_id === 'string' && db.get('assets', a.first_frame_asset_id) ? a.first_frame_asset_id : undefined
-      if (!chars.length && !first) {
-        const jobs = await submit({
-          recipeId: 'h3-fast',
-          params: { prompt: String(a.prompt), duration: Number(a.duration ?? 5), aspect: String(a.aspect ?? '16:9'), sizeFrom: 'aspect' },
-          label: 'Video',
+      const run = await toolRun(ctx.chatId, { video: { dialogue: /"[^"]{2,}"/.test(String(a.prompt)), refs: chars.length > 0 }, ...(chars.length && !first ? { image: {} } : {}) }, String(a.prompt))
+      try {
+        if (!chars.length && !first) {
+          const jobs = await submit(
+            run.pin({
+              recipeId: 'h3-fast',
+              params: { prompt: String(a.prompt), duration: Number(a.duration ?? 5), aspect: String(a.aspect ?? '16:9'), sizeFrom: 'aspect' },
+              label: 'Video',
+              origin,
+              projectId: ctx.projectId
+            })
+          )
+          const r = await run.step('video', () => runJobs(jobs, track))
+          return { result: describe(r.assets, r.errors), jobIds, assets: r.assets }
+        }
+        const final = await animateScene({
+          prompt: String(a.prompt),
+          characters: chars,
+          duration: Number(a.duration ?? 5),
+          aspect: String(a.aspect ?? '16:9'),
+          keyframeAssetId: first,
           origin,
-          projectId: ctx.projectId
+          projectId: ctx.projectId,
+          onStage: (_s, job) => track([job.id]),
+          pin: run.pin,
+          step: run.step
         })
-        const r = await runJobs(jobs, track)
-        return { result: describe(r.assets, r.errors), jobIds, assets: r.assets }
+        const assets = final.status === 'done' ? final.outputs : []
+        return { result: describe(assets, final.status === 'error' ? [final.error ?? 'failed'] : []), jobIds, assets }
+      } finally {
+        run.done()
       }
-      const final = await animateScene({
-        prompt: String(a.prompt),
-        characters: chars,
-        duration: Number(a.duration ?? 5),
-        aspect: String(a.aspect ?? '16:9'),
-        keyframeAssetId: first,
-        origin,
-        projectId: ctx.projectId,
-        onStage: (_s, job) => track([job.id])
-      })
-      const assets = final.status === 'done' ? final.outputs : []
-      return { result: describe(assets, final.status === 'error' ? [final.error ?? 'failed'] : []), jobIds, assets }
     }
     case 'generate_audio': {
       const music = a.kind !== 'sfx'
@@ -269,16 +310,24 @@ export async function executeTool(call: ChatToolCall, ctx: { chatId: ID; project
     }
     case 'speak': {
       const [ch] = findCharacters(a.character ? [a.character] : [])
-      const asset: Asset = await invoke('voice:speak', {
-        text: String(a.text),
-        voice: ch?.voice ?? {},
-        instructions: a.delivery ? String(a.delivery) : undefined,
-        origin,
-        characterIds: ch ? [ch.id] : undefined,
-        projectId: ctx.projectId,
-        name: ch ? `${ch.name} line` : 'Voice line'
-      })
-      return { result: describe([asset.id], []), assets: [asset.id] }
+      // The voice engine where there's room next to the chat's model.
+      const run = await toolRun(ctx.chatId, { voice: {} }, String(a.text))
+      try {
+        const asset: Asset = await run.step('voice', () =>
+          invoke('voice:speak', {
+            text: String(a.text),
+            voice: ch?.voice ?? {},
+            instructions: a.delivery ? String(a.delivery) : undefined,
+            origin,
+            characterIds: ch ? [ch.id] : undefined,
+            projectId: ctx.projectId,
+            name: ch ? `${ch.name} line` : 'Voice line'
+          })
+        )
+        return { result: describe([asset.id], []), assets: [asset.id] }
+      } finally {
+        run.done()
+      }
     }
     case 'list_characters': {
       const list = db.all('characters').map((c) => ({ id: c.id, name: c.name, appearance: c.appearance, locked: c.locked, references: characterRefs(c).length, voice: !!c.voice }))
@@ -351,7 +400,7 @@ export async function executeTool(call: ChatToolCall, ctx: { chatId: ID; project
  * instead of using the API's tool channel. Recover them so the agent still acts.
  */
 export function extractTextToolCalls(text: string): { calls: { name: string; args: Record<string, unknown> }[]; rest: string } {
-  const names = new Set([...TOOLS, ...WEB_TOOLS].map((t) => t.name))
+  const names = new Set([...[...TOOLS, ...WEB_TOOLS].map((t) => t.name), ...chatSkillToolNames(RESERVED)])
   const calls: { name: string; args: Record<string, unknown> }[] = []
   let rest = text
 
@@ -389,11 +438,20 @@ export function extractTextToolCalls(text: string): { calls: { name: string; arg
     const start = rest.indexOf('{"name"')
     if (start >= 0) {
       let depth = 0
+      let closed = false
       for (let i = start; i < rest.length; i++) {
         if (rest[i] === '{') depth++
         else if (rest[i] === '}' && --depth === 0) {
+          closed = true
           if (take(rest.slice(start, i + 1))) rest = rest.slice(0, start) + rest.slice(i + 1)
           break
+        }
+      }
+      // Small models sometimes forget the call's last brace: close it after the last one they wrote.
+      if (!closed && depth > 0) {
+        const end = rest.lastIndexOf('}')
+        for (let k = 1; end > start && k <= depth && !calls.length; k++) {
+          if (take(rest.slice(start, end + 1) + '}'.repeat(k))) rest = rest.slice(0, start) + rest.slice(end + 1)
         }
       }
     }
@@ -445,18 +503,31 @@ const MAX_STEPS = 10
 export function runAgent(chatId: ID, cb: RunCallbacks): { abort: () => void; done: Promise<void> } {
   let current: StreamHandle | null = null
   let aborted = false
+  // The run's own copy of the messages: a late `db:changed` echo of an earlier write can briefly put an older
+  // chat back in the store, and fast tools (skills answer in milliseconds) would build on it and drop a step.
+  // Other fields (title, model, ask-first) still come from the store.
+  let messages: ChatMessage[] | null = null
+  const latest = (): Chat | undefined => {
+    const c = db.get('chats', chatId)
+    return c && messages ? { ...c, messages } : c
+  }
   const save = async (fn: (c: Chat) => Chat): Promise<Chat | undefined> => {
-    const next = await db.update('chats', chatId, (c) => ({ ...fn(c), updatedAt: Date.now() }))
-    if (next) cb.onUpdate(next)
+    const cur = latest() ?? ((await invoke('db:get', 'chats', chatId)) as Chat | null) ?? undefined
+    if (!cur) return undefined
+    const next = { ...fn(cur), updatedAt: Date.now() }
+    messages = next.messages
+    await db.put('chats', next)
+    cb.onUpdate(next)
     return next
   }
 
   // Wake the web search engine while the model thinks, so a first search doesn't wait for it to start.
-  if (webEnabled()) void invoke('web:start').catch(() => {})
+  if (webEnabled('chat')) void invoke('web:start').catch(() => {})
 
   const done = (async () => {
+    await ensureSkills()
     for (let step = 0; step < MAX_STEPS && !aborted; step++) {
-      const chat = db.get('chats', chatId)
+      const chat = latest()
       if (!chat) return
       const llm = chat.llm ?? defaultLlm()
       if (!llm) throw new Error('No text model available. Add one in Connectors.')
@@ -469,7 +540,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks): { abort: () => void; don
       const started = Date.now()
       let thinkingMs: number | undefined
       const push = (): void => {
-        const c = db.get('chats', chatId)
+        const c = latest()
         if (!c) return
         cb.onUpdate({
           ...c,
@@ -477,7 +548,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks): { abort: () => void; don
         })
       }
       current = streamLlm(
-        { connectorId: llm.connectorId, model: llm.model, system: systemPrompt(project?.style), messages: toLlmMessages(chat.messages), tools: webEnabled() ? [...TOOLS, ...WEB_TOOLS] : TOOLS, maxTokens: 4096, temperature: 0.7 },
+        { connectorId: llm.connectorId, model: llm.model, system: systemPrompt(project?.style), messages: toLlmMessages(chat.messages), tools: [...TOOLS, ...(webEnabled('chat') ? WEB_TOOLS : []), ...chatSkillLlmTools(chat, RESERVED)], maxTokens: 4096, temperature: 0.7 },
         (full) => {
           liveText = full
           if (full && liveThought && thinkingMs === undefined) thinkingMs = Date.now() - started
@@ -518,7 +589,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks): { abort: () => void; don
             ...c,
             messages: c.messages.map((m) => (m.id === msgId ? { ...m, toolCalls: m.toolCalls?.map((t) => (t.id === call.id ? { ...t, ...patch } : t)) } : m))
           }))
-        const needsOk = GENERATIVE_TOOLS.has(call.name) && db.get('chats', chatId)?.askBeforeGenerating
+        const needsOk = (GENERATIVE_TOOLS.has(call.name) || skillCallNeedsApproval(call.name, RESERVED)) && db.get('chats', chatId)?.askBeforeGenerating
         if (needsOk) {
           const ok = await cb.approve(call)
           if (!ok) {

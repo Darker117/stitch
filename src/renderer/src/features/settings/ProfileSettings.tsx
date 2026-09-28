@@ -4,7 +4,9 @@ import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { ImagePlus, Trash2, WandSparkles } from 'lucide-react'
 import { create } from 'zustand'
-import { defaultLlm } from '@/lib/llm'
+import { isFlowCanceled, withFlow } from '@/lib/flows'
+import { defaultLlm, type LlmChoice } from '@/lib/llm'
+import { promptFormat } from '@/lib/prompt-format'
 import { errorText, fileUrl, streamLlm } from '@/lib/api'
 import { sceneImageRequest } from '@/lib/characters'
 import { ease, spring } from '@/lib/motion'
@@ -21,8 +23,8 @@ import { toast } from '@/stores/toast'
 /** The avatar job outlives the settings page, so its state lives here. */
 const useAvatarJob = create<{ jobId?: string; running: boolean }>(() => ({ running: false }))
 
-async function describeLook(name: string, personality: string): Promise<string> {
-  const llm = defaultLlm()
+async function describeLook(name: string, personality: string, model?: LlmChoice): Promise<string> {
+  const llm = model ?? defaultLlm()
   const fallback = `${name || 'an adventurer'}, ${personality || 'friendly and curious'}`
   if (!llm) return fallback
   try {
@@ -43,17 +45,24 @@ async function generateAvatar(look: string, name: string, personality: string): 
   if (useAvatarJob.getState().running) return
   useAvatarJob.setState({ running: true, jobId: undefined })
   try {
-    const subject = look.trim() || (await describeLook(name, personality))
-    const req = sceneImageRequest({ prompt: `Portrait avatar of ${subject}. Head and shoulders, centred, looking at the camera, soft cinematic light, clean simple background.`, characters: [], aspect: '1:1' })
-    req.label = 'Profile avatar'
-    const [job] = await useGen.getState().submit(req)
-    useAvatarJob.setState({ jobId: job.id })
-    const done = await waitForJob(job.id)
+    // An automation (lib/flows.ts): the look's words pick the image family, and the text and image models
+    // are placed where they fit.
+    const intent = look.trim() || personality
+    const done = await withFlow({ kind: 'profile-avatar', label: 'Profile avatar', prompt: intent, needs: { ...(look.trim() ? {} : { text: { purpose: 'creative' as const, context: 1024 } }), image: { intent } } }, async (run) => {
+      const subject = look.trim() || (await run.step('text', () => describeLook(name, personality, run.llm)))
+      // The plan's pick when it reads a sentence like this one (natural language or Anima), else Automatic.
+      const pick = run.image && ['natural', 'anima'].includes(promptFormat(run.image.recipeId, run.image.model).format) ? run.image : undefined
+      const req = sceneImageRequest({ prompt: `Portrait avatar of ${subject}. Head and shoulders, centred, looking at the camera, soft cinematic light, clean simple background.`, characters: [], aspect: '1:1', recipeId: pick?.recipeId, extraParams: pick?.model ? { model: pick.model } : undefined })
+      req.label = 'Profile avatar'
+      const [job] = await useGen.getState().submit(run.pin(req))
+      useAvatarJob.setState({ jobId: job.id })
+      return run.step('images', () => waitForJob(job.id))
+    })
     if (done.status !== 'done' || !done.outputs?.[0]) throw new Error(done.error ?? 'The image model returned nothing')
     await useSettings.getState().update({ persona: { avatarAssetId: done.outputs[0] } })
     toast.success('New avatar ready')
   } catch (err) {
-    toast.error('Couldn’t generate an avatar', errorText(err))
+    if (!isFlowCanceled(err)) toast.error('Couldn’t generate an avatar', errorText(err))
   } finally {
     useAvatarJob.setState({ running: false, jobId: undefined })
   }

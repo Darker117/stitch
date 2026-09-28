@@ -6,11 +6,13 @@ import { create } from 'zustand'
 import type { Adventure, Character, GenJob, ID, Scenario } from '@shared/types'
 import { errorText } from '@/lib/api'
 import { pickTextImageRecipe, sceneImageRequest } from '@/lib/characters'
+import { isFlowCanceled } from '@/lib/flows'
 import type { LlmChoice } from '@/lib/llm'
 import { db } from '@/stores/db'
 import { isActive, useGen, waitForJob } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { coverPrompt, type StoryInfo } from './ai'
+import { textOf, withStoryRun } from './story-characters'
 
 export interface CoverTarget {
   collection: 'scenarios' | 'adventures'
@@ -83,14 +85,22 @@ export async function generateCover(t: CoverTarget, opts: { info?: StoryInfo; st
     if (!doc) throw new Error('The story no longer exists.')
     if (!pickTextImageRecipe()) throw new Error('No image model is available. Start ComfyUI and check Connectors.')
     const info = opts.info ?? storyInfoOf(doc)
-    const prompt = await coverPrompt(info, opts.llm, opts.steer)
-    // Locked characters named in the prompt keep their faces on the cover.
-    const characters = info.cards
-      .map((c) => (c.characterId ? db.get('characters', c.characterId) : undefined))
-      .filter((c): c is Character => !!c && prompt.toLowerCase().includes(c.name.toLowerCase()))
-      .slice(0, 2)
-    const req = sceneImageRequest({ prompt, characters, aspect: '16:9', projectId: doc.projectId, origin: { type: originType(t), id: t.id, sub: 'cover' } })
-    const [job] = await useGen.getState().submit({ ...req, label: `Cover · ${doc.title || 'Story'}` })
+    // Under the story's automation plan (lib/flows.ts): the prompt writer and the painter placed together.
+    const job = await withStoryRun({ kind: t.collection, id: t.id }, false, async (run) => {
+      const prompt = await run.step('text', () => coverPrompt(info, opts.llm ?? textOf(run, doc), opts.steer))
+      // Locked characters named in the prompt keep their faces on the cover.
+      const characters = info.cards
+        .map((c) => (c.characterId ? db.get('characters', c.characterId) : undefined))
+        .filter((c): c is Character => !!c && prompt.toLowerCase().includes(c.name.toLowerCase()))
+        .slice(0, 2)
+      const req = sceneImageRequest({ prompt, characters, aspect: '16:9', projectId: doc.projectId, origin: { type: originType(t), id: t.id, sub: 'cover' } })
+      const [queued] = await run.hold(
+        'images',
+        () => useGen.getState().submit(run.pin({ ...req, label: `Cover · ${doc.title || 'Story'}` })),
+        (j) => (j[0] ? waitForJob(j[0].id) : undefined)
+      )
+      return queued
+    })
     setWriting(k, false)
     void waitForJob(job.id)
       .then((done) => {
@@ -99,6 +109,8 @@ export async function generateCover(t: CoverTarget, opts: { info?: StoryInfo; st
       .catch(() => {})
     return job
   } catch (err) {
+    // Cancelled at its automation plan: nothing to report.
+    if (isFlowCanceled(err)) return undefined
     if (!opts.quiet) toast.error('Could not generate a cover', errorText(err))
     else throw err
     return undefined

@@ -8,6 +8,7 @@ import { fileUrl, invoke } from '@/lib/api'
 import { db } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
 import { cardKeys } from './context'
+import { playerCharacter } from './player'
 import { isPlayerAction, playerLine } from './text'
 import { dialogueSegments, hasVoice } from './voices'
 
@@ -56,7 +57,7 @@ export function storyPeople(adv: Adventure): Person[] {
     }
     out.push({ name: c?.name ?? card.name, keys, characterId: c?.id, cardId: card.id, character: c ?? pseudo(`card:${card.id}`, card.name, card.entry) })
   }
-  const pc = adv.player.characterId ? db.get('characters', adv.player.characterId) : undefined
+  const pc = playerCharacter(adv)
   const pname = adv.player.name?.trim() || pc?.name || 'You'
   out.push({ name: pname, keys: [pname.toLowerCase()].filter((k) => k !== 'you'), characterId: pc?.id, player: true, character: pc ?? pseudo('player', pname, adv.player.persona ?? '') })
   return out

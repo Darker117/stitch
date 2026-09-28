@@ -10,6 +10,7 @@ import {
   FlaskConical,
   ImageIcon,
   Mic,
+  Puzzle,
   MousePointerClick,
   ScanSearch,
   ShieldCheck,
@@ -39,10 +40,12 @@ import { CastList, StoryCharactersPanel } from '../components/cast'
 import { PlotComponentsEditor, PlotCard } from '../components/plot'
 import { StoryDetails } from '../components/details'
 import { AdventureScripts } from '../components/scripts/AdventureScripts'
+import { StorySkillsPanel } from '@/features/skills/StorySkills'
 import type { StoryChange } from '../hooks'
 import { TEXT_STYLES, THEMES, type ThemeDef } from '../themes'
 import { Accordion } from './bits'
 import { StoryModelSettings } from './ModelSettings'
+import { PlayerChoice } from './PlayerChoice'
 import { InstallMissingButton } from '../../models/install'
 import { AspectPicker } from '../../generate/params'
 
@@ -142,18 +145,23 @@ function AdventureTab({
               onExportBackup={() => void adventureBackupJson(adv).then((json) => saveFile(adv.title || 'adventure', json, 'json'))}
               onExportText={() => void saveFile(adv.title || 'adventure', `${adv.title}\n\n${storyText(adv.actions)}\n`, 'txt')}
               extra={
-                <div className="flex items-center gap-3 rounded-2xl border border-line bg-grad-soft p-4">
-                  <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-white/10 text-fg">
-                    <Clapperboard className="size-4.5" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[13px] font-semibold">Send to Studio</div>
-                    <div className="text-[11.5px] leading-snug text-fg-2">{mediaCount ? `Build a timeline from ${mediaCount} image${mediaCount === 1 ? '' : 's'}, clips and narration.` : 'See, Animate or Narrate some turns first.'}</div>
+                <>
+                  <Field label="You play as" help="Yourself (your profile), one of your characters or the story’s own hero. Switch any time — the next turn, scenes and voices follow.">
+                    <PlayerChoice adv={adv} onPlayer={(p) => change((cur) => ({ player: { ...cur.player, ...p } }))} onCards={(fn) => change((cur) => ({ cards: fn(cur.cards) }))} />
+                  </Field>
+                  <div className="flex items-center gap-3 rounded-2xl border border-line bg-grad-soft p-4">
+                    <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-white/10 text-fg">
+                      <Clapperboard className="size-4.5" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[13px] font-semibold">Send to Studio</div>
+                      <div className="text-[11.5px] leading-snug text-fg-2">{mediaCount ? `Build a timeline from ${mediaCount} image${mediaCount === 1 ? '' : 's'}, clips and narration.` : 'See, Animate or Narrate some turns first.'}</div>
+                    </div>
+                    <Button size="sm" variant="primary" disabled={!mediaCount} loading={studioBusy} onClick={onStudio}>
+                      Send
+                    </Button>
                   </div>
-                  <Button size="sm" variant="primary" disabled={!mediaCount} loading={studioBusy} onClick={onStudio}>
-                    Send
-                  </Button>
-                </div>
+                </>
               }
             />
           )}
@@ -400,6 +408,10 @@ function AiModelsTab({ adv, set, model, onModel, onInspect }: { adv: Adventure; 
 
       <Accordion title="Scenes while playing" icon={<ImageIcon />} aside={auto.see || auto.clips ? <Badge tone="accent">{auto.see && auto.clips ? 'Stills + clips' : auto.see ? 'Stills' : 'Clips'}</Badge> : undefined}>
         <ScenesSection s={s} set={set} />
+      </Accordion>
+
+      <Accordion title="Story skills" icon={<Puzzle />}>
+        <StorySkillsPanel adventureId={adv.id} />
       </Accordion>
 
       <Accordion title="Narration" icon={<Mic />}>

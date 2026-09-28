@@ -1,6 +1,7 @@
 // Web search for text models: the SearXNG bundled with Stitch (on the PC, and inside the phone app)
 // behind two tools any chat model can call — `web_search` and `open_page`.
 import type { LlmTool } from '@shared/ipc'
+import { db } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
 import { invoke } from './api'
 
@@ -32,9 +33,10 @@ export const WEB_TOOLS: LlmTool[] = [
 
 export const WEB_TOOL_NAMES = new Set(WEB_TOOLS.map((t) => t.name))
 
-/** Settings → Skills → Web search: are the tools on? */
-export function webEnabled(): boolean {
-  return useSettings.getState().settings?.web?.enabled !== false
+/** Settings → Skills → Web search: are the tools on (and not switched off for this area of the built-in skill)? */
+export function webEnabled(area?: 'chat' | 'composer'): boolean {
+  if (useSettings.getState().settings?.web?.enabled === false) return false
+  return !area || !db.get('skills', 'web-search')?.areaOff?.includes(area)
 }
 
 /** System-prompt lines that teach a model when to reach for the web. */

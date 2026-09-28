@@ -6,6 +6,7 @@ import { db } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
 import { defaultSettings } from './defaults'
 import { fill, fillCards, fillPlot, findPrompts } from './placeholders'
+import { playerFields, playerMode, playerUnchosen, wantsPlayerChoice, withoutCastMember, type StartPlayer } from './player'
 import { scenarioRefsForAdventure } from './scripts/library'
 
 export function action(type: StoryAction['type'], text: string, extra?: Partial<StoryAction>): StoryAction {
@@ -44,17 +45,27 @@ export function scenarioTexts(s: Pick<Scenario, 'opening' | 'plot' | 'cards'>): 
   return [s.opening, s.plot.aiInstructions, s.plot.plotEssentials, s.plot.authorsNote, ...s.cards.map((c) => c.entry)]
 }
 
-/** Does starting this scenario need player input first? */
-export function needsSetup(s: Scenario): boolean {
+/** Does the scenario itself ask the player something first (choices, character creator, `${…}` questions)? */
+export function scenarioNeedsSetup(s: Scenario): boolean {
   if (s.openingType === 'multipleChoice' && s.choices.length) return true
   if (s.openingType === 'characterCreator') return true
   return findPrompts(scenarioTexts(s)).length > 0
 }
 
-/** Create and persist an adventure. If the scenario needs no setup, it's ready to play. */
+/**
+ * Does starting this scenario need player input first? The scenario's own questions, or — for an
+ * adventure that hasn't chosen yet — who the player plays (yourself, one of your characters, the story's hero).
+ */
+export function needsSetup(s: Scenario, adv?: Pick<Adventure, 'player'>): boolean {
+  return scenarioNeedsSetup(s) || (!!adv && playerUnchosen(adv))
+}
+
+/** Create and persist an adventure. If nothing needs asking first, it's ready to play. */
 export async function startAdventure(scenario: Scenario): Promise<Adventure> {
   const now = Date.now()
   const settings = useSettings.getState().settings
+  // The start flow asks who to play when there's a choice (the user has characters) or it runs anyway.
+  const ask = scenarioNeedsSetup(scenario) || (await wantsPlayerChoice())
   const adv: Adventure = {
     id: nanoid(10),
     scenarioId: scenario.id,
@@ -71,7 +82,8 @@ export async function startAdventure(scenario: Scenario): Promise<Adventure> {
     actions: [],
     redo: [],
     memories: [],
-    player: { name: settings?.userName ?? 'You', persona: settings?.persona?.personality?.trim() || undefined, choices: {} },
+    // Yourself unless the start flow asks (then `as` stays unset until the player chooses).
+    player: { name: settings?.userName ?? 'You', ...(ask ? {} : { as: 'persona' as const }), persona: settings?.persona?.personality?.trim() || undefined, choices: {} },
     settings: {
       ...defaultSettings(scenario.contentRating),
       ...(settings?.defaultLlm ? { llm: settings.defaultLlm } : {}),
@@ -83,7 +95,7 @@ export async function startAdventure(scenario: Scenario): Promise<Adventure> {
     scripts: scenarioRefsForAdventure(scenario),
     scriptState: {}
   }
-  const ready = needsSetup(scenario) ? adv : finalizeAdventure(adv, scenario, {})
+  const ready = ask ? adv : finalizeAdventure(adv, scenario, {})
   await db.put('adventures', ready)
   return ready
 }
@@ -91,24 +103,38 @@ export async function startAdventure(scenario: Scenario): Promise<Adventure> {
 /**
  * Apply the resolved scenario (after choices), placeholder answers and
  * character-creator values; the opening becomes the first action.
+ * `player`: who the start flow says the user plays (or, from older callers, just a name).
  */
-export function finalizeAdventure(adv: Adventure, resolved: Scenario, values: Record<string, string>, playerName?: string): Adventure {
+export function finalizeAdventure(adv: Adventure, resolved: Scenario, values: Record<string, string>, player?: string | StartPlayer): Adventure {
   const opening = fill(resolved.opening, values).trim()
   const choices: Record<string, string> = {}
   for (const [k, v] of Object.entries(values)) if (k.startsWith('character.') && v) choices[k] = v
-  const name = playerName?.trim() || values['character.name'] || adv.player.name
   const isMenuOnly = resolved.openingType === 'multipleChoice'
   const cards = fillCards(resolved.cards, values)
   // Cast members added before setup finished stay in the story.
   const cast = adv.cards.filter((c) => c.cast && c.characterId && !cards.some((x) => x.characterId === c.characterId))
+  let next: Adventure['player']
+  let joined = [...cards, ...cast]
+  if (typeof player === 'object') {
+    // Yourself / one of your characters / the story's hero — the hero keeps the creator's name.
+    const fields = playerFields(player.as === 'story' ? { ...player, name: player.name || values['character.name'] || '' } : player)
+    next = { ...adv.player, ...fields, choices }
+    // The character you play isn't also on the cast (cards the scenario wrote about them stay).
+    if (fields.characterId) joined = withoutCastMember(joined, fields.characterId)
+  } else {
+    const name = player?.trim() || values['character.name'] || adv.player.name
+    // A character-creator hero isn't the user, so their profile personality no longer applies.
+    next = { ...adv.player, name, persona: name === adv.player.name ? adv.player.persona : undefined, choices }
+  }
+  // Without a choice made (nothing was asked), the user plays as themselves.
+  if (!next.as) next.as = playerMode(next)
   return {
     ...adv,
     coverAssetId: adv.coverAssetId ?? resolved.coverAssetId,
     plot: fillPlot(resolved.plot, values),
-    cards: [...cards, ...cast],
+    cards: joined,
     actions: opening && !isMenuOnly ? [action('start', opening)] : [],
-    // A character-creator hero isn't the user, so their profile personality no longer applies.
-    player: { ...adv.player, name, persona: name === adv.player.name ? adv.player.persona : undefined, choices },
+    player: next,
     updatedAt: Date.now(),
     lastPlayedAt: Date.now()
   }

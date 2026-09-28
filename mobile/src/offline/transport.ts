@@ -49,14 +49,14 @@ function emit(ch: DbChange): void {
 function listDocs(col: unknown): unknown[] {
   if (!isMirrored(col)) return []
   if (col === 'assets') return [...overlayList('assets'), ...localAssets()]
-  if (col === 'connectors') return mirror.list('connectors')
+  if (col === 'connectors' || col === 'skills') return mirror.list(col)
   return overlayList(col)
 }
 
 function getDoc(col: unknown, id: string): unknown {
   if (!isMirrored(col)) return null
   if (col === 'assets') return localAsset(id) ?? overlayGet('assets', id)
-  if (col === 'connectors') return mirror.get('connectors', id) ?? null
+  if (col === 'connectors' || col === 'skills') return mirror.get(col, id) ?? null
   return overlayGet(col, id)
 }
 

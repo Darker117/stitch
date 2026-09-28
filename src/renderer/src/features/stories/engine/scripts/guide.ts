@@ -59,7 +59,8 @@ Sections without content are omitted. AI Instructions are sent separately (syste
 - \`log(...values)\` / \`console.log(...)\`: write to the script log.
 
 ## Limits
-- About 1.5 seconds per script per hook; longer runs are killed. Keep loops bounded.
+- Hooks should finish in well under a second; runs past 4 seconds are killed. Keep loops bounded.
+- Story cards a script creates are triggered by their keys only (not their title), as in AI Dungeon.
 - No network, timers, storage, workers, import() or eval tricks: fetch, XMLHttpRequest, setTimeout and friends do not exist.
 - Wrap risky parsing in try/catch. A script that throws is skipped for that hook and its changes are discarded.
 - Keep \`state\` small (well under 40 KB of JSON) and namespaced, e.g. \`state.myScript = state.myScript ?? { turns: 0 }\`.

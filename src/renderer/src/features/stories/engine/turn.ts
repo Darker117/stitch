@@ -9,7 +9,8 @@ import { db } from '@/stores/db'
 import { extractMemories, summarize } from './ai'
 import { buildContext, type ContextResult, type ScriptedInput } from './context'
 import { NoModelError, storyModel } from './llm'
-import { runContextScripts, scriptMemory } from './scripts/play'
+import { applyPrefill, hideLeadingBlock, prefillSupported, type ReplyPrefill } from './scripts/format'
+import { hasScriptHook, runContextScripts, scriptMemory } from './scripts/play'
 import { cleanOutput, contextLine, isAiAction, streamingDisplay } from './text'
 import { nanoid } from 'nanoid'
 
@@ -53,11 +54,14 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
   const canThink = conn?.category === 'llm' && reasoningOptions(conn.kind, conn.models?.find((m) => m.id === llm.model)).length > 1
   const s = adv.settings
   let sent: Pick<ScriptedInput, 'system' | 'messages' | 'tokens'>
+  // A script asked for a reply that starts a set way (Inner Self's thought block): the model continues it.
+  let prefill: ReplyPrefill | undefined
+  const messages = () => (prefill ? [...sent.messages, { role: 'assistant' as const, content: prefill.text }] : sent.messages)
   const request = (extra: number) => ({
     connectorId: llm.connectorId,
     model: llm.model,
     system: sent.system,
-    messages: sent.messages,
+    messages: messages(),
     maxTokens: s.responseLength + extra,
     temperature: s.temperature,
     topP: s.topP,
@@ -83,20 +87,33 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
     const scripted = await runContextScripts(adv.id, history, ctx)
     if (scripted) sent = scripted
     if (aborted) throw new Error('Stopped')
-    handle = streamLlm(request(!(canThink && s.reasoning === 'off') && isReasoner(llm.model) ? 1536 : 0), (full) => onText(streamingDisplay(full)), onReason)
+    if (scripted?.prefill && conn?.category === 'llm') {
+      // Prefilling skips a thinking model's reasoning, so only when the model won't think first.
+      const def = conn.models?.find((m) => m.id === llm.model)?.reasoning?.default
+      const thinking = canThink && s.reasoning ? s.reasoning !== 'off' : def ? def !== 'off' : isReasoner(llm.model)
+      if (prefillSupported(conn.kind, thinking)) prefill = scripted.prefill
+    }
+    // While output scripts run, a leading script block (e.g. Inner Self's thought) stays hidden: the Output hook removes it.
+    const hideBlock = !!scripted && hasScriptHook(adv, 'output')
+    const display = (full: string): string => {
+      const t = streamingDisplay(prefill ? prefill.text + full : full)
+      return hideBlock ? hideLeadingBlock(t) : t
+    }
+    handle = streamLlm(request(!(canThink && s.reasoning === 'off') && isReasoner(llm.model) ? 1536 : 0), (full) => onText(display(full)), onReason)
     // Record exactly what was sent, for Inspect Input.
     void db.patch('adventures', adv.id, {
-      lastInput: { system: sent.system, messages: sent.messages, tokens: sent.tokens, droppedCards: ctx.droppedCards }
+      lastInput: { system: sent.system, messages: messages(), tokens: sent.tokens, droppedCards: ctx.droppedCards }
     })
     let r = await handle.done
     // Thinking used up the whole budget: try once more with room for the reply.
     if (!cleanOutput(r.text).trim() && r.reasoning && !aborted) {
-      handle = streamLlm(request(2048), (full) => onText(streamingDisplay(full)), onReason)
+      handle = streamLlm(request(2048), (full) => onText(display(full)), onReason)
       r = await handle.done
     }
-    const text = cleanOutput(r.text, { raw: s.rawOutput })
+    const raw = applyPrefill(prefill, r.text)
+    const text = cleanOutput(raw, { raw: s.rawOutput })
     if (!text) throw new Error('The model returned an empty reply. Try Retry, or raise the response length.')
-    return { text, raw: r.text, reasoning: r.reasoning, llm, context: ctx }
+    return { text, raw, reasoning: r.reasoning, llm, context: ctx }
   })()
   return {
     done,

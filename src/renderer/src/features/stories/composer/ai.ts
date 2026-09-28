@@ -6,6 +6,7 @@ import type { LlmConnector } from '@shared/types'
 import { streamLlm } from '@/lib/api'
 import { defaultLlm, type LlmChoice } from '@/lib/llm'
 import { runWebTool, webEnabled } from '@/lib/web'
+import { ensureSkills, withSkillPrompts } from '@/lib/skills'
 import { db } from '@/stores/db'
 import { NoModelError } from '../engine/llm'
 import { stripThinking } from '../engine/text'
@@ -50,10 +51,12 @@ export async function run(req: RunReq, opts: RunOpts = {}): Promise<{ text: stri
   const llm = opts.llm ?? defaultLlm()
   if (!llm) throw new NoModelError()
   if (opts.signal?.aborted) throw new AbortedError()
+  await ensureSkills()
   const messages: LlmMessage[] = req.messages ?? [{ role: 'user', content: req.prompt ?? '' }]
   const once = async (json: boolean, maxTokens: number): Promise<{ text: string; reasoning?: string }> => {
     const h = streamLlm(
-      { connectorId: llm.connectorId, model: llm.model, system: req.system, messages, maxTokens, temperature: req.temperature ?? 0.85, json },
+      // Composer skills the user turned on (a card rubric, a house style…) — `lib/skills.ts`.
+      { connectorId: llm.connectorId, model: llm.model, system: withSkillPrompts(req.system, 'composer'), messages, maxTokens, temperature: req.temperature ?? 0.85, json },
       (full) => opts.onText?.(stripThinking(full)),
       (r) => opts.onReasoning?.(r)
     )
@@ -462,7 +465,7 @@ export async function composeTurn(
     ...history.slice(-10).map((m) => ({ role: m.role, content: m.text.slice(0, 1500) }) as LlmMessage),
     { role: 'user', content: userText }
   ]
-  const web = webEnabled()
+  const web = webEnabled('composer')
   const stream = { ...opts, onText: (full: string) => opts.onReply?.(partialString(full, 'reply') ?? '') }
   const looked = `${composerSystem(d, focus)}\n\nYou looked this up on the web for the user. Use the facts that help (in your own words, consistent with the story) and say briefly what you found.`
   const withResults = (found: Research): LlmMessage[] => [...messages, { role: 'user', content: `${found.text}\n\nNow answer my message above with the JSON object.` }]

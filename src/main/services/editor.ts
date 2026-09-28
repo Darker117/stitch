@@ -18,6 +18,7 @@ import { db } from '../store'
 import { newAssetPath, probeMedia, registerAsset } from './assets'
 import { detectFfmpeg } from './system'
 import { registerStoryFrames } from './story-frames'
+import { registerStudioFrames } from './studio-frames'
 
 // ─── Filter graph ────────────────────────────────────────────────────────────
 
@@ -129,13 +130,18 @@ export async function planExport(
       const fi = Math.min(clip.fadeIn ?? 0, dur / 2)
       const fo = Math.min(clip.fadeOut ?? 0, dur / 2)
       const f: string[] = []
-      if (asset.kind === 'video') f.push(`trim=duration=${n(dur)}`, 'setpts=PTS-STARTPTS', `fps=${fps}`)
+      // eof_action=pass keeps the last frame up to the clip's end: a 24 fps clip on a 30 fps timeline would
+      // otherwise leave its final 30 fps frame black (a flash at every cut, e.g. an extension's seamless join).
+      if (asset.kind === 'video') f.push(`trim=duration=${n(dur)}`, 'setpts=PTS-STARTPTS', `fps=${fps}:eof_action=pass`)
       f.push(fit)
       if (fi > 0 || fo > 0) {
         f.push('format=yuva420p')
         if (fi > 0) f.push(`fade=t=in:st=0:d=${n(fi)}:alpha=1`)
         if (fo > 0) f.push(`fade=t=out:st=${n(dur - fo)}:d=${n(fo)}:alpha=1`)
       }
+      // Hold the last frame a little past the clip's end: frames rarely sit on the timeline's frame grid, and a layer
+      // that runs out before its enable window closes shows the black base for a frame at the cut.
+      f.push(`tpad=stop_mode=clone:stop_duration=${n(2 / fps)}`)
       f.push(`setpts=PTS-STARTPTS+${n(s)}/TB`)
       chains.push(`[${idx}:v]${f.join(',')}[v${layer}]`)
       chains.push(`[${last}][v${layer}]overlay=enable=${fv(`between(t,${n(s)},${n(e)})`)}:eof_action=pass[c${layer}]`)
@@ -459,4 +465,5 @@ export function registerEditor(): void {
 
   handle('editor:proxy', (assetId) => ensureProxy(assetId))
   registerStoryFrames()
+  registerStudioFrames()
 }

@@ -1,0 +1,329 @@
+// Unit checks for the automated-flow planner (src/main/services/flows/plan.ts) against realistic
+// snapshots: full GPUs, linked PCs, loaded models, intents. Pure — no Electron, no GPUs touched.
+// Run: node scripts/test-flow-planner.mjs
+import { build } from 'esbuild'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const dir = mkdtempSync(join(tmpdir(), 'flow-planner-'))
+const out = join(dir, 'plan.mjs')
+await build({
+  entryPoints: [join(root, 'src/main/services/flows/plan.ts')],
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  outfile: out,
+  alias: { '@shared': join(root, 'src/shared') },
+  logLevel: 'error'
+})
+const { planFlow } = await import(pathToFileURL(out).href)
+rmSync(dir, { recursive: true, force: true })
+
+const GB = 2 ** 30
+const DEFAULTS = { text: 'auto', images: 'auto', voice: 'auto', makeRoom: true, unloadUserModels: false, preferLoaded: true, showPlan: false }
+
+const recipe = (id, name, family, need, extra = {}) => ({ id, name, kind: 'image', mode: 'text', family, available: true, need: need * GB, estSeconds: 15, refs: false, ...extra })
+const RECIPES = [
+  recipe('krea2-t2i', 'Krea 2 Turbo', 'Krea 2', 12, { baseModelMatch: 'krea' }),
+  recipe('qwen21-t2i', 'Qwen Image 2.1', 'Qwen Image', 18, { baseModelMatch: 'qwen' }),
+  recipe('flux2-klein', 'Flux 2 Klein', 'Flux 2', 9, { mode: 'reference', refs: true, baseModelMatch: 'flux\\.2|klein' }),
+  recipe('qwen21-edit', 'Qwen Image 2.1 Edit', 'Qwen Image', 18, { mode: 'reference', refs: true, baseModelMatch: 'qwen' }),
+  recipe('anima-t2i', 'Anima', 'Anima', 6, { baseModelMatch: 'anima' }),
+  recipe('sdxl-checkpoint', 'SDXL checkpoint', 'SDXL', 8, {
+    baseModelMatch: 'sdxl|pony|illustrious|noob',
+    autoModel: 'waiIllustrious_v14.safetensors',
+    choices: [
+      { name: 'waiIllustrious_v14.safetensors', bytes: 6.9 * GB, base: 'Illustrious', need: 8.5 * GB },
+      { name: 'juggernautXL_v9.safetensors', bytes: 6.9 * GB, base: 'SDXL 1.0', need: 8.5 * GB }
+    ]
+  }),
+  { ...recipe('h3-fast', 'FastH3', 'MiniMax H3', 22), kind: 'video', mode: 'first-frame' },
+  { ...recipe('h3-reference', 'H3 reference', 'MiniMax H3', 26), kind: 'video', mode: 'reference', refs: true }
+]
+
+function snap(p = {}) {
+  return {
+    devices: p.devices ?? [
+      { key: 'local:0', label: 'RTX 4090', pc: 'This PC', index: 0, total: 24 * GB, free: 22 * GB, online: true },
+      { key: 'local:1', label: 'RTX 4080', pc: 'This PC', index: 1, total: 16 * GB, free: 15 * GB, online: true }
+    ],
+    holders: p.holders ?? [],
+    texts: p.texts ?? [],
+    defaultLlm: p.defaultLlm,
+    comfy: p.comfy ?? [
+      { connectorId: 'comfy-gpu0', name: 'ComfyUI · RTX 4090', device: 'local:0', online: true, roles: [], busy: 0, reserved: 0 },
+      { connectorId: 'comfy-gpu1', name: 'ComfyUI · RTX 4080', device: 'local:1', online: true, roles: [], busy: 0, reserved: 0 }
+    ],
+    recipes: p.recipes ?? RECIPES,
+    llama: { available: true, autoLoad: true, ctx: 8192, off: [], ...(p.llama ?? {}) },
+    voice: { installed: true, local: true, running: false, busy: false, auto: 0, need: 4.5 * GB, ...(p.voice ?? {}) },
+    ram: p.ram ?? { total: 64 * GB, free: 40 * GB }
+  }
+}
+
+const lms = (model, name, gbs, extra = {}) => ({ connectorId: 'lmstudio', connectorName: 'LM Studio', kind: 'lmstudio', model, name, local: true, path: `C:/Users/x/.lmstudio/models/pub/${model}/${model}.gguf`, bytes: gbs * GB, kvPerToken: 96 * 1024, compute: 0.6 * GB, ...extra })
+
+let failed = 0
+function check(name, cond, plan) {
+  if (cond) console.log(`  ok   ${name}`)
+  else {
+    failed++
+    console.log(`  FAIL ${name}`)
+    if (plan) console.log(JSON.stringify({ summary: plan.summary, text: plan.text, image: plan.image, edit: plan.edit, voice: plan.voice, actions: plan.actions, sequence: plan.sequence, notes: plan.notes }, null, 2))
+  }
+}
+const run = (s, req, cfg = {}) => planFlow(s, req, { ...DEFAULTS, ...cfg }, 'test', 0)
+
+// 1. GPU1 is full with a 14 GB image model in ComfyUI; a 16 GB GGUF (LM Studio) is wanted → llama.cpp on GPU0.
+console.log('Big text model while GPU1 is full with an image model')
+{
+  const s = snap({
+    devices: [
+      { key: 'local:0', label: 'RTX 4090', pc: 'This PC', index: 0, total: 24 * GB, free: 22.5 * GB, online: true },
+      { key: 'local:1', label: 'RTX 4080', pc: 'This PC', index: 1, total: 16 * GB, free: 1.6 * GB, online: true }
+    ],
+    holders: [{ id: 'comfy:comfy-gpu1', kind: 'comfy', label: 'ComfyUI · RTX 4080', on: { 'local:1': 14 * GB }, busy: false, model: 'Krea 2 Turbo', connectorId: 'comfy-gpu1', user: false }],
+    comfy: [
+      { connectorId: 'comfy-gpu0', name: 'ComfyUI · RTX 4090', device: 'local:0', online: true, roles: [], busy: 0, reserved: 0 },
+      { connectorId: 'comfy-gpu1', name: 'ComfyUI · RTX 4080', device: 'local:1', online: true, roles: [], busy: 0, reserved: 14 * GB, last: { recipeId: 'krea2-t2i' } }
+    ],
+    texts: [lms('qwen3-27b', 'Qwen3 27B', 16, { params: 27 })],
+    defaultLlm: { connectorId: 'lmstudio', model: 'qwen3-27b' }
+  })
+  const p = run(s, { kind: 't', needs: { text: { purpose: 'creative' } } })
+  check('text runs through llama.cpp', p.text?.engine === 'llamacpp' && p.text?.connectorId === 'llamacpp', p)
+  check('on GPU0 only', JSON.stringify(p.text?.devices) === '["local:0"]', p)
+  check('LM Studio model rerouted (via)', p.text?.via?.model === 'qwen3-27b', p)
+  check('pins the llama engine', p.actions.some((a) => a.kind === 'llama-pin' && a.devices?.[0] === 'local:0'), p)
+  check('leaves the image model alone', !p.actions.some((a) => a.kind === 'comfy-free'), p)
+
+  const p2 = run(s, { kind: 't', prompt: 'a moody street scene at night', needs: { text: { purpose: 'creative' }, image: { intent: 'a moody street scene at night' } } })
+  check('with images: text on GPU0, images stay on GPU1 where Krea is loaded', p2.text?.devices?.[0] === 'local:0' && p2.image?.device === 'local:1' && p2.image?.loaded, p2)
+  check('images pinned to that ComfyUI', p2.image?.connectorId === 'comfy-gpu1', p2)
+}
+
+// 2. Both GPUs busy.
+console.log('Both GPUs busy')
+{
+  const base = {
+    devices: [
+      { key: 'local:0', label: 'RTX 4090', pc: 'This PC', index: 0, total: 24 * GB, free: 9 * GB, online: true },
+      { key: 'local:1', label: 'RTX 4080', pc: 'This PC', index: 1, total: 16 * GB, free: 1.6 * GB, online: true }
+    ],
+    holders: [
+      { id: 'comfy:comfy-gpu0', kind: 'comfy', label: 'ComfyUI · RTX 4090', on: { 'local:0': 13 * GB }, busy: false, model: 'Qwen Image 2.1', connectorId: 'comfy-gpu0', user: false },
+      { id: 'comfy:comfy-gpu1', kind: 'comfy', label: 'ComfyUI · RTX 4080', on: { 'local:1': 14 * GB }, busy: false, model: 'Krea 2 Turbo', connectorId: 'comfy-gpu1', user: false }
+    ],
+    comfy: [
+      { connectorId: 'comfy-gpu0', name: 'ComfyUI · RTX 4090', device: 'local:0', online: true, roles: [], busy: 0, reserved: 13 * GB, last: { recipeId: 'qwen21-t2i' } },
+      { connectorId: 'comfy-gpu1', name: 'ComfyUI · RTX 4080', device: 'local:1', online: true, roles: [], busy: 0, reserved: 14 * GB, last: { recipeId: 'krea2-t2i' } }
+    ],
+    texts: [lms('qwen3-27b', 'Qwen3 27B', 16, { params: 27 })],
+    defaultLlm: { connectorId: 'lmstudio', model: 'qwen3-27b' }
+  }
+  const req = { kind: 't', needs: { text: { purpose: 'creative' }, image: { intent: 'a castle on a hill' } } }
+  const p = run(snap(base), req)
+  check('make room: frees the idle ComfyUI that isn’t rendering', p.actions.some((a) => a.kind === 'comfy-free' && a.target === 'comfy-gpu0' && a.phase === 'text'), p)
+  check('text lands on the freed GPU', p.text?.devices?.[0] === 'local:0' && p.text?.engine === 'llamacpp', p)
+  check('images on the GPU that has Krea loaded', p.image?.device === 'local:1' && p.image?.loaded, p)
+  const q = run(snap(base), req, { makeRoom: false })
+  check('make room off: nothing is freed', !q.actions.some((a) => ['comfy-free', 'llama-stop', 'lmstudio-unload', 'ollama-unload', 'voice-unload'].includes(a.kind)), q)
+  check('make room off: text on the CPU or partly in RAM, and it says slow', !!q.text?.slow || q.text?.devices?.[0] === 'cpu', q)
+}
+
+// 3. A linked PC with room.
+console.log('Linked PC')
+{
+  const s = snap({
+    devices: [
+      { key: 'local:0', label: 'RTX 4080', pc: 'This PC', index: 0, total: 16 * GB, free: 1.5 * GB, online: true },
+      { key: 'node1:0', label: 'RTX 3090', pc: 'Studio PC', node: 'node1', index: 0, total: 24 * GB, free: 23 * GB, online: true }
+    ],
+    holders: [{ id: 'lmstudio:lmstudio|gemma-27b', kind: 'lmstudio', label: 'Gemma 27B', on: { 'local:0': 14 * GB }, busy: false, model: 'gemma-27b', connectorId: 'lmstudio', user: true }],
+    comfy: [{ connectorId: 'comfy-local', name: 'ComfyUI', device: 'local:0', online: true, roles: [], busy: 0, reserved: 0 }],
+    texts: [lms('qwen3-14b', 'Qwen3 14B', 9, { params: 14 }), { ...lms('gemma-27b', 'Gemma 27B', 14, { params: 27 }), loaded: { holderId: 'lmstudio:lmstudio|gemma-27b' } }],
+    defaultLlm: { connectorId: 'lmstudio', model: 'qwen3-14b' }
+  })
+  const p = run(s, { kind: 't', needs: { text: { purpose: 'creative' } } }, { makeRoom: false })
+  check('text goes to the linked PC’s GPU', p.text?.devices?.[0] === 'node1:0', p)
+  check('says where', /Studio PC/.test(p.text?.where ?? ''), p)
+}
+
+// 4–7. Intent → image model.
+console.log('Intent')
+{
+  const s = snap({})
+  const anime = run(s, { kind: 't', needs: { image: { intent: 'anime girl with silver hair, manga style' } } })
+  check('anime → Anima', anime.image?.recipeId === 'anima-t2i', anime)
+  const noAnima = run(snap({ recipes: RECIPES.filter((r) => r.id !== 'anima-t2i') }), { kind: 't', needs: { image: { intent: 'cel-shaded illustration of a knight' } } })
+  check('illustration without Anima → Illustrious checkpoint', noAnima.image?.recipeId === 'sdxl-checkpoint' && !noAnima.image?.model, noAnima)
+  const photo = run(s, { kind: 't', needs: { image: { intent: 'a photo of an old fisherman, 85mm, bokeh' } } })
+  check('photo → Krea', photo.image?.recipeId === 'krea2-t2i', photo)
+  const photoSdxl = run(snap({ recipes: RECIPES.filter((r) => !['krea2-t2i', 'flux2-klein', 'qwen21-t2i'].includes(r.id)) }), { kind: 't', needs: { image: { intent: 'realistic photo of a chef' } } })
+  check('photo with only SDXL → the photoreal checkpoint', photoSdxl.image?.recipeId === 'sdxl-checkpoint' && /juggernaut/.test(photoSdxl.image?.model ?? ''), photoSdxl)
+  const letters = run(s, { kind: 't', needs: { image: { intent: 'a vintage poster that says "GRAND OPENING"' } } })
+  check('lettering → Qwen Image', letters.image?.recipeId === 'qwen21-t2i', letters)
+  const edit = run(s, { kind: 't', needs: { edit: { intent: 'same person in a red coat' } } })
+  check('references → Qwen Edit', edit.edit?.recipeId === 'qwen21-edit', edit)
+  const mine = run(s, { kind: 't', needs: { image: { intent: 'anime girl', recipeId: 'krea2-t2i' } } })
+  check('the user’s explicit choice wins', mine.image?.recipeId === 'krea2-t2i' && /your choice/.test(mine.image?.reason ?? ''), mine)
+  const loras = run(s, { kind: 't', needs: { image: { intent: 'a portrait', loraBases: ['Illustrious'] } } })
+  check('LoRA family wins', loras.image?.recipeId === 'sdxl-checkpoint', loras)
+}
+
+// Already loaded preference.
+console.log('Already loaded')
+{
+  const s = snap({
+    comfy: [
+      { connectorId: 'comfy-gpu0', name: 'ComfyUI · RTX 4090', device: 'local:0', online: true, roles: [], busy: 0, reserved: 10 * GB, last: { recipeId: 'flux2-klein' } },
+      { connectorId: 'comfy-gpu1', name: 'ComfyUI · RTX 4080', device: 'local:1', online: true, roles: [], busy: 0, reserved: 0 }
+    ]
+  })
+  const p = run(s, { kind: 't', needs: { image: { intent: 'a lighthouse at dusk' } } })
+  check('neutral prompt → the loaded Flux 2 Klein', p.image?.recipeId === 'flux2-klein' && p.image?.loaded && p.image?.connectorId === 'comfy-gpu0', p)
+  const q = run(s, { kind: 't', needs: { image: { intent: 'a lighthouse at dusk' } } }, { preferLoaded: false })
+  check('prefer loaded off → the default family (Krea)', q.image?.recipeId === 'krea2-t2i', q)
+  const r = run(s, { kind: 't', needs: { image: { intent: 'anime lighthouse keeper' } } })
+  check('loaded model that doesn’t fit the intent loses', r.image?.recipeId === 'anima-t2i', r)
+  const st = run(s, { kind: 't', needs: { image: { intent: 'a lighthouse at dusk', stable: true } } })
+  check('stable look ignores what’s loaded', st.image?.recipeId === 'krea2-t2i', st)
+}
+
+// Text for extraction: a small loaded model when it saves real time.
+console.log('Extraction')
+{
+  const small = { ...lms('bonsai-4b', 'Bonsai 4B', 8, { params: 4 }), loaded: { holderId: 'lmstudio:lmstudio|bonsai-4b' } }
+  const holders = [{ id: 'lmstudio:lmstudio|bonsai-4b', kind: 'lmstudio', label: 'Bonsai 4B', on: { 'local:0': 4 * GB, 'local:1': 4 * GB }, busy: false, model: 'bonsai-4b', connectorId: 'lmstudio', user: true }]
+  const big = lms('qwen3-27b', 'Qwen3 27B', 16, { params: 27 })
+  const p = run(snap({ texts: [big, small], holders, defaultLlm: { connectorId: 'lmstudio', model: 'qwen3-27b' } }), { kind: 't', needs: { text: { purpose: 'extract', calls: 3 } } })
+  check('extract → the loaded 4B instead of loading 27B', p.text?.model === 'bonsai-4b' && p.text?.loaded && p.text?.swapped, p)
+  const bigLoaded = { ...big, loaded: { holderId: 'lmstudio:lmstudio|qwen3-27b' } }
+  const h2 = [...holders, { id: 'lmstudio:lmstudio|qwen3-27b', kind: 'lmstudio', label: 'Qwen3 27B', on: { 'local:0': 16 * GB }, busy: false, model: 'qwen3-27b', connectorId: 'lmstudio', user: true }]
+  const q = run(snap({ texts: [bigLoaded, small], holders: h2, defaultLlm: { connectorId: 'lmstudio', model: 'qwen3-27b' } }), { kind: 't', needs: { text: { purpose: 'extract', calls: 3 } } })
+  check('preferred model already loaded → kept', q.text?.model === 'qwen3-27b' && q.text?.loaded, q)
+  const c = run(snap({ texts: [big, small], holders, defaultLlm: { connectorId: 'lmstudio', model: 'qwen3-27b' } }), { kind: 't', needs: { text: { purpose: 'creative' } } })
+  check('creative writing keeps the default model', c.text?.name === 'Qwen3 27B', c)
+  const cloud = run(snap({ texts: [{ connectorId: 'openai', connectorName: 'OpenAI', kind: 'openai', model: 'gpt-5', name: 'GPT-5', local: false }, small], holders, defaultLlm: { connectorId: 'openai', model: 'gpt-5' } }), { kind: 't', needs: { text: { purpose: 'extract' } } })
+  check('a cloud default stays', cloud.text?.engine === 'cloud', cloud)
+  const mine = run(snap({ texts: [big, small], holders }), { kind: 't', needs: { text: { purpose: 'extract', llm: { connectorId: 'lmstudio', model: 'qwen3-27b' } } } })
+  check('explicit text model wins', mine.text?.name === 'Qwen3 27B', mine)
+}
+
+// One GPU: text and images take turns.
+console.log('One GPU, taking turns')
+{
+  const s = snap({
+    devices: [{ key: 'local:0', label: 'RTX 4080', pc: 'This PC', index: 0, total: 16 * GB, free: 3 * GB, online: true }],
+    holders: [{ id: 'comfy:comfy-local', kind: 'comfy', label: 'ComfyUI', on: { 'local:0': 12 * GB }, busy: false, model: 'Krea 2 Turbo', connectorId: 'comfy-local', user: false }],
+    comfy: [{ connectorId: 'comfy-local', name: 'ComfyUI', device: 'local:0', online: true, roles: [], busy: 0, reserved: 12 * GB, last: { recipeId: 'krea2-t2i' } }],
+    texts: [lms('qwen3-14b', 'Qwen3 14B', 9, { params: 14 })],
+    defaultLlm: { connectorId: 'lmstudio', model: 'qwen3-14b' }
+  })
+  const p = run(s, { kind: 't', needs: { text: { purpose: 'extract', calls: 2 }, image: { intent: 'portrait of a knight' } } })
+  check('sequence text → images', JSON.stringify(p.sequence) === '["text","images"]', p)
+  check('ComfyUI freed for the text phase', p.actions.some((a) => a.kind === 'comfy-free' && a.phase === 'text'), p)
+  check('text released before the images', p.actions.some((a) => a.kind === 'text-release' && a.phase === 'images'), p)
+  check('images still use the loaded Krea', p.image?.recipeId === 'krea2-t2i', p)
+}
+
+// A model that stays in use (a story being played): never released, never loaded twice.
+console.log('Kept models')
+{
+  const s = snap({
+    devices: [{ key: 'local:0', label: 'RTX 4080', pc: 'This PC', index: 0, total: 16 * GB, free: 3 * GB, online: true }],
+    holders: [{ id: 'comfy:comfy-local', kind: 'comfy', label: 'ComfyUI', on: { 'local:0': 12 * GB }, busy: false, model: 'Krea 2 Turbo', connectorId: 'comfy-local', user: false }],
+    comfy: [{ connectorId: 'comfy-local', name: 'ComfyUI', device: 'local:0', online: true, roles: [], busy: 0, reserved: 12 * GB, last: { recipeId: 'krea2-t2i' } }],
+    texts: [lms('qwen3-14b', 'Qwen3 14B', 9, { params: 14 })],
+    defaultLlm: { connectorId: 'lmstudio', model: 'qwen3-14b' }
+  })
+  const p = run(s, { kind: 't', needs: { text: { purpose: 'extract', keep: true }, image: { intent: 'portrait of a knight' } } })
+  check('no taking turns (no release of the story model)', !p.sequence && !p.actions.some((a) => a.kind === 'text-release'), p)
+  check('and no second copy through llama.cpp', p.text?.engine !== 'llamacpp', p)
+}
+
+// Hardware pinned in Settings → Automations.
+console.log('Settings → Automations hardware')
+{
+  const s = snap({ texts: [lms('qwen3-14b', 'Qwen3 14B', 9, { params: 14 })], defaultLlm: { connectorId: 'lmstudio', model: 'qwen3-14b' } })
+  const p = run(s, { kind: 't', needs: { text: { purpose: 'creative' }, image: { intent: 'x' } } }, { text: 'local:1', images: 'local:0' })
+  check('text on the chosen GPU', JSON.stringify(p.text?.devices) === '["local:1"]', p)
+  check('images on the chosen GPU', p.image?.device === 'local:0' && p.image?.connectorId === 'comfy-gpu0', p)
+  const cpu = run(s, { kind: 't', needs: { text: { purpose: 'creative' } } }, { text: 'cpu' })
+  check('text on the CPU when asked', cpu.text?.devices?.[0] === 'cpu' && cpu.text?.slow, cpu)
+  const gone = run(s, { kind: 't', needs: { text: { purpose: 'creative' } } }, { text: 'node9:0' })
+  check('a GPU that isn’t there → Auto, with a note', gone.notes.some((n) => /isn't available/.test(n)), gone)
+  const noLlama = run(snap({ ...{ texts: [lms('qwen3-14b', 'Qwen3 14B', 9, { params: 14 })] }, defaultLlm: { connectorId: 'lmstudio', model: 'qwen3-14b' }, llama: { available: false } }), { kind: 't', needs: { text: { purpose: 'creative' } } }, { text: 'local:1' })
+  check('without the llama.cpp engine: LM Studio places it, and the plan says why', noLlama.text?.engine === 'lmstudio' && noLlama.notes.some((n) => /llama\.cpp engine/.test(n)), noLlama)
+}
+
+// Asking before unloading the user's models.
+console.log('Consent')
+{
+  const s = snap({
+    devices: [{ key: 'local:0', label: 'RTX 4080', pc: 'This PC', index: 0, total: 16 * GB, free: 3 * GB, online: true }],
+    holders: [{ id: 'lmstudio:lmstudio|gemma-12b', kind: 'lmstudio', label: 'Gemma 12B', on: { 'local:0': 12 * GB }, busy: false, model: 'gemma-12b', connectorId: 'lmstudio', user: true }],
+    comfy: [{ connectorId: 'comfy-local', name: 'ComfyUI', device: 'local:0', online: true, roles: [], busy: 0, reserved: 0 }],
+    texts: [{ ...lms('gemma-12b', 'Gemma 12B', 8, { params: 12 }), loaded: { holderId: 'lmstudio:lmstudio|gemma-12b' } }],
+    defaultLlm: { connectorId: 'lmstudio', model: 'gemma-12b' }
+  })
+  const req = { kind: 't', needs: { image: { intent: 'a dragon' } } }
+  const p = run(s, req)
+  check('asks before unloading a model the user loaded', p.ask && p.actions.some((a) => a.kind === 'lmstudio-unload' && a.ask), p)
+  const q = run(s, { ...req, consent: 'denied' })
+  check('declined: nothing of theirs is unloaded', !q.ask && !q.actions.some((a) => a.kind === 'lmstudio-unload'), q)
+  const r = run(s, req, { unloadUserModels: true })
+  check('allowed in Settings: unloads without asking', !r.ask && r.actions.some((a) => a.kind === 'lmstudio-unload' && !a.ask), r)
+}
+
+// A model LM Studio spreads over both GPUs: unloading it frees room on both.
+console.log('Spread holders')
+{
+  const s = snap({
+    devices: [
+      { key: 'local:0', label: 'RTX 5060 Ti', pc: 'This PC', index: 0, total: 16 * GB, free: 2 * GB, online: true },
+      { key: 'local:1', label: 'RTX 4080', pc: 'This PC', index: 1, total: 16 * GB, free: 3.5 * GB, online: true }
+    ],
+    holders: [{ id: 'lmstudio:lmstudio|bonsai-4b', kind: 'lmstudio', label: 'Bonsai 4B', on: { 'local:0': 6.8 * GB, 'local:1': 6.1 * GB }, busy: false, model: 'bonsai-4b', connectorId: 'lmstudio', user: true }],
+    comfy: [],
+    texts: [lms('qwen3-14b', 'Qwen3 14B', 9, { params: 14 })],
+    defaultLlm: { connectorId: 'lmstudio', model: 'qwen3-14b' },
+    llama: { available: false }
+  })
+  const p = run(s, { kind: 't', needs: { text: { purpose: 'creative' } } }, { unloadUserModels: true })
+  const unloads = p.actions.filter((a) => a.kind === 'lmstudio-unload')
+  check('one unload covers both GPUs', unloads.length === 1 && Math.abs(unloads[0].bytes - 12.9 * GB) < 0.01 * GB, p)
+  check('and the model fits after it (not slow)', !p.text?.slow, p)
+}
+
+// Voice.
+console.log('Voice')
+{
+  const s = snap({
+    devices: [
+      { key: 'local:0', label: 'RTX 4090', pc: 'This PC', index: 0, total: 24 * GB, free: 2 * GB, online: true },
+      { key: 'local:1', label: 'RTX 4080', pc: 'This PC', index: 1, total: 16 * GB, free: 12 * GB, online: true }
+    ],
+    voice: { auto: 0 }
+  })
+  const p = run(s, { kind: 't', needs: { voice: { design: true } } })
+  check('voice goes where there is room', p.voice?.device === 'local:1', p)
+  check('and the engine is moved there', p.actions.some((a) => a.kind === 'voice-device' && a.devices?.[0] === 'local:1'), p)
+  const cpu = run(s, { kind: 't', needs: { voice: {} } }, { voice: 'cpu' })
+  check('voice on the CPU when asked', cpu.voice?.device === 'cpu', cpu)
+}
+
+// Video.
+console.log('Video')
+{
+  const p = run(snap({}), { kind: 't', needs: { video: { dialogue: true, refs: true } } })
+  check('clips with characters → H3 reference', p.video?.recipeId === 'h3-reference', p)
+  const q = run(snap({}), { kind: 't', needs: { video: { dialogue: true } } })
+  check('clips without references → FastH3', q.video?.recipeId === 'h3-fast', q)
+}
+
+console.log(failed ? `\n${failed} check(s) failed` : '\nAll checks passed')
+process.exit(failed ? 1 : 0)

@@ -2,6 +2,7 @@
 // ComfyUI API graph. Media params arrive already uploaded (ComfyUI input names).
 import type { GenKind, ParamSpec } from '@shared/types'
 import { dims, Graph, h3Frames, out, randomSeed } from './graph'
+import { baseSize, hiresSize } from '@shared/gen-size'
 
 export interface Requirement {
   folder: string
@@ -138,6 +139,531 @@ function withLora(g: Graph, model: [string, number], p: Params): [string, number
 }
 
 // ─── Image recipes ───────────────────────────────────────────────────────────
+//
+// Every image recipe exposes the parameters of Automatic1111's txt2img/img2img tabs that its model
+// family honours, in the Generate page's sections: Sampling (sampler, schedule, steps, CFG, seed and
+// variation seed), Size & batch (exact width × height, batch size), Hires. fix (A1111's options),
+// Refiner (SDXL), Image to image (init image, denoise, inpaint mask) and Advanced (CLIP skip, VAE).
+// Grouped params are also `advanced`, so screens that only know that flag (Studio) stay as they were.
+
+type Link = [string, number]
+
+/** ComfyUI's KSampler samplers, with A1111's names where it has one. */
+const SAMPLERS: [string, string][] = [
+  ['euler', 'Euler'],
+  ['euler_ancestral', 'Euler a'],
+  ['heun', 'Heun'],
+  ['heunpp2', 'Heun++ 2'],
+  ['dpm_2', 'DPM2'],
+  ['dpm_2_ancestral', 'DPM2 a'],
+  ['lms', 'LMS'],
+  ['dpm_fast', 'DPM fast'],
+  ['dpm_adaptive', 'DPM adaptive'],
+  ['dpmpp_2s_ancestral', 'DPM++ 2S a'],
+  ['dpmpp_sde', 'DPM++ SDE'],
+  ['dpmpp_sde_gpu', 'DPM++ SDE (GPU noise)'],
+  ['dpmpp_2m', 'DPM++ 2M'],
+  ['dpmpp_2m_sde', 'DPM++ 2M SDE'],
+  ['dpmpp_2m_sde_gpu', 'DPM++ 2M SDE (GPU noise)'],
+  ['dpmpp_2m_sde_heun', 'DPM++ 2M SDE Heun'],
+  ['dpmpp_2m_sde_heun_gpu', 'DPM++ 2M SDE Heun (GPU noise)'],
+  ['dpmpp_3m_sde', 'DPM++ 3M SDE'],
+  ['dpmpp_3m_sde_gpu', 'DPM++ 3M SDE (GPU noise)'],
+  ['ddpm', 'DDPM'],
+  ['ddim', 'DDIM'],
+  ['uni_pc', 'UniPC'],
+  ['uni_pc_bh2', 'UniPC BH2'],
+  ['lcm', 'LCM'],
+  ['ipndm', 'iPNDM'],
+  ['ipndm_v', 'iPNDM v'],
+  ['deis', 'DEIS'],
+  ['res_multistep', 'Res multistep'],
+  ['res_multistep_ancestral', 'Res multistep a'],
+  ['gradient_estimation', 'Gradient estimation'],
+  ['er_sde', 'ER-SDE'],
+  ['seeds_2', 'SEEDS-2'],
+  ['seeds_3', 'SEEDS-3'],
+  ['sa_solver', 'SA-Solver'],
+  ['sa_solver_pece', 'SA-Solver PECE'],
+  ['exp_heun_2_x0', 'Exp Heun 2 x0'],
+  ['exp_heun_2_x0_sde', 'Exp Heun 2 x0 SDE'],
+  ['euler_cfg_pp', 'Euler CFG++'],
+  ['euler_ancestral_cfg_pp', 'Euler a CFG++'],
+  ['dpmpp_2s_ancestral_cfg_pp', 'DPM++ 2S a CFG++'],
+  ['dpmpp_2m_cfg_pp', 'DPM++ 2M CFG++'],
+  ['res_multistep_cfg_pp', 'Res multistep CFG++'],
+  ['res_multistep_ancestral_cfg_pp', 'Res multistep a CFG++'],
+  ['gradient_estimation_cfg_pp', 'Gradient estimation CFG++'],
+  ['cfgpp_ud10_ab', 'CFG++ UD10 AB']
+]
+
+const SCHEDULERS: [string, string][] = [
+  ['simple', 'Simple'],
+  ['normal', 'Normal'],
+  ['karras', 'Karras'],
+  ['exponential', 'Exponential'],
+  ['sgm_uniform', 'SGM Uniform'],
+  ['ddim_uniform', 'DDIM Uniform'],
+  ['beta', 'Beta'],
+  ['linear_quadratic', 'Linear quadratic'],
+  ['kl_optimal', 'KL Optimal']
+]
+
+const opt = ([value, label]: [string, string]): { value: string; label: string; hint: string } => ({ value, label, hint: value })
+const SAMPLER_OPTIONS = SAMPLERS.map(opt)
+const SCHEDULER_OPTIONS = SCHEDULERS.map(opt)
+/** Flux 2's own resolution-aware schedule. */
+const FLUX2_SCHEDULE = { value: 'flux2', label: 'Flux 2 (resolution-aware)', hint: 'Flux2Scheduler' }
+const SAME = { value: 'same', label: 'Same as first pass' }
+
+/** Hires. fix upscalers: A1111's latent modes (antialiasing only changes shrinking, so those match their plain mode) and pixel resizers. */
+const UPSCALERS: Record<string, { label: string; hint: string; latent?: string; pixel?: string }> = {
+  latent: { label: 'Latent', hint: 'bilinear, in latent space', latent: 'bilinear' },
+  'latent-antialiased': { label: 'Latent (antialiased)', hint: 'bilinear — antialiasing only affects shrinking', latent: 'bilinear' },
+  'latent-bicubic': { label: 'Latent (bicubic)', hint: 'bicubic, in latent space', latent: 'bicubic' },
+  'latent-bicubic-antialiased': { label: 'Latent (bicubic antialiased)', hint: 'bicubic — antialiasing only affects shrinking', latent: 'bicubic' },
+  'latent-nearest': { label: 'Latent (nearest)', hint: 'nearest-exact in ComfyUI', latent: 'nearest-exact' },
+  'latent-nearest-exact': { label: 'Latent (nearest-exact)', hint: 'nearest-exact, in latent space', latent: 'nearest-exact' },
+  'latent-bislerp': { label: 'Latent (bislerp)', hint: 'spherical blend, in latent space', latent: 'bislerp' },
+  lanczos: { label: 'Lanczos', hint: 'resizes the decoded image', pixel: 'lanczos' },
+  nearest: { label: 'Nearest', hint: 'resizes the decoded image', pixel: 'nearest-exact' }
+}
+const UPSCALER_OPTIONS = Object.entries(UPSCALERS).map(([value, u]) => ({ value, label: u.label, hint: u.hint }))
+
+/** An upscale model's factor from its file name (4x-UltraSharp, RealESRGAN_x4plus, 2x_…); 4 when it doesn't say. */
+function modelFactor(name: string): number {
+  const m = /(?:^|[^0-9a-z])([1-8])x(?![0-9])|x([1-8])(?![0-9])/i.exec(baseName(name))
+  return m ? Number(m[1] ?? m[2]) : 4
+}
+
+const adv = (s: ParamSpec): ParamSpec => ({ advanced: true, ...s })
+
+/** What differs between model families. */
+interface Family {
+  /** Flow-matching model (CONST noise scaling): the variation seed takes the flow path. */
+  flow: boolean
+  /** Latent grid in pixels. */
+  multiple: number
+  steps: number
+  maxSteps?: number
+  cfg: number
+  /** Guidance-distilled: CFG isn't a knob (always this). */
+  fixedCfg?: number
+  cfgHelp?: string
+  sampler: string
+  scheduler: string
+  /** Flux 2 offers its own schedule. */
+  flux2?: boolean
+  hiresDenoise: number
+  /** The negative prompt always matters (else only once CFG leaves 1). */
+  negative?: string | false
+  /** Help for the negative prompt when it only works above CFG 1. */
+  negativeOnlyWithCfg?: boolean
+}
+
+/** Sampling section: sampler, schedule, steps, CFG, seed, variation seed + strength. */
+function samplingParams(f: Family, extra: ParamSpec[] = []): ParamSpec[] {
+  return [
+    adv({ key: 'sampler', label: 'Sampling method', type: 'select', default: f.sampler, options: SAMPLER_OPTIONS, group: 'sampling' }),
+    adv({ key: 'scheduler', label: 'Schedule type', type: 'select', default: f.scheduler, options: f.flux2 ? [FLUX2_SCHEDULE, ...SCHEDULER_OPTIONS] : SCHEDULER_OPTIONS, group: 'sampling' }),
+    adv({ key: 'steps', label: 'Sampling steps', type: 'int', default: f.steps, min: 1, max: f.maxSteps ?? 150, group: 'sampling' }),
+    ...(f.fixedCfg === undefined ? [adv({ key: 'cfg', label: 'CFG scale', type: 'number', default: f.cfg, min: 0, max: 30, step: 0.1, group: 'sampling', help: f.cfgHelp })] : []),
+    ...extra,
+    adv({ key: 'seed', label: 'Seed', type: 'seed', default: -1, group: 'sampling' }),
+    adv({ key: 'variationSeed', label: 'Variation seed', type: 'seed', default: -1, group: 'sampling', help: 'Blended into the seed’s noise for close variations (text to image).' }),
+    adv({ key: 'variationStrength', label: 'Variation strength', type: 'number', default: 0, min: 0, max: 1, step: 0.01, group: 'sampling', zeroLabel: 'Off' })
+  ]
+}
+
+/** Size & batch section. `auto` = what "Auto" means when no exact size is set. */
+function sizeParams(f: Family, auto = 'Leave on Auto to follow the aspect ratio and quality.', show?: ParamSpec['showIf']): ParamSpec[] {
+  return [
+    adv({ key: 'size', label: 'Width × height', type: 'size', keys: ['width', 'height'], multiple: f.multiple, group: 'size', help: auto, showIf: show }),
+    adv({ key: 'batchSize', label: 'Batch size', type: 'int', default: 1, min: 1, max: 8, group: 'size', help: 'Images per run — uses more VRAM. Batch count is the stepper next to Generate.' })
+  ]
+}
+
+/** Hires. fix section — A1111's options. */
+function hiresParams(f: Family): ParamSpec[] {
+  const negative = f.negative !== undefined
+  return [
+    adv({ key: 'hires', label: 'Hires. fix', type: 'bool', default: false, group: 'hires', groupToggle: true, showIf: { key: 'mask', truthy: false }, help: 'Render at the base size, upscale, then redraw the details in a second pass.' }),
+    adv({ key: 'hiresUpscaler', label: 'Upscaler', type: 'upscaler', default: 'latent', options: UPSCALER_OPTIONS, folder: 'upscale_models', group: 'hires', help: 'Latent modes need a denoise around 0.5 or more; upscale models (ESRGAN…) keep detail at lower values.' }),
+    adv({ key: 'hiresScale', label: 'Upscale by', type: 'number', default: 2, min: 1, max: 4, step: 0.05, group: 'hires' }),
+    adv({ key: 'hiresSize', label: 'Resize to', type: 'size', keys: ['hiresWidth', 'hiresHeight'], multiple: f.multiple, scaleKey: 'hiresScale', group: 'hires', help: 'Auto uses “Upscale by”. One side alone keeps the aspect ratio.' }),
+    adv({ key: 'hiresSteps', label: 'Hires steps', type: 'int', default: 0, min: 0, max: 150, zeroLabel: 'Same as sampling', group: 'hires' }),
+    adv({ key: 'hiresDenoise', label: 'Denoising strength', type: 'number', default: f.hiresDenoise, min: 0, max: 1, step: 0.01, group: 'hires' }),
+    adv({ key: 'hiresSampler', label: 'Hires sampling method', type: 'select', default: 'same', options: [SAME, ...SAMPLER_OPTIONS], group: 'hires' }),
+    adv({ key: 'hiresScheduler', label: 'Hires schedule type', type: 'select', default: 'same', options: [SAME, ...(f.flux2 ? [FLUX2_SCHEDULE] : []), ...SCHEDULER_OPTIONS], group: 'hires' }),
+    ...(f.fixedCfg === undefined ? [adv({ key: 'hiresCfg', label: 'Hires CFG scale', type: 'number', default: 0, min: 0, max: 30, step: 0.1, zeroLabel: 'Same as first pass', group: 'hires' })] : []),
+    adv({ key: 'hiresPrompt', label: 'Hires prompt', type: 'text', default: '', group: 'hires', help: 'Empty uses the main prompt.' }),
+    ...(negative ? [adv({ key: 'hiresNegative', label: 'Hires negative prompt', type: 'text', default: '', group: 'hires', help: 'Empty uses the main negative prompt.' })] : [])
+  ]
+}
+
+/** Image to image section: init image, denoise, resize mode, inpaint mask. */
+function img2imgParams(): ParamSpec[] {
+  const withInit = { key: 'initImage', truthy: true }
+  return [
+    adv({ key: 'initImage', label: 'Init image', type: 'image', group: 'img2img', help: 'Start from this picture instead of noise.' }),
+    adv({ key: 'denoise', label: 'Denoising strength', type: 'number', default: 0.75, min: 0, max: 1, step: 0.01, group: 'img2img', showIf: withInit, help: 'How much of the picture is redrawn: low keeps it, 1 replaces it.' }),
+    adv({
+      key: 'resizeMode',
+      label: 'Resize mode',
+      type: 'select',
+      default: 'image',
+      group: 'img2img',
+      showIf: withInit,
+      options: [
+        { value: 'image', label: 'Keep its shape', hint: 'scaled to the chosen quality' },
+        { value: 'crop', label: 'Crop and resize', hint: 'fills the chosen size' },
+        { value: 'stretch', label: 'Just resize', hint: 'stretches to the chosen size' }
+      ]
+    }),
+    adv({ key: 'mask', label: 'Inpaint mask', type: 'mask', source: 'initImage', group: 'img2img', showIf: withInit, help: 'Paint what to redraw; the rest stays exactly as it is.' }),
+    adv({ key: 'maskBlur', label: 'Mask blur', type: 'int', default: 4, min: 0, max: 31, group: 'img2img', showIf: { key: 'mask', truthy: true } })
+  ]
+}
+
+function negativeParam(f: Family): ParamSpec[] {
+  if (f.negative === undefined || f.negative === false) return []
+  return [
+    adv({
+      key: 'negative',
+      label: 'Negative prompt',
+      type: 'text',
+      default: f.negative,
+      group: 'main',
+      ...(f.negativeOnlyWithCfg ? { showIf: { key: 'cfg', not: [1] }, help: 'Only used while CFG scale is above 1.' } : {})
+    })
+  ]
+}
+
+/**
+ * Recipe defaults under the caller's params (undefined values don't hide a default), with every random
+ * seed (-1) picked once — the first pass, the hires pass and the variation noise must agree on it.
+ */
+function withDefaults(specs: ParamSpec[], p: Params): Params {
+  const out: Params = {}
+  for (const s of specs) if (s.default !== undefined) out[s.key] = s.default
+  for (const [k, v] of Object.entries(p)) if (v !== undefined) out[k] = v
+  for (const s of specs) if (s.type === 'seed') out[s.key] = seedOf(out[s.key])
+  return out
+}
+
+// ─── Image pipeline ──────────────────────────────────────────────────────────
+
+interface Cond {
+  positive: Link
+  negative: Link
+  /** Qwen Image 2.1's encoder also gives an empty latent the size of the first reference. */
+  latent?: Link
+}
+
+interface Pipe {
+  g: Graph
+  p: Params
+  f: Family
+  model: Link
+  vae: Link
+  cond: Cond
+  /** Conditioning for other text (Hires prompt); undefined = not supported. */
+  encode?: (prompt: string, negative: string) => Cond
+  prefix: string
+}
+
+interface Start {
+  latent: Link
+  /** Pixel size when known here; undefined when only ComfyUI knows it (a reference's or init image's own shape). */
+  size?: { width: number; height: number }
+  /** Pixel area (exact or about) — Flux 2's schedule depends on it. */
+  area: number
+  /** The latent already has the model's own shape (not an empty SD latent). */
+  shaped: boolean
+  /** From an init image: denoise below 1, and what an inpaint composites back onto. */
+  init?: { image: Link; mask?: Link }
+}
+
+const batchOf = (p: Params): number => Math.max(1, Math.min(8, Math.round(num(p.batchSize, 1))))
+const cfgOf = (pipe: { p: Params; f: Family }): number => pipe.f.fixedCfg ?? num(pipe.p.cfg, pipe.f.cfg)
+
+/** A numeric size with the same area, for a size only ComfyUI knows exactly. */
+function approx(start: Pick<Start, 'size' | 'area'>, zoom = 1): { width: number; height: number } {
+  if (start.size) return { width: Math.round(start.size.width * zoom), height: Math.round(start.size.height * zoom) }
+  const side = Math.round((Math.sqrt(start.area) * zoom) / 16) * 16
+  return { width: side, height: side }
+}
+
+/** Sigmas for a pass: ComfyUI's schedulers, or Flux 2's own (denoise via the tail of a longer schedule). */
+function sigmasFor(g: Graph, model: Link, scheduler: string, steps: number, denoise: number, size: { width: number; height: number }): Link {
+  if (scheduler === 'flux2') {
+    const total = denoise < 1 ? Math.max(steps, Math.round(steps / Math.max(0.01, denoise))) : steps
+    const full = g.add('Flux2Scheduler', { steps: total, width: size.width, height: size.height })
+    return total > steps ? out(g.add('SplitSigmas', { sigmas: out(full), step: total - steps }), 1) : out(full)
+  }
+  return out(g.add('BasicScheduler', { model, scheduler, steps, denoise: Math.min(1, Math.max(0.01, denoise)) }))
+}
+
+/**
+ * Variation seed, A1111-style: the starting noise is a spherical blend of the seed's and the variation
+ * seed's noise (weights cos/sin keep its scale). Built from core nodes: AddNoise on a zero latent of the
+ * model's own shape gives each noise in latent space, the difference to a noiseless pass removes the
+ * latent format's offset, and the blend starts a pass with noise disabled. Flow models ignore the start
+ * latent at sigma 1, so their noise is scaled ×1000 and the pass starts at sigma 0.999 (x = 0.001 · 1000 · noise).
+ */
+function variationStart(pipe: Pipe, start: Start, sigmas: Link, strength: number, varSeed: number): { latent: Link; sigmas: Link } {
+  const { g, f, model, vae } = pipe
+  const batch = batchOf(pipe.p)
+  const size = approx(start)
+  // A zero latent of the model's own shape: the start itself, or a blank picture through the VAE.
+  const zero = start.shaped
+    ? out(g.add('LatentMultiply', { samples: start.latent, multiplier: 0 }))
+    : out(g.add('LatentMultiply', { samples: out(g.add('VAEEncode', { pixels: out(g.add('EmptyImage', { width: size.width, height: size.height, batch_size: batch, color: 0 })), vae })), multiplier: 0 }))
+  const scale = f.flow ? out(g.add('ManualSigmas', { sigmas: '1000' })) : sigmas
+  const noised = (noise: Link): Link => out(g.add('AddNoise', { model, noise, sigmas: scale, latent_image: zero }))
+  const base = noised(out(g.add('DisableNoise', {})))
+  const diff = (seed: number): Link => out(g.add('LatentSubtract', { samples1: noised(out(g.add('RandomNoise', { noise_seed: seed }))), samples2: base }))
+  const t = (Math.min(1, Math.max(0, strength)) * Math.PI) / 2
+  const a = out(g.add('LatentMultiply', { samples: diff(seedOf(pipe.p.seed)), multiplier: Math.round(Math.cos(t) * 1e4) / 1e4 }))
+  const b = out(g.add('LatentMultiply', { samples: diff(varSeed), multiplier: Math.round(Math.sin(t) * 1e4) / 1e4 }))
+  const mix = out(g.add('LatentAdd', { samples1: out(g.add('LatentAdd', { samples1: a, samples2: b })), samples2: base }))
+  return { latent: mix, sigmas: f.flow ? out(g.add('SetFirstSigma', { sigmas, sigma: 0.999 })) : sigmas }
+}
+
+interface PassOpts {
+  model: Link
+  cond: Cond
+  latent: Link
+  steps: number
+  cfg: number
+  sampler: string
+  scheduler: string
+  denoise: number
+  size: { width: number; height: number }
+  title?: string
+  /** Blend the variation seed into the starting noise (first pass of text to image only). */
+  variation?: { seed: number; strength: number; start: Start }
+}
+
+/** One sampling pass: a plain KSampler when it can be, SamplerCustomAdvanced for Flux 2's schedule and variation seeds. */
+function samplePass(pipe: Pipe, o: PassOpts): Link {
+  const { g } = pipe
+  const seed = seedOf(pipe.p.seed)
+  if (o.scheduler !== 'flux2' && !o.variation) {
+    return out(g.add('KSampler', { model: o.model, positive: o.cond.positive, negative: o.cond.negative, latent_image: o.latent, seed, steps: o.steps, cfg: o.cfg, sampler_name: o.sampler, scheduler: o.scheduler, denoise: o.denoise }, o.title))
+  }
+  let sigmas = sigmasFor(g, o.model, o.scheduler, o.steps, o.denoise, o.size)
+  let latent = o.latent
+  let noise: Link
+  if (o.variation) {
+    const v = variationStart(pipe, o.variation.start, sigmas, o.variation.strength, o.variation.seed)
+    latent = v.latent
+    sigmas = v.sigmas
+    noise = out(g.add('DisableNoise', {}))
+  } else noise = out(g.add('RandomNoise', { noise_seed: seed }))
+  const guider = g.add('CFGGuider', { model: o.model, positive: o.cond.positive, negative: o.cond.negative, cfg: o.cfg })
+  const sampler = g.add('KSamplerSelect', { sampler_name: o.sampler })
+  return out(g.add('SamplerCustomAdvanced', { noise, guider: out(guider), sampler: out(sampler), sigmas, latent_image: latent }, o.title))
+}
+
+/** The first pass's settings from the params. */
+function firstPass(pipe: Pipe, start: Start, overrides: Partial<PassOpts> = {}): PassOpts {
+  const p = pipe.p
+  const denoise = start.init ? Math.min(1, Math.max(0.01, num(p.denoise, 0.75))) : 1
+  const strength = num(p.variationStrength, 0)
+  const varSeed = num(p.variationSeed, -1)
+  return {
+    model: pipe.model,
+    cond: pipe.cond,
+    latent: start.latent,
+    steps: Math.max(1, Math.round(num(p.steps, pipe.f.steps))),
+    cfg: cfgOf(pipe),
+    sampler: str(p.sampler, pipe.f.sampler),
+    scheduler: str(p.scheduler, pipe.f.scheduler),
+    denoise,
+    size: approx(start),
+    variation: !start.init && strength > 0 ? { seed: varSeed < 0 ? randomSeed() : Math.floor(varSeed), strength, start } : undefined,
+    ...overrides
+  }
+}
+
+/** Empty latent at the params' size, or `shaped` (e.g. Flux 2's own empty latent). */
+function emptyStart(pipe: Pipe, shaped?: (width: number, height: number, batch: number) => Link): Start {
+  const { width, height } = baseSize(pipe.p, pipe.f.multiple)
+  const batch = batchOf(pipe.p)
+  const latent = shaped ? shaped(width, height, batch) : out(pipe.g.add('EmptyLatentImage', { width, height, batch_size: batch }))
+  return { latent, size: { width, height }, area: width * height, shaped: !!shaped }
+}
+
+/**
+ * Image to image: the init image at the params' size (keep its shape at the chosen quality, crop to fill,
+ * or stretch), VAE-encoded, repeated for the batch; an inpaint mask (white = redraw, blurred) limits
+ * the redraw. Undefined when there's no init image.
+ */
+function initStart(pipe: Pipe): Start | undefined {
+  const { g, p, f, vae } = pipe
+  const name = str(p.initImage)
+  if (!name) return undefined
+  const batch = batchOf(p)
+  const size = baseSize(p, f.multiple)
+  const src = out(g.add('LoadImage', { image: name }))
+  let image: Link
+  // The mask follows the picture's final size: numbers here, or ComfyUI's own for "keep its shape".
+  let width: number | Link
+  let height: number | Link
+  let known: Start['size']
+  const mode = str(p.resizeMode, 'image')
+  if (mode === 'crop' || mode === 'stretch') {
+    image = out(g.add('ImageScale', { image: src, upscale_method: 'lanczos', width: size.width, height: size.height, crop: mode === 'crop' ? 'center' : 'disabled' }))
+    width = size.width
+    height = size.height
+    known = { width: size.width, height: size.height }
+  } else {
+    const mp = size.custom ? (size.width * size.height) / (1024 * 1024) : num(p.quality, 1)
+    image = out(g.add('ImageScaleToTotalPixels', { image: src, upscale_method: 'lanczos', megapixels: Math.round(mp * 100) / 100, resolution_steps: f.multiple }))
+    const got = g.add('GetImageSize', { image })
+    width = out(got, 0)
+    height = out(got, 1)
+  }
+  let latent: Link = out(g.add('VAEEncode', { pixels: image, vae }))
+  if (batch > 1) latent = out(g.add('RepeatLatentBatch', { samples: latent, amount: batch }))
+  let mask: Link | undefined
+  const maskName = str(p.mask)
+  if (maskName) {
+    let m: Link = out(g.add('ImageScale', { image: out(g.add('LoadImage', { image: maskName })), upscale_method: 'bilinear', width, height, crop: mode === 'crop' ? 'center' : 'disabled' }))
+    const blur = Math.round(num(p.maskBlur, 4))
+    if (blur > 0) m = out(g.add('ImageBlur', { image: m, blur_radius: Math.min(31, blur), sigma: Math.min(10, Math.max(0.1, blur / 2)) }))
+    mask = out(g.add('ImageToMask', { image: m, channel: 'red' }))
+    latent = out(g.add('SetLatentNoiseMask', { samples: latent, mask }))
+  }
+  return { latent, size: known, area: size.width * size.height, shaped: true, init: { image, mask } }
+}
+
+/**
+ * Hires. fix: upscale the first pass (in latent space, by resizing the decoded image, or with an upscale
+ * model), then redraw it at the hires denoise. Sizes ComfyUI works out itself scale by factor.
+ */
+function hiresPass(pipe: Pipe, first: Link, start: Start, pass: PassOpts): Link {
+  const { g, p, f, vae } = pipe
+  if (p.hires !== true || start.init?.mask) return first
+  const scale = Math.min(8, Math.max(1, num(p.hiresScale, 2)))
+  const tw = Math.max(0, Math.round(num(p.hiresWidth, 0)))
+  const th = Math.max(0, Math.round(num(p.hiresHeight, 0)))
+  const base = start.size
+  // Exact target when the base size is known here (or both sides are given); else scale by factor.
+  const target = base ? hiresSize(base, scale, tw, th, f.multiple) : tw > 0 && th > 0 ? hiresSize({ width: tw, height: th }, 1, tw, th, f.multiple) : undefined
+  const name = str(p.hiresUpscaler, 'latent')
+  const mode = UPSCALERS[name]
+  // Latent upscales keep the shape; another shape (or an exact size of an unknown base) goes through pixels with a crop, like A1111.
+  const latentOk = !target || (!!base && Math.abs(target.width / target.height - base.width / base.height) < 0.01)
+  let latent: Link
+  if (mode?.latent && latentOk) {
+    const by = target && base ? target.width / base.width : scale
+    latent = out(g.add('LatentUpscaleBy', { samples: first, upscale_method: mode.latent, scale_by: Math.round(by * 1000) / 1000 }))
+  } else {
+    const decoded = out(g.add('VAEDecode', { samples: first, vae }))
+    let big: Link
+    if (mode) {
+      const method = mode.pixel ?? (mode.latent === 'bislerp' ? 'bicubic' : mode.latent!)
+      big = target
+        ? out(g.add('ImageScale', { image: decoded, upscale_method: method, width: target.width, height: target.height, crop: 'center' }))
+        : out(g.add('ImageScaleBy', { image: decoded, upscale_method: method, scale_by: scale }))
+    } else {
+      // An upscale model (ESRGAN, SwinIR…), then down to the exact size.
+      const loader = g.add('UpscaleModelLoader', { model_name: name })
+      const up = out(g.add('ImageUpscaleWithModel', { upscale_model: out(loader), image: decoded }))
+      big = target
+        ? out(g.add('ImageScale', { image: up, upscale_method: 'lanczos', width: target.width, height: target.height, crop: 'center' }))
+        : out(g.add('ImageScaleBy', { image: up, upscale_method: 'lanczos', scale_by: Math.round((scale / modelFactor(name)) * 1000) / 1000 }))
+    }
+    latent = out(g.add('VAEEncode', { pixels: big, vae }))
+  }
+  const hp = str(p.hiresPrompt).trim()
+  const hn = str(p.hiresNegative).trim()
+  const cond = (hp || hn) && pipe.encode ? pipe.encode(hp || str(p.prompt), hn || str(p.negative)) : pass.cond
+  const size = target ?? approx(start, scale)
+  const hs = Math.round(num(p.hiresSteps, 0))
+  const hSampler = str(p.hiresSampler, 'same')
+  const hScheduler = str(p.hiresScheduler, 'same')
+  const hCfg = num(p.hiresCfg, 0)
+  return samplePass(pipe, {
+    ...pass,
+    cond,
+    latent,
+    steps: hs > 0 ? hs : pass.steps,
+    denoise: Math.min(1, Math.max(0.01, num(p.hiresDenoise, f.hiresDenoise))),
+    sampler: hSampler && hSampler !== 'same' ? hSampler : pass.sampler,
+    scheduler: hScheduler && hScheduler !== 'same' ? hScheduler : pass.scheduler,
+    cfg: f.fixedCfg ?? (hCfg > 0 ? hCfg : pass.cfg),
+    size,
+    title: 'Hires. fix',
+    variation: undefined
+  })
+}
+
+/** Decode, put an inpaint back onto the untouched picture, save. */
+function finish(pipe: Pipe, samples: Link, start: Start): void {
+  const { g, p, vae } = pipe
+  let image: Link = out(g.add('VAEDecode', { samples, vae }))
+  const init = start.init
+  if (init?.mask && p.hires !== true) {
+    const batch = batchOf(p)
+    const dest = batch > 1 ? out(g.add('RepeatImageBatch', { image: init.image, amount: batch })) : init.image
+    image = out(g.add('ImageCompositeMasked', { destination: dest, source: image, x: 0, y: 0, resize_source: false, mask: init.mask }))
+  }
+  saveImage(g, image, pipe.prefix)
+  prune(g)
+}
+
+/** Drop nodes nothing saved depends on (e.g. the empty latent a variation start replaced), so the graph reads cleanly. */
+function prune(g: Graph): void {
+  const keep = new Set<string>()
+  const visit = (id: string): void => {
+    if (keep.has(id) || !g.nodes[id]) return
+    keep.add(id)
+    for (const v of Object.values(g.nodes[id].inputs)) if (Array.isArray(v) && typeof v[0] === 'string' && typeof v[1] === 'number') visit(v[0])
+  }
+  for (const [id, n] of Object.entries(g.nodes)) if (n.class_type.startsWith('Save')) visit(id)
+  for (const id of Object.keys(g.nodes)) if (!keep.has(id)) delete g.nodes[id]
+}
+
+/** The whole image pipeline after the model and prompts are set up. */
+function render(pipe: Pipe, start: Start, pass?: Partial<PassOpts>): Graph {
+  const first = firstPass(pipe, start, pass)
+  const sampled = samplePass(pipe, first)
+  finish(pipe, hiresPass(pipe, sampled, start, first), start)
+  return pipe.g
+}
+
+// ─── Families ────────────────────────────────────────────────────────────────
+
+const KREA2: Family = {
+  flow: true, multiple: 16, steps: 8, cfg: 1, sampler: 'euler', scheduler: 'simple', hiresDenoise: 0.45, negative: '', negativeOnlyWithCfg: true,
+  cfgHelp: 'Turbo is distilled: keep 1. Non-turbo Krea 2 finetunes want about 3–4 with 28+ steps.'
+}
+const QWEN: Family = {
+  flow: true, multiple: 32, steps: 25, cfg: 1, sampler: 'euler', scheduler: 'simple', hiresDenoise: 0.45, negative: '', negativeOnlyWithCfg: true,
+  cfgHelp: '1 is fastest; 2.5–4 makes the negative prompt count (slower).'
+}
+const KLEIN: Family = {
+  flow: true, multiple: 16, steps: 4, maxSteps: 60, cfg: 1, sampler: 'euler', scheduler: 'flux2', flux2: true, hiresDenoise: 0.45, negative: '', negativeOnlyWithCfg: true,
+  cfgHelp: 'Klein is distilled: keep 1. Klein Base models want about 4–5 with 30+ steps.'
+}
+const KONTEXT: Family = { flow: true, multiple: 16, steps: 20, cfg: 1, fixedCfg: 1, sampler: 'euler', scheduler: 'simple', hiresDenoise: 0.4 }
+const ANIMA: Family = {
+  flow: true, multiple: 16, steps: 30, cfg: 4, sampler: 'euler', scheduler: 'simple', hiresDenoise: 0.5,
+  negative: 'worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia'
+}
+const SDXL: Family = {
+  flow: false, multiple: 8, steps: 28, cfg: 5.5, sampler: 'euler_ancestral', scheduler: 'normal', hiresDenoise: 0.55,
+  negative: 'lowres, bad anatomy, bad hands, worst quality, low quality, jpeg artifacts, watermark'
+}
+
+/** Real negative conditioning above CFG 1 (else zeroed, which is free). */
+function negativeFor(g: Graph, pipe: { p: Params; f: Family }, encode: (text: string) => Link, positive: Link, text?: string): Link {
+  const t = (text ?? str(pipe.p.negative)).trim()
+  return cfgOf(pipe) !== 1 && t ? encode(t) : out(g.add('ConditioningZeroOut', { conditioning: positive }))
+}
 
 const krea2: RecipeDef = {
   id: 'krea2-t2i',
@@ -148,29 +674,50 @@ const krea2: RecipeDef = {
   baseModelMatch: 'krea',
   description: 'Fast, aesthetic text-to-image in 8 steps. Great default for scenes and portraits.',
   estSeconds: 12,
-  params: [P.prompt(), P.aspect('3:4'), P.quality(1, IMAGE_QUALITY), P.model('diffusion_models'), P.loras(), P.steps(8), P.cfg(1), P.seed()],
+  params: [
+    P.prompt(),
+    ...negativeParam(KREA2),
+    P.aspect('3:4'),
+    P.quality(1, IMAGE_QUALITY),
+    P.model('diffusion_models'),
+    P.loras(),
+    ...samplingParams(KREA2),
+    ...sizeParams(KREA2),
+    ...hiresParams(KREA2),
+    ...img2imgParams()
+  ],
   requires: [
     { folder: 'diffusion_models', label: 'Krea 2 model', match: /krea/i },
     { folder: 'text_encoders', label: 'Qwen3-VL 4B encoder', name: 'qwen3vl_4b_fp8_scaled.safetensors' },
     { folder: 'vae', label: 'Qwen Image VAE', name: 'qwen_image_vae.safetensors' }
   ],
-  build(p, m) {
+  build(raw, m) {
+    const p = withDefaults(krea2.params, raw)
     const g = new Graph()
     const unet = g.add('UNETLoader', { unet_name: pick(m, 'diffusion_models', p.model, [/krea2.*turbo/i, /krea/i], 'krea2_turbo_int8_convrot.safetensors'), weight_dtype: 'default' })
     const model = withLora(g, out(unet), p)
     const clip = g.add('CLIPLoader', { clip_name: 'qwen3vl_4b_fp8_scaled.safetensors', type: 'krea2', device: 'default' })
-    const vae = g.add('VAELoader', { vae_name: 'qwen_image_vae.safetensors' })
-    const pos = g.add('CLIPTextEncode', { clip: out(clip), text: str(p.prompt) })
-    const neg = g.add('ConditioningZeroOut', { conditioning: out(pos) })
-    const { width, height } = dims(str(p.aspect, '1:1'), num(p.quality, 1), 16)
-    const latent = g.add('EmptyLatentImage', { width, height, batch_size: 1 })
-    const s = g.add('KSampler', {
-      model, positive: out(pos), negative: out(neg), latent_image: out(latent),
-      seed: seedOf(p.seed), steps: num(p.steps, 8), cfg: num(p.cfg, 1), sampler_name: 'euler', scheduler: 'simple', denoise: 1
+    const vae = out(g.add('VAELoader', { vae_name: 'qwen_image_vae.safetensors' }))
+    const text = (t: string): Link => out(g.add('CLIPTextEncode', { clip: out(clip), text: t }))
+    const encode = (pos: string, neg: string): Cond => {
+      const positive = text(pos)
+      return { positive, negative: negativeFor(g, { p, f: KREA2 }, text, positive, neg) }
+    }
+    const pipe: Pipe = { g, p, f: KREA2, model, vae, cond: encode(str(p.prompt), str(p.negative)), encode, prefix: 'krea2' }
+    return render(pipe, initStart(pipe) ?? emptyStart(pipe))
+  }
+}
+
+/** Qwen Image 2.1's encoder takes the prompt, the negative and any references in one node. */
+function qwenEncoder(g: Graph, clip: string, vae: Link, images: string[]): (pos: string, neg: string) => Cond {
+  const loaded = images.slice(0, 10).map((name) => out(g.add('LoadImage', { image: name })))
+  return (pos, neg) => {
+    const inputs: Record<string, unknown> = { clip: out(clip), vae, prompt: pos, negative_prompt: neg, resolution: 1024 }
+    loaded.forEach((img, i) => {
+      inputs[`images.image_${i + 1}`] = img
     })
-    const img = g.add('VAEDecode', { samples: out(s), vae: out(vae) })
-    saveImage(g, out(img), 'krea2')
-    return g
+    const enc = g.add('TextEncodeQwenImage21', inputs)
+    return { positive: out(enc, 0), negative: out(enc, 1), latent: out(enc, 2) }
   }
 }
 
@@ -183,27 +730,32 @@ const qwenT2i: RecipeDef = {
   baseModelMatch: 'qwen',
   description: 'Precise prompt following and crisp text rendering, native up to 2K.',
   estSeconds: 45,
-  params: [P.prompt(), P.negative(), P.aspect('1:1'), P.quality(1, IMAGE_QUALITY), P.model('diffusion_models'), P.loras(), P.steps(25), P.cfg(1), P.seed()],
+  params: [
+    P.prompt(),
+    ...negativeParam(QWEN),
+    P.aspect('1:1'),
+    P.quality(1, IMAGE_QUALITY),
+    P.model('diffusion_models'),
+    P.loras(),
+    ...samplingParams(QWEN),
+    ...sizeParams(QWEN),
+    ...hiresParams(QWEN),
+    ...img2imgParams()
+  ],
   requires: [
     { folder: 'diffusion_models', label: 'Qwen Image 2.1', match: /qwen_image_2\.1/i },
     { folder: 'text_encoders', label: 'Qwen3-VL 8B encoder', name: 'qwen3vl_8b_int8_convrot.safetensors' },
     { folder: 'vae', label: 'Qwen Image 2.1 VAE', name: 'qwen_image_2.1_vae_bf16.safetensors' }
   ],
-  build(p, m) {
+  build(raw, m) {
+    const p = withDefaults(qwenT2i.params, raw)
     const g = new Graph()
     const unet = g.add('UNETLoader', { unet_name: pick(m, 'diffusion_models', p.model, [/qwen_image_2\.1/i], 'qwen_image_2.1_int8_convrot.safetensors'), weight_dtype: 'default' })
     const clip = g.add('CLIPLoader', { clip_name: 'qwen3vl_8b_int8_convrot.safetensors', type: 'qwen_image', device: 'default' })
-    const vae = g.add('VAELoader', { vae_name: 'qwen_image_2.1_vae_bf16.safetensors' })
-    const enc = g.add('TextEncodeQwenImage21', { clip: out(clip), prompt: str(p.prompt), negative_prompt: str(p.negative), resolution: 1024 })
-    const { width, height } = dims(str(p.aspect, '1:1'), num(p.quality, 1), 32)
-    const latent = g.add('EmptyLatentImage', { width, height, batch_size: 1 })
-    const s = g.add('KSampler', {
-      model: withLora(g, out(unet), p), positive: out(enc, 0), negative: out(enc, 1), latent_image: out(latent),
-      seed: seedOf(p.seed), steps: num(p.steps, 25), cfg: num(p.cfg, 1), sampler_name: 'euler', scheduler: 'simple', denoise: 1
-    })
-    const img = g.add('VAEDecode', { samples: out(s), vae: out(vae) })
-    saveImage(g, out(img), 'qwen21')
-    return g
+    const vae = out(g.add('VAELoader', { vae_name: 'qwen_image_2.1_vae_bf16.safetensors' }))
+    const encode = qwenEncoder(g, clip, vae, [])
+    const pipe: Pipe = { g, p, f: QWEN, model: withLora(g, out(unet), p), vae, cond: encode(str(p.prompt), str(p.negative)), encode, prefix: 'qwen21' }
+    return render(pipe, initStart(pipe) ?? emptyStart(pipe))
   }
 }
 
@@ -219,41 +771,35 @@ const qwenEdit: RecipeDef = {
   params: [
     P.prompt('Refer to references as <image1>, <image2>, …'),
     { key: 'images', label: 'Reference images', type: 'images', maxItems: 10, required: true },
-    P.negative(),
+    ...negativeParam(QWEN),
     { key: 'sizeFrom', label: 'Output size', type: 'select', default: 'aspect', options: [{ value: 'aspect', label: 'Use aspect ratio' }, { value: 'reference', label: 'Match first reference' }] },
-    P.aspect('3:4'),
-    P.quality(1, IMAGE_QUALITY),
+    { ...P.aspect('3:4'), showIf: { key: 'sizeFrom', is: ['aspect'] } },
+    { ...P.quality(1, IMAGE_QUALITY), showIf: { key: 'sizeFrom', is: ['aspect'] } },
     P.model('diffusion_models'),
     P.loras(),
-    P.steps(25),
-    P.cfg(1),
-    P.seed()
+    ...samplingParams(QWEN),
+    ...sizeParams(QWEN, 'Leave on Auto to follow the aspect ratio and quality.', { key: 'sizeFrom', is: ['aspect'] }),
+    ...hiresParams(QWEN)
   ],
   requires: qwenT2i.requires,
-  build(p, m) {
+  build(raw, m) {
+    const p = withDefaults(qwenEdit.params, raw)
     const g = new Graph()
     const unet = g.add('UNETLoader', { unet_name: pick(m, 'diffusion_models', p.model, [/qwen_image_2\.1/i], 'qwen_image_2.1_int8_convrot.safetensors'), weight_dtype: 'default' })
     const cached = g.add('QwenImage21Cache', { model: withLora(g, out(unet), p), device: 'auto', dtype: 'default' })
     const clip = g.add('CLIPLoader', { clip_name: 'qwen3vl_8b_int8_convrot.safetensors', type: 'qwen_image', device: 'default' })
-    const vae = g.add('VAELoader', { vae_name: 'qwen_image_2.1_vae_bf16.safetensors' })
-    const inputs: Record<string, unknown> = { clip: out(clip), vae: out(vae), prompt: str(p.prompt), negative_prompt: str(p.negative), resolution: 1024 }
-    list(p.images).slice(0, 10).forEach((name, i) => {
-      inputs[`images.image_${i + 1}`] = out(g.add('LoadImage', { image: name }))
-    })
-    const enc = g.add('TextEncodeQwenImage21', inputs)
-    let latent: [string, number]
-    if (str(p.sizeFrom) === 'reference') latent = out(enc, 2)
-    else {
-      const { width, height } = dims(str(p.aspect, '1:1'), num(p.quality, 1), 32)
-      latent = out(g.add('EmptyLatentImage', { width, height, batch_size: 1 }))
-    }
-    const s = g.add('KSampler', {
-      model: out(cached), positive: out(enc, 0), negative: out(enc, 1), latent_image: latent,
-      seed: seedOf(p.seed), steps: num(p.steps, 25), cfg: num(p.cfg, 1), sampler_name: 'euler', scheduler: 'simple', denoise: 1
-    })
-    const img = g.add('VAEDecode', { samples: out(s), vae: out(vae) })
-    saveImage(g, out(img), 'qwen21-edit')
-    return g
+    const vae = out(g.add('VAELoader', { vae_name: 'qwen_image_2.1_vae_bf16.safetensors' }))
+    const encode = qwenEncoder(g, clip, vae, list(p.images))
+    const cond = encode(str(p.prompt), str(p.negative))
+    const pipe: Pipe = { g, p, f: QWEN, model: out(cached), vae, cond, encode, prefix: 'qwen21-edit' }
+    let start: Start
+    if (str(p.sizeFrom) === 'reference' && cond.latent) {
+      const batch = batchOf(p)
+      const latent = batch > 1 ? out(g.add('RepeatLatentBatch', { samples: cond.latent, amount: batch })) : cond.latent
+      // The first reference at about 1 MP (the encoder's resolution 1024); ComfyUI knows the exact size.
+      start = { latent, area: 1024 * 1024, shaped: true }
+    } else start = emptyStart(pipe)
+    return render(pipe, start)
   }
 }
 
@@ -269,44 +815,43 @@ const klein: RecipeDef = {
   params: [
     P.prompt('With references: “put image1 character in a rainy alley at night”'),
     { key: 'images', label: 'References (optional)', type: 'images', maxItems: 4 },
+    ...negativeParam(KLEIN),
     P.aspect('3:4'),
     P.quality(1, IMAGE_QUALITY),
     P.model('diffusion_models'),
     P.loras(),
-    P.steps(4, 40),
-    P.seed()
+    ...samplingParams(KLEIN),
+    ...sizeParams(KLEIN),
+    ...hiresParams(KLEIN),
+    ...img2imgParams()
   ],
   requires: [
     { folder: 'diffusion_models', label: 'Flux 2 Klein', match: /klein/i },
     { folder: 'text_encoders', label: 'Qwen3 4B encoder', name: 'qwen_3_4b.safetensors' },
     { folder: 'vae', label: 'Flux 2 VAE', name: 'flux2-vae.safetensors' }
   ],
-  build(p, m) {
+  build(raw, m) {
+    const p = withDefaults(klein.params, raw)
     const g = new Graph()
     const unet = g.add('UNETLoader', { unet_name: pick(m, 'diffusion_models', p.model, [/klein/i], 'flux-2-klein-4b.safetensors'), weight_dtype: 'default' })
     const model = withLora(g, out(unet), p)
     const clip = g.add('CLIPLoader', { clip_name: 'qwen_3_4b.safetensors', type: 'flux2', device: 'default' })
-    const vae = g.add('VAELoader', { vae_name: 'flux2-vae.safetensors' })
-    const text = g.add('CLIPTextEncode', { clip: out(clip), text: str(p.prompt) })
-    let pos: [string, number] = out(text)
-    let neg: [string, number] = out(g.add('ConditioningZeroOut', { conditioning: out(text) }))
-    for (const name of list(p.images).slice(0, 4)) {
-      const img = g.add('LoadImage', { image: name })
-      const scaled = g.add('ImageScaleToTotalPixels', { image: out(img), upscale_method: 'nearest-exact', megapixels: 1, resolution_steps: 1 })
-      const lat = g.add('VAEEncode', { pixels: out(scaled), vae: out(vae) })
-      pos = out(g.add('ReferenceLatent', { conditioning: pos, latent: out(lat) }))
-      neg = out(g.add('ReferenceLatent', { conditioning: neg, latent: out(lat) }))
+    const vae = out(g.add('VAELoader', { vae_name: 'flux2-vae.safetensors' }))
+    const refs = list(p.images)
+      .slice(0, 4)
+      .map((name) => {
+        const img = g.add('LoadImage', { image: name })
+        const scaled = g.add('ImageScaleToTotalPixels', { image: out(img), upscale_method: 'nearest-exact', megapixels: 1, resolution_steps: 1 })
+        return out(g.add('VAEEncode', { pixels: out(scaled), vae }))
+      })
+    const withRefs = (c: Link): Link => refs.reduce<Link>((acc, lat) => out(g.add('ReferenceLatent', { conditioning: acc, latent: lat })), c)
+    const text = (t: string): Link => out(g.add('CLIPTextEncode', { clip: out(clip), text: t }))
+    const encode = (pos: string, neg: string): Cond => {
+      const positive = text(pos)
+      return { positive: withRefs(positive), negative: withRefs(negativeFor(g, { p, f: KLEIN }, text, positive, neg)) }
     }
-    const { width, height } = dims(str(p.aspect, '1:1'), num(p.quality, 1), 16)
-    const latent = g.add('EmptyFlux2LatentImage', { width, height, batch_size: 1 })
-    const sigmas = g.add('Flux2Scheduler', { steps: num(p.steps, 4), width, height })
-    const guider = g.add('CFGGuider', { model, positive: pos, negative: neg, cfg: 1 })
-    const sampler = g.add('KSamplerSelect', { sampler_name: 'euler' })
-    const noise = g.add('RandomNoise', { noise_seed: seedOf(p.seed) })
-    const s = g.add('SamplerCustomAdvanced', { noise: out(noise), guider: out(guider), sampler: out(sampler), sigmas: out(sigmas), latent_image: out(latent) })
-    const img = g.add('VAEDecode', { samples: out(s), vae: out(vae) })
-    saveImage(g, out(img), 'flux2-klein')
-    return g
+    const pipe: Pipe = { g, p, f: KLEIN, model, vae, cond: encode(str(p.prompt), str(p.negative)), encode, prefix: 'flux2-klein' }
+    return render(pipe, initStart(pipe) ?? emptyStart(pipe, (width, height, batch) => out(g.add('EmptyFlux2LatentImage', { width, height, batch_size: batch }))))
   }
 }
 
@@ -324,9 +869,9 @@ const kontext: RecipeDef = {
     { key: 'images', label: 'Input images', type: 'images', maxItems: 2, required: true },
     P.model('diffusion_models'),
     P.loras(),
-    { key: 'guidance', label: 'Guidance', type: 'number', default: 2.5, min: 1, max: 6, step: 0.1, advanced: true },
-    P.steps(20),
-    P.seed()
+    ...samplingParams(KONTEXT, [adv({ key: 'guidance', label: 'Guidance', type: 'number', default: 2.5, min: 1, max: 6, step: 0.1, group: 'sampling', help: 'Kontext is guidance-distilled: this replaces CFG.' })]),
+    ...sizeParams(KONTEXT, 'Auto matches the input image.'),
+    ...hiresParams(KONTEXT)
   ],
   requires: [
     { folder: 'diffusion_models', label: 'Flux Kontext dev', match: /kontext/i },
@@ -334,31 +879,36 @@ const kontext: RecipeDef = {
     { folder: 'text_encoders', label: 'T5-XXL', match: /t5xxl/i },
     { folder: 'vae', label: 'Flux VAE (ae)', name: 'ae.safetensors' }
   ],
-  build(p, m) {
+  build(raw, m) {
+    const p = withDefaults(kontext.params, raw)
     const g = new Graph()
     const unet = g.add('UNETLoader', { unet_name: pick(m, 'diffusion_models', p.model, [/kontext/i], 'flux1-dev-kontext_fp8_scaled.safetensors'), weight_dtype: 'default' })
     const clip = g.add('DualCLIPLoader', { clip_name1: 'clip_l.safetensors', clip_name2: pick(m, 'text_encoders', undefined, [/t5xxl/i], 't5xxl_fp8_e4m3fn_scaled.safetensors'), type: 'flux', device: 'default' })
-    const vae = g.add('VAELoader', { vae_name: 'ae.safetensors' })
+    const vae = out(g.add('VAELoader', { vae_name: 'ae.safetensors' }))
     const imgs = list(p.images)
     const a = g.add('LoadImage', { image: imgs[0] })
-    let src: [string, number] = out(a)
+    let src: Link = out(a)
     if (imgs[1]) {
       const b = g.add('LoadImage', { image: imgs[1] })
       src = out(g.add('ImageStitch', { image1: out(a), image2: out(b), direction: 'right', match_image_size: true, spacing_width: 0, spacing_color: 'white' }))
     }
     const scaled = g.add('FluxKontextImageScale', { image: src })
-    const lat = g.add('VAEEncode', { pixels: out(scaled), vae: out(vae) })
-    const text = g.add('CLIPTextEncode', { clip: out(clip), text: str(p.prompt) })
-    const ref = g.add('ReferenceLatent', { conditioning: out(text), latent: out(lat) })
-    const pos = g.add('FluxGuidance', { conditioning: out(ref), guidance: num(p.guidance, 2.5) })
-    const neg = g.add('ConditioningZeroOut', { conditioning: out(text) })
-    const s = g.add('KSampler', {
-      model: withLora(g, out(unet), p), positive: out(pos), negative: out(neg), latent_image: out(lat),
-      seed: seedOf(p.seed), steps: num(p.steps, 20), cfg: 1, sampler_name: 'euler', scheduler: 'simple', denoise: 1
-    })
-    const img = g.add('VAEDecode', { samples: out(s), vae: out(vae) })
-    saveImage(g, out(img), 'kontext')
-    return g
+    const lat = out(g.add('VAEEncode', { pixels: out(scaled), vae }))
+    const encode = (pos: string): Cond => {
+      const text = g.add('CLIPTextEncode', { clip: out(clip), text: pos })
+      const ref = g.add('ReferenceLatent', { conditioning: out(text), latent: lat })
+      return { positive: out(g.add('FluxGuidance', { conditioning: out(ref), guidance: num(p.guidance, 2.5) })), negative: out(g.add('ConditioningZeroOut', { conditioning: out(text) })) }
+    }
+    const pipe: Pipe = { g, p, f: KONTEXT, model: withLora(g, out(unet), p), vae, cond: encode(str(p.prompt)), encode, prefix: 'kontext' }
+    const custom = num(p.width, 0) > 0 && num(p.height, 0) > 0
+    let start: Start
+    if (custom) start = emptyStart(pipe)
+    else {
+      const batch = batchOf(p)
+      // The input at one of Kontext's preferred resolutions (about 1 MP); ComfyUI knows which.
+      start = { latent: batch > 1 ? out(g.add('RepeatLatentBatch', { samples: lat, amount: batch })) : lat, area: 1024 * 1024, shaped: true }
+    }
+    return render(pipe, start)
   }
 }
 
@@ -373,26 +923,27 @@ const anima: RecipeDef = {
   estSeconds: 25,
   params: [
     P.prompt(),
-    P.negative('worst quality, low quality, score_1, score_2, score_3, blurry, jpeg artifacts, sepia'),
+    ...negativeParam(ANIMA),
     P.aspect('3:4'),
     P.quality(1, IMAGE_QUALITY),
     P.model('diffusion_models'),
-    { key: 'turbo', label: 'Turbo LoRA (8 steps)', type: 'bool', default: false, advanced: true },
     P.loras(),
-    P.steps(30),
-    P.cfg(4),
-    P.seed()
+    ...samplingParams(ANIMA, [adv({ key: 'turbo', label: 'Turbo LoRA (8 steps)', type: 'bool', default: false, group: 'sampling', help: 'Uses anima-turbo: 8 steps at CFG 1, whatever is set above.' })]),
+    ...sizeParams(ANIMA),
+    ...hiresParams(ANIMA),
+    ...img2imgParams()
   ],
   requires: [
     { folder: 'diffusion_models', label: 'Anima model', match: /anima/i },
     { folder: 'text_encoders', label: 'Qwen3 0.6B encoder', name: 'qwen_3_06b_base.safetensors' },
     { folder: 'vae', label: 'Qwen Image VAE', name: 'qwen_image_vae.safetensors' }
   ],
-  build(p, m) {
+  build(raw, m) {
+    const p = withDefaults(anima.params, raw)
     const g = new Graph()
     const unetName = pick(m, 'diffusion_models', p.model, [/^anima-base/i, /anima/i], 'anima-base-v1.0.safetensors')
     const unet = g.add('UNETLoader', { unet_name: unetName, weight_dtype: 'default' })
-    let model: [string, number] = out(unet)
+    let model: Link = out(unet)
     const turbo = p.turbo === true && (m.loras ?? []).some((l) => /anima-turbo/i.test(l))
     if (turbo) {
       const tl = (m.loras ?? []).find((l) => /anima-turbo/i.test(l))!
@@ -402,18 +953,12 @@ const anima: RecipeDef = {
     // Fine-tunes that ship their own text encoder (e.g. waiANIMA) pair with it.
     const pairedTe = (m.text_encoders ?? []).find((t) => t.replace(/_txt\.safetensors$/, '') === unetName.replace(/\.safetensors$/, ''))
     const clip = g.add('CLIPLoader', { clip_name: pairedTe ?? 'qwen_3_06b_base.safetensors', type: 'stable_diffusion', device: 'default' })
-    const vae = g.add('VAELoader', { vae_name: 'qwen_image_vae.safetensors' })
-    const pos = g.add('CLIPTextEncode', { clip: out(clip), text: str(p.prompt) })
-    const neg = g.add('CLIPTextEncode', { clip: out(clip), text: str(p.negative) })
-    const { width, height } = dims(str(p.aspect, '1:1'), num(p.quality, 1), 16)
-    const latent = g.add('EmptyLatentImage', { width, height, batch_size: 1 })
-    const s = g.add('KSampler', {
-      model, positive: out(pos), negative: out(neg), latent_image: out(latent),
-      seed: seedOf(p.seed), steps: turbo ? 8 : num(p.steps, 30), cfg: turbo ? 1 : num(p.cfg, 4), sampler_name: 'euler', scheduler: 'simple', denoise: 1
-    })
-    const img = g.add('VAEDecode', { samples: out(s), vae: out(vae) })
-    saveImage(g, out(img), 'anima')
-    return g
+    const vae = out(g.add('VAELoader', { vae_name: 'qwen_image_vae.safetensors' }))
+    const text = (t: string): Link => out(g.add('CLIPTextEncode', { clip: out(clip), text: t }))
+    const encode = (pos: string, neg: string): Cond => ({ positive: text(pos), negative: text(neg) })
+    const f: Family = turbo ? { ...ANIMA, fixedCfg: 1 } : ANIMA
+    const pipe: Pipe = { g, p, f, model, vae, cond: encode(str(p.prompt), str(p.negative)), encode, prefix: 'anima' }
+    return render(pipe, initStart(pipe) ?? emptyStart(pipe), turbo ? { steps: 8 } : {})
   }
 }
 
@@ -428,22 +973,28 @@ const sdxl: RecipeDef = {
   estSeconds: 15,
   params: [
     P.prompt(),
-    P.negative('lowres, bad anatomy, bad hands, worst quality, low quality, jpeg artifacts, watermark'),
+    ...negativeParam(SDXL),
     P.aspect('3:4'),
     P.quality(1, IMAGE_QUALITY.slice(0, 3)),
     { key: 'model', label: 'Checkpoint', type: 'model', folder: 'checkpoints' },
     P.loras(),
-    P.steps(28),
-    P.cfg(5.5),
-    { key: 'sampler', label: 'Sampler', type: 'select', default: 'euler_ancestral', advanced: true, options: ['euler_ancestral', 'euler', 'dpmpp_2m', 'dpmpp_2m_sde', 'dpmpp_sde'].map((v) => ({ value: v, label: v })) },
-    P.seed()
+    ...samplingParams(SDXL),
+    ...sizeParams(SDXL),
+    ...hiresParams(SDXL),
+    adv({ key: 'refine', label: 'Refiner', type: 'bool', default: false, group: 'refiner', groupToggle: true, help: 'Hand the last steps to a second checkpoint (e.g. the SDXL refiner).' }),
+    adv({ key: 'refinerModel', label: 'Refiner checkpoint', type: 'model', folder: 'checkpoints', group: 'refiner', placeholder: 'Choose a checkpoint' }),
+    adv({ key: 'refinerSwitch', label: 'Switch at', type: 'number', default: 0.8, min: 0.1, max: 0.95, step: 0.01, group: 'refiner', help: 'Share of the steps the base model runs.' }),
+    ...img2imgParams(),
+    adv({ key: 'clipSkip', label: 'CLIP skip', type: 'int', default: 2, min: 1, max: 12, group: 'advanced', help: 'SDXL always reads the penultimate layer, so 1 and 2 are the same (as in A1111) — what Pony and Illustrious expect. Higher skips more.' }),
+    adv({ key: 'vae', label: 'VAE', type: 'model', folder: 'vae', group: 'advanced', placeholder: 'From the checkpoint', help: 'Override the checkpoint’s baked-in VAE (e.g. an fp16-fixed SDXL VAE).' })
   ],
   requires: [{ folder: 'checkpoints', label: 'SDXL checkpoint', match: NOT_AUDIO_CKPT, anyFile: true }],
-  build(p, m) {
+  build(raw, m) {
+    const p = withDefaults(sdxl.params, raw)
     const g = new Graph()
     const ck = g.add('CheckpointLoaderSimple', { ckpt_name: pick(m, 'checkpoints', p.model, [/illustrious/i, NOT_AUDIO_CKPT], '') })
-    let model: [string, number] = out(ck, 0)
-    let clip: [string, number] = out(ck, 1)
+    let model: Link = out(ck, 0)
+    let clip: Link = out(ck, 1)
     // SDXL LoRAs patch the text encoder too.
     for (const lr of loraStack(p)) {
       if (lr.strength === 0) continue
@@ -451,16 +1002,42 @@ const sdxl: RecipeDef = {
       model = out(l, 0)
       clip = out(l, 1)
     }
-    const pos = g.add('CLIPTextEncode', { clip, text: str(p.prompt) })
-    const neg = g.add('CLIPTextEncode', { clip, text: str(p.negative) })
-    const { width, height } = dims(str(p.aspect, '1:1'), num(p.quality, 1), 8)
-    const latent = g.add('EmptyLatentImage', { width, height, batch_size: 1 })
-    const s = g.add('KSampler', {
-      model, positive: out(pos), negative: out(neg), latent_image: out(latent),
-      seed: seedOf(p.seed), steps: num(p.steps, 28), cfg: num(p.cfg, 5.5), sampler_name: str(p.sampler, 'euler_ancestral'), scheduler: 'normal', denoise: 1
-    })
-    const img = g.add('VAEDecode', { samples: out(s), vae: out(ck, 2) })
-    saveImage(g, out(img), 'sdxl')
+    // SDXL's encoders already stop at the penultimate layer; ComfyUI's last CLIP-G layer (skip 1) has no final
+    // norm and renders black, so 1 means the standard 2 here, like A1111 ignoring CLIP skip for SDXL.
+    const skip = Math.round(num(p.clipSkip, 2))
+    const clipFor = (c: Link): Link => (skip > 2 ? out(g.add('CLIPSetLastLayer', { clip: c, stop_at_clip_layer: -Math.min(24, skip) })) : c)
+    clip = clipFor(clip)
+    const vaeName = str(p.vae)
+    const vae: Link = vaeName ? out(g.add('VAELoader', { vae_name: vaeName })) : out(ck, 2)
+    const encode = (pos: string, neg: string): Cond => ({ positive: out(g.add('CLIPTextEncode', { clip, text: pos })), negative: out(g.add('CLIPTextEncode', { clip, text: neg })) })
+    const pipe: Pipe = { g, p, f: SDXL, model, vae, cond: encode(str(p.prompt), str(p.negative)), encode, prefix: 'sdxl' }
+    const start = initStart(pipe) ?? emptyStart(pipe)
+    const refinerName = p.refine === true ? str(p.refinerModel) : ''
+    if (!refinerName) return render(pipe, start)
+    // Refiner: the base model runs the first share of the schedule, the refiner finishes it (noise off).
+    const first = firstPass(pipe, start)
+    const sigmas = sigmasFor(g, model, first.scheduler, first.steps, first.denoise, first.size)
+    const at = Math.min(first.steps - 1, Math.max(1, Math.round(first.steps * num(p.refinerSwitch, 0.8))))
+    const split = g.add('SplitSigmas', { sigmas, step: at })
+    let latent = first.latent
+    let noise: Link
+    let high: Link = out(split, 0)
+    if (first.variation) {
+      const v = variationStart(pipe, start, sigmas, first.variation.strength, first.variation.seed)
+      latent = v.latent
+      high = out(split, 0)
+      noise = out(g.add('DisableNoise', {}))
+    } else noise = out(g.add('RandomNoise', { noise_seed: seedOf(p.seed) }))
+    const sampler = out(g.add('KSamplerSelect', { sampler_name: first.sampler }))
+    const baseGuider = g.add('CFGGuider', { model, positive: pipe.cond.positive, negative: pipe.cond.negative, cfg: first.cfg })
+    const based = g.add('SamplerCustomAdvanced', { noise, guider: out(baseGuider), sampler, sigmas: high, latent_image: latent })
+    const rk = g.add('CheckpointLoaderSimple', { ckpt_name: refinerName })
+    const rclip = clipFor(out(rk, 1))
+    const rpos = g.add('CLIPTextEncode', { clip: rclip, text: str(p.prompt) })
+    const rneg = g.add('CLIPTextEncode', { clip: rclip, text: str(p.negative) })
+    const refGuider = g.add('CFGGuider', { model: out(rk, 0), positive: out(rpos), negative: out(rneg), cfg: first.cfg })
+    const refined = g.add('SamplerCustomAdvanced', { noise: out(g.add('DisableNoise', {})), guider: out(refGuider), sampler, sigmas: out(split, 1), latent_image: out(based, 0) }, 'Refiner')
+    finish(pipe, hiresPass(pipe, out(refined, 0), start, first), start)
     return g
   }
 }

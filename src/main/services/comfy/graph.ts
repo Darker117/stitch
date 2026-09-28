@@ -23,26 +23,8 @@ export class Graph {
 
 export const out = Graph.out
 
-export const ASPECTS: Record<string, number> = {
-  '1:1': 1,
-  '16:9': 16 / 9,
-  '9:16': 9 / 16,
-  '4:3': 4 / 3,
-  '3:4': 3 / 4,
-  '3:2': 3 / 2,
-  '2:3': 2 / 3,
-  '21:9': 21 / 9
-}
-
-/** Width/height for an aspect ratio at a total pixel budget (1 MP = 1024²). */
-export function dims(aspect: string, megapixels: number, multiple = 16): { width: number; height: number } {
-  const ar = ASPECTS[aspect] ?? 1
-  const total = megapixels * 1024 * 1024
-  const w = Math.sqrt(total * ar)
-  const h = w / ar
-  const r = (v: number): number => Math.max(multiple, Math.round(v / multiple) * multiple)
-  return { width: r(w), height: r(h) }
-}
+// Size maths is shared with the Generate page's size control.
+export { ASPECTS, dims } from '@shared/gen-size'
 
 /** H3 frame count for a duration: 24 fps snapped up to the 17k+5 grid. */
 export function h3Frames(seconds: number): number {

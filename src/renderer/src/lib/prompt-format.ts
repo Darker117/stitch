@@ -6,6 +6,7 @@
 // the LLM how to write, `buildPrompt` assembles one from structured parts, `negative` fills the
 // recipe's negative prompt.
 import { invoke } from '@/lib/api'
+import { skillFormatGuide } from '@/lib/skills'
 import { useGen } from '@/stores/gen'
 
 export type PromptFormat = 'danbooru' | 'pony' | 'anima' | 'natural' | 'edit' | 'h3'
@@ -28,9 +29,16 @@ const PHOTOREAL_SDXL = /juggernaut|realvis|realistic|photon|epicreal|zavy|dreams
 
 /**
  * The prompt format for a recipe and model file. `refs` = the request carries reference images
- * (Flux 2 Klein and Qwen Edit then take edit instructions).
+ * (Flux 2 Klein and Qwen Edit then take edit instructions). Generate skills the user turned on
+ * (e.g. the Danbooru prompt helper) add their guidance for that format to `guide`.
  */
 export function promptFormat(recipeId: string | undefined, model?: string, opts: { refs?: boolean } = {}): FormatInfo {
+  const info = baseFormat(recipeId, model, opts)
+  const extra = skillFormatGuide(info.format)
+  return extra ? { ...info, guide: `${info.guide} ${extra}` } : info
+}
+
+function baseFormat(recipeId: string | undefined, model?: string, opts: { refs?: boolean } = {}): FormatInfo {
   const m = model ?? ''
   const id = recipeId ?? ''
   // Recipes that say how they read prompts (the phone's own image models, from their catalog family).

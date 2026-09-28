@@ -1,15 +1,23 @@
 // Runs Character Studio workflows. Values flow along edges (graph.ts); Portrait and Edit render
 // through the normal job queue, Character saves to the cast, Sheet queues the character sheet.
 // Runs live at module level, so they finish (and save their results) even if the Studio closes.
+//
+// Every run is an automated flow (`lib/flows.ts`): before it starts, the PC plans which models fit
+// the idea (anime → Anima / Illustrious, a photo → Krea, references → Qwen Edit…) and where they run,
+// so the text model for tags and the image models don't pile onto one full GPU. Models picked in a
+// Model / LoRA node always win; the plan only places them.
 import { create } from 'zustand'
+import type { FlowNeeds, FlowRequest } from '@shared/flows'
 import type { Asset, Character, CharacterFlow, CharacterVoice, FlowNode, GenJob, ID, RecipeInfo } from '@shared/types'
 import { errorText, invoke, parseJsonLoose } from '@/lib/api'
-import { pickEditRecipe, pickTextImageRecipe, takesImages } from '@/lib/characters'
+import { loraInfo, pickEditRecipe, pickTextImageRecipe, sheetSlotRequest, slotsFor, takesImages } from '@/lib/characters'
+import { isFlowCanceled, passthroughRun, startFlow, type FlowRun } from '@/lib/flows'
 import { buildPrompt, promptFormat, tagsFor } from '@/lib/prompt-format'
 import { defaultLlm } from '@/lib/llm'
+import { withSkillPrompts } from '@/lib/skills'
 import { db } from '@/stores/db'
 import { useGen, waitForJob } from '@/stores/gen'
-import { createCharacter, generateSheet } from '../sheet'
+import { createCharacter } from '../sheet'
 import { inputsOf, signature, SPECS, topo, type Brief, type ModelValue } from './graph'
 
 export interface NodeRun {
@@ -71,15 +79,17 @@ const FRAMING: Record<string, string> = {
   full: 'Full-body character design, standing, the whole outfit visible from head to shoes'
 }
 
-async function render(flowId: ID, node: FlowNode, recipe: RecipeInfo, params: Record<string, unknown>, count: number, label: string, sig: string): Promise<ID[]> {
+async function render(flowId: ID, node: FlowNode, recipe: RecipeInfo, params: Record<string, unknown>, count: number, label: string, sig: string, run: FlowRun): Promise<ID[]> {
   ensureAvailable(recipe)
-  const jobs: GenJob[] = await useGen.getState().submit({
-    recipeId: recipe.id,
-    params,
-    batch: Math.max(1, Math.min(4, count)),
-    label,
-    origin: { type: 'flow', id: flowId, sub: node.id }
-  })
+  const jobs: GenJob[] = await useGen.getState().submit(
+    run.pin({
+      recipeId: recipe.id,
+      params,
+      batch: Math.max(1, Math.min(4, count)),
+      label,
+      origin: { type: 'flow', id: flowId, sub: node.id }
+    })
+  )
   const ids = jobs.map((j) => j.id)
   setRun(node.id, { status: 'running', jobIds: ids })
   await patchNode(flowId, node.id, { pending: ids, pendingSig: sig })
@@ -106,25 +116,34 @@ async function keepResults(flowId: ID, node: FlowNode, sig: string, fresh: ID[])
   await patchNode(flowId, node.id, { results, selected, sig, pending: null, pendingSig: null })
 }
 
-async function runPortrait(flowId: ID, node: FlowNode, inputs: Record<string, unknown>, sig: string): Promise<void> {
+/** The plan's pick when it's there and ready (the Model node's choice is handled by the caller). */
+function planned(pick: FlowRun['image'], ok: (r: RecipeInfo) => boolean = () => true): { recipe: RecipeInfo; model?: string } | undefined {
+  const r = recipeById(pick?.recipeId)
+  return r?.available && ok(r) ? { recipe: r, model: pick?.model } : undefined
+}
+
+async function runPortrait(flowId: ID, node: FlowNode, inputs: Record<string, unknown>, sig: string, run: FlowRun): Promise<void> {
   const brief = inputs.brief as Brief | undefined
   const look = brief?.appearance.trim() || brief?.concept.trim()
   if (!look) throw new Error('Describe the character in the Idea node first')
   const mv = inputs.model as ModelValue | undefined
   const ref = str(inputs.image) || undefined
   const recipes = useGen.getState().recipes
-  let recipe = recipeById(mv?.recipeId)
+  // The Model node wins; else what the plan picked for the idea (anime → Anima…); else the usual order.
+  const plan = recipeById(mv?.recipeId) ? undefined : ref ? (planned(run.edit, takesImages) ?? planned(run.image)) : planned(run.image)
+  let recipe = recipeById(mv?.recipeId) ?? plan?.recipe
   if (!recipe) recipe = ref ? (pickEditRecipe(recipes) ?? pickTextImageRecipe(recipes)) : pickTextImageRecipe(recipes)
   if (!recipe) throw new Error('No image model is available. Start ComfyUI and check Models.')
   const withRef = !!ref && takesImages(recipe)
   const d = node.data
+  const file = mv?.recipeId === recipe.id ? mv.model : plan?.recipe.id === recipe.id ? plan.model : undefined
   const keep = withRef ? (recipe.id === 'flux2-klein' ? 'Keep the exact same person from image 1: identical face, hair and skin tone' : 'Keep the exact same person from <image1>: identical face, hair and skin tone') : ''
   // Written the way the chosen model reads prompts: Danbooru tags for anime checkpoints, prose for the rest.
-  const fmt = promptFormat(recipe.id, mv?.recipeId === recipe.id ? mv.model : undefined, { refs: withRef })
+  const fmt = promptFormat(recipe.id, file, { refs: withRef })
   const tagged = fmt.format === 'danbooru' || fmt.format === 'pony' || fmt.format === 'anima'
   const prompt = tagged
     ? buildPrompt(fmt, {
-        subjects: [{ tags: await tagsFor(look, defaultLlm()), view: 'front' }],
+        subjects: [{ tags: await run.step('text', () => tagsFor(look, run.llm ?? defaultLlm())), view: 'front' }],
         cameraTags: [str(d.framing) === 'full' ? 'full body' : str(d.framing) === 'head' ? 'portrait' : 'upper body', 'looking at viewer', 'standing'],
         settingTags: ['simple background', 'grey background'],
         style: str(d.style) || undefined,
@@ -141,13 +160,15 @@ async function runPortrait(flowId: ID, node: FlowNode, inputs: Record<string, un
         .filter(Boolean)
         .join('. ')
   const params: Record<string, unknown> = { prompt, aspect: str(d.aspect) || '3:4', ...modelParams(mv, recipe) }
+  if (!params.model && file) params.model = file
   if (fmt.negative && recipe.params.some((p) => p.key === 'negative')) params.negative = fmt.negative
   if (withRef) params.images = [ref]
-  const out = await render(flowId, node, recipe, params, Number(d.count ?? 4), `${brief?.name || 'Character'} · Portrait`, sig)
+  const use = recipe
+  const out = await run.step('images', () => render(flowId, node, use, params, Number(d.count ?? 4), `${brief?.name || 'Character'} · Portrait`, sig, run))
   await keepResults(flowId, node, sig, out)
 }
 
-async function runEdit(flowId: ID, node: FlowNode, inputs: Record<string, unknown>, sig: string): Promise<void> {
+async function runEdit(flowId: ID, node: FlowNode, inputs: Record<string, unknown>, sig: string, run: FlowRun): Promise<void> {
   const image = str(inputs.image)
   if (!image) throw new Error('Connect an image to edit')
   const instruction = str(node.data.instruction).trim()
@@ -155,12 +176,13 @@ async function runEdit(flowId: ID, node: FlowNode, inputs: Record<string, unknow
   const mv = inputs.model as ModelValue | undefined
   const recipes = useGen.getState().recipes
   let recipe = recipeById(mv?.recipeId)
-  if (!takesImages(recipe)) recipe = pickEditRecipe(recipes) ?? recipes.find((r) => r.id === 'flux-kontext' && r.available)
+  if (!takesImages(recipe)) recipe = planned(run.edit, takesImages)?.recipe ?? pickEditRecipe(recipes) ?? recipes.find((r) => r.id === 'flux-kontext' && r.available)
   if (!recipe) throw new Error('Edits need Qwen Image 2.1 Edit, Flux 2 Klein or Flux Kontext. Start ComfyUI and check Models.')
   const keep = recipe.id === 'flux2-klein' ? 'Keep the same person from image 1 — identical face, hair and skin tone.' : 'Keep the same person from <image1> — identical face, hair and skin tone.'
   const words = mv?.words.length ? ` ${mv.words.join(', ')}` : ''
   const params = { prompt: `${instruction}. ${keep}${words}`, images: [image], sizeFrom: 'reference', aspect: '3:4', ...modelParams(mv, recipe) }
-  const out = await render(flowId, node, recipe, params, Number(node.data.count ?? 2), 'Character · Edit', sig)
+  const use = recipe
+  const out = await run.step('images', () => render(flowId, node, use, params, Number(node.data.count ?? 2), 'Character · Edit', sig, run))
   await keepResults(flowId, node, sig, out)
 }
 
@@ -193,7 +215,7 @@ async function runCharacter(flowId: ID, node: FlowNode, inputs: Record<string, u
   await patchNode(flowId, node.id, { characterId: c.id, sig })
 }
 
-async function runSheet(flowId: ID, node: FlowNode, inputs: Record<string, unknown>, sig: string): Promise<void> {
+async function runSheet(flowId: ID, node: FlowNode, inputs: Record<string, unknown>, sig: string, run: FlowRun): Promise<void> {
   const id = str(inputs.character)
   const c = id ? db.get('characters', id) : undefined
   if (!c) throw new Error('Run the Character node first')
@@ -201,10 +223,21 @@ async function runSheet(flowId: ID, node: FlowNode, inputs: Record<string, unkno
   if (c.sheetDetail !== detail) await db.patch('characters', c.id, { sheetDetail: detail })
   const mv = inputs.model as ModelValue | undefined
   let recipe = recipeById(mv?.recipeId)
-  if (!takesImages(recipe)) recipe = pickEditRecipe()
-  if (recipe) ensureAvailable(recipe)
-  const params = recipe && mv?.recipeId === recipe.id ? { ...modelParams(mv, recipe), words: mv.words } : undefined
-  await generateSheet({ ...c, sheetDetail: detail }, undefined, { recipe, params })
+  if (!takesImages(recipe)) recipe = planned(run.edit, takesImages)?.recipe ?? pickEditRecipe()
+  if (!recipe) throw new Error('Character sheets need Qwen Image 2.1 Edit or Flux 2 Klein. Start ComfyUI and check that the model is installed.')
+  ensureAvailable(recipe)
+  const edit = recipe
+  const params = mv?.recipeId === edit.id ? { ...modelParams(mv, edit), words: mv.words } : undefined
+  const sheet: Character = { ...c, sheetDetail: detail }
+  await run.step('images', async () => {
+    const ids: ID[] = []
+    for (const s of slotsFor(detail)) ids.push(...(await useGen.getState().submit(run.pin(sheetSlotRequest(sheet, s, edit, params)))).map((j) => j.id))
+    // Taking turns with the text model on one GPU: the images' turn lasts until the sheet is in.
+    if (run.plan?.sequence) {
+      setRun(node.id, { status: 'running', jobIds: ids })
+      await Promise.all(ids.map((j) => waitForJob(j)))
+    }
+  })
   await patchNode(flowId, node.id, { sig })
 }
 
@@ -221,9 +254,53 @@ function upToDate(flow: CharacterFlow, node: FlowNode): boolean {
   return true
 }
 
-/** Run one node with whatever its inputs currently hold. */
-export async function runNode(flowId: ID, nodeId: string): Promise<void> {
-  if (useRuns.getState().nodes[nodeId]?.status === 'running') return
+/**
+ * What these nodes need, for the flow planner: the portrait's idea and style pick the image family, a
+ * reference or an Edit / Sheet node needs an edit model, tags for tag-trained models may need text. A
+ * Model node's recipe (and file) is the user's choice; LoRAs pull towards the family they fit.
+ */
+async function flowRequest(flow: CharacterFlow, nodes: FlowNode[]): Promise<FlowRequest | undefined> {
+  const needs: FlowNeeds = {}
+  let prompt = ''
+  for (const node of nodes) {
+    const inputs = inputsOf(flow, node)
+    const mv = inputs.model as ModelValue | undefined
+    const chosen = recipeById(mv?.recipeId)
+    const explicit = chosen ? { recipeId: chosen.id, model: mv?.model || undefined } : {}
+    const loraBases = !chosen && mv?.loras.length ? (await loraInfo(mv.loras).catch(() => [])).map((l) => l.base).filter((b): b is string => !!b) : undefined
+    if (node.kind === 'portrait') {
+      const brief = inputs.brief as Brief | undefined
+      const intent = [brief?.appearance.trim() || brief?.concept.trim(), str(node.data.style)].filter(Boolean).join('. ')
+      prompt ||= brief?.concept.trim() || intent
+      const count = Number(node.data.count ?? 4)
+      if (str(inputs.image) && (!chosen || takesImages(chosen))) needs.edit ??= { intent, ...explicit, loraBases, count }
+      else needs.image ??= { intent, ...explicit, loraBases, count }
+      // Danbooru tags for tag-trained models come from the text model (only if the model reads tags).
+      needs.text ??= { purpose: 'extract', optional: true, calls: 1, context: 2048 }
+    } else if (node.kind === 'edit') {
+      needs.edit ??= { intent: str(node.data.instruction), ...(takesImages(chosen) ? explicit : {}), count: Number(node.data.count ?? 2) }
+    } else if (node.kind === 'sheet') {
+      const c = db.get('characters', str(inputs.character))
+      needs.edit ??= { intent: c?.appearance || prompt, ...(takesImages(chosen) ? explicit : {}), count: 9 }
+    }
+  }
+  if (!needs.image && !needs.edit && !needs.text) return undefined
+  return { kind: 'studio-flow', label: nodes.length === 1 ? SPECS[nodes[0].kind].title : 'Character workflow', prompt, needs }
+}
+
+/** Plan the models for these nodes (null = the user cancelled at the plan). */
+async function planRun(flow: CharacterFlow, nodes: FlowNode[]): Promise<FlowRun | null> {
+  const req = await flowRequest(flow, nodes)
+  if (!req) return passthroughRun()
+  try {
+    return await startFlow(req)
+  } catch (err) {
+    if (isFlowCanceled(err)) return null
+    throw err
+  }
+}
+
+async function runWith(flowId: ID, nodeId: string, run: FlowRun): Promise<void> {
   const flow = getFlow(flowId)
   const node = flow.nodes.find((n) => n.id === nodeId)
   if (!node) return
@@ -233,10 +310,10 @@ export async function runNode(flowId: ID, nodeId: string): Promise<void> {
   setRun(nodeId, { status: 'running' })
   try {
     if (missing.length) throw new Error(`Connect ${missing.map((p) => p.label.toLowerCase()).join(' and ')} first${missing.some((p) => p.type === 'image') ? ' (and run it)' : ''}`)
-    if (node.kind === 'portrait') await runPortrait(flowId, node, inputs, sig)
-    else if (node.kind === 'edit') await runEdit(flowId, node, inputs, sig)
+    if (node.kind === 'portrait') await runPortrait(flowId, node, inputs, sig, run)
+    else if (node.kind === 'edit') await runEdit(flowId, node, inputs, sig, run)
     else if (node.kind === 'character') await runCharacter(flowId, node, inputs, sig)
-    else if (node.kind === 'sheet') await runSheet(flowId, node, inputs, sig)
+    else if (node.kind === 'sheet') await runSheet(flowId, node, inputs, sig, run)
     setRun(nodeId, { status: 'done' })
   } catch (err) {
     await patchNode(flowId, nodeId, { pending: null, pendingSig: null }).catch(() => {})
@@ -245,19 +322,48 @@ export async function runNode(flowId: ID, nodeId: string): Promise<void> {
   }
 }
 
-/** Run the whole workflow in order, skipping steps whose results are still current. */
+/** Run one node with whatever its inputs currently hold. */
+export async function runNode(flowId: ID, nodeId: string): Promise<void> {
+  if (useRuns.getState().nodes[nodeId]?.status === 'running') return
+  const flow = getFlow(flowId)
+  const node = flow.nodes.find((n) => n.id === nodeId)
+  if (!node) return
+  setRun(nodeId, { status: 'running' })
+  let run: FlowRun | null
+  try {
+    run = await planRun(flow, [node])
+  } catch (err) {
+    setRun(nodeId, { status: 'error', error: errorText(err) })
+    throw err
+  }
+  if (!run) return setRun(nodeId, null)
+  try {
+    await runWith(flowId, nodeId, run)
+  } finally {
+    run.done()
+  }
+}
+
+/** Run the whole workflow in order, skipping steps whose results are still current. One plan covers it all. */
 export async function runFlow(flowId: ID, opts: { force?: boolean } = {}): Promise<void> {
   if (useRuns.getState().flows[flowId]) return
   useRuns.setState((s) => ({ flows: { ...s.flows, [flowId]: true } }))
+  let run: FlowRun | null = null
   try {
+    const flow = getFlow(flowId)
+    const todo = topo(flow).filter((n) => SPECS[n.kind].runs && (opts.force || !upToDate(flow, n)))
+    if (!todo.length) return
+    run = await planRun(flow, todo)
+    if (!run) return
     for (const n of topo(getFlow(flowId))) {
       if (!SPECS[n.kind].runs) continue
-      const flow = getFlow(flowId)
-      const node = flow.nodes.find((x) => x.id === n.id)
-      if (!node || (!opts.force && upToDate(flow, node))) continue
-      await runNode(flowId, node.id)
+      const cur = getFlow(flowId)
+      const node = cur.nodes.find((x) => x.id === n.id)
+      if (!node || (!opts.force && upToDate(cur, node)) || useRuns.getState().nodes[node.id]?.status === 'running') continue
+      await runWith(flowId, node.id, run)
     }
   } finally {
+    run?.done()
     useRuns.setState((s) => {
       const flows = { ...s.flows }
       delete flows[flowId]
@@ -285,23 +391,36 @@ export function resumePending(flow: CharacterFlow): void {
 
 /** Idea node: let the default text model invent the name, look, personality and voice. */
 export async function expandIdea(flowId: ID, nodeId: string): Promise<void> {
-  const llm = defaultLlm()
-  if (!llm) throw new Error('Add a text model under Connectors first')
+  if (!defaultLlm()) throw new Error('Add a text model under Connectors first')
   const node = getFlow(flowId).nodes.find((n) => n.id === nodeId)
   if (!node) return
   const concept = str(node.data.concept).trim()
   const name = str(node.data.name).trim()
   if (!concept && !name) throw new Error('Write the idea first')
-  const r = await invoke('llm:complete', {
-    connectorId: llm.connectorId,
-    model: llm.model,
-    system:
-      'You design characters for stories and image generation. Reply with one JSON object only: {"name": string, "appearance": string, "personality": string, "voice": string}. appearance: 40–70 words for image prompts — apparent age, build, face, eyes, hair, skin, outfit, accessories, distinctive marks; no name, no story. personality: 2–3 sentences on temperament, history and what they want. voice: one short line describing how they sound (pitch, pace, accent, texture).',
-    messages: [{ role: 'user', content: `Character idea: ${concept || '(none)'}${name ? `\nTheir name is ${name} — keep it.` : ''}` }],
-    maxTokens: 700,
-    temperature: 0.85,
-    json: true
-  })
+  // Creative writing: the default model, placed where it fits (not onto a GPU full with an image model).
+  let run: FlowRun
+  try {
+    run = await startFlow({ kind: 'studio-idea', label: 'Expand the idea', prompt: concept || name, needs: { text: { purpose: 'creative', context: 2048 } } })
+  } catch (err) {
+    if (isFlowCanceled(err)) return
+    throw err
+  }
+  const llm = run.llm ?? defaultLlm()!
+  const r = await run.step('text', () =>
+    invoke('llm:complete', {
+      connectorId: llm.connectorId,
+      model: llm.model,
+      // Character skills the user turned on (a backstory rubric…) join the prompt — `lib/skills.ts`.
+      system: withSkillPrompts(
+        'You design characters for stories and image generation. Reply with one JSON object only: {"name": string, "appearance": string, "personality": string, "voice": string}. appearance: 40–70 words for image prompts — apparent age, build, face, eyes, hair, skin, outfit, accessories, distinctive marks; no name, no story. personality: 2–3 sentences on temperament, history and what they want. voice: one short line describing how they sound (pitch, pace, accent, texture).',
+        'characters'
+      ),
+      messages: [{ role: 'user', content: `Character idea: ${concept || '(none)'}${name ? `\nTheir name is ${name} — keep it.` : ''}` }],
+      maxTokens: 700,
+      temperature: 0.85,
+      json: true
+    })
+  ).finally(() => run.done())
   const j = parseJsonLoose<Partial<Record<'name' | 'appearance' | 'personality' | 'voice', unknown>>>(r.text)
   if (!j) throw new Error("The model's answer wasn't usable — try again or pick another model")
   const pick = (k: 'name' | 'appearance' | 'personality' | 'voice'): string | undefined => (typeof j[k] === 'string' && (j[k] as string).trim() ? (j[k] as string).trim() : undefined)

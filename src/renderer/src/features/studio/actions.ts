@@ -112,6 +112,44 @@ export function appendAsset(asset: Asset): void {
   placeAsset(asset, { start: end, trackId: track.id })
 }
 
+/**
+ * Place several assets one after another from `start` (a dropped stack), as one undo step. Each goes on
+ * the given track when it takes that kind, else the nearest track that does; `append` starts after the
+ * last clip of the first one's track.
+ */
+export function placeAssets(assets: Asset[], opts: { start?: number; trackId?: ID; newTrack?: boolean; append?: boolean } = {}): ID[] {
+  const tl = editor.get().tl
+  if (!tl || !assets.length) return []
+  const ids: ID[] = []
+  editor.commit((cur) => {
+    let next = cur
+    let t = -1
+    let newTrackId: ID | undefined
+    for (const asset of assets) {
+      const kind = trackKindFor(asset.kind)
+      let track: TimelineTrack
+      if (opts.newTrack && (!newTrackId || next.tracks.find((x) => x.id === newTrackId)?.kind !== kind)) {
+        const r = addTrack(next, kind)
+        next = r.tl
+        track = r.track
+        newTrackId = track.id
+      } else {
+        const r = ensureTrack(next, asset.kind, newTrackId ?? opts.trackId)
+        next = r.tl
+        track = r.track
+      }
+      if (t < 0) t = opts.append ? next.clips.filter((c) => c.trackId === track.id).reduce((m, c) => Math.max(m, clipEnd(c)), 0) : Math.max(0, opts.start ?? clock.time)
+      const clip = clipForAsset(asset, track.id, Math.round(t * cur.fps) / cur.fps)
+      ids.push(clip.id)
+      next = { ...next, clips: [...carve(next.clips, track.id, clip.start, clipEnd(clip), new Set()), clip] }
+      t = clipEnd(clip)
+    }
+    return next
+  })
+  editor.select(ids)
+  return ids
+}
+
 export function addTitle(): void {
   const tl = editor.get().tl
   if (!tl) return
@@ -136,6 +174,22 @@ export function removeTrack(id: ID): void {
 
 export function patchTrack(id: ID, patch: Partial<TimelineTrack>): void {
   editor.commit((cur) => ({ ...cur, tracks: cur.tracks.map((t) => (t.id === id ? { ...t, ...patch } : t)) }))
+}
+
+/** The selected clip, when it's exactly one video clip (what Extend continues). */
+export function extendableSelection(tl: Timeline | null, selection: ID[]): { clipId: ID; assetId: ID } | undefined {
+  if (!tl || selection.length !== 1) return undefined
+  const c = tl.clips.find((x) => x.id === selection[0])
+  const a = c && !c.text ? getAsset(c.assetId) : undefined
+  return c && a?.kind === 'video' ? { clipId: c.id, assetId: a.id } : undefined
+}
+
+/** Open Extend for the selected video clip. */
+export function extendSelected(): boolean {
+  const { tl, selection } = editor.get()
+  const t = extendableSelection(tl, selection)
+  if (t) editor.openExtend(t)
+  return !!t
 }
 
 export function kindOfClip(id: ID): ClipKind | undefined {

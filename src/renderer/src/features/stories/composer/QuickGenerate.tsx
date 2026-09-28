@@ -12,6 +12,7 @@ import { Textarea } from '@/components/ui/input'
 import { Segmented, SwitchRow } from '@/components/ui/controls'
 import { Field } from '@/components/ui/misc'
 import { errorText } from '@/lib/api'
+import { isFlowCanceled, startFlow, type FlowRun } from '@/lib/flows'
 import { useDefaultLlm, type LlmChoice } from '@/lib/llm'
 import { ease, rise, stagger } from '@/lib/motion'
 import { isTouch } from '@/lib/platform'
@@ -64,25 +65,39 @@ async function startRun(brief: string, opts: { llm?: LlmChoice; pref: OpeningPre
   if (useRun.getState().stage) return
   runCtrl = new AbortController()
   useRun.setState({ brief, stage: 'core', partial: null, reasoning: '', error: null, createdId: null })
+  let flow: FlowRun | undefined
   try {
-    const { draft } = await generateDraft(brief, {
-      llm: opts.llm,
-      signal: runCtrl.signal,
-      pref: opts.pref,
-      cardCount: opts.cardCount,
-      onReasoning: (reasoning) => useRun.setState({ reasoning }),
-      onStage: (stage, partial) => useRun.setState({ stage, partial })
-    })
+    // An automation (lib/flows.ts): the writer (the model picked here, else the default) goes where it fits
+    // next to the image model that paints the cover afterwards.
+    flow = await startFlow({ kind: 'story-draft', label: 'Generate scenario', prompt: brief, needs: { text: { purpose: 'creative', context: 8192, calls: 3, ...(opts.llm ? { llm: opts.llm } : {}) }, ...(opts.paint ? { image: { intent: brief } } : {}) } })
+    const run = flow
+    const writer = run.llm ?? opts.llm
+    const signal = runCtrl.signal
+    const { draft } = await run.step('text', () =>
+      generateDraft(brief, {
+        llm: writer,
+        signal,
+        pref: opts.pref,
+        cardCount: opts.cardCount,
+        onReasoning: (reasoning) => useRun.setState({ reasoning }),
+        onStage: (stage, partial) => useRun.setState({ stage, partial })
+      })
+    )
+    run.done()
     useRun.setState({ partial: draft, stage: 'save' })
     const s = await saveDraft(draft)
-    if (opts.paint) void generateCover({ collection: 'scenarios', id: s.id }, { llm: opts.llm })
+    if (opts.paint) void generateCover({ collection: 'scenarios', id: s.id }, { llm: writer })
     const body = opts.paint ? 'Painting the cover in the background…' : 'Review it, then press Play.'
     if (pageMounted) toast.success(`Created “${s.title}”`, body)
     else useToasts.getState().push({ title: `Created “${s.title}”`, body, tone: 'success', ms: 10000, action: { label: 'Open', run: () => void (window.location.hash = `#/stories/scenario/${s.id}`) } })
     useRun.setState({ stage: null, createdId: pageMounted ? s.id : null, brief: '' })
   } catch (err) {
-    useRun.setState({ stage: null, error: isAborted(err) ? null : errorText(err) })
-    if (!pageMounted && !isAborted(err)) toast.error('Could not generate the scenario', errorText(err))
+    // Cancelled at its automation plan: back to the brief, nothing to report.
+    const quiet = isAborted(err) || isFlowCanceled(err)
+    useRun.setState({ stage: null, error: quiet ? null : errorText(err) })
+    if (!pageMounted && !quiet) toast.error('Could not generate the scenario', errorText(err))
+  } finally {
+    flow?.done()
   }
 }
 

@@ -66,14 +66,14 @@ interface SyncState {
 
 export const useSync = create<SyncState>(() => ({ items: [], dismissed: false, done: 0 }))
 
-type Lists = Record<WritableCol | 'connectors' | 'assets', Doc[]>
+type Lists = Record<WritableCol | 'connectors' | 'assets' | 'skills', Doc[]>
 
 // ─── Pulling from the PC ─────────────────────────────────────────────────────
 
 async function fetchPc(): Promise<{ lists: Lists; settings: AppSettings }> {
   const lists = {} as Lists
   // One at a time: the link stays free for whatever the user does meanwhile.
-  for (const col of ['connectors', 'scripts', 'characters', 'scenarios', 'adventures', 'chats', 'assets'] as const) {
+  for (const col of ['connectors', 'scripts', 'skills', 'characters', 'scenarios', 'adventures', 'chats', 'assets'] as const) {
     lists[col] = ((await link.call('db:list', [col])) as Doc[]) ?? []
   }
   const settings = (await link.call('settings:get', [])) as AppSettings
@@ -82,7 +82,7 @@ async function fetchPc(): Promise<{ lists: Lists; settings: AppSettings }> {
 
 /** Put the PC's state into the mirror; keep only the assets something points at; cache their pictures. */
 function commit(lists: Lists, settings: AppSettings): void {
-  for (const col of ['connectors', ...WRITABLE] as const) mirror.replace(col, lists[col])
+  for (const col of ['connectors', 'skills', ...WRITABLE] as const) mirror.replace(col, lists[col])
   mirror.setSettings(settings)
   // Assets last: they're filtered by what the documents (and the phone's pending edits) point at.
   const refs = mirror.referencedAssets()

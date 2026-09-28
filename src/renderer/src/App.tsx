@@ -46,6 +46,7 @@ const AssetsPage = lazyPage(() => import('@/features/assets/AssetsPage'), 'Asset
 const ProjectsPage = lazyPage(() => import('@/features/projects/ProjectsPage'), 'ProjectsPage')
 const ModelsPage = lazyPage(() => import('@/features/models/ModelsPage'), 'ModelsPage')
 const SkillsPage = lazyPage(() => import('@/features/skills/SkillsPage'), 'SkillsPage')
+const SkillEditorPage = lazyPage(() => import('@/features/skills/SkillEditor'), 'SkillEditorPage')
 const ConnectorsPage = lazyPage(() => import('@/features/connectors/ConnectorsPage'), 'ConnectorsPage')
 const SettingsPage = lazyPage(() => import('@/features/settings/SettingsPage'), 'SettingsPage')
 
@@ -137,6 +138,7 @@ export const shellRoutes: RouteObject[] = [
   { path: '/projects/:id', element: <ProjectsPage /> },
   { path: '/models', element: <ModelsPage /> },
   { path: '/skills', element: <SkillsPage /> },
+  { path: '/skills/edit/:id', element: <SkillEditorPage /> },
   { path: '/connectors', element: <ConnectorsPage /> },
   { path: '/settings', element: <SettingsPage /> }
 ]

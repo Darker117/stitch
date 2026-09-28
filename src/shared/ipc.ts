@@ -22,6 +22,7 @@ import type {
   ModelMeta,
   RecipeInfo,
   SkillDoc,
+  SkillWorkflowDoc,
   UpdateState,
   VoiceKind,
   WallpaperItem
@@ -29,6 +30,8 @@ import type {
 import type { SceneData, WorkshopDownload, WorkshopEnvironment, WorkshopItem, WorkshopPage, WorkshopQuery } from './wallpaper'
 import type { LlmLoadOptions, LlmLoadState, LlmLoadTarget, LlmReasoning, LlmSamplers } from './llm-params'
 import type { LlamaHardware, LlamaPlacement, LlamaPlan, LlamaRuntime } from './llama'
+import type { FlowHardwareInfo, FlowPhase, FlowPlan, FlowPrepareResult, FlowRequest } from './flows'
+import type { SkillDraft, SkillFetchRequest, SkillFetchResponse, SkillInstallOpts, SkillPreview, SkillSource } from './skills'
 
 export type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K] }
 
@@ -691,8 +694,28 @@ export interface IpcInvoke {
   'gen:clearFinished': [[], void]
   'gen:wait': [[jobId: ID], GenJob]
 
-  // skills
-  'skills:analyze': [[workflowJson: string, name?: string], SkillDoc]
+  // skills (plugins: SKILL.md folders in <userData>/skills — `@shared/skills`, services/skills/)
+  /** A ComfyUI workflow (API or UI format) → a skill workflow with its inputs detected. */
+  'skills:analyze': [[workflowJson: string, name?: string], SkillWorkflowDoc]
+  /** Re-read <userData>/skills (folders added or edited by hand). Returns how many skills there are. */
+  'skills:rescan': [[], number]
+  /** Read a skill from a folder, zip, URL / GitHub path or pasted SKILL.md, validate it and hold it for install. */
+  'skills:preview': [[source: SkillSource], SkillPreview]
+  'skills:install': [[token: string, opts: SkillInstallOpts], SkillDoc]
+  /** Create or update a skill from the in-app editor. */
+  'skills:save': [[draft: SkillDraft], SkillDoc]
+  /** Remove a skill (its folder goes to the Recycle Bin). Built-ins can't be removed. */
+  'skills:delete': [[id: ID], void]
+  /** Write the skill as a .zip to `dest`. Returns the path. */
+  'skills:export': [[id: ID, dest: string], string]
+  /** The skill as one SKILL.md (tool code inline) for sharing as text. */
+  'skills:text': [[id: ID], string]
+  /** A text file from the skill's folder (references, templates). */
+  'skills:readFile': [[id: ID, path: string], string]
+  /** HTTP for tools granted `fetch:<host>`; the host (and every redirect) must match `req.allow`. */
+  'skills:fetch': [[req: SkillFetchRequest], SkillFetchResponse]
+  /** Folder of a skill, or the skills root. */
+  'skills:dir': [[id?: ID], string]
 
   // voice
   'voice:voices': [[connectorId: ID], VoiceInfo[]]
@@ -779,6 +802,8 @@ export interface IpcInvoke {
   'editor:proxy': [[assetId: ID], string | null]
   /** A clip's last frame as a PNG path (cached) — story clips in the same place start from it. */
   'editor:lastFrame': [[assetId: ID], string]
+  /** One frame of a clip as a PNG path (cached): the frame shown at source time `time` (past the end = the last frame), its exact time and the clip's frame rate. */
+  'editor:frameAt': [[assetId: ID, time: number], { path: string; time: number; fps: number }]
   /** Copy of a still / clip with full-frame transparent PNG overlays burned in (each shown start..end s; untimed = always). */
   'editor:burnIn': [[assetId: ID, layers: { png: Uint8Array; start?: number; end?: number }[], meta?: Partial<Asset>], Asset]
 
@@ -861,6 +886,16 @@ export interface IpcInvoke {
   'llama:removeBuild': [[id: string], LlamaRuntime]
   /** CPU, RAM and GPUs (this PC and linked PCs) with live usage, for the resource monitor. */
   'llama:hardware': [[], LlamaHardware]
+
+  // automated flows ("create with AI" buttons): model management (@shared/flows, services/flows)
+  /** Plan which models run where for a flow (read-only; the plan is kept ~30 min for flow:prepare). */
+  'flow:plan': [[req: FlowRequest], FlowPlan]
+  /** Make room / pin engines for the plan: 'start' once, then each time the flow enters a phase. */
+  'flow:prepare': [[planId: string, phase: 'start' | FlowPhase], FlowPrepareResult]
+  /** The flow is finished: engine pins and voice device overrides are released. */
+  'flow:done': [[planId: string], void]
+  /** Devices and engines for Settings → Automations. */
+  'flow:hardware': [[], FlowHardwareInfo]
 }
 
 export interface IpcEvents {

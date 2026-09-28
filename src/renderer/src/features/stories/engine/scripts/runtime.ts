@@ -11,6 +11,7 @@ import { nanoid } from 'nanoid'
 import type { ActionType, Adventure, StoryAction, StoryCard, StoryCardType, StoryScript } from '@shared/types'
 import { aidActionText } from '../context'
 import { playerLine } from '../text'
+import { describeBrainChange, plainTitle } from './innerself'
 import { runSandboxed } from './sandbox'
 import type { AidCard, AidEnv, AidHistoryEntry, AidInfo, HookName, LogLevel, SandboxResponse, ScriptLogEntry } from './types'
 
@@ -46,8 +47,12 @@ function cardType(type: string): Pick<StoryCard, 'type' | 'customType'> {
   return { type: 'custom', customType: t && lower !== 'custom' ? t : undefined }
 }
 
+/** Inner Self brain metadata (`{"agent":"Name"}`) as keys: a script's card even if an older Stitch didn't flag it. */
+const SCRIPT_KEYS = /^\s*\{\s*"agent"\s*:/
+
 function mergeCard(cur: StoryCard, a: AidCard, now: number): StoryCard {
-  return { ...cur, ...cardType(a.type), name: a.title, triggers: a.keys, entry: a.entry, notes: a.description, updatedAt: now }
+  const fromScript = cur.fromScript || SCRIPT_KEYS.test(a.keys) || undefined
+  return { ...cur, ...cardType(a.type), name: a.title, triggers: a.keys, entry: a.entry, notes: a.description, fromScript, updatedAt: now }
 }
 
 /**
@@ -76,7 +81,7 @@ export function applyCardChanges(current: StoryCard[], before: AidCard[], after:
     }
     const id = a.id && !used.has(a.id) && !curById.has(a.id) ? a.id : nanoid(10)
     used.add(id)
-    out.push({ id, ...cardType(a.type), name: a.title, triggers: a.keys, entry: a.entry, notes: a.description, createdAt: now, updatedAt: now })
+    out.push({ id, ...cardType(a.type), name: a.title, triggers: a.keys, entry: a.entry, notes: a.description, fromScript: true, createdAt: now, updatedAt: now })
     changed = true
   }
   for (const b of before) if (!used.has(b.id)) changed = true
@@ -86,6 +91,47 @@ export function applyCardChanges(current: StoryCard[], before: AidCard[], after:
     changed = order.length !== out.length || order.some((id, i) => out[i].id !== id)
   }
   return changed ? out : null
+}
+
+export interface CardDiff {
+  added: AidCard[]
+  changed: { before: AidCard; after: AidCard }[]
+  removed: AidCard[]
+}
+
+export function diffCards(before: AidCard[], after: AidCard[]): CardDiff {
+  const b = new Map(before.map((c) => [c.id, c]))
+  const a = new Map(after.map((c) => [c.id, c]))
+  return {
+    added: after.filter((c) => !c.id || !b.has(c.id)),
+    changed: after.filter((c) => b.has(c.id) && !sameCard(b.get(c.id)!, c)).map((c) => ({ before: b.get(c.id)!, after: c })),
+    removed: before.filter((c) => !a.has(c.id))
+  }
+}
+
+/** Script console lines for what a hook did to the story cards (brains get their thoughts). */
+export function describeCardChanges(d: CardDiff): string[] {
+  const label = (c: AidCard): string => `“${plainTitle(c.title) || 'Untitled'}”`
+  const out: string[] = []
+  for (const c of d.added) out.push(describeBrainChange(undefined, c) ?? `Added story card ${label(c)}${c.type ? ` (${c.type})` : ''}.`)
+  for (const { before, after } of d.changed) {
+    const brain = describeBrainChange(before, after)
+    if (brain) {
+      out.push(brain)
+      continue
+    }
+    const fields = [
+      plainTitle(before.title) !== plainTitle(after.title) && 'name',
+      before.keys !== after.keys && 'triggers',
+      before.entry !== after.entry && 'entry',
+      before.description !== after.description && 'notes',
+      before.type !== after.type && 'type'
+    ].filter(Boolean)
+    // Inner Self moves its "🎭" marker between brain card titles every turn: not worth a line.
+    if (fields.length) out.push(`Updated ${label(after)}: ${fields.join(', ')}.`)
+  }
+  for (const c of d.removed) out.push(`Removed story card ${label(c)}.`)
+  return out
 }
 
 // ─── History, input text, state ──────────────────────────────────────────────

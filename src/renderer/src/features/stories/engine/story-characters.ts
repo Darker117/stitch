@@ -14,12 +14,21 @@
 // details about one of its characters updates their look. With automatic sheets on, the portrait is
 // edited to match and the sheet re-rendered — debounced, never while a refresh runs, and the new
 // portrait and panels swap in only when all of them are done. The user's own cast is never touched.
+//
+// Models: all of this is an automated flow (`lib/flows.ts`) — one plan per story while its characters
+// are being made (Make, Make all, automatic mode, refresh, voice). The plan picks the text model for
+// reading (the story's model unless a loaded or smaller one saves real time), the image family from the
+// story's style unless the story names one (its characters share one look: the first portrait's model is
+// kept), and where each runs, so reading, rendering and voice design never pile onto one full GPU —
+// taking turns when they have to share one.
 import { useEffect, useMemo, useRef } from 'react'
 import { nanoid } from 'nanoid'
 import { create } from 'zustand'
+import type { FlowRequest } from '@shared/flows'
 import type { Adventure, Character, GenRequest, ID, LoraRef, RecipeInfo, Scenario, SheetSlot, StoryCard, StoryCastSettings, StoryCharacterOrigin } from '@shared/types'
 import { errorText, invoke } from '@/lib/api'
-import { pickEditRecipe, pickTextImageRecipe, SHEET_SLOTS, sheetSlotRequest, takesImages, type SlotDef } from '@/lib/characters'
+import { loraInfo, pickEditRecipe, pickTextImageRecipe, SHEET_SLOTS, sheetSlotRequest, takesImages, type SlotDef } from '@/lib/characters'
+import { isFlowCanceled, passthroughRun, startFlow, type FlowRun } from '@/lib/flows'
 import type { LlmChoice } from '@/lib/llm'
 import { buildPrompt, promptFormat, tagsFor, type FormatInfo } from '@/lib/prompt-format'
 import { db, loadCollection, useCollection, useDoc } from '@/stores/db'
@@ -164,6 +173,116 @@ async function patchOrigin(id: ID, patch: Partial<StoryCharacterOrigin>): Promis
   await db.update('characters', id, (cur) => (cur.fromStory ? { ...cur, fromStory: { ...cur.fromStory, ...patch } } : cur))
 }
 
+// ─── Models: one plan per story (lib/flows.ts) ───────────────────────────────
+
+interface StoryRun {
+  run: Promise<FlowRun>
+  users: number
+  at: number
+  timer?: ReturnType<typeof setTimeout>
+}
+
+const storyRuns = new Map<string, StoryRun>()
+/** Back-to-back work (automatic mode) shares a plan for a while; then the hardware is looked at again. */
+const PLAN_FRESH = 10 * 60_000
+
+/** A portrait renders from words: recipes that insist on reference images can't. */
+const fromText = (r: RecipeInfo | undefined): r is RecipeInfo => !!r && r.kind === 'image' && r.mode !== 'image-edit' && !r.params.some((p) => p.key === 'images' && p.required)
+
+/** The look this story's characters already have: recipe (and model) of a portrait made from words. */
+function storyLook(ref: StoryRef): { recipeId: string; model?: string } | undefined {
+  const recipes = useGen.getState().recipes
+  for (const c of db.all('characters')) {
+    if (!ownedBy(c, ref) || !c.referenceAssetId) continue
+    const a = db.get('assets', c.referenceAssetId)
+    const r = a?.recipeId ? recipes.find((x) => x.id === a.recipeId) : undefined
+    const refs = Array.isArray(a?.params?.images) && (a.params.images as unknown[]).length > 0
+    if (a && fromText(r) && r.available && !refs) return { recipeId: r.id, model: typeof a.params?.model === 'string' && a.params.model ? a.params.model : undefined }
+  }
+  return undefined
+}
+
+/**
+ * What the story's automations need, for one plan: reading and shot planning (text — the story's model,
+ * which stays in use for its turns), portraits, sheets, stills and covers in its style, clips, voices.
+ */
+async function storyRequest(ref: StoryRef, doc: StoryDoc): Promise<FlowRequest> {
+  const s = storyCastOf(doc)
+  const set = isAdventureDoc(doc) ? doc.settings : undefined
+  const recipes = useGen.getState().recipes
+  const chosen = set?.imageRecipeId ? recipes.find((r) => r.id === set.imageRecipeId) : undefined
+  const model = set?.imageGen?.model || undefined
+  // The story's own image model wins; else the look its first characters were made in.
+  const look = fromText(chosen) ? { recipeId: chosen.id, model } : storyLook(ref)
+  const intent = [set?.imageGen?.trigger, doc.title, doc.description && clip(doc.description, 300), doc.plot.plotEssentials && clip(doc.plot.plotEssentials, 300)].filter(Boolean).join('\n')
+  const loraBases = !look && set?.imageGen?.loras?.length ? (await loraInfo(set.imageGen.loras).catch(() => [])).map((l) => l.base).filter((b): b is string => !!b) : undefined
+  const needs: FlowRequest['needs'] = {
+    text: { purpose: 'extract', prefer: llmOf(doc), calls: 4, context: 4096, keep: true },
+    image: { intent, stable: true, loraBases, ...(look ?? {}) },
+    edit: { intent, stable: true, ...(chosen && takesImages(chosen) ? { recipeId: chosen.id, model } : {}) }
+  }
+  // Clips (Animate, by hand or after each turn) when there's a video model to make them.
+  const video = set?.videoRecipeId ? recipes.find((r) => r.id === set.videoRecipeId) : undefined
+  if (set && (video?.available || recipes.some((r) => r.kind === 'video' && r.available))) needs.video = { intent, dialogue: true, refs: true, ...(video ? { recipeId: video.id, model: set.videoGen?.model || undefined } : {}) }
+  // The voice engine: character voices, narration, and the spoken lines of clips.
+  if (s.voices || (set && (set.autoNarrate || set.narrator || (needs.video && set.videoGen?.voices !== false)))) needs.voice = { design: s.voices }
+  return { kind: 'story', label: doc.title.trim() || 'Story', prompt: intent, needs }
+}
+
+function finishRun(key: string, e: StoryRun): void {
+  clearTimeout(e.timer)
+  if (storyRuns.get(key) === e) storyRuns.delete(key)
+  void e.run.then((r) => r.done()).catch(() => {})
+}
+
+/**
+ * Run `fn` under this story's plan, making one when there's none (or it's gone stale). `background`
+ * (automatic mode, nobody clicked): no dialogs, and the user's own models stay loaded unless Settings allows.
+ */
+export async function withStoryRun<T>(ref: StoryRef, background: boolean, fn: (run: FlowRun) => Promise<T>): Promise<T> {
+  const key = refKey(ref)
+  let e = storyRuns.get(key)
+  if (e && e.users === 0 && Date.now() - e.at > PLAN_FRESH) {
+    finishRun(key, e)
+    e = undefined
+  }
+  if (!e) {
+    const doc = getStory(ref)
+    const made: StoryRun = { users: 0, at: Date.now(), run: (async () => (doc ? startFlow(await storyRequest(ref, doc), { background }) : passthroughRun()))() }
+    storyRuns.set(key, made)
+    // A cancelled plan isn't kept for the next task.
+    made.run.catch(() => {
+      if (storyRuns.get(key) === made) storyRuns.delete(key)
+    })
+    e = made
+  }
+  const entry = e
+  clearTimeout(entry.timer)
+  entry.users++
+  try {
+    return await fn(await entry.run)
+  } finally {
+    entry.users--
+    if (entry.users <= 0)
+      entry.timer = setTimeout(() => {
+        if (entry.users <= 0) finishRun(key, entry)
+      }, 30_000)
+  }
+}
+
+/** The story's plan while a task runs under it (steps inside a task), else none. */
+function runOf(ref: StoryRef): Promise<FlowRun> {
+  return storyRuns.get(refKey(ref))?.run.catch(() => passthroughRun()) ?? Promise.resolve(passthroughRun())
+}
+
+/** The text model for a step: the plan's, else the story's. */
+export const textOf = (run: FlowRun, doc: StoryDoc): LlmChoice | undefined => run.llm ?? llmOf(doc)
+
+/** A cancelled plan isn't a failure. */
+const unlessCanceled = (err: unknown): void => {
+  if (!isFlowCanceled(err)) throw err
+}
+
 // ─── Text helpers ────────────────────────────────────────────────────────────
 
 function clip(text: string, max: number): string {
@@ -248,17 +367,22 @@ function autoModelFile(recipe: RecipeInfo): string | undefined {
   return undefined
 }
 
-/** Recipe, checkpoint, LoRAs, trigger words and prompt format for a portrait in this story's style. */
-function storyStyle(doc: StoryDoc): Style | undefined {
+/**
+ * Recipe, checkpoint, LoRAs, trigger words and prompt format for a portrait in this story's style: the
+ * story's own image model; else the look its first characters were made in; else the plan's pick for
+ * the story's style (anime → Anima…); else the usual order.
+ */
+function storyStyle(doc: StoryDoc, run?: FlowRun, ref?: StoryRef): Style | undefined {
   const s = isAdventureDoc(doc) ? doc.settings : undefined
   const recipes = useGen.getState().recipes
   const chosen = s?.imageRecipeId ? recipes.find((r) => r.id === s.imageRecipeId) : undefined
-  // A portrait renders from words: recipes that insist on reference images can't.
-  const fromText = (r: RecipeInfo | undefined): r is RecipeInfo => !!r && r.kind === 'image' && r.mode !== 'image-edit' && !r.params.some((p) => p.key === 'images' && p.required)
-  const recipe = fromText(chosen) ? chosen : pickTextImageRecipe(recipes)
+  const look = !fromText(chosen) && ref ? storyLook(ref) : undefined
+  const prior = look ? recipes.find((r) => r.id === look.recipeId) : undefined
+  const planned = run?.image ? recipes.find((r) => r.id === run.image!.recipeId && r.available) : undefined
+  const recipe = fromText(chosen) ? chosen : fromText(prior) ? prior : fromText(planned) ? planned : pickTextImageRecipe(recipes)
   if (!recipe) return undefined
   const own = recipe.id === chosen?.id
-  const model = own ? s?.imageGen?.model || undefined : undefined
+  const model = own ? s?.imageGen?.model || undefined : recipe.id === prior?.id ? look?.model : recipe.id === planned?.id ? run?.image?.model : undefined
   return {
     recipe,
     model,
@@ -276,13 +400,13 @@ function ensureAvailable(r: RecipeInfo): void {
 }
 
 /** The portrait request: upper body, facing the camera, plain background — in the story model's prompt format. */
-async function portraitParams(c: Character, style: Style, llm: LlmChoice | undefined): Promise<Record<string, unknown>> {
+async function portraitParams(c: Character, style: Style, llm: LlmChoice | undefined, run: FlowRun): Promise<Record<string, unknown>> {
   const { fmt } = style
   let prompt: string
   if (isTagged(fmt)) {
     let tags = c.appearanceTags ?? []
     if (!tags.length) {
-      tags = await tagsFor(c.appearance || c.name, llm)
+      tags = await run.step('text', () => tagsFor(c.appearance || c.name, llm))
       if (tags.length) await db.patch('characters', c.id, { appearanceTags: tags })
     }
     prompt = buildPrompt(fmt, {
@@ -309,13 +433,14 @@ async function portraitParams(c: Character, style: Style, llm: LlmChoice | undef
 
 const STYLE_KEEP = 'Match the art style and rendering of the reference exactly'
 
-/** Edit model for sheets and portrait updates: the story's own recipe when it takes references, else Qwen Edit / Klein. */
-function editSetup(doc: StoryDoc): { recipe?: RecipeInfo; params: Record<string, unknown> } {
+/** Edit model for sheets and portrait updates: the story's own recipe when it takes references, else the plan's pick, else Qwen Edit / Klein. */
+function editSetup(doc: StoryDoc, run?: FlowRun): { recipe?: RecipeInfo; params: Record<string, unknown> } {
   const s = isAdventureDoc(doc) ? doc.settings : undefined
   const recipes = useGen.getState().recipes
   const chosen = s?.imageRecipeId ? recipes.find((r) => r.id === s.imageRecipeId) : undefined
   if (chosen && takesImages(chosen) && chosen.available) return { recipe: chosen, params: { model: s?.imageGen?.model, loras: s?.imageGen?.loras, words: [STYLE_KEEP] } }
-  return { recipe: pickEditRecipe(recipes), params: { words: [STYLE_KEEP] } }
+  const planned = run?.edit ? recipes.find((r) => r.id === run.edit!.recipeId && r.available && takesImages(r)) : undefined
+  return { recipe: planned ?? pickEditRecipe(recipes), params: { words: [STYLE_KEEP] } }
 }
 
 const QUICK_SLOTS: SheetSlot[] = ['front', 'three-quarter-left', 'three-quarter-right', 'full-body']
@@ -419,10 +544,11 @@ async function readIntoNow(ref: StoryRef, id: ID, card: StoryCard): Promise<void
   try {
     const doc = getStory(ref)
     if (!doc) return
-    const llm = llmOf(doc)
-    const r = await llmQueue(() => readCharacter(doc, card, storyStyle(doc)?.fmt, llm))
+    const run = await runOf(ref)
+    const llm = textOf(run, doc)
+    const r = await run.step('text', () => llmQueue(() => readCharacter(doc, card, storyStyle(doc, run, ref)?.fmt, llm)))
     // Danbooru tags from the visual description alone (kept for tag-trained models: portraits and scenes).
-    if (r.appearance) r.tags = withCount(await llmQueue(() => tagsFor(r.appearance, llm)), r.count)
+    if (r.appearance) r.tags = withCount(await run.step('text', () => llmQueue(() => tagsFor(r.appearance, llm))), r.count)
     await db.update('characters', id, (cur) => ({
       ...cur,
       appearance: r.appearance || cur.appearance,
@@ -454,8 +580,9 @@ async function renderLook(ref: StoryRef, id: ID, mode: { replace: boolean; portr
   if (!portrait || mode.portrait !== 'keep') {
     phase(id, 'portrait', true)
     try {
+      const run = await runOf(ref)
       let req: GenRequest
-      const ed = editSetup(doc)
+      const ed = editSetup(doc, run)
       if (mode.portrait === 'edit' && portrait && edit && ed.recipe?.available) {
         const keep = ed.recipe.id === 'flux2-klein' ? 'Keep the exact same person from image 1' : 'Keep the exact same person from <image1>'
         const extra = Object.fromEntries(Object.entries(ed.params).filter(([k, v]) => k !== 'words' && v !== undefined && !(Array.isArray(v) && !v.length)))
@@ -464,18 +591,22 @@ async function renderLook(ref: StoryRef, id: ID, mode: { replace: boolean; portr
           params: { prompt: `${edit.replace(/[.;\s]+$/, '')}. ${keep}: identical face, skin tone and art style, the same framing and plain background.`, images: [portrait], sizeFrom: 'reference', aspect: '3:4', ...extra }
         }
       } else {
-        const style = storyStyle(doc)
+        const style = storyStyle(doc, run, ref)
         if (!style) throw new Error('No image model is available. Start ComfyUI and check Models.')
         ensureAvailable(style.recipe)
-        req = { recipeId: style.recipe.id, params: await portraitParams(c, style, llmOf(doc)) }
+        req = { recipeId: style.recipe.id, params: await portraitParams(c, style, textOf(run, doc), run) }
       }
       req.label = `${c.name} · Portrait`
       req.origin = { type: 'character', id }
       req.characterIds = [id]
       req.projectId = c.projectId
-      const [job] = await useGen.getState().submit(req)
-      await patchOrigin(id, { pending: { step: 'portrait', jobs: { portrait: job.id }, replace: mode.replace, edit: applied, at: Date.now() }, error: undefined })
-      portrait = await outputOf(job.id)
+      const made: GenRequest = req
+      // Rendered on the ComfyUI the plan picked; its turn lasts until the portrait is in.
+      portrait = await run.step('images', async () => {
+        const [job] = await useGen.getState().submit(run.pin(made))
+        await patchOrigin(id, { pending: { step: 'portrait', jobs: { portrait: job.id }, replace: mode.replace, edit: applied, at: Date.now() }, error: undefined })
+        return outputOf(job.id)
+      })
       if (!mode.replace) await db.update('characters', id, (cur) => ({ ...cur, referenceAssetId: portrait, updatedAt: Date.now() }))
     } catch (err) {
       await patchOrigin(id, { pending: undefined, error: `Portrait: ${errorText(err)}` })
@@ -495,21 +626,24 @@ async function renderSheet(ref: StoryRef, id: ID, portrait: ID, replace: boolean
   const sheetDetail: Character['sheetDetail'] = detail === 'full' ? 'studio' : 'compact'
   phase(id, 'sheet', true)
   try {
-    const { recipe, params } = editSetup(doc)
+    const run = await runOf(ref)
+    const { recipe, params } = editSetup(doc, run)
     if (!recipe) throw new Error('Character sheets need Qwen Image 2.1 Edit or Flux 2 Klein — start ComfyUI and check Models.')
     ensureAvailable(recipe)
     if (c.sheetDetail !== sheetDetail) await db.patch('characters', id, { sheetDetail })
     const base: Character = { ...c, sheetDetail, referenceAssetId: portrait }
-    const jobs: Record<string, ID> = {}
-    for (const slot of storySheetSlots(detail)) {
-      const req = sheetSlotRequest(base, slot, recipe, params)
-      // A refresh keeps the current panels until every new one is in (they're swapped in by finishSheet).
-      if (replace) req.origin = { type: 'character', id }
-      const [job] = await useGen.getState().submit(req)
-      jobs[slot.slot] = job.id
-    }
-    await patchOrigin(id, { pending: { step: 'sheet', jobs, replace, portrait, edit: applied, at: Date.now() }, error: undefined })
-    await finishSheet(id)
+    await run.step('images', async () => {
+      const jobs: Record<string, ID> = {}
+      for (const slot of storySheetSlots(detail)) {
+        const req = sheetSlotRequest(base, slot, recipe, params)
+        // A refresh keeps the current panels until every new one is in (they're swapped in by finishSheet).
+        if (replace) req.origin = { type: 'character', id }
+        const [job] = await useGen.getState().submit(run.pin(req))
+        jobs[slot.slot] = job.id
+      }
+      await patchOrigin(id, { pending: { step: 'sheet', jobs, replace, portrait, edit: applied, at: Date.now() }, error: undefined })
+      await finishSheet(id)
+    })
   } catch (err) {
     await patchOrigin(id, { pending: undefined, error: `Sheet: ${errorText(err)}` })
     throw err
@@ -575,7 +709,7 @@ function scheduleRefresh(ref: StoryRef, id: ID, delay = 15_000): void {
     setTimeout(() => {
       refreshTimers.delete(id)
       if (looking.has(id)) refreshAgain.add(id)
-      else void refreshStoryLook(ref, id).catch(warn('refresh'))
+      else void refreshStoryLook(ref, id, { background: true }).catch(warn('refresh'))
     }, delay)
   )
 }
@@ -584,60 +718,65 @@ function scheduleRefresh(ref: StoryRef, id: ID, delay = 15_000): void {
  * Re-render a story character's portrait and sheet. Look changes the story made are applied as an
  * edit of the current portrait (same face); `reroll` paints a new portrait from their description.
  */
-export async function refreshStoryLook(ref: StoryRef, id: ID, opts: { reroll?: boolean } = {}): Promise<void> {
+export async function refreshStoryLook(ref: StoryRef, id: ID, opts: { reroll?: boolean; background?: boolean } = {}): Promise<void> {
   const c = db.get('characters', id)
   if (!c) return
   const has = !!c.referenceAssetId || Object.keys(c.sheet).length > 0
   const portrait: PortraitMode = !c.referenceAssetId || opts.reroll ? 'text' : c.fromStory?.lookEdit ? 'edit' : 'keep'
-  await lookTask(ref, id, { replace: has, portrait })
+  await withStoryRun(ref, !!opts.background, () => lookTask(ref, id, { replace: has, portrait })).catch(unlessCanceled)
 }
 
 // ─── Voice ───────────────────────────────────────────────────────────────────
 
 const DEFAULT_LINE = "You came all this way to find me. Sit down, and tell me what you really want."
 
-async function readVoice(c: Character, doc: StoryDoc | undefined): Promise<{ voice?: string; line?: string }> {
+async function readVoice(c: Character, doc: StoryDoc | undefined, llm: LlmChoice | undefined): Promise<{ voice?: string; line?: string }> {
   const res = await completeJson<Record<string, unknown>>({
     system:
       'You cast voices for story characters. Reply with ONE JSON object: {"voice": string, "line": string}. voice: one line for a voice designer — gender, age, pitch and timbre, accent, pace and manner. line: one sentence of 8–20 words they would say, in character, without quote marks.',
     prompt: `${doc?.title ? `Story: ${doc.title}\n` : ''}Character: ${c.name}\nLooks: ${c.appearance || 'unknown'}\nWho they are: ${c.description || 'unknown'}`,
     maxTokens: 300,
     temperature: 0.6,
-    llm: doc ? llmOf(doc) : undefined
+    llm
   })
   return { voice: clip(str(res?.voice), 300) || undefined, line: clip(str(res?.line).replace(/^["“'‘]+|["”'’]+$/g, ''), 200) || undefined }
 }
 
 /** Design a voice from how the story describes them; its sample becomes their voice (narration, dialogue, H3 <Audio>). */
-export async function makeStoryVoice(ref: StoryRef, id: ID): Promise<void> {
+export async function makeStoryVoice(ref: StoryRef, id: ID, opts: { background?: boolean } = {}): Promise<void> {
   if (voicing.has(id)) return
   voicing.add(id)
   phase(id, 'voice', true)
   try {
-    const c = db.get('characters', id)
-    if (!c) return
-    let design = c.fromStory?.voiceDesign?.trim()
-    let line = c.fromStory?.voiceLine?.trim()
-    if (!design) {
-      const v = await llmQueue(() => readVoice(c, getStory(ref)))
-      design = v.voice
-      line = line || v.line
-      if (design) await patchOrigin(id, { voiceDesign: design, voiceLine: line })
-    }
-    if (!design) throw new Error("Couldn't tell how they sound — describe their voice in Characters")
-    await patchOrigin(id, { voicePending: true })
-    const text = line || DEFAULT_LINE
-    const asset = await voiceQueue(() => invoke('voice:design', { description: design!, text, name: `${c.name} voice`, characterIds: [id] }))
-    const connectorId = typeof asset.params?.connectorId === 'string' ? asset.params.connectorId : undefined
-    await db.update('characters', id, (cur) => ({
-      ...cur,
-      voice: { ...(connectorId ? { connectorId } : {}), design, sampleAssetId: asset.id, sampleText: text },
-      fromStory: cur.fromStory && { ...cur.fromStory, voicePending: false, error: cur.fromStory.error?.startsWith('Voice:') ? undefined : cur.fromStory.error },
-      updatedAt: Date.now()
-    }))
+    await withStoryRun(ref, !!opts.background, async (run) => {
+      const c = db.get('characters', id)
+      if (!c) return
+      let design = c.fromStory?.voiceDesign?.trim()
+      let line = c.fromStory?.voiceLine?.trim()
+      if (!design) {
+        const doc = getStory(ref)
+        const v = await run.step('text', () => llmQueue(() => readVoice(c, doc, doc ? textOf(run, doc) : undefined)))
+        design = v.voice
+        line = line || v.line
+        if (design) await patchOrigin(id, { voiceDesign: design, voiceLine: line })
+      }
+      if (!design) throw new Error("Couldn't tell how they sound — describe their voice in Characters")
+      await patchOrigin(id, { voicePending: true })
+      const text = line || DEFAULT_LINE
+      const description = design
+      // The voice engine runs where the plan put it (a GPU with room, or after the images).
+      const asset = await run.step('voice', () => voiceQueue(() => invoke('voice:design', { description, text, name: `${c.name} voice`, characterIds: [id] })))
+      const connectorId = typeof asset.params?.connectorId === 'string' ? asset.params.connectorId : undefined
+      await db.update('characters', id, (cur) => ({
+        ...cur,
+        voice: { ...(connectorId ? { connectorId } : {}), design: description, sampleAssetId: asset.id, sampleText: text },
+        fromStory: cur.fromStory && { ...cur.fromStory, voicePending: false, error: cur.fromStory.error?.startsWith('Voice:') ? undefined : cur.fromStory.error },
+        updatedAt: Date.now()
+      }))
+    })
   } catch (err) {
-    await patchOrigin(id, { voicePending: false, error: `Voice: ${errorText(err)}` })
-    throw err
+    await patchOrigin(id, isFlowCanceled(err) ? { voicePending: false } : { voicePending: false, error: `Voice: ${errorText(err)}` })
+    if (!isFlowCanceled(err)) throw err
   } finally {
     voicing.delete(id)
     phase(id, 'voice', false)
@@ -646,23 +785,28 @@ export async function makeStoryVoice(ref: StoryRef, id: ID): Promise<void> {
 
 // ─── Making characters ───────────────────────────────────────────────────────
 
-/** Read (if not yet) and render / voice per the story's settings. One run per character. */
-function finishCharacter(ref: StoryRef, id: ID, card: StoryCard): Promise<void> {
+/**
+ * Read (if not yet) and render / voice per the story's settings. One run per character, under the story's
+ * plan (`background`: automatic mode). A plan the user cancelled leaves the character to finish later.
+ */
+function finishCharacter(ref: StoryRef, id: ID, card: StoryCard, background = false): Promise<void> {
   const cur = finishing.get(id)
   if (cur) return cur
-  const run = finishNow(ref, id, card).finally(() => finishing.delete(id))
+  const run = withStoryRun(ref, background, () => finishNow(ref, id, card, background))
+    .catch(unlessCanceled)
+    .finally(() => finishing.delete(id))
   finishing.set(id, run)
   return run
 }
 
-async function finishNow(ref: StoryRef, id: ID, card: StoryCard): Promise<void> {
+async function finishNow(ref: StoryRef, id: ID, card: StoryCard, background: boolean): Promise<void> {
   if (db.get('characters', id)?.fromStory?.sourceSig === undefined) await readInto(ref, id, card)
   const c = db.get('characters', id)
   const s = storyCastOf(getStory(ref))
   if (!c) return
   const tasks: Promise<unknown>[] = []
   if (s.sheets && !c.fromStory?.pending && !looking.has(id) && !Object.keys(c.sheet).length) tasks.push(lookTask(ref, id, { replace: false, portrait: c.referenceAssetId ? 'keep' : 'text' }))
-  if (s.voices && !c.voice?.sampleAssetId && !c.fromStory?.voicePending) tasks.push(makeStoryVoice(ref, id))
+  if (s.voices && !c.voice?.sampleAssetId && !c.fromStory?.voicePending) tasks.push(makeStoryVoice(ref, id, { background }))
   const failed = (await Promise.allSettled(tasks)).find((r): r is PromiseRejectedResult => r.status === 'rejected')
   if (failed) throw failed.reason
 }
@@ -686,7 +830,7 @@ export async function makeStoryCharacter(ref: StoryRef, cardId: ID, opts: { card
     const linked = card.characterId ? db.get('characters', card.characterId) : undefined
     if (linked) {
       // Ours but unfinished (the app closed while reading): pick it up.
-      const done = ownedBy(linked, ref) && linked.fromStory?.sourceSig === undefined ? finishCharacter(ref, linked.id, card) : Promise.resolve()
+      const done = ownedBy(linked, ref) && linked.fromStory?.sourceSig === undefined ? finishCharacter(ref, linked.id, card, !!opts.auto) : Promise.resolve()
       return { character: linked, done }
     }
     const s = storyCastOf(doc)
@@ -712,7 +856,7 @@ export async function makeStoryCharacter(ref: StoryRef, cardId: ID, opts: { card
     await linkCard(ref, cardId, c.id)
     if (opts.auto) await markSeen(ref, cardId)
     const id = c.id
-    const done = finishCharacter(ref, id, card)
+    const done = finishCharacter(ref, id, card, !!opts.auto)
     return { character: c, done }
   } finally {
     // Stays guarded until the card is linked; later calls see the link.
@@ -746,6 +890,14 @@ export async function makeAllStoryCharacters(ref: StoryRef, onError?: (name: str
   const doc = getStory(ref)
   if (!doc) return 0
   const cards = storyCharacterCandidates(doc)
+  if (!cards.length && !unfinishedStoryCharacters(ref, doc).length) return 0
+  // One plan for the whole batch, settled (and asked about, if it must) before anything starts.
+  try {
+    await withStoryRun(ref, false, async () => {})
+  } catch (err) {
+    if (isFlowCanceled(err)) return 0
+    throw err
+  }
   for (const card of cards) {
     void makeStoryCharacter(ref, card.id)
       .then((r) => r?.done)
@@ -813,14 +965,15 @@ async function updateLook(ref: StoryRef, cardId: ID, id: ID, evidence?: string):
     const prompt = [`Character: ${c.name}`, `Current appearance: ${c.appearance || '(none yet)'}`, `Their story card now says:\n${card.entry.trim() || '(empty)'}`, evidence && `New passage about them:\n"""\n${evidence}\n"""`]
       .filter(Boolean)
       .join('\n\n')
-    const res = await llmQueue(() => completeJson<Record<string, unknown>>({ system: LOOK_SYSTEM, prompt, maxTokens: 700, temperature: 0.3, llm: llmOf(doc) }))
+    // Under the story's plan (automatic, so it never asks): the text model it placed.
+    const res = await withStoryRun(ref, true, (run) => run.step('text', () => llmQueue(() => completeJson<Record<string, unknown>>({ system: LOOK_SYSTEM, prompt, maxTokens: 700, temperature: 0.3, llm: textOf(run, doc) }))))
     const appearance = clip(str(res?.appearance), 700)
     const changed = res?.changed === true || str(res?.changed).toLowerCase() === 'true'
     if (!res || !changed || !appearance || norm(appearance) === norm(c.appearance)) {
       if (res) await patchOrigin(id, { sourceSig: evidence ? c.fromStory.sourceSig : sig })
       return
     }
-    const tags = withCount(await llmQueue(() => tagsFor(appearance, llmOf(doc))), c.appearanceTags?.find((t) => COUNT_RE.test(t)))
+    const tags = withCount(await withStoryRun(ref, true, (run) => run.step('text', () => llmQueue(() => tagsFor(appearance, textOf(run, doc))))), c.appearanceTags?.find((t) => COUNT_RE.test(t)))
     const edit = lookEditFor(c.appearance, appearance, clip(str(res.edit), 300))
     await db.update('characters', id, (cur) => ({
       ...cur,
@@ -898,7 +1051,7 @@ export function resumeStoryCharacters(ref: StoryRef): void {
     if (!fs || !ownedBy(c, ref)) continue
     const card = doc.cards.find((x) => x.id === fs.cardId && x.characterId === c.id)
     if (fs.sourceSig === undefined) {
-      if (card) void finishCharacter(ref, c.id, card).catch(warn('resume'))
+      if (card) void finishCharacter(ref, c.id, card, true).catch(warn('resume'))
       continue
     }
     if (fs.pending && !looking.has(c.id)) {
@@ -918,7 +1071,8 @@ export function resumeStoryCharacters(ref: StoryRef): void {
               phase(c.id, 'portrait', false)
             }
             if (!p.replace) await db.update('characters', c.id, (cur) => ({ ...cur, referenceAssetId: portrait, updatedAt: Date.now() }))
-            await renderSheet(ref, c.id, portrait, !!p.replace, p.edit)
+            // New sheet renders: under the story's plan (automatic — it never asks).
+            await withStoryRun(ref, true, () => renderSheet(ref, c.id, portrait, !!p.replace, p.edit)).catch(unlessCanceled)
           } else {
             phase(c.id, 'sheet', true)
             try {
@@ -934,7 +1088,7 @@ export function resumeStoryCharacters(ref: StoryRef): void {
         }
       })()
     }
-    if (fs.voicePending && !voicing.has(c.id)) void makeStoryVoice(ref, c.id).catch(warn('resume voice'))
+    if (fs.voicePending && !voicing.has(c.id)) void makeStoryVoice(ref, c.id, { background: true }).catch(warn('resume voice'))
   }
 }
 

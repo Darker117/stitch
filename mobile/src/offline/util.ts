@@ -2,7 +2,7 @@
 import type { CollectionName } from '@shared/types'
 
 /** Collections the phone keeps a copy of. */
-export const MIRRORED = ['adventures', 'scenarios', 'characters', 'scripts', 'chats', 'connectors', 'assets'] as const
+export const MIRRORED = ['adventures', 'scenarios', 'characters', 'scripts', 'chats', 'connectors', 'assets', 'skills'] as const
 export type MirroredCol = (typeof MIRRORED)[number]
 
 /** Collections that can be changed offline (and so show up in the sync sheet). */

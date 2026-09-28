@@ -12,6 +12,7 @@ import { autoPickFlagged, recipeById, RECIPES, setFlaggedModels, type Models, ty
 import { cachedLibrary, listLocal } from '../models/library'
 import { scanModelsDir } from './process'
 import { notifyFinished, updateTaskbar } from '../native'
+import { workflowForRecipe, workflowRecipes } from '../skills/workflows'
 
 export interface Instance {
   connector: ComfyConnector
@@ -26,8 +27,10 @@ export interface Instance {
   version?: string
 }
 
-const MODEL_FOLDERS = ['diffusion_models', 'text_encoders', 'vae', 'loras', 'checkpoints']
+const MODEL_FOLDERS = ['diffusion_models', 'text_encoders', 'vae', 'loras', 'checkpoints', 'upscale_models']
 const MAX_INFLIGHT = 2
+/** An accepted job whose ComfyUI stays offline this long can't finish any more (a restarted ComfyUI forgets its queue). */
+const OFFLINE_GRACE = 90_000
 
 const jobs = new Map<string, GenJob>()
 const waiters = new Map<string, ((j: GenJob) => void)[]>()
@@ -48,9 +51,21 @@ export function initJobs(instances: () => Instance[]): void {
         db('jobs').put(j, true)
       }
     }
+    // What ComfyUI was doing belongs to the last session; the poller re-learns the rest.
+    if (j.phase || j.waiting) j = { ...j, phase: undefined, waiting: undefined }
     if (Date.now() - j.createdAt < 3 * 24 * 3600 * 1000 || orphans.has(j.id)) jobs.set(j.id, j)
   }
   setInterval(() => void reconcile(), 3000)
+}
+
+/** Close out a job that can't finish any more, so no card spins forever. */
+function fail(j: GenJob, error: string): void {
+  misses.delete(j.id)
+  orphans.delete(j.id)
+  offlineSince.delete(j.id)
+  if (j.promptId) graphs.delete(j.promptId)
+  finishInflight(j)
+  update(j.id, { status: 'error', error, finishedAt: Date.now(), preview: undefined, phase: undefined }, true)
 }
 
 /**
@@ -60,6 +75,8 @@ export function initJobs(instances: () => Instance[]): void {
  */
 const orphans = new Set<string>()
 const misses = new Map<string, number>()
+/** job id → when its ComfyUI was first seen offline (jobs it had accepted). */
+const offlineSince = new Map<string, number>()
 let reconciling = false
 async function reconcile(): Promise<void> {
   if (reconciling) return
@@ -67,17 +84,29 @@ async function reconcile(): Promise<void> {
   try {
     const active = [...jobs.values()].filter((j) => j.promptId && (j.status === 'queued' || j.status === 'running'))
     for (const j of active) {
-      const inst = getInstances().find((i) => i.connector.id === j.connectorId && i.online)
-      if (!inst) continue
+      const inst = getInstances().find((i) => i.connector.id === j.connectorId)
+      if (!inst) {
+        // The connector was removed (or this is a leftover from another setup): nothing will ever report back.
+        if (getInstances().length || Date.now() - j.createdAt > OFFLINE_GRACE) fail(j, 'The ComfyUI that had this job is gone')
+        continue
+      }
+      if (!inst.online || !inst.connector.enabled) {
+        const since = offlineSince.get(j.id) ?? Date.now()
+        offlineSince.set(j.id, since)
+        if (Date.now() - since > OFFLINE_GRACE) {
+          fail(j, `${inst.connector.name} isn't running — the job was lost`)
+          pump()
+        }
+        continue
+      }
+      offlineSince.delete(j.id)
       try {
         const hist = await inst.client.history(j.promptId!)
         const entry = hist[j.promptId!]
         if (entry) {
           misses.delete(j.id)
           if (entry.status?.status_str === 'error') {
-            finishInflight(j)
-            orphans.delete(j.id)
-            update(j.id, { status: 'error', error: 'Failed in ComfyUI — see its log', finishedAt: Date.now(), preview: undefined }, true)
+            fail(j, 'Failed in ComfyUI — see its log')
             pump()
           } else if (entry.status?.completed !== false) await finalize(j, inst)
           continue
@@ -88,6 +117,8 @@ async function reconcile(): Promise<void> {
         if (running || pending) {
           misses.delete(j.id)
           if (running && j.status === 'queued') update(j.id, { status: 'running', startedAt: j.startedAt ?? Date.now() }, true)
+          // Waiting behind other prompts (someone else's, or ours on another client): not running yet.
+          if (pending && j.status === 'running' && !j.progress && !j.phase) update(j.id, { status: 'queued' }, true)
           if (orphans.has(j.id)) {
             const set = inflight.get(inst.connector.id) ?? new Set()
             set.add(j.id)
@@ -99,10 +130,7 @@ async function reconcile(): Promise<void> {
         const n = (misses.get(j.id) ?? 0) + 1
         misses.set(j.id, n)
         if (n >= 3) {
-          misses.delete(j.id)
-          orphans.delete(j.id)
-          finishInflight(j)
-          update(j.id, { status: 'error', error: 'ComfyUI lost this job (was it restarted?)', finishedAt: Date.now(), preview: undefined }, true)
+          fail(j, 'ComfyUI lost this job (was it restarted?)')
           pump()
         }
       } catch {
@@ -177,12 +205,8 @@ export function listRecipes(): RecipeInfo[] {
       autoNsfw: missing.length === 0 && autoPickFlagged(r, models)
     }
   })
-  const skills: RecipeInfo[] = db('skills').list().map((s) => ({
-    id: `skill:${s.id}`, name: s.name, kind: s.kind, mode: 'skill', family: 'Skill', description: s.description,
-    params: s.bindings.map((b) => ({ key: b.key, label: b.label, type: b.type, default: b.default, min: b.min, max: b.max, options: b.options })),
-    requires: [], estSeconds: s.estSeconds, builtin: false, available: true, missing: []
-  }))
-  return [...builtins, ...skills]
+  // ComfyUI workflows shipped in skills (services/skills/workflows.ts).
+  return [...builtins, ...workflowRecipes()]
 }
 
 // ─── queue ───────────────────────────────────────────────────────────────────
@@ -214,17 +238,22 @@ export function submit(req: GenRequest): GenJob[] {
   const known = req.recipeId.startsWith('skill:') || recipeById(req.recipeId)
   if (!known) throw new Error(`Unknown recipe ${req.recipeId}`)
   const kind = req.recipeId.startsWith('skill:')
-    ? (db('skills').get(req.recipeId.slice(6))?.kind ?? 'image')
+    ? (workflowForRecipe(req.recipeId)?.wf.kind ?? 'image')
     : recipeById(req.recipeId)!.kind
   const count = Math.max(1, Math.min(8, req.batch ?? 1))
   const created: GenJob[] = []
-  const baseSeed = typeof req.params.seed === 'number' && req.params.seed >= 0 ? req.params.seed : -1
+  // Batch count with fixed seeds: each run takes the next seed (and the next variation seed), like A1111.
+  const seedKeys = recipeById(req.recipeId)?.params.filter((p) => p.type === 'seed').map((p) => p.key) ?? ['seed']
   for (let i = 0; i < count; i++) {
     const params = { ...req.params }
-    if (baseSeed >= 0) params.seed = baseSeed + i
+    for (const key of seedKeys) {
+      const base = req.params[key]
+      if (typeof base === 'number' && base >= 0) params[key] = base + i
+    }
     const job: GenJob = {
       id: nanoid(10), recipeId: req.recipeId, kind, params, status: 'queued', createdAt: Date.now(), outputs: [],
-      label: req.label, projectId: req.projectId, origin: req.origin, characterIds: req.characterIds
+      label: req.label, projectId: req.projectId, origin: req.origin, characterIds: req.characterIds,
+      ...(req.connectorId ? { pin: req.connectorId } : {})
     }
     publish(job, true)
     created.push(job)
@@ -257,7 +286,7 @@ export async function cancel(id: string): Promise<void> {
   const j = jobs.get(id)
   if (!j) return
   if (j.status === 'queued' && !j.promptId) {
-    update(id, { status: 'canceled', finishedAt: Date.now() }, true)
+    update(id, { status: 'canceled', finishedAt: Date.now(), waiting: undefined }, true)
     return
   }
   const inst = getInstances().find((i) => i.connector.id === j.connectorId)
@@ -266,7 +295,8 @@ export async function cancel(id: string): Promise<void> {
     else await inst.client.deleteQueued(j.promptId)
   }
   finishInflight(j)
-  update(id, { status: 'canceled', finishedAt: Date.now(), preview: undefined }, true)
+  if (j.promptId) graphs.delete(j.promptId)
+  update(id, { status: 'canceled', finishedAt: Date.now(), preview: undefined, phase: undefined }, true)
   pump()
 }
 
@@ -290,13 +320,20 @@ export function pump(): void {
       // Instances (e.g. a linked node) that lack the recipe's models only get the job when none has them —
       // then ComfyUI's own error explains what's missing.
       const eligibleNow = getInstances().filter((i) => eligible(i, job))
-      const withModels = eligibleNow.filter((i) => capable(i, job))
-      const candidates = (withModels.length ? withModels : eligibleNow)
+      // Pinned by an automated flow (services/flows): that instance only, while it's online.
+      const pool = job.pin && eligibleNow.some((i) => i.connector.id === job.pin) ? eligibleNow.filter((i) => i.connector.id === job.pin) : eligibleNow
+      const withModels = pool.filter((i) => capable(i, job))
+      const candidates = (withModels.length ? withModels : pool)
         .map((i) => ({ i, load: inflight.get(i.connector.id)?.size ?? 0 }))
         .filter((c) => c.load < MAX_INFLIGHT)
         .sort((a, b) => a.load - b.load || (b.i.vramFree ?? 0) - (a.i.vramFree ?? 0))
       const target = candidates[0]?.i
-      if (!target) continue
+      if (!target) {
+        // Say why it waits: no ComfyUI that can run it is online, or they're all busy.
+        const waiting = eligibleNow.length ? 'busy' : 'comfy'
+        if (job.waiting !== waiting) update(job.id, { waiting })
+        continue
+      }
       const set = inflight.get(target.connector.id) ?? new Set()
       set.add(job.id)
       inflight.set(target.connector.id, set)
@@ -327,7 +364,7 @@ async function resolveMedia(inst: Instance, value: unknown): Promise<string | un
 
 async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, { class_type: string; inputs: Record<string, unknown> }>> {
   if (job.recipeId.startsWith('skill:')) {
-    const skill = db('skills').get(job.recipeId.slice(6))
+    const skill = workflowForRecipe(job.recipeId)?.wf
     if (!skill) throw new Error('Skill not found')
     const graph = JSON.parse(JSON.stringify(skill.graph)) as typeof skill.graph
     for (const b of skill.bindings) {
@@ -341,9 +378,20 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
   }
   const recipe = recipeById(job.recipeId)!
   const params: Record<string, unknown> = { ...job.params }
+  // Image recipes: pick random seeds here and remember them, so a result can be reproduced ("reuse seed").
+  if (recipe.kind === 'image') {
+    const seeds: Record<string, number> = {}
+    for (const spec of recipe.params) {
+      if (spec.type !== 'seed') continue
+      const v = params[spec.key] ?? spec.default
+      seeds[spec.key] = typeof v === 'number' && v >= 0 ? Math.floor(v) : Math.floor(Math.random() * 2 ** 48)
+      params[spec.key] = seeds[spec.key]
+    }
+    if (Object.keys(seeds).length) update(job.id, { seeds }, true)
+  }
   for (const spec of recipe.params) {
     const v = params[spec.key]
-    if (spec.type === 'image' || spec.type === 'audio' || spec.type === 'video') params[spec.key] = await resolveMedia(inst, v)
+    if (spec.type === 'image' || spec.type === 'mask' || spec.type === 'audio' || spec.type === 'video') params[spec.key] = await resolveMedia(inst, v)
     if (spec.type === 'images' || spec.type === 'audios') {
       const arr = Array.isArray(v) ? v : v ? [v] : []
       const outArr: string[] = []
@@ -360,9 +408,10 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
 
 async function dispatch(job: GenJob, inst: Instance): Promise<void> {
   try {
-    update(job.id, { connectorId: inst.connector.id })
+    update(job.id, { connectorId: inst.connector.id, waiting: undefined })
     const graph = await buildGraph(job, inst)
     const promptId = await inst.client.queuePrompt(graph)
+    graphs.set(promptId, Object.fromEntries(Object.entries(graph).map(([id, n]) => [id, { type: n.class_type, title: (n as { _meta?: { title?: string } })._meta?.title }])))
     update(job.id, { promptId }, true)
   } catch (err) {
     finishInflight(job)
@@ -377,6 +426,32 @@ function jobByPrompt(promptId: string | undefined | null): GenJob | undefined {
   return undefined
 }
 
+// ─── What ComfyUI is doing ───────────────────────────────────────────────────
+
+/** promptId → its nodes (class + title), to say what's running. Lost on restart: re-attached jobs just say "Running". */
+const graphs = new Map<string, Record<string, { type: string; title?: string }>>()
+
+const PHASES: [RegExp, string][] = [
+  [/Loader|^Load(Checkpoint|Lora)/, 'Loading models…'],
+  [/KSampler|SamplerCustom/, 'Sampling'],
+  [/LatentUpscale|UpscaleWithModel/, 'Upscaling…'],
+  [/VAEDecode/, 'Decoding…'],
+  [/^Save|CreateVideo/, 'Saving…'],
+  [/TextEncode|CLIPSetLastLayer|FluxGuidance|ReferenceLatent|Conditioning|AddGuide|ToVideo/, 'Reading the prompt…'],
+  [/AddNoise|^Latent(Multiply|Add|Subtract)|EmptyImage/, 'Mixing the variation seed…'],
+  [/Cache|Attention|SigmaShift|ModelSampling/, 'Preparing the model…'],
+  [/^Load|Image|VAEEncode|Mask|Latent|Guider|Scheduler|Sigmas|Noise$/, 'Preparing…']
+]
+
+/** A short label for the node ComfyUI reports executing: its title (e.g. "Hires. fix") for samplers, else what that kind of node does. */
+function phaseOf(promptId: string, node: string | undefined): string | undefined {
+  const n = node ? graphs.get(promptId)?.[node] : undefined
+  if (!n) return undefined
+  const label = PHASES.find(([re]) => re.test(n.type))?.[1]
+  if (label === 'Sampling' && n.title) return n.title
+  return label ?? 'Working…'
+}
+
 /** Wire an instance's websocket into the job tracker. */
 export function attachInstance(inst: Instance): void {
   inst.client.on('message', (msg: { type: string; data: Record<string, unknown> }) => {
@@ -389,10 +464,20 @@ export function attachInstance(inst: Instance): void {
         break
       }
       case 'execution_start':
-        if (job) update(job.id, { status: 'running', startedAt: Date.now() }, true)
+        if (job) update(job.id, { status: 'running', startedAt: Date.now(), phase: undefined, waiting: undefined }, true)
         break
+      case 'executing': {
+        // The node ComfyUI works on now (null = the prompt is done). Steps belong to one node, so they reset.
+        if (!job || !d.node) break
+        const phase = phaseOf(job.promptId!, String(d.node))
+        if (phase !== job.phase || job.status !== 'running' || job.progress) update(job.id, { status: 'running', phase, progress: undefined })
+        break
+      }
       case 'progress':
-        if (job) update(job.id, { status: 'running', progress: { value: Number(d.value), max: Number(d.max), node: d.node as string | undefined } })
+        if (job) {
+          const node = d.node as string | undefined
+          update(job.id, { status: 'running', progress: { value: Number(d.value), max: Number(d.max), node }, phase: phaseOf(job.promptId!, node) ?? job.phase })
+        }
         break
       case 'execution_success':
         if (job) void finalize(job, inst)
@@ -400,22 +485,25 @@ export function attachInstance(inst: Instance): void {
       case 'execution_error':
         if (job) {
           finishInflight(job)
+          graphs.delete(job.promptId!)
           const msgText = `${d.node_type ?? 'Node'}: ${String(d.exception_message ?? 'failed').trim()}`
-          update(job.id, { status: 'error', error: msgText, finishedAt: Date.now(), preview: undefined }, true)
+          update(job.id, { status: 'error', error: msgText, finishedAt: Date.now(), preview: undefined, phase: undefined }, true)
           pump()
         }
         break
       case 'execution_interrupted':
         if (job) {
           finishInflight(job)
-          update(job.id, { status: 'canceled', finishedAt: Date.now(), preview: undefined }, true)
+          graphs.delete(job.promptId!)
+          update(job.id, { status: 'canceled', finishedAt: Date.now(), preview: undefined, phase: undefined }, true)
           pump()
         }
         break
     }
   })
   inst.client.on('preview', (promptId: string | null, dataUrl: string) => {
-    const job = jobByPrompt(promptId) ?? [...jobs.values()].find((j) => j.connectorId === inst.connector.id && j.status === 'running')
+    // Previews of someone else's prompt on a shared ComfyUI never land on our cards; unlabelled ones go to our running job.
+    const job = promptId ? jobByPrompt(promptId) : [...jobs.values()].find((j) => j.connectorId === inst.connector.id && j.status === 'running')
     if (job) update(job.id, { preview: dataUrl })
   })
   inst.client.on('open', () => {
@@ -428,11 +516,11 @@ export function attachInstance(inst: Instance): void {
 export function instanceLost(inst: Instance): void {
   for (const id of inflight.get(inst.connector.id) ?? []) {
     const j = jobs.get(id)
-    if (j && (j.status === 'queued' || j.status === 'running')) {
-      update(id, { status: 'error', error: `${inst.connector.name} disconnected`, finishedAt: Date.now(), preview: undefined }, true)
-    }
+    if (j && (j.status === 'queued' || j.status === 'running')) fail(j, `${inst.connector.name} disconnected`)
   }
   inflight.delete(inst.connector.id)
+  // Jobs still waiting now wait for a ComfyUI again — say so.
+  pump()
 }
 
 const finalizing = new Set<string>()
@@ -453,14 +541,16 @@ async function finalize(job: GenJob, inst: Instance): Promise<void> {
       }
     }
     const recipe = recipeById(job.recipeId)
-    const skill = job.recipeId.startsWith('skill:') ? db('skills').get(job.recipeId.slice(6)) : undefined
+    const skill = workflowForRecipe(job.recipeId)?.skill
     const assets: Asset[] = []
     for (const f of files) {
       const kind = kindForPath(f.filename)
       if (!kind) continue
       const bytes = await inst.client.download(f)
       const prompt = typeof job.params.prompt === 'string' ? job.params.prompt : undefined
-      const cleanParams = Object.fromEntries(Object.entries(job.params).filter(([, v]) => typeof v !== 'string' || v.length < 2000))
+      // The seeds actually used, not "random".
+      const seeds = jobs.get(job.id)?.seeds ?? job.seeds
+      const cleanParams = { ...Object.fromEntries(Object.entries(job.params).filter(([, v]) => typeof v !== 'string' || v.length < 2000)), ...seeds }
       assets.push(
         await saveBytes(bytes, kind, extname(f.filename), {
           name: job.label ?? recipe?.name ?? skill?.name ?? 'generation',
@@ -471,13 +561,14 @@ async function finalize(job: GenJob, inst: Instance): Promise<void> {
     }
     finishInflight(job)
     if (!assets.length) throw new Error('ComfyUI finished but produced no files')
-    const done = update(job.id, { status: 'done', outputs: assets.map((a) => a.id), finishedAt: Date.now(), preview: undefined, progress: undefined }, true)
+    const done = update(job.id, { status: 'done', outputs: assets.map((a) => a.id), finishedAt: Date.now(), preview: undefined, progress: undefined, phase: undefined }, true)
     if (done) runHooks(done, assets)
   } catch (err) {
     finishInflight(job)
-    update(job.id, { status: 'error', error: err instanceof Error ? err.message : String(err), finishedAt: Date.now(), preview: undefined }, true)
+    update(job.id, { status: 'error', error: err instanceof Error ? err.message : String(err), finishedAt: Date.now(), preview: undefined, phase: undefined }, true)
   } finally {
     finalizing.delete(job.id)
+    if (job.promptId) graphs.delete(job.promptId)
   }
   pump()
 }

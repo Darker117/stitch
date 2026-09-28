@@ -19,6 +19,7 @@ import { LogoMark } from '@/components/shell/logo'
 import { useCastSync } from './components/cast'
 import { useStoryCharacters } from './engine/story-characters'
 import { finalizeAdventure, needsSetup } from './engine/adventure'
+import type { StartPlayer } from './engine/player'
 import { addToCast } from './engine/cast'
 import { storyModel } from './engine/llm'
 import { buildTimeline } from './engine/media'
@@ -121,7 +122,7 @@ function Play({ id }: { id: string | undefined }): React.JSX.Element {
   }, [adv?.id])
 
   const phase: 'loading' | 'missing' | 'setup' | 'play' =
-    !advLoaded || !scenariosLoaded || minDelay ? 'loading' : !adv ? 'missing' : adv.actions.length === 0 && scenario && needsSetup(scenario) ? 'setup' : 'play'
+    !advLoaded || !scenariosLoaded || minDelay ? 'loading' : !adv ? 'missing' : adv.actions.length === 0 && scenario && needsSetup(scenario, adv) ? 'setup' : 'play'
 
   // Keep the newest text in view while it streams (unless the reader scrolled up).
   useLayoutEffect(() => {
@@ -195,10 +196,10 @@ function Play({ id }: { id: string | undefined }): React.JSX.Element {
   }, [phase, input, panel, ctl])
 
   const setupDone = useCallback(
-    async (resolved: Scenario, values: Record<string, string>, name: string, cast: Character[] = []) => {
+    async (resolved: Scenario, values: Record<string, string>, player: StartPlayer, cast: Character[] = []) => {
       const cur = id ? db.get('adventures', id) : undefined
       if (!cur) return
-      const done = finalizeAdventure(cur, resolved, values, name)
+      const done = finalizeAdventure(cur, resolved, values, player)
       const next = cast.length ? { ...done, cards: addToCast(done.cards, cast) } : done
       await db.put('adventures', next)
       if (resolved.openingType === 'characterCreator' || !next.actions.length) setTimeout(() => void ctl.generateOpening(), 450)

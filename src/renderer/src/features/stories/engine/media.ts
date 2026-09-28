@@ -2,10 +2,17 @@
 // Stills and clips are planned by the scene director (`director.ts`): the place the story is in right
 // now, the camera, who stands where facing which way (→ angle-matched character references), the exact
 // lines. Prompts are written in the format of the model that actually runs (`lib/prompt-format.ts`).
+//
+// Each of them runs under the story's automation plan (`withStoryRun`, `lib/flows.ts`) — by hand or after
+// every turn, without dialogs: the director's text model, the image / video models and the voice engine
+// are placed together (renders pinned to the planned ComfyUI), steps that share a GPU take turns, and the
+// story's own model is never released for them. Automatic stills with no references take the look the plan
+// picked for the story (its style, its characters' portraits).
 import { nanoid } from 'nanoid'
 import type { Adventure, Asset, Character, GenJob, GenRequest, ID, RecipeInfo, SheetSlot, ShotLine, StoryAction, StoryShot, Timeline, TimelineClip, TimelineTrack } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { animateScene, characterRefs, clipPath, loraInfo, lorasFor, resolveSceneRecipe, sceneImageRequest, type LoraInfo } from '@/lib/characters'
+import type { FlowRun } from '@/lib/flows'
 import { buildPrompt, negativeFor, promptFormat, type FormatInfo, type PromptParts, type PromptSubject } from '@/lib/prompt-format'
 import { db } from '@/stores/db'
 import { useGen, waitForJob } from '@/stores/gen'
@@ -14,7 +21,9 @@ import { bubbleLayers, bubblesOn, COMIC_STYLE, storyLines } from './bubbles'
 import { cardMatches } from './context'
 import { clampClip, estimateTimings, speakLines, storyPeople, type SpokenLines } from './dialogue'
 import { cameraWords, currentPlace, keepShot, momentOf, notePeople, placeRefFor, planShot, recentStory, rememberPlaceStill, updateFresh } from './director'
+import { characterById, playerCharacter } from './player'
 import { isPlayerAction, playerLine } from './text'
+import { textOf, withStoryRun } from './story-characters'
 import { castNarration } from './voices'
 
 /** Linked Stitch characters whose cards are mentioned in `text`. */
@@ -25,9 +34,10 @@ export function charactersIn(adv: Adventure, text: string): Character[] {
     const c = db.get('characters', card.characterId)
     if (c && !out.some((x) => x.id === c.id)) out.push(c)
   }
-  if (adv.player.characterId && adv.player.name && new RegExp(`\\b${adv.player.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(text)) {
-    const c = db.get('characters', adv.player.characterId)
-    if (c && !out.some((x) => x.id === c.id)) out.push(c)
+  // The player: their character, or the persona with the profile avatar as its picture (`engine/player.ts`).
+  const pc = playerCharacter(adv)
+  if (pc && adv.player.name && new RegExp(`\\b${adv.player.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(text)) {
+    if (!out.some((x) => x.id === pc.id)) out.push(pc)
   }
   return out
 }
@@ -73,7 +83,7 @@ function unyou(shot: StoryShot, text: string | undefined): string | undefined {
 function subjectParts(shot: StoryShot, format: FormatInfo, refs: boolean): PromptSubject[] {
   const tagFormat = TAG_FORMATS.has(format.format)
   return shot.subjects.map((s) => {
-    const c = s.characterId ? db.get('characters', s.characterId) : undefined
+    const c = characterById(s.characterId)
     const referenced = refs && !!c && characterRefs(c, 1).length > 0
     const tags = tagFormat ? (s.tags?.length ? s.tags : c?.appearanceTags) : undefined
     return {
@@ -169,17 +179,20 @@ interface Directed {
 }
 
 /** Plan (or reuse) the shot for a turn and keep it on the turn and in the scene state. */
-async function direct(adv: Adventure, target: StoryAction, opts: { focus?: string; format: FormatInfo; clip?: boolean; reuse?: boolean }): Promise<Directed> {
+async function direct(adv: Adventure, target: StoryAction, opts: { focus?: string; format: FormatInfo; clip?: boolean; reuse?: boolean; run?: FlowRun }): Promise<Directed> {
   let shot = opts.reuse && !opts.focus ? target.shot : undefined
   if (!shot) {
-    shot = await planShot({ adv, target, focus: opts.focus, format: opts.format, clip: opts.clip })
+    const run = opts.run
+    const input = { adv, target, focus: opts.focus, format: opts.format, clip: opts.clip }
+    // The director's call is a text step of the story's plan (its text model, its turn on a shared GPU).
+    shot = run ? await run.step('text', () => planShot({ ...input, llm: textOf(run, adv) })) : await planShot(input)
     adv = (await keepShot(adv.id, target.id, shot)) ?? adv
     notePeople(adv, shot)
   }
   const characters: Character[] = []
   const angles: Record<ID, SheetSlot> = {}
   for (const s of shot.subjects) {
-    const c = s.characterId ? db.get('characters', s.characterId) : undefined
+    const c = characterById(s.characterId)
     if (!c || characters.some((x) => x.id === c.id)) continue
     characters.push(c)
     angles[c.id] = s.angle
@@ -213,26 +226,39 @@ interface StillPlan {
  * resolved from who the passage names and whether the current place has a still — so the director
  * writes its prompt for that model.
  */
-function expectedStillFormat(adv: Adventure, target: StoryAction, loras: LoraInfo[], focus?: string): FormatInfo {
-  const s = adv.settings
+function expectedStillFormat(adv: Adventure, target: StoryAction, loras: LoraInfo[], focus?: string, flow?: FlowRun): FormatInfo {
   const moment = momentOf(adv, target)
   const guess = charactersIn(adv, `${moment.text}\n${recentStory(adv, target, 2)}\n${focus ?? ''}`)
   const here = currentPlace(adv)
   const people = guess.some((c) => characterRefs(c, 1).length > 0)
   const place = !!here && !!placeRefFor(adv, { location: here, change: 'same' }, target)
-  const pre = resolveSceneRecipe({ recipeId: s.imageRecipeId, refs: people || place, placeOnly: !people, loras, model: s.imageGen?.model })
+  const pre = stillRecipe(adv, { refs: people || place, placeOnly: !people, loras, flow })
   return promptFormat(pre.recipe?.id, pre.model, { refs: pre.refs })
 }
 
+/**
+ * The recipe a still runs on: the story's choice, else Automatic (`resolveSceneRecipe`). Automatic with no
+ * references and no LoRAs pulling elsewhere takes the look the story's plan picked (its style, its
+ * characters' portraits), so stills match the characters.
+ */
+function stillRecipe(adv: Adventure, o: { refs: boolean; placeOnly: boolean; loras: LoraInfo[]; flow?: FlowRun }): ReturnType<typeof resolveSceneRecipe> & { planned?: boolean } {
+  const s = adv.settings
+  const r = resolveSceneRecipe({ recipeId: s.imageRecipeId, refs: o.refs, placeOnly: o.placeOnly, loras: o.loras, model: s.imageGen?.model })
+  const pick = o.flow?.image
+  const planned = pick ? useGen.getState().recipes.find((x) => x.id === pick.recipeId && x.available) : undefined
+  if (r.auto && !r.refs && !o.loras.length && planned && planned.id !== r.recipe?.id) return { recipe: planned, auto: true, refs: false, model: pick?.model, planned: true }
+  return r
+}
+
 /** Plan a still for a turn and build its request (not submitted). */
-async function planStill(adv: Adventure, target: StoryAction, opts: { focus?: string; aspect: string; origin?: GenRequest['origin']; reuse?: boolean }): Promise<StillPlan> {
+async function planStill(adv: Adventure, target: StoryAction, opts: { focus?: string; aspect: string; origin?: GenRequest['origin']; reuse?: boolean; flow?: FlowRun }): Promise<StillPlan> {
   const s = adv.settings
   const loras = await loraInfo(s.imageGen?.loras)
   // Resolve Automatic before planning so the director writes for the model that will run.
-  const d = await direct(adv, target, { focus: opts.focus, format: expectedStillFormat(adv, target, loras, opts.focus), reuse: opts.reuse })
+  const d = await direct(adv, target, { focus: opts.focus, format: expectedStillFormat(adv, target, loras, opts.focus, opts.flow), reuse: opts.reuse, run: opts.flow })
   // Now with who's really in frame and whether the place has a still.
   const people = d.characters.some((c) => characterRefs(c, 1).length > 0)
-  const run = resolveSceneRecipe({ recipeId: s.imageRecipeId, refs: people || !!d.placeRef, placeOnly: !people, loras, model: s.imageGen?.model })
+  const run = stillRecipe(adv, { refs: people || !!d.placeRef, placeOnly: !people, loras, flow: opts.flow })
   const format = promptFormat(run.recipe?.id, run.model, { refs: run.refs })
   const comic = comicStyle(d.adv, run.recipe, run.model, loras, s.imageGen?.trigger, format)
   const bubbles = wantsBubbles(d.adv, comic)
@@ -251,7 +277,7 @@ async function planStill(adv: Adventure, target: StoryAction, opts: { focus?: st
     origin: opts.origin,
     projectId: adv.projectId,
     recipeId: run.recipe?.id,
-    extraParams: run.auto ? undefined : { model: s.imageGen?.model },
+    extraParams: run.planned ? (run.model ? { model: run.model } : undefined) : run.auto ? undefined : { model: s.imageGen?.model },
     loras: lorasFor(run.recipe, loras),
     negative,
     formatted: true,
@@ -262,16 +288,23 @@ async function planStill(adv: Adventure, target: StoryAction, opts: { focus?: st
 
 /** Render a still for a turn. The image attaches to the action when it finishes. */
 export async function seeAction(adv: Adventure, target: StoryAction, focus?: string): Promise<GenJob[]> {
-  const plan = await planStill(adv, target, { focus, aspect: stillAspect(adv), origin: { type: 'adventure', id: adv.id, sub: target.id } })
-  plan.req.label = `See · ${adv.title}`.slice(0, 60)
-  const jobs = await useGen.getState().submit(plan.req)
-  // The first still in a place becomes its look for later visits.
-  if (jobs[0]) {
-    void waitForJob(jobs[0].id).then((done) => {
-      if (done.status === 'done' && done.outputs[0]) void rememberPlaceStill(adv.id, plan.shot.location.id, done.outputs[0])
-    })
-  }
-  return jobs
+  return withStoryRun({ kind: 'adventures', id: adv.id }, true, async (flow) => {
+    const plan = await planStill(adv, target, { focus, aspect: stillAspect(adv), origin: { type: 'adventure', id: adv.id, sub: target.id }, flow })
+    plan.req.label = `See · ${adv.title}`.slice(0, 60)
+    // On the planned ComfyUI; the images' turn on a shared GPU lasts until the still is in.
+    const jobs = await flow.hold(
+      'images',
+      () => useGen.getState().submit(flow.pin(plan.req)),
+      (j) => (j[0] ? waitForJob(j[0].id) : undefined)
+    )
+    // The first still in a place becomes its look for later visits.
+    if (jobs[0]) {
+      void waitForJob(jobs[0].id).then((done) => {
+        if (done.status === 'done' && done.outputs[0]) void rememberPlaceStill(adv.id, plan.shot.location.id, done.outputs[0])
+      })
+    }
+    return jobs
+  })
 }
 
 // ─── Clips ───────────────────────────────────────────────────────────────────
@@ -290,6 +323,10 @@ function previousClip(adv: Adventure, target: StoryAction, shot: StoryShot, aspe
 
 /** Animate a turn: the shot's place, camera and people, its exact lines in the speakers' voices, continuing the last clip. */
 export async function animateAction(adv: Adventure, target: StoryAction, onStage?: (stage: 'keyframe' | 'video', job: GenJob) => void): Promise<GenJob> {
+  return withStoryRun({ kind: 'adventures', id: adv.id }, true, (flow) => animateWith(flow, adv, target, onStage))
+}
+
+async function animateWith(flow: FlowRun, adv: Adventure, target: StoryAction, onStage?: (stage: 'keyframe' | 'video', job: GenJob) => void): Promise<GenJob> {
   adv = latest(adv)
   target = adv.actions.find((a) => a.id === target.id) ?? target
   const s = adv.settings
@@ -298,7 +335,7 @@ export async function animateAction(adv: Adventure, target: StoryAction, onStage
   // Reuse this turn's plan (a still was just planned for it), else plan now.
   // The director writes the keyframe's image prompt; the H3 prompt is assembled from the plan.
   const iloras = await loraInfo(s.imageGen?.loras)
-  const d = await direct(adv, target, { format: expectedStillFormat(adv, target, iloras), clip: true, reuse: true })
+  const d = await direct(adv, target, { format: expectedStillFormat(adv, target, iloras, undefined, flow), clip: true, reuse: true, run: flow })
   adv = d.adv
   const shot = d.shot
   const path = clipPath({ videoRecipeId: s.videoRecipeId, characters: d.characters })
@@ -317,10 +354,13 @@ export async function animateAction(adv: Adventure, target: StoryAction, onStage
   if (lines.length) {
     if (s.videoGen?.voices !== false && lines.some((l) => l.kind === 'speech')) {
       const byName = new Map(shot.subjects.map((x) => [x.name, x]))
-      spoken = await speakLines(adv, lines, { delivery: (l) => (l.speaker ? byName.get(l.speaker)?.expression : undefined) }).catch((err) => {
-        console.warn('[stories] dialogue voices unavailable, lines stay in the prompt', err)
-        return null
-      })
+      // A voice step of the plan (the engine where it planned it; its turn on a shared GPU).
+      spoken = await flow
+        .step('voice', () => speakLines(adv, lines, { delivery: (l) => (l.speaker ? byName.get(l.speaker)?.expression : undefined) }))
+        .catch((err) => {
+          console.warn('[stories] dialogue voices unavailable, lines stay in the prompt', err)
+          return null
+        })
     }
     // The clip lasts as long as its lines (2–15 s); without lines the Clip length setting applies.
     const timed = spoken ?? estimateTimings(lines)
@@ -334,7 +374,7 @@ export async function animateAction(adv: Adventure, target: StoryAction, onStage
   if (path === 'fast' && !firstFrame) {
     const still = [...(target.media ?? [])].reverse().find((m) => m.kind === 'image' && fitsAspect(db.get('assets', m.assetId), aspect))
     if (still) keyframeAssetId = still.assetId
-    else keyframeRequest = (await planStill(adv, target, { aspect, reuse: true })).req
+    else keyframeRequest = (await planStill(adv, target, { aspect, reuse: true, flow })).req
   }
   const speakers = [...new Set(lines.map((l) => l.characterId).filter((x): x is ID => !!x))]
   try {
@@ -358,7 +398,10 @@ export async function animateAction(adv: Adventure, target: StoryAction, onStage
       videoRecipeId: s.videoRecipeId,
       videoParams: { model: s.videoGen?.model },
       loras: lorasFor(video, vloras),
-      meta: { storyLines: lines, storyLocation: shot.location.id, storyBubbles: comic, ...(firstFrame && prev ? { chainedFrom: prev.id } : {}) }
+      meta: { storyLines: lines, storyLocation: shot.location.id, storyBubbles: comic, ...(firstFrame && prev ? { chainedFrom: prev.id } : {}) },
+      // Keyframe and clip on the ComfyUI the plan picked, each as its step.
+      pin: flow.pin,
+      step: flow.step
     })
   } finally {
     if (spoken) void invoke('assets:delete', spoken.asset.id, true).catch(() => {})
@@ -375,22 +418,29 @@ export async function narrateAction(adv: Adventure, target: StoryAction): Promis
   const voice = adv.settings.narrator ?? { connectorId: settings?.defaultVoice?.connectorId }
   const characters = charactersIn(adv, text)
   const connectorId = voice.connectorId ?? settings?.defaultVoice?.connectorId
-  // A character voice that can't speak (connector off, engine missing) falls back to the narrator alone.
-  const voiced = await castNarration(adv, target, text, { connectorId, voice }, characters.map((c) => c.id)).catch((err) => {
-    console.warn('[stories] character voices failed, narrating plainly', err)
-    return null
-  })
-  const assets = voiced ?? [
-    await invoke('voice:speak', {
-      connectorId,
-      text,
-      voice,
-      name: `${adv.title} · narration`,
-      origin: { type: 'adventure', id: adv.id, sub: target.id },
-      projectId: adv.projectId,
-      characterIds: characters.map((c) => c.id)
+  // A voice step of the story's plan: the engine where it planned it, its turn on a shared GPU.
+  const assets = await withStoryRun({ kind: 'adventures', id: adv.id }, true, (flow) =>
+    flow.step('voice', async () => {
+      // A character voice that can't speak (connector off, engine missing) falls back to the narrator alone.
+      const voiced = await castNarration(adv, target, text, { connectorId, voice }, characters.map((c) => c.id)).catch((err) => {
+        console.warn('[stories] character voices failed, narrating plainly', err)
+        return null
+      })
+      return (
+        voiced ?? [
+          await invoke('voice:speak', {
+            connectorId,
+            text,
+            voice,
+            name: `${adv.title} · narration`,
+            origin: { type: 'adventure', id: adv.id, sub: target.id },
+            projectId: adv.projectId,
+            characterIds: characters.map((c) => c.id)
+          })
+        ]
+      )
     })
-  ]
+  )
   // From main's copy: a still or clip landing meanwhile isn't dropped.
   await updateFresh(adv.id, (cur) => ({
     ...cur,

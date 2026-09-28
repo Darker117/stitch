@@ -1,7 +1,7 @@
 // Right column: properties of the selected clip(s), or the timeline itself.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AlignVerticalJustifyCenter, AudioLines, Copy, Film, ImageIcon, Layers, Scissors, SlidersHorizontal, Trash2, Type, Volume2 } from 'lucide-react'
+import { AlignVerticalJustifyCenter, AudioLines, Copy, Film, ImageIcon, Layers, Scissors, SlidersHorizontal, Sparkles, Trash2, Type, Volume2 } from 'lucide-react'
 import type { ID, Timeline, TimelineClip } from '@shared/types'
 import { cn } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
@@ -231,6 +231,24 @@ function ClipInspector({ clip, tl }: { clip: TimelineClip; tl: Timeline }): Reac
       </div>
 
       {clip.text && <TitleSection clip={clip} tl={tl} />}
+
+      {kind === 'video' && asset && (
+        <div className="px-4 pb-3.5">
+          <button
+            onClick={() => editor.openExtend({ assetId: asset.id, clipId: clip.id })}
+            className="group/ext glow-border relative flex w-full items-center gap-3 overflow-hidden rounded-xl border border-[color-mix(in_oklab,var(--accent)_30%,var(--line))] bg-[color-mix(in_oklab,var(--accent)_7%,transparent)] px-3 py-2.5 text-left transition-[background,border-color] duration-200 hover:border-[color-mix(in_oklab,var(--accent)_55%,transparent)] hover:bg-[color-mix(in_oklab,var(--accent)_12%,transparent)] max-md:py-3"
+          >
+            <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-grad text-white shadow-[0_6px_16px_-6px_var(--accent)] transition-transform duration-300 group-hover/ext:scale-105">
+              <Sparkles className="size-3.5" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-[12.5px] font-semibold">Extend clip</span>
+              <span className="block truncate text-[11px] text-fg-3">From its last frame, with H3</span>
+            </span>
+            <kbd className="shrink-0 rounded-md border border-line px-1.5 font-mono text-[10px] text-fg-3 max-md:hidden">E</kbd>
+          </button>
+        </div>
+      )}
 
       <Section title="Timing" icon={<AlignVerticalJustifyCenter />}>
         <div className="grid grid-cols-2 gap-2">
@@ -501,6 +519,7 @@ function TimelineInspector({ tl }: { tl: Timeline }): React.JSX.Element {
             ['J K L', 'Shuttle'],
             ['← →', 'Step a frame'],
             ['S', 'Split at playhead'],
+            ['E', 'Extend a video clip'],
             ['Del', 'Delete · ⇧ ripple'],
             ['Ctrl D', 'Duplicate'],
             ['I  O', 'Mark in / out'],

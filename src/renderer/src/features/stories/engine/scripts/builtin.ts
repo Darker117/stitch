@@ -54,7 +54,7 @@ export const BUILTIN_SCRIPTS: BuiltinScript[] = [
     name: 'Inner Self',
     author: 'LewdLeah',
     description:
-      'Gives the characters in your story minds of their own: private memories, goals, secrets and plans that they revise as the story unfolds. Brains live in "@Name" story cards (edit them in the notes); read the "Configure Inner Self" card to add NPCs. Includes Auto-Cards (off by default).',
+      'Gives the characters in your story minds of their own: private memories, goals, secrets and plans that they revise as the story unfolds. Stitch gives your story’s character cards a mind when it first runs — change who under Scripts → Inner Self. Each mind lives in a brain card (thoughts in its notes); more settings are in the "Configure Inner Self" card. Includes Auto-Cards (off by default).',
     license: 'MIT',
     licenseText: innerSelfLicense,
     sourceUrl: 'https://github.com/LewdLeah/Inner-Self',

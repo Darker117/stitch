@@ -1,5 +1,6 @@
 // Domain types shared by the main process and the renderer.
 import type { LlmLoadOptions, LlmParamKey, LlmReasoning, LlmSamplers } from './llm-params'
+import type { AutomationSettings } from './flows'
 
 export type ID = string
 
@@ -117,6 +118,8 @@ export interface AppSettings {
     /** Node: GPUs a linked main may use (nvidia-smi indices); unset = all. */
     share?: number[]
   }
+  /** Automated flows ("create with AI" buttons): hardware per role and how room is made (`@shared/flows`, read with `automationOf`). */
+  automation?: Partial<AutomationSettings>
   /** Stitch-managed llama.cpp text engine (Settings → Text engine). */
   llama: {
     /** GGUF file loaded by default (when a request names no model, and by Start). */
@@ -291,8 +294,11 @@ export interface Asset {
   characterIds?: ID[]
   tags?: string[]
   favorite?: boolean
-  /** Where it was made from, e.g. an adventure turn. `sub: 'cover'` on a scenario/adventure sets its cover. */
-  origin?: { type: 'adventure' | 'scenario' | 'character' | 'chat' | 'studio' | 'timeline' | 'flow'; id: ID; sub?: ID }
+  /**
+   * Where it was made from, e.g. an adventure turn. `sub: 'cover'` on a scenario/adventure sets its cover.
+   * `generate` = the Generate page (id = its tab kind): only those jobs show in its feed.
+   */
+  origin?: { type: 'adventure' | 'scenario' | 'character' | 'chat' | 'studio' | 'timeline' | 'flow' | 'generate'; id: ID; sub?: ID }
   /**
    * Deleted from the library while still in use (profile avatar, a character, a cover…): left out of
    * `useCollection('assets')` lists but still found by id, so what uses it keeps working. Main drops it
@@ -323,6 +329,18 @@ export type ParamType =
   | 'lora'
   /** A stack of LoRAs: LoraRef[]. */
   | 'loras'
+  /** Exact width × height: writes the two numeric params named in `keys` (0 = automatic, e.g. from aspect × quality). */
+  | 'size'
+  /** Hires. fix upscaler: `options` (latent/pixel modes) plus every file in `folder` (upscale models). */
+  | 'upscaler'
+  /** Inpaint mask painted over the image param named in `source` (an image asset id; white = repaint). */
+  | 'mask'
+
+/**
+ * Collapsible sections of the Generate page. Params without a group stay visible (`advanced` ones go to
+ * 'advanced'); unknown ids render as their own section, so older clients and skills keep working.
+ */
+export type ParamGroup = 'main' | 'sampling' | 'size' | 'hires' | 'refiner' | 'img2img' | 'advanced'
 
 export interface ParamSpec {
   key: string
@@ -332,7 +350,7 @@ export interface ParamSpec {
   min?: number
   max?: number
   step?: number
-  options?: { value: string; label: string }[]
+  options?: { value: string; label: string; hint?: string }[]
   /** For model/lora pickers: the ComfyUI model folder to list. */
   folder?: string
   /** Max items for images/audios. */
@@ -340,6 +358,24 @@ export interface ParamSpec {
   help?: string
   advanced?: boolean
   required?: boolean
+  /** Section it lives in (see ParamGroup). Wins over `advanced`. */
+  group?: ParamGroup | string
+  /** A bool that switches its whole group on (e.g. "Hires. fix"): drawn as the group header's switch. */
+  groupToggle?: boolean
+  /** Shown only while another param (default included) is truthy / falsy, or (not) one of some values. */
+  showIf?: { key: string; truthy?: boolean; is?: unknown[]; not?: unknown[] }
+  /** Numbers: how the value 0 reads (e.g. "Same as first pass"). */
+  zeroLabel?: string
+  /** 'size': the width/height params it writes. */
+  keys?: [string, string]
+  /** 'size': sizes snap to this multiple. */
+  multiple?: number
+  /** 'size': automatic size = the base size × this param (e.g. the hires scale); without it, aspect × quality. */
+  scaleKey?: string
+  /** 'mask': the image param it's painted over. */
+  source?: string
+  /** Pickers: what the empty choice reads as ("Automatic" by default). */
+  placeholder?: string
 }
 
 export interface RecipeInfo {
@@ -390,6 +426,14 @@ export interface GenJob {
   projectId?: ID
   origin?: Asset['origin']
   characterIds?: ID[]
+  /** Seeds actually used, by param key (random ones resolved when the job was handed to ComfyUI). */
+  seeds?: Record<string, number>
+  /** Queued and not handed to ComfyUI yet because none that can run it is online ('comfy') or all are busy ('busy'). */
+  waiting?: 'comfy' | 'busy'
+  /** What ComfyUI reports it is doing for this job right now ("Loading models…", "Hires. fix"…). */
+  phase?: string
+  /** Pinned to this ComfyUI instance by an automated flow (GenRequest.connectorId); it waits for it while it's online. */
+  pin?: ID
 }
 
 export interface GenRequest {
@@ -401,6 +445,8 @@ export interface GenRequest {
   characterIds?: ID[]
   /** Number of times to run with incrementing seeds. */
   batch?: number
+  /** Run on this ComfyUI instance (automated flows plan it, `services/flows`); ignored while it's offline. Unset = the queue routes it. */
+  connectorId?: ID
 }
 
 // ─── Characters (Charlock) ───────────────────────────────────────────────────
@@ -548,6 +594,8 @@ export interface StoryCard {
   }
   imageAssetId?: ID
   generator?: StoryCardGenerator
+  /** Made by a story script (e.g. an Inner Self brain): as in AI Dungeon, only its triggers bring it into the context — its name doesn't. */
+  fromScript?: boolean
   createdAt: number
   updatedAt: number
 }
@@ -773,6 +821,8 @@ export interface AdventureSettings {
   load?: LlmLoadOptions
   /** Story characters: character cards (and people the scene director names) become Stitch characters. */
   storyCast?: StoryCastSettings
+  /** Story skills switched on (true) or off (false) for this story only; unset = the skill's own setting. */
+  skills?: Record<ID, boolean>
 }
 
 /** Story characters (`features/stories/engine/story-characters.ts`). Unset = manual only, with portrait, angles and voice. */
@@ -815,8 +865,14 @@ export interface Adventure {
   memories: MemoryEntry[]
   /** Actions before this index are folded into plot.storySummary by auto summarization. */
   summaryUpTo?: number
-  /** `persona` is the profile personality, kept only while the player plays as themselves. */
-  player: { name: string; characterId?: ID; persona?: string; choices: Record<string, string> }
+  /**
+   * Who the player is (`features/stories/engine/player.ts`). `as`: 'persona' = the user's profile (name, avatar as the scene
+   * reference, personality), 'character' = one of their characters (`characterId`; name, look, personality, sheet, voice),
+   * 'story' = the scenario's own protagonist (character-creator hero or the unnamed "you"); unset on older adventures (and
+   * while the start flow hasn't asked yet). `persona` is who they are in words (profile personality or the character's
+   * personality & backstory), `appearance` the character's look — both kept in step while playing.
+   */
+  player: { name: string; as?: 'persona' | 'character' | 'story'; characterId?: ID; persona?: string; appearance?: string; choices: Record<string, string> }
   settings: AdventureSettings
   contentRating?: Scenario['contentRating']
   /**
@@ -880,17 +936,86 @@ export interface Chat {
   llm?: { connectorId: ID; model: string }
 }
 
-export interface SkillDoc {
-  id: ID
+/** Where a skill works (`@shared/skills` SKILL_AREAS). */
+export type SkillArea = 'chat' | 'stories' | 'composer' | 'characters' | 'generate' | 'studio'
+
+export interface SkillWarning {
+  level: 'info' | 'caution' | 'danger'
+  message: string
+}
+
+/** A sandboxed JavaScript tool (`async function run(args, stitch)`) the chat model can call. */
+export interface SkillToolDoc {
   name: string
   description: string
+  /** JSON schema of the arguments object. */
+  parameters: Record<string, unknown>
+  /** File in the skill folder (default `tools/<name>.js`); unset when the code is inline in SKILL.md. */
+  script?: string
+  code: string
+  /** Wall-clock limit in seconds (default 300). */
+  timeout?: number
+}
+
+/** A ComfyUI workflow shipped in a skill (`workflows/<id>.json`), listed as recipe `skill:<skillId>[/<id>]`. */
+export interface SkillWorkflowDoc {
+  id: string
+  name: string
+  description?: string
   kind: GenKind
-  coverAssetId?: ID
   /** ComfyUI API-format graph. */
   graph: Record<string, { class_type: string; inputs: Record<string, unknown>; _meta?: { title?: string } }>
   /** Which node inputs are exposed as parameters. */
   bindings: { key: string; label: string; type: ParamType; node: string; input: string; default?: unknown; min?: number; max?: number; options?: { value: string; label: string }[] }[]
   estSeconds?: number
+}
+
+/**
+ * An installed skill (plugin): SKILL.md in `<userData>/skills/<dir>/` (built-ins ship with the app) plus the
+ * user's state. Content fields are re-read from the folder on every scan; `enabled`, `grants` and `areaOff` are
+ * the user's. See `@shared/skills` for the format and `services/skills/` for install and storage.
+ */
+export interface SkillDoc {
+  id: ID
+  /** Folder name under `<userData>/skills` (built-ins have none). */
+  dir?: string
+  source: 'builtin' | 'user' | 'import'
+  /** Where an imported skill came from (URL, GitHub path, file). */
+  sourceUrl?: string
+  /** Agent Skills id (front matter `name`): lowercase letters, digits and hyphens. */
+  slug: string
+  /** Display name (front matter `title`, else from the id). */
+  name: string
+  description: string
+  version?: string
+  author?: string
+  license?: string
+  icon?: string
+  areas: (SkillArea | 'any')[]
+  /** Permissions its tools ask for (`llm`, `web`, `generate`, `db:read:<collection>`, `db:write:<collection>`, `fetch:<host>`). */
+  capabilities: string[]
+  /** What the user approved; tools get nothing else. */
+  grants: string[]
+  enabled: boolean
+  /** Areas the user switched off for this skill. */
+  areaOff?: SkillArea[]
+  /** SKILL.md body — what the chat model loads on demand, and the default text for other areas. */
+  instructions: string
+  /** Text for one area's AI (stories, composer, characters, generate, chat), used there instead of the body. */
+  prompts: Partial<Record<SkillArea, string>>
+  /** `generate`: prompt formats its guide applies to (danbooru, pony, anima, natural, edit, h3); empty = all. */
+  formats?: string[]
+  tools: SkillToolDoc[]
+  workflows: SkillWorkflowDoc[]
+  /** Other files in the folder (references, assets) the model can read. */
+  files: { path: string; size: number }[]
+  /** Front matter keys Stitch doesn't use, kept when saving. */
+  extra?: Record<string, unknown>
+  /** Static checks from the last scan. */
+  warnings?: SkillWarning[]
+  /** Built-in skills with their own settings page (web search = `settings.web`). */
+  native?: 'web'
+  coverAssetId?: ID
   createdAt: number
   updatedAt: number
 }
@@ -932,6 +1057,31 @@ export interface Timeline {
   clips: TimelineClip[]
   createdAt: number
   updatedAt: number
+  /** Generations that land on the timeline when they finish (Studio → Extend); drawn as placeholders meanwhile. */
+  pending?: TimelinePending[]
+}
+
+/** A clip extension on its way: it lands right after the clip it continues, and later clips on that track ripple along. */
+export interface TimelinePending {
+  id: ID
+  /** The generation (its asset carries `origin: { type: 'timeline', id, sub: <this id> }`). */
+  jobId: ID
+  /** The clip it continues. */
+  afterClipId: ID
+  trackId: ID
+  /** Timeline time it lands at if that clip is gone by then. */
+  at: number
+  /** Source time the continued clip is cut at (it continues from an earlier frame); unset = the clip's end. */
+  cutOut?: number
+  /** Expected length in seconds (the placeholder's width). */
+  duration: number
+  /** Seconds trimmed off the new clip's head: its first frame repeats the one it started from. */
+  trimHead: number
+  /** The frame it starts from (placeholder art). */
+  framePath?: string
+  /** Inputs made just for this run (a spoken dialogue guide), deleted once it lands or is dismissed. */
+  temp?: ID[]
+  createdAt: number
 }
 
 // ─── Wallpaper Engine ────────────────────────────────────────────────────────

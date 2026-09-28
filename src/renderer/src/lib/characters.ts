@@ -380,8 +380,14 @@ export async function animateScene(opts: {
   promptFor?: (path: 'reference' | 'fast', tags: string) => string
   /** Extra job params that ride along to the clip's asset (dialogue lines, chain source). */
   meta?: Record<string, unknown>
+  /** An automated flow (`lib/flows.ts`): renders go to the ComfyUI it planned… */
+  pin?: (req: GenRequest) => GenRequest
+  /** …and the keyframe / the clip run as its image / video steps (each until its render is in). */
+  step?: <T>(phase: 'images' | 'video', fn: () => Promise<T>) => Promise<T>
 }): Promise<GenJob> {
-  const { submit } = useGen.getState()
+  const pin = opts.pin ?? ((r: GenRequest): GenRequest => r)
+  const step = opts.step ?? (<T>(_phase: 'images' | 'video', fn: () => Promise<T>): Promise<T> => fn())
+  const submit = (req: GenRequest): Promise<GenJob[]> => useGen.getState().submit(pin(req))
   const extras = (id: string): Record<string, unknown> =>
     opts.videoParams && opts.videoRecipeId === id ? Object.fromEntries(Object.entries(opts.videoParams).filter(([, v]) => v !== undefined && !(Array.isArray(v) && !v.length))) : {}
   const common = (id: string): Record<string, unknown> => ({
@@ -418,25 +424,27 @@ export async function animateScene(opts: {
     if (opts.refVideo) tags.push('<Video 1> is the previous shot: continue from it')
     const tagText = tags.join('. ')
     const prompt = opts.promptFor ? opts.promptFor('reference', tagText) : `${tagText}. ${opts.prompt}`
-    const [job] = await submit({
-      recipeId: 'h3-reference',
-      params: {
-        prompt,
-        images,
-        audios,
-        duration: opts.duration ?? 5,
-        aspect: opts.aspect ?? '16:9',
-        ...(opts.firstFrame ? { firstFrame: opts.firstFrame } : {}),
-        ...(opts.refVideo ? { refVideo: opts.refVideo } : {}),
-        ...common('h3-reference')
-      },
-      label: 'Animated scene',
-      origin: opts.origin,
-      characterIds: opts.characters.map((c) => c.id),
-      projectId: opts.projectId
+    return step('video', async () => {
+      const [job] = await submit({
+        recipeId: 'h3-reference',
+        params: {
+          prompt,
+          images,
+          audios,
+          duration: opts.duration ?? 5,
+          aspect: opts.aspect ?? '16:9',
+          ...(opts.firstFrame ? { firstFrame: opts.firstFrame } : {}),
+          ...(opts.refVideo ? { refVideo: opts.refVideo } : {}),
+          ...common('h3-reference')
+        },
+        label: 'Animated scene',
+        origin: opts.origin,
+        characterIds: opts.characters.map((c) => c.id),
+        projectId: opts.projectId
+      })
+      opts.onStage?.('video', job)
+      return waitForJob(job.id)
     })
-    opts.onStage?.('video', job)
-    return waitForJob(job.id)
   }
 
   let keyframe: string | undefined = opts.firstFrame ?? opts.keyframeAssetId
@@ -444,22 +452,27 @@ export async function animateScene(opts: {
     const req =
       opts.keyframeRequest ??
       sceneImageRequest({ prompt: opts.prompt, characters: opts.characters, aspect: opts.aspect ?? '16:9', projectId: opts.projectId, recipeId: opts.imageRecipeId, extraParams: opts.imageParams, angles: opts.angles })
-    const [kf] = await submit(req)
-    opts.onStage?.('keyframe', kf)
-    const done = await waitForJob(kf.id)
+    const done = await step('images', async () => {
+      const [kf] = await submit(req)
+      opts.onStage?.('keyframe', kf)
+      return waitForJob(kf.id)
+    })
     if (done.status !== 'done' || !done.outputs[0]) return done
     keyframe = done.outputs[0]
   }
-  const [job] = await submit({
-    recipeId: 'h3-fast',
-    params: { prompt: opts.promptFor ? opts.promptFor('fast', '') : opts.prompt, firstFrame: keyframe, duration: opts.duration ?? 5, aspect: opts.aspect ?? '16:9', ...common('h3-fast') },
-    label: 'Animated scene',
-    origin: opts.origin,
-    characterIds: opts.characters.map((c) => c.id),
-    projectId: opts.projectId
+  const first = keyframe
+  return step('video', async () => {
+    const [job] = await submit({
+      recipeId: 'h3-fast',
+      params: { prompt: opts.promptFor ? opts.promptFor('fast', '') : opts.prompt, firstFrame: first, duration: opts.duration ?? 5, aspect: opts.aspect ?? '16:9', ...common('h3-fast') },
+      label: 'Animated scene',
+      origin: opts.origin,
+      characterIds: opts.characters.map((c) => c.id),
+      projectId: opts.projectId
+    })
+    opts.onStage?.('video', job)
+    return waitForJob(job.id)
   })
-  opts.onStage?.('video', job)
-  return waitForJob(job.id)
 }
 
 function hasModel(re: RegExp): boolean {

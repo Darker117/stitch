@@ -3,12 +3,13 @@ import { memo, useEffect, useRef, useState } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { AnimatePresence, motion } from 'motion/react'
-import { AlertTriangle, AudioLines, BookOpen, Brain, Check, ChevronDown, Clapperboard, FileText, Globe, ImageIcon, Mic2, PenLine, ScanFace, Users, X } from 'lucide-react'
+import { AlertTriangle, AudioLines, BookOpen, Brain, Check, ChevronDown, Clapperboard, FileText, Globe, ImageIcon, Mic2, PenLine, Puzzle, ScanFace, Users, X } from 'lucide-react'
 import { useNavigate } from 'react-router'
 import type { ChatMessage, ChatToolCall, ID } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { searchSources } from '@/lib/web'
+import { skillCallMeta } from '@/lib/skills-tools'
 import { ease, spring } from '@/lib/motion'
 import { AssetLightbox, AssetThumb } from '@/components/media'
 import { Button } from '@/components/ui/button'
@@ -50,11 +51,13 @@ function ToolCard({ call, onApprove, pending, onOpen }: { call: ChatToolCall; on
   const jobs = useGen((s) => s.jobs)
   const assets = useCollection('assets')
   const navigate = useNavigate()
-  const meta = TOOL_META[call.name] ?? { label: call.name, icon: <Check /> }
+  // Skill calls (load_skill, a skill's tools) get their name and skill from `lib/skills-tools.ts`.
+  const skill = TOOL_META[call.name] ? null : skillCallMeta(call.name, call.args)
+  const meta = TOOL_META[call.name] ?? (skill ? { label: skill.label, icon: <Puzzle /> } : { label: call.name, icon: <Check /> })
   const callJobs = (call.jobIds ?? []).map((id) => jobs[id]).filter(Boolean)
   const outputs = callJobs.flatMap((j) => j.outputs).map((id) => assets.find((a) => a.id === id)).filter(Boolean)
   const res = parseResult(call.result)
-  const prompt = String(call.args.prompt ?? call.args.instruction ?? call.args.text ?? call.args.name ?? call.args.title ?? call.args.query ?? call.args.url ?? '')
+  const prompt = skill?.detail ?? String(call.args.prompt ?? call.args.instruction ?? call.args.text ?? call.args.name ?? call.args.title ?? call.args.query ?? call.args.url ?? '')
   const sources = call.name === 'web_search' && call.status === 'done' ? searchSources(call.result).slice(0, 5) : []
   const running = call.status === 'running'
   const active = callJobs.find((j) => j.status === 'running') ?? callJobs.find((j) => j.status === 'queued')
@@ -67,7 +70,7 @@ function ToolCard({ call, onApprove, pending, onOpen }: { call: ChatToolCall; on
         <span className={cn('grid size-7 shrink-0 place-items-center rounded-lg [&>svg]:size-3.5', call.status === 'error' ? 'bg-danger/15 text-danger' : 'bg-grad text-white')}>{meta.icon}</span>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 text-[12.5px] font-medium">
-            {call.status === 'done' ? meta.label.replace(/^(\w+)ing\b/, (m) => ({ Generating: 'Generated', Editing: 'Edited', Voicing: 'Voiced', Checking: 'Checked', Creating: 'Created', Writing: 'Wrote', Searching: 'Searched', Reading: 'Read' })[m] ?? m) : meta.label}
+            {call.status === 'done' ? meta.label.replace(/^(\w+)ing\b/, (m) => ({ Generating: 'Generated', Editing: 'Edited', Voicing: 'Voiced', Checking: 'Checked', Creating: 'Created', Writing: 'Wrote', Searching: 'Searched', Reading: 'Read', Using: 'Used' })[m] ?? m) : meta.label}
             {running && <Spinner className="size-3 text-fg-3" />}
             {call.status === 'done' && <Check className="size-3.5 text-success" />}
             {call.status === 'rejected' && <span className="text-[11px] text-fg-3">skipped</span>}

@@ -1,7 +1,7 @@
 // Editor session state: the working copy of the timeline, undo/redo, selection,
 // zoom and the source (clip viewer) asset. Saves back to the document store.
 import { create } from 'zustand'
-import type { ID, Timeline } from '@shared/types'
+import type { ID, Timeline, TimelinePending } from '@shared/types'
 import { db } from '@/stores/db'
 import { clock } from './clock'
 import { timelineDuration } from './model'
@@ -9,6 +9,14 @@ import { timelineDuration } from './model'
 const HISTORY = 200
 
 export type SaveState = 'saved' | 'dirty' | 'saving' | 'error'
+
+/** What the Extend dialog continues: a clip on the timeline, or a library clip (appended when it's queued). */
+export interface ExtendTarget {
+  assetId: ID
+  clipId?: ID
+  /** Start from this source time instead of the clip's last frame. */
+  from?: number
+}
 
 interface EditorState {
   tl: Timeline | null
@@ -26,6 +34,8 @@ interface EditorState {
   inspector: boolean
   /** Which monitor answers Space / J K L. */
   focus: 'program' | 'source'
+  /** The Extend dialog's clip, while it's open. */
+  extend: ExtendTarget | null
 }
 
 export const useEditor = create<EditorState>(() => ({
@@ -40,7 +50,8 @@ export const useEditor = create<EditorState>(() => ({
   saveState: 'saved',
   tab: 'editor',
   inspector: true,
-  focus: 'program'
+  focus: 'program',
+  extend: null
 }))
 
 // ─── Persistence ─────────────────────────────────────────────────────────────
@@ -73,6 +84,11 @@ export async function flushSave(): Promise<void> {
   return saving
 }
 
+/** History steps restore clips and tracks, never the extensions still on their way (they'd land twice or not at all). */
+function keepPending(snapshot: Timeline, cur: Timeline): Timeline {
+  return snapshot.pending === cur.pending ? snapshot : { ...snapshot, pending: cur.pending }
+}
+
 function syncClock(tl: Timeline): void {
   clock.duration = timelineDuration(tl)
   clock.fps = tl.fps
@@ -97,7 +113,7 @@ export const editor = {
   unload(): void {
     void flushSave()
     clock.pause()
-    useEditor.setState({ tl: null, past: [], future: [], selection: [] })
+    useEditor.setState({ tl: null, past: [], future: [], selection: [], extend: null })
   },
 
   /** Apply an edit as one undo step. */
@@ -145,16 +161,18 @@ export const editor = {
   cancelGesture(): void {
     const base = editor.gestureBase
     editor.gestureBase = null
+    const cur = useEditor.getState().tl
     if (base) {
-      useEditor.setState({ tl: base })
-      syncClock(base)
+      const restored = cur ? keepPending(base, cur) : base
+      useEditor.setState({ tl: restored })
+      syncClock(restored)
     }
   },
 
   undo(): void {
     const { tl, past, future } = useEditor.getState()
     if (!tl || !past.length) return
-    const prev = past[past.length - 1]
+    const prev = keepPending(past[past.length - 1], tl)
     useEditor.setState({ tl: prev, past: past.slice(0, -1), future: [tl, ...future].slice(0, HISTORY) })
     editor.pruneSelection()
     syncClock(prev)
@@ -164,7 +182,7 @@ export const editor = {
   redo(): void {
     const { tl, past, future } = useEditor.getState()
     if (!tl || !future.length) return
-    const next = future[0]
+    const next = keepPending(future[0], tl)
     useEditor.setState({ tl: next, past: [...past, tl].slice(-HISTORY), future: future.slice(1) })
     editor.pruneSelection()
     syncClock(next)
@@ -190,6 +208,23 @@ export const editor = {
 
   setZoom(z: number): void {
     useEditor.setState({ zoom: z })
+  },
+
+  /** Add, update or drop extensions on their way — saved, but outside undo history. */
+  setPending(fn: (pending: TimelinePending[]) => TimelinePending[]): void {
+    const { tl } = useEditor.getState()
+    if (!tl) return
+    const pending = fn(tl.pending ?? [])
+    useEditor.setState({ tl: { ...tl, pending: pending.length ? pending : undefined } })
+    scheduleSave()
+  },
+
+  openExtend(target: ExtendTarget): void {
+    useEditor.setState({ extend: target })
+  },
+
+  closeExtend(): void {
+    useEditor.setState({ extend: null })
   },
 
   setSource(id: ID | null): void {

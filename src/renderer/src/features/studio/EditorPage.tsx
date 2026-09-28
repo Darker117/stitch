@@ -23,9 +23,11 @@ import { GenSpace } from './GenSpace'
 import { Inspector } from './Inspector'
 import { TimelinePanel } from './TimelinePanel'
 import { ExportDialog } from './ExportDialog'
+import { ExtendDialog } from './ExtendDialog'
+import { useExtendLanding } from './Pending'
 import { clock } from './clock'
 import { editor, flushSave, useEditor } from './store'
-import { addTitle, deleteSelection, duplicateSelection, jumpToEdit, selectAll, splitAtPlayhead } from './actions'
+import { addTitle, deleteSelection, duplicateSelection, extendSelected, jumpToEdit, selectAll, splitAtPlayhead } from './actions'
 import { isEditableTarget } from './model'
 
 // ─── Layout persistence ──────────────────────────────────────────────────────
@@ -106,6 +108,8 @@ export function EditorPage(): React.JSX.Element {
   const layout = useRef<LayoutPrefs>(loadLayout())
   const dragBase = useRef<LayoutPrefs>(layout.current)
   const [resizing, setResizing] = useState(false)
+  // Finished extensions land on the open timeline (also ones that finished while it was closed).
+  useExtendLanding()
 
   // Load the timeline into the editor session
   useEffect(() => {
@@ -228,6 +232,10 @@ export function EditorPage(): React.JSX.Element {
         case 'T':
           addTitle()
           break
+        case 'e':
+        case 'E':
+          handled = extendSelected()
+          break
         case 'n':
         case 'N':
           useEditor.setState((s) => ({ snapping: !s.snapping }))
@@ -300,6 +308,7 @@ export function EditorPage(): React.JSX.Element {
       <Page scroll={false} className="flex flex-col">
         <MobileEditor onExport={() => setExporting(true)} />
         <ExportDialog open={exporting} onClose={() => setExporting(false)} tl={tl} />
+        <ExtendDialog />
       </Page>
     )
   }
@@ -401,6 +410,7 @@ export function EditorPage(): React.JSX.Element {
         </div>
       </motion.div>
       <ExportDialog open={exporting} onClose={() => setExporting(false)} tl={tl} />
+      <ExtendDialog />
     </Page>
   )
 }

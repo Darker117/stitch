@@ -7,6 +7,7 @@ import { encodeWav } from '@/components/audio'
 import { fileUrl, invoke } from '@/lib/api'
 import { db } from '@/stores/db'
 import { cardKeys } from './context'
+import { playerCharacter } from './player'
 
 export interface VoiceSegment {
   text: string
@@ -179,7 +180,7 @@ export async function castNarration(
 ): Promise<Asset[] | null> {
   const speakers = voicedSpeakers(adv)
   // The player's own lines ("You say …") in their character's voice.
-  const self = adv.player.characterId ? db.get('characters', adv.player.characterId) : undefined
+  const self = playerCharacter(adv)
   if (target.type === 'say' && self && hasVoice(self.voice)) speakers.push({ character: self, keys: ['you'] })
   if (!speakers.length || !/["“]/.test(text)) return null
   const segments = dialogueSegments(text, speakers)

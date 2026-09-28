@@ -1,8 +1,9 @@
 // Controls for recipe parameters.
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Check, Dice5, Plus, UserRound } from 'lucide-react'
+import { ArrowLeftRight, Check, Dice5, Lock, Plus, Recycle, Shuffle, UserRound } from 'lucide-react'
 import type { Character, LoraRef, ParamSpec } from '@shared/types'
+import { snapSide } from '@shared/gen-size'
 import { LoraStack, ModelFilePicker } from '@/components/model-library'
 import { fileUrl } from '@/lib/api'
 import { characterRefs } from '@/lib/characters'
@@ -10,11 +11,12 @@ import { cn } from '@/lib/utils'
 import { spring } from '@/lib/motion'
 import { MediaList, MediaSlot } from '@/components/media'
 import { Input, Textarea } from '@/components/ui/input'
-import { Select } from '@/components/ui/overlay'
+import { Select, Tooltip } from '@/components/ui/overlay'
 import { Segmented, Slider, Switch } from '@/components/ui/controls'
 import { Field } from '@/components/ui/misc'
 import { db, useCollection } from '@/stores/db'
 import { useGen } from '@/stores/gen'
+import { MaskField } from './mask'
 
 const RATIOS: Record<string, [number, number]> = {
   '1:1': [1, 1],
@@ -91,7 +93,11 @@ export function ParamControl({
   value,
   onChange,
   baseModelMatch,
-  onInsertWords
+  onInsertWords,
+  values,
+  onPatch,
+  lastSeed,
+  auto
 }: {
   spec: ParamSpec
   value: unknown
@@ -100,6 +106,14 @@ export function ParamControl({
   baseModelMatch?: string
   /** Called with LoRA activation words the user wants in the prompt. */
   onInsertWords?: (words: string[]) => void
+  /** Every param's current value (defaults included) — for controls that read or write several (size, mask). */
+  values?: Record<string, unknown>
+  /** Write several params at once. */
+  onPatch?: (patch: Record<string, unknown>) => void
+  /** Seeds: the seed of the latest result, for "reuse". */
+  lastSeed?: number
+  /** Sizes: what Auto works out to here (undefined = the picture decides). */
+  auto?: { width: number; height: number }
 }): React.JSX.Element | null {
   const models = useGen((s) => s.models)
   const folderOptions = useMemo(() => (spec.folder ? models[spec.folder] ?? [] : []), [models, spec.folder])
@@ -117,9 +131,12 @@ export function ParamControl({
     case 'number':
     case 'int':
       if (spec.min !== undefined && spec.max !== undefined && spec.max - spec.min <= 300) {
+        const n = Number(v ?? spec.min)
+        const step = spec.step ?? (spec.type === 'int' ? 1 : 0.1)
+        const shown = n === 0 && spec.zeroLabel ? spec.zeroLabel : step < 0.1 ? n.toFixed(2) : step < 1 ? String(Math.round(n * 10) / 10) : String(n)
         return (
-          <Field label={spec.label} help={spec.help} action={<span className="text-[12px] font-semibold tabular-nums">{Number(v ?? spec.min)}</span>}>
-            <Slider value={Number(v ?? spec.min)} min={spec.min} max={spec.max} step={spec.step ?? (spec.type === 'int' ? 1 : 0.1)} onChange={onChange} />
+          <Field label={spec.label} help={spec.help} action={<span className={cn('text-[12px] font-semibold tabular-nums', n === 0 && spec.zeroLabel && 'font-medium text-fg-3')}>{shown}</span>}>
+            <Slider value={n} min={spec.min} max={spec.max} step={step} onChange={onChange} />
           </Field>
         )
       }
@@ -131,16 +148,21 @@ export function ParamControl({
     case 'seed':
       return (
         <Field label={spec.label} help={spec.help}>
-          <Input
-            type="number"
-            value={String(v ?? -1)}
-            onChange={(e) => onChange(Number(e.target.value))}
-            suffix={
-              <button onClick={() => onChange(Math.floor(Math.random() * 2 ** 31))} className="grid size-7 place-items-center rounded-md text-fg-3 hover:bg-white/10 hover:text-fg max-md:active:bg-white/10" title="Random seed">
-                <Dice5 className="size-3.5" />
-              </button>
-            }
-          />
+          <SeedInput value={typeof v === 'number' ? v : Number(v ?? -1)} onChange={onChange} lastSeed={lastSeed} />
+        </Field>
+      )
+    case 'size':
+      return <SizeField spec={spec} values={values ?? {}} onPatch={onPatch ?? (() => {})} auto={auto} />
+    case 'upscaler':
+      return (
+        <Field label={spec.label} help={spec.help}>
+          <Select value={String(v ?? '')} onChange={onChange} options={upscalerOptions(spec, folderOptions, v)} />
+        </Field>
+      )
+    case 'mask':
+      return (
+        <Field label={spec.label} help={spec.help}>
+          <MaskField imageId={spec.source ? (values?.[spec.source] as string | undefined) : undefined} value={v as string | undefined} onChange={onChange} />
         </Field>
       )
     case 'select':
@@ -158,14 +180,24 @@ export function ParamControl({
     case 'bool':
       return (
         <label className="flex items-center justify-between gap-3">
-          <span className="label-caps">{spec.label}</span>
+          <div className="min-w-0">
+            <span className="label-caps">{spec.label}</span>
+            {spec.help && <div className="mt-1 text-[11px] leading-snug text-fg-3">{spec.help}</div>}
+          </div>
           <Switch checked={v === true} onChange={onChange} />
         </label>
       )
     case 'model':
       return (
         <Field label={spec.label} help={spec.help}>
-          <ModelFilePicker folder={spec.folder ?? 'diffusion_models'} value={typeof v === 'string' ? v : undefined} onChange={onChange} baseModelMatch={baseModelMatch} />
+          <ModelFilePicker
+            folder={spec.folder ?? 'diffusion_models'}
+            value={typeof v === 'string' ? v : undefined}
+            onChange={onChange}
+            // Family filters fit the main model; VAEs and upscalers aren't tagged with a base.
+            baseModelMatch={spec.folder === 'vae' ? undefined : baseModelMatch}
+            placeholder={spec.placeholder}
+          />
         </Field>
       )
     case 'lora':
@@ -206,6 +238,150 @@ export function ParamControl({
     default:
       return null
   }
+}
+
+// ─── Seed ────────────────────────────────────────────────────────────────────
+
+const iconBtn = 'grid size-7 shrink-0 place-items-center rounded-md text-fg-3 transition hover:bg-white/10 hover:text-fg disabled:pointer-events-none disabled:opacity-35 max-md:size-9 max-md:active:bg-white/10'
+
+/** A seed: random each time (-1) or locked to a number; reuse the last result's seed or roll a new one. */
+function SeedInput({ value, onChange, lastSeed }: { value: number; onChange: (v: number) => void; lastSeed?: number }): React.JSX.Element {
+  const locked = Number.isFinite(value) && value >= 0
+  const roll = (): number => Math.floor(Math.random() * 2 ** 32)
+  return (
+    <div className="flex h-9 items-center gap-0.5 rounded-[10px] border border-line bg-white/[0.035] pr-1 pl-1 transition-[border-color] focus-within:border-[color-mix(in_oklab,var(--accent)_55%,transparent)] hover:border-line-strong max-md:h-11">
+      <Tooltip content={locked ? 'Locked — click for a random seed each time' : 'Random each time — click to lock one'}>
+        <button onClick={() => onChange(locked ? -1 : (lastSeed ?? roll()))} className={cn(iconBtn, locked && 'text-accent')} aria-label={locked ? 'Unlock seed' : 'Lock seed'}>
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.span key={locked ? 'lock' : 'shuffle'} initial={{ opacity: 0, scale: 0.6 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.6 }} transition={spring}>
+              {locked ? <Lock className="size-3.5" /> : <Shuffle className="size-3.5" />}
+            </motion.span>
+          </AnimatePresence>
+        </button>
+      </Tooltip>
+      <input
+        value={locked ? String(value) : ''}
+        placeholder="Random"
+        inputMode="numeric"
+        onChange={(e) => {
+          const digits = e.target.value.replace(/\D/g, '')
+          onChange(digits ? Number(digits.slice(0, 15)) : -1)
+        }}
+        className="h-full min-w-0 flex-1 bg-transparent px-1 text-[13px] text-fg tabular-nums outline-none placeholder:text-fg-3"
+      />
+      <Tooltip content={lastSeed !== undefined ? `Reuse the last seed (${lastSeed})` : 'No result to reuse a seed from yet'}>
+        <button onClick={() => lastSeed !== undefined && onChange(lastSeed)} disabled={lastSeed === undefined} className={iconBtn} aria-label="Reuse last seed">
+          <Recycle className="size-3.5" />
+        </button>
+      </Tooltip>
+      <Tooltip content="New random seed">
+        <button onClick={() => onChange(roll())} className={iconBtn} aria-label="New random seed">
+          <Dice5 className="size-3.5" />
+        </button>
+      </Tooltip>
+    </div>
+  )
+}
+
+// ─── Size ────────────────────────────────────────────────────────────────────
+
+/** A side length field that commits (snapped to the model's grid) on blur or Enter. */
+function SideInput({ value, placeholder, onCommit, label }: { value: number; placeholder: string; onCommit: (raw: string) => void; label: string }): React.JSX.Element {
+  const [text, setText] = useState(value > 0 ? String(value) : '')
+  useEffect(() => setText(value > 0 ? String(value) : ''), [value])
+  return (
+    <label className="relative flex h-9 min-w-0 flex-1 items-center rounded-[10px] border border-line bg-white/[0.035] transition-[border-color] focus-within:border-[color-mix(in_oklab,var(--accent)_55%,transparent)] hover:border-line-strong max-md:h-11">
+      <span className="pointer-events-none pl-2.5 text-[10.5px] font-semibold tracking-wide text-fg-3 uppercase">{label}</span>
+      <input
+        value={text}
+        placeholder={placeholder}
+        inputMode="numeric"
+        onChange={(e) => setText(e.target.value.replace(/\D/g, '').slice(0, 5))}
+        onBlur={() => onCommit(text)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+        }}
+        className="h-full min-w-0 flex-1 bg-transparent px-2 text-right text-[13px] text-fg tabular-nums outline-none placeholder:text-fg-3"
+      />
+      <span className="pointer-events-none pr-2.5 text-[11px] text-fg-3">px</span>
+    </label>
+  )
+}
+
+const SWAP_ASPECT: Record<string, string> = { '16:9': '9:16', '9:16': '16:9', '4:3': '3:4', '3:4': '4:3', '3:2': '2:3', '2:3': '3:2' }
+
+/**
+ * Exact width × height, snapped to the model's grid. Auto = aspect × quality (or, for the hires size, the
+ * first pass × "Upscale by"); typing a side switches to an exact size, swap flips it (or the aspect ratio).
+ */
+function SizeField({ spec, values, onPatch, auto }: { spec: ParamSpec; values: Record<string, unknown>; onPatch: (p: Record<string, unknown>) => void; auto?: { width: number; height: number } }): React.JSX.Element {
+  const [wk, hk] = spec.keys ?? ['width', 'height']
+  const m = spec.multiple ?? 8
+  const w = Math.max(0, Number(values[wk]) || 0)
+  const h = Math.max(0, Number(values[hk]) || 0)
+  const hires = !!spec.scaleKey
+  // The base size needs both sides; the hires size may give one and keep the aspect ratio.
+  const custom = hires ? w > 0 || h > 0 : w > 0 && h > 0
+  const set = (nw: number, nh: number): void => onPatch({ [wk]: nw, [hk]: nh })
+  const commit = (side: 'w' | 'h', raw: string): void => {
+    const n = Number(raw)
+    if (!raw || !Number.isFinite(n) || n <= 0) {
+      if (hires) side === 'w' ? set(0, h) : set(w, 0)
+      else set(0, 0)
+      return
+    }
+    const s = snapSide(n, m)
+    if (hires) return side === 'w' ? set(s, h) : set(w, s)
+    const other = side === 'w' ? h || auto?.height || s : w || auto?.width || s
+    return side === 'w' ? set(s, snapSide(other, m)) : set(snapSide(other, m), s)
+  }
+  const swap = (): void => {
+    if (custom) return set(h, w)
+    const aspect = typeof values.aspect === 'string' ? values.aspect : undefined
+    if (!hires && aspect && SWAP_ASPECT[aspect]) return onPatch({ aspect: SWAP_ASPECT[aspect] })
+    if (auto) set(auto.height, auto.width)
+  }
+  // What will actually render.
+  const eff = custom ? (hires && auto ? { width: w || Math.round((h * auto.width) / auto.height), height: h || Math.round((w * auto.height) / auto.width) } : { width: w, height: h }) : auto
+  const effMp = eff ? ((eff.width * eff.height) / 1024 / 1024).toFixed(2) : undefined
+  return (
+    <Field
+      label={spec.label}
+      action={
+        custom ? (
+          <button onClick={() => set(0, 0)} className="text-[11px] font-semibold tracking-wide text-accent uppercase transition hover:brightness-125">
+            Use auto
+          </button>
+        ) : (
+          <span className="rounded-full bg-white/[0.06] px-2 py-0.5 text-[10.5px] font-semibold tracking-wide text-fg-3 uppercase">Auto</span>
+        )
+      }
+      help={eff ? `${eff.width} × ${eff.height} · ${effMp} MP · multiples of ${m}${custom ? '' : ` — ${spec.help ?? 'type a size to set it exactly'}`}` : spec.help}
+    >
+      <div className="flex items-center gap-1.5">
+        <SideInput label="W" value={w} placeholder={auto ? String(auto.width) : 'Auto'} onCommit={(raw) => commit('w', raw)} />
+        <Tooltip content="Swap width and height">
+          <motion.button whileTap={{ rotate: 180, scale: 0.9 }} transition={spring} onClick={swap} className={cn(iconBtn, 'size-8 max-md:size-10')} aria-label="Swap width and height">
+            <ArrowLeftRight className="size-3.5" />
+          </motion.button>
+        </Tooltip>
+        <SideInput label="H" value={h} placeholder={auto ? String(auto.height) : 'Auto'} onCommit={(raw) => commit('h', raw)} />
+      </div>
+    </Field>
+  )
+}
+
+// ─── Upscaler ────────────────────────────────────────────────────────────────
+
+const modelLabel = (f: string): string => f.split(/[\\/]/).pop()!.replace(/\.(safetensors|pth|pt|ckpt|bin)$/i, '')
+
+/** Latent/pixel modes, then every upscale model in the folder (ESRGAN, SwinIR…). */
+function upscalerOptions(spec: ParamSpec, files: string[], value: unknown): { value: string; label: string; hint?: string; disabled?: boolean }[] {
+  const out: { value: string; label: string; hint?: string; disabled?: boolean }[] = [...(spec.options ?? [])]
+  for (const f of files) out.push({ value: f, label: modelLabel(f), hint: 'upscale model' })
+  if (!files.length) out.push({ value: '__add', label: 'Upscale models (ESRGAN, SwinIR…)', hint: 'add them to the upscale_models folder', disabled: true })
+  if (typeof value === 'string' && value && !out.some((o) => o.value === value)) out.push({ value, label: modelLabel(value), hint: 'not found on this PC' })
+  return out
 }
 
 // ─── Music ───────────────────────────────────────────────────────────────────

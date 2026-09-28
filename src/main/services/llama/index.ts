@@ -18,7 +18,7 @@ import { promisify } from 'node:util'
 import type { GgufFile, GpuLive, LlamaDevice, LlamaStatus } from '@shared/ipc'
 import type { LlamaPlacement, LlamaPlan } from '@shared/llama'
 import { llamaLoadSig, llamaStrategy } from '@shared/llama'
-import type { LlmConnector, LlmModelInfo } from '@shared/types'
+import type { AppSettings, LlmConnector, LlmModelInfo } from '@shared/types'
 import { emit, handle } from '../../ipc'
 import { getSecret, getSettings, setSecret } from '../../settings'
 import { db } from '../../store'
@@ -70,6 +70,52 @@ interface Loaded {
   sig: string
 }
 let loaded: Loaded | null = null
+
+// ─── Flow pins (services/flows) ──────────────────────────────────────────────
+// An automated flow can ask for its text model on particular devices (a GPU with room, a linked PC's
+// GPU, or the CPU) — the way around a GPU that's full with an image model. While the pin lasts, loads of
+// that file place it there with automatic placement; everything else follows Settings → Text engine.
+
+interface Pin {
+  owner: string
+  path: string
+  /** Device keys ('local:<gpu>', '<nodeId>:<gpu>'), or ['cpu'] for RAM only. */
+  devices: string[]
+}
+let pin: Pin | null = null
+
+export function pinLlama(owner: string, path: string, devices: string[]): void {
+  pin = { owner, path, devices: devices.length ? devices : ['cpu'] }
+}
+
+export function unpinLlama(owner: string): void {
+  if (pin?.owner === owner) pin = null
+}
+
+function pinFor(path: string | undefined): Pin | null {
+  return pin && path && samePath(pin.path, path) ? pin : null
+}
+
+/** The settings a load of `path` uses: a flow's pin turns every other device off and places automatically. */
+function cfgFor(path: string | undefined, devices: LlamaDevice[]): AppSettings['llama'] {
+  const cfg = getSettings().llama
+  const p = pinFor(path)
+  if (!p) return cfg
+  const keep = new Set(p.devices)
+  return { ...cfg, strategy: 'auto', off: devices.map((d) => d.key).filter((k) => !keep.has(k)), gpuLayers: 'auto' }
+}
+
+/** Is the loaded model where the pin wants it? (A pin to devices it already fills needs no reload.) */
+function matchesPin(p: Pin): boolean {
+  const on = (status.plan?.devices ?? []).filter((d) => d.bytes > 32 * 2 ** 20).map((d) => d.key)
+  const want = p.devices.filter((k) => k !== 'cpu')
+  return on.length === want.length && want.every((k) => on.includes(k))
+}
+
+/** Every GGUF the engine can load, as its connector lists them (for the flow planner). */
+export function llamaModelFiles(): { id: string; name: string; path: string; size: number; where: string }[] {
+  return modelEntries()
+}
 /** The last model that ran, for requests that don't name one after an idle unload. */
 let recent: { path: string; ctx: number } | null = null
 /** The load or switch in progress; concurrent requests wait on it instead of starting their own. */
@@ -404,6 +450,9 @@ function wantFor(opts: { model?: string; contextLength?: number } | undefined, e
 
 function satisfied(w: Want): boolean {
   if (!loaded || !llamaRunning() || !samePath(loaded.entry.path, w.entry.path)) return false
+  // A flow pinned this model to other devices: load it there.
+  const p = pinFor(w.entry.path)
+  if (p && !matchesPin(p)) return false
   // A load from Settings also re-applies changed placement settings.
   return w.exact ? loaded.ctx === w.ctx && loaded.sig === llamaLoadSig(getSettings().llama) : loaded.ctx >= w.ctx
 }
@@ -643,12 +692,15 @@ function explain(tail: string[], entry: ModelEntry, ctx: number, tag: string): s
 }
 
 async function loadWith(inst: LlamaInstall, want: Want): Promise<void> {
-  const cfg = getSettings().llama
   const { entry, ctx } = want
   set({ state: 'starting', installed: { tag: inst.tag, flavor: inst.flavor }, step: { label: 'Planning where the model goes' } })
   const caps = await buildCaps(inst)
   await ensureCalibrated(inst)
   const devices = await llamaDevices()
+  // A flow's pin (services/flows) places this model on its devices only.
+  const cfg = cfgFor(entry.path, devices)
+  const pinned = pinFor(entry.path)
+  if (pinned) log(`[stitch] an automation placed this model on ${pinned.devices.join(', ')}`)
   const cudaBuild = inst.flavor.startsWith('cuda')
   const vulkanBlind = inst.flavor === 'vulkan' && !devices.some((d) => !d.node)
   const { plan, use } = planLoad({ cfg, devices, model: planModel(entry), ctx, ram: { total: totalmem(), free: freemem() }, cpuOnly: inst.flavor === 'cpu' })
@@ -774,7 +826,7 @@ async function loadWith(inst: LlamaInstall, want: Want): Promise<void> {
   log(`[stitch] ${cudaBuild ? `CUDA_VISIBLE_DEVICES=${env.CUDA_VISIBLE_DEVICES} ` : ''}llama-server ${args.map((a) => (a === keyFile ? '<key file>' : /\s/.test(a) ? `"${a}"` : a)).join(' ')}`)
   const child = spawn(join(inst.dir, exe('llama-server')), args, { cwd: inst.dir, env, windowsHide: true })
   proc = child
-  const sig = llamaLoadSig(cfg)
+  const sig = llamaLoadSig(getSettings().llama)
   loaded = { entry, ctx, port, inst, sig }
   const placement = placementParser(order)
   const since = logs.length
@@ -1013,8 +1065,7 @@ async function hfFiles(repo: string): Promise<{ path: string; size: number; sha2
 // ─── Plans, hardware ─────────────────────────────────────────────────────────
 
 async function planFor(opts?: { model?: string; ctx?: number }, replacing = false): Promise<LlamaPlan> {
-  const cfg = getSettings().llama
-  const entry = resolveModel(opts?.model) ?? resolveModel(cfg.model)
+  const entry = resolveModel(opts?.model) ?? resolveModel(getSettings().llama.model)
   const flavor = loaded?.inst.flavor ?? installedLlama()?.flavor ?? (await wantedFlavor())
   await ensureCalibrated(installedLlama())
   let devices = await llamaDevices()
@@ -1027,6 +1078,7 @@ async function planFor(opts?: { model?: string; ctx?: number }, replacing = fals
     })
   }
   const ramBack = replacing && loaded ? (status.plan?.cpu ?? 0) : 0
+  const cfg = cfgFor(entry?.path, devices)
   return planLoad({ cfg, devices, model: entry ? planModel(entry) : undefined, ctx: opts?.ctx ?? cfg.ctx, ram: { total: totalmem(), free: Math.min(totalmem(), freemem() + ramBack) }, cpuOnly: flavor === 'cpu' }).plan
 }
 
