@@ -156,12 +156,6 @@
         "owner": "Darker117",
         "repo": "stitch-releases",
         "releaseType": "draft"
-      },
-      {
-        "provider": "github",
-        "owner": "Darker117",
-        "repo": "stitch",
-        "releaseType": "draft"
       }
     ]
   },
