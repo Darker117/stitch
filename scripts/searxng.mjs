@@ -5,7 +5,7 @@
 //     stitch_searx.py    Stitch's wrapper (search / page / serve) — shared with the phone app
 //     VERSION.json       what was built (the incremental check reads it)
 //     LICENSE-searxng.txt, LICENSE-python.txt
-// Run with `npm run searxng` (dist and dist:publish do it first). Needs network on the first run;
+// Run with `npm run searxng` (dist does it first). Needs network on the first run;
 // downloads are cached in node_modules/.cache/stitch-searxng. The runtime never needs uv or pip.
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'

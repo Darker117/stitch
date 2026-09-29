@@ -1,7 +1,7 @@
-# Builds the Windows installer and publishes a GitHub Release whenever a
+# Builds the Windows installer and publishes a GitHub Release in this repo whenever a
 # version tag (v1.2.3) is pushed — `npm run release` does the bump, tag and push.
-# The installed app checks these releases (electron-updater) and offers to
-# restart into the new version.
+# Installed apps update from Darker117/stitch-releases, which only gets a release once
+# the user has approved it (`npm run publish:public` from a PC).
 name: Release
 
 on:
@@ -68,7 +68,10 @@ jobs:
           fi
 
       - name: Build installer and upload to the draft
-        run: npm run dist:publish
+        shell: bash
+        run: |
+          npm run dist -- --publish never
+          gh release upload "$TAG" "dist/Stitch-Setup-$VERSION.exe" "dist/Stitch-Setup-$VERSION.exe.blockmap" dist/latest.yml --clobber
 
       - name: Publish the release
         shell: bash

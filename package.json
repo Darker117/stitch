@@ -15,11 +15,11 @@
     "postinstall": "install-electron",
     "icons": "node scripts/make-icons.mjs",
     "searxng": "node scripts/searxng.mjs",
-    "dist:publish": "npm run searxng && electron-vite build && electron-builder --win --x64 --publish always",
     "release": "npm version patch -m \"Release v%s\" && git push --follow-tags",
     "release:minor": "npm version minor -m \"Release v%s\" && git push --follow-tags",
     "release:major": "npm version major -m \"Release v%s\" && git push --follow-tags",
-    "publish:local": "node scripts/publish-local.mjs"
+    "publish:local": "node scripts/publish-local.mjs",
+    "publish:public": "node scripts/publish-public.mjs"
   },
   "devDependencies": {
     "@codemirror/autocomplete": "^6.20.3",
