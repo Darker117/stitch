@@ -38,7 +38,9 @@ export const useGen = create<GenState>((set, get) => ({
       const sig = (list: ComfyStatus[]): string => list.map((c) => `${c.connectorId}:${c.online}`).join('|')
       const before = get().comfy
       set({ comfy })
-      if (comfy.some((c) => c.online) !== before.some((c) => c.online)) {
+      // Any ComfyUI came or went (incl. a linked PC's): what's installed where changed, so re-read recipes and models.
+      // (Only reacting to "none online ↔ some online" kept a linked PC's list if it came up before this PC's.)
+      if (sig(comfy) !== sig(before)) {
         void get().refreshRecipes()
         void get().loadModels()
       }

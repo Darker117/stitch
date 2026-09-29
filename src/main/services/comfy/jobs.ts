@@ -158,15 +158,15 @@ export async function refreshModels(inst: Instance, force = false): Promise<void
   inst.modelsAt = Date.now()
 }
 
-/** Union of models across online instances, or a disk scan when none are up. */
+/**
+ * Union of models across online instances, plus this PC's models folders while none of its own ComfyUIs is up
+ * (a linked PC's list alone must never decide what this PC has — its ComfyUI often answers first after a start).
+ */
 export function knownModels(): Models {
   const online = getInstances().filter((i) => i.online && Object.keys(i.models).length)
+  const localUp = online.some((i) => !i.connector.node)
   const out: Models = {}
-  if (online.length) {
-    for (const f of MODEL_FOLDERS) out[f] = [...new Set(online.flatMap((i) => i.models[f] ?? []))].sort()
-    return out
-  }
-  for (const f of MODEL_FOLDERS) out[f] = scanModelsDir(f)
+  for (const f of MODEL_FOLDERS) out[f] = [...new Set([...online.flatMap((i) => i.models[f] ?? []), ...(localUp ? [] : scanModelsDir(f))])].sort()
   return out
 }
 
