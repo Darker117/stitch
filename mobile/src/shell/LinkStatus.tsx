@@ -3,9 +3,9 @@ import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { CloudOff, Globe, Laptop, Link2Off, RefreshCw, ScanLine, Smartphone, Unplug, X } from 'lucide-react'
 import { cn, timeAgo } from '@/lib/utils'
-import { spring } from '@/lib/motion'
+import { spring, springSnappy } from '@/lib/motion'
 import { Button } from '@/components/ui/button'
-import { StatusDot } from '@/components/ui/misc'
+import { Loader, StatusDot } from '@/components/ui/misc'
 import { invoke } from '@/lib/api'
 import { link, useLink } from '@mobile/bridge/connection'
 import { clearPairing, routeOf } from '@mobile/bridge/pairing'
@@ -32,8 +32,9 @@ function useDownFor(): number {
 }
 
 /**
- * The PC link at a glance: a laptop with a live status dot (details in LinkSheet). Once the PC has
- * been away for a while it becomes a small "Offline" chip — the quiet, permanent version of the banner.
+ * The PC link at a glance: a clay cap with a laptop (a globe over the internet) and a status LED on its shoulder,
+ * like the desktop dock's ComfyUI button (details in LinkSheet). Once the PC has been away for a while it grows
+ * an "Offline" label — the quiet, permanent version of the banner.
  */
 export function PcPill({ onClick }: { onClick: () => void }): React.JSX.Element {
   const state = useLink((s) => s.state)
@@ -47,8 +48,11 @@ export function PcPill({ onClick }: { onClick: () => void }): React.JSX.Element 
   const away = !ready && state !== 'idle' && (engaged || state === 'unpaired' || downFor > BANNER_MS)
   // Back online with offline edits the user put aside: the pill offers the sync sheet again.
   const sync = ready && pending > 0 && phase === 'idle'
+  const led = sync ? 'accent' : ready ? 'online' : state === 'unpaired' ? 'offline' : 'warn'
   return (
-    <button
+    <motion.button
+      whileTap={{ scale: 0.92 }}
+      transition={springSnappy}
       onClick={() => {
         tap()
         if (sync) void reopen()
@@ -56,16 +60,12 @@ export function PcPill({ onClick }: { onClick: () => void }): React.JSX.Element 
       }}
       aria-label={sync ? `Sync ${pending} offline change${pending === 1 ? '' : 's'}` : ready ? 'Connected to your PC' : 'PC connection'}
       className={cn(
-        'relative flex h-10 min-w-10 items-center justify-center gap-1.5 rounded-xl text-fg-2 transition-[transform,background-color] active:scale-90 active:bg-white/[0.06] min-[600px]:h-12 min-[600px]:min-w-12',
-        (away || sync) && 'px-2.5'
+        'clay-btn relative flex h-9 min-w-9 shrink-0 items-center justify-center gap-1.5 rounded-full text-fg-2 min-[600px]:h-11 min-[600px]:min-w-11',
+        (away || sync) && 'pr-3.5 pl-2.5'
       )}
     >
-      <span className="relative grid place-items-center">
-        {route === 'Internet' && ready ? <Globe className="size-[18px] min-[600px]:size-[22px]" /> : <Laptop className="size-[18px] min-[600px]:size-[22px]" />}
-        <span className="absolute -right-[5px] -bottom-[4px] flex rounded-full bg-[#110f18] p-[2px]">
-          <StatusDot state={ready ? 'online' : state === 'unpaired' ? 'offline' : 'warn'} />
-        </span>
-      </span>
+      {route === 'Internet' && ready ? <Globe className="size-[17px] min-[600px]:size-5" /> : <Laptop className="size-[17px] min-[600px]:size-5" />}
+      <span className="phone-led" data-state={led} />
       <AnimatePresence initial={false} mode="popLayout">
         {away ? (
           <motion.span
@@ -85,13 +85,13 @@ export function PcPill({ onClick }: { onClick: () => void }): React.JSX.Element 
             animate={{ opacity: 1, x: 0 }}
             exit={{ opacity: 0, x: -4 }}
             transition={spring}
-            className="flex items-center gap-1 rounded-full bg-[color-mix(in_oklab,var(--accent)_16%,transparent)] px-2 py-0.5 text-[11.5px] font-semibold whitespace-nowrap text-accent min-[600px]:text-[12.5px]"
+            className="glow-accent flex items-center gap-1 text-[11.5px] font-semibold whitespace-nowrap min-[600px]:text-[12.5px]"
           >
             <RefreshCw className="size-3" /> Sync {pending}
           </motion.span>
         ) : null}
       </AnimatePresence>
-    </button>
+    </motion.button>
   )
 }
 
@@ -104,7 +104,7 @@ function OfflineInfo({ onClose }: { onClose: () => void }): React.JSX.Element | 
   if (!engaged && !pending && !synced) return null
   return (
     <div className={cn('flex items-start gap-3 rounded-2xl border p-3.5', engaged ? 'border-[color-mix(in_oklab,var(--accent)_35%,transparent)] bg-[color-mix(in_oklab,var(--accent)_7%,transparent)]' : 'border-line bg-white/[0.03]')}>
-      <span className={cn('grid size-9 shrink-0 place-items-center rounded-xl', engaged ? 'bg-grad text-white' : 'border border-line bg-white/[0.05] text-fg-2')}>{engaged ? <Smartphone className="size-4" /> : <CloudOff className="size-4" />}</span>
+      <span className={cn('grid size-9 shrink-0 place-items-center rounded-xl', engaged ? 'clay-pressed glow-accent' : 'clay text-fg-2')}>{engaged ? <Smartphone className="size-4" /> : <CloudOff className="size-4" />}</span>
       <div className="min-w-0 flex-1">
         <div className="text-[13px] font-semibold">{engaged ? 'Offline — using this phone' : 'Offline copy'}</div>
         <p className="mt-0.5 text-[11.5px] leading-relaxed text-fg-3">
@@ -143,7 +143,7 @@ export function LinkSheet({ open, onClose }: { open: boolean; onClose: () => voi
     <Sheet open={open} onClose={onClose}>
       <div className="flex flex-col gap-5 px-5 pt-2 pb-5">
         <div className="flex items-center gap-3.5">
-          <div className={cn('grid size-12 place-items-center rounded-2xl border border-line', ready ? 'bg-grad text-white shadow-[0_10px_30px_-10px_var(--accent)]' : 'bg-white/[0.05] text-fg-2')}>
+          <div className={cn('relative grid size-12 shrink-0 place-items-center rounded-2xl', ready ? 'clay-pressed glow-accent' : 'clay text-fg-2')}>
             <Laptop className="size-5" />
           </div>
           <div className="min-w-0">
@@ -207,7 +207,7 @@ export function LinkSheet({ open, onClose }: { open: boolean; onClose: () => voi
 
 function Info({ label, value, wide }: { label: string; value: string; wide?: boolean }): React.JSX.Element {
   return (
-    <div className={cn('rounded-xl border border-line bg-white/[0.03] px-3 py-2.5', wide && 'col-span-2')}>
+    <div className={cn('milled rounded-xl px-3 py-2.5', wide && 'col-span-2')}>
       <div className="label-caps">{label}</div>
       <div className="mt-0.5 truncate font-medium text-fg">{value}</div>
     </div>
@@ -231,7 +231,7 @@ export function LinkBanner({ onPair }: { onPair: () => void }): React.JSX.Elemen
   const outage = state === 'unpaired' ? `unpaired:${error ?? ''}` : String(downSince ?? '')
   const show = dismissed !== outage && (state === 'unpaired' || (state !== 'ready' && !!downSince && downFor > 1200 && downFor <= BANNER_MS))
   const close = (
-    <button onClick={() => setDismissed(outage)} className="grid size-7 place-items-center rounded-full text-fg-3 transition hover:text-fg active:scale-90" aria-label="Hide">
+    <button onClick={() => setDismissed(outage)} className="clay-ghost grid size-7 place-items-center rounded-full text-fg-3 hover:text-fg" aria-label="Hide">
       <X className="size-3.5" />
     </button>
   )
@@ -257,7 +257,7 @@ export function LinkBanner({ onPair }: { onPair: () => void }): React.JSX.Elemen
               </>
             ) : engaged ? (
               <>
-                <Smartphone className="size-3.5 text-accent" />
+                <Smartphone className="size-3.5 text-accent drop-shadow-[0_0_4px_var(--glow-soft)]" />
                 <span className="font-medium">Offline — using this phone</span>
                 <Button size="xs" variant="ghost" onClick={() => link.kick()}>
                   Retry
@@ -266,9 +266,7 @@ export function LinkBanner({ onPair }: { onPair: () => void }): React.JSX.Elemen
               </>
             ) : (
               <>
-                <motion.span animate={{ rotate: 360 }} transition={{ duration: 1.2, repeat: Infinity, ease: 'linear' }}>
-                  <RefreshCw className="size-3.5 text-accent" />
-                </motion.span>
+                <Loader size={16} label="Reconnecting" />
                 <span className="font-medium">Reconnecting to {name || 'your PC'}…</span>
                 <Button size="xs" variant="ghost" onClick={() => link.kick()}>
                   Retry

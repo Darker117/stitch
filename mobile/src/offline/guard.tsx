@@ -48,7 +48,7 @@ export function guardRoutes(routes: RouteObject[]): RouteObject[] {
   })
 }
 
-/** Paths the More sheet marks "Needs your PC" while offline. */
+/** Paths the More pop-out (`shell/MoreDock.tsx`) marks "Needs your PC" while offline. */
 export function needsPc(path: string): boolean {
   return Object.keys(PC_ONLY).some((p) => !p.includes(':') && path === p)
 }

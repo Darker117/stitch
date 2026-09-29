@@ -17,6 +17,7 @@ import { defaultLlm, type LlmChoice } from '@/lib/llm'
 import { db } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
 import { toLlmMessages } from '@/features/create/agent'
+import { audioInput, audioOutput, onAudioInput, onAudioOutput } from '@/lib/audio-devices'
 import { openMic, openPlayer, type MicHandle, type PlayerHandle } from './audio'
 import { Clauses, speakable } from './clauses'
 
@@ -98,6 +99,8 @@ let pushed = 0
 let userTalking = false
 /** The server is listening (its models are loaded): microphone audio goes out only from then on. */
 let listening = false
+/** Unsubscribes from microphone / speaker changes made during the call. */
+let offDevices: (() => void) | null = null
 /**
  * This conversation's copy of the chat. Every write goes out from it: the store's copy can briefly hold an older
  * version (main's echo of an earlier write lands after a newer optimistic one), and reading that back would drop
@@ -350,6 +353,24 @@ function onAudio(data: ArrayBuffer): void {
   }
 }
 
+function sendMic(pcm: ArrayBuffer): void {
+  if (listening && ws?.readyState === WebSocket.OPEN && !get().muted) ws.send(pcm)
+}
+
+async function switchMic(deviceId: string): Promise<void> {
+  if (!mic) return
+  try {
+    const next = await openMic(sendMic, deviceId)
+    if (!mic) return next.close()
+    mic.close()
+    mic = next
+    if (get().muted) mic.setMuted(true)
+    debug('microphone switched', deviceId || 'default')
+  } catch (err) {
+    set({ error: `Couldn’t switch the microphone: ${errorText(err)}` })
+  }
+}
+
 export const useVoiceChat = create<State>(() => ({
   phase: 'off',
   muted: false,
@@ -370,12 +391,13 @@ export const useVoiceChat = create<State>(() => ({
       set({ voice: session.voice })
       pushed = 0
       // The worklet reports progress per ~100 ms slice and when it runs dry: both move the caption on.
-      player = await openPlayer({ onHeard: progress, onIdle: progress })
+      player = await openPlayer({ onHeard: progress, onIdle: progress }, audioOutput())
       await new Promise<void>((resolve, reject) => {
         const sock = new WebSocket(session.url)
         sock.binaryType = 'arraybuffer'
         ws = sock
         sock.onopen = () => {
+          if (session.hello) sock.send(JSON.stringify(session.hello))
           sock.send(JSON.stringify({ type: 'start', tts: session.tts }))
           resolve()
         }
@@ -388,9 +410,15 @@ export const useVoiceChat = create<State>(() => ({
           else onAudio(e.data as ArrayBuffer)
         }
       })
-      mic = await openMic((pcm) => {
-        if (listening && ws?.readyState === WebSocket.OPEN && !get().muted) ws.send(pcm)
-      })
+      mic = await openMic(sendMic, audioInput())
+      if (get().muted) mic.setMuted(true)
+      // Picking another microphone or speaker mid-call switches it without hanging up.
+      const offIn = onAudioInput((id) => void switchMic(id))
+      const offOut = onAudioOutput((id) => player?.setSink(id))
+      offDevices = () => {
+        offIn()
+        offOut()
+      }
     } catch (err) {
       get().stop()
       set({ phase: 'error', chatId, error: errorText(err) })
@@ -398,6 +426,8 @@ export const useVoiceChat = create<State>(() => ({
   },
   stop() {
     cutReply(true)
+    offDevices?.()
+    offDevices = null
     mic?.close()
     mic = null
     player?.close()

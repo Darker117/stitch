@@ -6,6 +6,7 @@
 import { useEffect, useRef } from 'react'
 import { hexToRgb, type RGB } from '@shared/theme'
 import { cn } from '@/lib/utils'
+import { isTouch } from '@/lib/platform'
 
 export type VoiceOrbPhase = 'off' | 'connecting' | 'listening' | 'hearing' | 'thinking' | 'speaking' | 'error'
 
@@ -199,7 +200,8 @@ export function VoiceOrb({ size = 260, phase, levels, muted, className }: VoiceO
       el.style.display = 'none'
       if (fallback.current) fallback.current.style.display = 'block'
     }
-    const dpr = Math.min(2, window.devicePixelRatio || 1)
+    // Phones: 1.5× is as sharp for a soft cloud and much lighter on their GPUs.
+    const dpr = Math.min(isTouch ? 1.5 : 2, window.devicePixelRatio || 1)
     const full = Math.round(size * dpr)
     el.width = full
     el.height = full

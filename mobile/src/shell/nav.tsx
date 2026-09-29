@@ -1,6 +1,7 @@
-// Phone navigation model: five tabs, everything else in "More" and the drawer.
+// Phone navigation model: four tabs in the clay tab bar; every other page pops out of its rings toggle
+// (`MoreDock`), nearest the thumb first. Chats live in the drawer (`ChatsDrawer`), search in the top bar.
 import type { ReactNode } from 'react'
-import { BookOpen, Blocks, Boxes, Clapperboard, Cpu, FolderOpen, Layers, MessageSquare, ScanFace, Settings, Sparkles, Zap } from 'lucide-react'
+import { BookOpen, Blocks, Boxes, Clapperboard, Cpu, FolderOpen, Layers, MessageSquare, ScanFace, Sparkles, Zap } from 'lucide-react'
 
 export interface Tab {
   to: string
@@ -16,13 +17,23 @@ export const TABS: Tab[] = [
   { to: '/characters', label: 'Cast', icon: <ScanFace />, match: (p) => p.startsWith('/characters') }
 ]
 
-export const MORE: (Tab & { hint: string })[] = [
-  { to: '/assets', label: 'Assets', hint: 'Everything you made', icon: <FolderOpen />, match: (p) => p.startsWith('/assets') },
-  { to: '/studio', label: 'Studio', hint: 'Edit and cut video', icon: <Clapperboard />, match: (p) => p.startsWith('/studio') },
-  { to: '/projects', label: 'Projects', hint: 'Worlds and styles', icon: <Layers />, match: (p) => p.startsWith('/projects') },
-  { to: '/phone', label: 'This phone', hint: 'On-device models', icon: <Cpu />, match: (p) => p.startsWith('/phone') },
-  { to: '/models', label: 'Models', hint: 'PC model library', icon: <Boxes />, match: (p) => p.startsWith('/models') },
-  { to: '/skills', label: 'Skills', hint: 'Plugins, tools, web search', icon: <Zap />, match: (p) => p.startsWith('/skills') },
-  { to: '/connectors', label: 'Connectors', hint: 'Models and voices', icon: <Blocks />, match: (p) => p.startsWith('/connectors') },
-  { to: '/settings', label: 'Settings', hint: 'Profile, theme, PC', icon: <Settings />, match: (p) => p.startsWith('/settings') }
+/**
+ * The pop-out, top to bottom (the last one sits nearest the toggle). `group` starts a new group under a milled
+ * groove. Settings is added by `MoreDock` itself (it's the profile avatar, like the desktop dock).
+ */
+export const MORE: (Tab & { group?: boolean })[] = [
+  { to: '/connectors', label: 'Connectors', icon: <Blocks />, match: (p) => p.startsWith('/connectors') },
+  { to: '/models', label: 'Models', icon: <Boxes />, match: (p) => p.startsWith('/models') },
+  { to: '/skills', label: 'Skills', icon: <Zap />, match: (p) => p.startsWith('/skills') },
+  { to: '/projects', label: 'Projects', icon: <Layers />, match: (p) => p.startsWith('/projects') },
+  { to: '/studio', label: 'Studio', icon: <Clapperboard />, match: (p) => p.startsWith('/studio') },
+  { to: '/assets', label: 'Assets', icon: <FolderOpen />, match: (p) => p.startsWith('/assets') },
+  { to: '/phone', label: 'This phone', icon: <Cpu />, match: (p) => p.startsWith('/phone'), group: true }
 ]
+
+export const SETTINGS_MATCH = (p: string): boolean => p.startsWith('/settings')
+
+/** A page reached from the pop-out (the toggle then shows as the current place). */
+export function inMore(path: string): boolean {
+  return SETTINGS_MATCH(path) || MORE.some((m) => m.match(path))
+}

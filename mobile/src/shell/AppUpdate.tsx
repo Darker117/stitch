@@ -93,15 +93,15 @@ export function AppUpdateBanner(): React.JSX.Element {
           animate={{ y: 0, opacity: 1 }}
           exit={{ y: 40, opacity: 0 }}
           transition={spring}
-          className="pointer-events-none absolute inset-x-0 bottom-[calc(var(--sab)+var(--tabbar,64px)+10px)] z-50 flex justify-center px-4"
+          className="pointer-events-none absolute inset-x-0 bottom-[calc(var(--sab)+var(--tabbar,64px)+20px)] z-50 flex justify-center px-4"
         >
           <div className="glass-strong pointer-events-auto flex items-center gap-2.5 rounded-full py-1.5 pr-1.5 pl-3.5 text-[12px] shadow-[var(--shadow-pop)]">
-            <Download className="size-3.5 text-accent" />
+            <Download className="size-3.5 text-accent drop-shadow-[0_0_4px_var(--glow-soft)]" />
             <span className="font-medium">Stitch {found!.version} is available</span>
             <Button size="xs" variant="primary" onClick={() => void Browser.open({ url: found!.url })}>
               Get it
             </Button>
-            <button onClick={dismiss} className="grid size-7 place-items-center rounded-full text-fg-3 transition hover:text-fg active:scale-90" aria-label="Later">
+            <button onClick={dismiss} className="clay-ghost grid size-7 place-items-center rounded-full text-fg-3 hover:text-fg" aria-label="Later">
               <X className="size-3.5" />
             </button>
           </div>

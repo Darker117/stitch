@@ -3,6 +3,7 @@
 // canceller only uses audio played from WebRTC tracks as its reference, so this is what lets the microphone stay
 // open while the reply plays (full duplex) without hearing it. Without WebRTC it plays directly and the voice server's
 // echo check does the rest.
+import { micStream, sinkContext, sinkElement } from '@/lib/audio-devices'
 import processorsUrl from './processors.js?url&no-inline'
 import processorsSource from './processors.js?raw'
 
@@ -26,11 +27,9 @@ export interface MicHandle {
   close(): void
 }
 
-/** Open the microphone; `onFrame` gets 20 ms of 16 kHz PCM16. */
-export async function openMic(onFrame: (pcm: ArrayBuffer) => void, deviceId?: string): Promise<MicHandle> {
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true, ...(deviceId ? { deviceId: { exact: deviceId } } : {}) }
-  })
+/** Open the microphone (`deviceId`: '' = the system default); `onFrame` gets 20 ms of 16 kHz PCM16. */
+export async function openMic(onFrame: (pcm: ArrayBuffer) => void, deviceId = ''): Promise<MicHandle> {
+  const stream = await micStream({ channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }, deviceId)
   const ctx = new AudioContext({ latencyHint: 'interactive' })
   await addProcessors(ctx)
   const src = ctx.createMediaStreamSource(stream)
@@ -69,6 +68,8 @@ export interface PlayerHandle {
   level(): number
   /** Samples heard so far (at the player's rate) and the rate. */
   played(): { samples: number; rate: number }
+  /** Play through another speaker ('' = the system default). */
+  setSink(deviceId: string): void
   close(): void
 }
 
@@ -144,8 +145,11 @@ export async function openPlayer(ev: PlayerEvents, sinkId?: string): Promise<Pla
     else if (m.type === 'heard' && m.seq !== undefined) ev.onHeard?.(m.seq)
   }
   let lb = await loopback(dest.stream).catch(() => null)
-  if (lb && sinkId) await (lb.audio as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }).setSinkId?.(sinkId).catch(() => {})
-  if (!lb) node.connect(ctx.destination)
+  if (lb) await sinkElement(lb.audio, sinkId ?? '')
+  else {
+    node.connect(ctx.destination)
+    await sinkContext(ctx, sinkId ?? '')
+  }
   if (ctx.state === 'suspended') await ctx.resume()
   const resample = (x: Float32Array, from: number): Float32Array => {
     if (from === ctx.sampleRate) return x
@@ -170,6 +174,10 @@ export async function openPlayer(ev: PlayerEvents, sinkId?: string): Promise<Pla
     stop: () => node.port.postMessage({ type: 'stop' }),
     level: () => peak,
     played: () => ({ samples: played, rate: ctx.sampleRate }),
+    setSink(deviceId) {
+      const done = lb ? sinkElement(lb.audio, deviceId) : sinkContext(ctx, deviceId)
+      void done.then(() => console.debug('[voice-chat] speaker now', (lb?.audio as { sinkId?: string } | undefined)?.sinkId ?? deviceId ?? 'default'))
+    },
     close() {
       node.port.onmessage = null
       node.disconnect()

@@ -14,6 +14,7 @@ import { ease, spring, springSoft } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
 import { useVoiceChat, voiceLevels, type VoicePhase } from '@/lib/voice-chat/conversation'
 import { VoiceOrb } from '@/components/voice-orb'
+import { AudioDeviceButton } from '@/components/audio-devices'
 import { Button, IconButton } from '@/components/ui/button'
 import { Loader } from '@/components/ui/loader'
 
@@ -168,7 +169,7 @@ export function VoiceMode({ chat, onClose }: { chat: Chat; onClose: () => void }
                 </motion.div>
               )}
             </AnimatePresence>
-            <div className="w-10" />
+            <AudioDeviceButton />
           </div>
 
           <div className="flex min-h-0 w-full flex-1 flex-col items-center justify-center px-6 max-md:px-4">

@@ -10,6 +10,7 @@ import type { VoiceEngineInfo } from '@shared/ipc'
 import type { Asset, Character, CharacterVoice, ID, VoiceConnector, VoiceKind } from '@shared/types'
 import { errorText, fileUrl, invoke } from '@/lib/api'
 import { useCompact } from '@/lib/platform'
+import { AudioDeviceChip } from '@/components/audio-devices'
 import { cn, formatDuration, timeAgo } from '@/lib/utils'
 import { ease, rise, spring, springSoft, stagger } from '@/lib/motion'
 import {
@@ -806,6 +807,7 @@ export function VoicePanel({ className }: { className?: string }): React.JSX.Ele
             </h1>
             <p className="mt-0.5 text-[12.5px] text-fg-3 max-md:hidden">Narration, dialogue and character voices — local on your PC or from the cloud, identical everywhere they speak.</p>
           </div>
+          <AudioDeviceChip className="shrink-0 max-md:max-w-[150px]" />
         </motion.header>
 
         <motion.section variants={rise} className="flex flex-col gap-2">

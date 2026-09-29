@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { BrainCircuit, Cpu, FolderCog, Globe, Info, Network, Palette, SlidersHorizontal, Smartphone, Sparkles, Workflow } from 'lucide-react'
+import { BrainCircuit, Cpu, FolderCog, Globe, Info, Network, Palette, SlidersHorizontal, Smartphone, Sparkles, Volume2, Workflow } from 'lucide-react'
 import type { DetectResult } from '@shared/ipc'
 import { invoke } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -12,6 +12,7 @@ import { OfflineNote } from '@/components/offline'
 import { useOffline } from '@/lib/offline'
 import { LogoLockup } from '@/components/shell/logo'
 import { ModelPicker } from '@/components/model-picker'
+import { AudioDeviceFields } from '@/components/audio-devices'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Field, SectionTitle } from '@/components/ui/misc'
@@ -30,12 +31,13 @@ import { ProfileSettings } from './ProfileSettings'
 import { UpdateSettings } from './UpdateSettings'
 import { ChubAccountPanel } from '../chub/Account'
 
-type Tab = 'general' | 'appearance' | 'gpus' | 'computers' | 'engine' | 'automations' | 'storage' | 'chub' | 'phone' | 'updates' | 'about'
+type Tab = 'general' | 'appearance' | 'sound' | 'gpus' | 'computers' | 'engine' | 'automations' | 'storage' | 'chub' | 'phone' | 'updates' | 'about'
 
 /** `pc`: settings of the PC itself — hidden while the phone app runs without it (`lib/offline.ts`). */
 const TABS: { value: Tab; label: string; icon: React.ReactNode; pc?: boolean }[] = [
   { value: 'general', label: 'General', icon: <SlidersHorizontal /> },
   { value: 'appearance', label: 'Appearance', icon: <Palette /> },
+  { value: 'sound', label: 'Sound', icon: <Volume2 /> },
   { value: 'gpus', label: 'GPUs', icon: <Cpu />, pc: true },
   { value: 'computers', label: 'Computers', icon: <Network />, pc: true },
   { value: 'engine', label: 'Text engine', icon: <BrainCircuit />, pc: true },
@@ -85,6 +87,20 @@ function General(): React.JSX.Element {
           placeholder="Stitch Voice (local)"
         />
       </Field>
+    </div>
+  )
+}
+
+function Sound(): React.JSX.Element {
+  return (
+    <div className="space-y-6">
+      <SectionTitle>Sound</SectionTitle>
+      <p className="-mt-3 max-w-[560px] text-[12.5px] leading-relaxed text-fg-3">
+        The microphone and speaker Stitch uses — voice chat, recordings, voice previews, the music player and everything else that plays. Saved on this device, so your PC and phone each keep their own.
+      </p>
+      <div className="max-w-[480px]">
+        <AudioDeviceFields />
+      </div>
     </div>
   )
 }
@@ -225,6 +241,7 @@ export function SettingsPage(): React.JSX.Element {
             <OfflineNote className="mb-5 w-fit max-w-full">Offline — changes apply here and sync later</OfflineNote>
             {tab === 'general' && <General />}
             {tab === 'appearance' && <AppearanceSettings />}
+            {tab === 'sound' && <Sound />}
             {tab === 'gpus' && <GpuSettings />}
             {tab === 'computers' && <ComputersSettings />}
             {tab === 'engine' && <TextEngine />}

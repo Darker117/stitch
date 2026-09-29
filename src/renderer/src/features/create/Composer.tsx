@@ -13,6 +13,7 @@ import { Switch } from '@/components/ui/controls'
 import { Textarea } from '@/components/ui/input'
 import { Dialog, Menu, MenuItem, MenuSeparator } from '@/components/ui/overlay'
 import { invoke } from '@/lib/api'
+import { micStream } from '@/lib/audio-devices'
 import { useCollection } from '@/stores/db'
 import { toast } from '@/stores/toast'
 
@@ -118,7 +119,7 @@ function useRecorder(onDone: (asset: Asset) => void): { recording: boolean; leve
 
   const start = async (): Promise<void> => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const stream = await micStream()
       const ctx = new AudioContext()
       const src = ctx.createMediaStreamSource(stream)
       const an = ctx.createAnalyser()

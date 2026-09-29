@@ -21,8 +21,10 @@ export interface VoiceChatStatus {
 
 /** A started conversation: where the renderer connects and the voice it speaks with. */
 export interface VoiceChatSession {
-  /** ws://127.0.0.1:<port>/?token=… (this PC only). */
+  /** ws://127.0.0.1:<port>/?token=… on the PC; a phone gets the PC's relay (`<endpoint>/api/voice`). */
   url: string
+  /** Sent as the first message before anything else (the phone relay's sign-in). */
+  hello?: Record<string, unknown>
   /** The voice server request (without text) every reply clause is spoken with. */
   tts: Record<string, unknown>
   voice: { engine: 'kokoro' | 'pocket' | 'qwen3'; name: string; note?: string }

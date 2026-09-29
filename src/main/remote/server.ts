@@ -4,6 +4,7 @@
 //   GET  /api/hello                         → who is this (no auth)
 //   POST /api/pair       {code|secret, …}   → { token, deviceId, … } (pairing window only)
 //   WS   /api/ws                            → first message { t:'auth', token }, then RPC
+//   WS   /api/voice                         → first message { t:'auth', token }, then relayed to the voice chat server
 //   GET  /api/f/<mediaKey>/<abs path>       → a file (Range)
 //   GET  /api/t/<mediaKey>/<size>/<path>    → JPEG thumbnail (falls back to the file)
 //   GET  /api/wp/<mediaKey>/<id>/<rel>      → Wallpaper Engine web wallpaper files
@@ -13,9 +14,10 @@ import { randomBytes, randomInt } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { hostname, networkInterfaces } from 'node:os'
 import type { Duplex } from 'node:stream'
-import { WebSocketServer, type WebSocket } from 'ws'
+import { WebSocket as WebSocketClient, WebSocketServer, type RawData, type WebSocket } from 'ws'
 import type { EventChannel, PairingInfo, RemoteHost } from '@shared/ipc'
 import { invokeHandler, onEmit } from '../ipc'
+import { realtimeUpstream } from '../services/voice/realtime'
 import { decode, encode } from './codec'
 import { addDevice, deviceForMediaKey, deviceForToken, pcId, removeDevice, rendezvous, touchDevice, type StoredDevice } from './devices'
 import { mayServe, notFound, receiveUpload, sendFile, sendWallpaperFile, thumbnail } from './files'
@@ -35,8 +37,6 @@ const BLOCKED = new Set<string>([
   'music:convert',
   'music:exportProject',
   'music:importProject',
-  // Voice chat talks to a WebSocket on this PC's loopback.
-  'voice:chatStart',
   // Chub / Tavern card files at PC paths.
   'chub:readFile',
   'chub:importFile',
@@ -173,6 +173,10 @@ export class RemoteServer {
       const node = this.hooks.node()
       if (req.url?.startsWith('/api/node/')) {
         if (!node?.upgrade(req, socket, head, { ip: clientIp(req), limiter: this.limiter })) socket.destroy()
+        return
+      }
+      if (req.url?.startsWith('/api/voice')) {
+        wss.handleUpgrade(req, socket, head, (ws) => this.onVoiceSocket(ws, req))
         return
       }
       if (!req.url?.startsWith('/api/ws')) return socket.destroy()
@@ -400,6 +404,65 @@ export class RemoteServer {
         touchDevice(client.device.id, {})
         this.hooks.changed()
       }
+    })
+    ws.on('error', () => ws.terminate())
+  }
+
+  /**
+   * Voice chat for phones: the voice chat server (realtime.py) listens on this PC's loopback only. After the same
+   * token check as /api/ws, every frame is passed through unchanged to the server the last `voice:chatStart` started.
+   */
+  private onVoiceSocket(ws: WebSocket, req: IncomingMessage): void {
+    const address = clientIp(req)
+    if (this.limiter.blocked(address)) return ws.close(4029, 'Too many attempts')
+    let up: WebSocket | null = null
+    const early: { data: RawData; binary: boolean }[] = []
+    const authTimer = setTimeout(() => {
+      if (!up) ws.close(4001, 'Auth timeout')
+    }, 8000)
+    const fail = (message: string, code = 4000): void => {
+      try {
+        ws.send(JSON.stringify({ type: 'error', message }))
+      } catch {
+        /* closing */
+      }
+      ws.close(code, message.slice(0, 120))
+    }
+    ws.on('message', (data: RawData, binary: boolean) => {
+      if (up) {
+        if (up.readyState === up.OPEN) up.send(data, { binary })
+        else early.push({ data, binary })
+        return
+      }
+      let msg: { t?: string; token?: string }
+      try {
+        msg = JSON.parse(data.toString()) as { t?: string; token?: string }
+      } catch {
+        return fail('Sign in first', 4001)
+      }
+      if (msg.t !== 'auth') return fail('Sign in first', 4001)
+      if (!this.hooks.phonesAllowed()) return fail('Phones are switched off on this PC', 4003)
+      if (!deviceForToken(msg.token)) {
+        this.limiter.fail(address)
+        return fail('This phone is not paired with the PC (or was unpaired).', 4003)
+      }
+      clearTimeout(authTimer)
+      const target = realtimeUpstream()
+      if (!target) return fail('Voice chat isn’t running on the PC — start it again.')
+      const peer = new WebSocketClient(`ws://127.0.0.1:${target.port}/?token=${encodeURIComponent(target.token)}`, { perMessageDeflate: false })
+      up = peer
+      peer.on('open', () => {
+        for (const m of early.splice(0)) peer.send(m.data, { binary: m.binary })
+      })
+      peer.on('message', (d: RawData, isBinary: boolean) => {
+        if (ws.readyState === ws.OPEN) ws.send(d, { binary: isBinary })
+      })
+      peer.on('close', () => ws.close(1000, 'Voice chat ended'))
+      peer.on('error', () => fail('The voice engine on the PC stopped'))
+    })
+    ws.on('close', () => {
+      clearTimeout(authTimer)
+      up?.close()
     })
     ws.on('error', () => ws.terminate())
   }

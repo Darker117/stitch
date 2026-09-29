@@ -73,7 +73,7 @@ export function Dialog({
                 )}
                 {...motionProps}
               >
-                {compact && <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-white/20" />}
+                {compact && <div className="milled mx-auto mt-2 h-1.5 w-11 shrink-0 rounded-full" />}
                 {(title || !hideClose) && (
                   <div className="flex items-start justify-between gap-4 border-b border-line px-5 py-4">
                     <div className="min-w-0">

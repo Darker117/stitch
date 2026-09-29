@@ -11,10 +11,10 @@ import type { LlmMessage } from '@shared/ipc'
 import type { GenJob } from '@shared/types'
 import { Background } from '@/components/shell/background'
 import { LogoMark } from '@/components/shell/logo'
-import { Button } from '@/components/ui/button'
+import { Button, IconButton } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/input'
 import { Segmented } from '@/components/ui/controls'
-import { ProgressRing, StatusDot } from '@/components/ui/misc'
+import { Badge, EmptyState, Loader, ProgressRing, StatusDot } from '@/components/ui/misc'
 import { Orb } from '@/components/ui/orb'
 import { Select } from '@/components/ui/overlay'
 import { ThinkingBlock } from '@/features/create/Messages'
@@ -33,13 +33,7 @@ import { loadStudioChats, saveStudioChats, type StudioChat } from './sync'
 type Tab = 'chat' | 'image' | 'voice'
 
 function Empty({ icon, title, body }: { icon: React.ReactNode; title: string; body: string }): React.JSX.Element {
-  return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
-      <div className="grid size-12 place-items-center rounded-2xl border border-line bg-white/[0.04] text-fg-2 [&>svg]:size-5">{icon}</div>
-      <div className="text-[14px] font-semibold">{title}</div>
-      <p className="text-[12.5px] leading-relaxed text-fg-3">{body}</p>
-    </div>
-  )
+  return <EmptyState icon={icon} title={title} body={body} className="flex-1 px-8" />
 }
 
 // ─── Chat ────────────────────────────────────────────────────────────────────
@@ -117,15 +111,16 @@ function ChatTab(): React.JSX.Element {
       </div>
       <div className="px-3 pt-2 pb-[calc(var(--sab)+10px)]">
         <div className="glass-strong glow-border flex items-end gap-2 rounded-[22px] p-2 pl-3.5" data-active={!!live}>
-          <Textarea value={input} onChange={(e) => setInput(e.target.value)} placeholder="Message the phone…" rows={1} className="max-h-32 min-h-9 flex-1 border-0 bg-transparent px-0 py-2 text-[14px] focus:shadow-none" />
+          {/* Bare: the composer itself is the field (the kit's milled well would sit inside it). */}
+          <Textarea bare minRows={1} maxRows={6} value={input} onChange={(e) => setInput(e.target.value)} placeholder="Message the phone…" rows={1} className="min-h-9 flex-1 py-2 text-[14px] leading-5" />
           {live ? (
-            <button onClick={() => abort.current?.()} className="grid size-9 shrink-0 place-items-center rounded-full bg-white/10 text-fg active:scale-90">
+            <IconButton label="Stop" variant="secondary" size="lg" className="size-9 text-fg" onClick={() => abort.current?.()}>
               <Square className="size-3.5 fill-current" />
-            </button>
+            </IconButton>
           ) : (
-            <button onClick={send} disabled={!input.trim()} className="grid size-9 shrink-0 place-items-center rounded-full bg-grad text-white shadow-[0_6px_18px_-6px_var(--accent)] transition active:scale-90 disabled:opacity-40">
+            <IconButton label="Send" variant="primary" size="lg" className="size-9" onClick={send} disabled={!input.trim()}>
               <ArrowUp className="size-4" />
-            </button>
+            </IconButton>
           )}
         </div>
       </div>
@@ -145,7 +140,7 @@ function Bubble({ role, text, reasoning, ms, live }: { role: string; text: strin
     <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={spring} className="flex flex-col gap-1.5">
       {reasoning && <ThinkingBlock reasoning={reasoning} ms={ms} live={!!live && !text} />}
       <div className="selectable prose-sm text-[13.5px] leading-relaxed text-fg [&_li]:my-0.5 [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-1.5 [&_strong]:font-semibold [&_ul]:list-disc [&_ul]:pl-5">
-        {text ? <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown> : live && !reasoning ? <span className="inline-block size-2 animate-pulse rounded-full bg-accent" /> : null}
+        {text ? <ReactMarkdown remarkPlugins={[remarkGfm]}>{text}</ReactMarkdown> : live && !reasoning ? <Loader size={18} label="Thinking" /> : null}
       </div>
     </motion.div>
   )
@@ -167,14 +162,7 @@ function ImageTab(): React.JSX.Element {
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 pb-[calc(var(--sab)+16px)]">
       {models.length > 1 && <Select value={m.id} onChange={setModel} options={models.map((x) => ({ value: x.id, label: x.name }))} />}
       <Textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} rows={3} placeholder="Describe what you want to see…" />
-      <div className="flex flex-wrap gap-1.5">
-        {['1:1', '3:4', '4:3', '9:16', '16:9'].map((a) => (
-          <button key={a} onClick={() => setAspect(a)} className={cn('relative h-8 rounded-full border px-3 text-[12px] font-medium', aspect === a ? 'border-transparent text-fg' : 'border-line text-fg-2')}>
-            {aspect === a && <motion.span layoutId="studio-aspect" className="absolute inset-0 rounded-full border border-line-strong bg-white/[0.1]" transition={spring} />}
-            <span className="relative">{a}</span>
-          </button>
-        ))}
-      </div>
+      <Segmented size="sm" value={aspect} onChange={setAspect} className="w-full [&>button]:h-8 [&>button]:flex-1 [&>button]:justify-center" items={['1:1', '3:4', '4:3', '9:16', '16:9'].map((a) => ({ value: a, label: a }))} />
       <Button
         size="lg"
         variant="primary"
@@ -192,8 +180,12 @@ function ImageTab(): React.JSX.Element {
           {list.map((j) => {
             const pct = j.progress?.max ? j.progress.value / j.progress.max : undefined
             return (
-              <motion.div key={j.id} layout initial={{ opacity: 0, scale: 0.94 }} animate={{ opacity: 1, scale: 1 }} transition={spring} className="relative aspect-square overflow-hidden rounded-2xl bg-white/[0.04] ring-1 ring-line">
-                {j.preview ? <img src={j.preview} className="size-full object-cover" /> : <div className="shimmer size-full" />}
+              <motion.div key={j.id} layout initial={{ opacity: 0, scale: 0.94 }} animate={{ opacity: 1, scale: 1 }} transition={spring} className="milled relative aspect-square overflow-hidden rounded-2xl">
+                {j.preview ? (
+                  <img src={j.preview} className="size-full object-cover" />
+                ) : (
+                  <div className="shimmer grid size-full place-items-center">{j.status !== 'error' && <Loader size={34} label="Painting" />}</div>
+                )}
                 {(j.status === 'running' || j.status === 'queued') && (
                   <div className="absolute right-2 bottom-2">
                     <ProgressRing value={pct} size={24} />
@@ -259,8 +251,10 @@ function VoiceTab(): React.JSX.Element {
       </Button>
       <div className="flex flex-col gap-2">
         {clips.map((c) => (
-          <motion.button key={c.id} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} onClick={() => c.url && play(c.id, c.url)} className="flex items-center gap-3 rounded-2xl border border-line bg-white/[0.03] p-3 text-left">
-            <span className="grid size-9 shrink-0 place-items-center rounded-full bg-grad text-white">{playing === c.id ? <Pause className="size-4" /> : <Play className="size-4" />}</span>
+          <motion.button key={c.id} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} onClick={() => c.url && play(c.id, c.url)} className="phone-slot flex items-center gap-3 rounded-2xl border border-line bg-white/[0.03] p-3 text-left">
+            <span data-on={playing === c.id ? 'true' : undefined} className={cn('phone-cap clay-btn grid size-9 shrink-0 place-items-center rounded-full', playing === c.id ? 'text-accent' : 'text-fg-2')}>
+              {playing === c.id ? <Pause className="size-4" /> : <Play className="size-4" />}
+            </span>
             <span className="line-clamp-2 text-[12.5px] text-fg-2">{c.text}</span>
           </motion.button>
         ))}
@@ -282,21 +276,21 @@ export function PhoneStudio({ onExit, onOpenApp }: { onExit: () => void; onOpenA
     <div className="relative isolate flex h-full flex-col pt-[var(--sat)]">
       <Background bg={{ type: 'gradient', dim: 0.35, blur: 0 }} />
       <header className="flex h-[var(--topbar)] shrink-0 items-center gap-2 px-2">
-        <button onClick={onExit} className="grid size-10 place-items-center rounded-xl text-fg-2 active:scale-90" aria-label="Back">
-          <ArrowLeft className="size-[18px]" />
-        </button>
+        <IconButton label="Back" variant="secondary" size="lg" className="mr-1 size-9 [&>svg]:size-[17px]" onClick={onExit}>
+          <ArrowLeft />
+        </IconButton>
         <LogoMark size={24} />
         <div className="text-[14px] font-semibold">Phone studio</div>
-        <span className="ml-1 flex items-center gap-1 rounded-full border border-line bg-white/[0.05] px-2 py-0.5 text-[10.5px] font-semibold tracking-wide text-fg-2 uppercase">
+        <Badge className="ml-1 rounded-full tracking-wide uppercase">
           <Cpu className="size-3" /> On-device
-        </span>
+        </Badge>
       </header>
       <AnimatePresence>
         {linkReady && (
           <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.3, ease }} className="overflow-hidden px-3">
             <button onClick={onOpenApp} className="mb-2 flex w-full items-center gap-2.5 rounded-2xl border border-[color-mix(in_oklab,var(--accent)_40%,transparent)] bg-[color-mix(in_oklab,var(--accent)_10%,transparent)] px-3.5 py-2.5 text-left text-[12.5px]">
               <StatusDot state="online" />
-              <Laptop className="size-4 text-accent" />
+              <Laptop className="size-4 text-accent drop-shadow-[0_0_4px_var(--glow-soft)]" />
               <span className="flex-1 font-medium">Connected to {pcName} — open Stitch</span>
             </button>
           </motion.div>

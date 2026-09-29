@@ -7,7 +7,7 @@ import { Background } from '@/components/shell/background'
 import { LogoMark, Wordmark } from '@/components/shell/logo'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { StatusDot } from '@/components/ui/misc'
+import { Loader, StatusDot } from '@/components/ui/misc'
 import { ease, rise, spring, stagger } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 import { link, useLink } from '@mobile/bridge/connection'
@@ -56,8 +56,8 @@ function CodeInput({ value, onChange }: { value: string; onChange: (v: string) =
           <span
             key={i}
             className={cn(
-              'grid h-13 flex-1 place-items-center rounded-xl border bg-white/[0.04] font-mono text-[22px] font-semibold transition-colors duration-200',
-              active ? 'border-[color-mix(in_oklab,var(--accent)_60%,transparent)] shadow-[var(--ring)]' : 'border-line-strong'
+              'milled grid h-13 flex-1 place-items-center rounded-xl font-mono text-[22px] font-semibold transition-[box-shadow,background-color] duration-300',
+              active && 'bg-[color:var(--milled-hover)] shadow-[var(--milled-shadow),var(--glow-ring)]'
             )}
           >
             <AnimatePresence mode="popLayout">
@@ -165,7 +165,7 @@ export function ConnectScreen({ offline, onPaired, onStudio }: { offline?: boole
             {offline && mode === 'home' ? (
               <motion.div key="offline" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.35, ease }} className="flex flex-col gap-3">
                 <div className="glass hairline flex items-center gap-3 rounded-2xl p-3.5">
-                  <div className="grid size-10 place-items-center rounded-xl border border-line bg-white/[0.05] text-fg-2">
+                  <div className="clay grid size-10 place-items-center rounded-xl text-fg-2">
                     <Laptop className="size-4.5" />
                   </div>
                   <div className="min-w-0 flex-1">
@@ -174,9 +174,7 @@ export function ConnectScreen({ offline, onPaired, onStudio }: { offline?: boole
                       <StatusDot state="warn" /> Trying {link$.host ?? link$.pairing?.endpoints[0]?.replace(/^https?:\/\//, '')}…
                     </div>
                   </div>
-                  <motion.span animate={{ rotate: 360 }} transition={{ duration: 1.4, repeat: Infinity, ease: 'linear' }}>
-                    <RefreshCw className="size-4 text-accent" />
-                  </motion.span>
+                  <Loader size={22} label="Looking for your PC" />
                 </div>
                 <Button size="lg" variant="primary" icon={<RefreshCw className="size-4" />} onClick={() => link.kick()}>
                   Try again now
@@ -228,9 +226,9 @@ export function ConnectScreen({ offline, onPaired, onStudio }: { offline?: boole
               </motion.div>
             ) : (
               <motion.div key="code" initial={{ opacity: 0, x: 24 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -24 }} transition={{ duration: 0.35, ease }} className="flex flex-col gap-4">
-                <button onClick={() => setMode('home')} className="flex items-center gap-1.5 self-start text-[12.5px] font-medium text-fg-2">
-                  <ArrowLeft className="size-3.5" /> Back
-                </button>
+                <Button size="sm" variant="ghost" icon={<ArrowLeft className="size-3.5" />} className="-ml-2 self-start" onClick={() => setMode('home')}>
+                  Back
+                </Button>
                 <div>
                   <div className="label-caps mb-1.5">PC address</div>
                   <Input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="192.168.1.20 or a public address" inputMode="url" autoCapitalize="off" autoCorrect="off" icon={<Wifi className="size-3.5" />} className="h-12 font-mono text-[15px]" />

@@ -209,7 +209,7 @@ function SettingsDialog(): React.JSX.Element {
         <section className="flex flex-col gap-4">
           <div className="label-caps text-fg-2">Audio</div>
           <Field label="Output device">
-            <Select value={s.outputDevice || 'default'} onChange={(v) => set({ outputDevice: v === 'default' ? '' : v })} options={[{ value: 'default', label: 'System default' }, ...outs.map((d, i) => ({ value: d.deviceId, label: d.label || `Output ${i + 1}` }))]} />
+            <Select value={s.outputDevice || 'default'} onChange={(v) => set({ outputDevice: v === 'default' ? '' : v })} options={[{ value: 'default', label: 'Same as Stitch (Settings → Sound)' }, ...outs.map((d, i) => ({ value: d.deviceId, label: d.label || `Output ${i + 1}` }))]} />
           </Field>
           <Field
             label="Recording input"
@@ -232,7 +232,7 @@ function SettingsDialog(): React.JSX.Element {
               ) : undefined
             }
           >
-            <Select value={s.inputDevice || 'default'} onChange={(v) => set({ inputDevice: v === 'default' ? '' : v })} options={[{ value: 'default', label: 'System default' }, ...ins.map((d, i) => ({ value: d.deviceId, label: d.label || `Microphone ${i + 1}` }))]} />
+            <Select value={s.inputDevice || 'default'} onChange={(v) => set({ inputDevice: v === 'default' ? '' : v })} options={[{ value: 'default', label: 'Same as Stitch (Settings → Sound)' }, ...ins.map((d, i) => ({ value: d.deviceId, label: d.label || `Microphone ${i + 1}` }))]} />
           </Field>
           <Field label="Latency" help="Lower responds faster; more stable avoids crackles on a busy PC.">
             <Segmented

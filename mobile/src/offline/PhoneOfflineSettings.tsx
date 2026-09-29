@@ -34,7 +34,7 @@ function ModelChoice({ task, label, help }: { task: Extract<DeviceTask, 'text' |
   if (!ready.length) {
     return (
       <Field label={label} help={help}>
-        <button onClick={() => navigate(`/phone?task=${task}`)} className="flex h-9 w-full items-center gap-2 rounded-[10px] border border-dashed border-line px-3 text-left text-[12.5px] text-fg-2 transition active:scale-[0.99]">
+        <button onClick={() => navigate(`/phone?task=${task}`)} className="clay-ghost flex h-9 w-full items-center gap-2 rounded-[10px] border border-dashed border-line px-3 text-left text-[12.5px] text-fg-2 hover:border-transparent">
           {task === 'text' ? <MessageSquare className="size-3.5 text-accent" /> : <ImageIcon className="size-3.5 text-accent" />}
           <span className="flex-1">None downloaded — get one</span>
           <span className="text-accent">→</span>
@@ -95,7 +95,7 @@ function OfflineCopy(): React.JSX.Element {
   return (
     <div className="space-y-3 rounded-2xl border border-line bg-white/[0.02] p-4">
       <div className="flex items-start gap-3">
-        <div className={cn('grid size-10 shrink-0 place-items-center rounded-xl', engaged ? 'bg-grad text-white' : 'border border-line bg-white/[0.04] text-fg-2')}>
+        <div className={cn('grid size-10 shrink-0 place-items-center rounded-xl', engaged ? 'clay-pressed glow-accent' : 'clay text-fg-2')}>
           <CloudOff className="size-4.5" />
         </div>
         <div className="min-w-0 flex-1">
@@ -114,7 +114,7 @@ function OfflineCopy(): React.JSX.Element {
         {pending > 0 && (
           <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.25, ease }} className="overflow-hidden">
             <div className="flex items-center gap-2 rounded-xl border border-[color-mix(in_oklab,var(--accent)_35%,transparent)] bg-[color-mix(in_oklab,var(--accent)_8%,transparent)] px-3 py-2">
-              <RefreshCw className="size-3.5 text-accent" />
+              <RefreshCw className="size-3.5 text-accent drop-shadow-[0_0_4px_var(--glow-soft)]" />
               <span className="flex-1 text-[12px] font-medium">
                 {pending} change{pending === 1 ? '' : 's'} from this phone to sync
               </span>

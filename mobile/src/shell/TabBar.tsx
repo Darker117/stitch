@@ -1,79 +1,150 @@
-// Floating glass tab bar. The active tab's gradient chip glides between tabs.
+// The phone's navigation bar in the desktop dock's clay: four raised caps in a recessed milled capsule (the
+// current page pressed in, its icon lit) and, at the thumb's end, the dock's rings toggle. The toggle pops every
+// other page out above it (`MoreDock`) with the dock's accordion wave and morphs into an "X" (`dock-icons.tsx`).
+// Only the caps' shadows (CSS) and small transforms move; the bar itself never reflows.
+import type { ReactNode, RefObject } from 'react'
 import { useLocation, useNavigate } from 'react-router'
-import { AnimatePresence, motion } from 'motion/react'
-import { LayoutGrid } from 'lucide-react'
+import { AnimatePresence, MotionConfig, motion, type Variants } from 'motion/react'
+import { TOGGLE_BOUNCE } from '@/components/shell/dock'
+import { DockToggleIcon } from '@/components/shell/dock-icons'
 import { cn } from '@/lib/utils'
-import { spring } from '@/lib/motion'
-import { MORE, TABS } from './nav'
+import { spring, springSnappy } from '@/lib/motion'
+import { TABS, inMore } from './nav'
 import { tap } from './haptics'
 import { useKeyboard } from './insets'
 
-function TabButton({ label, icon, active, onClick }: { label: string; icon: React.ReactNode; active: boolean; onClick: () => void }): React.JSX.Element {
+/** A tap anywhere in the slot presses its cap (the label is part of the target). */
+const press: Variants = { rest: { scale: 1 }, tap: { scale: 0.9 } }
+
+function Slot({
+  label,
+  active,
+  onClick,
+  children,
+  capRef,
+  expanded,
+  labelKey
+}: {
+  label: string
+  active: boolean
+  onClick: () => void
+  children: ReactNode
+  capRef?: RefObject<HTMLSpanElement | null>
+  expanded?: boolean
+  labelKey?: string
+}): React.JSX.Element {
   return (
-    <button onClick={onClick} className="relative flex h-full flex-1 flex-col items-center justify-center gap-1 outline-none min-[600px]:gap-1.5" aria-current={active ? 'page' : undefined}>
-      <span className="relative grid h-8 w-12 place-items-center min-[600px]:h-9 min-[600px]:w-14">
-        {active && (
-          <motion.span
-            layoutId="tab-active"
-            className="absolute inset-0 rounded-full bg-grad shadow-[0_6px_20px_-6px_color-mix(in_oklab,var(--accent)_85%,transparent)]"
-            transition={spring}
-          />
-        )}
-        <motion.span
-          className={cn('relative [&>svg]:size-[18px] min-[600px]:[&>svg]:size-[22px]', active ? 'text-white' : 'text-fg-2')}
-          animate={{ scale: active ? 1 : 0.94, y: active ? 0 : 1 }}
-          transition={spring}
+    <motion.button
+      onClick={onClick}
+      initial="rest"
+      animate="rest"
+      whileTap="tap"
+      aria-current={active && expanded === undefined ? 'page' : undefined}
+      aria-expanded={expanded}
+      aria-label={expanded === undefined ? undefined : label}
+      className="phone-slot relative flex h-full min-w-0 flex-1 flex-col items-center justify-center gap-[3px] outline-none min-[600px]:gap-1"
+    >
+      <motion.span variants={press} transition={springSnappy} className="grid place-items-center">
+        <span
+          ref={capRef}
+          data-on={active ? 'true' : undefined}
+          className={cn(
+            'phone-cap clay-btn grid size-9 place-items-center rounded-full min-[600px]:size-[42px] [&>svg]:size-[18px] min-[600px]:[&>svg]:size-[21px]',
+            active ? 'text-accent' : expanded !== undefined ? 'text-[color-mix(in_oklab,var(--fg)_82%,var(--fg-2))]' : 'text-fg-2'
+          )}
         >
-          {icon}
-        </motion.span>
+          {children}
+        </span>
+      </motion.span>
+      <span className="relative h-[13px] w-full min-[600px]:h-[15px]">
+        <AnimatePresence initial={false}>
+          <motion.span
+            key={labelKey ?? label}
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.18 }}
+            className={cn(
+              'absolute inset-x-0 text-center text-[10.5px] leading-[13px] font-semibold tracking-wide transition-[color,text-shadow] duration-300 min-[600px]:text-[12px] min-[600px]:leading-[15px]',
+              active ? 'text-accent [text-shadow:0_0_10px_var(--glow-soft)]' : 'text-fg-2'
+            )}
+          >
+            {label}
+          </motion.span>
+        </AnimatePresence>
       </span>
-      <span className={cn('text-[10.5px] font-semibold tracking-wide transition-colors duration-300 min-[600px]:text-[12px]', active ? 'text-fg' : 'text-fg-2')}>{label}</span>
-    </button>
+    </motion.button>
   )
 }
 
-export function TabBar({ onMore, moreOpen, hidden }: { onMore: () => void; moreOpen: boolean; hidden?: boolean }): React.JSX.Element {
+export function TabBar({
+  onMore,
+  moreOpen,
+  hidden,
+  toggleRef
+}: {
+  onMore: () => void
+  moreOpen: boolean
+  hidden?: boolean
+  /** The toggle's cap: `MoreDock` pops out of it. */
+  toggleRef: RefObject<HTMLSpanElement | null>
+}): React.JSX.Element {
   const { pathname } = useLocation()
   const navigate = useNavigate()
   const keyboard = useKeyboard((s) => s.open)
-  const inMore = MORE.some((m) => m.match(pathname))
+  const elsewhere = inMore(pathname)
   return (
-    <AnimatePresence initial={false}>
-      {!keyboard && !hidden && (
-        <motion.nav
-          key="tabbar"
-          initial={{ y: 90, opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
-          exit={{ y: 90, opacity: 0 }}
-          transition={spring}
-          className="relative z-30 shrink-0 px-3 pt-1.5 pb-[calc(var(--sab)+8px)] min-[600px]:pb-[calc(var(--sab)+14px)]"
-        >
-          {/* Tablets: a centred bar with bigger icons instead of one stretched edge to edge. */}
-          <div className="glass-strong hairline flex h-[var(--tabbar)] items-stretch rounded-[24px] px-1 shadow-[0_18px_50px_-18px_rgb(0_0_0/0.9)] min-[600px]:mx-auto min-[600px]:max-w-[640px] min-[600px]:rounded-[28px] min-[600px]:px-2">
-            {TABS.map((t) => (
-              <TabButton
-                key={t.to}
-                label={t.label}
-                icon={t.icon}
-                active={!moreOpen && t.match(pathname)}
+    <MotionConfig reducedMotion="user">
+      <AnimatePresence initial={false}>
+        {!keyboard && !hidden && (
+          <motion.nav
+            key="tabbar"
+            aria-label="Main navigation"
+            initial={{ y: 90, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            exit={{ y: 90, opacity: 0 }}
+            transition={spring}
+            // Above MoreDock's scrim (z-35): the toggle stays in reach to close it, and the tabs to jump.
+            className="relative z-40 shrink-0 px-3 pt-1.5 pb-[calc(var(--sab)+8px)] min-[600px]:pb-[calc(var(--sab)+14px)]"
+          >
+            {/* Tablets: a centred bar with bigger caps instead of one stretched edge to edge. */}
+            <div className="phone-well flex h-[var(--tabbar)] items-stretch rounded-full px-1.5 min-[600px]:mx-auto min-[600px]:max-w-[640px] min-[600px]:px-3">
+              {TABS.map((t) => {
+                const active = t.match(pathname)
+                return (
+                  <Slot
+                    key={t.to}
+                    label={t.label}
+                    active={active}
+                    onClick={() => {
+                      tap()
+                      if (moreOpen) onMore()
+                      if (!active) navigate(t.to)
+                    }}
+                  >
+                    {t.icon}
+                  </Slot>
+                )
+              })}
+              <Slot
+                label={moreOpen ? 'Close' : 'More'}
+                labelKey={moreOpen ? 'close' : 'more'}
+                active={!moreOpen && elsewhere}
+                expanded={moreOpen}
+                capRef={toggleRef}
                 onClick={() => {
                   tap()
-                  if (!t.match(pathname)) navigate(t.to)
+                  onMore()
                 }}
-              />
-            ))}
-            <TabButton
-              label="More"
-              icon={<LayoutGrid />}
-              active={moreOpen || inMore}
-              onClick={() => {
-                tap()
-                onMore()
-              }}
-            />
-          </div>
-        </motion.nav>
-      )}
-    </AnimatePresence>
+              >
+                <motion.span className="grid min-[600px]:scale-[1.12]" initial={false} animate={moreOpen ? 'open' : 'closed'} variants={TOGGLE_BOUNCE.variants} transition={TOGGLE_BOUNCE.transition}>
+                  <DockToggleIcon open={moreOpen} size={22} />
+                </motion.span>
+              </Slot>
+            </div>
+          </motion.nav>
+        )}
+      </AnimatePresence>
+    </MotionConfig>
   )
 }

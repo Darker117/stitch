@@ -6,7 +6,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { Check, ChevronUp, Layers } from 'lucide-react'
 import { AssetLightbox } from '@/components/media'
 import { JobRow } from '@/components/shell/job-tray'
-import { ProgressRing } from '@/components/ui/misc'
+import { Loader, ProgressRing } from '@/components/ui/misc'
 import { fileUrl } from '@/lib/api'
 import { ease, spring } from '@/lib/motion'
 import { useCollection } from '@/stores/db'
@@ -75,15 +75,17 @@ export function JobDock({ floating }: { floating?: boolean }): React.JSX.Element
               }}
               className="glass-strong hairline relative mt-1.5 flex h-[54px] w-full items-center gap-3 overflow-hidden rounded-[18px] pr-3 pl-2 text-left shadow-[0_14px_40px_-16px_rgb(0_0_0/0.9)]"
             >
-              <div className="relative size-10 shrink-0 overflow-hidden rounded-xl bg-white/[0.05] ring-1 ring-line">
+              <div className="milled relative size-10 shrink-0 overflow-hidden rounded-xl">
                 {running?.preview ? (
                   <img src={running.preview} className="size-full object-cover" />
                 ) : doneAsset?.kind === 'image' ? (
                   <img src={fileUrl(doneAsset.path)} className="size-full object-cover" />
                 ) : running ? (
-                  <div className="shimmer size-full" />
+                  <div className="shimmer grid size-full place-items-center">
+                    <Loader size={22} />
+                  </div>
                 ) : (
-                  <div className="grid size-full place-items-center text-success">
+                  <div className="grid size-full place-items-center text-success drop-shadow-[0_0_5px_color-mix(in_oklab,var(--success)_60%,transparent)]">
                     <Check className="size-4" />
                   </div>
                 )}
@@ -105,7 +107,7 @@ export function JobDock({ floating }: { floating?: boolean }): React.JSX.Element
               </div>
               {running ? <ProgressRing value={pct} size={26} /> : <ChevronUp className="size-4 text-fg-3" />}
               {running && (
-                <motion.div className="absolute inset-x-0 bottom-0 h-[2px] origin-left bg-grad" animate={{ scaleX: pct ?? 0.05 }} transition={spring} />
+                <motion.div className="absolute inset-x-0 bottom-0 h-[2px] origin-left bg-[image:var(--liquid)] shadow-[0_0_8px_var(--glow)]" animate={{ scaleX: pct ?? 0.05 }} transition={spring} />
               )}
             </motion.button>
           </motion.div>
@@ -117,9 +119,9 @@ export function JobDock({ floating }: { floating?: boolean }): React.JSX.Element
         onClose={() => setOpen(false)}
         title={
           <div className="flex items-center gap-2">
-            <Layers className="size-4 text-accent" /> Generations
+            <Layers className="size-4 text-accent drop-shadow-[0_0_5px_var(--glow-soft)]" /> Generations
             {recent.length > 0 && (
-              <button onClick={() => void clear()} className="ml-auto text-[12px] font-medium text-fg-3">
+              <button onClick={() => void clear()} className="clay-ghost ml-auto rounded-lg px-2 py-1 text-[12px] font-medium text-fg-3">
                 Clear finished
               </button>
             )}

@@ -5,6 +5,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { Pause, Play } from 'lucide-react'
 import { cn, formatDuration } from '@/lib/utils'
 import { springSnappy } from '@/lib/motion'
+import { micStream } from '@/lib/audio-devices'
 
 // ─── Peaks ───────────────────────────────────────────────────────────────────
 
@@ -540,7 +541,7 @@ export function useRecorder(maxSeconds = 30): Recorder {
   const start = useCallback(async () => {
     setError(undefined)
     try {
-      const s = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: false } })
+      const s = await micStream({ channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: false })
       stream.current = s
       const ctx = audioCtx()
       if (ctx.state === 'suspended') await ctx.resume()

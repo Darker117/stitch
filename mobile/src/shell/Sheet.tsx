@@ -62,7 +62,7 @@ export function Sheet({
             onDragEnd={onDragEnd}
           >
             <div className="flex shrink-0 touch-none flex-col items-center pt-2.5 pb-1" onPointerDown={(e) => drag.start(e)}>
-              <div className="h-1 w-10 rounded-full bg-white/20" />
+              <div className="milled h-1.5 w-11 rounded-full" />
               {title && <div className="mt-3 w-full px-5 text-[15px] font-semibold">{title}</div>}
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>

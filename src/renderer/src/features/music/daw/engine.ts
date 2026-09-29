@@ -14,6 +14,7 @@ import type { DawEngineApi, FxInstance, FxTarget, InstrumentInstance } from './c
 import { fxRegistry, instruments } from './fx/registry'
 import { useDaw } from './store'
 import { setStudioSettings, useStudioSettings } from './settings'
+import { audioInput, audioOutput, micStream, onAudioOutput } from '@/lib/audio-devices'
 import { barSec, beatSec, chooseTake, clipEnd, overlaps, projectEnd } from './model'
 import { click, clipSource, disposeChain, isSilenced, laneFor, makeChain, midiEvents, peakOf, scheduleAudioClip, scheduleLane, wireFx, type Chain, type NoteEvent, type Pass, type Scheduled } from './graph'
 
@@ -28,7 +29,8 @@ function context(): AudioContext {
   ctx = new AudioContext({ latencyHint: s.latency })
   metroBus = ctx.createGain()
   metroBus.connect(ctx.destination)
-  if (s.outputDevice) void applySink(s.outputDevice)
+  const out = s.outputDevice || audioOutput()
+  if (out) void applySink(out)
   return ctx
 }
 
@@ -614,10 +616,17 @@ function attach(): void {
     }
     if (s.transport.metronome !== prev.transport.metronome && session) requestRestart()
   })
-  unsubSettings = useStudioSettings.subscribe((s, prev) => {
-    if (s.outputDevice !== prev.outputDevice) void applySink(s.outputDevice)
+  const offApp = onAudioOutput((id) => {
+    if (!useStudioSettings.getState().outputDevice) void applySink(id)
+  })
+  const offStudio = useStudioSettings.subscribe((s, prev) => {
+    if (s.outputDevice !== prev.outputDevice) void applySink(s.outputDevice || audioOutput())
     if (s.latency !== prev.latency) void rebuildContext()
   })
+  unsubSettings = () => {
+    offApp()
+    offStudio()
+  }
 }
 
 function detach(): void {
@@ -682,9 +691,7 @@ async function toggleRecord(): Promise<void> {
   const settings = useStudioSettings.getState()
   let stream: MediaStream
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { deviceId: settings.inputDevice ? { exact: settings.inputDevice } : undefined, echoCancellation: false, noiseSuppression: false, autoGainControl: false }
-    })
+    stream = await micStream({ echoCancellation: false, noiseSuppression: false, autoGainControl: false }, settings.inputDevice || audioInput())
   } catch (err) {
     toast.error('No microphone', errorText(err).includes('Requested device not found') || errorText(err).includes('NotFound') ? 'Connect a microphone (or pick one in Studio settings) to record.' : errorText(err))
     return

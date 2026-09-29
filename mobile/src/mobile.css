@@ -15,13 +15,13 @@
   /* No window title bar on a phone; pages that pad for it get the status bar instead. */
   --titlebar: var(--sat);
   --topbar: 52px;
-  --tabbar: 62px;
+  --tabbar: 64px;
 }
 /* Tablets: roomier chrome (the shell's `min-[600px]:` variants size icons to match). */
 @media (min-width: 600px) {
   :root {
     --topbar: 60px;
-    --tabbar: 70px;
+    --tabbar: 74px;
   }
 }
 
@@ -80,6 +80,76 @@ html[data-phone] .overflow-y-auto,
 html[data-phone] .overflow-auto {
   -webkit-overflow-scrolling: touch;
   overscroll-behavior-y: contain;
+}
+
+/* Touch screens keep :hover on whatever was tapped last; clay shouldn't stay lifted (or a ghost slab raised)
+   after the finger is gone. Pressed (:active) and latched (on / open) looks are untouched. */
+@media (hover: none) {
+  html[data-phone] .clay-btn:hover:not(:active):not([data-on='true']):not([data-state='open']) {
+    box-shadow: var(--clay-shadow);
+    filter: none;
+  }
+  html[data-phone] .clay-ghost:hover:not(:active):not([data-on='true']):not([data-state='open'])::before {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+}
+
+/* ── Clay navigation (TabBar, MoreDock, top bar) ──────────────────────────
+   The desktop dock's look (`components/shell/dock-style.tsx`) from the kit's tokens: raised clay caps in a
+   recessed milled capsule; the current place is pressed in and lit. */
+.phone-well {
+  background-color: var(--milled);
+  box-shadow: var(--milled-shadow), var(--shadow-pop);
+}
+/* A status LED on a cap's shoulder (the dock's `.sd-led`). */
+.phone-led {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  background: color-mix(in oklab, var(--fg-3) 70%, black);
+  box-shadow: 0 0 0 1.5px var(--clay-top);
+}
+.phone-led[data-state='online'] {
+  background: var(--success);
+  box-shadow: 0 0 0 1.5px var(--clay-top), 0 0 7px color-mix(in oklab, var(--success) 85%, transparent);
+}
+.phone-led[data-state='warn'] {
+  background: var(--warning);
+  box-shadow: 0 0 0 1.5px var(--clay-top), 0 0 7px color-mix(in oklab, var(--warning) 80%, transparent);
+  animation: phone-breathe 2.4s ease-in-out infinite;
+}
+.phone-led[data-state='accent'] {
+  background: var(--accent);
+  box-shadow: 0 0 0 1.5px var(--clay-top), 0 0 8px var(--glow);
+  animation: phone-breathe 2.4s ease-in-out infinite;
+}
+@keyframes phone-breathe {
+  50% {
+    opacity: 0.55;
+  }
+}
+/* A clay cap's icon lights up (glows) while the cap is pressed in as the current place / playing. */
+.phone-cap > svg {
+  stroke-width: 1.8;
+  transition: filter 0.3s var(--ease-clay);
+}
+.phone-cap[data-on='true'] svg {
+  filter: drop-shadow(0 0 5px var(--glow)) drop-shadow(0 0 1px var(--glow));
+}
+/* A tab / menu slot is one touch target: pressing its label presses its cap too. */
+.phone-slot:active .clay-btn {
+  background-image: var(--clay-sunk);
+  box-shadow: var(--clay-pressed);
+  filter: none;
+}
+/* MoreDock folded away: inert, and hidden once the fold has played (the desktop dock's `.sd-scroll[inert]`). */
+.phone-pop[inert] > * {
+  visibility: hidden;
+  transition: visibility 0s linear 0.4s;
 }
 
 /* Pressed state for tappable rows (no hover on touch). */

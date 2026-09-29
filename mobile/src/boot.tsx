@@ -9,14 +9,17 @@ import { Network } from '@capacitor/network'
 import { App, immersiveRoutes, shellRoutes } from '@/App'
 import { LogoMark } from '@/components/shell/logo'
 import { Toaster } from '@/components/shell/toaster'
+import { Loader } from '@/components/ui/loader'
 import { TooltipProvider } from '@/components/ui/overlay'
 import { invoke } from '@/lib/api'
+import { installAudioOutput } from '@/lib/audio-devices'
 import { ease } from '@/lib/motion'
 import { reloadLoaded } from '@/stores/db'
 import { useGen } from '@/stores/gen'
 import { useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
 import { link, useLink } from './bridge/connection'
+import { installVoiceRelay } from './bridge/voice'
 import { loadPairing, type Pairing } from './bridge/pairing'
 import { installSystem } from './bridge/system'
 import { installDevice } from './device'
@@ -41,11 +44,15 @@ async function resync(): Promise<void> {
 function Splash(): React.JSX.Element {
   return (
     <motion.div key="splash" className="grid h-full place-items-center" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, scale: 1.04, filter: 'blur(6px)' }} transition={{ duration: 0.45, ease }}>
-      <div className="relative">
-        <motion.div className="absolute inset-0 rounded-full bg-grad blur-2xl" animate={{ opacity: [0.3, 0.65, 0.3], scale: [0.85, 1.1, 0.85] }} transition={{ duration: 2.4, repeat: Infinity, ease: 'easeInOut' }} />
-        <motion.div animate={{ scale: [1, 1.04, 1] }} transition={{ duration: 2.4, repeat: Infinity, ease: 'easeInOut' }}>
-          <LogoMark size={72} className="relative" />
-        </motion.div>
+      <div className="flex flex-col items-center gap-10">
+        <div className="relative">
+          <motion.div className="absolute inset-0 rounded-full bg-grad blur-2xl" animate={{ opacity: [0.3, 0.65, 0.3], scale: [0.85, 1.1, 0.85] }} transition={{ duration: 2.4, repeat: Infinity, ease: 'easeInOut' }} />
+          <motion.div animate={{ scale: [1, 1.04, 1] }} transition={{ duration: 2.4, repeat: Infinity, ease: 'easeInOut' }}>
+            <LogoMark size={72} className="relative" />
+          </motion.div>
+        </div>
+        {/* Connecting to the PC: the app's loader. */}
+        <Loader size={40} label="Connecting to your PC" />
       </div>
     </motion.div>
   )
@@ -172,6 +179,8 @@ function Root({ initial }: { initial: Pairing | null }): React.JSX.Element {
 
 export async function boot(): Promise<void> {
   installSystem()
+  installVoiceRelay()
+  installAudioOutput()
   installDevice()
   installStudioSync()
   installBackButton()

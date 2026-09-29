@@ -5,7 +5,7 @@ import { useId } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { AlertTriangle, BookOpen, Check, Code2, Laptop, MessageSquare, RefreshCw, ScanFace, ScrollText, Smartphone } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Badge, Spinner } from '@/components/ui/misc'
+import { Badge, Loader } from '@/components/ui/misc'
 import { cn, timeAgo } from '@/lib/utils'
 import { rise, spring, stagger } from '@/lib/motion'
 import { Sheet } from '@mobile/shell/Sheet'
@@ -62,7 +62,13 @@ function Choice({ item, disabled }: { item: SyncItem; disabled: boolean }): Reac
   const id = useId()
   const opts = options(item)
   return (
-    <div className={cn('grid gap-1 rounded-xl border border-line bg-white/[0.03] p-1', opts.length === 3 ? 'grid-cols-3' : 'grid-cols-2', !item.choice && item.ask && 'border-[color-mix(in_oklab,var(--warning)_40%,transparent)]')}>
+    <div
+      className={cn(
+        'milled grid gap-1 rounded-xl p-1 transition-shadow duration-300',
+        opts.length === 3 ? 'grid-cols-3' : 'grid-cols-2',
+        !item.choice && item.ask && 'shadow-[var(--milled-shadow),0_0_0_1px_color-mix(in_oklab,var(--warning)_45%,transparent)]'
+      )}
+    >
       {opts.map((o) => {
         const on = item.choice === o.value
         return (
@@ -73,9 +79,9 @@ function Choice({ item, disabled }: { item: SyncItem; disabled: boolean }): Reac
               tap()
               choose(item.key, o.value)
             }}
-            className={cn('relative h-8 rounded-lg px-1.5 text-[11.5px] font-semibold transition-colors duration-200 disabled:opacity-60', on ? 'text-white' : 'text-fg-2 active:text-fg')}
+            className={cn('relative h-8 rounded-lg px-1.5 text-[11.5px] font-semibold transition-[color,text-shadow] duration-200 disabled:opacity-60', on ? 'glow-accent' : 'text-fg-2 active:text-fg')}
           >
-            {on && <motion.span layoutId={`choice-${id}`} className="absolute inset-0 rounded-lg bg-grad shadow-[0_6px_16px_-8px_var(--accent)]" transition={spring} />}
+            {on && <motion.span layoutId={`choice-${id}`} className="clay absolute inset-0 rounded-lg" transition={spring} />}
             <span className="relative truncate">{o.label}</span>
           </button>
         )
@@ -86,7 +92,7 @@ function Choice({ item, disabled }: { item: SyncItem; disabled: boolean }): Reac
 
 function Side({ icon, label, at, preview, missing }: { icon: React.ReactNode; label: string; at: number; preview: string; missing?: string }): React.JSX.Element {
   return (
-    <div className="min-w-0 rounded-xl border border-line bg-white/[0.025] px-2.5 py-2">
+    <div className="milled min-w-0 rounded-xl px-2.5 py-2">
       <div className="flex items-center gap-1.5 text-[10.5px] font-semibold tracking-wide text-fg-3 uppercase [&>svg]:size-3">
         {icon}
         <span className="truncate">{label}</span>
@@ -104,7 +110,7 @@ function Row({ item, busy }: { item: SyncItem; busy: boolean }): React.JSX.Eleme
   return (
     <motion.div variants={rise} layout className={cn('rounded-2xl border p-3', item.status === 'error' ? 'border-danger/30 bg-danger/[0.05]' : 'border-line bg-white/[0.03]')}>
       <div className="flex items-center gap-2.5">
-        <span className="grid size-8 shrink-0 place-items-center rounded-xl border border-line bg-white/[0.05] text-fg-2 [&>svg]:size-4">{ICON[item.col]}</span>
+        <span className="clay grid size-8 shrink-0 place-items-center rounded-xl text-fg-2 [&>svg]:size-4">{ICON[item.col]}</span>
         <div className="min-w-0 flex-1">
           <div className="truncate text-[13.5px] font-semibold">{item.title}</div>
           <div className="mt-0.5 flex items-center gap-1.5">
@@ -118,10 +124,10 @@ function Row({ item, busy }: { item: SyncItem; busy: boolean }): React.JSX.Eleme
         <AnimatePresence mode="wait" initial={false}>
           {item.status === 'working' ? (
             <motion.span key="w" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-              <Spinner className="size-4 text-accent" />
+              <Loader size={18} label="Syncing" />
             </motion.span>
           ) : item.status === 'done' ? (
-            <motion.span key="d" initial={{ scale: 0.5, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring} className="grid size-6 place-items-center rounded-full bg-success/15 text-success">
+            <motion.span key="d" initial={{ scale: 0.5, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring} className="grid size-6 place-items-center rounded-full bg-success/15 text-success drop-shadow-[0_0_5px_color-mix(in_oklab,var(--success)_55%,transparent)]">
               <Check className="size-3.5" />
             </motion.span>
           ) : null}
@@ -159,7 +165,7 @@ export function SyncSheet(): React.JSX.Element {
       <div className="flex min-h-full flex-col">
         <div className="px-5 pt-1 pb-3">
           <div className="flex items-center gap-3">
-            <div className="grid size-11 shrink-0 place-items-center rounded-2xl bg-grad text-white shadow-[0_10px_30px_-10px_var(--accent)]">
+            <div className="clay-pressed glow-accent grid size-11 shrink-0 place-items-center rounded-2xl">
               <RefreshCw className="size-5" />
             </div>
             <div className="min-w-0">

@@ -5,7 +5,7 @@ import { ChevronLeft, ChevronRight, File, Folder, HardDrive } from 'lucide-react
 import type { RemoteDirListing } from '@shared/ipc'
 import { errorText, invoke } from '@/lib/api'
 import { ease } from '@/lib/motion'
-import { Button } from '@/components/ui/button'
+import { Button, IconButton } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/misc'
 import { useFolderPicker } from '@mobile/bridge/system'
 import { Sheet } from './Sheet'
@@ -46,14 +46,10 @@ export function FolderPickerSheet(): React.JSX.Element {
     <Sheet open={!!req} onClose={() => finish(null)} full title={req?.title ?? 'Choose a folder on your PC'}>
       <div className="flex h-full flex-col">
         <div className="flex items-center gap-2 px-4 pt-3 pb-2">
-          <button
-            disabled={!listing?.path}
-            onClick={() => void load(listing?.parent ?? undefined)}
-            className="grid size-9 shrink-0 place-items-center rounded-xl border border-line bg-white/[0.04] text-fg-2 disabled:opacity-30"
-          >
+          <IconButton label="Up one folder" variant="secondary" size="lg" className="size-9 rounded-xl" disabled={!listing?.path} onClick={() => void load(listing?.parent ?? undefined)}>
             <ChevronLeft className="size-4" />
-          </button>
-          <div className="min-w-0 flex-1 truncate rounded-xl border border-line bg-white/[0.03] px-3 py-2 font-mono text-[11.5px] text-fg-2" dir="rtl">
+          </IconButton>
+          <div className="milled min-w-0 flex-1 truncate rounded-xl px-3 py-2 font-mono text-[11.5px] text-fg-2" dir="rtl">
             {listing?.path ?? 'This PC'}
           </div>
           {busy && <Spinner className="size-4" />}
@@ -69,9 +65,9 @@ export function FolderPickerSheet(): React.JSX.Element {
                     tap()
                     void load(d.path)
                   }}
-                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[13px] active:bg-white/[0.06]"
+                  className="clay-ghost flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[13px]"
                 >
-                  {listing?.path ? <Folder className="size-4 shrink-0 text-accent" /> : <HardDrive className="size-4 shrink-0 text-accent" />}
+                  {listing?.path ? <Folder className="size-4 shrink-0 text-accent drop-shadow-[0_0_4px_var(--glow-soft)]" /> : <HardDrive className="size-4 shrink-0 text-accent drop-shadow-[0_0_4px_var(--glow-soft)]" />}
                   <span className="min-w-0 flex-1 truncate">{d.name}</span>
                   <ChevronRight className="size-3.5 text-fg-3" />
                 </button>

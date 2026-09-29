@@ -51,6 +51,13 @@ function readMarker(): Marker | undefined {
 }
 
 let installing: VoiceChatStatus['installing']
+/** The voice chat server the last session got (the phone relay connects to it). */
+let upstream: { port: number; token: string } | undefined
+
+/** Where the voice chat server listens on this PC's loopback, once a session has started it. */
+export function realtimeUpstream(): { port: number; token: string } | undefined {
+  return upstream
+}
 let lastError: string | undefined
 
 function anyEngine(): boolean {
@@ -175,6 +182,7 @@ async function start(voice?: CharacterVoice): Promise<VoiceChatSession> {
   const body = (await res.json().catch(() => ({}))) as { port?: number; token?: string; error?: string }
   if (!res.ok || !body.port || !body.token) throw new Error(body.error ?? `The voice engine couldn't start voice chat (${res.status})`)
   const { tts, ...info } = v
+  upstream = { port: body.port, token: body.token }
   return { url: `ws://127.0.0.1:${body.port}/?token=${encodeURIComponent(body.token)}`, tts, voice: info }
 }
 

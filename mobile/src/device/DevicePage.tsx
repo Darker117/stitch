@@ -34,9 +34,9 @@ import {
 import type { Asset, GenJob } from '@shared/types'
 import { Page, PageHeader } from '@/components/shell/page'
 import { AssetLightbox, AssetThumb } from '@/components/media'
-import { Button, IconButton } from '@/components/ui/button'
+import { Button, Chip, IconButton } from '@/components/ui/button'
 import { Input, SearchField, Textarea } from '@/components/ui/input'
-import { Badge, EmptyState, ProgressRing, SectionTitle, Spinner } from '@/components/ui/misc'
+import { Badge, EmptyState, Loader, ProgressRing, SectionTitle, Spinner } from '@/components/ui/misc'
 import { Segmented, Switch, SwitchRow } from '@/components/ui/controls'
 import { Select } from '@/components/ui/overlay'
 import { errorText, fileUrl, invoke, streamLlm } from '@/lib/api'
@@ -98,13 +98,18 @@ function remember<T extends string>(key: string, value?: T): T | undefined {
 
 function ChipCard(): React.JSX.Element {
   const info = useDevice((s) => s.info)
-  if (!info) return <div className="shimmer h-[118px] rounded-2xl" />
+  if (!info)
+    return (
+      <div className="shimmer grid h-[118px] place-items-center rounded-2xl">
+        <Loader size={30} label="Reading this phone" />
+      </div>
+    )
   const chip = info.socName ?? info.soc ?? 'Unknown chip'
   return (
     <motion.div variants={rise} className="relative overflow-hidden rounded-2xl border border-line bg-white/[0.025] p-4">
       <div className="pointer-events-none absolute -top-16 -right-10 size-48 rounded-full bg-grad opacity-[0.14] blur-3xl" />
       <div className="relative flex items-center gap-3.5">
-        <div className="grid size-12 shrink-0 place-items-center rounded-2xl bg-grad text-white shadow-[0_10px_30px_-10px_var(--accent)]">
+        <div className="clay-pressed glow-accent grid size-12 shrink-0 place-items-center rounded-2xl">
           <Cpu className="size-5" />
         </div>
         <div className="min-w-0">
@@ -142,7 +147,7 @@ function DeviceOnlyCard(): React.JSX.Element {
   return (
     <motion.div variants={rise} className={cn('rounded-2xl border p-3.5 transition-colors duration-300', on ? 'border-[color-mix(in_oklab,var(--accent)_45%,transparent)] bg-[color-mix(in_oklab,var(--accent)_8%,transparent)]' : 'border-line bg-white/[0.02]')}>
       <label className="flex items-center gap-3">
-        <span className={cn('grid size-9 shrink-0 place-items-center rounded-xl transition-colors', on ? 'bg-grad text-white' : 'border border-line bg-white/[0.04] text-fg-2')}>
+        <span className={cn('grid size-9 shrink-0 place-items-center rounded-xl transition-[color,box-shadow] duration-300', on ? 'clay-pressed glow-accent' : 'clay text-fg-2')}>
           <Smartphone className="size-4" />
         </span>
         <span className="min-w-0 flex-1">
@@ -170,7 +175,7 @@ export function BackendPicker({ task, label = 'Run on' }: { task: DeviceTask; la
   return (
     <div>
       <div className="label-caps mb-2">{label}</div>
-      <div className="grid grid-cols-4 gap-1.5">
+      <div className="milled grid grid-cols-4 gap-1 rounded-2xl p-1">
         {BACKENDS.map((o) => {
           const available = o.id === 'auto' || backendAvailable(task, o.id)
           const note = o.id === 'auto' ? o.hint : (info?.backends[task]?.find((x) => x.id === o.id)?.note ?? o.hint)
@@ -183,11 +188,11 @@ export function BackendPicker({ task, label = 'Run on' }: { task: DeviceTask; la
                 tap()
                 void setPrefs({ backends: { ...useDevice.getState().prefs.backends, [task]: o.id } })
               }}
-              className={cn('relative flex flex-col items-center gap-1 rounded-xl border px-1 py-2.5 text-center transition-colors', active ? 'border-transparent text-fg' : 'border-line text-fg-2', !available && 'opacity-35')}
+              className={cn('relative flex flex-col items-center gap-1 rounded-xl px-1 py-2.5 text-center transition-colors duration-200', active ? 'text-fg' : 'text-fg-2', !available && 'opacity-35')}
               title={note}
             >
-              {active && <motion.span layoutId={`backend-${task}`} className="absolute inset-0 rounded-xl border border-[color-mix(in_oklab,var(--accent)_55%,transparent)] bg-[color-mix(in_oklab,var(--accent)_12%,transparent)]" transition={spring} />}
-              <span className={cn('relative [&>svg]:size-4', active && 'text-accent')}>{o.icon}</span>
+              {active && <motion.span layoutId={`backend-${task}`} className="clay absolute inset-0 rounded-xl" transition={spring} />}
+              <span className={cn('relative transition-[color,filter] duration-200 [&>svg]:size-4', active && 'glow-accent')}>{o.icon}</span>
               <span className="relative text-[12px] font-semibold">{o.label}</span>
               <span className="relative line-clamp-1 w-full px-0.5 text-[10px] text-fg-3">{available ? note : 'Not here'}</span>
             </button>
@@ -219,7 +224,14 @@ function ModelCard({ m, index }: { m: CatalogModel; index: number }): React.JSX.
       transition={{ duration: 0.4, ease, delay: Math.min(index, 12) * 0.035 }}
       className={cn('relative overflow-hidden rounded-2xl border p-3.5', ready ? 'border-line-strong bg-white/[0.045]' : 'border-line bg-white/[0.02]', !fit.ok && !ready && 'opacity-60')}
     >
-      {downloading && <motion.div className="absolute inset-y-0 left-0 bg-[color-mix(in_oklab,var(--accent)_10%,transparent)]" animate={{ width: `${Math.round((pct ?? 0) * 100)}%` }} transition={{ duration: 0.4, ease }} />}
+      {downloading && (
+        <motion.div
+          className="absolute inset-0 origin-left bg-[color-mix(in_oklab,var(--accent)_10%,transparent)]"
+          initial={{ scaleX: 0 }}
+          animate={{ scaleX: pct ?? 0 }}
+          transition={{ duration: 0.4, ease }}
+        />
+      )}
       <div className="relative flex items-start gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -315,21 +327,22 @@ function ModelCard({ m, index }: { m: CatalogModel; index: number }): React.JSX.
 
 type Variant = 'all' | 'standard' | 'abliterated' | 'uncensored'
 
+/** A filter: a clay chip, pressed in and lit while on (the kit's `Chip`). */
 function FilterChip({ active, onClick, children, count }: { active: boolean; onClick: () => void; children: React.ReactNode; count?: number }): React.JSX.Element {
   return (
-    <button
+    <Chip
+      active={active}
       onClick={() => {
         tap()
         onClick()
       }}
-      className={cn('relative flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[12px] font-medium whitespace-nowrap transition-colors duration-200', active ? 'border-transparent text-fg' : 'border-line text-fg-2')}
+      className="h-8 shrink-0 rounded-full px-3 whitespace-nowrap"
     >
-      {active && <motion.span layoutId={undefined} className="absolute inset-0 rounded-full border border-[color-mix(in_oklab,var(--accent)_45%,transparent)] bg-white/[0.08]" transition={spring} />}
-      <span className="relative flex items-center gap-1.5">
+      <span className="flex items-center gap-1.5">
         {children}
-        {count !== undefined && <span className="text-fg-3 tabular-nums">{count}</span>}
+        {count !== undefined && <span className="text-fg-3 tabular-nums [text-shadow:none]">{count}</span>}
       </span>
-    </button>
+    </Chip>
   )
 }
 
@@ -369,7 +382,7 @@ function ModelBrowser({ task }: { task: DeviceTask }): React.JSX.Element {
         )}
       </div>
       <SearchField value={q} onChange={setQ} placeholder={task === 'text' ? 'Search Qwen, Gemma, abliterated…' : task === 'image' ? 'Search realistic, anime, turbo…' : 'Search voices, languages…'} className="w-full" />
-      <div className="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-0.5 [scrollbar-width:none]">
+      <div className="-mx-4 flex gap-1.5 overflow-x-auto px-4 py-1 [scrollbar-width:none]">
         <FilterChip active={hw === 'all'} onClick={() => setHw('all')} count={inScope.length}>
           All hardware
         </FilterChip>
@@ -384,7 +397,7 @@ function ModelBrowser({ task }: { task: DeviceTask }): React.JSX.Element {
         })}
       </div>
       {variants.length > 1 && (
-        <div className="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-0.5 [scrollbar-width:none]">
+        <div className="-mx-4 flex gap-1.5 overflow-x-auto px-4 py-1 [scrollbar-width:none]">
           <FilterChip active={variant === 'all'} onClick={() => setVariant('all')}>
             Any
           </FilterChip>
@@ -398,7 +411,9 @@ function ModelBrowser({ task }: { task: DeviceTask }): React.JSX.Element {
 
       {!ready ? (
         <div className="space-y-2">
-          <div className="shimmer h-24 rounded-2xl" />
+          <div className="shimmer grid h-24 place-items-center rounded-2xl">
+            <Loader size={28} label="Loading models" />
+          </div>
           <div className="shimmer h-24 rounded-2xl" />
         </div>
       ) : (
@@ -526,7 +541,7 @@ function AddModelSheet({ open, onClose, task: initial }: { open: boolean; onClos
                 <div className="truncate text-[12.5px] font-semibold">{result.title}</div>
                 {result.note && <div className="text-[12px] text-fg-3">{result.note}</div>}
                 {result.options.map((o) => (
-                  <motion.button key={o.key} variants={rise} onClick={() => void add(o.model)} className="flex w-full items-center gap-3 rounded-xl border border-line bg-white/[0.03] px-3 py-2.5 text-left transition active:scale-[0.99]">
+                  <motion.button key={o.key} variants={rise} whileTap={{ scale: 0.98 }} onClick={() => void add(o.model)} className="clay-btn flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left">
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[13px] font-medium">{o.label}</div>
                       <div className="mt-1 flex flex-wrap gap-1">
@@ -537,7 +552,7 @@ function AddModelSheet({ open, onClose, task: initial }: { open: boolean; onClos
                       </div>
                     </div>
                     <span className="shrink-0 text-[12px] text-fg-2 tabular-nums">{o.sizeBytes ? sizeText(o.sizeBytes) : '—'}</span>
-                    <Download className="size-4 shrink-0 text-accent" />
+                    <Download className="size-4 shrink-0 text-accent drop-shadow-[0_0_4px_var(--glow-soft)]" />
                   </motion.button>
                 ))}
               </motion.div>
@@ -611,7 +626,7 @@ function TryText(): React.JSX.Element {
       <AnimatePresence>
         {(out || busy) && (
           <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.3, ease }} className="overflow-hidden">
-            <div className="selectable rounded-xl border border-line bg-white/[0.03] p-3 font-serif text-[13.5px] leading-relaxed whitespace-pre-wrap">{out || <Spinner className="size-4" />}</div>
+            <div className="selectable milled rounded-xl p-3 font-serif text-[13.5px] leading-relaxed whitespace-pre-wrap">{out || <Loader size={22} label="Thinking" />}</div>
           </motion.div>
         )}
       </AnimatePresence>
@@ -628,11 +643,11 @@ function PhoneResult({ job, onOpen }: { job: GenJob; onOpen: (id: string) => voi
   const pct = job.progress?.max ? job.progress.value / job.progress.max : undefined
   if (asset) return <AssetThumb asset={asset} className="aspect-square" onClick={() => onOpen(asset.id)} />
   return (
-    <div className="relative aspect-square overflow-hidden rounded-xl border border-line bg-white/[0.03]">
-      {job.preview ? <img src={job.preview} className="absolute inset-0 size-full object-cover" /> : busy ? <div className="sheen absolute inset-0" /> : null}
+    <div className="milled relative aspect-square overflow-hidden rounded-xl">
+      {job.preview ? <img src={job.preview} className="absolute inset-0 size-full object-cover" /> : busy ? <div className="shimmer absolute inset-0" /> : null}
       {busy && (
         <div className="absolute inset-0 grid place-items-center bg-black/25">
-          <ProgressRing value={pct} size={30} />
+          {pct !== undefined ? <ProgressRing value={pct} size={30} /> : <Loader size={30} label="Painting" />}
         </div>
       )}
       {job.status === 'error' && !job.preview && <div className="absolute inset-0 grid place-items-center p-2 text-center text-[10.5px] leading-snug text-danger">{job.error}</div>}
@@ -743,9 +758,9 @@ function VoiceStudio(): React.JSX.Element {
             exit={{ opacity: 0 }}
             transition={spring}
             onClick={() => play(c)}
-            className="flex w-full items-center gap-3 rounded-xl border border-line bg-white/[0.03] px-3 py-2.5 text-left active:scale-[0.99]"
+            className="phone-slot flex w-full items-center gap-3 rounded-xl border border-line bg-white/[0.03] px-3 py-2.5 text-left"
           >
-            <span className={cn('grid size-8 shrink-0 place-items-center rounded-full transition-colors', playing === c.id ? 'bg-grad text-white' : 'bg-white/[0.07] text-fg-2')}>
+            <span data-on={playing === c.id ? 'true' : undefined} className={cn('phone-cap clay-btn grid size-8 shrink-0 place-items-center rounded-full', playing === c.id ? 'text-accent' : 'text-fg-2')}>
               {playing === c.id ? <Pause className="size-3.5" /> : <Play className="size-3.5 fill-current" />}
             </span>
             <span className="min-w-0 flex-1">
@@ -834,7 +849,7 @@ export function DevicePage(): React.JSX.Element {
           <motion.div key={task} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.28, ease }} className="space-y-5">
             <div className="glass hairline space-y-2.5 rounded-2xl p-3.5">
               <div className="flex items-center gap-2">
-                <span className="grid size-7 place-items-center rounded-lg bg-grad text-white [&>svg]:size-3.5">{TASKS.find((t) => t.value === task)!.icon}</span>
+                <span className="clay-pressed glow-accent grid size-7 place-items-center rounded-lg [&>svg]:size-3.5">{TASKS.find((t) => t.value === task)!.icon}</span>
                 <span className="text-[13.5px] font-semibold">{studio}</span>
               </div>
               {task === 'text' && <TryText />}

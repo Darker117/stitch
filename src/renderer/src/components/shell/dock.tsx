@@ -6,7 +6,8 @@
 // Only transforms, opacity and the well's clip move, and pages never reflow: the gutter the dock lives in is the same
 // width in both states.
 //
-// The phone keeps the drawer sidebar (`sidebar.tsx`); both read the same nav lists and chat list from there.
+// The phone app has its own take on it (`mobile/src/shell/TabBar.tsx` + `MoreDock.tsx`: a clay tab bar whose
+// rings toggle pops the other pages out with this same wave); both read the nav lists and chat list from `sidebar.tsx`.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 import { AnimatePresence, MotionConfig, animate, motion, useMotionValue, useTransform, type Transition, type Variants } from 'motion/react'
@@ -132,7 +133,10 @@ function DockTip(): React.JSX.Element {
 
 // ─── Pop-out choreography ───────────────────────────────────────────────────
 
-interface SlotPos {
+// Exported for the phone app's navigation (`mobile/src/shell/MoreDock.tsx`), which pops its menu out of the same
+// toggle with the same wave.
+
+export interface SlotPos {
   /** Distance of the slot's centre above the toggle's centre (px): where it flies from / back to. */
   d: number
   /** Order from the toggle (0 = nearest), for the stagger. */
@@ -140,12 +144,18 @@ interface SlotPos {
 }
 
 /** The unfold spring, shared by the buttons' travel and the well's opening so the capsule rides with them. */
-const UNFOLD = { type: 'spring', stiffness: 250, damping: 26, mass: 1 } as const
+export const UNFOLD = { type: 'spring', stiffness: 250, damping: 26, mass: 1 } as const
 const SLIDE = { type: 'spring', stiffness: 420, damping: 36 } as const
 /** Folding back: quick off the mark, all together (the well uses it too). */
-const FOLD = { duration: 0.3, ease: [0.36, 0, 0.2, 1] } as const
+export const FOLD = { duration: 0.3, ease: [0.36, 0, 0.2, 1] } as const
 
-const slotVariants: Variants = {
+/** The toggle's squash-and-bounce when it's pressed (open / closed). */
+export const TOGGLE_BOUNCE = {
+  variants: { open: { scale: [null, 0.88, 1.05, 1] }, closed: { scale: [null, 0.86, 1.04, 1] } } as Variants,
+  transition: { duration: 0.5, times: [0, 0.18, 0.55, 1], ease: 'easeOut' } as Transition
+}
+
+export const slotVariants: Variants = {
   // Closing: everything is sucked back into the toggle at once, shrinking and fading on the way.
   hidden: ({ d }: SlotPos) => ({
     y: d,
@@ -494,13 +504,7 @@ function Toggle({ open, onToggle, col }: { open: boolean; onToggle: () => void; 
     if (t?.id === 'toggle') useTip.getState().show({ ...t, label })
   }, [label])
   return (
-    <motion.div
-      className="sd-slot"
-      initial={false}
-      animate={open ? 'open' : 'closed'}
-      variants={{ open: { scale: [null, 0.88, 1.05, 1] }, closed: { scale: [null, 0.86, 1.04, 1] } }}
-      transition={{ duration: 0.5, times: [0, 0.18, 0.55, 1], ease: 'easeOut' }}
-    >
+    <motion.div className="sd-slot" initial={false} animate={open ? 'open' : 'closed'} variants={TOGGLE_BOUNCE.variants} transition={TOGGLE_BOUNCE.transition}>
       <button
         type="button"
         className="sd-btn sd-toggle"

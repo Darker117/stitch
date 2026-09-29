@@ -5,6 +5,8 @@
 // Options (flags or env): --routes (comma list; "." keeps the current page),
 // --out dir, --size 412x915, --scale 1, --delay ms per route, --js "<expr run before each shot>",
 // --setup "<expr run once after load>", --after ms (wait after --js, e.g. for a sheet to open), --prefix name.
+// Env SHOT_FAKE_MIC=1 (or =<file.wav>, played once) gives the page Chromium's fake microphone/speakers without asking
+// and mutes the output (voice chat tests); SHOT_CONSOLE=1 prints the page's console.
 const { app, BrowserWindow } = require('electron')
 const { mkdirSync, writeFileSync } = require('node:fs')
 const { join, resolve } = require('node:path')
@@ -31,6 +33,12 @@ const after = Number(arg('after', '0'))
 // Own profile per run, so several screenshot runs can go at once.
 app.setPath('userData', process.env.SHOT_PROFILE ?? join(require('node:os').tmpdir(), `stitch-shot-${process.pid}`))
 app.commandLine.appendSwitch('force-device-scale-factor', String(scale))
+if (process.env.SHOT_FAKE_MIC) {
+  app.commandLine.appendSwitch('use-fake-ui-for-media-stream')
+  app.commandLine.appendSwitch('use-fake-device-for-media-stream')
+  app.commandLine.appendSwitch('mute-audio')
+  if (process.env.SHOT_FAKE_MIC !== '1') app.commandLine.appendSwitch('use-file-for-fake-audio-capture', `${process.env.SHOT_FAKE_MIC}%noloop`)
+}
 app.disableHardwareAcceleration()
 
 app.whenReady().then(async () => {
@@ -46,8 +54,10 @@ app.whenReady().then(async () => {
   })
   win.setContentSize(w, h)
   win.webContents.setFrameRate(30)
-  win.webContents.on('console-message', (_e, level, message) => {
-    if (level >= 2) console.log(`[page:${level}] ${message}`)
+  win.webContents.on('console-message', (e, level, message) => {
+    // Electron 35+ passes the details on the event (level is a name there).
+    const lv = typeof level === 'number' ? level : ({ debug: 0, info: 1, warning: 2, error: 3 }[e.level] ?? 1)
+    if (lv >= 2 || process.env.SHOT_CONSOLE) console.log(`[page:${lv}] ${message ?? e.message}`)
   })
   // Pretend to be a touch phone so (hover: none) and touch layouts apply.
   win.webContents.setUserAgent('Mozilla/5.0 (Linux; Android 16; Pixel 8a) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36')

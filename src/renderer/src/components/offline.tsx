@@ -19,9 +19,9 @@ export function OfflineNote({ className, children }: { className?: string; child
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -4 }}
           transition={{ duration: 0.3, ease }}
-          className={cn('flex items-center gap-2 rounded-full border border-line bg-white/[0.04] py-1.5 pr-3 pl-2.5 text-[11.5px] font-medium text-fg-2', className)}
+          className={cn('milled flex items-center gap-2 rounded-full py-1.5 pr-3 pl-2.5 text-[11.5px] font-medium text-fg-2', className)}
         >
-          <Smartphone className="size-3.5 shrink-0 text-accent" />
+          <Smartphone className="size-3.5 shrink-0 text-accent drop-shadow-[0_0_4px_var(--glow-soft)]" />
           <span className="min-w-0 truncate">{children ?? 'Offline — using this phone · syncs when your PC is back'}</span>
         </motion.div>
       )}
@@ -43,7 +43,7 @@ export function PhoneModelNote({ className }: { className?: string }): React.JSX
   if (!offline) return null
   return (
     <div className={cn('flex items-start gap-2.5 rounded-xl border border-[color-mix(in_oklab,var(--accent)_35%,transparent)] bg-[color-mix(in_oklab,var(--accent)_8%,transparent)] p-2.5', className)}>
-      <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-grad text-white">
+      <span className="clay-pressed glow-accent grid size-7 shrink-0 place-items-center rounded-lg">
         <Smartphone className="size-3.5" />
       </span>
       <div className="min-w-0 flex-1">

@@ -6,7 +6,8 @@ import type { Chat } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ease, rise, spring, stagger } from '@/lib/motion'
-import { isPhone, useCompact } from '@/lib/platform'
+import { useCompact } from '@/lib/platform'
+import { isOffline, useOffline } from '@/lib/offline'
 import { defaultLlm, type LlmChoice } from '@/lib/llm'
 import { Page } from '@/components/shell/page'
 import { ModelPicker } from '@/components/model-picker'
@@ -131,7 +132,9 @@ function Hero(): React.JSX.Element {
     navigate(`/chat/${id}`)
   }
 
-  const voice = isPhone
+  // Voice chat runs on the PC (a phone reaches it through the PC link), so not while the phone is offline.
+  const offline = useOffline((s) => s.offline)
+  const voice = offline
     ? undefined
     : async (): Promise<void> => {
         if (!llm) {
@@ -274,10 +277,14 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
   const stick = useRef(true)
   const compact = useCompact()
   const [params, setParams] = useSearchParams()
-  const [voice, setVoice] = useState(() => !isPhone && params.get('voice') === '1')
+  const [voice, setVoice] = useState(() => !isOffline() && params.get('voice') === '1')
   useEffect(() => {
     if (params.has('voice')) setParams({}, { replace: true })
   }, [])
+  const offline = useOffline((s) => s.offline)
+  useEffect(() => {
+    if (offline) setVoice(false)
+  }, [offline])
   // Keeps the model label current when the chat follows the default model and connectors load late.
   useCollection('connectors')
 
@@ -379,7 +386,7 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
               stick.current = true
               void send(id, text, attachments)
             }}
-            onVoice={isPhone || running ? undefined : () => setVoice(true)}
+            onVoice={offline || running ? undefined : () => setVoice(true)}
           />
         </div>
       </div>
