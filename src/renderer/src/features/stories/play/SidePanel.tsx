@@ -25,6 +25,7 @@ import { Input } from '@/components/ui/input'
 import { Badge, Field, StatusDot } from '@/components/ui/misc'
 import { Select } from '@/components/ui/overlay'
 import { VoicePicker } from '@/components/voice-picker'
+import { pickEditRecipe, takesImages } from '@/lib/characters'
 import { cn } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
@@ -202,7 +203,7 @@ function SceneModel({ kind, recipeId, prefs, onRecipe, onPrefs }: { kind: GenKin
   useEffect(() => setTrigger(prefs.trigger ?? ''), [prefs.trigger])
   const auto =
     kind === 'image'
-      ? 'Best installed model. With characters (or a place seen before) it uses an edit model with their references for the angle each is seen from; LoRAs made for another model than the one it picks are skipped.'
+      ? 'Best installed model. With characters (or a place seen before) it uses an edit model with their references for the angle each is seen from — your avatar for you. LoRAs made for another model paint the scene first, then the edit model puts the characters in.'
       : 'H3 Reference when characters are locked and its weights are installed, otherwise FastH3 from a keyframe — or from the previous clip’s last frame. LoRAs apply to either.'
   return (
     <div className="flex flex-col gap-4">
@@ -254,6 +255,38 @@ function SceneModel({ kind, recipeId, prefs, onRecipe, onPrefs }: { kind: GenKin
         </motion.div>
       </AnimatePresence>
     </div>
+  )
+}
+
+/** How stills stay consistent: carrying on from the last still, and characters repainted from their references. */
+function StillConsistency({ s, set }: { s: AdventureSettings; set: (p: Partial<AdventureSettings>) => void }): React.JSX.Element {
+  const recipes = useGen((st) => st.recipes)
+  const edit = useMemo(() => pickEditRecipe(recipes), [recipes])
+  const chosen = recipes.find((r) => r.id === s.imageRecipeId)
+  const textOnly = !!chosen && !takesImages(chosen)
+  const img = (p: Partial<NonNullable<AdventureSettings['imageGen']>>): void => set({ imageGen: { ...s.imageGen, ...p } })
+  return (
+    <>
+      <SwitchRow
+        label="Carry on from the last still"
+        help="In the same place, the next still grows from the one before — image to image, or the previous moment as a reference for edit models — so the room, the light and everyone’s clothes carry on. A new place starts fresh."
+        checked={s.imageGen?.continuity !== false}
+        onChange={(continuity) => img({ continuity })}
+      />
+      <SwitchRow
+        label="Keep characters on-model"
+        help={
+          !edit
+            ? 'Needs an edit model (Qwen Image Edit or Flux 2 Klein) — get one on the Models page. Until then a close shot of one person starts from their picture.'
+            : textOnly
+              ? `${chosen!.name} can’t take reference pictures, so it paints each still first and ${edit.name} then repaints every character from their references — you from your avatar. About twice as long.`
+              : `When the image model can’t take reference pictures, ${edit.name} repaints every character from their references afterwards — you from your avatar.`
+        }
+        checked={s.imageGen?.faces !== false && !!edit}
+        disabled={!edit}
+        onChange={(faces) => img({ faces })}
+      />
+    </>
   )
 }
 
@@ -327,6 +360,7 @@ function ScenesSection({ s, set }: { s: AdventureSettings; set: (p: Partial<Adve
               <Field label="Aspect ratio" help={clips ? 'Clips follow it unless you give them their own.' : undefined}>
                 <AspectPicker value={s.imageGen?.aspect ?? '16:9'} onChange={(aspect) => set({ imageGen: { ...s.imageGen, aspect } })} />
               </Field>
+              <StillConsistency s={s} set={set} />
             </div>
           ) : (
             <div className="flex flex-col gap-4">

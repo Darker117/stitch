@@ -112,6 +112,15 @@ function fits(i: V1Instance, t: LlmLoadTarget, exact: boolean): boolean {
 const live = new Map<string, LlmLoadState>()
 const locks = new Map<string, Promise<unknown>>()
 const slot = (c: LlmConnector, key: string): string => `${c.id}|${key}`
+/** Instances Stitch loaded itself (a story's model with its context): the flow planner may let them go and load them again. */
+const ours = new Set<string>()
+/** Models a flow let go of for a render (`releaseLmStudioModel`): the next request loads them again as they were. */
+const released = new Map<string, LlmLoadTarget>()
+
+/** Did Stitch load this instance (rather than the user, in LM Studio)? */
+export function loadedByStitch(connectorId: string, instanceId: string): boolean {
+  return ours.has(`${connectorId}|${instanceId}`)
+}
 
 function exclusive<T>(k: string, fn: () => Promise<T>): Promise<T> {
   const run = (locks.get(k) ?? Promise.resolve()).catch(() => {}).then(fn)
@@ -178,6 +187,7 @@ async function ensureLoaded(c: LlmConnector, key: string | undefined, model: str
     const ok = (hit.inst && fits(hit.inst, want, exact) ? hit.inst : undefined) ?? instances.find((i) => fits(i, want, exact))
     if (ok) {
       live.delete(k)
+      released.delete(k)
       return { state: loadedState(c, model, m, ok), id: ok.id }
     }
     const since = Date.now()
@@ -198,6 +208,8 @@ async function ensureLoaded(c: LlmConnector, key: string | undefined, model: str
       const res = (await post(c, key, '/api/v1/models/load', body, 'LM Studio load')) as { instance_id?: string; load_config?: V1Instance['config'] }
       const inst: V1Instance = { id: res.instance_id ?? m.key, config: res.load_config ?? { context_length: want.contextLength } }
       live.delete(k)
+      ours.add(`${c.id}|${inst.id}`)
+      released.delete(k)
       return { state: publish(loadedState(c, model, m, inst)), id: inst.id }
     } catch (err) {
       const detail = (err instanceof Error ? err.message : String(err)).replace(/^LM Studio load failed \(\d+\): /, '')
@@ -232,8 +244,10 @@ function hasLoadOptions(o: LlmLoadOptions | undefined): boolean {
  * a context/options in the request, LM Studio's own just-in-time loading applies.
  */
 export async function prepareLmStudio(c: LlmConnector, key: string | undefined, req: LlmRequest, signal: AbortSignal): Promise<string> {
-  if (!req.contextLength && !hasLoadOptions(req.load)) return req.model
-  const target: LlmLoadTarget = { contextLength: req.contextLength, ...pickLoad(req.load) }
+  // A model a flow let go of for a render comes back the way it was loaded (its context), not LM Studio's default.
+  const back = [...released].find(([k]) => k.startsWith(`${c.id}|`) && (k.endsWith(`|${req.model}`) || k === slot(c, req.model)))?.[1]
+  if (!req.contextLength && !hasLoadOptions(req.load) && !back) return req.model
+  const target: LlmLoadTarget = req.contextLength || hasLoadOptions(req.load) ? { contextLength: req.contextLength, ...pickLoad(req.load) } : { ...back }
   const job = ensureLoaded(c, key, req.model, target, false).then(
     (r) => r.id,
     (err) => {
@@ -249,6 +263,18 @@ export async function prepareLmStudio(c: LlmConnector, key: string | undefined, 
     signal.addEventListener('abort', stop, { once: true })
     job.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop))
   })
+}
+
+/**
+ * Let go of a model for a render (a flow's `text-release`): every instance unloads, and the next request for it
+ * loads it again with the context and options it had.
+ */
+export async function releaseLmStudioModel(c: LlmConnector, key: string | undefined, model: string): Promise<number> {
+  const st = await lmStudioLoadState(c, key, model).catch(() => undefined)
+  const n = await lmStudioUnloadModel(c, key, model)
+  const hit = find(await v1Models(c, key).catch(() => [] as V1Model[]), model)
+  if (n && st?.state === 'loaded' && hit) released.set(slot(c, hit.m.key), { contextLength: st.contextLength, ...pickLoad(st.options) })
+  return n
 }
 
 /** Models LM Studio holds in memory, for Free GPU memory. */

@@ -19,7 +19,7 @@ import { LLAMA_CONNECTOR, listGguf, llamaDevices, llamaModelFiles, llamaModels, 
 import { computeBytes, ggufMeta, kvBytes } from '../llama/gguf'
 import { installedLlama } from '../llama/install'
 import { baseUrl } from '../llm/common'
-import { lmStudioInventory } from '../llm/lmstudio'
+import { lmStudioInventory, loadedByStitch } from '../llm/lmstudio'
 import { ollamaLoaded } from '../llm/ollama'
 import { nodeVoiceHolders, voiceTarget, voiceWhere } from '../../cluster/voice-remote'
 import { instanceModels, nodeNameOf } from '../../cluster/where'
@@ -247,7 +247,9 @@ async function textModels(refs: (LlmRef | undefined)[]): Promise<TextScan> {
             if (m.loaded.length) {
               const ctx = Math.max(...m.loaded.map((i) => i.ctx ?? 4096))
               const bytes = ((m.bytes ?? 4 * GB) + (facts.kvPerToken ?? 128 * 1024) * ctx) * m.loaded.length
-              holders.push({ id: holderId, kind: 'lmstudio', label: m.name, on: { '*': bytes }, busy: false, model: m.key, connectorId: c.id, user: true })
+              // Loaded by the user in LM Studio (theirs to unload), or by Stitch for a story with its context (Stitch loads it again).
+              const user = !m.loaded.every((i) => loadedByStitch(c.id, i.id))
+              holders.push({ id: holderId, kind: 'lmstudio', label: m.name, on: { '*': bytes }, busy: false, model: m.key, connectorId: c.id, user })
             }
           }
           return

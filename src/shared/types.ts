@@ -85,7 +85,8 @@ export interface AppSettings {
   defaultVoice?: { connectorId: ID }
   userName: string
   /** The player's persona: used as the default player in stories and shown in the sidebar. */
-  persona?: { personality?: string; avatarAssetId?: ID }
+  /** `appearance`: how the user looks in words, for image models that can't take the avatar as a reference (and tag models). */
+  persona?: { personality?: string; avatarAssetId?: ID; appearance?: string }
   onboardingDone: boolean
   /** Civitai browsing preferences (the API key itself lives in encrypted secrets under id "civitai"). */
   civitai: { hideNsfw: boolean }
@@ -306,6 +307,20 @@ export interface Asset {
    * once nothing uses it any more (`services/assets.ts`).
    */
   hidden?: boolean
+  /** ComfyUI's own copy of this render (its output folder — Stability Matrix's Images): deleted along with the asset's file. */
+  comfyCopy?: ComfyCopy
+}
+
+/** Where ComfyUI kept a render: a checked path on this PC, or its place in a linked PC's ComfyUI output (checked there). */
+export interface ComfyCopy {
+  /** On this PC: the file, checked by size and hash when the render was saved. */
+  path?: string
+  /** On a linked PC: its id; `rel` is the file inside that ComfyUI's `kind` folder (default output). */
+  node?: ID
+  kind?: 'output' | 'temp' | 'input'
+  rel: string
+  size: number
+  sha1: string
 }
 
 // ─── Generation ──────────────────────────────────────────────────────────────
@@ -444,6 +459,27 @@ export interface GenJob {
   phase?: string
   /** Pinned to this ComfyUI instance by an automated flow (GenRequest.connectorId); it waits for it while it's online. */
   pin?: ID
+  /** A render to run on this one's picture once it's done (`GenRequest.then`). */
+  then?: GenFollowUp
+  /** The follow-up job `then` started — this job's result was a step, the chain ends there (`waitForChain`). */
+  next?: ID
+  /** The job this one follows up. */
+  prev?: ID
+  /** Nodes whose saves were pointed at ComfyUI's temp folder (renders stay only in Stitch, `comfy/outputs.ts`). */
+  temps?: string[]
+}
+
+/**
+ * A second render on the first one's picture, started by the queue itself (so it runs with the window closed or
+ * the phone asleep): e.g. a story still painted by the story's own model, then repainted by an edit model that keeps
+ * every character on-model. Only the last render of a chain goes to its origin; the first one's picture is put in
+ * front of `request.params[into]` (a reference list) or set as that param.
+ */
+export interface GenFollowUp {
+  request: GenRequest
+  into: 'images' | 'initImage'
+  /** When the follow-up fails, this job's own result goes to the origin instead (a still keeps its draft). */
+  fallback?: boolean
 }
 
 export interface GenRequest {
@@ -459,6 +495,8 @@ export interface GenRequest {
   connectorId?: ID
   /** Run on this PC's ComfyUI even when the GPU layout sends this kind to a linked PC ("Run on this PC instead"). */
   here?: boolean
+  /** Run this next, on this render's picture (see `GenFollowUp`). */
+  then?: GenFollowUp
 }
 
 // ─── Characters (Charlock) ───────────────────────────────────────────────────
@@ -820,7 +858,18 @@ export interface AdventureSettings {
   /** Also render a short video clip for every new AI passage. */
   autoAnimate?: boolean
   /** Model + LoRA stack for story stills (model: the chosen recipe only; LoRAs: whichever recipe runs, when they fit its family). */
-  imageGen?: { model?: string; loras?: LoraRef[]; /** Activation words / style tags appended to every scene prompt. */ trigger?: string; /** Aspect ratio of stills (default 16:9). */ aspect?: string }
+  imageGen?: {
+    model?: string
+    loras?: LoraRef[]
+    /** Activation words / style tags appended to every scene prompt. */
+    trigger?: string
+    /** Aspect ratio of stills (default 16:9). */
+    aspect?: string
+    /** Default on: a still in the same place starts from the previous turn's still (image to image, or a reference for edit models). */
+    continuity?: boolean
+    /** Default on: a model that can't take reference pictures paints first, then the edit model repaints each character (and you, from your avatar) from their references. */
+    faces?: boolean
+  }
   /**
    * Model, LoRA stack and length for story clips. `aspect` defaults to the stills'; `continuity` (default on) starts a clip in
    * the same place from the previous clip's last frame; `voices` (default on) speaks the shot's lines in the characters'

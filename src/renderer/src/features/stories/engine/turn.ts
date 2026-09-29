@@ -4,6 +4,7 @@
 import type { Adventure, StoryAction } from '@shared/types'
 import { pickLoad, pickSamplers, reasoningOptions } from '@shared/llm-params'
 import { streamLlm, type StreamHandle } from '@/lib/api'
+import { withTextTurn } from '@/lib/flows'
 import { contextWindow, type LlmChoice } from '@/lib/llm'
 import { db } from '@/stores/db'
 import { extractMemories, summarize } from './ai'
@@ -80,7 +81,9 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
   }
   let handle: StreamHandle | undefined
   let aborted = false
-  const done = (async () => {
+  // While a story plan lets this model go for its pictures (they take turns on a GPU), the turn waits for the render
+  // in progress and holds the model until the reply is done (`withTextTurn`).
+  const done = withTextTurn(llm, async () => {
     const ctx = contextFor(adv, history, llm)
     sent = ctx
     // Context hook: scripts may rewrite what the model sees.
@@ -114,7 +117,7 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
     const text = cleanOutput(raw, { raw: s.rawOutput })
     if (!text) throw new Error('The model returned an empty reply. Try Retry, or raise the response length.')
     return { text, raw, reasoning: r.reasoning, llm, context: ctx }
-  })()
+  })
   return {
     done,
     abort: () => {
@@ -150,7 +153,7 @@ export async function upkeep(advId: string, ctx: ContextResult): Promise<void> {
     if (adv.settings.autoSummarize && ctx.firstIncluded > upTo) {
       const text = passages(adv.actions.slice(upTo, ctx.firstIncluded))
       if (text.length > 200) {
-        const summary = await summarize(adv.plot.storySummary, text, llm)
+        const summary = await withTextTurn(llm, () => summarize(adv!.plot.storySummary, text, llm))
         if (summary) {
           adv =
             (await db.update('adventures', advId, (cur) => ({
@@ -167,11 +170,8 @@ export async function upkeep(advId: string, ctx: ContextResult): Promise<void> {
       const last = adv.memories.reduce((m, x) => Math.max(m, x.upTo), -1)
       const end = adv.actions.length - 1
       if (end - last >= 8) {
-        const facts = await extractMemories(
-          passages(adv.actions.slice(last + 1)),
-          adv.memories.map((m) => m.text),
-          llm
-        )
+        const memories = adv.memories.map((m) => m.text)
+        const facts = await withTextTurn(llm, () => extractMemories(passages(adv!.actions.slice(last + 1)), memories, llm))
         if (facts.length) {
           const now = Date.now()
           await db.update('adventures', advId, (cur) => ({

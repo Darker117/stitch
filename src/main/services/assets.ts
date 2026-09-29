@@ -235,6 +235,27 @@ function keep(p: string | undefined): string | undefined {
   }
 }
 
+/**
+ * ComfyUI's copies of assets whose files are being deleted (its output folder, Stitch's uploads), registered by
+ * `services/comfy` (`comfy/outputs.ts`): called before the files go, it returns the removal to run after.
+ */
+type CopyCleaner = (assets: Asset[]) => () => Promise<void>
+let cleanCopies: CopyCleaner | null = null
+export function setCopyCleaner(fn: CopyCleaner): void {
+  cleanCopies = fn
+}
+
+function comfyCopiesOf(ids: ID[]): (() => Promise<void>) | null {
+  if (!cleanCopies) return null
+  const list = ids.map((id) => db('assets').get(id)).filter((a): a is Asset => !!a)
+  try {
+    return list.length ? cleanCopies(list) : null
+  } catch (err) {
+    console.warn('[assets] looking for ComfyUI copies failed', err)
+    return null
+  }
+}
+
 /** Delete (or, with `deleteFile` off, only unlist) one asset. In-use assets are hidden instead. */
 function removeAsset(id: ID, deleteFile: boolean, uses: Map<ID, AssetUse[]>): 'deleted' | 'kept' | null {
   const a = db('assets').get(id)
@@ -283,9 +304,14 @@ export function registerAssets(): void {
   })
   handle('assets:saveBytes', (bytes, kind, ext, meta) => saveBytes(bytes, kind, ext, meta))
   handle('assets:delete', (id, deleteFile) => {
+    // Deleting the file deletes ComfyUI's copy too (Stability Matrix shows ComfyUI's output as its Images).
+    const copies = deleteFile ? comfyCopiesOf([id]) : null
     removeAsset(id, deleteFile, assetUsage())
+    void copies?.()
   })
   handle('assets:deleteMany', (ids, deleteFiles) => {
+    const copies = deleteFiles ? comfyCopiesOf(ids) : null
+    void Promise.resolve().then(() => copies?.())
     const uses = assetUsage()
     let deleted = 0
     let kept = 0

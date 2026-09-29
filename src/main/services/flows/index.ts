@@ -14,7 +14,7 @@ import { allInstances } from '../comfy'
 import { freeOne } from '../gpu-memory'
 import { llamaState, pinLlama, stopLlama, unpinLlama } from '../llama'
 import { baseUrl, ensureOk } from '../llm/common'
-import { lmStudioUnloadModel } from '../llm/lmstudio'
+import { lmStudioUnloadModel, releaseLmStudioModel } from '../llm/lmstudio'
 import { clearVoiceDevice, isInstalled, setVoiceDevice } from '../voice/engine'
 import { planFlow } from './plan'
 import { takeSnapshot } from './snapshot'
@@ -99,7 +99,8 @@ async function perform(planId: string, a: FlowAction): Promise<string | undefine
       }
       const c = llmConnector(a.target)
       if (!c || !a.model) return undefined
-      if (c.kind === 'lmstudio') await lmStudioUnloadModel(c, getSecret(c.id), a.model)
+      // LM Studio: its next request loads it again with the context it had (a story's next turn).
+      if (c.kind === 'lmstudio') await releaseLmStudioModel(c, getSecret(c.id), a.model)
       else if (c.kind === 'ollama') await ollamaUnload(c, a.model)
       return undefined
     }

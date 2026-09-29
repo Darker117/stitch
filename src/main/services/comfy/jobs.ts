@@ -1,6 +1,6 @@
 // Generation job queue: routes jobs to ComfyUI instances, tracks progress over
 // the websocket, downloads outputs into the library and runs origin hooks.
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { extname, isAbsolute } from 'node:path'
 import { nanoid } from 'nanoid'
 import type { Asset, Character, ComfyConnector, GenJob, GenRequest, RecipeInfo } from '@shared/types'
@@ -15,6 +15,7 @@ import { scanModelsDir } from './process'
 import { notifyFinished, updateTaskbar } from '../native'
 import { workflowForRecipe, workflowRecipes } from '../skills/workflows'
 import { musicJobChanged, musicJobDone } from './music-jobs'
+import { copyRef, dropCopy, dropUpload, keepInApp, sha1Of } from './outputs'
 
 export interface Instance {
   connector: ComfyConnector
@@ -27,6 +28,8 @@ export interface Instance {
   vramFree?: number
   queueRemaining: number
   version?: string
+  /** Its command line (`/system_stats`): where it keeps outputs (`comfy/outputs.ts`). */
+  argv?: string[]
 }
 
 const MODEL_FOLDERS = ['diffusion_models', 'text_encoders', 'vae', 'loras', 'checkpoints', 'upscale_models', 'audio_encoders']
@@ -38,12 +41,18 @@ const jobs = new Map<string, GenJob>()
 const waiters = new Map<string, ((j: GenJob) => void)[]>()
 const inflight = new Map<string, Set<string>>() // connectorId → job ids
 const uploadCache = new Map<string, string>() // `${connector}|${path}|${mtime}` → comfy name
+/**
+ * What Stitch uploaded to each ComfyUI (connector → ComfyUI input name) and which jobs use it: pictures go to ComfyUI only
+ * while a job needs them (image to image, edits, video) — the last job using one takes it away (`comfy/outputs.ts`).
+ */
+const uploads = new Map<string, Map<string, { key: string; size: number; sha1: string; users: Set<string> }>>()
 let getInstances: () => Instance[] = () => []
 
 export function initJobs(instances: () => Instance[]): void {
   getInstances = instances
   // Jobs ComfyUI accepted before Stitch closed keep running there — reattach
   // to them. Jobs that never reached ComfyUI can't be recovered.
+  const interrupted: GenJob[] = []
   for (const saved of db('jobs').list()) {
     let j = { ...saved, preview: undefined }
     if (j.status === 'queued' || j.status === 'running') {
@@ -51,12 +60,15 @@ export function initJobs(instances: () => Instance[]): void {
       else {
         j = { ...j, status: 'error', error: 'Interrupted — Stitch was closed' }
         db('jobs').put(j, true)
+        if (j.prev) interrupted.push(j)
       }
     }
     // What ComfyUI was doing belongs to the last session; the poller re-learns the rest.
     if (j.phase || j.waiting) j = { ...j, phase: undefined, waiting: undefined, missing: undefined }
     if (Date.now() - j.createdAt < 3 * 24 * 3600 * 1000 || orphans.has(j.id)) jobs.set(j.id, j)
   }
+  // A follow-up that never reached ComfyUI: the render before it stands in (a still keeps its draft).
+  for (const j of interrupted) fallBack(j)
   setInterval(() => void reconcile(), 3000)
 }
 
@@ -267,12 +279,54 @@ function publish(job: GenJob, persist: boolean): void {
   // Songs follow their render (rendering / error) even with the music studio closed.
   if (job.origin?.type === 'music' && prev?.status !== job.status) musicJobChanged(job)
   if (job.status === 'done' || job.status === 'error' || job.status === 'canceled') {
+    releaseUploads(job.id)
     for (const w of waiters.get(job.id) ?? []) w(job)
     waiters.delete(job.id)
     if (prev && prev.status !== job.status && job.status !== 'canceled') {
       notifyFinished(job, job.label ?? recipeById(job.recipeId)?.name ?? 'Generation')
     }
+    // A follow-up that failed: the render it followed goes where the chain was headed (a still keeps its draft).
+    if (prev && prev.status !== 'error' && job.status === 'error' && job.prev) fallBack(job)
   }
+}
+
+/** How long an upload no job uses stays (the next turn's render often needs the same picture). */
+const UPLOAD_LINGER = 20_000
+
+/** A job ended: an upload no other job uses leaves ComfyUI shortly after, unless a new job takes it up meanwhile. */
+function releaseUploads(jobId: string): void {
+  for (const [connectorId, names] of uploads) {
+    for (const [name, u] of names) {
+      if (!u.users.delete(jobId) || u.users.size) continue
+      setTimeout(() => {
+        if (u.users.size || names.get(name) !== u) return
+        names.delete(name)
+        if (uploadCache.get(u.key) === name) uploadCache.delete(u.key)
+        const inst = getInstances().find((i) => i.connector.id === connectorId)
+        void dropUpload(name, u, { node: inst?.connector.node?.node, argv: inst?.argv }).catch(() => {})
+      }, UPLOAD_LINGER).unref()
+    }
+  }
+}
+
+function fallBack(job: GenJob): void {
+  const first = jobs.get(job.prev!)
+  if (!first?.then?.fallback || !first.outputs.length) return
+  const assets = first.outputs.map((id) => db('assets').get(id)).filter((a): a is Asset => !!a)
+  if (assets.length) runHooks({ ...first, next: undefined, origin: job.origin ?? first.origin }, assets)
+}
+
+/** Start a job's follow-up on its picture (`GenRequest.then`). */
+function followUp(job: GenJob, assets: Asset[]): GenJob | undefined {
+  const f = job.then
+  const pic = assets.find((a) => a.kind === 'image') ?? assets[0]
+  if (!f || !pic) return undefined
+  const params = { ...f.request.params }
+  if (f.into === 'images') params.images = [pic.id, ...(Array.isArray(params.images) ? params.images : [])]
+  else params[f.into] = pic.id
+  const [next] = submit({ ...f.request, params })
+  if (next) update(next.id, { prev: job.id }, true)
+  return next
 }
 
 function update(id: string, patch: Partial<GenJob>, persist = false): GenJob | undefined {
@@ -303,7 +357,8 @@ export function submit(req: GenRequest): GenJob[] {
       id: nanoid(10), recipeId: req.recipeId, kind, params, status: 'queued', createdAt: Date.now(), outputs: [],
       label: req.label, projectId: req.projectId, origin: req.origin, characterIds: req.characterIds,
       ...(req.connectorId ? { pin: req.connectorId } : {}),
-      ...(req.here ? { here: true } : {})
+      ...(req.here ? { here: true } : {}),
+      ...(req.then ? { then: req.then } : {})
     }
     publish(job, true)
     created.push(job)
@@ -375,7 +430,9 @@ export function pump(): void {
   if (pumping) return
   pumping = true
   try {
-    const queued = [...jobs.values()].filter((j) => j.status === 'queued' && !j.promptId).sort((a, b) => a.createdAt - b.createdAt)
+    // Jobs being handed to a ComfyUI right now (uploading inputs, no prompt id yet) are in `inflight`: never twice.
+    const handing = new Set([...inflight.values()].flatMap((s) => [...s]))
+    const queued = [...jobs.values()].filter((j) => j.status === 'queued' && !j.promptId && !handing.has(j.id)).sort((a, b) => a.createdAt - b.createdAt)
     for (const job of queued) {
       // Instances that lack the recipe's models only get the job when none has them — then ComfyUI's own
       // error explains what's missing. A linked PC's ComfyUI never does: the job waits and says which files
@@ -413,7 +470,7 @@ export function pump(): void {
   }
 }
 
-async function resolveMedia(inst: Instance, value: unknown): Promise<string | undefined> {
+async function resolveMedia(inst: Instance, value: unknown, jobId: string): Promise<string | undefined> {
   if (typeof value !== 'string' || !value) return undefined
   let path = value
   if (!isAbsolute(value)) {
@@ -423,10 +480,24 @@ async function resolveMedia(inst: Instance, value: unknown): Promise<string | un
   }
   if (!existsSync(path)) throw new Error(`Input file missing: ${path}`)
   const key = `${inst.connector.id}|${path}|${statSync(path).mtimeMs}`
+  const namesOf = (): Map<string, { key: string; size: number; sha1: string; users: Set<string> }> => {
+    let m = uploads.get(inst.connector.id)
+    if (!m) uploads.set(inst.connector.id, (m = new Map()))
+    return m
+  }
   const cached = uploadCache.get(key)
-  if (cached) return cached
+  const known = cached ? namesOf().get(cached) : undefined
+  if (cached && known) {
+    known.users.add(jobId)
+    return cached
+  }
+  const bytes = readFileSync(path)
   const name = await inst.client.upload(path)
   uploadCache.set(key, name)
+  // Looked up after the upload: other jobs may have come and gone meanwhile.
+  const u = namesOf().get(name)
+  if (u) u.users.add(jobId)
+  else namesOf().set(name, { key, size: bytes.length, sha1: sha1Of(bytes), users: new Set([jobId]) })
   return name
 }
 
@@ -438,7 +509,7 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
     for (const b of skill.bindings) {
       let v = job.params[b.key] ?? b.default
       if (v === undefined) continue
-      if (b.type === 'image' || b.type === 'audio' || b.type === 'video') v = await resolveMedia(inst, v)
+      if (b.type === 'image' || b.type === 'audio' || b.type === 'video') v = await resolveMedia(inst, v, job.id)
       if (b.type === 'seed' && (typeof v !== 'number' || v < 0)) v = Math.floor(Math.random() * 2 ** 48)
       if (graph[b.node]) graph[b.node].inputs[b.input] = v
     }
@@ -464,12 +535,12 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
       const seconds = db('assets').get(v)?.duration
       if (seconds) params[`${spec.key}Seconds`] = seconds
     }
-    if (spec.type === 'image' || spec.type === 'mask' || spec.type === 'audio' || spec.type === 'video') params[spec.key] = await resolveMedia(inst, v)
+    if (spec.type === 'image' || spec.type === 'mask' || spec.type === 'audio' || spec.type === 'video') params[spec.key] = await resolveMedia(inst, v, job.id)
     if (spec.type === 'images' || spec.type === 'audios') {
       const arr = Array.isArray(v) ? v : v ? [v] : []
       const outArr: string[] = []
       for (const x of arr) {
-        const r = await resolveMedia(inst, x)
+        const r = await resolveMedia(inst, x, job.id)
         if (r) outArr.push(r)
       }
       params[spec.key] = outArr
@@ -484,9 +555,11 @@ async function dispatch(job: GenJob, inst: Instance): Promise<void> {
   try {
     update(job.id, { connectorId: inst.connector.id, waiting: undefined, missing: undefined })
     const graph = await buildGraph(job, inst)
+    // Pictures and sounds render into ComfyUI's temp folder, never its outputs: they stay only in Stitch.
+    const temps = keepInApp(graph)
     const promptId = await inst.client.queuePrompt(graph)
     graphs.set(promptId, Object.fromEntries(Object.entries(graph).map(([id, n]) => [id, { type: n.class_type, title: (n as { _meta?: { title?: string } })._meta?.title }])))
-    update(job.id, { promptId }, true)
+    update(job.id, { promptId, ...(temps.length ? { temps } : {}) }, true)
   } catch (err) {
     finishInflight(job)
     update(job.id, { status: 'error', error: err instanceof Error ? err.message : String(err), finishedAt: Date.now() }, true)
@@ -608,10 +681,12 @@ async function finalize(job: GenJob, inst: Instance): Promise<void> {
     const hist = await inst.client.history(job.promptId!)
     const entry = hist[job.promptId!]
     const files: OutputFile[] = []
-    for (const nodeOut of Object.values(entry?.outputs ?? {})) {
+    // Saved outputs, and the temp files of the saves pointed there (not previews a graph shows along the way).
+    const temps = new Set(jobs.get(job.id)?.temps ?? job.temps ?? [])
+    for (const [nodeId, nodeOut] of Object.entries(entry?.outputs ?? {})) {
       for (const key of ['images', 'gifs', 'videos', 'audio', 'video']) {
         const arr = nodeOut[key]
-        if (Array.isArray(arr)) for (const f of arr as OutputFile[]) if (f?.filename && f.type === 'output') files.push(f)
+        if (Array.isArray(arr)) for (const f of arr as OutputFile[]) if (f?.filename && (f.type === 'output' || (f.type === 'temp' && temps.has(nodeId)))) files.push(f)
       }
     }
     const recipe = recipeById(job.recipeId)
@@ -625,18 +700,31 @@ async function finalize(job: GenJob, inst: Instance): Promise<void> {
       // The seeds actually used, not "random".
       const seeds = jobs.get(job.id)?.seeds ?? job.seeds
       const cleanParams = { ...Object.fromEntries(Object.entries(job.params).filter(([, v]) => typeof v !== 'string' || v.length < 2000)), ...seeds }
-      assets.push(
-        await saveBytes(bytes, kind, extname(f.filename), {
-          name: job.label ?? recipe?.name ?? skill?.name ?? 'generation',
-          source: 'generated', prompt, recipeId: job.recipeId, params: cleanParams,
-          projectId: job.projectId, origin: job.origin, characterIds: job.characterIds
-        })
-      )
+      const saved = await saveBytes(bytes, kind, extname(f.filename), {
+        name: job.label ?? recipe?.name ?? skill?.name ?? 'generation',
+        source: 'generated', prompt, recipeId: job.recipeId, params: cleanParams,
+        projectId: job.projectId, origin: job.origin, characterIds: job.characterIds
+      })
+      // Renders stay only in Stitch: ComfyUI's copy (same bytes) goes now; one that can't yet goes with the asset.
+      const ref = copyRef(f, bytes)
+      const left = ref ? await dropCopy(ref, { node: inst.connector.node?.node, argv: inst.argv }).catch(() => undefined) : undefined
+      assets.push(left ? db('assets').put({ ...saved, comfyCopy: left }) : saved)
     }
     finishInflight(job)
     if (!assets.length) throw new Error('ComfyUI finished but produced no files')
-    const done = update(job.id, { status: 'done', outputs: assets.map((a) => a.id), finishedAt: Date.now(), preview: undefined, progress: undefined, phase: undefined, error: undefined }, true)
-    if (done) runHooks(done, assets)
+    // A step of a chain: its follow-up starts on the picture (before this one reads as done, so waiters see `next`).
+    let next: GenJob | undefined
+    const current = jobs.get(job.id) ?? job
+    if (current.then) {
+      try {
+        next = followUp(current, assets)
+      } catch (err) {
+        console.warn('[comfy] follow-up render could not start', err)
+      }
+    }
+    const done = update(job.id, { status: 'done', outputs: assets.map((a) => a.id), finishedAt: Date.now(), preview: undefined, progress: undefined, phase: undefined, error: undefined, ...(next ? { next: next.id } : {}) }, true)
+    // Only the last render of a chain goes to its origin.
+    if (done && !next) runHooks(done, assets)
   } catch (err) {
     finishInflight(job)
     update(job.id, { status: 'error', error: err instanceof Error ? err.message : String(err), finishedAt: Date.now(), preview: undefined, phase: undefined }, true)

@@ -138,7 +138,7 @@ export class ComfyClient extends EventEmitter {
   }
 
   systemStats(): Promise<{
-    system: { comfyui_version?: string }
+    system: { comfyui_version?: string; argv?: string[] }
     devices: { name: string; vram_total: number; vram_free: number }[]
   }> {
     return this.json('/system_stats', undefined, 3000)

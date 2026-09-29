@@ -32,6 +32,12 @@ const MB = 2 ** 20
 const LOAD_RATE = 1.2 * GB
 /** Kept free on every GPU. */
 const MARGIN = 0.75 * GB
+/**
+ * A model kept in use outside the flow (a story's own model) takes turns with a render only when the render is
+ * short by more than this: a little short, ComfyUI offloads a few layers; more, letting the story model go while the
+ * picture renders (it loads again for the next turn) is much quicker than rendering half from RAM.
+ */
+const KEEP_TURNS = 1.5 * GB
 
 // ─── Snapshot ────────────────────────────────────────────────────────────────
 
@@ -636,9 +642,10 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
         commit()
         continue
       }
-      // Taking turns on this GPU: the text steps first, their model released before the images.
-      // (Not with a model that stays in use outside the flow — it would load again for the next turn.)
-      if (visHere && (textNeed > 0 || textHolds > 0) && !(tn?.keep && !to?.swapped)) {
+      // Taking turns on this GPU: the text steps first, their model released before the images. A model that stays
+      // in use outside the flow (a story's) only when the picture is really short: it loads again for the next turn.
+      const kept = !!tn?.keep && !to?.swapped
+      if (visHere && (textNeed > 0 || textHolds > 0) && (!kept || deficit > KEEP_TURNS)) {
         const holdUser = to?.kind === 'loaded' && !!to.holder?.user && textHolds > 0
         const canRelease = !holdUser || (!denied && cfg.makeRoom)
         const base = d.free + extra + swap + credited
@@ -652,6 +659,8 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
           commit()
           sequence = true
           cost += 6 + (freeInText && vo!.loaded ? vo!.need / LOAD_RATE : 0) + (textNeed > 0 && calls > 1 ? textNeed / LOAD_RATE : 0) + (holdUser && !cfg.unloadUserModels ? 20 : 0)
+          // A kept model loads again for every turn, and a turn waits for the picture.
+          if (kept) cost += ((to!.m.bytes ?? 4 * GB) / LOAD_RATE) * 1.5 + 8
           if (freeInText && vo!.inst && reserve > 256 * MB) actions.push(act({ kind: 'comfy-free', phase: 'text', target: vo!.inst.connectorId, label: `Free ${vo!.inst.name} for the text steps`, bytes: reserve }))
           actions.push(
             act({
@@ -665,7 +674,11 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
               ask: holdUser && !cfg.unloadUserModels
             })
           )
-          cnotes.push(`Text and images take turns on ${where(k)}: the text steps run first, then ${to!.m.name} is released for the images.`)
+          cnotes.push(
+            kept
+              ? `${to!.m.name} and the pictures take turns on ${where(k)}: it's let go while a picture renders and loads again for the next turn.`
+              : `Text and images take turns on ${where(k)}: the text steps run first, then ${to!.m.name} is released for the images.`
+          )
           continue
         }
       }
@@ -775,6 +788,15 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
   if (vo && !vo.loaded && !chosen.sequence) add(vo.device, Math.max(0, vo.need - (vo.inst?.reserved ?? 0)))
   const roomOn = (k: string): number => (dev(k)?.free ?? 0) - (used[k] ?? 0)
 
+  // Idle holders on a device a render may push out: never that render's own ComfyUI or the flow's text model;
+  // the images' ComfyUI only when asked (clips and pictures take turns on its GPU).
+  const idleOn = (k: string, inst: SnapComfy | undefined, spareImages: boolean): { h: SnapHolder; bytes: number; cost: number; ask: boolean }[] =>
+    holders
+      .filter((h) => (h.on[k] ?? 0) > 256 * MB && h.id !== `comfy:${inst?.connectorId}` && h.id !== to?.holder?.id && !(h.kind === 'llama' && to?.kind === 'pin') && !(spareImages && h.id === `comfy:${vo?.inst?.connectorId}`))
+      .map((h) => ({ h, bytes: h.on[k], ...(freeCost(h, h.on[k]) ?? { cost: Infinity, ask: false }) }))
+      .filter((x) => Number.isFinite(x.cost))
+      .sort((a, b) => a.cost / (a.bytes / GB) - b.cost / (b.bytes / GB))
+
   // ── Video ──
   let video: FlowImagePlan | undefined
   if (needs.video) {
@@ -812,13 +834,27 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
         reason: [why, pick.loaded ? 'already loaded' : ''].filter(Boolean).join(' · ')
       }
       const vdev = pick.inst?.device
-      // Taking turns only with a model Stitch may release: not one kept outside the flow, not the user's own after they said keep it.
+      let lack = pick.lack
+      // Idle holders there first (the pictures' ComfyUI cache, the voice engine, other caches): they go when the clips start.
+      if (lack > 0 && vdev && cfg.makeRoom) {
+        for (const x of idleOn(vdev, pick.inst, false)) {
+          if (lack <= 0) break
+          actions.push(freeAction(x.h, 'video', sum(x.h.on), x.ask))
+          lack -= x.bytes
+        }
+      }
+      // Then taking turns with the text model, if Stitch may release it: not the user's own after they said keep it;
+      // one kept outside the flow (a story's) only when the clip is really short of memory — it loads again for the next turn.
       const vUser = to?.kind === 'loaded' && !!to.holder?.user
-      if (pick.lack > 0 && vdev && to && !(tn?.keep && !to.swapped) && (!vUser || (!denied && cfg.makeRoom)) && ((to.demand[vdev] ?? 0) > 0 || (to.kind === 'loaded' && (to.holds[vdev] ?? 0) > 0))) {
+      const kept = !!tn?.keep && !to?.swapped
+      const textThere = to && vdev ? (to.demand[vdev] ?? 0) + (to.kind === 'loaded' ? (to.holds[vdev] ?? 0) : 0) : 0
+      if (lack > 0 && vdev && to && textThere > 0 && (!kept || lack > KEEP_TURNS) && (!vUser || (!denied && cfg.makeRoom))) {
         for (const p of ['text', 'video'] as FlowPhase[]) if (!sequence.includes(p)) sequence.push(p)
-        actions.push(act({ kind: 'text-release', phase: 'video', target: to.kind === 'pin' ? 'llamacpp' : to.m.connectorId, model: to.kind === 'pin' ? to.m.path : to.m.model, devices: [vdev], label: `Release ${to.m.name} before the clips on ${where(vdev)}`, ask: to.kind === 'loaded' && !!to.holder?.user && !cfg.unloadUserModels }))
-        notes.push(`Text and clips take turns on ${where(vdev)}.`)
-      } else if (pick.lack > 0) notes.push(`${r.name} needs about ${gb(r.need)} — ${vdev ? where(vdev) : 'the GPU'} is short by ${gb(pick.lack)}, so ComfyUI swaps parts to RAM (slow).`)
+        actions.push(act({ kind: 'text-release', phase: 'video', target: to.kind === 'pin' ? 'llamacpp' : to.m.connectorId, model: to.kind === 'pin' ? to.m.path : to.m.model, devices: [vdev], label: `Release ${to.m.name} before the clips on ${where(vdev)}`, bytes: textThere, ask: vUser && !cfg.unloadUserModels }))
+        notes.push(kept ? `${to.m.name} and the clips take turns on ${where(vdev)}: it's let go while a clip renders and loads again for the next turn.` : `Text and clips take turns on ${where(vdev)}.`)
+        lack -= textThere
+      }
+      if (lack > 0) notes.push(`${r.name} needs about ${gb(r.need)} — ${vdev ? where(vdev) : 'the GPU'} is short by ${gb(lack)}, so ComfyUI swaps parts to RAM (slow).${cfg.makeRoom ? '' : ' Turn on “Make room automatically” in Settings → Automations.'}`)
       add(vdev, pick.loaded ? 0 : r.need)
     }
   }
@@ -846,12 +882,7 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
       // Memory the flow's own text model gives back on a device when it's released before the music.
       const textThere = (k: string | undefined): number => (!k || !to || (tn?.keep && !to.swapped) ? 0 : (to.demand[k] ?? 0) + (to.kind === 'loaded' ? (to.holds[k] ?? 0) : 0))
       // Idle holders on a device the music may push out (never the instance itself, the text model or the images' ComfyUI).
-      const idle = (k: string, inst: SnapComfy | undefined): { h: SnapHolder; bytes: number; cost: number; ask: boolean }[] =>
-        holders
-          .filter((h) => (h.on[k] ?? 0) > 256 * MB && h.id !== `comfy:${inst?.connectorId}` && h.id !== to?.holder?.id && !(h.kind === 'llama' && to?.kind === 'pin') && h.id !== `comfy:${vo?.inst?.connectorId}`)
-          .map((h) => ({ h, bytes: h.on[k], ...(freeCost(h, h.on[k]) ?? { cost: Infinity, ask: false }) }))
-          .filter((x) => Number.isFinite(x.cost))
-          .sort((a, b) => a.cost / (a.bytes / GB) - b.cost / (b.bytes / GB))
+      const idle = (k: string, inst: SnapComfy | undefined): ReturnType<typeof idleOn> => idleOn(k, inst, true)
       const scored = (insts.length ? insts : [undefined]).map((inst) => {
         const loaded = isLoaded(inst, rec, na.model)
         const capable = !inst?.capable || inst.capable.includes(rec.id)

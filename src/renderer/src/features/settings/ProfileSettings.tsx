@@ -48,8 +48,10 @@ async function generateAvatar(look: string, name: string, personality: string): 
     // An automation (lib/flows.ts): the look's words pick the image family, and the text and image models
     // are placed where they fit.
     const intent = look.trim() || personality
+    let described = look.trim()
     const done = await withFlow({ kind: 'profile-avatar', label: 'Profile avatar', prompt: intent, needs: { ...(look.trim() ? {} : { text: { purpose: 'creative' as const, context: 1024 } }), image: { intent } } }, async (run) => {
       const subject = look.trim() || (await run.step('text', () => describeLook(name, personality, run.llm)))
+      described = subject
       // The plan's pick when it reads a sentence like this one (natural language or Anima), else Automatic.
       const pick = run.image && ['natural', 'anima'].includes(promptFormat(run.image.recipeId, run.image.model).format) ? run.image : undefined
       const req = sceneImageRequest({ prompt: `Portrait avatar of ${subject}. Head and shoulders, centred, looking at the camera, soft cinematic light, clean simple background.`, characters: [], aspect: '1:1', recipeId: pick?.recipeId, extraParams: pick?.model ? { model: pick.model } : undefined })
@@ -59,7 +61,9 @@ async function generateAvatar(look: string, name: string, personality: string): 
       return run.step('images', () => waitForJob(job.id))
     })
     if (done.status !== 'done' || !done.outputs?.[0]) throw new Error(done.error ?? 'The image model returned nothing')
-    await useSettings.getState().update({ persona: { avatarAssetId: done.outputs[0] } })
+    // The look it was painted from becomes your appearance for stories, unless you wrote one yourself.
+    const had = useSettings.getState().settings?.persona?.appearance?.trim()
+    await useSettings.getState().update({ persona: { avatarAssetId: done.outputs[0], ...(!had && described ? { appearance: described } : {}) } })
     toast.success('New avatar ready')
   } catch (err) {
     if (!isFlowCanceled(err)) toast.error('Couldn’t generate an avatar', errorText(err))
@@ -111,8 +115,10 @@ export function ProfileSettings(): React.JSX.Element {
   const update = useSettings((s) => s.update)
   const [name, setName] = useState(settings.userName)
   const [personality, setPersonality] = useState(settings.persona?.personality ?? '')
+  const [appearance, setAppearance] = useState(settings.persona?.appearance ?? '')
   useEffect(() => setName(settings.userName), [settings.userName])
   useEffect(() => setPersonality(settings.persona?.personality ?? ''), [settings.persona?.personality])
+  useEffect(() => setAppearance(settings.persona?.appearance ?? ''), [settings.persona?.appearance])
   const avatar = useDoc('assets', settings.persona?.avatarAssetId)
   const { running, jobId } = useAvatarJob()
   const job = useGen((s) => (jobId ? s.jobs[jobId] : undefined))
@@ -168,6 +174,23 @@ export function ProfileSettings(): React.JSX.Element {
                 minRows={4}
                 maxRows={10}
                 placeholder="A dry-witted cartographer who trusts maps more than people, quick to joke and slow to anger…"
+              />
+            </Field>
+            <Field
+              label="Appearance"
+              help={
+                avatar
+                  ? 'How you look, in words. Story pictures and clips use your avatar as your reference; this helps models that can’t take a picture, and the story itself.'
+                  : 'How you look, in words — stories describe you with it. Add an avatar and story pictures and clips show you from it.'
+              }
+            >
+              <Textarea
+                value={appearance}
+                onChange={(e) => setAppearance(e.target.value)}
+                onBlur={() => void update({ persona: { appearance: appearance.trim() } })}
+                minRows={2}
+                maxRows={6}
+                placeholder="Tall, freckled, auburn hair in a loose braid, green eyes, weathered leather coat…"
               />
             </Field>
           </div>

@@ -3,7 +3,7 @@
 import type { Character, GenJob, GenRequest, ID, LoraRef, RecipeInfo, SheetSlot } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { db } from '@/stores/db'
-import { useGen, waitForJob } from '@/stores/gen'
+import { useGen, waitForChain } from '@/stores/gen'
 
 export interface SlotDef {
   slot: SheetSlot
@@ -238,6 +238,11 @@ interface SceneOpts {
   angles?: Record<ID, SheetSlot>
   /** A still of the place: edit models keep the setting looking the same. */
   placeRef?: ID
+  /**
+   * How `placeRef` is used: 'place' (default) = only the setting; 'continue' = the moment just before, in the same
+   * place — setting, light, and the people's clothes and places carry on into the new moment.
+   */
+  placeMode?: 'place' | 'continue'
   /** LoRAs applied to whichever recipe runs (already filtered for its family). */
   loras?: LoraRef[]
   /** Negative prompt, for recipes that take one. */
@@ -286,7 +291,9 @@ function buildSceneRequest(opts: SceneOpts): GenRequest {
     const people = withRefs.slice(0, budget)
     // Two references each (the shot's angle + the face) when the model takes enough of them.
     const each = Math.max(1, Math.min(2, Math.floor(budget / Math.max(1, people.length))))
-    const images: ID[] = []
+    // Carrying on from the moment before: that still comes first — the picture the new moment grows from.
+    const carry = !!placeRef && opts.placeMode === 'continue'
+    const images: ID[] = carry ? [placeRef!] : []
     const names: string[] = []
     for (const c of people) {
       const angle = opts.angles?.[c.id]
@@ -299,7 +306,9 @@ function buildSceneRequest(opts: SceneOpts): GenRequest {
       names.push(`${c.name} is the person in ${where}${view ? ` — show them ${view}` : ''}`)
     }
     let place = ''
-    if (placeRef) {
+    if (carry) {
+      place = ` ${klein ? 'Image 1' : label(1)} is the moment just before, in this same place: keep its setting, layout, colours and light, and anyone from it who is still here dressed exactly as they are there — then show the new moment described.`
+    } else if (placeRef) {
       images.push(placeRef)
       place = ` ${klein ? `Image ${images.length}` : label(images.length)} shows the place: keep its layout, architecture, colours and light, but not the people in it.`
     }
@@ -324,6 +333,62 @@ function buildSceneRequest(opts: SceneOpts): GenRequest {
     characterIds: opts.characters.map((c) => c.id),
     projectId: opts.projectId
   }
+}
+
+/**
+ * The repaint that keeps characters on-model in a picture painted by a model that can't take reference pictures (the
+ * story's own style model): the edit model redraws each person from their references — the player from their avatar
+ * — keeping the picture's composition, light and art style. It runs as the painting's follow-up
+ * (`GenRequest.then` with `into: 'images'`): the painting becomes image 1, so references here start at image 2.
+ */
+export function facesPassRequest(opts: {
+  characters: Character[]
+  edit: RecipeInfo
+  aspect: string
+  /** Sheet angle each is seen from (their angle-matched reference first). */
+  angles?: Record<ID, SheetSlot>
+  /** Where each stands in the picture ("on the left"), so the right person gets the right face. */
+  where?: Record<ID, string>
+  /** What each is doing ("holding a lantern"): with two or more, a painting model often blends them — this re-stages them. */
+  doing?: Record<ID, string>
+  /** Others in the shot without a picture: they stay as painted (and count toward how many people are there). */
+  others?: { name: string; where?: string }[]
+  origin?: GenRequest['origin']
+  projectId?: ID
+  loras?: LoraRef[]
+  label?: string
+  /** Params that ride along to the final asset (the shot's lines…). */
+  meta?: Record<string, unknown>
+}): GenRequest | undefined {
+  const { edit } = opts
+  const klein = edit.id === 'flux2-klein'
+  const cap = edit.params.find((p) => p.key === 'images')?.maxItems ?? (klein ? 4 : 6)
+  const label = (n: number): string => (klein ? `image ${n}` : `<image${n}>`)
+  const people = opts.characters.filter((c) => characterRefs(c, 1).length).slice(0, Math.max(1, cap - 1))
+  if (!people.length) return undefined
+  const each = Math.max(1, Math.min(2, Math.floor((cap - 1) / people.length)))
+  const images: ID[] = []
+  const names: string[] = []
+  for (const c of people) {
+    const refs = characterRefsFor(c, opts.angles?.[c.id], each)
+      .filter((id) => !images.includes(id))
+      .slice(0, Math.max(0, cap - 1 - images.length))
+    if (!refs.length) continue
+    const first = images.length + 2
+    images.push(...refs)
+    const how = [opts.where?.[c.id], opts.doing?.[c.id]].filter(Boolean).join(', ')
+    names.push(`${c.name}${how ? `, ${how}` : ''} — exactly like ${refs.map((_, i) => label(first + i)).join(' and ')}`)
+  }
+  if (!images.length) return undefined
+  for (const o of opts.others ?? []) names.push(`${o.name}${o.where ? `, ${o.where}` : ''} — as painted`)
+  // Painting models often blend two people into one (or add strangers): say how many belong in the frame and who.
+  const n = names.length
+  const count = n === 1 ? 'exactly one person' : `exactly ${['', '', 'two', 'three', 'four', 'five', 'six'][n] ?? n} people`
+  const prompt = `Redraw ${label(1)} as the same picture — keep its art style, setting, background, lighting, colours and camera — with ${count} in the foreground: ${names.join('; ')}. Give each of them the face, hair, skin tone, build and outfit of their reference, drawn in the art style of ${label(1)}. Anyone else in the foreground of ${label(1)} becomes one of them or is removed; people far in the background stay. Change nothing else and add no text.`
+  const params: Record<string, unknown> = { prompt, images, aspect: opts.aspect, quality: '1', storyStage: 'faces', ...(opts.meta ?? {}) }
+  if (edit.params.some((p) => p.key === 'sizeFrom')) params.sizeFrom = 'reference'
+  if (opts.loras?.length && edit.params.some((p) => p.type === 'loras')) params.loras = opts.loras
+  return { recipeId: edit.id, params, label: opts.label, origin: opts.origin, characterIds: people.map((c) => c.id), projectId: opts.projectId }
 }
 
 // ─── Clips ───────────────────────────────────────────────────────────────────
@@ -443,7 +508,7 @@ export async function animateScene(opts: {
         projectId: opts.projectId
       })
       opts.onStage?.('video', job)
-      return waitForJob(job.id)
+      return waitForChain(job.id)
     })
   }
 
@@ -455,7 +520,8 @@ export async function animateScene(opts: {
     const done = await step('images', async () => {
       const [kf] = await submit(req)
       opts.onStage?.('keyframe', kf)
-      return waitForJob(kf.id)
+      // A keyframe painted in the story's style and then repainted with the characters: the repaint is the frame.
+      return waitForChain(kf.id)
     })
     if (done.status !== 'done' || !done.outputs[0]) return done
     keyframe = done.outputs[0]
@@ -471,7 +537,7 @@ export async function animateScene(opts: {
       projectId: opts.projectId
     })
     opts.onStage?.('video', job)
-    return waitForJob(job.id)
+    return waitForChain(job.id)
   })
 }
 

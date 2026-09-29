@@ -10,6 +10,8 @@ import { detectGpus } from '../system'
 import { ComfyClient } from './client'
 import { attachInstance, cancel, clearFinished, initJobs, instanceLost, knownModels, listJobs, listRecipes, pump, refreshModels, submit, waitFor, type Instance } from './jobs'
 import { launchComfy, processLogs, processState, stopAllComfy, stopComfy } from './process'
+import { copiesOf, deleteComfyCopies, sweepStitchOutputs } from './outputs'
+import { setCopyCleaner } from '../assets'
 
 const instances = new Map<string, Instance>()
 
@@ -116,6 +118,7 @@ async function poll(): Promise<void> {
         inst.vramTotal = dev?.vram_total
         inst.vramFree = dev?.vram_free
         inst.version = stats.system?.comfyui_version
+        inst.argv = Array.isArray(stats.system?.argv) ? stats.system.argv : undefined
         if (!inst.client.connected) inst.client.connect()
         if (!was) {
           await refreshModels(inst, true)
@@ -173,6 +176,16 @@ function remoteComfy(id: string): { link: NonNullable<ReturnType<typeof nodeLink
 
 export function registerComfy(): void {
   initJobs(allInstances)
+  // Deleting an image's file in Stitch deletes ComfyUI's copy of it too (here and on linked PCs).
+  setCopyCleaner((assets) => {
+    const found = copiesOf(assets)
+    return () => deleteComfyCopies(found)
+  })
+  // Renders earlier versions left in ComfyUI's output folder (Stability Matrix's Images) go to the Recycle Bin once
+  // things have settled, and any that couldn't be removed right after download later on.
+  const sweep = (): void => void sweepStitchOutputs(() => listJobs().some((j) => j.status === 'queued' || j.status === 'running')).catch(() => {})
+  setTimeout(sweep, 5 * 60_000).unref()
+  setInterval(sweep, 60 * 60_000).unref()
   sync()
   void poll()
   setInterval(() => void poll(), 2500)

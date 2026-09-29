@@ -24,6 +24,7 @@ import { WebSocketServer, type WebSocket } from 'ws'
 import type { NodeService } from '@shared/ipc'
 import { getSettings } from '../settings'
 import { scanModelsDir } from '../services/comfy/process'
+import { nodeDeleteCopies } from '../services/comfy/outputs'
 import { LAYOUT } from '../services/models/home'
 import { ensureLlama, llamaRoot, rpcServer } from '../services/llama/install'
 import { pcId } from '../remote/devices'
@@ -298,6 +299,8 @@ const OPS: Record<string, Op> = {
   'comfy.start': (_m, a) => startComfyFor(gpuArg(a)),
   'comfy.stop': (_m, a) => stopComfyFor(gpuArg(a)),
   'comfy.logs': (_m, a) => comfyLogs(gpuArg(a)),
+  // A main deleted images: this PC's ComfyUI copies of them (checked by size and hash) go to the Recycle Bin.
+  'comfy.deleteCopies': (_m, a) => nodeDeleteCopies(a),
   'rpc.start': (_m, a) => startRpc(gpuArg(a), String(a.tag ?? '')),
   'rpc.stop': (_m, a) => stopRpc(gpuArg(a)),
   'rpc.logs': (_m, a) => rpcs.get(gpuArg(a))?.logs ?? [],

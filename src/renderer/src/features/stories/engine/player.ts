@@ -1,4 +1,4 @@
-// Who the player is in a story: the user's persona (profile name, avatar and personality), one of their
+// Who the player is in a story: the user's persona (profile name, avatar, personality and appearance), one of their
 // own characters (name, look, personality, sheet, voice), or the scenario's own protagonist (the
 // character-creator hero, or the unnamed "you"). Chosen in the start flow and changeable while playing.
 //
@@ -57,7 +57,7 @@ export function personaCharacter(settings: AppSettings | null = settingsNow()): 
     id: PERSONA_ID,
     name: profileName(settings) || 'You',
     description: settings?.persona?.personality?.trim() ?? '',
-    appearance: '',
+    appearance: settings?.persona?.appearance?.trim() ?? '',
     createdAt: 0,
     updatedAt: 0,
     referenceAssetId: personaAvatarId(settings),
@@ -91,7 +91,7 @@ export function characterById(id: ID | undefined): Character | undefined {
 /** The player's fields for a choice, from the profile or the character as they are now. */
 export function playerFields(choice: StartPlayer, settings: AppSettings | null = settingsNow()): Partial<Player> {
   if (choice.as === 'persona') {
-    return { as: 'persona', name: profileName(settings) || 'You', characterId: undefined, persona: settings?.persona?.personality?.trim() || undefined, appearance: undefined }
+    return { as: 'persona', name: profileName(settings) || 'You', characterId: undefined, persona: settings?.persona?.personality?.trim() || undefined, appearance: settings?.persona?.appearance?.trim() || undefined }
   }
   if (choice.as === 'character') {
     const c = choice.characterId ? db.get('characters', choice.characterId) : undefined

@@ -234,7 +234,8 @@ console.log('One GPU, taking turns')
   check('images still use the loaded Krea', p.image?.recipeId === 'krea2-t2i', p)
 }
 
-// A model that stays in use (a story being played): never released, never loaded twice.
+// A model that stays in use (a story being played): never loaded twice; let go for a render only when the GPU is
+// really short (it loads again for the next turn), never when a picture only needs a little room.
 console.log('Kept models')
 {
   const s = snap({
@@ -245,8 +246,48 @@ console.log('Kept models')
     defaultLlm: { connectorId: 'lmstudio', model: 'qwen3-14b' }
   })
   const p = run(s, { kind: 't', needs: { text: { purpose: 'extract', keep: true }, image: { intent: 'portrait of a knight' } } })
-  check('no taking turns (no release of the story model)', !p.sequence && !p.actions.some((a) => a.kind === 'text-release'), p)
-  check('and no second copy through llama.cpp', p.text?.engine !== 'llamacpp', p)
+  check('no second copy through llama.cpp', p.text?.engine !== 'llamacpp', p)
+  check('far too little room: the story model and the pictures take turns', JSON.stringify(p.sequence) === '["text","images"]' && p.actions.some((a) => a.kind === 'text-release' && a.phase === 'images'), p)
+  check('the loaded Krea stays the pick', p.image?.recipeId === 'krea2-t2i', p)
+  check('the plan says it loads again for the next turn', p.notes.some((n) => /loads again for the next turn/.test(n)), p)
+
+  // A 24 GB card with the story model loaded (7 GB) and 6 GB free: Krea (12 GB) is short by ~7 GB; released, it fits.
+  const loaded = (free) =>
+    snap({
+      devices: [{ key: 'local:0', label: 'RTX 4090', pc: 'This PC', index: 0, total: 24 * GB, free: free * GB, online: true }],
+      holders: [{ id: 'lmstudio:lmstudio|gemma-12b', kind: 'lmstudio', label: 'Gemma 12B', on: { 'local:0': 7 * GB }, busy: false, model: 'gemma-12b', connectorId: 'lmstudio', user: false }],
+      comfy: [{ connectorId: 'comfy-local', name: 'ComfyUI', device: 'local:0', online: true, roles: [], busy: 0, reserved: 0 }],
+      texts: [{ ...lms('gemma-12b', 'Gemma 12B', 7, { params: 12 }), loaded: { holderId: 'lmstudio:lmstudio|gemma-12b' } }],
+      defaultLlm: { connectorId: 'lmstudio', model: 'gemma-12b' }
+    })
+  const story = { kind: 'story', consent: 'denied', needs: { text: { purpose: 'extract', keep: true, prefer: { connectorId: 'lmstudio', model: 'gemma-12b' } }, image: { intent: 'a photo', recipeId: 'krea2-t2i', stable: true } } }
+  const short = run(loaded(6), story)
+  check('loaded by Stitch, picture far short: released before the images, no question asked', short.actions.some((a) => a.kind === 'text-release' && a.phase === 'images' && !a.ask) && !short.ask, short)
+  const little = run(loaded(12.2), story)
+  check('only a little short: the story model stays loaded', !little.actions.some((a) => a.kind === 'text-release'), little)
+  const theirs = snap({ ...loaded(6) })
+  theirs.holders = theirs.holders.map((h) => ({ ...h, user: true }))
+  const mine = run(theirs, story)
+  check('loaded by the user, in the background: never released', !mine.actions.some((a) => a.kind === 'text-release'), mine)
+}
+
+// Clips make room like pictures do: idle holders first, then the text model takes turns.
+console.log('Video, making room')
+{
+  const s = snap({
+    devices: [{ key: 'local:0', label: 'RTX 4090', pc: 'This PC', index: 0, total: 24 * GB, free: 8 * GB, online: true }],
+    holders: [
+      { id: 'voice', kind: 'voice', label: 'Stitch Voice', on: { 'local:0': 4 * GB }, busy: false, user: false },
+      { id: 'comfy:comfy-img', kind: 'comfy', label: 'ComfyUI (images)', on: { 'local:0': 11 * GB }, busy: false, model: 'Krea 2 Turbo', connectorId: 'comfy-img', user: false }
+    ],
+    comfy: [
+      { connectorId: 'comfy-img', name: 'ComfyUI (images)', device: 'local:0', online: true, roles: ['image'], busy: 0, reserved: 11 * GB, last: { recipeId: 'krea2-t2i' } },
+      { connectorId: 'comfy-vid', name: 'ComfyUI (video)', device: 'local:0', online: true, roles: ['video'], busy: 0, reserved: 0 }
+    ]
+  })
+  const p = run(s, { kind: 't', needs: { video: { dialogue: true } } })
+  check('frees the idle pictures cache before the clips', p.actions.some((a) => a.kind === 'comfy-free' && a.target === 'comfy-img' && a.phase === 'video'), p)
+  check('and the voice engine when that is not enough', p.actions.some((a) => a.kind === 'voice-unload' && a.phase === 'video'), p)
 }
 
 // Hardware pinned in Settings → Automations.

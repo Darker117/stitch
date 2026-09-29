@@ -20,7 +20,7 @@ import type { LlmChoice } from '@/lib/llm'
 import { isOffline } from '@/lib/offline'
 import { useGen } from '@/stores/gen'
 import { useSettings } from '@/stores/settings'
-import { useToasts } from '@/stores/toast'
+import { toast, useToasts } from '@/stores/toast'
 
 export interface FlowModelPick {
   recipeId: string
@@ -51,6 +51,11 @@ export interface FlowRun {
    * `until` settles (the render is in): phases that share a GPU keep apart meanwhile.
    */
   hold<T>(phase: FlowPhase, start: () => Promise<T>, until: (value: T) => Promise<unknown> | undefined): Promise<T>
+  /**
+   * A text step from outside the flow (a story's turn with the model the plan lets go for its renders): waits for
+   * the render in progress — at most `maxWait`, then it runs anyway — and holds the text phase while it runs.
+   */
+  textStep<T>(fn: () => Promise<T>, maxWait: number): Promise<T>
   /** Release the plan's pins (llama.cpp placement, voice engine GPU). Safe to call twice. */
   done(): void
 }
@@ -78,16 +83,28 @@ class Turns {
     this.entering = this.enter(phase).catch(() => {})
   }
 
-  async acquire(phase: FlowPhase): Promise<void> {
+  /** Take the GPU for a step of `phase`. With `maxWait`: false when its turn didn't come in time (then it holds nothing). */
+  async acquire(phase: FlowPhase, maxWait?: number): Promise<boolean> {
     if (this.current === phase || (this.active === 0 && !this.queue.length)) {
       if (this.current !== phase) this.switchTo(phase)
       this.active++
       await this.entering
-      return
+      return true
     }
     // Wait for this phase's turn; release() counts the step in when it comes.
-    await new Promise<void>((go) => this.queue.push({ phase, go }))
-    await this.entering
+    const got = await new Promise<boolean>((resolve) => {
+      const entry = { phase, go: () => resolve(true) }
+      this.queue.push(entry)
+      if (maxWait !== undefined)
+        setTimeout(() => {
+          const i = this.queue.indexOf(entry)
+          if (i < 0) return
+          this.queue.splice(i, 1)
+          resolve(false)
+        }, maxWait)
+    })
+    if (got) await this.entering
+    return got
   }
 
   release(): void {
@@ -108,6 +125,9 @@ class Turns {
     this.release()
   }
 }
+
+/** Runs with a plan that haven't finished (`withTextTurn` looks for the ones that let a text model go for renders). */
+const live = new Set<FlowRun>()
 
 function makeRun(plan: FlowPlan | undefined): FlowRun {
   const seq = new Set(plan?.sequence ?? [])
@@ -131,6 +151,21 @@ function makeRun(plan: FlowPlan | undefined): FlowRun {
   const edit = pick(plan?.edit)
   const video = pick(plan?.video)
   const audio = pick(plan?.audio)
+  const pin = <T extends GenRequest>(req: T): T => {
+    // A follow-up render (a still's repaint) goes where its kind of work was planned too.
+    const then = req.then ? { ...req.then, request: pin(req.then.request) } : undefined
+    if (req.connectorId) return then ? { ...req, then } : req
+    const kind = useGen.getState().recipes.find((r) => r.id === req.recipeId)?.kind
+    const target =
+      kind === 'video'
+        ? video?.connectorId
+        : kind === 'audio'
+          ? audio?.connectorId
+          : kind === 'image'
+            ? ((req.recipeId === edit?.recipeId ? edit?.connectorId : image?.connectorId) ?? image?.connectorId ?? edit?.connectorId)
+            : undefined
+    return { ...req, ...(target ? { connectorId: target } : {}), ...(then ? { then } : {}) }
+  }
   const step = async <T>(phase: FlowPhase, fn: () => Promise<T>): Promise<T> => {
     if (!plan || !seq.has(phase)) {
       if (plan) await once(phase)
@@ -143,25 +178,29 @@ function makeRun(plan: FlowPlan | undefined): FlowRun {
       turns.release()
     }
   }
-  return {
+  const run: FlowRun = {
     plan,
     llm: plan?.text ? { connectorId: plan.text.connectorId, model: plan.text.model } : undefined,
     image,
     edit,
     video,
     audio,
-    pin<T extends GenRequest>(req: T): T {
-      if (req.connectorId) return req
-      const kind = useGen.getState().recipes.find((r) => r.id === req.recipeId)?.kind
-      const target = kind === 'video' ? video?.connectorId : kind === 'audio' ? audio?.connectorId : kind === 'image' ? (image?.connectorId ?? edit?.connectorId) : undefined
-      return target ? { ...req, connectorId: target } : req
-    },
+    pin,
     async between(phase) {
       if (!plan) return
       if (seq.has(phase)) await turns.enterPhase(phase)
       else await once(phase)
     },
     step,
+    async textStep<T>(fn: () => Promise<T>, maxWait: number): Promise<T> {
+      if (!plan || !seq.has('text')) return fn()
+      const got = await turns.acquire('text', maxWait)
+      try {
+        return await fn()
+      } finally {
+        if (got) turns.release()
+      }
+    },
     hold<T>(phase: FlowPhase, start: () => Promise<T>, until: (value: T) => Promise<unknown> | undefined): Promise<T> {
       return new Promise<T>((resolve, reject) => {
         void step(phase, async () => {
@@ -180,8 +219,38 @@ function makeRun(plan: FlowPlan | undefined): FlowRun {
     done() {
       if (finished || !plan) return
       finished = true
+      live.delete(run)
       void invoke('flow:done', plan.id).catch(() => {})
     }
+  }
+  if (plan) live.add(run)
+  return run
+}
+
+const MAX_TEXT_WAIT = 5 * 60_000
+
+/**
+ * Run a story's own model outside its automation (a story turn, memory upkeep) as a text step of the plans that let
+ * that model go while their pictures or clips render (they take turns on a GPU, `plan.sequence`): it waits for the
+ * render in progress (at most 5 minutes), the text phase's make-room steps run (ComfyUI's cache freed) so the model
+ * loads again at full speed, and no render unloads it mid-reply. No such plan = runs at once.
+ */
+export async function withTextTurn<T>(llm: { connectorId: string; model: string } | undefined, fn: () => Promise<T>): Promise<T> {
+  const runs = llm ? [...live].filter((r) => r.plan?.sequence?.includes('text') && r.plan.text?.connectorId === llm.connectorId && r.plan.text.model === llm.model) : []
+  if (!runs.length) return fn()
+  let started = false
+  const note = setTimeout(() => {
+    if (!started) toast.info('Finishing the picture first', 'The story model was let go so the picture could render — it loads again as soon as it’s in.')
+  }, 1500)
+  const inner = runs.reduce<() => Promise<T>>((next, r) => () => r.textStep(next, MAX_TEXT_WAIT), async () => {
+    started = true
+    clearTimeout(note)
+    return fn()
+  })
+  try {
+    return await inner()
+  } finally {
+    clearTimeout(note)
   }
 }
 

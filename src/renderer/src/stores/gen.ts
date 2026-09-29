@@ -141,3 +141,13 @@ export function jobStatusText(j: GenJob): string {
 export function waitForJob(id: string): Promise<GenJob> {
   return invoke('gen:wait', id)
 }
+
+/**
+ * Wait for a job and the follow-ups the queue started on its picture (`GenRequest.then`): resolves with the last
+ * one — its outputs are the result (a story still's repaint, not its draft).
+ */
+export async function waitForChain(id: string): Promise<GenJob> {
+  let j = await waitForJob(id)
+  for (let i = 0; i < 4 && j.status === 'done' && j.next; i++) j = await waitForJob(j.next)
+  return j
+}

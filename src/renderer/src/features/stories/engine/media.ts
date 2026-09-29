@@ -6,16 +6,24 @@
 // Each of them runs under the story's automation plan (`withStoryRun`, `lib/flows.ts`) — by hand or after
 // every turn, without dialogs: the director's text model, the image / video models and the voice engine
 // are placed together (renders pinned to the planned ComfyUI), steps that share a GPU take turns, and the
-// story's own model is never released for them. Automatic stills with no references take the look the plan
+// story's own model is let go for a render only when its GPU is really short (it loads again for the next turn,
+// which waits for the render: `withTextTurn`). Automatic stills with no references take the look the plan
 // picked for the story (its style, its characters' portraits).
+//
+// Consistency (`planStill`): a still in the same place carries on from the previous turn's still — image to image
+// for a model that paints from words (denoise by how closely the moment follows), the "moment just before"
+// reference for an edit model. A model that can't take reference pictures (the story's chosen style, or the
+// family its LoRAs need) paints first and the edit model repaints every character from their references — the
+// player from their avatar — as the queue's follow-up render (`GenRequest.then`, runs with the page closed).
+// Without an edit model, a still of one person close up starts from their picture. Clips start from the turn's still.
 import { nanoid } from 'nanoid'
 import type { Adventure, Asset, Character, GenJob, GenRequest, ID, RecipeInfo, SheetSlot, ShotLine, StoryAction, StoryShot, Timeline, TimelineClip, TimelineTrack } from '@shared/types'
 import { invoke } from '@/lib/api'
-import { animateScene, characterRefs, clipPath, loraInfo, lorasFor, resolveSceneRecipe, sceneImageRequest, type LoraInfo } from '@/lib/characters'
+import { animateScene, characterRefs, characterRefsFor, clipPath, facesPassRequest, loraFits, loraInfo, lorasFor, pickEditRecipe, resolveSceneRecipe, sceneImageRequest, takesImages, type LoraInfo } from '@/lib/characters'
 import type { FlowRun } from '@/lib/flows'
 import { buildPrompt, negativeFor, promptFormat, type FormatInfo, type PromptParts, type PromptSubject } from '@/lib/prompt-format'
 import { db } from '@/stores/db'
-import { useGen, waitForJob } from '@/stores/gen'
+import { useGen, waitForChain } from '@/stores/gen'
 import { useSettings } from '@/stores/settings'
 import { bubbleLayers, bubblesOn, COMIC_STYLE, storyLines } from './bubbles'
 import { cardMatches } from './context'
@@ -228,11 +236,15 @@ interface StillPlan {
  */
 function expectedStillFormat(adv: Adventure, target: StoryAction, loras: LoraInfo[], focus?: string, flow?: FlowRun): FormatInfo {
   const moment = momentOf(adv, target)
-  const guess = charactersIn(adv, `${moment.text}\n${recentStory(adv, target, 2)}\n${focus ?? ''}`)
+  const text = `${moment.text}\n${recentStory(adv, target, 2)}\n${focus ?? ''}`
+  const guess = charactersIn(adv, text)
+  // Told to "you": the player (their character, or the persona with its avatar) is likely in frame.
+  const pc = playerCharacter(adv)
+  if (pc && /\byou\b/i.test(moment.text) && !guess.some((c) => c.id === pc.id)) guess.push(pc)
   const here = currentPlace(adv)
   const people = guess.some((c) => characterRefs(c, 1).length > 0)
   const place = !!here && !!placeRefFor(adv, { location: here, change: 'same' }, target)
-  const pre = stillRecipe(adv, { refs: people || place, placeOnly: !people, loras, flow })
+  const pre = stillRecipe(adv, { refs: people || place, placeOnly: !people, people, loras, flow })
   return promptFormat(pre.recipe?.id, pre.model, { refs: pre.refs })
 }
 
@@ -241,14 +253,71 @@ function expectedStillFormat(adv: Adventure, target: StoryAction, loras: LoraInf
  * references and no LoRAs pulling elsewhere takes the look the story's plan picked (its style, its
  * characters' portraits), so stills match the characters.
  */
-function stillRecipe(adv: Adventure, o: { refs: boolean; placeOnly: boolean; loras: LoraInfo[]; flow?: FlowRun }): ReturnType<typeof resolveSceneRecipe> & { planned?: boolean } {
+function stillRecipe(adv: Adventure, o: { refs: boolean; placeOnly: boolean; people?: boolean; loras: LoraInfo[]; flow?: FlowRun }): ReturnType<typeof resolveSceneRecipe> & { planned?: boolean; restage?: RecipeInfo } {
   const s = adv.settings
   const r = resolveSceneRecipe({ recipeId: s.imageRecipeId, refs: o.refs, placeOnly: o.placeOnly, loras: o.loras, model: s.imageGen?.model })
+  // Automatic with characters, when the story's LoRAs were made for a family the edit model isn't: that family paints
+  // (the look the LoRAs give) and the edit model then repaints the characters from their references.
+  if (r.auto && r.refs && o.people && s.imageGen?.faces !== false) {
+    const known = o.loras.filter((l) => l.base)
+    if (known.length && r.recipe && !known.some((l) => loraFits(l, r.recipe))) {
+      const t2i = resolveSceneRecipe({ refs: false, loras: o.loras })
+      if (t2i.recipe && known.some((l) => loraFits(l, t2i.recipe))) return { ...t2i, restage: r.recipe }
+    }
+  }
   const pick = o.flow?.image
   const planned = pick ? useGen.getState().recipes.find((x) => x.id === pick.recipeId && x.available) : undefined
   if (r.auto && !r.refs && !o.loras.length && planned && planned.id !== r.recipe?.id) return { recipe: planned, auto: true, refs: false, model: pick?.model, planned: true }
   return r
 }
+
+/** The edit model for repaints: the one the story's plan placed, else the best installed. */
+function editRecipeFor(flow: FlowRun | undefined): RecipeInfo | undefined {
+  const recipes = useGen.getState().recipes
+  const planned = flow?.edit ? recipes.find((r) => r.id === flow.edit!.recipeId && r.available && !r.autoNsfw && takesImages(r)) : undefined
+  return planned ?? pickEditRecipe(recipes)
+}
+
+const takesInit = (r: RecipeInfo | undefined): boolean => !!r?.params.some((p) => p.key === 'initImage')
+
+/**
+ * The previous turn's still, when this shot carries on in the same place (and the still has this aspect): what a
+ * continuing still grows from. `close` = straight on and framed the same (a small step); `framed` = the same framing.
+ */
+function previousStill(adv: Adventure, target: StoryAction, shot: StoryShot, aspect: string): { asset: Asset; close: boolean; framed: boolean } | undefined {
+  if (adv.settings.imageGen?.continuity === false || shot.change !== 'same') return undefined
+  const idx = adv.actions.findIndex((a) => a.id === target.id)
+  const before = idx >= 0 ? adv.actions.slice(0, idx) : adv.actions
+  for (const a of before.slice(-6).reverse()) {
+    if (!a.shot) continue
+    // The story moved away and back since: no carrying on.
+    if (a.shot.location.id !== shot.location.id) return undefined
+    const asset = [...(a.media ?? [])]
+      .reverse()
+      .filter((m) => m.kind === 'image')
+      .map((m) => db.get('assets', m.assetId))
+      .find((x): x is Asset => !!x && fitsAspect(x, aspect))
+    // That turn only has a clip: look one turn further back.
+    if (!asset) continue
+    const framed = a.shot.camera.shot === shot.camera.shot && a.shot.camera.view === shot.camera.view
+    return { asset, close: shot.continuous && framed, framed }
+  }
+  return undefined
+}
+
+/** No edit model to keep someone on-model: a still of one person, close enough, starts from their picture (image to image). */
+function portraitInit(shot: StoryShot, aspect: string): ID | undefined {
+  if (shot.subjects.length !== 1 || !/close|medium/.test(shot.camera.shot)) return undefined
+  const s = shot.subjects[0]
+  const c = characterById(s.characterId)
+  const a = c ? db.get('assets', characterRefsFor(c, s.angle, 1)[0] ?? '') : undefined
+  if (!a?.width || !a.height) return undefined
+  // Only a picture of about the still's shape (a square avatar cropped to 16:9 would lose the face).
+  const r = a.width / a.height / ratioOf(aspect)
+  return r > 0.72 && r < 1.4 ? a.id : undefined
+}
+
+const WHERE: Record<StoryShot['subjects'][number]['position'], string> = { left: 'on the left', center: 'in the centre', right: 'on the right' }
 
 /** Plan a still for a turn and build its request (not submitted). */
 async function planStill(adv: Adventure, target: StoryAction, opts: { focus?: string; aspect: string; origin?: GenRequest['origin']; reuse?: boolean; flow?: FlowRun }): Promise<StillPlan> {
@@ -257,8 +326,12 @@ async function planStill(adv: Adventure, target: StoryAction, opts: { focus?: st
   // Resolve Automatic before planning so the director writes for the model that will run.
   const d = await direct(adv, target, { focus: opts.focus, format: expectedStillFormat(adv, target, loras, opts.focus, opts.flow), reuse: opts.reuse, run: opts.flow })
   // Now with who's really in frame and whether the place has a still.
-  const people = d.characters.some((c) => characterRefs(c, 1).length > 0)
-  const run = stillRecipe(adv, { refs: people || !!d.placeRef, placeOnly: !people, loras, flow: opts.flow })
+  const pictured = d.characters.filter((c) => characterRefs(c, 1).length > 0)
+  const people = pictured.length > 0
+  const run = stillRecipe(adv, { refs: people || !!d.placeRef, placeOnly: !people, people, loras, flow: opts.flow })
+  // A model that can't take their pictures paints; the edit model then repaints each of them from their references.
+  const edit = run.refs ? undefined : (run.restage ?? (people && s.imageGen?.faces !== false && run.recipe && !run.recipe.id.startsWith('phone') ? editRecipeFor(opts.flow) : undefined))
+  const prev = previousStill(d.adv, target, d.shot, opts.aspect)
   const format = promptFormat(run.recipe?.id, run.model, { refs: run.refs })
   const comic = comicStyle(d.adv, run.recipe, run.model, loras, s.imageGen?.trigger, format)
   const bubbles = wantsBubbles(d.adv, comic)
@@ -268,11 +341,15 @@ async function planStill(adv: Adventure, target: StoryAction, opts: { focus?: st
     .map((p) => p.name)
   const prompt = stillPrompt(d.shot, format, { refs: run.refs, trigger: s.imageGen?.trigger, bubbles, absent })
   const negative = [negativeFor(format), bubbles && d.shot.lines.length ? BUBBLE_NEGATIVE : ''].filter(Boolean).join(', ') || undefined
+  const meta = { storyLines: lines, storyLocation: d.shot.location.id, storyBubbles: comic, storyFormat: format.format }
+  // An edit model carrying on straight from the moment before gets that still as the picture to grow from.
+  const carry = run.refs && !!prev && d.shot.continuous
   const req = sceneImageRequest({
     prompt,
     characters: d.characters,
     angles: d.angles,
-    placeRef: run.refs ? d.placeRef : undefined,
+    placeRef: run.refs ? (carry ? prev!.asset.id : d.placeRef) : undefined,
+    placeMode: carry ? 'continue' : 'place',
     aspect: opts.aspect,
     origin: opts.origin,
     projectId: adv.projectId,
@@ -281,8 +358,27 @@ async function planStill(adv: Adventure, target: StoryAction, opts: { focus?: st
     loras: lorasFor(run.recipe, loras),
     negative,
     formatted: true,
-    meta: { storyLines: lines, storyLocation: d.shot.location.id, storyBubbles: comic, storyFormat: format.format }
+    meta
   })
+  // Image to image for a model that paints from words: the previous still when the moment carries on there (a small
+  // step keeps more of it), else — with no edit model to repaint them — one person's own picture for a close shot.
+  if (!run.refs && takesInit(run.recipe)) {
+    const init = prev && (prev.framed || d.shot.continuous) ? { id: prev.asset.id, denoise: prev.close ? 0.58 : 0.7 } : !edit ? ((id) => (id ? { id, denoise: 0.78 } : undefined))(portraitInit(d.shot, opts.aspect)) : undefined
+    if (init) req.params = { ...req.params, initImage: init.id, denoise: init.denoise, resizeMode: 'crop' }
+  }
+  if (edit) {
+    const inShot = d.shot.subjects.filter((x) => x.characterId && pictured.some((c) => c.id === x.characterId))
+    const where = Object.fromEntries(inShot.map((x) => [x.characterId!, WHERE[x.position]]))
+    const doing = Object.fromEntries(inShot.filter((x) => x.action).map((x) => [x.characterId!, unyou(d.shot, x.action)!]))
+    const others = d.shot.subjects.filter((x) => !inShot.includes(x)).map((x) => ({ name: x.name, where: WHERE[x.position] }))
+    const follow = facesPassRequest({ characters: pictured, edit, aspect: opts.aspect, angles: d.angles, where, doing, others, origin: opts.origin, projectId: adv.projectId, loras: lorasFor(edit, loras), meta })
+    // The painting's picture goes first; if the repaint fails the painting stands as the turn's still. Only the
+    // repaint counts as the characters' picture.
+    if (follow) {
+      req.then = { request: follow, into: 'images', fallback: true }
+      req.characterIds = undefined
+    }
+  }
   return { req, shot: d.shot, adv: d.adv, characters: d.characters }
 }
 
@@ -291,15 +387,16 @@ export async function seeAction(adv: Adventure, target: StoryAction, focus?: str
   return withStoryRun({ kind: 'adventures', id: adv.id }, true, async (flow) => {
     const plan = await planStill(adv, target, { focus, aspect: stillAspect(adv), origin: { type: 'adventure', id: adv.id, sub: target.id }, flow })
     plan.req.label = `See · ${adv.title}`.slice(0, 60)
-    // On the planned ComfyUI; the images' turn on a shared GPU lasts until the still is in.
+    if (plan.req.then) plan.req.then.request.label = plan.req.label
+    // On the planned ComfyUI; the images' turn on a shared GPU lasts until the still is in (its repaint too).
     const jobs = await flow.hold(
       'images',
       () => useGen.getState().submit(flow.pin(plan.req)),
-      (j) => (j[0] ? waitForJob(j[0].id) : undefined)
+      (j) => (j[0] ? waitForChain(j[0].id) : undefined)
     )
     // The first still in a place becomes its look for later visits.
     if (jobs[0]) {
-      void waitForJob(jobs[0].id).then((done) => {
+      void waitForChain(jobs[0].id).then((done) => {
         if (done.status === 'done' && done.outputs[0]) void rememberPlaceStill(adv.id, plan.shot.location.id, done.outputs[0])
       })
     }
@@ -369,13 +466,14 @@ async function animateWith(flow: FlowRun, adv: Adventure, target: StoryAction, o
   }
 
   // FastH3 without continuity animates a keyframe: the turn's still when it fits the clip, else a fresh one from the plan.
+  // H3 Reference starts on the turn's still too, so the clip is the picture the reader saw coming to life.
   let keyframeAssetId: ID | undefined
   let keyframeRequest: GenRequest | undefined
+  const still = firstFrame ? undefined : [...(target.media ?? [])].reverse().find((m) => m.kind === 'image' && fitsAspect(db.get('assets', m.assetId), aspect))
   if (path === 'fast' && !firstFrame) {
-    const still = [...(target.media ?? [])].reverse().find((m) => m.kind === 'image' && fitsAspect(db.get('assets', m.assetId), aspect))
     if (still) keyframeAssetId = still.assetId
     else keyframeRequest = (await planStill(adv, target, { aspect, reuse: true, flow })).req
-  }
+  } else if (path === 'reference' && still) firstFrame = still.assetId
   const speakers = [...new Set(lines.map((l) => l.characterId).filter((x): x is ID => !!x))]
   try {
     return await animateScene({
@@ -548,3 +646,6 @@ export async function buildTimeline(adv: Adventure): Promise<Timeline> {
   return tl
 }
 
+
+// Dev: plan a still for a turn that already has its shot (no director call) — `__storyMedia.planStill(adv, action, { aspect, reuse: true })`.
+if (import.meta.env.DEV && typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__storyMedia = { planStill, seeAction, animateAction }

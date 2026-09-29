@@ -6,7 +6,7 @@ import { nanoid } from 'nanoid'
 import type { ActionType, Adventure, GenJob, StoryAction } from '@shared/types'
 import { errorText } from '@/lib/api'
 import { db } from '@/stores/db'
-import { hasRecipeKind, waitForJob } from '@/stores/gen'
+import { hasRecipeKind, waitForChain } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { action as makeAction } from '../engine/adventure'
 import { joinAction, syncAdventureCast } from '../engine/cast'
@@ -208,7 +208,8 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
       const job = jobs?.[0]
       if (!job) return
       mark(id, { animate: 'keyframe', keyframeJobId: job.id })
-      const done = await waitForJob(job.id)
+      // The still (after its repaint, when the characters are put in by the edit model).
+      const done = await waitForChain(job.id)
       if (done.status !== 'done' || !done.outputs?.length) {
         mark(id, { animate: undefined, keyframeJobId: undefined })
         return

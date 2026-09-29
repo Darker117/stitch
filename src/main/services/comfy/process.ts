@@ -98,6 +98,9 @@ export function launchComfy(c: ComfyConnector, onState: () => void): void {
   args.push(...smArgs)
   if (!args.includes('--preview-method')) args.push('--preview-method', 'auto')
   if (c.managed?.cudaDevice !== undefined) args.push('--cuda-device', String(c.managed.cudaDevice))
+  // Renders land in the temp folder until Stitch has them (`comfy/outputs.ts`), and ComfyUI empties its temp folder
+  // whenever it starts or stops: each instance gets its own, so one starting never deletes another's render.
+  if (!args.includes('--temp-directory')) args.push('--temp-directory', join(app.getPath('userData'), 'comfy-temp', c.id.replace(/[^\w.-]+/g, '_')))
   // ComfyUI already reads its own extra_model_paths.yaml (Stability Matrix's
   // shared Models folder); add Stitch's folders on top.
   const extra = extraModelPathsFile()
