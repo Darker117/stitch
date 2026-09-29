@@ -976,7 +976,8 @@ export interface IpcInvoke {
   /** Favourite / unfavourite on Chub (signed in). */
   'chub:favorite': [[kind: import('./chub').ChubKind, fullPath: string, on: boolean], void]
   /** Tag suggestions for the filters (Chub's popular tags, cached a day; `query` narrows them). */
-  'chub:tags': [[opts?: { kind?: import('./chub').ChubKind; query?: string; limit?: number }], import('./chub').ChubTag[]]
+  /** Chub's tag directory (every tag on the site, most used first): `query` searches all of them, `limit` (≤ 1000) + `offset` page. */
+  'chub:tags': [[opts?: { kind?: import('./chub').ChubKind; query?: string; limit?: number; offset?: number }], import('./chub').ChubTag[]]
   /** Stop a "Sign in with Chub" that is waiting for the browser (its `chub:signIn` then fails with "Sign-in canceled"). */
   'chub:cancelSignIn': [[], void]
 }

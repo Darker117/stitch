@@ -3,7 +3,7 @@
 // recent) with an active count, the active filters as chips and one-click Clear.
 import { useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, CalendarClock, Coins, Plus, SlidersHorizontal, X } from 'lucide-react'
+import { ArrowDownWideNarrow, ArrowUpNarrowWide, CalendarClock, Coins, Plus, SlidersHorizontal, Tags, X } from 'lucide-react'
 import type { ChubItem, ChubKind } from '@shared/chub'
 import { Button, IconButton } from '@/components/ui/button'
 import { Segmented, SwitchRow } from '@/components/ui/controls'
@@ -16,11 +16,12 @@ import { chubCall, fmtCount, KIND_LABEL, useChub } from './api'
 import { KindIcon } from './parts'
 import { activeFilterCount, clearFilters, COMMON_TAGS, DAYS, SORTS, tagsFrom, useDebounced, withoutTag, withTag, type ChubFilters } from './search'
 import { isNsfwTag, TagChip } from './tags'
+import { AllTagsDialog } from './AllTags'
 
 const MIN_TOKENS = [0, 500, 1000, 2000, 4000]
 const MAX_TOKENS = [0, 2000, 4000, 8000, 16000]
 
-function TagPicker({ f, set, items }: { f: ChubFilters; set: (f: ChubFilters) => void; items: ChubItem[] }): React.JSX.Element {
+function TagPicker({ f, set, items, onAllTags }: { f: ChubFilters; set: (f: ChubFilters) => void; items: ChubItem[]; onAllTags?: () => void }): React.JSX.Element {
   const nsfw = useChub((s) => !!s.status?.nsfw)
   const [text, setText] = useState('')
   const seen = useMemo(() => tagsFrom(items, nsfw), [items, nsfw])
@@ -88,7 +89,14 @@ function TagPicker({ f, set, items }: { f: ChubFilters; set: (f: ChubFilters) =>
         </div>
       )}
       <div>
-        <div className="mb-1.5 text-[10.5px] font-medium text-fg-3">{seen.length ? 'In these results, then popular' : 'Popular'} · click to include, Alt-click or right-click to leave out</div>
+        <div className="mb-1.5 flex items-start justify-between gap-2">
+          <div className="text-[10.5px] font-medium text-fg-3">{q ? 'Matching tags on Chub' : seen.length ? 'In these results, then popular on Chub' : 'Popular on Chub'} · click to include, Alt-click or right-click to leave out</div>
+          {onAllTags && (
+            <Button size="xs" variant="ghost" icon={<Tags className="size-3" />} onClick={onAllTags} className="shrink-0">
+              All tags
+            </Button>
+          )}
+        </div>
         <div className="flex max-h-[132px] flex-wrap gap-1 overflow-y-auto">
           {suggestions.map((s) => (
             <TagChip key={s.tag} tag={s.tag} size="xs" count={s.n} onInclude={(t) => set(withTag(f, t, 'include'))} onExclude={(t) => set(withTag(f, t, 'exclude'))} />
@@ -100,7 +108,7 @@ function TagPicker({ f, set, items }: { f: ChubFilters; set: (f: ChubFilters) =>
   )
 }
 
-function FilterPanel({ f, set, items }: { f: ChubFilters; set: (f: ChubFilters) => void; items: ChubItem[] }): React.JSX.Element {
+function FilterPanel({ f, set, items, onAllTags }: { f: ChubFilters; set: (f: ChubFilters) => void; items: ChubItem[]; onAllTags?: () => void }): React.JSX.Element {
   const nsfw = useChub((s) => !!s.status?.nsfw)
   const n = activeFilterCount(f)
   const char = f.kind === 'character'
@@ -114,7 +122,7 @@ function FilterPanel({ f, set, items }: { f: ChubFilters; set: (f: ChubFilters) 
       </div>
       <div className="flex flex-col gap-2">
         <div className="label-caps">Tags</div>
-        <TagPicker f={f} set={set} items={items} />
+        <TagPicker f={f} set={set} items={items} onAllTags={onAllTags} />
         {f.tags.length > 1 && (
           <Segmented
             size="sm"
@@ -243,6 +251,7 @@ export function FilterBar({
   const signedIn = useChub((s) => !!s.status?.signedIn)
   const compact = useCompact()
   const [open, setOpen] = useState(false)
+  const [allTags, setAllTags] = useState(false)
   const offered = (kinds ?? (['character', 'lorebook', 'preset', 'stage', 'chat'] as ChubKind[])).filter((k) => k !== 'chat' || signedIn)
   const n = activeFilterCount(f)
   const setKind = (kind: ChubKind): void => {
@@ -275,8 +284,17 @@ export function FilterBar({
             </Button>
           }
         >
-          <FilterPanel f={f} set={set} items={items} />
+          <FilterPanel
+            f={f}
+            set={set}
+            items={items}
+            onAllTags={() => {
+              setOpen(false)
+              setAllTags(true)
+            }}
+          />
         </Popover>
+        <AllTagsDialog open={allTags} onClose={() => setAllTags(false)} f={f} set={set} />
       </div>
       {(offered.length > 1 || signedIn) && (
         <div className="flex items-center gap-2 max-md:-mx-4 max-md:overflow-x-auto max-md:px-4 max-md:[scrollbar-width:none]">

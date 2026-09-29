@@ -3,6 +3,7 @@
 // user's own items / favourites / chats, public chats, presets, stages (listed only: they are JavaScript Stitch
 // can't run), favourites and uploads. NSFW is filtered at the request (nsfw / nsfl off, NSFW tags excluded) and
 // again on arrival (tags, flags and obvious words), so blocked NSFW never reaches the UI.
+import { isNsfwTagName } from '@shared/chub'
 import type { CharacterBook, ChubDetails, ChubItem, ChubKind, ChubPage, ChubPreset, ChubSearch, ChubTag, ChubUploadMeta, TavernCard } from '@shared/chub'
 import { cardFromChubNode, readBook, readPreset } from './cards'
 import { ChubError, authedBase, chubFetch, errorDetail, getJson, hosts } from './http'
@@ -600,7 +601,45 @@ export async function presetFromChub(fullPath: string): Promise<{ preset: ChubPr
 const META_TAGS = new Set(['tavern', 'root', 'oai', 'cai', 'gpt4', 'gpt-4', 'claude', 'chub', 'mobile', 'v2 alternate greetings', 'english', 'venus', 'mars', 'mercury', 'asha', 'mixtral', 'mistral', 'sfw'])
 const tagCache = new Map<string, { at: number; tags: ChubTag[] }>()
 
-export async function popularTags(opts: { kind?: ChubKind; query?: string; limit?: number } = {}): Promise<ChubTag[]> {
+/**
+ * Chub's whole tag directory (`POST /tags`: every tag on the site with how many public items carry it, most used
+ * first — over 100 000 of them; `limit` + `offset` page it, `search` matches names across all of them). Pages are
+ * cached for an hour. Falls back to the tags seen in popular results when the directory doesn't answer.
+ */
+const directoryCache = new Map<string, { at: number; tags: ChubTag[] }>()
+
+export async function popularTags(opts: { kind?: ChubKind; query?: string; limit?: number; offset?: number } = {}): Promise<ChubTag[]> {
+  const nsfwOk = nsfwAllowed()
+  const limit = Math.max(1, Math.min(1000, opts.limit ?? 40))
+  const offset = Math.max(0, opts.offset ?? 0)
+  const search = opts.query?.trim() || undefined
+  const key = `${search ?? ''}|${offset}|${limit}|${nsfwOk}`
+  const hit = directoryCache.get(key)
+  if (hit && Date.now() - hit.at < 3600_000) return hit.tags
+  try {
+    // NSFW tags are dropped when blocked, so ask for a little more to fill the page.
+    const want = nsfwOk ? limit : Math.ceil(limit * 1.25)
+    const raw = await getJson<unknown>(`${hosts().api}/tags`, { method: 'POST', json: { limit: want, offset, ...(search ? { search } : {}) }, timeoutMs: 30_000 })
+    const list = (Array.isArray(raw) ? raw : ((raw as { tags?: unknown[] })?.tags ?? [])) as Obj[]
+    const tags: ChubTag[] = []
+    for (const t of list) {
+      const name = str(t.name).trim()
+      if (!name) continue
+      const nsfw = t.is_nsfw === true || t.is_nsfl === true || isNsfwTag(name) || isNsfwTagName(name)
+      if (nsfw && !nsfwOk) continue
+      tags.push({ name, count: typeof t.non_private_projects_count === 'number' ? t.non_private_projects_count : undefined, nsfw: nsfw || undefined })
+    }
+    const page = tags.slice(0, limit)
+    directoryCache.set(key, { at: Date.now(), tags: page })
+    if (directoryCache.size > 400) directoryCache.delete(directoryCache.keys().next().value!)
+    return page
+  } catch (err) {
+    if (offset > 0) throw err
+    return tagsFromResults(opts)
+  }
+}
+
+async function tagsFromResults(opts: { kind?: ChubKind; query?: string; limit?: number }): Promise<ChubTag[]> {
   const kind = opts.kind && opts.kind !== 'chat' ? opts.kind : 'character'
   const nsfwOk = nsfwAllowed()
   const key = `${kind}:${nsfwOk}`

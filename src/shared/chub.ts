@@ -74,7 +74,7 @@ export interface ChubSearch {
 /** A Chub tag for filter suggestions (`chub:tags`). */
 export interface ChubTag {
   name: string
-  /** How many items carry it (among the ones Stitch looked at), when known. */
+  /** How many public items on Chub carry it (the tag directory's count), when known. */
   count?: number
   nsfw?: boolean
 }
@@ -323,4 +323,11 @@ export interface StoryPreset extends ChubPreset {
   contextLength?: number
   /** Author's note (Chub prompt note). */
   authorsNote?: string
+}
+
+/** Tags that mark adult content (the red tag family; hidden while NSFW is blocked). Emoji / brackets around the word don't hide it. */
+const NSFW_TAG = /^(nsfw|nsfl|explicit|smut|lewd|hentai|porn|porno|erotic|erotica|sex|sexual|fetish|kink|kinky|bdsm|gore|guro|r-?18|18\+|adult|ntr|futa|futanari|vore|incest|noncon|non-con|dubcon|dub-con|rape|torture|snuff|breeding|femdom|maledom|footjob|lactation)$/i
+
+export function isNsfwTagName(tag: string): boolean {
+  return NSFW_TAG.test(tag.trim().replace(/^[^\p{L}\p{N}+]+|[^\p{L}\p{N}+]+$/gu, ''))
 }

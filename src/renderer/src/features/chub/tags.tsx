@@ -4,14 +4,14 @@
 import type { CSSProperties, ReactNode } from 'react'
 import { motion } from 'motion/react'
 import { Flame, Minus, X } from 'lucide-react'
+import { isNsfwTagName } from '@shared/chub'
 import { cn } from '@/lib/utils'
 import { spring } from '@/lib/motion'
 
-const NSFW_TAG = /^(nsfw|nsfl|explicit|smut|lewd|hentai|porn|porno|erotic|erotica|sex|sexual|fetish|kink|kinky|bdsm|gore|guro|r-?18|18\+|adult|ntr|futa|futanari|vore|incest|noncon|non-con|dubcon|dub-con|rape|torture|snuff|breeding|femdom|maledom|footjob|lactation)$/i
 
 export function isNsfwTag(tag: string): boolean {
   // Emoji and punctuation around the word ("🔥smut", "[NSFW]") don't hide it.
-  return NSFW_TAG.test(tag.trim().replace(/^[^\p{L}\p{N}+]+|[^\p{L}\p{N}+]+$/gu, ''))
+  return isNsfwTagName(tag)
 }
 
 function hash(s: string): number {
@@ -79,7 +79,7 @@ export function TagChip({
     <>
       {state === 'exclude' ? <Minus className="size-2.5 shrink-0" strokeWidth={3} /> : nsfw ? <Flame className="size-2.5 shrink-0" /> : null}
       <span className={cn('truncate', state === 'exclude' && 'line-through decoration-[1.5px]')}>{tag}</span>
-      {count !== undefined && <span className="tabular-nums opacity-60">{count}</span>}
+      {count !== undefined && <span className="tabular-nums opacity-60">{count >= 1e6 ? `${(count / 1e6).toFixed(1).replace(/\.0$/, '')}m` : count >= 1000 ? `${(count / 1000).toFixed(count >= 1e4 ? 0 : 1).replace(/\.0$/, '')}k` : count}</span>}
       {onRemove && (
         <span
           role="button"
