@@ -32,6 +32,8 @@ const BLOCKED = new Set<string>([
   'remote:pairCancel',
   'remote:revoke',
   'update:install',
+  'update:setChannel',
+  'update:setDevToken',
   // Music tools that read or write PC file paths.
   'music:writeFile',
   'music:convert',

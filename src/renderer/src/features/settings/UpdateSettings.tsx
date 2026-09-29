@@ -2,17 +2,20 @@
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { ArrowUpRight, Check, Download, RefreshCw, RotateCw, TriangleAlert } from 'lucide-react'
-import type { UpdateState } from '@shared/types'
-import { RELEASES_URL } from '@shared/release'
-import { invoke } from '@/lib/api'
+import type { UpdateChannel, UpdateState } from '@shared/types'
+import { DEV_RELEASES_URL, DEV_REPO, RELEASES_URL } from '@shared/release'
+import { errorText, invoke } from '@/lib/api'
+import { isPhone } from '@/lib/platform'
 import { ease, spring } from '@/lib/motion'
 import { sanitizeHtml } from '@/lib/sanitize-html'
 import { cn, timeAgo } from '@/lib/utils'
 import { LogoMark } from '@/components/shell/logo'
 import { Button } from '@/components/ui/button'
-import { SwitchRow } from '@/components/ui/controls'
+import { Segmented, SwitchRow } from '@/components/ui/controls'
+import { Input } from '@/components/ui/input'
 import { ProgressBar, SectionTitle, Spinner, Surface } from '@/components/ui/misc'
 import { useAppSettings, useSettings } from '@/stores/settings'
+import { toast } from '@/stores/toast'
 import { formatBytes, useUpdate } from '@/stores/update'
 
 function statusLine(s: UpdateState): { text: string; tone: 'muted' | 'good' | 'accent' | 'bad'; icon?: React.ReactNode } {
@@ -34,6 +37,69 @@ function statusLine(s: UpdateState): { text: string; tone: 'muted' | 'good' | 'a
     default:
       return { text: s.checkedAt ? `Checked ${timeAgo(s.checkedAt)}` : 'Stitch checks for updates when it starts and every few hours.', tone: 'muted' }
   }
+}
+
+/** Stable (public releases) or Dev (the private source repo, every release first) — this PC only. */
+function Channel({ s }: { s: UpdateState }): React.JSX.Element {
+  const channel: UpdateChannel = s.channel ?? 'stable'
+  const [token, setToken] = useState('')
+  const [busy, setBusy] = useState(false)
+  const run = async (fn: () => Promise<unknown>): Promise<void> => {
+    setBusy(true)
+    try {
+      await fn()
+    } catch (err) {
+      toast.error('Couldn’t change the update channel', errorText(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const access =
+    s.devAccess === 'token' ? 'Reads it with the GitHub token saved here.' : s.devAccess === 'gh' ? 'Reads it with your GitHub CLI sign-in.' : s.devAccess === 'none' ? 'Needs GitHub access: sign in with the GitHub CLI (gh auth login) or add a token.' : ''
+  return (
+    <div className="space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="text-[13px] font-medium text-fg">Update channel</div>
+          <div className="text-[12px] text-fg-3">Saved on this PC.</div>
+        </div>
+        <Segmented<UpdateChannel>
+          value={channel}
+          onChange={(c) => void run(() => invoke('update:setChannel', c))}
+          items={[
+            { value: 'stable', label: 'Stable' },
+            { value: 'dev', label: 'Dev' }
+          ]}
+        />
+      </div>
+      <p className="max-w-[620px] text-[12px] leading-relaxed text-fg-3">
+        {channel === 'dev' ? (
+          <>
+            Every release from the private <span className="font-mono text-[11.5px] text-fg-2">{DEV_REPO}</span> repo as soon as it’s published — before it goes public. {access}
+          </>
+        ) : (
+          'The public releases everyone gets.'
+        )}
+      </p>
+      <AnimatePresence initial={false}>
+        {channel === 'dev' && (
+          <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.25, ease }} className="overflow-hidden">
+            <div className="flex max-w-[520px] items-center gap-2 pt-1">
+              <Input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder={s.devAccess === 'token' ? 'A token is saved — paste a new one to replace it' : 'GitHub token (optional — the GitHub CLI sign-in works too)'} className="flex-1" />
+              <Button size="md" disabled={!token.trim() || busy} onClick={() => void run(async () => (await invoke('update:setDevToken', token), setToken('')))}>
+                Save
+              </Button>
+              {s.devAccess === 'token' && (
+                <Button size="md" variant="ghost" disabled={busy} onClick={() => void run(() => invoke('update:setDevToken', ''))}>
+                  Forget
+                </Button>
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  )
 }
 
 export function UpdateSettings(): React.JSX.Element {
@@ -151,7 +217,8 @@ export function UpdateSettings(): React.JSX.Element {
           checked={settings.updates?.autoDownload !== false}
           onChange={(v) => void update({ updates: { autoDownload: v } })}
         />
-        <Button variant="ghost" className="max-md:-ml-3.5" iconRight={<ArrowUpRight className="size-3.5" />} onClick={() => void invoke('sys:openExternal', RELEASES_URL)}>
+        {!isPhone && s.status !== 'unsupported' && <Channel s={s} />}
+        <Button variant="ghost" className="max-md:-ml-3.5" iconRight={<ArrowUpRight className="size-3.5" />} onClick={() => void invoke('sys:openExternal', s.channel === 'dev' ? DEV_RELEASES_URL : RELEASES_URL)}>
           All releases on GitHub
         </Button>
       </div>

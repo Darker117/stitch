@@ -6,6 +6,7 @@
 //   npm run publish:public            # the package.json version
 //   npm run publish:public -- v0.12.0 # a given tag
 //   npm run publish:public -- --dry-run  # say what would be released, change nothing
+//   npm run publish:public -- --notes all-changes.md  # public notes of their own (e.g. everything since the last public release)
 //
 // Copies the title, notes and every asset (installer, blockmap, latest.yml, APK) exactly as
 // published on the source repo, tags each releases-only repo's main and marks it latest.
@@ -61,7 +62,8 @@ try {
   run(GH, ['release', 'download', tag, '--repo', source, '--dir', dir])
   const files = readdirSync(dir).map((f) => join(dir, f))
   const notes = join(dir, '..', `stitch-notes-${tag}.md`)
-  writeFileSync(notes, rel.body || `Stitch ${tag}`)
+  const own = process.argv.indexOf('--notes')
+  writeFileSync(notes, own > 0 && process.argv[own + 1] ? readFileSync(process.argv[own + 1], 'utf8') : rel.body || `Stitch ${tag}`)
   try {
     for (const repo of targets) {
       const there = tryOut(GH, ['release', 'view', tag, '--repo', repo, '--json', 'isDraft'])

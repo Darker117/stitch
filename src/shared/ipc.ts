@@ -681,6 +681,10 @@ export interface IpcInvoke {
   'update:install': [[], void]
   /** "Later": install on the next quit instead of now. */
   'update:defer': [[], void]
+  /** Stable (public releases) or Dev (the private source repo) for this PC; checks right away. */
+  'update:setChannel': [[channel: import('./types').UpdateChannel], UpdateState]
+  /** GitHub token the Dev channel reads the private repo with ('' = forget it and use the GitHub CLI's sign-in). */
+  'update:setDevToken': [[token: string], UpdateState]
 
   // generation
   'gen:recipes': [[], RecipeInfo[]]

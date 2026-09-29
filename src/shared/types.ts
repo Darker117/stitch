@@ -174,6 +174,9 @@ export type LlamaFlavorSetting = 'auto' | 'cuda12' | 'cuda13' | 'vulkan' | 'cpu'
 
 export type UpdateStatus = 'unsupported' | 'idle' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error'
 
+/** Stable = the public releases everyone gets; Dev = the private source repo, which gets every release first. */
+export type UpdateChannel = 'stable' | 'dev'
+
 export interface UpdateState {
   status: UpdateStatus
   /** Version that is running now. */
@@ -189,6 +192,10 @@ export interface UpdateState {
   checkedAt?: number
   /** The user chose "Later" — the update installs when Stitch quits. */
   deferred?: boolean
+  /** Where this PC gets updates from. */
+  channel?: UpdateChannel
+  /** Dev channel: how Stitch reads the private repo — a token saved in Settings, the GitHub CLI's sign-in, or nothing yet. */
+  devAccess?: 'token' | 'gh' | 'none'
 }
 
 // ─── Connectors ──────────────────────────────────────────────────────────────

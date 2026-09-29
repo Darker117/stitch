@@ -4,11 +4,20 @@
 // Always the newest release: the feed only ever names the latest version (never a
 // chain of updates), checks keep running while a download waits, a newer release
 // replaces the waiting one, and Restart looks once more before installing.
+// Channels: Stable reads the feed baked into the installer (app-update.yml → the public
+// releases repo); Dev reads the private source repo, which gets every release first
+// (`npm run publish:local`) — with the user's GitHub access: a token saved in Settings →
+// Updates, else the GitHub CLI's sign-in (`gh auth token`). The channel is per PC, in
+// <userData>/data/update-channel.json, so installers, settings sync and phones never change it.
+import { execFile } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { app, BrowserWindow, Notification } from 'electron'
 import { autoUpdater, type ProgressInfo, type UpdateInfo } from 'electron-updater'
-import type { UpdateState } from '@shared/types'
+import { DEV_REPO } from '@shared/release'
+import type { UpdateChannel, UpdateState } from '@shared/types'
 import { emit, handle } from '../ipc'
-import { getSettings } from '../settings'
+import { getSecret, getSettings, setSecret } from '../settings'
 
 const FIRST_CHECK_MS = 8_000
 const CHECK_EVERY_MS = 4 * 60 * 60 * 1000
@@ -45,8 +54,83 @@ function releaseOf(info: UpdateInfo): Partial<UpdateState> {
   return { version: info.version, releaseName: info.releaseName ?? undefined, releaseNotes: notesOf(info), releaseDate: info.releaseDate }
 }
 
+// ─── Channel ─────────────────────────────────────────────────────────────────
+
+const DEV_TOKEN = 'github-updates'
+const channelFile = (): string => join(app.getPath('userData'), 'data', 'update-channel.json')
+
+export function updateChannel(): UpdateChannel {
+  try {
+    return (JSON.parse(readFileSync(channelFile(), 'utf8')) as { channel?: string }).channel === 'dev' ? 'dev' : 'stable'
+  } catch {
+    return 'stable'
+  }
+}
+
+function saveChannel(channel: UpdateChannel): void {
+  mkdirSync(dirname(channelFile()), { recursive: true })
+  writeFileSync(channelFile(), JSON.stringify({ channel }, null, 2))
+}
+
+/** The GitHub CLI's token, when it's installed and signed in. */
+function ghToken(): Promise<string | undefined> {
+  const exe = ['C:\\Program Files\\GitHub CLI\\gh.exe', 'C:\\Program Files (x86)\\GitHub CLI\\gh.exe'].find((p) => existsSync(p)) ?? 'gh'
+  return new Promise((resolve) => {
+    execFile(exe, ['auth', 'token', '--hostname', 'github.com'], { timeout: 10_000, windowsHide: true }, (err, stdout) => resolve(err ? undefined : stdout.trim() || undefined))
+  })
+}
+
+async function devAccess(): Promise<{ token?: string; via: 'token' | 'gh' | 'none' }> {
+  const saved = getSecret(DEV_TOKEN)?.trim()
+  if (saved) return { token: saved, via: 'token' }
+  const gh = await ghToken()
+  return gh ? { token: gh, via: 'gh' } : { via: 'none' }
+}
+
+/** The installer's own feed (app-update.yml), to go back to after Dev. */
+function bakedFeed(): Record<string, string> | null {
+  const file = app.isPackaged ? join(process.resourcesPath, 'app-update.yml') : join(app.getAppPath(), 'dev-app-update.yml')
+  try {
+    const out: Record<string, string> = {}
+    for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+      const m = /^([A-Za-z]+):\s*(.*)$/.exec(line.trim())
+      if (m) out[m[1]] = m[2].replace(/^['"]|['"]$/g, '')
+    }
+    return out.provider ? out : null
+  } catch {
+    return null
+  }
+}
+
+/** Which feed electron-updater is set to ('' = the installer's, untouched). */
+let feed = ''
+
+/** Point electron-updater at this PC's channel before a check. */
+async function useChannel(): Promise<void> {
+  const channel = updateChannel()
+  if (channel === 'dev') {
+    const access = await devAccess()
+    set({ channel, devAccess: access.via })
+    if (!access.token) throw new Error(`The Dev channel reads the private ${DEV_REPO} repo. Sign in with the GitHub CLI (gh auth login) or add a GitHub token below.`)
+    const key = `dev:${access.via}:${access.token.slice(-6)}`
+    if (feed !== key) {
+      const [owner, repo] = DEV_REPO.split('/')
+      autoUpdater.setFeedURL({ provider: 'github', owner, repo, private: true, token: access.token, releaseType: 'release' })
+      feed = key
+    }
+    return
+  }
+  set({ channel, devAccess: undefined })
+  if (feed && feed !== 'stable') {
+    const baked = bakedFeed()
+    if (baked) autoUpdater.setFeedURL(baked as unknown as Parameters<typeof autoUpdater.setFeedURL>[0])
+  }
+  feed = 'stable'
+}
+
 function friendly(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err)
+  if (state.channel === 'dev' && /\b(401|403|404)\b|Bad credentials|Not Found/i.test(msg)) return `Stitch can’t read the private ${DEV_REPO} repo with this GitHub access — check the token, or run gh auth login.`
   if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|ECONNRESET|net::ERR_/i.test(msg)) return 'Couldn’t reach GitHub. Check your connection and try again.'
   if (/latest\.yml|No published versions|404/i.test(msg)) return 'No release has been published yet.'
   if (/sha512 checksum mismatch/i.test(msg)) return 'The download was corrupted. Stitch will fetch it again on the next check.'
@@ -77,6 +161,7 @@ function check(): Promise<UpdateState> {
   autoUpdater.autoDownload = getSettings().updates?.autoDownload !== false
   checking = (async () => {
     try {
+      await useChannel()
       await autoUpdater.checkForUpdates()
     } catch (err) {
       set({ status: 'error', error: friendly(err) })
@@ -118,6 +203,19 @@ export function registerUpdater(): void {
     setImmediate(() => autoUpdater.quitAndInstall(true, true))
   })
   handle('update:defer', () => set({ deferred: true }))
+  handle('update:setChannel', async (channel) => {
+    saveChannel(channel === 'dev' ? 'dev' : 'stable')
+    // What the other channel found no longer applies (a download in progress finishes).
+    if (state.status !== 'downloading' && state.status !== 'downloaded') set({ status: 'idle', error: undefined, version: undefined, releaseName: undefined, releaseNotes: undefined, releaseDate: undefined })
+    set({ channel: updateChannel() })
+    return check()
+  })
+  handle('update:setDevToken', async (token) => {
+    setSecret(DEV_TOKEN, token.trim() || null)
+    feed = ''
+    return check()
+  })
+  set({ channel: updateChannel() })
 
   if (!enabled) return
   if (!app.isPackaged) autoUpdater.forceDevUpdateConfig = true
