@@ -105,7 +105,7 @@ function FilterPanel({ f, set, items }: { f: ChubFilters; set: (f: ChubFilters) 
   const n = activeFilterCount(f)
   const char = f.kind === 'character'
   return (
-    <div className="flex max-h-[min(72vh,620px)] w-[380px] max-w-full flex-col gap-4 overflow-y-auto p-3">
+    <div className="flex max-h-[min(620px,calc(var(--radix-popover-content-available-height,72vh)-8px))] w-[380px] max-w-full flex-col gap-4 overflow-y-auto p-3">
       <div className="flex items-center justify-between">
         <div className="text-[13px] font-semibold">Filters</div>
         <Button size="xs" variant="ghost" disabled={!n} onClick={() => set(clearFilters(f))}>

@@ -131,7 +131,7 @@ export function Popover({
             initial={{ opacity: 0, scale: 0.96, y: side === 'top' ? 6 : -6 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             transition={springSoft}
-            className={cn('glass-strong max-w-[calc(100vw-24px)] rounded-2xl p-1.5 shadow-[var(--shadow-pop)]', className)}
+            className={cn('glass-strong max-h-[var(--radix-popover-content-available-height)] max-w-[calc(100vw-24px)] overflow-y-auto rounded-2xl p-1.5 shadow-[var(--shadow-pop)]', className)}
             style={{ transformOrigin: 'var(--radix-popover-content-transform-origin)' }}
           >
             {children}
