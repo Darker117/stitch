@@ -21,7 +21,10 @@ import { installedLlama } from '../llama/install'
 import { baseUrl } from '../llm/common'
 import { lmStudioInventory } from '../llm/lmstudio'
 import { ollamaLoaded } from '../llm/ollama'
+import { nodeVoiceHolders, voiceTarget, voiceWhere } from '../../cluster/voice-remote'
+import { instanceModels, nodeNameOf } from '../../cluster/where'
 import { engineInstalled, engineStatus, engineUrl, isLocalUrl, voiceDeviceState } from '../voice/engine'
+import { needFor } from '../voice/needs'
 import type { FlowSnapshot, SnapComfy, SnapDevice, SnapHolder, SnapRecipe, SnapText } from './plan'
 
 const GB = 2 ** 30
@@ -322,14 +325,24 @@ export async function takeSnapshot(req: FlowRequest): Promise<FlowSnapshot> {
       busy: Math.max(busy, i.queueRemaining),
       reserved,
       last: last ? { recipeId: last.recipeId, model: typeof last.params.model === 'string' && last.params.model ? last.params.model : undefined } : undefined,
-      capable: known ? RECIPES.filter((r) => recipeUnmet(r, i.models).length === 0).map((r) => r.id) : undefined,
-      node: i.connector.node?.node
+      // What it can load: its ComfyUI's list, else its PC's folders (a linked PC's even while its ComfyUI is stopped).
+      capable: (() => {
+        const m = known ? i.models : instanceModels(i)
+        return m ? RECIPES.filter((r) => recipeUnmet(r, m).length === 0).map((r) => r.id) : undefined
+      })(),
+      node: i.connector.node?.node,
+      ...(i.connector.node ? { nodeName: nodeNameOf(i.connector.node.node) } : {})
     }
   })
 
-  // The voice engine (this PC only).
+  // The voice engine: this PC's, or a linked PC's when Settings → GPUs pins voice to a GPU there.
   const url = engineUrl()
-  const voiceLocal = isLocalUrl(url)
+  const onNode = voiceTarget()
+  const voiceLocal = isLocalUrl(url) && !onNode
+  for (const h of nodeVoiceHolders()) {
+    const bytes = h.bytes ?? h.loaded.reduce((n, m) => n + needFor(m), 0)
+    if (bytes > 0) holders.push({ id: `voice:${h.nodeId}`, kind: 'voice', label: `Stitch Voice on ${h.nodeName}`, on: { [`${h.nodeId}:${h.gpu}`]: bytes }, busy: h.busy, user: false })
+  }
   if (voiceLocal && voiceDev?.running && voiceDev.gpu !== undefined) {
     let loaded: string[] = []
     try {
@@ -378,6 +391,7 @@ export async function takeSnapshot(req: FlowRequest): Promise<FlowSnapshot> {
     voice: {
       installed: voiceLocal ? engineInstalled('qwen3') || engineInstalled('kokoro') : true,
       local: voiceLocal,
+      where: onNode ? voiceWhere() : undefined,
       running: !!voiceDev?.running,
       gpu: voiceDev?.gpu,
       cpu: voiceDev?.cpu,

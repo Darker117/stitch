@@ -114,7 +114,7 @@ export const pocketProvider: VoiceProvider = {
     if (a.instructions) notes.push('Pocket TTS takes its delivery from the voice itself — clone a sample spoken the way you want.')
     const { bytes, info } = await engineAudio('/tts', body, `pocket-${language}`, 'pocket')
     const voiceName = info.speaker ? POCKET_VOICES.find((v) => v.id === info.speaker)?.name : undefined
-    return { bytes, ext: 'wav', model: info.model ?? 'Pocket TTS', voiceId: info.speaker, voiceName, note: notes.join(' ') || undefined }
+    return { bytes, ext: 'wav', model: info.model ?? 'Pocket TTS', voiceId: info.speaker, voiceName, note: [...notes, info.note].filter(Boolean).join(' ') || undefined }
   },
 
   async clone(_c, _key, _name, sample) {

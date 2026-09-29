@@ -58,7 +58,7 @@ export type GpuTarget = number | NodeGpu | 'auto'
 export interface GpuSettings {
   /** nvidia-smi indices Stitch may use. Empty = let ComfyUI decide (single instance). */
   enabled: number[]
-  /** Which GPU runs each workload; 'auto' balances across all enabled GPUs (voice stays on this PC). */
+  /** Which GPU runs each workload; 'auto' balances across all enabled GPUs (voice's 'auto' stays on this PC; it runs on a linked PC only when pinned there — cluster/voice-remote.ts). */
   assign: Record<GpuWorkload, GpuTarget>
   /** true: Stitch launches its own ComfyUI per GPU. false: use a ComfyUI you already run. */
   managed: boolean
@@ -403,6 +403,8 @@ export interface RecipeInfo {
   autoNsfw?: boolean
   /** How prompts for it are written, when the recipe knows better than its id and model name (phone recipes, from their catalog family). */
   promptFormat?: 'danbooru' | 'pony' | 'anima' | 'natural'
+  /** Linked PCs take this kind of job (Settings → GPUs): where it runs and what that PC lacks. `available` then follows it. */
+  runs?: import('./cluster-models').RecipeRuns
 }
 
 export type JobStatus = 'queued' | 'running' | 'done' | 'error' | 'canceled'
@@ -455,6 +457,8 @@ export interface GenRequest {
   batch?: number
   /** Run on this ComfyUI instance (automated flows plan it, `services/flows`); ignored while it's offline. Unset = the queue routes it. */
   connectorId?: ID
+  /** Run on this PC's ComfyUI even when the GPU layout sends this kind to a linked PC ("Run on this PC instead"). */
+  here?: boolean
 }
 
 // ─── Characters (Charlock) ───────────────────────────────────────────────────
@@ -512,6 +516,8 @@ export interface Character {
   appearanceTags?: string[]
   /** Made from a story's character card (Stories → Story characters): where from, and its portrait / sheet / voice run. */
   fromStory?: StoryCharacterOrigin
+  /** Imported from Chub or a Tavern card file (`services/chub`): the card is kept for a faithful export / upload. */
+  chub?: import('./chub').ChubLink
 }
 
 /** A character a story introduced, and its background run (persisted so renders resume after a restart). */
@@ -604,6 +610,8 @@ export interface StoryCard {
   generator?: StoryCardGenerator
   /** Made by a story script (e.g. an Inner Self brain): as in AI Dungeon, only its triggers bring it into the context — its name doesn't. */
   fromScript?: boolean
+  /** From a Tavern character book / lorebook (`services/chub`): triggered by its keys only, with the book's rules. */
+  lore?: import('./chub').StoryCardLore
   createdAt: number
   updatedAt: number
 }
@@ -656,6 +664,8 @@ export interface Scenario {
   scripts?: ScriptRef[]
   /** Story characters settings; adventures started from it begin with them. */
   storyCast?: StoryCastSettings
+  /** Imported from Chub or a Tavern card file (`services/chub`). */
+  chub?: import('./chub').ChubLink
 }
 
 // ─── Story scripts (AI Dungeon-compatible) ───────────────────────────────────
@@ -894,6 +904,8 @@ export interface Adventure {
   lastInput?: { system: string; messages: { role: string; content: string }[]; tokens: number; droppedCards: number }
   /** Where the story is, for stills and clips that match it (`engine/director.ts`). */
   scene?: StoryScene
+  /** Imported from a Chub chat (`services/chub`). */
+  chub?: import('./chub').ChubLink
 }
 
 // ─── Projects, chats, skills, timelines ──────────────────────────────────────
@@ -1384,6 +1396,7 @@ export type CollectionName =
   | 'dawProjects'
   | 'dawVersions'
   | 'dawPlugins'
+  | 'storyPresets'
 
 export interface CollectionMap {
   connectors: Connector
@@ -1406,6 +1419,8 @@ export interface CollectionMap {
   dawProjects: import('./music').DawProject
   dawVersions: import('./music').DawVersion
   dawPlugins: import('./music').DawPlugin
+  /** Generation presets (Chub / SillyTavern files) for the story model settings (`services/chub`). */
+  storyPresets: import('./chub').StoryPreset
 }
 
 export interface DbChange {

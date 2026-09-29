@@ -22,6 +22,8 @@ import { Grid, isCharacterGeneration } from './Generations'
 import { generateSheet, useSlotJobs } from './sheet'
 import { Silhouette } from './Silhouette'
 import { storyOriginLabel } from '../stories/engine/story-characters'
+import { ChubShareDialogs, ChubShareMenuItems, type ShareMode } from '../chub/Share'
+import { ChubOrigin } from '../chub/parts'
 
 type VoicePickerProps = { value: CharacterVoice | undefined; onChange: (v: CharacterVoice) => void; characterName?: string }
 const pickerModules = import.meta.glob<{ VoicePicker: ComponentType<VoicePickerProps> }>('../../components/voice-picker.tsx')
@@ -117,6 +119,7 @@ export function CharacterDetail(): React.JSX.Element {
   const gens = useMemo(() => (c ? assets.filter((a) => isCharacterGeneration(a, c.id)).sort((a, b) => b.createdAt - a.createdAt) : []), [assets, c?.id]) // eslint-disable-line react-hooks/exhaustive-deps
   const [lightbox, setLightbox] = useState<string | null>(null)
   const [describing, setDescribing] = useState(false)
+  const [share, setShare] = useState<ShareMode>(null)
   const [name, setName] = useState(c?.name ?? '')
   const [appearance, setAppearance] = useState(c?.appearance ?? '')
   const [description, setDescription] = useState(c?.description ?? '')
@@ -234,6 +237,8 @@ export function CharacterDetail(): React.JSX.Element {
             Start a story
           </MenuItem>
           <MenuSeparator />
+          <ChubShareMenuItems onMode={setShare} />
+          <MenuSeparator />
           {c.locked && (
             <MenuItem icon={<Unlock />} onSelect={() => patch({ locked: false })}>
               Unlock
@@ -279,6 +284,7 @@ export function CharacterDetail(): React.JSX.Element {
           </DropZone>
 
           {c.fromStory && <FromStory c={c} />}
+          {c.chub && <ChubOrigin link={c.chub} className="max-md:order-2" />}
 
           <Field
             className="max-md:order-2"
@@ -395,6 +401,7 @@ export function CharacterDetail(): React.JSX.Element {
           </Button>
         )}
       />
+      <ChubShareDialogs mode={share} source={{ characterId: c.id }} onClose={() => setShare(null)} />
     </Page>
   )
 }

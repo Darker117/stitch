@@ -11,6 +11,7 @@ import { useOffline } from '@/lib/offline'
 import { cn, formatDuration, pluralize } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { useCollection, useDoc } from '@/stores/db'
+import { useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { Segmented } from '@/components/ui/controls'
 import { Textarea } from '@/components/ui/input'
@@ -125,7 +126,8 @@ function CreateFooter(): React.JSX.Element {
   const reset = useCreateDraft((s) => s.reset)
   const recipes = useMusicRecipes()
   useDefaultLlm()
-  const check = useMemo(() => checkCreate(draft, recipes), [draft, recipes])
+  const runHere = useGen((s) => s.runHere)
+  const check = useMemo(() => checkCreate(draft, recipes), [draft, recipes, runHere])
   const dirty = JSON.stringify({ ...draft, mode: undefined, model: undefined, workspaceId: undefined }) !== JSON.stringify({ ...EMPTY_DRAFT, mode: undefined, model: undefined, workspaceId: undefined })
   return (
     <div className="border-t border-line px-3 pt-2.5 pb-3 max-md:pb-[calc(var(--sab,0px)+12px)]">

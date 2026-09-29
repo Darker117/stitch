@@ -108,15 +108,20 @@ export interface ComfyStatus {
   online: boolean
   /** Stitch launched and owns the process. */
   managed: boolean
-  processState: 'stopped' | 'starting' | 'running' | 'crashed' | 'external'
+  processState: 'stopped' | 'starting' | 'running' | 'stopping' | 'crashed' | 'external'
   gpu?: string
   vramTotal?: number
   vramFree?: number
   queueRemaining: number
   version?: string
+  /** Why it crashed or couldn't start (a Python error line, "No ComfyUI install found"…). */
   error?: string
+  /** Crashed / failed to start: its last log lines (a linked PC's too). */
+  log?: string[]
   /** Runs on a linked node PC (Settings → Computers). */
   node?: { id: ID; name: string; gpu: number }
+  /** A linked PC's own ComfyUI (started on that PC): shared with this PC, only that PC can stop it. */
+  nodeOwned?: boolean
 }
 
 export interface DetectResult {
@@ -203,6 +208,8 @@ export interface VoiceEngineInfo {
   homepage?: string
   /** Pocket TTS: the gated voice-cloning weights are on disk (else cloning needs a Hugging Face token). */
   cloningReady?: boolean
+  /** Voice is pinned to a linked PC's GPU (Settings → GPUs): the engine there. `installed` counts it; `here` = on this PC too. */
+  node?: { name: string; installed: boolean; here: boolean }
 }
 
 export interface SpeakRequest {
@@ -236,6 +243,10 @@ export interface VoiceEngineStatus {
   installing?: VoiceEngineId
   /** Every voice engine (same shape as `voice:engines`), refreshed with each status event. */
   engines?: VoiceEngineInfo[]
+  /** Voice runs on a linked PC's GPU (then running / busy / device / models describe that engine). */
+  remote?: import('./voice-node').VoiceRemoteState
+  /** This PC (a node) runs voice for linked mains. */
+  lent?: import('./voice-node').VoiceLentState[]
 }
 
 // ─── Editor ──────────────────────────────────────────────────────────────────
@@ -434,14 +445,18 @@ export interface PcHardware {
   at: number
 }
 
-/** A service a node runs for its main (ComfyUI or llama.cpp rpc-server on one GPU). */
+/** A service a node runs for its main (ComfyUI, llama.cpp rpc-server or the voice engine on one GPU). */
 export interface NodeService {
-  kind: 'comfy' | 'rpc'
+  kind: 'comfy' | 'rpc' | 'voice'
   gpu: number
-  state: 'stopped' | 'installing' | 'starting' | 'running' | 'crashed' | 'error'
+  state: 'stopped' | 'installing' | 'starting' | 'running' | 'stopping' | 'crashed' | 'error'
   /** 0–1 while installing. */
   progress?: number
   error?: string
+  /** Crashed / failed to start: its last log lines. */
+  log?: string[]
+  /** ComfyUI: the node user's own (started on that PC itself) — shared, a main can't stop it. */
+  own?: boolean
 }
 
 /** A Stitch PC announcing itself as a node on the LAN. */
@@ -721,6 +736,19 @@ export interface IpcInvoke {
   'voice:addLibraryVoice': [[req: { connectorId: ID; ownerId: string; voiceId: string; name: string }], { voiceId: string }]
   /** Synthesis models offered by a voice connector (ElevenLabs lists them live). */
   'voice:models': [[connectorId: ID], { value: string; label: string; hint?: string }[]]
+  // Voice on linked PCs (@shared/voice-node, cluster/voice-remote.ts): the voice engine on a node.
+  'voice:nodeStatus': [[nodeId: string, refresh?: boolean], import('./voice-node').NodeVoiceStatus | null]
+  'voice:nodeInstall': [[nodeId: string, engine: VoiceEngineId], void]
+  'voice:nodeRemove': [[nodeId: string, engine: VoiceEngineId], void]
+  /** Weights onto the node: downloaded there from Hugging Face, or copied from this PC over the network. */
+  'voice:nodeWeights': [[nodeId: string, modelId: string, how: 'download' | 'copy'], void]
+  'voice:nodeStart': [[nodeId: string, gpu: number], void]
+  'voice:nodeStop': [[nodeId: string], void]
+  'voice:nodeLogs': [[nodeId: string], string[]]
+  /** GPU memory each voice model needs (measured when it has run, else estimated) and the engines in use. */
+  'voice:needs': [[], import('./voice-node').VoiceNeeds]
+  /** Voice weights this PC has on disk (copies to a node need them). */
+  'voice:localModels': [[], Record<string, boolean>]
 
   // wallpaper engine
   'wallpaper:list': [[], WallpaperItem[]]
@@ -848,6 +876,10 @@ export interface IpcInvoke {
   'cluster:retryTransfer': [[id: string], void]
   /** A job waiting for a linked PC's files (`GenJob.waiting` 'models'): put them there, or run it on this PC. */
   'cluster:fixJob': [[jobId: ID, how: 'install' | 'here'], void]
+  /** A recipe (+ the files a job picked) on the system its kind of job runs on: ready, or what a linked PC lacks and how it gets there. */
+  'cluster:availability': [[req: { recipeId: string; files?: { folder: string; name: string }[] }], import('./cluster-models').RunAvailability]
+  /** Node: copies / downloads linked mains are putting on this PC (its job tray shows them). */
+  'cluster:incoming': [[], import('./cluster-models').IncomingTransfer[]]
   /** Main: the log of a node's ComfyUI or rpc-server. */
   'cluster:nodeLogs': [[nodeId: string, kind: 'comfy' | 'rpc', gpu: number], string[]]
 
@@ -921,6 +953,32 @@ export interface IpcInvoke {
   'music:exportProject': [[projectId: ID, dest: string], void]
   /** Open a .stitchsong: its audio joins the library and the project is added → the new project id. */
   'music:importProject': [[path: string], ID]
+
+  // Chub.ai + Tavern card files (@shared/chub, services/chub). Chub may be unreachable (regional block / offline): status says so; files still work.
+  'chub:status': [[refresh?: boolean], import('./chub').ChubStatus]
+  /** Sign in with what Chub supports (API key, or account login); the token is kept encrypted (secret 'chub'). */
+  'chub:signIn': [[cred: import('./chub').ChubCredentials], import('./chub').ChubStatus]
+  'chub:signOut': [[], import('./chub').ChubStatus]
+  'chub:setNsfw': [[on: boolean], import('./chub').ChubStatus]
+  'chub:search': [[q: import('./chub').ChubSearch], import('./chub').ChubPage]
+  /** Recommendations for Stories (scenarios + characters that fit what the user plays) or Characters. */
+  'chub:recommended': [[opts: { for: 'stories' | 'characters'; kind?: import('./chub').ChubKind; limit?: number; page?: number }], import('./chub').ChubPage]
+  'chub:details': [[kind: import('./chub').ChubKind, fullPath: string], import('./chub').ChubDetails]
+  /** Download from Chub into Stitch (a character, a story, story cards, a preset, a chat → an adventure). */
+  'chub:import': [[kind: import('./chub').ChubKind, fullPath: string, opts: import('./chub').ChubImportOptions], import('./chub').ChubImportResult]
+  /** Read a card / lorebook / preset file (PNG, JSON, CharX) without importing it. */
+  'chub:readFile': [[path: string], import('./chub').ChubDetails]
+  'chub:importFile': [[path: string, opts: import('./chub').ChubImportOptions], import('./chub').ChubImportResult]
+  /** Export Stitch content as a card PNG / JSON / lorebook JSON at `dest` (a save-dialog path). */
+  'chub:exportFile': [[source: import('./chub').ChubSource, dest: string, format: 'png' | 'json' | 'charx' | 'lorebook'], void]
+  /** Upload (or update) Stitch content on the signed-in Chub account. */
+  'chub:upload': [[source: import('./chub').ChubSource, meta: import('./chub').ChubUploadMeta], import('./chub').ChubItem]
+  /** Favourite / unfavourite on Chub (signed in). */
+  'chub:favorite': [[kind: import('./chub').ChubKind, fullPath: string, on: boolean], void]
+  /** Tag suggestions for the filters (Chub's popular tags, cached a day; `query` narrows them). */
+  'chub:tags': [[opts?: { kind?: import('./chub').ChubKind; query?: string; limit?: number }], import('./chub').ChubTag[]]
+  /** Stop a "Sign in with Chub" that is waiting for the browser (its `chub:signIn` then fails with "Sign-in canceled"). */
+  'chub:cancelSignIn': [[], void]
 }
 
 export interface IpcEvents {
@@ -932,6 +990,8 @@ export interface IpcEvents {
   'comfy:status': ComfyStatus[]
   'gen:job': GenJob
   'voice:engine': VoiceEngineStatus
+  /** A linked PC's voice engine changed (install progress, servers, weights) or a copy to it moved. */
+  'voice:node': { nodeId: string; status: import('./voice-node').NodeVoiceStatus | null; copy?: import('./voice-node').VoiceRemoteState['copy'] }
   'editor:export': ExportProgress
   'download:progress': DownloadState
   /** Local model files or their metadata changed (download finished, identified, deleted). */
@@ -948,10 +1008,14 @@ export interface IpcEvents {
   'cluster:transfers': import('./cluster-models').ModelTransfer[]
   /** A linked PC's model files changed (its Models view reloads). */
   'cluster:nodeModels': { nodeId: string }
+  /** Node: what linked mains are putting on this PC right now (throttled). */
+  'cluster:incoming': import('./cluster-models').IncomingTransfer[]
   'llama:status': LlamaStatus
   'llama:runtime': LlamaRuntime
   /** Stem separation / MIDI transcription progress. */
   'music:tool': import('./music').MusicToolRun
+  /** Chub account / reachability / NSFW changed (sign-in finished in the browser, token expired, blocked…). */
+  'chub:status': import('./chub').ChubStatus
 }
 
 export type InvokeChannel = keyof IpcInvoke

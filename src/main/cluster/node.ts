@@ -3,11 +3,12 @@
 //   POST /api/node/pair-request {mainId, mainName}      → opens the 10-minute link window; the code shows here
 //   POST /api/node/pair         {code, mainId, mainName} → { token, nodeId, … }  (5 tries, per-IP lockout)
 //   WS   /api/node/ws    (Authorization: Bearer <token>) → control: fixed ops + hardware/service updates
-//   WS   /api/node/tcp?to=comfy|rpc&gpu=N  (Bearer)     → one TCP stream to this PC's ComfyUI / rpc-server
+//   WS   /api/node/tcp?to=comfy|rpc|voice&gpu=N  (Bearer) → one TCP stream to this PC's ComfyUI / rpc-server / voice gate
 //   PUT  /api/node/model?folder=&name=&size=&mtime=&offset=  (Bearer) → a model file copied from the main (resumable)
+//   PUT  /api/node/voice-file?repo=&file=&size=&offset=     (Bearer) → a voice weights file from the main (node-voice.ts)
 //
-// A main gets exactly these rights: run ComfyUI workflows and llama.cpp layers on the GPUs this PC
-// shares, and manage the model files in its models folders (list them, add copies or downloads from
+// A main gets exactly these rights: run ComfyUI workflows, llama.cpp layers and Stitch Voice (node-voice.ts)
+// on the GPUs this PC shares, and manage the model files in its models folders (list them, add copies or downloads from
 // Hugging Face / Civitai, move them to the Recycle Bin — node-models.ts). It never reaches this PC's
 // IPC channels, other files, or any other port. ComfyUI and rpc-server listen on 127.0.0.1 only.
 import { app, Notification } from 'electron'
@@ -21,16 +22,16 @@ import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { WebSocketServer, type WebSocket } from 'ws'
 import type { NodeService } from '@shared/ipc'
-import type { ComfyConnector } from '@shared/types'
 import { getSettings } from '../settings'
-import { db } from '../store'
-import { launchComfy, processLogs, processState, scanModelsDir, stopComfy } from '../services/comfy/process'
+import { scanModelsDir } from '../services/comfy/process'
 import { LAYOUT } from '../services/models/home'
 import { ensureLlama, llamaRoot, rpcServer } from '../services/llama/install'
 import { pcId } from '../remote/devices'
 import { addMain, listMains, mainForToken, removeMain, touchMain, type StoredMain } from './store'
 import { localHardware } from './hardware'
+import { comfyLogs, comfyServices, initNodeComfy, runningComfyPort, startComfyFor, stopAllNodeComfy, stopComfyFor } from './node-comfy'
 import { initNodeModels, MODEL_OPS, receiveModel } from './node-models'
+import { initNodeVoice, receiveVoiceFile, shutdownNodeVoice, stopNodeVoice, VOICE_OPS, voiceServices, voiceTunnelPort } from './node-voice'
 import { splice } from './tunnel'
 
 export interface NodeCtx {
@@ -38,7 +39,6 @@ export interface NodeCtx {
   limiter: { blocked: (ip: string) => boolean; fail: (ip: string) => void }
 }
 
-const COMFY_PORT_BASE = 8290
 /** After the last main disconnects: rpc-servers go soon (no main, no use), ComfyUI later (keeps its models warm). */
 const RPC_IDLE_MS = 60_000
 const IDLE_STOP_MS = 15 * 60_000
@@ -82,39 +82,6 @@ interface Rpc {
 }
 
 const rpcs = new Map<number, Rpc>()
-/** ComfyUI instances this node launched for mains (gpu → connector-like record). */
-const comfys = new Map<number, ComfyConnector>()
-
-function comfyFor(gpu: number): { id: string; port: number } | null {
-  // The node user's own managed ComfyUI on that GPU is shared rather than started twice.
-  const own = db('connectors').get(`comfy-gpu${gpu}`)
-  if (own?.category === 'comfy' && own.managed && processState(own.id) === 'running') return { id: own.id, port: own.managed.port }
-  const ours = comfys.get(gpu)
-  return ours ? { id: ours.id, port: ours.managed!.port } : null
-}
-
-function startComfyFor(gpu: number): void {
-  if (!shares(gpu)) throw new Error(`GPU ${gpu} isn't shared on ${nodeName()}`)
-  const have = comfyFor(gpu)
-  if (have && processState(have.id) !== 'stopped' && processState(have.id) !== 'crashed') return
-  const c: ComfyConnector = {
-    id: `node-comfy-gpu${gpu}`,
-    name: `ComfyUI for linked PC · GPU ${gpu}`,
-    category: 'comfy',
-    url: `http://127.0.0.1:${COMFY_PORT_BASE + gpu}`,
-    roles: [],
-    enabled: true,
-    createdAt: Date.now(),
-    managed: { cudaDevice: gpu, port: COMFY_PORT_BASE + gpu }
-  }
-  comfys.set(gpu, c)
-  launchComfy(c, () => pushServices())
-}
-
-function stopComfyFor(gpu: number): void {
-  const ours = comfys.get(gpu)
-  if (ours) stopComfy(ours.id)
-}
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -215,17 +182,9 @@ function stopRpc(gpu: number): void {
 }
 
 export function nodeServices(): NodeService[] {
-  const out: NodeService[] = []
-  for (const [gpu, c] of comfys) {
-    const ps = processState(c.id)
-    out.push({ kind: 'comfy', gpu, state: ps === 'crashed' ? 'crashed' : ps })
-  }
-  // The node user's own ComfyUI that a main is sharing.
-  for (const c of db('connectors').list()) {
-    if (c.category !== 'comfy' || !c.managed || c.managed.cudaDevice === undefined || comfys.has(c.managed.cudaDevice)) continue
-    if (processState(c.id) === 'running' && shares(c.managed.cudaDevice)) out.push({ kind: 'comfy', gpu: c.managed.cudaDevice, state: 'running' })
-  }
+  const out: NodeService[] = comfyServices()
   for (const r of rpcs.values()) out.push({ kind: 'rpc', gpu: r.gpu, state: r.state, progress: r.progress, error: r.error })
+  out.push(...voiceServices())
   return out.sort((a, b) => a.gpu - b.gpu || a.kind.localeCompare(b.kind))
 }
 
@@ -338,15 +297,13 @@ const gpuArg = (a: Record<string, unknown>): number => {
 const OPS: Record<string, Op> = {
   'comfy.start': (_m, a) => startComfyFor(gpuArg(a)),
   'comfy.stop': (_m, a) => stopComfyFor(gpuArg(a)),
-  'comfy.logs': (_m, a) => {
-    const c = comfyFor(gpuArg(a))
-    return c ? processLogs(c.id) : []
-  },
+  'comfy.logs': (_m, a) => comfyLogs(gpuArg(a)),
   'rpc.start': (_m, a) => startRpc(gpuArg(a), String(a.tag ?? '')),
   'rpc.stop': (_m, a) => stopRpc(gpuArg(a)),
   'rpc.logs': (_m, a) => rpcs.get(gpuArg(a))?.logs ?? [],
   models: () => nodeModels(),
   ...MODEL_OPS,
+  ...VOICE_OPS,
   unlink: (m) => {
     revokeMain(m.id)
     return null
@@ -430,8 +387,9 @@ export function revokeMain(id: string): void {
 }
 
 export function stopAllServices(): void {
-  for (const gpu of comfys.keys()) stopComfyFor(gpu)
+  stopAllNodeComfy()
   for (const gpu of rpcs.keys()) stopRpc(gpu)
+  stopNodeVoice()
 }
 
 // ─── Endpoints (wired into the remote server) ────────────────────────────────
@@ -494,7 +452,17 @@ export async function nodeHttp(req: IncomingMessage, res: ServerResponse, ctx: N
       json(res, 401, { error: 'Not linked' })
       return true
     }
-    await receiveModel(req, res, url)
+    await receiveModel(req, res, url, main.name)
+    return true
+  }
+  if (url.pathname === '/api/node/voice-file' && req.method === 'PUT') {
+    const main = mainForToken(bearer(req))
+    if (!main) {
+      ctx.limiter.fail(ctx.ip)
+      json(res, 401, { error: 'Not linked' })
+      return true
+    }
+    await receiveVoiceFile(req, res, url, main)
     return true
   }
   json(res, 404, { error: 'Not found' })
@@ -526,8 +494,7 @@ export function nodeUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, 
     const gpu = Number(url.searchParams.get('gpu'))
     if (!Number.isInteger(gpu) || !shares(gpu)) return refuse(403, 'Forbidden')
     // Only a ComfyUI this PC runs and that is up: a crashed one's port may belong to another program by now.
-    const comfy = to === 'comfy' ? comfyFor(gpu) : null
-    const port = comfy ? (processState(comfy.id) === 'running' ? comfy.port : undefined) : to === 'rpc' ? (rpcs.get(gpu)?.state === 'running' ? rpcs.get(gpu)!.port : undefined) : undefined
+    const port = to === 'comfy' ? runningComfyPort(gpu) : to === 'rpc' ? (rpcs.get(gpu)?.state === 'running' ? rpcs.get(gpu)!.port : undefined) : to === 'voice' ? voiceTunnelPort(gpu, main.name) : undefined
     if (!port) return refuse(503, 'Service Unavailable')
     wss.handleUpgrade(req, socket, head, (ws) => {
       const tcp = connect(port, '127.0.0.1')
@@ -540,11 +507,20 @@ export function nodeUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, 
 
 export function initNode(onChange: () => void): void {
   changed = onChange
+  initNodeComfy({ shares, nodeName, pushServices })
   initNodeModels({
     pushModels,
     send: (mainId, msg) => {
       for (const c of conns) if (c.main.id === mainId) send(c, msg)
     },
+    nodeName
+  })
+  initNodeVoice({
+    broadcast: (msg) => {
+      for (const c of conns) send(c, msg)
+    },
+    onlineMains: () => conns.size,
+    services: pushServices,
     nodeName
   })
 }
@@ -559,4 +535,5 @@ export function shutdownNode(): void {
   for (const c of conns) c.ws.close(1001, 'Stitch closed')
   conns.clear()
   for (const r of rpcs.values()) if (r.proc) kill(r.proc)
+  shutdownNodeVoice()
 }

@@ -226,6 +226,7 @@ export class NodeLink {
         this.hooks.push?.(this, msg)
         break
       case 'dl':
+      case 'voice':
         this.hooks.push?.(this, msg)
         break
       case 'res': {
@@ -255,7 +256,7 @@ export class NodeLink {
   }
 
   /** Local port that relays to the node's ComfyUI or rpc-server on `gpu`. */
-  async tunnel(kind: 'comfy' | 'rpc', gpu: number): Promise<number> {
+  async tunnel(kind: 'comfy' | 'rpc' | 'voice', gpu: number): Promise<number> {
     const key = `${kind}:${gpu}`
     let t = this.tunnels.get(key)
     if (!t) {
@@ -265,13 +266,13 @@ export class NodeLink {
     return t.listen()
   }
 
-  closeTunnel(kind: 'comfy' | 'rpc', gpu: number): void {
+  closeTunnel(kind: 'comfy' | 'rpc' | 'voice', gpu: number): void {
     const key = `${kind}:${gpu}`
     this.tunnels.get(key)?.close()
     this.tunnels.delete(key)
   }
 
-  service(kind: 'comfy' | 'rpc', gpu: number): NodeService | undefined {
+  service(kind: NodeService['kind'], gpu: number): NodeService | undefined {
     return this.services.find((s) => s.kind === kind && s.gpu === gpu)
   }
 

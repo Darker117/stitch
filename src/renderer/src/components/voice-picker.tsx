@@ -765,7 +765,7 @@ async function installEngine(engine: VoiceEngineInfo): Promise<void> {
 export function engineStatusText(engine: VoiceEngineInfo, progress?: { label: string; value?: number }): { text: string; tone: 'ready' | 'busy' | 'idle' | 'warn' } {
   if (engine.installing || progress) return { text: progress?.value !== undefined ? `Installing · ${Math.round(progress.value * 100)}%` : 'Installing…', tone: 'busy' }
   if (engine.kind === 'cloud') return engine.installed ? { text: 'Connected', tone: 'ready' } : { text: engine.connectorId ? 'Needs API key' : 'Not connected', tone: 'warn' }
-  if (engine.installed) return { text: engine.device === 'cpu' ? 'Ready · CPU' : 'Ready · GPU', tone: 'ready' }
+  if (engine.installed) return { text: engine.node?.installed ? `Ready · on ${engine.node.name}` : engine.device === 'cpu' ? 'Ready · CPU' : 'Ready · GPU', tone: 'ready' }
   return { text: `Install · ${approxSize(engine.downloadBytes)}`, tone: 'idle' }
 }
 

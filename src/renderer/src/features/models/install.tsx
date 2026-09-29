@@ -656,9 +656,10 @@ export function HiddenHelp(): React.JSX.Element {
 /** Compact "Install missing models" for recipe cards elsewhere (Studio, story side panel…). */
 export function InstallMissingButton({ recipe, className, size = 'xs' }: { recipe: RecipeInfo; className?: string; size?: 'xs' | 'sm' }): React.JSX.Element | null {
   const [open, setOpen] = useState(false)
-  const { plan } = useInstallPlan(recipe.id, { enabled: recipe.builtin && !recipe.available })
+  const { plan } = useInstallPlan(recipe.id, { enabled: recipe.builtin && !recipe.available && !recipe.runs })
   const group = useGroupProgress(`recipe:${recipe.id}`)
-  if (!recipe.builtin || recipe.available || !plan) return null
+  // A linked PC runs this kind of job: <RunWhere> next to the picker says what it lacks and how to get it there.
+  if (!recipe.builtin || recipe.available || recipe.runs || !plan) return null
   const missing = plan.files.filter((f) => f.status === 'missing')
   if (group.pending.length) {
     return (

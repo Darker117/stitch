@@ -4,10 +4,13 @@
 //          address, plus 127.0.0.1 for a node on the same PC) and lists who answered recently.
 // Nothing secret travels here: linking needs the code the node shows, and every request after that
 // carries the link token.
+import { app } from 'electron'
 import { createSocket, type RemoteInfo, type Socket } from 'node:dgram'
 import { networkInterfaces } from 'node:os'
 
 export const DISCOVERY_PORT = 47848
+/** Dev runs (STITCH_DISCOVERY_OFF=1): no UDP at all, so test profiles never meet real PCs on the LAN (link by address). */
+const OFF = !app.isPackaged && process.env.STITCH_DISCOVERY_OFF === '1'
 const FIND_EVERY = 4000
 const FORGET_AFTER = 15_000
 
@@ -57,7 +60,7 @@ export class Responder {
   constructor(private readonly announce: () => Announce | null) {}
 
   start(): void {
-    if (this.sock) return
+    if (this.sock || OFF) return
     const sock = createSocket({ type: 'udp4', reuseAddr: true })
     sock.on('error', (err) => {
       this.error = err.message
@@ -107,7 +110,7 @@ export class Finder {
   ) {}
 
   start(): void {
-    if (this.sock) return
+    if (this.sock || OFF) return
     const sock = createSocket({ type: 'udp4' })
     sock.on('error', (err) => console.warn('[cluster] discovery:', err.message))
     sock.on('message', (buf, rinfo) => this.onMessage(buf, rinfo))

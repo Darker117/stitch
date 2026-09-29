@@ -18,6 +18,7 @@ import { SyncSheet } from '@mobile/offline/SyncSheet'
 import { FolderPickerSheet } from './FolderPicker'
 import { JobDock } from './JobDock'
 import { LinkBanner, LinkSheet, PcPill } from './LinkStatus'
+import { AppUpdateBanner } from './AppUpdate'
 import { MORE } from './nav'
 import { Sheet } from './Sheet'
 import { TabBar } from './TabBar'
@@ -189,6 +190,7 @@ export function MobileShell({ onPair }: { onPair: () => void }): React.JSX.Eleme
       <JobDock />
       <TabBar onMore={() => setMore((m) => !m)} moreOpen={more} hidden={detail} />
       <LinkBanner onPair={onPair} />
+      <AppUpdateBanner />
       <UploadPill />
       <Drawer open={drawer} onClose={closeDrawer} onSearch={() => setPalette(true)} />
       <MoreSheet open={more} onClose={closeMore} />

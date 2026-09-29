@@ -137,3 +137,66 @@ export interface NodeInstallRequest {
   /** Download on the node even what this PC could copy. */
   download?: boolean
 }
+
+// ─── Where a recipe runs (availability follows Settings → GPUs) ──────────────
+
+/**
+ * `RecipeInfo.runs`: set when linked PCs take part in the recipe's kind of job. Then `available` means "a system
+ * that takes this job has its files" instead of "installed on this PC".
+ */
+export interface RecipeRuns {
+  /** Linked PCs whose GPUs take this kind of job. */
+  nodes: { id: string; name: string }[]
+  /** Systems that have every file and will run it ('This PC' or a PC's name). */
+  on: string[]
+  /** None of them can: the linked PC to fix and what it lacks (requirement labels). */
+  blocked?: { nodeId: string; nodeName: string; connectorId: string; missing: string[]; copyable: boolean }
+  /** A ComfyUI on this PC is running and has the files: one job can run here instead. */
+  here: boolean
+}
+
+/** `cluster:availability`: a recipe plus the files a job picked (checkpoint, LoRAs, VAE, upscaler) on the system that runs it. */
+export interface RunAvailability {
+  recipeId: string
+  /** No linked PC takes this kind of job: this PC's own availability applies (RecipeInfo.available). */
+  local: boolean
+  /** A system that takes the job has the recipe's files and every chosen file. */
+  ready: boolean
+  /** Where it runs when ready ('This PC' or linked PC names). */
+  on: string[]
+  /** Not ready: the linked PC that would run it. */
+  node?: { id: string; name: string; online: boolean }
+  /** What that PC lacks — the recipe's files and the chosen ones — and how each could get there. */
+  files: NodePlanFile[]
+  copyBytes: number
+  downloadBytes: number
+  /** Seconds the copies take at the measured network speed. */
+  copyEta?: number
+  /** A ComfyUI on this PC has everything: the job can run here instead. */
+  here: boolean
+  /** The node's Stitch can download there (older versions only take copies). */
+  canDownload: boolean
+}
+
+// ─── On the node: what linked mains are putting on this PC ───────────────────
+
+/** A copy from a main or a download a main asked for, as the node's own UI shows it (job tray, notices). */
+export interface IncomingTransfer {
+  id: string
+  kind: 'copy' | 'download'
+  name: string
+  folder: string
+  /** The main PC's name. */
+  from: string
+  done: number
+  total: number
+  /** paused = the copy was interrupted; the main resumes it where it stopped. */
+  state: 'queued' | 'running' | 'paused' | 'done' | 'error' | 'canceled'
+  /** Bytes/s while running. */
+  speed?: number
+  /** Seconds left while running. */
+  eta?: number
+  error?: string
+  startedAt: number
+  finishedAt?: number
+}

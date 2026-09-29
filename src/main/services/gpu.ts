@@ -48,7 +48,7 @@ export function targetFor(work: GpuWorkload, pool: Device[]): Device | 'auto' {
   return pool.find((d) => matches(a, d)) ?? 'auto'
 }
 
-/** Resolve a workload's assignment against this PC's enabled GPUs (the voice engine is local). */
+/** Resolve a workload's assignment against this PC's enabled GPUs (voice pinned to a linked PC's GPU resolves to 'auto' here: that's this PC's fallback — cluster/voice-remote.ts routes the requests). */
 export function gpuFor(work: GpuWorkload, enabled: number[]): number | 'auto' {
   const a = getSettings().gpu.assign[work]
   return typeof a === 'number' && enabled.includes(a) ? a : 'auto'

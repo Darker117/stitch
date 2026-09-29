@@ -1,7 +1,7 @@
 // Computers (linked PCs) and the llama.cpp text engine, kept live from main-process events.
 import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
-import type { ModelTransfer } from '@shared/cluster-models'
+import type { IncomingTransfer, ModelTransfer } from '@shared/cluster-models'
 import type { ClusterStatus, LlamaStatus } from '@shared/ipc'
 import { invoke, on } from '@/lib/api'
 
@@ -10,6 +10,8 @@ interface ClusterState {
   llama: LlamaStatus | null
   /** Model copies / downloads onto linked PCs (see useTransfers). */
   transfers: ModelTransfer[]
+  /** Node: what linked mains are putting on this PC (see useIncoming). */
+  incoming: IncomingTransfer[]
   set: (s: ClusterStatus) => void
   refresh: () => Promise<void>
 }
@@ -20,6 +22,7 @@ export const useCluster = create<ClusterState>((set) => ({
   status: null,
   llama: null,
   transfers: [],
+  incoming: [],
   set: (status) => set({ status }),
   refresh: async () => {
     if (!subscribed) {
@@ -75,4 +78,20 @@ export function useOnlineNodes(): { id: string; name: string }[] {
     if (!useCluster.getState().status) void refresh().catch(() => {})
   }, [refresh])
   return useMemo(() => (status?.role === 'main' ? status.nodes.filter((n) => n.state === 'online').map((n) => ({ id: n.id, name: n.name })) : []), [status])
+}
+
+let incomingFollowed = false
+
+/** Node: copies / downloads linked mains are putting on this PC (live). */
+export function useIncoming(): IncomingTransfer[] {
+  const list = useCluster((s) => s.incoming)
+  useEffect(() => {
+    if (incomingFollowed) return
+    incomingFollowed = true
+    on('cluster:incoming', (incoming) => useCluster.setState({ incoming }))
+    void invoke('cluster:incoming')
+      .then((incoming) => useCluster.setState({ incoming }))
+      .catch(() => {})
+  }, [])
+  return list
 }

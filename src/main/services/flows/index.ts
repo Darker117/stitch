@@ -80,7 +80,7 @@ async function perform(planId: string, a: FlowAction): Promise<string | undefine
       return undefined
     }
     case 'voice-unload': {
-      const r = await freeOne({ id: 'voice', kind: 'voice', label: 'Stitch Voice' })
+      const r = await freeOne({ id: a.target ? `voice:${a.target}` : 'voice', kind: 'voice', label: 'Stitch Voice' })
       return r.note
     }
     case 'voice-device': {

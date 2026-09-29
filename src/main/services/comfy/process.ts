@@ -8,12 +8,16 @@ import { getSettings } from '../../settings'
 import { detectStabilityMatrix } from '../system'
 import { comfySearches, comfyYamlFor, MODEL_EXT, modelBases, modelRoots } from '../models/home'
 
-export type ProcState = 'stopped' | 'starting' | 'running' | 'crashed'
+/** 'stopping' = asked to stop, the process hasn't exited yet (it still holds its port and GPU memory). */
+export type ProcState = 'stopped' | 'starting' | 'running' | 'stopping' | 'crashed'
 
 interface Proc {
   child: ChildProcess
   state: ProcState
   logs: string[]
+  onState: () => void
+  /** A launch asked for while it was still stopping: runs once it has exited. */
+  relaunch?: () => void
 }
 
 const procs = new Map<string, Proc>()
@@ -80,6 +84,11 @@ export function scanModelsDir(folder: string): string[] {
 export function launchComfy(c: ComfyConnector, onState: () => void): void {
   const existing = procs.get(c.id)
   if (existing && (existing.state === 'running' || existing.state === 'starting')) return
+  // Still shutting down: start again once it's gone, so two never hold the same port / GPU.
+  if (existing?.state === 'stopping') {
+    existing.relaunch = () => launchComfy(c, onState)
+    return
+  }
   const dir = comfyDir()
   if (!dir) throw new Error('No ComfyUI install found. Set the ComfyUI folder in Settings or install it with Stability Matrix.')
   const port = c.managed?.port ?? Number(new URL(c.url).port || 8188)
@@ -99,7 +108,7 @@ export function launchComfy(c: ComfyConnector, onState: () => void): void {
     env: { ...process.env, PYTHONUNBUFFERED: '1', CUDA_DEVICE_ORDER: 'PCI_BUS_ID' },
     windowsHide: true
   })
-  const proc: Proc = { child, state: 'starting', logs: [] }
+  const proc: Proc = { child, state: 'starting', logs: [], onState }
   procs.set(c.id, proc)
   const log = (chunk: Buffer): void => {
     for (const line of chunk.toString('utf8').split(/\r?\n/)) {
@@ -114,18 +123,39 @@ export function launchComfy(c: ComfyConnector, onState: () => void): void {
   }
   child.stdout?.on('data', log)
   child.stderr?.on('data', log)
+  // Python missing or not startable: no 'exit' follows.
+  child.on('error', (err) => {
+    proc.logs.push(`[stitch] Couldn't start ComfyUI: ${err.message}`)
+    if (child.exitCode === null && child.pid === undefined) {
+      proc.state = 'crashed'
+      onState()
+    }
+  })
   child.on('exit', (code) => {
-    proc.state = code === 0 || proc.state === 'stopped' ? 'stopped' : 'crashed'
+    proc.state = code === 0 || proc.state === 'stopped' || proc.state === 'stopping' ? 'stopped' : 'crashed'
     proc.logs.push(`[stitch] ComfyUI exited with code ${code}`)
     onState()
+    const again = proc.relaunch
+    proc.relaunch = undefined
+    if (again && procs.get(c.id) === proc) {
+      try {
+        again()
+      } catch (err) {
+        proc.logs.push(`[stitch] ${err instanceof Error ? err.message : String(err)}`)
+        onState()
+      }
+    }
   })
   onState()
 }
 
 export function stopComfy(id: string): void {
   const p = procs.get(id)
-  if (!p || p.child.exitCode !== null) return
-  p.state = 'stopped'
+  if (!p) return
+  p.relaunch = undefined
+  if (p.child.exitCode !== null || p.state === 'stopping') return
+  p.state = 'stopping'
+  p.onState()
   if (process.platform === 'win32' && p.child.pid) execFile('taskkill', ['/pid', String(p.child.pid), '/T', '/F'], () => {})
   else p.child.kill('SIGTERM')
 }

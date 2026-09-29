@@ -9,6 +9,7 @@
 // Story scripts see the same context rendered the AI Dungeon way (`aidContext`)
 // and may rewrite it; `fromAidContext` turns their text back into model input.
 import type { AdventureSettings, MemoryEntry, PlotComponents, StoryAction, StoryCard } from '@shared/types'
+import { fillUser } from '@shared/tavern'
 import { storySkillInstructions } from '@/lib/skills'
 import { CAST_NOTE, castRoster } from './cast'
 import { DEFAULT_INSTRUCTIONS, SAFETY_TEXT, cardTypeLabel, povInstruction } from './defaults'
@@ -61,23 +62,58 @@ function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-/** Trigger keys for a card: its comma-separated triggers plus its name (script-made cards: triggers only, as in AI Dungeon). */
-export function cardKeys(card: Pick<StoryCard, 'name' | 'triggers' | 'fromScript'>): string[] {
+/**
+ * Trigger keys for a card: its comma-separated triggers plus its name (script-made cards and cards from a Tavern
+ * lorebook: triggers only, as in AI Dungeon / SillyTavern).
+ */
+export function cardKeys(card: Pick<StoryCard, 'name' | 'triggers' | 'fromScript' | 'lore'>): string[] {
   const keys = card.triggers
     .split(',')
     .map((k) => k.trim())
     .filter(Boolean)
-  if (card.name.trim() && !card.fromScript) keys.push(card.name.trim())
+  if (card.name.trim() && !card.fromScript && !card.lore) keys.push(card.name.trim())
   return [...new Set(keys.map((k) => k.toLowerCase()))]
 }
 
-function wordRe(key: string): RegExp {
-  return new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRe(key)}(?![\\p{L}\\p{N}_])`, 'iu')
+function wordRe(key: string, caseSensitive = false): RegExp {
+  return new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRe(key)}(?![\\p{L}\\p{N}_])`, caseSensitive ? 'u' : 'iu')
+}
+
+/** A lorebook key: a whole word / phrase, or a `/regex/flags` as SillyTavern allows. */
+function keyHits(key: string, text: string, caseSensitive: boolean): boolean {
+  const re = key.match(/^\/(.+)\/([a-z]*)$/s)
+  if (re) {
+    try {
+      return new RegExp(re[1], re[2].replace(/[gy]/g, '')).test(text)
+    } catch {
+      return false
+    }
+  }
+  return wordRe(key, caseSensitive).test(text)
+}
+
+/** Lorebook rules (`StoryCard.lore`): its keys, then secondary keys by the book's logic. */
+function loreMatches(card: Pick<StoryCard, 'triggers' | 'lore'>, text: string): boolean {
+  const lore = card.lore ?? {}
+  const cs = !!lore.caseSensitive
+  const keys = card.triggers
+    .split(',')
+    .map((k) => k.trim())
+    .filter(Boolean)
+  if (!keys.some((k) => keyHits(k, text, cs))) return false
+  const sec = lore.secondary ?? []
+  if (!sec.length || lore.selective === false) return true
+  const hits = sec.map((k) => keyHits(k, text, cs))
+  if (lore.logic === 1) return !hits.every(Boolean)
+  if (lore.logic === 2) return !hits.some(Boolean)
+  if (lore.logic === 3) return hits.every(Boolean)
+  return hits.some(Boolean)
 }
 
 /** Does any of the card's keys appear as a whole word in `text`? */
-export function cardMatches(card: Pick<StoryCard, 'name' | 'triggers'>, text: string): boolean {
+export function cardMatches(card: Pick<StoryCard, 'name' | 'triggers'> & Partial<Pick<StoryCard, 'fromScript' | 'lore'>>, text: string): boolean {
   if (!text) return false
+  if (card.lore) return loreMatches(card, text)
   return cardKeys(card).some((k) => wordRe(k).test(text))
 }
 
@@ -90,6 +126,8 @@ export function triggeredCards(cards: StoryCard[], recent: string[], pinnedNames
   const scored: { card: StoryCard; rank: number }[] = []
   for (const card of cards) {
     if (!card.entry.trim()) continue
+    // Lorebook cards switched off, always-on ones (buildContext adds those) and example dialogue aren't "mentioned".
+    if (card.lore?.disabled || card.lore?.constant || card.lore?.role === 'examples') continue
     if (pinned.has(card.name.trim().toLowerCase())) {
       scored.push({ card, rank: -1 })
       continue
@@ -98,7 +136,13 @@ export function triggeredCards(cards: StoryCard[], recent: string[], pinnedNames
     const idx = recent.findIndex((t) => cardMatches(card, t))
     if (idx >= 0) scored.push({ card, rank: idx })
   }
-  return scored.sort((a, b) => a.rank - b.rank).map((s) => s.card)
+  // Same recency: a lorebook's higher insertion order first.
+  return scored.sort((a, b) => a.rank - b.rank || (b.card.lore?.order ?? 0) - (a.card.lore?.order ?? 0)).map((s) => s.card)
+}
+
+/** Lorebook cards that are always in the context while they fit (constant entries, example dialogue), highest order first. */
+export function constantCards(cards: StoryCard[]): StoryCard[] {
+  return cards.filter((c) => c.lore && !c.lore.disabled && (c.lore.constant || c.lore.role === 'examples') && c.entry.trim()).sort((a, b) => (b.lore?.order ?? 0) - (a.lore?.order ?? 0))
 }
 
 const STOP = new Set(
@@ -157,7 +201,9 @@ export function buildContext(input: ContextInput): ContextResult {
     .join('\n')
 
   // Story skills (narration styles…) the user turned on, globally or for this story (`lib/skills.ts`).
-  const instructions = (plot.aiInstructions.trim() || DEFAULT_INSTRUCTIONS) + `\n- ${povInstruction(thirdPerson, player.name)}\n- ${SAFETY_TEXT[settings.safety].addendum}` + storySkillInstructions(settings)
+  // A Tavern card's system prompt may build on the app's own instructions with {{original}}.
+  const own = plot.aiInstructions.trim().replace(/\{\{original\}\}/gi, DEFAULT_INSTRUCTIONS)
+  const instructions = (own || DEFAULT_INSTRUCTIONS) + `\n- ${povInstruction(thirdPerson, player.name)}\n- ${SAFETY_TEXT[settings.safety].addendum}` + storySkillInstructions(settings)
   let core = instructions
   core += section('Player character', playerBlock)
   core += section('Plot essentials', plot.plotEssentials)
@@ -180,7 +226,8 @@ export function buildContext(input: ContextInput): ContextResult {
     .map(({ a }) => a.text)
     .reverse()
   const pinned = Object.values(player.choices)
-  const triggered = triggeredCards(input.cards, recent, pinned)
+  // Always-on lorebook cards first (while they fit), then the ones the story mentioned.
+  const triggered = [...constantCards(input.cards), ...triggeredCards(input.cards, recent, pinned)]
   const memories = settings.memoryBank ? relevantMemories(input.memories, recent.slice(0, 3).join('\n')) : []
 
   const fixed = tokens(core) + tokens(tail) + MSG_OVERHEAD * 2 + 8
@@ -244,6 +291,11 @@ export function buildContext(input: ContextInput): ContextResult {
   if (messages[messages.length - 1].role === 'assistant') messages.push({ role: 'user', content: tail.trim() || CONTINUE_CUE })
   else if (tail) messages[messages.length - 1].content += tail
 
+  // Tavern cards leave {{user}} for play time: it's the player.
+  const who = player.name
+  system = fillUser(system, who)
+  for (const m of messages) m.content = fillUser(m.content, who)
+
   const total = tokens(system) + messages.reduce((n, m) => n + tokens(m.content) + MSG_OVERHEAD, 0)
   const firstIncluded = chosen.length ? chosen[0].i : input.actions.length
   return {
@@ -257,13 +309,13 @@ export function buildContext(input: ContextInput): ContextResult {
     included,
     triggered,
     memoriesUsed: includedMem,
-    instructions,
+    instructions: fillUser(instructions, who),
     parts: {
-      plotEssentials: plot.plotEssentials.trim(),
+      plotEssentials: fillUser(plot.plotEssentials.trim(), who),
       player: playerBlock,
       cast,
       summary: plot.storySummary.trim(),
-      authorsNote: plot.authorsNote.trim(),
+      authorsNote: fillUser(plot.authorsNote.trim(), who),
       frontMemory: front,
       history: chosen.map(({ a }) => a)
     }

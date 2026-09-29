@@ -34,7 +34,11 @@ const BLOCKED = new Set<string>([
   'music:writeFile',
   'music:convert',
   'music:exportProject',
-  'music:importProject'
+  'music:importProject',
+  // Chub / Tavern card files at PC paths.
+  'chub:readFile',
+  'chub:importFile',
+  'chub:exportFile'
 ])
 
 interface Client {

@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { AlertTriangle, Check, ChevronDown, ImagePlus, Mic, RefreshCw, ScanFace, Sparkles, SquareArrowOutUpRight, Trash2, UserPlus, UsersRound, Volume2, WandSparkles } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, Globe, ImagePlus, Mic, RefreshCw, ScanFace, Sparkles, SquareArrowOutUpRight, Trash2, UserPlus, UsersRound, Volume2, WandSparkles } from 'lucide-react'
 import type { Character, ID, StoryCard, StoryCastSettings } from '@shared/types'
 import { EqBars, playPreview, stopPreview, usePreviewKey } from '@/components/audio'
 import { AssetThumb } from '@/components/media'
@@ -39,6 +39,7 @@ import {
   type StoryRef
 } from '../engine/story-characters'
 import { hasVoice } from '../engine/voices'
+import { ChubCastTab } from '../../chub/CastChub'
 import { faceAssetId, useCharacterFace, useCharacters } from '../hooks'
 
 type CardsChange = (fn: (cur: StoryCard[]) => StoryCard[]) => void
@@ -178,11 +179,14 @@ export function CastPicker({
   const [q, setQ] = useState('')
   const [picked, setPicked] = useState<ID[]>([])
   const [announce, setAnnounce] = useState(false)
+  // Your own characters, or one from Chub (saved to your characters as it joins).
+  const [from, setFrom] = useState<'mine' | 'chub'>('mine')
   useEffect(() => {
     if (!open) return
     setQ('')
     setPicked([])
     setAnnounce(false)
+    setFrom('mine')
   }, [open])
   const inStory = useMemo(() => castIds(cards), [cards])
   const add = (): void => {
@@ -198,9 +202,9 @@ export function CastPicker({
       onOpenChange={(o) => !o && onClose()}
       title="Add characters to the story"
       description="The AI learns who they are; scenes keep their face and narration uses their voice."
-      width={640}
+      width={from === 'chub' ? 880 : 640}
       footer={
-        characters.length ? (
+        characters.length || from === 'chub' ? (
           <>
             {join && (
               <label className={cn('mr-auto flex min-w-0 cursor-default items-center gap-2.5', join.busy && 'opacity-50')}>
@@ -214,14 +218,37 @@ export function CastPicker({
             <Button variant="ghost" onClick={onClose} className="max-md:hidden">
               Cancel
             </Button>
-            <Button variant="primary" icon={<UserPlus className="size-3.5" />} disabled={!n} onClick={add}>
-              {n > 1 ? `Add ${n}` : 'Add'}
-            </Button>
+            {from === 'mine' && (
+              <Button variant="primary" icon={<UserPlus className="size-3.5" />} disabled={!n} onClick={add}>
+                {n > 1 ? `Add ${n}` : 'Add'}
+              </Button>
+            )}
           </>
         ) : undefined
       }
     >
-      {characters.length ? (
+      <div className="px-4 pt-4 max-md:px-3 max-md:pt-3">
+        <Segmented
+          size="sm"
+          value={from}
+          onChange={setFrom}
+          items={[
+            { value: 'mine', label: 'Your characters', icon: <UsersRound />, count: characters.length || undefined },
+            { value: 'chub', label: 'From Chub', icon: <Globe /> }
+          ]}
+          className="max-md:flex max-md:[&>button]:flex-1 max-md:[&>button]:justify-center"
+        />
+      </div>
+      {from === 'chub' ? (
+        <div className="p-4 max-md:p-3">
+          <ChubCastTab
+            onPick={(c) => {
+              onAdd([c], !!join && announce && !join.busy)
+              onClose()
+            }}
+          />
+        </div>
+      ) : characters.length ? (
         <div className="flex flex-col gap-3 p-4 max-md:p-3">
           <SearchField value={q} onChange={setQ} placeholder="Search your characters" />
           <CharacterTiles selected={picked} inStory={inStory} query={q} onToggle={(id) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]))} />

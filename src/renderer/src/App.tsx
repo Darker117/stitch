@@ -32,6 +32,7 @@ function lazyPage<M extends Record<string, unknown>>(loader: () => Promise<M>, n
   }
 }
 const StoriesHome = lazyPage(() => import('@/features/stories/StoriesHome'), 'StoriesHome')
+const ChubPage = lazyPage(() => import('@/features/chub/ChubPage'), 'ChubPage')
 const TemplatesPage = lazyPage(() => import('@/features/stories/TemplatesPage'), 'TemplatesPage')
 const ScenarioEditor = lazyPage(() => import('@/features/stories/ScenarioEditor'), 'ScenarioEditor')
 const ComposerPage = lazyPage(() => import('@/features/stories/composer/ComposerPage'), 'ComposerPage')
@@ -129,10 +130,12 @@ export const shellRoutes: RouteObject[] = [
   { path: '/chat/:id', element: <CreatePage /> },
   { path: '/stories', element: <StoriesHome /> },
   { path: '/stories/new', element: <TemplatesPage /> },
+  { path: '/stories/chub', element: <ChubPage /> },
   { path: '/stories/scenario/:id', element: <ScenarioEditor /> },
   { path: '/stories/compose', element: <ComposerPage /> },
   { path: '/characters', element: <CharactersPage /> },
   { path: '/characters/studio', element: <StudioPage /> },
+  { path: '/characters/chub', element: <ChubPage /> },
   { path: '/characters/:id', element: <CharacterDetail /> },
   { path: '/generate/:kind', element: <GeneratePage /> },
   { path: '/studio', element: <StudioHome /> },

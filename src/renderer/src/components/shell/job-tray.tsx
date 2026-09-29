@@ -1,10 +1,12 @@
 // Floating queue of generations with live latent previews.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AlertTriangle, Check, ChevronDown, Copy, Layers, Monitor, X } from 'lucide-react'
+import { AlertTriangle, ArrowDownToLine, Check, ChevronDown, Copy, Layers, Monitor, X } from 'lucide-react'
+import type { IncomingTransfer } from '@shared/cluster-models'
 import type { GenJob } from '@shared/types'
 import { errorText, invoke } from '@/lib/api'
-import { cn, formatEta } from '@/lib/utils'
+import { cn, formatBytes, formatEta } from '@/lib/utils'
+import { useIncoming } from '@/stores/cluster'
 import { ease, spring } from '@/lib/motion'
 import { useCollection } from '@/stores/db'
 import { isActive, jobStatusText, useGen } from '@/stores/gen'
@@ -97,8 +99,55 @@ export function JobRow({ job, onOpen }: { job: GenJob; onOpen: (id: string) => v
   )
 }
 
+const incomingActive = (t: IncomingTransfer): boolean => t.state === 'queued' || t.state === 'running' || t.state === 'paused'
+
+/** Node: a model a linked main is copying here or asked this PC to download. */
+function IncomingRow({ t }: { t: IncomingTransfer }): React.JSX.Element {
+  const live = incomingActive(t)
+  const sub =
+    t.state === 'running'
+      ? [`From ${t.from}`, `${formatBytes(t.done)} of ${formatBytes(t.total)}`, t.speed ? `${formatBytes(t.speed)}/s` : '', t.eta ? `${formatEta(t.eta)} left` : ''].filter(Boolean).join(' · ')
+      : t.state === 'queued'
+        ? `From ${t.from} · queued`
+        : t.state === 'paused'
+          ? `Interrupted — ${t.from} resumes it where it stopped`
+          : t.state === 'done'
+            ? `${t.kind === 'copy' ? 'Copied' : 'Downloaded'} from ${t.from} · ${formatBytes(t.total)}`
+            : t.state === 'canceled'
+              ? `Canceled by ${t.from}`
+              : (t.error ?? 'Failed')
+  return (
+    <motion.div layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, x: 20 }} transition={spring} className="flex items-center gap-3 rounded-xl p-2">
+      <div className={cn('grid size-12 shrink-0 place-items-center rounded-lg ring-1 ring-line [&>svg]:size-4', t.state === 'done' ? 'bg-success/10 text-success' : t.state === 'error' ? 'bg-danger/10 text-danger' : 'bg-white/[0.05] text-fg-2')}>
+        {t.state === 'done' ? <Check /> : t.state === 'error' ? <AlertTriangle /> : t.kind === 'copy' ? <Copy /> : <ArrowDownToLine />}
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-[12.5px] font-medium" title={t.name}>
+          {t.name}
+        </div>
+        <div className={cn('truncate text-[11px] tabular-nums', t.state === 'error' ? 'text-danger' : 'text-fg-3')} title={sub}>
+          {sub}
+        </div>
+        {live && <ProgressBar value={t.total ? t.done / t.total : undefined} className="mt-1.5" />}
+      </div>
+    </motion.div>
+  )
+}
+
 export function JobTray(): React.JSX.Element | null {
   const jobs = useGen((s) => s.jobs)
+  // This PC as a node: models linked mains are putting here.
+  const incoming = useIncoming()
+  const inActive = incoming.filter(incomingActive)
+  const inRecent = incoming.filter((t) => !incomingActive(t) && Date.now() - (t.finishedAt ?? t.startedAt) < 10 * 60_000)
+  const announced = useRef(new Set<string>())
+  useEffect(() => {
+    for (const t of inActive) {
+      if (announced.current.has(t.id + t.startedAt)) continue
+      announced.current.add(t.id + t.startedAt)
+      if (Date.now() - t.startedAt < 15_000) toast.info(`${t.kind === 'copy' ? 'Receiving' : 'Downloading'} ${t.name}`, `${t.kind === 'copy' ? 'Copied from' : 'Asked by'} ${t.from} · ${formatBytes(t.total)} — follow it here in the tray.`)
+    }
+  }, [inActive.map((t) => t.id + t.startedAt).join()])
   const clear = useGen((s) => s.clearFinished)
   const [open, setOpen] = useState(false)
   const [lightbox, setLightbox] = useState<string | null>(null)
@@ -106,31 +155,35 @@ export function JobTray(): React.JSX.Element | null {
   const active = list.filter(isActive)
   const recent = list.filter((j) => !isActive(j) && Date.now() - (j.finishedAt ?? j.createdAt) < 10 * 60_000)
   const running = active.find((j) => j.status === 'running')
-  const pct = running?.progress?.max ? running.progress.value / running.progress.max : undefined
+  const inTotal = inActive.reduce((n, t) => n + t.total, 0)
+  const pct = running?.progress?.max ? running.progress.value / running.progress.max : !active.length && inTotal ? inActive.reduce((n, t) => n + t.done, 0) / inTotal : undefined
 
   // Pop open briefly when something new starts.
-  const lastCount = useRef(active.length)
+  const busyCount = active.length + inActive.length
+  const lastCount = useRef(busyCount)
   useEffect(() => {
-    if (active.length > lastCount.current && !open) {
+    if (busyCount > lastCount.current && !open) {
       setOpen(true)
       const t = setTimeout(() => setOpen(false), 2600)
-      lastCount.current = active.length
+      lastCount.current = busyCount
       return () => clearTimeout(t)
     }
-    lastCount.current = active.length
+    lastCount.current = busyCount
     return undefined
-  }, [active.length, open])
+  }, [busyCount, open])
 
-  if (!active.length && !recent.length) return null
+  if (!active.length && !recent.length && !inActive.length && !inRecent.length) return null
 
   return (
     <>
       <motion.div layout transition={spring} className="glass-strong fixed right-4 bottom-4 z-40 overflow-hidden rounded-2xl shadow-[var(--shadow-pop)]" style={{ width: open ? 360 : 'auto' }}>
         <button onClick={() => setOpen((o) => !o)} className="flex h-11 w-full items-center gap-2.5 px-3 text-left">
-          {active.length ? <ProgressRing value={pct} size={22} /> : <Layers className="size-4 text-fg-2" />}
+          {active.length || inActive.length ? <ProgressRing value={pct} size={22} /> : <Layers className="size-4 text-fg-2" />}
           <span className="text-[12.5px] font-medium whitespace-nowrap">
-            {!active.length
-              ? `${recent.length} finished`
+            {!active.length && inActive.length
+              ? `Receiving ${inActive.length === 1 ? 'a model' : `${inActive.length} models`}${pct !== undefined ? ` · ${Math.round(pct * 100)}%` : ''}`
+              : !active.length
+              ? `${recent.length + inRecent.length} finished`
               : active.every((j) => j.status === 'queued' && j.waiting === 'comfy')
                 ? `${active.length} waiting for ComfyUI`
                 : active.every((j) => j.status === 'queued' && j.waiting === 'models')
@@ -145,8 +198,14 @@ export function JobTray(): React.JSX.Element | null {
             <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.3, ease }}>
               <div className="max-h-[50vh] overflow-y-auto border-t border-line p-1.5">
                 <AnimatePresence initial={false}>
+                  {inActive.map((t) => (
+                    <IncomingRow key={t.id} t={t} />
+                  ))}
                   {[...active, ...recent].map((j) => (
                     <JobRow key={j.id} job={j} onOpen={setLightbox} />
+                  ))}
+                  {inRecent.map((t) => (
+                    <IncomingRow key={t.id} t={t} />
                   ))}
                 </AnimatePresence>
               </div>

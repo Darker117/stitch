@@ -138,7 +138,7 @@ export const kokoroProvider: VoiceProvider = {
       .split(',')
       .map((id) => KOKORO_VOICES.find((v) => v.id === id)?.name ?? id)
       .join(' + ')
-    return { bytes, ext: 'wav', model: 'Kokoro-82M', voiceId: used, voiceName, note: notes.join(' ') || undefined }
+    return { bytes, ext: 'wav', model: 'Kokoro-82M', voiceId: used, voiceName, note: [...notes, info.note].filter(Boolean).join(' ') || undefined }
   },
 
   async test() {

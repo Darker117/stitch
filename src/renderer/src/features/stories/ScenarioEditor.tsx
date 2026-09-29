@@ -26,6 +26,7 @@ import type { StoryInfo } from './engine/ai'
 import { exportScenarioBackup, saveFile } from './engine/io'
 import { cardTypeLabel } from './engine/defaults'
 import { useAutosave, type SaveState, type StoryChange } from './hooks'
+import { ChubCardsMenu, ChubShareSection } from '../chub/Share'
 
 type Tab = 'plot' | 'cards' | 'details'
 
@@ -249,11 +250,12 @@ function Editor({ id }: { id: string | undefined }): React.JSX.Element {
                   cards={scenario.cards}
                   onChange={(next) => change((cur) => ({ cards: typeof next === 'function' ? next(cur.cards) : next }))}
                   info={info}
+                  toolbarExtra={<ChubCardsMenu story={{ kind: 'scenario', id: scenario.id, title: scenario.title }} cards={scenario.cards} beforeWrite={flush} />}
                 />
               </div>
             )}
             {tab === 'details' && (
-              <StoryDetails doc={scenario} change={storyChange} collection="scenarios" template={scenario.template} info={info} onExportBackup={exportBackup} onExportText={exportText} />
+              <StoryDetails doc={scenario} change={storyChange} collection="scenarios" template={scenario.template} info={info} onExportBackup={exportBackup} onExportText={exportText} extra={<ChubShareSection source={{ scenarioId: scenario.id }} />} />
             )}
           </motion.div>
         </AnimatePresence>

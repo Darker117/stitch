@@ -2,6 +2,7 @@
 // branches, fill placeholders, and apply the character creator.
 import { nanoid } from 'nanoid'
 import type { Adventure, Scenario, StoryAction, StoryCard } from '@shared/types'
+import { fillUser } from '@shared/tavern'
 import { db } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
 import { defaultSettings } from './defaults'
@@ -128,12 +129,15 @@ export function finalizeAdventure(adv: Adventure, resolved: Scenario, values: Re
   }
   // Without a choice made (nothing was asked), the user plays as themselves.
   if (!next.as) next.as = playerMode(next)
+  // Stories from Tavern cards (Chub): {{user}} is whoever the player is.
+  const who = next.name
+  const plot = fillPlot(resolved.plot, values)
   return {
     ...adv,
     coverAssetId: adv.coverAssetId ?? resolved.coverAssetId,
-    plot: fillPlot(resolved.plot, values),
-    cards: joined,
-    actions: opening && !isMenuOnly ? [action('start', opening)] : [],
+    plot: { ...plot, aiInstructions: fillUser(plot.aiInstructions, who), plotEssentials: fillUser(plot.plotEssentials, who), authorsNote: fillUser(plot.authorsNote, who) },
+    cards: joined.map((c) => (/\{\{user\}\}/i.test(c.entry + c.name + c.triggers) ? { ...c, name: fillUser(c.name, who), entry: fillUser(c.entry, who), triggers: fillUser(c.triggers, who) } : c)),
+    actions: opening && !isMenuOnly ? [action('start', fillUser(opening, who))] : [],
     player: next,
     updatedAt: Date.now(),
     lastPlayedAt: Date.now()

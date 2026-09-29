@@ -2,7 +2,7 @@
 // "Get it", which opens the Models install plan for their recipe.
 import { useState } from 'react'
 import { motion } from 'motion/react'
-import { Check, ChevronDown, Download, Sparkles, Workflow } from 'lucide-react'
+import { Check, ChevronDown, Download, Server, Sparkles, Workflow } from 'lucide-react'
 import { MUSIC_MODELS, type MusicCreateInput, type MusicModelId, type MusicModelInfo } from '@shared/music'
 import { cn } from '@/lib/utils'
 import { spring } from '@/lib/motion'
@@ -10,6 +10,8 @@ import { Popover, Tooltip } from '@/components/ui/overlay'
 import { Switch } from '@/components/ui/controls'
 import { Badge } from '@/components/ui/misc'
 import { InstallDialog } from '@/features/models/install'
+import { RunWhereDialog } from '@/components/run-where'
+import { useGen } from '@/stores/gen'
 import { modelState, resolveModel, shortLabel, useMusicRecipes } from '../engine/models'
 import { useMusicAutomation } from '../engine/automation'
 
@@ -17,6 +19,9 @@ export function ModelPicker({ draft, onChange }: { draft: MusicCreateInput; onCh
   const recipes = useMusicRecipes()
   const [open, setOpen] = useState(false)
   const [install, setInstall] = useState<MusicModelInfo | null>(null)
+  // A model the linked PC that runs music jobs lacks: where it runs and how to get it there.
+  const [onNode, setOnNode] = useState<MusicModelInfo | null>(null)
+  const blockedOn = (m: MusicModelInfo): string | undefined => recipes.find((r) => r.id === m.recipeId)?.runs?.blocked?.nodeName
   const auto = resolveModel({ ...draft, model: 'auto' }, recipes)
   const sounds = draft.mode === 'sounds'
   const pool = MUSIC_MODELS.filter((m) => (sounds ? m.caps.sounds : m.caps.songs))
@@ -70,7 +75,18 @@ export function ModelPicker({ draft, onChange }: { draft: MusicCreateInput; onCh
               title={m.label}
               blurb={m.blurb}
               right={
-                state === 'ready' ? undefined : state === 'missing' ? (
+                state === 'ready' ? undefined : state === 'missing' && blockedOn(m) ? (
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setOpen(false)
+                      setOnNode(m)
+                    }}
+                    className="flex h-6.5 items-center gap-1 rounded-full border border-warning/30 bg-warning/10 px-2.5 text-[11px] font-semibold text-fg hover:bg-warning/15"
+                  >
+                    <Server className="size-3 text-warning" /> Put on {blockedOn(m)}
+                  </button>
+                ) : state === 'missing' ? (
                   <button
                     onClick={(e) => {
                       e.stopPropagation()
@@ -95,6 +111,7 @@ export function ModelPicker({ draft, onChange }: { draft: MusicCreateInput; onCh
         <SmartRow />
       </Popover>
       <InstallDialog open={!!install} onOpenChange={(o) => !o && setInstall(null)} recipeId={install?.recipeId} title={install?.label} />
+      <RunWhereDialog open={!!onNode} onOpenChange={(o) => !o && setOnNode(null)} recipeId={onNode?.recipeId} title={`${onNode?.label ?? ''} on ${onNode ? (blockedOn(onNode) ?? 'the linked PC') : ''}`} />
     </>
   )
 }
@@ -123,6 +140,8 @@ function Row({ active, onClick, title, blurb, right }: { active: boolean; onClic
 /** "Get <model>" for the Create button when the chosen model isn't installed. */
 export function GetModelButton({ model, className }: { model: MusicModelInfo; className?: string }): React.JSX.Element {
   const [open, setOpen] = useState(false)
+  const node = useGen((s) => s.recipes.find((r) => r.id === model.recipeId)?.runs?.blocked?.nodeName)
+  if (node) return <PutOnNodeButton model={model} node={node} className={className} />
   return (
     <>
       <motion.button
@@ -134,6 +153,24 @@ export function GetModelButton({ model, className }: { model: MusicModelInfo; cl
         <Download className="size-4 text-accent" /> Get {model.label}
       </motion.button>
       <InstallDialog open={open} onOpenChange={setOpen} recipeId={model.recipeId} title={model.label} />
+    </>
+  )
+}
+
+/** "Put <model> on <PC>" when the linked PC that runs music jobs lacks it (copy / download there / run here). */
+function PutOnNodeButton({ model, node, className }: { model: MusicModelInfo; node: string; className?: string }): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <motion.button
+        whileTap={{ scale: 0.97 }}
+        transition={spring}
+        onClick={() => setOpen(true)}
+        className={cn('flex h-12 flex-1 items-center justify-center gap-2 rounded-full border border-[color-mix(in_oklab,var(--accent)_45%,transparent)] bg-[color-mix(in_oklab,var(--accent)_12%,transparent)] text-[13.5px] font-semibold text-fg transition hover:bg-[color-mix(in_oklab,var(--accent)_18%,transparent)]', className)}
+      >
+        <Server className="size-4 text-accent" /> Put {model.label} on {node}
+      </motion.button>
+      <RunWhereDialog open={open} onOpenChange={setOpen} recipeId={model.recipeId} title={`${model.label} on ${node}`} />
     </>
   )
 }

@@ -25,6 +25,7 @@ import { registerLlama, shutdownLlama } from './services/llama'
 import { registerGpuMemory } from './services/gpu-memory'
 import { registerFlows } from './services/flows'
 import { registerMusic, shutdownMusic } from './services/music'
+import { registerChub } from './services/chub'
 
 registerSchemePrivileges()
 // Dev runs are electron.exe: a separate taskbar identity keeps Windows from filing the installed
@@ -219,6 +220,7 @@ void app.whenReady().then(() => {
   registerGpuMemory()
   registerFlows()
   registerMusic()
+  registerChub()
 
   createWindow()
   autoLaunchComfy()

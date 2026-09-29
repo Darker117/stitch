@@ -225,6 +225,16 @@ function localizeFiles(recipe: RecipeDef, params: Record<string, unknown>, model
 
 let libraryScan: Promise<unknown> | null = null
 
+/**
+ * Where a recipe runs when linked PCs take its kind of job (cluster/where.ts): then its availability is "the
+ * system that takes the job has the files", not "installed on this PC". Unset / undefined = this PC only.
+ */
+type RunInfo = (r: RecipeDef) => { available: boolean; missing: string[]; runs: NonNullable<RecipeInfo['runs']> } | undefined
+let runInfo: RunInfo = () => undefined
+export function setRunInfo(fn: RunInfo): void {
+  runInfo = fn
+}
+
 export function listRecipes(): RecipeInfo[] {
   const models = knownModels()
   const library = cachedLibrary()
@@ -232,12 +242,14 @@ export function listRecipes(): RecipeInfo[] {
   // First call: scan the library once so the flags are there next time.
   else libraryScan ??= listLocal().then(() => emit('models:changed', null)).catch(() => {})
   const builtins: RecipeInfo[] = RECIPES.map((r) => {
-    const missing = checkRequirements(r, models)
+    const where = runInfo(r)
+    const missing = where ? where.missing : checkRequirements(r, models)
     return {
       id: r.id, name: r.name, kind: r.kind, mode: r.mode, family: r.family, description: r.description,
       params: r.params, requires: r.requires.map((q) => ({ folder: q.folder, name: q.name ?? q.label })),
       estSeconds: r.estSeconds, builtin: true, available: missing.length === 0, missing, baseModelMatch: r.baseModelMatch,
-      autoNsfw: missing.length === 0 && autoPickFlagged(r, models)
+      autoNsfw: missing.length === 0 && autoPickFlagged(r, models),
+      ...(where ? { runs: where.runs } : {})
     }
   })
   // ComfyUI workflows shipped in skills (services/skills/workflows.ts).
@@ -290,7 +302,8 @@ export function submit(req: GenRequest): GenJob[] {
     const job: GenJob = {
       id: nanoid(10), recipeId: req.recipeId, kind, params, status: 'queued', createdAt: Date.now(), outputs: [],
       label: req.label, projectId: req.projectId, origin: req.origin, characterIds: req.characterIds,
-      ...(req.connectorId ? { pin: req.connectorId } : {})
+      ...(req.connectorId ? { pin: req.connectorId } : {}),
+      ...(req.here ? { here: true } : {})
     }
     publish(job, true)
     created.push(job)

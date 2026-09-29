@@ -409,5 +409,35 @@ console.log('Music, making room')
   check('make room off: nothing freed, and it says it’s short', !q.actions.some((a) => a.kind === 'comfy-free') && q.notes.some((n) => /short by/.test(n)), q)
 }
 
+console.log('A linked PC that lacks the files')
+{
+  const devices = [
+    { key: 'local:0', label: 'RTX 4080', pc: 'This PC', index: 0, total: 16 * GB, free: 15 * GB, online: true },
+    { key: 'node1:0', label: 'RTX 3090', pc: 'Studio PC', node: 'node1', index: 0, total: 24 * GB, free: 23.5 * GB, online: true }
+  ]
+  const nodeInst = (capable) => ({ connectorId: 'node-node1-gpu0', name: 'ComfyUI · Studio PC · RTX 3090', device: 'node1:0', online: true, roles: [], busy: 0, reserved: 0, node: 'node1', nodeName: 'Studio PC', capable })
+  // The node is idle and bigger (cheaper on every other count) but lacks the recipes; this PC is busy and has them.
+  const s = snap({
+    devices,
+    comfy: [
+      { connectorId: 'comfy-gpu0', name: 'ComfyUI · RTX 4080', device: 'local:0', online: true, roles: [], busy: 5, reserved: 0, capable: ['krea2-t2i', 'qwen21-t2i', 'ace-step-music', 'h3-fast'] },
+      nodeInst(['qwen21-t2i'])
+    ]
+  })
+  const p = run(s, { kind: 't', needs: { image: { intent: 'a photo of a lighthouse', recipeId: 'krea2-t2i' } } })
+  check('images never planned on the node that lacks the recipe', p.image?.connectorId === 'comfy-gpu0', p)
+  const m = run(s, { kind: 't', needs: { audio: { recipeId: 'ace-step-music' } } })
+  check('music stays where ACE-Step is', m.audio?.connectorId === 'comfy-gpu0', m)
+  const v = run(s, { kind: 't', needs: { video: { intent: 'a drone shot over the sea', recipeId: 'h3-fast' } } })
+  check('video stays where FastH3 is', v.video?.connectorId === 'comfy-gpu0', v)
+  const both = run(s, { kind: 't', needs: { image: { intent: 'a photo of a lighthouse', recipeId: 'qwen21-t2i' } } })
+  check('a recipe both have may still go to the idle node', both.image?.connectorId === 'node-node1-gpu0', both)
+  // Only the node takes images and it lacks the recipe: planned there, with a note on what to copy where.
+  const q = run(snap({ devices, comfy: [nodeInst(['qwen21-t2i'])] }), { kind: 't', needs: { image: { intent: 'a photo', recipeId: 'krea2-t2i' } } })
+  check('no instance has it: the plan says the node lacks it', q.notes.some((n) => /isn't on Studio PC/.test(n)), q)
+  const unknown = run(snap({ devices, comfy: [nodeInst(undefined)] }), { kind: 't', needs: { image: { intent: 'a photo', recipeId: 'krea2-t2i' } } })
+  check('unknown model list: no such note', !unknown.notes.some((n) => /isn't on/.test(n)), unknown)
+}
+
 console.log(failed ? `\n${failed} check(s) failed` : '\nAll checks passed')
 process.exit(failed ? 1 : 0)

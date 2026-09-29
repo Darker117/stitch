@@ -16,6 +16,7 @@ import { Badge, EmptyState, Field, Spinner, StatusDot } from '@/components/ui/mi
 import { Dialog, Menu, MenuCheck, Tooltip } from '@/components/ui/overlay'
 import { useCollection } from '@/stores/db'
 import { useGen } from '@/stores/gen'
+import { engineWhere, useVoiceEngine } from '@/lib/voice'
 import { toast } from '@/stores/toast'
 import { CATALOG, catalogFor, Mono, type CatalogEntry } from './catalog'
 import { CivitaiConnectorSection } from '@/features/models/parts'
@@ -230,6 +231,9 @@ function ConnectorRow({ c, onEdit }: { c: Connector; onEdit: () => void }): Reac
   const [testing, setTesting] = useState(false)
   const [status, setStatus] = useState<{ ok: boolean; message: string } | null>(null)
   const online = c.category === 'comfy' ? comfy?.online : status?.ok
+  // Local voice pinned to a linked PC's GPU (Settings → GPUs): say where it runs rather than this PC's port.
+  const voice = useVoiceEngine()
+  const voiceAt = c.category === 'voice' && (c as VoiceConnector).kind.startsWith('local-') && voice?.remote ? engineWhere(voice) : undefined
   return (
     <motion.div layout variants={rise} className="glass hairline flex items-center gap-4 rounded-2xl p-3.5 max-md:flex-wrap max-md:gap-3">
       <Mono entry={entry} size={40} />
@@ -248,7 +252,7 @@ function ConnectorRow({ c, onEdit }: { c: Connector; onEdit: () => void }): Reac
             ? comfy?.online
               ? `${comfy.gpu ?? 'GPU'} · ComfyUI ${comfy.version ?? ''} · ${comfy.queueRemaining} queued`
               : `${(c as ComfyConnector).url} · offline`
-            : status?.message ?? ('baseUrl' in c && c.baseUrl ? c.baseUrl : entry.blurb)}
+            : status?.message ?? voiceAt ?? ('baseUrl' in c && c.baseUrl ? c.baseUrl : entry.blurb)}
         </div>
       </div>
       <StatusDot state={online ? 'online' : status && !status.ok ? 'warn' : 'offline'} />

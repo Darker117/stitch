@@ -42,6 +42,7 @@ import { db, useCollection } from '@/stores/db'
 import { isActive, isGenerateJob, jobStatusText, useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { JobModelsFix } from '@/components/shell/job-tray'
+import { chosenFiles, RunMissingContext, runHint, runMissing, RunWhere, useRunAvailability, useRunHereArmed } from '@/components/run-where'
 import { InstallModelsCard, useInstallSizes } from '../models/install'
 import { LiveDot, Pane, PaneTabs } from './mobile'
 import { CastPicker, ParamControl, StyleTags } from './params'
@@ -94,7 +95,7 @@ function RecipePicker({ kind, recipes, value, onChange }: { kind: GenKind; recip
   // Phones get a bottom sheet instead of a popover.
   const compact = useCompact()
   const list = recipes.filter((r) => r.kind === kind)
-  const sizes = useInstallSizes(open ? list.filter((r) => r.builtin && !r.available).map((r) => r.id) : [])
+  const sizes = useInstallSizes(open ? list.filter((r) => r.builtin && !r.available && !r.runs?.blocked).map((r) => r.id) : [])
   const trigger = (
     <button
       {...(compact ? { 'data-state': open ? 'open' : 'closed', onClick: () => setOpen(true) } : {})}
@@ -104,7 +105,7 @@ function RecipePicker({ kind, recipes, value, onChange }: { kind: GenKind; recip
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2 text-[13px] font-semibold">
           <span className="min-w-0 truncate">{value?.name ?? 'Choose a model'}</span>
-          {value && !value.available && <Badge tone="warning">Missing files</Badge>}
+          {value && !value.available && <Badge tone="warning">{runHint(value) ?? 'Missing files'}</Badge>}
         </div>
         <div className="truncate text-[11.5px] text-fg-3">{value ? `${value.family} · ${value.estSeconds ? formatEta(value.estSeconds) : ''}` : ''}</div>
       </div>
@@ -127,10 +128,15 @@ function RecipePicker({ kind, recipes, value, onChange }: { kind: GenKind; recip
             <div className="flex items-center gap-2 text-[13px] font-semibold text-fg">
               {r.name}
               {!r.builtin && <Badge tone="accent">Skill</Badge>}
-              {!r.available && <Badge tone="warning">Not installed</Badge>}
+              {!r.available && <Badge tone="warning">{runHint(r) ?? 'Not installed'}</Badge>}
             </div>
             <div className="mt-0.5 text-[11.5px] leading-snug text-fg-3">{r.description}</div>
-            {!r.available && r.missing?.length ? (
+            {!r.available && r.runs?.blocked ? (
+              <div className="mt-1 text-[11px] text-warning/90">
+                {r.runs.blocked.nodeName} runs {kind} jobs and needs: {r.runs.blocked.missing.join(', ')}
+                {r.runs.blocked.copyable ? <span className="font-semibold text-accent"> · on this PC, copy it over</span> : null}
+              </div>
+            ) : !r.available && r.missing?.length ? (
               <div className="mt-1 text-[11px] text-warning/90">
                 {sizes[r.id] ? <span className="font-semibold text-accent">Download available · {formatBytes(sizes[r.id])}</span> : <>Needs: {r.missing.join(', ')}</>}
               </div>
@@ -307,6 +313,11 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
   const music = kind === 'audio' && !!recipe?.params.some((p) => p.key === 'lyrics')
   /** Every param's value, defaults included (what the recipe will use). */
   const values = useMemo(() => resolved(recipe, params), [recipe, params])
+  // Where it runs: with a linked PC in this kind's layout, the recipe and the files picked must be there.
+  const picked = useMemo(() => chosenFiles(recipe, values), [recipe, values])
+  const avail = useRunAvailability(recipe?.id, picked)
+  const missingPicks = useMemo(() => runMissing(avail), [avail])
+  const [runHere] = useRunHereArmed(recipe?.id)
   const patch = (next: Record<string, unknown>): void => {
     if (!recipe) return
     form.set((s) => ({ params: { ...s.params, [recipe.id]: { ...(s.params[recipe.id] ?? {}), ...next } } }))
@@ -481,10 +492,11 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
   )
 
   const controls = (
+    <RunMissingContext.Provider value={missingPicks}>
     <div className="flex w-[380px] shrink-0 flex-col border-r border-line max-md:h-full max-md:w-full max-md:border-r-0">
       <div ref={controlsScroll} className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5 max-md:px-4 max-md:pt-4 max-md:pb-6">
         <RecipePicker kind={kind} recipes={recipes} value={recipe} onChange={(id) => form.set((s) => ({ recipe: { ...s.recipe, [kind]: id } }))} />
-        {recipe && !recipe.available && <InstallModelsCard key={recipe.id} recipe={recipe} />}
+        {recipe?.runs ? <RunWhere key={recipe.id} recipeId={recipe.id} files={picked} label={recipe.name} availability={avail} /> : recipe && !recipe.available && <InstallModelsCard key={recipe.id} recipe={recipe} />}
         {promptSpec && (
           <Field
             label={promptSpec.label || 'Prompt'}
@@ -560,12 +572,13 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
             </div>
           </Tooltip>
         )}
-        <Button variant="primary" size="lg" className="flex-1 max-md:h-12" loading={busy} disabled={!recipe || !recipe.available} icon={<Sparkles className="size-4" />} onClick={() => void generate()}>
+        <Button variant="primary" size="lg" className="flex-1 max-md:h-12" loading={busy} disabled={!recipe || (!recipe.available && !runHere)} icon={<Sparkles className="size-4" />} onClick={() => void generate()}>
           Generate
           {recipe?.estSeconds ? <span className="ml-1 text-[12px] font-medium opacity-75">{formatEta(recipe.estSeconds)}</span> : null}
         </Button>
       </div>
     </div>
+    </RunMissingContext.Provider>
   )
 
   const results = (

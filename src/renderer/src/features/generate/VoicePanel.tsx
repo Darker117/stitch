@@ -17,6 +17,7 @@ import {
   VOICE_KIND_LABEL,
   describeVoice,
   engineStateLabel,
+  engineWhere,
   estimateSpeechSeconds,
   isLocalKind,
   prettyVoiceId,
@@ -414,11 +415,11 @@ function EngineStrip(): React.JSX.Element | null {
           <StatusDot state={state.tone} />
           <div className="min-w-0 flex-1">
             <div className="truncate text-[12px] font-medium">
-              Local voice engine <span className="font-normal text-fg-3">· {state.label}</span>
+              {status?.remote ? 'Voice engine' : 'Local voice engine'} <span className="font-normal text-fg-3">· {state.label}</span>
             </div>
             <AnimatePresence mode="wait" initial={false}>
               <motion.div key={status?.activity?.label ?? status?.device ?? ''} initial={{ opacity: 0, y: 3 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -3 }} transition={{ duration: 0.18 }} className="truncate text-[10.5px] text-fg-3">
-                {status?.activity?.label ?? (status?.installed ? status.device : `Install Qwen3-TTS, Kokoro or Pocket TTS ${compact ? 'in Studio' : 'on the left'}`)}
+                {status?.activity?.label ?? (status?.installed ? engineWhere(status) : `Install Qwen3-TTS, Kokoro or Pocket TTS ${compact ? 'in Studio' : 'on the left'}`)}
               </motion.div>
             </AnimatePresence>
           </div>

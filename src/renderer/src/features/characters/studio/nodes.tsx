@@ -18,6 +18,7 @@ import { ProgressRing, Spinner } from '@/components/ui/misc'
 import { Menu, MenuItem, MenuSeparator, Select, Tooltip } from '@/components/ui/overlay'
 import { db, useDoc } from '@/stores/db'
 import { isActive, useGen } from '@/stores/gen'
+import { pickedFiles, runHint, RunWhere } from '@/components/run-where'
 import { toast } from '@/stores/toast'
 import { useSlotJobs } from '../sheet'
 import { inputsOf, PORT_COLOR, SPECS, type Brief, type ModelValue, type PortSpec } from './graph'
@@ -315,7 +316,8 @@ function ModelBody({ node }: { node: FlowNode }): React.JSX.Element {
           onChange={(v) => set({ recipeId: v === 'auto' ? '' : v, model: '' })}
           options={[
             { value: 'auto', label: 'Automatic', hint: 'Best installed' },
-            ...recipes.map((r) => ({ value: r.id, label: r.name, hint: !r.available ? 'Not installed' : takesImages(r) ? 'Text + refs' : 'Text', disabled: !r.available && r.id !== recipeId }))
+            // A recipe the linked PC that runs images lacks stays pickable: its card offers to put the files there.
+            ...recipes.map((r) => ({ value: r.id, label: r.name, hint: !r.available ? (runHint(r) ?? 'Not installed') : takesImages(r) ? 'Text + refs' : 'Text', disabled: !r.available && !r.runs?.blocked && r.id !== recipeId }))
           ]}
         />
       </div>
@@ -325,6 +327,7 @@ function ModelBody({ node }: { node: FlowNode }): React.JSX.Element {
           <ModelFilePicker folder={modelParam.folder ?? 'diffusion_models'} value={str(node.data.model) || undefined} onChange={(m) => set({ model: m ?? '' })} baseModelMatch={recipe.baseModelMatch} />
         </div>
       )}
+      {recipe?.runs && <RunWhere recipeId={recipe.id} files={pickedFiles(recipe, str(node.data.model) || undefined)} label={recipe.name} compact />}
       <p className="text-[11.5px] leading-snug text-fg-3">{recipe ? recipe.description : 'Stitch picks the best installed model for each step: a text-to-image model for portraits, an edit model for sheets and edits.'}</p>
     </>
   )
@@ -374,6 +377,7 @@ function LoraBody({ node }: { node: FlowNode }): React.JSX.Element {
         </div>
       )}
       {!upstream && <p className="text-[11.5px] text-fg-3">Connect an Image model (or another LoRA) into this one.</p>}
+      {recipe?.runs && name && <RunWhere recipeId={recipe.id} files={[{ folder: 'loras', name }]} label={name} compact />}
     </>
   )
 }

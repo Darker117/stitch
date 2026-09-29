@@ -5,6 +5,7 @@ import { ArrowLeftRight, Check, Dice5, Lock, Plus, Recycle, Shuffle, UserRound }
 import type { Character, LoraRef, ParamSpec } from '@shared/types'
 import { snapSide } from '@shared/gen-size'
 import { LoraStack, ModelFilePicker } from '@/components/model-library'
+import { RunMissingNote } from '@/components/run-where'
 import { fileUrl } from '@/lib/api'
 import { characterRefs } from '@/lib/characters'
 import { cn } from '@/lib/utils'
@@ -157,6 +158,7 @@ export function ParamControl({
       return (
         <Field label={spec.label} help={spec.help}>
           <Select value={String(v ?? '')} onChange={onChange} options={upscalerOptions(spec, folderOptions, v)} />
+          <RunMissingNote folder={spec.folder ?? 'upscale_models'} names={typeof v === 'string' ? [v] : []} />
         </Field>
       )
     case 'mask':
@@ -198,6 +200,7 @@ export function ParamControl({
             baseModelMatch={spec.folder === 'vae' ? undefined : baseModelMatch}
             placeholder={spec.placeholder}
           />
+          <RunMissingNote folder={spec.folder ?? 'diffusion_models'} names={typeof v === 'string' ? [v] : []} />
         </Field>
       )
     case 'lora':
@@ -208,12 +211,14 @@ export function ParamControl({
             onChange={(x) => onChange(x === '__none' ? undefined : x)}
             options={[{ value: '__none', label: 'None' }, ...folderOptions.map((m) => ({ value: m, label: m.replace(/\.(safetensors|gguf|ckpt)$/i, '') }))]}
           />
+          <RunMissingNote folder={spec.folder ?? 'loras'} names={typeof v === 'string' ? [v] : []} />
         </Field>
       )
     case 'loras':
       return (
         <Field label={spec.label} help={spec.help}>
           <LoraStack value={Array.isArray(v) ? (v as LoraRef[]) : []} onChange={onChange} baseModelMatch={baseModelMatch} onInsertWords={onInsertWords} />
+          <RunMissingNote folder="loras" names={Array.isArray(v) ? (v as LoraRef[]).map((l) => l.name) : []} />
         </Field>
       )
     case 'image':

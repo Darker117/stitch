@@ -17,7 +17,7 @@ import { elevenAddShared, elevenLibrary, elevenModels, elevenlabsProvider } from
 import {
   LOCAL_ENGINES,
   LOCAL_ENGINE_IDS,
-  downloadModel,
+  downloadVoiceModel,
   engineDisk,
   engineInstalled,
   engineStatus,
@@ -28,12 +28,13 @@ import {
   torchVariant as installedTorch,
   pocketCloningDownloaded,
   POCKET_LANGUAGES as POCKET_LANGS,
+  remoteEngine,
   removeEngine,
   runtimeBytes,
   setEnginesProvider,
   shutdownEngine,
-  startEngine,
-  stopEngine,
+  startVoice,
+  stopVoice,
   type LocalEngineId
 } from './engine'
 import { azureProvider } from './azure'
@@ -148,7 +149,10 @@ export function listEngines(): VoiceEngineInfo[] {
   const shared = runtimeBytes()
   const local: VoiceEngineInfo[] = LOCAL_ENGINE_IDS.map((id) => {
     const def = LOCAL_ENGINES[id]
-    const installed = engineInstalled(id)
+    const here = engineInstalled(id)
+    // Voice pinned to a linked PC's GPU: the engine there makes it usable (installed) even when this PC lacks it.
+    const onNode = remoteEngine(id)
+    const installed = here || !!onNode?.installed
     const disk = engineDisk(id)
     const conn = connectors.find((c) => c.kind === def.kind && c.id === def.connectorId && c.enabled) ?? connectors.find((c) => c.kind === def.kind && c.enabled)
     return {
@@ -157,7 +161,7 @@ export function listEngines(): VoiceEngineInfo[] {
       kind: 'local',
       installed,
       installing: busy === id || undefined,
-      sizeBytes: installed || disk.sizeBytes ? disk.sizeBytes : undefined,
+      sizeBytes: here || disk.sizeBytes ? disk.sizeBytes : undefined,
       path: disk.path,
       license: def.license,
       supportsCloning: def.supportsCloning,
@@ -170,7 +174,8 @@ export function listEngines(): VoiceEngineInfo[] {
       weights: engineWeights(id),
       runtimeBytes: shared,
       homepage: def.homepage,
-      cloningReady: id === 'pocket' ? POCKET_LANGS.some((l) => pocketCloningDownloaded(l)) : undefined
+      cloningReady: id === 'pocket' ? POCKET_LANGS.some((l) => pocketCloningDownloaded(l)) : undefined,
+      node: onNode ? { ...onNode, here } : undefined
     }
   })
   const cloud: VoiceEngineInfo[] = CLOUD.map((e) => {
@@ -317,9 +322,9 @@ export function registerVoice(): void {
 
   handle('voice:engineStatus', () => engineStatus())
   handle('voice:engineInstall', () => install('qwen3'))
-  handle('voice:engineStart', () => startEngine())
-  handle('voice:engineStop', () => stopEngine())
-  handle('voice:engineDownload', (id) => downloadModel(id))
+  handle('voice:engineStart', () => startVoice())
+  handle('voice:engineStop', () => stopVoice())
+  handle('voice:engineDownload', (id) => downloadVoiceModel(id))
 
   handle('voice:engines', () => listEngines())
   handle('voice:installEngine', (id) => install(localId(id)))

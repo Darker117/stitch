@@ -12,6 +12,7 @@ import { Finder, rankAddress, Responder, type Announce } from './discovery'
 import { localHardware } from './hardware'
 import { NodeLink } from './link'
 import { modelsForget, modelsOnline, modelsPush, registerClusterModels } from './models'
+import { registerVoiceRemote, voiceForget, voiceOnline, voicePush } from './voice-remote'
 import { closeLinkWindow, initNode, linkWindow, nodeHttp, nodeLinkStatus, nodeName, nodeServices, nodeUpgrade, openLinkWindow, revokeMain, shutdownNode, stopAllServices } from './node'
 import { forgetNode, getNode, listNodes, saveNode } from './store'
 
@@ -143,6 +144,7 @@ export function setWantedRemoteComfy(list: NodeGpu[], startNow: boolean): void {
 
 function onLinkOnline(l: NodeLink): void {
   modelsOnline(l)
+  voiceOnline(l)
   if (getSettings().comfyAutoLaunch) autoStart = true
   if (!autoStart) return
   for (const w of wantedComfy) if (w.node === l.id) void l.call('comfy.start', { gpu: w.gpu }).catch(() => {})
@@ -150,7 +152,7 @@ function onLinkOnline(l: NodeLink): void {
 
 function addLink(rec: ReturnType<typeof getNode> & object): NodeLink {
   links.get(rec.id)?.close()
-  const l = new NodeLink(rec, { changed, online: onLinkOnline, push: modelsPush })
+  const l = new NodeLink(rec, { changed, online: onLinkOnline, push: (link, msg) => (msg.t === 'voice' ? voicePush(link, msg) : modelsPush(link, msg)) })
   links.set(rec.id, l)
   l.connect()
   return l
@@ -239,6 +241,7 @@ async function unlink(id: string): Promise<void> {
   const l = links.get(id)
   if (l?.online) await l.call('unlink', {}, 5000).catch(() => {})
   modelsForget(id)
+  voiceForget(id)
   l?.close()
   links.delete(id)
   forgetNode(id)
@@ -292,6 +295,7 @@ export function registerCluster(): void {
   handle('cluster:unlink', (id) => unlink(id))
   handle('cluster:revokeMain', (id) => revokeMain(id))
   registerClusterModels((id) => links.get(id))
+  registerVoiceRemote((id) => links.get(id), () => [...links.values()])
   handle('cluster:nodeLogs', async (id, kind, gpu) => {
     const l = links.get(id)
     if (!l?.online) return [`${l?.rec.name ?? 'That PC'} is offline.`]

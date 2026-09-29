@@ -6,21 +6,23 @@
 // rpc-server. The node side is node-models.ts.
 import { statSync, type Stats } from 'node:fs'
 import { nanoid } from 'nanoid'
-import type { ModelTransfer, NodeInstallRequest, NodeInventory, NodeModelRow, NodeModelsView, NodePlan, NodePlanFile, PcModelFile } from '@shared/cluster-models'
+import type { ModelTransfer, NodeInstallRequest, NodeInventory, NodeModelRow, NodeModelsView, NodePlan, NodePlanFile, PcModelFile, RunAvailability } from '@shared/cluster-models'
 import type { CatalogFile, ModelMeta } from '@shared/types'
 import { folderForCivitai, folderLabel } from '@shared/civitai'
 import { emit, handle } from '../ipc'
 import { db } from '../store'
 import { allInstances } from '../services/comfy'
-import { jobFiles, listJobs, pump, recipeUnmet, refreshModels, runHere } from '../services/comfy/jobs'
-import { RECIPES, recipeById, type RecipeDef, type Requirement } from '../services/comfy/recipes'
+import { jobFiles, listJobs, pump, recipeUnmet, refreshModels, runHere, setRunInfo } from '../services/comfy/jobs'
+import { RECIPES, recipeById, type Models, type RecipeDef, type Requirement } from '../services/comfy/recipes'
 import { CATALOG } from '../services/models/catalog'
 import { civitaiKey, civitaiOrigin, getModel, getVersion, NEED_KEY } from '../services/models/civitai'
 import { hfResolveUrl, hfToken } from '../services/models/hf'
+import { LAYOUT, MODEL_EXT } from '../services/models/home'
 import { listLocal } from '../services/models/library'
 import { usesOf } from '../services/models/manager'
 import { namesByFolder, scanModelFiles, type FoundModel } from './inventory'
 import type { NodeLink } from './link'
+import { hereCan, holds, nodeToFix, recipeRuns, setWhereNodes, targetsFor, type Target } from './where'
 import { getNode, touchNode } from './store'
 
 /** Copies running at once per node (one stream fills a LAN; a second keeps small files moving behind a big one). */
@@ -369,6 +371,8 @@ function nodeFilesChanged(nodeId: string): void {
     setTimeout(() => {
       refreshTimers.delete(nodeId)
       emit('cluster:nodeModels', { nodeId })
+      // Recipes and pickers say what the node has: let them re-read.
+      emit('models:changed', null)
       void (async () => {
         for (const inst of allInstances()) if (inst.online && inst.connector.node?.node === nodeId) await refreshModels(inst, true).catch(() => {})
         pump()
@@ -389,12 +393,23 @@ interface Ctx {
   civitai: Map<string, ModelMeta>
 }
 
-async function context(l: NodeLink, refresh = false): Promise<Ctx> {
-  const [c, local, library] = await Promise.all([nodeInventory(l, refresh), localFiles(refresh), listLocal().catch(() => [])])
+async function civitaiMeta(): Promise<Map<string, ModelMeta>> {
   const civitai = new Map<string, ModelMeta>()
-  for (const m of library) if (m.meta?.source === 'civitai' && m.meta.versionId) civitai.set(m.path.toLowerCase(), m.meta)
+  for (const m of await listLocal().catch(() => [])) if (m.meta?.source === 'civitai' && m.meta.versionId) civitai.set(m.path.toLowerCase(), m.meta)
+  return civitai
+}
+
+async function context(l: NodeLink, refresh = false): Promise<Ctx> {
+  const [c, local, civitai] = await Promise.all([nodeInventory(l, refresh), localFiles(refresh), civitaiMeta()])
   const inv = c.inv!
   return { l, local, localNames: namesByFolder(local), inv, nodeNames: namesByFolder(inv.files), supported: c.supported, civitai }
+}
+
+/** For pickers: no call to the node — the names it pushed (or its ComfyUI's list), sizes from this PC. */
+async function liteContext(l: NodeLink, nodeNames: Models): Promise<Ctx> {
+  const [local, civitai] = await Promise.all([localFiles(false), civitaiMeta()])
+  const cached = invs.get(l.id)
+  return { l, local, localNames: namesByFolder(local), inv: cached?.inv ?? { files: [], drives: [], at: 0 }, nodeNames, supported: cached?.supported ?? true, civitai }
 }
 
 function catalogFile(folder: string, name: string): CatalogFile | undefined {
@@ -441,11 +456,14 @@ function recipePlan(ctx: Ctx, r: RecipeDef, entryId?: string): NodePlan {
   const seen = new Set<string>()
   for (const q of r.requires) {
     if (q.optional) continue
-    const onNode = (ctx.nodeNames[q.folder] ?? []).find((n) => satisfies(q, n))
+    // Met by its own file, or by a bundle that includes it (Requirement.or, e.g. an all-in-one checkpoint).
+    const bundle = q.or ? (ctx.nodeNames[q.or.folder] ?? []).find((n) => q.or!.match.test(n)) : undefined
+    const onNode = (ctx.nodeNames[q.folder] ?? []).find((n) => satisfies(q, n)) ?? bundle
     if (onNode) {
-      if (seen.has(fileKey(q.folder, onNode))) continue
-      seen.add(fileKey(q.folder, onNode))
-      files.push({ folder: q.folder, label: q.label, name: onNode, size: nodeSize(ctx, q.folder, onNode), how: 'on-node' })
+      const folder = onNode === bundle ? q.or!.folder : q.folder
+      if (seen.has(fileKey(folder, onNode))) continue
+      seen.add(fileKey(folder, onNode))
+      files.push({ folder, label: q.label, name: onNode, size: nodeSize(ctx, folder, onNode), how: 'on-node' })
       continue
     }
     const fromEntry = entry?.files.find((x) => x.folder === q.folder && satisfies(q, x.name))
@@ -755,8 +773,63 @@ export function modelsForget(nodeId: string): void {
   invs.delete(nodeId)
 }
 
+// ─── Availability where the job runs (pickers) ───────────────────────────────
+
+const LOCAL_ONLY = (recipeId: string): RunAvailability => ({ recipeId, local: true, ready: true, on: [], files: [], copyBytes: 0, downloadBytes: 0, here: false, canDownload: false })
+
+/**
+ * A recipe plus the files a job picked, on the system that will run it: ready, or the linked PC that lacks
+ * something and how each missing file can get there (copy from this PC / download there / nowhere).
+ */
+async function availability(req: { recipeId: string; files?: { folder: string; name: string }[] }): Promise<RunAvailability> {
+  const r = recipeById(req.recipeId)
+  if (!r) return LOCAL_ONLY(req.recipeId)
+  const targets = targetsFor(r.kind)
+  if (!targets.some((t) => t.node)) return LOCAL_ONLY(req.recipeId)
+  const chosen = (req.files ?? []).filter((f) => f && typeof f.name === 'string' && f.name && typeof f.folder === 'string' && f.folder in LAYOUT && MODEL_EXT.test(f.name))
+  const lacks = (t: Target): number => recipeUnmet(r, t.models).length + chosen.filter((f) => !holds(t.models, f.folder, f.name)).length
+  const here = hereCan(r, chosen)
+  const ready = targets.filter((t) => lacks(t) === 0)
+  if (ready.length) return { ...LOCAL_ONLY(req.recipeId), local: false, on: [...new Set(ready.map((t) => t.node?.name ?? 'This PC'))], here }
+  const fix = nodeToFix(targets, lacks)!
+  const l = linkOf(fix.node!.id)
+  if (!l) return { ...LOCAL_ONLY(req.recipeId), local: false, ready: false, node: { id: fix.node!.id, name: fix.node!.name, online: false }, here }
+  const ctx = await liteContext(l, fix.models)
+  const files = recipePlan(ctx, r).files.filter((f) => f.how !== 'on-node')
+  for (const f of chosen) {
+    if (holds(fix.models, f.folder, f.name)) continue
+    const name = baseName(f.name)
+    if (files.some((x) => fileKey(x.folder, x.name) === fileKey(f.folder, name))) continue
+    const local = ctx.local.find((x) => x.folder === f.folder && baseName(x.name).toLowerCase() === name.toLowerCase())
+    const src = sourceFor(ctx, f.folder, name, local)
+    files.push({ folder: f.folder, label: folderLabel(f.folder), name, size: local?.size ?? src?.size ?? 0, how: local ? 'copy' : src ? 'download' : 'none', canDownload: !!src, transferId: activeFor(l.id, f.folder, name)?.id })
+  }
+  const copyBytes = files.filter((f) => f.how === 'copy').reduce((n, f) => n + f.size, 0)
+  const downloadBytes = files.filter((f) => f.how === 'download').reduce((n, f) => n + f.size, 0)
+  const speed = getNode(l.id)?.copySpeed
+  return {
+    recipeId: r.id,
+    local: false,
+    ready: false,
+    on: [],
+    node: { id: l.id, name: l.rec.name, online: l.online },
+    files,
+    copyBytes,
+    downloadBytes,
+    copyEta: speed && copyBytes ? copyBytes / speed : undefined,
+    here,
+    canDownload: ctx.supported
+  }
+}
+
 export function registerClusterModels(get: (id: string) => NodeLink | undefined): void {
   linkOf = get
+  setWhereNodes((id) => {
+    const l = get(id)
+    return l ? { name: l.rec.name, online: l.online, models: l.models } : undefined
+  })
+  setRunInfo(recipeRuns)
+  handle('cluster:availability', (req) => availability(req))
   handle('cluster:nodeModels', (nodeId, refresh) => view(nodeId, !!refresh))
   handle('cluster:nodePlan', (nodeId, recipeId, entryId) => plan(nodeId, recipeId, entryId))
   handle('cluster:nodeInstall', (nodeId, req) => install(nodeId, req))

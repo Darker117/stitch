@@ -28,7 +28,8 @@ import { destinationDir, inside, LAYOUT, MODEL_EXT, modelRoots } from '../servic
 import { invalidateLibrary } from '../services/models/library'
 import { invalidateInventory, trashModel } from '../services/models/manager'
 import { modelDrives, scanModelFiles } from './inventory'
-import type { StoredMain } from './store'
+import { incoming, registerIncoming } from './node-incoming'
+import { listMains, type StoredMain } from './store'
 
 interface Hooks {
   /** Tell connected mains the model lists changed. */
@@ -133,7 +134,7 @@ function json(res: ServerResponse, status: number, body: unknown): void {
 }
 
 /** A model file from the main: only into this PC's models folder, never over an existing file; resumes from `offset`. */
-export async function receiveModel(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+export async function receiveModel(req: IncomingMessage, res: ServerResponse, url: URL, from = 'the main PC'): Promise<void> {
   let t: ReturnType<typeof target>
   try {
     t = target(url.searchParams.get('folder'), url.searchParams.get('name'))
@@ -161,6 +162,9 @@ export async function receiveModel(req: IncomingMessage, res: ServerResponse, ur
   receiving.add(dest)
   mkdirSync(dir, { recursive: true })
   if (offset === 0) setPart(dest, { size, mtime })
+  // This PC's own UI shows it arriving (one row per file, kept across resumes).
+  const tid = `copy:${dest.toLowerCase()}`
+  incoming({ id: tid, kind: 'copy', name, folder: t.folder, from, total: size, done: offset, state: 'running' })
   const expected = size - offset
   let got = 0
   let corrupt = false
@@ -171,6 +175,7 @@ export async function receiveModel(req: IncomingMessage, res: ServerResponse, ur
       out = o
       req.on('data', (chunk: Buffer) => {
         got += chunk.length
+        incoming({ id: tid, done: offset + got })
         if (got > expected) {
           corrupt = true
           req.destroy()
@@ -187,6 +192,7 @@ export async function receiveModel(req: IncomingMessage, res: ServerResponse, ur
     if (have !== size) throw new Error(`The copy is incomplete (${have} of ${size} bytes)`)
     renameSync(part, dest)
     setPart(dest, null)
+    incoming({ id: tid, done: size, state: 'done' })
     filesChanged()
     json(res, 200, { ok: true })
   } catch (err) {
@@ -195,10 +201,14 @@ export async function receiveModel(req: IncomingMessage, res: ServerResponse, ur
     if (o && !o.closed) await new Promise<void>((r) => o.close(() => r()))
     // An interrupted copy keeps its bytes for a resume; a corrupt one starts over.
     if (corrupt) dropPart(dest)
+    incoming({ id: tid, state: corrupt ? 'error' : 'paused', error: corrupt ? 'The copy was corrupt and will start over' : undefined })
     json(res, 500, { error: err instanceof Error ? err.message : String(err) })
   } finally {
     receiving.delete(dest)
-    if (dropWhenDone.delete(dest)) dropPart(dest)
+    if (dropWhenDone.delete(dest)) {
+      dropPart(dest)
+      incoming({ id: tid, state: 'canceled' })
+    }
   }
 }
 
@@ -309,6 +319,10 @@ function follow(): void {
   onDownloadProgress((s) => {
     const mainId = started.get(s.id)
     if (!mainId) return
+    // This PC's own UI: which main asked, and how it's going.
+    const from = listMains().find((m) => m.id === mainId)?.name ?? 'the main PC'
+    const state = s.status === 'downloading' ? 'running' : s.status
+    incoming({ id: `dl:${s.id}`, kind: 'download', name: s.name, folder: s.folder, from, done: s.received, total: s.total, state, error: s.error })
     const changedStatus = lastStatus.get(s.id) !== s.status
     lastStatus.set(s.id, s.status)
     push(mainId, changedStatus)
@@ -352,7 +366,10 @@ export const MODEL_OPS: Record<string, Op> = {
   'models.dropPart': (_m, a) => {
     const { dest } = target(a.folder, a.name)
     if (receiving.has(dest)) dropWhenDone.add(dest)
-    else if (!isDownloading(dest)) dropPart(dest)
+    else if (!isDownloading(dest)) {
+      dropPart(dest)
+      incoming({ id: `copy:${dest.toLowerCase()}`, state: 'canceled' })
+    }
     return null
   },
   'models.download': (m, a) => {
@@ -407,4 +424,5 @@ export const MODEL_OPS: Record<string, Op> = {
 
 export function initNodeModels(h: Hooks): void {
   hooks = h
+  registerIncoming()
 }

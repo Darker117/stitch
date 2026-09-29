@@ -247,6 +247,8 @@ class Engine:
         self.dtype = None
         self.attn: Optional[str] = None
         self.vram_total = 0
+        # Most GPU memory each model reserved while it spoke alone on the GPU (Stitch sizes GPUs with it).
+        self.peaks: Dict[str, int] = {}
 
     # ── setup ──
     def boot(self) -> None:
@@ -398,6 +400,25 @@ class Engine:
                 finally:
                     self.cpu_lock.release()
 
+    # ── GPU memory per model ──
+    def _peak_start(self) -> None:
+        if self.torch is not None and self.device.startswith("cuda"):
+            try:
+                self.torch.cuda.reset_peak_memory_stats()
+            except Exception:
+                pass
+
+    def _peak_end(self, key: str) -> None:
+        if self.torch is None or not self.device.startswith("cuda"):
+            return
+        try:
+            on_gpu = len(self.resident) + (1 if self.kokoro is not None and str(self.kokoro.get("device", "")).startswith("cuda") else 0)
+            if on_gpu != 1:
+                return
+            self.peaks[key] = max(self.peaks.get(key, 0), int(self.torch.cuda.max_memory_reserved()))
+        except Exception:
+            pass
+
     # ── synthesis ──
     def _seed(self, seed: Optional[int]) -> None:
         if seed is None or self.torch is None:
@@ -512,6 +533,7 @@ class Engine:
                 self.set_state("idle")
                 raise
             self.set_state("generating", f"{len(chunks)} part{'s' if len(chunks) != 1 else ''}")
+            self._peak_start()
             t0 = time.time()
             sr = 24000
             try:
@@ -529,6 +551,7 @@ class Engine:
                 self.last_used["kokoro-82m"] = time.time()
                 dur = audio.size / float(sr)
                 log(f"Done: {dur:.1f}s of audio in {time.time() - t0:.1f}s (Kokoro · {voice} · {k['device']})")
+                self._peak_end("kokoro-82m")
                 info["model"] = KOKORO_REPO
                 info["duration"] = f"{dur:.3f}"
                 return audio, sr, info
@@ -693,6 +716,7 @@ class Engine:
                 self.set_state("idle")
                 raise
             self.set_state("generating", f"{len(chunks)} part{'s' if len(chunks) != 1 else ''}")
+            self._peak_start()
             t0 = time.time()
             try:
                 self._seed(req.get("seed"))
@@ -718,6 +742,7 @@ class Engine:
                 dur = audio.size / float(sr)
                 took = time.time() - t0
                 log(f"Done: {dur:.1f}s of audio in {took:.1f}s ({MODELS[key]['label']})")
+                self._peak_end(key)
                 info["model"] = MODELS[key]["repo"]
                 info["duration"] = f"{dur:.3f}"
                 return audio, sr, info
@@ -728,10 +753,12 @@ class Engine:
         with self.meta_lock:
             st, detail = self.state, self.detail
         vram_free = None
+        vram_reserved = None
         if self.torch is not None and self.device.startswith("cuda"):
             try:
                 free, _total = self.torch.cuda.mem_get_info()
                 vram_free = int(free)
+                vram_reserved = int(self.torch.cuda.memory_reserved())
             except Exception:
                 vram_free = None
         return {
@@ -743,6 +770,8 @@ class Engine:
             "torch": getattr(self.torch, "__version__", None),
             "vram_total": self.vram_total,
             "vram_free": vram_free,
+            "vram_reserved": vram_reserved,
+            "peaks": dict(self.peaks),
             "loaded": list(self.resident.keys()) + (["kokoro-82m"] if self.kokoro is not None else []) + [f"pocket-{k}" for k in self.pocket],
             "state": st,
             "detail": detail,
@@ -879,10 +908,26 @@ def model_ready(key: str) -> Optional[str]:
     return cached_snapshot(m["repo"])
 
 
+def _probe_symlinks(repo: str) -> None:
+    """huggingface_hub decides per repo folder whether symlinks work, lazily from its download threads: on
+    Windows without Developer Mode one thread can see "yes" while another is still probing, and the download
+    fails with WinError 1314. Probe the folder once here, before the threads start."""
+    try:
+        from huggingface_hub import constants
+        from huggingface_hub.file_download import are_symlinks_supported
+
+        are_symlinks_supported(os.path.join(constants.HF_HUB_CACHE, "models--" + repo.replace("/", "--")))
+    except Exception:
+        pass
+
+
 def download(key: str) -> str:
     """Fetch a model's weights into HF_HOME (tqdm progress goes to stderr)."""
     m = MODELS[key]
     from huggingface_hub import snapshot_download
+
+    for repo in [m["repo"]] + ([POCKET_REPO, "kyutai/tts-voices"] if m["type"] == "pocket" else []):
+        _probe_symlinks(repo)
 
     if m["type"] == "kokoro":
         return snapshot_download(repo_id=m["repo"], allow_patterns=["config.json", "kokoro-v1_0.pth", "voices/*.pt"])

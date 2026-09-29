@@ -48,12 +48,23 @@ function sync(): void {
   }
 }
 
+/** A node's ComfyUI service as the node reports it over the link. */
+function remoteService(c: ComfyConnector): ReturnType<NonNullable<ReturnType<typeof nodeLink>>['service']> {
+  const l = c.node ? nodeLink(c.node.node) : undefined
+  return l?.online ? l.service('comfy', c.node!.gpu) : undefined
+}
+
 /** A node's ComfyUI as the job queue sees it: its state comes from the node over the link. */
 function remoteState(c: ComfyConnector): ComfyStatus['processState'] {
-  const l = c.node ? nodeLink(c.node.node) : undefined
-  const svc = l?.online ? l.service('comfy', c.node!.gpu) : undefined
+  const svc = remoteService(c)
   if (!svc) return 'stopped'
   return svc.state === 'installing' ? 'starting' : svc.state === 'error' ? 'crashed' : svc.state
+}
+
+/** The line that says why a ComfyUI on this PC died. */
+function crashLine(logs: string[]): string | undefined {
+  const lines = logs.filter((l) => !l.startsWith('[stitch] ComfyUI exited'))
+  return [...lines].reverse().find((l) => /error|exception|not found|no module|cannot|failed|out of memory|denied|address already in use/i.test(l)) ?? logs[logs.length - 1]
 }
 
 function statusOf(inst: Instance): ComfyStatus {
@@ -61,7 +72,13 @@ function statusOf(inst: Instance): ComfyStatus {
   const managed = !!inst.connector.managed || !!remote
   const ps = remote ? remoteState(inst.connector) : processState(inst.connector.id)
   const link = remote ? nodeLink(remote.node) : undefined
+  // Why it isn't running, with its last lines (a node's come from the node).
+  const svc = remote ? remoteService(inst.connector) : undefined
+  const logs = !remote && managed && ps === 'crashed' ? processLogs(inst.connector.id) : undefined
+  const failure = remote ? (svc?.state === 'crashed' || svc?.state === 'error' ? { error: svc.error, log: svc.log } : undefined) : logs ? { error: crashLine(logs), log: logs.slice(-8) } : undefined
   return {
+    ...(failure ?? {}),
+    ...(svc?.own ? { nodeOwned: true } : {}),
     node: remote ? { id: remote.node, name: link?.rec.name ?? 'Linked PC', gpu: remote.gpu } : undefined,
     connectorId: inst.connector.id,
     name: inst.connector.name,
@@ -112,7 +129,7 @@ async function poll(): Promise<void> {
   )
   wakeRemote()
   const statuses = comfyStatuses()
-  const sig = JSON.stringify(statuses.map((s) => [s.connectorId, s.online, s.processState, s.queueRemaining, s.gpu, Math.round((s.vramFree ?? 0) / 2 ** 28)]))
+  const sig = JSON.stringify(statuses.map((s) => [s.connectorId, s.online, s.processState, s.queueRemaining, s.gpu, Math.round((s.vramFree ?? 0) / 2 ** 28), s.error, s.nodeOwned]))
   if (sig !== lastSig) {
     lastSig = sig
     emit('comfy:status', statuses)
@@ -123,13 +140,22 @@ export function allInstances(): Instance[] {
   return [...instances.values()]
 }
 
-/** Jobs are waiting: start a linked node's ComfyUI that is stopped (at most every 30 s per instance). */
+/**
+ * Jobs are waiting: start a linked node's ComfyUI that is stopped (at most every 30 s per instance) — only for
+ * jobs it would take, and after the user stopped it by hand only for jobs queued since.
+ */
 const woken = new Map<string, number>()
+/** Stopped from this PC's UI (connector id → when): no waking it for jobs that were already queued. */
+const stoppedByHand = new Map<string, number>()
 function wakeRemote(): void {
-  if (!listJobs().some((j) => j.status === 'queued' && !j.promptId)) return
+  const queued = listJobs().filter((j) => j.status === 'queued' && !j.promptId && j.waiting !== 'models' && !j.here)
+  if (!queued.length) return
   for (const inst of instances.values()) {
     const n = inst.connector.node
     if (!n || inst.online || !inst.connector.enabled) continue
+    const roles = inst.connector.roles
+    const since = stoppedByHand.get(inst.connector.id) ?? 0
+    if (!queued.some((j) => (!roles.length || roles.includes(j.kind) || j.pin === inst.connector.id) && j.createdAt > since)) continue
     const l = nodeLink(n.node)
     if (!l?.online || remoteState(inst.connector) !== 'stopped' || Date.now() - (woken.get(inst.connector.id) ?? 0) < 30_000) continue
     woken.set(inst.connector.id, Date.now())
@@ -162,14 +188,22 @@ export function registerComfy(): void {
   handle('comfy:launch', async (id) => {
     const c = db('connectors').get(id)
     if (!c || c.category !== 'comfy') throw new Error('ComfyUI connector not found')
+    stoppedByHand.delete(id)
     const r = remoteComfy(id)
-    if (r) await r.link.call('comfy.start', { gpu: r.gpu })
-    else launchComfy(c, () => void poll())
+    if (r) {
+      if (!r.link.online) throw new Error(`${r.link.rec.name} is offline`)
+      await r.link.call('comfy.start', { gpu: r.gpu }, 60_000)
+    } else launchComfy(c, () => void poll())
+    void poll()
   })
   handle('comfy:stop', async (id) => {
+    stoppedByHand.set(id, Date.now())
     const r = remoteComfy(id)
-    if (r) await r.link.call('comfy.stop', { gpu: r.gpu })
-    else stopComfy(id)
+    if (r) {
+      if (!r.link.online) throw new Error(`${r.link.rec.name} is offline`)
+      await r.link.call('comfy.stop', { gpu: r.gpu })
+    } else stopComfy(id)
+    void poll()
   })
   handle('comfy:logs', async (id) => {
     const r = remoteComfy(id)

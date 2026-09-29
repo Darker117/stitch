@@ -219,11 +219,20 @@ export function engineProgress(s: VoiceEngineStatus | null, id: VoiceEngineId): 
   return { label: a.label, value }
 }
 
+/** Where the engine in use runs: this PC's GPU, or "Running on <PC> · GPU n" when voice is pinned to a linked PC. */
+export function engineWhere(s: VoiceEngineStatus | null): string | undefined {
+  if (!s) return undefined
+  const r = s.remote
+  if (!r) return s.device
+  if (!r.online) return `${r.nodeName} is offline — voice runs on this PC meanwhile`
+  return `${s.running ? 'Running on' : 'Runs on'} ${s.device}${s.running ? '' : ' · starts on first use'}`
+}
+
 export function engineStateLabel(s: VoiceEngineStatus | null): { label: string; tone: 'online' | 'offline' | 'busy' | 'warn' } {
   if (!s) return { label: 'Checking…', tone: 'offline' }
   if (s.busy === 'installing') return { label: 'Installing', tone: 'busy' }
   if (s.busy === 'starting') return { label: 'Starting', tone: 'busy' }
-  if (s.busy === 'loading-model') return { label: s.activity?.label?.startsWith('Downloading') ? 'Downloading model' : 'Loading model', tone: 'busy' }
+  if (s.busy === 'loading-model') return { label: s.activity?.label?.startsWith('Downloading') ? 'Downloading model' : s.activity?.label?.startsWith('Copying') ? 'Copying model' : 'Loading model', tone: 'busy' }
   if (s.busy === 'generating') return { label: 'Generating', tone: 'busy' }
   if (s.error && !s.running) return { label: 'Needs attention', tone: 'warn' }
   if (s.running) return { label: 'Running', tone: 'online' }

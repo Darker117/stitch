@@ -14,10 +14,12 @@ import { basename, extname, join } from 'node:path'
 import { promisify } from 'node:util'
 import type { DetectResult, VoiceEngineId, VoiceEngineStatus } from '@shared/ipc'
 import type { Asset, VoiceConnector, VoiceKind } from '@shared/types'
+import type { VoiceLentState, VoiceRemoteState } from '@shared/voice-node'
 import { emit } from '../../ipc'
 import { getSecret } from '../../settings'
 import { db } from '../../store'
 import { voiceGpu } from '../gpu'
+import { recordPeaks } from './needs'
 import { detectFfmpeg, detectGpus, detectStabilityMatrix } from '../system'
 
 const run = promisify(execFile)
@@ -154,6 +156,9 @@ const ALL_MODELS: EngineModel[] = [
   ...POCKET_MODELS
 ]
 
+/** Every model id server.py knows. */
+export const VOICE_MODEL_IDS = ALL_MODELS.map((m) => m.id)
+
 // ─── Paths ───────────────────────────────────────────────────────────────────
 
 export const engineDir = (): string => join(app.getPath('userData'), 'voice-engine')
@@ -162,6 +167,8 @@ const venvPython = (): string => join(venvDir(), process.platform === 'win32' ? 
 const pythonDir = (): string => join(engineDir(), 'python')
 const hfHome = (): string => join(engineDir(), 'hf')
 const hubDir = (repo: string): string => join(hfHome(), 'hub', `models--${repo.replace('/', '--')}`)
+/** Hugging Face cache folder of a voice repo (weights live under its snapshots/). */
+export const voiceHubDir = hubDir
 const serverDest = (): string => join(engineDir(), 'server.py')
 const markerFile = (): string => join(engineDir(), 'install.json')
 const constraintsFile = (): string => join(engineDir(), 'constraints.txt')
@@ -173,6 +180,17 @@ function serverSource(): string | undefined {
     join(__dirname, '../../resources/voice-server/server.py')
   ]
   return candidates.find((p) => existsSync(p))
+}
+
+/** The server script next to the venv, refreshed from the build (voice servers a node runs for its mains use it too). */
+export function serverScript(): string {
+  syncServer()
+  return serverDest()
+}
+
+/** A voice model (server.py id): its engine, Hugging Face repo and label. */
+export function voiceModel(id: string): EngineModel | undefined {
+  return ALL_MODELS.find((m) => m.id === id)
 }
 
 /** Copy the bundled server next to the venv (python can't read inside app.asar). */
@@ -284,6 +302,93 @@ export function setEnginesProvider(fn: () => VoiceEngineStatus['engines']): void
   enginesProvider = fn
 }
 
+// ─── Voice on a linked PC (cluster/voice-remote.ts) and for linked mains (cluster/node-voice.ts) ──
+
+export interface VoiceRouter {
+  /**
+   * Where a request for `engine` (needing the weights `model`) runs: a linked PC (`audio` posts to its
+   * voice server), or this PC — null, or `{ note }` when it fell back here.
+   */
+  route: (engine: LocalEngineId, model?: string) => Promise<{ audio: (path: string, body: Record<string, unknown>) => Promise<{ bytes: Uint8Array; info: Record<string, string> }> } | { note?: string } | null>
+  /** Voice is pinned to a GPU of a linked PC: its state (overlaid on status events). */
+  state: () => VoiceRemoteState | undefined
+  summary: (engine: LocalEngineId) => Promise<{ ok: boolean; message: string } | null>
+  /** Start / weights for the linked PC; false = voice runs on this PC. */
+  start: () => Promise<boolean>
+  stop: () => Promise<boolean>
+  download: (model: string) => Promise<boolean>
+  /** The engine on the linked PC voice is pinned to (undefined = not pinned). */
+  engineOnNode: (engine: LocalEngineId) => { name: string; installed: boolean } | undefined
+}
+
+let router: VoiceRouter | null = null
+let lentProvider: (() => VoiceLentState[] | undefined) | null = null
+const listeners = new Set<() => void>()
+const maintenance = new Set<() => Promise<void>>()
+
+export function setVoiceRouter(r: VoiceRouter): void {
+  router = r
+}
+
+/** Node side: the voice servers this PC runs for linked mains (shown on its own voice card). */
+export function setLentProvider(fn: () => VoiceLentState[] | undefined): void {
+  lentProvider = fn
+}
+
+/** Called after every status change (the node side pushes install progress to its mains). */
+export function onEngineChange(fn: () => void): void {
+  listeners.add(fn)
+}
+
+/** Runs before an install or removal changes the env (other servers using it stop first). */
+export function onMaintenance(fn: () => Promise<void>): void {
+  maintenance.add(fn)
+}
+
+export function remoteEngine(engine: LocalEngineId): { name: string; installed: boolean } | undefined {
+  try {
+    return router?.engineOnNode(engine)
+  } catch {
+    return undefined
+  }
+}
+
+function withRemote(base: VoiceEngineStatus, r: VoiceRemoteState): VoiceEngineStatus {
+  // The linked PC is offline: requests run on this PC meanwhile, so its engine is what the status shows.
+  if (!r.online) return { ...base, remote: r }
+  const s = r.status
+  const srv = s?.servers.find((x) => x.gpu === r.gpu)
+  const where = `${r.nodeName} · GPU ${r.gpu}${r.gpuName ? ` · ${shortGpu(r.gpuName)}` : ''}`
+  const out: VoiceEngineStatus = {
+    ...base,
+    remote: r,
+    device: where,
+    running: r.online && srv?.state === 'running',
+    installed: base.installed || (!!s && Object.values(s.engines).some((e) => e.installed)),
+    models: s ? base.models.map((m) => ({ ...m, downloaded: !!s.models[m.id] })) : base.models
+  }
+  // This PC's own install / start stays visible; otherwise the linked PC's work shows.
+  if (base.busy === 'installing' || base.busy === 'starting') return out
+  const label = (id?: string): string => (id ? modelLabel(id) : 'voice weights')
+  if (r.copy) {
+    out.busy = 'loading-model'
+    out.activity = { label: `Copying ${label(r.copy.model)} to ${r.nodeName}`, model: r.copy.model, engine: modelEngine(r.copy.model), progress: r.copy.total ? r.copy.done / r.copy.total : undefined }
+  } else if (s?.job?.kind === 'download' || s?.job?.kind === 'receive') {
+    out.busy = 'loading-model'
+    out.activity = { label: s.job.kind === 'download' ? `Downloading ${label(s.job.model)} on ${r.nodeName}` : s.job.label, model: s.job.model, engine: s.job.model ? modelEngine(s.job.model) : undefined, progress: s.job.progress }
+  } else if (srv?.state === 'starting') {
+    out.busy = 'starting'
+    out.activity = { label: `Starting on ${where}` }
+  } else if (srv?.busy === 'downloading' || srv?.busy === 'loading-model') {
+    out.busy = 'loading-model'
+    out.activity = { label: `${srv.busy === 'downloading' ? 'Downloading' : 'Loading'} ${label(srv.detail)} on ${r.nodeName}`, model: srv.detail, engine: srv.detail ? modelEngine(srv.detail) : undefined }
+  } else if (srv?.busy === 'generating' || (r.inflight ?? 0) > 0) {
+    out.busy = 'generating'
+    out.activity = { label: `Generating on ${r.nodeName}` }
+  } else if (base.busy === 'idle') out.activity = undefined
+  return out
+}
+
 function snapshot(): VoiceEngineStatus {
   let engines: VoiceEngineStatus['engines']
   try {
@@ -291,7 +396,15 @@ function snapshot(): VoiceEngineStatus {
   } catch {
     engines = undefined
   }
-  return { ...st, installed: isInstalled(), models: modelStates(), log: st.log.slice(-400), engines }
+  const base: VoiceEngineStatus = { ...st, installed: isInstalled(), models: modelStates(), log: st.log.slice(-400), engines }
+  try {
+    const lent = lentProvider?.()
+    if (lent?.length) base.lent = lent
+    const remote = router?.state()
+    return remote ? withRemote(base, remote) : base
+  } catch {
+    return base
+  }
 }
 
 function changed(): void {
@@ -299,7 +412,24 @@ function changed(): void {
   emitTimer = setTimeout(() => {
     emitTimer = null
     emit('voice:engine', snapshot())
+    for (const fn of listeners) {
+      try {
+        fn()
+      } catch {
+        /* a listener's own problem */
+      }
+    }
   }, 120)
+}
+
+/** Send the status again (the linked PC's side changed). */
+export function engineChanged(): void {
+  changed()
+}
+
+/** The engine on this PC is up (status events may show a linked PC's instead). */
+export function localEngineRunning(): boolean {
+  return st.running
 }
 
 export function engineStatus(): VoiceEngineStatus {
@@ -416,6 +546,11 @@ export function pocketCloningDownloaded(language = 'english'): boolean {
 
 export function modelDownloaded(id: string): boolean {
   if (remoteModels && id in remoteModels) return remoteModels[id]
+  return modelOnDisk(id)
+}
+
+/** A model's weights are in this PC's voice-engine folder. */
+export function modelOnDisk(id: string): boolean {
   const m = ALL_MODELS.find((x) => x.id === id)
   if (!m) return false
   if (m.engine === 'kokoro') return snapshots(m.repo).some((s) => existsSync(join(s, 'kokoro-v1_0.pth')) && existsSync(join(s, 'config.json')))
@@ -566,6 +701,8 @@ interface Health {
   detail?: string
   models?: Record<string, { downloaded: boolean }>
   engines?: Record<string, { available: boolean }>
+  /** Most GPU memory each model reserved while it spoke alone (services/voice/needs.ts). */
+  peaks?: Record<string, number>
 }
 
 async function health(url = engineUrl(), timeoutMs = 1500): Promise<Health | null> {
@@ -584,6 +721,7 @@ function shortGpu(name: string): string {
 }
 
 function applyHealth(h: Health, url: string): void {
+  recordPeaks(h.peaks)
   if (h.device?.startsWith('cuda')) {
     const idx = h.cuda_visible_devices && /^\d+$/.test(h.cuda_visible_devices) ? `GPU ${h.cuda_visible_devices} · ` : ''
     st.device = `${idx}${shortGpu(h.device_name ?? 'CUDA')}`
@@ -663,7 +801,7 @@ function engineEnv(extra: Record<string, string | undefined> = {}): NodeJS.Proce
 
 // ─── Install ─────────────────────────────────────────────────────────────────
 
-async function findUv(): Promise<string | undefined> {
+export async function findUv(): Promise<string | undefined> {
   const exe = process.platform === 'win32' ? 'uv.exe' : 'uv'
   try {
     const { stdout } = await run(process.platform === 'win32' ? 'where' : 'which', ['uv'])
@@ -838,6 +976,7 @@ export function installEngine(id: LocalEngineId = 'qwen3'): Promise<void> {
 
 async function stopForMaintenance(): Promise<void> {
   if (inflight > 0) throw new Error('Wait for the current voice generation to finish, then try again.')
+  for (const fn of maintenance) await fn()
   if (child || st.running) await stopEngine()
   await waitForChildExit()
 }
@@ -1369,17 +1508,18 @@ export async function ensureEngine(): Promise<void> {
 
 // ─── Model downloads ─────────────────────────────────────────────────────────
 
-export function downloadModel(id: string): Promise<void> {
-  const next = downloadChain.then(() => doDownload(id))
+/** Fetch a model's weights from Hugging Face into this PC's voice-engine folder (`hfToken`: a linked main's, for Pocket TTS). */
+export function downloadModel(id: string, hfToken?: string): Promise<void> {
+  const next = downloadChain.then(() => doDownload(id, hfToken))
   downloadChain = next.catch(() => {})
   return next
 }
 
-async function doDownload(id: string): Promise<void> {
+async function doDownload(id: string, hfToken?: string): Promise<void> {
   const model = ALL_MODELS.find((m) => m.id === id)
   if (!model) throw new Error(`Unknown voice model '${id}'`)
   if (modelDownloaded(id)) return
-  const token = model.engine === 'pocket' ? pocketToken() : undefined
+  const token = model.engine === 'pocket' ? (hfToken ?? pocketToken()) : undefined
   const url = engineUrl()
   if (!isLocalUrl(url)) {
     await engineJson('/download', { model: id, hf_token: token })
@@ -1402,6 +1542,7 @@ async function doDownload(id: string): Promise<void> {
       proc.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`Download of ${model.label} failed (exit code ${code}) — see the log`))))
     })
     logLine(`✓ ${model.label} is ready`)
+    if (st.error?.startsWith(`Download of ${model.label}`)) st.error = undefined
   } catch (err) {
     st.error = err instanceof Error ? err.message : String(err)
     throw err
@@ -1447,6 +1588,25 @@ export async function engineAudio(
   needs?: string,
   engine: LocalEngineId = 'qwen3'
 ): Promise<{ bytes: Uint8Array; info: Record<string, string> }> {
+  // Voice pinned to a GPU of a linked PC (Settings → GPUs): the request goes there.
+  const routed = router ? await router.route(engine, needs) : null
+  let note = routed && 'note' in routed ? routed.note : undefined
+  if (routed && 'audio' in routed) {
+    try {
+      return await routed.audio(path, { engine, ...body })
+    } catch (err) {
+      // The linked PC dropped mid-request: this PC takes it when it has the engine (`local` = the note).
+      const local = (err as { local?: string }).local
+      if (!local) throw err
+      note = local
+    }
+  }
+  const out = await localAudio(path, body, needs, engine)
+  if (note) out.info.note = [out.info.note, note].filter(Boolean).join(' ')
+  return out
+}
+
+async function localAudio(path: string, body: Record<string, unknown>, needs: string | undefined, engine: LocalEngineId): Promise<{ bytes: Uint8Array; info: Record<string, string> }> {
   requireEngine(engine)
   await ensureEngine()
   if (needs && !modelDownloaded(needs)) await downloadModel(needs)
@@ -1494,6 +1654,8 @@ export async function refAudio(asset: Asset): Promise<Record<string, string>> {
 }
 
 export async function engineSummary(id: LocalEngineId = 'qwen3'): Promise<{ ok: boolean; message: string }> {
+  const remote = router ? await router.summary(id).catch(() => null) : null
+  if (remote) return remote
   const url = engineUrl()
   const name = LOCAL_ENGINES[id].name
   const h = await health(url)
@@ -1506,6 +1668,22 @@ export async function engineSummary(id: LocalEngineId = 'qwen3'): Promise<{ ok: 
   if (!engineInstalled(id)) return { ok: false, message: `${name} is not installed yet — install it in Generate → Voice` }
   const gpu = await plannedGpu()
   return { ok: true, message: `Installed · starts on first use on ${id === 'pocket' ? 'the CPU' : gpuLabel(gpu)}` }
+}
+
+/** Start / stop / fetch weights for the voice engine in use: a linked PC's when voice is pinned there. */
+export async function startVoice(): Promise<void> {
+  if (router && (await router.start())) return
+  await startEngine()
+}
+
+export async function stopVoice(): Promise<void> {
+  if (router) await router.stop().catch(() => false)
+  await stopEngine()
+}
+
+export async function downloadVoiceModel(id: string): Promise<void> {
+  if (router && (await router.download(id))) return
+  await downloadModel(id)
 }
 
 /** Seed the status (port, planned GPU) so the card has something to show before the first start. */

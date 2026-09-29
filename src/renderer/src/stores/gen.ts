@@ -16,6 +16,9 @@ interface GenState {
   submit: (req: GenRequest) => Promise<GenJob[]>
   cancel: (id: string) => Promise<void>
   clearFinished: () => Promise<void>
+  /** "Run on this PC instead" armed per recipe: the next submit of it runs here, not on the linked PC that lacks its files. */
+  runHere: Record<string, boolean>
+  setRunHere: (recipeId: string, on: boolean) => void
 }
 
 let inited = false
@@ -25,6 +28,14 @@ export const useGen = create<GenState>((set, get) => ({
   recipes: [],
   comfy: [],
   models: {},
+  runHere: {},
+  setRunHere: (recipeId, on) =>
+    set((s) => {
+      const runHere = { ...s.runHere }
+      if (on) runHere[recipeId] = true
+      else delete runHere[recipeId]
+      return { runHere }
+    }),
   loadModels: async (folders = ['diffusion_models', 'loras', 'checkpoints', 'text_encoders', 'vae', 'upscale_models']) => {
     const entries = await Promise.all(folders.map(async (f) => [f, await invoke('comfy:models', f).catch(() => [] as string[])] as const))
     set((s) => ({ models: { ...s.models, ...Object.fromEntries(entries) } }))
@@ -58,7 +69,10 @@ export const useGen = create<GenState>((set, get) => ({
   },
   refreshRecipes: async () => set({ recipes: await invoke('gen:recipes') }),
   submit: async (req) => {
-    const created = await invoke('gen:submit', req)
+    // One job on this PC ("Run on this PC instead"), then the layout decides again.
+    const here = !!get().runHere[req.recipeId]
+    const created = await invoke('gen:submit', here ? { ...req, here: true } : req)
+    if (here) get().setRunHere(req.recipeId, false)
     set((s) => ({ jobs: { ...s.jobs, ...Object.fromEntries(created.map((j) => [j.id, j])) } }))
     return created
   },

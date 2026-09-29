@@ -39,6 +39,7 @@ import { useCollection } from '@/stores/db'
 import { DEFAULT_CONTEXT, DEFAULT_RESPONSE, defaultSettings } from '../engine/defaults'
 import { Accordion } from './bits'
 import { ModelChooser } from './ModelChooser'
+import { PresetApply } from '../../chub/Presets'
 
 export interface ModelParamValues extends LlmSamplers {
   temperature?: number
@@ -612,6 +613,7 @@ export function StoryModelSettings({ adv, set, model, onModel }: { adv: Adventur
       </Accordion>
 
       <Accordion title="Model settings" icon={<SlidersHorizontal />} aside={kind ? <Badge>{LLM_KIND_LABEL[kind]}</Badge> : undefined}>
+        <PresetApply onApply={set} />
         <SliderField label="Response length" help="Maximum length of each AI reply." value={s.responseLength} onChange={(v) => set({ responseLength: v })} min={32} max={1024} step={8} defaultValue={DEFAULT_RESPONSE} format={(v) => `${v} tokens`} />
         <ModelSettings
           // No model yet: just temperature / top P / top K (the 'device' table).

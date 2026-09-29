@@ -47,7 +47,9 @@ import { Accordion } from './bits'
 import { StoryModelSettings } from './ModelSettings'
 import { PlayerChoice } from './PlayerChoice'
 import { InstallMissingButton } from '../../models/install'
+import { pickedFiles, runHint, RunWhere } from '@/components/run-where'
 import { AspectPicker } from '../../generate/params'
+import { ChubCardsMenu, ChubShareSection } from '../../chub/Share'
 
 type Change = (p: Partial<Adventure> | ((cur: Adventure) => Partial<Adventure>)) => void
 
@@ -132,6 +134,7 @@ function AdventureTab({
                 cards={adv.cards}
                 onChange={(next) => change((cur) => ({ cards: typeof next === 'function' ? next(cur.cards) : next }))}
                 info={info}
+                toolbarExtra={<ChubCardsMenu story={{ kind: 'adventure', id: adv.id, title: adv.title }} cards={adv.cards} />}
               />
             </div>
           )}
@@ -161,6 +164,7 @@ function AdventureTab({
                       Send
                     </Button>
                   </div>
+                  <ChubShareSection source={{ adventureId: adv.id }} />
                 </>
               }
             />
@@ -208,19 +212,20 @@ function SceneModel({ kind, recipeId, prefs, onRecipe, onPrefs }: { kind: GenKin
           onChange={(v) => onRecipe(v === '__auto' ? undefined : v)}
           options={[
             { value: '__auto', label: 'Automatic', icon: <StatusDot state="online" /> },
-            ...recipes.map((r) => ({ value: r.id, label: r.name, hint: r.available ? r.family : 'Missing models', icon: <StatusDot state={r.available ? 'online' : 'offline'} /> }))
+            ...recipes.map((r) => ({ value: r.id, label: r.name, hint: r.available ? r.family : (runHint(r) ?? 'Missing models'), icon: <StatusDot state={r.available ? 'online' : 'offline'} /> }))
           ]}
         />
       </Field>
       <AnimatePresence mode="wait" initial={false}>
         <motion.div key={recipe?.id ?? 'auto'} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.2, ease }} className="flex flex-col gap-4">
           {!recipe && <p className="-mt-2 text-[12px] leading-relaxed text-fg-3">{auto} Pick a specific model to choose its checkpoint.</p>}
-          {recipe && !recipe.available && (
+          {recipe && !recipe.available && !recipe.runs && (
             <div className="-mt-2 space-y-2">
               <p className="text-[12px] text-warning">Missing: {recipe.missing?.join(', ') || 'model files'} — grab them from the Models page.</p>
               <InstallMissingButton recipe={recipe} size="sm" />
             </div>
           )}
+          {recipe?.runs && <RunWhere className="-mt-2" recipeId={recipe.id} files={pickedFiles(recipe, prefs.model, prefs.loras)} label={recipe.name} compact />}
           {modelSpec && (
             <Field label={modelSpec.label === 'Model' ? 'Checkpoint' : modelSpec.label} help={recipe?.baseModelMatch ? 'Only files from this model family are listed.' : undefined}>
               <ModelFilePicker folder={modelSpec.folder ?? 'diffusion_models'} value={prefs.model} onChange={(model) => onPrefs({ model })} baseModelMatch={recipe?.baseModelMatch} />

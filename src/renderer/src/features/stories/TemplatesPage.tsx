@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowLeft, ArrowRight, ArrowUpRight, Code2, LayoutTemplate, MessagesSquare, WandSparkles } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ArrowUpRight, Code2, Globe, LayoutTemplate, MessagesSquare, WandSparkles } from 'lucide-react'
 import { Page } from '@/components/shell/page'
 import { Button, IconButton } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/input'
@@ -19,13 +19,15 @@ import { QuickGenerate } from './composer/QuickGenerate'
 import { SECTIONS } from './composer/draft'
 import { useComposer } from './composer/store'
 import { createFromTemplate, TEMPLATES, type TemplateId } from './templates'
+import { StartFromChub } from '../chub/StartFromChub'
 
-type Mode = 'templates' | 'ai' | 'compose'
+type Mode = 'templates' | 'ai' | 'compose' | 'chub'
 
 const MODES: { id: Mode; title: string; body: string; icon: React.ReactNode }[] = [
   { id: 'templates', title: 'Start from a template', body: 'Ready-made worlds you can play right away and tweak later.', icon: <LayoutTemplate /> },
   { id: 'ai', title: 'Generate with AI', body: 'Describe it in a sentence — get a complete scenario to review.', icon: <WandSparkles /> },
-  { id: 'compose', title: 'Scenario Composer', body: 'Build it together with the AI, section by section — scripts included.', icon: <MessagesSquare /> }
+  { id: 'compose', title: 'Scenario Composer', body: 'Build it together with the AI, section by section — scripts included.', icon: <MessagesSquare /> },
+  { id: 'chub', title: 'Start from Chub', body: 'A character or world from chub.ai, or a card file you have.', icon: <Globe /> }
 ]
 
 function ModeCard({ m, active, onClick }: { m: (typeof MODES)[number]; active: boolean; onClick: () => void }): React.JSX.Element {
@@ -165,7 +167,7 @@ export function TemplatesPage(): React.JSX.Element {
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const raw = params.get('mode')
-  const mode: Mode = raw === 'ai' || raw === 'compose' ? raw : 'templates'
+  const mode: Mode = raw === 'ai' || raw === 'compose' || raw === 'chub' ? raw : 'templates'
   const setMode = (m: Mode): void => void setParams(m === 'templates' ? {} : { mode: m }, { replace: true })
   const compose = (brief: string): void => void navigate('/stories/compose', { state: brief.trim() ? { brief: brief.trim() } : null })
 
@@ -182,12 +184,12 @@ export function TemplatesPage(): React.JSX.Element {
               New story
             </motion.h1>
             <motion.p initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, ease, delay: 0.06 }} className="mt-1 text-[13px] text-fg-2">
-              Three ways to begin. Whatever you pick, everything stays editable.
+              Four ways to begin. Whatever you pick, everything stays editable.
             </motion.p>
           </div>
         </div>
 
-        <motion.div variants={stagger(0.06, 0.05)} initial="initial" animate="animate" className="mt-7 grid grid-cols-3 gap-3 max-md:mt-5 max-md:grid-cols-1 max-md:gap-2">
+        <motion.div variants={stagger(0.06, 0.05)} initial="initial" animate="animate" className="mt-7 grid grid-cols-4 gap-3 max-xl:grid-cols-2 max-md:mt-5 max-md:grid-cols-1 max-md:gap-2">
           {MODES.map((m) => (
             <ModeCard key={m.id} m={m} active={mode === m.id} onClick={() => setMode(m.id)} />
           ))}
@@ -203,6 +205,7 @@ export function TemplatesPage(): React.JSX.Element {
                 </motion.div>
               )}
               {mode === 'compose' && <ComposeLaunch onOpen={compose} />}
+              {mode === 'chub' && <StartFromChub />}
             </motion.div>
           </AnimatePresence>
         </div>

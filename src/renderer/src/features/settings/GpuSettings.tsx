@@ -1,7 +1,7 @@
 // GPU layout: pick which GPUs Stitch uses (on this PC and on linked PCs) and which workload runs where.
 import { useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AudioLines, Check, Clapperboard, Cpu, ImageIcon, MessageSquareText, Mic2, Play, Power, ScrollText, Server, Square } from 'lucide-react'
+import { AudioLines, Check, Clapperboard, Cpu, ImageIcon, MessageSquareText, Mic2, Power, Server } from 'lucide-react'
 import type { DetectResult, GpuLive } from '@shared/ipc'
 import type { GpuSettings as Gpu, GpuTarget, GpuWorkload, NodeGpu } from '@shared/types'
 import { errorText, invoke } from '@/lib/api'
@@ -10,7 +10,7 @@ import { rise, spring, stagger } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
 import { Button, Chip } from '@/components/ui/button'
 import { SwitchRow } from '@/components/ui/controls'
-import { Badge, SectionTitle, Spinner, StatusDot } from '@/components/ui/misc'
+import { Badge, SectionTitle, StatusDot } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/overlay'
 import { useClusterLive, useLlama } from '@/stores/cluster'
 import { useGen } from '@/stores/gen'
@@ -18,6 +18,8 @@ import { useAppSettings, useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
 import { GpuMemoryPanel } from './GpuMemory'
 import { NodeModelNeeds, NodeModelsDialog } from './computers/NodeModels'
+import { NodeVoicePanel, useVoiceNeeds, voiceGpuFit } from './computers/NodeVoice'
+import { ComfyRow, comfyDot, comfyStateText } from './computers/ComfyRow'
 
 type Work = GpuWorkload | 'text'
 
@@ -60,6 +62,7 @@ export function GpuSettings(): React.JSX.Element {
   const [logs, setLogs] = useState<{ id: string; lines: string[] } | null>(null)
   const [modelsFor, setModelsFor] = useState<{ id: string; name: string } | null>(null)
   const compact = useCompact()
+  const voiceNeeds = useVoiceNeeds()
 
   useEffect(() => {
     void invoke('gpu:list').then(setGpus)
@@ -72,6 +75,8 @@ export function GpuSettings(): React.JSX.Element {
   // Linked PCs with their shared GPUs (last known hardware, even while offline).
   const nodes = (cluster?.role === 'main' ? cluster.nodes : []).map((n) => ({ ...n, gpus: (n.hardware?.gpus ?? []).filter((g) => g.shared !== false) }))
   const nodeGpu = (r: NodeGpu): GpuLive | undefined => nodes.find((n) => n.id === r.node)?.gpus.find((g) => g.index === r.gpu)
+  /** A linked PC's GPU may take the voice engine when a voice model this PC uses fits it. */
+  const voiceFits = (t: GpuTarget): boolean => !isNode(t) || voiceGpuFit(voiceNeeds, nodeGpu(t)?.memTotal).ok
   const cols: Col[] = [
     ...enabled.map((g) => ({ key: `local:${g}`, target: g, label: short(gpus.find((x) => x.index === g)?.name ?? `GPU ${g}`) })),
     ...remote
@@ -116,18 +121,19 @@ export function GpuSettings(): React.JSX.Element {
   const plan = useMemo(() => {
     const pinned = (w: GpuWorkload): GpuTarget => {
       const a = draft.assign[w]
-      return cols.some((c) => same(c.target, a)) && !(w === 'voice' && isNode(a)) ? a : 'auto'
+      return cols.some((c) => same(c.target, a)) && !(w === 'voice' && isNode(a) && !voiceFits(a)) ? a : 'auto'
     }
     return cols.map((c) => ({
       key: c.key,
       work: WORKLOADS.filter((w) => {
         if (w.key === 'text') return !text.includes(c.key)
-        if (w.key === 'voice' && c.node) return false
+        // Voice never lands on a linked PC by itself: only when pinned to one of its GPUs.
+        if (w.key === 'voice' && c.node) return same(pinned('voice'), c.target)
         const a = pinned(w.key)
         return a === 'auto' || same(a, c.target)
       }).map((w) => w.key)
     }))
-  }, [cols.map((c) => c.key).join(), draft.assign, text])
+  }, [cols.map((c) => c.key).join(), draft.assign, text, voiceNeeds])
 
   const chips = (key: string): React.ReactNode => (
     <AnimatePresence>
@@ -170,15 +176,15 @@ export function GpuSettings(): React.JSX.Element {
       <div className="relative mt-3 flex min-h-6 flex-wrap gap-1.5">{opts.on && chips(opts.key)}</div>
       {opts.live && (
         <div className="relative mt-3 flex items-center gap-2 text-[11.5px] text-fg-3">
-          <StatusDot state={opts.live.online ? 'online' : opts.live.processState === 'starting' ? 'busy' : 'offline'} />
-          ComfyUI {opts.live.online ? 'running' : opts.live.processState}
+          <StatusDot state={comfyDot(opts.live)} />
+          ComfyUI {comfyStateText(opts.live)}
           {opts.live.vramFree !== undefined && opts.live.online && <span>· {formatBytes(opts.live.vramFree)} free</span>}
         </div>
       )}
     </motion.button>
   )
 
-  const options = (w: Work): Col[] => (w === 'voice' ? cols.filter((c) => !c.node) : cols)
+  const options = (w: Work): Col[] => (w === 'voice' ? cols.filter((c) => !c.node || voiceFits(c.target)) : cols)
 
   return (
     <div className="space-y-8">
@@ -310,7 +316,7 @@ export function GpuSettings(): React.JSX.Element {
                       const key = opt === 'auto' ? 'auto' : opt.key
                       if (opt !== 'auto' && !valid.includes(opt)) {
                         return (
-                          <div key={key} className="py-3 text-center text-[12px] text-fg-3/60" title="The voice engine runs on this PC">
+                          <div key={key} className="py-3 text-center text-[12px] text-fg-3/60" title={voiceGpuFit(voiceNeeds, isNode(opt.target) ? nodeGpu(opt.target)?.memTotal : undefined).reason ?? 'Not enough GPU memory for the voice engine'}>
                             —
                           </div>
                         )
@@ -348,6 +354,21 @@ export function GpuSettings(): React.JSX.Element {
             }
             return kinds.size ? <NodeModelNeeds key={n.id} nodeId={n.id} nodeName={n.name} kinds={[...kinds].map(([kind, pinned]) => ({ kind, pinned }))} onManage={() => setModelsFor({ id: n.id, name: n.name })} /> : null
           })}
+        {/* Voice pinned to a linked PC's GPU: its voice engine there (install, weights, start / stop). */}
+        {(() => {
+          const v = draft.assign.voice
+          const col = isNode(v) ? cols.find((c) => same(c.target, v)) : undefined
+          const n = col && nodes.find((x) => x.id === col.node)
+          if (!col || !n || !isNode(v)) return null
+          if (!voiceFits(v)) {
+            return (
+              <p className="mt-3 text-[12px] text-warning">
+                Voice stays on this PC — {col.label} on {n.name}: {voiceGpuFit(voiceNeeds, nodeGpu(v)?.memTotal).reason}.
+              </p>
+            )
+          }
+          return <NodeVoicePanel key={col.key} nodeId={n.id} nodeName={n.name} gpu={v.gpu} gpuName={nodeGpu(v)?.name} memTotal={nodeGpu(v)?.memTotal} online={n.state === 'online'} />
+        })()}
       </div>
 
       <div className="space-y-4 rounded-2xl border border-line p-4">
@@ -371,28 +392,7 @@ export function GpuSettings(): React.JSX.Element {
           <SectionTitle>Managed ComfyUI instances</SectionTitle>
           <div className="mt-3 space-y-2">
             {managed.map((c) => (
-              <div key={c.connectorId} className="glass hairline flex items-center gap-3 rounded-xl px-4 py-3 max-md:flex-wrap max-md:px-3.5">
-                <StatusDot state={c.online ? 'online' : c.processState === 'starting' ? 'busy' : c.processState === 'crashed' ? 'warn' : 'offline'} />
-                <div className="min-w-0 flex-1 max-md:basis-[calc(100%-2rem)]">
-                  <div className="text-[13px] font-medium">{c.name}</div>
-                  <div className="text-[11.5px] text-fg-3">
-                    {c.node ? `on ${c.node.name} · through the link` : c.url} · {c.online ? `running · ${c.queueRemaining} queued` : c.processState}
-                  </div>
-                </div>
-                {c.processState === 'starting' && <Spinner className="size-3.5 text-fg-3" />}
-                <Button size="sm" variant="ghost" className="max-md:ml-auto max-md:h-9" icon={<ScrollText className="size-3.5" />} onClick={async () => setLogs({ id: c.name, lines: await invoke('comfy:logs', c.connectorId) })}>
-                  Logs
-                </Button>
-                {c.processState === 'running' || c.processState === 'starting' ? (
-                  <Button size="sm" className="max-md:h-9" icon={<Square className="size-3" />} onClick={() => invoke('comfy:stop', c.connectorId).catch((e) => toast.error('Could not stop', errorText(e)))}>
-                    Stop
-                  </Button>
-                ) : (
-                  <Button size="sm" className="max-md:h-9" icon={<Play className="size-3" />} onClick={() => invoke('comfy:launch', c.connectorId).catch((e) => toast.error('Could not start', errorText(e)))}>
-                    Start
-                  </Button>
-                )}
-              </div>
+              <ComfyRow key={c.connectorId} c={c} onLogs={(lines) => setLogs({ id: c.name, lines })} />
             ))}
           </div>
         </div>

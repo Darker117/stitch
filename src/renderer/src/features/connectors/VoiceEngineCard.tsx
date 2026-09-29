@@ -2,12 +2,12 @@
 // engines (Qwen3-TTS, Kokoro, Pocket TTS), with per-engine install/remove and weights.
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AlertTriangle, Check, ChevronDown, Copy, Cpu, Download, Feather, Globe, HardDrive, Mic, Play, Power, RotateCcw, Sparkles, Trash2, Wand2 } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, Copy, Cpu, Download, Feather, Globe, HardDrive, Mic, Play, Power, RotateCcw, Server, Sparkles, Trash2, Wand2 } from 'lucide-react'
 import type { VoiceEngineInfo, VoiceEngineStatus } from '@shared/ipc'
 import { errorText, invoke } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ease, spring, springSoft } from '@/lib/motion'
-import { approxSize, engineProgress, engineStateLabel, sizeLabel, useVoiceEngine, useVoiceEngines } from '@/lib/voice'
+import { approxSize, engineProgress, engineStateLabel, engineWhere, sizeLabel, useVoiceEngine, useVoiceEngines } from '@/lib/voice'
 import { ProviderIcon, RemoveEngineDialog, engineStatusText } from '@/components/voice-picker'
 import { toast } from '@/stores/toast'
 import { Orb, type OrbState } from '@/components/ui/orb'
@@ -151,7 +151,7 @@ function Stepper({ step, label, names }: { step: number; label: string; names?: 
 
 function ModelTile({ m, status, installed, onDownload }: { m: VoiceEngineStatus['models'][number]; status: VoiceEngineStatus; installed: boolean; onDownload: () => void }): React.JSX.Element {
   const info = MODEL_INFO[m.id] ?? (m.id.startsWith('pocket-') ? POCKET_INFO : { size: '', purpose: '', icon: <Cpu /> })
-  const downloading = status.activity?.model === m.id && /download/i.test(status.activity.label)
+  const downloading = status.activity?.model === m.id && /download|copying/i.test(status.activity.label)
   const loadingThis = status.activity?.model === m.id && !downloading
   return (
     <motion.div
@@ -196,6 +196,8 @@ function EngineTile({ engine, status }: { engine: VoiceEngineInfo; status: Voice
   const [confirm, setConfirm] = useState(false)
   const progress = engineProgress(status, engine.id)
   const st = engineStatusText(engine, progress)
+  // Voice pinned to a linked PC: `installed` counts its engine; install / remove here act on this PC.
+  const here = engine.node ? engine.node.here : engine.installed
   const install = async (): Promise<void> => {
     setPending(true)
     try {
@@ -223,11 +225,13 @@ function EngineTile({ engine, status }: { engine: VoiceEngineInfo; status: Voice
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 truncate text-[12.5px] font-medium">
             {engine.name}
-            <span className="text-[10.5px] font-normal text-fg-3">{engine.installed ? sizeLabel(engine.sizeBytes) : approxSize(engine.downloadBytes)}</span>
+            <span className="text-[10.5px] font-normal text-fg-3">{here ? sizeLabel(engine.sizeBytes) : approxSize(engine.downloadBytes)}</span>
           </div>
-          <div className={cn('truncate text-[11px]', st.tone === 'busy' ? 'text-accent' : 'text-fg-3')}>{progress?.label ?? `${engine.installed ? st.text : 'Not installed'} · ${engine.license}`}</div>
+          <div className={cn('truncate text-[11px]', st.tone === 'busy' ? 'text-accent' : 'text-fg-3')}>
+            {progress?.label ?? (engine.node?.installed ? `On ${engine.node.name}${here ? ' · also on this PC' : ''}` : `${engine.installed ? st.text : 'Not installed'} · ${engine.license}`)}
+          </div>
         </div>
-        {engine.installed ? (
+        {here ? (
           <Menu
             align="end"
             trigger={
@@ -246,8 +250,8 @@ function EngineTile({ engine, status }: { engine: VoiceEngineInfo; status: Voice
         ) : progress ? (
           <ProgressRing value={progress.value} size={22} />
         ) : (
-          <Button size="xs" variant="secondary" className="max-md:h-8 max-md:px-2.5" icon={<Download className="size-3" />} loading={pending} onClick={() => void install()}>
-            Install
+          <Button size="xs" variant={engine.node?.installed ? 'ghost' : 'secondary'} className="max-md:h-8 max-md:px-2.5" icon={<Download className="size-3" />} loading={pending} onClick={() => void install()}>
+            {engine.node?.installed ? 'Install here' : 'Install'}
           </Button>
         )}
       </div>
@@ -311,12 +315,28 @@ export function VoiceEngineCard({ className }: { className?: string }): React.JS
           </div>
           <p className="mt-0.5 text-[12px] text-fg-3">Local voices on your own PC — cloning and voice design, fast preset voices, and CPU-friendly cloning. Nothing leaves the machine.</p>
           <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-            <span className="inline-flex h-6 items-center gap-1.5 rounded-full border border-line bg-white/[0.035] px-2.5 text-[11px] text-fg-2">
-              <Cpu className="size-3 text-fg-3" />
-              {status?.device ?? 'Detecting GPU…'}
-              {status && !status.running && status.installed && <span className="text-fg-3">(planned)</span>}
-            </span>
-            <span className="inline-flex h-6 items-center gap-1.5 rounded-full border border-line bg-white/[0.035] px-2.5 font-mono text-[10.5px] text-fg-3">127.0.0.1:{status?.port ?? 7862}</span>
+            {status?.remote ? (
+              <span className="inline-flex h-6 max-w-full items-center gap-1.5 rounded-full border border-line bg-white/[0.035] px-2.5 text-[11px] text-fg-2">
+                <Server className="size-3 shrink-0 text-fg-3" />
+                <span className="truncate">{engineWhere(status)}</span>
+              </span>
+            ) : (
+              <>
+                <span className="inline-flex h-6 items-center gap-1.5 rounded-full border border-line bg-white/[0.035] px-2.5 text-[11px] text-fg-2">
+                  <Cpu className="size-3 text-fg-3" />
+                  {status?.device ?? 'Detecting GPU…'}
+                  {status && !status.running && status.installed && <span className="text-fg-3">(planned)</span>}
+                </span>
+                <span className="inline-flex h-6 items-center gap-1.5 rounded-full border border-line bg-white/[0.035] px-2.5 font-mono text-[10.5px] text-fg-3">127.0.0.1:{status?.port ?? 7862}</span>
+              </>
+            )}
+            {status?.lent?.map((l) => (
+              <span key={l.gpu} className="inline-flex h-6 items-center gap-1.5 rounded-full border border-line bg-white/[0.035] px-2.5 text-[11px] text-fg-2">
+                <Server className="size-3 text-fg-3" />
+                {l.users.length ? `Used by ${l.users.join(', ')}` : 'Serving a linked PC'} · GPU {l.gpu}
+                {l.state !== 'running' && <span className="text-fg-3">({l.state})</span>}
+              </span>
+            ))}
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2 max-md:basis-full max-md:justify-between">
@@ -337,6 +357,17 @@ export function VoiceEngineCard({ className }: { className?: string }): React.JS
 
         </div>
       </div>
+
+      <AnimatePresence initial={false}>
+        {status?.remote?.fallback && (
+          <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.3, ease }} className="overflow-hidden px-5 max-md:px-4">
+            <div className="mb-4 flex items-start gap-2.5 rounded-xl border border-warning/25 bg-warning/[0.07] px-3.5 py-2.5 text-[12px] text-fg-2">
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
+              <span className="flex-1 break-words">{status.remote.fallback}</span>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <AnimatePresence initial={false}>
         {status?.error && !installing && (

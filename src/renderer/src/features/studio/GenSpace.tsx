@@ -18,6 +18,7 @@ import { Segmented, Slider } from '@/components/ui/controls'
 import { Select } from '@/components/ui/overlay'
 import { Badge, ProgressBar, StatusDot } from '@/components/ui/misc'
 import { InstallMissingButton } from '../models/install'
+import { chosenFiles, runHint, RunWhere } from '@/components/run-where'
 import { endAssetDrag, startAssetDrag } from './helpers'
 import { appendAsset } from './actions'
 import { editor, useEditor } from './store'
@@ -134,7 +135,7 @@ export function GenSpace(): React.JSX.Element {
               value={recipe?.id}
               onChange={(v) => setRecipeId((r) => ({ ...r, [kind]: v }))}
               placeholder="No recipes"
-              options={list.map((r) => ({ value: r.id, label: r.name, hint: r.available === false ? `Missing ${r.missing?.length ?? ''} model file(s)` : r.family }))}
+              options={list.map((r) => ({ value: r.id, label: r.name, hint: r.available === false ? (runHint(r) ?? `Missing ${r.missing?.length ?? ''} model file(s)`) : r.family }))}
             />
           </div>
         </div>
@@ -145,7 +146,8 @@ export function GenSpace(): React.JSX.Element {
             ComfyUI is offline — jobs wait in the queue until it's up.
           </div>
         )}
-        {recipe?.available === false && (
+        {recipe?.runs && <RunWhere className="mt-2.5" recipeId={recipe.id} files={chosenFiles(recipe, params)} label={recipe.name} compact />}
+        {recipe?.available === false && !recipe.runs && (
           <div className="mt-2.5 flex items-start gap-2 rounded-lg border border-danger/20 bg-danger/[0.06] px-2.5 py-1.5 text-[11px] text-fg-2">
             <AlertTriangle className="mt-0.5 size-3 shrink-0 text-danger" />
             <span className="min-w-0 flex-1">Missing: {recipe.missing?.slice(0, 2).join(', ')}</span>

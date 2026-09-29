@@ -1,6 +1,9 @@
 // App updates from GitHub Releases (electron-updater). The installed app checks
 // shortly after launch and every few hours, downloads in the background, then
 // asks the user to restart. "Later" installs the update on the next quit.
+// Always the newest release: the feed only ever names the latest version (never a
+// chain of updates), checks keep running while a download waits, a newer release
+// replaces the waiting one, and Restart looks once more before installing.
 import { app, BrowserWindow, Notification } from 'electron'
 import { autoUpdater, type ProgressInfo, type UpdateInfo } from 'electron-updater'
 import type { UpdateState } from '@shared/types'
@@ -15,6 +18,16 @@ const enabled = app.isPackaged || process.env.STITCH_UPDATE_DEV === '1'
 
 let state: UpdateState = { status: enabled ? 'idle' : 'unsupported', current: app.getVersion() }
 let checking: Promise<UpdateState> | null = null
+/** Restart was pressed while a newer release was still downloading: install as soon as it's in. */
+let installWhenReady = false
+
+/** a > b for plain x.y.z versions. */
+function newer(a: string | undefined, b: string | undefined): boolean {
+  const pa = (a ?? '').split(/[.-]/).map((n) => parseInt(n, 10) || 0)
+  const pb = (b ?? '').split(/[.-]/).map((n) => parseInt(n, 10) || 0)
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) > (pb[i] ?? 0)
+  return false
+}
 
 function set(patch: Partial<UpdateState>): void {
   state = { ...state, ...patch }
@@ -58,8 +71,8 @@ function notifyReady(version: string): void {
 
 function check(): Promise<UpdateState> {
   if (!enabled) return Promise.resolve(state)
-  // Once an update is on its way (or waiting), there is nothing new to ask GitHub.
-  if (state.status === 'downloading' || state.status === 'downloaded') return Promise.resolve(state)
+  // A download in progress finishes first; a waiting one is still checked against the newest release.
+  if (state.status === 'downloading') return Promise.resolve(state)
   if (checking) return checking
   autoUpdater.autoDownload = getSettings().updates?.autoDownload !== false
   checking = (async () => {
@@ -88,8 +101,19 @@ export function registerUpdater(): void {
       set({ status: 'error', error: friendly(err) })
     }
   })
-  handle('update:install', () => {
+  handle('update:install', async () => {
     if (state.status !== 'downloaded' || !app.isPackaged) return
+    // One last look for a newer release (a few seconds at most): if there is one, it downloads and installs
+    // instead, so nobody has to update twice to reach the latest.
+    const waiting = state.version
+    autoUpdater.autoDownload = true
+    await Promise.race([autoUpdater.checkForUpdates().catch(() => null), new Promise((r) => setTimeout(r, 8_000))])
+    // (`state` changes while we wait — read it fresh.)
+    const now = (): UpdateState => state
+    if (now().status === 'downloading' && newer(now().version, waiting)) {
+      installWhenReady = true
+      return
+    }
     // Silent install, then relaunch. before-quit shuts ComfyUI and the voice engine down first.
     setImmediate(() => autoUpdater.quitAndInstall(true, true))
   })
@@ -109,18 +133,36 @@ export function registerUpdater(): void {
     debug: () => {}
   }
 
-  autoUpdater.on('checking-for-update', () => set({ status: 'checking', error: undefined }))
-  autoUpdater.on('update-not-available', () => set({ status: 'not-available', checkedAt: Date.now() }))
+  // While an update waits to be installed, checks run quietly: the prompt stays until a newer release shows up.
+  autoUpdater.on('checking-for-update', () => {
+    if (state.status !== 'downloaded') set({ status: 'checking', error: undefined })
+  })
+  autoUpdater.on('update-not-available', () => {
+    if (state.status === 'downloaded') set({ checkedAt: Date.now() })
+    else set({ status: 'not-available', checkedAt: Date.now() })
+  })
   autoUpdater.on('update-available', (info) => {
+    // The waiting download is already the newest: nothing changes.
+    if (state.status === 'downloaded' && !newer(info.version, state.version)) return
     const downloading = autoUpdater.autoDownload
     set({ status: downloading ? 'downloading' : 'available', ...releaseOf(info), progress: downloading ? { percent: 0, transferred: 0, total: 0, bytesPerSecond: 0 } : undefined })
   })
   autoUpdater.on('download-progress', (p) => set({ status: 'downloading', progress: progressOf(p) }))
   autoUpdater.on('update-downloaded', (info) => {
     set({ status: 'downloaded', ...releaseOf(info), progress: undefined, deferred: false })
+    if (installWhenReady && app.isPackaged) {
+      installWhenReady = false
+      setImmediate(() => autoUpdater.quitAndInstall(true, true))
+      return
+    }
     notifyReady(info.version)
   })
-  autoUpdater.on('error', (err) => set({ status: 'error', error: friendly(err), progress: undefined }))
+  autoUpdater.on('error', (err) => {
+    installWhenReady = false
+    // A failed quiet check never hides an update that's ready to install.
+    if (state.status === 'downloaded') set({ checkedAt: Date.now() })
+    else set({ status: 'error', error: friendly(err), progress: undefined })
+  })
 
   setTimeout(() => void check(), FIRST_CHECK_MS)
   setInterval(() => void check(), CHECK_EVERY_MS)

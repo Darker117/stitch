@@ -23,6 +23,9 @@ import { StoryStyles } from './components/StoryStyles'
 import { deleteScenarioTree, duplicateScenarioTree, scenarioTree, startAdventure } from './engine/adventure'
 import { importScenarioBackup, saveFile } from './engine/io'
 import { OfflineNote } from '@/components/offline'
+import { ChubRecommended } from '@/features/chub/Recommended'
+import { CardDropListener, useCardFile } from '@/features/chub/Files'
+import { ChubShareDialogs, ChubShareMenuItems, type ShareMode } from '@/features/chub/Share'
 import { isAiAction } from './engine/text'
 import { createFromTemplate, TEMPLATES, type TemplateId } from './templates'
 import { useAdventures, useScenarios } from './hooks'
@@ -74,6 +77,7 @@ function AdventureCard({ a, onPlay }: { a: Adventure; onPlay: () => void }): Rea
   const scenario = a.scenarioId ? db.get('scenarios', a.scenarioId) : undefined
   const target = useMemo(() => ({ collection: 'adventures' as const, id: a.id }), [a.id])
   const [studio, setStudio] = useState(false)
+  const [share, setShare] = useState<ShareMode>(null)
   const turns = a.actions.filter((x) => x.type !== 'start').length
   const media = a.actions.reduce((n, x) => n + (x.media?.length ?? 0), 0)
   const snippet = lastPassage(a)
@@ -123,6 +127,7 @@ function AdventureCard({ a, onPlay }: { a: Adventure; onPlay: () => void }): Rea
           <MenuItem icon={<FileJson />} onSelect={() => void saveFile(a.title || 'adventure', JSON.stringify({ kind: 'stitch-adventure', version: 1, adventure: a }, null, 2), 'json')}>
             Export backup
           </MenuItem>
+          <ChubShareMenuItems onMode={setShare} />
           <MenuSeparator />
           <MenuItem icon={<Trash2 />} danger onSelect={() => void db.remove('adventures', a.id)}>
             Delete adventure
@@ -130,6 +135,7 @@ function AdventureCard({ a, onPlay }: { a: Adventure; onPlay: () => void }): Rea
         </Menu>
       </div>
       <CoverStudio open={studio} onClose={() => setStudio(false)} target={target} />
+      <ChubShareDialogs mode={share} source={{ adventureId: a.id }} onClose={() => setShare(null)} />
     </motion.div>
   )
 }
@@ -143,6 +149,7 @@ function ScenarioCard({ s, onPlay, playing }: { s: Scenario; onPlay: () => void;
   const canPaint = useCanPaint()
   const [picker, setPicker] = useState(false)
   const [studio, setStudio] = useState(false)
+  const [share, setShare] = useState<ShareMode>(null)
   const compact = useCompact()
   const running = progress.phase !== 'idle'
   return (
@@ -228,6 +235,7 @@ function ScenarioCard({ s, onPlay, playing }: { s: Scenario; onPlay: () => void;
             <MenuItem icon={<Copy />} onSelect={() => void duplicateScenarioTree(s.id)}>
               Duplicate
             </MenuItem>
+            <ChubShareMenuItems onMode={setShare} />
             <MenuSeparator />
             <MenuItem icon={<WandSparkles />} onSelect={cover.paint} disabled={!canPaint || running} hint={canPaint ? undefined : 'ComfyUI offline'}>
               {s.coverAssetId ? 'Paint a new cover' : 'Paint a cover'}
@@ -268,6 +276,7 @@ function ScenarioCard({ s, onPlay, playing }: { s: Scenario; onPlay: () => void;
       </div>
       <AssetPicker open={picker} onClose={() => setPicker(false)} kinds={['image', 'video']} onPick={(a) => a[0] && void setCover(target, a[0].id)} title="Choose a cover" />
       <CoverStudio open={studio} onClose={() => setStudio(false)} target={target} />
+      <ChubShareDialogs mode={share} source={{ scenarioId: s.id }} onClose={() => setShare(null)} />
     </motion.div>
   )
 }
@@ -280,6 +289,7 @@ export function StoriesHome(): React.JSX.Element {
   const adventuresLoaded = useCollectionLoaded('adventures')
   const loaded = scenariosLoaded && adventuresLoaded
   const [starting, setStarting] = useState<string | null>(null)
+  const cardFile = useCardFile()
   // Phones: people coming back see their stories first; the big hero is for an empty library.
   const compact = useCompact()
   const showHero = !compact || (loaded && !scenarios.length && !adventures.length)
@@ -379,6 +389,9 @@ export function StoriesHome(): React.JSX.Element {
           )}
         </AnimatePresence>
 
+        {/* Recommended on Chub: characters and scenarios to play or add to a story */}
+        <ChubRecommended />
+
         {/* My scenarios */}
         <section>
           <SectionTitle
@@ -464,6 +477,8 @@ export function StoriesHome(): React.JSX.Element {
           )}
         </section>
       </div>
+      <CardDropListener onFile={(p) => void cardFile.open(p)} />
+      {cardFile.element}
     </Page>
   )
 }

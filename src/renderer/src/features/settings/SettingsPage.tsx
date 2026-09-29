@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { BrainCircuit, Cpu, FolderCog, Info, Network, Palette, SlidersHorizontal, Smartphone, Sparkles, Workflow } from 'lucide-react'
+import { BrainCircuit, Cpu, FolderCog, Globe, Info, Network, Palette, SlidersHorizontal, Smartphone, Sparkles, Workflow } from 'lucide-react'
 import type { DetectResult } from '@shared/ipc'
 import { invoke } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -28,8 +28,9 @@ import { GpuSettings } from './GpuSettings'
 import { PhoneSettings } from './PhoneSettings'
 import { ProfileSettings } from './ProfileSettings'
 import { UpdateSettings } from './UpdateSettings'
+import { ChubAccountPanel } from '../chub/Account'
 
-type Tab = 'general' | 'appearance' | 'gpus' | 'computers' | 'engine' | 'automations' | 'storage' | 'phone' | 'updates' | 'about'
+type Tab = 'general' | 'appearance' | 'gpus' | 'computers' | 'engine' | 'automations' | 'storage' | 'chub' | 'phone' | 'updates' | 'about'
 
 /** `pc`: settings of the PC itself — hidden while the phone app runs without it (`lib/offline.ts`). */
 const TABS: { value: Tab; label: string; icon: React.ReactNode; pc?: boolean }[] = [
@@ -40,6 +41,7 @@ const TABS: { value: Tab; label: string; icon: React.ReactNode; pc?: boolean }[]
   { value: 'engine', label: 'Text engine', icon: <BrainCircuit />, pc: true },
   { value: 'automations', label: 'Automations', icon: <Workflow />, pc: true },
   { value: 'storage', label: 'Models & storage', icon: <FolderCog />, pc: true },
+  { value: 'chub', label: 'Chub.ai', icon: <Globe />, pc: true },
   { value: 'phone', label: 'Phone', icon: <Smartphone /> },
   { value: 'updates', label: 'Updates', icon: <Sparkles />, pc: true },
   { value: 'about', label: 'About', icon: <Info /> }
@@ -215,7 +217,7 @@ export function SettingsPage(): React.JSX.Element {
             </button>
           ))}
         </div>
-        {offline && <p className="mt-3 px-2.5 text-[11.5px] leading-snug text-fg-3 max-md:mt-2.5 max-md:px-4">GPUs, Computers, Text engine, Automations, Models & storage and Updates belong to your PC — they’re back when it is.</p>}
+        {offline && <p className="mt-3 px-2.5 text-[11.5px] leading-snug text-fg-3 max-md:mt-2.5 max-md:px-4">GPUs, Computers, Text engine, Automations, Models & storage, Chub.ai and Updates belong to your PC — they’re back when it is.</p>}
       </nav>
       <div className="min-w-0 flex-1 overflow-y-auto max-md:min-h-0">
         <AnimatePresence mode="wait">
@@ -228,6 +230,7 @@ export function SettingsPage(): React.JSX.Element {
             {tab === 'engine' && <TextEngine />}
             {tab === 'automations' && <AutomationSettings />}
             {tab === 'storage' && <Storage />}
+            {tab === 'chub' && <ChubAccountPanel />}
             {tab === 'phone' && <PhoneSettings />}
             {tab === 'updates' && <UpdateSettings />}
             {tab === 'about' && <About onUpdates={() => setParams({ tab: 'updates' })} />}

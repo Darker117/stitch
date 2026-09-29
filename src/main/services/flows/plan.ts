@@ -98,9 +98,11 @@ export interface SnapComfy {
   reserved: number
   /** Its last job's recipe and model (still cached unless freed). */
   last?: { recipeId: string; model?: string }
-  /** Recipes it has every model for (unset = unknown). */
+  /** Recipes it has every model for (unset = unknown). A linked PC's ComfyUI lacking them never gets them while another has them. */
   capable?: string[]
   node?: string
+  /** The linked PC's name. */
+  nodeName?: string
 }
 
 export interface SnapRecipe {
@@ -144,6 +146,8 @@ export interface FlowSnapshot {
     installed: boolean
     /** The engine runs on this PC (not a voice server elsewhere). */
     local: boolean
+    /** It runs on a linked PC's GPU (Settings → GPUs): "<PC> · GPU n". */
+    where?: string
     running: boolean
     gpu?: number
     cpu?: boolean
@@ -341,6 +345,16 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
 
   // ComfyUI instances that take this kind of job (the Images setting pins them).
   const eligible = (kind: GenKind): SnapComfy[] => snap.comfy.filter((c) => c.online && (!c.roles.length || c.roles.includes(kind)))
+  // Has every file for these recipes (unknown counts as yes). One that lacks them — a linked PC before its
+  // copies — is never planned while another instance has them; if none has, the plan says what to copy where.
+  const canRun = (inst: SnapComfy | undefined, ...ids: string[]): boolean => !inst?.capable || ids.every((id) => inst.capable!.includes(id))
+  const able = (list: SnapComfy[], ...ids: string[]): SnapComfy[] => {
+    const ok = list.filter((i) => canRun(i, ...ids))
+    return ok.length ? ok : list
+  }
+  const lacking = (inst: SnapComfy | undefined, name: string): void => {
+    if (inst?.capable) notes.push(`${name} isn't on ${inst.nodeName ?? inst.name} yet — copy it there (Settings → Computers → Models) or run it on this PC. The render waits until then.`)
+  }
   const pinnedInst = (list: SnapComfy[]): SnapComfy[] => {
     if (hwImages === 'auto') return list
     const on = list.filter((c) => c.device === hwImages)
@@ -361,11 +375,13 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
       for (const ed of top(editRanked, 2)) {
         const main = first ?? ed
         if (!main) continue
-        for (const inst of insts) {
+        const both = !!first && !!ed
+        const ids = both ? [main.r.id, ed!.r.id] : [main.r.id]
+        const pool: (SnapComfy | undefined)[] = imageInsts.length ? able(imageInsts, ...ids) : insts
+        for (const inst of pool) {
           const loaded = isLoaded(inst, main.r, main.model)
-          const both = !!first && !!ed
           const eLoaded = both ? isLoaded(inst, ed!.r, undefined) : loaded
-          const capable = !inst?.capable || (inst.capable.includes(main.r.id) && (!both || inst.capable.includes(ed!.r.id)))
+          const capable = canRun(inst, ...ids)
           let cost = main.penalty * 6 + (loaded && loadedMatters ? 0 : main.need / LOAD_RATE) + (inst ? inst.busy * 15 : 0) + (inst?.node ? 3 : 0) + (capable ? 0 : 60) + (main.r.estSeconds * count) / 10
           if (!loadedMatters && loaded) cost -= main.need / LOAD_RATE / 2
           if (both) cost += ed!.penalty * 4 + (eLoaded && loadedMatters ? 0 : (ed!.need / LOAD_RATE) * 0.6)
@@ -548,7 +564,7 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
       case 'llama':
         return act({ kind: 'llama-stop', phase, label: `Stop Stitch’s llama.cpp engine${h.model ? ` (${fileLabel(h.model)})` : ''}`, bytes })
       case 'voice':
-        return act({ kind: 'voice-unload', phase, label: 'Unload the voice engine’s models', bytes })
+        return act({ kind: 'voice-unload', phase, target: conn || undefined, label: 'Unload the voice engine’s models', bytes })
       case 'lmstudio':
         return act({ kind: 'lmstudio-unload', phase, target: conn, model, label: `Unload ${h.label} from LM Studio`, bytes, ask })
       case 'ollama':
@@ -747,6 +763,7 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
       else if (!hasImage) edit = imagePlan(vo.recipe, vo.model, vo.loaded, vo.ownNeed, vo.why)
     }
     if (!vo.inst) notes.push('ComfyUI isn’t running — the renders wait for it (Settings → GPUs, or start your own ComfyUI).')
+    else if (!canRun(vo.inst, vo.recipe.id)) lacking(vo.inst, vo.recipe.name)
   }
 
   // What the flow holds per device now (video and voice fit around it).
@@ -772,7 +789,7 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
     }
     if (!r) notes.push('No video model is ready — install MiniMax H3 under Models.')
     else {
-      const insts = pinnedInst(eligible('video'))
+      const insts = able(pinnedInst(eligible('video')), r.id)
       const scored = (insts.length ? insts : [undefined]).map((inst) => {
         const loaded = isLoaded(inst, r!, nv.model)
         const room = inst?.device ? roomOn(inst.device) + (loaded ? 0 : inst.reserved) : Infinity
@@ -781,6 +798,7 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
       })
       scored.sort((a, b) => a.cost - b.cost)
       const pick = scored[0]
+      if (pick.inst && !canRun(pick.inst, r.id)) lacking(pick.inst, r.name)
       video = {
         recipeId: r.id,
         recipeName: r.name,
@@ -824,7 +842,7 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
     else {
       const rec = r
       const count = Math.max(1, na.count ?? 1)
-      const insts = pinnedInst(eligible('audio'))
+      const insts = able(pinnedInst(eligible('audio')), rec.id)
       // Memory the flow's own text model gives back on a device when it's released before the music.
       const textThere = (k: string | undefined): number => (!k || !to || (tn?.keep && !to.swapped) ? 0 : (to.demand[k] ?? 0) + (to.kind === 'loaded' ? (to.holds[k] ?? 0) : 0))
       // Idle holders on a device the music may push out (never the instance itself, the text model or the images' ComfyUI).
@@ -848,6 +866,7 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
       })
       scored.sort((a, b) => a.cost - b.cost)
       const pick = scored[0]
+      if (pick.inst && !canRun(pick.inst, rec.id)) lacking(pick.inst, rec.name)
       const k = pick.inst?.device
       audio = {
         recipeId: rec.id,
@@ -898,7 +917,7 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
       if (inst) actions.push(act({ kind: 'comfy-free', phase: 'voice', target: inst.connectorId, label: `Free ${inst.name} for the voice engine`, bytes: inst.reserved }))
       return { device: k, where: where(k), reason }
     }
-    if (!v.local) voice = { device: 'remote', where: 'your voice server', reason: 'the voice engine runs on another machine' }
+    if (!v.local) voice = { device: 'remote', where: v.where ?? 'your voice server', reason: v.where ? 'set in Settings → GPUs' : 'the voice engine runs on another machine' }
     else if (!v.installed) notes.push('The local voice engine isn’t installed — install it in Generate → Voice.')
     else if (hwVoice === 'cpu') voice = { device: 'cpu', where: 'CPU', reason: 'set in Settings → Automations — voice design on the CPU is slow' }
     else if (hwVoice !== 'auto') voice = fits(hwVoice) || !cfg.makeRoom ? { device: hwVoice, where: where(hwVoice), reason: 'set in Settings → Automations' } : afterImages(hwVoice, 'set in Settings → Automations · after the images, with ComfyUI’s cache freed')

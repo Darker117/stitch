@@ -1,7 +1,7 @@
 import { lazy, Suspense, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowRight, BookOpen, CircleCheck, Images, ImagePlus, Lock, Mic2, Sparkles, UserRound, Users, Wand2, Workflow, Zap } from 'lucide-react'
+import { ArrowRight, BookOpen, CircleCheck, Globe, Images, ImagePlus, Lock, Mic2, Sparkles, UserRound, Users, Wand2, Workflow, Zap } from 'lucide-react'
 import type { Asset, Character } from '@shared/types'
 import { errorText, fileUrl } from '@/lib/api'
 import { characterRefs, pickEditRecipe } from '@/lib/characters'
@@ -21,6 +21,8 @@ import { toast } from '@/stores/toast'
 import { CharacterGenerations, useCharacterGenerations } from './Generations'
 import { createCharacter, generateSheet } from './sheet'
 import { storyOriginLabel } from '../stories/engine/story-characters'
+import { ChubCharactersTab } from '../chub/CharactersTab'
+import { CardDropListener, useCardFile } from '../chub/Files'
 
 // The node editor is heavy; load it when the Studio tab opens.
 const CharacterStudio = lazy(() => import('./studio/Studio').then((m) => ({ default: m.CharacterStudio })))
@@ -222,7 +224,8 @@ export function CharactersPage(): React.JSX.Element {
   const characters = useCollection('characters')
   const navigate = useNavigate()
   const compact = useCompact()
-  const [tab, setTab] = useState<'studio' | 'mine' | 'gens'>('mine')
+  const [tab, setTab] = useState<'studio' | 'mine' | 'gens' | 'chub'>('mine')
+  const cardFile = useCardFile()
   const [lightbox, setLightbox] = useState<string | null>(null)
   const [newOpen, setNewOpen] = useState(false)
   const gens = useCharacterGenerations()
@@ -261,7 +264,8 @@ export function CharactersPage(): React.JSX.Element {
               items={[
                 { value: 'mine', label: compact ? 'Characters' : 'My characters', icon: compact ? undefined : <Users />, count: characters.length },
                 { value: 'studio', label: compact ? 'Studio' : 'Character Studio', icon: compact ? undefined : <Workflow /> },
-                { value: 'gens', label: 'Generations', icon: compact ? undefined : <Images />, count: genCount }
+                { value: 'gens', label: 'Generations', icon: compact ? undefined : <Images />, count: genCount },
+                { value: 'chub', label: 'Chub', icon: compact ? undefined : <Globe /> }
               ]}
             />
           </div>
@@ -308,12 +312,15 @@ export function CharactersPage(): React.JSX.Element {
                     />
                   ))}
                 {tab === 'gens' && <CharacterGenerations onOpen={setLightbox} />}
+                {tab === 'chub' && <ChubCharactersTab />}
               </motion.div>
             </AnimatePresence>
           </div>
         </div>
       </div>
       <AssetLightbox assetId={lightbox} onClose={() => setLightbox(null)} />
+      <CardDropListener onFile={(p) => void cardFile.open(p)} />
+      {cardFile.element}
       <Dialog open={newOpen} onOpenChange={setNewOpen} title="New character" description="Upload a reference image — the sheet renders from it and the character opens.">
         <UploadCard />
       </Dialog>

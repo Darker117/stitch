@@ -22,6 +22,7 @@ import { Segmented, Slider, Switch } from '@/components/ui/controls'
 import { Badge, StatusDot } from '@/components/ui/misc'
 import { Dialog, Menu, MenuItem, Select } from '@/components/ui/overlay'
 import { InstallMissingButton } from '../models/install'
+import { pickedFiles, RunWhere } from '@/components/run-where'
 import { clock } from './clock'
 import { frameAt as stripFrame, useFrames } from './media-cache'
 import { shortDuration, timecode } from './model'
@@ -469,7 +470,8 @@ function ExtendDialogBody({ target, open }: { target: ExtendTarget; open: boolea
         }
       >
         <div className="flex flex-col gap-3 px-5 pt-4 pb-5 max-md:px-4">
-          {(!online || recipe?.available === false) && (
+          {recipe?.runs && <RunWhere recipeId={recipe.id} files={pickedFiles(recipe, model, s.loras)} label={recipe.name} compact />}
+          {(!online || (recipe?.available === false && !recipe.runs)) && (
             <div className="flex flex-col gap-1.5">
               {!online && (
                 <div className="flex items-center gap-2 rounded-lg border border-warning/20 bg-warning/[0.06] px-2.5 py-1.5 text-[11.5px] text-fg-2">

@@ -25,9 +25,10 @@ export function Meter({ value, className, tone = 'grad' }: { value: number; clas
 }
 
 function serviceLabel(s: NodeService): string {
-  const what = s.kind === 'comfy' ? 'ComfyUI' : 'llama.cpp'
+  const what = s.kind === 'comfy' ? 'ComfyUI' : s.kind === 'voice' ? 'Voice engine' : 'llama.cpp'
   if (s.state === 'installing') return `${what} · installing${s.progress !== undefined ? ` ${Math.round(s.progress * 100)}%` : ''}`
-  return `${what} · ${s.state}`
+  const state = s.state === 'starting' || s.state === 'stopping' ? `${s.state}…` : s.state === 'error' ? 'couldn’t start' : s.state
+  return `${what} · ${state}${s.own ? ' (its own)' : ''}`
 }
 
 export function GpuRow({ gpu, services = [], dim }: { gpu: GpuLive; services?: NodeService[]; dim?: boolean }): React.JSX.Element {

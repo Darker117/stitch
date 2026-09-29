@@ -43,6 +43,7 @@ import { detachIfEdited } from '../engine/cast'
 import type { StoryRef } from '../engine/story-characters'
 import { initialsName, StoryCharChip, StoryCharEditor, StoryCharMenuItems } from './cast'
 import { useCharacterFace, useCharacters, faceAssetId } from '../hooks'
+import { LoreSettings } from '../../chub/Lore'
 import { useDoc } from '@/stores/db'
 import { fileUrl } from '@/lib/api'
 
@@ -576,9 +577,10 @@ export function StoryCardModal({
                       Generate New Entry with AI
                     </AiLink>
                   </div>
-                  <Field label="Triggers" help="Comma separated. The card name also counts as a trigger.">
+                  <Field label="Triggers" help={draft.lore ? 'Comma separated keys — from a lorebook, so only these bring the card in (its name doesn’t).' : 'Comma separated. The card name also counts as a trigger.'}>
                     <Input value={draft.triggers} onChange={(e) => set({ triggers: e.target.value })} placeholder="Enter a comma separated list of triggers. This is how the AI will know to use this card." />
                   </Field>
+                  {draft.lore && <LoreSettings lore={draft.lore} onChange={(lore) => set({ lore })} />}
                   <Field label="Notes">
                     <Textarea value={draft.notes} onChange={(e) => set({ notes: e.target.value })} minRows={2} maxRows={8} placeholder="Notes for this story element. These are not visible to the AI but will be visible to players during character creation." />
                   </Field>

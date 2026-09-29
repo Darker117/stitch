@@ -83,7 +83,8 @@ export function checkCreate(input: MusicCreateInput, recipes: RecipeInfo[] = use
   if (input.audio?.use === 'add-vocal' && !has(input.lyrics) && input.mode !== 'simple') return fail('Write the lyrics to sing over it')
   if (input.audio?.use === 'cover' && coverModeOf(input) === 'melody' && !has(input.lyrics)) return fail('Keeping the melody needs the words — paste or write the lyrics')
   if (resolved.lacks.length) return fail(`${resolved.model.label} can’t ${capWords(resolved.lacks[0])} — pick Auto or another model`)
-  if (!resolved.ready) {
+  // "Run on this PC instead" armed (a linked PC that runs music lacks it): this PC's copy renders the next one.
+  if (!resolved.ready && !useGen.getState().runHere[resolved.model.recipeId]) {
     const listed = recipes.some((r) => r.id === resolved.model.recipeId)
     return fail(listed ? `${resolved.model.label} isn’t installed` : `${resolved.model.label} isn’t in this version of Stitch yet`, listed)
   }

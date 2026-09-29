@@ -23,6 +23,7 @@ import { isActive, useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { AspectPicker } from '../../generate/params'
 import { InstallMissingButton } from '../../models/install'
+import { pickedFiles, runHint, RunWhere } from '@/components/run-where'
 import { setCover, storyInfoOf, type CoverTarget } from '../engine/cover'
 import { withStoryRun } from '../engine/story-characters'
 import {
@@ -248,7 +249,7 @@ function Studio({ target, onClose }: { target: CoverTarget; onClose: () => void 
                 ...coverRecipes(recipes).map((r) => ({
                   value: r.id,
                   label: r.name,
-                  hint: r.available ? `${r.family}${takesImages(r) ? ' · takes references' : ''}` : 'Missing models',
+                  hint: r.available ? `${r.family}${takesImages(r) ? ' · takes references' : ''}` : (runHint(r) ?? 'Missing models'),
                   icon: <StatusDot state={r.available ? 'online' : 'offline'} />
                 }))
               ]}
@@ -258,6 +259,7 @@ function Studio({ target, onClose }: { target: CoverTarget; onClose: () => void 
             {(modelSpec || hasLoras || (recipe && !recipe.available)) && (
               <motion.div key={recipe?.id ?? 'auto'} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.2, ease }} className="-mt-1 flex flex-col gap-4">
                 {recipe && !recipe.available && <InstallMissingButton recipe={recipe} size="sm" className="self-start" />}
+                {recipe?.runs && <RunWhere recipeId={recipe.id} files={pickedFiles(recipe, model, loras)} label={recipe.name} compact />}
                 {modelSpec && (
                   <Field label={modelSpec.label === 'Model' ? 'Checkpoint' : modelSpec.label} help={recipe?.baseModelMatch ? 'Only files from this model family are listed.' : undefined}>
                     <ModelFilePicker folder={modelSpec.folder ?? 'diffusion_models'} value={model} onChange={setModel} baseModelMatch={recipe?.baseModelMatch} />

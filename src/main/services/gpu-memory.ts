@@ -17,7 +17,8 @@ import { allInstances } from './comfy'
 import { llamaState, stopLlama } from './llama'
 import { lmStudioLoaded, lmStudioUnloadAll } from './llm/lmstudio'
 import { ollamaLoaded, ollamaUnloadAll } from './llm/ollama'
-import { engineStatus, engineUrl, isLocalUrl } from './voice/engine'
+import { nodeVoiceHolders, unloadNodeVoice } from '../cluster/voice-remote'
+import { engineStatus, engineUrl, isLocalUrl, localEngineRunning } from './voice/engine'
 
 const run = promisify(execFile)
 const short = (name: string): string => name.replace(/NVIDIA GeForce /i, '').replace(/NVIDIA /i, '')
@@ -92,8 +93,13 @@ async function ollamaHolders(): Promise<GpuHolder[]> {
   return out
 }
 
+/** Voice servers linked PCs run for this PC (voice pinned to a node's GPU). */
+function nodeVoice(): GpuHolder[] {
+  return nodeVoiceHolders().map((h) => ({ id: `voice:${h.nodeId}`, kind: 'voice', label: 'Stitch Voice', detail: `${h.loaded.join(', ')} · GPU ${h.gpu}`, pc: h.nodeName, bytes: h.bytes, busy: h.busy }))
+}
+
 async function voiceHolder(): Promise<GpuHolder | null> {
-  if (!engineStatus().running) return null
+  if (!localEngineRunning()) return null
   const url = engineUrl()
   try {
     const res = await fetch(`${url}/health`, { signal: AbortSignal.timeout(3000) })
@@ -153,7 +159,7 @@ export async function gpuMemory(): Promise<GpuMemory> {
     if (!l.online) continue
     for (const g of l.hw?.gpus ?? []) gpus.push({ key: `${l.id}:${g.index}`, label: short(g.name), pc: l.rec.name, used: g.memUsed, total: g.memTotal })
   }
-  const holders = [llamaHolder(), voice, ...comfy, ...lms, ...oll].filter((h): h is GpuHolder => !!h)
+  const holders = [llamaHolder(), voice, ...nodeVoice(), ...comfy, ...lms, ...oll].filter((h): h is GpuHolder => !!h)
   return { gpus, holders, others }
 }
 
@@ -167,6 +173,10 @@ export async function freeOne(h: GpuHolder): Promise<{ ok: boolean; error?: stri
       stopLlama()
       return { ok: true, note: 'It loads again on your next chat.' }
     case 'voice': {
+      if (id) {
+        await unloadNodeVoice(id)
+        return { ok: true }
+      }
       const res = await fetch(`${engineUrl()}/unload`, { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(60_000) })
       if (!res.ok) throw new Error(`the voice engine answered ${res.status}`)
       return { ok: true }
