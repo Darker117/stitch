@@ -1,14 +1,56 @@
 // Floating queue of generations with live latent previews.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AlertTriangle, Check, ChevronDown, Layers, X } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, Copy, Layers, Monitor, X } from 'lucide-react'
 import type { GenJob } from '@shared/types'
+import { errorText, invoke } from '@/lib/api'
 import { cn, formatEta } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { useCollection } from '@/stores/db'
 import { isActive, jobStatusText, useGen } from '@/stores/gen'
+import { toast } from '@/stores/toast'
 import { AssetLightbox, AssetThumb } from '../media'
+import { Button } from '../ui/button'
 import { ProgressBar, ProgressRing } from '../ui/misc'
+
+/**
+ * A job waiting for a linked PC that lacks the recipe's files: put them there (copied from this PC,
+ * else downloaded there), or run it on this PC's ComfyUI.
+ */
+export function JobModelsFix({ job, className }: { job: GenJob; className?: string }): React.JSX.Element | null {
+  const comfy = useGen((s) => s.comfy)
+  const [busy, setBusy] = useState<'install' | 'here' | null>(null)
+  const [sent, setSent] = useState(false)
+  if (job.status !== 'queued' || job.waiting !== 'models') return null
+  const pc = comfy.find((c) => c.connectorId === job.missing?.connectorId)?.node?.name ?? 'that PC'
+  const here = comfy.some((c) => !c.node && c.online)
+  const fix = async (how: 'install' | 'here'): Promise<void> => {
+    setBusy(how)
+    try {
+      await invoke('cluster:fixJob', job.id, how)
+      if (how === 'install') {
+        setSent(true)
+        toast.success(`Putting the files on ${pc}`, 'The job starts there as soon as they’re in — follow it in Settings → Computers → Models.')
+      }
+    } catch (err) {
+      toast.error(how === 'install' ? `Couldn’t put them on ${pc}` : 'Couldn’t run it here', errorText(err))
+    } finally {
+      setBusy(null)
+    }
+  }
+  return (
+    <div className={cn('mt-1.5 flex flex-wrap gap-1.5', className)}>
+      <Button size="xs" variant="secondary" loading={busy === 'install'} disabled={sent || !!busy} icon={<Copy className="size-3" />} onClick={() => void fix('install')}>
+        {sent ? 'On their way' : `Put them on ${pc}`}
+      </Button>
+      {here && (
+        <Button size="xs" variant="ghost" loading={busy === 'here'} disabled={!!busy} icon={<Monitor className="size-3" />} onClick={() => void fix('here')}>
+          Run on this PC
+        </Button>
+      )}
+    </div>
+  )
+}
 
 export function JobRow({ job, onOpen }: { job: GenJob; onOpen: (id: string) => void }): React.JSX.Element {
   const recipes = useGen((s) => s.recipes)
@@ -44,7 +86,7 @@ export function JobRow({ job, onOpen }: { job: GenJob; onOpen: (id: string) => v
           {job.status === 'done' ? `${recipe?.name ?? 'Done'}` : jobStatusText(job) + (job.status === 'running' && eta ? ` · ${formatEta(eta)} left` : '')}
         </div>
         {/* Waiting for a ComfyUI isn't progress: the bar starts once ComfyUI has the job. */}
-        {isActive(job) && (job.status === 'running' || job.promptId ? <ProgressBar value={pct} className="mt-1.5" /> : <div className="mt-1.5 h-[3px] rounded-full bg-white/10" />)}
+        {isActive(job) && (job.status === 'running' || job.promptId ? <ProgressBar value={pct} className="mt-1.5" /> : job.waiting === 'models' ? <JobModelsFix job={job} /> : <div className="mt-1.5 h-[3px] rounded-full bg-white/10" />)}
       </div>
       {isActive(job) && (
         <button onClick={() => void cancel(job.id)} className="grid size-6 place-items-center rounded-md text-fg-3 transition hover:bg-white/10 hover:text-fg" title="Cancel">
@@ -91,7 +133,9 @@ export function JobTray(): React.JSX.Element | null {
               ? `${recent.length} finished`
               : active.every((j) => j.status === 'queued' && j.waiting === 'comfy')
                 ? `${active.length} waiting for ComfyUI`
-                : `${active.length} generating`}
+                : active.every((j) => j.status === 'queued' && j.waiting === 'models')
+                  ? `${active.length} waiting for models`
+                  : `${active.length} generating`}
           </span>
           {running?.preview && !open && <img src={running.preview} className="size-7 rounded-md object-cover ring-1 ring-line" />}
           <ChevronDown className={cn('ml-auto size-3.5 text-fg-3 transition-transform duration-300', !open && 'rotate-180')} />

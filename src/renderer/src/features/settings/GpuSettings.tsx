@@ -17,6 +17,7 @@ import { useGen } from '@/stores/gen'
 import { useAppSettings, useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
 import { GpuMemoryPanel } from './GpuMemory'
+import { NodeModelNeeds, NodeModelsDialog } from './computers/NodeModels'
 
 type Work = GpuWorkload | 'text'
 
@@ -57,6 +58,7 @@ export function GpuSettings(): React.JSX.Element {
   const [text, setText] = useState<string[]>(settings.llama.off ?? [])
   const [applying, setApplying] = useState(false)
   const [logs, setLogs] = useState<{ id: string; lines: string[] } | null>(null)
+  const [modelsFor, setModelsFor] = useState<{ id: string; name: string } | null>(null)
   const compact = useCompact()
 
   useEffect(() => {
@@ -330,6 +332,22 @@ export function GpuSettings(): React.JSX.Element {
             </div>
           </div>
         )}
+        {/* Work that goes to a linked PC: are that work's models there? */}
+        {nodes
+          .filter((n) => n.state === 'online')
+          .map((n) => {
+            const keys = new Set(cols.filter((c) => c.node === n.id).map((c) => c.key))
+            const kinds = new Map<string, boolean>()
+            for (const p of plan) {
+              if (!keys.has(p.key)) continue
+              for (const w of p.work) {
+                if (w !== 'image' && w !== 'video' && w !== 'audio') continue
+                const a = draft.assign[w]
+                kinds.set(w, (kinds.get(w) ?? false) || (isNode(a) && a.node === n.id && cols.some((c) => same(c.target, a))))
+              }
+            }
+            return kinds.size ? <NodeModelNeeds key={n.id} nodeId={n.id} nodeName={n.name} kinds={[...kinds].map(([kind, pinned]) => ({ kind, pinned }))} onManage={() => setModelsFor({ id: n.id, name: n.name })} /> : null
+          })}
       </div>
 
       <div className="space-y-4 rounded-2xl border border-line p-4">
@@ -380,6 +398,7 @@ export function GpuSettings(): React.JSX.Element {
         </div>
       )}
 
+      <NodeModelsDialog node={modelsFor} onClose={() => setModelsFor(null)} />
       <Dialog open={!!logs} onOpenChange={(o) => !o && setLogs(null)} title={`${logs?.id ?? ''} · log`} width={820}>
         <pre className="selectable max-h-[60vh] overflow-auto p-5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-fg-2">{logs?.lines.join('\n') || 'No output yet.'}</pre>
       </Dialog>

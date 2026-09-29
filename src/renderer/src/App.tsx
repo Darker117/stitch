@@ -42,6 +42,8 @@ const StudioPage = lazyPage(() => import('@/features/characters/studio/StudioPag
 const GeneratePage = lazyPage(() => import('@/features/generate/GeneratePage'), 'GeneratePage')
 const StudioHome = lazyPage(() => import('@/features/studio/StudioHome'), 'StudioHome')
 const EditorPage = lazyPage(() => import('@/features/studio/EditorPage'), 'EditorPage')
+const MusicStudio = lazyPage(() => import('@/features/music/MusicStudio'), 'MusicStudio')
+const DawPage = lazyPage(() => import('@/features/music/daw/DawPage'), 'DawPage')
 const AssetsPage = lazyPage(() => import('@/features/assets/AssetsPage'), 'AssetsPage')
 const ProjectsPage = lazyPage(() => import('@/features/projects/ProjectsPage'), 'ProjectsPage')
 const ModelsPage = lazyPage(() => import('@/features/models/ModelsPage'), 'ModelsPage')
@@ -55,6 +57,8 @@ function groupKey(pathname: string): string {
   const parts = pathname.split('/').filter(Boolean)
   if (parts[0] === 'generate') return '/generate'
   if (parts[0] === 'chat') return '/'
+  // The music studio's views share one key (no page transition between them); its DAW is a page of its own.
+  if (parts[0] === 'studio' && parts[1] === 'music' && parts[2] === 'project') return '/studio/music/project'
   return '/' + parts.slice(0, 2).join('/')
 }
 
@@ -132,6 +136,8 @@ export const shellRoutes: RouteObject[] = [
   { path: '/characters/:id', element: <CharacterDetail /> },
   { path: '/generate/:kind', element: <GeneratePage /> },
   { path: '/studio', element: <StudioHome /> },
+  { path: '/studio/music/project/:id', element: <DawPage /> },
+  { path: '/studio/music/*', element: <MusicStudio /> },
   { path: '/studio/:id', element: <EditorPage /> },
   { path: '/assets', element: <AssetsPage /> },
   { path: '/projects', element: <ProjectsPage /> },

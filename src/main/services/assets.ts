@@ -5,6 +5,7 @@ import { promisify } from 'node:util'
 import { app, shell } from 'electron'
 import { nanoid } from 'nanoid'
 import type { AssetUse, MediaProbe } from '@shared/ipc'
+import type { DawTrack } from '@shared/music'
 import type { Asset, AssetKind, ID } from '@shared/types'
 import { handle } from '../ipc'
 import { getSettings } from '../settings'
@@ -175,6 +176,31 @@ export function assetUsage(): Map<ID, AssetUse[]> {
   }
   for (const p of db('projects').list()) add(p.coverAssetId, { kind: 'cover', label: `Cover of ${p.name}` })
   for (const k of db('skills').list()) add(k.coverAssetId, { kind: 'cover', label: `Cover of ${k.name}` })
+  // Music studio: songs (trashed ones can be restored), their stems and cover art, voices, playlists, DAW projects.
+  for (const s of db('songs').list()) {
+    const title = s.title || 'a song'
+    add(s.assetId, { kind: 'music', label: `Song “${title}”` })
+    add(s.coverAssetId, { kind: 'cover', label: `Cover of “${title}”` })
+    for (const stem of s.stems ?? []) add(stem.assetId, { kind: 'music', label: `Stems of “${title}”` })
+  }
+  for (const v of db('musicVoices').list()) {
+    add(v.sampleAssetId, { kind: 'voice', label: `Voice “${v.name}”` })
+    add(v.imageAssetId, { kind: 'cover', label: `Picture of the voice “${v.name}”` })
+  }
+  for (const p of db('playlists').list()) add(p.coverAssetId, { kind: 'cover', label: `Cover of the playlist “${p.name}”` })
+  const dawAssets = (name: string, tracks: DawTrack[] | undefined): void => {
+    for (const t of tracks ?? []) {
+      add(t.instrument?.sampleAssetId, { kind: 'music', label: `Studio project “${name}”` })
+      for (const c of [...t.clips, ...(t.takes ?? []).flatMap((k) => k.clips)]) {
+        add(c.assetId, { kind: 'music', label: `Studio project “${name}”` })
+        add(c.warp?.stretchedAssetId, { kind: 'music', label: `Studio project “${name}”` })
+      }
+    }
+  }
+  const projects = db('dawProjects').list()
+  for (const p of projects) dawAssets(p.name, p.tracks)
+  // Saved versions of a project restore their clips too.
+  for (const v of db('dawVersions').list()) dawAssets(projects.find((p) => p.id === v.projectId)?.name ?? v.snapshot.name, v.snapshot.tracks)
   return out
 }
 

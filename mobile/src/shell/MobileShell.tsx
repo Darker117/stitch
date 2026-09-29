@@ -140,10 +140,11 @@ function UploadPill(): React.JSX.Element {
 }
 
 /**
- * Detail screens (a character, a scenario, the composer, a project, the video editor) bring their own header
- * with a back button — like a pushed screen, they get the whole display without the app bars.
+ * Detail screens (a character, a scenario, the composer, a project, the video editor, a DAW project) bring their
+ * own header with a back button — like a pushed screen, they get the whole display without the app bars. The
+ * music studio's Create / Library / song pages are ordinary tab pages.
  */
-const DETAIL = /^\/(characters\/[^/]+|stories\/(scenario\/[^/]+|compose|new)|projects\/[^/]+|studio\/[^/]+)/
+const DETAIL = /^\/(characters\/[^/]+|stories\/(scenario\/[^/]+|compose|new)|projects\/[^/]+|studio\/music\/project\/[^/]+|studio\/(?!music(\/|$))[^/]+)/
 
 export function MobileShell({ onPair }: { onPair: () => void }): React.JSX.Element {
   const [drawer, setDrawer] = useState(false)

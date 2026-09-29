@@ -10,9 +10,11 @@ import { kindForPath, saveBytes } from '../assets'
 import type { ComfyClient, OutputFile } from './client'
 import { autoPickFlagged, recipeById, RECIPES, setFlaggedModels, type Models, type RecipeDef } from './recipes'
 import { cachedLibrary, listLocal } from '../models/library'
+import { MODEL_EXT as MODEL_FILE } from '../models/home'
 import { scanModelsDir } from './process'
 import { notifyFinished, updateTaskbar } from '../native'
 import { workflowForRecipe, workflowRecipes } from '../skills/workflows'
+import { musicJobChanged, musicJobDone } from './music-jobs'
 
 export interface Instance {
   connector: ComfyConnector
@@ -27,7 +29,7 @@ export interface Instance {
   version?: string
 }
 
-const MODEL_FOLDERS = ['diffusion_models', 'text_encoders', 'vae', 'loras', 'checkpoints', 'upscale_models']
+const MODEL_FOLDERS = ['diffusion_models', 'text_encoders', 'vae', 'loras', 'checkpoints', 'upscale_models', 'audio_encoders']
 const MAX_INFLIGHT = 2
 /** An accepted job whose ComfyUI stays offline this long can't finish any more (a restarted ComfyUI forgets its queue). */
 const OFFLINE_GRACE = 90_000
@@ -52,7 +54,7 @@ export function initJobs(instances: () => Instance[]): void {
       }
     }
     // What ComfyUI was doing belongs to the last session; the poller re-learns the rest.
-    if (j.phase || j.waiting) j = { ...j, phase: undefined, waiting: undefined }
+    if (j.phase || j.waiting) j = { ...j, phase: undefined, waiting: undefined, missing: undefined }
     if (Date.now() - j.createdAt < 3 * 24 * 3600 * 1000 || orphans.has(j.id)) jobs.set(j.id, j)
   }
   setInterval(() => void reconcile(), 3000)
@@ -173,7 +175,9 @@ export function recipeUnmet(r: RecipeDef, models: Models): RecipeDef['requires']
   return r.requires.filter((req) => {
     if (req.optional) return false
     const files = models[req.folder] ?? []
-    return !(req.name ? files.some((f) => f === req.name || f.endsWith('/' + req.name)) : files.some((f) => req.match!.test(f)))
+    if (req.name ? files.some((f) => f === req.name || f.endsWith('/' + req.name)) : files.some((f) => req.match!.test(f))) return false
+    // Also met by a bundle (e.g. ACE-Step's all-in-one checkpoint).
+    return !(req.or && (models[req.or.folder] ?? []).some((f) => req.or!.match.test(f)))
   })
 }
 
@@ -181,11 +185,42 @@ function checkRequirements(r: RecipeDef, models: Models): string[] {
   return recipeUnmet(r, models).map((q) => q.label)
 }
 
-/** Can this instance run the job's recipe with its own models? (Unknown model lists count as yes.) */
+/** Can this instance run the job's recipe — and the files the job picked — with its own models? (Unknown model lists count as yes.) */
 function capable(inst: Instance, job: GenJob): boolean {
   const r = recipeById(job.recipeId)
   if (!r || !Object.keys(inst.models).length) return true
-  return recipeUnmet(r, inst.models).length === 0
+  return recipeUnmet(r, inst.models).length === 0 && jobFiles(job).every((f) => listed(inst.models, f.folder, f.name))
+}
+
+const fileBase = (n: string): string => (n.split('/').pop() ?? n).toLowerCase()
+/** The instance's name for a file (it may keep it in another subfolder than this PC), if it has it. */
+function listed(models: Models, folder: string, name: string): string | undefined {
+  const list = models[folder] ?? []
+  return list.includes(name) ? name : list.find((n) => fileBase(n) === fileBase(name))
+}
+
+/** Model files a job names itself — a chosen checkpoint or VAE, LoRAs, an upscale model — besides its recipe's requirements. */
+export function jobFiles(job: Pick<GenJob, 'recipeId' | 'params'>): { folder: string; name: string }[] {
+  const r = recipeById(job.recipeId)
+  const out: { folder: string; name: string }[] = []
+  for (const spec of r?.params ?? []) {
+    const v = job.params[spec.key]
+    if ((spec.type === 'model' || spec.type === 'upscaler') && spec.folder && typeof v === 'string' && MODEL_FILE.test(v)) out.push({ folder: spec.folder, name: v })
+    else if (spec.type === 'lora' && typeof v === 'string' && v) out.push({ folder: spec.folder ?? 'loras', name: v })
+    else if (spec.type === 'loras' && Array.isArray(v)) {
+      for (const l of v as { name?: unknown; enabled?: unknown; strength?: unknown }[]) if (l && typeof l.name === 'string' && l.name && l.enabled !== false && l.strength !== 0) out.push({ folder: 'loras', name: l.name })
+    }
+  }
+  return out
+}
+
+/** Point the job's own file choices at the instance's names for them (a linked PC may use other subfolders). */
+function localizeFiles(recipe: RecipeDef, params: Record<string, unknown>, models: Models): void {
+  for (const spec of recipe.params) {
+    const v = params[spec.key]
+    if ((spec.type === 'model' || spec.type === 'upscaler' || spec.type === 'lora') && typeof v === 'string' && v) params[spec.key] = listed(models, spec.folder ?? 'loras', v) ?? v
+    else if (spec.type === 'loras' && Array.isArray(v)) params[spec.key] = v.map((l: { name?: unknown }) => (l && typeof l.name === 'string' ? { ...l, name: listed(models, 'loras', l.name) ?? l.name } : l))
+  }
 }
 
 let libraryScan: Promise<unknown> | null = null
@@ -217,6 +252,8 @@ function publish(job: GenJob, persist: boolean): void {
   if (persist) db('jobs').put({ ...job, preview: undefined }, true)
   emit('gen:job', job)
   updateTaskbar([...jobs.values()])
+  // Songs follow their render (rendering / error) even with the music studio closed.
+  if (job.origin?.type === 'music' && prev?.status !== job.status) musicJobChanged(job)
   if (job.status === 'done' || job.status === 'error' || job.status === 'canceled') {
     for (const w of waiters.get(job.id) ?? []) w(job)
     waiters.delete(job.id)
@@ -262,6 +299,14 @@ export function submit(req: GenRequest): GenJob[] {
   return created
 }
 
+/** Run a queued job on this PC's ComfyUI instead of the linked PC the GPU layout sends it to. */
+export function runHere(id: string): void {
+  const j = jobs.get(id)
+  if (!j || j.status !== 'queued' || j.promptId) return
+  update(id, { here: true, pin: undefined, waiting: undefined, missing: undefined })
+  pump()
+}
+
 export function listJobs(): GenJob[] {
   return [...jobs.values()].sort((a, b) => b.createdAt - a.createdAt).slice(0, 300)
 }
@@ -302,6 +347,8 @@ export async function cancel(id: string): Promise<void> {
 
 function eligible(inst: Instance, job: GenJob): boolean {
   if (!inst.online || !inst.connector.enabled) return false
+  // "Run on this PC" (a linked PC lacked the files): any ComfyUI here, whatever the GPU layout says.
+  if (job.here) return !inst.connector.node
   const roles = inst.connector.roles
   return !roles.length || roles.includes(job.kind)
 }
@@ -317,21 +364,29 @@ export function pump(): void {
   try {
     const queued = [...jobs.values()].filter((j) => j.status === 'queued' && !j.promptId).sort((a, b) => a.createdAt - b.createdAt)
     for (const job of queued) {
-      // Instances (e.g. a linked node) that lack the recipe's models only get the job when none has them —
-      // then ComfyUI's own error explains what's missing.
+      // Instances that lack the recipe's models only get the job when none has them — then ComfyUI's own
+      // error explains what's missing. A linked PC's ComfyUI never does: the job waits and says which files
+      // aren't there (cluster/models.ts offers to copy or download them, or to run it on this PC).
       const eligibleNow = getInstances().filter((i) => eligible(i, job))
       // Pinned by an automated flow (services/flows): that instance only, while it's online.
       const pool = job.pin && eligibleNow.some((i) => i.connector.id === job.pin) ? eligibleNow.filter((i) => i.connector.id === job.pin) : eligibleNow
       const withModels = pool.filter((i) => capable(i, job))
-      const candidates = (withModels.length ? withModels : pool)
+      const usable = withModels.length ? withModels : pool.filter((i) => !i.connector.node)
+      const candidates = usable
         .map((i) => ({ i, load: inflight.get(i.connector.id)?.size ?? 0 }))
         .filter((c) => c.load < MAX_INFLIGHT)
         .sort((a, b) => a.load - b.load || (b.i.vramFree ?? 0) - (a.i.vramFree ?? 0))
       const target = candidates[0]?.i
       if (!target) {
-        // Say why it waits: no ComfyUI that can run it is online, or they're all busy.
-        const waiting = eligibleNow.length ? 'busy' : 'comfy'
-        if (job.waiting !== waiting) update(job.id, { waiting })
+        // Say why it waits: a linked PC lacks its files, no ComfyUI that can run it is online, or they're all busy.
+        const lacking = !usable.length ? pool.find((i) => i.connector.node) : undefined
+        const recipe = lacking ? recipeById(job.recipeId) : undefined
+        const missing =
+          lacking && recipe
+            ? { connectorId: lacking.connector.id, files: [...recipeUnmet(recipe, lacking.models).map((q) => q.name ?? q.label), ...jobFiles(job).filter((f) => !listed(lacking.models, f.folder, f.name)).map((f) => f.name.split('/').pop()!)] }
+            : undefined
+        const waiting = missing ? 'models' : eligibleNow.length ? 'busy' : 'comfy'
+        if (job.waiting !== waiting || JSON.stringify(job.missing) !== JSON.stringify(missing)) update(job.id, { waiting, missing })
         continue
       }
       const set = inflight.get(target.connector.id) ?? new Set()
@@ -378,8 +433,8 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
   }
   const recipe = recipeById(job.recipeId)!
   const params: Record<string, unknown> = { ...job.params }
-  // Image recipes: pick random seeds here and remember them, so a result can be reproduced ("reuse seed").
-  if (recipe.kind === 'image') {
+  // Image and music recipes: pick random seeds here and remember them, so a result can be reproduced ("reuse seed").
+  if (recipe.kind === 'image' || recipe.kind === 'audio') {
     const seeds: Record<string, number> = {}
     for (const spec of recipe.params) {
       if (spec.type !== 'seed') continue
@@ -391,6 +446,11 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
   }
   for (const spec of recipe.params) {
     const v = params[spec.key]
+    // Audio inputs bring their length (music recipes size extends and covers by it).
+    if (spec.type === 'audio' && typeof v === 'string' && v && !isAbsolute(v) && params[`${spec.key}Seconds`] === undefined) {
+      const seconds = db('assets').get(v)?.duration
+      if (seconds) params[`${spec.key}Seconds`] = seconds
+    }
     if (spec.type === 'image' || spec.type === 'mask' || spec.type === 'audio' || spec.type === 'video') params[spec.key] = await resolveMedia(inst, v)
     if (spec.type === 'images' || spec.type === 'audios') {
       const arr = Array.isArray(v) ? v : v ? [v] : []
@@ -403,12 +463,13 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
     }
   }
   await refreshModels(inst)
+  localizeFiles(recipe, params, inst.models)
   return recipe.build(params, inst.models).nodes
 }
 
 async function dispatch(job: GenJob, inst: Instance): Promise<void> {
   try {
-    update(job.id, { connectorId: inst.connector.id, waiting: undefined })
+    update(job.id, { connectorId: inst.connector.id, waiting: undefined, missing: undefined })
     const graph = await buildGraph(job, inst)
     const promptId = await inst.client.queuePrompt(graph)
     graphs.set(promptId, Object.fromEntries(Object.entries(graph).map(([id, n]) => [id, { type: n.class_type, title: (n as { _meta?: { title?: string } })._meta?.title }])))
@@ -561,7 +622,7 @@ async function finalize(job: GenJob, inst: Instance): Promise<void> {
     }
     finishInflight(job)
     if (!assets.length) throw new Error('ComfyUI finished but produced no files')
-    const done = update(job.id, { status: 'done', outputs: assets.map((a) => a.id), finishedAt: Date.now(), preview: undefined, progress: undefined, phase: undefined }, true)
+    const done = update(job.id, { status: 'done', outputs: assets.map((a) => a.id), finishedAt: Date.now(), preview: undefined, progress: undefined, phase: undefined, error: undefined }, true)
     if (done) runHooks(done, assets)
   } catch (err) {
     finishInflight(job)
@@ -577,6 +638,10 @@ async function finalize(job: GenJob, inst: Instance): Promise<void> {
 function runHooks(job: GenJob, assets: Asset[]): void {
   const o = job.origin
   if (!o || !assets.length) return
+  if (o.type === 'music') {
+    musicJobDone(job, assets)
+    return
+  }
   if (o.type === 'character' && o.sub) {
     const c = db('characters').get(o.id)
     if (c) {

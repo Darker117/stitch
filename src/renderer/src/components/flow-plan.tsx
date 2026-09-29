@@ -6,7 +6,7 @@
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AnimatePresence, motion } from 'motion/react'
-import { AlertTriangle, ArrowLeftRight, ChevronDown, Clapperboard, Eraser, ImageIcon, MessageSquareText, Mic2, Server, Wand2 } from 'lucide-react'
+import { AlertTriangle, ArrowLeftRight, ChevronDown, Clapperboard, Eraser, ImageIcon, MessageSquareText, Mic2, Music, Server, Wand2 } from 'lucide-react'
 import { create } from 'zustand'
 import type { FlowAction, FlowImagePlan, FlowPlan } from '@shared/flows'
 import { cn, formatBytes } from '@/lib/utils'
@@ -15,7 +15,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/overlay'
 
-const PHASE: Record<FlowAction['phase'], string> = { start: 'Now', text: 'Before the text steps', images: 'Before the images', video: 'Before the clips', voice: 'Before the voice' }
+const PHASE: Record<FlowAction['phase'], string> = { start: 'Now', text: 'Before the text steps', images: 'Before the images', video: 'Before the clips', voice: 'Before the voice', audio: 'Before the music' }
 
 function Row({ icon, title, name, where, reason, badges }: { icon: React.ReactNode; title: string; name: string; where?: string; reason?: string; badges?: React.ReactNode }): React.JSX.Element {
   return (
@@ -78,15 +78,16 @@ export function FlowPlanView({ plan, className }: { plan: FlowPlan; className?: 
         {plan.image && imageRow('Images', <ImageIcon />, plan.image)}
         {plan.edit && plan.edit.recipeId !== plan.image?.recipeId && imageRow(plan.image ? 'Edits & sheets' : 'Images', <Wand2 />, plan.edit)}
         {plan.video && imageRow('Clips', <Clapperboard />, plan.video)}
+        {plan.audio && imageRow('Music', <Music />, plan.audio)}
         {plan.voice && <Row icon={<Mic2 />} title="Voice" name="Stitch Voice" where={plan.voice.where} reason={plan.voice.reason} />}
-        {!plan.text && !plan.image && !plan.edit && !plan.video && !plan.voice && <div className="px-3.5 py-3 text-[12.5px] text-fg-3">Nothing to load for this.</div>}
+        {!plan.text && !plan.image && !plan.edit && !plan.video && !plan.voice && !plan.audio && <div className="px-3.5 py-3 text-[12.5px] text-fg-3">Nothing to load for this.</div>}
       </motion.div>
 
       {plan.sequence && (
         <div className="flex items-start gap-2 rounded-xl border border-line bg-white/[0.02] px-3 py-2.5 text-[12px] text-fg-2">
           <ArrowLeftRight className="mt-0.5 size-3.5 shrink-0 text-accent" />
           <span>
-            Takes turns: {plan.sequence.map((p) => (p === 'images' ? 'images' : p === 'video' ? 'clips' : p)).join(' ↔ ')} share a GPU, so one waits for the other’s steps to finish.
+            Takes turns: {plan.sequence.map((p) => (p === 'images' ? 'images' : p === 'video' ? 'clips' : p === 'audio' ? 'music' : p)).join(' ↔ ')} share a GPU, so one waits for the other’s steps to finish.
           </span>
         </div>
       )}

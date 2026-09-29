@@ -297,8 +297,9 @@ export interface Asset {
   /**
    * Where it was made from, e.g. an adventure turn. `sub: 'cover'` on a scenario/adventure sets its cover.
    * `generate` = the Generate page (id = its tab kind): only those jobs show in its feed.
+   * `music` = a song (id = Song id; `sub: 'cover-art'` = its cover art); `daw` = a DAW project (id = DawProject id).
    */
-  origin?: { type: 'adventure' | 'scenario' | 'character' | 'chat' | 'studio' | 'timeline' | 'flow' | 'generate'; id: ID; sub?: ID }
+  origin?: { type: 'adventure' | 'scenario' | 'character' | 'chat' | 'studio' | 'timeline' | 'flow' | 'generate' | 'music' | 'daw'; id: ID; sub?: ID }
   /**
    * Deleted from the library while still in use (profile avatar, a character, a cover…): left out of
    * `useCollection('assets')` lists but still found by id, so what uses it keeps working. Main drops it
@@ -428,8 +429,15 @@ export interface GenJob {
   characterIds?: ID[]
   /** Seeds actually used, by param key (random ones resolved when the job was handed to ComfyUI). */
   seeds?: Record<string, number>
-  /** Queued and not handed to ComfyUI yet because none that can run it is online ('comfy') or all are busy ('busy'). */
-  waiting?: 'comfy' | 'busy'
+  /**
+   * Queued and not handed to ComfyUI yet because none that can run it is online ('comfy'), all are busy ('busy'),
+   * or the linked PC it goes to lacks the recipe's files ('models', see `missing`).
+   */
+  waiting?: 'comfy' | 'busy' | 'models'
+  /** waiting 'models': the linked PC's ComfyUI (connector) and the files it lacks (`cluster:fixJob` copies / downloads them). */
+  missing?: { connectorId: ID; files: string[] }
+  /** "Run on this PC": any ComfyUI on this PC takes it, whatever the GPU layout says. */
+  here?: boolean
   /** What ComfyUI reports it is doing for this job right now ("Loading models…", "Hires. fix"…). */
   phase?: string
   /** Pinned to this ComfyUI instance by an automated flow (GenRequest.connectorId); it waits for it while it's online. */
@@ -1368,6 +1376,14 @@ export type CollectionName =
   | 'jobs'
   | 'scripts'
   | 'flows'
+  | 'songs'
+  | 'musicSpaces'
+  | 'playlists'
+  | 'musicVoices'
+  | 'musicSaved'
+  | 'dawProjects'
+  | 'dawVersions'
+  | 'dawPlugins'
 
 export interface CollectionMap {
   connectors: Connector
@@ -1382,6 +1398,14 @@ export interface CollectionMap {
   jobs: GenJob
   scripts: StoryScript
   flows: CharacterFlow
+  songs: import('./music').Song
+  musicSpaces: import('./music').MusicWorkspace
+  playlists: import('./music').Playlist
+  musicVoices: import('./music').MusicVoice
+  musicSaved: import('./music').MusicSaved
+  dawProjects: import('./music').DawProject
+  dawVersions: import('./music').DawVersion
+  dawPlugins: import('./music').DawPlugin
 }
 
 export interface DbChange {

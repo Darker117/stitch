@@ -17,6 +17,11 @@
 // the images that share its GPU). Whatever still doesn't fit runs partly from RAM — slow, and the plan
 // says so. A GPU for text other than where LM Studio would put it goes through Stitch's llama.cpp engine
 // loading the same GGUF: the only engine that can pick one.
+//
+// Music and sounds (`needs.audio`, phase 'audio') are ComfyUI renders too: the user's music model, else ACE-Step →
+// YuE2 → MiniMax Music for songs and Stable Audio for sounds (one already loaded first), placed on the instance
+// that costs least; on a GPU it shares with the flow's text model the two take turns (text first), and idle
+// holders there make room.
 import type { AutomationSettings, FlowAction, FlowDeviceView, FlowImageNeed, FlowImagePlan, FlowPhase, FlowPlan, FlowRequest, FlowTextPlan, FlowVoicePlan, ImageStyle, LlmRef } from '@shared/flows'
 import { imageIntent, intentLabel } from '@shared/flows'
 import type { GenKind, LlmKind } from '@shared/types'
@@ -242,7 +247,7 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
     return v
   }
   const hwText = needs.text ? hw(cfg.text, 'Text', true) : 'auto'
-  const hwImages = needs.image || needs.edit || needs.video ? hw(cfg.images, 'Images', false) : 'auto'
+  const hwImages = needs.image || needs.edit || needs.video || needs.audio ? hw(cfg.images, 'Images', false) : 'auto'
   const hwVoice = needs.voice ? hw(cfg.voice, 'Voice', true, true) : 'auto'
 
   // ── Images: recipe choice by intent ──
@@ -789,12 +794,92 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
         reason: [why, pick.loaded ? 'already loaded' : ''].filter(Boolean).join(' · ')
       }
       const vdev = pick.inst?.device
-      if (pick.lack > 0 && vdev && to && !(tn?.keep && !to.swapped) && ((to.demand[vdev] ?? 0) > 0 || (to.kind === 'loaded' && (to.holds[vdev] ?? 0) > 0))) {
+      // Taking turns only with a model Stitch may release: not one kept outside the flow, not the user's own after they said keep it.
+      const vUser = to?.kind === 'loaded' && !!to.holder?.user
+      if (pick.lack > 0 && vdev && to && !(tn?.keep && !to.swapped) && (!vUser || (!denied && cfg.makeRoom)) && ((to.demand[vdev] ?? 0) > 0 || (to.kind === 'loaded' && (to.holds[vdev] ?? 0) > 0))) {
         for (const p of ['text', 'video'] as FlowPhase[]) if (!sequence.includes(p)) sequence.push(p)
         actions.push(act({ kind: 'text-release', phase: 'video', target: to.kind === 'pin' ? 'llamacpp' : to.m.connectorId, model: to.kind === 'pin' ? to.m.path : to.m.model, devices: [vdev], label: `Release ${to.m.name} before the clips on ${where(vdev)}`, ask: to.kind === 'loaded' && !!to.holder?.user && !cfg.unloadUserModels }))
         notes.push(`Text and clips take turns on ${where(vdev)}.`)
       } else if (pick.lack > 0) notes.push(`${r.name} needs about ${gb(r.need)} — ${vdev ? where(vdev) : 'the GPU'} is short by ${gb(pick.lack)}, so ComfyUI swaps parts to RAM (slow).`)
       add(vdev, pick.loaded ? 0 : r.need)
+    }
+  }
+
+  // ── Audio (music / sounds) ──
+  let audio: FlowImagePlan | undefined
+  if (needs.audio) {
+    const na = needs.audio
+    const music = recipes.filter((x) => x.kind === 'audio')
+    let r = na.recipeId ? music.find((x) => x.id === na.recipeId) : undefined
+    let why = r ? 'your choice' : ''
+    if (r && !r.available) notes.push(`${r.name} (your choice) isn't ready — missing models, or ComfyUI is off.`)
+    if (!r) {
+      const order = na.sound ? ['stable-audio-sfx'] : ['ace-step-music', 'yue2-music', 'minimax-music3']
+      const ready = order.map((id) => music.find((x) => x.id === id && x.available)).filter((x): x is SnapRecipe => !!x)
+      const loadedOne = cfg.preferLoaded ? ready.find((x) => snap.comfy.some((c) => c.online && isLoaded(c, x, undefined))) : undefined
+      r = loadedOne ?? ready[0]
+      why = !r ? '' : loadedOne ? `${r.family} is already loaded` : na.sound ? 'sounds → Stable Audio' : `songs → ${r.family}`
+    }
+    if (!r) notes.push(na.sound ? 'No sound model is ready — install Stable Audio 3 under Models.' : 'No music model is ready — install ACE-Step 1.5 (or YuE2, MiniMax Music 3) under Models.')
+    else {
+      const rec = r
+      const count = Math.max(1, na.count ?? 1)
+      const insts = pinnedInst(eligible('audio'))
+      // Memory the flow's own text model gives back on a device when it's released before the music.
+      const textThere = (k: string | undefined): number => (!k || !to || (tn?.keep && !to.swapped) ? 0 : (to.demand[k] ?? 0) + (to.kind === 'loaded' ? (to.holds[k] ?? 0) : 0))
+      // Idle holders on a device the music may push out (never the instance itself, the text model or the images' ComfyUI).
+      const idle = (k: string, inst: SnapComfy | undefined): { h: SnapHolder; bytes: number; cost: number; ask: boolean }[] =>
+        holders
+          .filter((h) => (h.on[k] ?? 0) > 256 * MB && h.id !== `comfy:${inst?.connectorId}` && h.id !== to?.holder?.id && !(h.kind === 'llama' && to?.kind === 'pin') && h.id !== `comfy:${vo?.inst?.connectorId}`)
+          .map((h) => ({ h, bytes: h.on[k], ...(freeCost(h, h.on[k]) ?? { cost: Infinity, ask: false }) }))
+          .filter((x) => Number.isFinite(x.cost))
+          .sort((a, b) => a.cost / (a.bytes / GB) - b.cost / (b.bytes / GB))
+      const scored = (insts.length ? insts : [undefined]).map((inst) => {
+        const loaded = isLoaded(inst, rec, na.model)
+        const capable = !inst?.capable || inst.capable.includes(rec.id)
+        const k = inst?.device
+        const room = k && dev(k) ? roomOn(k) + (loaded ? 0 : inst!.reserved) : Infinity
+        const lack = loaded ? 0 : Math.max(0, rec.need + MARGIN - room)
+        const turns = Math.min(lack, textThere(k))
+        const reclaim = k && lack > turns ? idle(k, inst).reduce((n, x) => n + x.bytes, 0) : 0
+        const short = Math.max(0, lack - turns - reclaim)
+        const cost = (loaded ? 0 : rec.need / LOAD_RATE) + (inst?.busy ?? 0) * 30 + (capable ? 0 : 60) + (turns > 0 ? 6 : 0) + (lack > turns ? 4 : 0) + (short / GB) * 12 + (inst?.node ? 3 : 0) + (rec.estSeconds * count) / 10
+        return { inst, loaded, lack, turns, cost }
+      })
+      scored.sort((a, b) => a.cost - b.cost)
+      const pick = scored[0]
+      const k = pick.inst?.device
+      audio = {
+        recipeId: rec.id,
+        recipeName: rec.name,
+        family: rec.family,
+        model: na.model,
+        connectorId: pick.inst?.connectorId,
+        device: k,
+        where: k ? where(k) : (pick.inst?.name ?? 'the first free ComfyUI'),
+        loaded: pick.loaded,
+        bytes: rec.need,
+        reason: [why, pick.loaded ? 'already loaded' : ''].filter(Boolean).join(' · ')
+      }
+      let lack = pick.lack
+      const aUser = to?.kind === 'loaded' && !!to.holder?.user
+      if (lack > 0 && k && to && pick.turns > 0 && !(tn?.keep && !to.swapped) && (!aUser || (!denied && cfg.makeRoom))) {
+        // Taking turns: the text steps (lyrics, style) first, their model released before the music.
+        for (const p of ['text', 'audio'] as FlowPhase[]) if (!sequence.includes(p)) sequence.push(p)
+        actions.push(act({ kind: 'text-release', phase: 'audio', target: to.kind === 'pin' ? 'llamacpp' : to.m.connectorId, model: to.kind === 'pin' ? to.m.path : to.m.model, devices: [k], label: `Release ${to.m.name} before the music on ${where(k)}`, bytes: pick.turns, ask: to.kind === 'loaded' && !!to.holder?.user && !cfg.unloadUserModels }))
+        notes.push(`Text and music take turns on ${where(k)}: the lyrics are written first, then ${to.m.name} is released for the music.`)
+        lack -= pick.turns
+      }
+      if (lack > 0 && k && cfg.makeRoom) {
+        for (const x of idle(k, pick.inst)) {
+          if (lack <= 0) break
+          actions.push(freeAction(x.h, 'audio', sum(x.h.on), x.ask))
+          lack -= x.bytes
+        }
+      }
+      if (lack > 0) notes.push(`${rec.name} needs about ${gb(rec.need)} — ${k ? where(k) : 'the GPU'} is short by ${gb(lack)}, so ComfyUI swaps parts to RAM (slow).${cfg.makeRoom ? '' : ' Turn on “Make room automatically” in Settings → Automations.'}`)
+      if (!pick.inst) notes.push('ComfyUI isn’t running — the music waits for it (Settings → GPUs, or start your own ComfyUI).')
+      add(k, pick.loaded ? 0 : rec.need)
     }
   }
 
@@ -861,6 +946,7 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
   if (image) parts.push(`Images · ${image.recipeName} on ${image.where}`)
   if (edit && edit.recipeId !== image?.recipeId) parts.push(`${image ? 'Edits' : 'Images'} · ${edit.recipeName}${image ? '' : ` on ${edit.where}`}`)
   if (video) parts.push(`Clips · ${video.recipeName} on ${video.where}`)
+  if (audio) parts.push(`Music · ${audio.recipeName} on ${audio.where}`)
   if (voice) parts.push(`Voice · ${voice.where}`)
   const frees = unique.filter((a) => a.kind !== 'llama-pin' && a.kind !== 'voice-device')
   if (frees.length) parts.push(`${frees.length} step${frees.length === 1 ? '' : 's'} to make room`)
@@ -874,6 +960,7 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
     edit,
     video,
     voice,
+    audio,
     actions: unique,
     sequence: sequence.length ? sequence : undefined,
     devices,

@@ -26,6 +26,12 @@ export interface AutomationSettings {
   preferLoaded: boolean
   /** Show the plan and wait for Run before starting (off = a short note). */
   showPlan: boolean
+  /**
+   * Music generation (the music studio's Create, its Remix / Edit AI actions, the DAW's Studio Agent) plans
+   * and places models like other automations only when this is on — off by default; the switch lives in
+   * the music studio and Settings → Automations. Off = renders go straight to the queue, no plan.
+   */
+  music: boolean
 }
 
 export const AUTOMATION_DEFAULTS: AutomationSettings = {
@@ -35,7 +41,8 @@ export const AUTOMATION_DEFAULTS: AutomationSettings = {
   makeRoom: true,
   unloadUserModels: false,
   preferLoaded: true,
-  showPlan: false
+  showPlan: false,
+  music: false
 }
 
 export function automationOf(s: Pick<AppSettings, 'automation'> | null | undefined): AutomationSettings {
@@ -45,7 +52,7 @@ export function automationOf(s: Pick<AppSettings, 'automation'> | null | undefin
 // ─── What a flow needs ───────────────────────────────────────────────────────
 
 /** Parts of a flow that run one after another when they must share a GPU. */
-export type FlowPhase = 'text' | 'images' | 'video' | 'voice'
+export type FlowPhase = 'text' | 'images' | 'video' | 'voice' | 'audio'
 
 /** extract = structure / JSON / tags (small and fast is fine); creative = writing; plan = long reasoning. */
 export type TextPurpose = 'extract' | 'creative' | 'plan'
@@ -103,6 +110,17 @@ export interface FlowVoiceNeed {
   design?: boolean
 }
 
+/** Music / sound renders (ACE-Step, YuE2, MiniMax Music, Stable Audio) — phase 'audio'. */
+export interface FlowAudioNeed {
+  /** The user's explicit recipe (a music model): always used, only its placement is planned. */
+  recipeId?: string
+  model?: string
+  /** Renders in the flow (variations). */
+  count?: number
+  /** Sounds (effects, loops, one-shots) rather than songs: Stable Audio when nothing is chosen. */
+  sound?: boolean
+}
+
 export interface FlowNeeds {
   text?: FlowTextNeed
   /** Text-to-image renders (portraits, stills). */
@@ -111,6 +129,7 @@ export interface FlowNeeds {
   edit?: FlowImageNeed
   video?: FlowVideoNeed
   voice?: FlowVoiceNeed
+  audio?: FlowAudioNeed
 }
 
 export interface FlowRequest {
@@ -220,6 +239,8 @@ export interface FlowPlan {
   edit?: FlowImagePlan
   video?: FlowImagePlan
   voice?: FlowVoicePlan
+  /** Music / sound renders (`needs.audio`). */
+  audio?: FlowImagePlan
   actions: FlowAction[]
   /** Phases that share a GPU and so never overlap (each waits for the other's steps to finish). */
   sequence?: FlowPhase[]

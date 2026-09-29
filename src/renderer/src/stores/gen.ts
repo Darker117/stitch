@@ -99,6 +99,12 @@ export function jobStatusText(j: GenJob): string {
     case 'queued':
       if (j.promptId) return 'In ComfyUI’s queue'
       if (j.waiting === 'comfy') return 'Waiting for ComfyUI'
+      if (j.waiting === 'models') {
+        // A linked PC's ComfyUI lacks the recipe's files (cluster:fixJob copies / downloads them there).
+        const pc = useGen.getState().comfy.find((c) => c.connectorId === j.missing?.connectorId)?.node?.name ?? 'the linked PC'
+        const files = j.missing?.files ?? []
+        return files.length === 1 ? `${files[0]} isn’t on ${pc}` : files.length ? `${files[0]} and ${files.length - 1} more aren’t on ${pc}` : `Waiting for models on ${pc}`
+      }
       return 'Queued'
     case 'running':
       // Phone renders report their own steps; before the first one the phone loads its model.

@@ -20,21 +20,36 @@ const f = (folder: string, repo: string, path: string, size: number, sha256: str
 
 const ACE = 'Comfy-Org/ace_step_1.5_ComfyUI_files'
 const SA3 = 'Comfy-Org/stable-audio-3'
+const MMM3 = 'Comfy-Org/MiniMax-Music-3'
 const H3 = 'Comfy-Org/MiniMax-H3'
 
 const F = {
-  // ACE-Step 1.5 (Apache-2.0 repackage of ACE-Step/Ace-Step1.5, MIT)
+  // ACE-Step 1.5 (Apache-2.0 repackage of ACE-Step/Ace-Step1.5, MIT; sizes / hashes from the Hub API 2026-09-28)
   aceXlTurbo: f('diffusion_models', ACE, 'split_files/diffusion_models/acestep_v1.5_xl_turbo_bf16.safetensors', 9974719892, '86a1afb0a1f711f0e3304ff65d874df3ae6783db683dcf982513fb9b6d14ae71'),
+  aceXlSft: f('diffusion_models', ACE, 'split_files/diffusion_models/acestep_v1.5_xl_sft_bf16.safetensors', 9974719930, '3c05ae268353b3540fb1fd7db4fd77ffbda9802ec641b624e15648e030ecf3ce'),
+  aceXlBase: f('diffusion_models', ACE, 'split_files/diffusion_models/acestep_v1.5_xl_base_bf16.safetensors', 9974719930, '56bf816fc9a69a5f45635e867b2ad742e1e648eb51fadb7d124cb8332d2e0940'),
   aceTurbo: f('diffusion_models', ACE, 'split_files/diffusion_models/acestep_v1.5_turbo.safetensors', 4787825604, '3f6e0797fad420a39bd33979eb6e840e30989e34a3794e843d23b60ec6e422d7'),
+  aceBase: f('diffusion_models', ACE, 'split_files/diffusion_models/acestep_v1.5_base.safetensors', 4787825604, '4177f600501a6d4bd81cadaa0abac557ffd15c54e5c8cb52053cdb24a0844d6b'),
+  aceAio: f('checkpoints', ACE, 'checkpoints/ace_step_1.5_turbo_aio.safetensors', 10025478736, '67b0f43aa5c51c840bd0228e6a935d8ff416ec87e5df2fc0637da17a561252bc'),
   ace06: f('text_encoders', ACE, 'split_files/text_encoders/qwen_0.6b_ace15.safetensors', 1191588248, 'fd4590c82153b8ddb67e15a2e7aaa8afa8b83a858c8a9b82a4831063156aa7a7'),
+  ace17b: f('text_encoders', ACE, 'split_files/text_encoders/qwen_1.7b_ace15.safetensors', 3708523360, 'ed63e9247d1f55f3ace04fa11e95b085fc82d459c82c5626f0b2e37b91ebd710'),
   ace4b: f('text_encoders', ACE, 'split_files/text_encoders/qwen_4b_ace15.safetensors', 8379154232, 'ffe5ffb855086c2ab55e467e9859fb01894781020a0376484dd19de166b79873'),
   aceVae: f('vae', ACE, 'split_files/vae/ace_1.5_vae.safetensors', 337431732, '6de92e3a862acd287e08b024ac90f0783a8635451b728721a33ff03565bcb2bb'),
   // YuE2 (m-a-p/YuE2-3B repackaged by Comfy-Org: model + lyrics encoder + audio VAE in one checkpoint; CC BY-NC 4.0)
   yue2Int8: f('checkpoints', 'Comfy-Org/YuE2', 'checkpoints/yue2_3b_int8_convrot.safetensors', 3960938800, '96fe199377309001ed8cd26a944baeee8cc31a20ba7c36d1d3c0a7e1f4149db6'),
   yue2Bf16: f('checkpoints', 'Comfy-Org/YuE2', 'checkpoints/yue2_3b_bf16.safetensors', 7799983228, '33765adbf9813c9a50318218760b2fd819a319862460a04884607581961c6fee'),
+  // SheetSage2 (m-a-p): transcribes a song's melody (and chords) to ABC for YuE2 covers
+  sheetSage: f('audio_encoders', 'Comfy-Org/YuE2', 'audio_encoders/sheetsage2_bf16.safetensors', 1386868122, '5fd960ce3df281e3f3a889d174584d88f96247711480cf96377b12d7e8b6adc5'),
+  // MiniMax Music 3 (Apache-2.0 repackage of MiniMaxAI/MiniMax-Music3)
+  mmm3Int8: f('diffusion_models', MMM3, 'diffusion_models/minimax_music3_dit_int8_convrot.safetensors', 2502161682, 'd6b959633e69899f99f3a92d6741c0fe79f26958a30811e50e372ef978b24d5f'),
+  mmm3Fp16: f('diffusion_models', MMM3, 'diffusion_models/minimax_music3_dit_fp16.safetensors', 4914197682, '45494a2b6b69af115902ff28eaf54118d19067aa54da01000f3e3efce7ba0e34'),
+  mmm3Te: f('text_encoders', MMM3, 'text_encoders/minimax_music3_text_encoder_pruned_int8_convrot.safetensors', 9196611886, '010b7416d2336a08c711bc22ee65849c9623069ddb7d89bec011a75699e52014'),
+  mmm3Vae: f('vae', MMM3, 'vae/minimax_music3_dav.safetensors', 216696128, '2a32155b769be01445fcc2a8663b910fc9e1751e18dc1c3ec528064512d9ef0c'),
   // Stable Audio 3 (ungated Comfy-Org repackage; stabilityai/stable-audio-3-medium itself is gated)
   sa3Medium: f('checkpoints', SA3, 'checkpoints/stable_audio_3_medium.safetensors', 9222116660, '48d9c65e290e7bcd5194e0633bfc2424a59ee9683f5c2d58762d997b7d8ce0b5'),
+  sa3MediumBase: f('checkpoints', SA3, 'checkpoints/stable_audio_3_medium_base.safetensors', 9222116660, 'c443fcc4d491475064cd0ff3eb92459b1e5f5060e86d96d016f048e528e24195'),
   sa3SmallSfx: f('checkpoints', SA3, 'checkpoints/stable_audio_3_small_sfx.safetensors', 2270384940, 'ed9cf1b6172f1a8c2921a9560c21109ff3239524563ced9dce6dcdef41e2f515'),
+  sa3SmallMusic: f('checkpoints', SA3, 'checkpoints/stable_audio_3_small_music.safetensors', 2270384940, 'da85866b11b01d0694d990785f6abbd79c8064df1b0e6f8aea52935e0ef84b64'),
   t5gemma: f('text_encoders', SA3, 'text_encoders/t5gemma_b_b_ul2.safetensors', 1187264003, '1e1eba25be8872edb0d3c6335c6658fd6388e7b14b60da6e454e404cfcd8150e'),
   // Krea 2
   krea2Turbo: f('diffusion_models', 'Comfy-Org/Krea-2', 'diffusion_models/krea2_turbo_int8_convrot.safetensors', 13492686496, '8e4eeda70dd5037ab1ba2bef6b417f9f901e26093117cf397f741fc1fdaaf3f1'),
@@ -73,54 +88,126 @@ const F = {
 /** First entry listing a recipe is its default; later ones are alternatives. */
 export const CATALOG: CatalogEntry[] = [
   {
+    id: 'ace-step-1.5-turbo',
+    name: 'ACE-Step 1.5 Turbo',
+    description: 'Fast songs with vocals in 8 steps: the 2B turbo model, the 0.6B text encoder, the 1.7B song planner and the audio VAE. About 10 GB.',
+    recipes: ['ace-step-music'],
+    files: [F.aceTurbo, F.ace06, F.ace17b, F.aceVae],
+    license: 'MIT / Apache-2.0',
+    url: `https://huggingface.co/${ACE}`
+  },
+  {
     id: 'ace-step-1.5-xl-turbo',
     name: 'ACE-Step 1.5 XL Turbo',
-    description: 'Best-quality ACE-Step 1.5 songs in 8 steps: XL turbo model, both ACE text encoders and the audio VAE.',
+    description: 'The XL turbo model with the 4B song planner — richer songs in 8 steps, about 20 GB.',
     recipes: ['ace-step-music'],
     files: [F.aceXlTurbo, F.ace06, F.ace4b, F.aceVae],
     license: 'MIT / Apache-2.0',
     url: `https://huggingface.co/${ACE}`
   },
   {
-    id: 'ace-step-1.5-turbo',
-    name: 'ACE-Step 1.5 Turbo (lighter)',
-    description: 'The standard-size turbo model — about 5 GB smaller, a little less detailed.',
+    id: 'ace-step-1.5-xl-sft',
+    name: 'ACE-Step 1.5 XL SFT (Max quality)',
+    description: 'The fine-tuned XL model Max quality uses: 50 steps with real guidance, so “Exclude styles” works. With the 4B planner.',
     recipes: ['ace-step-music'],
-    files: [F.aceTurbo, F.ace06, F.ace4b, F.aceVae],
+    files: [F.aceXlSft, F.ace06, F.ace4b, F.aceVae],
+    license: 'MIT / Apache-2.0',
+    url: `https://huggingface.co/${ACE}`
+  },
+  {
+    id: 'ace-step-1.5-xl-base',
+    name: 'ACE-Step 1.5 XL Base',
+    description: 'The XL base model (50 steps, real guidance) — the most varied, a good start for fine-tunes.',
+    recipes: ['ace-step-music'],
+    files: [F.aceXlBase, F.ace06, F.ace4b, F.aceVae],
+    license: 'MIT / Apache-2.0',
+    url: `https://huggingface.co/${ACE}`
+  },
+  {
+    id: 'ace-step-1.5-base',
+    name: 'ACE-Step 1.5 Base (2B)',
+    description: 'The standard-size base model for Max quality on smaller GPUs, with the 1.7B planner.',
+    recipes: ['ace-step-music'],
+    files: [F.aceBase, F.ace06, F.ace17b, F.aceVae],
+    license: 'MIT / Apache-2.0',
+    url: `https://huggingface.co/${ACE}`
+  },
+  {
+    id: 'ace-step-1.5-turbo-aio',
+    name: 'ACE-Step 1.5 Turbo (all in one)',
+    description: 'Turbo model, encoder, 1.7B planner and VAE in a single checkpoint file.',
+    recipes: ['ace-step-music'],
+    files: [F.aceAio],
     license: 'MIT / Apache-2.0',
     url: `https://huggingface.co/${ACE}`
   },
   {
     id: 'yue2-3b-int8',
     name: 'YuE2 3B (int8)',
-    description: 'YuE2 songs with vocals — the official ComfyUI checkpoint, int8 weights with an fp16 audio VAE. Fits a 16 GB GPU comfortably.',
+    description: 'YuE2 songs with vocals — the official ComfyUI checkpoint, int8 weights with an fp16 audio VAE — plus SheetSage2 for melody-true covers.',
     recipes: ['yue2-music'],
-    files: [F.yue2Int8],
+    files: [F.yue2Int8, F.sheetSage],
     license: 'CC BY-NC 4.0 (creators may monetise their songs; companies need a licence)',
     url: 'https://huggingface.co/Comfy-Org/YuE2'
   },
   {
     id: 'yue2-3b-bf16',
     name: 'YuE2 3B (bf16, full precision)',
-    description: 'Full-precision YuE2 — twice the size, marginally cleaner audio.',
+    description: 'Full-precision YuE2 (what Max quality prefers) — twice the size, marginally cleaner audio. With SheetSage2 for covers.',
     recipes: ['yue2-music'],
-    files: [F.yue2Bf16],
+    files: [F.yue2Bf16, F.sheetSage],
     license: 'CC BY-NC 4.0 (creators may monetise their songs; companies need a licence)',
     url: 'https://huggingface.co/Comfy-Org/YuE2'
   },
   {
+    id: 'minimax-music-3',
+    name: 'MiniMax Music 3',
+    description: 'Studio-quality songs up to 5 minutes: the int8 DiT, the pruned int8 text encoder and the DAV audio decoder. About 12 GB.',
+    recipes: ['minimax-music3'],
+    files: [F.mmm3Int8, F.mmm3Te, F.mmm3Vae],
+    license: 'Apache-2.0',
+    url: `https://huggingface.co/${MMM3}`
+  },
+  {
+    id: 'minimax-music-3-fp16',
+    name: 'MiniMax Music 3 (fp16 DiT)',
+    description: 'The half-precision DiT instead of int8 — what Max quality prefers.',
+    recipes: ['minimax-music3'],
+    files: [F.mmm3Fp16, F.mmm3Te, F.mmm3Vae],
+    license: 'Apache-2.0',
+    url: `https://huggingface.co/${MMM3}`
+  },
+  {
+    id: 'stable-audio-3-small',
+    name: 'Stable Audio 3 Small (SFX + music)',
+    description: 'Both small models — sound effects / one-shots and music / loops — with the T5Gemma text encoder. About 5.7 GB.',
+    recipes: ['stable-audio-sfx'],
+    files: [F.sa3SmallSfx, F.sa3SmallMusic, F.t5gemma],
+    license: 'Stability AI Community License',
+    url: `https://huggingface.co/${SA3}`
+  },
+  {
     id: 'stable-audio-3-medium',
     name: 'Stable Audio 3 Medium',
-    description: 'Sound effects, ambiences and short cues, plus the T5Gemma text encoder.',
+    description: 'The medium model for richer music beds, loops and cues, plus the T5Gemma text encoder.',
     recipes: ['stable-audio-sfx'],
     files: [F.sa3Medium, F.t5gemma],
     license: 'Stability AI Community License',
     url: `https://huggingface.co/${SA3}`
   },
   {
+    id: 'stable-audio-3-medium-base',
+    name: 'Stable Audio 3 Medium Base (Max quality)',
+    description: 'The non-distilled medium model: 50 steps with real guidance, so “Exclude” works.',
+    recipes: ['stable-audio-sfx'],
+    files: [F.sa3MediumBase, F.t5gemma],
+    license: 'Stability AI Community License',
+    url: `https://huggingface.co/${SA3}`
+  },
+  {
     id: 'stable-audio-3-small-sfx',
     name: 'Stable Audio 3 Small SFX (lighter)',
-    description: 'The small sound-effects model — a quarter of the size, tuned for SFX.',
+    description: 'Just the small sound-effects model — tuned for SFX and one-shots.',
     recipes: ['stable-audio-sfx'],
     files: [F.sa3SmallSfx, F.t5gemma],
     license: 'Stability AI Community License',
@@ -293,8 +380,8 @@ export function installPlan(recipeId: string, entryId?: string): InstallPlan {
   for (const req of recipe.requires) {
     if (req.optional) continue
     const listed = comfy[req.folder] ?? []
-    const have = listed.find((n) => satisfies(req, n))
-    const src = entry?.files.find((x) => x.folder === req.folder && satisfies(req, x.name))
+    const have = listed.find((n) => satisfies(req, n)) ?? (req.or ? (comfy[req.or.folder] ?? []).find((n) => req.or!.match.test(n)) : undefined)
+    const src = entry?.files.find((x) => (x.folder === req.folder && satisfies(req, x.name)) || (!!req.or && x.folder === req.or.folder && req.or.match.test(x.name)))
     if (have) {
       const key = `${req.folder}|${have}`
       if (seen.has(key)) continue
@@ -309,7 +396,7 @@ export function installPlan(recipeId: string, entryId?: string): InstallPlan {
     const key = `${src.folder}|${src.name}`
     if (seen.has(key)) continue
     seen.add(key)
-    const onDisk = disk(req.folder).find((n) => satisfies(req, n))
+    const onDisk = src.folder === req.folder ? disk(req.folder).find((n) => satisfies(req, n)) : disk(src.folder).find((n) => fileName(n).toLowerCase() === fileName(src.name).toLowerCase())
     if (onDisk) {
       files.push({ ...src, name: onDisk, label: req.label, status: 'hidden' })
       continue
@@ -327,7 +414,7 @@ export function installPlan(recipeId: string, entryId?: string): InstallPlan {
   for (const x of entry?.files ?? []) {
     const key = `${x.folder}|${x.name}`
     if (seen.has(key) || files.some((p) => p.folder === x.folder && p.name === x.name)) continue
-    if (recipe.requires.some((r) => r.folder === x.folder && satisfies(r, x.name))) continue
+    if (recipe.requires.some((r) => !r.optional && ((r.folder === x.folder && satisfies(r, x.name)) || (!!r.or && r.or.folder === x.folder && r.or.match.test(x.name))))) continue
     seen.add(key)
     const present = (comfy[x.folder] ?? []).some((n) => fileName(n) === fileName(x.name)) || disk(x.folder).some((n) => fileName(n) === fileName(x.name))
     let dest: string | undefined

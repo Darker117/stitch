@@ -38,6 +38,8 @@ export interface FlowRun {
   image?: FlowModelPick
   edit?: FlowModelPick
   video?: FlowModelPick
+  /** Music / sound renders (`needs.audio`): the recipe and the ComfyUI they're placed on. */
+  audio?: FlowModelPick
   /** Pin a render to the ComfyUI the plan picked for its kind of work. */
   pin<T extends GenRequest>(req: T): T
   /** Enter a phase in linear code: waits for the other phase's steps, then runs this phase's make-room steps. */
@@ -128,6 +130,7 @@ function makeRun(plan: FlowPlan | undefined): FlowRun {
   const image = pick(plan?.image)
   const edit = pick(plan?.edit)
   const video = pick(plan?.video)
+  const audio = pick(plan?.audio)
   const step = async <T>(phase: FlowPhase, fn: () => Promise<T>): Promise<T> => {
     if (!plan || !seq.has(phase)) {
       if (plan) await once(phase)
@@ -146,10 +149,11 @@ function makeRun(plan: FlowPlan | undefined): FlowRun {
     image,
     edit,
     video,
+    audio,
     pin<T extends GenRequest>(req: T): T {
       if (req.connectorId) return req
       const kind = useGen.getState().recipes.find((r) => r.id === req.recipeId)?.kind
-      const target = kind === 'video' ? video?.connectorId : kind === 'image' ? (image?.connectorId ?? edit?.connectorId) : undefined
+      const target = kind === 'video' ? video?.connectorId : kind === 'audio' ? audio?.connectorId : kind === 'image' ? (image?.connectorId ?? edit?.connectorId) : undefined
       return target ? { ...req, connectorId: target } : req
     },
     async between(phase) {

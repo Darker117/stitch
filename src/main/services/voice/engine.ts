@@ -486,7 +486,7 @@ export function engineDisk(id: LocalEngineId): { sizeBytes: number; path: string
 export function runtimeBytes(): number | undefined {
   const m = readMarker()
   if (!m?.envBytes) return undefined
-  const pkgs = Object.values(m.engines ?? {}).reduce((n, e) => n + (e?.pkgBytes ?? 0), 0)
+  const pkgs = Object.values(m.engines ?? {}).reduce((n, e) => n + (e?.pkgBytes ?? 0), 0) + envExtras().reduce((n, x) => n + (x.bytes ?? 0), 0)
   return Math.max(0, m.envBytes - pkgs)
 }
 
@@ -869,42 +869,7 @@ async function doInstall(id: LocalEngineId): Promise<void> {
     const py = venvPython()
     let marker: Marker = readMarker() ?? { installedAt: Date.now(), engines: {} }
 
-    if (!hadRuntime) {
-      step('Creating a Python 3.12 environment')
-      let venvOk = false
-      if (existsSync(py)) {
-        try {
-          const { stdout } = await run(py, ['-c', 'import sys; print(sys.version_info[:2] == (3, 12))'], { env, windowsHide: true })
-          venvOk = stdout.trim() === 'True'
-        } catch {
-          venvOk = false
-        }
-      }
-      if (venvOk) logLine('Reusing the existing environment')
-      else {
-        rmSync(venvDir(), { recursive: true, force: true })
-        await runLogged(uv, ['venv', '--python', '3.12', '--python-preference', 'only-managed', '--no-project', venvDir()], env)
-      }
-
-      const variant = await wantedTorch()
-      const index = variant === 'cu128' ? TORCH_INDEX : TORCH_CPU_INDEX
-      step(variant === 'cu128' ? 'Installing PyTorch for CUDA 12.8 (≈3 GB, first time only)' : 'Installing PyTorch for the CPU (no NVIDIA GPU found)')
-      await runLogged(uv, ['pip', 'install', '--python', py, 'torch', 'torchaudio', '--index-url', index], env)
-      // No global -U: upgrading everything would swap the CUDA torch for PyPI's CPU build.
-      await runLogged(uv, ['pip', 'install', '--python', py, 'soundfile', 'numpy', 'huggingface_hub'], env)
-      let info = parseVerify<RuntimeInfo>(await runLogged(py, ['-c', VERIFY_RUNTIME], env))
-      if (variant === 'cu128' && !/\+cu\d+/.test(info.torch)) {
-        logLine(`PyTorch ${info.torch} is a CPU build — reinstalling the CUDA 12.8 build`)
-        await runLogged(uv, ['pip', 'install', '--python', py, '--reinstall-package', 'torch', '--reinstall-package', 'torchaudio', 'torch', 'torchaudio', '--index-url', TORCH_INDEX], env)
-        info = parseVerify<RuntimeInfo>(await runLogged(py, ['-c', VERIFY_RUNTIME], env))
-      }
-      logLine(`Python ${info.python} · torch ${info.torch} · CUDA ${info.cuda ?? 'n/a'}`)
-      if (info.devices.length) logLine(`GPUs: ${info.devices.join(', ')} · kernels ${info.arch.join(' ')}`)
-      else if (variant === 'cu128') logLine('Warning: PyTorch sees no CUDA GPU — GPU engines will run on the CPU (slow).')
-      const base = await installedPackages(uv, env)
-      marker = { ...marker, ...info, torchVariant: variant, installedAt: marker.installedAt || Date.now(), engines: marker.engines ?? {}, basePackages: base ? [...base] : undefined }
-      writeMarker(marker)
-    }
+    if (!hadRuntime) marker = await installRuntime(uv, env, marker, step)
     writeConstraints(marker.torch)
 
     step(`Installing ${def.name}`)
@@ -941,6 +906,184 @@ async function doInstall(id: LocalEngineId): Promise<void> {
   }
 }
 
+/** Create the managed Python 3.12 env with PyTorch (the shared runtime) and record it in the marker. */
+async function installRuntime(uv: string, env: NodeJS.ProcessEnv, marker: Marker, step: (label: string) => void): Promise<Marker> {
+  const py = venvPython()
+  step('Creating a Python 3.12 environment')
+  let venvOk = false
+  if (existsSync(py)) {
+    try {
+      const { stdout } = await run(py, ['-c', 'import sys; print(sys.version_info[:2] == (3, 12))'], { env, windowsHide: true })
+      venvOk = stdout.trim() === 'True'
+    } catch {
+      venvOk = false
+    }
+  }
+  if (venvOk) logLine('Reusing the existing environment')
+  else {
+    rmSync(venvDir(), { recursive: true, force: true })
+    await runLogged(uv, ['venv', '--python', '3.12', '--python-preference', 'only-managed', '--no-project', venvDir()], env)
+  }
+
+  const variant = await wantedTorch()
+  const index = variant === 'cu128' ? TORCH_INDEX : TORCH_CPU_INDEX
+  step(variant === 'cu128' ? 'Installing PyTorch for CUDA 12.8 (≈3 GB, first time only)' : 'Installing PyTorch for the CPU (no NVIDIA GPU found)')
+  await runLogged(uv, ['pip', 'install', '--python', py, 'torch', 'torchaudio', '--index-url', index], env)
+  // No global -U: upgrading everything would swap the CUDA torch for PyPI's CPU build.
+  await runLogged(uv, ['pip', 'install', '--python', py, 'soundfile', 'numpy', 'huggingface_hub'], env)
+  let info = parseVerify<RuntimeInfo>(await runLogged(py, ['-c', VERIFY_RUNTIME], env))
+  if (variant === 'cu128' && !/\+cu\d+/.test(info.torch)) {
+    logLine(`PyTorch ${info.torch} is a CPU build — reinstalling the CUDA 12.8 build`)
+    await runLogged(uv, ['pip', 'install', '--python', py, '--reinstall-package', 'torch', '--reinstall-package', 'torchaudio', 'torch', 'torchaudio', '--index-url', TORCH_INDEX], env)
+    info = parseVerify<RuntimeInfo>(await runLogged(py, ['-c', VERIFY_RUNTIME], env))
+  }
+  logLine(`Python ${info.python} · torch ${info.torch} · CUDA ${info.cuda ?? 'n/a'}`)
+  if (info.devices.length) logLine(`GPUs: ${info.devices.join(', ')} · kernels ${info.arch.join(' ')}`)
+  else if (variant === 'cu128') logLine('Warning: PyTorch sees no CUDA GPU — GPU engines will run on the CPU (slow).')
+  const base = await installedPackages(uv, env)
+  marker = { ...marker, ...info, torchVariant: variant, installedAt: marker.installedAt || Date.now(), engines: marker.engines ?? {}, basePackages: base ? [...base] : undefined }
+  writeMarker(marker)
+  return marker
+}
+
+// ─── Extra tools in the shared env (services/music: stem separation, audio → MIDI) ──
+
+/** Another user of the env: its packages survive engine removals (and keep the env when the last engine goes). */
+export interface EnvExtra {
+  /** Distributions it added (normalised names). */
+  packages: string[]
+  /** Dependency specs reinstalled when removing an engine took a shared package away. */
+  specs: string[]
+  bytes?: number
+}
+
+let envExtras: () => EnvExtra[] = () => []
+
+export function setEnvExtras(fn: () => EnvExtra[]): void {
+  envExtras = fn
+}
+
+export interface ExtraInstall {
+  /** "Stem separation" — shown in the engine log and activity. */
+  label: string
+  /** `uv pip install` specs with their dependencies (torch stays pinned). */
+  specs: string[]
+  /** Installed without dependencies (what they import is listed in `specs`). */
+  noDeps?: string[]
+  /** Modules imported to verify the install. */
+  modules: string[]
+  /** Distributions whose versions are reported back. */
+  dists?: string[]
+  onStep?: (label: string) => void
+  signal?: AbortSignal
+}
+
+export interface ExtraInstallResult {
+  /** Distributions this install added (claimable: never the runtime's own). */
+  packages: string[]
+  bytes: number
+  versions: Record<string, string>
+}
+
+const VERIFY_EXTRA_PY = [
+  'import json, sys, importlib, importlib.metadata as md',
+  'mods, added, dists = json.loads(sys.argv[1]), json.loads(sys.argv[2]), json.loads(sys.argv[3])',
+  'for m in mods: importlib.import_module(m)',
+  'def size(name):',
+  '    try:',
+  '        return sum((f.size or 0) for f in (md.distribution(name).files or []))',
+  '    except Exception:',
+  '        return 0',
+  'vers = {}',
+  'for d in dists:',
+  '    try: vers[d] = md.version(d)',
+  '    except Exception: pass',
+  'print("@@verify " + json.dumps({"bytes": sum(size(n) for n in added), "versions": vers}))'
+].join('\n')
+
+/** Install extra packages into the shared env — the runtime first when it's missing — serialised with engine installs. */
+export async function installEnvExtra(key: string, o: ExtraInstall): Promise<ExtraInstallResult> {
+  let out: ExtraInstallResult | undefined
+  await queued(`extra:${key}`, async () => {
+    out = await doInstallExtra(o)
+  })
+  if (!out) throw new Error(`${o.label} is already being installed`)
+  return out
+}
+
+async function doInstallExtra(o: ExtraInstall): Promise<ExtraInstallResult> {
+  if (o.signal?.aborted) throw new Error('Install canceled')
+  await stopForMaintenance()
+  installCanceled = false
+  const abort = (): void => {
+    installCanceled = true
+    if (installChild) killTree(installChild)
+  }
+  o.signal?.addEventListener('abort', abort)
+  const hadRuntime = runtimeInstalled()
+  const stepNames = [...(hadRuntime ? ['Prepare'] : ['Find uv', 'Python 3.12', 'PyTorch']), o.label, 'Verify']
+  st.busy = 'installing'
+  st.error = undefined
+  let n = 0
+  const step = (label: string): void => {
+    n++
+    st.activity = { label, step: n, steps: stepNames.length, stepNames }
+    logLine(`▸ ${label}`)
+    o.onStep?.(label)
+    changed()
+  }
+  try {
+    mkdirSync(engineDir(), { recursive: true })
+    step(hadRuntime ? `Preparing to install ${o.label}` : 'Finding uv')
+    const uv = await findUv()
+    if (!uv) throw new Error("Couldn't find uv. Install it (https://docs.astral.sh/uv/) or Stability Matrix, then try again.")
+    const env = engineEnv({ UV_PYTHON_INSTALL_DIR: pythonDir(), UV_NO_PROGRESS: '1' })
+    const py = venvPython()
+    let marker: Marker = readMarker() ?? { installedAt: Date.now(), engines: {} }
+    if (!hadRuntime) marker = await installRuntime(uv, env, marker, step)
+    writeConstraints(marker.torch)
+
+    step(`Installing ${o.label}`)
+    const before = await installedPackages(uv, env)
+    if (o.specs.length) await runLogged(uv, ['pip', 'install', '--python', py, '--constraint', constraintsFile(), ...o.specs], env)
+    if (o.noDeps?.length) await runLogged(uv, ['pip', 'install', '--python', py, '--constraint', constraintsFile(), '--no-deps', ...o.noDeps], env)
+    const after = await installedPackages(uv, env)
+    const own = [...o.specs, ...(o.noDeps ?? [])].map(specName)
+    const added = before && after ? [...after].filter((p) => !before.has(p)) : own
+    // Its own direct packages count too when an earlier, failed attempt already put them in.
+    const packages = claimable(new Set([...added, ...own.filter((p) => after?.has(p))]), marker)
+
+    step(`Checking ${o.label}`)
+    const v = parseVerify<{ bytes: number; versions: Record<string, string> }>(
+      await runLogged(py, ['-c', VERIFY_EXTRA_PY, JSON.stringify(o.modules), JSON.stringify(packages), JSON.stringify(o.dists ?? [])], env)
+    )
+    marker = readMarker() ?? marker
+    writeMarker({ ...marker, envBytes: dirSize(venvDir()) + dirSize(pythonDir()) })
+    logLine(`✓ ${o.label} is installed (${packages.length} package${packages.length === 1 ? '' : 's'}, ${(v.bytes / MB).toFixed(0)} MB)`)
+    return { packages, bytes: v.bytes, versions: v.versions }
+  } catch (err) {
+    const msg = installCanceled ? 'Install canceled' : err instanceof Error ? err.message : String(err)
+    st.error = msg
+    logLine(`✗ ${msg}`)
+    throw new Error(msg)
+  } finally {
+    o.signal?.removeEventListener('abort', abort)
+    installChild = null
+    st.busy = 'idle'
+    st.activity = undefined
+    changed()
+  }
+}
+
+/** The shared env's Python and the environment its processes run with (music tools spawn their own jobs). */
+export function envPython(): string {
+  return venvPython()
+}
+
+export function envProcessEnv(extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+  return engineEnv(extra)
+}
+
 /** Delete a local engine's Stitch-managed files: its packages (unless another engine needs them) and its weights. */
 export function removeEngine(id: LocalEngineId): Promise<void> {
   if (!LOCAL_ENGINES[id]) return Promise.reject(new Error(`Unknown voice engine '${id}'`))
@@ -960,14 +1103,15 @@ async function doRemove(id: LocalEngineId): Promise<void> {
   try {
     const marker = readMarker()
     const others = LOCAL_ENGINE_IDS.filter((e) => e !== id && marker?.engines?.[e])
-    if (!others.length) {
+    const extras = envExtras()
+    if (!others.length && !extras.length) {
       // Last local engine: nothing else uses the runtime, so remove the whole managed env.
       logLine('No other local voice engine is installed — removing the shared Python runtime too')
       await rmWithRetry(engineDir())
       markerCache = null
     } else {
       const rec = marker?.engines?.[id]
-      const keep = new Set(others.flatMap((e) => (marker?.engines?.[e]?.packages ?? []).map(normPkg)))
+      const keep = new Set([...others.flatMap((e) => marker?.engines?.[e]?.packages ?? []), ...extras.flatMap((x) => x.packages)].map(normPkg))
       const drop = claimable(rec?.packages ?? def.packages.map(specName), marker).filter((p) => !keep.has(p))
       const uv = await findUv()
       const env = engineEnv({ UV_PYTHON_INSTALL_DIR: pythonDir(), UV_NO_PROGRESS: '1' })
@@ -977,8 +1121,8 @@ async function doRemove(id: LocalEngineId): Promise<void> {
         // Put back anything the remaining engines still need (a no-op when nothing was shared).
         writeConstraints(marker?.torch)
         const before = await installedPackages(uv, env)
-        const specs = others.flatMap((e) => LOCAL_ENGINES[e].packages)
-        await runLogged(uv, ['pip', 'install', '--python', venvPython(), '--constraint', constraintsFile(), ...specs], env)
+        const specs = [...others.flatMap((e) => LOCAL_ENGINES[e].packages), ...extras.flatMap((x) => x.specs)]
+        if (specs.length) await runLogged(uv, ['pip', 'install', '--python', venvPython(), '--constraint', constraintsFile(), ...specs], env)
         const after = await installedPackages(uv, env)
         restored = before && after ? claimable([...after].filter((p) => !before.has(p)), marker) : []
       }

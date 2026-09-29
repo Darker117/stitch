@@ -247,6 +247,22 @@ export function AutomationSettings(): React.JSX.Element {
       </div>
 
       <div>
+        <SectionTitle>Music studio</SectionTitle>
+        <div className="mt-3 rounded-2xl border border-line p-4">
+          <SwitchRow
+            label="Smart model management"
+            help={
+              cfg.music
+                ? 'Create and the Remix / Edit AI actions plan which models run where and make room on your GPUs before each song.'
+                : 'Off: songs go straight to the queue with your default text model — no plan, nothing unloaded. The switch is also on the music studio’s Create panel.'
+            }
+            checked={cfg.music}
+            onChange={(music) => set({ music })}
+          />
+        </div>
+      </div>
+
+      <div>
         <SectionTitle icon={<Sparkles />}>Try it</SectionTitle>
         <div className="mt-3">
           <TryIt />

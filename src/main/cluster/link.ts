@@ -1,10 +1,11 @@
 // Main side of a link: one authenticated control WebSocket to the node (requests, hardware and
 // service updates), reconnecting on its own, plus local tunnels to the node's ComfyUI / rpc-server.
-import { createReadStream, statSync } from 'node:fs'
+import { createReadStream } from 'node:fs'
 import { request } from 'node:http'
-import { nanoid } from 'nanoid'
+import { Transform } from 'node:stream'
+import { app } from 'electron'
 import WebSocket from 'ws'
-import type { LinkedNode, ModelCopy, NodeService, PcHardware } from '@shared/ipc'
+import type { LinkedNode, NodeService, PcHardware } from '@shared/ipc'
 import { nodeToken, touchNode, type StoredNode } from './store'
 import { rankAddress } from './discovery'
 import { TcpTunnel } from './tunnel'
@@ -24,18 +25,19 @@ export class NodeLink {
   version?: string
   /** Address the control socket is connected on. */
   address?: string
-  copies: (ModelCopy & { abort?: () => void; at: number })[] = []
   private ws: WebSocket | null = null
   private calls = new Map<number, Pending>()
   private seq = 0
   private retry: NodeJS.Timeout | null = null
   private backoff = 0
+  private beat: NodeJS.Timeout | null = null
+  private lastHeard = 0
   private closed = false
   private tunnels = new Map<string, TcpTunnel>()
 
   constructor(
     public rec: StoredNode,
-    private readonly hooks: { changed: () => void; online: (link: NodeLink) => void }
+    private readonly hooks: { changed: () => void; online: (link: NodeLink) => void; push?: (link: NodeLink, msg: { t: string; [k: string]: unknown }) => void }
   ) {}
 
   get id(): string {
@@ -105,11 +107,16 @@ export class NodeLink {
       })
       ws.on('open', () => {
         this.ws = ws
+        this.heartbeat(ws)
         this.address = addr
         this.backoff = 0
         done('ok')
       })
-      ws.on('message', (data) => this.onMessage(data.toString()))
+      ws.on('message', (data) => {
+        this.lastHeard = Date.now()
+        this.onMessage(data.toString())
+      })
+      ws.on('pong', () => (this.lastHeard = Date.now()))
       ws.on('close', (code) => {
         if (this.ws !== ws) return
         this.ws = null
@@ -131,6 +138,32 @@ export class NodeLink {
         if (!this.closed) this.schedule()
       })
     })
+  }
+
+  /**
+   * A node that vanishes without closing the connection (power cut, cable pulled, a hung process) stops
+   * answering pings: drop the socket so it shows offline and running copies pause instead of hanging.
+   */
+  private heartbeat(ws: WebSocket): void {
+    if (this.beat) clearInterval(this.beat)
+    this.lastHeard = Date.now()
+    this.beat = setInterval(() => {
+      if (this.ws !== ws) {
+        clearInterval(this.beat!)
+        this.beat = null
+        return
+      }
+      if (Date.now() - this.lastHeard > 25_000) {
+        this.error = `${this.rec.name} stopped answering`
+        ws.terminate()
+        return
+      }
+      try {
+        ws.ping()
+      } catch {
+        /* closing */
+      }
+    }, 8000)
   }
 
   private schedule(): void {
@@ -190,6 +223,10 @@ export class NodeLink {
       case 'models':
         this.models = msg.models
         this.hooks.changed()
+        this.hooks.push?.(this, msg)
+        break
+      case 'dl':
+        this.hooks.push?.(this, msg)
         break
       case 'res': {
         const p = this.calls.get(msg.id ?? -1)
@@ -238,73 +275,92 @@ export class NodeLink {
     return this.services.find((s) => s.kind === kind && s.gpu === gpu)
   }
 
-  /** Copy a model file to the node's models folder (streamed over the LAN). */
-  copyModel(path: string, folder: string, name: string, onChange: () => void): ModelCopy {
+  /**
+   * Stream a model file to the node's models folder over the LAN, from byte `offset` of it (a resume:
+   * the node appends to the part it kept). Resolves when the node has the whole file.
+   */
+  putModel(f: { path: string; folder: string; name: string; size: number; mtime: number; offset: number }, onSent: (bytes: number) => void): { done: Promise<void>; abort: () => void } {
     if (!this.address) throw new Error(`${this.rec.name} is offline`)
-    const size = statSync(path).size
-    const copy: ModelCopy & { abort?: () => void; at: number } = { id: nanoid(8), name, folder, sent: 0, total: size, state: 'copying', at: Date.now() }
-    this.copies = [...this.copies.filter((c) => c.state === 'copying' || Date.now() - c.at < 60_000), copy]
-    const q = new URLSearchParams({ folder, name, size: String(size) })
+    const q = new URLSearchParams({ folder: f.folder, name: f.name, size: String(f.size), mtime: String(f.mtime), offset: String(f.offset) })
     const req = request({
       host: host(this.address).replace(/^\[|\]$/g, ''),
       port: this.rec.port,
       method: 'PUT',
       path: `/api/node/model?${q}`,
-      headers: { ...this.headers(), 'Content-Type': 'application/octet-stream', 'Content-Length': String(size) }
+      headers: { ...this.headers(), 'Content-Type': 'application/octet-stream', 'Content-Length': String(f.size - f.offset) }
     })
-    const file = createReadStream(path, { highWaterMark: 1024 * 1024 })
-    let last = 0
-    file.on('data', (chunk) => {
-      copy.sent += chunk.length
-      if (Date.now() - last > 400) {
-        last = Date.now()
-        onChange()
+    const file = createReadStream(f.path, { start: f.offset, highWaterMark: 1024 * 1024 })
+    let sent = 0
+    let aborted = false
+    let cancel: () => void = () => {}
+    // Nothing moved for this long (the node vanished without closing the connection): give up; the next attempt resumes.
+    let lastMoved = Date.now()
+    let watch: NodeJS.Timeout | null = null
+    let settled = false
+    const done = new Promise<void>((resolve, reject) => {
+      const fail = (err: Error & { status?: number; restart?: boolean }): void => {
+        if (watch) clearInterval(watch)
+        file.destroy()
+        req.destroy()
+        if (!settled) reject(err)
+        settled = true
       }
-    })
-    const finish = (state: ModelCopy['state'], error?: string): void => {
-      if (copy.state !== 'copying') return
-      copy.state = state
-      copy.error = error
-      copy.at = Date.now()
-      copy.abort = undefined
-      onChange()
-    }
-    copy.abort = () => {
-      finish('canceled')
-      file.destroy()
-      req.destroy()
-    }
-    req.on('response', (res) => {
-      let body = ''
-      res.on('data', (c: Buffer) => (body += c.toString()))
-      res.on('end', () => {
-        if (res.statusCode === 200) finish('done')
-        else {
-          let msg = `${res.statusCode}`
+      watch = setInterval(() => {
+        if (Date.now() - lastMoved > 30_000) fail(new Error(`${this.rec.name} stopped answering`))
+      }, 5000)
+      cancel = () => fail(Object.assign(new Error('Canceled'), { canceled: true }))
+      req.on('response', (res) => {
+        let body = ''
+        lastMoved = Date.now()
+        res.on('data', (c: Buffer) => (body += c.toString()))
+        res.on('end', () => {
+          if (res.statusCode === 200) {
+            if (watch) clearInterval(watch)
+            settled = true
+            return resolve()
+          }
+          let msg = `${this.rec.name} answered ${res.statusCode}`
+          let restart = false
           try {
-            msg = (JSON.parse(body) as { error?: string }).error ?? msg
+            const j = JSON.parse(body) as { error?: string; restart?: boolean }
+            msg = j.error ?? msg
+            restart = !!j.restart
           } catch {
             /* not json */
           }
-          finish('error', msg)
-        }
+          fail(Object.assign(new Error(msg), { status: res.statusCode, restart }))
+        })
+        res.on('error', (err) => fail(err))
       })
+      req.on('error', (err) => fail(aborted ? Object.assign(new Error('Canceled'), { canceled: true }) : err))
+      file.on('error', (err) => fail(err))
     })
-    req.on('error', (err) => finish('error', err.message))
-    file.on('error', (err) => {
-      finish('error', err.message)
-      req.destroy()
+    let source: NodeJS.ReadableStream = file
+    // Dev builds: STITCH_CLUSTER_COPY_BPS slows copies down to test interrupted transfers.
+    const bps = !app.isPackaged ? Number(process.env.STITCH_CLUSTER_COPY_BPS) : 0
+    if (bps > 0) source = file.pipe(throttle(bps))
+    source.on('data', (chunk: Buffer) => {
+      if (settled) return
+      sent += chunk.length
+      lastMoved = Date.now()
+      onSent(sent)
     })
-    file.pipe(req)
-    onChange()
-    return copy
+    source.pipe(req)
+    return {
+      done,
+      abort: () => {
+        aborted = true
+        cancel()
+      }
+    }
   }
 
   close(): void {
     this.closed = true
     if (this.retry) clearTimeout(this.retry)
     this.retry = null
-    for (const c of this.copies) c.abort?.()
+    if (this.beat) clearInterval(this.beat)
+    this.beat = null
     for (const t of this.tunnels.values()) t.close()
     this.tunnels.clear()
     const ws = this.ws
@@ -329,10 +385,22 @@ export class NodeLink {
       version: this.version ?? this.rec.version,
       hardware: this.hw,
       services: this.services,
-      lastSeenAt: this.rec.lastSeenAt,
-      copies: this.copies.map(({ abort: _a, at: _t, ...c }) => c)
+      lastSeenAt: this.rec.lastSeenAt
     }
   }
+}
+
+/** A stream that passes bytes on at most `bps` bytes per second (dev tests only). */
+function throttle(bps: number): Transform {
+  const started = Date.now()
+  let passed = 0
+  return new Transform({
+    transform(chunk: Buffer, _enc, cb) {
+      passed += chunk.length
+      const due = started + (passed / bps) * 1000
+      setTimeout(() => cb(null, chunk), Math.max(0, due - Date.now()))
+    }
+  })
 }
 
 /** IPv6 literals need brackets in URLs. */

@@ -41,6 +41,7 @@ import { Dialog, Menu, MenuItem, MenuSeparator, Popover, Tooltip } from '@/compo
 import { db, useCollection } from '@/stores/db'
 import { isActive, isGenerateJob, jobStatusText, useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
+import { JobModelsFix } from '@/components/shell/job-tray'
 import { InstallModelsCard, useInstallSizes } from '../models/install'
 import { LiveDot, Pane, PaneTabs } from './mobile'
 import { CastPicker, ParamControl, StyleTags } from './params'
@@ -261,7 +262,7 @@ function JobCard({ job, onOpen, onReuse, onAnimate }: { job: GenJob; onOpen: (id
                   <span className="tabular-nums">{pct !== undefined ? `${Math.round(pct * 100)}%` : ''}</span>
                 </div>
                 {/* Waiting isn't progress: no bar until ComfyUI takes the job. */}
-                {job.status === 'running' || job.promptId ? <ProgressBar value={pct} /> : <div className="h-[3px] rounded-full bg-white/10" />}
+                {job.status === 'running' || job.promptId ? <ProgressBar value={pct} /> : job.waiting === 'models' ? <JobModelsFix job={job} className="mt-0" /> : <div className="h-[3px] rounded-full bg-white/10" />}
               </>
             )}
           </div>

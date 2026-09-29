@@ -124,7 +124,10 @@ export async function streamOpenAi(
     if (req.tools?.length) {
       body.tools = req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }))
     }
-    if (req.json && !req.tools?.length) body.response_format = { type: 'json_object' }
+    // JSON mode: LM Studio only takes 'json_schema' (any object satisfies the open schema); a server that
+    // rejects it gets the minimal retry without it (callers parse replies loosely anyway).
+    if (req.json && !req.tools?.length && !minimal)
+      body.response_format = c.kind === 'lmstudio' ? { type: 'json_schema', json_schema: { name: 'reply', schema: { type: 'object' } } } : { type: 'json_object' }
     if (c.kind === 'openrouter') body.usage = { include: false }
     return body
   }

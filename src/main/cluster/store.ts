@@ -19,6 +19,8 @@ export interface StoredNode {
   version?: string
   createdAt: number
   lastSeenAt?: number
+  /** Measured speed of model copies to this node (bytes/s), for ETAs. */
+  copySpeed?: number
 }
 
 export interface StoredMain {
@@ -87,7 +89,7 @@ export function forgetNode(id: string): void {
   setSecret(`cluster:${id}`, null)
 }
 
-export function touchNode(id: string, patch: Partial<Pick<StoredNode, 'addresses' | 'port' | 'name' | 'version'>>): void {
+export function touchNode(id: string, patch: Partial<Pick<StoredNode, 'addresses' | 'port' | 'name' | 'version' | 'copySpeed'>>): void {
   const n = load().nodes.find((x) => x.id === id)
   if (!n) return
   const changed = Object.entries(patch).some(([k, v]) => JSON.stringify(n[k as keyof StoredNode]) !== JSON.stringify(v))

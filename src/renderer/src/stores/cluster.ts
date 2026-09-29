@@ -1,12 +1,15 @@
 // Computers (linked PCs) and the llama.cpp text engine, kept live from main-process events.
-import { useEffect } from 'react'
+import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
+import type { ModelTransfer } from '@shared/cluster-models'
 import type { ClusterStatus, LlamaStatus } from '@shared/ipc'
 import { invoke, on } from '@/lib/api'
 
 interface ClusterState {
   status: ClusterStatus | null
   llama: LlamaStatus | null
+  /** Model copies / downloads onto linked PCs (see useTransfers). */
+  transfers: ModelTransfer[]
   set: (s: ClusterStatus) => void
   refresh: () => Promise<void>
 }
@@ -16,6 +19,7 @@ let subscribed = false
 export const useCluster = create<ClusterState>((set) => ({
   status: null,
   llama: null,
+  transfers: [],
   set: (status) => set({ status }),
   refresh: async () => {
     if (!subscribed) {
@@ -45,4 +49,30 @@ export function useClusterLive(): ClusterStatus | null {
 
 export function useLlama(): LlamaStatus | null {
   return useCluster((s) => s.llama)
+}
+
+let transfersFollowed = false
+
+/** Live model transfers onto linked PCs (all, or one PC's). */
+export function useTransfers(nodeId?: string): ModelTransfer[] {
+  const list = useCluster((s) => s.transfers)
+  useEffect(() => {
+    if (transfersFollowed) return
+    transfersFollowed = true
+    on('cluster:transfers', (transfers) => useCluster.setState({ transfers }))
+    void invoke('cluster:transfers')
+      .then((transfers) => useCluster.setState({ transfers }))
+      .catch(() => {})
+  }, [])
+  return useMemo(() => (nodeId ? list.filter((t) => t.nodeId === nodeId) : list), [list, nodeId])
+}
+
+/** Linked PCs that are online now (for "Install on"); asks for the status once if nobody has. */
+export function useOnlineNodes(): { id: string; name: string }[] {
+  const status = useCluster((s) => s.status)
+  const refresh = useCluster((s) => s.refresh)
+  useEffect(() => {
+    if (!useCluster.getState().status) void refresh().catch(() => {})
+  }, [refresh])
+  return useMemo(() => (status?.role === 'main' ? status.nodes.filter((n) => n.state === 'online').map((n) => ({ id: n.id, name: n.name })) : []), [status])
 }

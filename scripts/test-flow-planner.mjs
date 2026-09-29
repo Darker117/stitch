@@ -41,7 +41,11 @@ const RECIPES = [
     ]
   }),
   { ...recipe('h3-fast', 'FastH3', 'MiniMax H3', 22), kind: 'video', mode: 'first-frame' },
-  { ...recipe('h3-reference', 'H3 reference', 'MiniMax H3', 26), kind: 'video', mode: 'reference', refs: true }
+  { ...recipe('h3-reference', 'H3 reference', 'MiniMax H3', 26), kind: 'video', mode: 'reference', refs: true },
+  { ...recipe('ace-step-music', 'ACE-Step 1.5 Music', 'ACE-Step', 9), kind: 'audio', estSeconds: 40 },
+  { ...recipe('yue2-music', 'YuE2 Songs', 'YuE', 7), kind: 'audio', estSeconds: 300 },
+  { ...recipe('minimax-music3', 'MiniMax Music 3', 'MiniMax Music', 10), kind: 'audio', estSeconds: 120 },
+  { ...recipe('stable-audio-sfx', 'Stable Audio 3', 'Stable Audio', 5), kind: 'audio', estSeconds: 20 }
 ]
 
 function snap(p = {}) {
@@ -72,7 +76,7 @@ function check(name, cond, plan) {
   else {
     failed++
     console.log(`  FAIL ${name}`)
-    if (plan) console.log(JSON.stringify({ summary: plan.summary, text: plan.text, image: plan.image, edit: plan.edit, voice: plan.voice, actions: plan.actions, sequence: plan.sequence, notes: plan.notes }, null, 2))
+    if (plan) console.log(JSON.stringify({ summary: plan.summary, text: plan.text, image: plan.image, edit: plan.edit, voice: plan.voice, audio: plan.audio, actions: plan.actions, sequence: plan.sequence, notes: plan.notes }, null, 2))
   }
 }
 const run = (s, req, cfg = {}) => planFlow(s, req, { ...DEFAULTS, ...cfg }, 'test', 0)
@@ -323,6 +327,86 @@ console.log('Video')
   check('clips with characters → H3 reference', p.video?.recipeId === 'h3-reference', p)
   const q = run(snap({}), { kind: 't', needs: { video: { dialogue: true } } })
   check('clips without references → FastH3', q.video?.recipeId === 'h3-fast', q)
+}
+
+// Music and sounds.
+console.log('Music')
+{
+  const p = run(snap({}), { kind: 't', needs: { audio: {} } })
+  check('songs → ACE-Step', p.audio?.recipeId === 'ace-step-music' && !!p.audio?.connectorId, p)
+  check('the summary says where the music goes', /Music · ACE-Step 1\.5 Music on/.test(p.summary), p)
+  const noAce = run(snap({ recipes: RECIPES.map((r) => (r.id === 'ace-step-music' ? { ...r, available: false } : r)) }), { kind: 't', needs: { audio: {} } })
+  check('without ACE-Step → YuE2', noAce.audio?.recipeId === 'yue2-music', noAce)
+  const sfx = run(snap({}), { kind: 't', needs: { audio: { sound: true } } })
+  check('sounds → Stable Audio', sfx.audio?.recipeId === 'stable-audio-sfx', sfx)
+  const mine = run(snap({}), { kind: 't', needs: { audio: { recipeId: 'minimax-music3' } } })
+  check('the user’s music model wins', mine.audio?.recipeId === 'minimax-music3' && /your choice/.test(mine.audio?.reason ?? ''), mine)
+  const loaded = run(
+    snap({
+      comfy: [
+        { connectorId: 'comfy-gpu0', name: 'ComfyUI · RTX 4090', device: 'local:0', online: true, roles: [], busy: 0, reserved: 0 },
+        { connectorId: 'comfy-gpu1', name: 'ComfyUI · RTX 4080', device: 'local:1', online: true, roles: [], busy: 0, reserved: 8 * GB, last: { recipeId: 'yue2-music' } }
+      ]
+    }),
+    { kind: 't', needs: { audio: {} } }
+  )
+  check('a music model already loaded is used, where it is', loaded.audio?.recipeId === 'yue2-music' && loaded.audio?.loaded && loaded.audio?.connectorId === 'comfy-gpu1', loaded)
+  const none = run(snap({ recipes: RECIPES.filter((r) => r.kind !== 'audio') }), { kind: 't', needs: { audio: {} } })
+  check('no music model → a note, no plan', !none.audio && none.notes.some((n) => /No music model/.test(n)), none)
+  const roles = run(
+    snap({
+      comfy: [
+        { connectorId: 'comfy-img', name: 'ComfyUI (images)', device: 'local:0', online: true, roles: ['image'], busy: 0, reserved: 0 },
+        { connectorId: 'comfy-any', name: 'ComfyUI', device: 'local:1', online: true, roles: [], busy: 0, reserved: 0 }
+      ]
+    }),
+    { kind: 't', needs: { audio: {} } }
+  )
+  check('only a ComfyUI that takes audio jobs', roles.audio?.connectorId === 'comfy-any', roles)
+}
+
+console.log('Music, one GPU with the lyrics model')
+{
+  const s = snap({
+    devices: [{ key: 'local:0', label: 'RTX 4080', pc: 'This PC', index: 0, total: 16 * GB, free: 15 * GB, online: true }],
+    comfy: [{ connectorId: 'comfy-local', name: 'ComfyUI', device: 'local:0', online: true, roles: [], busy: 0, reserved: 0 }],
+    texts: [lms('qwen3-14b', 'Qwen3 14B', 9, { params: 14 })],
+    defaultLlm: { connectorId: 'lmstudio', model: 'qwen3-14b' }
+  })
+  const p = run(s, { kind: 'music-create', needs: { text: { purpose: 'creative' }, audio: {} } })
+  check('text and music take turns', JSON.stringify(p.sequence) === '["text","audio"]', p)
+  check('the lyrics model is released before the music', p.actions.some((a) => a.kind === 'text-release' && a.phase === 'audio'), p)
+  check('music pinned to that ComfyUI', p.audio?.connectorId === 'comfy-local', p)
+  const kept = run(s, { kind: 'music-create', needs: { text: { purpose: 'creative', keep: true }, audio: {} } })
+  check('a kept text model is never released for the music', !kept.actions.some((a) => a.kind === 'text-release'), kept)
+  // The user's own loaded model, after they chose "Keep them loaded" (consent denied).
+  const own = snap({
+    devices: [{ key: 'local:0', label: 'RTX 4080', pc: 'This PC', index: 0, total: 16 * GB, free: 6 * GB, online: true }],
+    holders: [{ id: 'lmstudio:lmstudio|qwen3-14b', kind: 'lmstudio', label: 'Qwen3 14B', on: { 'local:0': 9 * GB }, busy: false, model: 'qwen3-14b', connectorId: 'lmstudio', user: true }],
+    comfy: [{ connectorId: 'comfy-local', name: 'ComfyUI', device: 'local:0', online: true, roles: [], busy: 0, reserved: 0 }],
+    texts: [{ ...lms('qwen3-14b', 'Qwen3 14B', 9, { params: 14 }), loaded: { holderId: 'lmstudio:lmstudio|qwen3-14b' } }],
+    defaultLlm: { connectorId: 'lmstudio', model: 'qwen3-14b' }
+  })
+  const keepThem = run(own, { kind: 'music-create', consent: 'denied', needs: { text: { purpose: 'creative' }, audio: {} } })
+  check('“keep them loaded”: the user’s own model is never released for the music', !keepThem.actions.some((a) => a.kind === 'text-release'), keepThem)
+  const askFirst = run(own, { kind: 'music-create', needs: { text: { purpose: 'creative' }, audio: {} } })
+  check('without an answer yet, releasing the user’s model asks first', askFirst.actions.some((a) => a.kind === 'text-release' && a.phase === 'audio' && a.ask), askFirst)
+}
+
+console.log('Music, making room')
+{
+  const s = snap({
+    devices: [{ key: 'local:0', label: 'RTX 4080', pc: 'This PC', index: 0, total: 16 * GB, free: 3 * GB, online: true }],
+    holders: [{ id: 'comfy:comfy-other', kind: 'comfy', label: 'ComfyUI (another)', on: { 'local:0': 11 * GB }, busy: false, model: 'Krea 2 Turbo', connectorId: 'comfy-other', user: false }],
+    comfy: [
+      { connectorId: 'comfy-music', name: 'ComfyUI · music', device: 'local:0', online: true, roles: ['audio'], busy: 0, reserved: 0 },
+      { connectorId: 'comfy-other', name: 'ComfyUI (another)', device: 'local:0', online: true, roles: ['image'], busy: 0, reserved: 11 * GB, last: { recipeId: 'krea2-t2i' } }
+    ]
+  })
+  const p = run(s, { kind: 't', needs: { audio: {} } })
+  check('frees the idle ComfyUI that fills the GPU, before the music', p.actions.some((a) => a.kind === 'comfy-free' && a.target === 'comfy-other' && a.phase === 'audio'), p)
+  const q = run(s, { kind: 't', needs: { audio: {} } }, { makeRoom: false })
+  check('make room off: nothing freed, and it says it’s short', !q.actions.some((a) => a.kind === 'comfy-free') && q.notes.some((n) => /short by/.test(n)), q)
 }
 
 console.log(failed ? `\n${failed} check(s) failed` : '\nAll checks passed')

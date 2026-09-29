@@ -2,8 +2,8 @@
 // their hardware, and the llama.cpp text engine that can span them.
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Check, Copy, KeyRound, Link2, Monitor, Network, Plus, Radar, Server, ShieldCheck, Unlink, X } from 'lucide-react'
-import type { ClusterStatus, FoundPc, LinkedNode, NodeModelGap } from '@shared/ipc'
+import { Boxes, Check, KeyRound, Link2, Monitor, Network, Plus, Radar, Server, ShieldCheck, Unlink } from 'lucide-react'
+import type { ClusterStatus, FoundPc, LinkedNode } from '@shared/ipc'
 import { errorText, invoke } from '@/lib/api'
 import { cn, formatBytes, timeAgo } from '@/lib/utils'
 import { ease, pop, spring, stagger } from '@/lib/motion'
@@ -11,12 +11,13 @@ import { useCompact } from '@/lib/platform'
 import { Button, Chip } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/controls'
 import { Input } from '@/components/ui/input'
-import { Badge, ProgressBar, SectionTitle, Spinner, StatusDot } from '@/components/ui/misc'
+import { Badge, SectionTitle, Spinner, StatusDot } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/overlay'
-import { useCluster, useClusterLive } from '@/stores/cluster'
+import { useCluster, useClusterLive, useTransfers } from '@/stores/cluster'
 import { useAppSettings, useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
 import { PcCard, shortGpu } from './computers/hardware'
+import { isActiveTransfer, NodeModelsDialog } from './computers/NodeModels'
 import { TextEngineLink } from './computers/TextEngine'
 
 function Countdown({ until }: { until: number }): React.JSX.Element {
@@ -151,79 +152,23 @@ function AddByAddress({ open, onOpenChange, onFound }: { open: boolean; onOpenCh
   )
 }
 
-function ModelGaps({ node, onClose }: { node: LinkedNode | null; onClose: () => void }): React.JSX.Element {
-  const [gaps, setGaps] = useState<NodeModelGap[] | null>(null)
-  const live = useCluster((s) => s.status?.nodes.find((n) => n.id === node?.id))
-  useEffect(() => {
-    if (!node) return
-    setGaps(null)
-    invoke('cluster:modelGaps', node.id)
-      .then(setGaps)
-      .catch((err) => {
-        toast.error('Models', errorText(err))
-        onClose()
-      })
-  }, [node?.id, live?.copies.filter((c) => c.state === 'done').length])
-  const copies = live?.copies ?? []
+/** "Models" on a linked PC's card, with the progress of what's being transferred to it. */
+function ModelsButton({ node, onOpen }: { node: LinkedNode; onOpen: () => void }): React.JSX.Element {
+  const active = useTransfers(node.id).filter(isActiveTransfer)
+  const total = active.reduce((n, t) => n + t.total, 0)
+  const pct = total ? Math.round((active.reduce((n, t) => n + t.done, 0) / total) * 100) : 0
   return (
-    <Dialog open={!!node} onOpenChange={(o) => !o && onClose()} title={`Models on ${node?.name ?? ''}`} description="Recipes this PC can't run yet. Copy a file from this PC over your network, or install it there." width={620}>
-      <div className="max-h-[62vh] space-y-3 overflow-y-auto p-5 max-md:px-4">
-        {copies.length > 0 && (
-          <div className="space-y-2">
-            {copies.map((c) => (
-              <div key={c.id} className="rounded-xl border border-line bg-white/[0.02] px-3 py-2.5">
-                <div className="flex items-center gap-2 text-[12px]">
-                  <Copy className="size-3.5 text-fg-3" />
-                  <span className="min-w-0 flex-1 truncate">{c.name}</span>
-                  <span className="text-fg-3 tabular-nums">{c.state === 'copying' ? `${formatBytes(c.sent)} / ${formatBytes(c.total)}` : c.state === 'done' ? 'Copied' : c.state === 'canceled' ? 'Canceled' : c.error}</span>
-                  {c.state === 'copying' && (
-                    <button className="grid size-6 place-items-center rounded-md text-fg-3 hover:bg-white/[0.07] hover:text-fg" onClick={() => void invoke('cluster:cancelCopy', c.id)} aria-label="Cancel">
-                      <X className="size-3.5" />
-                    </button>
-                  )}
-                </div>
-                {c.state === 'copying' && <ProgressBar className="mt-2" value={c.total ? c.sent / c.total : undefined} />}
-              </div>
-            ))}
-          </div>
-        )}
-        {!gaps && (
-          <div className="flex items-center justify-center gap-2 py-8 text-[12.5px] text-fg-3">
-            <Spinner className="size-3.5" /> Comparing models…
-          </div>
-        )}
-        {gaps?.length === 0 && <div className="py-8 text-center text-[12.5px] text-fg-3">{node?.name} has everything the built-in recipes need.</div>}
-        {gaps?.map((g) => (
-          <div key={g.recipeId} className="rounded-xl border border-line bg-white/[0.02] p-3">
-            <div className="flex items-center gap-2">
-              <span className="text-[13px] font-medium">{g.recipeName}</span>
-              <Badge>{g.kind}</Badge>
-            </div>
-            <div className="mt-2 space-y-1.5">
-              {g.missing.map((m) => (
-                <div key={m.folder + m.label} className="flex items-center gap-2 text-[12px] max-md:flex-wrap">
-                  <span className="min-w-0 flex-1 truncate text-fg-2">{m.label}</span>
-                  {m.source ? (
-                    <Button size="xs" icon={<Copy className="size-3" />} className="max-md:h-8" disabled={copies.some((c) => c.state === 'copying' && c.name === m.source!.name.split('/').pop())} onClick={() => invoke('cluster:copyModel', node!.id, m.folder, m.source!.name).catch((e) => toast.error('Copy', errorText(e)))}>
-                      Copy from this PC · {formatBytes(m.source.size)}
-                    </Button>
-                  ) : (
-                    <span className="text-[11px] text-fg-3">Not on this PC either</span>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
-        ))}
-      </div>
-    </Dialog>
+    <Button size="sm" variant="ghost" className="max-md:h-9" icon={active.length ? <Spinner className="size-3.5 text-accent" /> : <Boxes className="size-3.5" />} onClick={onOpen}>
+      Models
+      {active.length > 0 && <span className="text-accent tabular-nums">{pct}%</span>}
+    </Button>
   )
 }
 
 function MainView({ status }: { status: ClusterStatus }): React.JSX.Element {
   const [linking, setLinking] = useState<FoundPc | null>(null)
   const [adding, setAdding] = useState(false)
-  const [gapsFor, setGapsFor] = useState<LinkedNode | null>(null)
+  const [modelsFor, setModelsFor] = useState<LinkedNode | null>(null)
   const unlinked = status.found.filter((f) => !f.linked)
 
   const unlink = async (n: LinkedNode): Promise<void> => {
@@ -312,11 +257,7 @@ function MainView({ status }: { status: ClusterStatus }): React.JSX.Element {
                         Link again
                       </Button>
                     )}
-                    {n.state === 'online' && (
-                      <Button size="sm" variant="ghost" className="max-md:h-9" onClick={() => setGapsFor(n)}>
-                        Models
-                      </Button>
-                    )}
+                    {n.state === 'online' && <ModelsButton node={n} onOpen={() => setModelsFor(n)} />}
                     <Button size="sm" variant="ghost" className="max-md:h-9" icon={<Unlink className="size-3.5" />} onClick={() => void unlink(n)}>
                       Unlink
                     </Button>
@@ -330,7 +271,7 @@ function MainView({ status }: { status: ClusterStatus }): React.JSX.Element {
 
       <LinkDialog pc={linking} onClose={() => setLinking(null)} />
       <AddByAddress open={adding} onOpenChange={setAdding} onFound={setLinking} />
-      <ModelGaps node={gapsFor} onClose={() => setGapsFor(null)} />
+      <NodeModelsDialog node={modelsFor} onClose={() => setModelsFor(null)} />
     </>
   )
 }
@@ -446,7 +387,7 @@ function NodeView({ status }: { status: ClusterStatus }): React.JSX.Element {
       <div className="flex items-start gap-3 rounded-xl border border-line bg-white/[0.02] p-3.5 text-[12px] leading-relaxed text-fg-2">
         <ShieldCheck className="mt-0.5 size-4 shrink-0 text-success" />
         <div>
-          A linked main can run ComfyUI workflows and llama.cpp layers on the GPUs you share, and copy model files into your models folder — nothing else on this PC. ComfyUI and llama.cpp only listen on this PC itself; the main reaches them through Stitch’s authenticated link. Revoke a main to cut it off instantly. If Windows asks, allow Stitch on <b className="text-fg">private networks</b>.
+          A linked main can run ComfyUI workflows and llama.cpp layers on the GPUs you share, and manage the files in your models folders — copy models over, download them from Hugging Face or Civitai, and move ones you don’t need to the Recycle Bin. Nothing else on this PC. ComfyUI and llama.cpp only listen on this PC itself; the main reaches them through Stitch’s authenticated link. Revoke a main to cut it off instantly. If Windows asks, allow Stitch on <b className="text-fg">private networks</b>.
         </div>
       </div>
     </>

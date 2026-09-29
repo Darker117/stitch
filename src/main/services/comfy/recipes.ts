@@ -3,6 +3,7 @@
 import type { GenKind, ParamSpec } from '@shared/types'
 import { dims, Graph, h3Frames, out, randomSeed } from './graph'
 import { baseSize, hiresSize } from '@shared/gen-size'
+import { estimateSongSeconds } from '@shared/music'
 
 export interface Requirement {
   folder: string
@@ -14,6 +15,8 @@ export interface Requirement {
   /** Catch-all (e.g. "any SDXL checkpoint"): only counts as a use when no more specific recipe claims the file. */
   anyFile?: boolean
   optional?: boolean
+  /** Also met by a file matching this elsewhere (e.g. an all-in-one checkpoint that bundles it). */
+  or?: { folder: string; match: RegExp }
 }
 
 export type Models = Record<string, string[]>
@@ -1219,7 +1222,357 @@ const h3Ref: RecipeDef = {
 }
 
 // ─── Audio recipes ───────────────────────────────────────────────────────────
+// Every music recipe takes the music studio's `MusicRecipeParams` (@shared/music: the Create page and the
+// remix / edit actions) and keeps a ParamSpec list for Generate → Audio; each ignores what it can't use.
+// `sourceAudio` / `referenceAudio` are `audio` params, so the queue uploads them and passes their length as
+// `sourceAudioSeconds` / `referenceAudioSeconds`. Results are FLAC: lossless masters for Extend, Replace
+// section, stems and the DAW (an MP3's encoder delay would shift every re-encode); exports convert.
 
+const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v))
+const unit = (v: unknown, d: number): number => clamp(num(v, d), 0, 1)
+const r2 = (n: number): number => Math.round(n * 100) / 100
+
+/** First installed file matching the preferences, in their order (unlike `pick`, the official default doesn't jump the queue). */
+function firstOf(models: Models, folder: string, prefer: RegExp[], fallback: string): string {
+  const files = models[folder] ?? []
+  for (const re of prefer) {
+    const hit = files.find((f) => re.test(f))
+    if (hit) return hit
+  }
+  return fallback
+}
+
+const KEY_ROOTS = ['C', 'C#', 'Db', 'D', 'D#', 'Eb', 'E', 'F', 'F#', 'Gb', 'G', 'G#', 'Ab', 'A', 'A#', 'Bb', 'B']
+/** ACE-Step's keyscale list ('C major' … 'B minor'). */
+const MUSIC_KEYS = ['major', 'minor'].flatMap((q) => KEY_ROOTS.map((r) => `${r} ${q}`))
+const ENHARMONIC: Record<string, string> = { Cb: 'B', Fb: 'E', 'E#': 'F', 'B#': 'C' }
+
+/** 'f#m', 'Bb maj', 'A minor', 'C' → 'F# minor', 'Bb major', 'A minor', 'C major'; undefined when it isn't a key. */
+function keyOf(v: unknown): string | undefined {
+  const m = /^\s*([A-Ga-g])\s*([#♯b♭]?)\s*(m|min|minor|M|maj|major)?\s*$/.exec(str(v))
+  if (!m) return undefined
+  const acc = m[2] === '♯' ? '#' : m[2] === '♭' ? 'b' : m[2]
+  let root = m[1].toUpperCase() + acc
+  root = ENHARMONIC[root] ?? root
+  const quality = !m[3] || m[3] === 'M' || /^maj/i.test(m[3]) ? 'major' : 'minor'
+  const key = `${root} ${quality}`
+  return MUSIC_KEYS.includes(key) ? key : undefined
+}
+
+/** A key named in a style prompt ("… in D minor", "F# major ballad"). */
+function keyIn(text: string): string | undefined {
+  const m = /\b([A-G][#♯b♭]?)[ -]?(major|minor)\b/i.exec(text)
+  return m ? keyOf(`${m[1]} ${m[2]}`) : undefined
+}
+
+const COMMON_ROOTS = ['C', 'G', 'D', 'A', 'E', 'F', 'Bb', 'Eb', 'Ab', 'B', 'F#', 'Db']
+/** No key asked for: one from the seed (so takes differ), minor for dark moods, major for bright ones. */
+function seededKey(seed: number, style: string): string {
+  const minor = /\b(sad|dark|melanchol\w*|moody|haunt\w*|sorrow\w*|lonely|grief|eerie|sinister|epic|brooding|tragic|gothic|minor)\b/i.test(style)
+  const major = /\b(happy|uplift\w*|bright|cheer\w*|joy\w*|sunny|summer|fun|party|playful|major)\b/i.test(style)
+  const root = COMMON_ROOTS[Math.floor(seed / 7) % COMMON_ROOTS.length]
+  return `${root} ${minor ? 'minor' : major ? 'major' : seed % 2 ? 'minor' : 'major'}`
+}
+
+function bpmIn(text: string): number | undefined {
+  const m = /\b(\d{2,3})\s*bpm\b/i.exec(text) ?? /\bbpm\s*:?\s*(\d{2,3})\b/i.exec(text)
+  return m ? clamp(Number(m[1]), 30, 300) : undefined
+}
+
+const BPM_GUESS: [RegExp, number][] = [
+  [/drum ?(and|&|n'?) ?bass|\bdnb\b|jungle|footwork|neurofunk/i, 172],
+  [/hardstyle|hardcore|gabber/i, 150],
+  [/dubstep|\btrap\b|\bdrill\b|phonk/i, 140],
+  [/punk|thrash|speed metal|metalcore|ska/i, 165],
+  [/techno|trance|house|\bedm\b|dance|disco|electro|eurodance|k-?pop|hyperpop/i, 124],
+  [/hip ?hop|boom ?bap|\brap\b|lo-?fi|chillhop/i, 88],
+  [/reggae(?!ton)|\bdub\b|dancehall/i, 84],
+  [/ballad|ambient|downtempo|\bslow\b|lullaby|meditat\w*|neo-?soul|\bsoul\b|r&b|\brnb\b|cinematic|orchestral/i, 76],
+  [/reggaeton|funk|afrobeat|latin|salsa|samba|bossa/i, 104],
+  [/metal|rock|grunge|indie|emo/i, 122],
+  [/jazz|swing|blues/i, 100],
+  [/country|folk|acoustic|bluegrass/i, 96],
+  [/pop|synthwave|city pop|anthem/i, 112]
+]
+
+/** No BPM given or named in the style: a typical tempo for the genre words. */
+function guessBpm(style: string): number {
+  return BPM_GUESS.find(([re]) => re.test(style))?.[1] ?? 110
+}
+
+/** Languages ACE-Step's encoder takes. */
+const ACE_LANGS = ['ar', 'az', 'bg', 'bn', 'ca', 'cs', 'da', 'de', 'el', 'en', 'es', 'fa', 'fi', 'fr', 'he', 'hi', 'hr', 'ht', 'hu', 'id', 'is', 'it', 'ja', 'ko', 'la', 'lt', 'ms', 'ne', 'nl', 'no', 'pa', 'pl', 'pt', 'ro', 'ru', 'sa', 'sk', 'sr', 'sv', 'sw', 'ta', 'te', 'th', 'tl', 'tr', 'uk', 'ur', 'vi', 'yue', 'zh']
+const LANG_NAMES: Record<string, string> = {
+  en: 'English', zh: 'Chinese', yue: 'Cantonese', ja: 'Japanese', ko: 'Korean', es: 'Spanish', fr: 'French', de: 'German', it: 'Italian', pt: 'Portuguese',
+  ru: 'Russian', ar: 'Arabic', hi: 'Hindi', tr: 'Turkish', nl: 'Dutch', sv: 'Swedish', pl: 'Polish', uk: 'Ukrainian', vi: 'Vietnamese', th: 'Thai',
+  id: 'Indonesian', he: 'Hebrew', el: 'Greek', fa: 'Persian', fi: 'Finnish', da: 'Danish', no: 'Norwegian', cs: 'Czech', ro: 'Romanian', hu: 'Hungarian',
+  ms: 'Malay', tl: 'Tagalog', bn: 'Bengali', ta: 'Tamil', te: 'Telugu', ur: 'Urdu', sw: 'Swahili', la: 'Latin', ca: 'Catalan', hr: 'Croatian', sr: 'Serbian',
+  bg: 'Bulgarian', sk: 'Slovak', lt: 'Lithuanian', is: 'Icelandic', az: 'Azerbaijani', ne: 'Nepali', pa: 'Punjabi', sa: 'Sanskrit', ht: 'Haitian Creole'
+}
+
+/** The vocal language: the ISO code or name asked for, else read from the lyrics' script (Latin script → English). */
+function languageOf(v: unknown, lyrics: string): string {
+  const s = str(v).trim().toLowerCase()
+  if (s && s !== 'auto') {
+    if (ACE_LANGS.includes(s)) return s
+    const byName = Object.entries(LANG_NAMES).find(([, n]) => n.toLowerCase() === s)?.[0]
+    if (byName) return byName
+    if (ACE_LANGS.includes(s.slice(0, 2))) return s.slice(0, 2)
+  }
+  const t = lyrics.replace(/\[[^\]]*\]/g, '')
+  if (/[぀-ヿ]/.test(t)) return 'ja'
+  if (/[가-힯]/.test(t)) return 'ko'
+  if (/[一-鿿]/.test(t)) return 'zh'
+  if (/[Ѐ-ӿ]/.test(t)) return 'ru'
+  if (/[؀-ۿ]/.test(t)) return 'ar'
+  if (/[ऀ-ॿ]/.test(t)) return 'hi'
+  if (/[฀-๿]/.test(t)) return 'th'
+  if (/[֐-׿]/.test(t)) return 'he'
+  if (/[Ͱ-Ͽ]/.test(t)) return 'el'
+  return 'en'
+}
+
+const isInstrumental = (lyrics: string): boolean => !lyrics.trim() || /^\[?\s*instrumental\s*\]?$/i.test(lyrics.trim())
+
+/** Tempo / key / language written into a text-only model's style ("English, dream pop, … 92 BPM, D minor"), unless already there. */
+function styleWith(style: string, o: { bpm?: number; key?: string; language?: string }): string {
+  let s = style.trim().replace(/[.,;\s]+$/, '')
+  if (o.language && !new RegExp(`\\b${o.language}\\b`, 'i').test(s)) s = `${o.language}, ${s}`
+  if (o.bpm && !/\bbpm\b/i.test(s)) s += `, ${o.bpm} BPM`
+  if (o.key && !/\b(major|minor)\b/i.test(s)) s += `, ${o.key}`
+  return s
+}
+
+// ─── Shared param specs ──────────────────────────────────────────────────────
+
+const MUSIC_GROUP = 'Music'
+const CREATIVITY_GROUP = 'Creativity'
+const SOURCE_GROUP = 'Source audio'
+const withSource = { key: 'sourceAudio', truthy: true }
+
+function qualityParam(fast: string, max: string): ParamSpec {
+  return { key: 'quality', label: 'Quality', type: 'select', default: 'fast', options: [{ value: 'fast', label: fast }, { value: 'max', label: max }] }
+}
+
+function musicParams(o: { key?: boolean; timeSignature?: boolean; language?: boolean } = {}): ParamSpec[] {
+  const auto = { value: '', label: 'Auto' }
+  return [
+    adv({ key: 'bpm', label: 'BPM', type: 'int', default: 0, min: 0, max: 300, zeroLabel: 'Auto', group: MUSIC_GROUP }),
+    ...(o.key === false ? [] : [adv({ key: 'key', label: 'Key', type: 'select', default: '', options: [auto, ...MUSIC_KEYS.map((k) => ({ value: k, label: k }))], group: MUSIC_GROUP })]),
+    ...(o.timeSignature
+      ? [adv({ key: 'timeSignature', label: 'Time signature', type: 'select', default: '', options: [auto, { value: '2', label: '2/4' }, { value: '3', label: '3/4' }, { value: '4', label: '4/4' }, { value: '6', label: '6/8' }], group: MUSIC_GROUP })]
+      : []),
+    ...(o.language === false
+      ? []
+      : [
+          adv({
+            key: 'language',
+            label: 'Vocal language',
+            type: 'select',
+            default: '',
+            options: [{ value: '', label: 'Auto (from the lyrics)' }, ...Object.entries(LANG_NAMES).map(([value, label]) => ({ value, label }))],
+            group: MUSIC_GROUP
+          })
+        ])
+  ]
+}
+
+function creativityParams(keys: ('weirdness' | 'styleInfluence' | 'variety')[]): ParamSpec[] {
+  const specs: Record<string, ParamSpec> = {
+    weirdness: adv({ key: 'weirdness', label: 'Weirdness', type: 'number', default: 0.5, min: 0, max: 1, step: 0.05, group: CREATIVITY_GROUP, help: 'Higher takes more surprising turns (sampling temperature).' }),
+    styleInfluence: adv({ key: 'styleInfluence', label: 'Style influence', type: 'number', default: 0.5, min: 0, max: 1, step: 0.05, group: CREATIVITY_GROUP, help: 'How strictly it follows the style (guidance).' }),
+    variety: adv({ key: 'variety', label: 'Variety', type: 'number', default: 0.5, min: 0, max: 1, step: 0.05, group: CREATIVITY_GROUP, help: 'How widely it samples its options (top-p / top-k).' })
+  }
+  return keys.map((k) => specs[k])
+}
+
+// ─── Replace section / Extend: RePaint with core nodes ───────────────────────
+
+/** Latent frames per second of ACE-Step 1.5 and YuE2 (48 kHz / 1920). */
+const AUDIO_FPS = 25
+/** LatentCut's largest amount: "to the end". */
+const TO_END = 16384
+
+/**
+ * A flow model's sigmas for ComfyUI's `simple` or `sgm_uniform` schedule with a time shift (ModelSamplingAuraFlow
+ * etc., multiplier 1), and BasicScheduler's `denoise` (a longer schedule's tail).
+ */
+function flowSigmas(shift: number, scheduler: 'simple' | 'sgm_uniform', steps: number, denoise = 1): number[] {
+  const sigma = (t: number): number => (shift === 1 ? t : (shift * t) / (1 + (shift - 1) * t))
+  const total = denoise < 1 ? Math.max(steps, Math.floor(steps / Math.max(0.01, denoise))) : steps
+  const s: number[] = []
+  if (scheduler === 'simple') {
+    const ss = 1000 / total
+    for (let x = 0; x < total; x++) s.push(sigma((1000 - Math.floor(x * ss)) / 1000))
+  } else {
+    const start = sigma(1)
+    const end = sigma(0.001)
+    for (let x = 0; x < total; x++) s.push(sigma(start + ((end - start) * x) / total))
+  }
+  s.push(0)
+  return denoise < 1 ? s.slice(-(steps + 1)) : s
+}
+
+/** Multiply a latent by any factor (LatentMultiply takes at most 10 per node). */
+function scaleLatent(g: Graph, x: Link, f: number): Link {
+  if (Math.abs(f - 1) < 1e-9) return x
+  const n = Math.max(1, Math.ceil(Math.log(Math.abs(f)) / Math.log(9.9)))
+  const each = Math.sign(f) * Math.abs(f) ** (1 / n)
+  for (let i = 0; i < n; i++) x = out(g.add('LatentMultiply', { samples: x, multiplier: each }))
+  return x
+}
+
+/** `gen` for latent frames [from, to), `keep` elsewhere (to unset = to the end). */
+function spliceLatent(g: Graph, keep: Link, gen: Link, from: number, to?: number): Link {
+  const cut = (samples: Link, index: number, amount: number): Link => out(g.add('LatentCut', { samples, dim: 'x', index, amount }))
+  const parts: Link[] = []
+  if (from > 0) parts.push(cut(keep, 0, from))
+  parts.push(from > 0 || to !== undefined ? cut(gen, from, to === undefined ? TO_END : Math.max(1, to - from)) : gen)
+  if (to !== undefined) parts.push(cut(keep, to, TO_END))
+  return parts.reduce((a, b) => out(g.add('LatentConcat', { samples1: a, samples2: b, dim: 'x' })))
+}
+
+export interface RepaintOpts {
+  model: Link
+  positive: Link
+  negative: Link
+  cfg: number
+  sampler: string
+  /** The whole schedule (`flowSigmas`), ending at 0. */
+  sigmas: number[]
+  seed: number
+  /** Where sampling starts: the source, or the source cut at the extend point + an empty tail. */
+  latent: Link
+  /** The audio that survives (same length as `latent`). */
+  keep: Link
+  /** Latent frames [from, to) are generated; `to` unset = to the end. */
+  from: number
+  to?: number
+  /** Put the kept frames back every N steps (1 = every step). */
+  every?: number
+  title?: string
+}
+
+/**
+ * Regenerate a time range of an audio latent and keep the rest exactly (Replace section, Extend).
+ * ComfyUI's SetLatentNoiseMask can't mask 1-D audio latents (its 4-D mask breaks `reshape_mask`), so this
+ * is RePaint with core nodes: the schedule runs in short SamplerCustomAdvanced segments, and after each one
+ * the kept frames go back in, noised to that segment's last sigma with the sampler's own noise. AddNoise
+ * gives σ·n + (1−σ)·x; samplers hand each other x_σ / (1−σ), hence the scaling. Audio latent formats are
+ * unscaled, so no latent-format shift gets in the way.
+ */
+export function repaintSampling(g: Graph, o: RepaintOpts): Link {
+  const noise = out(g.add('RandomNoise', { noise_seed: o.seed }))
+  const quiet = out(g.add('DisableNoise', {}))
+  const guider = out(g.add('CFGGuider', { model: o.model, positive: o.positive, negative: o.negative, cfg: o.cfg }))
+  const sampler = out(g.add('KSamplerSelect', { sampler_name: o.sampler }))
+  const fmt = (n: number): string => n.toFixed(6)
+  const n = o.sigmas.length - 1
+  const every = Math.max(1, Math.round(o.every ?? 1))
+  let x = o.latent
+  for (let i = 0; i < n; i += every) {
+    const j = Math.min(n, i + every)
+    const seg = out(g.add('ManualSigmas', { sigmas: o.sigmas.slice(i, j + 1).map(fmt).join(', ') }))
+    x = out(g.add('SamplerCustomAdvanced', { noise: i === 0 ? noise : quiet, guider, sampler, sigmas: seg, latent_image: x }, o.title ?? 'Repainting'))
+    const s = Number(fmt(o.sigmas[j]))
+    let known = o.keep
+    if (s > 0) {
+      const at = out(g.add('ManualSigmas', { sigmas: `${fmt(s)}, 0` }))
+      known = scaleLatent(g, out(g.add('AddNoise', { model: o.model, noise, sigmas: at, latent_image: o.keep })), 1 / (1 - s))
+    }
+    x = spliceLatent(g, known, x, o.from, o.to)
+  }
+  return x
+}
+
+/** Frames [from, to) to regenerate for Replace section; `to` unset when the range reaches the end. */
+function repaintRange(p: Params): { from: number; to?: number } {
+  const start = Math.max(0, num(p.repaintStart, 0))
+  const end = num(p.repaintEnd, 0)
+  const total = num(p.sourceAudioSeconds, 0)
+  return { from: Math.round(start * AUDIO_FPS), to: total && end >= total - 0.05 ? undefined : Math.round(end * AUDIO_FPS) }
+}
+
+/** An audio file looped (and trimmed) to `seconds`, so a short reference covers the whole song. */
+function loopAudio(g: Graph, name: string, own: number, seconds: number): Link {
+  let audio: Link = out(g.add('LoadAudio', { audio: name }))
+  if (own > 0 && own < seconds - 0.5) {
+    const one = audio
+    for (let i = 1; i < Math.min(12, Math.ceil(seconds / own)); i++) audio = out(g.add('AudioConcat', { audio1: audio, audio2: one, direction: 'after' }))
+  }
+  return out(g.add('TrimAudioDuration', { audio, start_index: 0, duration: seconds }))
+}
+
+function saveAudio(g: Graph, audio: Link, prefix: string): void {
+  g.add('SaveAudio', { audio, filename_prefix: `stitch/${prefix}` })
+}
+
+// ─── ACE-Step 1.5 ────────────────────────────────────────────────────────────
+
+const ACE_DIT = /acestep_v1\.5|ace_?step.?1\.5/i
+/** The all-in-one checkpoint (turbo DiT + 0.6B encoder + 1.7B planner + VAE). */
+const ACE_AIO = /ace_?step.?1\.5.*aio/i
+const ACE_BUNDLED = { folder: 'checkpoints', match: ACE_AIO }
+
+type AceVariant = 'turbo' | 'sft' | 'base'
+const aceVariant = (name: string): AceVariant => (/sft/i.test(name) ? 'sft' : /base/i.test(name) ? 'base' : 'turbo')
+
+/** The DiT: the user's pick, else by quality — Max: XL SFT → XL base → base → turbo; Fast: XL turbo → turbo → the others. */
+function aceModel(m: Models, p: Params, max: boolean): { unet?: string; ckpt?: string; variant: AceVariant } {
+  const unets = (m.diffusion_models ?? []).filter((f) => ACE_DIT.test(f))
+  const ckpts = (m.checkpoints ?? []).filter((f) => ACE_AIO.test(f))
+  const explicit = str(p.model)
+  if (explicit) return ckpts.includes(explicit) ? { ckpt: explicit, variant: aceVariant(explicit) } : { unet: explicit, variant: aceVariant(explicit) }
+  const order = max ? [/xl_sft/i, /xl_base/i, /v1\.5_base/i, /xl_turbo/i, /turbo/i] : [/xl_turbo/i, /v1\.5_turbo/i, /turbo/i, /xl_sft/i, /xl_base/i, /base/i]
+  for (const re of order) {
+    const hit = unets.find((f) => re.test(f))
+    if (hit) return { unet: hit, variant: aceVariant(hit) }
+  }
+  if (unets[0]) return { unet: unets[0], variant: aceVariant(unets[0]) }
+  if (ckpts[0]) return { ckpt: ckpts[0], variant: 'turbo' }
+  return { unet: max ? 'acestep_v1.5_xl_sft_bf16.safetensors' : 'acestep_v1.5_turbo.safetensors', variant: max ? 'sft' : 'turbo' }
+}
+
+const aceParams: ParamSpec[] = [
+  { key: 'prompt', label: 'Style', type: 'prompt', required: true, help: 'Genre, mood, instruments, vocals — e.g. “dark synthwave, pulsing bass, breathy female vocals, 100 BPM”' },
+  { key: 'lyrics', label: 'Lyrics', type: 'text', default: '', help: 'Tag sections with [Verse], [Chorus], [Bridge]… Leave empty (or [Instrumental]) for an instrumental.' },
+  { key: 'duration', label: 'Length (s)', type: 'number', default: 0, min: 0, max: 600, step: 5, zeroLabel: 'Auto (from the lyrics)', help: 'With Extend: the seconds to add.' },
+  qualityParam('Fast · turbo, 8 steps', 'Max · SFT / base model, 50 steps'),
+  adv({ key: 'negative', label: 'Exclude styles', type: 'text', default: '', group: 'main', help: 'Steers away from these with an SFT / base model (Max); turbo models ignore it.' }),
+  ...musicParams({ timeSignature: true }),
+  ...creativityParams(['weirdness', 'styleInfluence', 'variety']),
+  adv({ key: 'sourceAudio', label: 'Source audio', type: 'audio', group: SOURCE_GROUP, help: 'A track to cover, remix, remaster, extend or edit.' }),
+  adv({ key: 'sourceStrength', label: 'Audio influence', type: 'number', default: 0.5, min: 0, max: 1, step: 0.05, group: SOURCE_GROUP, showIf: withSource, help: 'How much of the source survives: 0 = a new take, 1 = unchanged.' }),
+  adv({
+    key: 'coverMode',
+    label: 'Cover',
+    type: 'select',
+    default: '',
+    options: [
+      { value: '', label: 'Off — remix the sound' },
+      { value: 'full', label: 'Follow its melody and structure' }
+    ],
+    group: SOURCE_GROUP,
+    showIf: withSource,
+    help: 'Follows the source’s own musical tokens — for covers, remasters and new words on the same tune.'
+  }),
+  adv({ key: 'repaintStart', label: 'Replace from (s)', type: 'number', default: 0, min: 0, max: 600, step: 0.5, group: SOURCE_GROUP, showIf: withSource }),
+  adv({ key: 'repaintEnd', label: 'Replace until (s)', type: 'number', default: 0, min: 0, max: 600, step: 0.5, zeroLabel: 'Off', group: SOURCE_GROUP, showIf: withSource, help: 'Regenerates only this range; the rest stays exactly as it is.' }),
+  adv({ key: 'extendFrom', label: 'Extend from (s)', type: 'number', default: 0, min: 0, max: 600, step: 0.5, zeroLabel: 'Off', group: SOURCE_GROUP, showIf: withSource, help: 'Keeps the source up to here and continues it for “Length” more seconds.' }),
+  adv({ key: 'referenceAudio', label: 'Reference audio', type: 'audio', group: SOURCE_GROUP, help: 'A song whose sound and structure it follows (ACE-Step’s reference is a cover-style reference).' }),
+  adv({ key: 'model', label: 'Model', type: 'model', folder: 'diffusion_models', group: 'sampling', placeholder: 'Automatic (by quality)' }),
+  adv({ key: 'steps', label: 'Steps', type: 'int', default: 0, min: 0, max: 100, zeroLabel: 'Auto', group: 'sampling' }),
+  adv({ key: 'cfg', label: 'CFG scale', type: 'number', default: 0, min: 0, max: 15, step: 0.1, zeroLabel: 'Auto', group: 'sampling', help: 'SFT / base models only — turbo models run at 1.' }),
+  adv({ key: 'seed', label: 'Seed', type: 'seed', default: -1, group: 'sampling' })
+]
+
+/**
+ * ACE-Step 1.5 (ComfyUI's native nodes, mirroring the official ace_step1_5 templates). Text to music: the
+ * 5 Hz planner LM writes audio codes from style + lyrics + metas, the DiT renders them. With a source: audio to
+ * audio at `1 − sourceStrength` denoise; `coverMode` adds ReferenceTimbreAudio (the DiT follows the source's own
+ * semantic tokens — ComfyUI's port uses one latent for timbre and structure). Replace section and Extend use
+ * `repaintSampling` with the planner off (the DiT fills in around the kept audio).
+ */
 const aceStep: RecipeDef = {
   id: 'ace-step-music',
   name: 'ACE-Step 1.5 Music',
@@ -1227,46 +1580,158 @@ const aceStep: RecipeDef = {
   mode: 'text',
   family: 'ACE-Step',
   baseModelMatch: 'ace',
-  description: 'Full songs or instrumentals from genre tags and optional lyrics.',
+  description: 'Full songs with vocals or instrumentals from a style and lyrics in seconds; covers, remixes, extends and section edits.',
   estSeconds: 40,
-  params: [
-    { key: 'prompt', label: 'Style tags', type: 'prompt', required: true, help: 'e.g. “dark fantasy orchestral, war drums, choir, 90 BPM”' },
-    { key: 'lyrics', label: 'Lyrics', type: 'text', default: '[instrumental]', help: 'Use [verse], [chorus] markers, or [instrumental].' },
-    { key: 'duration', label: 'Duration (s)', type: 'number', default: 60, min: 10, max: 300, step: 5 },
-    { key: 'bpm', label: 'BPM', type: 'int', default: 110, min: 40, max: 220, advanced: true },
-    P.seed()
-  ],
+  params: aceParams,
   requires: [
-    { folder: 'diffusion_models', label: 'ACE-Step 1.5 model', match: /acestep|ace_step/i },
-    { folder: 'text_encoders', label: 'ACE 0.6B encoder', match: /qwen_0\.6b_ace/i },
-    { folder: 'text_encoders', label: 'ACE 4B encoder', match: /qwen_4b_ace/i },
-    { folder: 'vae', label: 'ACE 1.5 VAE', match: /ace_1\.5_vae/i }
+    { folder: 'diffusion_models', label: 'ACE-Step 1.5 model', match: ACE_DIT, or: ACE_BUNDLED },
+    { folder: 'text_encoders', label: 'ACE 0.6B text encoder', match: /qwen_0\.6b_ace/i, or: ACE_BUNDLED },
+    { folder: 'text_encoders', label: 'ACE song planner (1.7B or 4B)', match: /qwen_(1\.7b|4b)_ace/i, or: ACE_BUNDLED },
+    { folder: 'vae', label: 'ACE 1.5 VAE', match: /ace_1\.5_vae/i, or: ACE_BUNDLED }
   ],
-  build(p, m) {
+  build(p0, m) {
+    const p = withDefaults(aceParams, p0)
     const g = new Graph()
-    const unet = g.add('UNETLoader', { unet_name: pick(m, 'diffusion_models', p.model, [/acestep.*turbo/i, /acestep/i], 'acestep_v1.5_xl_turbo_bf16.safetensors'), weight_dtype: 'default' })
-    const model = g.add('ModelSamplingAuraFlow', { model: out(unet), shift: 3 })
-    const clip = g.add('DualCLIPLoader', {
-      clip_name1: pick(m, 'text_encoders', undefined, [/qwen_0\.6b_ace/i], 'qwen_0.6b_ace15.safetensors'),
-      clip_name2: pick(m, 'text_encoders', undefined, [/qwen_4b_ace/i], 'qwen_4b_ace15.safetensors'),
-      type: 'ace', device: 'default'
-    })
-    const vae = g.add('VAELoader', { vae_name: pick(m, 'vae', undefined, [/ace_1\.5_vae/i], 'ace_1.5_vae.safetensors') })
-    const seed = seedOf(p.seed)
-    const duration = num(p.duration, 60)
-    const enc = g.add('TextEncodeAceStepAudio1.5', {
-      clip: out(clip), tags: str(p.prompt), lyrics: str(p.lyrics, '[instrumental]'), seed, bpm: num(p.bpm, 110), duration,
-      timesignature: '4', language: 'en', keyscale: 'C major', generate_audio_codes: true, cfg_scale: 2, temperature: 0.85, top_p: 0.9, top_k: 0, min_p: 0
-    })
-    const neg = g.add('ConditioningZeroOut', { conditioning: out(enc) })
-    const latent = g.add('EmptyAceStep1.5LatentAudio', { seconds: duration, batch_size: 1 })
-    const s = g.add('KSampler', { model: out(model), positive: out(enc), negative: out(neg), latent_image: out(latent), seed, steps: 8, cfg: 1, sampler_name: 'euler', scheduler: 'simple', denoise: 1 })
-    const audio = g.add('VAEDecodeAudio', { samples: out(s), vae: out(vae) })
-    g.add('SaveAudioMP3', { audio: out(audio), filename_prefix: 'stitch/music', quality: 'V0' })
+    const max = str(p.quality) === 'max'
+    const v = aceModel(m, p, max)
+    let model: Link
+    let clip: Link
+    let vae: Link
+    if (v.ckpt) {
+      const ck = g.add('CheckpointLoaderSimple', { ckpt_name: v.ckpt })
+      ;[model, clip, vae] = [out(ck, 0), out(ck, 1), out(ck, 2)]
+    } else {
+      model = out(g.add('UNETLoader', { unet_name: v.unet, weight_dtype: 'default' }))
+      const planner = firstOf(m, 'text_encoders', max ? [/qwen_4b_ace/i, /qwen_1\.7b_ace/i] : [/qwen_1\.7b_ace/i, /qwen_4b_ace/i], max ? 'qwen_4b_ace15.safetensors' : 'qwen_1.7b_ace15.safetensors')
+      clip = out(g.add('DualCLIPLoader', { clip_name1: firstOf(m, 'text_encoders', [/qwen_0\.6b_ace/i], 'qwen_0.6b_ace15.safetensors'), clip_name2: planner, type: 'ace', device: 'default' }))
+      vae = out(g.add('VAELoader', { vae_name: firstOf(m, 'vae', [/ace_1\.5_vae/i], 'ace_1.5_vae.safetensors') }))
+    }
+    model = out(g.add('ModelSamplingAuraFlow', { model, shift: 3 }))
+
+    const seed = num(p.seed, 0)
+    const style = str(p.prompt)
+    const lyrics = isInstrumental(str(p.lyrics)) ? '[Instrumental]' : str(p.lyrics).trim()
+    const bpm = Math.round(num(p.bpm, 0) > 0 ? clamp(num(p.bpm, 0), 30, 300) : (bpmIn(style) ?? guessBpm(style)))
+    const key = keyOf(p.key) ?? keyIn(style) ?? seededKey(seed, style)
+    const ts = ['2', '3', '4', '6'].includes(str(p.timeSignature)) ? str(p.timeSignature) : /\b(waltz|3\/4)\b/i.test(style) ? '3' : /\b6\/8\b/.test(style) ? '6' : '4'
+    const language = languageOf(p.language, lyrics === '[Instrumental]' ? '' : lyrics)
+    const [w, s, vr] = [unit(p.weirdness, 0.5), unit(p.styleInfluence, 0.5), unit(p.variety, 0.5)]
+
+    const source = str(p.sourceAudio)
+    const sourceSeconds = num(p.sourceAudioSeconds, 0)
+    const extendAt = source && num(p.extendFrom, 0) > 0 ? (sourceSeconds ? Math.min(num(p.extendFrom, 0), sourceSeconds) : num(p.extendFrom, 0)) : 0
+    const repaint = !!source && !extendAt && num(p.repaintEnd, 0) > num(p.repaintStart, 0)
+    const added = num(p.duration, 0) > 0 ? num(p.duration, 0) : 30
+    const seconds = extendAt
+      ? extendAt + added
+      : source
+        ? sourceSeconds || num(p.duration, 0) || 120
+        : num(p.duration, 0) > 0
+          ? num(p.duration, 0)
+          : estimateSongSeconds(lyrics, bpm)
+    const cover = !!source && !extendAt && !!str(p.coverMode)
+    const reference = !source ? str(p.referenceAudio) : ''
+
+    const encode = (tags: string, codes: boolean, words = lyrics): Link =>
+      out(
+        g.add('TextEncodeAceStepAudio1.5', {
+          clip, tags, lyrics: words, seed, bpm, duration: Math.round(seconds * 10) / 10, timesignature: ts, language, keyscale: key,
+          generate_audio_codes: codes, cfg_scale: r2(1 + 2 * s), temperature: r2(0.55 + 0.6 * w), top_p: r2(0.8 + 0.2 * vr), top_k: vr < 0.25 ? 20 : vr < 0.45 ? 50 : 0, min_p: 0
+        })
+      )
+    // The planner LM only for text to music: with audio to follow, the DiT takes its tokens from that audio.
+    let positive = encode(style, !source && !reference)
+    const src = source ? out(g.add('VAEEncodeAudio', { audio: out(g.add('LoadAudio', { audio: source })), vae })) : undefined
+    if (cover && src) positive = out(g.add('ReferenceTimbreAudio', { conditioning: positive, latent: src }))
+    if (reference) {
+      const ref = out(g.add('VAEEncodeAudio', { audio: loopAudio(g, reference, num(p.referenceAudioSeconds, 0), seconds), vae }))
+      positive = out(g.add('ReferenceTimbreAudio', { conditioning: positive, latent: ref }))
+    }
+    const turbo = v.variant === 'turbo'
+    const cfg = turbo ? 1 : num(p.cfg, 0) > 0 ? num(p.cfg, 0) : r2((v.variant === 'sft' ? 4 : 3) + 6 * s)
+    let negative = out(g.add('ConditioningZeroOut', { conditioning: positive }))
+    const exclude = str(p.negative).trim()
+    // Exclude styles: averaged into the unconditional side next to ACE's null condition (CFG models only).
+    if (!turbo && exclude) negative = out(g.add('ConditioningCombine', { conditioning_1: negative, conditioning_2: encode(exclude, false, lyrics === '[Instrumental]' ? lyrics : '') }))
+    const steps = num(p.steps, 0) > 0 ? Math.round(num(p.steps, 0)) : turbo ? 8 : max ? 50 : 30
+
+    let samples: Link
+    if (src && (extendAt || repaint)) {
+      let latent = src
+      let range: { from: number; to?: number }
+      if (extendAt) {
+        const from = Math.round(extendAt * AUDIO_FPS)
+        const kept = out(g.add('LatentCut', { samples: src, dim: 'x', index: 0, amount: from }))
+        const tail = out(g.add('EmptyAceStep1.5LatentAudio', { seconds: Math.max(1, added), batch_size: 1 }))
+        latent = out(g.add('LatentConcat', { samples1: kept, samples2: tail, dim: 'x' }))
+        range = { from }
+      } else range = repaintRange(p)
+      const editSteps = turbo ? steps : Math.min(steps, 32)
+      const denoise = repaint ? clamp(1 - unit(p0.sourceStrength, 0), 0.05, 1) : 1
+      samples = repaintSampling(g, {
+        model, positive, negative, cfg, sampler: 'euler', seed, latent, keep: latent, ...range,
+        sigmas: flowSigmas(3, 'simple', editSteps, denoise), every: editSteps > 16 ? 2 : 1, title: extendAt ? 'Extending' : 'Replacing the section'
+      })
+    } else {
+      const latent = src ?? out(g.add('EmptyAceStep1.5LatentAudio', { seconds, batch_size: 1 }))
+      // Measured on ACE-Step turbo (chroma vs source): 0.75 ≈ remaster (0.98), 0.5 ≈ same tune in a new sound, 0.4 ≈ loose remix (0.5), 0 = new take.
+      const denoise = src ? clamp(1 - unit(p.sourceStrength, 0.5), 0.05, 1) : 1
+      samples = out(g.add('KSampler', { model, positive, negative, latent_image: latent, seed, steps, cfg, sampler_name: 'euler', scheduler: 'simple', denoise }, src ? 'Remixing' : 'Rendering the song'))
+    }
+    saveAudio(g, out(g.add('VAEDecodeAudio', { samples, vae })), 'music')
     return g
   }
 }
 
+// ─── Stable Audio 3 ──────────────────────────────────────────────────────────
+
+const saParams: ParamSpec[] = [
+  { key: 'prompt', label: 'Sound description', type: 'prompt', required: true, help: 'e.g. “heavy wooden door creaks open in a stone hall, echo” or “punchy 808 kick with a long tail”' },
+  {
+    key: 'soundCategory',
+    label: 'Kind of sound',
+    type: 'select',
+    default: 'sfx',
+    options: [
+      { value: 'sfx', label: 'Sound effect / ambience' },
+      { value: 'one-shot', label: 'One-shot sample' },
+      { value: 'instrument', label: 'Instrument / loop' },
+      { value: 'music', label: 'Instrumental music' }
+    ]
+  },
+  {
+    key: 'soundType',
+    label: 'Shape',
+    type: 'select',
+    default: '',
+    options: [
+      { value: '', label: 'Free' },
+      { value: 'one-shot', label: 'One-shot' },
+      { value: 'loop', label: 'Loop (whole bars)' }
+    ]
+  },
+  { key: 'duration', label: 'Length (s)', type: 'number', default: 0, min: 0, max: 190, step: 0.5, zeroLabel: 'Auto (by kind)' },
+  qualityParam('Fast · distilled, 8 steps', 'Max · base model, 50 steps'),
+  adv({ key: 'negative', label: 'Exclude', type: 'text', default: '', group: 'main', help: 'Used by the base models (Max); the distilled ones ignore it.' }),
+  ...musicParams({ language: false }),
+  ...creativityParams(['styleInfluence']),
+  adv({ key: 'model', label: 'Checkpoint', type: 'model', folder: 'checkpoints', group: 'sampling', placeholder: 'Automatic (by kind and quality)' }),
+  adv({ key: 'seed', label: 'Seed', type: 'seed', default: -1, group: 'sampling' })
+]
+
+/** Default length per kind of sound (seconds; loops: bars at the tempo). */
+function soundSeconds(cat: string, shape: string, bpm: number | undefined): number {
+  if (shape === 'one-shot' || cat === 'one-shot') return 2
+  if (shape === 'loop') return bpm ? (240 / bpm) * 4 : 8
+  return cat === 'music' ? 60 : cat === 'instrument' ? 12 : 5
+}
+
+/**
+ * Stable Audio 3 (official templates' prompt format: "<description>. BPM: X. Length: N seconds"). Sound effects
+ * and one-shots prefer the small SFX model, music / instruments the medium one, then whatever is installed;
+ * Max takes the non-distilled base variant (50 steps, real CFG and the negative prompt). Loops snap to whole
+ * bars at the tempo; the output is trimmed to the exact length.
+ */
 const stableAudio: RecipeDef = {
   id: 'stable-audio-sfx',
   name: 'Stable Audio 3',
@@ -1274,36 +1739,96 @@ const stableAudio: RecipeDef = {
   mode: 'text',
   family: 'Stable Audio',
   baseModelMatch: 'stable audio',
-  description: 'Sound effects, ambiences and short cues from a text description.',
+  description: 'Sound effects, ambiences, one-shots, loops and instrumental beds from a description.',
   estSeconds: 20,
-  params: [
-    { key: 'prompt', label: 'Sound description', type: 'prompt', required: true, help: 'e.g. “heavy wooden door creaks open in a stone hall, echo”' },
-    { key: 'duration', label: 'Duration (s)', type: 'number', default: 10, min: 1, max: 190, step: 1 },
-    P.seed()
-  ],
+  params: saParams,
   requires: [
-    { folder: 'checkpoints', label: 'Stable Audio 3 checkpoint', match: /stable_audio/i },
+    { folder: 'checkpoints', label: 'Stable Audio 3 checkpoint', match: /stable_audio_3/i },
     { folder: 'text_encoders', label: 'T5Gemma encoder', match: /t5gemma/i }
   ],
-  build(p, m) {
+  build(p0, m) {
+    const p = withDefaults(saParams, p0)
     const g = new Graph()
-    const ck = g.add('CheckpointLoaderSimple', { ckpt_name: pick(m, 'checkpoints', undefined, [/stable_audio_3/i, /stable_audio/i], 'stable_audio_3_medium.safetensors') })
-    const clip = g.add('CLIPLoader', { clip_name: pick(m, 'text_encoders', undefined, [/t5gemma/i], 't5gemma_b_b_ul2.safetensors'), type: 'stable_audio', device: 'default' })
-    const pos = g.add('CLIPTextEncode', { clip: out(clip), text: str(p.prompt) })
-    const neg = g.add('CLIPTextEncode', { clip: out(clip), text: '' })
-    const latent = g.add('EmptyLatentAudio', { seconds: num(p.duration, 10), batch_size: 1 })
-    const s = g.add('KSampler', { model: out(ck, 0), positive: out(pos), negative: out(neg), latent_image: out(latent), seed: seedOf(p.seed), steps: 8, cfg: 1, sampler_name: 'lcm', scheduler: 'simple', denoise: 1 })
-    const audio = g.add('VAEDecodeAudio', { samples: out(s), vae: out(ck, 2) })
-    g.add('SaveAudioMP3', { audio: out(audio), filename_prefix: 'stitch/sfx', quality: 'V0' })
+    const max = str(p.quality) === 'max'
+    const cat = str(p.soundCategory, 'sfx')
+    const shape = str(p.soundType)
+    const loop = shape === 'loop'
+    const effects = cat === 'sfx' || cat === 'one-shot' || shape === 'one-shot'
+    const sizes = effects ? ['small_sfx', 'medium', 'small_music'] : ['medium', 'small_music', 'small_sfx']
+    const prefer = sizes.flatMap((n) => {
+      const distilled = new RegExp(`stable_audio_3_${n}(?!_base)`, 'i')
+      const base = new RegExp(`stable_audio_3_${n}_base`, 'i')
+      return max ? [base, distilled] : [distilled, base]
+    })
+    const ckpt = str(p.model) || firstOf(m, 'checkpoints', [...prefer, /stable_audio_3/i], effects ? 'stable_audio_3_small_sfx.safetensors' : 'stable_audio_3_medium.safetensors')
+    const baseModel = /_base/i.test(ckpt)
+
+    const text = str(p.prompt).trim()
+    const tempo = loop || cat === 'music' || cat === 'instrument'
+    const bpm = tempo ? Math.round(num(p.bpm, 0) > 0 ? clamp(num(p.bpm, 0), 30, 300) : (bpmIn(text) ?? guessBpm(text))) : undefined
+    let seconds = num(p.duration, 0) > 0 ? num(p.duration, 0) : soundSeconds(cat, shape, bpm)
+    if (loop && bpm) {
+      const bar = 240 / bpm
+      seconds = Math.max(1, Math.round(seconds / bar)) * bar
+    }
+    seconds = clamp(seconds, 0.5, 190)
+    const key = keyOf(p.key)
+    let desc = text.replace(/\s*(bpm\s*:?\s*\d+|length\s*:?\s*\d+\s*s(ec(ond)?s?)?)\.?/gi, '').replace(/[.\s]+$/, '')
+    if (loop && !/\bloop\b/i.test(desc)) desc += ' loop'
+    if (key && !/\b(major|minor)\b/i.test(desc)) desc += ` in ${key}`
+    const prompt = `${desc}. ${bpm ? `BPM: ${bpm}. ` : ''}Length: ${Math.max(1, Math.round(seconds))} seconds`
+
+    const ck = g.add('CheckpointLoaderSimple', { ckpt_name: ckpt })
+    const clip = out(g.add('CLIPLoader', { clip_name: firstOf(m, 'text_encoders', [/t5gemma/i], 't5gemma_b_b_ul2.safetensors'), type: 'stable_audio', device: 'default' }))
+    const positive = out(g.add('CLIPTextEncode', { clip, text: prompt }))
+    const negative = out(g.add('CLIPTextEncode', { clip, text: baseModel ? str(p.negative) : '' }))
+    const latent = out(g.add('EmptyLatentAudio', { seconds: Math.max(1, Math.ceil(seconds * 10) / 10 + 0.2), batch_size: 1 }))
+    const samples = out(
+      g.add('KSampler', {
+        model: out(ck, 0), positive, negative, latent_image: latent, seed: num(p.seed, 0),
+        steps: baseModel ? 50 : 8, cfg: baseModel ? r2(4 + 6 * unit(p.styleInfluence, 0.5)) : 1, sampler_name: 'lcm', scheduler: 'simple', denoise: 1
+      }, 'Rendering the sound')
+    )
+    const audio = out(g.add('VAEDecodeAudio', { samples, vae: out(ck, 2) }))
+    saveAudio(g, out(g.add('TrimAudioDuration', { audio, start_index: 0, duration: Math.round(seconds * 1000) / 1000 })), 'sound')
     return g
   }
 }
 
+// ─── YuE2 ────────────────────────────────────────────────────────────────────
+
+const yue2Params: ParamSpec[] = [
+  { key: 'prompt', label: 'Style & genre', type: 'prompt', required: true, help: 'Genre, mood, instruments, vocal type, language and BPM — e.g. “English, warm piano pop, expressive female vocals, 88 BPM”' },
+  { key: 'lyrics', label: 'Lyrics', type: 'text', default: '', help: 'Tag sections with [Verse], [Chorus], [Bridge]… The song follows the lyrics’ structure and length.' },
+  { key: 'duration', label: 'Max length (s)', type: 'number', default: 0, min: 0, max: 360, step: 10, zeroLabel: 'Auto (from the lyrics)', help: 'An upper limit — the song ends when the lyrics do.' },
+  qualityParam('Fast · int8, 32 steps', 'Max · bf16 when installed, 50 steps'),
+  adv({ key: 'plan', label: 'Plan melody & chords first', type: 'bool', default: true, group: MUSIC_GROUP, help: 'Writes an ABC score before rendering: better structure, a little slower.' }),
+  adv({ key: 'mode', label: 'Planning', type: 'select', default: 'full', group: MUSIC_GROUP, options: [{ value: 'full', label: 'Melody + chords' }, { value: 'melody', label: 'Melody only' }] }),
+  ...musicParams(),
+  ...creativityParams(['weirdness', 'styleInfluence', 'variety']),
+  adv({ key: 'sourceAudio', label: 'Song to cover', type: 'audio', group: SOURCE_GROUP, help: 'Its melody is transcribed (SheetSage2) and sung again with your style and lyrics.' }),
+  adv({
+    key: 'coverMode',
+    label: 'Cover keeps',
+    type: 'select',
+    default: 'melody',
+    options: [
+      { value: 'melody', label: 'The melody' },
+      { value: 'full', label: 'Melody and chords' }
+    ],
+    group: SOURCE_GROUP,
+    showIf: withSource
+  }),
+  adv({ key: 'model', label: 'Checkpoint', type: 'model', folder: 'checkpoints', group: 'sampling', placeholder: 'Automatic (by quality)' }),
+  adv({ key: 'steps', label: 'Steps', type: 'int', default: 0, min: 0, max: 80, zeroLabel: 'Auto', group: 'sampling' }),
+  adv({ key: 'seed', label: 'Seed', type: 'seed', default: -1, group: 'sampling' })
+]
+
 /**
- * YuE2 (multimodal-art-projection, Sept 2026) through ComfyUI's native nodes
- * (comfy_extras/nodes_yue2.py, ComfyUI ≥ 0.36). Mirrors the official
- * "YuE2: Text to Music" template: optional ABC planning → music conditioning
- * → 32-step dpm_2 render → audio VAE, all from one checkpoint.
+ * YuE2 (multimodal-art-projection, Sept 2026) through ComfyUI's native nodes (comfy_extras/nodes_yue2.py,
+ * ComfyUI ≥ 0.36), mirroring the official "YuE2: Text to Music" and "Music Cover" templates: optional ABC
+ * planning (or a SheetSage2 transcription of the song to cover) → music tokens → 32-step dpm_2 render → audio
+ * VAE, all from one checkpoint. Tempo, key and language are written into the style (it has no separate inputs).
  */
 const yue2: RecipeDef = {
   id: 'yue2-music',
@@ -1312,46 +1837,131 @@ const yue2: RecipeDef = {
   mode: 'text',
   family: 'YuE',
   baseModelMatch: 'yue',
-  description: 'Complete songs with sung vocals from your lyrics and a style description. Plans melody and chords first, up to 6 minutes.',
+  description: 'Complete songs with sung vocals from your lyrics and a style description, up to 6 minutes; melody-true covers of a song.',
   estSeconds: 300,
-  params: [
-    { key: 'prompt', label: 'Style & genre', type: 'prompt', required: true, help: 'Genre, mood, instruments, vocal type, language and BPM — e.g. “English, warm piano pop, expressive female vocals, 88 BPM”' },
-    { key: 'lyrics', label: 'Lyrics', type: 'text', default: '', help: 'Tag sections with [Verse], [Chorus], [Bridge]… The song follows the lyrics’ structure and length.' },
-    { key: 'duration', label: 'Max length (s)', type: 'number', default: 180, min: 20, max: 360, step: 10, help: 'An upper limit — the song ends when the lyrics do.' },
-    { key: 'plan', label: 'Plan melody & chords first', type: 'bool', default: true, advanced: true, help: 'Writes an ABC score before rendering: better structure, a little slower.' },
-    { key: 'mode', label: 'Planning', type: 'select', default: 'full', advanced: true, options: [{ value: 'full', label: 'Melody + chords' }, { value: 'melody', label: 'Melody only' }] },
-    P.steps(32, 80),
-    P.seed()
+  params: yue2Params,
+  requires: [
+    { folder: 'checkpoints', label: 'YuE2 checkpoint', match: /yue2/i },
+    { folder: 'audio_encoders', label: 'SheetSage2 (melody covers)', match: /sheetsage/i, optional: true }
   ],
-  requires: [{ folder: 'checkpoints', label: 'YuE2 checkpoint', match: /yue2/i }],
-  build(p, m) {
+  build(p0, m) {
+    const p = withDefaults(yue2Params, p0)
     const g = new Graph()
-    const ck = g.add('CheckpointLoaderSimple', { ckpt_name: pick(m, 'checkpoints', undefined, [/yue2.*bf16/i, /yue2/i], 'yue2_3b_int8_convrot.safetensors') })
-    const seed = seedOf(p.seed)
-    const style = str(p.prompt)
-    const lyrics = str(p.lyrics)
-    const mode = str(p.mode, 'full') === 'melody' ? 'melody' : 'full'
-    // No score → the music node switches to "off" mode on its own.
-    const abc: [string, number] | string =
-      p.plan === false
-        ? ''
-        : out(g.add('YuE2GenerateABC', { clip: out(ck, 1), style, lyrics, seed, mode, max_abc_tokens: 8192, temperature: 0.7, top_p: 0.9, top_k: 30, repetition_penalty: 1.005, penalty_window: 100 }))
+    const max = str(p.quality) === 'max'
+    const ck = g.add('CheckpointLoaderSimple', { ckpt_name: str(p.model) || firstOf(m, 'checkpoints', max ? [/yue2.*bf16/i, /yue2/i] : [/yue2.*int8/i, /yue2/i], 'yue2_3b_int8_convrot.safetensors') })
+    const clip = out(ck, 1)
+    const seed = num(p.seed, 0)
+    const lyrics = isInstrumental(str(p.lyrics)) ? '' : str(p.lyrics).trim()
+    const [w, s, vr] = [unit(p.weirdness, 0.5), unit(p.styleInfluence, 0.5), unit(p.variety, 0.5)]
+    const bpm = num(p.bpm, 0) > 0 ? Math.round(clamp(num(p.bpm, 0), 30, 300)) : undefined
+    const language = lyrics ? LANG_NAMES[languageOf(p.language, lyrics)] : undefined
+    const style = styleWith(str(p.prompt), { bpm, key: keyOf(p.key), language })
+    const source = str(p.sourceAudio)
+    const sourceSeconds = num(p.sourceAudioSeconds, 0)
+    let mode = str(p.mode, 'full') === 'melody' ? 'melody' : 'full'
+    let abc: Link | string = ''
+    if (source) {
+      if (m.audio_encoders && !m.audio_encoders.some((f) => /sheetsage/i.test(f))) throw new Error('Melody covers with YuE2 need SheetSage2 — install it under Models (YuE2).')
+      mode = str(p.coverMode) === 'full' ? 'full' : 'melody'
+      const encoder = out(g.add('AudioEncoderLoader', { audio_encoder_name: firstOf(m, 'audio_encoders', [/sheetsage/i], 'sheetsage2_bf16.safetensors') }))
+      abc = out(g.add('SheetSage2AudioToABC', { audio_encoder: encoder, audio: out(g.add('LoadAudio', { audio: source })), mode }))
+    } else if (p.plan !== false) {
+      abc = out(g.add('YuE2GenerateABC', { clip, style, lyrics, seed, mode, max_abc_tokens: 8192, temperature: r2(0.5 + 0.4 * w), top_p: 0.9, top_k: 30, repetition_penalty: 1.005, penalty_window: 100 }))
+    }
+    const maxDuration =
+      num(p.duration, 0) > 0 ? clamp(num(p.duration, 0), 10, 360) : source && sourceSeconds ? Math.min(360, Math.round(sourceSeconds + 10)) : Math.min(360, Math.round(estimateSongSeconds(lyrics, bpm) * 1.3) + 10)
     const music = g.add('YuE2GenerateMusic', {
-      clip: out(ck, 1), style, lyrics, abc, seed, mode, max_duration: num(p.duration, 180), temperature: 1, top_p: 0.95, top_k: 100, repetition_penalty: 1.2
+      clip, style, lyrics, abc, seed, mode, max_duration: maxDuration, temperature: r2(0.8 + 0.4 * w), top_p: r2(Math.min(1, 0.9 + 0.1 * vr)), top_k: Math.round(50 + 100 * vr), repetition_penalty: 1.2,
+      // Guidance for style and lyrics: off at the default (as in the ABC workflow), mild above it.
+      cfg_scale: s > 0.5 ? r2(1 + (s - 0.5) * 0.8) : undefined
     })
-    const neg = g.add('ConditioningZeroOut', { conditioning: out(music, 0) })
-    const latent = g.add('EmptyYuE2LatentAudio', { seconds: out(music, 1), batch_size: 1 })
-    const s = g.add('KSampler', {
-      model: out(ck, 0), positive: out(music, 0), negative: out(neg), latent_image: out(latent),
-      seed, steps: num(p.steps, 32), cfg: 1, sampler_name: 'dpm_2', scheduler: 'sgm_uniform', denoise: 1
-    })
-    const audio = g.add('VAEDecodeAudio', { samples: out(s), vae: out(ck, 2) })
-    g.add('SaveAudioMP3', { audio: out(audio), filename_prefix: 'stitch/song', quality: 'V0' })
+    const negative = out(g.add('ConditioningZeroOut', { conditioning: out(music, 0) }))
+    const latent = out(g.add('EmptyYuE2LatentAudio', { seconds: out(music, 1), batch_size: 1 }))
+    const steps = num(p.steps, 0) > 0 ? Math.round(num(p.steps, 0)) : max ? 50 : 32
+    const samples = out(
+      g.add('KSampler', { model: out(ck, 0), positive: out(music, 0), negative, latent_image: latent, seed, steps, cfg: 1, sampler_name: 'dpm_2', scheduler: 'sgm_uniform', denoise: 1 }, source ? 'Singing the cover' : 'Rendering the song')
+    )
+    saveAudio(g, out(g.add('VAEDecodeAudio', { samples, vae: out(ck, 2) })), 'song')
     return g
   }
 }
 
-export const RECIPES: RecipeDef[] = [krea2, klein, qwenT2i, qwenEdit, kontext, anima, sdxl, h3Fast, h3Ref, aceStep, yue2, stableAudio]
+// ─── MiniMax Music 3 ─────────────────────────────────────────────────────────
+
+const minimaxParams: ParamSpec[] = [
+  {
+    key: 'prompt',
+    label: 'Caption',
+    type: 'prompt',
+    required: true,
+    help: 'Style, mood, vocals and arrangement — best in three parts: “Global Metadata: …”, “Vocal Details: …”, “Arrangement: …”.'
+  },
+  { key: 'lyrics', label: 'Lyrics', type: 'text', default: '', help: 'Section tags ([Intro] [Verse] [Chorus] [Bridge] [Instrumental] [Outro]) set the structure. Empty = instrumental.' },
+  { key: 'duration', label: 'Length (s)', type: 'number', default: 0, min: 0, max: 300, step: 5, zeroLabel: 'Auto (from the lyrics)', help: 'An upper limit — the model may end the song earlier.' },
+  qualityParam('Fast · int8, 30 steps', 'Max · full precision when installed, 50 steps'),
+  ...musicParams(),
+  ...creativityParams(['weirdness', 'styleInfluence', 'variety']),
+  adv({ key: 'model', label: 'Model', type: 'model', folder: 'diffusion_models', group: 'sampling', placeholder: 'Automatic (by quality)' }),
+  adv({ key: 'seed', label: 'Seed', type: 'seed', default: -1, group: 'sampling' })
+]
+
+/** Tempo, key and language written into MiniMax's caption (its "Global Metadata" / "Vocal Details" parts). */
+function minimaxCaption(text: string, o: { bpm?: number; key?: string; language?: string }): string {
+  let caption = text.trim()
+  const meta = [o.bpm && !/\bbpm\b/i.test(caption) ? `${o.bpm} BPM` : '', o.key && !/\b(major|minor)\b/i.test(caption) ? o.key : ''].filter(Boolean).join(', ')
+  if (meta) caption = /global metadata:/i.test(caption) ? caption.replace(/(global metadata:[^\n]*?)([.\s]*)(\n|$)/i, `$1. ${meta}.$3`) : `Global Metadata: ${caption.replace(/[.\s]+$/, '')}. ${meta}.`
+  if (o.language && !new RegExp(`\\b${o.language}\\b`, 'i').test(caption)) caption += `\n\nVocal Details: sung in ${o.language}.`
+  return caption
+}
+
+/** MiniMax Music 3 (the official template): AR planner → 30-step DiT → DAV decoder (tiled for long songs). */
+const minimaxMusic: RecipeDef = {
+  id: 'minimax-music3',
+  name: 'MiniMax Music 3',
+  kind: 'audio',
+  mode: 'text',
+  family: 'MiniMax Music',
+  baseModelMatch: 'minimax',
+  description: 'Studio-quality songs up to 5 minutes with stable structure, from a caption and lyrics.',
+  estSeconds: 120,
+  params: minimaxParams,
+  requires: [
+    { folder: 'diffusion_models', label: 'MiniMax Music 3 model', match: /minimax_music3_dit/i },
+    { folder: 'text_encoders', label: 'MiniMax Music 3 text encoder', match: /minimax_music3_text_encoder/i },
+    { folder: 'vae', label: 'MiniMax Music 3 VAE', match: /minimax_music3_dav/i }
+  ],
+  build(p0, m) {
+    const p = withDefaults(minimaxParams, p0)
+    const g = new Graph()
+    const max = str(p.quality) === 'max'
+    const unet = str(p.model) || firstOf(m, 'diffusion_models', max ? [/minimax_music3_dit.*fp32/i, /minimax_music3_dit.*fp16/i, /minimax_music3_dit/i] : [/minimax_music3_dit.*int8/i, /minimax_music3_dit.*fp16/i, /minimax_music3_dit/i], 'minimax_music3_dit_int8_convrot.safetensors')
+    const model = out(g.add('UNETLoader', { unet_name: unet, weight_dtype: 'default' }))
+    const clip = out(g.add('CLIPLoader', { clip_name: firstOf(m, 'text_encoders', [/minimax_music3_text_encoder.*int8/i, /minimax_music3_text_encoder_pruned/i, /minimax_music3_text_encoder/i], 'minimax_music3_text_encoder_pruned_int8_convrot.safetensors'), type: 'minimax', device: 'default' }))
+    const vae = out(g.add('VAELoader', { vae_name: firstOf(m, 'vae', [/minimax_music3_dav/i], 'minimax_music3_dav.safetensors') }))
+    const seed = num(p.seed, 0)
+    const lyrics = isInstrumental(str(p.lyrics)) ? '[instrumental]' : str(p.lyrics).trim()
+    const [w, s, vr] = [unit(p.weirdness, 0.5), unit(p.styleInfluence, 0.5), unit(p.variety, 0.5)]
+    const bpm = num(p.bpm, 0) > 0 ? Math.round(clamp(num(p.bpm, 0), 30, 300)) : undefined
+    const language = lyrics !== '[instrumental]' ? LANG_NAMES[languageOf(p.language, lyrics)] : undefined
+    const caption = minimaxCaption(str(p.prompt), { bpm, key: keyOf(p.key), language: language === 'English' && !str(p.language) ? undefined : language })
+    const seconds = num(p.duration, 0) > 0 ? clamp(num(p.duration, 0), 5, 300) : Math.min(300, estimateSongSeconds(lyrics === '[instrumental]' ? '' : lyrics, bpm))
+    const enc = g.add('MiniMaxMusic3TextEncode', { clip, caption, lyrics, seed, max_duration: seconds, cfg_scale: r2(1 + 1.4 * s), top_k: Math.round(clamp(20 + 60 * vr + 40 * (w - 0.5), 5, 200)) })
+    const negative = out(g.add('ConditioningZeroOut', { conditioning: out(enc, 0) }))
+    const latent = out(g.add('EmptyMiniMaxMusic3LatentAudio', { seconds: out(enc, 1), batch_size: 1 }))
+    const samples = out(
+      g.add('KSampler', { model, positive: out(enc, 0), negative, latent_image: latent, seed, steps: max ? 50 : 30, cfg: r2(1.2 + s), sampler_name: 'euler', scheduler: 'simple', denoise: 1 }, 'Rendering the song')
+    )
+    // Tiled decoding keeps long songs within a 16 GB card.
+    const audio = seconds > 150 ? g.add('VAEDecodeAudioTiled', { samples, vae, tile_size: 1536, overlap: 64 }) : g.add('VAEDecodeAudio', { samples, vae })
+    saveAudio(g, out(audio), 'music')
+    return g
+  }
+}
+
+/** Pure helpers for scripts that check the audio graphs. */
+export const audioTestHooks = { flowSigmas, keyOf, languageOf, guessBpm, styleWith, minimaxCaption }
+
+export const RECIPES: RecipeDef[] = [krea2, klein, qwenT2i, qwenEdit, kontext, anima, sdxl, h3Fast, h3Ref, aceStep, yue2, minimaxMusic, stableAudio]
 
 export function recipeById(id: string): RecipeDef | undefined {
   return RECIPES.find((r) => r.id === id)

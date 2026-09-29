@@ -4,18 +4,21 @@
 // the optional Hugging Face token dialog for gated repos.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AlertTriangle, Check, CircleAlert, Copy, Download, ExternalLink, FolderOpen, FolderPlus, HardDriveDownload, KeyRound, Link2, RotateCcw, Unplug, X } from 'lucide-react'
+import { AlertTriangle, Check, CircleAlert, Copy, Download, ExternalLink, FolderOpen, FolderPlus, HardDriveDownload, KeyRound, Link2, Monitor, RotateCcw, Server, Unplug, X } from 'lucide-react'
 import type { CatalogEntry, DownloadState, InstallPlan, InstallPlanFile, RecipeInfo } from '@shared/types'
 import { folderLabel } from '@shared/civitai'
 import { errorText, invoke, on } from '@/lib/api'
 import { cn, formatBytes, formatEta, pluralize } from '@/lib/utils'
 import { ease, spring, springSoft } from '@/lib/motion'
 import { Button, IconButton } from '@/components/ui/button'
+import { Segmented } from '@/components/ui/controls'
 import { Input } from '@/components/ui/input'
 import { Badge, Field, ProgressBar, Skeleton, Spinner } from '@/components/ui/misc'
 import { Dialog, Tooltip } from '@/components/ui/overlay'
+import { useOnlineNodes, useTransfers } from '@/stores/cluster'
 import { useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
+import { installOnNode, PlanFiles, planSummary, useNodePlan } from '../settings/computers/NodeModels'
 import { useCivitai } from './store'
 
 // ─── Plans & progress ────────────────────────────────────────────────────────
@@ -209,11 +212,18 @@ export function InstallDialog({
   const downloads = useCivitai((s) => s.downloads)
   const catalog = useCatalog()
   const { plan, error, reload } = useInstallPlan(recipeId, { entryId, enabled: open })
+  // Install on: this PC, or a linked PC (the main copies what it has and lets the node download the rest).
+  const nodes = useOnlineNodes()
+  const [target, setTarget] = useState('')
+  const node = open ? nodes.find((n) => n.id === target) : undefined
+  const { plan: nodePlan, error: nodeError, reload: reloadNode } = useNodePlan(node?.id, recipeId || undefined, plan?.entryId ?? entryId)
+  const nodeTransfers = useTransfers(node?.id)
   useEffect(() => {
     if (open) {
       setEntryId(initialEntry)
       setWhere('default')
       setBusy(false)
+      setTarget('')
     }
   }, [open, initialEntry])
 
@@ -231,7 +241,18 @@ export function InstallDialog({
     }
   }
 
+  const nodeInstallable = !!nodePlan?.files.some((f) => (f.how === 'copy' || f.how === 'download') && !f.transferId)
+  const startOnNode = async (): Promise<void> => {
+    if (!node || !nodePlan) return
+    setBusy(true)
+    const ok = await installOnNode(node.id, node.name, { recipeId: recipeId || undefined, entryId: nodePlan.entryId })
+    setBusy(false)
+    if (ok) onOpenChange(false)
+    else reloadNode()
+  }
+
   const start = async (): Promise<void> => {
+    if (node) return startOnNode()
     if (!plan) return
     if (where === 'custom' && !custom) return void pick()
     setBusy(true)
@@ -282,9 +303,15 @@ export function InstallDialog({
             <Button variant="ghost" className="max-md:hidden" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button variant="primary" loading={busy} disabled={!plan || !missing.length} icon={<Download className="size-3.5" />} onClick={() => void start()}>
-              {missing.length ? `Download · ${formatBytes(plan?.bytes)}` : 'Nothing to download'}
-            </Button>
+            {node ? (
+              <Button variant="primary" loading={busy} disabled={!nodePlan || !nodeInstallable} icon={<Download className="size-3.5" />} onClick={() => void start()}>
+                {!nodePlan ? 'Checking…' : nodePlan.ready ? `Already on ${node.name}` : nodeInstallable ? `Install on ${node.name} · ${formatBytes(nodePlan.copyBytes + nodePlan.downloadBytes)}` : 'On its way'}
+              </Button>
+            ) : (
+              <Button variant="primary" loading={busy} disabled={!plan || !missing.length} icon={<Download className="size-3.5" />} onClick={() => void start()}>
+                {missing.length ? `Download · ${formatBytes(plan?.bytes)}` : 'Nothing to download'}
+              </Button>
+            )}
           </>
         }
       >
@@ -328,7 +355,40 @@ export function InstallDialog({
             </section>
           )}
 
-          {plan && (
+          {nodes.length > 0 && (
+            <section className="space-y-2">
+              <span className="label-caps">Install on</span>
+              <div className="max-md:overflow-x-auto">
+                <Segmented
+                  value={target || 'this'}
+                  onChange={(v) => setTarget(v === 'this' ? '' : v)}
+                  items={[{ value: 'this', label: 'This PC', icon: <Monitor /> }, ...nodes.map((n) => ({ value: n.id, label: n.name, icon: <Server /> }))]}
+                />
+              </div>
+            </section>
+          )}
+
+          {node && (
+            <section className="space-y-1">
+              <div className="flex items-center justify-between gap-3">
+                <span className="label-caps shrink-0">Files on {node.name}</span>
+                <span className="truncate text-[11px] text-fg-3">{nodePlan ? (nodePlan.ready ? 'All there' : planSummary(nodePlan)) : ''}</span>
+              </div>
+              {nodeError ? (
+                <div className="rounded-xl border border-danger/25 bg-danger/10 p-3 text-[12px] text-danger">{nodeError}</div>
+              ) : nodePlan ? (
+                <PlanFiles plan={nodePlan} nodeName={node.name} transfers={nodeTransfers} />
+              ) : (
+                <Skeleton className="h-24" />
+              )}
+              <p className="pt-1 text-[11.5px] leading-relaxed text-fg-3">
+                Files this PC has are copied over your network; {node.name} downloads the rest from Hugging Face itself (checked and resumable). They go to its models folder
+                {nodePlan?.free !== undefined ? ` · ${formatBytes(nodePlan.free)} free there` : ''}.
+              </p>
+            </section>
+          )}
+
+          {plan && !node && (
             <section className="space-y-1">
               <div className="flex items-center justify-between">
                 <span className="label-caps">Files</span>
@@ -348,7 +408,7 @@ export function InstallDialog({
             </section>
           )}
 
-          {plan && missing.length > 0 && (
+          {plan && !node && missing.length > 0 && (
             <section className="space-y-2">
               <span className="label-caps">Save to</span>
               <div className="grid grid-cols-[minmax(0,1fr)] gap-1.5">

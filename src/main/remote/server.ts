@@ -29,7 +29,12 @@ const BLOCKED = new Set<string>([
   'remote:pairStart',
   'remote:pairCancel',
   'remote:revoke',
-  'update:install'
+  'update:install',
+  // Music tools that read or write PC file paths.
+  'music:writeFile',
+  'music:convert',
+  'music:exportProject',
+  'music:importProject'
 ])
 
 interface Client {

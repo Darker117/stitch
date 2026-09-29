@@ -2,7 +2,7 @@
 // plus a detail drawer with gallery, versions, files and one-click download.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Check, ChevronLeft, ChevronRight, CircleAlert, Copy, Download, FolderOpen, Globe, KeyRound, SlidersHorizontal, ThumbsUp, X } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, CircleAlert, Copy, Download, FolderOpen, Globe, KeyRound, Monitor, Server, SlidersHorizontal, ThumbsUp, X } from 'lucide-react'
 import { isPhone } from '@/lib/platform'
 import type { CivitaiFile, CivitaiModel, CivitaiQuery, CivitaiVersion, LocalModel } from '@shared/types'
 import { baseFamily, CIVITAI_TYPE_FILTERS, FAMILY_ORDER, folderForCivitai, folderLabel, kindForCivitaiType, MODEL_FOLDERS } from '@shared/civitai'
@@ -16,7 +16,9 @@ import { Avatar, Badge, EmptyState, ProgressBar, Skeleton } from '@/components/u
 import { Popover, Select, Tooltip } from '@/components/ui/overlay'
 import { BaseTag, CivitaiMedia, civitaiImageIsNsfw, copyText, formatCount, KindTag, kindColor, kindTone, WordChip } from '@/components/model-tags'
 import { useLocalModels } from '@/components/model-library'
+import { useOnlineNodes, useTransfers } from '@/stores/cluster'
 import { toast } from '@/stores/toast'
+import { installOnNode, isActiveTransfer, transferText } from '../settings/computers/NodeModels'
 import { Description, Drawer, Section } from './parts'
 import { type BrowseFilters, useCivitai } from './store'
 
@@ -281,6 +283,11 @@ function CivitaiDetail({ initial, local }: { initial: CivitaiModel; local: Local
   const [fileId, setFileId] = useState<number | undefined>()
   const [dest, setDest] = useState('auto')
   const [starting, setStarting] = useState(false)
+  // Install on: this PC, or a linked PC that downloads it itself (with this PC's Civitai key).
+  const nodes = useOnlineNodes()
+  const [target, setTarget] = useState('')
+  const node = nodes.find((n) => n.id === target)
+  const nodeTransfer = useTransfers(node?.id).find((t) => isActiveTransfer(t) && t.name === file?.name)
   const status = useCivitai((s) => s.status)
   const setKeyDialog = useCivitai((s) => s.setKeyDialog)
   const downloads = useCivitai((s) => s.downloads)
@@ -316,6 +323,11 @@ function CivitaiDetail({ initial, local }: { initial: CivitaiModel; local: Local
       return
     }
     setStarting(true)
+    if (node) {
+      await installOnNode(node.id, node.name, { civitai: { modelId: model.id, versionId: version.id, fileId: file.id, folder: dest === 'auto' ? undefined : dest } })
+      setStarting(false)
+      return
+    }
     try {
       await invoke('civitai:download', { modelId: model.id, versionId: version.id, fileId: file.id, folder: dest === 'auto' ? undefined : dest })
     } catch (err) {
@@ -448,7 +460,18 @@ function CivitaiDetail({ initial, local }: { initial: CivitaiModel; local: Local
       {/* Download bar */}
       <div className="shrink-0 border-t border-line bg-[color-mix(in_oklab,var(--panel-solid)_70%,transparent)] px-5 py-3.5 backdrop-blur-xl max-md:px-4 max-md:py-3">
         <AnimatePresence mode="wait" initial={false}>
-          {active ? (
+          {node && nodeTransfer ? (
+            <motion.div key="node" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.25, ease }} className="space-y-2">
+              <div className="flex items-center justify-between gap-3 text-[12px]">
+                <span className="truncate font-medium">On its way to {node.name}…</span>
+                <span className="min-w-0 truncate text-fg-3 tabular-nums">{transferText(nodeTransfer)}</span>
+                <Button size="xs" variant="ghost" icon={<X className="size-3" />} onClick={() => void invoke('cluster:cancelTransfer', nodeTransfer.id)}>
+                  Cancel
+                </Button>
+              </div>
+              <ProgressBar value={nodeTransfer.total ? nodeTransfer.done / nodeTransfer.total : undefined} />
+            </motion.div>
+          ) : active && !node ? (
             <motion.div key="active" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.25, ease }} className="space-y-2">
               <div className="flex items-center justify-between gap-3 text-[12px]">
                 <span className="truncate font-medium">Downloading to {folderLabel(active.folder)}…</span>
@@ -463,6 +486,15 @@ function CivitaiDetail({ initial, local }: { initial: CivitaiModel; local: Local
             </motion.div>
           ) : (
             <motion.div key="idle" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.25, ease }} className="flex items-center gap-2 max-md:flex-wrap">
+              {nodes.length > 0 && (
+                <Select
+                  size="sm"
+                  className="w-[170px] max-md:h-10 max-md:w-auto max-md:min-w-0 max-md:flex-1"
+                  value={target || 'this'}
+                  onChange={(v) => setTarget(v === 'this' ? '' : v)}
+                  options={[{ value: 'this', label: 'On this PC', icon: <Monitor /> }, ...nodes.map((n) => ({ value: n.id, label: `On ${n.name}`, icon: <Server />, hint: 'It downloads it itself' }))]}
+                />
+              )}
               <Select
                 size="sm"
                 className="w-[210px] max-md:h-10 max-md:w-auto max-md:min-w-0 max-md:flex-1"
@@ -474,7 +506,7 @@ function CivitaiDetail({ initial, local }: { initial: CivitaiModel; local: Local
                 ]}
               />
               <div className="min-w-0 flex-1 truncate text-right text-[11px] text-fg-3 max-md:order-last max-md:basis-full max-md:text-left max-md:empty:hidden">{lastDone?.error && !installed ? <span className="text-danger">{lastDone.error}</span> : file ? formatBytes(file.sizeKB * 1024) : ''}</div>
-              {installed ? (
+              {installed && !node ? (
                 // Model files live on the PC — on the phone just say it's there.
                 <Button variant="secondary" className="max-md:h-10" disabled={isPhone} icon={isPhone ? <Check className="size-3.5 text-success" /> : <FolderOpen className="size-3.5" />} onClick={() => void invoke('sys:showInFolder', installed.path)}>
                   {isPhone ? 'Installed on your PC' : 'Show in folder'}
@@ -487,7 +519,7 @@ function CivitaiDetail({ initial, local }: { initial: CivitaiModel; local: Local
                 </Tooltip>
               ) : (
                 <Button variant="primary" className="max-md:h-10" loading={starting} disabled={!file || (!autoFolder && dest === 'auto')} icon={<Download className="size-3.5" />} onClick={() => void download()}>
-                  Download
+                  {node ? `Download on ${node.name}` : 'Download'}
                 </Button>
               )}
             </motion.div>

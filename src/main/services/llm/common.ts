@@ -102,6 +102,6 @@ export function isParamError(err: unknown): boolean {
   return (
     err instanceof HttpError &&
     err.status === 400 &&
-    /temperature|top_p|top_k|top_a|min_p|typical_p|top_n_sigma|penalty|repeat_last_n|seed|mirostat|dry_|xtc_|reasoning|chat_template_kwargs|max_tokens|unsupported|not supported|unrecognized|unknown (field|param)|extra inputs|additional properties|invalid_value|stop/i.test(err.message)
+    /temperature|top_p|top_k|top_a|min_p|typical_p|top_n_sigma|penalty|repeat_last_n|seed|mirostat|dry_|xtc_|reasoning|chat_template_kwargs|max_tokens|unsupported|not supported|unrecognized|unknown (field|param)|extra inputs|additional properties|invalid_value|stop|response_format|json_schema|json_object/i.test(err.message)
   )
 }

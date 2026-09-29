@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button'
 import { SearchField } from '@/components/ui/input'
 import { Menu, MenuItem, MenuSeparator } from '@/components/ui/overlay'
 import { Badge, Skeleton } from '@/components/ui/misc'
+import { StudioSwitch } from '@/features/music/StudioSwitch'
 import { AspectGlyph, ConfirmDialog, NewTimelineDialog, RenameDialog, TimelineThumb } from './common'
 import { posterUrl, useAssetMap } from './helpers'
 import { duplicateTimeline, presetFor, shortDuration, timelineDuration } from './model'
@@ -35,7 +36,12 @@ export function StudioHome(): React.JSX.Element {
     <Page>
       <PageHeader
         icon={<Clapperboard />}
-        title="Studio"
+        title={
+          <>
+            Studio
+            <StudioSwitch value="video" className="ml-1.5" />
+          </>
+        }
         subtitle="Cut your generated shots, music and voice lines into finished videos."
         inline={timelines.length <= 3}
         actions={

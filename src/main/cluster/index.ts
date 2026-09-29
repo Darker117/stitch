@@ -1,22 +1,17 @@
 // Computers: this PC as the main (links nodes and uses their GPUs) or as a node (offers its GPUs).
 // See node.ts for what a node exposes and link.ts for the main's side of a link.
 import { app } from 'electron'
-import { existsSync, statSync } from 'node:fs'
-import { join } from 'node:path'
-import type { ClusterStatus, FoundPc, LinkedNode, NodeModelGap, PcHardware } from '@shared/ipc'
+import type { ClusterStatus, FoundPc, LinkedNode, PcHardware } from '@shared/ipc'
 import type { NodeGpu } from '@shared/types'
 import { emit, handle } from '../ipc'
 import { getSettings, updateSettings } from '../settings'
 import { pcId } from '../remote/devices'
 import { applyRemote, remotePort, remoteRunning, remoteError, setNodeEndpoints } from '../remote'
 import { applyGpuLayout, refreshRemoteComfy } from '../services/comfy'
-import { recipeUnmet } from '../services/comfy/jobs'
-import { RECIPES } from '../services/comfy/recipes'
-import { scanModelsDir } from '../services/comfy/process'
-import { modelRoots } from '../services/models/home'
 import { Finder, rankAddress, Responder, type Announce } from './discovery'
 import { localHardware } from './hardware'
 import { NodeLink } from './link'
+import { modelsForget, modelsOnline, modelsPush, registerClusterModels } from './models'
 import { closeLinkWindow, initNode, linkWindow, nodeHttp, nodeLinkStatus, nodeName, nodeServices, nodeUpgrade, openLinkWindow, revokeMain, shutdownNode, stopAllServices } from './node'
 import { forgetNode, getNode, listNodes, saveNode } from './store'
 
@@ -147,6 +142,7 @@ export function setWantedRemoteComfy(list: NodeGpu[], startNow: boolean): void {
 }
 
 function onLinkOnline(l: NodeLink): void {
+  modelsOnline(l)
   if (getSettings().comfyAutoLaunch) autoStart = true
   if (!autoStart) return
   for (const w of wantedComfy) if (w.node === l.id) void l.call('comfy.start', { gpu: w.gpu }).catch(() => {})
@@ -154,7 +150,7 @@ function onLinkOnline(l: NodeLink): void {
 
 function addLink(rec: ReturnType<typeof getNode> & object): NodeLink {
   links.get(rec.id)?.close()
-  const l = new NodeLink(rec, { changed, online: onLinkOnline })
+  const l = new NodeLink(rec, { changed, online: onLinkOnline, push: modelsPush })
   links.set(rec.id, l)
   l.connect()
   return l
@@ -242,6 +238,7 @@ async function probe(address: string): Promise<FoundPc> {
 async function unlink(id: string): Promise<void> {
   const l = links.get(id)
   if (l?.online) await l.call('unlink', {}, 5000).catch(() => {})
+  modelsForget(id)
   l?.close()
   links.delete(id)
   forgetNode(id)
@@ -254,40 +251,6 @@ async function unlink(id: string): Promise<void> {
   })
   changed()
   await applyGpuLayout().catch(() => {})
-}
-
-// ─── Model gaps & copies ─────────────────────────────────────────────────────
-
-function localModelPath(folder: string, rel: string): string | undefined {
-  for (const r of modelRoots()) {
-    if (r.folder !== folder) continue
-    const p = join(r.dir, rel)
-    if (existsSync(p)) return p
-  }
-  return undefined
-}
-
-function gaps(nodeId: string): NodeModelGap[] {
-  const l = links.get(nodeId)
-  if (!l?.models) throw new Error('That PC is offline')
-  const mine: Record<string, string[]> = {}
-  const out: NodeModelGap[] = []
-  for (const r of RECIPES) {
-    const unmet = recipeUnmet(r, l.models)
-    if (!unmet.length) continue
-    out.push({
-      recipeId: r.id,
-      recipeName: r.name,
-      kind: r.kind,
-      missing: unmet.map((q) => {
-        mine[q.folder] ??= scanModelsDir(q.folder)
-        const hit = mine[q.folder].find((f) => (q.name ? f === q.name || f.endsWith('/' + q.name) : q.match!.test(f)))
-        const path = hit ? localModelPath(q.folder, hit) : undefined
-        return { folder: q.folder, label: q.label, source: hit && path ? { name: hit, size: statSync(path).size } : undefined }
-      })
-    })
-  }
-  return out
 }
 
 // ─── Registration ────────────────────────────────────────────────────────────
@@ -328,17 +291,7 @@ export function registerCluster(): void {
   handle('cluster:probe', (address) => probe(address))
   handle('cluster:unlink', (id) => unlink(id))
   handle('cluster:revokeMain', (id) => revokeMain(id))
-  handle('cluster:modelGaps', (id) => gaps(id))
-  handle('cluster:copyModel', (id, folder, name) => {
-    const l = links.get(id)
-    if (!l?.online) throw new Error('That PC is offline')
-    const path = localModelPath(folder, name)
-    if (!path) throw new Error(`${name} isn't on this PC`)
-    l.copyModel(path, folder, name.split('/').pop()!, changed)
-  })
-  handle('cluster:cancelCopy', (copyId) => {
-    for (const l of links.values()) l.copies.find((c) => c.id === copyId)?.abort?.()
-  })
+  registerClusterModels((id) => links.get(id))
   handle('cluster:nodeLogs', async (id, kind, gpu) => {
     const l = links.get(id)
     if (!l?.online) return [`${l?.rec.name ?? 'That PC'} is offline.`]

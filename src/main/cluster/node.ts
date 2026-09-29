@@ -4,33 +4,33 @@
 //   POST /api/node/pair         {code, mainId, mainName} → { token, nodeId, … }  (5 tries, per-IP lockout)
 //   WS   /api/node/ws    (Authorization: Bearer <token>) → control: fixed ops + hardware/service updates
 //   WS   /api/node/tcp?to=comfy|rpc&gpu=N  (Bearer)     → one TCP stream to this PC's ComfyUI / rpc-server
-//   PUT  /api/node/model?folder=&name=&size=  (Bearer)  → a model file copied from the main
+//   PUT  /api/node/model?folder=&name=&size=&mtime=&offset=  (Bearer) → a model file copied from the main (resumable)
 //
 // A main gets exactly these rights: run ComfyUI workflows and llama.cpp layers on the GPUs this PC
-// shares, and add model files to its models folder. It never reaches this PC's IPC channels, other
-// files, or any other port. ComfyUI and rpc-server listen on 127.0.0.1 only.
+// shares, and manage the model files in its models folders (list them, add copies or downloads from
+// Hugging Face / Civitai, move them to the Recycle Bin — node-models.ts). It never reaches this PC's
+// IPC channels, other files, or any other port. ComfyUI and rpc-server listen on 127.0.0.1 only.
 import { app, Notification } from 'electron'
 import { spawn, execFile, type ChildProcess } from 'node:child_process'
 import { randomInt } from 'node:crypto'
-import { createWriteStream, existsSync, mkdirSync, renameSync, statSync, unlinkSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { connect, createServer } from 'node:net'
 import { hostname } from 'node:os'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { WebSocketServer, type WebSocket } from 'ws'
 import type { NodeService } from '@shared/ipc'
 import type { ComfyConnector } from '@shared/types'
-import { emit } from '../ipc'
 import { getSettings } from '../settings'
 import { db } from '../store'
 import { launchComfy, processLogs, processState, scanModelsDir, stopComfy } from '../services/comfy/process'
-import { destinationDir, inside, LAYOUT, MODEL_EXT } from '../services/models/home'
-import { invalidateLibrary } from '../services/models/library'
+import { LAYOUT } from '../services/models/home'
 import { ensureLlama, llamaRoot, rpcServer } from '../services/llama/install'
 import { pcId } from '../remote/devices'
 import { addMain, listMains, mainForToken, removeMain, touchMain, type StoredMain } from './store'
 import { localHardware } from './hardware'
+import { initNodeModels, MODEL_OPS, receiveModel } from './node-models'
 import { splice } from './tunnel'
 
 export interface NodeCtx {
@@ -38,7 +38,6 @@ export interface NodeCtx {
   limiter: { blocked: (ip: string) => boolean; fail: (ip: string) => void }
 }
 
-const MODEL_FOLDERS = ['diffusion_models', 'text_encoders', 'vae', 'loras', 'checkpoints']
 const COMFY_PORT_BASE = 8290
 /** After the last main disconnects: rpc-servers go soon (no main, no use), ComfyUI later (keeps its models warm). */
 const RPC_IDLE_MS = 60_000
@@ -230,8 +229,9 @@ export function nodeServices(): NodeService[] {
   return out.sort((a, b) => a.gpu - b.gpu || a.kind.localeCompare(b.kind))
 }
 
+/** File names per models folder (every folder a recipe may need), pushed to mains when they change. */
 function nodeModels(): Record<string, string[]> {
-  return Object.fromEntries(MODEL_FOLDERS.map((f) => [f, scanModelsDir(f)]))
+  return Object.fromEntries(Object.keys(LAYOUT).map((f) => [f, scanModelsDir(f)]))
 }
 
 // ─── Link window & pairing ───────────────────────────────────────────────────
@@ -346,6 +346,7 @@ const OPS: Record<string, Op> = {
   'rpc.stop': (_m, a) => stopRpc(gpuArg(a)),
   'rpc.logs': (_m, a) => rpcs.get(gpuArg(a))?.logs ?? [],
   models: () => nodeModels(),
+  ...MODEL_OPS,
   unlink: (m) => {
     revokeMain(m.id)
     return null
@@ -500,64 +501,6 @@ export async function nodeHttp(req: IncomingMessage, res: ServerResponse, ctx: N
   return true
 }
 
-const receiving = new Set<string>()
-
-/** A model file from the main: only into this PC's models folder, never over an existing file. */
-async function receiveModel(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
-  const folder = url.searchParams.get('folder') ?? ''
-  const name = basename(url.searchParams.get('name') ?? '')
-  const size = Number(url.searchParams.get('size'))
-  if (!(folder in LAYOUT) || !MODEL_EXT.test(name) || name.startsWith('.') || /[<>:"/\\|?*\x00-\x1f]/.test(name) || !(size > 0)) {
-    json(res, 400, { error: 'Only model files can be copied to a node' })
-    return
-  }
-  const dir = destinationDir(folder)
-  const dest = join(dir, name)
-  if (!inside(dir, dest)) return json(res, 400, { error: 'Bad name' })
-  if (existsSync(dest)) return json(res, 409, { error: `${name} is already on ${nodeName()}` })
-  if (receiving.has(dest)) return json(res, 409, { error: `${name} is already being copied` })
-  receiving.add(dest)
-  mkdirSync(dir, { recursive: true })
-  const part = `${dest}.part`
-  let got = 0
-  let out: ReturnType<typeof createWriteStream> | null = null
-  try {
-    await new Promise<void>((resolve, reject) => {
-      out = createWriteStream(part)
-      req.on('data', (chunk: Buffer) => {
-        got += chunk.length
-        if (got > size) {
-          req.destroy()
-          reject(new Error('More data than announced'))
-        }
-      })
-      req.on('aborted', () => reject(new Error('The copy was interrupted')))
-      req.pipe(out)
-      out.on('finish', resolve)
-      out.on('error', reject)
-      req.on('error', reject)
-    })
-    if (statSync(part).size !== size) throw new Error('The copy is incomplete')
-    renameSync(part, dest)
-    invalidateLibrary()
-    emit('models:changed', null)
-    pushModels(true)
-    json(res, 200, { ok: true })
-  } catch (err) {
-    // Close the file first — Windows won't delete an open file.
-    const o = out as ReturnType<typeof createWriteStream> | null
-    if (o && !o.closed) await new Promise<void>((r) => o.close(() => r()))
-    try {
-      unlinkSync(part)
-    } catch {
-      /* gone */
-    }
-    if (!res.headersSent) json(res, 500, { error: err instanceof Error ? err.message : String(err) })
-  } finally {
-    receiving.delete(dest)
-  }
-}
-
 /** Handle /api/node/* WebSocket upgrades. Returns false when the path isn't ours. */
 export function nodeUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, ctx: NodeCtx): boolean {
   const url = new URL(req.url ?? '/', 'http://x')
@@ -582,7 +525,9 @@ export function nodeUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, 
     const to = url.searchParams.get('to')
     const gpu = Number(url.searchParams.get('gpu'))
     if (!Number.isInteger(gpu) || !shares(gpu)) return refuse(403, 'Forbidden')
-    const port = to === 'comfy' ? comfyFor(gpu)?.port : to === 'rpc' ? (rpcs.get(gpu)?.state === 'running' ? rpcs.get(gpu)!.port : undefined) : undefined
+    // Only a ComfyUI this PC runs and that is up: a crashed one's port may belong to another program by now.
+    const comfy = to === 'comfy' ? comfyFor(gpu) : null
+    const port = comfy ? (processState(comfy.id) === 'running' ? comfy.port : undefined) : to === 'rpc' ? (rpcs.get(gpu)?.state === 'running' ? rpcs.get(gpu)!.port : undefined) : undefined
     if (!port) return refuse(503, 'Service Unavailable')
     wss.handleUpgrade(req, socket, head, (ws) => {
       const tcp = connect(port, '127.0.0.1')
@@ -595,6 +540,13 @@ export function nodeUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, 
 
 export function initNode(onChange: () => void): void {
   changed = onChange
+  initNodeModels({
+    pushModels,
+    send: (mainId, msg) => {
+      for (const c of conns) if (c.main.id === mainId) send(c, msg)
+    },
+    nodeName
+  })
 }
 
 export function nodeLinkStatus(): { mains: ReturnType<typeof listMains>; online: Set<string> } {

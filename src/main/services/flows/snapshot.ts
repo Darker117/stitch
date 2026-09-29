@@ -2,7 +2,7 @@
 // (Stitch's llama.cpp engine, the voice engine, every ComfyUI with its cache and last job, LM Studio and
 // Ollama models — their GPU split estimated from what's otherwise unexplained on each GPU), the text
 // models there are (GGUF headers for context memory, LM Studio models matched to their files) and the
-// image / video recipes with the files they'd load and roughly the VRAM that takes. Read-only.
+// image / video / music recipes with the files they'd load and roughly the VRAM that takes. Read-only.
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { freemem, totalmem } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -99,14 +99,16 @@ async function torchReserved(url: string): Promise<number> {
 
 // ─── Recipes ─────────────────────────────────────────────────────────────────
 
-const FOLDER_OF: Record<string, string> = { unet_name: 'diffusion_models', ckpt_name: 'checkpoints', clip_name: 'text_encoders', clip_name1: 'text_encoders', clip_name2: 'text_encoders', clip_name3: 'text_encoders', vae_name: 'vae', lora_name: 'loras' }
+const FOLDER_OF: Record<string, string> = { unet_name: 'diffusion_models', ckpt_name: 'checkpoints', clip_name: 'text_encoders', clip_name1: 'text_encoders', clip_name2: 'text_encoders', clip_name3: 'text_encoders', vae_name: 'vae', lora_name: 'loras', audio_encoder_name: 'audio_encoders' }
 /** Typical VRAM per family when the files' sizes aren't known. */
-const TYPICAL: Record<string, number> = { 'krea2-t2i': 12, 'qwen21-t2i': 20, 'qwen21-edit': 20, 'flux2-klein': 9, 'flux-kontext': 14, 'anima-t2i': 6, 'sdxl-checkpoint': 8.5, 'h3-fast': 24, 'h3-reference': 28 }
+const TYPICAL: Record<string, number> = { 'krea2-t2i': 12, 'qwen21-t2i': 20, 'qwen21-edit': 20, 'flux2-klein': 9, 'flux-kontext': 14, 'anima-t2i': 6, 'sdxl-checkpoint': 8.5, 'h3-fast': 24, 'h3-reference': 28, 'ace-step-music': 9, 'yue2-music': 7, 'minimax-music3': 10, 'stable-audio-sfx': 5 }
 
 /** The files a recipe's graph loads with these params and models. */
 function filesOf(r: RecipeDef, models: Models, extra: Record<string, unknown> = {}): { folder: string; name: string }[] {
   const params: Record<string, unknown> = Object.fromEntries(r.params.filter((p) => p.default !== undefined).map((p) => [p.key, p.default]))
   for (const p of r.params) {
+    // Music recipes: plain text to music (a source or reference picks another path, not other files).
+    if (r.kind === 'audio' && p.type === 'audio') continue
     if (p.type === 'image' || p.type === 'video' || p.type === 'audio') params[p.key] = 'stitch-plan.png'
     if (p.type === 'images' || p.type === 'audios') params[p.key] = ['stitch-plan.png']
   }
@@ -281,7 +283,7 @@ export async function takeSnapshot(req: FlowRequest): Promise<FlowSnapshot> {
   if (installed && !db('connectors').get(LLAMA_CONNECTOR)) llamaModels()
   const devs = await devices()
   const gpus = await gpuStats()
-  const kinds: GenKind[] = [...(needs.image || needs.edit ? (['image'] as GenKind[]) : []), ...(needs.video ? (['video'] as GenKind[]) : [])]
+  const kinds: GenKind[] = [...(needs.image || needs.edit ? (['image'] as GenKind[]) : []), ...(needs.video ? (['video'] as GenKind[]) : []), ...(needs.audio ? (['audio'] as GenKind[]) : [])]
   const refs = [needs.text?.llm, needs.text?.prefer, defaultLlm(llmConnectors())]
   const [text, recipeList, comfy, voiceDev] = await Promise.all([
     textModels(refs),

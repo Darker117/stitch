@@ -30,12 +30,20 @@ interface Active {
 }
 
 const downloads = new Map<string, Active>()
+const listeners = new Set<(s: DownloadState) => void>()
+
+/** Follow every download's progress in the main process (a node reports its downloads to linked mains). */
+export function onDownloadProgress(fn: (s: DownloadState) => void): () => void {
+  listeners.add(fn)
+  return () => listeners.delete(fn)
+}
 
 function publish(a: Active, force = false): void {
   const now = Date.now()
   if (!force && now - a.lastEmit < 200) return
   a.lastEmit = now
   emit('download:progress', { ...a.state })
+  for (const fn of listeners) fn({ ...a.state })
 }
 
 function prune(): void {
@@ -408,6 +416,32 @@ export function startHubFile(f: { repo: string; path: string; revision?: string;
     group: f.group
   }
   return enqueue(state, { dest: f.dest, size: f.size || undefined, sha256: f.sha256, open: (signal, offset) => openHf(f.repo, f.path, f.revision, signal, offset) }, () => undefined, onDone)
+}
+
+/**
+ * Queue a file from an already-vetted source (`open` follows its redirects) to an exact destination:
+ * a node downloading a model the main asked for (cluster/node-models.ts).
+ */
+export function startSourceFile(
+  f: { open: (signal: AbortSignal, offset: number) => Promise<Response>; dest: string; folder: string; size?: number; sha256?: string; label: string; source?: DownloadState['source']; group?: string },
+  onDone: () => void
+): DownloadState {
+  const existing = downloadFor(f.dest)
+  if (existing) return existing
+  if (existsSync(f.dest)) throw new Error(`${f.label} is already there.`)
+  const state: DownloadState = {
+    id: nanoid(10),
+    name: f.label,
+    folder: f.folder,
+    received: 0,
+    total: f.size ?? 0,
+    status: 'queued',
+    path: f.dest,
+    startedAt: Date.now(),
+    source: f.source,
+    group: f.group
+  }
+  return enqueue(state, { dest: f.dest, size: f.size || undefined, sha256: f.sha256, open: f.open }, () => undefined, onDone)
 }
 
 /** Queue one Hugging Face file into a models base (default: the models home). */

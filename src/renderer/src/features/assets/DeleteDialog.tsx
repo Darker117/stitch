@@ -13,7 +13,7 @@ import { Spinner } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/overlay'
 import { db } from '@/stores/db'
 
-const ORDER: AssetUse['kind'][] = ['avatar', 'portrait', 'sheet', 'voice', 'cover', 'card']
+const ORDER: AssetUse['kind'][] = ['avatar', 'portrait', 'sheet', 'voice', 'music', 'cover', 'card']
 
 const PHRASE: Record<AssetUse['kind'], string> = {
   avatar: 'as avatars',
@@ -21,7 +21,8 @@ const PHRASE: Record<AssetUse['kind'], string> = {
   sheet: 'on character sheets',
   voice: 'as character voices',
   cover: 'as covers',
-  card: 'on story cards'
+  card: 'on story cards',
+  music: 'in your music'
 }
 
 function listJoin(parts: string[]): string {

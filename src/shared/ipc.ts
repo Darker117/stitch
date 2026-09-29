@@ -242,7 +242,7 @@ export interface VoiceEngineStatus {
 
 /** Something that still shows an asset: deleting it from the library keeps it working there. */
 export interface AssetUse {
-  kind: 'avatar' | 'portrait' | 'sheet' | 'voice' | 'cover' | 'card'
+  kind: 'avatar' | 'portrait' | 'sheet' | 'voice' | 'cover' | 'card' | 'music'
   /** e.g. "Your profile avatar", "Elara's sheet", "Cover of The Sunken City". */
   label: string
 }
@@ -456,16 +456,6 @@ export interface FoundPc {
   linked: boolean
 }
 
-export interface ModelCopy {
-  id: string
-  name: string
-  folder: string
-  sent: number
-  total: number
-  state: 'copying' | 'done' | 'error' | 'canceled'
-  error?: string
-}
-
 /** A node linked to this main. */
 export interface LinkedNode {
   id: string
@@ -478,7 +468,6 @@ export interface LinkedNode {
   hardware?: PcHardware
   services: NodeService[]
   lastSeenAt?: number
-  copies: ModelCopy[]
 }
 
 /** A main that linked this node. */
@@ -510,14 +499,6 @@ export interface ClusterStatus {
   found: FoundPc[]
   /** Linked nodes (main). */
   nodes: LinkedNode[]
-}
-
-/** A recipe a node can't run yet, and what it lacks (with the file on this PC when there is one). */
-export interface NodeModelGap {
-  recipeId: string
-  recipeName: string
-  kind: string
-  missing: { folder: string; label: string; source?: { name: string; size: number } }[]
 }
 
 export interface GgufFile {
@@ -852,11 +833,21 @@ export interface IpcInvoke {
   'cluster:unlink': [[nodeId: string], void]
   /** Node: cut a main off. */
   'cluster:revokeMain': [[mainId: string], void]
-  /** Main: recipes a node can't run and the missing files. */
-  'cluster:modelGaps': [[nodeId: string], NodeModelGap[]]
-  /** Main: copy a model file from this PC to a node over the link. */
-  'cluster:copyModel': [[nodeId: string, folder: string, name: string], void]
-  'cluster:cancelCopy': [[copyId: string], void]
+  // cluster models (Settings → Computers → a PC → Models; @shared/cluster-models, main/cluster/models.ts)
+  /** Main: a linked PC's model files next to this PC's, what each feature needs there, and transfers. */
+  'cluster:nodeModels': [[nodeId: string, refresh?: boolean], import('./cluster-models').NodeModelsView]
+  /** Main: what a recipe (or a catalog entry, with recipeId '') needs on a linked PC. */
+  'cluster:nodePlan': [[nodeId: string, recipeId: string, entryId?: string], import('./cluster-models').NodePlan]
+  /** Main: copy what this PC has and download the rest onto a linked PC. */
+  'cluster:nodeInstall': [[nodeId: string, req: import('./cluster-models').NodeInstallRequest], import('./cluster-models').ModelTransfer[]]
+  /** Main: move a model file on a linked PC to that PC's Recycle Bin. */
+  'cluster:nodeRemove': [[nodeId: string, folder: string, name: string], void]
+  'cluster:transfers': [[], import('./cluster-models').ModelTransfer[]]
+  'cluster:cancelTransfer': [[id: string], void]
+  /** Resume a paused / failed transfer (a copy continues from the bytes the node kept). */
+  'cluster:retryTransfer': [[id: string], void]
+  /** A job waiting for a linked PC's files (`GenJob.waiting` 'models'): put them there, or run it on this PC. */
+  'cluster:fixJob': [[jobId: ID, how: 'install' | 'here'], void]
   /** Main: the log of a node's ComfyUI or rpc-server. */
   'cluster:nodeLogs': [[nodeId: string, kind: 'comfy' | 'rpc', gpu: number], string[]]
 
@@ -896,6 +887,40 @@ export interface IpcInvoke {
   'flow:done': [[planId: string], void]
   /** Devices and engines for Settings → Automations. */
   'flow:hardware': [[], FlowHardwareInfo]
+
+  // music studio (@shared/music, services/music): audio edits, waveforms, stems/MIDI, DAW files
+  /** ffmpeg edit of an audio asset (crop, remove section, reverse, speed, fades, concat, mix, pad…) → a new audio asset. */
+  'music:edit': [[req: import('./music').MusicEditRequest, meta?: import('./music').MusicEditMeta], Asset]
+  /** Waveform peaks of an audio asset: `points` values 0–1 (max abs per bucket, cached). */
+  'music:peaks': [[assetId: ID, points?: number], number[]]
+  /** A video of the song for sharing: its cover art (or a gradient) with a moving waveform and the title → video asset. */
+  'music:video': [[songId: ID], Asset]
+  /** Save an audio asset as mp3 / wav / flac at `dest` (a path from a save dialog). */
+  'music:convert': [[assetId: ID, format: 'mp3' | 'wav' | 'flac', dest: string], void]
+  /** Write bytes the renderer rendered (DAW export) to `dest`, converting by its extension (.wav as is, .mp3/.flac via ffmpeg). */
+  'music:writeFile': [[dest: string, bytes: Uint8Array], void]
+  /** Stem separation and audio → MIDI run in the Stitch voice engine's Python env; installed on first use. */
+  'music:toolsStatus': [[], import('./music').MusicToolsStatus]
+  'music:installTools': [[tools: ('stems' | 'midi' | 'voice')[]], void]
+  /**
+   * + Voice: split the song's vocals, convert them to the MusicVoice (Seed-VC singing voice conversion,
+   * pitch-matched to the voice's range unless `semitones`), mix them back over the instrumental → the song's
+   * new `assetId` (`originalAssetId` keeps the render; progress on `music:tool`, `Song.voiceStage`).
+   * Main runs it by itself when a song with `voiceId` finishes rendering.
+   */
+  'music:applyVoice': [[songId: ID, opts?: { voiceId?: ID; semitones?: number }], import('./music').MusicToolRun]
+  /** Split an audio asset into stems (progress on `music:tool`; with `songId` the song gets `stems` and stem songs). */
+  'music:stems': [[assetId: ID, opts: import('./music').StemOptions & { songId?: ID }], import('./music').MusicToolRun]
+  /** Transcribe an audio asset (or a stem) to a MIDI file (with `songId` the song gets `midiPath`). */
+  'music:midi': [[assetId: ID, opts?: { songId?: ID }], import('./music').MusicToolRun]
+  'music:toolRuns': [[], import('./music').MusicToolRun[]]
+  'music:cancelTool': [[id: string], void]
+  /** Parse a MIDI file into notes (beats) + tempo for the DAW. */
+  'music:readMidi': [[path: string], { bpm: number; tracks: { name: string; notes: import('./music').MidiNote[] }[] }]
+  /** Share a DAW project: a .stitchsong zip with the project and every audio file it uses. */
+  'music:exportProject': [[projectId: ID, dest: string], void]
+  /** Open a .stitchsong: its audio joins the library and the project is added → the new project id. */
+  'music:importProject': [[path: string], ID]
 }
 
 export interface IpcEvents {
@@ -919,8 +944,14 @@ export interface IpcEvents {
   /** A workshop subscription we're waiting on changed state (ready = on disk). */
   'wallpaper:download': WorkshopDownload
   'cluster:changed': ClusterStatus
+  /** Copies / downloads onto linked PCs (throttled). */
+  'cluster:transfers': import('./cluster-models').ModelTransfer[]
+  /** A linked PC's model files changed (its Models view reloads). */
+  'cluster:nodeModels': { nodeId: string }
   'llama:status': LlamaStatus
   'llama:runtime': LlamaRuntime
+  /** Stem separation / MIDI transcription progress. */
+  'music:tool': import('./music').MusicToolRun
 }
 
 export type InvokeChannel = keyof IpcInvoke
