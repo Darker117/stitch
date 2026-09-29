@@ -1,7 +1,9 @@
 // Signing in to Chub. What Chub offers apps:
 //   1. OAuth 2.0 — the authorization server (metadata at gateway.chub.ai/.well-known/oauth-authorization-server,
-//      issuer https://api.chub.ai/oauth) has dynamic client registration (RFC 7591), public clients
-//      (token_endpoint_auth_method "none"), PKCE S256, authorization code + refresh tokens. Stitch registers itself
+//      issuer https://api.chub.ai/oauth) has dynamic client registration (RFC 7591), PKCE S256, authorization
+//      code + refresh tokens. Chub ignores `token_endpoint_auth_method: "none"` and always issues a client secret
+//      that its token endpoint then requires (without it: invalid_client) — so the secret is kept (encrypted,
+//      secret `chub-client:<id>`) and sent as client_secret_post with every token call. Stitch registers itself
 //      once per loopback redirect URI, opens chub.ai/oauth/authorize (the user's browser by default, or a Stitch
 //      window), receives the code on http://127.0.0.1:<port>/callback and exchanges it. Tokens are sent as
 //      `Authorization: Bearer` to api.chub.ai only.
@@ -86,9 +88,21 @@ export async function authMeta(): Promise<AuthMeta> {
   return value
 }
 
-async function registerClient(m: AuthMeta, redirectUri: string): Promise<string> {
+const clientSecretKey = (id: string): string => `chub-client:${id}`
+/** The secret Chub issued with a client id (empty for clients registered before Stitch kept it). */
+const clientSecret = (id: string): string | undefined => getSecret(clientSecretKey(id)) || undefined
+
+function forgetClient(): void {
+  const id = chubState().client?.id
+  if (id) setSecret(clientSecretKey(id), null)
+  saveChubState({ client: undefined })
+}
+
+async function registerClient(m: AuthMeta, redirectUri: string): Promise<{ id: string; secret?: string }> {
   const st = chubState()
-  if (st.client && st.client.redirectUri === redirectUri && st.client.issuer === m.issuer) return st.client.id
+  // Reuse the registration only when its secret was kept too (older builds dropped it → invalid_client).
+  if (st.client && st.client.redirectUri === redirectUri && st.client.issuer === m.issuer && clientSecret(st.client.id)) return { id: st.client.id, secret: clientSecret(st.client.id) }
+  if (st.client) forgetClient()
   if (!m.registration_endpoint) throw new ChubError('Chub doesn’t let Stitch register for sign-in right now. Paste an API key instead.')
   const r = await chubFetch(m.registration_endpoint, {
     method: 'POST',
@@ -105,11 +119,16 @@ async function registerClient(m: AuthMeta, redirectUri: string): Promise<string>
     }
   })
   if (r.status < 200 || r.status >= 300) throw new ChubError(`Chub didn’t register Stitch for sign-in: ${errorDetail(r)}`, r.status)
-  const id = r.json<{ client_id?: string }>().client_id
+  const reg = r.json<{ client_id?: string; client_secret?: string }>()
+  const id = reg.client_id
   if (!id) throw new ChubError('Chub’s sign-in registration answered without a client id.')
+  if (reg.client_secret) setSecret(clientSecretKey(id), reg.client_secret)
   saveChubState({ client: { id, redirectUri, registeredAt: Date.now(), issuer: m.issuer } })
-  return id
+  return { id, secret: reg.client_secret }
 }
+
+/** client_id (+ client_secret when Chub issued one) for token-endpoint forms. */
+const clientAuth = (id: string, secret = clientSecret(id)): Record<string, string> => (secret ? { client_id: id, client_secret: secret } : { client_id: id })
 
 // ─── Loopback receiver ───────────────────────────────────────────────────────
 
@@ -189,7 +208,8 @@ export async function signInOAuth(method: 'browser' | 'window' = 'browser'): Pro
     if (w && !w.isDestroyed()) w.close()
   }
   try {
-    const clientId = await registerClient(m, redirectUri)
+    const client = await registerClient(m, redirectUri)
+    const clientId = client.id
     const verifier = b64url(randomBytes(48))
     const challenge = b64url(createHash('sha256').update(verifier).digest())
     const state = b64url(randomBytes(16))
@@ -216,10 +236,10 @@ export async function signInOAuth(method: 'browser' | 'window' = 'browser'): Pro
     if ('error' in got && got.error) throw new ChubError(/access_denied/i.test(got.error) ? 'Sign-in canceled on Chub.' : `Chub: ${got.error}`, 0, 'auth')
     const cb = got as { code?: string; state?: string }
     if (cb.state !== state || !cb.code) throw new ChubError('The sign-in answer didn’t match — try again.', 0, 'auth')
-    const r = await chubFetch(m.token_endpoint, { method: 'POST', quiet: true, form: { grant_type: 'authorization_code', code: cb.code, redirect_uri: redirectUri, client_id: clientId, code_verifier: verifier } })
+    const r = await chubFetch(m.token_endpoint, { method: 'POST', quiet: true, form: { grant_type: 'authorization_code', code: cb.code, redirect_uri: redirectUri, code_verifier: verifier, ...clientAuth(clientId, client.secret) } })
     if (r.status < 200 || r.status >= 300) {
       // A client Chub forgot: register again next time.
-      if (/invalid_client/i.test(r.text())) saveChubState({ client: undefined })
+      if (/invalid_client/i.test(r.text())) forgetClient()
       throw new ChubError(`Chub didn’t finish the sign-in: ${errorDetail(r)}`, r.status, 'auth')
     }
     const t = r.json<{ access_token?: string; refresh_token?: string; expires_in?: number; scope?: string }>()
@@ -256,7 +276,7 @@ export async function signOut(): Promise<void> {
   if (t?.kind === 'oauth' && t.refresh) {
     try {
       const m = await authMeta()
-      if (m.revocation_endpoint && m.revocation_endpoint !== m.token_endpoint) await chubFetch(m.revocation_endpoint, { method: 'POST', quiet: true, form: { token: t.refresh, token_type_hint: 'refresh_token', client_id: t.clientId }, timeoutMs: 8000 })
+      if (m.revocation_endpoint && m.revocation_endpoint !== m.token_endpoint) await chubFetch(m.revocation_endpoint, { method: 'POST', quiet: true, form: { token: t.refresh, token_type_hint: 'refresh_token', ...clientAuth(t.clientId) }, timeoutMs: 8000 })
     } catch {
       /* offline: the token just stays unused */
     }
@@ -270,7 +290,7 @@ async function refresh(t: Extract<Token, { kind: 'oauth' }>): Promise<boolean> {
   if (!t.refresh) return false
   refreshing ??= (async () => {
     try {
-      const r = await chubFetch(t.tokenUrl, { method: 'POST', quiet: true, form: { grant_type: 'refresh_token', refresh_token: t.refresh!, client_id: t.clientId } })
+      const r = await chubFetch(t.tokenUrl, { method: 'POST', quiet: true, form: { grant_type: 'refresh_token', refresh_token: t.refresh!, ...clientAuth(t.clientId) } })
       if (r.status < 200 || r.status >= 300) return false
       const j = r.json<{ access_token?: string; refresh_token?: string; expires_in?: number; scope?: string }>()
       if (!j.access_token) return false
