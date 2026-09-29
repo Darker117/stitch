@@ -165,7 +165,7 @@ export function searchParams(q: ChubSearch, nsfwOk: boolean, me?: string): URLSe
   if (tags.length) p.set('tags', tags.join(','))
   if (exclude.length) p.set('exclude_tags', exclude.join(','))
   if (q.anyTags && tags.length > 1) p.set('inclusive_or', 'true')
-  p.set('sort', SORTS[q.sort ?? 'trending'] ?? 'default')
+  p.set('sort', SORTS[q.sort ?? 'top'] ?? 'default')
   p.set('asc', String(!!q.asc))
   p.set('include_forks', 'true')
   if (q.minTokens) p.set('min_tokens', String(Math.round(q.minTokens)))
@@ -192,6 +192,67 @@ function allowed(items: ChubItem[], nsfwShown: boolean): ChubItem[] {
   return nsfwShown ? items : items.filter((i) => !looksNsfw(i))
 }
 
+/**
+ * Chub answers at most 100 000 results per search (deeper pages come back empty), and its "trending" sort only
+ * covers recent cards. So every search pages normally up to that cap, then — when the search really has more —
+ * continues through creation-date windows (min_days_ago / max_days_ago, halved while a window is itself capped),
+ * the same sort inside each window, skipping cards this search already delivered. That makes every card that
+ * matches reachable, however many there are. The state rides in `ChubPage.cursor`.
+ */
+const CAP = 100_000
+interface Cursor {
+  /** Search session (the ids it delivered). */
+  s?: string
+  /** Page within the current segment. */
+  p: number
+  /** Creation-date window in days ago: [lo, hi]. Unset = the plain search. */
+  w?: { lo: number; hi: number }
+}
+const sessions = new Map<string, { seen: Set<string>; at: number }>()
+let oldest: { days: number; at: number } | null = null
+
+const encodeCursor = (c: Cursor): string => Buffer.from(JSON.stringify(c)).toString('base64url')
+function decodeCursor(s: string | undefined): Cursor | null {
+  if (!s) return null
+  try {
+    const c = JSON.parse(Buffer.from(s, 'base64url').toString('utf8')) as Cursor
+    return typeof c.p === 'number' ? c : null
+  } catch {
+    return null
+  }
+}
+
+function session(id?: string): { id: string; seen: Set<string> } {
+  const now = Date.now()
+  for (const [k, v] of sessions) if (now - v.at > 3600_000) sessions.delete(k)
+  let key = id && sessions.has(id) ? id : undefined
+  if (!key) {
+    key = Math.random().toString(36).slice(2, 10)
+    sessions.set(key, { seen: new Set(), at: now })
+    while (sessions.size > 24) sessions.delete(sessions.keys().next().value!)
+  }
+  const s = sessions.get(key)!
+  s.at = now
+  return { id: key, seen: s.seen }
+}
+
+/** Age in days of the oldest card on Chub (where the date windows stop). */
+async function oldestDays(base: string): Promise<number> {
+  if (oldest && Date.now() - oldest.at < 24 * 3600_000) return oldest.days
+  let days = 3650
+  try {
+    const p = new URLSearchParams({ first: '1', page: '1', namespace: 'characters', sort: 'created_at', asc: 'true', nsfw: 'true', nsfl: 'true', include_forks: 'true' })
+    const r = await getJson<{ data?: { nodes?: Obj[] } }>(`${base}/search?${p}`)
+    const n = r.data?.nodes?.[0]
+    const at = n ? Date.parse(str(n.createdAt ?? n.created_at)) : NaN
+    if (Number.isFinite(at)) days = Math.ceil((Date.now() - at) / 86_400_000) + 2
+  } catch {
+    /* keep the generous default */
+  }
+  oldest = { days, at: Date.now() }
+  return days
+}
+
 export async function search(q: ChubSearch): Promise<ChubPage> {
   if (q.kind === 'chat') return searchChats(q)
   const page = Math.max(1, Math.round(q.page ?? 1))
@@ -203,18 +264,75 @@ export async function search(q: ChubSearch): Promise<ChubPage> {
   const me = chubState().user?.name
   if (q.mine && !me) throw new ChubError('Chub didn’t say which account you’re signed in with — sign in again.', 401, 'auth')
   const base = needAuth || signedIn() ? authedBase() : hosts().api
-  const params = searchParams(q, nsfwOk, me)
-  const data = await getJson<{ data?: { nodes?: Obj[]; count?: number } }>(`${base}/search?${params}`, { auth: needAuth ? 'require' : signedIn() })
-  const nodes = (data.data?.nodes ?? []).filter(isObj)
-  let items = nodes.map((n) => {
-    const it = itemFromNode(n, q.kind)
-    if (q.hasLorebook) it.hasLorebook = true
-    if (q.hasGreetings && !it.greetings) it.greetings = 2
-    return it
-  })
-  items = allowed(items, shown)
-  const total = num(data.data?.count)
-  return { items, page, hasMore: total !== undefined ? page * per < total : nodes.length >= per, total }
+  const toItems = (nodes: Obj[]): ChubItem[] =>
+    allowed(
+      nodes.map((n) => {
+        const it = itemFromNode(n, q.kind)
+        if (q.hasLorebook) it.hasLorebook = true
+        if (q.hasGreetings && !it.greetings) it.greetings = 2
+        return it
+      }),
+      shown
+    )
+  const fetchPage = async (p: number, w?: Cursor['w']): Promise<{ nodes: Obj[]; count?: number }> => {
+    const params = searchParams({ ...q, page: p, perPage: per }, nsfwOk, me)
+    if (w) {
+      if (w.lo > 0) params.set('min_days_ago', String(w.lo))
+      params.set('max_days_ago', String(w.hi))
+    }
+    const data = await getJson<{ data?: { nodes?: Obj[]; count?: number } }>(`${base}/search?${params}`, { auth: needAuth ? 'require' : signedIn() })
+    return { nodes: (data.data?.nodes ?? []).filter(isObj), count: num(data.data?.count) }
+  }
+
+  const cur: Cursor = decodeCursor(q.cursor) ?? { p: page }
+  // ── The plain search, up to Chub's cap.
+  if (!cur.w) {
+    const { nodes, count } = await fetchPage(cur.p)
+    const capped = count !== undefined && count >= CAP
+    const ses = capped || cur.s ? session(cur.s) : null
+    if (ses) for (const n of nodes) ses.seen.add(str(n.id))
+    const items = toItems(nodes)
+    const last = nodes.length < per || (count !== undefined && cur.p * per >= count)
+    let next: Cursor | undefined
+    if (!last) next = { s: ses?.id, p: cur.p + 1 }
+    // More than Chub pages through: carry on in creation-date windows (newest first). The user's own items and
+    // favourites never get that big.
+    else if (capped && !q.mine && !q.favorites) next = { s: ses!.id, p: 1, w: { lo: 0, hi: Math.min(30, q.maxDaysAgo ?? 30) } }
+    return { items, page, hasMore: !!next, total: count, totalCapped: capped || undefined, cursor: next ? encodeCursor(next) : undefined }
+  }
+
+  // ── Date windows past the cap.
+  const ses = session(cur.s)
+  const stop = Math.min(await oldestDays(base), q.maxDaysAgo ?? Infinity)
+  let w = { ...cur.w }
+  let p = cur.p
+  const out: Obj[] = []
+  for (let tries = 0; tries < 8 && w.lo < stop; tries++) {
+    const { nodes, count } = await fetchPage(p, w)
+    const span = w.hi - w.lo
+    // Still more than Chub pages through: narrow the window (from its start) and try again.
+    if (count !== undefined && count >= CAP && span > 1 && p === 1) {
+      w = { lo: w.lo, hi: w.lo + Math.max(1, Math.floor(span / 2)) }
+      continue
+    }
+    for (const n of nodes) {
+      const id = str(n.id)
+      if (ses.seen.has(id)) continue
+      ses.seen.add(id)
+      out.push(n)
+    }
+    const done = nodes.length < per || (count !== undefined && p * per >= Math.min(count, CAP))
+    if (done) {
+      // Next window: wider when this one was small.
+      const nextSpan = count !== undefined && count < 20_000 ? Math.min(365, span * 2) : span
+      w = { lo: w.hi, hi: Math.min(w.hi + nextSpan, stop) }
+      p = 1
+    } else p++
+    if (out.length >= Math.min(per, 12)) break
+  }
+  const more = w.lo < stop
+  const next: Cursor | undefined = more ? { s: ses.id, p, w } : undefined
+  return { items: toItems(out), page, hasMore: more, totalCapped: true, cursor: next ? encodeCursor(next) : undefined }
 }
 
 // ─── Project details ─────────────────────────────────────────────────────────

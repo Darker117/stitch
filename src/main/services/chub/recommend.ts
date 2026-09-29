@@ -115,7 +115,7 @@ export async function recommended(opts: { for: 'stories' | 'characters'; kind?: 
   const stories = opts.for === 'stories' && kind === 'character'
   for (const g of top) {
     if (stories) sources.push({ reason: `A ${g.toLowerCase()} scenario, like your stories`, run: q({ tags: [g, 'Scenario'], sort: 'top' }) })
-    sources.push({ reason: `Fits your ${g.toLowerCase()} stories`, run: q({ tags: [g], sort: 'trending' }) })
+    sources.push({ reason: `Fits your ${g.toLowerCase()} stories`, run: q({ tags: [g], sort: 'top' }) })
   }
   if (kind === 'character') for (const s of t.seeds.slice(0, 2)) sources.push({ reason: `Like “${s.title}”`, run: () => similar(s.id, per) })
   if (stories) sources.push({ reason: 'Trending scenario on Chub', run: q({ tags: ['Scenario'], sort: 'trending' }) })

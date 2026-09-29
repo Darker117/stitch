@@ -45,6 +45,8 @@ export interface ChubSearch {
   favorites?: boolean
   /** Minimum tokens (skip empty cards). */
   minTokens?: number
+  /** From the previous page's `ChubPage.cursor` (wins over `page`). */
+  cursor?: string
   /** Added for the UI's filters (Chub: max_tokens, require_lore, require_alternate_greetings, require_images, max_days_ago). */
   maxTokens?: number
   /** Only characters with their own lorebook (or linked lorebooks). */
@@ -124,6 +126,10 @@ export interface ChubPage {
   page: number
   hasMore: boolean
   total?: number
+  /** Chub reports at most 100 000 per search — the real total is higher. */
+  totalCapped?: boolean
+  /** Pass back as `ChubSearch.cursor` for the next page (search continues past Chub's 100 000 cap). */
+  cursor?: string
 }
 
 // ─── Card formats (Tavern Character Card V2 / V3) ────────────────────────────

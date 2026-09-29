@@ -166,7 +166,7 @@ function FilterPanel({ f, set, items, onAllTags }: { f: ChubFilters; set: (f: Ch
         {char && <SwitchRow label="Example dialogue" help="Shows the model how they talk" checked={!!f.hasExamples} onChange={(v) => set({ ...f, hasExamples: v || undefined })} />}
         {char && <SwitchRow label="Own system prompt" checked={!!f.hasSystemPrompt} onChange={(v) => set({ ...f, hasSystemPrompt: v || undefined })} />}
         <SwitchRow label="Has a gallery" checked={!!f.hasGallery} onChange={(v) => set({ ...f, hasGallery: v || undefined })} />
-        {nsfw && <SwitchRow label="Include NSFL" help="Gore and extreme content too. Blocked NSFW always blocks it." checked={!!f.nsfl} onChange={(v) => set({ ...f, nsfl: v || undefined })} />}
+        {nsfw && <SwitchRow label="Include NSFL" help="Gore and extreme content — on with NSFW shown so nothing on Chub is left out. Blocked NSFW always blocks it." checked={f.nsfl !== false} onChange={(v) => set({ ...f, nsfl: v ? undefined : false })} />}
       </div>
     </div>
   )
@@ -185,7 +185,7 @@ function ActiveChips({ f, set }: { f: ChubFilters; set: (f: ChubFilters) => void
   if (f.hasExamples) chips.push({ key: 'ex', label: 'Example dialogue', clear: () => set({ ...f, hasExamples: undefined }) })
   if (f.hasSystemPrompt) chips.push({ key: 'sys', label: 'Own system prompt', clear: () => set({ ...f, hasSystemPrompt: undefined }) })
   if (f.author) chips.push({ key: 'author', label: `By ${f.author}`, clear: () => set({ ...f, author: undefined }) })
-  if (f.nsfl) chips.push({ key: 'nsfl', label: 'Including NSFL', clear: () => set({ ...f, nsfl: undefined }) })
+  if (f.nsfl === false) chips.push({ key: 'nsfl', label: 'NSFL hidden', clear: () => set({ ...f, nsfl: undefined }) })
   if (f.maxDaysAgo) chips.push({ key: 'days', label: `Updated ${DAYS.find((d) => d.value === f.maxDaysAgo)?.label.toLowerCase() ?? `in ${f.maxDaysAgo} days`}`, clear: () => set({ ...f, maxDaysAgo: undefined }) })
   const n = activeFilterCount(f)
   return (

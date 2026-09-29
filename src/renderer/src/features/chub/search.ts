@@ -30,15 +30,15 @@ export interface ChubFilters {
   anyTags?: boolean
   /** One creator's items. */
   author?: string
-  /** NSFL (gore / extreme) too — only while NSFW is shown. */
+  /** NSFL (gore / extreme) comes with NSFW shown; `false` = hide it. */
   nsfl?: boolean
   /** Oldest / lowest first. */
   asc?: boolean
 }
 
 export const SORTS: { value: ChubSort; label: string }[] = [
-  { value: 'trending', label: 'Trending' },
-  { value: 'top', label: 'Top' },
+  { value: 'top', label: 'Popular' },
+  { value: 'trending', label: 'Trending (recent only)' },
   { value: 'rating', label: 'Best rated' },
   { value: 'downloads', label: 'Most downloaded' },
   { value: 'favorites', label: 'Most favourited' },
@@ -82,7 +82,7 @@ export const COMMON_TAGS = [
   'wholesome'
 ]
 
-export const DEFAULT_FILTERS: Omit<ChubFilters, 'kind'> = { query: '', tags: [], excludeTags: [], sort: 'trending', scope: 'all' }
+export const DEFAULT_FILTERS: Omit<ChubFilters, 'kind'> = { query: '', tags: [], excludeTags: [], sort: 'top', scope: 'all' }
 
 /** Filters that narrow results (the kind, text and sort aren't counted). */
 export function activeFilterCount(f: ChubFilters): number {
@@ -99,7 +99,7 @@ export function activeFilterCount(f: ChubFilters): number {
     (f.hasSystemPrompt ? 1 : 0) +
     (f.maxDaysAgo ? 1 : 0) +
     (f.author ? 1 : 0) +
-    (f.nsfl ? 1 : 0)
+    (f.nsfl === false ? 1 : 0)
   )
 }
 
@@ -149,7 +149,7 @@ export function useChubFilters(id: string, initial: Partial<ChubFilters> & { kin
   return [value, setter]
 }
 
-export function toSearch(f: ChubFilters, nsfw: boolean, page: number, perPage: number): ChubSearch {
+export function toSearch(f: ChubFilters, nsfw: boolean, page: number, perPage: number, cursor?: string): ChubSearch {
   return {
     kind: f.kind,
     query: f.query.trim() || undefined,
@@ -172,7 +172,8 @@ export function toSearch(f: ChubFilters, nsfw: boolean, page: number, perPage: n
     maxDaysAgo: f.maxDaysAgo || undefined,
     anyTags: (f.anyTags && f.tags.length > 1) || undefined,
     author: f.author || undefined,
-    nsfl: (nsfw && f.nsfl) || undefined,
+    nsfl: nsfw ? f.nsfl !== false : undefined,
+    cursor,
     asc: f.asc || undefined
   }
 }
@@ -207,31 +208,35 @@ function dedupe(items: ChubItem[]): ChubItem[] {
 /**
  * Paged results for `fetchPage(page)`; `key` changes restart from page 1. Pages arriving for an older key are dropped.
  */
-export function usePaged(key: string, fetchPage: ((page: number) => Promise<ChubPage>) | null, nsfw: boolean): SearchState {
+export function usePaged(key: string, fetchPage: ((page: number, cursor?: string) => Promise<ChubPage>) | null, nsfw: boolean): SearchState {
   const [items, setItems] = useState<ChubItem[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [hasMore, setHasMore] = useState(false)
   const [total, setTotal] = useState<number | undefined>()
   const [page, setPage] = useState(0)
+  const [cursor, setCursor] = useState<string | undefined>()
   const [tick, setTick] = useState(0)
   const token = useRef(0)
   const fetchRef = useRef(fetchPage)
   fetchRef.current = fetchPage
 
-  const run = useCallback(async (p: number, reset: boolean) => {
+  const run = useCallback(async (p: number, reset: boolean, from?: string) => {
     const f = fetchRef.current
     if (!f) return
     const my = ++token.current
     setLoading(true)
     if (reset) setError(null)
     try {
-      const res = await f(p)
+      let res = await f(p, from)
+      // Past Chub's own limit the search walks date windows; a stretch of only cards shown already just goes on.
+      for (let skip = 0; !res.items.length && res.hasMore && res.cursor && skip < 6 && my === token.current; skip++) res = await f(p, res.cursor)
       if (my !== token.current) return
       setItems((cur) => dedupe(reset ? res.items : [...cur, ...res.items]))
       setHasMore(res.hasMore)
       setTotal(res.total)
       setPage(p)
+      setCursor(res.cursor)
       setError(null)
     } catch (err) {
       if (my !== token.current) return
@@ -258,8 +263,8 @@ export function usePaged(key: string, fetchPage: ((page: number) => Promise<Chub
 
   const loadMore = useCallback(() => {
     if (loading || !hasMore) return
-    void run(page + 1, false)
-  }, [loading, hasMore, page, run])
+    void run(page + 1, false, cursor)
+  }, [loading, hasMore, page, cursor, run])
 
   const shown = useMemo(() => allowed(items, nsfw), [items, nsfw])
   return { items: shown, loading, initial: loading && !items.length, error, hasMore, total, loadMore, reload: () => setTick((t) => t + 1) }
@@ -281,7 +286,7 @@ export function useChubSearch(f: ChubFilters, enabled: boolean, perPage = 24): S
   const query = useDebounced(f.query, 350)
   const settled = useMemo(() => ({ ...f, query }), [f, query])
   const key = JSON.stringify([settled, nsfw, perPage])
-  const fetchPage = useMemo(() => (enabled ? (page: number) => chubCall('chub:search', toSearch(settled, nsfw, page, perPage)) : null), [enabled, settled, nsfw, perPage])
+  const fetchPage = useMemo(() => (enabled ? (page: number, cursor?: string) => chubCall('chub:search', toSearch(settled, nsfw, page, perPage, cursor)) : null), [enabled, settled, nsfw, perPage])
   return usePaged(key, fetchPage, nsfw)
 }
 
