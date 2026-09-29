@@ -1,8 +1,9 @@
 // Publish the current package.json version as a GitHub Release from this PC, in
-// every GitHub repo listed in package.json `build.publish`. The first one is the
+// every GitHub repo listed in package.json `build.publish`. The first entry is the
 // update feed built into the app — Darker117/stitch-releases (public, releases
-// only, no source). Needs the GitHub CLI signed in (`gh auth login`) and the
-// version tag already pushed to this repo (`npm run release` does that).
+// only, no source). This source repo always goes first: its commits and tag must
+// already be pushed, and its release is drafted and published before any other.
+// Needs the GitHub CLI signed in (`gh auth login`).
 import { execFileSync, execSync } from 'node:child_process'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -31,11 +32,20 @@ const repos = [pkg.build.publish]
   .flat()
   .filter((p) => p.provider === 'github')
   .map((p) => `${p.owner}/${p.repo}`)
+  // This source repo first, then the releases-only repos.
+  .sort((a, b) => Number(b.toLowerCase() === origin) - Number(a.toLowerCase() === origin))
 if (!repos.length) throw new Error('package.json build.publish lists no GitHub repo')
 
 if (!tryOut('git', ['rev-parse', '--verify', `refs/tags/${tag}`])) throw new Error(`Tag ${tag} doesn't exist. Run "npm run release" first.`)
 if (!tryOut('git', ['ls-remote', '--tags', 'origin', tag])) throw new Error(`Tag ${tag} isn't on GitHub yet. Push it: git push origin ${tag}`)
 if (out('git', ['rev-parse', 'HEAD']) !== out('git', ['rev-parse', `${tag}^{commit}`])) throw new Error(`HEAD isn't at ${tag}. Check it out before publishing.`)
+// Everything is pushed to this repo before anything is published anywhere.
+run('git', ['fetch', 'origin', '--quiet'])
+try {
+  execFileSync('git', ['merge-base', '--is-ancestor', 'HEAD', 'origin/main'], { stdio: 'ignore' })
+} catch {
+  throw new Error(`${tag} isn't on ${origin}'s main yet. Push first: git push --follow-tags`)
+}
 
 // Release notes from the commits since the previous tag.
 const prev = tryOut('git', ['describe', '--tags', '--abbrev=0', `${tag}^`])
