@@ -19,6 +19,7 @@ import { SECTIONS, type CardDraft, type ScenarioDraft, type SectionId } from './
 import { useComposer } from './store'
 import { ScriptsSection } from './ScriptsSection'
 import { nanoid } from 'nanoid'
+import { Spinner } from '@/components/ui/misc'
 
 type Editable = Exclude<SectionId, 'scripts'>
 
@@ -131,7 +132,7 @@ function SectionCard({
             {!empty && (
               <>
                 <IconButton label="Regenerate" size="sm" disabled={anyBusy} onClick={() => void regenerate(id as Editable)} className="max-md:size-9">
-                  <RefreshCw className={cn('size-3.5', busy && 'animate-spin')} />
+                  {busy ? <Spinner className="size-3.5" /> : <RefreshCw className="size-3.5" />}
                 </IconButton>
                 <Steer disabled={anyBusy} onGo={(steer) => void regenerate(id as Editable, steer)} />
               </>

@@ -7,15 +7,17 @@ import { Spinner } from './misc'
 type Variant = 'primary' | 'accent' | 'secondary' | 'ghost' | 'outline' | 'danger' | 'glass'
 type Size = 'xs' | 'sm' | 'md' | 'lg'
 
+// Deep Carbon look (styles.css): accent fills keep their colour with clay depth and a liquid
+// glow; everything else is clay — raised, lifting on hover, pressed in on :active.
+const GLASS_DEPTH = 'shadow-[0_4px_12px_-4px_rgb(0_0_0/0.5),inset_0_1px_0_rgb(255_255_255/0.08)]'
 const variants: Record<Variant, string> = {
-  primary:
-    'bg-grad text-white shadow-[0_8px_24px_-8px_color-mix(in_oklab,var(--accent)_70%,transparent),inset_0_1px_0_rgb(255_255_255/0.25)] hover:brightness-110',
-  accent: 'bg-accent text-accent-fg hover:brightness-110 shadow-[inset_0_1px_0_rgb(255_255_255/0.3)]',
-  secondary: 'bg-white/[0.06] text-fg border border-line hover:bg-white/[0.1] hover:border-line-strong hairline',
-  glass: 'glass text-fg hover:bg-white/[0.07] hairline',
-  ghost: 'text-fg-2 hover:text-fg hover:bg-white/[0.06]',
-  outline: 'border border-line-strong text-fg hover:bg-white/[0.05] hover:border-white/25',
-  danger: 'bg-danger/12 text-danger border border-danger/25 hover:bg-danger/20'
+  primary: 'clay-accent bg-grad text-white',
+  accent: 'clay-accent bg-accent text-accent-fg',
+  secondary: 'clay-btn text-fg',
+  glass: `glass text-fg transition-[background,color,box-shadow] duration-200 hover:bg-white/[0.07] ${GLASS_DEPTH}`,
+  ghost: 'clay-ghost text-fg-2 hover:text-fg',
+  outline: 'clay-ghost border border-line-strong text-fg hover:border-transparent',
+  danger: 'clay-btn clay-danger text-danger'
 }
 
 const sizes: Record<Size, string> = {
@@ -41,11 +43,11 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
   return (
     <motion.button
       ref={ref}
-      whileTap={disabled || loading ? undefined : { scale: 0.965 }}
+      whileTap={disabled || loading ? undefined : { scale: 0.96 }}
       transition={springSnappy}
       disabled={disabled || loading}
       className={cn(
-        'relative inline-flex shrink-0 select-none items-center justify-center font-medium whitespace-nowrap transition-[background,border-color,color,filter,box-shadow,opacity] duration-200 disabled:pointer-events-none disabled:opacity-45',
+        'relative inline-flex shrink-0 select-none items-center justify-center font-medium whitespace-nowrap disabled:pointer-events-none disabled:opacity-45',
         variants[variant],
         sizes[size],
         className
@@ -73,6 +75,8 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
   { label, size = 'md', variant = 'ghost', active, className, children, ...rest },
   ref
 ) {
+  // `active` latches the button: pressed in, its icon lit in the accent (accent fills just press in).
+  const lit = active && (variant === 'ghost' || variant === 'glass' || variant === 'secondary')
   return (
     <motion.button
       ref={ref}
@@ -80,15 +84,17 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
       title={label}
       whileTap={{ scale: 0.9 }}
       transition={springSnappy}
+      data-on={active ? 'true' : undefined}
       className={cn(
-        'inline-flex shrink-0 items-center justify-center transition-[background,color,border-color,box-shadow] duration-200 disabled:opacity-40 disabled:pointer-events-none',
+        'relative inline-flex shrink-0 items-center justify-center disabled:opacity-40 disabled:pointer-events-none',
         iconSizes[size],
-        variant === 'ghost' && 'text-fg-2 hover:bg-white/[0.07] hover:text-fg',
-        variant === 'glass' && 'glass text-fg-2 hover:text-fg hover:bg-white/[0.08]',
-        variant === 'secondary' && 'border border-line bg-white/[0.05] text-fg-2 hover:text-fg hover:bg-white/[0.09]',
-        variant === 'primary' && 'bg-grad text-white shadow-[0_6px_18px_-6px_color-mix(in_oklab,var(--accent)_75%,transparent)]',
-        variant === 'accent' && 'bg-accent text-accent-fg',
-        active && 'bg-white/[0.1] text-fg',
+        variant === 'ghost' && 'clay-ghost',
+        variant === 'glass' && `glass transition-[background,color,box-shadow] duration-200 hover:bg-white/[0.08] ${GLASS_DEPTH}`,
+        variant === 'secondary' && 'clay-btn',
+        variant === 'primary' && 'clay-accent bg-grad text-white',
+        variant === 'accent' && 'clay-accent bg-accent text-accent-fg',
+        (variant === 'ghost' || variant === 'glass' || variant === 'secondary') && (lit ? 'glow-accent' : 'text-fg-2 hover:text-fg'),
+        lit && variant === 'glass' && 'bg-white/[0.1] shadow-[inset_0_2px_5px_rgb(0_0_0/0.45)]',
         className
       )}
       {...rest}
@@ -98,7 +104,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
   )
 })
 
-/** Rounded chip like “Create Image” / “Brainstorm” in the reference. */
+/** Rounded clay chip like “Create Image” / “Brainstorm”; active = pressed in with a lit label. */
 export function Chip({
   icon,
   children,
@@ -110,13 +116,8 @@ export function Chip({
     <motion.button
       whileTap={{ scale: 0.96 }}
       transition={springSnappy}
-      className={cn(
-        'inline-flex h-7.5 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium transition-[background,border-color,color] duration-200',
-        active
-          ? 'border-[color-mix(in_oklab,var(--accent)_45%,transparent)] bg-[color-mix(in_oklab,var(--accent)_14%,transparent)] text-fg'
-          : 'border-line bg-white/[0.035] text-fg-2 hover:border-line-strong hover:bg-white/[0.07] hover:text-fg',
-        className
-      )}
+      data-on={active ? 'true' : undefined}
+      className={cn('clay-btn inline-flex h-7.5 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-medium', active ? 'glow-accent' : 'text-fg-2 hover:text-fg', className)}
       {...rest}
     >
       {icon && <span className="grid size-3.5 place-items-center [&>svg]:size-3.5">{icon}</span>}

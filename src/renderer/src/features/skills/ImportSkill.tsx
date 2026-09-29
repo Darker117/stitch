@@ -3,7 +3,7 @@
 // the skill adds and the permissions it asks for, and nothing is switched on without the user saying so.
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowLeft, ClipboardPaste, FileArchive, FileJson, FolderOpen, Link2, RefreshCw, ShieldCheck, TriangleAlert, Workflow, Wrench } from 'lucide-react'
+import { ArrowLeft, ClipboardPaste, FileArchive, FileJson, FolderOpen, Link2, ShieldCheck, TriangleAlert, Workflow, Wrench } from 'lucide-react'
 import type { GenKind, SkillWorkflowDoc } from '@shared/types'
 import { capabilityInfo, slugify, type SkillPreview, type SkillSource } from '@shared/skills'
 import { errorText, invoke } from '@/lib/api'
@@ -84,7 +84,7 @@ function ComfyWorkflow({ onDone }: { onDone: (id: string) => void }): React.JSX.
     return (
       <div className="space-y-3">
         <button onClick={() => void pick()} className="flex h-36 w-full flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-line-strong text-fg-3 transition hover:border-[color-mix(in_oklab,var(--accent)_50%,transparent)] hover:text-fg-2">
-          {busy ? <RefreshCw className="size-5 animate-spin" /> : <FileJson className="size-6" />}
+          {busy ? <Spinner className="size-5" /> : <FileJson className="size-6" />}
           <span className="text-[13px] font-medium">{busy ? 'Reading workflow…' : 'Choose workflow .json'}</span>
         </button>
         <p className="text-[11.5px] text-fg-3">Export it from ComfyUI (Workflow → Export (API) works best; UI workflows need ComfyUI running). It becomes a skill with the inputs you pick, listed in Generate.</p>

@@ -12,6 +12,7 @@ import {
   MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Plus,
   RotateCw,
   ScanFace,
@@ -39,7 +40,8 @@ export interface NavDef {
   match?: (path: string) => boolean
 }
 
-const NAV: NavDef[] = [
+/** Main destinations (the desktop dock and the phone drawer share these lists). */
+export const NAV: NavDef[] = [
   { to: '/', label: 'New chat', icon: <Plus />, match: (p) => p === '/' },
   { to: '/stories', label: 'Stories', icon: <BookOpen />, match: (p) => p.startsWith('/stories') },
   { to: '/characters', label: 'Characters', icon: <ScanFace />, match: (p) => p.startsWith('/characters') },
@@ -48,12 +50,127 @@ const NAV: NavDef[] = [
   { to: '/assets', label: 'Assets', icon: <FolderOpen />, match: (p) => p.startsWith('/assets') }
 ]
 
-const NAV_MORE: NavDef[] = [
+export const NAV_MORE: NavDef[] = [
   { to: '/projects', label: 'Projects', icon: <Layers />, match: (p) => p.startsWith('/projects') },
   { to: '/models', label: 'Models', icon: <Boxes />, match: (p) => p.startsWith('/models') },
   { to: '/skills', label: 'Skills', icon: <Zap />, match: (p) => p.startsWith('/skills') },
   { to: '/connectors', label: 'Connectors', icon: <Blocks />, match: (p) => p.startsWith('/connectors') }
 ]
+
+export function isNavActive(item: NavDef, pathname: string): boolean {
+  return item.match ? item.match(pathname) : pathname === item.to
+}
+
+/** ComfyUI at a glance: dot state + a short label ("RTX 4090", "ComfyUI offline"). */
+export function useComfyStatus(): { state: 'online' | 'warn' | 'offline'; label: string } {
+  const comfy = useGen((s) => s.comfy)
+  const online = comfy.filter((c) => c.online)
+  const label = useMemo(() => {
+    if (!comfy.length) return 'No ComfyUI'
+    if (!online.length) return 'ComfyUI offline'
+    return online.length > 1 ? `${online.length} GPUs ready` : (online[0].gpu ?? 'ComfyUI ready').replace(/NVIDIA GeForce /i, '')
+  }, [comfy.length, online])
+  return { state: online.length ? 'online' : comfy.length ? 'warn' : 'offline', label }
+}
+
+/** A downloaded update the user put off ("Later"): one click restarts into it. */
+export function useUpdateReady(): { show: boolean; version?: string; install: () => Promise<void> } {
+  const state = useUpdate((s) => s.state)
+  const install = useUpdate((s) => s.install)
+  return { show: state?.status === 'downloaded' && !!state.deferred, version: state?.version, install }
+}
+
+/** Recent chats: open, delete, and (where there's room for it) rename in place. */
+export function ChatList({ max = 40, renamable, onOpen }: { max?: number; renamable?: boolean; onOpen?: () => void }): React.JSX.Element {
+  const { pathname } = useLocation()
+  const navigate = useNavigate()
+  const chats = useCollection('chats')
+  const [editing, setEditing] = useState<string | null>(null)
+  const [draft, setDraft] = useState('')
+  const commit = (id: string): void => {
+    const title = draft.trim()
+    if (title && title !== chats.find((c) => c.id === id)?.title) void db.patch('chats', id, { title })
+    setEditing(null)
+  }
+  if (chats.length === 0)
+    return (
+      <div className="flex flex-col items-center gap-2 px-3 py-6 text-center">
+        <div className="relative">
+          <div className="size-10 rotate-6 rounded-xl border border-line bg-white/[0.04]" />
+          <div className="absolute inset-0 -rotate-6 rounded-xl border border-line bg-white/[0.06]" />
+          <MessageSquare className="absolute inset-0 m-auto size-4 text-fg-3" />
+        </div>
+        <div className="text-[12px] font-medium text-fg-2">No chats yet</div>
+        <div className="text-[11px] text-fg-3">Create one to get started</div>
+      </div>
+    )
+  return (
+    <>
+      {chats.slice(0, max).map((c) => {
+        const active = pathname === `/chat/${c.id}`
+        if (editing === c.id)
+          return (
+            <div key={c.id} className="flex h-8 items-center rounded-lg bg-white/[0.07] px-1">
+              <input
+                autoFocus
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onFocus={(e) => e.currentTarget.select()}
+                onBlur={() => commit(c.id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') commit(c.id)
+                  if (e.key === 'Escape') {
+                    e.stopPropagation()
+                    setEditing(null)
+                  }
+                }}
+                aria-label="Chat name"
+                className="h-6 min-w-0 flex-1 rounded-md bg-transparent px-1 text-[12.5px] text-fg outline-none"
+              />
+            </div>
+          )
+        return (
+          <NavLink
+            key={c.id}
+            to={`/chat/${c.id}`}
+            onClick={(e) => {
+              // The row's own buttons (rename, delete) cancel the navigation; only a real open counts.
+              if (!e.defaultPrevented) onOpen?.()
+            }}
+            className={cn('group flex h-8 items-center gap-2 rounded-lg px-2 text-[12.5px] transition-colors', active ? 'bg-white/[0.07] text-fg' : 'text-fg-2 hover:bg-white/[0.04] hover:text-fg')}
+          >
+            <span className="min-w-0 flex-1 truncate">{c.title}</span>
+            <span className={cn('text-[10.5px] text-fg-3 group-hover:hidden', renamable && 'group-focus-within:hidden')}>{timeAgo(c.updatedAt)}</span>
+            {renamable && (
+              <button
+                onClick={(e) => {
+                  e.preventDefault()
+                  setDraft(c.title)
+                  setEditing(c.id)
+                }}
+                title="Rename"
+                className="hidden size-5 place-items-center rounded text-fg-3 group-focus-within:grid group-hover:grid hover:text-fg"
+              >
+                <Pencil className="size-3" />
+              </button>
+            )}
+            <button
+              onClick={(e) => {
+                e.preventDefault()
+                void db.remove('chats', c.id)
+                if (active) navigate('/')
+              }}
+              title="Delete"
+              className={cn('hidden size-5 place-items-center rounded text-fg-3 group-hover:grid hover:text-danger', renamable && 'group-focus-within:grid')}
+            >
+              <Trash2 className="size-3" />
+            </button>
+          </NavLink>
+        )
+      })}
+    </>
+  )
+}
 
 function NavItem({ item, active, collapsed }: { item: NavDef; active: boolean; collapsed: boolean }): React.JSX.Element {
   const body = (
@@ -105,15 +222,8 @@ export function Sidebar({
   const navigate = useNavigate()
   const settings = useAppSettings()
   const avatar = useDoc('assets', settings?.persona?.avatarAssetId)
-  const chats = useCollection('chats')
-  const comfy = useGen((s) => s.comfy)
   const [chatsOpen, setChatsOpen] = useState(true)
-  const online = comfy.filter((c) => c.online)
-  const gpuLabel = useMemo(() => {
-    if (!comfy.length) return 'No ComfyUI'
-    if (!online.length) return 'ComfyUI offline'
-    return online.length > 1 ? `${online.length} GPUs ready` : (online[0].gpu ?? 'ComfyUI ready').replace(/NVIDIA GeForce /i, '')
-  }, [comfy.length, online])
+  const comfy = useComfyStatus()
 
   return (
     <motion.aside
@@ -146,11 +256,11 @@ export function Sidebar({
 
       <nav className="no-drag mt-3 flex flex-col gap-0.5 px-2.5">
         {NAV.map((n) => (
-          <NavItem key={n.to} item={n} active={n.match ? n.match(pathname) : pathname === n.to} collapsed={collapsed} />
+          <NavItem key={n.to} item={n} active={isNavActive(n, pathname)} collapsed={collapsed} />
         ))}
         <div className="mx-2 my-2 h-px bg-line" />
         {[...NAV_MORE, ...extraNav].map((n) => (
-          <NavItem key={n.to} item={n} active={n.match ? n.match(pathname) : pathname === n.to} collapsed={collapsed} />
+          <NavItem key={n.to} item={n} active={isNavActive(n, pathname)} collapsed={collapsed} />
         ))}
       </nav>
 
@@ -170,40 +280,7 @@ export function Sidebar({
                 transition={{ duration: 0.3, ease }}
                 className="scroll-fade min-h-0 flex-1 overflow-y-auto"
               >
-                {chats.length === 0 && (
-                  <div className="flex flex-col items-center gap-2 px-3 py-6 text-center">
-                    <div className="relative">
-                      <div className="size-10 rotate-6 rounded-xl border border-line bg-white/[0.04]" />
-                      <div className="absolute inset-0 -rotate-6 rounded-xl border border-line bg-white/[0.06]" />
-                      <MessageSquare className="absolute inset-0 m-auto size-4 text-fg-3" />
-                    </div>
-                    <div className="text-[12px] font-medium text-fg-2">No chats yet</div>
-                    <div className="text-[11px] text-fg-3">Create one to get started</div>
-                  </div>
-                )}
-                {chats.slice(0, 40).map((c) => {
-                  const active = pathname === `/chat/${c.id}`
-                  return (
-                    <NavLink
-                      key={c.id}
-                      to={`/chat/${c.id}`}
-                      className={cn('group flex h-8 items-center gap-2 rounded-lg px-2 text-[12.5px] transition-colors', active ? 'bg-white/[0.07] text-fg' : 'text-fg-2 hover:bg-white/[0.04] hover:text-fg')}
-                    >
-                      <span className="min-w-0 flex-1 truncate">{c.title}</span>
-                      <span className="text-[10.5px] text-fg-3 group-hover:hidden">{timeAgo(c.updatedAt)}</span>
-                      <button
-                        onClick={(e) => {
-                          e.preventDefault()
-                          void db.remove('chats', c.id)
-                          if (active) navigate('/')
-                        }}
-                        className="hidden size-5 place-items-center rounded text-fg-3 hover:text-danger group-hover:grid"
-                      >
-                        <Trash2 className="size-3" />
-                      </button>
-                    </NavLink>
-                  )
-                })}
+                <ChatList />
               </motion.div>
             )}
           </AnimatePresence>
@@ -218,8 +295,8 @@ export function Sidebar({
           to="/settings?tab=gpus"
           className={cn('flex h-9 items-center gap-2.5 rounded-[10px] border border-line bg-white/[0.03] px-2.5 text-[12px] font-medium text-fg-2 transition hover:bg-white/[0.06] hover:text-fg', collapsed && 'justify-center px-0')}
         >
-          <StatusDot state={online.length ? 'online' : comfy.length ? 'warn' : 'offline'} />
-          {!collapsed && <span className="truncate">{gpuLabel}</span>}
+          <StatusDot state={comfy.state} />
+          {!collapsed && <span className="truncate">{comfy.label}</span>}
         </NavLink>
         <div className={cn('flex items-center gap-2 rounded-[10px] px-1.5 py-1', collapsed && 'flex-col')}>
           <Avatar src={avatar ? fileUrl(avatar.path) : undefined} name={settings?.userName} size={30} className="ring-2 ring-[color-mix(in_oklab,var(--accent)_45%,transparent)]" />
@@ -235,9 +312,7 @@ export function Sidebar({
 
 /** Shown after "Later": one click restarts into the downloaded update. */
 function UpdatePill({ collapsed }: { collapsed: boolean }): React.JSX.Element {
-  const state = useUpdate((s) => s.state)
-  const install = useUpdate((s) => s.install)
-  const show = state?.status === 'downloaded' && state.deferred
+  const { show, version, install } = useUpdateReady()
   return (
     <AnimatePresence initial={false}>
       {show && (
@@ -248,14 +323,14 @@ function UpdatePill({ collapsed }: { collapsed: boolean }): React.JSX.Element {
           exit={{ opacity: 0, height: 0 }}
           transition={{ duration: 0.3, ease }}
           onClick={() => void install()}
-          title={`Restart to update to Stitch ${state.version}`}
+          title={`Restart to update to Stitch ${version}`}
           className={cn(
             'relative flex shrink-0 items-center gap-2.5 overflow-hidden rounded-[10px] border border-[color-mix(in_oklab,var(--accent)_45%,transparent)] bg-[color-mix(in_oklab,var(--accent)_12%,transparent)] px-2.5 text-[12px] font-medium text-fg transition hover:bg-[color-mix(in_oklab,var(--accent)_20%,transparent)]',
             collapsed && 'justify-center px-0'
           )}
         >
           <RotateCw className="size-3.5 text-accent" />
-          {!collapsed && <span className="truncate">Restart to update · {state.version}</span>}
+          {!collapsed && <span className="truncate">Restart to update · {version}</span>}
         </motion.button>
       )}
     </AnimatePresence>

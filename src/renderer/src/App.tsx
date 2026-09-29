@@ -4,7 +4,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { Background } from '@/components/shell/background'
 import { JobTray } from '@/components/shell/job-tray'
 import { UpdatePrompt } from '@/components/shell/update-prompt'
-import { Sidebar } from '@/components/shell/sidebar'
+import { Dock, DockBrand, DOCK_GUTTER, useDockOpen } from '@/components/shell/dock'
 import { Toaster } from '@/components/shell/toaster'
 import { TooltipProvider } from '@/components/ui/overlay'
 import { CommandPalette } from '@/components/shell/command'
@@ -74,7 +74,6 @@ export function AnimatedOutlet(): React.JSX.Element {
 }
 
 function Shell(): React.JSX.Element {
-  const [collapsed, setCollapsed] = useState(false)
   const [palette, setPalette] = useState(false)
   const navigate = useNavigate()
   useEffect(() => {
@@ -85,7 +84,7 @@ function Shell(): React.JSX.Element {
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
         e.preventDefault()
-        setCollapsed((c) => !c)
+        useDockOpen.getState().toggle()
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
         e.preventDefault()
@@ -99,14 +98,15 @@ function Shell(): React.JSX.Element {
   return (
     <div className="relative flex h-full">
       <div className="drag absolute inset-x-0 top-0 h-[var(--titlebar)]" />
-      <Sidebar collapsed={collapsed} onToggle={() => setCollapsed((c) => !c)} onSearch={() => setPalette(true)} />
-      <main className="relative z-0 flex min-w-0 flex-1 flex-col pt-[var(--titlebar)] pr-2 pb-2">
+      <DockBrand />
+      <Dock onSearch={() => setPalette(true)} />
+      <main className="relative z-0 flex min-w-0 flex-1 flex-col pt-[var(--titlebar)] pr-2 pb-2" style={{ paddingLeft: DOCK_GUTTER }}>
         <div className="glass hairline relative min-h-0 flex-1 overflow-hidden rounded-[18px] shadow-[0_30px_80px_-30px_rgb(0_0_0/0.8)]">
           <AnimatedOutlet />
         </div>
       </main>
       <JobTray />
-      <UpdatePrompt />
+      <UpdatePrompt left={DOCK_GUTTER + 8} />
       <CommandPalette open={palette} onClose={() => setPalette(false)} />
     </div>
   )

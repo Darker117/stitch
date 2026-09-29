@@ -13,7 +13,7 @@ import { toast } from '@/stores/toast'
 import { Button } from '@/components/ui/button'
 import { Input, Textarea } from '@/components/ui/input'
 import { Dialog } from '@/components/ui/overlay'
-import { ProgressBar } from '@/components/ui/misc'
+import { ProgressBar, Spinner } from '@/components/ui/misc'
 import { ModelPicker } from '@/components/model-picker'
 import type { FxTarget } from '../contract'
 import { dawEngine } from '../engine'
@@ -227,7 +227,7 @@ export function CreatePluginDialog({ open, onClose, target, edit }: { open: bool
           {busy ? (
             <motion.div key="busy" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.25, ease }} className="flex flex-col gap-2 rounded-2xl border border-line bg-white/[0.03] p-4">
               <div className="flex items-center gap-2 text-[12.5px] font-medium">
-                <Wand2 className="size-3.5 animate-pulse text-accent" />
+                <Spinner className="size-3.5" />
                 {busy.phase === 'writing' ? 'Designing the signal path…' : `Fixing the design (try ${busy.attempt} of 3)…`}
                 <span className="ml-auto font-mono text-[10.5px] text-fg-3 tabular-nums">{busy.chars ? `${busy.chars} chars` : ''}</span>
               </div>

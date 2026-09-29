@@ -28,6 +28,9 @@ JSON in, WAV bytes out. Everything binds to 127.0.0.1 by default.
   POST /download           {model}  download weights without loading them
   POST /unload             free all VRAM
   POST /shutdown           stop the server
+  POST /realtime/start     start the voice chat WebSocket (realtime.py) → {port, token}
+
+    python server.py --download realtime         # fetch the voice chat listening models (VAD, turn, speech recognition)
 
 Models load lazily on first use, at most --max-resident stay in VRAM, and they
 are unloaded after --idle-unload seconds without use. GPU work is serialised.
@@ -249,6 +252,8 @@ class Engine:
         self.vram_total = 0
         # Most GPU memory each model reserved while it spoke alone on the GPU (Stitch sizes GPUs with it).
         self.peaks: Dict[str, int] = {}
+        # Voice chat clauses (`realtime` requests) don't touch the shared state line or the log.
+        self.local = threading.local()
 
     # ── setup ──
     def boot(self) -> None:
@@ -281,6 +286,8 @@ class Engine:
                 self.attn = None
 
     def set_state(self, name: str, detail: str = "") -> None:
+        if getattr(self.local, "quiet", False):
+            return
         with self.meta_lock:
             self.state = name
             self.detail = detail
@@ -448,11 +455,15 @@ class Engine:
             raise BadRequest(f"unknown engine '{engine}'. Known: {', '.join(ENGINE_MODULES)}")
         if not engine_available(engine):
             raise BadRequest(f"The {ENGINE_NAMES[engine]} engine is not installed — install it in Stitch (Generate → Voice).")
-        if engine == "kokoro":
-            return self.synthesize_kokoro(req)
-        if engine == "pocket":
-            return self.synthesize_pocket(req)
-        return self.synthesize_qwen(req)
+        self.local.quiet = bool(req.get("realtime"))
+        try:
+            if engine == "kokoro":
+                return self.synthesize_kokoro(req)
+            if engine == "pocket":
+                return self.synthesize_pocket(req)
+            return self.synthesize_qwen(req)
+        finally:
+            self.local.quiet = False
 
     # ── Kokoro ──
     def _kokoro(self) -> Dict[str, Any]:
@@ -547,10 +558,11 @@ class Engine:
                         pieces.append(np.zeros(int(sr * pause), dtype=np.float32))
                 if not pieces:
                     raise BadRequest("Kokoro produced no audio for this text")
-                audio = normalize(np.concatenate(pieces))
+                audio = np.concatenate(pieces) if req.get("realtime") else normalize(np.concatenate(pieces))
                 self.last_used["kokoro-82m"] = time.time()
                 dur = audio.size / float(sr)
-                log(f"Done: {dur:.1f}s of audio in {time.time() - t0:.1f}s (Kokoro · {voice} · {k['device']})")
+                if not req.get("realtime"):
+                    log(f"Done: {dur:.1f}s of audio in {time.time() - t0:.1f}s (Kokoro · {voice} · {k['device']})")
                 self._peak_end("kokoro-82m")
                 info["model"] = KOKORO_REPO
                 info["duration"] = f"{dur:.3f}"
@@ -656,10 +668,12 @@ class Engine:
                     pieces.append(np.asarray(audio.detach().cpu().numpy(), dtype=np.float32).reshape(-1))
                     if pause > 0:
                         pieces.append(np.zeros(int(sr * pause), dtype=np.float32))
-                audio = normalize(np.concatenate(pieces) if pieces else np.zeros(1, dtype=np.float32))
+                audio = np.concatenate(pieces) if pieces else np.zeros(1, dtype=np.float32)
+                audio = audio if req.get("realtime") else normalize(audio)
                 self.last_used[f"pocket-{lang}"] = time.time()
                 dur = audio.size / float(sr)
-                log(f"Done: {dur:.1f}s of audio in {time.time() - t0:.1f}s (Pocket TTS · {lang} · {'clone' if ref_audio else voice})")
+                if not req.get("realtime"):
+                    log(f"Done: {dur:.1f}s of audio in {time.time() - t0:.1f}s (Pocket TTS · {lang} · {'clone' if ref_audio else voice})")
                 info["model"] = f"{POCKET_REPO if getattr(m, 'has_voice_cloning', False) else POCKET_OPEN_REPO}/{lang}"
                 info["duration"] = f"{dur:.3f}"
                 return audio, sr, info
@@ -737,11 +751,13 @@ class Engine:
                     pieces.append(wav)
                     if pause > 0:
                         pieces.append(np.zeros(int(sr * pause), dtype=np.float32))
-                audio = normalize(np.concatenate(pieces) if pieces else np.zeros(1, dtype=np.float32))
+                audio = np.concatenate(pieces) if pieces else np.zeros(1, dtype=np.float32)
+                audio = audio if req.get("realtime") else normalize(audio)
                 self.last_used[key] = time.time()
                 dur = audio.size / float(sr)
                 took = time.time() - t0
-                log(f"Done: {dur:.1f}s of audio in {took:.1f}s ({MODELS[key]['label']})")
+                if not req.get("realtime"):
+                    log(f"Done: {dur:.1f}s of audio in {took:.1f}s ({MODELS[key]['label']})")
                 self._peak_end(key)
                 info["model"] = MODELS[key]["repo"]
                 info["duration"] = f"{dur:.3f}"
@@ -775,6 +791,7 @@ class Engine:
             "loaded": list(self.resident.keys()) + (["kokoro-82m"] if self.kokoro is not None else []) + [f"pocket-{k}" for k in self.pocket],
             "state": st,
             "detail": detail,
+            "realtime": realtime_status(),
             "models": {k: {"repo": v["repo"], "label": v["label"], "engine": v["engine"], "downloaded": bool(model_ready(k))} for k, v in MODELS.items()},
             "engines": {
                 e: {"available": engine_available(e), "cloning": (any(getattr(m, "has_voice_cloning", False) for m in self.pocket.values()) if self.pocket else None) if e == "pocket" else e == "qwen3"}
@@ -948,6 +965,39 @@ def download(key: str) -> str:
 
 ENGINE: Optional[Engine] = None
 SERVER: Optional[ThreadingHTTPServer] = None
+REALTIME: Any = None
+REALTIME_LOCK = threading.Lock()
+
+
+def realtime_status() -> Dict[str, Any]:
+    """Voice chat: packages importable, listening models on disk, the WebSocket up."""
+    try:
+        import realtime as rt  # noqa: WPS433 (next to this script)
+
+        out: Dict[str, Any] = {"packages": rt.packages_ready(), "models": rt.models_ready()}
+    except Exception:
+        out = {"packages": False, "models": False}
+    if REALTIME is not None:
+        out.update(REALTIME.status())
+    return out
+
+
+def start_realtime(tts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Start the voice chat server (once) and begin loading the listening models + `tts`'s voice."""
+    global REALTIME
+    with REALTIME_LOCK:
+        if REALTIME is None:
+            import realtime as rt
+
+            if not rt.packages_ready():
+                raise BadRequest("Voice chat isn't installed yet — install it from the chat's voice button.")
+            if not rt.models_ready():
+                raise BadRequest("The voice chat models aren't downloaded yet.")
+            server = rt.Realtime(ENGINE, sys.modules[__name__])
+            server.start()
+            REALTIME = server
+        REALTIME.prepare(tts)
+        return {"port": REALTIME.port, "token": REALTIME.token, "sampleRate": 16000}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1077,6 +1127,11 @@ class Handler(BaseHTTPRequestHandler):
             engine.unload_all()
             self._json(200, {"ok": True})
 
+        def realtime_start() -> None:
+            body = self._body()
+            tts = body.get("tts")
+            self._json(200, start_realtime(tts if isinstance(tts, dict) else None))
+
         def shutdown() -> None:
             self._json(200, {"ok": True})
             log("Shutting down")
@@ -1089,6 +1144,7 @@ class Handler(BaseHTTPRequestHandler):
             "/audio/speech": openai_speech,
             "/download": dl,
             "/unload": unload,
+            "/realtime/start": realtime_start,
             "/shutdown": shutdown,
         }
         fn = routes.get(path)
@@ -1111,7 +1167,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--clone-size", default="1.7B", choices=["1.7B", "0.6B"], help="default Base/CustomVoice model size")
     p.add_argument("--max-resident", type=int, default=2, help="models kept in VRAM at once (default 2)")
     p.add_argument("--idle-unload", type=int, default=600, help="seconds of inactivity before models are unloaded (0 = never)")
-    p.add_argument("--download", metavar="MODEL", choices=list(MODELS.keys()) + ["all"], help="download a model into HF_HOME and exit")
+    p.add_argument("--download", metavar="MODEL", choices=list(MODELS.keys()) + ["all", "realtime"], help="download a model into HF_HOME and exit ('realtime': the voice chat listening models)")
     p.add_argument("--version", action="version", version=VERSION)
     return p.parse_args(argv)
 
@@ -1124,6 +1180,14 @@ def main() -> None:
         except Exception:
             pass
     args = parse_args()
+
+    if args.download == "realtime":
+        import realtime as rt
+
+        state("downloading", "realtime")
+        rt.download_models()
+        state("idle")
+        return
 
     if args.download:
         keys = [k for k, v in MODELS.items() if v["engine"] == "qwen3"] if args.download == "all" else [args.download]

@@ -992,6 +992,8 @@ export interface ChatMessage {
   reasoning?: string
   /** How long the model thought, ms. */
   thinkingMs?: number
+  /** Said in voice chat (`lib/voice-chat`); `interrupted`: the reply was cut off there by the user talking. */
+  voice?: { interrupted?: boolean }
 }
 
 export interface Chat {

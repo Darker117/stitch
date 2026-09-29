@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate, useParams } from 'react-router'
+import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
 import { BookOpen, Clapperboard, Download, ImageIcon, Mic2, MoreHorizontal, Music, ScanFace, Settings2, Sparkles, Wand2, Zap } from 'lucide-react'
 import type { Chat } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ease, rise, spring, stagger } from '@/lib/motion'
-import { useCompact } from '@/lib/platform'
+import { isPhone, useCompact } from '@/lib/platform'
 import { defaultLlm, type LlmChoice } from '@/lib/llm'
 import { Page } from '@/components/shell/page'
 import { ModelPicker } from '@/components/model-picker'
@@ -20,6 +20,7 @@ import { toast } from '@/stores/toast'
 import { Composer, type ComposerHandle } from './Composer'
 import { Messages } from './Messages'
 import { resolveApproval, send, startChat, stop, useRuntime } from './runtime'
+import { newVoiceChat, VoiceMode } from './VoiceMode'
 
 const SUGGESTIONS = [
   { icon: <ImageIcon />, label: 'Create image', text: 'Create a cinematic image of ' },
@@ -130,6 +131,19 @@ function Hero(): React.JSX.Element {
     navigate(`/chat/${id}`)
   }
 
+  const voice = isPhone
+    ? undefined
+    : async (): Promise<void> => {
+        if (!llm) {
+          toast.error('No text model', 'Add OpenAI, Anthropic, OpenRouter, Ollama or LM Studio under Connectors.')
+          navigate('/connectors')
+          return
+        }
+        const chat = newVoiceChat(llm, projectId)
+        await db.put('chats', chat)
+        navigate(`/chat/${chat.id}?voice=1`)
+      }
+
   // Phones: a chat-app layout — model in the header, a calm centre, suggestions and the composer at the bottom.
   if (compact) {
     return (
@@ -175,7 +189,7 @@ function Hero(): React.JSX.Element {
           ))}
         </motion.div>
         <div className="shrink-0 px-2 pb-2">
-          <Composer ref={composer} docked askFirst={askFirst} onAskFirst={setAskFirst} projectId={projectId} onProject={setProjectId} onSend={send} />
+          <Composer ref={composer} docked askFirst={askFirst} onAskFirst={setAskFirst} projectId={projectId} onProject={setProjectId} onSend={send} onVoice={voice} />
         </div>
       </Page>
     )
@@ -227,6 +241,7 @@ function Hero(): React.JSX.Element {
             projectId={projectId}
             onProject={setProjectId}
             onSend={send}
+            onVoice={voice}
           />
           <div className="mt-3 flex items-center justify-center gap-4 text-[12px] text-fg-3 max-md:mt-1.5 max-md:gap-2 max-md:[&>button]:h-10 max-md:[&>button]:px-1.5">
             <button onClick={() => navigate('/skills')} className="flex items-center gap-1.5 transition hover:text-fg-2">
@@ -258,6 +273,11 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
   const scroller = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
   const compact = useCompact()
+  const [params, setParams] = useSearchParams()
+  const [voice, setVoice] = useState(() => !isPhone && params.get('voice') === '1')
+  useEffect(() => {
+    if (params.has('voice')) setParams({}, { replace: true })
+  }, [])
   // Keeps the model label current when the chat follows the default model and connectors load late.
   useCollection('connectors')
 
@@ -300,7 +320,8 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
   }
 
   return (
-    <Page scroll={false} className="flex flex-col">
+    <Page scroll={false} className="relative flex flex-col">
+      <AnimatePresence>{voice && <VoiceMode key="voice" chat={chat} onClose={() => setVoice(false)} />}</AnimatePresence>
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-4 max-md:h-13 max-md:gap-1 max-md:pr-1.5 max-md:pl-3">
         <ModelPicker value={chat.llm ?? defaultLlm()} onChange={(llm) => void db.patch('chats', id, { llm })} className="max-md:h-9 max-md:max-w-[58%]" />
         <div className="min-w-0 flex-1 truncate text-center text-[13px] font-medium text-fg-2 max-md:px-1 max-md:text-right max-md:text-[12px] max-md:text-fg-3">{chat.title}</div>
@@ -358,6 +379,7 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
               stick.current = true
               void send(id, text, attachments)
             }}
+            onVoice={isPhone || running ? undefined : () => setVoice(true)}
           />
         </div>
       </div>

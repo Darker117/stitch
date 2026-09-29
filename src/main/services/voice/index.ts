@@ -42,6 +42,7 @@ import { KOKORO_VOICES, kokoroProvider } from './kokoro'
 import { LOCAL_SPEAKERS, designVoice, localProvider } from './local'
 import { openaiProvider } from './openai'
 import { POCKET_VOICES, pocketProvider } from './pocket'
+import { registerVoiceChat } from './realtime'
 
 /** "This phone" voices are synthesized by the phone app itself; the PC never sees them. */
 const onPhoneOnly: VoiceProvider = {
@@ -276,6 +277,7 @@ async function speak(req: SpeakRequest): Promise<Asset> {
 
 export function registerVoice(): void {
   seedEngineConnectors()
+  registerVoiceChat()
   setEnginesProvider(listEngines)
   initEngine()
 

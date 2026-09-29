@@ -384,7 +384,7 @@ export function LocalLibrary(): React.JSX.Element {
           </div>
           <Tooltip content="Rescan folders">
             <IconButton label="Rescan folders" size="sm" className="max-md:size-9" onClick={refresh}>
-              <RefreshCw className={cn('size-3.5', loading && 'animate-spin')} />
+              {loading ? <Spinner className="size-3.5" /> : <RefreshCw className="size-3.5" />}
             </IconButton>
           </Tooltip>
         </div>

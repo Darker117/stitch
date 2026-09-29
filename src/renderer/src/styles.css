@@ -80,6 +80,42 @@
     --tint 1.6s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+/* ── Deep Carbon controls ──────────────────────────────────────────────────
+   Controls are milled out of the panel they sit on: raised "clay" (buttons,
+   switch handles, the active segment, slider caps) and recessed "milled"
+   wells (tracks, inputs, segmented rails). Colours derive from the tinted
+   panel and the live accents, so wallpaper-picked and story themes carry
+   through — the selector list re-derives them wherever a subtree sets its
+   own accents or panel (play-screen themes). Glow is always the accent. */
+:root,
+[style*='--accent:'],
+[style*='--panel-solid:'] {
+  --clay-top: color-mix(in oklab, var(--panel-solid), white 13%);
+  --clay-base: color-mix(in oklab, var(--panel-solid), white 6.5%);
+  --clay: linear-gradient(145deg, var(--clay-top), var(--clay-base));
+  --clay-sunk: linear-gradient(145deg, var(--clay-base), color-mix(in oklab, var(--clay-base), black 14%));
+  /* Wells sit a fixed step darker than the panel (the reference: panel → well ≈ −0.07 L),
+     so light play themes keep light wells with readable dark text. */
+  --milled: oklch(from var(--panel-solid) calc(l - 0.075) c h / 0.9);
+  --milled-hover: oklch(from var(--panel-solid) calc(l - 0.05) c h / 0.9);
+  --glow: color-mix(in oklab, var(--accent) 72%, transparent);
+  --glow-soft: color-mix(in oklab, var(--accent) 34%, transparent);
+  /* Liquid accent (slider fills, progress): deep → accent → lit. */
+  --liquid: linear-gradient(90deg, color-mix(in oklab, var(--accent), black 22%), var(--accent) 62%, color-mix(in oklab, var(--accent), white 24%));
+  /* The lit handle / radio dot: a small glowing accent orb. */
+  --orb: radial-gradient(circle at 34% 30%, color-mix(in oklab, var(--accent), white 48%) 0%, var(--accent) 55%, color-mix(in oklab, var(--accent), black 18%) 100%);
+  --glow-ring: 0 0 0 1px color-mix(in oklab, var(--accent) 58%, transparent), 0 0 16px -3px color-mix(in oklab, var(--accent) 60%, transparent);
+}
+:root {
+  /* Every clay state has the same four layers (2 outer, 2 inset) so they glide into each other. */
+  --clay-shadow: 0 3px 7px -1px rgb(0 0 0 / 0.5), 0 1px 1.5px rgb(0 0 0 / 0.32), inset 0 1px 0.5px rgb(255 255 255 / 0.1), inset 0 -1.5px 3px rgb(0 0 0 / 0.2);
+  --clay-shadow-lift: 0 6px 14px -3px rgb(0 0 0 / 0.55), 0 1px 2px rgb(0 0 0 / 0.32), inset 0 1px 0.5px rgb(255 255 255 / 0.13), inset 0 -1.5px 3px rgb(0 0 0 / 0.18);
+  --clay-pressed: 0 1px 0 rgb(255 255 255 / 0.05), 0 0 0 transparent, inset 0 1px 0 transparent, inset 0 2.5px 6px rgb(0 0 0 / 0.62);
+  --milled-shadow: inset 0 2px 4.5px rgb(0 0 0 / 0.5), inset 0 0 0 1px rgb(0 0 0 / 0.16), 0 1px 0 rgb(255 255 255 / 0.05);
+  --ease-clay: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-handle: cubic-bezier(0.175, 0.885, 0.32, 1.15);
+}
+
 @theme inline {
   --color-bg: var(--bg);
   --color-raised: var(--bg-raised);
@@ -232,6 +268,226 @@
 @utility scroll-fade {
   mask-image: linear-gradient(to bottom, transparent 0, black 18px, black calc(100% - 18px), transparent 100%);
 }
+/* Lit accent text/icons (active clay buttons, the active segment). */
+@utility glow-accent {
+  color: var(--accent);
+  text-shadow: 0 0 12px var(--glow);
+  & svg {
+    filter: drop-shadow(0 0 4px var(--glow-soft));
+  }
+}
+
+/* ── Clay & milled surfaces ─────────────────────────────────────────────────
+   In the components layer so utilities passed through `className` still win. */
+@layer components {
+  /* A raised clay slab. */
+  .clay {
+    background-color: var(--clay-base);
+    background-image: var(--clay);
+    box-shadow: var(--clay-shadow);
+  }
+  /* Pressed-in clay (a latched button, the open trigger). */
+  .clay-pressed {
+    background-color: var(--clay-base);
+    background-image: var(--clay-sunk);
+    box-shadow: var(--clay-pressed);
+  }
+  /* Interactive clay: lifts on hover, presses in on :active and while on / open. */
+  .clay-btn {
+    background-color: var(--clay-base);
+    background-image: var(--clay);
+    box-shadow: var(--clay-shadow);
+    transition:
+      box-shadow 0.25s var(--ease-clay),
+      filter 0.2s var(--ease-clay),
+      color 0.2s var(--ease-clay),
+      text-shadow 0.25s var(--ease-clay),
+      opacity 0.2s var(--ease-clay);
+  }
+  .clay-btn:hover {
+    box-shadow: var(--clay-shadow-lift);
+    filter: brightness(1.07);
+  }
+  .clay-btn:active,
+  .clay-btn[data-on='true'],
+  .clay-btn[data-state='open'] {
+    background-image: var(--clay-sunk);
+    box-shadow: var(--clay-pressed);
+    filter: none;
+  }
+  .clay-btn:focus-visible {
+    box-shadow: var(--clay-shadow), var(--ring);
+  }
+  .clay-btn:active:focus-visible,
+  .clay-btn[data-on='true']:focus-visible,
+  .clay-btn[data-state='open']:focus-visible {
+    box-shadow: var(--clay-pressed), var(--ring);
+  }
+  /* Ghost clay: bare until hovered, then the slab rises out of the panel. */
+  .clay-ghost {
+    position: relative;
+    isolation: isolate;
+    transition:
+      color 0.2s var(--ease-clay),
+      text-shadow 0.25s var(--ease-clay),
+      opacity 0.2s var(--ease-clay);
+  }
+  .clay-ghost::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background-color: var(--clay-base);
+    background-image: var(--clay);
+    box-shadow: var(--clay-shadow);
+    opacity: 0;
+    transform: scale(0.92);
+    transition:
+      opacity 0.2s var(--ease-clay),
+      transform 0.35s var(--ease-clay),
+      box-shadow 0.25s var(--ease-clay);
+    pointer-events: none;
+  }
+  .clay-ghost:hover::before {
+    opacity: 1;
+    transform: none;
+  }
+  .clay-ghost:active::before,
+  .clay-ghost[data-on='true']::before,
+  .clay-ghost[data-state='open']::before {
+    opacity: 1;
+    transform: none;
+    background-image: var(--clay-sunk);
+    box-shadow: var(--clay-pressed);
+  }
+  /* Accent-filled buttons keep their fill; clay depth + a liquid glow. */
+  .clay-accent {
+    --loader-1: currentColor;
+    --loader-2: color-mix(in oklab, currentColor 55%, transparent);
+    box-shadow:
+      0 6px 16px -6px color-mix(in oklab, var(--accent) 75%, transparent),
+      0 0 18px -6px color-mix(in oklab, var(--accent) 60%, transparent),
+      inset 0 1px 0.5px rgb(255 255 255 / 0.3),
+      inset 0 -2px 5px rgb(0 0 0 / 0.16);
+    transition:
+      box-shadow 0.25s var(--ease-clay),
+      filter 0.2s var(--ease-clay),
+      opacity 0.2s var(--ease-clay);
+  }
+  .clay-accent:hover {
+    filter: brightness(1.08);
+    box-shadow:
+      0 8px 22px -6px color-mix(in oklab, var(--accent) 85%, transparent),
+      0 0 26px -6px color-mix(in oklab, var(--accent) 75%, transparent),
+      inset 0 1px 0.5px rgb(255 255 255 / 0.34),
+      inset 0 -2px 5px rgb(0 0 0 / 0.14);
+  }
+  .clay-accent:active,
+  .clay-accent[data-on='true'] {
+    filter: brightness(0.96);
+    box-shadow:
+      0 2px 6px -2px color-mix(in oklab, var(--accent) 60%, transparent),
+      0 0 12px -6px color-mix(in oklab, var(--accent) 50%, transparent),
+      inset 0 1px 0 rgb(255 255 255 / 0.08),
+      inset 0 3px 7px rgb(0 0 0 / 0.3);
+  }
+  .clay-accent:focus-visible {
+    box-shadow:
+      0 6px 16px -6px color-mix(in oklab, var(--accent) 75%, transparent),
+      0 0 18px -6px color-mix(in oklab, var(--accent) 60%, transparent),
+      inset 0 1px 0.5px rgb(255 255 255 / 0.3),
+      inset 0 -2px 5px rgb(0 0 0 / 0.16),
+      var(--ring);
+  }
+  /* Danger clay: the slab tinted, the label in the danger colour. */
+  .clay-danger {
+    background-image: linear-gradient(145deg, color-mix(in oklab, var(--clay-top), var(--danger) 16%), color-mix(in oklab, var(--clay-base), var(--danger) 11%));
+  }
+  /* A recessed well (tracks, rails). */
+  .milled {
+    background-color: var(--milled);
+    box-shadow: var(--milled-shadow);
+  }
+  .milled:focus-visible {
+    box-shadow: var(--milled-shadow), var(--ring);
+  }
+  /* Text fields: milled wells that light up with an accent ring when focused. */
+  .milled-field {
+    background-color: var(--milled);
+    border-color: transparent;
+    box-shadow: var(--milled-shadow);
+    transition:
+      background-color 0.2s var(--ease-clay),
+      box-shadow 0.3s var(--ease-clay),
+      border-color 0.2s var(--ease-clay);
+  }
+  .milled-field:hover {
+    background-color: var(--milled-hover);
+  }
+  .milled-field:focus,
+  .milled-field:focus-within {
+    background-color: var(--milled-hover);
+    box-shadow: var(--milled-shadow), var(--glow-ring);
+  }
+  /* Checkboxes and radios (native inputs): a milled cell with a glowing accent check / orb. */
+  .clay-check {
+    appearance: none;
+    display: inline-grid;
+    place-content: center;
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    border-radius: 5px;
+    background-color: var(--milled);
+    box-shadow: var(--milled-shadow);
+    transition:
+      box-shadow 0.25s var(--ease-clay),
+      background-color 0.2s var(--ease-clay);
+  }
+  .clay-check[type='radio'] {
+    border-radius: 999px;
+  }
+  .clay-check::after {
+    content: '';
+    width: 11px;
+    height: 11px;
+    opacity: 0;
+    transform: scale(0.4);
+    transition:
+      transform 0.28s var(--ease-handle),
+      opacity 0.18s var(--ease-clay);
+  }
+  .clay-check[type='checkbox']::after {
+    background: color-mix(in oklab, var(--accent), white 12%);
+    mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path d='M4.5 12.5l5 5L19.5 7' fill='none' stroke='black' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'/></svg>")
+      center / contain no-repeat;
+  }
+  .clay-check[type='radio']::after {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--orb);
+    box-shadow: 0 0 8px var(--glow);
+  }
+  .clay-check:checked {
+    box-shadow: var(--milled-shadow), inset 0 0 7px -1px var(--glow-soft);
+  }
+  .clay-check:checked::after {
+    opacity: 1;
+    transform: none;
+  }
+  .clay-check:hover:not(:disabled) {
+    background-color: var(--milled-hover);
+  }
+  .clay-check:focus-visible {
+    box-shadow: var(--milled-shadow), var(--ring);
+  }
+  .clay-check:disabled {
+    opacity: 0.45;
+  }
+}
 
 /* Subtle film grain over the whole app, like the reference. */
 .grain::after {
@@ -289,7 +545,7 @@
   }
 }
 .shimmer {
-  background: linear-gradient(90deg, rgb(255 255 255 / 0.03) 25%, rgb(255 255 255 / 0.08) 50%, rgb(255 255 255 / 0.03) 75%);
+  background: linear-gradient(90deg, rgb(255 255 255 / 0.03) 25%, color-mix(in oklab, var(--accent) 6%, rgb(255 255 255 / 0.07)) 50%, rgb(255 255 255 / 0.03) 75%);
   background-size: 200% 100%;
   animation: shimmer 1.6s linear infinite;
 }

@@ -1,0 +1,795 @@
+"""
+Stitch Voice — realtime conversations (full duplex): the microphone streams in, the reply streams out, and the
+user can talk over it at any time.
+
+Started by server.py (POST /realtime/start): a WebSocket server on 127.0.0.1 (a free port; the token rides in the
+URL query). It shares server.py's Engine, so replies are spoken by the models the voice engine already manages
+(Kokoro, Pocket TTS streamed chunk by chunk, Qwen3-TTS clause by clause). One connection = one conversation.
+
+Listening runs on the CPU (the GPUs stay with the text model and the voice): Silero VAD (32 ms frames), Smart Turn
+v3 (does the pause end the turn?) and Parakeet TDT 0.6B v3 (25 languages, punctuation). A pause mid-thought locks
+in the phrase so far, so when the turn really ends only its last phrase is left to transcribe — and that starts
+~100 ms into the pause, before Smart Turn is even asked. Live captions run on a second recognizer so the end of a
+turn never waits for one.
+
+  client → server
+    binary                                   PCM16 LE mono 16 kHz microphone audio (echo-cancelled by the client)
+    {"type":"start", "tts":{…}, "turn":{…}}  voice (a /tts request without text) and optional tuning
+    {"type":"playback", "playing": bool}     the reply is (not) being heard — interruption rules apply while it is
+    {"type":"say", "id", "seq", "text"}      one clause of the reply, in order
+    {"type":"cancel", "id"}                  drop the rest of that reply
+  server → client
+    {"type":"ready"}
+    {"type":"vad", "speaking": bool, "continues"?: bool, "backchannel"?: bool}
+    {"type":"partial", "text"}               what the user has said so far in this turn
+    {"type":"turn", "text", "continues"?, "timing":{…}}  the user finished a turn; `continues`: they picked up again
+                                             right after the previous one (it ended too early) — `text` is both
+                                             together, and the reply to the first part should be dropped
+    {"type":"interrupt", "text"}             the user is talking over the reply: stop it now
+    {"type":"audio_start", "id", "seq", "sampleRate"} · binary [u8 1][u32 LE seq][PCM16 LE…] · {"type":"audio_end", "id", "seq", "samples"}
+                                             every clause gets its audio_end (samples 0 when it had nothing to say or
+                                             failed) unless its reply was canceled
+    {"type":"error", "message"}
+"""
+
+from __future__ import annotations
+
+import asyncio
+import collections
+import json
+import os
+import re
+import secrets
+import struct
+import threading
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
+
+SR = 16000
+FRAME = 512  # Silero VAD window at 16 kHz (32 ms)
+FRAME_MS = FRAME * 1000.0 / SR
+CONTEXT = 64  # Silero v5 prepends the previous 64 samples to every window
+
+# Hugging Face repos and the files each needs (downloaded by `python server.py --download realtime`).
+FILES: Dict[str, Tuple[str, List[str]]] = {
+    "parakeet": ("istupakov/parakeet-tdt-0.6b-v3-onnx", ["config.json", "vocab.txt", "nemo128.onnx", "decoder_joint-model.int8.onnx", "encoder-model.int8.onnx"]),
+    "smart-turn": ("pipecat-ai/smart-turn-v3", ["smart-turn-v3.2-cpu.onnx"]),
+    "silero": ("onnx-community/silero-vad", ["onnx/model.onnx"]),
+}
+
+# Speech that starts this soon after a turn ended carries that turn on (it ended too early).
+MERGE_S = 1.2
+# A turn that cut into the reply waits this many times longer before asking whether it's over.
+PATIENCE = 3.5
+
+# Short replies that keep the speaker talking rather than take the turn ("mm-hm" while the assistant speaks).
+BACKCHANNEL = {"mm", "mhm", "mmhm", "hmm", "hm", "uh", "huh", "uhhuh", "uh-huh", "yeah", "yep", "yes", "ok", "okay", "right", "sure", "ah", "oh", "aha", "i see", "got it"}
+
+
+def log(msg: str) -> None:
+    print(f"[realtime] {msg}", flush=True)
+
+
+DEBUG = os.environ.get("STITCH_REALTIME_DEBUG") == "1"
+T0 = time.time()
+
+
+def dbg(msg: str) -> None:
+    """Per-event trace for development (STITCH_REALTIME_DEBUG=1)."""
+    if DEBUG:
+        print(f"[realtime {time.time() - T0:8.3f}] {msg}", flush=True)
+
+
+def models_dir() -> str:
+    return os.environ.get("STITCH_REALTIME_MODELS") or os.path.join(os.getcwd(), "realtime-models")
+
+
+def model_path(name: str, file: str) -> str:
+    return os.path.join(models_dir(), name, *file.split("/"))
+
+
+def models_ready() -> bool:
+    return all(os.path.isfile(model_path(n, f)) for n, (_, files) in FILES.items() for f in files)
+
+
+def packages_ready() -> bool:
+    import importlib
+    import importlib.util
+
+    importlib.invalidate_caches()
+    return all(importlib.util.find_spec(m) is not None for m in ("websockets", "onnx_asr", "onnxruntime"))
+
+
+def download_models(progress: Callable[[str], None] = log) -> None:
+    from huggingface_hub import hf_hub_download
+
+    for name, (repo, files) in FILES.items():
+        for f in files:
+            dest = model_path(name, f)
+            if os.path.isfile(dest):
+                continue
+            progress(f"Downloading {repo}/{f}")
+            hf_hub_download(repo_id=repo, filename=f, local_dir=os.path.join(models_dir(), name))
+    progress("Voice chat models ready")
+
+
+def words(text: str) -> List[str]:
+    return re.findall(r"[\w']+", text.lower())
+
+
+def speakable(text: str) -> str:
+    """What a voice can say: no markdown, links, emoji or stage directions in asterisks."""
+    t = re.sub(r"```.*?```", " ", text, flags=re.S)
+    t = re.sub(r"`([^`]*)`", r"\1", t)
+    t = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", t)
+    t = re.sub(r"https?://\S+", "a link", t)
+    t = re.sub(r"[*_#>~|]+", " ", t)
+    t = re.sub(r"[\U0001F000-\U0001FAFF☀-➿️]", "", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    # Dividers ("---"), ellipses and other punctuation-only pieces have nothing to say.
+    return t if any(ch.isalnum() for ch in t) else ""
+
+
+# ─── Listening models (shared by every conversation) ────────────────────────
+
+
+class Ears:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.stt_lock = threading.Lock()
+        self.loaded = False
+        self.vad: Any = None
+        self.turn: Any = None
+        self.fe: Any = None
+        self.asr: Any = None
+        # Live captions get their own recognizer: the end of a turn never waits behind one.
+        self.asr_live: Any = None
+        self.live_lock = threading.Lock()
+
+    def load(self) -> None:
+        with self.lock:
+            if self.loaded:
+                return
+            if not models_ready():
+                raise RuntimeError("The voice chat models aren't downloaded yet")
+            import numpy as np  # noqa: F401
+            import onnx_asr
+            import onnxruntime as ort
+
+            def opts(threads: int) -> Any:
+                so = ort.SessionOptions()
+                so.intra_op_num_threads = threads
+                so.inter_op_num_threads = 1
+                so.log_severity_level = 3
+                return so
+
+            t0 = time.time()
+            # Hybrid CPUs (P + E cores) run these fastest on a few threads, not on every core.
+            threads = max(2, min(4, (os.cpu_count() or 8) // 4))
+            path = os.path.join(models_dir(), "parakeet")
+            # The sessions load side by side (ONNX Runtime builds them outside Python).
+            with ThreadPoolExecutor(max_workers=4, thread_name_prefix="rt-load") as ex:
+                asr = ex.submit(onnx_asr.load_model, "nemo-parakeet-tdt-0.6b-v3", path, quantization="int8", sess_options=opts(threads))
+                live = ex.submit(onnx_asr.load_model, "nemo-parakeet-tdt-0.6b-v3", path, quantization="int8", sess_options=opts(max(2, threads - 1)))
+                vad = ex.submit(ort.InferenceSession, model_path("silero", "onnx/model.onnx"), opts(1), providers=["CPUExecutionProvider"])
+                turn = ex.submit(ort.InferenceSession, model_path("smart-turn", "smart-turn-v3.2-cpu.onnx"), opts(2), providers=["CPUExecutionProvider"])
+                self.fe = WhisperFeatures()
+                self.vad, self.turn, self.asr, self.asr_live = vad.result(), turn.result(), asr.result(), live.result()
+            # Warm up so the first turn isn't slow.
+            import numpy as np
+
+            self.asr.recognize(np.zeros(SR // 2, dtype=np.float32), sample_rate=SR)
+            self.asr_live.recognize(np.zeros(SR // 4, dtype=np.float32), sample_rate=SR)
+            self.turn_prob(np.zeros(SR, dtype=np.float32))
+            self.loaded = True
+            log(f"Listening models loaded in {time.time() - t0:.1f}s ({threads} STT threads)")
+
+    def transcribe(self, x: Any) -> str:
+        import numpy as np
+
+        if x.size < SR // 10:
+            return ""
+        with self.stt_lock:
+            text = self.asr.recognize(np.ascontiguousarray(x, dtype=np.float32), sample_rate=SR)
+        return str(text or "").strip()
+
+    def transcribe_live(self, x: Any) -> str:
+        import numpy as np
+
+        if x.size < SR // 10:
+            return ""
+        with self.live_lock:
+            text = self.asr_live.recognize(np.ascontiguousarray(x, dtype=np.float32), sample_rate=SR)
+        return str(text or "").strip()
+
+    def turn_prob(self, x: Any) -> float:
+        import numpy as np
+
+        feats = self.fe(np.asarray(x, dtype=np.float32)[-8 * SR :])
+        return float(self.turn.run(None, {"input_features": feats})[0].reshape(-1)[0])
+
+
+class WhisperFeatures:
+    """Whisper's log-mel input features — 80 bins over 8 s, what Smart Turn v3 reads — in numpy. The same numbers as
+    transformers' `WhisperFeatureExtractor(chunk_length=8)` with `padding="max_length"` and `do_normalize=True`, without
+    importing transformers (seconds of start-up, and its lazy imports race the voice models loading beside it)."""
+
+    def __init__(self) -> None:
+        import numpy as np
+
+        self.np = np
+        n_fft, n_mels = 400, 80
+        self.n_fft, self.hop, self.length = n_fft, 160, 8 * SR
+        self.window = np.hanning(n_fft + 1)[:-1]  # periodic Hann
+
+        # Slaney mel scale and area-normalised triangular filters (librosa's defaults, as Whisper uses).
+        min_log_hz, min_log_mel, logstep = 1000.0, 15.0, 27.0 / np.log(6.4)
+
+        def to_mel(f: Any) -> Any:
+            f = np.asarray(f, dtype=np.float64)
+            m = 3.0 * f / 200.0
+            return np.where(f >= min_log_hz, min_log_mel + np.log(np.maximum(f, 1e-10) / min_log_hz) * logstep, m)
+
+        def to_hz(m: Any) -> Any:
+            m = np.asarray(m, dtype=np.float64)
+            return np.where(m >= min_log_mel, min_log_hz * np.exp((m - min_log_mel) / logstep), 200.0 * m / 3.0)
+
+        edges = to_hz(np.linspace(to_mel(0.0), to_mel(SR / 2), n_mels + 2))
+        bins = np.linspace(0, SR // 2, n_fft // 2 + 1)
+        diff = np.diff(edges)
+        slopes = edges[None, :] - bins[:, None]
+        fb = np.maximum(0.0, np.minimum(-slopes[:, :-2] / diff[:-1], slopes[:, 2:] / diff[1:]))
+        self.filters = fb * (2.0 / (edges[2 : n_mels + 2] - edges[:n_mels]))[None, :]  # (201, 80)
+
+    def __call__(self, x: Any) -> Any:
+        np = self.np
+        x = np.asarray(x, dtype=np.float32)[: self.length]
+        buf = np.zeros(self.length, dtype=np.float32)
+        if x.size:
+            buf[: x.size] = (x - x.mean()) / np.sqrt(x.var() + 1e-7)
+        padded = np.pad(buf.astype(np.float64), (self.n_fft // 2, self.n_fft // 2), mode="reflect")
+        frames = np.lib.stride_tricks.sliding_window_view(padded, self.n_fft)[:: self.hop]
+        power = np.abs(np.fft.rfft(frames * self.window, n=self.n_fft)) ** 2
+        log = np.log10(np.maximum(1e-10, power @ self.filters)).T[:, :-1]
+        log = np.maximum(log, log.max() - 8.0)
+        return ((log + 4.0) / 4.0)[None].astype(np.float32)
+
+
+# ─── One conversation ────────────────────────────────────────────────────────
+
+
+class Conversation:
+    def __init__(self, rt: "Realtime", ws: Any) -> None:
+        import numpy as np
+
+        self.rt = rt
+        self.ws = ws
+        self.loop = asyncio.get_running_loop()
+        self.np = np
+        self.tts: Dict[str, Any] = {"engine": "kokoro", "voice": "af_heart"}
+        self.cand_ms = 200.0  # a pause this long asks Smart Turn whether the turn is over
+        self.max_ms = 1300.0  # … and this long ends it anyway (after "not done yet")
+        self.hard_ms = 2600.0  # silence after which a turn always ends
+        # VAD
+        self.pending = np.zeros(0, dtype=np.float32)
+        self.vstate = np.zeros((2, 1, 128), dtype=np.float32)
+        self.vctx = np.zeros(CONTEXT, dtype=np.float32)
+        self.pre: Deque[Any] = collections.deque(maxlen=int(400 / FRAME_MS) + 1)
+        # The last 8 s of everything heard: Smart Turn judges the end of a turn with what came before it.
+        self.history: Deque[Any] = collections.deque(maxlen=int(8000 / FRAME_MS))
+        self.last_turn_at = 0.0
+        self.last_turn_text = ""
+        self.continues = False
+        # The turn being spoken
+        self.speaking = False
+        self.run = 0
+        self.frames: List[Any] = []
+        self.voiced = 0
+        self.silence = 0
+        self.started = 0.0
+        self.commit_at = 0  # samples of this turn already transcribed
+        self.committed = ""
+        self.gen = 0  # bumps whenever the turn changes under an evaluation in flight
+        self.evaluating = False
+        self.spec: Optional[Tuple[int, int, int, Any]] = None  # (gen, commit_at, end, future): transcription started early in a pause
+        self.incomplete = False
+        self.last_partial = 0.0
+        self.partial_busy = False
+        # Talking over the reply
+        self.playing = False
+        self.play_ended = 0.0
+        self.cut_in = False
+        self.barge: Optional[str] = None  # None | 'checking' | 'yes' | 'no' | 'echo'
+        self.barge_at = 0.0
+        self.spoken: Deque[Tuple[float, str]] = collections.deque(maxlen=40)
+        # Speaking
+        self.queue: "asyncio.Queue[Tuple[str, int, str]]" = asyncio.Queue()
+        self.canceled: set = set()
+        self.closed = False
+
+    # ── output ──
+    async def send(self, msg: Dict[str, Any]) -> None:
+        if self.closed:
+            return
+        if DEBUG:
+            dbg(f"→ {json.dumps(msg)[:200]}")
+        try:
+            await self.ws.send(json.dumps(msg))
+        except Exception:
+            self.closed = True
+
+    def send_soon(self, msg: Dict[str, Any]) -> None:
+        asyncio.run_coroutine_threadsafe(self.send(msg), self.loop)
+
+    async def send_bytes(self, b: bytes) -> None:
+        if self.closed:
+            return
+        try:
+            await self.ws.send(b)
+        except Exception:
+            self.closed = True
+
+    # ── input ──
+    async def on_message(self, msg: Any) -> None:
+        if isinstance(msg, (bytes, bytearray)):
+            self.on_audio(bytes(msg))
+            return
+        try:
+            m = json.loads(msg)
+        except Exception:
+            return
+        t = m.get("type")
+        if DEBUG:
+            dbg(f"← {json.dumps(m)[:200]}")
+        if t == "start":
+            if isinstance(m.get("tts"), dict):
+                self.tts = dict(m["tts"])
+            self.warm()
+            turn = m.get("turn") or {}
+            self.cand_ms = float(turn.get("pauseMs", self.cand_ms))
+            self.max_ms = float(turn.get("maxPauseMs", self.max_ms))
+            self.hard_ms = float(turn.get("hardPauseMs", self.hard_ms))
+        elif t == "playback":
+            playing = bool(m.get("playing"))
+            if self.playing and not playing:
+                self.play_ended = time.time()
+            self.playing = playing
+        elif t == "say":
+            text = speakable(str(m.get("text") or ""))
+            rid = str(m.get("id") or "")
+            seq = int(m.get("seq") or 0)
+            if rid in self.canceled:
+                return
+            if not text:
+                # Nothing to say in it: still close the clause, or the reply never finishes on the other side.
+                await self.send({"type": "audio_end", "id": rid, "seq": seq, "samples": 0})
+                return
+            self.spoken.append((time.time(), text))
+            await self.queue.put((rid, seq, text))
+        elif t == "cancel":
+            self.canceled.add(str(m.get("id") or ""))
+        elif t == "voice" and isinstance(m.get("tts"), dict):
+            self.tts = dict(m["tts"])
+            self.warm()
+
+    def warm(self) -> None:
+        """Load the voice now (model, text frontend, voice pack) so the first reply doesn't wait for it."""
+
+        def run() -> None:
+            try:
+                for _ in self.synthesize("Hi.", lambda: False):
+                    pass
+            except Exception as err:
+                self.send_soon({"type": "error", "message": f"The voice didn't load: {err}"})
+
+        self.rt.tts_pool.submit(run)
+
+    def on_audio(self, b: bytes) -> None:
+        np = self.np
+        x = np.frombuffer(b[: len(b) // 2 * 2], dtype="<i2").astype(np.float32) / 32768.0
+        self.pending = np.concatenate([self.pending, x]) if self.pending.size else x
+        while self.pending.size >= FRAME:
+            frame, self.pending = self.pending[:FRAME], self.pending[FRAME:]
+            self.on_frame(frame, self.vad(frame))
+
+    def vad(self, frame: Any) -> float:
+        np = self.np
+        x = np.concatenate([self.vctx, frame]).reshape(1, -1).astype(np.float32)
+        out, self.vstate = self.rt.ears.vad.run(None, {"input": x, "state": self.vstate, "sr": np.array(SR, dtype=np.int64)})
+        self.vctx = frame[-CONTEXT:]
+        return float(np.asarray(out).reshape(-1)[0])
+
+    # ── turn taking (state only changes on the event loop; worker threads compute and report back) ──
+    def on_frame(self, frame: Any, prob: float) -> None:
+        self.history.append(frame)
+        guarded = self.playing or time.time() - self.play_ended < 0.4
+        if not self.speaking:
+            self.pre.append(frame)
+            self.run = self.run + 1 if prob >= (0.72 if guarded else 0.5) else 0
+            if self.run >= (5 if guarded else 3):
+                self.begin()
+            return
+        self.frames.append(frame)
+        if prob >= 0.5:
+            self.voiced += 1
+            if self.silence:
+                self.silence = 0
+                self.incomplete = False
+                self.spec = None
+        elif prob < 0.35:
+            self.silence += 1
+            if self.silence == 3 and not self.evaluating and self.spec is None:
+                # ~100 ms into a pause: start transcribing the phrase now, in case the turn is ending.
+                x = self.audio()
+                self.spec = (self.gen, self.commit_at, x.size, self.rt.stt_pool.submit(self.rt.ears.transcribe, x[self.commit_at :]))
+        pause = self.silence * FRAME_MS
+        if self.playing and self.barge is None and self.voiced * FRAME_MS >= 220 and time.time() - self.barge_at > 0.2:
+            self.check_barge()
+        if self.evaluating:
+            return
+        if self.silence == int(self.cand_ms * (PATIENCE if self.cut_in else 1) / FRAME_MS):
+            self.evaluate(force=False)
+        elif (self.incomplete and pause >= self.max_ms) or pause >= self.hard_ms:
+            self.evaluate(force=True)
+        elif not self.silence and time.time() - self.last_partial > 1.2 and not self.partial_busy and self.samples() - self.commit_at > SR:
+            self.partial()
+
+    def begin(self) -> None:
+        self.speaking = True
+        self.frames = list(self.pre)
+        self.pre.clear()
+        self.voiced = self.run
+        self.silence = 0
+        self.started = time.time()
+        self.commit_at = 0
+        self.committed = ""
+        self.incomplete = False
+        self.barge = None
+        self.barge_at = 0.0
+        self.last_partial = time.time()
+        self.gen += 1
+        self.continues = bool(self.last_turn_text) and time.time() - self.last_turn_at < MERGE_S
+        # Talking over the reply (or right after it stopped): people cut in with bursts — "Wait, stop… make it funnier."
+        self.cut_in = self.playing or time.time() - self.play_ended < 1.0
+        self.send_soon({"type": "vad", "speaking": True, "continues": self.continues})
+
+    def samples(self) -> int:
+        return sum(f.size for f in self.frames)
+
+    def audio(self) -> Any:
+        return self.np.concatenate(self.frames) if self.frames else self.np.zeros(0, dtype=self.np.float32)
+
+    def later(self, fut: Any, fn: Callable[..., None], *args: Any) -> None:
+        """Run fn(result, *args) on the event loop when a worker finishes."""
+
+        def done(f: Any) -> None:
+            try:
+                value = f.result()
+            except Exception as err:  # never let one bad turn end the conversation
+                traceback.print_exception(err)
+                value = err
+            self.loop.call_soon_threadsafe(fn, value, *args)
+
+        fut.add_done_callback(done)
+
+    def echo(self, text: str) -> bool:
+        """Is this the reply leaking back into the microphone?"""
+        heard = words(text)
+        if len(heard) < 2:
+            return False
+        said = set(words(" ".join(t for at, t in self.spoken if time.time() - at < 25)))
+        return bool(said) and sum(1 for w in heard if w in said) / len(heard) >= 0.7
+
+    # Talking over the reply: after 300 ms of voice, look at the words. The reply's own echo and a quick
+    # "mm-hm" leave it playing; anything else stops it straight away.
+    def check_barge(self) -> None:
+        self.barge = "checking"
+        self.barge_at = time.time()
+        # On the live recognizer: the main one may be busy with the end of a turn.
+        self.later(self.rt.live_pool.submit(self.rt.ears.transcribe_live, self.audio()), self.barge_result, self.gen)
+
+    def barge_result(self, text: Any, gen: int) -> None:
+        if gen != self.gen or not self.speaking or self.barge == "yes":
+            return
+        if isinstance(text, Exception):
+            self.barge = None
+            return
+        w = words(text)
+        if not w:
+            # Clear voice for 0.7 s but no words yet (mumbled, another language, far from the mic): still them.
+            if self.voiced * FRAME_MS >= 700:
+                self.barge = "yes"
+                self.interrupt("")
+            else:
+                self.barge = None
+        elif self.echo(text):
+            self.barge = "echo"
+        elif all(x in BACKCHANNEL for x in w):
+            self.barge = None if self.voiced * FRAME_MS < 900 else "no"
+        else:
+            self.barge = "yes"
+            self.interrupt(text)
+
+    def interrupt(self, text: str) -> None:
+        self.playing = False
+        self.play_ended = time.time()
+        self.send_soon({"type": "interrupt", "text": text})
+
+    def partial(self) -> None:
+        self.partial_busy = True
+        self.last_partial = time.time()
+        self.later(self.rt.live_pool.submit(self.rt.ears.transcribe_live, self.audio()[self.commit_at :]), self.partial_result, self.gen)
+
+    def partial_result(self, text: Any, gen: int) -> None:
+        self.partial_busy = False
+        if gen == self.gen and self.speaking and isinstance(text, str) and text:
+            self.send_soon({"type": "partial", "text": f"{self.committed} {text}".strip()})
+
+    def evaluate(self, force: bool) -> None:
+        """A pause: transcribe the new phrase while Smart Turn decides whether the turn is over."""
+        self.evaluating = True
+        x = self.audio()
+        end = x.size
+        heard = self.np.concatenate(list(self.history))
+        ears, stt = self.rt.ears, self.rt.stt_pool
+        spec = self.spec
+        self.spec = None
+        if spec and spec[0] == self.gen and spec[1] == self.commit_at:
+            # The transcription started early in this pause (the silence since adds no words).
+            end, early = spec[2], spec[3]
+        else:
+            early = None
+        piece = x[self.commit_at : end]
+
+        def work() -> Tuple[float, str, int, int]:
+            t0 = time.time()
+            fut = early or stt.submit(ears.transcribe, piece)
+            prob = 1.0 if force else ears.turn_prob(heard)
+            t1 = time.time()
+            text = fut.result()
+            return prob, text, round((t1 - t0) * 1000), round((time.time() - t0) * 1000)
+
+        self.later(self.rt.pool.submit(work), self.decided, self.gen, end, force)
+
+    def decided(self, result: Any, gen: int, end: int, force: bool) -> None:
+        self.evaluating = False
+        if isinstance(result, Exception):
+            self.send_soon({"type": "error", "message": f"Listening failed: {result}"})
+            return
+        if gen != self.gen or not self.speaking:
+            return
+        prob, text, t_turn, t_stt = result
+        self.committed = f"{self.committed} {text}".strip()
+        self.commit_at = end
+        resumed = not force and self.silence * FRAME_MS < self.cand_ms * 0.5
+        if prob < 0.5 or resumed:
+            # Not done yet ("I was thinking about going to the beach, but…"): keep listening.
+            self.incomplete = True
+            if self.committed:
+                self.send_soon({"type": "partial", "text": self.committed})
+                # Words over the reply ("Wait,"): that's an interruption, whatever follows.
+                w = words(self.committed)
+                if self.playing and self.barge != "yes" and w and not all(x in BACKCHANNEL for x in w) and not self.echo(self.committed):
+                    self.barge = "yes"
+                    self.interrupt(self.committed)
+            return
+        full = self.committed
+        barged, playing, voiced_ms = self.barge, self.playing, self.voiced * FRAME_MS
+        self.speaking = False
+        self.frames = []
+        self.run = 0
+        self.gen += 1
+        # Noise, a cough, the reply's own echo, or a quick "mm-hm" under the reply: not a turn.
+        if not full or voiced_ms < 160 or self.echo(full) or barged == "echo" or (playing and barged != "yes" and all(w in BACKCHANNEL for w in words(full))):
+            self.send_soon({"type": "vad", "speaking": False, "backchannel": bool(full)})
+            return
+        if playing and barged != "yes":
+            self.interrupt(full)
+        text = f"{self.last_turn_text} {full}".strip() if self.continues else full
+        self.last_turn_text = text
+        self.last_turn_at = time.time()
+        self.send_soon({"type": "vad", "speaking": False})
+        self.send_soon({"type": "turn", "text": text, "continues": self.continues, "timing": {"turn": t_turn, "stt": t_stt, "spoke": round((time.time() - self.started) * 1000), "prob": round(prob, 3)}})
+
+    # ── speaking ──
+    async def speaker(self) -> None:
+        while not self.closed:
+            rid, seq, text = await self.queue.get()
+            if rid in self.canceled:
+                continue
+            try:
+                await self.speak(rid, seq, text)
+            except Exception as err:
+                traceback.print_exc()
+                await self.send({"type": "error", "message": f"Couldn't speak: {err}"})
+                await self.send({"type": "audio_end", "id": rid, "seq": seq, "samples": 0})
+
+    async def speak(self, rid: str, seq: int, text: str) -> None:
+        np = self.np
+        chunks: "asyncio.Queue[Optional[Tuple[Any, int]]]" = asyncio.Queue()
+        loop = self.loop
+
+        def produce() -> None:
+            try:
+                for audio, sr in self.synthesize(text, lambda: rid in self.canceled or self.closed):
+                    loop.call_soon_threadsafe(chunks.put_nowait, (audio, sr))
+            except Exception as err:
+                loop.call_soon_threadsafe(chunks.put_nowait, (err, 0))
+            finally:
+                loop.call_soon_threadsafe(chunks.put_nowait, None)
+
+        dbg(f"speak {rid}#{seq}: {text[:60]!r}")
+        t0 = time.time()
+        self.rt.tts_pool.submit(produce)
+        started = False
+        total = 0
+        header = struct.pack("<BI", 1, seq & 0xFFFFFFFF)
+        while True:
+            item = await chunks.get()
+            if item is None:
+                break
+            audio, sr = item
+            if isinstance(audio, Exception):
+                raise audio
+            if rid in self.canceled:
+                continue
+            if not started:
+                started = True
+                await self.send({"type": "audio_start", "id": rid, "seq": seq, "sampleRate": sr})
+            pcm = (np.clip(np.asarray(audio, dtype=np.float32).reshape(-1), -1.0, 1.0) * 32767.0).astype("<i2")
+            # Slices of ~100 ms so a cancel lands quickly and playback can start on the first one.
+            step = max(1, sr // 10)
+            for i in range(0, pcm.size, step):
+                if rid in self.canceled:
+                    break
+                await self.send_bytes(header + pcm[i : i + step].tobytes())
+            total += pcm.size
+        dbg(f"spoke {rid}#{seq}: {total} samples in {time.time() - t0:.2f}s{'' if started else ' (nothing)'}")
+        if rid not in self.canceled:
+            await self.send({"type": "audio_end", "id": rid, "seq": seq, "samples": total})
+
+    def synthesize(self, text: str, stop: Callable[[], bool]):
+        """Yield (float32 audio, sample rate) pieces of one clause."""
+        eng = self.rt.engine
+        req = dict(self.tts)
+        req["text"] = text
+        req["realtime"] = True
+        engine = str(req.get("engine") or "kokoro").lower()
+        if engine == "pocket":
+            yield from self.stream_pocket(req, stop)
+            return
+        audio, sr, _ = eng.synthesize(req)
+        yield audio, sr
+
+    def stream_pocket(self, req: Dict[str, Any], stop: Callable[[], bool]):
+        """Pocket TTS on the CPU streams its audio as it's generated — the first sound comes long before the clause ends."""
+        srv = self.rt.srv
+        eng = self.rt.engine
+        lang = srv.pocket_language(req.get("language"))
+        ref = req.get("ref_audio")
+        if not ref and req.get("ref_audio_b64"):
+            ref = srv.save_temp_audio(str(req["ref_audio_b64"]), str(req.get("ref_audio_ext") or ".wav"))
+        if ref and not os.path.isfile(str(ref)):
+            raise srv.BadRequest(f"Reference audio not found: {ref}")
+        voice = str(req.get("voice") or "").strip().lower() or srv.POCKET_DEFAULT_VOICE[lang]
+        token = (req.get("hf_token") or "").strip() or None
+        with eng.cpu_lock:
+            m = eng._pocket(lang, token, bool(ref))
+            st = eng._pocket_state(lang, m, voice, str(ref) if ref else None)
+            sr = int(m.sample_rate)
+            for chunk in m.generate_audio_stream(st, req["text"]):
+                if stop():
+                    break
+                yield chunk.detach().cpu().numpy().reshape(-1), sr
+            eng.last_used[f"pocket-{lang}"] = time.time()
+
+
+# ─── Server ──────────────────────────────────────────────────────────────────
+
+
+class Realtime:
+    def __init__(self, engine: Any, srv: Any) -> None:
+        """`srv`: the server module (its helpers: pocket_language, save_temp_audio, BadRequest…)."""
+        self.engine = engine
+        self.srv = srv
+        self.ears = Ears()
+        self.token = secrets.token_urlsafe(24)
+        self.port = 0
+        self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="rt-turn")
+        self.stt_pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="rt-stt")
+        self.live_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="rt-live")
+        self.tts_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="rt-speak")
+        self.loop: Optional[asyncio.AbstractEventLoop] = None
+        self.voice_loading: Optional[Any] = None
+        self.ready = threading.Event()
+        self.error: Optional[str] = None
+        self.conversations = 0
+
+    def prepare(self, tts: Optional[Dict[str, Any]]) -> None:
+        """Start loading what a conversation needs — the listening models and the reply's voice, side by side — while
+        the renderer connects (called by /realtime/start). Errors surface when the conversation starts."""
+
+        def ears() -> None:
+            try:
+                self.ears.load()
+            except Exception:
+                pass
+
+        def voice() -> None:
+            try:
+                req = dict(tts or {})
+                req.update(text="Hi.", realtime=True)
+                self.engine.synthesize(req)
+            except Exception as err:
+                log(f"Voice warm-up failed: {err}")
+
+        if not self.ears.loaded:
+            self.stt_pool.submit(ears)
+        if tts:
+            self.voice_loading = self.tts_pool.submit(voice)
+
+    def start(self) -> None:
+        threading.Thread(target=self._thread, daemon=True, name="realtime").start()
+        if not self.ready.wait(20):
+            raise RuntimeError("The voice chat server didn't start")
+        if self.error:
+            raise RuntimeError(self.error)
+
+    def _thread(self) -> None:
+        self.loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self.loop)
+        try:
+            self.loop.run_until_complete(self._serve())
+        except Exception as err:
+            self.error = str(err)
+            self.ready.set()
+
+    async def _serve(self) -> None:
+        from websockets.asyncio.server import serve
+
+        async with serve(self.handle, "127.0.0.1", 0, max_size=4 * 1024 * 1024, compression=None, ping_interval=20, ping_timeout=40) as server:
+            self.port = int(list(server.sockets)[0].getsockname()[1])
+            log(f"Voice chat server on 127.0.0.1:{self.port}")
+            self.ready.set()
+            await asyncio.Future()
+
+    async def handle(self, ws: Any) -> None:
+        from urllib.parse import parse_qs, urlparse
+
+        q = parse_qs(urlparse(ws.request.path).query)
+        if not secrets.compare_digest((q.get("token") or [""])[0], self.token):
+            await ws.close(4401, "bad token")
+            return
+        loop = asyncio.get_running_loop()
+        try:
+            await loop.run_in_executor(self.stt_pool, self.ears.load)
+        except Exception as err:
+            await ws.send(json.dumps({"type": "error", "message": str(err)}))
+            await ws.close(4500, "models")
+            return
+        warming = self.voice_loading
+        if warming is not None and not warming.done():
+            try:
+                await asyncio.wait_for(asyncio.wrap_future(warming), 120)
+            except Exception:
+                pass
+        conv = Conversation(self, ws)
+        self.conversations += 1
+        speaker = asyncio.create_task(conv.speaker())
+        await conv.send({"type": "ready"})
+        log("Conversation started")
+        try:
+            async for msg in ws:
+                await conv.on_message(msg)
+        except Exception:
+            pass
+        finally:
+            conv.closed = True
+            speaker.cancel()
+            self.conversations -= 1
+            log("Conversation ended")
+
+    def status(self) -> Dict[str, Any]:
+        return {"running": bool(self.port), "port": self.port or None, "conversations": self.conversations, "loaded": self.ears.loaded}

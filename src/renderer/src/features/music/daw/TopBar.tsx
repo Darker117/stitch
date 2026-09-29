@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'motion/react'
-import { AlertCircle, ArrowRightToLine, ChevronLeft, Clock, Copy, FileDown, FolderOpen, History, Library, Loader2, Metronome, MoreHorizontal, Pause, Pencil, Play, Plus, Redo2, Repeat, Rewind, Settings, Share2, SlidersVertical, Undo2, Upload } from 'lucide-react'
+import { AlertCircle, ArrowRightToLine, ChevronLeft, Clock, Copy, FileDown, FolderOpen, History, Library, Metronome, MoreHorizontal, Pause, Pencil, Play, Plus, Redo2, Repeat, Rewind, Settings, Share2, SlidersVertical, Undo2, Upload } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { springSnappy } from '@/lib/motion'
 import { Menu, MenuItem, MenuSeparator, Tooltip } from '@/components/ui/overlay'
@@ -14,6 +14,7 @@ import { Pill, Tip } from './controls'
 import { setUi, useDawUi } from './ui'
 import { duplicateProject, importProject, setBpm, setTimeSignature, shareProject, toggleLoop } from './actions'
 import { newDawProject } from './open'
+import { Spinner } from '@/components/ui/misc'
 
 function TBtn({ label, keys, onClick, active, children, learn, className, disabled }: { label: string; keys?: string; onClick: () => void; active?: boolean; children: React.ReactNode; learn?: string; className?: string; disabled?: boolean }): React.JSX.Element {
   return (
@@ -152,7 +153,7 @@ function ProjectPill(): React.JSX.Element {
       trigger={
         <button data-learn="project" className="group flex h-9 max-w-[260px] min-w-0 items-center gap-2 rounded-full border border-line bg-white/[0.035] pr-2 pl-3.5 transition-colors hairline hover:bg-white/[0.07] max-md:max-w-[160px] @max-[1000px]/top:max-w-[170px]">
           <span className="truncate text-[12.5px] font-semibold">{name}</span>
-          {save === 'saving' && <Loader2 className="size-3 shrink-0 animate-spin text-fg-3" />}
+          {save === 'saving' && <Spinner className="size-3 shrink-0" />}
           {save === 'error' && <AlertCircle className="size-3.5 shrink-0 text-danger" />}
           <MoreHorizontal className="size-4 shrink-0 text-fg-3 group-hover:text-fg" />
         </button>

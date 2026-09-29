@@ -123,7 +123,7 @@ export function CapabilityRow({ cap, granted, onChange, disabled }: { cap: strin
       {onChange && (
         <input
           type="checkbox"
-          className="mt-0.5 size-4 shrink-0 accent-[var(--accent)] max-md:size-5"
+          className="clay-check mt-0.5 size-4 shrink-0 max-md:size-5"
           checked={!!granted && info.valid}
           disabled={disabled || !info.valid}
           onChange={(e) => onChange(e.target.checked)}

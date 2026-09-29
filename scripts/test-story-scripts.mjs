@@ -40,7 +40,8 @@ const STUBS = {
     export function useDoc() { return undefined }`,
   '@/stores/toast': `
     const push = (level) => (title, detail) => (globalThis.__stitchToasts ??= []).push({ level, title, detail })
-    export const toast = { success: push('success'), error: push('error'), info: push('info') }`,
+    export const toast = { success: push('success'), error: push('error'), info: push('info') }
+    export const useToasts = { getState: () => ({ push: (t) => (globalThis.__stitchToasts ??= []).push(t), dismiss: () => {} }) }`,
   '@/stores/settings': `
     const state = { settings: undefined }
     export const useSettings = Object.assign(() => state, { getState: () => state, setState: () => {} })`,

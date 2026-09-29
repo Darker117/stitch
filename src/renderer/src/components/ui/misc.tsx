@@ -2,30 +2,37 @@ import type { HTMLAttributes, ReactNode } from 'react'
 import { motion } from 'motion/react'
 import { cn } from '@/lib/utils'
 import { ease } from '@/lib/motion'
+import { Loader } from './loader'
 
-export function Spinner({ className }: { className?: string }): React.JSX.Element {
-  return (
-    <svg className={cn('size-4 animate-spin', className)} viewBox="0 0 24 24" fill="none">
-      <circle cx="12" cy="12" r="9" stroke="currentColor" strokeOpacity="0.18" strokeWidth="2.5" />
-      <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
-    </svg>
-  )
+export { Loader } from './loader'
+export type { LoaderProps } from './loader'
+
+/**
+ * The loading indicator everywhere: the "Sssscales" halftone wave in the theme accents
+ * (`Loader`). Sized by `className` (default `size-4`). `tone="current"` draws it in the
+ * text colour — kit primary/accent buttons do that by themselves.
+ */
+export function Spinner({ className, tone, label }: { className?: string; tone?: 'accent' | 'current'; label?: string }): React.JSX.Element {
+  return <Loader className={className} tone={tone} label={label} />
 }
 
-/** Circular progress with the sunset gradient. value 0..1, undefined = indeterminate. */
+/** Circular progress: a milled ring with a glowing accent arc. value 0..1, undefined = indeterminate (the Loader). */
 export function ProgressRing({ value, size = 28, stroke = 2.5, className }: { value?: number; size?: number; stroke?: number; className?: string }): React.JSX.Element {
+  if (value === undefined) return <Loader size={size} className={className} />
   const r = (size - stroke) / 2
   const c = 2 * Math.PI * r
   const id = `pr-${size}-${stroke}`
   return (
-    <svg width={size} height={size} className={cn(value === undefined && 'animate-spin', className)} viewBox={`0 0 ${size} ${size}`}>
+    <svg width={size} height={size} className={cn('shrink-0 overflow-visible', className)} viewBox={`0 0 ${size} ${size}`}>
       <defs>
         <linearGradient id={id} x1="0" y1="0" x2="1" y2="1">
           <stop offset="0%" stopColor="var(--accent-2)" />
           <stop offset="100%" stopColor="var(--accent)" />
         </linearGradient>
       </defs>
-      <circle cx={size / 2} cy={size / 2} r={r} stroke="rgb(255 255 255 / 0.1)" strokeWidth={stroke} fill="none" />
+      {/* milled track: a dark groove with a faint lit lip below */}
+      <circle cx={size / 2} cy={size / 2 + 0.5} r={r} stroke="rgb(255 255 255 / 0.05)" strokeWidth={stroke} fill="none" />
+      <circle cx={size / 2} cy={size / 2} r={r} stroke="rgb(0 0 0 / 0.42)" strokeWidth={stroke} fill="none" />
       <motion.circle
         cx={size / 2}
         cy={size / 2}
@@ -36,24 +43,38 @@ export function ProgressRing({ value, size = 28, stroke = 2.5, className }: { va
         strokeLinecap="round"
         strokeDasharray={c}
         transform={`rotate(-90 ${size / 2} ${size / 2})`}
-        animate={{ strokeDashoffset: c * (1 - (value ?? 0.28)) }}
+        style={{ filter: `drop-shadow(0 0 ${Math.max(1.5, stroke * 0.8)}px var(--glow))` }}
+        initial={false}
+        animate={{ strokeDashoffset: c * (1 - value) }}
         transition={{ duration: 0.5, ease }}
       />
     </svg>
   )
 }
 
+/** Milled track with a glowing liquid fill. value 0..1, undefined = indeterminate. */
 export function ProgressBar({ value, className }: { value?: number; className?: string }): React.JSX.Element {
   return (
-    <div className={cn('relative h-1 overflow-hidden rounded-full bg-white/[0.08]', className)}>
+    <div
+      className={cn(
+        'relative h-1 rounded-full bg-[color:var(--milled)] shadow-[inset_0_1px_2px_rgb(0_0_0/0.6),0_1px_0_rgb(255_255_255/0.045)]',
+        value === undefined && 'overflow-hidden',
+        className
+      )}
+    >
       {value === undefined ? (
         <motion.div
-          className="absolute inset-y-0 w-1/3 rounded-full bg-grad"
+          className="absolute inset-y-0 w-1/3 rounded-full bg-[image:var(--liquid)] shadow-[0_0_8px_var(--glow)]"
           animate={{ left: ['-35%', '105%'] }}
           transition={{ duration: 1.3, repeat: Infinity, ease: 'easeInOut' }}
         />
       ) : (
-        <motion.div className="h-full rounded-full bg-grad" animate={{ width: `${Math.max(2, value * 100)}%` }} transition={{ duration: 0.4, ease }} />
+        <motion.div
+          className="h-full rounded-full bg-[image:var(--liquid)] shadow-[0_0_8px_-1px_var(--glow)]"
+          initial={false}
+          animate={{ width: `${Math.max(2, value * 100)}%` }}
+          transition={{ duration: 0.4, ease }}
+        />
       )}
     </div>
   )
@@ -72,11 +93,13 @@ export function Badge({
     <span
       className={cn(
         'inline-flex h-5 items-center gap-1 rounded-md px-1.5 text-[10.5px] font-semibold tracking-wide whitespace-nowrap',
-        tone === 'default' && 'bg-white/[0.07] text-fg-2',
-        tone === 'accent' && 'bg-[color-mix(in_oklab,var(--accent)_18%,transparent)] text-accent',
-        tone === 'success' && 'bg-success/12 text-success',
-        tone === 'warning' && 'bg-warning/12 text-warning',
-        tone === 'danger' && 'bg-danger/12 text-danger',
+        // Milled labels: pressed into the surface; the accent one glows a little.
+        tone !== 'outline' && 'shadow-[inset_0_1px_2px_rgb(0_0_0/0.45),0_1px_0_rgb(255_255_255/0.04)]',
+        tone === 'default' && 'bg-black/25 text-fg-2',
+        tone === 'accent' && 'bg-[color-mix(in_oklab,var(--accent)_15%,rgb(0_0_0/0.28))] text-accent [text-shadow:0_0_10px_var(--glow-soft)]',
+        tone === 'success' && 'bg-[color-mix(in_oklab,var(--success)_13%,rgb(0_0_0/0.25))] text-success',
+        tone === 'warning' && 'bg-[color-mix(in_oklab,var(--warning)_13%,rgb(0_0_0/0.25))] text-warning',
+        tone === 'danger' && 'bg-[color-mix(in_oklab,var(--danger)_13%,rgb(0_0_0/0.25))] text-danger',
         tone === 'outline' && 'border border-line-strong text-fg-2',
         className
       )}
@@ -87,22 +110,30 @@ export function Badge({
 }
 
 export function Kbd({ children }: { children: ReactNode }): React.JSX.Element {
-  return <kbd className="rounded border border-line bg-white/[0.05] px-1 font-mono text-[10px] text-fg-3">{children}</kbd>
+  return <kbd className="clay rounded-[5px] px-1 font-mono text-[10px] text-fg-2">{children}</kbd>
 }
 
+/** A small LED: lit and glowing in its state colour, dark and sunk in when offline. */
 export function StatusDot({ state }: { state: 'online' | 'offline' | 'busy' | 'warn' }): React.JSX.Element {
-  const color = { online: 'bg-success', offline: 'bg-fg-3', busy: 'bg-accent', warn: 'bg-warning' }[state]
+  const color = { online: 'text-success', offline: 'text-fg-3', busy: 'text-accent', warn: 'text-warning' }[state]
   return (
-    <span className="relative inline-flex size-2">
-      {state !== 'offline' && <span className={cn('absolute inset-0 animate-ping rounded-full opacity-50', color)} style={{ animationDuration: '2.4s' }} />}
-      <span className={cn('relative size-2 rounded-full', color)} />
+    <span className={cn('relative inline-flex size-2', color)}>
+      {state !== 'offline' && <span className="absolute inset-0 animate-ping rounded-full bg-current opacity-50" style={{ animationDuration: '2.4s' }} />}
+      <span
+        className={cn(
+          'relative size-2 rounded-full',
+          state === 'offline'
+            ? 'bg-[color-mix(in_oklab,currentColor_70%,rgb(0_0_0/0.5))] shadow-[inset_0_1px_1.5px_rgb(0_0_0/0.55),0_1px_0_rgb(255_255_255/0.07)]'
+            : 'bg-current shadow-[0_0_7px_color-mix(in_oklab,currentColor_75%,transparent),inset_0_-1px_1px_rgb(0_0_0/0.22)]'
+        )}
+      />
     </span>
   )
 }
 
 export function Surface({ className, children, ...rest }: HTMLAttributes<HTMLDivElement>): React.JSX.Element {
   return (
-    <div className={cn('glass hairline rounded-2xl', className)} {...rest}>
+    <div className={cn('glass rounded-2xl shadow-[0_18px_44px_-26px_rgb(0_0_0/0.75),inset_0_1px_0_rgb(255_255_255/0.06)]', className)} {...rest}>
       {children}
     </div>
   )
@@ -113,7 +144,7 @@ export function Divider({ className, vertical }: { className?: string; vertical?
 }
 
 export function Skeleton({ className }: { className?: string }): React.JSX.Element {
-  return <div className={cn('shimmer rounded-lg', className)} />
+  return <div className={cn('shimmer rounded-lg shadow-[inset_0_1px_3px_rgb(0_0_0/0.3)]', className)} />
 }
 
 export function Field({
@@ -177,7 +208,7 @@ export function EmptyState({
       className={cn('flex flex-col items-center justify-center gap-3 py-16 text-center', className)}
     >
       {icon && (
-        <div className="glass hairline grid size-12 place-items-center rounded-2xl text-fg-2 [&>svg]:size-5">{icon}</div>
+        <div className="clay grid size-12 place-items-center rounded-2xl text-fg-2 [&>svg]:size-5">{icon}</div>
       )}
       <div className="display text-[17px] font-semibold tracking-tight">{title}</div>
       {body && <p className="max-w-sm text-[12.5px] text-fg-3">{body}</p>}
@@ -195,7 +226,7 @@ export function Avatar({ src, name, size = 28, className }: { src?: string; name
     .toUpperCase()
   return (
     <div
-      className={cn('relative shrink-0 overflow-hidden rounded-full bg-grad ring-1 ring-white/15', className)}
+      className={cn('relative shrink-0 overflow-hidden rounded-full bg-grad shadow-[0_0_0_1.5px_var(--clay-top),0_3px_8px_-2px_rgb(0_0_0/0.6)]', className)}
       style={{ width: size, height: size }}
     >
       {src ? (
@@ -213,7 +244,7 @@ export function SectionTitle({ children, icon, action, className }: { children: 
   return (
     <div className={cn('flex items-center justify-between gap-3', className)}>
       <h2 className="flex items-center gap-2 text-[15px] font-semibold tracking-tight text-fg">
-        {icon && <span className="text-accent [&>svg]:size-4">{icon}</span>}
+        {icon && <span className="text-accent drop-shadow-[0_0_6px_var(--glow-soft)] [&>svg]:size-4">{icon}</span>}
         {children}
       </h2>
       {action}

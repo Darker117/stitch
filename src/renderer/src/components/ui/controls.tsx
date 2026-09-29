@@ -1,10 +1,15 @@
-// Switch, slider, tabs and segmented controls.
-import { useId, type ReactNode } from 'react'
+// Switch, slider, tabs, segmented controls, radio cards and checkboxes — the
+// Deep Carbon look: milled wells, clay handles, accent that glows when lit.
+import { useId, type InputHTMLAttributes, type ReactNode } from 'react'
 import { motion } from 'motion/react'
 import { Slider as RS, Switch as RSw } from 'radix-ui'
 import { cn } from '@/lib/utils'
-import { spring, springSnappy } from '@/lib/motion'
+import { spring } from '@/lib/motion'
 
+/** The handle's travel: a quick glide with a touch of overshoot (the reference's cubic-bezier). */
+const HANDLE = { duration: 0.3, ease: [0.175, 0.885, 0.32, 1.15] as const }
+
+/** Milled track; the clay handle slides across and lights up as a glowing accent orb. */
 export function Switch({ checked, onChange, disabled, size = 'md' }: { checked: boolean; onChange: (v: boolean) => void; disabled?: boolean; size?: 'sm' | 'md' }): React.JSX.Element {
   const w = size === 'md' ? 38 : 30
   const h = size === 'md' ? 22 : 18
@@ -15,18 +20,22 @@ export function Switch({ checked, onChange, disabled, size = 'md' }: { checked: 
       onCheckedChange={onChange}
       disabled={disabled}
       className={cn(
-        'relative shrink-0 rounded-full border transition-colors duration-300 disabled:opacity-40',
-        checked ? 'border-transparent bg-grad' : 'border-line-strong bg-white/[0.08]'
+        'milled relative shrink-0 rounded-full transition-[background-color] duration-300 disabled:opacity-40',
+        checked && 'bg-[color-mix(in_oklab,var(--accent)_13%,var(--milled))]'
       )}
       style={{ width: w, height: h }}
     >
       <RSw.Thumb asChild>
-        <motion.span
-          className="absolute top-[2px] left-[2px] block rounded-full bg-white shadow-[0_2px_6px_rgb(0_0_0/0.35)]"
-          style={{ width: k, height: k }}
-          animate={{ x: checked ? w - k - 6 : 0 }}
-          transition={springSnappy}
-        />
+        <motion.span className="absolute top-[3px] left-[3px] block rounded-full" style={{ width: k, height: k }} initial={false} animate={{ x: checked ? w - k - 6 : 0 }} transition={HANDLE}>
+          {/* the handle is a notch lighter than other clay so it reads on the dark well */}
+          <span className="clay absolute inset-0 rounded-full bg-[image:linear-gradient(145deg,color-mix(in_oklab,var(--clay-top),white_9%),var(--clay-top))]" />
+          <motion.span
+            className="absolute inset-0 rounded-full bg-[image:var(--orb)] shadow-[0_0_10px_var(--glow),0_0_3px_var(--glow)]"
+            initial={false}
+            animate={{ opacity: checked ? 1 : 0, scale: checked ? 1 : 0.55 }}
+            transition={HANDLE}
+          />
+        </motion.span>
       </RSw.Thumb>
     </RSw.Root>
   )
@@ -57,12 +66,16 @@ export function Slider({
       step={step}
       disabled={disabled}
       onValueChange={(v) => onChange(v[0])}
-      className={cn('relative flex h-5 w-full touch-none items-center select-none', className)}
+      className={cn('group/slider relative flex h-5 w-full touch-none items-center select-none data-[disabled]:opacity-45', className)}
     >
-      <RS.Track className="relative h-[3px] grow overflow-hidden rounded-full bg-white/[0.1]">
-        <RS.Range className="absolute h-full rounded-full bg-grad" />
+      {/* milled track, liquid accent fill that glows */}
+      <RS.Track className="milled relative h-1.5 grow rounded-full">
+        <RS.Range className="absolute h-full rounded-full bg-[image:var(--liquid)] shadow-[0_0_10px_-1px_var(--glow)]" />
       </RS.Track>
-      <RS.Thumb className="block size-4 rounded-full bg-white shadow-[0_2px_10px_rgb(0_0_0/0.4),0_0_0_4px_color-mix(in_oklab,var(--accent)_22%,transparent)] transition-transform duration-150 outline-none hover:scale-110 focus-visible:scale-110" />
+      {/* clay fader cap with a grip line that lights up while you handle it */}
+      <RS.Thumb className="clay-btn grid h-[18px] w-3.5 place-items-center rounded-[5px] outline-none">
+        <span className="h-2 w-[2px] rounded-full bg-black/55 shadow-[1px_0_0_rgb(255_255_255/0.09)] transition-[background-color,box-shadow] duration-200 group-focus-within/slider:bg-accent group-focus-within/slider:shadow-[0_0_6px_var(--glow)] group-hover/slider:bg-accent group-hover/slider:shadow-[0_0_6px_var(--glow)]" />
+      </RS.Thumb>
     </RS.Root>
   )
 }
@@ -127,7 +140,7 @@ export interface TabItem<T extends string> {
   count?: number
 }
 
-/** Underlined tabs (Explore / My skills). The indicator glides between tabs. */
+/** Underlined tabs (Explore / My skills). The glowing liquid indicator glides between tabs. */
 export function Tabs<T extends string>({ value, onChange, items, className }: { value: T; onChange: (v: T) => void; items: TabItem<T>[]; className?: string }): React.JSX.Element {
   const id = useId()
   return (
@@ -138,11 +151,13 @@ export function Tabs<T extends string>({ value, onChange, items, className }: { 
           onClick={() => onChange(it.value)}
           className={cn('relative flex h-9 items-center gap-1.5 px-2.5 text-[13px] font-medium transition-colors duration-200', value === it.value ? 'text-fg' : 'text-fg-3 hover:text-fg-2')}
         >
-          {it.icon && <span className="[&>svg]:size-3.5">{it.icon}</span>}
+          {it.icon && (
+            <span className={cn('transition-[color,filter] duration-200 [&>svg]:size-3.5', value === it.value && 'text-accent drop-shadow-[0_0_5px_var(--glow-soft)]')}>{it.icon}</span>
+          )}
           {it.label}
           {it.count !== undefined && <span className="text-[11px] text-fg-3 tabular-nums">{it.count}</span>}
           {value === it.value && (
-            <motion.span layoutId={`tab-${id}`} className="absolute inset-x-1.5 -bottom-px h-[2px] rounded-full bg-grad" transition={spring} />
+            <motion.span layoutId={`tab-${id}`} className="absolute inset-x-1.5 -bottom-px h-[2px] rounded-full bg-[image:var(--liquid)] shadow-[0_0_8px_var(--glow)]" transition={spring} />
           )}
         </button>
       ))}
@@ -150,7 +165,7 @@ export function Tabs<T extends string>({ value, onChange, items, className }: { 
   )
 }
 
-/** Pill segmented control (PLOT / STORY CARDS / DETAILS). */
+/** Segmented control (PLOT / STORY CARDS / DETAILS): a milled rail with a raised clay segment whose label glows. */
 export function Segmented<T extends string>({
   value,
   onChange,
@@ -168,7 +183,7 @@ export function Segmented<T extends string>({
 }): React.JSX.Element {
   const id = useId()
   return (
-    <div className={cn('inline-flex items-center gap-1 rounded-xl border border-line bg-white/[0.03] p-1', className)}>
+    <div className={cn('milled inline-flex items-center gap-1 rounded-xl p-1', className)}>
       {items.map((it) => {
         const active = value === it.value
         return (
@@ -176,24 +191,18 @@ export function Segmented<T extends string>({
             key={it.value}
             onClick={() => onChange(it.value)}
             className={cn(
-              'relative flex items-center gap-1.5 rounded-lg font-semibold transition-colors duration-200',
+              'relative flex items-center gap-1.5 rounded-lg font-semibold transition-[color,text-shadow] duration-200',
               size === 'md' ? 'h-7.5 px-3 text-[12px]' : 'h-6.5 px-2.5 text-[11.5px]',
               caps && 'tracking-wide uppercase',
-              active ? 'text-fg' : 'text-fg-3 hover:text-fg-2'
+              active ? 'glow-accent' : 'text-fg-3 hover:text-fg-2'
             )}
           >
-            {active && (
-              <motion.span
-                layoutId={`seg-${id}`}
-                className="absolute inset-0 rounded-lg border border-line-strong bg-white/[0.1] shadow-[inset_0_1px_0_rgb(255_255_255/0.08)]"
-                transition={spring}
-              />
-            )}
+            {active && <motion.span layoutId={`seg-${id}`} className="clay absolute inset-0 rounded-lg" transition={spring} />}
             <span className="relative flex items-center gap-1.5 [&>svg]:size-3.5">
               {it.icon}
               {it.label}
               {it.count !== undefined && (
-                <span className="ml-0.5 rounded-md bg-white/10 px-1.5 text-[10.5px] tabular-nums text-fg-2">{it.count}</span>
+                <span className="ml-0.5 rounded-md bg-black/30 px-1.5 text-[10.5px] text-fg-2 tabular-nums shadow-[inset_0_1px_2px_rgb(0_0_0/0.45)] [text-shadow:none]">{it.count}</span>
               )}
             </span>
           </button>
@@ -215,7 +224,7 @@ export function RadioCards<T extends string>({
 }): React.JSX.Element {
   let lastGroup: string | undefined
   return (
-    <div className="flex flex-col gap-2">
+    <div role="radiogroup" className="flex flex-col gap-2">
       {items.map((it) => {
         const header = it.group && it.group !== lastGroup ? it.group : null
         lastGroup = it.group
@@ -226,20 +235,26 @@ export function RadioCards<T extends string>({
             <motion.button
               whileTap={{ scale: 0.99 }}
               onClick={() => onChange(it.value)}
+              role="radio"
+              aria-checked={active}
+              data-on={active ? 'true' : undefined}
               className={cn(
-                'flex w-full items-center gap-4 rounded-xl border px-4 py-3.5 text-left transition-[background,border-color] duration-200',
-                active ? 'border-[color-mix(in_oklab,var(--accent)_45%,transparent)] bg-[color-mix(in_oklab,var(--accent)_8%,transparent)]' : 'border-line bg-white/[0.03] hover:bg-white/[0.06]'
+                'clay-btn flex w-full items-center gap-4 rounded-xl px-4 py-3.5 text-left',
+                active && 'outline-1 -outline-offset-1 outline-[color-mix(in_oklab,var(--accent)_42%,transparent)] outline-solid'
               )}
             >
-              {it.icon && <span className="text-fg-2 [&>svg]:size-5">{it.icon}</span>}
+              {it.icon && <span className={cn('transition-[color,filter] duration-200 [&>svg]:size-5', active ? 'text-accent drop-shadow-[0_0_6px_var(--glow-soft)]' : 'text-fg-2')}>{it.icon}</span>}
               <div className="min-w-0 flex-1">
                 <div className="font-serif text-[16px] font-semibold">{it.title}</div>
                 {it.description && <div className="mt-0.5 text-[12px] font-medium text-fg-2">{it.description}</div>}
               </div>
-              <span className={cn('grid size-6 place-items-center rounded-full border transition-all duration-300', active ? 'border-transparent bg-grad' : 'border-line-strong')}>
-                <motion.svg viewBox="0 0 24 24" className="size-3.5 text-white" initial={false} animate={{ opacity: active ? 1 : 0, scale: active ? 1 : 0.5 }}>
-                  <path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
-                </motion.svg>
+              <span className="milled grid size-5.5 shrink-0 place-items-center rounded-full">
+                <motion.span
+                  className="size-2 rounded-full bg-[image:var(--orb)] shadow-[0_0_8px_var(--glow)]"
+                  initial={false}
+                  animate={{ opacity: active ? 1 : 0, scale: active ? 1 : 0.3 }}
+                  transition={HANDLE}
+                />
               </span>
             </motion.button>
           </div>
@@ -247,4 +262,26 @@ export function RadioCards<T extends string>({
       })}
     </div>
   )
+}
+
+/** Clay checkbox: a milled cell with a glowing accent check (styles.css `clay-check`). */
+export function Checkbox({
+  checked,
+  onChange,
+  className,
+  label,
+  ...rest
+}: { checked: boolean; onChange: (v: boolean) => void; className?: string; label?: string } & Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'checked' | 'onChange'>): React.JSX.Element {
+  return <input type="checkbox" aria-label={label} className={cn('clay-check', className)} checked={checked} onChange={(e) => onChange(e.target.checked)} {...rest} />
+}
+
+/** Clay radio: a milled well with a glowing accent orb. */
+export function Radio({
+  checked,
+  onChange,
+  className,
+  label,
+  ...rest
+}: { checked: boolean; onChange: () => void; className?: string; label?: string } & Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'checked' | 'onChange'>): React.JSX.Element {
+  return <input type="radio" aria-label={label} className={cn('clay-check', className)} checked={checked} onChange={() => onChange()} {...rest} />
 }

@@ -545,7 +545,7 @@ export function CharacterStudio({ fill, className }: { fill?: boolean; className
   if (!flow || !ctx) {
     return (
       <div className={cn('grid place-items-center', fill ? 'h-full' : 'h-[420px]', className)}>
-        {loaded ? <EmptyState icon={<Workflow />} title="Setting up the studio…" /> : <Spinner />}
+        {loaded ? <EmptyState icon={<Workflow />} title="Setting up the studio…" /> : <Spinner className="size-12" label="Loading" />}
       </div>
     )
   }

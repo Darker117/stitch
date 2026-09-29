@@ -14,7 +14,7 @@ import { toast } from '@/stores/toast'
 import { Button, Chip } from '@/components/ui/button'
 import { Input, Textarea } from '@/components/ui/input'
 import { Dialog, Popover, PopoverClose } from '@/components/ui/overlay'
-import { EmptyState } from '@/components/ui/misc'
+import { EmptyState, Spinner } from '@/components/ui/misc'
 import { Switch } from '@/components/ui/controls'
 import { lyricsTyped, useCreateDraft } from './draft'
 import { Card, ToolButton } from './parts'
@@ -159,7 +159,7 @@ function WriteLyricsButton({ disabled, big = true }: { disabled?: boolean; big?:
             big ? 'size-10' : 'size-8'
           )}
         >
-          {busy ? <span className="size-4 animate-spin rounded-full border-2 border-accent border-t-transparent" /> : <Sparkles className="size-4 text-accent" />}
+          {busy ? <Spinner className="size-4" /> : <Sparkles className="size-4 text-accent" />}
         </motion.button>
       }
     >

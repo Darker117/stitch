@@ -239,7 +239,7 @@ export function SkillEditorPage(): React.JSX.Element {
           <EmptyState title="That skill is not installed" action={<Button onClick={() => navigate('/skills')}>Back to Skills</Button>} />
         ) : (
           <div className="grid h-60 place-items-center">
-            <Spinner className="size-5" />
+            <Spinner className="size-10" label="Loading" />
           </div>
         )}
       </Page>

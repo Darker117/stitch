@@ -12,7 +12,7 @@ import { ease, spring } from '@/lib/motion'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/controls'
 import { SearchField } from '@/components/ui/input'
-import { Avatar, Badge, EmptyState, ProgressBar, Skeleton } from '@/components/ui/misc'
+import { Avatar, Badge, EmptyState, ProgressBar, Skeleton, Spinner } from '@/components/ui/misc'
 import { Popover, Select, Tooltip } from '@/components/ui/overlay'
 import { BaseTag, CivitaiMedia, civitaiImageIsNsfw, copyText, formatCount, KindTag, kindColor, kindTone, WordChip } from '@/components/model-tags'
 import { useLocalModels } from '@/components/model-library'
@@ -90,7 +90,12 @@ function BaseModelPicker({ value, onChange }: { value: string[]; onChange: (v: s
           )}
         </div>
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
-          {!all.length && <div className="py-8 text-center text-[12px] text-fg-3">Loading Civitai’s base models…</div>}
+          {!all.length && (
+            <div className="flex flex-col items-center gap-2.5 py-8 text-center text-[12px] text-fg-3">
+              <Spinner className="size-7" />
+              Loading Civitai’s base models…
+            </div>
+          )}
           {groups.map(([fam, list]) => (
             <div key={fam}>
               <div className="label-caps mb-1.5">{fam}</div>

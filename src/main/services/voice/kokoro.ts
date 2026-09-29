@@ -1,5 +1,6 @@
 // Local Kokoro-82M provider (hexgrad/Kokoro-82M, Apache-2.0): preset voices in 9 languages.
 import type { VoiceInfo } from '@shared/ipc'
+import type { CharacterVoice } from '@shared/types'
 import type { SynthArgs, SynthOut, VoiceProvider } from './common'
 import { engineAudio, engineSummary } from './engine'
 
@@ -115,24 +116,31 @@ function speedFrom(instructions: string | undefined): number | undefined {
   return undefined
 }
 
+/** The voice server request for a voice (without the text) — also what voice chat speaks with. */
+export function kokoroRequest(v: CharacterVoice, instructions?: string): { body: Record<string, unknown>; notes: string[] } {
+  const notes: string[] = []
+  const requested = v.voiceId?.split(',').map((x) => x.trim()).filter(Boolean) ?? []
+  let voice = requested.filter((x) => KNOWN.has(x)).join(',')
+  if (!voice) {
+    const lang = langFrom(v.language) ?? 'a'
+    voice = DEFAULT_VOICE[lang] ?? 'af_heart'
+    if (v.sampleAssetId) notes.push("Kokoro can't clone voices — used a preset voice. Pick Qwen3-TTS or Pocket TTS to clone.")
+    else if (requested.length) notes.push(`“${requested.join(', ')}” isn't a Kokoro voice — used ${voice}.`)
+  }
+  const speed = speedFrom(instructions)
+  if (instructions && speed === undefined) notes.push('Kokoro follows delivery notes only as pace (slow / fast).')
+  return { body: { engine: 'kokoro', voice, speed }, notes }
+}
+
 export const kokoroProvider: VoiceProvider = {
   async voices() {
     return KOKORO_VOICES
   },
 
   async speak(a: SynthArgs): Promise<SynthOut> {
-    const notes: string[] = []
-    const requested = a.voice.voiceId?.split(',').map((v) => v.trim()).filter(Boolean) ?? []
-    let voice = requested.filter((v) => KNOWN.has(v)).join(',')
-    if (!voice) {
-      const lang = langFrom(a.voice.language) ?? 'a'
-      voice = DEFAULT_VOICE[lang] ?? 'af_heart'
-      if (a.voice.sampleAssetId) notes.push("Kokoro can't clone voices — used a preset voice. Pick Qwen3-TTS or Pocket TTS to clone.")
-      else if (requested.length) notes.push(`“${requested.join(', ')}” isn't a Kokoro voice — used ${voice}.`)
-    }
-    const speed = speedFrom(a.instructions)
-    if (a.instructions && speed === undefined) notes.push('Kokoro follows delivery notes only as pace (slow / fast).')
-    const { bytes, info } = await engineAudio('/tts', { text: a.text, voice, speed }, 'kokoro-82m', 'kokoro')
+    const { body: req, notes } = kokoroRequest(a.voice, a.instructions)
+    const voice = String(req.voice)
+    const { bytes, info } = await engineAudio('/tts', { text: a.text, voice, speed: req.speed }, 'kokoro-82m', 'kokoro')
     const used = info.speaker ?? voice
     const voiceName = used
       .split(',')

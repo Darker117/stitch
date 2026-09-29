@@ -10,7 +10,7 @@ import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_pro
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
-import { basename, extname, join } from 'node:path'
+import { basename, dirname, extname, join } from 'node:path'
 import { promisify } from 'node:util'
 import type { DetectResult, VoiceEngineId, VoiceEngineStatus } from '@shared/ipc'
 import type { Asset, VoiceConnector, VoiceKind } from '@shared/types'
@@ -200,10 +200,17 @@ function syncServer(): void {
     if (existsSync(serverDest())) return
     throw new Error('Voice server script is missing from this build (resources/voice-server/server.py)')
   }
-  const code = readFileSync(src)
-  if (existsSync(serverDest()) && readFileSync(serverDest()).equals(code)) return
-  mkdirSync(engineDir(), { recursive: true })
-  writeFileSync(serverDest(), code)
+  // server.py and the modules it imports (realtime.py = voice chat).
+  for (const [from, to] of [
+    [src, serverDest()],
+    [join(dirname(src), 'realtime.py'), join(engineDir(), 'realtime.py')]
+  ]) {
+    if (!existsSync(from)) continue
+    const code = readFileSync(from)
+    if (existsSync(to) && readFileSync(to).equals(code)) continue
+    mkdirSync(engineDir(), { recursive: true })
+    writeFileSync(to, code)
+  }
 }
 
 // ─── Install marker ──────────────────────────────────────────────────────────
@@ -1096,10 +1103,12 @@ export interface EnvExtra {
   bytes?: number
 }
 
-let envExtras: () => EnvExtra[] = () => []
+const extraSources: (() => EnvExtra[])[] = []
+const envExtras = (): EnvExtra[] => extraSources.flatMap((fn) => fn())
 
+/** Add a user of the env (music tools, voice chat): its packages are kept through engine removals. */
 export function setEnvExtras(fn: () => EnvExtra[]): void {
-  envExtras = fn
+  extraSources.push(fn)
 }
 
 export interface ExtraInstall {

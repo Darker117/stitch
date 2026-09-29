@@ -2,7 +2,7 @@
 // A 100M-parameter model that runs on the CPU: preset voices in 7 languages and
 // zero-shot cloning from a short clip (the cloning weights are gated on Hugging Face).
 import type { VoiceInfo } from '@shared/ipc'
-import type { Asset } from '@shared/types'
+import type { Asset, CharacterVoice } from '@shared/types'
 import { db } from '../../store'
 import { getAsset } from '../assets'
 import type { SynthArgs, SynthOut, VoiceProvider } from './common'
@@ -72,6 +72,28 @@ export function pocketLanguage(language: string | undefined): string | undefined
   return Object.keys(POCKET_LANGUAGE_NAMES).find((k) => l.startsWith(k))
 }
 
+/** The voice server request for a voice (without the text) — also what voice chat speaks with. */
+export async function pocketRequest(voice: CharacterVoice): Promise<{ body: Record<string, unknown>; notes: string[]; language: string }> {
+  const notes: string[] = []
+  let language = pocketLanguage(voice.language)
+  if (!language) {
+    notes.push(`Pocket TTS doesn't speak ${voice.language} — used English.`)
+    language = 'english'
+  }
+  const body: Record<string, unknown> = { engine: 'pocket', language, hf_token: pocketToken() }
+  let sampleId = voice.sampleAssetId
+  if (!sampleId && voice.voiceId?.startsWith('clone:')) sampleId = voice.voiceId.slice(6)
+  const preset = voice.voiceId && KNOWN.has(voice.voiceId) ? voice.voiceId : undefined
+  if (sampleId && !preset) {
+    const sample: Asset = getAsset(sampleId)
+    Object.assign(body, await refAudio(sample))
+  } else {
+    body.voice = preset
+    if (voice.voiceId && !preset && !voice.voiceId.startsWith('clone:')) notes.push(`“${voice.voiceId}” isn't a Pocket TTS voice — used the default.`)
+  }
+  return { body, notes, language }
+}
+
 export const pocketProvider: VoiceProvider = {
   async voices() {
     const presets: VoiceInfo[] = db('assets')
@@ -92,25 +114,9 @@ export const pocketProvider: VoiceProvider = {
   },
 
   async speak(a: SynthArgs): Promise<SynthOut> {
-    const { voice } = a
-    const notes: string[] = []
-    let language = pocketLanguage(voice.language)
-    if (!language) {
-      notes.push(`Pocket TTS doesn't speak ${voice.language} — used English.`)
-      language = 'english'
-    }
-    const body: Record<string, unknown> = { text: a.text, language, hf_token: pocketToken() }
-
-    let sampleId = voice.sampleAssetId
-    if (!sampleId && voice.voiceId?.startsWith('clone:')) sampleId = voice.voiceId.slice(6)
-    const preset = voice.voiceId && KNOWN.has(voice.voiceId) ? voice.voiceId : undefined
-    if (sampleId && !preset) {
-      const sample: Asset = getAsset(sampleId)
-      Object.assign(body, await refAudio(sample))
-    } else {
-      body.voice = preset
-      if (voice.voiceId && !preset && !voice.voiceId.startsWith('clone:')) notes.push(`“${voice.voiceId}” isn't a Pocket TTS voice — used the default.`)
-    }
+    const { body, notes, language } = await pocketRequest(a.voice)
+    body.text = a.text
+    delete body.engine
     if (a.instructions) notes.push('Pocket TTS takes its delivery from the voice itself — clone a sample spoken the way you want.')
     const { bytes, info } = await engineAudio('/tts', body, `pocket-${language}`, 'pocket')
     const voiceName = info.speaker ? POCKET_VOICES.find((v) => v.id === info.speaker)?.name : undefined

@@ -567,7 +567,7 @@ function CloudBody({
       <div className="flex gap-2">
         <SearchField value={q} onChange={setQ} placeholder={`Search ${voices.length || ''} voices`} className="flex-1" />
         <IconButton label="Refresh voices" variant="secondary" onClick={refresh}>
-          <RefreshCw className={cn('size-3.5', loading && 'animate-spin')} />
+          {loading ? <Spinner className="size-3.5" /> : <RefreshCw className="size-3.5" />}
         </IconButton>
       </div>
       {error && <div className="rounded-xl border border-danger/25 bg-danger/[0.07] px-3 py-2 text-[12px] text-danger">{error}</div>}

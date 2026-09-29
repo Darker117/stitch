@@ -1,7 +1,7 @@
 // Track headers (number, name, mute / solo / automation, volume fader, pan knob, colour stripe, menu,
 // resize edge), the Main bus header, and "+ Add new track".
 import { memo, useEffect, useRef, useState } from 'react'
-import { AudioLines, ChevronDown, Circle, FileAudio, FileMusic, Loader2, MoreHorizontal, Piano, Plus, Scissors, Volume2, VolumeX } from 'lucide-react'
+import { AudioLines, ChevronDown, Circle, FileAudio, FileMusic, MoreHorizontal, Piano, Plus, Scissors, Volume2, VolumeX } from 'lucide-react'
 import type { DawTrack } from '@shared/music'
 import type { ID } from '@shared/types'
 import { cn } from '@/lib/utils'
@@ -14,6 +14,7 @@ import { TRACK_SWATCHES } from './model'
 import { duplicateTrack, getStems, moveTrack, pickAndImport, setTrack, songOfTrack, toggleArm, toggleMute, toggleSolo, useStemRuns } from './actions'
 import { PanKnob, StereoMeter, Tip, VolumeSlider } from './controls'
 import { autoTargets } from './lanes'
+import { Spinner } from '@/components/ui/misc'
 
 const headerBg = 'bg-[color-mix(in_oklab,var(--panel-solid),white_1.5%)]'
 const headerSel = 'bg-[color-mix(in_oklab,var(--panel-solid),white_6%)]'
@@ -195,7 +196,7 @@ function StemsChip({ track }: { track: DawTrack }): React.JSX.Element | null {
       disabled={busy}
       className="flex h-6 min-w-0 items-center gap-1.5 self-start rounded-full border border-[color-mix(in_oklab,var(--accent)_45%,transparent)] bg-[color-mix(in_oklab,var(--accent)_14%,transparent)] px-2.5 text-[11px] font-semibold text-fg transition hover:bg-[color-mix(in_oklab,var(--accent)_22%,transparent)] disabled:opacity-80"
     >
-      {busy ? <Loader2 className="size-3 animate-spin" /> : <Scissors className="size-3" />}
+      {busy ? <Spinner className="size-3" /> : <Scissors className="size-3" />}
       <span className="truncate">{label}</span>
       {run?.progress !== undefined && <span className="tabular-nums text-fg-3">{Math.round(run.progress * 100)}%</span>}
     </button>

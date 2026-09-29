@@ -45,7 +45,7 @@ import { isPhone, useCompact } from '@/lib/platform'
 import { Button, IconButton } from '@/components/ui/button'
 import { Segmented, Switch } from '@/components/ui/controls'
 import { SearchField } from '@/components/ui/input'
-import { Avatar, Badge, EmptyState, ProgressBar, Skeleton } from '@/components/ui/misc'
+import { Avatar, Badge, EmptyState, ProgressBar, Skeleton, Spinner } from '@/components/ui/misc'
 import { Select, Tooltip } from '@/components/ui/overlay'
 import { copyText, formatCount } from '@/components/model-tags'
 import { useSettings } from '@/stores/settings'
@@ -373,7 +373,7 @@ function RepoList({ compact }: { compact: boolean }): React.JSX.Element {
           {!query && (
             <Tooltip content="Fetch the staff picks again">
               <IconButton label="Refresh staff picks" size="xs" className="max-md:size-8" onClick={() => void load({ reset: true, refresh: true })}>
-                <RefreshCw className={cn('size-3', loading && 'animate-spin')} />
+                {loading ? <Spinner className="size-3" /> : <RefreshCw className="size-3" />}
               </IconButton>
             </Tooltip>
           )}
@@ -601,7 +601,7 @@ function RepoDetail({ id, compact }: { id: string; compact: boolean }): React.JS
               <div className="flex shrink-0 items-center gap-0.5">
                 <Tooltip content="Check Hugging Face again">
                   <IconButton label="Refresh" size="sm" className="max-md:size-9" onClick={() => void refresh()}>
-                    <RefreshCw className={cn('size-3.5', refreshing && 'animate-spin')} />
+                    {refreshing ? <Spinner className="size-3.5" /> : <RefreshCw className="size-3.5" />}
                   </IconButton>
                 </Tooltip>
                 <Tooltip content="Open on Hugging Face">

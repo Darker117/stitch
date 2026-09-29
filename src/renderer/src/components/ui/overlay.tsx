@@ -67,8 +67,8 @@ export function Dialog({
               <motion.div
                 className={cn(
                   compact
-                    ? 'glass-strong fixed inset-x-0 bottom-0 z-50 flex max-h-[92vh] flex-col overflow-hidden rounded-t-[24px] border-b-0 pb-[var(--sab,0px)] shadow-[0_-30px_80px_-20px_rgb(0_0_0/0.8)] outline-none'
-                    : 'glass-strong fixed top-1/2 left-1/2 z-50 flex max-h-[86vh] max-w-[calc(100vw-48px)] flex-col overflow-hidden rounded-[20px] shadow-[var(--shadow-pop)] outline-none',
+                    ? 'glass-strong fixed inset-x-0 bottom-0 z-50 flex max-h-[92vh] flex-col overflow-hidden rounded-t-[24px] border-b-0 pb-[var(--sab,0px)] shadow-[0_-30px_80px_-20px_rgb(0_0_0/0.8),inset_0_1px_1px_rgb(255_255_255/0.07)] outline-none'
+                    : 'glass-strong fixed top-1/2 left-1/2 z-50 flex max-h-[86vh] max-w-[calc(100vw-48px)] flex-col overflow-hidden rounded-[20px] shadow-[0_40px_90px_-24px_rgb(0_0_0/0.85),0_0_0_1px_var(--line),inset_0_1px_1px_rgb(255_255_255/0.07)] outline-none',
                   className
                 )}
                 {...motionProps}
@@ -83,7 +83,7 @@ export function Dialog({
                     <div className="flex items-center gap-2">
                       {headerAction}
                       {!hideClose && (
-                        <D.Close className="grid size-7 place-items-center rounded-lg text-fg-3 transition hover:bg-white/10 hover:text-fg">
+                        <D.Close className="clay-ghost grid size-7 place-items-center rounded-lg text-fg-3 hover:text-fg">
                           <X className="size-4" />
                         </D.Close>
                       )}
@@ -131,7 +131,7 @@ export function Popover({
             initial={{ opacity: 0, scale: 0.96, y: side === 'top' ? 6 : -6 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             transition={springSoft}
-            className={cn('glass-strong max-h-[var(--radix-popover-content-available-height)] max-w-[calc(100vw-24px)] overflow-y-auto rounded-2xl p-1.5 shadow-[var(--shadow-pop)]', className)}
+            className={cn('glass-strong max-h-[var(--radix-popover-content-available-height)] max-w-[calc(100vw-24px)] overflow-y-auto rounded-2xl p-1.5 shadow-[var(--shadow-pop),inset_0_1px_0.5px_rgb(255_255_255/0.07)]', className)}
             style={{ transformOrigin: 'var(--radix-popover-content-transform-origin)' }}
           >
             {children}
@@ -145,6 +145,10 @@ export function Popover({
 export const PopoverClose = P.Close
 
 // ─── Dropdown menu ───────────────────────────────────────────────────────────
+
+/** A highlighted menu / select row: a raised clay slab under the pointer or keyboard focus. */
+const HIGHLIGHT =
+  'transition-[background-color,box-shadow] duration-150 data-[highlighted]:bg-[color:var(--clay-base)] data-[highlighted]:bg-[image:var(--clay)] data-[highlighted]:shadow-(--clay-shadow)'
 
 export function Menu({
   trigger,
@@ -168,7 +172,7 @@ export function Menu({
             initial={{ opacity: 0, scale: 0.96, y: -4 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             transition={springSoft}
-            className={cn('glass-strong max-w-[calc(100vw-24px)] min-w-[200px] rounded-xl p-1 shadow-[var(--shadow-pop)]', className)}
+            className={cn('glass-strong max-w-[calc(100vw-24px)] min-w-[200px] rounded-xl p-1 shadow-[var(--shadow-pop),inset_0_1px_0.5px_rgb(255_255_255/0.07)]', className)}
             style={{ transformOrigin: 'var(--radix-dropdown-menu-content-transform-origin)' }}
           >
             {children}
@@ -204,12 +208,23 @@ export function MenuItem({
       disabled={disabled}
       onSelect={onSelect}
       className={cn(
-        'flex cursor-default gap-2.5 rounded-lg px-2.5 text-[12.5px] outline-none transition-colors data-[disabled]:opacity-40 data-[highlighted]:bg-white/[0.08]',
+        'group/item flex cursor-default gap-2.5 rounded-lg px-2.5 text-[12.5px] outline-none data-[disabled]:opacity-40',
+        HIGHLIGHT,
         description ? 'items-start py-2' : 'h-8.5 items-center',
         danger ? 'text-danger' : 'text-fg'
       )}
     >
-      {icon && <span className={cn('grid size-4 place-items-center [&>svg]:size-3.5', description && 'mt-px', danger ? 'text-danger' : 'text-fg-2')}>{icon}</span>}
+      {icon && (
+        <span
+          className={cn(
+            'grid size-4 place-items-center transition-[color,filter] duration-200 [&>svg]:size-3.5',
+            description && 'mt-px',
+            danger ? 'text-danger' : 'text-fg-2 group-data-[highlighted]/item:text-accent group-data-[highlighted]/item:drop-shadow-[0_0_5px_var(--glow-soft)]'
+          )}
+        >
+          {icon}
+        </span>
+      )}
       <span className="min-w-0 flex-1">
         {children}
         {description && <span className="mt-0.5 block text-[11px] leading-snug text-fg-3">{description}</span>}
@@ -234,10 +249,10 @@ export function MenuCheck({ checked, onChange, children }: { checked: boolean; o
       checked={checked}
       onCheckedChange={(v) => onChange(v === true)}
       onSelect={(e) => e.preventDefault()}
-      className="flex h-8.5 cursor-default items-center gap-2.5 rounded-lg px-2.5 text-[12.5px] outline-none data-[highlighted]:bg-white/[0.08]"
+      className={cn('flex h-8.5 cursor-default items-center gap-2.5 rounded-lg px-2.5 text-[12.5px] outline-none', HIGHLIGHT)}
     >
-      <span className={cn('grid size-4 place-items-center rounded border transition', checked ? 'border-transparent bg-accent text-accent-fg' : 'border-line-strong')}>
-        {checked && <Check className="size-3" strokeWidth={3} />}
+      <span className={cn('milled grid size-4 shrink-0 place-items-center rounded-[5px] transition-shadow duration-200', checked && 'shadow-[inset_0_2px_4.5px_rgb(0_0_0/0.5),inset_0_0_7px_-1px_var(--glow-soft)]')}>
+        {checked && <Check className="size-3 text-accent drop-shadow-[0_0_4px_var(--glow)]" strokeWidth={3} />}
       </span>
       {children}
     </M.CheckboxItem>
@@ -278,7 +293,7 @@ export function Select({
     <S.Root value={value ?? ''} onValueChange={onChange}>
       <S.Trigger
         className={cn(
-          'group inline-flex w-full min-w-0 items-center gap-2 rounded-[10px] border border-line bg-white/[0.035] px-3 text-left text-fg outline-none transition-[border-color,background] duration-200 hover:border-line-strong hover:bg-white/[0.06] data-[state=open]:border-line-strong',
+          'group clay-btn inline-flex w-full min-w-0 items-center gap-2 rounded-[10px] px-3 text-left text-fg outline-none',
           size === 'md' ? 'h-9 text-[13px]' : 'h-7.5 text-[12px]',
           className
         )}
@@ -286,7 +301,7 @@ export function Select({
         {triggerIcon && <span className="text-fg-3 [&>svg]:size-3.5">{triggerIcon}</span>}
         {current?.icon && <span className="[&>svg]:size-3.5">{current.icon}</span>}
         <span className={cn('min-w-0 flex-1 truncate', !current && 'text-fg-3')}>{current?.label ?? placeholder}</span>
-        <ChevronDown className="size-3.5 shrink-0 text-fg-3 transition-transform duration-300 group-data-[state=open]:rotate-180" />
+        <ChevronDown className="size-3.5 shrink-0 text-fg-3 transition-[transform,color] duration-300 group-data-[state=open]:rotate-180 group-data-[state=open]:text-accent" />
       </S.Trigger>
       <S.Portal>
         <S.Content position="popper" sideOffset={6} align={align} collisionPadding={12} className="z-50 outline-none">
@@ -294,7 +309,7 @@ export function Select({
             initial={{ opacity: 0, y: -4, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             transition={springSoft}
-            className="glass-strong max-h-[var(--radix-select-content-available-height)] min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-xl shadow-[var(--shadow-pop)]"
+            className="glass-strong max-h-[var(--radix-select-content-available-height)] min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-xl shadow-[var(--shadow-pop),inset_0_1px_0.5px_rgb(255_255_255/0.07)]"
             style={{ transformOrigin: 'var(--radix-select-content-transform-origin)' }}
           >
             <S.Viewport className="max-h-[360px] p-1">
@@ -303,7 +318,7 @@ export function Select({
                   key={o.value}
                   value={o.value}
                   disabled={o.disabled}
-                  className="relative flex min-h-8.5 cursor-default items-center gap-2 rounded-lg py-1.5 pr-8 pl-2.5 text-[12.5px] text-fg outline-none data-[disabled]:opacity-40 data-[highlighted]:bg-white/[0.08]"
+                  className={cn('relative flex min-h-8.5 cursor-default items-center gap-2 rounded-lg py-1.5 pr-8 pl-2.5 text-[12.5px] text-fg outline-none data-[disabled]:opacity-40', HIGHLIGHT)}
                 >
                   {o.icon && <span className="text-fg-2 [&>svg]:size-3.5">{o.icon}</span>}
                   <div className="min-w-0 flex-1">
@@ -311,7 +326,7 @@ export function Select({
                     {o.hint && <div className="truncate text-[11px] text-fg-3">{o.hint}</div>}
                   </div>
                   <S.ItemIndicator className="absolute right-2.5">
-                    <Check className="size-3.5 text-accent" />
+                    <Check className="size-3.5 text-accent drop-shadow-[0_0_4px_var(--glow)]" />
                   </S.ItemIndicator>
                 </S.Item>
               ))}

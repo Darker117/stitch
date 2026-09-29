@@ -110,12 +110,12 @@ function Checkbox({ checked, visible, onClick }: { checked: boolean; visible: bo
         onClick(e)
       }}
       className={cn(
-        'grid size-4.5 shrink-0 place-items-center rounded-[5px] border transition-[opacity,background,border-color] duration-200',
-        checked ? 'border-transparent bg-accent text-accent-fg opacity-100' : 'border-line-strong bg-black/20 hover:border-white/40',
+        'milled grid size-4.5 shrink-0 place-items-center rounded-[5px] transition-[opacity,background-color] duration-200 hover:bg-[color:var(--milled-hover)]',
+        checked && 'opacity-100',
         visible || checked ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 max-md:hidden'
       )}
     >
-      {checked && <Check className="size-3" strokeWidth={3} />}
+      {checked && <Check className="size-3 text-accent drop-shadow-[0_0_4px_var(--glow)]" strokeWidth={3} />}
     </button>
   )
 }

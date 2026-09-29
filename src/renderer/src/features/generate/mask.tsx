@@ -295,7 +295,7 @@ function Painter({ src, maskSrc, onCancel, onDone }: { src: string; maskSrc?: st
           </div>
         ) : (
           <div className="grid h-60 place-items-center">
-            <Spinner />
+            <Spinner className="size-10" label="Loading" />
           </div>
         )}
       </div>

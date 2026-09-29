@@ -2,8 +2,8 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, type InputHTMLAttri
 import { Search, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
-const base =
-  'w-full rounded-[10px] border border-line bg-white/[0.035] px-3 text-[13px] text-fg placeholder:text-fg-3 transition-[border-color,background,box-shadow] duration-200 outline-none hover:border-line-strong focus:border-[color-mix(in_oklab,var(--accent)_55%,transparent)] focus:bg-white/[0.05] focus:shadow-[0_0_0_4px_color-mix(in_oklab,var(--accent)_12%,transparent)] disabled:opacity-50'
+// Milled wells (styles.css `milled-field`): recessed, lit by an accent ring while focused.
+const base = 'milled-field w-full rounded-[10px] border px-3 text-[13px] text-fg placeholder:text-fg-3 outline-none disabled:opacity-50'
 
 export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
   icon?: ReactNode
@@ -44,7 +44,7 @@ export function SearchField({
       className={className}
       suffix={
         value ? (
-          <button className="grid size-6 place-items-center rounded-md text-fg-3 hover:bg-white/10 hover:text-fg" onClick={() => onChange('')}>
+          <button aria-label="Clear" className="clay-ghost grid size-6 place-items-center rounded-md text-fg-3 hover:text-fg" onClick={() => onChange('')}>
             <X className="size-3" />
           </button>
         ) : undefined

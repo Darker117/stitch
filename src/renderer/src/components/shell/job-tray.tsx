@@ -13,7 +13,7 @@ import { isActive, jobStatusText, useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { AssetLightbox, AssetThumb } from '../media'
 import { Button } from '../ui/button'
-import { ProgressBar, ProgressRing } from '../ui/misc'
+import { ProgressBar, ProgressRing, Spinner } from '../ui/misc'
 
 /**
  * A job waiting for a linked PC that lacks the recipe's files: put them there (copied from this PC,
@@ -71,7 +71,7 @@ export function JobRow({ job, onOpen }: { job: GenJob; onOpen: (id: string) => v
         ) : job.preview ? (
           <img src={job.preview} className="size-full object-cover" />
         ) : (
-          <div className="shimmer size-full" />
+          <div className="shimmer grid size-full place-items-center">{job.status !== 'error' && job.status !== 'canceled' && <Spinner className="size-6" />}</div>
         )}
         {job.status === 'error' && (
           <div className="absolute inset-0 grid place-items-center bg-danger/20 text-danger">

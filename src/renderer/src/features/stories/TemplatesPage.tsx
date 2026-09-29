@@ -95,7 +95,7 @@ function Templates(): React.JSX.Element {
           </div>
           {busy === t.id && (
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="absolute inset-0 grid place-items-center bg-black/50 backdrop-blur-sm">
-              <Spinner className="size-6 text-white" />
+              <Spinner className="size-8" />
             </motion.div>
           )}
         </motion.button>

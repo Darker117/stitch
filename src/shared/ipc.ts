@@ -749,6 +749,10 @@ export interface IpcInvoke {
   'voice:needs': [[], import('./voice-node').VoiceNeeds]
   /** Voice weights this PC has on disk (copies to a node need them). */
   'voice:localModels': [[], Record<string, boolean>]
+  /** Voice chat (realtime, full duplex): what's installed, install it, start a conversation (this PC only). */
+  'voice:chatStatus': [[], import('./voice-chat').VoiceChatStatus]
+  'voice:chatInstall': [[], import('./voice-chat').VoiceChatStatus]
+  'voice:chatStart': [[voice?: CharacterVoice], import('./voice-chat').VoiceChatSession]
 
   // wallpaper engine
   'wallpaper:list': [[], WallpaperItem[]]
@@ -991,6 +995,7 @@ export interface IpcEvents {
   'comfy:status': ComfyStatus[]
   'gen:job': GenJob
   'voice:engine': VoiceEngineStatus
+  'voice:chat': import('./voice-chat').VoiceChatStatus
   /** A linked PC's voice engine changed (install progress, servers, weights) or a copy to it moved. */
   'voice:node': { nodeId: string; status: import('./voice-node').NodeVoiceStatus | null; copy?: import('./voice-node').VoiceRemoteState['copy'] }
   'editor:export': ExportProgress

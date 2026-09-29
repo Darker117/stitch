@@ -186,7 +186,7 @@ export function AutomationSettings(): React.JSX.Element {
           icon={<Workflow />}
           action={
             <IconButton label="Refresh" size="sm" onClick={() => void load()}>
-              <RefreshCw className={cn('size-3.5', loading && 'animate-spin')} />
+              {loading ? <Spinner className="size-3.5" /> : <RefreshCw className="size-3.5" />}
             </IconButton>
           }
         >

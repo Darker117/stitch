@@ -189,7 +189,7 @@ export function DawPage(): React.JSX.Element {
     return (
       <Page>
         <div className="grid h-full place-items-center">
-          <Spinner className="size-5 text-fg-3" />
+          <Spinner className="size-12" label="Loading" />
         </div>
       </Page>
     )

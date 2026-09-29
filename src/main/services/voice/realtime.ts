@@ -1,0 +1,190 @@
+// Voice chat — realtime, full-duplex conversations (`voice:chat*`, types `@shared/voice-chat`). The listening half runs
+// inside Stitch Voice's server (`resources/voice-server/realtime.py`): a WebSocket on this PC's loopback that takes
+// the microphone, decides when a turn ends and speaks reply clauses with the engine's own voices. It needs the voice
+// engine's env plus `websockets` + `onnx-asr` (installed as an env extra) and three small models in
+// `<voice-engine>/realtime-models` (Silero VAD, Smart Turn v3, Parakeet TDT 0.6B v3 int8 ≈ 680 MB), downloaded by
+// `server.py --download realtime`. The renderer (`lib/voice-chat`) connects to the URL `voice:chatStart` returns.
+import { spawn } from 'node:child_process'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { CharacterVoice, VoiceConnector } from '@shared/types'
+import type { VoiceChatSession, VoiceChatStatus } from '@shared/voice-chat'
+import { emit, handle } from '../../ipc'
+import { getSettings } from '../../settings'
+import { db } from '../../store'
+import { engineDir, engineInstalled, engineUrl, ensureEngine, envProcessEnv, envPython, installEnvExtra, isLocalUrl, serverScript, setEnvExtras } from './engine'
+import { KOKORO_VOICES, kokoroRequest } from './kokoro'
+import { LOCAL_SPEAKERS, qwenRequest, sizeFor } from './local'
+import { POCKET_VOICES, pocketRequest } from './pocket'
+
+const MB = 1024 * 1024
+const DOWNLOAD_BYTES = 680 * MB
+
+/** The files realtime.py loads (keep in step with its FILES). */
+const FILES: [string, string][] = [
+  ['parakeet', 'config.json'],
+  ['parakeet', 'vocab.txt'],
+  ['parakeet', 'nemo128.onnx'],
+  ['parakeet', 'decoder_joint-model.int8.onnx'],
+  ['parakeet', 'encoder-model.int8.onnx'],
+  ['smart-turn', 'smart-turn-v3.2-cpu.onnx'],
+  ['silero', 'onnx/model.onnx']
+]
+const SPECS = ['websockets>=13', 'onnx-asr>=0.12']
+
+const modelsDir = (): string => join(engineDir(), 'realtime-models')
+const markerFile = (): string => join(engineDir(), 'voice-chat.json')
+
+interface Marker {
+  packages: string[]
+  bytes: number
+  versions: Record<string, string>
+  installedAt: number
+}
+
+function readMarker(): Marker | undefined {
+  try {
+    return JSON.parse(readFileSync(markerFile(), 'utf8')) as Marker
+  } catch {
+    return undefined
+  }
+}
+
+let installing: VoiceChatStatus['installing']
+let lastError: string | undefined
+
+function anyEngine(): boolean {
+  return engineInstalled('kokoro') || engineInstalled('pocket') || engineInstalled('qwen3')
+}
+
+export function voiceChatStatus(): VoiceChatStatus {
+  const packages = !!readMarker()
+  const models = FILES.every(([dir, f]) => existsSync(join(modelsDir(), dir, ...f.split('/'))))
+  const remote = !isLocalUrl(engineUrl())
+  const engine = anyEngine()
+  return { engine, packages, models, ready: engine && packages && models && !remote, remote: remote || undefined, installing, error: lastError, downloadBytes: DOWNLOAD_BYTES }
+}
+
+function changed(): void {
+  emit('voice:chat', voiceChatStatus())
+}
+
+/** Install the listening tools and download the models (nothing happens silently: the user starts this). */
+async function install(): Promise<VoiceChatStatus> {
+  if (installing) return voiceChatStatus()
+  lastError = undefined
+  const steps = 2
+  try {
+    if (!readMarker()) {
+      installing = { label: 'Installing the listening tools', step: 1, steps }
+      changed()
+      const r = await installEnvExtra('voice-chat', {
+        label: 'Voice chat',
+        specs: SPECS,
+        modules: ['websockets', 'onnx_asr'],
+        dists: ['websockets', 'onnx-asr'],
+        onStep: (label) => {
+          installing = { label: 'Installing the listening tools', step: 1, steps, detail: label }
+          changed()
+        }
+      })
+      writeFileSync(markerFile(), JSON.stringify({ packages: r.packages, bytes: r.bytes, versions: r.versions, installedAt: Date.now() } satisfies Marker, null, 2))
+    }
+    if (!voiceChatStatus().models) {
+      installing = { label: 'Downloading the listening models', step: 2, steps, detail: '≈ 680 MB' }
+      changed()
+      await downloadModels((line) => {
+        installing = { label: 'Downloading the listening models', step: 2, steps, detail: line }
+        changed()
+      })
+    }
+  } catch (err) {
+    lastError = err instanceof Error ? err.message : String(err)
+    throw err
+  } finally {
+    installing = undefined
+    changed()
+  }
+  return voiceChatStatus()
+}
+
+function downloadModels(progress: (line: string) => void): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(envPython(), [serverScript(), '--download', 'realtime'], { cwd: engineDir(), env: envProcessEnv({ STITCH_REALTIME_MODELS: modelsDir() }), windowsHide: true })
+    const tail: string[] = []
+    const onData = (d: Buffer): void => {
+      for (const line of d.toString('utf8').split(/\r?\n/)) {
+        const t = line.trim()
+        if (!t || t.startsWith('@@')) continue
+        tail.push(t)
+        if (tail.length > 8) tail.shift()
+        const m = /Downloading \S+\/(\S+)/.exec(t)
+        if (m) progress(m[1])
+      }
+    }
+    proc.stdout.on('data', onData)
+    proc.stderr.on('data', onData)
+    proc.on('error', reject)
+    proc.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`Downloading the voice chat models failed: ${tail.slice(-2).join(' · ') || `exit ${code}`}`))))
+  })
+}
+
+/** The voice to speak with: the one asked for, else the default voice — on a local engine that can stream. */
+async function resolveVoice(voice?: CharacterVoice): Promise<VoiceChatSession['voice'] & { tts: Record<string, unknown> }> {
+  const settings = getSettings()
+  const want = voice ?? (settings.defaultVoice as CharacterVoice | undefined) ?? {}
+  const conn = want.connectorId ? (db('connectors').get(want.connectorId) as VoiceConnector | undefined) : undefined
+  const kind = conn?.category === 'voice' ? conn.kind : undefined
+  const note = kind && !['local-kokoro', 'local-pocket', 'local-qwen'].includes(kind) ? `${conn!.name} can't speak in real time here — using a local voice.` : undefined
+  const use = (k: 'kokoro' | 'pocket' | 'qwen3'): boolean => engineInstalled(k) && (kind === undefined || note !== undefined || kind === `local-${k === 'qwen3' ? 'qwen' : k}`)
+  if (kind === 'local-pocket' && engineInstalled('pocket')) {
+    const r = await pocketRequest(want)
+    const name = POCKET_VOICES.find((v) => v.id === r.body.voice)?.name ?? (r.body.ref_audio || r.body.ref_audio_b64 ? 'Cloned voice' : 'Alba')
+    return { engine: 'pocket', name, note: r.notes[0], tts: r.body }
+  }
+  if (kind === 'local-qwen' && engineInstalled('qwen3')) {
+    const r = await qwenRequest(want, sizeFor(conn?.model), undefined)
+    const name = r.sampleId ? 'Cloned voice' : r.body.design ? 'Designed voice' : (LOCAL_SPEAKERS.find((s) => s.id === r.body.speaker)?.name ?? 'Ryan')
+    return { engine: 'qwen3', name, note: 'Qwen3-TTS speaks clause by clause — Kokoro and Pocket TTS answer faster.', tts: r.body }
+  }
+  if (use('kokoro')) {
+    const r = kokoroRequest(kind === 'local-kokoro' ? want : {})
+    const name = KOKORO_VOICES.find((v) => v.id === r.body.voice)?.name ?? String(r.body.voice)
+    return { engine: 'kokoro', name, note, tts: r.body }
+  }
+  if (use('pocket')) {
+    const r = await pocketRequest({})
+    return { engine: 'pocket', name: 'Alba', note, tts: r.body }
+  }
+  if (engineInstalled('qwen3')) {
+    const r = await qwenRequest({ voiceId: 'Ryan' }, '1.7B', undefined)
+    return { engine: 'qwen3', name: 'Ryan', note, tts: r.body }
+  }
+  throw new Error('Voice chat needs a local voice — install Kokoro (fastest), Pocket TTS or Qwen3-TTS in Generate → Voice.')
+}
+
+async function start(voice?: CharacterVoice): Promise<VoiceChatSession> {
+  const st = voiceChatStatus()
+  if (st.remote) throw new Error('Voice chat needs the voice engine on this PC — its server is set to another machine (Connectors → Stitch Voice).')
+  if (!st.engine) throw new Error('Voice chat needs a local voice — install Kokoro (fastest), Pocket TTS or Qwen3-TTS in Generate → Voice.')
+  if (!st.packages || !st.models) throw new Error('Voice chat isn’t installed yet.')
+  const v = await resolveVoice(voice)
+  await ensureEngine()
+  // The server starts loading the listening models and this voice right away, while the renderer connects.
+  const res = await fetch(`${engineUrl()}/realtime/start`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tts: v.tts }), signal: AbortSignal.timeout(30_000) })
+  const body = (await res.json().catch(() => ({}))) as { port?: number; token?: string; error?: string }
+  if (!res.ok || !body.port || !body.token) throw new Error(body.error ?? `The voice engine couldn't start voice chat (${res.status})`)
+  const { tts, ...info } = v
+  return { url: `ws://127.0.0.1:${body.port}/?token=${encodeURIComponent(body.token)}`, tts, voice: info }
+}
+
+export function registerVoiceChat(): void {
+  // Its packages stay when a voice engine is removed (the env is shared).
+  setEnvExtras(() => {
+    const m = readMarker()
+    return m ? [{ packages: m.packages, specs: SPECS, bytes: m.bytes }] : []
+  })
+  handle('voice:chatStatus', () => voiceChatStatus())
+  handle('voice:chatInstall', () => install())
+  handle('voice:chatStart', (voice) => start(voice))
+}

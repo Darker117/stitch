@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { ease } from '@/lib/motion'
 import { LogoMark } from '@/components/shell/logo'
+import { Loader } from '@/components/ui/loader'
 
 const TIPS = [
   'When triggered, Story Cards will fill extra space in the context and help the AI remember the details that matter.',
@@ -51,11 +52,7 @@ export function LoadingScreen({ title }: { title?: string }): React.JSX.Element 
             {title}
           </motion.div>
         )}
-        <div className="mt-6 flex gap-1.5">
-          {[0, 1, 2].map((i) => (
-            <motion.span key={i} className="size-1.5 rounded-full bg-accent" animate={{ opacity: [0.25, 1, 0.25], scale: [0.8, 1.15, 0.8] }} transition={{ duration: 1.2, repeat: Infinity, delay: i * 0.18, ease: 'easeInOut' }} />
-          ))}
-        </div>
+        <Loader size={44} label="Loading the adventure" className="mt-5" />
         <div className="relative mt-8 h-[60px] w-full">
           <AnimatePresence mode="wait">
             <motion.p

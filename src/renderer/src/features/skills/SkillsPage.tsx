@@ -41,7 +41,7 @@ import { Page } from '@/components/shell/page'
 import { Button } from '@/components/ui/button'
 import { Segmented, Switch, Tabs } from '@/components/ui/controls'
 import { SearchField } from '@/components/ui/input'
-import { Badge, EmptyState } from '@/components/ui/misc'
+import { Badge, EmptyState, Spinner } from '@/components/ui/misc'
 import { Menu, MenuItem } from '@/components/ui/overlay'
 import { useCollection } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
@@ -442,7 +442,7 @@ export function SkillsPage(): React.JSX.Element {
               )}
               {!list.length && (q || area !== 'all') && <EmptyState icon={<Puzzle />} title="No skills match" body="Try another area or search, or create one for it." />}
               <div className="mt-6 flex items-center gap-2 text-[11.5px] text-fg-3">
-                <RefreshCw className={cn('size-3', rescanning && 'animate-spin')} />
+                {rescanning ? <Spinner className="size-3" /> : <RefreshCw className="size-3" />}
                 <span>
                   Skills live in {isPhone ? 'your PC’s' : 'your'} skills folder as SKILL.md folders — edit them by hand and{' '}
                   <button onClick={() => void rescan()} className="font-medium text-fg-2 underline-offset-2 hover:underline">

@@ -35,6 +35,8 @@ const BLOCKED = new Set<string>([
   'music:convert',
   'music:exportProject',
   'music:importProject',
+  // Voice chat talks to a WebSocket on this PC's loopback.
+  'voice:chatStart',
   // Chub / Tavern card files at PC paths.
   'chub:readFile',
   'chub:importFile',

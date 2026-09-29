@@ -297,7 +297,7 @@ export function EditorPage(): React.JSX.Element {
             }
           />
         ) : (
-          <Spinner className="size-5 text-fg-3" />
+          <Spinner className="size-12" label="Loading" />
         )}
       </Page>
     )

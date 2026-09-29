@@ -248,7 +248,11 @@ function JobCard({ job, onOpen, onReuse, onAnimate }: { job: GenJob; onOpen: (id
         ))
       ) : (
         <div className="relative overflow-hidden rounded-xl bg-white/[0.03] ring-1 ring-line" style={{ aspectRatio: job.kind === 'audio' ? audioAspect : aspect }}>
-          {job.preview ? <img src={job.preview} className="absolute inset-0 size-full object-cover" /> : isActive(job) && (job.status === 'running' || job.promptId) && <div className="shimmer absolute inset-0" />}
+          {job.preview ? <img src={job.preview} className="absolute inset-0 size-full object-cover" /> : isActive(job) && (job.status === 'running' || job.promptId) && (
+            <div className="shimmer absolute inset-0 grid place-items-center">
+              <Spinner className="size-12" />
+            </div>
+          )}
           <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 to-transparent p-3 pt-12">
             {job.status === 'error' ? (
               <div className="flex items-start gap-2 text-[11.5px] text-danger">
@@ -685,7 +689,7 @@ export function GeneratePage(): React.JSX.Element {
           <motion.div key={tab} className="absolute inset-0" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.28, ease }}>
             {tab === 'voice' ? (
               VoicePanel ? (
-                <Suspense fallback={<div className="grid h-full place-items-center"><Spinner /></div>}>
+                <Suspense fallback={<div className="grid h-full place-items-center"><Spinner className="size-12" label="Loading" /></div>}>
                   <VoicePanel />
                 </Suspense>
               ) : (

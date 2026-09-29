@@ -10,7 +10,8 @@ import { useUpdate } from '@/stores/update'
 import { Button } from '../ui/button'
 import { LogoMark } from './logo'
 
-export function UpdatePrompt(): React.JSX.Element {
+/** `left`: its distance from the window's left edge (clear of the dock). */
+export function UpdatePrompt({ left = 16 }: { left?: number }): React.JSX.Element {
   const state = useUpdate((s) => s.state)
   const init = useUpdate((s) => s.init)
   const install = useUpdate((s) => s.install)
@@ -33,7 +34,8 @@ export function UpdatePrompt(): React.JSX.Element {
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: 16, scale: 0.97 }}
           transition={spring}
-          className="glass-strong fixed bottom-4 left-4 z-[60] w-[340px] overflow-hidden rounded-2xl shadow-[var(--shadow-pop)]"
+          className="glass-strong fixed bottom-4 z-[60] w-[340px] overflow-hidden rounded-2xl shadow-[var(--shadow-pop)]"
+          style={{ left }}
           role="alertdialog"
           aria-label="Update ready"
         >

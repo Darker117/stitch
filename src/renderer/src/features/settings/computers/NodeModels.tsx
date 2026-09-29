@@ -590,7 +590,7 @@ export function NodeModelsDialog({ node, onClose }: { node: { id: string; name: 
       headerAction={
         <Tooltip content="Read its folders again">
           <IconButton label="Refresh" size="sm" onClick={() => reload(true)} disabled={loading}>
-            <RefreshCw className={cn('size-3.5', loading && 'animate-spin')} />
+            {loading ? <Spinner className="size-3.5" /> : <RefreshCw className="size-3.5" />}
           </IconButton>
         </Tooltip>
       }

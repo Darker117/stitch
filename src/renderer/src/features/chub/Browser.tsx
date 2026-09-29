@@ -139,7 +139,7 @@ export function ChubBrowser({
           {res.hasMore && (
             <div className="flex justify-center py-2">
               {res.loading ? (
-                <Spinner className="text-fg-3" />
+                <Spinner className="size-6" />
               ) : (
                 <Button size="sm" variant="ghost" onClick={res.loadMore}>
                   Load more

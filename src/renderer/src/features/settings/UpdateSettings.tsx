@@ -72,7 +72,7 @@ export function UpdateSettings(): React.JSX.Element {
       <Button
         variant="secondary"
         disabled={s.status === 'unsupported' || checking}
-        icon={<RefreshCw className={cn('size-3.5', checking && 'animate-spin')} />}
+        icon={checking ? <Spinner className="size-3.5" /> : <RefreshCw className="size-3.5" />}
         onClick={async () => {
           setAsked(true)
           try {

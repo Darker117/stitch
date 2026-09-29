@@ -149,6 +149,11 @@ function createWindow(): void {
     }
   })
 
+  // Dev-only: the renderer's console (incl. console.debug traces) on stdout (STITCH_CONSOLE=1).
+  if (!app.isPackaged && process.env.STITCH_CONSOLE === '1') {
+    mainWindow.webContents.on('console-message', (e) => console.log(`[renderer:${e.level}] ${e.message}`))
+  }
+
   // Dev-only: walk a list of routes and save screenshots (STITCH_CAPTURE=<dir>).
   const captureDir = !app.isPackaged ? process.env.STITCH_CAPTURE : undefined
   if (captureDir) {

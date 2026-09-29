@@ -7,6 +7,7 @@ import { ChevronDown, Info, Plus } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { Tooltip } from '@/components/ui/overlay'
+import { Spinner } from '@/components/ui/misc'
 
 /** A card with a chevron header (open/closed), header actions, and its body. */
 export function Card({
@@ -96,7 +97,7 @@ export function ToolButton({
           className
         )}
       >
-        {busy ? <span className="size-3.5 animate-spin rounded-full border-2 border-current border-t-transparent" /> : children}
+        {busy ? <Spinner className="size-3.5" tone={active ? 'current' : undefined} /> : children}
       </motion.button>
     </Tooltip>
   )

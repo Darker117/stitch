@@ -3,7 +3,7 @@
 // Apply as soon as Steam drops the files into the workshop folder.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AlertTriangle, Check, Download, ExternalLink, Eye, Flame, Loader2, RotateCw, Sparkles, Star, Users, WifiOff } from 'lucide-react'
+import { AlertTriangle, Check, Download, ExternalLink, Eye, Flame, RotateCw, Sparkles, Star, Users, WifiOff } from 'lucide-react'
 import type { WorkshopDownload, WorkshopEnvironment, WorkshopItem, WorkshopQuery, WorkshopRating, WorkshopSort, WorkshopType } from '@shared/wallpaper'
 import { errorText, invoke, on } from '@/lib/api'
 import { isPhone } from '@/lib/platform'
@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/controls'
 import { SearchField } from '@/components/ui/input'
 import { Dialog, Select } from '@/components/ui/overlay'
-import { Badge, EmptyState, Skeleton } from '@/components/ui/misc'
+import { Badge, EmptyState, Skeleton, Spinner } from '@/components/ui/misc'
 import { toast } from '@/stores/toast'
 import { segFull, TYPE_ICON } from './Library'
 
@@ -274,7 +274,7 @@ function StateButton({ state, active, applying, onGet, onApply, size = 'xs' }: {
       )
     ) : state === 'waiting' || state === 'downloading' ? (
       <span key="wait" className={cn('inline-flex items-center gap-1.5 rounded-md bg-black/65 font-medium text-white backdrop-blur', size === 'xs' ? 'h-6 px-2 text-[11px]' : 'h-7.5 px-2.5 text-[12px]')}>
-        <Loader2 className="size-3 animate-spin" />
+        <Spinner className="size-3" />
         {state === 'downloading' ? 'Downloading…' : 'Waiting for Steam'}
       </span>
     ) : (

@@ -20,6 +20,7 @@ import { ShareMenu, SongMenu } from '../library/SongMenu'
 import { clock } from '../library/song-utils'
 import { useMusicUi } from '../library/store'
 import { currentTime, useCurrentSongId, usePlayer, usePlayerTime, usePlayheadFrame } from './store'
+import { Spinner } from '@/components/ui/misc'
 
 function useCurrentSong(): Song | undefined {
   return useDoc('songs', useCurrentSongId())
@@ -170,10 +171,15 @@ export function PlayButton({ big, className }: { big?: boolean; className?: stri
       aria-label={playing ? 'Pause' : 'Play'}
       className={cn('relative grid shrink-0 place-items-center rounded-full bg-fg text-bg shadow-[0_6px_20px_-6px_rgb(0_0_0/0.6)]', big ? 'size-16' : 'size-9', className)}
     >
-      {loading && playing && <span className="absolute -inset-1 animate-spin rounded-full border-2 border-transparent border-t-[var(--accent)]" />}
       <AnimatePresence mode="popLayout" initial={false}>
-        <motion.span key={playing ? 'pause' : 'play'} initial={{ scale: 0.5, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.5, opacity: 0 }} transition={springSnappy}>
-          {playing ? <Pause className={cn('fill-current', big ? 'size-6' : 'size-4')} /> : <Play className={cn('ml-0.5 fill-current', big ? 'size-6' : 'size-4')} />}
+        <motion.span key={loading && playing ? 'loading' : playing ? 'pause' : 'play'} initial={{ scale: 0.5, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.5, opacity: 0 }} transition={springSnappy} className="grid place-items-center">
+          {loading && playing ? (
+            <Spinner className={big ? 'size-8' : 'size-5'} />
+          ) : playing ? (
+            <Pause className={cn('fill-current', big ? 'size-6' : 'size-4')} />
+          ) : (
+            <Play className={cn('ml-0.5 fill-current', big ? 'size-6' : 'size-4')} />
+          )}
         </motion.span>
       </AnimatePresence>
     </motion.button>

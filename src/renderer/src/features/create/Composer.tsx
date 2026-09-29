@@ -3,7 +3,7 @@
 // controls fold into a "+" sheet and only active options stay visible as chips.
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowUp, Check, CircleOff, FolderOpen, Hand, Layers, Mic, Paperclip, Plus, Square, Upload, X } from 'lucide-react'
+import { ArrowUp, AudioLines, Check, CircleOff, FolderOpen, Hand, Layers, Mic, Paperclip, Plus, Square, Upload, X } from 'lucide-react'
 import type { Asset, ID } from '@shared/types'
 import { cn } from '@/lib/utils'
 import { rise, spring, springSnappy, stagger } from '@/lib/motion'
@@ -180,8 +180,10 @@ export const Composer = forwardRef<
     className?: string
     /** Docked under a chat transcript: starts as a single line on phones. */
     docked?: boolean
+    /** Voice chat: while the box is empty, the send button starts it. */
+    onVoice?: () => void
   }
->(function Composer({ onSend, running, onStop, askFirst, onAskFirst, projectId, onProject, placeholder = 'Ask anything, or describe what to create…', autoFocus, className, docked }, ref) {
+>(function Composer({ onSend, running, onStop, askFirst, onAskFirst, projectId, onProject, placeholder = 'Ask anything, or describe what to create…', autoFocus, className, docked, onVoice }, ref) {
   const [text, setText] = useState('')
   const [attachments, setAttachments] = useState<ID[]>([])
   const [picker, setPicker] = useState(false)
@@ -236,6 +238,20 @@ export const Composer = forwardRef<
       {running ? (
         <motion.button key="stop" initial={{ scale: 0.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.6, opacity: 0 }} transition={springSnappy} onClick={onStop} className="grid size-8.5 place-items-center rounded-full bg-white text-[#111] max-md:size-9.5 max-md:shrink-0" title="Stop">
           <Square className="size-3 fill-current" />
+        </motion.button>
+      ) : onVoice && !text.trim() && !attachments.length ? (
+        <motion.button
+          key="voice"
+          initial={{ scale: 0.6, opacity: 0 }}
+          animate={{ scale: 1, opacity: 1 }}
+          exit={{ scale: 0.6, opacity: 0 }}
+          whileTap={{ scale: 0.9 }}
+          transition={springSnappy}
+          onClick={onVoice}
+          className="grid size-8.5 place-items-center rounded-full bg-grad text-white shadow-[0_6px_20px_-6px_color-mix(in_oklab,var(--accent)_80%,transparent)] max-md:size-9.5 max-md:shrink-0"
+          title="Voice chat"
+        >
+          <AudioLines className="size-4" strokeWidth={2.4} />
         </motion.button>
       ) : (
         <motion.button

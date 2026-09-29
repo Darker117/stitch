@@ -268,7 +268,7 @@ export function ScriptEditor({
     <div className="relative min-h-0 flex-1 bg-black/20">
       {loading && (
         <div className="absolute inset-0 z-10 grid place-items-center">
-          <Spinner className="size-5 text-fg-3" />
+          <Spinner className="size-10" label="Loading" />
         </div>
       )}
       {TABS.map((t) => (

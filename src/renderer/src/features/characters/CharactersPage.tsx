@@ -273,7 +273,7 @@ export function CharactersPage(): React.JSX.Element {
             <AnimatePresence mode="wait">
               <motion.div key={tab} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.3, ease }}>
                 {tab === 'studio' && (
-                  <Suspense fallback={<div className="grid h-[420px] place-items-center"><Spinner /></div>}>
+                  <Suspense fallback={<div className="grid h-[420px] place-items-center"><Spinner className="size-12" label="Loading" /></div>}>
                     <CharacterStudio />
                   </Suspense>
                 )}
