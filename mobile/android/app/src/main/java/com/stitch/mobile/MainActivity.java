@@ -3,6 +3,7 @@ package com.stitch.mobile;
 import android.os.Bundle;
 import com.getcapacitor.BridgeActivity;
 import com.stitch.mobile.device.StitchDevicePlugin;
+import com.stitch.mobile.net.StitchNetPlugin;
 
 public class MainActivity extends BridgeActivity {
 
@@ -10,6 +11,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         // Custom plugins must be registered before the bridge is created in super.onCreate.
         registerPlugin(StitchDevicePlugin.class);
+        registerPlugin(StitchNetPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

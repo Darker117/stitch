@@ -3,7 +3,7 @@ import { useNavigate, useParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
 import { ArrowLeft, BookOpen, Box, Clock, Layers, MessageSquare, MoreHorizontal, Plus, ScanFace, Trash2, UserRound } from 'lucide-react'
 import { nanoid } from 'nanoid'
-import type { Project } from '@shared/types'
+import type { Asset, Project } from '@shared/types'
 import { fileUrl } from '@/lib/api'
 import { characterRefs } from '@/lib/characters'
 import { useCompact } from '@/lib/platform'
@@ -11,6 +11,7 @@ import { cn, timeAgo } from '@/lib/utils'
 import { ease, rise, spring, stagger } from '@/lib/motion'
 import { Page } from '@/components/shell/page'
 import { AssetLightbox, AssetThumb } from '@/components/media'
+import { NsfwBlur, NsfwReveal, useAssetNsfw } from '@/components/nsfw'
 import { Button, IconButton } from '@/components/ui/button'
 import { Tabs } from '@/components/ui/controls'
 import { Input, SearchField, Textarea } from '@/components/ui/input'
@@ -188,6 +189,19 @@ function ProjectDetail({ id }: { id: string }): React.JSX.Element {
   )
 }
 
+/** A project card's picture (its first image), blurred like any thumbnail when it's from a story tagged NSFW. */
+function ProjectCover({ asset }: { asset: Asset }): React.JSX.Element {
+  const nsfw = useAssetNsfw(asset)
+  return (
+    <>
+      <NsfwBlur state={nsfw}>
+        <img src={fileUrl(asset.path)} className="size-full object-cover transition-transform duration-700 group-hover:scale-105" />
+      </NsfwBlur>
+      <NsfwReveal state={nsfw} />
+    </>
+  )
+}
+
 export function ProjectsPage(): React.JSX.Element {
   const { id } = useParams()
   const projects = useCollection('projects')
@@ -238,9 +252,7 @@ export function ProjectsPage(): React.JSX.Element {
             const count = assets.filter((a) => a.projectId === p.id).length
             return (
               <motion.button key={p.id} variants={rise} whileHover={{ y: -4 }} transition={spring} onClick={() => navigate(`/projects/${p.id}`)} className="glass hairline group overflow-hidden rounded-2xl text-left">
-                <div className="relative aspect-video overflow-hidden bg-grad-soft max-md:aspect-[2/1]">
-                  {cover && <img src={fileUrl(cover.path)} className="size-full object-cover transition-transform duration-700 group-hover:scale-105" />}
-                </div>
+                <div className="relative aspect-video overflow-hidden bg-grad-soft max-md:aspect-[2/1]">{cover && <ProjectCover asset={cover} />}</div>
                 <div className="p-3.5">
                   <div className="text-[13.5px] font-semibold">{p.name}</div>
                   <div className="mt-0.5 text-[11.5px] text-fg-3">

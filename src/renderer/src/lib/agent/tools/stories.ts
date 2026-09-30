@@ -3,7 +3,7 @@
 // starting and playing run the story engine without the play screen (`./story-util.ts`); See / Animate / Narrate
 // are the play screen's own (`engine/media.ts`, each under the story's automation plan).
 import { nanoid } from 'nanoid'
-import { BookOpen, BookPlus, Clapperboard, ExternalLink, Feather, Library, Play, SquarePen, StickyNote, Trash2 } from 'lucide-react'
+import { BookOpen, BookPlus, Clapperboard, ExternalLink, EyeOff, Feather, Library, Play, SquarePen, StickyNote, Trash2 } from 'lucide-react'
 import type { Adventure, GenJob, ID, Scenario, StoryAction, StoryCard, StoryCardType } from '@shared/types'
 import { errorText, parseJsonLoose } from '@/lib/api'
 import { pickTextImageRecipe } from '@/lib/characters'
@@ -25,6 +25,7 @@ import { animateAction, narrateAction, seeAction } from '@/features/stories/engi
 import { findPrompts, promptLabel } from '@/features/stories/engine/placeholders'
 import { playerLabel } from '@/features/stories/engine/player'
 import { isAiAction, playerLine } from '@/features/stories/engine/text'
+import { storyNsfw } from '@/components/nsfw'
 import { navigateApp } from '../app-nav'
 import { assetInfo, bool, fail, failed, findCharacter, findCharacters, followJobs, list, num, ok, renderResult, shouldWait, str, WAIT_PARAM } from '../helpers'
 import type { AppTool, AppToolContext } from '../types'
@@ -103,7 +104,10 @@ const listStories: AppTool = {
             .filter((s) => !s.parentId && hit(s))
             .sort((a, b) => b.updatedAt - a.updatedAt)
             .slice(0, limit)
-            .map((s) => (ctx.voice ? { id: s.id, title: s.title || 'Untitled scenario' } : { id: s.id, title: s.title || 'Untitled scenario', about: clipText(s.description, 140) || undefined, cards: s.cards.length, opening: s.openingType, updated: timeAgo(s.updatedAt) }))
+            .map((s) => ({
+              ...(ctx.voice ? { id: s.id, title: s.title || 'Untitled scenario' } : { id: s.id, title: s.title || 'Untitled scenario', about: clipText(s.description, 140) || undefined, cards: s.cards.length, opening: s.openingType, updated: timeAgo(s.updatedAt) }),
+              ...(storyNsfw('scenario', s) ? { nsfw: true } : {})
+            }))
     const adventures =
       kind === 'scenarios'
         ? undefined
@@ -112,7 +116,7 @@ const listStories: AppTool = {
             .filter(hit)
             .sort((a, b) => (b.lastPlayedAt ?? b.updatedAt) - (a.lastPlayedAt ?? a.updatedAt))
             .slice(0, limit)
-            .map((a) => ({ id: a.id, title: a.title || 'Untitled adventure', turns: turnCount(a), lastPlayed: timeAgo(a.lastPlayedAt ?? a.updatedAt), ...(ctx.voice ? {} : { scenarioId: a.scenarioId, started: a.actions.length > 0 || undefined }) }))
+            .map((a) => ({ id: a.id, title: a.title || 'Untitled adventure', turns: turnCount(a), lastPlayed: timeAgo(a.lastPlayedAt ?? a.updatedAt), ...(ctx.voice ? {} : { scenarioId: a.scenarioId, started: a.actions.length > 0 || undefined }), ...(storyNsfw('adventure', a) ? { nsfw: true } : {}) }))
     return ok({ scenarios, adventures })
   }
 }
@@ -146,7 +150,8 @@ const getStory: AppTool = {
       plotEssentials: clipText(d.plot.plotEssentials, ctx.voice ? 300 : 900) || undefined,
       summary: d.plot.storySummary.trim() ? clipText(d.plot.storySummary, 600) : undefined,
       cards: d.cards.map((c) => cardLine(c, ctx.voice || d.cards.length > 24)),
-      cover: d.coverAssetId ? assetInfo(d.coverAssetId) : undefined
+      cover: d.coverAssetId ? assetInfo(d.coverAssetId) : undefined,
+      nsfw: storyNsfw(hit.kind, d) || undefined
     }
     if (hit.kind === 'scenario') {
       const s = hit.doc
@@ -234,6 +239,7 @@ const createStory: AppTool = {
         },
         card_count: { type: 'integer', enum: [5, 8, 12], description: 'With `idea`: how many story cards to write (default 8).' },
         tags: { type: 'array', items: { type: 'string' } },
+        nsfw: { type: 'boolean', description: 'Tag the story NSFW (adult content): its pictures blur in the user’s lists when Settings say so. Default no.' },
         cover: { type: 'boolean', description: 'Also paint a cover from the story (a render). Default: yes with `idea` when an image model can run, else no.' },
         ...WAIT_PARAM
       }
@@ -259,6 +265,7 @@ const createStory: AppTool = {
       d.openingType = typeArg === 'characterCreator' ? 'characterCreator' : 'story'
       d.opening = opening
       d.cards = cardsFrom(args.cards)
+      d.nsfw = bool(args.nsfw, false)
       const s = draftToScenario(d, { projectId: ctx.projectId })
       await db.put('scenarios', s)
       const cover = bool(args.cover, false) && !asksFirst(ctx, args) && canPaint() ? await paintCover(s.id, ctx) : undefined
@@ -285,6 +292,7 @@ const createStory: AppTool = {
         if (str(args.title).trim()) draft.title = str(args.title).trim()
         const tags = list(args.tags)
         if (tags.length) draft.tags = tags
+        draft.nsfw = bool(args.nsfw, false)
         const s = draftToScenario(draft, { id, projectId: ctx.projectId })
         await db.put('scenarios', s)
         flow.done()
@@ -638,6 +646,43 @@ const updateStoryCard: AppTool = {
   }
 }
 
+// ─── NSFW tag ────────────────────────────────────────────────────────────────
+
+const setStoryNsfw: AppTool = {
+  spec: {
+    name: 'set_story_nsfw',
+    group: 'stories',
+    description:
+      'Tag a scenario or adventure NSFW (or take the tag off), like the NSFW switch in its Details. Tagged stories’ covers, stills and clips blur in the user’s lists (Stories, Assets, pickers) while settings `stories.nsfwThumbs` is blur; inside the story they always show. An adventure without a tag of its own follows its scenario.',
+    parameters: {
+      type: 'object',
+      properties: {
+        story: { type: 'string', description: 'Scenario or adventure id (or title).' },
+        nsfw: { type: 'boolean', description: 'true = tag it NSFW, false = not NSFW.' }
+      },
+      required: ['story', 'nsfw']
+    }
+  },
+  ui: { running: 'Tagging a story', done: 'Tagged a story', icon: EyeOff, detail: 'story' },
+  run: async (args) => {
+    await ensureStoryData()
+    const hit = findStory(args.story)
+    if (!hit) return notFound(args.story)
+    if (typeof args.nsfw !== 'boolean' && args.nsfw !== 'true' && args.nsfw !== 'false') return fail('Say whether it’s NSFW: `nsfw` true or false.')
+    const nsfw = bool(args.nsfw, false)
+    if (hit.kind === 'scenario') await db.update('scenarios', hit.doc.id, (cur) => ({ ...cur, nsfw, updatedAt: Date.now() }))
+    else await db.update('adventures', hit.doc.id, (cur) => ({ ...cur, nsfw, updatedAt: Date.now() }))
+    const blur = (useSettings.getState().settings?.stories?.nsfwThumbs ?? 'blur') === 'blur'
+    return ok({
+      story: hit.doc.id,
+      kind: hit.kind,
+      title: hit.doc.title,
+      nsfw,
+      note: nsfw ? (blur ? 'Its pictures now blur in lists.' : 'Tagged; lists show NSFW pictures unblurred (settings stories.nsfwThumbs = show).') : 'Its pictures show normally in lists.'
+    })
+  }
+}
+
 // ─── open / delete ───────────────────────────────────────────────────────────
 
 const openStory: AppTool = {
@@ -680,7 +725,7 @@ const deleteStory: AppTool = {
   }
 }
 
-export const tools: AppTool[] = [listStories, getStory, createStory, startStoryTool, storyTurn, storyMedia, addStoryCard, updateStoryCard, openStory, deleteStory]
+export const tools: AppTool[] = [listStories, getStory, createStory, startStoryTool, storyTurn, storyMedia, addStoryCard, updateStoryCard, setStoryNsfw, openStory, deleteStory]
 
 export function guide(ctx: { voice: boolean }): string {
   return [

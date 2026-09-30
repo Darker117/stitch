@@ -1,8 +1,9 @@
 import { cloneElement, lazy, Suspense, useEffect, useState, type ComponentType, type ReactElement } from 'react'
-import { createHashRouter, Outlet, RouterProvider, useLocation, useNavigate, useOutlet, type RouteObject } from 'react-router'
+import { createHashRouter, Outlet, RouterProvider, useLocation, useMatch, useNavigate, useOutlet, type RouteObject } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
 import { Background } from '@/components/shell/background'
 import { JobTray } from '@/components/shell/job-tray'
+import { AdventureScope } from '@/components/nsfw'
 import { UpdatePrompt } from '@/components/shell/update-prompt'
 import { VoiceFloat } from '@/components/shell/voice-float'
 import { Dock, DockBrand, DOCK_GUTTER, useDockOpen } from '@/components/shell/dock'
@@ -121,11 +122,15 @@ function Shell(): React.JSX.Element {
 /** Full-window routes (the story player) keep only the title-bar drag strip. */
 function Immersive(): React.JSX.Element {
   useAppNavBridge()
+  const playing = useMatch('/play/:id')?.params.id
   return (
     <div className="relative h-full">
       <div className="drag absolute inset-x-0 top-0 z-50 h-[var(--titlebar)]" style={{ right: 140 }} />
       <Outlet />
-      <JobTray />
+      {/* The story being played: its renders show in the tray too (NSFW blurring is for lists elsewhere). */}
+      <AdventureScope id={playing}>
+        <JobTray />
+      </AdventureScope>
       <VoiceFloat />
       <UpdatePrompt />
     </div>

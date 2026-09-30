@@ -61,7 +61,7 @@ const useRun = create<Run>(() => ({ brief: '', stage: null, partial: null, reaso
 let runCtrl: AbortController | null = null
 let pageMounted = false
 
-async function startRun(brief: string, opts: { llm?: LlmChoice; pref: OpeningPref; cardCount: number; paint: boolean }): Promise<void> {
+async function startRun(brief: string, opts: { llm?: LlmChoice; pref: OpeningPref; cardCount: number; paint: boolean; nsfw: boolean }): Promise<void> {
   if (useRun.getState().stage) return
   runCtrl = new AbortController()
   useRun.setState({ brief, stage: 'core', partial: null, reasoning: '', error: null, createdId: null })
@@ -85,7 +85,7 @@ async function startRun(brief: string, opts: { llm?: LlmChoice; pref: OpeningPre
     )
     run.done()
     useRun.setState({ partial: draft, stage: 'save' })
-    const s = await saveDraft(draft)
+    const s = await saveDraft({ ...draft, nsfw: opts.nsfw })
     if (opts.paint) void generateCover({ collection: 'scenarios', id: s.id }, { llm: writer })
     const body = opts.paint ? 'Painting the cover in the background…' : 'Review it, then press Play.'
     if (pageMounted) toast.success(`Created “${s.title}”`, body)
@@ -110,6 +110,7 @@ export function QuickGenerate({ onCompose }: { onCompose: (brief: string) => voi
   const [pref, setPref] = useState<OpeningPref>('auto')
   const [count, setCount] = useState<'5' | '8' | '12'>('8')
   const [paint, setPaint] = useState(true)
+  const [nsfw, setNsfw] = useState(false)
   const [llm, setLlm] = useState<LlmChoice | undefined>()
   const { stage, partial, reasoning, error } = run
   const running = stage !== null
@@ -130,7 +131,7 @@ export function QuickGenerate({ onCompose }: { onCompose: (brief: string) => voi
 
   const go = (): void => {
     if (!brief.trim() || running) return
-    void startRun(brief, { llm: llm ?? defLlm, pref, cardCount: Number(count), paint: paint && canPaint })
+    void startRun(brief, { llm: llm ?? defLlm, pref, cardCount: Number(count), paint: paint && canPaint, nsfw })
   }
 
   return (
@@ -194,6 +195,7 @@ export function QuickGenerate({ onCompose }: { onCompose: (brief: string) => voi
           disabled={!canPaint}
           onChange={setPaint}
         />
+        <SwitchRow label="NSFW" help="Tag the story NSFW: its pictures blur in your lists (Settings → General → Stories). Change it any time in Details." checked={nsfw} disabled={running} onChange={setNsfw} />
         {/* Phones: model on its own row, then a full-width Generate, then “Compose instead”. */}
         <div className="mt-1 flex items-center gap-2 border-t border-line pt-4 max-md:flex-wrap">
           <ModelPicker value={llm ?? defLlm} onChange={setLlm} className="max-md:h-9 max-md:w-full max-md:max-w-none max-md:[&>span:nth-child(2)]:flex-1 max-md:[&>span:nth-child(2)]:text-left" />

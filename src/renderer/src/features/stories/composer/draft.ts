@@ -69,6 +69,8 @@ export interface ScenarioDraft {
   cards: CardDraft[]
   scripts: ScriptDraft[]
   sections: Record<SectionId, SectionState>
+  /** Tag the scenario NSFW (its pictures blur in lists — `components/nsfw.tsx`). */
+  nsfw?: boolean
 }
 
 export function emptyDraft(): ScenarioDraft {
@@ -225,6 +227,7 @@ export function draftToScenario(d: ScenarioDraft, extra?: Partial<Scenario>): Sc
       enabled: { storySummary: !!d.storySummary.trim(), thirdPerson: false }
     }),
     cards: d.cards.map((c) => newCard({ type: c.type, customType: c.customType, name: c.name, entry: c.entry, triggers: c.triggers, notes: c.notes ?? '' })),
+    ...(d.nsfw ? { nsfw: true } : {}),
     ...extra
   })
 }

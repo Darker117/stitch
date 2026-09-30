@@ -106,6 +106,9 @@ export const SCHEMA: Record<string, Field> = {
   comfyDir: { t: 'path', opt: true, hint: 'The ComfyUI install Stitch launches.' },
   ffmpegPath: { t: 'path', opt: true, hint: 'ffmpeg.exe used for video posters, Studio export and music tools.' },
   civitai: O('Civitai browsing: hideNsfw.', { hideNsfw: B }),
+  stories: O('Stories: nsfwThumbs blur (default) | show — how covers, stills and clips of stories tagged NSFW look in lists (Stories, Assets, pickers); inside the story they always show. Tag a story with set_story_nsfw.', {
+    nsfwThumbs: E(['blur', 'show'])
+  }),
   updates: O('App updates: autoDownload; channel stable (public releases) | dev (the private source repo).', {
     autoDownload: B,
     channel: { t: ['stable', 'dev'], virtual: true }
@@ -294,6 +297,7 @@ const RISKS: Risk[] = [
   { path: 'extraModelDirs', why: 'changes the model folders ComfyUI loads from' },
   { path: 'web.safeSearch', why: 'turns web safe search down', when: (a, b) => Number(a) < Number(b ?? 1) },
   { path: 'civitai.hideNsfw', why: 'shows NSFW models on Civitai', when: (a) => a === false },
+  { path: 'stories.nsfwThumbs', why: 'shows NSFW stories’ pictures unblurred in lists', when: (a) => a === 'show' },
   { path: 'chub.nsfw', why: 'shows NSFW cards on Chub.ai', when: (a) => a === true },
   { path: 'llama.guardrail', why: 'lets the text engine load models too big for this PC (it can freeze)', when: (a) => a === 'off' },
   { path: 'automation.unloadUserModels', why: 'unloads the user’s own LM Studio / Ollama models without asking', when: (a) => a === true }

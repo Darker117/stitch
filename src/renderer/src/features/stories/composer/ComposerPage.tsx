@@ -76,6 +76,7 @@ function CreateDialog({ open, onClose }: { open: boolean; onClose: () => void })
   const llm = useComposer((s) => s.llm)
   const canPaint = useCanPaint()
   const [paint, setPaint] = useState(true)
+  const [nsfw, setNsfw] = useState(false)
   const [busy, setBusy] = useState(false)
   const attach = d.scripts.filter((s) => s.attach && s.status !== 'writing')
   const missing = SECTIONS.filter((s) => s.id !== 'scripts' && d.sections[s.id] === 'empty')
@@ -84,7 +85,7 @@ function CreateDialog({ open, onClose }: { open: boolean; onClose: () => void })
   const create = async (): Promise<void> => {
     setBusy(true)
     try {
-      const s = await saveDraft(d)
+      const s = await saveDraft({ ...d, nsfw })
       const n = await attachDraftScripts(s.id, d.scripts)
       if (paint && canPaint) void generateCover({ collection: 'scenarios', id: s.id }, { llm })
       toast.success(`Created “${s.title}”`, [n ? pluralize(n, 'script') + ' attached' : '', paint && canPaint ? 'painting the cover…' : ''].filter(Boolean).join(' · ') || undefined)
@@ -160,6 +161,7 @@ function CreateDialog({ open, onClose }: { open: boolean; onClose: () => void })
           disabled={!canPaint}
           onChange={setPaint}
         />
+        <SwitchRow label="NSFW" help="Tag the story NSFW: its pictures blur in your lists (Settings → General → Stories). Change it any time in Details." checked={nsfw} onChange={setNsfw} />
       </div>
     </Dialog>
   )

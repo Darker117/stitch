@@ -7,6 +7,7 @@ import { onColor } from '@shared/theme'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/misc'
 import { AssetLightbox } from '@/components/media'
+import { AdventureScope } from '@/components/nsfw'
 import { errorText, fileUrl } from '@/lib/api'
 import { accentsForBackground } from '@/lib/theme'
 import { ease, spring, springSoft } from '@/lib/motion'
@@ -78,10 +79,14 @@ function isTyping(e: KeyboardEvent): boolean {
   return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'BUTTON' || t.tagName === 'SELECT' || t.isContentEditable || !!t.closest('[role="dialog"],[role="menu"]'))
 }
 
-/** Keyed by id so switching adventures never carries state across. */
+/** Keyed by id so switching adventures never carries state across. The story's own pictures never blur in here. */
 export function PlayScreen(): React.JSX.Element {
   const { id } = useParams()
-  return <Play key={id} id={id} />
+  return (
+    <AdventureScope id={id}>
+      <Play key={id} id={id} />
+    </AdventureScope>
+  )
 }
 
 function Play({ id }: { id: string | undefined }): React.JSX.Element {

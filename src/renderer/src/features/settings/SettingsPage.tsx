@@ -13,6 +13,7 @@ import { useOffline } from '@/lib/offline'
 import { LogoLockup } from '@/components/shell/logo'
 import { ModelPicker } from '@/components/model-picker'
 import { AudioDeviceFields } from '@/components/audio-devices'
+import { NsfwModeField } from '@/components/nsfw'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Field, SectionTitle } from '@/components/ui/misc'
@@ -88,6 +89,12 @@ function General(): React.JSX.Element {
           options={voices.map((v) => ({ value: v.id, label: v.name }))}
           placeholder="Stitch Voice (local)"
         />
+      </Field>
+      <SectionTitle>Stories</SectionTitle>
+      <Field label="NSFW stories’ pictures" help="Covers, stills and clips of stories you tagged NSFW, wherever they show in a list — Stories, Assets, pickers, the Studio. Blurred ones show with a tap; inside the story itself they always show. The eye on the Stories page switches this too.">
+        <div>
+          <NsfwModeField />
+        </div>
       </Field>
     </div>
   )

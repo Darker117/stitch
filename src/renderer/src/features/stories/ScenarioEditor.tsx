@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { ArrowLeft, Check, LayoutGrid, List, Pencil, Play, Settings, SlidersHorizontal } from 'lucide-react'
 import type { Scenario } from '@shared/types'
 import { Page } from '@/components/shell/page'
+import { NsfwScope, storyKey } from '@/components/nsfw'
 import { Button, IconButton } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/controls'
 import { EmptyState, ProgressRing, Skeleton, Spinner } from '@/components/ui/misc'
@@ -172,6 +173,8 @@ function Editor({ id }: { id: string | undefined }): React.JSX.Element {
   const storyChange = change as unknown as StoryChange
 
   return (
+    // Its own pictures are never blurred in here (NSFW stories blur only in lists elsewhere).
+    <NsfwScope stories={[storyKey('scenario', scenario.id), scenario.parentId ? storyKey('scenario', scenario.parentId) : undefined]}>
     <Page>
       <StoryStyles />
       {/* Frosted sticky header — the page diffuses underneath as it scrolls. */}
@@ -261,5 +264,6 @@ function Editor({ id }: { id: string | undefined }): React.JSX.Element {
         </AnimatePresence>
       </div>
     </Page>
+    </NsfwScope>
   )
 }

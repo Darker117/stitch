@@ -8,7 +8,9 @@ import type { RemoteDirListing, RemoteStatus } from '@shared/ipc'
 import { emit, handle } from '../ipc'
 import { getSettings, updateSettings } from '../settings'
 import { Anywhere } from './anywhere'
-import { listDevices, pcId, publicDevice } from './devices'
+import { Beacon } from './beacon'
+import { directCredentials, listDevices, pcId, publicDevice } from './devices'
+import { DirectWifi } from './direct'
 import { cleanUploads } from './files'
 import { localHosts, pcName, RemoteServer, type NodeEndpoints } from './server'
 
@@ -24,12 +26,26 @@ const anywhere = new Anywhere(() => {
 
 let nodeEndpoints: NodeEndpoints | null = null
 
+// This PC's own Wi-Fi network for phones in the same place without a router or internet.
+const direct = new DirectWifi(
+  () => directCredentials(pcName()),
+  () => {
+    // Its address joins the list phones try.
+    server.announceEndpoints()
+    emit('remote:changed', status())
+  }
+)
+
+// Phones on a network without internet find this PC by broadcast.
+const beacon = new Beacon(() => (server.running && getSettings().remote.enabled ? { id: pcId(), name: pcName(), port: server.port } : null))
+
 const server = new RemoteServer({
   changed: () => emit('remote:changed', status()),
   paired: (d) => emit('remote:paired', publicDevice(d, false)),
   publicUrl: () => anywhere.url,
   phonesAllowed: () => getSettings().remote.enabled,
-  node: () => nodeEndpoints
+  node: () => nodeEndpoints,
+  direct: () => direct.credentials()
 })
 
 /** Settings → Computers: a node answers linked mains on this server (see src/main/cluster/node.ts). */
@@ -63,6 +79,7 @@ function status(): RemoteStatus {
     pcName: pcName(),
     error: server.error,
     anywhere: anywhere.status,
+    direct: direct.status,
     endpoints: server.running ? server.endpoints() : [],
     devices: listDevices()
       .map((d) => publicDevice(d, online.has(d.id)))
@@ -71,6 +88,7 @@ function status(): RemoteStatus {
 }
 
 let anywhereKey = ''
+let lastDirect = ''
 
 /** Start or stop the server (phones allowed, or this PC is a node) and the public address. */
 export function applyRemote(): Promise<void> {
@@ -86,6 +104,15 @@ async function apply(): Promise<void> {
       console.error('[remote] could not start:', err instanceof Error ? err.message : err)
     }
   } else if (server.running) await server.stop()
+  // The beacon and direct Wi-Fi follow it too.
+  const phones = s.enabled && server.running
+  if (phones) beacon.start()
+  else beacon.stop()
+  const directKey = `${phones}|${s.direct ?? 'auto'}`
+  if (directKey !== lastDirect) {
+    lastDirect = directKey
+    direct.apply(s.direct ?? 'auto', phones)
+  }
   // The public address follows the server: only while phones are allowed.
   const mode = s.enabled && server.running ? (s.anywhere?.mode ?? 'off') : 'off'
   const key = `${mode}|${server.port}|${mode === 'custom' ? (s.anywhere?.customUrl ?? '') : ''}`
@@ -172,6 +199,15 @@ export function registerRemote(): void {
     await apply()
     return status()
   })
+  handle('remote:setDirect', async (mode) => {
+    updateSettings({ remote: { direct: mode === 'off' || mode === 'on' ? mode : 'auto' } })
+    await apply()
+    return status()
+  })
+  handle('remote:wifiOn', async () => {
+    await direct.radioOn()
+    return status()
+  })
   handle('remote:listDir', (path) => listDir(path))
   handle('remote:savePath', (name) => savePath(name))
 
@@ -196,6 +232,8 @@ export function registerRemote(): void {
 }
 
 export async function shutdownRemote(): Promise<void> {
+  direct.stop()
+  beacon.stop()
   anywhere.stopSync()
   await server.stop()
 }

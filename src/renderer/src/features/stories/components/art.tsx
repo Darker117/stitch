@@ -31,6 +31,7 @@ import type { ID } from '@shared/types'
 import { fileUrl } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { useDoc } from '@/stores/db'
+import { NsfwBlur, NsfwReveal, type NsfwState } from '@/components/nsfw'
 
 // ─── Template art ────────────────────────────────────────────────────────────
 
@@ -269,7 +270,8 @@ export function TitleArt({ title, className, compact }: { title: string; classNa
 /**
  * Cover image if there is one, otherwise the template illustration — or, for
  * stories without a built-in template (AI generated, composed), art seeded
- * from the title.
+ * from the title. `nsfw` (lists: `useStoryNsfw`) blurs a tagged story's cover
+ * picture, with the NSFW pill over everything else on it.
  */
 export function CoverArt({
   coverAssetId,
@@ -277,6 +279,9 @@ export function CoverArt({
   title,
   className,
   compact,
+  nsfw,
+  pill,
+  pillAt,
   children
 }: {
   coverAssetId?: ID
@@ -284,24 +289,35 @@ export function CoverArt({
   title?: string
   className?: string
   compact?: boolean
+  nsfw?: NsfwState
+  /** With `nsfw`: offer the NSFW pill that shows it (default yes; tiny covers follow their row). */
+  pill?: boolean
+  /** 'corner' (top left) when text covers the cover. */
+  pillAt?: 'center' | 'corner'
   children?: React.ReactNode
 }): React.JSX.Element {
   const asset = useDoc('assets', coverAssetId)
   const titled = !!title?.trim() && (!template || template === 'empty' || !ART[template])
+  const veil = asset && nsfw?.nsfw ? nsfw : undefined
   return (
     <div className={cn('relative overflow-hidden', className)}>
       {asset ? (
-        asset.kind === 'video' ? (
-          <video src={fileUrl(asset.path)} muted loop autoPlay playsInline className="absolute inset-0 size-full object-cover" />
-        ) : (
-          <img src={fileUrl(asset.path)} draggable={false} className="absolute inset-0 size-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.04]" />
-        )
+        <NsfwBlur state={veil ?? NOT_NSFW} className="absolute inset-0">
+          {asset.kind === 'video' ? (
+            <video src={fileUrl(asset.path)} muted loop autoPlay playsInline className="absolute inset-0 size-full object-cover" />
+          ) : (
+            <img src={fileUrl(asset.path)} draggable={false} className="absolute inset-0 size-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.04]" />
+          )}
+        </NsfwBlur>
       ) : titled ? (
         <TitleArt title={title!} className="absolute inset-0" compact={compact} />
       ) : (
         <TemplateArt template={template} className="absolute inset-0" compact={compact} />
       )}
       {children}
+      {veil && <NsfwReveal state={veil} pill={pill} scrim={false} at={pillAt} />}
     </div>
   )
 }
+
+const NOT_NSFW: NsfwState = { nsfw: false, blur: false, reveal: () => {} }

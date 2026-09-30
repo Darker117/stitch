@@ -1,8 +1,11 @@
 // The live link to the PC: one WebSocket carrying every IPC call and event. It tries every known
 // address (Wi-Fi, Tailscale, the public "anywhere" address), follows the PC's encrypted relay when the
-// public address changes, and hops back to Wi-Fi when you get home.
+// public address changes, and hops back to Wi-Fi when you get home. Without the internet (`net.ts`) it keeps
+// the app on a Wi-Fi that has none, finds the PC on the local networks by broadcast, and joins the PC's own
+// Wi-Fi when that's the only way (by itself after a blip on it, else when the user taps Connect directly).
 import { create } from 'zustand'
-import { APP_VERSION, probe, relayLookup, routeOf, savePairing, type Pairing } from './pairing'
+import { findPc, followWifi, joinDirect, leaveDirect, netState, onNetChanged } from './net'
+import { APP_VERSION, DEFAULT_PORT, markDirect, probe, relayLookup, routeOf, savePairing, type Pairing, type Route } from './pairing'
 
 export type LinkState = 'idle' | 'connecting' | 'ready' | 'reconnecting' | 'unpaired'
 
@@ -13,7 +16,7 @@ interface LinkStore {
   endpoint: string | null
   /** Short host for display. */
   host: string | null
-  route: 'LAN' | 'Tailscale' | 'Internet'
+  route: Route
   pcName: string
   pcVersion?: string
   error?: string
@@ -21,6 +24,8 @@ interface LinkStore {
   failures: number
   /** When the link last dropped (ms), null while connected. */
   downSince: number | null
+  /** Joining the PC's own Wi-Fi right now. */
+  joining?: boolean
 }
 
 export const useLink = create<LinkStore>(() => ({ state: 'idle', pairing: null, endpoint: null, host: null, route: 'LAN', pcName: '', failures: 0, downSince: null }))
@@ -92,6 +97,10 @@ class Link {
   /** Closing on purpose to hop to a better route. */
   private switching = false
   private readyListeners = new Set<() => void>()
+  private localAt = 0
+  /** Joined the PC's Wi-Fi by itself during this outage already (it asks at most once per outage). */
+  private triedDirect = false
+  private offNet: (() => void) | null = null
 
   get ready(): boolean {
     return useLink.getState().state === 'ready'
@@ -100,12 +109,18 @@ class Link {
   start(pairing: Pairing): void {
     this.stopped = false
     this.attempt = 0
+    // A network came or went (Wi-Fi joined, internet lost): follow it and try again at once.
+    this.offNet ??= onNetChanged((s) => {
+      void followWifi(s).finally(() => this.kick())
+    })
     useLink.setState({ pairing, pcName: pairing.pcName, state: 'connecting', error: undefined, failures: 0, downSince: null })
     this.connect()
   }
 
   stop(): void {
     this.stopped = true
+    this.offNet?.()
+    this.offNet = null
     if (this.retryTimer) clearTimeout(this.retryTimer)
     this.retryTimer = null
     this.closeSocket()
@@ -180,6 +195,7 @@ class Link {
         pc?: { name: string; version: string }
         endpoints?: string[]
         rendezvous?: Pairing['rendezvous']
+        direct?: Pairing['direct']
       }
       try {
         msg = decode(String(ev.data)) as typeof msg
@@ -191,6 +207,7 @@ class Link {
           authed = true
           clearTimeout(openTimer)
           this.attempt = 0
+          this.triedDirect = false
           const cur = useLink.getState().pairing ?? p
           const next: Pairing = {
             ...cur,
@@ -198,6 +215,8 @@ class Link {
             mediaKey: msg.mediaKey ?? cur.mediaKey,
             pcName: msg.pc?.name ?? cur.pcName,
             rendezvous: msg.rendezvous ?? cur.rendezvous,
+            direct: msg.direct ?? cur.direct,
+            viaDirect: routeOf(endpoint) === 'Direct' || undefined,
             // Fresh list from the PC, plus whatever worked before (kept for fallback).
             endpoints: [...new Set([...(msg.endpoints ?? []), endpoint, ...cur.endpoints])].slice(0, 10)
           }
@@ -213,7 +232,7 @@ class Link {
         }
         case 'endpoints': {
           const cur = useLink.getState().pairing
-          if (cur && msg.endpoints) this.update({ ...cur, endpoints: [...new Set([...msg.endpoints, ...cur.endpoints])].slice(0, 10), rendezvous: msg.rendezvous ?? cur.rendezvous })
+          if (cur && msg.endpoints) this.update({ ...cur, endpoints: [...new Set([...msg.endpoints, ...cur.endpoints])].slice(0, 10), rendezvous: msg.rendezvous ?? cur.rendezvous, direct: msg.direct ?? cur.direct })
           break
         }
         case 'denied':
@@ -280,7 +299,10 @@ class Link {
     const round = Math.floor((this.attempt - 1) / Math.max(1, n))
     const delay = fullRound ? Math.min(8000, 600 * 2 ** Math.min(round, 4)) : 120
     useLink.setState({ state: 'reconnecting', failures: s.failures + 1, downSince: s.downSince ?? Date.now() })
-    if (fullRound) void this.followRelay()
+    if (fullRound) {
+      void this.followRelay()
+      void this.recoverLocal()
+    }
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null
       this.connect()
@@ -300,10 +322,82 @@ class Link {
     this.attempt = 0
   }
 
+  /**
+   * No address answered: look nearby. Keep the app on a Wi-Fi without internet, broadcast for the PC on the local
+   * networks (its address may have changed), and — when the last connection was over the PC's own Wi-Fi — join it again.
+   */
+  private async recoverLocal(): Promise<void> {
+    const p = useLink.getState().pairing
+    if (!p || p.pcId === 'dev' || Date.now() - this.localAt < 12_000) return
+    this.localAt = Date.now()
+    const net = await netState()
+    if (!net) return
+    await followWifi(net)
+    const found = await findPc(p.pcId)
+    const cur = useLink.getState().pairing
+    if (found.length && cur) {
+      const eps = found.map((f) => `http://${f.address}:${f.port}`)
+      for (const f of found) if (f.direct) markDirect(f.address)
+      this.update({ ...cur, endpoints: [...new Set([...eps, ...cur.endpoints])].slice(0, 10), lastEndpoint: eps[0] })
+      this.attempt = 0
+      return
+    }
+    if (cur?.viaDirect && cur.direct && !net.direct.joined && !this.triedDirect) {
+      this.triedDirect = true
+      await this.connectDirect().catch((err) => console.warn('[link] direct Wi-Fi:', err))
+    }
+  }
+
+  /** Join the PC's own Wi-Fi network (Android asks the user the first time) and connect over it. Throws with a reason. */
+  async connectDirect(): Promise<void> {
+    const p = useLink.getState().pairing
+    if (!p?.direct) throw new Error('Your PC hasn’t shared a direct Wi-Fi network yet — connect once over Wi-Fi or the internet, and check Settings → Phone on the PC.')
+    useLink.setState({ joining: true })
+    try {
+      const st = await joinDirect(p.direct.ssid, p.direct.pass)
+      // The PC is the network's gateway; its port is the one it answers the broadcast with.
+      const found = await findPc(p.pcId, 2500)
+      const at = found.find((f) => f.direct) ?? found[0]
+      const host = at?.address ?? st.direct.gateway
+      if (!host) throw new Error('Joined the PC’s Wi-Fi, but the PC didn’t answer on it.')
+      markDirect(host)
+      const port = at?.port ?? Number(new URL(p.lastEndpoint ?? p.endpoints[0] ?? `http://x:${DEFAULT_PORT}`).port || DEFAULT_PORT)
+      const endpoint = `http://${host}:${port}`
+      const cur = useLink.getState().pairing ?? p
+      this.update({ ...cur, endpoints: [...new Set([endpoint, ...cur.endpoints])].slice(0, 10), lastEndpoint: endpoint, viaDirect: true })
+      this.attempt = 0
+      if (useLink.getState().state === 'ready') {
+        if (this.ws) {
+          this.switching = true
+          this.ws.close()
+        }
+      } else {
+        if (this.retryTimer) clearTimeout(this.retryTimer)
+        this.retryTimer = null
+        if (!this.ws) this.connect()
+      }
+    } finally {
+      useLink.setState({ joining: false })
+    }
+  }
+
+  /** Stop using the PC's own Wi-Fi and go back to the phone's usual networks. */
+  async leaveDirect(): Promise<void> {
+    await leaveDirect()
+    const cur = useLink.getState().pairing
+    if (cur) this.update({ ...cur, viaDirect: undefined, lastEndpoint: cur.endpoints.find((e) => routeOf(e) !== 'Direct') ?? cur.lastEndpoint })
+    this.attempt = 0
+    if (this.ws) {
+      this.switching = true
+      this.ws.close()
+    } else this.kick()
+  }
+
   /** Connected over the internet but home again? Hop to the direct Wi-Fi route. */
   private async preferLocal(): Promise<void> {
     const s = useLink.getState()
-    if (s.state !== 'ready' || s.route === 'LAN' || !s.pairing) return
+    // On the PC's own Wi-Fi the app is bound to it: other routes can't be probed from here.
+    if (s.state !== 'ready' || s.route === 'LAN' || s.route === 'Direct' || !s.pairing) return
     const local = s.pairing.endpoints.filter((e) => routeOf(e) !== 'Internet' && e !== s.endpoint)
     if (!local.length) return
     const hit = await probe(local, s.pairing.pcId, 2000)

@@ -329,6 +329,29 @@ export interface RemoteStatus {
   anywhere: AnywhereStatus
   /** Every address a phone may use, best first (LAN, Tailscale, public). */
   endpoints: string[]
+  /** This PC's own Wi-Fi network for phones in the same place without a router or internet. */
+  direct?: DirectWifiStatus
+}
+
+export type DirectWifiMode = 'off' | 'auto' | 'on'
+
+export interface DirectWifiStatus {
+  mode: DirectWifiMode
+  /**
+   * off; starting; on (phones can join); radio-off (this PC's Wi-Fi is switched off); unavailable (no Wi-Fi adapter
+   * that can host a network, or not Windows); error.
+   */
+  state: 'off' | 'starting' | 'on' | 'radio-off' | 'unavailable' | 'error'
+  ssid: string
+  /** This PC's address on it, once phones can reach it. */
+  address?: string
+  /** Phones joined right now. */
+  clients: number
+  /** Whether this PC can reach the internet (what 'auto' follows). */
+  internet?: boolean
+  /** This PC's Wi-Fi radio (it must be on to host; the PC may stay wired to its router). */
+  radio?: 'on' | 'off' | 'none'
+  error?: string
 }
 
 export interface PairingInfo {
@@ -869,6 +892,10 @@ export interface IpcInvoke {
   'remote:revoke': [[deviceId: ID], void]
   /** Access from anywhere: off, a Cloudflare tunnel, Tailscale Funnel or your own address. */
   'remote:setAnywhere': [[mode: AnywhereMode, customUrl?: string], RemoteStatus]
+  /** Direct Wi-Fi for phones (off / auto / on). */
+  'remote:setDirect': [[mode: DirectWifiMode], RemoteStatus]
+  /** Switch this PC's Wi-Fi radio on (for direct Wi-Fi; asks Windows, which may refuse). */
+  'remote:wifiOn': [[], RemoteStatus]
   /** Phones: browse PC folders (no path = drives / home). */
   'remote:listDir': [[path?: string], RemoteDirListing]
   /** Phones: a PC path for saving an export (`<library>/exports/<name>`, made unique). */

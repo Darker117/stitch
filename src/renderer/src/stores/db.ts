@@ -81,6 +81,15 @@ export function useDoc<N extends CollectionName>(name: N, id: ID | undefined | n
   return useDbStore((s) => (id ? (s.data[name]?.[id] as CollectionMap[N] | undefined) : undefined))
 }
 
+/**
+ * A value derived from the cache (collections by id; unloaded ones are undefined — load them with
+ * `loadCollection`). The component re-renders only when the selected value changes, so return primitives or
+ * memoized objects.
+ */
+export function useDbSelect<T>(select: (data: { [N in CollectionName]?: Record<ID, CollectionMap[N]> }) => T): T {
+  return useDbStore((s) => select(s.data as { [N in CollectionName]?: Record<ID, CollectionMap[N]> }))
+}
+
 function setLocal(name: CollectionName, id: ID, doc: unknown | null): void {
   useDbStore.setState((s) => {
     const cur = { ...(s.data[name] ?? {}) }

@@ -226,7 +226,7 @@ async function importCard(src: map.Source, opts: ChubImportOptions): Promise<Chu
     }
     const book: CharacterBook = { ...(card.data.character_book ?? { entries: [] }), name: card.data.character_book?.name || `${name}’s lorebook`, entries: [...(card.data.character_book?.entries ?? []), ...(src.linked ?? []).flatMap((l) => l.book.entries)] }
     const cover = await map.savePicture(src.image, `${name} lorebook`)
-    const r = map.scenarioFromBook(book, { chub: src.chub, file: src.file, coverAssetId: cover })
+    const r = map.scenarioFromBook(book, { chub: src.chub, file: src.file, coverAssetId: cover, nsfw: opts.nsfw ?? map.nsfwStory(src.chub, card.data.tags) })
     return { scenarioId: r.scenario.id, cardIds: r.scenario.cards.map((c) => c.id), notes: r.notes }
   }
   if (into && opts.as !== 'adventure') {
@@ -251,12 +251,12 @@ async function importCard(src: map.Source, opts: ChubImportOptions): Promise<Chu
   }
   if (opts.as === 'both') {
     const made = await map.characterFromCard(src, { withStory: true })
-    const s = map.scenarioFromCard(src, { greeting: opts.greeting, coverAssetId: made.character.referenceAssetId, characterId: made.character.id })
+    const s = map.scenarioFromCard(src, { greeting: opts.greeting, coverAssetId: made.character.referenceAssetId, characterId: made.character.id, nsfw: opts.nsfw })
     map.persistScenario(s)
     return { characterId: made.character.id, scenarioId: s.scenario.id, cardIds: s.scenario.cards.map((c) => c.id), notes: [...made.notes, ...s.notes] }
   }
   const cover = await map.savePicture(src.image, `${card.data.name || name} cover`)
-  const s = map.scenarioFromCard(src, { greeting: opts.as === 'adventure' ? (opts.greeting ?? 0) : opts.greeting, coverAssetId: cover })
+  const s = map.scenarioFromCard(src, { greeting: opts.as === 'adventure' ? (opts.greeting ?? 0) : opts.greeting, coverAssetId: cover, nsfw: opts.nsfw })
   map.persistScenario(s)
   if (opts.as === 'adventure') {
     const adv = map.adventureFromScenario(s.scenario)
@@ -277,7 +277,7 @@ async function importBook(book: CharacterBook, src: { chub?: ChubItem; file?: st
     return { ...into, cardIds: r.cardIds, notes: [...notes, `${r.cardIds.length} story card${r.cardIds.length === 1 ? '' : 's'} added from “${book.name || src.chub?.name || 'the lorebook'}”.`, ...r.notes] }
   }
   const cover = await map.savePicture(src.image, `${book.name || src.chub?.name || 'Lorebook'} cover`)
-  const r = map.scenarioFromBook(book, { chub: src.chub, file: src.file, coverAssetId: cover })
+  const r = map.scenarioFromBook(book, { chub: src.chub, file: src.file, coverAssetId: cover, nsfw: opts.nsfw })
   return { scenarioId: r.scenario.id, cardIds: r.scenario.cards.map((c) => c.id), notes: [...notes, ...r.notes] }
 }
 
@@ -309,6 +309,7 @@ async function importParsed(parsed: ParsedFile, opts: ChubImportOptions, file: s
   if (parsed.kind === 'preset' && parsed.preset) return importPreset(parsed.preset, { file }, opts)
   if (parsed.kind === 'chat' && parsed.chat) {
     const adv = adventureFromLines(parsed.name, parsed.chat.lines, undefined, { file, importedAt: Date.now() })
+    if (opts.nsfw) adv.nsfw = true
     db('adventures').put(adv)
     return { adventureId: adv.id, notes: [`${adv.actions.length} messages became the adventure’s story so far.`, 'A chat file has no character card: add their card to the adventure for the full story setup.'] }
   }
@@ -348,7 +349,7 @@ async function importFromChub(kind: ChubKind, fullPath: string, opts: ChubImport
           const item = api.itemFromNode(cnode, 'character')
           const image = await api.downloadPicture(cnode, 'character')
           const cover = await map.savePicture(image ?? undefined, `${item.name} cover`)
-          const s = map.scenarioFromCard({ card, chub: item, image: image ?? undefined }, { greeting: 0, coverAssetId: cover })
+          const s = map.scenarioFromCard({ card, chub: item, image: image ?? undefined }, { greeting: 0, coverAssetId: cover, nsfw: opts.nsfw ?? (det.item.nsfw || undefined) })
           map.persistScenario(s)
           scenario = s.scenario
           link = { ...link, card, base: s.scenario.chub?.base, entries: s.scenario.chub?.entries }
@@ -360,6 +361,7 @@ async function importFromChub(kind: ChubKind, fullPath: string, opts: ChubImport
       }
     }
     const adv = adventureFromLines(det.item.name, lines, scenario, link)
+    if (opts.nsfw ?? (det.item.nsfw || scenario?.nsfw)) adv.nsfw = true
     db('adventures').put(adv)
     return { adventureId: adv.id, scenarioId: scenario?.id, notes: [`${adv.actions.length} messages became the adventure’s story so far (other swipes are kept as alternates).`, ...notes] }
   }

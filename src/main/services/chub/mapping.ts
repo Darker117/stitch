@@ -9,7 +9,7 @@
 // The original card rides along (`ChubLink`) so export / upload write back exactly what wasn't edited in Stitch.
 import { nanoid } from 'nanoid'
 import type { Adventure, AdventureSettings, Character, ID, PlotComponents, Scenario, StoryAction, StoryCard, StoryCardType } from '@shared/types'
-import type { CharacterBook, CharacterBookEntry, ChubItem, ChubLink, StoryCardLore, StoryPreset, TavernCard, TavernCardData } from '@shared/chub'
+import { isNsfwTagName, type CharacterBook, type CharacterBookEntry, type ChubItem, type ChubLink, type StoryCardLore, type StoryPreset, type TavernCard, type TavernCardData } from '@shared/chub'
 import { fillChar, fillUser, presetSettings } from '@shared/tavern'
 import { getSettings } from '../../settings'
 import { db } from '../../store'
@@ -285,6 +285,11 @@ export interface Source {
   linked?: { item: ChubItem; book: CharacterBook }[]
 }
 
+/** Is a story from this item NSFW? The user's choice when given, else Chub's flag or the tags (the UI's red-tag rule). */
+export function nsfwStory(chub: ChubItem | undefined, tags: string[], chosen?: boolean): boolean {
+  return chosen ?? (!!chub?.nsfw || [...(chub?.tags ?? []), ...tags].some(isNsfwTagName))
+}
+
 function linkOf(src: Source, base: Record<string, string>, entries?: Record<string, CharacterBookEntry>): ChubLink {
   return {
     fullPath: src.chub?.fullPath,
@@ -342,7 +347,7 @@ export async function characterFromCard(src: Source, opts: { pictureId?: ID; wit
 }
 
 /** A scenario (plus multiple-choice children for several greetings) from a card. */
-export function scenarioFromCard(src: Source, opts: { greeting?: number; coverAssetId?: ID; characterId?: ID }): { scenario: Scenario; children: Scenario[]; notes: string[] } {
+export function scenarioFromCard(src: Source, opts: { greeting?: number; coverAssetId?: ID; characterId?: ID; /** The user's NSFW choice (unset = from the item / tags). */ nsfw?: boolean }): { scenario: Scenario; children: Scenario[]; notes: string[] } {
   const card = normalizeCard(src.card)
   const d = card.data
   const name = charName(d)
@@ -389,7 +394,8 @@ export function scenarioFromCard(src: Source, opts: { greeting?: number; coverAs
     openingType: multiple ? 'multipleChoice' : 'story',
     opening: multiple ? 'Choose how the story begins:' : (greetings[pick ?? 0] ?? ''),
     plot,
-    cards
+    cards,
+    ...(nsfwStory(src.chub, d.tags, opts.nsfw) ? { nsfw: true } : {})
   })
   const children = multiple
     ? greetings.map((g, i) => newScenario({ parentId: scenario.id, title: openingTitle(g, i), openingType: 'story', opening: g, plot: emptyPlot() }))
@@ -438,11 +444,11 @@ function readable(parts: string[]): string {
 }
 
 /** A scenario that only holds a lorebook's cards (a lorebook imported without a story to add it to). */
-export function scenarioFromBook(book: CharacterBook, src: { chub?: ChubItem; file?: string; coverAssetId?: ID }): { scenario: Scenario; notes: string[] } {
+export function scenarioFromBook(book: CharacterBook, src: { chub?: ChubItem; file?: string; coverAssetId?: ID; nsfw?: boolean }): { scenario: Scenario; notes: string[] } {
   const title = (src.chub?.name || book.name || 'Lorebook').trim()
   const { cards, entries } = cardsFromBook(book, '{{char}}')
   const about = readable([src.chub?.tagline ?? '', markdownText(book.description ?? '')])
-  const scenario = newScenario({ title, description: about, tags: storyTags(src.chub?.tags ?? []), coverAssetId: src.coverAssetId, cards, plot: emptyPlot() })
+  const scenario = newScenario({ title, description: about, tags: storyTags(src.chub?.tags ?? []), coverAssetId: src.coverAssetId, cards, plot: emptyPlot(), ...(nsfwStory(src.chub, [], src.nsfw) ? { nsfw: true } : {}) })
   scenario.chub = { fullPath: src.chub?.fullPath, id: src.chub?.id || undefined, kind: src.chub ? 'lorebook' : undefined, file: src.file, book, entries, base: { title, description: about }, importedAt: now() }
   db('scenarios').put(scenario)
   return { scenario, notes: [`${cards.length} lorebook entr${cards.length === 1 ? 'y' : 'ies'} became story cards in a new scenario — write its opening, or add the cards to a story you play.`] }
@@ -569,6 +575,7 @@ export function adventureFromScenario(s: Scenario, lines?: (ChatLine & { alterna
     memories: [],
     player: { name: player, as: 'persona', persona: settings.persona?.personality?.trim() || undefined, choices: {} },
     settings: defaultAdventureSettings(),
+    ...(s.nsfw ? { nsfw: true } : {}),
     ...(chub ? { chub } : {})
   }
 }

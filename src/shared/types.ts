@@ -92,6 +92,8 @@ export interface AppSettings {
   onboardingDone: boolean
   /** Civitai browsing preferences (the API key itself lives in encrypted secrets under id "civitai"). */
   civitai: { hideNsfw: boolean }
+  /** Stories: `nsfwThumbs` = how pictures of stories tagged NSFW look in lists and grids (unset = 'blur'; inside the story they always show). */
+  stories?: { nsfwThumbs?: 'blur' | 'show' }
   /** App updates from GitHub Releases. */
   updates: { autoDownload: boolean }
   /** Phone remote: the Stitch Android app connects over the LAN (or Tailscale) on this port. */
@@ -102,6 +104,12 @@ export interface AppSettings {
     background?: boolean
     /** Access from anywhere: a public HTTPS address for the phone remote. */
     anywhere?: { mode: 'off' | 'cloudflare' | 'tailscale' | 'custom'; customUrl?: string }
+    /**
+     * Direct Wi-Fi: this PC hosts its own Wi-Fi network for phones in the same place when there's no router or
+     * internet between them (`remote/direct.ts`). 'auto' (default) = while this PC has no internet; 'on' = always
+     * while phones are allowed; 'off'.
+     */
+    direct?: 'off' | 'auto' | 'on'
   }
   /** Web search for text models: the bundled SearXNG behind the web_search / open_page tools. */
   web: {
@@ -711,6 +719,8 @@ export interface Scenario {
   cards: StoryCard[]
   /** Legacy — no longer edited; kept so older scenarios still load. */
   contentRating?: 'everyone' | 'teen' | 'mature' | 'unrated'
+  /** Tagged NSFW by the user (or a Chub import marked NSFW): its pictures follow `settings.stories.nsfwThumbs` in lists (`components/nsfw.tsx`). Branches follow their root. */
+  nsfw?: boolean
   template?: string
   /** Master switch for this scenario's scripts (Details → Scripts Enabled). */
   scriptsEnabled?: boolean
@@ -971,6 +981,8 @@ export interface Adventure {
   player: { name: string; as?: 'persona' | 'character' | 'story'; characterId?: ID; persona?: string; appearance?: string; choices: Record<string, string> }
   settings: AdventureSettings
   contentRating?: Scenario['contentRating']
+  /** Tagged NSFW (copied from the scenario when it starts; unset = the scenario's tag). */
+  nsfw?: boolean
   /**
    * Scripts for this adventure, in run order. Entries with `fromScenario` were
    * copied from the scenario: they can be disabled here but not removed.

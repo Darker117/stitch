@@ -1,13 +1,14 @@
 // The PC link, visible: a status pill in the top bar, a detail sheet, and a reconnect banner.
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { CloudOff, Globe, Laptop, Link2Off, RefreshCw, ScanLine, Smartphone, Unplug, X } from 'lucide-react'
+import { CloudOff, Globe, Laptop, Link2Off, RadioTower, RefreshCw, ScanLine, Smartphone, Unplug, WifiOff, X } from 'lucide-react'
 import { cn, timeAgo } from '@/lib/utils'
 import { spring, springSnappy } from '@/lib/motion'
 import { Button } from '@/components/ui/button'
 import { Loader, StatusDot } from '@/components/ui/misc'
 import { invoke } from '@/lib/api'
 import { link, useLink } from '@mobile/bridge/connection'
+import { netAvailable } from '@mobile/bridge/net'
 import { clearPairing, routeOf } from '@mobile/bridge/pairing'
 import { useOfflineMode } from '@mobile/offline/state'
 import { reopen } from '@mobile/offline/sync'
@@ -132,6 +133,45 @@ function OfflineInfo({ onClose }: { onClose: () => void }): React.JSX.Element | 
   )
 }
 
+/**
+ * The PC's own Wi-Fi (no router or internet in common): join it from here, or leave it for the usual networks. The PC
+ * hosts it while it has no internet (Settings → Phone on the PC).
+ */
+function DirectButton(): React.JSX.Element | null {
+  const s = useLink()
+  const [error, setError] = useState<string>()
+  if (!s.pairing?.direct || !netAvailable()) return null
+  const on = s.state === 'ready' && s.route === 'Direct'
+  return (
+    <>
+      <Button
+        size="lg"
+        variant={on ? 'ghost' : 'secondary'}
+        icon={on ? <WifiOff className="size-4" /> : <RadioTower className="size-4" />}
+        loading={!!s.joining}
+        onClick={async () => {
+          tap()
+          setError(undefined)
+          try {
+            await (on ? link.leaveDirect() : link.connectDirect())
+          } catch (err) {
+            setError(err instanceof Error ? err.message : String(err))
+          }
+        }}
+      >
+        {on ? 'Leave the PC’s Wi-Fi' : `Connect directly to ${s.pcName || 'your PC'}`}
+      </Button>
+      <AnimatePresence>
+        {error && (
+          <motion.p initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} className="overflow-hidden text-[12px] text-danger">
+            {error}
+          </motion.p>
+        )}
+      </AnimatePresence>
+    </>
+  )
+}
+
 export function LinkSheet({ open, onClose }: { open: boolean; onClose: () => void }): React.JSX.Element {
   const s = useLink()
   const [confirm, setConfirm] = useState(false)
@@ -150,7 +190,7 @@ export function LinkSheet({ open, onClose }: { open: boolean; onClose: () => voi
             <div className="truncate text-[16px] font-semibold">{s.pcName || 'Your PC'}</div>
             <div className="flex items-center gap-1.5 text-[12px] text-fg-2">
               <StatusDot state={ready ? 'online' : 'warn'} />
-              {ready ? `Connected over ${s.route === 'LAN' ? 'Wi-Fi' : s.route === 'Tailscale' ? 'Tailscale' : 'the internet'} · ${s.host}` : s.state === 'unpaired' ? 'Not paired' : `Looking for your PC… ${s.host ?? ''}`}
+              {ready ? `${s.route === 'Direct' ? 'Connected straight to its Wi-Fi' : `Connected over ${s.route === 'LAN' ? 'Wi-Fi' : s.route === 'Tailscale' ? 'Tailscale' : 'the internet'}`} · ${s.host}` : s.state === 'unpaired' ? 'Not paired' : `Looking for your PC… ${s.host ?? ''}`}
             </div>
           </div>
         </div>
@@ -170,6 +210,7 @@ export function LinkSheet({ open, onClose }: { open: boolean; onClose: () => voi
           <Button size="lg" icon={<RefreshCw className="size-4" />} onClick={() => link.kick()}>
             Reconnect
           </Button>
+          <DirectButton />
           <AnimatePresence mode="wait" initial={false}>
             {!confirm ? (
               <motion.div key="a" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>

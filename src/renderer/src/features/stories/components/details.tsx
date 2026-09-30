@@ -6,7 +6,10 @@ import { Download, FileJson, FileText, Plus, Upload, X } from 'lucide-react'
 import { Button, IconButton } from '@/components/ui/button'
 import { Input, Textarea } from '@/components/ui/input'
 import { Field } from '@/components/ui/misc'
+import { SwitchRow } from '@/components/ui/controls'
+import { storyNsfw, useNsfwMode } from '@/components/nsfw'
 import { cn } from '@/lib/utils'
+import { useDoc } from '@/stores/db'
 import { ease, spring } from '@/lib/motion'
 import { DEFAULT_INSTRUCTIONS, LIMITS } from '../engine/defaults'
 import type { StoryInfo } from '../engine/ai'
@@ -97,6 +100,22 @@ export function TokenMeter({ plot, extra }: { plot: StoryDoc['plot']; extra?: { 
   )
 }
 
+/** The story's NSFW tag: its pictures blur in lists elsewhere (never here). An adventure without its own follows its scenario. */
+function NsfwSwitch({ doc, change, collection }: { doc: StoryDoc; change: StoryChange; collection: 'scenarios' | 'adventures' }): React.JSX.Element {
+  const stored = useDoc(collection, doc.id)
+  const mode = useNsfwMode()
+  const kind = collection === 'scenarios' ? 'scenario' : 'adventure'
+  const on = stored ? storyNsfw(kind, { ...stored, nsfw: doc.nsfw }) : !!doc.nsfw
+  return (
+    <SwitchRow
+      label="NSFW"
+      help={`${mode === 'blur' ? 'Its pictures blur' : 'Its pictures get an NSFW badge'} in your lists — Stories, Assets, pickers (Settings → General → Stories). In the story itself they always show.`}
+      checked={on}
+      onChange={(nsfw) => change({ nsfw })}
+    />
+  )
+}
+
 export function StoryDetails({
   doc,
   change,
@@ -126,6 +145,7 @@ export function StoryDetails({
         <Textarea value={doc.description} onChange={(e) => change({ description: e.target.value })} minRows={3} maxRows={12} placeholder="What is this story about? Shown on the story card." />
       </Field>
       <TagsField tags={doc.tags} onChange={(tags) => change({ tags })} />
+      <NsfwSwitch doc={doc} change={change} collection={collection} />
       <TokenMeter plot={doc.plot} />
       {extra}
       {collection === 'scenarios' && <ScenarioScripts scenarioId={doc.id} />}

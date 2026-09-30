@@ -1,7 +1,7 @@
 // First run and "can't reach the PC": pair by QR code or 6-digit code, retry, tips.
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowLeft, Cpu, KeyRound, Laptop, QrCode, RefreshCw, ScanLine, Wifi } from 'lucide-react'
+import { ArrowLeft, Cpu, KeyRound, Laptop, QrCode, RadioTower, RefreshCw, ScanLine, Wifi } from 'lucide-react'
 import { Capacitor } from '@capacitor/core'
 import { Background } from '@/components/shell/background'
 import { LogoMark, Wordmark } from '@/components/shell/logo'
@@ -11,7 +11,8 @@ import { Loader, StatusDot } from '@/components/ui/misc'
 import { ease, rise, spring, stagger } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 import { link, useLink } from '@mobile/bridge/connection'
-import { clearPairing, pair, parseAddress, parseQr, probe, type Pairing } from '@mobile/bridge/pairing'
+import { findPc, joinDirect, netAvailable } from '@mobile/bridge/net'
+import { clearPairing, DEFAULT_PORT, markDirect, pair, parseAddress, parseQr, probe, type Pairing } from '@mobile/bridge/pairing'
 import { StitchDevice } from '@mobile/device/plugin'
 import { success, tap, thud } from '@mobile/shell/haptics'
 
@@ -40,9 +41,21 @@ async function scanQr(): Promise<string | null> {
 export async function pairFromQr(text: string): Promise<Pairing> {
   const qr = parseQr(text)
   if (!qr) throw new Error("That QR code isn't from Stitch.")
-  const found = await probe(qr.e, qr.id)
+  const direct = qr.w ? { ssid: qr.w[0], pass: qr.w[1] } : undefined
+  let found = await probe(qr.e, qr.id)
+  // No shared network: join the PC's own Wi-Fi when it hosts one (Android asks first), and pair over it.
+  if (!found && direct && netAvailable()) {
+    const st = await joinDirect(direct.ssid, direct.pass)
+    const near = (await findPc(qr.id, 2500)).find((f) => f.direct)
+    const host = near?.address ?? st.direct.gateway
+    if (host) {
+      markDirect(host)
+      const port = near?.port ?? Number(new URL(qr.e[0] ?? `http://x:${DEFAULT_PORT}`).port || DEFAULT_PORT)
+      found = await probe([`http://${host}:${port}`], qr.id)
+    }
+  }
   if (!found) throw new Error(`Can't reach ${qr.n}. Join the same Wi-Fi as the PC, or turn on “Access from anywhere” in Stitch on the PC (Settings → Phone).`)
-  return pair(found.endpoint, { secret: qr.s }, await deviceName(), qr.r ? { topic: qr.r[0], key: qr.r[1] } : undefined)
+  return pair(found.endpoint, { secret: qr.s }, await deviceName(), qr.r ? { topic: qr.r[0], key: qr.r[1] } : undefined, direct)
 }
 
 function CodeInput({ value, onChange }: { value: string; onChange: (v: string) => void }): React.JSX.Element {
@@ -155,7 +168,9 @@ export function ConnectScreen({ offline, onPaired, onStudio }: { offline?: boole
           </motion.h1>
           <motion.p variants={rise} className="mt-2 max-w-[320px] text-[13.5px] leading-relaxed text-fg-2">
             {offline
-              ? 'Stitch keeps trying. Check that the PC is awake, Stitch is open, and the phone is on the same Wi-Fi (or Tailscale).'
+              ? link$.pairing?.direct
+                ? 'Stitch keeps trying. Check that the PC is awake and Stitch is open. No Wi-Fi or internet in common? Connect straight to the PC’s own Wi-Fi.'
+                : 'Stitch keeps trying. Check that the PC is awake, Stitch is open, and the phone is on the same Wi-Fi (or Tailscale).'
               : 'Pair with Stitch on your PC. Stories, characters and generations run on your GPUs — this phone is the remote.'}
           </motion.p>
         </motion.div>
@@ -179,6 +194,25 @@ export function ConnectScreen({ offline, onPaired, onStudio }: { offline?: boole
                 <Button size="lg" variant="primary" icon={<RefreshCw className="size-4" />} onClick={() => link.kick()}>
                   Try again now
                 </Button>
+                {link$.pairing?.direct && netAvailable() && (
+                  <Button
+                    size="lg"
+                    icon={<RadioTower className="size-4" />}
+                    loading={!!link$.joining}
+                    onClick={async () => {
+                      tap()
+                      setError(undefined)
+                      try {
+                        await link.connectDirect()
+                      } catch (err) {
+                        thud()
+                        setError(err instanceof Error ? err.message : String(err))
+                      }
+                    }}
+                  >
+                    Connect directly to {link$.pcName || 'your PC'}
+                  </Button>
+                )}
                 <Button
                   size="lg"
                   variant="ghost"

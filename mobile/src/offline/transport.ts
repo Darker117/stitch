@@ -32,7 +32,7 @@ export function mergeDeep<T>(base: T, patch: unknown): T {
 }
 
 /** Settings a phone can change without its PC (they apply here, and reach the PC on the next sync). */
-const PHONE_SETTINGS = new Set(['theme', 'userName', 'persona', 'defaultLlm', 'defaultVoice', 'web', 'onboardingDone', 'civitai'])
+const PHONE_SETTINGS = new Set(['theme', 'userName', 'persona', 'defaultLlm', 'defaultVoice', 'web', 'onboardingDone', 'civitai', 'stories'])
 
 export function offlineSettings(): AppSettings | null {
   const base = mirror.settings

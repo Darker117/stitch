@@ -24,6 +24,8 @@ interface RemoteFile {
   devices: StoredDevice[]
   /** Private relay topic + key where the PC posts its current public address (Access from anywhere). */
   rendezvous?: { topic: string; key: string }
+  /** This PC's own Wi-Fi network for phones when there's no router or internet (`direct.ts`). */
+  direct?: { ssid: string; pass: string }
 }
 
 const file = (): string => join(dataDir(), 'remote.json')
@@ -53,6 +55,19 @@ export const hashToken = (token: string): string => createHash('sha256').update(
 
 export function pcId(): string {
   return load().pcId
+}
+
+/** Name and password of this PC's direct Wi-Fi network, made once (phones learn them when they pair or connect). */
+export function directCredentials(name: string): { ssid: string; pass: string } {
+  const s = load()
+  if (!s.direct) {
+    const tag = name.replace(/[^A-Za-z0-9-]+/g, '').slice(0, 14) || 'PC'
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
+    const pass = [...randomBytes(16)].map((b) => alphabet[b % alphabet.length]).join('')
+    s.direct = { ssid: `Stitch-${tag}-${randomBytes(2).toString('hex')}`, pass }
+    save()
+  }
+  return s.direct
 }
 
 export function rendezvous(): { topic: string; key: string } {

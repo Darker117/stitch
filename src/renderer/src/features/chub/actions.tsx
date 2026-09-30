@@ -17,6 +17,7 @@ import { cn, pluralize, timeAgo } from '@/lib/utils'
 import { spring } from '@/lib/motion'
 import { db, loadCollection } from '@/stores/db'
 import { toast, useToasts } from '@/stores/toast'
+import { useStoryNsfw } from '@/components/nsfw'
 import { CoverArt } from '../stories/components/art'
 import { startAdventure } from '../stories/engine/adventure'
 import { useAdventures, useScenarios } from '../stories/hooks'
@@ -48,9 +49,9 @@ async function scenarioDoc(id: ID): Promise<Scenario | undefined> {
 }
 
 /** A new story from a card; `play` starts an adventure right away, otherwise the scenario editor opens. */
-export async function newStoryFrom(src: ChubSrc, opts: { both: boolean; greeting?: number; play: boolean }, navigate: NavigateFunction): Promise<boolean> {
+export async function newStoryFrom(src: ChubSrc, opts: { both: boolean; greeting?: number; play: boolean; /** Tag it NSFW (unset = as Chub / the card marks it). */ nsfw?: boolean }, navigate: NavigateFunction): Promise<boolean> {
   try {
-    const r = await runImport(src, { as: opts.both ? 'both' : 'scenario', greeting: opts.greeting })
+    const r = await runImport(src, { as: opts.both ? 'both' : 'scenario', greeting: opts.greeting, nsfw: opts.nsfw })
     if (!r.scenarioId) throw new Error(notesText(r) ?? 'Chub sent nothing Stitch could build a story from.')
     const s = await scenarioDoc(r.scenarioId)
     if (!s) throw new Error('The new scenario did not arrive.')
@@ -156,7 +157,8 @@ export function defaultWhat(item: ChubItem): AddWhat {
 
 // ─── Add to a story ──────────────────────────────────────────────────────────
 
-function StoryRow({ cover, template, title, meta, active, onClick }: { cover?: ID; template?: string; title: string; meta: string; active: boolean; onClick: () => void }): React.JSX.Element {
+function StoryRow({ story, cover, template, title, meta, active, onClick }: { story: StoryTarget; cover?: ID; template?: string; title: string; meta: string; active: boolean; onClick: () => void }): React.JSX.Element {
+  const nsfw = useStoryNsfw(story.kind, story.id)
   return (
     <motion.button
       whileTap={{ scale: 0.99 }}
@@ -164,7 +166,7 @@ function StoryRow({ cover, template, title, meta, active, onClick }: { cover?: I
       aria-pressed={active}
       className={cn('flex w-full items-center gap-3 rounded-xl border p-2 text-left transition-colors duration-200', active ? 'border-[color-mix(in_oklab,var(--accent)_45%,transparent)] bg-[color-mix(in_oklab,var(--accent)_9%,transparent)]' : 'border-line bg-white/[0.03] hover:bg-white/[0.06]')}
     >
-      <CoverArt coverAssetId={cover} template={template} title={title} compact className="h-11 w-[70px] shrink-0 rounded-lg ring-1 ring-line" />
+      <CoverArt coverAssetId={cover} template={template} title={title} compact nsfw={nsfw} pill={false} className="h-11 w-[70px] shrink-0 rounded-lg ring-1 ring-line" />
       <div className="min-w-0 flex-1">
         <div className="truncate font-serif text-[14px] font-semibold">{title || 'Untitled'}</div>
         <div className="truncate text-[11.5px] text-fg-3">{meta}</div>
@@ -246,14 +248,14 @@ export function AddToStoryDialog({ open, onClose, src, onAdded, cardsOnly }: { o
           {tab === 'adventure' &&
             (advList.length ? (
               advList.map((a) => (
-                <StoryRow key={a.id} cover={a.coverAssetId ?? (a.scenarioId ? db.get('scenarios', a.scenarioId)?.coverAssetId : undefined)} title={a.title} meta={advMeta(a)} active={picked?.id === a.id} onClick={() => setPicked({ kind: 'adventure', id: a.id, title: a.title })} />
+                <StoryRow key={a.id} story={{ kind: 'adventure', id: a.id, title: a.title }} cover={a.coverAssetId ?? (a.scenarioId ? db.get('scenarios', a.scenarioId)?.coverAssetId : undefined)} title={a.title} meta={advMeta(a)} active={picked?.id === a.id} onClick={() => setPicked({ kind: 'adventure', id: a.id, title: a.title })} />
               ))
             ) : (
               <EmptyState className="py-8" icon={<Play />} title={adventures.length ? 'No stories match' : 'Nothing being played'} body={adventures.length ? undefined : 'Start a story first — or add it to a scenario.'} />
             ))}
           {tab === 'scenario' &&
             (scList.length ? (
-              scList.map((s) => <StoryRow key={s.id} cover={s.coverAssetId} template={s.template} title={s.title} meta={scMeta(s)} active={picked?.id === s.id} onClick={() => setPicked({ kind: 'scenario', id: s.id, title: s.title })} />)
+              scList.map((s) => <StoryRow key={s.id} story={{ kind: 'scenario', id: s.id, title: s.title }} cover={s.coverAssetId} template={s.template} title={s.title} meta={scMeta(s)} active={picked?.id === s.id} onClick={() => setPicked({ kind: 'scenario', id: s.id, title: s.title })} />)
             ) : (
               <EmptyState className="py-8" icon={<BookOpen />} title={scenarios.length ? 'No scenarios match' : 'No scenarios yet'} />
             ))}
@@ -283,17 +285,19 @@ export function NewStoryDialog({ open, onClose, src, details }: { open: boolean;
   /** -1 = all greetings as the opening's choices (picked when the adventure starts). */
   const [greeting, setGreeting] = useState(0)
   const [both, setBoth] = useState(true)
+  const [nsfw, setNsfw] = useState(false)
   const [busy, setBusy] = useState<'play' | 'edit' | null>(null)
   useEffect(() => {
     if (!open) return
     setGreeting(0)
     setBoth(item?.kind === 'character')
+    setNsfw(!!item?.nsfw)
     setBusy(null)
-  }, [open, item?.kind])
+  }, [open, item?.kind, item?.nsfw])
   const go = async (play: boolean): Promise<void> => {
     if (!src) return
     setBusy(play ? 'play' : 'edit')
-    const ok = await newStoryFrom(src, { both: both && item?.kind === 'character', greeting: greetings.length && greeting >= 0 ? greeting : undefined, play }, navigate)
+    const ok = await newStoryFrom(src, { both: both && item?.kind === 'character', greeting: greetings.length && greeting >= 0 ? greeting : undefined, play, nsfw }, navigate)
     setBusy(null)
     if (ok) onClose()
   }
@@ -356,11 +360,12 @@ export function NewStoryDialog({ open, onClose, src, details }: { open: boolean;
             })}
           </div>
         )}
-        {item?.kind === 'character' && (
-          <div className="rounded-xl border border-line bg-white/[0.025] p-3">
+        <div className="flex flex-col gap-3 rounded-xl border border-line bg-white/[0.025] p-3">
+          {item?.kind === 'character' && (
             <SwitchRow label={`Save ${item.name} as a character too`} help="Their avatar becomes the reference, so stills and clips keep their face. Otherwise they live only in the story’s cards." checked={both} onChange={setBoth} />
-          </div>
-        )}
+          )}
+          <SwitchRow label="NSFW" help={item?.nsfw ? 'It’s marked NSFW, so the story is tagged: its pictures blur in your lists (Settings → General → Stories).' : 'Tag the story NSFW to blur its pictures in your lists (Settings → General → Stories).'} checked={nsfw} onChange={setNsfw} />
+        </div>
       </div>
     </Dialog>
   )

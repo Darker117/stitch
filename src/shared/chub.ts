@@ -234,6 +234,8 @@ export interface ChubImportOptions {
   adventureId?: ID
   /** Which greeting opens the story (0 = first_mes). */
   greeting?: number
+  /** Tag the new scenario / adventure NSFW (unset = when the Chub item or the card's tags mark it NSFW). */
+  nsfw?: boolean
 }
 
 export interface ChubImportResult {

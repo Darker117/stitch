@@ -9,6 +9,7 @@ import { characterRefs } from '@/lib/characters'
 import { cn } from '@/lib/utils'
 import { spring } from '@/lib/motion'
 import { AssetThumb } from '@/components/media'
+import { NsfwBlur, useStoryNsfw, type NsfwState } from '@/components/nsfw'
 import { Button, IconButton } from '@/components/ui/button'
 import { useDoc } from '@/stores/db'
 import { aspectOf, isVoiceStack, STACK_KIND_NAME, visual, type Stack, type StackKind } from './stacks'
@@ -68,16 +69,31 @@ function mediaIcon(stack: Stack): LucideIcon {
   return Layers
 }
 
+/** What showing a blurred NSFW stack reveals: its cover, the cards behind it and its avatar together. */
+export const stackNsfwKey = (stack: Pick<Stack, 'key'>): string => `stack:${stack.key}`
+
+/** A story stack's NSFW state (only stories carry the tag; everything in the stack was made there). */
+export function useStackNsfw(stack: Stack): NsfwState {
+  return useStoryNsfw(stack.story?.type, stack.story?.id, stackNsfwKey(stack))
+}
+
 /** A stack's face: the character's sheet front / reference, the story's cover, else a glyph for where it's from. */
 export function StackAvatar({ stack, className }: { stack: Stack; className?: string }): React.JSX.Element {
   const face = useDoc('assets', stack.character ? characterRefs(stack.character, 1)[0] : stack.story?.coverAssetId)
   const src = face && face.kind !== 'audio' ? thumbUrl(face.kind === 'video' ? face.thumbPath : face.path, 120) : ''
+  const nsfw = useStackNsfw(stack)
   const Icon = KIND_ICON[stack.kind]
   // People are round; places things were made in (a story, a chat, a timeline…) are tiles.
   const round = stack.kind === 'character' || stack.kind === 'flow'
   return (
     <span className={cn('relative grid shrink-0 place-items-center overflow-hidden bg-grad ring-1 ring-white/25', round ? 'rounded-full' : 'rounded-[30%]', className)}>
-      {src ? <img src={src} alt="" draggable={false} className="absolute inset-0 size-full object-cover" /> : <Icon className={cn('text-white', round ? 'size-[55%]' : 'size-[52%]')} />}
+      {src ? (
+        <NsfwBlur state={nsfw} className="absolute inset-0">
+          <img src={src} alt="" draggable={false} className="absolute inset-0 size-full object-cover" />
+        </NsfwBlur>
+      ) : (
+        <Icon className={cn('text-white', round ? 'size-[55%]' : 'size-[52%]')} />
+      )}
     </span>
   )
 }
@@ -139,7 +155,8 @@ export function StackTile({
   const back = (sound ? stack.items : faces).slice(1, 3)
   const n = stack.items.length
   const Media = mediaIcon(stack)
-  const frame = cn('absolute inset-0 size-full shadow-[0_14px_34px_-14px_rgb(0_0_0/0.9)]', state === 'some' && 'ring-2 ring-[color-mix(in_oklab,var(--accent)_55%,transparent)]')
+  const nsfw = useStackNsfw(stack)
+  const frame =cn('absolute inset-0 size-full shadow-[0_14px_34px_-14px_rgb(0_0_0/0.9)]', state === 'some' && 'ring-2 ring-[color-mix(in_oklab,var(--accent)_55%,transparent)]')
   const inside = (
     <>
       <SelectBox state={state} selecting={selecting} onClick={onToggle} />
@@ -186,7 +203,15 @@ export function StackTile({
               style={{ transformOrigin: '50% 100%' }}
               className={cn('pointer-events-none absolute inset-y-0 overflow-hidden rounded-xl bg-[var(--panel-solid)] shadow-[0_8px_24px_-10px_rgb(0_0_0/0.9)] ring-1 ring-white/[0.16]', BACK[i].inset)}
             >
-              {a.kind === 'audio' ? <div className="size-full bg-grad-soft opacity-75" /> : stillOf(a) && <img src={stillOf(a)} alt="" loading="lazy" draggable={false} className="size-full object-cover opacity-75" />}
+              {a.kind === 'audio' ? (
+                <div className="size-full bg-grad-soft opacity-75" />
+              ) : (
+                stillOf(a) && (
+                  <NsfwBlur state={nsfw}>
+                    <img src={stillOf(a)} alt="" loading="lazy" draggable={false} className="size-full object-cover opacity-75" />
+                  </NsfwBlur>
+                )
+              )}
             </motion.div>
           ))
           .reverse()}
@@ -195,7 +220,7 @@ export function StackTile({
             {inside}
           </SoundCover>
         ) : (
-          <AssetThumb asset={cover} className={frame} selected={state === 'all'} onClick={onClick} hoverPlay={false}>
+          <AssetThumb asset={cover} className={frame} selected={state === 'all'} onClick={onClick} hoverPlay={false} nsfwKey={stackNsfwKey(stack)}>
             {inside}
           </AssetThumb>
         )}

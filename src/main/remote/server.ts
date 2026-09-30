@@ -68,6 +68,8 @@ export interface RemoteHooks {
   phonesAllowed: () => boolean
   /** Linked-PC endpoints under /api/node/ (src/main/cluster/node.ts). They have their own tokens. */
   node: () => NodeEndpoints | null
+  /** This PC's own Wi-Fi network for phones (`direct.ts`), when it hosts one: sent only to paired phones. */
+  direct: () => { ssid: string; pass: string } | undefined
 }
 
 export interface NodeEndpoints {
@@ -161,7 +163,7 @@ export class RemoteServer {
 
   /** Tell connected phones about new addresses (e.g. the public tunnel changed). */
   announceEndpoints(): void {
-    const text = encode({ t: 'endpoints', endpoints: this.endpoints(), rendezvous: rendezvous() })
+    const text = encode({ t: 'endpoints', endpoints: this.endpoints(), rendezvous: rendezvous(), direct: this.hooks.direct() })
     for (const c of this.clients) if (c.ws.readyState === c.ws.OPEN) c.ws.send(text)
   }
 
@@ -249,7 +251,9 @@ export class RemoteServer {
     const expiresAt = Date.now() + 10 * 60_000
     this.pairing = { code, secret, expiresAt, failures: 0 }
     const r = rendezvous()
-    const payload = { v: 2, id: pcId(), n: pcName(), e: this.endpoints(), s: secret, r: [r.topic, r.key] }
+    // The QR also carries the direct Wi-Fi network, so a phone can pair where there's no other network at all.
+    const w = this.hooks.direct()
+    const payload = { v: 2, id: pcId(), n: pcName(), e: this.endpoints(), s: secret, r: [r.topic, r.key], ...(w ? { w: [w.ssid, w.pass] } : {}) }
     const url = `stitch://pair?d=${Buffer.from(JSON.stringify(payload)).toString('base64url')}`
     return qrSvg(url).then((svg) => ({ code, expiresAt, url, qrSvg: svg }))
   }
@@ -360,7 +364,7 @@ export class RemoteServer {
     })
     this.hooks.paired(device)
     this.hooks.changed()
-    this.json(res, 200, { token, deviceId: device.id, mediaKey: device.mediaKey, pcId: pcId(), pcName: pcName(), endpoints: this.endpoints(), rendezvous: rendezvous(), port: this.port })
+    this.json(res, 200, { token, deviceId: device.id, mediaKey: device.mediaKey, pcId: pcId(), pcName: pcName(), endpoints: this.endpoints(), rendezvous: rendezvous(), port: this.port, direct: this.hooks.direct() })
   }
 
   // ─── WebSocket RPC ─────────────────────────────────────────────────────────
@@ -396,7 +400,7 @@ export class RemoteServer {
         client = { ws, device, alive: true }
         this.clients.add(client)
         touchDevice(device.id, { lastAddress: address, appVersion: msg.device?.appVersion })
-        ws.send(encode({ t: 'ready', deviceId: device.id, mediaKey: device.mediaKey, pc: { id: pcId(), name: pcName(), version: app.getVersion() }, endpoints: this.endpoints(), rendezvous: rendezvous(), port: this.port }))
+        ws.send(encode({ t: 'ready', deviceId: device.id, mediaKey: device.mediaKey, pc: { id: pcId(), name: pcName(), version: app.getVersion() }, endpoints: this.endpoints(), rendezvous: rendezvous(), port: this.port, direct: this.hooks.direct() }))
         this.hooks.changed()
         return
       }

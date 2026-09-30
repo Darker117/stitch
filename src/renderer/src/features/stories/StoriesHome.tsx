@@ -23,6 +23,7 @@ import { StoryStyles } from './components/StoryStyles'
 import { deleteScenarioTree, duplicateScenarioTree, scenarioTree, startAdventure } from './engine/adventure'
 import { importScenarioBackup, saveFile } from './engine/io'
 import { OfflineNote } from '@/components/offline'
+import { NsfwBadge, NsfwToggle, useStoryNsfw } from '@/components/nsfw'
 import { ChubRecommended } from '@/features/chub/Recommended'
 import { CardDropListener, useCardFile } from '@/features/chub/Files'
 import { ChubShareDialogs, ChubShareMenuItems, type ShareMode } from '@/features/chub/Share'
@@ -63,14 +64,20 @@ function HeroStack({ scenarios }: { scenarios: Scenario[] }): React.JSX.Element 
           className="group absolute top-1/2 left-1/2 -mt-[105px] -ml-[150px] h-[210px] w-[300px] overflow-hidden rounded-[20px] shadow-[0_30px_70px_-20px_rgb(0_0_0/0.85)] ring-1 ring-white/10"
           style={{ zIndex: pose[i].z }}
         >
-          {s ? <CoverArt coverAssetId={s.coverAssetId} template={s.template} title={s.title} className="absolute inset-0" compact /> : <TemplateArt template={fallback[i]} className="absolute inset-0" compact />}
-          <div className="absolute inset-x-0 bottom-0 bg-[linear-gradient(to_top,rgb(0_0_0/0.75),transparent)] p-3.5 pt-10">
+          {s ? <HeroCover s={s} front={pose[i].z === 3} /> : <TemplateArt template={fallback[i]} className="absolute inset-0" compact />}
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-[linear-gradient(to_top,rgb(0_0_0/0.75),transparent)] p-3.5 pt-10">
             <div className="truncate font-serif text-[15px] font-semibold text-white">{s?.title || TEMPLATES.find((t) => t.id === fallback[i])?.name}</div>
           </div>
         </motion.div>
       ))}
     </div>
   )
+}
+
+/** The fan's side cards are half under the front one: they blur without a pill (the front card, lists and the eye show them). */
+function HeroCover({ s, front }: { s: Scenario; front: boolean }): React.JSX.Element {
+  const nsfw = useStoryNsfw('scenario', s.id)
+  return <CoverArt coverAssetId={s.coverAssetId} template={s.template} title={s.title} className="absolute inset-0" compact nsfw={nsfw} pill={front} />
 }
 
 function AdventureCard({ a, onPlay }: { a: Adventure; onPlay: () => void }): React.JSX.Element {
@@ -81,11 +88,21 @@ function AdventureCard({ a, onPlay }: { a: Adventure; onPlay: () => void }): Rea
   const turns = a.actions.filter((x) => x.type !== 'start').length
   const media = a.actions.reduce((n, x) => n + (x.media?.length ?? 0), 0)
   const snippet = lastPassage(a)
+  const nsfw = useStoryNsfw('adventure', a.id)
+  const cover = a.coverAssetId ?? scenario?.coverAssetId
   return (
     <motion.div variants={rise} layout className="group relative w-[300px] shrink-0 max-md:w-[272px] max-md:snap-start">
       <motion.button whileHover={{ y: -4 }} whileTap={{ scale: 0.985 }} transition={spring} onClick={onPlay} className="block w-full text-left">
-        <CoverArt coverAssetId={a.coverAssetId ?? scenario?.coverAssetId} template={scenario?.template} title={a.title} compact className="aspect-[16/10] w-full rounded-[18px] ring-1 ring-line transition-shadow duration-300 group-hover:shadow-[0_24px_50px_-20px_color-mix(in_oklab,var(--accent)_50%,transparent)]">
+        <CoverArt coverAssetId={cover} template={scenario?.template} title={a.title} compact nsfw={nsfw} pillAt="corner" className="aspect-[16/10] w-full rounded-[18px] ring-1 ring-line transition-shadow duration-300 group-hover:shadow-[0_24px_50px_-20px_color-mix(in_oklab,var(--accent)_50%,transparent)]">
           <div className="absolute inset-0 bg-[linear-gradient(to_top,rgb(0_0_0/0.85)_8%,rgb(0_0_0/0.25)_55%,transparent)]" />
+          {/* Tagged: the badge while the cover shows (a blurred cover carries the NSFW pill instead). */}
+          <AnimatePresence>
+            {nsfw.nsfw && !(nsfw.blur && cover) && (
+              <motion.div initial={{ opacity: 0, scale: 0.85 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.85 }} transition={spring} className="absolute top-2.5 left-2.5">
+                <NsfwBadge />
+              </motion.div>
+            )}
+          </AnimatePresence>
           <div className="absolute inset-x-0 bottom-0 flex flex-col gap-1.5 p-4">
             <div className="truncate font-serif text-[17px] font-semibold text-white">{a.title || 'Untitled adventure'}</div>
             {snippet && <p className="line-clamp-2 text-[11.5px] leading-snug text-white/65">{snippet}</p>}
@@ -152,11 +169,12 @@ function ScenarioCard({ s, onPlay, playing }: { s: Scenario; onPlay: () => void;
   const [share, setShare] = useState<ShareMode>(null)
   const compact = useCompact()
   const running = progress.phase !== 'idle'
+  const nsfw = useStoryNsfw('scenario', s.id)
   return (
     <motion.div variants={rise} layout className="group relative flex flex-col overflow-hidden rounded-[18px] border border-line bg-white/[0.03] transition-[border-color,box-shadow,transform] duration-300 hover:-translate-y-1 hover:border-line-strong hover:shadow-[0_24px_50px_-24px_rgb(0_0_0/0.9)]">
       <div className="relative">
         <button onClick={() => navigate(`/stories/scenario/${s.id}`)} className="block w-full text-left">
-          <CoverArt coverAssetId={s.coverAssetId} template={s.template} title={s.title} compact className="aspect-[16/9] w-full max-md:aspect-[2/1]">
+          <CoverArt coverAssetId={s.coverAssetId} template={s.template} title={s.title} compact nsfw={nsfw} className="aspect-[16/9] w-full max-md:aspect-[2/1]">
             <div className="absolute inset-0 bg-[linear-gradient(to_top,rgb(0_0_0/0.45),transparent_50%)] max-md:bg-[linear-gradient(to_top,rgb(0_0_0/0.8),rgb(0_0_0/0.25)_55%,transparent)]" />
             {/* Phones: title on the art, like the Continue playing cards. */}
             <div className="absolute inset-x-3.5 bottom-3 hidden max-md:block">
@@ -168,6 +186,13 @@ function ScenarioCard({ s, onPlay, playing }: { s: Scenario; onPlay: () => void;
                 {badge.icon}
                 {badge.label}
               </Badge>
+              <AnimatePresence>
+                {nsfw.nsfw && !(nsfw.blur && s.coverAssetId) && (
+                  <motion.span initial={{ opacity: 0, scale: 0.85 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.85 }} transition={spring}>
+                    <NsfwBadge />
+                  </motion.span>
+                )}
+              </AnimatePresence>
             </div>
             <CoverProgressLayer progress={progress} compact />
           </CoverArt>
@@ -325,6 +350,7 @@ export function StoriesHome(): React.JSX.Element {
       {!showHero && (
         <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, ease }} className="flex items-center gap-2 px-4 pt-5 pb-1">
           <h1 className="display min-w-0 flex-1 truncate text-[23px]">Stories</h1>
+          <NsfwToggle size="lg" className="rounded-xl" />
           <IconButton label="Import" variant="secondary" size="lg" className="rounded-xl" onClick={() => void importBackup()}>
             <Upload className="size-4" />
           </IconButton>
@@ -361,6 +387,7 @@ export function StoriesHome(): React.JSX.Element {
               <Button variant="glass" size="lg" icon={<Upload className="size-4" />} onClick={() => void importBackup()}>
                 Import
               </Button>
+              <NsfwToggle size="lg" variant="glass" className="size-11 rounded-xl max-md:hidden" />
             </motion.div>
           </motion.div>
           {/* Phones: the fan sits above the headline, scaled down so it never covers the text. */}

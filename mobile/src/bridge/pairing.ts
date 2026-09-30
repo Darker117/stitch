@@ -20,7 +20,16 @@ export interface Pairing {
   /** Endpoint that answered last time — tried first. */
   lastEndpoint?: string
   rendezvous?: Rendezvous
+  /** The PC's own Wi-Fi network for when there's no other way to reach it (`src/main/remote/direct.ts`). */
+  direct?: DirectWifi
+  /** The last connection was over that network: after a blip, join it again by itself. */
+  viaDirect?: boolean
   pairedAt: number
+}
+
+export interface DirectWifi {
+  ssid: string
+  pass: string
 }
 
 export interface QrPayload {
@@ -29,6 +38,8 @@ export interface QrPayload {
   e: string[]
   s: string
   r?: [string, string]
+  /** The PC's direct Wi-Fi network: name, password. */
+  w?: [string, string]
 }
 
 const KEY = 'stitch.pairing'
@@ -156,12 +167,22 @@ export function parseAddress(input: string): string | null {
   return `https://${host}${m[2] ? `:${m[2]}` : ''}`
 }
 
-/** LAN / Tailscale / Internet — for the connection label and "prefer local". */
-export function routeOf(endpoint: string | null | undefined): 'LAN' | 'Tailscale' | 'Internet' {
+export type Route = 'LAN' | 'Direct' | 'Tailscale' | 'Internet'
+
+/** Addresses of PCs reached over their own Wi-Fi network (learned when the phone joins one). */
+const directHosts = new Set<string>()
+export function markDirect(host: string): void {
+  directHosts.add(host)
+}
+
+/** LAN / Direct (the PC's own Wi-Fi) / Tailscale / Internet — for the connection label and "prefer local". */
+export function routeOf(endpoint: string | null | undefined): Route {
   if (!endpoint) return 'Internet'
   try {
     const h = new URL(endpoint).hostname
-    const [a, b] = h.split('.').map(Number)
+    const [a, b, c] = h.split('.').map(Number)
+    // Windows gives the PC 192.168.137.1 on a network it hosts.
+    if (directHosts.has(h) || (a === 192 && b === 168 && c === 137)) return 'Direct'
     if (a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || h === 'localhost' || h === '127.0.0.1') return 'LAN'
     if (a === 100 && b >= 64 && b <= 127) return 'Tailscale'
   } catch {
@@ -170,13 +191,13 @@ export function routeOf(endpoint: string | null | undefined): 'LAN' | 'Tailscale
   return 'Internet'
 }
 
-export async function pair(endpoint: string, body: { secret?: string; code?: string }, deviceName: string, rendezvousHint?: Rendezvous): Promise<Pairing> {
+export async function pair(endpoint: string, body: { secret?: string; code?: string }, deviceName: string, rendezvousHint?: Rendezvous, directHint?: DirectWifi): Promise<Pairing> {
   const res = await fetchTimeout(
     `${endpoint}/api/pair`,
     { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, deviceName, platform: 'android', appVersion: APP_VERSION }) },
     10_000
   )
-  const data = (await res.json().catch(() => ({}))) as { error?: string; token?: string; deviceId?: string; mediaKey?: string; pcId?: string; pcName?: string; endpoints?: string[]; rendezvous?: Rendezvous }
+  const data = (await res.json().catch(() => ({}))) as { error?: string; token?: string; deviceId?: string; mediaKey?: string; pcId?: string; pcName?: string; endpoints?: string[]; rendezvous?: Rendezvous; direct?: DirectWifi }
   if (!res.ok || !data.token) throw new Error(data.error ?? `Pairing failed (${res.status})`)
   const p: Pairing = {
     pcId: data.pcId!,
@@ -187,6 +208,8 @@ export async function pair(endpoint: string, body: { secret?: string; code?: str
     mediaKey: data.mediaKey ?? '',
     lastEndpoint: endpoint,
     rendezvous: data.rendezvous ?? rendezvousHint,
+    direct: data.direct ?? directHint,
+    viaDirect: routeOf(endpoint) === 'Direct' || undefined,
     pairedAt: Date.now()
   }
   await savePairing(p)

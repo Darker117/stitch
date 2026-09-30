@@ -14,12 +14,14 @@ import { ease, spring } from '@/lib/motion'
 import { useCollection, useCollectionLoaded, useDoc } from '@/stores/db'
 import { isActive, useGen } from '@/stores/gen'
 import { ACCEPT, DropZone, importFiles } from '@/components/media'
+import { NsfwBlur, NsfwReveal, useAssetNsfw } from '@/components/nsfw'
 import { IconButton } from '@/components/ui/button'
 import { SearchField } from '@/components/ui/input'
 import { Segmented } from '@/components/ui/controls'
 import { ProgressRing } from '@/components/ui/misc'
 import { Tooltip } from '@/components/ui/overlay'
 import { useStackOptions } from '../assets/options'
+import { useStackNsfw } from '../assets/Tiles'
 import { buildTiles, searchStacked, visual, type Stack, type StackKind } from '../assets/stacks'
 import { NewTimelineDialog, TimelineThumb } from './common'
 import { endAssetDrag, startAssetDrag, startAssetsDrag, useAssetMap } from './helpers'
@@ -216,10 +218,17 @@ function StackFace({ stack, className }: { stack: Stack; className?: string }): 
   const faceId = stack.character ? characterRefs(stack.character, 1)[0] : stack.story?.coverAssetId
   const face = useDoc('assets', faceId)
   const src = face && face.kind !== 'audio' ? thumbUrl(face.kind === 'video' ? face.thumbPath : face.path, 96) : ''
+  const nsfw = useStackNsfw(stack)
   const Icon = KIND_ICON[stack.kind]
   return (
     <span className={cn('relative grid shrink-0 place-items-center overflow-hidden rounded-full bg-grad ring-1 ring-white/25', stack.kind === 'story' && 'rounded-[6px]', className)}>
-      {src ? <img src={src} alt="" draggable={false} className="absolute inset-0 size-full object-cover" /> : <Icon className={cn('text-white', stack.kind === 'character' ? 'size-[56%]' : 'size-[52%]')} />}
+      {src ? (
+        <NsfwBlur state={nsfw} className="absolute inset-0">
+          <img src={src} alt="" draggable={false} className="absolute inset-0 size-full object-cover" />
+        </NsfwBlur>
+      ) : (
+        <Icon className={cn('text-white', stack.kind === 'character' ? 'size-[56%]' : 'size-[52%]')} />
+      )}
     </span>
   )
 }
@@ -241,6 +250,7 @@ const StackTile = memo(function StackTile({ stack, index, used, onOpen }: { stac
   const back = (faces.length ? faces.slice(1, 3) : stack.items.slice(1, 3)).slice(0, 2)
   const n = stack.items.length
   const poster = posterOf(cover)
+  const nsfw = useStackNsfw(stack)
   return (
     <motion.div layout="position" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.35, ease, delay: Math.min(index, 16) * 0.018 }}>
       <motion.div initial={false} animate="rest" whileHover="fan" className="relative">
@@ -255,7 +265,15 @@ const StackTile = memo(function StackTile({ stack, index, used, onOpen }: { stac
                 style={{ transformOrigin: '50% 100%' }}
                 className={cn('pointer-events-none absolute overflow-hidden rounded-[9px] bg-[var(--panel-solid)] shadow-[0_6px_16px_-8px_rgb(0_0_0/0.9)] ring-1 ring-white/[0.16]', card.inset)}
               >
-                {a.kind === 'audio' ? <div className="size-full bg-grad-soft opacity-70" /> : posterOf(a) && <img src={posterOf(a)} alt="" loading="lazy" draggable={false} className={cn('size-full object-cover', i ? 'opacity-45' : 'opacity-65')} />}
+                {a.kind === 'audio' ? (
+                  <div className="size-full bg-grad-soft opacity-70" />
+                ) : (
+                  posterOf(a) && (
+                    <NsfwBlur state={nsfw}>
+                      <img src={posterOf(a)} alt="" loading="lazy" draggable={false} className={cn('size-full object-cover', i ? 'opacity-45' : 'opacity-65')} />
+                    </NsfwBlur>
+                  )
+                )}
               </motion.div>
             ))
             .reverse()}
@@ -273,12 +291,15 @@ const StackTile = memo(function StackTile({ stack, index, used, onOpen }: { stac
             {cover.kind === 'audio' ? (
               <AudioTileArt asset={cover} />
             ) : poster ? (
-              <img src={poster} alt="" draggable={false} loading="lazy" className="pointer-events-none size-full object-cover" />
+              <NsfwBlur state={nsfw}>
+                <img src={poster} alt="" draggable={false} loading="lazy" className="pointer-events-none size-full object-cover" />
+              </NsfwBlur>
             ) : (
               <div className="grid size-full place-items-center text-fg-3">
                 <Film className="size-4" />
               </div>
             )}
+            {cover.kind !== 'audio' && <NsfwReveal state={nsfw} />}
             <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-black/80 via-black/40 to-transparent" />
             <div className="pointer-events-none absolute right-1 bottom-1 left-1 flex items-center gap-1">
               <StackFace stack={stack} className="size-4" />
@@ -338,6 +359,7 @@ const AssetTile = memo(function AssetTile({ asset, index, active, used }: { asse
   const frames = useFrames(asset, hover)
   const poster = posterOf(asset)
   const hoverUrl = frames && scrub !== null && asset.duration ? frameAt(frames, scrub * asset.duration) : undefined
+  const nsfw = useAssetNsfw(asset)
   return (
     <motion.div
       layout="position"
@@ -375,12 +397,15 @@ const AssetTile = memo(function AssetTile({ asset, index, active, used }: { asse
       {asset.kind === 'audio' ? (
         <AudioTileArt asset={asset} />
       ) : poster || hoverUrl ? (
-        <img src={hoverUrl ?? poster} alt="" draggable={false} loading="lazy" className="pointer-events-none size-full object-cover" />
+        <NsfwBlur state={nsfw}>
+          <img src={hoverUrl ?? poster} alt="" draggable={false} loading="lazy" className="pointer-events-none size-full object-cover" />
+        </NsfwBlur>
       ) : (
         <div className="grid size-full place-items-center text-fg-3">
           <Film className="size-4" />
         </div>
       )}
+      <NsfwReveal state={nsfw} />
       <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-black/70 to-transparent" />
       <div className="pointer-events-none absolute right-1 bottom-1 left-1.5 flex items-center gap-1 text-[10px] font-medium text-white/90">
         <span className="[&>svg]:size-2.5">{asset.kind === 'video' ? <Film /> : asset.kind === 'audio' ? <AudioLines /> : <ImageIcon />}</span>

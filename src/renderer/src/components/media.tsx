@@ -13,6 +13,7 @@ import { Button, IconButton } from './ui/button'
 import { Dialog } from './ui/overlay'
 import { Segmented } from './ui/controls'
 import { EmptyState } from './ui/misc'
+import { NsfwBlur, NsfwReveal, useAssetNsfw } from './nsfw'
 
 export const ACCEPT: Record<AssetKind, string[]> = {
   image: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'],
@@ -46,7 +47,7 @@ export function kindIcon(kind: AssetKind, className = 'size-3.5'): React.JSX.Ele
   return <ImageIcon className={className} />
 }
 
-/** Thumbnail for any asset. Videos preview on hover. */
+/** Thumbnail for any asset. Videos preview on hover. Pictures of stories tagged NSFW blur as Settings say (`./nsfw`). */
 export function AssetThumb({
   asset,
   className,
@@ -55,7 +56,8 @@ export function AssetThumb({
   children,
   fit = 'cover',
   hoverPlay = true,
-  rounded = 'rounded-xl'
+  rounded = 'rounded-xl',
+  nsfwKey
 }: {
   asset: Asset
   className?: string
@@ -65,9 +67,12 @@ export function AssetThumb({
   fit?: 'cover' | 'contain'
   hoverPlay?: boolean
   rounded?: string
+  /** What showing a blurred NSFW picture reveals (default: this asset; a stack's cover passes its stack). */
+  nsfwKey?: string
 }): React.JSX.Element {
   const video = useRef<HTMLVideoElement>(null)
   const [hover, setHover] = useState(false)
+  const nsfw = useAssetNsfw(asset, nsfwKey)
   return (
     <motion.div
       layout="position"
@@ -86,25 +91,30 @@ export function AssetThumb({
       className={cn('group relative overflow-hidden bg-white/[0.03] ring-1 ring-line', rounded, selected && 'ring-2 ring-accent', onClick && 'cursor-pointer', className)}
     >
       {asset.kind === 'image' && (
-        <img src={thumbUrl(asset.path)} alt={asset.name} loading="lazy" draggable={false} className={cn('size-full transition-transform duration-700 ease-out group-hover:scale-[1.03]', fit === 'cover' ? 'object-cover' : 'object-contain')} />
+        <NsfwBlur state={nsfw}>
+          <img src={thumbUrl(asset.path)} alt={asset.name} loading="lazy" draggable={false} className={cn('size-full transition-transform duration-700 ease-out group-hover:scale-[1.03]', fit === 'cover' ? 'object-cover' : 'object-contain')} />
+        </NsfwBlur>
       )}
       {asset.kind === 'video' && (
         <>
-          <video
-            ref={video}
-            src={fileUrl(asset.path)}
-            poster={asset.thumbPath ? thumbUrl(asset.thumbPath) : undefined}
-            muted
-            loop
-            playsInline
-            preload={isTouch && asset.thumbPath ? 'none' : 'metadata'}
-            className={cn('size-full', fit === 'cover' ? 'object-cover' : 'object-contain')}
-          />
+          <NsfwBlur state={nsfw}>
+            <video
+              ref={video}
+              src={fileUrl(asset.path)}
+              poster={asset.thumbPath ? thumbUrl(asset.thumbPath) : undefined}
+              muted
+              loop
+              playsInline
+              preload={isTouch && asset.thumbPath ? 'none' : 'metadata'}
+              className={cn('size-full', fit === 'cover' ? 'object-cover' : 'object-contain')}
+            />
+          </NsfwBlur>
           <div className={cn('pointer-events-none absolute bottom-2 left-2 flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-0.5 text-[10.5px] font-medium text-white/90 backdrop-blur transition-opacity', hover && 'opacity-0')}>
             <Play className="size-2.5 fill-current" /> {formatDuration(asset.duration)}
           </div>
         </>
       )}
+      <NsfwReveal state={nsfw} />
       {asset.kind === 'audio' && (
         <div className="flex size-full flex-col items-center justify-center gap-2 bg-grad-soft p-3">
           <AudioWaveGlyph />

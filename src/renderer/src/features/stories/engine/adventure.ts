@@ -92,6 +92,8 @@ export async function startAdventure(scenario: Scenario): Promise<Adventure> {
       ...(scenario.storyCast ? { storyCast: { ...scenario.storyCast, seen: undefined } } : {})
     },
     contentRating: scenario.contentRating,
+    // Its NSFW tag carries over (then it's the adventure's own; unset keeps following the scenario).
+    ...(scenario.nsfw !== undefined ? { nsfw: scenario.nsfw } : {}),
     // The scenario's enabled scripts, in run order (they can be disabled per adventure, not removed).
     scripts: scenarioRefsForAdventure(scenario),
     scriptState: {}

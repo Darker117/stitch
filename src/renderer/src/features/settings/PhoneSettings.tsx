@@ -13,6 +13,7 @@ import { Badge, Field, SectionTitle, StatusDot } from '@/components/ui/misc'
 import { Switch, SwitchRow } from '@/components/ui/controls'
 import { toast } from '@/stores/toast'
 import { useAppSettings, useSettings } from '@/stores/settings'
+import { DirectWifi } from './DirectWifi'
 import { RemoteAccess } from './RemoteAccess'
 import { isPhone } from '@/lib/platform'
 import { phoneSlots } from '@/lib/offline'
@@ -281,6 +282,7 @@ export function PhoneSettings(): React.JSX.Element {
         </div>
         {PhoneOwn && <PhoneOwn />}
         <RemoteAccess status={status} onStatus={setStatus} />
+        <DirectWifi status={status} onStatus={setStatus} />
         <BackgroundRow />
         <div className="space-y-3">
           <SectionTitle icon={<Radio />}>Paired phones</SectionTitle>
@@ -374,6 +376,8 @@ export function PhoneSettings(): React.JSX.Element {
 
             <RemoteAccess status={status} onStatus={setStatus} />
 
+            <DirectWifi status={status} onStatus={setStatus} />
+
             <BackgroundRow />
 
             <div className="grid gap-4 sm:grid-cols-[1fr_auto]">
@@ -390,7 +394,7 @@ export function PhoneSettings(): React.JSX.Element {
             <div className="flex items-start gap-3 rounded-xl border border-line bg-white/[0.02] p-3.5 text-[12px] leading-relaxed text-fg-2">
               <ShieldCheck className="mt-0.5 size-4 shrink-0 text-success" />
               <div>
-                At home the phone talks to this PC directly over Wi-Fi; away from home it uses the address from Access from anywhere. If Windows asks, allow Stitch on <b className="text-fg">private networks</b>. Unpairing a phone cuts it off instantly.
+                At home the phone talks to this PC directly over Wi-Fi — also when the internet is down; away from home it uses the address from Access from anywhere. If Windows asks, allow Stitch on <b className="text-fg">private networks</b> (and public ones for the direct connection). Unpairing a phone cuts it off instantly.
               </div>
             </div>
           </motion.div>
