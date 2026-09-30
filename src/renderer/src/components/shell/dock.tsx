@@ -445,12 +445,19 @@ export function Dock({ onSearch, extraNav = [] }: { onSearch: () => void; extraN
 /**
  * The recessed well behind the buttons: full column height, clipped to what the stack needs. Driven from the same
  * frame loop as the buttons (not a compositor animation) so the capsule and the buttons stay in step.
+ *
+ * Inside it, the underglow: accent light pooling at the bottom of the well and fading out on its way up behind
+ * the buttons. It is as tall as the column and scaled to the height the well shows, so it grows out of the toggle
+ * and folds back into it with the capsule (a transform and a fade; the well's clip keeps it inside the outline).
  */
 function Well({ avail, span, open }: { avail: number; span: number; open: boolean }): React.JSX.Element {
   // Animate the visible height (`span`); a window resize only moves the column, so that follows at once.
   const shown = useMotionValue(span)
   const column = useMotionValue(avail)
   const clipPath = useTransform([shown, column], ([h, a]: number[]) => `inset(${Math.max(0, a - h)}px 0px 0px 0px round ${CAP / 2}px)`)
+  const glowScale = useTransform([shown, column], ([h, a]: number[]) => (a > 0 ? Math.min(1, h / a) : 0))
+  // Folded around the toggle the pool is a touch dimmer.
+  const glowOpacity = useTransform(shown, [CAP, CAP * 3], [0.8, 1])
   useLayoutEffect(() => column.set(avail), [avail, column])
   const first = useRef(true)
   useEffect(() => {
@@ -461,7 +468,11 @@ function Well({ avail, span, open }: { avail: number; span: number; open: boolea
     const a = animate(shown, span, open ? UNFOLD : FOLD)
     return () => a.stop()
   }, [span, open, shown])
-  return <motion.div aria-hidden className="sd-well" style={{ clipPath }} />
+  return (
+    <motion.div aria-hidden className="sd-well" style={{ clipPath }}>
+      <motion.div className="sd-glow" style={{ scaleY: glowScale, opacity: glowOpacity }} />
+    </motion.div>
+  )
 }
 
 function DockButton({

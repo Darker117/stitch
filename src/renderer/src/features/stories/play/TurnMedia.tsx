@@ -53,7 +53,7 @@ function Still({ adv, id, onOpen, onAnimate, animating }: { adv: Adventure; id: 
   return (
     <Reveal className="group/m relative w-full overflow-hidden rounded-2xl ring-1 ring-line" style={frameStyle(ratioOf(asset))}>
       <img src={fileUrl(asset.path)} draggable={false} onClick={() => onOpen(id)} className="absolute inset-0 size-full cursor-zoom-in object-cover transition-transform duration-700 ease-out group-hover/m:scale-[1.015]" />
-      {lines.length > 0 && <BubbleOverlay lines={lines} width={asset.width ?? 0} height={asset.height ?? 0} />}
+      {lines.length > 0 && <BubbleOverlay asset={asset} lines={lines} />}
       <div className="pointer-events-none absolute inset-0 bg-[linear-gradient(to_top,rgb(0_0_0/0.45),transparent_40%)] opacity-0 transition-opacity duration-300 group-hover/m:opacity-100 max-md:opacity-60" />
       <div className="absolute right-2.5 bottom-2.5 flex gap-1.5 opacity-0 transition-opacity duration-300 group-hover/m:opacity-100 max-md:right-2 max-md:bottom-2 max-md:opacity-100">
         {onAnimate && (
@@ -78,7 +78,7 @@ function Clip({ adv, id, onOpen }: { adv: Adventure; id: ID; onOpen: (id: ID) =>
   return (
     <Reveal className="group/m relative w-full overflow-hidden rounded-2xl ring-1 ring-line" style={frameStyle(ratioOf(asset))}>
       <video ref={ref} src={fileUrl(asset.path)} poster={asset.thumbPath ? fileUrl(asset.thumbPath) : undefined} autoPlay loop muted={muted} playsInline className="absolute inset-0 size-full object-cover" onClick={() => onOpen(id)} />
-      {lines.length > 0 && <BubbleOverlay lines={lines} width={asset.width ?? 0} height={asset.height ?? 0} video={ref} duration={asset.duration} />}
+      {lines.length > 0 && <BubbleOverlay asset={asset} lines={lines} video={ref} />}
       <div className="absolute right-2.5 bottom-2.5 flex gap-1.5 opacity-0 transition-opacity duration-300 group-hover/m:opacity-100 max-md:right-2 max-md:bottom-2 max-md:opacity-100">
         <button onClick={() => setMuted((m) => !m)} className="flex h-8 items-center gap-1.5 rounded-full bg-black/55 px-3 text-[12px] font-medium text-white backdrop-blur-md hover:bg-black/75 max-md:h-9 max-md:active:scale-95">
           <Volume2 className="size-3.5" /> {muted ? 'Sound on' : 'Mute'}

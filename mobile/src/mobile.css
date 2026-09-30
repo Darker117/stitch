@@ -99,8 +99,27 @@ html[data-phone] .overflow-auto {
    The desktop dock's look (`components/shell/dock-style.tsx`) from the kit's tokens: raised clay caps in a
    recessed milled capsule; the current place is pressed in and lit. */
 .phone-well {
+  position: relative;
   background-color: var(--milled);
-  box-shadow: var(--milled-shadow), var(--shadow-pop);
+  /* The recessed shadow is drawn by `.phone-glow` inside, on top of the light. */
+  box-shadow: var(--shadow-pop);
+}
+/* Underglow: light pooling at the bottom of a well (the tab bar, MoreDock's column) and fading out on its way
+   up behind the caps, in the theme's accents (styles.css --underglow). It fills the well and takes its
+   rounded shape, so nothing shows outside the capsule, and it carries the well's recessed shadow — that has
+   to sit on top of the light for the capsule to still read as sunk in. */
+.phone-glow {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--underglow);
+  box-shadow: var(--milled-shadow);
+  pointer-events: none;
+}
+/* See-through buttons (theme.buttonOpacity < 1) thin the wells out too: frost what's behind the bar and the
+   pop-out's well so the caps sit on glass, not on the page. */
+html[data-clay='glass'] :is(.phone-well, .phone-frost) {
+  backdrop-filter: blur(16px) saturate(140%);
 }
 /* A status LED on a cap's shoulder (the dock's `.sd-led`). */
 .phone-led {

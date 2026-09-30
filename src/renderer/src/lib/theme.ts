@@ -27,6 +27,19 @@ export function applyTheme(t: ThemeSettings): void {
   // Media backgrounds need a little extra help keeping text legible.
   const media = t.background.type === 'image' || t.background.type === 'video' || t.background.type === 'web' || t.background.type === 'scene'
   document.documentElement.dataset.bg = media ? 'media' : 'plain'
+  // See-through buttons: styles.css re-derives the clay colours with this alpha (and frosts them) only while
+  // it is below 1, so solid buttons keep the stylesheet's own values untouched.
+  const clay = buttonOpacityFor(t)
+  root.setProperty('--clay-alpha', String(clay))
+  if (clay < 1) document.documentElement.dataset.clay = 'glass'
+  else delete document.documentElement.dataset.clay
+}
+
+/** How solid buttons and other clay controls are: 0.2–1, solid unless the user chose otherwise. */
+export function buttonOpacityFor(t: ThemeSettings): number {
+  const v = t.buttonOpacity
+  if (typeof v !== 'number' || !Number.isFinite(v)) return 1
+  return Math.round(Math.min(1, Math.max(0.2, v)) * 100) / 100
 }
 
 /**

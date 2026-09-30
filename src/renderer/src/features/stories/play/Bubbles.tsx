@@ -1,10 +1,13 @@
 // Speech / thought bubbles over a story still or clip, lettered by Stitch with the story's exact words
-// (layout and shapes in `engine/bubbles.ts`, shared with the burned-in export). Clips show each
-// line's bubble while it's heard.
+// (layout and shapes in `engine/bubbles.ts`, shared with the burned-in export), placed where the picture
+// is emptiest near each speaker and off every face (`engine/bubble-map.ts` reads the still, or the clip's
+// frame at each line). Clips show each line's bubble while it's heard.
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import type { ShotLine } from '@shared/types'
-import { BUBBLE_FONT, bubbleWindows, layoutBubbles, type BubbleShape } from '../engine/bubbles'
+import type { Asset, ShotLine } from '@shared/types'
+import type { BubbleMap } from '../engine/bubble-map'
+import { frameMap, stillMap } from '../engine/bubble-maps'
+import { BUBBLE_FONT, bubbleWindows, layoutBubbles, storyPeopleAt, windowFrame, type BubbleShape } from '../engine/bubbles'
 
 function Bubble({ s }: { s: BubbleShape }): React.JSX.Element {
   return (
@@ -38,15 +41,29 @@ function Bubble({ s }: { s: BubbleShape }): React.JSX.Element {
 const keyOf = (l: ShotLine, i: number): string => `${i}:${l.text.slice(0, 24)}`
 
 /**
- * Bubbles over media of `width`×`height` px (the overlay scales with it). Pass `video` for a clip:
- * bubbles then follow its playback time.
+ * Bubbles over a story still or clip (the overlay scales with it). Pass `video` for a clip: bubbles then
+ * follow its playback time. Nothing is drawn until the picture has been read, so bubbles never jump.
  */
-export function BubbleOverlay({ lines, width, height, video, duration }: { lines: ShotLine[]; width: number; height: number; video?: RefObject<HTMLVideoElement | null>; duration?: number }): React.JSX.Element | null {
-  const W = width > 0 ? width : 1280
-  const H = height > 0 ? height : 720
-  const still = useMemo(() => (video ? [] : layoutBubbles(lines, W, H)), [video, lines, W, H])
-  const windows = useMemo(() => (video ? bubbleWindows(lines, duration) : []), [video, lines, duration])
-  const alone = useMemo(() => windows.map((w) => layoutBubbles([w.line], W, H, false)[0]), [windows, W, H])
+export function BubbleOverlay({ asset, lines, video }: { asset: Asset; lines: ShotLine[]; video?: RefObject<HTMLVideoElement | null> }): React.JSX.Element | null {
+  const W = asset.width && asset.width > 0 ? asset.width : 1280
+  const H = asset.height && asset.height > 0 ? asset.height : 720
+  const clip = !!video
+  const people = useMemo(() => storyPeopleAt(asset), [asset])
+  const windows = useMemo(() => (clip ? bubbleWindows(lines, asset.duration) : []), [clip, lines, asset.duration])
+  // The picture's map per bubble layout: undefined while it's being read, null when it can't be (plain layout).
+  const [maps, setMaps] = useState<(BubbleMap | null | undefined)[]>([])
+  useEffect(() => {
+    let live = true
+    const jobs = clip ? windows.map((w) => frameMap(asset.id, windowFrame(w))) : [stillMap(asset)]
+    setMaps(jobs.map(() => undefined))
+    jobs.forEach((job, i) => void job.then((m) => live && setMaps((cur) => cur.map((v, k) => (k === i ? m : v)))))
+    return () => {
+      live = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [asset.id, asset.path, clip, windows])
+  const still = useMemo(() => (clip || maps[0] === undefined ? [] : layoutBubbles(lines, W, H, true, maps[0], people)), [clip, lines, W, H, maps, people])
+  const alone = useMemo(() => windows.map((w, i) => (maps[i] === undefined ? undefined : layoutBubbles([w.line], W, H, false, maps[i], people)[0])), [windows, W, H, maps, people])
   const [on, setOn] = useState<number[]>([])
   const last = useRef('')
   useEffect(() => {

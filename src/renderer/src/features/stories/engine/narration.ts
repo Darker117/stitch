@@ -1,0 +1,229 @@
+// Full-cast narration. The narrator reads the telling — "He picked up the sword and says" — and each quoted
+// line is read by whoever says it, in their own voice: "I am your new king!". Who says what comes from the text
+// itself (`dialogue.ts`: dialogue tags, "you say"), then the scene director's reading when the turn has a shot,
+// and for lines that are still unclear the story model is asked once. Voices: `cast-voices.ts` (their own, else
+// a stand-in that stays theirs). The pieces are spoken several at a time and joined into one clip.
+import type { Adventure, Asset, ID, StoryAction } from '@shared/types'
+import { invoke, parseJsonLoose } from '@/lib/api'
+import type { LlmChoice } from '@/lib/llm'
+import { useOffline } from '@/lib/offline'
+import { joinAudio } from '@/lib/voice-refs'
+import { castVoice, narratorOf, type VoiceChoice } from './cast-voices'
+import { extractQuotes, findPerson, storyPeople, type Person, type Quote } from './dialogue'
+import { complete, storyModel } from './llm'
+
+export interface NarrationPiece {
+  text: string
+  /** Who reads it; unset = the narrator. */
+  speaker?: string
+  choice?: VoiceChoice
+  /** How it's said ("whispering"), from the dialogue tag. */
+  delivery?: string
+}
+
+export interface NarrationPlan {
+  pieces: NarrationPiece[]
+  characterIds: ID[]
+}
+
+const norm = (s: string): string => s.replace(/\s+/g, ' ').trim()
+
+const DELIVERY: [RegExp, string][] = [
+  [/\bwhisper|\bunder (?:his|her|their|your) breath|\bhush/i, 'whispering, hushed'],
+  [/\bshout|\byell|\bscream|\bbellow|\broar|\bbark/i, 'shouting'],
+  [/\bmutter|\bmumbl|\bgrumbl/i, 'muttering under their breath'],
+  [/\bsob|\bweep|\bchok|\btearful|\bcries\b|\bcried\b/i, 'tearful, voice breaking'],
+  [/\blaugh|\bchuckl|\bgiggl|\bgrin/i, 'amused, laughing'],
+  [/\bgrowl|\bsnarl|\bhiss|\bspat\b|\bspits\b/i, 'low and angry'],
+  [/\bsigh/i, 'sighing, weary'],
+  [/\bsnap|\bbristl/i, 'sharp, irritated'],
+  [/\bplead|\bbeg\b|\bbegs\b|\bbegged/i, 'pleading'],
+  [/\bgasp|\bstammer|\bstutter/i, 'breathless, shaken'],
+  [/\bmurmur|\bsoftly|\bgently|\bquietly/i, 'soft and quiet'],
+  [/\bcoldly|\bicily|\bflatly/i, 'cold and flat'],
+  [/\bproclaim|\bdeclar|\bannounc/i, 'loud and proud, declaring']
+]
+
+/** How a line is delivered, read from the words around it ("…," she whispers). */
+export function deliveryOf(around: string): string | undefined {
+  return DELIVERY.find(([re]) => re.test(around))?.[1]
+}
+
+const asked = new Map<string, Record<number, string>>()
+
+/** Ask the story model who says the numbered lines the text doesn't tag. Never throws; {} when it can't say. */
+async function askSpeakers(adv: Adventure, passage: string, recent: string, quotes: Quote[], people: Person[], llm: LlmChoice | undefined): Promise<Record<number, string>> {
+  const key = `${adv.id}\u0000${passage}`
+  const hit = asked.get(key)
+  if (hit) return hit
+  const names = people.map((p) => (p.player ? `you (the player${p.name && p.name !== 'You' ? `, ${p.name}` : ''})` : p.name))
+  try {
+    const reply = await complete({
+      system: 'You read a passage of an interactive story and say who speaks each numbered line of dialogue. Judge only from the text: dialogue tags, who was just addressed, who would say such a thing. Reply with a single JSON object only — no prose, no code fences.',
+      prompt: [
+        `PEOPLE IN THE STORY: ${names.join('; ')}`,
+        recent ? `JUST BEFORE:\n${recent}` : '',
+        `PASSAGE:\n"""\n${passage.slice(0, 3200)}\n"""`,
+        `LINES:\n${quotes.map((q) => `${q.n}. "${q.text.slice(0, 160)}"`).join('\n')}`,
+        'Return {"speakers": {"<line number>": "<a name from PEOPLE, \\"you\\", or \\"unknown\\" for someone else>"}} with one entry per line.'
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
+      json: true,
+      temperature: 0.1,
+      maxTokens: 120 + quotes.length * 24,
+      llm: llm ?? storyModel(adv)
+    })
+    const raw = parseJsonLoose<{ speakers?: Record<string, unknown> }>(reply)
+    const out: Record<number, string> = {}
+    for (const [n, who] of Object.entries(raw?.speakers ?? raw ?? {})) if (typeof who === 'string' && Number(n) > 0) out[Number(n)] = who
+    asked.set(key, out)
+    if (asked.size > 40) asked.delete(asked.keys().next().value as string)
+    return out
+  } catch (err) {
+    console.warn('[stories] could not ask who speaks, using the text’s own reading', err)
+    return {}
+  }
+}
+
+const QUOTE = /["“]([^"“”\n]{1,1200})["”]/g
+
+/** Narrator text between lines: emphasis marks gone, no stray punctuation left from the quote it followed. */
+function tidy(s: string): string {
+  return norm(s.replace(/(?<![\p{L}\p{N}])[*_]+|[*_]+(?![\p{L}\p{N}])/gu, '')).replace(/^[\s,;:.!?—–-]+(?=\p{L})/u, '')
+}
+
+/**
+ * Work out who reads what. null when nothing is spoken by anyone but the narrator (the caller then narrates plainly).
+ * `ask` wraps the model call (a text step of the story's plan).
+ */
+export async function planNarration(
+  adv: Adventure,
+  target: StoryAction,
+  text: string,
+  opts: { ask?: <T>(fn: () => Promise<T>) => Promise<T>; llm?: LlmChoice; recent?: string } = {}
+): Promise<NarrationPlan | null> {
+  if (!/["“]/.test(text)) return null
+  const people = storyPeople(adv)
+  const quotes = extractQuotes(text, people, target)
+  const spans = [...text.matchAll(QUOTE)].map((m) => ({ at: m.index ?? 0, end: (m.index ?? 0) + m[0].length, q: quotes.find((q) => q.at === (m.index ?? 0) + 1) })).filter((s) => s.q)
+  if (!spans.length) return null
+
+  // Who says each line: the text's own tag, then the director's reading of this turn, then the text's best guess.
+  const who = new Map<number, Person | undefined>()
+  const unsure: Quote[] = []
+  for (const { q } of spans) {
+    if (!q) continue
+    const shot = target.shot?.lines.find((l) => norm(l.text) === q.text)
+    const directed = shot ? (shot.player ? people.find((p) => p.player) : (people.find((p) => !!shot.characterId && p.characterId === shot.characterId) ?? findPerson(people, shot.speaker))) : undefined
+    if (q.speakerSure) who.set(q.n, q.speaker)
+    else if (directed) who.set(q.n, directed)
+    else {
+      who.set(q.n, q.speaker)
+      unsure.push(q)
+    }
+  }
+  // Lines nobody is tagged for, when it matters (several people around, or no guess at all): ask the story model once.
+  const others = people.filter((p) => !p.player)
+  if (unsure.length && others.length && (unsure.some((q) => !q.speaker) || others.length > 1) && !useOffline.getState().slowText) {
+    const run = opts.ask ?? (<T,>(fn: () => Promise<T>): Promise<T> => fn())
+    const said = await run(() => askSpeakers(adv, text, opts.recent ?? '', unsure, people, opts.llm))
+    for (const q of unsure) {
+      const name = said[q.n]
+      if (!name) continue
+      if (/^(unknown|someone|narrator|none|n\/a)$/i.test(name.trim())) who.set(q.n, undefined)
+      else {
+        const p = findPerson(people, name.replace(/\s*\(.*\)$/, ''))
+        if (p) who.set(q.n, p)
+      }
+    }
+  }
+
+  const pieces: NarrationPiece[] = []
+  const push = (t: string, speaker?: string, choice?: VoiceChoice, delivery?: string): void => {
+    const clean = choice ? norm(t) : tidy(t)
+    if (!/[\p{L}\p{N}]/u.test(clean)) return
+    const last = pieces[pieces.length - 1]
+    const same = last && (last.choice ? !!choice && last.speaker === speaker && last.delivery === delivery : !choice)
+    if (same) last.text = `${last.text} ${clean}`
+    else pieces.push({ text: clean, speaker: choice ? speaker : undefined, choice, delivery })
+  }
+  let cursor = 0
+  for (const s of spans) {
+    const q = s.q!
+    const person = who.get(q.n)
+    const choice = person ? await castVoice(adv, person) : undefined
+    push(text.slice(cursor, s.at))
+    if (choice) {
+      // "…," she whispers — or — She leans in and whispers, "…"
+      const tail = text.slice(s.end, s.end + 70).split(/[.!?\n]|["“]/)[0] ?? ''
+      const lead = text.slice(Math.max(0, s.at - 70), s.at).split(/[.!?\n]|["”]/).pop() ?? ''
+      push(q.text, person!.name, choice, deliveryOf(tail) ?? deliveryOf(lead))
+    } else push(text.slice(s.at, s.end).replace(/^["“]|["”]$/g, ''))
+    cursor = s.end
+  }
+  push(text.slice(cursor))
+  if (!pieces.some((p) => p.choice) || pieces.length > MAX_PIECES) return null
+  return { pieces, characterIds: [...new Set(pieces.map((p) => p.choice?.characterId).filter((x): x is ID => !!x))] }
+}
+
+const MAX_PIECES = 80
+/** Pieces spoken at once: cloud voices and the CPU engine overlap with the GPU one (which takes its own in turn). */
+const AT_ONCE = 3
+
+/** Speak the plan's pieces (a few at a time, in order) and join them into one narration clip. */
+export async function speakNarration(adv: Adventure, target: StoryAction, text: string, plan: NarrationPlan): Promise<Asset[]> {
+  const narrator = narratorOf(adv)
+  const made: (Asset | undefined)[] = plan.pieces.map(() => undefined)
+  let next = 0
+  let failed: unknown
+  const worker = async (): Promise<void> => {
+    while (next < plan.pieces.length && !failed) {
+      const i = next++
+      const p = plan.pieces[i]
+      try {
+        made[i] = await invoke('voice:speak', {
+          connectorId: p.choice ? p.choice.connectorId : narrator.connectorId,
+          text: p.text,
+          voice: p.choice?.voice ?? narrator.voice,
+          instructions: p.delivery,
+          name: `${adv.title} · ${p.speaker ?? 'narration'}`,
+          // Pieces belong to the turn too: they're its narration if they can't be joined.
+          origin: { type: 'adventure', id: adv.id, sub: target.id },
+          projectId: adv.projectId,
+          characterIds: p.choice?.characterId ? [p.choice.characterId] : undefined
+        })
+      } catch (err) {
+        failed = err
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(AT_ONCE, plan.pieces.length) }, worker))
+  const pieces = made.filter((a): a is Asset => !!a)
+  const drop = (): void => {
+    for (const p of pieces) void invoke('assets:delete', p.id, true).catch(() => {})
+  }
+  if (failed) {
+    drop()
+    throw failed
+  }
+  try {
+    const { bytes, duration } = await joinAudio(pieces, { gap: 0.16 })
+    const asset = await invoke('assets:saveBytes', bytes, 'audio', 'wav', {
+      source: 'voice',
+      name: `${adv.title} · narration`,
+      prompt: text,
+      origin: { type: 'adventure', id: adv.id, sub: target.id },
+      projectId: adv.projectId,
+      characterIds: plan.characterIds,
+      duration,
+      params: { voices: plan.pieces.map((p) => p.speaker ?? 'Narrator') }
+    })
+    drop()
+    return [asset]
+  } catch (err) {
+    // Couldn't join them here: keep the pieces, in order, as the passage's narration.
+    console.warn('[stories] joining narration failed', err)
+    return pieces
+  }
+}

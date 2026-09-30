@@ -34,7 +34,7 @@ import {
   engineUrl,
   envProcessEnv,
   envPython,
-  findUv,
+  uvAvailable,
   installEngine,
   isInstalled,
   isLocalUrl,
@@ -674,7 +674,7 @@ function engineArg(a: Record<string, unknown>): VoiceLocalEngine {
 /** What a main may do with this PC's voice engine (merged into node.ts's fixed OPS table). */
 export const VOICE_OPS: Record<string, Op> = {
   'voice.status': async () => {
-    uvKnown = !!(await findUv().catch(() => undefined))
+    uvKnown = await uvAvailable()
     return nodeVoiceStatus()
   },
   'voice.install': async (_m, a) => {

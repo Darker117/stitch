@@ -30,6 +30,11 @@ const CSS = String.raw`
   pointer-events: none;
 }
 
+/* See-through buttons (theme.buttonOpacity < 1): the pressed-in tone is mixed before the alpha, like the rest. */
+html[data-clay='glass'] .sd-col {
+  --sd-clay-deep: color-mix(in oklab, color-mix(in oklab, var(--clay-base-solid), black 16%) var(--clay-a), transparent);
+}
+
 /* The recessed well the buttons sit in. Full column height; clip-path reveals as much as the stack needs. */
 .sd-well {
   position: absolute;
@@ -37,11 +42,30 @@ const CSS = String.raw`
   border-radius: 25px;
   background: var(--sd-milled);
   backdrop-filter: blur(18px) saturate(140%);
+  will-change: clip-path;
+}
+/* The well's recessed shadow, drawn over the underglow so the capsule still reads as sunk in. */
+.sd-well::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
   box-shadow:
     inset 0 4px 9px rgb(0 0 0 / 0.55),
     inset 0 -1px 0 rgb(255 255 255 / 0.05),
     inset 0 0 0 1px rgb(255 255 255 / 0.035);
-  will-change: clip-path;
+  pointer-events: none;
+}
+/* Underglow: light pooling at the bottom of the well and rising behind the buttons, in the theme's accents
+   (styles.css --underglow). Inside the well, so its clip keeps every pixel within the capsule; as tall as the
+   column and scaled to what the well shows, so it rises and folds with the dock (a transform only). */
+.sd-glow {
+  position: absolute;
+  inset: 0;
+  background: var(--underglow);
+  transform-origin: 50% 100%;
+  pointer-events: none;
+  will-change: transform, opacity;
 }
 
 .sd-stack {
@@ -207,6 +231,8 @@ const CSS = String.raw`
   pointer-events: none;
 }
 .sd-tip[data-active='true'] { color: color-mix(in oklab, var(--accent) 70%, var(--fg)); }
+/* A see-through label floats over the page: frost what's behind it so it stays readable. */
+html[data-clay='glass'] .sd-tip { backdrop-filter: blur(14px) saturate(140%); }
 .sd-tip kbd {
   font: 500 10px var(--font-mono);
   color: var(--sd-ink);

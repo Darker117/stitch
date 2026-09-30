@@ -6,11 +6,11 @@ import type { Adventure, Asset, Character, CharacterVoice, ID, ShotLine, StoryAc
 import { encodeWav } from '@/components/audio'
 import { fileUrl, invoke } from '@/lib/api'
 import { db } from '@/stores/db'
-import { useSettings } from '@/stores/settings'
+import { castVoice, narratorOf } from './cast-voices'
 import { cardKeys } from './context'
 import { playerCharacter } from './player'
 import { isPlayerAction, playerLine } from './text'
-import { dialogueSegments, hasVoice } from './voices'
+import { dialogueSegments } from './voices'
 
 /** Someone in the story who can speak: a linked character, an unlinked character card, or the player. */
 export interface Person {
@@ -197,14 +197,11 @@ const round = (v: number): number => Math.round(v * 100) / 100
 /** 2–15 s, rounded up to the half second so the last line's tail isn't cut. */
 export const clampClip = (v: number): number => Math.min(MAX_CLIP, Math.max(MIN_CLIP, Math.ceil(v * 2 - 1e-6) / 2))
 
-/** The voice a line is spoken in: the speaker's own, else the narrator's. */
-function voiceFor(adv: Adventure, line: ShotLine): { connectorId?: ID; voice: CharacterVoice; characterId?: ID } {
-  const settings = useSettings.getState().settings
-  const narrator = adv.settings.narrator ?? { connectorId: settings?.defaultVoice?.connectorId }
-  const id = line.characterId ?? (line.player ? adv.player.characterId : undefined)
-  const c = id ? db.get('characters', id) : undefined
-  if (c && hasVoice(c.voice)) return { connectorId: c.voice.connectorId ?? narrator.connectorId ?? settings?.defaultVoice?.connectorId, voice: c.voice, characterId: c.id }
-  return { connectorId: narrator.connectorId ?? settings?.defaultVoice?.connectorId, voice: narrator }
+/** The voice a line is spoken in: the speaker's own, a stand-in that is theirs for the story (`cast-voices.ts`), else the narrator's. */
+async function voiceFor(adv: Adventure, line: ShotLine, people: Person[]): Promise<{ connectorId?: ID; voice: CharacterVoice; characterId?: ID }> {
+  const person = line.player ? people.find((p) => p.player) : (people.find((p) => !!line.characterId && p.characterId === line.characterId) ?? findPerson(people, line.speaker))
+  const who = person ?? (line.speaker ? { name: line.speaker, characterId: line.characterId } : undefined)
+  return (who ? await castVoice(adv, who) : undefined) ?? narratorOf(adv)
 }
 
 export interface SpokenLines {
@@ -222,6 +219,7 @@ export interface SpokenLines {
 export async function speakLines(adv: Adventure, lines: ShotLine[], opts: { delivery?: (l: ShotLine) => string | undefined } = {}): Promise<SpokenLines> {
   const pieces: { line: ShotLine; asset?: Asset }[] = []
   const made: Asset[] = []
+  const people = storyPeople(adv)
   try {
     let budget = LEAD
     for (const line of lines) {
@@ -231,7 +229,7 @@ export async function speakLines(adv: Adventure, lines: ShotLine[], opts: { deli
         budget += lineSeconds(line) + GAP
         continue
       }
-      const v = voiceFor(adv, line)
+      const v = await voiceFor(adv, line, people)
       const asset = await invoke('voice:speak', {
         connectorId: v.connectorId,
         text: line.text,

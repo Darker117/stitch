@@ -16,23 +16,28 @@
 // family its LoRAs need) paints first and the edit model repaints every character from their references — the
 // player from their avatar — as the queue's follow-up render (`GenRequest.then`, runs with the page closed).
 // Without an edit model, a still of one person close up starts from their picture. Clips start from the turn's still.
+//
+// Every prompt carries the moment itself (`shot.moment` + `props`: what happens and the things in it), not only who
+// stands where. Work for different GPUs overlaps: a clip's lines are spoken while its keyframe renders, narration
+// pieces several at a time (steps that share a GPU still take turns).
 import { nanoid } from 'nanoid'
-import type { Adventure, Asset, Character, GenJob, GenRequest, ID, RecipeInfo, SheetSlot, ShotLine, StoryAction, StoryShot, Timeline, TimelineClip, TimelineTrack } from '@shared/types'
+import type { Adventure, Asset, Character, GenJob, GenRequest, ID, RecipeInfo, SheetSlot, ShotLine, ShotSubject, StoryAction, StoryShot, Timeline, TimelineClip, TimelineTrack } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { animateScene, characterRefs, characterRefsFor, clipPath, facesPassRequest, loraFits, loraInfo, lorasFor, pickEditRecipe, resolveSceneRecipe, sceneImageRequest, takesImages, type LoraInfo } from '@/lib/characters'
 import type { FlowRun } from '@/lib/flows'
 import { buildPrompt, negativeFor, promptFormat, type FormatInfo, type PromptParts, type PromptSubject } from '@/lib/prompt-format'
+import { voiceReferences } from '@/lib/voice-refs'
 import { db } from '@/stores/db'
 import { useGen, waitForChain } from '@/stores/gen'
 import { useSettings } from '@/stores/settings'
 import { bubbleLayers, bubblesOn, COMIC_STYLE, storyLines } from './bubbles'
 import { cardMatches } from './context'
 import { clampClip, estimateTimings, speakLines, storyPeople, type SpokenLines } from './dialogue'
-import { cameraWords, currentPlace, keepShot, momentOf, notePeople, placeRefFor, planShot, recentStory, rememberPlaceStill, updateFresh } from './director'
+import { angleFor, cameraWords, currentPlace, keepShot, momentOf, notePeople, placeRefFor, planShot, POSITION_X, recentStory, rememberPlaceStill, updateFresh } from './director'
 import { characterById, playerCharacter } from './player'
 import { isPlayerAction, playerLine } from './text'
 import { textOf, withStoryRun } from './story-characters'
-import { castNarration } from './voices'
+import { planNarration, speakNarration } from './narration'
 
 /** Linked Stitch characters whose cards are mentioned in `text`. */
 export function charactersIn(adv: Adventure, text: string): Character[] {
@@ -62,6 +67,13 @@ function ratioOf(aspect: string): number {
 function fitsAspect(asset: Asset | undefined, aspect: string): boolean {
   if (!asset?.width || !asset.height) return true
   return Math.abs(asset.width / asset.height / ratioOf(aspect) - 1) < 0.04
+}
+
+/** A turn's stills, newest first — the whole-scene picture of a moment before its closer panels. */
+export function wholeFirst(media: StoryAction['media']): NonNullable<StoryAction['media']> {
+  const images = [...(media ?? [])].reverse().filter((m) => m.kind === 'image')
+  const closer = (id: ID): boolean => Number(db.get('assets', id)?.params?.storyPanel ?? 0) > 0
+  return [...images.filter((m) => !closer(m.assetId)), ...images.filter((m) => closer(m.assetId))]
 }
 
 function latest(adv: Adventure): Adventure {
@@ -117,6 +129,9 @@ function shotParts(shot: StoryShot, format: FormatInfo, opts: { refs: boolean; t
   const lighting = [shot.time, shot.lighting, shot.weather].filter(Boolean).join(', ')
   return {
     subjects: subjectParts(shot, format, opts.refs),
+    action: unyou(shot, shot.moment),
+    actionTags: shot.momentTags,
+    props: shot.props,
     setting: `${shot.location.name} — ${unyou(shot, shot.location.description)}`,
     settingTags: shot.location.tags,
     camera: cameraWords(shot, opts.clip),
@@ -158,6 +173,11 @@ function stillPrompt(shot: StoryShot, format: FormatInfo, opts: { refs: boolean;
     const low = prompt.toLowerCase()
     if (!new RegExp(`\\b${shot.camera.shot.split(' ')[0]}`, 'i').test(prompt) || (shot.camera.view !== 'third-person' && !/pov|point of view|shoulder/i.test(prompt))) prompt = `${cameraWords(shot)[0].toUpperCase()}${cameraWords(shot).slice(1)}. ${prompt}`
     if (!words(shot.location.name).some((w) => low.includes(w))) prompt = `${prompt.replace(/\s*$/, '')} Setting: ${shot.location.name} — ${shot.location.description}.`
+    // The moment itself: a prompt that only paints the place gets what happens in it, and the things the story puts there.
+    const told = words(shot.moment ?? '')
+    if (told.length && told.filter((w) => low.includes(w)).length < told.length / 3) prompt = `${prompt.trim().replace(/[,.]?$/, '.')} ${unyou(shot, shot.moment)!.replace(/[.]?$/, '.')}`
+    const unseen = (shot.props ?? []).filter((p) => !(words(p).length ? words(p).some((w) => low.includes(w)) : low.includes(p.toLowerCase())))
+    if (unseen.length) prompt = `${prompt.trim().replace(/[,.]?$/, '.')} In the picture: ${unseen.join(', ')}.`
     if (opts.trigger?.trim()) prompt = `${prompt.trim().replace(/[,.]?$/, ',')} ${opts.trigger.trim()}`
   }
   if (opts.bubbles && shot.lines.length) prompt = TAG_FORMATS.has(format.format) ? prompt : `${prompt.trim()} ${HEADROOM}`
@@ -222,11 +242,18 @@ function wantsBubbles(adv: Adventure, comic: boolean): boolean {
 
 const STILL_LINES = 4
 
+/** Where everyone in the shot stands across the frame: bubbles keep clear of their heads, speaking or not. */
+const peopleAt = (shot: StoryShot): number[] => [...new Set(shot.subjects.map((x) => POSITION_X[x.position]))]
+
 interface StillPlan {
   req: GenRequest
   shot: StoryShot
   adv: Adventure
   characters: Character[]
+  /** The moment's other pictures (requests), built once the first one is in. */
+  more?: (first: Asset) => GenRequest[]
+  /** The id its pictures share (`params.storyPanelOf`). */
+  panels?: string
 }
 
 /**
@@ -292,9 +319,7 @@ function previousStill(adv: Adventure, target: StoryAction, shot: StoryShot, asp
     if (!a.shot) continue
     // The story moved away and back since: no carrying on.
     if (a.shot.location.id !== shot.location.id) return undefined
-    const asset = [...(a.media ?? [])]
-      .reverse()
-      .filter((m) => m.kind === 'image')
+    const asset = wholeFirst(a.media)
       .map((m) => db.get('assets', m.assetId))
       .find((x): x is Asset => !!x && fitsAspect(x, aspect))
     // That turn only has a clip: look one turn further back.
@@ -319,29 +344,102 @@ function portraitInit(shot: StoryShot, aspect: string): ID | undefined {
 
 const WHERE: Record<StoryShot['subjects'][number]['position'], string> = { left: 'on the left', center: 'in the centre', right: 'on the right' }
 
-/** Plan a still for a turn and build its request (not submitted). */
-async function planStill(adv: Adventure, target: StoryAction, opts: { focus?: string; aspect: string; origin?: GenRequest['origin']; reuse?: boolean; flow?: FlowRun }): Promise<StillPlan> {
+// ─── Panels: more than one picture for a busy moment ────────────────────────
+
+const MAX_PANELS = 3
+const PANEL_LINES = 3
+const PANEL_CHARS = 150
+
+/**
+ * The shot's lines over as many pictures as they need, so every line gets a bubble with room around it: up to
+ * three lines (or ~150 characters) a picture, three pictures at most (the last takes what is left, up to four).
+ */
+export function panelLines(lines: ShotLine[], many: boolean): ShotLine[][] {
+  if (!many) return [lines.slice(0, STILL_LINES)]
+  const groups: ShotLine[][] = [[]]
+  let chars = 0
+  for (const l of lines) {
+    const cur = groups[groups.length - 1]
+    const full = cur.length >= PANEL_LINES || (cur.length > 0 && chars + l.text.length > PANEL_CHARS)
+    if (full && groups.length < MAX_PANELS) {
+      groups.push([l])
+      chars = l.text.length
+    } else if (cur.length < STILL_LINES) {
+      cur.push(l)
+      chars += l.text.length
+    }
+  }
+  return groups
+}
+
+const ACROSS: ShotSubject['position'][][] = [[], ['center'], ['left', 'right'], ['left', 'center', 'right']]
+
+/**
+ * A later picture of the same moment: closer on whoever says its lines (nobody on screen speaking = whoever the
+ * picture before was on, listening), in the same place and light, straight on from the first.
+ */
+export function panelShot(shot: StoryShot, lines: ShotLine[], before: ShotSubject[]): StoryShot {
+  const names = new Set(lines.filter((l) => l.x !== undefined && l.speaker).map((l) => l.speaker!.toLowerCase()))
+  let on = shot.subjects.filter((x) => names.has(x.name.toLowerCase()))
+  if (!on.length) on = before.length ? before : shot.subjects
+  const fewer = on.length < shot.subjects.length
+  const closer = fewer || /wide|full/.test(shot.camera.shot)
+  const camera: StoryShot['camera'] = { ...shot.camera, shot: closer ? (on.length === 1 ? 'medium close-up' : 'medium') : shot.camera.shot, motion: undefined }
+  // Left to right as they stood, spread over the closer frame.
+  const order = [...on].sort((x, y) => POSITION_X[x.position] - POSITION_X[y.position])
+  const subjects = order.map((x, i) => ({ ...x, position: fewer && order.length <= 3 ? ACROSS[order.length][i] : x.position, angle: angleFor(x.facing, camera) }))
+  const spot = new Map(subjects.map((x) => [x.name.toLowerCase(), POSITION_X[x.position]]))
+  const speaking = lines.some((l) => l.kind === 'speech' && l.x !== undefined)
+  return {
+    ...shot,
+    change: 'same',
+    continuous: true,
+    camera,
+    subjects,
+    lines: lines.map((l) => ({ ...l, x: l.speaker ? spot.get(l.speaker.toLowerCase()) : undefined })),
+    // Everyone still in it: the moment as planned. Closer on the speakers: them, talking (their own action and look stay).
+    moment: fewer ? (speaking ? `${subjects.map((x) => x.name).join(' and ')} ${subjects.length > 1 ? 'talking' : 'speaking'}` : undefined) : shot.moment,
+    momentTags: fewer ? (speaking ? ['talking'] : undefined) : shot.momentTags,
+    // The first picture's prompt describes the whole scene: this one is built from its own plan.
+    prompt: undefined
+  }
+}
+
+// ─── Stills ──────────────────────────────────────────────────────────────────
+
+/** Build a still's request from a plan. `after` = the first picture of this moment, which a later panel carries on from. */
+function stillRequest(
+  adv: Adventure,
+  target: StoryAction,
+  d: Directed,
+  loras: LoraInfo[],
+  opts: { aspect: string; origin?: GenRequest['origin']; flow?: FlowRun; lines: ShotLine[]; panel?: { id: string; i: number; n: number }; after?: Asset }
+): GenRequest {
   const s = adv.settings
-  const loras = await loraInfo(s.imageGen?.loras)
-  // Resolve Automatic before planning so the director writes for the model that will run.
-  const d = await direct(adv, target, { focus: opts.focus, format: expectedStillFormat(adv, target, loras, opts.focus, opts.flow), reuse: opts.reuse, run: opts.flow })
-  // Now with who's really in frame and whether the place has a still.
+  // Who's really in frame and whether the place has a still.
   const pictured = d.characters.filter((c) => characterRefs(c, 1).length > 0)
   const people = pictured.length > 0
-  const run = stillRecipe(adv, { refs: people || !!d.placeRef, placeOnly: !people, people, loras, flow: opts.flow })
+  const run = stillRecipe(adv, { refs: people || !!d.placeRef || !!opts.after, placeOnly: !people, people, loras, flow: opts.flow })
   // A model that can't take their pictures paints; the edit model then repaints each of them from their references.
   const edit = run.refs ? undefined : (run.restage ?? (people && s.imageGen?.faces !== false && run.recipe && !run.recipe.id.startsWith('phone') ? editRecipeFor(opts.flow) : undefined))
-  const prev = previousStill(d.adv, target, d.shot, opts.aspect)
+  // What it grows from: the first picture of this moment for a later panel, else the previous turn's still.
+  const prev = opts.after ? { asset: opts.after, close: false, framed: false } : previousStill(d.adv, target, d.shot, opts.aspect)
   const format = promptFormat(run.recipe?.id, run.model, { refs: run.refs })
   const comic = comicStyle(d.adv, run.recipe, run.model, loras, s.imageGen?.trigger, format)
   const bubbles = wantsBubbles(d.adv, comic)
-  const lines = d.shot.lines.slice(0, STILL_LINES)
   const absent = storyPeople(d.adv)
     .filter((p) => !p.player && !d.shot.subjects.some((x) => x.name === p.name))
     .map((p) => p.name)
   const prompt = stillPrompt(d.shot, format, { refs: run.refs, trigger: s.imageGen?.trigger, bubbles, absent })
-  const negative = [negativeFor(format), bubbles && d.shot.lines.length ? BUBBLE_NEGATIVE : ''].filter(Boolean).join(', ') || undefined
-  const meta = { storyLines: lines, storyLocation: d.shot.location.id, storyBubbles: comic, storyFormat: format.format }
+  const negative = [negativeFor(format), bubbles && opts.lines.length ? BUBBLE_NEGATIVE : ''].filter(Boolean).join(', ') || undefined
+  const meta = {
+    storyLines: opts.lines,
+    storyLocation: d.shot.location.id,
+    storyBubbles: comic,
+    storyFormat: format.format,
+    storyPeople: peopleAt(d.shot),
+    ...(opts.panel ? { storyPanel: opts.panel.i, storyPanels: opts.panel.n, storyPanelOf: opts.panel.id } : {})
+  }
   // An edit model carrying on straight from the moment before gets that still as the picture to grow from.
   const carry = run.refs && !!prev && d.shot.continuous
   const req = sceneImageRequest({
@@ -362,7 +460,8 @@ async function planStill(adv: Adventure, target: StoryAction, opts: { focus?: st
   })
   // Image to image for a model that paints from words: the previous still when the moment carries on there (a small
   // step keeps more of it), else — with no edit model to repaint them — one person's own picture for a close shot.
-  if (!run.refs && takesInit(run.recipe)) {
+  // A later panel is framed anew, so it starts fresh.
+  if (!run.refs && takesInit(run.recipe) && !opts.after) {
     const init = prev && (prev.framed || d.shot.continuous) ? { id: prev.asset.id, denoise: prev.close ? 0.58 : 0.7 } : !edit ? ((id) => (id ? { id, denoise: 0.78 } : undefined))(portraitInit(d.shot, opts.aspect)) : undefined
     if (init) req.params = { ...req.params, initImage: init.id, denoise: init.denoise, resizeMode: 'crop' }
   }
@@ -379,27 +478,101 @@ async function planStill(adv: Adventure, target: StoryAction, opts: { focus?: st
       req.characterIds = undefined
     }
   }
-  return { req, shot: d.shot, adv: d.adv, characters: d.characters }
+  return req
 }
 
-/** Render a still for a turn. The image attaches to the action when it finishes. */
+/** The same plan, seen as one of its panels: who is in that picture and the references that show them. */
+function directedFor(d: Directed, shot: StoryShot): Directed {
+  const characters: Character[] = []
+  const angles: Record<ID, SheetSlot> = {}
+  for (const x of shot.subjects) {
+    const c = characterById(x.characterId)
+    if (!c || characters.some((y) => y.id === c.id)) continue
+    characters.push(c)
+    angles[c.id] = x.angle
+  }
+  return { ...d, shot, characters, angles }
+}
+
+/**
+ * Plan a still for a turn and build its request (not submitted). A moment with more lines than one picture has
+ * room for (with bubbles on) gets more pictures: `more` builds them once the first is in — each closer on the
+ * speakers of its lines, carrying on from the first so the place and everyone in it stay the same.
+ */
+async function planStill(adv: Adventure, target: StoryAction, opts: { focus?: string; aspect: string; origin?: GenRequest['origin']; reuse?: boolean; flow?: FlowRun }): Promise<StillPlan> {
+  const s = adv.settings
+  const loras = await loraInfo(s.imageGen?.loras)
+  // Resolve Automatic before planning so the director writes for the model that will run.
+  const d = await direct(adv, target, { focus: opts.focus, format: expectedStillFormat(adv, target, loras, opts.focus, opts.flow), reuse: opts.reuse, run: opts.flow })
+  // Lettered lines decide how many pictures: is this still drawn in a style that gets bubbles?
+  const guess = stillRecipe(adv, { refs: d.characters.some((c) => characterRefs(c, 1).length > 0) || !!d.placeRef, placeOnly: !d.characters.length, people: d.characters.length > 0, loras, flow: opts.flow })
+  const lettered = wantsBubbles(d.adv, comicStyle(d.adv, guess.recipe, guess.model, loras, s.imageGen?.trigger, promptFormat(guess.recipe?.id, guess.model, { refs: guess.refs })))
+  const groups = panelLines(d.shot.lines, lettered && s.imageGen?.panels !== false)
+  const panel = groups.length > 1 ? { id: nanoid(8), n: groups.length } : undefined
+  const req = stillRequest(adv, target, d, loras, { ...opts, lines: groups[0], panel: panel ? { ...panel, i: 0 } : undefined })
+  const more = panel
+    ? (first: Asset): GenRequest[] => {
+        const out: GenRequest[] = []
+        let before = d.shot.subjects
+        groups.slice(1).forEach((lines, k) => {
+          const shot = panelShot(d.shot, lines, before)
+          before = shot.subjects
+          out.push(stillRequest(adv, target, directedFor(d, shot), loras, { ...opts, lines: shot.lines, panel: { ...panel, i: k + 1 }, after: first }))
+        })
+        return out
+      }
+    : undefined
+  return { req, shot: d.shot, adv: d.adv, characters: d.characters, more, panels: panel?.id }
+}
+
+/** Put a moment's pictures in reading order on its turn (they're attached as they finish, which needn't be in order). */
+async function orderPanels(advId: ID, actionId: ID, group: string): Promise<void> {
+  const panelOf = (id: ID): number | undefined => {
+    const p = db.get('assets', id)?.params
+    return p?.storyPanelOf === group && typeof p.storyPanel === 'number' ? p.storyPanel : undefined
+  }
+  await updateFresh(advId, (cur) => ({
+    ...cur,
+    actions: cur.actions.map((a) => {
+      if (a.id !== actionId || !a.media) return a
+      const slots = a.media.map((m, i) => (m.kind === 'image' && panelOf(m.assetId) !== undefined ? i : -1)).filter((i) => i >= 0)
+      const sorted = slots.map((i) => a.media![i]).sort((x, y) => panelOf(x.assetId)! - panelOf(y.assetId)!)
+      const media = [...a.media]
+      slots.forEach((slot, k) => (media[slot] = sorted[k]))
+      return { ...a, media }
+    })
+  }))
+}
+
+/** Render a still for a turn — more than one when its lines need the room. The images attach to the action as they finish. */
 export async function seeAction(adv: Adventure, target: StoryAction, focus?: string): Promise<GenJob[]> {
   return withStoryRun({ kind: 'adventures', id: adv.id }, true, async (flow) => {
-    const plan = await planStill(adv, target, { focus, aspect: stillAspect(adv), origin: { type: 'adventure', id: adv.id, sub: target.id }, flow })
-    plan.req.label = `See · ${adv.title}`.slice(0, 60)
-    if (plan.req.then) plan.req.then.request.label = plan.req.label
-    // On the planned ComfyUI; the images' turn on a shared GPU lasts until the still is in (its repaint too).
+    const origin = { type: 'adventure' as const, id: adv.id, sub: target.id }
+    const plan = await planStill(adv, target, { focus, aspect: stillAspect(adv), origin, flow })
+    const label = `See · ${adv.title}`.slice(0, 60)
+    const named = (req: GenRequest): GenRequest => {
+      req.label = label
+      if (req.then) req.then.request.label = label
+      return req
+    }
+    // On the planned ComfyUI; the images' turn on a shared GPU lasts until every picture of the moment is in (repaints too).
     const jobs = await flow.hold(
       'images',
-      () => useGen.getState().submit(flow.pin(plan.req)),
-      (j) => (j[0] ? waitForChain(j[0].id) : undefined)
+      () => useGen.getState().submit(flow.pin(named(plan.req))),
+      async (j) => {
+        if (!j[0]) return
+        const done = await waitForChain(j[0].id)
+        const first = done.status === 'done' && done.outputs[0] ? db.get('assets', done.outputs[0]) : undefined
+        if (!first) return
+        // The first still in a place becomes its look for later visits.
+        void rememberPlaceStill(adv.id, plan.shot.location.id, first.id)
+        if (!plan.more) return
+        // The other pictures of the moment, side by side where there's a second GPU for them.
+        const rest = (await Promise.all(plan.more(first).map((req) => useGen.getState().submit(flow.pin(named(req)))))).flat()
+        await Promise.all(rest.map((job) => waitForChain(job.id).catch(() => undefined)))
+        if (plan.panels) await orderPanels(adv.id, target.id, plan.panels).catch(() => {})
+      }
     )
-    // The first still in a place becomes its look for later visits.
-    if (jobs[0]) {
-      void waitForChain(jobs[0].id).then((done) => {
-        if (done.status === 'done' && done.outputs[0]) void rememberPlaceStill(adv.id, plan.shot.location.id, done.outputs[0])
-      })
-    }
     return jobs
   })
 }
@@ -444,38 +617,62 @@ async function animateWith(flow: FlowRun, adv: Adventure, target: StoryAction, o
   let firstFrame: string | undefined
   if (prev) firstFrame = await invoke('editor:lastFrame', prev.id).catch((err) => (console.warn('[stories] no last frame, starting fresh', err), undefined))
 
-  // The exact lines, spoken in each speaker's voice and anchored from the first frame.
-  let spoken: SpokenLines | null = null
-  let lines = shot.lines
-  let duration = s.videoGen?.duration ?? 5
-  if (lines.length) {
-    if (s.videoGen?.voices !== false && lines.some((l) => l.kind === 'speech')) {
-      const byName = new Map(shot.subjects.map((x) => [x.name, x]))
-      // A voice step of the plan (the engine where it planned it; its turn on a shared GPU).
-      spoken = await flow
-        .step('voice', () => speakLines(adv, lines, { delivery: (l) => (l.speaker ? byName.get(l.speaker)?.expression : undefined) }))
-        .catch((err) => {
-          console.warn('[stories] dialogue voices unavailable, lines stay in the prompt', err)
-          return null
+  // The exact lines, spoken in each speaker's voice and anchored from the first frame. They're spoken while the
+  // keyframe renders: the voice engine and the image model overlap when they sit on different GPUs (on one GPU
+  // the plan's steps take turns, as before).
+  const wantVoices = s.videoGen?.voices !== false
+  const speakers = [...new Set(shot.lines.map((l) => l.characterId).filter((x): x is ID => !!x))]
+  const byName = new Map(shot.subjects.map((x) => [x.name, x]))
+  const speaking: Promise<SpokenLines | null> =
+    wantVoices && shot.lines.some((l) => l.kind === 'speech')
+      ? flow
+          .step('voice', () => speakLines(adv, shot.lines, { delivery: (l) => (l.speaker ? byName.get(l.speaker)?.expression : undefined) }))
+          .catch((err) => {
+            console.warn('[stories] dialogue voices unavailable, lines stay in the prompt', err)
+            return null
+          })
+      : Promise.resolve(null)
+  // H3 Reference hears who speaks: each speaker's voice as an <Audio> reference (their sample, or a line in their voice).
+  const voicing: Promise<Record<ID, ID>> =
+    path === 'reference' && wantVoices && speakers.length
+      ? flow
+          .step('voice', () => voiceReferences(speakers.map((id) => characterById(id)).filter((c): c is Character => !!c), 3))
+          .catch(() => ({}))
+      : Promise.resolve({})
+  const dropSpoken = (): void => void speaking.then((sp) => sp && invoke('assets:delete', sp.asset.id, true)).catch(() => {})
+
+  try {
+    // FastH3 without continuity animates a keyframe: the turn's still when it fits the clip, else a fresh one from the plan.
+    // H3 Reference starts on the turn's still too, so the clip is the picture the reader saw coming to life.
+    let keyframeAssetId: ID | undefined
+    let keyframe: Promise<GenJob | undefined> = Promise.resolve(undefined)
+    const still = firstFrame ? undefined : wholeFirst(target.media).find((m) => fitsAspect(db.get('assets', m.assetId), aspect))
+    if (path === 'fast' && !firstFrame) {
+      if (still) keyframeAssetId = still.assetId
+      else {
+        const req = (await planStill(adv, target, { aspect, reuse: true, flow })).req
+        keyframe = flow.step('images', async () => {
+          const [kf] = await useGen.getState().submit(flow.pin(req))
+          onStage?.('keyframe', kf)
+          // Painted in the story's style and then repainted with the characters: the repaint is the frame.
+          return waitForChain(kf.id)
         })
+      }
+    } else if (path === 'reference' && still) firstFrame = still.assetId
+
+    const [spoken, voiceRefs, kf] = await Promise.all([speaking, voicing, keyframe])
+    if (kf) {
+      if (kf.status !== 'done' || !kf.outputs[0]) return kf
+      keyframeAssetId = kf.outputs[0]
     }
     // The clip lasts as long as its lines (2–15 s); without lines the Clip length setting applies.
-    const timed = spoken ?? estimateTimings(lines)
-    lines = timed.lines
-    duration = clampClip(timed.duration)
-  }
-
-  // FastH3 without continuity animates a keyframe: the turn's still when it fits the clip, else a fresh one from the plan.
-  // H3 Reference starts on the turn's still too, so the clip is the picture the reader saw coming to life.
-  let keyframeAssetId: ID | undefined
-  let keyframeRequest: GenRequest | undefined
-  const still = firstFrame ? undefined : [...(target.media ?? [])].reverse().find((m) => m.kind === 'image' && fitsAspect(db.get('assets', m.assetId), aspect))
-  if (path === 'fast' && !firstFrame) {
-    if (still) keyframeAssetId = still.assetId
-    else keyframeRequest = (await planStill(adv, target, { aspect, reuse: true, flow })).req
-  } else if (path === 'reference' && still) firstFrame = still.assetId
-  const speakers = [...new Set(lines.map((l) => l.characterId).filter((x): x is ID => !!x))]
-  try {
+    let lines = shot.lines
+    let duration = s.videoGen?.duration ?? 5
+    if (lines.length) {
+      const timed = spoken ?? estimateTimings(lines)
+      lines = timed.lines
+      duration = clampClip(timed.duration)
+    }
     return await animateScene({
       prompt: '',
       promptFor: (p, tags) => clipPrompt(shot, lines, { trigger: s.videoGen?.trigger, path: p, tags, chained: !!firstFrame }),
@@ -483,10 +680,12 @@ async function animateWith(flow: FlowRun, adv: Adventure, target: StoryAction, o
       angles: d.angles,
       placeRef: d.placeRef,
       keyframeAssetId,
-      keyframeRequest,
       firstFrame,
       voiceGuide: spoken?.asset.id,
       voiceIds: speakers,
+      voiceRefs,
+      // The story's lines are its own business (spoken above, or left to the model when the story says so).
+      autoVoices: false,
       refVideo: s.videoGen?.refClip && prev ? prev.id : undefined,
       aspect,
       duration,
@@ -496,34 +695,53 @@ async function animateWith(flow: FlowRun, adv: Adventure, target: StoryAction, o
       videoRecipeId: s.videoRecipeId,
       videoParams: { model: s.videoGen?.model },
       loras: lorasFor(video, vloras),
-      meta: { storyLines: lines, storyLocation: shot.location.id, storyBubbles: comic, ...(firstFrame && prev ? { chainedFrom: prev.id } : {}) },
-      // Keyframe and clip on the ComfyUI the plan picked, each as its step.
+      meta: { storyLines: lines, storyLocation: shot.location.id, storyBubbles: comic, storyPeople: peopleAt(shot), ...(firstFrame && prev ? { chainedFrom: prev.id } : {}) },
+      // The clip on the ComfyUI the plan picked, as its step.
       pin: flow.pin,
       step: flow.step
     })
   } finally {
-    if (spoken) void invoke('assets:delete', spoken.asset.id, true).catch(() => {})
+    dropSpoken()
   }
 }
 
+/** The story just before a turn, for a helper that reads one passage (who speaks a line). */
+function before(adv: Adventure, target: StoryAction): string {
+  const idx = adv.actions.findIndex((a) => a.id === target.id)
+  const prior = (idx >= 0 ? adv.actions.slice(0, idx) : adv.actions).filter((a) => a.type !== 'see').slice(-2)
+  return prior
+    .map((a) => (isPlayerAction(a) ? playerLine(a.type, a.text) : a.text))
+    .join('\n\n')
+    .slice(-1200)
+}
+
 /**
- * Speak a turn aloud and attach the clip: the narrator's voice, with quoted
- * dialogue of voiced characters in the story in their own voices.
+ * Speak a turn aloud and attach the clip: the narrator reads the telling, and every quoted line is read by
+ * whoever says it in their own voice (`narration.ts`).
  */
 export async function narrateAction(adv: Adventure, target: StoryAction): Promise<Asset> {
+  adv = latest(adv)
+  target = adv.actions.find((a) => a.id === target.id) ?? target
   const text = isPlayerAction(target) ? playerLine(target.type, target.text) : target.text
   const settings = useSettings.getState().settings
   const voice = adv.settings.narrator ?? { connectorId: settings?.defaultVoice?.connectorId }
   const characters = charactersIn(adv, text)
   const connectorId = voice.connectorId ?? settings?.defaultVoice?.connectorId
-  // A voice step of the story's plan: the engine where it planned it, its turn on a shared GPU.
-  const assets = await withStoryRun({ kind: 'adventures', id: adv.id }, true, (flow) =>
-    flow.step('voice', async () => {
+  const assets = await withStoryRun({ kind: 'adventures', id: adv.id }, true, async (flow) => {
+    // Who reads what: from the text, and for lines it leaves open the story model (a text step of the plan).
+    const plan = await planNarration(adv, target, text, { ask: (fn) => flow.step('text', fn), llm: textOf(flow, adv), recent: before(adv, target) }).catch((err) => {
+      console.warn('[stories] could not cast the narration, narrating plainly', err)
+      return null
+    })
+    // A voice step of the story's plan: the engine where it planned it, its turn on a shared GPU.
+    return flow.step('voice', async () => {
       // A character voice that can't speak (connector off, engine missing) falls back to the narrator alone.
-      const voiced = await castNarration(adv, target, text, { connectorId, voice }, characters.map((c) => c.id)).catch((err) => {
-        console.warn('[stories] character voices failed, narrating plainly', err)
-        return null
-      })
+      const voiced = plan
+        ? await speakNarration(adv, target, text, plan).catch((err) => {
+            console.warn('[stories] character voices failed, narrating plainly', err)
+            return null
+          })
+        : null
       return (
         voiced ?? [
           await invoke('voice:speak', {
@@ -538,7 +756,7 @@ export async function narrateAction(adv: Adventure, target: StoryAction): Promis
         ]
       )
     })
-  )
+  })
   // From main's copy: a still or clip landing meanwhile isn't dropped.
   await updateFresh(adv.id, (cur) => ({
     ...cur,

@@ -1,13 +1,13 @@
-// Narration with the cast's voices: quoted dialogue that clearly belongs to a
-// character in the story who has a voice is read in that voice, everything
-// else in the narrator's. The pieces are spoken one by one and joined into a
-// single clip (WebAudio → WAV) so a passage still has one narration track.
-import type { Adventure, Asset, Character, CharacterVoice, StoryAction } from '@shared/types'
-import { encodeWav } from '@/components/audio'
-import { fileUrl, invoke } from '@/lib/api'
+// Who says a quoted line, read from the text alone: dialogue tags ("…," Mira said), pronoun tags matched to who
+// was just named, and who a paragraph was about. `dialogue.ts` builds on it (the player's lines, thoughts, what is
+// certain and what is a guess); narration itself lives in `narration.ts`, voices in `cast-voices.ts`.
+import type { Adventure, Character } from '@shared/types'
+import { hasVoice } from '@/lib/voice-refs'
 import { db } from '@/stores/db'
+import { pronounOf } from './cast-voices'
 import { cardKeys } from './context'
-import { playerCharacter } from './player'
+
+export { hasVoice }
 
 export interface VoiceSegment {
   text: string
@@ -18,10 +18,6 @@ export interface VoiceSegment {
 interface Speaker {
   character: Character
   keys: string[]
-}
-
-export function hasVoice(v: CharacterVoice | undefined): v is CharacterVoice {
-  return !!v && !!(v.voiceId || v.sampleAssetId || v.design)
 }
 
 /** Characters in the story (linked cards, the player's character) who have a voice. */
@@ -43,14 +39,6 @@ const SPEECH = /\b(?:said|says|say|asked|asks|ask|replied|replies|whispered|whis
 
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-/** What the character's profile says: 'she', 'he', or unknown. */
-function pronounOf(c: Character): 'she' | 'he' | undefined {
-  const t = `${c.appearance} ${c.description}`.toLowerCase()
-  const f = /\b(?:woman|women|girl|female|lady|she|her|hers|herself|mother|daughter|sister|queen|princess|wife)\b/.test(t)
-  const m = /\b(?:man|men|boy|male|gentleman|he|him|his|himself|father|son|brother|king|prince|husband)\b/.test(t)
-  return f === m ? undefined : f ? 'she' : 'he'
 }
 
 /** Does the pronoun fit them? Unknown fits anything. */
@@ -126,6 +114,11 @@ export function dialogueSegments(text: string, speakers: Speaker[]): VoiceSegmen
         speaker = [...leadHits].reverse().find((h) => pronounFits(pron, h.speaker.character))?.speaker
         if (!speaker && prevSpeaker && !/[\p{L}]{4,}/u.test(lead) && pronounFits(pron, prevSpeaker.character)) speaker = prevSpeaker
         if (!speaker && pron !== 'they') speaker = mentions(text.slice(para, start), speakers).reverse().find((h) => pronounOf(h.speaker.character) === pron)?.speaker
+        // A reply in a paragraph of its own ("It always is," she says): the one "she" the passage has named so far.
+        if (!speaker && pron !== 'they') {
+          const fits = [...new Set(mentions(text.slice(0, start), speakers).map((h) => h.speaker))].filter((s) => pronounOf(s.character) === pron)
+          if (fits.length === 1) speaker = fits[0]
+        }
       }
       usedTag = true
     } else if (leadHits.length) speaker = leadHits[leadHits.length - 1].speaker
@@ -138,90 +131,4 @@ export function dialogueSegments(text: string, speakers: Speaker[]): VoiceSegmen
   }
   push(text.slice(cursor))
   return out
-}
-
-/** Decode clips and lay them end to end (with a short breath between) as one mono WAV. */
-export async function joinClips(assets: Asset[], gap = 0.16): Promise<{ bytes: Uint8Array; duration: number }> {
-  const decoder = new OfflineAudioContext(1, 1, 44100)
-  const buffers: AudioBuffer[] = []
-  for (const a of assets) {
-    const res = await fetch(fileUrl(a.path))
-    if (!res.ok) throw new Error(`Could not read ${a.name}`)
-    buffers.push(await decoder.decodeAudioData(await res.arrayBuffer()))
-  }
-  const rate = Math.min(44100, Math.max(16000, ...buffers.map((b) => b.sampleRate)))
-  const total = buffers.reduce((n, b) => n + b.duration, 0) + gap * Math.max(0, buffers.length - 1)
-  const ctx = new OfflineAudioContext(1, Math.max(1, Math.ceil(total * rate)), rate)
-  let t = 0
-  for (const b of buffers) {
-    const src = ctx.createBufferSource()
-    src.buffer = b
-    src.connect(ctx.destination)
-    src.start(t)
-    t += b.duration + gap
-  }
-  const rendered = await ctx.startRendering()
-  const data = rendered.getChannelData(0)
-  return { bytes: encodeWav(data, rate), duration: data.length / rate }
-}
-
-const MAX_PIECES = 24
-
-/**
- * Narrate a passage with the cast's voices. Returns null when no quote belongs
- * to a voiced character (the caller then uses the plain narrator clip).
- */
-export async function castNarration(
-  adv: Adventure,
-  target: StoryAction,
-  text: string,
-  narrator: { connectorId?: string; voice: CharacterVoice },
-  characterIds: string[]
-): Promise<Asset[] | null> {
-  const speakers = voicedSpeakers(adv)
-  // The player's own lines ("You say …") in their character's voice.
-  const self = playerCharacter(adv)
-  if (target.type === 'say' && self && hasVoice(self.voice)) speakers.push({ character: self, keys: ['you'] })
-  if (!speakers.length || !/["“]/.test(text)) return null
-  const segments = dialogueSegments(text, speakers)
-  if (!segments.some((s) => s.speaker) || segments.length > MAX_PIECES) return null
-  const pieces: Asset[] = []
-  try {
-    for (const seg of segments) {
-      const v = seg.speaker?.voice
-      pieces.push(
-        await invoke('voice:speak', {
-          connectorId: v ? v.connectorId : narrator.connectorId,
-          text: seg.text,
-          voice: v ?? narrator.voice,
-          name: `${adv.title} · ${seg.speaker ? seg.speaker.name : 'narration'}`,
-          projectId: adv.projectId,
-          characterIds: seg.speaker ? [seg.speaker.id] : undefined
-        })
-      )
-    }
-  } catch (err) {
-    for (const p of pieces) void invoke('assets:delete', p.id, true).catch(() => {})
-    throw err
-  }
-  const origin = { type: 'adventure' as const, id: adv.id, sub: target.id }
-  try {
-    const { bytes, duration } = await joinClips(pieces)
-    const asset = await invoke('assets:saveBytes', bytes, 'audio', 'wav', {
-      source: 'voice',
-      name: `${adv.title} · narration`,
-      prompt: text,
-      origin,
-      projectId: adv.projectId,
-      characterIds,
-      duration,
-      params: { voices: segments.map((s) => s.speaker?.name ?? 'Narrator') }
-    })
-    for (const p of pieces) void invoke('assets:delete', p.id, true).catch(() => {})
-    return [asset]
-  } catch (err) {
-    // Couldn't join them here: keep the pieces, in order, as the passage's narration.
-    console.warn('[stories] joining narration failed', err)
-    return pieces
-  }
 }

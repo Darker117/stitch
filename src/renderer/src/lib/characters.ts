@@ -2,6 +2,7 @@
 // that keep characters on-model across images and video.
 import type { Character, GenJob, GenRequest, ID, LoraRef, RecipeInfo, SheetSlot } from '@shared/types'
 import { invoke } from '@/lib/api'
+import { hasVoice, quotedLines, spokenGuide, voiceReferences } from '@/lib/voice-refs'
 import { db } from '@/stores/db'
 import { useGen, waitForChain } from '@/stores/gen'
 
@@ -435,8 +436,12 @@ export async function animateScene(opts: {
   firstFrame?: string
   /** Exact spoken lines (audio asset), anchored from frame 0 so they're said word for word. */
   voiceGuide?: ID
-  /** Only these characters' voice samples become <Audio> references (default: everyone voiced). */
+  /** Only these characters' voices become <Audio> references (default: everyone voiced). */
   voiceIds?: ID[]
+  /** Their voice references when the caller already has them (character id → audio asset); else they're looked up here. */
+  voiceRefs?: Record<ID, ID>
+  /** FastH3 without a `voiceGuide`: speak the prompt's quoted lines in the cast's voices as the guide (default on). */
+  autoVoices?: boolean
   /** A previous clip referenced as <Video 1> (reference path). */
   refVideo?: ID
   /** LoRAs applied to whichever H3 recipe runs. */
@@ -447,11 +452,11 @@ export async function animateScene(opts: {
   meta?: Record<string, unknown>
   /** An automated flow (`lib/flows.ts`): renders go to the ComfyUI it planned… */
   pin?: (req: GenRequest) => GenRequest
-  /** …and the keyframe / the clip run as its image / video steps (each until its render is in). */
-  step?: <T>(phase: 'images' | 'video', fn: () => Promise<T>) => Promise<T>
+  /** …and the keyframe / the clip run as its image / video steps (each until its render is in), spoken lines as a voice step. */
+  step?: <T>(phase: 'images' | 'video' | 'voice', fn: () => Promise<T>) => Promise<T>
 }): Promise<GenJob> {
   const pin = opts.pin ?? ((r: GenRequest): GenRequest => r)
-  const step = opts.step ?? (<T>(_phase: 'images' | 'video', fn: () => Promise<T>): Promise<T> => fn())
+  const step = opts.step ?? (<T>(_phase: 'images' | 'video' | 'voice', fn: () => Promise<T>): Promise<T> => fn())
   const submit = (req: GenRequest): Promise<GenJob[]> => useGen.getState().submit(pin(req))
   const extras = (id: string): Record<string, unknown> =>
     opts.videoParams && opts.videoRecipeId === id ? Object.fromEntries(Object.entries(opts.videoParams).filter(([, v]) => v !== undefined && !(Array.isArray(v) && !v.length))) : {}
@@ -468,6 +473,9 @@ export async function animateScene(opts: {
     const people = opts.characters.filter((c) => characterRefs(c, 1).length)
     const room = 9 - (opts.placeRef ? 1 : 0)
     const each = Math.max(1, Math.min(2, Math.floor(room / Math.max(1, people.length))))
+    // Everyone who speaks sounds like themselves: their sample, or a line spoken in their voice when it has none.
+    const speakers = opts.characters.filter((c) => !opts.voiceIds || opts.voiceIds.includes(c.id))
+    const voices = opts.voiceRefs ?? (speakers.some((c) => hasVoice(c.voice)) ? await step('voice', () => voiceReferences(speakers, 3)) : {})
     for (const c of opts.characters) {
       const refs = characterRefsFor(c, opts.angles?.[c.id], each).filter((id) => !images.includes(id)).slice(0, Math.max(0, room - images.length))
       if (refs.length) {
@@ -475,9 +483,9 @@ export async function animateScene(opts: {
         images.push(...refs)
         tags.push(`${refs.map((_, i) => `<Picture ${first + i}>`).join(' and ')} ${refs.length > 1 ? 'show' : 'is'} ${c.name}`)
       }
-      const speaks = !opts.voiceIds || opts.voiceIds.includes(c.id)
-      if (speaks && c.voice?.sampleAssetId && audios.length < 3) {
-        audios.push(c.voice.sampleAssetId)
+      const sample = speakers.includes(c) ? voices[c.id] : undefined
+      if (sample && audios.length < 3 && !audios.includes(sample)) {
+        audios.push(sample)
         tags.push(`${c.name} speaks with the voice of <Audio ${audios.length + (opts.refVideo ? 1 : 0)}>`)
       }
     }
@@ -512,6 +520,10 @@ export async function animateScene(opts: {
     })
   }
 
+  // FastH3 takes no voice references: the prompt's quoted lines, spoken by the cast, become its audio guide.
+  const fastPrompt = opts.promptFor ? opts.promptFor('fast', '') : opts.prompt
+  const speaking = !opts.voiceGuide && opts.autoVoices !== false && opts.characters.some((c) => hasVoice(c.voice)) && !!quotedLines(fastPrompt, opts.characters)
+  const guiding = speaking ? step('voice', () => spokenGuide(fastPrompt, opts.characters, { projectId: opts.projectId })) : undefined
   let keyframe: string | undefined = opts.firstFrame ?? opts.keyframeAssetId
   if (!keyframe) {
     const req =
@@ -523,22 +535,38 @@ export async function animateScene(opts: {
       // A keyframe painted in the story's style and then repainted with the characters: the repaint is the frame.
       return waitForChain(kf.id)
     })
-    if (done.status !== 'done' || !done.outputs[0]) return done
+    if (done.status !== 'done' || !done.outputs[0]) {
+      void guiding?.then((g) => g && invoke('assets:delete', g.asset.id, true)).catch(() => {})
+      return done
+    }
     keyframe = done.outputs[0]
   }
   const first = keyframe
-  return step('video', async () => {
-    const [job] = await submit({
-      recipeId: 'h3-fast',
-      params: { prompt: opts.promptFor ? opts.promptFor('fast', '') : opts.prompt, firstFrame: first, duration: opts.duration ?? 5, aspect: opts.aspect ?? '16:9', ...common('h3-fast') },
-      label: 'Animated scene',
-      origin: opts.origin,
-      characterIds: opts.characters.map((c) => c.id),
-      projectId: opts.projectId
+  const guide = await guiding
+  try {
+    return await step('video', async () => {
+      const [job] = await submit({
+        recipeId: 'h3-fast',
+        params: {
+          prompt: fastPrompt,
+          firstFrame: first,
+          // The clip lasts at least as long as its lines.
+          duration: guide ? Math.min(15, Math.max(opts.duration ?? 5, Math.ceil(guide.duration * 2) / 2)) : (opts.duration ?? 5),
+          aspect: opts.aspect ?? '16:9',
+          ...common('h3-fast'),
+          ...(guide ? { voiceGuide: guide.asset.id } : {})
+        },
+        label: 'Animated scene',
+        origin: opts.origin,
+        characterIds: opts.characters.map((c) => c.id),
+        projectId: opts.projectId
+      })
+      opts.onStage?.('video', job)
+      return waitForChain(job.id)
     })
-    opts.onStage?.('video', job)
-    return waitForChain(job.id)
-  })
+  } finally {
+    if (guide) void invoke('assets:delete', guide.asset.id, true).catch(() => {})
+  }
 }
 
 function hasModel(re: RegExp): boolean {

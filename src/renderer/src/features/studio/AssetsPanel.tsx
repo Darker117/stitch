@@ -5,8 +5,8 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { AudioLines, BookOpen, ChevronDown, ChevronLeft, Clapperboard, Film, ImageIcon, Layers, LayoutGrid, ListPlus, Plus, Sparkles, Upload, UserRound, Workflow, X } from 'lucide-react'
-import type { Asset, GenJob, ID } from '@shared/types'
+import { AudioLines, AudioWaveform, BookOpen, ChevronDown, ChevronLeft, Clapperboard, Film, ImageIcon, Layers, LayoutGrid, ListPlus, MessageSquare, Music, Plus, Sparkles, Upload, UserRound, Workflow, X, type LucideIcon } from 'lucide-react'
+import type { Asset, GenJob } from '@shared/types'
 import { fileUrl, invoke, thumbUrl } from '@/lib/api'
 import { characterRefs } from '@/lib/characters'
 import { cn } from '@/lib/utils'
@@ -19,7 +19,8 @@ import { SearchField } from '@/components/ui/input'
 import { Segmented } from '@/components/ui/controls'
 import { ProgressRing } from '@/components/ui/misc'
 import { Tooltip } from '@/components/ui/overlay'
-import { buildTiles, stackGroups, visual, type Stack, type StackOptions } from '../assets/stacks'
+import { useStackOptions } from '../assets/options'
+import { buildTiles, searchStacked, visual, type Stack, type StackKind } from '../assets/stacks'
 import { NewTimelineDialog, TimelineThumb } from './common'
 import { endAssetDrag, startAssetDrag, startAssetsDrag, useAssetMap } from './helpers'
 import { frameAt, getFrames, useFrames } from './media-cache'
@@ -43,9 +44,6 @@ export function AssetsPanel(): React.JSX.Element {
   const assets = useCollection('assets')
   const characters = useCollection('characters')
   const flows = useCollection('flows')
-  const adventures = useCollection('adventures')
-  const scenarios = useCollection('scenarios')
-  const timelines = useCollection('timelines')
   const loaded = [useCollectionLoaded('assets'), useCollectionLoaded('characters'), useCollectionLoaded('flows')].every(Boolean)
   const tlId = useEditor((s) => s.tl?.id)
   const clips = useEditor((s) => s.tl?.clips)
@@ -56,29 +54,13 @@ export function AssetsPanel(): React.JSX.Element {
   const jobs = useGen((s) => s.jobs)
   const stacking = filter !== 'all'
 
-  const opts = useMemo<StackOptions>(() => {
-    const stories = new Map<string, { title: string; coverAssetId?: ID }>()
-    for (const a of adventures) stories.set(`adventure:${a.id}`, { title: a.title, coverAssetId: a.coverAssetId })
-    for (const s of scenarios) stories.set(`scenario:${s.id}`, { title: s.title, coverAssetId: s.coverAssetId })
-    return { extended: true, stories, timelines: new Map(timelines.map((t) => [t.id, t.name])) }
-  }, [adventures, scenarios, timelines])
+  // The Assets page's stacks, plus repeated renders of one prompt.
+  const opts = useStackOptions(true)
 
   const kindList = useMemo(() => assets.filter((a) => filter === 'all' || a.kind === filter), [assets, filter])
 
   // Search looks inside stacks too — at each item and at the stack's name — and a stack keeps only its matches.
-  const list = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return kindList
-    const hit = (a: Asset): boolean => a.name.toLowerCase().includes(q) || !!a.prompt?.toLowerCase().includes(q)
-    if (!stacking) return kindList.filter(hit)
-    const { keyOf, groups } = stackGroups(kindList, characters, flows, opts)
-    return kindList.filter((a) => {
-      if (hit(a)) return true
-      const k = keyOf.get(a.id)
-      const g = k ? groups.get(k) : undefined
-      return !!g && g.items.length > 1 && g.name.toLowerCase().includes(q)
-    })
-  }, [kindList, query, stacking, characters, flows, opts])
+  const list = useMemo(() => searchStacked(kindList, query, characters, flows, stacking, opts), [kindList, query, stacking, characters, flows, opts])
 
   const { tiles, stacks } = useMemo(() => buildTiles(list, characters, flows, stacking, opts), [list, characters, flows, stacking, opts])
 
@@ -219,7 +201,7 @@ export function AssetsPanel(): React.JSX.Element {
 
 // ─── Stacks ──────────────────────────────────────────────────────────────────
 
-const KIND_LABEL: Record<NonNullable<Stack['kind']>, string> = { character: 'Character', flow: 'Character Studio', story: 'Story', batch: 'Same prompt', timeline: 'Exports' }
+const KIND_LABEL: Record<StackKind, string> = { character: 'Character', flow: 'Character Studio', story: 'Story', music: 'Music', timeline: 'Exports', daw: 'Music project', chat: 'Chat', batch: 'Same prompt' }
 
 function countLine(items: Asset[]): string {
   const by = { image: 0, video: 0, audio: 0 }
@@ -227,26 +209,17 @@ function countLine(items: Asset[]): string {
   return [by.video && `${by.video} ${by.video === 1 ? 'clip' : 'clips'}`, by.image && `${by.image} ${by.image === 1 ? 'image' : 'images'}`, by.audio && `${by.audio} audio`].filter(Boolean).join(' · ')
 }
 
-/** A stack's face: the character, the story's cover, or a glyph. */
+const KIND_ICON: Record<StackKind, LucideIcon> = { character: UserRound, flow: Workflow, story: BookOpen, music: Music, timeline: Clapperboard, daw: AudioWaveform, chat: MessageSquare, batch: Layers }
+
+/** A stack's face: the character, the story's cover, or a glyph for where it was made. */
 function StackFace({ stack, className }: { stack: Stack; className?: string }): React.JSX.Element {
   const faceId = stack.character ? characterRefs(stack.character, 1)[0] : stack.story?.coverAssetId
   const face = useDoc('assets', faceId)
-  const src = face ? thumbUrl(face.kind === 'video' ? face.thumbPath : face.path, 96) : ''
+  const src = face && face.kind !== 'audio' ? thumbUrl(face.kind === 'video' ? face.thumbPath : face.path, 96) : ''
+  const Icon = KIND_ICON[stack.kind]
   return (
     <span className={cn('relative grid shrink-0 place-items-center overflow-hidden rounded-full bg-grad ring-1 ring-white/25', stack.kind === 'story' && 'rounded-[6px]', className)}>
-      {src ? (
-        <img src={src} alt="" draggable={false} className="absolute inset-0 size-full object-cover" />
-      ) : stack.kind === 'story' ? (
-        <BookOpen className="size-[52%] text-white" />
-      ) : stack.kind === 'flow' ? (
-        <Workflow className="size-[52%] text-white" />
-      ) : stack.kind === 'batch' ? (
-        <Layers className="size-[50%] text-white" />
-      ) : stack.kind === 'timeline' ? (
-        <Clapperboard className="size-[50%] text-white" />
-      ) : (
-        <UserRound className="size-[56%] text-white" />
-      )}
+      {src ? <img src={src} alt="" draggable={false} className="absolute inset-0 size-full object-cover" /> : <Icon className={cn('text-white', stack.kind === 'character' ? 'size-[56%]' : 'size-[52%]')} />}
     </span>
   )
 }
@@ -309,7 +282,7 @@ const StackTile = memo(function StackTile({ stack, index, used, onOpen }: { stac
             <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-black/80 via-black/40 to-transparent" />
             <div className="pointer-events-none absolute right-1 bottom-1 left-1 flex items-center gap-1">
               <StackFace stack={stack} className="size-4" />
-              <span className="min-w-0 flex-1 truncate text-[10px] font-semibold text-white/95">{stack.name}</span>
+              <span className="min-w-0 flex-1 truncate text-[10px] font-semibold text-white/95">{stack.title}</span>
               <span className="flex h-4 shrink-0 items-center gap-0.5 rounded-full bg-black/55 px-1 font-mono text-[9.5px] font-semibold text-white ring-1 ring-white/15">
                 <Layers className="size-2.5" />
                 {n}
@@ -344,8 +317,7 @@ function StackHeader({ stack, onBack }: { stack: Stack; onBack: () => void }): R
       <div className="min-w-0 flex-1">
         <div className="truncate text-[12.5px] leading-tight font-semibold">{stack.name}</div>
         <div className="truncate text-[10.5px] text-fg-3">
-          {stack.kind ? `${KIND_LABEL[stack.kind]} · ` : ''}
-          {countLine(stack.items)}
+          {KIND_LABEL[stack.kind]} · {countLine(stack.items)}
         </div>
       </div>
       <Tooltip content="Append all to the timeline">

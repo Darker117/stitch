@@ -1,10 +1,12 @@
 // Speech and thought bubbles for anime / comic story styles. The words must be exactly the story's,
 // so Stitch letters them itself instead of trusting the image model: manga-style oval speech bubbles
 // with a tail toward the speaker, cloud bubbles with a trail of dots for thoughts, laid out along the
-// top of the frame near each speaker (away from faces), shown over the still / clip in the story and
-// burned into copies for Studio. Geometry is plain SVG path data so the story view (SVG) and the
+// picture where it is emptiest near each speaker — off faces, figures and the things that matter, read from the
+// picture itself (`bubble-map.ts`) — shown over the still / clip in the story and burned into copies for Studio. Geometry is plain SVG path data so the story view (SVG) and the
 // export (canvas → PNG, `Path2D`) draw the very same shapes.
 import type { Adventure, Asset, ShotLine } from '@shared/types'
+import { coverage, faceAt, type Box01, type BubbleMap } from './bubble-map'
+import { frameMap, stillMap } from './bubble-maps'
 
 export const BUBBLE_FONT = '"Comic Neue", "Comic Sans MS", "Chalkboard SE", "Segoe UI", system-ui, sans-serif'
 const WEIGHT = 700
@@ -25,6 +27,12 @@ export function bubblesOn(adv: Pick<Adventure, 'settings'>, asset: Pick<Asset, '
 export function storyLines(asset: Pick<Asset, 'params'> | undefined): ShotLine[] {
   const v = asset?.params?.storyLines
   return Array.isArray(v) ? (v as ShotLine[]).filter((l) => l && typeof l.text === 'string' && l.text.trim()) : []
+}
+
+/** Where everyone in the shot stands across the frame (0..1), saved with a still / clip. */
+export function storyPeopleAt(asset: Pick<Asset, 'params'> | undefined): number[] {
+  const v = asset?.params?.storyPeople
+  return Array.isArray(v) ? (v as unknown[]).filter((x): x is number => typeof x === 'number' && x >= 0 && x <= 1) : []
 }
 
 /** When each line's bubble shows in a clip: from its start until the next line starts (at most 0.8 s after it ends). */
@@ -135,29 +143,187 @@ interface Box {
 
 const overlaps = (a: Box, b: Box, pad: number): boolean => a.x < b.x + b.w + pad && b.x < a.x + a.w + pad && a.y < b.y + b.h + pad && b.y < a.y + a.h + pad
 
-/**
- * Lay the lines out as bubbles on a W×H frame: in reading order along the top (headroom), each as
- * close above its speaker as fits; an off-screen speaker (the player's POV) speaks from the bottom
- * edge. With `together` off each line is placed as if alone (clip bubbles take turns).
- */
-export function layoutBubbles(lines: ShotLine[], W: number, H: number, together = true): BubbleShape[] {
+interface Sized {
+  rows: string[]
+  size: number
+  lineHeight: number
+  th: number
+  rx: number
+  ry: number
+  stroke: number
+}
+
+/** A line's lettering and the ellipse around it, sized to the frame (`scale` < 1 = smaller lettering for a crowded picture). */
+function sizeLine(line: ShotLine, W: number, H: number, scale = 1): Sized {
   const short = Math.min(W, H)
   // Lettering sized to the frame: readable in a half-width story tile, not shouting in a full one.
-  const size = Math.max(12, Math.round(short * (W >= H ? 0.052 : 0.045)))
+  const size = Math.max(12, Math.round(short * (W >= H ? 0.052 : 0.045) * scale))
   const lineHeight = Math.round(size * 1.18)
-  const stroke = Math.max(1.5, short * 0.0042)
-  const maxText = W * (W >= H ? 0.3 : 0.56)
+  // A line lifted out of its sentence ("Papers," the guard growls) drops the comma that tied it to the telling.
+  const rows = wrap(line.text.replace(/[,;]\s*$/, ''), size, W * (W >= H ? 0.3 : 0.56))
+  const tw = Math.max(...rows.map((r) => measure(r, size)), size * 2)
+  const th = rows.length * lineHeight
+  const thought = line.kind === 'thought'
+  // An ellipse around the text box, a little roomier for clouds.
+  return { rows, size, lineHeight, th, rx: (tw / 2) * (thought ? 1.32 : 1.24) + size * 0.5, ry: (th / 2) * (thought ? 1.5 : 1.42) + size * 0.4, stroke: Math.max(1.5, short * 0.0042) }
+}
+
+/** The finished bubble at (cx, cy) with its tail (or thought trail) toward (tx, ty). */
+function shapeOf(line: ShotLine, z: Sized, cx: number, cy: number, tx: number, ty: number, maxTail: number, H: number): BubbleShape {
+  const thought = line.kind === 'thought'
+  const { rx, ry, size } = z
+  const outline = thought ? cloudPaths(cx, cy, rx, ry) : [ellipsePath(cx, cy, rx, ry), tailPath(cx, cy, rx, ry, tx, ty, maxTail)]
+  const dots: BubbleShape['dots'] = []
+  if (thought) {
+    const ang = Math.atan2(ty - cy, tx - cx)
+    const sx = cx + Math.cos(ang) * rx * 1.02
+    const sy = cy + Math.sin(ang) * ry * 1.08
+    const step = Math.min(H * 0.045, Math.max(size * 0.9, Math.hypot(tx - sx, ty - sy) / 5))
+    for (let i = 0; i < 3; i++) dots.push({ cx: sx + Math.cos(ang) * step * (i + 0.6), cy: sy + Math.sin(ang) * step * (i + 0.6), r: size * (0.34 - i * 0.09) })
+  }
+  return { line, cx, cy, rx, ry, outline, dots, stroke: z.stroke, text: { lines: z.rows, x: cx, y: cy - z.th / 2 + z.lineHeight * 0.8, size, lineHeight: z.lineHeight } }
+}
+
+/**
+ * Lay the lines out as bubbles on a W×H frame. With the picture's map (`bubble-map.ts`) each bubble goes where
+ * the picture is emptiest near its speaker — never on a face, off the figures and the things they hold when
+ * there's room, clear of the other bubbles and their tails, lettering a size smaller in a crowded frame — with
+ * its tail to the speaker's face. `people` are
+ * the places across the frame (0..1) of everyone in the shot: where no face was found, the head is assumed to be
+ * there and kept clear too. Without a map: in reading order along the top (headroom), each as close above its
+ * speaker as fits. An off-screen speaker (the player's POV) speaks from the bottom edge. With `together` off
+ * each line is placed as if alone (clip bubbles take turns).
+ */
+export function layoutBubbles(lines: ShotLine[], W: number, H: number, together = true, map?: BubbleMap | null, people: number[] = []): BubbleShape[] {
+  return map ? layoutOnMap(lines, W, H, together, map, people) : layoutAlongTop(lines, W, H, together)
+}
+
+const SCALES = [1, 0.88, 0.78]
+
+interface Head {
+  x: number
+  y: number
+  /** A head nobody found: the part of the frame it is assumed to be in. */
+  guess?: Box
+}
+
+function layoutOnMap(lines: ShotLine[], W: number, H: number, together: boolean, map: BubbleMap, people: number[]): BubbleShape[] {
+  const short = Math.min(W, H)
+  const diag = Math.hypot(W, H)
+  const margin = short * 0.025
+  const step = short * 0.03
+  const placed: { box: Box; cx: number; cy: number; ry: number; tail: [number, number][] }[] = []
+  const out: BubbleShape[] = []
+  // One head per place across the frame (a speaker's second line points at the same face): the face found
+  // there, else where a head usually is in a shot framed with headroom.
+  const heads = new Map<number, Head>()
+  const taken: Box01[] = []
+  const places = [...new Set([...lines.map((l) => l.x).filter((v): v is number => v !== undefined), ...people])].sort((a, b) => a - b)
+  for (const x of places) {
+    const face = faceAt(map, x, taken)
+    if (face) {
+      taken.push(face)
+      heads.set(x, { x: (face.x + face.w / 2) * W, y: (face.y + face.h / 2) * H })
+    } else heads.set(x, { x: x * W, y: H * 0.38, guess: { x: (x - 0.1) * W, y: H * 0.2, w: 0.2 * W, h: H * 0.36 } })
+  }
+  const guesses = [...heads.values()].flatMap((h) => (h.guess ? [h.guess] : []))
+  for (const line of lines) {
+    const off = line.x === undefined
+    const thought = line.kind === 'thought'
+    const head = off ? undefined : heads.get(line.x!)
+    // An off-screen voice comes from below the frame.
+    const hx = head?.x ?? W / 2
+    const hy = head?.y ?? H * 1.04
+    const rivals = [...heads.values()].filter((h) => h !== head)
+    const others = together ? placed : []
+    // The best spot per lettering size: one that touches no other bubble (or its tail), and the best of all.
+    let clear: Spot | undefined
+    let any: Spot | undefined
+    for (const scale of SCALES) {
+      const z = sizeLine(line, W, H, scale)
+      const { rx, ry } = z
+      const pad = z.size * 0.3
+      let free: Spot | undefined
+      let best: Spot | undefined
+      for (let cy = margin + ry; cy <= H - margin - ry + 0.5; cy += step) {
+        for (let cx = margin + rx; cx <= W - margin - rx + 0.5; cx += step) {
+          const box: Box = { x: cx - rx, y: cy - ry, w: rx * 2, h: ry * 2 }
+          const tail = tailPoints(cx, cy, rx, ry, off ? cx : hx, off ? H + z.size : hy, H * (off ? 0.1 : 0.14), thought, z.size, H)
+          // Bubbles keep off each other, tails and thought trails included.
+          const hits = others.filter((o) => overlaps(box, o.box, pad) || o.tail.some((t) => inside(t, box, pad)) || tail.some((t) => inside(t, o.box, pad * 0.5))).length
+          // What the ellipse really covers (its corners are empty).
+          const inner: Box = { x: cx - rx * 0.86, y: cy - ry * 0.86, w: rx * 1.72, h: ry * 1.72 }
+          const c = coverage(map, inner.x / W, inner.y / H, inner.w / W, inner.h / H)
+          const onGuess = guesses.reduce((m, g) => Math.max(m, shared(inner, g)), 0)
+          // How far its edge is from the speaker's head: close by, a little above rather than below.
+          const away = Math.max(0, Math.hypot((cx - hx) / rx, (cy - hy) / ry) - 1) * Math.min(rx, ry)
+          let cost = 6 * c.face + 3 * onGuess + 2.2 * c.mean + (1.8 * away) / diag + (!off && cy > hy ? 0.12 : 0) + hits * 2.5
+          // Nearer to someone else's head than to its speaker's reads as theirs.
+          const own = Math.hypot(cx - hx, cy - hy)
+          if (rivals.some((r) => Math.hypot(cx - r.x, cy - r.y) < own)) cost += 0.8
+          // Reading order: a later line doesn't sit above an earlier one, nor left of it on the same row.
+          for (const o of others) {
+            if (cy + ry < o.cy - o.ry * 0.4) cost += 0.6
+            else if (Math.abs(cy - o.cy) < ry + o.ry && cx < o.cx) cost += 0.55
+          }
+          const spot: Spot = { z, cx, cy, cost, tail, calm: c.face + onGuess < 0.02 && c.mean < 0.2 }
+          if (!best || cost < best.cost) best = spot
+          if (!hits && (!free || cost < free.cost)) free = spot
+        }
+      }
+      // A frame too small for the grid (tiny previews): by the speaker, at the top (the bottom for an off-screen voice).
+      if (!best) best = { z, cx: Math.min(W - margin - rx, Math.max(margin + rx, hx)), cy: off ? H - margin - ry : margin + ry, cost: 9, tail: [], calm: false }
+      // Smaller lettering only when it clearly keeps more of the picture clear.
+      if (free && (!clear || free.cost < clear.cost - 0.15)) clear = free
+      if (!any || best.cost < any.cost - 0.15) any = best
+      if (free?.calm) break
+    }
+    // Touching another bubble only when no lettering size leaves room for it anywhere.
+    const { z, cx, cy, tail } = clear ?? any!
+    placed.push({ box: { x: cx - z.rx, y: cy - z.ry, w: z.rx * 2, h: z.ry * 2 }, cx, cy, ry: z.ry, tail })
+    // Tail toward the speaker's head, or the bottom edge when off screen.
+    out.push(shapeOf(line, z, cx, cy, off ? cx : hx, off ? H + z.size : hy, H * (off ? 0.1 : 0.14), H))
+  }
+  return out
+}
+
+interface Spot {
+  z: Sized
+  cx: number
+  cy: number
+  cost: number
+  tail: [number, number][]
+  /** Nothing that matters is under it. */
+  calm: boolean
+}
+
+/** Points along a bubble's tail (or thought trail) toward (tx, ty), as `tailPath` / the trail dots draw it. */
+function tailPoints(cx: number, cy: number, rx: number, ry: number, tx: number, ty: number, maxLen: number, thought: boolean, size: number, H: number): [number, number][] {
+  const ang = Math.atan2(ty - cy, tx - cx)
+  const ex = cx + rx * Math.cos(ang)
+  const ey = cy + ry * Math.sin(ang)
+  const dist = Math.hypot(tx - ex, ty - ey)
+  const len = thought ? Math.min(H * 0.045, Math.max(size * 0.9, dist / 5)) * 2.8 : Math.max(ry * 0.45, Math.min(maxLen, dist * 0.7))
+  return [0.4, 0.7, 1].map((k) => [ex + Math.cos(ang) * len * k, ey + Math.sin(ang) * len * k])
+}
+
+const inside = (p: [number, number], b: Box, pad: number): boolean => p[0] > b.x - pad && p[0] < b.x + b.w + pad && p[1] > b.y - pad && p[1] < b.y + b.h + pad
+
+/** The share of `a` that lies inside `b`. */
+function shared(a: Box, b: Box): number {
+  const w = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)
+  const h = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y)
+  return w > 0 && h > 0 ? (w * h) / (a.w * a.h) : 0
+}
+
+function layoutAlongTop(lines: ShotLine[], W: number, H: number, together: boolean): BubbleShape[] {
+  const short = Math.min(W, H)
   const margin = short * 0.025
   const placed: Box[] = []
   const out: BubbleShape[] = []
   for (const line of lines) {
-    const rows = wrap(line.text, size, maxText)
-    const tw = Math.max(...rows.map((r) => measure(r, size)), size * 2)
-    const th = rows.length * lineHeight
-    const thought = line.kind === 'thought'
-    // An ellipse around the text box, a little roomier for clouds.
-    const rx = (tw / 2) * (thought ? 1.32 : 1.24) + size * 0.5
-    const ry = (th / 2) * (thought ? 1.5 : 1.42) + size * 0.4
+    const z = sizeLine(line, W, H)
+    const { rx, ry, size } = z
     const off = line.x === undefined
     const targetX = (line.x ?? 0.5) * W
     const box = (cx: number, cy: number): Box => ({ x: cx - rx, y: cy - ry, w: rx * 2, h: ry * 2 })
@@ -181,18 +347,7 @@ export function layoutBubbles(lines: ShotLine[], W: number, H: number, together 
     }
     placed.push(box(cx, cy))
     // Tail toward the speaker's head (roughly 40% down the frame), or the bottom edge when off screen.
-    const tx = off ? cx : targetX
-    const ty = off ? H + size : H * 0.42
-    const outline = thought ? cloudPaths(cx, cy, rx, ry) : [ellipsePath(cx, cy, rx, ry), tailPath(cx, cy, rx, ry, tx, ty, H * (off ? 0.1 : 0.14))]
-    const dots: BubbleShape['dots'] = []
-    if (thought) {
-      const ang = Math.atan2(ty - cy, tx - cx)
-      const sx = cx + Math.cos(ang) * rx * 1.02
-      const sy = cy + Math.sin(ang) * ry * 1.08
-      const step = Math.min(H * 0.045, Math.max(size * 0.9, Math.hypot(tx - sx, ty - sy) / 5))
-      for (let i = 0; i < 3; i++) dots.push({ cx: sx + Math.cos(ang) * step * (i + 0.6), cy: sy + Math.sin(ang) * step * (i + 0.6), r: size * (0.34 - i * 0.09) })
-    }
-    out.push({ line, cx, cy, rx, ry, outline, dots, stroke, text: { lines: rows, x: cx, y: cy - th / 2 + lineHeight * 0.8, size, lineHeight } })
+    out.push(shapeOf(line, z, cx, cy, off ? cx : targetX, off ? H + size : H * 0.42, H * (off ? 0.1 : 0.14), H))
   }
   return out
 }
@@ -244,8 +399,14 @@ export async function bubbleLayers(asset: Asset): Promise<{ png: Uint8Array; sta
   const H = asset.height ?? 720
   const lines = storyLines(asset)
   if (!lines.length) return []
-  if (asset.kind !== 'video') return [{ png: await png(W, H, layoutBubbles(lines, W, H)) }]
+  const people = storyPeopleAt(asset)
+  if (asset.kind !== 'video') return [{ png: await png(W, H, layoutBubbles(lines, W, H, true, await stillMap(asset), people)) }]
   const out: { png: Uint8Array; start?: number; end?: number }[] = []
-  for (const w of bubbleWindows(lines, asset.duration)) out.push({ png: await png(W, H, layoutBubbles([w.line], W, H, false)), start: w.start, end: w.end })
+  for (const w of bubbleWindows(lines, asset.duration)) out.push({ png: await png(W, H, layoutBubbles([w.line], W, H, false, await frameMap(asset.id, windowFrame(w)), people)), start: w.start, end: w.end })
   return out
+}
+
+/** The moment of a clip a line's bubble is laid out on: the middle of the time it shows. */
+export function windowFrame(w: { start: number; end: number }): number {
+  return (w.start + w.end) / 2
 }

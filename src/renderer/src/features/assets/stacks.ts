@@ -1,10 +1,12 @@
-// Assets grid tiles: renders made with a character (sheet panels, portraits, scenes, Character Studio
-// renders) collapse into one stack per character so a sheet run doesn't flood the library.
-// `extended` grouping (the Studio's assets panel) also stacks a story's media per adventure / scenario,
-// voice lines per character, a timeline's exports and repeated renders of one prompt.
-import type { Asset, Character, CharacterFlow, ID } from '@shared/types'
+// Assets grid tiles: media stacks by where it was made, one stack per kind of media, so automatic output
+// never floods the library or lands in a character's stack. A story's stills, clips and voices are three
+// stacks of that story; a character keeps their own pictures, clips and voice; song artwork and song
+// videos, a timeline's exports, a DAW project's audio and what a chat made each get theirs. Work made by
+// hand on the Generate page stays loose. `extended` grouping (the Studio's assets panel) also stacks
+// repeated renders of one prompt.
+import type { Asset, AssetKind, Character, CharacterFlow, ID } from '@shared/types'
 
-export type StackKind = 'character' | 'flow' | 'story' | 'batch' | 'timeline'
+export type StackKind = 'character' | 'flow' | 'story' | 'music' | 'timeline' | 'daw' | 'chat' | 'batch'
 
 export interface StackStory {
   type: 'adventure' | 'scenario'
@@ -14,14 +16,23 @@ export interface StackStory {
 
 export interface Stack {
   key: string
-  /** What holds it together (unset on stacks built before this existed = character / flow). */
-  kind?: StackKind
-  /** The character the renders belong to. */
+  /** What holds it together. */
+  kind: StackKind
+  /** The one kind of media in it (unset = whatever was made there: a DAW project, renders of one prompt). */
+  media?: AssetKind
+  /** The character the media belongs to. */
   character?: Character
   /** A Character Studio workflow whose renders haven't become a character yet. */
   flow?: CharacterFlow
-  /** The adventure or scenario the media was made for (extended grouping). */
+  /** The adventure or scenario the media was made in. */
   story?: StackStory
+  /** The timeline, DAW project or chat it was made in. */
+  sourceId?: ID
+  /** Its story / timeline / project / chat is gone: there is nothing to open. */
+  gone?: boolean
+  /** Whose it is, without the kind of media ("Moonlit Keep"). */
+  title: string
+  /** Title plus what's in it ("Moonlit Keep · clips"). */
   name: string
   /** Newest first. */
   items: Asset[]
@@ -39,14 +50,21 @@ export function aspectOf(a: Asset): string {
   return a.width && a.height ? `${a.width} / ${a.height}` : '1 / 1'
 }
 
-/** Extra grouping on top of the default per-character / per-workflow stacks. */
+/** Names for the stacks, and the Studio panel's extra grouping. */
 export interface StackOptions {
-  /** Stack story media per adventure / scenario, voice lines per character and renders of the same prompt. */
+  /**
+   * The Studio's assets panel: also stack repeated renders of one prompt, and keep what a timeline
+   * generated out of that timeline's stack (only its exports go there — the editor works with clips one by one).
+   */
   extended?: boolean
   /** Story titles and covers, by `adventure:<id>` / `scenario:<id>`. */
   stories?: Map<string, { title: string; coverAssetId?: ID }>
-  /** Timeline names, for their exports' stacks. */
+  /** Timeline names. */
   timelines?: Map<ID, string>
+  /** Chat titles. */
+  chats?: Map<ID, string>
+  /** DAW project names. */
+  daw?: Map<ID, string>
 }
 
 /** Character Studio workflow → the character its Character node made. */
@@ -64,46 +82,131 @@ function flowCharacters(flows: CharacterFlow[], chars: Map<ID, Character>): Map<
   return out
 }
 
-/** Which stack a generation goes in: its character's, else its Character Studio workflow's. Free-form work stays loose. */
-function stackKey(a: Asset, chars: Map<ID, Character>, flowChar: Map<ID, ID>): string | null {
-  if (a.origin?.type === 'character' && chars.has(a.origin.id)) return `c:${a.origin.id}`
-  if (a.source === 'generated') {
+/** Where an asset stacks. */
+interface Place {
+  key: string
+  kind: StackKind
+  id: ID
+  media?: AssetKind
+  story?: StackStory['type']
+}
+
+const isStory = (o: Asset['origin']): o is NonNullable<Asset['origin']> & { type: 'adventure' | 'scenario' } => o?.type === 'adventure' || o?.type === 'scenario'
+
+/**
+ * Which stack an asset goes in — the first that fits:
+ * 1. made in a story (stills, covers, clips, narration): that story's stack for its kind of media, never a
+ *    character's, whoever is in it. A story character's own portrait and sheet carry the character's origin;
+ * 2. a character's own renders, or a Character Studio workflow's (its character's once it made one);
+ * 3. pictures made for songs (artwork) and song videos — one stack each for the whole library. Songs
+ *    themselves stay loose;
+ * 4. made in a Studio timeline (exports, generated and extended clips);
+ * 5. made in a DAW project (recordings, generated audio, exports);
+ * 6. made in a chat by the agent's tools;
+ * 7. anything else generated or spoken with a character in it: that character's stack;
+ * 8. (`extended`) repeated renders of one prompt.
+ * Everything else — work made by hand on the Generate page, imports — stays loose.
+ */
+function placeOf(a: Asset, chars: Map<ID, Character>, flowChar: Map<ID, ID>, extended: boolean): Place | null {
+  const o = a.origin
+  const media = a.kind
+  const character = (id: ID): Place => ({ key: `c:${id}:${media}`, kind: 'character', id, media })
+  if (isStory(o)) return { key: `s:${o.type}:${o.id}:${media}`, kind: 'story', id: o.id, media, story: o.type }
+  if (o?.type === 'character' && chars.has(o.id)) return character(o.id)
+  if (o?.type === 'flow') {
+    const cid = flowChar.get(o.id)
+    return cid ? character(cid) : { key: `f:${o.id}:${media}`, kind: 'flow', id: o.id, media }
+  }
+  if (o?.type === 'music' && media !== 'audio') return { key: `m:${media}`, kind: 'music', id: media, media }
+  if (o?.type === 'timeline' && (!extended || a.source === 'edited')) return { key: `t:${o.id}:${media}`, kind: 'timeline', id: o.id, media }
+  if (o?.type === 'daw') return { key: `d:${o.id}`, kind: 'daw', id: o.id }
+  if (o?.type === 'chat') return { key: `h:${o.id}:${media}`, kind: 'chat', id: o.id, media }
+  if (a.source === 'generated' || a.source === 'voice') {
     const cid = a.characterIds?.find((id) => chars.has(id))
-    if (cid) return `c:${cid}`
+    if (cid) return character(cid)
   }
-  if (a.origin?.type === 'flow') {
-    const cid = flowChar.get(a.origin.id)
-    return cid ? `c:${cid}` : `f:${a.origin.id}`
-  }
+  const prompt = a.prompt?.trim()
+  if (extended && a.source === 'generated' && prompt) return { key: `b:${a.recipeId ?? ''}\u0000${prompt}`, kind: 'batch', id: prompt }
   return null
 }
 
 /**
- * Extended grouping: a character's own renders and workflows first, then the story the media was made
- * for (its stills, clips and narration stay together even when the cast is in them), a timeline's exports,
- * then other renders and voice lines with a character, then repeated renders of one prompt.
+ * A story still or clip with its speech bubbles burned in (the copy made for the Studio) carries no origin
+ * of its own: it stays with the story's media.
  */
-function extendedKey(a: Asset, chars: Map<ID, Character>, flowChar: Map<ID, ID>): string | null {
-  const o = a.origin
-  if (o?.type === 'character' && chars.has(o.id)) return `c:${o.id}`
-  if (o?.type === 'flow') {
-    const cid = flowChar.get(o.id)
-    return cid ? `c:${cid}` : `f:${o.id}`
-  }
-  if (o && (o.type === 'adventure' || o.type === 'scenario')) return `s:${o.type}:${o.id}`
-  if (o?.type === 'timeline' && a.source === 'edited') return `t:${o.id}`
-  if (a.source === 'generated' || a.source === 'voice') {
-    const cid = a.characterIds?.find((id) => chars.has(id))
-    if (cid) return `c:${cid}`
-  }
-  const prompt = a.prompt?.trim()
-  if (a.source === 'generated' && prompt) return `b:${a.recipeId ?? ''}\u0000${prompt}`
-  return null
+function original(a: Asset, byId: Map<ID, Asset>): Asset {
+  const from = !a.origin && typeof a.params?.burnedFrom === 'string' ? byId.get(a.params.burnedFrom) : undefined
+  return from && from.kind === a.kind && isStory(from.origin) ? from : a
 }
 
 function shortPrompt(p: string): string {
   const t = p.replace(/<(Picture|Audio|Video) \d+>/g, '').replace(/\[Shot \d+\]/g, '').replace(/\s+/g, ' ').trim()
   return t.length > 48 ? `${t.slice(0, 46).trimEnd()}…` : t || 'Same prompt'
+}
+
+/** What a stack's kind of media is called there: a story's stills and voices, a character's voice… */
+function mediaWord(kind: StackKind, media: AssetKind): string {
+  if (media === 'video') return 'clips'
+  if (media === 'image') return kind === 'story' ? 'stills' : 'pictures'
+  return kind === 'story' ? 'voices' : kind === 'character' || kind === 'chat' ? 'voice' : 'audio'
+}
+
+/** A timeline is about its clips; everywhere else pictures come first and need no word. */
+const mainMedia = (kind: StackKind): AssetKind => (kind === 'timeline' ? 'video' : 'image')
+
+/** What each kind of stack is, in a word or two (the line under its name). */
+export const STACK_KIND_NAME: Record<StackKind, string> = {
+  character: 'Character',
+  flow: 'Character Studio',
+  story: 'Story',
+  music: 'Music',
+  timeline: 'Studio timeline',
+  daw: 'Music project',
+  chat: 'Chat',
+  batch: 'Same prompt'
+}
+
+/** Spoken audio: a character's voice, a story's narration and dialogue, lines an agent spoke in a chat. */
+export const isVoiceStack = (s: Pick<Stack, 'kind' | 'media'>): boolean => s.media === 'audio' && (s.kind === 'character' || s.kind === 'story' || s.kind === 'chat')
+
+function describe(p: Place, members: Asset[], chars: Map<ID, Character>, flows: CharacterFlow[], opts: StackOptions): Stack {
+  const base = { key: p.key, kind: p.kind, media: p.media, items: members }
+  const named = (title: string): { title: string; name: string } => ({ title, name: !p.media || p.media === mainMedia(p.kind) ? title : `${title} · ${mediaWord(p.kind, p.media)}` })
+  switch (p.kind) {
+    case 'character': {
+      const character = chars.get(p.id)
+      return { ...base, character, ...named(character?.name ?? 'Character') }
+    }
+    case 'flow': {
+      const flow = flows.find((f) => f.id === p.id)
+      return { ...base, flow, gone: !flow, ...named(flow?.name ?? 'Character Studio') }
+    }
+    case 'story': {
+      const type = p.story ?? 'adventure'
+      const meta = opts.stories?.get(`${type}:${p.id}`)
+      return { ...base, story: { type, id: p.id, coverAssetId: meta?.coverAssetId }, gone: !meta, ...named(meta?.title || (type === 'adventure' ? 'Adventure' : 'Scenario')) }
+    }
+    case 'music': {
+      const title = p.media === 'video' ? 'Song videos' : 'Song artwork'
+      return { ...base, title, name: title }
+    }
+    case 'timeline': {
+      const title = opts.timelines?.get(p.id)
+      return { ...base, sourceId: p.id, gone: title === undefined, ...named(title || (opts.extended ? 'Timeline exports' : 'Timeline')) }
+    }
+    case 'daw': {
+      const title = opts.daw?.get(p.id)
+      return { ...base, sourceId: p.id, gone: title === undefined, ...named(title || 'Music project') }
+    }
+    case 'chat': {
+      const title = opts.chats?.get(p.id)
+      return { ...base, sourceId: p.id, gone: title === undefined, ...named(title || 'Chat') }
+    }
+    case 'batch': {
+      const title = shortPrompt(members[0].prompt ?? '')
+      return { ...base, title, name: title }
+    }
+  }
 }
 
 /** How assets group (every group, even one of a kind), and each asset's group. */
@@ -115,34 +218,23 @@ export function stackGroups(
 ): { keyOf: Map<ID, string>; groups: Map<string, Stack> } {
   const chars = new Map(characters.map((c) => [c.id, c]))
   const flowChar = flowCharacters(flows, chars)
+  const byId = new Map(list.map((a) => [a.id, a]))
   const keyOf = new Map<ID, string>()
+  const places = new Map<string, Place>()
   const items = new Map<string, Asset[]>()
   for (const a of list) {
-    const k = opts.extended ? extendedKey(a, chars, flowChar) : stackKey(a, chars, flowChar)
-    if (!k) continue
-    keyOf.set(a.id, k)
-    const g = items.get(k)
+    const p = placeOf(original(a, byId), chars, flowChar, !!opts.extended)
+    if (!p) continue
+    keyOf.set(a.id, p.key)
+    const g = items.get(p.key)
     if (g) g.push(a)
-    else items.set(k, [a])
-  }
-  const groups = new Map<string, Stack>()
-  for (const [k, members] of items) {
-    const kind = k[0]
-    const id = k.slice(2)
-    if (kind === 'c' || kind === 'f') {
-      const character = kind === 'c' ? chars.get(id) : undefined
-      const flow = kind === 'f' ? flows.find((f) => f.id === id) : undefined
-      groups.set(k, { key: k, kind: character ? 'character' : 'flow', character, flow, name: character?.name ?? flow?.name ?? 'Character Studio', items: members })
-    } else if (kind === 's') {
-      const [type, sid] = id.split(':') as ['adventure' | 'scenario', ID]
-      const meta = opts.stories?.get(`${type}:${sid}`)
-      groups.set(k, { key: k, kind: 'story', story: { type, id: sid, coverAssetId: meta?.coverAssetId }, name: meta?.title || (type === 'adventure' ? 'Adventure' : 'Scenario'), items: members })
-    } else if (kind === 't') {
-      groups.set(k, { key: k, kind: 'timeline', name: opts.timelines?.get(id) ?? 'Timeline exports', items: members })
-    } else {
-      groups.set(k, { key: k, kind: 'batch', name: shortPrompt(members[0].prompt ?? ''), items: members })
+    else {
+      items.set(p.key, [a])
+      places.set(p.key, p)
     }
   }
+  const groups = new Map<string, Stack>()
+  for (const [k, members] of items) groups.set(k, describe(places.get(k)!, members, chars, flows, opts))
   return { keyOf, groups }
 }
 
@@ -173,4 +265,22 @@ export function buildTiles(
     }
   }
   return { tiles, stacks }
+}
+
+/**
+ * The list a search shows: items that match, plus everything in a stack whose name matches
+ * (so "moonlit" finds the story's stacks whatever their renders are called).
+ */
+export function searchStacked(list: Asset[], query: string, characters: Character[], flows: CharacterFlow[], stackUp: boolean, opts: StackOptions = {}): Asset[] {
+  const q = query.trim().toLowerCase()
+  if (!q) return list
+  const hit = (a: Asset): boolean => a.name.toLowerCase().includes(q) || !!a.prompt?.toLowerCase().includes(q)
+  if (!stackUp) return list.filter(hit)
+  const { keyOf, groups } = stackGroups(list, characters, flows, opts)
+  return list.filter((a) => {
+    if (hit(a)) return true
+    const k = keyOf.get(a.id)
+    const g = k ? groups.get(k) : undefined
+    return !!g && g.items.length > 1 && g.name.toLowerCase().includes(q)
+  })
 }

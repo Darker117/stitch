@@ -368,7 +368,7 @@ export const tools: AppTool[] = [
       name: 'set_theme',
       group: 'settings',
       description:
-        'Change Stitch’s colours and background the way Settings → Appearance does: accent colours (any CSS colour or #hex; surfaces tint to match), accents taken from the background, the Sunset gradient or a plain background, dim, blur, glass opacity and frost. Wallpapers and custom pictures are picked in Settings → Appearance.',
+        'Change Stitch’s colours and background the way Settings → Appearance does: accent colours (any CSS colour or #hex; surfaces tint to match), accents taken from the background, the Sunset gradient or a plain background, dim, blur, glass opacity and frost, and how see-through the buttons are. Wallpapers and custom pictures are picked in Settings → Appearance.',
       parameters: {
         type: 'object',
         properties: {
@@ -379,7 +379,8 @@ export const tools: AppTool[] = [
           dim: { type: 'number', description: 'Darken the background, 0–90 (%).' },
           blur: { type: 'number', description: 'Background blur, 0–40 px.' },
           glass: { type: ['number', 'string'], description: 'Panel opacity 20–95 (%), or "auto".' },
-          frost: { type: ['number', 'string'], description: 'Blur behind panels 0–40 px, or "auto".' }
+          frost: { type: ['number', 'string'], description: 'Blur behind panels 0–40 px, or "auto".' },
+          buttons: { type: 'number', description: 'Button opacity 20–100 (%): 100 = solid, lower makes buttons and controls see-through glass.' }
         }
       }
     },
@@ -412,10 +413,12 @@ export const tools: AppTool[] = [
       if (glass !== undefined) t.glass = glass === 'auto' ? -1 : glass / 100
       const frost = pct(args.frost, 0, 40)
       if (frost !== undefined) t.glassBlur = frost === 'auto' ? -1 : frost
+      const buttons = pct(args.buttons, 20, 100)
+      if (buttons !== undefined) t.buttonOpacity = buttons === 'auto' ? 1 : buttons / 100
       const auto = bool(args.accent_from_background, false) || (!!which && !t.accent && !t.accent2 && theme.accentMode === 'auto')
       if (auto && !t.accent && !t.accent2) Object.assign(t, { accentMode: 'auto' }, await autoAccents(bg))
       else if (args.accent_from_background === false && !t.accentMode) t.accentMode = 'manual'
-      if (!Object.keys(t).length) return fail('Say what to change: accent, accent2, accent_from_background, background, dim, blur, glass or frost.')
+      if (!Object.keys(t).length) return fail('Say what to change: accent, accent2, accent_from_background, background, dim, blur, glass, frost or buttons.')
       const next = await useSettings.getState().update({ theme: t })
       const keys = (Object.keys(t) as (keyof ThemeSettings)[]).filter((k) => JSON.stringify(theme[k] ?? null) !== JSON.stringify(next.theme[k] ?? null))
       if (!keys.length) return ok({ changed: [], note: 'Already looks like that.' })

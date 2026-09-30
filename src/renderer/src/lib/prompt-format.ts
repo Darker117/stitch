@@ -127,6 +127,12 @@ export interface PromptSubject {
 
 export interface PromptParts {
   subjects?: PromptSubject[]
+  /** What happens in the picture, in a sentence (the scene's action, beyond who stands where). */
+  action?: string
+  /** The same as Danbooru tags, used as-is by tag formats. */
+  actionTags?: string[]
+  /** Things that must be in the picture. */
+  props?: string[]
   /** Setting in words, and optional tags for it. */
   setting?: string
   settingTags?: string[]
@@ -203,6 +209,8 @@ export function buildPrompt(info: FormatInfo, parts: PromptParts): string {
         if (s.expression) tags.push(...tagify(s.expression))
         if (s.action) tags.push(...tagify(s.action))
       }
+      if (parts.actionTags?.length) tags.push(...parts.actionTags)
+      for (const p of parts.props ?? []) tags.push(p.trim().toLowerCase())
       tags.push(...(parts.cameraTags?.length ? parts.cameraTags : cameraTags(parts.camera, subjects[0]?.view)))
       tags.push(...(parts.settingTags?.length ? parts.settingTags : parts.setting ? tagify(parts.setting) : []))
       if (parts.lighting) tags.push(...tagify(parts.lighting))
@@ -212,6 +220,7 @@ export function buildPrompt(info: FormatInfo, parts: PromptParts): string {
         const who = subjects.map((s) => [s.name, s.action].filter(Boolean).join(' ')).filter(Boolean).join(' and ')
         const line = [who, parts.setting ? `in ${parts.setting}` : ''].filter(Boolean).join(' ')
         if (line) out += `. ${sentence(line)}`
+        if (parts.action) out += `${line ? ' ' : '. '}${sentence(parts.action)}`
       }
       if (parts.lettering?.length) out += `, text, ${parts.lettering.map((t) => `"${t}"`).join(', ')}`
       return withExtra(out, parts.extra)
@@ -223,7 +232,9 @@ export function buildPrompt(info: FormatInfo, parts: PromptParts): string {
       const lines = (parts.dialogue ?? []).map((d) => (d.thought ? `${d.speaker} thinks, in voice-over: "${d.text}"` : `${d.speaker} says: "${d.text}"`))
       const body = [
         `[Shot 1] ${sentence(parts.camera ?? 'Cinematic shot')}`,
+        parts.action && sentence(parts.action),
         who && sentence(who),
+        parts.props?.length ? sentence(`In the shot: ${parts.props.join(', ')}`) : '',
         parts.setting && sentence(`Setting: ${parts.setting}`),
         parts.lighting && sentence(parts.lighting),
         parts.mood && sentence(parts.mood),
@@ -242,7 +253,9 @@ export function buildPrompt(info: FormatInfo, parts: PromptParts): string {
         .join('; ')
       const body = [
         parts.camera && sentence(parts.camera),
+        parts.action && sentence(parts.action),
         who && sentence(who),
+        parts.props?.length ? sentence(`In the picture: ${parts.props.join(', ')}`) : '',
         parts.setting && sentence(`${info.format === 'edit' ? 'Place them in' : 'The setting is'} ${parts.setting}`),
         parts.lighting && sentence(parts.lighting),
         parts.mood && sentence(parts.mood),

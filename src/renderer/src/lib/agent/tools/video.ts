@@ -6,6 +6,7 @@ import type { GenJob, ID } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { animateScene, clipPath, hasRef2va } from '@/lib/characters'
 import { promptFormat } from '@/lib/prompt-format'
+import { hasVoice } from '@/lib/voice-refs'
 import type { FlowRun } from '@/lib/flows'
 import { useGen } from '@/stores/gen'
 import { asset, fail, findCharacters, num, ok, originOf, renderResult, shouldWait, str, toolFlow, WAIT_PARAM } from '../helpers'
@@ -90,7 +91,9 @@ const generateVideo: AppTool = {
       if (!chars.length) return fail('H3 Reference works from saved characters — name them in `characters`.')
     } else if (!fast?.available) return fail(fast ? notReady(fast) : 'No video model is available.')
     const dialogue = /"[^"]{2,}"/.test(prompt)
-    const run = await toolFlow(ctx, { video: { dialogue, refs: path === 'reference', recipeId: model }, ...(chars.length && !firstAsset && path === 'fast' ? { image: {} } : {}) }, prompt)
+    // Their voices: references on H3 Reference, the quoted lines spoken as FastH3's audio guide.
+    const voiced = chars.some((c) => hasVoice(c.voice)) && (path === 'reference' || dialogue)
+    const run = await toolFlow(ctx, { video: { dialogue, refs: path === 'reference', recipeId: model }, ...(chars.length && !firstAsset && path === 'fast' ? { image: {} } : {}), ...(voiced ? { voice: {} } : {}) }, prompt)
     const wait = shouldWait(args, ctx)
     const extra = { model: path === 'reference' ? 'H3 Reference' : 'FastH3', ...(chars.length ? { characters: chars.map((c) => c.name) } : {}) }
     if (!chars.length && !firstAsset) {

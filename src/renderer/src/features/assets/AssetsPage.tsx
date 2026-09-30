@@ -18,7 +18,8 @@ import { db, useCollection, useCollectionLoaded } from '@/stores/db'
 import { toast, useToasts } from '@/stores/toast'
 import { DeleteDialog } from './DeleteDialog'
 import { SelectionBar } from './SelectionBar'
-import { buildTiles, tileIds, type Tile } from './stacks'
+import { useStackOptions } from './options'
+import { buildTiles, searchStacked, tileIds, type Tile } from './stacks'
 import { AssetTile, StackHeader, StackTile, type SelectState } from './Tiles'
 
 type KindFilter = 'all' | AssetKind
@@ -139,19 +140,18 @@ export function AssetsPage(): React.JSX.Element {
   const root = useRef<HTMLDivElement>(null)
   const gridScroll = useRef(0)
 
-  const list = useMemo(() => {
-    const t = q.trim().toLowerCase()
-    return assets.filter(
-      (a) =>
-        (kind === 'all' || a.kind === kind) &&
-        (source === 'all' || a.source === source) &&
-        (character === 'all' || a.characterIds?.includes(character)) &&
-        (!t || a.name.toLowerCase().includes(t) || a.prompt?.toLowerCase().includes(t))
-    )
-  }, [assets, kind, source, character, q])
+  const filteredList = useMemo(
+    () => assets.filter((a) => (kind === 'all' || a.kind === kind) && (source === 'all' || a.source === source) && (character === 'all' || a.characterIds?.includes(character))),
+    [assets, kind, source, character]
+  )
 
-  // Character renders collapse into one stack per character — unless the list is already one character's.
-  const { tiles, stacks } = useMemo(() => buildTiles(list, characters, flows, character === 'all'), [list, characters, flows, character])
+  // Media stacks by where it was made — a story's stills, clips and voices, a character's pictures and voice,
+  // song artwork, a chat's renders… — unless the list is already one character's.
+  const stacking = character === 'all'
+  const stackOpts = useStackOptions()
+  // Search looks at each item and at stack names (a story's title finds its stacks).
+  const list = useMemo(() => searchStacked(filteredList, q, characters, flows, stacking, stackOpts), [filteredList, q, characters, flows, stacking, stackOpts])
+  const { tiles, stacks } = useMemo(() => buildTiles(list, characters, flows, stacking, stackOpts), [list, characters, flows, stacking, stackOpts])
 
   // An opened stack lives in the URL (?stack=…) so Back — and the phone's back button — close it.
   const focus = params.get('stack')

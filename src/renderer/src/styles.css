@@ -70,6 +70,15 @@
 
   --grad: linear-gradient(120deg, var(--accent-2) 0%, color-mix(in oklab, var(--accent-2) 45%, var(--accent)) 50%, var(--accent) 100%);
   --grad-soft: linear-gradient(120deg, color-mix(in oklab, var(--accent-2) 22%, transparent), color-mix(in oklab, var(--accent) 22%, transparent));
+  /* Underglow (inside the dock's well, the phone's tab bar and its pop-out): light pooling at the bottom of
+     the capsule — accent at the foot, rising through accent-2 into nothing by the upper half. */
+  --underglow: linear-gradient(
+    to top in oklab,
+    color-mix(in oklab, var(--accent) 42%, transparent) 0%,
+    color-mix(in oklab, color-mix(in oklab, var(--accent) 55%, var(--accent-2)) 27%, transparent) 22%,
+    color-mix(in oklab, var(--accent-2) 13%, transparent) 42%,
+    transparent 64%
+  );
   --ring: 0 0 0 1px color-mix(in oklab, var(--accent) 55%, transparent), 0 0 0 4px color-mix(in oklab, var(--accent) 16%, transparent);
   --shadow-pop: 0 24px 60px -12px rgb(0 0 0 / 0.65), 0 0 0 1px var(--line);
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
@@ -114,6 +123,37 @@
   --milled-shadow: inset 0 2px 4.5px rgb(0 0 0 / 0.5), inset 0 0 0 1px rgb(0 0 0 / 0.16), 0 1px 0 rgb(255 255 255 / 0.05);
   --ease-clay: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-handle: cubic-bezier(0.175, 0.885, 0.32, 1.15);
+}
+
+/* ── See-through controls (theme.buttonOpacity) ────────────────────────────
+   `applyTheme` writes --clay-alpha (0.2–1) and sets html[data-clay='glass'] only while it is below 1, so
+   solid buttons never leave the rules above. Here the clay colours are re-derived with that alpha (the mix
+   with white / black / danger happens first, the alpha last, so every state fades by the same amount);
+   the surfaces get a light frost further down. Accent fills and the milled wells follow at half the rate:
+   a label on an accent stays readable and a text field still reads as a field. Shadows, highlights, text
+   and icons are untouched. */
+html[data-clay='glass'],
+html[data-clay='glass'] [style*='--accent:'],
+html[data-clay='glass'] [style*='--panel-solid:'] {
+  --clay-a: calc(var(--clay-alpha, 1) * 100%);
+  --clay-a-soft: calc(50% + var(--clay-alpha, 1) * 50%);
+  --clay-top-solid: color-mix(in oklab, var(--panel-solid), white 13%);
+  --clay-base-solid: color-mix(in oklab, var(--panel-solid), white 6.5%);
+  --clay-top: color-mix(in oklab, var(--clay-top-solid) var(--clay-a), transparent);
+  --clay-base: color-mix(in oklab, var(--clay-base-solid) var(--clay-a), transparent);
+  --clay-sunk: linear-gradient(145deg, var(--clay-base), color-mix(in oklab, color-mix(in oklab, var(--clay-base-solid), black 14%) var(--clay-a), transparent));
+  --clay-danger: linear-gradient(
+    145deg,
+    color-mix(in oklab, color-mix(in oklab, var(--clay-top-solid), var(--danger) 16%) var(--clay-a), transparent),
+    color-mix(in oklab, color-mix(in oklab, var(--clay-base-solid), var(--danger) 11%) var(--clay-a), transparent)
+  );
+  --milled: oklch(from var(--panel-solid) calc(l - 0.075) c h / calc(0.45 + var(--clay-alpha, 1) * 0.45));
+  --milled-hover: oklch(from var(--panel-solid) calc(l - 0.05) c h / calc(0.45 + var(--clay-alpha, 1) * 0.45));
+  --accent-glass: color-mix(in oklab, var(--accent) var(--clay-a-soft), transparent);
+  --accent-2-glass: color-mix(in oklab, var(--accent-2) var(--clay-a-soft), transparent);
+  --grad-glass: linear-gradient(120deg, var(--accent-2-glass) 0%, color-mix(in oklab, var(--accent-2-glass) 45%, var(--accent-glass)) 50%, var(--accent-glass) 100%);
+  /* Modest on purpose: a page can hold a lot of small buttons. */
+  --clay-frost: blur(9px) saturate(135%);
 }
 
 @theme inline {
@@ -487,6 +527,33 @@
   .clay-check:disabled {
     opacity: 0.45;
   }
+
+  /* See-through clay (html[data-clay='glass'], tokens above). `:where` keeps every rule at the weight of the
+     one it adjusts, so pressed / open states and utilities from `className` win exactly as before. The
+     colour sits in the gradient alone (two see-through layers would add up), and whatever is behind is
+     frosted so a button over a wallpaper reads as glass instead of mud. */
+  :where(html[data-clay='glass']) :is(.clay, .clay-pressed, .clay-btn) {
+    background-color: transparent;
+    backdrop-filter: var(--clay-frost);
+  }
+  :where(html[data-clay='glass']) .clay-ghost::before {
+    background-color: transparent;
+  }
+  /* A ghost's slab is frosted only while it shows. */
+  :where(html[data-clay='glass']) .clay-ghost:is(:hover, :active, [data-on='true'], [data-state='open'])::before {
+    backdrop-filter: var(--clay-frost);
+  }
+  :where(html[data-clay='glass']) .clay-danger {
+    background-image: var(--clay-danger);
+  }
+  :where(html[data-clay='glass']) .clay-accent {
+    --grad: var(--grad-glass);
+    backdrop-filter: var(--clay-frost);
+  }
+}
+/* Unlayered: `bg-accent` is a utility, and only a rule outside the layers can thin it out. */
+html[data-clay='glass'] .clay-accent.bg-accent {
+  background-color: var(--accent-glass);
 }
 
 /* Subtle film grain over the whole app, like the reference. */

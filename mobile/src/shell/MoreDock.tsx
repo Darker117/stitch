@@ -252,7 +252,11 @@ function Well({ width, height, open }: { width: number; height: number; open: bo
   }, [open, height, y, reduce])
   return (
     <div aria-hidden className="pointer-events-none absolute right-0 bottom-0 overflow-hidden rounded-full" style={{ width, height }}>
-      <motion.div className="milled size-full rounded-full" style={{ y, willChange: 'transform' }} />
+      {/* The milled surface, and inside it the underglow (`.phone-glow` draws the recessed shadow over its light):
+          it pools at the bottom of the column and rises with the well, clipped to the capsule like the well is. */}
+      <motion.div className="phone-frost relative size-full rounded-full bg-(--milled)" style={{ y, willChange: 'transform' }}>
+        <div className="phone-glow" />
+      </motion.div>
     </div>
   )
 }

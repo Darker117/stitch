@@ -231,7 +231,7 @@ export function NodeVoicePanel({ nodeId, nodeName, gpu, gpuName, memTotal, onlin
       {status && !installed.length && !job && (
         <p className="text-[11.5px] text-fg-3">
           {status.canInstall === false
-            ? `${nodeName} needs uv (or Stability Matrix) before Stitch can set up its voice engine.`
+            ? `${nodeName} needs uv (docs.astral.sh/uv) before Stitch can set up its voice engine.`
             : `The first engine also sets up ${nodeName}'s Python + PyTorch runtime (≈3 GB with CUDA), downloaded there.`}
         </p>
       )}

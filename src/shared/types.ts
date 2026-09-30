@@ -39,6 +39,8 @@ export interface ThemeSettings {
   glass?: number
   /** Backdrop blur behind panels, px (-1 = automatic). */
   glassBlur?: number
+  /** How solid buttons and other clay controls are, 0.2–1 (unset = 1, solid). Lower turns them into frosted glass. */
+  buttonOpacity?: number
 }
 
 /** A workload that can be pinned to a GPU. */
@@ -815,6 +817,12 @@ export interface StoryShot {
   lighting?: string
   weather?: string
   camera: { shot: string; angle: string; lens?: string; view: 'third-person' | 'pov' | 'over-the-shoulder'; motion?: string }
+  /** What the picture shows, in one sentence: the action of this moment and the things it involves. */
+  moment?: string
+  /** Things the story puts in the picture (the sword being lifted, the letter on the table). */
+  props?: string[]
+  /** Danbooru tags for the action and the props (tag models). */
+  momentTags?: string[]
   subjects: ShotSubject[]
   lines: ShotLine[]
   sound?: string
@@ -883,6 +891,8 @@ export interface AdventureSettings {
     continuity?: boolean
     /** Default on: a model that can't take reference pictures paints first, then the edit model repaints each character (and you, from your avatar) from their references. */
     faces?: boolean
+    /** Default on: a moment with more lines than fit in one picture's bubbles gets up to three pictures, each closer on who speaks. */
+    panels?: boolean
   }
   /**
    * Model, LoRA stack and length for story clips. `aspect` defaults to the stills'; `continuity` (default on) starts a clip in
@@ -894,6 +904,11 @@ export interface AdventureSettings {
   bubbles?: 'off' | 'auto' | 'always'
   /** Voice used by Narrate / Auto Narrate. */
   narrator?: CharacterVoice
+  /**
+   * Default on: when a passage is narrated, a character's quoted lines are read in their own voice, and a character
+   * without one gets a stand-in voice that fits them (kept for the whole story) instead of the narrator's.
+   */
+  castVoices?: boolean
   /** Samplers beyond temperature / top K / top P (unset = the server's default). */
   samplers?: LlmSamplers
   /** Thinking on/off for models that can switch it (unset = the model's default). */
@@ -967,6 +982,8 @@ export interface Adventure {
   lastInput?: { system: string; messages: { role: string; content: string }[]; tokens: number; droppedCards: number }
   /** Where the story is, for stills and clips that match it (`engine/director.ts`). */
   scene?: StoryScene
+  /** Stand-in voices given to characters who have none of their own, by name (lower case): kept so each sounds the same all story long. */
+  voiceCast?: Record<string, CharacterVoice>
   /** Imported from a Chub chat (`services/chub`). */
   chub?: import('./chub').ChubLink
 }

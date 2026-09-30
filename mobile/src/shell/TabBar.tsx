@@ -109,6 +109,8 @@ export function TabBar({
           >
             {/* Tablets: a centred bar with bigger caps instead of one stretched edge to edge. */}
             <div className="phone-well flex h-[var(--tabbar)] items-stretch rounded-full px-1.5 min-[600px]:mx-auto min-[600px]:max-w-[640px] min-[600px]:px-3">
+              {/* Underglow inside the capsule, under the caps: accent along the bottom edge, fading out on the way up. */}
+              <div aria-hidden className="phone-glow" />
               {TABS.map((t) => {
                 const active = t.match(pathname)
                 return (

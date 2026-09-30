@@ -5,7 +5,7 @@ import { Film, ImageIcon, Paintbrush, Palette, Sparkles, Upload, Wand2 } from 'l
 import type { BackgroundSettings, ThemeSettings } from '@shared/types'
 import { SUNSET, SUNSET_STOPS, tintFrom, tuneAccent } from '@shared/theme'
 import { errorText, invoke } from '@/lib/api'
-import { accentsForBackground, blurFor, glassFor } from '@/lib/theme'
+import { accentsForBackground, blurFor, buttonOpacityFor, glassFor } from '@/lib/theme'
 import { isPhone } from '@/lib/platform'
 import { rise, stagger } from '@/lib/motion'
 import { Button } from '@/components/ui/button'
@@ -152,32 +152,44 @@ export function AppearanceSettings(): React.JSX.Element {
             />
           </div>
         )}
-        {bg.type !== 'none' && (
-          <div className="mt-5 grid grid-cols-2 gap-x-6 gap-y-5 max-md:grid-cols-1 max-md:gap-y-6">
-            <SliderField label="Dim" help="Darkens the background itself." value={Math.round(bg.dim * 100)} min={0} max={90} format={(v) => `${v}%`} defaultValue={bg.type === 'gradient' ? 35 : 18} onChange={(v) => void setTheme({ background: { ...bg, dim: v / 100 } })} />
-            <SliderField label="Background blur" help="Softens the whole background." value={bg.blur} min={0} max={40} format={(v) => `${v}px`} defaultValue={0} onChange={(v) => void setTheme({ background: { ...bg, blur: v } })} />
-            <SliderField
-              label="Glass opacity"
-              help="Lower lets the background show through Stitch's panels."
-              value={Math.round(glassFor(theme) * 100)}
-              min={20}
-              max={95}
-              format={(v) => `${v}%`}
-              defaultValue={Math.round(glassFor({ ...theme, glass: -1 }) * 100)}
-              onChange={(v) => void setTheme({ glass: v / 100 })}
-            />
-            <SliderField
-              label="Frost"
-              help="How much the glass diffuses what's behind it."
-              value={blurFor(theme)}
-              min={0}
-              max={40}
-              format={(v) => `${v}px`}
-              defaultValue={blurFor({ ...theme, glassBlur: -1 })}
-              onChange={(v) => void setTheme({ glassBlur: v })}
-            />
-          </div>
-        )}
+        <div className="mt-5 grid grid-cols-2 gap-x-6 gap-y-5 max-md:grid-cols-1 max-md:gap-y-6">
+          {bg.type !== 'none' && (
+            <>
+              <SliderField label="Dim" help="Darkens the background itself." value={Math.round(bg.dim * 100)} min={0} max={90} format={(v) => `${v}%`} defaultValue={bg.type === 'gradient' ? 35 : 18} onChange={(v) => void setTheme({ background: { ...bg, dim: v / 100 } })} />
+              <SliderField label="Background blur" help="Softens the whole background." value={bg.blur} min={0} max={40} format={(v) => `${v}px`} defaultValue={0} onChange={(v) => void setTheme({ background: { ...bg, blur: v } })} />
+              <SliderField
+                label="Glass opacity"
+                help="Lower lets the background show through Stitch's panels."
+                value={Math.round(glassFor(theme) * 100)}
+                min={20}
+                max={95}
+                format={(v) => `${v}%`}
+                defaultValue={Math.round(glassFor({ ...theme, glass: -1 }) * 100)}
+                onChange={(v) => void setTheme({ glass: v / 100 })}
+              />
+              <SliderField
+                label="Frost"
+                help="How much the glass diffuses what's behind it."
+                value={blurFor(theme)}
+                min={0}
+                max={40}
+                format={(v) => `${v}px`}
+                defaultValue={blurFor({ ...theme, glassBlur: -1 })}
+                onChange={(v) => void setTheme({ glassBlur: v })}
+              />
+            </>
+          )}
+          <SliderField
+            label="Button opacity"
+            help="Lower turns buttons and controls into frosted glass."
+            value={Math.round(buttonOpacityFor(theme) * 100)}
+            min={20}
+            max={100}
+            format={(v) => `${v}%`}
+            defaultValue={100}
+            onChange={(v) => void setTheme({ buttonOpacity: v / 100 })}
+          />
+        </div>
       </div>
 
       <div>

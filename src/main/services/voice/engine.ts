@@ -7,10 +7,13 @@
 // All of them run inside resources/voice-server/server.py; weights live in voice-engine/hf.
 import { app } from 'electron'
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { createWriteStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { basename, dirname, extname, join } from 'node:path'
+import { Readable, Transform } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
 import type { DetectResult, VoiceEngineId, VoiceEngineStatus } from '@shared/ipc'
 import type { Asset, VoiceConnector, VoiceKind } from '@shared/types'
@@ -820,6 +823,7 @@ export async function findUv(): Promise<string | undefined> {
   const home = process.env.USERPROFILE ?? process.env.HOME ?? ''
   const local = process.env.LOCALAPPDATA ?? join(home, 'AppData', 'Local')
   const candidates = [
+    ownUv(),
     join(home, '.local', 'bin', exe),
     join(home, '.cargo', 'bin', exe),
     join(local, 'uv', exe),
@@ -830,6 +834,72 @@ export async function findUv(): Promise<string | undefined> {
   if (sm) candidates.push(join(sm.dataDir, 'Assets', 'uv', exe))
   candidates.push('C:\\pinokio\\bin\\uv.exe', 'C:\\pinokio\\bin\\miniconda\\Scripts\\uv.exe', 'C:\\pinokio\\bin\\miniforge\\Scripts\\uv.exe')
   return candidates.find((p) => existsSync(p))
+}
+
+// A PC with no uv anywhere (a linked PC without Stability Matrix) gets Stitch's own copy: astral-sh/uv's
+// release zip, pinned and checked against the SHA-256 GitHub publishes for it, in <userData>/bin/uv/<version>/.
+const UV_VERSION = '0.12.21'
+const UV_ZIPS: Partial<Record<string, { name: string; size: number; sha256: string }>> = {
+  x64: { name: 'uv-x86_64-pc-windows-msvc.zip', size: 17_992_232, sha256: '5d223efa0bf00208c3853246af09420419dfbd352536aa6bb8163d6170e23890' },
+  arm64: { name: 'uv-aarch64-pc-windows-msvc.zip', size: 19_274_675, sha256: '93ed53b94e9cec000cacdfd18ca67bc4cb2b6a5f5ec041edd7f2a3dae365ce79' }
+}
+const uvZip = (): { name: string; size: number; sha256: string } | undefined => (process.platform === 'win32' ? UV_ZIPS[process.arch] : undefined)
+
+function ownUv(): string {
+  return join(app.getPath('userData'), 'bin', 'uv', UV_VERSION, process.platform === 'win32' ? 'uv.exe' : 'uv')
+}
+
+/** This PC can install engines: it has uv, or Stitch can fetch its own. */
+export async function uvAvailable(): Promise<boolean> {
+  return !!(await findUv().catch(() => undefined)) || !!uvZip()
+}
+
+/** uv on this PC, downloaded first when there is none. */
+async function ensureUv(): Promise<string> {
+  const found = await findUv()
+  if (found) return found
+  const zip = uvZip()
+  if (!zip) throw new Error("Couldn't find uv. Install it (https://docs.astral.sh/uv/), then try again.")
+  const exe = ownUv()
+  const dir = dirname(exe)
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, zip.name)
+  logLine(`uv isn't installed on this PC — downloading uv ${UV_VERSION} (${Math.round(zip.size / 1e6)} MB) from github.com/astral-sh/uv`)
+  if (st.activity) st.activity = { ...st.activity, label: 'Downloading uv', progress: 0 }
+  changed()
+  try {
+    const res = await fetch(`https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/${zip.name}`, { redirect: 'follow' })
+    if (!res.ok || !res.body) throw new Error(`Couldn't download uv (${res.status}) — check this PC's internet connection, or install uv yourself (https://docs.astral.sh/uv/)`)
+    const hash = createHash('sha256')
+    let got = 0
+    let last = 0
+    const meter = new Transform({
+      transform(chunk: Buffer, _enc, cb) {
+        hash.update(chunk)
+        got += chunk.length
+        if (Date.now() - last > 300) {
+          last = Date.now()
+          if (st.activity) st.activity = { ...st.activity, progress: Math.min(1, got / zip.size) }
+          changed()
+        }
+        cb(installCanceled ? new Error('Install canceled') : null, chunk)
+      }
+    })
+    await pipeline(Readable.fromWeb(res.body as never), meter, createWriteStream(file))
+    if (hash.digest('hex') !== zip.sha256) throw new Error('The uv download failed its checksum and was removed — try again')
+    // Windows 10+ ships bsdtar, which reads zip files.
+    const tar = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe')
+    await run(existsSync(tar) ? tar : 'tar', ['-xf', file, '-C', dir], { windowsHide: true, timeout: 120_000 })
+    if (!existsSync(exe)) throw new Error("The uv download didn't contain uv.exe")
+  } catch (err) {
+    rmSync(exe, { force: true })
+    throw err
+  } finally {
+    rmSync(file, { force: true })
+    if (st.activity) st.activity = { ...st.activity, progress: undefined }
+  }
+  logLine(`✓ uv ${UV_VERSION} is ready`)
+  return exe
 }
 
 /** Run a command, streaming its output into the engine log. Resolves with stdout. */
@@ -1008,8 +1078,7 @@ async function doInstall(id: LocalEngineId): Promise<void> {
     const dir = engineDir()
     mkdirSync(dir, { recursive: true })
     step(hadRuntime ? `Preparing to install ${def.name}` : 'Finding uv')
-    const uv = await findUv()
-    if (!uv) throw new Error("Couldn't find uv. Install it (https://docs.astral.sh/uv/) or Stability Matrix, then try again.")
+    const uv = await ensureUv()
     logLine(`Using ${uv}`)
     const env = engineEnv({ UV_PYTHON_INSTALL_DIR: pythonDir(), UV_NO_PROGRESS: '1' })
     const py = venvPython()
@@ -1183,8 +1252,7 @@ async function doInstallExtra(o: ExtraInstall): Promise<ExtraInstallResult> {
   try {
     mkdirSync(engineDir(), { recursive: true })
     step(hadRuntime ? `Preparing to install ${o.label}` : 'Finding uv')
-    const uv = await findUv()
-    if (!uv) throw new Error("Couldn't find uv. Install it (https://docs.astral.sh/uv/) or Stability Matrix, then try again.")
+    const uv = await ensureUv()
     const env = engineEnv({ UV_PYTHON_INSTALL_DIR: pythonDir(), UV_NO_PROGRESS: '1' })
     const py = venvPython()
     let marker: Marker = readMarker() ?? { installedAt: Date.now(), engines: {} }

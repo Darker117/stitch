@@ -37,7 +37,7 @@ export const SCHEMA: Record<string, Field> = {
   }),
   defaultLlm: O('Default text model for chat, stories and prompt writing: { connectorId, model } (see list_text_models; set_chat_model with target "default" does this).', { connectorId: S(), model: S() }, { opt: true }),
   defaultVoice: O('Default voice provider: { connectorId } of a voice connector (unset = Stitch Voice, local).', { connectorId: S() }, { opt: true }),
-  theme: O('Look: background { type gradient|image|video|web|scene|none, dim 0–1, blur px, audio }, accentMode auto (from the background) | manual, accent / accent2 / tint (#rrggbb), glass 0.2–0.95 panel opacity (-1 auto), glassBlur px (-1 auto). set_theme is easier.', {
+  theme: O('Look: background { type gradient|image|video|web|scene|none, dim 0–1, blur px, audio }, accentMode auto (from the background) | manual, accent / accent2 / tint (#rrggbb), glass 0.2–0.95 panel opacity (-1 auto), glassBlur px (-1 auto), buttonOpacity 0.2–1 (1 = solid buttons; lower makes buttons and controls see-through). set_theme is easier.', {
     background: O('The app background.', {
       type: E(['gradient', 'image', 'video', 'web', 'scene', 'none']),
       path: { t: 'path', opt: true },
@@ -53,7 +53,8 @@ export const SCHEMA: Record<string, Field> = {
     accent2: { t: 'hex' },
     tint: { t: 'hex' },
     glass: N(-1, 0.95),
-    glassBlur: N(-1, 60)
+    glassBlur: N(-1, 60),
+    buttonOpacity: N(0.2, 1, '1 = solid, lower = see-through buttons')
   }),
   agents: O('Agent engines (Settings → Agents): dsh = DeepSeek Harness { enabled (off: it never runs; agents use Stitch’s own engine), autoStart (start it with Stitch) }, hermes = Hermes Agent { enabled }.', {
     dsh: O('DeepSeek Harness.', { enabled: B, autoStart: B }),

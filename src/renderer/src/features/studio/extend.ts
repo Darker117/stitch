@@ -9,6 +9,7 @@ import type { Asset, Character, GenJob, GenRequest, ID, LoraRef, RecipeInfo, Tim
 import { fileUrl, invoke } from '@/lib/api'
 import { characterRefs, characterRefsFor, hasRef2va } from '@/lib/characters'
 import { startFlow, type FlowRun } from '@/lib/flows'
+import { voiceReferences } from '@/lib/voice-refs'
 import { encodeWav } from '@/components/audio'
 import { db } from '@/stores/db'
 import { useGen } from '@/stores/gen'
@@ -260,6 +261,8 @@ export interface ExtendInputs {
   guide?: ID
   /** The spoken lines, as they go into the prompt. */
   lines: { speaker: string; text: string; characterId?: ID }[]
+  /** The cast's voice references (character id → audio asset): their sample, or a line spoken in a voice that has none. */
+  voiceRefs?: Record<ID, ID>
   duration: number
   origin: GenRequest['origin']
   projectId?: ID
@@ -334,7 +337,7 @@ export function buildExtendRequest(x: ExtendInputs): GenRequest {
   // Voices: whoever speaks first, then the rest of the cast.
   const speakers = new Set(x.lines.map((l) => l.characterId).filter(Boolean))
   for (const c of [...people.filter((p) => speakers.has(p.id)), ...people.filter((p) => !speakers.has(p.id))]) {
-    const sample = c.voice?.sampleAssetId
+    const sample = x.voiceRefs?.[c.id] ?? c.voice?.sampleAssetId
     if (!sample || !db.get('assets', sample) || audios.length >= 3 || audios.includes(sample)) continue
     audios.push(sample)
     tags.push(`${c.name} speaks with the voice of ${audioTag()}`)
@@ -605,6 +608,13 @@ async function queueExtend(
   const guide = await run.step('voice', () => buildGuide(opts.settings, duration, { projectId: tl.projectId, onStage: opts.onStage }))
   try {
     if (guide.seconds > duration) duration = clampSeconds(Math.ceil(guide.seconds * 2) / 2)
+    // The reference model hears the cast: whoever speaks first, then the others.
+    let voiceRefs: Record<ID, ID> | undefined
+    if (path === 'reference') {
+      const cast = opts.settings.characterIds.map((cid) => db.get('characters', cid)).filter((c): c is Character => !!c)
+      const speaks = new Set(guide.lines.map((l) => l.characterId).filter(Boolean))
+      voiceRefs = await run.step('voice', () => voiceReferences([...cast.filter((c) => speaks.has(c.id)), ...cast.filter((c) => !speaks.has(c.id))], 3)).catch(() => undefined)
+    }
     opts.onStage?.('Queuing…')
     const id = nanoid(10)
     const req = buildExtendRequest({
@@ -614,6 +624,7 @@ async function queueExtend(
       framePath: frame.path,
       guide: guide.guide,
       lines: guide.lines,
+      voiceRefs,
       duration,
       origin: { type: 'timeline', id: tl.id, sub: id },
       projectId: tl.projectId

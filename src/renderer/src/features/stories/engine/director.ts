@@ -1,8 +1,9 @@
 // Scene director: before a story still or clip, the story model plans the shot as JSON in one call —
 // where the moment happens (and whether the place changed), time and light, the camera (shot size,
 // angle, lens, POV / over-the-shoulder / third person, movement), who is in frame, where they stand,
-// which way they face (→ the sheet angle whose reference is used), their action and expression, the
-// exact lines (verbatim from the passage; `dialogue.ts` decides who says what, the model only fills
+// which way they face (→ the sheet angle whose reference is used), their action and expression, what
+// the picture shows (`moment`: the action of the turn and the things it involves — the sword being
+// lifted, not just the temple it lies in), the exact lines (verbatim from the passage; `dialogue.ts` decides who says what, the model only fills
 // gaps) and the ambient sound. It keeps continuity with the previous shot (same place looks the same,
 // people stay on their side of the frame) and keeps the adventure's scene state: where the story is
 // now and every place it has been, each with the still that established its look.
@@ -178,8 +179,8 @@ export function placeRefFor(adv: Adventure, shot: Pick<StoryShot, 'location' | '
   if (shot.change === 'same') {
     for (const a of [...before].reverse()) {
       if (a.shot?.location.id !== shot.location.id) continue
-      const img = [...(a.media ?? [])].reverse().find((m) => m.kind === 'image' && db.get('assets', m.assetId))
-      if (img) return img.assetId
+      const img = sceneStill(a)
+      if (img) return img
     }
   }
   const place = adv.scene?.places.find((p) => p.id === shot.location.id)
@@ -187,10 +188,16 @@ export function placeRefFor(adv: Adventure, shot: Pick<StoryShot, 'location' | '
   // Any still ever shot there.
   for (const a of [...adv.actions].reverse()) {
     if (a.shot?.location.id !== shot.location.id) continue
-    const img = (a.media ?? []).find((m) => m.kind === 'image' && db.get('assets', m.assetId))
-    if (img) return img.assetId
+    const img = sceneStill(a)
+    if (img) return img
   }
   return undefined
+}
+
+/** The still of a turn that shows its scene: the latest whole picture, before any closer panel of the same moment. */
+function sceneStill(a: StoryAction): ID | undefined {
+  const images = [...(a.media ?? [])].reverse().filter((m) => m.kind === 'image' && db.get('assets', m.assetId))
+  return (images.find((m) => !(Number(db.get('assets', m.assetId)?.params?.storyPanel ?? 0) > 0)) ?? images[0])?.assetId
 }
 
 // ─── Planning ────────────────────────────────────────────────────────────────
@@ -202,6 +209,9 @@ interface RawShot {
   lighting?: string
   weather?: string
   camera?: { shot?: string; angle?: string; lens?: string; view?: string; motion?: string }
+  moment?: string
+  props?: unknown
+  moment_tags?: unknown
   subjects?: { name?: string; position?: string; facing?: string; action?: string; expression?: string; look?: string; tags?: unknown }[]
   lines?: { n?: unknown; speaker?: string; kind?: string; in_shot?: unknown }[]
   sound?: string
@@ -225,6 +235,31 @@ const tagList = (v: unknown): string[] | undefined => {
   return out.length ? [...new Set(out)].slice(0, 30) : undefined
 }
 const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n).trimEnd()}…` : s)
+
+/** Short things named in a list ("a drawn sword", "the sealed letter"). */
+const propList = (v: unknown): string[] | undefined => {
+  const arr = Array.isArray(v) ? v : typeof v === 'string' ? v.split(/[,;]/) : []
+  const out = arr.map((t) => String(t).replace(/\s+/g, ' ').trim()).filter((t) => t && t.length <= 60 && !/^(none|n\/a|null|…|\.\.\.)$/i.test(t))
+  return out.length ? [...new Set(out)].slice(0, 5) : undefined
+}
+
+/**
+ * What a passage shows, without a plan: what the player asked to see, else where its telling ends (the last
+ * sentences that aren't speech) — so a still made without the director still pictures the moment, not just the place.
+ */
+export function momentFrom(passage: string, focus?: string): string | undefined {
+  if (focus?.trim()) return clip(focus.replace(/\s+/g, ' ').trim(), 240)
+  const plain = passage
+    .replace(/["“][^"“”\n]*["”]/g, ' ')
+    .replace(/(?<![*_\w])[*_]([^*_\n]+)[*_](?![*_\w])/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const told = plain
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.replace(/^[\s,;:—-]+/, '').trim())
+    .filter((s) => s.split(/\s+/).length >= 4 && /[\p{L}]{3,}/u.test(s))
+  return told.length ? clip(told.slice(-2).join(' '), 240) : undefined
+}
 
 export interface PlanInput {
   adv: Adventure
@@ -276,14 +311,20 @@ export async function planShot(input: PlanInput): Promise<StoryShot> {
       : 'Second person: "you" is the player, who has no picture — never show the player\'s face. When the player is part of the moment use view "pov" (their hands may show) or "over-the-shoulder" (from behind them); never list the player as a subject.'
 
   const prevText = prev
-    ? `PREVIOUS SHOT: ${prev.location.name}; ${cameraWords(prev)}; ${prev.subjects.map((s) => `${s.name} ${s.position}, facing ${s.facing}`).join('; ') || 'no one in frame'}.`
+    ? `PREVIOUS SHOT: ${prev.location.name}; ${cameraWords(prev)}; ${prev.subjects.map((s) => `${s.name} ${s.position}, facing ${s.facing}`).join('; ') || 'no one in frame'}${prev.moment ? `; it showed: ${clip(prev.moment, 200)}` : ''}.`
     : 'PREVIOUS SHOT: none (this is the first).'
+  // The scene as it stands: the light and weather last seen here carry on unless the story changes them.
+  const sc = adv.scene
+  const now = here && sc?.locationId === here.id ? [sc.time && `time ${sc.time}`, sc.lighting && `light ${sc.lighting}`, sc.weather && `weather ${sc.weather}`].filter(Boolean).join('; ') : ''
   const placeText = [
     here ? `CURRENT PLACE: ${here.name} — ${here.description}` : 'CURRENT PLACE: not established yet.',
+    now ? `THE SCENE SO FAR (keep unless the story has moved on): ${now}` : '',
     places.length ? `PLACES SEEN BEFORE: ${places.map((p) => p.name).join('; ')}` : ''
   ]
     .filter(Boolean)
     .join('\n')
+  // The world the picture belongs to: its era, genre and tone come from the story's own premise.
+  const world = [clip(adv.plot.plotEssentials?.replace(/\s+/g, ' ').trim() ?? '', 600), adv.plot.enabled?.storySummary ? clip(adv.plot.storySummary?.replace(/\s+/g, ' ').trim() ?? '', 500) : ''].filter(Boolean).join('\n')
   const quoteText = quotes.length
     ? `LINES IN THIS PASSAGE (verbatim, numbered — do not rewrite them):\n${quotes.map((q) => `${q.n}. ${q.kind === 'thought' ? '(thought) ' : ''}"${clip(q.text, 160)}"${q.speaker ? ` — ${q.speaker.player ? 'you' : q.speaker.name}` : ''}`).join('\n')}`
     : 'LINES IN THIS PASSAGE: none.'
@@ -295,6 +336,7 @@ export async function planShot(input: PlanInput): Promise<StoryShot> {
  "continuous": false,
  "time": "…", "lighting": "…", "weather": "…",
  "camera": {"shot": "medium", "angle": "eye level", "lens": "35mm", "view": "third-person", "motion": "…"},
+ "moment": "…", "props": ["…"],${tags ? ' "moment_tags": ["…"],' : ''}
  "subjects": [{"name": "…", "position": "left", "facing": "camera", "action": "…", "expression": "…", "look": "…"${tags ? ', "tags": ["1girl", "…"]' : ''}}],
  "lines": [{"n": 1, "speaker": "…", "kind": "speech", "in_shot": true}],
  "sound": "…",
@@ -306,18 +348,20 @@ Fields:
 - place.same_as_previous: true if this is still the place of the previous shot. place.returning_to: the name of a place seen before if the story goes back there, else null.
 - continuous: true if this follows straight on from the previous shot with no jump in time or place.
 - camera.shot: extreme wide | wide | full | medium | medium close-up | close-up. camera.angle: eye level | low angle | high angle | overhead | dutch angle. camera.view: third-person | pov | over-the-shoulder. camera.motion: ${input.clip ? 'camera movement over a 5-second clip' : 'camera movement if it were animated'}.
+- moment: ONE sentence saying what this picture shows — the key action of this moment and the things it involves, as the story tells it (who does what, with what, to whom: "Kael lifts the rusted sword from the altar as dust falls around him"), people by name. props: up to 5 objects the story puts in this moment that must be visible (the sword, the sealed letter) — not the place's furniture; [] when there are none.${tags ? ' moment_tags: Danbooru tags for that action and those objects (holding sword, sword, kneeling).' : ''}
 - subjects: people physically present and visible (at most 4). position: left | center | right. facing (screen direction): camera | away | left | right | three-quarter-left | three-quarter-right. look: visible appearance, for people without reference pictures.${tags ? ' tags: Danbooru tags, count tag first (1girl / 1boy / 1other), then hair, eyes, clothing, expression, pose.' : ''}
 - lines: one entry per numbered line above — speaker is a name, "you" or "unknown"; kind is speech or thought; in_shot is true if it belongs to this moment.
 - sound: ambient sound only, no dialogue. mood: a few words.
 - prompt: the prompt for the image model, written as described above.`
 
   const system = `You are the director and cinematographer of an illustrated interactive story. For the moment given, plan ONE shot: a single frame that may also be animated into a short clip.
-Be faithful to the story. The setting is exactly where this moment happens — the street, room, ship deck or forest path the text puts the characters in right now — with concrete visual details the story gives. If they have gone somewhere new, the place changes; if they are still in the same place, keep its established look. Never invent a different place, extra people, or props that contradict the text.
+Be faithful to the story. The picture shows the moment itself — what is happening right now, with the objects and details the text gives — not only the place it happens in. The setting is exactly where this moment happens — the street, room, ship deck or forest path the text puts the characters in right now — with concrete visual details the story gives. If they have gone somewhere new, the place changes; if they are still in the same place, keep its established look. Never invent a different place, extra people, or props that contradict the text.
 Pick the camera a film director would: shot size, angle and lens that fit the action and mood. Keep screen direction continuous with the previous shot (people stay on the same side of the frame unless the story moves them; 180° rule). Facing is in screen terms ("left" = toward the left edge of the frame, "away" = back to the camera).
 Only people who are physically present and visible go in "subjects" (at most 4).`
 
   const prompt = [
     `STORY: ${adv.title || 'Untitled'}${style ? ` (${style})` : ''}`,
+    world ? `THE WORLD (era, genre and tone the picture must belong to):\n${world}` : '',
     `POINT OF VIEW: ${pov}`,
     cast.length ? `PEOPLE:\n${cast.join('\n')}` : '',
     others.length ? `REFERENCE:\n${others.join('\n')}` : '',
@@ -337,7 +381,7 @@ Only people who are physically present and visible go in "subjects" (at most 4).
   // An on-device model (the phone app while its PC is away) would spend minutes on this plan: build it from the text instead.
   if (useOffline.getState().slowText) return normalizeShot(null, { adv, target, quotes, people, passage, here, prev, third, pname, pc, focus: input.focus })
   try {
-    const reply = await complete({ system: `${system}\n\nReply with a single JSON object only — no prose, no code fences.`, prompt, json: true, temperature: 0.35, maxTokens: tags ? 1800 : 1500, llm: input.llm ?? storyModel(adv) })
+    const reply = await complete({ system: `${system}\n\nReply with a single JSON object only — no prose, no code fences.`, prompt, json: true, temperature: 0.35, maxTokens: tags ? 2000 : 1650, llm: input.llm ?? storyModel(adv) })
     raw = parsePlan(reply)
     if (!raw) console.warn('[stories] the scene director did not reply with JSON, using a plain plan:', reply.slice(0, 400))
   } catch (err) {
@@ -533,14 +577,21 @@ export function normalizeShot(
     })
   }
   const continuous = change === 'same' && bool(raw?.continuous, !!prev)
+  // What the picture shows: the director's sentence, else read from the passage itself.
+  const moment = text(raw?.moment, 280) ?? momentFrom(passage, ctx.focus)
+  // Still in the same place with nothing said about the light: it is as it was (the scene's time, light and weather carry on).
+  const held = change === 'same' && adv.scene?.locationId === location.id ? adv.scene : undefined
   return {
     location,
     change,
     continuous,
-    time: replanned ? undefined : text(raw?.time, 60),
+    moment,
+    props: propList(raw?.props),
+    momentTags: tagList(raw?.moment_tags),
+    time: replanned ? undefined : (text(raw?.time, 60) ?? held?.time),
     // Light and weather the model gave for the wrong place don't carry over.
-    lighting: replanned ? undefined : text(raw?.lighting, 240),
-    weather: replanned ? undefined : text(raw?.weather, 60),
+    lighting: replanned ? undefined : (text(raw?.lighting, 240) ?? held?.lighting),
+    weather: replanned ? undefined : (text(raw?.weather, 60) ?? held?.weather),
     camera,
     subjects,
     lines,

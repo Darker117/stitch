@@ -416,6 +416,18 @@ function ScenesSection({ s, set }: { s: AdventureSettings; set: (p: Partial<Adve
             {BUBBLE_HELP[bubbles]}
           </motion.p>
         </AnimatePresence>
+        <AnimatePresence initial={false}>
+          {bubbles !== 'off' && (
+            <motion.div key="panels" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.22, ease }} className="overflow-hidden">
+              <SwitchRow
+                label="More pictures when needed"
+                help="A moment with more lines than one picture has room for gets up to three pictures — each closer on who is speaking — so bubbles never crowd or cover each other."
+                checked={s.imageGen?.panels !== false}
+                onChange={(panels) => set({ imageGen: { ...s.imageGen, panels } })}
+              />
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
     </>
   )
@@ -456,6 +468,12 @@ function AiModelsTab({ adv, set, model, onModel, onInspect }: { adv: Adventure; 
       <Accordion title="Narration" icon={<Mic />}>
         <VoicePicker value={s.narrator} onChange={(v) => set({ narrator: v })} previewText={adv.actions[adv.actions.length - 1]?.text.slice(0, 220) || 'The story begins.'} name={`${adv.title} narrator`} lab={false} />
         <SwitchRow label="Auto Narrate" help="Read every new AI passage aloud." checked={s.autoNarrate} onChange={(v) => set({ autoNarrate: v })} />
+        <SwitchRow
+          label="A voice for everyone"
+          help="Characters always say their lines in their own voice while the narrator reads the rest. With this on, a character who has no voice yet gets one that stays theirs for this story."
+          checked={s.castVoices !== false}
+          onChange={(v) => set({ castVoices: v })}
+        />
       </Accordion>
 
       <Accordion title="Testing & feedback" icon={<FlaskConical />}>

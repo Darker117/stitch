@@ -26,6 +26,7 @@ import {
 import type { Asset, Character, GenJob, GenKind, ParamSpec, RecipeInfo } from '@shared/types'
 import { errorText, invoke, streamLlm } from '@/lib/api'
 import { sceneImageRequest } from '@/lib/characters'
+import { voiceReferences } from '@/lib/voice-refs'
 import { isFlowCanceled, startFlow, type FlowRun } from '@/lib/flows'
 import { defaultLlm } from '@/lib/llm'
 import { useCompact } from '@/lib/platform'
@@ -428,8 +429,23 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
         if (promptSpec) p[promptSpec.key] = prompt
         // Characters on a reference recipe: prepend their references.
         if (cast.length && hasRefs) {
-          const refs = cast.flatMap((c) => (c.referenceAssetId ? [c.referenceAssetId] : c.sheet.front ? [c.sheet.front] : []))
+          const pictured = cast.filter((c) => c.referenceAssetId || c.sheet.front)
+          const refs = pictured.map((c) => (c.referenceAssetId ?? c.sheet.front) as string)
           p.images = [...refs, ...((p.images as string[]) ?? [])]
+          // A model that takes voice references (H3 Reference): the cast's voices go in too — their sample, or a line
+          // spoken in their voice — and the prompt says who is who, so they look and sound like themselves.
+          const voiceSpec = recipe.params.find((x) => x.type === 'audios')
+          if (voiceSpec) {
+            const mine = (p[voiceSpec.key] as string[] | undefined) ?? []
+            const voices = await voiceReferences(cast, Math.max(0, (voiceSpec.maxItems ?? 3) - mine.length))
+            const voiced = cast.filter((c) => voices[c.id])
+            if (voiced.length) p[voiceSpec.key] = [...voiced.map((c) => voices[c.id]), ...mine]
+            if (promptSpec && !/<(Picture|Audio|Video) \d+>/i.test(prompt)) {
+              const skip = p.refVideo ? 1 : 0
+              const who = [...pictured.map((c, i) => `<Picture ${i + 1}> is ${c.name}`), ...voiced.map((c, i) => `${c.name} speaks with the voice of <Audio ${i + 1 + skip}>`)]
+              if (who.length) p[promptSpec.key] = `${who.join('. ')}. ${prompt}`
+            }
+          }
         }
         await submit({ recipeId: recipe.id, params: p, batch: kind === 'image' ? form.count : 1, characterIds: form.cast, origin })
       }
@@ -527,7 +543,7 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
           </Field>
         )}
         {(kind === 'image' || hasRefs) && (
-          <Field label="Cast" help={form.cast.length ? 'Locked references keep these characters on-model.' : undefined}>
+          <Field label="Cast" help={form.cast.length ? (recipe?.params.some((p) => p.type === 'audios') ? 'Their reference pictures and voices keep these characters on-model and sounding like themselves.' : 'Locked references keep these characters on-model.') : undefined}>
             <CastPicker value={form.cast} onChange={(cast) => form.set(() => ({ cast }))} />
           </Field>
         )}
