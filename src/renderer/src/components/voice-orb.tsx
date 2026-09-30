@@ -238,7 +238,8 @@ export function VoiceOrb({ size = 260, phase, levels, muted, className }: VoiceO
     const frame = (now: number): void => {
       raf = requestAnimationFrame(frame)
       if (!visible) return
-      const dt = Math.min(0.05, (now - last) / 1000)
+      // rAF's timestamp can be older than the effect's first reading: never step backwards.
+      const dt = Math.max(0, Math.min(0.05, (now - last) / 1000))
       last = now
       const { phase: ph, levels: lv, muted: mu } = live.current
       const l = lv?.() ?? { input: 0, output: 0 }
@@ -278,7 +279,8 @@ export function VoiceOrb({ size = 260, phase, levels, muted, className }: VoiceO
       visible = !!e?.isIntersecting
       last = performance.now()
     })
-    io.observe(el)
+    // The wrapper, not the canvas: a hidden canvas (the CSS fallback) never intersects and would freeze the orb.
+    io.observe(el.parentElement ?? el)
     return () => {
       cancelAnimationFrame(raf)
       io.disconnect()

@@ -1,0 +1,206 @@
+// App tools: video — clips with native sound (MiniMax H3): from a prompt, from a first frame, with saved characters
+// (their reference pictures and voices; a keyframe first when the reference model isn't there), and a picture or the
+// end of a clip brought to life. Renders run as automations (`lib/flows.ts`).
+import { Clapperboard, Film, Play } from 'lucide-react'
+import type { GenJob, ID } from '@shared/types'
+import { invoke } from '@/lib/api'
+import { animateScene, clipPath, hasRef2va } from '@/lib/characters'
+import { promptFormat } from '@/lib/prompt-format'
+import type { FlowRun } from '@/lib/flows'
+import { useGen } from '@/stores/gen'
+import { asset, fail, findCharacters, num, ok, originOf, renderResult, shouldWait, str, toolFlow, WAIT_PARAM } from '../helpers'
+import type { AppTool, AppToolContext } from '../types'
+import { need, notReady, recipesNow, renderInFlow } from './media-util'
+
+const VIDEO_ASPECTS = ['16:9', '9:16', '1:1', '4:3', '3:4']
+
+export function guide(): string {
+  return `- Video prompts (MiniMax H3): ${promptFormat('h3-fast').guide} More shots can follow as "[Shot 2] At 00:02.5 the camera cuts to …". Durations 4–8 s work best.\n- To animate a picture you made, pass its asset id as first_frame_asset_id (or use animate_image).`
+}
+
+/**
+ * A clip through `animateScene` (keyframe then FastH3, or H3 Reference with the characters): waits for it, or returns
+ * once its first render is queued and lets the rest run (the plan is released when it ends).
+ */
+async function animateInFlow(run: FlowRun, opts: Omit<Parameters<typeof animateScene>[0], 'pin' | 'step' | 'onStage'>, ctx: AppToolContext, wait: boolean): Promise<{ jobIds: ID[]; assets: ID[]; errors: string[]; waiting: boolean }> {
+  const jobIds: ID[] = []
+  let started: (id: ID) => void = () => {}
+  const first = new Promise<ID>((resolve) => (started = resolve))
+  const final = animateScene({
+    ...opts,
+    pin: run.pin,
+    step: run.step,
+    onStage: (_stage, job: GenJob) => {
+      jobIds.push(job.id)
+      ctx.onJobs?.([...jobIds])
+      started(job.id)
+    }
+  }).finally(() => run.done())
+  if (!wait) {
+    final.catch(() => {})
+    await Promise.race([first, final])
+    return { jobIds: [...jobIds], assets: [], errors: [], waiting: true }
+  }
+  const done = await final
+  return { jobIds, assets: done.status === 'done' ? done.outputs : [], errors: done.status === 'done' ? [] : [done.error ?? done.status], waiting: false }
+}
+
+const generateVideo: AppTool = {
+  spec: {
+    name: 'generate_video',
+    group: 'video',
+    core: true,
+    generative: true,
+    description:
+      'Make a short clip WITH native audio (dialogue, sound effects, music) using MiniMax H3. Write the prompt as shots with camera moves and the soundscape; put spoken lines in quotes and say who speaks. Optionally start on a picture (first_frame_asset_id) and/or include saved characters (kept on-model, speaking in their voices).',
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string' },
+        duration: { type: 'number', minimum: 2, maximum: 15, description: 'Seconds (default 5).' },
+        aspect: { type: 'string', enum: VIDEO_ASPECTS },
+        first_frame_asset_id: { type: 'string', description: 'A picture to start on.' },
+        last_frame_asset_id: { type: 'string', description: 'A picture to end on (FastH3).' },
+        characters: { type: 'array', items: { type: 'string' }, description: 'Saved characters in the clip.' },
+        model: { type: 'string', enum: ['h3-fast', 'h3-reference'], description: 'Default: H3 Reference when characters have pictures and it is installed, else FastH3.' },
+        ...WAIT_PARAM
+      },
+      required: ['prompt']
+    }
+  },
+  ui: { running: 'Making a video', done: 'Made a video', icon: Clapperboard, detail: 'prompt' },
+  async run(args, ctx) {
+    const prompt = str(args.prompt).trim()
+    if (!prompt) return fail('Write a prompt.')
+    await need('characters', 'assets')
+    const recipes = await recipesNow()
+    const chars = findCharacters(args.characters)
+    const firstAsset = asset(args.first_frame_asset_id)
+    if (args.first_frame_asset_id && !firstAsset) return fail(`No library item ${str(args.first_frame_asset_id)}.`)
+    if (firstAsset && firstAsset.kind !== 'image') return fail('first_frame_asset_id must be a picture. To continue a clip, use animate_image with the clip — it starts on its last frame.')
+    const last = asset(args.last_frame_asset_id)
+    const duration = num(args.duration, 2, 15, 5)
+    const aspect = VIDEO_ASPECTS.includes(str(args.aspect)) ? str(args.aspect) : '16:9'
+    const model = str(args.model) === 'h3-reference' || str(args.model) === 'h3-fast' ? str(args.model) : undefined
+    const fast = recipes.find((r) => r.id === 'h3-fast')
+    const path = model === 'h3-reference' || (!model && chars.length && clipPath({ characters: chars }) === 'reference') ? 'reference' : 'fast'
+    if (path === 'reference') {
+      const ref = recipes.find((r) => r.id === 'h3-reference')
+      if (!ref?.available || !hasRef2va()) return fail(ref && !ref.available ? notReady(ref) : 'H3 Reference needs the ref2va model — use h3-fast, or install it under Models.')
+      if (!chars.length) return fail('H3 Reference works from saved characters — name them in `characters`.')
+    } else if (!fast?.available) return fail(fast ? notReady(fast) : 'No video model is available.')
+    const dialogue = /"[^"]{2,}"/.test(prompt)
+    const run = await toolFlow(ctx, { video: { dialogue, refs: path === 'reference', recipeId: model }, ...(chars.length && !firstAsset && path === 'fast' ? { image: {} } : {}) }, prompt)
+    const wait = shouldWait(args, ctx)
+    const extra = { model: path === 'reference' ? 'H3 Reference' : 'FastH3', ...(chars.length ? { characters: chars.map((c) => c.name) } : {}) }
+    if (!chars.length && !firstAsset) {
+      const r = await renderInFlow(
+        run,
+        'video',
+        () =>
+          useGen.getState().submit(
+            run.pin({
+              recipeId: 'h3-fast',
+              params: { prompt, duration, aspect, sizeFrom: 'aspect', ...(last?.kind === 'image' ? { lastFrame: last.id } : {}) },
+              label: 'Video',
+              origin: originOf(ctx),
+              projectId: ctx.projectId
+            })
+          ),
+        ctx,
+        wait
+      )
+      return renderResult(r, extra)
+    }
+    const r = await animateInFlow(
+      run,
+      {
+        prompt,
+        characters: chars,
+        duration,
+        aspect,
+        keyframeAssetId: firstAsset?.id,
+        origin: originOf(ctx),
+        projectId: ctx.projectId,
+        videoRecipeId: path === 'reference' ? 'h3-reference' : last?.kind === 'image' ? 'h3-fast' : model,
+        videoParams: path === 'fast' && last?.kind === 'image' ? { lastFrame: last.id } : undefined
+      },
+      ctx,
+      wait
+    )
+    return renderResult(r, extra)
+  }
+}
+
+const animateImage: AppTool = {
+  spec: {
+    name: 'animate_image',
+    group: 'video',
+    generative: true,
+    description: 'Bring a picture to life as a clip with sound (FastH3), starting exactly on it. Given a clip, it continues from the clip’s last frame.',
+    parameters: {
+      type: 'object',
+      properties: {
+        asset_id: { type: 'string', description: 'The picture (or clip) to start from.' },
+        prompt: { type: 'string', description: 'What happens: motion, camera, sound, quoted lines.' },
+        duration: { type: 'number', minimum: 2, maximum: 15, description: 'Seconds (default 5).' },
+        ...WAIT_PARAM
+      },
+      required: ['asset_id', 'prompt']
+    }
+  },
+  ui: { running: 'Animating', done: 'Animated', icon: Play, detail: 'prompt' },
+  async run(args, ctx) {
+    await need('assets')
+    const a = asset(args.asset_id)
+    if (!a) return fail(`No library item ${str(args.asset_id)}.`)
+    if (a.kind === 'audio') return fail('That’s a sound — pick a picture or a clip.')
+    const prompt = str(args.prompt).trim()
+    if (!prompt) return fail('Say what happens.')
+    const fast = (await recipesNow()).find((r) => r.id === 'h3-fast')
+    if (!fast?.available) return fail(fast ? notReady(fast) : 'No video model is available.')
+    // A clip: its exact last frame (a PNG in the library's frame cache) becomes the first frame.
+    const firstFrame = a.kind === 'video' ? await invoke('editor:lastFrame', a.id) : a.id
+    const run = await toolFlow(ctx, { video: { dialogue: /"[^"]{2,}"/.test(prompt), recipeId: 'h3-fast' } }, prompt)
+    const r = await renderInFlow(
+      run,
+      'video',
+      () =>
+        useGen.getState().submit(
+          run.pin({
+            recipeId: 'h3-fast',
+            params: { prompt, firstFrame, duration: num(args.duration, 2, 15, 5), ...(a.kind === 'video' ? { chainedFrom: a.id } : {}) },
+            label: a.kind === 'video' ? 'Continued clip' : 'Animated picture',
+            origin: originOf(ctx),
+            projectId: ctx.projectId,
+            characterIds: a.characterIds
+          })
+        ),
+      ctx,
+      shouldWait(args, ctx)
+    )
+    return renderResult(r, { from: a.id })
+  }
+}
+
+const listVideoModels: AppTool = {
+  spec: {
+    name: 'list_video_models',
+    group: 'video',
+    description: 'The video models (FastH3, H3 Reference…): installed or not, and which path clips with saved characters take.',
+    parameters: { type: 'object', properties: {} }
+  },
+  ui: { running: 'Checking video models', done: 'Checked video models', icon: Film },
+  async run() {
+    const recipes = (await recipesNow()).filter((r) => r.kind === 'video')
+    const ref = hasRef2va()
+    return ok({
+      models: recipes.map((r) => ({ id: r.id, name: r.name, installed: !!r.available, ...(r.available ? {} : { missing: r.missing?.slice(0, 3) }), about: r.description })),
+      characters: ref
+        ? 'Clips with saved characters use H3 Reference (their pictures and voice samples are referenced directly).'
+        : 'Clips with saved characters render a keyframe with an image model first, then animate it with FastH3.'
+    })
+  }
+}
+
+export const tools: AppTool[] = [generateVideo, animateImage, listVideoModels]

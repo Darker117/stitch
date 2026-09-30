@@ -1,7 +1,7 @@
 // Phone navigation model: four tabs in the clay tab bar; every other page pops out of its rings toggle
 // (`MoreDock`), nearest the thumb first. Chats live in the drawer (`ChatsDrawer`), search in the top bar.
 import type { ReactNode } from 'react'
-import { BookOpen, Blocks, Boxes, Clapperboard, Cpu, FolderOpen, Layers, MessageSquare, ScanFace, Sparkles, Zap } from 'lucide-react'
+import { BookOpen, Blocks, Bot, Boxes, Clapperboard, Cpu, FolderOpen, Layers, MessageSquare, ScanFace, Sparkles, Zap } from 'lucide-react'
 
 export interface Tab {
   to: string
@@ -25,6 +25,7 @@ export const MORE: (Tab & { group?: boolean })[] = [
   { to: '/connectors', label: 'Connectors', icon: <Blocks />, match: (p) => p.startsWith('/connectors') },
   { to: '/models', label: 'Models', icon: <Boxes />, match: (p) => p.startsWith('/models') },
   { to: '/skills', label: 'Skills', icon: <Zap />, match: (p) => p.startsWith('/skills') },
+  { to: '/agents', label: 'Agents', icon: <Bot />, match: (p) => p.startsWith('/agents') },
   { to: '/projects', label: 'Projects', icon: <Layers />, match: (p) => p.startsWith('/projects') },
   { to: '/studio', label: 'Studio', icon: <Clapperboard />, match: (p) => p.startsWith('/studio') },
   { to: '/assets', label: 'Assets', icon: <FolderOpen />, match: (p) => p.startsWith('/assets') },

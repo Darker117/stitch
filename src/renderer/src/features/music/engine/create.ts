@@ -473,12 +473,15 @@ async function paintCovers(songs: Song[], c: { prompt: string; fmt: FormatInfo; 
 }
 
 /** Paint (new) artwork for one song — the Artwork action. The text model writes the prompt when there is one. */
-export async function paintCoverArt(song: Song, steer?: string): Promise<GenJob | undefined> {
+export async function paintCoverArt(song: Song, steer?: string, opts: { /** No plan dialogs (agent tools). */ background?: boolean } = {}): Promise<GenJob | undefined> {
   if (isOffline()) throw new Error(NEEDS_PC)
   const intent = [steer, song.style, song.description].filter(Boolean).join(', ')
   let run: FlowRun
   try {
-    run = await startMusicFlow({ kind: 'music-cover', label: 'Artwork', prompt: intent || song.title, needs: { ...(defaultLlm() ? { text: { purpose: 'creative' as const, context: 2048, prefer: defaultLlm() } } : {}), image: { intent: intent || 'album cover art', count: 1 } } })
+    run = await startMusicFlow(
+      { kind: 'music-cover', label: 'Artwork', prompt: intent || song.title, needs: { ...(defaultLlm() ? { text: { purpose: 'creative' as const, context: 2048, prefer: defaultLlm() } } : {}), image: { intent: intent || 'album cover art', count: 1 } } },
+      { background: opts.background }
+    )
   } catch (err) {
     if (isFlowCanceled(err)) return undefined
     throw err

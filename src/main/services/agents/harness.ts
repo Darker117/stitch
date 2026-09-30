@@ -1,0 +1,295 @@
+// Harness processes: DeepSeek Harness (bundled with Stitch — `dsh.ts`) and Hermes Agent (optional: only when the
+// user has it installed, run with its own home and settings). Each runs as an ACP server over stdio, started on first
+// use, restarted after a crash, stopped on quit.
+import { app } from 'electron'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { existsSync, mkdirSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { HARNESS_NAME, type HarnessId, type HarnessModel, type HarnessStatus } from '@shared/agents'
+import { AcpConnection, type AcpConfigOption, type AcpInitializeResult, type AcpNewSessionResult } from './acp'
+import { dshInfo, launchDsh } from './dsh'
+import { agentsDebug } from './mcp'
+import { getSettings } from '../../settings'
+import { bridgeModels } from './model-bridge'
+
+const INIT_TIMEOUT = 90_000
+const LOG_LINES = 200
+
+interface Launch {
+  command: string
+  args: string[]
+  env: Record<string, string>
+  cwd?: string
+  path: string
+  version?: string
+  bundled?: boolean
+  home?: string
+  imported?: string
+}
+
+export const agentsHome = (): string => join(app.getPath('userData'), 'agents')
+
+/** Where agents without a workspace work (a scratch folder of Stitch's). */
+export function scratchDir(): string {
+  const dir = join(agentsHome(), 'home')
+  mkdirSync(dir, { recursive: true })
+  return dir
+}
+
+// ─── Hermes Agent ────────────────────────────────────────────────────────────
+
+function findHermes(): string | null {
+  const local = process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'hermes', 'bin', 'hermes.exe') : ''
+  const candidates = [local, join(homedir(), '.local', 'bin', 'hermes.exe'), join(homedir(), '.local', 'bin', 'hermes')].filter(Boolean)
+  for (const c of candidates) if (existsSync(c)) return c
+  for (const dir of (process.env.PATH ?? '').split(';')) {
+    for (const name of ['hermes.exe', 'hermes.cmd']) {
+      const p = join(dir, name)
+      if (dir && existsSync(p)) return p
+    }
+  }
+  return null
+}
+
+const hermesHome = (): string => process.env.HERMES_HOME || (process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'hermes') : join(homedir(), '.hermes'))
+
+async function launchHermes(): Promise<Launch | null> {
+  const exe = findHermes()
+  if (!exe) return null
+  return { command: exe, args: ['acp', '--accept-hooks'], env: {}, path: exe, home: hermesHome(), imported: hermesHome() }
+}
+
+// ─── the process ─────────────────────────────────────────────────────────────
+
+export interface SessionInfo {
+  sessionId: string
+  cwd: string
+  configOptions: AcpConfigOption[]
+}
+
+export class Harness {
+  conn: AcpConnection | null = null
+  private proc: ChildProcess | null = null
+  private starting: Promise<AcpConnection> | null = null
+  init: AcpInitializeResult | null = null
+  error?: string
+  launch?: Launch | null
+  /** Live sessions in the running process. */
+  sessions = new Map<string, SessionInfo>()
+  /** Last model options a session offered (for the agent editor). */
+  modelOption?: AcpConfigOption
+  reasoningOption?: AcpConfigOption
+  log: string[] = []
+  /** The model list the overlay was written with (a change restarts dsh when idle). */
+  private overlayKey = ''
+  onNotification: (method: string, params: Record<string, unknown>) => void = () => {}
+  onRequest: (method: string, params: Record<string, unknown>) => Promise<unknown> = async () => null
+  onExit: (reason: string) => void = () => {}
+
+  constructor(readonly id: HarnessId) {}
+
+  async locate(): Promise<Launch | null> {
+    this.launch = this.id === 'dsh' ? await launchDsh() : await launchHermes()
+    return this.launch
+  }
+
+  /** Where it is, without preparing a launch (for status). */
+  find(): Pick<Launch, 'path' | 'version' | 'bundled' | 'home' | 'imported'> | null {
+    if (this.id === 'hermes') {
+      const exe = findHermes()
+      return exe ? { path: exe, home: hermesHome(), imported: hermesHome() } : null
+    }
+    return dshInfo()
+  }
+
+  get running(): boolean {
+    return !!this.conn?.alive
+  }
+
+  /** The running connection (starting the process when needed). */
+  /** Switched on in Settings → Agents. */
+  get enabled(): boolean {
+    return getSettings().agents?.[this.id]?.enabled !== false
+  }
+
+  ensure(): Promise<AcpConnection> {
+    if (this.conn?.alive) return Promise.resolve(this.conn)
+    if (!this.enabled) return Promise.reject(new Error(`${HARNESS_NAME[this.id]} is switched off (Settings → Agents)`))
+    this.starting ??= this.start().finally(() => (this.starting = null))
+    return this.starting
+  }
+
+  private async start(): Promise<AcpConnection> {
+    const launch = await this.locate()
+    if (!launch) throw new Error(this.id === 'dsh' ? 'DeepSeek Harness isn’t in this build of Stitch' : 'Hermes Agent isn’t installed')
+    this.overlayKey = modelsKey()
+    this.error = undefined
+    const proc = spawn(launch.command, launch.args, {
+      cwd: launch.cwd ?? scratchDir(),
+      env: { ...process.env, ...launch.env },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true
+    })
+    this.proc = proc
+    proc.stderr?.setEncoding('utf8')
+    proc.stderr?.on('data', (chunk: string) => {
+      if (agentsDebug) process.stdout.write(`[agents:${this.id}] ${chunk}`)
+      for (const line of chunk.split(/\r?\n/)) if (line.trim()) this.log.push(line)
+      if (this.log.length > LOG_LINES) this.log.splice(0, this.log.length - LOG_LINES)
+    })
+    const conn = new AcpConnection(proc)
+    conn.onNotification = (m, p) => this.onNotification(m, p)
+    conn.onRequest = (m, p) => this.onRequest(m, p)
+    conn.onClose = (reason) => {
+      if (this.conn === conn) {
+        this.conn = null
+        this.sessions.clear()
+        const tail = this.log.slice(-3).join(' · ')
+        this.error = `${HARNESS_NAME[this.id]} stopped (${reason})${tail ? `: ${tail}` : ''}`
+        this.onExit(reason)
+      }
+    }
+    try {
+      const init = await Promise.race([
+        conn.request<AcpInitializeResult>('initialize', {
+          protocolVersion: 1,
+          clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+          clientInfo: { name: 'stitch', title: 'Stitch', version: app.getVersion() }
+        }),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`${HARNESS_NAME[this.id]} didn’t start within a minute`)), INIT_TIMEOUT))
+      ])
+      this.init = init
+      this.conn = conn
+      return conn
+    } catch (err) {
+      this.error = err instanceof Error ? err.message : String(err)
+      const tail = this.log.slice(-4).join('\n')
+      if (tail) this.error += `\n${tail}`
+      this.stop()
+      throw new Error(this.error)
+    }
+  }
+
+  async newSession(cwd: string, mcpServers: unknown[]): Promise<SessionInfo> {
+    const conn = await this.ensure()
+    const r = await conn.request<AcpNewSessionResult>('session/new', { cwd, mcpServers })
+    // Hermes lists its models on the session (the unstable `models` field) instead of config options.
+    if (r.models?.availableModels?.length && !r.configOptions?.some((o) => o.category === 'model')) {
+      this.modelOption = {
+        id: 'model',
+        category: 'model',
+        currentValue: r.models.currentModelId,
+        options: r.models.availableModels.map((m) => ({ value: m.modelId, name: m.name ?? m.modelId, description: m.description }))
+      }
+    }
+    return this.remember(r.sessionId, cwd, r.configOptions ?? [])
+  }
+
+  /** Hermes: pick a session's model. */
+  async setModel(sessionId: string, modelId: string): Promise<void> {
+    const conn = await this.ensure()
+    await conn.request('session/set_model', { sessionId, modelId })
+  }
+
+  /** Reopen a persisted session (dsh keeps them across restarts); null when it can't. */
+  async resumeSession(sessionId: string, cwd: string, mcpServers: unknown[]): Promise<SessionInfo | null> {
+    const conn = await this.ensure()
+    const caps = this.init?.agentCapabilities?.sessionCapabilities as { resume?: unknown } | undefined
+    if (!caps?.resume && !this.init?.agentCapabilities?.loadSession) return null
+    try {
+      const r = await conn.request<{ configOptions?: AcpConfigOption[] }>(caps?.resume ? 'session/resume' : 'session/load', { sessionId, cwd, mcpServers })
+      return this.remember(sessionId, cwd, r?.configOptions ?? [])
+    } catch {
+      return null
+    }
+  }
+
+  remember(sessionId: string, cwd: string, configOptions: AcpConfigOption[]): SessionInfo {
+    const s: SessionInfo = { sessionId, cwd, configOptions }
+    this.sessions.set(sessionId, s)
+    this.options(configOptions)
+    return s
+  }
+
+  options(configOptions: AcpConfigOption[]): void {
+    const model = configOptions.find((o) => o.id === 'model' || o.category === 'model')
+    const effort = configOptions.find((o) => o.id === 'reasoning_effort' || o.category === 'thought_level')
+    if (model) this.modelOption = model
+    if (effort) this.reasoningOption = effort
+  }
+
+  async setOption(sessionId: string, configId: string, value: string): Promise<void> {
+    const conn = await this.ensure()
+    const r = await conn.request<{ configOptions?: AcpConfigOption[] }>('session/set_config_option', { sessionId, configId, value })
+    const s = this.sessions.get(sessionId)
+    if (s && r?.configOptions) s.configOptions = r.configOptions
+    if (r?.configOptions) this.options(r.configOptions)
+  }
+
+  async closeSession(sessionId: string): Promise<void> {
+    this.sessions.delete(sessionId)
+    if (this.conn?.alive) await this.conn.request('session/close', { sessionId }).catch(() => {})
+  }
+
+  /** Stitch's model list changed since launch: restart when nothing runs so the "stitch" provider lists them. */
+  stale(): boolean {
+    return this.id === 'dsh' && this.running && this.overlayKey !== modelsKey()
+  }
+
+  stop(): void {
+    const p = this.proc
+    this.proc = null
+    this.conn?.close('stopped')
+    this.conn = null
+    this.sessions.clear()
+    if (p && p.exitCode === null) {
+      p.stdin?.end()
+      setTimeout(() => {
+        if (p.exitCode === null) {
+          if (process.platform === 'win32' && p.pid) spawn('taskkill', ['/pid', String(p.pid), '/t', '/f'], { windowsHide: true })
+          else p.kill()
+        }
+      }, 3000)
+    }
+  }
+
+  status(): HarnessStatus {
+    const launch = this.launch ?? this.find()
+    return {
+      id: this.id,
+      name: HARNESS_NAME[this.id],
+      available: !!launch && this.enabled,
+      disabled: !this.enabled || undefined,
+      ...(this.id === 'dsh' ? { autoStart: getSettings().agents?.dsh?.autoStart !== false } : {}),
+      bundled: launch?.bundled,
+      // The package's version (its ACP server reports its own protocol version, 0.0.1).
+      version: launch?.version ?? this.init?.agentInfo?.version,
+      path: launch?.path,
+      home: launch?.home,
+      imported: launch?.imported,
+      running: this.running,
+      error: this.error,
+      models: optionValues(this.modelOption),
+      defaultModel: this.modelOption?.currentValue,
+      reasoning: optionValues(this.reasoningOption)?.map((m) => ({ value: m.value, label: m.label }))
+    }
+  }
+}
+
+function modelsKey(): string {
+  return bridgeModels()
+    .map((m) => m.id)
+    .join('|')
+}
+
+/** A config option's choices, flattened (grouped options keep their group as a label). */
+export function optionValues(o: AcpConfigOption | undefined): HarnessModel[] | undefined {
+  if (!o?.options) return undefined
+  const out: HarnessModel[] = []
+  for (const x of o.options) {
+    if ('group' in x) for (const y of x.options) out.push({ value: y.value, label: y.name ?? y.value, group: x.name ?? x.group, description: y.description })
+    else out.push({ value: x.value, label: x.name ?? x.value, description: x.description })
+  }
+  return out
+}

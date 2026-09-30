@@ -7,9 +7,11 @@ import { ArrowUpFromLine, MessagesSquare, Search } from 'lucide-react'
 import { AnimatedOutlet } from '@/App'
 import { LogoMark, Wordmark } from '@/components/shell/logo'
 import { CommandPalette } from '@/components/shell/command'
+import { VoiceFloat } from '@/components/shell/voice-float'
 import { IconButton } from '@/components/ui/button'
 import { ProgressRing } from '@/components/ui/misc'
 import { cn } from '@/lib/utils'
+import { useAppNavBridge } from '@/lib/agent/app-nav'
 import { ease, spring } from '@/lib/motion'
 import { useUploads } from '@mobile/bridge/system'
 import { SyncSheet } from '@mobile/offline/SyncSheet'
@@ -84,6 +86,7 @@ export function MobileShell({ onPair }: { onPair: () => void }): React.JSX.Eleme
   const detail = DETAIL.test(pathname)
   const keyboard = useKeyboard((s) => s.open)
   const toggle = useRef<HTMLSpanElement>(null)
+  useAppNavBridge()
 
   // Close menus when a page changes, and the pop-out when its tab bar goes away.
   useEffect(() => {
@@ -132,6 +135,7 @@ export function MobileShell({ onPair }: { onPair: () => void }): React.JSX.Eleme
       <JobDock />
       <TabBar onMore={() => setMore((m) => !m)} moreOpen={more} hidden={detail} toggleRef={toggle} />
       <MoreDock open={more} onClose={closeMore} toggle={toggle} />
+      <VoiceFloat />
       <LinkBanner onPair={onPair} />
       <AppUpdateBanner />
       <UploadPill />
@@ -146,11 +150,13 @@ export function MobileShell({ onPair }: { onPair: () => void }): React.JSX.Eleme
 
 /** Full-screen pages (story player): only the link banner and jobs on top. */
 export function MobileImmersive({ onPair }: { onPair: () => void }): React.JSX.Element {
+  useAppNavBridge()
   return (
     <div className="relative h-full">
       <Outlet />
       <LinkBanner onPair={onPair} />
       <JobDock floating />
+      <VoiceFloat />
       <SyncSheet />
     </div>
   )

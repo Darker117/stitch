@@ -9,6 +9,7 @@ import { ease, rise, spring, stagger } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
 import { isOffline, useOffline } from '@/lib/offline'
 import { defaultLlm, type LlmChoice } from '@/lib/llm'
+import { openVoiceChat, useVoiceView } from '@/lib/voice-chat/view'
 import { Page } from '@/components/shell/page'
 import { ModelPicker } from '@/components/model-picker'
 import { AssetLightbox, AssetThumb } from '@/components/media'
@@ -20,7 +21,10 @@ import { db, useCollection, useDoc } from '@/stores/db'
 import { toast } from '@/stores/toast'
 import { Composer, type ComposerHandle } from './Composer'
 import { Messages } from './Messages'
-import { resolveApproval, send, startChat, stop, useRuntime } from './runtime'
+import { resolveApproval, send, startChat, stop, useChatRunning, useRuntime } from './runtime'
+import { AgentChip, ChatAgentBar } from '@/features/agents/AgentChip'
+import { chatAgentFor } from '@/features/agents/parts'
+import { agentById, engineOf, usesChatModel } from '@/stores/agents'
 import { newVoiceChat, VoiceMode } from './VoiceMode'
 
 const SUGGESTIONS = [
@@ -116,6 +120,7 @@ function Hero(): React.JSX.Element {
   const [askFirst, setAskFirst] = useState(false)
   const [projectId, setProjectId] = useState<string>()
   const [llm, setLlm] = useState<LlmChoice | undefined>(() => defaultLlm())
+  const [agentId, setAgentId] = useState('stitch')
   const compact = useCompact()
   useCollection('connectors')
   useEffect(() => {
@@ -123,12 +128,13 @@ function Hero(): React.JSX.Element {
   })
 
   const send = async (text: string, attachments: Parameters<typeof startChat>[1]): Promise<void> => {
-    if (!llm) {
+    // An agent with a model of its own brings it; the others run on the chat's (one of the user's).
+    if (!llm && (engineOf(agentById(agentId)) === 'stitch' || usesChatModel(agentById(agentId)))) {
       toast.error('No text model', 'Add OpenAI, Anthropic, OpenRouter, Ollama or LM Studio under Connectors.')
       navigate('/connectors')
       return
     }
-    const id = await startChat(text, attachments, { askBeforeGenerating: askFirst, projectId, llm })
+    const id = await startChat(text, attachments, { askBeforeGenerating: askFirst, projectId, llm, agent: chatAgentFor(agentId) })
     navigate(`/chat/${id}`)
   }
 
@@ -137,12 +143,12 @@ function Hero(): React.JSX.Element {
   const voice = offline
     ? undefined
     : async (): Promise<void> => {
-        if (!llm) {
+        if (!llm && usesChatModel(agentById(agentId))) {
           toast.error('No text model', 'Add OpenAI, Anthropic, OpenRouter, Ollama or LM Studio under Connectors.')
           navigate('/connectors')
           return
         }
-        const chat = newVoiceChat(llm, projectId)
+        const chat = { ...newVoiceChat(llm, projectId), agent: chatAgentFor(agentId) }
         await db.put('chats', chat)
         navigate(`/chat/${chat.id}?voice=1`)
       }
@@ -152,7 +158,9 @@ function Hero(): React.JSX.Element {
     return (
       <Page scroll={false} className="flex flex-col">
         <div className="flex h-13 shrink-0 items-center gap-1 pr-1.5 pl-3">
-          <ModelPicker value={llm} onChange={setLlm} className="h-9 max-w-[70%]" />
+          <AgentChip agentId={agentId} onChange={setAgentId} compact className="h-9 max-w-[70%]">
+            <ModelPicker value={llm} onChange={setLlm} className="ml-1 h-9 max-w-[60%]" />
+          </AgentChip>
           <div className="flex-1" />
           <IconButton label="Configuration" className="size-10 rounded-xl" onClick={() => navigate('/connectors')}>
             <Settings2 className="size-[18px]" />
@@ -178,6 +186,7 @@ function Hero(): React.JSX.Element {
           </motion.div>
         </div>
         <motion.div
+          data-voice-float-avoid
           variants={stagger(0.04, 0.3)}
           initial="initial"
           animate="animate"
@@ -191,7 +200,7 @@ function Hero(): React.JSX.Element {
             </motion.div>
           ))}
         </motion.div>
-        <div className="shrink-0 px-2 pb-2">
+        <div data-voice-float-avoid className="shrink-0 px-2 pb-2">
           <Composer ref={composer} docked askFirst={askFirst} onAskFirst={setAskFirst} projectId={projectId} onProject={setProjectId} onSend={send} onVoice={voice} />
         </div>
       </Page>
@@ -201,7 +210,9 @@ function Hero(): React.JSX.Element {
   return (
     <Page className="relative">
       <div className="absolute top-3 left-4 z-10 flex items-center gap-2 max-md:right-15 max-md:left-3">
-        <ModelPicker value={llm} onChange={setLlm} className="max-md:h-9 max-md:max-w-full" />
+        <AgentChip agentId={agentId} onChange={setAgentId}>
+          <ModelPicker value={llm} onChange={setLlm} className="max-md:h-9 max-md:max-w-full" />
+        </AgentChip>
       </div>
       <div className="absolute top-3 right-4 z-10 flex items-center gap-2 max-md:right-3">
         {compact ? (
@@ -270,21 +281,21 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
   const navigate = useNavigate()
   const stored = useDoc('chats', id)
   const live = useRuntime((s) => s.live[id])
-  const running = useRuntime((s) => !!s.running[id])
+  const running = useChatRunning(id)
   const approval = useRuntime((s) => s.approvals[id])
   const chat: Chat | undefined = live ?? stored
   const scroller = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
   const compact = useCompact()
   const [params, setParams] = useSearchParams()
-  const [voice, setVoice] = useState(() => !isOffline() && params.get('voice') === '1')
+  // Voice mode's full view shows on the chat its call belongs to; collapsed (or on other pages) the call floats in
+  // the shell's capsule. `?voice=1` (the start page's voice button) opens it on a fresh chat.
+  const voice = useVoiceView((s) => s.expanded && s.chatId === id)
   useEffect(() => {
+    if (params.get('voice') === '1' && !isOffline()) openVoiceChat(id)
     if (params.has('voice')) setParams({}, { replace: true })
   }, [])
   const offline = useOffline((s) => s.offline)
-  useEffect(() => {
-    if (offline) setVoice(false)
-  }, [offline])
   // Keeps the model label current when the chat follows the default model and connectors load late.
   useCollection('connectors')
 
@@ -328,9 +339,11 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
 
   return (
     <Page scroll={false} className="relative flex flex-col">
-      <AnimatePresence>{voice && <VoiceMode key="voice" chat={chat} onClose={() => setVoice(false)} />}</AnimatePresence>
+      <AnimatePresence>{voice && !offline && <VoiceMode key="voice" chat={chat} />}</AnimatePresence>
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-4 max-md:h-13 max-md:gap-1 max-md:pr-1.5 max-md:pl-3">
-        <ModelPicker value={chat.llm ?? defaultLlm()} onChange={(llm) => void db.patch('chats', id, { llm })} className="max-md:h-9 max-md:max-w-[58%]" />
+        <ChatAgentBar chat={chat} compact={compact}>
+          <ModelPicker value={chat.llm ?? defaultLlm()} onChange={(llm) => void db.patch('chats', id, { llm })} className="max-md:h-9 max-md:max-w-[58%]" />
+        </ChatAgentBar>
         <div className="min-w-0 flex-1 truncate text-center text-[13px] font-medium text-fg-2 max-md:px-1 max-md:text-right max-md:text-[12px] max-md:text-fg-3">{chat.title}</div>
         {compact ? (
           <Menu
@@ -371,9 +384,10 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120
         }}
       >
-        <Messages messages={chat.messages} running={running} approvalFor={approval?.call.id} onApprove={(ok) => resolveApproval(id, ok)} />
+        <Messages chatId={id} messages={chat.messages} running={running} approvalFor={approval?.call.id} onApprove={(ok) => resolveApproval(id, ok)} />
       </div>
-      <div className="shrink-0 px-6 pb-5 max-md:px-2 max-md:pb-2">
+      {/* The floating voice capsule's default spot keeps clear of the composer. */}
+      <div data-voice-float-avoid className="shrink-0 px-6 pb-5 max-md:px-2 max-md:pb-2">
         <div className="mx-auto max-w-[760px]">
           <Composer
             docked
@@ -386,7 +400,7 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
               stick.current = true
               void send(id, text, attachments)
             }}
-            onVoice={offline || running ? undefined : () => setVoice(true)}
+            onVoice={offline || running ? undefined : () => openVoiceChat(id)}
           />
         </div>
       </div>

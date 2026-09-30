@@ -1,9 +1,13 @@
-// Live agent runs, kept outside React so they survive navigation.
+// Live agent runs, kept outside React so they survive navigation. A chat's turn runs on its agent's engine: Stitch's
+// own loop (`runAgent`, the chat's text model) or a harness (DeepSeek Harness / Hermes) in main (`agents:send`, with
+// progress on `agents:live` → `stores/agents`).
 import { create } from 'zustand'
 import { nanoid } from 'nanoid'
+import type { ChatAgent } from '@shared/agents'
 import type { Chat, ChatToolCall, ID } from '@shared/types'
-import { errorText } from '@/lib/api'
+import { errorText, invoke } from '@/lib/api'
 import { defaultLlm } from '@/lib/llm'
+import { beginRun, engineFor, ensureAgentsReady, failRun, isHarnessRunning, setRunTurn, useAgents, waitRunEnd } from '@/stores/agents'
 import { db } from '@/stores/db'
 import { toast } from '@/stores/toast'
 import { runAgent, titleChat } from './agent'
@@ -24,11 +28,38 @@ export const useRuntime = create<RuntimeState>(() => ({ live: {}, running: {}, a
 const handles = new Map<ID, { abort: () => void }>()
 
 export function isRunning(chatId: ID): boolean {
-  return !!useRuntime.getState().running[chatId]
+  return !!useRuntime.getState().running[chatId] || isHarnessRunning(chatId)
+}
+
+/** A chat's turn is running (its own loop, or a harness turn — also one started elsewhere, e.g. voice chat). */
+export function useChatRunning(chatId: ID): boolean {
+  const own = useRuntime((s) => !!s.running[chatId])
+  const harness = useAgents((s) => !!s.runs[chatId]?.running)
+  return own || harness
+}
+
+function finish(chatId: ID): void {
+  handles.delete(chatId)
+  useRuntime.setState((s) => {
+    const live = { ...s.live }
+    delete live[chatId]
+    return { running: { ...s.running, [chatId]: false }, live, approvals: { ...s.approvals, [chatId]: undefined } }
+  })
 }
 
 function start(chatId: ID): void {
   useRuntime.setState((s) => ({ running: { ...s.running, [chatId]: true } }))
+  void (async () => {
+    // Which engine runs this turn needs the harness status and the agents list (bounded wait on a PC without them).
+    await ensureAgentsReady()
+    const chat = db.get('chats', chatId)
+    if (chat && engineFor(chat) !== 'stitch') startHarness(chat)
+    else startLoop(chatId)
+  })()
+}
+
+/** Stitch's own agent loop with the chat's text model. */
+function startLoop(chatId: ID): void {
   const h = runAgent(chatId, {
     onUpdate: (chat) => useRuntime.setState((s) => ({ live: { ...s.live, [chatId]: chat } })),
     approve: (call) =>
@@ -37,16 +68,24 @@ function start(chatId: ID): void {
       })
   })
   handles.set(chatId, h)
-  h.done
-    .catch((err) => toast.error('The assistant stopped', errorText(err)))
-    .finally(() => {
-      handles.delete(chatId)
-      useRuntime.setState((s) => {
-        const live = { ...s.live }
-        delete live[chatId]
-        return { running: { ...s.running, [chatId]: false }, live, approvals: { ...s.approvals, [chatId]: undefined } }
-      })
+  h.done.catch((err) => toast.error('The assistant stopped', errorText(err))).finally(() => finish(chatId))
+}
+
+/** A harness turn: main runs it and writes each step into the chat; the turn ends with `done` / `error`. */
+function startHarness(chat: Chat): void {
+  const chatId = chat.id
+  const user = [...chat.messages].reverse().find((m) => m.role === 'user')
+  if (!user) return finish(chatId)
+  beginRun(chatId)
+  handles.set(chatId, { abort: () => void invoke('agents:cancel', chatId).catch(() => {}) })
+  waitRunEnd(chatId)
+    .then((r) => {
+      if (r.error) toast.error('The agent stopped', r.error)
     })
+    .finally(() => finish(chatId))
+  invoke('agents:send', { chatId, messageId: user.id })
+    .then((r) => setRunTurn(chatId, r.turn))
+    .catch((err) => failRun(chatId, errorText(err)))
 }
 
 export function resolveApproval(chatId: ID, ok: boolean): void {
@@ -57,12 +96,19 @@ export function resolveApproval(chatId: ID, ok: boolean): void {
 }
 
 export function stop(chatId: ID): void {
-  handles.get(chatId)?.abort()
+  const h = handles.get(chatId)
+  if (h) h.abort()
+  // A harness turn started elsewhere (voice chat, the phone) stops the same way.
+  else if (isHarnessRunning(chatId)) void invoke('agents:cancel', chatId).catch(() => {})
   resolveApproval(chatId, false)
 }
 
-/** Create a chat from the first message and start the agent. */
-export async function startChat(text: string, attachments: ID[], opts: { projectId?: ID; askBeforeGenerating: boolean; llm?: Chat['llm'] }): Promise<ID> {
+/** Create a chat from the first message and start the agent (`agent`: run by that agent instead of Stitch). */
+export async function startChat(
+  text: string,
+  attachments: ID[],
+  opts: { projectId?: ID; askBeforeGenerating: boolean; llm?: Chat['llm']; agent?: ChatAgent }
+): Promise<ID> {
   const now = Date.now()
   const chat: Chat = {
     id: nanoid(10),
@@ -72,6 +118,7 @@ export async function startChat(text: string, attachments: ID[], opts: { project
     updatedAt: now,
     askBeforeGenerating: opts.askBeforeGenerating,
     llm: opts.llm ?? defaultLlm(),
+    ...(opts.agent ? { agent: opts.agent } : {}),
     messages: [{ id: nanoid(10), role: 'user', content: text, createdAt: now, attachments }]
   }
   await db.put('chats', chat)
@@ -82,10 +129,17 @@ export async function startChat(text: string, attachments: ID[], opts: { project
 
 export async function send(chatId: ID, text: string, attachments: ID[]): Promise<void> {
   if (isRunning(chatId)) return
+  // A chat started empty (from Agents or a workspace) takes its title from the first message.
+  const first = !db.get('chats', chatId)?.messages.some((m) => m.role === 'user')
   await db.update('chats', chatId, (c) => ({
     ...c,
+    ...(first ? { title: text.replace(/\s+/g, ' ').slice(0, 48) || c.title } : {}),
     updatedAt: Date.now(),
     messages: [...c.messages, { id: nanoid(10), role: 'user', content: text, createdAt: Date.now(), attachments }]
   }))
   start(chatId)
+  if (first) void titleChat(chatId, text)
 }
+
+// Dev (and `--mode development` capture builds): drive chats from STITCH_DEBUG_JS.
+if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__chat = { send, startChat, stop, useRuntime }

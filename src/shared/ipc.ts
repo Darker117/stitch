@@ -757,6 +757,42 @@ export interface IpcInvoke {
   'voice:chatStatus': [[], import('./voice-chat').VoiceChatStatus]
   'voice:chatInstall': [[], import('./voice-chat').VoiceChatStatus]
   'voice:chatStart': [[voice?: CharacterVoice], import('./voice-chat').VoiceChatSession]
+  // Agents (`@shared/agents`, `services/agents`). App tools run in the desktop window; harness sessions reach them over MCP.
+  /** The desktop window registers the app tool catalogue main offers to harnesses. */
+  'agent:tools': [[specs: import('./agents').AppToolSpec[]], void]
+  /** The desktop window finished a relayed app tool call (`agent:toolCall`). */
+  'agent:toolResult': [[callId: string, result: import('./agents').AppToolResult], void]
+  /** Renders a relayed call started (so a harness can wait on them past its tool timeout). */
+  'agent:toolProgress': [[callId: string, jobIds: ID[]], void]
+  /** A picture of the Stitch window for vision models (PNG saved under <userData>/agents/shots). */
+  'agent:screenshot': [[], import('./agents').AppToolImage & { width: number; height: number }]
+  /** Harnesses (DeepSeek Harness bundled, Hermes when installed), their models, and the MCP endpoint. */
+  'agents:status': [[], import('./agents').AgentsStatus]
+  /** Start a harness (to learn its models); resolves with its status. */
+  'agents:start': [[harness: import('./agents').HarnessId], import('./agents').HarnessStatus]
+  /** Stop a harness now (its running turns end); it starts again when needed unless switched off in Settings. */
+  'agents:stop': [[harness: import('./agents').HarnessId], import('./agents').HarnessStatus]
+  /** Start a chat's next turn with its harness agent (resolves once it's under way); progress on `agents:live` for `turn`. */
+  'agents:send': [[req: import('./agents').AgentSendRequest], { turn: string }]
+  /**
+   * Stop a chat's harness turn. `heard` (voice chat): what was heard of each reply message that was being spoken —
+   * those are cut to it (+ " —"); the turn's other unheard text is dropped (tool calls stay).
+   */
+  'agents:cancel': [[chatId: ID, heard?: { messages: { id: ID; text: string }[] }], void]
+  /** Wait for a chat's harness turn to finish (at most `timeoutMs`, default 50 s): its last reply. */
+  'agents:wait': [[chatId: ID, timeoutMs?: number], { done: boolean; stopReason?: string; text?: string; error?: string }]
+  /** Answer a harness permission prompt (null = dismissed / cancelled). */
+  'agents:permission': [[requestId: string, optionId: string | null], void]
+  /** Forget a chat's harness session (the next message starts a fresh one with the chat so far as context). */
+  'agents:reset': [[chatId: ID], void]
+  /** Make a workspace: a new folder (under Documents\Stitch Workspaces unless `path` names an existing one). */
+  'agents:newWorkspace': [[req: { name: string; path?: string; description?: string; agentId?: ID }], import('./agents').Workspace]
+  /** A workspace folder's entries (one level; `rel` = sub-folder). Hidden/VCS/dependency folders are left out. */
+  'agents:files': [[workspaceId: ID, rel?: string], import('./agents').WorkspaceEntry[]]
+  /** A workspace file's text (first 256 KB). */
+  'agents:readFile': [[workspaceId: ID, rel: string], import('./agents').WorkspaceFile]
+  /** Show a workspace (or a file in it) in Explorer, or open it in VS Code when installed. */
+  'agents:open': [[workspaceId: ID, rel?: string, app?: 'explorer' | 'code'], void]
 
   // wallpaper engine
   'wallpaper:list': [[], WallpaperItem[]]
@@ -1000,6 +1036,11 @@ export interface IpcEvents {
   'gen:job': GenJob
   'voice:engine': VoiceEngineStatus
   'voice:chat': import('./voice-chat').VoiceChatStatus
+  /** An app tool call from a harness session, for the desktop window to run (answered with `agent:toolResult`). */
+  'agent:toolCall': import('./agents').AppToolCallRequest
+  'agents:status': import('./agents').AgentsStatus
+  /** Live progress of harness turns (text/thinking as it streams, plans, permission prompts, the end). */
+  'agents:live': import('./agents').AgentLiveEvent
   /** A linked PC's voice engine changed (install progress, servers, weights) or a copy to it moved. */
   'voice:node': { nodeId: string; status: import('./voice-node').NodeVoiceStatus | null; copy?: import('./voice-node').VoiceRemoteState['copy'] }
   'editor:export': ExportProgress

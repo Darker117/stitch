@@ -4,12 +4,14 @@ import { AnimatePresence, motion } from 'motion/react'
 import { Background } from '@/components/shell/background'
 import { JobTray } from '@/components/shell/job-tray'
 import { UpdatePrompt } from '@/components/shell/update-prompt'
+import { VoiceFloat } from '@/components/shell/voice-float'
 import { Dock, DockBrand, DOCK_GUTTER, useDockOpen } from '@/components/shell/dock'
 import { Toaster } from '@/components/shell/toaster'
 import { TooltipProvider } from '@/components/ui/overlay'
 import { CommandPalette } from '@/components/shell/command'
 import { useAutoAccent } from '@/components/shell/live-accent'
 import { applyTheme } from '@/lib/theme'
+import { useAppNavBridge } from '@/lib/agent/app-nav'
 import { invoke } from '@/lib/api'
 import type { Connector } from '@shared/types'
 import { ease } from '@/lib/motion'
@@ -51,6 +53,8 @@ const ModelsPage = lazyPage(() => import('@/features/models/ModelsPage'), 'Model
 const SkillsPage = lazyPage(() => import('@/features/skills/SkillsPage'), 'SkillsPage')
 const SkillEditorPage = lazyPage(() => import('@/features/skills/SkillEditor'), 'SkillEditorPage')
 const ConnectorsPage = lazyPage(() => import('@/features/connectors/ConnectorsPage'), 'ConnectorsPage')
+const AgentsPage = lazyPage(() => import('@/features/agents/AgentsPage'), 'AgentsPage')
+const WorkspacePage = lazyPage(() => import('@/features/agents/WorkspacePage'), 'WorkspacePage')
 const SettingsPage = lazyPage(() => import('@/features/settings/SettingsPage'), 'SettingsPage')
 
 /** Route group key: sub-pages that share chrome don't re-run the page transition. */
@@ -76,6 +80,7 @@ export function AnimatedOutlet(): React.JSX.Element {
 function Shell(): React.JSX.Element {
   const [palette, setPalette] = useState(false)
   const navigate = useNavigate()
+  useAppNavBridge()
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -106,6 +111,7 @@ function Shell(): React.JSX.Element {
         </div>
       </main>
       <JobTray />
+      <VoiceFloat />
       <UpdatePrompt left={DOCK_GUTTER + 8} />
       <CommandPalette open={palette} onClose={() => setPalette(false)} />
     </div>
@@ -114,11 +120,13 @@ function Shell(): React.JSX.Element {
 
 /** Full-window routes (the story player) keep only the title-bar drag strip. */
 function Immersive(): React.JSX.Element {
+  useAppNavBridge()
   return (
     <div className="relative h-full">
       <div className="drag absolute inset-x-0 top-0 z-50 h-[var(--titlebar)]" style={{ right: 140 }} />
       <Outlet />
       <JobTray />
+      <VoiceFloat />
       <UpdatePrompt />
     </div>
   )
@@ -149,6 +157,8 @@ export const shellRoutes: RouteObject[] = [
   { path: '/skills', element: <SkillsPage /> },
   { path: '/skills/edit/:id', element: <SkillEditorPage /> },
   { path: '/connectors', element: <ConnectorsPage /> },
+  { path: '/agents', element: <AgentsPage /> },
+  { path: '/agents/workspace/:id', element: <WorkspacePage /> },
   { path: '/settings', element: <SettingsPage /> }
 ]
 

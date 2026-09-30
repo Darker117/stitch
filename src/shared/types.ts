@@ -121,6 +121,13 @@ export interface AppSettings {
   }
   /** Automated flows ("create with AI" buttons): hardware per role and how room is made (`@shared/flows`, read with `automationOf`). */
   automation?: Partial<AutomationSettings>
+  /** Agent engines (Settings → Agents, `services/agents`). */
+  agents?: {
+    /** DeepSeek Harness (bundled). `enabled` false = it never runs and agents use Stitch's own engine; `autoStart` (default on) starts it with Stitch so the first reply is quick. */
+    dsh?: { enabled?: boolean; autoStart?: boolean }
+    /** Hermes Agent (when installed). */
+    hermes?: { enabled?: boolean }
+  }
   /** Stitch-managed llama.cpp text engine (Settings → Text engine). */
   llama: {
     /** GGUF file loaded by default (when a request names no model, and by Start). */
@@ -985,6 +992,10 @@ export interface ChatToolCall {
   status: 'pending' | 'approved' | 'rejected' | 'running' | 'done' | 'error'
   result?: string
   jobIds?: ID[]
+  /** Library items the call made or means (app tools). */
+  assets?: ID[]
+  /** A harness's own tool (shell, files, web…) as it reported it. */
+  harness?: import('./agents').HarnessToolInfo
 }
 
 export interface ChatMessage {
@@ -1001,6 +1012,10 @@ export interface ChatMessage {
   thinkingMs?: number
   /** Said in voice chat (`lib/voice-chat`); `interrupted`: the reply was cut off there by the user talking. */
   voice?: { interrupted?: boolean }
+  /** An agent's plan as it stood when this reply was written. */
+  plan?: import('./agents').AgentPlanEntry[]
+  /** Tool results: pictures it returned for vision models (screen, asset frames), as file paths. */
+  images?: string[]
 }
 
 export interface Chat {
@@ -1012,6 +1027,8 @@ export interface Chat {
   messages: ChatMessage[]
   askBeforeGenerating: boolean
   llm?: { connectorId: ID; model: string }
+  /** Run by an agent (unset = Stitch's own agent with `llm`). */
+  agent?: import('./agents').ChatAgent
 }
 
 /** Where a skill works (`@shared/skills` SKILL_AREAS). */
@@ -1455,6 +1472,8 @@ export type CollectionName =
   | 'dawVersions'
   | 'dawPlugins'
   | 'storyPresets'
+  | 'agents'
+  | 'workspaces'
 
 export interface CollectionMap {
   connectors: Connector
@@ -1479,6 +1498,10 @@ export interface CollectionMap {
   dawPlugins: import('./music').DawPlugin
   /** Generation presets (Chub / SillyTavern files) for the story model settings (`services/chub`). */
   storyPresets: import('./chub').StoryPreset
+  /** Agents the user made (plus the built-in ones) — `@shared/agents`. */
+  agents: import('./agents').AgentDef
+  /** Folders agents work in. */
+  workspaces: import('./agents').Workspace
 }
 
 export interface DbChange {

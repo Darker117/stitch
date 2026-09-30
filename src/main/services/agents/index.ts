@@ -1,0 +1,98 @@
+// Agents (`@shared/agents`): app tools relayed to the desktop window, the loopback server harnesses reach them and
+// Stitch's text models through (`mcp.ts`, `model-bridge.ts`), the harness processes (`harness.ts`), harness turns
+// written into chats (`runs.ts`), workspaces (`workspaces.ts`) and the built-in agents (`seed.ts`).
+import type { AgentsStatus, HarnessStatus } from '@shared/agents'
+import { emit, handle, onEmit } from '../../ipc'
+import { getSettings } from '../../settings'
+import { scratchDir } from './harness'
+import { mcpInfo, stopMcp } from './mcp'
+import { registerRelay } from './relay'
+import { allHarnesses, answerPermission, cancelTurn, harness, resetChat, sendTurn, stopAllTurns, waitTurn } from './runs'
+import { seedAgents } from './seed'
+import { registerWorkspaces } from './workspaces'
+
+function status(): AgentsStatus {
+  const harnesses: HarnessStatus[] = []
+  for (const h of allHarnesses()) harnesses.push(h.status())
+  return { harnesses, mcp: mcpInfo() }
+}
+
+function changed(): void {
+  emit('agents:status', status())
+}
+
+export function registerAgents(): void {
+  seedAgents()
+  registerRelay()
+  registerWorkspaces()
+  for (const h of allHarnesses()) {
+    const exit = h.onExit
+    h.onExit = (reason) => {
+      exit(reason)
+      changed()
+    }
+  }
+  handle('agents:status', () => status())
+  handle('agents:start', async (id) => {
+    const h = harness(id)
+    await h.ensure().catch(() => null)
+    // The models it offers come with a session: learn them once from a throwaway one.
+    if (h.running && !h.modelOption) {
+      try {
+        const s = await h.newSession(scratchDir(), [])
+        await h.closeSession(s.sessionId)
+      } catch (err) {
+        console.warn('[agents] model probe', err)
+      }
+    }
+    changed()
+    return h.status()
+  })
+  handle('agents:stop', (id) => {
+    const h = harness(id)
+    stopAllTurns(h)
+    h.stop()
+    changed()
+    return h.status()
+  })
+  handle('agents:send', async (req) => {
+    const r = await sendTurn(req)
+    changed()
+    return r
+  })
+  handle('agents:cancel', (chatId, heard) => cancelTurn(chatId, heard))
+  handle('agents:wait', (chatId, timeoutMs) => waitTurn(chatId, timeoutMs))
+  handle('agents:permission', (requestId, optionId) => answerPermission(requestId, optionId))
+  handle('agents:reset', (chatId) => resetChat(chatId))
+
+  // Switched off in Settings → Agents: stop it now (its chats carry on with Stitch's own engine).
+  onEmit((event) => {
+    if (event !== 'settings:changed') return
+    for (const h of allHarnesses()) {
+      if (!h.enabled && h.running) {
+        stopAllTurns(h)
+        h.stop()
+      }
+    }
+    changed()
+  })
+
+  // DeepSeek Harness starts with Stitch (unless switched off) so the first reply doesn't wait for it; a little after
+  // launch, to stay out of the way of the window coming up.
+  setTimeout(() => {
+    const dsh = harness('dsh')
+    if (!dsh.enabled || getSettings().agents?.dsh?.autoStart === false || !dsh.find()) return
+    void dsh
+      .ensure()
+      .then(changed, (err: unknown) => {
+        console.warn('[agents] DeepSeek Harness didn’t start:', err instanceof Error ? err.message : err)
+        changed()
+      })
+  }, 5000)
+}
+
+export function shutdownAgents(): void {
+  stopAllTurns()
+  for (const h of allHarnesses()) h.stop()
+  stopMcp()
+}

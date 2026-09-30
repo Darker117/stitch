@@ -73,7 +73,8 @@ function ConnectorModels({ connector, value, onPick, query, touch }: { connector
   )
 }
 
-export function ModelPicker({ value, onChange, className, align = 'start' }: { value?: LlmChoice; onChange: (c: LlmChoice) => void; className?: string; align?: 'start' | 'end' }): React.JSX.Element {
+/** The text model picker. `variant` 'ghost' = flat until hovered (dense toolbars like the DAW agent's). */
+export function ModelPicker({ value, onChange, className, align = 'start', variant = 'clay' }: { value?: LlmChoice; onChange: (c: LlmChoice) => void; className?: string; align?: 'start' | 'end'; variant?: 'clay' | 'ghost' }): React.JSX.Element {
   const connectors = useLlmConnectors()
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
@@ -87,7 +88,7 @@ export function ModelPicker({ value, onChange, className, align = 'start' }: { v
       <>
         <button
           onClick={() => setOpen(true)}
-          className={cn('no-drag inline-flex h-7.5 max-w-[260px] min-w-0 items-center gap-1.5 rounded-lg border border-line bg-white/[0.04] px-2.5 text-[12px] font-medium text-fg-2 transition active:scale-[0.97] active:bg-white/[0.08]', className)}
+          className={cn(variant === 'ghost' ? 'clay-ghost' : 'clay-btn', 'no-drag inline-flex h-7.5 max-w-[260px] min-w-0 items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-medium text-fg-2 hover:text-fg', className)}
         >
           <span className="size-1.5 shrink-0 rounded-full bg-grad" />
           <span className="truncate">{label}</span>
@@ -150,7 +151,7 @@ export function ModelPicker({ value, onChange, className, align = 'start' }: { v
       align={align}
       className="w-[340px] p-1"
       trigger={
-        <button className={cn('no-drag inline-flex h-7.5 max-w-[260px] items-center gap-1.5 rounded-lg border border-line bg-white/[0.04] px-2.5 text-[12px] font-medium text-fg-2 transition hover:border-line-strong hover:text-fg', className)}>
+        <button className={cn(variant === 'ghost' ? 'clay-ghost' : 'clay-btn', 'no-drag inline-flex h-7.5 max-w-[260px] items-center gap-1.5 rounded-lg px-2.5 text-[12px] font-medium text-fg-2 hover:text-fg data-[state=open]:text-fg', className)}>
           <span className="size-1.5 rounded-full bg-grad" />
           <span className="truncate">{label}</span>
           <ChevronDown className="size-3 shrink-0 text-fg-3" />

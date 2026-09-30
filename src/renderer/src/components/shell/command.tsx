@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { BookOpen, Blocks, Clapperboard, Eraser, FolderOpen, Image, Layers, MessageSquare, Music, Plus, ScanFace, Search, Settings, Sparkles, Video, Zap } from 'lucide-react'
+import { BookOpen, Blocks, Bot, Clapperboard, Eraser, FolderOpen, Image, Layers, MessageSquare, Music, Plus, ScanFace, Search, Settings, Sparkles, Video, Zap } from 'lucide-react'
 import { freeAllGpuMemory } from '@/lib/gpu-memory'
 import { cn } from '@/lib/utils'
 import { ease, springSoft } from '@/lib/motion'
@@ -50,6 +50,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       { id: 'ass', label: 'Assets', icon: <FolderOpen />, group: 'Go to', run: go('/assets') },
       { id: 'pro', label: 'Projects', icon: <Layers />, group: 'Go to', run: go('/projects') },
       { id: 'ski', label: 'Skills', icon: <Zap />, group: 'Go to', run: go('/skills') },
+      { id: 'agt', label: 'Agents', hint: 'Agents, workspaces, engines', icon: <Bot />, group: 'Go to', run: go('/agents') },
       { id: 'con', label: 'Connectors', icon: <Blocks />, group: 'Go to', run: go('/connectors') },
       { id: 'set', label: 'Settings', icon: <Settings />, group: 'Go to', run: go('/settings') },
       {

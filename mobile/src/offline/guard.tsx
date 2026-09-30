@@ -7,7 +7,7 @@ import { NeedsPc } from '@/components/offline'
 import { Page } from '@/components/shell/page'
 import { useOfflineMode } from './state'
 
-/** Routes that only make sense with the PC: the video editor, projects, the PC's model library, connectors, the asset library, Character Studio. */
+/** Routes that only make sense with the PC: the video editor, projects, the PC's model library, connectors, the asset library, Character Studio, agents and their workspaces. */
 const PC_ONLY: Record<string, string> = {
   '/studio': 'Studio',
   '/studio/:id': 'The video editor',
@@ -16,7 +16,9 @@ const PC_ONLY: Record<string, string> = {
   '/models': 'The PC model library',
   '/connectors': 'Connectors',
   '/assets': 'The asset library',
-  '/characters/studio': 'Character Studio'
+  '/characters/studio': 'Character Studio',
+  '/agents': 'Agents',
+  '/agents/workspace/:id': 'Workspaces'
 }
 
 function Blocked({ what }: { what: string }): React.JSX.Element {

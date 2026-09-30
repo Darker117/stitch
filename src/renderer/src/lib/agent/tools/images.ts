@@ -1,0 +1,244 @@
+// App tools: images — make pictures (any image model, with saved characters kept on-model), edit pictures with an
+// edit model, and list the image models. Renders run as automations (`lib/flows.ts`): the model goes where it fits
+// next to the conversation's own text model.
+import { ImageIcon, Images, Wand2 } from 'lucide-react'
+import type { GenRequest, ID, LoraRef, RecipeInfo } from '@shared/types'
+import { characterRefs, pickEditRecipe, pickTextImageRecipe, sceneImageRequest, takesImages } from '@/lib/characters'
+import { promptFormat } from '@/lib/prompt-format'
+import { db } from '@/stores/db'
+import { useGen } from '@/stores/gen'
+import { asset, fail, findCharacters, list, num, ok, originOf, renderResult, shouldWait, str, toolFlow, WAIT_PARAM } from '../helpers'
+import type { AppTool } from '../types'
+import { ASPECTS, aspectOf, findFile, findRecipe, modelFiles, need, notReady, recipesNow, renderInFlow } from './media-util'
+
+/** The model-file picker of a recipe (Checkpoint / Model), when it has one. */
+const modelParam = (r: RecipeInfo | undefined): { folder?: string } | undefined => r?.params.find((p) => p.key === 'model' && p.type === 'model')
+
+const hasParam = (r: RecipeInfo | undefined, key: string): boolean => !!r?.params.some((p) => p.key === key)
+
+/** LoRAs from names or `{ name, strength }`, matched to installed files. */
+async function lorasOf(v: unknown): Promise<{ loras: LoraRef[]; unknown: string[] }> {
+  const items: { name: string; strength: number }[] = Array.isArray(v)
+    ? v.map((x) => (x && typeof x === 'object' ? { name: str((x as Record<string, unknown>).name), strength: num((x as Record<string, unknown>).strength, -4, 4, 1) } : { name: str(x), strength: 1 }))
+    : list(v).map((name) => ({ name, strength: 1 }))
+  if (!items.length) return { loras: [], unknown: [] }
+  const files = await modelFiles('loras')
+  const loras: LoraRef[] = []
+  const unknown: string[] = []
+  for (const it of items.filter((x) => x.name)) {
+    const f = findFile(files, it.name)
+    if (f) loras.push({ name: f, strength: it.strength })
+    else unknown.push(it.name)
+  }
+  return { loras, unknown }
+}
+
+/** How to write prompts for the image model that will actually run them (from the old chat tools). */
+function imageGuide(): string {
+  const t2i = pickTextImageRecipe()
+  const fmt = promptFormat(t2i?.id)
+  const lead = `- Image prompts (${t2i?.name ?? 'the image model'} reads ${fmt.label.toLowerCase()}): ${fmt.guide}`
+  // With saved characters an edit model renders the picture from their references, and it reads plain English.
+  const refs = fmt.format === 'natural' ? '' : '\n  When you pass `characters`, write the prompt in plain English instead — an edit model draws them from their reference images.'
+  return `${lead}${refs}\n- Pass saved characters by name in \`characters\` to keep them on-model. edit_image changes an existing picture; refer to its inputs as image 1, image 2… in order. Another model (list_image_models) may read another prompt format.`
+}
+
+export function guide(): string {
+  return imageGuide()
+}
+
+const generateImage: AppTool = {
+  spec: {
+    name: 'generate_image',
+    group: 'images',
+    core: true,
+    generative: true,
+    description:
+      'Make still images on the user’s GPU. Saved characters named in `characters` stay on-model (their reference pictures are used). Optional: a specific image model, checkpoint file and LoRAs (see list_image_models).',
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', description: 'The picture, written in the format the model reads (see the system prompt).' },
+        aspect: { type: 'string', enum: ASPECTS },
+        count: { type: 'integer', minimum: 1, maximum: 4, description: 'Variations (default 1).' },
+        characters: { type: 'array', items: { type: 'string' }, description: 'Names of saved characters in the picture.' },
+        model: { type: 'string', description: 'Image model id or name (default: automatic).' },
+        checkpoint: { type: 'string', description: 'Model file for models with a checkpoint / model picker (e.g. an SDXL or Illustrious checkpoint).' },
+        loras: { type: 'array', items: { type: 'string' }, description: 'LoRA file names (or {name, strength}).' },
+        negative: { type: 'string', description: 'What to keep out (models that take a negative prompt).' },
+        seed: { type: 'integer', description: 'Fixed seed to repeat a result (default random).' },
+        ...WAIT_PARAM
+      },
+      required: ['prompt']
+    }
+  },
+  ui: { running: 'Making an image', done: 'Made an image', icon: ImageIcon, detail: 'prompt' },
+  async run(args, ctx) {
+    const prompt = str(args.prompt).trim()
+    if (!prompt) return fail('Write a prompt.')
+    await need('characters', 'assets')
+    const recipes = await recipesNow()
+    const chars = findCharacters(args.characters)
+    const count = Math.round(num(args.count, 1, 4, 1))
+    const notes: string[] = []
+    let chosen: RecipeInfo | undefined
+    if (str(args.model).trim()) {
+      chosen = findRecipe(recipes, 'image', str(args.model))
+      if (!chosen) return fail(`No image model “${str(args.model)}”. Call list_image_models for the ones there are.`)
+      if (!chosen.available) return fail(notReady(chosen))
+    }
+    const extra: Record<string, unknown> = {}
+    if (str(args.checkpoint).trim()) {
+      const recipe = chosen ?? pickTextImageRecipe(recipes)
+      const picker = modelParam(recipe)
+      if (!picker?.folder) notes.push(`${recipe?.name ?? 'That model'} has no checkpoint choice — ignored the checkpoint.`)
+      else {
+        const file = findFile(await modelFiles(picker.folder), str(args.checkpoint))
+        if (!file) return fail(`No ${picker.folder} file matches “${str(args.checkpoint)}”. list_image_models with include_files lists them.`)
+        chosen = recipe
+        extra.model = file
+      }
+    }
+    if (args.seed !== undefined && Number.isFinite(Number(args.seed))) extra.seed = Math.round(Number(args.seed))
+    const { loras, unknown } = await lorasOf(args.loras)
+    if (unknown.length) notes.push(`No LoRA file matches ${unknown.map((u) => `“${u}”`).join(', ')}.`)
+    const aspect = ASPECTS.includes(str(args.aspect)) ? str(args.aspect) : '1:1'
+    const req = sceneImageRequest({
+      prompt,
+      characters: chars,
+      aspect,
+      origin: originOf(ctx),
+      projectId: ctx.projectId,
+      recipeId: chosen?.id,
+      extraParams: Object.keys(extra).length ? extra : undefined,
+      loras: loras.length ? loras : undefined,
+      negative: str(args.negative).trim() || undefined
+    })
+    if (extra.seed !== undefined && req.params.seed === undefined && hasParam(recipes.find((r) => r.id === req.recipeId), 'seed')) req.params.seed = extra.seed
+    const recipe = recipes.find((r) => r.id === req.recipeId)
+    if (recipe && !recipe.available) return fail(notReady(recipe))
+    if (loras.length && !recipe?.params.some((p) => p.type === 'loras')) notes.push(`${recipe?.name ?? 'This model'} takes no LoRAs — they were left out.`)
+    if (chars.length && chosen && !takesImages(chosen)) notes.push(`${chosen.name} can’t take reference pictures — the characters were drawn from their descriptions.`)
+    const refs = Array.isArray(req.params.images) && req.params.images.length > 0
+    const run = await toolFlow(ctx, refs ? { edit: { recipeId: req.recipeId, count } } : { image: { recipeId: req.recipeId, model: extra.model as string | undefined, count } }, prompt)
+    const r = await renderInFlow(run, 'images', () => useGen.getState().submit(run.pin({ ...req, batch: count, label: 'Image' })), ctx, shouldWait(args, ctx))
+    return renderResult(r, { model: recipe?.name, ...(chars.length ? { characters: chars.map((c) => c.name) } : {}), ...(notes.length ? { notes } : {}) })
+  }
+}
+
+const editImage: AppTool = {
+  spec: {
+    name: 'edit_image',
+    group: 'images',
+    core: true,
+    generative: true,
+    description:
+      'Edit pictures from the library with an instruction (change clothes, background, pose, light, style; combine several pictures) while keeping who’s in them. Saved characters in `characters` are added as extra references.',
+    parameters: {
+      type: 'object',
+      properties: {
+        asset_id: { type: 'string', description: 'The picture to edit.' },
+        asset_ids: { type: 'array', items: { type: 'string' }, description: 'Several input pictures (image 1, image 2… in this order).' },
+        instruction: { type: 'string', description: 'What to change, in plain English. Refer to inputs as image 1, image 2….' },
+        aspect: { type: 'string', enum: ASPECTS, description: 'Output shape (default: like the first picture).' },
+        characters: { type: 'array', items: { type: 'string' }, description: 'Saved characters to bring in.' },
+        model: { type: 'string', description: 'Edit model id or name (default: automatic).' },
+        count: { type: 'integer', minimum: 1, maximum: 4 },
+        ...WAIT_PARAM
+      },
+      required: ['instruction']
+    }
+  },
+  ui: { running: 'Editing an image', done: 'Edited an image', icon: Wand2, detail: 'instruction' },
+  async run(args, ctx) {
+    const instruction = str(args.instruction).trim()
+    if (!instruction) return fail('Say what to change.')
+    await need('characters', 'assets')
+    const recipes = await recipesNow()
+    const ids = [...new Set([...list(args.asset_ids), ...list(args.asset_id)])]
+    const inputs = ids.map((id) => asset(id))
+    const missing = ids.filter((_, i) => !inputs[i])
+    if (missing.length) return fail(`No library item ${missing.join(', ')}. search_library finds pictures.`)
+    const notImage = inputs.filter((a) => a && a.kind !== 'image')
+    if (notImage.length) return fail(`${notImage.map((a) => a!.id).join(', ')} ${notImage.length === 1 ? 'is' : 'are'} not a picture. For a clip, animate or view frames instead.`)
+    const chars = findCharacters(args.characters)
+    if (!ids.length && !chars.length) return fail('Give the picture to edit (asset_id).')
+    let recipe: RecipeInfo | undefined
+    if (str(args.model).trim()) {
+      recipe = findRecipe(recipes, 'image', str(args.model))
+      if (!recipe) return fail(`No image model “${str(args.model)}”. Call list_image_models.`)
+      if (!takesImages(recipe)) return fail(`${recipe.name} doesn’t take pictures to edit. Pick an edit model (list_image_models).`)
+      if (!recipe.available) return fail(notReady(recipe))
+    } else {
+      recipe = pickEditRecipe(recipes) ?? recipes.find((r) => r.id === 'flux-kontext' && r.available)
+      if (!recipe) return fail('No image editing model is installed (Qwen Image Edit, Flux 2 Klein or Flux Kontext).')
+    }
+    const cap = recipe.params.find((p) => p.key === 'images')?.maxItems ?? 4
+    const images: ID[] = ids.slice(0, cap)
+    const who: string[] = []
+    const klein = recipe.id === 'flux2-klein'
+    for (const c of chars) {
+      const refs = characterRefs(c, 1).filter((id) => !images.includes(id))
+      if (!refs.length || images.length >= cap) continue
+      images.push(refs[0])
+      who.push(`${c.name} is the person in ${klein ? `image ${images.length}` : `<image${images.length}>`}`)
+    }
+    const notes: string[] = []
+    if (ids.length > cap) notes.push(`${recipe.name} takes ${cap} pictures — used the first ${cap}.`)
+    const first = inputs[0] ?? db.get('assets', images[0])
+    const aspect = ASPECTS.includes(str(args.aspect)) ? str(args.aspect) : undefined
+    const params: Record<string, unknown> = {
+      prompt: who.length ? `${instruction} ${who.join('; ')}. Keep their faces, hair and outfits as in their references.` : instruction,
+      images,
+      aspect: aspect ?? aspectOf(first?.width, first?.height) ?? '1:1'
+    }
+    if (hasParam(recipe, 'sizeFrom')) params.sizeFrom = aspect ? 'aspect' : 'reference'
+    const count = Math.round(num(args.count, 1, 4, 1))
+    const req: GenRequest = { recipeId: recipe.id, params, label: 'Edit', origin: originOf(ctx), projectId: ctx.projectId, characterIds: chars.length ? chars.map((c) => c.id) : undefined }
+    const run = await toolFlow(ctx, { edit: { recipeId: recipe.id, count } }, instruction)
+    const r = await renderInFlow(run, 'images', () => useGen.getState().submit(run.pin({ ...req, batch: count })), ctx, shouldWait(args, ctx))
+    return renderResult(r, { model: recipe.name, ...(notes.length ? { notes } : {}) })
+  }
+}
+
+const listImageModels: AppTool = {
+  spec: {
+    name: 'list_image_models',
+    group: 'images',
+    description: 'The image models (text-to-image and edit models): installed or not, which is the default, how each reads prompts. With include_files, also the checkpoint and LoRA files.',
+    parameters: {
+      type: 'object',
+      properties: { include_files: { type: 'boolean', description: 'Also list checkpoint / model files and LoRAs.' } }
+    }
+  },
+  ui: { running: 'Checking image models', done: 'Checked image models', icon: Images },
+  async run(args, ctx) {
+    const recipes = (await recipesNow()).filter((r) => r.kind === 'image')
+    const t2i = pickTextImageRecipe(recipes)
+    const edit = pickEditRecipe(recipes)
+    const models = recipes
+      .filter((r) => !ctx.voice || r.available)
+      .map((r) => ({
+        id: r.id,
+        name: r.name,
+        makes: r.mode === 'text' ? 'from text' : takesImages(r) ? (r.mode === 'reference' && !r.params.find((p) => p.key === 'images')?.required ? 'from text or references' : 'edits / references') : r.mode,
+        installed: !!r.available,
+        ...(r.available ? {} : { missing: r.missing?.slice(0, 3) }),
+        prompts: promptFormat(r.id).label,
+        ...(modelParam(r)?.folder ? { checkpointFolder: modelParam(r)!.folder } : {}),
+        loras: r.params.some((p) => p.type === 'loras') || undefined,
+        ...(r.id === t2i?.id ? { default: 'text-to-image' } : r.id === edit?.id ? { default: 'edits and characters' } : {})
+      }))
+    const out: Record<string, unknown> = { models }
+    if (args.include_files === true) {
+      const folders = [...new Set(recipes.map((r) => modelParam(r)?.folder).filter((f): f is string => !!f))]
+      const files: Record<string, string[]> = {}
+      for (const f of folders) files[f] = (await modelFiles(f)).filter((m) => !/stable_audio|yue|ace_?step|audio|h3|ref2va/i.test(m)).slice(0, 60)
+      files.loras = (await modelFiles('loras')).slice(0, 80)
+      out.files = files
+    }
+    return ok(out)
+  }
+}
+
+export const tools: AppTool[] = [generateImage, editImage, listImageModels]

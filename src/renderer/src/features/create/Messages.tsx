@@ -10,6 +10,7 @@ import { invoke } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { searchSources } from '@/lib/web'
 import { skillCallMeta } from '@/lib/skills-tools'
+import { appTool } from '@/lib/agent/registry'
 import { ease, spring } from '@/lib/motion'
 import { AssetLightbox, AssetThumb } from '@/components/media'
 import { Button } from '@/components/ui/button'
@@ -17,6 +18,9 @@ import { ProgressBar, Spinner } from '@/components/ui/misc'
 import { Orb } from '@/components/ui/orb'
 import { useCollection } from '@/stores/db'
 import { useGen } from '@/stores/gen'
+import type { AgentPlanEntry } from '@shared/agents'
+import { useAgents, withLive } from '@/stores/agents'
+import { AgentIntro, HarnessToolCard, PermissionCard, PlanCard, RunEnd } from '@/features/agents/chat'
 
 const TOOL_META: Record<string, { label: string; icon: React.ReactNode }> = {
   generate_image: { label: 'Generating image', icon: <ImageIcon /> },
@@ -28,7 +32,8 @@ const TOOL_META: Record<string, { label: string; icon: React.ReactNode }> = {
   create_character: { label: 'Creating character', icon: <ScanFace /> },
   create_story: { label: 'Writing a story', icon: <BookOpen /> },
   web_search: { label: 'Searching the web', icon: <Globe /> },
-  open_page: { label: 'Reading a page', icon: <FileText /> }
+  open_page: { label: 'Reading a page', icon: <FileText /> },
+  load_tools: { label: 'Getting tools ready', icon: <Puzzle /> }
 }
 
 function hostOf(url: string): string {
@@ -51,23 +56,29 @@ function ToolCard({ call, onApprove, pending, onOpen }: { call: ChatToolCall; on
   const jobs = useGen((s) => s.jobs)
   const assets = useCollection('assets')
   const navigate = useNavigate()
-  // Skill calls (load_skill, a skill's tools) get their name and skill from `lib/skills-tools.ts`.
-  const skill = TOOL_META[call.name] ? null : skillCallMeta(call.name, call.args)
-  const meta = TOOL_META[call.name] ?? (skill ? { label: skill.label, icon: <Puzzle /> } : { label: call.name, icon: <Check /> })
+  // App tools name themselves (`lib/agent` ui); skill calls (load_skill, a skill's tools) come from `lib/skills-tools.ts`.
+  const app = appTool(call.name)?.ui
+  const skill = TOOL_META[call.name] || app ? null : skillCallMeta(call.name, call.args)
+  const AppIcon = app?.icon
+  const meta = app && AppIcon ? { label: call.status === 'done' ? app.done : app.running, icon: <AppIcon /> } : (TOOL_META[call.name] ?? (skill ? { label: skill.label, icon: <Puzzle /> } : { label: call.name, icon: <Check /> }))
   const callJobs = (call.jobIds ?? []).map((id) => jobs[id]).filter(Boolean)
   const outputs = callJobs.flatMap((j) => j.outputs).map((id) => assets.find((a) => a.id === id)).filter(Boolean)
   const res = parseResult(call.result)
-  const prompt = skill?.detail ?? String(call.args.prompt ?? call.args.instruction ?? call.args.text ?? call.args.name ?? call.args.title ?? call.args.query ?? call.args.url ?? '')
+  const detailArg = app?.detail ? call.args[app.detail] : undefined
+  const prompt = skill?.detail ?? String(detailArg ?? call.args.prompt ?? call.args.instruction ?? call.args.text ?? call.args.name ?? call.args.title ?? call.args.query ?? call.args.url ?? '')
   const sources = call.name === 'web_search' && call.status === 'done' ? searchSources(call.result).slice(0, 5) : []
   const running = call.status === 'running'
   const active = callJobs.find((j) => j.status === 'running') ?? callJobs.find((j) => j.status === 'queued')
   const pct = active?.progress?.max ? active.progress.value / active.progress.max : undefined
-  const voiceAsset = call.name === 'speak' && call.status === 'done' ? assets.find((a) => res && call.result?.includes(a.id)) : undefined
+  // Things a call made or means that no render card shows (a spoken line, a designed voice…), when there are few.
+  const fromJobs = new Set(callJobs.flatMap((j) => j.outputs))
+  const extras = call.status === 'done' && (call.assets?.length ?? 0) <= 4 ? (call.assets ?? []).filter((id) => !fromJobs.has(id)).map((id) => assets.find((a) => a.id === id)).filter((a) => !!a) : []
+  const voiceAsset = !extras.length && call.name === 'speak' && call.status === 'done' ? assets.find((a) => res && call.result?.includes(a.id)) : undefined
 
   return (
     <motion.div layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={spring} className="glass hairline overflow-hidden rounded-2xl">
       <div className="flex items-center gap-2.5 px-3.5 py-2.5 max-md:px-3">
-        <span className={cn('grid size-7 shrink-0 place-items-center rounded-lg [&>svg]:size-3.5', call.status === 'error' ? 'bg-danger/15 text-danger' : 'bg-grad text-white')}>{meta.icon}</span>
+        <span className={cn('clay grid size-7 shrink-0 place-items-center rounded-lg [&>svg]:size-3.5', call.status === 'error' ? 'clay-danger text-danger' : 'glow-accent')}>{meta.icon}</span>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 text-[12.5px] font-medium">
             {call.status === 'done' ? meta.label.replace(/^(\w+)ing\b/, (m) => ({ Generating: 'Generated', Editing: 'Edited', Voicing: 'Voiced', Checking: 'Checked', Creating: 'Created', Writing: 'Wrote', Searching: 'Searched', Reading: 'Read', Using: 'Used' })[m] ?? m) : meta.label}
@@ -125,15 +136,25 @@ function ToolCard({ call, onApprove, pending, onOpen }: { call: ChatToolCall; on
         </div>
       )}
 
+      {extras.length > 0 && (
+        <div className="border-t border-line p-2.5">
+          <div className={cn('grid gap-2', extras.length > 1 ? 'grid-cols-2' : 'grid-cols-1')}>
+            {extras.map((a) => (
+              <AssetThumb key={a.id} asset={a} className={a.kind === 'audio' ? 'h-20' : 'aspect-video max-h-[260px]'} fit="cover" onClick={() => onOpen(a.id)} />
+            ))}
+          </div>
+        </div>
+      )}
+
       {sources.length > 0 && (
         <div className="border-t border-line px-2 py-1.5">
           {sources.map((s, i) => (
             <button
               key={s.url}
               onClick={() => void invoke('sys:openExternal', s.url)}
-              className="flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-left transition hover:bg-white/[0.05] max-md:py-2"
+              className="clay-ghost flex w-full items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-left max-md:py-2"
             >
-              <span className="grid size-5 shrink-0 place-items-center rounded-md bg-white/[0.06] font-mono text-[10px] text-fg-3">{i + 1}</span>
+              <span className="milled grid size-5 shrink-0 place-items-center rounded-md font-mono text-[10px] text-fg-3">{i + 1}</span>
               <span className="min-w-0 flex-1 truncate text-[12px] text-fg-2">{s.title}</span>
               <span className="shrink-0 text-[11px] text-fg-3">{hostOf(s.url)}</span>
             </button>
@@ -209,21 +230,44 @@ export function Messages({
   messages,
   running,
   approvalFor,
-  onApprove
+  onApprove,
+  chatId
 }: {
   messages: ChatMessage[]
   running: boolean
   approvalFor?: string
   onApprove: (ok: boolean) => void
+  /** The chat — its harness turn (`stores/agents`) streams, plans and asks permission here. */
+  chatId?: ID
 }): React.JSX.Element {
   const assets = useCollection('assets')
   const [lightbox, setLightbox] = useState<string | null>(null)
-  const visible = messages.filter((m) => m.role !== 'tool')
+  const run = useAgents((s) => (chatId ? s.runs[chatId] : undefined))
+  const visible = withLive(messages, run).filter((m) => m.role !== 'tool')
   const last = visible[visible.length - 1]
   const thinking = running && last?.role === 'assistant' && !last.content && !last.toolCalls?.length && !last.reasoning
+  // An agent's plan as it stood at the end of each turn (live during the running one), on that turn's last reply.
+  const plans: Record<ID, AgentPlanEntry[]> = {}
+  let turnLast: ID | undefined
+  let turnPlan: AgentPlanEntry[] | undefined
+  const flushPlan = (): void => {
+    if (turnLast && turnPlan?.length) plans[turnLast] = turnPlan
+  }
+  for (const m of visible) {
+    if (m.role === 'user') {
+      flushPlan()
+      turnLast = turnPlan = undefined
+    } else {
+      turnLast = m.id
+      if (m.plan?.length) turnPlan = m.plan
+    }
+  }
+  if (run?.running && run.plan?.length) turnPlan = run.plan
+  flushPlan()
 
   return (
     <div className="mx-auto flex w-full max-w-[760px] flex-col gap-6 px-6 pt-6 pb-10 max-md:gap-5 max-md:px-4 max-md:pt-4 max-md:pb-4">
+      {chatId && !visible.length && <AgentIntro chatId={chatId} />}
       <AnimatePresence initial={false}>
         {visible.map((m) =>
           m.role === 'user' ? (
@@ -246,9 +290,10 @@ export function Messages({
               <div className="flex min-w-0 flex-1 flex-col gap-3 pt-0.5">
                 {m.reasoning && <ThinkingBlock reasoning={m.reasoning} ms={m.thinkingMs} live={running && m.id === last?.id && !m.content && !m.toolCalls?.length} />}
                 {m.content && <Markdown text={m.content} />}
-                {m.toolCalls?.map((t) => (
-                  <ToolCard key={t.id} call={t} pending={approvalFor === t.id} onApprove={onApprove} onOpen={setLightbox} />
-                ))}
+                {m.toolCalls?.map((t) =>
+                  t.harness ? <HarnessToolCard key={t.id} call={t} /> : <ToolCard key={t.id} call={t} pending={approvalFor === t.id} onApprove={onApprove} onOpen={setLightbox} />
+                )}
+                {plans[m.id] && <PlanCard entries={plans[m.id]} live={running && m.id === last?.id} />}
                 {thinking && m.id === last?.id && (
                   <div className="flex items-center gap-1.5 pt-1.5">
                     {[0, 1, 2].map((i) => (
@@ -261,6 +306,14 @@ export function Messages({
           )
         )}
       </AnimatePresence>
+      {chatId && (
+        <AnimatePresence initial={false}>
+          {run?.permissions.map((p) => (
+            <PermissionCard key={p.requestId} chatId={chatId} request={p} />
+          ))}
+        </AnimatePresence>
+      )}
+      {run && !run.running && <RunEnd error={run.error} stopReason={run.stopReason} />}
       <AssetLightbox assetId={lightbox} onClose={() => setLightbox(null)} />
     </div>
   )

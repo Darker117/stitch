@@ -9,3 +9,5 @@ voice-server/__pycache__/
 dev-app-update.yml
 resources/searxng/
 resources/searxng.build/
+resources/dsh/
+resources/dsh.build/

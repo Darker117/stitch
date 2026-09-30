@@ -2,6 +2,7 @@ import { app, BrowserWindow, Menu, nativeTheme, session, shell, Tray } from 'ele
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { handle } from './ipc'
+import { setAppWindow } from './app-window'
 import { registerProtocolHandler, registerSchemePrivileges } from './protocol'
 import { getSettings, updateSettings } from './settings'
 import { db, flushAll } from './store'
@@ -26,6 +27,7 @@ import { registerGpuMemory } from './services/gpu-memory'
 import { registerFlows } from './services/flows'
 import { registerMusic, shutdownMusic } from './services/music'
 import { registerChub } from './services/chub'
+import { registerAgents, shutdownAgents } from './services/agents'
 
 registerSchemePrivileges()
 // Dev runs are electron.exe: a separate taskbar identity keeps Windows from filing the installed
@@ -116,6 +118,8 @@ function createWindow(): void {
       backgroundThrottling: false
     }
   })
+  setAppWindow(mainWindow)
+  mainWindow.on('closed', () => setAppWindow(null))
 
   // The taskbar button (and a pinned Stitch) take their icon from here, not from the exe hosting the window.
   const icon = iconPath()
@@ -226,6 +230,7 @@ void app.whenReady().then(() => {
   registerFlows()
   registerMusic()
   registerChub()
+  registerAgents()
 
   createWindow()
   autoLaunchComfy()
@@ -246,6 +251,7 @@ app.on('before-quit', () => {
   shutdownLlama()
   shutdownCluster()
   shutdownMusic()
+  shutdownAgents()
   void shutdownRemote()
 })
 

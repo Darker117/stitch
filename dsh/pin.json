@@ -1,0 +1,4 @@
+{
+  "dsh": "0.1.5-rc.3",
+  "note": "0.1.7+ needs a Node that node-addon-require-builtin recognises (it rejects Electron 44.4.5); 0.1.5 runs on Electron's own Node. Bump dsh/package.json's @deepseek-ai/* pins together with this."
+}

@@ -28,11 +28,8 @@ function Pill({ icon, children, active, onClick, className }: { icon: React.Reac
       whileTap={{ scale: 0.95 }}
       transition={springSnappy}
       onClick={onClick}
-      className={cn(
-        'inline-flex h-7 items-center gap-1.5 rounded-lg border px-2 text-[11.5px] font-medium transition-colors duration-200 [&>svg]:size-3.5',
-        active ? 'border-[color-mix(in_oklab,var(--accent)_40%,transparent)] bg-[color-mix(in_oklab,var(--accent)_12%,transparent)] text-fg' : 'border-line bg-white/[0.03] text-fg-3 hover:border-line-strong hover:text-fg-2',
-        className
-      )}
+      data-on={active ? 'true' : undefined}
+      className={cn('clay-btn inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[11.5px] font-medium [&>svg]:size-3.5', active ? 'glow-accent' : 'text-fg-3 hover:text-fg-2', className)}
     >
       {icon}
       {children}
@@ -47,9 +44,9 @@ function SheetRow({ icon, title, body, onClick, right, active, plain }: { icon: 
       whileTap={{ scale: 0.98 }}
       transition={springSnappy}
       onClick={onClick}
-      className={cn('flex min-h-13 w-full items-center gap-3 rounded-2xl px-2.5 py-2 text-left transition-colors active:bg-white/[0.06]', active && 'bg-white/[0.05]')}
+      className={cn('clay-ghost flex min-h-13 w-full items-center gap-3 rounded-2xl px-2.5 py-2 text-left', active && 'clay-pressed')}
     >
-      <span className={cn('grid size-9 shrink-0 place-items-center rounded-xl border [&>svg]:size-4', active && !plain ? 'border-transparent bg-grad text-white' : 'border-line bg-white/[0.05] text-fg-2')}>{icon}</span>
+      <span className={cn('clay grid size-9 shrink-0 place-items-center rounded-xl [&>svg]:size-4', active && !plain ? 'glow-accent' : 'text-fg-2')}>{icon}</span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[13.5px] font-medium">{title}</span>
         {body && <span className="block truncate text-[11.5px] text-fg-3">{body}</span>}
@@ -86,7 +83,7 @@ function OptionsSheet({
         <SheetRow icon={<FolderOpen />} title="Choose from your library" body="Images, videos and audio on your PC" onClick={onLibrary} />
         <SheetRow icon={<Upload />} title="Upload a file" body="Send a photo, clip or recording" onClick={onUpload} />
         <motion.label variants={rise} className="flex min-h-13 items-center gap-3 rounded-2xl px-2.5 py-2">
-          <span className={cn('grid size-9 shrink-0 place-items-center rounded-xl border transition-colors [&>svg]:size-4', askFirst ? 'border-transparent bg-grad text-white' : 'border-line bg-white/[0.05] text-fg-2')}>
+          <span className={cn('clay grid size-9 shrink-0 place-items-center rounded-xl transition-colors [&>svg]:size-4', askFirst ? 'glow-accent' : 'text-fg-2')}>
             <Hand />
           </span>
           <span className="min-w-0 flex-1">
@@ -227,7 +224,8 @@ export const Composer = forwardRef<
     <motion.button
       whileTap={{ scale: 0.9 }}
       onClick={() => (recorder.recording ? recorder.stop(true) : recorder.start())}
-      className={cn('grid size-8.5 place-items-center rounded-full border border-line transition-colors max-md:size-9.5 max-md:shrink-0', recorder.recording ? 'bg-danger/20 text-danger' : 'bg-white/[0.04] text-fg-2 hover:bg-white/[0.08] hover:text-fg')}
+      data-on={recorder.recording ? 'true' : undefined}
+      className={cn('clay-btn grid size-8.5 place-items-center rounded-full max-md:size-9.5 max-md:shrink-0', recorder.recording ? 'clay-danger text-danger' : 'text-fg-2 hover:text-fg')}
       title="Record audio"
     >
       <Mic className="size-4" />
@@ -237,7 +235,7 @@ export const Composer = forwardRef<
   const sendButton = (
     <AnimatePresence mode="popLayout" initial={false}>
       {running ? (
-        <motion.button key="stop" initial={{ scale: 0.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.6, opacity: 0 }} transition={springSnappy} onClick={onStop} className="grid size-8.5 place-items-center rounded-full bg-white text-[#111] max-md:size-9.5 max-md:shrink-0" title="Stop">
+        <motion.button key="stop" initial={{ scale: 0.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.6, opacity: 0 }} transition={springSnappy} onClick={onStop} className="clay-btn grid size-8.5 place-items-center rounded-full text-fg max-md:size-9.5 max-md:shrink-0" title="Stop">
           <Square className="size-3 fill-current" />
         </motion.button>
       ) : onVoice && !text.trim() && !attachments.length ? (
@@ -249,7 +247,7 @@ export const Composer = forwardRef<
           whileTap={{ scale: 0.9 }}
           transition={springSnappy}
           onClick={onVoice}
-          className="grid size-8.5 place-items-center rounded-full bg-grad text-white shadow-[0_6px_20px_-6px_color-mix(in_oklab,var(--accent)_80%,transparent)] max-md:size-9.5 max-md:shrink-0"
+          className="clay-accent bg-grad grid size-8.5 place-items-center rounded-full text-white max-md:size-9.5 max-md:shrink-0"
           title="Voice chat"
         >
           <AudioLines className="size-4" strokeWidth={2.4} />
@@ -264,7 +262,7 @@ export const Composer = forwardRef<
           transition={springSnappy}
           onClick={submit}
           disabled={!text.trim() && !attachments.length}
-          className="grid size-8.5 place-items-center rounded-full bg-grad text-white shadow-[0_6px_20px_-6px_color-mix(in_oklab,var(--accent)_80%,transparent)] transition-opacity disabled:opacity-35 max-md:size-9.5 max-md:shrink-0"
+          className="clay-accent bg-grad grid size-8.5 place-items-center rounded-full text-white disabled:opacity-35 max-md:size-9.5 max-md:shrink-0"
           title="Send (Enter)"
         >
           <ArrowUp className="size-4" strokeWidth={2.5} />
@@ -292,10 +290,10 @@ export const Composer = forwardRef<
                 <span key={i} className="w-[3px] rounded-full bg-gradient-to-t from-[var(--accent-2)] to-[var(--accent)] transition-[height] duration-75" style={{ height: `${Math.round(l * 100)}%`, opacity: 0.35 + l * 0.65 }} />
               ))}
             </div>
-            <button onClick={() => recorder.stop(false)} className="grid size-7 shrink-0 place-items-center rounded-full text-fg-3 hover:bg-white/10 hover:text-fg max-md:size-9" title="Discard">
+            <button onClick={() => recorder.stop(false)} className="clay-ghost grid size-7 shrink-0 place-items-center rounded-full text-fg-3 hover:text-fg max-md:size-9" title="Discard">
               <X className="size-3.5" />
             </button>
-            <button onClick={() => recorder.stop(true)} className="grid size-7 shrink-0 place-items-center rounded-full bg-white/[0.1] text-fg hover:bg-white/[0.16] max-md:size-9" title="Attach recording">
+            <button onClick={() => recorder.stop(true)} className="clay-btn grid size-7 shrink-0 place-items-center rounded-full text-fg max-md:size-9" title="Attach recording">
               <Square className="size-3 fill-current" />
             </button>
           </motion.div>
@@ -355,7 +353,8 @@ export const Composer = forwardRef<
                 transition={springSnappy}
                 onClick={() => setSheet(true)}
                 aria-label="Attach, project and options"
-                className={cn('grid size-9.5 shrink-0 place-items-center rounded-full border border-line bg-white/[0.04] text-fg-2 transition-colors', sheet && 'bg-white/[0.1] text-fg')}
+                data-on={sheet ? 'true' : undefined}
+                className={cn('clay-btn grid size-9.5 shrink-0 place-items-center rounded-full', sheet ? 'glow-accent' : 'text-fg-2')}
               >
                 <motion.span animate={{ rotate: sheet ? 45 : 0 }} transition={springSnappy} className="grid place-items-center">
                   <Plus className="size-[18px]" />

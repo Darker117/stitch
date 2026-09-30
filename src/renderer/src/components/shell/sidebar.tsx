@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import {
   BookOpen,
   Blocks,
+  Bot,
   Boxes,
   ChevronDown,
   Clapperboard,
@@ -52,6 +53,7 @@ export const NAV: NavDef[] = [
 
 export const NAV_MORE: NavDef[] = [
   { to: '/projects', label: 'Projects', icon: <Layers />, match: (p) => p.startsWith('/projects') },
+  { to: '/agents', label: 'Agents', icon: <Bot />, match: (p) => p.startsWith('/agents') },
   { to: '/models', label: 'Models', icon: <Boxes />, match: (p) => p.startsWith('/models') },
   { to: '/skills', label: 'Skills', icon: <Zap />, match: (p) => p.startsWith('/skills') },
   { to: '/connectors', label: 'Connectors', icon: <Blocks />, match: (p) => p.startsWith('/connectors') }

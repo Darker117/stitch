@@ -76,7 +76,7 @@ export function storyInfoOf(doc: Scenario | Adventure): StoryInfo {
  * Write a cover prompt from the story and queue the render. Returns once the
  * job is queued; the cover attaches itself when the render finishes.
  */
-export async function generateCover(t: CoverTarget, opts: { info?: StoryInfo; steer?: string; llm?: LlmChoice; quiet?: boolean } = {}): Promise<GenJob | undefined> {
+export async function generateCover(t: CoverTarget, opts: { info?: StoryInfo; steer?: string; llm?: LlmChoice; quiet?: boolean; /** No plan dialogs (agent tools, automations). */ background?: boolean } = {}): Promise<GenJob | undefined> {
   const k = key(t)
   if (useWriting.getState().keys[k]) return undefined
   setWriting(k, true)
@@ -86,7 +86,7 @@ export async function generateCover(t: CoverTarget, opts: { info?: StoryInfo; st
     if (!pickTextImageRecipe()) throw new Error('No image model is available. Start ComfyUI and check Connectors.')
     const info = opts.info ?? storyInfoOf(doc)
     // Under the story's automation plan (lib/flows.ts): the prompt writer and the painter placed together.
-    const job = await withStoryRun({ kind: t.collection, id: t.id }, false, async (run) => {
+    const job = await withStoryRun({ kind: t.collection, id: t.id }, !!opts.background, async (run) => {
       const prompt = await run.step('text', () => coverPrompt(info, opts.llm ?? textOf(run, doc), opts.steer))
       // Locked characters named in the prompt keep their faces on the cover.
       const characters = info.cards

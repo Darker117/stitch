@@ -42,7 +42,14 @@ const BLOCKED = new Set<string>([
   // Chub / Tavern card files at PC paths.
   'chub:readFile',
   'chub:importFile',
-  'chub:exportFile'
+  'chub:exportFile',
+  // App tool calls from agent harnesses run in the PC's window only.
+  'agent:tools',
+  'agent:toolResult',
+  'agent:toolProgress',
+  'agent:screenshot',
+  // Opens Explorer / VS Code on the PC.
+  'agents:open'
 ])
 
 interface Client {

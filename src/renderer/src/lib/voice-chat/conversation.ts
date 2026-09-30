@@ -1,7 +1,11 @@
-// Voice chat — a realtime, full-duplex conversation with the chat's text model. The microphone is always open: the
-// voice server (`voice:chatStart` → realtime.py) says when a turn ends, the model's reply streams in and is spoken
+// Voice chat — a realtime, full-duplex conversation with the chat's agent. The microphone is always open: the
+// voice server (`voice:chatStart` → realtime.py) says when a turn ends, the agent's reply streams in and is spoken
 // clause by clause as it arrives, and talking over it stops it mid-word (the reply is kept up to where it was heard).
-// Everything lands in the chat as ordinary messages (`ChatMessage.voice`).
+// The agent can use every app tool while talking: it says what it's doing, the tools run, and it carries on
+// speaking. A chat whose agent runs on a harness (DeepSeek Harness / Hermes) talks through `agents:send` — main owns
+// that chat's writes then, and the reply streams back on `agents:live`; otherwise Stitch's own loop runs here
+// (`features/create/agent.ts runAgent` with `voice`). Everything lands in the chat as ordinary messages
+// (`ChatMessage.voice`).
 //
 //   useVoiceChat.getState().start(chatId)   // connect + listen
 //   useVoiceChat.getState().stop()
@@ -9,14 +13,16 @@
 // Levels for the orb come from `voiceLevels()` (read per frame; not store state).
 import { nanoid } from 'nanoid'
 import { create } from 'zustand'
-import { reasoningOptions } from '@shared/llm-params'
-import type { Chat, ChatMessage, CharacterVoice, ID, LlmConnector } from '@shared/types'
+import type { AgentLiveEvent, HarnessId } from '@shared/agents'
+import type { Chat, ChatMessage, CharacterVoice, ID } from '@shared/types'
 import type { VoiceChatEvent, VoiceChatSession } from '@shared/voice-chat'
-import { errorText, invoke, streamLlm, type StreamHandle } from '@/lib/api'
+import { toolTextStart } from '@shared/tool-text'
+import { errorText, invoke, on } from '@/lib/api'
 import { defaultLlm, type LlmChoice } from '@/lib/llm'
+import { isOffline } from '@/lib/offline'
+import { useAppLocation } from '@/lib/agent/app-nav'
 import { db } from '@/stores/db'
-import { useSettings } from '@/stores/settings'
-import { toLlmMessages } from '@/features/create/agent'
+import { runAgent } from '@/features/create/agent'
 import { audioInput, audioOutput, onAudioInput, onAudioOutput } from '@/lib/audio-devices'
 import { openMic, openPlayer, type MicHandle, type PlayerHandle } from './audio'
 import { Clauses, speakable } from './clauses'
@@ -60,24 +66,23 @@ export function voiceLevels(): { input: number; output: number } {
 
 // ─── the conversation ────────────────────────────────────────────────────────
 
-const VOICE_SYSTEM = (name: string): string =>
-  [
-    'You are talking with the user out loud, in real time, like on a phone call. Everything you write is spoken by a voice as soon as you write it.',
-    'Keep it natural and short: usually one to three sentences, like a person talking. Longer only when they ask for it (a story, an explanation) — then keep talking in plain spoken sentences.',
-    'Never use markdown, lists, headings, code, emojis, URLs or stage directions. Spell out what a voice should say (numbers, symbols) the way a person would.',
-    'They can interrupt you. When a reply of yours ends with "—" it was cut off there: they only heard that much. Don’t repeat it; answer what they said next. If they only tell you to stop or wait, just say something very short like "Sure." and let them talk.',
-    name ? `The user's name is ${name}.` : ''
-  ]
-    .filter(Boolean)
-    .join('\n')
-
 interface Reply {
   id: string
-  msgId: ID
-  stream: StreamHandle | null
+  /** The agent run behind this reply (one or more steps: text, tools, more text). */
+  run: { abort: () => void } | null
+  /** Harness turns: the `agents:send` turn id (its live events), the message being spoken and its text so far. */
+  turn?: string
+  msg?: ID
+  msgText: string
+  /** The step being spoken and its clause splitter. */
+  step: number
   clauses: Clauses
+  /** Next clause number. */
+  seq: number
   /** Clause texts by seq. */
   texts: Map<number, string>
+  /** Which step's message each clause belongs to. */
+  owner: Map<number, ID>
   /** Where each clause's audio sits in the player (absolute sample positions at the player's rate). */
   queued: Map<number, { start: number; end: number }>
   /** Clauses whose audio has all arrived (or that had none). */
@@ -85,10 +90,15 @@ interface Reply {
   llmDone: boolean
   firstSound?: number
   canceled: boolean
+  /** When the reply began (its step messages are newer). */
+  started: number
 }
 
 let ws: WebSocket | null = null
 let reply: Reply | null = null
+/** The chat's agent runs on a harness: turns go through main (`agents:send`). */
+let harness: HarnessId | null = null
+let offLive: (() => void) | null = null
 let lastTurnAt = 0
 let lastUserMsg: ID | undefined
 let llmChoice: LlmChoice | undefined
@@ -121,10 +131,6 @@ function saveChat(fn: (c: Chat) => Chat): void {
   void db.put('chats', doc)
 }
 
-function patchMessage(id: ID, patch: Partial<ChatMessage>): void {
-  saveChat((c) => ({ ...c, messages: c.messages.map((m) => (m.id === id ? { ...m, ...patch } : m)) }))
-}
-
 const played = (): number => player?.played().samples ?? 0
 
 /** A clause has been heard once all its audio arrived and the player went past its last sample. */
@@ -138,21 +144,43 @@ function finished(r: Reply): boolean {
   return r.llmDone && [...r.texts.keys()].every((seq) => clauseHeard(r, seq))
 }
 
-/** Text of the reply that was actually heard (whole clauses heard + the heard part of the one playing). */
-function heardText(r: Reply): string {
+/**
+ * What was actually heard, per step message (whole clauses heard + the heard part of the one playing), and whether
+ * everything that step said was heard.
+ */
+function heardParts(r: Reply): Map<ID, { text: string; whole: boolean }> {
   const now = played()
-  const parts: string[] = []
+  const out = new Map<ID, { text: string; whole: boolean }>()
+  let stopped = false
   for (const [seq, text] of [...r.texts.entries()].sort((a, b) => a[0] - b[0])) {
+    const owner = r.owner.get(seq) ?? ''
+    const cur = out.get(owner) ?? { text: '', whole: true }
+    out.set(owner, cur)
+    if (stopped) {
+      cur.whole = false
+      continue
+    }
     const q = r.queued.get(seq)
-    if (clauseHeard(r, seq)) parts.push(text)
-    else if (q && now > q.start) {
-      const frac = Math.min(1, (now - q.start) / Math.max(1, q.end - q.start))
-      const words = text.split(/\s+/)
-      parts.push(words.slice(0, Math.max(1, Math.round(words.length * frac))).join(' '))
-      break
-    } else break
+    if (clauseHeard(r, seq)) cur.text = `${cur.text} ${text}`.trim()
+    else {
+      if (q && now > q.start) {
+        const frac = Math.min(1, (now - q.start) / Math.max(1, q.end - q.start))
+        const words = text.split(/\s+/)
+        cur.text = `${cur.text} ${words.slice(0, Math.max(1, Math.round(words.length * frac))).join(' ')}`.trim()
+      }
+      cur.whole = false
+      stopped = true
+    }
   }
-  return parts.join(' ').trim()
+  return out
+}
+
+/** Text of the reply that was actually heard (for the caption). */
+function heardText(r: Reply): string {
+  return [...heardParts(r).values()]
+    .map((p) => p.text)
+    .filter(Boolean)
+    .join(' ')
 }
 
 /** Playback moved on: update the caption and close the reply once it has all been heard. */
@@ -169,20 +197,38 @@ function progress(): void {
   }
 }
 
-/** Stop the reply now: cut the sound, stop the model, keep what was heard. */
+/** Stop the reply now: cut the sound, stop the agent, keep what was heard (and every tool call it made). */
 function cutReply(keepText: boolean): void {
   const r = reply
   if (!r || r.canceled) return
   r.canceled = true
-  r.stream?.abort()
+  r.run?.abort()
   send({ type: 'cancel', id: r.id })
-  const text = keepText ? heardText(r) : ''
-  debug('cut reply', r.id, keepText ? `kept “${text}”` : 'dropped')
+  const parts = heardParts(r)
+  debug('cut reply', r.id, keepText ? `kept “${heardText(r)}”` : 'dropped')
   player?.stop()
   send({ type: 'playback', playing: false })
   reply = null
-  if (text) patchMessage(r.msgId, { content: `${text} —`, voice: { interrupted: true } })
-  else saveChat((c) => ({ ...c, messages: c.messages.filter((m) => m.id !== r.msgId) }))
+  if (harness) {
+    // Main owns the chat during harness turns: it stops the turn and cuts the spoken messages to what was heard.
+    const messages = [...parts].filter(([, p]) => !p.whole || !keepText).map(([id, p]) => ({ id, text: keepText ? p.text : '' }))
+    const chatId = get().chatId
+    if (chatId) void invoke('agents:cancel', chatId, { messages }).catch(() => {})
+    set({ said: '' })
+    return
+  }
+  saveChat((c) => ({
+    ...c,
+    messages: c.messages
+      .map((m) => {
+        const p = parts.get(m.id)
+        if (!p || (p.whole && keepText)) return m
+        const text = keepText ? p.text : ''
+        return { ...m, content: text ? `${text} —` : '', voice: { interrupted: true } }
+      })
+      // Steps with nothing heard and no tool calls go (including the one still being written).
+      .filter((m) => !(m.role === 'assistant' && m.voice && !m.content && !m.toolCalls?.length && (parts.has(m.id) || m.createdAt >= r.started)))
+  }))
   set({ said: '' })
 }
 
@@ -191,13 +237,27 @@ function onTurn(text: string, continues: boolean): void {
   userTalking = false
   if (!clean) return
   lastTurnAt = performance.now()
+  if (harness) {
+    // They picked up right after the previous turn: main replaces that message with the whole turn.
+    const merge = continues ? lastUserMsg : undefined
+    if (reply) cutReply(!merge)
+    const id = merge ?? nanoid(10)
+    lastUserMsg = id
+    debug('turn', merge ? '(continues)' : '', clean)
+    set({ heard: '' })
+    void respondHarness({ text: clean, messageId: id, replaces: merge })
+    return
+  }
   // They picked up right after the previous turn (it ended too early): that turn and this are one.
   if (continues && lastUserMsg && doc?.messages.some((m) => m.id === lastUserMsg)) {
     cutReply(false)
     const id = lastUserMsg
     saveChat((c) => ({
       ...c,
-      messages: c.messages.filter((m, i, all) => !(m.role === 'assistant' && m.voice && all[i - 1]?.id === id)).map((m) => (m.id === id ? { ...m, content: clean } : m)),
+      // The reply to the first part goes (its tool calls stay: whatever they started is running).
+      messages: c.messages
+        .filter((m, i, all) => !(m.role === 'assistant' && m.voice && !m.toolCalls?.length && all[i - 1]?.id === id))
+        .map((m) => (m.id === id ? { ...m, content: clean } : m)),
       // The chat was named after the first part ("Hey."): name it after the whole turn.
       title: c.messages[0]?.id === id ? clean.slice(0, 60) : c.title
     }))
@@ -212,6 +272,91 @@ function onTurn(text: string, continues: boolean): void {
   void respond()
 }
 
+function newReply(): Reply {
+  return { id: nanoid(8), run: null, msgText: '', step: -1, clauses: new Clauses(), seq: 0, texts: new Map(), owner: new Map(), queued: new Map(), audioDone: new Set(), llmDone: false, canceled: false, started: Date.now() }
+}
+
+/** Send one clause of the reply to the voice. */
+function sayClause(r: Reply, clause: string, owner: ID): void {
+  if (r.canceled) return
+  const t = speakable(clause)
+  if (!t) return
+  const seq = r.seq++
+  r.texts.set(seq, t)
+  r.owner.set(seq, owner)
+  send({ type: 'say', id: r.id, seq, text: t })
+  debug('say', r.id, seq, t)
+}
+
+/** The reply is complete: close its playback once heard (or right away when it said nothing). */
+function replyDone(r: Reply): void {
+  r.llmDone = true
+  if (!r.texts.size) {
+    if (reply === r) reply = null
+    set({ phase: userTalking ? 'hearing' : 'listening' })
+  } else progress()
+}
+
+// ─── harness turns ───────────────────────────────────────────────────────────
+
+/** Speak what's left of the message being spoken (its last sentence may have no full stop yet). */
+function finishMessage(r: Reply): void {
+  if (!r.msg) return
+  for (const clause of r.clauses.flush(spokenPart(r.msgText))) sayClause(r, clause, r.msg)
+}
+
+async function respondHarness(req: { text: string; messageId: ID; replaces?: ID }): Promise<void> {
+  const chatId = get().chatId
+  if (!chatId) return
+  const r = newReply()
+  reply = r
+  set({ phase: userTalking ? 'hearing' : 'thinking', said: '', error: undefined })
+  const where = useAppLocation.getState().path
+  try {
+    const { turn } = await invoke('agents:send', { chatId, messageId: req.messageId, text: req.text, replaces: req.replaces, voice: true, context: `The user is talking with you by voice while looking at ${where || '/'} in Stitch.` })
+    r.turn = turn
+  } catch (err) {
+    if (reply !== r) return
+    reply = null
+    set({ phase: userTalking ? 'hearing' : 'listening', error: errorText(err) })
+  }
+}
+
+function onLive(ev: AgentLiveEvent): void {
+  const r = reply
+  if (!r || r.canceled || !r.turn || ev.turn !== r.turn || ev.chatId !== get().chatId) return
+  switch (ev.type) {
+    case 'text':
+      if (r.msg !== ev.messageId) {
+        finishMessage(r)
+        r.msg = ev.messageId
+        r.msgText = ''
+        r.clauses = new Clauses()
+      }
+      r.msgText = ev.text
+      for (const clause of r.clauses.feed(spokenPart(ev.text))) sayClause(r, clause, ev.messageId)
+      break
+    case 'permission':
+      set({ error: 'The agent is asking for your OK — answer it in the chat.' })
+      break
+    case 'error':
+      finishMessage(r)
+      set({ error: ev.message })
+      replyDone(r)
+      break
+    case 'done':
+      finishMessage(r)
+      replyDone(r)
+      break
+  }
+}
+
+/** The part of a reply before any tool call the model wrote as text (those are never spoken). */
+function spokenPart(text: string): string {
+  const cut = toolTextStart(text)
+  return cut >= 0 ? text.slice(0, cut) : text
+}
+
 async function respond(): Promise<void> {
   const c = doc
   if (!c) return
@@ -220,62 +365,52 @@ async function respond(): Promise<void> {
     set({ phase: 'error', error: 'No text model is set up — add one in Connectors.' })
     return
   }
-  const r: Reply = { id: nanoid(8), msgId: nanoid(10), stream: null, clauses: new Clauses(), texts: new Map(), queued: new Map(), audioDone: new Set(), llmDone: false, canceled: false }
-  // Earlier replies that failed stay out of what the model reads.
-  const history = toLlmMessages(c.messages.filter((m) => m.role !== 'tool' && !(m.role === 'assistant' && (!m.content || m.content.startsWith('⚠')))))
+  const r = newReply()
   reply = r
   set({ phase: userTalking ? 'hearing' : 'thinking', said: '', error: undefined })
-  saveChat((cc) => ({ ...cc, messages: [...cc.messages, { id: r.msgId, role: 'assistant', content: '', createdAt: Date.now(), voice: {} }] }))
-  const conn = db.get('connectors', llm.connectorId) as LlmConnector | undefined
-  // Thinking first would add seconds of silence: off where the model can switch it.
-  const canThink = conn?.category === 'llm' && reasoningOptions(conn.kind, conn.models?.find((m) => m.id === llm.model)).includes('off')
-  let seq = 0
-  const say = (clause: string): void => {
-    if (r.canceled) return
-    const t = speakable(clause)
-    if (!t) return
-    r.texts.set(seq, t)
-    send({ type: 'say', id: r.id, seq, text: t })
-    debug('say', r.id, seq, t)
-    seq++
+  const say = (clause: string, owner: ID): void => sayClause(r, clause, owner)
+  // Each step of the run has its own text: a new step starts a new splitter.
+  const stepOf = (index: number): void => {
+    if (index === r.step) return
+    r.step = index
+    r.clauses = new Clauses()
   }
   const started = performance.now()
   let tokens = false
-  r.stream = streamLlm(
+  const run = runAgent(
+    c.id,
+    { onUpdate: () => {}, approve: async () => true },
     {
-      connectorId: llm.connectorId,
-      model: llm.model,
-      system: VOICE_SYSTEM(useSettings.getState().settings?.userName ?? ''),
-      messages: history,
-      maxTokens: 700,
-      temperature: 0.7,
-      ...(canThink ? { reasoning: 'off' as const } : {})
-    },
-    (full) => {
-      if (r.canceled) return
-      if (!tokens && full.trim()) {
-        tokens = true
-        debug('first tokens after', Math.round(performance.now() - started), 'ms')
+      voice: true,
+      llm,
+      doc: { get: () => doc ?? undefined, save: saveChat },
+      onText: (full, step) => {
+        if (r.canceled) return
+        stepOf(step.index)
+        if (!tokens && full.trim()) {
+          tokens = true
+          debug('first tokens after', Math.round(performance.now() - started), 'ms')
+        }
+        for (const clause of r.clauses.feed(spokenPart(full))) say(clause, step.messageId)
+      },
+      onStepDone: (text, step) => {
+        if (r.canceled) return
+        stepOf(step.index)
+        for (const clause of r.clauses.flush(spokenPart(text))) say(clause, step.messageId)
+        if (step.tools) debug('step', step.index, 'uses', step.tools, 'tool(s)')
       }
-      for (const clause of r.clauses.feed(full)) say(clause)
     }
   )
+  r.run = run
   try {
-    const res = await r.stream.done
+    await run.done
     if (r.canceled) return
-    for (const clause of r.clauses.flush(res.text)) say(clause)
-    r.llmDone = true
-    patchMessage(r.msgId, { content: res.text.trim() })
-    if (!r.texts.size) {
-      reply = null
-      saveChat((cc) => ({ ...cc, messages: cc.messages.filter((m) => m.id !== r.msgId || m.content) }))
-      set({ phase: userTalking ? 'hearing' : 'listening' })
-    } else progress()
+    replyDone(r)
   } catch (err) {
     if (r.canceled) return
     debug('reply failed', errorText(err))
     reply = null
-    saveChat((cc) => ({ ...cc, messages: cc.messages.filter((m) => m.id !== r.msgId) }))
+    saveChat((cc) => ({ ...cc, messages: cc.messages.filter((m) => !(m.role === 'assistant' && m.voice && m.createdAt >= r.started && (!m.content || m.content.startsWith('⚠')) && !m.toolCalls?.length)) }))
     set({ phase: userTalking ? 'hearing' : 'listening', error: errorText(err) })
   }
 }
@@ -371,6 +506,17 @@ async function switchMic(deviceId: string): Promise<void> {
   }
 }
 
+/** The harness the chat's agent runs on, when it's available (else Stitch's own loop talks). */
+async function harnessFor(chat: Chat): Promise<HarnessId | null> {
+  if (isOffline()) return null
+  const agentId = chat.agent?.agentId ?? 'stitch'
+  const agent = db.get('agents', agentId) ?? ((await invoke('db:get', 'agents', agentId).catch(() => null)) as import('@shared/agents').AgentDef | null)
+  const engine = agent?.engine ?? 'stitch'
+  if (engine === 'stitch') return null
+  const status = await invoke('agents:status').catch(() => null)
+  return status?.harnesses.some((h) => h.id === engine && h.available) ? engine : null
+}
+
 export const useVoiceChat = create<State>(() => ({
   phase: 'off',
   muted: false,
@@ -386,6 +532,9 @@ export const useVoiceChat = create<State>(() => ({
     doc = chat
     set({ phase: 'connecting', chatId, error: undefined, heard: '', said: '', latency: undefined })
     llmChoice = opts.llm
+    harness = await harnessFor(chat)
+    offLive = harness ? on('agents:live', onLive) : null
+    debug('agent engine', harness ?? 'stitch')
     try {
       const session = await invoke('voice:chatStart', opts.voice)
       set({ voice: session.voice })
@@ -426,6 +575,9 @@ export const useVoiceChat = create<State>(() => ({
   },
   stop() {
     cutReply(true)
+    offLive?.()
+    offLive = null
+    harness = null
     offDevices?.()
     offDevices = null
     mic?.close()
@@ -441,7 +593,7 @@ export const useVoiceChat = create<State>(() => ({
     listening = false
     doc = null
     levels.input = levels.output = 0
-    set({ phase: 'off', heard: '', said: '' })
+    set({ phase: 'off', chatId: undefined, heard: '', said: '' })
   },
   setMuted(m) {
     mic?.setMuted(m)
@@ -449,4 +601,4 @@ export const useVoiceChat = create<State>(() => ({
   }
 }))
 
-if (import.meta.env.DEV && typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__voiceChat = useVoiceChat
+if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__voiceChat = useVoiceChat

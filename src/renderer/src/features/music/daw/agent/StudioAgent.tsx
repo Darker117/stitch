@@ -231,7 +231,7 @@ function Composer({ projectId, docked, onDock, onClose, count, seed, onSeeded }:
           )}
         </div>
         <div className="flex shrink-0 items-center justify-end gap-2">
-          <ModelPicker value={llm} onChange={setLlm} align="end" className="h-7 max-w-[150px] border-transparent bg-transparent px-1.5 text-[12px] hover:bg-white/[0.06] max-md:max-w-[110px]" />
+          <ModelPicker value={llm} onChange={setLlm} align="end" variant="ghost" className="h-7 max-w-[150px] px-1.5 text-[12px] max-md:max-w-[110px]" />
           {busy ? (
             <motion.button whileTap={{ scale: 0.9 }} onClick={() => stopAgent(projectId)} aria-label="Stop" className="grid size-8 shrink-0 place-items-center rounded-full bg-white/[0.12] text-fg transition-colors hover:bg-white/[0.18]">
               <Square className="size-3 fill-current" />
