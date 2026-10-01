@@ -87,6 +87,8 @@ export interface AppSettings {
   defaultVoice?: { connectorId: ID }
   /** Voice chat: the voice it speaks with (picked in the voice chat window); unset = the default voice. */
   voiceChat?: { voice?: VoiceChatPick }
+  /** Chat + voice chat token limits per text model (`<connectorId>::<model>`, `@shared/context`); unset = automatic. */
+  chatModels?: Record<string, import('./context').ChatModelTokens>
   userName: string
   /** The player's persona: used as the default player in stories and shown in the sidebar. */
   /** `appearance`: how the user looks in words, for image models that can't take the avatar as a reference (and tag models). */
@@ -296,6 +298,8 @@ export interface LlmModelInfo {
   toolUse?: boolean
   /** Thinking modes the model accepts (e.g. ['off', 'on']) and its default. */
   reasoning?: { options: LlmReasoning[]; default?: LlmReasoning }
+  /** Does it think before answering (llama.cpp: from the GGUF's chat template)? Unset = not known. */
+  thinks?: boolean
   /** Samplers this model accepts, when the server lists them per model (OpenRouter); unset = the kind's table in `llm-params.ts`. */
   samplers?: LlmParamKey[]
   /** Most tokens one reply may have (Anthropic's Models API `max_tokens`). */

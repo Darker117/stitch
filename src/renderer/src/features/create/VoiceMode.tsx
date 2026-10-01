@@ -19,7 +19,12 @@ import { VoiceOrb } from '@/components/voice-orb'
 import { AudioDeviceButton } from '@/components/audio-devices'
 import { Button, IconButton } from '@/components/ui/button'
 import { Loader } from '@/components/ui/loader'
+import { compactChat } from '@/lib/agent/compact'
+import { defaultLlm } from '@/lib/llm'
+import { engineFor, useAgent, usesChatModel } from '@/stores/agents'
+import { toast } from '@/stores/toast'
 import { VoiceChatVoicePicker } from './VoiceChatVoicePicker'
+import { ContextRing } from './ContextMeter'
 
 const gb = (bytes: number): string => (bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.round(bytes / 1024 ** 2)} MB`)
 
@@ -45,6 +50,14 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
   const phase = useVoiceChat((s) => (s.chatId === chat.id ? s.phase : 'off'))
   const { muted, heard, said, voice, error, latency } = useVoiceChat()
   const ready = !!status?.ready
+  // A harness agent with a model of its own keeps its own limits.
+  const ownModel = engineFor(chat) !== 'stitch' && !usesChatModel(useAgent(chat.agent?.agentId ?? 'stitch'))
+  const compactNow = async (): Promise<void> => {
+    const r = await compactChat(chat.id)
+    if (!r.ok) toast.error('Couldn’t compact', r.error)
+    else if (r.error) toast.info(r.error)
+    else toast.success('Session compacted', r.folded ? `${r.folded} messages folded into a summary` : undefined)
+  }
 
   // Start once everything is in place (a call already running on this chat just comes back up; a stopped one is
   // restarted with Try again). The call outlives this view: only ending it hangs up.
@@ -105,7 +118,11 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
         </IconButton>
         {/* The voice it speaks with — click to pick another (switches mid-call). */}
         <AnimatePresence>{voice && <VoiceChatVoicePicker />}</AnimatePresence>
-        <AudioDeviceButton />
+        <div className="flex items-center gap-1">
+          {/* How full the conversation is, and the model's token limits (context length, longest reply). */}
+          <ContextRing usage={chat.usage} llm={ownModel ? undefined : (chat.llm ?? defaultLlm())} voice harness={engineFor(chat) !== 'stitch'} onCompact={compactNow} className="size-9 rounded-xl" />
+          <AudioDeviceButton />
+        </div>
       </div>
 
       <div className="flex min-h-0 w-full flex-1 flex-col items-center justify-center px-6 max-md:px-4">

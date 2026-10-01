@@ -8,7 +8,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { HARNESS_NAME, type HarnessId, type HarnessModel, type HarnessStatus } from '@shared/agents'
 import { AcpConnection, type AcpConfigOption, type AcpInitializeResult, type AcpNewSessionResult } from './acp'
-import { dshInfo, launchDsh } from './dsh'
+import { dshCompactRatio, dshInfo, launchDsh } from './dsh'
 import { agentsDebug } from './mcp'
 import { getSettings } from '../../settings'
 import { bridgeModels } from './model-bridge'
@@ -277,10 +277,11 @@ export class Harness {
   }
 }
 
+/** What the launch patch says about Stitch's models (ids + the window each is given) and compaction: a change restarts dsh between turns. */
 function modelsKey(): string {
-  return bridgeModels()
-    .map((m) => m.id)
-    .join('|')
+  return `${bridgeModels()
+    .map((m) => `${m.id}@${m.contextLength ?? ''}`)
+    .join('|')}#${dshCompactRatio() ?? 'never'}`
 }
 
 /** A config option's choices, flattened (grouped options keep their group as a label). */

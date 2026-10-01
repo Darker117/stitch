@@ -2,7 +2,8 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'motion/react'
-import { Check, ChevronDown, Cpu, Globe, RefreshCw, Search, Settings2, Smartphone, Star } from 'lucide-react'
+import { Brain, Check, ChevronDown, Cpu, Globe, RefreshCw, Search, Settings2, Smartphone, Star } from 'lucide-react'
+import { effortSupport } from '@shared/llm-params'
 import type { LlmConnector } from '@shared/types'
 import { cn } from '@/lib/utils'
 import { springSoft } from '@/lib/motion'
@@ -12,6 +13,16 @@ import { useSettings } from '@/stores/settings'
 import { Button } from './ui/button'
 import { Dialog, Popover } from './ui/overlay'
 import { Spinner } from './ui/misc'
+
+/** The tag on models that think before answering (their thinking effort can be set in chat). */
+export function ThinkingTag({ className }: { className?: string }): React.JSX.Element {
+  return (
+    <span title="Thinks before it answers — set how much with the effort pill in chat" className={cn('relative inline-flex shrink-0 items-center gap-1 rounded-full bg-[color-mix(in_oklab,var(--accent)_14%,transparent)] px-1.5 py-px text-[10px] font-medium text-accent', className)}>
+      <Brain className="size-2.5" />
+      Thinking
+    </span>
+  )
+}
 
 function ConnectorModels({ connector, value, onPick, query, touch }: { connector: LlmConnector; value?: LlmChoice; onPick: (c: LlmChoice) => void; query: string; touch?: boolean }): React.JSX.Element | null {
   const { models, loading, error, refresh } = useModels(connector.id)
@@ -48,6 +59,7 @@ function ConnectorModels({ connector, value, onPick, query, touch }: { connector
           >
             {active && <motion.span layoutId="model-active" className={cn('absolute inset-0 rounded-lg bg-white/[0.08]', touch && 'rounded-xl')} transition={springSoft} />}
             <span className="relative min-w-0 flex-1 truncate">{m.name ?? m.id}</span>
+            {effortSupport(connector.kind, m).levels.length > 0 && <ThinkingTag />}
             {m.contextLength && <span className="relative text-[10.5px] text-fg-3 tabular-nums">{Math.round(m.contextLength / 1000)}k</span>}
             <span
               role="button"

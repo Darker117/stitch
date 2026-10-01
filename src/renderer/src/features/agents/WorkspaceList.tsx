@@ -595,9 +595,15 @@ export function WorkspaceSection({
       <WorkspacesHeader size={size} searching={searching} onSearching={(on) => (setSearching(on), !on && setQuery(''))} onNew={setDialog} views={!!cards} count={page ? total : undefined} heading={heading} trailing={trailing} />
       <AnimatePresence initial={false}>
         {searching && (
-          <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={springSnappy} className="overflow-hidden">
-            <div className={cn(page ? 'max-w-[360px] pb-0.5' : 'px-1 pb-1')}>
-              <SearchField autoFocus value={query} onChange={setQuery} placeholder="Search workspaces and sessions" className={page ? undefined : 'h-8 text-[12px]'} />
+          // Clipped only while it opens / closes: open, the field's focus glow shows whole.
+          <motion.div
+            initial={{ height: 0, opacity: 0, overflow: 'hidden' }}
+            animate={{ height: 'auto', opacity: 1, transitionEnd: { overflow: 'visible' } }}
+            exit={{ height: 0, opacity: 0, overflow: 'hidden' }}
+            transition={springSnappy}
+          >
+            <div className={cn(page ? 'max-w-[360px] pb-0.5' : 'px-1 pt-0.5 pb-1.5')}>
+              <SearchField autoFocus value={query} onChange={setQuery} placeholder="Search workspaces and sessions" className={page ? undefined : '[&_input]:h-8 [&_input]:text-[12px]'} />
             </div>
           </motion.div>
         )}

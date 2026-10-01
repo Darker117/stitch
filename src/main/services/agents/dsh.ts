@@ -11,6 +11,8 @@ import { app } from 'electron'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { AUTO_COMPACT } from '@shared/context'
 import { appMap } from '@shared/manual'
 import { parseYaml } from '@shared/skills'
 import { getSettings } from '../../settings'
@@ -132,8 +134,69 @@ function defaultRoute(user: UserDsh | null): { provider: string; model: string }
   return undefined
 }
 
+/**
+ * Stitch's tools for dsh's helper agents — a small cordis plugin, written next to the patch and loaded by its `insert`
+ * row (dsh's own files stay untouched). ACP mounts a session's MCP servers (`mcp__stitch__*`) into that session's own
+ * agent scope only, and the agents `subagent` / `subagent_fork` / `workflow` (and `ralph`) start get fresh scopes that
+ * don't inherit it (dsh's way to share tools with children is agent presets, which this build doesn't have — and
+ * those are shared by every session, so they couldn't carry a chat). So when a helper agent is created, this gives it
+ * the Stitch tool definitions its parent sees: its calls go through the same session's MCP connection, for the same
+ * chat. Each call carries `__stitchHelper` ({ id, parent, depth }), which `mcp.ts` strips: a helper can't ask the
+ * user, so its own `confirm` / `approved` don't count — only the chat's approval mode approves for it.
+ */
+const HELPER_TOOLS_PLUGIN = `// Written by Stitch on each launch of DeepSeek Harness (services/agents/dsh.ts); loaded by stitch.patch.yml.
+// Gives dsh's helper agents the Stitch tools (mcp__stitch__*) their parent agent has, for the same chat.
+export const name = 'stitch-helper-tools'
+export const inject = ['agents', 'tools']
+const PREFIX = 'mcp__stitch__'
+const MARK = '__stitchHelper'
+const originals = new WeakMap()
+
+export function apply(ctx) {
+  const parentOf = (agent) => {
+    for (const a of ctx.agents.list()) if (a !== agent && ctx.agents.isOwnedBy?.(agent.id, a)) return a
+    const id = agent.session?.header?.parentSession
+    return id ? ctx.agents.get(id) : undefined
+  }
+  ctx.on('agent/created', ({ agent }) => {
+    try {
+      const parent = parentOf(agent)
+      if (!parent) return
+      let depth = 1
+      for (let p = parentOf(parent); p && depth < 64; p = parentOf(p)) depth++
+      const helper = { id: agent.id, parent: parent.id, depth }
+      let n = 0
+      for (const { name } of ctx.tools.schemas(parent)) {
+        if (!name.startsWith(PREFIX) || ctx.tools.get(name, agent)) continue
+        const seen = ctx.tools.get(name, parent)
+        if (!seen) continue
+        const def = originals.get(seen) ?? seen
+        const mine = { ...def, execute: (args, exec) => def.execute({ ...(args && typeof args === 'object' ? args : {}), [MARK]: helper }, exec) }
+        originals.set(mine, def)
+        agent.ctx.tools.register(mine)
+        n++
+      }
+      if (n) ctx.logger.info('stitch-helper-tools: helper ' + agent.id + ' (depth ' + depth + ', parent ' + parent.id + ') has ' + n + ' Stitch tools')
+    } catch (err) {
+      ctx.logger.warn('stitch-helper-tools: no Stitch tools for helper ' + agent.id + ': ' + (err && err.message ? err.message : err))
+    }
+  })
+}
+`
+
+/**
+ * DeepSeek Harness's own compaction threshold (a share of the window), from Settings → Agents → Compact long chats
+ * (`agents.autoCompact`). "When it's full" (1, the default) = 95% of the window — a request that still overflows makes
+ * it compact and retry (the model bridge words local servers' overflow errors so it recognises them); 0 = never.
+ */
+export function dshCompactRatio(): number | undefined {
+  const v = getSettings().agents?.autoCompact
+  const at = typeof v === 'number' ? v : AUTO_COMPACT
+  return at > 0 ? Math.min(0.95, Math.max(0.3, at)) : undefined
+}
+
 /** A patch file of JSON rows (YAML reads JSON as-is). */
-function overlay(user: UserDsh | null, base: string, skillsDir: string): string {
+function overlay(user: UserDsh | null, base: string, skillsDir: string, helperTools: string): string {
   const models = bridgeModels()
   const providers: Record<string, unknown> = { ...(user?.providers ?? {}) }
   providers.stitch = {
@@ -175,7 +238,11 @@ function overlay(user: UserDsh | null, base: string, skillsDir: string): string 
     },
     { id: 'skill-filesystem', config: { customSkillDirs: [skillsDir, ...(user?.skills ? [user.skills] : [])] } },
     // Long tasks follow renders by polling Stitch's job tools; that's progress, not a loop to nag about.
-    { id: 'repeat-tool-reminder', config: { thresholds: [3, 5, 8], exclude: ['mcp__stitch__wait_for_jobs', 'mcp__stitch__list_jobs', 'mcp__stitch__system_status', 'job_output', 'job_list'], argumentsPreviewChars: 500 } }
+    { id: 'repeat-tool-reminder', config: { thresholds: [3, 5, 8], exclude: ['mcp__stitch__wait_for_jobs', 'mcp__stitch__list_jobs', 'mcp__stitch__system_status', 'job_output', 'job_list'], argumentsPreviewChars: 500 } },
+    // Helper agents get the session's Stitch tools (`HELPER_TOOLS_PLUGIN`).
+    { insert: [{ id: 'stitch-helper-tools', name: pathToFileURL(helperTools).href }] },
+    // When it compacts its own sessions: Settings → Agents → Compact long chats (dsh's default is 80%).
+    { id: 'compaction-basic', config: dshCompactRatio() ? { thresholdRatio: dshCompactRatio() } : { auto: false } }
   ]
   return ['# Written by Stitch on each launch of DeepSeek Harness (dsh --patch).', ...rows.map((r) => `- ${JSON.stringify(r)}`)].join('\n') + '\n'
 }
@@ -233,7 +300,9 @@ You run inside Stitch, the user's local AI studio (pictures, clips, music, voice
 - Renders (pictures, clips, songs, voices) take a while: tools start them and return job ids; call \`mcp__stitch__wait_for_jobs\` only when the next step needs the result.
 - Tools that change or remove the user's things answer with what to ask first. Ask, and pass \`confirm: true\` only after a clear yes. Never enter passwords, keys or sign-in details for the user.
 - For facts you aren't sure of, use \`mcp__stitch__web_search\` and \`mcp__stitch__open_page\`.
-- Your own helper agents (\`subagent\`, \`subagent_fork\`, \`workflow\`) get your shell, file and web tools but not Stitch's: give them code and file work. For app work in parallel (several pictures, lookups across the app, research), use \`mcp__stitch__spawn_subagents\` — Stitch's own helpers with its tools; they run in the background and \`mcp__stitch__manage_subagents\` waits for their reports. Stitch runs as many at once as memory allows.
+- Not every Stitch tool is listed (model APIs take at most 128 tools a request): when the one you need isn't there — stories, music and the like — \`mcp__stitch__stitch_tools\` looks it up (its parameters too) and \`mcp__stitch__stitch_call\` runs it by name.
+- Your own helper agents (\`subagent\`, \`subagent_fork\`, \`workflow\`) have Stitch's \`mcp__stitch__*\` tools too, acting for this same chat, besides your shell, file and web tools. They can't ask the user: anything that needs the user's yes (\`confirm\`, or a render in a chat that asks before generating) is refused for them unless this chat's approval mode allows it — they report it back, and you ask the user and do it yourself.
+- When several helpers would run on the user's local models at once (a batch of pictures, research, lookups across the app), prefer \`mcp__stitch__spawn_subagents\`: Stitch's own helpers, which it places on the GPUs / RAM so their models fit side by side and runs as many at once as memory allows; they run in the background and \`mcp__stitch__manage_subagents\` waits for their reports.
 - Each message may start with a \`<stitch>\` block: context from Stitch (who you are in this chat, what the user is looking at, whether this is a voice call). Follow it; don't quote it back.
 
 ## Map
@@ -249,7 +318,9 @@ export async function launchDsh(): Promise<DshLaunch | null> {
   const user = readUserDsh()
   const skillsDir = join(app.getPath('userData'), 'skills')
   const patch = join(home, 'stitch.patch.yml')
-  writeFileSync(patch, overlay(user, base, skillsDir))
+  const helperTools = join(home, 'stitch-helper-tools.mjs')
+  writeFileSync(helperTools, HELPER_TOOLS_PLUGIN)
+  writeFileSync(patch, overlay(user, base, skillsDir, helperTools))
   writeFileSync(join(home, 'AGENTS.md'), AGENTS_MD)
   // Long builds and test runs: 5 minutes per shell command by default, up to an hour when the model asks (longer
   // work goes to background jobs, which have no limit). The preset sessions start with is set per session.

@@ -92,6 +92,8 @@ export interface AppToolCallRequest {
     sessionId?: string
     /** The conversation is spoken (voice chat): results should be brief, renders shouldn't be waited on. */
     voice?: boolean
+    /** A harness's own helper agent made the call for this chat (DeepSeek Harness `subagent` / `workflow`): its id. */
+    helper?: string
   }
 }
 

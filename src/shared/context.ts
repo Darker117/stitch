@@ -62,5 +62,84 @@ export function contextLine(u: { input: number; output: number; limit?: number }
   return `${formatTokens(used)} / ${formatTokens(u.limit)} (${Math.round((used / u.limit) * 100)}%)`
 }
 
-/** Default threshold for compacting a chat before a request (setting `agents.autoCompact`). */
-export const AUTO_COMPACT = 0.85
+/** Default threshold for compacting a chat before a request (setting `agents.autoCompact`): 1 = when it's full. */
+export const AUTO_COMPACT = 1
+
+/**
+ * Room a full context still needs for the next reply (its cap and thinking), at most a quarter of the window: "full"
+ * means the next request plus its reply wouldn't fit any more — that's when a chat compacts by default.
+ */
+export function replyRoom(limit: number, maxTokens = CHAT_REPLY): number {
+  return Math.min(Math.round(limit / 4), maxTokens)
+}
+
+/** Is a chat with this usage due to compact (threshold `at`: a share of the window, 1 = full, 0 = never)? */
+export function compactDue(u: { input: number; output: number; limit?: number } | undefined, at: number, room?: number): boolean {
+  if (!u?.limit || !at) return false
+  const used = usedTokens(u)
+  return at >= 1 ? used + (room ?? replyRoom(u.limit)) >= u.limit : used / u.limit >= at
+}
+
+/** Tokens a chat may still use before it compacts (negative = due). */
+export function untilCompact(u: { input: number; output: number; limit?: number }, at: number, room?: number): number | undefined {
+  if (!u.limit || !at) return undefined
+  return (at >= 1 ? u.limit - (room ?? replyRoom(u.limit)) : Math.round(u.limit * at)) - usedTokens(u)
+}
+
+// ─── Chat token limits (per text model, chat + voice chat) ──────────────────
+//
+// `settings.chatModels['<connectorId>::<model>']`: the context length a local model is loaded with for chats (and its
+// window), and the longest reply. Unset = automatic: local models load as much context as the conversation needs (in
+// steps, so it rarely reloads) up to `AUTO_CONTEXT_CAP` or the model's own maximum; replies get `CHAT_REPLY` tokens in
+// chat, `VOICE_REPLY` spoken. The renderer's loop and the agents' model bridge both read these.
+
+export interface ChatModelTokens {
+  /** Context length to load the model with (local servers) — null / unset = automatic. */
+  contextLength?: number | null
+  /** Most tokens one reply may have (thinking comes on top) — null / unset = automatic. */
+  maxTokens?: number | null
+}
+
+export const CHAT_REPLY = 4096
+export const VOICE_REPLY = 1500
+/** Automatic context: the window a chat may grow to, and the smallest it's loaded with. */
+export const AUTO_CONTEXT_CAP = 131_072
+export const AUTO_CONTEXT_MIN = 16_384
+
+export const CONTEXT_CHOICES = [8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576]
+export const REPLY_CHOICES = [1024, 2048, 4096, 8192, 16384, 32768, 65536]
+
+/** A token size as people set it: 4096 → "4k", 131072 → "128k", 1048576 → "1M" (else `formatTokens`). */
+export function sizeLabel(n: number): string {
+  if (n >= 1_048_576 && n % 1_048_576 === 0) return `${n / 1_048_576}M`
+  if (n % 1024 === 0) return `${n / 1024}k`
+  return formatTokens(n)
+}
+
+export function chatModelKey(connectorId: string, model: string): string {
+  return `${connectorId}::${model}`
+}
+
+/**
+ * The window a chat on this model has: the chosen context length, else (automatic) the model's maximum up to
+ * `AUTO_CONTEXT_CAP`. `loads` = the server loads the model with a context length (LM Studio, Ollama, llama.cpp);
+ * otherwise the provider's window is what it is.
+ */
+export function chatWindow(loads: boolean, modelMax: number | undefined, tokens: ChatModelTokens | undefined): number | undefined {
+  if (!loads) return modelMax
+  const set = tokens?.contextLength
+  if (set) return modelMax ? Math.min(set, modelMax) : set
+  return Math.min(modelMax ?? AUTO_CONTEXT_CAP, AUTO_CONTEXT_CAP)
+}
+
+/**
+ * The context to load for one request that needs `needed` tokens (prompt + reply room): the chosen length, else the
+ * next power of two that holds it — at least `AUTO_CONTEXT_MIN`, at most the window (bigger requests compact first).
+ */
+export function loadContext(window: number | undefined, needed: number, tokens: ChatModelTokens | undefined): number | undefined {
+  if (tokens?.contextLength) return window ?? tokens.contextLength
+  if (!window) return undefined
+  let n = AUTO_CONTEXT_MIN
+  while (n < needed * 1.1 && n < window) n *= 2
+  return Math.min(n, window)
+}

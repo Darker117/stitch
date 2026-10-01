@@ -19,7 +19,7 @@ import { appTool, appToolGuide, appToolSpecs, isAppTool, runAppTool, toLlmTool, 
 import { useAppLocation } from '@/lib/agent/app-nav'
 import { db } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
-import { needsCompaction, requestEffort, usageAfter } from '@/lib/agent/context'
+import { needsCompaction, promptEstimate, requestEffort, requestTokens, usageAfter } from '@/lib/agent/context'
 import { compactMessages, compactSoon } from '@/lib/agent/compact'
 
 /** Offers more app tools by area to models that start with the core set. */
@@ -349,7 +349,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
       const llm = opts.llm ?? chat.llm ?? defaultLlm()
       if (!llm) throw new Error('No text model available. Add one in Connectors.')
       // Too full (or asked to): fold the older conversation into a summary first (subagents' chats are short-lived).
-      if (!virtualAgents.has(chatId) && (needsCompaction(chat.usage) || compactSoon.has(chatId))) {
+      if (!virtualAgents.has(chatId) && (needsCompaction(chat.usage, llm, opts.voice) || compactSoon.has(chatId))) {
         const auto = !compactSoon.has(chatId)
         compactSoon.delete(chatId)
         const folded = await compactMessages(chat, llm, { auto }).catch(() => null)
@@ -386,7 +386,9 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
           connectorId: llm.connectorId,
           model: llm.model,
           ...request,
-          maxTokens: opts.voice ? 1500 : 4096,
+          // The reply cap and the context a local server loads the model with (the chat's token limits, else Auto:
+          // as much context as this request needs — a fixed small default overflowed with the agent's tools).
+          ...requestTokens(llm, Math.max(promptEstimate(request.system, request.tools, request.messages), chat.usage ? chat.usage.input + chat.usage.output : 0), opts.voice),
           temperature: 0.7,
           ...(effort ? { effort } : {})
         },

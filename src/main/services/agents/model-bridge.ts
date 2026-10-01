@@ -1,7 +1,9 @@
 // Stitch's text models for agent harnesses: an OpenAI-compatible Chat Completions endpoint on the agents' loopback
 // server (`/v1/chat/completions`, `/v1/models`, same bearer token as MCP). A request runs through Stitch's own LLM
-// service (`services/llm runLlm`), so every connector works the way it does in Stitch — LM Studio loads the model
-// with its context, the llama.cpp engine starts on demand, Anthropic / Gemini / Ollama are translated, thinking is
+// service (`services/llm runLlm`), so every connector works the way it does in Stitch — local models (LM Studio,
+// Ollama, llama.cpp) load the context each request needs up to the chat context length chosen for them (`sized`;
+// `settings.chatModels`, the window the harness is told), the llama.cpp engine starts on demand, Anthropic / Gemini /
+// Ollama are translated, a full context is reported in words harnesses recognise (they compact and retry), thinking is
 // split off (sent back as `reasoning_content`) — and tool calls a local model writes as text are turned into real
 // ones (`@shared/tool-text`). Model ids are `<connectorId>::<model>`.
 import { app } from 'electron'
@@ -11,8 +13,10 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import type { LlmMessage, LlmRequest, LlmTool } from '@shared/ipc'
 import type { LlmConnector } from '@shared/types'
+import { CHAT_REPLY, chatModelKey, chatWindow, estimateTokens, IMAGE_TOKENS, loadContext, type ChatModelTokens } from '@shared/context'
 import { effortSupport, type ThinkingEffort } from '@shared/llm-params'
 import { recoverToolCalls, toolTextStart } from '@shared/tool-text'
+import { getSettings } from '../../settings'
 import { db } from '../../store'
 import { runLlm } from '../llm'
 
@@ -46,6 +50,19 @@ function parseModel(id: string): { connectorId: string; model: string } {
   return { connectorId: id.slice(0, i), model: id.slice(i + SEP.length) }
 }
 
+/** Servers that load a model with the context a request asks for. */
+const LOADS = new Set<string>(['llamacpp', 'lmstudio', 'ollama'])
+
+/** The user's chat token limits for a model (Settings: the context ring's popover; `@shared/context`). */
+function tokensOf(connectorId: string, model: string): ChatModelTokens | undefined {
+  return getSettings().chatModels?.[chatModelKey(connectorId, model)]
+}
+
+/** The window a harness sees for a Stitch model: the chat context length chosen for it, else automatic (as chats). */
+function windowOf(c: LlmConnector, model: string, max: number | undefined): number | undefined {
+  return chatWindow(LOADS.has(c.kind), max ?? (c.kind === 'ollama' ? 32768 : undefined), tokensOf(c.id, model))
+}
+
 /** Every enabled Stitch text model (phone-only connectors left out). */
 export function bridgeModels(): { id: string; name: string; connector: LlmConnector; contextLength?: number; vision?: boolean; reasoning?: boolean; efforts?: ThinkingEffort[] }[] {
   const out: ReturnType<typeof bridgeModels> = []
@@ -53,7 +70,7 @@ export function bridgeModels(): { id: string; name: string; connector: LlmConnec
     if (c.category !== 'llm' || !c.enabled || c.kind === 'device') continue
     for (const m of c.models ?? []) {
       const efforts = effortSupport(c.kind, m).levels
-      out.push({ id: bridgeModelId(c.id, m.id), name: `${c.name} · ${m.name ?? m.id}`, connector: c, contextLength: m.contextLength, vision: m.vision, reasoning: efforts.length > 0, efforts })
+      out.push({ id: bridgeModelId(c.id, m.id), name: `${c.name} · ${m.name ?? m.id}`, connector: c, contextLength: windowOf(c, m.id, m.contextLength), vision: m.vision, reasoning: efforts.length > 0, efforts })
     }
   }
   return out
@@ -143,7 +160,7 @@ function toLlmRequest(body: OaRequest): LlmRequest {
     ? body.tools.filter((t) => t.type === 'function').map((t) => ({ name: t.function.name, description: t.function.description ?? '', parameters: t.function.parameters ?? { type: 'object', properties: {} } }))
     : undefined
   const effort = body.reasoning_effort
-  return {
+  return sized({
     connectorId,
     model,
     system: system.filter(Boolean).join('\n\n') || undefined,
@@ -155,7 +172,24 @@ function toLlmRequest(body: OaRequest): LlmRequest {
     stop: typeof body.stop === 'string' ? [body.stop] : body.stop,
     // dsh's effort for a Stitch model (`reasoningEfforts` in its patch) → Stitch's scale, mapped per backend by runLlm.
     ...(effort ? { effort: effort === 'none' || effort === 'minimal' || effort === 'off' ? ('off' as const) : effort === 'xhigh' || effort === 'max' ? ('max' as const) : effort === 'low' || effort === 'high' ? effort : ('medium' as const) } : {})
-  }
+  })
+}
+
+/**
+ * The chat token limits on a harness request: the longest reply the user chose, and on servers that load models (LM
+ * Studio, Ollama, llama.cpp) the context this request needs — up to the window the harness was told — instead of the
+ * server's small default (an agent's prompt with Stitch's tools alone outgrows 8k).
+ */
+function sized(req: LlmRequest): LlmRequest {
+  const c = db('connectors').get(req.connectorId)
+  if (!c || c.category !== 'llm') return req
+  const tokens = tokensOf(c.id, req.model)
+  const maxTokens = tokens?.maxTokens ? Math.min(tokens.maxTokens, req.maxTokens ?? Infinity) : req.maxTokens
+  if (!LOADS.has(c.kind)) return { ...req, maxTokens }
+  const window = windowOf(c, req.model, c.models?.find((m) => m.id === req.model)?.contextLength)
+  const prompt = estimateTokens(`${req.system ?? ''}${JSON.stringify(req.messages)}${req.tools ? JSON.stringify(req.tools) : ''}`) + req.messages.reduce((n, m) => n + (m.images?.length ?? 0) * IMAGE_TOKENS, 0)
+  const contextLength = loadContext(window, prompt + Math.min(maxTokens ?? CHAT_REPLY, CHAT_REPLY * 2), tokens)
+  return { ...req, maxTokens, ...(contextLength ? { contextLength } : {}) }
 }
 
 // ─── HTTP ────────────────────────────────────────────────────────────────────
@@ -275,7 +309,10 @@ export async function onBridgeRequest(req: IncomingMessage, res: ServerResponse,
     })
   } catch (err) {
     tellStream({ requestId: id, model: oa.model, type: 'end' })
-    const message = err instanceof Error ? err.message : String(err)
+    let message = err instanceof Error ? err.message : String(err)
+    // Local servers word a full context their own way ("the request exceeds the available context size", "greater than
+    // the context length"): say it the way harnesses recognise, so the harness compacts and retries.
+    if (/(exceed|greater than|larger than|too (long|large|many)).{0,60}(context|n_ctx)|(context|n_ctx).{0,40}(exceed|overflow|is full)/i.test(message)) message = `context_length_exceeded: ${message}`
     if (oa.stream) {
       if (!res.writableEnded) {
         res.write(`data: ${JSON.stringify({ error: { message } })}\n\n`)

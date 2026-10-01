@@ -4,9 +4,9 @@
 // for one chat. Switching "Ask before generating" off — and answering approval cards — stays with the user.
 import { nanoid } from 'nanoid'
 import { Gauge, MessagesSquare } from 'lucide-react'
-import { AUTO_COMPACT, contextLine, formatTokens, usedTokens } from '@shared/context'
+import { CHAT_REPLY, contextLine, formatTokens, replyRoom, sizeLabel, untilCompact, usedTokens, VOICE_REPLY } from '@shared/context'
 import { EFFORT_LEVELS, effortLabel, isEffort } from '@shared/llm-params'
-import { effortOf, requestEffort } from '../context'
+import { autoCompactAt, chatTokens, contextLimit, contextLoads, effortOf, modelMaxContext, replyTokens, requestEffort, setChatTokens } from '../context'
 import { compactChat } from '../compact'
 import { APPROVAL_MODES, approvalModeOf, isApprovalMode } from '@shared/approvals'
 import type { Chat } from '@shared/types'
@@ -222,10 +222,15 @@ export const tools: AppTool[] = [
       name: 'chat_context',
       group: 'app',
       description:
-        'A chat’s context window: how full it is (tokens used / the model’s window, split into instructions, tools, messages, tool results, attachments, thinking), how far from compacting itself, the thinking effort it runs at — or compact it now (older turns folded into a summary written by its model; the recent turns stay). `chat` is an id or title ("this" = the current one).',
+        'A chat’s context window: how full it is (tokens used / the window, split into instructions, tools, messages, tool results, attachments, thinking), how far from compacting itself, the thinking effort it runs at — or compact it now (older turns folded into a summary written by its model; the recent turns stay) — or `limits`: read / set the token limits of the chat’s model in chat and voice chat (context_length = the context a local model — LM Studio, Ollama, llama.cpp — is loaded with, max_tokens = the longest reply; "auto" = Stitch sizes it: as much context as the conversation needs up to 128k, 4k replies in chat, 1.5k spoken). Raise the context when a local model fails with a context / token-limit error. `chat` is an id or title ("this" = the current one).',
       parameters: {
         type: 'object',
-        properties: { action: { type: 'string', enum: ['usage', 'compact'] }, chat: { type: 'string', description: 'Chat id or title (default: this one).' } },
+        properties: {
+          action: { type: 'string', enum: ['usage', 'compact', 'limits'] },
+          chat: { type: 'string', description: 'Chat id or title (default: this one).' },
+          context_length: { type: ['number', 'string'], description: 'limits: context tokens (e.g. 32768, 65536) or "auto".' },
+          max_tokens: { type: ['number', 'string'], description: 'limits: longest reply in tokens (e.g. 8192) or "auto".' }
+        },
         required: ['action']
       }
     },
@@ -238,18 +243,47 @@ export const tools: AppTool[] = [
         const r = await compactChat(c.id)
         return r.ok ? ok({ chat: c.title, ...(r.folded ? { folded_messages: r.folded } : {}), ...(r.error ? { note: r.error } : {}) }) : fail(r.error ?? 'Couldn’t compact.')
       }
+      const llm = c.llm ?? defaultLlm()
+      const limits = (): Record<string, unknown> => {
+        const t = chatTokens(llm)
+        const window = contextLimit(llm)
+        return {
+          context_length: contextLoads(llm) ? (t?.contextLength ? sizeLabel(t.contextLength) : `auto (as needed, up to ${window ? sizeLabel(window) : '128k'})`) : `${window ? sizeLabel(window) : 'unknown'} (set by the provider)`,
+          max_tokens: t?.maxTokens ? sizeLabel(t.maxTokens) : `auto (${sizeLabel(CHAT_REPLY)} in chat, ${formatTokens(VOICE_REPLY)} spoken)`
+        }
+      }
+      if (str(args.action) === 'limits') {
+        if (!llm) return fail('This chat has no text model.')
+        const tokens = (v: unknown, min: number, max: number): number | null | undefined => {
+          if (v === undefined || v === null || v === '') return undefined
+          const s = String(v).trim()
+          if (/^(auto|default|reset)$/i.test(s)) return null
+          // "8k" = 8192, "1M" = 1048576 (as model sizes are counted).
+          const m = /^([\d.]+)\s*([km])?$/i.exec(s)
+          const n = m ? Math.round(Number(m[1]) * (m[2]?.toLowerCase() === 'k' ? 1024 : m[2] ? 1_048_576 : 1)) : NaN
+          return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : undefined
+        }
+        const contextLength = tokens(args.context_length, 2048, modelMaxContext(llm) ?? 1_048_576)
+        const maxTokens = tokens(args.max_tokens, 256, 131_072)
+        if (contextLength === undefined && maxTokens === undefined) return ok({ chat: c.title, model: llm.model, ...limits() })
+        if (contextLength !== undefined && !contextLoads(llm)) return fail(`${llm.model}’s context window is set by its provider — only max_tokens can change.`)
+        await setChatTokens(llm, { ...(contextLength !== undefined ? { contextLength } : {}), ...(maxTokens !== undefined ? { maxTokens } : {}) })
+        return ok({ chat: c.title, model: llm.model, ...limits(), note: 'Applies to every chat and voice chat on this model from the next reply.' })
+      }
       const u = c.usage
       const effort = requestEffort(c, c.llm, false)
-      if (!u) return ok({ chat: c.title, usage: 'none yet — the chat hasn’t made a request', ...(effort ? { effort: effortLabel(effort) } : {}) })
+      if (!u) return ok({ chat: c.title, usage: 'none yet — the chat hasn’t made a request', ...limits(), ...(effort ? { effort: effortLabel(effort) } : {}) })
       const used = usedTokens(u)
-      const at = u.autoCompactAt ?? (u.limit ? Math.round(u.limit * (useSettings.getState().settings?.agents?.autoCompact ?? AUTO_COMPACT)) : undefined)
+      const live = { ...u, limit: contextLimit(llm) ?? u.limit }
+      const left = u.autoCompactAt !== undefined ? u.autoCompactAt - used : untilCompact(live, autoCompactAt(), live.limit ? replyRoom(live.limit, replyTokens(llm)) : undefined)
       return ok({
         chat: c.title,
-        context: contextLine(u),
+        context: contextLine(live),
         used,
-        ...(u.limit ? { limit: u.limit } : {}),
+        ...(live.limit ? { limit: live.limit } : {}),
         parts: Object.fromEntries(Object.entries(u.parts ?? {}).map(([k, v]) => [k, formatTokens(v ?? 0)])),
-        ...(at ? { until_auto_compact: formatTokens(Math.max(0, at - used)) } : { auto_compact: 'off' }),
+        ...(left !== undefined ? { until_auto_compact: formatTokens(Math.max(0, left)) } : { auto_compact: 'off' }),
+        ...limits(),
         counted: u.exact ? 'exact (the model’s tokenizer)' : u.reported ? 'reported by the provider' : 'estimated',
         ...(effort ? { effort: effortLabel(effort) } : {}),
         ...(u.rateLimits ? { rate_limits: u.rateLimits } : {})

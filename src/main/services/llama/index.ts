@@ -27,7 +27,7 @@ import { gpuStats } from '../../cluster/hardware'
 import { HF_ORIGIN, hfToken } from '../models/hf'
 import { startHubFile } from '../models/downloads'
 import { modelsHome } from '../models/home'
-import { ggufMeta, peekGgufMeta } from './gguf'
+import { ggufMeta, peekGgufMeta, type GgufMeta } from './gguf'
 import { llamaHardware, setLlamaCpuFeatures } from './hardware'
 import {
   checkLlamaUpdates,
@@ -370,8 +370,23 @@ function modelInfos(): LlmModelInfo[] {
   return ordered.map((e) => {
     const meta = peekGgufMeta(e.path)
     const vision = !!mmprojFor(e.path)
-    return { id: e.id, name: e.name, contextLength: meta?.trainedCtx ?? cfg.ctx, description: `${fmtGb(e.size)} · ${e.where}${meta?.sizeLabel ? ` · ${meta.sizeLabel}` : ''}${vision ? ' · vision' : ''}`, ...(vision ? { vision } : {}) }
+    return { id: e.id, name: e.name, contextLength: meta?.trainedCtx ?? cfg.ctx, description: `${fmtGb(e.size)} · ${e.where}${meta?.sizeLabel ? ` · ${meta.sizeLabel}` : ''}${vision ? ' · vision' : ''}`, ...(vision ? { vision } : {}), ...thinkingOf(meta) }
   })
+}
+
+/** Whether a GGUF thinks, from its chat template (unknown until its header has been read). */
+function thinkingOf(meta: GgufMeta | null | undefined): Pick<LlmModelInfo, 'thinks' | 'reasoning'> {
+  if (!meta) return {}
+  if (!meta.thinking) return { thinks: false }
+  return { thinks: true, reasoning: { options: meta.thinking === 'always' ? ['on'] : ['off', 'on'] } }
+}
+
+/** One model's entry with its header read now (a request needs to know whether it thinks). */
+export function llamaModelInfo(id: string): LlmModelInfo | undefined {
+  const e = resolveModel(id)
+  if (!e) return undefined
+  ggufMeta(e.path)
+  return modelInfos().find((m) => m.id === e.id)
 }
 
 // Read GGUF headers in the background (a few ms each), then refresh the connector's model list.

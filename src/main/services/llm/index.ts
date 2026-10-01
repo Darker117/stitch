@@ -10,7 +10,7 @@ import { listOpenAiModels, streamOpenAi } from './openai'
 import { lmStudioLoad, lmStudioLoadState, lmStudioUnloadModel, prepareLmStudio } from './lmstudio'
 import { ThinkSplitter, type ThinkSink } from './think'
 import { continuationRequest, llamaContinue, ThinkCounter } from './budget'
-import { llamaModels, llamaReady, llamaState } from '../llama'
+import { llamaModelInfo, llamaModels, llamaReady, llamaState } from '../llama'
 
 const active = new Map<string, AbortController>()
 
@@ -30,7 +30,7 @@ export async function runLlm(req: LlmRequest, sink: ThinkSink, signal: AbortSign
   // Thinking effort: the level this model has (or none — it doesn't think), and a budget for on / off models.
   let budget: number | undefined
   if (req.effort) {
-    const info = (c.kind === 'llamacpp' ? llamaModels() : c.models)?.find((m) => m.id === req.model) ?? { id: req.model }
+    const info = (c.kind === 'llamacpp' ? llamaModelInfo(req.model) : c.models?.find((m) => m.id === req.model)) ?? { id: req.model }
     const sup = effortSupport(c.kind, info)
     const effort = effectiveEffort(sup, req.effort)
     req = { ...req, effort }

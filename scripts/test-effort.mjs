@@ -18,7 +18,8 @@ const STUBS = {
   store: `export const db = (name) => ({ get: (id) => (globalThis.__db[name] ?? {})[id], list: () => Object.values(globalThis.__db[name] ?? {}), put: () => {}, patch: () => {} })`,
   settings: `export const getSecret = () => undefined; export const getSettings = () => ({})`,
   ipc: `export const emit = () => {}; export const handle = () => {}`,
-  llama: `export const llamaModels = () => []; export const llamaReady = async () => {}; export const llamaState = () => globalThis.__llama ?? { state: 'stopped' }`
+  // `llamaModelInfo` = what the GGUF header says (`__llamaInfo[id]`); unset = not read, so the name decides.
+  llama: `export const llamaModels = () => []; export const llamaModelInfo = (id) => (globalThis.__llamaInfo ?? {})[id]; export const llamaReady = async () => {}; export const llamaState = () => globalThis.__llama ?? { state: 'stopped' }`
 }
 await build({
   stdin: { contents: `export { runLlm } from './src/main/services/llm/index.ts'; export { continuedPrompt } from './src/main/services/llm/budget.ts'`, resolveDir: root, loader: 'ts' },
@@ -142,7 +143,7 @@ globalThis.__db = {
       conn('or', 'openrouter', [{ id: 'anthropic/claude-sonnet-4.5', reasoning: { options: ['off', 'on'] } }]),
       conn('gm', 'gemini', [{ id: 'gemini-2.5-flash' }]),
       conn('lms', 'lmstudio', [{ id: 'qwen3-4b', reasoning: { options: ['off', 'on'] } }, { id: 'openai/gpt-oss-20b', reasoning: { options: ['low', 'medium', 'high'] } }]),
-      conn('gen', 'openai-compatible', [{ id: 'local-model' }]),
+      conn('gen', 'openai-compatible', [{ id: 'local-model' }, { id: 'qwen3-8b' }]),
       conn('lc', 'llamacpp', [], `${base}/v1`),
       conn('an', 'anthropic', [{ id: 'claude-opus-4-8' }, { id: 'claude-opus-5-5' }, { id: 'claude-sonnet-5-5' }, { id: 'claude-haiku-4-5' }, { id: 'claude-sonnet-4-6' }], base),
       conn('ol', 'ollama', [{ id: 'qwen3:8b', reasoning: { options: ['off', 'on'] } }, { id: 'gpt-oss:20b', reasoning: { options: ['off', 'on'] } }], base)
@@ -222,7 +223,9 @@ check('…each within 10% of its budget (1024 / 4096 / 12288)', Math.abs(budgets
   check('llama.cpp off → chat_template_kwargs.enable_thinking false', firstBody(off, '/chat/completions').chat_template_kwargs?.enable_thinking === false)
   const oss = await run('lc', 'gpt-oss-20b', 'medium')
   check('llama.cpp gpt-oss medium → chat_template_kwargs.reasoning_effort "medium"', firstBody(oss, '/chat/completions').chat_template_kwargs?.reasoning_effort === 'medium')
-  // A GGUF whose file name doesn't say what it is: the loaded template decides (`/props` chat_template).
+  // A GGUF whose file name doesn't say what it is: its header says it thinks (`thinks`), the loaded template decides
+  // how to continue (`/props` chat_template).
+  globalThis.__llamaInfo = { 'Ternary-Bonsai-4B-F16.gguf': { id: 'Ternary-Bonsai-4B-F16.gguf', thinks: true, reasoning: { options: ['off', 'on'] } }, 'plain-model.gguf': { id: 'plain-model.gguf', thinks: false } }
   globalThis.__template = '{%- if enable_thinking %}<think>{% endif %} … </think>'
   const named = await run('lc', 'Ternary-Bonsai-4B-F16.gguf', 'low')
   check('llama.cpp, unnamed GGUF whose template has </think> → exact continuation', !!named.reqs.find((x) => x.url === '/completion') && named.res.text === 'Exact continuation.', named.res.text)
@@ -230,14 +233,18 @@ check('…each within 10% of its budget (1024 / 4096 / 12288)', Math.abs(budgets
   const other = await run('lc', 'gemma-4-e4b.gguf', 'low')
   check('…template without </think> → generic continuation (thinking off + notes), never a stray </think>', !other.reqs.find((x) => x.url === '/completion') && other.res.text.includes('after the budget'), other.res.text)
   delete globalThis.__template
+  const plain = await run('lc', 'plain-model.gguf', 'high')
+  check('llama.cpp GGUF whose template doesn’t think → no effort at all (no chat_template_kwargs, no budget cut)', !('chat_template_kwargs' in firstBody(plain, '/chat/completions')) && !plain.res.forced && plain.reqs.filter((x) => x.url.endsWith('/chat/completions')).length === 1, JSON.stringify(firstBody(plain, '/chat/completions')).slice(0, 200))
   const A = '<|im_start|>assistant\n'
   check('continuedPrompt: template that opened <think> → thinking + </think>', continuedPrompt(`${A}<think>\n`, ' a b ') === `${A}<think>\na b\n</think>\n\n`)
   check('…template that closed an empty think block → replaced, never two blocks', continuedPrompt(`${A}<think>\n\n</think>\n\n`, 'a b') === `${A}<think>\na b\n</think>\n\n`)
   check('…plain template → <think> opened for the thinking', continuedPrompt(A, 'a b') === `${A}<think>\na b\n</think>\n\n`)
 }
 {
-  const r = await run('gen', 'local-model', 'low')
-  check('generic OpenAI-compatible low: budget-forced too (generic continuation)', r.res.forced === true && Math.abs(tokens(r) - 1024) < 103)
+  const r = await run('gen', 'qwen3-8b', 'low')
+  check('generic OpenAI-compatible thinking model (by name) low: budget-forced too (generic continuation)', r.res.forced === true && Math.abs(tokens(r) - 1024) < 103)
+  const n = await run('gen', 'local-model', 'low')
+  check('generic OpenAI-compatible model not known to think → no effort, no cut', !n.res.forced && !('chat_template_kwargs' in firstBody(n, '/chat/completions')))
 }
 
 // ─── Anthropic ───────────────────────────────────────────────────────────────

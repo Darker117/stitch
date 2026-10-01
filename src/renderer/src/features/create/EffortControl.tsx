@@ -1,27 +1,159 @@
 // The composer's thinking effort: a pill with the level's name that opens a popover — "Effort  <Level>" with help,
-// Faster … Smarter, a wide slider whose filled part is a twinkling halftone (dots in the accent colours, a shimmer
-// sweeping across; transform / opacity only) with a white knob, and "Recommended" under the model's recommended stop.
-// Levels and what they do per model come from `@shared/llm-params` (effortSupport); the chat keeps its choice
-// (`Chat.effort`). Reusable wherever a model is picked (`EffortPanel`).
-import { forwardRef, useEffect, useRef, useState, type ReactNode } from 'react'
-import { motion } from 'motion/react'
+// Faster … Smarter, a wide slider (stops as dots, the recommended one a bar with "Recommended" under it, a white
+// knob; the levels below Max a soft fill up to the knob) — and Max lights up the way the user's reference does: a
+// halftone of square dots grows out of the knob to the left, its front dithered, each dot fading in grey and warming
+// to the accent, brightest near the knob and dimmer towards Faster, dots twinkling at random (`MaxHalftone`, a canvas
+// drawn per frame while it's on screen; replays whenever the slider shows Max). Levels and what they do per model
+// come from `@shared/llm-params` (effortSupport); the chat keeps its choice (`Chat.effort`). Reusable wherever a model
+// is picked (`EffortPanel`).
+import { forwardRef, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
 import { Brain, ChevronDown, HelpCircle } from 'lucide-react'
 import { EFFORT_LEVELS, effortLabel, type EffortSupport, type ThinkingEffort } from '@shared/llm-params'
 import { cn } from '@/lib/utils'
 import { spring, springSnappy } from '@/lib/motion'
 import { Popover, Tooltip } from '@/components/ui/overlay'
 
-const STYLE = `
-@keyframes stitch-effort-twinkle { 0%, 100% { opacity: .25 } 50% { opacity: 1 } }
-@keyframes stitch-effort-shimmer { from { transform: translateX(-100%) } to { transform: translateX(260%) } }
-.stitch-effort-dots { background-image: linear-gradient(90deg, var(--accent-2), var(--accent)); -webkit-mask: radial-gradient(circle, #000 1.15px, transparent 1.6px) 0 0 / 6px 6px; mask: radial-gradient(circle, #000 1.15px, transparent 1.6px) 0 0 / 6px 6px; }
-.stitch-effort-dots.b { -webkit-mask-position: 3px 3px; mask-position: 3px 3px; animation: stitch-effort-twinkle 1.9s ease-in-out infinite; }
-.stitch-effort-dots.c { -webkit-mask-position: 1.5px 4.5px; mask-position: 1.5px 4.5px; animation: stitch-effort-twinkle 2.7s ease-in-out .8s infinite; }
-.stitch-effort-shine { background: linear-gradient(90deg, transparent, rgb(255 255 255 / .35), transparent); animation: stitch-effort-shimmer 2.4s cubic-bezier(.4,0,.2,1) infinite; }
-@media (prefers-reduced-motion: reduce) { .stitch-effort-dots.b, .stitch-effort-dots.c, .stitch-effort-shine { animation: none } }
-`
+// ─── Max: the halftone ───────────────────────────────────────────────────────
 
-/** The slider: levels as stops, the filled part a twinkling halftone, a white knob. */
+/** Grid pitch and dot size (CSS px), as in the reference: 2 px square dots every 4 px. */
+const PITCH = 4
+const DOT = 2.2
+/** How the front travels: share of the track reached after t seconds = 1 − e^(−t/τ) (reference: ¼ at 0.4 s, ½ at 0.8 s, ¾ at 1.6 s). */
+const TAU = 1.15
+/** How ragged the front is (px of random lead / lag per dot). */
+const DITHER = 26
+
+/** A CSS colour (custom properties, color-mix, oklch…) as RGB, read back from a 1×1 canvas. */
+function rgbOf(css: string, fallback: [number, number, number]): [number, number, number] {
+  try {
+    const c = document.createElement('canvas')
+    c.width = c.height = 1
+    const x = c.getContext('2d', { willReadFrequently: true })
+    if (!x || !css) return fallback
+    x.fillStyle = '#000'
+    x.fillStyle = css
+    x.fillRect(0, 0, 1, 1)
+    const d = x.getImageData(0, 0, 1, 1).data
+    return d[3] ? [d[0], d[1], d[2]] : fallback
+  } catch {
+    return fallback
+  }
+}
+
+/** Seeded random (stable per dot, so a re-render doesn't reshuffle the grid). */
+function rand(i: number): number {
+  const s = Math.sin(i * 12.9898 + 78.233) * 43758.5453
+  return s - Math.floor(s)
+}
+
+/**
+ * The Max fill: a canvas over the whole track. From the moment it mounts, dots appear from the knob (`originX`) to the
+ * left; each fades in grey and warms to the accent; the settled intensity falls off with the distance from the knob;
+ * about a third of the dots twinkle now and then (brighter, a touch bigger). Reduced motion: the settled grid, still.
+ */
+function MaxHalftone({ originX }: { originX: number }): React.JSX.Element {
+  const ref = useRef<HTMLCanvasElement>(null)
+  const origin = useRef(originX)
+  origin.current = originX
+  useLayoutEffect(() => {
+    const canvas = ref.current
+    const ctx = canvas?.getContext('2d')
+    if (!canvas || !ctx) return
+    const styles = getComputedStyle(canvas)
+    const accent = rgbOf(styles.getPropertyValue('--accent').trim(), [150, 130, 220])
+    const accent2 = rgbOf(styles.getPropertyValue('--accent-2').trim(), accent)
+    const grey = rgbOf(styles.getPropertyValue('--fg-3').trim(), [120, 120, 130])
+    const still = matchMedia('(prefers-reduced-motion: reduce)').matches
+    const t0 = performance.now()
+    let raf = 0
+    let w = 0
+    let h = 0
+    const size = (): void => {
+      const dpr = window.devicePixelRatio || 1
+      w = canvas.clientWidth
+      h = canvas.clientHeight
+      canvas.width = Math.round(w * dpr)
+      canvas.height = Math.round(h * dpr)
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    }
+    size()
+    const mix =(a: [number, number, number], b: [number, number, number], f: number): [number, number, number] => [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f]
+    const draw = (now: number): void => {
+      const t = still ? 60 : (now - t0) / 1000
+      ctx.clearRect(0, 0, w, h)
+      const cols = Math.ceil(w / PITCH)
+      const rows = Math.max(1, Math.floor(h / PITCH))
+      const y0 = (h - rows * PITCH) / 2 + (PITCH - DOT) / 2
+      const ox = origin.current
+      const span = Math.max(1, ox)
+      // The front's final reach (px from the knob), past the far end so the dithered edge clears it.
+      const R = span + DITHER
+      for (let c = 0; c < cols; c++) {
+        const x = c * PITCH + (PITCH - DOT) / 2
+        const dx = ox - (x + DOT / 2)
+        if (dx < -PITCH) continue
+        const share = Math.min(1, Math.max(0, dx / span))
+        // Settled intensity: full near the knob, easing down to dim towards Faster.
+        const settled = 0.16 + 0.84 * (1 - smooth(0.3, 1, share))
+        for (let r = 0; r < rows; r++) {
+          const i = c * 31 + r * 7919
+          // When the front (R·(1 − e^(−t/τ)) from the knob) reaches this dot — a little early or late at random: the dither.
+          const arrive = Math.max(0, dx) + (rand(i) - 0.5) * DITHER
+          const at = arrive <= 0 ? 0 : -TAU * Math.log(1 - Math.min(0.999, arrive / R))
+          if (t <= at) continue
+          const age = Math.min(4, t - at)
+          const fade = Math.min(1, age / 0.35)
+          // Grey when it appears, warming to the accent (the far, dim end stays greyer); a little muted, as the reference.
+          const warm = Math.min(1, age / 0.9) * (0.2 + 0.65 * settled)
+          let rgb = mix(grey, mix(accent2, accent, 0.35 + 0.65 * (1 - share)), warm)
+          let alpha = fade * settled * 0.82
+          let grow = 0
+          // Twinkles: about a quarter of the dots, each on its own slow period — short, soft, brighter bumps.
+          if (!still && rand(i + 3) < 0.26) {
+            const period = 2.4 + rand(i + 5) * 3.6
+            const bump = Math.pow(Math.max(0, Math.sin(((t + rand(i + 7) * period) / period) * Math.PI * 2)), 26) * fade
+            if (bump > 0.01) {
+              rgb = mix(rgb, [255, 255, 255], 0.38 * bump)
+              alpha = Math.min(1, alpha + bump * 0.6)
+              grow = bump * 1.1
+            }
+          }
+          const y = y0 + r * PITCH
+          // A faint wash in the dot's cell: the fill reads as a tinted haze with a grid in it, not dots on black.
+          ctx.fillStyle = `rgba(${rgb[0] | 0},${rgb[1] | 0},${rgb[2] | 0},${(alpha * 0.16).toFixed(3)})`
+          ctx.fillRect(x - (PITCH - DOT) / 2, y - (PITCH - DOT) / 2, PITCH, PITCH)
+          ctx.fillStyle = `rgba(${rgb[0] | 0},${rgb[1] | 0},${rgb[2] | 0},${alpha.toFixed(3)})`
+          ctx.beginPath()
+          ctx.roundRect(x - grow / 2, y - grow / 2, DOT + grow, DOT + grow, 0.6 + grow / 3)
+          ctx.fill()
+        }
+      }
+      if (!still) raf = requestAnimationFrame(draw)
+    }
+    // A resize clears the canvas: the still grid is drawn again (the animated one is redrawn every frame anyway).
+    const ro = new ResizeObserver(() => {
+      size()
+      if (still) draw(performance.now())
+    })
+    ro.observe(canvas)
+    raf = requestAnimationFrame(draw)
+    return () => {
+      cancelAnimationFrame(raf)
+      ro.disconnect()
+    }
+  }, [])
+  return <canvas ref={ref} aria-hidden className="pointer-events-none absolute inset-0 size-full" />
+}
+
+function smooth(a: number, b: number, x: number): number {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)))
+  return t * t * (3 - 2 * t)
+}
+
+// ─── The slider ──────────────────────────────────────────────────────────────
+
+/** Levels as stops (the recommended one a bar), a soft fill up to the knob below Max, the halftone at Max, a white knob. */
 function EffortSlider({ levels, value, recommended, onChange }: { levels: ThinkingEffort[]; value: ThinkingEffort; recommended: ThinkingEffort; onChange: (e: ThinkingEffort) => void }): React.JSX.Element {
   const track = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
@@ -38,7 +170,12 @@ function EffortSlider({ levels, value, recommended, onChange }: { levels: Thinki
   const at = (i: number): number => i / n
   const index = Math.max(0, levels.indexOf(value))
   const p = at(index)
-  const KNOB = 18
+  const KNOB = 17
+  const INSET = 3
+  const max = value === 'max'
+  /** Left edge of the knob at stop i. */
+  const stopX = (i: number): number => INSET + at(i) * Math.max(0, width - KNOB - 2 * INSET)
+  const knobX = stopX(index)
   const pick = (clientX: number): void => {
     const el = track.current
     if (!el) return
@@ -77,27 +214,37 @@ function EffortSlider({ levels, value, recommended, onChange }: { levels: Thinki
         }}
         className="milled relative h-7 cursor-pointer touch-none rounded-full outline-none focus-visible:shadow-[var(--milled-shadow),var(--glow-ring)] max-md:h-9"
       >
-        {/* The filled part: a full-width halftone revealed up to the knob by two opposite translations. */}
         <div className="absolute inset-0 overflow-hidden rounded-full">
-          <motion.div className="absolute inset-0 overflow-hidden" initial={false} animate={{ x: -(1 - p) * width }} transition={spring}>
-            <motion.div className="absolute inset-0" initial={false} animate={{ x: (1 - p) * width }} transition={spring}>
-              <div className="stitch-effort-dots absolute inset-0 opacity-70" />
-              <div className="stitch-effort-dots b absolute inset-0" />
-              <div className="stitch-effort-dots c absolute inset-0" />
-              <div className="stitch-effort-shine absolute inset-y-0 left-0 w-1/3" />
-            </motion.div>
-          </motion.div>
+          {/* Below Max: a soft fill up to the knob (a clip, so it glides). */}
+          <motion.div
+            className="absolute inset-0 bg-[linear-gradient(90deg,color-mix(in_oklab,var(--accent-2)_16%,transparent),color-mix(in_oklab,var(--accent)_34%,transparent))]"
+            initial={false}
+            animate={{ clipPath: `inset(0 ${Math.max(0, 100 - ((knobX + KNOB) / Math.max(1, width)) * 100).toFixed(2)}% 0 0 round 999px)`, opacity: max ? 0 : 1 }}
+            transition={spring}
+          />
+          {/* Max: the halftone grows out of the knob (replays each time Max shows). */}
+          <AnimatePresence>
+            {max && width > 0 && (
+              <motion.div key="max" className="absolute inset-0" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.25 }}>
+                <MaxHalftone originX={stopX(index) + KNOB / 2} />
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
-        {/* Stops */}
-        {levels.map((l, i) => (
-          <span key={l} className={cn('absolute top-1/2 size-1 -translate-y-1/2 rounded-full', i <= index ? 'bg-white/70' : 'bg-fg-3/50')} style={{ left: at(i) * Math.max(0, width - KNOB) + KNOB / 2 - 2 }} />
-        ))}
-        {/* Knob */}
+        {/* Stops — the recommended one a bar */}
+        {levels.map((l, i) =>
+          i === rec ? (
+            <span key={l} className={cn('absolute top-1/2 h-2.5 w-0.5 -translate-y-1/2 rounded-full', i < index && !max ? 'bg-white/75' : 'bg-fg-3/80')} style={{ left: stopX(i) + KNOB / 2 - 1 }} />
+          ) : (
+            <span key={l} className={cn('absolute top-1/2 size-[3px] -translate-y-1/2 rounded-[1px]', i < index && !max ? 'bg-white/70' : 'bg-fg-3/70')} style={{ left: stopX(i) + KNOB / 2 - 1.5 }} />
+          )
+        )}
+        {/* Knob: a white rounded tile */}
         <motion.span
-          className="absolute top-1/2 left-0 grid -translate-y-1/2 place-items-center rounded-full bg-white shadow-[0_2px_8px_rgb(0_0_0/0.45),0_0_0_3px_color-mix(in_oklab,var(--accent)_25%,transparent)]"
-          style={{ width: KNOB, height: KNOB }}
+          className="absolute top-[3px] bottom-[3px] left-0 rounded-[7px] bg-white shadow-[0_1px_6px_rgb(0_0_0/0.45)]"
+          style={{ width: KNOB }}
           initial={false}
-          animate={{ x: Math.max(0, p * (width - KNOB)) }}
+          animate={{ x: knobX }}
           transition={springSnappy}
         />
       </div>
@@ -106,7 +253,7 @@ function EffortSlider({ levels, value, recommended, onChange }: { levels: Thinki
         {rec >= 0 && (
           <span
             className={cn('absolute text-[10.5px] font-medium whitespace-nowrap', rec === index ? 'text-accent' : 'text-fg-3')}
-            style={{ left: at(rec) * Math.max(0, width - KNOB) + KNOB / 2, transform: `translateX(${rec === 0 ? '-10%' : rec === levels.length - 1 ? '-90%' : '-50%'})` }}
+            style={{ left: stopX(rec) + KNOB / 2, transform: `translateX(${rec === 0 ? '-10%' : rec === levels.length - 1 ? '-90%' : '-50%'})` }}
           >
             Recommended
           </span>
@@ -122,7 +269,6 @@ export function EffortPanel({ value, support, onChange, note }: { value: Thinkin
   const how = support.how === 'budget' ? 'This model only switches thinking on or off — Stitch stops its thinking at each level’s budget, so lower levels really think less.' : 'Sent to the model as its own thinking setting.'
   return (
     <div className="w-[340px] max-w-full p-2.5 max-md:w-[calc(100vw-40px)]">
-      <style>{STYLE}</style>
       <div className="flex items-center gap-2 pb-2">
         <span className="text-[13px] font-semibold">Effort</span>
         <span className="text-[13px] font-semibold text-accent drop-shadow-[0_0_6px_var(--glow-soft)]">{effortLabel(value)}</span>

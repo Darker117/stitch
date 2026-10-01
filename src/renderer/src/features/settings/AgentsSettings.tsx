@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router'
 import { ArrowUpRight, Play, Square } from 'lucide-react'
 import type { HarnessId, HarnessStatus } from '@shared/agents'
+import { AUTO_COMPACT } from '@shared/context'
 import { errorText, invoke } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { SwitchRow } from '@/components/ui/controls'
@@ -136,11 +137,15 @@ export function AgentsSettings(): React.JSX.Element {
         />
       </Field>
 
-      <Field label="Compact long chats" help="When a chat’s context gets this full, its model folds the older turns into a summary before the next reply (the recent turns stay word for word). The ring next to the composer shows how full it is.">
+      <Field label="Compact long chats" help="When a chat’s context fills up, its model folds the older turns into a summary before the next reply (the recent turns stay word for word). The ring next to the composer shows how full it is — its popover also sets each model’s context length and longest reply.">
         <Select
-          value={String(settings.agents?.autoCompact ?? 0.85)}
+          value={String(settings.agents?.autoCompact ?? AUTO_COMPACT)}
           onChange={(v) => set({ autoCompact: Number(v) })}
-          options={[{ value: '0', label: 'Never (only when I ask)' }, ...[0.7, 0.8, 0.85, 0.9, 0.95].map((n) => ({ value: String(n), label: `At ${Math.round(n * 100)}% full${n === 0.85 ? ' (default)' : ''}` }))]}
+          options={[
+            { value: '1', label: 'When it’s full (default)' },
+            ...[0.95, 0.9, 0.85, 0.8, 0.7].map((n) => ({ value: String(n), label: `At ${Math.round(n * 100)}% full` })),
+            { value: '0', label: 'Never (only when I ask)' }
+          ]}
           className="max-w-[260px] max-md:max-w-none"
         />
       </Field>

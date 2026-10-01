@@ -1,7 +1,8 @@
 // Compacting a chat: the older part of the conversation is summarised by the chat's own model into one marked message
 // (`ChatMessage.compaction`, shown as an expandable card); models then read that summary instead of the messages before
 // it, which stay in the chat for the user. The recent turns stay word for word. Stitch's loop compacts by itself
-// before a request when the context passes the threshold (`agents.autoCompact`, default 85%); the Compact button,
+// before a request when the context passes the threshold (`agents.autoCompact`, default: when it's full — the next
+// reply wouldn't fit any more); the Compact button,
 // app tool and harness chats call `compactChat` (a harness chat then starts a fresh session from the summary).
 import { nanoid } from 'nanoid'
 import { estimateTokens } from '@shared/context'
@@ -9,7 +10,7 @@ import type { Chat, ChatMessage, ID } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { defaultLlm, type LlmChoice } from '@/lib/llm'
 import { db } from '@/stores/db'
-import { contextLimit } from './context'
+import { contextLimit, requestTokens } from './context'
 
 /** Turns kept word for word (counted in user messages). */
 const KEEP_TURNS = 2
@@ -47,11 +48,14 @@ export async function summarize(messages: ChatMessage[], llm: LlmChoice, earlier
   const budget = Math.max(8000, Math.floor((limit ?? 32768) * 0.5 * 3.6))
   let body = messages.map(line).join('\n\n')
   if (body.length > budget) body = `…${body.slice(-budget)}`
+  const content = `${earlier ? `Summary so far:\n${earlier}\n\nWhat happened next:\n` : ''}${body}\n\nWrite the summary now.`
+  const { contextLength } = requestTokens(llm, estimateTokens(SYSTEM + content))
   const r = await invoke('llm:complete', {
     connectorId: llm.connectorId,
     model: llm.model,
     system: SYSTEM,
-    messages: [{ role: 'user', content: `${earlier ? `Summary so far:\n${earlier}\n\nWhat happened next:\n` : ''}${body}\n\nWrite the summary now.` }],
+    messages: [{ role: 'user', content }],
+    ...(contextLength ? { contextLength } : {}),
     maxTokens: 1500,
     temperature: 0.2,
     effort: 'off'
@@ -67,7 +71,7 @@ export async function compactMessages(chat: Chat, llm: LlmChoice, opts: { auto?:
   if (!plan) return null
   const earlier = plan.from > 0 ? chat.messages[plan.from - 1].content : undefined
   const folded = chat.messages.slice(plan.from, plan.cut)
-  const limit = await contextLimit(llm)
+  const limit = contextLimit(llm)
   const summary = await summarize(folded, llm, earlier, limit)
   const before = chat.usage ? chat.usage.input + chat.usage.output : folded.reduce((n, m) => n + estimateTokens(m.content), 0)
   const marker: ChatMessage = {

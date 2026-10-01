@@ -343,11 +343,36 @@ export const CLAUDE_BUDGET = /claude-3-7|claude-(opus|sonnet|haiku)-4-[0-5]\b|cl
 const OPENAI_REASONING = /^(o\d|gpt-5|gpt-oss)/i
 const GEMINI_THINKING = /gemini-(2\.5|3|[4-9])/i
 
-/** What a model does with the effort scale. */
-export function effortSupport(kind: LlmKind, model?: Pick<LlmModelInfo, 'id' | 'reasoning'>): EffortSupport {
+/** Open models that think, by name — for servers that don't say (a generic OpenAI-compatible server, a GGUF whose header isn't read yet). */
+const THINKS_BY_NAME = /thinking|thinker|reason(ing|er)|(^|[-_/.\s])r1([-_.\s]|$)|qwq|gpt-oss|magistral|deepseek-v3\.[1-9]|deepseek-v[4-9]|glm-4\.[5-9]|glm-[5-9]|kimi-k2-thinking|seed-oss|exaone-deep|hermes-4|gemma-?4/i
+
+export function thinksByName(id: string): boolean {
+  // Qwen3 hybrids think; their Instruct / Coder / VL builds don't.
+  return THINKS_BY_NAME.test(id) || (/qwen-?3/i.test(id) && !/instruct|coder|embed|rerank|-vl|omni/i.test(id))
+}
+
+/**
+ * How a chat template thinks (llama.cpp reads it from the GGUF): `levels` = it takes an effort (gpt-oss, newer Qwen),
+ * `toggle` = thinking on / off (`enable_thinking`), `always` = it writes `<think>` blocks it can't skip, undefined = it
+ * doesn't think — including templates that pre-fill an empty `<think></think>` (Qwen3 Instruct-style builds).
+ */
+export function templateThinking(tpl: string): 'levels' | 'toggle' | 'always' | undefined {
+  if (!tpl) return undefined
+  const levels = /reasoning_effort/.test(tpl)
+  if (/enable_thinking|enable_reasoning|thinking_mode/.test(tpl)) return levels ? 'levels' : 'toggle'
+  if (levels && /<\|channel\|>|<\|start\|>/.test(tpl)) return 'levels'
+  // The reply always starts with an empty thinking block: the model was trained not to think.
+  if (/add_generation_prompt[\s\S]{0,200}<think>(\\n|\s)*<\/think>/.test(tpl)) return undefined
+  if (/<think>|<\|think\|>|\[THINK\]|<\|begin_of_thought\|>/.test(tpl)) return 'always'
+  return undefined
+}
+
+/** What a model does with the effort scale (no levels = it doesn't think: no effort pill, no "Thinking" tag). */
+export function effortSupport(kind: LlmKind, model?: Pick<LlmModelInfo, 'id' | 'reasoning' | 'thinks'>): EffortSupport {
   const id = (model?.id ?? '').toLowerCase()
   const opts = model?.reasoning?.options ?? []
   const levelled = opts.some((o) => o === 'low' || o === 'medium' || o === 'high')
+  if (model?.thinks === false) return NONE
   switch (kind) {
     case 'anthropic':
       if (CLAUDE_ADAPTIVE.test(id)) return { levels: CLAUDE_ALWAYS_THINKS.test(id) ? ['low', 'medium', 'high', 'max'] : ALL, recommended: 'medium', how: 'native' }
@@ -368,9 +393,13 @@ export function effortSupport(kind: LlmKind, model?: Pick<LlmModelInfo, 'id' | '
       if (levelled) return { levels: [...(opts.includes('off') ? (['off'] as const) : []), 'low', 'medium', 'high'], recommended: 'medium', how: 'native' }
       return { levels: opts.includes('off') ? ALL : ['low', 'medium', 'high', 'max'], recommended: 'medium', how: 'budget' }
     case 'llamacpp':
-    case 'openai-compatible':
-      // Stitch can't see a local server's template: levels act through budget forcing (and enable_thinking off).
-      return /gpt-oss/.test(id) ? { levels: ['low', 'medium', 'high'], recommended: 'medium', how: 'native' } : { levels: ALL, recommended: 'medium', how: 'budget' }
+    case 'openai-compatible': {
+      if (/gpt-oss/.test(id)) return { levels: ['low', 'medium', 'high'], recommended: 'medium', how: 'native' }
+      // llama.cpp: the GGUF's chat template says (`thinks`, `reasoning`); a generic server only has the name. Levels act
+      // through budget forcing (and enable_thinking off).
+      if (!(model?.thinks ?? (opts.length > 0 || thinksByName(id)))) return NONE
+      return { levels: opts.length && !opts.includes('off') ? ['low', 'medium', 'high', 'max'] : ALL, recommended: 'medium', how: 'budget' }
+    }
     default:
       return NONE
   }

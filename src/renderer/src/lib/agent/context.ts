@@ -1,7 +1,9 @@
-// A chat's context and thinking: the model's real context window, what the last request held (the provider's usage,
-// split into parts — exact with llama.cpp's tokenizer, else estimated and calibrated to the reported total), and the
-// effort a request runs at. Read by Stitch's loop (`features/create/agent.ts`), subagents and the composer's ring.
-import { AUTO_COMPACT, estimateTokens, IMAGE_TOKENS, knownWindow, type ContextPart } from '@shared/context'
+// A chat's context and thinking: the chat's context window and token limits (per model, `settings.chatModels` — local
+// servers load the context a request needs, up to the chosen length), what the last request held (the provider's usage,
+// split into parts — exact with llama.cpp's tokenizer, else estimated and calibrated to the reported total), when it
+// compacts, and the effort a request runs at. Read by Stitch's loop (`features/create/agent.ts`), subagents, voice chat
+// and the composer's ring.
+import { AUTO_COMPACT, CHAT_REPLY, chatModelKey, chatWindow, compactDue, estimateTokens, IMAGE_TOKENS, knownWindow, loadContext, replyRoom, VOICE_REPLY, type ChatModelTokens, type ContextPart } from '@shared/context'
 import type { LlmMessage, LlmResult, LlmTool } from '@shared/ipc'
 import { effectiveEffort, effortSupport, type EffortSupport, type ThinkingEffort } from '@shared/llm-params'
 import type { Chat, ChatUsage, LlmConnector, LlmModelInfo } from '@shared/types'
@@ -30,29 +32,54 @@ export function requestEffort(chat: Pick<Chat, 'effort'> | undefined, llm: LlmCh
   return effectiveEffort(sup, chat?.effort ?? (voice ? 'off' : undefined))
 }
 
-/** The model's context window: the loaded context on local servers, else what the server lists, else known windows. */
-export async function contextLimit(llm: LlmChoice | undefined): Promise<number | undefined> {
-  if (!llm) return undefined
-  const { conn, model } = modelOf(llm)
-  if (!conn) return undefined
-  switch (conn.kind) {
-    case 'llamacpp': {
-      const st = await invoke('llama:status').catch(() => null)
-      return (st?.state === 'running' && st.modelId === llm.model && st.ctx) || model?.contextLength || useSettings.getState().settings?.llama?.ctx
-    }
-    case 'lmstudio': {
-      const st = await invoke('llm:loadState', conn.id, llm.model).catch(() => null)
-      return (st?.state === 'loaded' && st.contextLength) || model?.contextLength
-    }
-    // Ollama runs at its default context (4096) unless a request asks for more — chats don't.
-    case 'ollama':
-      return Math.min(model?.contextLength ?? 4096, 4096)
-    default:
-      return model?.contextLength ?? knownWindow(llm.model)
-  }
+/** Servers that load a model with the context a request asks for (chats size it: `@shared/context loadContext`). */
+const LOADS = new Set<string>(['llamacpp', 'lmstudio', 'ollama'])
+
+/** Does this chat model's server load it with a context length the user can choose? */
+export function contextLoads(llm: LlmChoice | undefined): boolean {
+  return !!llm && LOADS.has(modelOf(llm).conn?.kind ?? '')
 }
 
-/** The compaction threshold (setting `agents.autoCompact`; 0 = never). */
+/** The user's token limits for this model in chat and voice chat (Auto when unset). */
+export function chatTokens(llm: LlmChoice | undefined): ChatModelTokens | undefined {
+  return llm ? useSettings.getState().settings?.chatModels?.[chatModelKey(llm.connectorId, llm.model)] : undefined
+}
+
+/** Change them (null = back to automatic). */
+export async function setChatTokens(llm: LlmChoice, patch: ChatModelTokens): Promise<void> {
+  await useSettings.getState().update({ chatModels: { [chatModelKey(llm.connectorId, llm.model)]: patch } })
+}
+
+/** The largest context the model itself takes (what its server lists, else known windows). */
+export function modelMaxContext(llm: LlmChoice | undefined): number | undefined {
+  if (!llm) return undefined
+  const { conn, model } = modelOf(llm)
+  return model?.contextLength ?? (conn?.kind === 'ollama' ? 32768 : knownWindow(llm.model))
+}
+
+/**
+ * The chat's context window: the length chosen for this model (local servers load it), else automatic — the model's
+ * maximum up to 128k on local servers (they load as much as the conversation needs), the provider's window elsewhere.
+ */
+export function contextLimit(llm: LlmChoice | undefined): number | undefined {
+  if (!llm) return undefined
+  return chatWindow(contextLoads(llm), modelMaxContext(llm), chatTokens(llm))
+}
+
+/** The longest reply in chat / voice chat (the user's limit, else Auto). */
+export function replyTokens(llm: LlmChoice | undefined, voice?: boolean): number {
+  return chatTokens(llm)?.maxTokens || (voice ? VOICE_REPLY : CHAT_REPLY)
+}
+
+/** Token fields for a chat request that reads about `prompt` tokens: the reply cap and (local servers) the context to load. */
+export function requestTokens(llm: LlmChoice, prompt: number, voice?: boolean): { maxTokens: number; contextLength?: number } {
+  const maxTokens = replyTokens(llm, voice)
+  if (!contextLoads(llm)) return { maxTokens }
+  const contextLength = loadContext(contextLimit(llm), prompt + maxTokens, chatTokens(llm))
+  return { maxTokens, ...(contextLength ? { contextLength } : {}) }
+}
+
+/** The compaction threshold (setting `agents.autoCompact`; 1 = when the context is full, 0 = never). */
 export function autoCompactAt(): number {
   const v = useSettings.getState().settings?.agents?.autoCompact
   return typeof v === 'number' ? v : AUTO_COMPACT
@@ -110,7 +137,7 @@ export async function usageAfter(req: { llm: LlmChoice; system: string; tools?: 
     output,
     ...(reasoning ? { reasoning } : {}),
     ...(res.usage?.cached ? { cached: res.usage.cached } : {}),
-    limit: await contextLimit(req.llm),
+    limit: contextLimit(req.llm),
     reported,
     ...(exact ? { exact: true } : {}),
     parts,
@@ -120,9 +147,15 @@ export async function usageAfter(req: { llm: LlmChoice; system: string; tools?: 
   }
 }
 
-/** Is the chat full enough to compact before its next request? */
-export function needsCompaction(usage: ChatUsage | undefined): boolean {
-  const at = autoCompactAt()
-  if (!usage?.limit || !at) return false
-  return (usage.input + usage.output) / usage.limit >= at
+/** Is the chat full enough to compact before its next request (by default: the next reply wouldn't fit any more)? */
+export function needsCompaction(usage: ChatUsage | undefined, llm?: LlmChoice, voice?: boolean): boolean {
+  if (!usage) return false
+  // The window as it is now (the user may have changed the context length since the last request).
+  const limit = (llm && contextLimit(llm)) || usage.limit
+  return compactDue({ ...usage, limit }, autoCompactAt(), limit ? replyRoom(limit, replyTokens(llm, voice)) : undefined)
+}
+
+/** Tokens for a request's text before it's sent (the prompt the chat is about to read). */
+export function promptEstimate(system: string, tools: LlmTool[] | undefined, messages: LlmMessage[]): number {
+  return estimateTokens(system) + (tools?.length ? estimateTokens(JSON.stringify(tools)) : 0) + messages.reduce((n, m) => n + estimateTokens(m.content) + (m.toolCalls ? estimateTokens(JSON.stringify(m.toolCalls)) : 0) + (m.images?.length ?? 0) * IMAGE_TOKENS, 0)
 }

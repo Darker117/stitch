@@ -10,6 +10,7 @@ import { APPROVAL_MODES, type ApprovalMode } from '@shared/approvals'
 import type { Workspace } from '@shared/agents'
 import type { Chat, ChatUsage, ID, SkillDoc } from '@shared/types'
 import type { EffortSupport, ThinkingEffort } from '@shared/llm-params'
+import type { LlmChoice } from '@/lib/llm'
 import { EffortPill } from './EffortControl'
 import { ContextRing } from './ContextMeter'
 import { cn } from '@/lib/utils'
@@ -117,8 +118,9 @@ export interface TrayProps {
   fileCount?: number
   skills?: Record<ID, boolean>
   onSkills: (next: Record<ID, boolean>) => void
-  /** The model (its name on the right), its thinking effort and the context ring. */
+  /** The model (its name on the right), its thinking effort and the context ring (+ its token limits). */
   modelLabel?: string
+  llm?: LlmChoice
   effort?: ThinkingEffort
   effortSupport?: EffortSupport
   onEffort?: (e: ThinkingEffort) => void
@@ -128,7 +130,7 @@ export interface TrayProps {
   harness?: boolean
 }
 
-export function ComposerTray({ workspaceId, onWorkspace, projectId, onProject, onFiles, fileCount, skills, onSkills, modelLabel, effort, effortSupport, onEffort, usage, onCompact, harness }: TrayProps): React.JSX.Element {
+export function ComposerTray({ workspaceId, onWorkspace, projectId, onProject, onFiles, fileCount, skills, onSkills, modelLabel, llm, effort, effortSupport, onEffort, usage, onCompact, harness }: TrayProps): React.JSX.Element {
   const navigate = useNavigate()
   const workspaces = useCollection('workspaces')
   const projects = useCollection('projects')
@@ -216,7 +218,7 @@ export function ComposerTray({ workspaceId, onWorkspace, projectId, onProject, o
       <span className="min-w-2 flex-1" />
       {modelLabel && <span className="max-w-[160px] shrink-0 truncate px-1 text-[11.5px] text-fg-3 max-md:hidden" title={modelLabel}>{modelLabel}</span>}
       {effortSupport && onEffort && <EffortPill value={effort} support={effortSupport} onChange={onEffort} />}
-      <ContextRing usage={usage} onCompact={onCompact} harness={harness} />
+      <ContextRing usage={usage} llm={llm} onCompact={onCompact} harness={harness} />
       <NewWorkspaceDialog open={!!dialog} mode={dialog ?? 'new'} onClose={() => setDialog(null)} onCreated={(w) => onWorkspace(w.id)} />
     </div>
   )

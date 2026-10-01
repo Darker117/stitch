@@ -233,6 +233,11 @@ html[data-clay='glass'] [style*='--panel-solid:'] {
     outline: none;
     box-shadow: var(--ring);
   }
+  /* Fields you type into show their caret: no ring around a bare one (search bars, inline renames) — the surface it
+     sits in cut it off. Milled fields light up with their own ring (`.milled-field:focus`). */
+  :where(input:not([type='checkbox'], [type='radio'], [type='range'], [type='button'], [type='submit'], [type='color'], [type='file']), textarea, [contenteditable='true']):focus-visible {
+    box-shadow: none;
+  }
   img,
   video {
     -webkit-user-drag: none;

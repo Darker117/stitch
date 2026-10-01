@@ -14,7 +14,7 @@ import type { ThinkingEffort } from '@shared/llm-params'
 import { emit } from '../../ipc'
 import { db } from '../../store'
 import { AcpError, type AcpContent, type AcpPermissionOutcome, type AcpPermissionRequest, type AcpToolCall, type AcpUpdate } from './acp'
-import { presetFor, withPreset } from './dsh'
+import { dshCompactRatio, presetFor, withPreset } from './dsh'
 import { Harness, scratchDir, type SessionInfo } from './harness'
 import { agentsDebug, dropMcpSession, mcpSession, updateMcpSession } from './mcp'
 import { bridgeModelId, onBridgeStream } from './model-bridge'
@@ -593,11 +593,17 @@ function statusOf(s: AcpToolCall['status']): ChatToolCall['status'] | undefined 
 function toolCallOf(u: AcpToolCall, prev?: ChatToolCall): ChatToolCall {
   const title = u.title ?? prev?.harness?.tool ?? prev?.name ?? 'Tool'
   const stitch = STITCH_TOOL.exec(title.trim()) ?? STITCH_TOOL.exec(String((u.rawInput as { tool?: string } | undefined)?.tool ?? ''))
-  const args = (u.rawInput && typeof u.rawInput === 'object' ? u.rawInput : prev?.args ?? {}) as Record<string, unknown>
+  let args = (u.rawInput && typeof u.rawInput === 'object' ? u.rawInput : prev?.args ?? {}) as Record<string, unknown>
   const output = contentText(u.content) || rawText(u.rawOutput) || prev?.harness?.output || prev?.result
   const status = statusOf(u.status) ?? prev?.status ?? 'running'
   if (stitch || prev?.name && !prev.harness) {
-    return { ...(prev ?? {}), id: u.toolCallId, name: stitch?.[1] ?? prev!.name, args, status, ...(output ? { result: output } : {}) }
+    let name = stitch?.[1] ?? prev!.name
+    // A tool reached through the dispatcher (`mcp.ts` stitch_call) shows as the tool it ran.
+    if (name === 'stitch_call' && typeof args.tool === 'string') {
+      name = args.tool.replace(/^mcp__stitch__/, '')
+      args = args.args && typeof args.args === 'object' ? (args.args as Record<string, unknown>) : {}
+    }
+    return { ...(prev ?? {}), id: u.toolCallId, name, args, status, ...(output ? { result: output } : {}) }
   }
   const raw = title.trim()
   const reported = (u.content ?? []).filter((x) => x.type === 'diff' && x.path).map((x) => ({ path: x.path!, oldText: x.oldText ?? undefined, newText: x.newText ?? '' }))
@@ -711,10 +717,11 @@ function onUpdate(turn: Turn, u: AcpUpdate): void {
     case 'usage_update': {
       const x = u as { used?: number; size?: number }
       live({ chatId: turn.chatId, turn: turn.id, type: 'usage', used: x.used, size: x.size })
-      // Kept on the chat (the composer's ring after a reload): dsh compacts by itself at 80% of the window.
+      // Kept on the chat (the composer's ring after a reload): dsh compacts by itself at the threshold its patch got
+      // (`dshCompactRatio`, Settings → Agents).
       if (typeof x.used === 'number') {
         const used = x.used
-        mutate(turn.chatId, (c) => ({ ...c, usage: { input: used, output: 0, ...(x.size ? { limit: x.size, autoCompactAt: Math.round(x.size * 0.8) } : {}), reported: true, model: turn.bridgeModel, at: Date.now() } }))
+        mutate(turn.chatId, (c) => ({ ...c, usage: { input: used, output: 0, ...(x.size ? { limit: x.size, ...(dshCompactRatio() ? { autoCompactAt: Math.round(x.size * dshCompactRatio()!) } : {}) } : {}), reported: true, model: turn.bridgeModel, at: Date.now() } }))
       }
       return
     }
@@ -967,7 +974,9 @@ for (const h of Object.values(harnesses)) {
 // Renders an app tool started through MCP: attach them to that chat's latest matching tool card.
 onRelayResult((ctx, name, r) => {
   const chatId = ctx.chatId
-  if (!chatId || (!r.jobIds?.length && !r.assets?.length)) return
+  // A dsh helper agent's calls have no card in the chat (its renders are in the library / job tray, its steps in the
+  // helper's conversation) — never the main agent's card of the same name.
+  if (!chatId || ctx.helper || (!r.jobIds?.length && !r.assets?.length)) return
   const turn = turns.get(chatId)
   mutate(chatId, (c) => {
     const msgs = [...c.messages]

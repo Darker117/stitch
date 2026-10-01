@@ -2,6 +2,7 @@
 // Only the metadata section is read (a few MB at most, even with a 250k-token vocabulary);
 // tensor data is never touched. Results are cached by path + size + mtime.
 import { closeSync, openSync, readSync, statSync } from 'node:fs'
+import { templateThinking } from '@shared/llm-params'
 
 export interface GgufMeta {
   arch: string
@@ -30,6 +31,8 @@ export interface GgufMeta {
   mlaWidth?: number
   fileType?: number
   sizeLabel?: string
+  /** How its chat template thinks (`@shared/llm-params templateThinking`); unset = it doesn't. */
+  thinking?: 'levels' | 'toggle' | 'always'
 }
 
 const T = { U8: 0, I8: 1, U16: 2, I16: 3, U32: 4, I32: 5, F32: 6, BOOL: 7, STR: 8, ARR: 9, U64: 10, I64: 11, F64: 12 } as const
@@ -202,6 +205,7 @@ function parse(kv: Map<string, Value>): GgufMeta {
   const lora = num(a('attention.kv_lora_rank'))
   const rot = num(a('rope.dimension_count'))
   const tokens = kv.get('tokenizer.ggml.tokens')
+  const tpl = kv.get('tokenizer.chat_template')
   const vocab = num(a('vocab_size')) ?? (tokens && typeof tokens === 'object' && 'count' in tokens ? tokens.count : undefined)
   const window = num(a('attention.sliding_window'))
   let swa: boolean[] | undefined
@@ -246,7 +250,8 @@ function parse(kv: Map<string, Value>): GgufMeta {
     recurrentBytes,
     mlaWidth: lora ? lora + (rot ?? 64) : undefined,
     fileType: num(kv.get('general.file_type')),
-    sizeLabel: typeof kv.get('general.size_label') === 'string' ? (kv.get('general.size_label') as string) : undefined
+    sizeLabel: typeof kv.get('general.size_label') === 'string' ? (kv.get('general.size_label') as string) : undefined,
+    thinking: templateThinking(typeof tpl === 'string' ? tpl : '')
   }
 }
 

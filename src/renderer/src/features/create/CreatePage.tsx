@@ -150,6 +150,7 @@ function useAgentControls(p: {
       skills: p.skills,
       onSkills: p.onSkills,
       modelLabel: modelLabel(p.llm),
+      llm: p.harnessModel ? undefined : p.llm,
       effort: p.effort,
       effortSupport: p.harnessModel ? HARNESS_EFFORT : effortOf(p.llm),
       onEffort: p.onEffort
@@ -508,6 +509,8 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
               skills: chat.skills,
               onSkills: (sk) => void db.patch('chats', id, { skills: sk }),
               modelLabel: modelLabel(chat.llm ?? defaultLlm()),
+              // A harness agent with a model of its own has its own limits; else the chat's model (also through the bridge).
+              llm: engineFor(chat) !== 'stitch' && !usesChatModel(chatAgentDef) ? undefined : (chat.llm ?? defaultLlm()),
               effort: chat.effort,
               effortSupport: engineFor(chat) !== 'stitch' && !usesChatModel(chatAgentDef) ? HARNESS_EFFORT : effortOf(chat.llm ?? defaultLlm()),
               onEffort: (e) => void setChatField(id, { effort: e }),

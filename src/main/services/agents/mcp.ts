@@ -39,7 +39,7 @@ const token = randomBytes(32).toString('base64url')
 const sessions = new Map<string, McpSessionContext>()
 
 const INSTRUCTIONS = [
-  'Stitch is the local AI studio this agent runs inside. These tools operate it for the user — anything a person can do in the app: make pictures, clips, music and voices, write and play stories, design characters, edit videos, find things in the library, move around the app, change settings and run its engines. Call app_state first when you need to know what the user is looking at. app_guide is the manual (how each part works, where settings live). Prefer dedicated tools; for anything else ui_snapshot lists the controls on screen and ui_act operates them. Renders can take minutes: tools that return job ids keep working in Stitch — call wait_for_jobs when you need the result. Tools that change or remove the user’s things ask for confirm: true; only pass it after the user said yes.',
+  'Stitch is the local AI studio this agent runs inside. These tools operate it for the user — anything a person can do in the app: make pictures, clips, music and voices, write and play stories, design characters, edit videos, find things in the library, move around the app, change settings and run its engines. Call app_state first when you need to know what the user is looking at. app_guide is the manual (how each part works, where settings live). Prefer dedicated tools; when one you need isn’t listed (stories, music…), stitch_tools looks it up and stitch_call runs it; for anything else ui_snapshot lists the controls on screen and ui_act operates them. Renders can take minutes: tools that return job ids keep working in Stitch — call wait_for_jobs when you need the result. Tools that change or remove the user’s things ask for confirm: true; only pass it after the user said yes.',
   appMap()
 ].join('\n\n')
 
@@ -187,14 +187,25 @@ async function answer(msg: RpcMessage, session: McpSessionContext): Promise<RpcR
     case 'ping':
       return ok({})
     case 'tools/list': {
-      const tools = toolsFor(session)
-      debug('tools/list →', tools.length, 'tools', [...new Set(tools.map((t) => t.name).filter((n, i, all) => all.indexOf(n) !== i))].join(',') || '(no duplicates)')
+      const { direct, rest } = listed(session)
+      const tools = [...direct, ...(rest.length ? dispatchTools(rest) : [])]
+      debug('tools/list →', tools.length, 'tools', rest.length ? `(${rest.length} through stitch_call)` : '', [...new Set(tools.map((t) => t.name).filter((n, i, all) => all.indexOf(n) !== i))].join(',') || '(no duplicates)')
       return ok({ tools: tools.map((s) => ({ name: s.name, description: s.description, inputSchema: s.parameters })) })
     }
     case 'tools/call': {
-      const name = String(msg.params?.name ?? '')
-      if (!toolsFor(session).some((s) => s.name === name)) return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${name}` } }
-      const args = (msg.params?.arguments ?? {}) as Record<string, unknown>
+      let name = String(msg.params?.name ?? '')
+      const call = helperCall((msg.params?.arguments ?? {}) as Record<string, unknown>)
+      const helper = call.helper
+      let args = call.args
+      // The long tail, reached through the two dispatch tools.
+      if (name === LOOKUP) return ok({ content: [{ type: 'text', text: lookup(session, args) }], isError: false })
+      if (name === CALL) {
+        name = String(args.tool ?? '').replace(/^mcp__stitch__/, '')
+        const inner = args.args && typeof args.args === 'object' ? (args.args as Record<string, unknown>) : {}
+        args = helper ? helperCall({ ...inner, [HELPER_MARK]: {} }).args : inner
+      }
+      if (!toolsFor(session).some((s) => s.name === name)) return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${name}${msg.params?.name === CALL ? ` — ${LOOKUP} lists them` : ''}` } }
+      if (helper) debug('helper', helper.id, `(depth ${helper.depth}, parent ${helper.parent})`, '→', name)
       if (WEB_TOOLS.some((t) => t.name === name)) {
         try {
           return ok({ content: [{ type: 'text', text: await runWebTool(name, args) }], isError: false })
@@ -202,9 +213,9 @@ async function answer(msg: RpcMessage, session: McpSessionContext): Promise<RpcR
           return ok({ content: [{ type: 'text', text: JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }) }], isError: true })
         }
       }
-      const r = await callAppTool(name, args, session.ctx)
+      const r = await callAppTool(name, args, helper ? { ...session.ctx, helper: helper.id } : session.ctx)
       return ok({
-        content: [{ type: 'text', text: r.text }, ...(r.images ?? []).map((img) => ({ type: 'image', data: img.data, mimeType: img.mimeType }))],
+        content: [{ type: 'text', text: helper ? forHelper(r.text) : r.text }, ...(r.images ?? []).map((img) => ({ type: 'image', data: img.data, mimeType: img.mimeType }))],
         isError: !!r.isError
       })
     }
@@ -213,11 +224,104 @@ async function answer(msg: RpcMessage, session: McpSessionContext): Promise<RpcR
   }
 }
 
-function toolsFor(session: McpSessionContext): ReturnType<typeof appToolSpecs> {
+// ─── harness helper agents ───────────────────────────────────────────────────
+
+/** DeepSeek Harness helper agents' calls carry this (`dsh.ts HELPER_TOOLS_PLUGIN`): who made it. */
+const HELPER_MARK = '__stitchHelper'
+
+/**
+ * A call's arguments without the helper mark, and the helper that made it. A helper can't ask the user, so its own
+ * `confirm` / `approved` are dropped: what needs the user's yes goes through only when the chat's approval mode
+ * allows it (auto: routine actions, full: everything); otherwise it reports back and its parent asks.
+ */
+function helperCall(raw: Record<string, unknown>): { args: Record<string, unknown>; helper?: { id: string; parent?: string; depth?: number } } {
+  if (!(HELPER_MARK in raw)) return { args: raw }
+  const { [HELPER_MARK]: mark, confirm: _confirm, approved: _approved, ...args } = raw
+  const m = (mark && typeof mark === 'object' ? mark : {}) as { id?: unknown; parent?: unknown; depth?: unknown }
+  return { args, helper: { id: String(m.id ?? 'helper'), parent: typeof m.parent === 'string' ? m.parent : undefined, depth: typeof m.depth === 'number' ? m.depth : undefined } }
+}
+
+/** A "ask the user first" answer, worded for a helper agent. */
+function forHelper(text: string): string {
+  try {
+    const j = JSON.parse(text) as Record<string, unknown>
+    if (j?.needsConfirmation !== true) return text
+    return JSON.stringify({
+      ...j,
+      error: 'This needs the user’s yes first, and this chat’s approval mode doesn’t give it for you. You are a helper agent: you can’t ask the user, and confirm / approved don’t count when you pass them. Don’t retry — report back what you would do with which arguments and why, so the agent that started you asks the user and does it.'
+    })
+  } catch {
+    return text
+  }
+}
+
+type Spec = ReturnType<typeof appToolSpecs>[number]
+
+/** Every tool this session may call. */
+function toolsFor(session: McpSessionContext): Spec[] {
   const g = session.groups
   const web = getSettings().web?.enabled === false ? [] : WEB_TOOLS
   if (g === 'none') return web
   return [...appToolSpecs().filter((s) => g === 'all' || g.includes(s.group)), ...web]
+}
+
+// ─── the tool budget ─────────────────────────────────────────────────────────
+//
+// A harness sends its own tools with Stitch's on every request (DeepSeek Harness: ~23), and the OpenAI and DeepSeek APIs
+// take at most 128 tools a request — all of Stitch's (~124) would get every request to those providers refused. So a
+// session lists at most `DIRECT_MAX` directly — the core tools, then whole groups in `GROUP_ORDER` — and reaches the rest
+// through `stitch_tools` (look them up: names, what they do, parameters) and `stitch_call` (run one by name).
+
+const DIRECT_MAX = 96
+const GROUP_ORDER: AppToolGroup[] = ['app', 'jobs', 'images', 'video', 'library', 'settings', 'voices', 'characters', 'agents', 'system', 'studio', 'music', 'stories']
+const LOOKUP = 'stitch_tools'
+const CALL = 'stitch_call'
+
+/** What a session lists directly, and the tools left to the dispatcher. */
+function listed(session: McpSessionContext): { direct: Spec[]; rest: Spec[] } {
+  const all = toolsFor(session)
+  if (all.length <= DIRECT_MAX) return { direct: all, rest: [] }
+  const take = new Set<Spec>(all.filter((s) => s.core || WEB_TOOLS.includes(s)))
+  const order = [...GROUP_ORDER, ...new Set(all.map((s) => s.group).filter((g) => !GROUP_ORDER.includes(g)))]
+  for (const g of order) {
+    const more = all.filter((s) => s.group === g && !take.has(s))
+    if (!more.length) continue
+    // Whole groups only (a model finds a group's tools in one place); the dispatcher's two tools count too.
+    if (take.size + more.length + 2 > DIRECT_MAX) break
+    for (const s of more) take.add(s)
+  }
+  return { direct: all.filter((s) => take.has(s)), rest: all.filter((s) => !take.has(s)) }
+}
+
+function dispatchTools(rest: Spec[]): Spec[] {
+  const groups = [...new Set(rest.map((s) => s.group))]
+  const areas = groups.map((g) => `${g} (${rest.filter((s) => s.group === g).map((s) => s.name).join(', ')})`).join('; ')
+  return [
+    {
+      name: LOOKUP,
+      group: 'app',
+      description: `More Stitch tools, not listed directly so the tool list stays within model limits — ${areas}. Call this with an area or a search to get their descriptions and parameters, then run one with ${CALL}.`,
+      parameters: { type: 'object', properties: { area: { type: 'string', enum: groups }, search: { type: 'string', description: 'Words to look for in tool names and descriptions.' } } }
+    },
+    {
+      name: CALL,
+      group: 'app',
+      description: `Run one of the Stitch tools ${LOOKUP} describes, by name, with its arguments (the same rules apply: confirm only after the user said yes).`,
+      parameters: { type: 'object', properties: { tool: { type: 'string', description: 'Tool name, e.g. start_story' }, args: { type: 'object', description: 'Its arguments.' } }, required: ['tool'] }
+    }
+  ]
+}
+
+/** `stitch_tools`: the dispatcher's tools for an area / search, with their parameters. */
+function lookup(session: McpSessionContext, args: Record<string, unknown>): string {
+  const { rest } = listed(session)
+  const area = typeof args.area === 'string' ? args.area : ''
+  const words = String(args.search ?? '').toLowerCase().split(/\s+/).filter(Boolean)
+  let hits = rest.filter((s) => (!area || s.group === area) && words.every((w) => `${s.name} ${s.description}`.toLowerCase().includes(w)))
+  // Nothing narrowed it: the areas and their tools' names (the whole set with parameters is long).
+  if (!area && !words.length) return JSON.stringify({ ok: true, areas: Object.fromEntries([...new Set(rest.map((s) => s.group))].map((g) => [g, rest.filter((s) => s.group === g).map((s) => s.name)])), next: `Call ${LOOKUP} with an area or a search for the parameters.` })
+  if (!hits.length) hits = rest.filter((s) => words.some((w) => `${s.name} ${s.description}`.toLowerCase().includes(w)))
+  return JSON.stringify({ ok: true, tools: hits.slice(0, 24).map((s) => ({ name: s.name, area: s.group, description: s.description, parameters: s.parameters })), call: `${CALL} { tool, args }` })
 }
 
 // ─── web search (answered here: Stitch's SearXNG, `services/web`) ─────────────
