@@ -1,9 +1,10 @@
-import { BrowserWindow, dialog, shell } from 'electron'
+import { app, BrowserWindow, dialog, shell, type OpenDialogOptions, type SaveDialogOptions } from 'electron'
 import { execFile } from 'node:child_process'
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { copyFile } from 'node:fs/promises'
+import { basename, dirname, extname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import type { DetectResult } from '@shared/ipc'
+import type { DetectResult, DownloadFile, DownloadResult } from '@shared/ipc'
 import { handle } from '../ipc'
 import { getSettings } from '../settings'
 
@@ -116,6 +117,88 @@ export async function detectGpus(): Promise<DetectResult['gpus']> {
   }
 }
 
+// ─── Download: copies of library files where the user wants them ────────────
+
+let lastDownloadDir: string | undefined
+
+function dialogWindow(): BrowserWindow | undefined {
+  return BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && w.isVisible())
+}
+
+/** A file name Windows accepts, from an asset's name (they can be long prompts full of punctuation). */
+function downloadName(f: DownloadFile): string {
+  const ext = extname(f.path)
+  const raw = (f.name?.trim() || basename(f.path, ext))
+    .replace(/[<>:"/\\|?*\x00-\x1f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const stem = raw.slice(0, 120).replace(/[. ]+$/, '') || 'Stitch'
+  return ext && stem.toLowerCase().endsWith(ext.toLowerCase()) ? stem : stem + ext
+}
+
+/** `name` in `dir`, or "name (2)" … when that's taken — a download never overwrites. */
+function freePath(dir: string, name: string): string {
+  const ext = extname(name)
+  const stem = name.slice(0, name.length - ext.length)
+  let p = join(dir, name)
+  for (let i = 2; existsSync(p); i++) p = join(dir, `${stem} (${i})${ext}`)
+  return p
+}
+
+async function downloadFiles(files: DownloadFile[]): Promise<DownloadResult | null> {
+  const failed: DownloadResult['failed'] = []
+  const present = (files ?? []).filter((f) => {
+    if (!f?.path) return false
+    let ok = false
+    try {
+      ok = statSync(f.path).isFile()
+    } catch {
+      /* gone */
+    }
+    if (!ok) failed.push({ name: downloadName(f), error: 'The file isn’t on this PC any more.' })
+    return ok
+  })
+  if (!present.length) return { saved: 0, failed, where: '' }
+  const win = dialogWindow()
+  const start = lastDownloadDir && existsSync(lastDownloadDir) ? lastDownloadDir : app.getPath('downloads')
+  let single: string | undefined
+  let dir: string
+  if (present.length === 1) {
+    const name = downloadName(present[0])
+    const ext = extname(name).slice(1)
+    const opts: SaveDialogOptions = {
+      title: 'Download',
+      defaultPath: join(start, name),
+      filters: ext ? [{ name: `${ext.toUpperCase()} file`, extensions: [ext] }, { name: 'All files', extensions: ['*'] }] : undefined
+    }
+    const res = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
+    if (res.canceled || !res.filePath) return null
+    single = res.filePath
+    dir = dirname(single)
+  } else {
+    const opts: OpenDialogOptions = { title: `Download ${present.length} files`, buttonLabel: 'Save here', defaultPath: start, properties: ['openDirectory', 'createDirectory'] }
+    const res = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+    if (res.canceled || !res.filePaths[0]) return null
+    dir = res.filePaths[0]
+  }
+  lastDownloadDir = dir
+  let saved = 0
+  let reveal: string | undefined
+  for (const f of present) {
+    const name = downloadName(f)
+    // One file: where the save dialog said (it already asked about replacing); several: never over an existing file.
+    const dest = single ?? freePath(dir, name)
+    try {
+      if (resolve(dest).toLowerCase() !== resolve(f.path).toLowerCase()) await copyFile(f.path, dest)
+      saved++
+      reveal ??= dest
+    } catch (err) {
+      failed.push({ name, error: err instanceof Error ? err.message : String(err) })
+    }
+  }
+  return { saved, failed, where: dir, reveal }
+}
+
 export function registerSystem(): void {
   handle('sys:pickFiles', async (opts) => {
     const win = BrowserWindow.getFocusedWindow()
@@ -138,6 +221,7 @@ export function registerSystem(): void {
     const res = await dialog.showSaveDialog(win!, { defaultPath: opts.defaultPath, filters: opts.filters })
     return res.canceled ? null : (res.filePath ?? null)
   })
+  handle('sys:download', (files) => downloadFiles(files))
   handle('sys:openPath', async (p) => {
     await shell.openPath(p)
   })

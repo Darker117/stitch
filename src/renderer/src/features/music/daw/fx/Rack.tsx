@@ -6,6 +6,7 @@ import { AnimatePresence, motion, Reorder, useDragControls, type DragControls } 
 import { AudioWaveform, BookOpen, ChevronsLeftRight, ChevronsRightLeft, Copy, FolderOpen, GripVertical, MoreHorizontal, Pencil, Play, Plus, Power, RotateCcw, Search, Sparkles, Trash2, X } from 'lucide-react'
 import type { DawEffect, DawInstrument, DawPlugin, DawTrack } from '@shared/music'
 import { cn } from '@/lib/utils'
+import { LiquidGroup } from '@/components/ui/liquid'
 import { pop, spring, springSoft } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
 import { db, useCollection, useDoc } from '@/stores/db'
@@ -821,18 +822,18 @@ export function PluginBrowser({ open, onClose, target }: { open: boolean; onClos
           <section>
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
               <div className="label-caps">Audio effects</div>
-              <div className="flex flex-wrap gap-1">
+              <LiquidGroup active={cat} surface="bg-white/[0.08]" rim="stroke-line-strong" className="flex flex-wrap gap-1">
                 {CATEGORIES.map((c) => (
                   <button
                     key={c.value}
+                    data-liquid={c.value}
                     onClick={() => setCat(c.value)}
                     className={cn('relative h-6.5 rounded-full px-2.5 text-[11px] font-semibold transition-colors', cat === c.value ? 'text-fg' : 'text-fg-3 hover:text-fg-2')}
                   >
-                    {cat === c.value && <motion.span layoutId="fx-cat" className="absolute inset-0 rounded-full border border-line-strong bg-white/[0.08]" transition={spring} />}
                     <span className="relative">{c.label}</span>
                   </button>
                 ))}
-              </div>
+              </LiquidGroup>
             </div>
             <motion.div key={cat + q} initial="initial" animate="animate" variants={{ animate: { transition: { staggerChildren: 0.025 } } }} className="grid grid-cols-3 gap-3 max-md:grid-cols-1 min-[560px]:max-md:grid-cols-2">
               {builtins.map((d) => (

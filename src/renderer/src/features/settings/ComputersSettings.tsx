@@ -84,7 +84,8 @@ function LinkDialog({ pc, onClose }: { pc: FoundPc | null; onClose: () => void }
               </Button>
             </motion.div>
           ) : (
-            <motion.div key="code" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="space-y-4">
+            // data-agent-block: linking codes are typed by the user, never by an agent operating the screen (ui_act).
+            <motion.div key="code" data-agent-block="credentials" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="space-y-4">
               <div className="flex items-start gap-3 rounded-xl border border-line bg-white/[0.02] p-3.5 text-[12.5px] leading-relaxed text-fg-2">
                 <KeyRound className="mt-0.5 size-4 shrink-0 text-accent" />
                 {asking ? (

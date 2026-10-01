@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { ChevronDown, Info, Plus } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { LiquidGroup } from '@/components/ui/liquid'
 import { ease, spring } from '@/lib/motion'
 import { Tooltip } from '@/components/ui/overlay'
 import { Spinner } from '@/components/ui/misc'
@@ -144,24 +145,23 @@ export function Choice<T extends string>({
   clearable?: boolean
   size?: 'sm' | 'md'
 }): React.JSX.Element {
-  const id = useId()
   return (
-    <div className="flex items-center gap-0.5">
+    <LiquidGroup active={value} round={8} surface="bg-white/[0.1]" rim="stroke-line-strong" deps={[size, options.length]} className="flex items-center gap-0.5">
       {options.map((o) => {
         const on = value === o.value
         return (
           <button
             key={o.value}
             type="button"
+            data-liquid={o.value}
             onClick={() => onChange(on && clearable ? undefined : o.value)}
             className={cn('relative rounded-lg font-medium transition-colors duration-200', size === 'md' ? 'h-7.5 px-2.5 text-[12px] max-md:h-9' : 'h-6.5 px-2 text-[11.5px]', on ? 'text-fg' : 'text-fg-3 hover:text-fg-2')}
           >
-            {on && <motion.span layoutId={`choice-${id}`} transition={spring} className="absolute inset-0 rounded-lg border border-line-strong bg-white/[0.1] shadow-[inset_0_1px_0_rgb(255_255_255/0.08)]" />}
             <span className="relative">{o.label}</span>
           </button>
         )
       })}
-    </div>
+    </LiquidGroup>
   )
 }
 

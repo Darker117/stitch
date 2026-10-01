@@ -20,13 +20,15 @@ import { invokeHandler, onEmit } from '../ipc'
 import { realtimeUpstream } from '../services/voice/realtime'
 import { decode, encode } from './codec'
 import { addDevice, deviceForMediaKey, deviceForToken, pcId, removeDevice, rendezvous, touchDevice, type StoredDevice } from './devices'
-import { mayServe, notFound, receiveUpload, sendFile, sendWallpaperFile, thumbnail } from './files'
+import { inExports, mayServe, notFound, receiveUpload, sendFile, sendWallpaperFile, thumbnail } from './files'
 
 /** Channels a phone may not call: PC-side dialogs and pairing management. */
 const BLOCKED = new Set<string>([
   'sys:pickFiles',
   'sys:pickFolder',
   'sys:saveDialog',
+  // Phones download onto themselves (answered on the phone); never a save dialog on the PC.
+  'sys:download',
   'remote:setEnabled',
   'remote:pairStart',
   'remote:pairCancel',
@@ -51,6 +53,12 @@ const BLOCKED = new Set<string>([
   // Opens Explorer / VS Code on the PC.
   'agents:open'
 ])
+
+/**
+ * Blocked file writers a phone may still use to write into the PC's exports folder — where its save dialog points
+ * (`remote:savePath`); the phone then saves the file onto itself. Value: the index of the destination argument.
+ */
+const EXPORT_DEST: Record<string, number> = { 'music:convert': 2, 'music:writeFile': 0, 'music:exportProject': 1 }
 
 interface Client {
   ws: WebSocket
@@ -480,15 +488,19 @@ export class RemoteServer {
     ws.on('error', () => ws.terminate())
   }
 
-  private async onCall(client: Client, id: number, ch: string, args: unknown[]): Promise<void> {
+  private async onCall(client: Client, id: number, ch: string, raw: unknown[]): Promise<void> {
     let reply: unknown
+    // JSON can't carry `undefined`: an argument the phone left out arrives as null, and a handler's default
+    // (`meta = {}`) wouldn't apply — `assets:import(paths, null)` failed with "Cannot read properties of null
+    // (reading 'name')". Top-level nulls from a phone mean "not given".
+    const args = (Array.isArray(raw) ? raw : []).map((a) => (a === null ? undefined : a))
     try {
       if (ch === 'remote:forgetMe') {
         this.revoke(client.device.id)
         this.hooks.changed()
         reply = { t: 'res', id, ok: true, v: null }
       } else {
-        if (BLOCKED.has(ch)) throw new Error(`${ch} is only available on the PC`)
+        if (BLOCKED.has(ch) && !(ch in EXPORT_DEST && inExports(args[EXPORT_DEST[ch]]))) throw new Error(`${ch} is only available on the PC`)
         // Phone-remote settings change only through the remote:* channels (which apply them).
         if (ch === 'settings:update' && args[0] && typeof args[0] === 'object') {
           const patch = args[0] as { remote?: { background?: boolean } }

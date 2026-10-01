@@ -84,7 +84,7 @@ function Channel({ s }: { s: UpdateState }): React.JSX.Element {
       <AnimatePresence initial={false}>
         {channel === 'dev' && (
           <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.25, ease }} className="overflow-hidden">
-            <div className="flex max-w-[520px] items-center gap-2 pt-1">
+            <div data-agent-block="credentials" className="flex max-w-[520px] items-center gap-2 pt-1">
               <Input type="password" value={token} onChange={(e) => setToken(e.target.value)} placeholder={s.devAccess === 'token' ? 'A token is saved — paste a new one to replace it' : 'GitHub token (optional — the GitHub CLI sign-in works too)'} className="flex-1" />
               <Button size="md" disabled={!token.trim() || busy} onClick={() => void run(async () => (await invoke('update:setDevToken', token), setToken('')))}>
                 Save

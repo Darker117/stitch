@@ -10,7 +10,7 @@ import { defaultLlm } from '@/lib/llm'
 import { beginRun, engineFor, ensureAgentsReady, failRun, isHarnessRunning, setRunTurn, useAgents, waitRunEnd } from '@/stores/agents'
 import { db } from '@/stores/db'
 import { toast } from '@/stores/toast'
-import { runAgent, titleChat } from './agent'
+import { runAgent, systemPrompt, titleChat } from './agent'
 
 interface Approval {
   call: ChatToolCall
@@ -107,7 +107,7 @@ export function stop(chatId: ID): void {
 export async function startChat(
   text: string,
   attachments: ID[],
-  opts: { projectId?: ID; askBeforeGenerating: boolean; llm?: Chat['llm']; agent?: ChatAgent }
+  opts: { projectId?: ID; askBeforeGenerating: boolean; llm?: Chat['llm']; agent?: ChatAgent; approvals?: Chat['approvals']; skills?: Chat['skills'] }
 ): Promise<ID> {
   const now = Date.now()
   const chat: Chat = {
@@ -119,6 +119,8 @@ export async function startChat(
     askBeforeGenerating: opts.askBeforeGenerating,
     llm: opts.llm ?? defaultLlm(),
     ...(opts.agent ? { agent: opts.agent } : {}),
+    ...(opts.approvals ? { approvals: opts.approvals } : {}),
+    ...(opts.skills && Object.keys(opts.skills).length ? { skills: opts.skills } : {}),
     messages: [{ id: nanoid(10), role: 'user', content: text, createdAt: now, attachments }]
   }
   await db.put('chats', chat)
@@ -142,4 +144,5 @@ export async function send(chatId: ID, text: string, attachments: ID[]): Promise
 }
 
 // Dev (and `--mode development` capture builds): drive chats from STITCH_DEBUG_JS.
-if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__chat = { send, startChat, stop, useRuntime }
+// `runAgent` / `systemPrompt` let tests run a voice chat's turn (`{ voice: true }`) without the realtime voice engine.
+if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__chat = { send, startChat, stop, useRuntime, runAgent, systemPrompt }

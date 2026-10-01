@@ -146,6 +146,17 @@ export async function ollamaLoaded(c: LlmConnector): Promise<{ name: string; vra
   return (j.models ?? []).map((m) => ({ name: m.name, vram: m.size_vram ?? 0 }))
 }
 
+/** Unload one model (keep_alive 0) — only when it's in memory. Returns 1 if it was. */
+export async function ollamaUnloadModel(c: LlmConnector, model: string): Promise<number> {
+  const loaded = await ollamaLoaded(c).catch(() => [] as { name: string }[])
+  const hit = loaded.find((m) => m.name === model || m.name === `${model}:latest`)
+  if (!hit) return 0
+  const res = await fetch(`${baseUrl(c)}/api/generate`, { method: 'POST', body: JSON.stringify({ model: hit.name, keep_alive: 0 }), signal: AbortSignal.timeout(30_000) })
+  await ensureOk(res, `Ollama unload ${hit.name}`)
+  await res.text()
+  return 1
+}
+
 /** Unload every model Ollama holds (keep_alive 0). Returns how many it dropped. */
 export async function ollamaUnloadAll(c: LlmConnector): Promise<number> {
   const loaded = await ollamaLoaded(c)

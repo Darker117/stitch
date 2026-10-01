@@ -11,6 +11,7 @@ import { ModelPicker } from '@/components/model-picker'
 import { Button, IconButton } from '@/components/ui/button'
 import { Dialog, Menu, MenuItem } from '@/components/ui/overlay'
 import { Segmented, SwitchRow } from '@/components/ui/controls'
+import { LiquidGroup } from '@/components/ui/liquid'
 import { errorText } from '@/lib/api'
 import { useDefaultLlm } from '@/lib/llm'
 import { cn, pluralize } from '@/lib/utils'
@@ -47,17 +48,17 @@ function Stepper({ className }: { className?: string }): React.JSX.Element {
     else if (a.right > b.right - 8) sc.scrollBy({ left: a.right - b.right + 8, behavior: 'smooth' })
   }, [compact, focus])
   return (
-    <div ref={box} className={cn('flex items-center gap-1 rounded-xl border border-line bg-white/[0.03] p-1', className)}>
+    <LiquidGroup boxRef={box} active={focus} round={8} surface="bg-white/[0.1]" rim="stroke-line-strong" className={cn('flex items-center gap-1 rounded-xl border border-line bg-white/[0.03] p-1', className)}>
       {SECTIONS.map((s, i) => {
         const active = focus === s.id
         return (
           <button
             key={s.id}
             data-step={s.id}
+            data-liquid={s.id}
             onClick={() => setFocus(s.id)}
             className={cn('relative flex h-7.5 items-center gap-2 rounded-lg px-3 text-[12px] font-semibold transition-colors duration-200 max-md:h-8 max-md:shrink-0', active ? 'text-fg' : 'text-fg-3 hover:text-fg-2')}
           >
-            {active && <motion.span layoutId="composer-step" className="absolute inset-0 rounded-lg border border-line-strong bg-white/[0.1] shadow-[inset_0_1px_0_rgb(255_255_255/0.08)]" transition={spring} />}
             <span className="relative flex items-center gap-2">
               <span className="text-[10.5px] text-fg-3 tabular-nums">{i + 1}</span>
               {s.label}
@@ -66,7 +67,7 @@ function Stepper({ className }: { className?: string }): React.JSX.Element {
           </button>
         )
       })}
-    </div>
+    </LiquidGroup>
   )
 }
 

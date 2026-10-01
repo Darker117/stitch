@@ -1,9 +1,10 @@
-// The prompt box from the reference: attach / project / ask-first on the left,
-// mic + send on the right, a live waveform bar while recording. On phones the left-hand
-// controls fold into a "+" sheet and only active options stay visible as chips.
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
+// The prompt box from the reference: add (+) / ask-first / approvals on the left, mic + send on the right, a live
+// waveform bar while recording, and the tray under it (Choose project · Files · Plugins, `ComposerTools.tsx`). On
+// phones the left-hand controls fold into a "+" sheet and only active options stay visible as chips.
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type RefObject } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowUp, AudioLines, Check, CircleOff, FolderOpen, Hand, Layers, Mic, Paperclip, Plus, Square, Upload, X } from 'lucide-react'
+import { ArrowUp, AudioLines, Check, CircleOff, FileText, FolderOpen, Hand, Layers, Mic, Paperclip, Plus, Square, Upload, X } from 'lucide-react'
+import type { ApprovalMode } from '@shared/approvals'
 import type { Asset, ID } from '@shared/types'
 import { cn } from '@/lib/utils'
 import { rise, spring, springSnappy, stagger } from '@/lib/motion'
@@ -16,10 +17,122 @@ import { invoke } from '@/lib/api'
 import { micStream } from '@/lib/audio-devices'
 import { useCollection } from '@/stores/db'
 import { toast } from '@/stores/toast'
+import { ApprovalPill, ComposerTray, type TrayProps } from './ComposerTools'
+
+/**
+ * The box's animated glow outline (`.glow-border`'s light: the same conic gradient and `spin-angle` turn) drawn once
+ * around the box and the tray under it together, so the two read as one lit shape. The outline is an SVG mask of their
+ * joined shape, re-measured whenever either changes size.
+ */
+function JoinedGlow({ box, tray, active }: { box: RefObject<HTMLDivElement | null>; tray: RefObject<HTMLDivElement | null>; active: boolean }): React.JSX.Element {
+  const [mask, setMask] = useState<string>()
+  // After the commit (the box and tray refs are set by then, whatever their order).
+  useEffect(() => {
+    const b = box.current
+    const t = tray.current
+    if (!b || !t) return
+    const measure = (): void => {
+      const W = b.offsetWidth
+      const Hb = b.offsetHeight
+      const tl = t.offsetLeft - b.offsetLeft
+      const tt = t.offsetTop - b.offsetTop
+      const Wt = t.offsetWidth
+      const Ht = t.offsetHeight
+      if (!W || !Hb || !Wt) return
+      // The light sits in the 1px just outside the edge (like .glow-border): the path runs 0.5px out, 1px wide, in the
+      // overlay's coordinates (the overlay starts 1px above / left of the box).
+      const e = 0.5
+      const o = 1
+      const R = 18 + e
+      const r = 14 + e
+      const x0 = -e + o
+      const y0 = -e + o
+      const x1 = W + e + o
+      const y1 = Hb + e + o
+      const tx0 = tl - e + o
+      const tx1 = tl + Wt + e + o
+      const ty1 = tt + Ht + e + o
+      const f = (n: number): string => n.toFixed(2)
+      // Where each side of the tray meets the box's bottom corner (on its arc, or on the straight bottom edge).
+      const dxR = tx1 - (x1 - R)
+      const dxL = x0 + R - tx0
+      const right = dxR > 0 && dxR < R ? `A ${f(R)} ${f(R)} 0 0 1 ${f(tx1)} ${f(y1 - R + Math.sqrt(R * R - dxR * dxR))}` : `A ${f(R)} ${f(R)} 0 0 1 ${f(x1 - R)} ${f(y1)} L ${f(tx1)} ${f(y1)}`
+      const left = dxL > 0 && dxL < R ? `L ${f(tx0)} ${f(y1 - R + Math.sqrt(R * R - dxL * dxL))} A ${f(R)} ${f(R)} 0 0 1 ${f(x0)} ${f(y1 - R)}` : `L ${f(tx0)} ${f(y1)} L ${f(x0 + R)} ${f(y1)} A ${f(R)} ${f(R)} 0 0 1 ${f(x0)} ${f(y1 - R)}`
+      const d = [
+        `M ${f(x0 + R)} ${f(y0)}`,
+        `L ${f(x1 - R)} ${f(y0)}`,
+        `A ${f(R)} ${f(R)} 0 0 1 ${f(x1)} ${f(y0 + R)}`,
+        `L ${f(x1)} ${f(y1 - R)}`,
+        right,
+        `L ${f(tx1)} ${f(ty1 - r)}`,
+        `A ${f(r)} ${f(r)} 0 0 1 ${f(tx1 - r)} ${f(ty1)}`,
+        `L ${f(tx0 + r)} ${f(ty1)}`,
+        `A ${f(r)} ${f(r)} 0 0 1 ${f(tx0)} ${f(ty1 - r)}`,
+        left,
+        `L ${f(x0)} ${f(y0 + R)}`,
+        `A ${f(R)} ${f(R)} 0 0 1 ${f(x0 + R)} ${f(y0)}`,
+        'Z'
+      ].join(' ')
+      const w = W + 2
+      const h = Math.max(Hb, tt + Ht) + 2
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><path d="${d}" fill="none" stroke="#000" stroke-width="1"/></svg>`
+      setMask(`url("data:image/svg+xml,${encodeURIComponent(svg)}")`)
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(b)
+    ro.observe(t)
+    return () => ro.disconnect()
+  }, [box, tray])
+  return (
+    <span
+      aria-hidden
+      className="pointer-events-none absolute -inset-px z-10 transition-opacity duration-500 ease-out"
+      style={{
+        opacity: active && mask ? 1 : 0,
+        background: 'conic-gradient(from var(--angle), transparent 0deg, var(--accent-2) 70deg, var(--accent) 140deg, transparent 220deg)',
+        animation: 'spin-angle 5s linear infinite',
+        WebkitMaskImage: mask,
+        maskImage: mask,
+        WebkitMaskSize: '100% 100%',
+        maskSize: '100% 100%',
+        WebkitMaskRepeat: 'no-repeat',
+        maskRepeat: 'no-repeat'
+      }}
+    />
+  )
+}
 
 export interface ComposerHandle {
   focus: () => void
   setText: (t: string) => void
+  /** Pick files to attach (media become attachments; other files are read by the agent). */
+  pickFiles: () => void
+}
+
+/** A non-media file attached to the message: its path (and, for small text files, its text) goes with it. */
+interface FileRef {
+  path: string
+  name: string
+}
+
+const TEXT_EXT = /\.(txt|md|markdown|json|jsonl|csv|tsv|js|mjs|cjs|ts|tsx|jsx|py|html?|css|scss|xml|ya?ml|toml|ini|cfg|conf|log|sql|sh|ps1|bat|cmd|c|cc|cpp|h|hpp|cs|rs|go|java|kt|swift|rb|php|lua|r|tex|srt|vtt)$/i
+const TEXT_EACH = 24_000
+const TEXT_TOTAL = 60_000
+
+/** The message's file block: every path, plus the text of small text files (so any model can read them). */
+async function filesBlock(files: FileRef[]): Promise<string> {
+  let budget = TEXT_TOTAL
+  const parts: string[] = ['Attached files:', ...files.map((f) => `- ${f.path}`)]
+  for (const f of files) {
+    if (!TEXT_EXT.test(f.name) || budget <= 0) continue
+    const text = await invoke('sys:readText', f.path).catch(() => '')
+    if (!text || text.includes('\u0000')) continue
+    const body = text.length > Math.min(TEXT_EACH, budget) ? `${text.slice(0, Math.min(TEXT_EACH, budget))}\n…(cut)` : text
+    budget -= body.length
+    parts.push(`<file path="${f.path}">\n${body}\n</file>`)
+  }
+  return parts.join('\n')
 }
 
 function Pill({ icon, children, active, onClick, className }: { icon: React.ReactNode; children?: React.ReactNode; active?: boolean; onClick?: () => void; className?: string }): React.JSX.Element {
@@ -180,21 +293,48 @@ export const Composer = forwardRef<
     docked?: boolean
     /** Voice chat: while the box is empty, the send button starts it. */
     onVoice?: () => void
+    /** How the agent's actions are approved in this chat (the approval pill). */
+    approvals?: ApprovalMode
+    onApprovals?: (m: ApprovalMode) => void
+    agentName?: string
+    /** The tray under the box: project / workspace, files, plugins (the composer supplies Files). */
+    tray?: Omit<TrayProps, 'onFiles' | 'fileCount'>
   }
->(function Composer({ onSend, running, onStop, askFirst, onAskFirst, projectId, onProject, placeholder = 'Ask anything, or describe what to create…', autoFocus, className, docked, onVoice }, ref) {
+>(function Composer({ onSend, running, onStop, askFirst, onAskFirst, projectId, onProject, placeholder = 'Ask anything, or describe what to create…', autoFocus, className, docked, onVoice, approvals, onApprovals, agentName = 'the agent', tray }, ref) {
   const [text, setText] = useState('')
   const [attachments, setAttachments] = useState<ID[]>([])
+  const [files, setFiles] = useState<FileRef[]>([])
   const [picker, setPicker] = useState(false)
   const [sheet, setSheet] = useState(false)
   const [focused, setFocused] = useState(false)
+  // Focus anywhere in the box or the tray lights the joined outline.
+  const [within, setWithin] = useState(false)
   const compact = useCompact()
   const input = useRef<HTMLTextAreaElement>(null)
+  const boxRef = useRef<HTMLDivElement>(null)
+  const trayRef = useRef<HTMLDivElement>(null)
   const assets = useCollection('assets')
   const projects = useCollection('projects')
   const project = projects.find((p) => p.id === projectId)
   const recorder = useRecorder((a) => setAttachments((x) => [...x, a.id]))
 
+  /** Any files: media join the attachments (the library), the rest go with the message as paths / text. */
+  const pickFiles = async (): Promise<void> => {
+    const paths = await invoke('sys:pickFiles', { multi: true, title: 'Attach files' }).catch(() => [] as string[])
+    if (!paths.length) return
+    const media = new Set([...ACCEPT.image, ...ACCEPT.video, ...ACCEPT.audio])
+    const ext = (p: string): string => p.split('.').pop()?.toLowerCase() ?? ''
+    const isMedia = paths.filter((p) => media.has(ext(p)))
+    const other = paths.filter((p) => !media.has(ext(p)))
+    if (isMedia.length) {
+      const imported = await importFiles(isMedia)
+      setAttachments((x) => [...x, ...imported.map((a) => a.id)])
+    }
+    if (other.length) setFiles((x) => [...x, ...other.filter((p) => !x.some((f) => f.path === p)).map((p) => ({ path: p, name: p.split(/[\\/]/).pop() ?? p }))])
+  }
+
   useImperativeHandle(ref, () => ({
+    pickFiles: () => void pickFiles(),
     focus: () => input.current?.focus(),
     setText: (t) => {
       setText(t)
@@ -207,10 +347,13 @@ export const Composer = forwardRef<
 
   const submit = (): void => {
     const t = text.trim()
-    if (!t && !attachments.length) return
-    onSend(t, attachments)
+    if (!t && !attachments.length && !files.length) return
+    const sent = files
     setText('')
     setAttachments([])
+    setFiles([])
+    if (!sent.length) return onSend(t, attachments)
+    void filesBlock(sent).then((block) => onSend([t, block].filter(Boolean).join('\n\n'), attachments))
   }
 
   const upload = async (): Promise<void> => {
@@ -238,7 +381,7 @@ export const Composer = forwardRef<
         <motion.button key="stop" initial={{ scale: 0.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.6, opacity: 0 }} transition={springSnappy} onClick={onStop} className="clay-btn grid size-8.5 place-items-center rounded-full text-fg max-md:size-9.5 max-md:shrink-0" title="Stop">
           <Square className="size-3 fill-current" />
         </motion.button>
-      ) : onVoice && !text.trim() && !attachments.length ? (
+      ) : onVoice && !text.trim() && !attachments.length && !files.length ? (
         <motion.button
           key="voice"
           initial={{ scale: 0.6, opacity: 0 }}
@@ -261,7 +404,7 @@ export const Composer = forwardRef<
           whileTap={{ scale: 0.9 }}
           transition={springSnappy}
           onClick={submit}
-          disabled={!text.trim() && !attachments.length}
+          disabled={!text.trim() && !attachments.length && !files.length}
           className="clay-accent bg-grad grid size-8.5 place-items-center rounded-full text-white disabled:opacity-35 max-md:size-9.5 max-md:shrink-0"
           title="Send (Enter)"
         >
@@ -302,116 +445,168 @@ export const Composer = forwardRef<
 
       <DropZone kinds={['image', 'video', 'audio']} onAssets={(a) => setAttachments((x) => [...x, ...a.map((y) => y.id)])} className="rounded-[18px]">
         <div
-          data-active={focused || undefined}
-          className={cn('glow-border glass hairline rounded-[18px] transition-[box-shadow] duration-500', focused && 'shadow-[0_18px_60px_-20px_color-mix(in_oklab,var(--accent)_45%,transparent)]')}
+          className="relative"
+          // DOM focus only, like :focus-within (menus opened from the box live in portals; React bubbles their focus here).
+          onFocus={(e) => setWithin(e.currentTarget.contains(e.target as Node))}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setWithin(false)
+          }}
         >
-          <AnimatePresence initial={false}>
-            {attachments.length > 0 && (
-              <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={spring} className="overflow-hidden">
-                <div className="flex flex-wrap gap-2 px-3.5 pt-3">
-                  {attachments.map((id) => {
-                    const a = assets.find((x) => x.id === id)
-                    if (!a) return null
-                    return (
-                      <motion.div key={id} layout initial={{ scale: 0.8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring}>
-                        <AssetThumb asset={a} className="size-14" rounded="rounded-lg" hoverPlay={false}>
-                          <button onClick={() => setAttachments((x) => x.filter((y) => y !== id))} className="absolute top-0.5 right-0.5 grid size-5 place-items-center rounded-md bg-black/60 text-white opacity-0 transition group-hover:opacity-100 max-md:size-6 max-md:rounded-full max-md:opacity-100">
-                            <X className="size-3" />
-                          </button>
-                        </AssetThumb>
-                      </motion.div>
-                    )
-                  })}
+          {tray && <JoinedGlow box={boxRef} tray={trayRef} active={focused || within} />}
+          <div
+            ref={boxRef}
+            data-active={focused || undefined}
+            className={cn('glass hairline relative z-[1] rounded-[18px] transition-[box-shadow] duration-500', !tray && 'glow-border', (focused || (tray && within)) && 'shadow-[0_18px_60px_-20px_color-mix(in_oklab,var(--accent)_45%,transparent)]')}
+          >
+            <AnimatePresence initial={false}>
+              {files.length > 0 && (
+                <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={spring} className="overflow-hidden">
+                  <div className="flex flex-wrap gap-1.5 px-3.5 pt-3">
+                    {files.map((f) => (
+                      <motion.span key={f.path} layout initial={{ scale: 0.85, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring} title={f.path} className="clay inline-flex h-7 max-w-[240px] items-center gap-1.5 rounded-lg pr-1 pl-2 text-[11.5px] text-fg-2">
+                        <FileText className="size-3.5 shrink-0 text-fg-3" />
+                        <span className="truncate">{f.name}</span>
+                        <button type="button" aria-label={`Remove ${f.name}`} onClick={() => setFiles((x) => x.filter((y) => y.path !== f.path))} className="grid size-5 place-items-center rounded-md text-fg-3 hover:text-fg">
+                          <X className="size-3" />
+                        </button>
+                      </motion.span>
+                    ))}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+            <AnimatePresence initial={false}>
+              {attachments.length > 0 && (
+                <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={spring} className="overflow-hidden">
+                  <div className="flex flex-wrap gap-2 px-3.5 pt-3">
+                    {attachments.map((id) => {
+                      const a = assets.find((x) => x.id === id)
+                      if (!a) return null
+                      return (
+                        <motion.div key={id} layout initial={{ scale: 0.8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring}>
+                          <AssetThumb asset={a} className="size-14" rounded="rounded-lg" hoverPlay={false}>
+                            <button onClick={() => setAttachments((x) => x.filter((y) => y !== id))} className="absolute top-0.5 right-0.5 grid size-5 place-items-center rounded-md bg-black/60 text-white opacity-0 transition group-hover:opacity-100 max-md:size-6 max-md:rounded-full max-md:opacity-100">
+                              <X className="size-3" />
+                            </button>
+                          </AssetThumb>
+                        </motion.div>
+                      )
+                    })}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+            <Textarea
+              ref={input}
+              bare
+              autoFocus={autoFocus}
+              minRows={compact && docked ? 1 : 2}
+              maxRows={compact ? 7 : 12}
+              value={text}
+              placeholder={placeholder}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => {
+                // Touch keyboards have no Shift+Enter: there Enter adds a line and the send button sends.
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !isTouch) {
+                  e.preventDefault()
+                  if (!running) submit()
+                }
+              }}
+              className="px-4 pt-3.5 text-[14px] leading-relaxed max-md:px-3.5 max-md:pt-3 max-md:text-[15px]"
+            />
+            {compact ? (
+              <div className="flex items-center gap-1.5 px-2.5 pt-1 pb-2.5">
+                <motion.button
+                  whileTap={{ scale: 0.9 }}
+                  transition={springSnappy}
+                  onClick={() => setSheet(true)}
+                  aria-label="Attach, project and options"
+                  data-on={sheet ? 'true' : undefined}
+                  className={cn('clay-btn grid size-9.5 shrink-0 place-items-center rounded-full', sheet ? 'glow-accent' : 'text-fg-2')}
+                >
+                  <motion.span animate={{ rotate: sheet ? 45 : 0 }} transition={springSnappy} className="grid place-items-center">
+                    <Plus className="size-[18px]" />
+                  </motion.span>
+                </motion.button>
+                <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none]! [mask-image:linear-gradient(90deg,#000_calc(100%-14px),transparent)] [&::-webkit-scrollbar]:hidden">
+                  <AnimatePresence initial={false} mode="popLayout">
+                    {project && (
+                      <motion.span key="project" layout initial={{ opacity: 0, scale: 0.85 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.85 }} transition={springSnappy} className="shrink-0">
+                        <Pill icon={<Layers />} active onClick={() => setSheet(true)} className="h-8 max-w-[150px]">
+                          <span className="truncate">{project.name}</span>
+                        </Pill>
+                      </motion.span>
+                    )}
+                    {approvals && onApprovals && (
+                      <motion.span key="approvals" layout initial={{ opacity: 0, scale: 0.85 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.85 }} transition={springSnappy} className="shrink-0">
+                        <ApprovalPill value={approvals} onChange={onApprovals} agentName={agentName} className="h-8" />
+                      </motion.span>
+                    )}
+                    {askFirst && (
+                      <motion.span key="ask" layout initial={{ opacity: 0, scale: 0.85 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.85 }} transition={springSnappy} className="shrink-0">
+                        <Pill icon={<Hand />} active onClick={() => onAskFirst(false)} className="h-8 whitespace-nowrap">
+                          Ask first
+                          <X className="text-fg-3" />
+                        </Pill>
+                      </motion.span>
+                    )}
+                  </AnimatePresence>
                 </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-          <Textarea
-            ref={input}
-            bare
-            autoFocus={autoFocus}
-            minRows={compact && docked ? 1 : 2}
-            maxRows={compact ? 7 : 12}
-            value={text}
-            placeholder={placeholder}
-            onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              // Touch keyboards have no Shift+Enter: there Enter adds a line and the send button sends.
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !isTouch) {
-                e.preventDefault()
-                if (!running) submit()
-              }
-            }}
-            className="px-4 pt-3.5 text-[14px] leading-relaxed max-md:px-3.5 max-md:pt-3 max-md:text-[15px]"
-          />
-          {compact ? (
-            <div className="flex items-center gap-1.5 px-2.5 pt-1 pb-2.5">
-              <motion.button
-                whileTap={{ scale: 0.9 }}
-                transition={springSnappy}
-                onClick={() => setSheet(true)}
-                aria-label="Attach, project and options"
-                data-on={sheet ? 'true' : undefined}
-                className={cn('clay-btn grid size-9.5 shrink-0 place-items-center rounded-full', sheet ? 'glow-accent' : 'text-fg-2')}
-              >
-                <motion.span animate={{ rotate: sheet ? 45 : 0 }} transition={springSnappy} className="grid place-items-center">
-                  <Plus className="size-[18px]" />
-                </motion.span>
-              </motion.button>
-              <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none]! [mask-image:linear-gradient(90deg,#000_calc(100%-14px),transparent)] [&::-webkit-scrollbar]:hidden">
-                <AnimatePresence initial={false} mode="popLayout">
-                  {project && (
-                    <motion.span key="project" layout initial={{ opacity: 0, scale: 0.85 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.85 }} transition={springSnappy} className="shrink-0">
-                      <Pill icon={<Layers />} active onClick={() => setSheet(true)} className="h-8 max-w-[150px]">
-                        <span className="truncate">{project.name}</span>
-                      </Pill>
-                    </motion.span>
-                  )}
-                  {askFirst && (
-                    <motion.span key="ask" layout initial={{ opacity: 0, scale: 0.85 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.85 }} transition={springSnappy} className="shrink-0">
-                      <Pill icon={<Hand />} active onClick={() => onAskFirst(false)} className="h-8 whitespace-nowrap">
-                        Ask first
-                        <X className="text-fg-3" />
-                      </Pill>
-                    </motion.span>
-                  )}
-                </AnimatePresence>
+                {micButton}
+                {sendButton}
               </div>
-              {micButton}
-              {sendButton}
-            </div>
-          ) : (
-            <div className="flex items-center gap-1.5 px-3 pt-1 pb-3">
-              <Pill icon={<Paperclip />} onClick={() => setPicker(true)}>
-                Attach
-              </Pill>
-              {onProject && (
+            ) : (
+              <div className="flex items-center gap-1.5 px-3 pt-1 pb-3">
                 <Menu
+                  align="start"
+                  side="top"
                   trigger={
-                    <span>
-                      <Pill icon={<Layers />} active={!!project}>
-                        {project?.name ?? 'No project'}
-                      </Pill>
-                    </span>
+                    <motion.button type="button" whileTap={{ scale: 0.9 }} transition={springSnappy} aria-label="Add photos, clips and files" className="clay-btn grid size-7 shrink-0 place-items-center rounded-lg text-fg-2 hover:text-fg">
+                      <Plus className="size-4" />
+                    </motion.button>
                   }
                 >
-                  <MenuItem onSelect={() => onProject(undefined)}>No project</MenuItem>
-                  {projects.length > 0 && <MenuSeparator />}
-                  {projects.map((p) => (
-                    <MenuItem key={p.id} onSelect={() => onProject(p.id)}>
-                      {p.name}
-                    </MenuItem>
-                  ))}
+                  <MenuItem icon={<FolderOpen />} description="Pictures, clips and sounds you made" onSelect={() => setPicker(true)}>
+                    From your library
+                  </MenuItem>
+                  <MenuItem icon={<Paperclip />} description="Any file — the agent reads it" onSelect={() => void pickFiles()}>
+                    Files from this PC
+                  </MenuItem>
                 </Menu>
-              )}
-              <Pill icon={<Hand />} active={askFirst} onClick={() => onAskFirst(!askFirst)}>
-                Ask before generating
-              </Pill>
-              <div className="flex-1" />
-              {micButton}
-              {sendButton}
+                {onProject && !tray && (
+                  <Menu
+                    trigger={
+                      <span>
+                        <Pill icon={<Layers />} active={!!project}>
+                          {project?.name ?? 'No project'}
+                        </Pill>
+                      </span>
+                    }
+                  >
+                    <MenuItem onSelect={() => onProject(undefined)}>No project</MenuItem>
+                    {projects.length > 0 && <MenuSeparator />}
+                    {projects.map((p) => (
+                      <MenuItem key={p.id} onSelect={() => onProject(p.id)}>
+                        {p.name}
+                      </MenuItem>
+                    ))}
+                  </Menu>
+                )}
+                <Pill icon={<Hand />} active={askFirst} onClick={() => onAskFirst(!askFirst)}>
+                  Ask before generating
+                </Pill>
+                {approvals && onApprovals && <ApprovalPill value={approvals} onChange={onApprovals} agentName={agentName} />}
+                <div className="flex-1" />
+                {micButton}
+                {sendButton}
+              </div>
+            )}
+          </div>
+          {tray && (
+            <div ref={trayRef} className="milled relative z-0 mx-3 -mt-px rounded-b-[14px] border-t-0 max-md:mx-2">
+              <ComposerTray {...tray} onFiles={() => void pickFiles()} fileCount={files.length} />
             </div>
           )}
         </div>
@@ -433,11 +628,12 @@ export const Composer = forwardRef<
           onAskFirst={onAskFirst}
           projectId={projectId}
           onProject={
-            onProject &&
-            ((id) => {
-              onProject(id)
-              setSheet(false)
-            })
+            onProject && !tray
+              ? (id) => {
+                  onProject(id)
+                  setSheet(false)
+                }
+              : undefined
           }
         />
       )}

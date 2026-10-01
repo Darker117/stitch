@@ -5,19 +5,30 @@ import type { AppToolCallRequest, AppToolGroup, AppToolResult, AppToolSpec } fro
 import type { LlmTool } from '@shared/ipc'
 import { errorText, invoke, on } from '@/lib/api'
 import { isPhone } from '@/lib/platform'
-import { db } from '@/stores/db'
+import { db, loadCollection } from '@/stores/db'
 import { defaultLlm } from '@/lib/llm'
 import type { AppTool, AppToolContext } from './types'
-import { fail } from './helpers'
+import { approvalModeOf } from '@shared/approvals'
+import { confirmed, fail } from './helpers'
 import * as agentsMod from './tools/agents'
+import * as subagentsMod from './tools/subagents'
 import * as appMod from './tools/app'
 import * as charactersMod from './tools/characters'
+import * as chatsMod from './tools/chats'
+import * as chubMod from './tools/chub'
+import * as guideMod from './tools/guide'
 import * as imagesMod from './tools/images'
 import * as jobsMod from './tools/jobs'
 import * as libraryMod from './tools/library'
 import * as musicMod from './tools/music'
+import * as musicMoreMod from './tools/music-more'
+import * as recipesMod from './tools/recipes'
 import * as settingsMod from './tools/settings'
 import * as storiesMod from './tools/stories'
+import * as storyMoreMod from './tools/story-more'
+import * as studioMod from './tools/studio'
+import * as systemMod from './tools/system'
+import * as uiMod from './tools/ui'
 import * as videoMod from './tools/video'
 import * as voicesMod from './tools/voices'
 
@@ -27,8 +38,31 @@ interface ToolModule {
   guide?: (ctx: { groups: 'all' | AppToolGroup[]; vision: boolean; voice: boolean }) => string
 }
 
-const MODULES: ToolModule[] = [appMod, settingsMod, libraryMod, jobsMod, imagesMod, videoMod, storiesMod, charactersMod, musicMod, voicesMod, agentsMod]
+const MODULES: ToolModule[] = [
+  appMod,
+  guideMod,
+  uiMod,
+  chatsMod,
+  settingsMod,
+  systemMod,
+  libraryMod,
+  jobsMod,
+  imagesMod,
+  recipesMod,
+  videoMod,
+  studioMod,
+  storiesMod,
+  storyMoreMod,
+  chubMod,
+  charactersMod,
+  musicMod,
+  musicMoreMod,
+  voicesMod,
+  agentsMod,
+  subagentsMod
+]
 const ALL: AppTool[] = MODULES.flatMap((m) => m.tools)
+guideMod.setGuideCatalogue(() => ALL.map((t) => t.spec))
 
 const byName = new Map<string, AppTool>()
 for (const t of ALL) {
@@ -83,7 +117,7 @@ export async function runAppTool(name: string, args: Record<string, unknown>, ct
   const tool = byName.get(name)
   if (!tool) return fail(`There is no app tool called ${name}.`)
   const { spec } = tool
-  if (spec.destructive && args.confirm !== true) {
+  if (spec.destructive && !confirmed(args, ctx, spec.risk ?? 'unsafe')) {
     return { text: JSON.stringify({ ok: false, needsConfirmation: true, error: `This changes or removes the user's things. Tell the user exactly what ${name} will do with these arguments and ask them; only if they say yes, call it again with confirm: true.` }) }
   }
   if (spec.generative && !opts.approved && ctx.chatId && db.get('chats', ctx.chatId)?.askBeforeGenerating && args.approved !== true) {
@@ -104,6 +138,15 @@ export function withApprovalParam(spec: AppToolSpec): AppToolSpec {
   return { ...spec, parameters: { ...spec.parameters, properties: { ...(p.properties ?? {}), approved: ASK_PARAM } } }
 }
 
+// Dev (and `--mode development` test builds): run app tools directly — `__agentTools.run('ui_snapshot', {})`.
+if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof window !== 'undefined') {
+  ;(window as unknown as Record<string, unknown>).__agentTools = {
+    specs: (opts?: Parameters<typeof appToolSpecs>[0]) => appToolSpecs(opts),
+    guide: (opts?: Parameters<typeof appToolGuide>[0]) => appToolGuide(opts),
+    run: (name: string, args: Record<string, unknown> = {}, ctx: Partial<AppToolContext> = {}, opts: { approved?: boolean } = {}) => runAppTool(name, args, { source: 'chat', llm: defaultLlm(), ...ctx }, opts)
+  }
+}
+
 // ─── relay (desktop window) ──────────────────────────────────────────────────
 
 let relayOn = false
@@ -121,6 +164,7 @@ export function installToolRelay(): void {
 }
 
 async function relay(req: AppToolCallRequest): Promise<void> {
+  await Promise.all([loadCollection('chats'), loadCollection('agents')]).catch(() => {})
   const chat = req.ctx.chatId ? db.get('chats', req.ctx.chatId) : undefined
   const ctx: AppToolContext = {
     source: req.ctx.source,
@@ -128,6 +172,7 @@ async function relay(req: AppToolCallRequest): Promise<void> {
     projectId: req.ctx.projectId ?? chat?.projectId,
     agentId: req.ctx.agentId,
     voice: req.ctx.voice,
+    approvals: approvalModeOf(chat, req.ctx.agentId ? db.get('agents', req.ctx.agentId) : undefined),
     llm: chat?.llm ?? defaultLlm(),
     onJobs: (ids) => void invoke('agent:toolProgress', req.callId, ids).catch(() => {})
   }

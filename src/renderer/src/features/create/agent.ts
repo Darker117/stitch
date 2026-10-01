@@ -5,6 +5,8 @@
 // `services/agents` instead (see `runtime.ts`).
 import { nanoid } from 'nanoid'
 import { APP_TOOL_GROUPS, type AgentDef, type AppToolGroup } from '@shared/agents'
+import { approvalModeOf } from '@shared/approvals'
+import { appMap } from '@shared/manual'
 import { reasoningOptions } from '@shared/llm-params'
 import type { LlmMessage, LlmTool } from '@shared/ipc'
 import { recoverToolCalls } from '@shared/tool-text'
@@ -36,8 +38,23 @@ export function canSee(llm: LlmChoice | undefined): boolean {
   return !!modelOf(llm).model?.vision
 }
 
+/**
+ * Subagents (`lib/agent/subagents.ts`) run this loop on an in-memory chat with an agent made for them (name,
+ * instructions, tool groups): keyed by that chat's id while it runs.
+ */
+const virtualAgents = new Map<ID, AgentDef>()
+
+export function setVirtualAgent(chatId: ID, agent: AgentDef | null): void {
+  if (agent) virtualAgents.set(chatId, agent)
+  else virtualAgents.delete(chatId)
+}
+
+/** Tools a subagent never gets (no subagents of subagents). */
+export const PARENT_ONLY_TOOLS = new Set(['spawn_subagents', 'manage_subagents'])
+
 /** The agent a chat runs with (Stitch's own engine only — harness chats never reach this loop). */
 function chatAgent(chat: Chat | undefined): AgentDef | undefined {
+  if (chat && virtualAgents.has(chat.id)) return virtualAgents.get(chat.id)
   const id = chat?.agent?.agentId
   return id ? db.get('agents', id) : undefined
 }
@@ -70,7 +87,9 @@ function chatTools(chat: Chat, llm: LlmChoice, voice: boolean): LlmTool[] {
   const vision = canSee(llm)
   // Spoken chats can't show the approval card: the model asks out loud and passes `approved`.
   const ask = (s: ReturnType<typeof appToolSpecs>[number]): typeof s => (voice && chat.askBeforeGenerating ? withApprovalParam(s) : s)
-  let specs = appToolSpecs({ groups, vision }).map(ask)
+  let specs = appToolSpecs({ groups, vision })
+    .filter((s) => !virtualAgents.has(chat.id) || !PARENT_ONLY_TOOLS.has(s.name))
+    .map(ask)
   const tools: LlmTool[] = []
   if (!HOSTED.has(modelOf(llm).conn?.kind ?? 'lmstudio')) {
     const loaded = loadedGroups(chat)
@@ -124,10 +143,11 @@ export function systemPrompt(chat: Chat, opts: { llm: LlmChoice; voice?: boolean
   const roster = characters.length ? characters.slice(0, 30).map((c) => `- ${c.name}${c.locked ? ' (locked)' : ''}: ${c.appearance || c.description}`.slice(0, 200)).join('\n') : '(none yet)'
   const where = opts.page ?? useAppLocation.getState().path
   const guide = appToolGuide({ groups, vision, voice: opts.voice })
-  const skills = chatSkillsGuide()
+  const skills = chatSkillsGuide(chat)
   return [
     agent?.builtin === 'stitch' || !agent ? 'You are Stitch, the agent inside the user’s local AI studio.' : `You are ${agent.name}, an agent inside Stitch, the user’s local AI studio.`,
-    'You can operate the whole app for them with your tools: make pictures and short videos with sound, compose music, speak lines and make voices, design characters, write and play interactive stories, find things in their library, move around the app and change any setting. Everything runs on their own GPUs.',
+    'You can operate the whole app for them with your tools: make pictures and short videos with sound, compose music, speak lines and make voices, design characters, write and play interactive stories, edit videos, find things in their library, move around the app, change any setting and run its engines. Everything runs on their own GPUs.',
+    appMap({ voice: opts.voice, tools: groups === 'all' || (groups !== 'none' && groups.includes('app')) }),
     '',
     'How to work:',
     '- Prefer doing over asking. Ask one short question only when a request is genuinely ambiguous.',
@@ -187,7 +207,9 @@ export function toLlmMessages(messages: ChatMessage[]): LlmMessage[] {
     const images = (m.attachments ?? []).map((id) => db.get('assets', id)).filter((x): x is Asset => !!x && x.kind === 'image')
     const others = (m.attachments ?? []).map((id) => db.get('assets', id)).filter((x): x is Asset => !!x && x.kind !== 'image')
     const note = [...images, ...others].map((x) => `[Attached ${x.kind} asset id: ${x.id}]`).join('\n')
-    out.push({ role: 'user', content: note ? `${m.content}\n\n${note}` : m.content, images: images.map((x) => x.path) })
+    // Stitch's own notes (subagents finished…) read as such, not as the user's words.
+    const content = m.note ? `[A note from Stitch, not the user — tell the user what matters in it]\n${m.content}` : m.content
+    out.push({ role: 'user', content: note ? `${content}\n\n${note}` : content, images: images.map((x) => x.path) })
   }
   flush()
   return out
@@ -214,6 +236,10 @@ export interface RunOptions {
   onStepDone?: (text: string, step: { messageId: ID; index: number; tools: number }) => void
   /** Model override (voice chat's choice); else the chat's. */
   llm?: LlmChoice
+  /** Tools act for this chat (renders attach to it): a subagent's in-memory chat works for its parent's. */
+  attachTo?: ID
+  /** Most steps before it stops (default 12). */
+  maxSteps?: number
 }
 
 // Research turns (search → read → answer) and chained work (make → animate) need a few steps.
@@ -227,7 +253,10 @@ export interface ToolRunResult {
 }
 
 /** Run one tool call of the chat's own agent. */
-export async function executeTool(call: ChatToolCall, ctx: { chat: Chat; llm: LlmChoice; voice?: boolean; approved?: boolean; onJobs: (ids: ID[]) => void }): Promise<ToolRunResult> {
+export async function executeTool(
+  call: ChatToolCall,
+  ctx: { chat: Chat; llm: LlmChoice; voice?: boolean; approved?: boolean; onJobs: (ids: ID[]) => void; signal?: AbortSignal; attachTo?: ID }
+): Promise<ToolRunResult> {
   const a = call.args as Record<string, unknown>
   if (call.name === LOAD_TOOLS) {
     const groups = (Array.isArray(a.groups) ? a.groups : [a.groups]).map(String).filter((g) => APP_TOOL_GROUPS.some((x) => x.id === g)) as AppToolGroup[]
@@ -239,13 +268,25 @@ export async function executeTool(call: ChatToolCall, ctx: { chat: Chat; llm: Ll
     const r = await runAppTool(
       call.name,
       a,
-      { source: ctx.voice ? 'voice' : 'chat', chatId: ctx.chat.id, projectId: ctx.chat.projectId, agentId: ctx.chat.agent?.agentId, llm: ctx.llm, voice: ctx.voice, vision: canSee(ctx.llm), onJobs: ctx.onJobs },
+      {
+        source: ctx.voice ? 'voice' : 'chat',
+        chatId: ctx.attachTo ?? ctx.chat.id,
+        callId: call.id,
+        signal: ctx.signal,
+        projectId: ctx.chat.projectId,
+        agentId: ctx.chat.agent?.agentId,
+        llm: ctx.llm,
+        voice: ctx.voice,
+        vision: canSee(ctx.llm),
+        approvals: approvalModeOf(ctx.chat, chatAgent(ctx.chat)),
+        onJobs: ctx.onJobs
+      },
       { approved: ctx.approved }
     )
     return { result: r.text, jobIds: r.jobIds, assets: r.assets, images: r.images?.map((i) => i.path).filter((p): p is string => !!p) }
   }
   // Skills: load_skill / read_skill_file and the tools of installed skills (sandboxed, permission-checked).
-  const skillCall = await executeSkillCall(call, { chatId: ctx.chat.id, projectId: ctx.chat.projectId, llm: ctx.llm, reserved: reserved(), onJobs: ctx.onJobs })
+  const skillCall = await executeSkillCall(call, { chatId: ctx.attachTo ?? ctx.chat.id, projectId: ctx.chat.projectId, llm: ctx.llm, reserved: reserved(), onJobs: ctx.onJobs })
   if (skillCall) return skillCall
   return { result: JSON.stringify({ ok: false, error: `Unknown tool ${call.name}` }) }
 }
@@ -257,6 +298,8 @@ export async function executeTool(call: ChatToolCall, ctx: { chat: Chat; llm: Ll
 export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): { abort: () => void; done: Promise<void> } {
   let current: StreamHandle | null = null
   let aborted = false
+  // Tools that run on (subagents, long waits) stop with the turn.
+  const stopper = new AbortController()
   // The run's own copy of the messages: a late `db:changed` echo of an earlier write can briefly put an older
   // chat back in the store, and fast tools (skills answer in milliseconds) would build on it and drop a step.
   // Other fields (title, model, ask-first) still come from the store.
@@ -287,7 +330,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
 
   const done = (async () => {
     await ensureSkills()
-    for (let step = 0; step < MAX_STEPS && !aborted; step++) {
+    for (let step = 0; step < (opts.maxSteps ?? MAX_STEPS) && !aborted; step++) {
       const chat = latest()
       if (!chat) return
       const llm = opts.llm ?? chat.llm ?? defaultLlm()
@@ -384,7 +427,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
         }
         await setCall({ status: 'running' })
         try {
-          const r = await executeTool(call, { chat: latest() ?? chat, llm, voice: opts.voice, approved: !!needsOk, onJobs: (ids) => void setCall({ jobIds: ids }) })
+          const r = await executeTool(call, { chat: latest() ?? chat, llm, voice: opts.voice, approved: !!needsOk, onJobs: (ids) => void setCall({ jobIds: ids }), signal: stopper.signal, attachTo: opts.attachTo })
           await setCall({ status: 'done', result: r.result, jobIds: r.jobIds, assets: r.assets })
           await addResult(r.result, { attachments: r.assets, images: r.images?.length ? r.images : undefined })
         } catch (err) {
@@ -400,6 +443,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
     abort: () => {
       aborted = true
       current?.abort()
+      stopper.abort()
     },
     done
   }

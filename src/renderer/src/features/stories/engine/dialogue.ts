@@ -4,7 +4,7 @@
 // timed track that H3 anchors from the first frame so the words are said exactly.
 import type { Adventure, Asset, Character, CharacterVoice, ID, ShotLine, StoryAction } from '@shared/types'
 import { encodeWav } from '@/components/audio'
-import { fileUrl, invoke } from '@/lib/api'
+import { errorText, fileUrl, invoke } from '@/lib/api'
 import { db } from '@/stores/db'
 import { castVoice, narratorOf } from './cast-voices'
 import { cardKeys } from './context'
@@ -197,11 +197,17 @@ const round = (v: number): number => Math.round(v * 100) / 100
 /** 2–15 s, rounded up to the half second so the last line's tail isn't cut. */
 export const clampClip = (v: number): number => Math.min(MAX_CLIP, Math.max(MIN_CLIP, Math.ceil(v * 2 - 1e-6) / 2))
 
-/** The voice a line is spoken in: the speaker's own, a stand-in that is theirs for the story (`cast-voices.ts`), else the narrator's. */
-async function voiceFor(adv: Adventure, line: ShotLine, people: Person[]): Promise<{ connectorId?: ID; voice: CharacterVoice; characterId?: ID }> {
+/** Who says a line, as `cast-voices.ts` reads them: the person the story knows (fresh — the card may have been linked since), else the name. */
+export function lineSpeaker(line: ShotLine, people: Person[]): { name: string; characterId?: ID; player?: boolean; character?: Character } | undefined {
   const person = line.player ? people.find((p) => p.player) : (people.find((p) => !!line.characterId && p.characterId === line.characterId) ?? findPerson(people, line.speaker))
-  const who = person ?? (line.speaker ? { name: line.speaker, characterId: line.characterId } : undefined)
-  return (who ? await castVoice(adv, who) : undefined) ?? narratorOf(adv)
+  return person ?? (line.speaker ? { name: line.speaker, characterId: line.characterId } : undefined)
+}
+
+/** The voice a line is spoken in: the speaker's own, a stand-in that is theirs for the story (`cast-voices.ts`), else the narrator's. */
+async function voiceFor(adv: Adventure, line: ShotLine, people: Person[]): Promise<{ connectorId?: ID; voice: CharacterVoice; characterId?: ID; unusable?: string; own?: boolean }> {
+  const who = lineSpeaker(line, people)
+  const choice = who ? await castVoice(adv, who) : undefined
+  return choice ? { ...choice, own: !choice.unusable && !choice.standIn } : narratorOf(adv)
 }
 
 export interface SpokenLines {
@@ -209,6 +215,8 @@ export interface SpokenLines {
   asset: Asset
   lines: ShotLine[]
   duration: number
+  /** Speakers whose own voice couldn't be used for their lines, and why. */
+  notes: string[]
 }
 
 /**
@@ -220,6 +228,8 @@ export async function speakLines(adv: Adventure, lines: ShotLine[], opts: { deli
   const pieces: { line: ShotLine; asset?: Asset }[] = []
   const made: Asset[] = []
   const people = storyPeople(adv)
+  const notes: string[] = []
+  const broken = new Set<string>()
   try {
     let budget = LEAD
     for (const line of lines) {
@@ -230,15 +240,29 @@ export async function speakLines(adv: Adventure, lines: ShotLine[], opts: { deli
         continue
       }
       const v = await voiceFor(adv, line, people)
-      const asset = await invoke('voice:speak', {
-        connectorId: v.connectorId,
-        text: line.text,
-        voice: v.voice,
-        instructions: opts.delivery?.(line),
-        name: `${adv.title} · ${line.speaker ?? 'line'}`,
-        projectId: adv.projectId,
-        characterIds: v.characterId ? [v.characterId] : undefined
-      })
+      if (v.unusable) notes.push(v.unusable)
+      const who = line.speaker ?? 'line'
+      const say = (voice: { connectorId?: ID; voice: CharacterVoice }): Promise<Asset> =>
+        invoke('voice:speak', {
+          connectorId: voice.connectorId,
+          text: line.text,
+          voice: voice.voice,
+          instructions: opts.delivery?.(line),
+          name: `${adv.title} · ${who}`,
+          projectId: adv.projectId,
+          characterIds: v.characterId ? [v.characterId] : undefined
+        })
+      let asset: Asset
+      if (v.own && !broken.has(who)) {
+        try {
+          asset = await say(v)
+        } catch (err) {
+          // Their own voice failed: this line (and their next ones) in the narrator's, so the clip still says it exactly.
+          broken.add(who)
+          notes.push(`${line.speaker ?? 'A character'}’s voice failed (${errorText(err)}) — the narrator said their lines.`)
+          asset = await say(narratorOf(adv))
+        }
+      } else asset = await say(v.own ? narratorOf(adv) : v)
       made.push(asset)
       pieces.push({ line, asset })
       budget += (asset.duration ?? lineSeconds(line)) + GAP
@@ -281,7 +305,7 @@ export async function speakLines(adv: Adventure, lines: ShotLine[], opts: { deli
       duration: data.length / rate,
       tags: ['story-dialogue']
     })
-    return { asset, lines: timed, duration: clampClip(total) }
+    return { asset, lines: timed, duration: clampClip(total), notes: [...new Set(notes)] }
   } finally {
     for (const a of made) void invoke('assets:delete', a.id, true).catch(() => {})
   }

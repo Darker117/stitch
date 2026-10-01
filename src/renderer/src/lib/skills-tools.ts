@@ -270,9 +270,9 @@ export interface ExposedTool {
 }
 
 /** Every active chat skill's tools under unique names (a clash with a built-in tool or another skill gets the skill's prefix). */
-export function chatToolIndex(reserved: ReadonlySet<string>): Map<string, ExposedTool> {
+export function chatToolIndex(reserved: ReadonlySet<string>, chat?: Chat): Map<string, ExposedTool> {
   const out = new Map<string, ExposedTool>()
-  for (const s of chatSkills()) {
+  for (const s of chatSkills(chat)) {
     for (const t of s.tools) {
       let name = t.name
       if (reserved.has(name) || out.has(name) || name === LOAD_SKILL || name === READ_SKILL_FILE) name = `${s.slug.replace(/-/g, '_')}__${t.name}`.slice(0, 64)
@@ -282,8 +282,8 @@ export function chatToolIndex(reserved: ReadonlySet<string>): Map<string, Expose
   return out
 }
 
-function metaTools(): LlmTool[] {
-  const skills = chatSkills()
+function metaTools(chat?: Chat): LlmTool[] {
+  const skills = chatSkills(chat)
   if (!skills.length) return []
   const tools: LlmTool[] = [
     {
@@ -310,12 +310,12 @@ export const DIRECT_TOOL_LIMIT = 12
  * otherwise only those of the skills this chat has loaded (progressive disclosure keeps the prompt small).
  */
 export function chatSkillLlmTools(chat: Chat | undefined, reserved: ReadonlySet<string>): LlmTool[] {
-  const all = [...chatToolIndex(reserved).values()]
+  const all = [...chatToolIndex(reserved, chat).values()]
   const loaded = all.length > DIRECT_TOOL_LIMIT ? loadedSkillIds(chat) : null
   const tools = all
     .filter((e) => !loaded || loaded.has(e.skill.id))
     .map((e) => ({ name: e.name, description: `${e.tool.description} (skill: ${e.skill.name})`.trim(), parameters: e.tool.parameters }))
-  return [...metaTools(), ...tools]
+  return [...metaTools(chat), ...tools]
 }
 
 /** Names the chat accepts from models that write tool calls as text (every active skill tool, loaded or not). */
@@ -350,10 +350,11 @@ export async function executeSkillCall(
 ): Promise<{ result: string; jobIds?: ID[]; assets?: ID[] } | null> {
   await ensureSkills()
   const a = call.args as Record<string, unknown>
-  const named = call.name !== LOAD_SKILL && call.name !== READ_SKILL_FILE && !chatToolIndex(ctx.reserved).has(call.name) ? findChatSkill(call.name) : undefined
+  const chat = db.get('chats', ctx.chatId)
+  const named = call.name !== LOAD_SKILL && call.name !== READ_SKILL_FILE && !chatToolIndex(ctx.reserved, chat).has(call.name) ? findChatSkill(call.name, chat) : undefined
   if (call.name === LOAD_SKILL || call.name === READ_SKILL_FILE || named) {
-    const s = named ?? findChatSkill(str(a.name))
-    if (!s) return { result: JSON.stringify({ ok: false, error: `No skill "${str(a.name)}". Skills: ${chatSkills().map((x) => x.slug).join(', ') || 'none'}` }) }
+    const s = named ?? findChatSkill(str(a.name), chat)
+    if (!s) return { result: JSON.stringify({ ok: false, error: `No skill "${str(a.name)}". Skills: ${chatSkills(chat).map((x) => x.slug).join(', ') || 'none'}` }) }
     if (call.name === READ_SKILL_FILE) {
       // Models often drop the folder ("desert-rose.md" for "themes/desert-rose.md"): match a unique file name.
       const want = str(a.path).replace(/\\/g, '/').replace(/^\.?\//, '')
@@ -368,7 +369,7 @@ export async function executeSkillCall(
         return { result: JSON.stringify({ ok: false, error, files: s.files.map((f) => f.path).slice(0, 60) }) }
       }
     }
-    const exposed = [...chatToolIndex(ctx.reserved).values()].filter((e) => e.skill.id === s.id)
+    const exposed = [...chatToolIndex(ctx.reserved, chat).values()].filter((e) => e.skill.id === s.id)
     return {
       result: JSON.stringify({
         ok: true,
@@ -383,7 +384,7 @@ export async function executeSkillCall(
       })
     }
   }
-  const e = chatToolIndex(ctx.reserved).get(call.name)
+  const e = chatToolIndex(ctx.reserved, chat).get(call.name)
   if (!e) return null
   const res = await runSkillTool(e.skill, e.tool, a, { area: 'chat', chatId: ctx.chatId, projectId: ctx.projectId, llm: ctx.llm, onJobs: ctx.onJobs })
   if (!res.ok && res.calls.some((c) => c.denied)) console.warn(`[skills] ${e.skill.slug}.${e.tool.name} was refused a permission`, res.calls.filter((c) => c.denied))

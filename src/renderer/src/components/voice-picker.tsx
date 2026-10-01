@@ -9,6 +9,7 @@ import type { VoiceEngineInfo, VoiceInfo } from '@shared/ipc'
 import type { Asset, CharacterVoice, ID, VoiceConnector } from '@shared/types'
 import { errorText, fileUrl, invoke } from '@/lib/api'
 import { cn } from '@/lib/utils'
+import { LiquidGroup } from '@/components/ui/liquid'
 import { ease, spring, springSoft } from '@/lib/motion'
 import {
   DEFAULT_PREVIEW_LINE,
@@ -415,31 +416,30 @@ export function ProviderIcon({ kind, className }: { kind: VoiceConnector['kind']
 }
 
 function ProviderChips({ connectors, value, onChange }: { connectors: VoiceConnector[]; value: ID | undefined; onChange: (id: ID) => void }): React.JSX.Element {
-  const id = useId()
   return (
-    <div className="flex flex-wrap gap-1.5">
+    <LiquidGroup
+      active={value}
+      surface="bg-[color-mix(in_oklab,var(--accent)_13%,transparent)]"
+      rim="stroke-[color-mix(in_oklab,var(--accent)_45%,transparent)]"
+      deps={[connectors.length]}
+      className="flex flex-wrap gap-1.5"
+    >
       {connectors.map((c) => {
         const active = c.id === value
         return (
           <button
             key={c.id}
+            data-liquid={c.id}
             onClick={() => onChange(c.id)}
             className={cn('relative flex h-8 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium transition-colors duration-200', active ? 'text-fg' : 'text-fg-3 hover:text-fg-2')}
           >
-            {active && (
-              <motion.span
-                layoutId={`prov-${id}`}
-                transition={spring}
-                className="absolute inset-0 rounded-full border border-[color-mix(in_oklab,var(--accent)_45%,transparent)] bg-[color-mix(in_oklab,var(--accent)_13%,transparent)]"
-              />
-            )}
             {!active && <span className="absolute inset-0 rounded-full border border-line bg-white/[0.03]" />}
             <ProviderIcon kind={c.kind} className={cn('relative size-3.5', active && 'text-accent')} />
             <span className="relative">{c.kind.startsWith('local-') ? VOICE_KIND_LABEL[c.kind] : c.name || VOICE_KIND_LABEL[c.kind]}</span>
           </button>
         )
       })}
-    </div>
+    </LiquidGroup>
   )
 }
 

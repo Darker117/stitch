@@ -33,6 +33,7 @@ import { defaultLlm } from '@/lib/llm'
 import { cn } from '@/lib/utils'
 import { agentById, agentModelLabel, ENGINE_LABEL, useAgents, useEngineOf } from '@/stores/agents'
 import { db } from '@/stores/db'
+import { useSettings } from '@/stores/settings'
 import { toast, useToasts } from '@/stores/toast'
 
 // ─── Icons ──────────────────────────────────────────────────────────
@@ -207,6 +208,7 @@ export async function deleteAgent(agent: AgentDef): Promise<void> {
 export async function removeWorkspace(w: Workspace): Promise<void> {
   await db.remove('workspaces', w.id)
   for (const a of db.all('agents').filter((a) => a.workspaceId === w.id)) void db.patch('agents', a.id, { workspaceId: undefined })
+  if (useSettings.getState().settings?.agents?.workspace === w.id) void useSettings.getState().update({ agents: { workspace: '' } })
   toast.success(`${w.name} removed from Stitch`, 'The folder is still on your PC.')
 }
 

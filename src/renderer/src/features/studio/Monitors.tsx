@@ -21,6 +21,7 @@ import {
 import type { Asset } from '@shared/types'
 import { fileUrl } from '@/lib/api'
 import { cn } from '@/lib/utils'
+import { LiquidGroup } from '@/components/ui/liquid'
 import { ease, spring } from '@/lib/motion'
 import { useDoc } from '@/stores/db'
 import { Button, IconButton } from '@/components/ui/button'
@@ -718,20 +719,22 @@ export function MobileMonitor(): React.JSX.Element {
             transition={{ duration: 0.22, ease }}
             className="z-20 m-2 flex h-8 items-center gap-0.5 self-start justify-self-start rounded-full border border-white/10 bg-black/55 p-0.5 text-[11.5px] font-semibold backdrop-blur-md"
           >
+            <LiquidGroup active={showSource ? 'source' : 'program'} surface="bg-white/[0.16]" deps={[asset.name]} className="flex h-full min-w-0 items-center gap-0.5">
             {(['program', 'source'] as const).map((f) => {
               const active = (f === 'source') === showSource
               return (
                 <button
                   key={f}
+                  data-liquid={f}
                   onClick={() => useEditor.setState({ focus: f })}
                   className={cn('relative flex h-7 min-w-0 items-center gap-1.5 rounded-full px-2.5 transition-colors duration-200', active ? 'text-white' : 'text-white/60')}
                 >
-                  {active && <motion.span layoutId="studio-monitor-switch" className="absolute inset-0 rounded-full bg-white/[0.16]" transition={spring} />}
                   <span className="relative whitespace-nowrap">{f === 'program' ? 'Timeline' : 'Clip'}</span>
                   {f === 'source' && <span className="relative max-w-[92px] truncate font-medium text-white/60">{asset.name}</span>}
                 </button>
               )
             })}
+            </LiquidGroup>
             <button onClick={() => editor.setSource(null)} className="grid size-7 shrink-0 place-items-center rounded-full text-white/60 transition-colors active:bg-white/10" aria-label="Close clip">
               <X className="size-3.5" />
             </button>

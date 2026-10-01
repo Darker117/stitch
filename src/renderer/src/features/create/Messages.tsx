@@ -3,7 +3,7 @@ import { memo, useEffect, useRef, useState } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { AnimatePresence, motion } from 'motion/react'
-import { AlertTriangle, AudioLines, BookOpen, Brain, Check, ChevronDown, Clapperboard, FileText, Globe, ImageIcon, Mic2, PenLine, Puzzle, ScanFace, Users, X } from 'lucide-react'
+import { AlertTriangle, AudioLines, BookOpen, Brain, Check, ChevronDown, Clapperboard, FileText, GitFork, Globe, ImageIcon, Mic2, PenLine, Puzzle, ScanFace, Users, X } from 'lucide-react'
 import { useNavigate } from 'react-router'
 import type { ChatMessage, ChatToolCall, ID } from '@shared/types'
 import { invoke } from '@/lib/api'
@@ -21,6 +21,7 @@ import { useGen } from '@/stores/gen'
 import type { AgentPlanEntry } from '@shared/agents'
 import { useAgents, withLive } from '@/stores/agents'
 import { AgentIntro, HarnessToolCard, PermissionCard, PlanCard, RunEnd } from '@/features/agents/chat'
+import { SubagentsPanel } from './SubagentsCard'
 
 const TOOL_META: Record<string, { label: string; icon: React.ReactNode }> = {
   generate_image: { label: 'Generating image', icon: <ImageIcon /> },
@@ -52,7 +53,7 @@ function parseResult(r?: string): { ok?: boolean; id?: string; title?: string; n
   }
 }
 
-function ToolCard({ call, onApprove, pending, onOpen }: { call: ChatToolCall; onApprove?: (ok: boolean) => void; pending: boolean; onOpen: (id: ID) => void }): React.JSX.Element {
+function ToolCard({ call, onApprove, pending, onOpen, chatId }: { call: ChatToolCall; onApprove?: (ok: boolean) => void; pending: boolean; onOpen: (id: ID) => void; chatId?: ID }): React.JSX.Element {
   const jobs = useGen((s) => s.jobs)
   const assets = useCollection('assets')
   const navigate = useNavigate()
@@ -90,8 +91,11 @@ function ToolCard({ call, onApprove, pending, onOpen }: { call: ChatToolCall; on
         </div>
       </div>
 
+      {call.name === 'spawn_subagents' && <SubagentsPanel call={call} chatId={chatId} />}
+
       {pending && onApprove && (
-        <div className="flex items-center gap-2 border-t border-line px-3.5 py-2.5 max-md:flex-wrap max-md:px-3">
+        // data-agent-block: agents operating the screen (ui_act) never answer the user's own approvals.
+        <div data-agent-block="approval" className="flex items-center gap-2 border-t border-line px-3.5 py-2.5 max-md:flex-wrap max-md:px-3">
           <span className="flex-1 text-[12px] text-fg-2 max-md:basis-full max-md:pb-0.5">Run this generation?</span>
           <Button size="sm" variant="ghost" icon={<X className="size-3.5" />} onClick={() => onApprove(false)} className="max-md:h-10 max-md:flex-1 max-md:rounded-xl max-md:border max-md:border-line">
             Skip
@@ -170,6 +174,33 @@ function ToolCard({ call, onApprove, pending, onOpen }: { call: ChatToolCall; on
           </Button>
         </div>
       )}
+    </motion.div>
+  )
+}
+
+/** A note from Stitch itself (subagents finished…): its first line, the rest behind a toggle. */
+function NoteCard({ text }: { text: string }): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  const [head, ...rest] = text.split('\n')
+  const body = rest.join('\n').trim()
+  return (
+    <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, ease }} className="glass hairline mx-auto w-full max-w-[640px] overflow-hidden rounded-2xl">
+      <button type="button" disabled={!body} onClick={() => setOpen((o) => !o)} className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left max-md:px-3">
+        <span className="clay glow-accent grid size-7 shrink-0 place-items-center rounded-lg [&>svg]:size-3.5">
+          <GitFork />
+        </span>
+        <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">{head}</span>
+        {body && <ChevronDown className={cn('size-3.5 shrink-0 text-fg-3 transition-transform duration-300', open && 'rotate-180')} />}
+      </button>
+      <AnimatePresence initial={false}>
+        {open && body && (
+          <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.3, ease }} className="overflow-hidden">
+            <div className="border-t border-line px-3.5 py-2.5 max-md:px-3">
+              <Markdown text={body} />
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </motion.div>
   )
 }
@@ -270,7 +301,9 @@ export function Messages({
       {chatId && !visible.length && <AgentIntro chatId={chatId} />}
       <AnimatePresence initial={false}>
         {visible.map((m) =>
-          m.role === 'user' ? (
+          m.note ? (
+            <NoteCard key={m.id} text={m.content} />
+          ) : m.role === 'user' ? (
             <motion.div key={m.id} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, ease }} className="flex flex-col items-end gap-2">
               {(m.attachments?.length ?? 0) > 0 && (
                 <div className="flex flex-wrap justify-end gap-2">
@@ -291,7 +324,7 @@ export function Messages({
                 {m.reasoning && <ThinkingBlock reasoning={m.reasoning} ms={m.thinkingMs} live={running && m.id === last?.id && !m.content && !m.toolCalls?.length} />}
                 {m.content && <Markdown text={m.content} />}
                 {m.toolCalls?.map((t) =>
-                  t.harness ? <HarnessToolCard key={t.id} call={t} /> : <ToolCard key={t.id} call={t} pending={approvalFor === t.id} onApprove={onApprove} onOpen={setLightbox} />
+                  t.harness ? <HarnessToolCard key={t.id} call={t} /> : <ToolCard key={t.id} call={t} pending={approvalFor === t.id} onApprove={onApprove} onOpen={setLightbox} chatId={chatId} />
                 )}
                 {plans[m.id] && <PlanCard entries={plans[m.id]} live={running && m.id === last?.id} />}
                 {thinking && m.id === last?.id && (

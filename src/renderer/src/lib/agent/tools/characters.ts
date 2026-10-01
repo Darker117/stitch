@@ -7,11 +7,11 @@ import { AudioLines, Contact, ExternalLink, ImagePlus, LayoutGrid, Trash2, UserR
 import type { Character, GenJob, ID, SheetSlot } from '@shared/types'
 import { errorText } from '@/lib/api'
 import { SHEET_SLOTS, slotsFor } from '@/lib/characters'
-import { db } from '@/stores/db'
+import { db, loadCollection } from '@/stores/db'
 import { toast } from '@/stores/toast'
 import { storyOriginLabel } from '@/features/stories/engine/story-characters'
 import { navigateApp } from '../app-nav'
-import { asset, assetInfo, bool, fail, findCharacter, followJobs, list, num, ok, renderResult, shouldWait, str, toolFlow, WAIT_PARAM } from '../helpers'
+import { asset, assetInfo, bool, confirmed, fail, findCharacter, followJobs, list, num, ok, renderResult, shouldWait, str, toolFlow, WAIT_PARAM } from '../helpers'
 import type { AppTool, AppToolContext } from '../types'
 import { cantRender, characterNeeds, designVoice, ensureCharacterData, outputOf, portraitJobs, renderReady, sheetJobs, voiceKind } from './character-util'
 import { clipText } from './story-util'
@@ -543,7 +543,150 @@ const deleteCharacter: AppTool = {
   }
 }
 
-export const tools: AppTool[] = [listCharacters, getCharacter, createCharacter, updateCharacter, generatePortrait, generateSheet, makeVoice, openCharacter, deleteCharacter]
+// ─── Character Studio workflows ──────────────────────────────────────────────
+
+async function ensureFlows(): Promise<void> {
+  await ensureCharacterData()
+  await loadCollection('flows').catch(() => {})
+}
+
+async function studioModules(): Promise<{
+  run: typeof import('@/features/characters/studio/run')
+  graph: typeof import('@/features/characters/studio/graph')
+  templates: typeof import('@/features/characters/studio/templates')
+}> {
+  const [run, graph, templates] = await Promise.all([import('@/features/characters/studio/run'), import('@/features/characters/studio/graph'), import('@/features/characters/studio/templates')])
+  return { run, graph, templates }
+}
+
+function findFlow(ref: unknown): import('@shared/types').CharacterFlow | undefined {
+  const r = str(ref).trim()
+  if (!r) return undefined
+  const all = db.all('flows')
+  const n = r.toLowerCase()
+  return db.get('flows', r) ?? all.find((f) => f.name.toLowerCase() === n) ?? all.find((f) => f.name.toLowerCase().includes(n))
+}
+
+/** A node's settings for the model: plain values only (results show as counts). */
+function nodeData(data: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(data)) {
+    if (k === 'pending' || k === 'pendingSig' || k === 'sig') continue
+    if (Array.isArray(v)) out[k] = v.length > 6 ? `${v.length} items` : v
+    else if (typeof v === 'string') out[k] = v.length > 200 ? `${v.slice(0, 199)}…` : v
+    else out[k] = v
+  }
+  return out
+}
+
+const characterWorkflow: AppTool = {
+  spec: {
+    name: 'character_workflow',
+    group: 'characters',
+    description:
+      'Character Studio workflows (node canvases: Idea → Portrait → Character → Voice / Sheet, references, models, LoRAs, edits): list, get (nodes with their settings and what feeds them), create (from a template: idea, loras, photo, outfits, blank), set (a node’s settings, e.g. the Idea node’s concept / name, a Portrait’s prompt or count, a Model’s checkpoint), expand_idea (the text model fills in an Idea node), open, delete (asks first). run_character_workflow renders it.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'get', 'create', 'set', 'expand_idea', 'open', 'delete'] },
+        workflow: { type: 'string', description: 'Name or id.' },
+        template: { type: 'string', enum: ['idea', 'loras', 'photo', 'outfits', 'blank'] },
+        name: { type: 'string' },
+        node: { type: 'string', description: 'set / expand_idea: node id (get lists them).' },
+        values: { type: 'object', description: 'set: settings to change on the node.' },
+        confirm: { type: 'boolean' }
+      },
+      required: ['action']
+    }
+  },
+  ui: { running: 'Working in Character Studio', done: 'Worked in Character Studio', icon: LayoutGrid, detail: 'action' },
+  async run(args, ctx) {
+    await ensureFlows()
+    const action = str(args.action)
+    const { run, graph, templates } = await studioModules()
+    if (action === 'list') return ok({ workflows: db.all('flows').sort((a, b) => b.updatedAt - a.updatedAt).map((f) => ({ id: f.id, name: f.name, nodes: f.nodes.length, ...(f.template ? { template: f.template } : {}) })), templates: templates.TEMPLATES.map((t) => ({ id: t.id, name: t.name, about: t.blurb })) })
+    if (action === 'create') {
+      const f = await templates.createFlow(str(args.template) || 'idea', str(args.name).trim() || undefined)
+      return ok({ id: f.id, name: f.name, nodes: f.nodes.map((n) => ({ id: n.id, kind: n.kind })) })
+    }
+    const f = findFlow(args.workflow)
+    if (!f) return fail(`No workflow "${str(args.workflow)}".`)
+    switch (action) {
+      case 'get': {
+        const runs = run.useRuns.getState().nodes
+        return ok({
+          id: f.id,
+          name: f.name,
+          nodes: f.nodes.map((n) => ({
+            id: n.id,
+            kind: n.kind,
+            title: graph.SPECS[n.kind].title,
+            settings: nodeData(n.data),
+            inputs: f.edges.filter((e) => e.to === n.id).map((e) => `${e.toPort} ← ${f.nodes.find((x) => x.id === e.from)?.kind ?? e.from}.${e.fromPort}`),
+            ...(runs[n.id] ? { run: runs[n.id]!.status } : {})
+          }))
+        })
+      }
+      case 'set': {
+        const node = f.nodes.find((n) => n.id === str(args.node))
+        if (!node) return fail(`No node "${str(args.node)}" (${f.nodes.map((n) => `${n.id}: ${n.kind}`).join(', ')}).`)
+        const values = (args.values && typeof args.values === 'object' ? args.values : {}) as Record<string, unknown>
+        if (!Object.keys(values).length) return fail('set needs values.')
+        await run.patchNode(f.id, node.id, values)
+        return ok({ node: node.id, settings: nodeData({ ...node.data, ...values }) })
+      }
+      case 'expand_idea': {
+        const node = f.nodes.find((n) => n.id === str(args.node)) ?? f.nodes.find((n) => n.kind === 'idea')
+        if (!node) return fail('This workflow has no Idea node.')
+        await run.expandIdea(f.id, node.id)
+        return ok({ node: node.id, settings: nodeData(db.get('flows', f.id)?.nodes.find((n) => n.id === node.id)?.data ?? {}) })
+      }
+      case 'open': {
+        // The studio opens the workflow it remembers (`Studio.tsx` LAST); remount it when it's already showing.
+        try {
+          localStorage.setItem('stitch.studio.flow', f.id)
+        } catch {
+          /* storage unavailable: it opens the last one */
+        }
+        const { useAppLocation } = await import('../app-nav')
+        if (useAppLocation.getState().path === '/characters/studio') {
+          navigateApp('/characters')
+          await new Promise((r) => setTimeout(r, 60))
+        }
+        return navigateApp('/characters/studio') ? ok({ opened: f.name }) : fail('No Stitch window is showing pages.')
+      }
+      case 'delete':
+        if (!confirmed(args, ctx, 'unsafe')) return { text: JSON.stringify({ ok: false, needsConfirmation: true, error: `Deleting the workflow ${f.name} (characters it made stay). Ask the user; call again with confirm: true after a yes.` }) }
+        await db.remove('flows', f.id)
+        return ok({ deleted: f.name })
+    }
+    return fail('Unknown action.')
+  }
+}
+
+const runCharacterWorkflow: AppTool = {
+  spec: {
+    name: 'run_character_workflow',
+    group: 'characters',
+    generative: true,
+    description: 'Run a Character Studio workflow (every step whose result is out of date, or all with force), or one node. Renders run in the background; the models are placed by the automation planner (it may ask on screen before unloading the user’s own models).',
+    parameters: { type: 'object', properties: { workflow: { type: 'string' }, node: { type: 'string', description: 'Only this node.' }, force: { type: 'boolean' } }, required: ['workflow'] }
+  },
+  ui: { running: 'Running a workflow', done: 'Ran a workflow', icon: LayoutGrid, detail: 'workflow' },
+  async run(args) {
+    await ensureFlows()
+    const { run } = await studioModules()
+    const f = findFlow(args.workflow)
+    if (!f) return fail(`No workflow "${str(args.workflow)}".`)
+    const node = str(args.node) ? f.nodes.find((n) => n.id === str(args.node)) : undefined
+    if (str(args.node) && !node) return fail(`No node "${str(args.node)}".`)
+    const p = node ? run.runNode(f.id, node.id) : run.runFlow(f.id, { force: bool(args.force) })
+    p.catch((err) => toast.error('The workflow stopped', errorText(err)))
+    return ok({ workflow: f.name, running: node ? node.id : 'all steps that need it', note: 'It runs in the background; character_workflow get shows each node’s state.' })
+  }
+}
+
+export const tools: AppTool[] = [listCharacters, getCharacter, createCharacter, updateCharacter, generatePortrait, generateSheet, makeVoice, openCharacter, deleteCharacter, characterWorkflow, runCharacterWorkflow]
 
 export function guide(): string {
   return [

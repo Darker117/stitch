@@ -6,11 +6,14 @@
 // Only transforms, opacity and the well's clip move, and pages never reflow: the gutter the dock lives in is the same
 // width in both states.
 //
+// The whole dock slides up and down: drag it (the capsule, or any button once the pointer has travelled a few px) —
+// the spot is remembered per machine (`useDockLift`).
+//
 // The phone app has its own take on it (`mobile/src/shell/TabBar.tsx` + `MoreDock.tsx`: a clay tab bar whose
 // rings toggle pops the other pages out with this same wave); both read the nav lists and chat list from `sidebar.tsx`.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useLocation, useNavigate } from 'react-router'
-import { AnimatePresence, MotionConfig, animate, motion, useMotionValue, useTransform, type Transition, type Variants } from 'motion/react'
+import { AnimatePresence, MotionConfig, animate, motion, useMotionValue, useTransform, type MotionValue, type Transition, type Variants } from 'motion/react'
 import { create } from 'zustand'
 import { Cpu, Ellipsis, MessagesSquare, Plus, RotateCw, Search } from 'lucide-react'
 import { fileUrl } from '@/lib/api'
@@ -33,6 +36,7 @@ const DIV = 2
 export const DOCK_GUTTER = 8 + CAP + 8
 
 const STORE_KEY = 'stitch.dock.open'
+const LIFT_KEY = 'stitch.dock.lift'
 
 /**
  * Expanded / collapsed, remembered per machine (first run: expanded). A store of its own so a toggle re-renders
@@ -57,6 +61,30 @@ export const useDockOpen = create<{ open: boolean; toggle: () => void }>((set, g
   }
 }))
 
+/**
+ * Where the dock sits: how far its toggle is lifted off the bottom of the column, as a share of the room there is
+ * (0 = the bottom, 1 = the top), so it keeps its place when the window changes size. Remembered per machine.
+ */
+export const useDockLift = create<{ frac: number; set: (frac: number) => void }>((set) => ({
+  frac: (() => {
+    try {
+      const v = Number(localStorage.getItem(LIFT_KEY))
+      return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0
+    } catch {
+      return 0
+    }
+  })(),
+  set: (frac) => {
+    const f = Math.min(1, Math.max(0, frac))
+    set({ frac: f })
+    try {
+      localStorage.setItem(LIFT_KEY, String(Math.round(f * 1000) / 1000))
+    } catch {
+      // Storage unavailable: it just won't be remembered.
+    }
+  }
+}))
+
 // ─── Hover label ────────────────────────────────────────────────────────────
 // One pill for the whole dock that glides between buttons. Kept in its own tiny store so hovering never re-renders
 // the dock.
@@ -65,6 +93,8 @@ interface Tip {
   id: string
   label: string
   hint?: string
+  /** A quiet second part ("drag to move"). */
+  sub?: string
   active?: boolean
   /** Centre of the button, px from the top of the dock column. */
   y: number
@@ -124,6 +154,7 @@ function DockTip(): React.JSX.Element {
           style={{ transformOrigin: 'left center' }}
         >
           {tip.label}
+          {tip.sub && <span className="sd-tip-sub">{tip.sub}</span>}
           {tip.hint && <kbd>{tip.hint}</kbd>}
         </motion.div>
       )}
@@ -254,9 +285,13 @@ function useHeight(ref: RefObject<HTMLElement | null>): number {
 
 type Fly = 'chats' | 'more' | null
 
+/** Distance past which a press on the dock becomes a drag (px). */
+const DRAG_FROM = 5
+
 export function Dock({ onSearch, extraNav = [] }: { onSearch: () => void; extraNav?: NavDef[] }): React.JSX.Element {
   const open = useDockOpen((s) => s.open)
   const onToggle = useDockOpen((s) => s.toggle)
+  const liftFrac = useDockLift((s) => s.frac)
   const { pathname, search } = useLocation()
   const navigate = useNavigate()
   const settings = useAppSettings()
@@ -372,12 +407,92 @@ export function Dock({ onSearch, extraNav = [] }: { onSearch: () => void; extraN
     if (mode === 'scroll' && open && scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight
   }, [mode, open])
 
+  // ── Where the capsule is: its visible height and how far it's lifted off the bottom of the column (motion values,
+  // so the well and the buttons move in the same frame without re-rendering the dock). Open, the stack needs more
+  // room, so the toggle may sit lower than where it was put; folded, it goes back there.
+  const span = open ? stackH : CAP
+  const liftTarget = Math.min(liftFrac * Math.max(0, avail - CAP), Math.max(0, avail - span))
+  const shown = useMotionValue(span)
+  const lift = useMotionValue(liftTarget)
+  const dragging = useRef(false)
+  // Until the column has been measured once, everything takes its place without animating.
+  const settled = useRef(false)
+
+  useEffect(() => {
+    if (!settled.current) {
+      shown.set(span)
+      return
+    }
+    const a = animate(shown, span, open ? UNFOLD : FOLD)
+    return () => a.stop()
+  }, [span, open, shown])
+
+  useEffect(() => {
+    if (dragging.current) return
+    if (!settled.current) {
+      lift.set(liftTarget)
+      return
+    }
+    const a = animate(lift, liftTarget, open ? UNFOLD : FOLD)
+    return () => a.stop()
+  }, [liftTarget, open, lift])
+
+  // After the effects above have placed everything for the first measured column.
+  useEffect(() => {
+    if (avail) settled.current = true
+  }, [avail])
+
+  // ── Slide the dock up and down: press anywhere on it and drag (a press that doesn't travel stays a click).
+  const onPointerDown = (e: React.PointerEvent<HTMLElement>): void => {
+    if (e.button !== 0 || !(e.target instanceof Element) || e.target.closest('.sd-fly, .sd-tip')) return
+    if (!e.target.closest('.sd-well, .sd-btn, .sd-scroll')) return
+    const startY = e.clientY
+    const from = lift.get()
+    const max = Math.max(0, (col.current?.clientHeight ?? avail) - shown.get())
+    let moved = false
+    const move = (ev: PointerEvent): void => {
+      const dy = startY - ev.clientY
+      if (!moved) {
+        if (Math.abs(dy) < DRAG_FROM || max <= 0) return
+        moved = true
+        dragging.current = true
+        lift.stop()
+        setFly(null)
+        useTip.getState().hide()
+        document.documentElement.dataset.dockDrag = 'true'
+      }
+      lift.set(Math.min(max, Math.max(0, from + dy)))
+    }
+    const end = (): void => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', end)
+      window.removeEventListener('pointercancel', end)
+      if (!moved) return
+      delete document.documentElement.dataset.dockDrag
+      // The click that ends a drag isn't a press on whatever button it started on.
+      const swallow = (ev: MouseEvent): void => {
+        ev.stopPropagation()
+        ev.preventDefault()
+      }
+      window.addEventListener('click', swallow, { capture: true, once: true })
+      setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 0)
+      // Remember where the toggle was put, as a share of the room a folded dock has.
+      useDockLift.getState().set(lift.get() / Math.max(1, (col.current?.clientHeight ?? avail) - CAP))
+      dragging.current = false
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', end)
+    window.addEventListener('pointercancel', end)
+  }
+
+  const stackY = useTransform(lift, (l) => -l)
+
   return (
     <MotionConfig reducedMotion="user">
-      <nav ref={col} aria-label="Main navigation" className="sd-col">
+      <nav ref={col} aria-label="Main navigation" className="sd-col" onPointerDown={onPointerDown}>
         <DockStyles />
-        {avail > 0 && <Well avail={avail} span={open ? stackH : CAP} open={open} />}
-        <div className="sd-stack">
+        {avail > 0 && <Well avail={avail} shown={shown} lift={lift} />}
+        <motion.div className="sd-stack" style={{ y: stackY }}>
           {/* Always mounted (folded into the toggle and inert while closed), so opening only animates. */}
           <div
             ref={scroller}
@@ -395,7 +510,7 @@ export function Dock({ onSearch, extraNav = [] }: { onSearch: () => void; extraN
             </AnimatePresence>
           </div>
           <Toggle open={open} onToggle={onToggle} col={col} />
-        </div>
+        </motion.div>
         <DockTip />
         <Flyout open={fly === 'chats'} trigger={chatsBtn} col={col} label="Chats" onClose={closeFly}>
           <div className="flex items-center justify-between px-4 pt-3.5 pb-2">
@@ -443,33 +558,24 @@ export function Dock({ onSearch, extraNav = [] }: { onSearch: () => void; extraN
 }
 
 /**
- * The recessed well behind the buttons: full column height, clipped to what the stack needs. Driven from the same
- * frame loop as the buttons (not a compositor animation) so the capsule and the buttons stay in step.
+ * The recessed well behind the buttons: full column height, clipped to what the stack needs and moved up with the
+ * dock's lift. Driven from the same frame loop as the buttons (not a compositor animation) so the capsule and the
+ * buttons stay in step. The clip is also what can be grabbed to slide the dock.
  *
  * Inside it, the underglow: accent light pooling at the bottom of the well and fading out on its way up behind
  * the buttons. It is as tall as the column and scaled to the height the well shows, so it grows out of the toggle
  * and folds back into it with the capsule (a transform and a fade; the well's clip keeps it inside the outline).
  */
-function Well({ avail, span, open }: { avail: number; span: number; open: boolean }): React.JSX.Element {
-  // Animate the visible height (`span`); a window resize only moves the column, so that follows at once.
-  const shown = useMotionValue(span)
+function Well({ avail, shown, lift }: { avail: number; shown: MotionValue<number>; lift: MotionValue<number> }): React.JSX.Element {
   const column = useMotionValue(avail)
+  useLayoutEffect(() => column.set(avail), [avail, column])
   const clipPath = useTransform([shown, column], ([h, a]: number[]) => `inset(${Math.max(0, a - h)}px 0px 0px 0px round ${CAP / 2}px)`)
+  const y = useTransform(lift, (l) => -l)
   const glowScale = useTransform([shown, column], ([h, a]: number[]) => (a > 0 ? Math.min(1, h / a) : 0))
   // Folded around the toggle the pool is a touch dimmer.
   const glowOpacity = useTransform(shown, [CAP, CAP * 3], [0.8, 1])
-  useLayoutEffect(() => column.set(avail), [avail, column])
-  const first = useRef(true)
-  useEffect(() => {
-    if (first.current) {
-      first.current = false
-      return
-    }
-    const a = animate(shown, span, open ? UNFOLD : FOLD)
-    return () => a.stop()
-  }, [span, open, shown])
   return (
-    <motion.div aria-hidden className="sd-well" style={{ clipPath }}>
+    <motion.div aria-hidden className="sd-well" style={{ clipPath, y }}>
       <motion.div className="sd-glow" style={{ scaleY: glowScale, opacity: glowOpacity }} />
     </motion.div>
   )
@@ -522,7 +628,7 @@ function Toggle({ open, onToggle, col }: { open: boolean; onToggle: () => void; 
         aria-label={open ? 'Collapse navigation' : 'Expand navigation'}
         aria-expanded={open}
         onClick={onToggle}
-        {...tipHandlers(col, { id: 'toggle', label, hint: 'Ctrl B' })}
+        {...tipHandlers(col, { id: 'toggle', label, sub: 'drag to move', hint: 'Ctrl B' })}
       >
         <DockToggleIcon open={open} />
       </button>

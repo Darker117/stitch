@@ -9,6 +9,7 @@ import type { Workspace, WorkspaceEntry, WorkspaceFile } from '@shared/agents'
 import type { ID } from '@shared/types'
 import { handle } from '../../ipc'
 import { db } from '../../store'
+import { getSettings, updateSettings } from '../../settings'
 
 const READ_MAX = 256 * 1024
 /** Folders the viewer leaves out (version control, dependencies, caches, build output). */
@@ -136,11 +137,31 @@ async function open(id: ID, rel?: string, appName: 'explorer' | 'code' = 'explor
   }
 }
 
+/**
+ * The workspace leaves Stitch and its folder goes to the Recycle Bin (restorable; nothing is deleted outright). Agents
+ * and the new-chat default stop pointing at it; chats keep their history and work in Stitch's scratch folder.
+ */
+async function trash(id: ID): Promise<{ trashed: string }> {
+  const w = db('workspaces').get(id)
+  if (!w) throw new Error('That workspace no longer exists')
+  const root = resolve(w.path)
+  // Never a drive root, the user's home or Stitch's own data.
+  const forbidden = [resolve(app.getPath('home')), resolve(app.getPath('userData')), resolve(app.getPath('documents')), resolve(app.getPath('desktop')), resolve(workspacesRoot())]
+  if (/^[a-z]:\\?$/i.test(root) || forbidden.some((f) => f.toLowerCase() === root.toLowerCase())) throw new Error(`${root} can’t be moved to the Recycle Bin from Stitch`)
+  if (existsSync(root)) await shell.trashItem(root)
+  db('workspaces').delete(id)
+  for (const a of db('agents').list()) if (a.workspaceId === id) db('agents').patch(a.id, { workspaceId: undefined })
+  const s = getSettings()
+  if (s.agents?.workspace === id) updateSettings({ agents: { workspace: '' } })
+  return { trashed: root }
+}
+
 export function registerWorkspaces(): void {
   handle('agents:newWorkspace', (req) => newWorkspace(req))
   handle('agents:files', (id, rel) => files(id, rel))
   handle('agents:readFile', (id, rel) => readFile(id, rel))
   handle('agents:open', (id, rel, appName) => open(id, rel, appName))
+  handle('agents:trashWorkspace', (id) => trash(id))
 }
 
 /** A workspace's folder, checked (for harness sessions). */

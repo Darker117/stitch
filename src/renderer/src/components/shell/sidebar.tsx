@@ -30,6 +30,7 @@ import { db, useCollection, useDoc } from '@/stores/db'
 import { useGen } from '@/stores/gen'
 import { useAppSettings } from '@/stores/settings'
 import { useUpdate } from '@/stores/update'
+import { WorkspaceSection } from '@/features/agents/WorkspaceList'
 import { Avatar, StatusDot } from '../ui/misc'
 import { Tooltip } from '../ui/overlay'
 import { LogoMark, Wordmark } from './logo'
@@ -82,11 +83,31 @@ export function useUpdateReady(): { show: boolean; version?: string; install: ()
   return { show: state?.status === 'downloaded' && !!state.deferred, version: state?.version, install }
 }
 
-/** Recent chats: open, delete, and (where there's room for it) rename in place. */
+/**
+ * The chats list: workspaces with their sessions first (`WorkspaceSection`), then the other recent chats — open,
+ * delete, and (where there's room for it) rename in place.
+ */
 export function ChatList({ max = 40, renamable, onOpen }: { max?: number; renamable?: boolean; onOpen?: () => void }): React.JSX.Element {
+  const workspaces = useCollection('workspaces')
+  return (
+    <>
+      <WorkspaceSection size="compact" onOpen={onOpen} className="mb-2" />
+      {workspaces.length > 0 && <div className="label-caps flex h-8 items-center px-2">Recent</div>}
+      <RecentChats max={max} renamable={renamable} onOpen={onOpen} />
+    </>
+  )
+}
+
+/** Chats outside a workspace (a workspace's sessions are listed under it). */
+function RecentChats({ max = 40, renamable, onOpen }: { max?: number; renamable?: boolean; onOpen?: () => void }): React.JSX.Element {
   const { pathname } = useLocation()
   const navigate = useNavigate()
-  const chats = useCollection('chats')
+  const all = useCollection('chats')
+  const workspaces = useCollection('workspaces')
+  const chats = useMemo(() => {
+    const ids = new Set(workspaces.map((w) => w.id))
+    return all.filter((c) => !c.agent?.workspaceId || !ids.has(c.agent.workspaceId))
+  }, [all, workspaces])
   const [editing, setEditing] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const commit = (id: string): void => {

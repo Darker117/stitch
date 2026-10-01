@@ -1,16 +1,22 @@
 // Who sounds like what in a story. Narration and clip dialogue read a character's lines in their own voice;
-// the narrator keeps everything else. Someone who has no voice of their own — a character card that was never
-// made into a character, or a character without a voice — gets a stand-in: one of the narrator's engine's
-// ready-made voices that fits them (their gender when the text says, the narrator's language), different from
-// the narrator's and from everyone else's, remembered on the adventure (`voiceCast`) so they sound the same
-// all story long. Off with `settings.castVoices: false` (then only real voices are used).
+// the narrator keeps everything else. An assigned voice always wins: the player's character's, a linked
+// character's, or — for a card or a name that isn't linked — the user's own character of that name. It goes to an
+// engine that really makes it (`voiceRoute`: a sample is cloned, a design needs Qwen3-TTS, a preset needs its
+// engine); when none can, the narrator reads their lines and the user is told why (`voiceNotes`), never a stand-in.
+// Someone who has no voice at all — a character card that was never made into a character, or a character without a
+// voice — gets a stand-in: one of the narrator's engine's ready-made voices that fits them (their gender when the
+// text says, the narrator's language), different from the narrator's and from everyone else's, remembered on the
+// adventure (`voiceCast`) so they sound the same all story long; it yields (and is forgotten) once they have a voice
+// of their own. Off with `settings.castVoices: false` (then only real voices are used).
 import type { VoiceInfo } from '@shared/ipc'
 import type { Adventure, Character, CharacterVoice, ID } from '@shared/types'
 import { invoke } from '@/lib/api'
-import { hasVoice } from '@/lib/voice-refs'
+import { hasVoice, voiceRoute } from '@/lib/voice-refs'
 import { db } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
-import { playerCharacter } from './player'
+import { toast } from '@/stores/toast'
+import { castTriggers } from './cast'
+import { characterById, playerCharacter } from './player'
 
 export interface VoiceChoice {
   connectorId?: ID
@@ -19,6 +25,8 @@ export interface VoiceChoice {
   characterId?: ID
   /** One of the engine's ready-made voices standing in for them. */
   standIn?: boolean
+  /** Their own voice can't be spoken here (why): `voice` is the narrator's. */
+  unusable?: string
 }
 
 /** Someone whose lines are read: a character, an unlinked character card (`character` = a stand-in built from the card), or the player. */
@@ -32,7 +40,10 @@ export interface Speaking {
 export function narratorOf(adv: Pick<Adventure, 'settings'>): { connectorId?: ID; voice: CharacterVoice } {
   const settings = useSettings.getState().settings
   const voice = adv.settings.narrator ?? { connectorId: settings?.defaultVoice?.connectorId }
-  return { connectorId: voice.connectorId ?? settings?.defaultVoice?.connectorId ?? anyVoiceConnector(), voice }
+  const base = voice.connectorId ?? settings?.defaultVoice?.connectorId ?? anyVoiceConnector()
+  // A narrator voice made from a sample or a design goes to an engine that makes it (its own when that's on).
+  const route = hasVoice(voice) ? voiceRoute(voice, base) : undefined
+  return { connectorId: route?.connectorId ?? base, voice }
 }
 
 /** No narrator chosen anywhere: the engine Stitch speaks with then (as `services/voice resolveVoiceConnector` picks it). */
@@ -153,15 +164,98 @@ async function standIn(adv: Pick<Adventure, 'id' | 'settings' | 'voiceCast'>, wh
   return { connectorId: voice.connectorId, voice, standIn: true }
 }
 
+const normName = (s: string): string =>
+  s
+    .toLowerCase()
+    .replace(/["“”'‘’]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+
 /**
- * The voice someone's lines are read in: their own (the player's = the character they play), else a stand-in.
- * undefined = the narrator reads them.
+ * One of the user's own characters a name means — a story card that names them but was never linked, or a speaker
+ * the story names: exactly one character with that name (or the name they go by), one with a voice first. Characters
+ * another story made from its own cards don't count (that story's "the guard" isn't this one's).
  */
-export async function castVoice(adv: Pick<Adventure, 'id' | 'settings' | 'voiceCast' | 'player'>, who: Speaking): Promise<VoiceChoice | undefined> {
+export function namedCharacter(adv: Pick<Adventure, 'id'> & { scenarioId?: ID }, name: string | undefined): Character | undefined {
+  const n = normName(name ?? '')
+  if (n.length < 3 || /^(?:you|the player|player|narrator|someone|unknown)$/.test(n)) return undefined
+  const mine = db.all('characters').filter((c) => !c.fromStory || c.fromStory.adventureId === adv.id || (!!adv.scenarioId && c.fromStory.scenarioId === adv.scenarioId))
+  const exact = mine.filter((c) => normName(c.name) === n)
+  const pick = exact.length
+    ? exact
+    : mine.filter((c) =>
+        castTriggers(c)
+          .split(',')
+          .map(normName)
+          .includes(n)
+      )
+  const voiced = pick.filter((c) => hasVoice(c.voice))
+  const pool = voiced.length ? voiced : pick
+  return pool.length === 1 ? pool[0] : undefined
+}
+
+/**
+ * The character whose voice someone's lines are read in: the player's character, the character a card is linked
+ * to, else the user's own character of that name.
+ */
+export function voiceCharacter(adv: Pick<Adventure, 'id' | 'player'> & { scenarioId?: ID }, who: Speaking): Character | undefined {
+  if (who.player) return playerCharacter(adv)
+  // A card linked to a character speaks as that character (even one still waiting for its voice).
+  const linked = who.characterId && !who.characterId.startsWith('card:') ? characterById(who.characterId) : undefined
+  return linked ?? namedCharacter(adv, who.name)
+}
+
+/**
+ * The voice someone's lines are read in: their own (the player's = the character they play) on an engine that makes
+ * it, else a stand-in. A voice of their own that can't be spoken here comes back `unusable` with the narrator's voice
+ * (they never get a stand-in). undefined = the narrator reads them.
+ */
+export async function castVoice(adv: Pick<Adventure, 'id' | 'settings' | 'voiceCast' | 'player'> & { scenarioId?: ID }, who: Speaking): Promise<VoiceChoice | undefined> {
   const narrator = narratorOf(adv)
-  const c = who.player ? playerCharacter(adv) : who.characterId ? db.get('characters', who.characterId) : undefined
-  if (c && hasVoice(c.voice)) return { connectorId: c.voice.connectorId ?? narrator.connectorId, voice: c.voice, characterId: c.id }
+  const c = voiceCharacter(adv, who)
+  if (c && hasVoice(c.voice)) {
+    forgetStandIn(adv, who.name)
+    const route = voiceRoute(c.voice, narrator.connectorId)
+    if (!route.problem) return { connectorId: route.connectorId ?? narrator.connectorId, voice: c.voice, characterId: c.id }
+    return { connectorId: narrator.connectorId, voice: narrator.voice, characterId: c.id, unusable: `${c.name}’s voice couldn’t be used (${route.problem}) — the narrator read their lines.` }
+  }
   // The player without a voice of their own is read by the narrator ("you say" is the narrator talking to you).
   if (who.player || adv.settings.castVoices === false) return undefined
   return standIn(adv, { ...who, character: c ?? who.character })
+}
+
+/** A stand-in kept for someone who now has a voice of their own: let it go (it frees that voice for others). */
+function forgetStandIn(adv: Pick<Adventure, 'id' | 'voiceCast'>, name: string): void {
+  const key = name.trim().toLowerCase()
+  const saved = db.get('adventures', adv.id)?.voiceCast ?? adv.voiceCast
+  if (!key || !(saved?.[key] || given.get(adv.id)?.[key])) return
+  const mine = given.get(adv.id)
+  if (mine?.[key]) {
+    const { [key]: _drop, ...rest } = mine
+    given.set(adv.id, rest)
+  }
+  void (async () => {
+    const cur = ((await invoke('db:get', 'adventures', adv.id).catch(() => null)) as Adventure | null) ?? db.get('adventures', adv.id)
+    if (!cur?.voiceCast?.[key]) return
+    const { [key]: _gone, ...voiceCast } = cur.voiceCast
+    await db.patch('adventures', adv.id, { voiceCast })
+  })().catch((err) => console.warn('[stories] could not let a stand-in voice go', err))
+}
+
+const noted = new Map<string, number>()
+
+/**
+ * Tell the user, once in a while, when someone's own voice couldn't be used and why (an engine off, no engine that
+ * clones, the engine failing). Repeats of the same note in the same story stay quiet for 20 minutes.
+ */
+export function voiceNotes(adv: Pick<Adventure, 'id'>, notes: (string | undefined)[] | undefined): void {
+  const now = Date.now()
+  const fresh = [...new Set((notes ?? []).filter((n): n is string => !!n))].filter((n) => {
+    const k = `${adv.id}\u0000${n}`
+    const at = noted.get(k)
+    if (at && now - at < 20 * 60_000) return false
+    noted.set(k, now)
+    return true
+  })
+  if (fresh.length) toast.info(fresh.length === 1 ? 'A character’s own voice wasn’t used' : 'Some characters’ own voices weren’t used', fresh.join(' '))
 }

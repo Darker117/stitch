@@ -8,7 +8,8 @@ import type { HarnessId, HarnessStatus } from '@shared/agents'
 import { errorText, invoke } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { SwitchRow } from '@/components/ui/controls'
-import { SectionTitle, StatusDot, Surface } from '@/components/ui/misc'
+import { Field, SectionTitle, StatusDot, Surface } from '@/components/ui/misc'
+import { Select } from '@/components/ui/overlay'
 import { loadAgentsStatus, startHarness, useAgents, useAgentsStatus } from '@/stores/agents'
 import { useAppSettings, useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
@@ -118,6 +119,23 @@ export function AgentsSettings(): React.JSX.Element {
       ) : (
         <p className="text-[12px] text-fg-3">Hermes Agent isn’t installed on this PC — install it to run agents on it too (optional).</p>
       )}
+
+      <SwitchRow
+        label="Carry on interrupted tasks"
+        help="When Stitch closes while an agent is working, the agent picks the task up again the next time Stitch starts. Off: the chat notes where it stopped and waits for you."
+        checked={settings.agents?.resume !== false}
+        onChange={(v) => set({ resume: v })}
+      />
+
+      <Field label="Subagents at once" help="When an agent splits a job into subagents. Auto: as many as memory allows — they share the loaded model through its parallel slots, and another model loads only when it fits next to the voice engine and ComfyUI.">
+        <Select
+          value={String(settings.agents?.subagents?.maxParallel ?? 0)}
+          onChange={(v) => set({ subagents: { maxParallel: Number(v) } })}
+          options={[{ value: '0', label: 'Auto (by memory)' }, ...[1, 2, 3, 4, 6, 8].map((n) => ({ value: String(n), label: n === 1 ? 'One at a time' : `Up to ${n}` }))]}
+          className="max-w-[260px] max-md:max-w-none"
+        />
+      </Field>
+
 
       <Button variant="ghost" className="-ml-3" iconRight={<ArrowUpRight className="size-3.5" />} onClick={() => navigate('/agents')}>
         Manage agents and workspaces

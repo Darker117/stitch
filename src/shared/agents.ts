@@ -14,10 +14,10 @@ import type { ID } from './types'
 
 // ─── App tools ───────────────────────────────────────────────────────────────
 
-export type AppToolGroup = 'app' | 'settings' | 'library' | 'jobs' | 'images' | 'video' | 'stories' | 'characters' | 'music' | 'voices' | 'agents'
+export type AppToolGroup = 'app' | 'settings' | 'library' | 'jobs' | 'images' | 'video' | 'stories' | 'characters' | 'music' | 'voices' | 'agents' | 'studio' | 'system'
 
 export const APP_TOOL_GROUPS: { id: AppToolGroup; label: string; description: string }[] = [
-  { id: 'app', label: 'App', description: 'See what’s open, move around Stitch, look at the screen' },
+  { id: 'app', label: 'App', description: 'See what’s open, move around Stitch, read its manual, operate anything on screen' },
   { id: 'settings', label: 'Settings', description: 'Read and change any setting' },
   { id: 'library', label: 'Library', description: 'Find, view and tidy pictures, clips and sounds' },
   { id: 'jobs', label: 'Jobs', description: 'Follow and cancel renders' },
@@ -27,7 +27,9 @@ export const APP_TOOL_GROUPS: { id: AppToolGroup; label: string; description: st
   { id: 'characters', label: 'Characters', description: 'Design characters, sheets and their voices' },
   { id: 'music', label: 'Music', description: 'Compose, change and play songs' },
   { id: 'voices', label: 'Voices', description: 'Speak lines, design, clone and manage voices' },
-  { id: 'agents', label: 'Agents', description: 'Hand coding and long tasks to other agents' }
+  { id: 'agents', label: 'Agents', description: 'Hand coding and long tasks to other agents' },
+  { id: 'studio', label: 'Studio', description: 'Edit video timelines and projects, export videos' },
+  { id: 'system', label: 'System', description: 'Engines, GPUs, ComfyUI, models, wallpapers and updates' }
 ]
 
 export interface AppToolSpec {
@@ -44,6 +46,8 @@ export interface AppToolSpec {
    * `confirm: true` (the registry adds the parameter and answers the first call with what to ask).
    */
   destructive?: boolean
+  /** How risky a destructive tool is (`@shared/approvals`; default unsafe): "Approve for me" lets `caution` through. */
+  risk?: import('./approvals').ActionRisk
   /** Returns pictures for the model to look at — offered only to models that can see. */
   vision?: boolean
   /** Always offered to the chat's own loop; the rest are offered by group through `load_tools` for small models. */
@@ -158,8 +162,12 @@ export interface AgentDef {
   instructions: string
   /** App tool groups it may use. */
   appTools: 'all' | 'none' | AppToolGroup[]
-  /** Harness permission prompts (shell commands, file edits…): ask each time, or allow on their own. */
-  approvals: 'ask' | 'auto'
+  /**
+   * How its actions are approved (`@shared/approvals`): ask = the user approves edits outside the workspace, the
+   * internet and changes to their things; auto = only what looks unsafe is asked; full = nothing is asked. Chats can
+   * override it (`Chat.approvals`).
+   */
+  approvals: import('./approvals').ApprovalMode
   /** Where it works (coding agents): a workspace; unset = Stitch's own scratch folder. */
   workspaceId?: ID
   /** Shipped with Stitch (can be edited, not deleted). */
@@ -190,6 +198,11 @@ export interface ChatAgent {
   sessionId?: string
   /** Harness that owns `sessionId`. */
   harness?: HarnessId
+  /**
+   * A harness turn in progress, kept on the chat: progress (steps, elapsed) shows anywhere, and a turn that Stitch
+   * closing or a crash cut off carries on after the next start (`resumed` counts how often).
+   */
+  run?: { turn: string; startedAt: number; steps: number; resumed?: number }
 }
 
 // ─── Harness runs (main → renderer) ──────────────────────────────────────────
@@ -228,6 +241,8 @@ export interface AgentPermissionRequest {
   kind?: AgentToolKind
   /** What it wants to run / change (command, path, diff summary). */
   detail?: string
+  /** "Approve for me" asked anyway: why it looked unsafe. */
+  reason?: string
   options: AgentPermissionOption[]
 }
 

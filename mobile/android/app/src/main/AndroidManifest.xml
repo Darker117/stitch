@@ -81,4 +81,6 @@
     <!-- Microphone for voice chat, voice memos and voice samples (asked the first time the WebView wants it); audio settings for WebRTC echo cancellation / routing. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- "Download" saves into the phone's Pictures / Movies / Music / Download (StitchMedia): MediaStore needs no permission from Android 10; Android 7–9 asks for this the first time. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 </manifest>

@@ -56,6 +56,17 @@ function encode(v: unknown): string {
   })
 }
 
+/**
+ * JSON turns an `undefined` argument into null, and the PC handler's default then doesn't apply (`importFiles(paths)`
+ * sent `assets:import(paths, null)` → "Cannot read properties of null (reading 'name')"). Arguments left out at the
+ * end are simply not sent; the PC also reads top-level nulls from phones as "not given".
+ */
+function wireArgs(args: unknown[]): unknown[] {
+  let n = args.length
+  while (n > 0 && args[n - 1] === undefined) n--
+  return n === args.length ? args : args.slice(0, n)
+}
+
 function decode(text: string): unknown {
   return JSON.parse(text, (_k, x) => {
     if (x && typeof x === 'object' && !Array.isArray(x) && typeof x[BYTES] === 'string' && Object.keys(x).length === 1) {
@@ -484,7 +495,7 @@ class Link {
           SLOW.test(ch) ? 30 * 60_000 : 90_000
         )
         this.pending.set(id, { resolve, reject, timer })
-        ws.send(encode({ t: 'call', id, ch, a: args }))
+        ws.send(encode({ t: 'call', id, ch, a: wireArgs(args) }))
       }
       if (this.ready && this.ws) return send()
       if (useLink.getState().state === 'unpaired') return reject(new Error('This phone is not paired with a PC'))

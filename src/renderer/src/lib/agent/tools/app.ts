@@ -53,9 +53,94 @@ async function nowPlaying(): Promise<Record<string, unknown> | undefined> {
   }
 }
 
+/** What's on screen beyond the route: open dialogs / menus, the focused field, selected text, the page's selection. */
+async function onScreen(path: string): Promise<Record<string, unknown> | undefined> {
+  if (typeof document === 'undefined') return undefined
+  const out: Record<string, unknown> = {}
+  try {
+    const { scanUi, layerName, labelFor, roleOf } = await import('../ui/snapshot')
+    const scan = scanUi()
+    const layers = scan.layers.filter((l) => l.kind !== 'page').map(layerName)
+    if (layers.length) out.open = layers
+    const f = document.activeElement as HTMLElement | null
+    if (f && f !== document.body) {
+      const role = roleOf(f)
+      if (role) out.focused = `${role} "${labelFor(f, role)}"`
+    }
+  } catch {
+    /* no DOM view */
+  }
+  const sel = window.getSelection?.()?.toString().replace(/\s+/g, ' ').trim()
+  if (sel) out.selected_text = sel.length > 300 ? `${sel.slice(0, 299)}…` : sel
+  try {
+    if (/^\/studio\/(?!music)[^/]+/.test(path)) {
+      const [{ useEditor }, { clock }] = await Promise.all([import('@/features/studio/store'), import('@/features/studio/clock')])
+      const ed = useEditor.getState()
+      if (ed.tl) {
+        const clips = ed.tl.clips.filter((c) => ed.selection.includes(c.id))
+        out.editor = {
+          timeline: ed.tl.name,
+          playhead: `${Math.round(clock.time * 10) / 10} s${clock.playing ? ' (playing)' : ''}`,
+          selected: clips.map((c) => ({ clip: c.id, what: c.text ? `title "${c.text.content}"` : (c.assetId && db.get('assets', c.assetId)?.name) || 'clip', at: `${Math.round(c.start * 10) / 10} s` })),
+          ...(ed.extend ? { extend_dialog: true } : {})
+        }
+      }
+    } else if (path.startsWith('/studio/music/project/')) {
+      const { useDaw } = await import('@/features/music/daw/store')
+      const d = useDaw.getState()
+      if (d.project) {
+        const track = d.project.tracks.find((t) => t.id === d.selection.trackId)
+        const clips = d.project.tracks.flatMap((t) => t.clips).filter((c) => d.selection.clipIds.includes(c.id))
+        out.daw = {
+          project: d.project.name,
+          transport: `${d.transport.playing ? (d.transport.recording ? 'recording' : 'playing') : 'stopped'} at ${Math.round(d.transport.time * 10) / 10} s`,
+          ...(track ? { track: track.name } : {}),
+          ...(clips.length ? { clips: clips.map((c) => c.name) } : {})
+        }
+      }
+    }
+  } catch {
+    /* the page's store isn't loaded */
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+/** Work going on besides renders: harness turns, voice chat, Character Studio runs. */
+async function busyElsewhere(): Promise<Record<string, unknown> | undefined> {
+  const out: Record<string, unknown> = {}
+  try {
+    const { useAgents } = await import('@/stores/agents')
+    const runs = Object.entries(useAgents.getState().runs).filter(([, r]) => r.running)
+    if (runs.length) out.agents = runs.map(([chatId]) => db.get('chats', chatId)?.title || chatId)
+  } catch {
+    /* not loaded */
+  }
+  try {
+    const { useVoiceChat } = await import('@/lib/voice-chat/conversation')
+    const v = useVoiceChat.getState()
+    if (v.phase !== 'off') out.voice_chat = `${v.phase}${v.chatId ? ` in “${db.get('chats', v.chatId)?.title ?? 'a chat'}”` : ''}`
+  } catch {
+    /* not loaded */
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+/** What holds GPU memory where (quick: skipped when it takes long). */
+async function loadedModels(): Promise<unknown> {
+  if (isPhone && isOffline()) return undefined
+  const mem = await within(invoke('gpu:memory'), 2500)
+  if (!mem) return undefined
+  const gb = (b?: number): string => (b ? ` ${Math.round(b / 1e8) / 10} GB` : '')
+  return {
+    gpus: mem.gpus.map((g) => `${g.pc === 'This PC' ? '' : `${g.pc} · `}${g.label}: ${Math.round(g.used / 1e8) / 10}/${Math.round(g.total / 1e8) / 10} GB used`),
+    holders: mem.holders.map((h) => `${h.label}${h.pc ? ` (${h.pc})` : ''}: ${h.detail ?? 'loaded'}${gb(h.bytes)}${h.busy ? ' · busy' : ''}`)
+  }
+}
+
 async function appState(ctx: AppToolContext): Promise<Record<string, unknown>> {
   const loc = useAppLocation.getState()
   const settings: AppSettings | undefined = useSettings.getState().settings ?? (await within(invoke('settings:get')))
+  const [screen, busy, loaded] = await Promise.all([onScreen(loc.path), busyElsewhere(), loadedModels()])
   const [page, characters, stories, scenarios, songs, chats, assets, projects, timelines, voice, llama, music] = await Promise.all([
     describePage(loc.path, loc.search),
     docsOf('characters'),
@@ -82,11 +167,23 @@ async function appState(ctx: AppToolContext): Promise<Record<string, unknown>> {
   const chat = ctx.chatId ? db.get('chats', ctx.chatId) : undefined
   const storyChars = characters.filter((c) => c.fromStory).length
 
+  const chatInfo = chat
+    ? {
+        title: chat.title,
+        agent: (chat.agent?.agentId && db.get('agents', chat.agent.agentId)?.name) || 'Stitch',
+        ...(chat.projectId ? { project: db.get('projects', chat.projectId)?.name } : {}),
+        ...(chat.askBeforeGenerating ? { asks_before_generating: true } : {})
+      }
+    : undefined
+
   return {
     user: settings?.userName,
     device: isPhone ? (isOffline() ? 'phone app (PC away — offline copy)' : 'phone app (linked to the PC)') : 'PC',
     page: page.page,
+    path: loc.path + loc.search,
     ...(page.open ? { open: page.open } : {}),
+    ...(screen ? { on_screen: screen } : {}),
+    ...(chatInfo ? { this_chat: chatInfo } : {}),
     counts: {
       characters: storyChars ? `${characters.length} (${storyChars} made by stories)` : characters.length,
       stories: stories.length,
@@ -98,6 +195,8 @@ async function appState(ctx: AppToolContext): Promise<Record<string, unknown>> {
       timelines: timelines.length
     },
     renders: active.length ? { active: active.length, running: active.filter((j) => j.status === 'running').length, jobs } : 'none',
+    ...(busy ? { also_running: busy } : {}),
+    ...(loaded ? { gpu_memory: loaded } : {}),
     comfyui: gen.comfy.length
       ? online.length
         ? online.map((c) => `${c.node ? `${c.node.name} · ` : ''}${c.gpu ?? c.name}${c.queueRemaining ? ` (${c.queueRemaining} queued)` : ''}`)
@@ -169,7 +268,7 @@ export const tools: AppTool[] = [
       group: 'app',
       core: true,
       description:
-        'What the user sees and what Stitch is doing right now, in one call: the open page and the item on it (chat, story, character, song, timeline…), how many characters / stories / songs / chats / assets there are, renders queued or running, ComfyUI instances online, the default text / image / edit / video models, the voice engine, the music player and the user’s name.',
+        'Where the user is and what Stitch is doing right now, in one call: the device (PC / phone), the open page and the item on it (chat, story, character, song, timeline…), dialogs and menus open on screen, the focused field, selected text, the video editor’s / DAW’s selection and playhead, this chat (agent, project, ask-first), renders and other work running (agents, voice chat), what holds memory on each GPU, ComfyUI instances, the default text / image / edit / video models, the voice and text engines, the music player, counts of everything and the user’s name.',
       parameters: { type: 'object', properties: {} }
     },
     ui: { running: 'Looking around Stitch', done: 'Looked around Stitch', icon: LayoutDashboard },
@@ -234,6 +333,8 @@ export const tools: AppTool[] = [
         return fail('Say where: `to` (a page), `open` (an item) or `path`.')
       }
       if (!navigateApp(path)) return fail('No Stitch window is showing pages right now.')
+      // Let the new page replace the old one (its exit animation) so a ui_snapshot right after sees it.
+      if (typeof document !== 'undefined') await import('../ui/act').then((m) => m.settle(2500)).catch(() => {})
       const [p, q] = path.split('?')
       const info = await describePage(p, q ? `?${q}` : '')
       return ok({ page: info.page, path, ...(info.open ? { open: info.open } : {}) })
@@ -244,17 +345,23 @@ export const tools: AppTool[] = [
       name: 'look_at_screen',
       group: 'app',
       vision: true,
-      description: 'A picture of the Stitch window as the user sees it now (plus which page it is). Use it when the user refers to something on screen or you need to check what a page shows.',
-      parameters: { type: 'object', properties: {} }
+      description:
+        'A picture of the Stitch window as the user sees it now (plus which page it is). Use it when the user refers to something on screen or you need to check what a page shows. with_controls also lists the controls with refs for ui_act.',
+      parameters: { type: 'object', properties: { with_controls: { type: 'boolean', description: 'Also return ui_snapshot’s list of controls (refs for ui_act).' } } }
     },
     ui: { running: 'Looking at the screen', done: 'Looked at the screen', icon: ScanEye },
-    run: async () => {
-      if (isPhone) return fail('Looking at the screen only works on the PC — ask the user what they see instead.')
+    run: async (args) => {
+      if (isPhone) return fail('Looking at the screen only works on the PC — use ui_snapshot { text: true } to read it instead.')
       const shot = await invoke('agent:screenshot')
       const loc = useAppLocation.getState()
       const info = await describePage(loc.path, loc.search)
+      let controls: string | undefined
+      if (args.with_controls === true) {
+        const { renderScan, scanUi } = await import('../ui/snapshot')
+        controls = renderScan(scanUi(), { limit: 120 }).text
+      }
       return ok(
-        { page: info.page, ...(info.open ? { open: info.open } : {}), size: `${shot.width}×${shot.height}`, note: 'The screenshot is attached.' },
+        { page: info.page, ...(info.open ? { open: info.open } : {}), size: `${shot.width}×${shot.height}`, ...(controls ? { controls } : {}), note: 'The screenshot is attached.' },
         { images: [{ data: shot.data, mimeType: shot.mimeType, ...(shot.path ? { path: shot.path } : {}) }] }
       )
     }

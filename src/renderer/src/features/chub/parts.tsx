@@ -8,6 +8,7 @@ import { Avatar } from '@/components/ui/misc'
 import { Menu, MenuItem, MenuSeparator } from '@/components/ui/overlay'
 import { invoke } from '@/lib/api'
 import { cn } from '@/lib/utils'
+import { LiquidGroup } from '@/components/ui/liquid'
 import { ease, spring } from '@/lib/motion'
 import { useOffline } from '@/lib/offline'
 import { chubUrl, isReachable, useChub, useChubPrefs } from './api'
@@ -42,7 +43,11 @@ export function NsfwToggle({ className, compact }: { className?: string; compact
     { v: true, label: compact ? 'Show' : 'Show NSFW', icon: <Flame /> }
   ]
   return (
-    <div
+    <LiquidGroup
+      active={String(on)}
+      surface={on ? 'bg-[oklch(0.6_0.18_28/0.18)]' : 'bg-white/[0.1]'}
+      rim={on ? 'stroke-[oklch(0.7_0.17_28/0.45)]' : 'stroke-line-strong'}
+      deps={[compact]}
       role="radiogroup"
       aria-label="NSFW content"
       className={cn('inline-flex h-8 shrink-0 items-center gap-0.5 rounded-full border border-line bg-white/[0.03] p-0.5 max-md:h-9', !status && 'opacity-50', className)}
@@ -53,25 +58,19 @@ export function NsfwToggle({ className, compact }: { className?: string; compact
         return (
           <button
             key={String(it.v)}
+            data-liquid={String(it.v)}
             role="radio"
             aria-checked={active}
             disabled={!status}
             onClick={() => !active && void setNsfw(it.v)}
             className={cn('relative flex h-full items-center gap-1.5 rounded-full px-2.5 text-[11.5px] font-semibold transition-colors duration-200 [&>svg]:relative [&>svg]:size-3.5', active ? (it.v ? 'text-[oklch(0.85_0.12_30)]' : 'text-fg') : 'text-fg-3 hover:text-fg-2')}
           >
-            {active && (
-              <motion.span
-                layoutId={`nsfw-${id}`}
-                transition={spring}
-                className={cn('absolute inset-0 rounded-full border', it.v ? 'border-[oklch(0.7_0.17_28/0.45)] bg-[oklch(0.6_0.18_28/0.18)]' : 'border-line-strong bg-white/[0.1]')}
-              />
-            )}
             {it.icon}
             <span className="relative">{it.label}</span>
           </button>
         )
       })}
-    </div>
+    </LiquidGroup>
   )
 }
 

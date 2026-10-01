@@ -4,9 +4,9 @@ import { emit, handle } from '../../ipc'
 import { getSecret } from '../../settings'
 import { db } from '../../store'
 import { listAnthropicModels, streamAnthropic } from './anthropic'
-import { listOllamaModels, streamOllama } from './ollama'
+import { listOllamaModels, ollamaUnloadModel, streamOllama } from './ollama'
 import { listOpenAiModels, streamOpenAi } from './openai'
-import { lmStudioLoad, lmStudioLoadState, prepareLmStudio } from './lmstudio'
+import { lmStudioLoad, lmStudioLoadState, lmStudioUnloadModel, prepareLmStudio } from './lmstudio'
 import { ThinkSplitter, type ThinkSink } from './think'
 import { llamaModels, llamaReady } from '../llama'
 
@@ -142,6 +142,13 @@ export function registerLlm(): void {
     const c = connector(id)
     if (c.kind !== 'lmstudio') return { connectorId: id, model, state: 'unsupported' as const }
     return lmStudioLoad(c, getSecret(c.id), model, target)
+  })
+
+  handle('llm:release', async (id, model) => {
+    const c = connector(id)
+    if (c.kind === 'lmstudio') return { unloaded: await lmStudioUnloadModel(c, getSecret(c.id), model) }
+    if (c.kind === 'ollama') return { unloaded: await ollamaUnloadModel(c, model) }
+    return { unloaded: 0 }
   })
 
   handle('llm:abort', (requestId) => {

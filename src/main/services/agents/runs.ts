@@ -7,13 +7,15 @@
 // DeepSeek Harness sends each message whole once its model step ends; when the step runs on a Stitch model the
 // model bridge's own stream is shown (and spoken) as it comes, and the harness's message replaces it at the end.
 import { nanoid } from 'nanoid'
+import { approvalModeOf, autoApproves, harnessRequestRisk } from '@shared/approvals'
 import type { AgentDef, AgentLiveEvent, AgentPermissionRequest, AgentSendRequest, AgentToolKind, ChatAgent, HarnessId, HarnessToolInfo } from '@shared/agents'
 import type { Chat, ChatMessage, ChatToolCall, ID } from '@shared/types'
 import { emit } from '../../ipc'
 import { db } from '../../store'
 import { AcpError, type AcpContent, type AcpPermissionOutcome, type AcpPermissionRequest, type AcpToolCall, type AcpUpdate } from './acp'
+import { presetFor, withPreset } from './dsh'
 import { Harness, scratchDir, type SessionInfo } from './harness'
-import { dropMcpSession, mcpSession, updateMcpSession } from './mcp'
+import { agentsDebug, dropMcpSession, mcpSession, updateMcpSession } from './mcp'
 import { bridgeModelId, onBridgeStream } from './model-bridge'
 import { onRelayResult } from './relay'
 import { workspacePath } from './workspaces'
@@ -78,12 +80,32 @@ interface Turn {
   error?: string
   saveTimer: NodeJS.Timeout | null
   liveTimer: NodeJS.Timeout | null
+  /** When it started and how many tool calls it finished (the chat shows "12 steps · 14 min"). */
+  startedAt: number
+  steps: number
+  /**
+   * Work dsh does on its own after a prompt returned — goal rounds, background jobs and helper agents waking it —
+   * written into the chat like a turn; it ends after a quiet spell (`QUIET_END`).
+   */
+  background?: boolean
+  quietTimer?: NodeJS.Timeout | null
+  resolveDone?: () => void
 }
 
 const turns = new Map<ID, Turn>()
+/**
+ * Sessions that started helper agents (subagents, workflows): those can keep calling the same Stitch model in the
+ * background after their tool call returned, so these sessions' turns never show the bridge's stream (it could be a
+ * helper's) — their whole messages arrive as dsh sends them.
+ */
+const helperSessions = new Set<string>()
 const bySession = new Map<string, Turn>()
 /** Chats' sessions we have an MCP key for (so relayed renders attach to the right chat). */
 const mcpKeys = new Map<string, string>()
+/** Harness session → its chat, for work the harness does on its own between prompts. */
+const sessionChats = new Map<string, ID>()
+/** A background round ends after this long without updates (and with no tool call or prompt open). */
+const QUIET_END = 90_000
 
 function live(ev: AgentLiveEvent): void {
   emit('agents:live', ev)
@@ -107,7 +129,7 @@ const VOICE_NOTE =
 function agentPreamble(agent: AgentDef, cwd: string, workspace: boolean): string {
   const lines = [
     `You are ${agent.builtin === 'stitch' ? 'Stitch, the agent inside the user’s local AI studio (Stitch)' : `${agent.name}, an agent inside Stitch, the user’s local AI studio`}.`,
-    'Besides your own tools, the tools named mcp__stitch__* operate Stitch for the user: make pictures, clips, music and voices; write and play stories; design characters; find things in their library; move around the app; change settings. Call mcp__stitch__app_state when you need to know what they are looking at.',
+    'Besides your own tools, the tools named mcp__stitch__* operate Stitch for the user — anything a person can do in it: make pictures, clips, music and voices; write and play stories; design characters; edit videos; find things in their library; move around the app; change settings. Call mcp__stitch__app_state when you need to know what they are looking at, mcp__stitch__app_guide for how any part works, and mcp__stitch__ui_snapshot / mcp__stitch__ui_act for anything on screen no other tool covers.',
     workspace ? `You work in the workspace folder ${cwd}.` : 'You have no project folder for this chat; if a task needs one, ask, or make one with mcp__stitch__create_workspace.',
     'Tools that change or remove the user’s things ask for confirm: true — only pass it after the user clearly said yes.'
   ]
@@ -202,12 +224,16 @@ async function openSession(h: Harness, chat: Chat, agent: AgentDef, voice: boole
   mcpKeys.set(chat.id, key)
   const mcp = await mcpSession(key, { ctx: { source: 'harness', chatId: chat.id, agentId: agent.id, projectId: chat.projectId, voice }, groups: agent.appTools })
   const servers = [{ type: 'http', name: 'stitch', url: mcp.url, headers: mcp.headers }]
+  if (prev) sessionChats.set(prev, chat.id)
   if (prev && h.sessions.has(prev)) return { info: h.sessions.get(prev)!, fresh: false, cwd, workspace: !!wsPath, mcpKey: key }
   if (prev) {
     const resumed = await h.resumeSession(prev, cwd, servers)
     if (resumed) return { info: resumed, fresh: false, cwd, workspace: !!wsPath, mcpKey: key }
   }
-  const info = await h.newSession(cwd, servers)
+  // dsh keeps a session's sandbox for good: Full access starts it unsandboxed, the other modes in the workspace.
+  const create = (): Promise<SessionInfo> => h.newSession(cwd, servers)
+  const info = h.id === 'dsh' ? await withPreset(presetFor(approvalModeOf(chat, agent)), create) : await create()
+  sessionChats.set(info.sessionId, chat.id)
   const link: ChatAgent = { agentId: agent.id, workspaceId: chat.agent?.workspaceId, sessionId: info.sessionId, harness: h.id }
   mutate(chat.id, (c) => ({ ...c, agent: link }))
   return { info, fresh: true, cwd, workspace: !!wsPath, mcpKey: key }
@@ -219,7 +245,7 @@ export async function sendTurn(req: AgentSendRequest): Promise<{ turn: string }>
   const running = turns.get(req.chatId)
   if (running && !running.finished) {
     // A spoken turn replaces the reply in progress; typed chats wait for the stop button.
-    if (!req.voice) throw new Error('The agent is still working on the last message')
+    if (!req.voice) throw new Error(running.background ? 'The agent is still working on its own (a goal, a job or a helper) — stop it first, or wait' : 'The agent is still working on the last message')
     cancelTurn(req.chatId)
     await running.done.catch(() => {})
   }
@@ -278,7 +304,9 @@ export async function sendTurn(req: AgentSendRequest): Promise<{ turn: string }>
     finished: false,
     done: Promise.resolve(),
     saveTimer: null,
-    liveTimer: null
+    liveTimer: null,
+    startedAt: Date.now(),
+    steps: 0
   }
   updateMcpSession(session.mcpKey, { sessionId: turn.sessionId, voice: turn.voice })
 
@@ -305,6 +333,7 @@ export async function sendTurn(req: AgentSendRequest): Promise<{ turn: string }>
   const prompt = promptBlocks(turn, { fresh: session.fresh, cwd: session.cwd, workspace: session.workspace, earlier, user, context: req.context })
   turns.set(chat.id, turn)
   bySession.set(turn.sessionId, turn)
+  progress(turn)
   const conn = await h.ensure()
   turn.done = conn
     .request<{ stopReason?: string }>('session/prompt', { sessionId: turn.sessionId, prompt })
@@ -320,6 +349,11 @@ function finish(turn: Turn, stopReason: string, error?: string): void {
   turn.stopReason = stopReason
   if (turn.saveTimer) clearTimeout(turn.saveTimer)
   if (turn.liveTimer) clearTimeout(turn.liveTimer)
+  if (turn.quietTimer) clearTimeout(turn.quietTimer)
+  turn.resolveDone?.()
+  // The turn is over: its progress leaves the chat (a turn still marked there after a restart was cut off) — unless
+  // Stitch is closing, when it stays so the next start carries on with it.
+  if (!shuttingDown) mutate(turn.chatId, (c) => (c.agent?.run?.turn === turn.id ? { ...c, agent: { ...c.agent, run: undefined } } : c))
   for (const resolve of turn.permissions.values()) resolve({ outcome: { outcome: 'cancelled' } })
   turn.permissions.clear()
   if (!turn.canceled) commitText(turn)
@@ -601,6 +635,8 @@ function onToolCall(turn: Turn, u: AcpToolCall, first: boolean): void {
   }
   // A finished call also goes in as a tool result, so the chat stays a valid conversation for any engine.
   if (result && (result.status === 'done' || result.status === 'error')) {
+    turn.steps++
+    progress(turn)
     const content = result.result ?? (result.status === 'error' ? 'failed' : 'done')
     mutate(turn.chatId, (c) =>
       c.messages.some((m) => m.role === 'tool' && m.toolCallId === u.toolCallId)
@@ -610,8 +646,15 @@ function onToolCall(turn: Turn, u: AcpToolCall, first: boolean): void {
   }
 }
 
+/** The turn's progress on the chat doc (`ChatAgent.run`): shown in the chat, and how Stitch knows a turn was cut off. */
+function progress(turn: Turn): void {
+  if (turn.finished) return
+  mutate(turn.chatId, (c) => (c.agent ? { ...c, agent: { ...c.agent, run: { turn: turn.id, startedAt: turn.startedAt, steps: turn.steps, ...(c.agent.run?.resumed ? { resumed: c.agent.run.resumed } : {}) } } } : c))
+}
+
 function onUpdate(turn: Turn, u: AcpUpdate): void {
   if (turn.canceled || turn.finished) return
+  if (turn.background) quiet(turn)
   switch (u.sessionUpdate) {
     case 'agent_message_chunk': {
       const c = (u as { content: AcpContent }).content
@@ -636,6 +679,7 @@ function onUpdate(turn: Turn, u: AcpUpdate): void {
     case 'tool_call':
       flushLive(turn)
       turn.open.set((u as AcpToolCall).toolCallId, String((u as AcpToolCall).title ?? ''))
+      if (SUBAGENT_TOOLS.has(String((u as AcpToolCall).title ?? ''))) helperSessions.add(turn.sessionId)
       turn.bridgeReq = undefined
       turn.bridgeBusy = false
       onToolCall(turn, u as AcpToolCall, true)
@@ -674,12 +718,19 @@ async function onPermission(p: AcpPermissionRequest): Promise<AcpPermissionOutco
   const options = p.options ?? []
   const allow = options.find((o) => o.kind === 'allow_once') ?? options.find((o) => o.kind === 'allow_always')
   if (!turn || turn.canceled || turn.finished) return { outcome: { outcome: 'cancelled' } }
-  if (turn.agent.approvals === 'auto' && allow) return { outcome: { outcome: 'selected', optionId: allow.optionId } }
-  const requestId = nanoid(10)
   // dsh sends only the call's id: its name and arguments came with the tool call.
   const stored = storedCall(turn, p.toolCall?.toolCallId)
   const call: AcpToolCall = { ...(stored ? { title: stored.harness?.title ?? stored.name, rawInput: stored.args, kind: stored.harness?.kind } : {}), ...p.toolCall, toolCallId: p.toolCall?.toolCallId ?? '' }
   const detail = contentText(call.content) || rawText(call.rawInput)
+  // The chat's approval mode, read now (switching it mid-turn applies to the next prompt): "Full access" allows
+  // everything, "Approve for me" what `harnessRequestRisk` finds routine; the rest is the user's call.
+  const mode = approvalModeOf(db('chats').get(turn.chatId) ?? undefined, turn.agent)
+  const judged = harnessRequestRisk({ kind: call.kind, title: call.title, detail, rawInput: call.rawInput, locations: call.locations ?? undefined, tool: stored?.harness?.tool ?? stored?.name }, turn.cwd)
+  if (allow && autoApproves(mode, judged.risk)) {
+    if (agentsDebug) console.log('[agents] permission allowed by', mode, '·', judged.why, '·', call.title)
+    return { outcome: { outcome: 'selected', optionId: allow.optionId } }
+  }
+  const requestId = nanoid(10)
   const request: AgentPermissionRequest = {
     requestId,
     chatId: turn.chatId,
@@ -687,6 +738,7 @@ async function onPermission(p: AcpPermissionRequest): Promise<AcpPermissionOutco
     title: call.title ?? 'The agent wants to run a tool',
     kind: KINDS.has(call.kind as AgentToolKind) ? (call.kind as AgentToolKind) : undefined,
     detail: detail || undefined,
+    ...(mode === 'auto' ? { reason: `Asked because it ${judged.why}.` } : {}),
     options: options.map((o) => ({ optionId: o.optionId, name: o.name, kind: o.kind }))
   }
   return new Promise<AcpPermissionOutcome>((resolve) => {
@@ -720,6 +772,11 @@ export function cancelTurn(chatId: ID, heard?: { messages: { id: ID; text: strin
   turn.canceled = true
   turn.harness.conn?.notify('session/cancel', { sessionId: turn.sessionId })
   for (const resolve of turn.permissions.values()) resolve({ outcome: { outcome: 'cancelled' } })
+  // Work it did on its own has no prompt to end it: it's over now (session/cancel also pauses a goal).
+  if (turn.background) {
+    finish(turn, 'cancelled')
+    return
+  }
   if (turn.saveTimer) clearTimeout(turn.saveTimer)
   turn.saveTimer = null
   if (!heard) {
@@ -764,8 +821,113 @@ export async function resetChat(chatId: ID): Promise<void> {
   if (chat?.agent) mutate(chatId, (c) => ({ ...c, agent: c.agent ? { agentId: c.agent.agentId, workspaceId: c.agent.workspaceId } : undefined }))
 }
 
+let shuttingDown = false
+
+/** Stitch is quitting: turns cut off now keep their progress on the chat and resume after the next start. */
+export function markShutdown(): void {
+  shuttingDown = true
+}
+
 export function stopAllTurns(h?: Harness): void {
   for (const [chatId, t] of turns) if (!h || t.harness === h) cancelTurn(chatId)
+}
+
+// ─── work between prompts ────────────────────────────────────────────────────
+
+/**
+ * dsh keeps working after a prompt returned — goal rounds (`create_goal`), background jobs and helper agents that wake
+ * it — and sends their updates for a session no prompt is open on. They become a background turn of the session's
+ * chat, written like any other (running, Stop, permissions by the chat's approval mode, progress), until it's quiet.
+ */
+function adopt(h: Harness, sessionId: string): Turn | undefined {
+  const chatId = sessionChats.get(sessionId)
+  const chat = chatId ? db('chats').get(chatId) : null
+  if (!chat || chat.agent?.sessionId !== sessionId) return undefined
+  const running = turns.get(chat.id)
+  if (running && !running.finished) return running.sessionId === sessionId ? running : undefined
+  let agent: AgentDef
+  try {
+    agent = agentOf(chat)
+  } catch {
+    return undefined
+  }
+  let resolveDone: () => void = () => {}
+  const done = new Promise<void>((r) => (resolveDone = r))
+  const turn: Turn = {
+    id: `bg-${nanoid(8)}`,
+    chatId: chat.id,
+    agent,
+    harness: h,
+    sessionId,
+    mcpKey: mcpKeys.get(chat.id) ?? '',
+    cwd: h.sessions.get(sessionId)?.cwd ?? workspacePath(chat.agent?.workspaceId) ?? scratchDir(),
+    voice: false,
+    afterTool: false,
+    text: '',
+    stream: '',
+    thought: '',
+    bridgeBusy: false,
+    open: new Map(),
+    liveText: '',
+    liveThought: '',
+    calls: new Map(),
+    permissions: new Map(),
+    canceled: false,
+    finished: false,
+    done,
+    saveTimer: null,
+    liveTimer: null,
+    startedAt: Date.now(),
+    steps: 0,
+    background: true,
+    quietTimer: null,
+    resolveDone
+  }
+  turns.set(chat.id, turn)
+  bySession.set(sessionId, turn)
+  progress(turn)
+  quiet(turn)
+  if (agentsDebug) console.log('[agents] background work in', chat.id)
+  return turn
+}
+
+/** (Re)arm a background turn's end: quiet for QUIET_END with nothing open. */
+function quiet(turn: Turn): void {
+  if (turn.quietTimer) clearTimeout(turn.quietTimer)
+  turn.quietTimer = setTimeout(() => {
+    turn.quietTimer = null
+    if (turn.finished) return
+    if (turn.open.size || turn.permissions.size) return quiet(turn)
+    finish(turn, 'end_turn')
+  }, QUIET_END)
+}
+
+/**
+ * Harness turns Stitch closing (or a crash) cut off — their chat still carries `agent.run` — carry on: the session is
+ * resumed (dsh restores its log, plan and goal) and asked to continue. At most twice in a row per chat (a task that
+ * keeps crashing Stitch stops), and only when Settings allow it (`agents.resume`, default on).
+ */
+export async function resumeInterrupted(allowed: boolean): Promise<number> {
+  let n = 0
+  for (const chat of db('chats').list()) {
+    const run = chat.agent?.run
+    if (!run || turns.get(chat.id)) continue
+    const resumed = (run.resumed ?? 0) + 1
+    mutate(chat.id, (c) => (c.agent ? { ...c, agent: { ...c.agent, run: undefined } } : c))
+    if (!allowed || resumed > 2 || !chat.agent?.sessionId) {
+      mutate(chat.id, (c) => ({ ...c, messages: [...c.messages, { id: nanoid(10), role: 'assistant', content: '⏸ Stitch closed while I was working on this. Say “continue” and I’ll pick up where I left off.', createdAt: Date.now() }] }))
+      continue
+    }
+    try {
+      await sendTurn({ chatId: chat.id, text: '↻ Stitch restarted while you were working on this. Pick up where you left off: check what is already done, resume your goal if you had one, then carry on.' })
+      mutate(chat.id, (c) => (c.agent?.run ? { ...c, agent: { ...c.agent, run: { ...c.agent.run, resumed } } } : c))
+      n++
+    } catch (err) {
+      console.warn('[agents] couldn’t resume', chat.id, err instanceof Error ? err.message : err)
+      mutate(chat.id, (c) => ({ ...c, messages: [...c.messages, { id: nanoid(10), role: 'assistant', content: '⏸ Stitch closed while I was working on this, and I couldn’t pick it up again by myself. Say “continue” to carry on.', createdAt: Date.now() }] }))
+    }
+  }
+  return n
 }
 
 // ─── wiring ──────────────────────────────────────────────────────────────────
@@ -773,7 +935,8 @@ export function stopAllTurns(h?: Harness): void {
 for (const h of Object.values(harnesses)) {
   h.onNotification = (method, params) => {
     if (method !== 'session/update') return
-    const turn = bySession.get(String(params.sessionId))
+    const sessionId = String(params.sessionId)
+    const turn = bySession.get(sessionId) ?? adopt(h, sessionId)
     if (turn) onUpdate(turn, params.update as AcpUpdate)
   }
   h.onRequest = async (method, params) => {
@@ -817,7 +980,7 @@ onBridgeStream((ev) => {
       return
     }
     // A subagent working on the same model would stream into the parent's reply.
-    if (!t.bridgeBusy && ![...t.open.values()].some((name) => SUBAGENT_TOOLS.has(name))) t.bridgeReq = ev.requestId
+    if (!t.bridgeBusy && !helperSessions.has(t.sessionId) && ![...t.open.values()].some((name) => SUBAGENT_TOOLS.has(name))) t.bridgeReq = ev.requestId
     return
   }
   const t = [...turns.values()].find((x) => x.bridgeReq === ev.requestId)

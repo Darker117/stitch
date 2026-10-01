@@ -206,6 +206,9 @@ export async function boot(): Promise<void> {
   )
 }
 
+// On-device test hook: debug APKs built with VITE_PHONE_TEST=1 only (see dev/phone-test.ts).
+if (import.meta.env.VITE_PHONE_TEST === '1') void import('./dev/phone-test').then((m) => m.installPhoneTest())
+
 // Dev helpers for the web build (never shipped in the APK's behaviour).
 if (import.meta.env.DEV) {
   ;(window as unknown as { __stitchSeed: () => Promise<string> }).__stitchSeed = () => import('./dev/seed').then((m) => m.seed())

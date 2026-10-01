@@ -6,6 +6,7 @@ import { motion } from 'motion/react'
 import { AlignHorizontalJustifyStart, ArrowDown, ArrowUp, BarChart3, Maximize2, Minus, MousePointer2, Pencil, Plus, Trash2 } from 'lucide-react'
 import type { DawClip, DawTrack, MidiNote } from '@shared/music'
 import { cn } from '@/lib/utils'
+import { LiquidGroup } from '@/components/ui/liquid'
 import { spring } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
 import { Tooltip } from '@/components/ui/overlay'
@@ -32,15 +33,15 @@ type Drag =
   | { kind: 'marquee'; b0: number; p0: number; b1: number; p1: number; add: number[] }
   | { kind: 'velocity'; base: MidiNote[] }
 
-function ToolButton({ active, label, onClick, children, keys }: { active?: boolean; label: string; onClick: () => void; children: React.ReactNode; keys?: string }): React.JSX.Element {
+function ToolButton({ active, label, onClick, children, keys, liquid }: { active?: boolean; label: string; onClick: () => void; children: React.ReactNode; keys?: string; liquid?: string }): React.JSX.Element {
   return (
     <Tooltip content={keys ? `${label} · ${keys}` : label}>
       <button
         aria-label={label}
+        data-liquid={liquid}
         onClick={onClick}
         className={cn('relative grid size-7 place-items-center rounded-lg text-fg-3 transition-colors hover:text-fg [&>svg]:size-3.5', active && 'text-fg')}
       >
-        {active && <motion.span layoutId="roll-tool" className="absolute inset-0 rounded-lg bg-white/[0.1]" transition={spring} />}
         <span className="relative">{children}</span>
       </button>
     </Tooltip>
@@ -303,14 +304,14 @@ export function PianoRoll({ track, clip }: { track: DawTrack; clip: DawClip }): 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-b border-line px-2 max-md:gap-0.5">
-        <div className="flex items-center rounded-lg border border-line bg-white/[0.03] p-0.5">
-          <ToolButton active={tool === 'draw'} label="Draw notes" keys="B" onClick={() => setTool('draw')}>
+        <LiquidGroup active={tool} round={8} surface="bg-white/[0.1]" className="flex items-center rounded-lg border border-line bg-white/[0.03] p-0.5">
+          <ToolButton liquid="draw" active={tool === 'draw'} label="Draw notes" keys="B" onClick={() => setTool('draw')}>
             <Pencil />
           </ToolButton>
-          <ToolButton active={tool === 'select'} label="Select" keys="V" onClick={() => setTool('select')}>
+          <ToolButton liquid="select" active={tool === 'select'} label="Select" keys="V" onClick={() => setTool('select')}>
             <MousePointer2 />
           </ToolButton>
-        </div>
+        </LiquidGroup>
         <MiniSelect label="Grid" value={snap} options={SNAPS.map((s) => ({ value: s.value, label: s.label }))} onChange={setSnap} />
         <MiniSelect label="Note" value={lenChoice} options={LENGTHS} onChange={setLenChoice} />
         <Tooltip content="Quantize the selection (or every note) to the grid · Q">

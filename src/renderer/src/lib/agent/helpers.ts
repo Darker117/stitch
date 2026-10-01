@@ -1,4 +1,5 @@
 // Small shared pieces for app tools: argument coercion, results, characters by name, render waiting.
+import { autoApproves, type ActionRisk, type ApprovalMode } from '@shared/approvals'
 import type { FlowNeeds } from '@shared/flows'
 import type { AppToolResult } from '@shared/agents'
 import type { Asset, Character, GenJob, ID } from '@shared/types'
@@ -18,6 +19,14 @@ export const num = (v: unknown, min: number, max: number, dflt: number): number 
 }
 export const bool = (v: unknown, dflt = false): boolean => (typeof v === 'boolean' ? v : v === 'true' ? true : v === 'false' ? false : dflt)
 export const list = (v: unknown): string[] => (Array.isArray(v) ? v.map(str).filter(Boolean) : typeof v === 'string' && v.trim() ? v.split(',').map((s) => s.trim()).filter(Boolean) : [])
+
+/**
+ * May a yes-first action go ahead? The user said yes (`confirm: true`), or the chat's approval mode lets an action
+ * of this risk through (`@shared/approvals`: "Approve for me" = routine ones, "Full access" = all).
+ */
+export function confirmed(args: Record<string, unknown>, ctx: { approvals?: ApprovalMode }, risk: ActionRisk = 'unsafe'): boolean {
+  return args.confirm === true || autoApproves(ctx.approvals, risk)
+}
 
 // ─── results ─────────────────────────────────────────────────────────────────
 

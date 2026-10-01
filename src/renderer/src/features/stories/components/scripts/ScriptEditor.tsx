@@ -11,6 +11,7 @@ import type { StoryScript } from '@shared/types'
 import { Button, IconButton } from '@/components/ui/button'
 import { Input, Textarea } from '@/components/ui/input'
 import { Badge, Spinner } from '@/components/ui/misc'
+import { LiquidGroup } from '@/components/ui/liquid'
 import { Dialog, Select } from '@/components/ui/overlay'
 import { invoke } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -364,13 +365,14 @@ export function ScriptEditor({
         // Phones: one pane at a time — Details, a code tab, or the Test console — picked from a pill row.
         <div className="flex h-full min-h-0 flex-col">
           {others.length > 0 && <div className="px-4 pt-3">{switcher}</div>}
-          <div className="flex shrink-0 gap-1.5 overflow-x-auto px-4 py-3 [scrollbar-width:none]">
+          <LiquidGroup active={pane === 'code' ? tab : pane} surface="bg-white/[0.1]" rim="stroke-line-strong" className="flex shrink-0 gap-1.5 overflow-x-auto px-4 py-3 [scrollbar-width:none]">
             {PANES.map((p) => {
               const active = p === 'details' || p === 'test' ? pane === p : pane === 'code' && tab === p
               const has = p !== 'details' && p !== 'test' && fields[p].trim().length > 0
               return (
                 <button
                   key={p}
+                  data-liquid={p}
                   onClick={(e) => {
                     // Keep the picked pill in view (horizontal scroll only).
                     const sc = e.currentTarget.parentElement
@@ -386,7 +388,6 @@ export function ScriptEditor({
                   }}
                   className={cn('relative flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-semibold transition-colors duration-200', active ? 'text-fg' : 'text-fg-3')}
                 >
-                  {active && <motion.span layoutId="script-pane" className="absolute inset-0 rounded-full border border-line-strong bg-white/[0.1] shadow-[inset_0_1px_0_rgb(255_255_255/0.08)]" transition={spring} />}
                   {p === 'details' && <Settings2 className="relative size-3.5" />}
                   {p === 'test' && <FlaskConical className="relative size-3.5" />}
                   {p !== 'details' && p !== 'test' && <span className={cn('relative size-1.5 rounded-full', has ? 'bg-accent' : 'bg-white/15')} />}
@@ -394,7 +395,7 @@ export function ScriptEditor({
                 </button>
               )
             })}
-          </div>
+          </LiquidGroup>
           <div className="relative min-h-0 flex-1 border-t border-line">
             <motion.div
               initial={false}
@@ -454,21 +455,20 @@ export function ScriptEditor({
           {/* Sidebar: details + tabs */}
           <div className="flex w-[260px] shrink-0 flex-col gap-4 overflow-y-auto border-r border-line p-4">
             {detailFields}
-            <div className="flex flex-col gap-1">
+            <LiquidGroup active={tab} axis="y" round={10} surface="bg-white/[0.08]" rim="stroke-line-strong" className="flex flex-col gap-1">
               <span className="label-caps mb-1">Code</span>
               {TABS.map((t) => {
                 const has = fields[t].trim().length > 0
                 const lines = has ? fields[t].split('\n').length : 0
                 return (
-                  <button key={t} onClick={() => setTab(t)} className={cn('relative flex h-9 items-center gap-2.5 rounded-[10px] px-3 text-left text-[13px] font-medium transition-colors', tab === t ? 'text-fg' : 'text-fg-2 hover:bg-white/[0.04] hover:text-fg')}>
-                    {tab === t && <motion.span layoutId="script-tab" className="absolute inset-0 rounded-[10px] border border-line-strong bg-white/[0.08]" transition={spring} />}
+                  <button key={t} data-liquid={t} onClick={() => setTab(t)} className={cn('relative flex h-9 items-center gap-2.5 rounded-[10px] px-3 text-left text-[13px] font-medium transition-colors', tab === t ? 'text-fg' : 'text-fg-2 hover:bg-white/[0.04] hover:text-fg')}>
                     <span className={cn('relative size-1.5 rounded-full', has ? 'bg-accent' : 'bg-white/15')} />
                     <span className="relative flex-1">{HOOK_LABEL[t]}</span>
                     <span className="relative font-mono text-[10.5px] text-fg-3 tabular-nums">{has ? lines.toLocaleString() : '—'}</span>
                   </button>
                 )
               })}
-            </div>
+            </LiquidGroup>
             {licenseBlock}
           </div>
 

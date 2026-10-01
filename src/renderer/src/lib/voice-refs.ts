@@ -2,13 +2,55 @@
 // in a clip sounds like themselves: their own sample, or — for a voice that has none (a preset or provider
 // voice) — a short line spoken in it, made once and reused. FastH3 takes no references, so there the quoted
 // lines of a prompt are spoken in the cast's voices and anchored as the clip's audio guide.
-import type { Asset, Character, CharacterVoice, ID } from '@shared/types'
+import type { Asset, Character, CharacterVoice, ID, VoiceConnector, VoiceKind } from '@shared/types'
 import { encodeWav } from '@/components/audio'
 import { db } from '@/stores/db'
 import { fileUrl, invoke } from './api'
 
 export function hasVoice(v: CharacterVoice | undefined): v is CharacterVoice {
   return !!v && !!(v.voiceId || v.sampleAssetId || v.design)
+}
+
+/** Engines that clone a voice from its sample. */
+const CLONES = new Set<VoiceKind>(['local-qwen', 'local-pocket'])
+
+export interface VoiceRoute {
+  /** The engine to send it to (undefined = let main pick, as for a voice that names none). */
+  connectorId?: ID
+  /** Why the voice can't be spoken here (then nothing here speaks it). */
+  problem?: string
+}
+
+/**
+ * Which engine speaks a voice as it is: its own when that's on; else one that makes the same voice — a sample is
+ * cloned by Qwen3-TTS or Pocket TTS, a design needs Qwen3-TTS, a provider's preset needs that kind of engine. A
+ * voice sent to an engine that can't make it comes out as some other voice (Kokoro "used a preset voice"), so that
+ * never happens silently: `problem` says why instead. `fallback` = the engine to prefer (the narrator's).
+ */
+export function voiceRoute(v: CharacterVoice, fallback?: ID): VoiceRoute {
+  const all = db.all('connectors').filter((c): c is VoiceConnector => c.category === 'voice')
+  const on = all.filter((c) => c.enabled)
+  const own = v.connectorId ? all.find((c) => c.id === v.connectorId) : undefined
+  const sample = !!v.sampleAssetId || !!v.voiceId?.startsWith('clone:')
+  const preset = !!v.voiceId && !v.voiceId.startsWith('clone:')
+  const design = !sample && !preset && !!v.design?.trim()
+  // A preset that names no engine: the narrator's, as always (only a voice's own kind of engine knows its ids).
+  if (preset && !sample && !v.connectorId) return { connectorId: fallback }
+  const can = (c: VoiceConnector): boolean => (preset && !!own && c.kind === own.kind) || (sample && CLONES.has(c.kind)) || (design && c.kind === 'local-qwen')
+  if (own?.enabled && can(own)) return { connectorId: own.id }
+  const fb = fallback ? on.find((c) => c.id === fallback) : undefined
+  const alt = (own ? on.find((c) => c.kind === own.kind && can(c)) : undefined) ?? (fb && can(fb) ? fb : undefined) ?? on.find((c) => c.kind === 'local-qwen' && can(c)) ?? on.find(can)
+  if (alt) return { connectorId: alt.id }
+  const problem = own
+    ? own.enabled
+      ? `${own.name} can't make this voice`
+      : `${own.name} is turned off`
+    : v.connectorId
+      ? 'its voice engine was removed'
+      : sample
+        ? 'cloning it from its sample needs Qwen3-TTS or Pocket TTS'
+        : 'a designed voice needs Stitch Voice (Qwen3-TTS)'
+  return { problem }
 }
 
 // Long enough for a model to take the timbre from (≈7 s), with a question and a statement for some range.
@@ -20,8 +62,14 @@ export async function voiceReference(c: Character): Promise<ID | undefined> {
   if (!hasVoice(v)) return undefined
   if (v.sampleAssetId && db.get('assets', v.sampleAssetId)) return v.sampleAssetId
   if (!v.voiceId && !v.design) return undefined
+  // Spoken by an engine that really makes this voice (a reference in some other voice would teach the clip the wrong one).
+  const route = voiceRoute(v)
+  if (route.problem) {
+    console.warn(`[voices] no voice reference for ${c.name}: ${route.problem}`)
+    return undefined
+  }
   try {
-    const a = await invoke('voice:speak', { connectorId: v.connectorId, text: REF_LINE, voice: v, name: `${c.name} · voice reference`, characterIds: [c.id], preview: true })
+    const a = await invoke('voice:speak', { connectorId: route.connectorId ?? v.connectorId, text: REF_LINE, voice: v, name: `${c.name} · voice reference`, characterIds: [c.id], preview: true })
     return a.id
   } catch (err) {
     console.warn(`[voices] no voice reference for ${c.name}`, err)

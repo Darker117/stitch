@@ -14,6 +14,31 @@ export async function newDawProject(name?: string): Promise<ID> {
   return p.id
 }
 
+const LAST_KEY = 'stitch.music.lastDaw'
+
+/** The DAW remembers the project it last had open (per machine), for the music studio's DAW tab. */
+export function rememberDaw(id: ID): void {
+  try {
+    localStorage.setItem(LAST_KEY, id)
+  } catch {
+    // Storage unavailable: the DAW tab falls back to the newest project.
+  }
+}
+
+/** The project the DAW tab opens: the one last open, else the most recently edited, else a new one. */
+export async function lastDawProject(): Promise<ID> {
+  await loadCollection('dawProjects')
+  let last: string | null = null
+  try {
+    last = localStorage.getItem(LAST_KEY)
+  } catch {
+    last = null
+  }
+  if (last && db.get('dawProjects', last)) return last
+  const newest = db.all('dawProjects').sort((a, b) => b.updatedAt - a.updatedAt)[0]
+  return newest?.id ?? newDawProject()
+}
+
 async function assetDuration(id: ID): Promise<number | undefined> {
   const a = db.get('assets', id) ?? ((await invoke('db:get', 'assets', id)) as Asset | null)
   if (a?.duration) return a.duration

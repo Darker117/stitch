@@ -6,7 +6,6 @@ import { motion } from 'motion/react'
 import {
   AlertTriangle,
   Bot,
-  Code2,
   Copy,
   Cpu,
   ExternalLink,
@@ -21,6 +20,7 @@ import {
   Plus,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   Star,
   TerminalSquare,
   Trash2,
@@ -34,14 +34,16 @@ import { cn, timeAgo } from '@/lib/utils'
 import { rise, stagger } from '@/lib/motion'
 import { Page, PageHeader } from '@/components/shell/page'
 import { Button, IconButton } from '@/components/ui/button'
-import { Badge, EmptyState, SectionTitle, Skeleton, StatusDot } from '@/components/ui/misc'
+import { Badge, SectionTitle, Skeleton, StatusDot } from '@/components/ui/misc'
 import { Menu, MenuItem, MenuSeparator } from '@/components/ui/overlay'
 import { harnessUsable, loadAgentsStatus, startHarness, useAgent, useAgentList, useAgents, useAgentsStatus } from '@/stores/agents'
 import { useCollection } from '@/stores/db'
+import { useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
 import { AgentEditor, blankAgent } from './AgentEditor'
 import { NewWorkspaceDialog } from './NewWorkspace'
-import { AgentGlyph, deleteAgent, duplicateAgent, EngineLine, newAgentChat, openWorkspace, removeWorkspace, sessionsOf, toolsSummary } from './parts'
+import { AgentGlyph, deleteAgent, duplicateAgent, EngineLine, newAgentChat, sessionsOf, toolsSummary } from './parts'
+import { newSessionPath, useWorkspaceActions, WorkspaceSection } from './WorkspaceList'
 
 // ─── Agents ──────────────────────────────────────────────────────────────────
 
@@ -100,10 +102,16 @@ function AgentCard({ agent, sessions, onEdit }: { agent: AgentDef; sessions: num
             <Folder /> <span className="truncate">{workspace.name}</span>
           </Badge>
         )}
-        {agent.approvals === 'auto' && agent.engine !== 'stitch' && (
-          <Badge tone="warning" className="[&>svg]:size-2.5">
-            <ShieldAlert /> Runs commands without asking
+        {agent.approvals === 'full' ? (
+          <Badge tone="danger" className="[&>svg]:size-2.5">
+            <ShieldAlert /> Full access
           </Badge>
+        ) : (
+          agent.approvals === 'auto' && (
+            <Badge className="[&>svg]:size-2.5">
+              <ShieldCheck /> Approves routine actions
+            </Badge>
+          )
         )}
       </div>
       <div className="mt-4 flex items-center gap-2 max-md:mt-3.5">
@@ -127,7 +135,9 @@ function WorkspaceCard({ w }: { w: Workspace }): React.JSX.Element {
   const chats = useCollection('chats')
   const agent = useAgent(w.agentId ?? 'coder')
   const sessions = sessionsOf(chats, w.id)
-  const newSession = async (): Promise<void> => navigate(`/chat/${await newAgentChat(agent.id, { workspaceId: w.id, title: 'New session' })}`)
+  const newSession = (): void => void navigate(newSessionPath(w))
+  const actions = useWorkspaceActions()
+  const isDefault = useSettings((s) => s.settings?.agents?.workspace === w.id)
   return (
     <motion.div variants={rise} className="glass hairline flex flex-col rounded-2xl p-4 max-md:p-3.5">
       <div className="flex items-start gap-3">
@@ -135,7 +145,10 @@ function WorkspaceCard({ w }: { w: Workspace }): React.JSX.Element {
           <FolderOpen />
         </button>
         <button onClick={() => navigate(`/agents/workspace/${w.id}`)} className="min-w-0 flex-1 pt-0.5 text-left">
-          <div className="truncate text-[14px] font-semibold tracking-tight">{w.name}</div>
+          <div className="flex items-center gap-1.5">
+            <span className="truncate text-[14px] font-semibold tracking-tight">{w.name}</span>
+            {isDefault && <Badge tone="accent">Default</Badge>}
+          </div>
           <div className="mt-0.5 truncate font-mono text-[11px] text-fg-3" title={w.path}>
             {w.path}
           </div>
@@ -148,21 +161,9 @@ function WorkspaceCard({ w }: { w: Workspace }): React.JSX.Element {
             </IconButton>
           }
         >
-          {!isPhone && (
-            <>
-              <MenuItem icon={<FolderOpen />} onSelect={() => void openWorkspace(w, 'explorer')}>
-                Show in Explorer
-              </MenuItem>
-              <MenuItem icon={<Code2 />} onSelect={() => void openWorkspace(w, 'code')}>
-                Open in VS Code
-              </MenuItem>
-              <MenuSeparator />
-            </>
-          )}
-          <MenuItem danger icon={<Trash2 />} description="The folder and its files stay on your PC." onSelect={() => void removeWorkspace(w)}>
-            Remove from Stitch
-          </MenuItem>
+          {actions.items(w)}
         </Menu>
+        {actions.dialogs}
       </div>
       {w.description && <p className="mt-2.5 line-clamp-2 text-[12px] leading-snug text-fg-2">{w.description}</p>}
       <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11.5px] text-fg-3">
@@ -184,7 +185,7 @@ function WorkspaceCard({ w }: { w: Workspace }): React.JSX.Element {
         </div>
       )}
       <div className="mt-auto flex items-center gap-2 pt-4 max-md:pt-3.5">
-        <Button size="sm" variant="secondary" icon={<Plus className="size-3.5" />} onClick={() => void newSession()} className="max-md:h-9 max-md:flex-1">
+        <Button size="sm" variant="secondary" icon={<Plus className="size-3.5" />} onClick={newSession} className="max-md:h-9 max-md:flex-1">
           New session
         </Button>
         <Button size="sm" variant="ghost" icon={<FolderOpen className="size-3.5" />} onClick={() => navigate(`/agents/workspace/${w.id}`)} className="max-md:h-9 max-md:flex-1">
@@ -352,11 +353,9 @@ function Engines(): React.JSX.Element {
 export function AgentsPage(): React.JSX.Element {
   const navigate = useNavigate()
   const agents = useAgentList()
-  const workspaces = useCollection('workspaces')
   const chats = useCollection('chats')
   const [editing, setEditing] = useState<AgentDef | null>(null)
   const [newWs, setNewWs] = useState(false)
-  const sortedWs = [...workspaces].sort((a, b) => (b.openedAt ?? b.updatedAt) - (a.openedAt ?? a.updatedAt))
   const count = (id: string): number => chats.filter((c) => (c.agent?.agentId ?? 'stitch') === id).length
 
   return (
@@ -399,32 +398,15 @@ export function AgentsPage(): React.JSX.Element {
           </motion.div>
         </section>
 
-        <section className="flex flex-col gap-3.5">
-          <SectionTitle icon={<FolderOpen />} action={workspaces.length > 0 && <span className="text-[11.5px] text-fg-3">{workspaces.length} workspaces</span>}>
-            Workspaces
-          </SectionTitle>
-          {sortedWs.length ? (
+        <WorkspaceSection
+          cards={(list) => (
             <motion.div variants={stagger(0.04, 0.08)} initial="initial" animate="animate" className="grid grid-cols-3 gap-3 max-xl:grid-cols-2 max-md:grid-cols-1 max-md:gap-2.5">
-              {sortedWs.map((w) => (
+              {list.map((w) => (
                 <WorkspaceCard key={w.id} w={w} />
               ))}
             </motion.div>
-          ) : (
-            <div className="glass hairline rounded-2xl">
-              <EmptyState
-                className="py-10"
-                icon={<FolderPlus />}
-                title="No workspaces yet"
-                body="A workspace is a folder agents work in — a website, a script, a folder of notes. Make a new one or bring a folder you already have."
-                action={
-                  <Button variant="secondary" icon={<FolderPlus className="size-3.5" />} onClick={() => setNewWs(true)}>
-                    New workspace
-                  </Button>
-                }
-              />
-            </div>
           )}
-        </section>
+        />
 
         <section className="flex flex-col gap-3.5">
           <SectionTitle icon={<Cpu />}>Engines</SectionTitle>

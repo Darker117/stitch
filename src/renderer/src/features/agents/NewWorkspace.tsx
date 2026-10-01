@@ -13,7 +13,18 @@ import { Dialog, Select } from '@/components/ui/overlay'
 import { useAgentList } from '@/stores/agents'
 import { toast } from '@/stores/toast'
 
-export function NewWorkspaceDialog({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (w: Workspace) => void }): React.JSX.Element {
+export function NewWorkspaceDialog({
+  open,
+  onClose,
+  onCreated,
+  mode: startMode = 'new'
+}: {
+  open: boolean
+  onClose: () => void
+  onCreated: (w: Workspace) => void
+  /** Which kind it opens on (the composer's “Add a folder you have” opens on existing). */
+  mode?: 'new' | 'existing'
+}): React.JSX.Element {
   const agents = useAgentList()
   const [mode, setMode] = useState<'new' | 'existing'>('new')
   const [name, setName] = useState('')
@@ -23,12 +34,12 @@ export function NewWorkspaceDialog({ open, onClose, onCreated }: { open: boolean
   const [busy, setBusy] = useState(false)
   useEffect(() => {
     if (!open) return
-    setMode('new')
+    setMode(startMode)
     setName('')
     setDescription('')
     setPath('')
     setAgentId('coder')
-  }, [open])
+  }, [open, startMode])
 
   const pick = async (): Promise<void> => {
     const p = await invoke('sys:pickFolder', { title: 'Choose the workspace folder' }).catch(() => null)

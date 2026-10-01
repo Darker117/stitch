@@ -27,7 +27,7 @@ import { addTake, dawEngine, engine } from './engine'
 import { encodeWav, exportToLibrary, renderProject } from './export'
 import * as dawActions from './actions'
 import { saveVersion, restoreVersion } from './store'
-import { newDawProject, openSongInStudio } from './open'
+import { newDawProject, openSongInStudio, rememberDaw } from './open'
 
 // Dev: drive the studio from STITCH_DEBUG_JS / the console.
 if (import.meta.env.DEV && typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__daw = { useDaw, useDawUi, setUi, engine, dawEngine, addTake, renderProject, encodeWav, exportToLibrary, actions: dawActions, open: { newDawProject, openSongInStudio }, saveVersion, restoreVersion, timelineCtl }
@@ -170,7 +170,9 @@ export function DawPage(): React.JSX.Element {
   useDawKeys()
 
   useEffect(() => {
-    if (id) void useDaw.getState().load(id)
+    if (!id) return
+    rememberDaw(id)
+    void useDaw.getState().load(id)
   }, [id])
   useEffect(
     () => () => {

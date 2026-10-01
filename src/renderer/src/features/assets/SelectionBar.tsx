@@ -1,6 +1,6 @@
 // Floating bar while selecting assets: count, select all/none, and what to do with them.
 import { AnimatePresence, motion } from 'motion/react'
-import { CheckSquare, Clapperboard, FolderMinus, Layers, Trash2, X } from 'lucide-react'
+import { CheckSquare, Clapperboard, Download, FolderMinus, Layers, Trash2, X } from 'lucide-react'
 import type { Project } from '@shared/types'
 import { cn } from '@/lib/utils'
 import { spring } from '@/lib/motion'
@@ -13,6 +13,7 @@ export interface SelectionActions {
   onCut: () => void
   onProject: (p: Project) => void
   onReveal: () => void
+  onDownload: () => void
   onRemove: () => void
   onDelete: () => void
 }
@@ -104,6 +105,9 @@ export function SelectionBar({
                   Project
                 </Button>
               )}
+              <Button size="sm" disabled={none} icon={<Download className="size-4" />} onClick={actions.onDownload}>
+                Save
+              </Button>
               <Button size="sm" disabled={none} icon={<RevealIcon className="size-4" />} onClick={actions.onReveal}>
                 {REVEAL_LABEL === 'Share' ? 'Share' : 'Open'}
               </Button>
@@ -148,6 +152,9 @@ export function SelectionBar({
                 <span className="lg:hidden">Project</span>
               </Button>
             )}
+            <Button size="sm" disabled={none} icon={<Download className="size-3.5" />} onClick={actions.onDownload}>
+              Download
+            </Button>
             <Button size="sm" disabled={none} icon={<RevealIcon className="size-3.5" />} onClick={actions.onReveal}>
               Show
             </Button>

@@ -20,9 +20,14 @@
 // Every prompt carries the moment itself (`shot.moment` + `props`: what happens and the things in it), not only who
 // stands where. Work for different GPUs overlaps: a clip's lines are spoken while its keyframe renders, narration
 // pieces several at a time (steps that share a GPU still take turns).
+//
+// Poses (`poses.ts`, planned by the director): every still (prose and tag formats — pose tags for Danbooru models), the
+// faces pass (told to keep each pose exactly as painted), continuity (image to image repaints more freely when someone's
+// posture changed), panels, keyframes and clips (each person's starting pose, their motion with their first line, the
+// lines at the times they're heard) say what each body is doing, what they hold and how they look.
 import { nanoid } from 'nanoid'
 import type { Adventure, Asset, Character, GenJob, GenRequest, ID, RecipeInfo, SheetSlot, ShotLine, ShotSubject, StoryAction, StoryShot, Timeline, TimelineClip, TimelineTrack } from '@shared/types'
-import { invoke } from '@/lib/api'
+import { errorText, invoke } from '@/lib/api'
 import { animateScene, characterRefs, characterRefsFor, clipPath, facesPassRequest, loraFits, loraInfo, lorasFor, pickEditRecipe, resolveSceneRecipe, sceneImageRequest, takesImages, type LoraInfo } from '@/lib/characters'
 import type { FlowRun } from '@/lib/flows'
 import { buildPrompt, negativeFor, promptFormat, type FormatInfo, type PromptParts, type PromptSubject } from '@/lib/prompt-format'
@@ -31,10 +36,12 @@ import { db } from '@/stores/db'
 import { useGen, waitForChain } from '@/stores/gen'
 import { useSettings } from '@/stores/settings'
 import { bubbleLayers, bubblesOn, COMIC_STYLE, storyLines } from './bubbles'
+import { voiceCharacter, voiceNotes } from './cast-voices'
 import { cardMatches } from './context'
-import { clampClip, estimateTimings, speakLines, storyPeople, type SpokenLines } from './dialogue'
-import { angleFor, cameraWords, currentPlace, keepShot, momentOf, notePeople, placeRefFor, planShot, POSITION_X, recentStory, rememberPlaceStill, updateFresh } from './director'
+import { clampClip, estimateTimings, lineSpeaker, speakLines, storyPeople, type SpokenLines } from './dialogue'
+import { angleFor, cameraWords, currentPlace, directorInput, keepShot, momentOf, notePeople, placeRefFor, planShot, POSITION_X, recentStory, rememberPlaceStill, updateFresh } from './director'
 import { characterById, playerCharacter } from './player'
+import { ingClause, poseShift, quietPose } from './poses'
 import { isPlayerAction, playerLine } from './text'
 import { textOf, withStoryRun } from './story-characters'
 import { planNarration, speakNarration } from './narration'
@@ -100,19 +107,58 @@ function unyou(shot: StoryShot, text: string | undefined): string | undefined {
   return text.replace(/\byour\b/gi, "the viewer's").replace(/\byou\b/gi, 'the viewer')
 }
 
-function subjectParts(shot: StoryShot, format: FormatInfo, refs: boolean): PromptSubject[] {
+/** Words of 4+ letters (for "does the prompt already say it?"). */
+const sigWords = (s: string): string[] => s.toLowerCase().match(/[\p{L}]{4,}/gu) ?? []
+/** Most of `phrase`'s words are already in `text`. */
+const covered = (text: string, phrase: string | undefined): boolean => {
+  const w = sigWords(phrase ?? '')
+  const low = text.toLowerCase()
+  return w.length > 0 && w.filter((x) => low.includes(x)).length >= Math.ceil(w.length * 0.6)
+}
+
+/** What they hold, their hands, where they look and their condition, in words ("holding the rusted sword, looking at Kael, bandaged left arm"). */
+function poseExtras(shot: StoryShot, s: ShotSubject, opts: { tags?: boolean; held?: boolean } = {}): string {
+  let said = `${s.pose ?? ''} ${s.action ?? ''}`
+  const out: string[] = []
+  const add = (t: string | undefined): void => {
+    if (!t || covered(said, t)) return
+    out.push(t)
+    said += ` ${t}`
+  }
+  const held = (s.holding ?? []).filter((h) => !covered(said, h))
+  if (!opts.tags && held.length) add(`holding the ${held.join(' and the ')}`)
+  if (opts.held) return out.map((t) => unyou(shot, t)!).join(', ')
+  if (!opts.tags) add(s.hands)
+  if (!opts.tags && s.gaze) add(/^(?:looking|staring|glancing|gazing|glaring|peering|eyes|watching)\b/i.test(s.gaze) ? s.gaze : `looking ${s.gaze.replace(/^(?:at|towards?)\s+/i, (m) => m.toLowerCase())}`)
+  if (s.state?.length) add(s.state.join(', '))
+  return out.map((t) => unyou(shot, t)!).join(', ')
+}
+
+/** Pose, action and the rest for someone, as one phrase ("bent forward over the table, tracing the route, holding a quill"). */
+export function poseWords(shot: StoryShot, s: ShotSubject): string {
+  const action = s.action && !covered(s.pose ?? '', s.action) ? s.action : ''
+  return [unyou(shot, s.pose), unyou(shot, action), poseExtras(shot, s)].filter(Boolean).join(', ')
+}
+
+function subjectParts(shot: StoryShot, format: FormatInfo, refs: boolean, opts: { clip?: boolean; lean?: boolean } = {}): PromptSubject[] {
   const tagFormat = TAG_FORMATS.has(format.format)
   return shot.subjects.map((s) => {
     const c = characterById(s.characterId)
     const referenced = refs && !!c && characterRefs(c, 1).length > 0
     const tags = tagFormat ? (s.tags?.length ? s.tags : c?.appearanceTags) : undefined
+    // The action only when the pose doesn't already say it; what they hold, hands, gaze and condition after it.
+    const action = s.action && !covered(s.pose ?? '', s.action) ? unyou(shot, s.action) : undefined
     return {
       name: s.name,
       // Looks in words only when no reference picture shows them.
       look: referenced ? undefined : (c?.appearance || s.look),
       tags: tags?.filter((t) => !/^\d\+?(girl|boy|other)s?$/.test(t)),
       count: tagFormat ? countTag(tags, c, s.look) : undefined,
-      action: [unyou(shot, s.action), positionWords(s)].filter(Boolean).join(', '),
+      pose: unyou(shot, s.pose),
+      poseTags: tagFormat ? s.poseTags : undefined,
+      motion: opts.clip ? unyou(shot, s.motion) : undefined,
+      // Kept short (`lean`): the pose, what they hold and where they are; the rest goes.
+      action: [opts.lean ? undefined : action, poseExtras(shot, s, { tags: tagFormat, held: opts.lean }), positionWords(s)].filter(Boolean).join(', '),
       expression: s.expression,
       view: s.angle
     }
@@ -125,10 +171,10 @@ function positionWords(s: StoryShot['subjects'][number]): string {
   return `${side}, ${facing}`
 }
 
-function shotParts(shot: StoryShot, format: FormatInfo, opts: { refs: boolean; trigger?: string; clip?: boolean }): PromptParts {
+function shotParts(shot: StoryShot, format: FormatInfo, opts: { refs: boolean; trigger?: string; clip?: boolean; lean?: boolean }): PromptParts {
   const lighting = [shot.time, shot.lighting, shot.weather].filter(Boolean).join(', ')
   return {
-    subjects: subjectParts(shot, format, opts.refs),
+    subjects: subjectParts(shot, format, opts.refs, { clip: opts.clip, lean: opts.lean }),
     action: unyou(shot, shot.moment),
     actionTags: shot.momentTags,
     props: shot.props,
@@ -148,6 +194,11 @@ function looksLikeTags(p: string): boolean {
   return commas / Math.max(1, words) > 0.28 && !/\b(is|are|stands|walks|looks|holds|sits)\b/i.test(p)
 }
 
+/** Words a prose still prompt built from the plan stays under (Krea / Flux / Qwen read far more, but the essentials should lead). */
+const STILL_WORDS = 170
+/** And a clip's (H3 reads long prompts; past this the per-person extras go first). */
+const CLIP_WORDS = 230
+
 // Bubbles are lettered by Stitch on top: ask for headroom in camera terms (asking for "empty space" makes some models paint a blank banner).
 const HEADROOM = 'Frame the people with generous headroom above them, their heads in the lower two-thirds of the picture. No text, letters, signs with writing or speech bubbles anywhere in the image.'
 const BUBBLE_NEGATIVE = 'speech bubble, text, english text, letters, watermark'
@@ -164,12 +215,16 @@ function stillPrompt(shot: StoryShot, format: FormatInfo, opts: { refs: boolean;
   const parroted = /\b(the image model|reference images?|image \d|<image\d>)\b/i.test(planned ?? '')
   if (TAG_FORMATS.has(format.format) || !planned || planned.split(/\s+/).length < 10 || looksLikeTags(planned) || /\[shot\s*\d/i.test(planned) || strays || parroted) {
     prompt = buildPrompt(format, parts)
+    // Prose kept to a sensible length: with many people, their poses stay and the extras go first.
+    if (!TAG_FORMATS.has(format.format) && prompt.split(/\s+/).length > STILL_WORDS) prompt = buildPrompt(format, { ...shotParts(shot, format, { ...opts, lean: true }), mood: undefined })
   } else {
     prompt = planned.replace(/^(image )?prompt:\s*/i, '').replace(/["“”]([^"“”]{0,80})["“”]/g, '$1')
     prompt = unyou(shot, prompt) ?? prompt
-    // Where everyone stands and faces, spelled out: bubble tails and angle references rely on it.
-    if (shot.subjects.length) prompt = `${prompt.trim().replace(/[,.]?$/, '.')} Composition: ${shot.subjects.map((x) => `${x.name} ${positionWords(x)}`).join('; ')}.`
-    const words = (s: string): string[] => s.toLowerCase().match(/[\p{L}]{4,}/gu) ?? []
+    // Where everyone stands and faces, and how each is posed — spelled out: bubble tails, angle references and the
+    // faces pass rely on it, and a prompt that leaves out a pose gets it.
+    const before = prompt
+    if (shot.subjects.length) prompt = `${prompt.trim().replace(/[,.]?$/, '.')} Composition: ${shot.subjects.map((x) => [`${x.name} ${positionWords(x)}`, x.pose && !covered(before, x.pose) ? unyou(shot, x.pose) : '', poseExtras(shot, x) && !covered(before, poseExtras(shot, x)) ? poseExtras(shot, x) : ''].filter(Boolean).join(', ')).join('; ')}.`
+    const words = sigWords
     const low = prompt.toLowerCase()
     if (!new RegExp(`\\b${shot.camera.shot.split(' ')[0]}`, 'i').test(prompt) || (shot.camera.view !== 'third-person' && !/pov|point of view|shoulder/i.test(prompt))) prompt = `${cameraWords(shot)[0].toUpperCase()}${cameraWords(shot).slice(1)}. ${prompt}`
     if (!words(shot.location.name).some((w) => low.includes(w))) prompt = `${prompt.replace(/\s*$/, '')} Setting: ${shot.location.name} — ${shot.location.description}.`
@@ -185,14 +240,33 @@ function stillPrompt(shot: StoryShot, format: FormatInfo, opts: { refs: boolean;
 }
 
 /** The clip's prompt for MiniMax H3: a director's shot with the exact lines and the sound bed. */
-function clipPrompt(shot: StoryShot, lines: ShotLine[], opts: { trigger?: string; path: 'reference' | 'fast'; tags: string; chained?: boolean }): string {
+export function clipPrompt(shot: StoryShot, lines: ShotLine[], opts: { trigger?: string; path: 'reference' | 'fast'; tags: string; chained?: boolean }): string {
   const format = promptFormat('h3-fast')
-  const parts = shotParts(shot, format, { refs: opts.path === 'reference', trigger: opts.trigger, clip: true })
-  // One shot per turn: H3 otherwise likes to cut away when the first frame and the description differ.
-  parts.camera = `${parts.camera}. ${opts.chained ? 'One continuous take that carries straight on from the first frame' : 'One continuous take'}, no cuts`
-  parts.dialogue = lines.map((l) => ({ speaker: l.player && l.x === undefined ? 'The player, off screen,' : (l.speaker ?? 'Someone off screen'), text: l.text, thought: l.kind === 'thought' }))
-  parts.sound = shot.sound
-  const body = buildPrompt(format, parts)
+  const build = (lean: boolean): string => {
+    const parts = shotParts(shot, format, { refs: opts.path === 'reference', trigger: opts.trigger, clip: true, lean })
+    // One shot per turn: H3 otherwise likes to cut away when the first frame and the description differ.
+    parts.camera = `${parts.camera}. ${opts.chained ? 'One continuous take that carries straight on from the first frame' : 'One continuous take'}, no cuts`
+    // Each person starts in their pose. A speaker's movement goes with their first line (they move as they say it, at the
+    // time it's heard); everyone else's with who they are.
+    const first = new Map<string, number>()
+    lines.forEach((l, i) => {
+      const k = l.speaker?.toLowerCase()
+      if (k && l.kind === 'speech' && !first.has(k)) first.set(k, i)
+    })
+    const movers = new Map(shot.subjects.filter((s) => s.motion).map((s) => [s.name.toLowerCase(), s]))
+    parts.subjects = parts.subjects?.map((p) => (p.name && first.has(p.name.toLowerCase()) && movers.has(p.name.toLowerCase()) ? { ...p, motion: undefined } : p))
+    parts.dialogue = lines.map((l, i) => {
+      const k = l.speaker?.toLowerCase()
+      const mover = k && first.get(k) === i ? movers.get(k) : undefined
+      const motion = mover?.motion ? unyou(shot, mover.motion.replace(new RegExp(`^${mover.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+`, 'i'), '')) : undefined
+      return { speaker: l.player && l.x === undefined ? 'The player, off screen,' : (l.speaker ?? 'Someone off screen'), text: l.text, thought: l.kind === 'thought', at: l.start, doing: motion ? ingClause(motion) : undefined }
+    })
+    parts.sound = shot.sound
+    if (lean) parts.mood = undefined
+    return buildPrompt(format, parts)
+  }
+  let body = build(false)
+  if (body.split(/\s+/).length > CLIP_WORDS) body = build(true)
   return opts.tags ? `${opts.tags}. ${body}` : body
 }
 
@@ -311,7 +385,7 @@ const takesInit = (r: RecipeInfo | undefined): boolean => !!r?.params.some((p) =
  * The previous turn's still, when this shot carries on in the same place (and the still has this aspect): what a
  * continuing still grows from. `close` = straight on and framed the same (a small step); `framed` = the same framing.
  */
-function previousStill(adv: Adventure, target: StoryAction, shot: StoryShot, aspect: string): { asset: Asset; close: boolean; framed: boolean } | undefined {
+function previousStill(adv: Adventure, target: StoryAction, shot: StoryShot, aspect: string): { asset: Asset; close: boolean; framed: boolean; shot?: StoryShot } | undefined {
   if (adv.settings.imageGen?.continuity === false || shot.change !== 'same') return undefined
   const idx = adv.actions.findIndex((a) => a.id === target.id)
   const before = idx >= 0 ? adv.actions.slice(0, idx) : adv.actions
@@ -325,15 +399,26 @@ function previousStill(adv: Adventure, target: StoryAction, shot: StoryShot, asp
     // That turn only has a clip: look one turn further back.
     if (!asset) continue
     const framed = a.shot.camera.shot === shot.camera.shot && a.shot.camera.view === shot.camera.view
-    return { asset, close: shot.continuous && framed, framed }
+    return { asset, close: shot.continuous && framed, framed, shot: a.shot }
   }
   return undefined
+}
+
+/**
+ * How freely image to image repaints the previous still: a small step keeps most of it (0.58), the same framing a
+ * little less (0.7); when someone's posture changed (sat down, jumped, fell) the picture must be free to re-pose them.
+ */
+export function carryDenoise(prev: { close: boolean; shot?: StoryShot }, shot: StoryShot): number {
+  const shift = poseShift(prev.shot, shot)
+  return shift === 'big' ? 0.8 : prev.close && shift === 'none' ? 0.58 : 0.7
 }
 
 /** No edit model to keep someone on-model: a still of one person, close enough, starts from their picture (image to image). */
 function portraitInit(shot: StoryShot, aspect: string): ID | undefined {
   if (shot.subjects.length !== 1 || !/close|medium/.test(shot.camera.shot)) return undefined
   const s = shot.subjects[0]
+  // A reference stands still: a body doing something else (kneeling, jumping, bent over) would keep its pose instead.
+  if (!quietPose(s) && !/close-up/.test(shot.camera.shot)) return undefined
   const c = characterById(s.characterId)
   const a = c ? db.get('assets', characterRefsFor(c, s.angle, 1)[0] ?? '') : undefined
   if (!a?.width || !a.height) return undefined
@@ -462,13 +547,14 @@ function stillRequest(
   // step keeps more of it), else — with no edit model to repaint them — one person's own picture for a close shot.
   // A later panel is framed anew, so it starts fresh.
   if (!run.refs && takesInit(run.recipe) && !opts.after) {
-    const init = prev && (prev.framed || d.shot.continuous) ? { id: prev.asset.id, denoise: prev.close ? 0.58 : 0.7 } : !edit ? ((id) => (id ? { id, denoise: 0.78 } : undefined))(portraitInit(d.shot, opts.aspect)) : undefined
+    const init = prev && (prev.framed || d.shot.continuous) ? { id: prev.asset.id, denoise: carryDenoise(prev, d.shot) } : !edit ? ((id) => (id ? { id, denoise: 0.78 } : undefined))(portraitInit(d.shot, opts.aspect)) : undefined
     if (init) req.params = { ...req.params, initImage: init.id, denoise: init.denoise, resizeMode: 'crop' }
   }
   if (edit) {
     const inShot = d.shot.subjects.filter((x) => x.characterId && pictured.some((c) => c.id === x.characterId))
     const where = Object.fromEntries(inShot.map((x) => [x.characterId!, WHERE[x.position]]))
-    const doing = Object.fromEntries(inShot.filter((x) => x.action).map((x) => [x.characterId!, unyou(d.shot, x.action)!]))
+    // Each person's pose as painted, what they do and hold: the repaint keeps them posed exactly so.
+    const doing = Object.fromEntries(inShot.map((x) => [x.characterId!, poseWords(d.shot, x)]).filter(([, t]) => t))
     const others = d.shot.subjects.filter((x) => !inShot.includes(x)).map((x) => ({ name: x.name, where: WHERE[x.position] }))
     const follow = facesPassRequest({ characters: pictured, edit, aspect: opts.aspect, angles: d.angles, where, doing, others, origin: opts.origin, projectId: adv.projectId, loras: lorasFor(edit, loras), meta })
     // The painting's picture goes first; if the repaint fails the painting stands as the turn's still. Only the
@@ -499,7 +585,7 @@ function directedFor(d: Directed, shot: StoryShot): Directed {
  * room for (with bubbles on) gets more pictures: `more` builds them once the first is in — each closer on the
  * speakers of its lines, carrying on from the first so the place and everyone in it stay the same.
  */
-async function planStill(adv: Adventure, target: StoryAction, opts: { focus?: string; aspect: string; origin?: GenRequest['origin']; reuse?: boolean; flow?: FlowRun }): Promise<StillPlan> {
+export async function planStill(adv: Adventure, target: StoryAction, opts: { focus?: string; aspect: string; origin?: GenRequest['origin']; reuse?: boolean; flow?: FlowRun }): Promise<StillPlan> {
   const s = adv.settings
   const loras = await loraInfo(s.imageGen?.loras)
   // Resolve Automatic before planning so the director writes for the model that will run.
@@ -621,14 +707,32 @@ async function animateWith(flow: FlowRun, adv: Adventure, target: StoryAction, o
   // keyframe renders: the voice engine and the image model overlap when they sit on different GPUs (on one GPU
   // the plan's steps take turns, as before).
   const wantVoices = s.videoGen?.voices !== false
-  const speakers = [...new Set(shot.lines.map((l) => l.characterId).filter((x): x is ID => !!x))]
+  // Who speaks, read fresh (a card linked since the plan, a name that is one of the user's characters): their own voices.
+  const people = storyPeople(adv)
+  const speakers = [
+    ...new Set(
+      shot.lines
+        .filter((l) => l.kind === 'speech')
+        .map((l) => {
+          const who = lineSpeaker(l, people)
+          return who ? voiceCharacter(adv, who)?.id : undefined
+        })
+        .filter((x): x is ID => !!x)
+    )
+  ]
   const byName = new Map(shot.subjects.map((x) => [x.name, x]))
   const speaking: Promise<SpokenLines | null> =
     wantVoices && shot.lines.some((l) => l.kind === 'speech')
       ? flow
           .step('voice', () => speakLines(adv, shot.lines, { delivery: (l) => (l.speaker ? byName.get(l.speaker)?.expression : undefined) }))
+          .then((sp) => {
+            voiceNotes(adv, sp.notes)
+            return sp
+          })
           .catch((err) => {
             console.warn('[stories] dialogue voices unavailable, lines stay in the prompt', err)
+            // Nobody's voice could say them (not even the narrator's): the clip model voices them itself.
+            voiceNotes(adv, [`The clip’s lines couldn’t be spoken in the characters’ voices (${errorText(err)}) — the video model voices them itself.`])
             return null
           })
       : Promise.resolve(null)
@@ -735,15 +839,17 @@ export async function narrateAction(adv: Adventure, target: StoryAction): Promis
     })
     // A voice step of the story's plan: the engine where it planned it, its turn on a shared GPU.
     return flow.step('voice', async () => {
-      // A character voice that can't speak (connector off, engine missing) falls back to the narrator alone.
-      const voiced = plan
+      // A character's voice that can't speak (engine off or failing) gives only their lines to the narrator, with a note.
+      const voiced = plan?.pieces.length
         ? await speakNarration(adv, target, text, plan).catch((err) => {
-            console.warn('[stories] character voices failed, narrating plainly', err)
+            // Only the narrator's own voice failing gets here: the plain narration below says so if it fails too.
+            console.warn('[stories] narration with character voices failed, narrating plainly', err)
             return null
           })
         : null
+      voiceNotes(adv, voiced?.notes ?? plan?.notes)
       return (
-        voiced ?? [
+        voiced?.assets ?? [
           await invoke('voice:speak', {
             connectorId,
             text,
@@ -865,5 +971,49 @@ export async function buildTimeline(adv: Adventure): Promise<Timeline> {
 }
 
 
-// Dev: plan a still for a turn that already has its shot (no director call) — `__storyMedia.planStill(adv, action, { aspect, reuse: true })`.
-if (import.meta.env.DEV && typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__storyMedia = { planStill, seeAction, animateAction }
+/** A request as the dev dump shows it: the recipe, the prompt, what it starts from, and the faces pass after it. */
+function summarize(r: GenRequest): Record<string, unknown> {
+  const p = r.params
+  return {
+    recipeId: r.recipeId,
+    prompt: p.prompt,
+    negative: p.negative,
+    images: p.images,
+    initImage: p.initImage,
+    denoise: p.denoise,
+    then: r.then ? { recipeId: r.then.request.recipeId, prompt: r.then.request.params.prompt, images: r.then.request.params.images } : undefined
+  }
+}
+
+/**
+ * Dev: the planned shot for a turn and every prompt built from it — the still (and its faces pass), the other panels,
+ * the clip's prompt for both H3 paths — plus what the director was told about poses (carried state, the passage's
+ * cues). Plans with the story model when the turn has no shot yet (or with `plan: true`); submits nothing.
+ * `__storyMedia.dumpShot(advId, actionId, { plan, aspect })`.
+ */
+async function dumpShot(advOrId: Adventure | ID, actionOrId: StoryAction | ID, opts: { plan?: boolean; aspect?: string } = {}): Promise<Record<string, unknown>> {
+  const adv = typeof advOrId === 'string' ? db.get('adventures', advOrId) : latest(advOrId)
+  if (!adv) throw new Error('No such adventure')
+  const id = typeof actionOrId === 'string' ? actionOrId : actionOrId.id
+  const target = adv.actions.find((a) => a.id === id)
+  if (!target) throw new Error('No such turn')
+  const told = directorInput(adv, target)
+  const plan = await planStill(adv, target, { aspect: opts.aspect ?? stillAspect(adv), reuse: !opts.plan })
+  const timed = plan.shot.lines.length ? estimateTimings(plan.shot.lines).lines : []
+  const first = { id: 'FIRST-PANEL', kind: 'image', path: '', name: 'first panel', width: 1344, height: 768 } as unknown as Asset
+  return {
+    told,
+    shot: plan.shot,
+    still: summarize(plan.req),
+    panels: plan.more?.(first).map(summarize),
+    clip: {
+      fast: clipPrompt(plan.shot, timed, { path: 'fast', tags: '', trigger: adv.settings.videoGen?.trigger }),
+      reference: clipPrompt(plan.shot, timed, { path: 'reference', tags: '', trigger: adv.settings.videoGen?.trigger })
+    }
+  }
+}
+
+// Dev: plan a still for a turn that already has its shot (no director call) — `__storyMedia.planStill(adv, action, { aspect, reuse: true })`;
+// `__storyMedia.dumpShot(advId, actionId)` = the shot and every prompt built from it.
+// (Also in `--mode development` test builds, like `__chat`.)
+if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__storyMedia = { planStill, seeAction, animateAction, dumpShot }

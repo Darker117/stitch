@@ -123,6 +123,12 @@ export interface PromptSubject {
   view?: string
   /** Character count tag for tag formats: 1girl, 1boy, 1other. */
   count?: string
+  /** Body posture ("bent forward over the table, both hands on the map", "mid-jump, knees tucked") — said before the action. */
+  pose?: string
+  /** The pose as Danbooru tags (tag formats put them right after the person's look, which is shortened to make room). */
+  poseTags?: string[]
+  /** Video: how they move over the shot ("straightens up, then turns to Kael"). */
+  motion?: string
 }
 
 export interface PromptParts {
@@ -145,8 +151,8 @@ export interface PromptParts {
   style?: string
   /** Exact text to letter in the image (signs, captions). */
   lettering?: string[]
-  /** H3: dialogue lines, verbatim, and the sound bed. */
-  dialogue?: { speaker: string; text: string; thought?: boolean }[]
+  /** H3: dialogue lines, verbatim, and the sound bed. `at` = seconds into the clip it's heard; `doing` = what the speaker does as they say it. */
+  dialogue?: { speaker: string; text: string; thought?: boolean; at?: number; doing?: string }[]
   sound?: string
   /** Free text appended at the end (trigger words, user style). */
   extra?: string
@@ -204,8 +210,13 @@ export function buildPrompt(info: FormatInfo, parts: PromptParts): string {
       const counts = subjects.map((s) => s.count).filter(Boolean) as string[]
       if (counts.length) tags.push(...countTags(counts))
       else if (subjects.length === 1) tags.push('solo')
+      // With poses to say for several people, each look is shortened so every pose stays within the tag budget.
+      const posed = subjects.some((s) => s.poseTags?.length || s.pose)
+      const lookCap = posed && subjects.length > 1 ? Math.max(8, Math.floor(36 / subjects.length)) : Infinity
       for (const s of subjects) {
-        tags.push(...(s.tags?.length ? s.tags : s.look ? tagify(s.look) : []))
+        tags.push(...(s.tags?.length ? s.tags : s.look ? tagify(s.look) : []).slice(0, lookCap))
+        if (s.poseTags?.length) tags.push(...s.poseTags)
+        else if (s.pose) tags.push(...tagify(s.pose).slice(0, 3))
         if (s.expression) tags.push(...tagify(s.expression))
         if (s.action) tags.push(...tagify(s.action))
       }
@@ -216,8 +227,20 @@ export function buildPrompt(info: FormatInfo, parts: PromptParts): string {
       if (parts.lighting) tags.push(...tagify(parts.lighting))
       if (parts.style) tags.push(...tagify(parts.style))
       let out = dedupe(tags).slice(0, info.maxWords + 4).join(', ')
+      // Several people each doing something else: tags alone can't say who does what, so one short phrase per person,
+      // told apart by their look ("girl with red hair bent forward over the table; boy with black hair leaping, in mid-air").
+      if (info.format !== 'anima' && subjects.length > 1 && subjects.some((s) => s.pose)) {
+        const who = subjects
+          .filter((s) => s.pose)
+          .map((s) => {
+            const held = (s.poseTags ?? []).filter((t) => t.startsWith('holding ') && !s.pose!.toLowerCase().includes(t.slice(8)))
+            return `${lookNoun(s)} ${s.pose}${held.length ? `, ${held.join(', ')}` : ''}`
+          })
+          .join('; ')
+        out += `, ${who}`
+      }
       if (info.format === 'anima') {
-        const who = subjects.map((s) => [s.name, s.action].filter(Boolean).join(' ')).filter(Boolean).join(' and ')
+        const who = subjects.map((s) => [s.name, s.pose, s.action].filter(Boolean).join(', ')).filter(Boolean).join('; ')
         const line = [who, parts.setting ? `in ${parts.setting}` : ''].filter(Boolean).join(' ')
         if (line) out += `. ${sentence(line)}`
         if (parts.action) out += `${line ? ' ' : '. '}${sentence(parts.action)}`
@@ -226,10 +249,13 @@ export function buildPrompt(info: FormatInfo, parts: PromptParts): string {
       return withExtra(out, parts.extra)
     }
     case 'h3': {
+      // Each person: how they start (their pose), what they do, how they move over the shot.
       const who = subjects
-        .map((s) => [[s.name ?? 'A figure', s.look ? `(${s.look})` : ''].filter(Boolean).join(' '), s.action, s.expression].filter(Boolean).join(', '))
+        .map((s) => [[s.name ?? 'A figure', s.look ? `(${s.look})` : ''].filter(Boolean).join(' '), s.pose ? (s.motion ? `starts ${s.pose}` : s.pose) : '', s.action, s.motion ? `then ${s.motion}` : '', s.expression].filter(Boolean).join(', '))
         .join('. ')
-      const lines = (parts.dialogue ?? []).map((d) => (d.thought ? `${d.speaker} thinks, in voice-over: "${d.text}"` : `${d.speaker} says: "${d.text}"`))
+      // Lines in order, at the moment they're heard (the clip's spoken guide has them at exactly these times).
+      const when = (d: { at?: number }): string => (d.at !== undefined && d.at >= 0 ? `At ${clock(d.at)} ` : '')
+      const lines = (parts.dialogue ?? []).map((d) => (d.thought ? `${when(d)}${d.speaker} thinks, in voice-over: "${d.text}"` : `${when(d)}${d.speaker}${d.doing ? `, ${d.doing},` : ''} says: "${d.text}"`))
       const body = [
         `[Shot 1] ${sentence(parts.camera ?? 'Cinematic shot')}`,
         parts.action && sentence(parts.action),
@@ -248,7 +274,9 @@ export function buildPrompt(info: FormatInfo, parts: PromptParts): string {
       const who = subjects
         .map((s) => {
           const who = [s.name, s.look ? `(${s.look})` : ''].filter(Boolean).join(' ')
-          return [who, s.action, s.expression ? `looking ${s.expression}` : '', s.view ? viewWords(s.view) : ''].filter(Boolean).join(', ')
+          // "looking excited", but "grinning" as it is.
+          const face = s.expression ? (/^(?:looking|with)\b|ing\b/i.test(s.expression) ? s.expression : `looking ${s.expression}`) : ''
+          return [who, s.pose, s.action, face, s.view ? viewWords(s.view) : ''].filter(Boolean).join(', ')
         })
         .join('; ')
       const body = [
@@ -265,6 +293,22 @@ export function buildPrompt(info: FormatInfo, parts: PromptParts): string {
       return withExtra(body.filter(Boolean).join(' '), parts.extra)
     }
   }
+}
+
+/** "girl with red hair", "boy with black hair", "person in a green coat": someone as a tag model can tell them apart. */
+function lookNoun(s: PromptSubject): string {
+  const noun = /girl/.test(s.count ?? '') ? 'girl' : /boy/.test(s.count ?? '') ? 'boy' : 'person'
+  const looks = s.tags?.length ? s.tags : s.look ? tagify(s.look) : []
+  const hair = looks.find((t) => /\bhair\b/.test(t) && !/\b(?:long|short|medium)\s+hair$/.test(t)) ?? looks.find((t) => /\bhair\b/.test(t))
+  const wear = looks.find((t) => /\b(?:coat|cloak|armou?r|dress|vest|jacket|robe|hood|uniform|cape|kimono|suit)\b/.test(t))
+  return hair ? `${noun} with ${hair}` : wear ? `${noun} in ${wear}` : noun
+}
+
+/** 2.5 → "00:02.5" (H3's timing notation). */
+function clock(s: number): string {
+  const m = Math.floor(s / 60)
+  const r = s - m * 60
+  return `${String(m).padStart(2, '0')}:${r < 10 ? '0' : ''}${r.toFixed(1)}`
 }
 
 function viewWords(view: string): string {

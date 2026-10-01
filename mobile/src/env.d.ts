@@ -22,4 +22,6 @@ interface ImportMetaEnv {
   readonly VITE_STITCH_TOKEN?: string
   /** Dev only: '1' = pretend to be a phone (src/dev/device-stub.ts). */
   readonly VITE_STITCH_DEVICE_STUB?: string
+  /** '1' = the on-device test hook `window.__phoneTest` (debug APKs for tests only). */
+  readonly VITE_PHONE_TEST?: string
 }

@@ -610,6 +610,8 @@ export interface LlamaStatus {
   /** Loaded model (connector model id) and the context it was loaded with. */
   modelId?: string
   ctx?: number
+  /** Replies the server runs at once (llama-server's parallel slots; they share the context). */
+  slots?: number
   /** The plan it was loaded with, and what llama.cpp actually placed. */
   plan?: LlamaPlan
   placement?: LlamaPlacement
@@ -628,6 +630,22 @@ export interface FileFilter {
   extensions: string[]
 }
 
+/** A file to download (`sys:download`): its path where it lives (the PC's library), and a name to save it as. */
+export interface DownloadFile {
+  path: string
+  /** Without extension (the path's is kept); default: the file's own name. */
+  name?: string
+}
+
+export interface DownloadResult {
+  saved: number
+  failed: { name: string; error: string }[]
+  /** Where they went, for people: a folder on the PC, or "Pictures › Stitch" on the phone. */
+  where: string
+  /** The PC: the (first) saved file, for "Show in folder". */
+  reveal?: string
+}
+
 export interface IpcInvoke {
   // settings
   'settings:get': [[], AppSettings]
@@ -644,6 +662,11 @@ export interface IpcInvoke {
   'sys:pickFiles': [[opts: { filters?: FileFilter[]; multi?: boolean; title?: string }], string[]]
   'sys:pickFolder': [[opts?: { title?: string; defaultPath?: string }], string | null]
   'sys:saveDialog': [[opts: { defaultPath?: string; filters?: FileFilter[] }], string | null]
+  /**
+   * "Download": copies of files on the device in front of the user. The PC asks where (one file: a save dialog,
+   * several: a folder); the phone puts them in its own gallery / Music / Downloads (answered on the phone). Null = cancelled.
+   */
+  'sys:download': [[files: DownloadFile[]], DownloadResult | null]
   'sys:openPath': [[path: string], void]
   'sys:showInFolder': [[path: string], void]
   'sys:openExternal': [[url: string], void]
@@ -679,6 +702,8 @@ export interface IpcInvoke {
   'llm:loadState': [[connectorId: ID, model: string], LlmLoadState]
   /** Load the model with exactly this context/options now (LM Studio), replacing its old instance. */
   'llm:load': [[connectorId: ID, model: string, target: LlmLoadTarget], LlmLoadState]
+  /** Unload one model that something of Stitch's own loaded (subagents): LM Studio instances of it / Ollama keep_alive 0. */
+  'llm:release': [[connectorId: ID, model: string], { unloaded: number }]
 
   // comfy
   'comfy:status': [[], ComfyStatus[]]
@@ -816,6 +841,8 @@ export interface IpcInvoke {
   'agents:readFile': [[workspaceId: ID, rel: string], import('./agents').WorkspaceFile]
   /** Show a workspace (or a file in it) in Explorer, or open it in VS Code when installed. */
   'agents:open': [[workspaceId: ID, rel?: string, app?: 'explorer' | 'code'], void]
+  /** Take a workspace out of Stitch and move its folder to the Recycle Bin (never deleted outright). */
+  'agents:trashWorkspace': [[workspaceId: ID], { trashed: string }]
 
   // wallpaper engine
   'wallpaper:list': [[], WallpaperItem[]]

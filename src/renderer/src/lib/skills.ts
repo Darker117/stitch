@@ -120,9 +120,15 @@ export function skillFormatGuide(format: string): string {
 export const LOAD_SKILL = 'load_skill'
 export const READ_SKILL_FILE = 'read_skill_file'
 
-/** Skills the chat assistant can load. */
-export function chatSkills(): SkillDoc[] {
-  return activeSkills('chat')
+/**
+ * Skills the chat assistant can load: the ones on for chat, with this chat's own switches (`Chat.skills`, the
+ * composer's Plugins menu) on top — a skill can be on for one chat only, or off in it.
+ */
+export function chatSkills(chat?: { skills?: Record<ID, boolean> }): SkillDoc[] {
+  const base = activeSkills('chat')
+  const own = chat?.skills
+  if (!own || !Object.keys(own).length) return base
+  return allSkills().filter((s) => !s.native && appliesTo(s, 'chat') && (own[s.id] ?? base.includes(s)))
 }
 
 const norm = (s: string): string =>
@@ -132,10 +138,10 @@ const norm = (s: string): string =>
     .replace(/^-+|-+$/g, '')
 
 /** The chat skill a name refers to (id, "chat_summary", "Summarise the chat"…). */
-export function findChatSkill(name: string): SkillDoc | undefined {
+export function findChatSkill(name: string, chat?: { skills?: Record<ID, boolean> }): SkillDoc | undefined {
   const want = norm(name)
   if (!want) return undefined
-  return chatSkills().find((s) => s.slug === want || norm(s.name) === want)
+  return chatSkills(chat).find((s) => s.slug === want || norm(s.name) === want)
 }
 
 /** Skills this chat has loaded — a finished load_skill call, or a call named after the skill (small models do that). */
@@ -145,7 +151,7 @@ export function loadedSkillIds(chat: Chat | undefined): Set<ID> {
   for (const m of chat.messages) {
     for (const t of m.toolCalls ?? []) {
       if (t.status !== 'done') continue
-      const s = findChatSkill(t.name === LOAD_SKILL ? String(t.args.name ?? '') : t.name)
+      const s = findChatSkill(t.name === LOAD_SKILL ? String(t.args.name ?? '') : t.name, chat)
       if (s && (t.name === LOAD_SKILL || norm(t.name) === s.slug)) out.add(s.id)
     }
   }
@@ -153,8 +159,8 @@ export function loadedSkillIds(chat: Chat | undefined): Set<ID> {
 }
 
 /** System-prompt section: what each skill is for, and how to load it. */
-export function chatSkillsGuide(): string {
-  const skills = chatSkills()
+export function chatSkillsGuide(chat?: { skills?: Record<ID, boolean> }): string {
+  const skills = chatSkills(chat)
   if (!skills.length) return ''
   const lines = skills.map((s) => `- ${s.slug}: ${s.description.slice(0, 300)}${s.tools.length ? ` (tools: ${s.tools.map((t) => t.name).join(', ')})` : ''}`)
   const always = skills

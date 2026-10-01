@@ -11,6 +11,7 @@ import { app } from 'electron'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { appMap } from '@shared/manual'
 import { parseYaml } from '@shared/skills'
 import { getSettings } from '../../settings'
 import { agentsServer } from './mcp'
@@ -140,6 +141,9 @@ function overlay(user: UserDsh | null, base: string, skillsDir: string): string 
     api: 'openai-completions',
     baseURL: `${base}/v1`,
     apiKeyEnv: 'STITCH_AGENTS_KEY',
+    // Long tasks on local models: a big context (or LM Studio loading the model) can take minutes before the first
+    // token — don't give up on a quiet stream after dsh's default 5 minutes.
+    streamIdleTimeoutMs: 30 * 60_000,
     models: models.map((m) => ({
       id: m.id,
       name: m.name,
@@ -168,9 +172,53 @@ function overlay(user: UserDsh | null, base: string, skillsDir: string): string 
         defaultPreset: 'workspace-write'
       }
     },
-    { id: 'skill-filesystem', config: { customSkillDirs: [skillsDir, ...(user?.skills ? [user.skills] : [])] } }
+    { id: 'skill-filesystem', config: { customSkillDirs: [skillsDir, ...(user?.skills ? [user.skills] : [])] } },
+    // Long tasks follow renders by polling Stitch's job tools; that's progress, not a loop to nag about.
+    { id: 'repeat-tool-reminder', config: { thresholds: [3, 5, 8], exclude: ['mcp__stitch__wait_for_jobs', 'mcp__stitch__list_jobs', 'mcp__stitch__system_status', 'job_output', 'job_list'], argumentsPreviewChars: 500 } }
   ]
   return ['# Written by Stitch on each launch of DeepSeek Harness (dsh --patch).', ...rows.map((r) => `- ${JSON.stringify(r)}`)].join('\n') + '\n'
+}
+
+// ─── live settings (`$DSH_HOME/settings.yaml`, watched by dsh) ────────────────
+
+/** dsh's sandbox preset per approval mode: Full access runs unsandboxed (nothing left to ask); the rest ask to escalate. */
+export function presetFor(mode: 'ask' | 'auto' | 'full'): 'workspace-write' | 'danger-full-access' {
+  return mode === 'full' ? 'danger-full-access' : 'workspace-write'
+}
+
+let presetNow = ''
+let presetLock: Promise<void> = Promise.resolve()
+
+function writeSettings(patch: Record<string, unknown>): void {
+  const file = join(dshHome(), 'settings.yaml')
+  let cur: Record<string, unknown> = {}
+  try {
+    cur = (parseYaml(readFileSync(file, 'utf8')) as Record<string, unknown>) ?? {}
+  } catch {
+    /* none yet */
+  }
+  // JSON is YAML; dsh reloads the file ~100 ms after it changes.
+  writeFileSync(file, `${JSON.stringify({ ...cur, ...patch }, null, 2)}\n`)
+}
+
+/**
+ * The sandbox preset the next `session/new` starts with (dsh reads it from settings.yaml when it creates a session and
+ * keeps it in the session for good). Serialized: one preset at a time until that session exists.
+ */
+export function withPreset<T>(preset: string, create: () => Promise<T>): Promise<T> {
+  const run = presetLock.then(async () => {
+    if (presetNow !== preset) {
+      writeSettings({ permission: { defaultPreset: preset } })
+      presetNow = preset
+      await new Promise((r) => setTimeout(r, 400))
+    }
+    return create()
+  })
+  presetLock = run.then(
+    () => undefined,
+    () => undefined
+  )
+  return run
 }
 
 /** Standing guidance every session reads (dsh loads `$DSH_HOME/AGENTS.md`). */
@@ -178,11 +226,18 @@ const AGENTS_MD = `# Stitch
 
 You run inside Stitch, the user's local AI studio (pictures, clips, music, voices, characters, interactive stories — all on their own GPUs).
 
-- The tools named \`mcp__stitch__*\` operate Stitch for the user. Call \`mcp__stitch__app_state\` when you need to know what they're looking at or what's running.
+- The tools named \`mcp__stitch__*\` operate Stitch for the user — anything a person can do in the app. Call \`mcp__stitch__app_state\` when you need to know what they're looking at (page, dialogs, selection) or what's running.
+- \`mcp__stitch__app_guide\` is Stitch's manual: how every area works, what runs underneath, where each setting lives, common tasks. Read it instead of guessing.
+- Prefer a dedicated tool. When none fits, \`mcp__stitch__ui_snapshot\` lists the controls on screen with refs and \`mcp__stitch__ui_act\` clicks / types / chooses / toggles them.
 - Renders (pictures, clips, songs, voices) take a while: tools start them and return job ids; call \`mcp__stitch__wait_for_jobs\` only when the next step needs the result.
-- Tools that change or remove the user's things answer with what to ask first. Ask, and pass \`confirm: true\` only after a clear yes.
+- Tools that change or remove the user's things answer with what to ask first. Ask, and pass \`confirm: true\` only after a clear yes. Never enter passwords, keys or sign-in details for the user.
 - For facts you aren't sure of, use \`mcp__stitch__web_search\` and \`mcp__stitch__open_page\`.
+- Your own helper agents (\`subagent\`, \`subagent_fork\`, \`workflow\`) get your shell, file and web tools but not Stitch's: give them code and file work. For app work in parallel (several pictures, lookups across the app, research), use \`mcp__stitch__spawn_subagents\` — Stitch's own helpers with its tools; they run in the background and \`mcp__stitch__manage_subagents\` waits for their reports. Stitch runs as many at once as memory allows.
 - Each message may start with a \`<stitch>\` block: context from Stitch (who you are in this chat, what the user is looking at, whether this is a voice call). Follow it; don't quote it back.
+
+## Map
+
+${appMap({ prefix: 'mcp__stitch__', pointer: false })}
 `
 
 export async function launchDsh(): Promise<DshLaunch | null> {
@@ -195,6 +250,10 @@ export async function launchDsh(): Promise<DshLaunch | null> {
   const patch = join(home, 'stitch.patch.yml')
   writeFileSync(patch, overlay(user, base, skillsDir))
   writeFileSync(join(home, 'AGENTS.md'), AGENTS_MD)
+  // Long builds and test runs: 5 minutes per shell command by default, up to an hour when the model asks (longer
+  // work goes to background jobs, which have no limit). The preset sessions start with is set per session.
+  writeSettings({ shell: { timeoutMs: 5 * 60_000, maxTimeoutMs: 60 * 60_000 }, permission: { defaultPreset: 'workspace-write' } })
+  presetNow = 'workspace-write'
   // An empty launch folder: dsh reads a .env from where it starts.
   const cwd = join(app.getPath('userData'), 'agents', 'launch')
   mkdirSync(cwd, { recursive: true })

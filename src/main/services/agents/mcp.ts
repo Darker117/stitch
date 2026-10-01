@@ -10,6 +10,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
 import type { AppToolCallRequest, AppToolGroup } from '@shared/agents'
+import { appMap } from '@shared/manual'
 import type { WebPage, WebSearchResult } from '@shared/ipc'
 import { invokeHandler } from '../../ipc'
 import { getSettings } from '../../settings'
@@ -37,8 +38,10 @@ let port = 0
 const token = randomBytes(32).toString('base64url')
 const sessions = new Map<string, McpSessionContext>()
 
-const INSTRUCTIONS =
-  'Stitch is the local AI studio this agent runs inside. These tools operate it for the user: make pictures, clips, music and voices, write and play stories, design characters, find things in the library, move around the app and change settings. Call app_state first when you need to know what the user is looking at. Renders can take minutes: tools that return job ids keep working in Stitch — call wait_for_jobs when you need the result. Tools that change or remove the user’s things ask for confirm: true; only pass it after the user said yes.'
+const INSTRUCTIONS = [
+  'Stitch is the local AI studio this agent runs inside. These tools operate it for the user — anything a person can do in the app: make pictures, clips, music and voices, write and play stories, design characters, edit videos, find things in the library, move around the app, change settings and run its engines. Call app_state first when you need to know what the user is looking at. app_guide is the manual (how each part works, where settings live). Prefer dedicated tools; for anything else ui_snapshot lists the controls on screen and ui_act operates them. Renders can take minutes: tools that return job ids keep working in Stitch — call wait_for_jobs when you need the result. Tools that change or remove the user’s things ask for confirm: true; only pass it after the user said yes.',
+  appMap()
+].join('\n\n')
 
 function ensureServer(): Promise<number> {
   if (server && port) return Promise.resolve(port)

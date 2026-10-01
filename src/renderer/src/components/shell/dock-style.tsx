@@ -35,15 +35,19 @@ html[data-clay='glass'] .sd-col {
   --sd-clay-deep: color-mix(in oklab, color-mix(in oklab, var(--clay-base-solid), black 16%) var(--clay-a), transparent);
 }
 
-/* The recessed well the buttons sit in. Full column height; clip-path reveals as much as the stack needs. */
+/* The recessed well the buttons sit in. Full column height; clip-path reveals as much as the stack needs, and it
+   moves up with the dock's lift (dock.tsx Well). The clip is also what can be grabbed to slide the dock. */
 .sd-well {
   position: absolute;
   inset: 0;
   border-radius: 25px;
   background: var(--sd-milled);
   backdrop-filter: blur(18px) saturate(140%);
-  will-change: clip-path;
+  will-change: clip-path, transform;
+  pointer-events: auto;
+  cursor: grab;
 }
+html[data-dock-drag], html[data-dock-drag] * { cursor: grabbing !important; }
 /* The well's recessed shadow, drawn over the underglow so the capsule still reads as sunk in. */
 .sd-well::after {
   content: '';
@@ -231,6 +235,7 @@ html[data-clay='glass'] .sd-col {
   pointer-events: none;
 }
 .sd-tip[data-active='true'] { color: color-mix(in oklab, var(--accent) 70%, var(--fg)); }
+.sd-tip-sub { margin-left: -2px; font-weight: 500; color: var(--fg-3); }
 /* A see-through label floats over the page: frost what's behind it so it stays readable. */
 html[data-clay='glass'] .sd-tip { backdrop-filter: blur(14px) saturate(140%); }
 .sd-tip kbd {

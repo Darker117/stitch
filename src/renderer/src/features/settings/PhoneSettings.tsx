@@ -46,7 +46,8 @@ function PairPanel({ info, status, paired, onClose, onRestart }: { info: Pairing
   const expired = info.expiresAt < Date.now()
   const lan = status.hosts.find((h) => h.label === 'LAN') ?? status.hosts[0]
   return (
-    <motion.div variants={pop} initial="initial" animate="animate" exit="exit" className="relative overflow-hidden rounded-2xl border border-line bg-white/[0.025] p-6 max-md:px-4 max-md:pt-10 max-md:pb-5">
+    // data-agent-block: pairing is the user's — agents operating the screen (ui_act) don't read or use the code.
+    <motion.div data-agent-block="credentials" variants={pop} initial="initial" animate="animate" exit="exit" className="relative overflow-hidden rounded-2xl border border-line bg-white/[0.025] p-6 max-md:px-4 max-md:pt-10 max-md:pb-5">
       <div className="pointer-events-none absolute -top-24 -right-24 size-72 rounded-full bg-grad opacity-[0.12] blur-3xl" />
       <IconButton className="absolute top-3 right-3" size="sm" onClick={onClose} label="Close">
         <X />

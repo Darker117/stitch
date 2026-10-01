@@ -1,10 +1,11 @@
 // Switch, slider, tabs, segmented controls, radio cards and checkboxes — the
 // Deep Carbon look: milled wells, clay handles, accent that glows when lit.
-import { useId, type InputHTMLAttributes, type ReactNode } from 'react'
+import { useId, useRef, type InputHTMLAttributes, type ReactNode } from 'react'
 import { motion } from 'motion/react'
 import { Slider as RS, Switch as RSw } from 'radix-ui'
 import { cn } from '@/lib/utils'
 import { spring } from '@/lib/motion'
+import { LiquidPill, LiquidUnderline, useLiquidEdges } from './liquid'
 
 /** The handle's travel: a quick glide with a touch of overshoot (the reference's cubic-bezier). */
 const HANDLE = { duration: 0.3, ease: [0.175, 0.885, 0.32, 1.15] as const }
@@ -140,14 +141,22 @@ export interface TabItem<T extends string> {
   count?: number
 }
 
-/** Underlined tabs (Explore / My skills). The glowing liquid indicator glides between tabs. */
+/**
+ * Underlined tabs (Explore / My skills). The baseline swells into a lit mound under the active tab, which slides
+ * along it like liquid (`./liquid`).
+ */
 export function Tabs<T extends string>({ value, onChange, items, className }: { value: T; onChange: (v: T) => void; items: TabItem<T>[]; className?: string }): React.JSX.Element {
-  const id = useId()
+  const ref = useRef<HTMLDivElement>(null)
+  const edges = useLiquidEdges(ref, value, 'x', [items.map((i) => `${i.value}:${i.count ?? ''}`).join()])
   return (
-    <div className={cn('flex items-center gap-1 border-b border-line', className)}>
+    <div ref={ref} role="tablist" className={cn('relative flex items-center gap-1', className)}>
+      <LiquidUnderline edges={edges} />
       {items.map((it) => (
         <button
           key={it.value}
+          role="tab"
+          aria-selected={value === it.value}
+          data-liquid={it.value}
           onClick={() => onChange(it.value)}
           className={cn('relative flex h-9 items-center gap-1.5 px-2.5 text-[13px] font-medium transition-colors duration-200', value === it.value ? 'text-fg' : 'text-fg-3 hover:text-fg-2')}
         >
@@ -156,9 +165,6 @@ export function Tabs<T extends string>({ value, onChange, items, className }: { 
           )}
           {it.label}
           {it.count !== undefined && <span className="text-[11px] text-fg-3 tabular-nums">{it.count}</span>}
-          {value === it.value && (
-            <motion.span layoutId={`tab-${id}`} className="absolute inset-x-1.5 -bottom-px h-[2px] rounded-full bg-[image:var(--liquid)] shadow-[0_0_8px_var(--glow)]" transition={spring} />
-          )}
         </button>
       ))}
     </div>
@@ -181,14 +187,20 @@ export function Segmented<T extends string>({
   size?: 'sm' | 'md'
   caps?: boolean
 }): React.JSX.Element {
-  const id = useId()
+  const ref = useRef<HTMLDivElement>(null)
+  const edges = useLiquidEdges(ref, value, 'x', [size, items.map((i) => `${i.value}:${i.count ?? ''}`).join()])
   return (
-    <div className={cn('milled inline-flex items-center gap-1 rounded-xl p-1', className)}>
+    <div ref={ref} role="tablist" className={cn('milled relative inline-flex items-center gap-1 rounded-xl p-1', className)}>
+      {/* The raised segment travels like a drop between options (`./liquid`). */}
+      <LiquidPill edges={edges} className="clay" round={8} lift />
       {items.map((it) => {
         const active = value === it.value
         return (
           <button
             key={it.value}
+            role="tab"
+            aria-selected={active}
+            data-liquid={it.value}
             onClick={() => onChange(it.value)}
             className={cn(
               'relative flex items-center gap-1.5 rounded-lg font-semibold transition-[color,text-shadow] duration-200',
@@ -197,7 +209,6 @@ export function Segmented<T extends string>({
               active ? 'glow-accent' : 'text-fg-3 hover:text-fg-2'
             )}
           >
-            {active && <motion.span layoutId={`seg-${id}`} className="clay absolute inset-0 rounded-lg" transition={spring} />}
             <span className="relative flex items-center gap-1.5 [&>svg]:size-3.5">
               {it.icon}
               {it.label}

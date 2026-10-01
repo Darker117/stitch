@@ -7,18 +7,26 @@
 // gaps) and the ambient sound. It keeps continuity with the previous shot (same place looks the same,
 // people stay on their side of the frame) and keeps the adventure's scene state: where the story is
 // now and every place it has been, each with the still that established its look.
+//
+// Poses (`poses.ts`): every subject gets their exact pose (posture, action, motion over a clip, hands, gaze, what they
+// hold, their condition). The passage has the last word — its verbs are read for each person and override the model's
+// reading — and what lasts carries over from the last moment shown or told (`carriedPeople`, `StoryScene.people`):
+// someone who sat down stays seated in the same place, a drawn sword stays in hand, a wound stays, unless the story
+// changes it or jumps ahead in time. The director is told both (WHERE EVERYONE WAS, WHAT THE PASSAGE SAYS).
 import { nanoid } from 'nanoid'
-import type { Adventure, Character, ID, ShotAngle, ShotLine, ShotSubject, StoryAction, StoryPlace, StoryScene, StoryShot } from '@shared/types'
+import type { Adventure, Character, ID, ScenePerson, ShotAngle, ShotLine, ShotPose, ShotSubject, StoryAction, StoryPlace, StoryScene, StoryShot } from '@shared/types'
 import { characterRefs } from '@/lib/characters'
 import type { LlmChoice } from '@/lib/llm'
 import type { FormatInfo } from '@/lib/prompt-format'
 import { useOffline } from '@/lib/offline'
 import { db } from '@/stores/db'
+import { pronounInStory, pronounOf } from './cast-voices'
 import { cardKeys, triggeredCards } from './context'
 import { extractQuotes, findPerson, passageText, storyPeople, verbatim, type Person, type Quote } from './dialogue'
 import { invoke, parseJsonLoose } from '@/lib/api'
 import { complete, storyModel } from './llm'
 import { playerCharacter } from './player'
+import { applyCue, carriedPose, poseCues, reconcilePose, stripPostureTags, timeJump, type PoseActor, type PoseCue } from './poses'
 import { noteStoryPeople } from './story-characters'
 import { isPlayerAction, playerLine } from './text'
 
@@ -40,6 +48,16 @@ export function momentOf(adv: Adventure, target: StoryAction): StoryAction {
   if (target.type !== 'see') return target
   const idx = adv.actions.findIndex((a) => a.id === target.id)
   return [...adv.actions.slice(0, idx)].reverse().find((a) => a.type !== 'see') ?? target
+}
+
+/** The story just before a passage (who "she" may be at its start). */
+function storyBefore(adv: Adventure, moment: StoryAction): string {
+  const idx = adv.actions.findIndex((a) => a.id === moment.id)
+  return (idx >= 0 ? adv.actions.slice(0, idx) : [])
+    .filter((a) => a.type !== 'see')
+    .slice(-2)
+    .map(passageText)
+    .join('\n\n')
 }
 
 /** The most recent shot planned before `target`. */
@@ -200,6 +218,93 @@ function sceneStill(a: StoryAction): ID | undefined {
   return (images.find((m) => !(Number(db.get('assets', m.assetId)?.params?.storyPanel ?? 0) > 0)) ?? images[0])?.assetId
 }
 
+// ─── Poses carried over ──────────────────────────────────────────────────────
+
+/** The people of a story as pose readers see them: names, the player, he / she when the story or their profile says. */
+export function poseActors(adv: Adventure, people: Person[] = storyPeople(adv)): PoseActor[] {
+  const told = adv.actions.slice(-30).map((a) => a.text)
+  return people.map((p) => ({
+    name: p.name,
+    keys: p.keys,
+    player: p.player,
+    pronoun: p.player ? undefined : ((p.character ? pronounOf(p.character) : undefined) ?? pronounInStory(told, p.name))
+  }))
+}
+
+type Carried = ScenePerson & { placeId?: string }
+
+/**
+ * Each person's pose, what they hold and their condition just before `target`'s moment: the shots before it (the
+ * latest one each person was in or moved in), then what the passages since tell (sat down, drew a sword, went
+ * somewhere else). A jump in time drops postures and things in hand; going somewhere else drops postures.
+ */
+export function carriedPeople(adv: Adventure, target: StoryAction, actors: PoseActor[] = poseActors(adv)): Map<string, Carried> {
+  const moment = momentOf(adv, target)
+  const until = adv.actions.findIndex((a) => a.id === moment.id)
+  const upto = until >= 0 ? adv.actions.slice(0, until) : adv.actions.filter((a) => a.id !== target.id)
+  const window = upto.slice(-24)
+  const out = new Map<string, Carried>()
+  // Planning the newest moment: what the scene state remembers from before this window too.
+  const later = adv.actions.slice(Math.max(0, adv.actions.findIndex((a) => a.id === target.id)) + 1).some((a) => a.shot)
+  if (!later) for (const [k, p] of Object.entries(adv.scene?.people ?? {})) out.set(k, { ...p })
+  let place = adv.scene?.locationId
+  for (const a of window) {
+    if (a.shot) {
+      if (a.shot.jump) for (const [k, p] of out) out.set(k, { ...p, pose: undefined, posture: undefined, holding: undefined })
+      place = a.shot.location.id
+      for (const s of [...a.shot.subjects, ...(a.shot.offscreen ?? [])]) {
+        out.set(s.name.toLowerCase(), { name: s.name, characterId: s.characterId, player: s.player, placeId: place, pose: s.pose, posture: s.posture, holding: s.holding, state: s.state, at: a.shot.createdAt })
+      }
+      continue
+    }
+    if (a.type === 'see') continue
+    const passage = passageText(a)
+    if (timeJump(passage)) for (const [k, p] of out) out.set(k, { ...p, pose: undefined, posture: undefined, holding: undefined })
+    const cue = placeCue(passage, adv)
+    if (cue?.entered && !(adv.scene?.places ?? []).some((p) => p.id === place && samePlace(p, cue.name))) place = `moved:${placeKey(cue.name)}`
+    const { cues } = poseCues(passage, actors, { before: storyBefore(adv, a) })
+    for (const [k, c] of cues) {
+      const was = out.get(k)
+      const actor = actors.find((x) => x.name.toLowerCase() === k)
+      const next = applyCue(was && was.placeId === place ? was : was ? { holding: was.holding, state: was.state } : undefined, c)
+      out.set(k, { ...(was ?? { name: actor?.name ?? k, player: actor?.player }), ...next, placeId: place, at: a.createdAt })
+    }
+  }
+  return out
+}
+
+/** What carries into a shot at `placeId`: the posture only in the same place with no jump in time; what they hold unless time jumped; their condition always. */
+function holdsHere(was: Carried | undefined, placeId: string, same: boolean, jump: boolean): Carried | undefined {
+  if (!was) return undefined
+  const here = same && was.placeId === placeId && !jump
+  return { ...was, pose: here ? was.pose : undefined, posture: here ? was.posture : undefined, holding: jump ? undefined : was.holding }
+}
+
+/** "- Mira (here): sitting on the bar stool, leaning back; holding: tankard; bandaged left arm" for the director. */
+function carriedText(carried: Map<string, Carried>, names: Set<string>, hereId: string | undefined, jump: boolean): string[] {
+  const out: string[] = []
+  for (const [k, p] of carried) {
+    if (!names.has(k)) continue
+    const here = !!hereId && p.placeId === hereId && !jump
+    const pose = here ? carriedPose(p).pose : undefined
+    const bits = [pose, !jump && p.holding?.length ? `holding: ${p.holding.join(', ')}` : '', p.state?.length ? p.state.join(', ') : ''].filter(Boolean)
+    if (bits.length) out.push(`- ${p.player ? `${p.name === 'You' ? 'you' : `${p.name} (you)`}` : p.name}${here ? ' (here)' : ''}: ${bits.join('; ')}`)
+  }
+  return out.slice(0, 8)
+}
+
+/** "- Kael: leaping from the crate, in mid-air" — the passage's own pose words, for the director. */
+function cueText(cues: Map<string, PoseCue>, actors: PoseActor[]): string[] {
+  const out: string[] = []
+  for (const [k, c] of cues) {
+    const a = actors.find((x) => x.name.toLowerCase() === k)
+    const steps = c.hits.map((h) => h.phrase)
+    const bits = [steps.length ? steps.join(' → ') : '', c.holding.add.length ? `takes up: ${c.holding.add.join(', ')}` : '', c.holding.remove.length ? `puts down: ${c.holding.remove.join(', ')}` : '', c.state.add.length ? c.state.add.join(', ') : ''].filter(Boolean)
+    if (bits.length) out.push(`- ${a?.player ? 'you' : (a?.name ?? k)}: ${bits.join('; ')}`)
+  }
+  return out.slice(0, 8)
+}
+
 // ─── Planning ────────────────────────────────────────────────────────────────
 
 interface RawShot {
@@ -212,7 +317,22 @@ interface RawShot {
   moment?: string
   props?: unknown
   moment_tags?: unknown
-  subjects?: { name?: string; position?: string; facing?: string; action?: string; expression?: string; look?: string; tags?: unknown }[]
+  subjects?: {
+    name?: string
+    position?: string
+    facing?: string
+    pose?: unknown
+    action?: unknown
+    motion?: unknown
+    hands?: unknown
+    gaze?: unknown
+    holding?: unknown
+    state?: unknown
+    expression?: string
+    look?: string
+    tags?: unknown
+    pose_tags?: unknown
+  }[]
   lines?: { n?: unknown; speaker?: string; kind?: string; in_shot?: unknown }[]
   sound?: string
   mood?: string
@@ -222,7 +342,7 @@ interface RawShot {
 const bool = (v: unknown, d: boolean): boolean => (typeof v === 'boolean' ? v : typeof v === 'string' ? (/^(true|yes|1)$/i.test(v.trim()) ? true : /^(false|no|0)$/i.test(v.trim()) ? false : d) : d)
 const text = (v: unknown, max = 400): string | undefined => {
   const t = typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : ''
-  if (!t || /^(null|none|n\/a|unknown|…|\.\.\.)$/i.test(t)) return undefined
+  if (!t || /^(null|none|n\/a|unknown|unspecified|not (?:specified|stated|mentioned|given)|…|\.\.\.)$/i.test(t)) return undefined
   if (t.length <= max) return t
   // Cut at the last sentence (or word) that fits.
   const cut = t.slice(0, max)
@@ -241,6 +361,42 @@ const propList = (v: unknown): string[] | undefined => {
   const arr = Array.isArray(v) ? v : typeof v === 'string' ? v.split(/[,;]/) : []
   const out = arr.map((t) => String(t).replace(/\s+/g, ' ').trim()).filter((t) => t && t.length <= 60 && !/^(none|n\/a|null|…|\.\.\.)$/i.test(t))
   return out.length ? [...new Set(out)].slice(0, 5) : undefined
+}
+
+/** A pose field as one short phrase (a list joined; placeholders, "none" and the schema's own words dropped). */
+const poseText = (v: unknown, max: number): string | undefined => {
+  const t = text(Array.isArray(v) ? v.filter((x) => typeof x === 'string').join(', ') : v, max)
+  if (!t || /^(?:none|nothing|empty|n\/a|null|unknown|not (?:stated|given|specified|mentioned)|no(?:t| )?(?:change|data)|same|as before|neutral|default)\.?$/i.test(t)) return undefined
+  // Read mid-sentence in prompts: no label, no closing full stop, "Sitting on…" → "sitting on…" (names keep their capital).
+  return t
+    .replace(/^(?:pose|action|motion|hands|gaze)\s*:\s*/i, '')
+    .replace(/[\s.;,]+$/, '')
+    .replace(/^(?:[A-Z][a-z]+(?:ing|ed)|Bent|Seated|Upright|Mid-air|Midair|On|In|At|With|Both|One|Arms|Hands|Head|Eyes|Half|Still|Slowly|Quickly|Slightly|Slight)\b/, (w) => w.toLowerCase())
+}
+
+/** Things in hand / conditions: a short list, "nothing" / "empty hands" / "unharmed" meaning none. */
+const shortList = (v: unknown, max: number, n: number, splitAnd = false): string[] | undefined => {
+  const arr = Array.isArray(v) ? v : typeof v === 'string' ? v.split(splitAnd ? /[,;]|\band\b/ : /[,;]/) : []
+  const out = arr
+    .map((t) => (typeof t === 'string' ? t : '').replace(/\s+/g, ' ').trim().replace(/^(?:a|an|the|his|her|their|your|my)\s+/i, ''))
+    .filter((t) => t && t.length <= max && !/^(?:none|nothing|empty(?: hands?)?|hands? (?:empty|free)|free|n\/a|null|unknown|unharmed|unhurt|fine|normal|healthy|ok|okay|no change|…|\.\.\.)$/i.test(t))
+  return out.length ? [...new Set(out)].slice(0, n) : undefined
+}
+
+/** The director's pose fields for a subject, cleaned. */
+function modelPose(s: NonNullable<RawShot['subjects']>[number]): Pick<ShotPose, 'pose' | 'action' | 'motion' | 'hands' | 'gaze' | 'holding' | 'state' | 'poseTags'> {
+  const motion = poseText(s.motion, 200)
+  return {
+    pose: poseText(s.pose, 160),
+    action: poseText(s.action, 160),
+    // "remains still" says nothing a clip can use.
+    motion: motion && !/^(?:(?:remains?|stays?|stands?|sits?|is|keeps?)\s+)?(?:still|static|stationary|motionless|in place|unmoving|the same)\.?$|^(?:no|none|minimal|little|slight|subtle)\s+(?:movement|motion)/i.test(motion) ? motion : undefined,
+    hands: poseText(s.hands, 90),
+    gaze: poseText(s.gaze, 90),
+    holding: shortList(s.holding, 40, 3, true),
+    state: shortList(s.state, 60, 4),
+    poseTags: tagList(s.pose_tags)?.slice(0, 8)
+  }
 }
 
 /**
@@ -329,6 +485,14 @@ export async function planShot(input: PlanInput): Promise<StoryShot> {
     ? `LINES IN THIS PASSAGE (verbatim, numbered — do not rewrite them):\n${quotes.map((q) => `${q.n}. ${q.kind === 'thought' ? '(thought) ' : ''}"${clip(q.text, 160)}"${q.speaker ? ` — ${q.speaker.player ? 'you' : q.speaker.name}` : ''}`).join('\n')}`
     : 'LINES IN THIS PASSAGE: none.'
   const style = [adv.tags?.length ? `tags: ${adv.tags.slice(0, 8).join(', ')}` : '', adv.settings.imageGen?.trigger ? `style words: ${adv.settings.imageGen.trigger}` : ''].filter(Boolean).join('; ')
+  // Poses: what the passage says each body does, and how everyone was at the last moment shown or told.
+  const actors = poseActors(adv, people)
+  const poses = poseCues(passage, actors, { before: storyBefore(adv, moment) })
+  const jump = timeJump(passage)
+  const carried = carriedPeople(adv, target, actors)
+  const around = new Set([...named.map((p) => p.name.toLowerCase()), ...(prev?.subjects ?? []).map((s) => s.name.toLowerCase()), ...poses.cues.keys(), ...(pc || third ? [people.find((p) => p.player)?.name.toLowerCase() ?? ''] : [])])
+  const wasText = carriedText(carried, around, here?.id, jump)
+  const saysText = cueText(poses.cues, actors)
 
   // A valid JSON example (small models copy the shape literally), with the rules for each field below it.
   const schema = `{
@@ -337,7 +501,7 @@ export async function planShot(input: PlanInput): Promise<StoryShot> {
  "time": "…", "lighting": "…", "weather": "…",
  "camera": {"shot": "medium", "angle": "eye level", "lens": "35mm", "view": "third-person", "motion": "…"},
  "moment": "…", "props": ["…"],${tags ? ' "moment_tags": ["…"],' : ''}
- "subjects": [{"name": "…", "position": "left", "facing": "camera", "action": "…", "expression": "…", "look": "…"${tags ? ', "tags": ["1girl", "…"]' : ''}}],
+ "subjects": [{"name": "…", "position": "left", "facing": "camera", "pose": "…", "action": "…", "motion": "…", "hands": "…", "gaze": "…", "holding": [], "state": [], "expression": "…", "look": "…"${tags ? ', "tags": ["1girl", "…"], "pose_tags": ["…"]' : ''}}],
  "lines": [{"n": 1, "speaker": "…", "kind": "speech", "in_shot": true}],
  "sound": "…",
  "mood": "…",
@@ -349,7 +513,8 @@ Fields:
 - continuous: true if this follows straight on from the previous shot with no jump in time or place.
 - camera.shot: extreme wide | wide | full | medium | medium close-up | close-up. camera.angle: eye level | low angle | high angle | overhead | dutch angle. camera.view: third-person | pov | over-the-shoulder. camera.motion: ${input.clip ? 'camera movement over a 5-second clip' : 'camera movement if it were animated'}.
 - moment: ONE sentence saying what this picture shows — the key action of this moment and the things it involves, as the story tells it (who does what, with what, to whom: "Kael lifts the rusted sword from the altar as dust falls around him"), people by name. props: up to 5 objects the story puts in this moment that must be visible (the sword, the sealed letter) — not the place's furniture; [] when there are none.${tags ? ' moment_tags: Danbooru tags for that action and those objects (holding sword, sword, kneeling).' : ''}
-- subjects: people physically present and visible (at most 4). position: left | center | right. facing (screen direction): camera | away | left | right | three-quarter-left | three-quarter-right. look: visible appearance, for people without reference pictures.${tags ? ' tags: Danbooru tags, count tag first (1girl / 1boy / 1other), then hair, eyes, clothing, expression, pose.' : ''}
+- subjects: people physically present and visible (at most 4). position: left | center | right. facing (screen direction): camera | away | left | right | three-quarter-left | three-quarter-right. look: visible appearance, for people without reference pictures.${tags ? ' tags: Danbooru tags, count tag first (1girl / 1boy / 1other), then hair, eyes, clothing, expression.' : ''}
+- subjects[].pose: their exact body posture at this moment, in the passage's own terms — standing, sitting (on what), kneeling, crouching, lying, bent forward, leaning back, in mid-jump, running… and how the body is arranged (arms, hands, legs). Someone the passage doesn't move keeps their pose from WHERE EVERYONE WAS. action: what they are doing, a few words. motion: if this frame were animated, how they move over the next seconds, in order, present tense. hands, gaze: only what the text says, else "". holding: what is in their hands now ([] if nothing). state: lasting visible condition — wounds, bandages, torn / wet / changed clothes ([] if none).${tags ? ' pose_tags: Danbooru tags for the pose and hands (sitting, kneeling, bent over, jumping, holding sword…).' : ''}
 - lines: one entry per numbered line above — speaker is a name, "you" or "unknown"; kind is speech or thought; in_shot is true if it belongs to this moment.
 - sound: ambient sound only, no dialogue. mood: a few words.
 - prompt: the prompt for the image model, written as described above.`
@@ -357,7 +522,8 @@ Fields:
   const system = `You are the director and cinematographer of an illustrated interactive story. For the moment given, plan ONE shot: a single frame that may also be animated into a short clip.
 Be faithful to the story. The picture shows the moment itself — what is happening right now, with the objects and details the text gives — not only the place it happens in. The setting is exactly where this moment happens — the street, room, ship deck or forest path the text puts the characters in right now — with concrete visual details the story gives. If they have gone somewhere new, the place changes; if they are still in the same place, keep its established look. Never invent a different place, extra people, or props that contradict the text.
 Pick the camera a film director would: shot size, angle and lens that fit the action and mood. Keep screen direction continuous with the previous shot (people stay on the same side of the frame unless the story moves them; 180° rule). Facing is in screen terms ("left" = toward the left edge of the frame, "away" = back to the camera).
-Only people who are physically present and visible go in "subjects" (at most 4).`
+Only people who are physically present and visible go in "subjects" (at most 4).
+Poses are part of the story: each subject's pose is exactly what the passage says their body is doing at this moment — use its verbs (if one person bends forward and another jumps, one is bent forward and the other is in mid-air). Whoever the passage doesn't move keeps the pose they had in WHERE EVERYONE WAS: someone seated stays seated, a drawn sword stays in hand, wounds and clothes stay — unless time has jumped or they went somewhere else.`
 
   const prompt = [
     `STORY: ${adv.title || 'Untitled'}${style ? ` (${style})` : ''}`,
@@ -368,26 +534,38 @@ Only people who are physically present and visible go in "subjects" (at most 4).
     placeText,
     prevText,
     `RECENT STORY (oldest first):\n${clip(recent, 2600)}`,
+    wasText.length ? `WHERE EVERYONE WAS (at the last moment shown or told${jump ? ' — but time has jumped since, so postures and things in hand start fresh' : ''}; keep each unless the moment below changes it):\n${wasText.join('\n')}` : '',
     `THE MOMENT TO SHOW:\n"""\n${clip(passage, 1800)}\n"""`,
+    saysText.length ? `WHAT THE PASSAGE SAYS THEIR BODIES DO (in order — the picture shows where each one ends up):\n${saysText.join('\n')}` : '',
     input.focus ? `The player wants to see: ${input.focus}` : '',
     quoteText,
-    `IMAGE MODEL — write "prompt" for it like this: ${format.guide} Refer to people by name only (their pictures and looks are added for you). Never write "you" or "the player" in it — the camera is the player's eyes${pc || third ? ` (or show them by name, ${pname || pc?.name})` : ''}. Describe only what is visible; no speech bubbles, captions, signs or written dialogue.`,
+    `IMAGE MODEL — write "prompt" for it like this: ${format.guide} Refer to people by name only (their pictures and looks are added for you) and give each one's exact pose. Never write "you" or "the player" in it — the camera is the player's eyes${pc || third ? ` (or show them by name, ${pname || pc?.name})` : ''}. Describe only what is visible; no speech bubbles, captions, signs or written dialogue.`,
     `Return JSON exactly in this shape:\n${schema}`
   ]
     .filter(Boolean)
     .join('\n\n')
 
   let raw: RawShot | null = null
+  const ctx = { adv, target, quotes, people, passage, here, prev, third, pname, pc, focus: input.focus, poses, carried, jump }
   // An on-device model (the phone app while its PC is away) would spend minutes on this plan: build it from the text instead.
-  if (useOffline.getState().slowText) return normalizeShot(null, { adv, target, quotes, people, passage, here, prev, third, pname, pc, focus: input.focus })
+  if (useOffline.getState().slowText) return normalizeShot(null, ctx)
   try {
-    const reply = await complete({ system: `${system}\n\nReply with a single JSON object only — no prose, no code fences.`, prompt, json: true, temperature: 0.35, maxTokens: tags ? 2000 : 1650, llm: input.llm ?? storyModel(adv) })
+    const reply = await complete({ system: `${system}\n\nReply with a single JSON object only — no prose, no code fences.`, prompt, json: true, temperature: 0.35, maxTokens: tags ? 2600 : 2200, llm: input.llm ?? storyModel(adv) })
     raw = parsePlan(reply)
     if (!raw) console.warn('[stories] the scene director did not reply with JSON, using a plain plan:', reply.slice(0, 400))
   } catch (err) {
     console.warn('[stories] scene director failed, using a plain plan', err)
   }
-  return normalizeShot(raw, { adv, target, quotes, people, passage, here, prev, third, pname, pc, focus: input.focus })
+  return normalizeShot(raw, ctx)
+}
+
+/** What the director is told about poses for a turn, without calling the model (dev: `__storyMedia.dumpShot`). */
+export function directorInput(adv: Adventure, target: StoryAction): { cues: Record<string, PoseCue>; carried: Record<string, Carried>; jump: boolean } {
+  const people = storyPeople(adv)
+  const actors = poseActors(adv, people)
+  const moment = momentOf(adv, target)
+  const passage = passageText(moment)
+  return { cues: Object.fromEntries(poseCues(passage, actors, { before: storyBefore(adv, moment) }).cues), carried: Object.fromEntries(carriedPeople(adv, target, actors)), jump: timeJump(passage) }
 }
 
 /** The plan from the model's reply, forgiving the usual small-model slips (fences, trailing commas, comments, `true or false`). */
@@ -443,9 +621,30 @@ function closeJson(s: string): string {
 /** Turn the model's JSON (or nothing) into a complete, safe plan. */
 export function normalizeShot(
   raw: RawShot | null,
-  ctx: { adv: Adventure; target: StoryAction; quotes: Quote[]; people: Person[]; passage: string; here?: StoryPlace; prev?: StoryShot; third: boolean; pname: string; pc?: Character; focus?: string }
+  ctx: {
+    adv: Adventure
+    target: StoryAction
+    quotes: Quote[]
+    people: Person[]
+    passage: string
+    here?: StoryPlace
+    prev?: StoryShot
+    third: boolean
+    pname: string
+    pc?: Character
+    focus?: string
+    /** What the passage says each body does (`poses.ts poseCues`); read here when not given. */
+    poses?: { cues: Map<string, PoseCue>; loose: boolean }
+    /** Everyone's pose before this moment (`carriedPeople`). */
+    carried?: Map<string, Carried>
+    /** The passage jumps ahead in time. */
+    jump?: boolean
+  }
 ): StoryShot {
   const { adv, quotes, people, passage, here, prev } = ctx
+  const poses = ctx.poses ?? poseCues(passage, poseActors(adv, people))
+  const carried = ctx.carried ?? new Map<string, Carried>()
+  const jump = ctx.jump ?? timeJump(passage)
   const places = adv.scene?.places ?? []
   // ── place ──
   const name = text(raw?.place?.name, 80)
@@ -519,8 +718,11 @@ export function normalizeShot(
   const named = (keys: string[]): boolean => keys.some((k) => k.length > 1 && new RegExp(`(?<![\\p{L}\\p{N}_])${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_])`, 'iu').test(scope))
   const stays = (name: string): boolean => change === 'same' && !!prev?.subjects.some((x) => x.name === name)
   const subjects: ShotSubject[] = []
+  // The director's own pose reading per subject (checked against the passage below).
+  const read = new Map<string, ReturnType<typeof modelPose>>()
   for (const s of (raw?.subjects ?? []).slice(0, 6)) {
-    const nm = text(s?.name, 60)
+    if (!s || typeof s !== 'object') continue
+    const nm = text(s.name, 60)
     if (!nm) continue
     const person = findPerson(people, nm)
     if (person?.player && hidePlayer) continue
@@ -535,12 +737,14 @@ export function normalizeShot(
       position: normPosition(s.position),
       facing,
       angle: angleFor(facing, camera),
-      action: text(s.action, 160),
       expression: text(s.expression, 60),
       look: text(s.look, 240),
       tags: tagList(s.tags)
     }
-    if (!subjects.some((x) => x.name === subject.name)) subjects.push(subject)
+    if (!subjects.some((x) => x.name === subject.name)) {
+      subjects.push(subject)
+      read.set(subject.name, modelPose(s))
+    }
     if (subjects.length >= 4) break
   }
   // Without a plan: whoever the passage names (in the order it names them), spread across the frame.
@@ -553,6 +757,41 @@ export function normalizeShot(
       .map((x) => x.p)
     const pos: ShotSubject['position'][] = inPassage.length === 1 ? ['center'] : inPassage.length === 2 ? ['left', 'right'] : ['left', 'center', 'right']
     inPassage.forEach((p, i) => subjects.push({ name: p.name, characterId: p.characterId, position: pos[i], facing: 'camera', angle: 'front', look: p.characterId ? undefined : clip(p.character?.description ?? '', 200) || undefined }))
+  }
+  // ── poses: the passage's verbs win, then the director's reading, then what carried over (same place, no jump in time) ──
+  for (const subject of subjects) {
+    const key = subject.name.toLowerCase()
+    const pose = reconcilePose({ model: read.get(subject.name) ?? {}, cue: poses.cues.get(key), carried: holdsHere(carried.get(key), location.id, change === 'same', jump), loose: poses.loose })
+    Object.assign(subject, pose)
+    // A look's tags don't get a say in the posture.
+    subject.tags = stripPostureTags(subject.tags, pose.poseTags)
+    // "Condition" is for what changed (a wound, a soaked coat): their usual clothes and marks are their look.
+    if (subject.state) {
+      const person = people.find((p) => p.name === subject.name)
+      const c = person?.characterId ? db.get('characters', person.characterId) : undefined
+      const look = `${subject.look ?? ''} ${c?.appearance ?? ''} ${person?.character?.appearance ?? ''} ${person?.character?.description ?? ''}`.toLowerCase()
+      const usual = (x: string): boolean => {
+        const w = x.toLowerCase().match(/[\p{L}]{3,}/gu) ?? []
+        return w.length > 0 && w.filter((t) => look.includes(t)).length >= Math.ceil(w.length * 0.6) && !/blood|bleed|wound|cut|bandag|bruis|torn|soak|wet|mud|burn|dirt|ash|tear|rip|broken|limp/.test(x)
+      }
+      subject.state = subject.state.filter((x) => !usual(x))
+      if (!subject.state.length) subject.state = undefined
+    }
+    // How they face follows a pose that turns them ("turns away", back to the camera).
+    if (pose.posture?.includes('turning') && subject.facing === 'camera' && /\baway\b/i.test(pose.pose ?? '')) {
+      subject.facing = 'away'
+      subject.angle = angleFor('away', camera)
+    }
+  }
+  // People the passage moves who aren't in frame (the player behind a POV camera too): their pose carries on.
+  const offscreen: NonNullable<StoryShot['offscreen']> = []
+  for (const [key, cue] of poses.cues) {
+    if (subjects.some((s) => s.name.toLowerCase() === key)) continue
+    const person = people.find((p) => p.name.toLowerCase() === key)
+    if (!person) continue
+    const next = applyCue(holdsHere(carried.get(key), location.id, change === 'same', jump), cue)
+    if (!next.pose && !next.holding?.length && !next.state?.length) continue
+    offscreen.push({ name: person.name, characterId: person.characterId ?? (person.player ? ctx.pc?.id : undefined), player: person.player || undefined, ...next })
   }
   // ── lines: verbatim from the passage; attribution from the text first, the model only fills gaps ──
   const infos = raw?.lines ?? []
@@ -581,12 +820,23 @@ export function normalizeShot(
   const moment = text(raw?.moment, 280) ?? momentFrom(passage, ctx.focus)
   // Still in the same place with nothing said about the light: it is as it was (the scene's time, light and weather carry on).
   const held = change === 'same' && adv.scene?.locationId === location.id ? adv.scene : undefined
+  // Through the player's eyes: what they hold is in the picture, in their hands at the bottom of the frame.
+  let props = propList(raw?.props)
+  const me = camera.view === 'pov' ? offscreen.find((o) => o.player) ?? (() => {
+    const p = people.find((x) => x.player)
+    const was = p ? holdsHere(carried.get(p.name.toLowerCase()), location.id, change === 'same', jump) : undefined
+    return was?.holding?.length ? { holding: was.holding } : undefined
+  })() : undefined
+  for (const item of me?.holding ?? []) {
+    const known = (props ?? []).some((x) => x.toLowerCase().includes(item.toLowerCase().split(/\s+/).pop() ?? item))
+    if (!known) props = [...(props ?? []), `the viewer's hand holding the ${item}`].slice(0, 5)
+  }
   return {
     location,
     change,
     continuous,
     moment,
-    props: propList(raw?.props),
+    props,
     momentTags: tagList(raw?.moment_tags),
     time: replanned ? undefined : (text(raw?.time, 60) ?? held?.time),
     // Light and weather the model gave for the wrong place don't carry over.
@@ -594,6 +844,8 @@ export function normalizeShot(
     weather: replanned ? undefined : (text(raw?.weather, 60) ?? held?.weather),
     camera,
     subjects,
+    ...(offscreen.length ? { offscreen } : {}),
+    ...(jump ? { jump } : {}),
     lines,
     sound: replanned ? undefined : text(raw?.sound, 200),
     mood: replanned ? undefined : text(raw?.mood, 80),
@@ -618,7 +870,21 @@ export function sceneAfter(scene: StoryScene | undefined, shot: StoryShot): Stor
     const oldest = places.filter((p) => p.id !== shot.location.id).sort((a, b) => a.seenAt - b.seenAt)[0]
     places.splice(places.indexOf(oldest), 1)
   }
-  return { ...scene, locationId: shot.location.id, time: shot.time ?? scene?.time, lighting: shot.lighting ?? scene?.lighting, weather: shot.weather ?? scene?.weather, places }
+  return { ...scene, locationId: shot.location.id, time: shot.time ?? scene?.time, lighting: shot.lighting ?? scene?.lighting, weather: shot.weather ?? scene?.weather, places, people: peopleAfter(scene?.people, shot) }
+}
+
+const MAX_PEOPLE = 24
+
+/** Everyone's pose after a shot: those in it (and those it moves off screen) as it has them; a jump in time drops the rest's postures. */
+export function peopleAfter(people: StoryScene['people'], shot: StoryShot): NonNullable<StoryScene['people']> {
+  const out: NonNullable<StoryScene['people']> = {}
+  for (const [k, p] of Object.entries(people ?? {})) out[k] = shot.jump ? { ...p, pose: undefined, posture: undefined, holding: undefined } : p
+  for (const s of [...shot.subjects, ...(shot.offscreen ?? [])]) {
+    out[s.name.toLowerCase()] = { name: s.name, characterId: s.characterId, player: s.player, placeId: shot.location.id, pose: s.pose, posture: s.posture, holding: s.holding, state: s.state, at: shot.createdAt }
+  }
+  const keys = Object.keys(out)
+  if (keys.length > MAX_PEOPLE) for (const k of keys.sort((a, b) => out[a].at - out[b].at).slice(0, keys.length - MAX_PEOPLE)) delete out[k]
+  return out
 }
 
 /** Save the plan on its turn and move the story's scene along. */
@@ -638,6 +904,7 @@ export async function keepShot(advId: ID, actionId: ID, shot: StoryShot): Promis
     const idx = cur.actions.findIndex((a) => a.id === actionId)
     const older = idx >= 0 && cur.actions.slice(idx + 1).some((a) => a.shot)
     const next = sceneAfter(cur.scene, shot)
+    // …nor its people's poses: they are where the newer turns left them.
     const scene = older && cur.scene ? { ...cur.scene, places: next.places } : next
     return { ...cur, scene, actions: cur.actions.map((a) => (a.id === actionId ? { ...a, shot } : a)) }
   })

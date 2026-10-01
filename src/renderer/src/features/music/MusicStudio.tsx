@@ -1,5 +1,6 @@
 // The music studio (route /studio/music/*): a header with the Video | Music switch and Create · Library ·
-// Projects, the view for the sub-path, the song queue / details panels and the player bar. Sub-paths:
+// Projects · DAW (opens the DAW on the project last open there), the view for the sub-path, the song queue / details
+// panels and the player bar. Sub-paths:
 //   /studio/music                 Create (Create panel + the workspace's songs)
 //   /studio/music/library/:tab    Library (songs, playlists[/id], workspaces, projects, voices, lyrics, styles, covers, history, trash)
 //   /studio/music/projects        Studio projects (the DAW's projects)
@@ -8,8 +9,9 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { Route, Routes, useLocation, useNavigate } from 'react-router'
 import { motion } from 'motion/react'
-import { ChevronLeft, Library, ListMusic, Music2, Plus, SlidersHorizontal, Sparkles } from 'lucide-react'
+import { ChevronLeft, Library, ListMusic, Music2, Piano, Plus, SlidersHorizontal, Sparkles } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { LiquidGroup, LiquidPill, useLiquidEdges } from '@/components/ui/liquid'
 import { ease, spring } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
 import { useCollection } from '@/stores/db'
@@ -18,6 +20,7 @@ import { OfflineNote } from '@/components/offline'
 import { Button, IconButton } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/overlay'
 import { CreatePanel } from './create/CreatePanel'
+import { lastDawProject } from './daw/open'
 import { SongActionHost } from './engine/actions'
 import { LibraryDialogHost } from './library/dialogs'
 import { LibraryPage } from './library/LibraryPage'
@@ -44,7 +47,7 @@ function viewOf(pathname: string): View {
   return 'create'
 }
 
-const NAV: { view: View; label: string; to: string; icon: React.ReactNode }[] = [
+const NAV: { view: View | 'daw'; label: string; to: string; icon: React.ReactNode; hint?: string }[] = [
   {
     view: 'create',
     label: 'Create',
@@ -62,6 +65,14 @@ const NAV: { view: View; label: string; to: string; icon: React.ReactNode }[] = 
     label: 'Projects',
     to: '/studio/music/projects',
     icon: <SlidersHorizontal />
+  },
+  // The DAW is its own full-window page: this opens it on the project it last had open.
+  {
+    view: 'daw',
+    label: 'DAW',
+    to: '',
+    icon: <Piano />,
+    hint: 'Open the DAW on your last project'
   }
 ]
 
@@ -115,22 +126,26 @@ export function MusicStudio(): React.JSX.Element {
 function Header({ view }: { view: View }): React.JSX.Element {
   const navigate = useNavigate()
   const compact = useCompact()
-  const id = useId()
   const { current } = useWorkspaces()
+  const navRef = useRef<HTMLElement>(null)
+  const edges = useLiquidEdges(navRef, view, 'x', [compact])
   const nav = (
-    <nav className="flex items-center gap-1 max-md:w-full max-md:justify-between">
+    <nav ref={navRef} className="relative flex items-center gap-1 max-md:w-full max-md:justify-between">
+      {/* The current view's pill travels like a drop between the tabs (components/ui/liquid). */}
+      <LiquidPill edges={edges} className="bg-white/[0.08]" rim="stroke-line-strong" />
       {NAV.map((n) => {
         const active = n.view === view
         return (
           <button
             key={n.view}
-            onClick={() => navigate(n.to)}
+            data-liquid={n.view}
+            title={n.hint}
+            onClick={() => (n.view === 'daw' ? void lastDawProject().then((id) => navigate(`/studio/music/project/${id}`)) : navigate(n.to))}
             className={cn(
               'relative flex h-8 items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-semibold transition-colors duration-200 max-md:flex-1 max-md:justify-center [&_svg]:size-3.5',
               active ? 'text-fg' : 'text-fg-3 hover:text-fg-2'
             )}
           >
-            {active && <motion.span layoutId={`music-nav-${id}`} className="absolute inset-0 rounded-full border border-line-strong bg-white/[0.08]" transition={spring} />}
             <span className="relative flex items-center gap-1.5">
               {n.icon}
               {n.label}
@@ -178,7 +193,7 @@ function CreateView(): React.JSX.Element {
   if (compact)
     return (
       <div className="flex h-full min-h-0 flex-col">
-        <div className="flex shrink-0 gap-1 px-3 pt-2.5">
+        <LiquidGroup active={pane} round={12} surface="bg-white/[0.07]" rim="stroke-line-strong" className="mx-3 mt-2.5 flex shrink-0 gap-1">
           {(
             [
               ['create', 'Create', <Sparkles key="c" />],
@@ -187,20 +202,20 @@ function CreateView(): React.JSX.Element {
           ).map(([k, label, icon]) => (
             <button
               key={k}
+              data-liquid={k}
               onClick={() => setPane(k)}
               className={cn(
                 'relative flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl text-[12.5px] font-semibold transition-colors [&_svg]:size-3.5',
                 pane === k ? 'text-fg' : 'text-fg-3'
               )}
             >
-              {pane === k && <motion.span layoutId="music-pane" className="absolute inset-0 rounded-xl border border-line-strong bg-white/[0.07]" transition={spring} />}
               <span className="relative flex items-center gap-1.5">
                 {icon}
                 {label}
               </span>
             </button>
           ))}
-        </div>
+        </LiquidGroup>
         <div className="min-h-0 flex-1">{pane === 'create' ? <CreatePanel /> : <WorkspaceSongs />}</div>
       </div>
     )

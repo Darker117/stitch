@@ -18,7 +18,7 @@ import { isOn, missingGrants, setEnabled } from '@/features/skills/actions'
 import { db } from '@/stores/db'
 import { useGen } from '@/stores/gen'
 import { useSettings } from '@/stores/settings'
-import { bool, fail, ok, str } from '../helpers'
+import { bool, confirmed, fail, ok, str } from '../helpers'
 import type { AppTool } from '../types'
 import { docOf, docsOf, within } from './app-util'
 import { expandDots, getPath, isPlainObject, leaves, redact, risksOf, SCHEMA, SECTIONS, sectionHints, toHex, validate } from './settings-schema'
@@ -113,6 +113,11 @@ async function apply(patch: Record<string, unknown>, cur: AppSettings): Promise<
     calls.push(() => invoke('remote:setEnabled', enabled, port))
     delete remote.enabled
     delete remote.port
+  }
+  if (remote && remote.direct !== undefined) {
+    const mode = remote.direct as 'off' | 'auto' | 'on'
+    calls.push(() => invoke('remote:setDirect', mode))
+    delete remote.direct
   }
   if (remote && isPlainObject(remote.anywhere)) {
     const a = remote.anywhere as { mode?: 'off' | 'cloudflare' | 'tailscale' | 'custom'; customUrl?: string }
@@ -311,7 +316,7 @@ export const tools: AppTool[] = [
       }
     },
     ui: { running: 'Changing settings', done: 'Changed settings', icon: SlidersHorizontal },
-    run: async (args) => {
+    run: async (args, ctx) => {
       let raw: unknown = args.patch
       if (typeof raw === 'string') {
         try {
@@ -335,7 +340,7 @@ export const tools: AppTool[] = [
       if (!changes.length) return ok({ changed: [], note: 'Already set that way.' })
 
       const risks = risksOf(changes)
-      if (risks.length && args.confirm !== true) {
+      if (risks.length && !confirmed(args, ctx, 'unsafe')) {
         return {
           text: JSON.stringify({
             ok: false,
@@ -626,7 +631,7 @@ export const tools: AppTool[] = [
       }
     },
     ui: { running: 'Switching a skill', done: 'Switched a skill', icon: ToggleRight, detail: 'skill' },
-    run: async (args) => {
+    run: async (args, ctx) => {
       const s = await findSkill(str(args.skill))
       if (!s) return fail(`No skill "${str(args.skill)}". list_skills shows them.`)
       const enabled = bool(args.enabled, true)
@@ -639,7 +644,7 @@ export const tools: AppTool[] = [
       const high = missing.filter((c) => capabilityInfo(c).risk === 'high')
       let grants = s.grants
       if (!bool(args.without_permissions)) {
-        if (high.length && args.confirm !== true) {
+        if (high.length && !confirmed(args, ctx, 'unsafe')) {
           return {
             text: JSON.stringify({
               ok: false,

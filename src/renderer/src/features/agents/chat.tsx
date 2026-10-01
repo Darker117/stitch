@@ -299,6 +299,8 @@ export function PermissionCard({ chatId, request }: { chatId: ID; request: Agent
   return (
     <motion.div
       layout
+      // Agents operating the screen (ui_act) never answer a harness's permission prompt — the user does.
+      data-agent-block="approval"
       initial={{ opacity: 0, y: 10, scale: 0.98 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, scale: 0.98 }}
@@ -310,6 +312,7 @@ export function PermissionCard({ chatId, request }: { chatId: ID; request: Agent
         <div className="min-w-0 flex-1">
           <div className="label-caps text-accent!">Allow this?</div>
           <div className="mt-0.5 text-[13px] leading-snug font-medium break-words">{request.title}</div>
+          {request.reason && <div className="mt-0.5 text-[11.5px] leading-snug text-fg-3">{request.reason}</div>}
         </div>
       </div>
       {request.detail && <pre className="selectable milled mx-3.5 mt-2.5 max-h-44 overflow-auto rounded-xl px-3 py-2 font-mono text-[11.5px] leading-relaxed break-words whitespace-pre-wrap text-fg-2 max-md:mx-3">{request.detail}</pre>}

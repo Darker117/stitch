@@ -878,8 +878,15 @@ async function loadWith(inst: LlamaInstall, want: Want): Promise<void> {
   recent = { path: entry.path, ctx }
   syncConnector(port)
   lastActivity = Date.now()
-  set({ state: 'running', step: undefined, port, model: entry.path, modelId: entry.id, ctx, error: undefined, placement: placed, sig })
+  set({ state: 'running', step: undefined, port, model: entry.path, modelId: entry.id, ctx, error: undefined, placement: placed, sig, slots: undefined })
   scheduleIdle()
+  // How many replies it serves at once (llama-server's parallel slots) — subagents share the loaded model through them.
+  void fetch(`http://127.0.0.1:${port}/slots`, { headers: { Authorization: `Bearer ${getSecret(LLAMA_CONNECTOR) ?? ''}` }, signal: AbortSignal.timeout(3000) })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((s: unknown) => {
+      if (Array.isArray(s) && status.port === port) set({ slots: s.length })
+    })
+    .catch(() => {})
 }
 
 /** Reads llama.cpp's load log: buffers per device, layers on GPU, CPU features. */

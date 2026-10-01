@@ -8,6 +8,7 @@ import {
   ChevronDown,
   Clapperboard,
   Copy,
+  Download,
   Film,
   FolderOpen,
   ImageIcon,
@@ -33,7 +34,7 @@ import { useCompact } from '@/lib/platform'
 import { cn, formatBytes, formatEta } from '@/lib/utils'
 import { ease, spring, springSoft } from '@/lib/motion'
 import { Page } from '@/components/shell/page'
-import { AssetLightbox, AssetThumb, REVEAL_LABEL, RevealIcon } from '@/components/media'
+import { AssetLightbox, AssetThumb, downloadAssets, REVEAL_LABEL, RevealIcon } from '@/components/media'
 import { Button, IconButton } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/controls'
 import { Textarea } from '@/components/ui/input'
@@ -185,6 +186,9 @@ function JobMenu({ asset, onReuse, onAnimate }: { asset: Asset; onReuse: () => v
         <MenuItem icon={<RotateCcw />} onSelect={onReuse}>
           Reuse settings
         </MenuItem>
+        <MenuItem icon={<Download />} onSelect={() => void downloadAssets([asset])}>
+          Download
+        </MenuItem>
         <MenuItem icon={<RevealIcon />} onSelect={() => void invoke('sys:showInFolder', asset.path)}>
           {REVEAL_LABEL}
         </MenuItem>
@@ -230,6 +234,11 @@ function JobCard({ job, onOpen, onReuse, onAnimate }: { job: GenJob; onOpen: (id
                 <Tooltip content="Reuse settings">
                   <IconButton label="Reuse" size="sm" variant="glass" onClick={() => onReuse(job)}>
                     <RotateCcw className="size-3.5" />
+                  </IconButton>
+                </Tooltip>
+                <Tooltip content="Download">
+                  <IconButton label="Download" size="sm" variant="glass" onClick={() => void downloadAssets([a])}>
+                    <Download className="size-3.5" />
                   </IconButton>
                 </Tooltip>
                 <Tooltip content="Show in folder">

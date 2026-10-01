@@ -11,6 +11,9 @@
 //   useVoiceChat.getState().stop()
 //
 // Levels for the orb come from `voiceLevels()` (read per frame; not store state).
+//
+// Work that finishes while the call goes on — subagents the agent started (`lib/agent/subagents.ts`), a harness
+// agent's background rounds — is told at the next pause (`voiceAnnounce`): never over the user, never mid-reply.
 import { nanoid } from 'nanoid'
 import { create } from 'zustand'
 import type { AgentLiveEvent, HarnessId } from '@shared/agents'
@@ -90,6 +93,8 @@ interface Reply {
   llmDone: boolean
   firstSound?: number
   canceled: boolean
+  /** Ready-made lines said at a pause (no agent run behind them: cutting them stops nothing else). */
+  lines?: boolean
   /** When the reply began (its step messages are newer). */
   started: number
 }
@@ -109,6 +114,15 @@ let pushed = 0
 let userTalking = false
 /** The server is listening (its models are loaded): microphone audio goes out only from then on. */
 let listening = false
+/** When the user last made a sound (voice activity / captions): announcements wait for a real pause after it. */
+let lastVoiceAt = 0
+/** Notes waiting for the next pause (Stitch's loop answers them) and lines to say as they are (harness background work). */
+const notes: string[] = []
+const lines: string[] = []
+let noteTimer: ReturnType<typeof setInterval> | null = null
+/** Background harness rounds on this chat: their text so far, per turn (said at the next pause when they end). */
+const bgText = new Map<string, string>()
+const PAUSE_MS = 1500
 /** Unsubscribes from microphone / speaker changes made during the call. */
 let offDevices: (() => void) | null = null
 /**
@@ -129,6 +143,65 @@ function saveChat(fn: (c: Chat) => Chat): void {
   if (!doc) return
   doc = { ...fn(doc), updatedAt: Date.now() }
   void db.put('chats', doc)
+}
+
+/** Write to the chat a call is on through the call's own copy (else the next write of the call would drop it). */
+export function voicePatch(chatId: ID, fn: (c: Chat) => Chat): boolean {
+  if (!doc || get().chatId !== chatId || get().phase === 'off') return false
+  if (harness) return false // main owns a harness chat's writes during its turns
+  saveChat(fn)
+  return true
+}
+
+/**
+ * Something finished while the call goes on (subagents' results): Stitch's loop tells the user about it at the next
+ * pause. Returns false when no call is on that chat (the caller writes it into the chat instead).
+ */
+export function voiceAnnounce(chatId: ID, note: string): boolean {
+  const ph = get().phase
+  if (!doc || get().chatId !== chatId || ph === 'off' || ph === 'error' || ph === 'connecting') return false
+  if (harness) {
+    // A harness chat: the note goes into the chat once its turn is done; the call just says it's there.
+    lines.push('By the way, the subagents finished — their results are in the chat.')
+    armNotes()
+    return false
+  }
+  notes.push(note)
+  armNotes()
+  return true
+}
+
+function armNotes(): void {
+  if (!noteTimer) noteTimer = setInterval(tellNotes, 400)
+}
+
+/** At a real pause (nothing playing or being written, the user quiet for a moment), say what's waiting. */
+function tellNotes(): void {
+  if ((!notes.length && !lines.length) || get().phase === 'off') {
+    if (noteTimer) clearInterval(noteTimer)
+    noteTimer = null
+    if (get().phase === 'off') notes.length = lines.length = 0
+    return
+  }
+  if (reply || userTalking || get().phase !== 'listening' || performance.now() - lastVoiceAt < PAUSE_MS) return
+  if (notes.length && !harness) {
+    const text = notes.splice(0).join('\n\n')
+    saveChat((c) => ({ ...c, messages: [...c.messages, { id: nanoid(10), role: 'user', content: text, createdAt: Date.now(), note: true, voice: {} }] }))
+    debug('telling a note at the pause')
+    void respond()
+    return
+  }
+  if (lines.length) speakLines(lines.splice(0))
+}
+
+/** Say ready-made lines (no model): a reply that is only these clauses. */
+function speakLines(texts: string[]): void {
+  const r = newReply()
+  r.lines = true
+  reply = r
+  set({ phase: 'speaking', said: '', error: undefined })
+  for (const t of texts) for (const clause of r.clauses.flush(t)) sayClause(r, clause, '')
+  replyDone(r)
 }
 
 const played = (): number => player?.played().samples ?? 0
@@ -209,6 +282,10 @@ function cutReply(keepText: boolean): void {
   player?.stop()
   send({ type: 'playback', playing: false })
   reply = null
+  if (r.lines) {
+    set({ said: '' })
+    return
+  }
   if (harness) {
     // Main owns the chat during harness turns: it stops the turn and cuts the spoken messages to what was heard.
     const messages = [...parts].filter(([, p]) => !p.whole || !keepText).map(([id, p]) => ({ id, text: keepText ? p.text : '' }))
@@ -311,9 +388,14 @@ async function respondHarness(req: { text: string; messageId: ID; replaces?: ID 
   const r = newReply()
   reply = r
   set({ phase: userTalking ? 'hearing' : 'thinking', said: '', error: undefined })
-  const where = useAppLocation.getState().path
+  const loc = useAppLocation.getState()
+  // The page in words ("Settings → GPUs", "Playing the story: “The Harbor”"), so "this" / "here" resolve.
+  const page = await import('@/lib/agent/tools/app-util')
+    .then((m) => m.describePage(loc.path, loc.search))
+    .then((p) => `${p.page} (${loc.path || '/'})`)
+    .catch(() => loc.path || '/')
   try {
-    const { turn } = await invoke('agents:send', { chatId, messageId: req.messageId, text: req.text, replaces: req.replaces, voice: true, context: `The user is talking with you by voice while looking at ${where || '/'} in Stitch.` })
+    const { turn } = await invoke('agents:send', { chatId, messageId: req.messageId, text: req.text, replaces: req.replaces, voice: true, context: `The user is talking with you by voice while looking at ${page} in Stitch.` })
     r.turn = turn
   } catch (err) {
     if (reply !== r) return
@@ -323,6 +405,20 @@ async function respondHarness(req: { text: string; messageId: ID; replaces?: ID 
 }
 
 function onLive(ev: AgentLiveEvent): void {
+  // The harness agent working on its own (goal rounds, helper agents, jobs) — tell the user when it settles.
+  if (ev.chatId === get().chatId && ev.turn.startsWith('bg-')) {
+    if (ev.type === 'text') bgText.set(ev.turn, ev.text)
+    if (ev.type === 'done' || ev.type === 'error') {
+      const text = spokenPart(bgText.get(ev.turn) ?? '')
+      bgText.delete(ev.turn)
+      const short = speakable(text).split(/(?<=[.!?])\s+/).slice(0, 2).join(' ').slice(0, 280)
+      if (short) {
+        lines.push(short)
+        armNotes()
+      }
+    }
+    return
+  }
   const r = reply
   if (!r || r.canceled || !r.turn || ev.turn !== r.turn || ev.chatId !== get().chatId) return
   switch (ev.type) {
@@ -423,6 +519,7 @@ function onEvent(ev: VoiceChatEvent): void {
       set({ phase: 'listening', error: undefined })
       break
     case 'vad':
+      lastVoiceAt = performance.now()
       if (ev.speaking) {
         userTalking = true
         if (reply?.firstSound) player?.duck(0.28)
@@ -437,6 +534,7 @@ function onEvent(ev: VoiceChatEvent): void {
       }
       break
     case 'partial':
+      lastVoiceAt = performance.now()
       // Late partials of a turn that already ended would put old words back up.
       if (userTalking) set({ heard: ev.text, ...(reply?.firstSound ? {} : { phase: 'hearing' as const }) })
       break
@@ -592,6 +690,8 @@ export const useVoiceChat = create<State>(() => ({
     userTalking = false
     listening = false
     doc = null
+    notes.length = lines.length = 0
+    bgText.clear()
     levels.input = levels.output = 0
     set({ phase: 'off', chatId: undefined, heard: '', said: '' })
   },
@@ -601,4 +701,20 @@ export const useVoiceChat = create<State>(() => ({
   }
 }))
 
-if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__voiceChat = useVoiceChat
+if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof window !== 'undefined') {
+  ;(window as unknown as Record<string, unknown>).__voiceChat = useVoiceChat
+  // Tests without the voice engine: put a chat "on a call" (no audio) so announcements and voice turns can be driven.
+  ;(window as unknown as Record<string, unknown>).__voiceChatAttach = async (chatId: ID): Promise<void> => {
+    doc = db.get('chats', chatId) ?? ((await invoke('db:get', 'chats', chatId)) as Chat | null)
+    harness = null
+    lastVoiceAt = 0
+    set({ phase: 'listening', chatId })
+  }
+  // …a turn as if the server heard it, and "the speaker played everything" (no audio in these tests).
+  ;(window as unknown as Record<string, unknown>).__voiceChatTurn = (text: string): void => onTurn(text, false)
+  ;(window as unknown as Record<string, unknown>).__voiceChatDrain = (): void => {
+    if (!reply) return
+    for (const seq of reply.texts.keys()) reply.audioDone.add(seq)
+    progress()
+  }
+}

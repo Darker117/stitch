@@ -8,7 +8,7 @@ import { useCompact } from '@/lib/platform'
 import { cn } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { Page, PageHeader } from '@/components/shell/page'
-import { AssetLightbox, DropZone, importFiles, ACCEPT } from '@/components/media'
+import { AssetLightbox, DropZone, downloadAssets, importFiles, ACCEPT } from '@/components/media'
 import { Button, Chip, IconButton } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/controls'
 import { SearchField } from '@/components/ui/input'
@@ -293,6 +293,9 @@ export function AssetsPage(): React.JSX.Element {
     toast.success(`Added ${items(selected.length)} to ${p.name}`)
     clearSelection()
   }
+  const downloadSelected = (): void => {
+    void downloadAssets(selected.map((id) => db.get('assets', id)).filter((a): a is Asset => !!a))
+  }
   const showSelected = (): void => {
     const a = selected[0] ? db.get('assets', selected[0]) : undefined
     if (a) void invoke('sys:showInFolder', a.path)
@@ -494,7 +497,7 @@ export function AssetsPage(): React.JSX.Element {
         onSelectAll={selectAll}
         onSelectNone={() => setMany(viewIds, false)}
         onClose={clearSelection}
-        actions={{ onCut: () => void toTimeline(), onProject: (p) => void addToProject(p), onReveal: showSelected, onRemove: () => void removeSelected(), onDelete: askDelete }}
+        actions={{ onCut: () => void toTimeline(), onProject: (p) => void addToProject(p), onReveal: showSelected, onDownload: downloadSelected, onRemove: () => void removeSelected(), onDelete: askDelete }}
       />
       <DeleteDialog ids={confirm.ids} open={confirmOpen} onClose={() => setConfirmOpen(false)} onDone={onDeleted} />
       <FilterSheet open={filters} onClose={() => setFilters(false)} source={source} setSource={setSource} character={character} setCharacter={setCharacter} results={list.length} />

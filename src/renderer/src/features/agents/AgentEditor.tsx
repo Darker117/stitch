@@ -3,10 +3,11 @@
 // where it works (default workspace).
 import { useEffect, useState } from 'react'
 import { motion } from 'motion/react'
-import { AlertTriangle, Check, Cpu, Play, ShieldCheck, Sparkles, TerminalSquare } from 'lucide-react'
+import { AlertTriangle, Check, Cpu, Play, ShieldAlert, ShieldCheck, ShieldQuestion, Sparkles, TerminalSquare } from 'lucide-react'
 import { nanoid } from 'nanoid'
 import type { AgentDef, AgentEngine, AppToolGroup, HarnessId } from '@shared/agents'
 import { APP_TOOL_GROUPS } from '@shared/agents'
+import { APPROVAL_MODES } from '@shared/approvals'
 import { cn } from '@/lib/utils'
 import { springSnappy } from '@/lib/motion'
 import { useOffline } from '@/lib/offline'
@@ -274,30 +275,33 @@ export function AgentEditor({ agent: initial, open, onClose }: { agent: AgentDef
             <ToolGroups value={a.appTools} onChange={(appTools) => patch({ appTools })} />
           </Field>
 
-          {harness && (
-            <Field label="Shell commands and file changes" help={a.approvals === 'ask' ? 'The harness asks you in the chat before it runs a command or changes a file.' : undefined}>
-              <Segmented
-                value={a.approvals}
-                onChange={(approvals) => patch({ approvals })}
-                items={[
-                  { value: 'ask', label: 'Ask me each time', icon: <ShieldCheck /> },
-                  { value: 'auto', label: 'Allow on their own', icon: <AlertTriangle /> }
-                ]}
-              />
-              {a.approvals === 'auto' && (
-                <motion.div
-                  initial={{ opacity: 0, y: -4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className="flex items-start gap-2.5 rounded-xl border border-[color-mix(in_oklab,var(--warning)_35%,transparent)] bg-[color-mix(in_oklab,var(--warning)_9%,transparent)] px-3 py-2.5 text-[12px] leading-snug text-fg-2"
-                >
-                  <AlertTriangle className="mt-px size-3.5 shrink-0 text-warning" />
-                  <span>
-                    It will run commands and change or delete files <b className="font-semibold text-fg">without asking</b>. Use it only in workspaces you can restore — a folder under version control or a copy.
-                  </span>
-                </motion.div>
-              )}
-            </Field>
-          )}
+          <Field
+            label="How its actions are approved"
+            help={`${APPROVAL_MODES.find((m) => m.id === a.approvals)?.description ?? ''}. Each chat can change it from the composer.`}
+          >
+            <Segmented
+              value={a.approvals}
+              onChange={(approvals) => patch({ approvals })}
+              className="max-md:self-stretch max-md:[&>button]:flex-1 max-md:[&>button]:justify-center"
+              items={[
+                { value: 'ask', label: 'Ask for approval', icon: <ShieldQuestion /> },
+                { value: 'auto', label: 'Approve for me', icon: <ShieldCheck /> },
+                { value: 'full', label: 'Full access', icon: <ShieldAlert /> }
+              ]}
+            />
+            {a.approvals === 'full' && (
+              <motion.div
+                initial={{ opacity: 0, y: -4 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="flex items-start gap-2.5 rounded-xl border border-[color-mix(in_oklab,var(--danger)_35%,transparent)] bg-[color-mix(in_oklab,var(--danger)_8%,transparent)] px-3 py-2.5 text-[12px] leading-snug text-fg-2"
+              >
+                <AlertTriangle className="mt-px size-3.5 shrink-0 text-danger" />
+                <span>
+                  {harness ? 'It runs commands, uses the internet and changes or deletes files anywhere on this PC' : 'It changes and removes your things in Stitch'} <b className="font-semibold text-fg">without asking</b>. It still never types passwords or keys and never switches off “Ask before generating”.
+                </span>
+              </motion.div>
+            )}
+          </Field>
 
           <Field label="Works in" help="New chats with this agent start in this workspace. A chat started in a workspace keeps its own.">
             <Select

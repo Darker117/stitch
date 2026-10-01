@@ -2,13 +2,15 @@
 // line is read by whoever says it, in their own voice: "I am your new king!". Who says what comes from the text
 // itself (`dialogue.ts`: dialogue tags, "you say"), then the scene director's reading when the turn has a shot,
 // and for lines that are still unclear the story model is asked once. Voices: `cast-voices.ts` (their own, else
-// a stand-in that stays theirs). The pieces are spoken several at a time and joined into one clip.
+// a stand-in that stays theirs). The pieces are spoken several at a time and joined into one clip. A character's own
+// voice that can't be used (no engine makes it, or it fails while speaking) gives only their lines to the narrator —
+// the rest of the cast keeps their voices — and `notes` say why.
 import type { Adventure, Asset, ID, StoryAction } from '@shared/types'
-import { invoke, parseJsonLoose } from '@/lib/api'
+import { errorText, invoke, parseJsonLoose } from '@/lib/api'
 import type { LlmChoice } from '@/lib/llm'
 import { useOffline } from '@/lib/offline'
 import { joinAudio } from '@/lib/voice-refs'
-import { castVoice, narratorOf, type VoiceChoice } from './cast-voices'
+import { castVoice, namedCharacter, narratorOf, type VoiceChoice } from './cast-voices'
 import { extractQuotes, findPerson, storyPeople, type Person, type Quote } from './dialogue'
 import { complete, storyModel } from './llm'
 
@@ -22,8 +24,11 @@ export interface NarrationPiece {
 }
 
 export interface NarrationPlan {
+  /** Empty = narrate plainly (nobody but the narrator has a voice that can be used — see `notes`). */
   pieces: NarrationPiece[]
   characterIds: ID[]
+  /** Characters whose own voice couldn't be used, and why. */
+  notes: string[]
 }
 
 const norm = (s: string): string => s.replace(/\s+/g, ' ').trim()
@@ -109,13 +114,18 @@ export async function planNarration(
   const spans = [...text.matchAll(QUOTE)].map((m) => ({ at: m.index ?? 0, end: (m.index ?? 0) + m[0].length, q: quotes.find((q) => q.at === (m.index ?? 0) + 1) })).filter((s) => s.q)
   if (!spans.length) return null
 
+  // A speaker the story has no card for who is one of the user's own characters (by name): they speak as that character.
+  const byName = (name: string | undefined): Person | undefined => {
+    const c = name ? namedCharacter(adv, name) : undefined
+    return c ? { name: c.name, keys: [c.name.toLowerCase()], characterId: c.id, character: c } : undefined
+  }
   // Who says each line: the text's own tag, then the director's reading of this turn, then the text's best guess.
   const who = new Map<number, Person | undefined>()
   const unsure: Quote[] = []
   for (const { q } of spans) {
     if (!q) continue
     const shot = target.shot?.lines.find((l) => norm(l.text) === q.text)
-    const directed = shot ? (shot.player ? people.find((p) => p.player) : (people.find((p) => !!shot.characterId && p.characterId === shot.characterId) ?? findPerson(people, shot.speaker))) : undefined
+    const directed = shot ? (shot.player ? people.find((p) => p.player) : (people.find((p) => !!shot.characterId && p.characterId === shot.characterId) ?? findPerson(people, shot.speaker) ?? byName(shot.speaker))) : undefined
     if (q.speakerSure) who.set(q.n, q.speaker)
     else if (directed) who.set(q.n, directed)
     else {
@@ -133,7 +143,7 @@ export async function planNarration(
       if (!name) continue
       if (/^(unknown|someone|narrator|none|n\/a)$/i.test(name.trim())) who.set(q.n, undefined)
       else {
-        const p = findPerson(people, name.replace(/\s*\(.*\)$/, ''))
+        const p = findPerson(people, name.replace(/\s*\(.*\)$/, '')) ?? byName(name.replace(/\s*\(.*\)$/, ''))
         if (p) who.set(q.n, p)
       }
     }
@@ -163,38 +173,60 @@ export async function planNarration(
     cursor = s.end
   }
   push(text.slice(cursor))
-  if (!pieces.some((p) => p.choice) || pieces.length > MAX_PIECES) return null
-  return { pieces, characterIds: [...new Set(pieces.map((p) => p.choice?.characterId).filter((x): x is ID => !!x))] }
+  const notes = [...new Set(pieces.map((p) => p.choice?.unusable).filter((n): n is string => !!n))]
+  // Nobody's own voice can be used: the narrator reads it all (as one piece), and the notes say why.
+  if (!pieces.some((p) => p.choice && !p.choice.unusable) || pieces.length > MAX_PIECES) return notes.length ? { pieces: [], characterIds: [], notes } : null
+  return { pieces, characterIds: [...new Set(pieces.map((p) => p.choice?.characterId).filter((x): x is ID => !!x))], notes }
 }
 
 const MAX_PIECES = 80
 /** Pieces spoken at once: cloud voices and the CPU engine overlap with the GPU one (which takes its own in turn). */
 const AT_ONCE = 3
 
-/** Speak the plan's pieces (a few at a time, in order) and join them into one narration clip. */
-export async function speakNarration(adv: Adventure, target: StoryAction, text: string, plan: NarrationPlan): Promise<Asset[]> {
+/**
+ * Speak the plan's pieces (a few at a time, in order) and join them into one narration clip. A character's voice that
+ * fails gives that character's lines to the narrator (said the same way) and adds a note; only a narrator failure throws.
+ */
+export async function speakNarration(adv: Adventure, target: StoryAction, text: string, plan: NarrationPlan): Promise<{ assets: Asset[]; notes: string[] }> {
   const narrator = narratorOf(adv)
   const made: (Asset | undefined)[] = plan.pieces.map(() => undefined)
+  const notes = [...plan.notes]
+  /** Speakers whose own voice failed this time: their other lines go straight to the narrator. */
+  const broken = new Set<string>()
   let next = 0
   let failed: unknown
+  const say = (p: NarrationPiece, own: boolean): Promise<Asset> =>
+    invoke('voice:speak', {
+      connectorId: own && p.choice ? p.choice.connectorId : narrator.connectorId,
+      text: p.text,
+      voice: own && p.choice ? p.choice.voice : narrator.voice,
+      instructions: p.delivery,
+      name: `${adv.title} · ${p.speaker ?? 'narration'}`,
+      // Pieces belong to the turn too: they're its narration if they can't be joined.
+      origin: { type: 'adventure', id: adv.id, sub: target.id },
+      projectId: adv.projectId,
+      characterIds: p.choice?.characterId ? [p.choice.characterId] : undefined
+    })
   const worker = async (): Promise<void> => {
     while (next < plan.pieces.length && !failed) {
       const i = next++
       const p = plan.pieces[i]
+      const own = !!p.choice && !p.choice.unusable && !broken.has(p.speaker ?? '')
       try {
-        made[i] = await invoke('voice:speak', {
-          connectorId: p.choice ? p.choice.connectorId : narrator.connectorId,
-          text: p.text,
-          voice: p.choice?.voice ?? narrator.voice,
-          instructions: p.delivery,
-          name: `${adv.title} · ${p.speaker ?? 'narration'}`,
-          // Pieces belong to the turn too: they're its narration if they can't be joined.
-          origin: { type: 'adventure', id: adv.id, sub: target.id },
-          projectId: adv.projectId,
-          characterIds: p.choice?.characterId ? [p.choice.characterId] : undefined
-        })
+        made[i] = await say(p, own)
       } catch (err) {
-        failed = err
+        if (!own) {
+          failed = err
+          continue
+        }
+        // Their voice failed (engine off, out of memory…): the narrator reads their lines, the rest of the cast keeps theirs.
+        broken.add(p.speaker ?? '')
+        notes.push(`${p.speaker ?? 'A character'}’s voice failed (${errorText(err)}) — the narrator read their lines.`)
+        try {
+          made[i] = await say(p, false)
+        } catch (err2) {
+          failed = err2
+        }
       }
     }
   }
@@ -207,6 +239,12 @@ export async function speakNarration(adv: Adventure, target: StoryAction, text: 
     drop()
     throw failed
   }
+  // Engines that spoke a voice some other way than asked ("Kokoro can't clone voices — used a preset voice").
+  for (const [i, a] of made.entries()) {
+    const p = plan.pieces[i]
+    const note = typeof a?.params?.note === 'string' ? a.params.note : ''
+    if (p.choice && !p.choice.unusable && !p.choice.standIn && /can't|cannot|isn't|used (?:a|the)/i.test(note)) notes.push(`${p.speaker ?? 'A character'}: ${note}`)
+  }
   try {
     const { bytes, duration } = await joinAudio(pieces, { gap: 0.16 })
     const asset = await invoke('assets:saveBytes', bytes, 'audio', 'wav', {
@@ -217,13 +255,13 @@ export async function speakNarration(adv: Adventure, target: StoryAction, text: 
       projectId: adv.projectId,
       characterIds: plan.characterIds,
       duration,
-      params: { voices: plan.pieces.map((p) => p.speaker ?? 'Narrator') }
+      params: { voices: plan.pieces.map((p) => p.speaker ?? 'Narrator'), ...(notes.length ? { voiceNotes: [...new Set(notes)] } : {}) }
     })
     drop()
-    return [asset]
+    return { assets: [asset], notes: [...new Set(notes)] }
   } catch (err) {
     // Couldn't join them here: keep the pieces, in order, as the passage's narration.
     console.warn('[stories] joining narration failed', err)
-    return pieces
+    return { assets: pieces, notes: [...new Set(notes)] }
   }
 }

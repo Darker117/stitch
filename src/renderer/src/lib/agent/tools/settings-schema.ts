@@ -56,10 +56,16 @@ export const SCHEMA: Record<string, Field> = {
     glassBlur: N(-1, 60),
     buttonOpacity: N(0.2, 1, '1 = solid, lower = see-through buttons')
   }),
-  agents: O('Agent engines (Settings → Agents): dsh = DeepSeek Harness { enabled (off: it never runs; agents use Stitch’s own engine), autoStart (start it with Stitch) }, hermes = Hermes Agent { enabled }.', {
-    dsh: O('DeepSeek Harness.', { enabled: B, autoStart: B }),
-    hermes: O('Hermes Agent.', { enabled: B })
-  }),
+  agents: O(
+    'Agent engines (Settings → Agents): dsh = DeepSeek Harness { enabled (off: it never runs; agents use Stitch’s own engine), autoStart (start it with Stitch) }, hermes = Hermes Agent { enabled }, workspace (the workspace id new chats work in; "" = none — the workspace tool’s set_default does this), resume (default on: agent tasks Stitch’s quitting interrupted carry on when it starts again), subagents.maxParallel (subagents at once; 0 = auto by memory).',
+    {
+      dsh: O('DeepSeek Harness.', { enabled: B, autoStart: B }),
+      hermes: O('Hermes Agent.', { enabled: B }),
+      workspace: { t: 'string', opt: true },
+      resume: B,
+      subagents: O('Subagents (spawn_subagents).', { maxParallel: N(0, 8, '0 = auto: as many as memory and the model’s parallel slots allow') })
+    }
+  ),
   web: O('Web search for text models (bundled SearXNG): enabled, safeSearch 0 off | 1 moderate | 2 strict, maxResults per search.', {
     enabled: B,
     safeSearch: E([0, 1, 2]),
@@ -113,10 +119,11 @@ export const SCHEMA: Record<string, Field> = {
     autoDownload: B,
     channel: { t: ['stable', 'dev'], virtual: true }
   }),
-  remote: O('Phone remote (Settings → Phone): enabled, port, background (keep running in the tray while phones are allowed), anywhere { mode off | cloudflare | tailscale | custom, customUrl }.', {
+  remote: O('Phone remote (Settings → Phone): enabled, port, background (keep running in the tray while phones are allowed), direct (this PC’s own Wi-Fi for phones: off | auto = while the PC has no internet | on), anywhere { mode off | cloudflare | tailscale | custom, customUrl }.', {
     enabled: B,
     port: N(1024, 65535),
     background: B,
+    direct: E(['off', 'auto', 'on']),
     anywhere: O('Access from anywhere.', { mode: E(['off', 'cloudflare', 'tailscale', 'custom']), customUrl: { t: 'string', opt: true } })
   }),
   cluster: O('Multi-PC compute (Settings → Computers): role main (uses linked PCs) | node (lends this PC’s GPUs), name, share (GPU indices a main may use).', {

@@ -1,0 +1,346 @@
+// The Stitch manual for agents: what every area does, how it works underneath, where things live and common tasks
+// step by step. `app_guide` serves it by topic or search (renderer `lib/agent/tools/guide.ts`, which adds the live
+// parts: the tool catalogue, every setting from the settings schema, the installed models / recipes and the pages),
+// and a short map of it goes into every agent prompt (`appMap`: Stitch's own loop, voice chat, DeepSeek Harness's
+// AGENTS.md and the MCP server's instructions). Keep a topic in step with CLAUDE.md when its area changes.
+
+export interface ManualTopic {
+  id: string
+  title: string
+  /** One line: what the topic answers (the topic list shows it). */
+  summary: string
+  body: string
+  /** Related topics. */
+  see?: string[]
+}
+
+export const MANUAL: ManualTopic[] = [
+  {
+    id: 'overview',
+    title: 'Stitch at a glance',
+    summary: 'What Stitch is, its areas, and what runs underneath',
+    see: ['navigation', 'comfyui', 'text-models', 'voice', 'agents'],
+    body: `Stitch is a local-first creative studio on the user's own PC and GPUs: pictures, video clips with sound, music, voices, characters and interactive stories (AI Dungeon style), plus a chat with agents that can operate all of it. A phone app mirrors it.
+
+Areas (pages): Chat (start page, every conversation), Stories (scenarios, stories being played, the Composer, Chub.ai), Characters (cast, Character Studio node workflows), Generate (images / video / audio / Voice studio), Studio (video editor) and Music studio (+ the DAW), Assets (the library), Projects, Agents (agents + workspaces), Models, Skills, Connectors, Settings.
+
+Underneath: ComfyUI renders pictures, clips and music through built-in recipes and a job queue (Stitch can run its own ComfyUI per GPU and borrow linked PCs' GPUs); a local voice engine (Qwen3-TTS, Kokoro, Pocket TTS) speaks and makes voices; text models come from connectors (LM Studio, Ollama, Stitch's own llama.cpp engine, OpenAI, Anthropic, OpenRouter, Gemini); an automation planner decides where models load when one action needs several (text → pictures → voice) so GPU memory isn't overrun. Everything the user makes is a document in Stitch's store plus files in the library folder; renders never stay in ComfyUI's own output folders.
+
+What goes online: only what the user uses — cloud text models, web search (Stitch's own SearXNG on the PC), Chub.ai, Civitai / Hugging Face downloads, updates. API keys are stored encrypted and never shown to agents.`
+  },
+  {
+    id: 'navigation',
+    title: 'Moving around',
+    summary: 'Pages, the dock, the command palette and the phone tab bar',
+    see: ['ui-control'],
+    body: `Desktop navigation is the dock: a floating column of buttons at the left that opens from the round toggle at the bottom (Ctrl+B). It holds New chat, Stories, Characters, Generate, Studio, Assets, and under More: Projects, Agents, Models, Skills, Connectors, plus recent chats, the ComfyUI status button, the update button and the profile (Settings). Ctrl+K opens the command palette (jump to any page or action, e.g. "Free GPU memory"). Renders show in the job tray. The phone app has a tab bar whose rings button pops out the other pages.
+
+Agents move the user with navigate (a page by name, a Settings / Models / Music library tab with section, or one item with open: { kind, id or name }). find looks up anything the user made by name. Routes: / (new chat), /chat/<id>, /stories, /stories/new, /stories/compose, /stories/chub, /stories/scenario/<id>, /play/<id> (playing a story), /characters, /characters/<id>, /characters/studio, /characters/chub, /generate/image|video|audio|voice, /studio, /studio/<timeline id>, /studio/music, /studio/music/library/<tab>, /studio/music/song/<id>, /studio/music/project/<id> (DAW), /assets, /projects, /projects/<id>, /models?tab=…, /skills, /connectors, /agents, /agents/workspace/<id>, /settings?tab=….`
+  },
+  {
+    id: 'chat',
+    title: 'Chat',
+    summary: 'Conversations, the agent in each chat, models, attachments, approvals',
+    see: ['agents', 'voice-chat', 'text-models', 'skills'],
+    body: `The start page is a new chat. Each chat runs on an agent (Stitch by default — the agent that operates the whole app) and a text model (the model picker in the chat header; default in Settings → General). Typing sends; the send button with an empty box starts a voice chat. The "+" in the box attaches pictures, audio and video from the library or any file from the PC — vision models see pictures; other files go with the message as their paths (small text files inline). Replies can call tools; renders appear in the chat as cards that follow the job.
+
+Under the box is the tray: Choose project (the workspace folder the agent works in — recent workspaces, No folder, New folder, Add a folder you have — and the Stitch project), Files, and Plugins (switch skills on / off for this chat; chat {action:"skill"}). Next to "Ask before generating" is the approval pill — how the agent's actions are approved in this chat (default: the agent's own setting; chat {action:"approvals"}): Ask for approval (always asks to edit external files and use the internet), Approve for me (asks only for actions detected as potentially unsafe: deleting or writing outside the workspace, system commands, unknown internet hosts, publishing, keys and passwords), Full access (no prompts; harness sessions run unsandboxed). Raising it is always the user's yes. In every mode agents never type passwords or keys, never answer approval cards and never switch off "Ask before generating". A long harness turn shows a strip above the box: steps, time, the plan's progress, Stop.
+
+"Ask before generating" (a switch per chat) makes the agent describe a render and wait for the user's OK on an approval card before it starts — only the user turns it off and only the user answers approval cards. Thinking models' reasoning is kept apart behind "Show thinking". Web search (Skills → Web search) gives every model web_search / open_page. Chats can be renamed, deleted and exported as Markdown from the chat list (dock → chats) or the chat header. A chat can be handed to another agent (agent chip in the header); harness agents (DeepSeek Harness, Hermes) work in workspaces with their own coding tools.`
+  },
+  {
+    id: 'voice-chat',
+    title: 'Voice chat',
+    summary: 'Talking with the agent out loud, in real time',
+    see: ['chat', 'voice'],
+    body: `Voice chat is a live, full-duplex call with the chat's agent: the mic stays open, the agent answers in a voice as it writes, and talking over it cuts it off (it keeps what was heard). Start it with the send button while the composer is empty (or from the start page). The first time it downloads the listening models (about 680 MB: Silero VAD, Smart Turn, Parakeet) into the voice engine — only when the user starts it. It speaks with a local voice (Kokoro > Pocket TTS > Qwen3). Leaving the chat shrinks the call into a floating capsule (mute, speaker, end); it goes on until ended. Turns and replies are ordinary chat messages. Microphone and speaker: Settings → Sound. On the phone it runs through the PC. Subagents started in a call work in the background; when they finish, the agent tells the user at the next pause (never over them), and the results also land in the chat. A harness agent working on its own is announced the same way.`
+  },
+  {
+    id: 'agents',
+    title: 'Agents and workspaces',
+    summary: 'Agents, their engines (Stitch, DeepSeek Harness, Hermes), workspaces, delegation',
+    see: ['chat', 'skills'],
+    body: `Agents (page /agents) are named helpers with instructions, an engine, a model, which app tool groups they may use, how their actions are approved (ask / auto / full — the default for their chats; each chat can change it) and an optional workspace (a project folder). Built-ins: Stitch (runs the whole app — every chat and voice chat without another agent) and Coder.
+
+Engines: Stitch's own loop (the chat's text model + app tools); DeepSeek Harness (bundled; coding tools, shell, files, subagents, plans, goals, background jobs, context compaction, checkpoints — runs Stitch's text models through a local bridge and gets every app tool over MCP as mcp__stitch__*); Hermes Agent (optional, if installed). Settings → Agents switches harnesses on / off, starts or stops them and "Carry on interrupted tasks" (agents.resume). Harness tool calls that need permission show a card the user answers (or Stitch answers in Approve for me / Full access).
+
+Long tasks: a harness turn has no step or time limit; it keeps running when the chat or the window closes, keeps working on its own between turns (goal rounds, background jobs, subagents — "Working on its own"), and a task Stitch's quitting interrupted carries on at the next start (twice at most, else the chat notes where it stopped). Stop in the progress strip, the chat's stop button or chat {action:"stop"} ends it.
+
+Subagents: spawn_subagents splits a job into helpers, each with a self-contained task, optional instructions, tool areas, model and workspace (no subagents of subagents). They run in parallel or in sequence under a memory plan: they share the loaded model through its parallel slots (llama.cpp / LM Studio), another model loads only when it fits next to the voice engine, ComfyUI and what is loaded (else a hosted model the user set up, else the chat's model); the user's own LM Studio / Ollama models are never unloaded, and what a batch loaded is let go after. Settings → Agents → Subagents at once (agents.subagents.maxParallel, 0 = auto). The chat shows a card per batch (each subagent's status, model, steps, time, report, Cancel; "2 running, 1 waiting for memory"). Typed chats wait for the reports; voice chat and harness agents get them as a note in the chat. manage_subagents lists, waits for, or cancels them; cancelling the turn cancels its subagents. DeepSeek Harness agents also have their own subagent tools (subagent, subagent_fork, workflow): they run inside dsh with its shell, file and web tools (not Stitch's — dsh gives Stitch's MCP tools to the session only), sandboxed by the chat's approval mode (full access = unsandboxed; they never ask, so what needs more is refused). A harness agent uses spawn_subagents for parallel app work.
+
+Workspaces are folders (new ones under Documents\\Stitch Workspaces, or an existing folder) with sessions (chats working there) and a file browser. Listed on the Agents page and at the top of the chats list (dock → chats, phone drawer): "Workspaces" with search, sort / filter / view and new-or-add buttons; each workspace row folds open to "New session" (the start page with that folder chosen) and its sessions, newest first. A workspace's menu: open, new session, Explorer / VS Code, rename, use for new chats (settings agents.workspace), remove from Stitch (the folder stays), move the folder to the Recycle Bin (only on the user's explicit request). Tools: workspace (list, sessions, new_session, set_default, files, rename, add_folder, remove, trash_folder), create_workspace, delegate_task (hand a task to another agent in its own chat), create_agent / manage_agent.`
+  },
+  {
+    id: 'generate',
+    title: 'Generate page',
+    summary: 'Images, video, audio and the Voice studio by hand, with every parameter',
+    see: ['comfyui', 'models', 'jobs'],
+    body: `Generate (/generate/image|video|audio|voice) is the manual studio. Pick a model (recipe), write a prompt, set parameters and render; the feed shows this page's renders (other features' renders live in the job tray). Image recipes share A1111-style sections: sampling (sampler, scheduler, steps, CFG, seed with lock / reuse / dice, variation seed), size (exact width × height or aspect × quality, batch), Hires. fix (latent / pixel / upscale-model second pass), SDXL refiner, CLIP skip, VAE, LoRAs, and img2img (init image, denoise, resize mode, an inpaint mask painted on the picture). Enhance rewrites the prompt with a text model. Video recipes take a first frame (animate a picture) and sound guides; audio covers music and sound effects; the Voice tab speaks, designs and clones voices.
+
+Agents: generate_image / edit_image / generate_video / animate_image cover the common cases; recipe_params + generate_with_recipe reach every parameter of any recipe (installed skill workflows too).`
+  },
+  {
+    id: 'comfyui',
+    title: 'ComfyUI, recipes and the job queue',
+    summary: 'How renders run: recipes, instances per GPU, linked PCs, waiting, outputs',
+    see: ['jobs', 'gpus', 'computers', 'models'],
+    body: `Every picture, clip and song is a ComfyUI workflow built from a recipe (built-in, or a skill's imported workflow). Recipes list the model files they need; a recipe is available when a ComfyUI that would take the job has them (Install missing models fetches them). ComfyUI usually comes from Stability Matrix; Stitch can run its own ComfyUI per GPU (ports 8190+, Settings → GPUs, "Start with Stitch") and use linked PCs' GPUs as extra instances.
+
+The job queue (main process) routes each job to an instance that has the files, uploads inputs, follows progress (the step ComfyUI runs, e.g. "Hires. fix") and says why a job waits: no ComfyUI online, all busy, or missing models on a linked PC (fix: copy / download there, or run on this PC). Jobs survive closing the page; chained renders (a repaint or edit of the first picture) run as one chain. Results go into Stitch's library; ComfyUI's own copies are removed (renders never stay in Stability Matrix's Images). Seeds are recorded on each asset.`
+  },
+  {
+    id: 'jobs',
+    title: 'Renders in progress',
+    summary: 'The job tray, statuses, cancelling, waiting reasons',
+    see: ['comfyui'],
+    body: `The job tray (dock) lists every render: queued, running (with the step and progress), waiting (and why), done, failed. Cancel stops one; Clear finished tidies the list. A job waiting for models on a linked PC offers Install there / Run on this PC. Agents: list_jobs, wait_for_jobs (when the next step needs the result), cancel_jobs, clear_finished_jobs. Renders started by a chat show in that chat; story stills attach to their turn; character sheets fill their slots — even when the page is closed.`
+  },
+  {
+    id: 'models',
+    title: 'Models page',
+    summary: 'Installed models, Civitai, Hugging Face text models, storage',
+    see: ['comfyui', 'text-models', 'text-engine'],
+    body: `Models (/models) has tabs: Installed (checkpoints, LoRAs, diffusion models, VAEs, upscalers… found in the model folders; identify on Civitai, move to the Recycle Bin), Civitai (search and download; NSFW hidden by default — Settings civitai.hideNsfw; the user's Civitai key is entered by them), Text models (Hugging Face GGUF browser: search, staff picks, quant recommendations by fit on this PC, download into LM Studio's folder or Stitch's), Manage & storage (inventory, folders, what each feature needs). Model folders: Stability Matrix's / ComfyUI's, Settings → Models & storage (modelsDir, extraModelDirs). Downloads run in the background with resume. With linked PCs, "Install on" copies or downloads models to a node.`
+  },
+  {
+    id: 'text-models',
+    title: 'Text models and connectors',
+    summary: 'Where text models come from, defaults, LM Studio loading, thinking',
+    see: ['text-engine', 'connectors'],
+    body: `Text models come from connectors (/connectors): LM Studio, Ollama, Stitch's llama.cpp engine (every local GGUF), OpenAI-compatible servers, OpenAI, Anthropic, OpenRouter, Gemini. The default model (Settings → General, or set_chat_model target default) is used by new chats, stories and prompt writing; each chat and each story can pick its own. LM Studio models are loaded on demand with the context the story or chat asks for (Stitch reloads only that model; instances Stitch loaded are its own). Samplers (temperature, top-p, min-p, repetition…) live in a story's model settings. Thinking models keep their reasoning separate from the reply. Vision models can look at pictures (look_at_screen, view_asset).`
+  },
+  {
+    id: 'connectors',
+    title: 'Connectors',
+    summary: 'Text, ComfyUI and voice services Stitch talks to',
+    see: ['text-models', 'comfyui', 'voice'],
+    body: `Connectors (/connectors) are the services: text (LM Studio, Ollama, llama.cpp, OpenAI-compatible, cloud), ComfyUI instances (URL, which jobs they take, Stitch-managed per GPU, linked PCs) and voice (Stitch Voice local engine, ElevenLabs…). Each can be switched on / off (set_connector_enabled), tested, edited or deleted. API keys are typed by the user and stored encrypted; agents never see or enter them.`
+  },
+  {
+    id: 'text-engine',
+    title: "Stitch's llama.cpp text engine",
+    summary: 'Running GGUF models with llama.cpp: builds, GPUs, loading, limits',
+    see: ['text-models', 'gpus', 'computers'],
+    body: `Settings → Text engine runs llama.cpp itself (official Windows builds: CUDA 13 / 12, Vulkan or CPU; updates are tried before they're kept). Every local GGUF (Stitch's models folder, the models home, LM Studio's folders) is a model of the "llamacpp" connector. It loads just in time (one model at a time; a bigger context reloads), unloads after idle minutes, and can spread a model over GPUs: auto (one GPU if it fits, else this PC's GPUs, linked PCs last), priority, even, tensor, manual — llama.cpp fits the rest into RAM. The guardrail (strict / balanced / relaxed / off) refuses loads that would starve RAM. Vision GGUFs use an mmproj file next to them. Agents: text_engine (status / load / unload / logs), update_settings llama.*.`
+  },
+  {
+    id: 'voice',
+    title: 'Voices and the voice engine',
+    summary: 'Speaking lines, designing and cloning voices, the local engine',
+    see: ['voice-chat', 'characters'],
+    body: `The local voice engine (installed on request with uv into Stitch's folder) runs Qwen3-TTS (voice design from a description, cloning from a clip, expressive speech), Kokoro and Pocket TTS (fast ready-made voices). Cloud voices (ElevenLabs…) work through connectors. The Voice studio (/generate/voice) speaks lines, designs and clones voices; saved voices can be given to characters (a character's voice sample is also the reference for clips with dialogue). Narration in stories reads with the narrator's voice and each speaker's own. The engine starts when needed, unloads idle models, can run on another GPU or a linked PC (Settings → GPUs, voice row). Agents: speak, design_voice, clone_voice, list_voices, set_character_voice, voice_engine (status / start / stop / install).`
+  },
+  {
+    id: 'stories',
+    title: 'Stories',
+    summary: 'Scenarios, playing, turns, plot, cards, scripts, who the player is',
+    see: ['story-media', 'characters', 'chub'],
+    body: `A scenario is a story template (opening, plot, story cards, scripts, cover); playing one makes a story (adventure) with its own turns. Stories home lists both; New story offers templates, Generate with AI, the Scenario Composer (write a scenario with AI in conversation) and Chub.ai cards.
+
+Playing (/play/<id>): each turn is Do (an action), Say (a line), Story (narration you write) or Continue; Retry rewrites the last reply (versions can be switched), Undo / Redo, edit or delete any turn. Who the player is: yourself (the profile persona), one of your characters, or the story's hero. The side panel holds Plot (AI instructions, Plot Essentials, Author's Note, Story Summary), Story cards (characters, places, lore; cast members follow their character), Memories, Details (title, tags, NSFW tag), the story model and samplers, Scenes (auto See / Animate, image / video model, bubbles, panels, continuity), Narration (voice, auto narrate, a voice for everyone), Scripts (AI Dungeon-compatible JavaScript hooks) and appearance. Covers: Paint from story or the cover studio.
+
+Agents: create_story, start_story, story_turn, story_media, add/update_story_card, edit_story_turn, update_story (plot, details, settings), story_cast, story_cover, set_story_nsfw, open_story, delete_story.`
+  },
+  {
+    id: 'story-media',
+    title: 'Story pictures, clips and narration',
+    summary: 'See / Animate / Narrate, the scene director, consistency, bubbles, panels',
+    see: ['stories', 'characters', 'automation'],
+    body: `See paints a still of the turn, Animate makes a clip, Narrate reads it aloud — by hand or after every turn (Scenes / Narration settings). A scene director (the story model, one JSON call) plans place, time, light, camera, who is where and the moment itself; prompts are written for the model that really renders. Consistency: a still in the same place grows from the previous one (img2img or an edit model), and characters are repainted from their sheet references (the player from the profile avatar). Speech / thought bubbles are lettered by Stitch on top (never by the model), placed away from faces; long exchanges split into up to three panels. Clips speak the shot's lines in each character's voice (voice guide), can continue from the previous clip's last frame, and get a reference clip. Narration is full cast: the narrator reads the telling, each quote is read by whoever says it; characters without a voice get a stand-in voice that stays theirs. Send to Studio turns a story's media into a video timeline. All of it runs under one automation plan per story.`
+  },
+  {
+    id: 'characters',
+    title: 'Characters',
+    summary: 'Profiles, portraits, sheets, voices, Character Studio, story characters',
+    see: ['voice', 'stories'],
+    body: `Characters (/characters) are reusable people: name, description, appearance, personality, tags, a portrait, a character sheet (angles rendered with an edit model from the portrait — the references that keep them consistent everywhere), a voice and a voice sample. Lock a character to stop accidental changes. New from photo builds one from a picture; Character Studio (/characters/studio) is a node canvas (Idea → Portrait → Edit → Sheet → Character, LoRAs, models) whose workflows run as a whole or per node. Characters → Generations groups renders by character. Stories can make characters from their own cards ("From <story>"). Agents: list/get/create/update_character, generate_character_portrait, generate_character_sheet, make_character_voice, run_character_workflow, delete_character.`
+  },
+  {
+    id: 'studio',
+    title: 'Video Studio (editor)',
+    summary: 'Timelines, tracks, clips, titles, extend, export',
+    see: ['assets', 'story-media'],
+    body: `Studio (/studio) lists video timelines; /studio/<id> is the editor: a timeline with video, audio and title tracks, monitors, an Inspector (clip timing, volume, fades, titles, resolution / fps), the assets panel (library stacked by where media came from — a story's stills, a character's clips, a song's artwork; drag onto the timeline) and a generate space that renders straight into the project. Edit: split at the playhead, ripple delete, duplicate, trim, move between tracks, mute / hide / lock tracks, undo / redo. Extend continues a clip from its last frame (or an earlier one) with characters' voices, lines, music and references. Export renders an MP4 into the library (ffmpeg). Agents: list_timelines, get_timeline, create_timeline, timeline_edit (add / move / trim / split / remove / title / tracks / undo), export_timeline; Extend and fine drags through ui_snapshot / ui_act.`
+  },
+  {
+    id: 'music',
+    title: 'Music studio',
+    summary: 'Making songs, models, song actions, library, playlists, player',
+    see: ['daw', 'voice'],
+    body: `Music studio (/studio/music): Create has Simple (describe a song), Advanced (lyrics, style, title, instrumental, model, variations) and Sounds (effects and loops). Models: ACE-Step 1.5 (also audio-to-audio: covers, remix, remaster, extend, replace a section), MiniMax Music, YuE2 (melody covers), Stable Audio (sounds). Auto picks per request. Every song gets Artwork (its picture); "Cover" always means re-performing a song. + Voice converts the vocals to a saved singing voice after the render.
+
+Song actions (song menu: Remix ▸ / Edit ▸ / Manage ▸): cover, remix, remaster, extend, replace section, add vocals / instrumental, mashup, sample, stems (vocals, drums, bass…), MIDI, crop / fade / speed / pitch, artwork, download (mp3 / wav / flac / mp4 video), send to a video timeline, open in the DAW. Library: Songs, Playlists (+ Liked), Workspaces, Studio Projects, Voices, Lyrics, Styles, Artwork, History, Trash. The player has a queue, shuffle, repeat and song radio. Agents: compose_song, generate_audio, list_songs, get_song, song_action, play_song, player, like_song, rename_song, delete_songs, restore_songs, playlist, music_workspace, add_to_playlist, daw.`
+  },
+  {
+    id: 'daw',
+    title: 'DAW (music projects)',
+    summary: 'Multitrack projects: tracks, clips, effects, instruments, recording, export',
+    see: ['music'],
+    body: `/studio/music/project/<id> is a DAW laid out like Suno Studio: audio and MIDI tracks (synth, keys, bass, drum kit, sampler), clips with gain / fades / warp, 17 effects plus AI-made plugins, automation lanes, takes, recording from the mic, loop, metronome, tempo and time signature, undo / redo and saved versions. "Get stems" splits a song into tracks. Export renders the mix (or a range, or stems) to a file or back into the library as a song. Its Studio Agent edits the project in place. Agents: daw { project, tool, args } runs the same tools (get_project, add_track, update_track, add_effect, move_clip, split_clip, add_midi_clip, set_tempo, transport, undo…) — it opens the project first; anything else via ui_snapshot / ui_act.`
+  },
+  {
+    id: 'assets',
+    title: 'Assets (library)',
+    summary: 'Every picture, clip and sound; stacks; deleting; importing',
+    see: ['projects', 'studio'],
+    body: `Assets (/assets) is the library: everything rendered, recorded, imported or exported, stored as files in the library folder (Settings → Models & storage, libraryDir). It stacks media by where it came from (a story's stills / clips / voices, a character's pictures, song artwork, a timeline's exports, a chat's renders; manual Generate work stays loose); search matches names and prompts. Select several to delete, add to a project or start a "New cut" timeline. Deleting something still in use (a character's portrait, a cover, a profile avatar) only hides it from the library; "delete files" moves files to the Recycle Bin. Agents: search_library, get_asset, view_asset (vision), open_asset, rename_asset, delete_assets, import_files.`
+  },
+  {
+    id: 'projects',
+    title: 'Projects',
+    summary: 'Grouping work with a shared style and cast',
+    see: ['assets', 'chat'],
+    body: `Projects (/projects) group work: a name, a style note every chat in the project respects, a cast of characters and the assets added to it. New chats and timelines can belong to a project. Agents: project (list / create / update / add assets / delete).`
+  },
+  {
+    id: 'skills',
+    title: 'Skills (plugins)',
+    summary: 'What skills add, permissions, installing',
+    see: ['chat', 'generate'],
+    body: `Skills (/skills) are plugins in the Agent Skills format (a folder with SKILL.md, optional tools as sandboxed JavaScript and ComfyUI workflows). A skill works in areas (chat, stories, composer, characters, generate, studio) and asks for capabilities (text model, web, generating, reading / writing collections, fetching hosts); switching it on approves them (high-risk ones are asked about). Install from a folder, .zip, pasted SKILL.md, a link or GitHub; edit or write your own in the skill editor; ComfyUI workflows import as Generate recipes. Web search is a built-in skill (bundled SearXNG). Agents: list_skills, set_skill_enabled; installing goes through Skills → Import (the user reviews permissions).`
+  },
+  {
+    id: 'automation',
+    title: 'Automation planner and GPU memory',
+    summary: 'How "create with AI" picks and places models; freeing GPU memory',
+    see: ['gpus', 'text-engine'],
+    body: `Actions that need several models (make a character: text → portrait → sheet → voice; story stills and clips; covers; chat renders) start a flow: the planner reads every GPU (this PC's and linked PCs'), what holds memory (llama.cpp, the voice engine, each ComfyUI, LM Studio / Ollama models) and picks models by intent (anime → Anima / Illustrious, photo → Krea, lettering → Qwen Image, references → Qwen Edit). It costs each placement: free idle holders first, ask before unloading the user's own LM Studio / Ollama models (unless allowed), else take turns (text first, then pictures) or run partly from RAM. Settings → Automations sets the hardware per kind, make room, unload without asking, prefer loaded models, show the plan first, and music planning. Settings → GPUs → Free GPU memory lists holders and unloads them without killing anything (free_gpu_memory; always ask first — it may unload the user's own models).`
+  },
+  {
+    id: 'gpus',
+    title: 'GPUs',
+    summary: 'Which GPU runs what, Stitch-managed ComfyUI, freeing memory',
+    see: ['automation', 'computers', 'comfyui'],
+    body: `Settings → GPUs: which GPUs Stitch may use, which one runs image / video / audio / voice work ('auto', a GPU index, or a linked PC's GPU), whether Stitch runs its own ComfyUI per GPU ("managed"; start / stop / logs per instance, start with Stitch), and Free GPU memory at the top. Changes apply at once (ComfyUI may restart). Agents: system_status (GPUs, holders, instances), update_settings gpu.*, comfyui (start / stop / logs), free_gpu_memory.`
+  },
+  {
+    id: 'computers',
+    title: 'Linked PCs (computers)',
+    summary: 'Borrowing other PCs’ GPUs, models and voice on nodes',
+    see: ['gpus', 'text-engine'],
+    body: `Settings → Computers links Stitch PCs: the PC you work on is the main; a PC set to node lends its GPUs. Linking needs a 6-digit code shown on the node — the user types it (agents never do). Linked GPUs join the pool: ComfyUI jobs run there through a tunnel, llama.cpp spreads layers over them (RPC), the voice engine can run there. The main manages the node's model files: copy from this PC, download there, remove; transfers resume. A job whose models aren't on the node waits with Install there / Run on this PC. Unlinking or revoking is the user's call.`
+  },
+  {
+    id: 'phone',
+    title: 'Phone app and remote',
+    summary: 'The Android app, pairing, access from anywhere, offline mode',
+    see: ['settings'],
+    body: `The Android app reuses Stitch's pages over a link to the PC (Settings → Phone: turn the remote on, port 47847, pair with a QR code + 6-digit code — pairing and revoking are done by the user). Access from anywhere: Cloudflare quick tunnel, Tailscale Funnel or a custom URL. Without the internet, phones find the PC on the LAN (UDP beacon) or join the PC's own Wi-Fi (direct Wi-Fi: off / auto / on). When the PC is away the phone runs an offline copy with its on-device model and voice; Chub, PC-only tools and renders wait for the PC. Harness agent turns always run on the PC.`
+  },
+  {
+    id: 'chub',
+    title: 'Chub.ai',
+    summary: 'Browsing and importing character cards, lorebooks and presets',
+    see: ['stories', 'characters'],
+    body: `Chub.ai (Stories → Chub, Characters → Chub) browses character cards, lorebooks and presets with tags and filters; NSFW is off unless the user turns it on (Settings → Chub.ai; their account setting also applies). Import a card as a new story (greetings become the opening or its choices), as a character, or into an existing story (cast + lorebook as story cards); presets become story model settings. Local card files (PNG / JSON / CharX, SillyTavern lorebooks and chats) import the same way. Sign-in (OAuth or a pasted key) is done by the user. Agents: chub_search, chub_import.`
+  },
+  {
+    id: 'appearance',
+    title: 'Appearance and wallpapers',
+    summary: 'Accent colours, backgrounds, Wallpaper Engine, glass, button opacity',
+    see: ['settings'],
+    body: `Settings → Appearance: background (the Sunset gradient, plain, a picture or video, or a Wallpaper Engine wallpaper — scenes are drawn live, web wallpapers run sandboxed, audio-reactive ones can hear Stitch's own sound), dim and blur, accent colours (picked, or taken from the background), panel glass opacity and frost, button opacity. Wallpaper Engine: My wallpapers (installed) and Discover (Steam Workshop search; "download" opens it in the Steam client). Agents: set_theme, wallpaper (list / apply).`
+  },
+  {
+    id: 'updates',
+    title: 'Updates',
+    summary: 'Update channels, downloading and restarting',
+    see: ['settings'],
+    body: `Settings → Updates: Stitch checks for new versions, downloads in the background (auto-download setting) and asks to restart; it always jumps straight to the newest release. Channel: Stable (public releases) or Dev (the user's private builds, signed in by the user). The phone app offers new APKs in a banner. Agents: updates (status / check / download / install — install restarts Stitch, so ask first).`
+  },
+  {
+    id: 'ui-control',
+    title: 'Operating the screen',
+    summary: 'ui_snapshot and ui_act: doing anything a person can do on screen',
+    see: ['navigation'],
+    body: `When no dedicated tool fits, operate the screen like a person. ui_snapshot lists the controls on screen with refs (e12), labels, values and states, grouped by dialog / menu and section; query and within narrow it; text: true adds the words on screen; look_at_screen (vision models) shows a picture. ui_act does one step or several: click, type (replaces; append adds; submit presses Enter), select (a select's or menu's option by label), check / uncheck / toggle, set_value (sliders), press (Escape closes menus and dialogs), scroll, hover (tooltips), drag. It answers with what changed (opened dialogs and their controls, new page, changed values, notices). Refs stay valid while the control lives; after a page change take a new snapshot.
+
+Rules: dedicated tools first. Never into passwords, keys, tokens, sign-in or pairing — the user does those. Approval cards and harness permission prompts are the user's. Delete / remove / reset / stop controls need the user's yes (confirm: true); renders in ask-first chats need approved: true.`
+  },
+  {
+    id: 'tasks',
+    title: 'Common tasks',
+    summary: 'Step-by-step recipes for frequent requests',
+    see: ['ui-control'],
+    body: `Make a character and use them in a story: create_character (look + personality) → generate_character_portrait → generate_character_sheet → make_character_voice → create_story or start_story with them in the cast (story_cast add).
+Play a story for the user: start_story (scenario or idea) → story_turn (do / say / story / continue) → story_media (see / animate / narrate) → open_story to show it.
+Picture → clip → video: generate_image → animate_image (or generate_video) → create_timeline with the clips → export_timeline.
+Song with artwork and a video: compose_song (wait) → song_action share_video, or song_action send_to_timeline.
+Change the look of Stitch: set_theme (accent, background, glass, buttons); wallpapers: wallpaper list / apply.
+Switch models: list_text_models → set_chat_model (chat or default); image models: list_image_models; install what a recipe needs: Models page (install_models asks first).
+Free GPU memory before a big job: system_status → free_gpu_memory (ask first).
+Something on a page without a tool: navigate → ui_snapshot → ui_act.
+Code in a project folder: workspace list (or create_workspace / add_folder) → workspace new_session with the task as message (or delegate_task) → the user follows it in that session; workspace set_default makes new chats work there.
+Where is a setting: get_settings (all sections with meanings) or app_guide topic settings.`
+  },
+  {
+    id: 'troubleshooting',
+    title: 'Troubleshooting',
+    summary: 'Common problems and what to do',
+    see: ['comfyui', 'jobs', 'text-models'],
+    body: `Render waits "no ComfyUI": Settings → GPUs → start the managed ComfyUI (or check the ComfyUI connector); comfyui start. Waits for models: Install missing models on the recipe, or on a linked PC: install there / run here. Recipe not available: its model files aren't installed (Models → Manage shows what each feature needs). Out of memory / very slow: free_gpu_memory, smaller model, lower resolution or context; Settings → Automations make room. Text model doesn't answer: list_text_models refresh; LM Studio / Ollama must be running; llama.cpp: text_engine status / logs. Voice engine missing: voice_engine install (downloads) or pick a cloud voice. Voice chat silent: Settings → Sound (microphone / speaker). Phone can't connect: Settings → Phone (remote on, same network / Tailscale / anywhere, direct Wi-Fi). Web search off: Skills → Web search. Logs: comfyui logs, text_engine logs.`
+  }
+]
+
+const TOPIC_BY_ID = new Map(MANUAL.map((t) => [t.id, t]))
+
+export function manualTopic(id: string, extra: ManualTopic[] = []): ManualTopic | undefined {
+  const k = id.trim().toLowerCase().replace(/[\s_]+/g, '-')
+  return TOPIC_BY_ID.get(k) ?? extra.find((t) => t.id === k) ?? [...MANUAL, ...extra].find((t) => t.title.toLowerCase() === id.trim().toLowerCase())
+}
+
+/** Paragraphs that match the words, best first (topic + the paragraph). */
+export function searchManual(query: string, topics: ManualTopic[], limit = 5): { topic: string; title: string; text: string; score: number }[] {
+  const words = query
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}.]+/u)
+    .filter((w) => w.length > 1 && !STOP.has(w))
+  if (!words.length) return []
+  const hits: { topic: string; title: string; text: string; score: number }[] = []
+  for (const t of topics) {
+    const head = `${t.title} ${t.summary}`.toLowerCase()
+    for (const para of t.body.split(/\n+/)) {
+      const p = para.toLowerCase()
+      let score = 0
+      for (const w of words) {
+        if (p.includes(w)) score += 2 + (p.split(w).length - 2) * 0.25
+        if (head.includes(w)) score += 1.5
+      }
+      if (score > 0) hits.push({ topic: t.id, title: t.title, text: para.length > 900 ? `${para.slice(0, 899)}…` : para, score })
+    }
+  }
+  return hits.sort((a, b) => b.score - a.score).slice(0, limit)
+}
+
+const STOP = new Set(['the', 'and', 'for', 'how', 'what', 'where', 'can', 'does', 'with', 'this', 'that', 'into', 'from', 'are', 'you', 'its', 'set', 'get', 'use', 'make', 'do', 'to', 'of', 'in', 'on', 'is', 'it', 'my', 'me', 'a', 'an', 'i'])
+
+/**
+ * The short map every agent prompt carries: the areas, what runs underneath and how to learn more. `voice` is the
+ * spoken version (shorter); `prefix` names the tools as the agent sees them (harnesses: mcp__stitch__).
+ */
+export function appMap(
+  opts: {
+    voice?: boolean
+    prefix?: string
+    /** The agent has the app group (app_guide, ui_*); default yes. */
+    tools?: boolean
+    /** Leave out the "learn more / operate the screen" line (the caller says it already). */
+    pointer?: boolean
+  } = {}
+): string {
+  const p = opts.prefix ?? ''
+  const tools = opts.tools !== false
+  if (opts.voice) {
+    return `Stitch's areas: Chat, Stories, Characters, Generate, Studio (video + music + DAW), Assets, Projects, Agents, Models, Skills, Connectors, Settings.${tools ? ` ${p}app_guide explains any part; dedicated tools first, else ${p}ui_snapshot + ${p}ui_act operate whatever is on screen.` : ''}`
+  }
+  if (!tools) return 'Stitch’s pages: Chat, Stories, Characters, Generate, Studio (video editor, music studio, DAW), Assets, Projects, Agents, Models, Skills, Connectors, Settings.'
+  return [
+    'Stitch map — pages: Chat (/), Stories (scenarios, playing /play/<id>, Composer, Chub.ai), Characters (+ Character Studio node workflows), Generate (image / video / audio / Voice studio), Studio (video editor) and Music studio (Create, library, player, DAW), Assets (library), Projects, Agents (agents, workspaces), Models (installed, Civitai, GGUF text models), Skills, Connectors, Settings (General, Appearance, Sound, GPUs, Computers, Text engine, Agents, Automations, Models & storage, Chub.ai, Phone, Updates).',
+    'Underneath: ComfyUI renders everything visual and musical through recipes and a job queue (Stitch-managed instances per GPU, linked PCs); a local voice engine (Qwen3-TTS, Kokoro, Pocket TTS); text connectors (LM Studio, Ollama, the llama.cpp engine, cloud APIs); an automation planner that places models on GPUs for multi-model actions.',
+    opts.pointer === false
+      ? ''
+      : `Learn more with ${p}app_guide (a topic, or search: "how do panels work", "where is the GPU layout"). Use dedicated tools first; for anything else ${p}ui_snapshot lists the controls on screen and ${p}ui_act clicks / types / chooses / toggles them by ref.`
+  ]
+    .filter(Boolean)
+    .join('\n')
+}

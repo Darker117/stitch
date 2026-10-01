@@ -71,7 +71,8 @@ export function SignInDialog({ open, onClose }: { open: boolean; onClose: () => 
       description="Browsing and importing work without an account. Signing in adds uploads, favourites, your own items and chats."
       width={460}
     >
-      <div className="flex flex-col gap-4 p-5 max-md:p-4">
+      {/* data-agent-block: signing in is the user's — agents operating the screen (ui_act) stay out. */}
+      <div data-agent-block="credentials" className="flex flex-col gap-4 p-5 max-md:p-4">
         <AnimatePresence mode="wait" initial={false}>
           {waiting ? (
             <motion.div key="waiting" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.25, ease }} className="flex flex-col items-center gap-3 py-4 text-center">

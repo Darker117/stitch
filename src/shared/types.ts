@@ -137,6 +137,12 @@ export interface AppSettings {
     dsh?: { enabled?: boolean; autoStart?: boolean }
     /** Hermes Agent (when installed). */
     hermes?: { enabled?: boolean }
+    /** Workspace new chats work in (the composer’s "Choose project" default); unset or "" = none. */
+    workspace?: ID
+    /** Harness turns Stitch closing (or a crash) interrupted carry on by themselves after the next start (default on). */
+    resume?: boolean
+    /** Subagents of Stitch’s own loop (`spawn_subagents`): at most this many at once; 0 / unset = auto (by memory, `@shared/subagents`). */
+    subagents?: { maxParallel?: number }
   }
   /** Stitch-managed llama.cpp text engine (Settings → Text engine). */
   llama: {
@@ -801,7 +807,30 @@ export interface ShotLine {
   end?: number
 }
 
-export interface ShotSubject {
+/**
+ * How someone's body is in a moment (`features/stories/engine/poses.ts`): the passage's own verbs win over the
+ * director's reading, and what lasts (sitting, kneeling, a sword in hand, a bandaged arm) carries into later shots.
+ */
+export interface ShotPose {
+  /** Body posture as the story tells it ("bent forward over the table, both hands flat on the map", "mid-jump, knees tucked"). */
+  pose?: string
+  /** Posture keys read from it (`poses.ts` lexicon: sitting, kneeling, bent, jumping…) — what carries over and what conflicts. */
+  posture?: string[]
+  /** What they do in this moment ("traces the route with a finger"). */
+  action?: string
+  /** For a clip starting on this frame: how they move over it, in order ("straightens up, then turns to Kael"). */
+  motion?: string
+  hands?: string
+  gaze?: string
+  /** Things in their hands now (kept until the story puts them down). */
+  holding?: string[]
+  /** Lasting visible condition: wounds, bandages, torn / wet / changed clothes. */
+  state?: string[]
+  /** The pose as Danbooru tags (tag models): bent over, jumping, kneeling, holding sword… */
+  poseTags?: string[]
+}
+
+export interface ShotSubject extends ShotPose {
   name: string
   characterId?: ID
   player?: boolean
@@ -810,11 +839,20 @@ export interface ShotSubject {
   facing: string
   /** Sheet angle whose reference matches how they appear. */
   angle: ShotAngle
-  action?: string
   expression?: string
   /** Visible looks (words / Danbooru tags) for people without a reference sheet. */
   look?: string
   tags?: string[]
+}
+
+/** Where someone was and how, as the story last showed or told it (`StoryScene.people`). */
+export interface ScenePerson extends Pick<ShotPose, 'pose' | 'posture' | 'holding' | 'state'> {
+  name: string
+  characterId?: ID
+  player?: boolean
+  /** The place their pose belongs to: a posture carries only while the story stays there. */
+  placeId?: string
+  at: number
 }
 
 export interface StoryShot {
@@ -834,6 +872,10 @@ export interface StoryShot {
   /** Danbooru tags for the action and the props (tag models). */
   momentTags?: string[]
   subjects: ShotSubject[]
+  /** People the passage moves who aren't in frame (sits down off screen): their pose carries into later shots. */
+  offscreen?: (Pick<ShotSubject, 'name' | 'characterId' | 'player'> & Pick<ShotPose, 'pose' | 'posture' | 'holding' | 'state'>)[]
+  /** The passage jumps ahead in time ("the next morning"): postures and things in hand don't carry over it. */
+  jump?: boolean
   lines: ShotLine[]
   sound?: string
   mood?: string
@@ -859,6 +901,8 @@ export interface StoryScene {
   lighting?: string
   weather?: string
   places: StoryPlace[]
+  /** Each person's last pose, what they hold and their condition, by name (lower case) — carried into the next shot. */
+  people?: Record<string, ScenePerson>
 }
 
 export type SafetyLevel = 'safe' | 'moderate' | 'mature'
@@ -1041,6 +1085,8 @@ export interface ChatMessage {
   thinkingMs?: number
   /** Said in voice chat (`lib/voice-chat`); `interrupted`: the reply was cut off there by the user talking. */
   voice?: { interrupted?: boolean }
+  /** A note from Stitch itself, not the user (subagents finished…): shown as a small card; the model reads it as context. */
+  note?: true
   /** An agent's plan as it stood when this reply was written. */
   plan?: import('./agents').AgentPlanEntry[]
   /** Tool results: pictures it returned for vision models (screen, asset frames), as file paths. */
@@ -1058,6 +1104,10 @@ export interface Chat {
   llm?: { connectorId: ID; model: string }
   /** Run by an agent (unset = Stitch's own agent with `llm`). */
   agent?: import('./agents').ChatAgent
+  /** How the agent's actions are approved in this chat (the composer's approval pill); unset = the agent's own setting. */
+  approvals?: import('./approvals').ApprovalMode
+  /** Skills switched on (true) or off (false) for this chat only; unset = the skill's own setting. */
+  skills?: Record<ID, boolean>
 }
 
 /** Where a skill works (`@shared/skills` SKILL_AREAS). */

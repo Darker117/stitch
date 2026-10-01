@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { Bot, BrainCircuit, Cpu, FolderCog, Globe, Info, Network, Palette, SlidersHorizontal, Smartphone, Sparkles, Volume2, Workflow } from 'lucide-react'
 import type { DetectResult } from '@shared/ipc'
 import { invoke } from '@/lib/api'
+import { LiquidGroup } from '@/components/ui/liquid'
 import { cn } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
@@ -223,11 +224,23 @@ export function SettingsPage(): React.JSX.Element {
     <Page scroll={false} className="flex max-md:flex-col">
       <nav className="w-[220px] shrink-0 border-r border-line p-4 max-md:w-full max-md:border-r-0 max-md:border-b max-md:px-0 max-md:pt-5 max-md:pb-3">
         <div className="display px-2 pb-4 text-[20px] max-md:px-4 max-md:pb-3 max-md:text-[23px]">Settings</div>
-        <div ref={rail} className="max-md:flex max-md:gap-1.5 max-md:overflow-x-auto max-md:px-4 max-md:[scrollbar-width:none]">
+        {/* The current section's highlight travels like a drop down the list (across the pill row on phones). */}
+        <LiquidGroup
+          boxRef={rail}
+          active={tab}
+          axis={compact ? 'x' : 'y'}
+          round={compact ? 999 : 8}
+          surface={compact ? 'bg-[color-mix(in_oklab,var(--accent)_14%,transparent)]' : 'bg-white/[0.07]'}
+          rim={compact ? 'stroke-[color-mix(in_oklab,var(--accent)_45%,transparent)]' : 'stroke-line'}
+          deps={[compact, tabs.length]}
+          className="max-md:flex max-md:gap-1.5 max-md:overflow-x-auto max-md:px-4 max-md:[scrollbar-width:none]"
+        >
           {tabs.map((t) => (
             <button
               key={t.value}
               data-tab={t.value}
+              data-liquid={t.value}
+              aria-current={tab === t.value ? 'page' : undefined}
               onClick={() => setParams({ tab: t.value }, { replace: compact })}
               className={cn(
                 'relative flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13px] font-medium transition-colors',
@@ -235,13 +248,12 @@ export function SettingsPage(): React.JSX.Element {
                 tab === t.value ? 'text-fg max-md:border-transparent' : 'text-fg-2 hover:text-fg max-md:border-line max-md:bg-white/[0.03]'
               )}
             >
-              {tab === t.value && <motion.span layoutId="settings-tab" className="absolute inset-0 rounded-lg border border-line bg-white/[0.07] max-md:rounded-full max-md:border-[color-mix(in_oklab,var(--accent)_45%,transparent)] max-md:bg-[color-mix(in_oklab,var(--accent)_14%,transparent)]" transition={spring} />}
               <span className="relative [&>svg]:size-4">{t.icon}</span>
               <span className="relative">{t.label}</span>
               {t.value === 'updates' && updateReady && <span className="relative ml-auto size-1.5 rounded-full bg-accent shadow-[0_0_8px_var(--accent)]" />}
             </button>
           ))}
-        </div>
+        </LiquidGroup>
         {offline && <p className="mt-3 px-2.5 text-[11.5px] leading-snug text-fg-3 max-md:mt-2.5 max-md:px-4">GPUs, Computers, Text engine, Agents, Automations, Models & storage, Chub.ai and Updates belong to your PC — they’re back when it is.</p>}
       </nav>
       <div className="min-w-0 flex-1 overflow-y-auto max-md:min-h-0">

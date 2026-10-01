@@ -7,9 +7,11 @@ import type { Chat } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { defaultLlm } from '@/lib/llm'
 import { db, loadCollection } from '@/stores/db'
+import { useSettings } from '@/stores/settings'
 import { navigateApp } from '../app-nav'
-import { bool, fail, list, ok, str } from '../helpers'
+import { bool, confirmed, fail, list, ok, str } from '../helpers'
 import type { AppTool } from '../types'
+import { ago } from './media-util'
 
 function findAgent(name: unknown): AgentDef | undefined {
   const n = str(name).toLowerCase().trim()
@@ -150,6 +152,242 @@ export const tools: AppTool[] = [
     async run(args) {
       const w = await invoke('agents:newWorkspace', { name: str(args.name), description: str(args.description) || undefined, agentId: findAgent(args.agent)?.id })
       return ok({ id: w.id, name: w.name, path: w.path })
+    }
+  },
+  {
+    spec: {
+      name: 'manage_agent',
+      group: 'agents',
+      description:
+        'Change one of the user’s agents (name, what it does, instructions, engine, tool areas, default workspace, model), duplicate it, or delete it (asks first; built-in agents can be edited, not deleted; chats that used it go back to Stitch). Letting an agent skip permission prompts is the user’s own choice (Agents page).',
+      parameters: {
+        type: 'object',
+        properties: {
+          agent: { type: 'string', description: 'Agent name or id.' },
+          action: { type: 'string', enum: ['update', 'duplicate', 'delete'] },
+          name: { type: 'string' },
+          description: { type: 'string' },
+          instructions: { type: 'string' },
+          engine: { type: 'string', enum: ['dsh', 'hermes', 'stitch'] },
+          tools: { type: 'array', items: { type: 'string', enum: [...APP_TOOL_GROUPS.map((g) => g.id), 'all', 'none'] } },
+          workspace: { type: 'string', description: 'Default workspace name or id ("" = none).' },
+          model: { type: 'string', description: 'Stitch engine: a text model "connectorId::model" or "" for the chat’s model.' },
+          confirm: { type: 'boolean', description: 'delete: only after the user said yes.' }
+        },
+        required: ['agent', 'action']
+      }
+    },
+    ui: { running: 'Changing an agent', done: 'Changed an agent', icon: UserPlus, detail: 'agent' },
+    async run(args, ctx) {
+      await Promise.all([loadCollection('agents'), loadCollection('workspaces'), loadCollection('chats')])
+      const a = findAgent(args.agent)
+      if (!a) return fail(`No agent "${str(args.agent)}". list_agents shows them.`)
+      const action = str(args.action)
+      const now = Date.now()
+      if (action === 'duplicate') {
+        const copy: AgentDef = { ...structuredClone(a), id: nanoid(10), name: str(args.name).trim() || `${a.name} copy`, createdAt: now, updatedAt: now }
+        delete copy.builtin
+        await db.put('agents', copy)
+        return ok({ id: copy.id, name: copy.name })
+      }
+      if (action === 'delete') {
+        if (a.builtin) return fail(`${a.name} is built in — it can be changed but not deleted.`)
+        if (!confirmed(args, ctx, 'unsafe')) return { text: JSON.stringify({ ok: false, needsConfirmation: true, error: `Deleting the agent ${a.name} can’t be undone from here (its chats go back to Stitch). Ask the user; call again with confirm: true only after a yes.` }) }
+        const chats = db.all('chats').filter((c) => c.agent?.agentId === a.id)
+        await db.remove('agents', a.id)
+        for (const c of chats) await db.patch('chats', c.id, { agent: { agentId: 'stitch', ...(c.agent?.workspaceId ? { workspaceId: c.agent.workspaceId } : {}) } })
+        return ok({ deleted: a.name, chats_moved_to_stitch: chats.length })
+      }
+      if (action !== 'update') return fail('action is update, duplicate or delete.')
+      const patch: Partial<AgentDef> = { updatedAt: now }
+      if (args.name !== undefined) patch.name = str(args.name).trim() || a.name
+      if (args.description !== undefined) patch.description = str(args.description).trim()
+      if (args.instructions !== undefined) patch.instructions = str(args.instructions).trim()
+      if (args.engine !== undefined && ['dsh', 'hermes', 'stitch'].includes(str(args.engine))) patch.engine = str(args.engine) as AgentEngine
+      if (args.tools !== undefined) {
+        const groups = list(args.tools)
+        patch.appTools = !groups.length || groups.includes('all') ? 'all' : groups.includes('none') ? 'none' : (groups.filter((g) => APP_TOOL_GROUPS.some((x) => x.id === g)) as AppToolGroup[])
+      }
+      if (args.workspace !== undefined) {
+        if (!str(args.workspace)) patch.workspaceId = undefined
+        else {
+          const ws = findWorkspace(args.workspace)
+          if (!ws) return fail(`No workspace "${str(args.workspace)}".`)
+          patch.workspaceId = ws.id
+        }
+      }
+      if (args.model !== undefined) {
+        const m = str(args.model)
+        if (!m) patch.model = undefined
+        else {
+          const [connectorId, ...rest] = m.split('::')
+          if (!rest.length || !db.get('connectors', connectorId)) return fail('model is "connectorId::model" (list_text_models shows them) or "" for the chat’s model.')
+          patch.model = { kind: 'stitch', connectorId, model: rest.join('::') }
+        }
+      }
+      await db.patch('agents', a.id, patch)
+      return ok({ agent: patch.name ?? a.name, changed: Object.keys(patch).filter((k) => k !== 'updatedAt') })
+    }
+  },
+  {
+    spec: {
+      name: 'workspace',
+      group: 'agents',
+      description:
+        'Agent workspaces (project folders): list them (recent first: path, last used, sessions, which one new chats use), a workspace’s sessions (its chats, newest first — continue one with chat {action:"open"}), new_session (the start page with that folder chosen, or with `message` a new chat whose agent starts on it), set_default (the folder new chats work in; "" workspace = none), list its files (one level, a sub-folder with `path`), read a text file, open it in Explorer or VS Code (PC only), rename it, add an existing folder as a new workspace (asks first — agents may then change files there), remove it from Stitch (asks first; the folder stays on disk) or trash_folder (moves the folder itself to the Recycle Bin — only when the user explicitly asked for that, and after their yes).',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['list', 'sessions', 'new_session', 'set_default', 'list_files', 'read_file', 'open', 'rename', 'add_folder', 'remove', 'trash_folder'] },
+          workspace: { type: 'string', description: 'Workspace name or id (not for list / add_folder).' },
+          message: { type: 'string', description: 'new_session: the first message (the agent starts working on it at once).' },
+          agent: { type: 'string', description: 'new_session: agent name or id (default: the workspace’s own).' },
+          open: { type: 'boolean', description: 'new_session with message: show its chat.' },
+          path: { type: 'string', description: 'list_files / read_file / open: a path inside the workspace; add_folder: the folder’s absolute path.' },
+          app: { type: 'string', enum: ['explorer', 'code'], description: 'open: Explorer (default) or VS Code.' },
+          name: { type: 'string', description: 'rename / add_folder: the name.' },
+          confirm: { type: 'boolean', description: 'add_folder / remove / trash_folder: only after the user said yes.' }
+        },
+        required: ['action']
+      }
+    },
+    ui: { running: 'Working in a workspace', done: 'Worked in a workspace', icon: Folders, detail: 'action' },
+    async run(args, ctx) {
+      await Promise.all([loadCollection('workspaces'), loadCollection('agents'), loadCollection('chats')])
+      const action = str(args.action)
+      const chats = db.all('chats')
+      const sessionsOf = (id: string): Chat[] => chats.filter((c) => c.agent?.workspaceId === id).sort((a, b) => b.updatedAt - a.updatedAt)
+      const defaultWs = useSettings.getState().settings?.agents?.workspace
+      if (action === 'list') {
+        const rows = db
+          .all('workspaces')
+          .map((w) => {
+            const ss = sessionsOf(w.id)
+            const used = Math.max(w.openedAt ?? 0, w.updatedAt, ss[0]?.updatedAt ?? 0)
+            return { w, ss, used }
+          })
+          .sort((a, b) => b.used - a.used)
+        return ok({
+          workspaces: rows.map(({ w, ss, used }) => ({
+            id: w.id,
+            name: w.name,
+            path: w.path,
+            last_used: ago(used),
+            sessions: ss.length,
+            agent: db.get('agents', w.agentId ?? 'coder')?.name,
+            ...(defaultWs === w.id ? { new_chats_work_here: true } : {})
+          })),
+          ...(rows.length ? {} : { note: 'No workspaces yet — create_workspace makes one, add_folder adds a folder the user has.' })
+        })
+      }
+      if (action === 'add_folder') {
+        const path = str(args.path).trim()
+        if (!/^([a-zA-Z]:[\\/]|\\\\|\/)/.test(path)) return fail('path must be the folder’s absolute path.')
+        if (!confirmed(args, ctx, 'unsafe')) return { text: JSON.stringify({ ok: false, needsConfirmation: true, error: `Adding ${path} as a workspace lets agents read and change files there. Ask the user; call again with confirm: true after a yes.` }) }
+        const w = await invoke('agents:newWorkspace', { name: str(args.name).trim() || path.split(/[\\/]/).filter(Boolean).pop() || 'Workspace', path })
+        return ok({ id: w.id, name: w.name, path: w.path })
+      }
+      if (action === 'set_default' && !str(args.workspace).trim()) {
+        await useSettings.getState().update({ agents: { workspace: '' } })
+        return ok({ new_chats: 'start without a folder' })
+      }
+      const w = findWorkspace(args.workspace)
+      if (!w) return fail(`No workspace "${str(args.workspace)}". workspace {action:"list"} lists them.`)
+      const rel = str(args.path).trim().replace(/^[\\/]+/, '') || undefined
+      switch (action) {
+        case 'list_files': {
+          const entries = await invoke('agents:files', w.id, rel)
+          return ok({ workspace: w.name, path: rel ?? '.', entries: entries.slice(0, 200).map((e) => `${e.dir ? '[dir] ' : ''}${e.path}${e.size !== undefined && !e.dir ? ` (${e.size} B)` : ''}`), ...(entries.length > 200 ? { more: entries.length - 200 } : {}) })
+        }
+        case 'read_file': {
+          if (!rel) return fail('read_file needs path.')
+          const f = await invoke('agents:readFile', w.id, rel)
+          if (f.binary) return ok({ path: f.path, binary: true, size: f.size })
+          return ok({ path: f.path, text: f.text.slice(0, 12000), ...(f.truncated || f.text.length > 12000 ? { truncated: true } : {}) })
+        }
+        case 'open':
+          await invoke('agents:open', w.id, rel, str(args.app) === 'code' ? 'code' : 'explorer')
+          return ok({ opened: w.name })
+        case 'rename': {
+          const name = str(args.name).trim()
+          if (!name) return fail('rename needs name.')
+          await db.patch('workspaces', w.id, { name, updatedAt: Date.now() })
+          return ok({ renamed: w.name, to: name })
+        }
+        case 'sessions': {
+          const ss = sessionsOf(w.id)
+          return ok({
+            workspace: w.name,
+            sessions: ss.slice(0, 40).map((c) => ({ id: c.id, title: c.title, agent: db.get('agents', c.agent?.agentId ?? 'stitch')?.name, used: ago(c.updatedAt), messages: c.messages.length, ...(c.agent?.run ? { working: true } : {}) })),
+            ...(ss.length > 40 ? { more: ss.length - 40 } : {})
+          })
+        }
+        case 'new_session': {
+          const agent = findAgent(args.agent) ?? db.get('agents', w.agentId ?? 'coder')
+          if (args.agent && !findAgent(args.agent)) return fail(`No agent "${str(args.agent)}". list_agents shows them.`)
+          const text = str(args.message).trim()
+          await db.patch('workspaces', w.id, { openedAt: Date.now() })
+          if (!text) {
+            navigateApp(`/?workspace=${encodeURIComponent(w.id)}${agent ? `&agent=${encodeURIComponent(agent.id)}` : ''}`)
+            return ok({ opened: 'the start page', workspace: w.name, agent: agent?.name, note: 'The session starts with the user’s first message.' })
+          }
+          const now = Date.now()
+          const chat: Chat = {
+            id: nanoid(10),
+            title: 'New session',
+            createdAt: now,
+            updatedAt: now,
+            askBeforeGenerating: false,
+            messages: [],
+            llm: agent?.model?.kind === 'stitch' ? { connectorId: agent.model.connectorId, model: agent.model.model } : (ctx.llm ?? defaultLlm()),
+            agent: { agentId: agent?.id ?? 'coder', workspaceId: w.id }
+          }
+          await db.put('chats', chat)
+          const { send } = await import('@/features/create/runtime')
+          await send(chat.id, text, [])
+          if (bool(args.open)) navigateApp(`/chat/${chat.id}`)
+          return ok({ chat: chat.id, workspace: w.name, agent: agent?.name, note: 'It works in that chat; the user can open it from the workspace’s sessions.' })
+        }
+        case 'set_default':
+          await useSettings.getState().update({ agents: { workspace: w.id } })
+          return ok({ new_chats_work_in: w.name, path: w.path })
+        case 'trash_folder': {
+          // Only ever on the user's explicit request: an explicit yes every time, whatever the approval mode.
+          if (args.confirm !== true)
+            return { text: JSON.stringify({ ok: false, needsConfirmation: true, error: `This moves the folder ${w.path} and everything in it to the Recycle Bin and removes ${w.name} from Stitch (${sessionsOf(w.id).length} sessions stay as chats). Only do it if the user asked to delete the folder itself; ask them to confirm, then call again with confirm: true.` }) }
+          const r = await invoke('agents:trashWorkspace', w.id)
+          return ok({ moved_to_recycle_bin: r.trashed, workspace_removed: w.name })
+        }
+        case 'remove': {
+          if (!confirmed(args, ctx, 'caution')) return { text: JSON.stringify({ ok: false, needsConfirmation: true, error: `Removing ${w.name} takes it out of Stitch (the folder ${w.path} and its files stay). Ask the user; call again with confirm: true after a yes.` }) }
+          await db.remove('workspaces', w.id)
+          for (const a of db.all('agents').filter((x) => x.workspaceId === w.id)) await db.patch('agents', a.id, { workspaceId: undefined })
+          if (defaultWs === w.id) await useSettings.getState().update({ agents: { workspace: '' } })
+          return ok({ removed: w.name, folder_kept: w.path })
+        }
+      }
+      return fail('action is list, sessions, new_session, set_default, list_files, read_file, open, rename, add_folder, remove or trash_folder.')
+    }
+  },
+  {
+    spec: {
+      name: 'agent_engine',
+      group: 'agents',
+      description: 'The agent engines (harnesses): DeepSeek Harness (dsh, bundled) and Hermes Agent (if installed) — status, start, or stop (asks first: it ends their running turns). Switching them off for good is a setting (update_settings agents.*).',
+      parameters: { type: 'object', properties: { harness: { type: 'string', enum: ['dsh', 'hermes'] }, action: { type: 'string', enum: ['status', 'start', 'stop'] }, confirm: { type: 'boolean' } }, required: ['action'] }
+    },
+    ui: { running: 'Working on agent engines', done: 'Worked on agent engines', icon: Users, detail: 'action' },
+    async run(args, ctx) {
+      const action = str(args.action)
+      const h = (str(args.harness) || 'dsh') as 'dsh' | 'hermes'
+      const brief = (s: { name: string; available: boolean; running: boolean; version?: string; error?: string; disabled?: boolean }): Record<string, unknown> => ({ name: s.name, available: s.available, running: s.running, ...(s.version ? { version: s.version } : {}), ...(s.disabled ? { switched_off: true } : {}), ...(s.error ? { error: s.error } : {}) })
+      if (action === 'status') return ok({ engines: (await invoke('agents:status')).harnesses.map(brief) })
+      if (action === 'start') return ok(brief(await invoke('agents:start', h)))
+      if (action === 'stop') {
+        if (!confirmed(args, ctx, 'caution')) return { text: JSON.stringify({ ok: false, needsConfirmation: true, error: `Stopping ${HARNESS_NAME[h]} ends any turn it’s working on (this conversation too, if it runs there). Ask the user first; call again with confirm: true.` }) }
+        return ok(brief(await invoke('agents:stop', h)))
+      }
+      return fail('action is status, start or stop.')
     }
   },
   {

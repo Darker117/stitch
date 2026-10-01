@@ -308,12 +308,12 @@ function buildSceneRequest(opts: SceneOpts): GenRequest {
     }
     let place = ''
     if (carry) {
-      place = ` ${klein ? 'Image 1' : label(1)} is the moment just before, in this same place: keep its setting, layout, colours and light, and anyone from it who is still here dressed exactly as they are there — then show the new moment described.`
+      place = ` ${klein ? 'Image 1' : label(1)} is the moment just before, in this same place: keep its setting, layout, colours and light, and anyone from it who is still here dressed exactly as they are there — then show the new moment described, each person in the pose described for them now (anyone whose pose isn't described keeps theirs).`
     } else if (placeRef) {
       images.push(placeRef)
       place = ` ${klein ? `Image ${images.length}` : label(images.length)} shows the place: keep its layout, architecture, colours and light, but not the people in it.`
     }
-    const keep = names.length ? ` ${names.join('; ')}. Keep each character's face, hair and outfit exactly as in their reference.` : ''
+    const keep = names.length ? ` ${names.join('; ')}. Keep each character's face, hair and outfit exactly as in their reference, but pose them as described here, not as they stand in the reference.` : ''
     return {
       recipeId: edit.id,
       params: { prompt: `${opts.prompt}${style}${keep}${place}`, images, aspect: opts.aspect ?? '16:9', quality: '1' },
@@ -350,7 +350,7 @@ export function facesPassRequest(opts: {
   angles?: Record<ID, SheetSlot>
   /** Where each stands in the picture ("on the left"), so the right person gets the right face. */
   where?: Record<ID, string>
-  /** What each is doing ("holding a lantern"): with two or more, a painting model often blends them — this re-stages them. */
+  /** What each is doing and how they're posed ("bent forward over the table, holding a lantern"): with two or more, a painting model often blends them — this re-stages them. */
   doing?: Record<ID, string>
   /** Others in the shot without a picture: they stay as painted (and count toward how many people are there). */
   others?: { name: string; where?: string }[]
@@ -378,14 +378,16 @@ export function facesPassRequest(opts: {
     const first = images.length + 2
     images.push(...refs)
     const how = [opts.where?.[c.id], opts.doing?.[c.id]].filter(Boolean).join(', ')
-    names.push(`${c.name}${how ? `, ${how}` : ''} — exactly like ${refs.map((_, i) => label(first + i)).join(' and ')}`)
+    names.push(`${c.name}${how ? `, ${how}` : ''} — looks exactly like ${refs.map((_, i) => label(first + i)).join(' and ')}`)
   }
   if (!images.length) return undefined
   for (const o of opts.others ?? []) names.push(`${o.name}${o.where ? `, ${o.where}` : ''} — as painted`)
   // Painting models often blend two people into one (or add strangers): say how many belong in the frame and who.
   const n = names.length
   const count = n === 1 ? 'exactly one person' : `exactly ${['', '', 'two', 'three', 'four', 'five', 'six'][n] ?? n} people`
-  const prompt = `Redraw ${label(1)} as the same picture — keep its art style, setting, background, lighting, colours and camera — with ${count} in the foreground: ${names.join('; ')}. Give each of them the face, hair, skin tone, build and outfit of their reference, drawn in the art style of ${label(1)}. Anyone else in the foreground of ${label(1)} becomes one of them or is removed; people far in the background stay. Change nothing else and add no text.`
+  // The references give looks only: their poses (a sheet stands straight) must not replace the painting's.
+  const poses = `Keep every person's pose exactly as painted in ${label(1)} — the same posture, body position, limbs, hands, head turn and gaze, and anything they hold${opts.doing && Object.keys(opts.doing).length ? ' (as described above)' : ''}; take only looks from the reference pictures, never their pose or background.`
+  const prompt = `Redraw ${label(1)} as the same picture — keep its art style, setting, background, lighting, colours and camera — with ${count} in the foreground: ${names.join('; ')}. Give each of them the face, hair, skin tone, build and outfit of their reference, drawn in the art style of ${label(1)}. ${poses} Anyone else in the foreground of ${label(1)} becomes one of them or is removed; people far in the background stay. Change nothing else and add no text.`
   const params: Record<string, unknown> = { prompt, images, aspect: opts.aspect, quality: '1', storyStage: 'faces', ...(opts.meta ?? {}) }
   if (edit.params.some((p) => p.key === 'sizeFrom')) params.sizeFrom = 'reference'
   if (opts.loras?.length && edit.params.some((p) => p.type === 'loras')) params.loras = opts.loras

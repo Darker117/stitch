@@ -1,7 +1,8 @@
 // App tools: library — find pictures, clips and sounds (the Assets page's search and filters), read what an item is
 // and how it was made, look at it (vision models: the picture, or frames of a clip), show it to the user, rename it,
-// and delete it the way the Assets page does (items still in use only leave the library).
-import { Eye, FolderSearch, Info, PencilLine, Search, Trash2 } from 'lucide-react'
+// delete it the way the Assets page does (items still in use only leave the library), and download it onto the
+// user's device.
+import { Download, Eye, FolderSearch, Info, PencilLine, Search, Trash2 } from 'lucide-react'
 import type { AppToolImage } from '@shared/agents'
 import type { Asset, CollectionName, ID } from '@shared/types'
 import { invoke } from '@/lib/api'
@@ -290,8 +291,57 @@ const deleteAssets: AppTool = {
   }
 }
 
-export function guide(): string {
-  return '- Library items are referenced by asset id (tool results and search_library give them). get_asset tells how something was made; open_asset shows it to the user.'
+const downloadAssetsTool: AppTool = {
+  spec: {
+    name: 'download_assets',
+    group: 'library',
+    description:
+      'Download library items onto the device the user is on (the Download button): on the PC a save dialog asks where (a folder for several); on the phone they go into its own gallery (Pictures / Movies / Music › Stitch).',
+    parameters: { type: 'object', properties: { asset_ids: { type: 'array', items: { type: 'string' } } }, required: ['asset_ids'] }
+  },
+  ui: { running: 'Downloading', done: 'Downloaded', icon: Download },
+  async run(args) {
+    await need('assets')
+    const found = [...new Set(list(args.asset_ids))].map((id) => asset(id)).filter((a): a is Asset => !!a)
+    if (!found.length) return fail('Give the library items to download (asset_ids).')
+    const res = await invoke('sys:download', found.map((a) => ({ path: a.path, name: a.name })))
+    if (!res) return ok({ cancelled: 'The user closed the save dialog.' })
+    if (!res.saved) return fail(res.failed[0]?.error ?? 'Nothing was downloaded.')
+    return ok({ saved: res.saved, where: res.where, ...(res.failed.length ? { failed: res.failed } : {}) }, { assets: found.map((a) => a.id) })
+  }
 }
 
-export const tools: AppTool[] = [searchLibrary, getAsset, viewAsset, openAsset, renameAsset, deleteAssets]
+export function guide(): string {
+  return '- Library items are referenced by asset id (tool results and search_library give them). get_asset tells how something was made; open_asset shows it to the user; download_assets saves copies on their device.'
+}
+
+const importFilesTool: AppTool = {
+  spec: {
+    name: 'import_files',
+    group: 'library',
+    description:
+      'Bring pictures, clips or sounds from files on this PC into the library (copied in, like Assets → Import) — e.g. files an agent made in a workspace. Absolute paths; optionally into a project. Returns the new asset ids for other tools.',
+    parameters: {
+      type: 'object',
+      properties: {
+        paths: { type: 'array', items: { type: 'string' }, description: 'Absolute file paths (images, videos, audio).' },
+        project: { type: 'string', description: 'Project id or name to add them to.' }
+      },
+      required: ['paths']
+    }
+  },
+  ui: { running: 'Importing files', done: 'Imported files', icon: Download },
+  async run(args) {
+    if (isPhone) return fail('Importing by path works on the PC; on the phone the user picks files with the + button.')
+    const paths = list(args.paths).filter((p) => /^([a-zA-Z]:[\\/]|\\\\|\/)/.test(p))
+    if (!paths.length) return fail('Give absolute file paths.')
+    await need('projects')
+    const pn = str(args.project).trim().toLowerCase()
+    const project = pn ? (db.get('projects', str(args.project)) ?? db.all('projects').find((p) => p.name.toLowerCase().includes(pn))) : undefined
+    if (pn && !project) return fail(`No project "${str(args.project)}".`)
+    const made = await invoke('assets:import', paths, project ? { projectId: project.id } : undefined)
+    return ok({ imported: made.map((a) => assetInfo(a.id)), ...(made.length < paths.length ? { skipped: paths.length - made.length } : {}) }, { assets: made.map((a) => a.id) })
+  }
+}
+
+export const tools: AppTool[] = [searchLibrary, getAsset, viewAsset, openAsset, renameAsset, deleteAssets, downloadAssetsTool, importFilesTool]

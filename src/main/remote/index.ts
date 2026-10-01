@@ -11,7 +11,7 @@ import { Anywhere } from './anywhere'
 import { Beacon } from './beacon'
 import { directCredentials, listDevices, pcId, publicDevice } from './devices'
 import { DirectWifi } from './direct'
-import { cleanUploads } from './files'
+import { cleanUploads, exportsDir } from './files'
 import { localHosts, pcName, RemoteServer, type NodeEndpoints } from './server'
 
 let lastPublic: string | undefined
@@ -161,7 +161,7 @@ function listDir(path?: string): RemoteDirListing {
 }
 
 function savePath(name: string): string {
-  const dir = join(getSettings().libraryDir, 'exports')
+  const dir = exportsDir()
   mkdirSync(dir, { recursive: true })
   const clean = basename(name || 'export').replace(/[<>:"/\\|?*\x00-\x1f]/g, '_') || 'export'
   const ext = extname(clean)

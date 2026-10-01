@@ -41,6 +41,7 @@ import { Segmented, Switch, SwitchRow } from '@/components/ui/controls'
 import { Select } from '@/components/ui/overlay'
 import { errorText, fileUrl, invoke, streamLlm } from '@/lib/api'
 import { cn } from '@/lib/utils'
+import { LiquidGroup } from '@/components/ui/liquid'
 import { ease, rise, spring, stagger } from '@/lib/motion'
 import { useDoc } from '@/stores/db'
 import { isActive, useGen } from '@/stores/gen'
@@ -175,7 +176,7 @@ export function BackendPicker({ task, label = 'Run on' }: { task: DeviceTask; la
   return (
     <div>
       <div className="label-caps mb-2">{label}</div>
-      <div className="milled grid grid-cols-4 gap-1 rounded-2xl p-1">
+      <LiquidGroup active={pref} round={12} surface="clay" lift className="milled grid grid-cols-4 gap-1 rounded-2xl p-1">
         {BACKENDS.map((o) => {
           const available = o.id === 'auto' || backendAvailable(task, o.id)
           const note = o.id === 'auto' ? o.hint : (info?.backends[task]?.find((x) => x.id === o.id)?.note ?? o.hint)
@@ -183,6 +184,7 @@ export function BackendPicker({ task, label = 'Run on' }: { task: DeviceTask; la
           return (
             <button
               key={o.id}
+              data-liquid={o.id}
               disabled={!available}
               onClick={() => {
                 tap()
@@ -191,14 +193,13 @@ export function BackendPicker({ task, label = 'Run on' }: { task: DeviceTask; la
               className={cn('relative flex flex-col items-center gap-1 rounded-xl px-1 py-2.5 text-center transition-colors duration-200', active ? 'text-fg' : 'text-fg-2', !available && 'opacity-35')}
               title={note}
             >
-              {active && <motion.span layoutId={`backend-${task}`} className="clay absolute inset-0 rounded-xl" transition={spring} />}
               <span className={cn('relative transition-[color,filter] duration-200 [&>svg]:size-4', active && 'glow-accent')}>{o.icon}</span>
               <span className="relative text-[12px] font-semibold">{o.label}</span>
               <span className="relative line-clamp-1 w-full px-0.5 text-[10px] text-fg-3">{available ? note : 'Not here'}</span>
             </button>
           )
         })}
-      </div>
+      </LiquidGroup>
     </div>
   )
 }

@@ -8,6 +8,8 @@ export interface AppToolContext {
   source: AppToolSource
   /** The conversation the call belongs to (renders attach to it). */
   chatId?: ID
+  /** The tool call's id in that conversation (its card can follow the call's own progress, e.g. subagents). */
+  callId?: string
   projectId?: ID
   agentId?: ID
   /** The conversation's text model — for helpers that write (story openings, lyrics, prompts) and for flow planning. */
@@ -18,6 +20,8 @@ export interface AppToolContext {
   vision?: boolean
   /** Where renders attach (defaults to the chat). */
   origin?: Asset['origin']
+  /** How this chat approves the agent's actions (`@shared/approvals`): auto / full let yes-first tools go ahead per risk. */
+  approvals?: import('@shared/approvals').ApprovalMode
   /** Live progress: renders started so far (the tool card follows them). */
   onJobs?: (ids: ID[]) => void
   signal?: AbortSignal

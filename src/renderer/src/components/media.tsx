@@ -1,14 +1,15 @@
 // Media building blocks: thumbnails, lightbox, asset picker, drop zones, slots.
 import { useCallback, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AudioLines, Check, Film, FolderOpen, ImageIcon, ImagePlus, Music, Play, Plus, Share2, Trash2, Upload, X } from 'lucide-react'
+import { AudioLines, Check, Download, Film, FolderOpen, ImageIcon, ImagePlus, Music, Play, Plus, Share2, Trash2, Upload, X } from 'lucide-react'
+import type { DownloadFile } from '@shared/ipc'
 import type { Asset, AssetKind, ID } from '@shared/types'
 import { errorText, fileUrl, invoke, thumbUrl } from '@/lib/api'
 import { isPhone, isTouch, useCompact } from '@/lib/platform'
 import { cn, formatDuration } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { db, useCollection, useDoc } from '@/stores/db'
-import { toast } from '@/stores/toast'
+import { toast, useToasts } from '@/stores/toast'
 import { Button, IconButton } from './ui/button'
 import { Dialog } from './ui/overlay'
 import { Segmented } from './ui/controls'
@@ -40,6 +41,37 @@ export async function pickAndImport(kind: AssetKind, multi = false, meta?: Parti
 /** "Show in folder" on the PC; on the phone the same action opens the share sheet. */
 export const REVEAL_LABEL = isPhone ? 'Share' : 'Show in folder'
 export const RevealIcon = isPhone ? Share2 : FolderOpen
+
+/**
+ * "Download": copies on the device in front of the user — the PC asks where to save them (renders live in the
+ * library), the phone puts them in its own gallery / Music / Downloads (`sys:download`, answered there).
+ */
+export async function downloadFiles(files: DownloadFile[]): Promise<void> {
+  if (!files.length) return
+  try {
+    const res = await invoke('sys:download', files)
+    if (!res) return
+    const failed = res.failed[0]
+    if (res.saved) {
+      const reveal = res.reveal
+      useToasts.getState().push({
+        title: res.saved === 1 ? 'Downloaded' : `Downloaded ${res.saved} files`,
+        body: failed ? `${res.where} · ${res.failed.length} couldn’t be saved: ${failed.error}` : res.where,
+        tone: 'success',
+        ms: 6000,
+        action: reveal ? { label: 'Show in folder', run: () => void invoke('sys:showInFolder', reveal) } : undefined
+      })
+    } else if (failed) {
+      toast.error(files.length === 1 ? `Couldn’t download ${failed.name}` : 'Nothing was downloaded', failed.error)
+    }
+  } catch (err) {
+    toast.error('Download failed', errorText(err))
+  }
+}
+
+export function downloadAssets(assets: Asset[]): Promise<void> {
+  return downloadFiles(assets.map((a) => ({ path: a.path, name: a.name })))
+}
 
 export function kindIcon(kind: AssetKind, className = 'size-3.5'): React.JSX.Element {
   if (kind === 'video') return <Film className={className} />
@@ -197,6 +229,9 @@ export function AssetLightbox({ assetId, onClose, actions }: { assetId: ID | nul
               </div>
             )}
             <div className="flex flex-wrap gap-2">
+              <Button size="sm" icon={<Download className="size-3.5" />} onClick={() => void downloadAssets([asset])}>
+                Download
+              </Button>
               <Button size="sm" icon={<RevealIcon className="size-3.5" />} onClick={() => invoke('sys:showInFolder', asset.path)}>
                 {REVEAL_LABEL}
               </Button>

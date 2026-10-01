@@ -6,6 +6,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { AlertTriangle, BookOpen, Check, Code2, Laptop, MessageSquare, RefreshCw, ScanFace, ScrollText, Smartphone } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge, Loader } from '@/components/ui/misc'
+import { LiquidGroup } from '@/components/ui/liquid'
 import { cn, timeAgo } from '@/lib/utils'
 import { rise, spring, stagger } from '@/lib/motion'
 import { Sheet } from '@mobile/shell/Sheet'
@@ -59,10 +60,14 @@ function options(i: SyncItem): { value: SyncChoice; label: string }[] {
 }
 
 function Choice({ item, disabled }: { item: SyncItem; disabled: boolean }): React.JSX.Element {
-  const id = useId()
   const opts = options(item)
   return (
-    <div
+    <LiquidGroup
+      active={item.choice}
+      round={8}
+      surface="clay"
+      lift
+      deps={[opts.length]}
       className={cn(
         'milled grid gap-1 rounded-xl p-1 transition-shadow duration-300',
         opts.length === 3 ? 'grid-cols-3' : 'grid-cols-2',
@@ -74,6 +79,7 @@ function Choice({ item, disabled }: { item: SyncItem; disabled: boolean }): Reac
         return (
           <button
             key={o.value}
+            data-liquid={o.value}
             disabled={disabled}
             onClick={() => {
               tap()
@@ -81,12 +87,11 @@ function Choice({ item, disabled }: { item: SyncItem; disabled: boolean }): Reac
             }}
             className={cn('relative h-8 rounded-lg px-1.5 text-[11.5px] font-semibold transition-[color,text-shadow] duration-200 disabled:opacity-60', on ? 'glow-accent' : 'text-fg-2 active:text-fg')}
           >
-            {on && <motion.span layoutId={`choice-${id}`} className="clay absolute inset-0 rounded-lg" transition={spring} />}
             <span className="relative truncate">{o.label}</span>
           </button>
         )
       })}
-    </div>
+    </LiquidGroup>
   )
 }
 

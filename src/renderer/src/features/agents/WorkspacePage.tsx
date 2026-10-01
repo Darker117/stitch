@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowLeft, Check, Code2, FolderOpen, MessageSquare, MoreHorizontal, Plus, Settings2, Trash2 } from 'lucide-react'
+import { ArrowLeft, Check, Code2, FolderOpen, MessageSquare, MoreHorizontal, Plus, Settings2 } from 'lucide-react'
 import type { Workspace } from '@shared/agents'
 import { isPhone, useCompact } from '@/lib/platform'
 import { cn, timeAgo } from '@/lib/utils'
@@ -15,12 +15,14 @@ import { Menu, MenuItem, MenuLabel, MenuSeparator } from '@/components/ui/overla
 import { useAgentList, useAgent, useAgents } from '@/stores/agents'
 import { db, useCollection, useDoc } from '@/stores/db'
 import { FileBrowser } from './FileBrowser'
-import { AgentGlyph, newAgentChat, openWorkspace, removeWorkspace, sessionsOf } from './parts'
+import { AgentGlyph, openWorkspace, sessionsOf } from './parts'
+import { newSessionPath, shortAge, useWorkspaceActions } from './WorkspaceList'
 
 function NewSessionButton({ w, className }: { w: Workspace; className?: string }): React.JSX.Element {
   const navigate = useNavigate()
   const agents = useAgentList()
-  const start = async (agentId: string): Promise<void> => navigate(`/chat/${await newAgentChat(agentId, { workspaceId: w.id, title: 'New session' })}`)
+  // The start page with this folder and that agent chosen (the session begins with the first message).
+  const start = (agentId: string): void => void navigate(`${newSessionPath(w)}&agent=${encodeURIComponent(agentId)}`)
   return (
     <Menu
       align="end"
@@ -32,7 +34,7 @@ function NewSessionButton({ w, className }: { w: Workspace; className?: string }
     >
       <MenuLabel>Start with</MenuLabel>
       {agents.map((a) => (
-        <MenuItem key={a.id} icon={<AgentGlyph agent={a} size="xs" />} description={a.description} onSelect={() => void start(a.id)} hint={a.id === (w.agentId ?? 'coder') ? 'default' : undefined}>
+        <MenuItem key={a.id} icon={<AgentGlyph agent={a} size="xs" />} description={a.description} onSelect={() => start(a.id)} hint={a.id === (w.agentId ?? 'coder') ? 'default' : undefined}>
           {a.name}
         </MenuItem>
       ))}
@@ -75,7 +77,7 @@ function SessionRow({ title, agentId, updatedAt, running, count, onOpen }: { tit
           {agent.name} · {count === 1 ? '1 message' : `${count} messages`}
         </span>
       </span>
-      {running ? <span className="glow-accent shrink-0 text-[11px] font-medium">Working…</span> : <span className="shrink-0 text-[11px] text-fg-3">{timeAgo(updatedAt)}</span>}
+      {running ? <span className="glow-accent shrink-0 text-[11px] font-medium">Working…</span> : <span className="shrink-0 text-[11px] text-fg-3 tabular-nums" title={timeAgo(updatedAt)}>{shortAge(updatedAt)}</span>}
     </motion.button>
   )
 }
@@ -106,6 +108,7 @@ export function WorkspacePage(): React.JSX.Element {
   const navigate = useNavigate()
   const w = useDoc('workspaces', id)
   const compact = useCompact()
+  const actions = useWorkspaceActions()
   const [tab, setTab] = useState<'sessions' | 'files'>('sessions')
   const [name, setName] = useState(w?.name ?? '')
   useEffect(() => setName(w?.name ?? ''), [w?.id]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -175,32 +178,13 @@ export function WorkspacePage(): React.JSX.Element {
       >
         <DefaultAgentItems w={w} />
         <MenuSeparator />
-        {!isPhone && compact && (
-          <>
-            <MenuItem icon={<FolderOpen />} onSelect={() => void openWorkspace(w, 'explorer')}>
-              Show in Explorer
-            </MenuItem>
-            <MenuItem icon={<Code2 />} onSelect={() => void openWorkspace(w, 'code')}>
-              Open in VS Code
-            </MenuItem>
-            <MenuSeparator />
-          </>
-        )}
         <MenuItem icon={<Settings2 />} onSelect={() => navigate('/agents')}>
           Manage agents…
         </MenuItem>
-        <MenuItem
-          danger
-          icon={<Trash2 />}
-          description="The folder and its files stay on your PC."
-          onSelect={async () => {
-            await removeWorkspace(w)
-            navigate('/agents')
-          }}
-        >
-          Remove from Stitch
-        </MenuItem>
+        <MenuSeparator />
+        {actions.items(w, { open: false })}
       </Menu>
+      {actions.dialogs}
     </div>
   )
 

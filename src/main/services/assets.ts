@@ -121,12 +121,19 @@ export async function registerAsset(id: string, path: string, kind: AssetKind, m
   return db('assets').put(asset)
 }
 
-export async function importFile(src: string, meta: Partial<Asset> = {}): Promise<Asset> {
+/** A file's name without extension; phone uploads (`remote/files.ts receiveUpload`: `<6-char id>-<name>`) keep the phone's name. */
+function sourceName(src: string): string {
+  const name = basename(src, extname(src))
+  return inside(join(app.getPath('userData'), 'remote-uploads'), src) ? name.replace(/^[\w-]{6}-(?=.)/, '') : name
+}
+
+export async function importFile(src: string, meta: Partial<Asset> | null = {}): Promise<Asset> {
   const kind = kindForPath(src)
   if (!kind) throw new Error(`Unsupported file type: ${basename(src)}`)
-  const { id, path } = newAssetPath(kind, extname(src), meta.name ?? basename(src, extname(src)))
+  const m = meta ?? {}
+  const { id, path } = newAssetPath(kind, extname(src), m.name ?? sourceName(src))
   copyFileSync(src, path)
-  return registerAsset(id, path, kind, { source: 'imported', name: basename(src, extname(src)), ...meta })
+  return registerAsset(id, path, kind, { source: 'imported', name: sourceName(src), ...m })
 }
 
 export async function saveBytes(bytes: Uint8Array, kind: AssetKind, ext: string, meta: Partial<Asset> = {}): Promise<Asset> {

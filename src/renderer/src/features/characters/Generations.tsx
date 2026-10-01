@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils'
 import { ease, rise, spring, stagger } from '@/lib/motion'
 import { AssetThumb } from '@/components/media'
 import { EmptyState } from '@/components/ui/misc'
+import { LiquidGroup } from '@/components/ui/liquid'
 import { useCollection, useDoc } from '@/stores/db'
 
 /** A character's own generations: scenes, portraits, clips — not their sheet panels. */
@@ -63,18 +64,24 @@ export function CharacterGenerations({ onOpen }: { onOpen: (assetId: ID) => void
   return (
     <div>
       {/* Character filter: every shelf, or one character's whole collection. */}
-      <div className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1 [scrollbar-width:none] max-md:-mx-4 max-md:px-4">
-        <Chip active={!focused} onClick={() => setFocus(null)}>
+      <LiquidGroup
+        active={focused?.c.id ?? '*'}
+        surface="bg-white/[0.08]"
+        rim="stroke-[color-mix(in_oklab,var(--accent)_45%,transparent)]"
+        deps={[groups.length]}
+        className="-mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1 [scrollbar-width:none] max-md:-mx-4 max-md:px-4"
+      >
+        <Chip id="*" active={!focused} onClick={() => setFocus(null)}>
           All characters
         </Chip>
         {groups.map(({ c, items }) => (
-          <Chip key={c.id} active={focused?.c.id === c.id} onClick={() => setFocus(c.id)}>
+          <Chip key={c.id} id={c.id} active={focused?.c.id === c.id} onClick={() => setFocus(c.id)}>
             <Avatar c={c} className="-ml-1.5 size-6" />
             {c.name}
             <span className="text-fg-3 tabular-nums">{items.length}</span>
           </Chip>
         ))}
-      </div>
+      </LiquidGroup>
 
       <AnimatePresence mode="wait" initial={false}>
         {focused ? (
@@ -121,16 +128,16 @@ export function CharacterGenerations({ onOpen }: { onOpen: (assetId: ID) => void
   )
 }
 
-function Chip({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }): React.JSX.Element {
+function Chip({ id, active, onClick, children }: { id: string; active: boolean; onClick: () => void; children: React.ReactNode }): React.JSX.Element {
   return (
     <button
+      data-liquid={id}
       onClick={onClick}
       className={cn(
         'relative flex h-9 shrink-0 items-center gap-2 rounded-full border px-3.5 text-[12.5px] font-medium whitespace-nowrap transition-colors duration-200 max-md:h-10',
         active ? 'border-transparent text-fg' : 'border-line text-fg-2 hover:text-fg'
       )}
     >
-      {active && <motion.span layoutId="gen-chip" transition={spring} className="absolute inset-0 rounded-full border border-[color-mix(in_oklab,var(--accent)_45%,transparent)] bg-white/[0.08]" />}
       <span className="relative flex items-center gap-2">{children}</span>
     </button>
   )

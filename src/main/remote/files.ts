@@ -14,6 +14,14 @@ import { modelBases } from '../services/models/home'
 
 const cacheDir = (): string => join(app.getPath('userData'), 'remote-cache')
 export const uploadDir = (): string => join(app.getPath('userData'), 'remote-uploads')
+/** Where a phone's save dialog points (`remote:savePath`): files written here are then saved onto the phone. */
+export const exportsDir = (): string => join(getSettings().libraryDir, 'exports')
+
+export function inExports(path: unknown): boolean {
+  if (typeof path !== 'string' || !path) return false
+  const root = resolve(exportsDir()).toLowerCase()
+  return resolve(path).toLowerCase().startsWith(root + sep)
+}
 
 // ─── Which files a phone may read ────────────────────────────────────────────
 

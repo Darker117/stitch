@@ -5,6 +5,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { ArrowUp, ChevronDown, Eraser, FastForward, PenLine, RotateCcw, Square, TriangleAlert, X } from 'lucide-react'
 import type { AdventureSettings } from '@shared/types'
 import { Menu, MenuItem, Popover, Tooltip } from '@/components/ui/overlay'
+import { LiquidGroup } from '@/components/ui/liquid'
 import { cn } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
@@ -26,26 +27,26 @@ function ModeTabs({ mode, onChange }: { mode: TurnMode; onChange: (m: TurnMode) 
   const t = useTheme()
   const r = t.id === 'cyber' ? 0 : 14
   return (
-    <div className="mb-2 grid grid-cols-4 gap-1 border border-line bg-[var(--panel)] p-1 shadow-[0_18px_40px_-20px_rgb(0_0_0/0.7)] backdrop-blur-2xl" style={{ borderRadius: r + 4 }}>
+    <LiquidGroup
+      active={mode}
+      round={r}
+      surface="bg-[color-mix(in_oklab,var(--accent)_16%,transparent)]"
+      rim="stroke-[color-mix(in_oklab,var(--accent)_38%,transparent)]"
+      className="mb-2 grid grid-cols-4 gap-1 border border-line bg-[var(--panel)] p-1 shadow-[0_18px_40px_-20px_rgb(0_0_0/0.7)] backdrop-blur-2xl"
+      style={{ borderRadius: r + 4 }}
+    >
       {MODES.map((x) => {
         const active = x.value === mode
         return (
           <button
             key={x.value}
+            data-liquid={x.value}
             onMouseDown={keepFocus}
             onClick={() => onChange(x.value)}
             aria-pressed={active}
             className={cn('relative flex h-10 items-center justify-center gap-1.5 text-[12.5px] font-semibold transition-colors duration-200', active ? 'text-fg' : 'text-fg-3')}
             style={{ borderRadius: r }}
           >
-            {active && (
-              <motion.span
-                layoutId="turn-mode"
-                className="absolute inset-0 bg-[color-mix(in_oklab,var(--accent)_16%,transparent)] shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--accent)_38%,transparent)]"
-                style={{ borderRadius: r }}
-                transition={spring}
-              />
-            )}
             <span className={cn('relative transition-colors', active && 'text-accent')}>
               <ActionIcon type={x.value} className="size-3.5" />
             </span>
@@ -53,7 +54,7 @@ function ModeTabs({ mode, onChange }: { mode: TurnMode; onChange: (m: TurnMode) 
           </button>
         )
       })}
-    </div>
+    </LiquidGroup>
   )
 }
 

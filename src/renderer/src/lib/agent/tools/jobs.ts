@@ -149,8 +149,23 @@ const cancelJobs: AppTool = {
   }
 }
 
+const clearFinished: AppTool = {
+  spec: {
+    name: 'clear_finished_jobs',
+    group: 'jobs',
+    description: 'Tidy the job tray: remove finished, failed and cancelled renders from the list (their pictures, clips and sounds stay in the library).',
+    parameters: { type: 'object', properties: {} }
+  },
+  ui: { running: 'Tidying the job tray', done: 'Tidied the job tray', icon: ListChecks },
+  async run() {
+    const before = (await allJobs()).filter((j) => !isActive(j)).length
+    await useGen.getState().clearFinished()
+    return ok({ cleared: before })
+  }
+}
+
 export function guide(): string {
   return '- Renders you start without waiting show up in the chat by themselves; wait_for_jobs gets their results when you need them for a next step.'
 }
 
-export const tools: AppTool[] = [listJobs, waitForJobs, cancelJobs]
+export const tools: AppTool[] = [listJobs, waitForJobs, cancelJobs, clearFinished]

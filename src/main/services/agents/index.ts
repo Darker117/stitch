@@ -7,7 +7,7 @@ import { getSettings } from '../../settings'
 import { scratchDir } from './harness'
 import { mcpInfo, stopMcp } from './mcp'
 import { registerRelay } from './relay'
-import { allHarnesses, answerPermission, cancelTurn, harness, resetChat, sendTurn, stopAllTurns, waitTurn } from './runs'
+import { allHarnesses, answerPermission, cancelTurn, harness, markShutdown, resetChat, resumeInterrupted, sendTurn, stopAllTurns, waitTurn } from './runs'
 import { seedAgents } from './seed'
 import { registerWorkspaces } from './workspaces'
 
@@ -89,9 +89,19 @@ export function registerAgents(): void {
         changed()
       })
   }, 5000)
+
+  // Long tasks Stitch closing (or a crash) cut off carry on once the window is up and the harness can start.
+  setTimeout(() => {
+    void resumeInterrupted(getSettings().agents?.resume !== false)
+      .then((n) => {
+        if (n) changed()
+      })
+      .catch((err: unknown) => console.warn('[agents] resume', err))
+  }, 9000)
 }
 
 export function shutdownAgents(): void {
+  markShutdown()
   stopAllTurns()
   for (const h of allHarnesses()) h.stop()
   stopMcp()

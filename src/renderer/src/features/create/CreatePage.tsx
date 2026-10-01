@@ -2,10 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
 import { BookOpen, Clapperboard, Download, ImageIcon, Mic2, MoreHorizontal, Music, ScanFace, Settings2, Sparkles, Wand2, Zap } from 'lucide-react'
-import type { Chat } from '@shared/types'
+import { approvalModeOf, type ApprovalMode } from '@shared/approvals'
+import type { Chat, ID } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { cn } from '@/lib/utils'
-import { ease, rise, spring, stagger } from '@/lib/motion'
+import { ease, page, rise, spring, stagger } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
 import { isOffline, useOffline } from '@/lib/offline'
 import { defaultLlm, type LlmChoice } from '@/lib/llm'
@@ -18,14 +19,17 @@ import { Segmented } from '@/components/ui/controls'
 import { Orb } from '@/components/ui/orb'
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from '@/components/ui/overlay'
 import { db, useCollection, useDoc } from '@/stores/db'
+import { useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
+import { RunProgress } from './ComposerTools'
 import { Composer, type ComposerHandle } from './Composer'
 import { Messages } from './Messages'
 import { resolveApproval, send, startChat, stop, useChatRunning, useRuntime } from './runtime'
 import { AgentChip, ChatAgentBar } from '@/features/agents/AgentChip'
 import { chatAgentFor } from '@/features/agents/parts'
-import { agentById, engineOf, usesChatModel } from '@/stores/agents'
+import { agentById, engineOf, useAgent, usesChatModel } from '@/stores/agents'
 import { newVoiceChat, VoiceMode } from './VoiceMode'
+import { WorkspacesPanel, WorkspacesToggle } from './WorkspacesPanel'
 
 const SUGGESTIONS = [
   { icon: <ImageIcon />, label: 'Create image', text: 'Create a cinematic image of ' },
@@ -114,6 +118,26 @@ function Gallery(): React.JSX.Element {
   )
 }
 
+/** The composer's agent controls for a chat or the chat-to-be. */
+function useAgentControls(p: {
+  agentName: string
+  approvals: ApprovalMode
+  onApprovals: (m: ApprovalMode) => void
+  workspaceId?: ID
+  onWorkspace: (id: ID | undefined) => void
+  projectId?: ID
+  onProject: (id: ID | undefined) => void
+  skills?: Record<ID, boolean>
+  onSkills: (s: Record<ID, boolean>) => void
+}): Pick<React.ComponentProps<typeof Composer>, 'approvals' | 'onApprovals' | 'agentName' | 'tray'> {
+  return {
+    agentName: p.agentName,
+    approvals: p.approvals,
+    onApprovals: p.onApprovals,
+    tray: { workspaceId: p.workspaceId, onWorkspace: p.onWorkspace, projectId: p.projectId, onProject: p.onProject, skills: p.skills, onSkills: p.onSkills }
+  }
+}
+
 function Hero(): React.JSX.Element {
   const navigate = useNavigate()
   const composer = useRef<ComposerHandle>(null)
@@ -121,11 +145,32 @@ function Hero(): React.JSX.Element {
   const [projectId, setProjectId] = useState<string>()
   const [llm, setLlm] = useState<LlmChoice | undefined>(() => defaultLlm())
   const [agentId, setAgentId] = useState('stitch')
+  // The chat-to-be's approvals (unset = the agent's own), workspace (the default for new chats) and skill switches.
+  const [approvals, setApprovals] = useState<ApprovalMode>()
+  const defaultWs = useSettings((s) => s.settings?.agents?.workspace) || undefined
+  const [workspaceId, setWorkspaceId] = useState<ID | undefined>(undefined)
+  const [wsTouched, setWsTouched] = useState(false)
+  const [skills, setSkills] = useState<Record<ID, boolean>>()
+  const agent = useAgent(agentId)
+  const ws = wsTouched ? workspaceId : (workspaceId ?? defaultWs)
+  const mode = approvals ?? approvalModeOf(undefined, agent)
   const compact = useCompact()
   useCollection('connectors')
+  useCollection('workspaces')
   useEffect(() => {
     if (!llm) setLlm(defaultLlm())
   })
+  // "New session" in a workspace (the chats list, the Agents page): `/?workspace=<id>` picks that folder and its agent.
+  const [params] = useSearchParams()
+  const wsParam = params.get('workspace') ?? undefined
+  const wsDoc = useDoc('workspaces', wsParam)
+  useEffect(() => {
+    if (!wsParam) return
+    setWorkspaceId(wsParam)
+    setWsTouched(true)
+    setAgentId(params.get('agent') || wsDoc?.agentId || 'coder')
+    composer.current?.focus()
+  }, [wsParam, wsDoc?.agentId])
 
   const send = async (text: string, attachments: Parameters<typeof startChat>[1]): Promise<void> => {
     // An agent with a model of its own brings it; the others run on the chat's (one of the user's).
@@ -134,9 +179,27 @@ function Hero(): React.JSX.Element {
       navigate('/connectors')
       return
     }
-    const id = await startChat(text, attachments, { askBeforeGenerating: askFirst, projectId, llm, agent: chatAgentFor(agentId) })
+    const base = chatAgentFor(agentId)
+    const chatAgent = ws ? { agentId, workspaceId: ws } : base
+    if (ws) void db.patch('workspaces', ws, { openedAt: Date.now() })
+    const id = await startChat(text, attachments, { askBeforeGenerating: askFirst, projectId, llm, agent: chatAgent, approvals, skills })
     navigate(`/chat/${id}`)
   }
+
+  const controls = useAgentControls({
+    agentName: agent.name,
+    approvals: mode,
+    onApprovals: setApprovals,
+    workspaceId: ws,
+    onWorkspace: (id) => {
+      setWorkspaceId(id)
+      setWsTouched(true)
+    },
+    projectId,
+    onProject: setProjectId,
+    skills,
+    onSkills: setSkills
+  })
 
   // Voice chat runs on the PC (a phone reaches it through the PC link), so not while the phone is offline.
   const offline = useOffline((s) => s.offline)
@@ -148,7 +211,7 @@ function Hero(): React.JSX.Element {
           navigate('/connectors')
           return
         }
-        const chat = { ...newVoiceChat(llm, projectId), agent: chatAgentFor(agentId) }
+        const chat: Chat = { ...newVoiceChat(llm, projectId), agent: ws ? { agentId, workspaceId: ws } : chatAgentFor(agentId), ...(approvals ? { approvals } : {}), ...(skills ? { skills } : {}) }
         await db.put('chats', chat)
         navigate(`/chat/${chat.id}?voice=1`)
       }
@@ -157,8 +220,9 @@ function Hero(): React.JSX.Element {
   if (compact) {
     return (
       <Page scroll={false} className="flex flex-col">
-        <div className="flex h-13 shrink-0 items-center gap-1 pr-1.5 pl-3">
-          <AgentChip agentId={agentId} onChange={setAgentId} compact className="h-9 max-w-[70%]">
+        <div className="flex h-13 shrink-0 items-center gap-1 pr-1.5 pl-1.5">
+          <WorkspacesToggle />
+          <AgentChip agentId={agentId} onChange={setAgentId} compact className="h-9 max-w-[64%]">
             <ModelPicker value={llm} onChange={setLlm} className="ml-1 h-9 max-w-[60%]" />
           </AgentChip>
           <div className="flex-1" />
@@ -201,7 +265,7 @@ function Hero(): React.JSX.Element {
           ))}
         </motion.div>
         <div data-voice-float-avoid className="shrink-0 px-2 pb-2">
-          <Composer ref={composer} docked askFirst={askFirst} onAskFirst={setAskFirst} projectId={projectId} onProject={setProjectId} onSend={send} onVoice={voice} />
+          <Composer ref={composer} docked askFirst={askFirst} onAskFirst={setAskFirst} projectId={projectId} onProject={setProjectId} onSend={send} onVoice={voice} {...controls} />
         </div>
       </Page>
     )
@@ -210,6 +274,7 @@ function Hero(): React.JSX.Element {
   return (
     <Page className="relative">
       <div className="absolute top-3 left-4 z-10 flex items-center gap-2 max-md:right-15 max-md:left-3">
+        <WorkspacesToggle />
         <AgentChip agentId={agentId} onChange={setAgentId}>
           <ModelPicker value={llm} onChange={setLlm} className="max-md:h-9 max-md:max-w-full" />
         </AgentChip>
@@ -256,6 +321,7 @@ function Hero(): React.JSX.Element {
             onProject={setProjectId}
             onSend={send}
             onVoice={voice}
+            {...controls}
           />
           <div className="mt-3 flex items-center justify-center gap-4 text-[12px] text-fg-3 max-md:mt-1.5 max-md:gap-2 max-md:[&>button]:h-10 max-md:[&>button]:px-1.5">
             <button onClick={() => navigate('/skills')} className="flex items-center gap-1.5 transition hover:text-fg-2">
@@ -298,6 +364,9 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
   const offline = useOffline((s) => s.offline)
   // Keeps the model label current when the chat follows the default model and connectors load late.
   useCollection('connectors')
+  useCollection('workspaces')
+  const chatAgentDef = useAgent(chat?.agent?.agentId ?? 'stitch')
+  const composer = useRef<ComposerHandle>(null)
 
   const lastContent = chat?.messages[chat.messages.length - 1]?.content.length ?? 0
   useEffect(() => {
@@ -340,7 +409,8 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
   return (
     <Page scroll={false} className="relative flex flex-col">
       <AnimatePresence>{voice && !offline && <VoiceMode key="voice" chat={chat} />}</AnimatePresence>
-      <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-4 max-md:h-13 max-md:gap-1 max-md:pr-1.5 max-md:pl-3">
+      <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-4 max-md:h-13 max-md:gap-1 max-md:pr-1.5 max-md:pl-1.5">
+        <WorkspacesToggle variant="ghost" className={compact ? undefined : '-ml-1.5 size-8 rounded-lg'} />
         <ChatAgentBar chat={chat} compact={compact}>
           <ModelPicker value={chat.llm ?? defaultLlm()} onChange={(llm) => void db.patch('chats', id, { llm })} className="max-md:h-9 max-md:max-w-[58%]" />
         </ChatAgentBar>
@@ -389,8 +459,21 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
       {/* The floating voice capsule's default spot keeps clear of the composer. */}
       <div data-voice-float-avoid className="shrink-0 px-6 pb-5 max-md:px-2 max-md:pb-2">
         <div className="mx-auto max-w-[760px]">
+          <RunProgress chat={chat} onStop={() => stop(id)} />
           <Composer
+            ref={composer}
             docked
+            agentName={chatAgentDef.name}
+            approvals={approvalModeOf(chat, chatAgentDef)}
+            onApprovals={(m) => void db.patch('chats', id, { approvals: m })}
+            tray={{
+              workspaceId: chat.agent?.workspaceId,
+              onWorkspace: (wid) => void setChatWorkspace(chat, wid),
+              projectId: chat.projectId,
+              onProject: (pid) => void db.patch('chats', id, { projectId: pid }),
+              skills: chat.skills,
+              onSkills: (sk) => void db.patch('chats', id, { skills: sk })
+            }}
             running={running}
             onStop={() => stop(id)}
             askFirst={chat.askBeforeGenerating}
@@ -408,14 +491,40 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
   )
 }
 
+/**
+ * Move a chat to another workspace folder: its harness session started in the old one, so it's let go (the next
+ * message opens a fresh session in the new folder, with the chat so far as context).
+ */
+async function setChatWorkspace(chat: Chat, workspaceId: ID | undefined): Promise<void> {
+  if ((chat.agent?.workspaceId ?? undefined) === workspaceId) return
+  if (chat.agent?.sessionId) await invoke('agents:reset', chat.id).catch(() => {})
+  const agentId = chat.agent?.agentId ?? 'stitch'
+  await db.patch('chats', chat.id, { agent: { agentId, ...(workspaceId ? { workspaceId } : {}) } })
+  if (workspaceId) void db.patch('workspaces', workspaceId, { openedAt: Date.now() })
+}
+
 export function CreatePage(): React.JSX.Element {
   const { id } = useParams()
+  const compact = useCompact()
   useCollection('chats')
   useCollection('assets')
+  useCollection('workspaces')
+  // The Workspaces panel stays put while the start page and chats change beside it (phones: a drawer).
   return (
-    <AnimatePresence mode="wait" initial={false}>
-      {id ? <ChatView key={id} id={id} /> : <Hero key="hero" />}
-    </AnimatePresence>
+    <div className="flex h-full w-full">
+      {compact ? (
+        <WorkspacesPanel />
+      ) : (
+        <motion.div variants={page} initial="initial" animate="animate" exit="exit" className="h-full shrink-0">
+          <WorkspacesPanel />
+        </motion.div>
+      )}
+      <div className="relative h-full min-w-0 flex-1">
+        <AnimatePresence mode="wait" initial={false}>
+          {id ? <ChatView key={id} id={id} /> : <Hero key="hero" />}
+        </AnimatePresence>
+      </div>
+    </div>
   )
 }
 
