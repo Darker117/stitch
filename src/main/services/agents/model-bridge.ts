@@ -11,6 +11,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import type { LlmMessage, LlmRequest, LlmTool } from '@shared/ipc'
 import type { LlmConnector } from '@shared/types'
+import { effortSupport, type ThinkingEffort } from '@shared/llm-params'
 import { recoverToolCalls, toolTextStart } from '@shared/tool-text'
 import { db } from '../../store'
 import { runLlm } from '../llm'
@@ -46,12 +47,13 @@ function parseModel(id: string): { connectorId: string; model: string } {
 }
 
 /** Every enabled Stitch text model (phone-only connectors left out). */
-export function bridgeModels(): { id: string; name: string; connector: LlmConnector; contextLength?: number; vision?: boolean; reasoning?: boolean }[] {
+export function bridgeModels(): { id: string; name: string; connector: LlmConnector; contextLength?: number; vision?: boolean; reasoning?: boolean; efforts?: ThinkingEffort[] }[] {
   const out: ReturnType<typeof bridgeModels> = []
   for (const c of db('connectors').list()) {
     if (c.category !== 'llm' || !c.enabled || c.kind === 'device') continue
     for (const m of c.models ?? []) {
-      out.push({ id: bridgeModelId(c.id, m.id), name: `${c.name} · ${m.name ?? m.id}`, connector: c, contextLength: m.contextLength, vision: m.vision, reasoning: !!m.reasoning?.options?.length })
+      const efforts = effortSupport(c.kind, m).levels
+      out.push({ id: bridgeModelId(c.id, m.id), name: `${c.name} · ${m.name ?? m.id}`, connector: c, contextLength: m.contextLength, vision: m.vision, reasoning: efforts.length > 0, efforts })
     }
   }
   return out
@@ -151,7 +153,8 @@ function toLlmRequest(body: OaRequest): LlmRequest {
     temperature: body.temperature,
     topP: body.top_p,
     stop: typeof body.stop === 'string' ? [body.stop] : body.stop,
-    ...(effort === 'none' || effort === 'minimal' ? { reasoning: 'off' as const } : effort ? { reasoning: 'on' as const } : {})
+    // dsh's effort for a Stitch model (`reasoningEfforts` in its patch) → Stitch's scale, mapped per backend by runLlm.
+    ...(effort ? { effort: effort === 'none' || effort === 'minimal' || effort === 'off' ? ('off' as const) : effort === 'xhigh' || effort === 'max' ? ('max' as const) : effort === 'low' || effort === 'high' ? effort : ('medium' as const) } : {})
   }
 }
 
@@ -238,6 +241,9 @@ export async function onBridgeRequest(req: IncomingMessage, res: ServerResponse,
         text = got.rest
       }
     }
+    // The usage the model's server reported (OpenAI's names), so the harness meters its context with real numbers.
+    const u = result.usage
+    const usage = u ? { prompt_tokens: u.input, completion_tokens: u.output, total_tokens: u.input + u.output, ...(u.reasoning ? { completion_tokens_details: { reasoning_tokens: u.reasoning } } : {}) } : { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
     const finish = calls.length ? 'tool_calls' : result.stopReason === 'length' || result.stopReason === 'max_tokens' ? 'length' : 'stop'
     const toolCalls = calls.map((c, i) => ({ index: i, id: c.id || `call_${randomUUID().slice(0, 8)}`, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args ?? {}) } }))
     tellStream({ requestId: id, model: oa.model, type: 'end' })
@@ -245,9 +251,9 @@ export async function onBridgeRequest(req: IncomingMessage, res: ServerResponse,
       if (text.length > sent && !(calls.length && held && text.slice(sent).trim() === '')) chunk({ content: text.slice(sent) })
       if (toolCalls.length) chunk({ tool_calls: toolCalls })
       chunk({}, finish)
-      // Clients that asked for usage get a (zero) usage chunk, as OpenAI sends one.
+      // Clients that asked for usage get a usage chunk, as OpenAI sends one.
       if ((oa as { stream_options?: { include_usage?: boolean } }).stream_options?.include_usage) {
-        res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model: oa.model, choices: [], usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } })}\n\n`)
+        res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model: oa.model, choices: [], usage })}\n\n`)
       }
       res.write('data: [DONE]\n\n')
       res.end()
@@ -265,7 +271,7 @@ export async function onBridgeRequest(req: IncomingMessage, res: ServerResponse,
           finish_reason: finish
         }
       ],
-      usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
+      usage
     })
   } catch (err) {
     tellStream({ requestId: id, model: oa.model, type: 'end' })

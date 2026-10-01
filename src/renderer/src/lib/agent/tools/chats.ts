@@ -3,7 +3,11 @@
 // generating" on, set how the agent's actions are approved (raising it needs the user's yes) and switch skills on or off
 // for one chat. Switching "Ask before generating" off — and answering approval cards — stays with the user.
 import { nanoid } from 'nanoid'
-import { MessagesSquare } from 'lucide-react'
+import { Gauge, MessagesSquare } from 'lucide-react'
+import { AUTO_COMPACT, contextLine, formatTokens, usedTokens } from '@shared/context'
+import { EFFORT_LEVELS, effortLabel, isEffort } from '@shared/llm-params'
+import { effortOf, requestEffort } from '../context'
+import { compactChat } from '../compact'
 import { APPROVAL_MODES, approvalModeOf, isApprovalMode } from '@shared/approvals'
 import type { Chat } from '@shared/types'
 import { invoke } from '@/lib/api'
@@ -76,11 +80,12 @@ export const tools: AppTool[] = [
       name: 'chat',
       group: 'app',
       description:
-        'Do something with a chat: new (an empty chat, optionally with an agent, a project, a workspace folder and a first message the agent then answers), rename, set_agent (hand it to another agent), stop (stop a reply running in another chat), ask_first (switch “Ask before generating” on), approvals (how its agent’s actions are approved: ask = ask for approval, auto = approve routine actions and ask only for unsafe ones, full = full access — raising it needs the user’s clear yes), skill (switch a skill on / off for that chat only), open, or delete (asks first). `chat` is an id or title ("this" = the current one).',
+        'Do something with a chat: new (an empty chat, optionally with an agent, a project, a workspace folder and a first message the agent then answers), rename, set_agent (hand it to another agent), stop (stop a reply running in another chat), ask_first (switch “Ask before generating” on), approvals (how its agent’s actions are approved: ask = ask for approval, auto = approve routine actions and ask only for unsafe ones, full = full access — raising it needs the user’s clear yes), skill (switch a skill on / off for that chat only), effort (how much its model thinks: off / low / medium / high / max; "default" = the model’s recommended), open, or delete (asks first). `chat` is an id or title ("this" = the current one).',
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['new', 'rename', 'set_agent', 'stop', 'ask_first', 'approvals', 'skill', 'open', 'delete'] },
+          action: { type: 'string', enum: ['new', 'rename', 'set_agent', 'stop', 'ask_first', 'approvals', 'skill', 'effort', 'open', 'delete'] },
+          level: { type: 'string', enum: [...EFFORT_LEVELS.map((l) => l.id), 'default'], description: 'effort: the thinking level.' },
           chat: { type: 'string', description: 'Chat id or title (not for new).' },
           title: { type: 'string', description: 'new / rename.' },
           agent: { type: 'string', description: 'new / set_agent: agent name or id.' },
@@ -180,6 +185,17 @@ export const tools: AppTool[] = [
           await db.patch('chats', c.id, { approvals: mode })
           return ok({ chat: c.title, approvals: APPROVAL_MODES.find((m) => m.id === mode)?.label, was: APPROVAL_MODES.find((m) => m.id === was)?.label })
         }
+        case 'effort': {
+          const level = str(args.level)
+          if (level !== 'default' && !isEffort(level)) return fail(`level is ${EFFORT_LEVELS.map((l) => l.id).join(', ')} or default.`)
+          const sup = effortOf(c.llm)
+          if (!sup.levels.length && c.agent?.agentId === undefined) return fail('This chat’s model doesn’t think — there’s no effort to set.')
+          const patch = { effort: level === 'default' ? undefined : level }
+          const { voicePatch } = await import('@/lib/voice-chat/conversation')
+          if (!voicePatch(c.id, (x) => ({ ...x, ...patch }))) await db.patch('chats', c.id, patch)
+          const runs = requestEffort({ effort: patch.effort }, c.llm, false)
+          return ok({ chat: c.title, effort: runs ? effortLabel(runs) : 'none', ...(level === 'default' ? { note: `the model’s recommended level (${effortLabel(sup.recommended)})` } : runs && runs !== level ? { note: `this model doesn’t have ${level}; it runs at ${runs}` } : {}), how: sup.how === 'budget' ? 'Stitch caps the thinking at each level’s budget' : 'the model’s own thinking setting' })
+        }
         case 'skill': {
           const n = str(args.skill).toLowerCase().trim()
           const all = db.all('skills').filter((x) => !x.native)
@@ -198,7 +214,46 @@ export const tools: AppTool[] = [
           return ok({ deleted: c.title })
         }
       }
-      return fail('action is new, rename, set_agent, stop, ask_first, approvals, skill, open or delete.')
+      return fail('action is new, rename, set_agent, stop, ask_first, approvals, skill, effort, open or delete.')
+    }
+  },
+  {
+    spec: {
+      name: 'chat_context',
+      group: 'app',
+      description:
+        'A chat’s context window: how full it is (tokens used / the model’s window, split into instructions, tools, messages, tool results, attachments, thinking), how far from compacting itself, the thinking effort it runs at — or compact it now (older turns folded into a summary written by its model; the recent turns stay). `chat` is an id or title ("this" = the current one).',
+      parameters: {
+        type: 'object',
+        properties: { action: { type: 'string', enum: ['usage', 'compact'] }, chat: { type: 'string', description: 'Chat id or title (default: this one).' } },
+        required: ['action']
+      }
+    },
+    ui: { running: 'Checking the context', done: 'Checked the context', icon: Gauge, detail: 'action' },
+    async run(args, ctx) {
+      await loadCollection('chats')
+      const c = findChat(args.chat ?? 'this', ctx.chatId)
+      if (!c) return fail(`No chat "${str(args.chat)}".`)
+      if (str(args.action) === 'compact') {
+        const r = await compactChat(c.id)
+        return r.ok ? ok({ chat: c.title, ...(r.folded ? { folded_messages: r.folded } : {}), ...(r.error ? { note: r.error } : {}) }) : fail(r.error ?? 'Couldn’t compact.')
+      }
+      const u = c.usage
+      const effort = requestEffort(c, c.llm, false)
+      if (!u) return ok({ chat: c.title, usage: 'none yet — the chat hasn’t made a request', ...(effort ? { effort: effortLabel(effort) } : {}) })
+      const used = usedTokens(u)
+      const at = u.autoCompactAt ?? (u.limit ? Math.round(u.limit * (useSettings.getState().settings?.agents?.autoCompact ?? AUTO_COMPACT)) : undefined)
+      return ok({
+        chat: c.title,
+        context: contextLine(u),
+        used,
+        ...(u.limit ? { limit: u.limit } : {}),
+        parts: Object.fromEntries(Object.entries(u.parts ?? {}).map(([k, v]) => [k, formatTokens(v ?? 0)])),
+        ...(at ? { until_auto_compact: formatTokens(Math.max(0, at - used)) } : { auto_compact: 'off' }),
+        counted: u.exact ? 'exact (the model’s tokenizer)' : u.reported ? 'reported by the provider' : 'estimated',
+        ...(effort ? { effort: effortLabel(effort) } : {}),
+        ...(u.rateLimits ? { rate_limits: u.rateLimits } : {})
+      })
     }
   }
 ]

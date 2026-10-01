@@ -6,7 +6,7 @@ import { useEffect, useState } from 'react'
 import { nanoid } from 'nanoid'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { AudioLines, ChevronDown, Mic, MicOff, X } from 'lucide-react'
+import { ChevronDown, Mic, MicOff, X } from 'lucide-react'
 import type { Chat, ID } from '@shared/types'
 import type { VoiceChatStatus } from '@shared/voice-chat'
 import { errorText, invoke, on } from '@/lib/api'
@@ -19,6 +19,7 @@ import { VoiceOrb } from '@/components/voice-orb'
 import { AudioDeviceButton } from '@/components/audio-devices'
 import { Button, IconButton } from '@/components/ui/button'
 import { Loader } from '@/components/ui/loader'
+import { VoiceChatVoicePicker } from './VoiceChatVoicePicker'
 
 const gb = (bytes: number): string => (bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.round(bytes / 1024 ** 2)} MB`)
 
@@ -102,17 +103,8 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
         <IconButton label="Show the chat — keep talking" size="lg" onClick={() => useVoiceView.getState().collapse()} disabled={!ready} className="rounded-xl">
           <ChevronDown className="size-4.5" />
         </IconButton>
-        <AnimatePresence>
-          {voice && (
-            <motion.div initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} className="milled flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] text-fg-2">
-              <span className="glow-accent grid place-items-center [&>svg]:size-3.5">
-                <AudioLines />
-              </span>
-              {voice.name}
-              <span className="text-fg-3">· {voice.engine === 'qwen3' ? 'Qwen3-TTS' : voice.engine === 'pocket' ? 'Pocket TTS' : 'Kokoro'}</span>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        {/* The voice it speaks with — click to pick another (switches mid-call). */}
+        <AnimatePresence>{voice && <VoiceChatVoicePicker />}</AnimatePresence>
         <AudioDeviceButton />
       </div>
 

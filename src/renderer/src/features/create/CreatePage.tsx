@@ -3,7 +3,10 @@ import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
 import { BookOpen, Clapperboard, Download, ImageIcon, Mic2, MoreHorizontal, Music, ScanFace, Settings2, Sparkles, Wand2, Zap } from 'lucide-react'
 import { approvalModeOf, type ApprovalMode } from '@shared/approvals'
-import type { Chat, ID } from '@shared/types'
+import type { Chat, ID, LlmConnector } from '@shared/types'
+import type { EffortSupport, ThinkingEffort } from '@shared/llm-params'
+import { effortOf } from '@/lib/agent/context'
+import { compactChat } from '@/lib/agent/compact'
 import { invoke } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ease, page, rise, spring, stagger } from '@/lib/motion'
@@ -27,7 +30,7 @@ import { Messages } from './Messages'
 import { resolveApproval, send, startChat, stop, useChatRunning, useRuntime } from './runtime'
 import { AgentChip, ChatAgentBar } from '@/features/agents/AgentChip'
 import { chatAgentFor } from '@/features/agents/parts'
-import { agentById, engineOf, useAgent, usesChatModel } from '@/stores/agents'
+import { agentById, engineFor, engineOf, useAgent, usesChatModel } from '@/stores/agents'
 import { newVoiceChat, VoiceMode } from './VoiceMode'
 import { WorkspacesPanel, WorkspacesToggle } from './WorkspacesPanel'
 
@@ -129,13 +132,39 @@ function useAgentControls(p: {
   onProject: (id: ID | undefined) => void
   skills?: Record<ID, boolean>
   onSkills: (s: Record<ID, boolean>) => void
+  llm?: LlmChoice
+  effort?: ThinkingEffort
+  onEffort: (e: ThinkingEffort) => void
+  /** A harness agent with a model of its own: its levels are the harness's. */
+  harnessModel?: boolean
 }): Pick<React.ComponentProps<typeof Composer>, 'approvals' | 'onApprovals' | 'agentName' | 'tray'> {
   return {
     agentName: p.agentName,
     approvals: p.approvals,
     onApprovals: p.onApprovals,
-    tray: { workspaceId: p.workspaceId, onWorkspace: p.onWorkspace, projectId: p.projectId, onProject: p.onProject, skills: p.skills, onSkills: p.onSkills }
+    tray: {
+      workspaceId: p.workspaceId,
+      onWorkspace: p.onWorkspace,
+      projectId: p.projectId,
+      onProject: p.onProject,
+      skills: p.skills,
+      onSkills: p.onSkills,
+      modelLabel: modelLabel(p.llm),
+      effort: p.effort,
+      effortSupport: p.harnessModel ? HARNESS_EFFORT : effortOf(p.llm),
+      onEffort: p.onEffort
+    }
   }
+}
+
+/** A harness model's levels (DeepSeek Harness maps them to its own reasoning_effort values). */
+const HARNESS_EFFORT: EffortSupport = { levels: ['off', 'low', 'medium', 'high', 'max'], recommended: 'medium', how: 'native' }
+
+/** The chat model's name for the tray. */
+function modelLabel(llm: LlmChoice | undefined): string | undefined {
+  if (!llm) return undefined
+  const conn = db.get('connectors', llm.connectorId) as LlmConnector | undefined
+  return conn?.models?.find((m) => m.id === llm.model)?.name ?? llm.model
 }
 
 function Hero(): React.JSX.Element {
@@ -151,6 +180,7 @@ function Hero(): React.JSX.Element {
   const [workspaceId, setWorkspaceId] = useState<ID | undefined>(undefined)
   const [wsTouched, setWsTouched] = useState(false)
   const [skills, setSkills] = useState<Record<ID, boolean>>()
+  const [effort, setEffort] = useState<ThinkingEffort>()
   const agent = useAgent(agentId)
   const ws = wsTouched ? workspaceId : (workspaceId ?? defaultWs)
   const mode = approvals ?? approvalModeOf(undefined, agent)
@@ -182,7 +212,7 @@ function Hero(): React.JSX.Element {
     const base = chatAgentFor(agentId)
     const chatAgent = ws ? { agentId, workspaceId: ws } : base
     if (ws) void db.patch('workspaces', ws, { openedAt: Date.now() })
-    const id = await startChat(text, attachments, { askBeforeGenerating: askFirst, projectId, llm, agent: chatAgent, approvals, skills })
+    const id = await startChat(text, attachments, { askBeforeGenerating: askFirst, projectId, llm, agent: chatAgent, approvals, skills, effort })
     navigate(`/chat/${id}`)
   }
 
@@ -198,7 +228,11 @@ function Hero(): React.JSX.Element {
     projectId,
     onProject: setProjectId,
     skills,
-    onSkills: setSkills
+    onSkills: setSkills,
+    llm,
+    effort,
+    onEffort: setEffort,
+    harnessModel: engineOf(agent) !== 'stitch' && !usesChatModel(agent)
   })
 
   // Voice chat runs on the PC (a phone reaches it through the PC link), so not while the phone is offline.
@@ -211,7 +245,7 @@ function Hero(): React.JSX.Element {
           navigate('/connectors')
           return
         }
-        const chat: Chat = { ...newVoiceChat(llm, projectId), agent: ws ? { agentId, workspaceId: ws } : chatAgentFor(agentId), ...(approvals ? { approvals } : {}), ...(skills ? { skills } : {}) }
+        const chat: Chat = { ...newVoiceChat(llm, projectId), agent: ws ? { agentId, workspaceId: ws } : chatAgentFor(agentId), ...(approvals ? { approvals } : {}), ...(skills ? { skills } : {}), ...(effort ? { effort } : {}) }
         await db.put('chats', chat)
         navigate(`/chat/${chat.id}?voice=1`)
       }
@@ -472,7 +506,19 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
               projectId: chat.projectId,
               onProject: (pid) => void db.patch('chats', id, { projectId: pid }),
               skills: chat.skills,
-              onSkills: (sk) => void db.patch('chats', id, { skills: sk })
+              onSkills: (sk) => void db.patch('chats', id, { skills: sk }),
+              modelLabel: modelLabel(chat.llm ?? defaultLlm()),
+              effort: chat.effort,
+              effortSupport: engineFor(chat) !== 'stitch' && !usesChatModel(chatAgentDef) ? HARNESS_EFFORT : effortOf(chat.llm ?? defaultLlm()),
+              onEffort: (e) => void setChatField(id, { effort: e }),
+              usage: chat.usage,
+              onCompact: async () => {
+                const r = await compactChat(id)
+                if (!r.ok) toast.error('Couldn’t compact', r.error)
+                else if (r.error) toast.info(r.error)
+                else toast.success('Session compacted', r.folded ? `${r.folded} messages folded into a summary` : undefined)
+              },
+              harness: engineFor(chat) !== 'stitch'
             }}
             running={running}
             onStop={() => stop(id)}
@@ -489,6 +535,12 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
       </div>
     </Page>
   )
+}
+
+/** A chat setting changed from the composer: through a voice call's copy when one is on this chat. */
+async function setChatField(chatId: ID, patch: Partial<Chat>): Promise<void> {
+  const { voicePatch } = await import('@/lib/voice-chat/conversation')
+  if (!voicePatch(chatId, (c) => ({ ...c, ...patch }))) await db.patch('chats', chatId, patch)
 }
 
 /**

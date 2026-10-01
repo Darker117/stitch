@@ -85,6 +85,8 @@ export interface AppSettings {
   /** Default text model used across the app (story, agent, card generation). */
   defaultLlm?: { connectorId: ID; model: string }
   defaultVoice?: { connectorId: ID }
+  /** Voice chat: the voice it speaks with (picked in the voice chat window); unset = the default voice. */
+  voiceChat?: { voice?: VoiceChatPick }
   userName: string
   /** The player's persona: used as the default player in stories and shown in the sidebar. */
   /** `appearance`: how the user looks in words, for image models that can't take the avatar as a reference (and tag models). */
@@ -143,6 +145,8 @@ export interface AppSettings {
     resume?: boolean
     /** Subagents of Stitch’s own loop (`spawn_subagents`): at most this many at once; 0 / unset = auto (by memory, `@shared/subagents`). */
     subagents?: { maxParallel?: number }
+    /** Chats compact themselves before a request when the context is this full (0.5–0.98; 0 = never; unset = 0.85). */
+    autoCompact?: number
   }
   /** Stitch-managed llama.cpp text engine (Settings → Text engine). */
   llama: {
@@ -294,6 +298,8 @@ export interface LlmModelInfo {
   reasoning?: { options: LlmReasoning[]; default?: LlmReasoning }
   /** Samplers this model accepts, when the server lists them per model (OpenRouter); unset = the kind's table in `llm-params.ts`. */
   samplers?: LlmParamKey[]
+  /** Most tokens one reply may have (Anthropic's Models API `max_tokens`). */
+  maxOutput?: number
   /** Local servers: file size, quantization and parameter count. */
   sizeBytes?: number
   quant?: string
@@ -551,6 +557,17 @@ export type SheetSlot =
   | 'light-studio'
   | 'light-rim'
   | 'light-overcast'
+
+/**
+ * A voice for voice chat, which only speaks with the local engines that stream (`voice:chatVoices` lists them):
+ * the engine, the voice as a character voice (preset id, clone sample or design) and a stable key.
+ */
+export interface VoiceChatPick {
+  key: string
+  engine: 'kokoro' | 'pocket' | 'qwen3'
+  voice: CharacterVoice
+  name?: string
+}
 
 export interface CharacterVoice {
   connectorId?: ID
@@ -1069,6 +1086,8 @@ export interface ChatToolCall {
   assets?: ID[]
   /** A harness's own tool (shell, files, web…) as it reported it. */
   harness?: import('./agents').HarnessToolInfo
+  /** `spawn_subagents`: each subagent as it ended, with its (trimmed) conversation. */
+  subagents?: import('./subagents').SubagentRun[]
 }
 
 export interface ChatMessage {
@@ -1087,10 +1106,41 @@ export interface ChatMessage {
   voice?: { interrupted?: boolean }
   /** A note from Stitch itself, not the user (subagents finished…): shown as a small card; the model reads it as context. */
   note?: true
+  /** A background batch's subagents (on its note), with their conversations. */
+  subagents?: import('./subagents').SubagentRun[]
   /** An agent's plan as it stood when this reply was written. */
   plan?: import('./agents').AgentPlanEntry[]
   /** Tool results: pictures it returned for vision models (screen, asset frames), as file paths. */
   images?: string[]
+  /**
+   * The summary that replaced the conversation before it (`lib/agent/compact.ts`): models read it instead of the
+   * earlier messages, which stay in the chat for the user.
+   */
+  compaction?: { messages: number; tokensBefore?: number; at: number; auto?: boolean }
+  /** Anthropic: this step's thinking blocks with their signatures (passed back unchanged in its tool loop) and the model that made them. */
+  thinkingBlocks?: import('./ipc').LlmThinkingBlock[]
+  thinkingModel?: string
+}
+
+/** Context use of a chat at its last request (`@shared/context`). */
+export interface ChatUsage {
+  /** Tokens the model read (prompt) and wrote (reply, of which `reasoning` thinking). */
+  input: number
+  output: number
+  reasoning?: number
+  cached?: number
+  /** The model's context window, when known. */
+  limit?: number
+  /** The provider reported the numbers (else Stitch estimated them); `exact` = parts counted with the model's tokenizer. */
+  reported: boolean
+  exact?: boolean
+  /** Estimated split of `input` (calibrated to the reported total). */
+  parts?: Partial<Record<import('./context').ContextPart, number>>
+  /** Where the harness compacts by itself (DeepSeek Harness: 80% of the window). */
+  autoCompactAt?: number
+  model?: string
+  at: number
+  rateLimits?: import('./ipc').LlmRateLimits
 }
 
 export interface Chat {
@@ -1108,6 +1158,10 @@ export interface Chat {
   approvals?: import('./approvals').ApprovalMode
   /** Skills switched on (true) or off (false) for this chat only; unset = the skill's own setting. */
   skills?: Record<ID, boolean>
+  /** How much the model thinks (the composer's effort pill); unset = the model's recommended level (voice: off where it can). */
+  effort?: import('./llm-params').ThinkingEffort
+  /** Context use at the last request (the composer's ring). */
+  usage?: ChatUsage
 }
 
 /** Where a skill works (`@shared/skills` SKILL_AREAS). */

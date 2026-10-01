@@ -50,6 +50,34 @@ export interface LlmMessage {
   toolCallId?: string
   /** Absolute image paths attached to a user message (vision models). */
   images?: string[]
+  /** Anthropic: the assistant turn's thinking blocks as the API returned them (passed back unchanged in a tool loop). */
+  thinkingBlocks?: LlmThinkingBlock[]
+}
+
+/** A thinking block as Anthropic returned it (`redacted` = a redacted_thinking block's `data`). */
+export interface LlmThinkingBlock {
+  thinking?: string
+  signature?: string
+  redacted?: string
+}
+
+/** Token use the server reported for one request (or Stitch's estimate when it reports nothing). */
+export interface LlmUsage {
+  /** Prompt / input tokens: everything the model read (system, tools, history). */
+  input: number
+  /** Generated tokens, of which `reasoning` were thinking. */
+  output: number
+  reasoning?: number
+  /** Input tokens served from the provider's cache. */
+  cached?: number
+  /** false = estimated from text length. */
+  reported: boolean
+}
+
+/** Rate-limit state from a cloud provider's response headers. */
+export interface LlmRateLimits {
+  requests?: { limit?: number; remaining?: number; reset?: string }
+  tokens?: { limit?: number; remaining?: number; reset?: string }
 }
 
 export interface LlmTool {
@@ -73,8 +101,10 @@ export interface LlmRequest extends LlmSamplers {
   tools?: LlmTool[]
   /** Context window for local servers: Ollama num_ctx, LM Studio loads the model with it, llama.cpp (re)starts with at least it. */
   contextLength?: number
-  /** Thinking on/off for models that can switch it (unset = the model's default). */
+  /** Thinking on/off for models that can switch it (unset = the model's default). `effort` wins when set. */
   reasoning?: LlmReasoning
+  /** How much to think (`@shared/llm-params` ThinkingEffort): mapped per backend, or budget-forced for on/off models. */
+  effort?: import('./llm-params').ThinkingEffort
   /** How LM Studio loads the model (unset = its defaults); Ollama takes the batch size. */
   load?: LlmLoadOptions
   /** Ask the model for a JSON object back. */
@@ -87,7 +117,7 @@ export type LlmEvent =
   | { requestId: string; type: 'reasoning'; text: string }
   /** Text streamed so far was actually reasoning; replace both buffers. */
   | { requestId: string; type: 'reset'; text: string; reasoning: string }
-  | { requestId: string; type: 'done'; text: string; reasoning?: string; toolCalls?: LlmToolCall[]; stopReason?: string }
+  | ({ requestId: string; type: 'done' } & LlmResult)
   | { requestId: string; type: 'error'; message: string }
 
 export interface LlmResult {
@@ -97,6 +127,12 @@ export interface LlmResult {
   reasoning?: string
   toolCalls?: LlmToolCall[]
   stopReason?: string
+  usage?: LlmUsage
+  /** Anthropic thinking blocks (with signatures) to pass back in a tool loop. */
+  thinkingBlocks?: LlmThinkingBlock[]
+  rateLimits?: LlmRateLimits
+  /** Budget forcing closed the thinking at the effort level's budget and the reply carried on without it. */
+  forced?: boolean
 }
 
 // ─── ComfyUI ─────────────────────────────────────────────────────────────────
@@ -702,6 +738,8 @@ export interface IpcInvoke {
   'llm:loadState': [[connectorId: ID, model: string], LlmLoadState]
   /** Load the model with exactly this context/options now (LM Studio), replacing its old instance. */
   'llm:load': [[connectorId: ID, model: string, target: LlmLoadTarget], LlmLoadState]
+  /** Exact token counts with the loaded model's tokenizer (Stitch's llama.cpp engine); null = estimate instead. */
+  'llm:countTokens': [[connectorId: ID, model: string, texts: string[]], number[] | null]
   /** Unload one model that something of Stitch's own loaded (subagents): LM Studio instances of it / Ollama keep_alive 0. */
   'llm:release': [[connectorId: ID, model: string], { unloaded: number }]
 
@@ -805,6 +843,10 @@ export interface IpcInvoke {
   'voice:chatStatus': [[], import('./voice-chat').VoiceChatStatus]
   'voice:chatInstall': [[], import('./voice-chat').VoiceChatStatus]
   'voice:chatStart': [[voice?: CharacterVoice], import('./voice-chat').VoiceChatSession]
+  /** Voices voice chat can speak with (installed local engines' voices + your characters'), and the one in use. */
+  'voice:chatVoices': [[], { options: import('./voice-chat').VoiceChatVoiceOption[]; current?: string }]
+  /** Switch voice chat to this voice (null = back to the default voice) and remember it; → what to send the call. */
+  'voice:chatVoice': [[pick: import('./types').VoiceChatPick | null], Pick<import('./voice-chat').VoiceChatSession, 'tts' | 'voice'>]
   // Agents (`@shared/agents`, `services/agents`). App tools run in the desktop window; harness sessions reach them over MCP.
   /** The desktop window registers the app tool catalogue main offers to harnesses. */
   'agent:tools': [[specs: import('./agents').AppToolSpec[]], void]
@@ -833,6 +875,8 @@ export interface IpcInvoke {
   'agents:permission': [[requestId: string, optionId: string | null], void]
   /** Forget a chat's harness session (the next message starts a fresh one with the chat so far as context). */
   'agents:reset': [[chatId: ID], void]
+  /** A DeepSeek Harness helper agent's conversation (from dsh's session logs), matched by the prompt / description it was given. */
+  'agents:subagentLog': [[chatId: ID, match: { prompt?: string; description?: string }], import('./subagents').TranscriptItem[] | null]
   /** Make a workspace: a new folder (under Documents\Stitch Workspaces unless `path` names an existing one). */
   'agents:newWorkspace': [[req: { name: string; path?: string; description?: string; agentId?: ID }], import('./agents').Workspace]
   /** A workspace folder's entries (one level; `rel` = sub-folder). Hidden/VCS/dependency folders are left out. */

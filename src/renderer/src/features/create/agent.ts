@@ -7,7 +7,6 @@ import { nanoid } from 'nanoid'
 import { APP_TOOL_GROUPS, type AgentDef, type AppToolGroup } from '@shared/agents'
 import { approvalModeOf } from '@shared/approvals'
 import { appMap } from '@shared/manual'
-import { reasoningOptions } from '@shared/llm-params'
 import type { LlmMessage, LlmTool } from '@shared/ipc'
 import { recoverToolCalls } from '@shared/tool-text'
 import type { Asset, Chat, ChatMessage, ChatToolCall, ID, LlmConnector, LlmModelInfo } from '@shared/types'
@@ -20,6 +19,8 @@ import { appTool, appToolGuide, appToolSpecs, isAppTool, runAppTool, toLlmTool, 
 import { useAppLocation } from '@/lib/agent/app-nav'
 import { db } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
+import { needsCompaction, requestEffort, usageAfter } from '@/lib/agent/context'
+import { compactMessages, compactSoon } from '@/lib/agent/compact'
 
 /** Offers more app tools by area to models that start with the core set. */
 export const LOAD_TOOLS = 'load_tools'
@@ -174,9 +175,15 @@ export function extractTextToolCalls(text: string): { calls: { name: string; arg
   return recoverToolCalls(text, new Set([...reserved(), ...chatSkillToolNames(reserved())]))
 }
 
-/** Convert stored chat messages to LLM messages. */
-export function toLlmMessages(messages: ChatMessage[]): LlmMessage[] {
+/**
+ * Convert stored chat messages to LLM messages. A compacted chat starts at its latest summary; Anthropic thinking
+ * blocks go back only to the model that wrote them (`model`).
+ */
+export function toLlmMessages(all: ChatMessage[], model?: string): LlmMessage[] {
   const out: LlmMessage[] = []
+  const cut = all.map((m) => !!m.compaction).lastIndexOf(true)
+  const messages = cut >= 0 ? all.slice(cut + 1) : all
+  if (cut >= 0) out.push({ role: 'user', content: `[Summary of the earlier conversation — it was compacted]\n${all[cut].content}` })
   // Pictures tool results returned go to the model right after that step's results (tool messages stay together).
   let pictures: string[] = []
   const flush = (): void => {
@@ -200,7 +207,12 @@ export function toLlmMessages(messages: ChatMessage[]): LlmMessage[] {
         const calls = textCalls.map((t) => `<tool_call>${JSON.stringify({ name: t.name, arguments: t.args })}</tool_call>`).join('\n')
         out.push({ role: 'assistant', content: [m.content, calls].filter(Boolean).join('\n') })
       } else {
-        out.push({ role: 'assistant', content: m.content, toolCalls: m.toolCalls?.map((t) => ({ id: t.id, name: t.name, args: t.args })) })
+        out.push({
+          role: 'assistant',
+          content: m.content,
+          toolCalls: m.toolCalls?.map((t) => ({ id: t.id, name: t.name, args: t.args })),
+          ...(m.thinkingBlocks?.length && model && m.thinkingModel === model ? { thinkingBlocks: m.thinkingBlocks } : {})
+        })
       }
       continue
     }
@@ -250,6 +262,7 @@ export interface ToolRunResult {
   jobIds?: ID[]
   assets?: ID[]
   images?: string[]
+  subagents?: import('@shared/subagents').SubagentRun[]
 }
 
 /** Run one tool call of the chat's own agent. */
@@ -283,7 +296,7 @@ export async function executeTool(
       },
       { approved: ctx.approved }
     )
-    return { result: r.text, jobIds: r.jobIds, assets: r.assets, images: r.images?.map((i) => i.path).filter((p): p is string => !!p) }
+    return { result: r.text, jobIds: r.jobIds, assets: r.assets, images: r.images?.map((i) => i.path).filter((p): p is string => !!p), subagents: r.subagents }
   }
   // Skills: load_skill / read_skill_file and the tools of installed skills (sandboxed, permission-checked).
   const skillCall = await executeSkillCall(call, { chatId: ctx.attachTo ?? ctx.chat.id, projectId: ctx.chat.projectId, llm: ctx.llm, reserved: reserved(), onJobs: ctx.onJobs })
@@ -331,10 +344,18 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
   const done = (async () => {
     await ensureSkills()
     for (let step = 0; step < (opts.maxSteps ?? MAX_STEPS) && !aborted; step++) {
-      const chat = latest()
+      let chat = latest()
       if (!chat) return
       const llm = opts.llm ?? chat.llm ?? defaultLlm()
       if (!llm) throw new Error('No text model available. Add one in Connectors.')
+      // Too full (or asked to): fold the older conversation into a summary first (subagents' chats are short-lived).
+      if (!virtualAgents.has(chatId) && (needsCompaction(chat.usage) || compactSoon.has(chatId))) {
+        const auto = !compactSoon.has(chatId)
+        compactSoon.delete(chatId)
+        const folded = await compactMessages(chat, llm, { auto }).catch(() => null)
+        if (aborted) return
+        if (folded) chat = (await save((c) => ({ ...c, messages: folded.filter((m) => m.compaction || c.messages.some((x) => x.id === m.id)), usage: undefined }))) ?? chat
+      }
       const msgId = nanoid(10)
       await save((c) => ({ ...c, messages: [...c.messages, { id: msgId, role: 'assistant', content: '', createdAt: Date.now(), ...(opts.voice ? { voice: {} } : {}) }] }))
       // Live view of this step: visible reply + hidden thinking (+ how long it took).
@@ -350,21 +371,24 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
           messages: c.messages.map((m) => (m.id === msgId ? { ...m, content: liveText, reasoning: liveThought || undefined, thinkingMs } : m))
         })
       }
-      const { conn, model } = modelOf(llm)
-      // Spoken replies: thinking first would add seconds of silence — off where the model can switch it.
-      const noThink = opts.voice && conn?.category === 'llm' && reasoningOptions(conn.kind, model).includes('off')
+      // The chat's effort pill; spoken replies default to as little thinking as the model allows (seconds of silence
+      // otherwise) unless the pill says more.
+      const effort = requestEffort(chat, llm, opts.voice)
       // Earlier replies that failed stay out of what the model reads.
-      const history = chat.messages.filter((m) => m.id !== msgId && !(m.role === 'assistant' && !m.toolCalls?.length && (!m.content || m.content.startsWith('⚠'))))
+      const history = chat.messages.filter((m) => m.id !== msgId && !(m.role === 'assistant' && !m.toolCalls?.length && !m.compaction && (!m.content || m.content.startsWith('⚠'))))
+      const request = {
+        system: systemPrompt(chat, { llm, voice: opts.voice, page: await currentPage() }),
+        messages: toLlmMessages(history, llm.model),
+        tools: chatTools(chat, llm, !!opts.voice)
+      }
       current = streamLlm(
         {
           connectorId: llm.connectorId,
           model: llm.model,
-          system: systemPrompt(chat, { llm, voice: opts.voice, page: await currentPage() }),
-          messages: toLlmMessages(history),
-          tools: chatTools(chat, llm, !!opts.voice),
+          ...request,
           maxTokens: opts.voice ? 1500 : 4096,
           temperature: 0.7,
-          ...(noThink ? { reasoning: 'off' as const } : {})
+          ...(effort ? { effort } : {})
         },
         (full) => {
           liveText = full
@@ -398,9 +422,23 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
       }
       const reasoning = res.reasoning || liveThought || undefined
       if (reasoning && thinkingMs === undefined) thinkingMs = Date.now() - started
+      // What this request held (the composer's ring and popover).
+      const usage = await usageAfter({ llm, ...request }, res).catch(() => undefined)
       await save((c) => ({
         ...c,
-        messages: c.messages.map((m) => (m.id === msgId ? { ...m, content: text, reasoning, thinkingMs: reasoning ? thinkingMs : undefined, toolCalls: calls.length ? calls : undefined } : m))
+        ...(usage ? { usage } : {}),
+        messages: c.messages.map((m) =>
+          m.id === msgId
+            ? {
+                ...m,
+                content: text,
+                reasoning,
+                thinkingMs: reasoning ? thinkingMs : undefined,
+                toolCalls: calls.length ? calls : undefined,
+                ...(res.thinkingBlocks?.length ? { thinkingBlocks: res.thinkingBlocks, thinkingModel: llm.model } : {})
+              }
+            : m
+        )
       }))
       opts.onStepDone?.(text, { messageId: msgId, index: step, tools: calls.length })
       if (!calls.length || aborted) return
@@ -428,7 +466,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
         await setCall({ status: 'running' })
         try {
           const r = await executeTool(call, { chat: latest() ?? chat, llm, voice: opts.voice, approved: !!needsOk, onJobs: (ids) => void setCall({ jobIds: ids }), signal: stopper.signal, attachTo: opts.attachTo })
-          await setCall({ status: 'done', result: r.result, jobIds: r.jobIds, assets: r.assets })
+          await setCall({ status: 'done', result: r.result, jobIds: r.jobIds, assets: r.assets, ...(r.subagents ? { subagents: r.subagents } : {}) })
           await addResult(r.result, { attachments: r.assets, images: r.images?.length ? r.images : undefined })
         } catch (err) {
           const msg = err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(err)

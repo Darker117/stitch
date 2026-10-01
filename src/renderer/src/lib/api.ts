@@ -70,7 +70,8 @@ export function streamLlm(req: LlmRequest, onText?: (full: string, delta: string
         onReasoning?.(thought)
       } else if (ev.type === 'done') {
         off()
-        resolve({ text: ev.text || full, reasoning: ev.reasoning ?? (thought || undefined), toolCalls: ev.toolCalls, stopReason: ev.stopReason })
+        const { requestId: _id, type: _type, ...result } = ev
+        resolve({ ...result, text: ev.text || full, reasoning: ev.reasoning ?? (thought || undefined) })
       } else if (ev.type === 'error') {
         off()
         reject(new Error(ev.message))

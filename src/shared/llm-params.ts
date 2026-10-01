@@ -285,3 +285,112 @@ export function pickLoad(src: LlmLoadOptions | undefined): LlmLoadOptions | unde
   if (typeof src.evalBatchSize === 'number') out.evalBatchSize = src.evalBatchSize
   return Object.keys(out).length ? out : undefined
 }
+
+// ─── Thinking effort ─────────────────────────────────────────────────────────
+//
+// How much a model thinks before it answers, per chat (the composer's effort pill). One scale for every backend;
+// `effortSupport` says what a kind / model really does with it and the backends map it:
+// - native: the server takes levels — OpenAI `reasoning_effort`, OpenRouter `reasoning`, Gemini `reasoning_effort`,
+//   Anthropic adaptive thinking + `output_config.effort` (or `budget_tokens` on older models), Ollama / LM Studio /
+//   llama.cpp `reasoning_effort` for models that have levels (gpt-oss).
+// - budget: models that only think on / off (Qwen3, DeepSeek-R1, `<think>` models on LM Studio, Ollama, llama.cpp):
+//   Stitch counts the thinking as it streams and, at the level's budget (`EFFORT_BUDGET`), stops it and continues the
+//   same turn with the thinking closed (`services/llm/budget.ts`) — so Low really thinks less than High.
+// - none: the model doesn't think (the pill is hidden).
+
+export type ThinkingEffort = 'off' | 'low' | 'medium' | 'high' | 'max'
+
+export const EFFORT_LEVELS: { id: ThinkingEffort; label: string; help: string }[] = [
+  { id: 'off', label: 'Off', help: 'Answers straight away, without thinking first.' },
+  { id: 'low', label: 'Low', help: 'A quick think — fast answers for everyday requests.' },
+  { id: 'medium', label: 'Medium', help: 'Thinks things through before answering.' },
+  { id: 'high', label: 'High', help: 'Thinks hard — for tricky problems and multi-step work.' },
+  { id: 'max', label: 'Max', help: 'As much thinking as the model can do. Slowest.' }
+]
+
+export function isEffort(v: unknown): v is ThinkingEffort {
+  return v === 'off' || v === 'low' || v === 'medium' || v === 'high' || v === 'max'
+}
+
+export function effortLabel(e: ThinkingEffort): string {
+  return EFFORT_LEVELS.find((l) => l.id === e)?.label ?? e
+}
+
+/** Budget forcing: thinking tokens each level may spend before Stitch closes the thinking (max = no limit). */
+export const EFFORT_BUDGET: Record<Exclude<ThinkingEffort, 'off'>, number | undefined> = { low: 1024, medium: 4096, high: 12288, max: undefined }
+
+/** Anthropic `budget_tokens` for models that take a thinking budget (Haiku 4.5, Sonnet / Opus 4.5 and older). */
+export const ANTHROPIC_BUDGET: Record<Exclude<ThinkingEffort, 'off'>, number> = { low: 2048, medium: 8192, high: 16384, max: 32000 }
+
+export interface EffortSupport {
+  /** Levels this model can be set to (in order). Empty = it doesn't think. */
+  levels: ThinkingEffort[]
+  recommended: ThinkingEffort
+  how: 'native' | 'budget' | 'none'
+}
+
+const NONE: EffortSupport = { levels: [], recommended: 'off', how: 'none' }
+const ALL: ThinkingEffort[] = ['off', 'low', 'medium', 'high', 'max']
+
+/** Claude models that think adaptively (effort sets the depth) — the 4.6+ families. */
+export const CLAUDE_ADAPTIVE = /claude-(fable|mythos)|claude-(opus|sonnet)-(5|4-[6-9])\b|claude-(opus|sonnet)-(5|4-[6-9])-/
+/** Claude models whose thinking can't be switched off (effort only). */
+export const CLAUDE_ALWAYS_THINKS = /claude-(fable|mythos)|claude-opus-5-5/
+/** Claude models that think with a token budget (`budget_tokens`). */
+export const CLAUDE_BUDGET = /claude-3-7|claude-(opus|sonnet|haiku)-4-[0-5]\b|claude-(opus|sonnet|haiku)-4-[0-5]-|claude-(opus|sonnet)-4-\d{8}|claude-haiku-4-5/
+
+/** OpenAI reasoning models (o-series, GPT-5, gpt-oss). */
+const OPENAI_REASONING = /^(o\d|gpt-5|gpt-oss)/i
+const GEMINI_THINKING = /gemini-(2\.5|3|[4-9])/i
+
+/** What a model does with the effort scale. */
+export function effortSupport(kind: LlmKind, model?: Pick<LlmModelInfo, 'id' | 'reasoning'>): EffortSupport {
+  const id = (model?.id ?? '').toLowerCase()
+  const opts = model?.reasoning?.options ?? []
+  const levelled = opts.some((o) => o === 'low' || o === 'medium' || o === 'high')
+  switch (kind) {
+    case 'anthropic':
+      if (CLAUDE_ADAPTIVE.test(id)) return { levels: CLAUDE_ALWAYS_THINKS.test(id) ? ['low', 'medium', 'high', 'max'] : ALL, recommended: 'medium', how: 'native' }
+      if (CLAUDE_BUDGET.test(id)) return { levels: ALL, recommended: 'off', how: 'native' }
+      return NONE
+    case 'openai':
+      if (!OPENAI_REASONING.test(id)) return NONE
+      return { levels: /^gpt-5|^gpt-oss/.test(id) ? ['off', 'low', 'medium', 'high'] : ['low', 'medium', 'high'], recommended: 'medium', how: 'native' }
+    case 'gemini':
+      return GEMINI_THINKING.test(id) ? { levels: ['off', 'low', 'medium', 'high'], recommended: 'medium', how: 'native' } : NONE
+    case 'openrouter':
+      return opts.length ? { levels: ALL, recommended: 'medium', how: 'native' } : NONE
+    case 'ollama':
+      if (!opts.length) return NONE
+      return /gpt-oss/.test(id) ? { levels: ['low', 'medium', 'high'], recommended: 'medium', how: 'native' } : { levels: ALL, recommended: 'medium', how: 'budget' }
+    case 'lmstudio':
+      if (!opts.length) return NONE
+      if (levelled) return { levels: [...(opts.includes('off') ? (['off'] as const) : []), 'low', 'medium', 'high'], recommended: 'medium', how: 'native' }
+      return { levels: opts.includes('off') ? ALL : ['low', 'medium', 'high', 'max'], recommended: 'medium', how: 'budget' }
+    case 'llamacpp':
+    case 'openai-compatible':
+      // Stitch can't see a local server's template: levels act through budget forcing (and enable_thinking off).
+      return /gpt-oss/.test(id) ? { levels: ['low', 'medium', 'high'], recommended: 'medium', how: 'native' } : { levels: ALL, recommended: 'medium', how: 'budget' }
+    default:
+      return NONE
+  }
+}
+
+/** The level a request runs at: the chat's choice when the model has it (else the nearest it has), else recommended. */
+export function effectiveEffort(support: EffortSupport, chosen: ThinkingEffort | undefined): ThinkingEffort | undefined {
+  if (!support.levels.length) return undefined
+  if (!chosen) return support.recommended
+  if (support.levels.includes(chosen)) return chosen
+  const order = ALL.indexOf(chosen)
+  // The nearest level the model has, preferring the next one up (Off on a model that always thinks = its lowest).
+  return [...support.levels].sort((a, b) => Math.abs(ALL.indexOf(a) - order) - Math.abs(ALL.indexOf(b) - order) || ALL.indexOf(b) - ALL.indexOf(a))[0]
+}
+
+/** The older on/off switch for code that still speaks it (story turns, the model bridge). */
+export function effortFromReasoning(r: LlmReasoning | undefined): ThinkingEffort | undefined {
+  if (!r) return undefined
+  return r === 'on' ? 'medium' : r
+}
+
+/** Tokens added to a reply's cap for thinking at each level (servers count thinking against max tokens). */
+export const EFFORT_HEADROOM: Record<Exclude<ThinkingEffort, 'off'>, number> = { low: 2048, medium: 8192, high: 16384, max: 32768 }

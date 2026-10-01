@@ -1,7 +1,7 @@
 // OpenAI Chat Completions — also used for OpenRouter, LM Studio, Gemini's
 // OpenAI endpoint and any other OpenAI-compatible server.
-import type { LlmMessage, LlmRequest, LlmResult, LlmToolCall } from '@shared/ipc'
-import { SAMPLER_KEYS, supportsParam, type LlmParamKey, type LlmReasoning } from '@shared/llm-params'
+import type { LlmMessage, LlmRateLimits, LlmRequest, LlmResult, LlmToolCall, LlmUsage } from '@shared/ipc'
+import { SAMPLER_KEYS, supportsParam, type LlmParamKey, type LlmReasoning, type ThinkingEffort } from '@shared/llm-params'
 import type { LlmConnector, LlmKind, LlmModelInfo } from '@shared/types'
 import { baseUrl, ensureOk, imageData, isParamError, sseEvents } from './common'
 import { listLmStudioModels } from './lmstudio'
@@ -16,7 +16,7 @@ function headers(c: LlmConnector, key?: string): Record<string, string> {
   return h
 }
 
-function toOpenAiMessages(req: LlmRequest): unknown[] {
+export function toOpenAiMessages(req: LlmRequest): unknown[] {
   const out: unknown[] = []
   if (req.system) out.push({ role: 'system', content: req.system })
   for (const m of req.messages as LlmMessage[]) {
@@ -104,6 +104,56 @@ export function reasoningFields(kind: LlmKind, r: LlmReasoning): Record<string, 
   }
 }
 
+/**
+ * Thinking effort in each server's dialect (`@shared/llm-params` effortSupport decided the level is one the model has).
+ * On / off models on local servers get enable_thinking (Qwen3-style templates) — their levels are budget-forced.
+ */
+export function effortFields(kind: LlmKind, model: string, e: ThinkingEffort): Record<string, unknown> {
+  const oss = /gpt-oss/i.test(model)
+  switch (kind) {
+    // o-series: low / medium / high; GPT-5: minimal for "off".
+    case 'openai':
+      return { reasoning_effort: e === 'off' ? 'minimal' : e === 'max' ? 'high' : e }
+    // Gemini's OpenAI endpoint: none (Flash models) / low / medium / high.
+    case 'gemini':
+      return { reasoning_effort: e === 'off' ? 'none' : e === 'max' ? 'high' : e }
+    // OpenRouter: an effort, or a token budget for Max (it converts it per provider).
+    case 'openrouter':
+      return { reasoning: e === 'off' ? { effort: 'none' } : e === 'max' ? { max_tokens: 32000 } : { effort: e } }
+    // LM Studio 0.4.8+: none | minimal | low | medium | high | xhigh (on / off models: none = off, the rest = on).
+    case 'lmstudio':
+      return { reasoning_effort: e === 'off' ? 'none' : e === 'max' ? 'xhigh' : e }
+    // llama-server hands chat_template_kwargs to the Jinja template: gpt-oss reads reasoning_effort, Qwen3-style
+    // templates enable_thinking.
+    case 'llamacpp':
+    case 'openai-compatible':
+      return oss ? { chat_template_kwargs: { reasoning_effort: e === 'max' ? 'high' : e === 'off' ? 'low' : e } } : { chat_template_kwargs: { enable_thinking: e !== 'off' } }
+    default:
+      return {}
+  }
+}
+
+/** Servers that report usage in the stream when asked (`stream_options.include_usage`). */
+const USAGE_IN_STREAM = new Set<LlmKind>(['openai', 'gemini', 'lmstudio', 'llamacpp', 'openai-compatible'])
+
+/** x-ratelimit-* response headers (OpenAI and servers that copy them). */
+export function rateLimitsOf(h: Headers): LlmRateLimits | undefined {
+  const num = (k: string): number | undefined => {
+    const v = h.get(k)
+    const n = v === null ? NaN : Number(v)
+    return Number.isFinite(n) ? n : undefined
+  }
+  const pick = (what: 'requests' | 'tokens'): LlmRateLimits['requests'] => {
+    const limit = num(`x-ratelimit-limit-${what}`)
+    const remaining = num(`x-ratelimit-remaining-${what}`)
+    if (limit === undefined && remaining === undefined) return undefined
+    return { limit, remaining, reset: h.get(`x-ratelimit-reset-${what}`) ?? undefined }
+  }
+  const requests = pick('requests')
+  const tokens = pick('tokens')
+  return requests || tokens ? { ...(requests ? { requests } : {}), ...(tokens ? { tokens } : {}) } : undefined
+}
+
 export async function streamOpenAi(
   c: LlmConnector,
   key: string | undefined,
@@ -119,7 +169,9 @@ export async function streamOpenAi(
     if (!minimal) {
       Object.assign(body, samplerFields(c.kind, req))
       if (req.stop?.length) body.stop = req.stop.slice(0, 4)
-      if (req.reasoning) Object.assign(body, reasoningFields(c.kind, req.reasoning))
+      if (req.effort) Object.assign(body, effortFields(c.kind, req.model, req.effort))
+      else if (req.reasoning) Object.assign(body, reasoningFields(c.kind, req.reasoning))
+      if (USAGE_IN_STREAM.has(c.kind)) body.stream_options = { include_usage: true }
     }
     if (req.tools?.length) {
       body.tools = req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }))
@@ -128,7 +180,7 @@ export async function streamOpenAi(
     // rejects it gets the minimal retry without it (callers parse replies loosely anyway).
     if (req.json && !req.tools?.length && !minimal)
       body.response_format = c.kind === 'lmstudio' ? { type: 'json_schema', json_schema: { name: 'reply', schema: { type: 'object' } } } : { type: 'json_object' }
-    if (c.kind === 'openrouter') body.usage = { include: false }
+    if (c.kind === 'openrouter') body.usage = { include: true }
     return body
   }
 
@@ -153,10 +205,13 @@ export async function streamOpenAi(
 
   let text = ''
   let stopReason: string | undefined
+  let usage: LlmUsage | undefined
+  const rateLimits = rateLimitsOf(res.headers)
   const calls = new Map<number, { id: string; name: string; args: string }>()
   for await (const ev of sseEvents(res.body!)) {
     if (ev.data === '[DONE]') break
     let j: {
+      usage?: { prompt_tokens?: number; completion_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number }; prompt_tokens_details?: { cached_tokens?: number } } | null
       choices?: {
         delta?: { content?: string; reasoning?: string; reasoning_content?: string; tool_calls?: { index: number; id?: string; function?: { name?: string; arguments?: string } }[] }
         finish_reason?: string
@@ -169,6 +224,15 @@ export async function streamOpenAi(
       continue
     }
     if (j.error) throw new Error(j.error.message ?? 'Stream error')
+    if (j.usage && typeof j.usage.prompt_tokens === 'number') {
+      usage = {
+        input: j.usage.prompt_tokens,
+        output: j.usage.completion_tokens ?? 0,
+        ...(j.usage.completion_tokens_details?.reasoning_tokens ? { reasoning: j.usage.completion_tokens_details.reasoning_tokens } : {}),
+        ...(j.usage.prompt_tokens_details?.cached_tokens ? { cached: j.usage.prompt_tokens_details.cached_tokens } : {}),
+        reported: true
+      }
+    }
     const choice = j.choices?.[0]
     if (!choice) continue
     const d = choice.delta
@@ -197,7 +261,7 @@ export async function streamOpenAi(
     }
     return { id: t.id || `call_${i}`, name: t.name, args }
   })
-  return { text, toolCalls: toolCalls.length ? toolCalls : undefined, stopReason }
+  return { text, toolCalls: toolCalls.length ? toolCalls : undefined, stopReason, usage, rateLimits }
 }
 
 /** OpenRouter lists the parameters and inputs each model takes. */

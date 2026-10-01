@@ -7,10 +7,10 @@
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { CharacterVoice, VoiceConnector } from '@shared/types'
-import type { VoiceChatSession, VoiceChatStatus } from '@shared/voice-chat'
+import type { Character, CharacterVoice, VoiceChatPick, VoiceConnector } from '@shared/types'
+import type { VoiceChatSession, VoiceChatStatus, VoiceChatVoiceOption } from '@shared/voice-chat'
 import { emit, handle } from '../../ipc'
-import { getSettings } from '../../settings'
+import { getSettings, updateSettings } from '../../settings'
 import { db } from '../../store'
 import { engineDir, engineInstalled, engineUrl, ensureEngine, envProcessEnv, envPython, installEnvExtra, isLocalUrl, serverScript, setEnvExtras } from './engine'
 import { KOKORO_VOICES, kokoroRequest } from './kokoro'
@@ -170,12 +170,88 @@ async function resolveVoice(voice?: CharacterVoice): Promise<VoiceChatSession['v
   throw new Error('Voice chat needs a local voice — install Kokoro (fastest), Pocket TTS or Qwen3-TTS in Generate → Voice.')
 }
 
+// ─── Picking the voice in the voice chat window ──────────────────────────────
+
+const ENGINE_LABEL: Record<VoiceChatPick['engine'], string> = { kokoro: 'Kokoro', pocket: 'Pocket TTS', qwen3: 'Qwen3-TTS' }
+const ENGINE_KIND: Record<VoiceChatPick['engine'], VoiceConnector['kind']> = { kokoro: 'local-kokoro', pocket: 'local-pocket', qwen3: 'local-qwen' }
+
+const presetDetail = (labels: Record<string, string> | undefined): string | undefined =>
+  [labels?.language, labels?.gender].filter(Boolean).join(' · ') || undefined
+
+/**
+ * How one of your characters' voices can speak in real time: their own preset on a local engine, a clone of their
+ * sample (Pocket TTS, else Qwen3-TTS), or their design (Qwen3-TTS). Provider voices (ElevenLabs…) can't stream here.
+ */
+function characterPick(c: Character): VoiceChatPick | null {
+  const v = c.voice
+  if (!v) return null
+  const conn = v.connectorId ? (db('connectors').get(v.connectorId) as VoiceConnector | undefined) : undefined
+  const own = (Object.keys(ENGINE_KIND) as VoiceChatPick['engine'][]).find((e) => ENGINE_KIND[e] === conn?.kind)
+  if (own && engineInstalled(own) && (v.voiceId || v.sampleAssetId || v.design)) return { key: `char:${c.id}`, engine: own, voice: v, name: c.name }
+  if (v.sampleAssetId && engineInstalled('pocket')) return { key: `char:${c.id}`, engine: 'pocket', voice: { sampleAssetId: v.sampleAssetId, sampleText: v.sampleText, language: v.language }, name: c.name }
+  if ((v.sampleAssetId || v.design) && engineInstalled('qwen3')) return { key: `char:${c.id}`, engine: 'qwen3', voice: v, name: c.name }
+  return null
+}
+
+function chatVoiceOptions(): { options: VoiceChatVoiceOption[]; current?: string } {
+  const options: VoiceChatVoiceOption[] = []
+  for (const c of db('characters').list() as Character[]) {
+    if (c.fromStory) continue
+    const pick = characterPick(c)
+    if (!pick) continue
+    const how = pick.voice.sampleAssetId && pick.engine !== 'kokoro' ? 'Clone' : pick.voice.design && !pick.voice.voiceId ? 'Designed' : 'Preset'
+    options.push({ key: pick.key, name: c.name, detail: `${how} · ${ENGINE_LABEL[pick.engine]}`, group: 'yours', pick, avatarAssetId: c.referenceAssetId })
+  }
+  if (engineInstalled('kokoro'))
+    for (const v of KOKORO_VOICES) options.push({ key: `kokoro:${v.id}`, name: v.name, detail: presetDetail(v.labels), group: 'kokoro', pick: { key: `kokoro:${v.id}`, engine: 'kokoro', voice: { voiceId: v.id }, name: v.name } })
+  if (engineInstalled('pocket'))
+    for (const v of POCKET_VOICES) options.push({ key: `pocket:${v.id}`, name: v.name, detail: presetDetail(v.labels), group: 'pocket', pick: { key: `pocket:${v.id}`, engine: 'pocket', voice: { voiceId: v.id }, name: v.name } })
+  if (engineInstalled('qwen3'))
+    for (const v of LOCAL_SPEAKERS) options.push({ key: `qwen3:${v.id}`, name: v.name, detail: presetDetail(v.labels), group: 'qwen3', pick: { key: `qwen3:${v.id}`, engine: 'qwen3', voice: { voiceId: v.id }, name: v.name } })
+  return { options, current: getSettings().voiceChat?.voice?.key ?? undefined }
+}
+
+/** A picked voice → the voice server request it speaks with (a character's pick is re-read, so edits to them count). */
+async function resolvePick(pick: VoiceChatPick): Promise<VoiceChatSession['voice'] & { tts: Record<string, unknown> }> {
+  let p = pick
+  if (pick.key.startsWith('char:')) {
+    const c = db('characters').get(pick.key.slice(5)) as Character | undefined
+    const fresh = c ? characterPick(c) : null
+    if (!fresh) throw new Error(`${pick.name ?? 'That character'} has no voice voice chat can use any more.`)
+    p = fresh
+  }
+  if (!engineInstalled(p.engine)) throw new Error(`${ENGINE_LABEL[p.engine]} isn't installed on this PC.`)
+  const name = p.name ?? 'Voice'
+  if (p.engine === 'kokoro') {
+    const r = kokoroRequest(p.voice)
+    return { engine: 'kokoro', name, note: r.notes[0], tts: r.body }
+  }
+  if (p.engine === 'pocket') {
+    const r = await pocketRequest(p.voice)
+    return { engine: 'pocket', name, note: r.notes[0], tts: r.body }
+  }
+  const conn = (db('connectors').list() as VoiceConnector[]).find((x) => x.category === 'voice' && x.kind === 'local-qwen')
+  const r = await qwenRequest(p.voice, sizeFor(conn?.model), undefined)
+  return { engine: 'qwen3', name, note: 'Qwen3-TTS speaks clause by clause — Kokoro and Pocket TTS answer faster.', tts: r.body }
+}
+
+/** Switch (and remember) voice chat's voice; null = back to the default voice. */
+async function chooseVoice(pick: VoiceChatPick | null): Promise<Pick<VoiceChatSession, 'tts' | 'voice'>> {
+  const v = pick ? await resolvePick(pick) : await resolveVoice(undefined)
+  updateSettings({ voiceChat: { voice: pick ?? (null as unknown as undefined) } })
+  const { tts, ...voice } = v
+  return { tts, voice }
+}
+
 async function start(voice?: CharacterVoice): Promise<VoiceChatSession> {
   const st = voiceChatStatus()
   if (st.remote) throw new Error('Voice chat needs the voice engine on this PC — its server is set to another machine (Connectors → Stitch Voice).')
   if (!st.engine) throw new Error('Voice chat needs a local voice — install Kokoro (fastest), Pocket TTS or Qwen3-TTS in Generate → Voice.')
   if (!st.packages || !st.models) throw new Error('Voice chat isn’t installed yet.')
-  const v = await resolveVoice(voice)
+  // The voice picked in the voice chat window, unless the caller asks for one; a pick that can't speak any more
+  // (engine removed, character's voice gone) falls back to the default voice.
+  const saved = !voice ? getSettings().voiceChat?.voice : undefined
+  const v = saved ? await resolvePick(saved).catch(() => resolveVoice(undefined)) : await resolveVoice(voice)
   await ensureEngine()
   // The server starts loading the listening models and this voice right away, while the renderer connects.
   const res = await fetch(`${engineUrl()}/realtime/start`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tts: v.tts }), signal: AbortSignal.timeout(30_000) })
@@ -195,4 +271,6 @@ export function registerVoiceChat(): void {
   handle('voice:chatStatus', () => voiceChatStatus())
   handle('voice:chatInstall', () => install())
   handle('voice:chatStart', (voice) => start(voice))
+  handle('voice:chatVoices', () => chatVoiceOptions())
+  handle('voice:chatVoice', (pick) => chooseVoice(pick ?? null))
 }

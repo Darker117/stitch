@@ -89,7 +89,8 @@ export const tools: AppTool[] = [
         })
       }
       const b = await done
-      return ok(batchSummary(b))
+      // Their conversations stay on the tool card (the model reads only the reports).
+      return ok(batchSummary(b), { subagents: b.runs })
     }
   },
   {

@@ -10,6 +10,7 @@ import { nanoid } from 'nanoid'
 import { approvalModeOf, autoApproves, harnessRequestRisk } from '@shared/approvals'
 import type { AgentDef, AgentLiveEvent, AgentPermissionRequest, AgentSendRequest, AgentToolKind, ChatAgent, HarnessId, HarnessToolInfo } from '@shared/agents'
 import type { Chat, ChatMessage, ChatToolCall, ID } from '@shared/types'
+import type { ThinkingEffort } from '@shared/llm-params'
 import { emit } from '../../ipc'
 import { db } from '../../store'
 import { AcpError, type AcpContent, type AcpPermissionOutcome, type AcpPermissionRequest, type AcpToolCall, type AcpUpdate } from './acp'
@@ -137,9 +138,18 @@ function agentPreamble(agent: AgentDef, cwd: string, workspace: boolean): string
   return lines.join('\n')
 }
 
-/** Earlier messages of the chat as plain text (context for a fresh session). */
-function transcript(messages: ChatMessage[]): string {
+/** The harness's value for a Stitch effort level (its own names: none / minimal / low / medium / high / xhigh / max). */
+function effortValue(e: ThinkingEffort, values: string[]): string | undefined {
+  const want: Record<ThinkingEffort, string[]> = { off: ['off', 'none', 'minimal'], low: ['low', 'minimal'], medium: ['medium'], high: ['high'], max: ['max', 'xhigh', 'high'] }
+  return want[e].map((w) => values.find((v) => v.toLowerCase() === w)).find(Boolean)
+}
+
+/** Earlier messages of the chat as plain text (context for a fresh session); a compacted chat starts at its summary. */
+function transcript(all: ChatMessage[]): string {
   const parts: string[] = []
+  const cut = all.map((m) => !!m.compaction).lastIndexOf(true)
+  const messages = cut >= 0 ? all.slice(cut + 1) : all
+  if (cut >= 0) parts.push(`Summary of the earlier conversation (compacted):\n${all[cut].content.trim()}`)
   for (const m of messages) {
     if (m.role === 'tool') continue
     const calls = m.toolCalls?.map((t) => `[used ${t.harness?.title ?? t.name}]`).join(' ') ?? ''
@@ -322,8 +332,9 @@ export async function sendTurn(req: AgentSendRequest): Promise<{ turn: string }>
     // Hermes picks models with its own call.
     if (h.id === 'hermes' && agent.model?.kind === 'harness') await h.setModel(turn.sessionId, agent.model.value).catch(() => {})
     const effort = session.info.configOptions.find((o) => o.id === 'reasoning_effort' || o.category === 'thought_level')
-    // Spoken replies: the least thinking the model allows.
-    const wantEffort = turn.voice ? (effort?.options ?? []).map((x) => ('value' in x ? x.value : '')).find((v) => /^(none|off|minimal|low)$/i.test(v)) : agent.reasoning
+    const values = (effort?.options ?? []).map((x) => ('value' in x ? x.value : '')).filter(Boolean)
+    // The chat's effort pill (its nearest value), else spoken replies: the least thinking the model allows; else the agent's.
+    const wantEffort = chat.effort ? effortValue(chat.effort, values) : turn.voice ? values.find((v) => /^(none|off|minimal|low)$/i.test(v)) : agent.reasoning
     if (effort && wantEffort && effort.currentValue !== wantEffort) await h.setOption(turn.sessionId, effort.id, wantEffort)
   } catch (err) {
     console.warn('[agents] model option', err)
@@ -700,6 +711,11 @@ function onUpdate(turn: Turn, u: AcpUpdate): void {
     case 'usage_update': {
       const x = u as { used?: number; size?: number }
       live({ chatId: turn.chatId, turn: turn.id, type: 'usage', used: x.used, size: x.size })
+      // Kept on the chat (the composer's ring after a reload): dsh compacts by itself at 80% of the window.
+      if (typeof x.used === 'number') {
+        const used = x.used
+        mutate(turn.chatId, (c) => ({ ...c, usage: { input: used, output: 0, ...(x.size ? { limit: x.size, autoCompactAt: Math.round(x.size * 0.8) } : {}), reported: true, model: turn.bridgeModel, at: Date.now() } }))
+      }
       return
     }
     case 'config_option_update': {

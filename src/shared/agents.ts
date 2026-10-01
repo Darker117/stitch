@@ -72,6 +72,8 @@ export interface AppToolResult {
   assets?: ID[]
   /** Renders it started (the tool card follows their progress). */
   jobIds?: ID[]
+  /** `spawn_subagents`: the subagents as they ended, with their conversations (kept on the tool card). */
+  subagents?: import('./subagents').SubagentRun[]
 }
 
 /** Who is calling: the chat's own loop, voice chat, or a harness session (through MCP). */

@@ -57,13 +57,14 @@ export const SCHEMA: Record<string, Field> = {
     buttonOpacity: N(0.2, 1, '1 = solid, lower = see-through buttons')
   }),
   agents: O(
-    'Agent engines (Settings → Agents): dsh = DeepSeek Harness { enabled (off: it never runs; agents use Stitch’s own engine), autoStart (start it with Stitch) }, hermes = Hermes Agent { enabled }, workspace (the workspace id new chats work in; "" = none — the workspace tool’s set_default does this), resume (default on: agent tasks Stitch’s quitting interrupted carry on when it starts again), subagents.maxParallel (subagents at once; 0 = auto by memory).',
+    'Agent engines (Settings → Agents): dsh = DeepSeek Harness { enabled (off: it never runs; agents use Stitch’s own engine), autoStart (start it with Stitch) }, hermes = Hermes Agent { enabled }, workspace (the workspace id new chats work in; "" = none — the workspace tool’s set_default does this), resume (default on: agent tasks Stitch’s quitting interrupted carry on when it starts again), subagents.maxParallel (subagents at once; 0 = auto by memory), autoCompact (compact chats when the context is this full, 0–0.98; default 0.85; 0 = never).',
     {
       dsh: O('DeepSeek Harness.', { enabled: B, autoStart: B }),
       hermes: O('Hermes Agent.', { enabled: B }),
       workspace: { t: 'string', opt: true },
       resume: B,
-      subagents: O('Subagents (spawn_subagents).', { maxParallel: N(0, 8, '0 = auto: as many as memory and the model’s parallel slots allow') })
+      subagents: O('Subagents (spawn_subagents).', { maxParallel: N(0, 8, '0 = auto: as many as memory and the model’s parallel slots allow') }),
+      autoCompact: N(0, 0.98, 'chats compact themselves when the context is this full (0.85 = 85%; 0 = never)')
     }
   ),
   web: O('Web search for text models (bundled SearXNG): enabled, safeSearch 0 off | 1 moderate | 2 strict, maxResults per search.', {

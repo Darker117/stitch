@@ -1,7 +1,7 @@
 // Ollama native chat API (gives us num_ctx and top_k, which /v1 doesn't).
 import { readFileSync } from 'node:fs'
-import type { LlmRequest, LlmResult, LlmToolCall } from '@shared/ipc'
-import { SAMPLER_KEYS, supportsParam, type LlmParamKey } from '@shared/llm-params'
+import type { LlmRequest, LlmResult, LlmToolCall, LlmUsage } from '@shared/ipc'
+import { SAMPLER_KEYS, supportsParam, type LlmParamKey, type ThinkingEffort } from '@shared/llm-params'
 import type { LlmConnector, LlmModelInfo } from '@shared/types'
 import { baseUrl, ensureOk, HttpError, isParamError, ndjson } from './common'
 
@@ -20,6 +20,12 @@ const OPTION: Partial<Record<LlmParamKey, string>> = {
   mirostat: 'mirostat',
   mirostatTau: 'mirostat_tau',
   mirostatEta: 'mirostat_eta'
+}
+
+/** Ollama's `think`: gpt-oss takes low / medium / high, other thinking models true / false (their levels are budget-forced). */
+export function ollamaThink(model: string, e: ThinkingEffort): boolean | string {
+  if (/gpt-oss/i.test(model)) return e === 'max' ? 'high' : e === 'off' ? 'low' : e
+  return e !== 'off'
 }
 
 export async function streamOllama(
@@ -59,7 +65,8 @@ export async function streamOllama(
     if (req.contextLength) options.num_ctx = req.contextLength
     const body: Record<string, unknown> = { model: req.model, messages, stream: true, options }
     // Thinking models take `think` (gpt-oss: low / medium / high); others refuse it.
-    if (req.reasoning && level === 0) body.think = req.reasoning === 'off' ? false : req.reasoning === 'on' ? true : req.reasoning
+    if (req.effort && level === 0) body.think = ollamaThink(req.model, req.effort)
+    else if (req.reasoning && level === 0) body.think = req.reasoning === 'off' ? false : req.reasoning === 'on' ? true : req.reasoning
     if (req.json) body.format = 'json'
     if (req.tools?.length) body.tools = req.tools.map((t) => ({ type: 'function', function: t }))
     return body
@@ -73,13 +80,14 @@ export async function streamOllama(
   try {
     res = await send(0)
   } catch (err) {
-    const think = !!req.reasoning && err instanceof HttpError && err.status === 400 && /think/i.test(err.message)
+    const think = !!(req.reasoning || req.effort) && err instanceof HttpError && err.status === 400 && /think/i.test(err.message)
     if (!think && !isParamError(err)) throw err
     res = await send(think ? 1 : 2)
   }
 
   let text = ''
   let stopReason: string | undefined
+  let usage: LlmUsage | undefined
   const toolCalls: LlmToolCall[] = []
   for await (const raw of ndjson(res.body!)) {
     const j = raw as {
@@ -87,6 +95,8 @@ export async function streamOllama(
       done?: boolean
       done_reason?: string
       error?: string
+      prompt_eval_count?: number
+      eval_count?: number
     }
     if (j.error) throw new Error(j.error)
     if (j.message?.thinking) onReasoning?.(j.message.thinking)
@@ -97,9 +107,12 @@ export async function streamOllama(
     for (const tc of j.message?.tool_calls ?? []) {
       toolCalls.push({ id: `call_${toolCalls.length}`, name: tc.function.name, args: tc.function.arguments ?? {} })
     }
-    if (j.done) stopReason = j.done_reason
+    if (j.done) {
+      stopReason = j.done_reason
+      if (typeof j.prompt_eval_count === 'number' || typeof j.eval_count === 'number') usage = { input: j.prompt_eval_count ?? 0, output: j.eval_count ?? 0, reported: true }
+    }
   }
-  return { text, toolCalls: toolCalls.length ? toolCalls : undefined, stopReason }
+  return { text, toolCalls: toolCalls.length ? toolCalls : undefined, stopReason, usage }
 }
 
 export async function listOllamaModels(c: LlmConnector): Promise<LlmModelInfo[]> {

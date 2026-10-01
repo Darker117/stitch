@@ -33,6 +33,38 @@ export interface SubagentRun {
   /** Its final report (trimmed). */
   report?: string
   error?: string
+  /** Its conversation (hidden in the card until revealed), trimmed to a sensible size. */
+  transcript?: TranscriptItem[]
+  /** Its own context use (tokens at its last request) and its model's window. */
+  usage?: { used: number; limit?: number }
+}
+
+/** One step of a helper agent's conversation, as the chat shows it (Stitch subagents and DeepSeek Harness helpers). */
+export interface TranscriptItem {
+  role: 'user' | 'assistant' | 'tool'
+  text: string
+  reasoning?: string
+  /** Tool calls this step made, with what they answered. */
+  tools?: { name: string; args?: string; result?: string; error?: boolean }[]
+}
+
+/** Limits that keep stored conversations small. */
+export const TRANSCRIPT_LIMITS = { items: 60, text: 2000, reasoning: 1500, args: 300, result: 1200, total: 40_000 }
+
+const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s)
+
+/** Trim a conversation for storing: per-field caps, then the oldest steps go (the task stays first). */
+export function trimTranscript(items: TranscriptItem[]): TranscriptItem[] {
+  const L = TRANSCRIPT_LIMITS
+  let out = items.map((it) => ({
+    role: it.role,
+    text: clip(it.text, L.text),
+    ...(it.reasoning ? { reasoning: clip(it.reasoning, L.reasoning) } : {}),
+    ...(it.tools?.length ? { tools: it.tools.map((t) => ({ name: t.name, ...(t.args ? { args: clip(t.args, L.args) } : {}), ...(t.result ? { result: clip(t.result, L.result) } : {}), ...(t.error ? { error: true } : {}) })) } : {})
+  }))
+  const size = (xs: TranscriptItem[]): number => xs.reduce((n, x) => n + x.text.length + (x.reasoning?.length ?? 0) + (x.tools ?? []).reduce((m, t) => m + (t.args?.length ?? 0) + (t.result?.length ?? 0), 0), 0)
+  while (out.length > 2 && (out.length > L.items || size(out) > L.total)) out = [out[0], ...out.slice(2)]
+  return out
 }
 
 export interface SubagentBatchView {

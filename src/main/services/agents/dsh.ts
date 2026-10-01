@@ -150,7 +150,8 @@ function overlay(user: UserDsh | null, base: string, skillsDir: string): string 
       contextWindow: m.contextLength ?? 32768,
       maxTokens: 16384,
       input: m.vision ? ['text', 'image'] : ['text'],
-      ...(m.reasoning ? { reasoningEfforts: { off: 'none', high: 'high' } } : {})
+      // Stitch's effort levels for this model (`@shared/llm-params`); the bridge maps the wire value back.
+      ...(m.efforts?.some((e) => e !== 'off') ? { reasoningEfforts: Object.fromEntries(m.efforts.map((e) => [e, e === 'off' ? 'none' : e])) } : {})
     }))
   }
   const deepseekKey = !!(process.env.DEEPSEEK_API_KEY || user?.keys.DEEPSEEK_API_KEY)

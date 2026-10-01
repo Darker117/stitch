@@ -10,7 +10,7 @@ import { nanoid } from 'nanoid'
 import { create } from 'zustand'
 import { APP_TOOL_GROUPS, type AgentDef, type AppToolGroup } from '@shared/agents'
 import { approvalModeOf } from '@shared/approvals'
-import { loadNeed, planSubagents, type PlanModel, type SubagentBatchView, type SubagentPlan, type SubagentRun } from '@shared/subagents'
+import { loadNeed, planSubagents, trimTranscript, type PlanModel, type SubagentBatchView, type SubagentPlan, type SubagentRun, type TranscriptItem } from '@shared/subagents'
 import type { Chat, ChatMessage, ID, LlmConnector } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { defaultLlm, type LlmChoice } from '@/lib/llm'
@@ -151,6 +151,19 @@ function workspaceOf(ref: string | undefined): ID | undefined {
   return (db.get('workspaces', ref!) ?? all.find((w) => w.name.toLowerCase() === n) ?? all.find((w) => w.name.toLowerCase().includes(n)))?.id
 }
 
+/** A subagent's conversation as the card reveals it (its task, replies, thinking, tool calls with their results). */
+export function transcriptOf(messages: ChatMessage[]): TranscriptItem[] {
+  const results = new Map(messages.filter((m) => m.role === 'tool' && m.toolCallId).map((m) => [m.toolCallId!, m.content]))
+  const items: TranscriptItem[] = []
+  for (const m of messages) {
+    if (m.role === 'tool') continue
+    const tools = m.toolCalls?.map((t) => ({ name: t.name, args: JSON.stringify(t.args), ...(results.has(t.id) ? { result: results.get(t.id) } : t.result ? { result: t.result } : {}), ...(t.status === 'error' ? { error: true } : {}) }))
+    if (!m.content && !m.reasoning && !tools?.length) continue
+    items.push({ role: m.role, text: m.content, ...(m.reasoning ? { reasoning: m.reasoning } : {}), ...(tools?.length ? { tools } : {}) })
+  }
+  return trimTranscript(items)
+}
+
 /** One subagent: the agent loop on its own in-memory chat, its tools acting for the parent chat. */
 async function runOne(batchId: string, run: SubagentRun, spec: SubagentSpec, llm: LlmChoice, parent: Chat): Promise<void> {
   const { runAgent, setVirtualAgent } = await import('@/features/create/agent')
@@ -185,12 +198,18 @@ async function runOne(batchId: string, run: SubagentRun, spec: SubagentSpec, llm
   }
   const steps = (c: Chat): number => c.messages.reduce((n, m) => n + (m.toolCalls?.filter((t) => t.status === 'done' || t.status === 'error').length ?? 0), 0)
   patchRun(batchId, run.id, { status: 'running', waitingFor: undefined, startedAt: Date.now() })
+  let lastKey = ''
   const h = runAgent(
     chatId,
     {
       onUpdate: (c) => {
         const n = steps(c)
-        if (n !== useSubagents.getState().batches[batchId]?.runs.find((r) => r.id === run.id)?.steps) patchRun(batchId, run.id, { steps: n })
+        const used = c.usage ? c.usage.input + c.usage.output : undefined
+        // Its conversation follows each step (not every streamed token); usage when a request reports it.
+        const key = `${n}|${c.messages.length}|${c.messages[c.messages.length - 1]?.toolCalls?.length ?? 0}|${used}`
+        if (key === lastKey) return
+        lastKey = key
+        patchRun(batchId, run.id, { steps: n, transcript: transcriptOf(c.messages), ...(used !== undefined ? { usage: { used, limit: c.usage?.limit } } : {}) })
       },
       // A subagent can't show the user an approval card: renders in ask-first chats are left to the main agent.
       approve: async () => false
@@ -214,7 +233,8 @@ async function runOne(batchId: string, run: SubagentRun, spec: SubagentSpec, llm
     if (cur?.status === 'cancelled') return
     const last = [...doc.messages].reverse().find((m) => m.role === 'assistant' && m.content.trim())
     const failed = last?.content.startsWith('⚠')
-    patchRun(batchId, run.id, failed ? { status: 'error', error: last!.content.replace(/^⚠\s*/, '').slice(0, 400), endedAt: Date.now(), steps: steps(doc) } : { status: 'done', report: (last?.content ?? 'Finished without a report.').slice(0, 1800), endedAt: Date.now(), steps: steps(doc) })
+    const end = { endedAt: Date.now(), steps: steps(doc), transcript: transcriptOf(doc.messages), ...(doc.usage ? { usage: { used: doc.usage.input + doc.usage.output, limit: doc.usage.limit } } : {}) }
+    patchRun(batchId, run.id, failed ? { status: 'error', error: last!.content.replace(/^⚠\s*/, '').slice(0, 400), ...end } : { status: 'done', report: (last?.content ?? 'Finished without a report.').slice(0, 1800), ...end })
   } catch (err) {
     patchRun(batchId, run.id, { status: 'error', error: err instanceof Error ? err.message : String(err), endedAt: Date.now() })
   } finally {
@@ -382,7 +402,7 @@ export async function deliverBatch(b: SubagentBatchView): Promise<void> {
   const text = batchNote(b)
   const voice = await import('@/lib/voice-chat/conversation')
   if (voice.voiceAnnounce(b.chatId, text)) return
-  await appendToChat(b.chatId, { id: nanoid(10), role: 'user', content: text, createdAt: Date.now(), note: true })
+  await appendToChat(b.chatId, { id: nanoid(10), role: 'user', content: text, createdAt: Date.now(), note: true, subagents: b.runs })
 }
 
 /** Groups by id (for the tool's argument check). */

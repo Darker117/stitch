@@ -30,6 +30,19 @@ export interface VoiceChatSession {
   voice: { engine: 'kokoro' | 'pocket' | 'qwen3'; name: string; note?: string }
 }
 
+/** One voice the voice chat window offers (`voice:chatVoices`). */
+export interface VoiceChatVoiceOption {
+  /** Stable key: `kokoro:<id>`, `pocket:<id>`, `qwen3:<id>`, `char:<characterId>`. */
+  key: string
+  name: string
+  /** "American English · female", "Clone · Pocket TTS"… */
+  detail?: string
+  group: 'yours' | 'kokoro' | 'pocket' | 'qwen3'
+  pick: import('./types').VoiceChatPick
+  /** Your characters: their picture. */
+  avatarAssetId?: string
+}
+
 /** Realtime server messages (see realtime.py for the protocol). */
 export type VoiceChatEvent =
   | { type: 'ready' }

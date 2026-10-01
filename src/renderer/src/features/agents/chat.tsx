@@ -1,6 +1,8 @@
 // What harness agents add to a chat transcript: their own tool calls (shell, files, web… with output, diffs and the
 // places they touched), the agent's plan, permission prompts, the run's end, and an intro for an empty agent chat.
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import type { TranscriptItem } from '@shared/subagents'
+import { TranscriptView } from '@/features/create/Transcript'
 import { AnimatePresence, motion } from 'motion/react'
 import {
   AlertTriangle,
@@ -152,8 +154,33 @@ const baseName = (p: string): string => p.split(/[\\/]/).filter(Boolean).pop() ?
 const isAbs = (p: string): boolean => /^([a-zA-Z]:[\\/]|\\\\|\/)/.test(p)
 
 /** A harness's own tool call (`ChatToolCall.harness`): title, kind, status, and a collapsible body. */
-export function HarnessToolCard({ call }: { call: ChatToolCall }): React.JSX.Element {
+/** Helper agents dsh runs (their conversation comes from dsh's session logs, `agents:subagentLog`). */
+const HELPER_TOOLS = new Set(['subagent', 'subagent_fork'])
+
+/** A DeepSeek Harness helper agent's whole conversation (hidden until the card opens). */
+function HelperConversation({ chatId, call, running }: { chatId: ID; call: ChatToolCall; running: boolean }): React.JSX.Element {
+  const [items, setItems] = useState<TranscriptItem[] | null | undefined>(undefined)
+  const prompt = typeof call.args.prompt === 'string' ? call.args.prompt : undefined
+  const description = typeof call.args.description === 'string' ? call.args.description : undefined
+  useEffect(() => {
+    let live = true
+    const load = (): void => void invoke('agents:subagentLog', chatId, { prompt, description }).then((r) => live && setItems(r)).catch(() => live && setItems(null))
+    load()
+    // While it works, its log grows.
+    const t = running ? setInterval(load, 3000) : undefined
+    return () => {
+      live = false
+      if (t) clearInterval(t)
+    }
+  }, [chatId, prompt, description, running])
+  if (items === undefined) return <div className="px-1 text-[11.5px] text-fg-3">Reading its conversation…</div>
+  if (!items) return <div className="px-1 text-[11.5px] text-fg-3">Its conversation isn’t available (DeepSeek Harness keeps it in its own session logs).</div>
+  return <TranscriptView items={items} className="milled" />
+}
+
+export function HarnessToolCard({ call, chatId }: { call: ChatToolCall; chatId?: ID }): React.JSX.Element {
   const info = call.harness as HarnessToolInfo
+  const helper = !!chatId && HELPER_TOOLS.has(info.tool ?? '')
   const kind = KIND[info.kind] ?? KIND.other
   const [open, setOpen] = useState(call.status === 'error')
   const diffs = useMemo(() => (info.diffs ?? []).map((d) => ({ path: d.path, ...lineDiff(d.oldText, d.newText) })), [info.diffs])
@@ -161,7 +188,7 @@ export function HarnessToolCard({ call }: { call: ChatToolCall }): React.JSX.Ele
   const del = diffs.reduce((n, d) => n + d.del, 0)
   const output = info.output?.trim()
   const locations = info.locations ?? []
-  const hasBody = !!(output || diffs.length || locations.length || (call.status === 'error' && call.result))
+  const hasBody = helper || !!(output || diffs.length || locations.length || (call.status === 'error' && call.result))
   const running = call.status === 'running' || call.status === 'pending' || call.status === 'approved'
   const paths = diffs.length ? diffs.map((d) => d.path) : locations.map((l) => (l.line ? `${l.path}:${l.line}` : l.path))
   const sub = paths.length ? `${baseName(paths[0])}${paths.length > 1 ? ` +${paths.length - 1} more` : ''}` : kind.label
@@ -230,6 +257,7 @@ export function HarnessToolCard({ call }: { call: ChatToolCall }): React.JSX.Ele
                 <pre className="selectable milled max-h-72 overflow-auto rounded-xl px-3 py-2.5 font-mono text-[11.5px] leading-relaxed break-words whitespace-pre-wrap text-fg-2">{output}</pre>
               )}
               {call.status === 'error' && call.result && !output && <div className="px-1 text-[11.5px] text-danger">{call.result}</div>}
+              {helper && chatId && <HelperConversation chatId={chatId} call={call} running={running} />}
             </div>
           </motion.div>
         )}

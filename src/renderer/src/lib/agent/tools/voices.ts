@@ -388,8 +388,42 @@ const setCharacterVoice: AppTool = {
   }
 }
 
+const setVoiceChatVoice: AppTool = {
+  spec: {
+    name: 'set_voice_chat_voice',
+    group: 'voices',
+    description:
+      'Change the voice voice chat speaks with (like the voice chip in the voice chat window): a local engine preset ("Heart", "kokoro:af_heart", "pocket:alba", "qwen3:Ryan"), one of the user’s characters (their own voice — cloned or designed on a local engine), "default" for the default voice, or "list" to see the choices. A call in progress switches from its next sentence on; it’s remembered for later calls. Only local voices (Kokoro, Pocket TTS, Qwen3-TTS) can talk in real time.',
+    parameters: { type: 'object', properties: { voice: { type: 'string', description: 'Voice name / "<engine>:<id>" / character name / "default" / "list".' } }, required: ['voice'] }
+  },
+  ui: { running: 'Changing the voice', done: 'Changed the voice', icon: AudioLines, detail: 'voice' },
+  async run(args) {
+    const want = str(args.voice).trim()
+    // Loaded on use: voice chat itself imports the agent (and so this catalogue).
+    const { useVoiceChat } = await import('@/lib/voice-chat/conversation')
+    const { options, current } = await invoke('voice:chatVoices')
+    if (/^(list|options|\?)$/i.test(want)) {
+      const by = (g: string): string[] => options.filter((o) => o.group === g).map((o) => o.name)
+      return ok({ current: options.find((o) => o.key === current)?.name ?? 'default voice', yourCharacters: by('yours'), kokoro: by('kokoro'), pocketTts: by('pocket'), qwen3Tts: by('qwen3') })
+    }
+    if (/^(default|reset|none)$/i.test(want)) {
+      await useVoiceChat.getState().setVoice(null)
+      return ok({ voice: 'default voice' })
+    }
+    const w = want.toLowerCase()
+    const hit =
+      options.find((o) => o.key.toLowerCase() === w) ??
+      options.find((o) => o.name.toLowerCase() === w) ??
+      options.find((o) => o.key.toLowerCase().endsWith(`:${w}`)) ??
+      options.find((o) => o.name.toLowerCase().includes(w))
+    if (!hit) return fail(`No voice voice chat can use matches “${want}” — call with "list" to see them.`)
+    await useVoiceChat.getState().setVoice(hit.pick)
+    return ok({ voice: hit.name, detail: hit.detail, speaking: useVoiceChat.getState().phase !== 'off' ? 'switches from the next sentence' : 'used for the next call' })
+  }
+}
+
 export function guide(): string {
   return '- speak takes a character’s name, a saved voice, an engine voice ("kokoro:af_heart") or a short voice description; list_voices shows what there is.'
 }
 
-export const tools: AppTool[] = [listVoices, speak, designVoice, cloneVoice, renameVoice, deleteVoice, setCharacterVoice]
+export const tools: AppTool[] = [listVoices, speak, designVoice, cloneVoice, renameVoice, deleteVoice, setCharacterVoice, setVoiceChatVoice]

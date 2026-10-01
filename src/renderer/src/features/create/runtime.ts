@@ -107,7 +107,7 @@ export function stop(chatId: ID): void {
 export async function startChat(
   text: string,
   attachments: ID[],
-  opts: { projectId?: ID; askBeforeGenerating: boolean; llm?: Chat['llm']; agent?: ChatAgent; approvals?: Chat['approvals']; skills?: Chat['skills'] }
+  opts: { projectId?: ID; askBeforeGenerating: boolean; llm?: Chat['llm']; agent?: ChatAgent; approvals?: Chat['approvals']; skills?: Chat['skills']; effort?: Chat['effort'] }
 ): Promise<ID> {
   const now = Date.now()
   const chat: Chat = {
@@ -120,6 +120,7 @@ export async function startChat(
     llm: opts.llm ?? defaultLlm(),
     ...(opts.agent ? { agent: opts.agent } : {}),
     ...(opts.approvals ? { approvals: opts.approvals } : {}),
+    ...(opts.effort ? { effort: opts.effort } : {}),
     ...(opts.skills && Object.keys(opts.skills).length ? { skills: opts.skills } : {}),
     messages: [{ id: nanoid(10), role: 'user', content: text, createdAt: now, attachments }]
   }

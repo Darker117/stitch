@@ -17,7 +17,7 @@
 import { nanoid } from 'nanoid'
 import { create } from 'zustand'
 import type { AgentLiveEvent, HarnessId } from '@shared/agents'
-import type { Chat, ChatMessage, CharacterVoice, ID } from '@shared/types'
+import type { Chat, ChatMessage, CharacterVoice, ID, VoiceChatPick } from '@shared/types'
 import type { VoiceChatEvent, VoiceChatSession } from '@shared/voice-chat'
 import { toolTextStart } from '@shared/tool-text'
 import { errorText, invoke, on } from '@/lib/api'
@@ -48,6 +48,11 @@ interface State {
   start: (chatId: ID, opts?: { voice?: CharacterVoice; llm?: LlmChoice }) => Promise<void>
   stop: () => void
   setMuted: (m: boolean) => void
+  /**
+   * Speak with another voice (null = the default voice): remembered for voice chat, and a call in progress switches
+   * from its next clause on (the voice server loads it right away).
+   */
+  setVoice: (pick: VoiceChatPick | null) => Promise<void>
 }
 
 const debug = (...args: unknown[]): void => console.debug('[voice-chat]', ...args)
@@ -698,6 +703,11 @@ export const useVoiceChat = create<State>(() => ({
   setMuted(m) {
     mic?.setMuted(m)
     set({ muted: m })
+  },
+  async setVoice(pick) {
+    const next = await invoke('voice:chatVoice', pick)
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'voice', tts: next.tts }))
+    if (get().phase !== 'off') set({ voice: next.voice })
   }
 }))
 

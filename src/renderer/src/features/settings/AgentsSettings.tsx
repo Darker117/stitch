@@ -136,6 +136,14 @@ export function AgentsSettings(): React.JSX.Element {
         />
       </Field>
 
+      <Field label="Compact long chats" help="When a chat’s context gets this full, its model folds the older turns into a summary before the next reply (the recent turns stay word for word). The ring next to the composer shows how full it is.">
+        <Select
+          value={String(settings.agents?.autoCompact ?? 0.85)}
+          onChange={(v) => set({ autoCompact: Number(v) })}
+          options={[{ value: '0', label: 'Never (only when I ask)' }, ...[0.7, 0.8, 0.85, 0.9, 0.95].map((n) => ({ value: String(n), label: `At ${Math.round(n * 100)}% full${n === 0.85 ? ' (default)' : ''}` }))]}
+          className="max-w-[260px] max-md:max-w-none"
+        />
+      </Field>
 
       <Button variant="ghost" className="-ml-3" iconRight={<ArrowUpRight className="size-3.5" />} onClick={() => navigate('/agents')}>
         Manage agents and workspaces

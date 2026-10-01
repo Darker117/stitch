@@ -111,7 +111,8 @@ export function Popover({
   open,
   onOpenChange,
   className,
-  sideOffset = 8
+  sideOffset = 8,
+  tooltip
 }: {
   trigger: ReactNode
   children: ReactNode
@@ -121,10 +122,18 @@ export function Popover({
   onOpenChange?: (o: boolean) => void
   className?: string
   sideOffset?: number
+  /** A hover tooltip on the trigger (composed with it). */
+  tooltip?: ReactNode
 }): React.JSX.Element {
   return (
     <P.Root open={open} onOpenChange={onOpenChange}>
-      <P.Trigger asChild>{trigger}</P.Trigger>
+      {tooltip ? (
+        <Tooltip content={tooltip}>
+          <P.Trigger asChild>{trigger}</P.Trigger>
+        </Tooltip>
+      ) : (
+        <P.Trigger asChild>{trigger}</P.Trigger>
+      )}
       <P.Portal>
         <P.Content side={side} align={align} sideOffset={sideOffset} collisionPadding={12} className="z-50 outline-none">
           <motion.div

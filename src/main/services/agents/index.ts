@@ -8,6 +8,7 @@ import { scratchDir } from './harness'
 import { mcpInfo, stopMcp } from './mcp'
 import { registerRelay } from './relay'
 import { allHarnesses, answerPermission, cancelTurn, harness, markShutdown, resetChat, resumeInterrupted, sendTurn, stopAllTurns, waitTurn } from './runs'
+import { subagentTranscript } from './dsh-logs'
 import { seedAgents } from './seed'
 import { registerWorkspaces } from './workspaces'
 
@@ -64,6 +65,7 @@ export function registerAgents(): void {
   handle('agents:wait', (chatId, timeoutMs) => waitTurn(chatId, timeoutMs))
   handle('agents:permission', (requestId, optionId) => answerPermission(requestId, optionId))
   handle('agents:reset', (chatId) => resetChat(chatId))
+  handle('agents:subagentLog', (chatId, match) => subagentTranscript(chatId, match))
 
   // Switched off in Settings → Agents: stop it now (its chats carry on with Stitch's own engine).
   onEmit((event) => {
