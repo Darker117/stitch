@@ -2,13 +2,14 @@
 // curves, EQ/filter responses with a spectrum, delay taps, reverb and IR envelopes, LFO motion, gate and
 // limiter level history. Live data comes from the effect's instance (`extras`), everything else from params.
 import { useMemo, useRef, useState } from 'react'
-import { ArrowRight, RotateCcw } from 'lucide-react'
+import { ArrowRight, Braces, RotateCcw } from 'lucide-react'
 import type { DawPlugin } from '@shared/music'
 import { cn } from '@/lib/utils'
 import { biquadResponse, clamp, dbToGain, decayEnvelope, gainToDb, logFreqs, makeIR, num, shapeAt, spaceDecay, str, type FxInstanceX, type FxParams, type FxValue } from './dsp'
 import { compressorCurve } from './effects/dynamics'
 import { reverbDecay } from './effects/space'
 import { EQ_BANDS, eqBiquad, resonanceQ } from './effects/tone'
+import { builtinEffectName } from './plugins'
 import { divisionSeconds } from './tempo'
 import { alpha, analyserPeak, colors, curve, FxCanvas, grid, type Draw } from './ui'
 
@@ -745,7 +746,25 @@ const NODE_LABEL: Record<string, string> = {
   panner: 'Pan',
   oscillator: 'LFO',
   split: 'Split',
-  merge: 'Merge'
+  merge: 'Merge',
+  dsp: 'Code',
+  effect: 'Effect'
+}
+
+/** What a node is, in a word or two: a filter's type, a built-in effect's name. */
+function nodeKind(n: DawPlugin['graph']['nodes'][number]): string {
+  if (n.type === 'biquad') return String(n.settings.type ?? 'filter').replace(/pass$/, '-pass')
+  if (n.type === 'effect') return builtinEffectName(String(n.settings.effect ?? '')) ?? 'Effect'
+  return NODE_LABEL[n.type] ?? n.type
+}
+
+/** Hover text: a code node's code, otherwise the settings. */
+function nodeTitle(n: DawPlugin['graph']['nodes'][number]): string {
+  if (n.type === 'dsp') {
+    const code = [n.settings.init, n.settings.process].filter((x) => typeof x === 'string' && x.trim()).join('\n\n')
+    return code.length > 600 ? `${code.slice(0, 600)}…` : code
+  }
+  return `${n.type} ${JSON.stringify(n.settings)}`
 }
 
 export function PluginGraph({ plugin, className }: { plugin?: Pick<DawPlugin, 'graph'>; className?: string }): React.JSX.Element {
@@ -765,14 +784,24 @@ export function PluginGraph({ plugin, className }: { plugin?: Pick<DawPlugin, 'g
   const loops = edges.some((e) => order.indexOf(base(e.to)) >= 0 && order.indexOf(base(e.to)) < order.indexOf(base(e.from)))
   const Pill = ({ id }: { id: string }): React.JSX.Element => {
     const n = nodes.find((x) => x.id === id)
-    const kind = n ? (n.type === 'biquad' ? String(n.settings.type ?? 'filter').replace(/pass$/, '-pass') : NODE_LABEL[n.type]) : ''
+    const kind = n ? nodeKind(n) : ''
     // The model's own ids are usually descriptive ("dry", "echo", "fb"): show them, with the kind beside.
     const bare = id.toLowerCase().replace(/[-_]?\d+$/, '')
-    const generic = !n || !bare || [n.type, kind.toLowerCase(), 'node', 'n', 'filter', 'fx'].includes(bare)
+    const generic = !n || !bare || [n.type, kind.toLowerCase(), 'node', 'n', 'filter', 'fx', 'code', 'effect', 'main', 'proc'].includes(bare)
+    const code = n?.type === 'dsp'
+    const sidechain = code && edges.some((e) => !e.param && e.to === `${id}:1`)
     return (
-      <span className="inline-flex items-baseline gap-1 rounded-md border border-line-strong bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-semibold text-fg-2" title={n ? `${n.type} ${JSON.stringify(n.settings)}` : id}>
+      <span
+        className={cn(
+          'inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold text-fg-2',
+          code ? 'border-[color-mix(in_oklab,var(--accent)_45%,transparent)] bg-[color-mix(in_oklab,var(--accent)_10%,transparent)]' : 'border-line-strong bg-white/[0.06]'
+        )}
+        title={n ? nodeTitle(n) : id}
+      >
+        {code && <Braces className="size-2.5 shrink-0 text-accent" />}
         {generic ? kind : id}
         {!generic && <span className="text-[9px] font-medium text-fg-3">{kind.toLowerCase()}</span>}
+        {sidechain && <span className="text-[9px] font-medium text-fg-3">+ side</span>}
       </span>
     )
   }
@@ -796,11 +825,15 @@ export function PluginGraph({ plugin, className }: { plugin?: Pick<DawPlugin, 'g
               <RotateCcw className="size-2.5" /> feedback
             </span>
           )}
-          {mods.slice(0, 4).map((m) => (
-            <span key={m.id} className="rounded-md bg-[color-mix(in_oklab,var(--accent)_14%,transparent)] px-1.5 py-0.5 font-semibold text-accent">
-              {NODE_LABEL[m.type]} {m.type === 'oscillator' ? `${Number(m.settings.frequency ?? 0).toFixed(1)} Hz` : ''}
-            </span>
-          ))}
+          {mods.slice(0, 4).map((m) => {
+            const into = edges.find((e) => e.param && base(e.from) === m.id)?.param
+            return (
+              <span key={m.id} className="inline-flex items-center gap-1 rounded-md bg-[color-mix(in_oklab,var(--accent)_14%,transparent)] px-1.5 py-0.5 font-semibold text-accent" title={nodeTitle(m)}>
+                {m.type === 'dsp' && <Braces className="size-2.5 shrink-0" />}
+                {nodeKind(m)} {m.type === 'oscillator' ? `${Number(m.settings.frequency ?? 0).toFixed(1)} Hz` : into ? `→ ${into}` : ''}
+              </span>
+            )
+          })}
         </div>
       )}
     </div>

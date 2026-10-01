@@ -236,10 +236,10 @@ function Playhead({ hw, zoom, scrollRef }: { hw: number; zoom: number; scrollRef
 
   return (
     <>
-      <div ref={line} data-learn="playhead" className="pointer-events-none absolute top-0 bottom-0 left-0 z-[15] w-px bg-white/75 shadow-[0_0_6px_rgb(255_255_255/0.35)]" />
+      <div ref={line} data-learn="playhead" className="pointer-events-none absolute top-0 bottom-0 left-0 z-[15] w-[1.5px] bg-accent shadow-[0_0_10px_color-mix(in_oklab,var(--accent)_60%,transparent)]" />
       <div ref={head} className="absolute top-0 left-0 z-[45] h-0 w-0">
         <div onPointerDown={onDown} className="absolute top-[7px] -left-[6px] h-[13px] w-[12px] cursor-ew-resize" title="Playhead">
-          <svg width="12" height="13" viewBox="0 0 12 13" className="drop-shadow-[0_1px_3px_rgb(0_0_0/0.6)]">
+          <svg width="12" height="13" viewBox="0 0 12 13" className="drop-shadow-[0_1px_6px_color-mix(in_oklab,var(--accent)_70%,transparent)]">
             <path d="M1 1.5 Q1 0.5 2 0.5 H10 Q11 0.5 11 1.5 V6 L6 12 L1 6 Z" fill="var(--accent)" />
           </svg>
         </div>

@@ -7,20 +7,19 @@
 //   /studio/music/song/:id        A song's page
 // The DAW itself (/studio/music/project/:id) is its own route and has no player bar.
 import { useEffect, useId, useRef, useState } from 'react'
-import { Route, Routes, useLocation, useNavigate } from 'react-router'
+import { Route, Routes, useLocation } from 'react-router'
 import { motion } from 'motion/react'
-import { ChevronLeft, Library, ListMusic, Music2, Piano, Plus, SlidersHorizontal, Sparkles } from 'lucide-react'
+import { Library, ListMusic, Music2, Plus, Sparkles } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { LiquidGroup, LiquidPill, useLiquidEdges } from '@/components/ui/liquid'
+import { LiquidGroup } from '@/components/ui/liquid'
 import { ease, spring } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
 import { useCollection } from '@/stores/db'
 import { Page } from '@/components/shell/page'
 import { OfflineNote } from '@/components/offline'
-import { Button, IconButton } from '@/components/ui/button'
+import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/overlay'
 import { CreatePanel } from './create/CreatePanel'
-import { lastDawProject } from './daw/open'
 import { SongActionHost } from './engine/actions'
 import { LibraryDialogHost } from './library/dialogs'
 import { LibraryPage } from './library/LibraryPage'
@@ -35,7 +34,8 @@ import { PlayerBar } from './player/PlayerBar'
 import { SidePanels } from './player/SidePanel'
 import { playerElement, usePlayer } from './player/store'
 import { PresenceIsland } from './presence'
-import { rememberMusicPath, StudioSwitch } from './StudioSwitch'
+import { rememberMusicPath } from './StudioSwitch'
+import { MusicHeader } from './MusicHeader'
 
 type View = 'create' | 'library' | 'projects' | 'song'
 
@@ -46,35 +46,6 @@ function viewOf(pathname: string): View {
   if (rest.startsWith('song/')) return 'song'
   return 'create'
 }
-
-const NAV: { view: View | 'daw'; label: string; to: string; icon: React.ReactNode; hint?: string }[] = [
-  {
-    view: 'create',
-    label: 'Create',
-    to: '/studio/music',
-    icon: <Sparkles />
-  },
-  {
-    view: 'library',
-    label: 'Library',
-    to: '/studio/music/library/songs',
-    icon: <Library />
-  },
-  {
-    view: 'projects',
-    label: 'Projects',
-    to: '/studio/music/projects',
-    icon: <SlidersHorizontal />
-  },
-  // The DAW is its own full-window page: this opens it on the project it last had open.
-  {
-    view: 'daw',
-    label: 'DAW',
-    to: '',
-    icon: <Piano />,
-    hint: 'Open the DAW on your last project'
-  }
-]
 
 /** The location while it's a music studio page: leaving (to /studio, the DAW…) keeps rendering the last one
  * during the exit animation instead of handing the nested routes a path outside /studio/music. */
@@ -124,58 +95,23 @@ export function MusicStudio(): React.JSX.Element {
 }
 
 function Header({ view }: { view: View }): React.JSX.Element {
-  const navigate = useNavigate()
-  const compact = useCompact()
   const { current } = useWorkspaces()
-  const navRef = useRef<HTMLElement>(null)
-  const edges = useLiquidEdges(navRef, view, 'x', [compact])
-  const nav = (
-    <nav ref={navRef} className="relative flex items-center gap-1 max-md:w-full max-md:justify-between">
-      {/* The current view's pill travels like a drop between the tabs (components/ui/liquid). */}
-      <LiquidPill edges={edges} className="bg-white/[0.08]" rim="stroke-line-strong" />
-      {NAV.map((n) => {
-        const active = n.view === view
-        return (
-          <button
-            key={n.view}
-            data-liquid={n.view}
-            title={n.hint}
-            onClick={() => (n.view === 'daw' ? void lastDawProject().then((id) => navigate(`/studio/music/project/${id}`)) : navigate(n.to))}
-            className={cn(
-              'relative flex h-8 items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-semibold transition-colors duration-200 max-md:flex-1 max-md:justify-center [&_svg]:size-3.5',
-              active ? 'text-fg' : 'text-fg-3 hover:text-fg-2'
-            )}
-          >
-            <span className="relative flex items-center gap-1.5">
-              {n.icon}
-              {n.label}
-            </span>
-          </button>
-        )
-      })}
-    </nav>
-  )
   return (
-    <header className="relative z-20 flex shrink-0 items-center gap-4 border-b border-line px-5 py-2.5 max-md:flex-wrap max-md:gap-2.5 max-md:px-3">
-      {compact && (
-        <IconButton label="Studio" size="sm" onClick={() => navigate('/studio')} className="-ml-1">
-          <ChevronLeft className="size-4.5" />
-        </IconButton>
-      )}
-      <StudioSwitch value="music" />
-      {!compact && <span className="h-5 w-px bg-line" />}
-      {!compact && nav}
-      <div className="flex-1" />
-      <OfflineNote className="max-md:hidden" />
-      {view !== 'library' && (
-        <Tooltip content="Upload audio as songs">
-          <Button variant="secondary" size="sm" className="rounded-full" icon={<Plus className="size-3.5" />} onClick={() => void uploadAudio(current?.id)}>
-            Audio
-          </Button>
-        </Tooltip>
-      )}
-      {compact && <div className="w-full">{nav}</div>}
-    </header>
+    <MusicHeader
+      view={view}
+      trailing={
+        <>
+          <OfflineNote className="max-md:hidden" />
+          {view !== 'library' && (
+            <Tooltip content="Upload audio as songs">
+              <Button variant="secondary" size="sm" className="rounded-full" icon={<Plus className="size-3.5" />} onClick={() => void uploadAudio(current?.id)}>
+                Audio
+              </Button>
+            </Tooltip>
+          )}
+        </>
+      }
+    />
   )
 }
 

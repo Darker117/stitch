@@ -1,17 +1,28 @@
-// Plugins made with "Create new plugin": the text model designs a small graph of Web Audio primitives with
-// macro knobs (DawPluginGraph + DawPluginParam[] in @shared/music). Whatever it returns is validated and
-// bounded before anything is built: only the allowed node types and settings, every number clamped, edges
-// checked, cycles only through a delay (with the loop's gains kept under 1), oscillators only as modulators,
-// and a soft ceiling on the output.
+// Plugins made with "Create new plugin": the text model designs a small graph with macro knobs (DawPluginGraph +
+// DawPluginParam[] in @shared/music) from three kinds of blocks — its own per-sample code (`dsp` nodes: the DSP
+// language in fx/dsp-lang.ts, run by the `stitch-dsp` worklet), whole built-in effects (`effect` nodes) and Web
+// Audio primitives. Whatever it returns is validated and bounded before anything is built: only the allowed node
+// types and settings, every number clamped, code compiled (errors with line / column go back to the model), edges
+// checked, cycles only through a delay (with the loop's gains kept under 1), oscillators only as modulators, and a
+// soft ceiling on the output. Then the design is played over test material (fx/sound-check.ts) and whatever
+// sounds wrong goes back to the model as well.
 import { nanoid } from 'nanoid'
 import type { DawEffect, DawPlugin, DawPluginGraph, DawPluginParam } from '@shared/music'
-import { parseJsonLoose, streamLlm } from '@/lib/api'
+import { streamLlm } from '@/lib/api'
 import type { LlmChoice } from '@/lib/llm'
 import { db } from '@/stores/db'
 import type { FxDef, FxParamSpec } from '../contract'
+import { followSong, songClock } from './clock'
 import { clamp, dbToGain, fn, instantiate, Kit, makeIR, num, safetyCurve, SHAPES, shapeAt, SPACES, str, type Built, type Ctl, type FxInstanceX, type FxParams } from './dsp'
+import { compileDsp, DSP_LIMITS, formatIssue, freeNames, splitProgram, type DspSource } from './dsp-lang'
+import { designSystemPrompt } from './plugin-prompt'
+import { analyse, checkCodeNode, checkMaterial, judge, knobValue, mapTarget, summarize, type Analysis, type PluginTest, type Problem } from './sound-check'
+import { dspWorkletNode } from './worklets'
+
+export type { PluginTest } from './sound-check'
 
 type NodeType = DawPluginGraph['nodes'][number]['type']
+type PrimitiveType = Exclude<NodeType, 'dsp' | 'effect'>
 type PluginNode = DawPluginGraph['nodes'][number]
 type Edge = DawPluginGraph['edges'][number]
 
@@ -22,7 +33,8 @@ type SettingSpec =
 const BIQUAD_TYPES = ['lowpass', 'highpass', 'bandpass', 'lowshelf', 'highshelf', 'peaking', 'notch', 'allpass']
 const CURVES = [...SHAPES.map((s) => s.value as string), 'tape', 'tube']
 
-export const NODE_SPECS: Record<NodeType, Record<string, SettingSpec>> = {
+/** The Web Audio primitives and their settings (`dsp` and `effect` nodes are checked on their own). */
+export const NODE_SPECS: Record<PrimitiveType, Record<string, SettingSpec>> = {
   gain: { gain: { kind: 'number', min: -4, max: 4, default: 1, param: true, help: '1 = unchanged, 0 = silent, negative inverts' } },
   biquad: {
     type: { kind: 'enum', values: BIQUAD_TYPES, default: 'lowpass', help: BIQUAD_TYPES.join('|') },
@@ -59,8 +71,12 @@ export const NODE_SPECS: Record<NodeType, Record<string, SettingSpec>> = {
   merge: {}
 }
 
-const LIMITS = { nodes: 32, edges: 96, params: 8, targets: 8 }
+const isPrimitive = (t: string): t is PrimitiveType => Object.prototype.hasOwnProperty.call(NODE_SPECS, t)
+
+const LIMITS = { nodes: 32, edges: 96, params: 8, targets: 8, code: 6, effects: 8 }
 const ID_RE = /^[A-Za-z][\w-]{0,31}$/
+/** A code node's variable values stay inside this. */
+const VAR_RANGE = 1e6
 
 export interface PluginDesign {
   name: string
@@ -75,12 +91,236 @@ export interface Checked {
   errors: string[]
   /** Things that were fixed or dropped on the way. */
   notes: string[]
+  /** designPlugin: how it sounded over the test material (fx/sound-check.ts). */
+  test?: PluginTest
 }
+
+// ─── Built-in effects (`effect` nodes) ───────────────────────────────────────
+
+export interface BuiltinEffects {
+  defs(): FxDef[]
+  create(ctx: BaseAudioContext, effect: DawEffect): Promise<FxInstanceX>
+}
+
+let builtins: BuiltinEffects | null = null
+
+/** registry.ts hands over the built-in effects (kept out of this module's imports: registry imports this one). */
+export function setBuiltinEffects(b: BuiltinEffects): void {
+  builtins = b
+}
+
+function builtinDefs(): FxDef[] {
+  return builtins?.defs() ?? []
+}
+
+/** A built-in effect by id or name (any case). */
+function builtinDef(ref: string): FxDef | undefined {
+  const low = ref.trim().toLowerCase()
+  if (!low) return undefined
+  const all = builtinDefs()
+  return all.find((d) => d.id === low) ?? all.find((d) => d.name.toLowerCase() === low)
+}
+
+/** A built-in effect's display name ("Reverb"), for drawing `effect` nodes. */
+export function builtinEffectName(id: string): string | undefined {
+  return builtinDef(id)?.name
+}
+
+function effectDefOf(n: PluginNode): FxDef | undefined {
+  return n.type === 'effect' ? builtinDef(String(n.settings.effect ?? '')) : undefined
+}
+
+// ─── Code nodes (`dsp`) ──────────────────────────────────────────────────────
+
+const CODE_KEYS = new Set(['init', 'process', 'code'])
+
+/** A code node's knob variables: its number settings, in order (the worklet's p0, p1…). */
+export function codeVars(n: Pick<PluginNode, 'settings'>): string[] {
+  return Object.keys(n.settings)
+    .filter((k) => !CODE_KEYS.has(k) && typeof n.settings[k] === 'number')
+    .slice(0, DSP_LIMITS.vars)
+}
+
+/** A code node's program. */
+export function codeOf(n: Pick<PluginNode, 'settings'>): DspSource {
+  const init = n.settings.init
+  return { init: typeof init === 'string' && init.trim() ? init : undefined, process: String(n.settings.process ?? '') }
+}
+
+const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {})
+
+/** Code as a string (models sometimes send an array of lines), without Markdown fences. */
+function codeText(v: unknown): string | undefined {
+  const s = typeof v === 'string' ? v : Array.isArray(v) && v.length && v.every((x) => typeof x === 'string') ? v.join('\n') : undefined
+  return s === undefined ? undefined : s.replace(/^\s*```[a-z]*\s*\n?/i, '').replace(/\n?\s*```\s*$/, '')
+}
+
+// ─── Checking ────────────────────────────────────────────────────────────────
 
 /** "split1:1" → { id: 'split1', port: 1 }. */
 function endpoint(s: string): { id: string; port: number } {
   const m = /^(.+?):([01])$/.exec(s)
   return m ? { id: m[1], port: Number(m[2]) } : { id: s, port: 0 }
+}
+
+/** The numeric range a knob may drive `setting` of `node` through, or why it can't. */
+function targetRange(node: PluginNode, setting: string): { min: number; max: number } | string {
+  if (node.type === 'dsp') {
+    const vars = codeVars(node)
+    return vars.includes(setting) ? { min: -VAR_RANGE, max: VAR_RANGE } : `"${setting}" isn't a knob variable of code node "${node.id}"${vars.length ? ` (it has ${vars.join(', ')})` : ' (give it a number setting the code reads)'}.`
+  }
+  if (node.type === 'effect') {
+    const def = effectDefOf(node)
+    const spec = def?.params.find((p) => p.key === setting)
+    if (!def) return `effect node "${node.id}" has no effect.`
+    if (!spec) return `${def.name} has no param "${setting}" (numbers: ${def.params.filter((p) => p.type === 'number').map((p) => p.key).join(', ')}).`
+    if (spec.type !== 'number') return `${def.name}'s "${setting}" is a ${spec.type === 'bool' ? 'switch' : 'choice'} — set it in the node's settings; knobs only move numbers.`
+    return { min: spec.min ?? -VAR_RANGE, max: spec.max ?? VAR_RANGE }
+  }
+  const s = NODE_SPECS[node.type][setting]
+  return s && s.kind === 'number' ? { min: s.min, max: s.max } : `${node.id}.${setting} isn't a numeric setting.`
+}
+
+/** Why an edge can't feed `param` of `node` (undefined = it can). */
+function paramProblem(node: PluginNode, param: string): string | undefined {
+  if (node.type === 'dsp') {
+    const vars = codeVars(node)
+    return vars.includes(param) ? undefined : `"${param}" isn't a knob variable of code node "${node.id}"${vars.length ? ` (it has ${vars.join(', ')})` : ''}.`
+  }
+  if (node.type === 'effect') {
+    const def = effectDefOf(node)
+    const spec = def?.params.find((p) => p.key === param)
+    if (spec?.type === 'number' && spec.automatable) return undefined
+    const ok = def?.params.filter((p) => p.type === 'number' && p.automatable).map((p) => p.key) ?? []
+    return `"${param}" of effect "${node.id}"${def ? ` (${def.name})` : ''} can't take a signal${ok.length ? ` — these can: ${ok.join(', ')}` : ''}.`
+  }
+  const s = NODE_SPECS[node.type][param]
+  return s && s.kind === 'number' && s.param ? undefined : `"${param}" isn't a modulatable param of ${node.type} "${node.id}".`
+}
+
+/** Variables knobs ask of each node (with the value at the knob's default), read before the nodes are checked. */
+function wantedVars(rawParams: Record<string, unknown>[]): Map<string, Map<string, number>> {
+  const out = new Map<string, Map<string, number>>()
+  for (const p of rawParams.slice(0, LIMITS.params)) {
+    const min = Number(p?.min)
+    const max = Number(p?.max)
+    const def = Number(p?.default)
+    const x = Number.isFinite(min) && Number.isFinite(max) && max !== min && Number.isFinite(def) ? clamp((def - min) / (max - min), 0, 1) : 0.5
+    for (const t of (Array.isArray(p?.targets) ? (p.targets as Record<string, unknown>[]) : []).slice(0, LIMITS.targets)) {
+      const node = String(t?.node ?? '')
+      const setting = String(t?.setting ?? '')
+      if (!node || !/^[A-Za-z_$][\w$]*$/.test(setting)) continue
+      const tmin = Number.isFinite(Number(t.min)) ? Number(t.min) : 0
+      const tmax = Number.isFinite(Number(t.max)) ? Number(t.max) : 1
+      const m = out.get(node) ?? new Map<string, number>()
+      if (!m.has(setting)) m.set(setting, tmin + (tmax - tmin) * x)
+      out.set(node, m)
+    }
+  }
+  return out
+}
+
+function checkCode(n: Record<string, unknown>, id: string, wanted: Map<string, number> | undefined, errors: string[], notes: string[]): PluginNode {
+  const given = obj(n.settings)
+  const code = obj(n.code)
+  let init = codeText(given.init) ?? codeText(n.init) ?? codeText(code.init)
+  let process = codeText(given.process) ?? codeText(n.process) ?? codeText(code.process)
+  const whole = codeText(given.code) ?? codeText(n.code)
+  if (process === undefined && whole !== undefined) {
+    // One piece of code: top-level statements + function process() { … }.
+    const s = splitProgram(whole)
+    process = s.process
+    init = init ?? s.init
+  }
+  process = process ?? ''
+  if (!process.trim()) {
+    errors.push(`Code node "${id}" has no "process" code (the code run for every sample).`)
+    process = 'outL = inL\noutR = inR'
+  }
+  if (process.length > DSP_LIMITS.processChars) {
+    errors.push(`Code node "${id}": process is ${process.length} characters — keep it under ${DSP_LIMITS.processChars}.`)
+    process = process.slice(0, DSP_LIMITS.processChars)
+  }
+  if (init && init.length > DSP_LIMITS.initChars) {
+    errors.push(`Code node "${id}": init is ${init.length} characters — keep it under ${DSP_LIMITS.initChars}.`)
+    init = init.slice(0, DSP_LIMITS.initChars)
+  }
+  // Knob variables: the number settings.
+  const settings: Record<string, number | string> = {}
+  const vars: string[] = []
+  for (const [k, v] of Object.entries(given)) {
+    if (CODE_KEYS.has(k)) continue
+    const x = typeof v === 'number' ? v : typeof v === 'boolean' ? (v ? 1 : 0) : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : NaN
+    if (!Number.isFinite(x)) {
+      notes.push(`${id}.${k} isn't a number (dropped).`)
+      continue
+    }
+    if (!/^[A-Za-z_$][\w$]*$/.test(k)) {
+      errors.push(`Code node "${id}": "${k}" can't be a variable name (letters, digits and _ only).`)
+      continue
+    }
+    if (vars.length >= DSP_LIMITS.vars) {
+      errors.push(`Code node "${id}" has more than ${DSP_LIMITS.vars} knob variables — "${k}" was dropped.`)
+      continue
+    }
+    if (Math.abs(x) > VAR_RANGE) notes.push(`${id}.${k} clamped to ±${VAR_RANGE}.`)
+    vars.push(k)
+    settings[k] = clamp(x, -VAR_RANGE, VAR_RANGE)
+  }
+  // Variables only a knob names: the code reads them, so they become knob variables too.
+  if (wanted?.size) {
+    const free = new Set(freeNames({ init, process }))
+    for (const [k, v] of wanted) {
+      if (vars.includes(k) || !free.has(k) || vars.length >= DSP_LIMITS.vars) continue
+      vars.push(k)
+      settings[k] = clamp(Number.isFinite(v) ? v : 0, -VAR_RANGE, VAR_RANGE)
+      notes.push(`${id}: "${k}" became a knob variable (a knob drives it).`)
+    }
+  }
+  if (init?.trim()) settings.init = init
+  settings.process = process
+  const r = compileDsp({ init, process }, { vars, sampleRate: 48000 })
+  for (const e of r.errors.slice(0, 6)) errors.push(`Code node "${id}", ${formatIssue(e)}`)
+  for (const w of r.warnings.slice(0, 3)) notes.push(`Code node "${id}", ${formatIssue(w)}`)
+  return { id, type: 'dsp', settings }
+}
+
+function checkEffect(n: Record<string, unknown>, id: string, errors: string[], notes: string[]): PluginNode | null {
+  const given = obj(n.settings)
+  const want = String(given.effect ?? n.effect ?? '')
+  const def = builtinDef(want)
+  if (!def) {
+    errors.push(`Effect node "${id}": "${want}" isn't a built-in effect. Use one of: ${builtinDefs().map((d) => d.id).join(', ')}.`)
+    return null
+  }
+  const settings: Record<string, number | string> = { effect: def.id }
+  for (const [k, v] of Object.entries(given)) {
+    if (k === 'effect') continue
+    const low = k.toLowerCase()
+    const spec = def.params.find((p) => p.key === k) ?? def.params.find((p) => p.key.toLowerCase() === low || p.label.toLowerCase() === low)
+    if (!spec) {
+      notes.push(`${id}.${k} isn't a ${def.name} param (dropped).`)
+      continue
+    }
+    if (spec.type === 'number') {
+      const x = typeof v === 'number' ? v : Number(v)
+      if (!Number.isFinite(x)) {
+        notes.push(`${id}.${k} isn't a number (dropped).`)
+        continue
+      }
+      const c = clamp(x, spec.min ?? -Infinity, spec.max ?? Infinity)
+      if (c !== x) notes.push(`${id}.${spec.key} clamped to ${c}.`)
+      settings[spec.key] = c
+    } else if (spec.type === 'bool') {
+      settings[spec.key] = v === true || v === 1 || v === '1' || v === 'true' || v === 'on' ? 1 : 0
+    } else {
+      const s = String(v).toLowerCase()
+      const o = spec.options?.find((x) => x.value.toLowerCase() === s || x.label.toLowerCase() === s)
+      if (o) settings[spec.key] = o.value
+      else notes.push(`${id}.${spec.key} "${String(v)}" isn't one of ${spec.options?.map((x) => x.value).join('|')} (kept ${String(spec.default)}).`)
+    }
+  }
+  return { id, type: 'effect', settings }
 }
 
 /**
@@ -90,18 +330,23 @@ function endpoint(s: string): { id: string; port: number } {
 export function checkDesign(raw: unknown): Checked {
   const errors: string[] = []
   const notes: string[] = []
-  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const r = obj(raw)
   const g = (r.graph && typeof r.graph === 'object' ? r.graph : r) as Record<string, unknown>
   const name = String(r.name ?? 'My plugin').replace(/\s+/g, ' ').trim().slice(0, 40) || 'My plugin'
   const description = String(r.description ?? '').replace(/\s+/g, ' ').trim().slice(0, 220)
+  const rawParams = Array.isArray(r.params) ? (r.params as Record<string, unknown>[]) : []
+  const wanted = wantedVars(rawParams)
 
   // Nodes.
   const nodes: PluginNode[] = []
   const rawNodes = Array.isArray(g.nodes) ? (g.nodes as Record<string, unknown>[]) : []
   if (!rawNodes.length) errors.push('There are no nodes.')
-  for (const n of rawNodes.slice(0, LIMITS.nodes)) {
-    const id = String(n?.id ?? '')
-    const type = String(n?.type ?? '') as NodeType
+  let codeCount = 0
+  let effectCount = 0
+  for (const raw0 of rawNodes.slice(0, LIMITS.nodes)) {
+    let n = obj(raw0)
+    const id = String(n.id ?? '')
+    let type = String(n.type ?? '')
     if (!ID_RE.test(id) || id === 'in' || id === 'out') {
       errors.push(`Node id "${id}" is not allowed (letters, digits, _ or -, not "in"/"out").`)
       continue
@@ -110,12 +355,38 @@ export function checkDesign(raw: unknown): Checked {
       errors.push(`Node id "${id}" is used twice.`)
       continue
     }
-    const spec = NODE_SPECS[type]
-    if (!spec) {
-      errors.push(`Node "${id}" has unknown type "${type}". Allowed: ${Object.keys(NODE_SPECS).join(', ')}.`)
+    // Lenient: "code" means dsp; a built-in effect's id as the type means an effect node.
+    if (type === 'code') {
+      type = 'dsp'
+      notes.push(`${id}: type "code" read as "dsp".`)
+    } else if (type !== 'dsp' && type !== 'effect' && !isPrimitive(type) && builtinDef(type)) {
+      n = { ...n, settings: { ...obj(n.settings), effect: type } }
+      notes.push(`${id}: "${type}" became an effect node.`)
+      type = 'effect'
+    }
+    if (type === 'dsp') {
+      if (++codeCount > LIMITS.code) {
+        errors.push(`Too many code nodes (max ${LIMITS.code}) — "${id}" was left out; combine the code instead.`)
+        continue
+      }
+      nodes.push(checkCode(n, id, wanted.get(id), errors, notes))
       continue
     }
-    const given = (n.settings && typeof n.settings === 'object' ? n.settings : {}) as Record<string, unknown>
+    if (type === 'effect') {
+      if (++effectCount > LIMITS.effects) {
+        errors.push(`Too many effect nodes (max ${LIMITS.effects}) — "${id}" was left out.`)
+        continue
+      }
+      const node = checkEffect(n, id, errors, notes)
+      if (node) nodes.push(node)
+      continue
+    }
+    if (!isPrimitive(type)) {
+      errors.push(`Node "${id}" has unknown type "${type}". Allowed: dsp, effect, ${Object.keys(NODE_SPECS).join(', ')}.`)
+      continue
+    }
+    const spec = NODE_SPECS[type]
+    const given = obj(n.settings)
     const settings: Record<string, number | string> = {}
     for (const [k, s] of Object.entries(spec)) {
       const v = given[k]
@@ -167,9 +438,9 @@ export function checkDesign(raw: unknown): Checked {
         errors.push(`Edge ${from} → out can't target a param.`)
         continue
       }
-      const s = NODE_SPECS[dst.type][param]
-      if (!s || s.kind !== 'number' || !s.param) {
-        errors.push(`"${param}" isn't a modulatable param of ${dst.type} "${dst.id}".`)
+      const why = paramProblem(dst, param)
+      if (why) {
+        errors.push(why)
         continue
       }
     } else {
@@ -177,8 +448,8 @@ export function checkDesign(raw: unknown): Checked {
         errors.push(`Oscillator "${dst.id}" takes no audio input (connect to its "frequency" param instead).`)
         continue
       }
-      if (t.port === 1 && (dst === 'out' || dst.type !== 'merge')) {
-        errors.push(`"${to}": only a merge has input :1.`)
+      if (t.port === 1 && (dst === 'out' || (dst.type !== 'merge' && dst.type !== 'dsp'))) {
+        errors.push(`"${to}": only a merge (right channel) or a code node (its sidechain) has input :1.`)
         continue
       }
     }
@@ -187,7 +458,8 @@ export function checkDesign(raw: unknown): Checked {
     edges.push(param ? { from, to, param } : { from, to })
   }
 
-  // Oscillators only modulate: following audio edges from one must never reach "out".
+  // Oscillators only modulate: following audio edges from one must never reach "out" (a code node may take one
+  // in — it decides what's heard).
   const audioNext = (id: string): string[] => edges.filter((e) => !e.param && endpoint(e.from).id === id).map((e) => endpoint(e.to).id)
   for (const osc of nodes.filter((n) => n.type === 'oscillator')) {
     const seen = new Set<string>()
@@ -200,7 +472,7 @@ export function checkDesign(raw: unknown): Checked {
         errors.push(`Oscillator "${osc.id}" reaches the output as audio — connect it (through a depth gain) to a param instead.`)
         break
       }
-      stack.push(...audioNext(id))
+      stack.push(...audioNext(id).filter((x) => byId.get(x)?.type !== 'dsp'))
     }
   }
 
@@ -276,9 +548,13 @@ export function checkDesign(raw: unknown): Checked {
   }
   if (!reach.has('out')) errors.push('No audio path from "in" to "out".')
 
+  // Code nodes that read a sidechain nobody feeds.
+  for (const n of nodes)
+    if (n.type === 'dsp' && /\bside[LR]\b/.test(String(n.settings.process) + String(n.settings.init ?? '')) && !edges.some((e) => !e.param && e.to === `${n.id}:1`))
+      notes.push(`Code node "${n.id}" reads sideL / sideR, but nothing is wired to "${n.id}:1" (they stay silent).`)
+
   // Macro knobs.
   const params: DawPluginParam[] = []
-  const rawParams = Array.isArray(r.params) ? (r.params as Record<string, unknown>[]) : []
   for (const p of rawParams.slice(0, LIMITS.params)) {
     const key = String(p?.key ?? '')
       .replace(/[^\w]/g, '')
@@ -299,13 +575,22 @@ export function checkDesign(raw: unknown): Checked {
     for (const t of (Array.isArray(p.targets) ? (p.targets as Record<string, unknown>[]) : []).slice(0, LIMITS.targets)) {
       const node = byId.get(String(t?.node ?? ''))
       const setting = String(t?.setting ?? '')
-      const s = node ? NODE_SPECS[node.type][setting] : undefined
-      if (!node || !s || s.kind !== 'number') {
-        errors.push(`Param "${key}" targets ${String(t?.node)}.${setting}, which isn't a numeric setting.`)
+      const range = node ? targetRange(node, setting) : undefined
+      if (!node || !range || typeof range === 'string') {
+        errors.push(node && typeof range === 'string' && !isPrimitive(node.type) ? `Param "${key}": ${range}` : `Param "${key}" targets ${String(t?.node)}.${setting}, which isn't a numeric setting.`)
         continue
       }
-      let tmin = clamp(Number.isFinite(Number(t.min)) ? Number(t.min) : s.min, s.min, s.max)
-      let tmax = clamp(Number.isFinite(Number(t.max)) ? Number(t.max) : s.max, s.min, s.max)
+      let fallbackMin = range.min
+      let fallbackMax = range.max
+      if (node.type === 'dsp') {
+        // A code variable has no natural range: 0 … twice its value (or 1).
+        const v = Number(node.settings[setting])
+        fallbackMin = 0
+        fallbackMax = Number.isFinite(v) && v > 0 ? v * 2 : 1
+        if (!Number.isFinite(Number(t.min)) || !Number.isFinite(Number(t.max))) notes.push(`${key} → ${node.id}.${setting}: range set to ${fallbackMin}–${fallbackMax}.`)
+      }
+      let tmin = clamp(Number.isFinite(Number(t.min)) ? Number(t.min) : fallbackMin, range.min, range.max)
+      let tmax = clamp(Number.isFinite(Number(t.max)) ? Number(t.max) : fallbackMax, range.min, range.max)
       if (inLoop.has(node.id) && node.type === 'gain') {
         tmin = clamp(tmin, -0.95, 0.95)
         tmax = clamp(tmax, -0.95, 0.95)
@@ -366,21 +651,69 @@ function stronglyConnected(ids: string[], next: (id: string) => string[]): strin
   return out
 }
 
+// ─── Starting points ─────────────────────────────────────────────────────────
+
+/** "Start from…": a built-in effect, or one of the user's plugins. */
+export type PluginStart = { kind: 'effect'; type: string } | { kind: 'plugin'; id: string }
+
+/**
+ * A design to start from: the built-in effect as one `effect` node with knobs on its main numeric params (the
+ * knobs show the effect's own units), or a copy of a saved plugin.
+ */
+export function startDesign(start: PluginStart): PluginDesign {
+  if (start.kind === 'plugin') {
+    const p = pluginById(start.id)
+    if (!p) throw new Error('That plugin no longer exists.')
+    return structuredClone({ name: p.name, description: p.description, graph: p.graph, params: p.params })
+  }
+  const def = builtinDef(start.type)
+  if (!def) throw new Error(`There’s no built-in effect “${start.type}”.`)
+  const id = /^[A-Za-z][\w-]{0,31}$/.test(def.id) ? def.id : 'fx'
+  const settings: Record<string, number | string> = { effect: def.id }
+  for (const p of def.params) settings[p.key] = typeof p.default === 'boolean' ? (p.default ? 1 : 0) : p.default
+  // Knobs: the numeric params (bands that start switched off left out), automatable ones first when there are many.
+  const bandOff = (p: FxParamSpec): boolean => {
+    const m = /^(b\d+)/.exec(p.key)
+    return !!m && settings[`${m[1]}on`] === 0
+  }
+  const numeric = def.params.filter((p) => p.type === 'number' && !bandOff(p))
+  const ranked = numeric.length > 6 ? [...numeric].sort((a, b) => Number(!!b.automatable) - Number(!!a.automatable)).slice(0, 6) : numeric
+  const chosen = numeric.filter((p) => ranked.includes(p))
+  const params: DawPluginParam[] = chosen.map((p) => {
+    const band = /^b(\d+)/.exec(p.key)
+    const min = p.min ?? 0
+    const max = p.max ?? 100
+    return { key: p.key, label: (band ? `${band[1]} ${p.label}` : p.label).slice(0, 16), min, max, default: num(p.default, min), unit: p.unit, targets: [{ node: id, setting: p.key, min, max }] }
+  })
+  return {
+    name: def.name,
+    description: def.description,
+    graph: {
+      nodes: [{ id, type: 'effect', settings }],
+      edges: [
+        { from: 'in', to: id },
+        { from: id, to: 'out' }
+      ]
+    },
+    params
+  }
+}
+
 // ─── Building ────────────────────────────────────────────────────────────────
 
-/** Macro value → one target's setting. */
-function mapTarget(p: DawPluginParam, t: DawPluginParam['targets'][number], v: number): number {
-  const x = p.max === p.min ? 0 : clamp((v - p.min) / (p.max - p.min), 0, 1)
-  return t.curve === 'log' ? t.min * Math.pow(t.max / t.min, x) : t.min + (t.max - t.min) * x
+/** Whether a knob target is an AudioParam (so a straight-line knob can be automated). */
+function targetIsParam(plugin: PluginDesign, t: DawPluginParam['targets'][number]): boolean {
+  const n = plugin.graph.nodes.find((x) => x.id === t.node)
+  if (!n) return false
+  if (n.type === 'dsp') return codeVars(n).includes(t.setting)
+  if (n.type === 'effect') return !!effectDefOf(n)?.params.find((p) => p.key === t.setting)?.automatable
+  const s = NODE_SPECS[n.type][t.setting]
+  return s?.kind === 'number' && !!s.param
 }
 
 /** A knob is automatable when every target is an AudioParam on a straight line. */
 function linearParam(plugin: PluginDesign, p: DawPluginParam): boolean {
-  return p.targets.every((t) => {
-    const n = plugin.graph.nodes.find((x) => x.id === t.node)
-    const s = n ? NODE_SPECS[n.type][t.setting] : undefined
-    return t.curve !== 'log' && s?.kind === 'number' && !!s.param
-  })
+  return p.targets.every((t) => t.curve !== 'log' && targetIsParam(plugin, t))
 }
 
 export function pluginDef(plugin: DawPlugin | (PluginDesign & { id: string; prompt?: string })): FxDef {
@@ -406,18 +739,39 @@ export function pluginDef(plugin: DawPlugin | (PluginDesign & { id: string; prom
   }
 }
 
-function buildGraph(kit: Kit, plugin: PluginDesign, values: FxParams): Built {
+/** Live state the rack / dialog can show: code nodes that didn't compile or stopped (by node id). */
+export interface PluginState {
+  codeErrors: Record<string, string>
+}
+
+async function buildGraph(kit: Kit, plugin: PluginDesign, values: FxParams, opts: { raw?: boolean } = {}): Promise<Built> {
   const { ctx } = kit
   const input = kit.stereo()
   const outSum = kit.gain(1)
-  const ceiling = kit.gain(0.25)
-  const safety = kit.shaper(safetyCurve())
-  kit.chain(outSum, ceiling, safety)
+  let output: AudioNode = outSum
+  if (!opts.raw) {
+    const ceiling = kit.gain(0.25)
+    const safety = kit.shaper(safetyCurve())
+    kit.chain(outSum, ceiling, safety)
+    output = safety
+  }
+  // Where each knob puts its targets at the start (code nodes and effects are built with these values).
+  const start = new Map<string, Record<string, number>>()
+  for (const p of plugin.params) {
+    const v = clamp(num(values[p.key], p.default), Math.min(p.min, p.max), Math.max(p.min, p.max))
+    for (const t of p.targets) {
+      const m = start.get(t.node) ?? {}
+      m[t.setting] = mapTarget(p, t, v)
+      start.set(t.node, m)
+    }
+  }
   // Each node: where audio goes in, where it comes out, and its params by setting name.
   interface Live {
     type: NodeType
     in: AudioNode
     out: AudioNode
+    /** Audio inputs (a code node's second one is its sidechain). */
+    inputs: number
     params: Record<string, AudioParam>
     apply(setting: string, v: number, when: number | undefined, init: boolean): void
   }
@@ -425,32 +779,33 @@ function buildGraph(kit: Kit, plugin: PluginDesign, values: FxParams): Built {
   const glideTo = (p: AudioParam, v: number, when: number | undefined, init: boolean): void => kit.direct(p).set(v, when, init)
   const irTimers: ReturnType<typeof setTimeout>[] = []
   kit.cleanups.push(() => irTimers.forEach(clearTimeout))
+  const state: PluginState = { codeErrors: {} }
   for (const n of plugin.graph.nodes) {
     const s = n.settings
-    const numOf = (k: string): number => num(s[k], (NODE_SPECS[n.type][k] as { default: number }).default)
+    const numOf = (k: string): number => num(s[k], ((isPrimitive(n.type) ? NODE_SPECS[n.type][k] : undefined) as { default?: number } | undefined)?.default ?? 0)
     switch (n.type) {
       case 'gain': {
         const g = kit.gain(numOf('gain'))
-        live.set(n.id, { type: n.type, in: g, out: g, params: { gain: g.gain }, apply: (_k, v, w, i) => glideTo(g.gain, v, w, i) })
+        live.set(n.id, { type: n.type, in: g, out: g, inputs: 1, params: { gain: g.gain }, apply: (_k, v, w, i) => glideTo(g.gain, v, w, i) })
         break
       }
       case 'biquad': {
         const b = kit.biquad(str(s.type, 'lowpass') as BiquadFilterType, numOf('frequency'), numOf('Q'), numOf('gain'))
         b.detune.value = numOf('detune')
         const params = { frequency: b.frequency, Q: b.Q, gain: b.gain, detune: b.detune }
-        live.set(n.id, { type: n.type, in: b, out: b, params, apply: (k, v, w, i) => params[k as keyof typeof params] && glideTo(params[k as keyof typeof params], v, w, i) })
+        live.set(n.id, { type: n.type, in: b, out: b, inputs: 1, params, apply: (k, v, w, i) => params[k as keyof typeof params] && glideTo(params[k as keyof typeof params], v, w, i) })
         break
       }
       case 'delay': {
         const d = kit.delay(4.05, numOf('delayTime'))
-        live.set(n.id, { type: n.type, in: d, out: d, params: { delayTime: d.delayTime }, apply: (_k, v, w, i) => glideTo(d.delayTime, v, w, i) })
+        live.set(n.id, { type: n.type, in: d, out: d, inputs: 1, params: { delayTime: d.delayTime }, apply: (_k, v, w, i) => glideTo(d.delayTime, v, w, i) })
         break
       }
       case 'compressor': {
         const c = kit.comp()
         const params = { threshold: c.threshold, ratio: c.ratio, knee: c.knee, attack: c.attack, release: c.release }
         for (const [k, p] of Object.entries(params)) p.value = numOf(k)
-        live.set(n.id, { type: n.type, in: c, out: c, params, apply: (k, v, w, i) => params[k as keyof typeof params] && glideTo(params[k as keyof typeof params], v, w, i) })
+        live.set(n.id, { type: n.type, in: c, out: c, inputs: 1, params, apply: (k, v, w, i) => params[k as keyof typeof params] && glideTo(params[k as keyof typeof params], v, w, i) })
         break
       }
       case 'waveshaper': {
@@ -464,7 +819,7 @@ function buildGraph(kit: Kit, plugin: PluginDesign, values: FxParams): Built {
           sh.curve = c
         }
         draw(numOf('amount'))
-        live.set(n.id, { type: n.type, in: sh, out: sh, params: {}, apply: (k, v) => k === 'amount' && draw(v) })
+        live.set(n.id, { type: n.type, in: sh, out: sh, inputs: 1, params: {}, apply: (k, v) => k === 'amount' && draw(v) })
         break
       }
       case 'convolver': {
@@ -477,6 +832,7 @@ function buildGraph(kit: Kit, plugin: PluginDesign, values: FxParams): Built {
           type: n.type,
           in: cv,
           out: cv,
+          inputs: 1,
           params: {},
           apply: (k, v, _w, init) => {
             if (k !== 'size' && k !== 'damping') return
@@ -493,26 +849,83 @@ function buildGraph(kit: Kit, plugin: PluginDesign, values: FxParams): Built {
       }
       case 'panner': {
         const p = kit.panner(numOf('pan'))
-        live.set(n.id, { type: n.type, in: p, out: p, params: { pan: p.pan }, apply: (_k, v, w, i) => glideTo(p.pan, v, w, i) })
+        live.set(n.id, { type: n.type, in: p, out: p, inputs: 1, params: { pan: p.pan }, apply: (_k, v, w, i) => glideTo(p.pan, v, w, i) })
         break
       }
       case 'oscillator': {
         const o = kit.osc(str(s.type, 'sine') as OscillatorType, numOf('frequency'))
         o.detune.value = numOf('detune')
         const params = { frequency: o.frequency, detune: o.detune }
-        live.set(n.id, { type: n.type, in: o, out: o, params, apply: (k, v, w, i) => params[k as keyof typeof params] && glideTo(params[k as keyof typeof params], v, w, i) })
+        live.set(n.id, { type: n.type, in: o, out: o, inputs: 1, params, apply: (k, v, w, i) => params[k as keyof typeof params] && glideTo(params[k as keyof typeof params], v, w, i) })
         break
       }
       case 'split': {
         const st = kit.stereo()
         const sp = kit.split(2)
         st.connect(sp)
-        live.set(n.id, { type: n.type, in: st, out: sp, params: {}, apply: () => {} })
+        live.set(n.id, { type: n.type, in: st, out: sp, inputs: 1, params: {}, apply: () => {} })
         break
       }
       case 'merge': {
         const m = kit.merge(2)
-        live.set(n.id, { type: n.type, in: m, out: m, params: {}, apply: () => {} })
+        live.set(n.id, { type: n.type, in: m, out: m, inputs: 2, params: {}, apply: () => {} })
+        break
+      }
+      case 'dsp': {
+        const vars = codeVars(n)
+        const at = start.get(n.id) ?? {}
+        const parameterData: Record<string, number> = {}
+        vars.forEach((v, i) => (parameterData[`p${i}`] = clamp(at[v] ?? num(s[v], 0), -VAR_RANGE, VAR_RANGE)))
+        const code = codeOf(n)
+        const node = await dspWorkletNode(ctx, { ...code, vars, ...songClock(ctx) }, parameterData)
+        if (!node) {
+          // No worklet here: the sound passes through.
+          const g = kit.stereo()
+          state.codeErrors[n.id] = 'Code can’t run here (no AudioWorklet).'
+          live.set(n.id, { type: n.type, in: g, out: g, inputs: 1, params: {}, apply: () => {} })
+          break
+        }
+        kit.track(node)
+        node.port.onmessage = (e: MessageEvent) => {
+          const d = e.data as { t?: string; message?: string }
+          if (d?.t === 'error' && d.message) {
+            state.codeErrors[n.id] = d.message
+            console.warn(`[daw] plugin “${plugin.name}”, code node "${n.id}":`, d.message)
+          }
+        }
+        const unfollow = followSong(ctx, node.port)
+        kit.cleanups.push(() => {
+          unfollow()
+          node.port.onmessage = null
+          node.port.postMessage('stop')
+        })
+        const params: Record<string, AudioParam> = {}
+        vars.forEach((v, i) => {
+          const p = node.parameters.get(`p${i}`)
+          if (p) params[v] = p
+        })
+        live.set(n.id, { type: n.type, in: node, out: node, inputs: 2, params, apply: (k, v, w, i) => params[k] && glideTo(params[k], clamp(v, -VAR_RANGE, VAR_RANGE), w, i) })
+        break
+      }
+      case 'effect': {
+        const def = effectDefOf(n)
+        if (!def || !builtins) {
+          const g = kit.stereo()
+          live.set(n.id, { type: n.type, in: g, out: g, inputs: 1, params: {}, apply: () => {} })
+          break
+        }
+        const fxParams: DawEffect['params'] = {}
+        for (const [k, v] of Object.entries(s)) if (k !== 'effect') fxParams[k] = v
+        Object.assign(fxParams, start.get(n.id))
+        const inst = await builtins.create(ctx, { id: `${n.id}`, type: def.id, on: true, params: fxParams })
+        kit.cleanups.push(() => inst.dispose())
+        const params: Record<string, AudioParam> = {}
+        for (const spec of def.params) {
+          const p = spec.automatable ? inst.param?.(spec.key) : undefined
+          if (p) params[spec.key] = p
+        }
+        // Built with the knobs' starting values, so the first apply is already done.
+        live.set(n.id, { type: n.type, in: inst.input, out: inst.output, inputs: 1, params, apply: (k, v, w, init) => !init && inst.set(k, v, w) })
         break
       }
     }
@@ -527,8 +940,11 @@ function buildGraph(kit: Kit, plugin: PluginDesign, values: FxParams): Built {
         const p = live.get(t.id)?.params[e.param]
         if (p) src.connect(p, f.port)
       } else {
-        const dst = t.id === 'out' ? outSum : live.get(t.id)?.in
-        if (dst) src.connect(dst, f.port, t.id !== 'out' && live.get(t.id)?.type === 'merge' ? t.port : 0)
+        const to = live.get(t.id)
+        const dst = t.id === 'out' ? outSum : to?.in
+        if (!dst) continue
+        if (t.port === 1 && (to?.inputs ?? 1) < 2) continue
+        src.connect(dst, f.port, t.id !== 'out' && (to?.inputs ?? 1) > 1 ? t.port : 0)
       }
     } catch (err) {
       console.warn('[daw] plugin edge', e, err)
@@ -537,13 +953,15 @@ function buildGraph(kit: Kit, plugin: PluginDesign, values: FxParams): Built {
   // Macro knobs.
   const ctls: Record<string, Ctl> = {}
   for (const p of plugin.params) {
-    if (linearParam(plugin, p)) {
+    const targets = linearParam(plugin, p)
+      ? p.targets.map((t) => {
+          const slope = p.max === p.min ? 0 : (t.max - t.min) / (p.max - p.min)
+          return { param: live.get(t.node)?.params[t.setting], scale: slope, base: t.min - slope * p.min }
+        })
+      : null
+    if (targets && targets.every((t) => !!t.param)) {
       // Automatable: one source in the knob's units drives every target along its line.
-      const targets = p.targets.map((t) => {
-        const slope = p.max === p.min ? 0 : (t.max - t.min) / (p.max - p.min)
-        return { param: live.get(t.node)!.params[t.setting], scale: slope, base: t.min - slope * p.min }
-      })
-      ctls[p.key] = kit.bridge(num(values[p.key], p.default), targets)
+      ctls[p.key] = kit.bridge(num(values[p.key], p.default), targets as { param: AudioParam; scale: number; base: number }[])
     } else {
       ctls[p.key] = fn((v, when, init) => {
         const x = clamp(num(v, p.default), Math.min(p.min, p.max), Math.max(p.min, p.max))
@@ -551,7 +969,7 @@ function buildGraph(kit: Kit, plugin: PluginDesign, values: FxParams): Built {
       })
     }
   }
-  return { input, output: safety, ctls }
+  return { input, output, ctls, extras: { state: () => ({ ...state }) } }
 }
 
 // ─── Instances ───────────────────────────────────────────────────────────────
@@ -632,6 +1050,92 @@ export async function createPlugin(ctx: BaseAudioContext, effect: DawEffect, plu
   return shell
 }
 
+// ─── Hearing a design offline ────────────────────────────────────────────────
+
+/**
+ * Play stereo audio through a design in an OfflineAudioContext (knobs at `values`, defaults otherwise).
+ * `raw`: before the output ceiling. For previews (before / after pictures) and the sound check.
+ */
+export async function renderDesign(design: PluginDesign, input: { L: Float32Array; R: Float32Array }, sampleRate: number, values: FxParams = {}, opts: { raw?: boolean } = {}): Promise<{ L: Float32Array; R: Float32Array }> {
+  const checked = checkDesign(design).design
+  const n = input.L.length
+  const ctx = new OfflineAudioContext(2, Math.max(1, n), sampleRate)
+  const kit = new Kit(ctx)
+  const vals: FxParams = { ...Object.fromEntries(checked.params.map((p) => [p.key, p.default])), ...values }
+  const built = await buildGraph(kit, checked, vals, { raw: opts.raw })
+  for (const p of checked.params) built.ctls[p.key]?.set(vals[p.key], undefined, true)
+  const buf = ctx.createBuffer(2, Math.max(1, n), sampleRate)
+  buf.copyToChannel(input.L as Float32Array<ArrayBuffer>, 0)
+  buf.copyToChannel(input.R as Float32Array<ArrayBuffer>, 1)
+  const src = ctx.createBufferSource()
+  src.buffer = buf
+  src.connect(built.input)
+  built.output.connect(ctx.destination)
+  src.start()
+  try {
+    const out = await ctx.startRendering()
+    return { L: out.getChannelData(0), R: out.getChannelData(1) }
+  } finally {
+    built.dispose?.()
+    kit.dispose()
+  }
+}
+
+/** Nodes whose output is heard (an audio path to "out"), as opposed to ones that only drive params. */
+function heardNodes(design: PluginDesign): Set<string> {
+  const heard = new Set<string>(['out'])
+  let grew = true
+  while (grew) {
+    grew = false
+    for (const e of design.graph.edges) {
+      if (e.param) continue
+      const from = endpoint(e.from).id
+      if (!heard.has(from) && heard.has(endpoint(e.to).id)) {
+        heard.add(from)
+        grew = true
+      }
+    }
+  }
+  return heard
+}
+
+/**
+ * The sound check (fx/sound-check.ts): each code node runs over the test material through the DSP language, and
+ * — where Web Audio exists — the whole plugin is rendered offline at the default knobs and at every knob's max and
+ * min. Undefined when there was nothing it could play (no code nodes and no Web Audio).
+ */
+export async function testDesign(design: PluginDesign): Promise<PluginTest | undefined> {
+  const offline = typeof OfflineAudioContext !== 'undefined'
+  const problems: Problem[] = []
+  let level: Analysis | undefined
+  const heard = heardNodes(design)
+  const code = design.graph.nodes.filter((n) => n.type === 'dsp')
+  for (const n of code) {
+    const control = !heard.has(n.id)
+    const sidechain = design.graph.edges.some((e) => !e.param && e.to === `${n.id}:1`)
+    // With the whole plugin rendered below, a node on its own is only judged on hard faults (it may be one stage).
+    const c = checkCodeNode(n, codeVars(n), design.params, { control, sidechain, hardOnly: offline })
+    problems.push(...c.problems)
+    if (!offline && !control && c.analysis) level = c.analysis
+  }
+  if (offline) {
+    const m = checkMaterial()
+    for (const scenario of ['default', 'max', 'min'] as const) {
+      const values = Object.fromEntries(design.params.map((p) => [p.key, knobValue(p, scenario)]))
+      try {
+        const out = await renderDesign(design, m, m.sr, values, { raw: true })
+        const a = analyse(out.L, out.R, m)
+        if (scenario === 'default') level = a
+        for (const p of judge(a, m, 'The plugin', scenario)) if (!problems.some((x) => x.kind === p.kind)) problems.push(p)
+      } catch (err) {
+        problems.push({ kind: 'broken', text: `The plugin didn't render: ${err instanceof Error ? err.message : String(err)}` })
+        break
+      }
+    }
+  } else if (!code.length) return undefined
+  return summarize(problems, level)
+}
+
 // ─── Design with the text model ──────────────────────────────────────────────
 
 function nodeGuide(): string {
@@ -643,114 +1147,151 @@ function nodeGuide(): string {
     .join('\n')
 }
 
-const EXAMPLE_1 = {
-  name: 'Telephone',
-  description: 'Narrow, gritty phone-line voice.',
-  nodes: [
-    { id: 'hp', type: 'biquad', settings: { type: 'highpass', frequency: 350, Q: 3 } },
-    { id: 'lp', type: 'biquad', settings: { type: 'lowpass', frequency: 3200, Q: 2 } },
-    { id: 'grit', type: 'waveshaper', settings: { curve: 'hard', amount: 25, oversample: '2x' } },
-    { id: 'level', type: 'gain', settings: { gain: 0.8 } }
-  ],
-  edges: [
-    { from: 'in', to: 'hp' },
-    { from: 'hp', to: 'lp' },
-    { from: 'lp', to: 'grit' },
-    { from: 'grit', to: 'level' },
-    { from: 'level', to: 'out' }
-  ],
-  params: [
-    { key: 'tone', label: 'Tone', min: 0, max: 100, default: 40, unit: '%', targets: [{ node: 'lp', setting: 'frequency', min: 1500, max: 6000, curve: 'log' }] },
-    { key: 'grit', label: 'Grit', min: 0, max: 100, default: 25, unit: '%', targets: [{ node: 'grit', setting: 'amount', min: 0, max: 80 }] }
-  ]
+const short = (x: number | undefined): string => (x === undefined ? '?' : String(Math.round(x * 1000) / 1000))
+
+/** One line per built-in effect: its params, ranges and defaults (`*` = takes a param edge). */
+export function effectGuide(defs: FxDef[] = builtinDefs()): string {
+  return defs
+    .map((d) => {
+      const parts: string[] = []
+      let bands = 0
+      for (const p of d.params) {
+        const band = /^b(\d+)(\w+)$/.exec(p.key)
+        if (band) {
+          bands = Math.max(bands, Number(band[1]))
+          if (band[1] !== '1') continue
+        }
+        const k = band ? `b<n>${band[2]}` : p.key
+        const star = p.automatable ? '*' : ''
+        if (p.type === 'number') parts.push(`${k}${star} ${short(p.min)}–${short(p.max)}${p.unit ?? ''}${band ? '' : ` (${typeof p.default === 'number' ? short(p.default) : String(p.default)})`}`)
+        else if (p.type === 'bool') parts.push(`${k} 0/1`)
+        else {
+          const o = (p.options ?? []).map((x) => x.value)
+          parts.push(`${k} ${o.slice(0, 6).join('|')}${o.length > 6 ? '|…' : ''}`)
+        }
+      }
+      return `- ${d.id}: ${parts.join(', ')}${bands ? ` (bands n = 1…${bands})` : ''}`
+    })
+    .join('\n')
 }
 
-const EXAMPLE_2 = {
-  name: 'Dub Echo',
-  description: 'Dark repeating echo with a slow wobble.',
-  nodes: [
-    { id: 'dry', type: 'gain', settings: { gain: 1 } },
-    { id: 'echo', type: 'delay', settings: { delayTime: 0.375 } },
-    { id: 'dark', type: 'biquad', settings: { type: 'lowpass', frequency: 2200, Q: -3 } },
-    { id: 'fb', type: 'gain', settings: { gain: 0.6 } },
-    { id: 'wet', type: 'gain', settings: { gain: 0.5 } },
-    { id: 'lfo', type: 'oscillator', settings: { type: 'sine', frequency: 0.3 } },
-    { id: 'depth', type: 'gain', settings: { gain: 0.002 } }
-  ],
-  edges: [
-    { from: 'in', to: 'dry' },
-    { from: 'dry', to: 'out' },
-    { from: 'in', to: 'echo' },
-    { from: 'echo', to: 'dark' },
-    { from: 'dark', to: 'fb' },
-    { from: 'fb', to: 'echo' },
-    { from: 'dark', to: 'wet' },
-    { from: 'wet', to: 'out' },
-    { from: 'lfo', to: 'depth' },
-    { from: 'depth', to: 'echo', param: 'delayTime' }
-  ],
-  params: [
-    { key: 'time', label: 'Time', min: 50, max: 1000, default: 375, unit: 'ms', targets: [{ node: 'echo', setting: 'delayTime', min: 0.05, max: 1 }] },
-    { key: 'repeats', label: 'Repeats', min: 0, max: 100, default: 60, unit: '%', targets: [{ node: 'fb', setting: 'gain', min: 0, max: 0.9 }] },
-    { key: 'mix', label: 'Mix', min: 0, max: 100, default: 50, unit: '%', targets: [{ node: 'wet', setting: 'gain', min: 0, max: 1 }] }
-  ]
+/** The design as the model writes it. */
+function designJson(d: PluginDesign): string {
+  return JSON.stringify({ name: d.name, description: d.description, nodes: d.graph.nodes, edges: d.graph.edges, params: d.params })
 }
 
-export function designSystemPrompt(): string {
-  return `You design audio effect plugins for a music studio. A plugin is a small graph of Web Audio nodes between "in" and "out", plus 1–6 macro knobs. Answer with ONE JSON object only — no prose, no code fences.
-
-Schema:
-{"name": string (≤ 3 words), "description": string (one sentence), "nodes": [{"id": string, "type": string, "settings": {…}}], "edges": [{"from": string, "to": string, "param"?: string}], "params": [{"key": string, "label": string (≤ 12 chars), "min": number, "max": number, "default": number, "unit"?: string, "targets": [{"node": string, "setting": string, "min": number, "max": number, "curve"?: "linear"|"log"}]}]}
-
-Node types and their settings:
-${nodeGuide()}
-
-Rules:
-- Audio flows from "in" to "out". Several edges into one node are summed; one node can feed many.
-- "split" turns stereo into "<id>:0" (left) and "<id>:1" (right); "merge" takes "<id>:0" and "<id>:1" back to stereo.
-- An edge with "param" modulates that setting of the target (e.g. oscillator → gain (depth) → biquad "detune"). Oscillators are only modulators: never route one to "out".
-- A feedback loop must pass through a delay and a gain below 1.
-- To blend the effect with the original, send "in" through a dry gain to "out" as well as through the effect.
-- Keep it small (under 20 nodes). Knobs map their own range onto each target's [min, max]; use "log" for frequencies.
-
-Example:
-${JSON.stringify(EXAMPLE_1)}
-
-Example:
-${JSON.stringify(EXAMPLE_2)}`
-}
-
-export interface DesignProgress {
-  /** 'thinking' while the model writes, 'fixing' when it gets its errors back. */
-  phase: 'writing' | 'fixing'
-  attempt: number
-  chars: number
+function designRequest(prompt: string, base: PluginDesign | undefined, start: PluginStart | undefined): string {
+  if (!base) return `Build this effect: ${prompt}`
+  if (start?.kind === 'effect')
+    return `Start from the built-in ${base.name} effect, here as one "effect" node:\n${designJson(base)}\n\nMake it into: ${prompt}\nKeep what helps and change its settings, add your own dsp code or other nodes around it — or replace it if that serves the request better. Answer with the whole JSON.`
+  return `Here is the current plugin:\n${designJson(base)}\n\nChange it: ${prompt}\nAnswer with the whole updated JSON.`
 }
 
 /**
- * Ask the text model for a plugin, check it, and give it its errors back (up to two more tries). `base`
- * refines an existing design ("make it darker").
+ * The JSON object in a reply, forgiving the usual slips: Markdown fences, thinking, raw line breaks inside strings
+ * (code!), backtick strings, // comments and trailing commas.
  */
-export async function designPlugin(opts: { prompt: string; llm: LlmChoice; base?: PluginDesign; onProgress?: (p: DesignProgress) => void; signal?: AbortSignal }): Promise<Checked> {
-  const messages: { role: 'user' | 'assistant'; content: string }[] = [
-    {
-      role: 'user',
-      content: opts.base
-        ? `Here is the current plugin:\n${JSON.stringify({ name: opts.base.name, description: opts.base.description, ...opts.base.graph, params: opts.base.params })}\n\nChange it: ${opts.prompt}\nAnswer with the whole updated JSON.`
-        : `Design this effect: ${opts.prompt}`
+export function parseDesignJson(text: string): Record<string, unknown> | null {
+  let body = text.replace(/<think>[\s\S]*?<\/think>/gi, '')
+  const fenced = /```(?:json|JSON)?\s*\n([\s\S]*?)\n\s*```/.exec(body)
+  if (fenced && fenced[1].includes('{')) body = fenced[1]
+  const start = body.indexOf('{')
+  const end = body.lastIndexOf('}')
+  if (start < 0 || end <= start) return null
+  const slice = body.slice(start, end + 1)
+  for (const candidate of [slice, repairJson(slice)]) {
+    try {
+      const v = JSON.parse(candidate) as unknown
+      if (v && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>
+    } catch {
+      /* try the repaired text */
     }
-  ]
-  let last: Checked | null = null
+  }
+  return null
+}
+
+function repairJson(s: string): string {
+  let out = ''
+  let inStr = false
+  let esc = false
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]
+    if (inStr) {
+      if (esc) {
+        out += c
+        esc = false
+      } else if (c === '\\') {
+        out += c
+        esc = true
+      } else if (c === '"') {
+        inStr = false
+        out += c
+      } else if (c === '\n') out += '\\n'
+      else if (c === '\r') continue
+      else if (c === '\t') out += '\\t'
+      else out += c
+      continue
+    }
+    if (c === '"') {
+      inStr = true
+      out += c
+    } else if (c === '`') {
+      // A template-literal string → a JSON string.
+      let j = i + 1
+      let str = ''
+      while (j < s.length && s[j] !== '`') {
+        if (s[j] === '\\' && s[j + 1] === '`') {
+          str += '`'
+          j += 2
+          continue
+        }
+        str += s[j]
+        j++
+      }
+      out += JSON.stringify(str)
+      i = j
+    } else if (c === '/' && s[i + 1] === '/') {
+      while (i < s.length && s[i] !== '\n') i++
+      out += '\n'
+    } else out += c
+  }
+  return out.replace(/,(\s*[}\]])/g, '$1')
+}
+
+export interface DesignProgress {
+  /** 'writing' while the model writes, 'fixing' when it gets its errors or sound problems back, 'testing' during the sound check. */
+  phase: 'writing' | 'fixing' | 'testing'
+  attempt: number
+  chars: number
+  /** While fixing: what it was asked to fix. */
+  issues?: string[]
+}
+
+/** Lower is better: builds, then sounds right, then fewest problems. */
+function score(c: Checked): number {
+  return (c.errors.length ? 1000 + c.errors.length * 10 : 0) + (c.test && !c.test.ok ? 100 + c.test.problems.length : 0)
+}
+
+/**
+ * Ask the text model for a plugin, check it, play it over the test material, and give it its errors and sound
+ * problems back (up to two more tries). `base` refines an existing design ("make it darker"); `start` begins from
+ * a built-in effect or a saved plugin (as if refining it). The best try comes back, its sound check in `test`.
+ */
+export async function designPlugin(opts: { prompt: string; llm: LlmChoice; base?: PluginDesign; start?: PluginStart; onProgress?: (p: DesignProgress) => void; signal?: AbortSignal }): Promise<Checked> {
+  const base = opts.base ?? (opts.start ? startDesign(opts.start) : undefined)
+  const request = designRequest(opts.prompt, base, opts.base ? undefined : opts.start)
+  const system = designSystemPrompt(nodeGuide(), effectGuide())
+  let messages: { role: 'user' | 'assistant'; content: string }[] = [{ role: 'user', content: request }]
+  const tries: Checked[] = []
+  let issues: string[] | undefined
   // JSON mode where the server takes it (LM Studio rejects response_format json_object; the prompt asks for JSON anyway).
   const kind = (db.get('connectors', opts.llm.connectorId) as { kind?: string } | undefined)?.kind
   const jsonMode = kind !== 'lmstudio' && kind !== 'device'
   for (let attempt = 1; attempt <= 3; attempt++) {
     if (opts.signal?.aborted) throw new Error('Canceled')
-    opts.onProgress?.({ phase: attempt === 1 ? 'writing' : 'fixing', attempt, chars: 0 })
-    const h = streamLlm(
-      { connectorId: opts.llm.connectorId, model: opts.llm.model, system: designSystemPrompt(), messages, maxTokens: 2500, temperature: 0.4, json: jsonMode },
-      (full) => opts.onProgress?.({ phase: attempt === 1 ? 'writing' : 'fixing', attempt, chars: full.length })
-    )
+    const phase = attempt === 1 ? 'writing' : 'fixing'
+    opts.onProgress?.({ phase, attempt, chars: 0, issues })
+    const h = streamLlm({ connectorId: opts.llm.connectorId, model: opts.llm.model, system, messages, maxTokens: 4000, temperature: 0.4, json: jsonMode }, (full) => opts.onProgress?.({ phase, attempt, chars: full.length, issues }))
     const abort = (): void => h.abort()
     opts.signal?.addEventListener('abort', abort)
     let text: string
@@ -759,16 +1300,42 @@ export async function designPlugin(opts: { prompt: string; llm: LlmChoice; base?
     } finally {
       opts.signal?.removeEventListener('abort', abort)
     }
-    const json = parseJsonLoose(text)
+    if (opts.signal?.aborted) throw new Error('Canceled')
+    const json = parseDesignJson(text)
+    // Each fix round shows the model its last answer and what to change (not the whole history: small contexts).
     if (!json) {
-      messages.push({ role: 'assistant', content: text.slice(0, 4000) }, { role: 'user', content: 'That was not a JSON object. Answer with only the JSON object.' })
+      issues = ['The answer was not a JSON object.']
+      messages = [messages[0], { role: 'assistant', content: text.slice(0, 4000) }, { role: 'user', content: 'That was not a JSON object. Answer with only the JSON object.' }]
       continue
     }
-    last = checkDesign(json)
-    if (!last.errors.length) return last
-    messages.push({ role: 'assistant', content: JSON.stringify(json).slice(0, 6000) }, { role: 'user', content: `Fix these problems and answer with the whole corrected JSON:\n- ${last.errors.slice(0, 10).join('\n- ')}` })
+    const checked = checkDesign(json)
+    tries.push(checked)
+    const answer = { role: 'assistant' as const, content: JSON.stringify(json).slice(0, 14000) }
+    if (checked.errors.length) {
+      issues = checked.errors.slice(0, 10)
+      messages = [messages[0], answer, { role: 'user', content: `Fix these problems and answer with the whole corrected JSON:\n- ${issues.join('\n- ')}` }]
+      continue
+    }
+    opts.onProgress?.({ phase: 'testing', attempt, chars: 0 })
+    try {
+      checked.test = await testDesign(checked.design)
+    } catch (err) {
+      console.warn('[daw] plugin sound check:', err)
+    }
+    if (opts.signal?.aborted) throw new Error('Canceled')
+    if (!checked.test || checked.test.ok) return checked
+    issues = checked.test.problems
+    const hints = checked.notes.filter((n) => n.startsWith('Code node')).slice(0, 3)
+    messages = [
+      messages[0],
+      answer,
+      {
+        role: 'user',
+        content: `It builds. Played over a noise burst, a sine sweep, a kick, drums and a voice, it has these problems — fix them and answer with the whole corrected JSON:\n- ${issues.join('\n- ')}${hints.length ? `\nAlso check:\n- ${hints.join('\n- ')}` : ''}`
+      }
+    ]
   }
-  if (last) return last
+  if (tries.length) return tries.reduce((best, c) => (score(c) <= score(best) ? c : best))
   throw new Error('The model did not return a plugin design. Try again or pick another model.')
 }
 

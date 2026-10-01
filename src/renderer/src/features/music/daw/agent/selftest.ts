@@ -125,6 +125,8 @@ export async function agentStep(match = 'gemma-4-e4b'): Promise<string> {
           knobs: d.design.params.map((k) => `${k.label} ${k.min}–${k.max}${k.unit ?? ''}`),
           errors: d.errors,
           notes: d.notes.slice(0, 6),
+          code: d.design.graph.nodes.filter((n) => n.type === 'dsp').map((n) => String(n.settings.process).slice(0, 200)),
+          soundCheck: d.test,
           rendered: { rmsDb: Math.round(20 * Math.log10(rms + 1e-9) * 10) / 10, peak: Math.round(peak * 1000) / 1000 },
           pass: checkDesign(d.design).errors.length === 0 && rms > 0.001 && peak <= 1.0001
         })

@@ -2,6 +2,7 @@
 // redraws each frame while it is live, theme colours for canvas drawing, and param controls by type.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { motion } from 'motion/react'
+import { LiquidGroup } from '@/components/ui/liquid'
 import { cn } from '@/lib/utils'
 import { springSnappy } from '@/lib/motion'
 import type { FxParamSpec } from '../contract'
@@ -176,21 +177,22 @@ export function Knob({
 
 /** Tiny segmented pills (shapes, modes). */
 export function Pills({ value, options, onChange, className }: { value: string; options: { value: string; label: string }[]; onChange: (v: string) => void; className?: string }): React.JSX.Element {
+  // The app's segmented switch at rack size: a milled rail, the raised clay pill travelling like a drop.
   return (
-    <div className={cn('flex flex-wrap items-center gap-0.5 rounded-lg border border-line bg-white/[0.03] p-0.5', className)}>
+    <LiquidGroup active={value} surface="clay" round={6} lift className={cn('milled flex flex-wrap items-center gap-0.5 rounded-lg p-0.5', className)}>
       {options.map((o) => (
         <button
           key={o.value}
+          role="tab"
+          aria-selected={o.value === value}
+          data-liquid={o.value}
           onClick={() => onChange(o.value)}
-          className={cn(
-            'h-5 rounded-md px-1.5 text-[10px] font-semibold transition-colors duration-200',
-            o.value === value ? 'bg-[color-mix(in_oklab,var(--accent)_85%,transparent)] text-accent-fg' : 'text-fg-3 hover:bg-white/[0.06] hover:text-fg'
-          )}
+          className={cn('relative h-5 rounded-md px-1.5 text-[10px] font-semibold transition-colors duration-200', o.value === value ? 'text-fg' : 'text-fg-3 hover:text-fg')}
         >
           {o.label}
         </button>
       ))}
-    </div>
+    </LiquidGroup>
   )
 }
 
@@ -199,12 +201,11 @@ export function Toggle({ label, value, onChange }: { label: string; value: boole
   return (
     <button
       onClick={() => onChange(!value)}
-      className={cn(
-        'inline-flex h-5.5 items-center gap-1 rounded-md border px-1.5 text-[10px] font-semibold transition-colors duration-200',
-        value ? 'border-[color-mix(in_oklab,var(--accent)_50%,transparent)] bg-[color-mix(in_oklab,var(--accent)_16%,transparent)] text-fg' : 'border-line text-fg-3 hover:text-fg-2'
-      )}
+      aria-pressed={value}
+      data-on={value || undefined}
+      className={cn('clay-btn inline-flex h-5.5 items-center gap-1 rounded-md px-1.5 text-[10px] font-semibold', value ? 'text-fg' : 'text-fg-3 hover:text-fg-2')}
     >
-      <span className={cn('size-1.5 rounded-full transition-colors', value ? 'bg-accent' : 'bg-white/20')} />
+      <span className={cn('size-1.5 rounded-full transition-colors', value ? 'bg-accent shadow-[0_0_6px_var(--accent)]' : 'bg-white/20')} />
       {label}
     </button>
   )

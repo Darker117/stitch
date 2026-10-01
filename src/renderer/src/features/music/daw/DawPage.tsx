@@ -28,9 +28,10 @@ import { encodeWav, exportToLibrary, renderProject } from './export'
 import * as dawActions from './actions'
 import { saveVersion, restoreVersion } from './store'
 import { newDawProject, openSongInStudio, rememberDaw } from './open'
+import { MusicHeader } from '../MusicHeader'
 
-// Dev: drive the studio from STITCH_DEBUG_JS / the console.
-if (import.meta.env.DEV && typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__daw = { useDaw, useDawUi, setUi, engine, dawEngine, addTake, renderProject, encodeWav, exportToLibrary, actions: dawActions, open: { newDawProject, openSongInStudio }, saveVersion, restoreVersion, timelineCtl }
+// Dev: drive the studio from STITCH_DEBUG_JS / the console (also in `--mode development` test builds, like `__chat`).
+if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__daw = { useDaw, useDawUi, setUi, engine, dawEngine, addTake, renderProject, encodeWav, exportToLibrary, actions: dawActions, open: { newDawProject, openSongInStudio }, saveVersion, restoreVersion, timelineCtl }
 
 function useDawKeys(): void {
   useEffect(() => {
@@ -200,49 +201,53 @@ export function DawPage(): React.JSX.Element {
 
   return (
     <LearnProvider>
-      <Page scroll={false} className="flex">
-        <AnimatePresence initial={false}>
-          {agentOpen && docked && !compact && (
-            <motion.aside key="agent" initial={{ opacity: 0, x: -24 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -24 }} transition={{ duration: 0.28, ease }} className="flex w-[340px] shrink-0 flex-col border-r border-line" data-learn="agent">
-              {agent(true)}
-            </motion.aside>
-          )}
-        </AnimatePresence>
-        <div className="flex min-w-0 flex-1 flex-col">
-          <TopBar />
-          <div className="flex min-h-0 flex-1">
-            <div className="relative flex min-w-0 flex-1 flex-col">
-              <div className="relative mx-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-line bg-black/[0.18] max-md:mx-2">
-                <Timeline />
-                <EmptyHint />
-                <AnimatePresence>
-                  {agentOpen && (!docked || compact) && (
-                    <motion.div key="float" initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 16 }} transition={{ duration: 0.26, ease }} className="pointer-events-none absolute inset-x-0 bottom-[34px] z-[60] flex justify-center px-4 max-md:bottom-[30px] max-md:px-2">
-                      <div className="pointer-events-auto w-full max-w-[640px]" data-learn="agent">
-                        {agent(false)}
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
+      <Page scroll={false} className="flex flex-col">
+        {/* The music studio's header: the DAW is one of its tabs (phones keep the room for the arrangement). */}
+        {!compact && <MusicHeader view="daw" />}
+        <div className="flex min-h-0 flex-1">
+          <AnimatePresence initial={false}>
+            {agentOpen && docked && !compact && (
+              <motion.aside key="agent" initial={{ opacity: 0, x: -24 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -24 }} transition={{ duration: 0.28, ease }} className="flex w-[340px] shrink-0 flex-col border-r border-line" data-learn="agent">
+                {agent(true)}
+              </motion.aside>
+            )}
+          </AnimatePresence>
+          <div className="flex min-w-0 flex-1 flex-col">
+            <TopBar />
+            <div className="flex min-h-0 flex-1">
+              <div className="relative flex min-w-0 flex-1 flex-col">
+                <div className="relative mx-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-line bg-black/[0.18] max-md:mx-2">
+                  <Timeline />
+                  <EmptyHint />
+                  <AnimatePresence>
+                    {agentOpen && (!docked || compact) && (
+                      <motion.div key="float" initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 16 }} transition={{ duration: 0.26, ease }} className="pointer-events-none absolute inset-x-0 bottom-[34px] z-[60] flex justify-center px-4 max-md:bottom-[30px] max-md:px-2">
+                        <div className="pointer-events-auto w-full max-w-[640px]" data-learn="agent">
+                          {agent(false)}
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
+                <AnimatePresence>{(panel === 'plugins' || panel === 'editor') && <BottomPanel />}</AnimatePresence>
               </div>
-              <AnimatePresence>{(panel === 'plugins' || panel === 'editor') && <BottomPanel />}</AnimatePresence>
+              <AnimatePresence initial={false}>
+                {library && (
+                  <motion.aside
+                    key="library"
+                    initial={{ opacity: 0, x: 24 }}
+                    animate={{ opacity: 1, x: 0 }}
+                    exit={{ opacity: 0, x: 24 }}
+                    transition={{ duration: 0.28, ease }}
+                    className="shrink-0 max-md:absolute max-md:inset-0 max-md:z-[70] max-md:bg-[var(--panel-strong)] max-md:backdrop-blur-xl"
+                  >
+                    <LibraryPanel />
+                  </motion.aside>
+                )}
+              </AnimatePresence>
             </div>
-            <AnimatePresence initial={false}>
-              {library && (
-                <motion.aside
-                  key="library"
-                  initial={{ opacity: 0, x: 24 }}
-                  animate={{ opacity: 1, x: 0 }}
-                  exit={{ opacity: 0, x: 24 }}
-                  transition={{ duration: 0.28, ease }}
-                  className="shrink-0 max-md:absolute max-md:inset-0 max-md:z-[70] max-md:bg-[var(--panel-strong)] max-md:backdrop-blur-xl"
-                >
-                  <LibraryPanel />
-                </motion.aside>
-              )}
-            </AnimatePresence>
+            <BottomBar compact={compact} />
           </div>
-          <BottomBar compact={compact} />
         </div>
         <PluginBrowser open={browser} onClose={() => setUi({ pluginBrowser: false })} target={target ?? 'master'} />
         <DawDialogs />

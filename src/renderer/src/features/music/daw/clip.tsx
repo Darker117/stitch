@@ -240,6 +240,28 @@ export function startClipDrag(e: React.PointerEvent, clip: DawClip, trackId: ID,
 
 // ─── Clip ────────────────────────────────────────────────────────────────────
 
+/** A track colour (hex) mixed towards white by `t` — the bright ink of a clip's waveform / notes (canvas colours). */
+export function lighten(hex: string, t: number): string {
+  const m = /^#?([\da-f]{6})$/i.exec(hex)
+  if (!m) return 'rgba(255,255,255,0.8)'
+  const n = parseInt(m[1], 16)
+  const ch = (shift: number): number => Math.round(((n >> shift) & 255) + (255 - ((n >> shift) & 255)) * t)
+  return `rgb(${ch(16)}, ${ch(8)}, ${ch(0)})`
+}
+
+/**
+ * A clip in the app's glass: a tint of the track's colour over the dark lane, a lit edge in that colour (brighter
+ * along the top), the waveform / notes drawn bright in it — as the app's own timeline art draws clips. Selected =
+ * the edge lit near white with a soft glow in the colour.
+ */
+export function clipLook(color: string, selected: boolean): React.CSSProperties {
+  const edge = `color-mix(in oklab, ${color} ${selected ? 92 : 58}%, ${selected ? 'white' : 'transparent'})`
+  return {
+    background: `linear-gradient(180deg, color-mix(in oklab, ${color} 34%, rgb(14 12 22 / 0.72)), color-mix(in oklab, ${color} 20%, rgb(14 12 22 / 0.66)))`,
+    boxShadow: [`inset 0 0 0 1px ${edge}`, `inset 0 1px 0 color-mix(in oklab, ${color} 55%, white)`, selected ? `0 0 0 1px ${edge}, 0 0 18px -3px color-mix(in oklab, ${color} 75%, transparent), 0 6px 16px -8px rgb(0 0 0 / 0.7)` : '0 4px 12px -8px rgb(0 0 0 / 0.6)'].join(', ')
+  }
+}
+
 export const ClipView = memo(function ClipView({ clip, track, zoom, height, selected, bpm }: { clip: DawClip; track: DawTrack; zoom: number; height: number; selected: boolean; bpm: number }): React.JSX.Element {
   const left = clip.start * zoom
   const width = Math.max(3, clip.duration * zoom)
@@ -252,12 +274,8 @@ export const ClipView = memo(function ClipView({ clip, track, zoom, height, sele
     <div
       data-clip={clip.id}
       data-learn="clip"
-      className={cn(
-        'group/clip absolute top-[3px] cursor-grab overflow-hidden rounded-[7px] transition-[box-shadow,filter,opacity] duration-150 active:cursor-grabbing',
-        selected ? 'shadow-[0_0_0_1.5px_rgb(255_255_255/0.9),0_6px_18px_-6px_rgb(0_0_0/0.7)]' : 'shadow-[inset_0_0_0_1px_rgb(255_255_255/0.08)]',
-        clip.muted && 'opacity-45 saturate-0'
-      )}
-      style={{ left, width, height: h, background: `color-mix(in oklab, ${color} 74%, #0c0a12)` }}
+      className={cn('group/clip absolute top-[3px] cursor-grab overflow-hidden rounded-[8px] transition-[box-shadow,filter,opacity] duration-150 active:cursor-grabbing', clip.muted && 'opacity-45 saturate-0')}
+      style={{ left, width, height: h, ...clipLook(color, selected) }}
       onPointerDown={(e) => startClipDrag(e, clip, track.id, 'move')}
       onDoubleClick={(e) => {
         e.stopPropagation()
@@ -265,18 +283,18 @@ export const ClipView = memo(function ClipView({ clip, track, zoom, height, sele
         useDaw.getState().setPanel('editor')
       }}
     >
-      <WaveCanvas clip={clip} zoom={zoom} height={Math.max(8, h - 16)} top={15} bpm={bpm} />
+      <WaveCanvas clip={clip} zoom={zoom} height={Math.max(8, h - 18)} top={16} bpm={bpm} ink={lighten(color, selected ? 0.55 : 0.35)} />
       {/* Fades */}
       {fi > 1 && (
         <svg className="pointer-events-none absolute top-0 left-0" width={fi} height={h} preserveAspectRatio="none" viewBox={`0 0 ${fi} ${h}`}>
-          <path d={`M0 0 L${fi} 0 L0 ${h} Z`} fill="rgb(0 0 0 / 0.35)" />
-          <line x1="0" y1={h} x2={fi} y2="0" stroke="white" strokeOpacity="0.55" strokeWidth="1" />
+          <path d={`M0 0 L${fi} 0 L0 ${h} Z`} fill="rgb(10 8 16 / 0.45)" />
+          <line x1="0" y1={h} x2={fi} y2="0" stroke={lighten(color, 0.5)} strokeOpacity="0.8" strokeWidth="1" />
         </svg>
       )}
       {fo > 1 && (
         <svg className="pointer-events-none absolute top-0 right-0" width={fo} height={h} preserveAspectRatio="none" viewBox={`0 0 ${fo} ${h}`}>
-          <path d={`M0 0 L${fo} 0 L${fo} ${h} Z`} fill="rgb(0 0 0 / 0.35)" />
-          <line x1="0" y1="0" x2={fo} y2={h} stroke="white" strokeOpacity="0.55" strokeWidth="1" />
+          <path d={`M0 0 L${fo} 0 L${fo} ${h} Z`} fill="rgb(10 8 16 / 0.45)" />
+          <line x1="0" y1="0" x2={fo} y2={h} stroke={lighten(color, 0.5)} strokeOpacity="0.8" strokeWidth="1" />
         </svg>
       )}
       {!narrow && (
@@ -315,7 +333,7 @@ export const ClipView = memo(function ClipView({ clip, track, zoom, height, sele
 function ClipLabel({ left, width, children }: { left: number; width: number; children: React.ReactNode }): React.JSX.Element {
   const shift = useDawUi((s) => (left < s.scrollLeft && left + width > s.scrollLeft + 80 ? Math.round(Math.min(s.scrollLeft - left, width - 120)) : 0))
   return (
-    <div className="pointer-events-none absolute inset-x-0 top-0 flex h-4 items-center gap-1 px-2 text-[10.5px] leading-none font-medium text-white/90 [text-shadow:0_1px_2px_rgb(0_0_0/0.45)]" style={{ transform: shift > 0 ? `translateX(${shift}px)` : undefined }}>
+    <div className="pointer-events-none absolute inset-x-0 top-0 flex h-[17px] items-center gap-1 px-2 text-[10.5px] leading-none font-semibold text-fg [text-shadow:0_1px_2px_rgb(0_0_0/0.5)]" style={{ transform: shift > 0 ? `translateX(${shift}px)` : undefined }}>
       {children}
     </div>
   )

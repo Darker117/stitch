@@ -523,7 +523,10 @@ export interface DawAutomation {
   points: { time: number; value: number; curve?: 'linear' | 'step' | 'smooth' }[]
 }
 
-/** A plugin made with "Create new plugin" (AI): a small graph of Web Audio primitives with macro knobs. */
+/**
+ * A plugin made with "Create new plugin" (AI): a small graph — Web Audio primitives, the model's own per-sample
+ * code (`dsp` nodes, fx/dsp-lang.ts) and built-in effects (`effect` nodes) — with macro knobs.
+ */
 export interface DawPlugin {
   id: ID
   name: string
@@ -537,8 +540,13 @@ export interface DawPlugin {
 }
 
 export interface DawPluginGraph {
-  nodes: { id: string; type: 'gain' | 'biquad' | 'delay' | 'compressor' | 'waveshaper' | 'convolver' | 'panner' | 'oscillator' | 'split' | 'merge'; settings: Record<string, number | string> }[]
-  /** 'in' and 'out' are the plugin's ends; `param` connects to an AudioParam (LFOs). */
+  /**
+   * `dsp`: settings `process` (code run per sample) and optional `init` (run once) are strings; its number settings
+   * are the code's knob variables. Input `<id>:1` is its sidechain.
+   * `effect`: settings `effect` = a built-in effect id ('reverb'…); the other settings are that effect's params.
+   */
+  nodes: { id: string; type: 'gain' | 'biquad' | 'delay' | 'compressor' | 'waveshaper' | 'convolver' | 'panner' | 'oscillator' | 'split' | 'merge' | 'dsp' | 'effect'; settings: Record<string, number | string> }[]
+  /** 'in' and 'out' are the plugin's ends; `param` connects to an AudioParam (LFOs, a code node's variable, an effect's automatable param). */
   edges: { from: string; to: string; param?: string }[]
 }
 

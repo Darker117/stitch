@@ -1,5 +1,6 @@
-// The DAW's top bar: back, project pill (⋯ menu), undo/redo, transport (metronome, rewind, record, play,
-// loop), follow + time + bars readouts, BPM and time signature, Export and Library.
+// The DAW's top bar, under the music studio's header (on phones, which have no header there, a back button): the
+// project pill (⋯ menu), undo/redo, the transport on a clay rail (metronome, rewind, record, a lit play button,
+// loop), follow + time + bars in a milled readout, BPM and time signature, Export and Library.
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'motion/react'
@@ -10,7 +11,8 @@ import { Menu, MenuItem, MenuSeparator, Tooltip } from '@/components/ui/overlay'
 import { useDaw } from './store'
 import { engine } from './engine'
 import { formatBars, formatClock } from './model'
-import { Pill, Tip } from './controls'
+import { useCompact } from '@/lib/platform'
+import { Pill, Tip, Well } from './controls'
 import { setUi, useDawUi } from './ui'
 import { duplicateProject, importProject, setBpm, setTimeSignature, shareProject, toggleLoop } from './actions'
 import { newDawProject } from './open'
@@ -27,7 +29,8 @@ function TBtn({ label, keys, onClick, active, children, learn, className, disabl
         whileTap={{ scale: 0.88 }}
         transition={springSnappy}
         onClick={onClick}
-        className={cn('grid size-7 place-items-center rounded-full transition-colors duration-150 disabled:opacity-35 [&>svg]:size-[15px]', active ? 'bg-white/[0.12] text-fg' : 'text-fg-2 hover:bg-white/[0.07] hover:text-fg', className)}
+        data-on={active || undefined}
+        className={cn('clay-ghost grid size-7 place-items-center rounded-full disabled:opacity-35 [&>svg]:size-[15px]', active ? 'glow-accent text-fg' : 'text-fg-2 hover:text-fg', className)}
       >
         {children}
       </motion.button>
@@ -100,7 +103,7 @@ function BpmField(): React.JSX.Element {
     )
   return (
     <Tip label="Tempo — click to change" side="bottom">
-      <button data-learn="bpm" onClick={() => setEdit(String(bpm))} className="h-7 rounded-full px-2.5 font-mono text-[12px] text-fg transition-colors hover:bg-white/[0.07]">
+      <button data-learn="bpm" onClick={() => setEdit(String(bpm))} className="h-6 rounded-full px-2 font-mono text-[12px] text-fg transition-colors hover:text-accent">
         {Number.isInteger(bpm) ? bpm : bpm.toFixed(1)} <span className="text-fg-3">BPM</span>
       </button>
     </Tip>
@@ -123,7 +126,7 @@ function SigField(): React.JSX.Element {
     <Menu
       align="end"
       trigger={
-        <button data-learn="time-signature" className="h-7 rounded-full px-2.5 font-mono text-[12px] text-fg transition-colors hover:bg-white/[0.07]">
+        <button data-learn="time-signature" className="h-6 rounded-full px-2 font-mono text-[12px] text-fg transition-colors hover:text-accent">
           {ts[0]}/{ts[1]}
         </button>
       }
@@ -151,7 +154,7 @@ function ProjectPill(): React.JSX.Element {
     <Menu
       align="start"
       trigger={
-        <button data-learn="project" className="group flex h-9 max-w-[260px] min-w-0 items-center gap-2 rounded-full border border-line bg-white/[0.035] pr-2 pl-3.5 transition-colors hairline hover:bg-white/[0.07] max-md:max-w-[160px] @max-[1000px]/top:max-w-[170px]">
+        <button data-learn="project" className="clay-btn group flex h-9 max-w-[260px] min-w-0 items-center gap-2 rounded-full pr-2 pl-3.5 max-md:max-w-[160px] @max-[1000px]/top:max-w-[170px]">
           <span className="truncate text-[12.5px] font-semibold">{name}</span>
           {save === 'saving' && <Spinner className="size-3 shrink-0" />}
           {save === 'error' && <AlertCircle className="size-3.5 shrink-0 text-danger" />}
@@ -196,7 +199,7 @@ function ExportMenu(): React.JSX.Element {
     <Menu
       align="end"
       trigger={
-        <button data-learn="export" className="flex h-9 items-center gap-1.5 rounded-full border border-line bg-white/[0.035] px-3.5 text-[12.5px] font-medium transition-colors hairline hover:bg-white/[0.07]">
+        <button data-learn="export" className="clay-btn flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium">
           <Share2 className="size-3.5" />
           <span className="max-md:hidden @max-[1120px]/top:hidden">Export</span>
         </button>
@@ -217,6 +220,7 @@ function ExportMenu(): React.JSX.Element {
 
 export function TopBar(): React.JSX.Element {
   const navigate = useNavigate()
+  const compact = useCompact()
   const canUndo = useDaw((s) => s.canUndo)
   const canRedo = useDaw((s) => s.canRedo)
   const playing = useDaw((s) => s.transport.playing)
@@ -230,11 +234,14 @@ export function TopBar(): React.JSX.Element {
   return (
     <div className="@container/top flex shrink-0 items-center gap-2 px-3 pt-3 pb-2 @max-[820px]/top:flex-wrap max-md:flex-wrap max-md:gap-1.5 max-md:px-2 max-md:pt-2">
       <div className="flex min-w-0 flex-1 items-center gap-2 max-md:gap-1.5">
-        <Tooltip content="Music studio">
-          <button aria-label="Back to the music studio" onClick={() => navigate('/studio/music')} className="grid size-9 shrink-0 place-items-center rounded-full text-fg-2 transition-colors hover:bg-white/[0.07] hover:text-fg">
-            <ChevronLeft className="size-4" />
-          </button>
-        </Tooltip>
+        {/* Phones have no music header above the DAW: the way back. */}
+        {compact && (
+          <Tooltip content="Music studio">
+            <button aria-label="Back to the music studio" onClick={() => navigate('/studio/music')} className="clay-ghost grid size-9 shrink-0 place-items-center rounded-full text-fg-2 hover:text-fg">
+              <ChevronLeft className="size-4" />
+            </button>
+          </Tooltip>
+        )}
         <ProjectPill />
         <Pill className="max-md:hidden @max-[960px]/top:hidden">
           <TBtn label="Undo" keys="Ctrl Z" learn="undo" disabled={!canUndo} onClick={() => s().undo()}>
@@ -257,25 +264,30 @@ export function TopBar(): React.JSX.Element {
           <TBtn label={recording ? 'Stop recording' : 'Record'} keys="R" learn="record" onClick={() => s().toggleRecord()}>
             <span className={cn('block size-3 rounded-full bg-danger transition-transform', recording && 'animate-pulse shadow-[0_0_10px_var(--danger)]')} />
           </TBtn>
-          <TBtn label={playing ? 'Pause' : 'Play'} keys="Space" learn="play" onClick={() => (playing ? s().pause() : s().play())}>
-            {playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
+          <TBtn label={playing ? 'Pause' : 'Play'} keys="Space" learn="play" onClick={() => (playing ? s().pause() : s().play())} className="clay-accent mx-0.5 size-8 bg-grad text-white hover:text-white before:hidden [&>svg]:size-[14px]">
+            {playing ? <Pause className="fill-current" /> : <Play className="ml-px fill-current" />}
           </TBtn>
           <TBtn label={loopOn ? 'Loop on' : 'Loop off'} keys="L" learn="loop" active={loopOn} onClick={toggleLoop} className={loopOn ? 'text-accent' : undefined}>
             <Repeat />
           </TBtn>
         </Pill>
-        <Pill className="pr-3">
+        <Pill className="gap-1">
           <TBtn label={follow ? 'Following the playhead' : 'Not following the playhead'} learn="follow" active={follow} onClick={() => s().setTransport({ follow: !follow })}>
             <ArrowRightToLine />
           </TBtn>
-          <Readouts />
+          <Well className="mr-0.5">
+            <Readouts />
+          </Well>
         </Pill>
       </div>
 
       <div className="flex min-w-0 flex-1 items-center justify-end gap-2 max-md:flex-none max-md:gap-1.5">
         <Pill className="max-md:hidden">
-          <BpmField />
-          <SigField />
+          <Well>
+            <BpmField />
+            <span className="h-3 w-px bg-line" />
+            <SigField />
+          </Well>
         </Pill>
         <ExportMenu />
         <Tip label="Your songs, stems and uploads — drag them onto tracks" side="bottom">
@@ -283,7 +295,8 @@ export function TopBar(): React.JSX.Element {
             data-learn="library"
             aria-pressed={library}
             onClick={() => setUi({ library: !library })}
-            className={cn('flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-[12.5px] font-medium transition-colors hairline', library ? 'border-line-strong bg-white/[0.1]' : 'border-line bg-white/[0.035] hover:bg-white/[0.07]')}
+            data-on={library || undefined}
+            className={cn('clay-btn flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium', library && 'glow-accent')}
           >
             <Library className="size-3.5" />
             <span className="max-md:hidden @max-[1120px]/top:hidden">Library</span>

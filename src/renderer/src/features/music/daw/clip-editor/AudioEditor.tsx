@@ -17,6 +17,7 @@ import { Tooltip } from '@/components/ui/overlay'
 import { dawEngine } from '../engine'
 import { useDaw } from '../store'
 import { alpha, colors, FxCanvas } from '../fx/ui'
+import { lighten } from '../clip'
 import { detectBpm } from './midi'
 
 const dbOf = (g: number): number => (g <= 0.0001 ? -60 : 20 * Math.log10(g))
@@ -140,7 +141,7 @@ export function AudioClipEditor({ track, clip }: { track: DawTrack; clip: DawCli
 
   const draw = (g: CanvasRenderingContext2D, w: number, h: number): void => {
     const c = colors()
-    g.fillStyle = alpha(color, 0.16)
+    g.fillStyle = alpha(color, 0.08)
     g.fillRect(0, 0, w, h)
     const mid = h / 2
     const gain = clip.gain ?? 1
@@ -168,8 +169,16 @@ export function AudioClipEditor({ track, clip }: { track: DawTrack; clip: DawCli
       top.forEach((v, i) => g.lineTo((i / (cols - 1)) * w, mid - v))
       for (let i = cols - 1; i >= 0; i--) g.lineTo((i / (cols - 1)) * w, mid + top[i])
       g.closePath()
-      g.fillStyle = alpha(color, 0.92)
+      // The clips' look: a glass fill brighter towards the peaks, outlined in a light tint of the colour.
+      const fill = g.createLinearGradient(0, 0, 0, h)
+      fill.addColorStop(0, alpha(color, 0.8))
+      fill.addColorStop(0.5, alpha(color, 0.28))
+      fill.addColorStop(1, alpha(color, 0.8))
+      g.fillStyle = fill
       g.fill()
+      g.strokeStyle = lighten(color, 0.4)
+      g.lineWidth = 1
+      g.stroke()
       g.strokeStyle = 'rgba(0,0,0,0.25)'
       g.beginPath()
       g.moveTo(0, mid)

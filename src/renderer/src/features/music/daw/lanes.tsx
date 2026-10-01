@@ -13,7 +13,7 @@ import { useStudioSettings } from './settings'
 import { automationAt, gridStep, snapTime, takeActive, takeRange, type AutoPoint, type AutoTargetInfo } from './model'
 import { clearLane, deleteTake, editLane, pickTake, setLaneOn } from './actions'
 import { formatDb, formatPan, gainToPos, posToGain } from './controls'
-import { useDrawWindow, WaveCanvas } from './clip'
+import { clipLook, lighten, useDrawWindow, WaveCanvas } from './clip'
 import { LANE_H, TAKE_H } from './ui'
 
 // ─── Targets ─────────────────────────────────────────────────────────────────
@@ -209,12 +209,12 @@ export function TakeLanes({ track, zoom, width, bpm }: { track: DawTrack; zoom: 
               <div
                 key={c.id}
                 className={cn('absolute top-1 overflow-hidden rounded-md transition-opacity', active ? 'opacity-100' : 'opacity-45 hover:opacity-75')}
-                style={{ left: c.start * zoom, width: Math.max(3, c.duration * zoom), height: TAKE_H - 8, background: `color-mix(in oklab, ${track.color} ${active ? 70 : 40}%, #0c0a12)` }}
+                style={{ left: c.start * zoom, width: Math.max(3, c.duration * zoom), height: TAKE_H - 8, ...clipLook(track.color, false) }}
               >
-                <WaveCanvas clip={c} zoom={zoom} height={TAKE_H - 8} bpm={bpm} />
+                <WaveCanvas clip={c} zoom={zoom} height={TAKE_H - 8} bpm={bpm} ink={lighten(track.color, 0.35)} />
               </div>
             ))}
-            {active && <div className="pointer-events-none absolute inset-y-1 rounded-md ring-1 ring-white/60" style={{ left: r.start * zoom, width: (r.end - r.start) * zoom }} />}
+            {active && <div className="pointer-events-none absolute inset-y-1 rounded-md" style={{ left: r.start * zoom, width: (r.end - r.start) * zoom, boxShadow: `0 0 0 1px color-mix(in oklab, ${track.color} 90%, white), 0 0 12px -3px color-mix(in oklab, ${track.color} 70%, transparent)` }} />}
           </div>
         )
       })}

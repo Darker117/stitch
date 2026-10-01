@@ -15,14 +15,28 @@ import { convolution, delay, reverb } from './effects/space'
 import { chorus, flanger, phaser, tremolo } from './effects/modulation'
 import { utility, width } from './effects/utility'
 import { INSTRUMENTS, createInstrument } from './instruments'
-import { createPlugin, pluginById, pluginDef } from './plugins'
+import { createPlugin, pluginById, pluginDef, setBuiltinEffects } from './plugins'
 
 /** Built-in effects in browser order (the first six match Suno Studio's). */
 export const BUILTIN_FX: FxEntry[] = [compressor, convolution, delay, distortion, eq, gate, reverb, chorus, flanger, phaser, tremolo, filter, limiter, saturation, bitcrusher, width, utility]
 
 const byId = new Map(BUILTIN_FX.map((e) => [e.def.id, e]))
 
+// AI plugins can build on the built-ins (`effect` nodes) — plugins.ts can't import this module (it imports that one).
+setBuiltinEffects({
+  defs: () => BUILTIN_FX.map((e) => e.def),
+  create: (ctx, effect) => {
+    const entry = byId.get(effect.type)
+    if (!entry) return Promise.reject(new Error(`No built-in effect "${effect.type}"`))
+    return instantiate(ctx, entry.def, effect, entry.build)
+  }
+})
+
 void loadCollection('dawPlugins').catch(() => {})
+
+// Dev builds: the effects self-test from the console or STITCH_DEBUG_JS (`await __dawFx.selfTest()`).
+if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof window !== 'undefined')
+  (window as unknown as Record<string, unknown>).__dawFx = { selfTest: () => import('./selftest').then((m) => m.runFxSelfTest()) }
 
 function pluginDefs(): FxDef[] {
   return db

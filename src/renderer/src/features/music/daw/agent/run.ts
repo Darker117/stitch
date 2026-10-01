@@ -101,7 +101,7 @@ How to work:
 - Times are bars: bar 1 is the start, 5.5 is the middle of bar 5.
 - Effects: add_effect with a type (${fx}). Match the words with params, e.g. a warm reverb = {"type":"reverb","params":{"damping":70,"size":65}}; a big hall = {"type":"reverb","params":{"size":90,"mix":30}}; a dark delay = {"type":"delay","params":{"tone":2000}}; a gritty delay = a delay, then {"type":"saturation","params":{"drive":55}}. For other keys, check list_effect_types first.
 - New sounds, loops, stems or songs: generate_audio (it fits the tempo and lands on the timeline at the playhead unless you give at_bar). For a drum pattern or melody you can also write MIDI: add_track (kind "midi", instrument "drums" for beats), then add_midi_clip — drums as steps, e.g. {"track":"Drums","bars":1,"steps":[{"pitch":36,"steps":"x...x...x...x..."},{"pitch":42,"steps":"x.x.x.x.x.x.x.x."}]} (36 kick, 38 snare, 39 clap, 42 closed hat, 46 open hat, 49 crash).
-- If no effect fits, create_plugin designs one.
+- If no effect does what's asked, create_plugin builds one from scratch (it writes its own DSP code, so describe the sound and behaviour). To change an existing effect or plugin ("this reverb but it ducks when the vocal comes in"), pass start_from with the effect id or the plugin's name.
 - Never invent ids: use the ones below or from get_project.
 ${textTools ? `\nTo use a tool, write one line per call: <tool_call>{"name": "<tool>", "arguments": {…}}</tool_call>\nTools: ${AGENT_TOOLS.map((t) => `${t.name} — ${t.description} Arguments: ${JSON.stringify((t.parameters as { properties?: unknown }).properties ?? {})}`).join('\n')}\n` : ''}
 The project now:

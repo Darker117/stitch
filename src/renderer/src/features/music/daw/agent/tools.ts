@@ -12,7 +12,7 @@ import { useSettings } from '@/stores/settings'
 import type { FxTarget } from '../contract'
 import { useDaw } from '../store'
 import { fxRegistry, instruments } from '../fx/registry'
-import { designPlugin, savePlugin } from '../fx/plugins'
+import { designPlugin, savePlugin, type PluginStart } from '../fx/plugins'
 import { GM_DRUMS } from '../fx/instruments'
 
 // ─── Time ────────────────────────────────────────────────────────────────────
@@ -273,8 +273,17 @@ export const AGENT_TOOLS: LlmTool[] = [
   },
   {
     name: 'create_plugin',
-    description: 'Design a new custom effect plugin from a description (when no built-in effect fits), save it and put it on a track.',
-    parameters: { type: 'object', properties: { description: { type: 'string' }, track: TRACK }, required: ['description'] }
+    description:
+      'Build a new effect plugin for what the user wants (it can write its own DSP code, so anything goes: custom distortion, glitches, ducking, rhythmic effects…), test it, save it and put it on a track. To change an existing effect or plugin ("this reverb but it ducks under the vocal"), pass start_from.',
+    parameters: {
+      type: 'object',
+      properties: {
+        description: { type: 'string', description: 'What it should do and sound like.' },
+        track: TRACK,
+        start_from: { type: 'string', description: 'Optional: a built-in effect id (reverb, delay, compressor…) or one of the user’s plugins by name to start from and modify.' }
+      },
+      required: ['description']
+    }
   },
   {
     name: 'transport',
@@ -508,8 +517,20 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
     case 'create_plugin': {
       if (!ctx.llm) return fail('No text model to design with.')
       const t = args.track !== undefined ? needTrack(args.track) : findTrack('selected')
+      let start: PluginStart | undefined
+      if (typeof args.start_from === 'string' && args.start_from.trim()) {
+        const type = effectType(args.start_from)
+        if (!type) return fail(`Nothing called "${args.start_from}" to start from. Effects: ${fxRegistry.list().map((d) => (d.id.startsWith('plugin:') ? `“${d.name}”` : d.id)).join(', ')}.`)
+        start = type.startsWith('plugin:') ? { kind: 'plugin', id: type.slice(7) } : { kind: 'effect', type }
+      }
       ctx.onStatus?.('Designing the plugin…')
-      const r = await designPlugin({ prompt: String(args.description ?? ''), llm: ctx.llm, signal: ctx.signal, onProgress: (pr) => ctx.onStatus?.(pr.phase === 'writing' ? 'Designing the plugin…' : `Fixing the design (${pr.attempt}/3)…`) })
+      const r = await designPlugin({
+        prompt: String(args.description ?? ''),
+        llm: ctx.llm,
+        start,
+        signal: ctx.signal,
+        onProgress: (pr) => ctx.onStatus?.(pr.phase === 'writing' ? 'Designing the plugin…' : pr.phase === 'testing' ? 'Listening to it…' : `Fixing the design (${pr.attempt}/3)…`)
+      })
       if (!r.design.graph.nodes.length || r.errors.some((e) => e.startsWith('No audio path'))) return fail(`The design didn’t work: ${r.errors.slice(0, 3).join(' ')}`)
       const plugin = await savePlugin(r.design, { prompt: String(args.description ?? '') })
       let where = ''
@@ -517,7 +538,15 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
         useDaw.getState().addEffect(t.id, `plugin:${plugin.id}`)
         where = ` and put it on ${trackName(t)}`
       }
-      return ok(`Made the plugin “${plugin.name}”${where}`, { plugin_id: plugin.id, type: `plugin:${plugin.id}`, knobs: plugin.params.map((k) => k.key) })
+      const test = r.test ? { ok: r.test.ok, peak_db: r.test.peakDb, problems: r.test.problems.length ? r.test.problems : undefined } : undefined
+      return ok(`Made the plugin “${plugin.name}”${where}${r.test && !r.test.ok ? ' (it still has sound problems)' : ''}`, {
+        plugin_id: plugin.id,
+        type: `plugin:${plugin.id}`,
+        knobs: plugin.params.map((k) => k.key),
+        code_nodes: plugin.graph.nodes.filter((n) => n.type === 'dsp').length || undefined,
+        test,
+        left_out: r.errors.length ? r.errors.slice(0, 4) : undefined
+      })
     }
     case 'transport': {
       if (args.action === 'play') s.play(typeof args.bar === 'number' ? barToSec(p, args.bar) : undefined)

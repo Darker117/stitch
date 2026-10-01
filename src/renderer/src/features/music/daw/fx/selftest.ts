@@ -1,13 +1,16 @@
 // Numeric self-test for the DAW's effects and instruments: renders test signals through each one with an
 // OfflineAudioContext and checks the result (a compressor narrows the level difference, a gate silences
-// below its threshold, a delay repeats at its time, an EQ lifts its band…). Dev only — run it in the app:
+// below its threshold, a delay repeats at its time, an EQ lifts its band…), plus AI plugins' code nodes in the
+// stitch-dsp worklet and built-in effects used as blocks. Dev only — run it in the app:
 //   STITCH_DEBUG_JS="import('/src/features/music/daw/fx/selftest.ts').then(m => m.runFxSelfTest()).then(r => JSON.stringify(r))"
-import type { DawEffect, DawInstrument } from '@shared/music'
+// or, in a dev-mode build once the DAW has loaded, `await __dawFx.selfTest()`.
+import type { DawEffect, DawInstrument, DawPlugin } from '@shared/music'
 import { COMPRESSOR_LATENCY } from './effects/dynamics'
-import { checkDesign, createPlugin } from './plugins'
+import { checkDesign, createPlugin, renderDesign, startDesign, testDesign, type PluginDesign, type PluginState } from './plugins'
 import { dbToGain, gainToDb, type FxInstanceX } from './dsp'
 import { fxRegistry, instruments } from './registry'
-import { ensureWorklets } from './worklets'
+import { projectBpm } from './tempo'
+import { ensureDspWorklet, ensureWorklets } from './worklets'
 
 const SR = 48000
 
@@ -434,6 +437,161 @@ export async function runFxSelfTest(): Promise<{ worklets: boolean; passed: numb
     const e2 = peak(out, 0.6, 0.7)
     const fb = checked.design.graph.nodes.find((n) => n.id === 'fb')?.settings.gain
     return { ok: checked.errors.length === 0 && Math.abs(e1.at - 0.35) < 0.002 && Math.abs(e2.value / e1.value - 0.5) < 0.05, detail: `loop gain clamped 1.5 → ${fb}; echoes at ${(e1.at * 1000).toFixed(1)} / ${(e2.at * 1000).toFixed(1)} ms, ratio ${(e2.value / e1.value).toFixed(2)} (knob 50 % → 0.5)` }
+  })
+
+  // AI plugins with code nodes (the stitch-dsp worklet) and built-in effects as blocks.
+  const codeWorklet = await ensureDspWorklet(new OfflineAudioContext(1, 128, SR))
+  /** Render a checked design as a plugin instance (through createPlugin, like a track would). */
+  const renderPlugin = async (design: PluginDesign, signal: Signal, seconds: number, values: Record<string, number> = {}, automate?: (inst: FxInstanceX) => void): Promise<{ out: AudioBuffer; inst: FxInstanceX }> => {
+    const ctx = new OfflineAudioContext(2, Math.ceil(seconds * SR), SR)
+    const plugin: DawPlugin = { id: `selftest-${Math.random().toString(36).slice(2, 8)}`, ...design, createdAt: 0, updatedAt: 0 }
+    const inst = await createPlugin(ctx, { id: 'p', type: `plugin:${plugin.id}`, on: true, params: values }, plugin)
+    const src = ctx.createBuffer(2, Math.ceil(seconds * SR), SR)
+    for (let ch = 0; ch < 2; ch++) {
+      const d = src.getChannelData(ch)
+      for (let i = 0; i < d.length; i++) d[i] = signal(i / SR, ch)
+    }
+    const s = ctx.createBufferSource()
+    s.buffer = src
+    s.connect(inst.input)
+    inst.output.connect(ctx.destination)
+    automate?.(inst)
+    s.start()
+    return { out: await ctx.startRendering(), inst }
+  }
+  const wire = (id: string): PluginDesign['graph']['edges'] => [
+    { from: 'in', to: id },
+    { from: id, to: 'out' }
+  ]
+
+  await add('code node: a wavefolder written by the model runs in the worklet', async () => {
+    const c = checkDesign({
+      name: 'Folder',
+      nodes: [{ id: 'fold', type: 'dsp', settings: { drive: 4, init: 'function fold(x) {\n  let y = x\n  for (let i = 0; i < 8; i++) {\n    if (y > 1) y = 2 - y\n    else if (y < -1) y = -2 - y\n    else break\n  }\n  return y\n}', process: 'outL = fold(inL * drive) * 0.8\noutR = fold(inR * drive) * 0.8' } }],
+      edges: wire('fold'),
+      params: [{ key: 'drive', label: 'Drive', min: 1, max: 8, default: 4, targets: [{ node: 'fold', setting: 'drive', min: 1, max: 8 }] }]
+    })
+    const { out } = await renderPlugin(c.design, sine(220, 0.8), 0.5)
+    const pk = peak(out, 0.1, 0.45).value
+    const d = out.getChannelData(0)
+    // Folding a 0.8 sine with drive 4 adds strong odd harmonics: many more zero crossings than 220 Hz has.
+    let zc = 0
+    for (let i = Math.floor(0.1 * SR); i < Math.floor(0.45 * SR); i++) if ((d[i - 1] < 0) !== (d[i] < 0)) zc++
+    const rate = zc / 0.35 / 2
+    return { ok: codeWorklet && c.errors.length === 0 && pk > 0.5 && pk <= 0.8001 && rate > 500, detail: `worklet ${codeWorklet ? 'loaded' : 'MISSING'}; peak ${pk.toFixed(3)} (≤ 0.8), ~${rate.toFixed(0)} crossings/s (the input has 220)` }
+  })
+
+  await add('code node: knob variables are AudioParams (values and automation reach the code)', async () => {
+    const c = checkDesign({
+      name: 'Level',
+      nodes: [{ id: 'lvl', type: 'dsp', settings: { level: 1, process: 'outL = inL * level\noutR = inR * level' } }],
+      edges: wire('lvl'),
+      params: [{ key: 'level', label: 'Level', min: 0, max: 100, default: 100, unit: '%', targets: [{ node: 'lvl', setting: 'level', min: 0, max: 1 }] }]
+    })
+    const half = await renderPlugin(c.design, sine(300, 0.4), 0.4, { level: 50 })
+    const g = gainToDb(rms(half.out, 0, 0.1, 0.35) / (0.4 / Math.SQRT2))
+    const auto = await renderPlugin(c.design, sine(300, 0.4), 1, { level: 100 }, (inst) => {
+      const p = inst.param?.('level')
+      p?.setValueAtTime(100, 0)
+      p?.setValueAtTime(10, 0.5)
+    })
+    const a = rms(auto.out, 0, 0.1, 0.45)
+    const b = rms(auto.out, 0, 0.6, 0.95)
+    return { ok: Math.abs(g + 6.02) < 0.2 && Math.abs(gainToDb(b / a) + 20) < 0.3 && !!auto.inst.param?.('level'), detail: `knob 50 % → ${g.toFixed(2)} dB (−6.02); automated 100 → 10 % → ${gainToDb(b / a).toFixed(2)} dB (−20)` }
+  })
+
+  await add('code node: sidechain input ducks the main input', async () => {
+    const c = checkDesign({
+      name: 'Duck',
+      nodes: [{ id: 'duck', type: 'dsp', settings: { process: 'const e = follow((sideL + sideR) * 0.5, 2, 80)\nconst g = 1 - min(0.9, e * 3)\noutL = inL * g\noutR = inR * g' } }],
+      edges: [
+        { from: 'in', to: 'duck' },
+        { from: 'in', to: 'duck:1' },
+        { from: 'duck', to: 'out' }
+      ]
+    })
+    const sig: Signal = (t) => (t < 0.5 ? 0.02 : 0.5) * Math.sin(2 * Math.PI * 440 * t)
+    const { out } = await renderPlugin(c.design, sig, 1)
+    const quiet = rms(out, 0, 0.2, 0.45) / (0.02 / Math.SQRT2)
+    const loud = rms(out, 0, 0.7, 0.95) / (0.5 / Math.SQRT2)
+    return { ok: c.errors.length === 0 && quiet > 0.85 && loud < 0.2, detail: `quiet part passes at ${db(quiet)}, loud part ducked to ${db(loud)}` }
+  })
+
+  await add('code node: beat follows the tempo (offline renders start at beat 0)', async () => {
+    const c = checkDesign({ name: 'Gate', nodes: [{ id: 'g', type: 'dsp', settings: { process: 'const open = fract(beat) < 0.5 ? 1 : 0\noutL = inL * open\noutR = inR * open' } }], edges: wire('g') })
+    // Open for the first half of every beat at the project tempo.
+    const b = 60 / projectBpm()
+    const { out } = await renderPlugin(c.design, sine(1000, 0.5), 2.2 * b)
+    const on1 = rms(out, 0, 0.1 * b, 0.4 * b)
+    const off1 = rms(out, 0, 0.6 * b, 0.9 * b)
+    const on2 = rms(out, 0, 1.1 * b, 1.4 * b)
+    const ok = on1 > 0.3 && off1 < 1e-4 && on2 > 0.3
+    return { ok, detail: `${projectBpm()} BPM: first half-beat ${db(on1)}, second ${db(off1)}, next beat ${db(on2)}` }
+  })
+
+  await add('code node: code that does not compile passes the sound through and says why', async () => {
+    const design: PluginDesign = { name: 'Broken', description: '', graph: { nodes: [{ id: 'b', type: 'dsp', settings: { process: 'out = inL * nope' } }], edges: wire('b') }, params: [] }
+    const { out, inst } = await renderPlugin(design, sine(300, 0.4), 0.3)
+    const g = gainToDb(rms(out, 0, 0.1, 0.28) / (0.4 / Math.SQRT2))
+    await new Promise((r) => setTimeout(r, 50))
+    const why = (inst.extras?.state?.() as PluginState | undefined)?.codeErrors.b ?? ''
+    return { ok: Math.abs(g) < 0.1 && why.includes('nope'), detail: `level vs input ${g.toFixed(3)} dB; error: ${why.slice(0, 90)}` }
+  })
+
+  await add('effect node: the built-in reverb as a block, its mix on a knob', async () => {
+    const start = startDesign({ kind: 'effect', type: 'reverb' })
+    const c = checkDesign(start)
+    const wet = await renderPlugin(c.design, impulseAt(0.01), 2, { mix: 100, size: 70 })
+    const dry = await renderPlugin(c.design, impulseAt(0.01), 2, { mix: 0, size: 70 })
+    const tail = rms(wet.out, 0, 0.2, 0.6)
+    const none = rms(dry.out, 0, 0.2, 0.6)
+    return { ok: c.errors.length === 0 && tail > 1e-3 && none < 1e-5, detail: `${c.design.params.map((p) => p.label).join(', ')}; tail at mix 100 % ${db(tail)}, at 0 % ${db(none)}` }
+  })
+
+  await add('effect node + code envelope into an effect param (talking phaser)', async () => {
+    const c = checkDesign({
+      name: 'Talking Phaser',
+      nodes: [
+        { id: 'phase', type: 'effect', settings: { effect: 'phaser', rate: 0.1, depth: 20, centre: 400, mix: 60 } },
+        { id: 'env', type: 'dsp', settings: { amount: 2400, process: 'let e = follow((inL + inR) * 0.5, 4, 150)\nout = min(e * 3, 1) * amount' } }
+      ],
+      edges: [
+        { from: 'in', to: 'phase' },
+        { from: 'phase', to: 'out' },
+        { from: 'in', to: 'env' },
+        { from: 'env', to: 'phase', param: 'centre' }
+      ],
+      params: [{ key: 'mix', label: 'Mix', min: 0, max: 100, default: 60, unit: '%', targets: [{ node: 'phase', setting: 'mix', min: 0, max: 100 }] }]
+    })
+    const { out } = await renderPlugin(c.design, white(0.3), 1)
+    const pk = peak(out).value
+    const lvl = rms(out, 0, 0.2, 0.9)
+    return { ok: c.errors.length === 0 && pk < 1.2 && lvl > 0.02, detail: `${c.errors.join(' | ') || 'checks clean'}; level ${db(lvl)}, peak ${pk.toFixed(2)}` }
+  })
+
+  await add('sound check: catches a blow-up, passes a healthy design', async () => {
+    const loud: PluginDesign = { name: 'Loud', description: '', graph: { nodes: [{ id: 'x', type: 'dsp', settings: { process: 'out = inL * 40' } }], edges: wire('x') }, params: [] }
+    const good = checkDesign({ name: 'Trem', nodes: [{ id: 't', type: 'dsp', settings: { rate: 5, process: 'const g = 1 - 0.8 * (0.5 + 0.5 * sine(rate))\noutL = inL * g\noutR = inR * g' } }], edges: wire('t'), params: [{ key: 'rate', label: 'Rate', min: 1, max: 12, default: 5, unit: 'Hz', targets: [{ node: 't', setting: 'rate', min: 1, max: 12 }] }] }).design
+    const t0 = performance.now()
+    const a = await testDesign(loud)
+    const b = await testDesign(good)
+    const ms = performance.now() - t0
+    return { ok: !!a && !a.ok && a.problems.some((p) => p.includes('peaks at')) && !!b?.ok, detail: `loud: ${a?.problems[0]?.slice(0, 80)} (peak ${a?.peakDb} dBFS); tremolo: ${b?.ok ? `ok, peak ${b.peakDb} dBFS, level ${b.rmsDb} dBFS` : b?.problems.join(' | ')}; ${ms.toFixed(0)} ms for both` }
+  })
+
+  await add('renderDesign: offline preview with the output ceiling', async () => {
+    const d = checkDesign({ name: 'Hot', nodes: [{ id: 'h', type: 'dsp', settings: { process: 'out = inL * 8' } }], edges: wire('h') }).design
+    const n = SR / 4
+    const L = new Float32Array(n).map((_, i) => 0.5 * Math.sin((2 * Math.PI * 200 * i) / SR))
+    const capped = await renderDesign(d, { L, R: L }, SR)
+    const raw = await renderDesign(d, { L, R: L }, SR, {}, { raw: true })
+    let pc = 0
+    let pr = 0
+    for (let i = 0; i < n; i++) {
+      pc = Math.max(pc, Math.abs(capped.L[i]))
+      pr = Math.max(pr, Math.abs(raw.L[i]))
+    }
+    return { ok: pc <= 1.0001 && pr > 3.9, detail: `raw peak ${pr.toFixed(2)}, through the ceiling ${pc.toFixed(3)}` }
   })
 
   // Instruments.

@@ -612,13 +612,13 @@ export function EffectsRack({ target }: { target: FxTarget | undefined }): React
         onClick={() => setBrowser(true)}
         data-learn="add-effect"
         className={cn(
-          'group flex h-full shrink-0 flex-col items-center justify-center gap-1.5 rounded-2xl border border-dashed border-line-strong text-fg-2 transition-colors hover:border-[color-mix(in_oklab,var(--accent)_55%,transparent)] hover:bg-white/[0.03] hover:text-fg',
+          'clay-btn group flex h-full shrink-0 flex-col items-center justify-center gap-1.5 rounded-2xl text-fg-2 hover:text-fg',
           effects.length ? 'w-[120px]' : 'w-[min(520px,100%)] min-w-[220px] flex-1'
         )}
       >
         <Plus className="size-5 transition-transform duration-300 group-hover:rotate-90" />
         <span className="text-[12.5px] font-medium">Add effect</span>
-        {!effects.length && <span className="max-w-[260px] text-center text-[11px] text-fg-3">Compressor, EQ, reverb, delay… or describe your own and let AI build it.</span>}
+        {!effects.length && <span className="max-w-[260px] text-center text-[11px] text-fg-3">Compressor, EQ, reverb, delay… or describe your own and Stitch builds it.</span>}
       </motion.button>
       <PluginBrowser open={browser} onClose={() => setBrowser(false)} target={target} />
       {editing && <CreatePluginDialog open onClose={() => setEditing(null)} target={target} edit={editing} />}
@@ -719,9 +719,10 @@ function BrowserCard({ def, onAdd, plugin, menu }: { def: FxDef; onAdd: () => vo
 export function PluginBrowser({ open, onClose, target }: { open: boolean; onClose: () => void; target: FxTarget | undefined }): React.JSX.Element | null {
   const [q, setQ] = useState('')
   const [cat, setCat] = useState('all')
-  const [create, setCreate] = useState<{ edit?: DawPlugin } | null>(null)
+  const [create, setCreate] = useState<{ edit?: DawPlugin; prompt?: string } | null>(null)
   const plugins = useCollection('dawPlugins')
   const project = useDaw((s) => s.project)
+  const wanted = q.trim()
   const targetName = target === 'master' ? 'Main' : project?.tracks.find((t) => t.id === target)?.name
   const match = (d: { name: string; description: string }): boolean => !q.trim() || `${d.name} ${d.description}`.toLowerCase().includes(q.trim().toLowerCase())
   const builtins = BUILTIN_FX.map((e) => e.def).filter((d) => match(d) && (cat === 'all' || CATEGORIES.find((c) => c.value === cat)?.match.includes(d.category)))
@@ -764,7 +765,7 @@ export function PluginBrowser({ open, onClose, target }: { open: boolean; onClos
               }
             >
               <MenuItem icon={<Sparkles />} onSelect={() => setCreate({})}>
-                Create new plugin…
+                Create a plugin…
               </MenuItem>
               <MenuItem icon={<Search />} onSelect={() => setQ('')}>
                 Clear search
@@ -781,14 +782,14 @@ export function PluginBrowser({ open, onClose, target }: { open: boolean; onClos
                 variants={pop}
                 whileHover={{ y: -2 }}
                 whileTap={{ scale: 0.98 }}
-                onClick={() => setCreate({})}
-                className="group flex min-h-[176px] flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-line-strong text-fg-2 transition-colors hover:border-[color-mix(in_oklab,var(--accent)_55%,transparent)] hover:bg-white/[0.03] hover:text-fg max-md:min-h-[96px]"
+                onClick={() => setCreate(wanted ? { prompt: wanted } : {})}
+                className="clay-btn group flex min-h-[176px] flex-col items-center justify-center gap-3 rounded-2xl text-fg-2 hover:text-fg max-md:min-h-[96px]"
               >
-                <Plus className="size-6 transition-transform duration-300 group-hover:rotate-90" />
-                <span className="flex items-center gap-1.5 text-[13px] font-semibold">
-                  <Sparkles className="size-3.5 text-accent" /> Create new plugin
+                <span className="clay-accent grid size-11 place-items-center rounded-2xl bg-grad text-white transition-transform duration-300 group-hover:scale-105">
+                  <Sparkles className="size-5" />
                 </span>
-                <span className="max-w-[200px] text-center text-[11px] text-fg-3">Describe a sound — AI wires the effect and gives it knobs.</span>
+                <span className="max-w-[220px] truncate px-2 text-[13px] font-semibold">{wanted ? `Make “${wanted}”` : 'Create a plugin'}</span>
+                <span className="max-w-[220px] text-center text-[11px] text-fg-3">{wanted ? 'Stitch builds it from scratch, tests it and gives it knobs.' : 'Say what it should do — Stitch builds it from scratch, tests it and gives it knobs.'}</span>
               </motion.button>
               {mine.map((p) => (
                 <BrowserCard
@@ -840,7 +841,14 @@ export function PluginBrowser({ open, onClose, target }: { open: boolean; onClos
                 <BrowserCard key={d.id} def={d} onAdd={() => add(d.id)} />
               ))}
             </motion.div>
-            {!builtins.length && !mine.length && <div className="py-10 text-center text-[12.5px] text-fg-3">No plugins match “{q}”.</div>}
+            {!builtins.length && !mine.length && (
+              <div className="flex flex-col items-center gap-3 py-10 text-center">
+                <span className="text-[12.5px] text-fg-3">Nothing called “{wanted}” yet.</span>
+                <Button variant="primary" icon={<Sparkles className="size-3.5" />} onClick={() => setCreate({ prompt: wanted })}>
+                  Have Stitch build it
+                </Button>
+              </div>
+            )}
           </section>
         </div>
       </Dialog>
@@ -849,6 +857,7 @@ export function PluginBrowser({ open, onClose, target }: { open: boolean; onClos
           open
           target={target}
           edit={create.edit}
+          initialPrompt={create.prompt}
           onClose={(saved) => {
             setCreate(null)
             if (saved) onClose()

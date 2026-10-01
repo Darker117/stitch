@@ -1,5 +1,6 @@
-// Small DAW controls: the track volume fader (Suno's pill with a thin thumb), the half-circle pan knob,
-// level meters (one rAF loop for every meter on screen), pill groups and help tooltips.
+// Small DAW controls in the app's clay: the track volume fader (a milled well whose fill is lit in the track's
+// colour, a white thumb), the half-circle pan knob, level meters (one rAF loop for every meter on screen), clay
+// button rails, milled readout wells and help tooltips.
 import { useEffect, useRef, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 import { Tooltip } from '@/components/ui/overlay'
@@ -45,8 +46,14 @@ export function Tip({ label, keys, children, side }: { label: ReactNode; keys?: 
   )
 }
 
+/** A raised clay rail that groups small round buttons (transport, zoom). */
 export function Pill({ children, className }: { children: ReactNode; className?: string }): React.JSX.Element {
-  return <div className={cn('flex h-9 shrink-0 items-center gap-0.5 rounded-full border border-line bg-white/[0.035] px-1 hairline', className)}>{children}</div>
+  return <div className={cn('clay flex h-9 shrink-0 items-center gap-0.5 rounded-full px-1', className)}>{children}</div>
+}
+
+/** A recessed readout well (time, bars, tempo) — the app's milled field. */
+export function Well({ children, className }: { children: ReactNode; className?: string }): React.JSX.Element {
+  return <div className={cn('milled flex h-7 shrink-0 items-center gap-0.5 rounded-full px-1.5', className)}>{children}</div>
 }
 
 // ─── Meters ──────────────────────────────────────────────────────────────────
@@ -87,7 +94,7 @@ export function useMeter(target: FxTarget): React.RefObject<HTMLDivElement | nul
 
 // ─── Volume ──────────────────────────────────────────────────────────────────
 
-export function VolumeSlider({ value, onChange, meter, className, learn = 'track-volume' }: { value: number; onChange: (v: number) => void; meter?: FxTarget; className?: string; learn?: string }): React.JSX.Element {
+export function VolumeSlider({ value, onChange, meter, className, learn = 'track-volume', color }: { value: number; onChange: (v: number) => void; meter?: FxTarget; className?: string; learn?: string; color?: string }): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
   const meterRef = useMeter(meter ?? '__none__')
   const set = (clientX: number): void => {
@@ -104,7 +111,7 @@ export function VolumeSlider({ value, onChange, meter, className, learn = 'track
         role="slider"
         aria-label="Volume"
         aria-valuenow={Math.round(value * 100)}
-        className={cn('group/vol relative h-6 min-w-10 flex-1 cursor-ew-resize touch-none overflow-hidden rounded-full bg-white/[0.055] transition-colors hover:bg-white/[0.08]', className)}
+        className={cn('milled group/vol relative h-6 min-w-10 flex-1 cursor-ew-resize touch-none overflow-hidden rounded-full', className)}
         onPointerDown={(e) => {
           if (e.button !== 0) return
           e.stopPropagation()
@@ -116,8 +123,13 @@ export function VolumeSlider({ value, onChange, meter, className, learn = 'track
         }}
         onDoubleClick={() => onChange(1)}
       >
-        {meter && <div ref={meterRef} className="pointer-events-none absolute inset-y-[9px] left-1.5 right-1.5 origin-left rounded-full bg-[color-mix(in_oklab,var(--accent)_55%,transparent)] opacity-0" />}
-        <div className="pointer-events-none absolute top-1/2 h-3 w-[3px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/85 shadow-[0_0_6px_rgb(0_0_0/0.6)] transition-[height] group-hover/vol:h-3.5" style={{ left: `calc(6px + ${gainToPos(value) * 100}% - ${gainToPos(value) * 12}px)` }} />
+        {/* The level up to the fader, lit in the track's colour (a soft glass fill, brighter at its edge). */}
+        <div
+          className="pointer-events-none absolute inset-y-[3px] left-[3px] rounded-full opacity-80 transition-opacity group-hover/vol:opacity-100"
+          style={{ width: `calc(${gainToPos(value) * 100}% - ${gainToPos(value) * 6}px)`, background: `linear-gradient(90deg, color-mix(in oklab, ${color ?? 'var(--accent-2)'} 10%, transparent), color-mix(in oklab, ${color ?? 'var(--accent)'} 34%, transparent))` }}
+        />
+        {meter && <div ref={meterRef} className="pointer-events-none absolute inset-y-[10px] left-1.5 right-1.5 origin-left rounded-full opacity-0" style={{ background: `color-mix(in oklab, ${color ?? 'var(--accent)'} 85%, white)`, boxShadow: `0 0 6px color-mix(in oklab, ${color ?? 'var(--accent)'} 70%, transparent)` }} />}
+        <div className="pointer-events-none absolute top-1/2 h-3.5 w-[4px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_1px_4px_rgb(0_0_0/0.55)] transition-[height] group-hover/vol:h-4" style={{ left: `calc(6px + ${gainToPos(value) * 100}% - ${gainToPos(value) * 12}px)` }} />
       </div>
     </Tip>
   )
@@ -143,7 +155,7 @@ export function PanKnob({ value, onChange, size = 30 }: { value: number; onChang
         data-learn="track-pan"
         role="slider"
         aria-label="Pan"
-        className="shrink-0 cursor-ns-resize touch-none rounded-t-full bg-white/[0.055] transition-colors hover:bg-white/[0.09]"
+        className="milled shrink-0 cursor-ns-resize touch-none rounded-t-full"
         style={{ width: w, height: h }}
         onPointerDown={(e) => {
           if (e.button !== 0) return
@@ -174,7 +186,7 @@ export function PanKnob({ value, onChange, size = 30 }: { value: number; onChang
 export function StereoMeter({ target }: { target: FxTarget }): React.JSX.Element {
   const a = useMeter(target)
   return (
-    <div className="flex h-[18px] w-[30px] shrink-0 flex-col justify-center gap-[3px] rounded-t-full bg-white/[0.055] px-1">
+    <div className="milled flex h-[18px] w-[30px] shrink-0 flex-col justify-center gap-[3px] rounded-t-full px-1">
       <div className="h-[3px] overflow-hidden rounded-full bg-white/[0.06]">
         <div ref={a} className="h-full origin-left rounded-full bg-grad opacity-0" />
       </div>

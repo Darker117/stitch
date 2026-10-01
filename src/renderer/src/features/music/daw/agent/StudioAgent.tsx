@@ -410,10 +410,6 @@ function LatestStrip({ projectId, onOpen }: { projectId: string; onOpen: () => v
 
 // ─── The agent ───────────────────────────────────────────────────────────────
 
-function Beta(): React.JSX.Element {
-  return <span className="rounded-full border border-[color-mix(in_oklab,var(--accent)_60%,transparent)] bg-[var(--panel-solid)] px-1.5 py-px text-[9px] font-bold tracking-[0.12em] text-accent">BETA</span>
-}
-
 /** The Studio Agent chat: floating over the timeline, or docked as a panel (`docked`). */
 export function StudioAgent({ docked, onDock, onClose }: { docked: boolean; onDock: (docked: boolean) => void; onClose: () => void }): React.JSX.Element {
   const projectId = useDaw((s) => s.project?.id)
@@ -432,7 +428,6 @@ export function StudioAgent({ docked, onDock, onClose }: { docked: boolean; onDo
         <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-3.5">
           <Sparkles className="size-4 text-accent" />
           <span className="text-[13px] font-semibold tracking-tight">Studio Agent</span>
-          <Beta />
           <div className="ml-auto flex items-center gap-0.5">
             <Tooltip content="New conversation">
               <button disabled={busy || !count} onClick={() => clearConvo(projectId)} aria-label="New conversation" className="grid size-7.5 place-items-center rounded-lg text-fg-3 transition-colors hover:bg-white/[0.07] hover:text-fg disabled:opacity-40">
@@ -455,9 +450,6 @@ export function StudioAgent({ docked, onDock, onClose }: { docked: boolean; onDo
 
   return (
     <motion.div layout transition={spring} className="glass-strong relative w-full rounded-[22px] shadow-[0_24px_60px_-18px_rgb(0_0_0/0.75),0_0_0_1px_var(--line)]">
-      <div className="absolute -top-2.5 right-12">
-        <Beta />
-      </div>
       <AnimatePresence initial={false}>
         <LatestStrip projectId={projectId} onOpen={() => onDock(true)} />
       </AnimatePresence>

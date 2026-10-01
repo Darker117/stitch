@@ -56,6 +56,7 @@ export function PianoRoll({ track, clip }: { track: DawTrack; clip: DawClip }): 
   const barBeats = (ts[0] * 4) / ts[1]
   const notes = useMemo(() => clip.notes ?? [], [clip.notes])
   const drums = track.instrument?.type === 'drums'
+  const color = clip.color ?? track.color
   const rowH = drums ? 16 : 12
   const [tool, setTool] = useState<'draw' | 'select'>('draw')
   const [snap, setSnap] = useState('1/16')
@@ -399,7 +400,7 @@ export function PianoRoll({ track, clip }: { track: DawTrack; clip: DawClip }): 
                   onPointerDown={() => audition(pitch)}
                   className={cn(
                     'absolute right-0 left-0 flex items-center justify-end border-b pr-1 text-[8.5px] font-semibold transition-colors',
-                    black ? 'border-black/40 bg-[#17151f] text-fg-3 hover:bg-[#262233]' : 'border-black/25 bg-[#d9d6e0] text-[#3b3647] hover:bg-white',
+                    black ? 'border-black/40 bg-[color-mix(in_oklab,var(--panel-solid),black_25%)] text-fg-3 hover:bg-[color-mix(in_oklab,var(--panel-solid),var(--accent)_18%)]' : 'border-black/30 bg-[color-mix(in_oklab,var(--fg)_74%,var(--panel-solid))] text-[var(--panel-solid)] hover:bg-[color-mix(in_oklab,var(--fg)_88%,var(--accent))]',
                     drums && (GM_DRUMS[pitch] ? 'bg-white/[0.06] text-fg-2 hover:bg-white/[0.12]' : 'bg-transparent text-transparent'),
                     drums && 'border-line justify-start pl-1.5 text-left'
                   )}
@@ -448,17 +449,21 @@ export function PianoRoll({ track, clip }: { track: DawTrack; clip: DawClip }): 
               return (
                 <div
                   key={i}
-                  className={cn('pointer-events-none absolute rounded-[3px] border', s ? 'border-white/90 shadow-[0_0_0_1px_rgb(255_255_255/0.4),0_0_12px_-2px_var(--accent)]' : 'border-black/30')}
+                  className="pointer-events-none absolute rounded-[4px]"
                   style={{
                     left: n.startBeats * ppb,
                     top: (127 - n.pitch) * rowH + 0.5,
                     width: Math.max(3, n.lengthBeats * ppb - 1),
                     height: rowH - 1,
-                    background: `color-mix(in oklab, ${clip.color ?? track.color} ${Math.round(55 + n.velocity * 45)}%, ${s ? 'white 15%' : 'black 10%'})`
+                    // The clips' glass: a tint of the colour (stronger with velocity) and a lit edge; selected glows.
+                    background: `color-mix(in oklab, ${color} ${Math.round(32 + n.velocity * 40)}%, rgb(14 12 22 / 0.6))`,
+                    boxShadow: s
+                      ? `inset 0 0 0 1px color-mix(in oklab, ${color} 85%, white), 0 0 12px -2px color-mix(in oklab, ${color} 80%, transparent)`
+                      : `inset 0 0 0 1px color-mix(in oklab, ${color} 70%, transparent), inset 0 1px 0 color-mix(in oklab, ${color} 50%, white)`
                   }}
                 >
-                  {n.lengthBeats * ppb > 26 && rowH >= 12 && <span className="absolute top-1/2 left-1 -translate-y-1/2 text-[8.5px] leading-none font-semibold text-black/60">{drums ? '' : noteName(n.pitch)}</span>}
-                  <span className="absolute inset-y-0 right-0 w-[5px] rounded-r-[3px] bg-white/25" />
+                  {n.lengthBeats * ppb > 26 && rowH >= 12 && <span className="absolute top-1/2 left-1 -translate-y-1/2 text-[8.5px] leading-none font-semibold text-fg/85">{drums ? '' : noteName(n.pitch)}</span>}
+                  <span className="absolute inset-y-[2px] right-[2px] w-[3px] rounded-full" style={{ background: `color-mix(in oklab, ${color} 60%, white)`, opacity: 0.55 }} />
                 </div>
               )
             })}
@@ -473,7 +478,7 @@ export function PianoRoll({ track, clip }: { track: DawTrack; clip: DawClip }): 
                 }}
               />
             )}
-            <div ref={playhead} className="pointer-events-none absolute inset-y-0 left-0 w-px bg-white/80 opacity-0 shadow-[0_0_6px_rgb(255_255_255/0.4)]" />
+            <div ref={playhead} className="pointer-events-none absolute inset-y-0 left-0 w-[1.5px] bg-accent opacity-0 shadow-[0_0_10px_color-mix(in_oklab,var(--accent)_60%,transparent)]" />
             {!notes.length && (
               <div className="pointer-events-none absolute w-max rounded-xl border border-line bg-[var(--panel-strong)] px-3 py-2 text-[11.5px] text-fg-3 backdrop-blur" style={{ left: offsetBeats * ppb + 16, top: (127 - (drums ? 46 : 64)) * rowH }}>
                 {tool === 'draw' ? 'Click to draw a note, drag to set its length.' : 'Switch to the pencil (B) to draw notes.'}
@@ -505,8 +510,8 @@ export function PianoRoll({ track, clip }: { track: DawTrack; clip: DawClip }): 
               {notes.map((n, i) => (
                 <div
                   key={i}
-                  className={cn('pointer-events-none absolute bottom-1 w-[5px] -translate-x-1/2 rounded-t-sm', sel.includes(i) ? 'bg-accent' : 'bg-white/40')}
-                  style={{ left: n.startBeats * ppb + 2, height: `calc(${n.velocity * 100}% - 8px)` }}
+                  className="pointer-events-none absolute bottom-1 w-[5px] -translate-x-1/2 rounded-t-sm"
+                  style={{ left: n.startBeats * ppb + 2, height: `calc(${n.velocity * 100}% - 8px)`, background: sel.includes(i) ? `color-mix(in oklab, ${color} 80%, white)` : `color-mix(in oklab, ${color} 55%, transparent)`, boxShadow: sel.includes(i) ? `0 0 8px color-mix(in oklab, ${color} 70%, transparent)` : undefined }}
                 >
                   <span className="absolute -top-1 left-1/2 size-[7px] -translate-x-1/2 rounded-full bg-inherit" />
                 </div>

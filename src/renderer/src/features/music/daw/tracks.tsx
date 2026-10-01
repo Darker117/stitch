@@ -1,5 +1,6 @@
-// Track headers (number, name, mute / solo / automation, volume fader, pan knob, colour stripe, menu,
-// resize edge), the Main bus header, and "+ Add new track".
+// Track headers in the app's clay: a tile with the track's kind lit in its colour (the track menu on hover), name,
+// mute / solo / automation as clay toggles, the volume well lit in the track's colour, the pan knob, a glowing
+// colour edge, resize edge; the Main bus header, and "+ Add new track".
 import { memo, useEffect, useRef, useState } from 'react'
 import { AudioLines, ChevronDown, Circle, FileAudio, FileMusic, MoreHorizontal, Piano, Plus, Scissors, Volume2, VolumeX } from 'lucide-react'
 import type { DawTrack } from '@shared/music'
@@ -15,9 +16,10 @@ import { duplicateTrack, getStems, moveTrack, pickAndImport, setTrack, songOfTra
 import { PanKnob, StereoMeter, Tip, VolumeSlider } from './controls'
 import { autoTargets } from './lanes'
 import { Spinner } from '@/components/ui/misc'
+import { lighten } from './clip'
 
 const headerBg = 'bg-[color-mix(in_oklab,var(--panel-solid),white_1.5%)]'
-const headerSel = 'bg-[color-mix(in_oklab,var(--panel-solid),white_6%)]'
+const headerSel = 'bg-[color-mix(in_oklab,var(--panel-solid),var(--accent)_7%)]'
 
 function RoundToggle({ active, label, onClick, children, learn, tone = 'plain' }: { active?: boolean; label: string; onClick: () => void; children: React.ReactNode; learn?: string; tone?: 'plain' | 'accent' | 'white' }): React.JSX.Element {
   return (
@@ -31,9 +33,10 @@ function RoundToggle({ active, label, onClick, children, learn, tone = 'plain' }
           e.stopPropagation()
           onClick()
         }}
+        data-on={active || undefined}
         className={cn(
-          'grid size-6 shrink-0 place-items-center rounded-full text-[11px] font-bold transition-colors duration-150 [&>svg]:size-3.5',
-          active ? (tone === 'accent' ? 'bg-accent text-accent-fg' : tone === 'white' ? 'bg-white/90 text-black' : 'bg-white/[0.14] text-fg') : tone === 'white' ? 'scale-[0.84] bg-white/[0.13] text-fg-2 hover:bg-white/[0.2] hover:text-fg' : 'text-fg-3 hover:bg-white/[0.08] hover:text-fg'
+          'clay-ghost grid size-6 shrink-0 place-items-center rounded-lg text-[11px] font-bold [&>svg]:size-3.5',
+          active ? (tone === 'plain' ? 'text-danger' : 'glow-accent text-fg') : 'text-fg-3 hover:text-fg'
         )}
       >
         {children}
@@ -118,7 +121,7 @@ function TrackMenu({ track, index }: { track: DawTrack; index: number }): React.
     <Menu
       align="start"
       trigger={
-        <button onPointerDown={(e) => e.stopPropagation()} aria-label="Track menu" className="absolute inset-0 -m-0.5 grid place-items-center rounded-full text-fg-2 opacity-0 transition hover:bg-white/[0.08] hover:text-fg group-hover/th:opacity-100 data-[state=open]:opacity-100">
+        <button onPointerDown={(e) => e.stopPropagation()} aria-label="Track menu" className="absolute inset-0 grid place-items-center rounded-lg text-fg-2 opacity-0 transition hover:text-fg group-hover/th:opacity-100 data-[state=open]:opacity-100">
           <MoreHorizontal className="size-3.5" />
         </button>
       }
@@ -203,6 +206,11 @@ function StemsChip({ track }: { track: DawTrack }): React.JSX.Element | null {
   )
 }
 
+/** The track's colour as a soft glowing edge along the header. */
+function ColorEdge({ color }: { color: string }): React.JSX.Element {
+  return <div className="my-1.5 ml-1 w-[3px] shrink-0 rounded-full" style={{ background: `linear-gradient(180deg, ${lighten(color, 0.15)}, color-mix(in oklab, ${color} 45%, transparent))`, boxShadow: `0 0 8px color-mix(in oklab, ${color} 55%, transparent)` }} />
+}
+
 export const TrackHeader = memo(function TrackHeader({ track, index, height, width, selected, laneOpen, compact }: { track: DawTrack; index: number; height: number; width: number; selected: boolean; laneOpen: boolean; compact: boolean }): React.JSX.Element {
   const resizing = useRef<{ y: number; h: number } | null>(null)
   return (
@@ -212,17 +220,19 @@ export const TrackHeader = memo(function TrackHeader({ track, index, height, wid
       style={{ width, height }}
       onPointerDown={() => useDaw.getState().select({ trackId: track.id })}
     >
-      <div className="w-[3px] shrink-0" style={{ background: track.color }} />
+      <ColorEdge color={track.color} />
       <div className={cn('flex min-w-0 flex-1 flex-col justify-center', compact ? 'gap-1.5 px-2' : 'gap-2 px-3')}>
-        <div className="flex min-w-0 items-center gap-1">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {/* The track's kind lit in its colour; on hover, its menu (phones: the colour edge only, the name needs the room). */}
           {!compact && (
-            <span className="relative grid w-5 shrink-0 place-items-center">
-              <span className="text-[11px] text-fg-3 tabular-nums transition-opacity group-hover/th:opacity-0">{index + 1}</span>
+            <span title={`Track ${index + 1}`} className="clay relative grid size-6 shrink-0 place-items-center rounded-lg" style={{ color: lighten(track.color, 0.2) }}>
+              <span className="grid place-items-center transition-opacity group-hover/th:opacity-0 [&>svg]:size-3.5" style={{ filter: `drop-shadow(0 0 4px color-mix(in oklab, ${track.color} 70%, transparent))` }}>
+                {track.kind === 'midi' ? <Piano /> : <AudioLines />}
+              </span>
               <TrackMenu track={track} index={index} />
             </span>
           )}
           {track.armed && <span className="size-1.5 shrink-0 rounded-full bg-danger shadow-[0_0_6px_var(--danger)]" />}
-          {track.kind === 'midi' && <Piano className="size-3 shrink-0 text-fg-3" />}
           <NameField track={track} compact={compact} />
           <RoundToggle active={track.mute} label={track.mute ? 'Unmute' : 'Mute'} learn="track-mute" onClick={() => toggleMute(track.id)}>
             {track.mute ? <VolumeX /> : <Volume2 />}
@@ -234,7 +244,7 @@ export const TrackHeader = memo(function TrackHeader({ track, index, height, wid
         </div>
         {height >= 64 && (
           <div className="flex items-center gap-2">
-            <VolumeSlider value={track.volume} meter={track.id} onChange={(v) => setTrack(track.id, { volume: v }, `vol:${track.id}`)} />
+            <VolumeSlider value={track.volume} meter={track.id} color={track.color} onChange={(v) => setTrack(track.id, { volume: v }, `vol:${track.id}`)} />
             {!compact && <PanKnob value={track.pan} onChange={(v) => setTrack(track.id, { pan: v }, `pan:${track.id}`)} />}
           </div>
         )}
@@ -277,7 +287,7 @@ export function MasterHeader({ width, compact }: { width: number; compact: boole
       style={{ width, height: MASTER_H }}
       onPointerDown={() => useDaw.getState().select({ trackId: 'master', clipIds: [] })}
     >
-      <div className="w-[3px] shrink-0 bg-white/85" />
+      <div className="my-1.5 ml-1 w-[3px] shrink-0 rounded-full bg-grad shadow-[0_0_8px_color-mix(in_oklab,var(--accent)_55%,transparent)]" />
       <div className={cn('flex min-w-0 flex-1 flex-col justify-center gap-2', compact ? 'px-2' : 'px-3')}>
         <div className="flex items-center gap-1">
           <span className="flex-1 text-[12.5px] font-semibold">Main</span>

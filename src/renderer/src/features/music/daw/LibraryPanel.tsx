@@ -15,6 +15,7 @@ import { useDaw } from './store'
 import { setUi } from './ui'
 import { ASSET_DRAG, colorFor, SONG_DRAG, STEM_DRAG } from './model'
 import { placeAsset, placeSong } from './actions'
+import { clipLook, lighten } from './clip'
 
 type View = { kind: 'home' } | { kind: 'all' | 'liked' | 'stems' | 'uploads'; title: string } | { kind: 'space'; id: ID; title: string }
 
@@ -73,8 +74,8 @@ function RowItem({ row, playing, onPlay }: { row: Row; playing: boolean; onPlay:
     >
       <div className="relative">
         {row.color ? (
-          <div className="grid size-9 place-items-center rounded-lg" style={{ background: `color-mix(in oklab, ${row.color} 70%, #0c0a12)` }}>
-            <AudioLines className="size-4 text-black/60" />
+          <div className="grid size-9 place-items-center rounded-lg" style={clipLook(row.color, false)}>
+            <AudioLines className="size-4" style={{ color: lighten(row.color, 0.35) }} />
           </div>
         ) : (
           <Cover song={row.song} />
@@ -189,9 +190,9 @@ export function LibraryPanel(): React.JSX.Element {
                     whileTap={{ scale: 0.97 }}
                     transition={springSoft}
                     onClick={() => setView({ kind: t.kind, title: t.title })}
-                    className="flex min-w-0 items-center gap-2 rounded-xl border border-line bg-white/[0.03] p-1.5 pr-2 text-left transition-colors hover:bg-white/[0.07]"
+                    className="clay-btn flex min-w-0 items-center gap-2 rounded-xl p-1.5 pr-2 text-left"
                   >
-                    <span className="grid size-8 shrink-0 place-items-center rounded-lg text-white [&>svg]:size-4" style={{ background: t.tone }}>
+                    <span className="milled grid size-8 shrink-0 place-items-center rounded-lg [&>svg]:size-4" style={{ color: t.tone, filter: `drop-shadow(0 0 5px color-mix(in oklab, ${t.tone} 60%, transparent))` }}>
                       {t.icon}
                     </span>
                     <span className="min-w-0">
