@@ -14,11 +14,11 @@ import { useDaw } from './store'
 import { engine } from './engine'
 import { useStudioSettings } from './settings'
 import { COMPACT_HEADER_W, HEADER_W, MASTER_H, RULER_H, setUi, TIME_H, timelineCtl, TRACK_H, useDawUi, ZOOM_MAX, ZOOM_MIN } from './ui'
-import { ASSET_DRAG, barSec, beatSec, formatRuler, gridStep, projectEnd, snapTime, SONG_DRAG, STEM_DRAG, colorFor } from './model'
+import { ASSET_DRAG, barSec, beatSec, formatRuler, gridStep, projectEnd, snapTime, SONG_DRAG, STEM_DRAG, STEMS_DRAG, colorFor } from './model'
 import { ClipView } from './clip'
 import { AddTrackButton, MasterHeader, TrackHeader } from './tracks'
 import { AutomationHeader, AutomationLane, TakeHeaders, TakeLanes, targetInfo } from './lanes'
-import { importFiles, placeAsset, placeSong, setLoopRange } from './actions'
+import { importFiles, placeAsset, placeSong, placeStems, setLoopRange } from './actions'
 import { Tip } from './controls'
 
 const solid = 'bg-[color-mix(in_oklab,var(--panel-solid),white_1.5%)]'
@@ -435,7 +435,7 @@ export function Timeline(): React.JSX.Element | null {
   }
   const accepts = (e: React.DragEvent): boolean => {
     const t = e.dataTransfer.types
-    return t.includes('Files') || t.includes(SONG_DRAG) || t.includes(ASSET_DRAG) || t.includes(STEM_DRAG)
+    return t.includes('Files') || t.includes(SONG_DRAG) || t.includes(ASSET_DRAG) || t.includes(STEM_DRAG) || t.includes(STEMS_DRAG)
   }
   const onDragOver = (e: React.DragEvent): void => {
     if (!accepts(e)) return
@@ -450,10 +450,12 @@ export function Timeline(): React.JSX.Element | null {
     e.preventDefault()
     const d = dropAt(e)
     setUi({ drop: null })
+    const stems = e.dataTransfer.getData(STEMS_DRAG)
     const stem = e.dataTransfer.getData(STEM_DRAG)
     const song = e.dataTransfer.getData(SONG_DRAG)
     const asset = e.dataTransfer.getData(ASSET_DRAG)
-    if (stem) {
+    if (stems) void placeStems(stems, d.time)
+    else if (stem) {
       const [, assetId, label, title] = stem.split('|')
       void placeAsset(assetId, { trackId: d.trackId, time: d.time, name: title ? `${title} (${label})` : label, trackName: label, color: colorFor(label) })
     } else if (song) void placeSong(song, d)

@@ -113,6 +113,11 @@ export function claimPlayback(el: HTMLAudioElement): void {
   current = el
 }
 
+/** Something that isn't a media element starts sounding (the DAW's transport): whatever Stitch audio plays stops. */
+export function pauseOtherAudio(): void {
+  current?.pause()
+}
+
 const listeners = new Set<() => void>()
 let previewAudio: HTMLAudioElement | null = null
 let previewKey: string | null = null

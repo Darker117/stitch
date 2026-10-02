@@ -137,4 +137,4 @@ export function lyricsTyped(text: string): void {
 lastCheckpoint = useCreateDraft.getState().draft.lyrics ?? ''
 
 // Dev: capture scripts drive the form (STITCH_DEBUG_JS).
-if (import.meta.env.DEV && typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__musicCreate = useCreateDraft
+if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__musicCreate = useCreateDraft

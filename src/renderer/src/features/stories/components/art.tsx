@@ -32,6 +32,7 @@ import { fileUrl } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { useDoc } from '@/stores/db'
 import { NsfwBlur, NsfwReveal, type NsfwState } from '@/components/nsfw'
+import { MeshArt } from '@/components/art'
 
 // ─── Template art ────────────────────────────────────────────────────────────
 
@@ -179,47 +180,14 @@ function PatternLayer({ pattern, id }: { pattern: Pattern; id: string }): React.
   )
 }
 
-/** Layered icon illustration on a dark sunset gradient for a template. */
-export function TemplateArt({ template, className, compact }: { template?: string; className?: string; compact?: boolean }): React.JSX.Element {
+/** A template's art: the mesh in the theme's colours (components/art), with the template's glyph frosted in the middle. */
+export function TemplateArt({ template, className }: { template?: string; className?: string; compact?: boolean }): React.JSX.Element {
   const art = ART[template ?? ''] ?? ART.empty
   const Main = art.main
-  const scale = compact ? 0.7 : 1
   return (
-    <div className={cn('relative isolate overflow-hidden', className)} style={{ background: art.bg }}>
-      <PatternLayer pattern={art.pattern} id={template ?? 'x'} />
-      <div
-        className="absolute top-[44%] left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full opacity-60 blur-2xl transition-transform duration-700 ease-out group-hover:scale-125"
-        style={{ width: 150 * scale, height: 150 * scale, background: `radial-gradient(circle, ${art.glow}, transparent 70%)` }}
-      />
-      {art.bits.map((b, i) => {
-        const Icon = b.icon
-        return (
-          <Icon
-            key={i}
-            className="absolute text-white transition-transform duration-700 ease-out group-hover:scale-110"
-            strokeWidth={1.4}
-            style={{
-              left: `${b.x}%`,
-              top: `${b.y}%`,
-              width: b.s * scale,
-              height: b.s * scale,
-              opacity: b.o,
-              transform: `translate(-50%, -50%) rotate(${b.r}deg)`,
-              translate: `${(b.x - 50) * 0.02}% 0`
-            }}
-          />
-        )
-      })}
-      <div className="absolute top-[44%] left-1/2 -translate-x-1/2 -translate-y-1/2 transition-transform duration-500 ease-out group-hover:-translate-y-[56%] group-hover:scale-[1.06]">
-        <div
-          className="grid place-items-center rounded-[22px] border border-white/15 bg-white/[0.07] backdrop-blur-md"
-          style={{ width: 76 * scale, height: 76 * scale, boxShadow: `0 12px 40px -8px ${art.glow}, inset 0 1px 0 rgb(255 255 255 / 0.2)` }}
-        >
-          <Main className="text-white" style={{ width: 34 * scale, height: 34 * scale, filter: `drop-shadow(0 0 12px ${art.glow})` }} strokeWidth={1.5} />
-        </div>
-      </div>
-      <div className="absolute inset-0 bg-[linear-gradient(to_top,rgb(0_0_0/0.55),transparent_45%)]" />
-    </div>
+    <MeshArt seed={`template:${template ?? 'empty'}`} icon={<Main strokeWidth={1.6} />} className={className} glyphClassName="-mt-[6%] transition-transform duration-500 ease-out group-hover:-translate-y-[56%] group-hover:scale-[1.06] group-data-[size=s]/tile:hidden">
+      <div className="absolute inset-0 bg-[linear-gradient(to_top,rgb(0_0_0/0.5),transparent_45%)]" />
+    </MeshArt>
   )
 }
 
@@ -231,39 +199,13 @@ function hash(s: string): number {
 
 const TITLE_PATTERNS: Pattern[] = ['stars', 'dots', 'grid', 'rain', 'embers', 'fog']
 
-/** Seeded art for stories without a template or cover: sunset glow, a pattern and the title's initial. */
-export function TitleArt({ title, className, compact }: { title: string; className?: string; compact?: boolean }): React.JSX.Element {
-  const h = hash(title.trim().toLowerCase())
-  const a = (h % 6) + 1
-  const b = ((h >> 5) % 6) + 1
-  const x = 20 + ((h >> 9) % 60)
-  const pattern = TITLE_PATTERNS[(h >> 13) % TITLE_PATTERNS.length]
+/** Art for stories without a template or cover: the mesh seeded from the title, with its initial in the serif. */
+export function TitleArt({ title, className }: { title: string; className?: string; compact?: boolean }): React.JSX.Element {
   const initial = (title.trim().replace(/^(the|a|an)\s+/i, '')[0] ?? '?').toUpperCase()
-  const scale = compact ? 0.7 : 1
   return (
-    <div
-      className={cn('relative isolate overflow-hidden', className)}
-      style={{
-        background: `radial-gradient(80% 75% at ${x}% 112%, color-mix(in oklab, var(--sunset-${a}) 55%, transparent), transparent 70%), radial-gradient(60% 60% at ${100 - x}% -10%, color-mix(in oklab, var(--sunset-${b}) 32%, transparent), transparent 70%), linear-gradient(165deg, #1d1830 0%, #110e1c 55%, #09070f 100%)`
-      }}
-    >
-      <PatternLayer pattern={pattern} id={title || 'x'} />
-      <div
-        className="absolute top-[44%] left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full opacity-60 blur-2xl transition-transform duration-700 ease-out group-hover:scale-125"
-        style={{ width: 150 * scale, height: 150 * scale, background: `radial-gradient(circle, var(--sunset-${a}), transparent 70%)` }}
-      />
-      <div className="absolute top-[44%] left-1/2 -translate-x-1/2 -translate-y-1/2 transition-transform duration-500 ease-out group-hover:-translate-y-[56%] group-hover:scale-[1.06]">
-        <div
-          className="grid place-items-center rounded-[22px] border border-white/15 bg-white/[0.07] backdrop-blur-md"
-          style={{ width: 76 * scale, height: 76 * scale, boxShadow: `0 12px 40px -8px var(--sunset-${a}), inset 0 1px 0 rgb(255 255 255 / 0.2)` }}
-        >
-          <span className="font-serif leading-none font-semibold text-white" style={{ fontSize: 38 * scale, textShadow: `0 0 18px var(--sunset-${a})` }}>
-            {initial}
-          </span>
-        </div>
-      </div>
-      <div className="absolute inset-0 bg-[linear-gradient(to_top,rgb(0_0_0/0.55),transparent_45%)]" />
-    </div>
+    <MeshArt seed={`title:${title.trim().toLowerCase()}`} letter={initial} className={className} glyphClassName="-mt-[6%] transition-transform duration-500 ease-out group-hover:-translate-y-[56%] group-hover:scale-[1.06] group-data-[size=s]/tile:hidden">
+      <div className="absolute inset-0 bg-[linear-gradient(to_top,rgb(0_0_0/0.5),transparent_45%)]" />
+    </MeshArt>
   )
 }
 

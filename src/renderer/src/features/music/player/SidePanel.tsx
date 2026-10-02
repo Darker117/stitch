@@ -72,7 +72,7 @@ export function SidePanels(): React.JSX.Element {
 function QueueItem({ song, index, current, played }: { song: Song; index: number; current: boolean; played: boolean }): React.JSX.Element {
   const controls = useDragControls()
   return (
-    <Reorder.Item as="div" value={song.id} dragListener={false} dragControls={controls} transition={springSoft} whileDrag={{ scale: 1.02, boxShadow: '0 18px 40px -18px rgb(0 0 0 / 0.8)' }} className={cn('relative rounded-xl', current && 'bg-white/[0.06]', played && 'opacity-50')}>
+    <Reorder.Item as="div" value={song.id} dragListener={false} dragControls={controls} transition={springSoft} whileDrag={{ scale: 1.02, boxShadow: '0 18px 40px -18px rgb(0 0 0 / 0.8)' }} className={cn('relative rounded-xl', current && 'bg-[color-mix(in_oklab,var(--accent)_8%,transparent)]', played && 'opacity-50')}>
       <MiniSong
         song={song}
         drag={false}
@@ -84,7 +84,7 @@ function QueueItem({ song, index, current, played }: { song: Song; index: number
         sub={<>{song.duration ? clock(song.duration) : '—'} · {song.style || '—'}</>}
         right={
           <div className="flex items-center" onClick={(e) => e.stopPropagation()}>
-            <button aria-label="Remove from queue" onClick={() => usePlayer.getState().removeAt(index)} className="grid size-7 place-items-center rounded-lg text-fg-3 opacity-0 transition hover:bg-white/[0.08] hover:text-fg group-hover:opacity-100 max-md:opacity-100">
+            <button aria-label="Remove from queue" onClick={() => usePlayer.getState().removeAt(index)} className="clay-ghost grid size-7 place-items-center rounded-lg text-fg-3 opacity-0 transition-opacity hover:text-fg group-hover:opacity-100 max-md:opacity-100">
               <X className="size-3.5" />
             </button>
             <span onPointerDown={(e) => controls.start(e)} className="grid h-8 w-6 cursor-grab touch-none place-items-center text-fg-3 hover:text-fg active:cursor-grabbing" title="Drag to reorder">
@@ -146,7 +146,7 @@ function DetailsBody({ id }: { id: ID }): React.JSX.Element {
   if (!song) return <EmptyState title="Song not found" body="It may have been deleted." className="py-12" />
   return (
     <div className="flex flex-col gap-5 p-4">
-      <SongArt song={song} title className="@container aspect-square w-full rounded-2xl ring-1 ring-line" />
+      <SongArt song={song} title className="@container aspect-square w-full rounded-2xl shadow-[0_20px_44px_-22px_rgb(0_0_0/0.9)] ring-1 ring-white/10" />
       <SongHeading song={song} />
       <div className="flex items-center gap-1.5">
         <Button
@@ -172,7 +172,7 @@ function DetailsBody({ id }: { id: ID }): React.JSX.Element {
         <SongMenu
           song={song}
           trigger={
-            <button aria-label="More" className="grid size-7 place-items-center rounded-lg text-fg-2 transition hover:bg-white/[0.08] hover:text-fg data-[state=open]:bg-white/[0.08]">
+            <button aria-label="More" className="clay-ghost grid size-7 place-items-center rounded-lg text-fg-2 hover:text-fg data-[state=open]:text-fg">
               <MoreHorizontal className="size-4" />
             </button>
           }
@@ -181,7 +181,7 @@ function DetailsBody({ id }: { id: ID }): React.JSX.Element {
       {song.assetId && song.status === 'done' && (
         <Waveform assetId={song.assetId} duration={song.duration || playerDur} time={time} onSeek={(t) => (time === undefined ? usePlayer.getState().playSong(song.id) : usePlayer.getState().seek(t))} height={40} points={120} />
       )}
-      <SongLyrics song={song} className="rounded-xl border border-line bg-white/[0.02] p-3.5" />
+      <SongLyrics song={song} className="milled rounded-xl p-3.5" />
       <SongStems song={song} />
       <SongVersions song={song} />
       <SongFacts song={song} />

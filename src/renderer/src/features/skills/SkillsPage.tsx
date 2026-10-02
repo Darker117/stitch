@@ -38,6 +38,8 @@ import { cn } from '@/lib/utils'
 import { isPhone, useCompact } from '@/lib/platform'
 import { ease, rise, spring, stagger } from '@/lib/motion'
 import { Page } from '@/components/shell/page'
+import { Bento, type BentoItem } from '@/components/bento'
+import { MeshArt } from '@/components/art'
 import { Button } from '@/components/ui/button'
 import { Segmented, Switch, Tabs } from '@/components/ui/controls'
 import { SearchField } from '@/components/ui/input'
@@ -93,15 +95,20 @@ const PALETTES: [string, string, string][] = [
   ['#c85d56', '#cc7b62', '#8e3452']
 ]
 
-function SkillArt({ colors, icon, className }: { colors: [string, string, string]; icon: React.ReactNode; className?: string }): React.JSX.Element {
-  const [a, b, c] = colors.map(themedHue)
+function SkillArt({ seed, icon, className }: { seed: string; icon: React.ReactNode; className?: string }): React.JSX.Element {
+  return <MeshArt seed={seed} icon={icon} className={className} />
+}
+
+/** A bento tile: the mesh art with the skill's glyph, its name (and a line about it) over a soft shade. */
+function BentoArt({ seed, icon, title, sub, kind }: { seed: string; icon: React.ReactNode; title: string; sub?: string; kind?: string }): React.JSX.Element {
   return (
-    <div className={cn('relative overflow-hidden', className)} style={{ background: `linear-gradient(135deg, ${a}, ${b} 55%, ${c})` }}>
-      <div className="absolute inset-0 opacity-40" style={{ background: 'radial-gradient(circle at 25% 20%, rgb(255 255 255 / 0.5), transparent 45%)' }} />
-      <div className="absolute inset-0 opacity-[0.12]" style={{ backgroundImage: 'radial-gradient(rgb(255 255 255) 1px, transparent 1px)', backgroundSize: '14px 14px' }} />
-      <div className="absolute -right-6 -bottom-6 text-white/15 [&>svg]:size-40">{icon}</div>
-      <div className="absolute inset-0 grid place-items-center text-white drop-shadow-[0_8px_20px_rgb(0_0_0/0.35)] [&>svg]:size-11">{icon}</div>
-    </div>
+    <MeshArt seed={seed} icon={icon} live className="absolute inset-0" glyphClassName="-mt-[9%] group-data-[size=s]/tile:hidden">
+      {kind && <span className="absolute top-3 right-3 rounded-full bg-black/30 px-2 py-0.5 text-[10px] font-semibold text-white/85 backdrop-blur-sm group-data-[size=n]/tile:hidden group-data-[size=s]/tile:hidden">{kind}</span>}
+      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/65 via-black/15 to-transparent px-3 pt-8 pb-2.5">
+        <div className="truncate text-[13px] font-semibold tracking-tight text-white">{title}</div>
+        {sub && <div className="truncate text-[11px] text-white/70 group-data-[size=n]/tile:hidden group-data-[size=s]/tile:hidden">{sub}</div>}
+      </div>
+    </MeshArt>
   )
 }
 
@@ -194,6 +201,20 @@ export function SkillsPage(): React.JSX.Element {
   const f = featured.length ? featured[slide % featured.length] : undefined
   const fArt = PALETTES[(slide % featured.length) % PALETTES.length] ?? PALETTES[0]
 
+  // The hero's bento: every skill, then the quick starts.
+  const bento: BentoItem[] = useMemo(
+    () => [
+      ...[...skills].sort((a, b) => Number(a.source !== 'builtin') - Number(b.source !== 'builtin') || a.name.localeCompare(b.name)).map((sk, i) => ({
+        key: `skill:${sk.id}`,
+        label: sk.name,
+        onOpen: () => setOpenId(sk.id),
+        content: <BentoArt seed={sk.id} icon={skillIcon(sk)} title={sk.name} sub={sk.description} />
+      })),
+      ...QUICK_STARTS.map((q) => ({ key: `quick:${q.id}`, label: q.name, onOpen: () => void q.run(navigate), content: <BentoArt seed={q.id} icon={q.icon} title={q.name} sub={q.blurb} kind={q.type} /> }))
+    ],
+    [skills, navigate]
+  )
+
   const list = useMemo(() => {
     const needle = q.trim().toLowerCase()
     return skills
@@ -262,7 +283,7 @@ export function SkillsPage(): React.JSX.Element {
             >
               <AnimatePresence mode="sync" initial={false}>
                 <motion.div key={f.id} className="absolute inset-0" initial={{ opacity: 0, scale: 1.05 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.6, ease }}>
-                  <SkillArt colors={fArt} icon={skillIcon(f)} className="absolute inset-0" />
+                  <SkillArt seed={f.id} icon={skillIcon(f)} className="absolute inset-0" />
                   <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/20 to-transparent" />
                 </motion.div>
               </AnimatePresence>
@@ -289,16 +310,9 @@ export function SkillsPage(): React.JSX.Element {
           )}
         </div>
       ) : (
-        <div className="relative h-[330px] overflow-hidden border-b border-line">
-          <AnimatePresence mode="sync">
-            {f && (
-              <motion.div key={f.id} className="absolute inset-0" initial={{ opacity: 0, scale: 1.04 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.9, ease }}>
-                <SkillArt colors={fArt} icon={skillIcon(f)} className="absolute inset-y-0 right-0 w-[70%] opacity-80" />
-                <div className="absolute inset-0 bg-gradient-to-r from-[var(--panel-solid)] via-[color-mix(in_oklab,var(--panel-solid)_85%,transparent)] to-transparent" />
-              </motion.div>
-            )}
-          </AnimatePresence>
-          <div className="relative z-10 flex h-full flex-col justify-center gap-5 px-10">
+        <div className="relative flex h-[330px] overflow-hidden border-b border-line">
+          <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(70%_120%_at_85%_10%,color-mix(in_oklab,var(--accent-2)_14%,transparent),transparent_60%),radial-gradient(60%_100%_at_75%_110%,color-mix(in_oklab,var(--accent)_14%,transparent),transparent_65%)]" />
+          <div className="relative z-10 flex h-full w-[44%] min-w-[340px] shrink-0 flex-col justify-center gap-5 pr-4 pl-10">
             <h1 className="display text-[34px] uppercase">Skills</h1>
             <ul className="space-y-2 text-[13px] text-fg-3">
               <li className="flex items-center gap-2.5">
@@ -329,30 +343,8 @@ export function SkillsPage(): React.JSX.Element {
               </Button>
             </div>
           </div>
-          {f && (
-            <>
-              <div className="absolute right-8 bottom-6 z-10 max-w-[360px] text-right">
-                <div className="text-[15px] font-semibold">{f.name}</div>
-                <div className="line-clamp-2 text-[12px] text-fg-2">{f.description}</div>
-                <button onClick={() => setOpenId(f.id)} className="mt-2 inline-flex items-center gap-1 rounded-full bg-black/40 px-3 py-1 text-[12px] font-medium backdrop-blur hover:bg-black/60">
-                  Open <ChevronRight className="size-3.5" />
-                </button>
-              </div>
-              <div className="absolute top-5 right-8 z-10 flex gap-1.5">
-                {featured.map((s, i) => (
-                  <button key={s.id} onClick={() => setSlide(i)} className="relative h-1 w-6 overflow-hidden rounded-full bg-white/20" aria-label={s.name}>
-                    {i === slide % featured.length && <motion.span layoutId="skill-dot" className="absolute inset-0 rounded-full bg-white" transition={spring} />}
-                  </button>
-                ))}
-              </div>
-              <button onClick={() => setSlide((s) => (s - 1 + featured.length) % featured.length)} className="absolute top-1/2 right-[68px] z-10 grid size-9 -translate-y-1/2 place-items-center rounded-full bg-black/35 text-white backdrop-blur transition hover:bg-black/55">
-                <ChevronLeft className="size-4" />
-              </button>
-              <button onClick={() => setSlide((s) => (s + 1) % featured.length)} className="absolute top-1/2 right-6 z-10 grid size-9 -translate-y-1/2 place-items-center rounded-full bg-black/35 text-white backdrop-blur transition hover:bg-black/55">
-                <ChevronRight className="size-4" />
-              </button>
-            </>
-          )}
+          {/* Skills and quick starts in a bento that moves on its own (components/bento); drag tiles about, click to open. */}
+          {bento.length > 0 && <Bento label="Skills to try" items={bento} className="relative z-10 my-6 mr-6 min-w-0 flex-1" />}
         </div>
       )}
 
@@ -470,7 +462,7 @@ export function SkillsPage(): React.JSX.Element {
               <motion.div variants={stagger(0.04)} initial="initial" animate="animate" className="grid grid-cols-3 gap-4 max-md:grid-cols-2 max-md:gap-x-3 max-md:gap-y-4">
                 {QUICK_STARTS.map((s) => (
                   <motion.button key={s.id} variants={rise} whileHover={{ y: -4 }} transition={spring} onClick={() => void s.run(navigate)} className="group text-left">
-                    <SkillArt colors={s.art} icon={s.icon} className="aspect-[16/9] rounded-2xl ring-1 ring-line max-md:aspect-[4/3]" />
+                    <SkillArt seed={s.id} icon={s.icon} className="aspect-[16/9] rounded-2xl ring-1 ring-line max-md:aspect-[4/3]" />
                     <div className="mt-3 flex items-center gap-2.5 max-md:mt-2 max-md:flex-wrap max-md:gap-x-2.5 max-md:gap-y-0.5">
                       <span className="grid size-7 place-items-center rounded-lg border border-line bg-white/[0.05] text-fg-2 max-md:hidden [&>svg]:size-3.5">{s.icon}</span>
                       <span className="flex-1 truncate text-[14px] font-semibold max-md:basis-full max-md:text-[13px]">{s.name}</span>

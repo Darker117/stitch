@@ -37,7 +37,7 @@ export function VoicesTab(): React.JSX.Element {
     <div className="min-h-0 flex-1 overflow-y-auto px-6 pt-4 pb-8 max-md:px-3">
       <VoiceToolCard className="mb-4" />
       {withVoice.length > 0 && (
-        <div className="mb-4 flex items-center gap-3 rounded-2xl border border-line bg-white/[0.025] p-3 pl-4 max-md:flex-wrap">
+        <div className="glass rounded-2xl shadow-[0_18px_40px_-28px_rgb(0_0_0/0.8),inset_0_1px_0_rgb(255_255_255/0.06)] mb-4 flex items-center gap-3 p-3 pl-4 max-md:flex-wrap">
           <Users className="size-4 shrink-0 text-accent" />
           <span className="min-w-0 flex-1 text-[12.5px] text-fg-2">
             {withVoice.length === 1 ? `${withVoice[0].name} has a voice` : `${withVoice.length} of your characters have voices`} — add {withVoice.length === 1 ? 'it' : 'them'} to sing with.
@@ -108,7 +108,7 @@ function VoiceTile({ voice, onUse, onRename }: { voice: MusicVoice; onUse: () =>
         <Menu
           align="end"
           trigger={
-            <button aria-label="Voice menu" className="grid size-7 shrink-0 place-items-center rounded-full text-fg-3 transition-colors hover:bg-white/[0.08] hover:text-fg data-[state=open]:bg-white/[0.08]">
+            <button aria-label="Voice menu" className="clay-ghost grid size-7 shrink-0 place-items-center rounded-full text-fg-3 hover:text-fg data-[state=open]:text-fg">
               <MoreHorizontal className="size-4" />
             </button>
           }

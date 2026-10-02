@@ -7,7 +7,7 @@ import { ease } from '@/lib/motion'
 import { Textarea } from '@/components/ui/input'
 import { Select } from '@/components/ui/overlay'
 import { useCreateDraft } from './draft'
-import { Card, Choice, OptionRow, ToolButton } from './parts'
+import { Card, Choice, OptionRow, ToolButton, Well } from './parts'
 import { BpmField } from './MoreOptions'
 import { KEYS, SOUND_IDEAS } from '../engine/styles'
 import { offeredCaps, resolveModel, useMusicRecipes } from '../engine/models'
@@ -50,7 +50,7 @@ export function SoundsForm({ flash }: { flash?: number }): React.JSX.Element {
                     /* fine */
                   }
                 }}
-                className="grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 transition hover:bg-white/10 hover:text-fg"
+                className="clay-ghost grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:text-fg"
               >
                 <X className="size-3.5" />
               </button>
@@ -75,7 +75,9 @@ export function SoundsForm({ flash }: { flash?: number }): React.JSX.Element {
           </ToolButton>
         }
       >
-        <Textarea bare value={draft.description ?? ''} onChange={(e) => set({ description: e.target.value })} minRows={4} maxRows={10} placeholder="Describe the sound you want" className="text-[13px] leading-relaxed" />
+        <Well>
+          <Textarea bare value={draft.description ?? ''} onChange={(e) => set({ description: e.target.value })} minRows={4} maxRows={10} placeholder="Describe the sound you want" className="text-[13px] leading-relaxed" />
+        </Well>
       </Card>
       <Card title="Advanced Options" open={adv} onOpen={setAdv}>
         <div className="space-y-2">

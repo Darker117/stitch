@@ -75,7 +75,7 @@ export function InspoPicker({ open, onClose, value, onPick }: { open: boolean; o
               <br className="max-md:hidden" /> The styles they share guide the new song’s sound.
             </p>
             <div className="max-h-[50vh] overflow-y-auto">
-              <Row icon={<span className="grid size-10 place-items-center rounded-lg border border-line-strong text-fg"><Plus className="size-4" /></span>} title="Create New Playlist" onClick={() => setMaking(true)} />
+              <Row icon={<span className="grid size-10 place-items-center clay-btn rounded-lg text-fg"><Plus className="size-4" /></span>} title="Create New Playlist" onClick={() => setMaking(true)} />
               {!!value?.songIds?.length && (
                 <Row
                   icon={<span className="grid size-10 place-items-center rounded-lg bg-grad text-white"><ListMusic className="size-4" /></span>}

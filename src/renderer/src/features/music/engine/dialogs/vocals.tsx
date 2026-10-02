@@ -23,7 +23,7 @@ import { ToolProgress } from './stems'
 
 function Strength({ label, value, onChange, left, right }: { label: string; value: number; onChange: (v: number) => void; left: string; right: string }): React.JSX.Element {
   return (
-    <div className="rounded-xl border border-line bg-black/15 p-3">
+    <div className="milled rounded-xl p-3">
       <div className="mb-2 flex items-center justify-between text-[12.5px]">
         <span className="font-medium">{label}</span>
         <span className="font-semibold tabular-nums">{value}%</span>
@@ -97,12 +97,12 @@ export function AddVocalDialog({ open, song, onClose }: ActionDialogProps): Reac
             <LyricsField value={lyrics} onChange={setLyrics} song={song} placeholder={'[Verse]\n…\n\n[Chorus]\n…'} minRows={9} />
             <div className="flex flex-col gap-3">
               <StyleField value={style} onChange={setStyle} label="Style (add the vocal you want)" />
-              <div className="flex items-center justify-between rounded-xl border border-line bg-black/15 px-3 py-1.5">
+              <div className="flex items-center justify-between milled rounded-xl px-3 py-1.5">
                 <span className="text-[12.5px] font-medium">Singer</span>
                 <Choice value={gender} onChange={setGender} clearable options={[{ value: 'male', label: 'Male' }, { value: 'female', label: 'Female' }]} />
               </div>
-              <button onClick={() => setPicker(true)} className="flex items-center gap-2.5 rounded-xl border border-line bg-black/15 p-1.5 pr-3 text-left transition-colors hover:bg-white/[0.05]">
-                {voice ? <VoiceArt voice={voice} className="size-9" /> : <span className="grid size-9 place-items-center rounded-full bg-white/[0.06] text-fg-3"><UserRound className="size-4" /></span>}
+              <button onClick={() => setPicker(true)} className="flex items-center gap-2.5 milled rounded-xl p-1.5 pr-3 text-left transition-colors hover:bg-white/[0.05]">
+                {voice ? <VoiceArt voice={voice} className="size-9" /> : <span className="grid size-9 place-items-center milled rounded-full text-fg-3"><UserRound className="size-4" /></span>}
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[12.5px] font-medium">{voice?.name ?? 'Any voice'}</span>
                   <span className="block text-[11px] text-fg-3">{voice ? 'Sings in this voice' : 'Pick one of your voices (optional)'}</span>
@@ -171,7 +171,7 @@ export function AddInstrumentalDialog({ open, song, onClose }: ActionDialogProps
       <div className="flex flex-col gap-4 p-5 max-md:p-4">
         <SongHeader song={song} />
         <Needs cap="audioToAudio" />
-        {!stem && !run && <p className="rounded-xl border border-line bg-white/[0.03] px-3 py-2.5 text-[12px] leading-snug text-fg-2">First Stitch takes the vocals out of the song (2-stem split — installs the stem tool the first time), then renders the new music around them.</p>}
+        {!stem && !run && <p className="milled rounded-xl px-3 py-2.5 text-[12px] leading-snug text-fg-2">First Stitch takes the vocals out of the song (2-stem split — installs the stem tool the first time), then renders the new music around them.</p>}
         {run && <ToolProgress run={run} />}
         <StyleField value={style} onChange={setStyle} label="New backing" placeholder={`e.g. acoustic guitar and soft strings — empty keeps “${song.style.slice(0, 60)}”`} />
         <Strength label="Follow the vocals" value={keep} onChange={setKeep} left="Loose" right="Tight" />

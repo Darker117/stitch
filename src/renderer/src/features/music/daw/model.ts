@@ -355,3 +355,5 @@ export const SONG_DRAG = 'application/x-stitch-song'
 export const ASSET_DRAG = 'application/x-stitch-asset'
 /** A stem of a song: `<songId>|<assetId>|<label>|<song title>`. */
 export const STEM_DRAG = 'application/x-stitch-stem'
+/** A whole split (a stack of stems from the song lists): JSON `{ assetId, label, title }[]`, one track each. */
+export const STEMS_DRAG = 'application/x-stitch-stems'

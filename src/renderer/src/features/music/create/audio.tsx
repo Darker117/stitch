@@ -153,8 +153,8 @@ export function AudioDialog({ open, onClose, value, onPick, initialUse }: { open
                     transition={spring}
                     onClick={() => pickUse(u.value)}
                     className={cn(
-                      'relative flex flex-col items-center gap-1.5 rounded-xl border px-2 py-3 text-[12px] font-semibold transition-colors max-md:flex-row max-md:justify-center',
-                      on ? 'border-[color-mix(in_oklab,var(--accent)_50%,transparent)] bg-[color-mix(in_oklab,var(--accent)_10%,transparent)] text-fg' : 'border-line bg-white/[0.03] text-fg-2 hover:bg-white/[0.06] hover:text-fg'
+                      'relative flex flex-col items-center gap-1.5 rounded-xl px-2 py-3 text-[12px] font-semibold max-md:flex-row max-md:justify-center',
+                      on ? 'clay-pressed glow-accent' : 'clay-btn text-fg-2 hover:text-fg'
                     )}
                   >
                     <span className={cn('[&>svg]:size-4.5', on && 'text-accent')}>{u.icon}</span>
@@ -190,7 +190,7 @@ export function AudioDialog({ open, onClose, value, onPick, initialUse }: { open
                 </div>
                 {coverMode === 'full' && <Influence value={strength} onChange={setStrength} />}
                 {knownLyrics ? (
-                  <p className="rounded-xl border border-line bg-white/[0.03] px-3 py-2 text-[12px] leading-snug text-fg-2">Its lyrics go into the Lyrics box — keep them, or change them for new words. Add + Voice to have it sung by one of your voices.</p>
+                  <p className="milled rounded-xl px-3 py-2 text-[12px] leading-snug text-fg-2">Its lyrics go into the Lyrics box — keep them, or change them for new words. Add + Voice to have it sung by one of your voices.</p>
                 ) : (
                   <div className="flex flex-col gap-1.5">
                     <span className="label-caps">Lyrics {coverMode === 'melody' ? '(needed to keep the melody)' : '(optional)'}</span>
@@ -220,7 +220,7 @@ function CoverType({ on, onClick, title, body, model, ready }: { on: boolean; on
       whileTap={{ scale: 0.98 }}
       transition={spring}
       onClick={onClick}
-      className={cn('flex flex-col items-start gap-1 rounded-xl border px-3 py-2.5 text-left transition-colors', on ? 'border-[color-mix(in_oklab,var(--accent)_50%,transparent)] bg-[color-mix(in_oklab,var(--accent)_10%,transparent)]' : 'border-line bg-white/[0.03] hover:bg-white/[0.06]')}
+      className={cn('flex flex-col items-start gap-1 rounded-xl px-3 py-2.5 text-left', on ? 'clay-pressed glow-accent' : 'clay-btn')}
     >
       <span className="flex w-full items-center justify-between gap-2 text-[12.5px] font-semibold text-fg">
         {title}
@@ -234,7 +234,7 @@ function CoverType({ on, onClick, title, body, model, ready }: { on: boolean; on
 
 function Influence({ value, onChange }: { value: number; onChange: (v: number) => void }): React.JSX.Element {
   return (
-    <div className="rounded-xl border border-line bg-black/15 p-3">
+    <div className="milled rounded-xl p-3">
       <div className="mb-2 flex items-center justify-between text-[12.5px]">
         <span className="font-medium">Audio influence</span>
         <span className="font-semibold tabular-nums">{value}%</span>
@@ -347,7 +347,7 @@ function RecordAudio({ onSong, onCancel }: { onSong: (s: Song) => void; onCancel
     }
   }
   return (
-    <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-line bg-white/[0.02] p-5 text-center">
+    <div className="flex flex-col items-center justify-center gap-3 milled rounded-2xl p-5 text-center">
       {recording ? (
         <>
           <LiveWave analyser={rec.analyser} bars={52} height={44} className="w-full max-w-md" />

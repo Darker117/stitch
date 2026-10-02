@@ -122,7 +122,7 @@ export function SectionPicker({
 
   return (
     <div className={cn('flex flex-col gap-2.5', className)}>
-      <div className="relative rounded-xl border border-line bg-white/[0.025] px-2 py-2">
+      <div className="milled relative rounded-xl px-2 py-2">
         <div ref={box} className="relative" onPointerDown={(e) => mode === 'point' ? down(e, 'point') : down(e, 'new')} onPointerMove={move} onPointerUp={up} onPointerCancel={() => (drag.current = null)}>
           <Waveform assetId={assetId} duration={d} time={audio.time} height={height} dim={dim} passive hoverTime />
           {mode === 'range' ? (
@@ -233,7 +233,7 @@ function TimeInput({ label, value, onCommit }: { label: string; value: number; o
     else setText(fmtTime(value, true))
   }
   return (
-    <label className="flex h-7.5 items-center gap-1.5 rounded-lg border border-line bg-white/[0.035] pr-1 pl-2 text-[11px] text-fg-3 transition focus-within:border-[color-mix(in_oklab,var(--accent)_55%,transparent)]">
+    <label className="milled-field flex h-7.5 items-center gap-1.5 rounded-lg pr-1 pl-2 text-[11px] text-fg-3">
       {label}
       <input
         value={text}

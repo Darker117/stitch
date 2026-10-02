@@ -16,7 +16,7 @@ import { Input, Textarea } from '@/components/ui/input'
 import { Popover } from '@/components/ui/overlay'
 import { EmptyState } from '@/components/ui/misc'
 import { useCreateDraft } from './draft'
-import { Card, ToolButton } from './parts'
+import { Card, ToolButton, Well } from './parts'
 import { improveStyle } from '../engine/llm'
 import { appendTag, shuffleStyle, STYLE_GROUPS, suggestTags, tagsOf, tasteWords } from '../engine/styles'
 
@@ -56,7 +56,7 @@ export function StylesCard({ flash }: { flash?: number }): React.JSX.Element {
       flash={flash}
       actions={<SavedStylesPopover />}
     >
-      <div className="relative">
+      <Well>
         <Textarea
           bare
           value={style}
@@ -67,9 +67,9 @@ export function StylesCard({ flash }: { flash?: number }): React.JSX.Element {
           placeholder="groovy bassline, dreamy synth pop, breathy female vocals, 100 bpm"
           className="text-[13px] leading-relaxed"
         />
-        <AnimatePresence>{busy && <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="shimmer pointer-events-none absolute inset-0 rounded-lg" />}</AnimatePresence>
-      </div>
-      <div className="mt-2 flex items-center gap-1">
+        <AnimatePresence>{busy && <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="shimmer pointer-events-none absolute inset-0 rounded-xl" />}</AnimatePresence>
+      </Well>
+      <div className="mt-2.5 flex items-center gap-1">
         <TagLibraryPopover />
         <ToolButton label={llm ? 'Make it better (AI)' : 'Make it better (needs a text model)'} active={!busy && !!llm} disabled={!llm} busy={busy} onClick={() => void wand()}>
           <WandSparkles />
@@ -98,7 +98,7 @@ export function StylesCard({ flash }: { flash?: number }): React.JSX.Element {
                   transition={spring}
                   whileTap={{ scale: 0.94 }}
                   onClick={() => set({ style: appendTag(useCreateDraft.getState().draft.style, t) })}
-                  className="h-8 shrink-0 rounded-full border border-line bg-white/[0.04] px-3 text-[12px] font-medium whitespace-nowrap text-fg-2 transition-colors hover:border-line-strong hover:bg-white/[0.08] hover:text-fg max-md:h-9"
+                  className="clay-btn h-8 shrink-0 rounded-full px-3 text-[12px] font-medium whitespace-nowrap text-fg-2 hover:text-fg max-md:h-9"
                 >
                   {t}
                 </motion.button>
@@ -218,7 +218,7 @@ export function SavedStylesPopover({ onPick }: { onPick?: (text: string) => void
               <button
                 aria-label="Delete"
                 onClick={() => void db.remove('musicSaved', s.id)}
-                className="grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 opacity-0 transition group-hover:opacity-100 hover:bg-white/10 hover:text-danger max-md:opacity-100"
+                className="clay-ghost grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 opacity-0 transition-opacity group-hover:opacity-100 hover:text-danger max-md:opacity-100"
               >
                 <Trash2 className="size-3.5" />
               </button>

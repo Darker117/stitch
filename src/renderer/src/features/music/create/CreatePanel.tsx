@@ -146,7 +146,7 @@ function CreateFooter(): React.JSX.Element {
             aria-label="Clear the form"
             disabled={!dirty || busy}
             onClick={reset}
-            className="grid size-12 shrink-0 place-items-center rounded-full border border-line bg-white/[0.05] text-fg-2 transition hover:bg-white/[0.1] hover:text-fg disabled:opacity-40"
+            className="clay-btn grid size-12 shrink-0 place-items-center rounded-full text-fg-2 hover:text-fg disabled:opacity-40"
           >
             <Trash2 className="size-4" />
           </motion.button>
@@ -161,10 +161,8 @@ function CreateFooter(): React.JSX.Element {
               disabled={!check.ok || busy}
               onClick={() => void runCreate()}
               className={cn(
-                'relative flex h-12 flex-1 items-center justify-center gap-2 overflow-hidden rounded-full text-[14px] font-semibold transition-[background,box-shadow,color,filter] duration-300',
-                check.ok
-                  ? 'bg-grad text-white shadow-[0_12px_32px_-12px_color-mix(in_oklab,var(--accent)_80%,transparent),inset_0_1px_0_rgb(255_255_255/0.25)] hover:brightness-110'
-                  : 'border border-line bg-white/[0.05] text-fg-3'
+                'relative flex h-12 flex-1 items-center justify-center gap-2 overflow-hidden rounded-full text-[14px] font-semibold',
+                check.ok ? 'clay-accent bg-grad text-white' : 'clay text-fg-3'
               )}
             >
               {busy && <span className="shimmer absolute inset-0" />}
@@ -184,7 +182,6 @@ function SimpleForm({ flash }: { flash: number }): React.JSX.Element {
   const draft = useCreateDraft((s) => s.draft)
   const set = useCreateDraft((s) => s.set)
   const [idea, setIdea] = useState(() => SONG_IDEAS[Math.floor(Math.random() * SONG_IDEAS.length)])
-  const [focus, setFocus] = useState(false)
   const [glow, setGlow] = useState(false)
   useEffect(() => {
     if (!flash) return
@@ -200,13 +197,11 @@ function SimpleForm({ flash }: { flash: number }): React.JSX.Element {
   return (
     <>
       <Attachments mode="simple" />
-      <div className="glow-border rounded-2xl border border-line bg-white/[0.03] p-3 transition-colors focus-within:bg-white/[0.045]" data-active={glow || focus ? 'true' : undefined}>
+      <div className={cn('milled-field rounded-2xl p-3', glow && 'glow-border')} data-active={glow ? 'true' : undefined}>
         <Textarea
           bare
           value={draft.description ?? ''}
           onChange={(e) => set({ description: e.target.value })}
-          onFocus={() => setFocus(true)}
-          onBlur={() => setFocus(false)}
           onKeyDown={(e) => {
             if (e.key === 'Tab' && !draft.description) {
               e.preventDefault()
@@ -224,7 +219,7 @@ function SimpleForm({ flash }: { flash: number }): React.JSX.Element {
             align="start"
             side="top"
             trigger={
-              <motion.button whileTap={{ scale: 0.9 }} transition={spring} aria-label="More" className="grid size-9 place-items-center rounded-full border border-line bg-white/[0.05] text-fg-2 transition hover:bg-white/[0.1] hover:text-fg">
+              <motion.button whileTap={{ scale: 0.9 }} transition={spring} aria-label="More" className="clay-btn grid size-9 place-items-center rounded-full text-fg-2 hover:text-fg">
                 <Plus className="size-4" />
               </motion.button>
             }
@@ -246,17 +241,16 @@ function SimpleForm({ flash }: { flash: number }): React.JSX.Element {
           </Menu>
           <button
             onClick={() => set({ instrumental: !draft.instrumental })}
-            className={cn(
-              'h-8 rounded-full border px-3 text-[12px] font-semibold transition-colors max-md:h-9',
-              draft.instrumental ? 'border-[color-mix(in_oklab,var(--accent)_45%,transparent)] bg-[color-mix(in_oklab,var(--accent)_14%,transparent)] text-fg' : 'border-line bg-white/[0.04] text-fg-3 hover:text-fg-2'
-            )}
+            data-on={draft.instrumental ? 'true' : undefined}
+            aria-pressed={!!draft.instrumental}
+            className={cn('clay-btn h-8 rounded-full px-3 text-[12px] font-semibold max-md:h-9', draft.instrumental ? 'glow-accent' : 'text-fg-3 hover:text-fg-2')}
           >
             Instrumental
           </button>
           <div className="flex-1" />
           <span className="text-[10.5px] text-fg-3 tabular-nums">{draft.description ? `${draft.description.length}/500` : 'Tab for this idea'}</span>
           <Tooltip content="Another idea">
-            <motion.button whileTap={{ scale: 0.88, rotate: 90 }} transition={spring} onClick={() => (draft.description ? set({ description: nextIdea() }) : nextIdea())} aria-label="Another idea" className="grid size-8 place-items-center rounded-full text-fg-3 transition hover:bg-white/[0.08] hover:text-fg">
+            <motion.button whileTap={{ scale: 0.88, rotate: 90 }} transition={spring} onClick={() => (draft.description ? set({ description: nextIdea() }) : nextIdea())} aria-label="Another idea" className="clay-ghost grid size-8 place-items-center rounded-full text-fg-3 hover:text-fg">
               <Dices className="size-4" />
             </motion.button>
           </Tooltip>

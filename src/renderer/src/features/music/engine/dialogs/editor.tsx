@@ -77,7 +77,7 @@ export function SongEditor({ open, song, onClose }: { open: boolean; song: Song;
             {audio.playing ? <Pause className="size-4.5 fill-current" /> : <Play className="size-4.5 translate-x-px fill-current" />}
           </button>
           <Tooltip content="Back to the start">
-            <button onClick={() => audio.seek(0)} aria-label="Back to the start" className="grid size-9 place-items-center rounded-full text-fg-2 transition hover:bg-white/[0.08] hover:text-fg">
+            <button onClick={() => audio.seek(0)} aria-label="Back to the start" className="grid size-9 place-items-center clay-ghost rounded-full text-fg-2 hover:text-fg">
               <SkipBack className="size-4" />
             </button>
           </Tooltip>

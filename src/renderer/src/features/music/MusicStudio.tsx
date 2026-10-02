@@ -60,10 +60,9 @@ export function MusicStudio(): React.JSX.Element {
   const location = useMusicLocation()
   const view = viewOf(location.pathname)
   useEffect(() => rememberMusicPath(location.pathname), [location.pathname])
-  // The bar lives on these pages only: leaving the music studio stops the music.
-  useEffect(() => () => usePlayer.getState().pause(), [])
+  // Leaving the music studio keeps the song going: Now Playing pops out in the corner (player/NowPlaying.tsx).
   useEffect(() => {
-    if (!import.meta.env.DEV) return
+    if (!import.meta.env.DEV && import.meta.env.MODE !== 'development') return
     // Dev hook for driving the player / panels from STITCH_DEBUG_JS captures.
     ;(window as unknown as Record<string, unknown>).__music = { player: usePlayer, el: playerElement, ui: useMusicUi }
   }, [])
@@ -129,7 +128,7 @@ function CreateView(): React.JSX.Element {
   if (compact)
     return (
       <div className="flex h-full min-h-0 flex-col">
-        <LiquidGroup active={pane} round={12} surface="bg-white/[0.07]" rim="stroke-line-strong" className="mx-3 mt-2.5 flex shrink-0 gap-1">
+        <LiquidGroup active={pane} round={12} surface="clay" lift className="milled mx-3 mt-2.5 flex shrink-0 gap-1 rounded-2xl p-1">
           {(
             [
               ['create', 'Create', <Sparkles key="c" />],
@@ -142,7 +141,7 @@ function CreateView(): React.JSX.Element {
               onClick={() => setPane(k)}
               className={cn(
                 'relative flex h-9 flex-1 items-center justify-center gap-1.5 rounded-xl text-[12.5px] font-semibold transition-colors [&_svg]:size-3.5',
-                pane === k ? 'text-fg' : 'text-fg-3'
+                pane === k ? 'glow-accent' : 'text-fg-3'
               )}
             >
               <span className="relative flex items-center gap-1.5">

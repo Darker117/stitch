@@ -1,12 +1,12 @@
 // Assets grid tiles: media stacks by where it was made, one stack per kind of media, so automatic output
 // never floods the library or lands in a character's stack. A story's stills, clips and voices are three
 // stacks of that story; a character keeps their own pictures, clips and voice; song artwork and song
-// videos, a timeline's exports, a DAW project's audio and what a chat made each get theirs. Work made by
+// videos, a song's stems, a timeline's exports, a DAW project's audio and what a chat made each get theirs. Work made by
 // hand on the Generate page stays loose. `extended` grouping (the Studio's assets panel) also stacks
 // repeated renders of one prompt.
 import type { Asset, AssetKind, Character, CharacterFlow, ID } from '@shared/types'
 
-export type StackKind = 'character' | 'flow' | 'story' | 'music' | 'timeline' | 'daw' | 'chat' | 'batch'
+export type StackKind = 'character' | 'flow' | 'story' | 'music' | 'stems' | 'timeline' | 'daw' | 'chat' | 'batch'
 
 export interface StackStory {
   type: 'adventure' | 'scenario'
@@ -26,7 +26,7 @@ export interface Stack {
   flow?: CharacterFlow
   /** The adventure or scenario the media was made in. */
   story?: StackStory
-  /** The timeline, DAW project or chat it was made in. */
+  /** The timeline, DAW project or chat it was made in (stems: the song they were split from). */
   sourceId?: ID
   /** Its story / timeline / project / chat is gone: there is nothing to open. */
   gone?: boolean
@@ -98,8 +98,8 @@ const isStory = (o: Asset['origin']): o is NonNullable<Asset['origin']> & { type
  * 1. made in a story (stills, covers, clips, narration): that story's stack for its kind of media, never a
  *    character's, whoever is in it. A story character's own portrait and sheet carry the character's origin;
  * 2. a character's own renders, or a Character Studio workflow's (its character's once it made one);
- * 3. pictures made for songs (artwork) and song videos — one stack each for the whole library. Songs
- *    themselves stay loose;
+ * 3. pictures made for songs (artwork) and song videos — one stack each for the whole library; a song's stems —
+ *    one stack per song they were split from. Songs themselves stay loose;
  * 4. made in a Studio timeline (exports, generated and extended clips);
  * 5. made in a DAW project (recordings, generated audio, exports);
  * 6. made in a chat by the agent's tools;
@@ -118,6 +118,8 @@ function placeOf(a: Asset, chars: Map<ID, Character>, flowChar: Map<ID, ID>, ext
     return cid ? character(cid) : { key: `f:${o.id}:${media}`, kind: 'flow', id: o.id, media }
   }
   if (o?.type === 'music' && media !== 'audio') return { key: `m:${media}`, kind: 'music', id: media, media }
+  const stemOf = typeof a.params?.stemOf === 'string' ? a.params.stemOf : undefined
+  if (stemOf && media === 'audio') return { key: `st:${stemOf}`, kind: 'stems', id: stemOf, media }
   if (o?.type === 'timeline' && (!extended || a.source === 'edited')) return { key: `t:${o.id}:${media}`, kind: 'timeline', id: o.id, media }
   if (o?.type === 'daw') return { key: `d:${o.id}`, kind: 'daw', id: o.id }
   if (o?.type === 'chat') return { key: `h:${o.id}:${media}`, kind: 'chat', id: o.id, media }
@@ -160,6 +162,7 @@ export const STACK_KIND_NAME: Record<StackKind, string> = {
   flow: 'Character Studio',
   story: 'Story',
   music: 'Music',
+  stems: 'Stems',
   timeline: 'Studio timeline',
   daw: 'Music project',
   chat: 'Chat',
@@ -189,6 +192,14 @@ function describe(p: Place, members: Asset[], chars: Map<ID, Character>, flows: 
     case 'music': {
       const title = p.media === 'video' ? 'Song videos' : 'Song artwork'
       return { ...base, title, name: title }
+    }
+    case 'stems': {
+      // "Black clover lies (Vocals)" → "Black clover lies"; the song they came from opens from the stack.
+      const first = members[0]
+      const label = typeof first.params?.stem === 'string' ? first.params.stem : ''
+      const title = (label ? first.name.replace(` (${label})`, '') : first.name.replace(/\s*\([^()]+\)\s*$/, '')).trim() || 'Stems'
+      const songId = members.map((m) => m.params?.songId).find((x): x is string => typeof x === 'string')
+      return { ...base, sourceId: songId, title, name: `${title} · stems` }
     }
     case 'timeline': {
       const title = opts.timelines?.get(p.id)

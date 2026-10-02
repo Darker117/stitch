@@ -61,7 +61,7 @@ function SongView({ song }: { song: Song }): React.JSX.Element {
         </button>
         <div className="flex items-end gap-8 max-md:flex-col max-md:items-stretch max-md:gap-5">
           <motion.div initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.5, ease }} className="shrink-0">
-            <SongCover song={song} big onPlay={play} className="size-[260px] rounded-3xl shadow-[0_30px_70px_-25px_rgb(0_0_0/0.85)] ring-1 ring-line max-md:mx-auto max-md:size-[min(72vw,300px)]" />
+            <SongCover song={song} big onPlay={play} className="size-[260px] rounded-3xl shadow-[0_30px_70px_-25px_rgb(0_0_0/0.85)] ring-1 ring-white/10 max-md:mx-auto max-md:size-[min(72vw,300px)]" />
           </motion.div>
           <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, ease, delay: 0.05 }} className="flex min-w-0 flex-1 flex-col gap-4">
             <SongHeading song={song} big />
@@ -106,7 +106,7 @@ function SongView({ song }: { song: Song }): React.JSX.Element {
                 song={song}
                 align="start"
                 trigger={
-                  <button aria-label="More" className="grid size-9 place-items-center rounded-full text-fg-2 transition-colors hover:bg-white/[0.08] hover:text-fg data-[state=open]:bg-white/[0.08]">
+                  <button aria-label="More" className="clay-ghost grid size-9 place-items-center rounded-full text-fg-2 hover:text-fg data-[state=open]:text-fg">
                     <MoreHorizontal className="size-4.5" />
                   </button>
                 }
@@ -119,7 +119,7 @@ function SongView({ song }: { song: Song }): React.JSX.Element {
         </div>
 
         {can && song.assetId && (
-          <div className="rounded-2xl border border-line bg-white/[0.025] p-4 hairline">
+          <div className="milled rounded-2xl p-4">
             <Waveform assetId={song.assetId} duration={song.duration || playerDur} time={time} onSeek={(t) => (current ? usePlayer.getState().seek(t) : play())} height={72} points={240} />
           </div>
         )}

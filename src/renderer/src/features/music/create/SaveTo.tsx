@@ -12,12 +12,11 @@ export function TitleAndSaveTo(): React.JSX.Element {
   const title = useCreateDraft((s) => s.draft.title ?? '')
   const set = useCreateDraft((s) => s.set)
   return (
-    <div className="overflow-hidden rounded-2xl border border-line bg-white/[0.03]">
-      <label className="flex h-12 items-center gap-2.5 px-3.5">
+    <div className="glass space-y-2 rounded-2xl p-2 shadow-[0_18px_40px_-28px_rgb(0_0_0/0.8),inset_0_1px_0_rgb(255_255_255/0.06)]">
+      <label className="milled-field flex h-11 items-center gap-2.5 rounded-xl px-3">
         <Music className="size-3.5 shrink-0 text-fg-3" />
         <input value={title} onChange={(e) => set({ title: e.target.value || undefined })} placeholder="Song Title (Optional)" className="min-w-0 flex-1 bg-transparent text-[13px] text-fg outline-none placeholder:text-fg-3" maxLength={120} />
       </label>
-      <div className="h-px bg-line" />
       <SaveTo />
     </div>
   )
@@ -55,7 +54,7 @@ export function SaveTo({ compact }: { compact?: boolean }): React.JSX.Element {
         side="top"
         className="w-[260px] p-1.5"
         trigger={
-          <button className="h-8 max-w-[180px] truncate rounded-full border border-line bg-white/[0.06] px-3 text-[12px] font-semibold text-fg transition hover:bg-white/[0.1] max-md:h-9">
+          <button className="clay-btn h-8 max-w-[180px] truncate rounded-full px-3 text-[12px] font-semibold text-fg max-md:h-9">
             {current?.name ?? 'My Workspace'}
           </button>
         }
@@ -80,7 +79,7 @@ export function SaveTo({ compact }: { compact?: boolean }): React.JSX.Element {
         </div>
         <div className="mt-1 flex items-center gap-1.5 border-t border-line pt-1.5">
           <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="New workspace" className="h-8 flex-1 text-[12px]" onKeyDown={(e) => e.key === 'Enter' && void add()} />
-          <button onClick={() => void add()} aria-label="Add workspace" className="grid size-8 place-items-center rounded-lg bg-white/[0.07] text-fg transition hover:bg-white/[0.12]">
+          <button onClick={() => void add()} aria-label="Add workspace" className="clay-btn grid size-8 place-items-center rounded-lg text-fg">
             <Plus className="size-3.5" />
           </button>
         </div>

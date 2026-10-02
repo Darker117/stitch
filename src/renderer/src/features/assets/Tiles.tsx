@@ -53,6 +53,7 @@ const KIND_ICON: Record<StackKind, LucideIcon> = {
   flow: Workflow,
   story: BookOpen,
   music: Music,
+  stems: Layers,
   timeline: Clapperboard,
   daw: AudioWaveform,
   chat: MessageSquare,
@@ -252,6 +253,8 @@ function aboutOf(stack: Stack): string {
       return m === 'video' ? 'clips made in this story' : m === 'audio' ? 'narration and dialogue from this story' : 'stills and covers made in this story'
     case 'music':
       return m === 'video' ? 'videos made from your songs' : 'artwork made for your songs'
+    case 'stems':
+      return 'the parts of a song split into stems'
     case 'timeline':
       return 'made in this Studio timeline'
     case 'daw':
@@ -275,6 +278,8 @@ function openOf(stack: Stack): { to: string; label: string } | null {
       return stack.story.type === 'adventure' ? { to: `/play/${stack.story.id}`, label: 'Open story' } : { to: `/stories/scenario/${stack.story.id}`, label: 'Open scenario' }
     case 'music':
       return { to: stack.media === 'video' ? '/studio/music' : '/studio/music/library/artwork', label: 'Open music' }
+    case 'stems':
+      return stack.sourceId ? { to: `/studio/music/song/${stack.sourceId}`, label: 'Open song' } : null
     case 'timeline':
       return stack.gone ? null : { to: `/studio/${stack.sourceId}`, label: 'Open timeline' }
     case 'daw':

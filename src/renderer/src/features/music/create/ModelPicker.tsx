@@ -2,7 +2,7 @@
 // "Get it", which opens the Models install plan for their recipe.
 import { useState } from 'react'
 import { motion } from 'motion/react'
-import { Check, ChevronDown, Download, Server, Sparkles, Workflow } from 'lucide-react'
+import { ChevronDown, Download, Server, Sparkles, Workflow } from 'lucide-react'
 import { MUSIC_MODELS, type MusicCreateInput, type MusicModelId, type MusicModelInfo } from '@shared/music'
 import { cn } from '@/lib/utils'
 import { spring } from '@/lib/motion'
@@ -38,7 +38,7 @@ export function ModelPicker({ draft, onChange }: { draft: MusicCreateInput; onCh
           <motion.button
             whileTap={{ scale: 0.96 }}
             transition={spring}
-            className="flex h-8.5 items-center gap-1.5 rounded-full border border-line bg-white/[0.04] pr-2.5 pl-3 text-[12.5px] font-semibold text-fg transition hover:border-line-strong hover:bg-white/[0.08] max-md:h-10"
+            className="clay-btn flex h-8.5 items-center gap-1.5 rounded-full pr-2.5 pl-3 text-[12.5px] font-semibold text-fg max-md:h-10"
           >
             {draft.model === 'auto' && <Sparkles className="size-3.5 text-accent" />}
             {shortLabel(draft.model)}
@@ -82,7 +82,7 @@ export function ModelPicker({ draft, onChange }: { draft: MusicCreateInput; onCh
                       setOpen(false)
                       setOnNode(m)
                     }}
-                    className="flex h-6.5 items-center gap-1 rounded-full border border-warning/30 bg-warning/10 px-2.5 text-[11px] font-semibold text-fg hover:bg-warning/15"
+                    className="clay-btn flex h-6.5 items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold text-fg"
                   >
                     <Server className="size-3 text-warning" /> Put on {blockedOn(m)}
                   </button>
@@ -93,7 +93,7 @@ export function ModelPicker({ draft, onChange }: { draft: MusicCreateInput; onCh
                       setOpen(false)
                       setInstall(m)
                     }}
-                    className="flex h-6.5 items-center gap-1 rounded-full bg-grad px-2.5 text-[11px] font-semibold text-white shadow-[0_4px_14px_-4px_color-mix(in_oklab,var(--accent)_70%,transparent)] hover:brightness-110"
+                    className="clay-accent flex h-6.5 items-center gap-1 rounded-full bg-grad px-2.5 text-[11px] font-semibold text-white"
                   >
                     <Download className="size-3" /> Get it
                   </button>
@@ -125,8 +125,8 @@ function Row({ active, onClick, title, blurb, right }: { active: boolean; onClic
       onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onClick())}
       className={cn('flex cursor-pointer items-start gap-2.5 rounded-xl px-2.5 py-2 outline-none transition-colors hover:bg-white/[0.06] focus-visible:bg-white/[0.06]', active && 'bg-white/[0.06]')}
     >
-      <span className={cn('mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border transition', active ? 'border-transparent bg-grad text-white' : 'border-line-strong')}>
-        {active && <Check className="size-2.5" strokeWidth={3.5} />}
+      <span className="milled mt-0.5 grid size-4 shrink-0 place-items-center rounded-full">
+        {active && <span className="size-2 rounded-full bg-grad shadow-[0_0_8px_var(--glow)]" />}
       </span>
       <span className="min-w-0 flex-1">
         <span className="block text-[12.5px] font-semibold text-fg">{title}</span>
@@ -148,9 +148,9 @@ export function GetModelButton({ model, className }: { model: MusicModelInfo; cl
         whileTap={{ scale: 0.97 }}
         transition={spring}
         onClick={() => setOpen(true)}
-        className={cn('flex h-12 flex-1 items-center justify-center gap-2 rounded-full border border-[color-mix(in_oklab,var(--accent)_45%,transparent)] bg-[color-mix(in_oklab,var(--accent)_12%,transparent)] text-[13.5px] font-semibold text-fg transition hover:bg-[color-mix(in_oklab,var(--accent)_18%,transparent)]', className)}
+        className={cn('clay-btn flex h-12 flex-1 items-center justify-center gap-2 rounded-full text-[13.5px] font-semibold text-fg', className)}
       >
-        <Download className="size-4 text-accent" /> Get {model.label}
+        <Download className="size-4 text-accent drop-shadow-[0_0_4px_var(--glow-soft)]" /> Get {model.label}
       </motion.button>
       <InstallDialog open={open} onOpenChange={setOpen} recipeId={model.recipeId} title={model.label} />
     </>
@@ -166,9 +166,9 @@ function PutOnNodeButton({ model, node, className }: { model: MusicModelInfo; no
         whileTap={{ scale: 0.97 }}
         transition={spring}
         onClick={() => setOpen(true)}
-        className={cn('flex h-12 flex-1 items-center justify-center gap-2 rounded-full border border-[color-mix(in_oklab,var(--accent)_45%,transparent)] bg-[color-mix(in_oklab,var(--accent)_12%,transparent)] text-[13.5px] font-semibold text-fg transition hover:bg-[color-mix(in_oklab,var(--accent)_18%,transparent)]', className)}
+        className={cn('clay-btn flex h-12 flex-1 items-center justify-center gap-2 rounded-full text-[13.5px] font-semibold text-fg', className)}
       >
-        <Server className="size-4 text-accent" /> Put {model.label} on {node}
+        <Server className="size-4 text-accent drop-shadow-[0_0_4px_var(--glow-soft)]" /> Put {model.label} on {node}
       </motion.button>
       <RunWhereDialog open={open} onOpenChange={setOpen} recipeId={model.recipeId} title={`${model.label} on ${node}`} />
     </>
@@ -191,12 +191,9 @@ export function SmartSwitch(): React.JSX.Element {
       }
     >
       <label
-        className={cn(
-          'flex h-8.5 cursor-default items-center gap-1.5 rounded-full border pr-1.5 pl-2.5 transition-colors max-md:hidden',
-          on ? 'border-[color-mix(in_oklab,var(--accent)_40%,transparent)] bg-[color-mix(in_oklab,var(--accent)_10%,transparent)]' : 'border-line bg-white/[0.04]'
-        )}
+        className="milled flex h-8.5 cursor-default items-center gap-1.5 rounded-full pr-1.5 pl-2.5 max-md:hidden"
       >
-        <Workflow className={cn('size-3.5', on ? 'text-accent' : 'text-fg-3')} aria-hidden />
+        <Workflow className={cn('size-3.5 transition-colors', on ? 'text-accent drop-shadow-[0_0_4px_var(--glow-soft)]' : 'text-fg-3')} aria-hidden />
         <span className="sr-only">Smart model management</span>
         <Switch size="sm" checked={on} onChange={setOn} />
       </label>

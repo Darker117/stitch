@@ -3,7 +3,7 @@
 import { memo, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'motion/react'
-import { AudioLines, Check, Globe, Layers, MoreHorizontal, Pin, Play, Repeat2, Share2, SlidersHorizontal, ThumbsDown, ThumbsUp, Trash2, Undo2, Upload } from 'lucide-react'
+import { AudioLines, Check, Globe, Layers, Minus, MoreHorizontal, Pin, Play, Repeat2, Share2, SlidersHorizontal, ThumbsDown, ThumbsUp, Trash2, Undo2, Upload } from 'lucide-react'
 import type { Song } from '@shared/music'
 import { cn, timeAgo } from '@/lib/utils'
 import { spring, springSnappy } from '@/lib/motion'
@@ -65,7 +65,7 @@ export function SongBadges({ song, className }: { song: Song; className?: string
   )
 }
 
-/** Round icon button of the row's action strip. */
+/** Round clay icon button of the row's action strip (latched = pressed in, icon lit). */
 export function RowAction({ label, active, onClick, children, className }: { label: string; active?: boolean; onClick?: (e: React.MouseEvent) => void; children: ReactNode; className?: string }): React.JSX.Element {
   return (
     <motion.button
@@ -77,11 +77,8 @@ export function RowAction({ label, active, onClick, children, className }: { lab
         e.stopPropagation()
         onClick?.(e)
       }}
-      className={cn(
-        'grid size-7 shrink-0 place-items-center rounded-full transition-[background,color] duration-200 [&>svg]:size-3.5',
-        active ? 'bg-fg text-bg' : 'bg-white/[0.045] text-fg-3 hover:bg-white/[0.1] hover:text-fg',
-        className
-      )}
+      data-on={active ? 'true' : undefined}
+      className={cn('clay-ghost grid size-7 shrink-0 place-items-center rounded-full [&>svg]:size-3.5', active ? 'glow-accent' : 'text-fg-3 hover:text-fg', className)}
     >
       {children}
     </motion.button>
@@ -101,7 +98,8 @@ export function LikeButtons({ song }: { song: Song }): React.JSX.Element {
   )
 }
 
-function Checkbox({ checked, visible, onClick }: { checked: boolean; visible: boolean; onClick: (e: React.MouseEvent) => void }): React.JSX.Element {
+/** The row's milled select box (a dash when only some of a stack is picked). */
+export function RowCheckbox({ checked, partial, visible, onClick }: { checked: boolean; partial?: boolean; visible: boolean; onClick: (e: React.MouseEvent) => void }): React.JSX.Element {
   return (
     <button
       aria-label={checked ? 'Deselect' : 'Select'}
@@ -111,11 +109,11 @@ function Checkbox({ checked, visible, onClick }: { checked: boolean; visible: bo
       }}
       className={cn(
         'milled grid size-4.5 shrink-0 place-items-center rounded-[5px] transition-[opacity,background-color] duration-200 hover:bg-[color:var(--milled-hover)]',
-        checked && 'opacity-100',
-        visible || checked ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 max-md:hidden'
+        visible || checked || partial ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 max-md:hidden'
       )}
     >
       {checked && <Check className="size-3 text-accent drop-shadow-[0_0_4px_var(--glow)]" strokeWidth={3} />}
+      {partial && !checked && <Minus className="size-3 text-accent drop-shadow-[0_0_4px_var(--glow)]" strokeWidth={3} />}
     </button>
   )
 }
@@ -147,13 +145,13 @@ export const SongRow = memo(function SongRow({ song, onPlay, selecting, selected
       {...songDrag(song)}
       className={cn(
         'group relative flex items-center gap-3 rounded-2xl py-2 pr-2 pl-1 transition-colors duration-200 max-md:gap-3 max-md:pl-0',
-        selected ? 'bg-[color-mix(in_oklab,var(--accent)_10%,transparent)]' : current ? 'bg-white/[0.045]' : 'hover:bg-white/[0.035]'
+        selected ? 'bg-[color-mix(in_oklab,var(--accent)_10%,transparent)]' : current ? 'bg-[color-mix(in_oklab,var(--accent)_6%,transparent)]' : 'hover:bg-white/[0.035]'
       )}
     >
       <div className="flex w-5 shrink-0 justify-center max-md:hidden">
-        <Checkbox checked={selected} visible={selecting} onClick={onSelect} />
+        <RowCheckbox checked={selected} visible={selecting} onClick={onSelect} />
       </div>
-      <SongCover song={song} onPlay={onPlay} className="size-[72px] rounded-xl max-md:size-[60px]" />
+      <SongCover song={song} onPlay={onPlay} className="size-[72px] rounded-xl shadow-[0_10px_24px_-12px_rgb(0_0_0/0.9)] ring-1 ring-white/10 max-md:size-[60px]" />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-2">
           {playing && <Equalizer className="h-3 shrink-0 text-accent" />}
@@ -195,7 +193,7 @@ export const SongRow = memo(function SongRow({ song, onPlay, selecting, selected
               <ShareMenu
                 song={song}
                 trigger={
-                  <motion.button whileTap={{ scale: 0.86 }} aria-label="Share" title="Share" className="grid size-7 shrink-0 place-items-center rounded-full bg-white/[0.045] text-fg-3 transition-colors hover:bg-white/[0.1] hover:text-fg data-[state=open]:bg-white/[0.1] data-[state=open]:text-fg">
+                  <motion.button whileTap={{ scale: 0.86 }} aria-label="Share" title="Share" className="clay-ghost grid size-7 shrink-0 place-items-center rounded-full text-fg-3 hover:text-fg data-[state=open]:text-fg">
                     <Share2 className="size-3.5" />
                   </motion.button>
                 }
@@ -208,10 +206,7 @@ export const SongRow = memo(function SongRow({ song, onPlay, selecting, selected
                   e.stopPropagation()
                   void togglePublic(song)
                 }}
-                className={cn(
-                  'ml-0.5 h-7 rounded-full px-3 text-[11.5px] font-semibold transition-[opacity,background,color] duration-200 max-md:hidden',
-                  song.public ? 'bg-white/[0.06] text-fg-2 opacity-0 group-hover:opacity-100 hover:bg-white/[0.1]' : 'bg-white/[0.07] text-fg opacity-0 group-hover:opacity-100 hover:bg-white/[0.12]'
-                )}
+                className={cn('clay-btn ml-1 h-7 rounded-full px-3 text-[11.5px] font-semibold opacity-0 group-hover:opacity-100 max-md:hidden', song.public ? 'text-fg-2' : 'text-fg')}
               >
                 {song.public ? 'Unpublish' : 'Publish'}
               </motion.button>
@@ -240,7 +235,7 @@ export const SongRow = memo(function SongRow({ song, onPlay, selecting, selected
                     transition={spring}
                     aria-label="Remix"
                     title="Remix"
-                    className="grid size-9 place-items-center rounded-full bg-white/[0.05] text-fg-2 opacity-0 transition-[opacity,background,color] duration-200 group-hover:opacity-100 hover:bg-white/[0.1] hover:text-fg data-[state=open]:opacity-100 max-md:hidden"
+                    className="clay-btn grid size-9 place-items-center rounded-full text-fg-2 opacity-0 group-hover:opacity-100 hover:text-fg data-[state=open]:opacity-100 max-md:hidden"
                   >
                     <Repeat2 className="size-4" />
                   </motion.button>
@@ -259,7 +254,7 @@ export const SongRow = memo(function SongRow({ song, onPlay, selecting, selected
                   whileTap={{ scale: 0.9 }}
                   aria-label="More"
                   title="More"
-                  className="grid size-9 place-items-center rounded-full text-fg-3 transition-colors hover:bg-white/[0.08] hover:text-fg data-[state=open]:bg-white/[0.08] data-[state=open]:text-fg"
+                  className="clay-ghost grid size-9 place-items-center rounded-full text-fg-3 hover:text-fg data-[state=open]:text-fg"
                 >
                   <MoreHorizontal className="size-4.5" />
                 </motion.button>
@@ -283,9 +278,9 @@ export const SongCard = memo(function SongCard({ song, onPlay, selecting, select
       className={cn('group relative flex min-w-0 flex-col gap-2 rounded-2xl p-1.5 transition-colors duration-200', selected ? 'bg-[color-mix(in_oklab,var(--accent)_10%,transparent)]' : 'hover:bg-white/[0.035]')}
     >
       <div className="relative">
-        <SongCover song={song} big onPlay={selecting ? undefined : onPlay} className={cn('aspect-square w-full rounded-xl ring-1 ring-line', current && 'ring-[color-mix(in_oklab,var(--accent)_55%,transparent)]')} />
+        <SongCover song={song} big onPlay={selecting ? undefined : onPlay} className={cn('aspect-square w-full rounded-xl shadow-[0_14px_30px_-14px_rgb(0_0_0/0.9)] ring-1 ring-white/10', current && 'ring-[color-mix(in_oklab,var(--accent)_55%,transparent)]')} />
         <div className="absolute top-2 left-2">
-          <Checkbox checked={selected} visible={selecting} onClick={onSelect} />
+          <RowCheckbox checked={selected} visible={selecting} onClick={onSelect} />
         </div>
       </div>
       <div className="flex min-w-0 items-start gap-1 px-0.5">
@@ -308,7 +303,7 @@ export const SongCard = memo(function SongCard({ song, onPlay, selecting, select
             song={song}
             trashed={trashed}
             trigger={
-              <button aria-label="More" className="grid size-7 place-items-center rounded-full text-fg-3 transition-colors hover:bg-white/[0.08] hover:text-fg data-[state=open]:bg-white/[0.08]">
+              <button aria-label="More" className="clay-ghost grid size-7 place-items-center rounded-full text-fg-3 hover:text-fg data-[state=open]:text-fg">
                 <MoreHorizontal className="size-4" />
               </button>
             }

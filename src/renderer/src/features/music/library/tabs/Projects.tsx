@@ -177,7 +177,7 @@ function ProjectCard({ p, onOpen, onRename, onDuplicate, onDelete }: { p: DawPro
             tracks.map((t) => (
               <div key={t.id} className="flex min-h-0 flex-1 items-stretch gap-[3px]" style={{ maxHeight: 22 }}>
                 <span className="w-3 shrink-0 rounded-[3px]" style={{ background: t.color, opacity: t.mute ? 0.35 : 0.9 }} />
-                <div className="relative min-w-0 flex-1 rounded-[3px] bg-white/[0.035]">
+                <div className="milled relative min-w-0 flex-1 rounded-[3px]">
                   {t.clips.length > 0 && len > 0 ? (
                     t.clips.map((c) => (
                       <span
@@ -201,7 +201,7 @@ function ProjectCard({ p, onOpen, onRename, onDuplicate, onDelete }: { p: DawPro
         </span>
       </div>
       <div className="flex items-center gap-3 px-3 pt-2.5 pb-3">
-        <span className="grid size-9 shrink-0 grid-cols-2 gap-px overflow-hidden rounded-lg ring-1 ring-line">
+        <span className="grid size-9 shrink-0 grid-cols-2 gap-px overflow-hidden rounded-lg ring-1 ring-white/10">
           {[0, 1, 2, 3].map((i) => (
             <span key={i} style={{ background: p.tracks[i]?.color ?? 'var(--panel-hi)' }} />
           ))}

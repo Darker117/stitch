@@ -25,7 +25,7 @@ export function ToolProgress({ run }: { run: MusicToolRun }): React.JSX.Element 
   const label =
     run.state === 'installing' ? (run.activity ?? 'Installing the tool…') : run.state === 'queued' ? (run.activity ?? 'Waiting…') : run.state === 'running' ? (run.activity ?? 'Working…') : run.state === 'done' ? 'Done' : run.state === 'canceled' ? 'Canceled' : (run.error ?? 'Failed')
   return (
-    <div className={cn('rounded-xl border p-3', run.state === 'error' ? 'border-danger/30 bg-danger/8' : 'border-line bg-black/15')}>
+    <div className={cn('rounded-xl p-3', run.state === 'error' ? 'border border-danger/30 bg-danger/8' : 'milled')}>
       <div className="mb-2 flex items-center gap-2 text-[12.5px]">
         <span className={cn('min-w-0 flex-1 truncate', run.state === 'error' ? 'text-danger' : 'text-fg')}>{label}</span>
         {busy && run.progress !== undefined && <span className="text-[11.5px] text-fg-3 tabular-nums">{Math.round(run.progress * 100)}%</span>}
@@ -45,12 +45,12 @@ function StemRow({ stem }: { stem: SongStem }): React.JSX.Element {
   const key = `stem:${stem.assetId}`
   const playing = usePreviewKey() === key
   return (
-    <div className="flex items-center gap-3 rounded-xl border border-line bg-white/[0.03] px-2.5 py-2">
+    <div className="flex items-center gap-3 milled rounded-xl px-2.5 py-2">
       <button
         aria-label={playing ? 'Stop' : `Play ${stem.label}`}
         disabled={!asset}
         onClick={() => (playing ? stopPreview() : asset && void playPreview(fileUrl(asset.path), key))}
-        className="grid size-8 shrink-0 place-items-center rounded-full bg-white/[0.08] text-fg transition hover:bg-white/[0.14] disabled:opacity-40"
+        className="grid size-8 shrink-0 place-items-center clay-btn rounded-full text-fg disabled:opacity-40"
       >
         {playing ? <EqBars className="h-3" /> : <Play className="size-3.5 fill-current" />}
       </button>
@@ -141,7 +141,7 @@ export function StemsDialog({ open, song, onClose, tool }: ActionDialogProps & {
                   transition={spring}
                   onClick={() => setSplit(s.value)}
                   disabled={busy}
-                  className={cn('flex flex-col items-start gap-0.5 rounded-xl border px-3 py-2.5 text-left transition-colors', on ? 'border-[color-mix(in_oklab,var(--accent)_50%,transparent)] bg-[color-mix(in_oklab,var(--accent)_10%,transparent)]' : 'border-line bg-white/[0.03] hover:bg-white/[0.06]')}
+                  className={cn('flex flex-col items-start gap-0.5 rounded-xl px-3 py-2.5 text-left', on ? 'clay-pressed glow-accent' : 'clay-btn')}
                 >
                   <span className="flex w-full items-center justify-between text-[13px] font-semibold">
                     {s.title}
@@ -160,7 +160,7 @@ export function StemsDialog({ open, song, onClose, tool }: ActionDialogProps & {
                 <button
                   key={o.assetId}
                   onClick={() => setSource(o.assetId)}
-                  className={cn('h-8 rounded-full border px-3 text-[12px] font-medium transition-colors', source === o.assetId ? 'border-[color-mix(in_oklab,var(--accent)_45%,transparent)] bg-[color-mix(in_oklab,var(--accent)_14%,transparent)] text-fg' : 'border-line bg-white/[0.04] text-fg-2 hover:text-fg')}
+                  className={cn('h-8 rounded-full px-3 text-[12px] font-medium', source === o.assetId ? 'clay-pressed glow-accent' : 'clay-btn text-fg-2 hover:text-fg')}
                 >
                   {o.label}
                 </button>
@@ -170,7 +170,7 @@ export function StemsDialog({ open, song, onClose, tool }: ActionDialogProps & {
           </div>
         )}
         {status && !ready && (
-          <div className="flex items-start gap-3 rounded-xl border border-line bg-white/[0.03] p-3">
+          <div className="flex items-start gap-3 milled rounded-xl p-3">
             <Download className="mt-0.5 size-4 shrink-0 text-accent" />
             <div className="text-[12px] leading-snug text-fg-2">
               <div className="font-semibold text-fg">{tool === 'stems' ? 'Stem separation' : 'Audio to MIDI'} installs on first use</div>
@@ -196,7 +196,7 @@ export function StemsDialog({ open, song, onClose, tool }: ActionDialogProps & {
           </div>
         )}
         {tool === 'midi' && midiPath && !busy && (
-          <div className="flex items-center gap-3 rounded-xl border border-line bg-white/[0.03] px-3 py-2.5">
+          <div className="flex items-center gap-3 milled rounded-xl px-3 py-2.5">
             <KeyboardMusic className="size-4 text-accent" />
             <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-fg-2">{midiPath.split(/[\\/]/).pop()}</span>
             <Button size="xs" variant="ghost" icon={<FolderOpen className="size-3" />} onClick={() => void invoke('sys:showInFolder', midiPath)}>

@@ -10,9 +10,10 @@ import { ease, spring } from '@/lib/motion'
 import { useDoc } from '@/stores/db'
 import { jobStatusText, useGen } from '@/stores/gen'
 import { ProgressRing } from '@/components/ui/misc'
+import { MeshArt } from '@/components/art'
 import { EqBars } from '@/components/audio'
 import { useIsCurrent, useIsPlaying, usePlayer } from '../player/store'
-import { clock, coverGradient, generating } from './song-utils'
+import { clock, generating } from './song-utils'
 
 /** What a generating song is doing, with the render job's progress (0–1) when it has one. */
 export function useSongProgress(song: Song): { text: string; value?: number } | null {
@@ -34,16 +35,13 @@ export function SongArt({ song, className, title = false, children }: { song: So
       {cover ? (
         <img src={thumbUrl(cover.path, 512)} alt="" loading="lazy" draggable={false} className="size-full object-cover" />
       ) : (
-        <div className="relative size-full" style={{ background: coverGradient(song.id) }}>
-          <div className="absolute inset-0 bg-[radial-gradient(80%_60%_at_80%_110%,rgb(0_0_0/0.45),transparent)]" />
-          {title ? (
+        <MeshArt seed={`song:${song.id}`} icon={title ? undefined : <Music2 />} className="size-full">
+          {title && (
             <div className="absolute inset-x-[9%] top-[9%] line-clamp-3 text-[clamp(10px,9cqw,28px)] leading-[1.05] font-semibold tracking-tight break-words text-white/90 [text-shadow:0_1px_12px_rgb(0_0_0/0.35)]">
               {song.title || 'Untitled'}
             </div>
-          ) : (
-            <Music2 className="absolute top-1/2 left-1/2 size-[34%] -translate-x-1/2 -translate-y-1/2 text-white/55" />
           )}
-        </div>
+        </MeshArt>
       )}
       {children}
     </div>

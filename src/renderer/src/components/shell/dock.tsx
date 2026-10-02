@@ -24,7 +24,7 @@ import { Button } from '../ui/button'
 import { Avatar } from '../ui/misc'
 import { DockToggleIcon } from './dock-icons'
 import { DockStyles } from './dock-style'
-import { LogoMark, Wordmark } from './logo'
+import { LogoReveal } from './logo'
 import { ChatList, NAV, NAV_MORE, isNavActive, useComfyStatus, useUpdateReady, type NavDef } from './sidebar'
 
 const BTN = 40
@@ -730,8 +730,8 @@ export function DockBrand(): React.JSX.Element {
   const navigate = useNavigate()
   return (
     <button type="button" onClick={() => navigate('/')} aria-label="Stitch home" className="sd-brand rounded-xl outline-none">
-      <LogoMark size={24} />
-      <Wordmark height={14} className="mt-0.5 text-fg" />
+      {/* Ripples in on launch (the reference's logo reveal); hovering it plays the ripple again. */}
+      <LogoReveal size={24} wordHeight={14} gap={8} />
     </button>
   )
 }

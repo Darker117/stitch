@@ -105,7 +105,7 @@ export function MashupDialog({ open, song, onClose }: ActionDialogProps): React.
           )}
         </div>
         {other && (
-          <div className="rounded-xl border border-line bg-black/15 px-3 py-2 text-[11.5px] text-fg-2">
+          <div className="milled rounded-xl px-3 py-2 text-[11.5px] text-fg-2">
             <span className="label-caps mr-2">Style</span>
             {mergeStyles(song.style, other.style)}
           </div>

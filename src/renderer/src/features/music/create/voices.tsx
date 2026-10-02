@@ -199,7 +199,7 @@ function CharacterVoiceRow({ character, onPick }: { character: Character; onPick
   const sample = useDoc('assets', character.voice?.sampleAssetId)
   const playing = usePreviewKey() === `char:${character.id}`
   return (
-    <div className="group flex items-center gap-2.5 rounded-xl border border-line bg-white/[0.03] p-1.5 pr-2 transition-colors hover:bg-white/[0.06]">
+    <div className="group flex items-center gap-2.5 milled rounded-xl p-1.5 pr-2 transition-colors hover:bg-white/[0.06]">
       <button onClick={onPick} className="flex min-w-0 flex-1 items-center gap-2.5 text-left">
         <span className="size-9 shrink-0 overflow-hidden rounded-full bg-grad-soft ring-1 ring-line">
           {img ? <img src={thumbUrl(img.path, 120)} alt="" className="size-full object-cover" /> : <UserRound className="m-2 size-5 text-fg-3" />}
@@ -294,7 +294,7 @@ export function CreateVoiceDialog({ open, onClose, onCreated }: { open: boolean;
           <div className="flex items-start gap-3.5">
             <button
               onClick={() => setPicker('image')}
-              className="group relative size-20 shrink-0 overflow-hidden rounded-full border border-dashed border-line-strong bg-white/[0.03] text-fg-3 transition hover:border-[color-mix(in_oklab,var(--accent)_50%,transparent)] hover:text-fg-2"
+              className="group relative size-20 shrink-0 overflow-hidden rounded-full milled text-fg-3 transition hover:border-[color-mix(in_oklab,var(--accent)_50%,transparent)] hover:text-fg-2"
               aria-label="Choose a picture"
             >
               {imageAsset ? <VoiceArt voice={{ id: 'new', name, imageAssetId: image }} className="size-full" /> : <ImagePlus className="m-auto size-5" />}
@@ -306,7 +306,7 @@ export function CreateVoiceDialog({ open, onClose, onCreated }: { open: boolean;
           </div>
           <AnimatePresence mode="wait" initial={false}>
             {sample && !recording ? (
-              <motion.div key="sample" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} className="rounded-2xl border border-line bg-white/[0.03] p-3">
+              <motion.div key="sample" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} className="milled rounded-2xl p-3">
                 <div className="mb-2 flex items-center justify-between">
                   <span className="label-caps">Sample</span>
                   <button onClick={() => setSample(undefined)} className="text-[11px] font-semibold tracking-wide text-accent uppercase hover:brightness-125">
@@ -375,11 +375,11 @@ function SourceTile({ icon, title, body, onClick, primary }: { icon: React.React
       transition={spring}
       onClick={onClick}
       className={cn(
-        'flex flex-col items-center gap-1.5 rounded-2xl border p-4 text-center transition-colors max-md:flex-row max-md:text-left',
-        primary ? 'border-[color-mix(in_oklab,var(--accent)_45%,transparent)] bg-[color-mix(in_oklab,var(--accent)_9%,transparent)] hover:bg-[color-mix(in_oklab,var(--accent)_14%,transparent)]' : 'border-line bg-white/[0.03] hover:bg-white/[0.06]'
+        'flex flex-col items-center gap-1.5 rounded-2xl p-4 text-center max-md:flex-row max-md:text-left',
+        primary ? 'clay-btn ring-1 ring-[color-mix(in_oklab,var(--accent)_45%,transparent)]' : 'clay-btn'
       )}
     >
-      <span className={cn('grid size-10 place-items-center rounded-full [&>svg]:size-4.5', primary ? 'bg-grad text-white' : 'bg-white/[0.07] text-fg-2')}>{icon}</span>
+      <span className={cn('grid size-10 place-items-center rounded-full [&>svg]:size-4.5', primary ? 'bg-grad text-white' : 'milled text-fg-2')}>{icon}</span>
       <span className="max-md:flex-1">
         <span className="block text-[13px] font-semibold text-fg">{title}</span>
         <span className="block text-[11.5px] text-fg-3">{body}</span>

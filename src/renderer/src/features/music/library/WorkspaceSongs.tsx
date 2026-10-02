@@ -63,7 +63,7 @@ function Breadcrumb({
         align="start"
         className="w-[280px]"
         trigger={
-          <button className="shrink-0 rounded-lg px-1 py-0.5 font-semibold text-fg transition-colors hover:bg-white/[0.06] data-[state=open]:bg-white/[0.06]">Workspaces</button>
+          <button className="clay-ghost shrink-0 rounded-lg px-1.5 py-0.5 font-semibold text-fg">Workspaces</button>
         }
       >
         <div className="flex max-h-[360px] flex-col overflow-y-auto">
@@ -114,7 +114,7 @@ function Breadcrumb({
                 setEditing(false)
               }
             }}
-            className="h-7 min-w-0 max-w-[280px] flex-1 rounded-lg border border-[color-mix(in_oklab,var(--accent)_55%,transparent)] bg-white/[0.05] px-2 text-[15px] text-fg outline-none"
+            className="milled-field h-7 min-w-0 max-w-[280px] flex-1 rounded-lg px-2 text-[15px] text-fg outline-none"
           />
         ) : (
           <motion.button
@@ -123,7 +123,7 @@ function Breadcrumb({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={() => id && setEditing(true)}
-            className="group flex min-w-0 items-center gap-1.5 rounded-lg px-1 py-0.5 text-fg-2 transition-colors hover:bg-white/[0.06] hover:text-fg"
+            className="clay-ghost group flex min-w-0 items-center gap-1.5 rounded-lg px-1.5 py-0.5 text-fg-2 hover:text-fg"
             title={id ? 'Rename workspace' : undefined}
           >
             <span className="truncate">{name}</span>

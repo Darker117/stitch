@@ -21,6 +21,7 @@ import { clock } from '../library/song-utils'
 import { useMusicUi } from '../library/store'
 import { currentTime, useCurrentSongId, usePlayer, usePlayerTime, usePlayheadFrame } from './store'
 import { Spinner } from '@/components/ui/misc'
+import { usePopouts } from '@/components/shell/popouts'
 
 function useCurrentSong(): Song | undefined {
   return useDoc('songs', useCurrentSongId())
@@ -91,9 +92,9 @@ export function SeekBar({ className, big }: { className?: string; big?: boolean 
       onPointerLeave={() => setHover(null)}
       className={cn('group relative flex cursor-pointer touch-none items-center rounded-full outline-none', big ? 'h-6' : 'h-4', className)}
     >
-      <div className={cn('relative w-full overflow-hidden rounded-full bg-white/[0.12] transition-transform duration-200 group-hover:scale-y-[1.6]', big ? 'h-1.5' : 'h-1', drag !== null && 'scale-y-[1.6]')}>
+      <div className={cn('milled relative w-full overflow-hidden rounded-full transition-transform duration-200 group-hover:scale-y-[1.5]', big ? 'h-2' : 'h-1.5', drag !== null && 'scale-y-[1.5]')}>
         {hover !== null && dur > 0 && <div className="absolute inset-0 origin-left bg-white/15" style={{ transform: `scaleX(${hover / dur})` }} />}
-        <div ref={fill} className="absolute inset-0 origin-left bg-grad" style={{ transform: 'scaleX(0)' }} />
+        <div ref={fill} className="absolute inset-0 origin-left rounded-full bg-grad shadow-[0_0_10px_var(--glow)]" style={{ transform: 'scaleX(0)' }} />
       </div>
       <div ref={thumb} className="pointer-events-none absolute inset-0">
         <span
@@ -111,7 +112,7 @@ export function SeekBar({ className, big }: { className?: string; big?: boolean 
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.12 }}
-            className="pointer-events-none absolute -top-7 rounded-md border border-line-strong bg-[var(--panel-solid)] px-1.5 py-0.5 font-mono text-[10.5px] text-fg tabular-nums shadow-lg"
+            className="glass-strong pointer-events-none absolute -top-7 rounded-md px-1.5 py-0.5 font-mono text-[10.5px] text-fg tabular-nums shadow-[var(--shadow-pop)]"
             style={{ left: `${(hover / dur) * 100}%`, translateX: '-50%' }}
           >
             {clock(hover)}
@@ -149,10 +150,10 @@ function TransportButton({ label, onClick, active, children, className, disabled
         aria-label={label}
         disabled={disabled}
         onClick={onClick}
-        className={cn('relative grid size-8 place-items-center rounded-full transition-colors duration-200 disabled:opacity-35 [&>svg]:size-4', active ? 'text-accent' : 'text-fg-2 hover:text-fg', className)}
+        data-on={active ? 'true' : undefined}
+        className={cn('clay-ghost relative grid size-8 place-items-center rounded-full disabled:opacity-35 [&>svg]:size-4', active ? 'glow-accent' : 'text-fg-2 hover:text-fg', className)}
       >
         {children}
-        {active && <span className="absolute bottom-0.5 left-1/2 size-1 -translate-x-1/2 rounded-full bg-accent" />}
       </motion.button>
     </Tooltip>
   )
@@ -169,7 +170,7 @@ export function PlayButton({ big, className }: { big?: boolean; className?: stri
       transition={springSnappy}
       onClick={toggle}
       aria-label={playing ? 'Pause' : 'Play'}
-      className={cn('relative grid shrink-0 place-items-center rounded-full bg-fg text-bg shadow-[0_6px_20px_-6px_rgb(0_0_0/0.6)]', big ? 'size-16' : 'size-9', className)}
+      className={cn('clay-accent relative grid shrink-0 place-items-center rounded-full bg-grad text-white', big ? 'size-16' : 'size-10', className)}
     >
       <AnimatePresence mode="popLayout" initial={false}>
         <motion.span key={loading && playing ? 'loading' : playing ? 'pause' : 'play'} initial={{ scale: 0.5, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.5, opacity: 0 }} transition={springSnappy} className="grid place-items-center">
@@ -234,7 +235,8 @@ function BarIcon({ label, onClick, active, children }: { label: string; onClick?
         transition={springSnappy}
         aria-label={label}
         onClick={onClick}
-        className={cn('grid size-8 shrink-0 place-items-center rounded-full transition-colors duration-200 data-[state=open]:bg-white/[0.08] data-[state=open]:text-fg [&>svg]:size-4', active ? 'bg-white/[0.08] text-fg' : 'text-fg-2 hover:bg-white/[0.06] hover:text-fg')}
+        data-on={active ? 'true' : undefined}
+        className={cn('clay-ghost grid size-8 shrink-0 place-items-center rounded-full data-[state=open]:text-fg [&>svg]:size-4', active ? 'glow-accent' : 'text-fg-2 hover:text-fg')}
       >
         {children}
       </motion.button>
@@ -270,6 +272,11 @@ export function PlayerBar(): React.JSX.Element {
 
 function DesktopBar({ song }: { song: Song }): React.JSX.Element {
   const navigate = useNavigate()
+  // The generation queue in the corner moves up over the bar while it's here.
+  useEffect(() => {
+    usePopouts.setState({ bar: 82 })
+    return () => usePopouts.setState({ bar: 0 })
+  }, [])
   const radio = usePlayer((s) => s.radio)
   const { queueOpen, setQueueOpen, details, openDetails } = useMusicUi()
   const open = (): void => {
@@ -281,11 +288,11 @@ function DesktopBar({ song }: { song: Song }): React.JSX.Element {
       animate={{ y: 0, opacity: 1 }}
       exit={{ y: 80, opacity: 0 }}
       transition={spring}
-      className="relative z-10 grid h-[70px] shrink-0 grid-cols-[minmax(0,1fr)_minmax(320px,560px)_minmax(0,1fr)] items-center gap-4 border-t border-line bg-[color-mix(in_oklab,var(--panel-solid)_55%,transparent)] px-4"
+      className="glass-strong relative z-10 mx-3 mb-3 grid h-[70px] shrink-0 grid-cols-[minmax(0,1fr)_minmax(320px,560px)_minmax(0,1fr)] items-center gap-4 rounded-[20px] px-3 shadow-[0_18px_40px_-18px_rgb(0_0_0/0.9),inset_0_1px_0_rgb(255_255_255/0.06)]"
     >
       <div className="flex min-w-0 items-center gap-3">
         <button onClick={open} className="shrink-0" aria-label="Open song">
-          <SongArt song={song} className="size-11 rounded-lg ring-1 ring-line" />
+          <SongArt song={song} className="size-11 rounded-xl shadow-[0_8px_20px_-10px_rgb(0_0_0/0.9)] ring-1 ring-white/10" />
         </button>
         <div className="min-w-0">
           <button onClick={open} className="block max-w-full truncate text-left text-[13px] font-semibold tracking-tight hover:underline">
@@ -326,7 +333,7 @@ function DesktopBar({ song }: { song: Song }): React.JSX.Element {
           side="top"
           align="end"
           trigger={
-            <button aria-label="Share" title="Share" className="grid size-8 shrink-0 place-items-center rounded-full text-fg-2 transition-colors hover:bg-white/[0.06] hover:text-fg data-[state=open]:bg-white/[0.08] data-[state=open]:text-fg max-xl:hidden">
+            <button aria-label="Share" title="Share" className="clay-ghost grid size-8 shrink-0 place-items-center rounded-full text-fg-2 hover:text-fg data-[state=open]:text-fg max-xl:hidden">
               <Share2 className="size-4" />
             </button>
           }
@@ -335,7 +342,7 @@ function DesktopBar({ song }: { song: Song }): React.JSX.Element {
           song={song}
           side="top"
           trigger={
-            <button aria-label="More" title="More" className="grid size-8 shrink-0 place-items-center rounded-full text-fg-2 transition-colors hover:bg-white/[0.06] hover:text-fg data-[state=open]:bg-white/[0.08] data-[state=open]:text-fg">
+            <button aria-label="More" title="More" className="clay-ghost grid size-8 shrink-0 place-items-center rounded-full text-fg-2 hover:text-fg data-[state=open]:text-fg">
               <MoreVertical className="size-4" />
             </button>
           }
@@ -357,7 +364,7 @@ function MiniProgress(): React.JSX.Element {
     if (bar.current) bar.current.style.transform = `scaleX(${dd ? Math.min(1, t / dd) : 0})`
   })
   return (
-    <div className="absolute inset-x-3 top-0 h-[2px] overflow-hidden rounded-full bg-white/10">
+    <div className="absolute inset-x-3 top-0 h-[2px] overflow-hidden rounded-full bg-white/10 [&>div]:shadow-[0_0_8px_var(--glow)]">
       <div ref={bar} className="absolute inset-0 origin-left bg-grad" style={{ transform: 'scaleX(0)' }} />
     </div>
   )
@@ -383,11 +390,11 @@ function MiniPlayer({ song }: { song: Song }): React.JSX.Element {
           <div className="truncate text-[11.5px] text-fg-3">{song.style || '—'}</div>
         </div>
         <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-          <button onClick={() => void toggleLike(song)} aria-label="Like" className={cn('grid size-10 place-items-center rounded-full', song.liked ? 'text-accent' : 'text-fg-2')}>
+          <button onClick={() => void toggleLike(song)} aria-label="Like" data-on={song.liked ? 'true' : undefined} className={cn('clay-ghost grid size-10 place-items-center rounded-full', song.liked ? 'glow-accent' : 'text-fg-2')}>
             <ThumbsUp className={cn('size-4.5', song.liked && 'fill-current')} />
           </button>
           <PlayButton className="size-10" />
-          <button onClick={next} aria-label="Next" className="grid size-10 place-items-center rounded-full text-fg-2">
+          <button onClick={next} aria-label="Next" className="clay-ghost grid size-10 place-items-center rounded-full text-fg-2">
             <SkipForward className="size-4.5 fill-current" />
           </button>
         </div>
@@ -408,21 +415,21 @@ function NowPlayingSheet({ song }: { song: Song }): React.JSX.Element {
     <Dialog open={nowPlaying} onOpenChange={(o) => !o && close()} hideClose className="max-h-[96vh]">
       <div className="flex flex-col gap-5 px-5 pt-2 pb-6">
         <div className="flex items-center justify-between">
-          <button onClick={close} aria-label="Close" className="grid size-10 place-items-center rounded-full text-fg-2">
+          <button onClick={close} aria-label="Close" className="clay-ghost grid size-10 place-items-center rounded-full text-fg-2">
             <ChevronDown className="size-5" />
           </button>
           <span className="label-caps">Now playing</span>
           <SongMenu
             song={song}
             trigger={
-              <button aria-label="More" className="grid size-10 place-items-center rounded-full text-fg-2">
+              <button aria-label="More" className="clay-ghost grid size-10 place-items-center rounded-full text-fg-2">
                 <MoreHorizontal className="size-5" />
               </button>
             }
           />
         </div>
         <motion.div initial={{ scale: 0.94, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ duration: 0.45, ease }} className="mx-auto w-full max-w-[340px]">
-          <SongArt song={song} title className="@container aspect-square w-full rounded-3xl shadow-[0_30px_60px_-20px_rgb(0_0_0/0.8)] ring-1 ring-line" />
+          <SongArt song={song} title className="@container aspect-square w-full rounded-3xl shadow-[0_30px_60px_-20px_rgb(0_0_0/0.8)] ring-1 ring-white/10" />
         </motion.div>
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
@@ -437,10 +444,10 @@ function NowPlayingSheet({ song }: { song: Song }): React.JSX.Element {
             </button>
             <div className="truncate text-[12.5px] text-fg-3">{song.style || '—'}</div>
           </div>
-          <button onClick={() => void toggleLike(song)} aria-label="Like" className={cn('grid size-10 place-items-center rounded-full bg-white/[0.06]', song.liked ? 'text-accent' : 'text-fg-2')}>
+          <button onClick={() => void toggleLike(song)} aria-label="Like" data-on={song.liked ? 'true' : undefined} className={cn('clay-btn grid size-10 place-items-center rounded-full', song.liked ? 'glow-accent' : 'text-fg-2')}>
             <ThumbsUp className={cn('size-4.5', song.liked && 'fill-current')} />
           </button>
-          <button onClick={() => void toggleDislike(song)} aria-label="Dislike" className={cn('grid size-10 place-items-center rounded-full bg-white/[0.06]', song.disliked ? 'text-fg' : 'text-fg-2')}>
+          <button onClick={() => void toggleDislike(song)} aria-label="Dislike" data-on={song.disliked ? 'true' : undefined} className={cn('clay-btn grid size-10 place-items-center rounded-full', song.disliked ? 'glow-accent' : 'text-fg-2')}>
             <ThumbsDown className={cn('size-4.5', song.disliked && 'fill-current')} />
           </button>
         </div>

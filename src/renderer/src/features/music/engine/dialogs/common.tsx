@@ -151,7 +151,7 @@ export function CountChoice({ value, onChange }: { value: number; onChange: (n: 
     <div className="flex items-center gap-1 text-[11.5px] text-fg-3">
       Takes
       {[1, 2, 3].map((n) => (
-        <button key={n} onClick={() => onChange(n)} className={`grid size-6.5 place-items-center rounded-md font-semibold transition-colors ${value === n ? 'bg-white/[0.1] text-fg' : 'hover:text-fg-2'}`}>
+        <button key={n} onClick={() => onChange(n)} className={`grid size-6.5 place-items-center rounded-md font-semibold transition-colors ${value === n ? 'clay glow-accent' : 'hover:text-fg-2'}`}>
           {n}
         </button>
       ))}

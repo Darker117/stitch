@@ -80,7 +80,7 @@ function ArtworkTile({ song, offline }: { song: Song; offline: boolean }): React
   const st = songActionState('cover-art', song)
   return (
     <motion.div variants={rise} whileHover="hover" className="group flex min-w-0 flex-col gap-1.5">
-      <div className="relative overflow-hidden rounded-xl ring-1 ring-line">
+      <div className="relative overflow-hidden rounded-xl shadow-[0_14px_30px_-16px_rgb(0_0_0/0.9)] ring-1 ring-white/10">
         <motion.div variants={{ hover: { scale: 1.04 } }} transition={{ duration: 0.6 }}>
           <SongArt song={song} title className="@container aspect-square w-full" />
         </motion.div>

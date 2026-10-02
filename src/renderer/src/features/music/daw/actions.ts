@@ -351,6 +351,28 @@ export async function placeAsset(assetId: ID, opts: { trackId?: ID; time?: numbe
   })
 }
 
+/** A whole split dropped from the song lists (a stack of stems): each part on its own new track at `time`, one undo step. */
+export async function placeStems(json: string, time?: number): Promise<void> {
+  let parts: { assetId: ID; label: string; title?: string; songId?: ID }[]
+  try {
+    parts = JSON.parse(json)
+  } catch {
+    return
+  }
+  const s = st()
+  if (!s.project || !Array.isArray(parts) || !parts.length) return
+  const start = time ?? s.transport.time
+  await oneStep(async () => {
+    let last: { trackId: ID; clipId?: ID } | undefined
+    for (const [i, part] of parts.entries()) {
+      const trackId = st().addTrack({ kind: 'audio', name: part.label, color: colorFor(part.label, i), stemOf: part.songId ? { songId: part.songId, label: part.label } : undefined })
+      const clipId = await st().addClip(trackId, { assetId: part.assetId, start, name: part.title ? `${part.title} (${part.label})` : part.label })
+      last = { trackId, clipId }
+    }
+    if (last) st().select({ trackId: last.trackId, clipIds: last.clipId ? [last.clipId] : [] })
+  })
+}
+
 export async function placeSong(songId: ID, opts: { trackId?: ID; time?: number } = {}): Promise<void> {
   await loadCollection('songs')
   const song = db.get('songs', songId)

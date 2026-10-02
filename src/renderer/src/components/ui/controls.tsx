@@ -11,33 +11,36 @@ import { LiquidPill, LiquidUnderline, useLiquidEdges } from './liquid'
 const HANDLE = { duration: 0.3, ease: [0.175, 0.885, 0.32, 1.15] as const }
 
 /** Milled track; the clay handle slides across and lights up as a glowing accent orb. */
+/**
+ * On / off switch (the user's Uiverse "happy-warthog" reference): the knob — dark clay like the buttons, so it follows the
+ * button opacity (`--clay-alpha`) — is a pill as wide as the track, half of it
+ * showing; pressing slides it to the middle so it fills the track, and letting go lands it on the other side. The
+ * knob fills the track's height (no ring), so only the uncovered half shows the track: a milled well, or while on the logo's
+ * holographic foil in the theme's accents (`.holo-foil`) with their glow.
+ */
 export function Switch({ checked, onChange, disabled, size = 'md' }: { checked: boolean; onChange: (v: boolean) => void; disabled?: boolean; size?: 'sm' | 'md' }): React.JSX.Element {
-  const w = size === 'md' ? 38 : 30
-  const h = size === 'md' ? 22 : 18
-  const k = h - 6
+  const w = size === 'md' ? 44 : 34
+  const h = size === 'md' ? 24 : 19
+  const off = w / 2
   return (
     <RSw.Root
       checked={checked}
       onCheckedChange={onChange}
       disabled={disabled}
       className={cn(
-        'milled relative shrink-0 rounded-full transition-[background-color] duration-300 disabled:opacity-40',
-        checked && 'bg-[color-mix(in_oklab,var(--accent)_13%,var(--milled))]'
+        'group relative flex shrink-0 items-center overflow-hidden rounded-full transition-[background-color,background-image,box-shadow] duration-300 disabled:opacity-40',
+        checked
+          ? 'holo-foil shadow-[inset_0_0_8px_rgb(0_0_0/0.3),0_0_14px_-3px_var(--glow),0_0_4px_-1px_var(--glow)]'
+          : 'bg-[var(--milled)] shadow-[inset_0_0_10px_rgb(0_0_0/0.45),inset_0_1px_2px_rgb(0_0_0/0.35),0_1px_0_rgb(255_255_255/0.05)]'
       )}
-      style={{ width: w, height: h }}
+      style={{ width: w, height: h, ['--sw-off' as string]: `${off}px` }}
     >
-      <RSw.Thumb asChild>
-        <motion.span className="absolute top-[3px] left-[3px] block rounded-full" style={{ width: k, height: k }} initial={false} animate={{ x: checked ? w - k - 6 : 0 }} transition={HANDLE}>
-          {/* the handle is a notch lighter than other clay so it reads on the dark well */}
-          <span className="clay absolute inset-0 rounded-full bg-[image:linear-gradient(145deg,color-mix(in_oklab,var(--clay-top),white_9%),var(--clay-top))]" />
-          <motion.span
-            className="absolute inset-0 rounded-full bg-[image:var(--orb)] shadow-[0_0_10px_var(--glow),0_0_3px_var(--glow)]"
-            initial={false}
-            animate={{ opacity: checked ? 1 : 0, scale: checked ? 1 : 0.55 }}
-            transition={HANDLE}
-          />
-        </motion.span>
-      </RSw.Thumb>
+      <RSw.Thumb
+        className={cn(
+          'clay block size-full rounded-full transition-transform duration-300 ease-[ease] group-active:[transform:translateX(0)]',
+          checked ? '[transform:translateX(var(--sw-off))]' : '[transform:translateX(calc(var(--sw-off)*-1))]'
+        )}
+      />
     </RSw.Root>
   )
 }

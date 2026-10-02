@@ -69,7 +69,7 @@ export function ExtendDialog({ open, song, onClose, at }: ActionDialogProps): Re
           <LyricsField value={lyrics} onChange={setLyrics} song={song} mode="continue" label="Lyrics for the new part" placeholder={'[Verse 3]\n…\n\nLeave empty for an instrumental part'} minRows={7} />
           <div className="flex flex-col gap-3">
             <StyleField value={style} onChange={setStyle} />
-            <div className="flex flex-col gap-2 rounded-xl border border-line bg-black/15 p-3">
+            <div className="flex flex-col gap-2 milled rounded-xl p-3">
               <div className="flex items-center justify-between">
                 <span className="text-[12.5px] font-medium">New part</span>
                 <Choice size="sm" value={length === undefined ? 'auto' : 'custom'} onChange={(v) => setLength(v === 'custom' ? 30 : undefined)} options={[{ value: 'custom', label: 'Custom' }, { value: 'auto', label: 'Auto' }]} />

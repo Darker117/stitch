@@ -5,7 +5,7 @@ import { dayKey, dayLabel, songType } from './song-utils'
 
 export function matchesSearch(s: Song, q: string): boolean {
   if (!q) return true
-  const hay = `${s.title}\n${s.style}\n${s.lyrics ?? ''}\n${s.description ?? ''}`.toLowerCase()
+  const hay = `${s.title}\n${s.style}\n${s.lyrics ?? ''}\n${s.description ?? ''}${s.kind === 'stem' ? '\nstem stems' : ''}`.toLowerCase()
   return q
     .toLowerCase()
     .split(/\s+/)
@@ -56,16 +56,28 @@ export interface SongGroup {
 
 /** Day headers for date sorts ("Tuesday, Apr 21"); pinned songs get their own group on top. */
 export function groupSongs(list: Song[], sort: SortKey): SongGroup[] {
+  return groupBy(list, (s) => s, sort).map((g) => ({ key: g.key, label: g.label, songs: g.items }))
+}
+
+export interface Grouped<T> {
+  key: string
+  label?: string
+  items: T[]
+}
+
+/** `groupSongs` for anything that stands for a song (a stack of stems dates by its first part). */
+export function groupBy<T>(list: T[], songOf: (x: T) => Song, sort: SortKey): Grouped<T>[] {
   const dated = sort === 'newest' || sort === 'oldest' || sort === 'played'
-  if (!dated) return [{ key: 'all', songs: list }]
-  const out: SongGroup[] = []
-  for (const s of list) {
+  if (!dated) return [{ key: 'all', items: list }]
+  const out: Grouped<T>[] = []
+  for (const x of list) {
+    const s = songOf(x)
     const pinned = sort === 'newest' && s.pinned
     const ts = sort === 'played' ? (s.playedAt ?? s.createdAt) : s.createdAt
     const key = pinned ? 'pinned' : dayKey(ts)
     const last = out[out.length - 1]
-    if (last?.key === key) last.songs.push(s)
-    else out.push({ key, label: pinned ? 'Pinned' : dayLabel(ts), songs: [s] })
+    if (last?.key === key) last.items.push(x)
+    else out.push({ key, label: pinned ? 'Pinned' : dayLabel(ts), items: [x] })
   }
   return out
 }

@@ -252,7 +252,7 @@ export function Waveform({ assetId, peaks: given, duration, time, onSeek, height
             <rect x="0" y="0" width={played * n} height="100" />
           </clipPath>
         </defs>
-        <g fill="rgb(255 255 255 / 0.24)">
+        <g style={{ fill: 'color-mix(in oklab, var(--accent) 26%, rgb(255 255 255 / 0.3))' }}>
           {peaks.map((p, i) => (
             <rect key={i} x={i + 0.18} width={0.64} y={50 - p * 46} height={Math.max(1.2, p * 92)} />
           ))}
@@ -289,7 +289,7 @@ export function Waveform({ assetId, peaks: given, duration, time, onSeek, height
             style={{ left: `${(hover / duration) * 100}%` }}
           >
             <div className="absolute inset-y-0 w-px bg-white/35" />
-            <div className="absolute top-0.5 -translate-x-1/2 rounded-md border border-line-strong bg-[color-mix(in_oklab,var(--panel-solid)_92%,transparent)] px-1.5 py-px font-mono text-[10px] text-fg tabular-nums shadow-lg">
+            <div className="glass-strong absolute top-0.5 -translate-x-1/2 rounded-md px-1.5 py-px font-mono text-[10px] text-fg tabular-nums shadow-[var(--shadow-pop)]">
               {fmtTime(hover, true)}
             </div>
           </motion.div>

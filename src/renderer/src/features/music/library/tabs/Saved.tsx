@@ -72,7 +72,7 @@ export function SavedTab({ kind }: { kind: Kind }): React.JSX.Element {
                   initial={{ opacity: 0, y: 14 }}
                   animate={{ opacity: 1, y: 0, transition: { duration: 0.45, ease, delay: Math.min(i, 12) * 0.03 } }}
                   exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.18, ease } }}
-                  className="group relative flex min-w-0 flex-col gap-2 rounded-2xl border border-line bg-white/[0.03] p-4 hairline transition-[border-color,background] duration-300 hover:border-line-strong hover:bg-white/[0.05]"
+                  className="glass rounded-2xl shadow-[0_18px_40px_-28px_rgb(0_0_0/0.8),inset_0_1px_0_rgb(255_255_255/0.06)] group relative flex min-w-0 flex-col gap-2 p-4 transition-[background] duration-300 hover:bg-white/[0.04]"
                 >
                   <div className="flex items-start gap-2">
                     <div className="min-w-0 flex-1">
@@ -82,7 +82,7 @@ export function SavedTab({ kind }: { kind: Kind }): React.JSX.Element {
                     <Menu
                       align="end"
                       trigger={
-                        <button aria-label="More" className="grid size-7 place-items-center rounded-full text-fg-3 transition-colors hover:bg-white/[0.08] hover:text-fg data-[state=open]:bg-white/[0.08]">
+                        <button aria-label="More" className="clay-ghost grid size-7 place-items-center rounded-full text-fg-3 hover:text-fg data-[state=open]:text-fg">
                           <MoreHorizontal className="size-4" />
                         </button>
                       }

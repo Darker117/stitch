@@ -27,9 +27,9 @@ function MusicNav({ view }: { view: MusicView }): React.JSX.Element {
   const navRef = useRef<HTMLElement>(null)
   const edges = useLiquidEdges(navRef, view, 'x', [compact])
   return (
-    <nav ref={navRef} className="relative flex items-center gap-1 max-md:w-full max-md:justify-between">
-      {/* The current view's pill travels like a drop between the tabs (components/ui/liquid). */}
-      <LiquidPill edges={edges} className="bg-white/[0.08]" rim="stroke-line-strong" />
+    <nav ref={navRef} className="milled relative flex items-center gap-1 rounded-full p-1 max-md:w-full max-md:justify-between">
+      {/* The current view's raised clay pill travels like a drop between the tabs (components/ui/liquid). */}
+      <LiquidPill edges={edges} className="clay" lift />
       {NAV.map((n) => {
         const active = n.view === view
         return (
@@ -45,8 +45,8 @@ function MusicNav({ view }: { view: MusicView }): React.JSX.Element {
               else navigate(n.to)
             }}
             className={cn(
-              'relative flex h-8 items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-semibold transition-colors duration-200 max-md:flex-1 max-md:justify-center [&_svg]:size-3.5',
-              active ? 'text-fg' : 'text-fg-3 hover:text-fg-2'
+              'relative flex h-7.5 items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-semibold transition-[color,text-shadow] duration-200 max-md:flex-1 max-md:justify-center max-md:px-2 max-md:[&_svg]:hidden [&_svg]:size-3.5',
+              active ? 'glow-accent' : 'text-fg-3 hover:text-fg-2'
             )}
           >
             <span className="relative flex items-center gap-1.5">

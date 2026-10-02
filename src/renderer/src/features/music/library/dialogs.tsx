@@ -258,7 +258,7 @@ function DeleteForeverDialog({ songIds, onClose }: { songIds?: ID[]; onClose: ()
     >
       <div className="flex flex-col gap-4 p-5">
         <p className="text-[12.5px] text-fg-2">{n === 1 ? 'The song leaves your library and its playlists. This can’t be undone.' : 'They leave your library and playlists. This can’t be undone.'}</p>
-        <label className={cn('flex cursor-default items-start justify-between gap-4 rounded-xl border border-line bg-white/[0.03] p-3')}>
+        <label className={cn('milled flex cursor-default items-start justify-between gap-4 rounded-xl p-3')}>
           <div>
             <div className="text-[12.5px] font-medium">Also delete the audio and artwork files</div>
             <div className="mt-0.5 text-[11.5px] text-fg-3">Otherwise they stay in Assets. Files something else still uses are kept.</div>

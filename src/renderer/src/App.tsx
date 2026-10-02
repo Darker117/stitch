@@ -3,6 +3,7 @@ import { createHashRouter, Outlet, RouterProvider, useLocation, useMatch, useNav
 import { AnimatePresence, motion } from 'motion/react'
 import { Background } from '@/components/shell/background'
 import { JobTray } from '@/components/shell/job-tray'
+import { NowPlayingPopout } from '@/features/music/player/NowPlaying'
 import { AdventureScope } from '@/components/nsfw'
 import { UpdatePrompt } from '@/components/shell/update-prompt'
 import { VoiceFloat } from '@/components/shell/voice-float'
@@ -112,6 +113,7 @@ function Shell(): React.JSX.Element {
         </div>
       </main>
       <JobTray />
+      <NowPlayingPopout />
       <VoiceFloat />
       <UpdatePrompt left={DOCK_GUTTER + 8} />
       <CommandPalette open={palette} onClose={() => setPalette(false)} />
@@ -131,6 +133,7 @@ function Immersive(): React.JSX.Element {
       <AdventureScope id={playing}>
         <JobTray />
       </AdventureScope>
+      <NowPlayingPopout />
       <VoiceFloat />
       <UpdatePrompt />
     </div>

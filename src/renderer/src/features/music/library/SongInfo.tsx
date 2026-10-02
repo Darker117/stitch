@@ -16,6 +16,7 @@ import { Equalizer, SongArt } from './Cover'
 import { songDrag, stemDrag } from './drag'
 import { SongBadges } from './SongRow'
 import { clock, OP_LABEL, playable } from './song-utils'
+import { colorFor } from '../daw/model'
 
 /** A compact song line: cover, title, style; click plays, title opens the song page. */
 export function MiniSong({
@@ -130,15 +131,18 @@ function StemLine({ song, stem }: { song: Song; stem: SongStem }): React.JSX.Ele
   }
   return (
     <div {...stemDrag(song, stem)} className="group flex items-center gap-2.5 rounded-xl p-1.5 transition-colors hover:bg-white/[0.05]">
-      <button onClick={toggle} className={cn('grid size-8 shrink-0 place-items-center rounded-lg transition-colors', on ? 'bg-grad text-white' : 'bg-white/[0.06] text-fg-2 hover:bg-white/[0.1] hover:text-fg')} aria-label={on ? 'Pause' : 'Play'}>
+      <button onClick={toggle} className={cn('grid size-8 shrink-0 place-items-center rounded-lg', on ? 'clay-accent bg-grad text-white' : 'clay-btn text-fg-2 hover:text-fg')} aria-label={on ? 'Pause' : 'Play'}>
         {on ? playing ? <Pause className="size-3.5 fill-current" /> : <Equalizer className="h-3" /> : <Play className="ml-px size-3.5 fill-current" />}
       </button>
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[12.5px] font-medium">{stem.label}</div>
+        <div className="flex min-w-0 items-center gap-1.5 truncate text-[12.5px] font-medium">
+          <span className="size-1.5 shrink-0 rounded-full" style={{ background: colorFor(stem.label), boxShadow: `0 0 6px ${colorFor(stem.label)}` }} />
+          {stem.label}
+        </div>
         {asset?.duration ? <div className="text-[11px] text-fg-3 tabular-nums">{clock(asset.duration)}</div> : null}
       </div>
       {asset && (
-        <button onClick={() => void invoke('sys:showInFolder', asset.path)} title={REVEAL_LABEL} className="grid size-7 place-items-center rounded-lg text-fg-3 opacity-0 transition hover:bg-white/[0.08] hover:text-fg group-hover:opacity-100 max-md:opacity-100">
+        <button onClick={() => void invoke('sys:showInFolder', asset.path)} title={REVEAL_LABEL} className="clay-ghost grid size-7 place-items-center rounded-lg text-fg-3 opacity-0 transition-opacity hover:text-fg group-hover:opacity-100 max-md:opacity-100">
           <RevealIcon className="size-3.5" />
         </button>
       )}
@@ -154,11 +158,11 @@ export function SongStems({ song }: { song: Song }): React.JSX.Element | null {
         {song.stems?.map((s) => <StemLine key={s.assetId} song={song} stem={s} />)}
         {song.midiPath && (
           <div className="group flex items-center gap-2.5 rounded-xl p-1.5 transition-colors hover:bg-white/[0.05]">
-            <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-white/[0.06] text-fg-2">
+            <span className="milled grid size-8 shrink-0 place-items-center rounded-lg text-fg-2">
               <FileMusic className="size-3.5" />
             </span>
             <div className="min-w-0 flex-1 truncate text-[12.5px] font-medium">MIDI · {song.midiPath.split(/[\\/]/).pop()}</div>
-            <button onClick={() => void invoke('sys:showInFolder', song.midiPath!)} title={REVEAL_LABEL} className="grid size-7 place-items-center rounded-lg text-fg-3 transition hover:bg-white/[0.08] hover:text-fg">
+            <button onClick={() => void invoke('sys:showInFolder', song.midiPath!)} title={REVEAL_LABEL} className="clay-ghost grid size-7 place-items-center rounded-lg text-fg-3 hover:text-fg">
               <RevealIcon className="size-3.5" />
             </button>
           </div>

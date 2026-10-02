@@ -3,7 +3,8 @@
 import { useMemo } from 'react'
 import { useNavigate } from 'react-router'
 import { motion, Reorder, useDragControls } from 'motion/react'
-import { ChevronLeft, GripVertical, Heart, ListEnd, ListMusic, MoreHorizontal, Pencil, Play, Shuffle, ThumbsUp, Trash2, X } from 'lucide-react'
+import { ChevronLeft, GripVertical, ListEnd, ListMusic, MoreHorizontal, Pencil, Play, Shuffle, ThumbsUp, Trash2, X } from 'lucide-react'
+import { MeshArt } from '@/components/art'
 import type { ID } from '@shared/types'
 import type { Playlist, Song } from '@shared/music'
 import { cn } from '@/lib/utils'
@@ -53,11 +54,9 @@ export function PlaylistsTab({ openId }: { openId?: string }): React.JSX.Element
       <CardGrid min={190}>
         <NewCard label="New playlist" hint="Collect songs to play together" onClick={() => openLibraryDialog({ kind: 'new-playlist', songIds: [] })} />
         <Card onOpen={() => navigate('/studio/music/library/playlists/liked')}>
-          <div className="relative grid aspect-square w-full place-items-center overflow-hidden bg-grad">
-            <div className="absolute inset-0 bg-[radial-gradient(90%_70%_at_30%_20%,rgb(255_255_255/0.28),transparent)]" />
-            <ThumbsUp className="relative size-12 fill-white/90 text-white/90 drop-shadow-lg" />
+          <MeshArt seed="liked-songs" icon={<ThumbsUp className="fill-white/90" />} className="aspect-square w-full">
             <PlayFab onClick={() => playAll(liked)} disabled={!liked.length} />
-          </div>
+          </MeshArt>
           <CardText title="Liked songs" sub={`${liked.length} ${liked.length === 1 ? 'song' : 'songs'}`} />
         </Card>
         {playlists.map((p) => (
@@ -153,7 +152,7 @@ function DetailHeader({ art, title, sub, songs, actions }: { art: React.ReactNod
         <ChevronLeft className="size-3.5" /> Playlists
       </button>
       <div className="flex items-end gap-5 max-md:gap-3.5">
-        <div className="size-[140px] shrink-0 overflow-hidden rounded-2xl shadow-[0_20px_50px_-20px_rgb(0_0_0/0.8)] ring-1 ring-line max-md:size-[96px]">{art}</div>
+        <div className="size-[140px] shrink-0 overflow-hidden rounded-2xl shadow-[0_20px_50px_-20px_rgb(0_0_0/0.8)] ring-1 ring-white/10 max-md:size-[96px]">{art}</div>
         <div className="flex min-w-0 flex-col gap-1.5 pb-1">
           <span className="label-caps">Playlist</span>
           <h2 className="display truncate text-[30px] max-md:text-[22px]">{title}</h2>
@@ -178,9 +177,7 @@ function LikedDetail({ songs }: { songs: Song[] }): React.JSX.Element {
     <div className="flex min-h-0 flex-1 flex-col">
       <DetailHeader
         art={
-          <div className="grid size-full place-items-center bg-grad">
-            <Heart className="size-10 fill-white/90 text-white/90" />
-          </div>
+          <MeshArt seed="liked-songs" icon={<ThumbsUp className="fill-white/90" />} className="size-full" />
         }
         title="Liked songs"
         sub={[`${songs.length} ${songs.length === 1 ? 'song' : 'songs'}`, totalTime(songs)].filter(Boolean).join(' · ')}
@@ -241,7 +238,7 @@ function PlaylistRow({ song, n, onPlay, onRemove }: { song: Song; n: number; onP
   const playing = useIsPlaying(song.id)
   return (
     <Reorder.Item as="div" value={song.id} dragListener={false} dragControls={controls} transition={springSoft} whileDrag={{ scale: 1.01, boxShadow: '0 18px 40px -18px rgb(0 0 0 / 0.8)' }} className="relative rounded-xl bg-[color-mix(in_oklab,var(--panel-solid)_0%,transparent)]">
-      <div onClick={() => playable(song) && onPlay()} className={cn('group flex items-center gap-3 rounded-xl px-2 py-1.5 transition-colors hover:bg-white/[0.045]', playing && 'bg-white/[0.045]')}>
+      <div onClick={() => playable(song) && onPlay()} className={cn('group flex items-center gap-3 rounded-xl px-2 py-1.5 transition-colors hover:bg-white/[0.035]', playing && 'bg-[color-mix(in_oklab,var(--accent)_6%,transparent)]')}>
         <span onPointerDown={(e) => controls.start(e)} onClick={(e) => e.stopPropagation()} className="grid h-9 w-4 shrink-0 cursor-grab touch-none place-items-center text-fg-3 opacity-0 group-hover:opacity-100 hover:text-fg active:cursor-grabbing max-md:opacity-100" title="Drag to reorder">
           <GripVertical className="size-4" />
         </span>
@@ -259,7 +256,7 @@ function PlaylistRow({ song, n, onPlay, onRemove }: { song: Song; n: number; onP
           <SongMenu
             song={song}
             trigger={
-              <button aria-label="More" className="grid size-8 place-items-center rounded-full text-fg-3 transition-colors hover:bg-white/[0.08] hover:text-fg data-[state=open]:bg-white/[0.08]">
+              <button aria-label="More" className="clay-ghost grid size-8 place-items-center rounded-full text-fg-3 hover:text-fg data-[state=open]:text-fg">
                 <MoreHorizontal className="size-4" />
               </button>
             }

@@ -5,9 +5,10 @@ import { Outlet, useLocation, useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
 import { ArrowDownToLine, ArrowUpFromLine, MessagesSquare, Search } from 'lucide-react'
 import { AnimatedOutlet } from '@/App'
-import { LogoMark, Wordmark } from '@/components/shell/logo'
+import { LogoReveal } from '@/components/shell/logo'
 import { CommandPalette } from '@/components/shell/command'
 import { VoiceFloat } from '@/components/shell/voice-float'
+import { NowPlayingPopout } from '@/features/music/player/NowPlaying'
 import { IconButton } from '@/components/ui/button'
 import { ProgressRing } from '@/components/ui/misc'
 import { cn } from '@/lib/utils'
@@ -38,8 +39,7 @@ function TopBar({ onChats, onSearch, onPc }: { onChats: () => void; onSearch: ()
           <MessagesSquare />
         </IconButton>
         <button onClick={() => navigate('/')} aria-label="Stitch home" className="flex origin-left items-center gap-1.5 rounded-xl px-1 py-1 transition-transform active:scale-95 min-[600px]:scale-[1.15]">
-          <LogoMark size={26} />
-          <Wordmark height={14} className="mt-0.5 text-fg" />
+          <LogoReveal size={26} wordHeight={14} gap={6} />
         </button>
         <div className="flex-1" />
         <IconButton label="Search" variant="secondary" size="lg" className={CAP} onClick={onSearch}>
@@ -140,6 +140,7 @@ export function MobileShell({ onPair }: { onPair: () => void }): React.JSX.Eleme
       <JobDock />
       <TabBar onMore={() => setMore((m) => !m)} moreOpen={more} hidden={detail} toggleRef={toggle} />
       <MoreDock open={more} onClose={closeMore} toggle={toggle} />
+      {!detail && <NowPlayingPopout phone />}
       <VoiceFloat />
       <LinkBanner onPair={onPair} />
       <AppUpdateBanner />

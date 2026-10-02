@@ -17,7 +17,7 @@ import { Dialog, Popover, PopoverClose } from '@/components/ui/overlay'
 import { EmptyState, Spinner } from '@/components/ui/misc'
 import { Switch } from '@/components/ui/controls'
 import { lyricsTyped, useCreateDraft } from './draft'
-import { Card, ToolButton } from './parts'
+import { Card, ToolButton, Well } from './parts'
 import { reworkLyrics, writeLyrics } from '../engine/llm'
 
 export const SECTION_TAGS = ['[Intro]', '[Verse]', '[Pre-Chorus]', '[Chorus]', '[Post-Chorus]', '[Bridge]', '[Hook]', '[Breakdown]', '[Drop]', '[Instrumental Break]', '[Solo]', '[Outro]', '[End]']
@@ -80,7 +80,7 @@ export function LyricsCard({ flash }: { flash?: number }): React.JSX.Element {
           </>
         }
       >
-        <div className={cn('relative transition-opacity duration-300', instrumental && 'opacity-45')}>
+        <Well className={cn('transition-opacity duration-300', instrumental && 'opacity-45')}>
           <Textarea
             ref={area}
             bare
@@ -94,11 +94,11 @@ export function LyricsCard({ flash }: { flash?: number }): React.JSX.Element {
           />
           <AnimatePresence>
             {busy && (
-              <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="shimmer pointer-events-none absolute inset-0 rounded-lg" />
+              <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="shimmer pointer-events-none absolute inset-0 rounded-xl" />
             )}
           </AnimatePresence>
-        </div>
-        <div className="mt-2 flex items-center gap-2">
+        </Well>
+        <div className="mt-2.5 flex items-center gap-2">
           <label className="flex cursor-pointer items-center gap-2 text-[11.5px] font-medium text-fg-2">
             <Switch size="sm" checked={instrumental} onChange={(v) => set({ instrumental: v })} />
             Instrumental
@@ -155,7 +155,7 @@ function WriteLyricsButton({ disabled, big = true }: { disabled?: boolean; big?:
           transition={spring}
           disabled={disabled || busy || !llm}
           className={cn(
-            'relative grid place-items-center rounded-full border border-line-strong bg-white/[0.05] text-fg shadow-[0_0_0_0_transparent] transition-[background,box-shadow] duration-300 hover:bg-white/[0.1] hover:shadow-[0_0_24px_-4px_color-mix(in_oklab,var(--accent)_60%,transparent)] disabled:opacity-40',
+            'clay-btn relative grid place-items-center rounded-full text-fg disabled:opacity-40',
             big ? 'size-10' : 'size-8'
           )}
         >
@@ -304,7 +304,7 @@ export function SavedLyricsPopover(): React.JSX.Element {
       <div className="mt-1.5 max-h-[340px] overflow-y-auto">
         {list.length ? (
           list.map((s) => (
-            <div key={s.id} className="group flex items-start gap-2.5 rounded-xl px-2 py-2 transition-colors hover:bg-white/[0.06]">
+            <div key={s.id} className="group flex items-start gap-2.5 rounded-xl px-2 py-2 transition-colors hover:bg-white/[0.05]">
               <button
                 className="flex min-w-0 flex-1 items-start gap-2.5 text-left"
                 onClick={() => {
@@ -323,7 +323,7 @@ export function SavedLyricsPopover(): React.JSX.Element {
               <button
                 aria-label="Delete"
                 onClick={() => void db.remove('musicSaved', s.id)}
-                className="grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 opacity-0 transition group-hover:opacity-100 hover:bg-white/10 hover:text-danger max-md:opacity-100"
+                className="clay-ghost grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 opacity-0 transition-opacity group-hover:opacity-100 hover:text-danger max-md:opacity-100"
               >
                 <Trash2 className="size-3.5" />
               </button>

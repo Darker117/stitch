@@ -14,6 +14,7 @@ import { ease, rise, spring, stagger } from '@/lib/motion'
 import { db, useCollectionLoaded } from '@/stores/db'
 import { toast, useToasts } from '@/stores/toast'
 import { LogoMark } from '@/components/shell/logo'
+import { Bento, type BentoItem } from '@/components/bento'
 import { AssetPicker } from '@/components/media'
 import { CoverArt, TemplateArt } from './components/art'
 import { CoverProgressLayer, useCanPaint, useCoverActions } from './components/cover'
@@ -72,6 +73,66 @@ function HeroStack({ scenarios }: { scenarios: Scenario[] }): React.JSX.Element 
       ))}
     </div>
   )
+}
+
+/** A story in the hero's bento: its cover (blurred while it's NSFW, as in lists) with its title over a shade. */
+function BentoStory({ type, id, title, sub, coverAssetId, template }: { type: 'adventure' | 'scenario'; id: string; title: string; sub?: string; coverAssetId?: string; template?: string }): React.JSX.Element {
+  const nsfw = useStoryNsfw(type, id)
+  return (
+    <div className="absolute inset-0">
+      <CoverArt coverAssetId={coverAssetId} template={template} title={title} className="absolute inset-0" compact nsfw={nsfw} pill={false} />
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-[linear-gradient(to_top,rgb(0_0_0/0.78),transparent)] px-3 pt-9 pb-2.5">
+        <div className="truncate font-serif text-[14px] font-semibold text-white">{title}</div>
+        {sub && <div className="truncate text-[10.5px] text-white/70 group-data-[size=n]/tile:hidden group-data-[size=s]/tile:hidden">{sub}</div>}
+      </div>
+    </div>
+  )
+}
+
+/** The hero's stories: what's being played first, then scenarios not started yet, then built-in worlds to begin with. */
+function useHeroBento(scenarios: Scenario[], adventures: Adventure[]): BentoItem[] {
+  const navigate = useNavigate()
+  return useMemo(() => {
+    const played = new Set(adventures.map((a) => a.scenarioId))
+    const out: BentoItem[] = [
+      ...[...adventures]
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .slice(0, 8)
+        .map((a) => {
+          const sc = a.scenarioId ? db.get('scenarios', a.scenarioId) : undefined
+          return {
+            key: `a:${a.id}`,
+            label: a.title,
+            onOpen: () => navigate(`/play/${a.id}`),
+            content: <BentoStory type="adventure" id={a.id} title={a.title} sub={`Continue · ${timeAgo(a.updatedAt)}`} coverAssetId={a.coverAssetId ?? sc?.coverAssetId} template={sc?.template} />
+          }
+        }),
+      ...scenarios
+        .filter((sc) => !played.has(sc.id))
+        .slice(0, 8)
+        .map((sc) => ({ key: `s:${sc.id}`, label: sc.title, onOpen: () => navigate(`/stories/scenario/${sc.id}`), content: <BentoStory type="scenario" id={sc.id} title={sc.title} sub="Scenario" coverAssetId={sc.coverAssetId} template={sc.template} /> }))
+    ]
+    if (out.length < 6) {
+      for (const t of TEMPLATES.filter((x) => x.seed)) {
+        if (out.length >= 9) break
+        out.push({
+          key: `t:${t.id}`,
+          label: `New ${t.name} story`,
+          onOpen: () => navigate('/stories/new'),
+          content: (
+            <div className="absolute inset-0">
+              <TemplateArt template={t.id} className="absolute inset-0" compact />
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-[linear-gradient(to_top,rgb(0_0_0/0.75),transparent)] px-3 pt-9 pb-2.5">
+                <div className="truncate font-serif text-[14px] font-semibold text-white">{t.name}</div>
+                <div className="truncate text-[10.5px] text-white/70 group-data-[size=n]/tile:hidden group-data-[size=s]/tile:hidden">{t.blurb}</div>
+              </div>
+            </div>
+          )
+        })
+      }
+    }
+    return out
+  }, [scenarios, adventures, navigate])
 }
 
 /** The fan's side cards are half under the front one: they blur without a pill (the front card, lists and the eye show them). */
@@ -318,6 +379,7 @@ export function StoriesHome(): React.JSX.Element {
   // Phones: people coming back see their stories first; the big hero is for an empty library.
   const compact = useCompact()
   const showHero = !compact || (loaded && !scenarios.length && !adventures.length)
+  const hero = useHeroBento(scenarios, adventures)
 
   const importBackup = async (): Promise<void> => {
     const s = await importScenarioBackup()
@@ -390,12 +452,17 @@ export function StoriesHome(): React.JSX.Element {
               <NsfwToggle size="lg" variant="glass" className="size-11 rounded-xl max-md:hidden" />
             </motion.div>
           </motion.div>
-          {/* Phones: the fan sits above the headline, scaled down so it never covers the text. */}
-          <div className="relative h-[290px] max-md:order-first max-md:-mx-5 max-md:h-[196px]">
-            <div className="absolute inset-0 max-md:scale-[0.6]">
-              <HeroStack scenarios={scenarios} />
+          {/* Your stories in a bento that moves on its own (components/bento): drag tiles about, click one to open it.
+              Phones keep the fan above the headline, scaled down so it never covers the text. */}
+          {compact ? (
+            <div className="relative h-[196px] max-md:order-first max-md:-mx-5">
+              <div className="absolute inset-0 scale-[0.6]">
+                <HeroStack scenarios={scenarios} />
+              </div>
             </div>
-          </div>
+          ) : (
+            <Bento label="Your stories" items={hero} className="h-[290px]" />
+          )}
         </div>
       </div>
       )}

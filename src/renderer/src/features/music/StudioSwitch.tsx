@@ -19,11 +19,11 @@ export function StudioSwitch({ value, className }: { value: 'video' | 'music'; c
   return (
     <LiquidGroup
       active={value}
-      surface="bg-grad"
+      surface="clay-accent bg-grad"
       lift="drop-shadow-[0_5px_9px_color-mix(in_oklab,var(--accent)_45%,transparent)]"
       role="tablist"
       aria-label="Studio"
-      className={cn('inline-flex shrink-0 items-center gap-0.5 rounded-full border border-line bg-white/[0.035] p-[3px] font-sans tracking-normal', className)}
+      className={cn('milled inline-flex shrink-0 items-center gap-0.5 rounded-full p-1 font-sans tracking-normal', className)}
     >
       {items.map((it) => {
         const active = it.value === value

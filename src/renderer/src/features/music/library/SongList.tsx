@@ -1,7 +1,8 @@
 // The song list every music view shares (Create's workspace, Library → Songs, History, Trash, playlists):
 // search, Filters (n), sort, List / Grid, Liked / Public / Uploads, pages of 20 with day headers,
 // multi-select with a bulk bar, and audio files dropped on it become uploads.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
 import {
   ArrowDownWideNarrow,
@@ -29,6 +30,7 @@ import { cn } from '@/lib/utils'
 import { ease, spring, springSnappy } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
 import { DropZone } from '@/components/media'
+import { useCollection } from '@/stores/db'
 import { Button, Chip, IconButton } from '@/components/ui/button'
 import { Switch } from '@/components/ui/controls'
 import { SearchField } from '@/components/ui/input'
@@ -38,16 +40,18 @@ import { usePlayer } from '../player/store'
 import { playFrom } from './Cover'
 import { openLibraryDialog } from './dialogs'
 import { isSongDrag } from './drag'
-import { applyFilters, groupSongs, sortSongs } from './filters'
+import { applyFilters, groupBy, sortSongs } from './filters'
 import { restoreSongs, songsFromAssets, trashSongs } from './ops'
 import { PlaylistItems, WorkspaceItems } from './SongMenu'
 import { SongCard, SongRow } from './SongRow'
+import { StemStackCard, StemStackHeader, StemStackRow, type StackSelect } from './StemStack'
+import { songStacks, songTiles, tileLead, tileSongs, type SongStack, type SongTile } from './stacks'
 import { NO_FILTERS, SORTS, filterCount, useListPrefs, type SongFilters, type SortKey } from './store'
 import { playable, SONG_TYPES } from './song-utils'
 
 export const PAGE_SIZE = 20
 
-/** Toolbar pill (Suno's rounded buttons, Stitch's glass). */
+/** Toolbar pill: a round clay button; `active` latches it (pressed in, label lit). */
 export function Pill({
   active,
   icon,
@@ -62,11 +66,11 @@ export function Pill({
   return (
     <button
       {...rest}
+      data-on={active ? 'true' : undefined}
+      aria-pressed={active}
       className={cn(
-        'inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-[12.5px] font-medium whitespace-nowrap transition-[background,border-color,color] duration-200 [&_svg]:size-3.5',
-        active
-          ? 'border-[color-mix(in_oklab,var(--accent)_45%,transparent)] bg-[color-mix(in_oklab,var(--accent)_16%,transparent)] text-fg'
-          : 'border-line bg-white/[0.035] text-fg-2 hover:border-line-strong hover:bg-white/[0.07] hover:text-fg data-[state=open]:border-line-strong data-[state=open]:bg-white/[0.07] data-[state=open]:text-fg',
+        'clay-btn inline-flex h-8.5 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium whitespace-nowrap [&_svg]:size-3.5',
+        active ? 'glow-accent' : 'text-fg-2 hover:text-fg data-[state=open]:text-fg',
         className
       )}
     >
@@ -121,25 +125,44 @@ export function SongList({
   const [page, setPage] = useState(0)
   const [selected, setSelected] = useState<Set<ID>>(new Set())
   const [selectMode, setSelectMode] = useState(false)
+  const [params, setParams] = useSearchParams()
+  const openKey = params.get('stack')
+  const allSongs = useCollection('songs')
+  const byId = useMemo(() => new Map(allSongs.map((s) => [s.id, s])), [allSongs])
+  const songById = useCallback((id: ID) => byId.get(id), [byId])
   const anchor = useRef<ID | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const sort = lockedSort ?? prefs.sort
   const filters = prefs.filters
   const view = compact && prefs.view === 'grid' ? 'grid' : prefs.view
 
-  const visible = useMemo(() => {
-    const base = trashed ? songs.filter((s) => s.trashedAt) : songs.filter((s) => !s.trashedAt)
-    return sortSongs(applyFilters(base, filters, query.trim()), sort)
-  }, [songs, trashed, filters, query, sort])
+  const base = useMemo(() => (trashed ? songs.filter((s) => s.trashedAt) : songs.filter((s) => !s.trashedAt)), [songs, trashed])
+  const filtered = useMemo(() => sortSongs(applyFilters(base, filters, query.trim()), sort), [base, filters, query, sort])
 
-  const pages = Math.max(1, Math.ceil(visible.length / PAGE_SIZE))
+  // A split's stems stack up (the Assets page's stacks); `?stack=` opens one in place of the list.
+  const openStack: SongStack | undefined = useMemo(() => (openKey ? songStacks(base, songById).get(openKey) : undefined), [openKey, base, songById])
+  const visible = useMemo(() => (openStack ? filtered.filter((s) => openStack.items.some((x) => x.id === s.id)) : filtered), [filtered, openStack])
+  const tiles: SongTile[] = useMemo(() => (openStack ? visible.map((s) => ({ key: s.id, song: s })) : songTiles(visible, songById).tiles), [visible, openStack, songById])
+  const setOpen = (key: string | null): void => {
+    const next = new URLSearchParams(params)
+    if (key) next.set('stack', key)
+    else next.delete('stack')
+    setParams(next)
+  }
+  // The stack's parts all left (trashed, restored, moved): back to the list.
+  useEffect(() => {
+    if (openKey && !openStack) setOpen(null)
+  }, [openKey, openStack])
+
+  const pages = openStack ? 1 : Math.max(1, Math.ceil(tiles.length / PAGE_SIZE))
   const current = Math.min(page, pages - 1)
-  const pageSongs = useMemo(() => visible.slice(current * PAGE_SIZE, current * PAGE_SIZE + PAGE_SIZE), [visible, current])
-  const groups = useMemo(() => groupSongs(pageSongs, sort), [pageSongs, sort])
-  const ids = useMemo(() => visible.filter(playable).map((s) => s.id), [visible])
+  const pageTiles = useMemo(() => (openStack ? tiles : tiles.slice(current * PAGE_SIZE, current * PAGE_SIZE + PAGE_SIZE)), [tiles, current, openStack])
+  const pageSongs = useMemo(() => pageTiles.flatMap(tileSongs), [pageTiles])
+  const groups = useMemo(() => (openStack ? [{ key: 'stack', label: undefined, items: pageTiles }] : groupBy(pageTiles, tileLead, sort)), [pageTiles, sort, openStack])
+  const ids = useMemo(() => tiles.flatMap(tileSongs).filter(playable).map((s) => s.id), [tiles])
 
   // Back to page 1 when what's shown changes; drop selections that left the list.
-  useEffect(() => setPage(0), [query, filters, sort, listKey])
+  useEffect(() => setPage(0), [query, filters, sort, listKey, openKey])
   useEffect(() => {
     scroller.current?.scrollTo({ top: 0, behavior: 'smooth' })
   }, [current])
@@ -185,6 +208,23 @@ export function SongList({
     })
   }
 
+  /** A stack's checkbox picks or drops all of its parts. */
+  const toggleStack = (stack: SongStack): void => {
+    setSelected((sel) => {
+      const next = new Set(sel)
+      const all = stack.items.every((s) => sel.has(s.id))
+      for (const s of stack.items) {
+        if (all) next.delete(s.id)
+        else next.add(s.id)
+      }
+      return next
+    })
+  }
+  const stackState = (stack: SongStack): StackSelect => {
+    const n = stack.items.filter((s) => selected.has(s.id)).length
+    return n === 0 ? 'none' : n === stack.items.length ? 'all' : 'some'
+  }
+
   const setFilters = (patch: Partial<SongFilters>): void => setPrefs({ filters: { ...filters, ...patch } })
   const nFilters = filterCount(filters)
   const hasAny = songs.some((s) => (trashed ? s.trashedAt : !s.trashedAt))
@@ -212,25 +252,30 @@ export function SongList({
         />
       ) : (
         <motion.div key={`${current}-${view}`} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.26, ease }}>
+          {openStack && <StemStackHeader stack={openStack} trashed={trashed} onBack={() => setOpen(null)} />}
           {groups.map((g) => (
             <section key={g.key} className="mb-2">
               {g.label && (
-                <h3 className="sticky top-0 z-[1] -mx-1 bg-gradient-to-b from-[var(--panel-solid)] from-60% to-transparent px-1 pt-3 pb-2 text-[12.5px] font-semibold tracking-tight text-fg-2 [html[data-bg=media]_&]:from-[color-mix(in_oklab,var(--panel-solid)_80%,transparent)]">
+                <h3 className="label-caps sticky top-0 z-[1] -mx-1 bg-gradient-to-b from-[var(--panel-solid)] from-60% to-transparent px-1 pt-3.5 pb-2 [html[data-bg=media]_&]:from-[color-mix(in_oklab,var(--panel-solid)_80%,transparent)]">
                   {g.label}
                 </h3>
               )}
               {view === 'grid' ? (
                 <div className="grid grid-cols-[repeat(auto-fill,minmax(168px,1fr))] gap-2 max-md:grid-cols-2">
-                  {g.songs.map((s) => (
-                    <SongCard key={s.id} song={s} onPlay={() => playFrom(ids, s.id)} selecting={selecting} selected={selected.has(s.id)} onSelect={(e) => toggle(s.id, e)} trashed={trashed} />
-                  ))}
+                  {g.items.map((t) =>
+                    t.stack ? (
+                      <StemStackCard key={t.key} stack={t.stack} state={stackState(t.stack)} selecting={selecting} onSelect={() => toggleStack(t.stack)} onOpen={() => setOpen(t.stack.key)} trashed={trashed} workspaceId={workspaceId} />
+                    ) : (
+                      <SongCard key={t.key} song={t.song} onPlay={() => playFrom(ids, t.song.id)} selecting={selecting} selected={selected.has(t.song.id)} onSelect={(e) => toggle(t.song.id, e)} trashed={trashed} />
+                    )
+                  )}
                 </div>
               ) : (
                 <div className="flex flex-col">
                   <AnimatePresence initial={false}>
-                    {g.songs.map((s) => (
+                    {g.items.map((t) => (
                       <motion.div
-                        key={s.id}
+                        key={t.key}
                         layout="position"
                         initial={{ opacity: 0, y: -8 }}
                         animate={{ opacity: 1, y: 0 }}
@@ -241,7 +286,11 @@ export function SongList({
                         }}
                         transition={spring}
                       >
-                        <SongRow song={s} onPlay={() => playFrom(ids, s.id)} selecting={selecting} selected={selected.has(s.id)} onSelect={(e) => toggle(s.id, e)} trashed={trashed} meta={meta?.(s)} />
+                        {t.stack ? (
+                          <StemStackRow stack={t.stack} state={stackState(t.stack)} selecting={selecting} onSelect={() => toggleStack(t.stack)} onOpen={() => setOpen(t.stack.key)} trashed={trashed} workspaceId={workspaceId} />
+                        ) : (
+                          <SongRow song={t.song} onPlay={() => playFrom(ids, t.song.id)} selecting={selecting} selected={selected.has(t.song.id)} onSelect={(e) => toggle(t.song.id, e)} trashed={trashed} meta={meta?.(t.song)} />
+                        )}
                       </motion.div>
                     ))}
                   </AnimatePresence>
@@ -249,7 +298,7 @@ export function SongList({
               )}
             </section>
           ))}
-          {pages > 1 && (
+          {pages > 1 && !openStack && (
             <div className="flex justify-center pt-3">
               <Pager page={current} pages={pages} onPage={setPage} />
             </div>
@@ -329,7 +378,7 @@ export function SongList({
               {selecting ? <X /> : <ListChecks />}
             </Pill>
           </Tooltip>
-          {pages > 1 && <Pager page={current} pages={pages} onPage={setPage} />}
+          {pages > 1 && !openStack && <Pager page={current} pages={pages} onPage={setPage} />}
         </div>
       </div>
 
@@ -365,7 +414,7 @@ export function Pager({ page, pages, onPage }: { page: number; pages: number; on
   const go = (p: number): void => onPage(Math.max(0, Math.min(pages - 1, p)))
   return (
     <div className="flex shrink-0 items-center gap-1">
-      <IconButton label="Previous page" size="sm" variant="secondary" className="size-8.5 rounded-full" disabled={page === 0} onClick={() => go(page - 1)}>
+      <IconButton label="Previous page" variant="secondary" className="rounded-full" disabled={page === 0} onClick={() => go(page - 1)}>
         <ChevronLeft className="size-4" />
       </IconButton>
       <Tooltip content={`Page ${page + 1} of ${pages}`}>
@@ -375,10 +424,10 @@ export function Pager({ page, pages, onPage }: { page: number; pages: number; on
           onChange={(e) => setText(e.target.value.replace(/\D/g, ''))}
           onBlur={() => (text ? go(Number(text) - 1) : setText(String(page + 1)))}
           onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
-          className="h-8.5 w-11 rounded-full border border-line bg-white/[0.035] text-center text-[12.5px] font-medium tabular-nums outline-none focus:border-[color-mix(in_oklab,var(--accent)_55%,transparent)]"
+          className="milled-field h-8.5 w-11 rounded-full text-center text-[12.5px] font-medium tabular-nums outline-none"
         />
       </Tooltip>
-      <IconButton label="Next page" size="sm" variant="secondary" className="size-8.5 rounded-full" disabled={page >= pages - 1} onClick={() => go(page + 1)}>
+      <IconButton label="Next page" variant="secondary" className="rounded-full" disabled={page >= pages - 1} onClick={() => go(page + 1)}>
         <ChevronRight className="size-4" />
       </IconButton>
     </div>
@@ -518,7 +567,7 @@ function BulkBar({
           <span className="text-[12.5px] font-medium whitespace-nowrap tabular-nums">{none ? <span className="text-fg-2">Select songs</span> : `${count} selected`}</span>
           <button
             onClick={all ? onNone : count >= pageCount && total > pageCount ? onSelectAll : onSelectPage}
-            className="h-7.5 shrink-0 rounded-lg px-2 text-[12px] font-semibold whitespace-nowrap text-accent transition hover:bg-white/[0.07]"
+            className="clay-ghost h-7.5 shrink-0 rounded-lg px-2 text-[12px] font-semibold whitespace-nowrap text-accent"
           >
             {all ? 'Select none' : count >= pageCount && total > pageCount ? `Select all ${total}` : `Select ${pageCount}`}
           </button>

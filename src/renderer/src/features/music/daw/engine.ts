@@ -15,6 +15,7 @@ import { fxRegistry, instruments } from './fx/registry'
 import { useDaw } from './store'
 import { setStudioSettings, useStudioSettings } from './settings'
 import { audioInput, audioOutput, micStream, onAudioOutput } from '@/lib/audio-devices'
+import { pauseOtherAudio } from '@/components/audio'
 import { barSec, beatSec, chooseTake, clipEnd, overlaps, projectEnd } from './model'
 import { click, clipSource, disposeChain, isSilenced, laneFor, makeChain, midiEvents, peakOf, scheduleAudioClip, scheduleLane, wireFx, type Chain, type NoteEvent, type Pass, type Scheduled } from './graph'
 
@@ -545,6 +546,8 @@ function requestRestart(): void {
 }
 
 function play(from?: number): void {
+  // The library player (and any preview) steps aside while the project plays.
+  pauseOtherAudio()
   const t = from ?? useDaw.getState().transport.time
   if (session) endSession()
   startSession(Math.max(0, t))

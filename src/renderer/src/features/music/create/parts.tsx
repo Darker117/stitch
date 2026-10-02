@@ -1,4 +1,5 @@
-// Building blocks of the Create panel: collapsible cards (Lyrics, Styles, More Options), option rows with an inline
+// Building blocks of the Create panel, in the app's clay look: glass cards (Lyrics, Styles, More Options) whose text sits
+// in milled wells (`Well`), milled option rows with an inline
 // two-way choice (Male / Female, Custom / Auto, Off / On), the tick slider (Weirdness, Style Influence, Variety) and
 // the + Audio / + Voice / + Image bar.
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
@@ -42,7 +43,7 @@ export function Card({
     <motion.section
       layout="position"
       transition={{ duration: 0.3, ease }}
-      className={cn('glow-border rounded-2xl border border-line bg-white/[0.03] transition-colors duration-300 focus-within:bg-white/[0.045]', className)}
+      className={cn('glass rounded-2xl shadow-[0_18px_40px_-28px_rgb(0_0_0/0.8),inset_0_1px_0_rgb(255_255_255/0.06)]', glow && 'glow-border', className)}
       data-active={glow ? 'true' : undefined}
     >
       <div className="flex min-h-11 items-center gap-1 pr-2 pl-1.5">
@@ -64,7 +65,12 @@ export function Card({
   )
 }
 
-/** A small round icon button for card headers and tool rows. */
+/** A recessed well for a card's text (lyrics, styles, a sound's description): lights up while focused. */
+export function Well({ children, className }: { children: ReactNode; className?: string }): React.JSX.Element {
+  return <div className={cn('milled-field relative rounded-xl px-3 py-2.5', className)}>{children}</div>
+}
+
+/** A small round clay icon button for card headers and tool rows (`active` = the lit accent fill). */
 export function ToolButton({
   label,
   onClick,
@@ -92,8 +98,8 @@ export function ToolButton({
         disabled={disabled || busy}
         onClick={onClick}
         className={cn(
-          'relative grid size-8 shrink-0 place-items-center rounded-full text-fg-2 transition-[background,color,box-shadow] duration-200 hover:bg-white/[0.08] hover:text-fg disabled:pointer-events-none disabled:opacity-35 max-md:size-9 [&>svg]:size-3.5',
-          active && 'bg-grad text-white shadow-[0_6px_18px_-6px_color-mix(in_oklab,var(--accent)_75%,transparent)] hover:bg-grad hover:text-white',
+          'relative grid size-8 shrink-0 place-items-center rounded-full disabled:pointer-events-none disabled:opacity-35 max-md:size-9 [&>svg]:size-3.5',
+          active ? 'clay-accent bg-grad text-white' : 'clay-ghost text-fg-2 hover:text-fg',
           busy && 'opacity-100',
           className
         )}
@@ -117,7 +123,7 @@ export function InfoTip({ text }: { text: ReactNode }): React.JSX.Element {
 /** An option row inside More Options: label (+ info) on the left, the control on the right. */
 export function OptionRow({ label, info, children, disabled, reason, className, below }: { label: ReactNode; info?: ReactNode; children?: ReactNode; disabled?: boolean; reason?: string; className?: string; below?: ReactNode }): React.JSX.Element {
   return (
-    <div className={cn('rounded-xl border border-line bg-black/15 transition-opacity', disabled && 'opacity-50', className)}>
+    <div className={cn('milled rounded-xl transition-opacity', disabled && 'opacity-50', className)}>
       <div className="flex min-h-11 items-center gap-3 px-3 py-1.5 max-md:min-h-12">
         <div className="flex min-w-0 shrink-0 items-center gap-1.5 text-[12.5px] font-medium text-fg">
           {label}
@@ -146,7 +152,7 @@ export function Choice<T extends string>({
   size?: 'sm' | 'md'
 }): React.JSX.Element {
   return (
-    <LiquidGroup active={value} round={8} surface="bg-white/[0.1]" rim="stroke-line-strong" deps={[size, options.length]} className="flex items-center gap-0.5">
+    <LiquidGroup active={value} round={8} surface="clay" lift deps={[size, options.length]} className="flex items-center gap-0.5">
       {options.map((o) => {
         const on = value === o.value
         return (
@@ -202,7 +208,7 @@ export function TickSlider({ value, onChange, ticks = 11, format, disabled, labe
         <div className="absolute inset-0 flex items-center justify-between px-[3px]">
           {Array.from({ length: ticks }, (_, i) => {
             const at = (i / (ticks - 1)) * 100
-            return <span key={i} className={cn('h-3.5 w-px rounded-full transition-colors duration-300', at <= value ? 'bg-white/45' : 'bg-white/15')} />
+            return <span key={i} className={cn('h-3.5 w-px rounded-full transition-colors duration-300', at <= value ? 'bg-[color-mix(in_oklab,var(--accent)_70%,white)] shadow-[0_0_4px_var(--glow-soft)]' : 'bg-white/15')} />
           })}
         </div>
         <motion.span
@@ -216,11 +222,11 @@ export function TickSlider({ value, onChange, ticks = 11, format, disabled, labe
   )
 }
 
-/** The joined "+ Audio | + Voice | + Image" bar; items show a check / name when something is attached. */
+/** "+ Audio  + Voice  + Image" as clay tiles; one with something attached is pressed in and lit. */
 export function AddBar({ items }: { items: { key: string; label: string; onClick: () => void; attached?: string; disabled?: boolean; reason?: string }[] }): React.JSX.Element {
   return (
-    <div className="flex items-stretch overflow-hidden rounded-2xl border border-line bg-white/[0.03] hairline">
-      {items.map((it, i) => (
+    <div className="flex items-stretch gap-2">
+      {items.map((it) => (
         <Tooltip key={it.key} content={it.disabled ? it.reason : it.attached ? `${it.label}: ${it.attached}` : undefined}>
           <motion.button
             type="button"
@@ -228,13 +234,13 @@ export function AddBar({ items }: { items: { key: string; label: string; onClick
             transition={spring}
             onClick={it.onClick}
             disabled={it.disabled}
+            data-on={it.attached ? 'true' : undefined}
             className={cn(
-              'group relative flex h-12 min-w-0 flex-1 items-center justify-center gap-1.5 px-2 text-[13px] font-semibold transition-colors duration-200 disabled:opacity-40 max-md:h-12',
-              i > 0 && 'border-l border-line',
-              it.attached ? 'text-fg' : 'text-fg-2 hover:bg-white/[0.05] hover:text-fg'
+              'clay-btn group relative flex h-11 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl px-2 text-[13px] font-semibold disabled:opacity-40 max-md:h-12',
+              it.attached ? 'glow-accent' : 'text-fg-2 hover:text-fg'
             )}
           >
-            {it.attached && <span className="absolute inset-x-3 bottom-0 h-[2px] rounded-full bg-grad" />}
+            {it.attached && <span className="absolute inset-x-5 bottom-1 h-[2px] rounded-full bg-grad shadow-[0_0_8px_var(--glow)]" />}
             <Plus className={cn('size-3.5 shrink-0 transition-transform duration-300', it.attached && 'rotate-45 opacity-0 max-w-0')} />
             <span className="truncate">{it.label}</span>
           </motion.button>
@@ -253,17 +259,17 @@ export function Attachment({ icon, title, detail, onOpen, onRemove, warn, childr
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, y: -4, scale: 0.98 }}
       transition={spring}
-      className={cn('flex items-center gap-2.5 rounded-xl border bg-white/[0.035] p-1.5 pr-1', warn ? 'border-warning/35' : 'border-line')}
+      className={cn('clay flex items-center gap-2.5 rounded-xl p-1.5 pr-1', warn && 'ring-1 ring-warning/40')}
     >
       <button type="button" onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-2.5 text-left">
-        <span className="grid size-9 shrink-0 place-items-center overflow-hidden rounded-lg bg-grad-soft text-fg-2 [&>svg]:size-4">{icon}</span>
+        <span className="milled grid size-9 shrink-0 place-items-center overflow-hidden rounded-lg text-fg-2 [&>svg]:size-4">{icon}</span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-[12.5px] font-medium text-fg">{title}</span>
           {(detail || warn) && <span className={cn('block truncate text-[11px]', warn ? 'text-warning' : 'text-fg-3')}>{warn ?? detail}</span>}
         </span>
       </button>
       {children}
-      <button type="button" aria-label="Remove" onClick={onRemove} className="grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 transition hover:bg-white/10 hover:text-fg max-md:size-9">
+      <button type="button" aria-label="Remove" onClick={onRemove} className="clay-ghost grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:text-fg max-md:size-9">
         <svg viewBox="0 0 24 24" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
           <path d="M6 6l12 12M18 6L6 18" />
         </svg>

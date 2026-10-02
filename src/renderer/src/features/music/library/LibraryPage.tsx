@@ -56,10 +56,8 @@ export function LibraryPage(): React.JSX.Element {
             <button
               onClick={() => go(tab === 'trash' ? 'songs' : 'trash')}
               aria-label="Trash"
-              className={cn(
-                'relative grid size-9 place-items-center rounded-full border transition-colors',
-                tab === 'trash' ? 'border-[color-mix(in_oklab,var(--accent)_45%,transparent)] bg-[color-mix(in_oklab,var(--accent)_16%,transparent)] text-fg' : 'border-line bg-white/[0.035] text-fg-2 hover:bg-white/[0.07] hover:text-fg'
-              )}
+              data-on={tab === 'trash' ? 'true' : undefined}
+              className={cn('clay-btn relative grid size-9 place-items-center rounded-full', tab === 'trash' ? 'glow-accent' : 'text-fg-2 hover:text-fg')}
             >
               <Trash2 className="size-4" />
               {trashCount > 0 && tab !== 'trash' && <span className="absolute -top-0.5 -right-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[9.5px] font-bold text-accent-fg tabular-nums">{trashCount}</span>}

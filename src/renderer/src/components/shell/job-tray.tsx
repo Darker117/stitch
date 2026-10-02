@@ -1,19 +1,23 @@
-// Floating queue of generations with live latent previews.
-import { useEffect, useMemo, useRef, useState } from 'react'
+// The generation queue in the corner: a pop-out card stack (components/shell/card-stack — hover, or a new job, opens
+// it), the whole list behind "View all", or a small pill once the user minimizes it (remembered). Live previews on
+// every card.
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AlertTriangle, ArrowDownToLine, Check, ChevronDown, Copy, Layers, Monitor, X } from 'lucide-react'
+import { AlertTriangle, ArrowDownToLine, Check, ChevronDown, ChevronUp, Copy, Layers, Minus, Monitor, X } from 'lucide-react'
 import type { IncomingTransfer } from '@shared/cluster-models'
 import type { GenJob } from '@shared/types'
-import { errorText, invoke } from '@/lib/api'
-import { cn, formatBytes, formatEta } from '@/lib/utils'
+import { errorText, invoke, thumbUrl } from '@/lib/api'
+import { cn, formatBytes, formatEta, timeAgo } from '@/lib/utils'
 import { useIncoming } from '@/stores/cluster'
-import { ease, spring } from '@/lib/motion'
-import { useCollection } from '@/stores/db'
+import { spring } from '@/lib/motion'
+import { useCollection, useDoc } from '@/stores/db'
 import { isActive, jobStatusText, useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { AssetLightbox, AssetThumb } from '../media'
-import { Button } from '../ui/button'
+import { Button, IconButton } from '../ui/button'
 import { ProgressBar, ProgressRing, Spinner } from '../ui/misc'
+import { CardStack, marqueeWords, stackHeight, StackCardBody, StackLink, WordMarquee, type StackCard } from './card-stack'
+import { POPOUT_GAP, usePopouts } from './popouts'
 
 /**
  * A job waiting for a linked PC that lacks the recipe's files: put them there (copied from this PC,
@@ -134,6 +138,102 @@ function IncomingRow({ t }: { t: IncomingTransfer }): React.JSX.Element {
   )
 }
 
+const TRAY_KEY = 'stitch.jobs.tray'
+/** cards = the pop-out card stack; min = the small pill (the user folded it away); all = the whole list. */
+type TrayMode = 'cards' | 'min' | 'all'
+
+function savedMode(): TrayMode {
+  try {
+    return localStorage.getItem(TRAY_KEY) === 'min' ? 'min' : 'cards'
+  } catch {
+    return 'cards'
+  }
+}
+
+/** The picture a card shows: the render, its live preview, else the recipe's name scrolling by. */
+function JobThumb({ job, name }: { job: GenJob; name: string }): React.JSX.Element {
+  const output = useDoc('assets', job.outputs[0])
+  const src = output && output.kind !== 'audio' ? thumbUrl(output.kind === 'video' ? output.thumbPath : output.path, 120) : job.preview
+  return (
+    <>
+      {src ? <img src={src} alt="" draggable={false} className="size-full object-cover" /> : <WordMarquee words={marqueeWords(name)} />}
+      {job.status === 'error' && (
+        <span className="absolute inset-0 grid place-items-center bg-danger/30 text-white">
+          <AlertTriangle className="size-4" />
+        </span>
+      )}
+    </>
+  )
+}
+
+/** One job as a pop-out card: what it is, what it's doing, its progress. */
+function JobCard({ job }: { job: GenJob }): React.JSX.Element {
+  const recipe = useGen((s) => s.recipes.find((r) => r.id === job.recipeId))
+  const cancel = useGen((s) => s.cancel)
+  const name = job.label ?? recipe?.name ?? 'Generation'
+  const active = isActive(job)
+  const pct = job.progress && job.progress.max ? job.progress.value / job.progress.max : undefined
+  const caption = active
+    ? `${jobStatusText(job)}${job.status === 'running' && pct !== undefined ? ` · ${Math.round(pct * 100)}%` : ''}`
+    : job.status === 'done'
+      ? `${recipe?.name ?? 'Done'} · ${timeAgo(job.finishedAt ?? job.createdAt)}`
+      : job.status === 'error'
+        ? (job.error ?? 'Failed')
+        : 'Canceled'
+  return (
+    <StackCardBody
+      thumb={<JobThumb job={job} name={name} />}
+      caption={<span className={cn(job.status === 'error' && 'text-danger')}>{caption}</span>}
+      title={name}
+      right={
+        active ? (
+          <span className="group/x relative grid size-7 shrink-0 place-items-center">
+            <ProgressRing value={job.status === 'running' ? pct : undefined} size={22} className="transition-opacity group-hover/x:opacity-0" />
+            <button
+              aria-label="Cancel"
+              title="Cancel"
+              onClick={(e) => {
+                e.stopPropagation()
+                void cancel(job.id)
+              }}
+              className="clay-ghost absolute inset-0 grid place-items-center rounded-full text-fg-3 opacity-0 transition-opacity group-hover/x:opacity-100 hover:text-fg"
+            >
+              <X className="size-3.5" />
+            </button>
+          </span>
+        ) : job.status === 'done' ? (
+          <Check className="size-4 shrink-0 text-success" />
+        ) : undefined
+      }
+      bottom={
+        active && job.status === 'running' && pct !== undefined ? (
+          <span className="absolute inset-x-3 bottom-1 h-[2px] overflow-hidden rounded-full bg-white/10">
+            <span className="absolute inset-0 origin-left rounded-full bg-grad shadow-[0_0_8px_var(--glow)] transition-transform duration-500" style={{ transform: `scaleX(${pct})` }} />
+          </span>
+        ) : undefined
+      }
+    />
+  )
+}
+
+/** A model a linked main is putting on this PC, as a card. */
+function IncomingCard({ t }: { t: IncomingTransfer }): React.JSX.Element {
+  const live = incomingActive(t)
+  const pct = t.total ? t.done / t.total : undefined
+  return (
+    <StackCardBody
+      thumb={
+        <span className={cn('grid size-full place-items-center [&>svg]:size-4', t.state === 'error' ? 'bg-danger/20 text-danger' : 'milled text-fg-2')}>
+          {t.state === 'done' ? <Check /> : t.state === 'error' ? <AlertTriangle /> : t.kind === 'copy' ? <Copy /> : <ArrowDownToLine />}
+        </span>
+      }
+      caption={live ? `From ${t.from}${pct !== undefined ? ` · ${Math.round(pct * 100)}%` : ''}` : t.state === 'done' ? `From ${t.from} · done` : (t.error ?? t.state)}
+      title={t.name}
+      right={live ? <ProgressRing value={pct} size={22} /> : undefined}
+    />
+  )
+}
+
 export function JobTray(): React.JSX.Element | null {
   const jobs = useGen((s) => s.jobs)
   // This PC as a node: models linked mains are putting here.
@@ -149,7 +249,19 @@ export function JobTray(): React.JSX.Element | null {
     }
   }, [inActive.map((t) => t.id + t.startedAt).join()])
   const clear = useGen((s) => s.clearFinished)
-  const [open, setOpen] = useState(false)
+  const [mode, setModeState] = useState<TrayMode>(savedMode)
+  const setMode = (m: TrayMode): void => {
+    setModeState(m)
+    if (m !== 'all') {
+      try {
+        localStorage.setItem(TRAY_KEY, m)
+      } catch {
+        /* per-session then */
+      }
+    }
+  }
+  const [hover, setHover] = useState(false)
+  const [peek, setPeek] = useState(false)
   const [lightbox, setLightbox] = useState<string | null>(null)
   const list = useMemo(() => Object.values(jobs).sort((a, b) => b.createdAt - a.createdAt).slice(0, 30), [jobs])
   const active = list.filter(isActive)
@@ -158,45 +270,133 @@ export function JobTray(): React.JSX.Element | null {
   const inTotal = inActive.reduce((n, t) => n + t.total, 0)
   const pct = running?.progress?.max ? running.progress.value / running.progress.max : !active.length && inTotal ? inActive.reduce((n, t) => n + t.done, 0) / inTotal : undefined
 
-  // Pop open briefly when something new starts.
+  // Something new starts: the stack opens for a moment, like a hover.
   const busyCount = active.length + inActive.length
   const lastCount = useRef(busyCount)
   useEffect(() => {
-    if (busyCount > lastCount.current && !open) {
-      setOpen(true)
-      const t = setTimeout(() => setOpen(false), 2600)
+    if (busyCount > lastCount.current && mode === 'cards') {
+      setPeek(true)
+      const t = setTimeout(() => setPeek(false), 2600)
       lastCount.current = busyCount
       return () => clearTimeout(t)
     }
     lastCount.current = busyCount
     return undefined
-  }, [busyCount, open])
+  }, [busyCount, mode])
 
-  if (!active.length && !recent.length && !inActive.length && !inRecent.length) return null
+  // Running first, then what waits, then what came in, then what finished.
+  const cards: StackCard[] = useMemo(() => {
+    const byState = [...active].sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running'))
+    return [
+      ...byState.map((j) => ({ key: j.id, content: <JobCard job={j} /> })),
+      ...inActive.map((t) => ({ key: `in:${t.id}`, content: <IncomingCard t={t} /> })),
+      ...recent.map((j) => ({ key: j.id, content: <JobCard job={j} />, onClick: j.outputs[0] ? () => setLightbox(j.outputs[0]) : undefined })),
+      ...inRecent.map((t) => ({ key: `in:${t.id}`, content: <IncomingCard t={t} /> }))
+    ]
+  }, [active, inActive, recent, inRecent])
+
+  const total = cards.length
+  const open = (hover || peek) && total > 0
+  const MAX = 4
+  const shown = Math.min(total, MAX)
+
+  // The pop-out above (Now Playing) sits on top of whatever this is.
+  const bar = usePopouts((s) => s.bar)
+  const panel = useRef<HTMLElement | null>(null)
+  const setPanel = (el: HTMLElement | null): void => {
+    panel.current = el
+  }
+  useLayoutEffect(() => {
+    if (!total) {
+      usePopouts.setState({ tray: 0 })
+      return
+    }
+    if (mode === 'cards') {
+      usePopouts.setState({ tray: stackHeight(shown, open, true) })
+      return
+    }
+    const el = panel.current
+    if (!el) return
+    const ro = new ResizeObserver(() => usePopouts.setState({ tray: el.offsetHeight }))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [mode, total, shown, open])
+  useEffect(() => () => usePopouts.setState({ tray: 0 }), [])
+
+  if (!total) return null
+
+  const status = !active.length && inActive.length
+    ? `Receiving ${inActive.length === 1 ? 'a model' : `${inActive.length} models`}${pct !== undefined ? ` · ${Math.round(pct * 100)}%` : ''}`
+    : !active.length
+      ? `${recent.length + inRecent.length} finished`
+      : active.every((j) => j.status === 'queued' && j.waiting === 'comfy')
+        ? `${active.length} waiting for ComfyUI`
+        : active.every((j) => j.status === 'queued' && j.waiting === 'models')
+          ? `${active.length} waiting for models`
+          : `${active.length} generating`
 
   return (
     <>
-      <motion.div layout transition={spring} className="glass-strong fixed right-4 bottom-4 z-40 overflow-hidden rounded-2xl shadow-[var(--shadow-pop)]" style={{ width: open ? 360 : 'auto' }}>
-        <button onClick={() => setOpen((o) => !o)} className="flex h-11 w-full items-center gap-2.5 px-3 text-left">
-          {active.length || inActive.length ? <ProgressRing value={pct} size={22} /> : <Layers className="size-4 text-fg-2" />}
-          <span className="text-[12.5px] font-medium whitespace-nowrap">
-            {!active.length && inActive.length
-              ? `Receiving ${inActive.length === 1 ? 'a model' : `${inActive.length} models`}${pct !== undefined ? ` · ${Math.round(pct * 100)}%` : ''}`
-              : !active.length
-              ? `${recent.length + inRecent.length} finished`
-              : active.every((j) => j.status === 'queued' && j.waiting === 'comfy')
-                ? `${active.length} waiting for ComfyUI`
-                : active.every((j) => j.status === 'queued' && j.waiting === 'models')
-                  ? `${active.length} waiting for models`
-                  : `${active.length} generating`}
-          </span>
-          {running?.preview && !open && <img src={running.preview} className="size-7 rounded-md object-cover ring-1 ring-line" />}
-          <ChevronDown className={cn('ml-auto size-3.5 text-fg-3 transition-transform duration-300', !open && 'rotate-180')} />
-        </button>
-        <AnimatePresence initial={false}>
-          {open && (
-            <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.3, ease }}>
-              <div className="max-h-[50vh] overflow-y-auto border-t border-line p-1.5">
+      <motion.div className="fixed right-4 bottom-4 z-40" initial={false} animate={{ y: bar ? -(bar + POPOUT_GAP - 4) : 0 }} transition={spring}>
+        <AnimatePresence mode="popLayout" initial={false}>
+          {mode === 'cards' ? (
+            <motion.div key="cards" initial={{ opacity: 0, y: 12, scale: 0.96 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 10, scale: 0.96 }} transition={spring}>
+              <CardStack
+                label="Generations"
+                cards={cards}
+                max={MAX}
+                open={open}
+                onOpenChange={setHover}
+                badge={busyCount || total}
+                className="w-[300px]"
+                footer={
+                  <>
+                    <StackLink onClick={() => setMode('all')}>View all{total > MAX ? ` ${total}` : ''}</StackLink>
+                    <span className="size-0.5 rounded-full bg-fg-3/60" />
+                    <StackLink onClick={() => setMode('min')}>Minimize</StackLink>
+                  </>
+                }
+              />
+            </motion.div>
+          ) : mode === 'min' ? (
+            <motion.button
+              key="min"
+              ref={setPanel}
+              initial={{ opacity: 0, y: 12, scale: 0.9 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 10, scale: 0.9 }}
+              transition={spring}
+              onClick={() => setMode('cards')}
+              title="Show the queue"
+              className="glass-strong flex h-11 items-center gap-2.5 rounded-2xl px-3 text-left shadow-[var(--shadow-pop)]"
+            >
+              {active.length || inActive.length ? <ProgressRing value={pct} size={22} /> : <Layers className="size-4 text-fg-2" />}
+              <span className="text-[12.5px] font-medium whitespace-nowrap">{status}</span>
+              {running?.preview && <img src={running.preview} className="size-7 rounded-md object-cover ring-1 ring-white/10" />}
+              <ChevronUp className="size-3.5 text-fg-3" />
+            </motion.button>
+          ) : (
+            <motion.div
+              key="all"
+              ref={setPanel}
+              initial={{ opacity: 0, y: 16, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 12, scale: 0.96 }}
+              transition={spring}
+              style={{ transformOrigin: '100% 100%' }}
+              className="glass-strong w-[360px] overflow-hidden rounded-2xl shadow-[var(--shadow-pop)]"
+            >
+              <div className="flex h-11 items-center gap-2.5 border-b border-line pr-1.5 pl-3">
+                {active.length || inActive.length ? <ProgressRing value={pct} size={22} /> : <Layers className="size-4 text-fg-2" />}
+                <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">{status}</span>
+                <IconButton label="Back to the cards" size="sm" onClick={() => setMode('cards')}>
+                  <ChevronDown className="size-4" />
+                </IconButton>
+                <IconButton label="Minimize" size="sm" onClick={() => setMode('min')}>
+                  <Minus className="size-4" />
+                </IconButton>
+              </div>
+              <div className="max-h-[50vh] overflow-y-auto p-1.5">
                 <AnimatePresence initial={false}>
                   {inActive.map((t) => (
                     <IncomingRow key={t.id} t={t} />

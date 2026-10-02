@@ -252,4 +252,4 @@ function ActionDialog({ action, ...p }: { action: SongAction } & React.Component
 }
 
 // Dev: capture scripts open actions (STITCH_DEBUG_JS).
-if (import.meta.env.DEV && typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__musicActions = { run: runSongAction, open: openAction, editor: openEditor, state: songActionState }
+if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__musicActions = { run: runSongAction, open: openAction, editor: openEditor, state: songActionState }

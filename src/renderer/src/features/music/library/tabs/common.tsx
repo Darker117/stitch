@@ -8,7 +8,7 @@ import { cn } from '@/lib/utils'
 import { ease, rise, spring, stagger } from '@/lib/motion'
 import { Menu } from '@/components/ui/overlay'
 import { SongArt } from '../Cover'
-import { coverGradient } from '../song-utils'
+import { MeshArt } from '@/components/art'
 
 export function CardGrid({ children, className, min = 220 }: { children: ReactNode; className?: string; min?: number }): React.JSX.Element {
   return (
@@ -33,12 +33,12 @@ export function NewCard({ label, hint, onClick, className }: { label: string; hi
       transition={spring}
       onClick={onClick}
       className={cn(
-        'group relative flex min-h-[180px] flex-col items-center justify-center gap-2.5 overflow-hidden rounded-2xl border border-dashed border-line-strong bg-white/[0.015] text-fg-3 transition-colors duration-300 hover:border-[color-mix(in_oklab,var(--accent)_45%,transparent)] hover:text-fg max-md:min-h-[140px]',
+        'milled group relative flex min-h-[180px] flex-col items-center justify-center gap-2.5 overflow-hidden rounded-2xl text-fg-3 transition-colors duration-300 hover:text-fg max-md:min-h-[140px]',
         className
       )}
     >
       <div className="absolute inset-0 bg-grad-soft opacity-0 transition-opacity duration-500 group-hover:opacity-100" />
-      <span className="relative grid size-11 place-items-center rounded-2xl bg-grad text-white shadow-[0_10px_30px_-10px_color-mix(in_oklab,var(--accent)_80%,transparent)] transition-transform duration-500 ease-[var(--ease-out)] group-hover:scale-110 group-hover:rotate-90">
+      <span className="clay-accent relative grid size-11 place-items-center rounded-2xl bg-grad text-white transition-transform duration-500 ease-[var(--ease-out)] group-hover:scale-110 group-hover:rotate-90">
         <Plus className="size-5" />
       </span>
       <span className="relative text-[13px] font-semibold">{label}</span>
@@ -57,7 +57,7 @@ export function Card({ children, menu, onOpen, className }: { children: ReactNod
       whileHover="hover"
       onClick={onOpen}
       className={cn(
-        'group relative flex min-w-0 cursor-default flex-col overflow-hidden rounded-2xl border border-line bg-white/[0.03] hairline transition-[border-color,background] duration-300 hover:border-line-strong hover:bg-white/[0.05]',
+        'glass rounded-2xl shadow-[0_18px_40px_-28px_rgb(0_0_0/0.8),inset_0_1px_0_rgb(255_255_255/0.06)] group relative flex min-w-0 cursor-default flex-col overflow-hidden transition-[background,box-shadow] duration-300 hover:bg-white/[0.04] hover:shadow-[0_24px_50px_-26px_rgb(0_0_0/0.9),inset_0_1px_0_rgb(255_255_255/0.08)]',
         className
       )}
     >
@@ -67,7 +67,7 @@ export function Card({ children, menu, onOpen, className }: { children: ReactNod
           <Menu
             align="end"
             trigger={
-              <button className="grid size-7 place-items-center rounded-lg bg-black/55 text-white/90 backdrop-blur-md transition hover:bg-black/75 max-md:size-8" aria-label="Menu">
+              <button className="clay-btn grid size-7 place-items-center rounded-lg text-fg max-md:size-8" aria-label="Menu">
                 <MoreHorizontal className="size-4" />
               </button>
             }
@@ -86,7 +86,7 @@ export function Mosaic({ songs, seed, className, children }: { songs: Song[]; se
   return (
     <div className={cn('relative aspect-square w-full overflow-hidden bg-white/[0.04]', className)}>
       {four.length === 0 ? (
-        <div className="size-full" style={{ background: coverGradient(seed) }} />
+        <MeshArt seed={`cover:${seed}`} className="size-full" />
       ) : four.length < 4 ? (
         <SongArt song={four[0]} className="size-full" />
       ) : (

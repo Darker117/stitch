@@ -59,7 +59,7 @@ export function SpeedDialog({ open, song, onClose }: ActionDialogProps): React.J
             Preview
           </Button>
         </SongHeader>
-        <div className="rounded-2xl border border-line bg-black/15 p-4">
+        <div className="milled rounded-2xl p-4">
           <div className="mb-3 flex items-baseline justify-between">
             <span className="display text-[28px] tabular-nums">{(Math.round(rate * 100) / 100).toFixed(2)}×</span>
             <span className="text-[12px] text-fg-3 tabular-nums">
@@ -127,7 +127,7 @@ export function FadeDialog({ open, song, onClose, kind }: ActionDialogProps & { 
           </Button>
         </SongHeader>
         {song.assetId && (
-          <div className="rounded-xl border border-line bg-white/[0.025] p-2">
+          <div className="milled rounded-xl p-2">
             <Waveform assetId={song.assetId} duration={secs} time={audio.time} onSeek={audio.seek} height={88}>
               <div
                 className={cn('pointer-events-none absolute inset-y-0', inPart ? 'left-0' : 'right-0')}
@@ -190,7 +190,7 @@ export function RemasterDialog({ open, song, onClose }: ActionDialogProps): Reac
       <div className="flex flex-col gap-4 p-5 max-md:p-4">
         <SongHeader song={song} />
         {!anyCan('audioToAudio') && <p className="rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-[12px] text-warning">Remastering needs {modelWith('audioToAudio')?.label} — get it from the model picker in Create.</p>}
-        <div className="rounded-xl border border-line bg-black/15 p-3">
+        <div className="milled rounded-xl p-3">
           <div className="mb-2 flex items-center justify-between text-[12.5px]">
             <span className="font-medium">Stay close to the original</span>
             <span className="font-semibold tabular-nums">{keep}%</span>
