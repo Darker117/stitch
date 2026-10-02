@@ -10,13 +10,28 @@ import { LiquidPill, LiquidUnderline, useLiquidEdges } from './liquid'
 /** The handle's travel: a quick glide with a touch of overshoot (the reference's cubic-bezier). */
 const HANDLE = { duration: 0.3, ease: [0.175, 0.885, 0.32, 1.15] as const }
 
-/** Milled track; the clay handle slides across and lights up as a glowing accent orb. */
+const holes = new Map<string, string>()
+
+/** A switch track's mask: opaque, with a knob-shaped hole in its middle third (slid along with the knob). */
+function holeOf(w: number, h: number): string {
+  const key = `${w}x${h}`
+  let url = holes.get(key)
+  if (!url) {
+    const r = h / 2
+    const d = `M0 0H${w * 3}V${h}H0Z M${w + r} 0H${2 * w - r}A${r} ${r} 0 0 1 ${2 * w - r} ${h}H${w + r}A${r} ${r} 0 0 1 ${w + r} 0Z`
+    url = `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='${w * 3}' height='${h}'><path fill-rule='evenodd' d='${d}'/></svg>`)}")`
+    holes.set(key, url)
+  }
+  return url
+}
+
 /**
- * On / off switch (the user's Uiverse "happy-warthog" reference): the knob — dark clay like the buttons, so it follows the
- * button opacity (`--clay-alpha`) — is a pill as wide as the track, half of it
- * showing; pressing slides it to the middle so it fills the track, and letting go lands it on the other side. The
- * knob fills the track's height (no ring), so only the uncovered half shows the track: a milled well, or while on the logo's
- * holographic foil in the theme's accents (`.holo-foil`) with their glow.
+ * On / off switch (the user's Uiverse "happy-warthog" reference): the knob is a pill as wide as the track with half of
+ * it showing; pressing slides it to the middle so it fills the track, and letting go lands it on the other side. The
+ * knob is dark clay like the buttons and see-through by the same rule (`--clay-alpha`), so the track — a milled well, or
+ * while on the logo's holographic foil (`.holo-foil`) with the accent glow — is painted over it with a knob-shaped hole
+ * that travels with it (`.sw-track`): what shows through the knob is what's behind the switch, never the foil. A
+ * shadow-only twin of the knob on top casts its shadow onto the track.
  */
 export function Switch({ checked, onChange, disabled, size = 'md' }: { checked: boolean; onChange: (v: boolean) => void; disabled?: boolean; size?: 'sm' | 'md' }): React.JSX.Element {
   const w = size === 'md' ? 44 : 34
@@ -28,18 +43,28 @@ export function Switch({ checked, onChange, disabled, size = 'md' }: { checked: 
       onCheckedChange={onChange}
       disabled={disabled}
       className={cn(
-        'group relative flex shrink-0 items-center overflow-hidden rounded-full transition-[background-color,background-image,box-shadow] duration-300 disabled:opacity-40',
+        'group relative flex shrink-0 items-center overflow-hidden rounded-full transition-shadow duration-300 active:[--sw-x:0px] disabled:opacity-40',
         checked
-          ? 'holo-foil shadow-[inset_0_0_8px_rgb(0_0_0/0.3),0_0_14px_-3px_var(--glow),0_0_4px_-1px_var(--glow)]'
-          : 'bg-[var(--milled)] shadow-[inset_0_0_10px_rgb(0_0_0/0.45),inset_0_1px_2px_rgb(0_0_0/0.35),0_1px_0_rgb(255_255_255/0.05)]'
+          ? 'shadow-[0_0_14px_-3px_var(--glow),0_0_4px_-1px_var(--glow)] [--sw-x:var(--sw-off)]'
+          : 'shadow-[0_1px_0_rgb(255_255_255/0.05)] [--sw-x:calc(var(--sw-off)*-1)]'
       )}
-      style={{ width: w, height: h, ['--sw-off' as string]: `${off}px` }}
+      style={{ width: w, height: h, ['--sw-off' as string]: `${off}px`, ['--sw-w' as string]: `${w}px`, ['--sw-hole' as string]: holeOf(w, h) }}
     >
-      <RSw.Thumb
+      {/* clip-path, not just overflow: Chromium clips a backdrop filter (the see-through knob's frost) to the box, not its rounding */}
+      <span className="absolute inset-0 rounded-full [clip-path:inset(0_round_9999px)]">
+        <RSw.Thumb className="clay block size-full rounded-full transition-transform duration-300 ease-[ease] [transform:translateX(var(--sw-x))]" />
+      </span>
+      <span aria-hidden className="sw-track pointer-events-none absolute inset-0 rounded-full bg-[var(--milled)] shadow-[inset_0_0_10px_rgb(0_0_0/0.45),inset_0_1px_2px_rgb(0_0_0/0.35)]" />
+      <span
+        aria-hidden
         className={cn(
-          'clay block size-full rounded-full transition-transform duration-300 ease-[ease] group-active:[transform:translateX(0)]',
-          checked ? '[transform:translateX(var(--sw-off))]' : '[transform:translateX(calc(var(--sw-off)*-1))]'
+          'sw-track holo-foil pointer-events-none absolute inset-0 rounded-full shadow-[inset_0_0_8px_rgb(0_0_0/0.3)]',
+          checked ? 'opacity-100' : 'opacity-0 [animation-play-state:paused]'
         )}
+      />
+      <span
+        aria-hidden
+        className="pointer-events-none absolute inset-0 rounded-full shadow-[0_3px_7px_-1px_rgb(0_0_0/0.5),0_1px_1.5px_rgb(0_0_0/0.32)] transition-transform duration-300 ease-[ease] [transform:translateX(var(--sw-x))]"
       />
     </RSw.Root>
   )

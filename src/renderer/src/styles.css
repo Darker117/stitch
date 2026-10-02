@@ -609,6 +609,19 @@ html[data-clay='glass'] .clay-accent.bg-accent {
   }
 }
 
+/* Switch tracks (components/ui/controls Switch): painted over the knob with a knob-shaped hole (--sw-hole, three
+   tracks wide, the hole in the middle) that slides with it (--sw-x), so the see-through knob shows what's behind the
+   switch like every clay button does, never the track or its foil. */
+.sw-track {
+  mask-image: var(--sw-hole);
+  mask-repeat: no-repeat;
+  mask-size: calc(var(--sw-w) * 3) 100%;
+  mask-position: calc(var(--sw-x) - var(--sw-w)) 0;
+  transition:
+    mask-position 0.3s ease,
+    opacity 0.3s ease;
+}
+
 /* Placeholder artwork (components/art MeshArt): fine grain over the mesh, and its light drifting. */
 .mesh-grain {
   pointer-events: none;
