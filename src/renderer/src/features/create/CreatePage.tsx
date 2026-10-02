@@ -346,7 +346,7 @@ function Hero(): React.JSX.Element {
             </motion.div>
           ))}
         </motion.div>
-        <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.7, ease, delay: 0.35 }} className="mt-5 w-full max-w-[680px] max-md:mt-4">
+        <motion.div initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.7, ease, delay: 0.35 }} className="mt-5 w-full max-w-[760px] max-md:mt-4">
           <Composer
             ref={composer}
             autoFocus={!compact}

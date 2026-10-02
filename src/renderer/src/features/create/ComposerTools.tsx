@@ -150,7 +150,8 @@ export function ComposerTray({ workspaceId, onWorkspace, projectId, onProject, o
   const tuned = !!picture.recipeId || !!picture.params
 
   return (
-    <div className="flex items-center gap-1 overflow-x-auto px-2 pt-1 pb-1 [scrollbar-width:none] max-md:px-1.5 [&::-webkit-scrollbar]:hidden">
+    // PC: everything fits (the model's name gives way first) — no scrolling; phones scroll it sideways, without a bar.
+    <div className="flex items-center gap-1 px-2 pt-1 pb-1 max-md:overflow-x-auto max-md:px-1.5 max-md:[scrollbar-width:none]! max-md:[&::-webkit-scrollbar]:hidden">
       <Menu
         align="start"
         side="top"
@@ -229,7 +230,7 @@ export function ComposerTray({ workspaceId, onWorkspace, projectId, onProject, o
         </MenuItem>
       </Menu>
       <span className="min-w-2 flex-1" />
-      {modelLabel && <span className="max-w-[160px] shrink-0 truncate px-1 text-[11.5px] text-fg-3 max-md:hidden" title={modelLabel}>{modelLabel}</span>}
+      {modelLabel && <span className="max-w-[160px] min-w-0 shrink truncate px-1 text-[11.5px] text-fg-3 max-md:hidden" title={modelLabel}>{modelLabel}</span>}
       {effortSupport && onEffort && <EffortPill value={effort} support={effortSupport} onChange={onEffort} />}
       <ContextRing usage={usage} llm={llm} onCompact={onCompact} harness={harness} />
       <NewWorkspaceDialog open={!!dialog} mode={dialog ?? 'new'} onClose={() => setDialog(null)} onCreated={(w) => onWorkspace(w.id)} />
