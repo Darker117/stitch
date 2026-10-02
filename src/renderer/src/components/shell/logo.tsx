@@ -171,7 +171,22 @@ function RippleMark({ size, run, lead = 0 }: { size: number; run: number; /** Se
  * where the lockup's middle is, slides over to its place and the wordmark wipes in after it. Hovering replays the
  * ripple (at most every few seconds); the wordmark stays.
  */
-export function LogoReveal({ size = 24, wordHeight = 14, gap = 8, className, intro = true }: { size?: number; wordHeight?: number; gap?: number; className?: string; intro?: boolean }): React.JSX.Element {
+export function LogoReveal({
+  size = 24,
+  wordHeight = 14,
+  gap = 8,
+  className,
+  intro = true,
+  lead: introLead = 0.4
+}: {
+  size?: number
+  wordHeight?: number
+  gap?: number
+  className?: string
+  intro?: boolean
+  /** Seconds before the launch ripple starts (a window that is still painting needs a beat). */
+  lead?: number
+}): React.JSX.Element {
   const still = !!useReducedMotion()
   const [run, setRun] = useState(intro && !still ? 0 : -1)
   const last = useRef(Date.now())
@@ -180,7 +195,7 @@ export function LogoReveal({ size = 24, wordHeight = 14, gap = 8, className, int
   const toCenter = (markW + gap + wordW) / 2 - markW / 2
   const first = run === 0
   // On launch the window is still painting: start a beat later so the dot's first growth is seen.
-  const lead = first ? 0.4 : 0
+  const lead = first ? introLead : 0
   useEffect(() => {
     if (still) setRun(-1)
   }, [still])

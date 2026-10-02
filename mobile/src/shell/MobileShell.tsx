@@ -26,6 +26,7 @@ import { TabBar } from './TabBar'
 import { pushBack } from './back'
 import { tap } from './haptics'
 import { useKeyboard } from './insets'
+import { launch } from './launch'
 
 /** The top bar's round clay caps (the dock's buttons). */
 const CAP = 'size-9 min-[600px]:size-11 [&>svg]:size-[17px] min-[600px]:[&>svg]:size-5'
@@ -38,8 +39,9 @@ function TopBar({ onChats, onSearch, onPc }: { onChats: () => void; onSearch: ()
         <IconButton label="Chats" variant="secondary" size="lg" className={CAP} onClick={onChats}>
           <MessagesSquare />
         </IconButton>
-        <button onClick={() => navigate('/')} aria-label="Stitch home" className="flex origin-left items-center gap-1.5 rounded-xl px-1 py-1 transition-transform active:scale-95 min-[600px]:scale-[1.15]">
-          <LogoReveal size={26} wordHeight={14} gap={6} />
+        <button data-launch-target onClick={() => navigate('/')} aria-label="Stitch home" className="flex origin-left items-center gap-1.5 rounded-xl px-1 py-1 transition-transform active:scale-95 min-[600px]:scale-[1.15]">
+          {/* The launch animation lands on this logo, so it doesn't ripple a second time. */}
+          <LogoReveal size={26} wordHeight={14} gap={6} intro={!launch.played} />
         </button>
         <div className="flex-1" />
         <IconButton label="Search" variant="secondary" size="lg" className={CAP} onClick={onSearch}>

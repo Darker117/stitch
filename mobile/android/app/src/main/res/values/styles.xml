@@ -23,10 +23,11 @@
         <item name="android:background">@null</item>
     </style>
 
-    <!-- Launch (splash) theme: Android 12+ splash API, backported by androidx core-splashscreen. -->
+    <!-- Launch (splash) theme: Android 12+ splash API, backported by androidx core-splashscreen. Blank: the web app
+         plays the logo ripple on the same background (src/shell/launch.tsx). -->
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">@color/stitch_background</item>
-        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_icon</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_blank</item>
         <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>

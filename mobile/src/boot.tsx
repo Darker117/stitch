@@ -28,6 +28,7 @@ import { engage, installOffline, offlineCopyExists, useOfflineMode } from './off
 import { guardRoutes } from './offline/guard'
 import { ConnectScreen, pairFromQr } from './pair/ConnectScreen'
 import { installBackButton } from './shell/back'
+import { launchGo, useLaunch } from './shell/launch'
 import { installInsets } from './shell/insets'
 import { MobileImmersive, MobileShell } from './shell/MobileShell'
 import { PhoneStudio } from './studio/PhoneStudio'
@@ -69,6 +70,9 @@ function Root({ initial }: { initial: Pairing | null }): React.JSX.Element {
   const appUp = useRef(false)
   const [slow, setSlow] = useState(false)
   const [studio, setStudio] = useState(false)
+  // The launch animation (shell/launch.tsx) plays over everything first; the app mounts underneath once both are ready.
+  const revealed = useLaunch((s) => s.revealed)
+  const introDone = useLaunch((s) => s.done)
   // Running from the offline copy (the PC can't be reached, but this phone has its stories).
   const engaged = useOfflineMode((s) => s.engaged)
   const copyReady = useOfflineMode((s) => s.ready)
@@ -149,11 +153,13 @@ function Root({ initial }: { initial: Pairing | null }): React.JSX.Element {
   else view = 'splash'
 
   if (view === 'app') appUp.current = true
+  const leave = revealed && view !== 'splash'
+  useEffect(() => useLaunch.setState({ leave, connecting: view === 'splash' }), [leave, view])
 
   return (
     <AnimatePresence mode="wait">
-      {view === 'app' ? (
-        <motion.div key="app" className="h-full" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.5, ease }}>
+      {!introDone && !leave ? null : view === 'app' ? (
+        <motion.div key="app" className="h-full" initial={introDone ? { opacity: 0 } : false} animate={{ opacity: 1 }} transition={{ duration: 0.5, ease }}>
           <App router={router} />
         </motion.div>
       ) : view === 'splash' ? (
@@ -204,6 +210,7 @@ export async function boot(): Promise<void> {
       <Root initial={pairing} />
     </StrictMode>
   )
+  launchGo()
 }
 
 // On-device test hook: debug APKs built with VITE_PHONE_TEST=1 only (see dev/phone-test.ts).
