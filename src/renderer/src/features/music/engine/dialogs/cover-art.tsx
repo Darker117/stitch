@@ -13,6 +13,7 @@ import { Input } from '@/components/ui/input'
 import { Dialog } from '@/components/ui/overlay'
 import { ProgressRing } from '@/components/ui/misc'
 import { AssetPicker, pickAndImport } from '@/components/media'
+import { ImageUseButton } from '@/components/image-settings'
 import { paintCoverArt } from '../create'
 import type { ActionDialogProps } from './common'
 
@@ -62,6 +63,7 @@ export function CoverArtDialog({ open, song, onClose }: ActionDialogProps): Reac
           </div>
           <div className="flex items-center gap-2">
             <Input value={idea} onChange={(e) => setIdea(e.target.value)} placeholder="Describe the art (optional)" className="flex-1" onKeyDown={(e) => e.key === 'Enter' && void paint()} />
+            <ImageUseButton use="artwork" title="Artwork model & settings" icon />
             <Button variant="primary" icon={<Paintbrush className="size-3.5" />} loading={busy} disabled={painting} onClick={() => void paint()}>
               Paint
             </Button>

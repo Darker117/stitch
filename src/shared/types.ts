@@ -135,6 +135,11 @@ export interface AppSettings {
   }
   /** Automated flows ("create with AI" buttons): hardware per role and how room is made (`@shared/flows`, read with `automationOf`). */
   automation?: Partial<AutomationSettings>
+  /**
+   * The image model and its settings for each kind of picture Stitch makes for you (Settings → Images, `lib/image-settings.ts`).
+   * Unset = Automatic. Stories keep their own (`AdventureSettings.imageGen`). Cleared params are stored as null.
+   */
+  imageGen?: Partial<Record<ImageUse, ImageChoice>>
   /** Agent engines (Settings → Agents, `services/agents`). */
   agents?: {
     /** DeepSeek Harness (bundled). `enabled` false = it never runs and agents use Stitch's own engine; `autoStart` (default on) starts it with Stitch so the first reply is quick. */
@@ -701,8 +706,23 @@ export interface StoryCard {
   fromScript?: boolean
   /** From a Tavern character book / lorebook (`services/chub`): triggered by its keys only, with the book's rules. */
   lore?: import('./chub').StoryCardLore
+  /** Location cards: views of the place, the references stills and clips of it are made from. */
+  sheet?: LocationSheet
   createdAt: number
   updatedAt: number
+}
+
+/** The views of a location sheet (`features/stories/engine/location-sheets.ts`). */
+export type LocationView = 'wide' | 'reverse' | 'side' | 'high' | 'close' | 'night'
+
+/** A location card's sheet: views of the place with nobody in them — references for stills and clips set there. */
+export interface LocationSheet {
+  views: Partial<Record<LocationView, ID>>
+  /** Renders in progress (picked up again when the story opens): the job per view, and when the run started. */
+  pending?: { jobs: Partial<Record<LocationView, ID>>; at: number }
+  /** The card's words the views were painted from (a changed card can be painted again). */
+  sourceSig?: string
+  error?: string
 }
 
 export type OpeningType = 'story' | 'multipleChoice' | 'characterCreator'
@@ -930,6 +950,15 @@ export type SafetyLevel = 'safe' | 'moderate' | 'mature'
 export type PlayTheme = 'dynamic' | 'orcish' | 'atlantis' | 'smores' | 'cyber'
 export type TextStyle = 'print' | 'clean' | 'hacker'
 
+/** The kinds of pictures with their own image model + settings (`AppSettings.imageGen`). */
+export type ImageUse = 'sheets' | 'portraits' | 'locations' | 'covers' | 'artwork' | 'avatar' | 'chat' | 'edits'
+
+/** An image model and its settings: the recipe (unset = Automatic) and that recipe's params (model, loras, sampler, hires…). */
+export interface ImageChoice {
+  recipeId?: string
+  params?: Record<string, unknown>
+}
+
 export interface AdventureSettings {
   llm?: { connectorId: ID; model: string }
   contextLength: number
@@ -958,6 +987,8 @@ export interface AdventureSettings {
   imageGen?: {
     model?: string
     loras?: LoraRef[]
+    /** The chosen model's other settings (sampling, size, hires fix, refiner…; `components/image-settings.tsx`); on Automatic, the hires fix. */
+    params?: Record<string, unknown>
     /** Activation words / style tags appended to every scene prompt. */
     trigger?: string
     /** Aspect ratio of stills (default 16:9). */
@@ -1008,6 +1039,8 @@ export interface StoryCastSettings {
   sheetDetail?: 'quick' | 'angles' | 'full'
   /** Cards the automatic mode already handled (one unlinked by hand isn't made again). */
   seen?: ID[]
+  /** Paint a location sheet on its own for each location card that has none (`engine/location-sheets.ts`). */
+  locations?: boolean
 }
 
 export interface MemoryEntry {

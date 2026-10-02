@@ -42,6 +42,7 @@ const SETTING_TAB: Record<string, string> = {
   llama: 'engine',
   agents: 'agents',
   automation: 'automations',
+  imageGen: 'images',
   libraryDir: 'storage',
   modelsDir: 'storage',
   extraModelDirs: 'storage',

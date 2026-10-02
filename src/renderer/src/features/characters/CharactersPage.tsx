@@ -9,6 +9,7 @@ import { useCompact } from '@/lib/platform'
 import { cn, timeAgo } from '@/lib/utils'
 import { ease, rise, spring, stagger } from '@/lib/motion'
 import { Page } from '@/components/shell/page'
+import { ImageUseButton } from '@/components/image-settings'
 import { AssetLightbox, DropZone, pickAndImport } from '@/components/media'
 import { Button } from '@/components/ui/button'
 import { Tabs } from '@/components/ui/controls'
@@ -106,6 +107,7 @@ function UploadCard(): React.JSX.Element {
           Generate sheet
         </Button>
       </div>
+      <ImageUseButton use="sheets" title="Sheet model & settings" className="mt-2.5" />
       {!edit && <div className="mt-3 text-[11.5px] text-warning">Needs Qwen Image 2.1 Edit or Flux 2 Klein — start ComfyUI to enable.</div>}
     </div>
   )

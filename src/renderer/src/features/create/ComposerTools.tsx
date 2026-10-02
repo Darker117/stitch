@@ -5,7 +5,7 @@
 import { forwardRef, useEffect, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { Check, ChevronDown, CircleOff, Files, Folder, FolderOpen, FolderPlus, Layers, Puzzle, Settings2, ShieldAlert, ShieldCheck, ShieldQuestion, Square } from 'lucide-react'
+import { Check, ChevronDown, CircleOff, Files, Folder, FolderOpen, FolderPlus, ImageIcon, Layers, Puzzle, Settings2, ShieldAlert, ShieldCheck, ShieldQuestion, Square } from 'lucide-react'
 import { APPROVAL_MODES, type ApprovalMode } from '@shared/approvals'
 import type { Workspace } from '@shared/agents'
 import type { Chat, ChatUsage, ID, SkillDoc } from '@shared/types'
@@ -17,7 +17,9 @@ import { cn } from '@/lib/utils'
 import { springSnappy } from '@/lib/motion'
 import { appliesTo } from '@/lib/skills'
 import { Loader } from '@/components/ui/loader'
-import { Menu, MenuCheck, MenuItem, MenuLabel, MenuSeparator } from '@/components/ui/overlay'
+import { Menu, MenuCheck, MenuItem, MenuLabel, MenuSeparator, Tooltip } from '@/components/ui/overlay'
+import { ImageUseDialog, useImageUseSummary } from '@/components/image-settings'
+import { useImageChoice } from '@/lib/image-settings'
 import { useCollection } from '@/stores/db'
 import { NewWorkspaceDialog } from '@/features/agents/NewWorkspace'
 
@@ -141,6 +143,11 @@ export function ComposerTray({ workspaceId, onWorkspace, projectId, onProject, o
   const project = projects.find((p) => p.id === projectId)
   const states = chatSkillStates(skillDocs, skills)
   const on = states.filter((s) => s.on).length
+  // The pictures this chat makes when the agent names no model (Settings → Images → Chats & agents).
+  const [images, setImages] = useState(false)
+  const picture = useImageChoice('chat')
+  const pictureLine = useImageUseSummary('chat')
+  const tuned = !!picture.recipeId || !!picture.params
 
   return (
     <div className="flex items-center gap-1 overflow-x-auto px-2 pt-1 pb-1 [scrollbar-width:none] max-md:px-1.5 [&::-webkit-scrollbar]:hidden">
@@ -190,6 +197,12 @@ export function ComposerTray({ workspaceId, onWorkspace, projectId, onProject, o
       <TrayButton icon={<Files />} onClick={onFiles} active={!!fileCount} label="Attach files">
         Files{fileCount ? ` · ${fileCount}` : ''}
       </TrayButton>
+      <Tooltip content={<span className="block max-w-[260px] leading-snug"><b className="font-semibold">Pictures in chats</b><br />{pictureLine}</span>}>
+        <TrayButton icon={<ImageIcon />} onClick={() => setImages(true)} active={tuned} label="Image model and settings for chats">
+          Images
+        </TrayButton>
+      </Tooltip>
+      <ImageUseDialog use="chat" open={images} onOpenChange={setImages} />
       <Menu
         align="start"
         side="top"

@@ -42,6 +42,8 @@ import { extractAppearance, generateCard, type StoryInfo } from '../engine/ai'
 import { detachIfEdited } from '../engine/cast'
 import type { StoryRef } from '../engine/story-characters'
 import { initialsName, StoryCharChip, StoryCharEditor, StoryCharMenuItems } from './cast'
+import { LocationSheetChip, LocationSheetEditor, LocationSheetMenuItems } from './locations'
+import { isLocationCard } from '../engine/location-sheets'
 import { useCharacterFace, useCharacters, faceAssetId } from '../hooks'
 import { LoreSettings } from '../../chub/Lore'
 import { useDoc } from '@/stores/db'
@@ -132,6 +134,7 @@ function CardMenu({ card, story, onEdit, onDuplicate, onDelete }: { card: StoryC
       }
     >
       {story && card.type === 'character' && <StoryCharMenuItems story={story} card={card} />}
+      {story && isLocationCard(card) && <LocationSheetMenuItems story={story} card={card} />}
       <MenuItem icon={<SlidersHorizontal />} onSelect={onEdit}>
         Edit
       </MenuItem>
@@ -149,7 +152,7 @@ function CardMenu({ card, story, onEdit, onDuplicate, onDelete }: { card: StoryC
 function CardTile({ card, view, story, onOpen, onDuplicate, onDelete }: { card: StoryCard; view: View; story?: StoryRef; onOpen: () => void; onDuplicate: () => void; onDelete: () => void }): React.JSX.Element {
   const menu = <CardMenu card={card} story={story} onEdit={onOpen} onDuplicate={onDuplicate} onDelete={onDelete} />
   // Character cards in a story: Make character, render progress, the voice.
-  const chip = story && card.type === 'character' ? <StoryCharChip story={story} card={card} /> : null
+  const chip = story && card.type === 'character' ? <StoryCharChip story={story} card={card} /> : story && isLocationCard(card) ? <LocationSheetChip story={story} card={card} /> : null
   if (view === 'list') {
     return (
       <div onClick={onOpen} className="group flex h-12 cursor-default items-center gap-3 rounded-xl border border-line bg-white/[0.025] px-3 transition-colors hover:border-line-strong hover:bg-white/[0.05]">
@@ -233,14 +236,15 @@ export function StoryCardsBoard({
         ? cur.map((c) => {
             if (c.id !== card.id) return c
             const next = !card.characterId && c.characterId && !openedLinked ? { ...card, characterId: c.characterId } : card
-            return { ...detachIfEdited(next, c), updatedAt: Date.now() }
+            // A location sheet is painted in the background: the editor's copy never replaces it.
+            return { ...detachIfEdited(next, c), sheet: c.sheet, updatedAt: Date.now() }
           })
         : [...cur, { ...card, updatedAt: Date.now() }]
     )
   }
   const remove = (id: string): void => onChange((cur) => cur.filter((c) => c.id !== id))
   const duplicate = (card: StoryCard): StoryCard => {
-    const copy = { ...card, id: nanoid(10), name: `${card.name} (copy)`, createdAt: Date.now(), updatedAt: Date.now() }
+    const copy = { ...card, id: nanoid(10), name: `${card.name} (copy)`, sheet: card.sheet && { ...card.sheet, pending: undefined }, createdAt: Date.now(), updatedAt: Date.now() }
     onChange((cur) => [...cur, copy])
     return copy
   }
@@ -584,6 +588,8 @@ export function StoryCardModal({
                   <Field label="Notes">
                     <Textarea value={draft.notes} onChange={(e) => set({ notes: e.target.value })} minRows={2} maxRows={8} placeholder="Notes for this story element. These are not visible to the AI but will be visible to players during character creation." />
                   </Field>
+                  {/* The saved card (a new one gets its sheet once it's saved). */}
+                  {story && isLocationCard(draft) && info.cards.some((c) => c.id === draft.id) && <LocationSheetEditor story={story} card={info.cards.find((c) => c.id === draft.id)!} />}
                   {draft.type === 'character' && (
                     <motion.div layout initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={spring} className="rounded-2xl border border-line bg-white/[0.025] p-3.5">
                       <div className="label-caps mb-2.5 flex items-center gap-1.5">

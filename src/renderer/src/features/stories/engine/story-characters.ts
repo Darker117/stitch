@@ -27,7 +27,8 @@ import { create } from 'zustand'
 import type { FlowRequest } from '@shared/flows'
 import type { Adventure, Character, GenRequest, ID, LoraRef, RecipeInfo, Scenario, SheetSlot, StoryCard, StoryCastSettings, StoryCharacterOrigin } from '@shared/types'
 import { errorText, invoke } from '@/lib/api'
-import { loraInfo, pickEditRecipe, pickTextImageRecipe, SHEET_SLOTS, sheetSlotRequest, takesImages, type SlotDef } from '@/lib/characters'
+import { loraInfo, pickEditRecipe, pickTextImageRecipe, SHEET_SLOTS, sheetSlotRequest, takesImages, withChoice, withEditSettings, type SlotDef } from '@/lib/characters'
+import { imageChoice, withImageSettings } from '@/lib/image-settings'
 import { isFlowCanceled, passthroughRun, startFlow, type FlowRun } from '@/lib/flows'
 import type { LlmChoice } from '@/lib/llm'
 import { buildPrompt, promptFormat, tagsFor, type FormatInfo } from '@/lib/prompt-format'
@@ -38,6 +39,7 @@ import { cardKeys } from './context'
 import { LIMITS, newCard } from './defaults'
 import { completeJson, storyModel } from './llm'
 import { isAiAction } from './text'
+import { isLocationCard, makeLocationSheet, resumeLocationSheets } from './location-sheets'
 
 /** Someone the scene director sees in a shot. */
 export interface StoryPerson {
@@ -58,7 +60,7 @@ export type StoryDoc = Adventure | Scenario
 const refKey = (ref: StoryRef): string => `${ref.kind}:${ref.id}`
 const isAdventureDoc = (d: StoryDoc): d is Adventure => 'actions' in d
 
-function getStory(ref: StoryRef): StoryDoc | undefined {
+export function getStory(ref: StoryRef): StoryDoc | undefined {
   return ref.kind === 'adventures' ? db.get('adventures', ref.id) : db.get('scenarios', ref.id)
 }
 
@@ -77,7 +79,7 @@ const llmOf = (doc: StoryDoc): LlmChoice | undefined => storyModel(isAdventureDo
 type Editor = (fn: (cur: StoryDoc) => Partial<StoryDoc>) => void
 const editors = new Map<string, Editor>()
 
-async function editStory(ref: StoryRef, fn: (cur: StoryDoc) => Partial<StoryDoc>): Promise<void> {
+export async function editStory(ref: StoryRef, fn: (cur: StoryDoc) => Partial<StoryDoc>): Promise<void> {
   const ed = editors.get(refKey(ref))
   if (ed) return ed(fn)
   if (ref.kind === 'adventures') await db.update('adventures', ref.id, (cur) => ({ ...cur, ...(fn(cur) as Partial<Adventure>), updatedAt: Date.now() }))
@@ -341,11 +343,13 @@ export function storyExcerpts(doc: StoryDoc, keys: string[], budget = 2400): str
 
 // ─── Image style of the story ────────────────────────────────────────────────
 
-interface Style {
+export interface Style {
   recipe: RecipeInfo
   /** Checkpoint / LoRAs — only when the recipe is the one the story picked. */
   model?: string
   loras?: LoraRef[]
+  /** The story's other settings for that recipe (sampling, size, hires fix…). */
+  settings?: Record<string, unknown>
   trigger?: string
   fmt: FormatInfo
 }
@@ -372,7 +376,7 @@ function autoModelFile(recipe: RecipeInfo): string | undefined {
  * story's own image model; else the look its first characters were made in; else the plan's pick for
  * the story's style (anime → Anima…); else the usual order.
  */
-function storyStyle(doc: StoryDoc, run?: FlowRun, ref?: StoryRef): Style | undefined {
+export function storyStyle(doc: StoryDoc, run?: FlowRun, ref?: StoryRef): Style | undefined {
   const s = isAdventureDoc(doc) ? doc.settings : undefined
   const recipes = useGen.getState().recipes
   const chosen = s?.imageRecipeId ? recipes.find((r) => r.id === s.imageRecipeId) : undefined
@@ -387,6 +391,7 @@ function storyStyle(doc: StoryDoc, run?: FlowRun, ref?: StoryRef): Style | undef
     recipe,
     model,
     loras: own && s?.imageGen?.loras?.length ? s.imageGen.loras : undefined,
+    settings: own ? s?.imageGen?.params : undefined,
     trigger: s?.imageGen?.trigger?.trim() || undefined,
     fmt: promptFormat(recipe.id, model ?? autoModelFile(recipe))
   }
@@ -586,15 +591,16 @@ async function renderLook(ref: StoryRef, id: ID, mode: { replace: boolean; portr
       if (mode.portrait === 'edit' && portrait && edit && ed.recipe?.available) {
         const keep = ed.recipe.id === 'flux2-klein' ? 'Keep the exact same person from image 1' : 'Keep the exact same person from <image1>'
         const extra = Object.fromEntries(Object.entries(ed.params).filter(([k, v]) => k !== 'words' && v !== undefined && !(Array.isArray(v) && !v.length)))
-        req = {
+        req = withEditSettings({
           recipeId: ed.recipe.id,
           params: { prompt: `${edit.replace(/[.;\s]+$/, '')}. ${keep}: identical face, skin tone and art style, the same framing and plain background.`, images: [portrait], sizeFrom: 'reference', aspect: '3:4', ...extra }
-        }
+        })
       } else {
         const style = storyStyle(doc, run, ref)
         if (!style) throw new Error('No image model is available. Start ComfyUI and check Models.')
         ensureAvailable(style.recipe)
-        req = { recipeId: style.recipe.id, params: await portraitParams(c, style, textOf(run, doc), run) }
+        // The story's settings for its stills' model (sampling, hires fix…) paint the portrait too.
+        req = withImageSettings({ recipeId: style.recipe.id, params: await portraitParams(c, style, textOf(run, doc), run) }, style.recipe.id, style.settings)
       }
       req.label = `${c.name} · Portrait`
       req.origin = { type: 'character', id }
@@ -635,7 +641,10 @@ async function renderSheet(ref: StoryRef, id: ID, portrait: ID, replace: boolean
     await run.step('images', async () => {
       const jobs: Record<string, ID> = {}
       for (const slot of storySheetSlots(detail)) {
-        const req = sheetSlotRequest(base, slot, recipe, params)
+        // The image editor's settings, then the sheets' (Settings → Images); the story's own model settings win.
+        const plain = sheetSlotRequest(base, slot, recipe, params)
+        const req = await withChoice(withEditSettings(plain), imageChoice('sheets'))
+        for (const k of Object.keys(params)) if (k in plain.params) req.params[k] = plain.params[k]
         // A refresh keeps the current panels until every new one is in (they're swapped in by finishSheet).
         if (replace) req.origin = { type: 'character', id }
         const [job] = await useGen.getState().submit(run.pin(req))
@@ -1207,6 +1216,7 @@ export function useStoryCharacters<T extends StoryDoc>(kind: StoryKind, doc: T |
     const t = setTimeout(() => {
       resumed.current = ref.id
       void loadCollection('characters').then(() => resumeStoryCharacters(ref))
+      resumeLocationSheets(ref)
     }, loaded ? 300 : 1500)
     return () => clearTimeout(t)
   }, [ref, loaded])
@@ -1229,6 +1239,20 @@ export function useStoryCharacters<T extends StoryDoc>(kind: StoryKind, doc: T |
     const t = setTimeout(() => reconcile(ref), 1500)
     return () => clearTimeout(t)
   }, [ref, cards, s?.auto, s?.sheets, oursKey])
+
+  // Location sheets on their own: location cards with none get one (a card being written waits until it settles).
+  const unsheeted = useMemo(() => (cards ?? []).filter((c) => isLocationCard(c) && c.name.trim() && c.entry.trim() && !c.sheet).map((c) => c.id).join(','), [cards])
+  useEffect(() => {
+    if (!ref || !s?.locations || !unsheeted) return
+    const t = setTimeout(() => {
+      const doc = getStory(ref)
+      if (!doc) return
+      void (async () => {
+        for (const c of doc.cards.filter((x) => isLocationCard(x) && x.name.trim() && x.entry.trim() && !x.sheet)) await makeLocationSheet(ref, c.id, { background: true }).catch((err) => console.warn('[location sheets]', errorText(err)))
+      })()
+    }, 4000)
+    return () => clearTimeout(t)
+  }, [ref, s?.locations, unsheeted])
 
   // New passages: story characters they describe anew (automatic mode).
   const last = doc && isAdventureDoc(doc) ? doc.actions[doc.actions.length - 1] : undefined

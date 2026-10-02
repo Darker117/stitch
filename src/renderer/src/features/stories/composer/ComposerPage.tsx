@@ -9,6 +9,7 @@ import { Page } from '@/components/shell/page'
 import { LogoMark } from '@/components/shell/logo'
 import { ModelPicker } from '@/components/model-picker'
 import { Button, IconButton } from '@/components/ui/button'
+import { ImageUseButton } from '@/components/image-settings'
 import { Dialog, Menu, MenuItem } from '@/components/ui/overlay'
 import { Segmented, SwitchRow } from '@/components/ui/controls'
 import { LiquidGroup } from '@/components/ui/liquid'
@@ -162,6 +163,7 @@ function CreateDialog({ open, onClose }: { open: boolean; onClose: () => void })
           disabled={!canPaint}
           onChange={setPaint}
         />
+        {paint && canPaint && <ImageUseButton use="covers" title="Cover model & settings" className="-mt-1" />}
         <SwitchRow label="NSFW" help="Tag the story NSFW: its pictures blur in your lists (Settings → General → Stories). Change it any time in Details." checked={nsfw} onChange={setNsfw} />
       </div>
     </Dialog>

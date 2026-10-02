@@ -11,6 +11,8 @@ import { cn } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { ModelFilePicker, useLocalModels } from '@/components/model-library'
 import { MediaSlot } from '@/components/media'
+import { ImageSettings } from '@/components/image-settings'
+import { keptOnModelChange, mergeImageParams, type ImageParams } from '@/lib/image-settings'
 import { Button } from '@/components/ui/button'
 import { Segmented, Slider, Switch } from '@/components/ui/controls'
 import { Input, Textarea } from '@/components/ui/input'
@@ -18,7 +20,7 @@ import { ProgressRing, Spinner } from '@/components/ui/misc'
 import { Menu, MenuItem, MenuSeparator, Select, Tooltip } from '@/components/ui/overlay'
 import { db, useDoc } from '@/stores/db'
 import { isActive, useGen } from '@/stores/gen'
-import { pickedFiles, runHint, RunWhere } from '@/components/run-where'
+import { RunWhere } from '@/components/run-where'
 import { toast } from '@/stores/toast'
 import { useSlotJobs } from '../sheet'
 import { inputsOf, PORT_COLOR, SPECS, type Brief, type ModelValue, type PortSpec } from './graph'
@@ -301,34 +303,31 @@ function useImageRecipes(): ReturnType<typeof useGen.getState>['recipes'] {
   return useMemo(() => recipes.filter((r) => r.kind === 'image'), [recipes])
 }
 
+/** Every setting of the chosen model (checkpoint, sampling, size, hires fix…); LoRAs come from LoRA nodes, the shape from the step. */
+const MODEL_OMIT = ['aspect', 'loras']
+
 function ModelBody({ node }: { node: FlowNode }): React.JSX.Element {
   const set = useSet(node)
   const recipes = useImageRecipes()
   const recipeId = str(node.data.recipeId)
   const recipe = recipes.find((r) => r.id === recipeId)
-  const modelParam = recipe?.params.find((p) => p.type === 'model')
+  const saved = node.data.params && typeof node.data.params === 'object' ? (node.data.params as ImageParams) : undefined
+  const params = useMemo(() => ({ ...saved, model: str(node.data.model) || undefined }), [saved, node.data.model])
   return (
     <>
-      <div>
-        <Label>Model family</Label>
-        <Select
-          value={recipeId || 'auto'}
-          onChange={(v) => set({ recipeId: v === 'auto' ? '' : v, model: '' })}
-          options={[
-            { value: 'auto', label: 'Automatic', hint: 'Best installed' },
-            // A recipe the linked PC that runs images lacks stays pickable: its card offers to put the files there.
-            ...recipes.map((r) => ({ value: r.id, label: r.name, hint: !r.available ? (runHint(r) ?? 'Not installed') : takesImages(r) ? 'Text + refs' : 'Text', disabled: !r.available && !r.runs?.blocked && r.id !== recipeId }))
-          ]}
-        />
-      </div>
-      {recipe && modelParam && (
-        <div>
-          <Label>{modelParam.label === 'Model' ? 'Checkpoint' : modelParam.label}</Label>
-          <ModelFilePicker folder={modelParam.folder ?? 'diffusion_models'} value={str(node.data.model) || undefined} onChange={(m) => set({ model: m ?? '' })} baseModelMatch={recipe.baseModelMatch} />
-        </div>
-      )}
-      {recipe?.runs && <RunWhere recipeId={recipe.id} files={pickedFiles(recipe, str(node.data.model) || undefined)} label={recipe.name} compact />}
-      <p className="text-[11.5px] leading-snug text-fg-3">{recipe ? recipe.description : 'Stitch picks the best installed model for each step: a text-to-image model for portraits, an edit model for sheets and edits.'}</p>
+      <ImageSettings
+        label="Model family"
+        recipeId={recipeId || undefined}
+        onRecipe={(id) => set({ recipeId: id ?? '', model: '', params: keptOnModelChange(saved) ?? null })}
+        params={params}
+        onParams={(patch) => {
+          const { model, ...rest } = patch
+          set({ ...('model' in patch ? { model: (model as string | undefined) ?? '' } : {}), ...(Object.keys(rest).length ? { params: mergeImageParams(saved, rest) ?? null } : {}) })
+        }}
+        automatic="Stitch picks the best installed model for each step: a text-to-image model for portraits, an edit model for sheets and edits."
+        omit={MODEL_OMIT}
+      />
+      {recipe && <p className="text-[11.5px] leading-snug text-fg-3">{recipe.description}</p>}
     </>
   )
 }

@@ -72,6 +72,10 @@ export const SCHEMA: Record<string, Field> = {
     safeSearch: E([0, 1, 2]),
     maxResults: N(1, 20)
   }),
+  imageGen: O(
+    'Image models per kind of picture (Settings → Images): chat (what chats / agents make when they name no model), edits (the app’s image editor — Qwen Image Edit unless set), portraits, sheets (character sheets), locations (location sheets), covers (story covers), artwork (song artwork), avatar. Each is { recipeId (an image model id from list_image_models; "" = Automatic), params { model (checkpoint file), loras [{ name, strength }], sampler, scheduler, steps, cfg, seed, quality, width, height, hires, hiresScale, hiresUpscaler, hiresDenoise, hiresSteps, refine… — recipe_params lists a model’s keys; null clears one } }.',
+    Object.fromEntries(['chat', 'edits', 'portraits', 'sheets', 'locations', 'covers', 'artwork', 'avatar'].map((k) => [k, O('Model + settings.', { recipeId: { t: 'string', opt: true }, params: { t: 'object', values: { t: 'any' }, opt: true } })]))
+  ),
   automation: O(
     'Create-with-AI flows (models placed automatically): text / images / voice hardware ("auto", "cpu", or a device key such as "local:0" = GPU 0 of this PC), makeRoom (unload idle models when memory is short), unloadUserModels (also unload LM Studio / Ollama models without asking), preferLoaded, showPlan (show the plan and wait), music (plan music generation too).',
     { text: S(), images: S(), voice: S(), makeRoom: B, unloadUserModels: B, preferLoaded: B, showPlan: B, music: B }

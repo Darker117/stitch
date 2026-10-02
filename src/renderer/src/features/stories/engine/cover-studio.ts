@@ -17,7 +17,8 @@
 import { create } from 'zustand'
 import type { Adventure, Asset, Character, GenJob, GenRequest, ID, LoraRef, RecipeInfo, Scenario, StoryCard } from '@shared/types'
 import { errorText } from '@/lib/api'
-import { characterRefs, lorasFor, pickEditRecipe, resolveSceneRecipe, sceneImageRequest, takesImages, type LoraInfo } from '@/lib/characters'
+import { characterRefs, lorasFor, pickEditRecipe, resolveSceneRecipe, sceneImageRequest, takesImages, withEditSettings, type LoraInfo } from '@/lib/characters'
+import { imageChoice, withImageSettings } from '@/lib/image-settings'
 import type { LlmChoice } from '@/lib/llm'
 import { buildPrompt, negativeFor, promptFormat, type FormatInfo, type PromptSubject } from '@/lib/prompt-format'
 import { db } from '@/stores/db'
@@ -42,6 +43,8 @@ export interface CoverDesign {
   /** Checkpoint / diffusion model file for the chosen recipe. */
   model?: string
   loras?: LoraRef[]
+  /** The chosen model's other settings (sampling, size, hires fix…; on Automatic the hires fix). */
+  params?: Record<string, unknown>
   /** Characters on the cover (their ids; `PERSONA_ID` = the player's profile). */
   characterIds: ID[]
   prompt: string
@@ -359,7 +362,7 @@ export function restageRequest(opts: { draft: ID; characters: Character[]; edit:
   const params: Record<string, unknown> = { prompt, images, aspect: opts.aspect, quality: '1', coverStage: 'characters' }
   if (edit.params.some((p) => p.key === 'sizeFrom')) params.sizeFrom = 'reference'
   if (opts.loras?.length && edit.params.some((p) => p.type === 'loras')) params.loras = opts.loras
-  return { recipeId: edit.id, params, label: opts.label, origin: opts.origin, characterIds: opts.characters.map((c) => c.id), projectId: opts.projectId }
+  return withEditSettings({ recipeId: edit.id, params, label: opts.label, origin: opts.origin, characterIds: opts.characters.map((c) => c.id), projectId: opts.projectId })
 }
 
 /** Build the render(s) for a design without submitting (the studio also shows what will run). */
@@ -384,9 +387,11 @@ export function coverRequest(t: CoverTarget, d: CoverDesign, plan: CoverPlan, lo
     formatted: true,
     meta: plan.restage ? { coverStage: 'draft' } : undefined
   })
-  req.characterIds = chars.map((c) => c.id)
-  req.label = `Cover · ${doc?.title || 'Story'}`.slice(0, 60)
-  return req
+  // Every setting chosen for the model (on Automatic the hires fix).
+  const full = withImageSettings(req, plan.auto ? undefined : plan.recipe.id, d.params)
+  full.characterIds = chars.map((c) => c.id)
+  full.label = `Cover · ${doc?.title || 'Story'}`.slice(0, 60)
+  return full
 }
 
 /**
@@ -464,7 +469,7 @@ export function markCoversSeen(t: CoverTarget): void {
 
 const LAST = 'stitch.coverStudio'
 
-type Remembered = Pick<CoverDesign, 'recipeId' | 'model' | 'loras' | 'aspect' | 'count'>
+type Remembered = Pick<CoverDesign, 'recipeId' | 'model' | 'loras' | 'params' | 'aspect' | 'count'>
 
 /** The last studio setup on this device (model, LoRAs, aspect, variations). */
 export function lastDesign(): Partial<Remembered> {
@@ -478,24 +483,29 @@ export function lastDesign(): Partial<Remembered> {
 
 export function rememberDesign(d: Remembered): void {
   try {
-    localStorage.setItem(LAST, JSON.stringify({ recipeId: d.recipeId, model: d.model, loras: d.loras, aspect: d.aspect, count: d.count }))
+    localStorage.setItem(LAST, JSON.stringify({ recipeId: d.recipeId, model: d.model, loras: d.loras, params: d.params, aspect: d.aspect, count: d.count }))
   } catch {
     // Storage unavailable: the studio just starts from its defaults next time.
   }
 }
 
-/** Where a new studio session starts: an adventure's own scene model, else the last setup, else Automatic. */
+/** Where a new studio session starts: an adventure's own scene model, else the last setup, else the covers' model (Settings → Images). */
 export function initialDesign(t: CoverTarget): Omit<CoverDesign, 'prompt' | 'characterIds'> & { trigger?: string } {
-  const last = lastDesign()
+  const saved = lastDesign()
+  const choice = imageChoice('covers')
+  // Never used on this device: the covers' model and settings.
+  const last: Partial<Remembered> = Object.keys(saved).length ? saved : { recipeId: choice.recipeId, model: choice.params?.model as string | undefined, loras: choice.params?.loras as LoraRef[] | undefined, params: choice.params }
   const adv = t.collection === 'adventures' ? db.get('adventures', t.id) : undefined
   const s = adv?.settings
   const own = !!(s?.imageRecipeId || s?.imageGen?.loras?.length)
   const recipeId = own ? s?.imageRecipeId : last.recipeId
   const known = !recipeId || useGen.getState().recipes.some((r) => r.id === recipeId)
+  const params = own ? s?.imageGen?.params : last.params
   return {
     recipeId: known ? recipeId : undefined,
     model: known ? (own ? s?.imageGen?.model : last.model) : undefined,
     loras: own ? s?.imageGen?.loras : last.loras,
+    params: known ? Object.fromEntries(Object.entries(params ?? {}).filter(([k]) => k !== 'model' && k !== 'loras')) : undefined,
     trigger: own ? s?.imageGen?.trigger : undefined,
     aspect: last.aspect ?? '16:9',
     count: last.count ?? 2

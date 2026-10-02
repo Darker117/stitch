@@ -18,6 +18,8 @@ import { Segmented, Slider } from '@/components/ui/controls'
 import { Select } from '@/components/ui/overlay'
 import { Badge, ProgressBar, StatusDot } from '@/components/ui/misc'
 import { InstallMissingButton } from '../models/install'
+import { ImageSettingsButton } from '@/components/image-settings'
+import { mergeImageParams } from '@/lib/image-settings'
 import { chosenFiles, runHint, RunWhere } from '@/components/run-where'
 import { endAssetDrag, startAssetDrag } from './helpers'
 import { appendAsset } from './actions'
@@ -90,6 +92,13 @@ export function GenSpace(): React.JSX.Element {
         .slice(0, 12),
     [jobs, tl.id]
   )
+
+  // What differs from the model's defaults (what the settings button shows as chosen).
+  const overrides = useMemo(() => {
+    if (!recipe) return {}
+    const d = defaultsOf(recipe)
+    return Object.fromEntries(Object.entries(params).filter(([k, v]) => v !== undefined && JSON.stringify(v) !== JSON.stringify(d[k])))
+  }, [recipe, params])
 
   const missingRequired = recipe?.params.find((p) => p.required && p.type !== 'prompt' && (params[p.key] === undefined || (Array.isArray(params[p.key]) && !(params[p.key] as unknown[]).length)))
 
@@ -177,6 +186,19 @@ export function GenSpace(): React.JSX.Element {
               <ParamControl key={p.key} spec={p} value={params[p.key]} onChange={(v) => setParams((s) => ({ ...s, [p.key]: v }))} />
             ))}
           </div>
+        )}
+        {kind === 'image' && recipe && (
+          // Every other setting of the image model: checkpoint, LoRAs, sampling, size, hires fix…
+          <ImageSettingsButton
+            className="mt-2.5"
+            recipeId={recipe.id}
+            onRecipe={(id) => id && setRecipeId((r) => ({ ...r, image: id }))}
+            params={overrides}
+            onParams={(patch) => setParams((s) => ({ ...defaultsOf(recipe), ...mergeImageParams(s, patch) }))}
+            automatic={false}
+            omit={keyParams.map((p) => p.key)}
+            context={params}
+          />
         )}
 
         <div className="mt-3 flex items-center gap-2">

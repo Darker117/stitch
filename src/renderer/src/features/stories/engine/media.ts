@@ -30,6 +30,7 @@ import type { Adventure, Asset, Character, GenJob, GenRequest, ID, RecipeInfo, S
 import { errorText, invoke } from '@/lib/api'
 import { animateScene, characterRefs, characterRefsFor, clipPath, facesPassRequest, loraFits, loraInfo, lorasFor, pickEditRecipe, resolveSceneRecipe, sceneImageRequest, takesImages, type LoraInfo } from '@/lib/characters'
 import type { FlowRun } from '@/lib/flows'
+import { withImageSettings } from '@/lib/image-settings'
 import { buildPrompt, negativeFor, promptFormat, type FormatInfo, type PromptParts, type PromptSubject } from '@/lib/prompt-format'
 import { voiceReferences } from '@/lib/voice-refs'
 import { db } from '@/stores/db'
@@ -543,6 +544,8 @@ function stillRequest(
     formatted: true,
     meta
   })
+  // The settings chosen for the stills' model (sampling, size, hires fix…; on Automatic the hires fix).
+  Object.assign(req, withImageSettings(req, s.imageRecipeId, s.imageGen?.params))
   // Image to image for a model that paints from words: the previous still when the moment carries on there (a small
   // step keeps more of it), else — with no edit model to repaint them — one person's own picture for a close shot.
   // A later panel is framed anew, so it starts fresh.

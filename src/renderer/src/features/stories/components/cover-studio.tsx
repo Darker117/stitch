@@ -7,14 +7,15 @@ import { useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, LayoutGroup, motion } from 'motion/react'
 import { Check, RotateCcw, ScanFace, Sparkles, Users, WandSparkles } from 'lucide-react'
 import type { Asset, Character, GenJob, ID, LoraRef } from '@shared/types'
-import { LoraStack, ModelFilePicker } from '@/components/model-library'
+import { ImageSettings } from '@/components/image-settings'
+import { keptOnModelChange, mergeImageParams, type ImageParams } from '@/lib/image-settings'
 import { Button } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/controls'
 import { Textarea } from '@/components/ui/input'
-import { Avatar, Badge, Field, ProgressRing, StatusDot } from '@/components/ui/misc'
-import { Dialog, Select } from '@/components/ui/overlay'
+import { Avatar, Badge, Field, ProgressRing } from '@/components/ui/misc'
+import { Dialog } from '@/components/ui/overlay'
 import { errorText, thumbUrl } from '@/lib/api'
-import { characterRefs, loraInfo, takesImages, type LoraInfo } from '@/lib/characters'
+import { characterRefs, loraInfo, type LoraInfo } from '@/lib/characters'
 import { isFlowCanceled } from '@/lib/flows'
 import { cn } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
@@ -22,8 +23,7 @@ import { useCollection, useDoc } from '@/stores/db'
 import { isActive, useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { AspectPicker } from '../../generate/params'
-import { InstallMissingButton } from '../../models/install'
-import { pickedFiles, runHint, RunWhere } from '@/components/run-where'
+
 import { setCover, storyInfoOf, type CoverTarget } from '../engine/cover'
 import { withStoryRun } from '../engine/story-characters'
 import {
@@ -32,7 +32,6 @@ import {
   coverKey,
   coverLlm,
   coverOptions,
-  coverRecipes,
   initialDesign,
   isCoverRender,
   markCoversSeen,
@@ -51,6 +50,9 @@ import { useCanPaint } from './cover'
 import { initialsName } from './cast'
 
 const ASPECTS = ['16:9', '3:2', '4:3', '1:1', '3:4', '2:3', '9:16', '21:9']
+/** Everything that paints stills except pure image editors; the aspect has its own picker. */
+const COVER_MODES = ['text', 'reference']
+const COVER_OMIT = ['aspect']
 
 /** The studio as a dialog (a bottom sheet on phones). */
 export function CoverStudio({ open, onClose, target }: { open: boolean; onClose: () => void; target: CoverTarget }): React.JSX.Element {
@@ -143,6 +145,7 @@ function Studio({ target, onClose }: { target: CoverTarget; onClose: () => void 
   const [recipeId, setRecipeId] = useState(init.recipeId)
   const [model, setModel] = useState(init.model)
   const [loras, setLoras] = useState<LoraRef[]>(init.loras ?? [])
+  const [params, setParams] = useState<ImageParams | undefined>(init.params)
   const [characterIds, setCharacterIds] = useState<ID[]>([])
   const [aspect, setAspect] = useState(init.aspect)
   const [count, setCount] = useState(init.count)
@@ -168,9 +171,14 @@ function Studio({ target, onClose }: { target: CoverTarget; onClose: () => void 
     return () => markCoversSeen(target)
   }, [target])
 
-  const recipe = recipes.find((r) => r.id === recipeId)
-  const modelSpec = recipe?.params.find((p) => p.type === 'model')
-  const hasLoras = recipe ? recipe.params.some((p) => p.type === 'loras') : true
+  // The panel edits model, LoRAs and every other setting as one set of params.
+  const all3 = useMemo(() => ({ ...params, model, loras }), [params, model, loras])
+  const onParams = (patch: ImageParams): void => {
+    const { model: m, loras: l, ...rest } = patch
+    if ('model' in patch) setModel(m as string | undefined)
+    if ('loras' in patch) setLoras((l as LoraRef[] | undefined) ?? [])
+    if (Object.keys(rest).length) setParams((cur) => mergeImageParams(cur, rest))
+  }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const plan = useMemo(() => planCover({ recipeId, model, characterIds }, infos), [recipeId, model, characterIds, infos, recipes, all])
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -213,8 +221,8 @@ function Studio({ target, onClose }: { target: CoverTarget; onClose: () => void 
   const paint = async (): Promise<void> => {
     setBusy(true)
     try {
-      rememberDesign({ recipeId, model, loras, aspect, count })
-      await paintCovers(target, { recipeId, model, loras, characterIds, prompt, aspect, count }, infos)
+      rememberDesign({ recipeId, model, loras, params, aspect, count })
+      await paintCovers(target, { recipeId, model, loras, params, characterIds, prompt, aspect, count }, infos)
     } catch (err) {
       if (!isFlowCanceled(err)) toast.error('Could not paint covers', errorText(err))
     } finally {
@@ -237,53 +245,27 @@ function Studio({ target, onClose }: { target: CoverTarget; onClose: () => void 
       <div className="grid flex-1 grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)] gap-6 p-5 max-md:grid-cols-1 max-md:gap-5 max-md:p-4">
         {/* Setup */}
         <div className="flex min-w-0 flex-col gap-5">
-          <Field label="Image model">
-            <Select
-              value={recipeId ?? '__auto'}
-              onChange={(v) => {
-                setRecipeId(v === '__auto' ? undefined : v)
-                setModel(undefined)
-              }}
-              options={[
-                { value: '__auto', label: 'Automatic', hint: 'The best installed model — an edit model when characters are on it', icon: <StatusDot state="online" /> },
-                ...coverRecipes(recipes).map((r) => ({
-                  value: r.id,
-                  label: r.name,
-                  hint: r.available ? `${r.family}${takesImages(r) ? ' · takes references' : ''}` : (runHint(r) ?? 'Missing models'),
-                  icon: <StatusDot state={r.available ? 'online' : 'offline'} />
-                }))
-              ]}
-            />
-          </Field>
-          <AnimatePresence initial={false}>
-            {(modelSpec || hasLoras || (recipe && !recipe.available)) && (
-              <motion.div key={recipe?.id ?? 'auto'} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.2, ease }} className="-mt-1 flex flex-col gap-4">
-                {recipe && !recipe.available && <InstallMissingButton recipe={recipe} size="sm" className="self-start" />}
-                {recipe?.runs && <RunWhere recipeId={recipe.id} files={pickedFiles(recipe, model, loras)} label={recipe.name} compact />}
-                {modelSpec && (
-                  <Field label={modelSpec.label === 'Model' ? 'Checkpoint' : modelSpec.label} help={recipe?.baseModelMatch ? 'Only files from this model family are listed.' : undefined}>
-                    <ModelFilePicker folder={modelSpec.folder ?? 'diffusion_models'} value={model} onChange={setModel} baseModelMatch={recipe?.baseModelMatch} />
-                  </Field>
-                )}
-                {hasLoras && (
-                  <Field label="LoRAs" help={recipe ? undefined : 'Applied to whichever model paints, when they were made for it.'}>
-                    <LoraStack
-                      value={loras}
-                      onChange={setLoras}
-                      baseModelMatch={recipe?.baseModelMatch}
-                      onInsertWords={(words) => {
-                        const have = prompt.toLowerCase()
-                        const add = words.filter((w) => !have.includes(w.trim().toLowerCase()))
-                        if (!add.length) return
-                        setPrompt((p) => `${p.trim().replace(/[,.]?$/, ',')} ${add.join(', ')}`)
-                        setOwn(true)
-                      }}
-                    />
-                  </Field>
-                )}
-              </motion.div>
-            )}
-          </AnimatePresence>
+          <ImageSettings
+            recipeId={recipeId}
+            onRecipe={(id) => {
+              setRecipeId(id)
+              setModel(undefined)
+              setParams((cur) => keptOnModelChange(cur))
+            }}
+            params={all3}
+            onParams={onParams}
+            modes={COVER_MODES}
+            automatic="The best installed model — an edit model when characters are on it."
+            omit={COVER_OMIT}
+            context={{ aspect }}
+            onInsertWords={(words) => {
+              const have = prompt.toLowerCase()
+              const add = words.filter((w) => !have.includes(w.trim().toLowerCase()))
+              if (!add.length) return
+              setPrompt((p) => `${p.trim().replace(/[,.]?$/, ',')} ${add.join(', ')}`)
+              setOwn(true)
+            }}
+          />
 
           <Field label="Characters on the cover" help={characterIds.length ? planSummary(plan) : 'Optional. Characters with a sheet keep their faces through an edit model.'}>
             {story.length + others.length ? (

@@ -2,14 +2,16 @@
 // switching retry versions, everything in a story's side panel (plot, details, the story model and samplers, scene
 // and narration settings, memories, cover), the cast and who the player is, story characters, deleting a story
 // card and turning a story's media into a video timeline. (stories.ts holds the core story tools.)
-import { BookMarked, ImagePlus, PenLine, UserRoundCog, Users } from 'lucide-react'
-import type { Adventure, AdventureSettings, ID, LlmConnector, Scenario, StoryAction, StoryCard } from '@shared/types'
+import { BookMarked, ImagePlus, Map as MapIcon, PenLine, UserRoundCog, Users } from 'lucide-react'
+import type { Adventure, AdventureSettings, ID, LlmConnector, LocationView, Scenario, StoryAction, StoryCard } from '@shared/types'
+import { clearLocationSheet, isLocationCard, LOCATION_VIEWS, locationSheetCandidates, locationSig, makeLocationSheet } from '@/features/stories/engine/location-sheets'
 import { addToCast, castMembers, refreshCastCard, removeFromCast } from '@/features/stories/engine/cast'
 import { generateCover } from '@/features/stories/engine/cover'
 import { buildTimeline } from '@/features/stories/engine/media'
 import { playerFields, withoutCastMember } from '@/features/stories/engine/player'
-import { makeAllStoryCharacters, makeStoryCharacter, type StoryRef } from '@/features/stories/engine/story-characters'
+import { makeAllStoryCharacters, makeStoryCharacter, storyCastOf, type StoryRef } from '@/features/stories/engine/story-characters'
 import { isAiAction } from '@/features/stories/engine/text'
+import { mergeImageParams } from '@/lib/image-settings'
 import { db } from '@/stores/db'
 import { navigateApp } from '../app-nav'
 import { bool, confirmed, fail, findCharacter, findCharacters, num, ok, str } from '../helpers'
@@ -118,9 +120,23 @@ function settingsPatch(raw: Record<string, unknown>, cur: AdventureSettings): { 
       const obj = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>
       const out: Record<string, unknown> = {}
       for (const [sk, sv] of Object.entries(obj)) {
+        // The stills' model settings, as the side panel's image settings set them.
+        if (k === 'stills' && sk === 'checkpoint') {
+          out.model = str(sv) || undefined
+          continue
+        }
+        if (k === 'stills' && sk === 'loras') {
+          out.loras = Array.isArray(sv) ? sv.map((x) => (x && typeof x === 'object' ? { name: str((x as Record<string, unknown>).name), strength: Number((x as Record<string, unknown>).strength ?? 0.8) } : { name: str(x), strength: 0.8 })).filter((l) => l.name) : []
+          continue
+        }
+        if (k === 'stills' && sk === 'settings') {
+          if (sv && typeof sv === 'object' && !Array.isArray(sv)) out.params = mergeImageParams(cur.imageGen?.params, Object.fromEntries(Object.entries(sv as Record<string, unknown>).map(([pk, pv]) => [pk, pv === null ? undefined : pv])))
+          else errors.push('stills.settings must be an object of the model’s settings')
+          continue
+        }
         const t = shape[sk]
         if (!t) {
-          errors.push(`${k}.${sk} isn’t a setting (${Object.keys(shape).join(', ')})`)
+          errors.push(`${k}.${sk} isn’t a setting (${[...Object.keys(shape), ...(k === 'stills' ? ['checkpoint', 'loras', 'settings'] : [])].join(', ')})`)
           continue
         }
         const c = coerce(t, sv, 1, 60)
@@ -139,6 +155,7 @@ function settingsPatch(raw: Record<string, unknown>, cur: AdventureSettings): { 
         ...(obj.auto !== undefined ? { auto: bool(obj.auto) } : {}),
         ...(obj.sheets !== undefined ? { sheets: bool(obj.sheets) } : {}),
         ...(obj.voices !== undefined ? { voices: bool(obj.voices) } : {}),
+        ...(obj.locations !== undefined ? { locations: bool(obj.locations) } : {}),
         ...(['quick', 'angles', 'full'].includes(str(obj.sheet_detail)) ? { sheetDetail: str(obj.sheet_detail) as 'quick' | 'angles' | 'full' } : {})
       }
       continue
@@ -226,7 +243,7 @@ const updateStory: AppTool = {
     name: 'update_story',
     group: 'stories',
     description:
-      'Change a scenario or adventure the way its Details, Plot and settings panels do: title, description, tags, the opening (scenarios), plot (AI instructions, Plot Essentials, Author’s Note, Story Summary, third person), cover (an image asset id, or "" to remove), forget memories, and — for adventures — settings: model ("connectorId::model" or a model name), context_length, response_length, temperature, top_k, top_p, memory_bank, auto_summarize, safety, auto_see / auto_animate / auto_narrate, image_model / video_model (recipe ids), bubbles, cast_voices, stills { aspect, trigger, continuity, faces, panels }, clips { aspect, trigger, duration, continuity, voices, ref_clip }, story_characters { auto, sheets, voices, sheet_detail }, theme, text_style and other display switches. Only what’s given changes.',
+      'Change a scenario or adventure the way its Details, Plot and settings panels do: title, description, tags, the opening (scenarios), plot (AI instructions, Plot Essentials, Author’s Note, Story Summary, third person), cover (an image asset id, or "" to remove), forget memories, and — for adventures — settings: model ("connectorId::model" or a model name), context_length, response_length, temperature, top_k, top_p, memory_bank, auto_summarize, safety, auto_see / auto_animate / auto_narrate, image_model / video_model (recipe ids), bubbles, cast_voices, stills { aspect, trigger, continuity, faces, panels, checkpoint, loras [{ name, strength }], settings { sampler, scheduler, steps, cfg, seed, quality, width, height, hires, hiresScale, hiresUpscaler, hiresDenoise… of the stills’ model — recipe_params lists them; on Automatic only the hires fix applies; null clears one } }, clips { aspect, trigger, duration, continuity, voices, ref_clip }, story_characters { auto, sheets, voices, sheet_detail, locations (paint location sheets on their own) }, theme, text_style and other display switches. Only what’s given changes.',
     parameters: {
       type: 'object',
       properties: {
@@ -419,6 +436,63 @@ const paintCover: AppTool = {
   }
 }
 
+const locationSheets: AppTool = {
+  spec: {
+    name: 'location_sheets',
+    group: 'stories',
+    generative: true,
+    description:
+      'A story’s location sheets: each location card can have six views of the place with nobody in it (establishing, reverse angle, side, from above, closer, at night), painted in the story’s style (Settings → Images → Location sheets when set); stills and clips set there use the view that fits the shot as their place reference. action list = each location card and its views (asset ids); paint = paint cards (names; none = every card without a sheet or with an outdated one; `views` repaints only those views); remove = drop the sheets of the cards named (pictures stay in the library); auto = paint them on their own for new location cards (`on`).',
+    parameters: {
+      type: 'object',
+      properties: {
+        story: { type: 'string' },
+        action: { type: 'string', enum: ['list', 'paint', 'remove', 'auto'] },
+        cards: { type: 'array', items: { type: 'string' }, description: 'Location card names (default: all).' },
+        views: { type: 'array', items: { type: 'string', enum: ['wide', 'reverse', 'side', 'high', 'close', 'night'] }, description: 'paint: only these views (the establishing view stays).' },
+        on: { type: 'boolean', description: 'auto: on or off.' }
+      },
+      required: ['story', 'action']
+    }
+  },
+  ui: { running: 'Working on location sheets', done: 'Location sheets', icon: MapIcon, detail: 'story' },
+  async run(args) {
+    await ensureStoryData()
+    const hit = findStory(args.story)
+    if (!hit) return notFound(args.story)
+    const ref = refOf(hit)
+    const places = hit.doc.cards.filter(isLocationCard)
+    const names = Array.isArray(args.cards) ? args.cards.map((x) => str(x).trim().toLowerCase()).filter(Boolean) : []
+    const picked = names.length ? places.filter((c) => names.includes(c.name.toLowerCase()) || names.includes(c.id.toLowerCase()) || names.some((n) => c.name.toLowerCase().includes(n))) : places
+    const action = str(args.action)
+    if (action === 'list')
+      return ok({
+        story: hit.doc.title,
+        locations: places.map((c) => ({ card: c.name, views: c.sheet?.views ?? {}, painting: !!c.sheet?.pending, outdated: !!c.sheet && c.sheet.sourceSig !== locationSig(c), ...(c.sheet?.error ? { error: c.sheet.error } : {}) })),
+        automatic: !!storyCastOf(hit.doc).locations
+      })
+    if (action === 'auto') {
+      const on = bool(args.on)
+      await writeStory(hit, (cur) => ('actions' in cur ? { settings: { ...cur.settings, storyCast: { ...storyCastOf(cur), locations: on } } } : { storyCast: { ...storyCastOf(cur), locations: on } }))
+      return ok({ story: hit.doc.title, automatic: on })
+    }
+    if (!places.length) return fail('This story has no location cards. Add one (type location) first.')
+    if (names.length && !picked.length) return fail('No such location cards.', { locations: places.map((c) => c.name) })
+    if (action === 'remove') {
+      for (const c of picked) await clearLocationSheet(ref, c.id)
+      return ok({ story: hit.doc.title, removed: picked.map((c) => c.name) })
+    }
+    const views = Array.isArray(args.views) ? (args.views.map(str).filter((v) => LOCATION_VIEWS.some((x) => x.view === v)) as LocationView[]) : undefined
+    const todo = names.length || views?.length ? picked : locationSheetCandidates(hit.doc)
+    if (!todo.length) return ok({ story: hit.doc.title, note: 'Every location card already has an up-to-date sheet.' })
+    // One after another in the background: the establishing view first, then the rest from it.
+    void (async () => {
+      for (const c of todo) await makeLocationSheet(ref, c.id, { only: views?.length ? views : undefined, background: true }).catch((err) => console.warn('[location_sheets]', err))
+    })()
+    return ok({ story: hit.doc.title, painting: todo.map((c) => c.name), note: 'They paint in the background; list shows the views when they’re in.' })
+  }
+}
+
 const deleteCard: AppTool = {
   spec: {
     name: 'delete_story_card',
@@ -459,4 +533,4 @@ const toTimeline: AppTool = {
   }
 }
 
-export const tools: AppTool[] = [editTurn, updateStory, storyCast, makeStoryCharacters, paintCover, deleteCard, toTimeline]
+export const tools: AppTool[] = [editTurn, updateStory, storyCast, makeStoryCharacters, locationSheets, paintCover, deleteCard, toTimeline]

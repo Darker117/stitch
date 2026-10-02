@@ -10,7 +10,8 @@ import type { FlowNeeds } from '@shared/flows'
 import { estimateSongSeconds, type MusicCreateInput, type MusicRecipeParams, type Song, type SongOp } from '@shared/music'
 import type { GenJob, GenRequest, ID, RecipeInfo } from '@shared/types'
 import { errorText, invoke } from '@/lib/api'
-import { pickTextImageRecipe, sceneImageRequest } from '@/lib/characters'
+import { pickTextImageRecipe, sceneImageRequest, withChoice } from '@/lib/characters'
+import { chosenRecipe, imageChoice } from '@/lib/image-settings'
 import { isFlowCanceled, passthroughRun, type FlowRun } from '@/lib/flows'
 import { startMusicFlow } from './automation'
 import { defaultLlm } from '@/lib/llm'
@@ -134,9 +135,18 @@ async function inspoSongs(input: MusicCreateInput): Promise<Song[]> {
   return [...ids].map((id) => db.get('songs', id)).filter((s): s is Song => !!s && !!s.assetId && s.status === 'done')
 }
 
-/** Where the artwork renders: the plan's image model, else the usual text-to-image pick. */
+/** The model chosen for artwork (Settings → Images) as a flow need: always used, only its placement planned. */
+function artworkNeed(): { recipeId?: string; model?: string } {
+  const mine = chosenRecipe('artwork')
+  const model = imageChoice('artwork').params?.model
+  return mine ? { recipeId: mine.id, model: typeof model === 'string' ? model : undefined } : {}
+}
+
+/** Where the artwork renders: the model chosen for artwork, else the plan's image model, else the usual text-to-image pick. */
 function coverPick(run?: FlowRun): { recipe: RecipeInfo; model?: string } | undefined {
   const recipes = useGen.getState().recipes
+  const mine = chosenRecipe('artwork', recipes)
+  if (mine) return { recipe: mine, model: artworkNeed().model }
   const planned = run?.image ? recipes.find((r) => r.id === run.image!.recipeId && r.available && r.kind === 'image' && r.mode === 'text') : undefined
   if (planned) return { recipe: planned, model: run!.image!.model }
   const r = pickTextImageRecipe(recipes)
@@ -223,7 +233,7 @@ export async function createSongs(input: MusicCreateInput, opts: CreateOptions =
   // Plan where the text model, the music model and the image model run.
   const needs: FlowNeeds = { audio: { recipeId: model.recipeId, count } }
   if (llm0 && (writeAll || !title0 || wantCover)) needs.text = { purpose: 'creative', context: writeAll ? 4096 : 2048, calls: 1, prefer: llm0 }
-  if (wantCover) needs.image = { intent: [input.style, description].filter(Boolean).join(', ') || 'album cover art', count }
+  if (wantCover) needs.image = { intent: [input.style, description].filter(Boolean).join(', ') || 'album cover art', count, ...artworkNeed() }
   let run: FlowRun
   try {
     run = await startMusicFlow({ kind: 'music-create', label: sounds ? 'Make sounds' : 'Make a song', prompt: [description, input.style].filter(Boolean).join('. ') || 'album cover art', needs }, { background: opts.background })
@@ -455,7 +465,7 @@ async function paintCovers(songs: Song[], c: { prompt: string; fmt: FormatInfo; 
     async () => {
       const out: GenJob[] = []
       for (const song of songs) {
-        const req = sceneImageRequest({ prompt: c.prompt, characters: [], aspect: '1:1', recipeId: c.recipe.id, extraParams: c.model ? { model: c.model } : undefined, negative, formatted: true })
+        const req = await withChoice(sceneImageRequest({ prompt: c.prompt, characters: [], aspect: '1:1', recipeId: c.recipe.id, extraParams: c.model ? { model: c.model } : undefined, negative, formatted: true }), imageChoice('artwork'))
         req.label = `Artwork · ${c.title}`
         req.origin = { type: 'music', id: song.id, sub: 'cover-art' }
         try {
@@ -479,7 +489,7 @@ export async function paintCoverArt(song: Song, steer?: string, opts: { /** No p
   let run: FlowRun
   try {
     run = await startMusicFlow(
-      { kind: 'music-cover', label: 'Artwork', prompt: intent || song.title, needs: { ...(defaultLlm() ? { text: { purpose: 'creative' as const, context: 2048, prefer: defaultLlm() } } : {}), image: { intent: intent || 'album cover art', count: 1 } } },
+      { kind: 'music-cover', label: 'Artwork', prompt: intent || song.title, needs: { ...(defaultLlm() ? { text: { purpose: 'creative' as const, context: 2048, prefer: defaultLlm() } } : {}), image: { intent: intent || 'album cover art', count: 1, ...artworkNeed() } } },
       { background: opts.background }
     )
   } catch (err) {
@@ -503,7 +513,7 @@ export async function paintCoverArt(song: Song, steer?: string, opts: { /** No p
       }
     }
     prompt ||= fallbackCover(fmt, { title: song.title, style: [steer, song.style].filter(Boolean).join(', '), description: song.description })
-    const req = sceneImageRequest({ prompt, characters: [], aspect: '1:1', recipeId: cover.recipe.id, extraParams: cover.model ? { model: cover.model } : undefined, negative: negativeFor(fmt), formatted: true })
+    const req = await withChoice(sceneImageRequest({ prompt, characters: [], aspect: '1:1', recipeId: cover.recipe.id, extraParams: cover.model ? { model: cover.model } : undefined, negative: negativeFor(fmt), formatted: true }), imageChoice('artwork'))
     req.label = `Artwork · ${song.title}`
     req.origin = { type: 'music', id: song.id, sub: 'cover-art' }
     const [job] = await run.hold(

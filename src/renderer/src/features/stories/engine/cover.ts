@@ -5,7 +5,8 @@
 import { create } from 'zustand'
 import type { Adventure, Character, GenJob, ID, Scenario } from '@shared/types'
 import { errorText } from '@/lib/api'
-import { pickTextImageRecipe, sceneImageRequest } from '@/lib/characters'
+import { pickTextImageRecipe, sceneImageRequest, withChoice } from '@/lib/characters'
+import { chosenRecipe, imageChoice } from '@/lib/image-settings'
 import { isFlowCanceled } from '@/lib/flows'
 import type { LlmChoice } from '@/lib/llm'
 import { db } from '@/stores/db'
@@ -93,7 +94,13 @@ export async function generateCover(t: CoverTarget, opts: { info?: StoryInfo; st
         .map((c) => (c.characterId ? db.get('characters', c.characterId) : undefined))
         .filter((c): c is Character => !!c && prompt.toLowerCase().includes(c.name.toLowerCase()))
         .slice(0, 2)
-      const req = sceneImageRequest({ prompt, characters, aspect: '16:9', projectId: doc.projectId, origin: { type: originType(t), id: t.id, sub: 'cover' } })
+      // The model chosen for covers (Settings → Images) with every one of its settings; Automatic otherwise.
+      const choice = imageChoice('covers')
+      const mine = chosenRecipe('covers')
+      const req = await withChoice(
+        sceneImageRequest({ prompt, characters, aspect: '16:9', projectId: doc.projectId, origin: { type: originType(t), id: t.id, sub: 'cover' }, recipeId: mine?.id, extraParams: mine && typeof choice.params?.model === 'string' ? { model: choice.params.model } : undefined }),
+        choice
+      )
       const [queued] = await run.hold(
         'images',
         () => useGen.getState().submit(run.pin({ ...req, label: `Cover · ${doc.title || 'Story'}` })),

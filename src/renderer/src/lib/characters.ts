@@ -1,7 +1,8 @@
 // Character consistency: sheet slots, reference selection and scene requests
 // that keep characters on-model across images and video.
-import type { Character, GenJob, GenRequest, ID, LoraRef, RecipeInfo, SheetSlot } from '@shared/types'
+import type { Character, GenJob, GenRequest, ID, ImageChoice, LoraRef, RecipeInfo, SheetSlot } from '@shared/types'
 import { invoke } from '@/lib/api'
+import { imageChoice, withImageSettings } from '@/lib/image-settings'
 import { hasVoice, quotedLines, spokenGuide, voiceReferences } from '@/lib/voice-refs'
 import { db } from '@/stores/db'
 import { useGen, waitForChain } from '@/stores/gen'
@@ -43,8 +44,14 @@ export function slotsFor(detail: Character['sheetDetail']): SlotDef[] {
   return detail === 'studio' ? SHEET_SLOTS : SHEET_SLOTS.filter((s) => s.group === 'angles')
 }
 
-/** Edit recipe used for sheets & scenes: Qwen 2.1 Edit, else Flux 2 Klein. */
+/**
+ * The app's image editor, for every edit (sheets, scenes with references, repaints, Character Studio's Edit, the agents'
+ * edit tool): the one chosen in Settings → Images → Image edits, else Qwen Image Edit, else Flux 2 Klein.
+ */
 export function pickEditRecipe(recipes: RecipeInfo[] = useGen.getState().recipes): RecipeInfo | undefined {
+  const chosen = imageChoice('edits').recipeId
+  const mine = chosen ? recipes.find((r) => r.id === chosen && r.available && takesImages(r)) : undefined
+  if (mine) return mine
   const ok = (r: RecipeInfo): boolean => !!r.available && !r.autoNsfw
   return recipes.find((r) => r.id === 'qwen21-edit' && ok(r)) ?? recipes.find((r) => r.id === 'flux2-klein' && ok(r)) ?? recipes.find((r) => r.id === 'qwen21-edit' && r.available) ?? recipes.find((r) => r.id === 'flux2-klein' && r.available)
 }
@@ -175,6 +182,15 @@ export function lorasFor(recipe: RecipeInfo | undefined, infos: LoraInfo[]): Lor
   return infos.filter((i) => loraFits(i, recipe)).map((i) => i.ref)
 }
 
+/**
+ * A render with a kind of picture's chosen settings (Settings → Images, or the feature's own `choice`): every setting
+ * of the chosen model; on Automatic the LoRAs that fit the model that runs, and the hires fix.
+ */
+export async function withChoice(req: GenRequest, choice: ImageChoice): Promise<GenRequest> {
+  const loras = !choice.recipeId && Array.isArray(choice.params?.loras) ? lorasFor(useGen.getState().recipes.find((r) => r.id === req.recipeId), await loraInfo(choice.params.loras as LoraRef[])) : undefined
+  return withImageSettings(req, choice.recipeId, choice.params, loras?.length ? loras : undefined)
+}
+
 // ─── Scene stills ────────────────────────────────────────────────────────────
 
 /**
@@ -254,8 +270,16 @@ interface SceneOpts {
   meta?: Record<string, unknown>
 }
 
+/** An edit render with the settings chosen for image edits (Settings → Images → Image edits). */
+export function withEditSettings(req: GenRequest): GenRequest {
+  const c = imageChoice('edits')
+  return withImageSettings(req, c.recipeId, c.params)
+}
+
 export function sceneImageRequest(opts: SceneOpts): GenRequest {
-  const req = buildSceneRequest(opts)
+  let req = buildSceneRequest(opts)
+  // Painted from references by the image editor: its settings first, the caller's on top.
+  if (Array.isArray(req.params.images) && req.params.images.length) req = withEditSettings(req)
   if (opts.extraParams && opts.recipeId && req.recipeId === opts.recipeId) {
     const extra = Object.fromEntries(Object.entries(opts.extraParams).filter(([, v]) => v !== undefined && !(Array.isArray(v) && !v.length)))
     req.params = { ...req.params, ...extra }
@@ -391,7 +415,7 @@ export function facesPassRequest(opts: {
   const params: Record<string, unknown> = { prompt, images, aspect: opts.aspect, quality: '1', storyStage: 'faces', ...(opts.meta ?? {}) }
   if (edit.params.some((p) => p.key === 'sizeFrom')) params.sizeFrom = 'reference'
   if (opts.loras?.length && edit.params.some((p) => p.type === 'loras')) params.loras = opts.loras
-  return { recipeId: edit.id, params, label: opts.label, origin: opts.origin, characterIds: people.map((c) => c.id), projectId: opts.projectId }
+  return withEditSettings({ recipeId: edit.id, params, label: opts.label, origin: opts.origin, characterIds: people.map((c) => c.id), projectId: opts.projectId })
 }
 
 // ─── Clips ───────────────────────────────────────────────────────────────────

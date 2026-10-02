@@ -3,7 +3,8 @@
 // next to the conversation's own text model.
 import { ImageIcon, Images, Wand2 } from 'lucide-react'
 import type { GenRequest, ID, LoraRef, RecipeInfo } from '@shared/types'
-import { characterRefs, pickEditRecipe, pickTextImageRecipe, sceneImageRequest, takesImages } from '@/lib/characters'
+import { characterRefs, pickEditRecipe, pickTextImageRecipe, sceneImageRequest, takesImages, withChoice, withEditSettings } from '@/lib/characters'
+import { chosenRecipe, imageChoice, withImageSettings } from '@/lib/image-settings'
 import { promptFormat } from '@/lib/prompt-format'
 import { db } from '@/stores/db'
 import { useGen } from '@/stores/gen'
@@ -15,6 +16,26 @@ import { ASPECTS, aspectOf, findFile, findRecipe, modelFiles, need, notReady, re
 const modelParam = (r: RecipeInfo | undefined): { folder?: string } | undefined => r?.params.find((p) => p.key === 'model' && p.type === 'model')
 
 const hasParam = (r: RecipeInfo | undefined, key: string): boolean => !!r?.params.some((p) => p.key === key)
+
+/** The `settings` argument: the model's own settings by key (sampler, steps, cfg, hires…), as the panels set them. */
+const SETTINGS_PARAM = {
+  settings: {
+    type: 'object',
+    description:
+      'More of the model’s settings by key, like the Generate page: sampler, scheduler, steps, cfg, seed, quality, width/height, hires (true), hiresScale, hiresUpscaler, hiresDenoise, hiresSteps, refine… recipe_params lists one model’s keys and ranges. Unset = the settings chosen in Settings → Images.'
+  }
+}
+
+/** The agent's own settings for the render's model: the keys that model has (never its content), and the ones it doesn't. */
+function agentSettings(req: GenRequest, v: unknown, notes: string[]): GenRequest {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return req
+  const recipe = useGen.getState().recipes.find((r) => r.id === req.recipeId)
+  const given = v as Record<string, unknown>
+  const out = withImageSettings(req, req.recipeId, given)
+  const unknown = Object.keys(given).filter((k) => !(k in out.params) || (out.params[k] !== given[k] && k !== 'negative'))
+  if (unknown.length) notes.push(`${recipe?.name ?? 'This model'} has no setting ${unknown.map((k) => `“${k}”`).join(', ')} here — ignored.`)
+  return out
+}
 
 /** LoRAs from names or `{ name, strength }`, matched to installed files. */
 async function lorasOf(v: unknown): Promise<{ loras: LoraRef[]; unknown: string[] }> {
@@ -67,6 +88,7 @@ const generateImage: AppTool = {
         loras: { type: 'array', items: { type: 'string' }, description: 'LoRA file names (or {name, strength}).' },
         negative: { type: 'string', description: 'What to keep out (models that take a negative prompt).' },
         seed: { type: 'integer', description: 'Fixed seed to repeat a result (default random).' },
+        ...SETTINGS_PARAM,
         ...WAIT_PARAM
       },
       required: ['prompt']
@@ -87,6 +109,10 @@ const generateImage: AppTool = {
       if (!chosen) return fail(`No image model “${str(args.model)}”. Call list_image_models for the ones there are.`)
       if (!chosen.available) return fail(notReady(chosen))
     }
+    // No model named: the one chosen for chats (Settings → Images) — unless it can't take the characters' pictures.
+    const chat = imageChoice('chat')
+    const own = !chosen && !str(args.checkpoint).trim() ? chosenRecipe('chat', recipes) : undefined
+    if (own && own.available && (takesImages(own) || !chars.some((c) => characterRefs(c, 1).length))) chosen = own
     const extra: Record<string, unknown> = {}
     if (str(args.checkpoint).trim()) {
       const recipe = chosen ?? pickTextImageRecipe(recipes)
@@ -115,6 +141,10 @@ const generateImage: AppTool = {
       negative: str(args.negative).trim() || undefined
     })
     if (extra.seed !== undefined && req.params.seed === undefined && hasParam(recipes.find((r) => r.id === req.recipeId), 'seed')) req.params.seed = extra.seed
+    // The chats' settings for that model, then the agent's own on top.
+    let full = str(args.model).trim() || str(args.checkpoint).trim() ? req : await withChoice(req, chat)
+    full = agentSettings(full, args.settings, notes)
+    Object.assign(req, full)
     const recipe = recipes.find((r) => r.id === req.recipeId)
     if (recipe && !recipe.available) return fail(notReady(recipe))
     if (loras.length && !recipe?.params.some((p) => p.type === 'loras')) notes.push(`${recipe?.name ?? 'This model'} takes no LoRAs — they were left out.`)
@@ -142,8 +172,9 @@ const editImage: AppTool = {
         instruction: { type: 'string', description: 'What to change, in plain English. Refer to inputs as image 1, image 2….' },
         aspect: { type: 'string', enum: ASPECTS, description: 'Output shape (default: like the first picture).' },
         characters: { type: 'array', items: { type: 'string' }, description: 'Saved characters to bring in.' },
-        model: { type: 'string', description: 'Edit model id or name (default: automatic).' },
+        model: { type: 'string', description: 'Edit model id or name (default: the app’s image editor — Qwen Image Edit unless Settings → Images says otherwise).' },
         count: { type: 'integer', minimum: 1, maximum: 4 },
+        ...SETTINGS_PARAM,
         ...WAIT_PARAM
       },
       required: ['instruction']
@@ -194,7 +225,8 @@ const editImage: AppTool = {
     }
     if (hasParam(recipe, 'sizeFrom')) params.sizeFrom = aspect ? 'aspect' : 'reference'
     const count = Math.round(num(args.count, 1, 4, 1))
-    const req: GenRequest = { recipeId: recipe.id, params, label: 'Edit', origin: originOf(ctx), projectId: ctx.projectId, characterIds: chars.length ? chars.map((c) => c.id) : undefined }
+    // The image edits' settings (Settings → Images), then the agent's own on top.
+    const req: GenRequest = agentSettings(withEditSettings({ recipeId: recipe.id, params, label: 'Edit', origin: originOf(ctx), projectId: ctx.projectId, characterIds: chars.length ? chars.map((c) => c.id) : undefined }), args.settings, notes)
     const run = await toolFlow(ctx, { edit: { recipeId: recipe.id, count } }, instruction)
     const r = await renderInFlow(run, 'images', () => useGen.getState().submit(run.pin({ ...req, batch: count })), ctx, shouldWait(args, ctx))
     return renderResult(r, { model: recipe.name, ...(notes.length ? { notes } : {}) })

@@ -1,7 +1,8 @@
 import { useMemo } from 'react'
 import { nanoid } from 'nanoid'
 import type { Character, GenJob, ID, RecipeInfo, SheetSlot } from '@shared/types'
-import { pickEditRecipe, sheetSlotRequest, slotsFor, takesImages } from '@/lib/characters'
+import { pickEditRecipe, sheetSlotRequest, slotsFor, takesImages, withChoice, withEditSettings } from '@/lib/characters'
+import { chosenRecipe, imageChoice } from '@/lib/image-settings'
 import { isFlowCanceled, startFlow, type FlowRun } from '@/lib/flows'
 import { db } from '@/stores/db'
 import { useGen } from '@/stores/gen'
@@ -30,28 +31,39 @@ export async function createCharacter(opts: { name: string; referenceAssetId?: I
  * Queue the whole sheet (or a subset of slots). Returns the number of jobs (0 = cancelled at its plan).
  * `opts` picks another edit model and its model file / LoRA stack (Character Studio).
  *
- * An automation (`lib/flows.ts`): the edit model — `opts.recipe`, else the plan's pick (one that's loaded
- * when it fits), else Qwen Edit / Klein — renders on the ComfyUI with room, making room first if it must.
+ * An automation (`lib/flows.ts`): the edit model — `opts.recipe`, else the one chosen for sheets (Settings → Images,
+ * with its settings), else the image editor (Qwen Image Edit) — renders on the ComfyUI with room, making room first.
  */
 export async function generateSheet(c: Character, only?: SheetSlot[], opts?: { recipe?: RecipeInfo; params?: Record<string, unknown> }): Promise<number> {
-  if (!opts?.recipe && !pickEditRecipe()) throw new Error('Character sheets need Qwen Image 2.1 Edit or Flux 2 Klein. Start ComfyUI and check that the model is installed.')
+  const choice = opts?.recipe ? undefined : imageChoice('sheets')
+  const mine = choice ? chosenRecipe('sheets') : undefined
+  const explicit = opts?.recipe ?? (mine && takesImages(mine) ? mine : undefined)
+  if (!explicit && !pickEditRecipe()) throw new Error('Character sheets need Qwen Image 2.1 Edit or Flux 2 Klein. Start ComfyUI and check that the model is installed.')
   const slots = slotsFor(c.sheetDetail).filter((s) => !only || only.includes(s.slot))
-  const model = typeof opts?.params?.model === 'string' ? opts.params.model : undefined
+  const chosenModel = opts?.params?.model ?? (explicit === mine ? choice?.params?.model : undefined)
+  const model = typeof chosenModel === 'string' ? chosenModel : undefined
   let run: FlowRun
   try {
     // One panel again (a redo): no plan note unless it has to make room.
-    run = await startFlow({ kind: 'character-sheet', label: `${c.name} · sheet`, prompt: c.appearance, needs: { edit: { intent: c.appearance || c.name, count: slots.length, ...(opts?.recipe ? { recipeId: opts.recipe.id, model } : {}) } } }, { background: slots.length <= 1 })
+    run = await startFlow({ kind: 'character-sheet', label: `${c.name} · sheet`, prompt: c.appearance, needs: { edit: { intent: c.appearance || c.name, count: slots.length, ...(explicit ? { recipeId: explicit.id, model } : {}) } } }, { background: slots.length <= 1 })
   } catch (err) {
     if (isFlowCanceled(err)) return 0
     throw err
   }
   try {
     const planned = run.edit ? useGen.getState().recipes.find((r) => r.id === run.edit!.recipeId && r.available && takesImages(r)) : undefined
-    const recipe = opts?.recipe ?? planned ?? pickEditRecipe()
+    const recipe = explicit ?? planned ?? pickEditRecipe()
     if (!recipe) throw new Error('Character sheets need Qwen Image 2.1 Edit or Flux 2 Klein. Start ComfyUI and check that the model is installed.')
     await run.between('images')
     const { submit } = useGen.getState()
-    for (const s of slots) await submit(run.pin(sheetSlotRequest(c, s, recipe, opts?.params)))
+    for (const s of slots) {
+      // The image editor's settings, then the sheets' own; Character Studio's node settings win over both.
+      const base = sheetSlotRequest(c, s, recipe, opts?.params)
+      let req = withEditSettings(base)
+      if (choice) req = await withChoice(req, choice)
+      for (const k of Object.keys(opts?.params ?? {})) if (k in base.params) req.params[k] = base.params[k]
+      await submit(run.pin(req))
+    }
     return slots.length
   } finally {
     run.done()

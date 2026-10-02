@@ -19,6 +19,8 @@ import {
 } from 'lucide-react'
 import type { Adventure, AdventureSettings, Character, GenKind, LoraRef, Scenario } from '@shared/types'
 import { LoraStack, ModelFilePicker } from '@/components/model-library'
+import { ImageSettings } from '@/components/image-settings'
+import { keptOnModelChange, mergeImageParams, type ImageParams } from '@/lib/image-settings'
 import { Button, IconButton } from '@/components/ui/button'
 import { Segmented, SliderField, SwitchRow, Tabs } from '@/components/ui/controls'
 import { Input } from '@/components/ui/input'
@@ -38,6 +40,7 @@ import { adventureBackupJson, saveFile } from '../engine/io'
 import { activeScriptIds } from '../engine/scripts/library'
 import { StoryCardsBoard } from '../components/cards'
 import { CastList, StoryCharactersPanel } from '../components/cast'
+import { LocationSheetsPanel } from '../components/locations'
 import { PlotComponentsEditor, PlotCard } from '../components/plot'
 import { StoryDetails } from '../components/details'
 import { AdventureScripts } from '../components/scripts/AdventureScripts'
@@ -128,6 +131,7 @@ function AdventureTab({
             <div className="flex flex-col gap-5">
               <CastList cards={adv.cards} onChange={(fn) => change((cur) => ({ cards: fn(cur.cards) }))} onAdd={cast?.onAdd} join={cast ? { busy: cast.busy } : undefined} />
               <StoryCharactersPanel story={{ kind: 'adventures', id: adv.id }} doc={adv} onSettings={(storyCast) => change((cur) => ({ settings: { ...cur.settings, storyCast } }))} />
+              <LocationSheetsPanel story={{ kind: 'adventures', id: adv.id }} doc={adv} onSettings={(storyCast) => change((cur) => ({ settings: { ...cur.settings, storyCast } }))} />
               <div className="h-px bg-line" />
               <StoryCardsBoard
                 columns={2}
@@ -258,6 +262,52 @@ function SceneModel({ kind, recipeId, prefs, onRecipe, onPrefs }: { kind: GenKin
   )
 }
 
+const STILL_AUTO =
+  'Best installed model. With characters (or a place seen before) it uses an edit model with their references for the angle each is seen from — your avatar for you. LoRAs made for another model paint the scene first, then the edit model puts the characters in.'
+
+/** The stills' model with every one of its settings (sampling, size, hires fix…), the LoRA stack and trigger words. */
+function StillModel({ s, set }: { s: AdventureSettings; set: (p: Partial<AdventureSettings>) => void }): React.JSX.Element {
+  const g = s.imageGen ?? {}
+  const [trigger, setTrigger] = useState(g.trigger ?? '')
+  useEffect(() => setTrigger(g.trigger ?? ''), [g.trigger])
+  const params = useMemo(() => ({ ...g.params, model: g.model, loras: g.loras }), [g.params, g.model, g.loras])
+  const onParams = (patch: ImageParams): void => {
+    const { model, loras, ...rest } = patch
+    const next = { ...s.imageGen }
+    if ('model' in patch) next.model = model as string | undefined
+    if ('loras' in patch) next.loras = loras as LoraRef[] | undefined
+    if (Object.keys(rest).length) next.params = mergeImageParams(g.params, rest)
+    set({ imageGen: next })
+  }
+  const addWords = (words: string[]): void => {
+    const have = trigger.split(',').map((w) => w.trim().toLowerCase())
+    const next = [trigger.trim(), ...words.filter((w) => !have.includes(w.trim().toLowerCase()))].filter(Boolean).join(', ')
+    setTrigger(next)
+    set({ imageGen: { ...s.imageGen, trigger: next || undefined } })
+  }
+  return (
+    <ImageSettings
+      recipeId={s.imageRecipeId}
+      onRecipe={(imageRecipeId) => set({ imageRecipeId, imageGen: { ...s.imageGen, model: undefined, params: keptOnModelChange(g.params) } })}
+      params={params}
+      onParams={onParams}
+      modes={STILL_MODES}
+      automatic={STILL_AUTO}
+      omit={STILL_OMIT}
+      context={{ aspect: g.aspect ?? '16:9' }}
+      onInsertWords={addWords}
+    >
+      <Field label="Always add to the prompt" help="LoRA activation words or style tags, appended to every scene.">
+        <Input value={trigger} placeholder="e.g. ghibli style, film grain" onChange={(e) => setTrigger(e.target.value)} onBlur={() => set({ imageGen: { ...s.imageGen, trigger: trigger.trim() || undefined } })} />
+      </Field>
+    </ImageSettings>
+  )
+}
+
+const STILL_MODES = ['text', 'reference']
+/** The stills' aspect has its own picker below. */
+const STILL_OMIT = ['aspect']
+
 /** How stills stay consistent: carrying on from the last still, and characters repainted from their references. */
 function StillConsistency({ s, set }: { s: AdventureSettings; set: (p: Partial<AdventureSettings>) => void }): React.JSX.Element {
   const recipes = useGen((st) => st.recipes)
@@ -356,7 +406,7 @@ function ScenesSection({ s, set }: { s: AdventureSettings; set: (p: Partial<Adve
         <motion.div key={tab} initial={{ opacity: 0, x: tab === 'video' ? 12 : -12 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: tab === 'video' ? -12 : 12 }} transition={{ duration: 0.22, ease }}>
           {tab === 'image' ? (
             <div className="flex flex-col gap-4">
-              <SceneModel kind="image" recipeId={s.imageRecipeId} prefs={s.imageGen ?? {}} onRecipe={(imageRecipeId) => set({ imageRecipeId, imageGen: { ...s.imageGen, model: undefined } })} onPrefs={(p) => set({ imageGen: { ...s.imageGen, ...p } })} />
+              <StillModel s={s} set={set} />
               <Field label="Aspect ratio" help={clips ? 'Clips follow it unless you give them their own.' : undefined}>
                 <AspectPicker value={s.imageGen?.aspect ?? '16:9'} onChange={(aspect) => set({ imageGen: { ...s.imageGen, aspect } })} />
               </Field>

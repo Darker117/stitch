@@ -9,6 +9,7 @@ import { defaultLlm } from '@/lib/llm'
 import { cn } from '@/lib/utils'
 import { ease, rise, stagger } from '@/lib/motion'
 import { Page } from '@/components/shell/page'
+import { ImageUseButton } from '@/components/image-settings'
 import { AssetLightbox, DropZone, pickAndImport } from '@/components/media'
 import { Button, IconButton } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/controls'
@@ -332,6 +333,7 @@ export function CharacterDetail(): React.JSX.Element {
               </div>
             </div>
             <div className="flex items-center gap-2 max-md:contents">
+              <ImageUseButton use="sheets" title="Sheet model & settings" icon />
               <Segmented
                 size="sm"
                 className="max-md:[&>button]:h-8"

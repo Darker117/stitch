@@ -10,6 +10,7 @@ import { ease } from '@/lib/motion'
 import { useCollection } from '@/stores/db'
 import { Slider } from '@/components/ui/controls'
 import { Select } from '@/components/ui/overlay'
+import { ImageUseButton } from '@/components/image-settings'
 import { useCreateDraft } from './draft'
 import { Card, Choice, OptionRow, TickSlider, ToolButton } from './parts'
 import { fmtTime } from '../components/Waveform'
@@ -139,7 +140,10 @@ export function MoreOptionsCard(): React.JSX.Element {
             <Choice value={String(draft.count ?? 2) as '1' | '2' | '3' | '4'} onChange={(v) => set({ count: Number(v ?? 2) })} options={(['1', '2', '3', '4'] as const).map((n) => ({ value: n, label: n }))} />
           </OptionRow>
           <OptionRow label="Artwork" info="Paint artwork for each song with your image model.">
-            <Choice value={draft.coverArt === false ? 'off' : 'on'} onChange={(v) => set({ coverArt: v !== 'off' })} options={[{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }]} />
+            <div className="flex items-center gap-1.5">
+              {draft.coverArt !== false && <ImageUseButton use="artwork" title="Artwork model & settings" icon />}
+              <Choice value={draft.coverArt === false ? 'off' : 'on'} onChange={(v) => set({ coverArt: v !== 'off' })} options={[{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }]} />
+            </div>
           </OptionRow>
         </div>
       </div>

@@ -16,6 +16,7 @@ import type { FlowPhase, FlowPlan, FlowRequest } from '@shared/flows'
 import { automationOf } from '@shared/flows'
 import type { GenRequest } from '@shared/types'
 import { invoke } from '@/lib/api'
+import { pickEditRecipe } from '@/lib/characters'
 import type { LlmChoice } from '@/lib/llm'
 import { isOffline } from '@/lib/offline'
 import { useGen } from '@/stores/gen'
@@ -290,6 +291,12 @@ function toastPlan(plan: FlowPlan): void {
 export async function startFlow(req: FlowRequest, opts: { background?: boolean } = {}): Promise<FlowRun> {
   if (isOffline()) return passthroughRun()
   const cfg = automationOf(useSettings.getState().settings)
+  // Edits always run on the app's image editor (Settings → Images → Image edits; Qwen Image Edit by default): only
+  // where it runs is planned.
+  if (req.needs.edit && !req.needs.edit.recipeId) {
+    const edit = pickEditRecipe()
+    if (edit) req = { ...req, needs: { ...req.needs, edit: { ...req.needs.edit, recipeId: edit.id } } }
+  }
   let plan: FlowPlan
   try {
     plan = await invoke('flow:plan', { ...req, consent: opts.background && !cfg.unloadUserModels ? 'denied' : req.consent })

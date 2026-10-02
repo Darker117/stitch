@@ -8,9 +8,10 @@
 // Model / LoRA node always win; the plan only places them.
 import { create } from 'zustand'
 import type { FlowNeeds, FlowRequest } from '@shared/flows'
-import type { Asset, Character, CharacterFlow, CharacterVoice, FlowNode, GenJob, ID, RecipeInfo } from '@shared/types'
+import type { Asset, Character, CharacterFlow, CharacterVoice, FlowNode, GenJob, ID, ImageUse, RecipeInfo } from '@shared/types'
 import { errorText, invoke, parseJsonLoose } from '@/lib/api'
 import { loraInfo, pickEditRecipe, pickTextImageRecipe, sheetSlotRequest, slotsFor, takesImages } from '@/lib/characters'
+import { chosenRecipe, imageChoice, imageSettingsFor } from '@/lib/image-settings'
 import { isFlowCanceled, passthroughRun, startFlow, type FlowRun } from '@/lib/flows'
 import { buildPrompt, promptFormat, tagsFor } from '@/lib/prompt-format'
 import { defaultLlm } from '@/lib/llm'
@@ -66,11 +67,25 @@ function ensureAvailable(r: RecipeInfo): void {
   if (!r.available) throw new Error(`${r.name} isn't ready${r.missing?.length ? ` — missing ${r.missing.join(', ')}` : ''}. Start ComfyUI or pick another model.`)
 }
 
-/** Model file + LoRAs from a Model/LoRA chain, applied only to the recipe they were picked for. */
-function modelParams(mv: ModelValue | undefined, recipe: RecipeInfo): Record<string, unknown> {
-  if (!mv) return {}
+/**
+ * Model file, LoRAs and the Model node's settings (sampling, hires fix…) from a Model/LoRA chain, applied only to the
+ * recipe they were picked for (on Automatic: the LoRAs and the hires fix). Without a Model node, the kind of picture's
+ * own model + settings from Settings → Images (`use`).
+ */
+function modelParams(mv: ModelValue | undefined, recipe: RecipeInfo, use?: ImageUse): Record<string, unknown> {
+  if (!mv) {
+    if (!use) return {}
+    const c = imageChoice(use)
+    const settings = imageSettingsFor(recipe, c.recipeId, c.params)
+    // On Automatic the LoRAs may be made for another family.
+    if (!c.recipeId) delete settings.loras
+    return settings
+  }
   if (mv.recipeId && mv.recipeId !== recipe.id) return {}
-  return Object.fromEntries(Object.entries({ model: mv.recipeId ? mv.model : undefined, loras: mv.loras }).filter(([, v]) => v !== undefined && v !== '' && !(Array.isArray(v) && !v.length)))
+  const settings = imageSettingsFor(recipe, mv.recipeId, mv.params)
+  delete settings.model
+  delete settings.loras
+  return Object.fromEntries(Object.entries({ ...settings, model: mv.recipeId ? mv.model : undefined, loras: mv.loras }).filter(([, v]) => v !== undefined && v !== '' && !(Array.isArray(v) && !v.length)))
 }
 
 const FRAMING: Record<string, string> = {
@@ -129,14 +144,17 @@ async function runPortrait(flowId: ID, node: FlowNode, inputs: Record<string, un
   const mv = inputs.model as ModelValue | undefined
   const ref = str(inputs.image) || undefined
   const recipes = useGen.getState().recipes
-  // The Model node wins; else what the plan picked for the idea (anime → Anima…); else the usual order.
-  const plan = recipeById(mv?.recipeId) ? undefined : ref ? (planned(run.edit, takesImages) ?? planned(run.image)) : planned(run.image)
-  let recipe = recipeById(mv?.recipeId) ?? plan?.recipe
+  // The Model node wins; else the portraits' model (Settings → Images); else what the plan picked for the idea
+  // (anime → Anima…); else the usual order.
+  const own = mv ? undefined : chosenRecipe('portraits')
+  const plan = recipeById(mv?.recipeId) || own ? undefined : ref ? (planned(run.edit, takesImages) ?? planned(run.image)) : planned(run.image)
+  let recipe = recipeById(mv?.recipeId) ?? own ?? plan?.recipe
   if (!recipe) recipe = ref ? (pickEditRecipe(recipes) ?? pickTextImageRecipe(recipes)) : pickTextImageRecipe(recipes)
   if (!recipe) throw new Error('No image model is available. Start ComfyUI and check Models.')
   const withRef = !!ref && takesImages(recipe)
   const d = node.data
-  const file = mv?.recipeId === recipe.id ? mv.model : plan?.recipe.id === recipe.id ? plan.model : undefined
+  const ownModel = own?.id === recipe.id ? imageChoice('portraits').params?.model : undefined
+  const file = mv?.recipeId === recipe.id ? mv.model : plan?.recipe.id === recipe.id ? plan.model : typeof ownModel === 'string' ? ownModel : undefined
   const keep = withRef ? (recipe.id === 'flux2-klein' ? 'Keep the exact same person from image 1: identical face, hair and skin tone' : 'Keep the exact same person from <image1>: identical face, hair and skin tone') : ''
   // Written the way the chosen model reads prompts: Danbooru tags for anime checkpoints, prose for the rest.
   const fmt = promptFormat(recipe.id, file, { refs: withRef })
@@ -159,7 +177,7 @@ async function runPortrait(flowId: ID, node: FlowNode, inputs: Record<string, un
       ]
         .filter(Boolean)
         .join('. ')
-  const params: Record<string, unknown> = { prompt, aspect: str(d.aspect) || '3:4', ...modelParams(mv, recipe) }
+  const params: Record<string, unknown> = { prompt, aspect: str(d.aspect) || '3:4', ...modelParams(mv, recipe, 'portraits') }
   if (!params.model && file) params.model = file
   if (fmt.negative && recipe.params.some((p) => p.key === 'negative')) params.negative = fmt.negative
   if (withRef) params.images = [ref]
@@ -180,7 +198,7 @@ async function runEdit(flowId: ID, node: FlowNode, inputs: Record<string, unknow
   if (!recipe) throw new Error('Edits need Qwen Image 2.1 Edit, Flux 2 Klein or Flux Kontext. Start ComfyUI and check Models.')
   const keep = recipe.id === 'flux2-klein' ? 'Keep the same person from image 1 — identical face, hair and skin tone.' : 'Keep the same person from <image1> — identical face, hair and skin tone.'
   const words = mv?.words.length ? ` ${mv.words.join(', ')}` : ''
-  const params = { prompt: `${instruction}. ${keep}${words}`, images: [image], sizeFrom: 'reference', aspect: '3:4', ...modelParams(mv, recipe) }
+  const params = { prompt: `${instruction}. ${keep}${words}`, images: [image], sizeFrom: 'reference', aspect: '3:4', ...modelParams(mv, recipe, 'edits') }
   const use = recipe
   const out = await run.step('images', () => render(flowId, node, use, params, Number(node.data.count ?? 2), 'Character · Edit', sig, run))
   await keepResults(flowId, node, sig, out)
@@ -222,12 +240,14 @@ async function runSheet(flowId: ID, node: FlowNode, inputs: Record<string, unkno
   const detail = node.data.detail === 'compact' ? 'compact' : 'studio'
   if (c.sheetDetail !== detail) await db.patch('characters', c.id, { sheetDetail: detail })
   const mv = inputs.model as ModelValue | undefined
-  let recipe = recipeById(mv?.recipeId)
+  // The Model node's edit model; else the sheets' model (Settings → Images); else the plan's / the image editor.
+  const own = mv ? undefined : chosenRecipe('sheets')
+  let recipe = recipeById(mv?.recipeId) ?? (takesImages(own) ? own : undefined)
   if (!takesImages(recipe)) recipe = planned(run.edit, takesImages)?.recipe ?? pickEditRecipe()
   if (!recipe) throw new Error('Character sheets need Qwen Image 2.1 Edit or Flux 2 Klein. Start ComfyUI and check that the model is installed.')
   ensureAvailable(recipe)
   const edit = recipe
-  const params = mv?.recipeId === edit.id ? { ...modelParams(mv, edit), words: mv.words } : undefined
+  const params = mv?.recipeId === edit.id ? { ...modelParams(mv, edit), words: mv.words } : mv ? undefined : modelParams(undefined, edit, 'sheets')
   const sheet: Character = { ...c, sheetDetail: detail }
   await run.step('images', async () => {
     const ids: ID[] = []
@@ -265,8 +285,12 @@ async function flowRequest(flow: CharacterFlow, nodes: FlowNode[]): Promise<Flow
   for (const node of nodes) {
     const inputs = inputsOf(flow, node)
     const mv = inputs.model as ModelValue | undefined
-    const chosen = recipeById(mv?.recipeId)
-    const explicit = chosen ? { recipeId: chosen.id, model: mv?.model || undefined } : {}
+    // No Model node: the kind of picture's own model (Settings → Images) is just as explicit.
+    const use = node.kind === 'portrait' ? 'portraits' : node.kind === 'sheet' ? 'sheets' : 'edits'
+    const own = mv ? undefined : chosenRecipe(use)
+    const ownModel = own ? imageChoice(use).params?.model : undefined
+    const chosen = recipeById(mv?.recipeId) ?? own
+    const explicit = chosen ? { recipeId: chosen.id, model: (own ? (typeof ownModel === 'string' ? ownModel : undefined) : mv?.model) || undefined } : {}
     const loraBases = !chosen && mv?.loras.length ? (await loraInfo(mv.loras).catch(() => [])).map((l) => l.base).filter((b): b is string => !!b) : undefined
     if (node.kind === 'portrait') {
       const brief = inputs.brief as Brief | undefined

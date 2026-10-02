@@ -15,6 +15,7 @@ import { toast } from '@/stores/toast'
 import { StoryStyles } from './components/StoryStyles'
 import { StoryCardsBoard } from './components/cards'
 import { CastList, StoryCharactersPanel, useCastSync } from './components/cast'
+import { LocationSheetsPanel } from './components/locations'
 import { PlotComponentsEditor } from './components/plot'
 import { OpeningEditor } from './components/opening'
 import { StoryDetails } from './components/details'
@@ -248,6 +249,7 @@ function Editor({ id }: { id: string | undefined }): React.JSX.Element {
               <div className="flex flex-col gap-5">
                 <CastList cards={scenario.cards} onChange={(fn) => change((cur) => ({ cards: fn(cur.cards) }))} className="rounded-2xl border border-line bg-white/[0.025] p-4 max-md:p-3" />
                 <StoryCharactersPanel story={{ kind: 'scenarios', id: scenario.id }} doc={scenario} onSettings={(storyCast) => change({ storyCast })} className="-mt-2 p-4 max-md:p-3" />
+                <LocationSheetsPanel story={{ kind: 'scenarios', id: scenario.id }} doc={scenario} onSettings={(storyCast) => change({ storyCast })} className="-mt-2 p-4 max-md:p-3" />
                 <StoryCardsBoard
                   story={{ kind: 'scenarios', id: scenario.id }}
                   cards={scenario.cards}

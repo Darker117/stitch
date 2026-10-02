@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { Bot, BrainCircuit, Cpu, FolderCog, Globe, Info, Network, Palette, SlidersHorizontal, Smartphone, Sparkles, Volume2, Workflow } from 'lucide-react'
+import { Bot, BrainCircuit, Cpu, FolderCog, Globe, ImageIcon, Info, Network, Palette, SlidersHorizontal, Smartphone, Sparkles, Volume2, Workflow } from 'lucide-react'
 import type { DetectResult } from '@shared/ipc'
 import { invoke } from '@/lib/api'
 import { LiquidGroup } from '@/components/ui/liquid'
@@ -32,15 +32,17 @@ import { PhoneSettings } from './PhoneSettings'
 import { ProfileSettings } from './ProfileSettings'
 import { UpdateSettings } from './UpdateSettings'
 import { AgentsSettings } from './AgentsSettings'
+import { ImagesSettings } from './ImagesSettings'
 import { ChubAccountPanel } from '../chub/Account'
 
-type Tab = 'general' | 'appearance' | 'sound' | 'gpus' | 'computers' | 'engine' | 'agents' | 'automations' | 'storage' | 'chub' | 'phone' | 'updates' | 'about'
+type Tab = 'general' | 'appearance' | 'sound' | 'images' | 'gpus' | 'computers' | 'engine' | 'agents' | 'automations' | 'storage' | 'chub' | 'phone' | 'updates' | 'about'
 
 /** `pc`: settings of the PC itself — hidden while the phone app runs without it (`lib/offline.ts`). */
 const TABS: { value: Tab; label: string; icon: React.ReactNode; pc?: boolean }[] = [
   { value: 'general', label: 'General', icon: <SlidersHorizontal /> },
   { value: 'appearance', label: 'Appearance', icon: <Palette /> },
   { value: 'sound', label: 'Sound', icon: <Volume2 /> },
+  { value: 'images', label: 'Images', icon: <ImageIcon /> },
   { value: 'gpus', label: 'GPUs', icon: <Cpu />, pc: true },
   { value: 'computers', label: 'Computers', icon: <Network />, pc: true },
   { value: 'engine', label: 'Text engine', icon: <BrainCircuit />, pc: true },
@@ -263,6 +265,7 @@ export function SettingsPage(): React.JSX.Element {
             {tab === 'general' && <General />}
             {tab === 'appearance' && <AppearanceSettings />}
             {tab === 'sound' && <Sound />}
+            {tab === 'images' && <ImagesSettings />}
             {tab === 'gpus' && <GpuSettings />}
             {tab === 'computers' && <ComputersSettings />}
             {tab === 'engine' && <TextEngine />}

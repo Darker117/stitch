@@ -8,6 +8,7 @@ import { BookOpen, Layers, ListChecks, MessagesSquare, NotebookPen, Scroll, Squa
 import { ModelPicker } from '@/components/model-picker'
 import { LogoMark } from '@/components/shell/logo'
 import { Button, Chip } from '@/components/ui/button'
+import { ImageUseButton } from '@/components/image-settings'
 import { Textarea } from '@/components/ui/input'
 import { Segmented, SwitchRow } from '@/components/ui/controls'
 import { Field } from '@/components/ui/misc'
@@ -195,6 +196,7 @@ export function QuickGenerate({ onCompose }: { onCompose: (brief: string) => voi
           disabled={!canPaint}
           onChange={setPaint}
         />
+        {paint && canPaint && <ImageUseButton use="covers" title="Cover model & settings" className="-mt-1" />}
         <SwitchRow label="NSFW" help="Tag the story NSFW: its pictures blur in your lists (Settings → General → Stories). Change it any time in Details." checked={nsfw} disabled={running} onChange={setNsfw} />
         {/* Phones: model on its own row, then a full-width Generate, then “Compose instead”. */}
         <div className="mt-1 flex items-center gap-2 border-t border-line pt-4 max-md:flex-wrap">

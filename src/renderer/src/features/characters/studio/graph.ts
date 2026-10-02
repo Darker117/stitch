@@ -47,6 +47,8 @@ export interface ModelValue {
   loras: LoraRef[]
   /** LoRA activation words to add to prompts. */
   words: string[]
+  /** The model's other settings (sampling, size, hires fix…; `lib/image-settings.ts`); on Automatic the hires fix. */
+  params?: Record<string, unknown>
 }
 
 export const SPECS: Record<FlowNodeKind, NodeSpec> = {
@@ -238,7 +240,7 @@ export function valueOf(flow: CharacterFlow, nodeId: string, seen: Set<string> =
     case 'reference':
       return str(d.assetId) || undefined
     case 'model':
-      return { recipeId: str(d.recipeId) || undefined, model: str(d.model) || undefined, loras: [], words: [] } satisfies ModelValue
+      return { recipeId: str(d.recipeId) || undefined, model: str(d.model) || undefined, loras: [], words: [], params: d.params && typeof d.params === 'object' ? (d.params as Record<string, unknown>) : undefined } satisfies ModelValue
     case 'lora': {
       const up = input('model') as ModelValue | undefined
       const base: ModelValue = up ?? { loras: [], words: [] }

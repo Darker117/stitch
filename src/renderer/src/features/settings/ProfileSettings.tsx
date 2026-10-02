@@ -8,7 +8,9 @@ import { isFlowCanceled, withFlow } from '@/lib/flows'
 import { defaultLlm, type LlmChoice } from '@/lib/llm'
 import { promptFormat } from '@/lib/prompt-format'
 import { errorText, fileUrl, streamLlm } from '@/lib/api'
-import { sceneImageRequest } from '@/lib/characters'
+import { sceneImageRequest, withChoice } from '@/lib/characters'
+import { chosenRecipe, imageChoice } from '@/lib/image-settings'
+import { ImageUseButton } from '@/components/image-settings'
 import { ease, spring } from '@/lib/motion'
 import { pickAndImport } from '@/components/media'
 import { Button } from '@/components/ui/button'
@@ -49,12 +51,16 @@ async function generateAvatar(look: string, name: string, personality: string): 
     // are placed where they fit.
     const intent = look.trim() || personality
     let described = look.trim()
-    const done = await withFlow({ kind: 'profile-avatar', label: 'Profile avatar', prompt: intent, needs: { ...(look.trim() ? {} : { text: { purpose: 'creative' as const, context: 1024 } }), image: { intent } } }, async (run) => {
+    // The model chosen for avatars (Settings → Images) with its settings, else the plan picks one.
+    const choice = imageChoice('avatar')
+    const mine = chosenRecipe('avatar')
+    const chosenModel = typeof choice.params?.model === 'string' ? choice.params.model : undefined
+    const done = await withFlow({ kind: 'profile-avatar', label: 'Profile avatar', prompt: intent, needs: { ...(look.trim() ? {} : { text: { purpose: 'creative' as const, context: 1024 } }), image: { intent, ...(mine ? { recipeId: mine.id, model: chosenModel } : {}) } } }, async (run) => {
       const subject = look.trim() || (await run.step('text', () => describeLook(name, personality, run.llm)))
       described = subject
       // The plan's pick when it reads a sentence like this one (natural language or Anima), else Automatic.
-      const pick = run.image && ['natural', 'anima'].includes(promptFormat(run.image.recipeId, run.image.model).format) ? run.image : undefined
-      const req = sceneImageRequest({ prompt: `Portrait avatar of ${subject}. Head and shoulders, centred, looking at the camera, soft cinematic light, clean simple background.`, characters: [], aspect: '1:1', recipeId: pick?.recipeId, extraParams: pick?.model ? { model: pick.model } : undefined })
+      const pick = mine ? { recipeId: mine.id, model: chosenModel } : run.image && ['natural', 'anima'].includes(promptFormat(run.image.recipeId, run.image.model).format) ? run.image : undefined
+      const req = await withChoice(sceneImageRequest({ prompt: `Portrait avatar of ${subject}. Head and shoulders, centred, looking at the camera, soft cinematic light, clean simple background.`, characters: [], aspect: '1:1', recipeId: pick?.recipeId, extraParams: pick?.model ? { model: pick.model } : undefined }), choice)
       req.label = 'Profile avatar'
       const [job] = await useGen.getState().submit(run.pin(req))
       useAvatarJob.setState({ jobId: job.id })
@@ -155,6 +161,7 @@ export function ProfileSettings(): React.JSX.Element {
                 Upload
               </Button>
               <GeneratePopover name={name} personality={personality} />
+              <ImageUseButton use="avatar" title="Avatar model & settings" icon />
             </div>
             {avatar && !running && (
               <button onClick={() => void update({ persona: { avatarAssetId: '' } })} className="flex items-center gap-1 text-[11.5px] text-fg-3 transition hover:text-danger max-md:h-8">
