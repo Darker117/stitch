@@ -3,6 +3,7 @@
 import type { Character, GenJob, GenRequest, ID, ImageChoice, LoraRef, RecipeInfo, SheetSlot } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { imageChoice, withImageSettings } from '@/lib/image-settings'
+import { buildPrompt, promptFormat } from '@/lib/prompt-format'
 import { hasVoice, quotedLines, spokenGuide, voiceReferences } from '@/lib/voice-refs'
 import { db } from '@/stores/db'
 import { useGen, waitForChain } from '@/stores/gen'
@@ -13,31 +14,33 @@ export interface SlotDef {
   group: 'angles' | 'expressions' | 'lighting'
   /** Instruction appended to the edit prompt. */
   prompt: string
+  /** The panel as Danbooru tags, for tag-trained models that paint it from words. */
+  tags: string
   aspect: string
 }
 
 const KEEP = 'Keep the exact same person from <image1>: identical face, hairstyle, hair colour, skin tone, body shape, outfit, accessories and markings. Plain light-grey studio background, soft even light, sharp focus, character reference photo.'
 
 export const SHEET_SLOTS: SlotDef[] = [
-  { slot: 'front', label: 'Front', group: 'angles', aspect: '3:4', prompt: 'Head-and-shoulders portrait facing the camera straight on, neutral expression.' },
-  { slot: 'three-quarter-left', label: '3/4 Left', group: 'angles', aspect: '3:4', prompt: 'Head-and-shoulders portrait, head turned three-quarters to their left.' },
-  { slot: 'three-quarter-right', label: '3/4 Right', group: 'angles', aspect: '3:4', prompt: 'Head-and-shoulders portrait, head turned three-quarters to their right.' },
-  { slot: 'profile-left', label: 'Profile L', group: 'angles', aspect: '3:4', prompt: 'Strict side profile facing left, head and shoulders.' },
-  { slot: 'profile-right', label: 'Profile R', group: 'angles', aspect: '3:4', prompt: 'Strict side profile facing right, head and shoulders.' },
-  { slot: 'back', label: 'Back', group: 'angles', aspect: '3:4', prompt: 'Seen from directly behind, head and shoulders, showing the back of the hair and outfit.' },
-  { slot: 'low-angle', label: 'Low angle', group: 'angles', aspect: '3:4', prompt: 'Dramatic low-angle shot looking up at the character, waist up.' },
-  { slot: 'high-angle', label: 'High angle', group: 'angles', aspect: '3:4', prompt: 'High-angle shot looking down at the character, waist up.' },
-  { slot: 'full-body', label: 'Full body', group: 'angles', aspect: '9:16', prompt: 'Full-body standing pose from head to feet, arms relaxed, whole outfit visible including shoes.' },
-  { slot: 'expr-happy', label: 'Joy', group: 'expressions', aspect: '1:1', prompt: 'Close-up portrait, genuinely happy, warm smile.' },
-  { slot: 'expr-sad', label: 'Sorrow', group: 'expressions', aspect: '1:1', prompt: 'Close-up portrait, sad expression, glistening eyes.' },
-  { slot: 'expr-angry', label: 'Anger', group: 'expressions', aspect: '1:1', prompt: 'Close-up portrait, furious expression, furrowed brow.' },
-  { slot: 'expr-surprised', label: 'Surprise', group: 'expressions', aspect: '1:1', prompt: 'Close-up portrait, shocked and surprised, eyes wide.' },
-  { slot: 'expr-neutral', label: 'Calm', group: 'expressions', aspect: '1:1', prompt: 'Close-up portrait, calm and thoughtful expression.' },
-  { slot: 'light-golden', label: 'Golden hour', group: 'lighting', aspect: '3:4', prompt: 'Portrait lit by warm golden-hour sunlight from the side, outdoor bokeh.' },
-  { slot: 'light-night', label: 'Night neon', group: 'lighting', aspect: '3:4', prompt: 'Portrait at night lit by magenta and teal neon signs.' },
-  { slot: 'light-studio', label: 'Studio key', group: 'lighting', aspect: '3:4', prompt: 'Portrait with a dramatic studio key light and dark background.' },
-  { slot: 'light-rim', label: 'Rim light', group: 'lighting', aspect: '3:4', prompt: 'Portrait with strong rim light outlining the silhouette, moody.' },
-  { slot: 'light-overcast', label: 'Overcast', group: 'lighting', aspect: '3:4', prompt: 'Portrait under soft overcast daylight, muted tones.' }
+  { slot: 'front', label: 'Front', group: 'angles', aspect: '3:4', tags: 'upper body, portrait, looking at viewer, facing viewer, expressionless', prompt: 'Head-and-shoulders portrait facing the camera straight on, neutral expression.' },
+  { slot: 'three-quarter-left', label: '3/4 Left', group: 'angles', aspect: '3:4', tags: 'upper body, portrait, three-quarter view, looking to the side', prompt: 'Head-and-shoulders portrait, head turned three-quarters to their left.' },
+  { slot: 'three-quarter-right', label: '3/4 Right', group: 'angles', aspect: '3:4', tags: 'upper body, portrait, three-quarter view, looking to the side', prompt: 'Head-and-shoulders portrait, head turned three-quarters to their right.' },
+  { slot: 'profile-left', label: 'Profile L', group: 'angles', aspect: '3:4', tags: 'upper body, portrait, from side, profile, facing left', prompt: 'Strict side profile facing left, head and shoulders.' },
+  { slot: 'profile-right', label: 'Profile R', group: 'angles', aspect: '3:4', tags: 'upper body, portrait, from side, profile, facing right', prompt: 'Strict side profile facing right, head and shoulders.' },
+  { slot: 'back', label: 'Back', group: 'angles', aspect: '3:4', tags: 'upper body, from behind, facing away, back', prompt: 'Seen from directly behind, head and shoulders, showing the back of the hair and outfit.' },
+  { slot: 'low-angle', label: 'Low angle', group: 'angles', aspect: '3:4', tags: 'cowboy shot, from below, looking down at viewer', prompt: 'Dramatic low-angle shot looking up at the character, waist up.' },
+  { slot: 'high-angle', label: 'High angle', group: 'angles', aspect: '3:4', tags: 'cowboy shot, from above, looking up at viewer', prompt: 'High-angle shot looking down at the character, waist up.' },
+  { slot: 'full-body', label: 'Full body', group: 'angles', aspect: '9:16', tags: 'full body, standing, arms at sides, shoes', prompt: 'Full-body standing pose from head to feet, arms relaxed, whole outfit visible including shoes.' },
+  { slot: 'expr-happy', label: 'Joy', group: 'expressions', aspect: '1:1', tags: 'portrait, close-up, smile, happy, looking at viewer', prompt: 'Close-up portrait, genuinely happy, warm smile.' },
+  { slot: 'expr-sad', label: 'Sorrow', group: 'expressions', aspect: '1:1', tags: 'portrait, close-up, sad, tears, looking at viewer', prompt: 'Close-up portrait, sad expression, glistening eyes.' },
+  { slot: 'expr-angry', label: 'Anger', group: 'expressions', aspect: '1:1', tags: 'portrait, close-up, angry, furrowed brow, looking at viewer', prompt: 'Close-up portrait, furious expression, furrowed brow.' },
+  { slot: 'expr-surprised', label: 'Surprise', group: 'expressions', aspect: '1:1', tags: 'portrait, close-up, surprised, wide-eyed, open mouth, looking at viewer', prompt: 'Close-up portrait, shocked and surprised, eyes wide.' },
+  { slot: 'expr-neutral', label: 'Calm', group: 'expressions', aspect: '1:1', tags: 'portrait, close-up, calm, closed mouth, looking at viewer', prompt: 'Close-up portrait, calm and thoughtful expression.' },
+  { slot: 'light-golden', label: 'Golden hour', group: 'lighting', aspect: '3:4', tags: 'upper body, portrait, outdoors, golden hour, sunlight, bokeh', prompt: 'Portrait lit by warm golden-hour sunlight from the side, outdoor bokeh.' },
+  { slot: 'light-night', label: 'Night neon', group: 'lighting', aspect: '3:4', tags: 'upper body, portrait, night, neon lights, city lights', prompt: 'Portrait at night lit by magenta and teal neon signs.' },
+  { slot: 'light-studio', label: 'Studio key', group: 'lighting', aspect: '3:4', tags: 'upper body, portrait, dramatic lighting, spotlight, dark background', prompt: 'Portrait with a dramatic studio key light and dark background.' },
+  { slot: 'light-rim', label: 'Rim light', group: 'lighting', aspect: '3:4', tags: 'upper body, portrait, backlighting, rim light, dark background', prompt: 'Portrait with strong rim light outlining the silhouette, moody.' },
+  { slot: 'light-overcast', label: 'Overcast', group: 'lighting', aspect: '3:4', tags: 'upper body, portrait, outdoors, overcast, cloudy sky, muted colors', prompt: 'Portrait under soft overcast daylight, muted tones.' }
 ]
 
 export function slotsFor(detail: Character['sheetDetail']): SlotDef[] {
@@ -135,6 +138,63 @@ export function sheetSlotRequest(c: Character, slot: SlotDef, recipe: RecipeInfo
     origin: { type: 'character', id: c.id, sub: slot.slot },
     characterIds: [c.id],
     projectId: c.projectId
+  }
+}
+
+/** Does this model read Danbooru tags (so a panel painted with it wants the character's look as tags)? */
+export function paintsWithTags(recipe: RecipeInfo, model?: string): boolean {
+  const f = promptFormat(recipe.id, model).format
+  return f === 'danbooru' || f === 'pony' || f === 'anima'
+}
+
+/**
+ * A sheet panel painted by a model that paints from words (any checkpoint, its LoRAs and settings — the caller merges
+ * those in): the panel's angle, expression or light in that model's own look, from the character's description
+ * (`tags` for tag-trained models). Its follow-up (`then`) is the image editor making the person exactly the character
+ * from their reference, keeping the painting's style, pose, framing and light — only that one lands in the slot.
+ */
+export function paintedSheetRequest(c: Character, slot: SlotDef, paint: RecipeInfo, edit: RecipeInfo, opts: { model?: string; tags?: string[]; words?: string[] } = {}): GenRequest {
+  const ref = c.referenceAssetId ?? c.sheet.front
+  if (!ref) throw new Error('Upload a reference image first')
+  const fmt = promptFormat(paint.id, opts.model)
+  const studio = slot.group !== 'lighting'
+  const look = c.appearance.trim()
+  const extra = opts.words?.length ? opts.words.join(', ') : undefined
+  const prompt = paintsWithTags(paint, opts.model)
+    ? buildPrompt(fmt, {
+        subjects: [{ tags: opts.tags?.length ? opts.tags : undefined, look: look || undefined }],
+        cameraTags: slot.tags.split(', '),
+        settingTags: studio ? ['simple background', 'grey background'] : [],
+        extra
+      })
+    : buildPrompt(fmt, {
+        camera: slot.prompt,
+        subjects: [{ look: look || 'a person' }],
+        setting: studio ? 'a plain light grey studio background' : undefined,
+        lighting: studio ? 'Soft even studio lighting, sharp focus, highly detailed' : 'Sharp focus, highly detailed',
+        extra
+      })
+  const params: Record<string, unknown> = { prompt, aspect: slot.aspect, quality: c.sheetDetail === 'studio' ? '1.5' : '1' }
+  if (opts.model) params.model = opts.model
+  if (fmt.negative && paint.params.some((p) => p.key === 'negative')) params.negative = fmt.negative
+  // The image editor: the painting is image 1 (put in front by the queue), the reference image 2.
+  const klein = edit.id === 'flux2-klein'
+  const label = (n: number): string => (klein ? `image ${n}` : `<image${n}>`)
+  const match: Record<string, unknown> = {
+    prompt: `Redraw ${label(1)} as the same picture — keep its art style, pose, camera angle, framing, expression, lighting and background exactly — but make the person in it exactly the person in ${label(2)}: identical face, hairstyle, hair colour, eye colour, skin tone, body shape, outfit, accessories and markings, drawn in the art style of ${label(1)}. Exactly one person. Change nothing else and add no text.`,
+    images: [ref],
+    aspect: slot.aspect,
+    quality: params.quality
+  }
+  if (edit.params.some((p) => p.key === 'sizeFrom')) match.sizeFrom = 'reference'
+  const base = { origin: { type: 'character' as const, id: c.id, sub: slot.slot }, characterIds: [c.id], projectId: c.projectId }
+  return {
+    recipeId: paint.id,
+    params,
+    label: `${c.name} · ${slot.label} · painting`,
+    ...base,
+    // No fallback: a panel that isn't the character mustn't land on the sheet.
+    then: { request: withEditSettings({ recipeId: edit.id, params: match, label: `${c.name} · ${slot.label}`, ...base }), into: 'images' }
   }
 }
 

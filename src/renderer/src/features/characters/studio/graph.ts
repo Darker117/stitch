@@ -146,7 +146,7 @@ export const SPECS: Record<FlowNodeKind, NodeSpec> = {
     runs: true,
     inputs: [
       { id: 'character', type: 'character', label: 'Character', required: true },
-      { id: 'model', type: 'model', label: 'Edit model' }
+      { id: 'model', type: 'model', label: 'Model' }
     ],
     outputs: [{ id: 'character', type: 'character', label: 'Character' }],
     defaults: () => ({ detail: 'studio' })

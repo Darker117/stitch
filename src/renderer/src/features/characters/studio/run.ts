@@ -8,17 +8,17 @@
 // Model / LoRA node always win; the plan only places them.
 import { create } from 'zustand'
 import type { FlowNeeds, FlowRequest } from '@shared/flows'
-import type { Asset, Character, CharacterFlow, CharacterVoice, FlowNode, GenJob, ID, ImageUse, RecipeInfo } from '@shared/types'
+import type { Asset, Character, CharacterFlow, CharacterVoice, FlowNode, GenJob, GenRequest, ID, ImageUse, RecipeInfo } from '@shared/types'
 import { errorText, invoke, parseJsonLoose } from '@/lib/api'
-import { loraInfo, pickEditRecipe, pickTextImageRecipe, sheetSlotRequest, slotsFor, takesImages } from '@/lib/characters'
+import { loraInfo, paintedSheetRequest, paintsWithTags, pickEditRecipe, pickTextImageRecipe, sheetSlotRequest, slotsFor, takesImages, type SlotDef } from '@/lib/characters'
 import { chosenRecipe, imageChoice, imageSettingsFor } from '@/lib/image-settings'
 import { isFlowCanceled, passthroughRun, startFlow, type FlowRun } from '@/lib/flows'
 import { buildPrompt, promptFormat, tagsFor } from '@/lib/prompt-format'
 import { defaultLlm } from '@/lib/llm'
 import { withSkillPrompts } from '@/lib/skills'
 import { db } from '@/stores/db'
-import { useGen, waitForJob } from '@/stores/gen'
-import { createCharacter } from '../sheet'
+import { useGen, waitForChain, waitForJob } from '@/stores/gen'
+import { createCharacter, sheetLookTags, sheetPainter } from '../sheet'
 import { inputsOf, signature, SPECS, topo, type Brief, type ModelValue } from './graph'
 
 export interface NodeRun {
@@ -240,22 +240,36 @@ async function runSheet(flowId: ID, node: FlowNode, inputs: Record<string, unkno
   const detail = node.data.detail === 'compact' ? 'compact' : 'studio'
   if (c.sheetDetail !== detail) await db.patch('characters', c.id, { sheetDetail: detail })
   const mv = inputs.model as ModelValue | undefined
-  // The Model node's edit model; else the sheets' model (Settings → Images); else the plan's / the image editor.
+  // The Model node's model; else the sheets' model (Settings → Images); else the plan's / the image editor. A model that
+  // paints from words paints each panel, and the image editor makes it the character.
   const own = mv ? undefined : chosenRecipe('sheets')
-  let recipe = recipeById(mv?.recipeId) ?? (takesImages(own) ? own : undefined)
+  const pick = recipeById(mv?.recipeId) ?? own
+  const paint = sheetPainter(pick)
+  let recipe = takesImages(pick) ? pick : undefined
   if (!takesImages(recipe)) recipe = planned(run.edit, takesImages)?.recipe ?? pickEditRecipe()
   if (!recipe) throw new Error('Character sheets need Qwen Image 2.1 Edit or Flux 2 Klein. Start ComfyUI and check that the model is installed.')
   ensureAvailable(recipe)
+  if (paint) ensureAvailable(paint)
   const edit = recipe
   const params = mv?.recipeId === edit.id ? { ...modelParams(mv, edit), words: mv.words } : mv ? undefined : modelParams(undefined, edit, 'sheets')
   const sheet: Character = { ...c, sheetDetail: detail }
+  // Painting: the Model node's file / LoRAs / settings (or the sheets' own), and the look as tags when the model reads them.
+  const paintParams = paint ? modelParams(mv, paint, 'sheets') : {}
+  const paintFile = typeof paintParams.model === 'string' ? paintParams.model : undefined
+  const tags = paint ? await sheetLookTags(sheet, paint, paintFile, run) : undefined
+  const panel = (s: SlotDef): GenRequest => {
+    if (!paint) return sheetSlotRequest(sheet, s, edit, params)
+    const req = paintedSheetRequest(sheet, s, paint, edit, { model: paintFile, tags, words: mv?.words })
+    const negative = [req.params.negative, paintParams.negative].filter((x) => typeof x === 'string' && x.trim()).join(', ')
+    return { ...req, params: { ...req.params, ...paintParams, ...(negative ? { negative } : {}) } }
+  }
   await run.step('images', async () => {
     const ids: ID[] = []
-    for (const s of slotsFor(detail)) ids.push(...(await useGen.getState().submit(run.pin(sheetSlotRequest(sheet, s, edit, params)))).map((j) => j.id))
+    for (const s of slotsFor(detail)) ids.push(...(await useGen.getState().submit(run.pin(panel(s)))).map((j) => j.id))
     // Taking turns with the text model on one GPU: the images' turn lasts until the sheet is in.
     if (run.plan?.sequence) {
       setRun(node.id, { status: 'running', jobIds: ids })
-      await Promise.all(ids.map((j) => waitForJob(j)))
+      await Promise.all(ids.map((j) => waitForChain(j)))
     }
   })
   await patchNode(flowId, node.id, { sig })
@@ -305,6 +319,11 @@ async function flowRequest(flow: CharacterFlow, nodes: FlowNode[]): Promise<Flow
       needs.edit ??= { intent: str(node.data.instruction), ...(takesImages(chosen) ? explicit : {}), count: Number(node.data.count ?? 2) }
     } else if (node.kind === 'sheet') {
       const c = db.get('characters', str(inputs.character))
+      // A model that paints from words paints each panel; the image editor then makes it the character.
+      if (sheetPainter(chosen)) {
+        needs.image ??= { intent: c?.appearance || prompt, ...explicit, count: 9 }
+        if (paintsWithTags(chosen!, (explicit as { model?: string }).model)) needs.text ??= { purpose: 'extract', optional: true, calls: 1, context: 2048 }
+      }
       needs.edit ??= { intent: c?.appearance || prompt, ...(takesImages(chosen) ? explicit : {}), count: 9 }
     }
   }

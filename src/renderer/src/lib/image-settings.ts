@@ -96,15 +96,20 @@ export function withImageSettings(req: GenRequest, chosenId: string | undefined,
 
 const EDIT_MODES = ['reference', 'image-edit']
 const PAINT_MODES = ['text', 'reference']
+const ALL_MODES = ['text', 'reference', 'image-edit']
 
-/** Each kind of picture with its own model: what it is, which models fit it and what Automatic does. */
-export const IMAGE_USES: Record<ImageUse, { label: string; help: string; modes: string[]; automatic: string; omit: string[] }> = {
+/**
+ * Each kind of picture with its own model: what it is, which models fit it and what Automatic does. `painted` = the
+ * line under the picker when the chosen model can't take reference pictures (it paints, the image editor matches).
+ */
+export const IMAGE_USES: Record<ImageUse, { label: string; help: string; modes: string[]; automatic: string; omit: string[]; painted?: (model: string, editor: string) => string }> = {
   sheets: {
     label: 'Character sheets',
-    help: 'Every angle, expression and light of a character, painted from their reference.',
-    modes: EDIT_MODES,
-    automatic: 'Qwen Image Edit (Flux 2 Klein when it isn’t installed).',
-    omit: ['aspect']
+    help: 'Every angle, expression and light of a character from their reference. Any image model: an edit model paints each panel straight from the reference; any other paints it in its own look and the image editor makes it the character.',
+    modes: ALL_MODES,
+    automatic: 'Qwen Image Edit paints each panel from the reference (Flux 2 Klein when it isn’t installed).',
+    omit: ['aspect'],
+    painted: (model, editor) => `${model} paints each panel in its own look — its checkpoint, LoRAs and settings below — then ${editor} makes the person exactly the character from their reference.`
   },
   portraits: {
     label: 'Character portraits',

@@ -434,7 +434,7 @@ const generateSheet: AppTool = {
     name: 'generate_character_sheet',
     group: 'characters',
     generative: true,
-    description: 'Render a saved character’s sheet panels (angles, and for studio detail expressions and lighting) from their reference picture with the edit model. Default: the missing panels, or all when every panel exists.',
+    description: 'Render a saved character’s sheet panels (angles, and for studio detail expressions and lighting) from their reference picture with the model chosen for sheets (Settings → Images: an edit model, or any model that paints each panel for the image editor to match). Default: the missing panels, or all when every panel exists.',
     parameters: {
       type: 'object',
       properties: {

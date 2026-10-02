@@ -17,6 +17,7 @@ import { InstallMissingButton } from '@/features/models/install'
 import { ParamControl } from '@/features/generate/params'
 import { ParamSections } from '@/features/generate/sections'
 import { autoSize, groupOf, resolved, sections, summary, visible } from '@/features/generate/spec'
+import { pickEditRecipe, takesImages } from '@/lib/characters'
 import { useGen } from '@/stores/gen'
 
 /** One line for a closed settings button: "Krea 2 Turbo · 2 LoRAs · Hires. fix 2× · Euler a · 30 steps". */
@@ -69,13 +70,15 @@ export interface ImageSettingsProps {
   onInsertWords?: (words: string[]) => void
   /** Label of the model picker. */
   label?: string
+  /** A line under the picker about how the chosen model is used here. */
+  note?: ReactNode
   /** Extra controls between the model and the settings sections (the feature's own aspect picker…). */
   children?: ReactNode
   className?: string
 }
 
 /** The model picker and every setting of the chosen model, in the Generate page's sections. */
-export function ImageSettings({ recipeId, onRecipe, params, onParams, modes, automatic, omit = [], context, onInsertWords, label = 'Image model', children, className }: ImageSettingsProps): React.JSX.Element {
+export function ImageSettings({ recipeId, onRecipe, params, onParams, modes, automatic, omit = [], context, onInsertWords, label = 'Image model', note, children, className }: ImageSettingsProps): React.JSX.Element {
   const all = useGen((s) => s.recipes)
   const list = useMemo(() => imageRecipes(all, modes), [all, modes])
   const chosen = recipeId ? all.find((r) => r.id === recipeId) : undefined
@@ -144,6 +147,7 @@ export function ImageSettings({ recipeId, onRecipe, params, onParams, modes, aut
         <AnimatePresence mode="wait" initial={false}>
           <motion.div key={recipe?.id ?? 'none'} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.2, ease }} className="flex flex-col gap-4">
             {!chosen && allowAuto && automatic && <p className="-mt-2 text-[12px] leading-relaxed text-fg-3">{automatic}</p>}
+            {chosen && note && <p className="-mt-2 text-[12px] leading-relaxed text-fg-3">{note}</p>}
             {chosen && !chosen.available && !chosen.runs && <InstallMissingButton recipe={chosen} size="sm" className="-mt-2 self-start" />}
             {chosen?.runs && <RunWhere className="-mt-2" recipeId={chosen.id} files={picked} label={chosen.name} availability={avail} compact />}
             {main.map(control)}
@@ -217,6 +221,10 @@ export function ImageSettingsButton({ title = 'Image model & settings', classNam
 function useImageUseProps(use: ImageUse): ImageSettingsProps {
   const choice = useImageChoice(use)
   const meta = IMAGE_USES[use]
+  const recipes = useGen((s) => s.recipes)
+  const chosen = choice.recipeId ? recipes.find((r) => r.id === choice.recipeId) : undefined
+  // Sheets on a model that paints from words: it paints, the image editor makes each panel the character.
+  const note = meta.painted && chosen && !takesImages(chosen) ? meta.painted(chosen.name, pickEditRecipe(recipes)?.name ?? 'the image editor') : undefined
   return {
     recipeId: choice.recipeId,
     onRecipe: (recipeId) => saveImageChoice(use, { recipeId, params: keptOnModelChange(choice.params) }),
@@ -224,7 +232,8 @@ function useImageUseProps(use: ImageUse): ImageSettingsProps {
     onParams: (patch) => saveImageChoice(use, { ...choice, params: mergeImageParams(choice.params, patch) }),
     modes: meta.modes,
     automatic: meta.automatic,
-    omit: meta.omit
+    omit: meta.omit,
+    note
   }
 }
 

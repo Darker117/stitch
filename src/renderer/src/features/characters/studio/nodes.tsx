@@ -6,13 +6,13 @@ import { AnimatePresence, motion } from 'motion/react'
 import { AlertTriangle, Boxes, Check, Copy, ImagePlus, Layers, LayoutGrid, Lightbulb, Lock, Maximize2, Mic2, MoreHorizontal, Play, ScanFace, Sparkles, Trash2, UserRoundCheck, Wand2 } from 'lucide-react'
 import type { CharacterFlow, CharacterVoice, FlowNode, FlowNodeKind, ID } from '@shared/types'
 import { errorText, thumbUrl } from '@/lib/api'
-import { slotsFor, takesImages } from '@/lib/characters'
+import { pickEditRecipe, slotsFor, takesImages } from '@/lib/characters'
 import { cn } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { ModelFilePicker, useLocalModels } from '@/components/model-library'
 import { MediaSlot } from '@/components/media'
 import { ImageSettings } from '@/components/image-settings'
-import { keptOnModelChange, mergeImageParams, type ImageParams } from '@/lib/image-settings'
+import { keptOnModelChange, mergeImageParams, useImageChoice, type ImageParams } from '@/lib/image-settings'
 import { Button } from '@/components/ui/button'
 import { Segmented, Slider, Switch } from '@/components/ui/controls'
 import { Input, Textarea } from '@/components/ui/input'
@@ -22,7 +22,7 @@ import { db, useDoc } from '@/stores/db'
 import { isActive, useGen } from '@/stores/gen'
 import { RunWhere } from '@/components/run-where'
 import { toast } from '@/stores/toast'
-import { useSlotJobs } from '../sheet'
+import { sheetPainter, useSlotJobs } from '../sheet'
 import { inputsOf, PORT_COLOR, SPECS, type Brief, type ModelValue, type PortSpec } from './graph'
 import { expandIdea, patchNode, runNode, useRuns } from './run'
 
@@ -568,6 +568,12 @@ function SheetBody({ node }: { node: FlowNode }): React.JSX.Element {
   const slots = slotsFor(detail)
   const filled = c ? slots.filter((s) => c.sheet[s.slot]).length : 0
   const rendering = Object.values(jobs).filter((j) => j && isActive(j)).length
+  // A model that paints from words (from a Model node, else the sheets' own): it paints, the image editor matches.
+  const mv = inputsOf(flow, node).model as ModelValue | undefined
+  const sheetsChoice = useImageChoice('sheets')
+  const recipes = useGen((s) => s.recipes)
+  const painter = sheetPainter(recipes.find((r) => r.id === (mv ? mv.recipeId : sheetsChoice.recipeId)))
+  const editor = painter ? pickEditRecipe(recipes) : undefined
   return (
     <>
       <div className="flex items-center justify-between gap-2">
@@ -585,6 +591,11 @@ function SheetBody({ node }: { node: FlowNode }): React.JSX.Element {
           {filled}/{slots.length}
         </span>
       </div>
+      {painter && (
+        <p className="text-[11.5px] leading-snug text-fg-3">
+          {painter.name} paints each panel, then {editor?.name ?? 'the image editor'} makes it {c?.name ?? 'the character'}.
+        </p>
+      )}
       {c ? (
         <>
           <div className="grid grid-cols-5 gap-1">
