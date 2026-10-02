@@ -139,7 +139,7 @@ function CharacterCard({ c }: { c: Character }): React.JSX.Element {
             {filled ? (
               <>
                 {filled}
-                <span className="max-md:hidden"> sheet</span> panels
+                <span className="max-md:hidden"> sheet</span> {filled === 1 ? 'panel' : 'panels'}
               </>
             ) : (
               'No sheet yet'
