@@ -19,6 +19,7 @@ import { useOfflineMode } from '@mobile/offline/state'
 import { MORE, SETTINGS_MATCH } from './nav'
 import { pushBack } from './back'
 import { tap } from './haptics'
+import { useAssetNsfw } from '@/components/nsfw'
 
 /** Gap between caps, the well's padding, a groove's height, and how far above the toggle's cap the column starts. */
 const GAP = 8
@@ -83,6 +84,7 @@ export function MoreDock({ open, onClose, toggle }: { open: boolean; onClose: ()
   const engaged = useOfflineMode((s) => s.engaged)
   const settings = useAppSettings()
   const avatar = useDoc('assets', settings?.persona?.avatarAssetId)
+  const avatarNsfw = useAssetNsfw(avatar)
   const wide = useWide()
   const variants = useReducedMotion() ? still : slotVariants
   const btn = wide ? 50 : 44
@@ -219,6 +221,7 @@ export function MoreDock({ open, onClose, toggle }: { open: boolean; onClose: ()
                             name={settings?.userName}
                             size={btn - 8}
                             className={cn('transition-shadow duration-300', e.active && 'shadow-[0_0_0_1.5px_var(--accent),0_0_12px_var(--glow)]')}
+                            blur={avatarNsfw.blur}
                           />
                         ) : (
                           e.icon

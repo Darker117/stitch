@@ -4,20 +4,20 @@ import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { ExternalLink, FileUp, Globe, KeyRound, LogIn, LogOut, RefreshCw, ShieldAlert, ShieldCheck, WifiOff } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { SwitchRow } from '@/components/ui/controls'
 import { Input } from '@/components/ui/input'
 import { Avatar, Field, SectionTitle, StatusDot } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/overlay'
 import { errorText, invoke } from '@/lib/api'
-import { cn, timeAgo } from '@/lib/utils'
+import { timeAgo } from '@/lib/utils'
 import { ease } from '@/lib/motion'
 import { isPhone } from '@/lib/platform'
 import { NEEDS_PC, useOffline } from '@/lib/offline'
 import { toast } from '@/stores/toast'
-import { chubCall, useChub, useChubPrefs } from './api'
+import { chubCall, useChub } from './api'
 import { useCardFile } from './Files'
 import { ChubMark, NsfwToggle, useChubStatus } from './parts'
 import { PresetList } from './Presets'
+import { NsfwModeField } from '@/components/nsfw'
 
 /**
  * Sign in. Chub offers apps OAuth ("Sign in with Chub": chub.ai opens in the browser — Google / Apple / GitHub
@@ -162,8 +162,7 @@ export function ChubAccountPanel(): React.JSX.Element {
   const load = useChub((s) => s.load)
   const checking = useChub((s) => s.checking)
   const signOut = useChub((s) => s.signOut)
-  const blur = useChubPrefs((s) => s.blurNsfw)
-  const setBlur = useChubPrefs((s) => s.setBlurNsfw)
+
   const offline = useOffline((s) => s.offline)
   const [signIn, setSignIn] = useState(false)
   const file = useCardFile()
@@ -238,8 +237,12 @@ export function ChubAccountPanel(): React.JSX.Element {
             </div>
             <NsfwToggle />
           </div>
-          <div className={cn(!status?.nsfw && 'pointer-events-none opacity-45')}>
-            <SwitchRow label="Blur NSFW pictures" help="Keep NSFW avatars blurred until you hover or open them." checked={blur} onChange={setBlur} />
+          <div className="flex items-center justify-between gap-4 max-md:flex-col max-md:items-stretch">
+            <div className="min-w-0">
+              <div className="text-[13px] font-semibold">NSFW pictures</div>
+              <div className="mt-0.5 text-[12px] leading-snug text-fg-2">Everywhere in Stitch: Chub cards marked NSFW, NSFW stories, their characters and everything made from them. Blurred ones show with a tap.</div>
+            </div>
+            <NsfwModeField />
           </div>
         </div>
       </div>

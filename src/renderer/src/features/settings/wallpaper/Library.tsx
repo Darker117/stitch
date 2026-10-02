@@ -9,6 +9,7 @@ import { spring } from '@/lib/motion'
 import { Segmented } from '@/components/ui/controls'
 import { SearchField } from '@/components/ui/input'
 import { Badge, EmptyState, Skeleton, Spinner } from '@/components/ui/misc'
+import { NsfwVeil, useFlagNsfw } from '@/components/nsfw'
 
 export const TYPE_ICON: Record<string, React.ReactNode> = {
   video: <Film className="size-3" />,
@@ -75,7 +76,7 @@ export function WallpaperLibrary({ current, applying, onApply, onDiscover }: { c
               onClick={() => onApply(w.id)}
               className={cn('group relative aspect-video overflow-hidden rounded-xl bg-white/[0.04] text-left ring-1 transition', active ? 'ring-2 ring-accent' : 'ring-line hover:ring-line-strong')}
             >
-              {w.preview && <img src={fileUrl(w.preview)} loading="lazy" decoding="async" alt="" className="absolute inset-0 size-full object-cover transition-transform duration-700 group-hover:scale-105" />}
+              {w.preview && <LibraryThumb src={fileUrl(w.preview)} mature={/mature/i.test(w.contentRating ?? '')} id={w.id} />}
               <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 to-transparent p-2 pt-6">
                 <div className="truncate text-[11px] font-medium text-white">{w.title}</div>
               </div>
@@ -102,5 +103,15 @@ export function WallpaperLibrary({ current, applying, onApply, onDiscover }: { c
       </div>
       <p className="mt-2 text-[11.5px] text-fg-3">Scenes, videos and web wallpapers play live at your screen's full resolution. A few scene extras — text clocks, 3D models, puppet animation — show still.</p>
     </div>
+  )
+}
+
+/** An installed wallpaper's preview: a Mature one follows the NSFW pictures setting. */
+function LibraryThumb({ src, mature, id }: { src: string; mature: boolean; id: string }): React.JSX.Element {
+  const nsfw = useFlagNsfw(mature, `wallpaper:${id}`)
+  return (
+    <NsfwVeil state={nsfw} pill={false} className="absolute inset-0">
+      <img src={src} loading="lazy" decoding="async" alt="" className="absolute inset-0 size-full object-cover transition-transform duration-700 group-hover:scale-105" />
+    </NsfwVeil>
   )
 }

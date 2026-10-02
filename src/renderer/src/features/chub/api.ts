@@ -107,30 +107,6 @@ export function useNsfw(): boolean {
   return useChub((s) => !!s.status?.nsfw)
 }
 
-// ─── Per-viewer preference: blur NSFW pictures even while NSFW is shown ───────
-
-const BLUR_KEY = 'stitch.chub.blurNsfw'
-
-function readBlur(): boolean {
-  try {
-    return localStorage.getItem(BLUR_KEY) === '1'
-  } catch {
-    return false
-  }
-}
-
-export const useChubPrefs = create<{ blurNsfw: boolean; setBlurNsfw: (v: boolean) => void }>((set) => ({
-  blurNsfw: readBlur(),
-  setBlurNsfw: (v) => {
-    try {
-      localStorage.setItem(BLUR_KEY, v ? '1' : '0')
-    } catch {
-      /* private mode */
-    }
-    set({ blurNsfw: v })
-  }
-}))
-
 // ─── Labels and links ────────────────────────────────────────────────────────
 
 export const KIND_LABEL: Record<ChubKind, { one: string; many: string }> = {
@@ -167,4 +143,4 @@ export function itemKey(i: Pick<ChubItem, 'kind' | 'fullPath'>): string {
 }
 
 // Dev: the status store from the console / capture scripts.
-if (import.meta.env.DEV) (window as unknown as { __chub?: unknown }).__chub = { useChub, useChubPrefs }
+if (import.meta.env.DEV) (window as unknown as { __chub?: unknown }).__chub = { useChub }

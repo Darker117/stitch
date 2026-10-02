@@ -12,10 +12,9 @@ import { Page } from '@/components/shell/page'
 import { Button, IconButton } from '@/components/ui/button'
 import { Switch, Tabs } from '@/components/ui/controls'
 import { Menu, MenuCheck, MenuItem, MenuSeparator, Tooltip } from '@/components/ui/overlay'
-import { useHideNsfw } from '@/components/model-tags'
+import { setHideNsfw, useHideNsfw } from '@/components/model-tags'
 import { useCompact } from '@/lib/platform'
 import { useLocalModels } from '@/components/model-library'
-import { useSettings } from '@/stores/settings'
 import { CivitaiBrowser } from './CivitaiBrowser'
 import { LocalLibrary } from './LocalLibrary'
 import { ModelManager } from './ModelManager'
@@ -30,7 +29,6 @@ export function ModelsPage(): React.JSX.Element {
   const [params, setParams] = useSearchParams()
   const tab: ModelsTab = TABS.find((t) => t === params.get('tab')) ?? 'local'
   const hide = useHideNsfw()
-  const update = useSettings((s) => s.update)
   const status = useCivitai((s) => s.status)
   const loadStatus = useCivitai((s) => s.loadStatus)
   const initDownloads = useCivitai((s) => s.initDownloads)
@@ -71,8 +69,8 @@ export function ModelsPage(): React.JSX.Element {
                   </IconButton>
                 }
               >
-                <MenuCheck checked={hide} onChange={(v) => void update({ civitai: { hideNsfw: v } })}>
-                  Hide NSFW thumbnails
+                <MenuCheck checked={hide} onChange={setHideNsfw}>
+                  Blur NSFW pictures
                 </MenuCheck>
                 <MenuSeparator />
                 <MenuItem icon={status?.hasKey ? <BadgeCheck /> : <KeyRound />} onSelect={() => setKeyDialog(true)}>
@@ -104,11 +102,11 @@ export function ModelsPage(): React.JSX.Element {
             </motion.div>
           </div>
           <div className="flex shrink-0 items-center gap-2 max-md:flex-wrap max-md:[&>button]:h-10 max-md:[&>button]:flex-1">
-            <Tooltip content="Blur thumbnails rated R and above — in your library, on Civitai and in every model picker">
+            <Tooltip content="Blur pictures rated R and above — in your library, on Civitai and in every model picker — and everything else labelled NSFW across Stitch">
               <label className="flex h-9 cursor-default items-center gap-2.5 rounded-[10px] border border-line bg-white/[0.035] pr-2 pl-3 text-[12px] font-medium text-fg-2 transition hover:border-line-strong max-md:h-11 max-md:w-full max-md:rounded-xl max-md:pr-3">
                 <EyeOff className="size-3.5 text-fg-3" />
-                <span className="max-md:flex-1">Hide NSFW thumbnails</span>
-                <Switch size="sm" checked={hide} onChange={(v) => void update({ civitai: { hideNsfw: v } })} />
+                <span className="max-md:flex-1">Blur NSFW pictures</span>
+                <Switch size="sm" checked={hide} onChange={setHideNsfw} />
               </label>
             </Tooltip>
             {status?.hasKey ? (

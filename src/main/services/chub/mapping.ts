@@ -299,6 +299,8 @@ function linkOf(src: Source, base: Record<string, string>, entries?: Record<stri
     card: src.card,
     base,
     ...(entries && Object.keys(entries).length ? { entries } : {}),
+    // Chub's own label: the card's pictures blur wherever they show (`components/nsfw.tsx`).
+    ...(src.chub?.nsfw ? { nsfw: true } : {}),
     importedAt: now()
   }
 }

@@ -13,6 +13,7 @@ import { skillCallMeta } from '@/lib/skills-tools'
 import { appTool } from '@/lib/agent/registry'
 import { ease, spring } from '@/lib/motion'
 import { AssetLightbox, AssetThumb } from '@/components/media'
+import { NsfwJobImg } from '@/components/nsfw'
 import { Button } from '@/components/ui/button'
 import { ProgressBar, Spinner } from '@/components/ui/misc'
 import { Orb } from '@/components/ui/orb'
@@ -115,7 +116,7 @@ function ToolCard({ call, onApprove, pending, onOpen, chatId }: { call: ChatTool
               if (out) return <AssetThumb key={j.id} asset={out} className={out.kind === 'audio' ? 'h-24' : 'aspect-video max-h-[360px]'} fit="cover" onClick={() => onOpen(out.id)} />
               return (
                 <div key={j.id} className="relative aspect-video overflow-hidden rounded-xl bg-white/[0.03] ring-1 ring-line">
-                  {j.preview ? <motion.img initial={{ opacity: 0 }} animate={{ opacity: 1 }} src={j.preview} className="size-full object-cover blur-[1px]" /> : <div className="shimmer size-full" />}
+                  {j.preview ? <NsfwJobImg job={j} src={j.preview} className="size-full object-cover blur-[1px]" /> : <div className="shimmer size-full" />}
                   <div className="absolute inset-x-3 bottom-3">
                     <div className="mb-1.5 text-[11px] font-medium text-white/85 drop-shadow">
                       {j.status === 'queued' ? 'Queued' : j.progress ? `Step ${j.progress.value}/${j.progress.max}` : j.status === 'error' ? j.error : 'Loading models…'}

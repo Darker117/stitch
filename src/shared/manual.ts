@@ -104,7 +104,7 @@ The job queue (main process) routes each job to an instance that has the files, 
     title: 'Models page',
     summary: 'Installed models, Civitai, Hugging Face text models, storage',
     see: ['comfyui', 'text-models', 'text-engine'],
-    body: `Models (/models) has tabs: Installed (checkpoints, LoRAs, diffusion models, VAEs, upscalers… found in the model folders; identify on Civitai, move to the Recycle Bin), Civitai (search and download; NSFW hidden by default — Settings civitai.hideNsfw; the user's Civitai key is entered by them), Text models (Hugging Face GGUF browser: search, staff picks, quant recommendations by fit on this PC, download into LM Studio's folder or Stitch's), Manage & storage (inventory, folders, what each feature needs). Model folders: Stability Matrix's / ComfyUI's, Settings → Models & storage (modelsDir, extraModelDirs). Downloads run in the background with resume. With linked PCs, "Install on" copies or downloads models to a node.`
+    body: `Models (/models) has tabs: Installed (checkpoints, LoRAs, diffusion models, VAEs, upscalers… found in the model folders; identify on Civitai, move to the Recycle Bin), Civitai (search and download; NSFW pictures blurred by default — the app-wide NSFW pictures setting, stories.nsfwThumbs; the user's Civitai key is entered by them), Text models (Hugging Face GGUF browser: search, staff picks, quant recommendations by fit on this PC, download into LM Studio's folder or Stitch's), Manage & storage (inventory, folders, what each feature needs). Model folders: Stability Matrix's / ComfyUI's, Settings → Models & storage (modelsDir, extraModelDirs). Downloads run in the background with resume. With linked PCs, "Install on" copies or downloads models to a node.`
   },
   {
     id: 'text-models',
@@ -145,7 +145,9 @@ Playing (/play/<id>): each turn is Do (an action), Say (a line), Story (narratio
 
 Location sheets: a location card (or a custom card type for places) can get six views of the place with nobody in it — establishing, reverse angle, side, from above, closer, at night — painted from the card in the story's style (Settings → Images → Location sheets when chosen), the other views made from the first by the image editor. Paint them from the card (chip, menu, editor) or all at once (Story cards → Location sheets → Paint all; "Paint them automatically" does new location cards on their own). Stills and clips set in that place use the view that fits the shot as their place reference, so the place looks the same every time — even the first time it's seen.
 
-Agents: create_story, start_story, story_turn, story_media, add/update_story_card, edit_story_turn, update_story (plot, details, settings), story_cast, story_cover, location_sheets, set_story_nsfw, open_story, delete_story.`
+Agents: create_story, start_story, story_turn, story_media, add/update_story_card, edit_story_turn, update_story (plot, details, settings), story_cast, story_cover, location_sheets, set_story_nsfw, open_story, delete_story.
+
+NSFW pictures (Settings → General → NSFW pictures, the eye on Stories, the Models page switch; stories.nsfwThumbs blur | show) apply everywhere: a story tagged NSFW — or, untagged, with adult tags (its own or its Chub card's) or a mature rating — and everything made in it, characters from such stories or from NSFW Chub cards and their pictures (anywhere, incl. avatars), Chub cards, Civitai pictures rated R and above, mature Workshop wallpapers; in lists, the job queue, Generate, chats, the viewer, artwork and the phone. A tap on the NSFW pill shows one for the session; inside a story or a character's own page their own pictures show.`
   },
   {
     id: 'story-media',

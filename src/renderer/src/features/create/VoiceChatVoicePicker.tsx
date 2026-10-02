@@ -15,6 +15,7 @@ import { Popover } from '@/components/ui/overlay'
 import { SearchField } from '@/components/ui/input'
 import { Avatar } from '@/components/ui/misc'
 import { Loader } from '@/components/ui/loader'
+import { useAssetIdNsfw } from '@/components/nsfw'
 
 const ENGINE_NAME = { kokoro: 'Kokoro', pocket: 'Pocket TTS', qwen3: 'Qwen3-TTS' } as const
 const GROUPS: { id: VoiceChatVoiceOption['group']; label: string }[] = [
@@ -26,7 +27,8 @@ const GROUPS: { id: VoiceChatVoiceOption['group']; label: string }[] = [
 
 function CharacterAvatar({ assetId, name }: { assetId?: string; name: string }): React.JSX.Element {
   const asset = useDoc('assets', assetId)
-  return <Avatar src={asset ? fileUrl(asset.path) : undefined} name={name} size={22} />
+  const nsfw = useAssetIdNsfw(assetId)
+  return <Avatar src={asset ? fileUrl(asset.path) : undefined} name={name} size={22} blur={nsfw.blur} />
 }
 
 export function VoiceChatVoicePicker(): React.JSX.Element | null {

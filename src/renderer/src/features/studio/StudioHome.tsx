@@ -16,6 +16,7 @@ import { StudioSwitch } from '@/features/music/StudioSwitch'
 import { AspectGlyph, ConfirmDialog, NewTimelineDialog, RenameDialog, TimelineThumb } from './common'
 import { posterUrl, useAssetMap } from './helpers'
 import { duplicateTimeline, presetFor, shortDuration, timelineDuration } from './model'
+import { NsfwBlur, useAssetNsfw } from '@/components/nsfw'
 
 export function StudioHome(): React.JSX.Element {
   const timelines = useCollection('timelines')
@@ -152,7 +153,7 @@ function TimelineCard({
         })
         .sort((a, b) => a.start - b.start)
         .slice(0, 5)
-        .map((c) => ({ id: c.id, url: posterUrl(assets.get(c.assetId)) })),
+        .map((c) => ({ id: c.id, url: posterUrl(assets.get(c.assetId)), asset: assets.get(c.assetId) })),
     [tl.clips, assets]
   )
 
@@ -188,7 +189,7 @@ function TimelineCard({
           <motion.div className="pointer-events-none absolute inset-x-2.5 bottom-2.5 flex gap-1" initial={{ opacity: 0, y: 8 }} variants={{ hover: { opacity: 1, y: 0 } }} transition={{ duration: 0.35, ease }}>
             {shots.map((s) => (
               <div key={s.id} className="aspect-video min-w-0 flex-1 overflow-hidden rounded-[5px] ring-1 ring-white/20">
-                {s.url && <img src={s.url} alt="" className="size-full object-cover" draggable={false} />}
+                {s.url && <ShotThumb url={s.url} asset={s.asset} />}
               </div>
             ))}
           </motion.div>
@@ -322,5 +323,15 @@ function EmptyStudio({ onCreate }: { onCreate: () => void }): React.JSX.Element 
         </Button>
       </motion.div>
     </div>
+  )
+}
+
+/** A frame of the hover strip, blurred when it's labelled NSFW. */
+function ShotThumb({ url, asset }: { url: string; asset?: Asset }): React.JSX.Element {
+  const nsfw = useAssetNsfw(asset)
+  return (
+    <NsfwBlur state={nsfw}>
+      <img src={url} alt="" className="size-full object-cover" draggable={false} />
+    </NsfwBlur>
   )
 }

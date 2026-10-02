@@ -13,6 +13,7 @@ import { Segmented } from '@/components/ui/controls'
 import { Field } from '@/components/ui/misc'
 import { RES_PRESETS, newTimeline } from './model'
 import { posterUrl, timelinePoster } from './helpers'
+import { NsfwBlur, useAssetNsfw } from '@/components/nsfw'
 
 // ─── Glyphs ──────────────────────────────────────────────────────────────────
 
@@ -44,9 +45,13 @@ export function TimelineThumb({ tl, assets, className, small }: { tl: Timeline; 
   const poster = timelinePoster(tl, assets)
   const url = posterUrl(poster)
   const [failed, setFailed] = useState(false)
+  // A poster from an NSFW story (or of an NSFW character) blurs in the list; the editor itself shows it.
+  const nsfw = useAssetNsfw(poster)
   useEffect(() => setFailed(false), [url])
   return url && !failed ? (
-    <img src={url} alt="" draggable={false} onError={() => setFailed(true)} className={cn('size-full object-cover', className)} />
+    <NsfwBlur state={nsfw}>
+      <img src={url} alt="" draggable={false} onError={() => setFailed(true)} className={cn('size-full object-cover', className)} />
+    </NsfwBlur>
   ) : poster?.kind === 'video' ? (
     <div className={cn('grid size-full place-items-center bg-black/40 text-fg-3', className)}>
       <Film className={small ? 'size-3.5' : 'size-6'} />

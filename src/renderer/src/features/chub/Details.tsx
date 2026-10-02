@@ -44,6 +44,8 @@ import { ChubCard, Extras, Stats, type TagHandlers } from './ItemCard'
 import { ChubImage, KindIcon, NsfwBadge } from './parts'
 import { TagList, visibleTags } from './tags'
 import { Macros, plainBlurb, RichText } from './text'
+import { NsfwVeil, useFlagNsfw } from '@/components/nsfw'
+import { isNsfwTag } from './tags'
 
 // ─── Loading details (cached for a while) ────────────────────────────────────
 
@@ -187,6 +189,8 @@ function BookView({ book, linked, onOpen }: { book?: CharacterBook; linked?: Chu
 
 function Gallery({ urls, item }: { urls: string[]; item: ChubItem }): React.JSX.Element {
   const [big, setBig] = useState<string | null>(null)
+  // The full-size view follows the NSFW pictures setting too (same reveal as the item's thumbnails).
+  const nsfw = useFlagNsfw(item.nsfw || item.tags.some(isNsfwTag), `chub:${item.fullPath ?? item.id ?? item.avatarUrl ?? item.name}`)
   return (
     <>
       <motion.div variants={stagger(0.03)} initial="initial" animate="animate" className="grid grid-cols-3 gap-2 max-md:grid-cols-2">
@@ -207,7 +211,11 @@ function Gallery({ urls, item }: { urls: string[]; item: ChubItem }): React.JSX.
             className="fixed inset-0 z-[60] grid place-items-center bg-black/80 p-6 backdrop-blur-md"
             aria-label="Close picture"
           >
-            <motion.img initial={{ scale: 0.96 }} animate={{ scale: 1 }} transition={spring} src={big} referrerPolicy="no-referrer" className="max-h-full max-w-full rounded-2xl object-contain shadow-[var(--shadow-pop)]" />
+            <motion.div initial={{ scale: 0.96 }} animate={{ scale: 1 }} transition={spring} className="relative max-h-full max-w-full overflow-hidden rounded-2xl shadow-[var(--shadow-pop)]">
+              <NsfwVeil state={nsfw} className="size-auto">
+                <img src={big} referrerPolicy="no-referrer" className="block max-h-[calc(100vh-48px)] max-w-full object-contain" />
+              </NsfwVeil>
+            </motion.div>
           </motion.button>
         )}
       </AnimatePresence>
@@ -394,9 +402,15 @@ function TabBody({ tab, d, item, onOpen }: { tab: TabId; d: ChubDetails; item: C
   const text = notes.length ? [...new Set(notes)].join('\n\n') : item.description ?? ''
   return (
     <motion.div variants={rise} initial="initial" animate="animate" className="rounded-xl border border-line bg-white/[0.025] px-4 py-3">
-      <RichText text={text} />
+      <NotesText text={text} item={item} />
     </motion.div>
   )
+}
+
+/** Creator notes: pictures in them blur with the item's own (until it's shown). */
+function NotesText({ text, item }: { text: string; item: ChubItem }): React.JSX.Element {
+  const nsfw = useFlagNsfw(item.nsfw || item.tags.some(isNsfwTag), `chub:${item.fullPath ?? item.id ?? item.avatarUrl ?? item.name}`)
+  return <RichText text={text} className={nsfw.blur ? '[&_img]:blur-xl [&_img]:transition-[filter]' : '[&_img]:transition-[filter]'} />
 }
 
 // ─── Actions ─────────────────────────────────────────────────────────────────
@@ -573,7 +587,7 @@ function Header({ item, details, tags, src, ctx, onClose }: { item: ChubItem; de
   const shownTags = visibleTags(item.tags.length ? item.tags : (c?.tags ?? []), nsfw)
   return (
     <div className="grid grid-cols-[168px_minmax(0,1fr)] gap-5 max-md:grid-cols-[92px_minmax(0,1fr)] max-md:gap-3.5">
-      <ChubImage item={item} reveal className="aspect-[4/5] w-full ring-1 ring-line" />
+      <ChubImage item={item} className="aspect-[4/5] w-full ring-1 ring-line" />
       <div className="flex min-w-0 flex-col gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="flex h-5 items-center gap-1 rounded-md bg-white/[0.07] px-1.5 text-[10.5px] font-semibold text-fg-2">

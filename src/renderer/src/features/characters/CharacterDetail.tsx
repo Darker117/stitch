@@ -25,6 +25,7 @@ import { Silhouette } from './Silhouette'
 import { storyOriginLabel } from '../stories/engine/story-characters'
 import { ChubShareDialogs, ChubShareMenuItems, type ShareMode } from '../chub/Share'
 import { ChubOrigin } from '../chub/parts'
+import { characterKey, NsfwScope } from '@/components/nsfw'
 
 type VoicePickerProps = { value: CharacterVoice | undefined; onChange: (v: CharacterVoice) => void; characterName?: string }
 const pickerModules = import.meta.glob<{ VoicePicker: ComponentType<VoicePickerProps> }>('../../components/voice-picker.tsx')
@@ -183,7 +184,9 @@ export function CharacterDetail(): React.JSX.Element {
     }
   }
 
+  // Their own page shows their pictures, NSFW or not (opened on purpose).
   return (
+    <NsfwScope stories={[characterKey(c.id)]}>
     <Page>
       <div className="sticky top-0 z-20 flex h-14 items-center gap-3 border-b border-line bg-[color-mix(in_oklab,var(--panel-solid)_75%,transparent)] px-4 backdrop-blur-xl max-md:gap-1.5 max-md:px-2">
         <IconButton label="Back" className="max-md:size-10" onClick={() => navigate('/characters')}>
@@ -405,5 +408,6 @@ export function CharacterDetail(): React.JSX.Element {
       />
       <ChubShareDialogs mode={share} source={{ characterId: c.id }} onClose={() => setShare(null)} />
     </Page>
+    </NsfwScope>
   )
 }

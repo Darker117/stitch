@@ -14,6 +14,7 @@ import { useCollection, useDoc } from '@/stores/db'
 import { isActive, jobStatusText, useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { AssetLightbox, AssetThumb } from '../media'
+import { NsfwJobImg } from '../nsfw'
 import { Button, IconButton } from '../ui/button'
 import { ProgressBar, ProgressRing, Spinner } from '../ui/misc'
 import { CardStack, marqueeWords, stackHeight, StackCardBody, StackLink, WordMarquee, type StackCard } from './card-stack'
@@ -73,7 +74,7 @@ export function JobRow({ job, onOpen }: { job: GenJob; onOpen: (id: string) => v
         {output ? (
           <AssetThumb asset={output} className="size-full" rounded="rounded-lg" onClick={() => onOpen(output.id)} />
         ) : job.preview ? (
-          <img src={job.preview} className="size-full object-cover" />
+          <NsfwJobImg job={job} src={job.preview} className="size-full object-cover" pill={false} />
         ) : (
           <div className="shimmer grid size-full place-items-center">{job.status !== 'error' && job.status !== 'canceled' && <Spinner className="size-6" />}</div>
         )}
@@ -156,7 +157,7 @@ function JobThumb({ job, name }: { job: GenJob; name: string }): React.JSX.Eleme
   const src = output && output.kind !== 'audio' ? thumbUrl(output.kind === 'video' ? output.thumbPath : output.path, 120) : job.preview
   return (
     <>
-      {src ? <img src={src} alt="" draggable={false} className="size-full object-cover" /> : <WordMarquee words={marqueeWords(name)} />}
+      {src ? <NsfwJobImg job={job} src={src} className="size-full object-cover" pill={false} /> : <WordMarquee words={marqueeWords(name)} />}
       {job.status === 'error' && (
         <span className="absolute inset-0 grid place-items-center bg-danger/30 text-white">
           <AlertTriangle className="size-4" />
@@ -372,7 +373,11 @@ export function JobTray(): React.JSX.Element | null {
             >
               {active.length || inActive.length ? <ProgressRing value={pct} size={22} /> : <Layers className="size-4 text-fg-2" />}
               <span className="text-[12.5px] font-medium whitespace-nowrap">{status}</span>
-              {running?.preview && <img src={running.preview} className="size-7 rounded-md object-cover ring-1 ring-white/10" />}
+              {running?.preview && (
+                <span className="relative size-7 overflow-hidden rounded-md ring-1 ring-white/10">
+                  <NsfwJobImg job={running} src={running.preview} className="size-full object-cover" pill={false} />
+                </span>
+              )}
               <ChevronUp className="size-3.5 text-fg-3" />
             </motion.button>
           ) : (

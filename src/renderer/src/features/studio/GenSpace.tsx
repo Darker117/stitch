@@ -12,6 +12,7 @@ import { useDoc } from '@/stores/db'
 import { isActive, useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { MediaList, MediaSlot } from '@/components/media'
+import { NsfwJobImg, NsfwVeil, useAssetNsfw } from '@/components/nsfw'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/input'
 import { Segmented, Slider } from '@/components/ui/controls'
@@ -290,7 +291,7 @@ function JobCard({ job }: { job: GenJob }): React.JSX.Element {
     <motion.div layout initial={{ opacity: 0, scale: 0.92 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.92 }} transition={spring}>
       {output ? <DoneTile asset={output} /> : (
         <div className={cn('group relative aspect-video overflow-hidden rounded-[10px] bg-black/40 ring-1', job.status === 'error' ? 'ring-danger/40' : 'ring-line')} title={String(job.params.prompt ?? '')}>
-          {job.preview ? <img src={job.preview} alt="" className="size-full object-cover" /> : isActive(job) ? <div className="shimmer size-full" /> : null}
+          {job.preview ? <NsfwJobImg job={job} src={job.preview} className="size-full object-cover" pill={false} /> : isActive(job) ? <div className="shimmer size-full" /> : null}
           <div className="absolute inset-x-0 bottom-0 flex flex-col gap-1 bg-gradient-to-t from-black/80 to-transparent px-2 pt-4 pb-1.5">
             <div className="flex items-center gap-1 text-[10px] font-medium text-white/90">
               {job.status === 'error' ? <AlertTriangle className="size-2.5 text-danger" /> : job.status === 'canceled' ? <X className="size-2.5" /> : null}
@@ -321,6 +322,7 @@ function JobCard({ job }: { job: GenJob }): React.JSX.Element {
 
 function DoneTile({ asset }: { asset: Asset }): React.JSX.Element {
   const poster = asset.kind === 'image' ? fileUrl(asset.path) : asset.thumbPath ? fileUrl(asset.thumbPath) : ''
+  const nsfw = useAssetNsfw(asset)
   return (
     <div
       draggable
@@ -332,7 +334,9 @@ function DoneTile({ asset }: { asset: Asset }): React.JSX.Element {
       title={asset.prompt ?? asset.name}
     >
       {poster ? (
-        <motion.img initial={{ opacity: 0, scale: 1.06 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.6, ease }} src={poster} alt="" draggable={false} className="pointer-events-none size-full object-cover" />
+        <NsfwVeil state={nsfw} pill={false} className="absolute inset-0">
+          <motion.img initial={{ opacity: 0, scale: 1.06 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.6, ease }} src={poster} alt="" draggable={false} className="pointer-events-none size-full object-cover" />
+        </NsfwVeil>
       ) : (
         <div className="grid size-full place-items-center bg-grad-soft text-fg-2">{asset.kind === 'audio' ? <AudioLines className="size-4" /> : <Film className="size-4" />}</div>
       )}

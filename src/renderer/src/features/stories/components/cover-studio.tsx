@@ -48,6 +48,7 @@ import { faceAssetId, useCharacters } from '../hooks'
 import { CoverArt } from './art'
 import { useCanPaint } from './cover'
 import { initialsName } from './cast'
+import { useCharacterNsfw } from '@/components/nsfw'
 
 const ASPECTS = ['16:9', '3:2', '4:3', '1:1', '3:4', '2:3', '9:16', '21:9']
 /** Everything that paints stills except pure image editors; the aspect has its own picker. */
@@ -67,6 +68,7 @@ export function CoverStudio({ open, onClose, target }: { open: boolean; onClose:
 
 function CharacterChip({ c, active, onToggle }: { c: Character; active: boolean; onToggle: () => void }): React.JSX.Element {
   const face = useDoc('assets', faceAssetId(c))
+  const nsfw = useCharacterNsfw(c.id)
   const pictured = characterRefs(c, 1).length > 0
   return (
     <motion.button
@@ -81,7 +83,7 @@ function CharacterChip({ c, active, onToggle }: { c: Character; active: boolean;
       )}
     >
       <span className="relative shrink-0">
-        <Avatar src={face ? thumbUrl(face.path, 96) : undefined} name={initialsName(c.name)} size={27} />
+        <Avatar src={face ? thumbUrl(face.path, 96) : undefined} name={initialsName(c.name)} size={27} blur={nsfw.blur} />
         <AnimatePresence>
           {active && (
             <motion.span initial={{ opacity: 0, scale: 0.6 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.6 }} transition={spring} className="absolute inset-0 grid place-items-center rounded-full bg-black/50">

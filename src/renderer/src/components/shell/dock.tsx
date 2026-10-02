@@ -26,6 +26,7 @@ import { DockToggleIcon } from './dock-icons'
 import { DockStyles } from './dock-style'
 import { LogoReveal } from './logo'
 import { ChatList, NAV, NAV_MORE, isNavActive, useComfyStatus, useUpdateReady, type NavDef } from './sidebar'
+import { useAssetNsfw } from '../nsfw'
 
 const BTN = 40
 const GAP = 6
@@ -296,6 +297,7 @@ export function Dock({ onSearch, extraNav = [] }: { onSearch: () => void; extraN
   const navigate = useNavigate()
   const settings = useAppSettings()
   const avatar = useDoc('assets', settings?.persona?.avatarAssetId)
+  const avatarNsfw = useAssetNsfw(avatar)
   const comfy = useComfyStatus()
   const update = useUpdateReady()
   const col = useRef<HTMLElement>(null)
@@ -504,7 +506,7 @@ export function Dock({ onSearch, extraNav = [] }: { onSearch: () => void; extraN
             <AnimatePresence initial={false}>
               {entries.map((e, i) => (
                 <Slot key={e.key} pos={pos[i]} open={open} divider={e.kind === 'divider'} appear={mounted.current}>
-                  {e.kind === 'button' && <DockButton entry={e} col={col} avatarSrc={avatar ? fileUrl(avatar.path) : undefined} userName={settings?.userName} />}
+                  {e.kind === 'button' && <DockButton entry={e} col={col} avatarSrc={avatar ? fileUrl(avatar.path) : undefined} avatarBlur={avatarNsfw.blur} userName={settings?.userName} />}
                 </Slot>
               ))}
             </AnimatePresence>
@@ -585,11 +587,13 @@ function DockButton({
   entry,
   col,
   avatarSrc,
+  avatarBlur,
   userName
 }: {
   entry: Extract<Entry, { kind: 'button' }>
   col: RefObject<HTMLElement | null>
   avatarSrc?: string
+  avatarBlur?: boolean
   userName?: string
 }): React.JSX.Element {
   const e = entry
@@ -607,7 +611,7 @@ function DockButton({
       onClick={e.onClick}
       {...tipHandlers(col, { id: e.key, label: e.label, hint: e.hint, active: e.active })}
     >
-      {e.avatar ? <Avatar src={avatarSrc} name={userName} size={32} /> : e.icon}
+      {e.avatar ? <Avatar src={avatarSrc} name={userName} size={32} blur={avatarBlur} /> : e.icon}
       {e.led && <span className="sd-led" data-state={e.led} />}
     </button>
   )

@@ -14,7 +14,7 @@ import { ease, spring } from '@/lib/motion'
 import { useCollection, useCollectionLoaded, useDoc } from '@/stores/db'
 import { isActive, useGen } from '@/stores/gen'
 import { ACCEPT, DropZone, importFiles } from '@/components/media'
-import { NsfwBlur, NsfwReveal, useAssetNsfw } from '@/components/nsfw'
+import { NsfwBlur, NsfwJobImg, NsfwReveal, useAssetNsfw } from '@/components/nsfw'
 import { IconButton } from '@/components/ui/button'
 import { SearchField } from '@/components/ui/input'
 import { Segmented } from '@/components/ui/controls'
@@ -478,7 +478,7 @@ function JobTile({ job, highlight }: { job: GenJob; highlight: boolean }): React
       className={cn('group relative aspect-video overflow-hidden rounded-[10px] bg-black/40 ring-1', highlight ? 'ring-[color-mix(in_oklab,var(--accent)_50%,transparent)]' : 'ring-line')}
       title={String(job.params.prompt ?? job.label ?? '')}
     >
-      {job.preview ? <img src={job.preview} alt="" className="size-full object-cover opacity-80 blur-[1px]" /> : <div className="shimmer size-full" />}
+      {job.preview ? <NsfwJobImg job={job} src={job.preview} className="size-full object-cover opacity-80 blur-[1px]" pill={false} /> : <div className="shimmer size-full" />}
       <div className="absolute inset-0 grid place-items-center">
         <div className="flex flex-col items-center gap-1">
           <ProgressRing value={job.status === 'queued' ? undefined : p} size={24} />

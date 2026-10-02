@@ -175,6 +175,29 @@ function AudioWaveGlyph(): React.JSX.Element {
   )
 }
 
+/** The viewer's picture or clip — blurred behind the NSFW pill when it's labelled NSFW and the setting says blur. */
+function LightboxMedia({ asset }: { asset: Asset }): React.JSX.Element {
+  const nsfw = useAssetNsfw(asset)
+  const media =
+    asset.kind === 'image' ? (
+      <img src={fileUrl(asset.path)} className="block max-h-[calc(100vh-120px)] max-w-full object-contain max-md:max-h-[58vh]" />
+    ) : (
+      <video src={fileUrl(asset.path)} controls autoPlay loop playsInline className="block max-h-[calc(100vh-120px)] max-w-full max-md:max-h-[58vh]" />
+    )
+  return (
+    <div className="relative overflow-hidden rounded-xl shadow-2xl">
+      {nsfw.nsfw ? (
+        <NsfwBlur state={nsfw} className="size-auto">
+          {media}
+        </NsfwBlur>
+      ) : (
+        media
+      )}
+      <NsfwReveal state={nsfw} />
+    </div>
+  )
+}
+
 /** Full-screen viewer with metadata and actions. */
 export function AssetLightbox({ assetId, onClose, actions }: { assetId: ID | null; onClose: () => void; actions?: (a: Asset) => ReactNode }): React.JSX.Element {
   const asset = useDoc('assets', assetId)
@@ -191,8 +214,7 @@ export function AssetLightbox({ assetId, onClose, actions }: { assetId: ID | nul
         >
           <div className="flex min-h-0 min-w-0 flex-1 items-center justify-center p-10 pt-14 max-md:p-3 max-md:pt-[calc(var(--sat,0px)+12px)]" onClick={(e) => e.stopPropagation()}>
             <motion.div initial={{ scale: 0.96, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring} className="max-h-full max-w-full">
-              {asset.kind === 'image' && <img src={fileUrl(asset.path)} className="max-h-[calc(100vh-120px)] max-w-full rounded-xl object-contain shadow-2xl max-md:max-h-[58vh]" />}
-              {asset.kind === 'video' && <video src={fileUrl(asset.path)} controls autoPlay loop playsInline className="max-h-[calc(100vh-120px)] max-w-full rounded-xl shadow-2xl max-md:max-h-[58vh]" />}
+              {asset.kind !== 'audio' && <LightboxMedia asset={asset} />}
               {asset.kind === 'audio' && (
                 <div className="glass-strong flex w-[520px] max-w-[calc(100vw-24px)] flex-col items-center gap-5 rounded-2xl p-8 max-md:p-6">
                   <AudioWaveGlyph />

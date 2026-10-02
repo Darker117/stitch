@@ -217,7 +217,8 @@ export function EmptyState({
   )
 }
 
-export function Avatar({ src, name, size = 28, className }: { src?: string; name?: string; size?: number; className?: string }): React.JSX.Element {
+/** `blur`: the picture is labelled NSFW and the setting says blur (`components/nsfw.tsx`). */
+export function Avatar({ src, name, size = 28, className, blur }: { src?: string; name?: string; size?: number; className?: string; blur?: boolean }): React.JSX.Element {
   const initials = (name ?? '?')
     .split(/\s+/)
     .map((w) => w[0])
@@ -230,7 +231,7 @@ export function Avatar({ src, name, size = 28, className }: { src?: string; name
       style={{ width: size, height: size }}
     >
       {src ? (
-        <img src={src} alt="" className="size-full object-cover" draggable={false} />
+        <img src={src} alt="" className={cn('size-full object-cover transition-[filter,scale] duration-500', blur && 'scale-125 blur-[6px]')} draggable={false} />
       ) : (
         <span className="grid size-full place-items-center font-semibold text-white" style={{ fontSize: size * 0.38 }}>
           {initials}

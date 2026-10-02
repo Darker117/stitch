@@ -16,9 +16,11 @@ import { AssetPicker, pickAndImport } from '@/components/media'
 import { ImageUseButton } from '@/components/image-settings'
 import { paintCoverArt } from '../create'
 import type { ActionDialogProps } from './common'
+import { NsfwVeil, useAssetNsfw } from '@/components/nsfw'
 
 export function CoverArtDialog({ open, song, onClose }: ActionDialogProps): React.JSX.Element {
   const cover = useDoc('assets', song.coverAssetId)
+  const nsfw = useAssetNsfw(cover)
   const job = useGen((s) => (song.coverJobId ? s.jobs[song.coverJobId] : undefined))
   const painting = !!job && isActive(job)
   const [idea, setIdea] = useState('')
@@ -45,7 +47,11 @@ export function CoverArtDialog({ open, song, onClose }: ActionDialogProps): Reac
               {painting && job?.preview ? (
                 <motion.img key="preview" src={job.preview} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="size-full object-cover blur-[1px]" />
               ) : cover ? (
-                <motion.img key={cover.id} src={thumbUrl(cover.path, 720)} initial={{ opacity: 0, scale: 1.02 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }} transition={spring} className="size-full object-cover" />
+                <motion.div key={cover.id} initial={{ opacity: 0, scale: 1.02 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }} transition={spring} className="absolute inset-0">
+                  <NsfwVeil state={nsfw} className="absolute inset-0">
+                    <img src={thumbUrl(cover.path, 720)} alt="" className="size-full object-cover" />
+                  </NsfwVeil>
+                </motion.div>
               ) : (
                 <motion.div key="none" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="grid size-full place-items-center">
                   <Music2 className="size-10 text-fg-3" />

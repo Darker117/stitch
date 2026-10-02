@@ -43,6 +43,7 @@ import {
   type ExtendLine,
   type ExtendSettings
 } from './extend'
+import { NsfwCharacterImg } from '@/components/nsfw'
 
 export function ExtendDialog(): React.JSX.Element | null {
   const target = useEditor((s) => s.extend)
@@ -72,7 +73,7 @@ function Face({ c, className }: { c: Character; className?: string }): React.JSX
   const ref = useDoc('assets', characterRefs(c, 1)[0])
   return (
     <span className={cn('relative grid shrink-0 place-items-center overflow-hidden rounded-full bg-grad ring-1 ring-white/20', className)}>
-      {ref ? <img src={thumbUrl(ref.path, 96)} alt="" draggable={false} className="absolute inset-0 size-full object-cover" /> : <UserRound className="size-[60%] text-white" />}
+      {ref ? <NsfwCharacterImg id={c.id} src={thumbUrl(ref.path, 96)} className="absolute inset-0 size-full object-cover" /> : <UserRound className="size-[60%] text-white" />}
     </span>
   )
 }

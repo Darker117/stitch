@@ -12,6 +12,7 @@ import { AssetThumb } from '@/components/media'
 import { EmptyState } from '@/components/ui/misc'
 import { LiquidGroup } from '@/components/ui/liquid'
 import { useCollection, useDoc } from '@/stores/db'
+import { NsfwCharacterImg } from '@/components/nsfw'
 
 /** A character's own generations: scenes, portraits, clips — not their sheet panels. */
 export function isCharacterGeneration(a: Asset, characterId?: ID): boolean {
@@ -44,7 +45,7 @@ function Avatar({ c, className }: { c: Character; className?: string }): React.J
   const ref = useDoc('assets', characterRefs(c, 1)[0])
   return (
     <span className={cn('relative grid shrink-0 place-items-center overflow-hidden rounded-full border border-line bg-white/[0.05]', className)}>
-      {ref ? <img src={thumbUrl(ref.path, 120)} className="absolute inset-0 size-full object-cover" /> : <UserRound className="size-3.5 text-fg-3" />}
+      {ref ? <NsfwCharacterImg id={c.id} src={thumbUrl(ref.path, 120)} className="absolute inset-0 size-full object-cover" /> : <UserRound className="size-3.5 text-fg-3" />}
     </span>
   )
 }

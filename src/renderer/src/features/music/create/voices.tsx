@@ -21,6 +21,7 @@ import { AssetPicker, pickAndImport } from '@/components/media'
 import { EqBars, LiveWave, playPreview, stopPreview, usePreviewKey, useRecorder, WavePlayer } from '@/components/audio'
 import { formatBytes } from '@/lib/utils'
 import { useToolsStatus } from '../engine/tools'
+import { NsfwCharacterImg } from '@/components/nsfw'
 
 // A scalloped badge shape for voice art (mask).
 const SCALLOP = (() => {
@@ -201,8 +202,8 @@ function CharacterVoiceRow({ character, onPick }: { character: Character; onPick
   return (
     <div className="group flex items-center gap-2.5 milled rounded-xl p-1.5 pr-2 transition-colors hover:bg-white/[0.06]">
       <button onClick={onPick} className="flex min-w-0 flex-1 items-center gap-2.5 text-left">
-        <span className="size-9 shrink-0 overflow-hidden rounded-full bg-grad-soft ring-1 ring-line">
-          {img ? <img src={thumbUrl(img.path, 120)} alt="" className="size-full object-cover" /> : <UserRound className="m-2 size-5 text-fg-3" />}
+        <span className="relative size-9 shrink-0 overflow-hidden rounded-full bg-grad-soft ring-1 ring-line">
+          {img ? <NsfwCharacterImg id={character.id} src={thumbUrl(img.path, 120)} className="size-full object-cover" /> : <UserRound className="m-2 size-5 text-fg-3" />}
         </span>
         <span className="min-w-0">
           <span className="block truncate text-[12.5px] font-semibold text-fg">{character.name}</span>

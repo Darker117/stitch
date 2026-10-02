@@ -9,7 +9,7 @@ import { characterRefs } from '@/lib/characters'
 import { cn } from '@/lib/utils'
 import { spring } from '@/lib/motion'
 import { AssetThumb } from '@/components/media'
-import { NsfwBlur, useStoryNsfw, type NsfwState } from '@/components/nsfw'
+import { NsfwBlur, useCharacterNsfw, useStoryNsfw, type NsfwState } from '@/components/nsfw'
 import { Button, IconButton } from '@/components/ui/button'
 import { useDoc } from '@/stores/db'
 import { aspectOf, isVoiceStack, STACK_KIND_NAME, visual, type Stack, type StackKind } from './stacks'
@@ -73,9 +73,11 @@ function mediaIcon(stack: Stack): LucideIcon {
 /** What showing a blurred NSFW stack reveals: its cover, the cards behind it and its avatar together. */
 export const stackNsfwKey = (stack: Pick<Stack, 'key'>): string => `stack:${stack.key}`
 
-/** A story stack's NSFW state (only stories carry the tag; everything in the stack was made there). */
+/** A stack's NSFW state: its story's tag, or its character's label (everything in the stack was made there / of them). */
 export function useStackNsfw(stack: Stack): NsfwState {
-  return useStoryNsfw(stack.story?.type, stack.story?.id, stackNsfwKey(stack))
+  const story = useStoryNsfw(stack.story?.type, stack.story?.id, stackNsfwKey(stack))
+  const person = useCharacterNsfw(stack.character?.id, stackNsfwKey(stack))
+  return story.nsfw ? story : person
 }
 
 /** A stack's face: the character's sheet front / reference, the story's cover, else a glyph for where it's from. */

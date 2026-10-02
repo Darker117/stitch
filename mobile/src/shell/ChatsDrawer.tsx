@@ -14,11 +14,13 @@ import { useDoc } from '@/stores/db'
 import { useAppSettings } from '@/stores/settings'
 import { pushBack } from './back'
 import { tap } from './haptics'
+import { useAssetNsfw } from '@/components/nsfw'
 
 export function ChatsDrawer({ open, onClose, onSearch }: { open: boolean; onClose: () => void; onSearch: () => void }): React.JSX.Element {
   const navigate = useNavigate()
   const settings = useAppSettings()
   const avatar = useDoc('assets', settings?.persona?.avatarAssetId)
+  const avatarNsfw = useAssetNsfw(avatar)
   const comfy = useComfyStatus()
   useEffect(() => (open ? pushBack(onClose) : undefined), [open, onClose])
   const go = (to: string): void => {
@@ -72,7 +74,7 @@ export function ChatsDrawer({ open, onClose, onSearch }: { open: boolean; onClos
             </div>
             <div className="flex shrink-0 items-center gap-2 border-t border-line px-3 pt-2.5 pb-3">
               <button onClick={() => go('/settings')} className="clay-ghost flex min-w-0 flex-1 items-center gap-2.5 rounded-2xl p-1.5 pr-2 text-left">
-                <Avatar src={avatar ? fileUrl(avatar.path) : undefined} name={settings?.userName} size={34} />
+                <Avatar src={avatar ? fileUrl(avatar.path) : undefined} name={settings?.userName} size={34} blur={avatarNsfw.blur} />
                 <span className="min-w-0">
                   <span className="block truncate text-[13.5px] font-semibold">{settings?.userName || 'You'}</span>
                   <span className="block truncate text-[11.5px] text-fg-3">Profile & settings</span>

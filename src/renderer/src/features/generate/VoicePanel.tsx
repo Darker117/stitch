@@ -43,6 +43,7 @@ import { Segmented } from '@/components/ui/controls'
 import { Avatar, EmptyState, Kbd, ProgressBar, StatusDot } from '@/components/ui/misc'
 import { Menu, MenuItem, MenuLabel, MenuSeparator, Popover, PopoverClose, Select } from '@/components/ui/overlay'
 import { LiveDot, Pane, PaneTabs } from './mobile'
+import { useCharacterNsfw } from '@/components/nsfw'
 
 // ─── Draft state (survives tab switches and restarts) ────────────────────────
 
@@ -97,7 +98,8 @@ interface Pending {
 
 function CharacterFace({ c, size = 22 }: { c: Character; size?: number }): React.JSX.Element {
   const a = useDoc('assets', c.referenceAssetId ?? c.sheet?.front)
-  return <Avatar src={a ? fileUrl(a.thumbPath ?? a.path) : undefined} name={c.name} size={size} />
+  const nsfw = useCharacterNsfw(c.id)
+  return <Avatar src={a ? fileUrl(a.thumbPath ?? a.path) : undefined} name={c.name} size={size} blur={nsfw.blur} />
 }
 
 function safeName(s: string): string {

@@ -1,7 +1,7 @@
 // Small Chub pieces shared by the browser, details, recommendations and the account panel.
 import { useEffect, useId, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { BookOpenText, ExternalLink, EyeOff, Flame, Globe, LogOut, MessagesSquare, RefreshCw, ShieldAlert, ShieldCheck, SlidersHorizontal, Theater, UserRound, WifiOff } from 'lucide-react'
+import { BookOpenText, ExternalLink, Flame, Globe, LogOut, MessagesSquare, RefreshCw, ShieldAlert, ShieldCheck, SlidersHorizontal, Theater, UserRound, WifiOff } from 'lucide-react'
 import type { ChubItem, ChubKind, ChubLink, ChubStatus } from '@shared/chub'
 import { Button } from '@/components/ui/button'
 import { Avatar } from '@/components/ui/misc'
@@ -11,7 +11,9 @@ import { cn } from '@/lib/utils'
 import { LiquidGroup } from '@/components/ui/liquid'
 import { ease, spring } from '@/lib/motion'
 import { useOffline } from '@/lib/offline'
-import { chubUrl, isReachable, useChub, useChubPrefs } from './api'
+import { chubUrl, isReachable, useChub } from './api'
+import { NsfwVeil, useFlagNsfw } from '@/components/nsfw'
+import { isNsfwTag } from './tags'
 
 /** Load the status once for any Chub surface. */
 export function useChubStatus(): ChubStatus | null {
@@ -154,38 +156,34 @@ export function AccountChip({ onSignIn, className }: { onSignIn: () => void; cla
 }
 
 /**
- * A Chub picture. NSFW items are blurred while NSFW is blocked (they normally never show then), and while shown
- * only if the viewer chose "Blur NSFW pictures" — hovering (or `reveal`) un-blurs.
+ * A Chub picture. An item Chub marks NSFW (or with adult tags) follows Stitch's NSFW pictures setting like everything
+ * else (`components/nsfw.tsx`: blurred behind the NSFW pill, tap to show it this session) — and is always blurred while
+ * NSFW is blocked on Chub (such items normally never show then).
  */
-export function ChubImage({ item, className, imgClassName, reveal, rounded = 'rounded-2xl' }: { item: Pick<ChubItem, 'avatarUrl' | 'name' | 'nsfw' | 'kind'>; className?: string; imgClassName?: string; reveal?: boolean; rounded?: string }): React.JSX.Element {
+export function ChubImage({ item, className, imgClassName, rounded = 'rounded-2xl' }: { item: Pick<ChubItem, 'avatarUrl' | 'name' | 'nsfw' | 'kind'> & Partial<Pick<ChubItem, 'tags' | 'fullPath' | 'id'>>; className?: string; imgClassName?: string; rounded?: string }): React.JSX.Element {
   const nsfwOn = useChub((s) => !!s.status?.nsfw)
-  const blurPref = useChubPrefs((s) => s.blurNsfw)
   const [failed, setFailed] = useState(false)
-  const [hover, setHover] = useState(false)
-  const blurred = item.nsfw && (!nsfwOn || blurPref) && !(reveal || (nsfwOn && hover))
+  const adult = item.nsfw || !!item.tags?.some(isNsfwTag)
+  const state = useFlagNsfw(adult, `chub:${item.fullPath ?? item.id ?? item.avatarUrl ?? item.name}`)
+  const veil = adult && !nsfwOn ? { ...state, blur: true } : state
   const src = !failed ? item.avatarUrl : undefined
   return (
-    <div className={cn('relative overflow-hidden bg-white/[0.03]', rounded, className)} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
+    <div className={cn('relative overflow-hidden bg-white/[0.03]', rounded, className)}>
       {src ? (
-        <img
-          src={src}
-          alt=""
-          loading="lazy"
-          draggable={false}
-          referrerPolicy="no-referrer"
-          onError={() => setFailed(true)}
-          className={cn('absolute inset-0 size-full object-cover transition-[filter,transform] duration-500 ease-out', blurred && 'scale-110 blur-xl', imgClassName)}
-        />
+        <NsfwVeil state={veil} className="absolute inset-0">
+          <img
+            src={src}
+            alt=""
+            loading="lazy"
+            draggable={false}
+            referrerPolicy="no-referrer"
+            onError={() => setFailed(true)}
+            className={cn('absolute inset-0 size-full object-cover transition-transform duration-500 ease-out', imgClassName)}
+          />
+        </NsfwVeil>
       ) : (
         <div className="absolute inset-0 grid place-items-center bg-grad-soft">
           <Avatar name={item.name} size={48} />
-        </div>
-      )}
-      {blurred && (
-        <div className="absolute inset-0 grid place-items-center">
-          <span className="flex items-center gap-1 rounded-full bg-black/45 px-2 py-1 text-[10.5px] font-semibold text-white/85 backdrop-blur-md">
-            <EyeOff className="size-3" /> NSFW
-          </span>
         </div>
       )}
     </div>

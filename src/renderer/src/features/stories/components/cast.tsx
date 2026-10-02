@@ -9,6 +9,7 @@ import { AlertTriangle, Check, ChevronDown, Globe, ImagePlus, Mic, RefreshCw, Sc
 import type { Character, ID, StoryCard, StoryCastSettings } from '@shared/types'
 import { EqBars, playPreview, stopPreview, usePreviewKey } from '@/components/audio'
 import { AssetThumb } from '@/components/media'
+import { useCharacterNsfw } from '@/components/nsfw'
 import { Button, IconButton } from '@/components/ui/button'
 import { Segmented, Switch, SwitchRow } from '@/components/ui/controls'
 import { SearchField } from '@/components/ui/input'
@@ -63,7 +64,8 @@ export function initialsName(name: string): string {
 
 function Face({ id, size, className }: { id: ID; size: number; className?: string }): React.JSX.Element {
   const { character, src } = useCharacterFace(id)
-  return <Avatar src={src} name={initialsName(character?.name ?? '?')} size={size} className={className} />
+  const nsfw = useCharacterNsfw(id)
+  return <Avatar src={src} name={initialsName(character?.name ?? '?')} size={size} className={className} blur={nsfw.blur} />
 }
 
 // ─── Tiles (picker + start flow) ─────────────────────────────────────────────
@@ -289,6 +291,7 @@ function statusOf(card: StoryCard, c: Character | undefined): string {
 function CastRow({ card, characterId, onChange, dense }: { card: StoryCard; characterId: ID; onChange: CardsChange; dense?: boolean }): React.JSX.Element {
   const navigate = useNavigate()
   const { character, src } = useCharacterFace(characterId)
+  const nsfw = useCharacterNsfw(characterId)
   const refs = character ? characterRefs(character, 1).length > 0 : false
   const voiced = hasVoice(character?.voice)
   const name = character?.name || card.name || 'Unknown character'
@@ -303,7 +306,7 @@ function CastRow({ card, characterId, onChange, dense }: { card: StoryCard; char
   }
   return (
     <motion.div layout initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, x: -12, transition: { duration: 0.16 } }} transition={springSoft} className={cn('group/cast flex items-center gap-3 rounded-xl border border-line bg-white/[0.03] p-2.5', dense && 'p-2')}>
-      <Avatar src={src} name={initialsName(name)} size={dense ? 32 : 38} className="ring-2 ring-[color-mix(in_oklab,var(--accent)_40%,transparent)]" />
+      <Avatar src={src} name={initialsName(name)} size={dense ? 32 : 38} className="ring-2 ring-[color-mix(in_oklab,var(--accent)_40%,transparent)]" blur={nsfw.blur} />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
           <span className="truncate text-[13px] font-semibold">{name}</span>

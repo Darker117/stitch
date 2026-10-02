@@ -29,6 +29,7 @@ import { readyModels, useDevice } from '@mobile/device/store'
 import { PHONE_VOICE_ID, phoneVoices } from '@mobile/device/voice'
 import { tap } from '@mobile/shell/haptics'
 import { loadStudioChats, saveStudioChats, type StudioChat } from './sync'
+import { NsfwJobImg } from '@/components/nsfw'
 
 type Tab = 'chat' | 'image' | 'voice'
 
@@ -182,7 +183,7 @@ function ImageTab(): React.JSX.Element {
             return (
               <motion.div key={j.id} layout initial={{ opacity: 0, scale: 0.94 }} animate={{ opacity: 1, scale: 1 }} transition={spring} className="milled relative aspect-square overflow-hidden rounded-2xl">
                 {j.preview ? (
-                  <img src={j.preview} className="size-full object-cover" />
+                  <NsfwJobImg job={j} src={j.preview} className="size-full object-cover" />
                 ) : (
                   <div className="shimmer grid size-full place-items-center">{j.status !== 'error' && <Loader size={34} label="Painting" />}</div>
                 )}

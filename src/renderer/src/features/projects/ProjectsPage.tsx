@@ -11,7 +11,7 @@ import { cn, timeAgo } from '@/lib/utils'
 import { ease, rise, spring, stagger } from '@/lib/motion'
 import { Page } from '@/components/shell/page'
 import { AssetLightbox, AssetThumb } from '@/components/media'
-import { NsfwBlur, NsfwReveal, useAssetNsfw } from '@/components/nsfw'
+import { NsfwBlur, NsfwCharacterImg, NsfwReveal, useAssetNsfw } from '@/components/nsfw'
 import { Button, IconButton } from '@/components/ui/button'
 import { Tabs } from '@/components/ui/controls'
 import { Input, SearchField, Textarea } from '@/components/ui/input'
@@ -151,7 +151,7 @@ function ProjectDetail({ id }: { id: string }): React.JSX.Element {
                       onClick={() => void db.patch('projects', p.id, { characterIds: on ? p.characterIds.filter((x) => x !== c.id) : [...p.characterIds, c.id] })}
                       className={cn('overflow-hidden rounded-2xl border text-left transition', on ? 'border-[color-mix(in_oklab,var(--accent)_55%,transparent)]' : 'border-line opacity-60 hover:opacity-100')}
                     >
-                      <div className="aspect-square bg-white/[0.03]">{ref ? <img src={fileUrl(ref.path)} className="size-full object-cover" /> : <UserRound className="m-auto mt-8 size-8 text-fg-3" />}</div>
+                      <div className="relative aspect-square overflow-hidden bg-white/[0.03]">{ref ? <NsfwCharacterImg id={c.id} src={fileUrl(ref.path)} className="size-full object-cover" pill /> : <UserRound className="m-auto mt-8 size-8 text-fg-3" />}</div>
                       <div className="truncate p-2 text-[12px] font-medium">{c.name}</div>
                     </motion.button>
                   )

@@ -14,6 +14,7 @@ import { MeshArt } from '@/components/art'
 import { EqBars } from '@/components/audio'
 import { useIsCurrent, useIsPlaying, usePlayer } from '../player/store'
 import { clock, generating } from './song-utils'
+import { NsfwVeil, useAssetNsfw } from '@/components/nsfw'
 
 /** What a generating song is doing, with the render job's progress (0–1) when it has one. */
 export function useSongProgress(song: Song): { text: string; value?: number } | null {
@@ -30,10 +31,14 @@ export const Equalizer = EqBars
 
 export function SongArt({ song, className, title = false, children }: { song: Song; className?: string; title?: boolean; children?: ReactNode }): React.JSX.Element {
   const cover = useDoc('assets', song.coverAssetId)
+  // Artwork picked from an NSFW story's stills (or an NSFW character's pictures) blurs like it does everywhere.
+  const nsfw = useAssetNsfw(cover)
   return (
     <div className={cn('relative overflow-hidden bg-white/[0.04]', className)}>
       {cover ? (
-        <img src={thumbUrl(cover.path, 512)} alt="" loading="lazy" draggable={false} className="size-full object-cover" />
+        <NsfwVeil state={nsfw} pill={false} className="absolute inset-0">
+          <img src={thumbUrl(cover.path, 512)} alt="" loading="lazy" draggable={false} className="size-full object-cover" />
+        </NsfwVeil>
       ) : (
         <MeshArt seed={`song:${song.id}`} icon={title ? undefined : <Music2 />} className="size-full">
           {title && (

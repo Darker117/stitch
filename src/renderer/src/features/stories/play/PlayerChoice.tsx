@@ -17,6 +17,7 @@ import { toast, useToasts } from '@/stores/toast'
 import { faceAssetId, useCharacterFace, useCharacters } from '../hooks'
 import { initialsName } from '../components/cast'
 import { playerFields, playerLabel, playerMode, profileName, withoutCastMember, type PlayerMode } from '../engine/player'
+import { useCharacterNsfw } from '@/components/nsfw'
 
 type PlayerPatch = Partial<Adventure['player']>
 
@@ -29,7 +30,8 @@ function usePersonaFace(): { name: string; src?: string } {
 
 function CharacterFace({ c, size }: { c: Character; size: number }): React.JSX.Element {
   const face = useDoc('assets', faceAssetId(c))
-  return <Avatar src={face ? fileUrl(face.path) : undefined} name={initialsName(c.name)} size={size} />
+  const nsfw = useCharacterNsfw(c.id)
+  return <Avatar src={face ? fileUrl(face.path) : undefined} name={initialsName(c.name)} size={size} blur={nsfw.blur} />
 }
 
 function Option({ active, onClick, art, title, sub }: { active: boolean; onClick: () => void; art: React.ReactNode; title: string; sub: string }): React.JSX.Element {

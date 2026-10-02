@@ -14,6 +14,7 @@ import { isActive, useGen } from '@/stores/gen'
 import { useKeyboard } from './insets'
 import { Sheet } from './Sheet'
 import { success, tap } from './haptics'
+import { NsfwJobImg } from '@/components/nsfw'
 
 export function JobDock({ floating }: { floating?: boolean }): React.JSX.Element {
   const jobs = useGen((s) => s.jobs)
@@ -77,9 +78,9 @@ export function JobDock({ floating }: { floating?: boolean }): React.JSX.Element
             >
               <div className="milled relative size-10 shrink-0 overflow-hidden rounded-xl">
                 {running?.preview ? (
-                  <img src={running.preview} className="size-full object-cover" />
-                ) : doneAsset?.kind === 'image' ? (
-                  <img src={fileUrl(doneAsset.path)} className="size-full object-cover" />
+                  <NsfwJobImg job={running} src={running.preview} className="size-full object-cover" pill={false} />
+                ) : doneAsset?.kind === 'image' && doneJob ? (
+                  <NsfwJobImg job={doneJob} src={fileUrl(doneAsset.path)} className="size-full object-cover" pill={false} />
                 ) : running ? (
                   <div className="shimmer grid size-full place-items-center">
                     <Loader size={22} />

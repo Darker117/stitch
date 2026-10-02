@@ -93,8 +93,8 @@ function General(): React.JSX.Element {
           placeholder="Stitch Voice (local)"
         />
       </Field>
-      <SectionTitle>Stories</SectionTitle>
-      <Field label="NSFW stories’ pictures" help="Covers, stills and clips of stories you tagged NSFW, wherever they show in a list — Stories, Assets, pickers, the Studio. Blurred ones show with a tap; inside the story itself they always show. The eye on the Stories page switches this too.">
+      <SectionTitle>NSFW pictures</SectionTitle>
+      <Field label="Anything labelled NSFW" help="Everywhere in Stitch: stories tagged NSFW (or with adult tags) and everything made in them, characters from them or from NSFW Chub cards, Chub cards, Civitai pictures rated R and above, mature Workshop wallpapers — in lists, the queue, chats, viewers and avatars. Blurred ones show with a tap; inside a story (or a character's own page) its own pictures always show. The eye on the Stories page and the Models page's switch change this too.">
         <div>
           <NsfwModeField />
         </div>

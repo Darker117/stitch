@@ -295,6 +295,8 @@ export interface ChubLink {
   importedAt: number
   /** Last upload to Chub from Stitch. */
   uploaded?: { fullPath: string; id?: string; at: number }
+  /** Chub marked the item NSFW. */
+  nsfw?: boolean
 }
 
 /**
@@ -336,6 +338,11 @@ export interface StoryPreset extends ChubPreset {
 /** Tags that mark adult content (the red tag family; hidden while NSFW is blocked). Emoji / brackets around the word don't hide it. */
 const NSFW_TAG = /^(nsfw|nsfl|explicit|smut|lewd|hentai|porn|porno|erotic|erotica|sex|sexual|fetish|kink|kinky|bdsm|gore|guro|r-?18|18\+|adult|ntr|futa|futanari|vore|incest|noncon|non-con|dubcon|dub-con|rape|torture|snuff|breeding|femdom|maledom|footjob|lactation)$/i
 
+/** Words that mark a longer tag adult too ("Breeding Kink", "NSFW Content", "Femdom Domination") — not "adult" ("Young Adult"). */
+const NSFW_WORD = /^(nsfw|nsfl|smut|lewd|hentai|porn|porno|pornographic|erotic|erotica|sex|sexual|fetish|fetishes|kink|kinks|kinky|bdsm|gore|guro|r18|ntr|futa|futanari|vore|incest|noncon|dubcon|rape|breeding|femdom|maledom|footjob|lactation|nude|nudity|naked)$/i
+
 export function isNsfwTagName(tag: string): boolean {
-  return NSFW_TAG.test(tag.trim().replace(/^[^\p{L}\p{N}+]+|[^\p{L}\p{N}+]+$/gu, ''))
+  const t = tag.trim().replace(/^[^\p{L}\p{N}+]+|[^\p{L}\p{N}+]+$/gu, '')
+  if (NSFW_TAG.test(t)) return true
+  return t.split(/[^\p{L}\p{N}+]+/u).some((w) => NSFW_WORD.test(w)) || /\br-?18\b|\b18\+/i.test(t)
 }

@@ -11,6 +11,7 @@ import { cn } from '@/lib/utils'
 import { ease } from '@/lib/motion'
 import { useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
+import { setNsfwMode, useNsfwMode } from './nsfw'
 
 // ─── Kinds ───────────────────────────────────────────────────────────────────
 
@@ -72,8 +73,15 @@ export function BaseTag({ base, className }: { base?: string; className?: string
 
 // ─── NSFW ────────────────────────────────────────────────────────────────────
 
+/** Hide Civitai pictures it rates NSFW: Stitch's one NSFW pictures setting (`components/nsfw.tsx`) says blur. */
 export function useHideNsfw(): boolean {
-  return useSettings((s) => s.settings?.civitai?.hideNsfw ?? true)
+  return useNsfwMode() === 'blur'
+}
+
+/** Blur or show NSFW pictures everywhere (the Models page's switch; `civitai.hideNsfw` follows along). */
+export function setHideNsfw(hide: boolean): void {
+  void setNsfwMode(hide ? 'blur' : 'show')
+  void useSettings.getState().update({ civitai: { hideNsfw: hide } })
 }
 
 const MATURE =

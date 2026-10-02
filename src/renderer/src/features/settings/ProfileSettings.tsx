@@ -21,6 +21,7 @@ import { useDoc } from '@/stores/db'
 import { useGen, waitForJob } from '@/stores/gen'
 import { useAppSettings, useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
+import { useAssetNsfw } from '@/components/nsfw'
 
 /** The avatar job outlives the settings page, so its state lives here. */
 const useAvatarJob = create<{ jobId?: string; running: boolean }>(() => ({ running: false }))
@@ -126,6 +127,7 @@ export function ProfileSettings(): React.JSX.Element {
   useEffect(() => setPersonality(settings.persona?.personality ?? ''), [settings.persona?.personality])
   useEffect(() => setAppearance(settings.persona?.appearance ?? ''), [settings.persona?.appearance])
   const avatar = useDoc('assets', settings.persona?.avatarAssetId)
+  const avatarNsfw = useAssetNsfw(avatar)
   const { running, jobId } = useAvatarJob()
   const job = useGen((s) => (jobId ? s.jobs[jobId] : undefined))
   const progress = job?.progress ? job.progress.value / Math.max(1, job.progress.max) : undefined
@@ -145,7 +147,7 @@ export function ProfileSettings(): React.JSX.Element {
             <div className="relative">
               <AnimatePresence mode="wait" initial={false}>
                 <motion.div key={avatar?.id ?? 'none'} initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.95 }} transition={spring}>
-                  <Avatar src={avatar ? fileUrl(avatar.path) : undefined} name={name || 'Storyteller'} size={112} className="text-[34px] ring-2 ring-[color-mix(in_oklab,var(--accent)_45%,transparent)]" />
+                  <Avatar src={avatar ? fileUrl(avatar.path) : undefined} name={name || 'Storyteller'} size={112} className="text-[34px] ring-2 ring-[color-mix(in_oklab,var(--accent)_45%,transparent)]" blur={avatarNsfw.blur} />
                 </motion.div>
               </AnimatePresence>
               <AnimatePresence>

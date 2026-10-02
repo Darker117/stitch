@@ -34,6 +34,7 @@ import { useCompact } from '@/lib/platform'
 import { cn, formatBytes, formatEta } from '@/lib/utils'
 import { ease, spring, springSoft } from '@/lib/motion'
 import { Page } from '@/components/shell/page'
+import { NsfwJobImg } from '@/components/nsfw'
 import { AssetLightbox, AssetThumb, downloadAssets, REVEAL_LABEL, RevealIcon } from '@/components/media'
 import { Button, IconButton } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/controls'
@@ -258,7 +259,7 @@ function JobCard({ job, onOpen, onReuse, onAnimate }: { job: GenJob; onOpen: (id
         ))
       ) : (
         <div className="relative overflow-hidden rounded-xl bg-white/[0.03] ring-1 ring-line" style={{ aspectRatio: job.kind === 'audio' ? audioAspect : aspect }}>
-          {job.preview ? <img src={job.preview} className="absolute inset-0 size-full object-cover" /> : isActive(job) && (job.status === 'running' || job.promptId) && (
+          {job.preview ? <NsfwJobImg job={job} src={job.preview} className="absolute inset-0 size-full object-cover" /> : isActive(job) && (job.status === 'running' || job.promptId) && (
             <div className="shimmer absolute inset-0 grid place-items-center">
               <Spinner className="size-12" />
             </div>

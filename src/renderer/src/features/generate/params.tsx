@@ -18,6 +18,7 @@ import { Field } from '@/components/ui/misc'
 import { db, useCollection } from '@/stores/db'
 import { useGen } from '@/stores/gen'
 import { MaskField } from './mask'
+import { NsfwCharacterImg } from '@/components/nsfw'
 
 const RATIOS: Record<string, [number, number]> = {
   '1:1': [1, 1],
@@ -74,7 +75,7 @@ export function CastPicker({ value, onChange }: { value: string[]; onChange: (id
             className={cn('flex h-8 items-center gap-1.5 rounded-full border py-0.5 pr-3 pl-0.5 text-[12px] font-medium transition-colors max-md:h-9 max-md:pr-3.5', active ? 'border-[color-mix(in_oklab,var(--accent)_50%,transparent)] bg-[color-mix(in_oklab,var(--accent)_14%,transparent)] text-fg' : 'border-line bg-white/[0.03] text-fg-2 hover:text-fg')}
           >
             <span className="relative size-7 overflow-hidden rounded-full bg-white/10 max-md:size-8">
-              {refAsset ? <img src={fileUrl(refAsset.path)} className="size-full object-cover" /> : <UserRound className="m-auto mt-1.5 size-4 text-fg-3" />}
+              {refAsset ? <NsfwCharacterImg id={c.id} src={fileUrl(refAsset.path)} className="size-full object-cover" /> : <UserRound className="m-auto mt-1.5 size-4 text-fg-3" />}
               {active && (
                 <span className="absolute inset-0 grid place-items-center bg-black/45">
                   <Check className="size-3.5 text-white" strokeWidth={3} />

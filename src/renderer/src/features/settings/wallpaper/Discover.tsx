@@ -16,6 +16,7 @@ import { Dialog, Select } from '@/components/ui/overlay'
 import { Badge, EmptyState, Skeleton, Spinner } from '@/components/ui/misc'
 import { toast } from '@/stores/toast'
 import { segFull, TYPE_ICON } from './Library'
+import { NsfwVeil, useFlagNsfw } from '@/components/nsfw'
 
 const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 })
 const STEAM_URL = 'https://store.steampowered.com/about/'
@@ -291,13 +292,28 @@ function StateButton({ state, active, applying, onGet, onApply, size = 'xs' }: {
   )
 }
 
+/** The detail view's picture: a Mature one follows the NSFW pictures setting (same reveal as its card). */
+function DetailPreview({ src, mature, id }: { src?: string; mature: boolean; id: string }): React.JSX.Element {
+  const nsfw = useFlagNsfw(mature, `wallpaper:${id}`)
+  return (
+    <div className="relative overflow-hidden rounded-xl bg-black/40 ring-1 ring-line">
+      <NsfwVeil state={nsfw} className="size-auto">
+        <img src={src} alt="" className="mx-auto max-h-[340px] w-full object-contain" />
+      </NsfwVeil>
+    </div>
+  )
+}
+
 function WorkshopCard({ item, state, active, applying, onOpen, onGet, onApply }: { item: WorkshopItem; state?: DownloadState; active: boolean; applying: boolean; onOpen: () => void; onGet: () => void; onApply: () => void }): React.JSX.Element {
   const mature = item.rating === 'Mature'
+  const nsfw = useFlagNsfw(mature, `wallpaper:${item.id}`)
   return (
     <motion.div variants={rise} whileHover={{ y: -2 }} transition={spring} className={cn('group relative overflow-hidden rounded-xl bg-white/[0.04] ring-1 transition-shadow', active ? 'ring-2 ring-accent' : 'ring-line hover:ring-line-strong')}>
       <button onClick={onOpen} className="block w-full text-left">
         <div className="relative aspect-[4/3] overflow-hidden bg-black/40">
-          <img src={item.thumb ?? item.preview} loading="lazy" decoding="async" alt="" className={cn('absolute inset-0 size-full object-cover transition-transform duration-700 group-hover:scale-105', mature && 'scale-110 blur-xl')} />
+          <NsfwVeil state={nsfw} className="absolute inset-0">
+            <img src={item.thumb ?? item.preview} loading="lazy" decoding="async" alt="" className="absolute inset-0 size-full object-cover transition-transform duration-700 group-hover:scale-105" />
+          </NsfwVeil>
           <div className="absolute top-1.5 left-1.5 flex gap-1">
             {item.type && (
               <Badge className="bg-black/50 text-white/85 backdrop-blur">
@@ -344,9 +360,7 @@ function WorkshopDetail({ item, state, active, onClose, onGet, onApply }: { item
     <Dialog open={!!item} onOpenChange={(o) => !o && onClose()} title={shown?.title} description={shown ? `${shown.author ?? 'Workshop'} · ${compact.format(shown.subscriptions)} subscribers` : undefined} width={620}>
       {shown && (
         <div className="space-y-3">
-          <div className="relative overflow-hidden rounded-xl bg-black/40 ring-1 ring-line">
-            <img src={shown.preview} alt="" className="mx-auto max-h-[340px] w-full object-contain" />
-          </div>
+          <DetailPreview src={shown.preview} mature={shown.rating === 'Mature'} id={shown.id} />
           <div className="flex flex-wrap gap-1.5">
             {shown.type && (
               <Badge>

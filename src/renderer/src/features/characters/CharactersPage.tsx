@@ -24,6 +24,7 @@ import { createCharacter, generateSheet } from './sheet'
 import { storyOriginLabel } from '../stories/engine/story-characters'
 import { ChubCharactersTab } from '../chub/CharactersTab'
 import { CardDropListener, useCardFile } from '../chub/Files'
+import { NsfwCharacterImg } from '@/components/nsfw'
 
 // The node editor is heavy; load it when the Studio tab opens.
 const CharacterStudio = lazy(() => import('./studio/Studio').then((m) => ({ default: m.CharacterStudio })))
@@ -121,7 +122,7 @@ function CharacterCard({ c }: { c: Character }): React.JSX.Element {
   return (
     <motion.button variants={rise} whileHover={{ y: -4 }} transition={spring} onClick={() => navigate(`/characters/${c.id}`)} className="group glass hairline overflow-hidden rounded-2xl text-left">
       <div className="relative aspect-[4/5] overflow-hidden bg-white/[0.03]">
-        {ref ? <img src={fileUrl(ref.path)} className="size-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.04]" /> : <UserRound className="absolute inset-0 m-auto size-10 text-fg-3" />}
+        {ref ? <NsfwCharacterImg id={c.id} src={fileUrl(ref.path)} className="size-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.04]" pill /> : <UserRound className="absolute inset-0 m-auto size-10 text-fg-3" />}
         <div className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/80 to-transparent" />
         <div className="absolute top-2.5 left-2.5 flex gap-1.5">
           {c.locked && (

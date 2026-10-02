@@ -48,6 +48,7 @@ import { useCharacterFace, useCharacters, faceAssetId } from '../hooks'
 import { LoreSettings } from '../../chub/Lore'
 import { useDoc } from '@/stores/db'
 import { fileUrl } from '@/lib/api'
+import { useCharacterNsfw } from '@/components/nsfw'
 
 export const CARD_ICON: Record<StoryCardType, ReactNode> = {
   character: <UserRound />,
@@ -64,7 +65,8 @@ type View = 'grid' | 'compact' | 'list'
 
 function CharacterAvatar({ c, size = 28 }: { c: Character; size?: number }): React.JSX.Element {
   const asset = useDoc('assets', faceAssetId(c))
-  return <Avatar src={asset ? fileUrl(asset.path) : undefined} name={initialsName(c.name)} size={size} />
+  const nsfw = useCharacterNsfw(c.id)
+  return <Avatar src={asset ? fileUrl(asset.path) : undefined} name={initialsName(c.name)} size={size} blur={nsfw.blur} />
 }
 
 export function CharacterLinkPicker({ value, onChange, children }: { value?: string; onChange: (id: string | undefined) => void; children: ReactNode }): React.JSX.Element {
@@ -115,10 +117,11 @@ export function CharacterLinkPicker({ value, onChange, children }: { value?: str
 
 function CardFace({ id, size = 26 }: { id?: string; size?: number }): React.JSX.Element | null {
   const { character, src } = useCharacterFace(id)
+  const nsfw = useCharacterNsfw(id)
   if (!character) return null
   return (
     <span title={`Linked to ${character.name}`}>
-      <Avatar src={src} name={initialsName(character.name)} size={size} className="ring-2 ring-[color-mix(in_oklab,var(--accent)_45%,transparent)]" />
+      <Avatar src={src} name={initialsName(character.name)} size={size} className="ring-2 ring-[color-mix(in_oklab,var(--accent)_45%,transparent)]" blur={nsfw.blur} />
     </span>
   )
 }
@@ -637,11 +640,12 @@ export function StoryCardModal({
 function LinkedCharacterRow({ card, onLink }: { card: StoryCard; onLink: (id: string | undefined) => void }): React.JSX.Element {
   const navigate = useNavigate()
   const { character, src } = useCharacterFace(card.characterId)
+  const nsfw = useCharacterNsfw(card.characterId)
   return (
     <div className="flex items-center gap-3">
       {character ? (
         <>
-          <Avatar src={src} name={initialsName(character.name)} size={40} className="ring-2 ring-[color-mix(in_oklab,var(--accent)_45%,transparent)]" />
+          <Avatar src={src} name={initialsName(character.name)} size={40} className="ring-2 ring-[color-mix(in_oklab,var(--accent)_45%,transparent)]" blur={nsfw.blur} />
           <div className="min-w-0 flex-1">
             <div className="truncate text-[13px] font-semibold">{character.name}</div>
             <div className="truncate text-[11.5px] text-fg-3">{character.locked ? 'Locked — stays consistent in See, Animate and Narrate' : 'Not locked yet'}</div>
