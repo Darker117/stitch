@@ -41,7 +41,7 @@ const BUILTIN: AgentDef[] = [
     engine: 'stitch',
     instructions: DIRECTOR_INSTRUCTIONS,
     appTools: 'all',
-    focus: ['director', 'studio', 'video', 'characters'],
+    focus: ['director', 'studio', 'video', 'characters', 'images'],
     approvals: 'ask',
     builtin: 'director',
     createdAt: 0,
@@ -52,5 +52,10 @@ const BUILTIN: AgentDef[] = [
 export function seedAgents(): void {
   const col = db('agents')
   const now = Date.now()
-  for (const a of BUILTIN) if (!col.get(a.id)) col.put({ ...a, createdAt: now, updatedAt: now }, true)
+  for (const a of BUILTIN) {
+    const had = col.get(a.id)
+    if (!had) col.put({ ...a, createdAt: now, updatedAt: now }, true)
+    // The tool groups a built-in offers local models up front are the app's (nothing in Agents edits them): keep them current.
+    else if (had.builtin && JSON.stringify(had.focus ?? null) !== JSON.stringify(a.focus ?? null)) col.put({ ...had, focus: a.focus, updatedAt: now }, true)
+  }
 }

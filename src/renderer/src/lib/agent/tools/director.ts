@@ -14,7 +14,7 @@ import { hasVoice } from '@/lib/voice-refs'
 import { db } from '@/stores/db'
 import { useGen } from '@/stores/gen'
 import { ANGLES, cameraShort, clock, layout, MOVES, SIZES, videoCaps } from '@/features/studio/director/cinema'
-import { createProduction, findProduction, getProduction, loadProductions, refOf, shotNo, songOf, updateProduction } from '@/features/studio/director/production'
+import { createProduction, findProduction, getProduction, imageOf, loadProductions, refOf, shotNo, songOf, updateProduction } from '@/features/studio/director/production'
 import { addRef, castCharacter, paintRef, removeRef, viewsOf } from '@/features/studio/director/refs'
 import { cancelShot, shootShots, type ShootWhat } from '@/features/studio/director/shoot'
 import { landShots, timelineFor } from '@/features/studio/director/landing'
@@ -23,6 +23,7 @@ import type { Snap } from '@/components/floating-window'
 import { navigateApp } from '../app-nav'
 import { bool, confirmed, fail, failed, list, num, ok, str } from '../helpers'
 import type { AppTool, AppToolContext } from '../types'
+import { imageSettingsFrom } from './models'
 
 // ─── Words → the shot vocabulary ─────────────────────────────────────────────
 
@@ -340,6 +341,11 @@ const productionTool: AppTool = {
         bpm: { type: 'number', description: 'Tempo when the song has none.' },
         lip_sync: { type: 'boolean', description: 'Lip-sync dialogue by default.' },
         image_model: { type: 'string', description: 'Recipe id for this production’s keyframes and sheets ("auto" = Settings → Images → Director, which is the image editor with references unless the user chose another).' },
+        image_settings: {
+          type: 'object',
+          description:
+            'The image model’s settings: model (its checkpoint / model file, by name), loras ([{ name, strength }] or names — found among the installed ones by file or Civitai name; find_models / search_civitai + download_model for others), sampler, steps, cfg… With loras and no image_model, the model they were made for. The LoRAs’ trigger words are added to the look.'
+        },
         video_model: { type: 'string', description: 'Recipe id every shot prefers ("auto" = picked per shot).' },
         notes: { type: 'string' },
         confirm: { type: 'boolean', description: 'delete: only after the user said yes.' }
@@ -363,8 +369,9 @@ const productionTool: AppTool = {
           { title: str(args.title) || 'Untitled production', kind, logline: str(args.logline), look: str(args.look), aspect: str(args.aspect) || undefined, target: typeof args.target_seconds === 'number' ? args.target_seconds : undefined, songId: song?.id, bpm: typeof args.bpm === 'number' ? args.bpm : undefined, lipSync: args.lip_sync === undefined ? undefined : bool(args.lip_sync), notes: str(args.notes) || undefined },
           chatId
         )
-        if (str(args.image_model) || str(args.video_model)) await updateProduction(p.id, (cur) => withModels(cur, args))
-        return ok({ created: report(getProduction(p.id)!), next: 'Add reference sheets for the cast, places and props (reference_sheet), then scenes and shots.' })
+        const img = await imageArgs(args, undefined)
+        if (str(args.image_model) || str(args.video_model) || img) await updateProduction(p.id, (cur) => withModels(cur, args, img))
+        return ok({ created: report(getProduction(p.id)!), ...imageNotes(img), next: 'Add reference sheets for the cast, places and props (reference_sheet), then scenes and shots.' })
       }
       const p = findProduction(str(args.production) || undefined, chatId)
       if (!p) return noProduction()
@@ -381,6 +388,7 @@ const productionTool: AppTool = {
         return ok({ deleted: p.title })
       }
       if (action === 'update') {
+        const img = await imageArgs(args, imageOf(p)?.recipeId)
         const next = await updateProduction(p.id, (cur) =>
           withModels(
             {
@@ -396,10 +404,11 @@ const productionTool: AppTool = {
               ...(args.lip_sync !== undefined ? { lipSync: bool(args.lip_sync) } : {}),
               ...(args.notes !== undefined ? { notes: str(args.notes) } : {})
             },
-            args
+            args,
+            img
           )
         )
-        return ok(report(next))
+        return ok({ ...report(next), ...imageNotes(img) })
       }
       return fail('action: list, get, create, update, use or delete.')
     } catch (err) {
@@ -408,13 +417,44 @@ const productionTool: AppTool = {
   }
 }
 
-function withModels(p: Production, args: Record<string, unknown>): Production {
+type ImageArgs = Awaited<ReturnType<typeof imageSettingsFrom>>
+
+/** `image_settings` resolved against the installed files (the model it's for: `image_model`, else the production's). */
+async function imageArgs(args: Record<string, unknown>, current: string | undefined): Promise<ImageArgs | undefined> {
+  if (!args.image_settings || typeof args.image_settings !== 'object') return undefined
+  const named = str(args.image_model)
+  const given = named && named !== 'auto' && useGen.getState().recipes.some((r) => r.id === named && r.kind === 'image')
+  return imageSettingsFrom(args.image_settings, given ? named : current, !!given)
+}
+
+/** What a result says about image settings: LoRAs it couldn't find, trigger words it added to the look. */
+function imageNotes(img: ImageArgs | undefined): Record<string, unknown> {
+  if (!img) return {}
+  return {
+    ...(img.unknown.length ? { not_installed: img.unknown, next: 'find_models / search_civitai for these, then download_model (ask first).' } : {}),
+    ...(img.triggers.length ? { trigger_words_added_to_look: img.triggers } : {}),
+    ...(img.notes.length ? { image_notes: img.notes } : {})
+  }
+}
+
+function withModels(p: Production, args: Record<string, unknown>, settings?: ImageArgs): Production {
   const recipes = useGen.getState().recipes
   const img = str(args.image_model)
   const vid = str(args.video_model)
+  let image = img ? (img === 'auto' ? undefined : recipes.some((r) => r.id === img && r.kind === 'image') ? { recipeId: img, params: p.image?.recipeId === img ? p.image.params : undefined } : p.image) : p.image
+  let look = p.look
+  if (settings) {
+    // The model the settings are for (named, the production's, or the one its LoRAs were made for).
+    const recipeId = settings.recipeId ?? image?.recipeId
+    if (recipeId) image = { recipeId, params: { ...(image?.recipeId === recipeId ? image.params : {}), ...settings.params } }
+    // A LoRA works through its trigger words: they go into the look every keyframe prompt carries.
+    const missing = settings.triggers.filter((t) => !(look ?? '').toLowerCase().includes(t.toLowerCase()))
+    if (missing.length) look = [look?.trim(), missing.join(', ')].filter(Boolean).join(', ')
+  }
   return {
     ...p,
-    ...(img ? { image: img === 'auto' ? undefined : recipes.some((r) => r.id === img && r.kind === 'image') ? { recipeId: img, params: p.image?.recipeId === img ? p.image.params : undefined } : p.image } : {}),
+    look,
+    image,
     ...(vid ? { videoRecipeId: vid === 'auto' ? undefined : recipes.some((r) => r.id === vid && r.kind === 'video') ? vid : p.videoRecipeId } : {})
   }
 }

@@ -309,7 +309,7 @@ export const BUILTIN_AGENTS: Record<'stitch' | 'coder' | 'director', AgentDef> =
     engine: 'stitch',
     instructions: DIRECTOR_INSTRUCTIONS,
     appTools: 'all',
-    focus: ['director', 'studio', 'video', 'characters'],
+    focus: ['director', 'studio', 'video', 'characters', 'images'],
     approvals: 'ask',
     builtin: 'director',
     createdAt: 0,

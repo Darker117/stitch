@@ -311,6 +311,23 @@ export function imageIntent(text: string | undefined): { style?: ImageStyle; let
   return { style, lettering, words: words.slice(0, 6) }
 }
 
+/**
+ * How well each image model suits a look (lower = better): the automation planner ranks recipes with it, and the
+ * agents' find_models suggests models for a style the user describes.
+ */
+export const STYLE_RANK: Record<ImageStyle | 'none', Record<string, number>> = {
+  none: { 'krea2-t2i': 0, 'flux2-klein': 1, 'qwen21-t2i': 2, 'anima-t2i': 6, 'sdxl-checkpoint': 7 },
+  art: { 'krea2-t2i': 0, 'flux2-klein': 1, 'qwen21-t2i': 2, 'anima-t2i': 6, 'sdxl-checkpoint': 7 },
+  render: { 'krea2-t2i': 0, 'flux2-klein': 1, 'qwen21-t2i': 2, 'anima-t2i': 8, 'sdxl-checkpoint': 8 },
+  anime: { 'anima-t2i': 0, 'sdxl-checkpoint': 0.5, 'krea2-t2i': 9, 'flux2-klein': 10, 'qwen21-t2i': 10 },
+  photo: { 'krea2-t2i': 0, 'flux2-klein': 1, 'qwen21-t2i': 2, 'sdxl-checkpoint': 4, 'anima-t2i': 20 },
+  lettering: { 'qwen21-t2i': 0, 'flux2-klein': 3, 'krea2-t2i': 4, 'anima-t2i': 12, 'sdxl-checkpoint': 14 }
+}
+
+/** SDXL-family checkpoint files made for anime / illustration, and photoreal ones (by file name or base model). */
+export const ANIME_CHECKPOINT = /illustrious|noob|pony|anime|animagine|\bwai|hassaku|anything|counterfeit|\bil[-_ ]/i
+export const PHOTO_CHECKPOINT = /juggernaut|realvis|realistic|photon|epicreal|zavy|cyberrealistic|leosam|copax|photo|\breal/i
+
 /** The intent in a few words, for plan reasons ("anime", "a photo", "lettering"). */
 export function intentLabel(style: ImageStyle | undefined, lettering: boolean): string {
   const s = style === 'anime' ? 'anime / illustration' : style === 'photo' ? 'photo-real' : style === 'art' ? 'painterly' : style === 'render' ? '3D render' : style === 'lettering' ? 'lettering' : ''

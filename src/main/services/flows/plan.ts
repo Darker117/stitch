@@ -23,7 +23,7 @@
 // that costs least; on a GPU it shares with the flow's text model the two take turns (text first), and idle
 // holders there make room.
 import type { AutomationSettings, FlowAction, FlowDeviceView, FlowImageNeed, FlowImagePlan, FlowPhase, FlowPlan, FlowRequest, FlowTextPlan, FlowVoicePlan, ImageStyle, LlmRef } from '@shared/flows'
-import { imageIntent, intentLabel } from '@shared/flows'
+import { ANIME_CHECKPOINT, imageIntent, intentLabel, PHOTO_CHECKPOINT, STYLE_RANK } from '@shared/flows'
 import type { GenKind, LlmKind } from '@shared/types'
 
 const GB = 2 ** 30
@@ -180,8 +180,8 @@ function genSeconds(t: SnapText, purpose: string): number {
   return tokens / tps + 0.6
 }
 
-const ANIME_FILE = /illustrious|noob|pony|anime|animagine|\bwai|hassaku|anything|counterfeit|\bil[-_ ]/i
-const PHOTO_FILE = /juggernaut|realvis|realistic|photon|epicreal|zavy|cyberrealistic|leosam|copax|photo|\breal/i
+const ANIME_FILE = ANIME_CHECKPOINT
+const PHOTO_FILE = PHOTO_CHECKPOINT
 
 interface TextOpt {
   m: SnapText
@@ -280,14 +280,7 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
     return { name: best.name === r.autoModel ? undefined : best.name, need: best.need, why, fit: true }
   }
 
-  const TABLES: Record<ImageStyle | 'none', Record<string, number>> = {
-    none: { 'krea2-t2i': 0, 'flux2-klein': 1, 'qwen21-t2i': 2, 'anima-t2i': 6, 'sdxl-checkpoint': 7 },
-    art: { 'krea2-t2i': 0, 'flux2-klein': 1, 'qwen21-t2i': 2, 'anima-t2i': 6, 'sdxl-checkpoint': 7 },
-    render: { 'krea2-t2i': 0, 'flux2-klein': 1, 'qwen21-t2i': 2, 'anima-t2i': 8, 'sdxl-checkpoint': 8 },
-    anime: { 'anima-t2i': 0, 'sdxl-checkpoint': 0.5, 'krea2-t2i': 9, 'flux2-klein': 10, 'qwen21-t2i': 10 },
-    photo: { 'krea2-t2i': 0, 'flux2-klein': 1, 'qwen21-t2i': 2, 'sdxl-checkpoint': 4, 'anima-t2i': 20 },
-    lettering: { 'qwen21-t2i': 0, 'flux2-klein': 3, 'krea2-t2i': 4, 'anima-t2i': 12, 'sdxl-checkpoint': 14 }
-  }
+  const TABLES = STYLE_RANK
   const EDIT: Record<string, number> = { 'qwen21-edit': 0, 'flux2-klein': 2, 'flux-kontext': 4 }
 
   interface Ranked {
