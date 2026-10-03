@@ -23,6 +23,8 @@ import { LinkBanner, LinkSheet, PcPill } from './LinkStatus'
 import { AppUpdateBanner } from './AppUpdate'
 import { MoreDock } from './MoreDock'
 import { TabBar } from './TabBar'
+import { FloatingBase } from './FloatingBase'
+import { useBase } from './base'
 import { pushBack } from './back'
 import { tap } from './haptics'
 import { useKeyboard } from './insets'
@@ -94,6 +96,8 @@ export function MobileShell({ onPair }: { onPair: () => void }): React.JSX.Eleme
   const detail = DETAIL.test(pathname)
   const keyboard = useKeyboard((s) => s.open)
   const toggle = useRef<HTMLSpanElement>(null)
+  // The base (the rings toggle) docked in the tab bar opens the column; floating, it has its own radial menu.
+  const docked = useBase((s) => s.docked)
   useAppNavBridge()
 
   // Close menus when a page changes, and the pop-out when its tab bar goes away.
@@ -103,8 +107,8 @@ export function MobileShell({ onPair }: { onPair: () => void }): React.JSX.Eleme
     setPc(false)
   }, [pathname])
   useEffect(() => {
-    if (detail || keyboard) setMore(false)
-  }, [detail, keyboard])
+    if (detail || keyboard || !docked) setMore(false)
+  }, [detail, keyboard, docked])
   const closeDrawer = useCallback(() => setDrawer(false), [])
   const closeMore = useCallback(() => setMore(false), [])
   const closePalette = useCallback(() => setPalette(false), [])
@@ -143,6 +147,7 @@ export function MobileShell({ onPair }: { onPair: () => void }): React.JSX.Eleme
       <JobDock />
       <TabBar onMore={() => setMore((m) => !m)} moreOpen={more} hidden={detail} toggleRef={toggle} />
       <MoreDock open={more} onClose={closeMore} toggle={toggle} />
+      <FloatingBase hidden={detail || keyboard} />
       {!detail && <NowPlayingPopout phone />}
       <VoiceFloat />
       <AgentPointer />

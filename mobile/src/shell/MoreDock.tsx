@@ -35,7 +35,7 @@ const still: Variants = {
   shown: { y: 0, scale: 1, opacity: 1, transition: { duration: 0.15 } }
 }
 
-function useWide(): boolean {
+export function useWide(): boolean {
   const [wide, setWide] = useState(() => matchMedia(WIDE).matches)
   useEffect(() => {
     const mq = matchMedia(WIDE)
@@ -46,9 +46,29 @@ function useWide(): boolean {
   return wide
 }
 
-type Entry =
+export type MoreEntry =
   | { kind: 'divider'; key: string }
   | { kind: 'item'; key: string; to: string; label: string; icon: ReactNode; active: boolean; pc: boolean; avatar?: boolean }
+type Entry = MoreEntry
+
+/**
+ * The pages behind the rings: `MORE` top to bottom (grooves between groups), then Settings as the profile avatar —
+ * the column here and the floating base's radial menu (`FloatingBase`) both show them.
+ */
+export function useMoreEntries(): { entries: MoreEntry[]; avatarSrc?: string; avatarBlur: boolean; userName?: string } {
+  const { pathname } = useLocation()
+  const engaged = useOfflineMode((s) => s.engaged)
+  const settings = useAppSettings()
+  const avatar = useDoc('assets', settings?.persona?.avatarAssetId)
+  const avatarNsfw = useAssetNsfw(avatar)
+  const entries: MoreEntry[] = []
+  for (const m of MORE) {
+    if (m.group) entries.push({ kind: 'divider', key: `div-${m.to}` })
+    entries.push({ kind: 'item', key: m.to, to: m.to, label: m.label, icon: m.icon, active: m.match(pathname), pc: engaged && needsPc(m.to) })
+  }
+  entries.push({ kind: 'item', key: 'settings', to: '/settings', label: settings?.userName ? `${settings.userName} · Settings` : 'Settings', icon: null, active: SETTINGS_MATCH(pathname), pc: false, avatar: true })
+  return { entries, avatarSrc: avatar ? fileUrl(avatar.path) : undefined, avatarBlur: avatarNsfw.blur, userName: settings?.userName }
+}
 
 /** Distances from the toggle's centre, walking up from it (the desktop dock's `positions`). */
 function positions(entries: Entry[], btn: number, cap: number): SlotPos[] {
@@ -81,10 +101,7 @@ function measure(el: HTMLElement | null): Anchor | null {
 export function MoreDock({ open, onClose, toggle }: { open: boolean; onClose: () => void; toggle: RefObject<HTMLElement | null> }): React.JSX.Element {
   const { pathname } = useLocation()
   const navigate = useNavigate()
-  const engaged = useOfflineMode((s) => s.engaged)
-  const settings = useAppSettings()
-  const avatar = useDoc('assets', settings?.persona?.avatarAssetId)
-  const avatarNsfw = useAssetNsfw(avatar)
+  const { entries, avatarSrc, avatarBlur, userName } = useMoreEntries()
   const wide = useWide()
   const variants = useReducedMotion() ? still : slotVariants
   const btn = wide ? 50 : 44
@@ -112,13 +129,6 @@ export function MoreDock({ open, onClose, toggle }: { open: boolean; onClose: ()
     return () => window.removeEventListener('keydown', onKey)
   }, [open, onClose])
 
-  const entries: Entry[] = []
-  for (const m of MORE) {
-    if (m.group) entries.push({ kind: 'divider', key: `div-${m.to}` })
-    entries.push({ kind: 'item', key: m.to, to: m.to, label: m.label, icon: m.icon, active: m.match(pathname), pc: engaged && needsPc(m.to) })
-  }
-  entries.push({ kind: 'item', key: 'settings', to: '/settings', label: settings?.userName ? `${settings.userName} · Settings` : 'Settings', icon: null, active: SETTINGS_MATCH(pathname), pc: false, avatar: true })
-
   const pos = positions(entries, btn, cap)
   const stackH = PAD * 2 + entries.reduce((h, e) => h + (e.kind === 'divider' ? DIV : btn), 0) + GAP * (entries.length - 1)
   const room = anchor?.room ?? stackH
@@ -139,7 +149,6 @@ export function MoreDock({ open, onClose, toggle }: { open: boolean; onClose: ()
     [navigate, onClose, pathname]
   )
 
-  const avatarSrc = avatar ? fileUrl(avatar.path) : undefined
   return (
     <MotionConfig reducedMotion="user">
       <div className="pointer-events-none fixed inset-0 z-[35]">
@@ -218,10 +227,10 @@ export function MoreDock({ open, onClose, toggle }: { open: boolean; onClose: ()
                         {e.avatar ? (
                           <Avatar
                             src={avatarSrc}
-                            name={settings?.userName}
+                            name={userName}
                             size={btn - 8}
                             className={cn('transition-shadow duration-300', e.active && 'shadow-[0_0_0_1.5px_var(--accent),0_0_12px_var(--glow)]')}
-                            blur={avatarNsfw.blur}
+                            blur={avatarBlur}
                           />
                         ) : (
                           e.icon
