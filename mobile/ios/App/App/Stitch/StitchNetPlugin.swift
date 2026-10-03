@@ -32,7 +32,7 @@ public class StitchNetPlugin: CAPPlugin, CAPBridgedPlugin {
     private let monitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "stitch.net.monitor")
     private let io = DispatchQueue(label: "stitch.net.io", qos: .userInitiated, attributes: .concurrent)
-    private var path: NWPath?
+    private var path: Network.NWPath?
     private var lastSent = ""
     private var joinedSsid: String?
     private let lock = NSLock()
@@ -52,7 +52,7 @@ public class StitchNetPlugin: CAPPlugin, CAPBridgedPlugin {
 
     // MARK: state
 
-    private func currentPath() -> NWPath? {
+    private func currentPath() -> Network.NWPath? {
         lock.lock()
         defer { lock.unlock() }
         return path

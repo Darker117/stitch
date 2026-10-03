@@ -1,11 +1,11 @@
 import Foundation
-#if canImport(StitchNative)
-import StitchNative
+#if canImport(StitchNativeKit)
+import StitchNativeKit
 #endif
 
 /// Whether this build carries llama.cpp (the StitchNative package, built by mobile/scripts/native-ios.mjs).
 enum LlamaRuntime {
-    #if canImport(StitchNative)
+    #if canImport(StitchNativeKit)
     static let available = true
     #else
     static let available = false
@@ -205,7 +205,7 @@ final class GgufEngine {
             return
         }
         run.aborted = true
-        #if canImport(StitchNative)
+        #if canImport(StitchNativeKit)
         if let h = run.handle { stitch_llama_abort(h) }
         #endif
     }
@@ -213,7 +213,7 @@ final class GgufEngine {
     func unload() {
         lock.lock()
         defer { lock.unlock() }
-        #if canImport(StitchNative)
+        #if canImport(StitchNativeKit)
         if let h = handle { stitch_llama_free(h) }
         #endif
         handle = nil
@@ -222,7 +222,7 @@ final class GgufEngine {
 
     /// Blocking; call from the text worker.
     func generate(_ req: TextRequest, onDelta: @escaping (String) -> Void) throws -> TextResult {
-        #if canImport(StitchNative)
+        #if canImport(StitchNativeKit)
         guard FileManager.default.fileExists(atPath: req.modelPath) else {
             throw DeviceError("Model file not found: \(req.modelPath). Download the model first.", "MODEL_MISSING")
         }
@@ -252,7 +252,7 @@ final class GgufEngine {
         #endif
     }
 
-    #if canImport(StitchNative)
+    #if canImport(StitchNativeKit)
     private func ensureModel(_ req: TextRequest, gpu: Bool) throws -> OpaquePointer {
         lock.lock()
         defer { lock.unlock() }
@@ -265,8 +265,9 @@ final class GgufEngine {
         handle = nil
         key = nil
         var err = [CChar](repeating: 0, count: 1024)
+        let errLen = err.count
         let threads = max(2, min(ProcessInfo.processInfo.activeProcessorCount - 2, 4))
-        guard let h = stitch_llama_load(req.modelPath, gpu, Int32(nCtx), Int32(threads), Int32(gpu ? 512 : 256), &err, err.count) else {
+        guard let h = stitch_llama_load(req.modelPath, gpu, Int32(nCtx), Int32(threads), Int32(gpu ? 512 : 256), &err, errLen) else {
             let msg = String(cString: err)
             if msg.localizedCaseInsensitiveContains("memory") { throw DeviceError.outOfMemory(gpu ? "gpu" : "cpu") }
             throw DeviceError(msg.isEmpty ? "llama.cpp couldn't load the model" : msg, gpu ? "BACKEND_INIT" : "ERROR")
@@ -285,7 +286,8 @@ final class GgufEngine {
         msgs.append(["role": "user", "content": prompt])
         let msgJson = String(decoding: try JSONSerialization.data(withJSONObject: msgs), as: UTF8.self)
         var err = [CChar](repeating: 0, count: 1024)
-        guard let raw = stitch_llama_render(h, msgJson, thinking, &err, err.count) else {
+        let errLen = err.count
+        guard let raw = stitch_llama_render(h, msgJson, thinking, &err, errLen) else {
             throw DeviceError(String(cString: err).isEmpty ? "Chat template failed" : String(cString: err))
         }
         let renderedText = String(cString: raw)
@@ -337,7 +339,7 @@ final class GgufEngine {
             let text = String(decoding: UnsafeRawBufferPointer(start: bytes, count: len), as: UTF8.self)
             return s.onText(text)
         }
-        guard let resultRaw = stitch_llama_generate(h, fullPrompt, Int32(req.maxTokens ?? 0), Float(temperature), Float(topP), Int32(topK), Float(minP), Float(repeatPenalty), UInt32.random(in: 1..<UInt32.max), callback, user, &err, err.count) else {
+        guard let resultRaw = stitch_llama_generate(h, fullPrompt, Int32(req.maxTokens ?? 0), Float(temperature), Float(topP), Int32(topK), Float(minP), Float(repeatPenalty), UInt32.random(in: 1..<UInt32.max), callback, user, &err, errLen) else {
             if run.aborted { return TextResult(text: matcher.text, stopReason: "abort", backend: gpu ? "gpu" : "cpu", tokensPerSecond: nil) }
             let msg = String(cString: err)
             if msg.localizedCaseInsensitiveContains("memory") || msg.localizedCaseInsensitiveContains("alloc") { throw DeviceError.outOfMemory(gpu ? "gpu" : "cpu") }

@@ -86,11 +86,11 @@ final class SystemVoice: NSObject, AVSpeechSynthesizerDelegate {
         lock.lock()
         ended = true
         let pcm = samples
-        let rate = sampleRate
+        let outRate = sampleRate
         lock.unlock()
         if pcm.isEmpty { throw DeviceError("This voice produced no audio — try another one in Settings → Accessibility → Spoken Content.") }
-        try Wav.write(pcm, sampleRate: rate, to: out)
-        return (rate, Double(pcm.count) / Double(rate))
+        try Wav.write(pcm, sampleRate: outRate, to: out)
+        return (outRate, Double(pcm.count) / Double(outRate))
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
