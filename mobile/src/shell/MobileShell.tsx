@@ -46,7 +46,7 @@ function TopBar({ onChats, onSearch, onPc }: { onChats: () => void; onSearch: ()
         </IconButton>
         <button data-launch-target onClick={() => navigate('/')} aria-label="Stitch home" className="flex origin-left items-center gap-1.5 rounded-xl px-1 py-1 transition-transform active:scale-95 min-[600px]:scale-[1.15]">
           {/* The launch animation lands on this logo, so it doesn't ripple a second time. */}
-          <LogoReveal size={26} wordHeight={14} gap={6} intro={!launch.played} markHidden={baseOnLogo} />
+          <LogoReveal size={26} wordHeight={14} gap={baseOnLogo ? 12 : 6} intro={!launch.played} markHidden={baseOnLogo} />
         </button>
         <div className="flex-1" />
         <IconButton label="Search" variant="secondary" size="lg" className={CAP} onClick={onSearch}>

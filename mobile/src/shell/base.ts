@@ -8,9 +8,9 @@ import { create } from 'zustand'
 import { tap, thud } from './haptics'
 
 const KEY = 'stitch.phone.base'
-/** The floating base's size (px); on the logo it's the top bar's cap size (`LOGO_SIZE`). */
+/** The floating base's size (px); on the logo it's the top bar's caps' size (`LOGO_SIZE`, their `size-9`). */
 export const BASE = 54
-export const LOGO_SIZE = 40
+export const LOGO_SIZE = 36
 /** Distance past which a press on the base becomes a drag (px). */
 const DRAG_FROM = 9
 /** The logo pulls the base in within this distance of its centre (px). */

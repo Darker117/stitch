@@ -205,7 +205,7 @@ export function LogoReveal({
   }, [still])
   return (
     <span
-      className={cn('relative inline-flex items-center', className)}
+      className={cn('relative inline-flex items-center transition-[gap] duration-200', className)}
       style={{ gap }}
       onPointerEnter={() => {
         if (still || Date.now() - last.current < 3500) return
