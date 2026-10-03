@@ -1,6 +1,7 @@
-// App tools: app — what's open and running (`app_state`), moving around (`navigate`), searching everything by name
-// (`find`), looking at the window (`look_at_screen`, vision models) and toasts (`notify`).
-import { Bell, Compass, LayoutDashboard, ScanEye, Search } from 'lucide-react'
+// App tools: app — what's open and running (`app_state`), moving around (`navigate`), the PC's navigation dock
+// (`dock`), searching everything by name (`find`), looking at the window (`look_at_screen`, vision models) and toasts
+// (`notify`).
+import { Bell, Compass, LayoutDashboard, PanelLeft, ScanEye, Search } from 'lucide-react'
 import type { AppSettings, LlmConnector } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { pickEditRecipe, pickTextImageRecipe } from '@/lib/characters'
@@ -338,6 +339,43 @@ export const tools: AppTool[] = [
       const [p, q] = path.split('?')
       const info = await describePage(p, q ? `?${q}` : '')
       return ok({ page: info.page, path, ...(info.open ? { open: info.open } : {}) })
+    }
+  },
+  {
+    spec: {
+      name: 'dock',
+      group: 'app',
+      description:
+        'The PC’s navigation dock: unfold it, fold it into its toggle, or move it — along the left edge (position 0 = the bottom … 1 = the top) or onto the top of the window (position 0 = in the corner on the Stitch logo, taking its place — the toggle then wears the logo — … 1 = by the window buttons; a spot half over the logo moves clear of it; on top it’s a slim row in the title bar that unfolds towards the side with more room, and the page runs to the left border). `state` says where it is.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['state', 'open', 'close', 'move'], description: 'open = unfold the buttons, close = fold them into the toggle.' },
+          edge: { type: 'string', enum: ['left', 'top'], description: 'move: which edge it rides on.' },
+          position: { type: 'number', description: 'move: how far along that edge, 0–1 (see above).' }
+        },
+        required: ['action']
+      }
+    },
+    ui: { running: 'Arranging the dock', done: 'Arranged the dock', icon: PanelLeft, detail: 'action' },
+    run: async (args) => {
+      if (isPhone) return fail('The dock is the PC’s navigation — the phone has its tab bar.')
+      const { clearOfBrand, useDockOpen, useDockPlace } = await import('@/components/shell/dock')
+      const action = str(args.action)
+      if (action === 'open' || action === 'close') useDockOpen.getState().setOpen(action === 'open')
+      else if (action === 'move') {
+        const cur = useDockPlace.getState()
+        const edge = str(args.edge) === 'top' ? 'top' : str(args.edge) === 'left' ? 'left' : cur.edge
+        const position = typeof args.position === 'number' && Number.isFinite(args.position) ? args.position : edge === cur.edge ? cur.frac : 0
+        useDockPlace.getState().set(clearOfBrand({ edge, frac: position }))
+      } else if (action !== 'state') return fail('action: state, open, close or move.')
+      const p = useDockPlace.getState()
+      return ok({
+        open: useDockOpen.getState().open,
+        edge: p.edge,
+        position: Math.round(p.frac * 100) / 100,
+        ...(p.edge === 'top' ? { unfolds: p.opens === 'left' ? 'to the left' : 'to the right', on_logo: p.frac <= 0.0005 } : {})
+      })
     }
   },
   {

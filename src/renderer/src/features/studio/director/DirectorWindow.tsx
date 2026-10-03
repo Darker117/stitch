@@ -19,7 +19,7 @@ import { useOffline } from '@/lib/offline'
 import { useVoiceChat } from '@/lib/voice-chat/conversation'
 import { MeshArt } from '@/components/art'
 import { FloatingWindow } from '@/components/floating-window'
-import { DOCK_GUTTER } from '@/components/shell/dock'
+import { useDockGutter } from '@/components/shell/dock'
 import { IconButton } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/controls'
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from '@/components/ui/overlay'
@@ -46,11 +46,12 @@ function DirectorWindow(): React.JSX.Element {
   const { tab, chatId, place, set } = useDirector()
   const chat = useDoc('chats', chatId)
   const production = useDoc('productions', chat?.productionId)
+  const gutter = useDockGutter()
   return (
     <FloatingWindow
       label="Director"
       agentIgnore
-      insetLeft={DOCK_GUTTER}
+      insetLeft={gutter}
       place={place}
       onPlace={(p) => set({ place: p })}
       header={

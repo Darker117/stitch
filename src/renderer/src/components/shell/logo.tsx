@@ -116,8 +116,9 @@ const EASE_OUT = [0.22, 1, 0.36, 1] as const
 /**
  * The mark with its ripple: a foil disc with the mark cut out swells from a dot, hollows into a ring while the mark
  * turns solid, and the ring ripples out. `run` replays it (a new number); the mark simply shows when reduced motion.
+ * Also the dock's toggle when it takes the brand's place in the corner (it ripples in as it lands there).
  */
-function RippleMark({ size, run, lead = 0 }: { size: number; run: number; /** Seconds before it starts (after the window has painted). */ lead?: number }): React.JSX.Element {
+export function RippleMark({ size, run, lead = 0 }: { size: number; run: number; /** Seconds before it starts (after the window has painted). */ lead?: number }): React.JSX.Element {
   const raw = useId().replace(/:/g, '')
   const id = `${raw}-${run}`
   const still = !!useReducedMotion()

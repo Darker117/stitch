@@ -7,7 +7,7 @@ import { NowPlayingPopout } from '@/features/music/player/NowPlaying'
 import { AdventureScope } from '@/components/nsfw'
 import { UpdatePrompt } from '@/components/shell/update-prompt'
 import { VoiceFloat } from '@/components/shell/voice-float'
-import { Dock, DockBrand, DOCK_GUTTER, useDockOpen } from '@/components/shell/dock'
+import { Dock, DockBrand, useDockGutter, useDockOpen } from '@/components/shell/dock'
 import { Toaster } from '@/components/shell/toaster'
 import { TooltipProvider } from '@/components/ui/overlay'
 import { CommandPalette } from '@/components/shell/command'
@@ -84,6 +84,8 @@ export function AnimatedOutlet(): React.JSX.Element {
 function Shell(): React.JSX.Element {
   const [palette, setPalette] = useState(false)
   const navigate = useNavigate()
+  // The dock's column on the left, or just a margin while it rides in the title bar.
+  const gutter = useDockGutter()
   useAppNavBridge()
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -109,7 +111,7 @@ function Shell(): React.JSX.Element {
       <div className="drag absolute inset-x-0 top-0 h-[var(--titlebar)]" />
       <DockBrand />
       <Dock onSearch={() => setPalette(true)} />
-      <main className="relative z-0 flex min-w-0 flex-1 flex-col pt-[var(--titlebar)] pr-2 pb-2" style={{ paddingLeft: DOCK_GUTTER }}>
+      <main className="relative z-0 flex min-w-0 flex-1 flex-col pt-[var(--titlebar)] pr-2 pb-2" style={{ paddingLeft: gutter }}>
         <div className="glass hairline relative min-h-0 flex-1 overflow-hidden rounded-[18px] shadow-[0_30px_80px_-30px_rgb(0_0_0/0.8)]">
           <AnimatedOutlet />
         </div>
@@ -119,7 +121,7 @@ function Shell(): React.JSX.Element {
       <VoiceFloat />
       <DirectorHost />
       <AgentPointer />
-      <UpdatePrompt left={DOCK_GUTTER + 8} />
+      <UpdatePrompt left={gutter + 8} />
       <CommandPalette open={palette} onClose={() => setPalette(false)} />
     </div>
   )
