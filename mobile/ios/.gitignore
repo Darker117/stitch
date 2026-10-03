@@ -14,3 +14,7 @@ App/App/config.xml
 
 # llama.cpp for iOS (mobile/scripts/native-ios.mjs)
 .native
+
+# Built by scripts/native-ios.mjs
+App/StitchNative/StitchNative.xcframework
+App/StitchNative/.build

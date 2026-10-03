@@ -236,7 +236,9 @@ function useRecorder(onDone: (asset: Asset) => void): { recording: boolean; leve
       an.fftSize = 256
       src.connect(an)
       const data = new Uint8Array(an.frequencyBinCount)
-      const mr = new MediaRecorder(stream, { mimeType: 'audio/webm' })
+      // WebM on Chromium; the iPhone app's WebKit records MP4 (AAC).
+      const mime = ['audio/webm', 'audio/mp4'].find((m) => MediaRecorder.isTypeSupported(m))
+      const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined)
       const state = { mr, stream, ctx, raf: 0, chunks: [] as Blob[], keep: true }
       rec.current = state
       mr.ondataavailable = (e) => e.data.size && state.chunks.push(e.data)
@@ -246,8 +248,9 @@ function useRecorder(onDone: (asset: Asset) => void): { recording: boolean; leve
         void ctx.close()
         setRecording(false)
         if (!state.keep || !state.chunks.length) return
-        const bytes = new Uint8Array(await new Blob(state.chunks, { type: 'audio/webm' }).arrayBuffer())
-        const asset = await invoke('assets:saveBytes', bytes, 'audio', 'webm', { name: 'Voice memo', source: 'imported' })
+        const type = mr.mimeType || mime || 'audio/webm'
+        const bytes = new Uint8Array(await new Blob(state.chunks, { type }).arrayBuffer())
+        const asset = await invoke('assets:saveBytes', bytes, 'audio', /mp4|aac/.test(type) ? 'm4a' : 'webm', { name: 'Voice memo', source: 'imported' })
         onDone(asset)
       }
       mr.start()

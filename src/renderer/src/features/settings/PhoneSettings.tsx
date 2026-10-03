@@ -1,4 +1,4 @@
-// Settings → Phone: let the Stitch Android app drive this PC over the LAN (or Tailscale).
+// Settings → Phone: let the Stitch phone app (Android, iPhone / iPad) drive this PC over the LAN (or Tailscale).
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
@@ -142,7 +142,7 @@ function DeviceRow({ d, onRevoke }: { d: RemoteDevice; onRevoke?: () => void }):
           {d.online && <Badge tone="success">Connected</Badge>}
         </div>
         <div className="truncate text-[11.5px] text-fg-3">
-          {d.platform === 'web' ? 'Browser' : 'Android'}
+          {d.platform === 'web' ? 'Browser' : d.platform === 'ios' ? 'iPhone / iPad' : 'Android'}
           {d.appVersion && ` · v${d.appVersion}`}
           {d.lastAddress && ` · ${d.lastAddress}`}
           {!d.online && d.lastSeenAt && ` · seen ${timeAgo(d.lastSeenAt)}`}

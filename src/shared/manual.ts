@@ -238,9 +238,9 @@ Song actions (song menu: Remix ▸ / Edit ▸ / Manage ▸): cover, remix, remas
   {
     id: 'phone',
     title: 'Phone app and remote',
-    summary: 'The Android app, pairing, access from anywhere, offline mode',
+    summary: 'The phone app (Android, iPhone / iPad), pairing, access from anywhere, offline mode',
     see: ['settings'],
-    body: `The Android app reuses Stitch's pages over a link to the PC (Settings → Phone: turn the remote on, port 47847, pair with a QR code + 6-digit code — pairing and revoking are done by the user). Access from anywhere: Cloudflare quick tunnel, Tailscale Funnel or a custom URL. Without the internet, phones find the PC on the LAN (UDP beacon) or join the PC's own Wi-Fi (direct Wi-Fi: off / auto / on). When the PC is away the phone runs an offline copy with its on-device model and voice; Chub, PC-only tools and renders wait for the PC. Harness agent turns always run on the PC.`
+    body: `The phone app (Stitch for Android, and for iPhone / iPad — installed from the PC with Sideloadly) reuses Stitch's pages over a link to the PC (Settings → Phone: turn the remote on, port 47847, pair with a QR code + 6-digit code — pairing and revoking are done by the user). Access from anywhere: Cloudflare quick tunnel, Tailscale Funnel or a custom URL. Without the internet, phones find the PC on the LAN (UDP beacon) or join the PC's own Wi-Fi (direct Wi-Fi: off / auto / on). When the PC is away the phone runs an offline copy with its on-device model and voice; Chub, PC-only tools and renders wait for the PC. Harness agent turns always run on the PC.`
   },
   {
     id: 'chub',

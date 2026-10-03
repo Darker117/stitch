@@ -753,7 +753,7 @@ async function stopRecording(): Promise<void> {
     const blob = new Blob(r.chunks, { type: r.recorder.mimeType || 'audio/webm' })
     if (!blob.size) throw new Error('The microphone sent no audio')
     const trackName = p.tracks.find((t) => t.id === r.trackId)?.name ?? 'Recording'
-    const ext = blob.type.includes('ogg') ? 'ogg' : 'webm'
+    const ext = blob.type.includes('ogg') ? 'ogg' : /mp4|aac/.test(blob.type) ? 'm4a' : 'webm'
     const asset = await invoke('assets:saveBytes', new Uint8Array(await blob.arrayBuffer()), 'audio', ext, {
       name: `${p.name} – ${trackName}`,
       source: 'imported',
