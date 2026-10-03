@@ -3,7 +3,8 @@ import UIKit
 import UniformTypeIdentifiers
 import Capacitor
 
-/// `StitchDevice`: on-device text (llama.cpp on Metal, for GGUF models), voice (the iPhone's own voices) and model
+/// `StitchDevice`: on-device text (llama.cpp on Metal, for GGUF models), pictures (stable-diffusion.cpp on Metal, for
+/// .safetensors / .ckpt / .gguf checkpoints), voice (the iPhone's own voices) and model
 /// downloads / imports, plus the safe-area and keyboard insets and the back swipe. Contract: mobile/src/device/plugin.ts
 /// (Android: StitchDevicePlugin.kt). Formats the iPhone doesn't run (LiteRT-LM, ONNX, Snapdragon NPU builds) are
 /// reported unavailable in `info().runtimes`, so the web side only offers what works here.
@@ -22,10 +23,12 @@ public class StitchDevicePlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDe
 
     private let store = ModelStore()
     private let gguf = GgufEngine()
+    private let sdcpp = SdCppEngine()
     private lazy var systemVoice = SystemVoice()
     private let io = DispatchQueue(label: "stitch.device.io", qos: .userInitiated, attributes: .concurrent)
     private let textWorker = SerialWorker("stitch.device.text")
     private let voiceWorker = SerialWorker("stitch.device.voice")
+    private let imageWorker = SerialWorker("stitch.device.image")
     private var keyboard: CGFloat = 0
     private var lastInsets: [String: Double] = [:]
     private var importCall: CAPPluginCall?
@@ -97,6 +100,7 @@ public class StitchDevicePlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDe
     @objc private func memoryWarning() {
         // iOS ends apps that keep growing: let the loaded model go when it warns.
         textWorker.async { [weak self] in self?.gguf.unload() }
+        imageWorker.async { [weak self] in self?.sdcpp.unload() }
     }
 
     // MARK: models
@@ -193,6 +197,7 @@ public class StitchDevicePlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDe
             do {
                 let dir = try self.store.dirFor(id).standardizedFileURL.path
                 if let p = self.gguf.loadedModelPath, p.hasPrefix(dir + "/") { self.textWorker.sync { self.gguf.unload() } }
+                if let p = self.sdcpp.loadedDir, p == dir || p.hasPrefix(dir + "/") { self.imageWorker.sync { self.sdcpp.unload() } }
                 try self.store.delete(id)
                 call.resolve()
             } catch {
@@ -239,10 +244,33 @@ public class StitchDevicePlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDe
     // MARK: image
 
     @objc func imageGenerate(_ call: CAPPluginCall) {
-        call.fail(DeviceError.unsupported("Making pictures on the iPhone itself isn't in this build yet — Create uses your PC."))
+        let format = call.string("format") ?? "sd-onnx"
+        guard format == "sd-cpp" else {
+            return call.fail(DeviceError.unsupported("This model is in a format that runs in Stitch for Android only — pick a .safetensors / .gguf checkpoint on the iPhone."))
+        }
+        guard let jobId = call.string("jobId"), let dir = call.string("dir"), let prompt = call.string("prompt") else {
+            return call.fail(DeviceError.bad("jobId, dir and prompt are required"))
+        }
+        let req = ImageRequest(
+            jobId: jobId, backend: call.string("backend") ?? "gpu", dir: dir, prompt: prompt, negativePrompt: call.string("negativePrompt"),
+            steps: call.int("steps") ?? 4, guidance: call.number("guidance") ?? 1, seed: Int64(call.number("seed") ?? Date().timeIntervalSince1970 * 1000),
+            width: call.int("width") ?? 512, height: call.int("height") ?? 512, scheduler: call.string("scheduler") ?? "euler", config: call.object("config") ?? [:]
+        )
+        let file = call.string("file")
+        imageWorker.run(call) {
+            // One model in memory at a time on a phone this size: pictures let the text model go.
+            self.textWorker.sync { self.gguf.unload() }
+            let r = try self.sdcpp.generate(req, file: file) { [weak self] step, steps, phase, preview in
+                var e: [String: Any] = ["jobId": jobId, "step": step, "steps": steps, "phase": phase]
+                if let p = preview { e["preview"] = p }
+                self?.notifyListeners("image", data: e)
+            }
+            call.resolve(r)
+        }
     }
 
     @objc func imageCancel(_ call: CAPPluginCall) {
+        if let id = call.string("jobId") { sdcpp.cancel(id) }
         call.resolve()
     }
 
@@ -292,6 +320,7 @@ public class StitchDevicePlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDe
         let task = call.string("task")
         io.async {
             if task == nil || task == "text" { self.textWorker.sync { self.gguf.unload() } }
+            if task == nil || task == "image" { self.imageWorker.sync { self.sdcpp.unload() } }
             call.resolve()
         }
     }

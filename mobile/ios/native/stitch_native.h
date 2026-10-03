@@ -44,6 +44,28 @@ void stitch_llama_abort(stitch_llama * s);
 
 void stitch_free(void * p);
 
+// stable-diffusion.cpp (SD 1.x / 2.x / SDXL / Turbo checkpoints as .safetensors / .ckpt / .gguf) — the same logic as the
+// Android app's sd_jni.cpp: one context = one loaded checkpoint (+ optional VAE / TAESD), LoRAs per image.
+
+typedef struct stitch_sd stitch_sd;
+typedef void (*stitch_sd_progress)(int step, int steps, void * user);
+/** A step preview: `channels`-per-pixel bytes of width × height. */
+typedef void (*stitch_sd_preview)(int step, const uint8_t * pixels, int width, int height, int channels, void * user);
+
+stitch_sd * stitch_sd_load(const char * model, const char * vae, const char * taesd, bool gpu, int32_t n_threads, bool flash_attn, char * err, size_t err_len);
+void stitch_sd_free(stitch_sd * s);
+const char * stitch_sd_version(stitch_sd * s);
+/** Stops a generate in progress (from any thread). */
+void stitch_sd_cancel(stitch_sd * s);
+/**
+ * One image as RGB bytes (malloc'd, free with stitch_free); its size in out_width / out_height. `sampler` / `scheduler`
+ * are stable-diffusion.cpp names or "" for the model's default.
+ */
+uint8_t * stitch_sd_generate(stitch_sd * s, const char * prompt, const char * negative, int32_t width, int32_t height, int32_t steps, float cfg,
+                             int64_t seed, const char * sampler, const char * scheduler, int32_t clip_skip, const char * const * lora_paths,
+                             const float * lora_scales, int32_t lora_count, bool previews, stitch_sd_progress progress, stitch_sd_preview preview,
+                             void * user, int32_t * out_width, int32_t * out_height, char * err, size_t err_len);
+
 #ifdef __cplusplus
 }
 #endif

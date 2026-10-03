@@ -76,7 +76,7 @@ enum DeviceProbe {
 
     /// The `info()` answer (contract: DeviceInfo in mobile/src/device/plugin.ts).
     static func info() -> [String: Any] {
-        let llama = LlamaRuntime.available
+        let llama = LlamaRuntime.available // llama.cpp and stable-diffusion.cpp ship together (StitchNative)
         let gpu = gpuName ?? "Apple GPU"
         func b(_ id: String, _ available: Bool, _ note: String?) -> [String: Any] {
             var o: [String: Any] = ["id": id, "available": available]
@@ -90,13 +90,13 @@ enum DeviceProbe {
             "gguf": [noNpu, b("gpu", llama, llama ? "Metal · \(gpu)" : soon), b("cpu", llama, llama ? nil : soon)],
             "litertlm": [b("npu", false, android), b("gpu", false, android), b("cpu", false, android)],
             "sd-onnx": [b("npu", false, android), b("gpu", false, android), b("cpu", false, android)],
-            "sd-cpp": [noNpu, b("gpu", false, soon), b("cpu", false, soon)],
+            "sd-cpp": [noNpu, b("gpu", llama, llama ? "Metal · \(gpu)" : soon), b("cpu", llama, llama ? nil : soon)],
             "tts-onnx": [b("npu", false, soon), b("gpu", false, soon), b("cpu", false, soon)],
             "tts-system": [b("npu", false, nil), b("gpu", false, nil), b("cpu", true, "iOS voices")]
         ]
         let backends: [String: Any] = [
             "text": [noNpu, b("gpu", llama, llama ? "Metal · \(gpu)" : soon), b("cpu", llama, llama ? nil : soon)],
-            "image": [noNpu, b("gpu", false, soon), b("cpu", false, soon)],
+            "image": [noNpu, b("gpu", llama, llama ? "Metal · \(gpu)" : soon), b("cpu", llama, llama ? nil : soon)],
             "voice": [b("npu", false, nil), b("gpu", false, nil), b("cpu", true, "iOS voices")]
         ]
         var out: [String: Any] = [

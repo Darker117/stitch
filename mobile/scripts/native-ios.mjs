@@ -1,5 +1,5 @@
-// Builds the iPhone app's native runtime: llama.cpp (same pin as the Android build, read from scripts/native.mjs)
-// for arm64 iOS with Metal, plus the C API in ios/native/stitch_llama.cpp, merged into one static library and wrapped
+// Builds the iPhone app's native runtime: llama.cpp and stable-diffusion.cpp (same pins as the Android build, read from
+// scripts/native.mjs) for arm64 iOS with Metal, plus the C API in ios/native/stitch_llama.cpp / stitch_sd.cpp, merged into one static library and wrapped
 // as ios/App/StitchNative/StitchNative.xcframework (gitignored) — the StitchNative Swift package the app links.
 // Needs a Mac with Xcode and CMake (Codemagic runs it, see codemagic.yaml); elsewhere it does nothing. Incremental:
 // ios/.native/build.json records what was built (Codemagic caches ios/.native); `--force` rebuilds.
@@ -33,6 +33,9 @@ const pinSrc = readFileSync(join(MOBILE, 'scripts', 'native.mjs'), 'utf8')
 const m = /const LLAMA = \{ tag: '([^']+)', commit: '([0-9a-f]{40})' \}/.exec(pinSrc)
 if (!m) throw new Error('Could not read the llama.cpp pin from scripts/native.mjs')
 const LLAMA = { tag: m[1], commit: m[2] }
+const sm = /const SDCPP = \{ tag: '([^']+)', commit: '([0-9a-f]{40})' \}/.exec(pinSrc)
+if (!sm) throw new Error('Could not read the stable-diffusion.cpp pin from scripts/native.mjs')
+const SDCPP = { tag: sm[1], commit: sm[2] }
 
 function run(cmd, args, opts = {}) {
   log(`$ ${cmd} ${args.join(' ')}`)
@@ -87,7 +90,14 @@ function libraries(dir) {
 const want = {
   format: FORMAT,
   llama: LLAMA.commit,
-  sources: hashOf([join(NATIVE_SRC, 'CMakeLists.txt'), join(NATIVE_SRC, 'stitch_llama.cpp'), join(NATIVE_SRC, 'stitch_native.h')])
+  sdcpp: SDCPP.commit,
+  sources: hashOf([
+    join(NATIVE_SRC, 'CMakeLists.txt'),
+    join(NATIVE_SRC, 'stitch_llama.cpp'),
+    join(NATIVE_SRC, 'stitch_sd.cpp'),
+    join(NATIVE_SRC, 'stitch_native.h'),
+    join(MOBILE, 'android', 'app', 'src', 'main', 'cpp', 'sd_vocab.cpp')
+  ])
 }
 const stamp = join(OUT, 'build.json')
 const built = join(OUT, XCF)
@@ -109,6 +119,24 @@ if (force || !have || JSON.stringify(have) !== JSON.stringify(want) || !existsSy
     log(`llama.cpp ${LLAMA.tag} (${LLAMA.commit.slice(0, 8)}) staged`)
   }
 
+  // stable-diffusion.cpp at its pin; only CLIP's BPE merges are kept (android/…/cpp/sd_vocab.cpp replaces vocab.cpp).
+  const sd = join(OUT, 'src', 'stable-diffusion.cpp')
+  if (force || have?.sdcpp !== SDCPP.commit || !existsSync(join(sd, 'include', 'stable-diffusion.h'))) {
+    const tgz = await download(`https://codeload.github.com/leejet/stable-diffusion.cpp/tar.gz/${SDCPP.commit}`, join(CACHE, `stable-diffusion.cpp-${SDCPP.commit}.tar.gz`))
+    const work = join(OUT, 'src', 'work')
+    rm(work)
+    mkdirSync(work, { recursive: true })
+    const top = `stable-diffusion.cpp-${SDCPP.commit}`
+    run('tar', ['-xzf', tgz, '-C', work, ...['LICENSE', 'include', 'src', 'thirdparty'].map((k) => `${top}/${k}`)])
+    rm(sd)
+    renameSync(join(work, top), sd)
+    rm(work)
+    const vocab = join(sd, 'src', 'tokenizers', 'vocab')
+    for (const f of readdirSync(vocab)) if (f.endsWith('.hpp') && f !== 'clip_merges.hpp') rm(join(vocab, f))
+    rm(join(vocab, 'vocab.cpp'))
+    log(`stable-diffusion.cpp ${SDCPP.tag} staged`)
+  }
+
   // 2. Configure + build for arm64 iOS devices.
   const build = join(OUT, 'build')
   rm(build)
@@ -121,7 +149,8 @@ if (force || !have || JSON.stringify(have) !== JSON.stringify(want) || !existsSy
     '-DCMAKE_OSX_ARCHITECTURES=arm64',
     '-DCMAKE_OSX_DEPLOYMENT_TARGET=16.0',
     '-DCMAKE_BUILD_TYPE=Release',
-    `-DSTITCH_LLAMA_DIR=${src}`
+    `-DSTITCH_LLAMA_DIR=${src}`,
+    `-DSTITCH_SDCPP_DIR=${sd}`
   ])
   run('cmake', ['--build', build, '--config', 'Release', '-j', String(Math.max(2, cpus().length))])
 
