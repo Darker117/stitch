@@ -1,9 +1,9 @@
 // The Director's floating window: a glass panel over the app (`components/floating-window`: drag it by its header,
 // resize it from any edge, snap it to a side, a corner or the whole window — remembered on this PC) with the Director chat — type, attach pictures, or talk (the send button
 // with an empty box starts voice chat with the Director, every app tool included) — and the Board (references, scenes
-// and shots as they're planned and shot). Mounted once in the desktop shell (`DirectorHost`, which also lands
-// finished shots on their timelines); opened from the Studio, the editor's top bar, the command palette or
-// `open_director`. Agents operating the screen don't see inside it (`data-agent-ignore`): they have its tools.
+// and shots as they're planned and shot). Mounted once in the desktop shell and the phone app's tablet shell
+// (`DirectorHost`; the PC's also lands finished shots on their timelines); opened from the Studio, the editor's top
+// bar, the command palette or `open_director` — only where it's hosted (`useDirector().hosted`). Agents operating the screen don't see inside it (`data-agent-ignore`): they have its tools.
 import { useEffect, useRef, useState } from 'react'
 import { nanoid } from 'nanoid'
 import { useNavigate } from 'react-router'
@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils'
 import { ease } from '@/lib/motion'
 import { defaultLlm } from '@/lib/llm'
 import { useOffline } from '@/lib/offline'
+import { isPhone } from '@/lib/platform'
 import { useVoiceChat } from '@/lib/voice-chat/conversation'
 import { MeshArt } from '@/components/art'
 import { FloatingWindow } from '@/components/floating-window'
@@ -34,9 +35,13 @@ import { Board } from './Board'
 import { useProductionLanding } from './landing'
 import { closeDirector, useDirector, type DirectorTab } from './store'
 
-/** The Director window and the landing of finished shots (desktop shell). */
+/** The Director window, and on the PC the landing of finished shots (desktop shell, tablet shell). */
 export function DirectorHost(): React.JSX.Element {
-  useProductionLanding()
+  useProductionLanding(!isPhone)
+  useEffect(() => {
+    useDirector.setState({ hosted: true })
+    return () => useDirector.setState({ hosted: false })
+  }, [])
   const open = useDirector((s) => s.open)
   const offline = useOffline((s) => s.offline)
   return <AnimatePresence>{open && !offline && <DirectorWindow key="director" />}</AnimatePresence>

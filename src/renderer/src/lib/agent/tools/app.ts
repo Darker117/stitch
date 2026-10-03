@@ -346,7 +346,7 @@ export const tools: AppTool[] = [
       name: 'dock',
       group: 'app',
       description:
-        'The PC’s navigation dock: unfold it, fold it into its toggle, or move it — along the left edge (position 0 = the bottom … 1 = the top) or onto the top of the window (position 0 = in the corner on the Stitch logo, taking its place — the toggle then wears the logo — … 1 = by the window buttons; a spot half over the logo moves clear of it; on top it’s a slim row in the title bar that unfolds towards the side with more room, and the page runs to the left border). `state` says where it is.',
+        'The navigation dock (the PC’s, and the phone app’s on tablets): unfold it, fold it into its toggle, or move it — along the left edge (position 0 = the bottom … 1 = the top) or onto the top of the window (position 0 = in the corner on the Stitch logo, taking its place — the toggle then wears the logo — … 1 = by the window buttons — on a tablet, by the PC pill; a spot half over the logo moves clear of it; on top it’s a slim row in the title bar that unfolds towards the side with more room, and the page runs to the left border). `state` says where it is.',
       parameters: {
         type: 'object',
         properties: {
@@ -359,8 +359,8 @@ export const tools: AppTool[] = [
     },
     ui: { running: 'Arranging the dock', done: 'Arranged the dock', icon: PanelLeft, detail: 'action' },
     run: async (args) => {
-      if (isPhone) return fail('The dock is the PC’s navigation — the phone has its tab bar.')
-      const { clearOfBrand, useDockOpen, useDockPlace } = await import('@/components/shell/dock')
+      const { clearOfBrand, dockShown, useDockOpen, useDockPlace } = await import('@/components/shell/dock')
+      if (isPhone && !dockShown()) return fail('The dock is the navigation on the PC and on tablets — this phone has its tab bar.')
       const action = str(args.action)
       if (action === 'open' || action === 'close') useDockOpen.getState().setOpen(action === 'open')
       else if (action === 'move') {

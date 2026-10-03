@@ -338,7 +338,8 @@ export function JobTray(): React.JSX.Element | null {
 
   return (
     <>
-      <motion.div className="fixed right-4 bottom-4 z-40" initial={false} animate={{ y: bar ? -(bar + POPOUT_GAP - 4) : 0 }} transition={spring}>
+      {/* Clear of a tablet's gesture bar and cutouts too (the safe areas are unset on the PC). */}
+      <motion.div className="fixed right-[calc(var(--sar,0px)+16px)] bottom-[calc(var(--sab,0px)+16px)] z-40" initial={false} animate={{ y: bar ? -(bar + POPOUT_GAP - 4) : 0 }} transition={spring}>
         <AnimatePresence mode="popLayout" initial={false}>
           {mode === 'cards' ? (
             <motion.div key="cards" initial={{ opacity: 0, y: 12, scale: 0.96 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 10, scale: 0.96 }} transition={spring}>

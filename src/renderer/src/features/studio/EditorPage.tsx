@@ -116,7 +116,8 @@ export function EditorPage(): React.JSX.Element {
   useEffect(() => {
     if (!doc) return
     const cur = useEditor.getState().tl
-    if (cur?.id === doc.id) return
+    // Already open: a change made elsewhere (another device, the PC landing a Director shot) is merged in.
+    if (cur?.id === doc.id) return editor.adopt(doc)
     void flushSave()
     editor.load(doc)
   }, [doc])
@@ -562,6 +563,7 @@ function TopBar({ onExport }: { onExport: () => void }): React.JSX.Element {
   const tab = useEditor((s) => s.tab)
   const inspector = useEditor((s) => s.inspector)
   const director = useDirector((s) => s.open)
+  const hosted = useDirector((s) => s.hosted)
   const [name, setName] = useState(tl.name)
   useEffect(() => setName(tl.name), [tl.name])
   const commitName = (): void => {
@@ -606,11 +608,13 @@ function TopBar({ onExport }: { onExport: () => void }): React.JSX.Element {
       </div>
 
       <div className="flex-1" />
-      <Tooltip content="Director — plan and shoot with AI">
-        <IconButton label="Director" size="sm" active={director} onClick={toggleDirector}>
-          <Clapperboard className="size-4" />
-        </IconButton>
-      </Tooltip>
+      {hosted && (
+        <Tooltip content="Director — plan and shoot with AI">
+          <IconButton label="Director" size="sm" active={director} onClick={toggleDirector}>
+            <Clapperboard className="size-4" />
+          </IconButton>
+        </Tooltip>
+      )}
       <Tooltip content={inspector ? 'Hide inspector' : 'Show inspector'}>
         <IconButton label="Inspector" size="sm" active={inspector} onClick={() => useEditor.setState({ inspector: !inspector })}>
           <PanelRight className="size-4" />

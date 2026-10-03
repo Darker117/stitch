@@ -1,20 +1,18 @@
 // Phone chrome around the desktop pages: top bar, the clay tab bar with its pop-out ("More"), the chats drawer,
-// PC link status, job tray and the PC folder picker.
+// PC link status, job tray and the PC folder picker. Tablets get the PC's chrome instead (`TabletShell`).
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowDownToLine, ArrowUpFromLine, MessagesSquare, Search } from 'lucide-react'
+import { MessagesSquare, Search } from 'lucide-react'
 import { AnimatedOutlet } from '@/App'
 import { LogoReveal } from '@/components/shell/logo'
 import { CommandPalette } from '@/components/shell/command'
 import { VoiceFloat } from '@/components/shell/voice-float'
 import { NowPlayingPopout } from '@/features/music/player/NowPlaying'
 import { IconButton } from '@/components/ui/button'
-import { ProgressRing } from '@/components/ui/misc'
 import { cn } from '@/lib/utils'
 import { useAppNavBridge } from '@/lib/agent/app-nav'
-import { ease, spring } from '@/lib/motion'
-import { useUploads } from '@mobile/bridge/system'
+import { ease } from '@/lib/motion'
 import { SyncSheet } from '@mobile/offline/SyncSheet'
 import { ChatsDrawer } from './ChatsDrawer'
 import { FolderPickerSheet } from './FolderPicker'
@@ -24,6 +22,9 @@ import { AppUpdateBanner } from './AppUpdate'
 import { MoreDock } from './MoreDock'
 import { TabBar } from './TabBar'
 import { FloatingBase } from './FloatingBase'
+import { TabletShell } from './TabletShell'
+import { useTablet } from './tablet'
+import { UploadPill } from './UploadPill'
 import { useBase } from './base'
 import { pushBack } from './back'
 import { tap } from './haptics'
@@ -58,30 +59,6 @@ function TopBar({ onChats, onSearch, onPc }: { onChats: () => void; onSearch: ()
   )
 }
 
-/** Files on their way to the PC (uploads) or onto this phone (downloads). */
-function UploadPill({ bottom = 'bottom-[calc(var(--tabbar)+var(--sab)+24px)]' }: { bottom?: string }): React.JSX.Element {
-  const active = useUploads((s) => s.active)
-  const cur = active[0]
-  return (
-    <AnimatePresence>
-      {cur && (
-        <motion.div initial={{ y: 30, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: 30, opacity: 0 }} transition={spring} className={cn('pointer-events-none fixed inset-x-0 z-[60] flex justify-center', bottom)}>
-          <div className="glass-strong flex items-center gap-2.5 rounded-full py-2 pr-4 pl-2.5 text-[12px] font-medium shadow-[var(--shadow-pop)]">
-            <ProgressRing value={cur.progress} size={20} />
-            {cur.dir === 'down' ? (
-              <ArrowDownToLine className="size-3.5 text-accent drop-shadow-[0_0_4px_var(--glow-soft)]" />
-            ) : (
-              <ArrowUpFromLine className="size-3.5 text-accent drop-shadow-[0_0_4px_var(--glow-soft)]" />
-            )}
-            <span className="max-w-[180px] truncate">{cur.dir === 'down' ? `Saving ${cur.name} to this phone` : `Sending ${cur.name} to your PC`}</span>
-            {active.length > 1 && <span className="text-fg-3">+{active.length - 1}</span>}
-          </div>
-        </motion.div>
-      )}
-    </AnimatePresence>
-  )
-}
-
 /**
  * Detail screens (a character, a scenario, the composer, a project, the video editor, a DAW project) bring their
  * own header with a back button — like a pushed screen, they get the whole display without the app bars. The
@@ -90,6 +67,10 @@ function UploadPill({ bottom = 'bottom-[calc(var(--tabbar)+var(--sab)+24px)]' }:
 const DETAIL = /^\/(characters\/[^/]+|stories\/(scenario\/[^/]+|compose|new)|projects\/[^/]+|studio\/music\/project\/[^/]+|studio\/(?!music(\/|$))[^/]+)/
 
 export function MobileShell({ onPair }: { onPair: () => void }): React.JSX.Element {
+  return useTablet() ? <TabletShell onPair={onPair} /> : <PhoneShell onPair={onPair} />
+}
+
+function PhoneShell({ onPair }: { onPair: () => void }): React.JSX.Element {
   const [drawer, setDrawer] = useState(false)
   const [more, setMore] = useState(false)
   const [pc, setPc] = useState(false)

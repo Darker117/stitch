@@ -10,7 +10,7 @@ import { useCompact } from '@/lib/platform'
 import { useCollection } from '@/stores/db'
 import { toast } from '@/stores/toast'
 import { Kbd } from '../ui/misc'
-import { openDirector } from '@/features/studio/director/store'
+import { openDirector, useDirector } from '@/features/studio/director/store'
 
 interface Cmd {
   id: string
@@ -31,6 +31,8 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const chats = useCollection('chats')
   // Phone: a full-width search sheet that drops from the top, sized to the space above the keyboard.
   const compact = useCompact()
+  // The Director's window is on the PC and tablets (a phone's chats still have the Director agent).
+  const director = useDirector((s) => s.hosted)
 
   const go = (to: string) => () => {
     navigate(to)
@@ -38,7 +40,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   }
 
   const all = useMemo<Cmd[]>(() => {
-    const nav: Cmd[] = [
+    const nav: (Cmd | false)[] = [
       { id: 'new', label: 'New chat', icon: <Plus />, group: 'Go to', run: go('/') },
       { id: 'img', label: 'Generate image', icon: <Image />, group: 'Go to', run: go('/generate/image') },
       { id: 'vid', label: 'Generate video', icon: <Video />, group: 'Go to', run: go('/generate/video') },
@@ -54,7 +56,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       { id: 'agt', label: 'Agents', hint: 'Agents, workspaces, engines', icon: <Bot />, group: 'Go to', run: go('/agents') },
       { id: 'con', label: 'Connectors', icon: <Blocks />, group: 'Go to', run: go('/connectors') },
       { id: 'set', label: 'Settings', icon: <Settings />, group: 'Go to', run: go('/settings') },
-      {
+      director && {
         id: 'director',
         label: 'Director',
         hint: 'Plan and shoot a music video, film, episode, anime or advert',
@@ -79,14 +81,14 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       }
     ]
     return [
-      ...nav,
+      ...nav.filter((c): c is Cmd => !!c),
       ...characters.map((c) => ({ id: `c-${c.id}`, label: c.name, hint: 'Character', icon: <ScanFace />, group: 'Characters', run: go(`/characters/${c.id}`) })),
       ...adventures.map((a) => ({ id: `a-${a.id}`, label: a.title, hint: 'Continue playing', icon: <BookOpen />, group: 'Adventures', run: go(`/play/${a.id}`) })),
       ...scenarios.filter((s) => !s.parentId).map((s) => ({ id: `s-${s.id}`, label: s.title || 'Untitled scenario', hint: 'Edit scenario', icon: <BookOpen />, group: 'Scenarios', run: go(`/stories/scenario/${s.id}`) })),
       ...chats.map((c) => ({ id: `ch-${c.id}`, label: c.title, hint: 'Chat', icon: <MessageSquare />, group: 'Chats', run: go(`/chat/${c.id}`) }))
     ]
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [characters, adventures, scenarios, chats])
+  }, [characters, adventures, scenarios, chats, director])
 
   const results = useMemo(() => {
     const t = q.trim().toLowerCase()

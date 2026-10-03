@@ -1,5 +1,6 @@
 // The Director window's own state: open or not, which tab, which chat (and so which production) it shows, and where
-// it floats (per window size, remembered on this PC).
+// it floats (per window size, remembered on this device). `hosted`: this window has a Director (the PC, a tablet —
+// a phone's screen is too small for it; its chats still run the Director agent and every Director tool).
 import { create } from 'zustand'
 import type { ID } from '@shared/types'
 import type { FloatPlace } from '@/components/floating-window'
@@ -12,6 +13,8 @@ const SNAPS = new Set(['left', 'right', 'max', 'tl', 'tr', 'bl', 'br'])
 
 interface DirectorState {
   open: boolean
+  /** A `DirectorHost` is mounted here (not saved). */
+  hosted: boolean
   tab: DirectorTab
   chatId?: ID
   place: Place
@@ -39,6 +42,7 @@ const saved = load()
 
 export const useDirector = create<DirectorState>((set, get) => ({
   open: false,
+  hosted: false,
   tab: saved.tab,
   chatId: saved.chatId,
   place: saved.place,

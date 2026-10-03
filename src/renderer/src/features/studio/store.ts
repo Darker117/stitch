@@ -58,6 +58,14 @@ export const useEditor = create<EditorState>(() => ({
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null
 let saving: Promise<void> = Promise.resolve()
+/** The timeline as the document last had it (loaded, saved from here — once the write is in — or taken from elsewhere): the merge base. */
+let base: Timeline | null = null
+/** `updatedAt`s this editor wrote or already took, so their echoes aren't taken as changes from elsewhere. */
+const seen = new Set<number>()
+const remember = (at: number): void => {
+  seen.add(at)
+  if (seen.size > 40) seen.delete(seen.values().next().value as number)
+}
 
 function scheduleSave(): void {
   useEditor.setState({ saveState: 'dirty' })
@@ -75,9 +83,13 @@ export async function flushSave(): Promise<void> {
   if (!tl || useEditor.getState().saveState === 'saved') return saving
   useEditor.setState({ saveState: 'saving' })
   const snapshot = tl
+  const at = Date.now()
+  remember(at)
+  const written = { ...snapshot, updatedAt: at }
   saving = saving
-    .then(() => db.update('timelines', snapshot.id, () => ({ ...snapshot, updatedAt: Date.now() })))
+    .then(() => db.update('timelines', snapshot.id, () => written))
     .then(() => {
+      if (base?.id === written.id) base = written
       if (useEditor.getState().tl === snapshot) useEditor.setState({ saveState: 'saved' })
     })
     .catch(() => useEditor.setState({ saveState: 'error' }))
@@ -87,6 +99,38 @@ export async function flushSave(): Promise<void> {
 /** History steps restore clips and tracks, never the extensions still on their way (they'd land twice or not at all). */
 function keepPending(snapshot: Timeline, cur: Timeline): Timeline {
   return snapshot.pending === cur.pending ? snapshot : { ...snapshot, pending: cur.pending }
+}
+
+const same = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b)
+
+/** Items by id, three ways: what the other side changed is taken unless this side changed the same item too. */
+function mergeById<T extends { id: ID }>(base: T[], mine: T[], theirs: T[]): T[] {
+  const b = new Map(base.map((x) => [x.id, x]))
+  const t = new Map(theirs.map((x) => [x.id, x]))
+  const out: T[] = []
+  for (const m of mine) {
+    const was = b.get(m.id)
+    const now = t.get(m.id)
+    if (!now) {
+      // Removed there: gone here too, unless it's new here or edited here since.
+      if (!was || !same(was, m)) out.push(m)
+    } else out.push(was && same(was, m) ? now : m)
+  }
+  const kept = new Set(mine.map((x) => x.id))
+  for (const x of theirs) if (!kept.has(x.id) && !b.has(x.id)) out.push(x)
+  return out
+}
+
+/** The working copy with the changes made elsewhere since `base`; this side's own edits win where both changed something. */
+function mergeTimeline(base: Timeline, mine: Timeline, theirs: Timeline): Timeline {
+  const out = { ...mine } as Record<string, unknown>
+  for (const k of new Set([...Object.keys(mine), ...Object.keys(theirs)])) {
+    if (k === 'clips' || k === 'tracks' || k === 'updatedAt') continue
+    const key = k as keyof Timeline
+    if (same(base[key], mine[key])) out[k] = theirs[key]
+  }
+  const t = out as unknown as Timeline
+  return { ...t, tracks: mergeById(base.tracks, mine.tracks, theirs.tracks), clips: mergeById(base.clips, mine.clips, theirs.clips), updatedAt: theirs.updatedAt }
 }
 
 function syncClock(tl: Timeline): void {
@@ -105,9 +149,31 @@ export const editor = {
     const prev = useEditor.getState().tl
     if (prev?.id === tl.id) return
     useEditor.setState({ tl, past: [], future: [], selection: [], saveState: 'saved' })
+    base = tl
+    remember(tl.updatedAt)
     clock.pause()
     syncClock(tl)
     clock.seek(0)
+  },
+
+  /**
+   * The open timeline's document changed somewhere else — another device (the PC landing a Director shot while a
+   * tablet has the timeline open), an agent there: take it as one undo step, merged with edits here that aren't
+   * saved yet (those win where both touched the same clip), so neither side's save drops the other's work.
+   */
+  adopt(doc: Timeline): void {
+    const { tl, past, selection, saveState } = useEditor.getState()
+    if (!tl || doc.id !== tl.id || seen.has(doc.updatedAt)) return
+    remember(doc.updatedAt)
+    const clean = saveState === 'saved' && !!base && same({ ...base, updatedAt: 0 }, { ...tl, updatedAt: 0 })
+    const next = clean || !base ? doc : mergeTimeline(base, tl, doc)
+    base = doc
+    if (same({ ...next, updatedAt: 0 }, { ...tl, updatedAt: 0 })) return
+    const ids = new Set(next.clips.map((c) => c.id))
+    useEditor.setState({ tl: next, past: [...past, tl].slice(-HISTORY), future: [], selection: selection.filter((id) => ids.has(id)) })
+    syncClock(next)
+    // What's merged here isn't in the document yet.
+    if (next !== doc) scheduleSave()
   },
 
   unload(): void {

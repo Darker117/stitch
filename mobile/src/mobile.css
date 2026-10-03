@@ -24,6 +24,18 @@
     --tabbar: 74px;
   }
 }
+/* The tablet shell (`shell/TabletShell.tsx`): the PC's title band under the status bar (the dock on top grows it,
+   `dock.tsx useTitlebar`), no tab bar, and the room the dock and floating windows keep at the screen's edges. */
+html[data-tablet] {
+  --titlebar: calc(var(--sat) + 40px);
+  /* Banners that hang under the phone's top bar hang under the title band. */
+  --topbar: calc(var(--titlebar) - var(--sat));
+  --tabbar: 0px;
+  --dock-t: var(--sat);
+  --dock-l: var(--sal);
+  --dock-r: var(--sar);
+  --dock-b: calc(var(--sab) + var(--kb));
+}
 
 @layer base {
   html[data-phone] {

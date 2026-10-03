@@ -13,8 +13,11 @@
 // toggle wears the unicorn. On top, the page gives up its left gutter and runs to the window's border, and the title
 // bar grows just enough for the row. The spot is remembered per machine (`useDockPlace`).
 //
-// The phone app has its own take on it (`mobile/src/shell/TabBar.tsx` + `MoreDock.tsx`: a clay tab bar whose
-// rings toggle pops the other pages out with this same wave); both read the nav lists and chat list from `sidebar.tsx`.
+// On tablets the phone app mounts this same dock (`mobile/src/shell/TabletShell.tsx`): it keeps clear of the
+// device's status bar, cutouts and gesture bar (`--dock-t/l/r/b`, read by `readFrame`), the top rail ends at the
+// title band's PC pill (`data-dock-rail-end`) instead of window buttons, and it's dragged by touch like by mouse.
+// Phones have their own take on it (`mobile/src/shell/TabBar.tsx` + `MoreDock.tsx`: a clay tab bar whose rings
+// toggle pops the other pages out with this same wave); all of them read the nav lists and chat list from `sidebar.tsx`.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router'
@@ -23,6 +26,7 @@ import { create } from 'zustand'
 import { Cpu, Ellipsis, MessagesSquare, Plus, RotateCw, Search } from 'lucide-react'
 import { fileUrl } from '@/lib/api'
 import { ease, springSoft } from '@/lib/motion'
+import { isPhone } from '@/lib/platform'
 import { useDoc } from '@/stores/db'
 import { useAppSettings } from '@/stores/settings'
 import { Button } from '../ui/button'
@@ -141,6 +145,13 @@ export function useDockGutter(): number {
   return useDockPlace((s) => (s.edge === 'top' ? EDGE : DOCK_GUTTER))
 }
 
+let mountedDocks = 0
+
+/** Whether this window shows the dock (the PC, a tablet — not a phone, which has its tab bar). */
+export function dockShown(): boolean {
+  return mountedDocks > 0
+}
+
 const dirOf = (p: DockPlace): Dir => (p.edge === 'left' ? 'up' : (p.opens ?? (p.frac < 0.5 ? 'right' : 'left')))
 
 // ─── The path ───────────────────────────────────────────────────────────────
@@ -153,22 +164,46 @@ const CORNER_L = EDGE + SIDE.cap / 2 + BEND - TOP.cap / 2
 /** In the corner, in the brand's place (its toggle wears the unicorn). */
 const isCorner = (p: { edge: DockEdge; frac: number }): boolean => p.edge === 'top' && p.frac <= 0.0005
 
-/** Where the top rail ends (left of the window's minimise / maximise / close) and where the brand ends. */
-function readRail(): { r: number; brand: number } {
-  const brand = document.querySelector('.sd-brand')?.getBoundingClientRect()
-  const wco = (navigator as Navigator & { windowControlsOverlay?: { visible: boolean; getTitlebarAreaRect: () => DOMRect } }).windowControlsOverlay
-  const area = wco?.visible ? wco.getTitlebarAreaRect() : null
-  const controls = area && area.width > 0 ? Math.max(0, window.innerWidth - area.right) : 140
-  return { r: Math.round(controls + RAIL_GAP), brand: Math.round(brand?.right ?? 98) }
+/** Room the device keeps at the window's edges — a tablet's status bar, cutouts, gesture bar and keyboard — px. */
+interface Frame {
+  t: number
+  l: number
+  r: number
+  b: number
 }
 
-function useRail(): { r: number; brand: number } {
-  const [rail, setRail] = useState({ r: 152, brand: 98 })
+const NO_FRAME: Frame = { t: 0, l: 0, r: 0, b: 0 }
+
+/** From `--dock-t/l/r/b` (the phone app's tablet shell sets them; unset on the PC = 0). */
+function readFrame(): Frame {
+  const cs = getComputedStyle(document.documentElement)
+  const n = (k: string): number => Math.max(0, parseFloat(cs.getPropertyValue(k)) || 0)
+  return { t: n('--dock-t'), l: n('--dock-l'), r: n('--dock-r'), b: n('--dock-b') }
+}
+
+/**
+ * Where the top rail ends — left of the window's minimise / maximise / close, or of what the shell put at the end
+ * of the title band (`data-dock-rail-end`: the tablet's PC pill) — and where the brand ends.
+ */
+function readRail(): { r: number; brand: number; f: Frame } {
+  const brand = document.querySelector('.sd-brand')?.getBoundingClientRect()
+  const end = document.querySelector('[data-dock-rail-end]')?.getBoundingClientRect()
+  const wco = (navigator as Navigator & { windowControlsOverlay?: { visible: boolean; getTitlebarAreaRect: () => DOMRect } }).windowControlsOverlay
+  const area = wco?.visible ? wco.getTitlebarAreaRect() : null
+  const f = readFrame()
+  const controls = end && end.width > 0 ? Math.max(0, window.innerWidth - end.left) : area && area.width > 0 ? Math.max(0, window.innerWidth - area.right) : 140 + f.r
+  return { r: Math.round(controls + RAIL_GAP), brand: Math.round(brand?.right ?? 98), f }
+}
+
+const sameFrame = (a: Frame, b: Frame): boolean => a.t === b.t && a.l === b.l && a.r === b.r && a.b === b.b
+
+function useRail(): { r: number; brand: number; f: Frame } {
+  const [rail, setRail] = useState({ r: 152, brand: 98, f: NO_FRAME })
   useLayoutEffect(() => {
     const read = (): void =>
       setRail((o) => {
         const n = readRail()
-        return n.r === o.r && n.brand === o.brand ? o : n
+        return n.r === o.r && n.brand === o.brand && sameFrame(n.f, o.f) ? o : n
       })
     read()
     // The wordmark wipes in on launch: read it again once it has its width.
@@ -176,8 +211,13 @@ function useRail(): { r: number; brand: number } {
     const wco = (navigator as Navigator & { windowControlsOverlay?: EventTarget }).windowControlsOverlay
     window.addEventListener('resize', read)
     wco?.addEventListener('geometrychange', read)
+    // What ends the rail changes width (the tablet's PC pill: "Connecting…" → the PC's name).
+    const end = document.querySelector('[data-dock-rail-end]')
+    const ro = end ? new ResizeObserver(read) : undefined
+    if (end) ro?.observe(end)
     return () => {
       clearTimeout(late)
+      ro?.disconnect()
       window.removeEventListener('resize', read)
       wco?.removeEventListener('geometrychange', read)
     }
@@ -210,10 +250,11 @@ interface Path {
   free: number
 }
 
-function makePath(band: number, railR: number, brandEnd: number): Path {
-  const sx = EDGE + SIDE.cap / 2
-  const yb = window.innerHeight - EDGE - SIDE.cap / 2
-  const ty = TOP_Y + TOP.cap / 2
+/** `band` = the title bar's height under the device's top inset (`f.t`). */
+function makePath(band: number, railR: number, brandEnd: number, f: Frame): Path {
+  const sx = f.l + EDGE + SIDE.cap / 2
+  const yb = window.innerHeight - f.b - EDGE - SIDE.cap / 2
+  const ty = f.t + TOP_Y + TOP.cap / 2
   const corner = sx + BEND
   const xr = Math.max(corner, window.innerWidth - railR - TOP.cap / 2)
   const sv = yb - (ty + BEND)
@@ -222,7 +263,7 @@ function makePath(band: number, railR: number, brandEnd: number): Path {
     yb,
     ty,
     xr,
-    l1: yb - (band + EDGE + SIDE.cap / 2),
+    l1: yb - (f.t + band + EDGE + SIDE.cap / 2),
     sv,
     sTop: sv + (Math.PI * BEND) / 2,
     room: xr - corner,
@@ -301,7 +342,7 @@ function nearestS(p: Path, x: number, y: number, prev: number): number {
 export function clearOfBrand(p: DockPlace): DockPlace {
   if (p.edge !== 'top' || p.frac <= 0) return { ...p, frac: Math.max(0, p.frac) }
   const rail = readRail()
-  const path = makePath(TOP_BAND, rail.r, rail.brand + RAIL_GAP)
+  const path = makePath(TOP_BAND, rail.r, rail.brand + RAIL_GAP, rail.f)
   const s = settleS(path, path.sTop + clamp(p.frac, 0, 1) * path.room)
   return { edge: 'top', frac: path.room > 0 ? (s - path.sTop) / path.room : 0 }
 }
@@ -314,7 +355,7 @@ function useTitlebar(edge: DockEdge): void {
   useLayoutEffect(() => {
     if (edge !== 'top') return
     const root = document.documentElement
-    root.style.setProperty('--titlebar', `${TOP_BAND}px`)
+    root.style.setProperty('--titlebar', `calc(var(--dock-t, 0px) + ${TOP_BAND}px)`)
     return () => {
       root.style.removeProperty('--titlebar')
     }
@@ -592,6 +633,10 @@ export function Dock({ onSearch, extraNav = [] }: { onSearch: () => void; extraN
   const mounted = useRef(false)
   useEffect(() => {
     mounted.current = true
+    mountedDocks++
+    return () => {
+      mountedDocks--
+    }
   }, [])
 
   // Menus close when the page changes or the dock folds away.
@@ -634,7 +679,8 @@ export function Dock({ onSearch, extraNav = [] }: { onSearch: () => void; extraN
       active: pathname === '/settings' && search.includes('tab=gpus'),
       onClick: go('/settings?tab=gpus')
     },
-    ...(update.show
+    // The PC's own update (a tablet's app updates from its banner instead).
+    ...(update.show && !isPhone
       ? [
           {
             kind: 'button' as const,
@@ -661,7 +707,7 @@ export function Dock({ onSearch, extraNav = [] }: { onSearch: () => void; extraN
 
   // On top, the stretch by the brand stays clear — unless the dock sits in the corner, in the brand's place.
   const corner = isCorner(place)
-  const reserve = edge === 'top' && !corner ? Math.min(avail, Math.max(0, rail.brand + RAIL_GAP - CORNER_L)) : 0
+  const reserve = edge === 'top' && !corner ? Math.min(avail, Math.max(0, rail.brand + RAIL_GAP - rail.f.l - CORNER_L)) : 0
   const fit = avail - reserve
 
   // Fit: everything → secondary pages folded into "More" → the stack scrolls.
@@ -763,7 +809,9 @@ export function Dock({ onSearch, extraNav = [] }: { onSearch: () => void; extraN
     const max = Math.max(0, avail - shown.get())
     const band = storedEdge === 'top' ? TOP_BAND : BASE_BAND
     const brand = document.querySelector('.sd-brand')?.getBoundingClientRect() ?? null
-    const path = makePath(band, rail.r, brand ? brand.right + RAIL_GAP : 0)
+    // Read now: a tablet's keyboard moves the bottom without resizing the window.
+    const f = readFrame()
+    const path = makePath(band, rail.r, brand ? brand.right + RAIL_GAP : 0, f)
     // The toggle's place on the path as it sits now.
     const sOf = (l: number): number => (start.edge === 'left' ? l : path.sTop + (startDir === 'left' ? path.room - l : l))
     const at = pointAt(path, sOf(from))
@@ -790,7 +838,7 @@ export function Dock({ onSearch, extraNav = [] }: { onSearch: () => void; extraN
       const size = sizeAt(path, s)
       const el = col.current
       if (el) {
-        el.style.transformOrigin = `${nat.x - (pl.edge === 'top' ? CORNER_L : EDGE)}px ${nat.y - (pl.edge === 'top' ? TOP_Y : band + EDGE)}px`
+        el.style.transformOrigin = `${nat.x - f.l - (pl.edge === 'top' ? CORNER_L : EDGE)}px ${nat.y - f.t - (pl.edge === 'top' ? TOP_Y : band + EDGE)}px`
         el.style.transform = `translate(${pt.x - nat.x}px, ${pt.y - nat.y}px) scale(${size / geoOf(pl.edge).cap})`
       }
       // The brand gives way while the dock is over it; let go there, it lands in the corner wearing the unicorn.
@@ -810,7 +858,7 @@ export function Dock({ onSearch, extraNav = [] }: { onSearch: () => void; extraN
       }
       const pl = placeAt(path, goal)
       // On the left, as a share of the room under the title bar it will have there (nothing moves as the page settles).
-      const l1 = path.yb - (BASE_BAND + EDGE + SIDE.cap / 2)
+      const l1 = path.yb - (f.t + BASE_BAND + EDGE + SIDE.cap / 2)
       useDockPlace.getState().set(pl.edge === 'left' ? { edge: 'left', frac: l1 > 0 ? goal / l1 : 0 } : { edge: 'top', frac: pl.frac, opens: pl.opens })
       useDockLook.setState({ carrying: false, covered: false, logo: false })
       setLive(null)
@@ -893,7 +941,7 @@ export function Dock({ onSearch, extraNav = [] }: { onSearch: () => void; extraN
         className="sd-col"
         data-edge={edge}
         data-dir={dir}
-        style={edge === 'top' ? { left: CORNER_L, right: rail.r } : undefined}
+        style={edge === 'top' ? { left: rail.f.l + CORNER_L, right: rail.r } : undefined}
         onPointerDown={onPointerDown}
       >
         <DockStyles />
@@ -1201,7 +1249,7 @@ function Flyout({
  * The Stitch mark + wordmark in the title bar, above the dock (or beside it, when the dock is on top). It gives way
  * while the dock is carried over it, and while the dock sits in the corner in its place.
  */
-export function DockBrand(): React.JSX.Element {
+export function DockBrand({ intro = true, launchTarget }: { intro?: boolean; launchTarget?: boolean } = {}): React.JSX.Element {
   const navigate = useNavigate()
   const covered = useDockLook((s) => (s.carrying ? s.covered : null))
   const parked = useDockPlace((s) => isCorner(s))
@@ -1211,6 +1259,8 @@ export function DockBrand(): React.JSX.Element {
       type="button"
       onClick={() => navigate('/')}
       aria-label="Stitch home"
+      // The phone app's launch animation lands its logo here on tablets (`mobile/src/shell/launch.tsx`).
+      data-launch-target={launchTarget || undefined}
       aria-hidden={hidden || undefined}
       tabIndex={hidden ? -1 : undefined}
       className="sd-brand rounded-xl outline-none"
@@ -1220,7 +1270,7 @@ export function DockBrand(): React.JSX.Element {
       style={{ pointerEvents: hidden ? 'none' : undefined, transformOrigin: 'left center' }}
     >
       {/* Ripples in on launch (the reference's logo reveal); hovering it plays the ripple again. */}
-      <LogoReveal size={24} wordHeight={14} gap={8} />
+      <LogoReveal size={24} wordHeight={14} gap={8} intro={intro} />
     </motion.button>
   )
 }

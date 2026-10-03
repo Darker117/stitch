@@ -309,6 +309,7 @@ const openDirectorTool: AppTool = {
   },
   ui: { running: 'Opening the Director', done: 'Opened the Director', icon: Clapperboard },
   run: async (args, ctx) => {
+    if (!useDirector.getState().hosted) return fail('The Director’s window opens in Stitch on the PC and on tablets — this phone’s screen is too small for it. Every Director tool still works from this chat (productions, sheets, shots, renders, the cut).')
     openDirector({ chatId: ctx.chatId && !ctx.chatId.startsWith('sub_') ? ctx.chatId : undefined, tab: lc(args.tab) === 'board' ? 'board' : lc(args.tab) === 'chat' ? 'chat' : undefined })
     const SNAP: Record<string, Snap | null> = { left: 'left', right: 'right', full: 'max', 'top-left': 'tl', 'top-right': 'tr', 'bottom-left': 'bl', 'bottom-right': 'br', float: null }
     const where = SNAP[lc(args.place)]

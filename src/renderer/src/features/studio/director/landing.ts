@@ -3,6 +3,8 @@
 // re-shot replacing the clip it had. Music videos put the song on the audio track from 0 and mute the clips (the
 // song carries the sound). Mounted once in the desktop shell (`useProductionLanding`), so clips land whenever the
 // window is open — into the editor's working copy when that timeline is open there (one undo step), else the document.
+// Only the PC lands them (its window stays alive in the tray while phones are on, so a tablet's Director never waits
+// for it, and two devices never land the same shot); an editor open on a tablet takes the change (`editor.adopt`).
 import { useEffect } from 'react'
 import type { Production } from '@shared/production'
 import type { ID, Timeline } from '@shared/types'
@@ -105,10 +107,10 @@ async function drain(): Promise<void> {
   }
 }
 
-/** Land shots as they finish (desktop shell). */
-export function useProductionLanding(): void {
+/** Land shots as they finish (the PC's window; `enabled` false = another device does it). */
+export function useProductionLanding(enabled = true): void {
   const productions = useCollection('productions')
   useEffect(() => {
-    if (productions.some((p) => p.shots.some((s) => s.clipAssetId && s.placed?.assetId !== s.clipAssetId))) void drain()
-  }, [productions])
+    if (enabled && productions.some((p) => p.shots.some((s) => s.clipAssetId && s.placed?.assetId !== s.clipAssetId))) void drain()
+  }, [productions, enabled])
 }

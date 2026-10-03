@@ -3,10 +3,13 @@
 // there, to the top to fill the window (double-click the header does too, and again restores it); a glowing outline
 // shows where it will land. Released near an edge it lines up flush with it. Its spot is kept as shares of the room
 // (so it stays inside when the app window resizes) plus its size and snap, saved by the caller (`onPlace`).
+// Touch works the same (tablets): wider edges to take hold of, a double tap on the header fills / restores, and it
+// keeps above the on-screen keyboard.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { animate, AnimatePresence, motion, useMotionValue } from 'motion/react'
 import { cn } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
+import { isTouch } from '@/lib/platform'
 
 export type Snap = 'left' | 'right' | 'max' | 'tl' | 'tr' | 'bl' | 'br'
 
@@ -159,9 +162,13 @@ export function FloatingWindow({
   }, [place.snap])
 
   // ─── Moving ────────────────────────────────────────────────────────────────
+  // A double tap on the header fills the window / restores it, like a double click (touch screens send no dblclick).
+  const lastTap = useRef(0)
+  const lastToggle = useRef(0)
   const startMove = (e: React.PointerEvent): void => {
     if (e.button !== 0 || (e.target as HTMLElement).closest('button, a, input, textarea, select, [role="tab"], [role="menu"], [data-no-drag]')) return
     const el = e.currentTarget as HTMLElement
+    const touch = e.pointerType !== 'mouse'
     el.setPointerCapture(e.pointerId)
     const box = bounds.current!.getBoundingClientRect()
     const start = { px: e.clientX, py: e.clientY, x: x.get(), y: y.get() }
@@ -196,7 +203,17 @@ export function FloatingWindow({
       el.removeEventListener('pointerup', up)
       el.removeEventListener('pointercancel', up)
       setZone(undefined)
-      if (!moved) return
+      if (!moved) {
+        if (touch) {
+          const now = Date.now()
+          if (now - lastTap.current < 320) {
+            lastTap.current = 0
+            lastToggle.current = now
+            toggleMax()
+          } else lastTap.current = now
+        }
+        return
+      }
       if (target) return commit({ ...floating(), snap: target })
       // Near an edge: flush with it.
       const r = room.current
@@ -270,13 +287,16 @@ export function FloatingWindow({
   }
 
   const preview = zone ? snapRect(zone, room.current, clampSize(current.current)) : undefined
-  const handle = (dir: Dir, cls: string): React.JSX.Element => <div key={dir} aria-hidden onPointerDown={startResize(dir)} className={cn('absolute z-20', cls)} />
+  const handle = (dir: Dir, cls: string): React.JSX.Element => <div key={dir} aria-hidden onPointerDown={startResize(dir)} className={cn('absolute z-20 touch-none', cls)} />
+  // Fingers need wider edges to take hold of.
+  const t = isTouch
 
   return (
     <div
       ref={bounds}
       className="pointer-events-none fixed"
-      style={{ zIndex: z, top: 'calc(var(--titlebar, 0px) + 8px)', bottom: 'calc(var(--sab, 0px) + 8px)', left: `calc(var(--sal, 0px) + ${insetLeft}px)`, right: 'calc(var(--sar, 0px) + 8px)' }}
+      // Above a tablet's keyboard too (`--kb`: the part the WebView didn't resize away), so its composer stays in view.
+      style={{ zIndex: z, top: 'calc(var(--titlebar, 0px) + 8px)', bottom: 'calc(var(--sab, 0px) + var(--kb, 0px) + 8px)', left: `calc(var(--sal, 0px) + ${insetLeft}px)`, right: 'calc(var(--sar, 0px) + 8px)' }}
     >
       <AnimatePresence>
         {preview && (
@@ -303,18 +323,23 @@ export function FloatingWindow({
         style={{ x, y, width: w, height: h }}
         className={cn('glass-strong hairline pointer-events-auto absolute top-0 left-0 flex flex-col overflow-hidden rounded-[18px] shadow-[0_40px_90px_-30px_rgb(0_0_0/0.85)]', className)}
       >
-        <div onPointerDown={startMove} onDoubleClick={(e) => !(e.target as HTMLElement).closest('button, a, input, [role="tab"]') && toggleMax()} className="shrink-0 cursor-grab touch-none select-none active:cursor-grabbing">
+        <div
+          onPointerDown={startMove}
+          onDoubleClick={(e) => Date.now() - lastToggle.current > 500 && !(e.target as HTMLElement).closest('button, a, input, [role="tab"]') && toggleMax()}
+          className="shrink-0 cursor-grab touch-none select-none active:cursor-grabbing"
+        >
           {header}
         </div>
         {children}
-        {handle('n', 'inset-x-3 top-0 h-1.5 cursor-ns-resize')}
-        {handle('s', 'inset-x-3 bottom-0 h-1.5 cursor-ns-resize')}
-        {handle('w', 'inset-y-3 left-0 w-1.5 cursor-ew-resize')}
-        {handle('e', 'inset-y-3 right-0 w-1.5 cursor-ew-resize')}
+        {/* The top edge stays clear of the header's buttons on touch: it would take their taps. */}
+        {handle('n', t ? 'inset-x-8 top-0 h-1.5 cursor-ns-resize' : 'inset-x-3 top-0 h-1.5 cursor-ns-resize')}
+        {handle('s', t ? 'inset-x-8 bottom-0 h-3.5 cursor-ns-resize' : 'inset-x-3 bottom-0 h-1.5 cursor-ns-resize')}
+        {handle('w', t ? 'top-14 bottom-8 left-0 w-3.5 cursor-ew-resize' : 'inset-y-3 left-0 w-1.5 cursor-ew-resize')}
+        {handle('e', t ? 'top-14 right-0 bottom-8 w-3.5 cursor-ew-resize' : 'inset-y-3 right-0 w-1.5 cursor-ew-resize')}
         {handle('nw', 'top-0 left-0 size-3.5 cursor-nwse-resize')}
         {handle('ne', 'top-0 right-0 size-3.5 cursor-nesw-resize')}
-        {handle('sw', 'bottom-0 left-0 size-3.5 cursor-nesw-resize')}
-        <div aria-hidden onPointerDown={startResize('se')} className="absolute right-0 bottom-0 z-20 size-4 cursor-nwse-resize">
+        {handle('sw', t ? 'bottom-0 left-0 size-7 cursor-nesw-resize' : 'bottom-0 left-0 size-3.5 cursor-nesw-resize')}
+        <div aria-hidden onPointerDown={startResize('se')} className={cn('absolute right-0 bottom-0 z-20 cursor-nwse-resize touch-none', t ? 'size-7 p-1.5' : 'size-4')}>
           <svg viewBox="0 0 16 16" className="size-full text-fg-3 opacity-60">
             <path d="M14 6 6 14M14 10l-4 4" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
           </svg>

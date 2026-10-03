@@ -160,8 +160,8 @@ export function NowPlayingPopout({ phone }: { phone?: boolean }): React.JSX.Elem
 
   return (
     <motion.div
-      className={cn('fixed z-40', phone ? 'inset-x-3' : 'right-4 w-[300px]')}
-      style={phone ? { bottom: `calc(var(--tabbar, 64px) + var(--sab, 0px) + 10px)` } : { bottom: 16 }}
+      className={cn('fixed z-40', phone ? 'inset-x-3' : 'right-[calc(var(--sar,0px)+16px)] w-[300px]')}
+      style={phone ? { bottom: `calc(var(--tabbar, 64px) + var(--sab, 0px) + 10px)` } : { bottom: 'calc(var(--sab, 0px) + 16px)' }}
       initial={{ opacity: 0, y: 24, scale: 0.96 }}
       animate={{ opacity: 1, y: phone ? 0 : -(tray ? tray + POPOUT_GAP : 0), scale: 1 }}
       transition={spring}

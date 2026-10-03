@@ -31,12 +31,24 @@ const CSS = String.raw`
   --sd-led: 7px;
   position: fixed;
   z-index: 30;
-  left: 8px;
+  /* --dock-l / --dock-b / --dock-t: the room a tablet keeps at its edges (unset on the PC). */
+  left: calc(var(--dock-l, 0px) + 8px);
   top: calc(var(--titlebar) + 8px);
-  bottom: 8px;
+  bottom: calc(var(--dock-b, 0px) + 8px);
   width: var(--sd-cap);
   pointer-events: none;
+  /* Touch: a drag moves the dock (never the page), a long press never selects or calls up a menu. */
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
+.sd-col .sd-btn,
+.sd-col .sd-well {
+  touch-action: none;
+}
+/* A stack that scrolls keeps its swipe for scrolling (the well and the toggle still move the dock). */
+.sd-col .sd-scroll[data-scroll='true'] .sd-btn { touch-action: pan-y; }
+.sd-col[data-edge='top'] .sd-scroll[data-scroll='true'] .sd-btn { touch-action: pan-x; }
 /* On the top rail: a row in the title bar, right of the brand (left / right are set inline: dock.tsx useTopRail). */
 .sd-col[data-edge='top'] {
   --sd-btn: 32px;
@@ -46,7 +58,7 @@ const CSS = String.raw`
   --sd-icon: 15px;
   --sd-rings: 20px;
   --sd-led: 5px;
-  top: 5px;
+  top: calc(var(--dock-t, 0px) + 5px);
   bottom: auto;
   width: auto;
   height: var(--sd-cap);
@@ -371,9 +383,9 @@ html[data-clay='glass'] .sd-tip { backdrop-filter: blur(14px) saturate(140%); }
 .sd-brand {
   position: absolute;
   z-index: 29;
-  top: 0;
-  left: 22px;
-  height: var(--titlebar);
+  top: var(--dock-t, 0px);
+  left: calc(var(--dock-l, 0px) + 22px);
+  height: calc(var(--titlebar) - var(--dock-t, 0px));
   display: flex;
   align-items: center;
   gap: 8px;

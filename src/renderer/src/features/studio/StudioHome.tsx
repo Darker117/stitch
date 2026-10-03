@@ -17,10 +17,12 @@ import { AspectGlyph, ConfirmDialog, NewTimelineDialog, RenameDialog, TimelineTh
 import { posterUrl, useAssetMap } from './helpers'
 import { duplicateTimeline, presetFor, shortDuration, timelineDuration } from './model'
 import { NsfwBlur, useAssetNsfw } from '@/components/nsfw'
-import { openDirector } from './director/store'
+import { openDirector, useDirector } from './director/store'
 
 export function StudioHome(): React.JSX.Element {
   const timelines = useCollection('timelines')
+  // The Director's window: on the PC and tablets.
+  const director = useDirector((s) => s.hosted)
   const loaded = useCollectionLoaded('timelines')
   const assets = useAssetMap()
   const navigate = useNavigate()
@@ -49,9 +51,11 @@ export function StudioHome(): React.JSX.Element {
         actions={
           <>
             {timelines.length > 3 && <SearchField value={query} onChange={setQuery} placeholder="Search timelines" className="w-56 max-md:w-auto max-md:min-w-0 max-md:flex-1" />}
-            <Button variant="secondary" icon={<Clapperboard className="size-4" />} onClick={() => openDirector()} className="max-md:hidden">
-              Director
-            </Button>
+            {director && (
+              <Button variant="secondary" aria-label="Director" icon={<Clapperboard className="size-4" />} onClick={() => openDirector()} className="max-md:h-10 max-md:rounded-xl max-md:px-3">
+                <span className="max-md:hidden">Director</span>
+              </Button>
+            )}
             <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setCreating(true)} className="max-md:h-10 max-md:rounded-xl max-md:px-4">
               <span className="max-md:hidden">New timeline</span>
               <span className="md:hidden">New</span>
@@ -270,6 +274,7 @@ function TimelineCard({
 
 /** Empty state with a little animated timeline. */
 function EmptyStudio({ onCreate }: { onCreate: () => void }): React.JSX.Element {
+  const director = useDirector((s) => s.hosted)
   const rows = [
     { y: 0, clips: [[0, 34], [36, 28], [66, 30]], tone: 'accent-2' },
     { y: 1, clips: [[10, 44], [58, 22]], tone: 'accent-2' },
@@ -326,9 +331,11 @@ function EmptyStudio({ onCreate }: { onCreate: () => void }): React.JSX.Element 
           <Button variant="primary" size="lg" icon={<Plus className="size-4" />} onClick={onCreate}>
             New timeline
           </Button>
-          <Button variant="secondary" size="lg" icon={<Clapperboard className="size-4" />} onClick={() => openDirector()}>
-            Make it with the Director
-          </Button>
+          {director && (
+            <Button variant="secondary" size="lg" icon={<Clapperboard className="size-4" />} onClick={() => openDirector()}>
+              Make it with the Director
+            </Button>
+          )}
         </div>
       </motion.div>
     </div>

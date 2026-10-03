@@ -37,7 +37,8 @@ function useDownFor(): number {
  * like the desktop dock's ComfyUI button (details in LinkSheet). Once the PC has been away for a while it grows
  * an "Offline" label — the quiet, permanent version of the banner.
  */
-export function PcPill({ onClick }: { onClick: () => void }): React.JSX.Element {
+/** `slim`: the tablet title band's size (the dock's top-rail buttons). */
+export function PcPill({ onClick, slim }: { onClick: () => void; slim?: boolean }): React.JSX.Element {
   const state = useLink((s) => s.state)
   const route = useLink((s) => s.route)
   const downFor = useDownFor()
@@ -61,11 +62,12 @@ export function PcPill({ onClick }: { onClick: () => void }): React.JSX.Element 
       }}
       aria-label={sync ? `Sync ${pending} offline change${pending === 1 ? '' : 's'}` : ready ? 'Connected to your PC' : 'PC connection'}
       className={cn(
-        'clay-btn relative flex h-9 min-w-9 shrink-0 items-center justify-center gap-1.5 rounded-full text-fg-2 min-[600px]:h-11 min-[600px]:min-w-11',
-        (away || sync) && 'pr-3.5 pl-2.5'
+        'clay-btn relative flex shrink-0 items-center justify-center gap-1.5 rounded-full text-fg-2',
+        slim ? 'h-8 min-w-8 [&_.phone-led]:top-[3px] [&_.phone-led]:right-[3px] [&_.phone-led]:size-1.5' : 'h-9 min-w-9 min-[600px]:h-11 min-[600px]:min-w-11',
+        (away || sync) && (slim ? 'pr-3 pl-2' : 'pr-3.5 pl-2.5')
       )}
     >
-      {route === 'Internet' && ready ? <Globe className="size-[17px] min-[600px]:size-5" /> : <Laptop className="size-[17px] min-[600px]:size-5" />}
+      {route === 'Internet' && ready ? <Globe className={slim ? 'size-[15px]' : 'size-[17px] min-[600px]:size-5'} /> : <Laptop className={slim ? 'size-[15px]' : 'size-[17px] min-[600px]:size-5'} />}
       <span className="phone-led" data-state={led} />
       <AnimatePresence initial={false} mode="popLayout">
         {away ? (
