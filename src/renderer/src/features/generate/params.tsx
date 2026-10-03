@@ -133,7 +133,8 @@ export function ParamControl({
     case 'number':
     case 'int':
       if (spec.min !== undefined && spec.max !== undefined && spec.max - spec.min <= 300) {
-        const n = Number(v ?? spec.min)
+        // Nothing set: the setting's default (showing its minimum read as "CFG 0", and touching the slider saved it).
+        const n = Number(v ?? spec.default ?? spec.min)
         const step = spec.step ?? (spec.type === 'int' ? 1 : 0.1)
         const shown = n === 0 && spec.zeroLabel ? spec.zeroLabel : step < 0.1 ? n.toFixed(2) : step < 1 ? String(Math.round(n * 10) / 10) : String(n)
         return (

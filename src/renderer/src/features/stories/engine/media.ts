@@ -542,7 +542,9 @@ function stillRequest(
     loras: lorasFor(run.recipe, loras),
     negative,
     formatted: true,
-    meta
+    meta,
+    // The faces pass is decided here (the story's "faces" switch, poses, who stands where).
+    facesPass: false
   })
   // The settings chosen for the stills' model (sampling, size, hires fix…; on Automatic the hires fix).
   Object.assign(req, withImageSettings(req, s.imageRecipeId, s.imageGen?.params))

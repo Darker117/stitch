@@ -109,10 +109,11 @@ const generateImage: AppTool = {
       if (!chosen) return fail(`No image model “${str(args.model)}”. Call list_image_models for the ones there are.`)
       if (!chosen.available) return fail(notReady(chosen))
     }
-    // No model named: the one chosen for chats (Settings → Images) — unless it can't take the characters' pictures.
+    // No model named: the one chosen for chats (Settings → Images). One that paints from words still keeps the
+    // characters: it paints in its look, then the image editor puts them in from their sheets (sceneImageRequest).
     const chat = imageChoice('chat')
     const own = !chosen && !str(args.checkpoint).trim() ? chosenRecipe('chat', recipes) : undefined
-    if (own && own.available && (takesImages(own) || !chars.some((c) => characterRefs(c, 1).length))) chosen = own
+    if (own && own.available) chosen = own
     const extra: Record<string, unknown> = {}
     if (str(args.checkpoint).trim()) {
       const recipe = chosen ?? pickTextImageRecipe(recipes)
@@ -148,9 +149,16 @@ const generateImage: AppTool = {
     const recipe = recipes.find((r) => r.id === req.recipeId)
     if (recipe && !recipe.available) return fail(notReady(recipe))
     if (loras.length && !recipe?.params.some((p) => p.type === 'loras')) notes.push(`${recipe?.name ?? 'This model'} takes no LoRAs — they were left out.`)
-    if (chars.length && chosen && !takesImages(chosen)) notes.push(`${chosen.name} can’t take reference pictures — the characters were drawn from their descriptions.`)
+    if (req.then) notes.push(`${recipe?.name ?? 'The model'} paints from words: it paints the picture in its look, then ${recipes.find((r) => r.id === req.then!.request.recipeId)?.name ?? 'the image editor'} puts ${chars.length > 1 ? 'the characters' : chars[0]?.name ?? 'the character'} in from their sheets.`)
+    else if (chars.length && chosen && !takesImages(chosen)) notes.push(`${chosen.name} can’t take reference pictures and no image editor is installed — the characters were drawn from their descriptions.`)
     const refs = Array.isArray(req.params.images) && req.params.images.length > 0
-    const run = await toolFlow(ctx, refs ? { edit: { recipeId: req.recipeId, count } } : { image: { recipeId: req.recipeId, model: extra.model as string | undefined, count } }, prompt)
+    const run = await toolFlow(
+      ctx,
+      refs
+        ? { edit: { recipeId: req.recipeId, count } }
+        : { image: { recipeId: req.recipeId, model: extra.model as string | undefined, count }, ...(req.then ? { edit: { recipeId: req.then.request.recipeId, count } } : {}) },
+      prompt
+    )
     const r = await renderInFlow(run, 'images', () => useGen.getState().submit(run.pin({ ...req, batch: count, label: 'Image' })), ctx, shouldWait(args, ctx))
     return renderResult(r, { model: recipe?.name, ...(chars.length ? { characters: chars.map((c) => c.name) } : {}), ...(notes.length ? { notes } : {}) })
   }

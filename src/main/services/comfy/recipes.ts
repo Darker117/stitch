@@ -270,7 +270,7 @@ function samplingParams(f: Family, extra: ParamSpec[] = []): ParamSpec[] {
     adv({ key: 'sampler', label: 'Sampling method', type: 'select', default: f.sampler, options: SAMPLER_OPTIONS, group: 'sampling' }),
     adv({ key: 'scheduler', label: 'Schedule type', type: 'select', default: f.scheduler, options: f.flux2 ? [FLUX2_SCHEDULE, ...SCHEDULER_OPTIONS] : SCHEDULER_OPTIONS, group: 'sampling' }),
     adv({ key: 'steps', label: 'Sampling steps', type: 'int', default: f.steps, min: 1, max: f.maxSteps ?? 150, group: 'sampling' }),
-    ...(f.fixedCfg === undefined ? [adv({ key: 'cfg', label: 'CFG scale', type: 'number', default: f.cfg, min: 0, max: 30, step: 0.1, group: 'sampling', help: f.cfgHelp })] : []),
+    ...(f.fixedCfg === undefined ? [adv({ key: 'cfg', label: 'CFG scale', type: 'number', default: f.cfg, min: 1, max: 30, step: 0.1, group: 'sampling', help: f.cfgHelp })] : []),
     ...extra,
     adv({ key: 'seed', label: 'Seed', type: 'seed', default: -1, group: 'sampling' }),
     adv({ key: 'variationSeed', label: 'Variation seed', type: 'seed', default: -1, group: 'sampling', help: 'Blended into the seed’s noise for close variations (text to image).' }),
@@ -388,7 +388,8 @@ interface Start {
 }
 
 const batchOf = (p: Params): number => Math.max(1, Math.min(8, Math.round(num(p.batchSize, 1))))
-const cfgOf = (pipe: { p: Params; f: Family }): number => pipe.f.fixedCfg ?? num(pipe.p.cfg, pipe.f.cfg)
+// 0 (or less) = the family's default: a CFG of 0 ignores the prompt entirely, and older settings panels saved it.
+const cfgOf = (pipe: { p: Params; f: Family }): number => pipe.f.fixedCfg ?? (num(pipe.p.cfg, pipe.f.cfg) > 0 ? num(pipe.p.cfg, pipe.f.cfg) : pipe.f.cfg)
 
 /** A numeric size with the same area, for a size only ComfyUI knows exactly. */
 function approx(start: Pick<Start, 'size' | 'area'>, zoom = 1): { width: number; height: number } {

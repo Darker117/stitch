@@ -216,6 +216,11 @@ const FAMILY_HINTS: [RegExp, string][] = [
   [/illustrious|noob|pony|sdxl|(^|[^a-z])(il|xl)([^a-z]|$)/i, 'Illustrious']
 ]
 
+/** The base model a model file was made for: its Civitai metadata, else guessed from its name. */
+export function baseOfFile(name: string, meta?: { baseModel?: string }): string | undefined {
+  return meta?.baseModel ?? FAMILY_HINTS.find(([re]) => re.test(name))?.[1]
+}
+
 /** Look up what each LoRA was made for. */
 export async function loraInfo(loras: LoraRef[] | undefined): Promise<LoraInfo[]> {
   if (!loras?.length) return []
@@ -332,6 +337,11 @@ interface SceneOpts {
   formatted?: boolean
   /** Extra job params that ride along to the asset (e.g. the shot's dialogue lines). */
   meta?: Record<string, unknown>
+  /**
+   * When the chosen model paints from words only and can't take the characters' pictures: chain the image editor
+   * to put them in from their sheets (default). False = the caller does that itself (story stills).
+   */
+  facesPass?: boolean
 }
 
 /** An edit render with the settings chosen for image edits (Settings → Images → Image edits). */
@@ -352,6 +362,14 @@ export function sceneImageRequest(opts: SceneOpts): GenRequest {
   if (opts.loras?.length && recipe?.params.some((p) => p.type === 'loras')) req.params.loras = opts.loras
   if (opts.negative && recipe?.params.some((p) => p.key === 'negative') && !req.params.negative) req.params.negative = opts.negative
   if (opts.meta) req.params = { ...req.params, ...opts.meta }
+  // The chosen model can't take the characters' pictures (it paints from words): it paints the scene in its look,
+  // then the image editor puts them in from their sheets — never a picture of strangers in their place.
+  const pictured = opts.characters.filter((c) => characterRefs(c, 1).length)
+  if (opts.facesPass !== false && pictured.length && recipe && !takesImages(recipe) && !req.then) {
+    const editor = pickEditRecipe(useGen.getState().recipes)
+    const pass = editor ? facesPassRequest({ characters: pictured, edit: editor, aspect: opts.aspect ?? '16:9', angles: opts.angles, origin: opts.origin, projectId: opts.projectId, label: req.label, meta: opts.meta }) : undefined
+    if (pass) req = { ...req, characterIds: undefined, then: { request: pass, into: 'images', fallback: true } }
+  }
   return req
 }
 

@@ -10,7 +10,7 @@ import { create } from 'zustand'
 import type { FlowNeeds, FlowRequest } from '@shared/flows'
 import type { Asset, Character, CharacterFlow, CharacterVoice, FlowNode, GenJob, GenRequest, ID, ImageUse, RecipeInfo } from '@shared/types'
 import { errorText, invoke, parseJsonLoose } from '@/lib/api'
-import { loraInfo, paintedSheetRequest, paintsWithTags, pickEditRecipe, pickTextImageRecipe, sheetSlotRequest, slotsFor, takesImages, type SlotDef } from '@/lib/characters'
+import { loraInfo, paintedSheetRequest, paintsWithTags, pickEditRecipe, pickTextImageRecipe, sheetSlotRequest, slotsFor, takesImages, withEditSettings, type SlotDef } from '@/lib/characters'
 import { chosenRecipe, imageChoice, imageSettingsFor } from '@/lib/image-settings'
 import { isFlowCanceled, passthroughRun, startFlow, type FlowRun } from '@/lib/flows'
 import { buildPrompt, promptFormat, tagsFor } from '@/lib/prompt-format'
@@ -94,15 +94,17 @@ const FRAMING: Record<string, string> = {
   full: 'Full-body character design, standing, the whole outfit visible from head to shoes'
 }
 
-async function render(flowId: ID, node: FlowNode, recipe: RecipeInfo, params: Record<string, unknown>, count: number, label: string, sig: string, run: FlowRun): Promise<ID[]> {
+async function render(flowId: ID, node: FlowNode, recipe: RecipeInfo, params: Record<string, unknown>, count: number, label: string, sig: string, run: FlowRun, then?: GenRequest['then']): Promise<ID[]> {
   ensureAvailable(recipe)
+  const origin = { type: 'flow' as const, id: flowId, sub: node.id }
   const jobs: GenJob[] = await useGen.getState().submit(
     run.pin({
       recipeId: recipe.id,
       params,
       batch: Math.max(1, Math.min(4, count)),
       label,
-      origin: { type: 'flow', id: flowId, sub: node.id }
+      origin,
+      ...(then ? { then: { ...then, request: { ...then.request, origin } } } : {})
     })
   )
   const ids = jobs.map((j) => j.id)
@@ -112,7 +114,8 @@ async function render(flowId: ID, node: FlowNode, recipe: RecipeInfo, params: Re
 }
 
 async function collect(jobIds: ID[]): Promise<ID[]> {
-  const done = await Promise.all(jobIds.map((id) => waitForJob(id)))
+  // A render with a follow-up (the image editor matching a reference) is done when its last job is.
+  const done = await Promise.all(jobIds.map((id) => waitForChain(id)))
   const outputs = done.flatMap((j) => j.outputs)
   if (!outputs.length) {
     const err = done.find((j) => j.status === 'error')?.error
@@ -181,8 +184,29 @@ async function runPortrait(flowId: ID, node: FlowNode, inputs: Record<string, un
   if (!params.model && file) params.model = file
   if (fmt.negative && recipe.params.some((p) => p.key === 'negative')) params.negative = fmt.negative
   if (withRef) params.images = [ref]
+  // A reference photo and a model that paints from words: it paints the portrait in its look, then the image editor
+  // makes the person exactly the one in the photo (the photo was simply left out before).
+  let then: GenRequest['then']
+  if (ref && !withRef) {
+    const editor = planned(run.edit, takesImages)?.recipe ?? pickEditRecipe(recipes)
+    if (editor) {
+      const img = (n: number): string => (editor.id === 'flux2-klein' ? `image ${n}` : `<image${n}>`)
+      then = {
+        request: withEditSettings({
+          recipeId: editor.id,
+          params: {
+            prompt: `Make the person in ${img(1)} exactly the person in ${img(2)}: identical face, facial features, hair and skin tone. Keep ${img(1)}'s art style, pose, framing, clothes, background and light.`,
+            images: [ref],
+            sizeFrom: 'reference'
+          },
+          label: `${brief?.name || 'Character'} · Portrait`
+        }),
+        into: 'images'
+      }
+    }
+  }
   const use = recipe
-  const out = await run.step('images', () => render(flowId, node, use, params, Number(d.count ?? 4), `${brief?.name || 'Character'} · Portrait`, sig, run))
+  const out = await run.step('images', () => render(flowId, node, use, params, Number(d.count ?? 4), `${brief?.name || 'Character'} · Portrait`, sig, run, then))
   await keepResults(flowId, node, sig, out)
 }
 
