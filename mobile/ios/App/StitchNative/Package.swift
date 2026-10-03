@@ -19,6 +19,7 @@ let package = Package(
                 .linkedFramework("Metal"),
                 .linkedFramework("MetalKit"),
                 .linkedFramework("Accelerate"),
+                .linkedFramework("CoreML"),
                 .linkedFramework("Foundation"),
                 .linkedLibrary("c++")
             ]

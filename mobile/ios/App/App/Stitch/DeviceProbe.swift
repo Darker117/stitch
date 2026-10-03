@@ -91,7 +91,7 @@ enum DeviceProbe {
             "litertlm": [b("npu", false, android), b("gpu", false, android), b("cpu", false, android)],
             "sd-onnx": [b("npu", false, android), b("gpu", false, android), b("cpu", false, android)],
             "sd-cpp": [noNpu, b("gpu", llama, llama ? "Metal · \(gpu)" : soon), b("cpu", llama, llama ? nil : soon)],
-            "tts-onnx": [b("npu", false, soon), b("gpu", false, soon), b("cpu", false, soon)],
+            "tts-onnx": [b("npu", false, nil), b("gpu", false, nil), b("cpu", llama, llama ? "sherpa-onnx" : soon)],
             "tts-system": [b("npu", false, nil), b("gpu", false, nil), b("cpu", true, "iOS voices")]
         ]
         let backends: [String: Any] = [

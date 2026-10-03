@@ -4,7 +4,8 @@ import UniformTypeIdentifiers
 import Capacitor
 
 /// `StitchDevice`: on-device text (llama.cpp on Metal, for GGUF models), pictures (stable-diffusion.cpp on Metal, for
-/// .safetensors / .ckpt / .gguf checkpoints), voice (the iPhone's own voices) and model
+/// .safetensors / .ckpt / .gguf checkpoints), voice (the iPhone's own voices, and downloaded Kokoro / Piper … voices
+/// through sherpa-onnx) and model
 /// downloads / imports, plus the safe-area and keyboard insets and the back swipe. Contract: mobile/src/device/plugin.ts
 /// (Android: StitchDevicePlugin.kt). Formats the iPhone doesn't run (LiteRT-LM, ONNX, Snapdragon NPU builds) are
 /// reported unavailable in `info().runtimes`, so the web side only offers what works here.
@@ -25,6 +26,7 @@ public class StitchDevicePlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDe
     private let gguf = GgufEngine()
     private let sdcpp = SdCppEngine()
     private lazy var systemVoice = SystemVoice()
+    private let neuralVoice = NeuralVoice()
     private let io = DispatchQueue(label: "stitch.device.io", qos: .userInitiated, attributes: .concurrent)
     private let textWorker = SerialWorker("stitch.device.text")
     private let voiceWorker = SerialWorker("stitch.device.voice")
@@ -198,6 +200,7 @@ public class StitchDevicePlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDe
                 let dir = try self.store.dirFor(id).standardizedFileURL.path
                 if let p = self.gguf.loadedModelPath, p.hasPrefix(dir + "/") { self.textWorker.sync { self.gguf.unload() } }
                 if let p = self.sdcpp.loadedDir, p == dir || p.hasPrefix(dir + "/") { self.imageWorker.sync { self.sdcpp.unload() } }
+                if let p = self.neuralVoice.loadedDir, p == dir || p.hasPrefix(dir + "/") { self.voiceWorker.sync { self.neuralVoice.unload() } }
                 try self.store.delete(id)
                 call.resolve()
             } catch {
@@ -278,16 +281,20 @@ public class StitchDevicePlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDe
 
     @objc func speak(_ call: CAPPluginCall) {
         let format = call.string("format") ?? "tts-onnx"
-        guard format == "tts-system" else {
-            return call.fail(DeviceError.unsupported("This voice isn't in the iPhone build yet — the iPhone's own voices work, or use your PC's."))
+        guard format == "tts-system" || format == "tts-onnx" else {
+            return call.fail(DeviceError.unsupported("This voice runs in Stitch for Android only — the iPhone's own voices work, or use your PC's."))
         }
         guard let text = call.string("text") else { return call.fail(DeviceError.bad("text is required")) }
         let voice = call.string("voice")
         let speed = call.number("speed") ?? 1
+        let dir = call.string("dir") ?? ""
+        let config = call.object("config") ?? [:]
         voiceWorker.run(call) {
             let out = Paths.caches.appendingPathComponent("stitch-voice", isDirectory: true)
                 .appendingPathComponent("voice-\(Int(Date().timeIntervalSince1970 * 1000))-\(UUID().uuidString.prefix(8)).wav")
-            let (rate, seconds) = try self.systemVoice.speak(text, voice: voice, speed: speed, to: out)
+            let (rate, seconds) = try format == "tts-system"
+                ? self.systemVoice.speak(text, voice: voice, speed: speed, to: out)
+                : self.neuralVoice.speak(dir: dir, config: config, text: text, voice: voice, speed: speed, to: out)
             call.resolve(["path": out.path, "sampleRate": rate, "duration": seconds.rounded(to: 3), "backend": "cpu"])
         }
     }
@@ -321,6 +328,7 @@ public class StitchDevicePlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDe
         io.async {
             if task == nil || task == "text" { self.textWorker.sync { self.gguf.unload() } }
             if task == nil || task == "image" { self.imageWorker.sync { self.sdcpp.unload() } }
+            if task == nil || task == "voice" { self.voiceWorker.sync { self.neuralVoice.unload() } }
             call.resolve()
         }
     }

@@ -66,6 +66,19 @@ uint8_t * stitch_sd_generate(stitch_sd * s, const char * prompt, const char * ne
                              const float * lora_scales, int32_t lora_count, bool previews, stitch_sd_progress progress, stitch_sd_preview preview,
                              void * user, int32_t * out_width, int32_t * out_height, char * err, size_t err_len);
 
+// sherpa-onnx text-to-speech (Kokoro, Kitten, Matcha, VITS / Piper) — the Android app's VoiceEngine.kt, on the CPU.
+
+typedef struct stitch_tts stitch_tts;
+
+/** `config_json`: {"engine","model","voices","tokens","dataDir","lexicon","lang","vocoder","ruleFsts", "numThreads", "lengthScale",
+ *  "noiseScale","noiseScaleW","silenceScale"} with absolute paths ("" = unused). */
+stitch_tts * stitch_tts_create(const char * config_json, char * err, size_t err_len);
+void stitch_tts_free(stitch_tts * t);
+int32_t stitch_tts_sample_rate(stitch_tts * t);
+/** Mono samples in [-1, 1] (malloc'd, free with stitch_free). `lang` may be NULL. */
+float * stitch_tts_generate(stitch_tts * t, const char * text, int32_t sid, float speed, const char * lang, int32_t * out_count, int32_t * out_rate,
+                            char * err, size_t err_len);
+
 #ifdef __cplusplus
 }
 #endif

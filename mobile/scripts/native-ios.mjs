@@ -36,6 +36,11 @@ const LLAMA = { tag: m[1], commit: m[2] }
 const sm = /const SDCPP = \{ tag: '([^']+)', commit: '([0-9a-f]{40})' \}/.exec(pinSrc)
 if (!sm) throw new Error('Could not read the stable-diffusion.cpp pin from scripts/native.mjs')
 const SDCPP = { tag: sm[1], commit: sm[2] }
+// sherpa-onnx (the downloaded voices) at the Android app's version, with the ONNX Runtime its own iOS build uses
+// (sherpa-onnx's build-ios.sh, SHERPA_ONNX_ONNXRUNTIME_VERSION's default at that tag — check it when bumping).
+const SHERPA = /sherpaOnnxVersion\s*=\s*'([^']+)'/.exec(readFileSync(join(MOBILE, 'android', 'variables.gradle'), 'utf8'))?.[1]
+if (!SHERPA) throw new Error('Could not read sherpaOnnxVersion from android/variables.gradle')
+const ORT = '1.28.2'
 
 function run(cmd, args, opts = {}) {
   log(`$ ${cmd} ${args.join(' ')}`)
@@ -91,10 +96,13 @@ const want = {
   format: FORMAT,
   llama: LLAMA.commit,
   sdcpp: SDCPP.commit,
+  sherpa: SHERPA,
+  ort: ORT,
   sources: hashOf([
     join(NATIVE_SRC, 'CMakeLists.txt'),
     join(NATIVE_SRC, 'stitch_llama.cpp'),
     join(NATIVE_SRC, 'stitch_sd.cpp'),
+    join(NATIVE_SRC, 'stitch_tts.cpp'),
     join(NATIVE_SRC, 'stitch_native.h'),
     join(MOBILE, 'android', 'app', 'src', 'main', 'cpp', 'sd_vocab.cpp')
   ])
@@ -137,6 +145,68 @@ if (force || !have || JSON.stringify(have) !== JSON.stringify(want) || !existsSy
     log(`stable-diffusion.cpp ${SDCPP.tag} staged`)
   }
 
+  // sherpa-onnx + ONNX Runtime (a static xcframework), built with sherpa-onnx's own iOS toolchain like its build-ios.sh,
+  // for devices only. Kept between runs unless its version changes.
+  const sherpaSrc = join(OUT, 'src', 'sherpa-onnx')
+  const sherpaBuild = join(OUT, 'sherpa-build')
+  const ortXcf = join(OUT, 'ort', ORT, 'onnxruntime.xcframework')
+  const ortDevice = join(ortXcf, 'ios-arm64')
+  if (!existsSync(join(ortDevice, 'onnxruntime.framework', 'onnxruntime'))) {
+    const zip = await download(
+      `https://github.com/csukuangfj/onnxruntime-libs/releases/download/v${ORT}/onnxruntime-ios-static-xcframework-${ORT}.xcframework.zip`,
+      join(CACHE, `onnxruntime-ios-static-${ORT}.zip`)
+    )
+    rm(join(OUT, 'ort', ORT))
+    mkdirSync(join(OUT, 'ort', ORT), { recursive: true })
+    run('unzip', ['-q', zip, '-d', join(OUT, 'ort', ORT)])
+  }
+  if (force || have?.sherpa !== SHERPA || have?.ort !== ORT || !existsSync(join(sherpaBuild, 'lib', 'libsherpa-onnx-c-api.a'))) {
+    if (force || have?.sherpa !== SHERPA || !existsSync(join(sherpaSrc, 'CMakeLists.txt'))) {
+      const tgz = await download(`https://codeload.github.com/k2-fsa/sherpa-onnx/tar.gz/refs/tags/v${SHERPA}`, join(CACHE, `sherpa-onnx-${SHERPA}.tar.gz`))
+      const work = join(OUT, 'src', 'work')
+      rm(work)
+      mkdirSync(work, { recursive: true })
+      run('tar', ['-xzf', tgz, '-C', work])
+      const top = readdirSync(work).find((d) => d.startsWith('sherpa-onnx'))
+      if (!top) throw new Error('sherpa-onnx archive has no top folder')
+      rm(sherpaSrc)
+      renameSync(join(work, top), sherpaSrc)
+      rm(work)
+      log(`sherpa-onnx ${SHERPA} staged`)
+    }
+    rm(sherpaBuild)
+    const env = {
+      ...process.env,
+      SHERPA_ONNXRUNTIME_LIB_DIR: ortDevice,
+      SHERPA_ONNXRUNTIME_INCLUDE_DIR: join(ortDevice, 'onnxruntime.framework', 'Headers')
+    }
+    run('cmake', [
+      '-S', sherpaSrc,
+      '-B', sherpaBuild,
+      `-DCMAKE_TOOLCHAIN_FILE=${join(sherpaSrc, 'toolchains', 'ios.toolchain.cmake')}`,
+      '-DPLATFORM=OS64',
+      '-DENABLE_BITCODE=0',
+      '-DENABLE_ARC=1',
+      '-DENABLE_VISIBILITY=0',
+      '-DDEPLOYMENT_TARGET=16.0',
+      '-DCMAKE_BUILD_TYPE=Release',
+      '-DBUILD_SHARED_LIBS=OFF',
+      '-DBUILD_PIPER_PHONMIZE_EXE=OFF',
+      '-DBUILD_PIPER_PHONMIZE_TESTS=OFF',
+      '-DBUILD_ESPEAK_NG_EXE=OFF',
+      '-DBUILD_ESPEAK_NG_TESTS=OFF',
+      '-DSHERPA_ONNX_ENABLE_PYTHON=OFF',
+      '-DSHERPA_ONNX_ENABLE_BINARY=OFF',
+      '-DSHERPA_ONNX_ENABLE_TESTS=OFF',
+      '-DSHERPA_ONNX_ENABLE_CHECK=OFF',
+      '-DSHERPA_ONNX_ENABLE_PORTAUDIO=OFF',
+      '-DSHERPA_ONNX_ENABLE_JNI=OFF',
+      '-DSHERPA_ONNX_ENABLE_C_API=ON',
+      '-DSHERPA_ONNX_ENABLE_WEBSOCKET=OFF'
+    ], { env })
+    run('cmake', ['--build', sherpaBuild, '-j', String(Math.max(2, cpus().length))], { env })
+  }
+
   // 2. Configure + build for arm64 iOS devices.
   const build = join(OUT, 'build')
   rm(build)
@@ -150,12 +220,13 @@ if (force || !have || JSON.stringify(have) !== JSON.stringify(want) || !existsSy
     '-DCMAKE_OSX_DEPLOYMENT_TARGET=16.0',
     '-DCMAKE_BUILD_TYPE=Release',
     `-DSTITCH_LLAMA_DIR=${src}`,
-    `-DSTITCH_SDCPP_DIR=${sd}`
+    `-DSTITCH_SDCPP_DIR=${sd}`,
+    `-DSTITCH_SHERPA_DIR=${sherpaSrc}`
   ])
   run('cmake', ['--build', build, '--config', 'Release', '-j', String(Math.max(2, cpus().length))])
 
   // 3. One static library + its header and module map → an XCFramework.
-  const libs = libraries(build)
+  const libs = [...libraries(build), ...libraries(join(sherpaBuild, 'lib')), join(ortDevice, 'onnxruntime.framework', 'onnxruntime')]
   if (!libs.some((l) => l.endsWith('libstitch_native.a'))) throw new Error('libstitch_native.a was not built')
   log(`merging ${libs.length} libraries: ${libs.map((l) => l.split('/').pop()).join(', ')}`)
   const merged = join(OUT, 'libStitchNative.a')

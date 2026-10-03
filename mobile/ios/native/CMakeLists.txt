@@ -12,6 +12,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(STITCH_LLAMA_DIR "" CACHE PATH "llama.cpp sources (mobile/ios/.native/src/llama.cpp)")
 set(STITCH_SDCPP_DIR "" CACHE PATH "stable-diffusion.cpp sources (mobile/ios/.native/src/stable-diffusion.cpp)")
+set(STITCH_SHERPA_DIR "" CACHE PATH "sherpa-onnx sources (its c-api header; the library is built separately by native-ios.mjs)")
 if (NOT EXISTS "${STITCH_LLAMA_DIR}/CMakeLists.txt" OR NOT EXISTS "${STITCH_SDCPP_DIR}/include/stable-diffusion.h")
     message(FATAL_ERROR "The native runtimes aren't staged: run `node scripts/native-ios.mjs` in mobile/.")
 endif()
@@ -68,6 +69,6 @@ target_include_directories(stable-diffusion
     PRIVATE ${SD}/src/core ${SD}/src/tokenizers/vocab ${STITCH_LLAMA_DIR}/ggml/src)
 target_link_libraries(stable-diffusion PUBLIC ggml ggml-base PRIVATE onig sd-utf8proc)
 
-add_library(stitch_native STATIC stitch_llama.cpp stitch_sd.cpp)
-target_include_directories(stitch_native PRIVATE ${STITCH_LLAMA_DIR}/common ${STITCH_LLAMA_DIR}/include ${STITCH_LLAMA_DIR}/ggml/include ${STITCH_LLAMA_DIR}/vendor ${SD}/include)
+add_library(stitch_native STATIC stitch_llama.cpp stitch_sd.cpp stitch_tts.cpp)
+target_include_directories(stitch_native PRIVATE ${STITCH_LLAMA_DIR}/common ${STITCH_LLAMA_DIR}/include ${STITCH_LLAMA_DIR}/ggml/include ${STITCH_LLAMA_DIR}/vendor ${SD}/include ${STITCH_SHERPA_DIR})
 target_link_libraries(stitch_native PRIVATE llama llama-common stable-diffusion ggml ggml-base)
