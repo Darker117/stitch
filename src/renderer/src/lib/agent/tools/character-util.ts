@@ -3,7 +3,7 @@
 // for sheets (an edit model, or any model that paints each panel for the image editor to match), and a designed voice sample — each inside the tool's automation plan (`lib/flows.ts`), renders pinned
 // to the ComfyUI the plan picked.
 import type { FlowNeeds } from '@shared/flows'
-import type { Asset, Character, GenJob, GenRequest, ID, RecipeInfo, SheetSlot } from '@shared/types'
+import type { Asset, Character, GenJob, GenRequest, ID, ImageChoice, RecipeInfo, SheetSlot } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { paintedSheetRequest, pickEditRecipe, pickTextImageRecipe, sheetSlotRequest, slotsFor, takesImages, withChoice, withEditSettings } from '@/lib/characters'
 import type { FlowRun } from '@/lib/flows'
@@ -16,6 +16,7 @@ import { useGen, waitForChain, waitForJob } from '@/stores/gen'
 import { useSettings } from '@/stores/settings'
 import { painterNeeds, painterProblem, sheetLookTags, sheetPainter } from '@/features/characters/sheet'
 import { completeJson } from '@/features/stories/engine/llm'
+import { imageOf } from '@/features/studio/director/production'
 
 export async function ensureCharacterData(): Promise<void> {
   await Promise.all((['characters', 'assets', 'adventures', 'scenarios', 'connectors'] as const).map((n) => loadCollection(n).catch(() => {})))
@@ -33,17 +34,43 @@ export function renderReady(): { portrait: boolean; sheet: boolean } {
 }
 
 /** Why a portrait / the sheet can't start for this character (checked before any planning), or undefined. */
-export function cantRender(c: Character, what: 'portrait' | 'sheet'): string | undefined {
+export function cantRender(c: Character, what: 'portrait' | 'sheet', director?: DirectorWorkflow): string | undefined {
   if (what === 'portrait') {
     if (!c.appearance.trim() && !c.description.trim()) return `Describe how ${c.name} looks first (update_character appearance).`
     if (!pickTextImageRecipe()) return 'No image model is available. Start ComfyUI and check Models.'
     return undefined
   }
   if (!c.referenceAssetId && !c.sheet.front) return `${c.name} has no reference picture yet — make a portrait first (generate_character_portrait) or give a reference image.`
-  const paint = sheetPainter(chosenRecipe('sheets'))
+  const paint = director ? undefined : sheetPainter(chosenRecipe('sheets'))
   if (paint) return painterProblem(paint)
   if (!pickEditRecipe()) return 'Character sheets need Qwen Image 2.1 Edit or Flux 2 Klein. Start ComfyUI and check that the model is installed.'
   return undefined
+}
+
+/**
+ * The Director's workflow for a chat with the Director agent: its image model (the chat's production's own, else
+ * Settings → Images → Director) paints the portrait, then the image editor makes every panel of the sheet from it —
+ * never the sheets' own painting model. Undefined in any other chat.
+ */
+export interface DirectorWorkflow {
+  /** The painting model and its settings; unset = Automatic (the plan's pick for the look). */
+  choice?: ImageChoice
+}
+
+export function directorWorkflow(ctx: { chatId?: ID; agentId?: ID }): DirectorWorkflow | undefined {
+  const chat = ctx.chatId ? db.get('chats', ctx.chatId) : undefined
+  if (ctx.agentId !== 'director' && chat?.agent?.agentId !== 'director') return undefined
+  const p = chat?.productionId ? db.get('productions', chat.productionId) : undefined
+  const choice = p ? imageOf(p) : imageChoice('director')
+  return { choice: choice?.recipeId ? choice : undefined }
+}
+
+/** The ComfyUI to unload before the image editor works on a picture a job just painted (unless the editor painted it). */
+export async function painterToFree(jobId: ID, run: FlowRun): Promise<ID | undefined> {
+  const job = await waitForJob(jobId)
+  const editor = recipeById(run.edit?.recipeId)
+  const edit = editor?.available && takesImages(editor) ? editor : pickEditRecipe()
+  return job.connectorId && edit && job.recipeId !== edit.id ? job.connectorId : undefined
 }
 
 /** The sheets' painting model and its file, when Settings → Images → Character sheets is one that paints from words. */
@@ -54,12 +81,13 @@ function sheetPaint(): { paint?: RecipeInfo; model?: string } {
 }
 
 /** What a character's renders need from the flow planner (the chat's text model is added by `toolFlow`). */
-export function characterNeeds(c: Character, want: { portrait?: boolean; sheet?: boolean; voice?: boolean; count?: number; style?: string }): FlowNeeds {
+export function characterNeeds(c: Character, want: { portrait?: boolean; sheet?: boolean; voice?: boolean; count?: number; style?: string }, director?: DirectorWorkflow): FlowNeeds {
   const intent = [c.appearance || c.description || c.name, want.style].filter(Boolean).join('. ')
   const needs: FlowNeeds = {}
-  if (want.portrait) needs.image = { intent, count: want.count ?? 1 }
+  const own = director?.choice?.recipeId ? { recipeId: director.choice.recipeId, ...(typeof director.choice.params?.model === 'string' ? { model: director.choice.params.model } : {}) } : {}
+  if (want.portrait) needs.image = { intent, count: want.count ?? 1, ...own }
   if (want.sheet) {
-    const { paint, model } = sheetPaint()
+    const { paint, model } = director ? { paint: undefined, model: undefined } : sheetPaint()
     const n = slotsFor(c.sheetDetail).length
     // A painting model for sheets paints each panel and the image editor matches it (a portrait keeps the image need).
     if (paint) needs.image ??= painterNeeds(c, paint, model, n).image
@@ -78,14 +106,17 @@ const ensureAvailable = (r: RecipeInfo): void => {
  * image model reads (Danbooru tags for anime checkpoints, prose for the rest). The plan's image pick, else the usual
  * order. The images phase stays taken until the first portrait is in.
  */
-export async function portraitJobs(c: Character, run: FlowRun, opts: { style?: string; extra?: string; count?: number; llm?: LlmChoice }): Promise<GenJob[]> {
+/** `choice`: a model picked for this kind of picture (the Director's, Settings → Images) — used with all its settings. */
+export async function portraitJobs(c: Character, run: FlowRun, opts: { style?: string; extra?: string; count?: number; llm?: LlmChoice; choice?: ImageChoice }): Promise<GenJob[]> {
   const look = c.appearance.trim() || c.description.trim()
   if (!look) throw new Error(`Describe how ${c.name} looks first (appearance).`)
+  const mine = recipeById(opts.choice?.recipeId)
+  const own = fromText(mine) && mine.available ? mine : undefined
   const planned = recipeById(run.image?.recipeId)
-  const recipe = fromText(planned) && planned.available ? planned : pickTextImageRecipe()
+  const recipe = own ?? (fromText(planned) && planned.available ? planned : pickTextImageRecipe())
   if (!recipe) throw new Error('No image model is available. Start ComfyUI and check Models.')
   ensureAvailable(recipe)
-  const file = recipe.id === planned?.id ? run.image?.model : undefined
+  const file = own ? (typeof opts.choice?.params?.model === 'string' ? opts.choice.params.model : undefined) : recipe.id === planned?.id ? run.image?.model : undefined
   const fmt = promptFormat(recipe.id, file)
   const tagged = fmt.format === 'danbooru' || fmt.format === 'pony' || fmt.format === 'anima'
   const extra = [opts.extra?.trim()].filter(Boolean).join(', ') || undefined
@@ -111,12 +142,10 @@ export async function portraitJobs(c: Character, run: FlowRun, opts: { style?: s
   if (file) params.model = file
   if (fmt.negative && recipe.params.some((p) => p.key === 'negative')) params.negative = fmt.negative
   const count = Math.max(1, Math.min(4, Math.round(opts.count ?? 1)))
+  const req: GenRequest = { recipeId: recipe.id, params, batch: count, label: `${c.name} · Portrait`, origin: { type: 'character', id: c.id }, characterIds: [c.id], projectId: c.projectId }
   return run.hold(
     'images',
-    () =>
-      useGen.getState().submit(
-        run.pin({ recipeId: recipe.id, params, batch: count, label: `${c.name} · Portrait`, origin: { type: 'character', id: c.id }, characterIds: [c.id], projectId: c.projectId })
-      ),
+    async () => useGen.getState().submit(run.pin(own && opts.choice ? await withChoice(req, opts.choice) : req)),
     (jobs) => (jobs[0] ? waitForJob(jobs[0].id) : undefined)
   )
 }
@@ -134,11 +163,16 @@ export async function outputOf(jobId: ID): Promise<ID> {
  * that paints from words paints it and the image editor makes it the character. Else the plan's edit model (Qwen Edit
  * / Klein). Each panel lands in its sheet slot as it finishes (main's `character` hook).
  */
-export async function sheetJobs(c: Character, run: FlowRun, only?: SheetSlot[]): Promise<GenJob[]> {
+/**
+ * The character sheet's panels. `editor`: always the image editor making each panel from the reference picture (the
+ * Director: paint the portrait → unload → edit), whatever Settings → Images → Sheets says; `free`: the ComfyUI that
+ * painted that picture, whose models are unloaded before the editor runs.
+ */
+export async function sheetJobs(c: Character, run: FlowRun, only?: SheetSlot[], opts: { editor?: boolean; free?: ID } = {}): Promise<GenJob[]> {
   if (!c.referenceAssetId && !c.sheet.front) throw new Error(`${c.name} has no reference picture yet — make a portrait first (generate_character_portrait) or give a reference image.`)
   const choice = imageChoice('sheets')
-  const mine = chosenRecipe('sheets')
-  const { paint, model } = sheetPaint()
+  const mine = opts.editor ? undefined : chosenRecipe('sheets')
+  const { paint, model } = opts.editor ? { paint: undefined, model: undefined } : sheetPaint()
   if (paint) {
     const problem = painterProblem(paint)
     if (problem) throw new Error(problem)
@@ -150,8 +184,10 @@ export async function sheetJobs(c: Character, run: FlowRun, only?: SheetSlot[]):
   const slots = slotsFor(c.sheetDetail).filter((s) => !only?.length || only.includes(s.slot))
   if (!slots.length) throw new Error(`None of those panels are on a ${c.sheetDetail} sheet.`)
   const tags = paint ? await sheetLookTags(c, paint, model, run) : undefined
-  const panel = (s: (typeof slots)[number]): Promise<GenRequest> =>
-    paint ? withChoice(paintedSheetRequest(c, s, paint, recipe, { model, tags }), choice) : withChoice(withEditSettings(sheetSlotRequest(c, s, recipe)), choice)
+  const panel = async (s: (typeof slots)[number]): Promise<GenRequest> => {
+    const req = paint ? await withChoice(paintedSheetRequest(c, s, paint, recipe, { model, tags }), choice) : opts.editor ? withEditSettings(sheetSlotRequest(c, s, recipe)) : await withChoice(withEditSettings(sheetSlotRequest(c, s, recipe)), choice)
+    return opts.free ? { ...req, free: opts.free } : req
+  }
   // Taking turns with the text model on one GPU: the images' turn lasts until the sheet is in.
   return run.hold(
     'images',

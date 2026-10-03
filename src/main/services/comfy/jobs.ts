@@ -312,6 +312,39 @@ function releaseUploads(jobId: string): void {
   }
 }
 
+// ─── Making room for the next model ─────────────────────────────────────────
+// A render that edits what another model painted (`GenRequest.free`, a follow-up with `free`) first has the painter's
+// ComfyUI unload its models: the job waits here until that ComfyUI took the request (between prompts, it frees VRAM
+// before running the next one). Models stay in that ComfyUI's RAM cache (no `free_memory`), so painting again is quick.
+
+/** Jobs held until a ComfyUI has unloaded its models. */
+const unloading = new Set<string>()
+/** One unload per ComfyUI at a time; jobs asking meanwhile wait for the same one. */
+const unloads = new Map<string, Promise<void>>()
+
+function unloadModels(connectorId: string): Promise<void> {
+  const busy = unloads.get(connectorId)
+  if (busy) return busy
+  const run = (async () => {
+    const inst = getInstances().find((i) => i.connector.id === connectorId)
+    if (!inst?.online) return
+    try {
+      await fetch(`${inst.connector.url.replace(/\/+$/, '')}/free`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ unload_models: true }),
+        signal: AbortSignal.timeout(10_000)
+      })
+      // ComfyUI acts on it between prompts: a moment for it to happen before the next prompt arrives.
+      await new Promise((r) => setTimeout(r, 1200))
+    } catch (err) {
+      console.warn('[comfy] could not unload models before the next render', err)
+    }
+  })().finally(() => unloads.delete(connectorId))
+  unloads.set(connectorId, run)
+  return run
+}
+
 function fallBack(job: GenJob): void {
   const first = jobs.get(job.prev!)
   if (!first?.then?.fallback || !first.outputs.length) return
@@ -327,7 +360,9 @@ function followUp(job: GenJob, assets: Asset[]): GenJob | undefined {
   const params = { ...f.request.params }
   if (f.into === 'images') params.images = [pic.id, ...(Array.isArray(params.images) ? params.images : [])]
   else params[f.into] = pic.id
-  const [next] = submit({ ...f.request, params })
+  // Another model takes over: the first one leaves the GPU first.
+  const free = f.free && job.connectorId && f.request.recipeId !== job.recipeId ? job.connectorId : f.request.free
+  const [next] = submit({ ...f.request, params, ...(free ? { free } : {}) })
   if (next) update(next.id, { prev: job.id }, true)
   return next
 }
@@ -365,6 +400,13 @@ export function submit(req: GenRequest): GenJob[] {
     }
     publish(job, true)
     created.push(job)
+  }
+  if (req.free) {
+    for (const j of created) unloading.add(j.id)
+    void unloadModels(req.free).finally(() => {
+      for (const j of created) unloading.delete(j.id)
+      pump()
+    })
   }
   pump()
   return created
@@ -435,7 +477,7 @@ export function pump(): void {
   try {
     // Jobs being handed to a ComfyUI right now (uploading inputs, no prompt id yet) are in `inflight`: never twice.
     const handing = new Set([...inflight.values()].flatMap((s) => [...s]))
-    const queued = [...jobs.values()].filter((j) => j.status === 'queued' && !j.promptId && !handing.has(j.id)).sort((a, b) => a.createdAt - b.createdAt)
+    const queued = [...jobs.values()].filter((j) => j.status === 'queued' && !j.promptId && !handing.has(j.id) && !unloading.has(j.id)).sort((a, b) => a.createdAt - b.createdAt)
     for (const job of queued) {
       // Instances that lack the recipe's models only get the job when none has them — then ComfyUI's own
       // error explains what's missing. A linked PC's ComfyUI never does: the job waits and says which files

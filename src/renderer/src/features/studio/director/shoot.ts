@@ -2,8 +2,10 @@
 // - keyframe: the image editor paints the first frame from the references — each character's sheet view that matches
 //   how they face the camera, the scene's location view that fits the camera, props, the style frame — with the
 //   framing, poses and light of the shot; the clip renders on it (a chained render: `then` into `firstFrame`, so the
-//   queue finishes it with the Studio closed). A production painting model paints the frame instead and the editor
-//   repaints the characters from their sheets (faces pass).
+//   queue finishes it with the Studio closed). A painting model (the production's, Settings → Images → Director)
+//   paints the frame instead; it unloads and the image editor (Qwen Image 2.1 Edit unless Settings says otherwise)
+//   makes it on-model — the characters from their sheets, the place from its location sheet, the props from theirs.
+//   Each model leaves the GPU before the next one in the chain loads (`GenFollowUp.free`).
 // - reference: the sheets go straight into a reference-to-video model as <Picture n> (and the voices as <Audio n>),
 //   on the keyframe when there is one.
 // - continue: starts on the last frame of the shot before (one continuous take).
@@ -163,15 +165,16 @@ export async function keyframeRequest(p: Production, shot: Shot, at: number, run
   req = { ...req, label, characterIds: refs.characters.map((c) => c.id) }
   // The production's own painting model: every setting chosen for it (sampling, hires fix, LoRAs…).
   if (painter && img) req = await withChoice(req, img)
-  // The editor repaints everyone from their sheets, keeping the painting's composition and look.
-  const pass = editor && refs.characters.length ? facesPassRequest({ characters: refs.characters, edit: editor, aspect: p.aspect, angles: refs.angles, origin, meta, label }) : undefined
-  if (pass) req = { ...req, then: { request: pass, into: 'images', fallback: true } }
+  // Then the image editor makes it on-model, keeping the painting's composition and look: everyone from their sheets,
+  // the place from its location sheet, the props from theirs. The painter leaves the GPU before the editor loads.
+  const pass = editor ? facesPassRequest({ characters: refs.characters, edit: editor, aspect: p.aspect, angles: refs.angles, place: refs.place, things: refs.things, origin, meta, label }) : undefined
+  if (pass) req = { ...req, then: { request: pass, into: 'images', fallback: true, free: true } }
   return req
 }
 
-/** Put `next` at the end of a request's chain of follow-ups. */
+/** Put `next` at the end of a request's chain of follow-ups (the image models leave the GPU before the video model loads). */
 function chainTo(req: GenRequest, next: GenRequest, into: 'firstFrame'): GenRequest {
-  if (!req.then) return { ...req, then: { request: next, into } }
+  if (!req.then) return { ...req, then: { request: next, into, free: true } }
   return { ...req, then: { ...req.then, request: chainTo(req.then.request, next, into) } }
 }
 

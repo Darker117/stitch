@@ -526,6 +526,8 @@ export interface GenFollowUp {
   into: 'images' | 'initImage' | 'firstFrame'
   /** When the follow-up fails, this job's own result goes to the origin instead (a still keeps its draft). */
   fallback?: boolean
+  /** Unload the first render's models from its ComfyUI before this one runs (paint → unload → the image editor loads). */
+  free?: boolean
 }
 
 export interface GenRequest {
@@ -543,6 +545,11 @@ export interface GenRequest {
   here?: boolean
   /** Run this next, on this render's picture (see `GenFollowUp`). */
   then?: GenFollowUp
+  /**
+   * Unload this ComfyUI's models before the job runs — the one that painted the picture it edits — so the image
+   * editor loads on a free GPU (paint → unload → edit). The job waits in the queue until that ComfyUI let go.
+   */
+  free?: ID
 }
 
 // ─── Characters (Charlock) ───────────────────────────────────────────────────

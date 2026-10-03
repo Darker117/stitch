@@ -479,6 +479,10 @@ export function facesPassRequest(opts: {
   doing?: Record<ID, string>
   /** Others in the shot without a picture: they stay as painted (and count toward how many people are there). */
   others?: { name: string; where?: string }[]
+  /** The place's sheet view: the setting is made exactly that place (the Director's keyframes keep their location). */
+  place?: ID
+  /** Things on their sheets (props, vehicles): each made exactly the one in its picture. */
+  things?: { name: string; ref: ID }[]
   origin?: GenRequest['origin']
   projectId?: ID
   loras?: LoraRef[]
@@ -491,8 +495,10 @@ export function facesPassRequest(opts: {
   const cap = edit.params.find((p) => p.key === 'images')?.maxItems ?? (klein ? 4 : 6)
   const label = (n: number): string => (klein ? `image ${n}` : `<image${n}>`)
   const people = opts.characters.filter((c) => characterRefs(c, 1).length).slice(0, Math.max(1, cap - 1))
-  if (!people.length) return undefined
-  const each = Math.max(1, Math.min(2, Math.floor((cap - 1) / people.length)))
+  // The place and the things take a picture each after the people's (one per person kept back for them).
+  const extras = (opts.place ? 1 : 0) + (opts.things?.length ?? 0)
+  if (!people.length && !extras) return undefined
+  const each = people.length ? Math.max(1, Math.min(2, Math.floor((cap - 1 - Math.min(extras, cap - 1 - people.length)) / people.length))) : 0
   const images: ID[] = []
   const names: string[] = []
   for (const c of people) {
@@ -505,14 +511,30 @@ export function facesPassRequest(opts: {
     const how = [opts.where?.[c.id], opts.doing?.[c.id]].filter(Boolean).join(', ')
     names.push(`${c.name}${how ? `, ${how}` : ''} — looks exactly like ${refs.map((_, i) => label(first + i)).join(' and ')}`)
   }
-  if (!images.length) return undefined
   for (const o of opts.others ?? []) names.push(`${o.name}${o.where ? `, ${o.where}` : ''} — as painted`)
+  // The place and the things, while there's room for their pictures.
+  let place = ''
+  if (opts.place && images.length < cap - 1 && !images.includes(opts.place)) {
+    images.push(opts.place)
+    place = ` The setting is exactly the place in ${label(images.length + 1)} — the same architecture, layout, materials, colours and landmarks — seen from ${label(1)}'s camera; nobody from ${label(images.length + 1)} joins the picture.`
+  }
+  const things: string[] = []
+  for (const t of opts.things ?? []) {
+    if (images.length >= cap - 1 || images.includes(t.ref)) continue
+    images.push(t.ref)
+    things.push(`the ${t.name} is exactly the one in ${label(images.length + 1)} (the same shape, materials, colours and markings)`)
+  }
+  if (!images.length) return undefined
   // Painting models often blend two people into one (or add strangers): say how many belong in the frame and who.
   const n = names.length
   const count = n === 1 ? 'exactly one person' : `exactly ${['', '', 'two', 'three', 'four', 'five', 'six'][n] ?? n} people`
   // The references give looks only: their poses (a sheet stands straight) must not replace the painting's.
   const poses = `Keep every person's pose exactly as painted in ${label(1)} — the same posture, body position, limbs, hands, head turn and gaze, and anything they hold${opts.doing && Object.keys(opts.doing).length ? ' (as described above)' : ''}; take only looks from the reference pictures, never their pose or background.`
-  const prompt = `Redraw ${label(1)} as the same picture — keep its art style, setting, background, lighting, colours and camera — with ${count} in the foreground: ${names.join('; ')}. Give each of them the face, hair, skin tone, build and outfit of their reference, drawn in the art style of ${label(1)}. ${poses} Anyone else in the foreground of ${label(1)} becomes one of them or is removed; people far in the background stay. Change nothing else and add no text.`
+  const keep = place ? 'its art style, composition, lighting, colours and camera' : 'its art style, setting, background, lighting, colours and camera'
+  const thingsLine = things.length ? ` In it, ${things.join('; ')}.` : ''
+  const prompt = n
+    ? `Redraw ${label(1)} as the same picture — keep ${keep} — with ${count} in the foreground: ${names.join('; ')}. Give each of them the face, hair, skin tone, build and outfit of their reference, drawn in the art style of ${label(1)}. ${poses}${place}${thingsLine} Anyone else in the foreground of ${label(1)} becomes one of them or is removed; people far in the background stay. Change nothing else and add no text.`
+    : `Redraw ${label(1)} as the same picture — keep ${keep}, and everyone in it exactly as painted.${place}${thingsLine} Draw it all in the art style of ${label(1)}. Change nothing else and add no text.`
   const params: Record<string, unknown> = { prompt, images, aspect: opts.aspect, quality: '1', storyStage: 'faces', ...(opts.meta ?? {}) }
   if (edit.params.some((p) => p.key === 'sizeFrom')) params.sizeFrom = 'reference'
   if (opts.loras?.length && edit.params.some((p) => p.type === 'loras')) params.loras = opts.loras

@@ -13,7 +13,7 @@ import { storyOriginLabel } from '@/features/stories/engine/story-characters'
 import { navigateApp } from '../app-nav'
 import { asset, assetInfo, bool, confirmed, fail, findCharacter, followJobs, list, num, ok, renderResult, shouldWait, str, toolFlow, WAIT_PARAM } from '../helpers'
 import type { AppTool, AppToolContext } from '../types'
-import { cantRender, characterNeeds, designVoice, ensureCharacterData, outputOf, portraitJobs, renderReady, sheetJobs, voiceKind } from './character-util'
+import { cantRender, characterNeeds, designVoice, directorWorkflow, ensureCharacterData, outputOf, painterToFree, portraitJobs, renderReady, sheetJobs, voiceKind } from './character-util'
 import { clipText } from './story-util'
 
 const SLOT_IDS = SHEET_SLOTS.map((s) => s.slot)
@@ -145,19 +145,23 @@ async function make(c: Character, want: Want, ctx: AppToolContext, made: Made, o
     ctx.onJobs?.([...made.jobIds])
     onStart()
   }
-  const run = await toolFlow(ctx, characterNeeds(c, want), [c.appearance || c.description || c.name, want.style].filter(Boolean).join('. '), 'Character')
+  // In a Director chat: the Director's model paints the portrait, it unloads, the image editor makes the sheet.
+  const director = directorWorkflow(ctx)
+  const run = await toolFlow(ctx, characterNeeds(c, want, director), [c.appearance || c.description || c.name, want.style].filter(Boolean).join('. '), 'Character')
   try {
     const look = async (): Promise<void> => {
+      let free: ID | undefined
       if (want.portrait) {
-        const jobs = await portraitJobs(c, run, { style: want.style, llm: ctx.llm })
+        const jobs = await portraitJobs(c, run, { style: want.style, llm: ctx.llm, choice: director?.choice })
         if (!jobs[0]) throw new Error('The portrait wasn’t queued')
         track(jobs)
         const id = await outputOf(jobs[0].id)
+        if (director) free = await painterToFree(jobs[0].id, run)
         await db.update('characters', c.id, (cur) => ({ ...cur, referenceAssetId: id, updatedAt: Date.now() }))
         made.portrait = id
       }
       if (want.sheet) {
-        const jobs = await sheetJobs(db.get('characters', c.id) ?? c, run)
+        const jobs = await sheetJobs(db.get('characters', c.id) ?? c, run, undefined, { editor: !!director, free })
         made.sheetJobs = jobs.map((j) => j.id)
         track(jobs)
       }
@@ -349,11 +353,12 @@ const updateCharacter: AppTool = {
     const cur = db.get('characters', c.id) ?? { ...c, ...patch }
     if (!rerender) return ok({ character: summary(cur, !!ctx.voice), changed: Object.keys(patch) })
     if (asksFirst(ctx, args)) return ok({ character: summary(cur, true), changed: Object.keys(patch), note: 'This chat asks before generating — ask the user, then call generate_character_sheet.' })
-    const why = cantRender(cur, 'sheet')
+    const director = directorWorkflow(ctx)
+    const why = cantRender(cur, 'sheet', director)
     if (why) return fail(`Saved the changes, but the sheet can’t render: ${why}`)
-    const run = await toolFlow(ctx, characterNeeds(cur, { sheet: true }), cur.appearance || cur.name, 'Character sheet')
+    const run = await toolFlow(ctx, characterNeeds(cur, { sheet: true }, director), cur.appearance || cur.name, 'Character sheet')
     try {
-      const jobs = await sheetJobs(cur, run)
+      const jobs = await sheetJobs(cur, run, undefined, { editor: !!director })
       ctx.onJobs?.(jobs.map((j) => j.id))
       return ok({ character: summary(cur, true), changed: Object.keys(patch), sheet: `${jobs.length} panels rendering` }, { jobIds: jobs.map((j) => j.id) })
     } catch (err) {
@@ -395,10 +400,11 @@ const generatePortrait: AppTool = {
     const style = str(args.style).trim() || undefined
     const why = cantRender(c, 'portrait')
     if (why) return fail(why)
-    const run = await toolFlow(ctx, characterNeeds(c, { portrait: true, sheet: thenSheet, count, style }), [c.appearance || c.name, style].filter(Boolean).join('. '), 'Portrait')
+    const director = directorWorkflow(ctx)
+    const run = await toolFlow(ctx, characterNeeds(c, { portrait: true, sheet: thenSheet, count, style }, director), [c.appearance || c.name, style].filter(Boolean).join('. '), 'Portrait')
     let jobs: GenJob[]
     try {
-      jobs = await portraitJobs(c, run, { style, extra: str(args.extra), count, llm: ctx.llm })
+      jobs = await portraitJobs(c, run, { style, extra: str(args.extra), count, llm: ctx.llm, choice: director?.choice })
     } catch (err) {
       run.done()
       return fail(errorText(err))
@@ -410,7 +416,8 @@ const generatePortrait: AppTool = {
         if (!setRef) return { sheet: [] }
         await db.update('characters', c.id, (cur) => ({ ...cur, referenceAssetId: first, updatedAt: Date.now() }))
         if (!thenSheet) return { sheet: [] }
-        const sheet = await sheetJobs(db.get('characters', c.id) ?? c, run)
+        const free = director ? await painterToFree(jobs[0].id, run) : undefined
+        const sheet = await sheetJobs(db.get('characters', c.id) ?? c, run, undefined, { editor: !!director, free })
         return { sheet: sheet.map((j) => j.id) }
       } catch (err) {
         return { sheet: [], error: errorText(err) }
@@ -459,11 +466,12 @@ const generateSheet: AppTool = {
     const asked = list(args.slots).filter((s): s is SheetSlot => (SLOT_IDS as string[]).includes(s))
     const missing = slotsFor(c.sheetDetail).filter((s) => !c.sheet[s.slot]).map((s) => s.slot)
     const only = asked.length ? asked : bool(args.redo_all) ? undefined : missing.length ? missing : undefined
-    const why = cantRender(c, 'sheet')
+    const director = directorWorkflow(ctx)
+    const why = cantRender(c, 'sheet', director)
     if (why) return fail(why)
-    const run = await toolFlow(ctx, characterNeeds(c, { sheet: true }), c.appearance || c.name, 'Character sheet')
+    const run = await toolFlow(ctx, characterNeeds(c, { sheet: true }, director), c.appearance || c.name, 'Character sheet')
     try {
-      const jobs = await sheetJobs(c, run, only)
+      const jobs = await sheetJobs(c, run, only, { editor: !!director })
       return renderResult(await followJobs(jobs, ctx, { wait: shouldWait(args, ctx) }), { character: c.id, panels: jobs.length })
     } catch (err) {
       return fail(errorText(err))

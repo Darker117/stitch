@@ -1,22 +1,24 @@
-// Reference sheets for a production — painted before any shot so everything stays on-model:
-// - characters are real Stitch characters (portrait in the production's look, then the character sheet with the
-//   sheets' model, then a designed voice when they speak) — their pictures stack under the character;
+// Reference sheets for a production — painted before any shot so everything stays on-model. Always the same
+// workflow: the first picture is painted with the production's image model (its own, else Settings → Images →
+// Director, with all its settings; else the planner's pick for the look), that model unloads, and the image editor
+// (Qwen Image 2.1 Edit unless Settings → Images → Image edits says otherwise) makes every other view by editing it:
+// - characters are real Stitch characters: the portrait, then each panel of their character sheet edited from it
+//   (never repainted by the sheets' own model), then a designed voice when they speak — their pictures stack under
+//   the character;
 // - locations get six empty views (establishing, reverse, side, from above, closer, night), props / vehicles /
-//   creatures six (front, three-quarter, side, back, top, detail), a style sheet its key frame: the first view is
-//   painted in the production's look (its image model, else the planner's pick for the look), the others are made
-//   from it by the image editor (Qwen Image Edit unless Settings → Images says otherwise).
+//   creatures six (front, three-quarter, side, back, top, detail), a style sheet its key frame.
 // Views carry `origin: { type: 'production', id, sub: 'ref:<refId>:<view>' }` (one stack per sheet) and land on the
 // sheet through main's production hook even with the Studio closed.
 import { nanoid } from 'nanoid'
 import type { PropView, Production, RefKind, RefSheet, StyleView } from '@shared/production'
-import type { Character, GenJob, GenRequest, ID, LocationView, RecipeInfo } from '@shared/types'
+import type { Character, GenJob, GenRequest, ID, ImageChoice, LocationView, RecipeInfo } from '@shared/types'
 import { errorText } from '@/lib/api'
 import { pickEditRecipe, pickTextImageRecipe, takesImages, withChoice, withEditSettings } from '@/lib/characters'
 import { isFlowCanceled, startFlow, type FlowRun } from '@/lib/flows'
 import { defaultLlm } from '@/lib/llm'
 import { buildPrompt, negativeFor, promptFormat, tagsFor } from '@/lib/prompt-format'
 import { hasVoice } from '@/lib/voice-refs'
-import { designVoice, outputOf, portraitJobs, sheetJobs } from '@/lib/agent/tools/character-util'
+import { designVoice, outputOf, painterToFree, portraitJobs, sheetJobs } from '@/lib/agent/tools/character-util'
 import { createCharacter } from '@/features/characters/sheet'
 import { LOCATION_VIEWS } from '@/features/stories/engine/location-sheets'
 import { db } from '@/stores/db'
@@ -148,24 +150,40 @@ async function paintCharacter(p: Production, ref: RefSheet, opts: { voice?: bool
   }
   const portrait = !c.referenceAssetId && !c.sheet.front
   const intent = [c.appearance || ref.description || c.name, p.look].filter(Boolean).join('. ')
+  const own = ownPainter(p)
   const run = await startFlow(
-    { kind: 'production-refs', label: `${p.title} · ${c.name}`, prompt: intent, needs: { ...(portrait ? { image: { intent } } : {}), edit: { intent, count: 9 }, ...(opts.voice && !hasVoice(c.voice) ? { voice: { design: true } } : {}) } },
+    {
+      kind: 'production-refs',
+      label: `${p.title} · ${c.name}`,
+      prompt: intent,
+      needs: { ...(portrait ? { image: { intent, ...(own ? { recipeId: own.recipe.id, model: own.model } : {}) } } : {}), edit: { intent, count: 9 }, ...(opts.voice && !hasVoice(c.voice) ? { voice: { design: true } } : {}) }
+    },
     { background: true }
   )
   try {
+    // The ComfyUI that painted the portrait unloads its model before the editor makes the sheet from it.
+    let free: ID | undefined
     if (portrait) {
-      const jobs = await portraitJobs(c, run, { style: p.look || undefined })
+      const jobs = await portraitJobs(c, run, { style: p.look || undefined, choice: own?.choice })
       firstJobs(jobs)
       const id = await outputOf(jobs[0].id)
+      free = await painterToFree(jobs[0].id, run)
       await db.update('characters', c.id, (cur) => ({ ...cur, referenceAssetId: cur.referenceAssetId ?? id, updatedAt: Date.now() }))
       c = db.get('characters', c.id)!
     }
-    const sheet = await sheetJobs(c, run)
+    const sheet = await sheetJobs(c, run, undefined, { editor: true, free })
     if (!portrait) firstJobs(sheet)
     if (opts.voice && !hasVoice(c.voice)) await designVoice(c, run, {})
   } finally {
     run.done()
   }
+}
+
+/** The production's own painting model or Settings → Images → Director (`imageOf`), when one paints from words. */
+function ownPainter(p: Production): { recipe: RecipeInfo; model?: string; choice: ImageChoice } | undefined {
+  const img = imageOf(p)
+  const recipe = img?.recipeId ? useGen.getState().recipes.find((r) => r.id === img.recipeId && r.available && !takesImages(r)) : undefined
+  return recipe && img ? { recipe, model: typeof img.params?.model === 'string' ? img.params.model : undefined, choice: img } : undefined
 }
 
 /**
@@ -174,9 +192,8 @@ async function paintCharacter(p: Production, ref: RefSheet, opts: { voice?: bool
  */
 function painter(p: Production, run: FlowRun): { recipe?: RecipeInfo; model?: string; chosen: boolean } {
   const recipes = useGen.getState().recipes
-  const img = imageOf(p)
-  const own = img?.recipeId ? recipes.find((r) => r.id === img.recipeId && r.available && !takesImages(r)) : undefined
-  if (own) return { recipe: own, model: typeof img?.params?.model === 'string' ? img.params.model : undefined, chosen: true }
+  const own = ownPainter(p)
+  if (own) return { recipe: own.recipe, model: own.model, chosen: true }
   const planned = run.image ? recipes.find((r) => r.id === run.image!.recipeId && r.available && !takesImages(r)) : undefined
   if (planned) return { recipe: planned, model: run.image?.model, chosen: false }
   return { recipe: pickTextImageRecipe(recipes), chosen: false }
@@ -228,7 +245,8 @@ async function firstRequest(p: Production, ref: RefSheet, run: FlowRun, at: numb
   return chosen && img ? withChoice(req, img) : req
 }
 
-function viewRequest(p: Production, ref: RefSheet, from: ID, view: { view: View; label: string; edit?: string }, at: number): GenRequest | undefined {
+/** `free`: the ComfyUI that painted `from`, unloaded before the editor runs. */
+function viewRequest(p: Production, ref: RefSheet, from: ID, view: { view: View; label: string; edit?: string }, at: number, free?: ID): GenRequest | undefined {
   const edit = pickEditRecipe()
   if (!edit || !view.edit) return undefined
   const img = edit.id === 'flux2-klein' ? 'image 1' : '<image1>'
@@ -242,7 +260,7 @@ function viewRequest(p: Production, ref: RefSheet, from: ID, view: { view: View;
   const params: Record<string, unknown> = { prompt, images: [from], aspect: ref.kind === 'prop' ? '1:1' : p.aspect, productionRun: at }
   if (edit.params.some((x) => x.key === 'sizeFrom')) params.sizeFrom = 'reference'
   if (ref.kind !== 'style' && edit.params.some((x) => x.key === 'negative')) params.negative = NO_PEOPLE
-  return withEditSettings({ recipeId: edit.id, params, label: `${ref.name} · ${view.label}`, origin: { type: 'production', id: p.id, sub: `ref:${ref.id}:${view.view}` } })
+  return withEditSettings({ recipeId: edit.id, params, label: `${ref.name} · ${view.label}`, origin: { type: 'production', id: p.id, sub: `ref:${ref.id}:${view.view}` }, ...(free ? { free } : {}) })
 }
 
 async function paintViews(p: Production, ref: RefSheet, only: string[] | undefined, firstJobs: (jobs: GenJob[]) => void): Promise<void> {
@@ -252,10 +270,16 @@ async function paintViews(p: Production, ref: RefSheet, only: string[] | undefin
   const at = Date.now()
   const first = all[0]
   const intent = [ref.description || ref.name, p.look].filter(Boolean).join('. ')
-  const run = await startFlow({ kind: 'production-refs', label: `${p.title} · ${ref.name}`, prompt: intent, needs: { image: { intent }, edit: { intent, count: want.length } } }, { background: true })
+  const own = ownPainter(p)
+  const run = await startFlow(
+    { kind: 'production-refs', label: `${p.title} · ${ref.name}`, prompt: intent, needs: { image: { intent, ...(own ? { recipeId: own.recipe.id, model: own.model } : {}) }, edit: { intent, count: want.length } } },
+    { background: true }
+  )
   try {
     await patchRef(p.id, ref.id, (r) => ({ ...r, pending: { jobs: {}, at }, error: undefined }))
     let base = live(ref.views[first.view])
+    // The ComfyUI that painted the first view unloads its model before the editor makes the others from it.
+    let free: ID | undefined
     if (!base || want.some((v) => v.view === first.view)) {
       const req = await firstRequest(p, ref, run, at)
       const [job] = await run.step('images', () => useGen.getState().submit(run.pin(req)))
@@ -264,11 +288,12 @@ async function paintViews(p: Production, ref: RefSheet, only: string[] | undefin
       const done = await waitForChain(job.id)
       if (done.status !== 'done' || !done.outputs[0]) throw new Error(done.error ?? `The ${first.label.toLowerCase()} view didn't render`)
       base = done.outputs[0]
+      free = await painterToFree(done.id, run)
     }
     const rest = want.filter((v) => v.view !== first.view)
     const jobs: GenJob[] = []
     for (const v of rest) {
-      const req = viewRequest(p, ref, base, v, at)
+      const req = viewRequest(p, ref, base, v, at, free)
       if (!req) continue
       const [job] = await useGen.getState().submit(run.pin(req))
       jobs.push(job)
