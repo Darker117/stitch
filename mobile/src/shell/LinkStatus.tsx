@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Loader, StatusDot } from '@/components/ui/misc'
 import { invoke } from '@/lib/api'
 import { link, useLink } from '@mobile/bridge/connection'
-import { netAvailable } from '@mobile/bridge/net'
+import { isManualJoin, netAvailable } from '@mobile/bridge/net'
 import { clearPairing, routeOf } from '@mobile/bridge/pairing'
 import { useOfflineMode } from '@mobile/offline/state'
 import { reopen } from '@mobile/offline/sync'
@@ -142,6 +142,7 @@ function OfflineInfo({ onClose }: { onClose: () => void }): React.JSX.Element | 
 function DirectButton(): React.JSX.Element | null {
   const s = useLink()
   const [error, setError] = useState<string>()
+  const [manual, setManual] = useState(false)
   if (!s.pairing?.direct || !netAvailable()) return null
   const on = s.state === 'ready' && s.route === 'Direct'
   return (
@@ -157,6 +158,7 @@ function DirectButton(): React.JSX.Element | null {
           try {
             await (on ? link.leaveDirect() : link.connectDirect())
           } catch (err) {
+            setManual(isManualJoin(err))
             setError(err instanceof Error ? err.message : String(err))
           }
         }}
@@ -165,7 +167,7 @@ function DirectButton(): React.JSX.Element | null {
       </Button>
       <AnimatePresence>
         {error && (
-          <motion.p initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} className="overflow-hidden text-[12px] text-danger">
+          <motion.p initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} className={cn('overflow-hidden text-[12px]', manual ? 'text-fg-2' : 'text-danger')}>
             {error}
           </motion.p>
         )}

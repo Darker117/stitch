@@ -87,3 +87,14 @@ for (const [dir, w, h] of [
   writeFileSync(join(res, dir, 'splash.png'), await sharp(bg).composite([{ input: m, left: Math.round((w - width) / 2), top: Math.round((h - mh) / 2) }]).png().toBuffer())
 }
 console.log('icons written to', res)
+
+// iOS: one 1024 px app icon (square and opaque — iOS rounds the corners itself) and a blank splash on the web
+// view's near-black (the Capacitor splash plugin shows it for an instant; the launch screen is a plain colour too).
+const ios = join(here, '../ios/App/App/Assets.xcassets')
+writeFileSync(
+  join(ios, 'AppIcon.appiconset/AppIcon-512@2x.png'),
+  await sharp(await centered(1024, 640, { bg: Buffer.from(background(1024, false).toString().replace(/rx="[^"]*" ry="[^"]*"/, 'rx="0" ry="0"')) })).flatten({ background: BG }).png().toBuffer()
+)
+const blank = await sharp({ create: { width: 64, height: 64, channels: 3, background: '#07060b' } }).png().toBuffer()
+for (const f of ['splash-2732x2732.png', 'splash-2732x2732-1.png', 'splash-2732x2732-2.png']) writeFileSync(join(ios, 'Splash.imageset', f), blank)
+console.log('iOS icon written to', ios)

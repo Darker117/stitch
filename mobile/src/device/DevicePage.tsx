@@ -117,7 +117,7 @@ function ChipCard(): React.JSX.Element {
           <div className="truncate text-[15px] font-semibold">{info.model.toLowerCase().startsWith(info.manufacturer.toLowerCase()) ? info.model : `${info.manufacturer} ${info.model}`}</div>
           <div className="truncate text-[12px] text-fg-2">
             {chip}
-            {info.htpArch ? ` · Hexagon ${info.htpArch}` : ''} · Android {info.androidVersion}
+            {info.htpArch ? ` · Hexagon ${info.htpArch}` : ''} · {info.osName ? `${info.osName} ${info.osVersion ?? ''}`.trim() : `Android ${info.androidVersion}`}
           </div>
         </div>
       </div>
@@ -830,7 +830,7 @@ export function DevicePage(): React.JSX.Element {
     return (
       <Page>
         <PageHeader icon={<Cpu />} title="This phone" subtitle="On-device text, images and voice." />
-        <EmptyState icon={<Cpu />} title="Needs the Android app" body="On-device generation runs inside Stitch for Android — on the Qualcomm NPU (QNN), the GPU or the CPU." className="py-16" />
+        <EmptyState icon={<Cpu />} title="Needs the Stitch app" body="On-device generation runs inside Stitch for Android and iOS — on the phone's GPU, NPU or CPU." className="py-16" />
       </Page>
     )
   }

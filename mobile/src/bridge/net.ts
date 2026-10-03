@@ -73,9 +73,16 @@ export async function findPc(pcId: string, timeoutMs = 1500): Promise<FoundPc[]>
   return r?.found ?? []
 }
 
+/**
+ * iOS builds signed without Apple's Hotspot capability (a free Apple ID) can't join a Wi-Fi themselves: the native
+ * side copies the password and rejects with code MANUAL and the steps (Settings → Wi-Fi); the link finds the PC by
+ * itself once the phone is on that network.
+ */
+export const isManualJoin = (err: unknown): boolean => (err as { code?: string } | null)?.code === 'MANUAL'
+
 /** Join the PC's own Wi-Fi (Android asks the user the first time) and bind the app to it. Throws with a reason. */
 export async function joinDirect(ssid: string, pass: string): Promise<NetState> {
-  if (!netAvailable()) throw new Error('Joining your PC’s Wi-Fi needs the Android app.')
+  if (!netAvailable()) throw new Error('Joining your PC’s Wi-Fi needs the Stitch app.')
   return StitchNet.joinDirect({ ssid, pass, timeoutMs: 45_000 })
 }
 

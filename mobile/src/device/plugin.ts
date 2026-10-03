@@ -18,6 +18,8 @@ export interface BackendSupport {
 }
 
 export interface DeviceInfo {
+  /** 'ios' on the iPhone / iPad app (older Android builds leave it out). */
+  platform?: 'android' | 'ios'
   manufacturer: string
   model: string
   /** Build.SOC_MODEL, e.g. "SM8650". */
@@ -25,9 +27,14 @@ export interface DeviceInfo {
   /** Friendly chip name when known, e.g. "Snapdragon 8 Gen 3". */
   socName?: string
   androidVersion: string
+  /** iOS: "iOS" / "iPadOS" and its version. */
+  osName?: string
+  osVersion?: string
   sdk: number
   abi: string
   ramBytes: number
+  /** What the app itself may use (iOS ends apps well before the phone's RAM is full). */
+  usableRamBytes?: number
   freeStorageBytes: number
   qualcomm: boolean
   /** Hexagon HTP architecture, e.g. "v75" (Qualcomm only). */
@@ -239,13 +246,19 @@ export interface StitchDevicePlugin {
   deleteFile(opts: { path: string }): Promise<void>
   /** Safe-area and keyboard insets in CSS px (the WebView doesn't report env() reliably). */
   insets(): Promise<{ top: number; bottom: number; left: number; right: number; ime: number }>
+  /** iOS: the swipe from the left edge that works as the back button (its `back` event). */
+  setBackGesture(opts: { on: boolean }): Promise<void>
 
   addListener(event: 'download', fn: (e: DownloadEvent) => void): Promise<PluginListenerHandle>
   addListener(event: 'text', fn: (e: TextEvent) => void): Promise<PluginListenerHandle>
   addListener(event: 'image', fn: (e: ImageEvent) => void): Promise<PluginListenerHandle>
   addListener(event: 'insets', fn: (e: { top: number; bottom: number; left: number; right: number; ime: number }) => void): Promise<PluginListenerHandle>
   addListener(event: 'webStatus', fn: (e: PhoneWebStatus) => void): Promise<PluginListenerHandle>
+  addListener(event: 'back', fn: () => void): Promise<PluginListenerHandle>
 }
+
+/** iOS: the camera view that scans the PC's pairing QR code (Android uses Google's code scanner). */
+export const StitchScan = registerPlugin<{ scan(opts?: { accent?: string; title?: string; hint?: string }): Promise<{ value: string }> }>('StitchScan')
 
 export const StitchDevice = registerPlugin<StitchDevicePlugin>(
   'StitchDevice',

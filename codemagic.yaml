@@ -1,0 +1,40 @@
+# Codemagic (codemagic.io) builds the iPhone app on its Macs — this repo has no Mac. Started by hand or through
+# Codemagic's API (no automatic triggers). The result is an unsigned .ipa that Sideloadly signs with the user's
+# Apple ID while installing it on the iPhone. See mobile/CLAUDE.md → iOS.
+workflows:
+  ios-sideload:
+    name: iPhone app (unsigned .ipa for Sideloadly)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: latest
+      node: 22
+      vars:
+        ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        npm_config_audit: "false"
+        npm_config_fund: "false"
+    cache:
+      cache_paths:
+        - $HOME/.npm
+        - $CM_BUILD_DIR/mobile/ios/.native
+    scripts:
+      - name: Install packages
+        script: |
+          # The phone app builds the desktop renderer's sources, which resolve some packages from the root.
+          npm ci --ignore-scripts
+          cd mobile && npm ci
+      - name: Build the web app and sync it into Xcode
+        script: |
+          cd mobile
+          npm run build
+          npx cap sync ios
+      - name: On-device runtimes (llama.cpp)
+        script: |
+          cd mobile
+          if [ -f scripts/native-ios.mjs ]; then node scripts/native-ios.mjs; fi
+      - name: Build the .ipa
+        script: |
+          bash mobile/scripts/ios-build.sh "$BUILD_NUMBER"
+    artifacts:
+      - mobile/ios/App/build/*.ipa
+      - mobile/ios/App/build/xcodebuild.log

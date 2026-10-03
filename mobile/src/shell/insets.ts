@@ -36,6 +36,8 @@ export async function installInsets(): Promise<void> {
   if (!Capacitor.isNativePlatform()) return
   void StatusBar.setOverlaysWebView({ overlay: true }).catch(() => {})
   void StatusBar.setStyle({ style: Style.Dark }).catch(() => {})
+  // iOS: no "‹ › Done" bar over the keyboard (Android has none either).
+  if (Capacitor.getPlatform() === 'ios') void Keyboard.setAccessoryBarVisible({ isVisible: false }).catch(() => {})
   let native = false
   try {
     apply(await StitchDevice.insets())

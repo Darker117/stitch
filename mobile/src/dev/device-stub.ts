@@ -305,6 +305,8 @@ class DeviceStub extends WebPlugin implements StitchDevicePlugin {
   async insets(): Promise<{ top: number; bottom: number; left: number; right: number; ime: number }> {
     return { top: 0, bottom: 0, left: 0, right: 0, ime: 0 }
   }
+
+  async setBackGesture(): Promise<void> {}
 }
 
 let instance: DeviceStub | null = null

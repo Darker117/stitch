@@ -1,5 +1,6 @@
 // Pairing with a Stitch PC: QR payloads, 6-digit codes, saved credentials, and the encrypted relay
 // that tells the phone where the PC is when its public address changes.
+import { Capacitor } from '@capacitor/core'
 import { Preferences } from '@capacitor/preferences'
 
 export interface Rendezvous {
@@ -194,7 +195,7 @@ export function routeOf(endpoint: string | null | undefined): Route {
 export async function pair(endpoint: string, body: { secret?: string; code?: string }, deviceName: string, rendezvousHint?: Rendezvous, directHint?: DirectWifi): Promise<Pairing> {
   const res = await fetchTimeout(
     `${endpoint}/api/pair`,
-    { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, deviceName, platform: 'android', appVersion: APP_VERSION }) },
+    { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, deviceName, platform: Capacitor.getPlatform() === 'ios' ? 'ios' : 'android', appVersion: APP_VERSION }) },
     10_000
   )
   const data = (await res.json().catch(() => ({}))) as { error?: string; token?: string; deviceId?: string; mediaKey?: string; pcId?: string; pcName?: string; endpoints?: string[]; rendezvous?: Rendezvous; direct?: DirectWifi }

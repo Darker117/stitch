@@ -23,7 +23,7 @@ import { AppUpdateBanner } from './AppUpdate'
 import { FolderPickerSheet } from './FolderPicker'
 import { LinkBanner, LinkSheet, PcPill } from './LinkStatus'
 import { UploadPill } from './UploadPill'
-import { pushBack } from './back'
+import { pushBack, setBackGesture } from './back'
 import { launch } from './launch'
 
 /** This device's own page joins the dock's secondary pages ("More" when it's short). */
@@ -41,8 +41,11 @@ export function TabletShell({ onPair }: { onPair: () => void }): React.JSX.Eleme
   useLayoutEffect(() => {
     const root = document.documentElement
     root.dataset.tablet = ''
+    // The iPhone app's edge swipe would fight the dock on the left edge.
+    setBackGesture(false)
     return () => {
       delete root.dataset.tablet
+      setBackGesture(true)
     }
   }, [])
 

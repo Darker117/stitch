@@ -1,4 +1,4 @@
-// Stitch for Android. The bridge is installed first so every desktop module sees `window.stitch`.
+// Stitch for Android and iOS. The bridge is installed first so every desktop module sees `window.stitch`.
 import './bridge/install'
 import './mobile.css'
 import { mountLaunch } from './shell/launch'

@@ -11,9 +11,9 @@ import { Loader, StatusDot } from '@/components/ui/misc'
 import { ease, rise, spring, stagger } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 import { link, useLink } from '@mobile/bridge/connection'
-import { findPc, joinDirect, netAvailable } from '@mobile/bridge/net'
+import { findPc, isManualJoin, joinDirect, netAvailable } from '@mobile/bridge/net'
 import { clearPairing, DEFAULT_PORT, markDirect, pair, parseAddress, parseQr, probe, type Pairing } from '@mobile/bridge/pairing'
-import { StitchDevice } from '@mobile/device/plugin'
+import { StitchDevice, StitchScan } from '@mobile/device/plugin'
 import { success, tap, thud } from '@mobile/shell/haptics'
 
 async function deviceName(): Promise<string> {
@@ -21,12 +21,21 @@ async function deviceName(): Promise<string> {
     const i = await StitchDevice.info()
     return i.model.toLowerCase().startsWith(i.manufacturer.toLowerCase()) ? i.model : `${i.manufacturer} ${i.model}`
   } catch {
-    return /Android/.test(navigator.userAgent) ? 'Android phone' : 'Browser'
+    return /Android/.test(navigator.userAgent) ? 'Android phone' : /iPhone|iPad/.test(navigator.userAgent) ? 'iPhone' : 'Browser'
   }
 }
 
 async function scanQr(): Promise<string | null> {
-  if (!Capacitor.isNativePlatform()) throw new Error('Scanning needs the Android app — enter the code instead.')
+  if (!Capacitor.isNativePlatform()) throw new Error('Scanning needs the Stitch app — enter the code instead.')
+  if (Capacitor.getPlatform() === 'ios') {
+    const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()
+    try {
+      return (await StitchScan.scan({ accent })).value || null
+    } catch (err) {
+      if ((err as { code?: string }).code === 'CANCELED') return null
+      throw err
+    }
+  }
   const { BarcodeScanner, BarcodeFormat } = await import('@capacitor-mlkit/barcode-scanning')
   const { available } = await BarcodeScanner.isGoogleBarcodeScannerModuleAvailable().catch(() => ({ available: true }))
   if (!available) {
@@ -205,7 +214,7 @@ export function ConnectScreen({ offline, onPaired, onStudio }: { offline?: boole
                       try {
                         await link.connectDirect()
                       } catch (err) {
-                        thud()
+                        if (!isManualJoin(err)) thud()
                         setError(err instanceof Error ? err.message : String(err))
                       }
                     }}

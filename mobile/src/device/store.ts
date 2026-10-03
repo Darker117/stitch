@@ -72,9 +72,15 @@ export function compatibility(m: CatalogModel): { ok: boolean; reason?: string }
   if (m.socs?.length && !(info?.soc && m.socs.some((s) => s.toUpperCase() === info.soc!.toUpperCase()))) {
     return { ok: false, reason: `Built for ${m.socs.join(' / ')}${info?.soc ? ` — this phone is ${info.socName ?? info.soc}` : ''}` }
   }
-  const ramGb = info ? info.ramBytes / 1024 ** 3 : 99
-  if (m.minRamGb && m.minRamGb > ramGb + 0.5) return { ok: false, reason: `Needs about ${m.minRamGb} GB of RAM` }
-  if (info && !m.backends.some((b) => backendAvailableFor(m, b))) return { ok: false, reason: `Needs ${m.backends.map((b) => b.toUpperCase()).join(' or ')}, not available here` }
+  // iOS gives an app well under the phone's RAM: judge by what the app may use (it reports that).
+  const ramGb = info ? (info.usableRamBytes ?? info.ramBytes) / 1024 ** 3 : 99
+  if (m.minRamGb && m.minRamGb > ramGb + 0.5) return { ok: false, reason: `Needs about ${m.minRamGb} GB of ${info?.usableRamBytes ? 'memory for the app' : 'RAM'}` }
+  if (info && !m.backends.some((b) => backendAvailableFor(m, b))) {
+    // A runtime this phone doesn't have at all says why ("Runs in Stitch for Android only").
+    const rt = info.runtimes?.[m.format]
+    const why = rt && rt.every((x) => !x.available) ? rt.find((x) => x.note)?.note : undefined
+    return { ok: false, reason: why ?? `Needs ${m.backends.map((b) => b.toUpperCase()).join(' or ')}, not available here` }
+  }
   return { ok: true }
 }
 

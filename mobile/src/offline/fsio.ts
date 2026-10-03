@@ -1,11 +1,31 @@
-// Files for the offline copy (@capacitor/filesystem, Directory.Data — never Preferences for anything big).
+// Files for the offline copy (@capacitor/filesystem, Directory.Data on Android, Library on iOS — whose Documents
+// folder the Files app shows — never Preferences for anything big).
 // On the phone a file has an absolute path the WebView loads through `Capacitor.convertFileSrc`; the web
 // build (IndexedDB) has no file URLs, so its files get blob URLs registered here.
 import { Capacitor } from '@capacitor/core'
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem'
 
 const native = Capacitor.isNativePlatform()
-const DIR = Directory.Data
+const ios = Capacitor.getPlatform() === 'ios'
+const DIR = ios ? Directory.Library : Directory.Data
+
+/** iOS moves the app's container (a new UUID in its path) on every reinstall / update; saved paths point at the old one. */
+const IOS_CONTAINER = /^(\/private)?\/var\/mobile\/Containers\/Data\/Application\/[0-9A-Fa-f-]{36}/
+let iosHome = ''
+if (ios) {
+  void Filesystem.getUri({ path: '', directory: Directory.Library })
+    .then(({ uri }) => {
+      const m = IOS_CONTAINER.exec(decodeURIComponent(uri.replace(/^file:\/\//, '')))
+      if (m) iosHome = m[0]
+    })
+    .catch(() => {})
+}
+
+/** A saved phone path in the app's current container. */
+export function rebase(path: string): string {
+  if (!ios || !iosHome) return path
+  return path.replace(IOS_CONTAINER, iosHome)
+}
 
 /** Web build: absolute pseudo paths (`/DATA/...`) → blob URLs. */
 const blobs = new Map<string, string>()
@@ -96,7 +116,7 @@ function webRel(path: string): string {
 /** Read a local file (by absolute path) as bytes. */
 export async function readBytes(path: string): Promise<Uint8Array> {
   if (native) {
-    const res = await fetch(Capacitor.convertFileSrc(path))
+    const res = await fetch(Capacitor.convertFileSrc(rebase(path)))
     if (!res.ok) throw new Error(`Couldn't read ${path}`)
     return new Uint8Array(await res.arrayBuffer())
   }
@@ -107,7 +127,7 @@ export async function readBytes(path: string): Promise<Uint8Array> {
 
 export async function deleteByPath(path: string): Promise<void> {
   if (native) {
-    await Filesystem.deleteFile({ path }).catch(() => undefined)
+    await Filesystem.deleteFile({ path: rebase(path) }).catch(() => undefined)
     return
   }
   const url = blobs.get(path)
@@ -119,12 +139,12 @@ export async function deleteByPath(path: string): Promise<void> {
 /** Is this an absolute path of a file on this phone (not a PC path)? */
 export function isPhonePath(path: string): boolean {
   const p = path.replace(/\\/g, '/')
-  return /^\/?(data|storage|sdcard)\//.test(p) || (!native && p.startsWith('/DATA/'))
+  return /^\/?(data|storage|sdcard)\//.test(p) || IOS_CONTAINER.test(p.startsWith('/') ? p : `/${p}`) || (!native && p.startsWith('/DATA/'))
 }
 
 /** A URL the WebView can load for a local file (sync); '' when the web build hasn't loaded it yet. */
 export function localSrc(path: string): string {
-  if (native) return Capacitor.convertFileSrc(path.startsWith('/') ? path : `/${path}`)
+  if (native) return Capacitor.convertFileSrc(rebase(path.startsWith('/') ? path : `/${path}`))
   return blobs.get(path.startsWith('/') ? path : `/${path}`) ?? ''
 }
 

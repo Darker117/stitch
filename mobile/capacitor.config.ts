@@ -16,6 +16,16 @@ const config: CapacitorConfig = {
     backgroundColor: '#07060b',
     allowMixedContent: true
   },
+  // iOS: the page lays itself out under the status bar / home indicator (safe areas come from StitchDevice.insets),
+  // nothing behind it scrolls or rubber-bands, and no link previews on long-press.
+  ios: {
+    backgroundColor: '#07060b',
+    contentInset: 'never',
+    scrollEnabled: false,
+    allowsLinkPreview: false,
+    preferredContentMode: 'mobile',
+    webContentsDebuggingEnabled: true
+  },
   plugins: {
     SplashScreen: { launchShowDuration: 0, backgroundColor: '#07060b', showSpinner: false },
     Keyboard: { resize: 'native', resizeOnFullScreen: true },

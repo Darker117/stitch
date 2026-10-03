@@ -5,7 +5,7 @@ import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor
 import { Directory, Filesystem } from '@capacitor/filesystem'
 import { Share } from '@capacitor/share'
 import type { DownloadFile, DownloadResult } from '@shared/ipc'
-import { isPhonePath, localSrc } from '@mobile/offline/fsio'
+import { isPhonePath, localSrc, rebase } from '@mobile/offline/fsio'
 import { link, useLink } from './connection'
 import { mediaUrl } from './media'
 
@@ -250,7 +250,7 @@ async function saveOne(f: DownloadFile, name: string, onProgress?: (p: number) =
       progressFns.set(id, onProgress)
     }
     try {
-      const r = await StitchMedia.saveToDevice({ ...(local ? { path: f.path } : { url }), name, mime, id })
+      const r = await StitchMedia.saveToDevice({ ...(local ? { path: rebase(f.path) } : { url }), name, mime, id })
       return r.folder
     } finally {
       progressFns.delete(id)
@@ -292,7 +292,9 @@ export async function saveToPhone(
   const list = [...folders]
   const where = !Capacitor.isNativePlatform()
     ? 'Your browser’s downloads'
-    : list.length === 1
+    : Capacitor.getPlatform() === 'ios'
+      ? `${list.map((d) => d.replace(/\//g, ' › ')).join(' and ')} on this iPhone`
+      : list.length === 1
       ? `${list[0].replace(/\//g, ' › ')} on this phone`
       : list.length
         ? `${list.map((d) => d.split('/')[0]).join(', ')} › Stitch on this phone`
