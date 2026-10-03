@@ -36,6 +36,8 @@ const CAP = 'size-9 min-[600px]:size-11 [&>svg]:size-[17px] min-[600px]:[&>svg]:
 
 function TopBar({ onChats, onSearch, onPc }: { onChats: () => void; onSearch: () => void; onPc: () => void }): React.JSX.Element {
   const navigate = useNavigate()
+  // The floating base dropped on the logo takes the unicorn's place (`FloatingBase`); the wordmark stays.
+  const baseOnLogo = useBase((s) => (s.logo && !s.docked && !s.drag) || !!s.drag?.onLogo || s.landing?.to === 'logo')
   return (
     <header className="relative z-30 shrink-0 pt-[var(--sat)]">
       <div className="flex h-[var(--topbar)] items-center gap-2 px-3 min-[600px]:gap-2.5 min-[600px]:px-5">
@@ -44,7 +46,7 @@ function TopBar({ onChats, onSearch, onPc }: { onChats: () => void; onSearch: ()
         </IconButton>
         <button data-launch-target onClick={() => navigate('/')} aria-label="Stitch home" className="flex origin-left items-center gap-1.5 rounded-xl px-1 py-1 transition-transform active:scale-95 min-[600px]:scale-[1.15]">
           {/* The launch animation lands on this logo, so it doesn't ripple a second time. */}
-          <LogoReveal size={26} wordHeight={14} gap={6} intro={!launch.played} />
+          <LogoReveal size={26} wordHeight={14} gap={6} intro={!launch.played} markHidden={baseOnLogo} />
         </button>
         <div className="flex-1" />
         <IconButton label="Search" variant="secondary" size="lg" className={CAP} onClick={onSearch}>

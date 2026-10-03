@@ -178,7 +178,8 @@ export function LogoReveal({
   gap = 8,
   className,
   intro = true,
-  lead: introLead = 0.4
+  lead: introLead = 0.4,
+  markHidden = false
 }: {
   size?: number
   wordHeight?: number
@@ -187,6 +188,8 @@ export function LogoReveal({
   intro?: boolean
   /** Seconds before the launch ripple starts (a window that is still painting needs a beat). */
   lead?: number
+  /** Something sits in the mark's place (the phone's floating base dropped on it): only the wordmark shows. */
+  markHidden?: boolean
 }): React.JSX.Element {
   const still = !!useReducedMotion()
   const [run, setRun] = useState(intro && !still ? 0 : -1)
@@ -216,7 +219,10 @@ export function LogoReveal({
         animate={{ x: 0 }}
         transition={{ delay: lead + 1.05, duration: 0.6, ease: [0.65, 0, 0.35, 1] }}
       >
-        <RippleMark key={run} size={size} run={run} lead={lead} />
+        {/* `data-logo-mark`: where the phone's floating base lands when it's dropped on the logo. */}
+        <span data-logo-mark className="inline-flex transition-opacity duration-200" style={{ opacity: markHidden ? 0 : 1 }}>
+          <RippleMark key={run} size={size} run={run} lead={lead} />
+        </span>
       </motion.span>
       <motion.span
         className="mt-0.5 inline-flex text-fg"
