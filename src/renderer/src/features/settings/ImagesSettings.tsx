@@ -6,7 +6,7 @@ import { ImageUseButton } from '@/components/image-settings'
 import { IMAGE_USES } from '@/lib/image-settings'
 import { SectionTitle } from '@/components/ui/misc'
 
-const ORDER: ImageUse[] = ['chat', 'edits', 'portraits', 'sheets', 'locations', 'covers', 'artwork', 'avatar']
+const ORDER: ImageUse[] = ['chat', 'edits', 'portraits', 'sheets', 'locations', 'director', 'covers', 'artwork', 'avatar']
 
 export function ImagesSettings(): React.JSX.Element {
   return (

@@ -21,7 +21,7 @@ import { encodeWav } from '@/components/audio'
 import { db } from '@/stores/db'
 import { useGen, waitForChain } from '@/stores/gen'
 import { cameraWords, limitsOf, sheetAngleFor, viewFor } from './cinema'
-import { getProduction, placeSheet, refOf, replan, sceneOf, shotNo, songOf, updateProduction } from './production'
+import { getProduction, imageOf, placeSheet, refOf, replan, sceneOf, shotNo, songOf, updateProduction } from './production'
 import { castCharacter, refPicture } from './refs'
 
 /** H3's frame: a clip that carries on from a frame repeats it as its first frame (trimmed when it lands). */
@@ -115,7 +115,9 @@ export async function keyframeRequest(p: Production, shot: Shot, at: number, run
   const scene = sceneOf(p, shot.sceneId)
   const refs = refsFor(p, shot, scene)
   const recipes = useGen.getState().recipes
-  const chosen = p.image?.recipeId ? recipes.find((r) => r.id === p.image!.recipeId && r.available) : undefined
+  // The production's own image model, else Settings → Images → Director.
+  const img = imageOf(p)
+  const chosen = img?.recipeId ? recipes.find((r) => r.id === img.recipeId && r.available) : undefined
   const painter = chosen && !takesImages(chosen) ? chosen : undefined
   const editor = chosen && takesImages(chosen) ? chosen : pickEditRecipe(recipes)
   const withRefs = refs.characters.some((c) => characterRefs(c, 1).length) || !!refs.place || refs.things.length > 0 || !!refs.style
@@ -134,7 +136,7 @@ export async function keyframeRequest(p: Production, shot: Shot, at: number, run
       style: p.look || undefined,
       origin,
       recipeId: chosen?.id,
-      extraParams: chosen ? p.image?.params : undefined,
+      extraParams: chosen ? img?.params : undefined,
       meta
     })
     return { ...req, label }
@@ -143,7 +145,7 @@ export async function keyframeRequest(p: Production, shot: Shot, at: number, run
   const planned = run?.image ? recipes.find((r) => r.id === run.image!.recipeId && r.available && !takesImages(r)) : undefined
   const recipe: RecipeInfo | undefined = painter ?? planned ?? pickTextImageRecipe(recipes)
   if (!recipe) throw new Error('No image model is available. Start ComfyUI and check Models.')
-  const model = painter && typeof p.image?.params?.model === 'string' ? p.image.params.model : planned ? run?.image?.model : undefined
+  const model = painter && typeof img?.params?.model === 'string' ? img.params.model : planned ? run?.image?.model : undefined
   const fmt = promptFormat(recipe.id, model)
   const people = peopleOf(p, shot)
   const { place, light } = settingWords(p, scene)
@@ -160,7 +162,7 @@ export async function keyframeRequest(p: Production, shot: Shot, at: number, run
   let req = sceneImageRequest({ prompt, characters: [], aspect: p.aspect, origin, recipeId: recipe.id, formatted: true, negative: negativeFor(fmt), meta, extraParams: model ? { model } : undefined })
   req = { ...req, label, characterIds: refs.characters.map((c) => c.id) }
   // The production's own painting model: every setting chosen for it (sampling, hires fix, LoRAs…).
-  if (painter && p.image) req = await withChoice(req, p.image)
+  if (painter && img) req = await withChoice(req, img)
   // The editor repaints everyone from their sheets, keeping the painting's composition and look.
   const pass = editor && refs.characters.length ? facesPassRequest({ characters: refs.characters, edit: editor, aspect: p.aspect, angles: refs.angles, origin, meta, label }) : undefined
   if (pass) req = { ...req, then: { request: pass, into: 'images', fallback: true } }

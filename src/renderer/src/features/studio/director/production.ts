@@ -4,10 +4,11 @@
 import { nanoid } from 'nanoid'
 import type { DialogueLine, Production, ProductionKind, RefSheet, Scene, Shot } from '@shared/production'
 import { PRODUCTION_KINDS } from '@shared/production'
-import type { Chat, ID } from '@shared/types'
+import type { Chat, ID, ImageChoice } from '@shared/types'
 import type { Song } from '@shared/music'
 import { characterRefs, hasRef2va, pickEditRecipe, pickTextImageRecipe } from '@/lib/characters'
 import { hasVoice } from '@/lib/voice-refs'
+import { imageChoice } from '@/lib/image-settings'
 import { db, loadCollection } from '@/stores/db'
 import { useGen } from '@/stores/gen'
 import { beatOf, checkShots, layout, limitsOf, pickModel, timeShot, videoCaps } from './cinema'
@@ -84,6 +85,16 @@ export async function updateProduction(id: ID, fn: (p: Production) => Production
 export const songOf = (p: Production): Song | undefined => (p.songId ? db.get('songs', p.songId) : undefined)
 
 /** Seconds per beat the cut follows (music videos, or any production with a song / tempo). */
+/**
+ * The image model a production paints its keyframes and reference sheets with: its own pick, else Settings → Images →
+ * Director, else none (Automatic: the image editor from the references, the best installed model for sheets).
+ */
+export function imageOf(p: Production): ImageChoice | undefined {
+  if (p.image?.recipeId) return p.image
+  const choice = imageChoice('director')
+  return choice.recipeId ? choice : undefined
+}
+
 export function beatFor(p: Production): number | undefined {
   const song = songOf(p)
   return p.kind === 'music-video' || song ? beatOf(song?.bpm ?? p.bpm) : undefined

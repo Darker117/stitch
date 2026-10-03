@@ -153,6 +153,14 @@ export const IMAGE_USES: Record<ImageUse, { label: string; help: string; modes: 
     automatic: 'The best installed model — an edit model when characters are in it.',
     omit: ['aspect']
   },
+  director: {
+    label: 'Director',
+    help: 'The video Studio Director’s keyframes (the first frame of each shot) and its reference sheets for places, props and the look. Any image model: one that takes reference pictures paints each keyframe straight from the character sheets and the location; any other paints it in its own look and the image editor puts the characters in. A production can still pick its own.',
+    modes: ALL_MODES,
+    automatic: 'The image editor paints each keyframe from the character sheets and the location; places, props and the look are painted by the best installed model for the production’s look.',
+    omit: ['aspect'],
+    painted: (model, editor) => `${model} paints each keyframe and reference sheet in its own look — its checkpoint, LoRAs and settings below — then ${editor} puts the characters in from their sheets.`
+  },
   edits: {
     label: 'Image edits',
     help: 'The default image editor: changing a picture, repaints that keep characters on-model, Character Studio’s Edit and the agents’ edit tool.',

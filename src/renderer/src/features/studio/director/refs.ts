@@ -22,7 +22,7 @@ import { LOCATION_VIEWS } from '@/features/stories/engine/location-sheets'
 import { db } from '@/stores/db'
 import { useGen, waitForChain } from '@/stores/gen'
 import { toast } from '@/stores/toast'
-import { getProduction, updateProduction } from './production'
+import { getProduction, imageOf, updateProduction } from './production'
 
 type View = LocationView | PropView | StyleView
 
@@ -168,11 +168,15 @@ async function paintCharacter(p: Production, ref: RefSheet, opts: { voice?: bool
   }
 }
 
-/** The model a sheet's first view is painted with: the production's own, else the plan's pick for the look, else the best installed. */
+/**
+ * The model a sheet's first view is painted with: the production's own or Settings → Images → Director (`imageOf`),
+ * else the plan's pick for the look, else the best installed.
+ */
 function painter(p: Production, run: FlowRun): { recipe?: RecipeInfo; model?: string; chosen: boolean } {
   const recipes = useGen.getState().recipes
-  const own = p.image?.recipeId ? recipes.find((r) => r.id === p.image!.recipeId && r.available && !takesImages(r)) : undefined
-  if (own) return { recipe: own, model: typeof p.image?.params?.model === 'string' ? p.image.params.model : undefined, chosen: true }
+  const img = imageOf(p)
+  const own = img?.recipeId ? recipes.find((r) => r.id === img.recipeId && r.available && !takesImages(r)) : undefined
+  if (own) return { recipe: own, model: typeof img?.params?.model === 'string' ? img.params.model : undefined, chosen: true }
   const planned = run.image ? recipes.find((r) => r.id === run.image!.recipeId && r.available && !takesImages(r)) : undefined
   if (planned) return { recipe: planned, model: run.image?.model, chosen: false }
   return { recipe: pickTextImageRecipe(recipes), chosen: false }
@@ -220,7 +224,8 @@ async function firstRequest(p: Production, ref: RefSheet, run: FlowRun, at: numb
     label: `${ref.name} · ${viewsOf(ref.kind)[0].label}`,
     origin: { type: 'production', id: p.id, sub: `ref:${ref.id}:${firstView(ref.kind)}` }
   }
-  return chosen && p.image ? withChoice(req, p.image) : req
+  const img = imageOf(p)
+  return chosen && img ? withChoice(req, img) : req
 }
 
 function viewRequest(p: Production, ref: RefSheet, from: ID, view: { view: View; label: string; edit?: string }, at: number): GenRequest | undefined {

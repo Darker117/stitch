@@ -339,7 +339,7 @@ const productionTool: AppTool = {
         song: { type: 'string', description: 'Music videos: the song (id or title) the cut follows.' },
         bpm: { type: 'number', description: 'Tempo when the song has none.' },
         lip_sync: { type: 'boolean', description: 'Lip-sync dialogue by default.' },
-        image_model: { type: 'string', description: 'Recipe id for keyframes and sheets ("auto" = the image editor with references).' },
+        image_model: { type: 'string', description: 'Recipe id for this production’s keyframes and sheets ("auto" = Settings → Images → Director, which is the image editor with references unless the user chose another).' },
         video_model: { type: 'string', description: 'Recipe id every shot prefers ("auto" = picked per shot).' },
         notes: { type: 'string' },
         confirm: { type: 'boolean', description: 'delete: only after the user said yes.' }

@@ -952,7 +952,7 @@ export type PlayTheme = 'dynamic' | 'orcish' | 'atlantis' | 'smores' | 'cyber'
 export type TextStyle = 'print' | 'clean' | 'hacker'
 
 /** The kinds of pictures with their own image model + settings (`AppSettings.imageGen`). */
-export type ImageUse = 'sheets' | 'portraits' | 'locations' | 'covers' | 'artwork' | 'avatar' | 'chat' | 'edits'
+export type ImageUse = 'sheets' | 'portraits' | 'locations' | 'covers' | 'artwork' | 'avatar' | 'chat' | 'edits' | 'director'
 
 /** An image model and its settings: the recipe (unset = Automatic) and that recipe's params (model, loras, sampler, hires…). */
 export interface ImageChoice {
