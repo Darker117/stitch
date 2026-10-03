@@ -2,7 +2,7 @@
 // doesn't report env(safe-area-inset-*) reliably in edge-to-edge mode, so the native plugin measures
 // them. --kb is only the part of the keyboard the WebView didn't already resize away.
 import { Capacitor } from '@capacitor/core'
-import { Keyboard } from '@capacitor/keyboard'
+import { Keyboard, KeyboardResize } from '@capacitor/keyboard'
 import { StatusBar, Style } from '@capacitor/status-bar'
 import { create } from 'zustand'
 import { StitchDevice } from '@mobile/device/plugin'
@@ -36,8 +36,13 @@ export async function installInsets(): Promise<void> {
   if (!Capacitor.isNativePlatform()) return
   void StatusBar.setOverlaysWebView({ overlay: true }).catch(() => {})
   void StatusBar.setStyle({ style: Style.Dark }).catch(() => {})
-  // iOS: no "‹ › Done" bar over the keyboard (Android has none either).
-  if (Capacitor.getPlatform() === 'ios') void Keyboard.setAccessoryBarVisible({ isVisible: false }).catch(() => {})
+  if (Capacitor.getPlatform() === 'ios') {
+    // No "‹ › Done" bar over the keyboard (Android has none either), and the page isn't resized for it: the plugin's
+    // "native" mode shrinks the web view only after the keyboard has finished sliding in. StitchDevice reports the
+    // keyboard as it starts moving, so --kb lifts the page alongside it (#root's padding transition in mobile.css).
+    void Keyboard.setAccessoryBarVisible({ isVisible: false }).catch(() => {})
+    void Keyboard.setResizeMode({ mode: KeyboardResize.None }).catch(() => {})
+  }
   let native = false
   try {
     apply(await StitchDevice.insets())
