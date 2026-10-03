@@ -17,6 +17,7 @@ import { AspectGlyph, ConfirmDialog, NewTimelineDialog, RenameDialog, TimelineTh
 import { posterUrl, useAssetMap } from './helpers'
 import { duplicateTimeline, presetFor, shortDuration, timelineDuration } from './model'
 import { NsfwBlur, useAssetNsfw } from '@/components/nsfw'
+import { openDirector } from './director/store'
 
 export function StudioHome(): React.JSX.Element {
   const timelines = useCollection('timelines')
@@ -48,6 +49,9 @@ export function StudioHome(): React.JSX.Element {
         actions={
           <>
             {timelines.length > 3 && <SearchField value={query} onChange={setQuery} placeholder="Search timelines" className="w-56 max-md:w-auto max-md:min-w-0 max-md:flex-1" />}
+            <Button variant="secondary" icon={<Clapperboard className="size-4" />} onClick={() => openDirector()} className="max-md:hidden">
+              Director
+            </Button>
             <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => setCreating(true)} className="max-md:h-10 max-md:rounded-xl max-md:px-4">
               <span className="max-md:hidden">New timeline</span>
               <span className="md:hidden">New</span>
@@ -318,9 +322,14 @@ function EmptyStudio({ onCreate }: { onCreate: () => void }): React.JSX.Element 
       <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, ease, delay: 0.15 }} className="mt-8 flex flex-col items-center gap-3 text-center max-md:mt-6">
         <div className="display text-[22px] max-md:text-[20px]">Your first cut starts here</div>
         <p className="max-w-md text-[13px] text-fg-3">Drop FastH3 shots, stills, music and voice lines on a multi-track timeline, add titles, and export an MP4 — all on your machine.</p>
-        <Button variant="primary" size="lg" className="mt-2" icon={<Plus className="size-4" />} onClick={onCreate}>
-          New timeline
-        </Button>
+        <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+          <Button variant="primary" size="lg" icon={<Plus className="size-4" />} onClick={onCreate}>
+            New timeline
+          </Button>
+          <Button variant="secondary" size="lg" icon={<Clapperboard className="size-4" />} onClick={() => openDirector()}>
+            Make it with the Director
+          </Button>
+        </div>
       </motion.div>
     </div>
   )

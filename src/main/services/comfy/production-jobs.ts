@@ -1,0 +1,85 @@
+// The Director's renders land on their production even with the Studio closed (origin `{ type: 'production', id,
+// sub }`): `key:<shotId>` = a shot's keyframe, `clip:<shotId>` = its clip (the keyframe it started on is the job
+// before it in the chain), `ref:<refId>:<view>` = one view of a reference sheet. Every request carries
+// `params.productionRun` = the run it belongs to (`Shot.jobs.at` / `RefSheet.pending.at`): a job from an older run
+// never touches the production.
+import type { Production, RefSheet, Shot } from '@shared/production'
+import type { Asset, GenJob, ID } from '@shared/types'
+import { db } from '../../store'
+
+type Sub = { kind: 'key' | 'clip'; shotId: ID } | { kind: 'ref'; refId: ID; view: string }
+
+function parse(sub: string | undefined): Sub | undefined {
+  if (!sub) return undefined
+  const [kind, a, b] = sub.split(':')
+  if ((kind === 'key' || kind === 'clip') && a) return { kind, shotId: a }
+  if (kind === 'ref' && a && b) return { kind, refId: a, view: b }
+  return undefined
+}
+
+const runOf = (job: GenJob): number | undefined => (typeof job.params.productionRun === 'number' ? job.params.productionRun : undefined)
+
+function patchShot(p: Production, id: ID, fn: (s: Shot) => Shot): Production {
+  return { ...p, shots: p.shots.map((s) => (s.id === id ? fn(s) : s)), updatedAt: Date.now() }
+}
+
+function patchRef(p: Production, id: ID, fn: (r: RefSheet) => RefSheet): Production {
+  return { ...p, refs: p.refs.map((r) => (r.id === id ? fn(r) : r)), updatedAt: Date.now() }
+}
+
+/** A production job's status changed: a failed or canceled render marks its shot / sheet view. */
+export function productionJobChanged(job: GenJob): void {
+  const o = job.origin
+  if (o?.type !== 'production' || (job.status !== 'error' && job.status !== 'canceled')) return
+  const p = db('productions').get(o.id)
+  const sub = parse(o.sub)
+  if (!p || !sub) return
+  const run = runOf(job)
+  const error = job.status === 'canceled' ? 'Canceled' : (job.error ?? 'The render failed')
+  if (sub.kind === 'ref') {
+    const ref = p.refs.find((r) => r.id === sub.refId)
+    if (!ref?.pending || ref.pending.at !== run) return
+    const jobs = { ...ref.pending.jobs } as Record<string, ID>
+    delete jobs[sub.view]
+    db('productions').put(patchRef(p, ref.id, (r) => ({ ...r, pending: Object.keys(jobs).length ? { ...r.pending!, jobs } : undefined, error: `${sub.view}: ${error}` })))
+    return
+  }
+  const shot = p.shots.find((s) => s.id === sub.shotId)
+  if (!shot?.jobs || shot.jobs.at !== run) return
+  // Canceled: back to where it was; failed: say why.
+  if (job.status === 'canceled') db('productions').put(patchShot(p, shot.id, (s) => ({ ...s, status: s.clipAssetId ? 'done' : 'planned', error: undefined, jobs: undefined })))
+  else db('productions').put(patchShot(p, shot.id, (s) => ({ ...s, status: 'error', error, jobs: undefined })))
+}
+
+/**
+ * A production job's files are in the library. `before` = the picture of the job before it in its chain (a clip's
+ * keyframe, after any repaint).
+ */
+export function productionJobDone(job: GenJob, assets: Asset[], before?: ID): void {
+  const o = job.origin
+  if (o?.type !== 'production') return
+  const p = db('productions').get(o.id)
+  const sub = parse(o.sub)
+  if (!p || !sub) return
+  const run = runOf(job)
+  if (sub.kind === 'ref') {
+    const ref = p.refs.find((r) => r.id === sub.refId)
+    const pic = assets.find((a) => a.kind === 'image') ?? assets[0]
+    if (!ref || !pic || (ref.pending && ref.pending.at !== run)) return
+    const jobs = { ...(ref.pending?.jobs ?? {}) } as Record<string, ID>
+    delete jobs[sub.view]
+    db('productions').put(patchRef(p, ref.id, (r) => ({ ...r, views: { ...r.views, [sub.view]: pic.id }, pending: Object.keys(jobs).length ? { ...r.pending!, jobs } : undefined, error: undefined })))
+    return
+  }
+  const shot = p.shots.find((s) => s.id === sub.shotId)
+  if (!shot || (shot.jobs && shot.jobs.at !== run)) return
+  if (sub.kind === 'key') {
+    const pic = assets.find((a) => a.kind === 'image')
+    if (!pic) return
+    db('productions').put(patchShot(p, shot.id, (s) => ({ ...s, keyframeAssetId: pic.id, status: s.clipAssetId ? 'done' : 'planned', jobs: undefined, error: undefined })))
+    return
+  }
+  const clip = assets.find((a) => a.kind === 'video')
+  if (!clip) return
+  db('productions').put(patchShot(p, shot.id, (s) => ({ ...s, clipAssetId: clip.id, ...(before ? { keyframeAssetId: before } : {}), status: 'done', jobs: undefined, error: undefined })))
+}

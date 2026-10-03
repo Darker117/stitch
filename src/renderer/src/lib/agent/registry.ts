@@ -27,6 +27,7 @@ import * as settingsMod from './tools/settings'
 import * as storiesMod from './tools/stories'
 import * as storyMoreMod from './tools/story-more'
 import * as studioMod from './tools/studio'
+import * as directorMod from './tools/director'
 import * as systemMod from './tools/system'
 import * as uiMod from './tools/ui'
 import * as videoMod from './tools/video'
@@ -51,6 +52,7 @@ const MODULES: ToolModule[] = [
   recipesMod,
   videoMod,
   studioMod,
+  directorMod,
   storiesMod,
   storyMoreMod,
   chubMod,

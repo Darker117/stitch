@@ -21,6 +21,8 @@ import { useGen } from '@/stores/gen'
 import { useSettings } from '@/stores/settings'
 import { CreatePage } from '@/features/create/CreatePage'
 import { Onboarding } from '@/features/onboarding/Onboarding'
+import { DirectorHost } from '@/features/studio/director/DirectorWindow'
+import { AgentPointer } from '@/components/agent-pointer'
 
 // Pages load on demand and are warmed in the background right after first paint.
 const loaders: (() => Promise<unknown>)[] = []
@@ -115,6 +117,8 @@ function Shell(): React.JSX.Element {
       <JobTray />
       <NowPlayingPopout />
       <VoiceFloat />
+      <DirectorHost />
+      <AgentPointer />
       <UpdatePrompt left={DOCK_GUTTER + 8} />
       <CommandPalette open={palette} onClose={() => setPalette(false)} />
     </div>
@@ -135,6 +139,7 @@ function Immersive(): React.JSX.Element {
       </AdventureScope>
       <NowPlayingPopout />
       <VoiceFloat />
+      <AgentPointer />
       <UpdatePrompt />
     </div>
   )

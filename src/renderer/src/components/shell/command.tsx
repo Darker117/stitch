@@ -10,6 +10,7 @@ import { useCompact } from '@/lib/platform'
 import { useCollection } from '@/stores/db'
 import { toast } from '@/stores/toast'
 import { Kbd } from '../ui/misc'
+import { openDirector } from '@/features/studio/director/store'
 
 interface Cmd {
   id: string
@@ -53,6 +54,17 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       { id: 'agt', label: 'Agents', hint: 'Agents, workspaces, engines', icon: <Bot />, group: 'Go to', run: go('/agents') },
       { id: 'con', label: 'Connectors', icon: <Blocks />, group: 'Go to', run: go('/connectors') },
       { id: 'set', label: 'Settings', icon: <Settings />, group: 'Go to', run: go('/settings') },
+      {
+        id: 'director',
+        label: 'Director',
+        hint: 'Plan and shoot a music video, film, episode, anime or advert',
+        icon: <Clapperboard />,
+        group: 'Actions',
+        run: () => {
+          onClose()
+          openDirector()
+        }
+      },
       {
         id: 'freegpu',
         label: 'Free GPU memory',

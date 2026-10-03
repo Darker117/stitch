@@ -206,6 +206,12 @@ export function assetUsage(): Map<ID, AssetUse[]> {
   }
   const projects = db('dawProjects').list()
   for (const p of projects) dawAssets(p.name, p.tracks)
+  // The Director's productions: reference sheet views, keyframes, clips and lip-sync guides.
+  for (const p of db('productions').list()) {
+    const label = `Production “${p.title || 'Untitled'}”`
+    for (const r of p.refs ?? []) for (const id of Object.values(r.views ?? {})) add(id, { kind: 'sheet', label })
+    for (const s of p.shots ?? []) for (const id of [s.keyframeAssetId, s.clipAssetId, s.guideAssetId]) add(id, { kind: 'cover', label })
+  }
   // Saved versions of a project restore their clips too.
   for (const v of db('dawVersions').list()) dawAssets(projects.find((p) => p.id === v.projectId)?.name ?? v.snapshot.name, v.snapshot.tracks)
   return out

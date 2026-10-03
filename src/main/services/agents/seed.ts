@@ -1,6 +1,8 @@
-// The built-in agents: Stitch (runs the whole app — the default for every chat and voice chat) and Coder (works in a
-// workspace). Created once; the user can edit them (not delete them).
+// The built-in agents: Stitch (runs the whole app — the default for every chat and voice chat), Coder (works in a
+// workspace) and Director (plans and shoots productions in the video Studio). Created once; the user can edit them
+// (not delete them).
 import type { AgentDef } from '@shared/agents'
+import { DIRECTOR_INSTRUCTIONS } from '@shared/production'
 import { db } from '../../store'
 
 const BUILTIN: AgentDef[] = [
@@ -28,6 +30,20 @@ const BUILTIN: AgentDef[] = [
     appTools: ['app', 'library', 'jobs', 'images', 'agents'],
     approvals: 'ask',
     builtin: 'coder',
+    createdAt: 0,
+    updatedAt: 0
+  },
+  {
+    id: 'director',
+    name: 'Director',
+    description: 'Plans and shoots music videos, films, episodes, anime and adverts: reference sheets, scenes, shot lists, the right video model per shot, lip sync, the cut.',
+    icon: 'Clapperboard',
+    engine: 'stitch',
+    instructions: DIRECTOR_INSTRUCTIONS,
+    appTools: 'all',
+    focus: ['director', 'studio', 'video', 'characters'],
+    approvals: 'ask',
+    builtin: 'director',
     createdAt: 0,
     updatedAt: 0
   }

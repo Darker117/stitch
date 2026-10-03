@@ -342,6 +342,8 @@ function findLayers(): UiLayer[] {
   for (const el of all) {
     if (!isShown(el) || el.closest('[aria-hidden="true"], [inert]')) continue
     if (el.getAttribute('data-state') === 'closed') continue
+    // Panels an agent works through its own tools (the Director's window) aren't layers it operates.
+    if (el.closest('[data-agent-ignore]')) continue
     // Inline lists / dialogs inside another layer belong to it (portals put real overlays under <body>).
     if (all.some((o) => o !== el && o.contains(el))) continue
     const role = el.getAttribute('role')
@@ -380,6 +382,8 @@ function visit(el: Element, section: string | undefined, w: Walk, insideControl:
     if ((child.getAttribute('aria-hidden') === 'true' && !(w.unhide && child.hasAttribute('data-aria-hidden'))) || child.hasAttribute('inert')) continue
     // A page on its way out (AnimatePresence "popLayout" marks the leaving child) isn't there any more.
     if (child.hasAttribute('data-motion-pop-id')) continue
+    // The agent's own panel (the Director's window): it has tools for everything in it.
+    if (child.hasAttribute('data-agent-ignore')) continue
     const tag = child.tagName
     if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TEMPLATE' || tag === 'NOSCRIPT' || tag === 'LINK' || tag === 'META') continue
     const h = child as HTMLElement

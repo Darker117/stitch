@@ -291,6 +291,8 @@ export const Composer = forwardRef<
     className?: string
     /** Docked under a chat transcript: starts as a single line on phones. */
     docked?: boolean
+    /** A narrow box (the Director window): shorter chip labels. */
+    slim?: boolean
     /** Voice chat: while the box is empty, the send button starts it. */
     onVoice?: () => void
     /** How the agent's actions are approved in this chat (the approval pill). */
@@ -300,7 +302,7 @@ export const Composer = forwardRef<
     /** The tray under the box: project / workspace, files, plugins (the composer supplies Files). */
     tray?: Omit<TrayProps, 'onFiles' | 'fileCount'>
   }
->(function Composer({ onSend, running, onStop, askFirst, onAskFirst, projectId, onProject, placeholder = 'Ask anything, or describe what to create…', autoFocus, className, docked, onVoice, approvals, onApprovals, agentName = 'the agent', tray }, ref) {
+>(function Composer({ onSend, running, onStop, askFirst, onAskFirst, projectId, onProject, placeholder = 'Ask anything, or describe what to create…', autoFocus, className, docked, slim, onVoice, approvals, onApprovals, agentName = 'the agent', tray }, ref) {
   const [text, setText] = useState('')
   const [attachments, setAttachments] = useState<ID[]>([])
   const [files, setFiles] = useState<FileRef[]>([])
@@ -595,9 +597,9 @@ export const Composer = forwardRef<
                   </Menu>
                 )}
                 <Pill icon={<Hand />} active={askFirst} onClick={() => onAskFirst(!askFirst)}>
-                  Ask before generating
+                  {slim ? 'Ask first' : 'Ask before generating'}
                 </Pill>
-                {approvals && onApprovals && <ApprovalPill value={approvals} onChange={onApprovals} agentName={agentName} />}
+                {approvals && onApprovals && <ApprovalPill value={approvals} onChange={onApprovals} agentName={agentName} className={slim ? 'max-w-[128px]' : undefined} />}
                 <div className="flex-1" />
                 {micButton}
                 {sendButton}

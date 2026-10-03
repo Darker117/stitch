@@ -23,6 +23,7 @@ import type { AgentPlanEntry } from '@shared/agents'
 import { useAgents, withLive } from '@/stores/agents'
 import { AgentIntro, HarnessToolCard, PermissionCard, PlanCard, RunEnd } from '@/features/agents/chat'
 import { SubagentsPanel, SubagentsRows } from './SubagentsCard'
+import { QuestionCard } from './QuestionCard'
 import { formatTokens } from '@shared/context'
 
 const TOOL_META: Record<string, { label: string; icon: React.ReactNode }> = {
@@ -301,7 +302,8 @@ export function Messages({
   running,
   approvalFor,
   onApprove,
-  chatId
+  chatId,
+  compact
 }: {
   messages: ChatMessage[]
   running: boolean
@@ -309,6 +311,8 @@ export function Messages({
   onApprove: (ok: boolean) => void
   /** The chat — its harness turn (`stores/agents`) streams, plans and asks permission here. */
   chatId?: ID
+  /** A narrow panel (the Director window): tighter spacing, the full width. */
+  compact?: boolean
 }): React.JSX.Element {
   const assets = useCollection('assets')
   const [lightbox, setLightbox] = useState<string | null>(null)
@@ -336,10 +340,10 @@ export function Messages({
   flushPlan()
 
   return (
-    <div className="mx-auto flex w-full max-w-[760px] flex-col gap-6 px-6 pt-6 pb-10 max-md:gap-5 max-md:px-4 max-md:pt-4 max-md:pb-4">
+    <div className={cn('mx-auto flex w-full flex-col', compact ? 'gap-4 px-3.5 pt-3.5 pb-4' : 'max-w-[760px] gap-6 px-6 pt-6 pb-10 max-md:gap-5 max-md:px-4 max-md:pt-4 max-md:pb-4')}>
       {chatId && !visible.length && <AgentIntro chatId={chatId} />}
       <AnimatePresence initial={false}>
-        {visible.map((m) =>
+        {visible.map((m, i) =>
           m.note ? (
             <NoteCard key={m.id} text={m.content} subagents={m.subagents} />
           ) : m.compaction ? (
@@ -365,7 +369,14 @@ export function Messages({
                 {m.reasoning && <ThinkingBlock reasoning={m.reasoning} ms={m.thinkingMs} live={running && m.id === last?.id && !m.content && !m.toolCalls?.length} />}
                 {m.content && <Markdown text={m.content} />}
                 {m.toolCalls?.map((t) =>
-                  t.harness ? <HarnessToolCard key={t.id} call={t} chatId={chatId} /> : <ToolCard key={t.id} call={t} pending={approvalFor === t.id} onApprove={onApprove} onOpen={setLightbox} chatId={chatId} />
+                  t.harness ? (
+                    <HarnessToolCard key={t.id} call={t} chatId={chatId} />
+                  ) : t.name === 'ask_user' && t.status === 'done' ? (
+                    // The answer is the user's next message.
+                    <QuestionCard key={t.id} call={t} chatId={chatId} answer={visible.slice(i + 1).find((x) => x.role === 'user')?.content} />
+                  ) : (
+                    <ToolCard key={t.id} call={t} pending={approvalFor === t.id} onApprove={onApprove} onOpen={setLightbox} chatId={chatId} />
+                  )
                 )}
                 {plans[m.id] && <PlanCard entries={plans[m.id]} live={running && m.id === last?.id} />}
                 {thinking && m.id === last?.id && (

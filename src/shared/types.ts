@@ -345,7 +345,7 @@ export interface Asset {
    * `generate` = the Generate page (id = its tab kind): only those jobs show in its feed.
    * `music` = a song (id = Song id; `sub: 'cover-art'` = its cover art); `daw` = a DAW project (id = DawProject id).
    */
-  origin?: { type: 'adventure' | 'scenario' | 'character' | 'chat' | 'studio' | 'timeline' | 'flow' | 'generate' | 'music' | 'daw'; id: ID; sub?: ID }
+  origin?: { type: 'adventure' | 'scenario' | 'character' | 'chat' | 'studio' | 'timeline' | 'flow' | 'generate' | 'music' | 'daw' | 'production'; id: ID; sub?: ID }
   /**
    * Deleted from the library while still in use (profile avatar, a character, a cover…): left out of
    * `useCollection('assets')` lists but still found by id, so what uses it keeps working. Main drops it
@@ -522,7 +522,8 @@ export interface GenJob {
  */
 export interface GenFollowUp {
   request: GenRequest
-  into: 'images' | 'initImage'
+  /** Where the picture goes: in front of `images`, or as `initImage` / `firstFrame` (a keyframe a video starts on). */
+  into: 'images' | 'initImage' | 'firstFrame'
   /** When the follow-up fails, this job's own result goes to the origin instead (a still keeps its draft). */
   fallback?: boolean
 }
@@ -1191,6 +1192,8 @@ export interface Chat {
   llm?: { connectorId: ID; model: string }
   /** Run by an agent (unset = Stitch's own agent with `llm`). */
   agent?: import('./agents').ChatAgent
+  /** The Director's production this chat works on (`@shared/production`). */
+  productionId?: ID
   /** How the agent's actions are approved in this chat (the composer's approval pill); unset = the agent's own setting. */
   approvals?: import('./approvals').ApprovalMode
   /** Skills switched on (true) or off (false) for this chat only; unset = the skill's own setting. */
@@ -1644,6 +1647,7 @@ export type CollectionName =
   | 'storyPresets'
   | 'agents'
   | 'workspaces'
+  | 'productions'
 
 export interface CollectionMap {
   connectors: Connector
@@ -1672,6 +1676,8 @@ export interface CollectionMap {
   agents: import('./agents').AgentDef
   /** Folders agents work in. */
   workspaces: import('./agents').Workspace
+  /** The video Studio Director's productions (`@shared/production`). */
+  productions: import('./production').Production
 }
 
 export interface DbChange {

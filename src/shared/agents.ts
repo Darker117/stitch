@@ -14,7 +14,7 @@ import type { ID } from './types'
 
 // ─── App tools ───────────────────────────────────────────────────────────────
 
-export type AppToolGroup = 'app' | 'settings' | 'library' | 'jobs' | 'images' | 'video' | 'stories' | 'characters' | 'music' | 'voices' | 'agents' | 'studio' | 'system'
+export type AppToolGroup = 'app' | 'settings' | 'library' | 'jobs' | 'images' | 'video' | 'stories' | 'characters' | 'music' | 'voices' | 'agents' | 'studio' | 'director' | 'system'
 
 export const APP_TOOL_GROUPS: { id: AppToolGroup; label: string; description: string }[] = [
   { id: 'app', label: 'App', description: 'See what’s open, move around Stitch, read its manual, operate anything on screen' },
@@ -29,6 +29,7 @@ export const APP_TOOL_GROUPS: { id: AppToolGroup; label: string; description: st
   { id: 'voices', label: 'Voices', description: 'Speak lines, design, clone and manage voices' },
   { id: 'agents', label: 'Agents', description: 'Hand coding and long tasks to other agents' },
   { id: 'studio', label: 'Studio', description: 'Edit video timelines and projects, export videos' },
+  { id: 'director', label: 'Director', description: 'Plan and shoot music videos, films, episodes, anime and adverts: reference sheets, scenes, shot lists, rendering' },
   { id: 'system', label: 'System', description: 'Engines, GPUs, ComfyUI, models, wallpapers and updates' }
 ]
 
@@ -166,6 +167,8 @@ export interface AgentDef {
   instructions: string
   /** App tool groups it may use. */
   appTools: 'all' | 'none' | AppToolGroup[]
+  /** Groups offered straight away even to local models (which otherwise load groups as they need them). */
+  focus?: AppToolGroup[]
   /**
    * How its actions are approved (`@shared/approvals`): ask = the user approves edits outside the workspace, the
    * internet and changes to their things; auto = only what looks unsafe is asked; full = nothing is asked. Chats can
@@ -175,7 +178,7 @@ export interface AgentDef {
   /** Where it works (coding agents): a workspace; unset = Stitch's own scratch folder. */
   workspaceId?: ID
   /** Shipped with Stitch (can be edited, not deleted). */
-  builtin?: 'stitch' | 'coder'
+  builtin?: 'stitch' | 'coder' | 'director'
   createdAt: number
   updatedAt: number
 }

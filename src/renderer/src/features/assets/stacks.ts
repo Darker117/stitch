@@ -6,7 +6,7 @@
 // repeated renders of one prompt.
 import type { Asset, AssetKind, Character, CharacterFlow, ID } from '@shared/types'
 
-export type StackKind = 'character' | 'flow' | 'story' | 'music' | 'stems' | 'timeline' | 'daw' | 'chat' | 'batch'
+export type StackKind = 'character' | 'flow' | 'story' | 'music' | 'stems' | 'timeline' | 'daw' | 'chat' | 'production' | 'batch'
 
 export interface StackStory {
   type: 'adventure' | 'scenario'
@@ -26,8 +26,10 @@ export interface Stack {
   flow?: CharacterFlow
   /** The adventure or scenario the media was made in. */
   story?: StackStory
-  /** The timeline, DAW project or chat it was made in (stems: the song they were split from). */
+  /** The timeline, DAW project or chat it was made in (stems: the song they were split from; a production: its timeline). */
   sourceId?: ID
+  /** A production's part: `ref:<id>` (one reference sheet), keyframes, clips or voice. */
+  bucket?: string
   /** Its story / timeline / project / chat is gone: there is nothing to open. */
   gone?: boolean
   /** Whose it is, without the kind of media ("Moonlit Keep"). */
@@ -65,6 +67,8 @@ export interface StackOptions {
   chats?: Map<ID, string>
   /** DAW project names. */
   daw?: Map<ID, string>
+  /** The Director's productions: title, timeline and reference sheet names. */
+  productions?: Map<ID, { title: string; timelineId?: ID; refs: Map<ID, { name: string; kind: string }> }>
 }
 
 /** Character Studio workflow → the character its Character node made. */
@@ -89,6 +93,7 @@ interface Place {
   id: ID
   media?: AssetKind
   story?: StackStory['type']
+  bucket?: string
 }
 
 const isStory = (o: Asset['origin']): o is NonNullable<Asset['origin']> & { type: 'adventure' | 'scenario' } => o?.type === 'adventure' || o?.type === 'scenario'
@@ -97,6 +102,7 @@ const isStory = (o: Asset['origin']): o is NonNullable<Asset['origin']> & { type
  * Which stack an asset goes in — the first that fits:
  * 1. made in a story (stills, covers, clips, narration): that story's stack for its kind of media, never a
  *    character's, whoever is in it. A story character's own portrait and sheet carry the character's origin;
+ *    made for a Director production: one stack per reference sheet, its keyframes, its shots (clips), its lip-sync lines;
  * 2. a character's own renders, or a Character Studio workflow's (its character's once it made one);
  * 3. pictures made for songs (artwork) and song videos — one stack each for the whole library; a song's stems —
  *    one stack per song they were split from. Songs themselves stay loose;
@@ -112,6 +118,11 @@ function placeOf(a: Asset, chars: Map<ID, Character>, flowChar: Map<ID, ID>, ext
   const media = a.kind
   const character = (id: ID): Place => ({ key: `c:${id}:${media}`, kind: 'character', id, media })
   if (isStory(o)) return { key: `s:${o.type}:${o.id}:${media}`, kind: 'story', id: o.id, media, story: o.type }
+  if (o?.type === 'production') {
+    const [part, refId] = (o.sub ?? '').split(':')
+    const bucket = part === 'ref' && refId ? `ref:${refId}` : part === 'key' ? 'keyframes' : part === 'clip' ? 'clips' : part === 'voice' ? 'voice' : media === 'video' ? 'clips' : media === 'audio' ? 'voice' : 'keyframes'
+    return { key: `p:${o.id}:${bucket}`, kind: 'production', id: o.id, media, bucket }
+  }
   if (o?.type === 'character' && chars.has(o.id)) return character(o.id)
   if (o?.type === 'flow') {
     const cid = flowChar.get(o.id)
@@ -166,6 +177,7 @@ export const STACK_KIND_NAME: Record<StackKind, string> = {
   timeline: 'Studio timeline',
   daw: 'Music project',
   chat: 'Chat',
+  production: 'Production',
   batch: 'Same prompt'
 }
 
@@ -212,6 +224,13 @@ function describe(p: Place, members: Asset[], chars: Map<ID, Character>, flows: 
     case 'chat': {
       const title = opts.chats?.get(p.id)
       return { ...base, sourceId: p.id, gone: title === undefined, ...named(title || 'Chat') }
+    }
+    case 'production': {
+      const prod = opts.productions?.get(p.id)
+      const title = prod?.title || 'Production'
+      const ref = p.bucket?.startsWith('ref:') ? prod?.refs.get(p.bucket.slice(4)) : undefined
+      const name = ref ? `${ref.name} · ${ref.kind} sheet` : p.bucket === 'clips' ? `${title} · shots` : p.bucket === 'voice' ? `${title} · lip-sync lines` : `${title} · keyframes`
+      return { ...base, bucket: p.bucket, sourceId: prod?.timelineId, gone: !prod, title, name }
     }
     case 'batch': {
       const title = shortPrompt(members[0].prompt ?? '')

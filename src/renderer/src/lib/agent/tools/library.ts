@@ -16,7 +16,7 @@ import { showAsset } from './asset-viewer'
 
 const KINDS = ['image', 'video', 'audio'] as const
 const SOURCES = ['generated', 'imported', 'edited', 'voice'] as const
-const FROM = ['chat', 'generate', 'adventure', 'scenario', 'character', 'flow', 'studio', 'timeline', 'music', 'daw'] as const
+const FROM = ['chat', 'generate', 'adventure', 'scenario', 'character', 'flow', 'studio', 'timeline', 'music', 'daw', 'production'] as const
 
 /** Where an origin points, and the field that names it. */
 const ORIGIN_DOC: Partial<Record<NonNullable<Asset['origin']>['type'], [CollectionName, string]>> = {
@@ -27,7 +27,8 @@ const ORIGIN_DOC: Partial<Record<NonNullable<Asset['origin']>['type'], [Collecti
   timeline: ['timelines', 'name'],
   music: ['songs', 'title'],
   daw: ['dawProjects', 'name'],
-  flow: ['flows', 'name']
+  flow: ['flows', 'name'],
+  production: ['productions', 'title']
 }
 
 async function originName(o: Asset['origin']): Promise<string | undefined> {

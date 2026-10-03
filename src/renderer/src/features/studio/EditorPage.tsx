@@ -29,6 +29,7 @@ import { clock } from './clock'
 import { editor, flushSave, useEditor } from './store'
 import { addTitle, deleteSelection, duplicateSelection, extendSelected, jumpToEdit, selectAll, splitAtPlayhead } from './actions'
 import { isEditableTarget } from './model'
+import { toggleDirector, useDirector } from './director/store'
 
 // ─── Layout persistence ──────────────────────────────────────────────────────
 
@@ -560,6 +561,7 @@ function TopBar({ onExport }: { onExport: () => void }): React.JSX.Element {
   const tl = useEditor((s) => s.tl)!
   const tab = useEditor((s) => s.tab)
   const inspector = useEditor((s) => s.inspector)
+  const director = useDirector((s) => s.open)
   const [name, setName] = useState(tl.name)
   useEffect(() => setName(tl.name), [tl.name])
   const commitName = (): void => {
@@ -604,6 +606,11 @@ function TopBar({ onExport }: { onExport: () => void }): React.JSX.Element {
       </div>
 
       <div className="flex-1" />
+      <Tooltip content="Director — plan and shoot with AI">
+        <IconButton label="Director" size="sm" active={director} onClick={toggleDirector}>
+          <Clapperboard className="size-4" />
+        </IconButton>
+      </Tooltip>
       <Tooltip content={inspector ? 'Hide inspector' : 'Show inspector'}>
         <IconButton label="Inspector" size="sm" active={inspector} onClick={() => useEditor.setState({ inspector: !inspector })}>
           <PanelRight className="size-4" />

@@ -15,6 +15,7 @@ import { scanModelsDir } from './process'
 import { notifyFinished, updateTaskbar } from '../native'
 import { workflowForRecipe, workflowRecipes } from '../skills/workflows'
 import { musicJobChanged, musicJobDone } from './music-jobs'
+import { productionJobChanged, productionJobDone } from './production-jobs'
 import { copyRef, dropCopy, dropUpload, keepInApp, sha1Of } from './outputs'
 
 export interface Instance {
@@ -278,6 +279,8 @@ function publish(job: GenJob, persist: boolean): void {
   updateTaskbar([...jobs.values()])
   // Songs follow their render (rendering / error) even with the music studio closed.
   if (job.origin?.type === 'music' && prev?.status !== job.status) musicJobChanged(job)
+  // The Director's shots and reference sheets too.
+  if (job.origin?.type === 'production' && prev?.status !== job.status) productionJobChanged(job)
   if (job.status === 'done' || job.status === 'error' || job.status === 'canceled') {
     releaseUploads(job.id)
     for (const w of waiters.get(job.id) ?? []) w(job)
@@ -741,6 +744,12 @@ function runHooks(job: GenJob, assets: Asset[]): void {
   if (!o || !assets.length) return
   if (o.type === 'music') {
     musicJobDone(job, assets)
+    return
+  }
+  if (o.type === 'production') {
+    // A clip's keyframe is the picture of the render before it in the chain.
+    const before = job.prev ? (jobs.get(job.prev) ?? db('jobs').get(job.prev))?.outputs[0] : undefined
+    productionJobDone(job, assets, before)
     return
   }
   if (o.type === 'character' && o.sub) {

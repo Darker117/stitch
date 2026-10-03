@@ -5,6 +5,7 @@
 // allows. After each step the window gets a moment to settle; the caller diffs the scans before and after.
 import { autoApproves, type ActionRisk, type ApprovalMode } from '@shared/approvals'
 import { elementFor, isSecretField, itemLine, labelFor, layerName, refInfo, roleOf, scanUi, type UiItem, type UiRole, type UiScan } from './snapshot'
+import { pointAt } from '@/components/agent-pointer'
 
 export type UiActionName = 'click' | 'double_click' | 'right_click' | 'type' | 'clear' | 'select' | 'check' | 'uncheck' | 'toggle' | 'set_value' | 'press' | 'scroll' | 'hover' | 'focus' | 'drag'
 
@@ -513,6 +514,9 @@ export async function runStep(step: UiStep, t: Target, scan: UiScan): Promise<St
   const name = `${t.role} "${t.label}"`
   const disabled = (el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true' || (el.hasAttribute('data-disabled') && t.role !== 'item')
   if (disabled && step.action !== 'scroll' && step.action !== 'hover') return { ok: false, error: `${name} is disabled right now${el.title ? ` (${el.title})` : ''}.` }
+  // The user sees where the agent is about to act (`components/agent-pointer`).
+  await intoView(el)
+  await pointAt(el, step.action, t.label ? `“${t.label}”` : t.role)
   switch (step.action) {
     case 'click':
       await clickEl(el)

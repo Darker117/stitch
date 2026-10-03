@@ -24,6 +24,7 @@ export const GROUP_TOPIC: Record<AppToolGroup, string> = {
   voices: 'voice',
   agents: 'agents',
   studio: 'studio',
+  director: 'director',
   system: 'gpus'
 }
 

@@ -203,7 +203,7 @@ export function AssetsPanel(): React.JSX.Element {
 
 // ─── Stacks ──────────────────────────────────────────────────────────────────
 
-const KIND_LABEL: Record<StackKind, string> = { character: 'Character', flow: 'Character Studio', story: 'Story', music: 'Music', stems: 'Stems', timeline: 'Exports', daw: 'Music project', chat: 'Chat', batch: 'Same prompt' }
+const KIND_LABEL: Record<StackKind, string> = { character: 'Character', flow: 'Character Studio', story: 'Story', music: 'Music', stems: 'Stems', timeline: 'Exports', daw: 'Music project', chat: 'Chat', production: 'Production', batch: 'Same prompt' }
 
 function countLine(items: Asset[]): string {
   const by = { image: 0, video: 0, audio: 0 }
@@ -211,7 +211,7 @@ function countLine(items: Asset[]): string {
   return [by.video && `${by.video} ${by.video === 1 ? 'clip' : 'clips'}`, by.image && `${by.image} ${by.image === 1 ? 'image' : 'images'}`, by.audio && `${by.audio} audio`].filter(Boolean).join(' · ')
 }
 
-const KIND_ICON: Record<StackKind, LucideIcon> = { character: UserRound, flow: Workflow, story: BookOpen, music: Music, stems: Layers, timeline: Clapperboard, daw: AudioWaveform, chat: MessageSquare, batch: Layers }
+const KIND_ICON: Record<StackKind, LucideIcon> = { character: UserRound, flow: Workflow, story: BookOpen, music: Music, stems: Layers, timeline: Clapperboard, daw: AudioWaveform, chat: MessageSquare, production: Film, batch: Layers }
 
 /** A stack's face: the character, the story's cover, or a glyph for where it was made. */
 function StackFace({ stack, className }: { stack: Stack; className?: string }): React.JSX.Element {

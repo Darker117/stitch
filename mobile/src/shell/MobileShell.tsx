@@ -27,6 +27,7 @@ import { pushBack } from './back'
 import { tap } from './haptics'
 import { useKeyboard } from './insets'
 import { launch } from './launch'
+import { AgentPointer } from '@/components/agent-pointer'
 
 /** The top bar's round clay caps (the dock's buttons). */
 const CAP = 'size-9 min-[600px]:size-11 [&>svg]:size-[17px] min-[600px]:[&>svg]:size-5'
@@ -144,6 +145,7 @@ export function MobileShell({ onPair }: { onPair: () => void }): React.JSX.Eleme
       <MoreDock open={more} onClose={closeMore} toggle={toggle} />
       {!detail && <NowPlayingPopout phone />}
       <VoiceFloat />
+      <AgentPointer />
       <LinkBanner onPair={onPair} />
       <AppUpdateBanner />
       <UploadPill />
@@ -165,6 +167,7 @@ export function MobileImmersive({ onPair }: { onPair: () => void }): React.JSX.E
       <LinkBanner onPair={onPair} />
       <JobDock floating />
       <VoiceFloat />
+      <AgentPointer />
       <UploadPill bottom="bottom-[calc(var(--sab)+24px)]" />
       <SyncSheet />
     </div>

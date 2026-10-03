@@ -93,7 +93,8 @@ function chatTools(chat: Chat, llm: LlmChoice, voice: boolean): LlmTool[] {
     .map(ask)
   const tools: LlmTool[] = []
   if (!HOSTED.has(modelOf(llm).conn?.kind ?? 'lmstudio')) {
-    const loaded = loadedGroups(chat)
+    // The agent's own areas come loaded (the Director's tools…).
+    const loaded = new Set([...loadedGroups(chat), ...(chatAgent(chat)?.focus ?? [])])
     const rest = APP_TOOL_GROUPS.filter((g) => !loaded.has(g.id) && specs.some((s) => s.group === g.id && !s.core))
     specs = specs.filter((s) => s.core || loaded.has(s.group))
     if (rest.length) {

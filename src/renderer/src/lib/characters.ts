@@ -320,6 +320,10 @@ interface SceneOpts {
    * place — setting, light, and the people's clothes and places carry on into the new moment.
    */
   placeMode?: 'place' | 'continue'
+  /** Things that must look exactly as in their picture (a prop / vehicle / creature sheet view), after the people. */
+  things?: { name: string; ref: ID }[]
+  /** A picture of the look to match (a production's style frame) — its rendering, not its content. */
+  styleRef?: ID
   /** LoRAs applied to whichever recipe runs (already filtered for its family). */
   loras?: LoraRef[]
   /** Negative prompt, for recipes that take one. */
@@ -368,11 +372,18 @@ function buildSceneRequest(opts: SceneOpts): GenRequest {
   const edit = opts.recipeId ? recipes.find((r) => r.id === opts.recipeId && r.mode === 'reference') : pickEditRecipe(recipes)
   const style = opts.style && !opts.formatted ? ` Style: ${opts.style}.` : ''
   const placeRef = opts.placeRef && db.get('assets', opts.placeRef) ? opts.placeRef : undefined
-  if ((withRefs.length || placeRef) && edit && (!opts.recipeId || edit.id === opts.recipeId)) {
+  const things = (opts.things ?? []).filter((t) => db.get('assets', t.ref))
+  const styleRef = opts.styleRef && db.get('assets', opts.styleRef) ? opts.styleRef : undefined
+  if ((withRefs.length || placeRef || things.length || styleRef) && edit && (!opts.recipeId || edit.id === opts.recipeId)) {
     const klein = edit.id === 'flux2-klein'
     const cap = edit.params.find((p) => p.key === 'images')?.maxItems ?? (klein ? 4 : 6)
     const label = (n: number): string => (klein ? `image ${n}` : `<image${n}>`)
-    const budget = Math.max(1, cap - (placeRef ? 1 : 0))
+    // Who comes first: one picture per person, the place, then things and the look with what's left.
+    const fixed = placeRef ? 1 : 0
+    const room = Math.max(0, cap - fixed - Math.min(withRefs.length, Math.max(0, cap - fixed)))
+    const thingRefs = things.slice(0, room)
+    const styleOn = !!styleRef && room - thingRefs.length > 0
+    const budget = Math.max(1, cap - fixed - thingRefs.length - (styleOn ? 1 : 0))
     const people = withRefs.slice(0, budget)
     // Two references each (the shot's angle + the face) when the model takes enough of them.
     const each = Math.max(1, Math.min(2, Math.floor(budget / Math.max(1, people.length))))
@@ -390,6 +401,17 @@ function buildSceneRequest(opts: SceneOpts): GenRequest {
       const view = angle && angle !== 'front' ? angleWords[angle] : ''
       names.push(`${c.name} is the person in ${where}${view ? ` — show them ${view}` : ''}`)
     }
+    const objects: string[] = []
+    for (const t of thingRefs) {
+      if (images.includes(t.ref)) continue
+      images.push(t.ref)
+      objects.push(`the ${t.name} is the object in ${label(images.length)} — keep its design, shape and colours exactly`)
+    }
+    let look = ''
+    if (styleOn && !images.includes(styleRef!)) {
+      images.push(styleRef!)
+      look = ` Match the art style, colour palette and rendering of ${label(images.length)} — it shows the look, not this scene.`
+    }
     let place = ''
     if (carry) {
       place = ` ${klein ? 'Image 1' : label(1)} is the moment just before, in this same place: keep its setting, layout, colours and light, and anyone from it who is still here dressed exactly as they are there — then show the new moment described, each person in the pose described for them now (anyone whose pose isn't described keeps theirs).`
@@ -398,9 +420,10 @@ function buildSceneRequest(opts: SceneOpts): GenRequest {
       place = ` ${klein ? `Image ${images.length}` : label(images.length)} shows the place: keep its layout, architecture, colours and light, but not the people in it.`
     }
     const keep = names.length ? ` ${names.join('; ')}. Keep each character's face, hair and outfit exactly as in their reference, but pose them as described here, not as they stand in the reference.` : ''
+    const props = objects.length ? ` In it, ${objects.join('; ')}.` : ''
     return {
       recipeId: edit.id,
-      params: { prompt: `${opts.prompt}${style}${keep}${place}`, images, aspect: opts.aspect ?? '16:9', quality: '1' },
+      params: { prompt: `${opts.prompt}${style}${keep}${props}${place}${look}`, images, aspect: opts.aspect ?? '16:9', quality: '1' },
       label: 'Scene',
       origin: opts.origin,
       characterIds: opts.characters.map((c) => c.id),

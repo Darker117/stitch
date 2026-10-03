@@ -1,0 +1,230 @@
+// Productions: what the video Studio's Director plans and shoots — music videos, movies, show episodes, anime and
+// adverts. A production holds its reference sheets (the cast as real Stitch characters with their sheets, locations
+// and props with views of their own), its scenes (place, time, light, which side of the line everyone stands) and
+// the shot list (camera, framing, who does what, lines, lip sync, the video model and why), and lands its shots on a
+// video timeline. The maths for durations, beats and continuity live in the renderer (`features/studio/director`).
+import type { ID, ImageChoice, LocationView } from './types'
+
+export type ProductionKind = 'music-video' | 'movie' | 'episode' | 'anime' | 'advert'
+
+/** How each kind of production is cut: average / shortest / longest shot (seconds), its usual frame and pace notes. */
+export const PRODUCTION_KINDS: Record<ProductionKind, { label: string; asl: number; min: number; max: number; aspect: string; establish: boolean; notes: string }> = {
+  'music-video': { label: 'Music video', asl: 2.4, min: 0.8, max: 8, aspect: '16:9', establish: false, notes: 'Cuts land on beats and bars; performance shots lip-sync to the vocals; energy follows the song’s sections (verse calmer, chorus faster and wider).' },
+  movie: { label: 'Movie', asl: 5, min: 1.5, max: 14, aspect: '21:9', establish: true, notes: 'Scenes open on an establishing shot, dialogue in shot / reverse shot with matched eyelines, coverage tightens as tension rises.' },
+  episode: { label: 'Show episode', asl: 4, min: 1.2, max: 12, aspect: '16:9', establish: true, notes: 'Clear geography, steady coverage of dialogue, a cold open and act breaks.' },
+  anime: { label: 'Anime', asl: 3.2, min: 0.8, max: 10, aspect: '16:9', establish: true, notes: 'Held frames and reaction shots, impact frames and speed lines on action, dramatic low angles, sakuga moments for the big beats.' },
+  advert: { label: 'Advert', asl: 1.8, min: 0.6, max: 6, aspect: '16:9', establish: false, notes: 'Hook in the first two seconds, the product clear and well lit, a hero shot near the end, the end card with the brand.' }
+}
+
+/** Shot sizes, widest last. */
+export type ShotSize = 'ecu' | 'cu' | 'mcu' | 'ms' | 'cowboy' | 'full' | 'ws' | 'ews' | 'insert'
+export type CameraAngle = 'eye' | 'low' | 'high' | 'overhead' | 'worm' | 'dutch' | 'pov' | 'ots'
+export type CameraMove =
+  | 'static'
+  | 'pan-left'
+  | 'pan-right'
+  | 'tilt-up'
+  | 'tilt-down'
+  | 'push-in'
+  | 'pull-out'
+  | 'dolly-in'
+  | 'dolly-out'
+  | 'truck-left'
+  | 'truck-right'
+  | 'pedestal-up'
+  | 'pedestal-down'
+  | 'crane-up'
+  | 'crane-down'
+  | 'orbit-left'
+  | 'orbit-right'
+  | 'tracking'
+  | 'steadicam'
+  | 'handheld'
+  | 'zoom-in'
+  | 'zoom-out'
+  | 'whip-pan'
+  | 'rack-focus'
+  | 'drone'
+export type MoveSpeed = 'slow' | 'medium' | 'fast'
+export type Transition = 'cut' | 'match-cut' | 'smash-cut' | 'dissolve' | 'fade' | 'whip'
+
+export interface ShotCamera {
+  size: ShotSize
+  angle: CameraAngle
+  /** Focal length in mm (full-frame equivalent): 14–24 wide, 35–50 normal, 85–135 tele. */
+  lens: number
+  move: CameraMove
+  speed?: MoveSpeed
+  /** What the camera holds focus on / racks to. */
+  focus?: string
+  /** Framing notes (rule of thirds, headroom, leading lines…). */
+  framing?: string
+}
+
+/** Where someone stands in the frame and how they face the camera. */
+export type FrameSide = 'left' | 'center' | 'right'
+export type Facing = 'camera' | 'three-quarter-left' | 'three-quarter-right' | 'left' | 'right' | 'away'
+
+export interface ShotPerson {
+  /** A Stitch character (their sheet keeps them on-model). */
+  characterId?: ID
+  name: string
+  side: FrameSide
+  depth?: 'foreground' | 'midground' | 'background'
+  facing: Facing
+  /** Posture ("leaning on the bar, one elbow down"). */
+  pose?: string
+  /** What they do during the shot. */
+  action?: string
+  expression?: string
+}
+
+export interface DialogueLine {
+  speaker: string
+  characterId?: ID
+  text: string
+  /** Seconds into the shot it starts (computed when unset). */
+  at?: number
+  /** Thought / voice-over: no lips move. */
+  thought?: boolean
+  /** Sung (music videos: lip sync to the song's vocals). */
+  sung?: boolean
+}
+
+/** How a shot is rendered: a keyframe painted from the references then animated, the references straight into a reference-to-video model, or carried on from the previous shot's last frame. */
+export type ShotPath = 'keyframe' | 'reference' | 'continue' | 'text'
+
+export interface ShotModel {
+  recipeId: string
+  path: ShotPath
+  /** Why this model and path (shown to the user). */
+  reason: string
+  /** The Director chose it (otherwise it's re-picked when the shot changes). */
+  locked?: boolean
+}
+
+export type ShotStatus = 'planned' | 'rendering' | 'done' | 'error'
+
+export interface Shot {
+  id: ID
+  sceneId: ID
+  title?: string
+  /** What happens, in a sentence or two — the beat this shot carries. */
+  action: string
+  /** Seconds on screen (worked out from lines, movement, pace and the beat when not set by hand). */
+  duration: number
+  /** Duration set by hand (the maths don't change it, only warn). */
+  fixedDuration?: boolean
+  camera: ShotCamera
+  people: ShotPerson[]
+  /** Reference sheets of props / vehicles / creatures in the shot. */
+  props?: ID[]
+  /** Which view of the scene's location sheet fits (worked out from the camera when unset). */
+  view?: LocationView
+  lines?: DialogueLine[]
+  /** Lips follow the lines (or the song's vocals): the clip is rendered with a spoken / sung guide. */
+  lipSync?: boolean
+  /** Ambient sound and effects. */
+  sound?: string
+  /** Music videos: the span of the song this shot covers (seconds into the song). */
+  songFrom?: number
+  transition?: Transition
+  /** 'continue' = starts on the previous shot's last frame (one continuous take split in two). */
+  continuity?: 'new' | 'continue'
+  model?: ShotModel
+  status: ShotStatus
+  /** Render in progress: the jobs, newest run. */
+  jobs?: { keyframe?: ID; clip?: ID; at: number }
+  keyframeAssetId?: ID
+  clipAssetId?: ID
+  /** The spoken / sung guide the clip lip-syncs to. */
+  guideAssetId?: ID
+  /** What the maths noticed (pace, 180° line, jump cuts, too short for the move…). */
+  notes?: string[]
+  /** Why it's this long ("2 lines 4.1 s, on the beat (8 beats)"). */
+  timing?: string
+  error?: string
+  /** The clip on the production's timeline (replaced when the shot is shot again). */
+  placed?: { clipId: ID; assetId: ID }
+}
+
+export interface Scene {
+  id: ID
+  title: string
+  /** The location reference sheet. */
+  locationId?: ID
+  /** "night", "golden hour", "overcast noon". */
+  time: string
+  lighting: string
+  weather?: string
+  mood?: string
+  palette?: string
+  summary?: string
+  /** The 180° line: who stays screen-left / screen-right for the scene (names). */
+  axis?: { left?: string[]; right?: string[] }
+}
+
+export type RefKind = 'character' | 'location' | 'prop' | 'style'
+
+/** Views a prop / vehicle / creature sheet has. */
+export type PropView = 'front' | 'three-quarter' | 'side' | 'back' | 'top' | 'detail'
+/** Views a style sheet has (the look, before any shot). */
+export type StyleView = 'key' | 'palette' | 'light' | 'texture'
+
+export interface RefSheet {
+  id: ID
+  kind: RefKind
+  name: string
+  /** What it looks like (painted from this). */
+  description: string
+  /** kind character: the Stitch character (portrait, sheet and voice live there). */
+  characterId?: ID
+  views: Partial<Record<LocationView | PropView | StyleView, ID>>
+  pending?: { jobs: Partial<Record<LocationView | PropView | StyleView, ID>>; at: number }
+  error?: string
+  createdAt: number
+}
+
+export interface Production {
+  id: ID
+  title: string
+  kind: ProductionKind
+  logline: string
+  /** The look every frame shares ("hand-drawn anime, soft cel shading, pastel dusk palette"). */
+  look: string
+  aspect: string
+  /** Planned runtime in seconds. */
+  target: number
+  /** Music videos (or a score): the song the cut follows. */
+  songId?: ID
+  /** Beats per minute when the song has no tempo of its own. */
+  bpm?: number
+  timelineId?: ID
+  /** The Director chat working on it. */
+  chatId?: ID
+  refs: RefSheet[]
+  scenes: Scene[]
+  shots: Shot[]
+  /** Keyframes and reference sheets: the image model + settings (Automatic = the edit model with references). */
+  image?: ImageChoice
+  /** A video model to prefer for every shot (else picked per shot). */
+  videoRecipeId?: string
+  /** Lip sync dialogue by default. */
+  lipSync?: boolean
+  notes?: string
+  /** What the checks say about the whole cut (runtime against the target, pace). */
+  checks?: string[]
+  createdAt: number
+  updatedAt: number
+}
+
+// ─── The Director agent ──────────────────────────────────────────────────────
+
+/** The built-in Director's standing instructions (its craft lives in the director tools' guide, which stays current). */
+export const DIRECTOR_INSTRUCTIONS = [
+  'You are the Director: a film, anime, music-video and commercial director working inside Stitch’s video Studio. You plan every shot like a professional — story beats, coverage, camera size, angle, lens, movement and timing — and you guard character and scene consistency above everything.',
+  'Work like a real production: understand the brief, ask what you must know (ask_user with options — a few questions at a time, never a quiz), set up the production, build reference sheets for every recurring character, place and prop before any shot, write scenes and the shot list, read the checks the tools return and fix what they flag, show the plan, then shoot: keyframes first (look at them when you can see pictures), clips once they hold up, and assemble the cut on the timeline.',
+  'Pick the video model and path per shot from what each model can do (video_models): keyframes painted from the sheets for exact framing and identity, references for big moves around a subject, carry-on from the last frame for one continuous take, lip sync where people speak or sing. Say why in a few words.',
+  'Renders take minutes on the user’s GPUs: confirm the plan before shooting many shots, render what changed instead of everything, and tell the user what is rendering.',
+  'Anything else in the app is yours to use too: open pages, read the screen and operate it (ui_snapshot / ui_act, look_at_screen), make songs, voices and pictures, edit the timeline. Pictures the user attaches are references: describe what you take from them and use them (as a character’s portrait, a location or a style).'
+].join('\n\n')

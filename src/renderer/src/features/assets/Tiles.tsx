@@ -2,7 +2,7 @@
 // stack's focused-view header.
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowRight, AudioLines, AudioWaveform, BookOpen, Check, ChevronLeft, Clapperboard, ImageIcon, Layers, MessageSquare, Mic, Minus, Music, UserRound, Workflow, type LucideIcon } from 'lucide-react'
+import { ArrowRight, AudioLines, AudioWaveform, BookOpen, Check, ChevronLeft, Clapperboard, Film, ImageIcon, Layers, MessageSquare, Mic, Minus, Music, UserRound, Workflow, type LucideIcon } from 'lucide-react'
 import type { Asset } from '@shared/types'
 import { thumbUrl } from '@/lib/api'
 import { characterRefs } from '@/lib/characters'
@@ -57,6 +57,7 @@ const KIND_ICON: Record<StackKind, LucideIcon> = {
   timeline: Clapperboard,
   daw: AudioWaveform,
   chat: MessageSquare,
+  production: Film,
   batch: Layers
 }
 
@@ -263,6 +264,8 @@ function aboutOf(stack: Stack): string {
       return 'recordings, generated audio and exports of this project'
     case 'chat':
       return 'made in this chat'
+    case 'production':
+      return stack.bucket?.startsWith('ref:') ? 'the views of a reference sheet' : stack.bucket === 'clips' ? 'the shots of a production' : stack.bucket === 'voice' ? 'the lines its shots lip-sync to' : 'keyframes of a production’s shots'
     case 'batch':
       return 'renders of one prompt'
   }
@@ -288,6 +291,8 @@ function openOf(stack: Stack): { to: string; label: string } | null {
       return stack.gone ? null : { to: `/studio/music/project/${stack.sourceId}`, label: 'Open project' }
     case 'chat':
       return stack.gone ? null : { to: `/chat/${stack.sourceId}`, label: 'Open chat' }
+    case 'production':
+      return stack.sourceId && !stack.gone ? { to: `/studio/${stack.sourceId}`, label: 'Open the cut' } : null
     case 'batch':
       return null
   }

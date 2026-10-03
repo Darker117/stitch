@@ -6,6 +6,7 @@ import { useEffect } from 'react'
 import { create } from 'zustand'
 import type { AgentDef, AgentEngine, AgentLiveEvent, AgentPermissionRequest, AgentPlanEntry, AgentsStatus, HarnessId, HarnessStatus } from '@shared/agents'
 import { HARNESS_NAME } from '@shared/agents'
+import { DIRECTOR_INSTRUCTIONS } from '@shared/production'
 import type { Chat, ChatMessage, ID } from '@shared/types'
 import { errorText, invoke, on } from '@/lib/api'
 import { modelLabel } from '@/lib/llm'
@@ -273,7 +274,7 @@ export async function ensureAgentsReady(timeoutMs = 2500): Promise<void> {
 export const ENGINE_LABEL: Record<AgentEngine, string> = { stitch: 'Stitch', dsh: HARNESS_NAME.dsh, hermes: HARNESS_NAME.hermes }
 
 /** Stand-ins for the built-ins until main has seeded them (same values as `services/agents/seed.ts`). */
-export const BUILTIN_AGENTS: Record<'stitch' | 'coder', AgentDef> = {
+export const BUILTIN_AGENTS: Record<'stitch' | 'coder' | 'director', AgentDef> = {
   stitch: {
     id: 'stitch',
     name: 'Stitch',
@@ -299,10 +300,24 @@ export const BUILTIN_AGENTS: Record<'stitch' | 'coder', AgentDef> = {
     builtin: 'coder',
     createdAt: 0,
     updatedAt: 0
+  },
+  director: {
+    id: 'director',
+    name: 'Director',
+    description: 'Plans and shoots music videos, films, episodes, anime and adverts: reference sheets, scenes, shot lists, the right video model per shot, lip sync, the cut.',
+    icon: 'Clapperboard',
+    engine: 'stitch',
+    instructions: DIRECTOR_INSTRUCTIONS,
+    appTools: 'all',
+    focus: ['director', 'studio', 'video', 'characters'],
+    approvals: 'ask',
+    builtin: 'director',
+    createdAt: 0,
+    updatedAt: 0
   }
 }
 
-const BUILTIN_ORDER: Record<string, number> = { stitch: 0, coder: 1 }
+const BUILTIN_ORDER: Record<string, number> = { stitch: 0, director: 1, coder: 2 }
 
 function sortAgents(list: AgentDef[]): AgentDef[] {
   return [...list].sort((a, b) => (BUILTIN_ORDER[a.id] ?? 9) - (BUILTIN_ORDER[b.id] ?? 9) || a.createdAt - b.createdAt)
@@ -311,13 +326,13 @@ function sortAgents(list: AgentDef[]): AgentDef[] {
 /** Every agent, the built-ins first. */
 export function useAgentList(): AgentDef[] {
   const docs = useCollection('agents')
-  const missing = (Object.keys(BUILTIN_AGENTS) as ('stitch' | 'coder')[]).filter((id) => !docs.some((d) => d.id === id)).map((id) => BUILTIN_AGENTS[id])
+  const missing = (Object.keys(BUILTIN_AGENTS) as (keyof typeof BUILTIN_AGENTS)[]).filter((id) => !docs.some((d) => d.id === id)).map((id) => BUILTIN_AGENTS[id])
   return sortAgents([...docs, ...missing])
 }
 
 export function agentById(id: ID | undefined): AgentDef {
   const key = id ?? 'stitch'
-  return db.get('agents', key) ?? BUILTIN_AGENTS[key as 'stitch' | 'coder'] ?? db.get('agents', 'stitch') ?? BUILTIN_AGENTS.stitch
+  return db.get('agents', key) ?? BUILTIN_AGENTS[key as keyof typeof BUILTIN_AGENTS] ?? db.get('agents', 'stitch') ?? BUILTIN_AGENTS.stitch
 }
 
 /** The agent a chat runs with: `chat.agent.agentId`, else Stitch (also when that agent was deleted). */
@@ -329,7 +344,7 @@ export function useAgent(id: ID | undefined): AgentDef {
   const key = id ?? 'stitch'
   const doc = useDoc('agents', key)
   const fallback = useDoc('agents', 'stitch')
-  return doc ?? BUILTIN_AGENTS[key as 'stitch' | 'coder'] ?? fallback ?? BUILTIN_AGENTS.stitch
+  return doc ?? BUILTIN_AGENTS[key as keyof typeof BUILTIN_AGENTS] ?? fallback ?? BUILTIN_AGENTS.stitch
 }
 
 /** The engine that really runs an agent now: its harness when that's usable, else Stitch's own loop. */
