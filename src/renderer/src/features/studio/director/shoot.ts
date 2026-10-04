@@ -24,7 +24,7 @@ import { db } from '@/stores/db'
 import { useGen, waitForChain } from '@/stores/gen'
 import { cameraWords, limitsOf, sheetAngleFor, viewFor } from './cinema'
 import { getProduction, imageOf, placeSheet, refOf, replan, sceneOf, shotNo, songOf, updateProduction } from './production'
-import { castCharacter, refPicture } from './refs'
+import { castCharacter, refPicture, refsBusy, refsSettled } from './refs'
 
 /** H3's frame: a clip that carries on from a frame repeats it as its first frame (trimmed when it lands). */
 export const CARRY_TRIM = 1 / 24
@@ -66,11 +66,17 @@ export function stillPrompt(p: Production, shot: Shot, scene: Scene | undefined)
 export function clipPrompt(p: Production, shot: Shot, scene: Scene | undefined, recipeId: string, opts: { looks?: boolean; tags?: string } = {}): string {
   const fmt = promptFormat(recipeId)
   const { place, light } = settingWords(p, scene)
+  // A performance that lip-syncs to the song's vocals: whoever faces the camera most sings it (the guide drives their
+  // lips; the words say so, so the model animates singing rather than talking or a still mouth).
+  const spoken = (shot.lines ?? []).filter((l) => !l.thought && l.text.trim())
+  const sungGuide = !!shot.lipSync && !!songOf(p) && (spoken.some((l) => l.sung) || (p.kind === 'music-video' && !spoken.length))
+  const singer = sungGuide ? singerOf(p, shot) : undefined
   const subjects: PromptSubject[] = peopleOf(p, shot).map(({ person, c }) => ({
     name: person.name,
     look: opts.looks ? (c?.appearance || undefined) : undefined,
     pose: person.pose,
-    action: person.action,
+    action: person === singer ? [person.action, 'sings the song with feeling, lips moving exactly with the vocals'].filter(Boolean).join(', ') : person.action,
+    motion: person.motion && person.motion !== person.action ? person.motion : undefined,
     expression: person.expression
   }))
   const body = buildPrompt(fmt, {
@@ -85,6 +91,17 @@ export function clipPrompt(p: Production, shot: Shot, scene: Scene | undefined, 
     sound: shot.sound || (p.kind === 'music-video' ? 'the music of the song' : [scene?.weather, refOf(p, scene?.locationId) ? `the ambience of ${refOf(p, scene?.locationId)!.name}` : ''].filter(Boolean).join(', ') || undefined)
   })
   return opts.tags ? `${opts.tags}. ${body}` : body
+}
+
+/** Who sings a lip-synced shot: the person a sung line names, else the one who faces the camera most. */
+function singerOf(p: Production, shot: Shot): ShotPerson | undefined {
+  const named = (shot.lines ?? []).find((l) => l.sung)?.speaker.toLowerCase()
+  if (named) {
+    const hit = shot.people.find((x) => x.name.toLowerCase() === named)
+    if (hit) return hit
+  }
+  const rank: Record<string, number> = { camera: 0, 'three-quarter-left': 1, 'three-quarter-right': 1, left: 2, right: 2, away: 9 }
+  return [...shot.people].filter((x) => x.facing !== 'away').sort((a, b) => (rank[a.facing] ?? 5) - (rank[b.facing] ?? 5) || (a.depth === 'background' ? 1 : 0) - (b.depth === 'background' ? 1 : 0))[0]
 }
 
 // ─── Keyframes ───────────────────────────────────────────────────────────────
@@ -108,6 +125,8 @@ function refsFor(p: Production, shot: Shot, scene: Scene | undefined): Refs {
     .filter((r): r is NonNullable<typeof r> => !!r)
     .map((r) => ({ name: r.name, ref: refPicture(r, shot.camera.size === 'insert' || shot.camera.size === 'ecu' ? 'detail' : undefined)! }))
     .filter((t) => !!t.ref)
+  // The user's own pictures for this shot (an outfit, a pose, an object, a look).
+  for (const id of shot.imageRefs ?? []) if (live(id)) things.push({ name: db.get('assets', id)?.name?.replace(/\.[a-z0-9]{2,5}$/i, '') || 'what this reference shows', ref: id })
   const style = refPicture(p.refs.find((r) => r.kind === 'style'))
   return { characters, angles, place, things, style }
 }
@@ -186,23 +205,54 @@ async function decode(path: string, ctx: BaseAudioContext): Promise<AudioBuffer>
   return ctx.decodeAudioData(await res.arrayBuffer())
 }
 
-/** The song's vocals stem, split first when the song has none (waits for the split). */
-async function vocalsOf(songId: ID): Promise<ID> {
-  const find = (): ID | undefined => {
-    const stems = db.get('songs', songId)?.stems ?? []
-    return (stems.find((s) => /^vocals?$/i.test(s.label.trim())) ?? stems.find((s) => /lead/i.test(s.label)) ?? stems.find((s) => /vocal/i.test(s.label) && !/back|instrument/i.test(s.label)))?.assetId
-  }
-  const have = find()
-  if (have && db.get('assets', have)) return have
-  const song = db.get('songs', songId)
-  if (!song?.assetId) throw new Error('The song has no audio yet')
-  await invoke('music:stems', song.assetId, { split: 2, songId })
-  for (let i = 0; i < 480; i++) {
-    await new Promise((r) => setTimeout(r, 2500))
-    const id = find()
-    if (id) return id
-  }
-  throw new Error('Splitting the song into vocals took too long')
+/** The song's vocals stem when it has one. */
+export function vocalsStem(songId: ID): ID | undefined {
+  const stems = db.get('songs', songId)?.stems ?? []
+  const id = (stems.find((s) => /^vocals?$/i.test(s.label.trim())) ?? stems.find((s) => /lead/i.test(s.label)) ?? stems.find((s) => /vocal/i.test(s.label) && !/back|instrument/i.test(s.label)))?.assetId
+  return id && db.get('assets', id) ? id : undefined
+}
+
+/** Splits in progress per song (one split serves every shot that waits for it). */
+const splitting = new Map<ID, Promise<ID>>()
+
+/**
+ * The song's vocals stem, split first when the song has none (waits for the split; a first split may install the
+ * stem splitter, which the tools ask the user about beforehand — `vocalsReady`). Fails as soon as the split does.
+ */
+export function vocalsOf(songId: ID): Promise<ID> {
+  const have = vocalsStem(songId)
+  if (have) return Promise.resolve(have)
+  const running = splitting.get(songId)
+  if (running) return running
+  const work = (async () => {
+    const song = db.get('songs', songId)
+    if (!song?.assetId) throw new Error('The song has no audio yet')
+    const run = await invoke('music:stems', song.assetId, { split: 2, songId })
+    for (let i = 0; i < 1800; i++) {
+      await new Promise((r) => setTimeout(r, 2000))
+      const id = vocalsStem(songId)
+      if (id) return id
+      const now = (await invoke('music:toolRuns').catch(() => [])).find((x) => x.id === run.id)
+      if (now?.state === 'error' || now?.state === 'canceled') throw new Error(`Splitting the song's vocals ${now.state === 'canceled' ? 'was canceled' : `failed: ${now.error ?? 'unknown error'}`}`)
+    }
+    throw new Error('Splitting the song into vocals took over an hour')
+  })()
+  splitting.set(songId, work)
+  work.catch(() => {}).finally(() => splitting.delete(songId))
+  return work
+}
+
+/**
+ * Can the shots lip-sync to this production's song? Its vocals are split (or splitting), or the stem splitter is
+ * installed; otherwise what installing it costs — never installed without the user's yes.
+ */
+export async function vocalsReady(p: Production): Promise<{ ok: true } | { ok: false; install: string }> {
+  const song = songOf(p)
+  if (!song || vocalsStem(song.id) || splitting.has(song.id)) return { ok: true }
+  const s = await invoke('music:toolsStatus').catch(() => undefined)
+  if (!s || (s.stems === 'ready' && s.runtime === 'ready')) return { ok: true }
+  const size = s.stemsBytes ? `about ${Math.round(s.stemsBytes / 1024 ** 2)} MB${s.runtime !== 'ready' ? ' plus the voice engine runtime' : ''}` : 'a one-time download'
+  return { ok: false, install: `Lip sync to the song needs its vocals split out, and the stem splitter isn’t installed yet (${size}).` }
 }
 
 /**
@@ -215,9 +265,13 @@ export async function shotGuide(p: Production, shot: Shot, seconds: number): Pro
   const spoken = (shot.lines ?? []).filter((l) => !l.thought && l.text.trim())
   const song = songOf(p)
   const sung = !!song && (spoken.some((l) => l.sung) || (p.kind === 'music-video' && !spoken.length))
+  // The guide runs on the clip's own clock: a carried-on take starts with the previous clip's last frame repeated,
+  // which the landing trims off — so its audio starts that frame earlier and the lips stay exactly on the song.
+  const head = shot.model?.path === 'continue' ? CARRY_TRIM : 0
   if (sung && song) {
     const vocals = await vocalsOf(song.id)
-    const start = Math.max(0, shot.songFrom ?? 0)
+    // (A carried-on take never opens the cut, so its span always starts after the song's first frame.)
+    const start = Math.max(0, (shot.songFrom ?? 0) - head)
     const cut = await invoke('music:edit', { op: 'crop', assetId: vocals, start, end: start + seconds }, { name: `${p.title} · #${shotNo(p, shot.id)} vocals` })
     await db.patch('assets', cut.id, { origin })
     return { id: cut.id, notes }
@@ -232,7 +286,7 @@ export async function shotGuide(p: Production, shot: Shot, seconds: number): Pro
       continue
     }
     const a = await invoke('voice:speak', { connectorId: c.voice!.connectorId, text: l.text, voice: c.voice!, name: `${c.name} · line`, characterIds: [c.id] })
-    pieces.push({ buf: await decode(a.path, decoder), at: l.at ?? 0.35, id: a.id, who: c.id })
+    pieces.push({ buf: await decode(a.path, decoder), at: (l.at ?? 0.35) + head, id: a.id, who: c.id })
   }
   if (!pieces.length) return { notes }
   const rate = 44100
@@ -294,18 +348,36 @@ async function clipRequest(p: Production, shot: Shot, recipe: RecipeInfo, at: nu
       if (images.length >= first) lines.push(`${ids.slice(0, images.length - first + 1).map((_, i) => `<Picture ${first + i}>`).join(' and ')} ${ids.length > 1 ? 'show' : 'is'} ${c.name}`)
     }
     add(refs.place, 'is the place')
-    for (const t of refs.things) add(t.ref, `is the ${t.name}`)
+    for (const t of refs.things) add(t.ref, shot.imageRefs?.includes(t.ref) ? `is a reference for ${t.name}` : `is the ${t.name}`)
     if (!images.length && opts.firstFrame && live(opts.firstFrame)) add(opts.firstFrame, 'is the first frame')
+    // The user's clip whose motion and camera this shot follows (H3 takes 2–15 s): its soundtrack is <Audio 1>, so
+    // the other sounds count on from 2.
+    const refKey = recipe.params.find((x) => x.key === 'refVideo' || x.type === 'video')?.key
+    const refClip = refKey && live(shot.refVideo) ? db.get('assets', shot.refVideo!) : undefined
+    const useRef = !!refClip && (!refClip.duration || (refClip.duration >= 2 && refClip.duration <= 15))
+    const tag = (n: number): string => `<Audio ${n + (useRef ? 1 : 0)}>`
     const voices = recipe.params.some((x) => x.key === 'audios') && !opts.guide ? await voiceReferences(refs.characters.filter((c) => hasVoice(c.voice))) : {}
     const audios: ID[] = []
     for (const c of refs.characters) {
       const v = voices[c.id]
       if (!v || audios.length >= 3) continue
       audios.push(v)
-      lines.push(`${c.name} speaks with the voice of <Audio ${audios.length}>`)
+      lines.push(`${c.name} speaks with the voice of ${tag(audios.length)}`)
+    }
+    // The user's own sounds for the shot (an effect, a voice, an ambience).
+    if (recipe.params.some((x) => x.key === 'audios') && !opts.guide) {
+      for (const id of shot.audioRefs ?? []) {
+        if (!live(id) || audios.length >= 3 || audios.includes(id)) continue
+        audios.push(id)
+        lines.push(`${tag(audios.length)} is a sound in the shot (${db.get('assets', id)?.name ?? 'a reference sound'})`)
+      }
     }
     if (images.length) params.images = images
     if (audios.length) params.audios = audios
+    if (useRef && refKey) {
+      params[refKey] = shot.refVideo
+      lines.push('<Video 1> shows the motion and camera move to follow')
+    }
     tags = lines.join('. ')
   }
   params.prompt = clipPrompt(p, shot, scene, recipe.id, { looks: path === 'text', tags })
@@ -350,7 +422,8 @@ export async function shootShots(prodId: ID, which: ID[] | 'all' | 'missing', wh
   if (!p) throw new Error('That production was deleted')
   p = await updateProduction(prodId, (cur) => replan(cur))
   const report: ShootReport = { queued: [], skipped: [], notes: [] }
-  const chosen = p.shots.filter((s) => (which === 'all' ? true : which === 'missing' ? (what === 'keyframes' ? !live(s.keyframeAssetId) : !live(s.clipAssetId)) : which.includes(s.id)))
+  // The user's own footage is never rendered.
+  const chosen = p.shots.filter((s) => !s.footage && (which === 'all' ? true : which === 'missing' ? (what === 'keyframes' ? !live(s.keyframeAssetId) : !live(s.clipAssetId)) : which.includes(s.id)))
   if (!chosen.length) return report
   const recipes = useGen.getState().recipes
   const intent = [p.look, p.logline].filter(Boolean).join('. ')
@@ -368,6 +441,11 @@ export async function shootShots(prodId: ID, which: ID[] | 'all' | 'missing', wh
     { background: true }
   )
   try {
+    // Keyframes paint from the sheets: sheets still painting (asked for a moment ago) are waited for, so no shot is
+    // made from half a character.
+    if (what !== 'clips' && refsBusy(getProduction(prodId)!)) {
+      if (!(await refsSettled(prodId))) report.notes.push('Some reference sheets were still painting after an hour; the shots used what was ready.')
+    }
     for (const target of chosen) {
       p = getProduction(prodId)!
       let shot = p.shots.find((s) => s.id === target.id)

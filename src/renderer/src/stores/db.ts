@@ -29,15 +29,29 @@ function subscribe(): void {
   })
 }
 
+/** Loads in flight: a second caller waits for the same read instead of returning before the docs are in. */
+const loads = new Map<CollectionName, Promise<void>>()
+
 export async function loadCollection(name: CollectionName, force = false): Promise<void> {
   subscribe()
   const s = useDbStore.getState()
-  if (!force && (s.data[name] || s.loading[name])) return
+  if (!force && s.data[name]) return
+  const pending = loads.get(name)
+  if (pending && !force) return pending
   useDbStore.setState((st) => ({ loading: { ...st.loading, [name]: true } }))
+  const load = readCollection(name).finally(() => {
+    useDbStore.setState((st) => ({ loading: { ...st.loading, [name]: false } }))
+    if (loads.get(name) === load) loads.delete(name)
+  })
+  loads.set(name, load)
+  return load
+}
+
+async function readCollection(name: CollectionName): Promise<void> {
   const docs = (await invoke('db:list', name)) as { id: ID }[]
   const rec: Record<ID, unknown> = {}
   for (const d of docs) rec[d.id] = d
-  useDbStore.setState((st) => ({ data: { ...st.data, [name]: rec }, loading: { ...st.loading, [name]: false } }))
+  useDbStore.setState((st) => ({ data: { ...st.data, [name]: rec } }))
 }
 
 /** Re-read every collection already in the cache (the phone app calls this after reconnecting). */

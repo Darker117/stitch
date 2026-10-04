@@ -33,11 +33,13 @@ import { Messages } from '@/features/create/Messages'
 import { resolveApproval, send, startChat, stop, useChatRunning, useRuntime } from '@/features/create/runtime'
 import { Board } from './Board'
 import { useProductionLanding } from './landing'
+import { useProductionRuns } from './autopilot'
 import { closeDirector, useDirector, type DirectorTab } from './store'
 
 /** The Director window, and on the PC the landing of finished shots (desktop shell, tablet shell). */
 export function DirectorHost(): React.JSX.Element {
   useProductionLanding(!isPhone)
+  useProductionRuns(!isPhone)
   useEffect(() => {
     useDirector.setState({ hosted: true })
     return () => useDirector.setState({ hosted: false })

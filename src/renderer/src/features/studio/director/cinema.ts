@@ -294,6 +294,8 @@ export interface PickContext {
   refModelReady: boolean
   /** Keyframes can be painted (an image model is up). */
   canPaint: boolean
+  /** The user gave a clip whose motion / camera the shot follows. */
+  refVideo?: boolean
 }
 
 /**
@@ -318,6 +320,11 @@ export function pickModel(shot: Shot, ctx: PickContext): ShotModel | undefined {
   if (shot.continuity === 'continue' && ctx.prevClip) {
     const m = prefer?.firstFrame ? prefer : firstFrame(ok)
     if (m) return pick(m, 'continue', `${m.name} carries on from the last frame of the shot before — one continuous take.`)
+  }
+  // The user's own clip to follow: a model that takes a reference video, with the sheets alongside.
+  if (ctx.refVideo) {
+    const m = (prefer?.refVideo ? prefer : undefined) ?? ok.find((x) => x.refVideo && fits(x))
+    if (m) return pick(m, 'reference', `${m.name} follows the motion and camera of your reference clip, with the sheets as references.`)
   }
   const big = MOVES[shot.camera.move]?.big
   if ((ctx.refs || ctx.place) && big && ctx.refModelReady && refModel && (!prefer || prefer.refs > 0)) {

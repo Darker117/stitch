@@ -13,7 +13,7 @@ import { nanoid } from 'nanoid'
 import type { PropView, Production, RefKind, RefSheet, StyleView } from '@shared/production'
 import type { Character, GenJob, GenRequest, ID, ImageChoice, LocationView, RecipeInfo } from '@shared/types'
 import { errorText } from '@/lib/api'
-import { pickEditRecipe, pickTextImageRecipe, takesImages, withChoice, withEditSettings } from '@/lib/characters'
+import { pickEditRecipe, pickTextImageRecipe, slotsFor, takesImages, withChoice, withEditSettings } from '@/lib/characters'
 import { isFlowCanceled, startFlow, type FlowRun } from '@/lib/flows'
 import { defaultLlm } from '@/lib/llm'
 import { buildPrompt, negativeFor, promptFormat, tagsFor } from '@/lib/prompt-format'
@@ -21,7 +21,7 @@ import { hasVoice } from '@/lib/voice-refs'
 import { designVoice, outputOf, painterToFree, portraitJobs, sheetJobs } from '@/lib/agent/tools/character-util'
 import { createCharacter } from '@/features/characters/sheet'
 import { LOCATION_VIEWS } from '@/features/stories/engine/location-sheets'
-import { db } from '@/stores/db'
+import { db, loadCollection } from '@/stores/db'
 import { useGen, waitForChain } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { getProduction, imageOf, updateProduction } from './production'
@@ -53,6 +53,14 @@ export function viewsOf(kind: RefKind): { view: View; label: string; edit?: stri
 }
 
 const firstView = (kind: RefKind): View => (kind === 'location' ? 'wide' : kind === 'prop' ? 'front' : 'key')
+
+/** The view a sheet is painted from first (the one every other view is edited from). */
+export const firstViewOf = (kind: RefKind): string => firstView(kind)
+
+/** Put the user's own picture on a sheet as one of its views (the first one = what the other views are made from). */
+export async function setRefView(prodId: ID, refId: ID, view: string, assetId: ID): Promise<void> {
+  await patchRef(prodId, refId, (r) => ({ ...r, views: { ...r.views, [view]: assetId }, error: undefined }))
+}
 
 const NO_PEOPLE = 'people, person, man, woman, child, crowd, figure, character, text, watermark, signature'
 
@@ -98,6 +106,28 @@ export async function addRef(prodId: ID, input: { kind: RefKind; name: string; d
   return ref
 }
 
+/** The same place / prop / look painted for another production (by kind and name), newest first. */
+export function sheetElsewhere(prodId: ID, kind: RefKind, name: string): { production: Production; ref: RefSheet }[] {
+  const n = name.trim().toLowerCase()
+  return db
+    .all('productions')
+    .filter((x) => x.id !== prodId)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .flatMap((production) => production.refs.filter((r) => r.kind === kind && r.name.toLowerCase() === n && Object.values(r.views).some((id) => live(id))).map((ref) => ({ production, ref })))
+}
+
+/** Reuse another production's views of the same place / prop / look (nothing is painted again). */
+export async function borrowViews(prodId: ID, refId: ID): Promise<string | undefined> {
+  const p = getProduction(prodId)
+  const ref = p?.refs.find((r) => r.id === refId)
+  if (!p || !ref || ref.kind === 'character' || Object.values(ref.views).some((id) => live(id))) return undefined
+  const other = sheetElsewhere(prodId, ref.kind, ref.name)[0]
+  if (!other) return undefined
+  const views = Object.fromEntries(Object.entries(other.ref.views).filter(([, id]) => live(id)))
+  await patchRef(prodId, refId, (r) => ({ ...r, views: { ...views, ...r.views }, description: r.description || other.ref.description }))
+  return other.production.title
+}
+
 export async function removeRef(prodId: ID, refId: ID): Promise<void> {
   await updateProduction(prodId, (cur) => ({
     ...cur,
@@ -120,14 +150,21 @@ export interface PaintResult {
  * and they have none). Other sheets: the first view (when missing or asked for), then the others from it. It queues
  * the first step and carries on in the background; failures land on the sheet (`error`) and as a toast.
  */
-export async function paintRef(prodId: ID, refId: ID, opts: { only?: string[]; voice?: boolean } = {}): Promise<PaintResult> {
+export async function paintRef(prodId: ID, refId: ID, opts: { only?: string[]; voice?: boolean; missing?: boolean; again?: boolean } = {}): Promise<PaintResult> {
+  // What a sheet already has is read from the cache: never judge it before the library is in.
+  await Promise.all((['assets', 'characters'] as const).map((n) => loadCollection(n).catch(() => {})))
   const p = getProduction(prodId)
   const ref = p?.refs.find((r) => r.id === refId)
   if (!p || !ref) throw new Error('That reference sheet is gone')
   const out: PaintResult = { started: [], jobs: [] }
   let firstJobs: (jobs: GenJob[]) => void = () => {}
   const queued = new Promise<GenJob[]>((resolve) => (firstJobs = resolve))
-  const work = ref.kind === 'character' ? paintCharacter(p, ref, opts, firstJobs) : paintViews(p, ref, opts.only, firstJobs)
+  // `missing`: only what the sheet doesn't have yet (a character's portrait / sheet / voice, a place's absent views).
+  const only = opts.missing && ref.kind !== 'character' && !opts.only?.length ? viewsOf(ref.kind).map((v) => v.view).filter((v) => !live(ref.views[v as View])) : opts.only
+  if (opts.missing && ref.kind !== 'character' && !only?.length) return out
+  const work = ref.kind === 'character' ? paintCharacter(p, ref, opts, firstJobs) : paintViews(p, ref, only, firstJobs)
+  inFlight.set(refId, work)
+  void work.catch(() => {}).finally(() => inFlight.get(refId) === work && inFlight.delete(refId))
   work.catch(async (err) => {
     firstJobs([])
     if (isFlowCanceled(err)) return
@@ -141,14 +178,62 @@ export async function paintRef(prodId: ID, refId: ID, opts: { only?: string[]; v
   return out
 }
 
-async function paintCharacter(p: Production, ref: RefSheet, opts: { voice?: boolean }, firstJobs: (jobs: GenJob[]) => void): Promise<void> {
+/** Sheets being painted in this window (their first steps queue in the background). */
+const inFlight = new Map<ID, Promise<void>>()
+
+/** Is anything of a production's reference sheets still painting (a sheet's views, a cast member's portrait / sheet)? */
+export function refsBusy(p: Production): boolean {
+  if (p.refs.some((r) => r.pending || inFlight.has(r.id))) return true
+  const cast = new Set(p.refs.filter((r) => r.kind === 'character' && r.characterId).map((r) => r.characterId!))
+  return Object.values(useGen.getState().jobs).some(
+    (j) =>
+      (j.status === 'queued' || j.status === 'running') &&
+      ((j.origin?.type === 'character' && cast.has(j.origin.id)) || (j.origin?.type === 'production' && j.origin.id === p.id && !!j.origin.sub?.startsWith('ref:')))
+  )
+}
+
+/** Wait until a production's reference sheets are painted (true), or `ms` passed / it's gone (false). */
+export async function refsSettled(prodId: ID, ms = 60 * 60_000): Promise<boolean> {
+  const end = Date.now() + ms
+  for (;;) {
+    const p = getProduction(prodId)
+    if (!p) return false
+    if (!refsBusy(p)) return true
+    if (Date.now() > end) return false
+    await new Promise((r) => setTimeout(r, 2000))
+  }
+}
+
+/** Is a sheet painted (a character with a reference picture and sheet panels; other sheets with every view)? */
+export function refPainted(r: RefSheet): boolean {
+  if (r.kind === 'character') {
+    const c = r.characterId ? db.get('characters', r.characterId) : undefined
+    return !!c && !!(live(c.referenceAssetId) || live(c.sheet.front)) && Object.values(c.sheet).filter((id) => live(id)).length >= 3
+  }
+  return viewsOf(r.kind).every((v) => live(r.views[v.view as View]))
+}
+
+async function paintCharacter(p: Production, ref: RefSheet, opts: { voice?: boolean; missing?: boolean; again?: boolean }, firstJobs: (jobs: GenJob[]) => void): Promise<void> {
   let c = ref.characterId ? db.get('characters', ref.characterId) : undefined
   if (!c) throw new Error(`${ref.name}'s character is gone`)
+  // Only a voice missing: design it without painting the sheet again.
+  if (opts.missing && refPainted(ref)) {
+    if (!opts.voice || hasVoice(c.voice)) return firstJobs([])
+    const run = await startFlow({ kind: 'production-refs', label: `${p.title} · ${c.name}'s voice`, prompt: c.appearance || c.name, needs: { voice: { design: true } } }, { background: true })
+    try {
+      firstJobs([])
+      await designVoice(c, run, {})
+    } finally {
+      run.done()
+    }
+    return
+  }
   if (!c.appearance.trim() && ref.description) {
     await db.patch('characters', c.id, { appearance: ref.description })
     c = db.get('characters', c.id)!
   }
-  const portrait = !c.referenceAssetId && !c.sheet.front
+  // `again`: a new portrait too (it becomes their reference picture), then the sheet from it.
+  const portrait = !!opts.again || (!live(c.referenceAssetId) && !live(c.sheet.front))
   const intent = [c.appearance || ref.description || c.name, p.look].filter(Boolean).join('. ')
   const own = ownPainter(p)
   const run = await startFlow(
@@ -168,10 +253,12 @@ async function paintCharacter(p: Production, ref: RefSheet, opts: { voice?: bool
       firstJobs(jobs)
       const id = await outputOf(jobs[0].id)
       free = await painterToFree(jobs[0].id, run)
-      await db.update('characters', c.id, (cur) => ({ ...cur, referenceAssetId: cur.referenceAssetId ?? id, updatedAt: Date.now() }))
+      await db.update('characters', c.id, (cur) => ({ ...cur, referenceAssetId: opts.again ? id : (cur.referenceAssetId ?? id), updatedAt: Date.now() }))
       c = db.get('characters', c.id)!
     }
-    const sheet = await sheetJobs(c, run, undefined, { editor: true, free })
+    // `missing` keeps the panels they already have: only the absent ones are made (none = nothing to paint).
+    const absent = opts.missing && !portrait ? slotsFor(c.sheetDetail).map((s) => s.slot).filter((slot) => !live(c!.sheet[slot])) : undefined
+    const sheet = absent && !absent.length ? [] : await sheetJobs(c, run, absent, { editor: true, free })
     if (!portrait) firstJobs(sheet)
     if (opts.voice && !hasVoice(c.voice)) await designVoice(c, run, {})
   } finally {
