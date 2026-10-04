@@ -581,6 +581,8 @@ export async function animateScene(opts: {
   angles?: Record<ID, SheetSlot>
   /** A still of the place, referenced as a picture (reference path). */
   placeRef?: ID
+  /** The user's own pictures for the shot (an outfit, a prop, a look), referenced after the cast (reference path). */
+  images?: ID[]
   /** Start on exactly this frame (asset id or file path) — the previous clip's last frame. */
   firstFrame?: string
   /** Exact spoken lines (audio asset), anchored from frame 0 so they're said word for word. */
@@ -620,7 +622,8 @@ export async function animateScene(opts: {
     const audios: ID[] = []
     const tags: string[] = []
     const people = opts.characters.filter((c) => characterRefs(c, 1).length)
-    const room = 9 - (opts.placeRef ? 1 : 0)
+    const extra = (opts.images ?? []).filter((id) => db.get('assets', id)).slice(0, 4)
+    const room = 9 - (opts.placeRef ? 1 : 0) - extra.length
     const each = Math.max(1, Math.min(2, Math.floor(room / Math.max(1, people.length))))
     // Everyone who speaks sounds like themselves: their sample, or a line spoken in their voice when it has none.
     const speakers = opts.characters.filter((c) => !opts.voiceIds || opts.voiceIds.includes(c.id))
@@ -641,6 +644,11 @@ export async function animateScene(opts: {
     if (opts.placeRef && db.get('assets', opts.placeRef)) {
       images.push(opts.placeRef)
       tags.push(`<Picture ${images.length}> shows the place where it happens`)
+    }
+    if (extra.length) {
+      const first = images.length + 1
+      images.push(...extra)
+      tags.push(`${extra.map((_, i) => `<Picture ${first + i}>`).join(' and ')} ${extra.length > 1 ? 'are visual references' : 'is a visual reference'} for the shot`)
     }
     // The reference clip's soundtrack is <Audio 1>, labelled right before <Video 1>; standalone voices follow it.
     if (opts.refVideo) tags.push('<Video 1> is the previous shot: continue from it')

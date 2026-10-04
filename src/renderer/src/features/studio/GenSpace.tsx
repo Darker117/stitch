@@ -1,5 +1,6 @@
 // Gen Space: a compact generator inside the editor. Jobs are tagged with the
-// timeline as origin; finished media lands in the Assets panel.
+// timeline as origin; finished media lands in the Assets panel. MiniMax H3 video also takes characters (their sheets)
+// and a part of a song / recording the clip follows from its first frame, lips and all (`GenCastSound`).
 import { useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { AlertTriangle, AudioLines, Check, Film, ImageIcon, Plus, RotateCcw, Sparkles, X } from 'lucide-react'
@@ -8,7 +9,7 @@ import { errorText, fileUrl } from '@/lib/api'
 import { cn, formatEta } from '@/lib/utils'
 import { isTouch, useCompact } from '@/lib/platform'
 import { ease, spring } from '@/lib/motion'
-import { useDoc } from '@/stores/db'
+import { db, useDoc } from '@/stores/db'
 import { isActive, useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { MediaList, MediaSlot } from '@/components/media'
@@ -22,7 +23,10 @@ import { InstallMissingButton } from '../models/install'
 import { ImageSettingsButton } from '@/components/image-settings'
 import { mergeImageParams } from '@/lib/image-settings'
 import { chosenFiles, runHint, RunWhere } from '@/components/run-where'
+import { animateScene, characterRefs } from '@/lib/characters'
+import { cropSpan, lipSyncLine, sentences, spanSeconds } from '@/lib/lip-sync'
 import { endAssetDrag, startAssetDrag } from './helpers'
+import { castActive, GenCastSound, NO_CAST, singersOf, type CastSound } from './GenCastSound'
 import { appendAsset } from './actions'
 import { editor, useEditor } from './store'
 
@@ -62,6 +66,7 @@ export function GenSpace(): React.JSX.Element {
   const [params, setParams] = useState<Record<string, unknown>>({})
   const [batch, setBatch] = useState(1)
   const [busy, setBusy] = useState(false)
+  const [cast, setCast] = useState<CastSound>(NO_CAST)
 
   const list = useMemo(() => recipes.filter((r) => r.kind === kind), [recipes, kind])
   const recipe = list.find((r) => r.id === recipeId[kind]) ?? list.find((r) => r.available !== false) ?? list[0]
@@ -80,10 +85,19 @@ export function GenSpace(): React.JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [recipe?.id])
 
+  // MiniMax H3 (FastH3, H3 Reference): characters and the audio the clip follows.
+  const h3 = kind === 'video' && !!recipe?.params.some((p) => p.key === 'voiceGuide')
+  const castOn = h3 && castActive(cast)
+  const pictured = cast.characterIds.some((id) => {
+    const c = db.get('characters', id)
+    return !!c && characterRefs(c, 1).length > 0
+  })
+
   const keyParams = useMemo<ParamSpec[]>(() => {
     if (!recipe) return []
-    return recipe.params.filter((p) => !p.advanced && p.type !== 'prompt' && ['aspect', 'number', 'int', 'select', 'image', 'images', 'audio'].includes(p.type)).slice(0, 5)
-  }, [recipe])
+    // The audio's part sets the clip's length.
+    return recipe.params.filter((p) => !p.advanced && p.type !== 'prompt' && ['aspect', 'number', 'int', 'select', 'image', 'images', 'audio'].includes(p.type) && !(h3 && cast.span && p.key === 'duration')).slice(0, 5)
+  }, [recipe, h3, cast.span])
 
   const mine = useMemo(
     () =>
@@ -101,12 +115,69 @@ export function GenSpace(): React.JSX.Element {
     return Object.fromEntries(Object.entries(params).filter(([k, v]) => v !== undefined && JSON.stringify(v) !== JSON.stringify(d[k])))
   }, [recipe, params])
 
-  const missingRequired = recipe?.params.find((p) => p.required && p.type !== 'prompt' && (params[p.key] === undefined || (Array.isArray(params[p.key]) && !(params[p.key] as unknown[]).length)))
+  // H3 Reference's pictures can come from the characters' sheets.
+  const missingRequired = recipe?.params.find(
+    (p) => p.required && p.type !== 'prompt' && !(castOn && pictured && p.key === 'images') && (params[p.key] === undefined || (Array.isArray(params[p.key]) && !(params[p.key] as unknown[]).length))
+  )
+
+  /** H3 with characters and / or audio: the span becomes the clip's guide, the characters come from their sheets. */
+  const goCast = async (): Promise<void> => {
+    if (!recipe) return
+    const origin = { type: 'timeline' as const, id: tl.id }
+    const people = cast.characterIds.map((id) => db.get('characters', id)).filter((c) => !!c)
+    const guide = cast.span ? await cropSpan(cast.span, { origin, projectId: tl.projectId }) : undefined
+    const duration = cast.span ? spanSeconds(cast.span) : typeof params.duration === 'number' ? params.duration : 5
+    const line = cast.span ? lipSyncLine(cast.mode, singersOf(cast)) : ''
+    const body = prompt.trim()
+    const words = (tags = ''): string => sentences(tags, body, line)
+    // The rest of the model's settings ride along (quality, model, LoRAs, steps, seed…); what the cast sets doesn't.
+    const own = Object.fromEntries(Object.entries(params).filter(([k]) => !['prompt', 'images', 'audios', 'duration', 'firstFrame', 'voiceGuide', 'aspect'].includes(k)))
+    const aspect = typeof params.aspect === 'string' ? params.aspect : '16:9'
+    const firstFrame = typeof params.firstFrame === 'string' ? params.firstFrame : undefined
+    const userImages = Array.isArray(params.images) ? (params.images as string[]) : []
+    const label = body.slice(0, 48)
+    for (let i = 0; i < batch; i++) {
+      if (!people.length || (recipe.id === 'h3-reference' && !pictured)) {
+        // Nobody to keep on-model: the clip straight from the words (and the user's own pictures), on the audio.
+        await submit({
+          recipeId: recipe.id,
+          params: { ...params, prompt: words(), duration, ...(guide ? { voiceGuide: guide } : {}) },
+          label,
+          origin,
+          projectId: tl.projectId
+        })
+        continue
+      }
+      void animateScene({
+        prompt: body,
+        characters: people,
+        duration,
+        aspect,
+        firstFrame,
+        images: userImages,
+        origin,
+        projectId: tl.projectId,
+        videoRecipeId: recipe.id,
+        videoParams: own,
+        voiceGuide: guide,
+        // Their own voices only when nothing else drives the lips.
+        autoVoices: !guide,
+        voiceIds: guide && cast.mode !== 'music' ? [] : undefined,
+        promptFor: (_path, tags) => words(tags)
+      }).catch((err) => toast.error('Couldn’t make the clip', errorText(err)))
+    }
+    const who = people.map((c) => c.name).join(', ')
+    toast.success(
+      batch > 1 ? `${batch} clips started` : 'Clip started',
+      [who && (recipe.id === 'h3-fast' && !firstFrame && pictured ? `A first frame of ${who} is painted from the sheet, then animated.` : `With ${who}.`), cast.span ? `${duration} s on the audio.` : ''].filter(Boolean).join(' ') || 'Results land in Assets as they finish.'
+    )
+  }
 
   const go = async (): Promise<void> => {
     if (!recipe || !prompt.trim()) return
     setBusy(true)
     try {
+      if (castOn) return await goCast()
       const promptKey = recipe.params.find((p) => p.type === 'prompt')?.key ?? 'prompt'
       await submit({
         recipeId: recipe.id,
@@ -180,6 +251,8 @@ export function GenSpace(): React.JSX.Element {
           />
           {recipe?.description && <div className="mt-1 line-clamp-1 text-[10.5px] text-fg-3">{recipe.description}</div>}
         </div>
+
+        {h3 && recipe && <GenCastSound value={cast} onChange={setCast} recipeId={recipe.id} hasFirstFrame={typeof params.firstFrame === 'string'} />}
 
         {keyParams.length > 0 && (
           <div className="mt-2.5 grid grid-cols-2 gap-2">

@@ -5,6 +5,8 @@ import { Clapperboard, Film, Play } from 'lucide-react'
 import type { GenJob, ID } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { animateScene, clipPath, hasRef2va } from '@/lib/characters'
+import { cropSpan, fitSpan, lipSyncLine, sentences, spanSeconds, SPAN_MAX, type LipSyncMode } from '@/lib/lip-sync'
+import { db } from '@/stores/db'
 import { promptFormat } from '@/lib/prompt-format'
 import { hasVoice } from '@/lib/voice-refs'
 import type { FlowRun } from '@/lib/flows'
@@ -16,7 +18,8 @@ import { need, notReady, recipesNow, renderInFlow } from './media-util'
 const VIDEO_ASPECTS = ['16:9', '9:16', '1:1', '4:3', '3:4']
 
 export function guide(): string {
-  return `- Video prompts (MiniMax H3): ${promptFormat('h3-fast').guide} More shots can follow as "[Shot 2] At 00:02.5 the camera cuts to …". Durations 4–8 s work best.\n- To animate a picture you made, pass its asset id as first_frame_asset_id (or use animate_image).`
+  return `- Video prompts (MiniMax H3): ${promptFormat('h3-fast').guide} More shots can follow as "[Shot 2] At 00:02.5 the camera cuts to …". Durations 4–8 s work best.\n- To animate a picture you made, pass its asset id as first_frame_asset_id (or use animate_image).
+- A song or recording the user gives (attached audio, or a song by title): pass it as audio with the part to use (audio_start / audio_end, up to 15 s) and the characters — the clip follows it from the first frame and their lips move with it (lip_sync sung / spoken), or music = it just plays under the shot.`
 }
 
 /**
@@ -46,6 +49,21 @@ async function animateInFlow(run: FlowRun, opts: Omit<Parameters<typeof animateS
   return { jobIds, assets: done.status === 'done' ? done.outputs : [], errors: done.status === 'done' ? [] : [done.error ?? done.status], waiting: false }
 }
 
+/** An audio file by id or name, or a song's audio by its id or title. */
+function audioOf(v: unknown): import('@shared/types').Asset | undefined {
+  const ref = str(v).trim()
+  if (!ref) return undefined
+  const a = db.get('assets', ref)
+  if (a?.kind === 'audio') return a
+  const songs = db.all('songs').filter((s) => !s.trashedAt && s.assetId)
+  const q = ref.toLowerCase()
+  const song = db.get('songs', ref) ?? songs.find((s) => s.title?.toLowerCase() === q) ?? songs.find((s) => s.title?.toLowerCase().includes(q))
+  const fromSong = song?.assetId ? db.get('assets', song.assetId) : undefined
+  if (fromSong) return fromSong
+  const bare = (n: string): string => n.toLowerCase().replace(/\.[a-z0-9]{2,5}$/, '')
+  return db.all('assets').find((x) => x.kind === 'audio' && !!x.name && (x.name.toLowerCase() === q || bare(x.name) === bare(q)))
+}
+
 const generateVideo: AppTool = {
   spec: {
     name: 'generate_video',
@@ -53,7 +71,7 @@ const generateVideo: AppTool = {
     core: true,
     generative: true,
     description:
-      'Make a short clip WITH native audio (dialogue, sound effects, music) using MiniMax H3. Write the prompt as shots with camera moves and the soundscape; put spoken lines in quotes and say who speaks. Optionally start on a picture (first_frame_asset_id) and/or include saved characters (kept on-model, speaking in their voices).',
+      'Make a short clip WITH native audio (dialogue, sound effects, music) using MiniMax H3. Write the prompt as shots with camera moves and the soundscape; put spoken lines in quotes and say who speaks. Optionally start on a picture (first_frame_asset_id) and/or include saved characters (kept on-model, speaking in their voices). Give it a song or recording (audio, with the part it covers: audio_start / audio_end) and the clip follows it from the first frame — the characters sing it or say it, lips exactly on it (lip_sync), or it plays under the shot.',
     parameters: {
       type: 'object',
       properties: {
@@ -64,6 +82,11 @@ const generateVideo: AppTool = {
         last_frame_asset_id: { type: 'string', description: 'A picture to end on (FastH3).' },
         characters: { type: 'array', items: { type: 'string' }, description: 'Saved characters in the clip.' },
         model: { type: 'string', enum: ['h3-fast', 'h3-reference'], description: 'Default: H3 Reference when characters have pictures and it is installed, else FastH3.' },
+        audio: { type: 'string', description: 'A song or recording the clip follows from its first frame (an audio file’s id — one attached in the chat works — or a song’s id / title). The clip is as long as the part used.' },
+        audio_start: { type: 'number', description: 'Seconds into the audio where the clip starts (default 0).' },
+        audio_end: { type: 'number', description: `Seconds into the audio where it ends (default start + duration; at most ${SPAN_MAX} s after the start).` },
+        lip_sync: { type: 'string', enum: ['sung', 'spoken', 'music'], description: 'sung = the characters sing the audio (default for songs), spoken = they say its words, music = it just plays under the shot.' },
+        singers: { type: 'array', items: { type: 'string' }, description: 'Who sings / speaks it (default: the first character).' },
         ...WAIT_PARAM
       },
       required: ['prompt']
@@ -80,7 +103,12 @@ const generateVideo: AppTool = {
     if (args.first_frame_asset_id && !firstAsset) return fail(`No library item ${str(args.first_frame_asset_id)}.`)
     if (firstAsset && firstAsset.kind !== 'image') return fail('first_frame_asset_id must be a picture. To continue a clip, use animate_image with the clip — it starts on its last frame.')
     const last = asset(args.last_frame_asset_id)
-    const duration = num(args.duration, 2, 15, 5)
+    // The audio the clip follows: its part becomes the guide anchored from frame 0, and sets the length.
+    const sound = audioOf(args.audio)
+    if (args.audio && !sound) return fail(`No audio file or song “${str(args.audio)}” — pass an audio file’s id (one attached in the chat works) or a song’s id or title.`)
+    const span = sound ? fitSpan({ assetId: sound.id, start: typeof args.audio_start === 'number' ? args.audio_start : 0, end: typeof args.audio_end === 'number' ? args.audio_end : (typeof args.audio_start === 'number' ? args.audio_start : 0) + num(args.duration, 2, 15, sound.duration && sound.duration < 8 ? sound.duration : 8) }) : undefined
+    const duration = span ? spanSeconds(span) : num(args.duration, 2, 15, 5)
+    const mode: LipSyncMode = ['sung', 'spoken', 'music'].includes(str(args.lip_sync)) ? (str(args.lip_sync) as LipSyncMode) : sound && (sound.duration ?? 0) <= 30 && sound.origin?.type !== 'music' ? 'spoken' : 'sung'
     const aspect = VIDEO_ASPECTS.includes(str(args.aspect)) ? str(args.aspect) : '16:9'
     const model = str(args.model) === 'h3-reference' || str(args.model) === 'h3-fast' ? str(args.model) : undefined
     const fast = recipes.find((r) => r.id === 'h3-fast')
@@ -93,9 +121,19 @@ const generateVideo: AppTool = {
     const dialogue = /"[^"]{2,}"/.test(prompt)
     // Their voices: references on H3 Reference, the quoted lines spoken as FastH3's audio guide.
     const voiced = chars.some((c) => hasVoice(c.voice)) && (path === 'reference' || dialogue)
-    const run = await toolFlow(ctx, { video: { dialogue, refs: path === 'reference', recipeId: model }, ...(chars.length && !firstAsset && path === 'fast' ? { image: {} } : {}), ...(voiced ? { voice: {} } : {}) }, prompt)
+    const run = await toolFlow(ctx, { video: { dialogue, refs: path === 'reference', recipeId: model }, ...(chars.length && !firstAsset && path === 'fast' ? { image: {} } : {}), ...(voiced && !span ? { voice: {} } : {}) }, prompt)
     const wait = shouldWait(args, ctx)
-    const extra = { model: path === 'reference' ? 'H3 Reference' : 'FastH3', ...(chars.length ? { characters: chars.map((c) => c.name) } : {}) }
+    const guide = span ? await cropSpan(span, { origin: originOf(ctx), projectId: ctx.projectId }) : undefined
+    // Who sings / speaks the audio (named, else the first character).
+    const named = Array.isArray(args.singers) ? args.singers.map(str).map((n) => n.toLowerCase()) : []
+    const singers = mode === 'music' ? [] : (named.length ? chars.filter((c) => named.some((n) => c.name.toLowerCase().includes(n) || c.id === n)) : []).map((c) => c.name)
+    const line = span ? lipSyncLine(mode, singers.length ? singers : chars.slice(0, 1).map((c) => c.name)) : ''
+    const words = (tags = ''): string => sentences(tags, prompt, line)
+    const extra = {
+      model: path === 'reference' ? 'H3 Reference' : 'FastH3',
+      ...(chars.length ? { characters: chars.map((c) => c.name) } : {}),
+      ...(span && sound ? { audio: `${sound.name} ${span.start}–${span.end} s`, lip_sync: mode, duration } : {})
+    }
     if (!chars.length && !firstAsset) {
       const r = await renderInFlow(
         run,
@@ -104,7 +142,7 @@ const generateVideo: AppTool = {
           useGen.getState().submit(
             run.pin({
               recipeId: 'h3-fast',
-              params: { prompt, duration, aspect, sizeFrom: 'aspect', ...(last?.kind === 'image' ? { lastFrame: last.id } : {}) },
+              params: { prompt: words(), duration, aspect, sizeFrom: 'aspect', ...(last?.kind === 'image' ? { lastFrame: last.id } : {}), ...(guide ? { voiceGuide: guide } : {}) },
               label: 'Video',
               origin: originOf(ctx),
               projectId: ctx.projectId
@@ -126,7 +164,9 @@ const generateVideo: AppTool = {
         origin: originOf(ctx),
         projectId: ctx.projectId,
         videoRecipeId: path === 'reference' ? 'h3-reference' : last?.kind === 'image' ? 'h3-fast' : model,
-        videoParams: path === 'fast' && last?.kind === 'image' ? { lastFrame: last.id } : undefined
+        videoParams: path === 'fast' && last?.kind === 'image' ? { lastFrame: last.id } : undefined,
+        // The audio drives the lips: their own voices only when it's just music under the shot.
+        ...(guide ? { voiceGuide: guide, autoVoices: false, voiceIds: mode === 'music' ? undefined : [], promptFor: (_path: 'reference' | 'fast', tags: string) => words(tags) } : {})
       },
       ctx,
       wait
