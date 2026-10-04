@@ -15,7 +15,6 @@ import type { Character, GenJob, GenRequest, ID, ImageChoice, LocationView, Reci
 import { errorText } from '@/lib/api'
 import { pickEditRecipe, pickTextImageRecipe, slotsFor, takesImages, withChoice, withEditSettings } from '@/lib/characters'
 import { isFlowCanceled, startFlow, type FlowRun } from '@/lib/flows'
-import { defaultLlm } from '@/lib/llm'
 import { buildPrompt, negativeFor, promptFormat, tagsFor } from '@/lib/prompt-format'
 import { hasVoice } from '@/lib/voice-refs'
 import { designVoice, outputOf, painterToFree, portraitJobs, sheetJobs } from '@/lib/agent/tools/character-util'
@@ -25,6 +24,7 @@ import { db, loadCollection } from '@/stores/db'
 import { useGen, waitForChain } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { getProduction, imageOf, updateProduction } from './production'
+import { productionLlm } from './llm'
 
 type View = LocationView | PropView | StyleView
 
@@ -274,7 +274,7 @@ async function paintCharacter(p: Production, ref: RefSheet, opts: { voice?: bool
     const run = await startFlow({ kind: 'production-refs', label: `${p.title} · ${c.name}'s voice`, prompt: c.appearance || c.name, needs: { voice: { design: true } } }, { background: true })
     try {
       firstJobs([])
-      await designVoice(c, run, {})
+      await designVoice(c, run, { llm: productionLlm(p) })
     } finally {
       run.done()
     }
@@ -301,7 +301,7 @@ async function paintCharacter(p: Production, ref: RefSheet, opts: { voice?: bool
     // The ComfyUI that painted the portrait unloads its model before the editor makes the sheet from it.
     let free: ID | undefined
     if (portrait) {
-      const jobs = await portraitJobs(c, run, { style: p.look || undefined, choice: own?.choice })
+      const jobs = await portraitJobs(c, run, { style: p.look || undefined, choice: own?.choice, llm: productionLlm(p) })
       firstJobs(jobs)
       const id = await outputOf(jobs[0].id)
       free = await painterToFree(jobs[0].id, run)
@@ -312,7 +312,7 @@ async function paintCharacter(p: Production, ref: RefSheet, opts: { voice?: bool
     const absent = opts.missing && !portrait ? slotsFor(c.sheetDetail).map((s) => s.slot).filter((slot) => !live(c!.sheet[slot])) : undefined
     const sheet = absent && !absent.length ? [] : await sheetJobs(c, run, absent, { editor: true, free })
     if (!portrait) firstJobs(sheet)
-    if (opts.voice && !hasVoice(c.voice)) await designVoice(c, run, {})
+    if (opts.voice && !hasVoice(c.voice)) await designVoice(c, run, { llm: productionLlm(p) })
   } finally {
     run.done()
   }
@@ -344,7 +344,7 @@ async function firstRequest(p: Production, ref: RefSheet, run: FlowRun, at: numb
   const fmt = promptFormat(recipe.id, model)
   const tagged = fmt.format === 'danbooru' || fmt.format === 'pony' || fmt.format === 'anima'
   const words = `${ref.name}. ${ref.description}`
-  const tags = tagged ? await run.step('text', () => tagsFor(words, run.llm ?? defaultLlm(), ref.kind === 'location' ? 'a place' : 'an object')) : []
+  const tags = tagged ? await run.step('text', () => tagsFor(words, run.llm ?? productionLlm(p), ref.kind === 'location' ? 'a place' : 'an object')) : []
   const look = p.look || undefined
   const prompt =
     ref.kind === 'location'

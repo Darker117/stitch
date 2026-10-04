@@ -1,6 +1,7 @@
 // The Director's floating window: a glass panel over the app (`components/floating-window`: drag it by its header,
 // resize it from any edge, snap it to a side, a corner or the whole window — remembered on this PC) with the Director chat — type, attach pictures, or talk (the send button
-// with an empty box starts voice chat with the Director, every app tool included) — and the Board (references, scenes
+// with an empty box starts voice chat with the Director, every app tool included; the strip under the box picks the
+// Director's text model — this production's and new ones' — its thinking effort and shows the context) — and the Board (references, scenes
 // and shots as they're planned and shot). Mounted once in the desktop shell and the phone app's tablet shell
 // (`DirectorHost`; the PC's also lands finished shots on their timelines); opened from the Studio, the editor's top
 // bar, the command palette or `open_director` — only where it's hosted (`useDirector().hosted`). Agents operating the screen don't see inside it (`data-agent-ignore`): they have its tools.
@@ -10,15 +11,18 @@ import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
 import { ChevronDown, Clapperboard, Film, Megaphone, Music2, Plus, Sparkles, Tv, X } from 'lucide-react'
 import { approvalModeOf } from '@shared/approvals'
+import type { ThinkingEffort } from '@shared/llm-params'
 import type { Chat, ID } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ease } from '@/lib/motion'
-import { defaultLlm } from '@/lib/llm'
+import { effortOf } from '@/lib/agent/context'
+import { compactChat } from '@/lib/agent/compact'
 import { useOffline } from '@/lib/offline'
 import { isPhone } from '@/lib/platform'
 import { useVoiceChat } from '@/lib/voice-chat/conversation'
 import { MeshArt } from '@/components/art'
+import { ModelPicker } from '@/components/model-picker'
 import { FloatingWindow } from '@/components/floating-window'
 import { useDockGutter } from '@/components/shell/dock'
 import { IconButton } from '@/components/ui/button'
@@ -29,11 +33,14 @@ import { useAgent } from '@/stores/agents'
 import { toast } from '@/stores/toast'
 import { Composer, type ComposerHandle } from '@/features/create/Composer'
 import { RunProgress } from '@/features/create/ComposerTools'
+import { ContextRing } from '@/features/create/ContextMeter'
+import { EffortPill } from '@/features/create/EffortControl'
 import { Messages } from '@/features/create/Messages'
 import { resolveApproval, send, startChat, stop, useChatRunning, useRuntime } from '@/features/create/runtime'
 import { Board } from './Board'
 import { useProductionLanding } from './landing'
 import { useProductionRuns } from './autopilot'
+import { directorLlm, setDirectorLlm, useDirectorLlm } from './llm'
 import { closeDirector, useDirector, type DirectorTab } from './store'
 
 /** The Director window, and on the PC the landing of finished shots (desktop shell, tablet shell). */
@@ -158,6 +165,8 @@ function ChatPane({ chat }: { chat?: Chat }): React.JSX.Element {
   const stick = useRef(true)
   const composer = useRef<ComposerHandle>(null)
   const [askFirst, setAskFirst] = useState(false)
+  // Effort picked before the production's chat exists.
+  const [effort, setEffort] = useState<ThinkingEffort>()
   const lastContent = shown?.messages[shown.messages.length - 1]?.content.length ?? 0
   useEffect(() => {
     const el = scroller.current
@@ -165,7 +174,7 @@ function ChatPane({ chat }: { chat?: Chat }): React.JSX.Element {
   }, [shown?.messages.length, lastContent, running, approval])
 
   const begin = async (text: string, attachments: ID[]): Promise<void> => {
-    const chatId = await startChat(text, attachments, { askBeforeGenerating: askFirst, agent: { agentId: 'director' }, llm: defaultLlm() })
+    const chatId = await startChat(text, attachments, { askBeforeGenerating: askFirst, agent: { agentId: 'director' }, llm: directorLlm(), effort })
     useDirector.getState().set({ chatId })
   }
   // Talk to the Director: the call starts right here (the floating capsule) once voice chat is set up, else the
@@ -174,7 +183,7 @@ function ChatPane({ chat }: { chat?: Chat }): React.JSX.Element {
     let chatId = id
     if (!chatId) {
       const now = Date.now()
-      const c: Chat = { id: nanoid(10), title: 'Director', createdAt: now, updatedAt: now, messages: [], askBeforeGenerating: askFirst, llm: defaultLlm(), agent: { agentId: 'director' } }
+      const c: Chat = { id: nanoid(10), title: 'Director', createdAt: now, updatedAt: now, messages: [], askBeforeGenerating: askFirst, llm: directorLlm(), ...(effort ? { effort } : {}), agent: { agentId: 'director' } }
       await db.put('chats', c)
       chatId = c.id
       useDirector.getState().set({ chatId })
@@ -184,7 +193,7 @@ function ChatPane({ chat }: { chat?: Chat }): React.JSX.Element {
       const c = db.get('chats', chatId)
       await useVoiceChat
         .getState()
-        .start(chatId, { llm: c?.llm ?? defaultLlm() })
+        .start(chatId, { llm: c?.llm ?? directorLlm() })
         .catch((err) => toast.error('Couldn’t start voice chat', String(err)))
     } else navigate(`/chat/${chatId}?voice=1`)
   }
@@ -243,8 +252,45 @@ function ChatPane({ chat }: { chat?: Chat }): React.JSX.Element {
             else void begin(text, attachments)
           }}
           onVoice={running ? undefined : () => void talk()}
+          footer={<ModelStrip chat={chat} effort={effort} onEffort={setEffort} />}
         />
       </div>
     </>
+  )
+}
+
+/**
+ * Under the message box: the Director's text model (picking one sets this production's chat and new productions —
+ * Agents → Director shows the same choice), its thinking effort when it thinks, and how full the context is.
+ */
+function ModelStrip({ chat, effort, onEffort }: { chat?: Chat; effort?: ThinkingEffort; onEffort: (e: ThinkingEffort) => void }): React.JSX.Element {
+  const fallback = useDirectorLlm()
+  const llm = chat?.llm ?? fallback
+  const support = effortOf(llm)
+  const setEffort = async (e: ThinkingEffort): Promise<void> => {
+    if (!chat) return onEffort(e)
+    const { voicePatch } = await import('@/lib/voice-chat/conversation')
+    if (!voicePatch(chat.id, (c) => ({ ...c, effort: e }))) await db.patch('chats', chat.id, { effort: e })
+  }
+  return (
+    <div className="flex items-center gap-1 px-2 pt-1 pb-1">
+      <ModelPicker value={llm} onChange={(c) => void setDirectorLlm(c, chat?.id)} variant="ghost" className="h-7 max-w-[220px] min-w-0 px-1.5 text-[11.5px]" />
+      <span className="min-w-2 flex-1" />
+      <EffortPill value={chat ? chat.effort : effort} support={support} onChange={(e) => void setEffort(e)} />
+      <ContextRing
+        usage={chat?.usage}
+        llm={llm}
+        onCompact={
+          chat
+            ? async () => {
+                const r = await compactChat(chat.id)
+                if (!r.ok) toast.error('Couldn’t compact', r.error)
+                else if (r.error) toast.info(r.error)
+                else toast.success('Session compacted', r.folded ? `${r.folded} messages folded into a summary` : undefined)
+              }
+            : undefined
+        }
+      />
+    </div>
   )
 }

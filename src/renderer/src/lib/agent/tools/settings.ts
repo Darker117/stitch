@@ -501,13 +501,13 @@ export const tools: AppTool[] = [
     spec: {
       name: 'set_chat_model',
       group: 'settings',
-      description: 'Switch the text model — of this chat (from the next message) or the default for new chats, stories and prompt writing. Takes a model id or name (list_text_models shows them), optionally with its connector.',
+      description: 'Switch the text model — of this chat (from the next message), the default for new chats, stories and prompt writing, or the Director’s (target "director": new productions and, in a Director chat, this one — the picker under the Director window’s message box). Takes a model id or name (list_text_models shows them), optionally with its connector.',
       parameters: {
         type: 'object',
         properties: {
           model: { type: 'string', description: 'Model id or name (best match).' },
           connector: { type: 'string', description: 'Connector id or name when several serve that model.' },
-          target: { type: 'string', enum: ['chat', 'default'], description: 'chat = this conversation (default when in a chat); default = the app-wide default.' }
+          target: { type: 'string', enum: ['chat', 'default', 'director'], description: 'chat = this conversation (default when in a chat); default = the app-wide default; director = the Director’s text model (its productions).' }
         },
         required: ['model']
       }
@@ -517,8 +517,15 @@ export const tools: AppTool[] = [
       const r = await resolveModel(str(args.model), str(args.connector))
       if ('error' in r) return fail(r.error)
       const chat = ctx.chatId ? db.get('chats', ctx.chatId) : undefined
-      const target = str(args.target) === 'default' || !chat ? 'default' : 'chat'
       const extra = r.others.length ? { also_matched: r.others } : {}
+      if (str(args.target) === 'director') {
+        const { directorLlm, setDirectorLlm } = await import('@/features/studio/director/llm')
+        const here = chat?.agent?.agentId === 'director' ? chat : undefined
+        const before = choiceInfo(here?.llm ?? directorLlm())
+        await setDirectorLlm(r.choice, here?.id)
+        return ok({ set: here ? 'the Director’s text model (this production and new ones)' : 'the Director’s text model (new productions)', before, after: choiceInfo(r.choice), ...extra })
+      }
+      const target = str(args.target) === 'default' || !chat ? 'default' : 'chat'
       if (target === 'default') {
         const before = choiceInfo(defaultLlm())
         await useSettings.getState().update({ defaultLlm: r.choice })
