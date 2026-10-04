@@ -75,7 +75,8 @@ export function songBadges(s: Song): SongBadge[] {
 }
 
 /** Something to listen to: finished and has audio. */
-export const playable = (s: Song | undefined): s is Song => !!s && s.status === 'done' && !!s.assetId && !s.trashedAt
+/** It can play: its file is in, or it streams (free radio's tracks and live stations). */
+export const playable = (s: Song | undefined): s is Song => !!s && s.status === 'done' && (!!s.assetId || !!s.web || !!s.live) && !s.trashedAt
 
 export const generating = (s: Song): boolean => s.status === 'queued' || s.status === 'writing' || s.status === 'rendering'
 

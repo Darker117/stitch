@@ -101,8 +101,9 @@ export function registerAgents(): void {
     changed()
   })
 
-  // DeepSeek Harness starts with Stitch (unless switched off) so the first reply doesn't wait for it; a little after
-  // launch, to stay out of the way of the window coming up.
+  // DeepSeek Harness starts with Stitch (unless switched off) so the first reply doesn't wait for it — but well after
+  // launch (it's a second Node process loading thousands of modules), or sooner when a chat needs it (`agents:start`
+  // / the first message start it on demand).
   setTimeout(() => {
     const dsh = harness('dsh')
     if (!dsh.enabled || getSettings().agents?.dsh?.autoStart === false || !dsh.find()) return
@@ -112,7 +113,7 @@ export function registerAgents(): void {
         console.warn('[agents] DeepSeek Harness didn’t start:', err instanceof Error ? err.message : err)
         changed()
       })
-  }, 5000)
+  }, 45_000)
 
   // Long tasks Stitch closing (or a crash) cut off carry on once the window is up and the harness can start.
   setTimeout(() => {

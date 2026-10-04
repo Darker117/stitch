@@ -5,7 +5,7 @@ import { Clapperboard, Film, Play } from 'lucide-react'
 import type { GenJob, ID } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { animateScene, clipPath, hasRef2va } from '@/lib/characters'
-import { cropSpan, fitSpan, lipSyncLine, sentences, spanSeconds, SPAN_MAX, type LipSyncMode } from '@/lib/lip-sync'
+import { fitSpan, lipSyncAudio, lipSyncLine, sentences, spanSeconds, stemSplitter, vocalsStemOf, SPAN_MAX, type LipSyncMode } from '@/lib/lip-sync'
 import { db } from '@/stores/db'
 import { promptFormat } from '@/lib/prompt-format'
 import { hasVoice } from '@/lib/voice-refs'
@@ -19,7 +19,8 @@ const VIDEO_ASPECTS = ['16:9', '9:16', '1:1', '4:3', '3:4']
 
 export function guide(): string {
   return `- Video prompts (MiniMax H3): ${promptFormat('h3-fast').guide} More shots can follow as "[Shot 2] At 00:02.5 the camera cuts to …". Durations 4–8 s work best.\n- To animate a picture you made, pass its asset id as first_frame_asset_id (or use animate_image).
-- A song or recording the user gives (attached audio, or a song by title): pass it as audio with the part to use (audio_start / audio_end, up to 15 s) and the characters — the clip follows it from the first frame and their lips move with it (lip_sync sung / spoken), or music = it just plays under the shot.`
+- A song or recording the user gives (attached audio, or a song by title): pass it as audio with the part to use (audio_start / audio_end, up to 15 s) and the characters — the clip follows it from the first frame and their lips move with it (lip_sync sung / spoken), or music = it just plays under the shot. Sung clips lip-sync to the song's vocals alone (split out with the stem splitter, then cut at the same part) and get the whole song back as their sound.
+- A whole music video from a full song the user uploads: use the Director (production kind music-video with the song, then finish_production) — it splits the vocals out, cuts them per shot and renders each lip-synced shot on H3 Reference with the characters' sheets.`
 }
 
 /**
@@ -87,6 +88,8 @@ const generateVideo: AppTool = {
         audio_end: { type: 'number', description: `Seconds into the audio where it ends (default start + duration; at most ${SPAN_MAX} s after the start).` },
         lip_sync: { type: 'string', enum: ['sung', 'spoken', 'music'], description: 'sung = the characters sing the audio (default for songs), spoken = they say its words, music = it just plays under the shot.' },
         singers: { type: 'array', items: { type: 'string' }, description: 'Who sings / speaks it (default: the first character).' },
+        vocals: { type: 'boolean', description: 'sung: lips on the song’s vocals alone, split out first (default true); false = the whole mix.' },
+        install_tools: { type: 'boolean', description: 'Splitting the vocals needs the stem splitter: install it if it isn’t there (only after the user said yes).' },
         ...WAIT_PARAM
       },
       required: ['prompt']
@@ -123,7 +126,18 @@ const generateVideo: AppTool = {
     const voiced = chars.some((c) => hasVoice(c.voice)) && (path === 'reference' || dialogue)
     const run = await toolFlow(ctx, { video: { dialogue, refs: path === 'reference', recipeId: model }, ...(chars.length && !firstAsset && path === 'fast' ? { image: {} } : {}), ...(voiced && !span ? { voice: {} } : {}) }, prompt)
     const wait = shouldWait(args, ctx)
-    const guide = span ? await cropSpan(span, { origin: originOf(ctx), projectId: ctx.projectId }) : undefined
+    // Sung: the lips follow the vocals alone (split out first) and the clip gets the whole mix back as its sound.
+    const vocals = !!span && mode === 'sung' && args.vocals !== false
+    if (vocals && span && !vocalsStemOf(span.assetId) && args.install_tools !== true) {
+      const tool = await stemSplitter()
+      if (!tool.ready) {
+        run.done()
+        return { text: JSON.stringify({ ok: false, needsConfirmation: true, error: `Lip sync to a song works best on its vocals alone, and splitting them out needs the stem splitter, which isn’t installed (${tool.download ?? 'a one-time download'}). Ask the user; if they say yes, call again with install_tools: true — or with vocals: false to sync to the whole mix.` }) }
+      }
+    }
+    const audio = span ? await lipSyncAudio(span, mode, { vocals, install: args.install_tools === true, origin: originOf(ctx), projectId: ctx.projectId }) : undefined
+    const guide = audio?.guide
+    const soundtrack = audio?.soundtrack ? { soundtrack: audio.soundtrack } : {}
     // Who sings / speaks the audio (named, else the first character).
     const named = Array.isArray(args.singers) ? args.singers.map(str).map((n) => n.toLowerCase()) : []
     const singers = mode === 'music' ? [] : (named.length ? chars.filter((c) => named.some((n) => c.name.toLowerCase().includes(n) || c.id === n)) : []).map((c) => c.name)
@@ -132,7 +146,7 @@ const generateVideo: AppTool = {
     const extra = {
       model: path === 'reference' ? 'H3 Reference' : 'FastH3',
       ...(chars.length ? { characters: chars.map((c) => c.name) } : {}),
-      ...(span && sound ? { audio: `${sound.name} ${span.start}–${span.end} s`, lip_sync: mode, duration } : {})
+      ...(span && sound ? { audio: `${sound.name} ${span.start}–${span.end} s`, lip_sync: mode, duration, ...(audio?.vocals ? { lips_on: 'the vocals alone; the clip keeps the whole song as its sound' } : {}) } : {})
     }
     if (!chars.length && !firstAsset) {
       const r = await renderInFlow(
@@ -142,7 +156,7 @@ const generateVideo: AppTool = {
           useGen.getState().submit(
             run.pin({
               recipeId: 'h3-fast',
-              params: { prompt: words(), duration, aspect, sizeFrom: 'aspect', ...(last?.kind === 'image' ? { lastFrame: last.id } : {}), ...(guide ? { voiceGuide: guide } : {}) },
+              params: { prompt: words(), duration, aspect, sizeFrom: 'aspect', ...(last?.kind === 'image' ? { lastFrame: last.id } : {}), ...(guide ? { voiceGuide: guide } : {}), ...soundtrack },
               label: 'Video',
               origin: originOf(ctx),
               projectId: ctx.projectId
@@ -166,7 +180,7 @@ const generateVideo: AppTool = {
         videoRecipeId: path === 'reference' ? 'h3-reference' : last?.kind === 'image' ? 'h3-fast' : model,
         videoParams: path === 'fast' && last?.kind === 'image' ? { lastFrame: last.id } : undefined,
         // The audio drives the lips: their own voices only when it's just music under the shot.
-        ...(guide ? { voiceGuide: guide, autoVoices: false, voiceIds: mode === 'music' ? undefined : [], promptFor: (_path: 'reference' | 'fast', tags: string) => words(tags) } : {})
+        ...(guide ? { voiceGuide: guide, autoVoices: false, voiceIds: mode === 'music' ? undefined : [], meta: soundtrack, promptFor: (_path: 'reference' | 'fast', tags: string) => words(tags) } : {})
       },
       ctx,
       wait

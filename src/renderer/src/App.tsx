@@ -24,6 +24,7 @@ import { CreatePage } from '@/features/create/CreatePage'
 import { Onboarding } from '@/features/onboarding/Onboarding'
 import { DirectorHost } from '@/features/studio/director/DirectorWindow'
 import { AgentPointer } from '@/components/agent-pointer'
+import { BusyReport } from '@/components/shell/busy-report'
 
 // Pages load on demand and are warmed in the background right after first paint.
 const loaders: (() => Promise<unknown>)[] = []
@@ -122,6 +123,7 @@ function Shell(): React.JSX.Element {
       <VoiceFloat />
       <DirectorHost />
       <AgentPointer />
+      <BusyReport />
       <UpdatePrompt left={gutter + 8} />
       <CommandPalette open={palette} onClose={() => setPalette(false)} />
     </div>
@@ -143,6 +145,7 @@ function Immersive(): React.JSX.Element {
       <NowPlayingPopout />
       <VoiceFloat />
       <AgentPointer />
+      <BusyReport />
       <UpdatePrompt />
     </div>
   )
@@ -211,13 +214,23 @@ export function App({ router }: { router?: AppRouter } = {}): React.JSX.Element 
   }, [settings?.theme, backdrop])
   useAutoAccent(settings?.theme)
 
-  // Warm every page chunk once the first screen is up, so navigation stays instant.
+  // Warm the page chunks once the first screen has settled, one at a time in idle moments, so navigation stays
+  // instant without evaluating every page at once while the app is starting.
   useEffect(() => {
-    const warm = (): void => {
-      for (const l of loaders) void l()
+    let i = 0
+    let handle = 0
+    const later = (fn: () => void, timeout: number): number => (window.requestIdleCallback ? window.requestIdleCallback(fn, { timeout }) : window.setTimeout(fn, 400))
+    const next = (): void => {
+      const l = loaders[i++]
+      if (!l) return
+      void l().finally(() => (handle = later(next, 4000)))
     }
-    const id = window.requestIdleCallback ? window.requestIdleCallback(warm, { timeout: 2500 }) : window.setTimeout(warm, 1200)
-    return () => (window.cancelIdleCallback ? window.cancelIdleCallback(id) : clearTimeout(id))
+    const start = window.setTimeout(() => (handle = later(next, 4000)), 4000)
+    return () => {
+      clearTimeout(start)
+      if (window.cancelIdleCallback) window.cancelIdleCallback(handle)
+      else clearTimeout(handle)
+    }
   }, [])
 
   // Warm model lists for text connectors so a default model is ready at once.

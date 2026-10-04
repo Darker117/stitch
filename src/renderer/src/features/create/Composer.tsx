@@ -87,11 +87,13 @@ function JoinedGlow({ box, tray, active }: { box: RefObject<HTMLDivElement | nul
   return (
     <span
       aria-hidden
+      data-idle-pause
       className="pointer-events-none absolute -inset-px z-10 transition-opacity duration-500 ease-out"
       style={{
         opacity: active && mask ? 1 : 0,
         background: 'conic-gradient(from var(--angle), transparent 0deg, var(--accent-2) 70deg, var(--accent) 140deg, transparent 220deg)',
-        animation: 'spin-angle 5s linear infinite',
+        // Only while it shows: an invisible spinning gradient still repaints every frame.
+        animation: active && mask ? 'spin-angle 5s linear infinite' : 'none',
         WebkitMaskImage: mask,
         maskImage: mask,
         WebkitMaskSize: '100% 100%',

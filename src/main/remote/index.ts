@@ -211,7 +211,7 @@ export function registerRemote(): void {
   handle('remote:listDir', (path) => listDir(path))
   handle('remote:savePath', (name) => savePath(name))
 
-  cleanUploads()
+  setTimeout(cleanUploads, 30_000).unref()
 
   // Dev: open a pairing window at launch and log its link (e.g. `adb shell am start -d "<link>"`).
   if (!app.isPackaged && process.env.STITCH_REMOTE_DEV_PAIR === '1') {
@@ -228,7 +228,11 @@ export function registerRemote(): void {
     updateSettings({ remote: { enabled: true, port } })
     void import('./dev').then((m) => m.ensureDevDevice(process.env.STITCH_REMOTE_DEV_TOKEN))
   }
-  void apply()
+  // Phones allowed (or a node): at once. Otherwise there's nothing to start — the status settles a little later,
+  // out of the way of the window coming up.
+  const r = getSettings().remote
+  if (r.enabled || nodeRole()) void apply()
+  else setTimeout(() => void apply(), 4000).unref()
 }
 
 export async function shutdownRemote(): Promise<void> {

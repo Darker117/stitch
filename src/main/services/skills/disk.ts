@@ -4,6 +4,7 @@
 // graph per doc, no folder) are migrated into folders with the same id, so `skill:<id>` recipes keep working.
 import { app } from 'electron'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import type { GenKind, SkillDoc, SkillToolDoc, SkillWorkflowDoc } from '@shared/types'
 import { readSkillMd, scanSkill, slugify, writeSkillMd, type SkillManifest } from '@shared/skills'
@@ -47,6 +48,28 @@ export function readFolder(dir: string): SkillFiles {
   }
   walk(dir, '', 0)
   return out
+}
+
+/**
+ * What a folder holds, cheaply (names, sizes and modified times — no file is read): when it matches the last scan's,
+ * the folder hasn't changed and isn't read again.
+ */
+export function folderSig(dir: string): string {
+  const parts: string[] = []
+  const walk = (abs: string, rel: string, depth: number): void => {
+    if (depth > 8 || parts.length > 2000) return
+    for (const e of readdirSync(abs, { withFileTypes: true })) {
+      if (e.isDirectory()) {
+        if (SKIP_DIRS.has(e.name) || e.name.startsWith('.')) continue
+        walk(join(abs, e.name), rel ? `${rel}/${e.name}` : e.name, depth + 1)
+      } else if (e.isFile()) {
+        const st = statSync(join(abs, e.name))
+        parts.push(`${rel}/${e.name}:${st.size}:${Math.round(st.mtimeMs)}`)
+      }
+    }
+  }
+  walk(dir, '', 0)
+  return createHash('sha1').update(parts.sort().join('\n')).digest('hex').slice(0, 20)
 }
 
 export function skillMdKey(files: SkillFiles): string | undefined {
@@ -263,6 +286,18 @@ export function syncSkills(): number {
   for (const e of readdirSync(root, { withFileTypes: true })) {
     if (!e.isDirectory() || e.name.startsWith('.')) continue
     const abs = join(root, e.name)
+    const prevDoc = byDir.get(e.name)
+    // Unchanged since the last scan: nothing to read.
+    let sig: string | undefined
+    try {
+      sig = folderSig(abs)
+    } catch {
+      sig = undefined
+    }
+    if (sig && prevDoc?.scanSig === sig) {
+      seen.add(e.name)
+      continue
+    }
     let files: SkillFiles
     try {
       files = readFolder(abs)
@@ -276,6 +311,7 @@ export function syncSkills(): number {
     try {
       const base: DocBase = prev ? { ...prev } : { id: uniqueId(e.name), dir: e.name, source: 'user' }
       const doc = buildDoc(files, base)
+      if (sig) doc.scanSig = sig
       // A folder dropped in by hand is on unless it asks for permissions (those need the user's OK).
       if (!prev) doc.enabled = doc.capabilities.length === 0
       putIfChanged(prev, doc)

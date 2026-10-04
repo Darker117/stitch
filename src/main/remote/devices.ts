@@ -38,9 +38,17 @@ function load(): RemoteFile {
   } catch {
     state = null
   }
-  if (!state?.pcId) state = { pcId: nanoid(12), devices: state?.devices ?? [] }
-  state.rendezvous ??= { topic: `stitch-${randomBytes(16).toString('hex')}`, key: randomBytes(32).toString('base64') }
-  save()
+  // Written only when something was made here (it used to be rewritten on every launch).
+  let made = false
+  if (!state?.pcId) {
+    state = { pcId: nanoid(12), devices: state?.devices ?? [] }
+    made = true
+  }
+  if (!state.rendezvous) {
+    state.rendezvous = { topic: `stitch-${randomBytes(16).toString('hex')}`, key: randomBytes(32).toString('base64') }
+    made = true
+  }
+  if (made) save()
   return state
 }
 

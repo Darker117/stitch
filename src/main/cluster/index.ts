@@ -58,7 +58,12 @@ function onNodesChanged(): void {
   nodesListener()
 }
 
-const finder = new Finder(() => pcId(), changed)
+const finder = new Finder(
+  () => pcId(),
+  changed,
+  // Often while Settings → Computers is open or a linked PC is missing; otherwise now and then.
+  () => Date.now() < interestUntil || [...links.values()].some((l) => !l.online)
+)
 const responder = new Responder((): Announce | null => {
   if (role() !== 'node' || !remoteRunning()) return null
   const gpus = (hardware?.gpus ?? []).filter((g) => g.shared !== false).map((g) => ({ name: g.name, memTotal: g.memTotal }))

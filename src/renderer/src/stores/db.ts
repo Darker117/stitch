@@ -73,10 +73,11 @@ function listed(name: CollectionName, d: unknown): boolean {
 }
 
 /** All docs in a collection, newest first. */
-export function useCollection<N extends CollectionName>(name: N): CollectionMap[N][] {
+/** A whole collection, newest first. `load: false` reads only what's cached (a closed palette loads nothing). */
+export function useCollection<N extends CollectionName>(name: N, load = true): CollectionMap[N][] {
   useEffect(() => {
-    void loadCollection(name)
-  }, [name])
+    if (load) void loadCollection(name)
+  }, [name, load])
   const rec = useDbStore((s) => s.data[name] ?? EMPTY)
   return useMemo(() => (Object.values(rec).filter((d) => listed(name, d)) as CollectionMap[N][]).sort((a, b) => sortKey(b) - sortKey(a)), [rec, name])
 }
@@ -89,9 +90,10 @@ export function useCollectionLoaded(name: CollectionName): boolean {
 }
 
 export function useDoc<N extends CollectionName>(name: N, id: ID | undefined | null): CollectionMap[N] | undefined {
+  // No id, nothing to read: don't pull the whole collection in for it.
   useEffect(() => {
-    void loadCollection(name)
-  }, [name])
+    if (id) void loadCollection(name)
+  }, [name, id])
   return useDbStore((s) => (id ? (s.data[name]?.[id] as CollectionMap[N] | undefined) : undefined))
 }
 

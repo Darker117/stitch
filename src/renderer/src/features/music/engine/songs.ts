@@ -12,7 +12,8 @@ import { useCreateDraft } from '../create/draft'
 export async function ensureWorkspace(preferred?: ID): Promise<ID> {
   await loadCollection('musicSpaces')
   if (preferred && db.get('musicSpaces', preferred)) return preferred
-  const all = db.all('musicSpaces').sort((a, b) => b.updatedAt - a.updatedAt)
+  // Your own workspaces: the AI radio's is never the default.
+  const all = db.all('musicSpaces').filter((w) => !w.radio).sort((a, b) => b.updatedAt - a.updatedAt)
   if (all[0]) return all[0].id
   return (await createWorkspace('My Workspace')).id
 }

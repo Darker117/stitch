@@ -28,6 +28,7 @@ import { registerGpuMemory } from './services/gpu-memory'
 import { registerFlows } from './services/flows'
 import { registerMusic, shutdownMusic } from './services/music'
 import { registerChub } from './services/chub'
+import { registerWebRadio } from './services/webradio'
 import { registerAgents, shutdownAgents } from './services/agents'
 
 registerSchemePrivileges()
@@ -99,6 +100,17 @@ function overlayColors(): { color: string; symbolColor: string; height: number }
   return { color: '#00000000', symbolColor: '#e9e4f5', height: 40 }
 }
 
+/** The window says it's busy (a voice call, an agent turn, renders, the radio waiting on its next song). */
+let rendererBusy = false
+
+/** Throttle the page while the window is minimised or hidden and nothing in it needs to keep running. */
+function applyThrottle(): void {
+  const w = mainWindow
+  if (!w || w.isDestroyed()) return
+  const hidden = w.isMinimized() || !w.isVisible()
+  w.webContents.setBackgroundThrottling(hidden && !rendererBusy)
+}
+
 function createWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1480,
@@ -117,9 +129,12 @@ function createWindow(): void {
       contextIsolation: true,
       sandbox: true,
       spellcheck: true,
+      // Off while it's on screen or busy; minimised / in the tray and idle it throttles (`applyThrottle`), so its
+      // animations stop and its timers slow instead of drawing frames nobody sees.
       backgroundThrottling: false
     }
   })
+  for (const ev of ['minimize', 'restore', 'hide', 'show'] as const) mainWindow.on(ev as 'minimize', applyThrottle)
   setAppWindow(mainWindow)
   mainWindow.on('closed', () => setAppWindow(null))
   applyBackdrop(mainWindow, getSettings().theme.background)
@@ -206,6 +221,13 @@ void app.whenReady().then(() => {
   const settings = getSettings()
   seedConnectors()
   restoreWallpaperRoot(settings.theme.background)
+  // The window first: its renderer starts up while the services below register (all in this same tick, so no call
+  // from it can arrive before its handler).
+  createWindow()
+  handle('app:busy', (busy) => {
+    rendererBusy = !!busy
+    applyThrottle()
+  })
 
   handle('settings:get', () => getSettings())
   handle('settings:update', (patch) => updateSettings(patch))
@@ -215,32 +237,50 @@ void app.whenReady().then(() => {
   handle('db:patch', (col, id, patch) => db(col).patch(id, patch as never))
   handle('db:delete', (col, id) => db(col).delete(id))
 
-  registerSystem()
-  registerBackdrop()
+  // Dev: STITCH_BOOT_TRACE=1 prints how long each service took to register.
+  const trace = !app.isPackaged && process.env.STITCH_BOOT_TRACE === '1'
+  const step = (name: string, fn: () => void): void => {
+    const t = performance.now()
+    fn()
+    if (trace) console.log(`[boot] ${name} ${(performance.now() - t).toFixed(1)} ms`)
+  }
+  if (trace) {
+    // …and when the main thread was blocked (> 80 ms) in the first 15 s.
+    const t0 = performance.now()
+    let last = t0
+    const lag = setInterval(() => {
+      const now = performance.now()
+      if (now - last > 130) console.log(`[boot] main blocked ~${(now - last - 50).toFixed(0)} ms at +${(last - t0).toFixed(0)} ms`)
+      last = now
+      if (now - t0 > 15000) clearInterval(lag)
+    }, 50)
+  }
+  step('registerSystem', () => registerSystem())
+  step('registerBackdrop', () => registerBackdrop())
   onSettingsChanged((s) => applyBackdrop(mainWindow, s.theme.background))
-  registerAssets()
-  registerConnectors()
-  registerLlm()
-  registerComfy()
-  registerVoice()
-  registerWallpaper()
-  registerSkills()
-  registerScripts()
-  registerEditor()
-  registerModels()
-  registerGgufHub()
-  registerUpdater()
-  registerWeb()
-  registerRemote()
-  registerCluster()
-  registerLlama()
-  registerGpuMemory()
-  registerFlows()
-  registerMusic()
-  registerChub()
-  registerAgents()
+  step('registerAssets', () => registerAssets())
+  step('registerConnectors', () => registerConnectors())
+  step('registerLlm', () => registerLlm())
+  step('registerComfy', () => registerComfy())
+  step('registerVoice', () => registerVoice())
+  step('registerWallpaper', () => registerWallpaper())
+  step('registerSkills', () => registerSkills())
+  step('registerScripts', () => registerScripts())
+  step('registerEditor', () => registerEditor())
+  step('registerModels', () => registerModels())
+  step('registerGgufHub', () => registerGgufHub())
+  step('registerUpdater', () => registerUpdater())
+  step('registerWeb', () => registerWeb())
+  step('registerRemote', () => registerRemote())
+  step('registerCluster', () => registerCluster())
+  step('registerLlama', () => registerLlama())
+  step('registerGpuMemory', () => registerGpuMemory())
+  step('registerFlows', () => registerFlows())
+  step('registerMusic', () => registerMusic())
+  step('registerWebRadio', () => registerWebRadio())
+  step('registerChub', () => registerChub())
+  step('registerAgents', () => registerAgents())
 
-  createWindow()
   autoLaunchComfy()
 
   app.on('activate', () => {

@@ -1766,10 +1766,13 @@ export async function downloadVoiceModel(id: string): Promise<void> {
 /** Seed the status (port, planned GPU) so the card has something to show before the first start. */
 export function initEngine(): void {
   st.port = portOf(engineUrl())
-  void plannedGpu()
-    .then((g) => {
-      if (!st.running) st.device = gpuLabel(g)
-      changed()
-    })
-    .catch(() => {})
+  // The device label asks nvidia-smi: not while the window is coming up.
+  setTimeout(() => {
+    void plannedGpu()
+      .then((g) => {
+        if (!st.running && !st.device) st.device = gpuLabel(g)
+        changed()
+      })
+      .catch(() => {})
+  }, 8000).unref()
 }

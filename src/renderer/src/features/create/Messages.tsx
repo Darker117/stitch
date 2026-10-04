@@ -1,9 +1,10 @@
-// Chat transcript: markdown replies, attachments and live tool cards.
+// Chat transcript: markdown replies, attachments and live tool cards. Each assistant turn's work (thinking, what it
+// said along the way, every action) folds into one line above its answer — open it to see each action's input and result.
 import { memo, useEffect, useRef, useState } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { AnimatePresence, motion } from 'motion/react'
-import { AlertTriangle, AudioLines, BookOpen, Brain, Check, ChevronDown, Clapperboard, FileText, GitFork, Globe, ImageIcon, Mic2, Minimize2, PenLine, Puzzle, ScanFace, Users, X } from 'lucide-react'
+import { AlertTriangle, AudioLines, BookOpen, Brain, Check, ChevronDown, Clapperboard, FileText, GitFork, Globe, ImageIcon, ListChecks, Mic2, Minimize2, PenLine, Puzzle, ScanFace, Users, Wrench, X } from 'lucide-react'
 import { useNavigate } from 'react-router'
 import type { ChatMessage, ChatToolCall, ID } from '@shared/types'
 import { invoke } from '@/lib/api'
@@ -16,6 +17,7 @@ import { AssetLightbox, AssetThumb } from '@/components/media'
 import { NsfwJobImg } from '@/components/nsfw'
 import { Button } from '@/components/ui/button'
 import { ProgressBar, Spinner } from '@/components/ui/misc'
+import { Loader } from '@/components/ui/loader'
 import { Orb } from '@/components/ui/orb'
 import { useCollection } from '@/stores/db'
 import { useGen } from '@/stores/gen'
@@ -56,20 +58,31 @@ function parseResult(r?: string): { ok?: boolean; id?: string; title?: string; n
   }
 }
 
-function ToolCard({ call, onApprove, pending, onOpen, chatId }: { call: ChatToolCall; onApprove?: (ok: boolean) => void; pending: boolean; onOpen: (id: ID) => void; chatId?: ID }): React.JSX.Element {
-  const jobs = useGen((s) => s.jobs)
-  const assets = useCollection('assets')
-  const navigate = useNavigate()
+const PAST: Record<string, string> = { Generating: 'Generated', Editing: 'Edited', Voicing: 'Voiced', Checking: 'Checked', Creating: 'Created', Writing: 'Wrote', Searching: 'Searched', Reading: 'Read', Using: 'Used' }
+
+/** How a tool call names itself: its label (past tense once done), icon and the one argument that says what it's about. */
+function toolMeta(call: ChatToolCall): { label: string; icon: React.ReactNode; detail: string } {
+  if (call.harness) return { label: call.harness.title || call.name, icon: <Wrench />, detail: '' }
   // App tools name themselves (`lib/agent` ui); skill calls (load_skill, a skill's tools) come from `lib/skills-tools.ts`.
   const app = appTool(call.name)?.ui
   const skill = TOOL_META[call.name] || app ? null : skillCallMeta(call.name, call.args)
   const AppIcon = app?.icon
   const meta = app && AppIcon ? { label: call.status === 'done' ? app.done : app.running, icon: <AppIcon /> } : (TOOL_META[call.name] ?? (skill ? { label: skill.label, icon: <Puzzle /> } : { label: call.name, icon: <Check /> }))
+  const detailArg = app?.detail ? call.args[app.detail] : undefined
+  const raw = skill?.detail ?? detailArg ?? call.args.prompt ?? call.args.instruction ?? call.args.text ?? call.args.name ?? call.args.title ?? call.args.query ?? call.args.url ?? ''
+  const label = call.status === 'done' ? meta.label.replace(/^(\w+)ing\b/, (m) => PAST[m] ?? m) : meta.label
+  return { label, icon: meta.icon, detail: typeof raw === 'string' ? raw : JSON.stringify(raw) }
+}
+
+function ToolCard({ call, onApprove, pending, onOpen, chatId }: { call: ChatToolCall; onApprove?: (ok: boolean) => void; pending: boolean; onOpen: (id: ID) => void; chatId?: ID }): React.JSX.Element {
+  const jobs = useGen((s) => s.jobs)
+  const assets = useCollection('assets')
+  const navigate = useNavigate()
+  const meta = toolMeta(call)
   const callJobs = (call.jobIds ?? []).map((id) => jobs[id]).filter(Boolean)
   const outputs = callJobs.flatMap((j) => j.outputs).map((id) => assets.find((a) => a.id === id)).filter(Boolean)
   const res = parseResult(call.result)
-  const detailArg = app?.detail ? call.args[app.detail] : undefined
-  const prompt = skill?.detail ?? String(detailArg ?? call.args.prompt ?? call.args.instruction ?? call.args.text ?? call.args.name ?? call.args.title ?? call.args.query ?? call.args.url ?? '')
+  const prompt = meta.detail
   const sources = call.name === 'web_search' && call.status === 'done' ? searchSources(call.result).slice(0, 5) : []
   const running = call.status === 'running'
   const active = callJobs.find((j) => j.status === 'running') ?? callJobs.find((j) => j.status === 'queued')
@@ -85,7 +98,7 @@ function ToolCard({ call, onApprove, pending, onOpen, chatId }: { call: ChatTool
         <span className={cn('clay grid size-7 shrink-0 place-items-center rounded-lg [&>svg]:size-3.5', call.status === 'error' ? 'clay-danger text-danger' : 'glow-accent')}>{meta.icon}</span>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 text-[12.5px] font-medium">
-            {call.status === 'done' ? meta.label.replace(/^(\w+)ing\b/, (m) => ({ Generating: 'Generated', Editing: 'Edited', Voicing: 'Voiced', Checking: 'Checked', Creating: 'Created', Writing: 'Wrote', Searching: 'Searched', Reading: 'Read', Using: 'Used' })[m] ?? m) : meta.label}
+            {meta.label}
             {running && <Spinner className="size-3 text-fg-3" />}
             {call.status === 'done' && <Check className="size-3.5 text-success" />}
             {call.status === 'rejected' && <span className="text-[11px] text-fg-3">skipped</span>}
@@ -297,6 +310,202 @@ const Markdown = memo(function Markdown({ text }: { text: string }) {
   )
 })
 
+// ─── A turn's actions (ChatGPT's "Worked for 1m 12s ⌄") ─────────────────────────
+
+/** A step of an assistant turn, in order: its thinking, what it said between tool calls, each call. */
+type Step = { kind: 'thought'; id: string; text: string; ms?: number; live: boolean } | { kind: 'say'; id: string; text: string } | { kind: 'call'; call: ChatToolCall }
+
+/** Calls whose card stays in view under the actions: renders, approvals, questions, subagents, things they made. */
+function showsCard(call: ChatToolCall, pending: boolean): boolean {
+  if (call.harness) return false
+  if (pending || call.name === 'ask_user' || call.name === 'spawn_subagents') return true
+  if (call.jobIds?.length) return true
+  if (call.status === 'done' && call.name === 'speak') return true
+  if (call.status === 'done' && (call.name === 'create_character' || call.name === 'create_story')) return true
+  return call.status === 'done' && (call.assets?.length ?? 0) > 0 && (call.assets?.length ?? 0) <= 4
+}
+
+function duration(ms: number): string {
+  const s = Math.max(1, Math.round(ms / 1000))
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  return s % 60 ? `${m}m ${s % 60}s` : `${m}m`
+}
+
+/** Seconds since `since`, ticking while it's shown. */
+function Elapsed({ since }: { since: number }): React.JSX.Element {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [])
+  return <span className="tabular-nums">{duration(Math.max(1000, now - since))}</span>
+}
+
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max)}…` : text
+}
+
+/** An argument's value as text: strings as they are, short lists joined, the rest as JSON. */
+function valueText(v: unknown): string {
+  if (typeof v === 'string') return v
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v)
+  if (Array.isArray(v) && v.every((x) => typeof x !== 'object' || x === null)) return v.join(', ')
+  return JSON.stringify(v, null, 2)
+}
+
+function resultText(r: string | undefined): { text: string; error?: string } {
+  if (!r) return { text: '' }
+  try {
+    const j = JSON.parse(r) as unknown
+    if (j && typeof j === 'object' && !Array.isArray(j)) {
+      const o = j as Record<string, unknown>
+      const error = typeof o.error === 'string' && o.ok === false ? o.error : undefined
+      return { text: JSON.stringify(j, null, 2), error }
+    }
+    return { text: JSON.stringify(j, null, 2) }
+  } catch {
+    return { text: r }
+  }
+}
+
+/** One action in the list: what it is, and — opened — what it was given and what came back. */
+function ActionRow({ call, chatId }: { call: ChatToolCall; chatId?: ID }): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  if (call.harness) return <HarnessToolCard call={call} chatId={chatId} />
+  const meta = toolMeta(call)
+  const running = call.status === 'running' || call.status === 'pending' || call.status === 'approved'
+  const args = Object.entries(call.args ?? {}).filter(([k, v]) => v !== undefined && v !== null && v !== '' && k !== '__stitchHelper')
+  const res = resultText(call.result)
+  return (
+    <div className="flex flex-col">
+      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="group flex w-full items-center gap-2.5 rounded-lg py-1 text-left">
+        <span className={cn('clay grid size-6 shrink-0 place-items-center rounded-md [&>svg]:size-3', call.status === 'error' ? 'clay-danger text-danger' : running ? 'glow-accent' : 'text-fg-2')}>{meta.icon}</span>
+        <span className="min-w-0 flex-1 truncate text-[12.5px]">
+          <span className="font-medium text-fg">{meta.label}</span>
+          {meta.detail && <span className="text-fg-3"> · {clip(meta.detail.replace(/\s+/g, ' '), 140)}</span>}
+        </span>
+        {running && <Spinner className="size-3 shrink-0 text-fg-3" />}
+        {call.status === 'done' && <Check className="size-3.5 shrink-0 text-success" />}
+        {call.status === 'error' && <AlertTriangle className="size-3.5 shrink-0 text-danger" />}
+        {call.status === 'rejected' && <span className="shrink-0 text-[11px] text-fg-3">skipped</span>}
+        <ChevronDown className={cn('size-3.5 shrink-0 text-fg-3 opacity-60 transition-[transform,opacity] duration-300 group-hover:opacity-100', open && 'rotate-180')} />
+      </button>
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.26, ease }} className="overflow-hidden">
+            <div className="mt-1 mb-1.5 ml-8.5 flex flex-col gap-2 text-[11.5px]">
+              <div className="font-mono text-[10.5px] text-fg-3">{call.name}</div>
+              {args.length > 0 && (
+                <div className="flex flex-col gap-1">
+                  <span className="label-caps">Input</span>
+                  <dl className="milled selectable grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-lg px-2.5 py-2">
+                    {args.map(([k, v]) => (
+                      <div key={k} className="contents">
+                        <dt className="text-fg-3">{k}</dt>
+                        <dd className="max-h-40 overflow-y-auto break-words whitespace-pre-wrap text-fg-2">{clip(valueText(v), 4000)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
+              )}
+              {(res.text || running) && (
+                <div className="flex flex-col gap-1">
+                  <span className="label-caps">{call.status === 'error' || res.error ? 'Error' : 'Result'}</span>
+                  {res.error && <p className="text-danger">{res.error}</p>}
+                  {res.text ? (
+                    <pre className={cn('milled selectable max-h-64 overflow-auto rounded-lg px-2.5 py-2 font-mono text-[10.5px] leading-relaxed break-words whitespace-pre-wrap', call.status === 'error' ? 'text-danger' : 'text-fg-2')}>{clip(res.text, 12000)}</pre>
+                  ) : (
+                    <p className="text-fg-3">Still running…</p>
+                  )}
+                </div>
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  )
+}
+
+/**
+ * The turn's work behind one line: live, what it's doing now and for how long; done, "Worked for 1m 12s · 8 actions"
+ * (or "Thought for 6s"). Opened, every step in order — thinking, what it said along the way, each action.
+ */
+function ActivityGroup({ steps, running, since, until, chatId }: { steps: Step[]; running: boolean; since: number; until: number; chatId?: ID }): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  const calls = steps.flatMap((x) => (x.kind === 'call' ? [x.call] : []))
+  const failed = calls.filter((c) => c.status === 'error').length
+  const thoughtMs = steps.reduce((n, x) => n + (x.kind === 'thought' ? (x.ms ?? 0) : 0), 0)
+  const last = steps[steps.length - 1]
+  const now = running ? [...calls].reverse().find((c) => c.status === 'running' || c.status === 'pending' || c.status === 'approved') : undefined
+  const nowMeta = now ? toolMeta(now) : undefined
+  const liveText = nowMeta ? `${nowMeta.label}${nowMeta.detail ? ` · ${clip(nowMeta.detail.replace(/\s+/g, ' '), 90)}` : ''}` : last?.kind === 'thought' && last.live ? 'Thinking' : 'Working'
+  const doneText = calls.length ? `Worked for ${duration(Math.max(until - since, thoughtMs, 1000))}` : `Thought for ${duration(thoughtMs || until - since)}`
+  return (
+    <div className="flex flex-col">
+      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-label={open ? 'Hide the actions' : 'Show the actions'} className="group flex w-fit max-w-full items-center gap-1.5 rounded-lg py-0.5 pr-2 text-[12.5px] font-medium text-fg-3 transition-colors hover:text-fg-2 max-md:-my-1.5 max-md:min-h-9 max-md:py-1.5">
+        {running ? <Loader size={14} className="shrink-0" /> : <ListChecks className="size-3.5 shrink-0" />}
+        {running ? (
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="min-w-0 truncate bg-[linear-gradient(90deg,var(--fg-3)_0%,var(--fg)_50%,var(--fg-3)_100%)] bg-[length:200%_100%] bg-clip-text text-transparent [animation:shimmer_1.8s_linear_infinite]">{liveText}…</span>
+            <span className="shrink-0 text-fg-3/80">
+              · <Elapsed since={since} />
+            </span>
+          </span>
+        ) : (
+          <span className="min-w-0 truncate">
+            {doneText}
+            {calls.length > 0 && <span className="text-fg-3/80"> · {calls.length === 1 ? '1 action' : `${calls.length} actions`}</span>}
+            {failed > 0 && <span className="text-danger"> · {failed} failed</span>}
+          </span>
+        )}
+        <ChevronDown className={cn('size-3.5 shrink-0 transition-transform duration-300', open && 'rotate-180')} />
+      </button>
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.3, ease }} className="overflow-hidden">
+            <div className="mt-1.5 flex flex-col gap-1.5 border-l-2 border-[color-mix(in_oklab,var(--accent)_35%,transparent)] py-1 pl-3.5 max-md:pl-3">
+              {steps.map((x) =>
+                x.kind === 'thought' ? (
+                  <ThinkingBlock key={`t-${x.id}`} reasoning={x.text} ms={x.ms} live={x.live} />
+                ) : x.kind === 'say' ? (
+                  <div key={`s-${x.id}`} className="text-[12.5px] text-fg-2 [&_.prose-stitch]:text-[12.5px]">
+                    <Markdown text={x.text} />
+                  </div>
+                ) : (
+                  <ActionRow key={x.call.id} call={x.call} chatId={chatId} />
+                )
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  )
+}
+
+type Block = { kind: 'user'; m: ChatMessage } | { kind: 'note'; m: ChatMessage } | { kind: 'compaction'; m: ChatMessage } | { kind: 'turn'; id: ID; messages: ChatMessage[]; since: number }
+
+/** The transcript as blocks: the user's messages, Stitch's notes, and each assistant turn (its messages together). */
+function blocksOf(visible: ChatMessage[]): Block[] {
+  const out: Block[] = []
+  let lastUser: ChatMessage | undefined
+  for (const m of visible) {
+    if (m.note) out.push({ kind: 'note', m })
+    else if (m.compaction) out.push({ kind: 'compaction', m })
+    else if (m.role === 'user') {
+      out.push({ kind: 'user', m })
+      lastUser = m
+    } else {
+      const prev = out[out.length - 1]
+      if (prev?.kind === 'turn') prev.messages.push(m)
+      else out.push({ kind: 'turn', id: m.id, messages: [m], since: lastUser?.createdAt ?? m.createdAt })
+    }
+  }
+  return out
+}
+
 export function Messages({
   messages,
   running,
@@ -319,7 +528,7 @@ export function Messages({
   const run = useAgents((s) => (chatId ? s.runs[chatId] : undefined))
   const visible = withLive(messages, run).filter((m) => m.role !== 'tool')
   const last = visible[visible.length - 1]
-  const thinking = running && last?.role === 'assistant' && !last.content && !last.toolCalls?.length && !last.reasoning
+  const busy = running || !!run?.running
   // An agent's plan as it stood at the end of each turn (live during the running one), on that turn's last reply.
   const plans: Record<ID, AgentPlanEntry[]> = {}
   let turnLast: ID | undefined
@@ -338,48 +547,67 @@ export function Messages({
   }
   if (run?.running && run.plan?.length) turnPlan = run.plan
   flushPlan()
+  const blocks = blocksOf(visible)
 
   return (
     <div className={cn('mx-auto flex w-full flex-col', compact ? 'gap-4 px-3.5 pt-3.5 pb-4' : 'max-w-[760px] gap-6 px-6 pt-6 pb-10 max-md:gap-5 max-md:px-4 max-md:pt-4 max-md:pb-4')}>
       {chatId && !visible.length && <AgentIntro chatId={chatId} />}
       <AnimatePresence initial={false}>
-        {visible.map((m, i) =>
-          m.note ? (
-            <NoteCard key={m.id} text={m.content} subagents={m.subagents} />
-          ) : m.compaction ? (
-            <CompactionCard key={m.id} m={m} />
-          ) : m.role === 'user' ? (
-            <motion.div key={m.id} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, ease }} className="flex flex-col items-end gap-2">
-              {(m.attachments?.length ?? 0) > 0 && (
-                <div className="flex flex-wrap justify-end gap-2">
-                  {m.attachments!.map((id) => {
-                    const a = assets.find((x) => x.id === id)
-                    return a ? <AssetThumb key={id} asset={a} className="size-20 max-md:size-24" onClick={() => setLightbox(id)} /> : null
-                  })}
-                </div>
-              )}
-              {m.content && <div className="selectable max-w-[85%] rounded-2xl rounded-br-md border border-line bg-white/[0.07] px-4 py-2.5 text-[13.5px] leading-relaxed whitespace-pre-wrap max-md:max-w-[88%] max-md:px-3.5 max-md:break-words">{m.content}</div>}
-            </motion.div>
-          ) : (
-            <motion.div key={m.id} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, ease }} className="flex gap-3 max-md:gap-2.5">
+        {blocks.map((b, bi) => {
+          if (b.kind === 'note') return <NoteCard key={b.m.id} text={b.m.content} subagents={b.m.subagents} />
+          if (b.kind === 'compaction') return <CompactionCard key={b.m.id} m={b.m} />
+          if (b.kind === 'user') {
+            const m = b.m
+            return (
+              <motion.div key={m.id} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, ease }} className="flex flex-col items-end gap-2">
+                {(m.attachments?.length ?? 0) > 0 && (
+                  <div className="flex flex-wrap justify-end gap-2">
+                    {m.attachments!.map((id) => {
+                      const a = assets.find((x) => x.id === id)
+                      return a ? <AssetThumb key={id} asset={a} className="size-20 max-md:size-24" onClick={() => setLightbox(id)} /> : null
+                    })}
+                  </div>
+                )}
+                {m.content && <div className="selectable max-w-[85%] rounded-2xl rounded-br-md border border-line bg-white/[0.07] px-4 py-2.5 text-[13.5px] leading-relaxed whitespace-pre-wrap max-md:max-w-[88%] max-md:px-3.5 max-md:break-words">{m.content}</div>}
+              </motion.div>
+            )
+          }
+          const live = busy && bi === blocks.length - 1
+          const ms = b.messages
+          const end = ms[ms.length - 1]
+          const steps: Step[] = []
+          const cards: ChatToolCall[] = []
+          for (const m of ms) {
+            if (m.reasoning) steps.push({ kind: 'thought', id: m.id, text: m.reasoning, ms: m.thinkingMs, live: live && m.id === last?.id && !m.content && !m.toolCalls?.length })
+            // What it said along the way (a reply that went on to call tools); the last reply is the answer.
+            if (m.content && (m.toolCalls?.length || m !== end)) steps.push({ kind: 'say', id: m.id, text: m.content })
+            for (const t of m.toolCalls ?? []) {
+              steps.push({ kind: 'call', call: t })
+              if (showsCard(t, approvalFor === t.id)) cards.push(t)
+            }
+          }
+          const answer = end.content && !end.toolCalls?.length ? end.content : ''
+          // A lone render needs no list above its own card; anything more (or any thinking) gets one.
+          const group = steps.some((x) => x.kind !== 'call' || !cards.includes(x.call))
+          const nextUser = blocks.slice(bi + 1).find((x) => x.kind === 'user')
+          return (
+            <motion.div key={b.id} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, ease }} className="flex gap-3 max-md:gap-2.5">
               <div className="mt-0.5 shrink-0">
-                <Orb size={22} density={0.25} state={running && m.id === last?.id ? 'thinking' : 'idle'} />
+                <Orb size={22} density={0.25} state={live ? 'thinking' : 'idle'} />
               </div>
               <div className="flex min-w-0 flex-1 flex-col gap-3 pt-0.5">
-                {m.reasoning && <ThinkingBlock reasoning={m.reasoning} ms={m.thinkingMs} live={running && m.id === last?.id && !m.content && !m.toolCalls?.length} />}
-                {m.content && <Markdown text={m.content} />}
-                {m.toolCalls?.map((t) =>
-                  t.harness ? (
-                    <HarnessToolCard key={t.id} call={t} chatId={chatId} />
-                  ) : t.name === 'ask_user' && t.status === 'done' ? (
+                {group && <ActivityGroup steps={steps} running={live && !answer} since={b.since} until={end.createdAt} chatId={chatId} />}
+                {cards.map((t) =>
+                  t.name === 'ask_user' && t.status === 'done' ? (
                     // The answer is the user's next message.
-                    <QuestionCard key={t.id} call={t} chatId={chatId} answer={visible.slice(i + 1).find((x) => x.role === 'user')?.content} />
+                    <QuestionCard key={t.id} call={t} chatId={chatId} answer={nextUser?.kind === 'user' ? nextUser.m.content : undefined} />
                   ) : (
                     <ToolCard key={t.id} call={t} pending={approvalFor === t.id} onApprove={onApprove} onOpen={setLightbox} chatId={chatId} />
                   )
                 )}
-                {plans[m.id] && <PlanCard entries={plans[m.id]} live={running && m.id === last?.id} />}
-                {thinking && m.id === last?.id && (
+                {answer && <Markdown text={answer} />}
+                {plans[end.id] && <PlanCard entries={plans[end.id]} live={live} />}
+                {live && !group && !cards.length && !answer && (
                   <div className="flex items-center gap-1.5 pt-1.5">
                     {[0, 1, 2].map((i) => (
                       <motion.span key={i} className="size-1.5 rounded-full bg-fg-3" animate={{ opacity: [0.25, 1, 0.25], y: [0, -2, 0] }} transition={{ duration: 1.1, repeat: Infinity, delay: i * 0.15 }} />
@@ -389,7 +617,7 @@ export function Messages({
               </div>
             </motion.div>
           )
-        )}
+        })}
       </AnimatePresence>
       {chatId && (
         <AnimatePresence initial={false}>

@@ -1,6 +1,6 @@
 // A song's artwork: the generated picture, or a theme gradient with the title; duration, play / pause
 // overlay, a playing equalizer and the generating state with the job's progress.
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { AlertTriangle, Music2, Pause, Play } from 'lucide-react'
 import type { Song } from '@shared/music'
@@ -33,12 +33,16 @@ export function SongArt({ song, className, title = false, children }: { song: So
   const cover = useDoc('assets', song.coverAssetId)
   // Artwork picked from an NSFW story's stills (or an NSFW character's pictures) blurs like it does everywhere.
   const nsfw = useAssetNsfw(cover)
+  const [broken, setBroken] = useState(false)
   return (
     <div className={cn('relative overflow-hidden bg-white/[0.04]', className)}>
       {cover ? (
         <NsfwVeil state={nsfw} pill={false} className="absolute inset-0">
           <img src={thumbUrl(cover.path, 512)} alt="" loading="lazy" draggable={false} className="size-full object-cover" />
         </NsfwVeil>
+      ) : (song.web?.artwork || song.live?.favicon) && !broken ? (
+        // Free radio: the track's artwork (or the station's logo) from the internet; a dead link falls back to the mesh.
+        <img src={song.web?.artwork ?? song.live?.favicon} alt="" loading="lazy" draggable={false} referrerPolicy="no-referrer" onError={() => setBroken(true)} className={cn('size-full', song.live ? 'bg-white/[0.06] object-contain p-[12%]' : 'object-cover')} />
       ) : (
         <MeshArt seed={`song:${song.id}`} icon={title ? undefined : <Music2 />} className="size-full">
           {title && (

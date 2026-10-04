@@ -9,7 +9,6 @@ import type { Song } from '@shared/music'
 import { cn } from '@/lib/utils'
 import { ease, spring, springSnappy } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
-import { useDoc } from '@/stores/db'
 import { Slider } from '@/components/ui/controls'
 import { Dialog, Tooltip } from '@/components/ui/overlay'
 import { isEditableTarget } from '@/features/studio/model'
@@ -19,12 +18,13 @@ import { toggleDislike, toggleLike } from '../library/ops'
 import { ShareMenu, SongMenu } from '../library/SongMenu'
 import { clock } from '../library/song-utils'
 import { useMusicUi } from '../library/store'
-import { currentTime, useCurrentSongId, usePlayer, usePlayerTime, usePlayheadFrame } from './store'
+import { currentTime, useCurrentSongId, usePlayer, usePlayerTime, usePlayheadFrame, useSong } from './store'
 import { Spinner } from '@/components/ui/misc'
 import { usePopouts } from '@/components/shell/popouts'
+import { useRadioStatus } from '../engine/radio'
 
 function useCurrentSong(): Song | undefined {
-  return useDoc('songs', useCurrentSongId())
+  return useSong(useCurrentSongId())
 }
 
 /**
@@ -301,10 +301,10 @@ function DesktopBar({ song }: { song: Song }): React.JSX.Element {
           <div className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-fg-3">
             {radio && (
               <span className="inline-flex shrink-0 items-center gap-1 text-accent">
-                <Radio className="size-3" /> Radio ·
+                <Radio className="size-3" /> {radio.ai ? 'AI Radio' : radio.free ? radio.title : 'Radio'} ·
               </span>
             )}
-            <span className="truncate">{song.style || (song.kind === 'upload' ? 'Upload' : '—')}</span>
+            {radio?.ai ? <RadioLine fallback={song.style} /> : <span className="truncate">{song.web ? song.web.artist : song.live ? 'Live' : song.style || (song.kind === 'upload' ? 'Upload' : '—')}</span>}
           </div>
         </div>
       </div>
@@ -328,16 +328,18 @@ function DesktopBar({ song }: { song: Song }): React.JSX.Element {
         <BarIcon label={song.disliked ? 'Remove dislike' : 'Dislike'} active={song.disliked} onClick={() => void toggleDislike(song)}>
           <ThumbsDown className={cn(song.disliked && 'fill-current')} />
         </BarIcon>
-        <ShareMenu
-          song={song}
-          side="top"
-          align="end"
-          trigger={
-            <button aria-label="Share" title="Share" className="clay-ghost grid size-8 shrink-0 place-items-center rounded-full text-fg-2 hover:text-fg data-[state=open]:text-fg max-xl:hidden">
-              <Share2 className="size-4" />
-            </button>
-          }
-        />
+        {!song.web && !song.live && (
+          <ShareMenu
+            song={song}
+            side="top"
+            align="end"
+            trigger={
+              <button aria-label="Share" title="Share" className="clay-ghost grid size-8 shrink-0 place-items-center rounded-full text-fg-2 hover:text-fg data-[state=open]:text-fg max-xl:hidden">
+                <Share2 className="size-4" />
+              </button>
+            }
+          />
+        )}
         <SongMenu
           song={song}
           side="top"
@@ -353,6 +355,17 @@ function DesktopBar({ song }: { song: Song }): React.JSX.Element {
         </BarIcon>
       </div>
     </motion.div>
+  )
+}
+
+/** AI radio: how the next song is coming along (the song's style once it's queued). */
+function RadioLine({ fallback }: { fallback: string }): React.JSX.Element {
+  const { label, next } = useRadioStatus()
+  return (
+    <span className="flex min-w-0 items-center gap-1.5 truncate" title={label}>
+      {next && <Spinner className="size-3 shrink-0" />}
+      <span className="truncate">{label ?? fallback}</span>
+    </span>
   )
 }
 
@@ -473,16 +486,18 @@ function NowPlayingSheet({ song }: { song: Song }): React.JSX.Element {
           >
             <ListMusic className="size-5 text-fg-2" /> Queue
           </button>
-          <ShareMenu
-            song={song}
-            side="top"
-            align="center"
-            trigger={
-              <button className="flex flex-col items-center gap-1 text-[11px] text-fg-3">
-                <Share2 className="size-5 text-fg-2" /> Share
-              </button>
-            }
-          />
+          {!song.web && !song.live && (
+            <ShareMenu
+              song={song}
+              side="top"
+              align="center"
+              trigger={
+                <button className="flex flex-col items-center gap-1 text-[11px] text-fg-3">
+                  <Share2 className="size-5 text-fg-2" /> Share
+                </button>
+              }
+            />
+          )}
           <button
             onClick={() => {
               close()

@@ -101,8 +101,12 @@ export function comfyStatuses(): ComfyStatus[] {
 }
 
 let lastSig = ''
+/** When each offline ComfyUI was last asked (an idle one that isn't there is asked every 10 s, not every 2.5 s). */
+const lastTry = new Map<string, number>()
+
 async function poll(): Promise<void> {
   sync()
+  const wanted = listJobs().some((j) => j.status === 'queued' || j.status === 'running')
   await Promise.all(
     [...instances.values()].map(async (inst) => {
       if (!inst.connector.enabled) {
@@ -110,6 +114,10 @@ async function poll(): Promise<void> {
         return
       }
       const was = inst.online
+      // Nothing waits for it and it isn't starting: no need to knock every 2.5 s.
+      const starting = !inst.connector.node && processState(inst.connector.id) === 'starting'
+      if (!was && !wanted && !starting && Date.now() - (lastTry.get(inst.connector.id) ?? 0) < 10_000) return
+      lastTry.set(inst.connector.id, Date.now())
       try {
         const stats = await inst.client.systemStats()
         const dev = stats.devices?.[0]

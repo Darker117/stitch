@@ -3,7 +3,7 @@
 // as that part and the characters' lips follow it (sung or spoken), or it just plays under the shot.
 import type { Asset, GenRequest, ID } from '@shared/types'
 import { invoke } from '@/lib/api'
-import { db } from '@/stores/db'
+import { db, loadCollection } from '@/stores/db'
 
 /** H3 clips are 2–15 s. */
 export const SPAN_MIN = 2
@@ -56,6 +56,94 @@ export async function cropSpan(span: AudioSpan, opts: { name?: string; origin?: 
   const cut = await invoke('music:edit', { op: 'crop', assetId: a.id, start: s.start, end: s.end }, { name: opts.name ?? `${a.name.replace(/\.[a-z0-9]{2,5}$/i, '')} · ${clock(s.start)}–${clock(s.end)}` })
   await db.patch('assets', cut.id, { ...(opts.origin ? { origin: opts.origin } : {}), ...(opts.projectId ? { projectId: opts.projectId } : {}) })
   return cut.id
+}
+
+// ─── Lips on the vocals alone ────────────────────────────────────────────────
+// A full song as the guide makes lips chew on the drums and the bass: singing clips follow the song's vocals stem
+// (split once with the stem splitter, kept with the file — `params.stemOf` — and on its song when it has one), cut at
+// the same span, and get the whole mix back as their sound after the render (`params.soundtrack`, main's
+// `comfy/soundtrack.ts`).
+
+const isVocals = (label: unknown): boolean => typeof label === 'string' && (/^vocals?$/i.test(label.trim()) || (/vocal|lead/i.test(label) && !/back|instrument|no.?vocal/i.test(label)))
+
+/** The vocals stem already split from this audio file, if any. */
+export function vocalsStemOf(assetId: ID): ID | undefined {
+  const song = db.all('songs').find((s) => s.assetId === assetId && !s.trashedAt && s.stems?.length)
+  const fromSong = song?.stems?.find((x) => isVocals(x.label))?.assetId
+  if (fromSong && db.get('assets', fromSong)) return fromSong
+  return db.all('assets').find((a) => a.kind === 'audio' && a.params?.stemOf === assetId && isVocals(a.params?.stem))?.id
+}
+
+export interface StemSplitter {
+  ready: boolean
+  /** What installing it costs ("about 300 MB"), when it isn't installed. */
+  download?: string
+}
+
+/** Is the stem splitter installed (and what it costs to get). */
+export async function stemSplitter(): Promise<StemSplitter> {
+  const s = await invoke('music:toolsStatus').catch(() => undefined)
+  if (!s) return { ready: false }
+  if (s.stems === 'ready' && s.runtime === 'ready') return { ready: true }
+  const mb = s.stemsBytes ? `about ${Math.round(s.stemsBytes / 1024 ** 2)} MB` : 'a one-time download'
+  return { ready: false, download: s.runtime !== 'ready' ? `${mb} plus the voice engine runtime` : mb }
+}
+
+const splits = new Map<ID, Promise<ID>>()
+
+/**
+ * The vocals stem of an audio file, split first when it has none (vocals + instrumental; a song that owns the file
+ * gets the stems too). `install`: allowed to install the stem splitter first — only when the user said so.
+ */
+export function vocalsOfFile(assetId: ID, opts: { install?: boolean } = {}): Promise<ID> {
+  const have = vocalsStemOf(assetId)
+  if (have) return Promise.resolve(have)
+  const running = splits.get(assetId)
+  if (running) return running
+  const work = (async () => {
+    const tool = await stemSplitter()
+    if (!tool.ready && !opts.install) throw new Error(`Splitting out the vocals needs the stem splitter, which isn’t installed (${tool.download ?? 'a one-time download'}).`)
+    await loadCollection('songs')
+    const song = db.all('songs').find((s) => s.assetId === assetId && !s.trashedAt)
+    const run = await invoke('music:stems', assetId, { split: 2, ...(song ? { songId: song.id } : {}) })
+    for (let i = 0; i < 1800; i++) {
+      await new Promise((r) => setTimeout(r, 2000))
+      const now = (await invoke('music:toolRuns').catch(() => [])).find((x) => x.id === run.id)
+      const stem = now?.stems?.find((x) => isVocals(x.label))?.assetId
+      if (now?.state === 'done') {
+        if (!stem) throw new Error('The split made no vocals stem.')
+        return stem
+      }
+      if (now?.state === 'error' || now?.state === 'canceled') throw new Error(`Splitting out the vocals ${now.state === 'canceled' ? 'was canceled' : `failed: ${now.error ?? 'unknown error'}`}`)
+    }
+    throw new Error('Splitting out the vocals took over an hour.')
+  })()
+  splits.set(assetId, work)
+  work.catch(() => {}).finally(() => splits.delete(assetId))
+  return work
+}
+
+export interface LipSyncAudio {
+  /** Anchored from frame 0: the vocals for the span when they sing it, else the span as it is. */
+  guide: ID
+  /** The whole mix for the span, put back as the clip's sound (`params.soundtrack`) when the guide is the vocals. */
+  soundtrack?: ID
+  /** The guide is the vocals stem. */
+  vocals: boolean
+}
+
+/**
+ * The audio a clip follows for a span: sung + `vocals` (default) = the song's vocals cut at the span (split first),
+ * with the whole mix as its soundtrack; otherwise the span itself.
+ */
+export async function lipSyncAudio(span: AudioSpan, mode: LipSyncMode, opts: { vocals?: boolean; install?: boolean; origin?: GenRequest['origin']; projectId?: ID } = {}): Promise<LipSyncAudio> {
+  const s = fitSpan(span)
+  const mix = await cropSpan(s, opts)
+  if (mode !== 'sung' || opts.vocals === false) return { guide: mix, vocals: false }
+  const stem = await vocalsOfFile(span.assetId, { install: opts.install })
+  const name = db.get('assets', span.assetId)?.name.replace(/\.[a-z0-9]{2,5}$/i, '') ?? 'Song'
+  const guide = await cropSpan({ assetId: stem, start: s.start, end: s.end }, { ...opts, name: `${name} (vocals) · ${clock(s.start)}–${clock(s.end)}` })
+  return { guide, soundtrack: mix, vocals: true }
 }
 
 /** "1:05.5" */

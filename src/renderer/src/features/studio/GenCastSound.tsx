@@ -1,12 +1,15 @@
 // Gen Space → Characters & audio (MiniMax H3 video): who is in the clip (their sheet pictures keep them on-model —
 // H3 Reference takes them directly, FastH3 starts on a keyframe the image editor paints from them) and the audio the
 // clip follows: a song or recording from the library, the part of it the clip covers (2–15 s; the clip is exactly
-// that long) and whether the characters sing it, say it or it just plays under the shot. Generating is in GenSpace.
+// that long) and whether the characters sing it, say it or it just plays under the shot. Sung clips follow the
+// song's vocals alone (split once with the stem splitter) and get the whole song back as their sound. Generating is
+// in GenSpace.
+import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { AudioLines, Mic, Plus, UsersRound, X } from 'lucide-react'
 import type { ID } from '@shared/types'
 import { characterRefs } from '@/lib/characters'
-import { clock, defaultSpan, fitSpan, guessMode, spanSeconds, SPAN_MAX, SPAN_MIN, type AudioSpan, type LipSyncMode } from '@/lib/lip-sync'
+import { clock, defaultSpan, fitSpan, guessMode, spanSeconds, stemSplitter, vocalsStemOf, SPAN_MAX, SPAN_MIN, type AudioSpan, type LipSyncMode, type StemSplitter } from '@/lib/lip-sync'
 import { cn } from '@/lib/utils'
 import { spring } from '@/lib/motion'
 import { isTouch, useCompact } from '@/lib/platform'
@@ -14,7 +17,7 @@ import { hasVoice } from '@/lib/voice-refs'
 import { db, useCollection, useDoc } from '@/stores/db'
 import { MediaSlot } from '@/components/media'
 import { Button } from '@/components/ui/button'
-import { Segmented } from '@/components/ui/controls'
+import { Segmented, Switch } from '@/components/ui/controls'
 import { Menu, MenuItem, Select } from '@/components/ui/overlay'
 import { SectionPicker } from '../music/components/SectionPicker'
 import { Face } from './ExtendDialog'
@@ -25,6 +28,11 @@ export interface CastSound {
   mode: LipSyncMode
   /** Who sings / speaks the audio: a character id, or 'all'. */
   singer: ID | 'all'
+  /**
+   * Sung: the lips follow the song's vocals alone (split out first). Unset = yes when they're split already or the
+   * stem splitter is installed; `true` set by the user also installs the splitter when it's missing.
+   */
+  vocals?: boolean
 }
 
 export const NO_CAST: CastSound = { characterIds: [], mode: 'sung', singer: 'all' }
@@ -182,10 +190,42 @@ export function GenCastSound({ value, onChange, recipeId, hasFirstFrame }: { val
                 />
               </div>
             )}
+            {value.mode === 'sung' && <VocalsRow assetId={audio.id} value={value.vocals} onChange={(vocals) => set({ vocals })} />}
             {value.mode !== 'music' && !people.length && <div className="text-[10.5px] leading-snug text-fg-3">Add the character who {value.mode === 'sung' ? 'sings' : 'speaks'} so their lips follow it.</div>}
           </>
         )}
       </div>
+    </div>
+  )
+}
+
+/** Sung: lips on the song's vocals alone (split out first), with the whole song put back as the clip's sound. */
+function VocalsRow({ assetId, value, onChange }: { assetId: ID; value?: boolean; onChange: (v: boolean) => void }): React.JSX.Element {
+  const [tool, setTool] = useState<StemSplitter | undefined>()
+  useEffect(() => {
+    let live = true
+    void stemSplitter().then((t) => live && setTool(t))
+    return () => {
+      live = false
+    }
+  }, [])
+  useCollection('assets')
+  const split = !!vocalsStemOf(assetId)
+  const on = value ?? (split || !!tool?.ready)
+  const note = split
+    ? 'The vocals are already split from this song.'
+    : tool?.ready
+      ? 'The song’s vocals are split out first (a minute or two).'
+      : tool
+        ? `Installs the stem splitter first (${tool.download ?? 'a one-time download'}). Off: the lips follow the whole mix.`
+        : ''
+  return (
+    <div className="flex items-start gap-2.5 rounded-lg bg-white/[0.03] px-2.5 py-2">
+      <div className="min-w-0 flex-1">
+        <div className="text-[11.5px] font-medium text-fg-2">Lips on the vocals alone</div>
+        <div className="text-[10.5px] leading-snug text-fg-3">{on ? `${note} The clip gets the whole song back as its sound.` : note || 'The lips follow the whole mix.'}</div>
+      </div>
+      <Switch size="sm" checked={on} onChange={onChange} />
     </div>
   )
 }

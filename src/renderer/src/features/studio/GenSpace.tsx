@@ -24,7 +24,7 @@ import { ImageSettingsButton } from '@/components/image-settings'
 import { mergeImageParams } from '@/lib/image-settings'
 import { chosenFiles, runHint, RunWhere } from '@/components/run-where'
 import { animateScene, characterRefs } from '@/lib/characters'
-import { cropSpan, lipSyncLine, sentences, spanSeconds } from '@/lib/lip-sync'
+import { lipSyncAudio, lipSyncLine, sentences, spanSeconds, stemSplitter, vocalsStemOf } from '@/lib/lip-sync'
 import { endAssetDrag, startAssetDrag } from './helpers'
 import { castActive, GenCastSound, NO_CAST, singersOf, type CastSound } from './GenCastSound'
 import { appendAsset } from './actions'
@@ -125,7 +125,12 @@ export function GenSpace(): React.JSX.Element {
     if (!recipe) return
     const origin = { type: 'timeline' as const, id: tl.id }
     const people = cast.characterIds.map((id) => db.get('characters', id)).filter((c) => !!c)
-    const guide = cast.span ? await cropSpan(cast.span, { origin, projectId: tl.projectId }) : undefined
+    // Sung: the lips follow the song's vocals alone (split first), and the clip gets the whole mix back as its sound.
+    const vocals = cast.mode === 'sung' && !!cast.span && (cast.vocals ?? (!!vocalsStemOf(cast.span.assetId) || (await stemSplitter()).ready))
+    if (vocals && cast.span && !vocalsStemOf(cast.span.assetId)) toast.info('Splitting out the vocals first', 'The clip starts as soon as they’re ready.')
+    const audio = cast.span ? await lipSyncAudio(cast.span, cast.mode, { vocals, install: cast.vocals === true, origin, projectId: tl.projectId }) : undefined
+    const guide = audio?.guide
+    const soundtrack = audio?.soundtrack ? { soundtrack: audio.soundtrack } : {}
     const duration = cast.span ? spanSeconds(cast.span) : typeof params.duration === 'number' ? params.duration : 5
     const line = cast.span ? lipSyncLine(cast.mode, singersOf(cast)) : ''
     const body = prompt.trim()
@@ -141,7 +146,7 @@ export function GenSpace(): React.JSX.Element {
         // Nobody to keep on-model: the clip straight from the words (and the user's own pictures), on the audio.
         await submit({
           recipeId: recipe.id,
-          params: { ...params, prompt: words(), duration, ...(guide ? { voiceGuide: guide } : {}) },
+          params: { ...params, prompt: words(), duration, ...(guide ? { voiceGuide: guide } : {}), ...soundtrack },
           label,
           origin,
           projectId: tl.projectId
@@ -163,6 +168,7 @@ export function GenSpace(): React.JSX.Element {
         // Their own voices only when nothing else drives the lips.
         autoVoices: !guide,
         voiceIds: guide && cast.mode !== 'music' ? [] : undefined,
+        meta: soundtrack,
         promptFor: (_path, tags) => words(tags)
       }).catch((err) => toast.error('Couldn’t make the clip', errorText(err)))
     }

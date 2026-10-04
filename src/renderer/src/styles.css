@@ -661,12 +661,59 @@ html[data-clay='glass'] .clay-accent.bg-accent {
   mask-composite: exclude;
   opacity: 0;
   transition: opacity 0.5s var(--ease-out);
-  animation: spin-angle 5s linear infinite;
   pointer-events: none;
 }
+/* The light only travels while the border shows (an invisible spinning conic gradient still repaints every frame). */
 .glow-border[data-active='true']::before,
 .glow-border:focus-within::before {
   opacity: 1;
+  animation: spin-angle 5s linear infinite;
+}
+
+/* The sunset background's drifting light (components/shell/background.tsx). */
+.sg-drift {
+  will-change: transform;
+}
+.sg-drift-a {
+  animation: sg-drift-a 28s ease-in-out infinite;
+}
+.sg-drift-b {
+  animation: sg-drift-b 34s ease-in-out infinite;
+}
+.sg-drift-c {
+  animation: sg-drift-c 40s ease-in-out infinite;
+}
+@keyframes sg-drift-a {
+  50% {
+    transform: translate(8%, 5%);
+  }
+}
+@keyframes sg-drift-b {
+  50% {
+    transform: translate(-6%, -4%);
+  }
+}
+@keyframes sg-drift-c {
+  33% {
+    transform: translate(10%, -6%);
+  }
+  66% {
+    transform: translate(-4%, 4%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sg-drift {
+    animation: none;
+  }
+}
+
+/* Nobody's looking (the window isn't active, or it's hidden — lib/idle.ts): decorative loops rest where they are.
+   Loaders and progress keep going. */
+html[data-idle='true'] .sg-drift,
+html[data-idle='true'] .holo-foil,
+html[data-idle='true'] .glow-border::before,
+html[data-idle='true'] [data-idle-pause] {
+  animation-play-state: paused !important;
 }
 /* Pop-out card thumbnails with no picture: words scrolling up forever (components/shell/card-stack WordMarquee). */
 @keyframes marquee-y {

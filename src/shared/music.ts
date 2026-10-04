@@ -147,7 +147,8 @@ export interface MusicRecipeParams {
 // ─── Songs & library ─────────────────────────────────────────────────────────
 
 /** song = generated with vocals or instrumental; sound = sample; upload = imported audio; stem = split part; studio = DAW export. */
-export type SongKind = 'song' | 'sound' | 'upload' | 'stem' | 'studio' | 'recording'
+/** web = a track from free radio (`web`), streamed until it's downloaded (then it has an `assetId`). */
+export type SongKind = 'song' | 'sound' | 'upload' | 'stem' | 'studio' | 'recording' | 'web'
 
 /** How it was made (badges, filters, the details panel). */
 export type SongOp =
@@ -240,6 +241,10 @@ export interface Song {
   bpm?: number
   key?: string
   sound?: { type: 'one-shot' | 'loop'; bpm?: number; key?: string }
+  /** Free radio: where it streams from (kind 'web'); kept once liked, put in a playlist or downloaded. */
+  web?: import('./webradio').WebTrack
+  /** Free radio: a live station (never kept as a file; no length). */
+  live?: import('./webradio').LiveStation
   createdAt: number
   updatedAt: number
 }
@@ -247,6 +252,8 @@ export interface Song {
 export interface MusicWorkspace {
   id: ID
   name: string
+  /** The AI radio's own workspace: never where your own new songs land by default. */
+  radio?: true
   createdAt: number
   updatedAt: number
 }

@@ -357,8 +357,10 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
     return next
   }
 
-  // Wake the web search engine while the model thinks, so a first search doesn't wait for it to start.
-  if (webEnabled('chat') && !opts.voice) void invoke('web:start').catch(() => {})
+  // Wake the web search engine while the model thinks, so a first search doesn't wait for it to start — only when
+  // the message sounds like it needs the web (it's a Python process that stays up 15 minutes once started).
+  const asked = [...(latest()?.messages ?? [])].reverse().find((m) => m.role === 'user')?.content ?? ''
+  if (webEnabled('chat') && !opts.voice && /https?:\/\/|www\.|\b(search|google|look (it |this )?up|find out|web|online|internet|news|latest|today|tonight|this week|current(ly)?|right now|price|weather|score|release(d)?|who is|what is|when (is|did|was)|where is|wiki)\b/i.test(asked)) void invoke('web:start').catch(() => {})
 
   const done = (async () => {
     await ensureSkills()

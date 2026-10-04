@@ -60,6 +60,7 @@ export class ComfyClient extends EventEmitter {
     this.ws = ws
     ws.onopen = () => {
       this.connected = true
+      this.misses = 0
       this.emit('open')
     }
     ws.onclose = () => {
@@ -106,12 +107,18 @@ export class ComfyClient extends EventEmitter {
     }
   }
 
+  /** Reconnects in a row that failed: ComfyUI being away for good backs off to every 30 s (the status poll
+   *  reconnects at once when it's back). */
+  private misses = 0
+
   private scheduleReconnect(): void {
     if (this.closed || this.retry) return
+    const wait = Math.min(30_000, 3000 * 2 ** Math.min(this.misses, 4))
+    this.misses++
     this.retry = setTimeout(() => {
       this.retry = null
       this.connect()
-    }, 3000)
+    }, wait)
   }
 
   close(): void {

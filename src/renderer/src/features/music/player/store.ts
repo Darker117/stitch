@@ -1,12 +1,14 @@
 // The music player: one HTMLAudioElement for the whole music studio, a queue with shuffle / repeat,
 // Song radio, play counts (`plays` / `playedAt` on the song), the OS media keys (Media Session) and the
-// queue + volume kept across launches.
+// queue + volume kept across launches. Free radio's tracks and live stations play here too: they're songs that
+// stream (`Song.web` / `Song.live`), held in memory (`useWebSongs`) until they're kept (liked, put in a playlist,
+// downloaded) as real song documents with the same id.
 import { startTransition, useEffect, useRef, useState } from 'react'
 import { create } from 'zustand'
 import type { ID } from '@shared/types'
 import type { Song } from '@shared/music'
 import { errorText, fileUrl, invoke, thumbUrl } from '@/lib/api'
-import { db } from '@/stores/db'
+import { db, useDoc } from '@/stores/db'
 import { claimPlayback } from '@/components/audio'
 import { toast } from '@/stores/toast'
 import { playable, shuffled, similarSongs } from '../library/song-utils'
@@ -27,8 +29,12 @@ export interface PlayerState {
   muted: boolean
   shuffle: boolean
   repeat: RepeatMode
-  /** Song radio: the queue keeps growing with songs like the seed. */
-  radio?: { seedId: ID; title: string }
+  /**
+   * Song radio: the queue keeps growing with songs like the seed from the library — or, with `ai` (the station's id,
+   * `engine/radio.ts`), with new songs Stitch makes while the one before plays; with `free` (`radio/free.ts`), with
+   * free radio's tracks from the internet.
+   */
+  radio?: { seedId?: ID; title: string; ai?: string; free?: string }
 
   /** Play these songs from `index` (the list the click came from becomes the queue). */
   play(songIds: ID[], index?: number): void
@@ -52,7 +58,23 @@ export interface PlayerState {
   /** Clear what's coming up (the current song stays). */
   clearUpcoming(): void
   startRadio(seedId: ID): void
+  /** AI radio: a song it made joins the end of the queue (and plays now when `play`), the station kept. */
+  pushRadio(id: ID, play: boolean): void
+  /** Free radio: more songs at the end of the queue (quietly; the station kept). */
+  appendQueue(ids: ID[]): void
 }
+
+/** A radio's side of the player (`engine/radio.ts`, `radio/free.ts`): told when the queue ran out before more came. */
+export interface RadioDriver {
+  /** The last song ended (or Next was pressed on it) while the next one is still on its way. */
+  ranOut(): void
+}
+
+const radioDrivers: Partial<Record<'ai' | 'free', RadioDriver>> = {}
+export function setRadioDriver(kind: 'ai' | 'free', d: RadioDriver | null): void {
+  radioDrivers[kind] = d ?? undefined
+}
+const driverFor = (r: PlayerState['radio']): RadioDriver | undefined => (r?.ai ? radioDrivers.ai : r?.free ? radioDrivers.free : undefined)
 
 const KEY = 'stitch.music.player'
 
@@ -75,6 +97,28 @@ function readSaved(): Saved {
 }
 
 const saved = readSaved()
+
+// ─── Songs that stream (free radio) ──────────────────────────────────────────
+
+/** Free radio's tracks and stations the player knows about but the library doesn't keep (yet). */
+export const useWebSongs = create<{ items: Record<ID, Song> }>(() => ({ items: {} }))
+
+export function rememberWebSongs(songs: Song[]): void {
+  if (!songs.length) return
+  useWebSongs.setState((s) => ({ items: { ...s.items, ...Object.fromEntries(songs.map((x) => [x.id, x])) } }))
+}
+
+/** A song by id: the library's, else one that streams. */
+export function songNow(id: ID | undefined): Song | undefined {
+  return id ? (db.get('songs', id) ?? useWebSongs.getState().items[id]) : undefined
+}
+
+/** `useDoc('songs', id)` that also knows free radio's songs. */
+export function useSong(id: ID | undefined): Song | undefined {
+  const doc = useDoc('songs', id)
+  const web = useWebSongs((s) => (id ? s.items[id] : undefined))
+  return doc ?? web
+}
 
 // ─── The audio element ───────────────────────────────────────────────────────
 
@@ -106,7 +150,8 @@ function audio(): HTMLAudioElement {
       counted = true
       const id = loadedId
       const s = db.get('songs', id)
-      void db.patch('songs', id, { plays: (s?.plays ?? 0) + 1, playedAt: Date.now() }).catch(() => {})
+      if (s) void db.patch('songs', id, { plays: (s.plays ?? 0) + 1, playedAt: Date.now() }).catch(() => {})
+      playListeners.forEach((fn) => fn(id))
     }
   })
   // Uploads, recordings and older songs learn their length here.
@@ -129,7 +174,8 @@ function audio(): HTMLAudioElement {
     a.currentTime = 0
   }
   a.addEventListener('loadedmetadata', () => {
-    if (a.duration === Infinity && !probing) {
+    // A live station has no end to find.
+    if (a.duration === Infinity && !probing && !songNow(loadedId ?? undefined)?.live) {
       probing = { muted: a.muted, timer: setTimeout(endProbe, 3000) }
       a.muted = true
       a.currentTime = 1e101
@@ -165,7 +211,14 @@ function start(a: HTMLAudioElement): Promise<void> {
 }
 
 async function songOf(id: ID): Promise<Song | undefined> {
-  return db.get('songs', id) ?? ((await invoke('db:get', 'songs', id).catch(() => null)) as Song | null) ?? undefined
+  return songNow(id) ?? ((await invoke('db:get', 'songs', id).catch(() => null)) as Song | null) ?? undefined
+}
+
+/** Told when a song starts playing (free radio learns what was listened to). */
+const playListeners = new Set<(id: ID) => void>()
+export function onSongPlays(fn: (id: ID) => void): () => void {
+  playListeners.add(fn)
+  return () => playListeners.delete(fn)
 }
 
 /** Load the queue's current song into the element (and play it). */
@@ -185,7 +238,9 @@ async function load(autoplay: boolean): Promise<void> {
   const song = await songOf(id)
   const asset = song?.assetId ? (db.get('assets', song.assetId) ?? ((await invoke('db:get', 'assets', song.assetId).catch(() => null)) as { path: string } | null)) : null
   if (token !== loadToken) return
-  if (!song || !asset) {
+  // A downloaded track plays its file; free radio's others stream.
+  const src = asset ? fileUrl(asset.path) : (song?.web?.stream ?? song?.live?.stream)
+  if (!song || !src) {
     // Gone or not rendered yet: skip it.
     usePlayer.setState((s) => ({ queue: s.queue.filter((q) => q !== id), index: Math.min(s.index, Math.max(0, s.queue.length - 2)) }))
     if (usePlayer.getState().queue.length) void load(autoplay)
@@ -193,7 +248,7 @@ async function load(autoplay: boolean): Promise<void> {
   }
   loadedId = id
   counted = false
-  a.src = fileUrl(asset.path)
+  a.src = src
   usePlayer.setState({ time: 0, duration: song.duration ?? 0, loading: autoplay })
   pendingResume = resumeAt
   resumeAt = 0
@@ -218,6 +273,13 @@ function onEnded(): void {
   if (s.index < s.queue.length - 1) {
     usePlayer.setState({ index: s.index + 1 })
     void load(true)
+    return
+  }
+  // AI / free radio: the next song is still on its way — it plays the moment it's in.
+  const driver = driverFor(s.radio)
+  if (driver) {
+    usePlayer.setState({ playing: false })
+    driver.ranOut()
     return
   }
   if (s.radio) {
@@ -270,8 +332,9 @@ function updateMediaSession(song: Song): void {
   const ms = typeof navigator !== 'undefined' ? navigator.mediaSession : undefined
   if (!ms || typeof MediaMetadata === 'undefined') return
   const cover = song.coverAssetId ? db.get('assets', song.coverAssetId) : undefined
+  const art = cover ? thumbUrl(cover.path, 512) : (song.web?.artwork ?? song.live?.favicon)
   try {
-    ms.metadata = new MediaMetadata({ title: song.title || 'Untitled', artist: 'Stitch', album: song.style.slice(0, 80), artwork: cover ? [{ src: thumbUrl(cover.path, 512), sizes: '512x512' }] : [] })
+    ms.metadata = new MediaMetadata({ title: song.title || 'Untitled', artist: song.web?.artist ?? (song.live ? 'Live radio' : 'Stitch'), album: song.style.slice(0, 80), artwork: art ? [{ src: art, sizes: '512x512' }] : [] })
   } catch {
     /* ignore */
   }
@@ -298,7 +361,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
   radio: undefined,
 
   play: (songIds, index = 0) => {
-    const ids = [...new Set(songIds)].filter((id) => playable(db.get('songs', id)))
+    const ids = [...new Set(songIds)].filter((id) => playable(songNow(id)))
     const start = songIds[index]
     if (!ids.length || !start) return
     const at = Math.max(0, ids.indexOf(start))
@@ -340,7 +403,10 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     const s = get()
     if (!s.queue.length) return
     if (s.index < s.queue.length - 1) set({ index: s.index + 1 })
-    else if (s.radio) {
+    else if (driverFor(s.radio)) {
+      driverFor(s.radio)!.ranOut()
+      return
+    } else if (s.radio) {
       extendRadio()
       if (get().queue.length > s.queue.length) set({ index: s.index + 1 })
       else return
@@ -401,7 +467,7 @@ export const usePlayer = create<PlayerState>((set, get) => ({
   enqueue: (ids, where = 'end') => {
     const s = get()
     const cur = s.queue[s.index]
-    const add = [...new Set(ids)].filter((id) => id !== cur && playable(db.get('songs', id)))
+    const add = [...new Set(ids)].filter((id) => id !== cur && playable(songNow(id)))
     if (!add.length) return
     const msg = where === 'next' ? (add.length === 1 ? 'Plays next' : `${add.length} songs play next`) : add.length === 1 ? 'Added to the queue' : `Added ${add.length} songs to the queue`
     if (!s.queue.length) {
@@ -452,6 +518,24 @@ export const usePlayer = create<PlayerState>((set, get) => ({
     resumeAt = 0
     void load(true)
     toast.info(`${seed.title} radio`, more.length ? `${more.length} songs like it from your library` : 'Nothing similar in your library yet — it plays on its own.')
+  },
+  pushRadio: (id, play) => {
+    const s = get()
+    const queue = [...s.queue.filter((q) => q !== id), id]
+    const unshuffled = s.unshuffled ? [...s.unshuffled.filter((q) => q !== id), id] : undefined
+    if (!play) {
+      set({ queue, unshuffled, index: withIndex(queue, s.queue[s.index], s.index) })
+      return
+    }
+    set({ queue, unshuffled, index: queue.length - 1 })
+    resumeAt = 0
+    void load(true)
+  },
+  appendQueue: (ids) => {
+    const s = get()
+    const add = [...new Set(ids)].filter((id) => !s.queue.includes(id) && playable(songNow(id)))
+    if (!add.length) return
+    set({ queue: [...s.queue, ...add], unshuffled: s.unshuffled ? [...s.unshuffled, ...add] : undefined })
   }
 }))
 

@@ -70,6 +70,8 @@ async function findSong(v: unknown): Promise<Song | undefined> {
 }
 
 async function findSongs(ids: unknown): Promise<{ songs: Song[]; unknown: string[] }> {
+  // Free radio's tracks the library doesn't keep yet (ids aud-…) become songs first.
+  if (list(ids).some((id) => id.startsWith('aud-'))) await import('@/features/music/library/ops').then((o) => o.keepWebSongs(list(ids)))
   const songs: Song[] = []
   const unknown: string[] = []
   for (const id of list(ids)) {

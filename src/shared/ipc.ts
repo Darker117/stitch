@@ -709,6 +709,8 @@ export interface IpcInvoke {
   'sys:detect': [[], DetectResult]
   /** The see-through theme: can this PC draw Windows 11's materials, and the desktop wallpaper (copied into Stitch's data) for accents / the stand-in. PC-only. */
   'sys:backdrop': [[], { supported: boolean; wallpaper?: string }]
+  /** The window is doing something that must keep running at full speed while minimised / in the tray (PC-only). */
+  'app:busy': [[busy: boolean], void]
   'sys:readText': [[path: string], string]
   'sys:writeText': [[path: string, content: string], void]
   /** Download a story script (or its JSON) from an http(s) URL. Size-capped. */
@@ -1101,6 +1103,14 @@ export interface IpcInvoke {
   'music:exportProject': [[projectId: ID, dest: string], void]
   /** Open a .stitchsong: its audio joins the library and the project is added → the new project id. */
   'music:importProject': [[path: string], ID]
+  /** Free radio (`@shared/webradio`): tracks from Audius (trending / underground / search / an artist's). */
+  'radio:tracks': [[query: import('./webradio').WebTrackQuery], import('./webradio').WebTrack[]]
+  /** Download a track whose artist allows it into the library (origin music `songId`). */
+  'radio:download': [[trackId: string, meta?: { songId?: ID }], Asset]
+  /** Live internet radio stations (Radio Browser, https only). */
+  'radio:live': [[query: import('./webradio').LiveQuery], import('./webradio').LiveStation[]]
+  /** Count a listen on Radio Browser. */
+  'radio:liveClick': [[stationId: string], void]
 
   // Chub.ai + Tavern card files (@shared/chub, services/chub). Chub may be unreachable (regional block / offline): status says so; files still work.
   'chub:status': [[refresh?: boolean], import('./chub').ChubStatus]

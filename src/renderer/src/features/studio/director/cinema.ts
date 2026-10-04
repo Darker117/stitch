@@ -330,6 +330,11 @@ export function pickModel(shot: Shot, ctx: PickContext): ShotModel | undefined {
   if ((ctx.refs || ctx.place) && big && ctx.refModelReady && refModel && (!prefer || prefer.refs > 0)) {
     return pick(prefer ?? refModel, 'reference', `${(prefer ?? refModel).name} with the sheets as references: the ${MOVES[shot.camera.move].label.toLowerCase()} shows them from new sides, which references keep on-model better than one keyframe.`)
   }
+  // Lip sync with people in it: the reference model gets their sheets with the keyframe as its first frame, so the
+  // singer stays on-model while their mouth moves through every word of the guide.
+  if (ctx.refs && needsSync && ctx.refModelReady && refModel && (!prefer || prefer.refs > 0)) {
+    return pick(prefer ?? refModel, 'reference', `${(prefer ?? refModel).name} starts on a keyframe painted from the sheets and keeps the sheets as references, so the face stays on-model while the lips move.`)
+  }
   if (ctx.canPaint) {
     const m = prefer?.firstFrame ? prefer : firstFrame(ok)
     if (m) return pick(m, 'keyframe', ctx.refs || ctx.place ? `A keyframe painted from the ${[ctx.refs ? 'character sheets' : '', ctx.place ? 'location sheet' : ''].filter(Boolean).join(' and ')} locks the framing and everyone's look; ${m.name} animates it.` : `A keyframe in the production's look sets the framing; ${m.name} animates it.`)

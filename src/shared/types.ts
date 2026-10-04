@@ -138,6 +138,8 @@ export interface AppSettings {
   }
   /** Automated flows ("create with AI" buttons): hardware per role and how room is made (`@shared/flows`, read with `automationOf`). */
   automation?: Partial<AutomationSettings>
+  /** Free radio (music studio → Radio): where downloaded tracks are saved (unset = the library folder). */
+  radio?: { downloadDir?: string }
   /**
    * The image model and its settings for each kind of picture Stitch makes for you (Settings → Images, `lib/image-settings.ts`).
    * Unset = Automatic. Stories keep their own (`AdventureSettings.imageGen`). Cleared params are stored as null.
@@ -1261,6 +1263,8 @@ export interface SkillDoc {
   id: ID
   /** Folder name under `<userData>/skills` (built-ins have none). */
   dir?: string
+  /** Its files' names, sizes and times when it was last read: an unchanged folder isn't read again at startup. */
+  scanSig?: string
   source: 'builtin' | 'user' | 'import'
   /** Where an imported skill came from (URL, GitHub path, file). */
   sourceUrl?: string
@@ -1662,6 +1666,7 @@ export type CollectionName =
   | 'agents'
   | 'workspaces'
   | 'productions'
+  | 'radioStations'
 
 export interface CollectionMap {
   connectors: Connector
@@ -1692,6 +1697,8 @@ export interface CollectionMap {
   workspaces: import('./agents').Workspace
   /** The video Studio Director's productions (`@shared/production`). */
   productions: import('./production').Production
+  /** Live radio stations the user saved (music studio → Radio, `@shared/webradio`). */
+  radioStations: import('./webradio').SavedStation
 }
 
 export interface DbChange {
