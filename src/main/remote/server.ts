@@ -24,6 +24,7 @@ import { inExports, mayServe, notFound, receiveUpload, sendFile, sendWallpaperFi
 
 /** Channels a phone may not call: PC-side dialogs and pairing management. */
 const BLOCKED = new Set<string>([
+  'sys:backdrop',
   'sys:pickFiles',
   'sys:pickFolder',
   'sys:saveDialog',

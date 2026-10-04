@@ -6,7 +6,8 @@ export type ID = string
 
 // ─── Settings ────────────────────────────────────────────────────────────────
 
-export type BackgroundType = 'gradient' | 'image' | 'video' | 'web' | 'scene' | 'none'
+/** 'desktop' = see-through: Windows 11 draws its frosted material behind Stitch (`material`); elsewhere the desktop wallpaper (`preview`) stands in. */
+export type BackgroundType = 'gradient' | 'image' | 'video' | 'web' | 'scene' | 'none' | 'desktop'
 
 export interface BackgroundSettings {
   type: BackgroundType
@@ -24,6 +25,8 @@ export interface BackgroundSettings {
   blur: number
   /** Audio-reactive wallpapers may listen to what's playing on this PC (default on). */
   audio?: boolean
+  /** The see-through theme's material: acrylic = whatever is behind the window, frosted (default); mica = the desktop wallpaper's colours, calmer. */
+  material?: 'acrylic' | 'mica'
 }
 
 export interface ThemeSettings {

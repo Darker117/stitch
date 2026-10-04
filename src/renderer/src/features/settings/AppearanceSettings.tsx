@@ -1,11 +1,12 @@
-// Backgrounds (sunset, Wallpaper Engine, custom) and accent colours.
+// Backgrounds (sunset, Wallpaper Engine, custom, see-through to the desktop) and accent colours.
 import { useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Film, ImageIcon, Paintbrush, Palette, Sparkles, Upload, Wand2 } from 'lucide-react'
+import { Droplet, Film, ImageIcon, Layers, Monitor, Paintbrush, Palette, Sparkles, Upload, Wand2 } from 'lucide-react'
 import type { BackgroundSettings, ThemeSettings } from '@shared/types'
 import { SUNSET, SUNSET_STOPS, tintFrom, tuneAccent } from '@shared/theme'
 import { errorText, invoke } from '@/lib/api'
 import { accentsForBackground, blurFor, buttonOpacityFor, glassFor } from '@/lib/theme'
+import { desktopWallpaper, useBackdrop } from '@/lib/backdrop'
 import { isPhone } from '@/lib/platform'
 import { rise, stagger } from '@/lib/motion'
 import { Button } from '@/components/ui/button'
@@ -15,16 +16,17 @@ import { useAppSettings, useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
 import { WallpaperPicker } from './wallpaper/WallpaperPicker'
 
-type Source = 'sunset' | 'wallpaper' | 'custom' | 'plain'
+type Source = 'sunset' | 'wallpaper' | 'custom' | 'plain' | 'desktop'
 
 /** Phone: segmented controls stretch to the full width with equal segments. */
 const segFull = 'max-md:flex max-md:w-full max-md:[&>button]:h-9 max-md:[&>button]:min-w-0 max-md:[&>button]:flex-1 max-md:[&>button]:justify-center max-md:[&>button]:px-1.5'
-/** Phone: the four background sources sit in a 2×2 grid (the highlight still glides between them). */
+/** Phone: the background sources sit in a two-column grid (the highlight still glides between them). */
 const segGrid = 'max-md:grid max-md:w-full max-md:grid-cols-2 max-md:[&>button]:h-9 max-md:[&>button]:justify-center max-md:[&>button]:px-2 max-md:[&>button]:whitespace-nowrap'
 
 function sourceOf(bg: BackgroundSettings): Source {
   if (bg.type === 'gradient') return 'sunset'
   if (bg.type === 'none') return 'plain'
+  if (bg.type === 'desktop') return 'desktop'
   return bg.wallpaperId ? 'wallpaper' : 'custom'
 }
 
@@ -73,6 +75,15 @@ export function AppearanceSettings(): React.JSX.Element {
     }
   }
 
+  const supported = useBackdrop((s) => s.supported)
+  /** See-through to the desktop: Windows 11's material behind Stitch; accents (in auto mode) from the desktop wallpaper. */
+  const applyDesktop = async (material: 'acrylic' | 'mica'): Promise<void> => {
+    const wallpaper = await desktopWallpaper()
+    const fresh = bg.type !== 'desktop'
+    if (fresh) await setTheme({ glass: -1, glassBlur: -1 }) // -1 = automatic
+    await applyBackground({ type: 'desktop', material, preview: wallpaper, dim: fresh ? 0.06 : bg.dim, blur: 0 }, wallpaper)
+  }
+
   /** Wallpaper Engine item → background. Scenes are read (and cached) first, which can take a moment. */
   const applyWallpaper = async (id: string): Promise<void> => {
     if (applying) return
@@ -104,12 +115,14 @@ export function AppearanceSettings(): React.JSX.Element {
               setSource(s)
               if (s === 'sunset') void applyBackground({ type: 'gradient', dim: 0.35, blur: 0 })
               if (s === 'plain') void applyBackground({ type: 'none', dim: 0, blur: 0 })
+              if (s === 'desktop' && bg.type !== 'desktop') void applyDesktop('acrylic')
             }}
             items={[
               { value: 'sunset', label: 'Sunset', icon: <Sparkles /> },
               { value: 'wallpaper', label: 'Wallpaper Engine', icon: <Film /> },
               { value: 'custom', label: 'Custom', icon: <Upload /> },
-              { value: 'plain', label: 'Plain', icon: <Paintbrush /> }
+              { value: 'plain', label: 'Plain', icon: <Paintbrush /> },
+              { value: 'desktop', label: 'Desktop', icon: <Monitor /> }
             ]}
           />
         </div>
@@ -124,6 +137,32 @@ export function AppearanceSettings(): React.JSX.Element {
             )}
             {source === 'wallpaper' && (
               <WallpaperPicker current={bg.wallpaperId} applying={applying} onApply={(id) => void applyWallpaper(id)} />
+            )}
+            {source === 'desktop' && (
+              <div className="space-y-3">
+                <p className="text-[12px] leading-relaxed text-fg-2">
+                  {isPhone
+                    ? 'See-through shows on the PC. Here, its desktop wallpaper stands in, frosted.'
+                    : supported === false
+                      ? 'See-through needs Windows 11 (version 22H2 or newer). Until then your desktop wallpaper stands in, frosted.'
+                      : 'Stitch turns see-through: your desktop shows through it, frosted by Windows. Accents follow your wallpaper.'}
+                </p>
+                <Segmented
+                  className={segFull}
+                  value={bg.material === 'mica' ? 'mica' : 'acrylic'}
+                  onChange={(m) => void applyDesktop(m)}
+                  items={[
+                    { value: 'acrylic', label: 'Frosted', icon: <Layers /> },
+                    { value: 'mica', label: 'Tinted', icon: <Droplet /> }
+                  ]}
+                />
+                <p className="text-[11.5px] leading-relaxed text-fg-3">
+                  {bg.material === 'mica'
+                    ? 'Tinted: only your wallpaper’s colours, softly — calm, and it never shows other windows.'
+                    : 'Frosted: whatever is behind Stitch — your wallpaper or other windows — blurred like frosted glass.'}{' '}
+                  While Stitch isn’t the active window Windows pauses the frost, and your wallpaper stands in.
+                </p>
+              </div>
             )}
             {source === 'custom' && (
               <div className="flex items-center gap-3 max-md:flex-col max-md:items-stretch max-md:gap-2">
@@ -155,8 +194,8 @@ export function AppearanceSettings(): React.JSX.Element {
         <div className="mt-5 grid grid-cols-2 gap-x-6 gap-y-5 max-md:grid-cols-1 max-md:gap-y-6">
           {bg.type !== 'none' && (
             <>
-              <SliderField label="Dim" help="Darkens the background itself." value={Math.round(bg.dim * 100)} min={0} max={90} format={(v) => `${v}%`} defaultValue={bg.type === 'gradient' ? 35 : 18} onChange={(v) => void setTheme({ background: { ...bg, dim: v / 100 } })} />
-              <SliderField label="Background blur" help="Softens the whole background." value={bg.blur} min={0} max={40} format={(v) => `${v}px`} defaultValue={0} onChange={(v) => void setTheme({ background: { ...bg, blur: v } })} />
+              <SliderField label="Dim" help="Darkens the background itself." value={Math.round(bg.dim * 100)} min={0} max={90} format={(v) => `${v}%`} defaultValue={bg.type === 'gradient' ? 35 : bg.type === 'desktop' ? 6 : 18} onChange={(v) => void setTheme({ background: { ...bg, dim: v / 100 } })} />
+              {bg.type !== 'desktop' && <SliderField label="Background blur" help="Softens the whole background." value={bg.blur} min={0} max={40} format={(v) => `${v}px`} defaultValue={0} onChange={(v) => void setTheme({ background: { ...bg, blur: v } })} />}
               <SliderField
                 label="Glass opacity"
                 help="Lower lets the background show through Stitch's panels."
@@ -167,16 +206,18 @@ export function AppearanceSettings(): React.JSX.Element {
                 defaultValue={Math.round(glassFor({ ...theme, glass: -1 }) * 100)}
                 onChange={(v) => void setTheme({ glass: v / 100 })}
               />
-              <SliderField
-                label="Frost"
-                help="How much the glass diffuses what's behind it."
-                value={blurFor(theme)}
-                min={0}
-                max={40}
-                format={(v) => `${v}px`}
-                defaultValue={blurFor({ ...theme, glassBlur: -1 })}
-                onChange={(v) => void setTheme({ glassBlur: v })}
-              />
+              {bg.type !== 'desktop' && (
+                <SliderField
+                  label="Frost"
+                  help="How much the glass diffuses what's behind it."
+                  value={blurFor(theme)}
+                  min={0}
+                  max={40}
+                  format={(v) => `${v}px`}
+                  defaultValue={blurFor({ ...theme, glassBlur: -1 })}
+                  onChange={(v) => void setTheme({ glassBlur: v })}
+                />
+              )}
             </>
           )}
           <SliderField

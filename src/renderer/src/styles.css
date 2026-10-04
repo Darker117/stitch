@@ -803,6 +803,11 @@ html[data-clay='glass'] .clay-accent.bg-accent {
 }
 
 /* ── Wallpaper backgrounds ─────────────────────────────────────────────── */
+/* The see-through theme: the window colour is transparent and Windows 11 draws its material behind the page. */
+html[data-see='desktop'],
+html[data-see='desktop'] body {
+  background: transparent;
+}
 [data-bg='media'] {
   --fg-2: #bdb7cb;
   --fg-3: #8d879d;

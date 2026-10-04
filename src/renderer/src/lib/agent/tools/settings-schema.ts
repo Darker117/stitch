@@ -37,9 +37,10 @@ export const SCHEMA: Record<string, Field> = {
   }),
   defaultLlm: O('Default text model for chat, stories and prompt writing: { connectorId, model } (see list_text_models; set_chat_model with target "default" does this).', { connectorId: S(), model: S() }, { opt: true }),
   defaultVoice: O('Default voice provider: { connectorId } of a voice connector (unset = Stitch Voice, local).', { connectorId: S() }, { opt: true }),
-  theme: O('Look: background { type gradient|image|video|web|scene|none, dim 0–1, blur px, audio }, accentMode auto (from the background) | manual, accent / accent2 / tint (#rrggbb), glass 0.2–0.95 panel opacity (-1 auto), glassBlur px (-1 auto), buttonOpacity 0.2–1 (1 = solid buttons; lower makes buttons and controls see-through). set_theme is easier.', {
+  theme: O('Look: background { type gradient|image|video|web|scene|none|desktop (see-through: Windows 11 frosts the desktop behind Stitch; material acrylic|mica), dim 0–1, blur px, audio }, accentMode auto (from the background) | manual, accent / accent2 / tint (#rrggbb), glass 0.2–0.95 panel opacity (-1 auto), glassBlur px (-1 auto), buttonOpacity 0.2–1 (1 = solid buttons; lower makes buttons and controls see-through). set_theme is easier.', {
     background: O('The app background.', {
-      type: E(['gradient', 'image', 'video', 'web', 'scene', 'none']),
+      type: E(['gradient', 'image', 'video', 'web', 'scene', 'none', 'desktop']),
+      material: { ...E(['acrylic', 'mica']), opt: true },
       path: { t: 'path', opt: true },
       wallpaperId: { t: 'string', opt: true },
       preview: { t: 'string', opt: true },

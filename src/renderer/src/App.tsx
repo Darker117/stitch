@@ -13,6 +13,7 @@ import { TooltipProvider } from '@/components/ui/overlay'
 import { CommandPalette } from '@/components/shell/command'
 import { useAutoAccent } from '@/components/shell/live-accent'
 import { applyTheme } from '@/lib/theme'
+import { loadBackdrop, useBackdrop } from '@/lib/backdrop'
 import { useAppNavBridge } from '@/lib/agent/app-nav'
 import { invoke } from '@/lib/api'
 import type { Connector } from '@shared/types'
@@ -202,9 +203,12 @@ export function App({ router }: { router?: AppRouter } = {}): React.JSX.Element 
     void initGen()
   }, [load, initGen])
 
+  // The see-through theme: whether Windows draws its material behind the page decides if the page goes transparent.
+  const backdrop = useBackdrop((s) => s.supported)
+  useEffect(() => loadBackdrop(), [])
   useEffect(() => {
     if (settings) applyTheme(settings.theme)
-  }, [settings?.theme])
+  }, [settings?.theme, backdrop])
   useAutoAccent(settings?.theme)
 
   // Warm every page chunk once the first screen is up, so navigation stays instant.

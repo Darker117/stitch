@@ -707,6 +707,8 @@ export interface IpcInvoke {
   'sys:showInFolder': [[path: string], void]
   'sys:openExternal': [[url: string], void]
   'sys:detect': [[], DetectResult]
+  /** The see-through theme: can this PC draw Windows 11's materials, and the desktop wallpaper (copied into Stitch's data) for accents / the stand-in. PC-only. */
+  'sys:backdrop': [[], { supported: boolean; wallpaper?: string }]
   'sys:readText': [[path: string], string]
   'sys:writeText': [[path: string, content: string], void]
   /** Download a story script (or its JSON) from an http(s) URL. Size-capped. */
@@ -1126,6 +1128,8 @@ export interface IpcInvoke {
 
 export interface IpcEvents {
   'settings:changed': AppSettings
+  /** The desktop window became the active window (true) or another one did (false) — the see-through theme's frost pauses while inactive. */
+  'app:windowActive': boolean
   'db:changed': DbChange
   'llm:event': LlmEvent
   /** A model started/finished loading on its server (LM Studio), or failed to. */

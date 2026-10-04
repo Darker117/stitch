@@ -2,6 +2,7 @@
 import type { BackgroundSettings, ThemeSettings } from '@shared/types'
 import { hexToRgb, hslToRgb, onColor, pickAccents, rgbToHex, rgbToHsl, tintFrom, tuneAccent } from '@shared/theme'
 import { fileUrl } from './api'
+import { seeThrough } from './backdrop'
 import { isPhone } from './platform'
 
 export function applyTheme(t: ThemeSettings): void {
@@ -25,8 +26,11 @@ export function applyTheme(t: ThemeSettings): void {
   // The phone shell's page-wide wash keeps the chosen glass, frosted, so the wallpaper still reads.
   if (isPhone) root.setProperty('--phone-wash', `rgb(${pr} ${pg} ${pb} / ${glassFor(t)})`)
   // Media backgrounds need a little extra help keeping text legible.
-  const media = t.background.type === 'image' || t.background.type === 'video' || t.background.type === 'web' || t.background.type === 'scene'
+  const media = t.background.type === 'image' || t.background.type === 'video' || t.background.type === 'web' || t.background.type === 'scene' || t.background.type === 'desktop'
   document.documentElement.dataset.bg = media ? 'media' : 'plain'
+  // See-through: the page lets Windows 11's material through (styles.css drops the page's own background).
+  if (seeThrough(t.background)) document.documentElement.dataset.see = 'desktop'
+  else delete document.documentElement.dataset.see
   // See-through buttons: styles.css re-derives the clay colours with this alpha (and frosts them) only while
   // it is below 1, so solid buttons keep the stylesheet's own values untouched.
   const clay = buttonOpacityFor(t)
@@ -58,12 +62,14 @@ export function themedHue(hex: string): string {
 /** Wallpapers get airier glass by default so they read through the UI. */
 export function glassFor(t: ThemeSettings): number {
   if (typeof t.glass === 'number' && t.glass >= 0) return t.glass
+  // See-through: Windows' frost is already tinted, so the panels stay clearer and the desktop reads through.
+  if (t.background.type === 'desktop') return 0.34
   return t.background.wallpaperId || t.background.type === 'image' || t.background.type === 'video' ? 0.46 : 0.72
 }
 
 export function blurFor(t: ThemeSettings): number {
   if (typeof t.glassBlur === 'number' && t.glassBlur >= 0) return t.glassBlur
-  return t.background.wallpaperId || t.background.type === 'image' || t.background.type === 'video' ? 16 : 22
+  return t.background.wallpaperId || t.background.type === 'image' || t.background.type === 'video' || t.background.type === 'desktop' ? 16 : 22
 }
 
 function loadImage(url: string): Promise<CanvasImageSource> {

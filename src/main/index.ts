@@ -1,10 +1,11 @@
 import { app, BrowserWindow, Menu, nativeTheme, session, shell, Tray } from 'electron'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { handle } from './ipc'
+import { emit, handle } from './ipc'
 import { setAppWindow } from './app-window'
 import { registerProtocolHandler, registerSchemePrivileges } from './protocol'
-import { getSettings, updateSettings } from './settings'
+import { getSettings, onSettingsChanged, updateSettings } from './settings'
+import { applyBackdrop, materialOf, registerBackdrop, WINDOW_COLOR } from './backdrop'
 import { db, flushAll } from './store'
 import { registerAssets } from './services/assets'
 import { autoLaunchComfy, registerComfy, shutdownComfy } from './services/comfy'
@@ -107,7 +108,8 @@ function createWindow(): void {
     show: false,
     title: 'Stitch',
     icon: iconPath(),
-    backgroundColor: '#0b0a12',
+    // The see-through theme: a transparent window colour lets Windows 11's material through the page.
+    ...(materialOf(getSettings().theme.background) ? { backgroundColor: '#00000000', backgroundMaterial: materialOf(getSettings().theme.background) } : { backgroundColor: WINDOW_COLOR }),
     titleBarStyle: 'hidden',
     titleBarOverlay: overlayColors(),
     webPreferences: {
@@ -120,6 +122,10 @@ function createWindow(): void {
   })
   setAppWindow(mainWindow)
   mainWindow.on('closed', () => setAppWindow(null))
+  applyBackdrop(mainWindow, getSettings().theme.background)
+  // Windows draws the see-through frost only while the window is active; the page stands in otherwise.
+  mainWindow.on('focus', () => emit('app:windowActive', true))
+  mainWindow.on('blur', () => emit('app:windowActive', false))
 
   // The taskbar button (and a pinned Stitch) take their icon from here, not from the exe hosting the window.
   const icon = iconPath()
@@ -210,6 +216,8 @@ void app.whenReady().then(() => {
   handle('db:delete', (col, id) => db(col).delete(id))
 
   registerSystem()
+  registerBackdrop()
+  onSettingsChanged((s) => applyBackdrop(mainWindow, s.theme.background))
   registerAssets()
   registerConnectors()
   registerLlm()

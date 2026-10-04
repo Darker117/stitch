@@ -14,6 +14,7 @@ import { refreshAudioDevices, setAudioInput, setAudioOutput, useAudioDevices } f
 import { defaultLlm, isLocalKind, LLM_KIND_LABEL, modelLabel, type LlmChoice } from '@/lib/llm'
 import { allSkills, appliesTo, ensureSkills } from '@/lib/skills'
 import { accentsForBackground } from '@/lib/theme'
+import { desktopWallpaper } from '@/lib/backdrop'
 import { isOn, missingGrants, setEnabled } from '@/features/skills/actions'
 import { db } from '@/stores/db'
 import { useGen } from '@/stores/gen'
@@ -373,14 +374,15 @@ export const tools: AppTool[] = [
       name: 'set_theme',
       group: 'settings',
       description:
-        'Change Stitch’s colours and background the way Settings → Appearance does: accent colours (any CSS colour or #hex; surfaces tint to match), accents taken from the background, the Sunset gradient or a plain background, dim, blur, glass opacity and frost, and how see-through the buttons are. Wallpapers and custom pictures are picked in Settings → Appearance.',
+        'Change Stitch’s colours and background the way Settings → Appearance does: accent colours (any CSS colour or #hex; surfaces tint to match), accents taken from the background, the Sunset gradient, a plain background or see-through to the desktop (background "desktop": Windows 11 frosts the desktop / windows behind Stitch — material "frosted" (acrylic, default) or "tinted" (mica, only the wallpaper\'s colours); accents follow the desktop wallpaper), dim, blur, glass opacity and frost, and how see-through the buttons are. Wallpapers and custom pictures are picked in Settings → Appearance.',
       parameters: {
         type: 'object',
         properties: {
           accent: { type: 'string', description: 'Primary accent, e.g. "#ff8800" or "teal".' },
           accent2: { type: 'string', description: 'Secondary accent (gradients).' },
           accent_from_background: { type: 'boolean', description: 'true: accents follow the background / wallpaper again.' },
-          background: { type: 'string', enum: ['sunset', 'plain'], description: 'The built-in Sunset gradient or a plain background.' },
+          background: { type: 'string', enum: ['sunset', 'plain', 'desktop'], description: 'The built-in Sunset gradient, a plain background, or see-through to the desktop.' },
+          material: { type: 'string', enum: ['frosted', 'tinted'], description: 'See-through only: frosted = whatever is behind Stitch, blurred (acrylic); tinted = only the wallpaper\'s colours (mica).' },
           dim: { type: 'number', description: 'Darken the background, 0–90 (%).' },
           blur: { type: 'number', description: 'Background blur, 0–40 px.' },
           glass: { type: ['number', 'string'], description: 'Panel opacity 20–95 (%), or "auto".' },
@@ -406,9 +408,15 @@ export const tools: AppTool[] = [
       }
       let bg = theme.background
       const which = str(args.background)
+      const material = str(args.material) === 'tinted' || str(args.material) === 'mica' ? 'mica' : str(args.material) ? 'acrylic' : undefined
       if (which === 'sunset') bg = { type: 'gradient', dim: 0.35, blur: 0 }
       else if (which === 'plain') bg = { type: 'none', dim: 0, blur: 0 }
-      else if (which) return fail('background is "sunset" or "plain"; wallpapers and pictures are picked in Settings → Appearance (navigate to settings, section appearance).')
+      else if (which === 'desktop' || (material && bg.type === 'desktop')) {
+        const wallpaper = await desktopWallpaper()
+        bg = { type: 'desktop', material: material ?? bg.material ?? 'acrylic', preview: wallpaper, dim: bg.type === 'desktop' ? bg.dim : 0.06, blur: 0 }
+        if (theme.background.type !== 'desktop') Object.assign(t, { glass: -1, glassBlur: -1 })
+      } else if (which) return fail('background is "sunset", "plain" or "desktop"; wallpapers and pictures are picked in Settings → Appearance (navigate to settings, section appearance).')
+      else if (material) return fail('material applies to the see-through background: set background "desktop" too.')
       const dim = pct(args.dim, 0, 90)
       const blur = pct(args.blur, 0, 40)
       if (typeof dim === 'number') bg = { ...bg, dim: dim / 100 }

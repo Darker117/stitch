@@ -252,9 +252,9 @@ Song actions (song menu: Remix ▸ / Edit ▸ / Manage ▸): cover, remix, remas
   {
     id: 'appearance',
     title: 'Appearance and wallpapers',
-    summary: 'Accent colours, backgrounds, Wallpaper Engine, glass, button opacity',
+    summary: 'Accent colours, backgrounds, see-through, Wallpaper Engine, glass, button opacity',
     see: ['settings'],
-    body: `Settings → Appearance: background (the Sunset gradient, plain, a picture or video, or a Wallpaper Engine wallpaper — scenes are drawn live, web wallpapers run sandboxed, audio-reactive ones can hear Stitch's own sound), dim and blur, accent colours (picked, or taken from the background), panel glass opacity and frost, button opacity. Wallpaper Engine: My wallpapers (installed) and Discover (Steam Workshop search; "download" opens it in the Steam client). Agents: set_theme, wallpaper (list / apply).`
+    body: `Settings → Appearance: background (the Sunset gradient, plain, a picture or video, a Wallpaper Engine wallpaper — scenes are drawn live, web wallpapers run sandboxed, audio-reactive ones can hear Stitch's own sound — or Desktop: Stitch turns see-through and Windows 11 frosts whatever is behind it, Frosted (acrylic: your wallpaper or other windows, blurred) or Tinted (mica: only the wallpaper's colours, calmer); accents follow the desktop wallpaper; while Stitch isn't the active window Windows pauses the frost and the wallpaper stands in; older Windows and the phone app show the PC's wallpaper, frosted), dim and blur, accent colours (picked, or taken from the background), panel glass opacity and frost, button opacity. Wallpaper Engine: My wallpapers (installed) and Discover (Steam Workshop search; "download" opens it in the Steam client). Agents: set_theme, wallpaper (list / apply).`
   },
   {
     id: 'updates',

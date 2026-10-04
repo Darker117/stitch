@@ -83,6 +83,14 @@ export function getSettings(): AppSettings {
   return current
 }
 
+const changeListeners = new Set<(s: AppSettings) => void>()
+
+/** Main-process code that follows the settings (e.g. the window's see-through material). */
+export function onSettingsChanged(fn: (s: AppSettings) => void): () => void {
+  changeListeners.add(fn)
+  return () => changeListeners.delete(fn)
+}
+
 export function updateSettings(patch: DeepPartial<AppSettings>): AppSettings {
   current = merge(getSettings(), patch)
   mkdirSync(current.libraryDir, { recursive: true })
@@ -90,6 +98,13 @@ export function updateSettings(patch: DeepPartial<AppSettings>): AppSettings {
   writeFileSync(tmp, JSON.stringify(current, null, 2))
   renameSync(tmp, file())
   emit('settings:changed', current)
+  for (const fn of changeListeners) {
+    try {
+      fn(current)
+    } catch (err) {
+      console.error('[settings] listener failed', err)
+    }
+  }
   return current
 }
 

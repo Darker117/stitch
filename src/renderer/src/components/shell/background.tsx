@@ -1,8 +1,9 @@
-// Full-window backdrop: sunset gradient, custom image/video, or a Wallpaper Engine item.
+// Full-window backdrop: sunset gradient, custom image/video, a Wallpaper Engine item, or see-through to the desktop.
 import { memo, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import type { BackgroundSettings } from '@shared/types'
-import { fileUrl, resolveUrl } from '@/lib/api'
+import { fileUrl, on, resolveUrl } from '@/lib/api'
+import { seeThrough, useBackdrop } from '@/lib/backdrop'
 import { subscribeAudio } from '@/lib/wallpaper-audio'
 import { SceneBackground } from './scene/SceneBackground'
 
@@ -43,6 +44,41 @@ function SunsetGradient(): React.JSX.Element {
       />
     </div>
   )
+}
+
+/** Is this window the active one (Windows draws its material only then)? Main says — a frame inside the page taking focus doesn't count. */
+function useWindowActive(): boolean {
+  const [active, setActive] = useState(() => document.hasFocus())
+  useEffect(() => on('app:windowActive', setActive), [])
+  return active
+}
+
+function FrostedWallpaper({ path }: { path: string }): React.JSX.Element {
+  return <img src={fileUrl(path)} decoding="async" className="absolute inset-0 size-full object-cover" style={{ filter: 'blur(28px) saturate(1.15)', transform: 'scale(1.12)' }} />
+}
+
+/**
+ * The see-through theme: nothing at all where Windows draws its material behind the page — and while Stitch isn't
+ * the active window (Windows swaps the frost for a flat grey then) the desktop wallpaper, frosted, fades in over it.
+ * Elsewhere (the phone app, older Windows) the wallpaper stands in all the time — else the sunset.
+ */
+function DesktopBackdrop({ bg }: { bg: BackgroundSettings }): React.JSX.Element | null {
+  const supported = useBackdrop((s) => s.supported)
+  const active = useWindowActive()
+  if (seeThrough(bg, supported)) {
+    return (
+      <AnimatePresence>
+        {!active && (
+          <motion.div key="idle" className="absolute inset-0" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.35, ease: 'easeOut' }}>
+            {bg.preview ? <FrostedWallpaper path={bg.preview} /> : <div className="absolute inset-0 bg-bg" />}
+          </motion.div>
+        )}
+      </AnimatePresence>
+    )
+  }
+  if (supported === null) return <div className="absolute inset-0 bg-bg" />
+  if (!bg.preview) return <SunsetGradient />
+  return <FrostedWallpaper path={bg.preview} />
 }
 
 function useDevicePixelRatio(): number {
@@ -119,6 +155,7 @@ export const Background = memo(function Background({ bg }: { bg: BackgroundSetti
         <motion.div key={key} className="absolute inset-0" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.9, ease: 'easeInOut' }}>
           {bg.type === 'gradient' && <SunsetGradient />}
           {bg.type === 'none' && <div className="absolute inset-0 bg-bg" />}
+          {bg.type === 'desktop' && <DesktopBackdrop bg={bg} />}
           {bg.type === 'image' && bg.path && <img src={fileUrl(bg.path)} decoding="async" className="absolute inset-0 size-full object-cover" style={blurred} />}
           {bg.type === 'video' && bg.path && (
             <video data-bg-video crossOrigin="anonymous" src={fileUrl(bg.path)} autoPlay muted loop playsInline className="absolute inset-0 size-full object-cover" style={blurred} />
@@ -129,7 +166,7 @@ export const Background = memo(function Background({ bg }: { bg: BackgroundSetti
       </AnimatePresence>
       {/* Dim + vignette keep text readable over any wallpaper. */}
       <div className="absolute inset-0 transition-colors duration-700" style={{ background: `rgb(6 5 10 / ${bg.type === 'gradient' ? bg.dim * 0.4 : bg.dim})` }} />
-      <div className="absolute inset-0" style={{ background: `radial-gradient(ellipse at center, transparent 45%, rgb(0 0 0 / ${bg.type === 'gradient' || bg.type === 'none' ? 0.55 : 0.3}) 100%)` }} />
+      <div className="absolute inset-0" style={{ background: `radial-gradient(ellipse at center, transparent 45%, rgb(0 0 0 / ${bg.type === 'gradient' || bg.type === 'none' ? 0.55 : bg.type === 'desktop' ? 0.16 : 0.3}) 100%)` }} />
     </div>
   )
 })
