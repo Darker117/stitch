@@ -107,6 +107,8 @@ let rendererBusy = false
 function applyThrottle(): void {
   const w = mainWindow
   if (!w || w.isDestroyed()) return
+  // Dev headless runs (STITCH_HIDDEN) are driven and screenshotted over CDP: a throttled page draws no frames.
+  if (!app.isPackaged && (process.env.STITCH_HIDDEN || process.env.STITCH_CAPTURE)) return
   const hidden = w.isMinimized() || !w.isVisible()
   w.webContents.setBackgroundThrottling(hidden && !rendererBusy)
 }
