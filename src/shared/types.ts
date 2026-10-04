@@ -149,6 +149,10 @@ export interface AppSettings {
     dsh?: { enabled?: boolean; autoStart?: boolean }
     /** Hermes Agent (when installed). */
     hermes?: { enabled?: boolean }
+    /** OpenAI Codex — the user's ChatGPT plan (when installed). */
+    codex?: { enabled?: boolean }
+    /** Gemini CLI — the user's Google account (when installed). */
+    gemini?: { enabled?: boolean }
     /** Workspace new chats work in (the composer’s "Choose project" default); unset or "" = none. */
     workspace?: ID
     /** Harness turns Stitch closing (or a crash) interrupted carry on by themselves after the next start (default on). */

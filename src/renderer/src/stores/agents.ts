@@ -271,7 +271,7 @@ export async function ensureAgentsReady(timeoutMs = 2500): Promise<void> {
 
 // ─── Agents ──────────────────────────────────────────────────────────────────
 
-export const ENGINE_LABEL: Record<AgentEngine, string> = { stitch: 'Stitch', dsh: HARNESS_NAME.dsh, hermes: HARNESS_NAME.hermes }
+export const ENGINE_LABEL: Record<AgentEngine, string> = { stitch: 'Stitch', dsh: HARNESS_NAME.dsh, hermes: HARNESS_NAME.hermes, codex: HARNESS_NAME.codex, gemini: HARNESS_NAME.gemini }
 
 /** Stand-ins for the built-ins until main has seeded them (same values as `services/agents/seed.ts`). */
 export const BUILTIN_AGENTS: Record<'stitch' | 'coder' | 'director', AgentDef> = {

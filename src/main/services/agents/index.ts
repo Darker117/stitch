@@ -4,6 +4,7 @@
 import type { AgentsStatus, HarnessStatus } from '@shared/agents'
 import { emit, handle, onEmit } from '../../ipc'
 import { getSettings } from '../../settings'
+import { installEngine } from './engines'
 import { scratchDir } from './harness'
 import { mcpInfo, stopMcp } from './mcp'
 import { registerRelay } from './relay'
@@ -46,6 +47,27 @@ export function registerAgents(): void {
         console.warn('[agents] model probe', err)
       }
     }
+    changed()
+    return h.status()
+  })
+  // Codex / Gemini CLI: install what's missing (the user's click), and their own sign-in (the user signs in, in the
+  // browser it opens on this PC).
+  handle('agents:install', async (id) => {
+    if (id !== 'codex' && id !== 'gemini') return harness(id).status()
+    let last = 0
+    await installEngine(id, () => {
+      if (Date.now() - last < 200) return
+      last = Date.now()
+      changed()
+    })
+    changed()
+    return harness(id).status()
+  })
+  handle('agents:signIn', async (id, methodId) => {
+    const h = harness(id)
+    const done = h.authenticate(methodId).catch((err: unknown) => console.warn('[agents] sign-in', err instanceof Error ? err.message : err))
+    changed()
+    await done
     changed()
     return h.status()
   })

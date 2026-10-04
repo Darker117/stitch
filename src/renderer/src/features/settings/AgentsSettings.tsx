@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router'
 import { ArrowUpRight, Play, Square } from 'lucide-react'
 import type { HarnessId, HarnessStatus } from '@shared/agents'
+import { HARNESS_NAME } from '@shared/agents'
 import { AUTO_COMPACT } from '@shared/context'
 import { errorText, invoke } from '@/lib/api'
 import { Button } from '@/components/ui/button'
@@ -47,7 +48,7 @@ function HarnessCard({ id, children }: { id: HarnessId; children?: React.ReactNo
     <Surface className="space-y-4 p-5 max-md:p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <div className="text-[14px] font-semibold text-fg">{h?.name ?? (id === 'dsh' ? 'DeepSeek Harness' : 'Hermes Agent')}</div>
+          <div className="text-[14px] font-semibold text-fg">{h?.name ?? HARNESS_NAME[id]}</div>
           <div className="mt-1 flex items-center gap-2 text-[12px] text-fg-3">
             <StatusDot state={state.dot} />
             <span>{state.text}</span>
@@ -84,6 +85,8 @@ export function AgentsSettings(): React.JSX.Element {
   const update = useSettings((s) => s.update)
   useAgentsStatus()
   const hermes = useAgents((s) => s.status?.harnesses.find((x) => x.id === 'hermes'))
+  const codex = useAgents((s) => s.status?.harnesses.find((x) => x.id === 'codex'))
+  const gemini = useAgents((s) => s.status?.harnesses.find((x) => x.id === 'gemini'))
   const dsh = settings.agents?.dsh ?? {}
   const dshOn = dsh.enabled !== false
   const set = (patch: NonNullable<typeof settings.agents>): void => void update({ agents: patch })
@@ -119,6 +122,25 @@ export function AgentsSettings(): React.JSX.Element {
         </HarnessCard>
       ) : (
         <p className="text-[12px] text-fg-3">Hermes Agent isn’t installed on this PC — install it to run agents on it too (optional).</p>
+      )}
+
+      {/* Your own subscriptions: Codex (a ChatGPT plan) and Gemini CLI (a Google account), signed in there. */}
+      {[
+        { id: 'codex' as const, h: codex, label: 'Use Codex', help: 'For agents you set to run on Codex — your ChatGPT plan’s limits, through your own Codex and its sign-in. It starts only when one of them needs it.' },
+        { id: 'gemini' as const, h: gemini, label: 'Use Gemini CLI', help: 'For agents you set to run on Gemini CLI — your Google account’s limits, through its own sign-in. It starts only when one of them needs it.' }
+      ].map(({ id, h, label, help }) =>
+        h?.available || h?.disabled ? (
+          <HarnessCard key={id} id={id}>
+            <SwitchRow label={label} help={help} checked={settings.agents?.[id]?.enabled !== false} onChange={(v) => set({ [id]: { enabled: v } })} />
+          </HarnessCard>
+        ) : (
+          <p key={id} className="text-[12px] text-fg-3">
+            {HARNESS_NAME[id]} isn’t set up on this PC{h?.needs?.what ? ` — ${h.needs.what}` : ''}{' '}
+            <button type="button" className="text-fg-2 underline-offset-2 hover:text-fg hover:underline" onClick={() => navigate('/agents')}>
+              Set it up on the Agents page
+            </button>
+          </p>
+        )
       )}
 
       <SwitchRow

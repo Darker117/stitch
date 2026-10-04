@@ -28,12 +28,30 @@ const LIVE_EVERY = 60
 const OUTPUT_MAX = 6000
 const CONTEXT_MAX = 14_000
 const STITCH_TOOL = /^mcp__stitch__([a-z0-9_]+)$/i
+
+/**
+ * A Stitch app tool in a harness's own words: dsh / Codex name MCP tools `mcp__stitch__x`; others report
+ * `stitch.x`, `stitch/x`, `stitch__x`, "x (stitch MCP Server)", or the server and tool in the call's input.
+ */
+function stitchToolOf(title: string, input: unknown): { name: string; args?: Record<string, unknown> } | undefined {
+  const t = title.trim()
+  const m = STITCH_TOOL.exec(t) ?? /^(?:tool:\s*)?stitch(?:\.|\/|__|:)([a-z0-9_]+)\b/i.exec(t) ?? /^([a-z0-9_]+)\s*\((?:from\s+)?stitch\b[^)]*\)$/i.exec(t)
+  if (m) return { name: m[1] }
+  const o = input && typeof input === 'object' ? (input as Record<string, unknown>) : undefined
+  const inner = o && typeof o.tool === 'string' ? STITCH_TOOL.exec(o.tool) : null
+  if (inner) return { name: inner[1] }
+  if (o && String(o.server ?? o.server_name ?? o.mcp_server ?? '').toLowerCase() === 'stitch' && typeof o.tool === 'string') {
+    const a = o.arguments ?? o.args ?? o.input
+    return { name: o.tool, args: a && typeof a === 'object' ? (a as Record<string, unknown>) : undefined }
+  }
+  return undefined
+}
 /** Tools that run other model steps (subagents, workflows) meanwhile. */
 const SUBAGENT_TOOLS = new Set(['subagent', 'subagent_fork', 'workflow', 'send_message', 'ralph'])
 
 // ─── harnesses ───────────────────────────────────────────────────────────────
 
-const harnesses: Record<HarnessId, Harness> = { dsh: new Harness('dsh'), hermes: new Harness('hermes') }
+const harnesses: Record<HarnessId, Harness> = { dsh: new Harness('dsh'), hermes: new Harness('hermes'), codex: new Harness('codex'), gemini: new Harness('gemini') }
 
 export function harness(id: HarnessId): Harness {
   return harnesses[id]
@@ -127,10 +145,12 @@ function mutateMessage(chatId: ID, id: ID, fn: (m: ChatMessage) => ChatMessage):
 const VOICE_NOTE =
   'This is a live voice call: everything you write is spoken as you write it. Keep replies short and natural (one to three sentences unless asked for more); no markdown, lists, code, emojis or URLs. When you use a tool, first say in a few words what you are doing. Renders keep going after you answer — don’t wait for them unless the next step needs the result. If your last reply ends with "—", the user cut you off there.'
 
-function agentPreamble(agent: AgentDef, cwd: string, workspace: boolean): string {
+function agentPreamble(agent: AgentDef, cwd: string, workspace: boolean, harnessId: HarnessId = 'dsh'): string {
+  // Gemini CLI lists MCP tools by their own names; dsh and Codex as mcp__<server>__<tool>.
+  const t = (name: string): string => (harnessId === 'gemini' ? name : `mcp__stitch__${name}`)
   const lines = [
     `You are ${agent.builtin === 'stitch' ? 'Stitch, the agent inside the user’s local AI studio (Stitch)' : `${agent.name}, an agent inside Stitch, the user’s local AI studio`}.`,
-    'Besides your own tools, the tools named mcp__stitch__* operate Stitch for the user — anything a person can do in it: make pictures, clips, music and voices; write and play stories; design characters; edit videos; find things in their library; move around the app; change settings. Call mcp__stitch__app_state when you need to know what they are looking at, mcp__stitch__app_guide for how any part works, and mcp__stitch__ui_snapshot / mcp__stitch__ui_act for anything on screen no other tool covers.',
+    `Besides your own tools, the tools of the “stitch” MCP server (${harnessId === 'gemini' ? 'app_state, app_guide, generate_image…' : 'named mcp__stitch__*'}) operate Stitch for the user — anything a person can do in it: make pictures, clips, music and voices; write and play stories; design characters; edit videos; find things in their library; move around the app; change settings. Call ${t('app_state')} when you need to know what they are looking at, ${t('app_guide')} for how any part works, and ${t('ui_snapshot')} / ${t('ui_act')} for anything on screen no other tool covers.`,
     workspace ? `You work in the workspace folder ${cwd}.` : 'You have no project folder for this chat; if a task needs one, ask, or make one with mcp__stitch__create_workspace.',
     'Tools that change or remove the user’s things ask for confirm: true — only pass it after the user clearly said yes.'
   ]
@@ -164,7 +184,7 @@ function transcript(all: ChatMessage[]): string {
 function promptBlocks(turn: Turn, opts: { fresh: boolean; cwd: string; workspace: boolean; earlier: ChatMessage[]; user: ChatMessage; context?: string }): AcpContent[] {
   const head: string[] = []
   if (opts.fresh) {
-    head.push(agentPreamble(turn.agent, opts.cwd, opts.workspace))
+    head.push(agentPreamble(turn.agent, opts.cwd, opts.workspace, turn.harness.id))
     const before = transcript(opts.earlier)
     if (before) head.push('', 'The conversation so far (for context):', before)
   }
@@ -329,8 +349,10 @@ export async function sendTurn(req: AgentSendRequest): Promise<{ turn: string }>
     const now = h.sessions.get(turn.sessionId)?.configOptions.find((o) => o.id === 'model' || o.category === 'model')?.currentValue
     const route = now ? routeOf(now) : null
     turn.bridgeModel = route?.[0] === 'stitch' ? route[1] : model?.bridge
-    // Hermes picks models with its own call.
-    if (h.id === 'hermes' && agent.model?.kind === 'harness') await h.setModel(turn.sessionId, agent.model.value).catch(() => {})
+    // Hermes and Gemini CLI list their models on the session, not as an option: they pick them with their own call.
+    if (!cur && agent.model?.kind === 'harness') await h.setModel(turn.sessionId, agent.model.value).catch(() => {})
+    // The chat's approval mode as the engine's own mode (Codex: read-only / auto / full access; Gemini: default / yolo).
+    await applyMode(h, turn.sessionId, approvalModeOf(chat, agent)).catch((err) => console.warn('[agents] mode', err))
     const effort = session.info.configOptions.find((o) => o.id === 'reasoning_effort' || o.category === 'thought_level')
     const values = (effort?.options ?? []).map((x) => ('value' in x ? x.value : '')).filter(Boolean)
     // The chat's effort pill (its nearest value), else spoken replies: the least thinking the model allows; else the agent's.
@@ -351,6 +373,31 @@ export async function sendTurn(req: AgentSendRequest): Promise<{ turn: string }>
     .then((r) => finish(turn, r?.stopReason ?? 'end_turn'))
     .catch((err: unknown) => finish(turn, turn.canceled ? 'cancelled' : 'error', err instanceof Error ? err.message : String(err)))
   return { turn: turnId }
+}
+
+/**
+ * The mode a chat's approval setting means for engines with modes of their own: full → the one that asks for nothing
+ * (full access / yolo / bypass); ask and auto → the one that asks before risky steps (Stitch answers those by the
+ * chat's mode). dsh's sandbox preset is set per session instead (`withPreset`); Hermes keeps its own.
+ */
+async function applyMode(h: Harness, sessionId: string, mode: ReturnType<typeof approvalModeOf>): Promise<void> {
+  if (h.id !== 'codex' && h.id !== 'gemini') return
+  const s = h.sessions.get(sessionId)
+  const opt = s?.configOptions.find((o) => o.category === 'mode' || o.id === 'mode')
+  const choices = opt
+    ? (opt.options ?? []).flatMap((x) => ('group' in x ? x.options : [x])).map((x) => ({ id: x.value, name: x.name ?? x.value }))
+    : (s?.modes?.available ?? []).map((x) => ({ id: x.id, name: x.name ?? x.id }))
+  if (!choices.length) return
+  const text = (c: { id: string; name: string }): string => `${c.id} ${c.name}`.toLowerCase()
+  const want =
+    mode === 'full'
+      ? choices.find((c) => /full|yolo|bypass|danger|never ask|no approval/.test(text(c)))
+      : (choices.find((c) => /^(auto|agent)\b|on.?request|ask|default/.test(text(c)) && !/read.?only|plan|full|yolo/.test(text(c))) ?? choices.find((c) => !/read.?only|plan|full|yolo|bypass/.test(text(c))))
+  if (!want) return
+  const current = opt ? opt.currentValue : s?.modes?.current
+  if (current === want.id) return
+  if (opt) await h.setOption(sessionId, opt.id, want.id)
+  else await h.setMode(sessionId, want.id)
 }
 
 function finish(turn: Turn, stopReason: string, error?: string): void {
@@ -592,12 +639,12 @@ function statusOf(s: AcpToolCall['status']): ChatToolCall['status'] | undefined 
 /** A harness tool call → the chat's tool call (Stitch's own tools show as app tool cards). */
 function toolCallOf(u: AcpToolCall, prev?: ChatToolCall): ChatToolCall {
   const title = u.title ?? prev?.harness?.tool ?? prev?.name ?? 'Tool'
-  const stitch = STITCH_TOOL.exec(title.trim()) ?? STITCH_TOOL.exec(String((u.rawInput as { tool?: string } | undefined)?.tool ?? ''))
-  let args = (u.rawInput && typeof u.rawInput === 'object' ? u.rawInput : prev?.args ?? {}) as Record<string, unknown>
+  const stitch = stitchToolOf(title, u.rawInput)
+  let args = (stitch?.args ?? (u.rawInput && typeof u.rawInput === 'object' ? u.rawInput : prev?.args ?? {})) as Record<string, unknown>
   const output = contentText(u.content) || rawText(u.rawOutput) || prev?.harness?.output || prev?.result
   const status = statusOf(u.status) ?? prev?.status ?? 'running'
   if (stitch || prev?.name && !prev.harness) {
-    let name = stitch?.[1] ?? prev!.name
+    let name = stitch?.name ?? prev!.name
     // A tool reached through the dispatcher (`mcp.ts` stitch_call) shows as the tool it ran.
     if (name === 'stitch_call' && typeof args.tool === 'string') {
       name = args.tool.replace(/^mcp__stitch__/, '')
@@ -959,6 +1006,8 @@ for (const h of Object.values(harnesses)) {
   h.onNotification = (method, params) => {
     if (method !== 'session/update') return
     const sessionId = String(params.sessionId)
+    // A loaded session replays its conversation: the chat has it already.
+    if (h.loading.has(sessionId)) return
     const turn = bySession.get(sessionId) ?? adopt(h, sessionId)
     if (turn) onUpdate(turn, params.update as AcpUpdate)
   }

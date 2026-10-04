@@ -864,6 +864,10 @@ export interface IpcInvoke {
   'agents:start': [[harness: import('./agents').HarnessId], import('./agents').HarnessStatus]
   /** Stop a harness now (its running turns end); it starts again when needed unless switched off in Settings. */
   'agents:stop': [[harness: import('./agents').HarnessId], import('./agents').HarnessStatus]
+  /** Install what an engine is missing (Gemini CLI itself; Codex's connector) — the user's click. PC-only. */
+  'agents:install': [[harness: import('./agents').HarnessId], import('./agents').HarnessStatus]
+  /** Start an engine's own sign-in (it opens the browser on this PC; the user signs in there). PC-only. */
+  'agents:signIn': [[harness: import('./agents').HarnessId, methodId: string], import('./agents').HarnessStatus]
   /** Start a chat's next turn with its harness agent (resolves once it's under way); progress on `agents:live` for `turn`. */
   'agents:send': [[req: import('./agents').AgentSendRequest], { turn: string }]
   /**

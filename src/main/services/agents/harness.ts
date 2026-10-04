@@ -1,6 +1,8 @@
-// Harness processes: DeepSeek Harness (bundled with Stitch — `dsh.ts`) and Hermes Agent (optional: only when the
-// user has it installed, run with its own home and settings). Each runs as an ACP server over stdio, started on first
-// use, restarted after a crash, stopped on quit.
+// Harness processes: DeepSeek Harness (bundled with Stitch — `dsh.ts`), Hermes Agent (optional: only when the user
+// has it installed, run with its own home and settings), and the user's own subscriptions — Codex (their ChatGPT plan)
+// and Gemini CLI (their Google account), found / installed by `engines.ts`. Each runs as an ACP server over stdio,
+// started on first use, restarted after a crash, stopped on quit. Engines that need their own sign-in say so
+// (`signIn`, from `authMethods` when a session is refused) and sign in only when the user asks (`authenticate`).
 import { app } from 'electron'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdirSync } from 'node:fs'
@@ -9,6 +11,7 @@ import { join } from 'node:path'
 import { HARNESS_NAME, type HarnessId, type HarnessModel, type HarnessStatus } from '@shared/agents'
 import { AcpConnection, type AcpConfigOption, type AcpInitializeResult, type AcpNewSessionResult } from './acp'
 import { dshCompactRatio, dshInfo, launchDsh } from './dsh'
+import { codexInfo, codexNeeds, geminiInfo, geminiNeeds, installState, launchCodex, launchGemini } from './engines'
 import { agentsDebug } from './mcp'
 import { getSettings } from '../../settings'
 import { bridgeModels } from './model-bridge'
@@ -26,6 +29,8 @@ interface Launch {
   bundled?: boolean
   home?: string
   imported?: string
+  /** Arguments to try once when these are refused (an older build's flag). */
+  fallbackArgs?: string[]
 }
 
 export const agentsHome = (): string => join(app.getPath('userData'), 'agents')
@@ -66,6 +71,16 @@ export interface SessionInfo {
   sessionId: string
   cwd: string
   configOptions: AcpConfigOption[]
+  /** ACP session modes (approval levels: Codex's read-only / auto / full access, Gemini's default / auto edit / yolo). */
+  modes?: { current?: string; available: { id: string; name?: string; description?: string }[] }
+}
+
+type AuthMethod = { id: string; name: string; description?: string }
+
+/** A refused session that wants a sign-in first (ACP `auth_required`, -32000). */
+function authRequired(err: unknown): boolean {
+  const e = err as { code?: number; message?: string }
+  return e?.code === -32000 || /auth(entication|orization)? (is )?required|not (signed|logged) in|please (sign|log) in|login required/i.test(String(e?.message ?? ''))
 }
 
 export class Harness {
@@ -83,6 +98,12 @@ export class Harness {
   log: string[] = []
   /** The model list the overlay was written with (a change restarts dsh when idle). */
   private overlayKey = ''
+  /** Sessions being loaded (`session/load` replays their history as updates — not new work). */
+  loading = new Set<string>()
+  /** It refused a session until it's signed in. */
+  needsAuth = false
+  signInBusy = false
+  signInError?: string
   onNotification: (method: string, params: Record<string, unknown>) => void = () => {}
   onRequest: (method: string, params: Record<string, unknown>) => Promise<unknown> = async () => null
   onExit: (reason: string) => void = () => {}
@@ -90,7 +111,7 @@ export class Harness {
   constructor(readonly id: HarnessId) {}
 
   async locate(): Promise<Launch | null> {
-    this.launch = this.id === 'dsh' ? await launchDsh() : await launchHermes()
+    this.launch = this.id === 'dsh' ? await launchDsh() : this.id === 'hermes' ? await launchHermes() : this.id === 'codex' ? await launchCodex() : await launchGemini()
     return this.launch
   }
 
@@ -100,7 +121,33 @@ export class Harness {
       const exe = findHermes()
       return exe ? { path: exe, home: hermesHome(), imported: hermesHome() } : null
     }
+    if (this.id === 'codex') return codexNeeds() ? null : codexInfo()
+    if (this.id === 'gemini') return geminiInfo()
     return dshInfo()
+  }
+
+  /** The ways it can be signed in (from `initialize`). */
+  get authMethods(): AuthMethod[] {
+    return (this.init?.authMethods ?? [])
+      .map((m) => m as { id?: string; methodId?: string; name?: string; description?: string })
+      .filter((m) => !!(m.id ?? m.methodId))
+      .map((m) => ({ id: String(m.id ?? m.methodId), name: m.name ?? String(m.id ?? m.methodId), description: m.description ?? undefined }))
+  }
+
+  /** Sign in the way the user picked: the engine opens its own sign-in (a browser on this PC) and waits for it. */
+  async authenticate(methodId: string): Promise<void> {
+    const conn = await this.ensure()
+    this.signInBusy = true
+    this.signInError = undefined
+    try {
+      await Promise.race([conn.request('authenticate', { methodId }), new Promise<never>((_, reject) => setTimeout(() => reject(new Error('The sign-in didn’t finish within 10 minutes')), 10 * 60_000))])
+      this.needsAuth = false
+    } catch (err) {
+      this.signInError = err instanceof Error ? err.message : String(err)
+      throw err
+    } finally {
+      this.signInBusy = false
+    }
   }
 
   get running(): boolean {
@@ -120,12 +167,13 @@ export class Harness {
     return this.starting
   }
 
-  private async start(): Promise<AcpConnection> {
+  private async start(retry = false): Promise<AcpConnection> {
     const launch = await this.locate()
-    if (!launch) throw new Error(this.id === 'dsh' ? 'DeepSeek Harness isn’t in this build of Stitch' : 'Hermes Agent isn’t installed')
+    if (!launch) throw new Error(this.id === 'dsh' ? 'DeepSeek Harness isn’t in this build of Stitch' : this.id === 'hermes' ? 'Hermes Agent isn’t installed' : `${HARNESS_NAME[this.id]} isn’t set up yet: ${(this.id === 'codex' ? codexNeeds() : geminiNeeds())?.what ?? 'install it first'} (Settings → Agents)`)
     this.overlayKey = modelsKey()
     this.error = undefined
-    const proc = spawn(launch.command, launch.args, {
+    const args = retry && launch.fallbackArgs ? launch.fallbackArgs : launch.args
+    const proc = spawn(launch.command, args, {
       cwd: launch.cwd ?? scratchDir(),
       env: { ...process.env, ...launch.env },
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -167,13 +215,23 @@ export class Harness {
       const tail = this.log.slice(-4).join('\n')
       if (tail) this.error += `\n${tail}`
       this.stop()
+      // An older build that doesn't know the flag (Gemini CLI before --acp): once with the one it knows.
+      if (!retry && launch.fallbackArgs && /unknown (argument|option)|unrecognized|not a valid|invalid option/i.test(this.log.slice(-8).join(' '))) return this.start(true)
       throw new Error(this.error)
     }
   }
 
   async newSession(cwd: string, mcpServers: unknown[]): Promise<SessionInfo> {
     const conn = await this.ensure()
-    const r = await conn.request<AcpNewSessionResult>('session/new', { cwd, mcpServers })
+    let r: AcpNewSessionResult
+    try {
+      r = await conn.request<AcpNewSessionResult>('session/new', { cwd, mcpServers })
+    } catch (err) {
+      if (!authRequired(err)) throw err
+      this.needsAuth = true
+      throw new Error(`Sign in to ${HARNESS_NAME[this.id]} first — Settings → Agents → ${HARNESS_NAME[this.id]} → Sign in (${this.id === 'codex' ? 'with your ChatGPT account' : this.id === 'gemini' ? 'with your Google account' : 'its own sign-in'}).`)
+    }
+    this.needsAuth = false
     // Hermes lists its models on the session (the unstable `models` field) instead of config options.
     if (r.models?.availableModels?.length && !r.configOptions?.some((o) => o.category === 'model')) {
       this.modelOption = {
@@ -183,7 +241,15 @@ export class Harness {
         options: r.models.availableModels.map((m) => ({ value: m.modelId, name: m.name ?? m.modelId, description: m.description }))
       }
     }
-    return this.remember(r.sessionId, cwd, r.configOptions ?? [])
+    return this.remember(r.sessionId, cwd, r.configOptions ?? [], modesOf(r.modes))
+  }
+
+  /** Change a session's mode (its approval level). */
+  async setMode(sessionId: string, modeId: string): Promise<void> {
+    const conn = await this.ensure()
+    await conn.request('session/set_mode', { sessionId, modeId })
+    const s = this.sessions.get(sessionId)
+    if (s?.modes) s.modes.current = modeId
   }
 
   /** Hermes: pick a session's model. */
@@ -197,16 +263,22 @@ export class Harness {
     const conn = await this.ensure()
     const caps = this.init?.agentCapabilities?.sessionCapabilities as { resume?: unknown } | undefined
     if (!caps?.resume && !this.init?.agentCapabilities?.loadSession) return null
+    // `session/load` replays the conversation as updates: the chat has it already.
+    const load = !caps?.resume
+    if (load) this.loading.add(sessionId)
     try {
-      const r = await conn.request<{ configOptions?: AcpConfigOption[] }>(caps?.resume ? 'session/resume' : 'session/load', { sessionId, cwd, mcpServers })
-      return this.remember(sessionId, cwd, r?.configOptions ?? [])
+      const r = await conn.request<{ configOptions?: AcpConfigOption[]; modes?: unknown }>(load ? 'session/load' : 'session/resume', { sessionId, cwd, mcpServers })
+      return this.remember(sessionId, cwd, r?.configOptions ?? [], modesOf(r?.modes))
     } catch {
       return null
+    } finally {
+      // Replayed updates can trail the reply a little.
+      if (load) setTimeout(() => this.loading.delete(sessionId), 1500)
     }
   }
 
-  remember(sessionId: string, cwd: string, configOptions: AcpConfigOption[]): SessionInfo {
-    const s: SessionInfo = { sessionId, cwd, configOptions }
+  remember(sessionId: string, cwd: string, configOptions: AcpConfigOption[], modes?: SessionInfo['modes']): SessionInfo {
+    const s: SessionInfo = { sessionId, cwd, configOptions, ...(modes ? { modes } : {}) }
     this.sessions.set(sessionId, s)
     this.options(configOptions)
     return s
@@ -272,9 +344,25 @@ export class Harness {
       error: this.error,
       models: optionValues(this.modelOption),
       defaultModel: this.modelOption?.currentValue,
-      reasoning: optionValues(this.reasoningOption)?.map((m) => ({ value: m.value, label: m.label }))
+      reasoning: optionValues(this.reasoningOption)?.map((m) => ({ value: m.value, label: m.label })),
+      ...(this.needsAuth || this.signInBusy ? { signIn: { methods: this.authMethods, ...(this.signInError ? { error: this.signInError } : {}), ...(this.signInBusy ? { busy: true } : {}) } } : {}),
+      ...(this.id === 'codex' || this.id === 'gemini' ? engineExtras(this.id) : {})
     }
   }
+}
+
+/** An engine's missing parts and Stitch's install of them. */
+function engineExtras(id: 'codex' | 'gemini'): Pick<HarnessStatus, 'needs' | 'install'> {
+  const needs = id === 'codex' ? codexNeeds() : geminiNeeds()
+  const inst = installState(id)
+  return { ...(needs ? { needs } : {}), ...(inst.busy || inst.error ? { install: { ...inst } } : {}) }
+}
+
+/** ACP session modes in a new / loaded session's reply. */
+function modesOf(raw: unknown): SessionInfo['modes'] | undefined {
+  const m = raw as { currentModeId?: string; availableModes?: { id?: string; name?: string; description?: string }[] } | undefined
+  const available = (m?.availableModes ?? []).filter((x) => !!x?.id).map((x) => ({ id: String(x.id), name: x.name, description: x.description }))
+  return available.length ? { current: m?.currentModeId, available } : undefined
 }
 
 /** What the launch patch says about Stitch's models (ids + the window each is given) and compaction: a change restarts dsh between turns. */
