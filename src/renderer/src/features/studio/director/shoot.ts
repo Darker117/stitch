@@ -15,7 +15,7 @@
 import type { Production, Scene, Shot, ShotPerson } from '@shared/production'
 import type { Character, GenJob, GenRequest, ID, RecipeInfo, SheetSlot } from '@shared/types'
 import { errorText, fileUrl, invoke } from '@/lib/api'
-import { characterRefs, characterRefsFor, facesPassRequest, pickEditRecipe, pickTextImageRecipe, sceneImageRequest, takesImages, withChoice } from '@/lib/characters'
+import { characterRefs, pickEditRecipe, pickTextImageRecipe, sceneImageRequest, takesImages, withChoice, withEditSettings } from '@/lib/characters'
 import { isFlowCanceled, startFlow, type FlowRun } from '@/lib/flows'
 import { buildPrompt, cameraTags, negativeFor, promptFormat, type PromptSubject } from '@/lib/prompt-format'
 import { hasVoice, voiceReferences } from '@/lib/voice-refs'
@@ -24,7 +24,7 @@ import { db } from '@/stores/db'
 import { useGen, waitForChain } from '@/stores/gen'
 import { cameraWords, limitsOf, sheetAngleFor, viewFor } from './cinema'
 import { getProduction, imageOf, placeSheet, refOf, replan, sceneOf, shotNo, songOf, updateProduction } from './production'
-import { castCharacter, refPicture, refsBusy, refsSettled } from './refs'
+import { castCharacter, namedIn, refPicture, refsBusy, refsSettled } from './refs'
 
 /** H3's frame: a clip that carries on from a frame repeats it as its first frame (trimmed when it lands). */
 export const CARRY_TRIM = 1 / 24
@@ -54,16 +54,17 @@ function settingWords(p: Production, scene: Scene | undefined): { place: string;
 }
 
 /** The first frame in words, for the image editor: camera, the moment, each person's place / facing / pose, the setting and light. */
-export function stillPrompt(p: Production, shot: Shot, scene: Scene | undefined): string {
+export function stillPrompt(p: Production, shot: Shot, scene: Scene | undefined, people: ShotPerson[] = shot.people): string {
   const { place, light } = settingWords(p, scene)
-  const who = shot.people.map((x) => [`${x.name} ${SIDE[x.side] ?? ''}${x.depth ? `, in the ${x.depth}` : ''}`, FACING[x.facing], x.pose, x.action, x.expression ? `${x.expression} expression` : ''].filter(Boolean).join(', ')).join('. ')
-  return [cameraWords(shot.camera), shot.action, who && `${who}.`, place && `Setting: ${place}.`, light && `Light: ${light}.`, scene?.mood ? `Mood: ${scene.mood}.` : '', shot.people.length ? '' : 'Nobody in frame unless described.']
+  const who = people.map((x) => [`${x.name} ${SIDE[x.side] ?? ''}${x.depth ? `, in the ${x.depth}` : ''}`, FACING[x.facing], x.pose, x.action, x.expression ? `${x.expression} expression` : ''].filter(Boolean).join(', ')).join('. ')
+  const action = shot.action?.trim() ? (/[.!?]$/.test(shot.action.trim()) ? shot.action.trim() : `${shot.action.trim()}.`) : ''
+  return [cameraWords(shot.camera), action, who && `${who}.`, place && `Setting: ${place}.`, light && `Light: ${light}.`, scene?.mood ? `Mood: ${scene.mood}.` : '', people.length ? '' : 'Nobody in frame unless described.']
     .filter(Boolean)
     .join(' ')
 }
 
 /** The clip in the video model's own words (H3: a director's shot with timed lines and a sound line). */
-export function clipPrompt(p: Production, shot: Shot, scene: Scene | undefined, recipeId: string, opts: { looks?: boolean; tags?: string } = {}): string {
+export function clipPrompt(p: Production, shot: Shot, scene: Scene | undefined, recipeId: string, opts: { looks?: boolean; tags?: string; people?: { person: ShotPerson; c?: Character }[] } = {}): string {
   const fmt = promptFormat(recipeId)
   const { place, light } = settingWords(p, scene)
   // A performance that lip-syncs to the song's vocals: whoever faces the camera most sings it (the guide drives their
@@ -71,7 +72,7 @@ export function clipPrompt(p: Production, shot: Shot, scene: Scene | undefined, 
   const spoken = (shot.lines ?? []).filter((l) => !l.thought && l.text.trim())
   const sungGuide = !!shot.lipSync && !!songOf(p) && (spoken.some((l) => l.sung) || (p.kind === 'music-video' && !spoken.length))
   const singer = sungGuide ? singerOf(p, shot) : undefined
-  const subjects: PromptSubject[] = peopleOf(p, shot).map(({ person, c }) => ({
+  const subjects: PromptSubject[] = (opts.people ?? peopleOf(p, shot)).map(({ person, c }) => ({
     name: person.name,
     look: opts.looks ? (c?.appearance || undefined) : undefined,
     pose: person.pose,
@@ -104,34 +105,229 @@ function singerOf(p: Production, shot: Shot): ShotPerson | undefined {
   return [...shot.people].filter((x) => x.facing !== 'away').sort((a, b) => (rank[a.facing] ?? 5) - (rank[b.facing] ?? 5) || (a.depth === 'background' ? 1 : 0) - (b.depth === 'background' ? 1 : 0))[0]
 }
 
-// ─── Keyframes ───────────────────────────────────────────────────────────────
+// ─── References ──────────────────────────────────────────────────────────────
+// A render gets only what its shot shows: each person in it from their own sheet — the panel that matches how the
+// camera sees them, then their face (their outfit, in a wide shot) — the scene's place from its location sheet in the
+// view that fits the camera, the props it uses and the user's own pictures for it. Never another character's pictures,
+// another place, a style frame or a painting of strangers: an edit model mixes whatever it is given.
 
 interface Refs {
+  /** Everyone in the shot: the shot list's people, plus cast members its action names that the list left out (`added`). */
+  people: { person: ShotPerson; c?: Character; added?: boolean }[]
+  /** Those of them who are Stitch characters. */
   characters: Character[]
+  /** The sheet angle each character is seen from. */
   angles: Record<ID, SheetSlot>
+  /** The place's view for this camera, from its location sheet. */
   place?: ID
-  things: { name: string; ref: ID }[]
-  style?: ID
+  /** The location sheet it came from (the scene's own, or the one its title / the action names). */
+  placeId?: ID
+  placeName?: string
+  placeView?: string
+  things: { name: string; ref: ID; user?: boolean }[]
 }
 
 function refsFor(p: Production, shot: Shot, scene: Scene | undefined): Refs {
-  const people = peopleOf(p, shot)
-  const characters = people.map((x) => x.c).filter((c): c is Character => !!c)
+  const people: Refs['people'] = peopleOf(p, shot)
+  const castSheets = p.refs.filter((r) => r.kind === 'character' && r.characterId)
+  const castNames = castSheets.map((r) => r.name)
+  for (const sheet of castSheets) {
+    const c = db.get('characters', sheet.characterId!)
+    if (!c || people.some((x) => x.c?.id === c.id)) continue
+    if (!namedIn(shot.action ?? '', sheet.name, castNames) && !namedIn(shot.action ?? '', c.name, castNames)) continue
+    // A free side of the frame, turned towards whoever is already there.
+    const side = (['right', 'left', 'center'] as const).find((x) => !people.some((y) => y.person.side === x)) ?? 'center'
+    const facing = !people.length ? 'camera' : side === 'right' ? 'three-quarter-left' : side === 'left' ? 'three-quarter-right' : 'camera'
+    people.push({ person: { name: c.name, characterId: c.id, side, facing }, c, added: true })
+  }
+  const characters = [...new Map(people.filter((x) => x.c).map((x) => [x.c!.id, x.c!])).values()]
   const angles = Object.fromEntries(people.filter((x) => x.c).map((x) => [x.c!.id, sheetAngleFor(x.person.facing, shot.camera.angle)]))
-  const sheet = placeSheet(p, scene)
-  const place = sheet ? refPicture(sheet, viewFor(shot, scene)) : undefined
-  const things = (shot.props ?? [])
+  // The scene's place; a scene without a sheet takes the one place with a sheet its title or the action names.
+  let sheet = placeSheet(p, scene)
+  if (!sheet) {
+    const places = p.refs.filter((r) => r.kind === 'location' && Object.values(r.views).some((id) => live(id)))
+    const named = places.filter((r) => namedIn(`${scene?.title ?? ''} ${shot.action ?? ''}`, r.name, places.map((x) => x.name)))
+    if (named.length === 1) sheet = named[0]
+  }
+  const view = viewFor(shot, scene)
+  const place = sheet ? refPicture(sheet, view) : undefined
+  const placeView = sheet && place ? (Object.entries(sheet.views).find(([, id]) => id === place)?.[0] ?? view) : undefined
+  // The props the shot uses (and any its action names), each in the view that fits.
+  const props = p.refs.filter((r) => r.kind === 'prop')
+  const used = new Set(shot.props ?? [])
+  for (const r of props) if (!used.has(r.id) && namedIn(shot.action ?? '', r.name, props.map((x) => x.name))) used.add(r.id)
+  const propView = shot.camera.size === 'insert' || shot.camera.size === 'ecu' ? 'detail' : shot.camera.angle === 'overhead' ? 'top' : undefined
+  const things: Refs['things'] = [...used]
     .map((id) => refOf(p, id))
     .filter((r): r is NonNullable<typeof r> => !!r)
-    .map((r) => ({ name: r.name, ref: refPicture(r, shot.camera.size === 'insert' || shot.camera.size === 'ecu' ? 'detail' : undefined)! }))
+    .map((r) => ({ name: r.name, ref: refPicture(r, propView)! }))
     .filter((t) => !!t.ref)
   // The user's own pictures for this shot (an outfit, a pose, an object, a look).
-  for (const id of shot.imageRefs ?? []) if (live(id)) things.push({ name: db.get('assets', id)?.name?.replace(/\.[a-z0-9]{2,5}$/i, '') || 'what this reference shows', ref: id })
-  const style = refPicture(p.refs.find((r) => r.kind === 'style'))
-  return { characters, angles, place, things, style }
+  for (const id of shot.imageRefs ?? []) if (live(id)) things.push({ name: db.get('assets', id)?.name?.replace(/\.[a-z0-9]{2,5}$/i, '') || 'what this reference shows', ref: id, user: true })
+  return { people, characters, angles, place, placeId: place ? sheet?.id : undefined, placeName: sheet?.name, placeView, things }
 }
 
-/** The keyframe render for a shot (with the faces pass chained when a painting model paints it). */
+/** The scene as the references see it: set in the place whose picture goes in, when that's not the scene's own sheet. */
+function sceneWithPlace(scene: Scene | undefined, refs: Refs): Scene | undefined {
+  if (!refs.placeId || scene?.locationId === refs.placeId) return scene
+  return { ...(scene ?? { id: '', title: '', time: '', lighting: '' }), locationId: refs.placeId }
+}
+
+/** One picture a render is given, and what it stands for. */
+interface Picture {
+  id: ID
+  who?: Character
+  place?: boolean
+  thing?: { name: string; user?: boolean }
+  /** What it shows, in words ("seen from the left", "their face straight on"). */
+  what: string
+}
+
+const CLOSE_SIZES = new Set(['ecu', 'cu'])
+const WIDE_SIZES = new Set(['full', 'ws', 'ews'])
+const EXPRESSION_SLOTS: [RegExp, SheetSlot, string][] = [
+  [/smil|happy|joy|laugh|grin|delight|cheer/i, 'expr-happy', 'smiling'],
+  [/sad|sorrow|tear|cry|grief|melanchol|mourn/i, 'expr-sad', 'sad'],
+  [/ang|rage|fur|scowl|snarl|livid/i, 'expr-angry', 'angry'],
+  [/surpris|shock|astonish|wide-eyed|gasp|startl/i, 'expr-surprised', 'surprised'],
+  [/calm|neutral|serene|stoic|blank|composed/i, 'expr-neutral', 'calm']
+]
+const SLOT_WORDS: Partial<Record<SheetSlot, string>> = {
+  front: 'facing the camera',
+  'three-quarter-left': 'in three-quarter view',
+  'three-quarter-right': 'in three-quarter view',
+  'profile-left': 'in profile',
+  'profile-right': 'in profile',
+  back: 'from behind',
+  'low-angle': 'from below',
+  'high-angle': 'from above',
+  'full-body': 'full body, head to toe'
+}
+
+type Pick = { slot: SheetSlot; how: 'exact' | 'near' | 'mirror' | 'front' }
+const picks = (exact: SheetSlot, near: SheetSlot[], mirror: SheetSlot[]): Pick[] => [
+  { slot: exact, how: 'exact' },
+  ...near.map((slot) => ({ slot, how: 'near' as const })),
+  ...mirror.map((slot) => ({ slot, how: 'mirror' as const })),
+  { slot: 'front', how: exact === 'front' ? 'exact' : 'front' }
+]
+/** Sheet panels for each angle, best first: the angle, a step round on the same side, the other side (mirrored), straight on. */
+const ANGLE_PICKS: Partial<Record<SheetSlot, Pick[]>> = {
+  front: picks('front', ['expr-neutral', 'three-quarter-left', 'three-quarter-right'], []),
+  'three-quarter-left': picks('three-quarter-left', ['profile-left'], ['three-quarter-right', 'profile-right']),
+  'three-quarter-right': picks('three-quarter-right', ['profile-right'], ['three-quarter-left', 'profile-left']),
+  'profile-left': picks('profile-left', ['three-quarter-left'], ['profile-right', 'three-quarter-right']),
+  'profile-right': picks('profile-right', ['three-quarter-right'], ['profile-left', 'three-quarter-left']),
+  back: picks('back', ['full-body'], []),
+  'low-angle': picks('low-angle', [], []),
+  'high-angle': picks('high-angle', [], [])
+}
+
+/** The panels of one person's sheet this shot needs: how the camera sees them, then what keeps them recognisable. */
+function panelsFor(c: Character, person: ShotPerson, shot: Shot): { primary?: Picture; second?: Picture } {
+  const has = (s: SheetSlot): ID | undefined => live(c.sheet[s])
+  const angle = sheetAngleFor(person.facing, shot.camera.angle)
+  const size = shot.camera.size
+  const towards = person.facing === 'camera' || person.facing === 'three-quarter-left' || person.facing === 'three-quarter-right'
+  const expr = person.expression ? EXPRESSION_SLOTS.find(([re]) => re.test(person.expression!)) : undefined
+  let primary: Picture | undefined
+  if (CLOSE_SIZES.has(size) && towards && expr && has(expr[1])) primary = { id: has(expr[1])!, who: c, what: `their face, ${expr[2]}` }
+  else if (WIDE_SIZES.has(size) && person.facing === 'camera' && has('full-body')) primary = { id: has('full-body')!, who: c, what: 'full body, head to toe' }
+  else {
+    const pick = ANGLE_PICKS[angle]?.map((x) => ({ ...x, id: has(x.slot) })).find((x) => x.id)
+    if (pick?.id) primary = { id: pick.id, who: c, what: pick.how === 'exact' ? (SLOT_WORDS[pick.slot] ?? 'as the shot sees them') : pick.how === 'near' ? `${SLOT_WORDS[pick.slot]} — turn them as described` : pick.how === 'mirror' ? `${SLOT_WORDS[pick.slot]} from the other side — mirror it` : 'facing the camera — turn them as described' }
+    else if (live(c.referenceAssetId)) primary = { id: c.referenceAssetId!, who: c, what: 'their portrait' }
+  }
+  // Recognisable: the outfit head to toe in a wide shot, else the face straight on (the sheet's, else their portrait).
+  const face = has('front') ?? live(c.referenceAssetId)
+  const body = has('full-body')
+  const id2 = (WIDE_SIZES.has(size) ? [body, face] : [face, body]).find((id) => id && id !== primary?.id)
+  return { primary, second: id2 ? { id: id2, who: c, what: id2 === body ? 'their outfit, head to toe' : 'their face straight on' } : undefined }
+}
+
+/**
+ * The pictures a render of this shot gets, at most `cap`: everyone in front first (the panel for how the camera sees
+ * them), the place, the props and the user's pictures, then a second panel for the people in front, then whoever is far
+ * back. In order: each person's pictures together, then things, then the place — the place first in wide shots, where
+ * the setting leads the frame.
+ */
+function picturesFor(refs: Refs, shot: Shot, cap: number): Picture[] {
+  const rank: Record<string, number> = { camera: 0, 'three-quarter-left': 1, 'three-quarter-right': 1, left: 2, right: 2, away: 3 }
+  const cast = refs.people
+    .filter((x): x is { person: ShotPerson; c: Character } => !!x.c)
+    .filter((x, i, all) => all.findIndex((y) => y.c.id === x.c.id) === i)
+    .sort((a, b) => Number(!!refs.people.find((x) => x.c?.id === a.c.id)?.added) - Number(!!refs.people.find((x) => x.c?.id === b.c.id)?.added) || (a.person.depth === 'background' ? 1 : 0) - (b.person.depth === 'background' ? 1 : 0) || (rank[a.person.facing] ?? 5) - (rank[b.person.facing] ?? 5))
+  const front = cast.filter((x) => x.person.depth !== 'background' && shot.camera.size !== 'ews')
+  const back = cast.filter((x) => !front.includes(x))
+  const panels = new Map(cast.map((x) => [x.c.id, panelsFor(x.c, x.person, shot)]))
+  const chosen: Picture[] = []
+  const add = (pic: Picture | undefined): void => {
+    if (pic && chosen.length < cap && !chosen.some((x) => x.id === pic.id)) chosen.push(pic)
+  }
+  for (const x of front) add(panels.get(x.c.id)?.primary)
+  if (refs.place) add({ id: refs.place, place: true, what: `${refs.placeName ?? 'the place'}${refs.placeView ? ` (${refs.placeView} view)` : ''}` })
+  for (const t of refs.things) add({ id: t.ref, thing: { name: t.name, user: t.user }, what: t.name })
+  for (const x of front) add(panels.get(x.c.id)?.second)
+  for (const x of back) add(panels.get(x.c.id)?.primary)
+  const people = cast.flatMap((x) => chosen.filter((pic) => pic.who?.id === x.c.id))
+  const things = chosen.filter((pic) => pic.thing)
+  const place = chosen.filter((pic) => pic.place)
+  const placeFirst = shot.camera.size === 'ews' || shot.camera.size === 'ws' || !people.length
+  return placeFirst ? [...place, ...people, ...things] : [...people, ...things, ...place]
+}
+
+/** What each picture was, in words (on the job and the shot report). */
+function picturesUsed(pics: Picture[]): string[] {
+  return pics.map((pic) => (pic.who ? `${pic.who.name}: ${pic.what}` : pic.place ? `place: ${pic.what}` : pic.thing?.user ? `your picture: ${pic.what}` : `prop: ${pic.what}`))
+}
+
+/**
+ * The keyframe made by the image editor from the shot's own references (Qwen Image 2.1 Edit unless Settings says
+ * otherwise): who is the person in which picture, the place, the props — and that nothing else gets in.
+ */
+function keyframeFromRefs(p: Production, shot: Shot, scene: Scene | undefined, refs: Refs, editor: RecipeInfo, opts: { origin: GenRequest['origin']; label: string; meta: Record<string, unknown>; extra?: Record<string, unknown> }): GenRequest {
+  const klein = editor.id === 'flux2-klein'
+  const most = klein ? 4 : 6
+  const cap = Math.min(editor.params.find((x) => x.key === 'images')?.maxItems ?? most, most)
+  const pics = picturesFor(refs, shot, cap)
+  const images = pics.map((x) => x.id)
+  const label = (id: ID): string => (klein ? `image ${images.indexOf(id) + 1}` : `<image${images.indexOf(id) + 1}>`)
+  const lines: string[] = []
+  for (const c of refs.characters) {
+    const mine = pics.filter((x) => x.who?.id === c.id)
+    if (mine.length) lines.push(`${c.name} is the person in ${mine.map((x) => `${label(x.id)} (${x.what})`).join(' and ')}`)
+  }
+  for (const pic of pics.filter((x) => x.thing)) lines.push(pic.thing!.user ? `${label(pic.id)} is a reference for ${pic.thing!.name} — use only what it shows` : `the ${pic.thing!.name} is exactly the object in ${label(pic.id)} (the same shape, materials, colours and markings)`)
+  const place = pics.find((x) => x.place)
+  if (place) lines.push(`the setting is exactly the place in ${label(place.id)} — the same architecture, layout, materials, colours and landmarks, seen from this shot's camera, and nobody from it joins the picture`)
+  const unseen = refs.people.filter((x) => !pics.some((pic) => pic.who && pic.who.id === x.c?.id)).map((x) => x.person.name)
+  const all = shot.camera.size === 'ews'
+  const inFront = refs.people.filter((x) => all || x.person.depth !== 'background')
+  const n = inFront.length
+  const count = n ? ` Exactly ${n === 1 ? 'one person' : `${['', '', 'two', 'three', 'four', 'five', 'six'][n] ?? n} people`} ${all ? 'in the frame' : 'in the foreground'}: ${inFront.map((x) => x.person.name).join(', ')}.` : refs.people.length ? '' : ' Nobody in frame unless described.'
+  const rules = `${count} Use each picture only for what it is said to show. Keep each character's face, hair, skin tone, build and outfit exactly as in their own pictures — never mix one person's look with another's — but pose them as described here, not as they stand in their pictures, and leave out their pictures' plain backgrounds.${unseen.length ? ` ${unseen.join(', ')} ${unseen.length === 1 ? 'has' : 'have'} no picture: draw them as described.` : ''} Add no text.`
+  const prompt = `${stillPrompt(p, shot, sceneWithPlace(scene, refs), refs.people.map((x) => x.person))}${p.look ? ` Style: ${p.look}.` : ''}${lines.length ? ` References: ${lines.join('; ')}.` : ''}${rules}`
+  let req: GenRequest = {
+    recipeId: editor.id,
+    params: { prompt, images, aspect: p.aspect, quality: '1', ...opts.meta, shotRefs: picturesUsed(pics) },
+    label: opts.label,
+    origin: opts.origin,
+    characterIds: refs.characters.map((c) => c.id)
+  }
+  req = withEditSettings(req)
+  if (opts.extra) req.params = { ...req.params, ...Object.fromEntries(Object.entries(opts.extra).filter(([k, v]) => v !== undefined && k !== 'images' && !(Array.isArray(v) && !v.length))) }
+  // The frame is the shot's shape, never a sheet panel's.
+  if (editor.params.some((x) => x.key === 'sizeFrom')) req.params.sizeFrom = 'aspect'
+  return req
+}
+
+// ─── Keyframes ───────────────────────────────────────────────────────────────
+
+/**
+ * The keyframe render for a shot. Anything in it with a reference (a person with a sheet, the place, a prop, the
+ * user's picture) → the image editor makes it straight from those references, never from a painting of strangers.
+ * A shot with nothing to reference is painted from words in the production's look.
+ */
 export async function keyframeRequest(p: Production, shot: Shot, at: number, run?: FlowRun): Promise<GenRequest> {
   const scene = sceneOf(p, shot.sceneId)
   const refs = refsFor(p, shot, scene)
@@ -141,53 +337,32 @@ export async function keyframeRequest(p: Production, shot: Shot, at: number, run
   const chosen = img?.recipeId ? recipes.find((r) => r.id === img.recipeId && r.available) : undefined
   const painter = chosen && !takesImages(chosen) ? chosen : undefined
   const editor = chosen && takesImages(chosen) ? chosen : pickEditRecipe(recipes)
-  const withRefs = refs.characters.some((c) => characterRefs(c, 1).length) || !!refs.place || refs.things.length > 0 || !!refs.style
+  const pictured = refs.characters.some((c) => characterRefs(c, 1).length) || !!refs.place || refs.things.length > 0
   const origin = { type: 'production' as const, id: p.id, sub: `key:${shot.id}` }
   const label = `${p.title} · #${shotNo(p, shot.id)} keyframe`
   const meta = { productionRun: at }
-  if (withRefs && editor && !painter) {
-    const req = sceneImageRequest({
-      prompt: stillPrompt(p, shot, scene),
-      characters: refs.characters,
-      angles: refs.angles,
-      placeRef: refs.place,
-      things: refs.things,
-      styleRef: refs.style,
-      aspect: p.aspect,
-      style: p.look || undefined,
-      origin,
-      recipeId: chosen?.id,
-      extraParams: chosen ? img?.params : undefined,
-      meta
-    })
-    return { ...req, label }
-  }
+  if (pictured && editor) return keyframeFromRefs(p, shot, scene, refs, editor, { origin, label, meta, extra: chosen && chosen.id === editor.id ? img?.params : undefined })
   // Painted from words in the production's look (its painting model, the plan's pick, or the best installed).
   const planned = run?.image ? recipes.find((r) => r.id === run.image!.recipeId && r.available && !takesImages(r)) : undefined
   const recipe: RecipeInfo | undefined = painter ?? planned ?? pickTextImageRecipe(recipes)
   if (!recipe) throw new Error('No image model is available. Start ComfyUI and check Models.')
   const model = painter && typeof img?.params?.model === 'string' ? img.params.model : planned ? run?.image?.model : undefined
   const fmt = promptFormat(recipe.id, model)
-  const people = peopleOf(p, shot)
   const { place, light } = settingWords(p, scene)
   const prompt = buildPrompt(fmt, {
     camera: cameraWords(shot.camera),
     cameraTags: cameraTags(`${shot.camera.size} ${shot.camera.angle}`),
     action: shot.action,
-    subjects: people.map(({ person, c }) => ({ name: person.name, look: c?.appearance || undefined, tags: c?.appearanceTags, pose: person.pose, action: person.action, expression: person.expression, view: refs.angles[c?.id ?? ''] })),
+    subjects: refs.people.map(({ person, c }) => ({ name: person.name, look: c?.appearance || undefined, tags: c?.appearanceTags, pose: person.pose, action: person.action, expression: person.expression, view: refs.angles[c?.id ?? ''] })),
     setting: place || undefined,
     lighting: light || undefined,
     mood: scene?.mood,
     style: p.look || undefined
   })
-  let req = sceneImageRequest({ prompt, characters: [], aspect: p.aspect, origin, recipeId: recipe.id, formatted: true, negative: negativeFor(fmt), meta, extraParams: model ? { model } : undefined })
-  req = { ...req, label, characterIds: refs.characters.map((c) => c.id) }
+  let req = sceneImageRequest({ prompt, characters: [], aspect: p.aspect, origin, recipeId: recipe.id, formatted: true, negative: negativeFor(fmt), meta, extraParams: model ? { model } : undefined, facesPass: false })
+  req = { ...req, label, characterIds: refs.characters.length ? refs.characters.map((c) => c.id) : undefined }
   // The production's own painting model: every setting chosen for it (sampling, hires fix, LoRAs…).
   if (painter && img) req = await withChoice(req, img)
-  // Then the image editor makes it on-model, keeping the painting's composition and look: everyone from their sheets,
-  // the place from its location sheet, the props from theirs. The painter leaves the GPU before the editor loads.
-  const pass = editor ? facesPassRequest({ characters: refs.characters, edit: editor, aspect: p.aspect, angles: refs.angles, place: refs.place, things: refs.things, origin, meta, label }) : undefined
-  if (pass) req = { ...req, then: { request: pass, into: 'images', fallback: true, free: true } }
   return req
 }
 
@@ -332,24 +507,24 @@ async function clipRequest(p: Production, shot: Shot, recipe: RecipeInfo, at: nu
   const refs = refsFor(p, shot, scene)
   let tags = ''
   if (path === 'reference' && recipe.params.some((x) => x.key === 'images')) {
-    const cap = recipe.params.find((x) => x.key === 'images')?.maxItems ?? 9
-    const images: ID[] = []
+    // The same pictures a keyframe gets, by the same rules: only what this shot shows.
+    const cap = Math.min(recipe.params.find((x) => x.key === 'images')?.maxItems ?? 9, 7)
+    const pics = picturesFor(refs, shot, cap)
+    const images: ID[] = pics.map((x) => x.id)
+    const at = (id: ID): string => `<Picture ${images.indexOf(id) + 1}>`
     const lines: string[] = []
-    const add = (id: ID | undefined, what: string): void => {
-      if (!id || images.includes(id) || images.length >= cap) return
-      images.push(id)
-      lines.push(`<Picture ${images.length}> ${what}`)
-    }
-    const each = Math.max(1, Math.min(2, Math.floor((cap - (refs.place ? 1 : 0)) / Math.max(1, refs.characters.length))))
     for (const c of refs.characters) {
-      const ids = characterRefsFor(c, refs.angles[c.id], each).filter((id) => !images.includes(id))
-      const first = images.length + 1
-      for (const id of ids) if (images.length < cap) images.push(id)
-      if (images.length >= first) lines.push(`${ids.slice(0, images.length - first + 1).map((_, i) => `<Picture ${first + i}>`).join(' and ')} ${ids.length > 1 ? 'show' : 'is'} ${c.name}`)
+      const mine = pics.filter((x) => x.who?.id === c.id)
+      if (mine.length) lines.push(`${mine.map((x) => at(x.id)).join(' and ')} ${mine.length > 1 ? 'show' : 'is'} ${c.name} (${mine.map((x) => x.what).join('; ')})`)
     }
-    add(refs.place, 'is the place')
-    for (const t of refs.things) add(t.ref, shot.imageRefs?.includes(t.ref) ? `is a reference for ${t.name}` : `is the ${t.name}`)
-    if (!images.length && opts.firstFrame && live(opts.firstFrame)) add(opts.firstFrame, 'is the first frame')
+    for (const pic of pics.filter((x) => x.thing)) lines.push(pic.thing!.user ? `${at(pic.id)} is a reference for ${pic.thing!.name}` : `${at(pic.id)} is the ${pic.thing!.name}`)
+    const placePic = pics.find((x) => x.place)
+    if (placePic) lines.push(`${at(placePic.id)} is the place`)
+    if (!images.length && opts.firstFrame && live(opts.firstFrame)) {
+      images.push(opts.firstFrame)
+      lines.push('<Picture 1> is the first frame')
+    }
+    if (pics.length) params.shotRefs = picturesUsed(pics)
     // The user's clip whose motion and camera this shot follows (H3 takes 2–15 s): its soundtrack is <Audio 1>, so
     // the other sounds count on from 2.
     const refKey = recipe.params.find((x) => x.key === 'refVideo' || x.type === 'video')?.key
@@ -380,7 +555,7 @@ async function clipRequest(p: Production, shot: Shot, recipe: RecipeInfo, at: nu
     }
     tags = lines.join('. ')
   }
-  params.prompt = clipPrompt(p, shot, scene, recipe.id, { looks: path === 'text', tags })
+  params.prompt = clipPrompt(p, shot, sceneWithPlace(scene, refs), recipe.id, { looks: path === 'text', tags, people: refs.people })
   return {
     recipeId: recipe.id,
     params,
@@ -395,7 +570,8 @@ async function clipRequest(p: Production, shot: Shot, recipe: RecipeInfo, at: nu
 export type ShootWhat = 'keyframes' | 'clips' | 'both'
 
 export interface ShootReport {
-  queued: { shot: string; what: string; jobs: ID[] }[]
+  /** `refs` = the pictures the shot's render was given (who / which panel, the place's view, props). */
+  queued: { shot: string; what: string; jobs: ID[]; refs?: string[] }[]
   skipped: { shot: string; why: string }[]
   notes: string[]
 }
@@ -483,6 +659,7 @@ export async function shootShots(prodId: ID, which: ID[] | 'all' | 'missing', wh
         const key = makeKey ? await keyframeRequest(p, shot, at, run) : undefined
         if (!key && hasKey && path !== 'continue' && what !== 'keyframes') firstFrame = shot.keyframeAssetId
         let req: GenRequest | undefined = key
+        let used = key?.params.shotRefs as string[] | undefined
         let guide: ID | undefined
         if (what !== 'keyframes' && recipe) {
           if (shot.lipSync) {
@@ -492,6 +669,7 @@ export async function shootShots(prodId: ID, which: ID[] | 'all' | 'missing', wh
           }
           const clip = await clipRequest(p, shot, recipe, at, { firstFrame, guide })
           req = key ? chainTo(key, clip, 'firstFrame') : clip
+          used = used ?? (clip.params.shotRefs as string[] | undefined)
         }
         if (!req) {
           report.skipped.push({ shot: no, why: path === 'continue' ? 'it carries on from the shot before — it has no keyframe of its own' : 'nothing to render' })
@@ -501,7 +679,7 @@ export async function shootShots(prodId: ID, which: ID[] | 'all' | 'missing', wh
         const final: GenRequest = req
         const [job] = await run.step(what === 'keyframes' ? 'images' : 'video', () => useGen.getState().submit(run.pin(final)))
         await updateProduction(prodId, (cur) => ({ ...cur, shots: cur.shots.map((s) => (s.id === shot!.id && s.jobs?.at === at ? { ...s, jobs: { at, ...(key ? { keyframe: job.id } : { clip: job.id }) } } : s)) }))
-        report.queued.push({ shot: no, what: what === 'keyframes' ? 'keyframe' : key ? `keyframe → ${recipe!.name} clip` : `${recipe!.name} clip${firstFrame ? ' on its keyframe' : ''}`, jobs: [job.id] })
+        report.queued.push({ shot: no, what: what === 'keyframes' ? 'keyframe' : key ? `keyframe → ${recipe!.name} clip` : `${recipe!.name} clip${firstFrame ? ' on its keyframe' : ''}`, jobs: [job.id], ...(used?.length ? { refs: used } : {}) })
         onQueued?.(report)
         shot = getProduction(prodId)?.shots.find((s) => s.id === target.id)
       } catch (err) {

@@ -1,6 +1,7 @@
 // The generation queue in the corner: a pop-out card stack (components/shell/card-stack — hover, or a new job, opens
-// it), the whole list behind "View all", or a small pill once the user minimizes it (remembered). Live previews on
-// every card.
+// it; the wheel / a swipe scrolls it), the whole list behind "View all", or a small pill once the user minimizes it
+// (remembered). Live previews on every card. Finished cards can be let go of (× / swipe right / Clear): they leave the
+// tray only — the jobs and their renders stay (`useDismissed`, per PC).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { AlertTriangle, ArrowDownToLine, Check, ChevronDown, ChevronUp, Copy, Layers, Minus, Monitor, X } from 'lucide-react'
@@ -59,7 +60,7 @@ export function JobModelsFix({ job, className }: { job: GenJob; className?: stri
   )
 }
 
-export function JobRow({ job, onOpen }: { job: GenJob; onOpen: (id: string) => void }): React.JSX.Element {
+export function JobRow({ job, onOpen, onDismiss }: { job: GenJob; onOpen: (id: string) => void; onDismiss?: () => void }): React.JSX.Element {
   const recipes = useGen((s) => s.recipes)
   const cancel = useGen((s) => s.cancel)
   const assets = useCollection('assets')
@@ -95,11 +96,15 @@ export function JobRow({ job, onOpen }: { job: GenJob; onOpen: (id: string) => v
         {/* Waiting for a ComfyUI isn't progress: the bar starts once ComfyUI has the job. */}
         {isActive(job) && (job.status === 'running' || job.promptId ? <ProgressBar value={pct} className="mt-1.5" /> : job.waiting === 'models' ? <JobModelsFix job={job} /> : <div className="mt-1.5 h-[3px] rounded-full bg-white/10" />)}
       </div>
-      {isActive(job) && (
-        <button onClick={() => void cancel(job.id)} className="grid size-6 place-items-center rounded-md text-fg-3 transition hover:bg-white/10 hover:text-fg" title="Cancel">
+      {isActive(job) ? (
+        <button onClick={() => void cancel(job.id)} className="grid size-6 place-items-center rounded-md text-fg-3 transition hover:bg-white/10 hover:text-fg" title="Cancel" aria-label="Cancel">
           <X className="size-3.5" />
         </button>
-      )}
+      ) : onDismiss ? (
+        <button onClick={onDismiss} className="grid size-6 place-items-center rounded-md text-fg-3 transition hover:bg-white/10 hover:text-fg" title="Dismiss" aria-label="Dismiss">
+          <X className="size-3.5" />
+        </button>
+      ) : null}
     </motion.div>
   )
 }
@@ -139,6 +144,36 @@ function IncomingRow({ t }: { t: IncomingTransfer }): React.JSX.Element {
   )
 }
 
+const DISMISSED_KEY = 'stitch.jobs.dismissed'
+
+/** Finished cards let go of in the tray (job / transfer key → when), kept two days. */
+function readDismissed(): Record<string, number> {
+  try {
+    const all = JSON.parse(localStorage.getItem(DISMISSED_KEY) ?? '{}') as Record<string, number>
+    const cut = Date.now() - 2 * 86_400_000
+    return Object.fromEntries(Object.entries(all).filter(([, at]) => typeof at === 'number' && at > cut))
+  } catch {
+    return {}
+  }
+}
+
+function useDismissed(): { dismissed: Record<string, number>; dismiss: (keys: string[]) => void } {
+  const [dismissed, set] = useState(readDismissed)
+  const dismiss = (keys: string[]): void => {
+    if (!keys.length) return
+    set((cur) => {
+      const next = { ...cur, ...Object.fromEntries(keys.map((k) => [k, Date.now()])) }
+      try {
+        localStorage.setItem(DISMISSED_KEY, JSON.stringify(next))
+      } catch {
+        /* this session only */
+      }
+      return next
+    })
+  }
+  return { dismissed, dismiss }
+}
+
 const TRAY_KEY = 'stitch.jobs.tray'
 /** cards = the pop-out card stack; min = the small pill (the user folded it away); all = the whole list. */
 type TrayMode = 'cards' | 'min' | 'all'
@@ -168,7 +203,7 @@ function JobThumb({ job, name }: { job: GenJob; name: string }): React.JSX.Eleme
 }
 
 /** One job as a pop-out card: what it is, what it's doing, its progress. */
-function JobCard({ job }: { job: GenJob }): React.JSX.Element {
+function JobCard({ job, onDismiss }: { job: GenJob; onDismiss?: () => void }): React.JSX.Element {
   const recipe = useGen((s) => s.recipes.find((r) => r.id === job.recipeId))
   const cancel = useGen((s) => s.cancel)
   const name = job.label ?? recipe?.name ?? 'Generation'
@@ -198,6 +233,21 @@ function JobCard({ job }: { job: GenJob }): React.JSX.Element {
                 void cancel(job.id)
               }}
               className="clay-ghost absolute inset-0 grid place-items-center rounded-full text-fg-3 opacity-0 transition-opacity group-hover/x:opacity-100 hover:text-fg"
+            >
+              <X className="size-3.5" />
+            </button>
+          </span>
+        ) : onDismiss ? (
+          <span className="group/x relative grid size-7 shrink-0 place-items-center">
+            {job.status === 'done' && <Check className="size-4 text-success transition-opacity group-hover/card:opacity-0 [@media(hover:none)]:opacity-0" />}
+            <button
+              aria-label="Dismiss"
+              title="Dismiss"
+              onClick={(e) => {
+                e.stopPropagation()
+                onDismiss()
+              }}
+              className={cn('clay-ghost absolute inset-0 grid place-items-center rounded-full text-fg-3 transition-opacity hover:text-fg', job.status === 'done' ? 'opacity-0 group-hover/card:opacity-100 [@media(hover:none)]:opacity-100' : 'opacity-60 group-hover/card:opacity-100 [@media(hover:none)]:opacity-100')}
             >
               <X className="size-3.5" />
             </button>
@@ -240,7 +290,8 @@ export function JobTray(): React.JSX.Element | null {
   // This PC as a node: models linked mains are putting here.
   const incoming = useIncoming()
   const inActive = incoming.filter(incomingActive)
-  const inRecent = incoming.filter((t) => !incomingActive(t) && Date.now() - (t.finishedAt ?? t.startedAt) < 10 * 60_000)
+  const { dismissed, dismiss } = useDismissed()
+  const inRecent = incoming.filter((t) => !incomingActive(t) && Date.now() - (t.finishedAt ?? t.startedAt) < 10 * 60_000 && !dismissed[`in:${t.id}:${t.finishedAt ?? t.startedAt}`])
   const announced = useRef(new Set<string>())
   useEffect(() => {
     for (const t of inActive) {
@@ -266,7 +317,9 @@ export function JobTray(): React.JSX.Element | null {
   const [lightbox, setLightbox] = useState<string | null>(null)
   const list = useMemo(() => Object.values(jobs).sort((a, b) => b.createdAt - a.createdAt).slice(0, 30), [jobs])
   const active = list.filter(isActive)
-  const recent = list.filter((j) => !isActive(j) && Date.now() - (j.finishedAt ?? j.createdAt) < 10 * 60_000)
+  const recent = list.filter((j) => !isActive(j) && Date.now() - (j.finishedAt ?? j.createdAt) < 10 * 60_000 && !dismissed[j.id])
+  const inKey = (t: IncomingTransfer): string => `in:${t.id}:${t.finishedAt ?? t.startedAt}`
+  const clearAll = (): void => dismiss([...recent.map((j) => j.id), ...inRecent.map(inKey)])
   const running = active.find((j) => j.status === 'running')
   const inTotal = inActive.reduce((n, t) => n + t.total, 0)
   const pct = running?.progress?.max ? running.progress.value / running.progress.max : !active.length && inTotal ? inActive.reduce((n, t) => n + t.done, 0) / inTotal : undefined
@@ -291,8 +344,8 @@ export function JobTray(): React.JSX.Element | null {
     return [
       ...byState.map((j) => ({ key: j.id, content: <JobCard job={j} /> })),
       ...inActive.map((t) => ({ key: `in:${t.id}`, content: <IncomingCard t={t} /> })),
-      ...recent.map((j) => ({ key: j.id, content: <JobCard job={j} />, onClick: j.outputs[0] ? () => setLightbox(j.outputs[0]) : undefined })),
-      ...inRecent.map((t) => ({ key: `in:${t.id}`, content: <IncomingCard t={t} /> }))
+      ...recent.map((j) => ({ key: j.id, content: <JobCard job={j} onDismiss={() => dismiss([j.id])} />, onClick: j.outputs[0] ? () => setLightbox(j.outputs[0]) : undefined, onDismiss: () => dismiss([j.id]) })),
+      ...inRecent.map((t) => ({ key: `in:${t.id}`, content: <IncomingCard t={t} />, onDismiss: () => dismiss([inKey(t)]) }))
     ]
   }, [active, inActive, recent, inRecent])
 
@@ -353,6 +406,12 @@ export function JobTray(): React.JSX.Element | null {
                 className="w-[300px]"
                 footer={
                   <>
+                    {recent.length + inRecent.length > 0 && (
+                      <>
+                        <StackLink onClick={clearAll}>Clear{recent.length + inRecent.length > 1 ? ` ${recent.length + inRecent.length}` : ''}</StackLink>
+                        <span className="size-0.5 rounded-full bg-fg-3/60" />
+                      </>
+                    )}
                     <StackLink onClick={() => setMode('all')}>View all{total > MAX ? ` ${total}` : ''}</StackLink>
                     <span className="size-0.5 rounded-full bg-fg-3/60" />
                     <StackLink onClick={() => setMode('min')}>Minimize</StackLink>
@@ -408,7 +467,7 @@ export function JobTray(): React.JSX.Element | null {
                     <IncomingRow key={t.id} t={t} />
                   ))}
                   {[...active, ...recent].map((j) => (
-                    <JobRow key={j.id} job={j} onOpen={setLightbox} />
+                    <JobRow key={j.id} job={j} onOpen={setLightbox} onDismiss={isActive(j) ? undefined : () => dismiss([j.id])} />
                   ))}
                   {inRecent.map((t) => (
                     <IncomingRow key={t.id} t={t} />
@@ -417,7 +476,13 @@ export function JobTray(): React.JSX.Element | null {
               </div>
               {recent.length > 0 && (
                 <div className="flex justify-end border-t border-line px-3 py-2">
-                  <button onClick={() => void clear()} className="text-[11.5px] font-medium text-fg-3 hover:text-fg">
+                  <button
+                    onClick={() => {
+                      clearAll()
+                      void clear()
+                    }}
+                    className="text-[11.5px] font-medium text-fg-3 hover:text-fg"
+                  >
                     Clear finished
                   </button>
                 </div>

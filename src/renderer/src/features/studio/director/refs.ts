@@ -76,15 +76,67 @@ export function refPicture(ref: RefSheet | undefined, view?: View): ID | undefin
   return live(view ? ref.views[view] : undefined) ?? live(ref.views[firstView(ref.kind)]) ?? Object.values(ref.views).map(live).find(Boolean)
 }
 
-/** The character a production refers to by a cast sheet, a character id or a name. */
+/** Words that don't tell people (or places) apart: titles, articles, sizes. */
+const COMMON = new Set(['the', 'and', 'of', 'mr', 'mrs', 'ms', 'miss', 'dr', 'sir', 'lady', 'lord', 'master', 'captain', 'general', 'king', 'queen', 'prince', 'princess', 'officer', 'agent', 'doctor', 'professor', 'old', 'young', 'little', 'big', 'room', 'house', 'street'])
+const nameWords = (s: string): string[] =>
+  s
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^\p{L}\p{N}\s'-]/gu, ' ')
+    .split(/[\s'-]+/)
+    .filter((w) => w.length >= 3 && !COMMON.has(w))
+
+/** Does a name as said ("Windu", "Master Windu") name this full name ("Mace Windu")? Every telling word of the shorter is in the longer. */
+export function namesMatch(said: string, full: string): boolean {
+  const a = said.trim().toLowerCase()
+  const b = full.trim().toLowerCase()
+  if (!a || !b) return false
+  if (a === b) return true
+  const wa = nameWords(a)
+  const wb = nameWords(b)
+  if (!wa.length || !wb.length) return false
+  const [short, long] = wa.length <= wb.length ? [wa, wb] : [wb, wa]
+  return short.every((w) => long.includes(w))
+}
+
+/**
+ * Does a text name this one ("Windu ignites his lightsaber" → Mace Windu)? Its full name, or a telling word of it no
+ * other name in `others` shares.
+ */
+export function namedIn(text: string, name: string, others: string[] = []): boolean {
+  const t = ` ${text.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}\s]/gu, ' ')} `
+  const phrase = name.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim()
+  if (phrase && t.includes(` ${phrase} `)) return true
+  const shared = new Set(others.filter((o) => o.toLowerCase() !== name.toLowerCase()).flatMap(nameWords))
+  return nameWords(name).some((w) => !shared.has(w) && t.includes(` ${w} `))
+}
+
+/** The user's own character first (not one a story made), then one with pictures, then the most complete sheet. */
+const charScore = (c: Character): number => (c.fromStory ? 0 : 4) + (live(c.referenceAssetId) || live(c.sheet.front) ? 2 : 0) + Object.values(c.sheet).filter((id) => live(id)).length / 100
+
+/**
+ * The character a production refers to by a cast sheet, a character id or a name: the production's cast first (the
+ * exact name, else the one name it can only mean — "Windu" is Mace Windu), else one of the user's characters by that
+ * exact name.
+ */
 export function castCharacter(p: Production, ref: string | undefined): Character | undefined {
-  const r = (ref ?? '').trim().toLowerCase()
+  const raw = (ref ?? '').trim()
+  const r = raw.toLowerCase()
   if (!r) return undefined
-  for (const sheet of p.refs.filter((x) => x.kind === 'character')) {
-    const c = sheet.characterId ? db.get('characters', sheet.characterId) : undefined
-    if (c && (c.id === ref || c.name.toLowerCase() === r || sheet.name.toLowerCase() === r || sheet.id === ref)) return c
-  }
-  return db.get('characters', ref!) ?? db.all('characters').find((c) => c.name.toLowerCase() === r)
+  const cast = p.refs
+    .filter((x) => x.kind === 'character')
+    .map((sheet) => ({ sheet, c: sheet.characterId ? db.get('characters', sheet.characterId) : undefined }))
+    .filter((x): x is { sheet: RefSheet; c: Character } => !!x.c)
+  const exact = cast.find(({ sheet, c }) => c.id === raw || sheet.id === raw || c.name.toLowerCase() === r || sheet.name.toLowerCase() === r)
+  if (exact) return exact.c
+  const loose = cast.filter(({ sheet, c }) => namesMatch(raw, c.name) || namesMatch(raw, sheet.name))
+  if (loose.length === 1) return loose[0].c
+  const byId = db.get('characters', raw)
+  if (byId) return byId
+  return db
+    .all('characters')
+    .filter((c) => c.name.toLowerCase() === r)
+    .sort((a, b) => charScore(b) - charScore(a))[0]
 }
 
 /** Add a reference sheet (a character joins as a Stitch character: found by id or name, else made from the description). */
