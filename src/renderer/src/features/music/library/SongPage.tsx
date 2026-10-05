@@ -2,15 +2,17 @@
 // the waveform, lyrics, the facts, versions and stems.
 import { useNavigate, useParams } from 'react-router'
 import { motion } from 'motion/react'
-import { ChevronLeft, MoreHorizontal, Music2, Pause, Pin, Play, Radio, Repeat2, Share2 } from 'lucide-react'
+import { ChevronLeft, Library, MoreHorizontal, Music2, Pause, Pin, Play, Radio, Repeat2, Share2, Sparkles } from 'lucide-react'
 import { cn, timeAgo } from '@/lib/utils'
 import { ease } from '@/lib/motion'
 import { useDoc } from '@/stores/db'
 import type { Song } from '@shared/music'
 import { Button } from '@/components/ui/button'
+import { Menu, MenuItem } from '@/components/ui/overlay'
 import { EmptyState, ProgressBar } from '@/components/ui/misc'
 import { Waveform } from '../components/Waveform'
 import { useIsCurrent, useIsPlaying, usePlayer, usePlayerTime } from '../player/store'
+import { radioFromSong } from '../engine/radio'
 import { SongArt, SongCover, useSongProgress } from './Cover'
 import { togglePin } from './ops'
 import { SongFacts, SongHeading, SongLyrics, SongStems, SongVersions } from './SongInfo'
@@ -99,9 +101,21 @@ function SongView({ song }: { song: Song }): React.JSX.Element {
                   </Button>
                 }
               />
-              <Button variant="ghost" className="rounded-full" icon={<Radio className="size-4" />} disabled={!can} onClick={() => usePlayer.getState().startRadio(song.id)}>
-                Radio
-              </Button>
+              <Menu
+                align="start"
+                trigger={
+                  <Button variant="ghost" className="rounded-full" icon={<Radio className="size-4" />} disabled={!can}>
+                    Radio
+                  </Button>
+                }
+              >
+                <MenuItem icon={<Sparkles />} onSelect={() => radioFromSong(song.id)} description="Stitch makes new songs like it, the next while one plays">
+                  New songs like this
+                </MenuItem>
+                <MenuItem icon={<Library />} onSelect={() => usePlayer.getState().startRadio(song.id)} description="Songs like it that you already have">
+                  From your library
+                </MenuItem>
+              </Menu>
               <SongMenu
                 song={song}
                 align="start"

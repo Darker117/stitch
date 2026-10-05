@@ -6,7 +6,8 @@ export type ID = string
 
 // ─── Settings ────────────────────────────────────────────────────────────────
 
-export type BackgroundType = 'gradient' | 'image' | 'video' | 'web' | 'scene' | 'none'
+/** 'desktop' = see-through: Windows 11 draws its frosted material behind Stitch (`material`); elsewhere the desktop wallpaper (`preview`) stands in. */
+export type BackgroundType = 'gradient' | 'image' | 'video' | 'web' | 'scene' | 'none' | 'desktop'
 
 export interface BackgroundSettings {
   type: BackgroundType
@@ -24,6 +25,8 @@ export interface BackgroundSettings {
   blur: number
   /** Audio-reactive wallpapers may listen to what's playing on this PC (default on). */
   audio?: boolean
+  /** The see-through theme's material: acrylic = whatever is behind the window, frosted (default); mica = the desktop wallpaper's colours, calmer. */
+  material?: 'acrylic' | 'mica'
 }
 
 export interface ThemeSettings {
@@ -135,6 +138,8 @@ export interface AppSettings {
   }
   /** Automated flows ("create with AI" buttons): hardware per role and how room is made (`@shared/flows`, read with `automationOf`). */
   automation?: Partial<AutomationSettings>
+  /** Free radio (music studio → Radio): where downloaded tracks are saved (unset = the library folder). */
+  radio?: { downloadDir?: string }
   /**
    * The image model and its settings for each kind of picture Stitch makes for you (Settings → Images, `lib/image-settings.ts`).
    * Unset = Automatic. Stories keep their own (`AdventureSettings.imageGen`). Cleared params are stored as null.
@@ -146,6 +151,10 @@ export interface AppSettings {
     dsh?: { enabled?: boolean; autoStart?: boolean }
     /** Hermes Agent (when installed). */
     hermes?: { enabled?: boolean }
+    /** OpenAI Codex — the user's ChatGPT plan (when installed). */
+    codex?: { enabled?: boolean }
+    /** Gemini CLI — the user's Google account (when installed). */
+    gemini?: { enabled?: boolean }
     /** Workspace new chats work in (the composer’s "Choose project" default); unset or "" = none. */
     workspace?: ID
     /** Harness turns Stitch closing (or a crash) interrupted carry on by themselves after the next start (default on). */
@@ -1254,6 +1263,8 @@ export interface SkillDoc {
   id: ID
   /** Folder name under `<userData>/skills` (built-ins have none). */
   dir?: string
+  /** Its files' names, sizes and times when it was last read: an unchanged folder isn't read again at startup. */
+  scanSig?: string
   source: 'builtin' | 'user' | 'import'
   /** Where an imported skill came from (URL, GitHub path, file). */
   sourceUrl?: string
@@ -1655,6 +1666,7 @@ export type CollectionName =
   | 'agents'
   | 'workspaces'
   | 'productions'
+  | 'radioStations'
 
 export interface CollectionMap {
   connectors: Connector
@@ -1685,6 +1697,8 @@ export interface CollectionMap {
   workspaces: import('./agents').Workspace
   /** The video Studio Director's productions (`@shared/production`). */
   productions: import('./production').Production
+  /** Live radio stations the user saved (music studio → Radio, `@shared/webradio`). */
+  radioStations: import('./webradio').SavedStation
 }
 
 export interface DbChange {

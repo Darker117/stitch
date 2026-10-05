@@ -1,6 +1,7 @@
-// The Create panel (Suno's left column): Simple | Advanced | Sounds and the model pill on top; + Audio / + Voice /
-// + Image (Simple) or + Inspo (Advanced); the song description, or Lyrics / Styles / More Options / title / Save to;
-// clear and Create at the bottom. Create runs `engine/create.ts createSongs` — two variations by default.
+// The Create panel (Suno's left column): Simple | Advanced | Sounds | Radio and the model pill on top; + Audio /
+// + Voice / + Image (Simple) or + Inspo (Advanced); the song description, or Lyrics / Styles / More Options / title /
+// Save to; clear and Create at the bottom. Create runs `engine/create.ts createSongs` — two variations by default.
+// Radio (`RadioForm.tsx`) starts an AI station instead: new songs made one ahead of what's playing.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Dices, ImageIcon, ListMusic, Music2, PenLine, Plus, Sparkles, Trash2, AudioLines } from 'lucide-react'
@@ -33,6 +34,7 @@ import { fmtTime } from '../components/Waveform'
 import { checkCreate, createSongs, USE_LABEL } from '../engine/create'
 import { coverModeOf, resolveModel, useMusicRecipes, type CapKey } from '../engine/models'
 import { SONG_IDEAS } from '../engine/styles'
+import { RadioFooter, RadioForm, runRadio, useRadioTab } from './RadioForm'
 
 type Mode = MusicCreateInput['mode']
 
@@ -47,10 +49,15 @@ export function CreatePanel(): React.JSX.Element {
   // A Remix / Edit action prefilled the form: bring it into view and glow.
   useEffect(() => {
     if (!focusTick) return
+    // A prefilled form is what to look at, not the radio.
+    useRadioTab.getState().set({ on: false })
     scroller.current?.scrollTo({ top: 0, behavior: 'smooth' })
     root.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
   }, [focusTick])
   const draft = useCreateDraft((s) => s.draft)
+  const radio = useRadioTab((s) => s.on)
+  const setRadio = useRadioTab((s) => s.set)
+  const tab: Mode | 'radio' = radio ? 'radio' : mode
   return (
     <div
       ref={root}
@@ -58,18 +65,27 @@ export function CreatePanel(): React.JSX.Element {
       onKeyDown={(e) => {
         if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
           e.preventDefault()
-          void runCreate()
+          void (radio ? runRadio() : runCreate())
         }
       }}
     >
       <header className="flex items-center gap-2 border-b border-line px-3 py-2.5 max-md:px-3">
-        <Segmented<Mode>
-          value={mode}
-          onChange={(m) => set({ mode: m, model: m === 'sounds' ? (model === 'stable-audio' ? model : 'auto') : model === 'stable-audio' ? 'auto' : model })}
+        <Segmented<Mode | 'radio'>
+          value={tab}
+          onChange={(m) => {
+            if (m === 'radio') {
+              setRadio({ on: true })
+              if (model === 'stable-audio') set({ model: 'auto' })
+              return
+            }
+            setRadio({ on: false })
+            set({ mode: m, model: m === 'sounds' ? (model === 'stable-audio' ? model : 'auto') : model === 'stable-audio' ? 'auto' : model })
+          }}
           items={[
             { value: 'simple', label: 'Simple' },
             { value: 'advanced', label: 'Advanced' },
-            { value: 'sounds', label: 'Sounds' }
+            { value: 'sounds', label: 'Sounds' },
+            { value: 'radio', label: 'Radio' }
           ]}
         />
         <div className="flex-1" />
@@ -82,14 +98,15 @@ export function CreatePanel(): React.JSX.Element {
         <>
           <div ref={scroller} data-create-scroll className="min-h-0 flex-1 overflow-y-auto px-3 py-3 max-md:px-3">
             <AnimatePresence mode="wait" initial={false}>
-              <motion.div key={mode} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.22, ease }} className="space-y-3">
-                {mode === 'simple' && <SimpleForm flash={focusTick} />}
-                {mode === 'advanced' && <AdvancedForm flash={focusTick} />}
-                {mode === 'sounds' && <SoundsForm flash={focusTick} />}
+              <motion.div key={tab} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.22, ease }} className="space-y-3">
+                {tab === 'simple' && <SimpleForm flash={focusTick} />}
+                {tab === 'advanced' && <AdvancedForm flash={focusTick} />}
+                {tab === 'sounds' && <SoundsForm flash={focusTick} />}
+                {tab === 'radio' && <RadioForm />}
               </motion.div>
             </AnimatePresence>
           </div>
-          <CreateFooter />
+          {radio ? <RadioFooter /> : <CreateFooter />}
         </>
       )}
     </div>

@@ -2,7 +2,7 @@
 // (style, lyrics, pin, dislike, public, workspace), restoring from the trash, saved lyrics and styles, exporting a
 // song to a file, and the DAW (`daw`: its Studio Agent's own tools on a project, which it opens first).
 import { nanoid } from 'nanoid'
-import { AudioLines, Disc3, FileAudio, ListMusic, NotebookPen, SlidersVertical, Undo2 } from 'lucide-react'
+import { AudioLines, Disc3, FileAudio, ListMusic, NotebookPen, Radio, SlidersVertical, Undo2 } from 'lucide-react'
 import type { MusicSaved, Playlist, Song } from '@shared/music'
 import type { ID } from '@shared/types'
 import { invoke } from '@/lib/api'
@@ -11,6 +11,8 @@ import { navigateApp } from '../app-nav'
 import { bool, confirmed, fail, list, num, ok, str } from '../helpers'
 import type { AppTool } from '../types'
 import { need } from './media-util'
+
+let liveSeen: import('@shared/webradio').LiveStation[] = []
 
 const ask = (error: string): ReturnType<typeof ok> => ({ text: JSON.stringify({ ok: false, needsConfirmation: true, error }) })
 
@@ -138,6 +140,150 @@ export const tools: AppTool[] = [
   },
   {
     spec: {
+      name: 'free_radio',
+      group: 'music',
+      description:
+        'Free radio from the internet (music studio → Radio): stations of free tracks from Audius — lofi, edm, house, deep-house, techno, dnb, dubstep, future-bass, trance, chill, or for-you (from what the user likes) — and live internet radio (Radio Browser). Actions: status; play (station: one of those ids); live (tag: lofi / edm / house / techno / chillout… → stations to pick from); play_live (station_id from live); like / dislike (the track playing — For you learns from it; dislike also skips); download (the track playing, for offline — only when its artist allows downloads; saved in the folder the user chose on the Radio page, setting radio.downloadDir, else the library); save_station (the live station playing); stop.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['status', 'play', 'live', 'play_live', 'like', 'dislike', 'download', 'save_station', 'stop'] },
+          station: { type: 'string', description: 'play: lofi, edm, house, deep-house, techno, dnb, dubstep, future-bass, trance, chill or for-you.' },
+          tag: { type: 'string', description: 'live: a genre tag.' },
+          station_id: { type: 'string', description: 'play_live: a station id from live.' },
+          downloadable_only: { type: 'boolean', description: 'play: only tracks that can be downloaded.' }
+        },
+        required: ['action']
+      }
+    },
+    ui: { running: 'Tuning in', done: 'Tuned in', icon: Radio, detail: 'station' },
+    async run(args) {
+      await need('songs')
+      const [f, { FREE_STATIONS }, { usePlayer, songNow }, ops] = await Promise.all([import('@/features/music/radio/free'), import('@shared/webradio'), player(), import('@/features/music/library/ops')])
+      const current = (): Song | undefined => songNow(usePlayer.getState().queue[usePlayer.getState().index])
+      const status = (): Record<string, unknown> => {
+        const st = f.useFreeRadio.getState().station
+        const s = current()
+        return {
+          station: st?.title ?? 'off',
+          ...(s?.web ? { playing: { title: s.title, artist: s.web.artist, genre: s.web.genre, liked: !!s.liked, downloadable: s.web.downloadable, downloaded: !!s.assetId } } : s?.live ? { playing: { live: s.live.name } } : {}),
+          up_next: usePlayer.getState().queue.slice(usePlayer.getState().index + 1, usePlayer.getState().index + 5).map((id) => songNow(id)?.title ?? id)
+        }
+      }
+      const action = str(args.action)
+      if (action === 'status') return ok(status())
+      if (action === 'stop') {
+        f.stopFreeRadio()
+        return ok({ stopped: true })
+      }
+      if (action === 'play') {
+        const id = str(args.station).toLowerCase() || 'for-you'
+        if (typeof args.downloadable_only === 'boolean') f.useFreeRadio.getState().setDownloadableOnly(args.downloadable_only)
+        if (id === 'for-you' || id === 'for you') await f.startFreeStation({ kind: 'for-you', id: 'for-you', title: 'For you' })
+        else {
+          const s = FREE_STATIONS.find((x) => x.id === id || x.name.toLowerCase() === id || x.genre.toLowerCase() === id)
+          if (!s) return fail(`No station “${id}”. Stations: ${FREE_STATIONS.map((x) => x.id).join(', ')}, for-you.`)
+          await f.startFreeStation({ kind: 'genre', id: s.id, title: `${s.name} radio`, genre: s.genre })
+        }
+        return ok(status())
+      }
+      if (action === 'live') {
+        const list = await invoke('radio:live', { tag: str(args.tag) || 'lofi', limit: 15 })
+        liveSeen = list
+        return ok({ stations: list.map((x) => ({ id: x.id, name: x.name, country: x.country, bitrate: x.bitrate, tags: x.tags.slice(0, 4) })) })
+      }
+      if (action === 'play_live') {
+        const id = str(args.station_id)
+        const pick = liveSeen.find((x) => x.id === id || x.name.toLowerCase() === id.toLowerCase()) ?? db.get('radioStations', id)?.station
+        if (!pick) return fail('Call live first and pass one of its station ids.')
+        await f.startFreeStation({ kind: 'live', id: `live-${pick.id}`, title: pick.name, live: pick })
+        return ok(status())
+      }
+      const s = current()
+      if (action === 'save_station') {
+        if (!s?.live) return fail('No live station is playing.')
+        await f.toggleSavedStation(s.live)
+        return ok({ saved: !!db.get('radioStations', s.live.id) })
+      }
+      if (!s?.web) return fail('No radio track is playing.')
+      if (action === 'like') {
+        if (!s.liked) await ops.toggleLike(s)
+        return ok(status())
+      }
+      if (action === 'dislike') {
+        if (!s.disliked) await ops.toggleDislike(s)
+        usePlayer.getState().next()
+        return ok(status())
+      }
+      if (action === 'download') {
+        if (!s.web.downloadable) return fail(`${s.web.artist} hasn’t allowed downloads of “${s.title}” — it can only be streamed.`)
+        await f.downloadWebSong(s)
+        return ok({ downloaded: !!db.get('songs', s.id)?.assetId, title: s.title })
+      }
+      return fail('Unknown action.')
+    }
+  },
+  {
+    spec: {
+      name: 'music_radio',
+      group: 'music',
+      generative: true,
+      description:
+        'AI radio: a station that never runs out — Stitch writes and renders each next song while the one before plays (one ahead), and the player waits on it if a song ends first. start from a description (prompt: "late-night lo-fi with rain") and/or a song to grow it from (song: id or title — it plays first, new songs keep its sound); status; stop. Songs go to the music workspace "Radio". (play_song with radio: true is the other radio: songs like it from the library.)',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['start', 'status', 'stop', 'retry'] },
+          prompt: { type: 'string', description: 'start: what the station plays.' },
+          song: { type: 'string', description: 'start: a song (id or title) to grow it from.' },
+          instrumental: { type: 'boolean', description: 'start: no vocals.' },
+          model: { type: 'string', enum: ['auto', 'ace-step', 'yue2', 'minimax-music'], description: 'start: the music model (default auto, or the song’s).' }
+        },
+        required: ['action']
+      }
+    },
+    ui: { running: 'Tuning the radio', done: 'Tuned the radio', icon: Radio, detail: 'prompt' },
+    async run(args) {
+      await need('songs')
+      const r = await import('@/features/music/engine/radio')
+      const status = (): Record<string, unknown> => {
+        const st = r.useRadio.getState().station
+        if (!st) return { on_air: false }
+        const next = st.next ? db.get('songs', st.next) : undefined
+        return {
+          on_air: st.title,
+          ...(st.prompt ? { prompt: st.prompt } : {}),
+          ...(st.seedId ? { from_song: db.get('songs', st.seedId)?.title } : {}),
+          made: st.made.map((id) => db.get('songs', id)?.title ?? id),
+          ...(next ? { making: { title: next.title, status: next.status } } : {}),
+          ...(st.waiting ? { waiting_for_next: true } : {}),
+          ...(st.error ? { last_error: st.error, failures: st.failures } : {})
+        }
+      }
+      switch (str(args.action)) {
+        case 'status':
+          return ok(status())
+        case 'stop':
+          r.stopAiRadio()
+          return ok({ stopped: true })
+        case 'retry':
+          r.retryAiRadio()
+          return ok(status())
+        case 'start': {
+          const song = args.song !== undefined ? findSong(args.song) : undefined
+          if (args.song !== undefined && !song) return fail(`No song “${str(args.song)}”.`)
+          if (!song && !str(args.prompt).trim()) return fail('start needs a prompt (what the station plays) or a song to grow it from.')
+          const model = ['auto', 'ace-step', 'yue2', 'minimax-music'].includes(str(args.model)) ? (str(args.model) as 'auto') : undefined
+          await r.startAiRadio({ seedId: song?.id, prompt: str(args.prompt) || undefined, instrumental: typeof args.instrumental === 'boolean' ? args.instrumental : undefined, model })
+          return ok(status())
+        }
+        default:
+          return fail('Unknown action.')
+      }
+    }
+  },
+  {
+    spec: {
       name: 'playlist',
       group: 'music',
       description: 'Playlists: list, get (its songs), create (with songs), rename, add (songs), remove (songs), reorder (the full new order), play (from the top), or delete (asks first; the songs stay). add_to_playlist does add too.',
@@ -156,6 +302,8 @@ export const tools: AppTool[] = [
     ui: { running: 'Working on a playlist', done: 'Worked on a playlist', icon: ListMusic, detail: 'action' },
     async run(args, ctx) {
       await need('songs', 'playlists')
+      // Free radio's tracks the library doesn't keep yet (ids aud-…) become songs first.
+      if (list(args.songs).some((id) => id.startsWith('aud-'))) await import('@/features/music/library/ops').then((o) => o.keepWebSongs(list(args.songs)))
       const action = str(args.action)
       const all = db.all('playlists')
       const brief = (p: Playlist): Record<string, unknown> => ({ id: p.id, name: p.name, songs: p.songIds.length })

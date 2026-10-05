@@ -2,7 +2,7 @@
 // agents and workspaces. A handed-off task is an ordinary chat run by that agent: the user can open it any time.
 import { nanoid } from 'nanoid'
 import { FolderPlus, Folders, Send, UserPlus, Users } from 'lucide-react'
-import { APP_TOOL_GROUPS, HARNESS_NAME, type AgentDef, type AgentEngine, type AppToolGroup, type Workspace } from '@shared/agents'
+import { APP_TOOL_GROUPS, HARNESS_NAME, type AgentDef, type AgentEngine, type AppToolGroup, type HarnessId, type Workspace } from '@shared/agents'
 import type { Chat } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { defaultLlm } from '@/lib/llm'
@@ -110,7 +110,7 @@ export const tools: AppTool[] = [
           name: { type: 'string' },
           description: { type: 'string', description: 'One line: what it does.' },
           instructions: { type: 'string', description: 'Who it is and how it works (its standing instructions).' },
-          engine: { type: 'string', enum: ['dsh', 'hermes', 'stitch'], description: 'dsh = DeepSeek Harness (default; can code and use a workspace), hermes = Hermes Agent (if installed), stitch = Stitch’s fast built-in loop.' },
+          engine: { type: 'string', enum: ['dsh', 'hermes', 'codex', 'gemini', 'stitch'], description: 'dsh = DeepSeek Harness (default; can code and use a workspace), hermes = Hermes Agent (if installed), codex = the user’s own Codex (their ChatGPT plan’s limits), gemini = Gemini CLI (their Google account’s limits) — both once set up and signed in on the Agents page, stitch = Stitch’s fast built-in loop.' },
           tools: { type: 'array', items: { type: 'string', enum: [...APP_TOOL_GROUPS.map((g) => g.id), 'all', 'none'] }, description: 'Stitch tool areas (default all).' },
           workspace: { type: 'string', description: 'Default workspace name or id.' }
         },
@@ -122,7 +122,7 @@ export const tools: AppTool[] = [
       await loadCollection('workspaces')
       const groups = list(args.tools)
       const appTools: AgentDef['appTools'] = !groups.length || groups.includes('all') ? 'all' : groups.includes('none') ? 'none' : (groups.filter((g) => APP_TOOL_GROUPS.some((x) => x.id === g)) as AppToolGroup[])
-      const engine = (['dsh', 'hermes', 'stitch'].includes(str(args.engine)) ? str(args.engine) : 'dsh') as AgentEngine
+      const engine = (['dsh', 'hermes', 'codex', 'gemini', 'stitch'].includes(str(args.engine)) ? str(args.engine) : 'dsh') as AgentEngine
       const now = Date.now()
       const a: AgentDef = {
         id: nanoid(10),
@@ -168,7 +168,7 @@ export const tools: AppTool[] = [
           name: { type: 'string' },
           description: { type: 'string' },
           instructions: { type: 'string' },
-          engine: { type: 'string', enum: ['dsh', 'hermes', 'stitch'] },
+          engine: { type: 'string', enum: ['dsh', 'hermes', 'codex', 'gemini', 'stitch'] },
           tools: { type: 'array', items: { type: 'string', enum: [...APP_TOOL_GROUPS.map((g) => g.id), 'all', 'none'] } },
           workspace: { type: 'string', description: 'Default workspace name or id ("" = none).' },
           model: { type: 'string', description: 'Stitch engine: a text model "connectorId::model" or "" for the chat’s model.' },
@@ -203,7 +203,7 @@ export const tools: AppTool[] = [
       if (args.name !== undefined) patch.name = str(args.name).trim() || a.name
       if (args.description !== undefined) patch.description = str(args.description).trim()
       if (args.instructions !== undefined) patch.instructions = str(args.instructions).trim()
-      if (args.engine !== undefined && ['dsh', 'hermes', 'stitch'].includes(str(args.engine))) patch.engine = str(args.engine) as AgentEngine
+      if (args.engine !== undefined && ['dsh', 'hermes', 'codex', 'gemini', 'stitch'].includes(str(args.engine))) patch.engine = str(args.engine) as AgentEngine
       if (args.tools !== undefined) {
         const groups = list(args.tools)
         patch.appTools = !groups.length || groups.includes('all') ? 'all' : groups.includes('none') ? 'none' : (groups.filter((g) => APP_TOOL_GROUPS.some((x) => x.id === g)) as AppToolGroup[])
@@ -373,14 +373,16 @@ export const tools: AppTool[] = [
     spec: {
       name: 'agent_engine',
       group: 'agents',
-      description: 'The agent engines (harnesses): DeepSeek Harness (dsh, bundled) and Hermes Agent (if installed) — status, start, or stop (asks first: it ends their running turns). Switching them off for good is a setting (update_settings agents.*).',
-      parameters: { type: 'object', properties: { harness: { type: 'string', enum: ['dsh', 'hermes'] }, action: { type: 'string', enum: ['status', 'start', 'stop'] }, confirm: { type: 'boolean' } }, required: ['action'] }
+      description: 'The agent engines (harnesses): DeepSeek Harness (dsh, bundled), Hermes Agent (if installed), Codex (the user’s ChatGPT plan) and Gemini CLI (their Google account) — status (incl. what each still needs: an install, or the user’s sign-in), start, or stop (asks first: it ends their running turns). Setting up Codex / Gemini CLI and signing in to them are the user’s, on the Agents page (navigate there and tell them). Switching them off for good is a setting (update_settings agents.*).',
+      parameters: { type: 'object', properties: { harness: { type: 'string', enum: ['dsh', 'hermes', 'codex', 'gemini'] }, action: { type: 'string', enum: ['status', 'start', 'stop'] }, confirm: { type: 'boolean' } }, required: ['action'] }
     },
     ui: { running: 'Working on agent engines', done: 'Worked on agent engines', icon: Users, detail: 'action' },
     async run(args, ctx) {
       const action = str(args.action)
-      const h = (str(args.harness) || 'dsh') as 'dsh' | 'hermes'
-      const brief = (s: { name: string; available: boolean; running: boolean; version?: string; error?: string; disabled?: boolean }): Record<string, unknown> => ({ name: s.name, available: s.available, running: s.running, ...(s.version ? { version: s.version } : {}), ...(s.disabled ? { switched_off: true } : {}), ...(s.error ? { error: s.error } : {}) })
+      const h = (['dsh', 'hermes', 'codex', 'gemini'].includes(str(args.harness)) ? str(args.harness) : 'dsh') as HarnessId
+      const brief = (s: { name: string; available: boolean; running: boolean; version?: string; error?: string; disabled?: boolean; needs?: { what: string }; signIn?: unknown }): Record<string, unknown> => ({
+        ...(s.needs ? { needs: `${s.needs.what} (the user sets it up on the Agents page)` } : {}),
+        ...(s.signIn ? { sign_in: 'The user must sign in on the Agents page (it opens their browser).' } : {}), name: s.name, available: s.available, running: s.running, ...(s.version ? { version: s.version } : {}), ...(s.disabled ? { switched_off: true } : {}), ...(s.error ? { error: s.error } : {}) })
       if (action === 'status') return ok({ engines: (await invoke('agents:status')).harnesses.map(brief) })
       if (action === 'start') return ok(brief(await invoke('agents:start', h)))
       if (action === 'stop') {

@@ -11,9 +11,40 @@ import { addTrack, clipForAsset, clipEnd, newTimeline } from '@/features/studio/
 import { useCreateDraft } from '../create/draft'
 import { safeFileName, titleFromFile } from './song-utils'
 import { ensureWorkspaceId, fallbackWorkspaceId } from './workspaces'
+import { rememberWebSongs, useWebSongs } from '../player/store'
+import { noteDislike } from '../radio/taste'
 
 export async function patchSong(id: ID, patch: Partial<Song>): Promise<void> {
+  if (await keepWebSongs([id], patch)) return
   await db.patch('songs', id, { ...patch, updatedAt: Date.now() })
+}
+
+/**
+ * Free radio's songs the library doesn't keep yet become real songs (same id) — liking, disliking, a playlist or a
+ * download keeps them. True when one was kept with `patch` applied.
+ */
+export async function keepWebSongs(ids: ID[], patch: Partial<Song> = {}): Promise<boolean> {
+  const web = useWebSongs.getState().items
+  let kept = false
+  // Disliking one the library doesn't keep only teaches the radio (it's never played again).
+  if (ids.length === 1 && patch.disliked !== undefined && !patch.liked) {
+    const s = web[ids[0]]
+    if (s?.web && !db.get('songs', ids[0])) {
+      noteDislike(s.web, !patch.disliked)
+      rememberWebSongs([{ ...s, disliked: patch.disliked }])
+      return true
+    }
+  }
+  for (const id of ids) {
+    const s = web[id]
+    if (!s || db.get('songs', id) || s.live) continue
+    const now = Date.now()
+    // Kept radio finds live in the radio's workspace when there is one.
+    const radioSpace = db.all('musicSpaces').find((w) => w.radio)?.id
+    await db.put('songs', { ...s, ...(radioSpace ? { workspaceId: radioSpace } : {}), ...patch, createdAt: now, updatedAt: now })
+    kept = true
+  }
+  return kept && ids.length === 1
 }
 
 export const toggleLike = (s: Song): Promise<void> => patchSong(s.id, { liked: !s.liked, disliked: s.liked ? s.disliked : false })
@@ -84,6 +115,7 @@ export async function deleteWorkspace(id: ID): Promise<void> {
 }
 
 export async function createPlaylist(name: string, songIds: ID[] = []): Promise<Playlist> {
+  await keepWebSongs(songIds)
   const now = Date.now()
   const p = await db.put('playlists', { id: nanoid(10), name: name.trim() || 'New playlist', songIds, createdAt: now, updatedAt: now })
   if (songIds.length) toast.success(`Added to ${p.name}`)
@@ -91,6 +123,7 @@ export async function createPlaylist(name: string, songIds: ID[] = []): Promise<
 }
 
 export async function addToPlaylist(playlistId: ID, songIds: ID[]): Promise<void> {
+  await keepWebSongs(songIds)
   let added = 0
   const p = await db.update('playlists', playlistId, (cur) => {
     const fresh = songIds.filter((id) => !cur.songIds.includes(id))

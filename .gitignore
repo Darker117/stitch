@@ -11,3 +11,5 @@ resources/searxng/
 resources/searxng.build/
 resources/dsh/
 resources/dsh.build/
+resources/codex-acp/
+resources/codex-acp.build/

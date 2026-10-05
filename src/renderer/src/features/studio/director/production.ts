@@ -126,15 +126,24 @@ export function replan(p: Production): Production {
   const shots: Shot[] = []
   let prevPlanned = false
   for (const raw of p.shots) {
+    // The user's own footage is cut in as it is: its own length (unless one was set), nothing to render.
+    if (raw.footage && raw.clipAssetId) {
+      const a = db.get('assets', raw.clipAssetId)
+      const duration = raw.fixedDuration && raw.duration > 0 ? raw.duration : Math.round((a?.duration ?? raw.duration ?? 3) * 100) / 100
+      shots.push({ ...raw, model: undefined, lipSync: false, duration, timing: 'your footage', notes: undefined, status: 'done', jobs: undefined })
+      prevPlanned = true
+      continue
+    }
     const scene = sceneOf(p, raw.sceneId)
-    const refs = raw.people.some((x) => {
-      const c = x.characterId ? db.get('characters', x.characterId) : undefined
-      return !!c && characterRefs(c, 1).length > 0
-    })
+    const refs =
+      raw.people.some((x) => {
+        const c = x.characterId ? db.get('characters', x.characterId) : undefined
+        return !!c && characterRefs(c, 1).length > 0
+      }) || !!raw.imageRefs?.length
     const place = !!placeSheet(p, scene) || !!refOf(p, scene?.locationId)
     const lipSync = raw.lipSync ?? (!!p.lipSync && (raw.lines ?? []).some((l) => !l.thought))
     const shot: Shot = { ...raw, lipSync }
-    const model = pickModel(shot, { models, prefer: p.videoRecipeId, refs, place, prevClip: prevPlanned, refModelReady, canPaint })
+    const model = pickModel(shot, { models, prefer: p.videoRecipeId, refs, place, prevClip: prevPlanned, refModelReady, canPaint, refVideo: !!(raw.refVideo && db.get('assets', raw.refVideo)) })
     const recipe = recipes.find((r) => r.id === model?.recipeId)
     const timing = timeShot(shot, { kind: p.kind, beat, limits: recipe ? limitsOf(recipe) : undefined, modelName: recipe?.name })
     const lines: DialogueLine[] | undefined = shot.lines?.map((l, i) => ({ ...l, at: timing.lineAt[i] ?? l.at }))
@@ -142,7 +151,9 @@ export function replan(p: Production): Production {
     prevPlanned = true
   }
   const { starts } = layout(shots)
-  if (p.kind === 'music-video' && p.songId) shots.forEach((s, i) => (s.songFrom = starts[i]))
+  // On the frame grid the landing puts each clip on (24 fps, H3's rate), so a shot's span of the song — and the
+  // vocals its lips follow — start exactly where its clip does.
+  if (p.kind === 'music-video' && p.songId) shots.forEach((s, i) => (s.songFrom = Math.round(starts[i] * 24) / 24))
   const next: Production = { ...p, shots }
   const checks = checkShots(next, {
     voiced: (name, characterId) => {

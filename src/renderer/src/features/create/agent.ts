@@ -255,8 +255,26 @@ export interface RunOptions {
   maxSteps?: number
 }
 
-// Research turns (search → read → answer) and chained work (make → animate) need a few steps.
-const MAX_STEPS = 12
+// Spoken turns stay short. Typed turns can be long pieces of work (a production: sheets, scenes, a shot list, renders…),
+// and an agent built for long tasks (the Director) gets more room still. A turn that only repeats itself stops sooner.
+const VOICE_STEPS = 12
+const MAX_STEPS = 60
+const LONG_STEPS = 150
+
+/**
+ * A reply that says what the agent is about to do but calls no tool — small models often stop there. It isn't a
+ * question for the user, and it doesn't wait for them.
+ */
+const ANNOUNCES = /\b(i['’]m going to|i am going to|i['’]ll|i will|let me|next,? i|now i|i['’]m now|i am now|going to (?:create|make|add|start|render|set|plan|paint|build|generate|use|write|shoot)|proceeding|starting (?:on|with|now)|i['’]m (?:creating|making|adding|setting|starting|rendering|painting|building|generating|writing|shooting)|moving on to)\b/i
+const WAITS = /\b(let me know|wait(?:ing)? for (?:you|your)|once you|when you(?:['’]re| are)? ready|if you(?:['’]d)? like|would you like|do you want|shall i|should i|your (?:answer|reply|choice|call|go-ahead)|tell me|which (?:one|option)|up to you|(?:let|tell) you (?:know|when)|keep you posted|report back|post (?:progress|updates|notes)|in the background|(?:when|once) (?:it['’]s|they['’]re|it is|they are) (?:done|ready|finished|in))\b/i
+
+export function announcesWork(text: string): boolean {
+  const t = text.trim()
+  return !!t && !/\?\s*$/.test(t) && ANNOUNCES.test(t) && !WAITS.test(t)
+}
+
+const NUDGE =
+  '(Stitch) You said what you would do next but called no tool, so nothing happened. Do it now with your tools — don’t describe it again. If there is truly nothing to do, or you need the user, say so in one line (use ask_user for a question).'
 
 export interface ToolRunResult {
   result: string
@@ -339,12 +357,21 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
     return next
   }
 
-  // Wake the web search engine while the model thinks, so a first search doesn't wait for it to start.
-  if (webEnabled('chat') && !opts.voice) void invoke('web:start').catch(() => {})
+  // Wake the web search engine while the model thinks, so a first search doesn't wait for it to start — only when
+  // the message sounds like it needs the web (it's a Python process that stays up 15 minutes once started).
+  const asked = [...(latest()?.messages ?? [])].reverse().find((m) => m.role === 'user')?.content ?? ''
+  if (webEnabled('chat') && !opts.voice && /https?:\/\/|www\.|\b(search|google|look (it |this )?up|find out|web|online|internet|news|latest|today|tonight|this week|current(ly)?|right now|price|weather|score|release(d)?|who is|what is|when (is|did|was)|where is|wiki)\b/i.test(asked)) void invoke('web:start').catch(() => {})
 
   const done = (async () => {
     await ensureSkills()
-    for (let step = 0; step < (opts.maxSteps ?? MAX_STEPS) && !aborted; step++) {
+    const first = latest()
+    const limit = opts.maxSteps ?? (opts.voice ? VOICE_STEPS : chatAgent(first)?.focus?.includes('director') ? LONG_STEPS : MAX_STEPS)
+    // A step that only says what it will do gets a nudge (twice a turn at most); one that repeats the same calls
+    // three times in a row ends the turn.
+    let nudges = 0
+    let nudge: string | undefined
+    const recent: string[] = []
+    for (let step = 0; step < limit && !aborted; step++) {
       let chat = latest()
       if (!chat) return
       const llm = opts.llm ?? chat.llm ?? defaultLlm()
@@ -379,9 +406,10 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
       const history = chat.messages.filter((m) => m.id !== msgId && !(m.role === 'assistant' && !m.toolCalls?.length && !m.compaction && (!m.content || m.content.startsWith('⚠'))))
       const request = {
         system: systemPrompt(chat, { llm, voice: opts.voice, page: await currentPage() }),
-        messages: toLlmMessages(history, llm.model),
+        messages: [...toLlmMessages(history, llm.model), ...(nudge ? [{ role: 'user' as const, content: nudge }] : [])],
         tools: chatTools(chat, llm, !!opts.voice)
       }
+      nudge = undefined
       current = streamLlm(
         {
           connectorId: llm.connectorId,
@@ -444,7 +472,32 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
         )
       }))
       opts.onStepDone?.(text, { messageId: msgId, index: step, tools: calls.length })
-      if (!calls.length || aborted) return
+      if (aborted) return
+      if (!calls.length) {
+        // Said it would do something and stopped: carry on (typed chats; a spoken reply is the user's to answer).
+        if (!opts.voice && nudges < 2 && request.tools.length && announcesWork(text)) {
+          nudges++
+          nudge = NUDGE
+          continue
+        }
+        return
+      }
+      // (Waiting on renders and checking progress repeat by nature.)
+      const polls = calls.every((c) => /wait|status|progress|poll/.test(c.name) || /^(status|wait|get|list|check|progress)$/.test(String((c.args as Record<string, unknown>).action ?? '')))
+      const sig = calls.map((c) => `${c.name}:${JSON.stringify(c.args)}`).join('|')
+      recent.push(polls ? `poll:${step}` : sig)
+      if (!polls && recent.length >= 3 && recent.slice(-3).every((x) => x === sig)) {
+        // Every call still gets its answer, so the conversation stays valid for the next turn.
+        const why = 'Stopped: the same call three times in a row with the same result. Try something different or ask the user.'
+        await save((c) => ({
+          ...c,
+          messages: [
+            ...c.messages.map((m) => (m.id === msgId ? { ...m, toolCalls: m.toolCalls?.map((t) => ({ ...t, status: 'rejected' as const, result: why })) } : m)),
+            ...calls.map((call) => ({ id: nanoid(10), role: 'tool' as const, toolCallId: call.id, content: JSON.stringify({ ok: false, error: why }), createdAt: Date.now() }))
+          ]
+        }))
+        return
+      }
 
       for (const call of calls) {
         if (aborted) return

@@ -4,6 +4,7 @@
 import type { AgentsStatus, HarnessStatus } from '@shared/agents'
 import { emit, handle, onEmit } from '../../ipc'
 import { getSettings } from '../../settings'
+import { installEngine } from './engines'
 import { scratchDir } from './harness'
 import { mcpInfo, stopMcp } from './mcp'
 import { registerRelay } from './relay'
@@ -49,6 +50,27 @@ export function registerAgents(): void {
     changed()
     return h.status()
   })
+  // Codex / Gemini CLI: install what's missing (the user's click), and their own sign-in (the user signs in, in the
+  // browser it opens on this PC).
+  handle('agents:install', async (id) => {
+    if (id !== 'codex' && id !== 'gemini') return harness(id).status()
+    let last = 0
+    await installEngine(id, () => {
+      if (Date.now() - last < 200) return
+      last = Date.now()
+      changed()
+    })
+    changed()
+    return harness(id).status()
+  })
+  handle('agents:signIn', async (id, methodId) => {
+    const h = harness(id)
+    const done = h.authenticate(methodId).catch((err: unknown) => console.warn('[agents] sign-in', err instanceof Error ? err.message : err))
+    changed()
+    await done
+    changed()
+    return h.status()
+  })
   handle('agents:stop', (id) => {
     const h = harness(id)
     stopAllTurns(h)
@@ -79,8 +101,9 @@ export function registerAgents(): void {
     changed()
   })
 
-  // DeepSeek Harness starts with Stitch (unless switched off) so the first reply doesn't wait for it; a little after
-  // launch, to stay out of the way of the window coming up.
+  // DeepSeek Harness starts with Stitch (unless switched off) so the first reply doesn't wait for it — but well after
+  // launch (it's a second Node process loading thousands of modules), or sooner when a chat needs it (`agents:start`
+  // / the first message start it on demand).
   setTimeout(() => {
     const dsh = harness('dsh')
     if (!dsh.enabled || getSettings().agents?.dsh?.autoStart === false || !dsh.find()) return
@@ -90,7 +113,7 @@ export function registerAgents(): void {
         console.warn('[agents] DeepSeek Harness didn’t start:', err instanceof Error ? err.message : err)
         changed()
       })
-  }, 5000)
+  }, 45_000)
 
   // Long tasks Stitch closing (or a crash) cut off carry on once the window is up and the harness can start.
   setTimeout(() => {

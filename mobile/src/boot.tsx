@@ -8,6 +8,7 @@ import { Capacitor } from '@capacitor/core'
 import { Network } from '@capacitor/network'
 import { App, immersiveRoutes, shellRoutes } from '@/App'
 import { LogoMark } from '@/components/shell/logo'
+import { installIdle } from '@/lib/idle'
 import { Toaster } from '@/components/shell/toaster'
 import { Loader } from '@/components/ui/loader'
 import { TooltipProvider } from '@/components/ui/overlay'
@@ -187,6 +188,7 @@ export async function boot(): Promise<void> {
   installSystem()
   installVoiceRelay()
   installAudioOutput()
+  installIdle()
   installDevice()
   installStudioSync()
   installBackButton()

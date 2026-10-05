@@ -87,11 +87,13 @@ function JoinedGlow({ box, tray, active }: { box: RefObject<HTMLDivElement | nul
   return (
     <span
       aria-hidden
+      data-idle-pause
       className="pointer-events-none absolute -inset-px z-10 transition-opacity duration-500 ease-out"
       style={{
         opacity: active && mask ? 1 : 0,
         background: 'conic-gradient(from var(--angle), transparent 0deg, var(--accent-2) 70deg, var(--accent) 140deg, transparent 220deg)',
-        animation: 'spin-angle 5s linear infinite',
+        // Only while it shows: an invisible spinning gradient still repaints every frame.
+        animation: active && mask ? 'spin-angle 5s linear infinite' : 'none',
         WebkitMaskImage: mask,
         maskImage: mask,
         WebkitMaskSize: '100% 100%',
@@ -304,8 +306,10 @@ export const Composer = forwardRef<
     agentName?: string
     /** The tray under the box: project / workspace, files, plugins (the composer supplies Files). */
     tray?: Omit<TrayProps, 'onFiles' | 'fileCount'>
+    /** Anything else in that strip under the box instead of the tray (the Director window: its model and effort). */
+    footer?: React.ReactNode
   }
->(function Composer({ onSend, running, onStop, askFirst, onAskFirst, projectId, onProject, placeholder = 'Ask anything, or describe what to create…', autoFocus, className, docked, slim, onVoice, approvals, onApprovals, agentName = 'the agent', tray }, ref) {
+>(function Composer({ onSend, running, onStop, askFirst, onAskFirst, projectId, onProject, placeholder = 'Ask anything, or describe what to create…', autoFocus, className, docked, slim, onVoice, approvals, onApprovals, agentName = 'the agent', tray, footer }, ref) {
   const [text, setText] = useState('')
   const [attachments, setAttachments] = useState<ID[]>([])
   const [files, setFiles] = useState<FileRef[]>([])
@@ -322,6 +326,8 @@ export const Composer = forwardRef<
   const projects = useCollection('projects')
   const project = projects.find((p) => p.id === projectId)
   const recorder = useRecorder((a) => setAttachments((x) => [...x, a.id]))
+  // The strip under the box: the chat's tray, or a caller's own footer.
+  const strip = !!tray || !!footer
 
   /** Any files: media join the attachments (the library), the rest go with the message as paths / text. */
   const pickFiles = async (): Promise<void> => {
@@ -457,11 +463,11 @@ export const Composer = forwardRef<
             if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setWithin(false)
           }}
         >
-          {tray && <JoinedGlow box={boxRef} tray={trayRef} active={focused || within} />}
+          {strip && <JoinedGlow box={boxRef} tray={trayRef} active={focused || within} />}
           <div
             ref={boxRef}
             data-active={focused || undefined}
-            className={cn('glass hairline relative z-[1] rounded-[18px] transition-[box-shadow] duration-500', !tray && 'glow-border', (focused || (tray && within)) && 'shadow-[0_18px_60px_-20px_color-mix(in_oklab,var(--accent)_45%,transparent)]')}
+            className={cn('glass hairline relative z-[1] rounded-[18px] transition-[box-shadow] duration-500', !strip && 'glow-border', (focused || (strip && within)) && 'shadow-[0_18px_60px_-20px_color-mix(in_oklab,var(--accent)_45%,transparent)]')}
           >
             <AnimatePresence initial={false}>
               {files.length > 0 && (
@@ -609,9 +615,9 @@ export const Composer = forwardRef<
               </div>
             )}
           </div>
-          {tray && (
+          {strip && (
             <div ref={trayRef} className="milled relative z-0 mx-3 -mt-px rounded-b-[14px] border-t-0 max-md:mx-2">
-              <ComposerTray {...tray} onFiles={() => void pickFiles()} fileCount={files.length} />
+              {tray ? <ComposerTray {...tray} onFiles={() => void pickFiles()} fileCount={files.length} /> : footer}
             </div>
           )}
         </div>

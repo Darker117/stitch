@@ -11,7 +11,9 @@ import { networkInterfaces } from 'node:os'
 export const DISCOVERY_PORT = 47848
 /** Dev runs (STITCH_DISCOVERY_OFF=1): no UDP at all, so test profiles never meet real PCs on the LAN (link by address). */
 const OFF = !app.isPackaged && process.env.STITCH_DISCOVERY_OFF === '1'
+/** Every 4 s while someone looks (Settings → Computers open, a linked PC missing), else every 30 s. */
 const FIND_EVERY = 4000
+const FIND_IDLE = 30_000
 const FORGET_AFTER = 15_000
 
 export interface Announce {
@@ -106,8 +108,18 @@ export class Finder {
 
   constructor(
     private readonly selfId: () => string,
-    private readonly onChange: () => void
+    private readonly onChange: () => void,
+    /** Look often right now. */
+    private readonly eager: () => boolean = () => true
   ) {}
+
+  private schedule(): void {
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = setTimeout(() => {
+      this.find()
+      this.schedule()
+    }, this.eager() ? FIND_EVERY : FIND_IDLE)
+  }
 
   start(): void {
     if (this.sock || OFF) return
@@ -123,11 +135,11 @@ export class Finder {
       this.find()
     })
     this.sock = sock
-    this.timer = setInterval(() => this.find(), FIND_EVERY)
+    this.schedule()
   }
 
   stop(): void {
-    if (this.timer) clearInterval(this.timer)
+    if (this.timer) clearTimeout(this.timer)
     this.timer = null
     try {
       this.sock?.close()
@@ -154,7 +166,7 @@ export class Finder {
     // Forget PCs that stopped answering.
     let changed = false
     for (const [id, s] of this.seen) {
-      if (Date.now() - s.at > FORGET_AFTER) {
+      if (Date.now() - s.at > (this.eager() ? FORGET_AFTER : FIND_IDLE * 3)) {
         this.seen.delete(id)
         changed = true
       }

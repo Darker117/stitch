@@ -333,7 +333,8 @@ export async function launchDsh(): Promise<DshLaunch | null> {
   return {
     command: runtime.command,
     args: [found.bin, '--profile', 'acp', '--patch', patch],
-    env: { ...runtime.env, ...(user?.keys ?? {}), DSH_HOME: home, DSH_TELEMETRY_DISABLED: '1', STITCH_AGENTS_KEY: token },
+    // NODE_COMPILE_CACHE: Node keeps the compiled modules, so the next start doesn't compile them all again.
+    env: { ...runtime.env, ...(user?.keys ?? {}), DSH_HOME: home, DSH_TELEMETRY_DISABLED: '1', STITCH_AGENTS_KEY: token, NODE_COMPILE_CACHE: join(home, 'compile-cache') },
     cwd,
     path: found.bin,
     version: found.version,

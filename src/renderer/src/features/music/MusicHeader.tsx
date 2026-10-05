@@ -1,9 +1,9 @@
-// The music studio's header: the Video | Music switch and Create · Library · Projects · DAW (the DAW opens on the
+// The music studio's header: the Video | Music switch and Create · Library · Radio · Projects · DAW (the DAW opens on the
 // project last open there), the current view's pill travelling like a drop between the tabs. Shared by the music
 // studio's pages and the DAW, so the DAW tab sits in the same frame as its siblings.
 import { useRef, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
-import { ChevronLeft, Library, Piano, SlidersHorizontal, Sparkles } from 'lucide-react'
+import { ChevronLeft, Library, Piano, Radio, SlidersHorizontal, Sparkles } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { LiquidPill, useLiquidEdges } from '@/components/ui/liquid'
 import { useCompact } from '@/lib/platform'
@@ -11,11 +11,12 @@ import { IconButton } from '@/components/ui/button'
 import { lastDawProject } from './daw/open'
 import { StudioSwitch } from './StudioSwitch'
 
-export type MusicView = 'create' | 'library' | 'projects' | 'song' | 'daw'
+export type MusicView = 'create' | 'library' | 'projects' | 'song' | 'daw' | 'radio'
 
 const NAV: { view: MusicView; label: string; to: string; icon: React.ReactNode; hint?: string }[] = [
   { view: 'create', label: 'Create', to: '/studio/music', icon: <Sparkles /> },
   { view: 'library', label: 'Library', to: '/studio/music/library/songs', icon: <Library /> },
+  { view: 'radio', label: 'Radio', to: '/studio/music/radio', icon: <Radio /> },
   { view: 'projects', label: 'Projects', to: '/studio/music/projects', icon: <SlidersHorizontal /> },
   // The DAW is its own route: this opens it on the project it last had open.
   { view: 'daw', label: 'DAW', to: '', icon: <Piano />, hint: 'Open the DAW on your last project' }

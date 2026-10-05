@@ -1,6 +1,6 @@
 // "Update ready" card: slides in once an update has downloaded and asks before
 // restarting. "Later" installs it on the next quit instead.
-import { useEffect, useMemo } from 'react'
+import { useEffect } from 'react'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
 import { ArrowUpRight, RotateCw } from 'lucide-react'
@@ -16,13 +16,13 @@ export function UpdatePrompt({ left = 16 }: { left?: number }): React.JSX.Elemen
   const init = useUpdate((s) => s.init)
   const install = useUpdate((s) => s.install)
   const defer = useUpdate((s) => s.defer)
-  const jobs = useGen((s) => s.jobs)
+  // A number, so progress ticks don't re-render the prompt.
+  const busy = useGen((s) => Object.values(s.jobs).filter((j) => j.status === 'queued' || j.status === 'running').length)
   const navigate = useNavigate()
   useEffect(() => {
     void init()
   }, [init])
 
-  const busy = useMemo(() => Object.values(jobs).filter((j) => j.status === 'queued' || j.status === 'running').length, [jobs])
   const open = state?.status === 'downloaded' && !state.deferred
 
   return (

@@ -1189,8 +1189,8 @@ export function registerLlama(): void {
 
   setInterval(() => void idleTick(), 30_000).unref()
   startLlamaAutoUpdate()
-  // Every local GGUF becomes a model in the pickers (after startup settles).
-  setTimeout(() => syncConnector(), 2500)
+  // Every local GGUF becomes a model in the pickers (after startup settles: it walks the model folders).
+  setTimeout(() => syncConnector(), 10_000)
 
   const cfg = getSettings().llama
   if (cfg.autoStart && cfg.model) {

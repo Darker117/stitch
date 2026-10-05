@@ -70,6 +70,8 @@ check('caps read from params', fast.firstFrame && fast.lipSync && fast.refs === 
 const ctx = { models: [fast, ref], refs: true, place: true, prevClip: true, refModelReady: true, canPaint: true }
 check('characters + place → keyframe on the first-frame model', c.pickModel(shot('m'), ctx)?.path === 'keyframe' && c.pickModel(shot('m'), ctx)?.recipeId === 'h3-fast')
 check('an orbit around them → references', c.pickModel(shot('m', { camera: cam('ms', 'orbit-right') }), ctx)?.path === 'reference')
+check('lip sync with characters → references (keyframe first)', c.pickModel(shot('m', { lipSync: true }), ctx)?.path === 'reference')
+check('lip sync without ref2va → keyframe', c.pickModel(shot('m', { lipSync: true }), { ...ctx, refModelReady: false })?.path === 'keyframe')
 check('continue → carry on from the last frame', c.pickModel(shot('m', { continuity: 'continue' }), ctx)?.path === 'continue')
 check('a locked pick wins', c.pickModel(shot('m', { model: { recipeId: 'h3-reference', path: 'reference', reason: 'x', locked: true } }), ctx)?.recipeId === 'h3-reference')
 check('nothing installed → none', c.pickModel(shot('m'), { ...ctx, models: [] }) === undefined)

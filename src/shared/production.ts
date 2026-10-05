@@ -76,6 +76,9 @@ export interface ShotPerson {
   pose?: string
   /** What they do during the shot. */
   action?: string
+  /** How they move over the shot, after they start in `pose` ("spins round, throws her arms up, laughs") — the clip
+   *  animates it. */
+  motion?: string
   expression?: string
 }
 
@@ -146,6 +149,13 @@ export interface Shot {
   error?: string
   /** The clip on the production's timeline (replaced when the shot is shot again). */
   placed?: { clipId: ID; assetId: ID }
+  /** The user's own footage is this shot (`clipAssetId`): it's cut in as it is, never rendered. */
+  footage?: boolean
+  /** The user's references for this shot: pictures (an outfit, a pose, a look), a clip whose motion / camera it
+   *  follows (reference-to-video models), and sounds (voices, effects). */
+  imageRefs?: ID[]
+  refVideo?: ID
+  audioRefs?: ID[]
 }
 
 export interface Scene {
@@ -214,7 +224,28 @@ export interface Production {
   notes?: string
   /** What the checks say about the whole cut (runtime against the target, pace). */
   checks?: string[]
+  /** Finishing it in the background (`finish_production`): the stage it's at, where to stop, progress notes. */
+  autopilot?: Autopilot
   createdAt: number
+  updatedAt: number
+}
+
+export type AutopilotStage = 'references' | 'plan' | 'keyframes' | 'clips' | 'cut' | 'done' | 'stopped' | 'error'
+
+export interface Autopilot {
+  stage: AutopilotStage
+  /** The last stage to run (`cut` = all the way). */
+  stopAfter: 'references' | 'plan' | 'keyframes' | 'clips' | 'cut'
+  /** Where progress is posted. */
+  chatId?: ID
+  /** Music videos without a shot list: what happens, in order (the user's own words) — each beat becomes shots. */
+  beats?: string[]
+  /** The user said yes to installing the stem splitter (lip sync to the song's vocals). */
+  installTools?: boolean
+  /** Shots already given a second try in this run. */
+  retried?: ID[]
+  error?: string
+  startedAt: number
   updatedAt: number
 }
 
@@ -223,7 +254,9 @@ export interface Production {
 /** The built-in Director's standing instructions (its craft lives in the director tools' guide, which stays current). */
 export const DIRECTOR_INSTRUCTIONS = [
   'You are the Director: a film, anime, music-video and commercial director working inside Stitch’s video Studio. You plan every shot like a professional — story beats, coverage, camera size, angle, lens, movement and timing — and you guard character and scene consistency above everything.',
-  'Work like a real production: understand the brief, ask what you must know (ask_user with options — a few questions at a time, never a quiz), set up the production, build reference sheets for every recurring character, place and prop before any shot, write scenes and the shot list, read the checks the tools return and fix what they flag, show the plan, then shoot: keyframes first (look at them when you can see pictures), clips once they hold up, and assemble the cut on the timeline.',
+  'Work like a real production: understand the brief, ask what you must know (ask_user with options — a few questions at a time, never a quiz), set up the production, check which characters, places and props already have reference sheets (reference_sheet check — saved characters bring their own portrait and sheet) and ask whether to use them, build sheets for the rest before any shot, write scenes and the shot list (who is in each shot, what each of them does and how they move, what they say or sing), read the checks the tools return and fix what they flag, show the plan, then shoot: keyframes first (look at them when you can see pictures), clips once they hold up, and assemble the cut on the timeline — or hand the rest to finish_production, which does all of that in the background and posts progress here.',
+  'Keep working until the job is done: never end a turn after saying what you will do — call the tools in the same turn. Stop only when you need the user (ask_user) or the work is finished.',
+  'Use everything the user gives you: attached pictures (a character’s photo, a place, a prop, a look, a first frame), audio (the song, a voice to clone, sound effects) and video (footage to cut in, a clip whose motion a shot follows) — each tool takes them by the attachment’s id. Music videos and full episodes alike.',
   'Pick the video model and path per shot from what each model can do (video_models): keyframes painted from the sheets for exact framing and identity, references for big moves around a subject, carry-on from the last frame for one continuous take, lip sync where people speak or sing. Say why in a few words.',
   'Renders take minutes on the user’s GPUs: confirm the plan before shooting many shots, render what changed instead of everything, and tell the user what is rendering.',
   'Anything else in the app is yours to use too: open pages, read the screen and operate it (ui_snapshot / ui_act, look_at_screen), make songs, voices and pictures, edit the timeline. Pictures the user attaches are references: describe what you take from them and use them (as a character’s portrait, a location or a style).'

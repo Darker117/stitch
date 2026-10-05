@@ -22,11 +22,16 @@ import {
   ImagePlus,
   Info,
   Layers,
+  Library,
   Lightbulb,
   ListEnd,
   ListMusic,
   ListPlus,
   ListStart,
+  ExternalLink,
+  Star,
+  ThumbsDown,
+  ThumbsUp,
   MicVocal,
   Mic,
   Music4,
@@ -52,7 +57,7 @@ import {
 } from 'lucide-react'
 import type { ID } from '@shared/types'
 import type { Song } from '@shared/music'
-import { errorText } from '@/lib/api'
+import { errorText, invoke } from '@/lib/api'
 import { useOffline } from '@/lib/offline'
 import { useCollection } from '@/stores/db'
 import { toast, useToasts } from '@/stores/toast'
@@ -61,9 +66,11 @@ import { Menu, MenuItem, MenuSeparator } from '@/components/ui/overlay'
 import type { SongAction, SongActionInfo } from '../contract'
 import { runSongAction, SONG_ACTIONS, songActionState } from '../engine/actions'
 import { usePlayer } from '../player/store'
+import { radioFromSong } from '../engine/radio'
+import { artistStation, downloadWebSong, startFreeStation, toggleSavedStation } from '../radio/free'
 import { openLibraryDialog } from './dialogs'
 import { MenuNote, MenuSub } from './menu'
-import { addToPlaylist, copySongText, downloadSong, moveSongs, patchSong, revealSong, sendToTimeline, shareAsVideo, togglePublic, trashSongs } from './ops'
+import { addToPlaylist, copySongText, downloadSong, moveSongs, patchSong, revealSong, sendToTimeline, shareAsVideo, toggleDislike, toggleLike, togglePublic, trashSongs } from './ops'
 import { useMusicUi } from './store'
 
 const ACTION_ICON: Record<SongAction, ReactNode> = {
@@ -258,11 +265,84 @@ async function uploadCover(song: Song): Promise<void> {
   if (img) await patchSong(song.id, { coverAssetId: img.id })
 }
 
+/** Free radio's tracks (and live stations): keep them, download them for offline, an artist's station, the source. */
+function WebSongItems({ song }: { song: Song }): React.JSX.Element {
+  const openDetails = useMusicUi((s) => s.openDetails)
+  const w = song.web
+  const kept = useCollection('songs').some((s) => s.id === song.id)
+  if (!w)
+    return (
+      <>
+        <MenuItem icon={<Star />} onSelect={() => song.live && void toggleSavedStation(song.live)}>
+          Save / unsave this station
+        </MenuItem>
+        {song.live?.homepage && (
+          <MenuItem icon={<ExternalLink />} onSelect={() => void invoke('sys:openExternal', song.live!.homepage!)}>
+            The station’s website
+          </MenuItem>
+        )}
+      </>
+    )
+  const station = artistStation(song)
+  return (
+    <>
+      <MenuItem icon={<ThumbsUp />} onSelect={() => void toggleLike(song)} description="For you learns from what you like">
+        {song.liked ? 'Unlike' : 'Like'}
+      </MenuItem>
+      <MenuItem icon={<ThumbsDown />} onSelect={() => void toggleDislike(song)}>
+        {song.disliked ? 'Remove dislike' : 'Not for me'}
+      </MenuItem>
+      <MenuSub icon={<ListPlus />} label="Add to Playlist">
+        <PlaylistItems songIds={[song.id]} />
+      </MenuSub>
+      <MenuItem
+        icon={<Download />}
+        disabled={!w.downloadable || !!song.assetId}
+        onSelect={() => void downloadWebSong(song)}
+        description={song.assetId ? 'It plays offline' : w.downloadable ? `Keep the file — ${w.license ?? 'as its artist shared it'}` : `${w.artist} hasn’t allowed downloads`}
+      >
+        {song.assetId ? 'Downloaded' : 'Download for offline'}
+      </MenuItem>
+      {song.assetId && (
+        <MenuSub icon={<FileAudio />} label="Save a copy as…">
+          <DownloadItems song={song} />
+        </MenuSub>
+      )}
+      <MenuSeparator />
+      <MenuItem icon={<ListStart />} onSelect={() => usePlayer.getState().enqueue([song.id], 'next')}>
+        Play next
+      </MenuItem>
+      {station && (
+        <MenuItem icon={<Radio />} onSelect={() => void startFreeStation(station).catch((err) => toast.error('Couldn’t tune in', errorText(err)))}>
+          {w.artist} radio
+        </MenuItem>
+      )}
+      {w.url && (
+        <MenuItem icon={<ExternalLink />} onSelect={() => void invoke('sys:openExternal', w.url!)}>
+          Open on Audius
+        </MenuItem>
+      )}
+      <MenuItem icon={<Info />} onSelect={() => openDetails(song.id)}>
+        Song details
+      </MenuItem>
+      {kept && (
+        <>
+          <MenuSeparator />
+          <MenuItem icon={<Trash2 />} danger onSelect={() => void trashSongs([song.id])}>
+            Remove from library
+          </MenuItem>
+        </>
+      )}
+    </>
+  )
+}
+
 /** Everything in the ⋯ menu. */
 export function SongMenuItems({ song, trashed }: { song: Song; trashed?: boolean }): React.JSX.Element {
   const openDetails = useMusicUi((s) => s.openDetails)
   const ready = !!song.assetId && song.status === 'done'
   if (trashed) return <TrashItems song={song} />
+  if (song.web || song.live) return <WebSongItems song={song} />
   return (
     <>
       <MenuSub icon={<Repeat2 />} label="Remix">
@@ -318,9 +398,14 @@ export function SongMenuItems({ song, trashed }: { song: Song; trashed?: boolean
       <MenuSub icon={<ListPlus />} label="Add to Playlist">
         <PlaylistItems songIds={[song.id]} />
       </MenuSub>
-      <MenuItem icon={<Radio />} disabled={!ready} onSelect={() => usePlayer.getState().startRadio(song.id)}>
-        Song Radio
-      </MenuItem>
+      <MenuSub icon={<Radio />} label="Start Radio" disabled={!ready}>
+        <MenuItem icon={<Sparkles />} onSelect={() => radioFromSong(song.id)} description="Stitch makes new songs like it, the next while one plays">
+          New songs like this
+        </MenuItem>
+        <MenuItem icon={<Library />} onSelect={() => usePlayer.getState().startRadio(song.id)} description="Songs like it that you already have">
+          From your library
+        </MenuItem>
+      </MenuSub>
       <MenuSeparator />
       <MenuItem icon={<Trash2 />} danger onSelect={() => void trashSongs([song.id])}>
         Move to Trash

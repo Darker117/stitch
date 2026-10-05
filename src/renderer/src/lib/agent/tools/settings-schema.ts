@@ -37,9 +37,10 @@ export const SCHEMA: Record<string, Field> = {
   }),
   defaultLlm: O('Default text model for chat, stories and prompt writing: { connectorId, model } (see list_text_models; set_chat_model with target "default" does this).', { connectorId: S(), model: S() }, { opt: true }),
   defaultVoice: O('Default voice provider: { connectorId } of a voice connector (unset = Stitch Voice, local).', { connectorId: S() }, { opt: true }),
-  theme: O('Look: background { type gradient|image|video|web|scene|none, dim 0–1, blur px, audio }, accentMode auto (from the background) | manual, accent / accent2 / tint (#rrggbb), glass 0.2–0.95 panel opacity (-1 auto), glassBlur px (-1 auto), buttonOpacity 0.2–1 (1 = solid buttons; lower makes buttons and controls see-through). set_theme is easier.', {
+  theme: O('Look: background { type gradient|image|video|web|scene|none|desktop (see-through: Windows 11 frosts the desktop behind Stitch; material acrylic|mica), dim 0–1, blur px, audio }, accentMode auto (from the background) | manual, accent / accent2 / tint (#rrggbb), glass 0.2–0.95 panel opacity (-1 auto), glassBlur px (-1 auto), buttonOpacity 0.2–1 (1 = solid buttons; lower makes buttons and controls see-through). set_theme is easier.', {
     background: O('The app background.', {
-      type: E(['gradient', 'image', 'video', 'web', 'scene', 'none']),
+      type: E(['gradient', 'image', 'video', 'web', 'scene', 'none', 'desktop']),
+      material: { ...E(['acrylic', 'mica']), opt: true },
       path: { t: 'path', opt: true },
       wallpaperId: { t: 'string', opt: true },
       preview: { t: 'string', opt: true },
@@ -57,10 +58,12 @@ export const SCHEMA: Record<string, Field> = {
     buttonOpacity: N(0.2, 1, '1 = solid, lower = see-through buttons')
   }),
   agents: O(
-    'Agent engines (Settings → Agents): dsh = DeepSeek Harness { enabled (off: it never runs; agents use Stitch’s own engine), autoStart (start it with Stitch) }, hermes = Hermes Agent { enabled }, workspace (the workspace id new chats work in; "" = none — the workspace tool’s set_default does this), resume (default on: agent tasks Stitch’s quitting interrupted carry on when it starts again), subagents.maxParallel (subagents at once; 0 = auto by memory), autoCompact (compact chats when the context is this full, 0–1; default 1 = when it’s full — the next reply wouldn’t fit; 0 = never).',
+    'Agent engines (Settings → Agents): dsh = DeepSeek Harness { enabled (off: it never runs; agents use Stitch’s own engine), autoStart (start it with Stitch) }, hermes = Hermes Agent { enabled }, codex = Codex (the user’s ChatGPT plan) { enabled }, gemini = Gemini CLI (their Google account) { enabled }, workspace (the workspace id new chats work in; "" = none — the workspace tool’s set_default does this), resume (default on: agent tasks Stitch’s quitting interrupted carry on when it starts again), subagents.maxParallel (subagents at once; 0 = auto by memory), autoCompact (compact chats when the context is this full, 0–1; default 1 = when it’s full — the next reply wouldn’t fit; 0 = never).',
     {
       dsh: O('DeepSeek Harness.', { enabled: B, autoStart: B }),
       hermes: O('Hermes Agent.', { enabled: B }),
+      codex: O('Codex.', { enabled: B }),
+      gemini: O('Gemini CLI.', { enabled: B }),
       workspace: { t: 'string', opt: true },
       resume: B,
       subagents: O('Subagents (spawn_subagents).', { maxParallel: N(0, 8, '0 = auto: as many as memory and the model’s parallel slots allow') }),
@@ -76,6 +79,7 @@ export const SCHEMA: Record<string, Field> = {
     'Image models per kind of picture (Settings → Images): chat (what chats / agents make when they name no model), edits (the app’s image editor — Qwen Image Edit unless set), portraits, sheets (character sheets), locations (location sheets), director (the video Studio Director’s keyframes and reference sheets, unless a production picks its own), covers (story covers), artwork (song artwork), avatar. Each is { recipeId (an image model id from list_image_models; "" = Automatic), params { model (checkpoint file), loras [{ name, strength }], sampler, scheduler, steps, cfg, seed, quality, width, height, hires, hiresScale, hiresUpscaler, hiresDenoise, hiresSteps, refine… — recipe_params lists a model’s keys; null clears one } }.',
     Object.fromEntries(['chat', 'edits', 'portraits', 'sheets', 'locations', 'director', 'covers', 'artwork', 'avatar'].map((k) => [k, O('Model + settings.', { recipeId: { t: 'string', opt: true }, params: { t: 'object', values: { t: 'any' }, opt: true } })]))
   ),
+  radio: O('Free radio (music studio → Radio): downloadDir = the folder downloaded tracks are saved in (an absolute path on this PC; empty = the library folder).', { downloadDir: { t: 'string', opt: true } }),
   automation: O(
     'Create-with-AI flows (models placed automatically): text / images / voice hardware ("auto", "cpu", or a device key such as "local:0" = GPU 0 of this PC), makeRoom (unload idle models when memory is short), unloadUserModels (also unload LM Studio / Ollama models without asking), preferLoaded, showPlan (show the plan and wait), music (plan music generation too).',
     { text: S(), images: S(), voice: S(), makeRoom: B, unloadUserModels: B, preferLoaded: B, showPlan: B, music: B }

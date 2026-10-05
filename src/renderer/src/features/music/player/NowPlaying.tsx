@@ -10,13 +10,12 @@ import { Pause, Play, SkipBack, SkipForward } from 'lucide-react'
 import type { Song } from '@shared/music'
 import { cn } from '@/lib/utils'
 import { spring } from '@/lib/motion'
-import { useDoc } from '@/stores/db'
 import { EqBars } from '@/components/audio'
 import { CARD_H, CardStack, marqueeWords, StackCardBody, StackLink, WordMarquee, type StackCard } from '@/components/shell/card-stack'
 import { POPOUT_GAP, usePopouts } from '@/components/shell/popouts'
 import { SongArt } from '../library/Cover'
 import { clock } from '../library/song-utils'
-import { currentDuration, currentTime, useCurrentSongId, usePlayer, usePlayheadFrame } from './store'
+import { currentDuration, currentTime, useCurrentSongId, usePlayer, usePlayheadFrame, useSong } from './store'
 
 /** Shown once something played this session; Close hides it until the next play. */
 const useNowPlayingView = create<{ shown: boolean }>(() => ({ shown: false }))
@@ -114,7 +113,7 @@ function Controls(): React.JSX.Element {
 }
 
 function UpNext({ id }: { id: string }): React.JSX.Element | null {
-  const song = useDoc('songs', id)
+  const song = useSong(id)
   if (!song) return null
   return <StackCardBody thumb={<Thumb song={song} />} caption="Up next" title={song.title || 'Untitled'} right={<SkipForward className="size-3.5 shrink-0 text-fg-3" />} />
 }
@@ -124,7 +123,7 @@ export function NowPlayingPopout({ phone }: { phone?: boolean }): React.JSX.Elem
   const navigate = useNavigate()
   const shown = useNowPlayingView((s) => s.shown)
   const id = useCurrentSongId()
-  const song = useDoc('songs', id)
+  const song = useSong(id)
   const playing = usePlayer((s) => s.playing)
   const next = usePlayer((s) => s.queue[s.index + 1])
   const upcoming = usePlayer((s) => Math.max(0, s.queue.length - s.index - 1))

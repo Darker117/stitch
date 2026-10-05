@@ -19,8 +19,10 @@ export interface WorkspaceView {
   songsIn(all: Song[], id: ID | undefined): Song[]
 }
 
-const newest = (list: MusicWorkspace[]): MusicWorkspace | undefined => [...list].sort((a, b) => b.updatedAt - a.updatedAt)[0]
-const oldest = (list: MusicWorkspace[]): MusicWorkspace | undefined => [...list].sort((a, b) => a.createdAt - b.createdAt)[0]
+/** Your own workspaces first: the radio's only when there's nothing else. */
+const own = (list: MusicWorkspace[]): MusicWorkspace[] => (list.some((w) => !w.radio) ? list.filter((w) => !w.radio) : list)
+const newest = (list: MusicWorkspace[]): MusicWorkspace | undefined => [...own(list)].sort((a, b) => b.updatedAt - a.updatedAt)[0]
+const oldest = (list: MusicWorkspace[]): MusicWorkspace | undefined => [...own(list)].sort((a, b) => a.createdAt - b.createdAt)[0]
 
 export function selectWorkspace(id: ID): void {
   useCreateDraft.getState().set({ workspaceId: id })

@@ -201,8 +201,10 @@ export async function editAudio(req: MusicEditRequest, meta: MusicEditMeta = {})
         : 'anull'
       await ffmpeg(ff, [...inputs, '-map', '0:a:0', '-af', af, '-ar', String(first.info.sampleRate), ...OUT_ARGS, path])
     } else {
-      const graph = await editGraph(req, srcs)
-      await ffmpeg(ff, [...inputs, '-filter_complex', graph, '-map', '[out]', ...OUT_ARGS, path])
+      // Even frames out: a trim that starts on some frame boundaries (a crop at exactly 30 s, ffmpeg 9) hands the FLAC
+      // encoder an empty first frame and it gives up (EINVAL, nothing written). Re-batching drops it, sample-exact.
+      const graph = `${await editGraph(req, srcs)};[out]asetnsamples=n=4096:p=0[even]`
+      await ffmpeg(ff, [...inputs, '-filter_complex', graph, '-map', '[even]', ...OUT_ARGS, path])
     }
     return await registerAsset(id, path, 'audio', {
       name,

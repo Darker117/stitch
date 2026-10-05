@@ -3,7 +3,7 @@
 // where it works (default workspace).
 import { useEffect, useState } from 'react'
 import { motion } from 'motion/react'
-import { AlertTriangle, Check, Cpu, Play, ShieldAlert, ShieldCheck, ShieldQuestion, Sparkles, TerminalSquare } from 'lucide-react'
+import { AlertTriangle, Braces, Check, Cpu, Gem, Play, ShieldAlert, ShieldCheck, ShieldQuestion, Sparkles, TerminalSquare } from 'lucide-react'
 import { nanoid } from 'nanoid'
 import type { AgentDef, AgentEngine, AppToolGroup, HarnessId } from '@shared/agents'
 import { APP_TOOL_GROUPS } from '@shared/agents'
@@ -30,6 +30,8 @@ export function blankAgent(engine: AgentEngine = 'dsh'): AgentDef {
 const ENGINES: { id: AgentEngine; title: string; body: string; icon: React.ReactNode }[] = [
   { id: 'dsh', title: 'DeepSeek Harness', body: 'Bundled. Its own shell, file and web tools plus Stitch’s.', icon: <TerminalSquare /> },
   { id: 'hermes', title: 'Hermes Agent', body: 'Optional. Your Hermes setup, skills and memory.', icon: <Cpu /> },
+  { id: 'codex', title: 'Codex', body: 'Your ChatGPT plan’s limits, through your own Codex. Its tools plus Stitch’s.', icon: <Braces /> },
+  { id: 'gemini', title: 'Gemini CLI', body: 'Your Google account’s Gemini limits. Its tools plus Stitch’s.', icon: <Gem /> },
   { id: 'stitch', title: 'Stitch', body: 'Stitch’s own fast loop on one of your text models.', icon: <Sparkles /> }
 ]
 
@@ -75,7 +77,7 @@ function EngineCards({ value, onChange }: { value: AgentEngine; onChange: (e: Ag
     <div role="radiogroup" className="grid grid-cols-3 gap-2 max-md:grid-cols-1">
       {ENGINES.map((e) => {
         const h = e.id === 'stitch' ? undefined : status?.harnesses.find((x) => x.id === e.id)
-        const missing = e.id === 'hermes' && !h?.available
+        const missing = (e.id === 'hermes' || e.id === 'codex' || e.id === 'gemini') && !h?.available
         const on = value === e.id
         return (
           <motion.button
@@ -99,7 +101,7 @@ function EngineCards({ value, onChange }: { value: AgentEngine; onChange: (e: Ag
                 {e.id === 'dsh' && <span className="text-[10px] font-medium text-fg-3">default</span>}
               </span>
               <span className="mt-0.5 block text-[11px] leading-snug text-fg-3">
-                {missing ? 'Not installed on this PC.' : e.id !== 'stitch' && offline ? 'Needs your PC — Stitch’s loop runs meanwhile.' : e.body}
+                {missing ? (e.id === 'hermes' ? 'Not installed on this PC.' : 'Not set up yet — Settings → Agents.') : e.id !== 'stitch' && offline ? 'Needs your PC — Stitch’s loop runs meanwhile.' : e.body}
               </span>
             </span>
           </motion.button>

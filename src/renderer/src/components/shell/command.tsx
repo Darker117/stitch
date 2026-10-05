@@ -25,10 +25,11 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const navigate = useNavigate()
   const [q, setQ] = useState('')
   const [idx, setIdx] = useState(0)
-  const characters = useCollection('characters')
-  const adventures = useCollection('adventures')
-  const scenarios = useCollection('scenarios')
-  const chats = useCollection('chats')
+  // Only once it's opened (closed, it's mounted for its shortcut).
+  const characters = useCollection('characters', open)
+  const adventures = useCollection('adventures', open)
+  const scenarios = useCollection('scenarios', open)
+  const chats = useCollection('chats', open)
   // Phone: a full-width search sheet that drops from the top, sized to the space above the keyboard.
   const compact = useCompact()
   // The Director's window is on the PC and tablets (a phone's chats still have the Director agent).

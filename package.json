@@ -1,7 +1,7 @@
 {
   "name": "stitch",
   "productName": "Stitch",
-  "version": "0.17.13",
+  "version": "0.17.17",
   "description": "Local AI studio and story engine — consistent characters, scenes, video, audio and voices for interactive adventures.",
   "main": "./out/main/index.js",
   "author": "Darker117",
@@ -16,6 +16,7 @@
     "icons": "node scripts/make-icons.mjs",
     "searxng": "node scripts/searxng.mjs",
     "dsh": "node scripts/dsh.mjs",
+    "codex-acp": "node scripts/codex-acp.mjs",
     "release": "npm version patch -m \"Release v%s\" && git push --follow-tags",
     "release:minor": "npm version minor -m \"Release v%s\" && git push --follow-tags",
     "release:major": "npm version major -m \"Release v%s\" && git push --follow-tags",

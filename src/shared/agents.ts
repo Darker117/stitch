@@ -100,11 +100,15 @@ export interface AppToolCallRequest {
 
 // ─── Harnesses ───────────────────────────────────────────────────────────────
 
-export type HarnessId = 'dsh' | 'hermes'
+/** dsh = DeepSeek Harness (bundled); hermes = Hermes Agent; codex = OpenAI Codex (the user's ChatGPT plan); gemini = Gemini CLI (their Google account). */
+export type HarnessId = 'dsh' | 'hermes' | 'codex' | 'gemini'
 /** `stitch` = Stitch's own agent loop with a Stitch text model; the others run in a harness over ACP. */
 export type AgentEngine = 'stitch' | HarnessId
 
-export const HARNESS_NAME: Record<HarnessId, string> = { dsh: 'DeepSeek Harness', hermes: 'Hermes Agent' }
+export const HARNESS_NAME: Record<HarnessId, string> = { dsh: 'DeepSeek Harness', hermes: 'Hermes Agent', codex: 'Codex', gemini: 'Gemini CLI' }
+
+/** Engines that run the user's own subscription (their sign-in, their plan's limits). */
+export const SUBSCRIPTION_HARNESSES: HarnessId[] = ['codex', 'gemini']
 
 export interface HarnessModel {
   /** ACP config option value (opaque). */
@@ -142,6 +146,12 @@ export interface HarnessStatus {
   defaultModel?: string
   /** Reasoning-effort choices for the default model, when it has them. */
   reasoning?: { value: string; label: string }[]
+  /** It must be signed in first (its own sign-in: ChatGPT, Google…): the ways it offers. Only the user signs in. */
+  signIn?: { methods: { id: string; name: string; description?: string }[]; error?: string; busy?: boolean }
+  /** What's missing before it can run (a program to install, or a part Stitch can install). */
+  needs?: { what: string; url?: string; installable?: boolean; size?: string }
+  /** Stitch installing what it was missing. */
+  install?: { busy: boolean; progress?: number; phase?: string; error?: string }
 }
 
 export interface AgentsStatus {

@@ -6,12 +6,15 @@ import { motion } from 'motion/react'
 import {
   AlertTriangle,
   Bot,
+  Braces,
   Copy,
   Cpu,
+  Download,
   ExternalLink,
   Folder,
   FolderOpen,
   FolderPlus,
+  Gem,
   MessageSquare,
   MoreHorizontal,
   Pencil,
@@ -34,7 +37,7 @@ import { cn, timeAgo } from '@/lib/utils'
 import { rise, stagger } from '@/lib/motion'
 import { Page, PageHeader } from '@/components/shell/page'
 import { Button, IconButton } from '@/components/ui/button'
-import { Badge, SectionTitle, Skeleton, StatusDot } from '@/components/ui/misc'
+import { Badge, ProgressBar, SectionTitle, Skeleton, StatusDot } from '@/components/ui/misc'
 import { Menu, MenuItem, MenuSeparator } from '@/components/ui/overlay'
 import { harnessUsable, loadAgentsStatus, startHarness, useAgent, useAgentList, useAgents, useAgentsStatus } from '@/stores/agents'
 import { useCollection } from '@/stores/db'
@@ -204,8 +207,50 @@ function HarnessCard({ id, h }: { id: HarnessId; h?: HarnessStatus }): React.JSX
   const error = startError ?? h?.error
   const name = h?.name ?? HARNESS_NAME[id]
   const available = !!h?.available
-  const state = error ? 'warn' : h?.running ? 'online' : 'offline'
-  const stateText = !h ? 'Unknown' : !available ? (id === 'hermes' ? 'Not installed · optional' : 'Not available') : h.running ? 'Running' : error ? 'Stopped with an error' : 'Idle · starts with the first chat'
+  const subscription = id === 'codex' || id === 'gemini'
+  const [installing, setInstalling] = useState(false)
+  const inst = h?.install
+  const signIn = h?.signIn
+  const state = error || signIn ? 'warn' : h?.running ? 'online' : 'offline'
+  const stateText = !h
+    ? 'Unknown'
+    : inst?.busy
+      ? (inst.phase ?? 'Installing…')
+      : !available
+        ? id === 'hermes'
+          ? 'Not installed · optional'
+          : subscription
+            ? 'Not set up · optional'
+            : 'Not available'
+        : signIn
+          ? `Sign in to use it${signIn.busy ? ' · waiting for the browser…' : ''}`
+          : h.running
+            ? 'Running'
+            : error
+              ? 'Stopped with an error'
+              : 'Idle · starts with the first chat'
+  const install = async (): Promise<void> => {
+    setInstalling(true)
+    try {
+      const next = await invoke('agents:install', id)
+      if (next.install?.error) toast.error(`Couldn’t set up ${name}`, next.install.error)
+      else if (next.available) toast.success(`${name} is ready`, id === 'gemini' ? 'Sign in with your Google account when it asks.' : 'Start it, then pick it for an agent.')
+      await loadAgentsStatus(true)
+    } catch (err) {
+      toast.error(`Couldn’t set up ${name}`, errorText(err))
+    } finally {
+      setInstalling(false)
+    }
+  }
+  const signInWith = (methodId: string): void => {
+    void invoke('agents:signIn', id, methodId)
+      .then((next) => {
+        if (next.signIn?.error) toast.error('Sign-in didn’t finish', next.signIn.error)
+        else if (!next.signIn) toast.success(`Signed in to ${name}`)
+        return loadAgentsStatus(true)
+      })
+      .catch((err) => toast.error('Sign-in didn’t finish', errorText(err)))
+  }
   const models = h?.models ?? []
   // Where it lives: the user's own setup it reads (DeepSeek Harness imports `~/.dsh`), the home Stitch runs it with, the launcher.
   const folders = [
@@ -217,7 +262,7 @@ function HarnessCard({ id, h }: { id: HarnessId; h?: HarnessStatus }): React.JSX
     <motion.div variants={rise} className="glass hairline flex flex-col rounded-2xl p-4 max-md:p-3.5">
       <div className="flex items-start gap-3">
         <span className={cn('clay grid size-10 shrink-0 place-items-center rounded-xl [&>svg]:size-4.5', available ? 'glow-accent' : 'text-fg-3')}>
-          {id === 'dsh' ? <TerminalSquare /> : <Cpu />}
+          {id === 'dsh' ? <TerminalSquare /> : id === 'codex' ? <Braces /> : id === 'gemini' ? <Gem /> : <Cpu />}
         </span>
         <div className="min-w-0 flex-1 pt-0.5">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -233,8 +278,16 @@ function HarnessCard({ id, h }: { id: HarnessId; h?: HarnessStatus }): React.JSX
           <Button size="sm" variant="secondary" loading={starting} icon={error ? <RefreshCw className="size-3.5" /> : <Play className="size-3.5" />} onClick={() => void startHarness(id)} disabled={h?.running && !error}>
             {error ? 'Retry' : h?.running ? 'Running' : 'Start'}
           </Button>
+        ) : h?.needs?.installable && !isPhone ? (
+          <Button size="sm" variant="secondary" loading={installing || !!inst?.busy} icon={<Download className="size-3.5" />} onClick={() => void install()}>
+            Install
+          </Button>
+        ) : h?.needs?.url && !isPhone ? (
+          <Button size="sm" variant="ghost" icon={<ExternalLink className="size-3.5" />} onClick={() => void invoke('sys:openExternal', h.needs!.url!)}>
+            Get it
+          </Button>
         ) : (
-          id === 'hermes' && (
+          (id === 'hermes' || subscription) && (
             <Button size="sm" variant="ghost" icon={<RefreshCw className="size-3.5" />} onClick={() => void loadAgentsStatus(true)}>
               Check again
             </Button>
@@ -244,10 +297,46 @@ function HarnessCard({ id, h }: { id: HarnessId; h?: HarnessStatus }): React.JSX
       <p className="mt-3 text-[12px] leading-snug text-fg-2">
         {id === 'dsh'
           ? 'Uses your DeepSeek Harness settings and models — its providers, keys, default model and skills.'
-          : available
-            ? 'Uses your Hermes Agent settings, models, skills and memory.'
-            : 'An optional engine. When Hermes Agent is installed on this PC, Stitch finds it and any agent can run on it with your Hermes setup.'}
+          : id === 'codex'
+            ? available
+              ? 'Runs your own Codex, signed in with your ChatGPT account: agents on it use your plan’s limits, with Codex’s tools plus Stitch’s.'
+              : (h?.needs?.what ?? 'Use your ChatGPT plan’s limits in Stitch: install OpenAI Codex and sign in there, and any agent can run on it.')
+            : id === 'gemini'
+              ? available
+                ? 'Runs Gemini CLI with your Google account: agents on it use your free or Google AI plan’s limits, with its tools plus Stitch’s.'
+                : (h?.needs?.what ?? 'Use your Google account’s Gemini limits in Stitch.')
+              : available
+                ? 'Uses your Hermes Agent settings, models, skills and memory.'
+                : 'An optional engine. When Hermes Agent is installed on this PC, Stitch finds it and any agent can run on it with your Hermes setup.'}
+        {!available && h?.needs?.size ? <span className="text-fg-3"> ({h.needs.size})</span> : null}
       </p>
+      {inst?.busy && (
+        <div className="mt-3 flex flex-col gap-1.5">
+          <ProgressBar value={inst.progress} />
+          <span className="text-[11px] text-fg-3">{inst.phase ?? 'Installing…'}</span>
+        </div>
+      )}
+      {!inst?.busy && inst?.error && <div className="mt-2 text-[11.5px] leading-snug text-danger">{inst.error}</div>}
+      {signIn && (
+        // Signing in is the user's: agents operating the screen never press these.
+        <div data-agent-block="credentials" className="milled mt-3 flex flex-col gap-2 rounded-xl p-3">
+          <span className="text-[11.5px] leading-snug text-fg-2">
+            {id === 'codex' ? 'Codex needs your ChatGPT sign-in.' : id === 'gemini' ? 'Gemini CLI needs your Google sign-in.' : `${name} needs signing in.`} It opens in your browser; Stitch never sees it.
+          </span>
+          {!isPhone && (
+            <div className="flex flex-wrap gap-1.5">
+              {(signIn.methods.length ? signIn.methods : [{ id: '', name: 'Sign in' }])
+                .filter((m) => m.id && !/api.?key|vertex|gateway/i.test(`${m.id} ${m.name}`))
+                .map((m) => (
+                  <Button key={m.id} size="sm" variant="secondary" loading={signIn.busy} onClick={() => signInWith(m.id)}>
+                    {m.name}
+                  </Button>
+                ))}
+            </div>
+          )}
+          {signIn.error && <span className="text-[11px] text-danger">{signIn.error}</span>}
+        </div>
+      )}
       {folders.length > 0 && (
         <div className="milled mt-3 flex flex-col rounded-xl py-1">
           {folders.map((f) => (
@@ -324,6 +413,8 @@ function Engines(): React.JSX.Element {
       <div className="grid grid-cols-2 gap-3 max-md:grid-cols-1">
         <HarnessCard id="dsh" h={by('dsh')} />
         <HarnessCard id="hermes" h={by('hermes')} />
+        <HarnessCard id="codex" h={by('codex')} />
+        <HarnessCard id="gemini" h={by('gemini')} />
       </div>
       <motion.div variants={rise} className="glass hairline flex items-center gap-3 rounded-2xl px-4 py-3 max-md:flex-wrap max-md:p-3.5">
         <span className="clay grid size-9 shrink-0 place-items-center rounded-xl text-fg-2 [&>svg]:size-4">

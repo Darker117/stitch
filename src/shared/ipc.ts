@@ -707,6 +707,10 @@ export interface IpcInvoke {
   'sys:showInFolder': [[path: string], void]
   'sys:openExternal': [[url: string], void]
   'sys:detect': [[], DetectResult]
+  /** The see-through theme: can this PC draw Windows 11's materials, and the desktop wallpaper (copied into Stitch's data) for accents / the stand-in. PC-only. */
+  'sys:backdrop': [[], { supported: boolean; wallpaper?: string }]
+  /** The window is doing something that must keep running at full speed while minimised / in the tray (PC-only). */
+  'app:busy': [[busy: boolean], void]
   'sys:readText': [[path: string], string]
   'sys:writeText': [[path: string, content: string], void]
   /** Download a story script (or its JSON) from an http(s) URL. Size-capped. */
@@ -862,6 +866,10 @@ export interface IpcInvoke {
   'agents:start': [[harness: import('./agents').HarnessId], import('./agents').HarnessStatus]
   /** Stop a harness now (its running turns end); it starts again when needed unless switched off in Settings. */
   'agents:stop': [[harness: import('./agents').HarnessId], import('./agents').HarnessStatus]
+  /** Install what an engine is missing (Gemini CLI itself; Codex's connector) — the user's click. PC-only. */
+  'agents:install': [[harness: import('./agents').HarnessId], import('./agents').HarnessStatus]
+  /** Start an engine's own sign-in (it opens the browser on this PC; the user signs in there). PC-only. */
+  'agents:signIn': [[harness: import('./agents').HarnessId, methodId: string], import('./agents').HarnessStatus]
   /** Start a chat's next turn with its harness agent (resolves once it's under way); progress on `agents:live` for `turn`. */
   'agents:send': [[req: import('./agents').AgentSendRequest], { turn: string }]
   /**
@@ -1095,6 +1103,14 @@ export interface IpcInvoke {
   'music:exportProject': [[projectId: ID, dest: string], void]
   /** Open a .stitchsong: its audio joins the library and the project is added → the new project id. */
   'music:importProject': [[path: string], ID]
+  /** Free radio (`@shared/webradio`): tracks from Audius (trending / underground / search / an artist's). */
+  'radio:tracks': [[query: import('./webradio').WebTrackQuery], import('./webradio').WebTrack[]]
+  /** Download a track whose artist allows it into the library (origin music `songId`). */
+  'radio:download': [[trackId: string, meta?: { songId?: ID }], Asset]
+  /** Live internet radio stations (Radio Browser, https only). */
+  'radio:live': [[query: import('./webradio').LiveQuery], import('./webradio').LiveStation[]]
+  /** Count a listen on Radio Browser. */
+  'radio:liveClick': [[stationId: string], void]
 
   // Chub.ai + Tavern card files (@shared/chub, services/chub). Chub may be unreachable (regional block / offline): status says so; files still work.
   'chub:status': [[refresh?: boolean], import('./chub').ChubStatus]
@@ -1126,6 +1142,8 @@ export interface IpcInvoke {
 
 export interface IpcEvents {
   'settings:changed': AppSettings
+  /** The desktop window became the active window (true) or another one did (false) — the see-through theme's frost pauses while inactive. */
+  'app:windowActive': boolean
   'db:changed': DbChange
   'llm:event': LlmEvent
   /** A model started/finished loading on its server (LM Studio), or failed to. */

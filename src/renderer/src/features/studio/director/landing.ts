@@ -81,7 +81,8 @@ export async function landShots(prodId: ID, opts: { all?: boolean; only?: ID[] }
     }
     // The song from the top, once.
     const a = audio(next)
-    if (songAsset && a && !next.clips.some((c) => c.assetId === songAsset.id)) next = { ...next, clips: [...next.clips, clipForAsset(songAsset, a.id, 0)] }
+    // A music video's song carries the sound; any other production's song is its score, under the dialogue.
+    if (songAsset && a && !next.clips.some((c) => c.assetId === songAsset.id)) next = { ...next, clips: [...next.clips, { ...clipForAsset(songAsset, a.id, 0), ...(muted ? {} : { volume: 0.35 }) }] }
     return next
   })
   if (Object.keys(placed).length) await db.update('productions', prodId, (cur) => ({ ...cur, shots: cur.shots.map((s) => (placed[s.id] ? { ...s, placed: placed[s.id] } : s)), updatedAt: Date.now() }))

@@ -11,6 +11,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { motion, useReducedMotion } from 'motion/react'
 import { cn } from '@/lib/utils'
 import { LOCKUP, MARK, WORDMARK } from './logo-paths'
+import { useIdle } from '@/lib/idle'
 
 const W = MARK.w
 const H = MARK.h
@@ -19,8 +20,10 @@ const H = MARK.h
 const pearl = (color: string, pct: number): string => `color-mix(in oklab, oklch(from ${color} l calc(c * 1.25) h) ${pct}%, #f6f3f8)`
 
 /** The foil's gradients. `still` drops the drift (reduced motion). */
-function HoloDefs({ id, still }: { id: string; still?: boolean }): React.JSX.Element {
+function HoloDefs({ id, still: stillProp }: { id: string; still?: boolean }): React.JSX.Element {
   const mid = 'color-mix(in oklab, var(--accent) 50%, var(--accent-2))'
+  // The foil rests while nobody's looking (`lib/idle`).
+  const still = useIdle() || stillProp
   return (
     <>
       {/* Pearl and accent bands, repeating along a diagonal and drifting one period every 7 s. */}

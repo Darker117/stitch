@@ -17,6 +17,7 @@ import { workflowForRecipe, workflowRecipes } from '../skills/workflows'
 import { musicJobChanged, musicJobDone } from './music-jobs'
 import { productionJobChanged, productionJobDone } from './production-jobs'
 import { copyRef, dropCopy, dropUpload, keepInApp, sha1Of } from './outputs'
+import { withSoundtrack } from './soundtrack'
 
 export interface Instance {
   connector: ComfyConnector
@@ -68,6 +69,13 @@ export function initJobs(instances: () => Instance[]): void {
     if (j.phase || j.waiting) j = { ...j, phase: undefined, waiting: undefined, missing: undefined }
     if (Date.now() - j.createdAt < 3 * 24 * 3600 * 1000 || orphans.has(j.id)) jobs.set(j.id, j)
   }
+  // jobs.json only grew (it's read in full at every launch and rewritten on every change): finished jobs older
+  // than two weeks go, keeping the newest 500 whatever their age. Their results stay in the library.
+  const finished = db('jobs')
+    .list()
+    .filter((j) => !jobs.has(j.id) && !orphans.has(j.id) && j.status !== 'queued' && j.status !== 'running')
+    .sort((a, b) => b.createdAt - a.createdAt)
+  for (const j of finished.slice(500).concat(finished.slice(0, 500).filter((x) => Date.now() - x.createdAt > 14 * 24 * 3600 * 1000))) db('jobs').delete(j.id, true)
   // A follow-up that never reached ComfyUI: the render before it stands in (a still keeps its draft).
   for (const j of interrupted) fallBack(j)
   setInterval(() => void reconcile(), 3000)
@@ -271,12 +279,45 @@ export function listRecipes(): RecipeInfo[] {
 
 // ─── queue ───────────────────────────────────────────────────────────────────
 
+/**
+ * Progress steps and previews arrive many times a second; the window (and every card watching the queue) gets at
+ * most 5 a second per job, always ending on the latest. Status changes go out at once.
+ */
+const lastSent = new Map<string, number>()
+const trailing = new Map<string, NodeJS.Timeout>()
+
+function sendJob(job: GenJob, urgent: boolean): void {
+  const now = Date.now()
+  const waitFor = 200 - (now - (lastSent.get(job.id) ?? 0))
+  const pending = trailing.get(job.id)
+  if (urgent || waitFor <= 0) {
+    if (pending) clearTimeout(pending)
+    trailing.delete(job.id)
+    lastSent.set(job.id, now)
+    emit('gen:job', job)
+    updateTaskbar([...jobs.values()])
+    if (job.status === 'done' || job.status === 'error' || job.status === 'canceled') lastSent.delete(job.id)
+    return
+  }
+  if (pending) return
+  trailing.set(
+    job.id,
+    setTimeout(() => {
+      trailing.delete(job.id)
+      const cur = jobs.get(job.id)
+      if (!cur) return
+      lastSent.set(job.id, Date.now())
+      emit('gen:job', cur)
+      updateTaskbar([...jobs.values()])
+    }, waitFor)
+  )
+}
+
 function publish(job: GenJob, persist: boolean): void {
   const prev = jobs.get(job.id)
   jobs.set(job.id, job)
   if (persist) db('jobs').put({ ...job, preview: undefined }, true)
-  emit('gen:job', job)
-  updateTaskbar([...jobs.values()])
+  sendJob(job, persist || !prev || prev.status !== job.status || prev.next !== job.next || prev.waiting !== job.waiting)
   // Songs follow their render (rendering / error) even with the music studio closed.
   if (job.origin?.type === 'music' && prev?.status !== job.status) musicJobChanged(job)
   // The Director's shots and reference sheets too.
@@ -745,7 +786,9 @@ async function finalize(job: GenJob, inst: Instance): Promise<void> {
       // The seeds actually used, not "random".
       const seeds = jobs.get(job.id)?.seeds ?? job.seeds
       const cleanParams = { ...Object.fromEntries(Object.entries(job.params).filter(([, v]) => typeof v !== 'string' || v.length < 2000)), ...seeds }
-      const saved = await saveBytes(bytes, kind, extname(f.filename), {
+      // A clip lip-synced to the vocals alone gets the whole song back as its sound (`params.soundtrack`).
+      const data = kind === 'video' && job.params.soundtrack ? await withSoundtrack(bytes, extname(f.filename), job.params.soundtrack) : bytes
+      const saved = await saveBytes(data, kind, extname(f.filename), {
         name: job.label ?? recipe?.name ?? skill?.name ?? 'generation',
         source: 'generated', prompt, recipeId: job.recipeId, params: cleanParams,
         projectId: job.projectId, origin: job.origin, characterIds: job.characterIds

@@ -26,6 +26,7 @@ export function SectionPicker({
   audio: shared,
   height = 96,
   minLength = 0.5,
+  maxLength,
   className,
   tail
 }: {
@@ -39,6 +40,8 @@ export function SectionPicker({
   audio?: SongAudio
   height?: number
   minLength?: number
+  /** The longest the range may be (a video clip's longest take): dragging past it moves the other end along. */
+  maxLength?: number
   className?: string
   /** Extra controls at the end of the readout row. */
   tail?: React.ReactNode
@@ -63,6 +66,13 @@ export function SectionPicker({
     if (end - start < minLength) {
       if (drag.current?.kind === 'start') start = Math.max(0, end - minLength)
       else end = Math.min(d, start + minLength)
+    }
+    if (maxLength && end - start > maxLength) {
+      const g = drag.current
+      // The handle being dragged leads; a new selection grows from where the drag began.
+      const fromStart = g?.kind === 'start' || (g?.kind === 'new' && g.x0 <= start + 0.05)
+      if (fromStart) end = start + maxLength
+      else start = end - maxLength
     }
     onChange({ start: snap(start), end: snap(end) })
   }

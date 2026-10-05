@@ -29,15 +29,29 @@ function subscribe(): void {
   })
 }
 
+/** Loads in flight: a second caller waits for the same read instead of returning before the docs are in. */
+const loads = new Map<CollectionName, Promise<void>>()
+
 export async function loadCollection(name: CollectionName, force = false): Promise<void> {
   subscribe()
   const s = useDbStore.getState()
-  if (!force && (s.data[name] || s.loading[name])) return
+  if (!force && s.data[name]) return
+  const pending = loads.get(name)
+  if (pending && !force) return pending
   useDbStore.setState((st) => ({ loading: { ...st.loading, [name]: true } }))
+  const load = readCollection(name).finally(() => {
+    useDbStore.setState((st) => ({ loading: { ...st.loading, [name]: false } }))
+    if (loads.get(name) === load) loads.delete(name)
+  })
+  loads.set(name, load)
+  return load
+}
+
+async function readCollection(name: CollectionName): Promise<void> {
   const docs = (await invoke('db:list', name)) as { id: ID }[]
   const rec: Record<ID, unknown> = {}
   for (const d of docs) rec[d.id] = d
-  useDbStore.setState((st) => ({ data: { ...st.data, [name]: rec }, loading: { ...st.loading, [name]: false } }))
+  useDbStore.setState((st) => ({ data: { ...st.data, [name]: rec } }))
 }
 
 /** Re-read every collection already in the cache (the phone app calls this after reconnecting). */
@@ -59,10 +73,11 @@ function listed(name: CollectionName, d: unknown): boolean {
 }
 
 /** All docs in a collection, newest first. */
-export function useCollection<N extends CollectionName>(name: N): CollectionMap[N][] {
+/** A whole collection, newest first. `load: false` reads only what's cached (a closed palette loads nothing). */
+export function useCollection<N extends CollectionName>(name: N, load = true): CollectionMap[N][] {
   useEffect(() => {
-    void loadCollection(name)
-  }, [name])
+    if (load) void loadCollection(name)
+  }, [name, load])
   const rec = useDbStore((s) => s.data[name] ?? EMPTY)
   return useMemo(() => (Object.values(rec).filter((d) => listed(name, d)) as CollectionMap[N][]).sort((a, b) => sortKey(b) - sortKey(a)), [rec, name])
 }
@@ -75,9 +90,10 @@ export function useCollectionLoaded(name: CollectionName): boolean {
 }
 
 export function useDoc<N extends CollectionName>(name: N, id: ID | undefined | null): CollectionMap[N] | undefined {
+  // No id, nothing to read: don't pull the whole collection in for it.
   useEffect(() => {
-    void loadCollection(name)
-  }, [name])
+    if (id) void loadCollection(name)
+  }, [name, id])
   return useDbStore((s) => (id ? (s.data[name]?.[id] as CollectionMap[N] | undefined) : undefined))
 }
 

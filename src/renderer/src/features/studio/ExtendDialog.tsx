@@ -69,7 +69,8 @@ function Section({ icon, title, hint, children, action }: { icon: ReactNode; tit
   )
 }
 
-function Face({ c, className }: { c: Character; className?: string }): React.JSX.Element {
+/** A character's face (their reference picture), round. */
+export function Face({ c, className }: { c: Character; className?: string }): React.JSX.Element {
   const ref = useDoc('assets', characterRefs(c, 1)[0])
   return (
     <span className={cn('relative grid shrink-0 place-items-center overflow-hidden rounded-full bg-grad ring-1 ring-white/20', className)}>

@@ -215,11 +215,15 @@ function readSkillFile(id: string, path: string): string {
 }
 
 export function registerSkills(): void {
-  try {
-    syncSkills()
-  } catch (err) {
-    console.error('[skills] scan failed:', err)
-  }
+  // Reading every skill folder waits until the window is up (the last scan's docs show meanwhile; the scan's
+  // changes arrive as db:changed).
+  setTimeout(() => {
+    try {
+      syncSkills()
+    } catch (err) {
+      console.error('[skills] scan failed:', err)
+    }
+  }, 1500)
   handle('skills:analyze', (json, name) => analyzeWorkflow(json, name))
   handle('skills:rescan', () => syncSkills())
   handle('skills:preview', (src) => preview(src))

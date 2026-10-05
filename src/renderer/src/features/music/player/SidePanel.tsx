@@ -11,7 +11,7 @@ import { ease, springSoft } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
 import { useCollection, useDoc } from '@/stores/db'
 import { Button, IconButton } from '@/components/ui/button'
-import { EmptyState } from '@/components/ui/misc'
+import { EmptyState, ProgressBar, Spinner } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/overlay'
 import { Waveform } from '../components/Waveform'
 import { SongArt } from '../library/Cover'
@@ -21,7 +21,8 @@ import { SongMenu } from '../library/SongMenu'
 import { clock } from '../library/song-utils'
 import { useMusicUi } from '../library/store'
 import { PresenceIsland } from '../presence'
-import { usePlayer, usePlayerTime } from './store'
+import { usePlayer, usePlayerTime, useSong, useWebSongs } from './store'
+import { useRadioStatus } from '../engine/radio'
 
 /** Hosts the queue / details panel over the right side of the music studio body. */
 export function SidePanels(): React.JSX.Element {
@@ -102,7 +103,8 @@ function QueueBody(): React.JSX.Element {
   const index = usePlayer((s) => s.index)
   const radio = usePlayer((s) => s.radio)
   const all = useCollection('songs')
-  const byId = useMemo(() => new Map(all.map((s) => [s.id, s])), [all])
+  const web = useWebSongs((s) => s.items)
+  const byId = useMemo(() => new Map([...Object.values(web), ...all].map((s) => [s.id, s])), [all, web])
   const items = queue.map((id) => byId.get(id)).filter((s): s is Song => !!s)
   if (!items.length) return <EmptyState icon={<ListMusic />} title="The queue is empty" body="Play a song or use “Add to Queue” from a song’s menu." className="py-12" />
   const upcoming = queue.length - index - 1
@@ -112,7 +114,7 @@ function QueueBody(): React.JSX.Element {
         {radio ? (
           <span className="inline-flex min-w-0 items-center gap-1.5 text-[12px] font-medium text-accent">
             <Radio className="size-3.5 shrink-0" />
-            <span className="truncate">{radio.title} radio</span>
+            <span className="truncate">{radio.ai ? radio.title : `${radio.title} radio`}</span>
           </span>
         ) : (
           <span className="text-[12px] text-fg-3">{upcoming > 0 ? `${upcoming} up next` : 'Nothing up next'}</span>
@@ -128,7 +130,28 @@ function QueueBody(): React.JSX.Element {
           return <QueueItem key={s.id} song={s} index={i} current={i === index} played={i < index} />
         })}
       </Reorder.Group>
-      {radio && <p className="px-2 pt-1 text-[11px] text-fg-3">Radio keeps adding songs like these from your library.</p>}
+      {radio?.ai && <ComingUp />}
+      {radio && !radio.ai && <p className="px-2 pt-1 text-[11px] text-fg-3">Radio keeps adding songs like these from your library.</p>}
+    </div>
+  )
+}
+
+/** AI radio: the song being made right now, under the queue. */
+function ComingUp(): React.JSX.Element {
+  const { next, label, progress } = useRadioStatus()
+  return (
+    <div className="flex flex-col gap-1.5 px-2 pt-1">
+      {next && (
+        <div className="milled flex items-center gap-2.5 rounded-xl px-2.5 py-2">
+          <Spinner className="size-3.5 shrink-0" />
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[12px] font-medium">{next.status === 'writing' || next.title === 'Untitled' ? 'The next song' : next.title}</div>
+            <div className="truncate text-[11px] text-fg-3">{label}</div>
+            {next.status === 'rendering' && <ProgressBar value={progress} className="mt-1.5" />}
+          </div>
+        </div>
+      )}
+      <p className="text-[11px] text-fg-3">{next ? 'It joins the queue when it’s ready.' : (label ?? 'Stitch makes the next song while this one plays.')}</p>
     </div>
   )
 }
@@ -136,7 +159,7 @@ function QueueBody(): React.JSX.Element {
 // ─── Details ─────────────────────────────────────────────────────────────────
 
 function DetailsBody({ id }: { id: ID }): React.JSX.Element {
-  const song = useDoc('songs', id)
+  const song = useSong(id)
   const navigate = useNavigate()
   const openDetails = useMusicUi((s) => s.openDetails)
   const current = usePlayer((s) => s.queue[s.index] === id)

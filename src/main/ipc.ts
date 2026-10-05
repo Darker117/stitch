@@ -12,15 +12,21 @@ const handlers = new Map<string, (...args: unknown[]) => unknown>()
 export function handle<C extends InvokeChannel>(channel: C, fn: Handler<C>): void {
   handlers.set(channel, fn as (...args: unknown[]) => unknown)
   ipcMain.handle(channel, async (_event, ...args) => {
+    const t = SLOW_TRACE ? performance.now() : 0
     try {
       return await fn(...(args as InvokeArgs<C>))
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       console.error(`[ipc] ${channel} failed:`, message)
       throw new Error(message)
+    } finally {
+      if (SLOW_TRACE && performance.now() - t > 40) console.log(`[ipc] ${channel}${typeof args[0] === 'string' ? ` ${args[0]}` : ''} took ${(performance.now() - t).toFixed(0)} ms`)
     }
   })
 }
+
+/** Dev: STITCH_BOOT_TRACE=1 also logs IPC calls slower than 40 ms. */
+const SLOW_TRACE = process.env.STITCH_BOOT_TRACE === '1' && !process.env.NODE_ENV?.startsWith('prod')
 
 /** Run a registered handler directly (used by the remote server). */
 export async function invokeHandler(channel: string, args: unknown[]): Promise<unknown> {

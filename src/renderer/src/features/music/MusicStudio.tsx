@@ -36,13 +36,15 @@ import { playerElement, usePlayer } from './player/store'
 import { PresenceIsland } from './presence'
 import { rememberMusicPath } from './StudioSwitch'
 import { MusicHeader } from './MusicHeader'
+import { RadioPage } from './radio/RadioPage'
 
-type View = 'create' | 'library' | 'projects' | 'song'
+type View = 'create' | 'library' | 'projects' | 'song' | 'radio'
 
 function viewOf(pathname: string): View {
   const rest = pathname.replace(/^\/studio\/music\/?/, '')
   if (rest.startsWith('library')) return 'library'
   if (rest.startsWith('projects')) return 'projects'
+  if (rest.startsWith('radio')) return 'radio'
   if (rest.startsWith('song/')) return 'song'
   return 'create'
 }
@@ -79,6 +81,7 @@ export function MusicStudio(): React.JSX.Element {
               <Route path="library/:tab" element={<LibraryPage />} />
               <Route path="library/:tab/:id" element={<LibraryPage />} />
               <Route path="projects" element={<ProjectsView />} />
+              <Route path="radio" element={<RadioPage />} />
               <Route path="song/:id" element={<SongPage />} />
               <Route path="*" element={<CreateView />} />
             </Routes>
