@@ -329,8 +329,11 @@ function check(): void {
       p.state = 'downloading'
       emit('wallpaper:download', { id: p.id, state: 'downloading' })
     }
-    // Give up quietly after two hours.
-    if (Date.now() - p.since > 2 * 3600_000) pending.delete(p.id)
+    // Give up after two hours, and say so: the card offers Get again instead of spinning.
+    if (Date.now() - p.since > 2 * 3600_000) {
+      pending.delete(p.id)
+      emit('wallpaper:download', { id: p.id, state: 'gone' })
+    }
   }
   if (!pending.size) stopWatching()
 }

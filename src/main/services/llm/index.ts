@@ -25,6 +25,31 @@ function connector(id: string): LlmConnector {
  * Stream a completion. Thinking (native reasoning fields or <think> blocks)
  * goes to `sink.reasoning` and never into the returned text.
  */
+/** `p`, or a 'Stopped' error as soon as `signal` aborts (p goes on for whoever else waits on it). */
+function untilStopped<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    p.catch(() => {})
+    return Promise.reject(new Error('Stopped'))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const off = (): void => {
+      p.catch(() => {})
+      reject(new Error('Stopped'))
+    }
+    signal.addEventListener('abort', off, { once: true })
+    p.then(
+      (v) => {
+        signal.removeEventListener('abort', off)
+        resolve(v)
+      },
+      (err: unknown) => {
+        signal.removeEventListener('abort', off)
+        reject(err)
+      }
+    )
+  })
+}
+
 export async function runLlm(req: LlmRequest, sink: ThinkSink, signal: AbortSignal): Promise<LlmResult> {
   let c = connector(req.connectorId)
   // Thinking effort: the level this model has (or none — it doesn't think), and a budget for on / off models.
@@ -43,12 +68,14 @@ export async function runLlm(req: LlmRequest, sink: ThinkSink, signal: AbortSign
   // Stitch's llama.cpp engine starts on demand (its port may change between runs)
   // with the requested model and at least the requested context.
   if (c.kind === 'llamacpp') {
-    await llamaReady({ model: req.model, contextLength: req.contextLength })
+    // Stop while it loads ends this request's wait only: the load itself is shared with other requests.
+    await untilStopped(llamaReady({ model: req.model, contextLength: req.contextLength }), signal)
     c = connector(req.connectorId)
   }
   const key = getSecret(c.id)
   // LM Studio: load the model with the requested context / load options first, then talk to that instance.
   if (c.kind === 'lmstudio') req = { ...req, model: await prepareLmStudio(c, key, req, signal) }
+  if (signal.aborted) throw new Error('Stopped')
   const conn = c
   const stream = (r: LlmRequest, onDelta: (t: string) => void, sig: AbortSignal, onReasoning: (t: string) => void): Promise<LlmResult> =>
     conn.kind === 'anthropic' ? streamAnthropic(conn, key, r, onDelta, sig, onReasoning) : conn.kind === 'ollama' ? streamOllama(conn, r, onDelta, sig, onReasoning) : streamOpenAi(conn, key, r, onDelta, sig, onReasoning)
@@ -57,7 +84,8 @@ export async function runLlm(req: LlmRequest, sink: ThinkSink, signal: AbortSign
   const counter = new ThinkCounter()
   const inner = new AbortController()
   const stopInner = (): void => inner.abort()
-  signal.addEventListener('abort', stopInner)
+  if (signal.aborted) inner.abort()
+  else signal.addEventListener('abort', stopInner)
   let cut = false
   const counted: ThinkSink = {
     text: (t) => sink.text(t),

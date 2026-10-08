@@ -12,6 +12,7 @@
 import { app } from 'electron'
 import { randomBytes, randomInt } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import type { Socket } from 'node:net'
 import { hostname, networkInterfaces } from 'node:os'
 import type { Duplex } from 'node:stream'
 import { WebSocket as WebSocketClient, WebSocketServer, type RawData, type WebSocket } from 'ws'
@@ -154,6 +155,10 @@ export class RemoteServer {
   private server: Server | null = null
   private wss: WebSocketServer | null = null
   private clients = new Set<Client>()
+  /** Phone voice-chat relays (/api/voice), by device. */
+  private voices = new Set<{ ws: WebSocket; deviceId: string }>()
+  /** Every TCP connection of the server, upgraded ones included (stop() cuts what's left). */
+  private sockets = new Set<Socket>()
   private offEmit: (() => void) | null = null
   private heartbeat: NodeJS.Timeout | null = null
   private pairing: { code: string; secret: string; expiresAt: number; failures: number } | null = null
@@ -191,6 +196,10 @@ export class RemoteServer {
     await this.stop()
     this.error = undefined
     const server = createServer((req, res) => void this.onHttp(req, res))
+    server.on('connection', (sock) => {
+      this.sockets.add(sock)
+      sock.on('close', () => this.sockets.delete(sock))
+    })
     const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 * 1024, perMessageDeflate: { threshold: 8192 } })
     server.on('upgrade', (req, socket, head) => {
       const node = this.hooks.node()
@@ -248,11 +257,31 @@ export class RemoteServer {
     this.throttled.clear()
     for (const c of this.clients) c.ws.close(1001, 'Stitch stopped the phone remote')
     this.clients.clear()
+    this.closeVoices()
     this.wss?.close()
     this.wss = null
     const s = this.server
     this.server = null
-    if (s) await new Promise<void>((r) => s.close(() => r()))
+    if (!s) return
+    const closed = new Promise<void>((r) => s.close(() => r()))
+    // close() waits for every connection, upgraded ones too (a linked PC's control socket, a tunnel): after a
+    // moment for close frames, whatever is left is cut so stopping can't hang.
+    const t = setTimeout(() => {
+      for (const sock of this.sockets) sock.destroy()
+    }, 1500)
+    await closed
+    clearTimeout(t)
+    this.sockets.clear()
+  }
+
+  /** Phones are switched off while the server stays up (this PC is a node): their sessions and calls end. */
+  closePhones(code: number, reason: string): void {
+    for (const c of this.clients) c.ws.close(code, reason)
+    this.closeVoices()
+  }
+
+  private closeVoices(deviceId?: string): void {
+    for (const v of this.voices) if (!deviceId || v.deviceId === deviceId) v.ws.close(4003, 'Voice chat ended on the PC')
   }
 
   // ─── Pairing ───────────────────────────────────────────────────────────────
@@ -278,6 +307,7 @@ export class RemoteServer {
   revoke(id: string): void {
     removeDevice(id)
     for (const c of this.clients) if (c.device.id === id) c.ws.close(4003, 'Unpaired from the PC')
+    this.closeVoices(id)
   }
 
   // ─── HTTP ──────────────────────────────────────────────────────────────────
@@ -453,8 +483,10 @@ export class RemoteServer {
       }
       ws.close(code, message.slice(0, 120))
     }
+    let entry: { ws: WebSocket; deviceId: string } | undefined
     ws.on('message', (data: RawData, binary: boolean) => {
       if (up) {
+        if (!this.hooks.phonesAllowed()) return ws.close(4003, 'Phones are switched off on this PC')
         if (up.readyState === up.OPEN) up.send(data, { binary })
         else early.push({ data, binary })
         return
@@ -467,11 +499,15 @@ export class RemoteServer {
       }
       if (msg.t !== 'auth') return fail('Sign in first', 4001)
       if (!this.hooks.phonesAllowed()) return fail('Phones are switched off on this PC', 4003)
-      if (!deviceForToken(msg.token)) {
+      const device = deviceForToken(msg.token)
+      if (!device) {
         this.limiter.fail(address)
         return fail('This phone is not paired with the PC (or was unpaired).', 4003)
       }
       clearTimeout(authTimer)
+      // Tracked so unpairing the phone or switching phones off ends the call.
+      entry = { ws, deviceId: device.id }
+      this.voices.add(entry)
       const target = realtimeUpstream()
       if (!target) return fail('Voice chat isn’t running on the PC — start it again.')
       const peer = new WebSocketClient(`ws://127.0.0.1:${target.port}/?token=${encodeURIComponent(target.token)}`, { perMessageDeflate: false })
@@ -487,12 +523,18 @@ export class RemoteServer {
     })
     ws.on('close', () => {
       clearTimeout(authTimer)
+      if (entry) this.voices.delete(entry)
       up?.close()
     })
     ws.on('error', () => ws.terminate())
   }
 
   private async onCall(client: Client, id: number, ch: string, raw: unknown[]): Promise<void> {
+    // Phones were switched off after this one connected (the server stays up for a node).
+    if (!this.hooks.phonesAllowed()) {
+      client.ws.close(4003, 'Phones are switched off on this PC')
+      return
+    }
     let reply: unknown
     // JSON can't carry `undefined`: an argument the phone left out arrives as null, and a handler's default
     // (`meta = {}`) wouldn't apply — `assets:import(paths, null)` failed with "Cannot read properties of null

@@ -73,7 +73,11 @@ export function WallpaperDiscover({ current, applying, onApply }: Props): React.
       setDownloads(Object.fromEntries(e.downloads.map((d) => [d.id, d.state])))
     })
     return on('wallpaper:download', (d) => {
-      setDownloads((m) => ({ ...m, [d.id]: d.state }))
+      setDownloads((m) => {
+        if (d.state !== 'gone') return { ...m, [d.id]: d.state }
+        const { [d.id]: _gone, ...rest } = m
+        return rest
+      })
       if (d.state === 'ready') {
         setItems((list) => list.map((i) => (i.id === d.id ? { ...i, installed: true } : i)))
         toast.success('Downloaded', d.title ? `${d.title} is ready to apply.` : 'Ready to apply.')
@@ -273,11 +277,16 @@ function StateButton({ state, active, applying, onGet, onApply, size = 'xs' }: {
           {size === 'xs' ? 'Apply' : 'Downloaded — Apply'}
         </Button>
       )
-    ) : state === 'waiting' || state === 'downloading' ? (
+    ) : state === 'downloading' ? (
       <span key="wait" className={cn('inline-flex items-center gap-1.5 rounded-md bg-black/65 font-medium text-white backdrop-blur', size === 'xs' ? 'h-6 px-2 text-[11px]' : 'h-7.5 px-2.5 text-[12px]')}>
         <Spinner className="size-3" />
-        {state === 'downloading' ? 'Downloading…' : 'Waiting for Steam'}
+        Downloading…
       </span>
+    ) : state === 'waiting' ? (
+      // Steam closed without subscribing, or wasn't signed in: ask it again (the wait starts over).
+      <Button key="wait" size={size} variant="glass" icon={<Spinner className="size-3" />} onClick={onGet} title="Waiting for Steam — click to open it in Steam again">
+        {size === 'xs' ? 'Open Steam again' : 'Waiting for Steam — open again'}
+      </Button>
     ) : (
       <Button key="get" size={size} variant="glass" icon={<Download className="size-3" />} onClick={onGet}>
         {size === 'xs' ? 'Get' : 'Get in Steam'}

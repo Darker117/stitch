@@ -212,7 +212,8 @@ export interface WorkshopEnvironment {
 /** Progress of a Steam subscription we're waiting on. */
 export interface WorkshopDownload {
   id: string
-  state: 'waiting' | 'downloading' | 'ready'
+  /** `gone` = Stitch stopped waiting (two hours without Steam starting it): the item can be asked for again. */
+  state: 'waiting' | 'downloading' | 'ready' | 'gone'
   /** Title of the wallpaper once it's on disk. */
   title?: string
 }

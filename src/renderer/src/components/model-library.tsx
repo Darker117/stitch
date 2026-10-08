@@ -24,13 +24,18 @@ import { BaseTag, KindTag, ModelThumb, modelTitle, WordChip } from './model-tags
 
 let cache: LocalModel[] | null = null
 let pending: Promise<LocalModel[]> | null = null
+let asked = 0
 const listeners = new Set<(m: LocalModel[]) => void>()
 
-function load(refresh = false): Promise<LocalModel[]> {
-  if (pending && !refresh) return pending
+/** `fresh`: something changed since the request in flight was sent — ask again rather than share it. */
+function load(refresh = false, fresh = false): Promise<LocalModel[]> {
+  if (pending && !refresh && !fresh) return pending
   const before = cache
+  const n = ++asked
   const p = invoke('models:local', refresh)
     .then((list) => {
+      // An older answer arriving after a newer one's is stale.
+      if (n !== asked) return cache ?? list
       cache = list
       for (const l of listeners) l(list)
       // Files appeared or disappeared: let recipes and model lists catch up.
@@ -56,7 +61,7 @@ function subscribe(): void {
   let t: ReturnType<typeof setTimeout> | undefined
   on('models:changed', () => {
     clearTimeout(t)
-    t = setTimeout(() => void load(false), 150)
+    t = setTimeout(() => void load(false, true), 150)
   })
   let dir = useSettings.getState().settings?.modelsDir
   useSettings.subscribe((s) => {

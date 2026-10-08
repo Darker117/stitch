@@ -159,9 +159,13 @@ export async function ensureThumb(previewPath: string): Promise<string | undefin
 
 let cache: LocalModel[] | null = null
 let scanning: Promise<LocalModel[]> | null = null
+// Bumped by every invalidation: a scan that started before one is stale — its list is never cached (a model trashed or
+// a download landing mid-scan would stay wrong until the next change).
+let gen = 0
 
 export function invalidateLibrary(): void {
   cache = null
+  gen++
 }
 
 export function cachedLibrary(): LocalModel[] | null {
@@ -271,27 +275,42 @@ async function scan(): Promise<LocalModel[]> {
   return out
 }
 
+let scanningGen = -1
+function startScan(): Promise<LocalModel[]> {
+  const at = gen
+  scanningGen = at
+  const p: Promise<LocalModel[]> = scan()
+    .then((list) => {
+      if (at !== gen) return list
+      cache = list
+      if (thumbQueue.length) void drainThumbs()
+      if (hasPendingRatings())
+        void drainRatings(
+          (previewPath, level) => {
+            for (const m of cache ?? []) if (m.meta?.previewPath === previewPath) m.meta.previewNsfwLevel = level
+          },
+          // Only tells the UI: it doesn't invalidate, so it can't start a rescan loop.
+          () => emit('models:changed', null)
+        )
+      return list
+    })
+    .finally(() => {
+      if (scanning === p) scanning = null
+    })
+  scanning = p
+  return p
+}
+
 /** All local models (cached until invalidated). */
 export async function listLocal(refresh = false): Promise<LocalModel[]> {
-  if (refresh) cache = null
-  if (cache) return cache
-  if (!scanning) {
-    scanning = scan()
-      .then((list) => {
-        cache = list
-        if (thumbQueue.length) void drainThumbs()
-        if (hasPendingRatings())
-          void drainRatings(
-            (previewPath, level) => {
-              for (const m of cache ?? []) if (m.meta?.previewPath === previewPath) m.meta.previewNsfwLevel = level
-            },
-            () => emit('models:changed', null)
-          )
-        return list
-      })
-      .finally(() => {
-        scanning = null
-      })
+  if (refresh) invalidateLibrary()
+  // A change while a scan runs makes its result stale: wait for (or start) one that saw the change.
+  for (let i = 0; i < 6; i++) {
+    if (cache) return cache
+    const p = scanning ?? startScan()
+    const at = scanningGen
+    const list = await p
+    if (at === gen) return list
   }
-  return scanning
+  return cache ?? (scanning ?? startScan())
 }

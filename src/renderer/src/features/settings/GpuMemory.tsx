@@ -25,20 +25,33 @@ export function GpuMemoryPanel({ className }: { className?: string }): React.JSX
   const [busy, setBusy] = useState<string | null>(null)
   const [others, setOthers] = useState(false)
   const alive = useRef(true)
+  const inFlight = useRef(false)
+  const lastAt = useRef(0)
 
   const load = useCallback(async () => {
+    if (inFlight.current) return
+    inFlight.current = true
+    lastAt.current = Date.now()
     try {
       const m = await invoke('gpu:memory')
       if (alive.current) setMem(m)
     } catch {
       /* keep the last reading */
+    } finally {
+      inFlight.current = false
     }
   }, [])
 
   useEffect(() => {
     alive.current = true
     void load()
-    const t = setInterval(() => void load(), 4000)
+    // Every 4 s while it's looked at; nothing while the window is hidden; every 15 s while another app has focus
+    // (the meters may be on a second screen).
+    const t = setInterval(() => {
+      if (document.hidden) return
+      if (document.documentElement.dataset.idle === 'true' && Date.now() - lastAt.current < 15_000) return
+      void load()
+    }, 4000)
     return () => {
       alive.current = false
       clearInterval(t)
