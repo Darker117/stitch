@@ -12,7 +12,7 @@ import { reloadLoaded } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
 import { link, useLink } from '@mobile/bridge/connection'
-import { clearEntry, entries, journalPut, rewriteEntry, saveJournal, useJournal, type JournalEntry } from './journal'
+import { clearEntry, entries, entry, journalPut, rebaseEntry, rewriteEntry, saveJournal, useJournal, type JournalEntry } from './journal'
 import { isLocalId, localAssets, retireUploaded, uploadLocal, uploadedMap, useLocalAssets } from './local-assets'
 import { want } from './media-cache'
 import { assetRefs, mirror } from './mirror'
@@ -367,7 +367,12 @@ async function withPcIds(doc: Doc, onProgress?: (n: number, of: number) => void)
 async function applyOne(item: SyncItem, lists: Lists): Promise<void> {
   const { col, id } = item
   const pcNow = lists[col].find((d) => d.id === id) ?? null
-  const phone = item.phone.doc
+  // The phone's edit as it is now, not as it was when the review was built: a still or a turn that landed while the
+  // sheet was open is part of it.
+  const before = entry(col, id)
+  const phone = before ? before.doc : item.phone.doc
+  // What the PC holds once this item is applied (the entry is measured against it if the phone moved on meanwhile).
+  let pcAfter: Doc | null = pcNow
   const progress = (n: number, of: number): void => mark(item.key, { note: `Uploading pictures ${n + 1}/${of}` })
   if (item.choice === 'pc') {
     // The PC's version stays; the mirror follows it.
@@ -377,11 +382,14 @@ async function applyOne(item: SyncItem, lists: Lists): Promise<void> {
     if (!phone) {
       await link.call('db:delete', [col, id])
       mirror.remove(col, id)
+      pcAfter = null
     } else {
       const doc = await withPcIds(phone, progress)
-      rewriteEntry(col, id, doc)
+      // Pictures uploading take a while: an edit made meanwhile stays in the journal (not overwritten by this copy).
+      if (entry(col, id)?.at === before?.at) rewriteEntry(col, id, doc)
       await link.call('db:put', [col, doc])
       mirror.put(col, doc)
+      pcAfter = doc
     }
   } else if (item.choice === 'both' && phone) {
     // Keep both: the phone's becomes a copy next to the PC's.
@@ -393,7 +401,10 @@ async function applyOne(item: SyncItem, lists: Lists): Promise<void> {
     mirror.put(col, doc)
     if (pcNow) mirror.put(col, pcNow)
   }
-  clearEntry(col, id)
+  // Edited again on the phone while this ran: keep that edit for the next sync instead of dropping it.
+  const now = entry(col, id)
+  if (now && before && now.at !== before.at) rebaseEntry(col, id, pcAfter)
+  else clearEntry(col, id)
   await saveJournal()
 }
 

@@ -17,6 +17,7 @@ import {
   Minus,
   MoreHorizontal,
   Plus,
+  RefreshCw,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
@@ -43,7 +44,7 @@ import { Badge, EmptyState, Field, ProgressBar, Spinner } from '@/components/ui/
 import { Dialog, Menu, MenuItem, MenuSeparator, Popover, Tooltip } from '@/components/ui/overlay'
 import { db, useCollection, useCollectionLoaded } from '@/stores/db'
 import { askToDelete } from '@/features/assets/ask-delete'
-import { isActive, isGenerateJob, jobStatusText, useGen } from '@/stores/gen'
+import { isActive, isGenerateJob, jobStatusText, retryJob, useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { JobModelsFix } from '@/components/shell/job-tray'
 import { chosenFiles, RunMissingContext, runHint, runMissing, RunWhere, useRunAvailability, useRunHereArmed } from '@/components/run-where'
@@ -269,13 +270,26 @@ function JobCard({ job, onOpen, onReuse, onAnimate }: { job: GenJob; onOpen: (id
             </div>
           )}
           <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 to-transparent p-3 pt-12">
-            {job.status === 'error' ? (
-              <div className="flex items-start gap-2 text-[11.5px] text-danger">
-                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-                <span className="line-clamp-3">{job.error}</span>
-              </div>
-            ) : job.status === 'canceled' ? (
-              <div className="text-[11.5px] text-white/60">Canceled</div>
+            {job.status === 'error' || job.status === 'canceled' ? (
+              <>
+                {job.status === 'error' ? (
+                  <div className="flex items-start gap-2 text-[11.5px] text-danger">
+                    <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                    <span className="line-clamp-3">{job.error}</span>
+                  </div>
+                ) : (
+                  <div className="text-[11.5px] text-white/60">Canceled</div>
+                )}
+                {/* Its prompt and settings live only on this card now: run it again, or put them back in the form. */}
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  <Button size="xs" variant="glass" icon={<RefreshCw className="size-3" />} onClick={() => void retryJob(job).catch((err) => toast.error('Couldn’t start it again', errorText(err)))}>
+                    Retry
+                  </Button>
+                  <Button size="xs" variant="glass" icon={<RotateCcw className="size-3" />} onClick={() => onReuse(job)}>
+                    Reuse settings
+                  </Button>
+                </div>
+              </>
             ) : deleted ? (
               <div className="text-[11.5px] text-white/60">Deleted from the library</div>
             ) : (

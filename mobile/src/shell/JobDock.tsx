@@ -6,6 +6,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { Check, ChevronUp, Layers } from 'lucide-react'
 import { AssetLightbox } from '@/components/media'
 import { JobRow } from '@/components/shell/job-tray'
+import { usePopouts } from '@/components/shell/popouts'
 import { Loader, ProgressRing } from '@/components/ui/misc'
 import { fileUrl } from '@/lib/api'
 import { ease, spring } from '@/lib/motion'
@@ -26,9 +27,12 @@ export function JobDock({ floating }: { floating?: boolean }): React.JSX.Element
   const [lightbox, setLightbox] = useState<string | null>(null)
   const [justDone, setJustDone] = useState<string | null>(null)
 
-  const list = useMemo(() => Object.values(jobs).sort((a, b) => b.createdAt - a.createdAt).slice(0, 40), [jobs])
-  const active = list.filter(isActive)
-  const recent = list.filter((j) => !isActive(j) && Date.now() - (j.finishedAt ?? j.createdAt) < 10 * 60_000)
+  // Every job still going counts (the one rendering is the oldest); only the finished list is capped.
+  const { active, list } = useMemo(() => {
+    const all = Object.values(jobs).sort((a, b) => b.createdAt - a.createdAt)
+    return { active: all.filter(isActive), list: all.filter((j) => !isActive(j)).slice(0, 40) }
+  }, [jobs])
+  const recent = list.filter((j) => Date.now() - (j.finishedAt ?? j.createdAt) < 10 * 60_000)
   const running = active.find((j) => j.status === 'running') ?? active[0]
   const pct = running?.progress?.max ? running.progress.value / running.progress.max : undefined
 
@@ -52,6 +56,12 @@ export function JobDock({ floating }: { floating?: boolean }): React.JSX.Element
   const doneJob = justDone ? jobs[justDone] : undefined
   const doneAsset = doneJob ? assets.find((a) => a.id === doneJob.outputs[0]) : undefined
   const show = !keyboard && (active.length > 0 || !!doneJob)
+  // Docked above the tab bar it's 60 px tall (54 + its margin): Now Playing sits above it, not over it.
+  const docked = show && !floating
+  useEffect(() => {
+    usePopouts.setState({ dock: docked ? 60 : 0 })
+    return () => usePopouts.setState({ dock: 0 })
+  }, [docked])
   const label = running ? (running.label ?? recipes.find((r) => r.id === running.recipeId)?.name ?? 'Generating') : (doneJob?.label ?? recipes.find((r) => r.id === doneJob?.recipeId)?.name ?? 'Done')
 
   return (

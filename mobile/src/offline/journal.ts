@@ -123,6 +123,18 @@ export function clearEntry(col: string, id: string): void {
   scheduleSave()
 }
 
+/**
+ * The PC now has `pc` (what a sync just wrote, or kept), but the phone's edit moved on while it synced: the entry
+ * stays, measured against that, so the next sync offers the newer edit.
+ */
+export function rebaseEntry(col: string, id: string, pc: Doc | null): void {
+  const k = key(col, id)
+  const cur = useJournal.getState().entries[k]
+  if (!cur) return
+  useJournal.setState((s) => ({ entries: { ...s.entries, [k]: { ...cur, base: pc ? hashDoc(pc) : null, baseAt: pc ? ((pc.updatedAt as number) ?? undefined) : undefined } } }))
+  scheduleSave()
+}
+
 /** Replace an entry's document (e.g. ids remapped after uploading its pictures). */
 export function rewriteEntry(col: string, id: string, doc: Doc | null): void {
   const k = key(col, id)

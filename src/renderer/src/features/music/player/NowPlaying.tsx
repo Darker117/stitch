@@ -128,6 +128,7 @@ export function NowPlayingPopout({ phone }: { phone?: boolean }): React.JSX.Elem
   const next = usePlayer((s) => s.queue[s.index + 1])
   const upcoming = usePlayer((s) => Math.max(0, s.queue.length - s.index - 1))
   const tray = usePopouts((s) => s.tray)
+  const dock = usePopouts((s) => s.dock)
   const [open, setOpen] = useState(false)
   // The music studio has its own player bar; the DAW route is its own page (the song keeps going there too).
   const onMusic = /^\/studio\/music(\/|$)/.test(pathname) && !pathname.startsWith('/studio/music/project/')
@@ -162,7 +163,7 @@ export function NowPlayingPopout({ phone }: { phone?: boolean }): React.JSX.Elem
       className={cn('fixed z-40', phone ? 'inset-x-3' : 'right-[calc(var(--sar,0px)+16px)] w-[300px]')}
       style={phone ? { bottom: `calc(var(--tabbar, 64px) + var(--sab, 0px) + 10px)` } : { bottom: 'calc(var(--sab, 0px) + 16px)' }}
       initial={{ opacity: 0, y: 24, scale: 0.96 }}
-      animate={{ opacity: 1, y: phone ? 0 : -(tray ? tray + POPOUT_GAP : 0), scale: 1 }}
+      animate={{ opacity: 1, y: phone ? -dock : -(tray ? tray + POPOUT_GAP : 0), scale: 1 }}
       transition={spring}
     >
       <CardStack
