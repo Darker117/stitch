@@ -512,7 +512,7 @@ export const tools: AppTool[] = [
       name: 'delete_timeline',
       group: 'studio',
       destructive: true,
-      description: 'Delete a video timeline (the clips’ media stay in the library). Asks first.',
+      description: 'Delete a video timeline (the clips’ media stay in the library). A timeline the Director made takes its production with it: the production’s run stops and its renders still going are canceled. Asks first.',
       parameters: { type: 'object', properties: { timeline: { type: 'string' } }, required: ['timeline'] }
     },
     ui: { running: 'Deleting a timeline', done: 'Deleted a timeline', icon: Film, detail: 'timeline' },
@@ -523,8 +523,9 @@ export const tools: AppTool[] = [
         editor.unload()
         navigateApp('/studio')
       }
-      await db.remove('timelines', tl.id)
-      return ok({ deleted: tl.name })
+      const { deleteTimeline } = await import('@/features/studio/director/autopilot')
+      const production = await deleteTimeline(tl.id)
+      return ok({ deleted: tl.name, ...(production ? { production_deleted: production } : {}) })
     }
   },
   {

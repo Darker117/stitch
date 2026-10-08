@@ -9,24 +9,43 @@
 //                characters' voices;
 //   cut        — every finished shot on the production's timeline at its place, the song under it.
 // A note goes into the chat at each step. Runs in the PC's window, one run per production, and carries on after a
-// restart from `Production.autopilot` (`useProductionRuns`, mounted with the Director's host; runs a phone asked for too).
+// restart from `Production.autopilot` (`useProductionRuns`, mounted with the Director's host; runs a phone asked for too)
+// — said with a toast that can stop it. It belongs to the chat that started it: Stop there (or the run's own bar above
+// the box) stops it and cancels its renders, and a deleted chat or production ends it for good.
 import { useEffect } from 'react'
 import { nanoid } from 'nanoid'
-import type { Autopilot, AutopilotStage, CameraMove, Facing, Production, RefSheet, Scene, Shot, ShotPerson, ShotSize } from '@shared/production'
+import { AUTOPILOT_ACTIVE, autopilotActive, autopilotLabel, type Autopilot, type AutopilotStage, type CameraMove, type Facing, type Production, type RefSheet, type Scene, type Shot, type ShotPerson, type ShotSize } from '@shared/production'
 import type { ID } from '@shared/types'
-import { errorText } from '@/lib/api'
+import { errorText, invoke } from '@/lib/api'
 import { hasVoice } from '@/lib/voice-refs'
 import { isPhone } from '@/lib/platform'
-import { db, useCollection } from '@/stores/db'
-import { toast } from '@/stores/toast'
+import { db, loadCollection, useCollection, useCollectionLoaded } from '@/stores/db'
+import { toast, useToasts } from '@/stores/toast'
 import { clock, layout, SIZES } from './cinema'
 import { landShots, timelineFor } from './landing'
 import { beatFor, getProduction, loadProductions, songOf, updateProduction } from './production'
-import { addRef, castCharacter, paintRef, refPainted, refsSettled } from './refs'
+import { addRef, castCharacter, haltPainting, paintRef, refPainted, refsSettled } from './refs'
 import { shootShots, vocalsOf, vocalsReady } from './shoot'
 
-const ACTIVE: AutopilotStage[] = ['references', 'plan', 'keyframes', 'clips', 'cut']
+const ACTIVE = AUTOPILOT_ACTIVE
 const running = new Set<ID>()
+/** Runs being stopped right now (their renders are being canceled). */
+const ending = new Set<ID>()
+/** Runs started in this window just now, by their `startedAt` (no "carrying on" notice for them). */
+const fresh = new Map<ID, number>()
+/** The run each loop works for (`Autopilot.startedAt`): a run started again makes the old loop wind down. */
+const runOf = new Map<ID, number>()
+
+/** The run is over: stopped, done, failed or its production deleted (not just started again). */
+const over = (prodId: ID): boolean => !autopilotActive(getProduction(prodId) ?? {})
+
+/** The run was stopped, started again, or its production deleted meanwhile. */
+const halted = (prodId: ID): boolean => {
+  const a = getProduction(prodId)?.autopilot
+  if (!a || !ACTIVE.includes(a.stage)) return true
+  const mine = runOf.get(prodId)
+  return mine !== undefined && a.startedAt !== mine
+}
 
 export const autopilotRunning = (prodId: ID): boolean => running.has(prodId)
 
@@ -49,39 +68,161 @@ async function note(p: Production, text: string, kind: 'info' | 'success' | 'err
 /** Start (or continue) a production's run. It runs on the PC (a phone or tablet only asks for it). */
 export async function startAutopilot(prodId: ID, pilot: Omit<Autopilot, 'startedAt' | 'updatedAt' | 'stage'> & { stage?: AutopilotStage }): Promise<void> {
   const now = Date.now()
+  if (!isPhone) fresh.set(prodId, now)
   await updateProduction(prodId, (cur) => ({ ...cur, autopilot: { stage: 'references', ...pilot, retried: [], error: undefined, startedAt: now, updatedAt: now } }))
-  if (!isPhone) void runAutopilot(prodId)
+  // A loop still winding down from the run before starts this one as it leaves (`runAutopilot`'s finally).
+  if (!isPhone && !running.has(prodId)) void runAutopilot(prodId)
 }
+
+const active = autopilotActive
 
 /** The PC's window runs every production run there is — after a restart, and runs a phone asked for. */
 export function useProductionRuns(enabled = true): void {
   const productions = useCollection('productions')
+  const chats = useCollection('chats')
+  const chatsLoaded = useCollectionLoaded('chats')
   useEffect(() => {
-    if (!enabled) return
-    for (const p of productions) if (p.autopilot && ACTIVE.includes(p.autopilot.stage) && !running.has(p.id)) void runAutopilot(p.id)
-  }, [productions, enabled])
+    if (!enabled || !chatsLoaded) return
+    const ids = new Set(chats.map((c) => c.id))
+    for (const p of productions) {
+      if (!active(p) || running.has(p.id) || ending.has(p.id)) continue
+      // The chat that started it was deleted: it's over, along with its renders.
+      if (p.autopilot!.chatId && !ids.has(p.autopilot!.chatId)) {
+        void endOrphan(p.id, p.autopilot!.chatId, true)
+        continue
+      }
+      // Picked up after a restart (or asked for by a phone): say so, with a way to stop it.
+      if (fresh.get(p.id) !== p.autopilot!.startedAt) {
+        const lead = Date.now() - p.autopilot!.startedAt < 2 * 60_000 ? 'Working on' : 'Carrying on with'
+        useToasts.getState().push({ title: 'Director', body: `${lead} “${p.title}” — ${autopilotLabel(p)}.`, ms: 12_000, action: { label: 'Stop', run: () => void stopAutopilot(p.id, { cancel: true, why: 'stopped from the notice — its renders still going were canceled. Say “carry on” to pick it up again.' }) } })
+      }
+      void runAutopilot(p.id)
+    }
+    // A run whose chat was deleted while it worked.
+    for (const id of running) {
+      const chatId = getProduction(id)?.autopilot?.chatId
+      if (chatId && !ids.has(chatId) && !ending.has(id) && !halted(id)) void endOrphan(id, chatId, false)
+    }
+  }, [productions, chats, chatsLoaded, enabled])
 }
 
-/** Stop a run (renders already queued finish; nothing new starts). */
-export async function stopAutopilot(prodId: ID): Promise<void> {
-  await setPilot(prodId, { stage: 'stopped' })
+/** Checks in flight: a run is judged once at a time. */
+const checking = new Set<ID>()
+
+/**
+ * A run whose chat isn't in this window's cache: main has the last word (the cache can hold a chat or two before the
+ * list is in) — gone there, the run ends with its renders.
+ */
+async function endOrphan(prodId: ID, chatId: ID, say: boolean): Promise<void> {
+  if (checking.has(prodId)) return
+  checking.add(prodId)
+  try {
+    const there = await invoke('db:get', 'chats', chatId).catch(() => undefined)
+    // Main has it (or couldn't say): not an orphan — a run that isn't going yet starts.
+    if (there !== null) {
+      if (there && !running.has(prodId) && !over(prodId)) void runAutopilot(prodId)
+      return
+    }
+    await stopAutopilot(prodId, { cancel: true })
+    const p = getProduction(prodId)
+    if (say && p) toast.info('Director', `Stopped “${p.title}” — the chat that started it was deleted.`)
+  } finally {
+    checking.delete(prodId)
+  }
+}
+
+/**
+ * Stop a run: nothing new starts. `cancel` also cancels its renders still queued or running (shots and sheet views)
+ * and puts those shots back to planned; `why` = a note in its chat.
+ */
+export async function stopAutopilot(prodId: ID, opts: { cancel?: boolean; why?: string } = {}): Promise<void> {
+  ending.add(prodId)
+  try {
+    // A run that's already done or failed keeps saying so.
+    if (!over(prodId)) await setPilot(prodId, { stage: 'stopped' })
+    if (opts.cancel) await cancelProductionRenders(prodId)
+    const p = getProduction(prodId)
+    if (p && opts.why) await note(p, opts.why)
+  } finally {
+    ending.delete(prodId)
+  }
+}
+
+/**
+ * Every render of a production still queued or running is canceled — its shots and sheet views (with their chains'
+ * follow-ups) and its cast's portraits / sheet panels — and the sheet painting going on stops; its shots / sheets stop
+ * waiting for them.
+ */
+export async function cancelProductionRenders(prodId: ID): Promise<number> {
+  const painting = haltPainting(prodId)
+  const n = await invoke('gen:cancelWhere', { type: 'production', id: prodId }, painting).catch(() => 0)
+  if (getProduction(prodId)) {
+    await updateProduction(prodId, (cur) => ({
+      ...cur,
+      shots: cur.shots.map((s) => (s.status === 'rendering' ? { ...s, status: s.clipAssetId ? 'done' : 'planned', jobs: undefined } : s)),
+      refs: cur.refs.map((r) => (r.pending ? { ...r, pending: undefined } : r))
+    })).catch(() => {})
+  }
+  return n
+}
+
+/**
+ * Stop the runs a chat started — `since` = only those started from then on (the reply being stopped); none = all of
+ * them (the chat going away).
+ */
+export async function stopRunsFrom(chatId: ID, why?: string, since?: number): Promise<number> {
+  await loadCollection('productions').catch(() => {})
+  const mine = db.all('productions').filter((p) => active(p) && p.autopilot?.chatId === chatId && (since === undefined || p.autopilot.startedAt >= since))
+  for (const p of mine) await stopAutopilot(p.id, { cancel: true, why })
+  return mine.length
+}
+
+/**
+ * Delete a Studio timeline — and, when the Director made it, its production with it (the run stops, its renders are
+ * canceled), so nothing lands on a timeline the user threw away.
+ */
+export async function deleteTimeline(timelineId: ID): Promise<string | undefined> {
+  await loadCollection('productions').catch(() => {})
+  const prod = db.all('productions').find((p) => p.timelineId === timelineId)
+  // The production first: a run assembling its cut right now would make the timeline again.
+  if (prod) await deleteProduction(prod.id)
+  await db.remove('timelines', timelineId)
+  return prod?.title
+}
+
+/** Delete a production: its run stops and its renders are canceled (pictures and clips already made stay in the library). */
+export async function deleteProduction(prodId: ID): Promise<void> {
+  ending.add(prodId)
+  try {
+    if (!over(prodId)) await setPilot(prodId, { stage: 'stopped' })
+    await cancelProductionRenders(prodId)
+    await db.remove('productions', prodId)
+  } finally {
+    ending.delete(prodId)
+  }
 }
 
 export async function runAutopilot(prodId: ID): Promise<void> {
   if (running.has(prodId) || isPhone) return
-  await loadProductions()
+  // Taken before anything is awaited: two callers never start two loops.
   running.add(prodId)
+  let mine = 0
   try {
+    await loadProductions()
+    mine = getProduction(prodId)?.autopilot?.startedAt ?? 0
+    runOf.set(prodId, mine)
     for (let guard = 0; guard < 12; guard++) {
       const p = getProduction(prodId)
       const pilot = p?.autopilot
-      if (!p || !pilot || !ACTIVE.includes(pilot.stage)) return
+      if (!p || !pilot || halted(prodId)) return
       try {
         const next = await runStage(p, pilot)
-        // Stopped meanwhile: keep it stopped.
-        if (getProduction(prodId)?.autopilot?.stage !== pilot.stage) return
+        // Stopped (or started again) meanwhile: leave it as it is.
+        if (halted(prodId) || getProduction(prodId)?.autopilot?.stage !== pilot.stage) return
         await setPilot(prodId, { stage: next })
       } catch (err) {
+        // Stopped or deleted while a step ran: that's not a failure.
+        if (halted(prodId) || ending.has(prodId)) return
         const msg = errorText(err)
         await setPilot(prodId, { stage: 'error', error: msg })
         await note(getProduction(prodId) ?? p, `stopped — ${msg}`, 'error')
@@ -90,6 +231,11 @@ export async function runAutopilot(prodId: ID): Promise<void> {
     }
   } finally {
     running.delete(prodId)
+    runOf.delete(prodId)
+    if (fresh.get(prodId) === mine) fresh.delete(prodId)
+    // Started again while this loop wound down (here, or by another device): the new run starts now.
+    const cur = getProduction(prodId)?.autopilot
+    if (cur && autopilotActive({ autopilot: cur }) && cur.startedAt !== mine) void runAutopilot(prodId)
   }
 }
 
@@ -121,6 +267,7 @@ async function runStage(p: Production, pilot: Autopilot): Promise<AutopilotStage
 
 /** Everyone the shots show or hear who has a Stitch character joins with a sheet; what's missing is painted. */
 async function references(p0: Production): Promise<void> {
+  if (halted(p0.id)) return
   let p = p0
   // Characters in the shots without a sheet in the production: a saved character brings their own pictures.
   const named = new Map<ID, string>()
@@ -131,6 +278,7 @@ async function references(p0: Production): Promise<void> {
     }
   }
   for (const [id, name] of named) {
+    if (halted(p.id)) return
     if (p.refs.some((r) => r.kind === 'character' && r.characterId === id)) continue
     await addRef(p.id, { kind: 'character', name, characterId: id })
     p = getProduction(p.id)!
@@ -149,12 +297,14 @@ async function references(p0: Production): Promise<void> {
     const c = r.kind === 'character' && r.characterId ? db.get('characters', r.characterId) : undefined
     return !!c && speakers.has(c.id) && !hasVoice(c.voice)
   })
-  if (!todo.length) return
+  if (!todo.length || halted(p.id)) return
   await note(p, `painting what's missing on ${todo.length} reference sheet${todo.length === 1 ? '' : 's'} (${todo.map((r) => r.name).join(', ')}) — saved characters keep their own pictures.`)
   for (const r of todo) {
+    if (halted(p.id)) return
     await paintRef(p.id, r.id, { missing: true, voice: !!r.characterId && speakers.has(r.characterId) }).catch((err) => note(p, `couldn't paint ${r.name}: ${errorText(err)}`, 'error'))
   }
-  const settled = await refsSettled(p.id, 3 * 60 * 60_000)
+  const settled = await refsSettled(p.id, 3 * 60 * 60_000, () => halted(p.id))
+  if (halted(p.id)) return
   const now = getProduction(p.id)!
   const failed = now.refs.filter((r) => r.error || !refPainted(r))
   await note(now, settled ? `reference sheets are ready${failed.length ? ` (still missing: ${failed.map((r) => `${r.name}${r.error ? ` — ${r.error}` : ''}`).join('; ')})` : ''}.` : 'reference sheets are still painting after 3 hours; carrying on with what is ready.')
@@ -350,26 +500,36 @@ async function shotsSettled(prodId: ID, ms = 10 * 60 * 60_000): Promise<void> {
   const end = Date.now() + ms
   for (;;) {
     const p = getProduction(prodId)
-    if (!p || p.autopilot?.stage === 'stopped' || !p.shots.some((s) => s.status === 'rendering') || Date.now() > end) return
+    if (!p || halted(prodId) || !p.shots.some((s) => s.status === 'rendering') || Date.now() > end) return
     await new Promise((r) => setTimeout(r, 3000))
   }
 }
 
 /** Render what's missing, wait, give each failed shot one more try, and say how it went. */
 async function shoot(prodId: ID, what: 'keyframes' | 'clips'): Promise<void> {
+  if (halted(prodId)) return
   const p = getProduction(prodId)!
   const todo = p.shots.filter((s) => !s.footage && (what === 'keyframes' ? !s.keyframeAssetId && s.model?.path !== 'continue' && s.model?.path !== 'text' : !s.clipAssetId))
   if (!todo.length) return
   await note(p, `rendering ${todo.length} ${what === 'keyframes' ? 'keyframe' : 'clip'}${todo.length === 1 ? '' : 's'}…`)
-  const report = await shootShots(prodId, 'missing', what)
+  const report = await shootShots(prodId, 'missing', what, undefined, () => halted(prodId))
+  // Stopped while shots were being sent: what went out after the stop is canceled too (started again: they stay).
+  if (halted(prodId)) {
+    if (over(prodId)) await cancelProductionRenders(prodId)
+    return
+  }
   await shotsSettled(prodId)
   let now = getProduction(prodId)!
-  if (now.autopilot?.stage === 'stopped') return
+  if (halted(prodId)) return
   const retried = new Set(now.autopilot?.retried ?? [])
   const again = now.shots.filter((s) => s.status === 'error' && !retried.has(s.id)).map((s) => s.id)
   if (again.length) {
     await setPilot(prodId, { retried: [...retried, ...again] })
-    await shootShots(prodId, again, what)
+    await shootShots(prodId, again, what, undefined, () => halted(prodId))
+    if (halted(prodId)) {
+      if (over(prodId)) await cancelProductionRenders(prodId)
+      return
+    }
     await shotsSettled(prodId)
     now = getProduction(prodId)!
   }
@@ -388,6 +548,7 @@ async function clips(p: Production, pilot: Autopilot): Promise<void> {
     if (!ready.ok && !pilot.installTools) throw new Error(`${ready.install} Ask the user, then run finish_production again with install_tools: true.`)
     await note(p, 'splitting the song’s vocals for lip sync…')
     await vocalsOf(song.id)
+    if (halted(p.id)) return
   }
   await shoot(p.id, 'clips')
 }

@@ -232,6 +232,24 @@ export interface Production {
 
 export type AutopilotStage = 'references' | 'plan' | 'keyframes' | 'clips' | 'cut' | 'done' | 'stopped' | 'error'
 
+/** The stages of a run that is still going. */
+export const AUTOPILOT_ACTIVE: readonly AutopilotStage[] = ['references', 'plan', 'keyframes', 'clips', 'cut']
+
+/** A production's run is going (not done, stopped or failed). */
+export const autopilotActive = (p: { autopilot?: Autopilot }): boolean => !!p.autopilot && AUTOPILOT_ACTIVE.includes(p.autopilot.stage)
+
+/** What a run is doing, in a few words ("rendering clips · 36 of 46"). */
+export function autopilotLabel(p: { autopilot?: Autopilot; shots: { clipAssetId?: string; keyframeAssetId?: string }[] }): string {
+  const stage = p.autopilot?.stage
+  const n = p.shots.length
+  if (stage === 'references') return 'painting reference sheets'
+  if (stage === 'plan') return 'planning the shots'
+  if (stage === 'keyframes') return `rendering keyframes · ${p.shots.filter((s) => s.keyframeAssetId).length} of ${n}`
+  if (stage === 'clips') return `rendering clips · ${p.shots.filter((s) => s.clipAssetId).length} of ${n}`
+  if (stage === 'cut') return 'assembling the cut'
+  return stage ?? ''
+}
+
 export interface Autopilot {
   stage: AutopilotStage
   /** The last stage to run (`cut` = all the way). */

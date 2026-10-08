@@ -6,7 +6,8 @@
 import { nanoid } from 'nanoid'
 import { Boxes, Clapperboard, Film, Layers, ListOrdered, MessageCircleQuestion, Play, Scissors, Video } from 'lucide-react'
 import type { Autopilot, CameraAngle, CameraMove, DialogueLine, Facing, FrameSide, MoveSpeed, Production, ProductionKind, RefKind, Scene, Shot, ShotPerson, ShotSize, Transition } from '@shared/production'
-import { PRODUCTION_KINDS } from '@shared/production'
+import { autopilotActive, PRODUCTION_KINDS } from '@shared/production'
+import { isPhone } from '@/lib/platform'
 import type { AppToolGroup } from '@shared/agents'
 import type { Song } from '@shared/music'
 import type { Asset, ID, LocationView } from '@shared/types'
@@ -21,7 +22,7 @@ import { createCharacter } from '@/features/characters/sheet'
 import { cancelShot, shootShots, vocalsOf, vocalsReady, type ShootWhat } from '@/features/studio/director/shoot'
 import { landShots, timelineFor } from '@/features/studio/director/landing'
 import { openDirector, useDirector } from '@/features/studio/director/store'
-import { autopilotRunning, startAutopilot, stopAutopilot } from '@/features/studio/director/autopilot'
+import { autopilotRunning, deleteProduction, startAutopilot, stopAutopilot } from '@/features/studio/director/autopilot'
 import type { Snap } from '@/components/floating-window'
 import { navigateApp } from '../app-nav'
 import { bool, confirmed, fail, failed, list, num, ok, str } from '../helpers'
@@ -559,8 +560,8 @@ const productionTool: AppTool = {
       }
       if (action === 'delete') {
         if (!confirmed(args, ctx, 'unsafe')) return { text: JSON.stringify({ ok: false, needsConfirmation: true, error: `Deleting the production “${p.title}” (its pictures, clips and timeline stay). Ask the user; call again with confirm: true after a yes.` }) }
-        await db.remove('productions', p.id)
-        return ok({ deleted: p.title })
+        await deleteProduction(p.id)
+        return ok({ deleted: p.title, note: 'Its run (if any) stopped and its renders still going were canceled.' })
       }
       if (action === 'update') {
         const img = await imageArgs(args, imageOf(p)?.recipeId)
@@ -1231,10 +1232,11 @@ const finishTool: AppTool = {
       if (action === 'status') return p ? ok(runStatus(p)) : noProduction()
       if (action === 'stop') {
         if (!p) return noProduction()
-        await stopAutopilot(p.id)
-        return ok({ stopped: p.title, note: 'Renders already queued finish; nothing new starts. Run it again to carry on.' })
+        await stopAutopilot(p.id, { cancel: true })
+        return ok({ stopped: p.title, note: 'Nothing new starts and its renders still queued or running were canceled (finished shots stay). Run it again to carry on from where it stopped.' })
       }
-      if (p?.autopilot && autopilotRunning(p.id) && ['references', 'plan', 'keyframes', 'clips', 'cut'].includes(p.autopilot.stage)) return ok({ already_running: true, ...runStatus(p) })
+      // Going: here, or on the PC when asked from a phone (its window runs it — starting it again would throw away its renders).
+      if (p && autopilotActive(p) && (autopilotRunning(p.id) || isPhone)) return ok({ already_running: true, ...runStatus(p) })
       // No production yet: made from what was given.
       const pa = productionArgs(input)
       const song = await resolveSong(str(pa.song).trim())
@@ -1261,6 +1263,8 @@ const finishTool: AppTool = {
       const rawBeats = pick(input, 'beats', 'moments', 'story', 'actions', 'events')
       const beats = Array.isArray(rawBeats) ? rawBeats.map(str).map((b) => b.trim()).filter(Boolean) : str(rawBeats).split(/\n+|(?<=[.!?])\s+/).map((b) => b.trim()).filter(Boolean)
       const stopAfter = (['references', 'plan', 'keyframes', 'clips', 'cut'].includes(lc(input.stop_after)) ? lc(input.stop_after) : /shot ?list|shots|plann?ing/.test(lc(input.stop_after)) ? 'plan' : 'cut') as Autopilot['stopAfter']
+      // Stop pressed while this call was getting things ready: nothing starts.
+      if (ctx.signal?.aborted) return fail('Stopped before the run started.')
       await startAutopilot(p.id, { stopAfter, chatId, beats: beats.length ? beats : undefined, installTools: bool(input.install_tools) })
       return ok({
         started: p.title,

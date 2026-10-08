@@ -8,6 +8,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { Check, ChevronDown, CircleOff, Files, Folder, FolderOpen, FolderPlus, ImageIcon, Layers, Puzzle, Settings2, ShieldAlert, ShieldCheck, ShieldQuestion, Square } from 'lucide-react'
 import { APPROVAL_MODES, type ApprovalMode } from '@shared/approvals'
 import type { Workspace } from '@shared/agents'
+import { autopilotActive, autopilotLabel } from '@shared/production'
 import type { Chat, ChatUsage, ID, SkillDoc } from '@shared/types'
 import type { EffortSupport, ThinkingEffort } from '@shared/llm-params'
 import type { LlmChoice } from '@/lib/llm'
@@ -247,6 +248,56 @@ function elapsed(ms: number): string {
   if (m < 60) return `${m} min`
   const h = Math.floor(m / 60)
   return `${h} h ${m % 60} min`
+}
+
+/**
+ * The Director's runs going on for this chat (the ones it started, and its production's) — they render in the
+ * background long after the reply — each with Stop (its renders still going are canceled too).
+ */
+export function ProductionRuns({ chatId, productionId }: { chatId: ID; productionId?: ID }): React.JSX.Element {
+  const productions = useCollection('productions')
+  const runs = productions.filter((p) => autopilotActive(p) && (p.autopilot?.chatId === chatId || (!!productionId && p.id === productionId)))
+  const [stopping, setStopping] = useState<Record<ID, boolean>>({})
+  const stopRun = async (id: ID): Promise<void> => {
+    setStopping((s) => ({ ...s, [id]: true }))
+    try {
+      const { stopAutopilot } = await import('@/features/studio/director/autopilot')
+      await stopAutopilot(id, { cancel: true, why: 'stopped — its renders still going were canceled (finished shots stay). Say “carry on” to pick it up again.' })
+    } finally {
+      setStopping((s) => ({ ...s, [id]: false }))
+    }
+  }
+  return (
+    <AnimatePresence initial={false}>
+      {runs.map((p) => (
+        <motion.div
+          key={p.id}
+          initial={{ opacity: 0, y: 6, height: 0 }}
+          animate={{ opacity: 1, y: 0, height: 'auto' }}
+          exit={{ opacity: 0, y: 4, height: 0 }}
+          transition={springSnappy}
+          className="overflow-hidden"
+        >
+          <div role="status" aria-label={`Director run: ${p.title}`} className="glass hairline mb-2 flex items-center gap-2.5 rounded-xl px-3 py-2 text-[12px] text-fg-2">
+            <Loader size={14} />
+            <span className="min-w-0 flex-1 truncate">
+              <span className="font-medium text-fg">Director · {p.title}</span>
+              <span className="text-fg-3"> — {autopilotLabel(p)}</span>
+            </span>
+            <button
+              type="button"
+              aria-label={`Stop the Director’s run of ${p.title}`}
+              disabled={!!stopping[p.id]}
+              onClick={() => void stopRun(p.id)}
+              className="clay-btn inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[11.5px] font-medium text-fg-2 hover:text-fg disabled:opacity-50"
+            >
+              {stopping[p.id] ? <Loader size={10} /> : <Square className="size-2.5 fill-current" />} Stop
+            </button>
+          </div>
+        </motion.div>
+      ))}
+    </AnimatePresence>
+  )
 }
 
 /**

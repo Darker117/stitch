@@ -593,14 +593,15 @@ async function settle(prodId: ID, shotId: ID, ms: number): Promise<Shot | undefi
  * clip yet / no keyframe yet for keyframes). Keyframes alone are cheap to review; clips reuse a shot's keyframe. The
  * returned promise settles once every render is queued; `onQueued` fires as each one is.
  */
-export async function shootShots(prodId: ID, which: ID[] | 'all' | 'missing', what: ShootWhat, onQueued?: (r: ShootReport) => void): Promise<ShootReport> {
+export async function shootShots(prodId: ID, which: ID[] | 'all' | 'missing', what: ShootWhat, onQueued?: (r: ShootReport) => void, stop?: () => boolean): Promise<ShootReport> {
   let p = getProduction(prodId)
   if (!p) throw new Error('That production was deleted')
   p = await updateProduction(prodId, (cur) => replan(cur))
   const report: ShootReport = { queued: [], skipped: [], notes: [] }
   // The user's own footage is never rendered.
   const chosen = p.shots.filter((s) => !s.footage && (which === 'all' ? true : which === 'missing' ? (what === 'keyframes' ? !live(s.keyframeAssetId) : !live(s.clipAssetId)) : which.includes(s.id)))
-  if (!chosen.length) return report
+  // Stopped before anything went out: no plan, no models moved.
+  if (!chosen.length || stop?.()) return report
   const recipes = useGen.getState().recipes
   const intent = [p.look, p.logline].filter(Boolean).join('. ')
   const run = await startFlow(
@@ -620,9 +621,11 @@ export async function shootShots(prodId: ID, which: ID[] | 'all' | 'missing', wh
     // Keyframes paint from the sheets: sheets still painting (asked for a moment ago) are waited for, so no shot is
     // made from half a character.
     if (what !== 'clips' && refsBusy(getProduction(prodId)!)) {
-      if (!(await refsSettled(prodId))) report.notes.push('Some reference sheets were still painting after an hour; the shots used what was ready.')
+      if (!(await refsSettled(prodId, undefined, stop))) report.notes.push('Some reference sheets were still painting after an hour; the shots used what was ready.')
     }
     for (const target of chosen) {
+      // Stopped (or the production deleted) meanwhile: nothing more goes out.
+      if (stop?.() || !getProduction(prodId)) break
       p = getProduction(prodId)!
       let shot = p.shots.find((s) => s.id === target.id)
       const no = `#${shotNo(p, target.id)}`

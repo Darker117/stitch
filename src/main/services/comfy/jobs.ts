@@ -15,7 +15,7 @@ import { scanModelsDir } from './process'
 import { notifyFinished, updateTaskbar } from '../native'
 import { workflowForRecipe, workflowRecipes } from '../skills/workflows'
 import { musicJobChanged, musicJobDone } from './music-jobs'
-import { productionJobChanged, productionJobDone } from './production-jobs'
+import { productionJobChanged, productionJobDone, releaseStuckShots } from './production-jobs'
 import { copyRef, dropCopy, dropUpload, keepInApp, sha1Of } from './outputs'
 import { withSoundtrack } from './soundtrack'
 
@@ -78,6 +78,8 @@ export function initJobs(instances: () => Instance[]): void {
   for (const j of finished.slice(500).concat(finished.slice(0, 500).filter((x) => Date.now() - x.createdAt > 14 * 24 * 3600 * 1000))) db('jobs').delete(j.id, true)
   // A follow-up that never reached ComfyUI: the render before it stands in (a still keeps its draft).
   for (const j of interrupted) fallBack(j)
+  // The Director's shots waiting on renders that didn't survive the restart wait no more.
+  releaseStuckShots((id) => jobs.get(id) ?? db('jobs').get(id) ?? undefined)
   setInterval(() => void reconcile(), 3000)
 }
 
@@ -499,6 +501,29 @@ export async function cancel(id: string): Promise<void> {
   pump()
 }
 
+/**
+ * Cancel every render still queued or running for an origin (a production's shots and sheet views) and the jobs in
+ * `also` (by id), with the follow-ups their chains already started.
+ */
+export async function cancelWhere(origin: { type: string; id: string }, also: string[] = []): Promise<number> {
+  const extra = new Set(also)
+  const live = (j: GenJob): boolean => j.status === 'queued' || j.status === 'running'
+  const todo = new Set<string>()
+  for (const root of jobs.values()) {
+    if (!((root.origin?.type === origin.type && root.origin.id === origin.id) || extra.has(root.id))) continue
+    let cur: GenJob | undefined = root
+    for (let i = 0; i < 8 && cur; i++) {
+      if (live(cur)) todo.add(cur.id)
+      cur = cur.next ? jobs.get(cur.next) : undefined
+    }
+  }
+  await Promise.all([...todo].map((id) => cancel(id).catch(() => {})))
+  return todo.size
+}
+
+/** A job that's over (a late message from ComfyUI never brings a canceled one back). */
+const over = (j: GenJob): boolean => j.status === 'canceled' || j.status === 'done' || j.status === 'error'
+
 function eligible(inst: Instance, job: GenJob): boolean {
   if (!inst.online || !inst.connector.enabled) return false
   // "Run on this PC" (a linked PC lacked the files): any ComfyUI here, whatever the GPU layout says.
@@ -697,23 +722,23 @@ export function attachInstance(inst: Instance): void {
         break
       }
       case 'execution_start':
-        if (job) update(job.id, { status: 'running', startedAt: Date.now(), phase: undefined, waiting: undefined }, true)
+        if (job && !over(job)) update(job.id, { status: 'running', startedAt: Date.now(), phase: undefined, waiting: undefined }, true)
         break
       case 'executing': {
         // The node ComfyUI works on now (null = the prompt is done). Steps belong to one node, so they reset.
-        if (!job || !d.node) break
+        if (!job || !d.node || over(job)) break
         const phase = phaseOf(job.promptId!, String(d.node))
         if (phase !== job.phase || job.status !== 'running' || job.progress) update(job.id, { status: 'running', phase, progress: undefined })
         break
       }
       case 'progress':
-        if (job) {
+        if (job && !over(job)) {
           const node = d.node as string | undefined
           update(job.id, { status: 'running', progress: { value: Number(d.value), max: Number(d.max), node }, phase: phaseOf(job.promptId!, node) ?? job.phase })
         }
         break
       case 'execution_success':
-        if (job) void finalize(job, inst)
+        if (job && job.status !== 'canceled') void finalize(job, inst)
         break
       case 'execution_error':
         if (job) {
@@ -759,8 +784,9 @@ export function instanceLost(inst: Instance): void {
 const finalizing = new Set<string>()
 
 async function finalize(job: GenJob, inst: Instance): Promise<void> {
-  // Websocket success and the orphan poller can both land here.
-  if (finalizing.has(job.id) || jobs.get(job.id)?.status === 'done') return
+  // Websocket success and the orphan poller can both land here; a canceled job stays canceled (nothing follows it).
+  const was = jobs.get(job.id)?.status
+  if (finalizing.has(job.id) || was === 'done' || was === 'canceled') return
   finalizing.add(job.id)
   orphans.delete(job.id)
   try {
@@ -800,6 +826,11 @@ async function finalize(job: GenJob, inst: Instance): Promise<void> {
     }
     finishInflight(job)
     if (!assets.length) throw new Error('ComfyUI finished but produced no files')
+    // Canceled while its files came in: they stay in the library, but nothing follows it and it stays canceled.
+    if (jobs.get(job.id)?.status === 'canceled') {
+      pump()
+      return
+    }
     // A step of a chain: its follow-up starts on the picture (before this one reads as done, so waiters see `next`).
     let next: GenJob | undefined
     const current = jobs.get(job.id) ?? job

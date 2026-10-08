@@ -52,6 +52,42 @@ export function productionJobChanged(job: GenJob): void {
 }
 
 /**
+ * At startup: shots and sheet views still waiting on renders that are gone — closed out as interrupted because Stitch
+ * quit before ComfyUI had them (that path is silent), finished or canceled without the production hearing, or pruned —
+ * stop waiting, so a run never waits hours on them and they can be rendered again. `jobOf` = the job, if known.
+ */
+export function releaseStuckShots(jobOf: (id: ID) => GenJob | undefined): number {
+  // A chain (keyframe → repaint → clip) is still going while any job in it is queued or running.
+  const going = (id: ID | undefined): boolean => {
+    for (let i = 0; i < 8 && id; i++) {
+      const j = jobOf(id)
+      if (!j) return false
+      if (j.status === 'queued' || j.status === 'running') return true
+      if (j.status !== 'done') return false
+      id = j.next
+    }
+    return false
+  }
+  let n = 0
+  for (const p of db('productions').list()) {
+    let changed = false
+    const shots = p.shots.map((s) => {
+      if (s.status !== 'rendering' || going(s.jobs?.keyframe) || going(s.jobs?.clip)) return s
+      changed = true
+      n++
+      return { ...s, status: s.clipAssetId ? ('done' as const) : ('planned' as const), jobs: undefined }
+    })
+    const refs = p.refs.map((r) => {
+      if (!r.pending || Object.values(r.pending.jobs ?? {}).some((id) => going(id as ID))) return r
+      changed = true
+      return { ...r, pending: undefined }
+    })
+    if (changed) db('productions').put({ ...p, shots, refs, updatedAt: Date.now() }, true)
+  }
+  return n
+}
+
+/**
  * A production job's files are in the library. `before` = the picture of the job before it in its chain (a clip's
  * keyframe, after any repaint).
  */

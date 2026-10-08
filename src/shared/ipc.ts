@@ -780,6 +780,8 @@ export interface IpcInvoke {
   'gen:recipes': [[], RecipeInfo[]]
   'gen:submit': [[req: GenRequest], GenJob[]]
   'gen:cancel': [[jobId: ID], void]
+  /** Cancel every render still queued or running for an origin (+ `also` by id), follow-ups included; how many. */
+  'gen:cancelWhere': [[origin: { type: string; id: ID }, also?: ID[]], number]
   'gen:jobs': [[], GenJob[]]
   'gen:clearFinished': [[], void]
   'gen:wait': [[jobId: ID], GenJob]

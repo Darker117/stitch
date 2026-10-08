@@ -26,6 +26,8 @@ interface RuntimeState {
 export const useRuntime = create<RuntimeState>(() => ({ live: {}, running: {}, approvals: {} }))
 
 const handles = new Map<ID, { abort: () => void }>()
+/** When each chat's turn in progress started (Stop ends the Director runs that turn started). */
+const turnStarted = new Map<ID, number>()
 
 export function isRunning(chatId: ID): boolean {
   return !!useRuntime.getState().running[chatId] || isHarnessRunning(chatId)
@@ -40,6 +42,7 @@ export function useChatRunning(chatId: ID): boolean {
 
 function finish(chatId: ID): void {
   handles.delete(chatId)
+  turnStarted.delete(chatId)
   useRuntime.setState((s) => {
     const live = { ...s.live }
     delete live[chatId]
@@ -48,6 +51,7 @@ function finish(chatId: ID): void {
 }
 
 function start(chatId: ID): void {
+  turnStarted.set(chatId, Date.now())
   useRuntime.setState((s) => ({ running: { ...s.running, [chatId]: true } }))
   void (async () => {
     // Which engine runs this turn needs the harness status and the agents list (bounded wait on a PC without them).
@@ -95,12 +99,44 @@ export function resolveApproval(chatId: ID, ok: boolean): void {
   a.resolve(ok)
 }
 
-export function stop(chatId: ID): void {
+/** Stop the turn in progress (its own loop or a harness turn). */
+function stopTurn(chatId: ID): void {
   const h = handles.get(chatId)
   if (h) h.abort()
   // A harness turn started elsewhere (voice chat, the phone) stops the same way.
   else if (isHarnessRunning(chatId)) void invoke('agents:cancel', chatId).catch(() => {})
   resolveApproval(chatId, false)
+}
+
+/**
+ * Stop: the reply, and the Director runs it started (with their renders) — runs started by earlier replies keep going
+ * (their bar above the box stops them).
+ */
+export function stop(chatId: ID): void {
+  const since = turnStarted.get(chatId) ?? (isHarnessRunning(chatId) ? useAgents.getState().runs[chatId]?.startedAt : undefined)
+  stopTurn(chatId)
+  if (since !== undefined) void stopBackground(chatId, 'stopped — its renders still going were canceled (finished shots stay). Say “carry on” to pick it up again.', since)
+}
+
+async function stopBackground(chatId: ID, why?: string, since?: number): Promise<void> {
+  const { stopRunsFrom } = await import('@/features/studio/director/autopilot')
+  await stopRunsFrom(chatId, why, since).catch(() => {})
+}
+
+/**
+ * Delete a chat: its turn stops first (a loop still writing would otherwise outlive it), a voice call on it ends, and
+ * the Director's runs it started stop with their renders — nothing it set going carries on, now or after a restart.
+ */
+export async function deleteChat(chatId: ID): Promise<void> {
+  stopTurn(chatId)
+  const { useVoiceChat } = await import('@/lib/voice-chat/conversation')
+  if (useVoiceChat.getState().chatId === chatId) {
+    const { endVoiceChat } = await import('@/lib/voice-chat/view')
+    endVoiceChat()
+  }
+  await db.remove('chats', chatId)
+  // After it's gone (a slow cancel never keeps it around; the PC's window ends the runs of a missing chat anyway).
+  void stopBackground(chatId)
 }
 
 /** Create a chat from the first message and start the agent (`agent`: run by that agent instead of Stitch). */
@@ -146,4 +182,4 @@ export async function send(chatId: ID, text: string, attachments: ID[]): Promise
 
 // Dev (and `--mode development` capture builds): drive chats from STITCH_DEBUG_JS.
 // `runAgent` / `systemPrompt` let tests run a voice chat's turn (`{ voice: true }`) without the realtime voice engine.
-if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__chat = { send, startChat, stop, useRuntime, runAgent, systemPrompt }
+if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__chat = { send, startChat, stop, deleteChat, useRuntime, runAgent, systemPrompt }

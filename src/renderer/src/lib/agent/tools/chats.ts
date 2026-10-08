@@ -210,8 +210,9 @@ export const tools: AppTool[] = [
         case 'delete': {
           if (c.id === ctx.chatId) return fail('Can’t delete the conversation we’re in.')
           if (!confirmed(args, ctx, 'unsafe')) return ask(`Deleting the chat “${c.title}” (${c.messages.length} messages) removes it for good. Ask the user; call again with confirm: true only after a yes.`)
-          await db.remove('chats', c.id)
-          return ok({ deleted: c.title })
+          const { deleteChat } = await import('@/features/create/runtime')
+          await deleteChat(c.id)
+          return ok({ deleted: c.title, note: 'Its reply in progress and any Director run it started stopped with it.' })
         }
       }
       return fail('action is new, rename, set_agent, stop, ask_first, approvals, skill, effort, open or delete.')

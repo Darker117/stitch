@@ -32,7 +32,7 @@ import { db, useCollection, useDoc } from '@/stores/db'
 import { useAgent } from '@/stores/agents'
 import { toast } from '@/stores/toast'
 import { Composer, type ComposerHandle } from '@/features/create/Composer'
-import { RunProgress } from '@/features/create/ComposerTools'
+import { ProductionRuns, RunProgress } from '@/features/create/ComposerTools'
 import { ContextRing } from '@/features/create/ContextMeter'
 import { EffortPill } from '@/features/create/EffortControl'
 import { Messages } from '@/features/create/Messages'
@@ -233,6 +233,7 @@ function ChatPane({ chat }: { chat?: Chat }): React.JSX.Element {
         )}
       </div>
       <div className={cn('shrink-0 px-3 pb-3')}>
+        {shown && <ProductionRuns chatId={id} productionId={shown.productionId} />}
         {shown && <RunProgress chat={shown} onStop={() => stop(id)} />}
         <Composer
           ref={composer}

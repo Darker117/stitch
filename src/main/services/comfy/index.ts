@@ -8,7 +8,7 @@ import { comfyPlan, enabledGpus, remotePool, type Device } from '../gpu'
 import { isLinked, nodeLink, setWantedRemoteComfy } from '../../cluster'
 import { detectGpus } from '../system'
 import { ComfyClient } from './client'
-import { attachInstance, cancel, clearFinished, initJobs, instanceLost, knownModels, listJobs, listRecipes, pump, refreshModels, submit, waitFor, type Instance } from './jobs'
+import { attachInstance, cancel, cancelWhere, clearFinished, initJobs, instanceLost, knownModels, listJobs, listRecipes, pump, refreshModels, submit, waitFor, type Instance } from './jobs'
 import { launchComfy, processLogs, processState, stopAllComfy, stopComfy } from './process'
 import { copiesOf, deleteComfyCopies, sweepStitchOutputs } from './outputs'
 import { setCopyCleaner } from '../assets'
@@ -242,6 +242,7 @@ export function registerComfy(): void {
   handle('gen:recipes', () => listRecipes())
   handle('gen:submit', (req) => submit(req))
   handle('gen:cancel', (id) => cancel(id))
+  handle('gen:cancelWhere', (origin, also) => cancelWhere(origin, also ?? []))
   handle('gen:jobs', () => listJobs())
   handle('gen:clearFinished', () => clearFinished())
   handle('gen:wait', (id) => waitFor(id))
