@@ -392,8 +392,12 @@ function childrenOf(s: Scenario): Scenario[] {
 }
 
 function resolveSource(src: ChubSource): Resolved {
-  const stamp = <T extends { chub?: import('@shared/chub').ChubLink }>(col: 'characters' | 'scenarios' | 'adventures', doc: T & { id: ID }) => (u: { fullPath: string; id?: string }) =>
-    db(col).put({ ...(doc as never as Record<string, unknown>), chub: { ...(doc.chub ?? { importedAt: Date.now() }), uploaded: { ...u, at: Date.now() } } } as never)
+  // After the upload only the link changes, on the doc as it is then (a still or sheet panel that landed meanwhile stays).
+  const stamp = <T extends { chub?: import('@shared/chub').ChubLink }>(col: 'characters' | 'scenarios' | 'adventures', doc: T & { id: ID }) => (u: { fullPath: string; id?: string }) => {
+    const cur = db(col).get(doc.id) as (T & { id: ID }) | null
+    if (!cur) return
+    db(col).patch(doc.id, { chub: { ...(cur.chub ?? { importedAt: Date.now() }), uploaded: { ...u, at: Date.now() } } } as never)
+  }
   if (src.cards) {
     const doc = src.cards.from === 'adventure' ? db('adventures').get(src.cards.id) : db('scenarios').get(src.cards.id)
     if (!doc) throw new Error('That story is gone.')

@@ -40,7 +40,7 @@ import { bubbleLayers, bubblesOn, COMIC_STYLE, storyLines } from './bubbles'
 import { voiceCharacter, voiceNotes } from './cast-voices'
 import { cardMatches } from './context'
 import { clampClip, estimateTimings, lineSpeaker, speakLines, storyPeople, type SpokenLines } from './dialogue'
-import { angleFor, cameraWords, currentPlace, directorInput, keepShot, momentOf, notePeople, placeRefFor, planShot, POSITION_X, recentStory, rememberPlaceStill, updateFresh } from './director'
+import { angleFor, cameraWords, currentPlace, directorInput, keepShot, momentOf, notePeople, placeRefFor, planShot, POSITION_X, recentStory, rememberPlaceStill, textSig, updateFresh } from './director'
 import { characterById, playerCharacter } from './player'
 import { ingClause, poseShift, quietPose } from './poses'
 import { isPlayerAction, playerLine } from './text'
@@ -283,12 +283,13 @@ interface Directed {
 
 /** Plan (or reuse) the shot for a turn and keep it on the turn and in the scene state. */
 async function direct(adv: Adventure, target: StoryAction, opts: { focus?: string; format: FormatInfo; clip?: boolean; reuse?: boolean; run?: FlowRun }): Promise<Directed> {
-  let shot = opts.reuse && !opts.focus ? target.shot : undefined
+  // Only a plan of this very passage is reused (a retried or edited turn is planned again).
+  let shot = opts.reuse && !opts.focus && target.shot?.textSig === textSig(target.text) ? target.shot : undefined
   if (!shot) {
     const run = opts.run
     const input = { adv, target, focus: opts.focus, format: opts.format, clip: opts.clip }
     // The director's call is a text step of the story's plan (its text model, its turn on a shared GPU).
-    shot = run ? await run.step('text', () => planShot({ ...input, llm: textOf(run, adv) })) : await planShot(input)
+    shot = { ...(run ? await run.step('text', () => planShot({ ...input, llm: textOf(run, adv) })) : await planShot(input)), textSig: textSig(target.text) }
     adv = (await keepShot(adv.id, target.id, shot)) ?? adv
     notePeople(adv, shot)
   }
@@ -520,6 +521,7 @@ function stillRequest(
   const negative = [negativeFor(format), bubbles && opts.lines.length ? BUBBLE_NEGATIVE : ''].filter(Boolean).join(', ') || undefined
   const meta = {
     storyLines: opts.lines,
+    storyTextSig: d.shot.textSig,
     storyLocation: d.shot.location.id,
     storyBubbles: comic,
     storyFormat: format.format,
@@ -755,7 +757,13 @@ async function animateWith(flow: FlowRun, adv: Adventure, target: StoryAction, o
     // H3 Reference starts on the turn's still too, so the clip is the picture the reader saw coming to life.
     let keyframeAssetId: ID | undefined
     let keyframe: Promise<GenJob | undefined> = Promise.resolve(undefined)
-    const still = firstFrame ? undefined : wholeFirst(target.media).find((m) => fitsAspect(db.get('assets', m.assetId), aspect))
+    // A still made for other words (before a Retry or an Edit) isn't this passage's start frame.
+    const sig = textSig(target.text)
+    const madeFor = (id: ID): boolean => {
+      const s = db.get('assets', id)?.params?.storyTextSig
+      return s === undefined || s === sig
+    }
+    const still = firstFrame ? undefined : wholeFirst(target.media).find((m) => fitsAspect(db.get('assets', m.assetId), aspect) && madeFor(m.assetId))
     if (path === 'fast' && !firstFrame) {
       if (still) keyframeAssetId = still.assetId
       else {

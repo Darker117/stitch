@@ -56,7 +56,7 @@ export interface FlowRun {
    * A text step from outside the flow (a story's turn with the model the plan lets go for its renders): waits for
    * the render in progress — at most `maxWait`, then it runs anyway — and holds the text phase while it runs.
    */
-  textStep<T>(fn: () => Promise<T>, maxWait: number): Promise<T>
+  textStep<T>(fn: () => Promise<T>, maxWait: number, signal?: AbortSignal): Promise<T>
   /** Release the plan's pins (llama.cpp placement, voice engine GPU). Safe to call twice. */
   done(): void
 }
@@ -84,8 +84,12 @@ class Turns {
     this.entering = this.enter(phase).catch(() => {})
   }
 
-  /** Take the GPU for a step of `phase`. With `maxWait`: false when its turn didn't come in time (then it holds nothing). */
-  async acquire(phase: FlowPhase, maxWait?: number): Promise<boolean> {
+  /**
+   * Take the GPU for a step of `phase`. With `maxWait`: false when its turn didn't come in time (then it holds nothing);
+   * `signal` = stopped while waiting: false at once.
+   */
+  async acquire(phase: FlowPhase, maxWait?: number, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) return false
     if (this.current === phase || (this.active === 0 && !this.queue.length)) {
       if (this.current !== phase) this.switchTo(phase)
       this.active++
@@ -96,13 +100,14 @@ class Turns {
     const got = await new Promise<boolean>((resolve) => {
       const entry = { phase, go: () => resolve(true) }
       this.queue.push(entry)
-      if (maxWait !== undefined)
-        setTimeout(() => {
-          const i = this.queue.indexOf(entry)
-          if (i < 0) return
-          this.queue.splice(i, 1)
-          resolve(false)
-        }, maxWait)
+      const leave = (): void => {
+        const i = this.queue.indexOf(entry)
+        if (i < 0) return
+        this.queue.splice(i, 1)
+        resolve(false)
+      }
+      if (maxWait !== undefined) setTimeout(leave, maxWait)
+      signal?.addEventListener('abort', leave, { once: true })
     })
     if (got) await this.entering
     return got
@@ -202,9 +207,14 @@ function makeRun(plan: FlowPlan | undefined): FlowRun {
       else await once(phase)
     },
     step,
-    async textStep<T>(fn: () => Promise<T>, maxWait: number): Promise<T> {
+    async textStep<T>(fn: () => Promise<T>, maxWait: number, signal?: AbortSignal): Promise<T> {
       if (!plan || !seq.has('text')) return fn()
-      const got = await turns.acquire('text', maxWait)
+      const got = await turns.acquire('text', maxWait, signal)
+      // Stopped while it waited: nothing runs (and nothing is held).
+      if (signal?.aborted) {
+        if (got) turns.release()
+        throw new Error('Stopped')
+      }
       try {
         return await fn()
       } finally {
@@ -246,14 +256,14 @@ const MAX_TEXT_WAIT = 5 * 60_000
  * render in progress (at most 5 minutes), the text phase's make-room steps run (ComfyUI's cache freed) so the model
  * loads again at full speed, and no render unloads it mid-reply. No such plan = runs at once.
  */
-export async function withTextTurn<T>(llm: { connectorId: string; model: string } | undefined, fn: () => Promise<T>): Promise<T> {
+export async function withTextTurn<T>(llm: { connectorId: string; model: string } | undefined, fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   const runs = llm ? [...live].filter((r) => r.plan?.sequence?.includes('text') && r.plan.text?.connectorId === llm.connectorId && r.plan.text.model === llm.model) : []
   if (!runs.length) return fn()
   let started = false
   const note = setTimeout(() => {
     if (!started) toast.info('Finishing the picture first', 'The story model was let go so the picture could render — it loads again as soon as it’s in.')
   }, 1500)
-  const inner = runs.reduce<() => Promise<T>>((next, r) => () => r.textStep(next, MAX_TEXT_WAIT), async () => {
+  const inner = runs.reduce<() => Promise<T>>((next, r) => () => r.textStep(next, MAX_TEXT_WAIT, signal), async () => {
     started = true
     clearTimeout(note)
     return fn()

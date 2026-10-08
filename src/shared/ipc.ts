@@ -693,6 +693,9 @@ export interface IpcInvoke {
   'db:put': [[collection: CollectionName, doc: unknown], unknown]
   'db:patch': [[collection: CollectionName, id: ID, patch: Record<string, unknown>], unknown]
   'db:delete': [[collection: CollectionName, id: ID], void]
+  /** Take (or renew) a short lease on `key` for `holder` (a device): true while it's this holder's. */
+  'lease:take': [[key: string, holder: string], boolean]
+  'lease:drop': [[key: string, holder: string], void]
 
   // system
   'sys:pickFiles': [[opts: { filters?: FileFilter[]; multi?: boolean; title?: string }], string[]]

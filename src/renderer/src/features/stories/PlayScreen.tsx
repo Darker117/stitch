@@ -343,6 +343,7 @@ function Play({ id }: { id: string | undefined }): React.JSX.Element {
               onClose={() => setPanel(false)}
               adv={adv as Adventure}
               change={change}
+              flush={flush}
               scenario={scenario}
               model={model}
               onModel={(llm) => change((cur) => ({ settings: { ...cur.settings, llm } }))}

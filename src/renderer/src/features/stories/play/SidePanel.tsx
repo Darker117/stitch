@@ -86,6 +86,7 @@ function Memories({ adv, change }: { adv: Adventure; change: Change }): React.JS
 function AdventureTab({
   adv,
   change,
+  flush,
   scenario,
   info,
   onStudio,
@@ -94,6 +95,8 @@ function AdventureTab({
 }: {
   adv: Adventure
   change: Change
+  /** Writes the screen's pending edits (before a Chub import adds cards, so it can't overwrite them). */
+  flush?: () => Promise<void>
   scenario?: Scenario
   info: StoryInfo
   onStudio: () => void
@@ -139,7 +142,7 @@ function AdventureTab({
                 cards={adv.cards}
                 onChange={(next) => change((cur) => ({ cards: typeof next === 'function' ? next(cur.cards) : next }))}
                 info={info}
-                toolbarExtra={<ChubCardsMenu story={{ kind: 'adventure', id: adv.id, title: adv.title }} cards={adv.cards} />}
+                toolbarExtra={<ChubCardsMenu story={{ kind: 'adventure', id: adv.id, title: adv.title }} cards={adv.cards} beforeWrite={flush} />}
               />
             </div>
           )}
@@ -599,6 +602,7 @@ export function SidePanel({
   onClose,
   adv,
   change,
+  flush,
   scenario,
   model,
   onModel,
@@ -612,6 +616,7 @@ export function SidePanel({
   onClose: () => void
   adv: Adventure
   change: Change
+  flush?: () => Promise<void>
   scenario?: Scenario
   model?: LlmChoice
   onModel: (c: LlmChoice) => void
@@ -693,7 +698,7 @@ export function SidePanel({
             <AnimatePresence mode="wait" initial={false}>
               <motion.div key={tab} initial={{ opacity: 0, x: tab === 'adventure' ? -12 : 12 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: tab === 'adventure' ? -12 : 12 }} transition={{ duration: 0.22, ease }}>
                 {tab === 'adventure' ? (
-                  <AdventureTab adv={adv} change={change} scenario={scenario} info={info} onStudio={onStudio} studioBusy={studioBusy} cast={cast} />
+                  <AdventureTab adv={adv} change={change} flush={flush} scenario={scenario} info={info} onStudio={onStudio} studioBusy={studioBusy} cast={cast} />
                 ) : (
                   <div className="flex flex-col gap-4">
                     <Segmented

@@ -939,6 +939,8 @@ export interface StoryShot {
   mood?: string
   /** The planner's prompt for the still's image model (already in that model's format). */
   prompt?: string
+  /** The passage it was planned for (`textSig`): a reworded turn (Retry, Edit, another version) is planned again. */
+  textSig?: string
   createdAt: number
 }
 

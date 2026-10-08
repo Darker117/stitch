@@ -22,6 +22,8 @@
 // kept), and where each runs, so reading, rendering and voice design never pile onto one full GPU —
 // taking turns when they have to share one.
 import { useEffect, useMemo, useRef } from 'react'
+import { useIdle } from '@/lib/idle'
+import { useLease } from '@/lib/lease'
 import { nanoid } from 'nanoid'
 import { create } from 'zustand'
 import type { FlowRequest } from '@shared/flows'
@@ -86,8 +88,24 @@ export async function editStory(ref: StoryRef, fn: (cur: StoryDoc) => Partial<St
   else await db.update('scenarios', ref.id, (cur) => ({ ...cur, ...(fn(cur) as Partial<Scenario>), updatedAt: Date.now() }))
 }
 
-function linkCard(ref: StoryRef, cardId: ID, characterId: ID): Promise<void> {
-  return editStory(ref, (cur) => ({ cards: cur.cards.map((c) => (c.id === cardId && !c.characterId ? { ...c, characterId } : c)) }))
+async function linkCard(ref: StoryRef, cardId: ID, characterId: ID): Promise<void> {
+  // A link to a character that was deleted counts as no link (main has the last word on whether it's gone).
+  const old = getStory(ref)?.cards.find((c) => c.id === cardId)?.characterId
+  const dangling = !!old && old !== characterId && !db.get('characters', old) && !(await invoke('db:get', 'characters', old).catch(() => true))
+  return editStory(ref, (cur) => ({ cards: cur.cards.map((c) => (c.id === cardId && (!c.characterId || (dangling && c.characterId === old)) ? { ...c, characterId } : c)) }))
+}
+
+/**
+ * A character was deleted: the story cards linked to it become plain cards again (a story character's card can be made
+ * into a character anew; a cast member's stays as the text it had).
+ */
+export async function unlinkCharacterCards(characterId: ID): Promise<void> {
+  await Promise.all([loadCollection('adventures'), loadCollection('scenarios')]).catch(() => {})
+  const refs: StoryRef[] = [
+    ...db.all('adventures').filter((d) => d.cards.some((c) => c.characterId === characterId)).map((d) => ({ kind: 'adventures' as const, id: d.id })),
+    ...db.all('scenarios').filter((d) => d.cards.some((c) => c.characterId === characterId)).map((d) => ({ kind: 'scenarios' as const, id: d.id }))
+  ]
+  for (const ref of refs) await editStory(ref, (cur) => ({ cards: cur.cards.map((c) => (c.characterId === characterId ? { ...c, characterId: undefined, cast: undefined } : c)) })).catch(() => {})
 }
 
 function markSeen(ref: StoryRef, cardId: ID): Promise<void> {
@@ -1198,6 +1216,10 @@ export function useStoryCharacters<T extends StoryDoc>(kind: StoryKind, doc: T |
   const ref = useMemo<StoryRef | undefined>(() => (id ? { kind, id } : undefined), [kind, id])
   const characters = useCollection('characters')
   const loaded = characters.length > 0 || db.all('characters').length > 0
+  // The story open on the PC and a phone at once: the background work (resuming, automatic characters and location
+  // sheets, reading new passages) is done by one of them — the one in use (a minimised PC lets the phone have it).
+  const idle = useIdle()
+  const lead = useLease(ref ? `story:${refKey(ref)}` : undefined, !idle)
 
   useEffect(() => {
     if (!ref) return
@@ -1211,7 +1233,7 @@ export function useStoryCharacters<T extends StoryDoc>(kind: StoryKind, doc: T |
 
   const resumed = useRef<string | undefined>(undefined)
   useEffect(() => {
-    if (!ref || resumed.current === ref.id) return
+    if (!ref || !lead || resumed.current === ref.id) return
     // Wait for the characters to load (an empty list could just mean "not yet").
     const t = setTimeout(() => {
       resumed.current = ref.id
@@ -1219,7 +1241,7 @@ export function useStoryCharacters<T extends StoryDoc>(kind: StoryKind, doc: T |
       resumeLocationSheets(ref)
     }, loaded ? 300 : 1500)
     return () => clearTimeout(t)
-  }, [ref, loaded])
+  }, [ref, loaded, lead])
 
   const s = doc ? storyCastOf(doc) : undefined
   const cards = doc?.cards
@@ -1235,15 +1257,15 @@ export function useStoryCharacters<T extends StoryDoc>(kind: StoryKind, doc: T |
     [characters, id]
   )
   useEffect(() => {
-    if (!ref || !cards) return
+    if (!ref || !cards || !lead) return
     const t = setTimeout(() => reconcile(ref), 1500)
     return () => clearTimeout(t)
-  }, [ref, cards, s?.auto, s?.sheets, oursKey])
+  }, [ref, cards, s?.auto, s?.sheets, oursKey, lead])
 
   // Location sheets on their own: location cards with none get one (a card being written waits until it settles).
   const unsheeted = useMemo(() => (cards ?? []).filter((c) => isLocationCard(c) && c.name.trim() && c.entry.trim() && !c.sheet).map((c) => c.id).join(','), [cards])
   useEffect(() => {
-    if (!ref || !s?.locations || !unsheeted) return
+    if (!ref || !lead || !s?.locations || !unsheeted) return
     const t = setTimeout(() => {
       const doc = getStory(ref)
       if (!doc) return
@@ -1252,7 +1274,7 @@ export function useStoryCharacters<T extends StoryDoc>(kind: StoryKind, doc: T |
       })()
     }, 4000)
     return () => clearTimeout(t)
-  }, [ref, s?.locations, unsheeted])
+  }, [ref, s?.locations, unsheeted, lead])
 
   // New passages: story characters they describe anew (automatic mode).
   const last = doc && isAdventureDoc(doc) ? doc.actions[doc.actions.length - 1] : undefined
@@ -1267,7 +1289,7 @@ export function useStoryCharacters<T extends StoryDoc>(kind: StoryKind, doc: T |
     }
     if (seen.current.id === lastId) return
     seen.current.id = lastId
-    if (!lastId || !lastAi || !s?.auto) return
+    if (!lastId || !lastAi || !s?.auto || !lead) return
     const t = setTimeout(() => scanPassage(ref, lastId), 2500)
     return () => clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps

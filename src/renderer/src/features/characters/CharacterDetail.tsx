@@ -253,6 +253,8 @@ export function CharacterDetail(): React.JSX.Element {
             danger
             onSelect={async () => {
               await db.remove('characters', c.id)
+              // Story cards linked to them become plain cards (a story character can be made again from its card).
+              void import('@/features/stories/engine/story-characters').then((m) => m.unlinkCharacterCards(c.id))
               navigate('/characters')
             }}
           >

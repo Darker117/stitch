@@ -31,6 +31,7 @@ import { registerChub } from './services/chub'
 import { registerWebRadio } from './services/webradio'
 import { registerAgents, shutdownAgents } from './services/agents'
 import { cancelTurn } from './services/agents/runs'
+import { registerLeases } from './services/leases'
 
 registerSchemePrivileges()
 // Dev runs are electron.exe: a separate taskbar identity keeps Windows from filing the installed
@@ -238,6 +239,7 @@ void app.whenReady().then(() => {
   handle('db:get', (col, id) => db(col).get(id))
   handle('db:put', (col, doc) => db(col).put(doc as never))
   handle('db:patch', (col, id, patch) => db(col).patch(id, patch as never))
+  registerLeases()
   handle('db:delete', (col, id) => {
     // A deleted chat's harness turn stops with it (whoever deleted it: the PC, a phone, a skill).
     if (col === 'chats') cancelTurn(id)
