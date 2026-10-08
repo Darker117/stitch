@@ -11,6 +11,7 @@ export type SongAction =
   | 'sample'
   | 'use-as-inspiration'
   | 'make-voice'
+  | 'sing-in-voice'
   // Edit ▸
   | 'extend'
   | 'crop'
@@ -29,6 +30,7 @@ export type SongAction =
   | 'open-in-editor'
   // Manage ▸ (also Create's cover art)
   | 'cover-art'
+  | 'try-again'
 
 export interface SongActionInfo {
   id: SongAction

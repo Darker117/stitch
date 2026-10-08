@@ -355,7 +355,9 @@ const ACTIONS = [
   'get-stems',
   'get-midi',
   'make-voice',
+  'sing-in-voice',
   'cover-art',
+  'try-again',
   'open-in-studio'
 ] as const
 type Action = (typeof ACTIONS)[number]
@@ -386,7 +388,7 @@ const songAction: AppTool = {
     group: 'music',
     generative: true,
     description:
-      'Change or reuse a song (each result is a new song; the original stays). Quick edits: crop, remove-section (start, end), reverse, adjust-speed (rate), fade-in / fade-out (seconds). AI: cover (new style/lyrics), extend (from `start`, new lyrics), replace-section (start, end, lyrics), add-vocal (lyrics), add-instrumental, remaster, sample (start, end → a new song around it), mashup (with_song_id). Also get-stems, get-midi, make-voice (a singing voice from its vocals), cover-art (new artwork), open-in-studio.',
+      'Change or reuse a song (each result is a new song; the original stays). Quick edits: crop, remove-section (start, end), reverse, adjust-speed (rate), fade-in / fade-out (seconds). AI: cover (new style/lyrics), extend (from `start`, new lyrics), replace-section (start, end, lyrics), add-vocal (lyrics), add-instrumental, remaster, sample (start, end → a new song around it), mashup (with_song_id). Also get-stems, get-midi, make-voice (a singing voice from its vocals), sing-in-voice (its vocals sung again in one of the user’s voices — `voice`, optional `semitones`; the music stays), cover-art (new artwork), open-in-studio, try-again (a song that failed, made again with the same settings).',
     parameters: {
       type: 'object',
       properties: {
@@ -406,6 +408,8 @@ const songAction: AppTool = {
         split: { type: 'string', enum: ['2', '4', '6', 'full'], description: 'get-stems: 2 = vocals + instrumental, 4, 6, full (default 4).' },
         idea: { type: 'string', description: 'cover-art: what the artwork should show.' },
         name: { type: 'string', description: 'make-voice: the voice’s name.' },
+        voice: { type: 'string', description: 'sing-in-voice: the singing voice (name or id — list_voices).' },
+        semitones: { type: 'number', minimum: -12, maximum: 12, description: 'sing-in-voice: shift the voice (default: picked to fit).' },
         variations: { type: 'integer', minimum: 1, maximum: 3, description: 'AI actions (default 2).' },
         install: { type: 'boolean', description: 'Install the stem / MIDI tool if needed (only after the user agreed).' },
         ...WAIT_PARAM
@@ -438,6 +442,19 @@ const songAction: AppTool = {
       return end - start < 0.2 ? 'The range is empty — end must be after start.' : { start, end }
     }
     const keep = { parentIds: [song.id], coverAssetId: song.coverAssetId }
+
+    if (action === 'try-again') {
+      await m.create.retrySong(song.id)
+      return ok({ trying_again: song.title, note: 'Made again with the same settings; it renders like a new song.' })
+    }
+    if (action === 'sing-in-voice') {
+      const voice = findSingingVoice(args.voice)
+      if (!voice) return fail(str(args.voice) ? `No singing voice “${str(args.voice)}”. list_voices shows the singing voices.` : 'Say which voice (`voice`: a singing voice’s name or id — list_voices).')
+      const missing = await toolReady('voice', false)
+      if (missing) return fail(`${missing.replace(/ Ask the user.*$/, '')} It installs from Music → Library → Voices.`)
+      await invoke('music:applyVoice', song.id, { voiceId: voice.id, ...(typeof args.semitones === 'number' ? { semitones: Math.round(args.semitones) } : {}) })
+      return ok({ singing: song.title, voice: voice.name, note: 'Its vocals are converted in the background (a few minutes); the song changes over by itself.' })
+    }
 
     // Quick edits (ffmpeg): a new song at once.
     if (QUICK[action]) {

@@ -53,7 +53,9 @@ import {
   TrendingUp,
   Undo2,
   Video,
-  Wand2
+  Wand2,
+  RotateCw,
+  UserRound
 } from 'lucide-react'
 import type { ID } from '@shared/types'
 import type { Song } from '@shared/music'
@@ -80,6 +82,7 @@ const ACTION_ICON: Record<SongAction, ReactNode> = {
   sample: <AudioWaveform />,
   'use-as-inspiration': <Lightbulb />,
   'make-voice': <Mic />,
+  'sing-in-voice': <UserRound />,
   extend: <ArrowRightFromLine />,
   crop: <Crop />,
   'remove-section': <Scissors />,
@@ -95,7 +98,8 @@ const ACTION_ICON: Record<SongAction, ReactNode> = {
   remaster: <Sparkles />,
   'open-in-studio': <SlidersHorizontal />,
   'open-in-editor': <PenLine />,
-  'cover-art': <ImagePlus />
+  'cover-art': <ImagePlus />,
+  'try-again': <RotateCw />
 }
 
 /** Until engine/actions lists its actions, the menus still show what's coming (disabled). */

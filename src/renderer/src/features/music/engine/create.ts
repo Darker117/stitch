@@ -112,6 +112,8 @@ export interface CreateOptions {
   normalize?: boolean
   /** Keep this artwork (edits of a song) instead of painting new. */
   coverAssetId?: ID
+  /** The song documents exist (before writing / rendering): callers can show them at once. */
+  onSongs?: (songs: Song[]) => void
 }
 
 function shortTitle(text: string | undefined, words = 4): string {
@@ -225,6 +227,7 @@ export async function createSongs(input: MusicCreateInput, opts: CreateOptions =
     })
   )
   await Promise.all(songs.map((s) => db.put('songs', s)))
+  opts.onSongs?.(songs)
   const fail = async (err: unknown): Promise<void> => {
     const msg = errorText(err)
     await Promise.all(songs.map((s) => (db.get('songs', s.id)?.status === 'done' ? undefined : db.patch('songs', s.id, { status: 'error', error: msg, updatedAt: Date.now() }))))
@@ -413,6 +416,12 @@ export async function createSongs(input: MusicCreateInput, opts: CreateOptions =
       async () => {
         const out: (GenJob | undefined)[] = []
         for (const [i, song] of songs.entries()) {
+          // Trashed or deleted while it was being written: it isn't rendered.
+          const now0 = db.get('songs', song.id)
+          if (!now0 || now0.trashedAt) {
+            out.push(undefined)
+            continue
+          }
           try {
             const [job] = await useGen.getState().submit(pin({ recipeId: model.recipeId, params: params[i] as Record<string, unknown>, label: `${sounds ? 'Sound' : 'Song'} · ${title}`, origin: { type: 'music', id: song.id } }))
             // Main's hook may already have finished it (an instant failure): don't move it back.
@@ -529,6 +538,34 @@ export async function paintCoverArt(song: Song, steer?: string, opts: { /** No p
 }
 
 /** After a song's render is in (and main attached it), run `fn` with the output asset. */
+/**
+ * Make a song that failed again, in place: the same settings and seed it was sent with (`song.params`) as its new take
+ * (main's hooks follow `Song.jobId`), evened out afterwards like its first take would have been (Remaster / Add
+ * Instrumental). A song that failed before it was sent (its words never came) is made again from what was asked
+ * (`song.input`) and the failed one goes.
+ */
+export async function retrySong(songId: ID): Promise<void> {
+  if (isOffline()) throw new Error(NEEDS_PC)
+  const song = db.get('songs', songId) ?? (await loadSong(songId))
+  if (!song) throw new Error('That song is gone')
+  if (song.params && song.recipeId) {
+    const recipeId = song.recipeId
+    const run = await startMusicFlow({ kind: 'music-create', label: 'Try again', prompt: song.style || song.title || 'a song', needs: { audio: { recipeId, count: 1 } } }, { background: true })
+    try {
+      const [job] = await run.step('audio', () => useGen.getState().submit(run.pin({ recipeId, params: song.params as Record<string, unknown>, label: `${song.kind === 'sound' ? 'Sound' : 'Song'} · ${song.title}`, origin: { type: 'music', id: song.id } })))
+      // Main's hook may already have moved it on (an instant failure): only a song still failed is set rendering.
+      await db.update('songs', song.id, (cur) => (cur.status === 'error' ? { ...cur, status: 'rendering', jobId: job.id, error: undefined, updatedAt: Date.now() } : { ...cur, jobId: job.id }))
+      if (song.op === 'remaster' || song.op === 'add-instrumental') void afterRender(song.id, job.id, (id) => normalizeInto(song.id, id, song.op === 'remaster' ? `${song.title} (remastered)` : song.title))
+    } finally {
+      run.done()
+    }
+    return
+  }
+  if (!song.input) throw new Error('There’s nothing to make it from — try Reuse Prompt.')
+  await createSongs({ mode: 'advanced', ...song.input, count: 1 } as MusicCreateInput, { op: song.op, parentIds: song.parentIds, coverAssetId: song.coverAssetId, background: true })
+  await db.remove('songs', song.id)
+}
+
 async function afterRender(songId: ID, jobId: ID, fn: (assetId: ID) => Promise<void>): Promise<void> {
   const job = await waitForJob(jobId).catch(() => undefined)
   const out = job?.status === 'done' ? job.outputs[0] : undefined
@@ -543,5 +580,6 @@ async function afterRender(songId: ID, jobId: ID, fn: (assetId: ID) => Promise<v
 
 async function normalizeInto(songId: ID, assetId: ID, title: string): Promise<void> {
   const a = await invoke('music:edit', { op: 'normalize', assetId, lufs: -14 }, { name: title, songId })
-  await db.patch('songs', songId, { assetId: a.id, duration: a.duration ?? db.get('songs', songId)?.duration, updatedAt: Date.now() })
+  // Only over the render it evened out (a + Voice result that landed first is already evened out in main).
+  await db.update('songs', songId, (cur) => (cur.assetId === assetId ? { ...cur, assetId: a.id, duration: a.duration ?? cur.duration, updatedAt: Date.now() } : cur))
 }

@@ -8,6 +8,7 @@
 // Seed-VC (https://github.com/Plachtaa/seed-vc, GPL-3.0) is never bundled: its code is downloaded at a pinned
 // commit into `<voice-engine>/seed-vc/src` and its weights (≈2.4 GB, Hugging Face) into `seed-vc/checkpoints` when
 // the user installs the voice tool; `music_tools.py voice` runs its unmodified inference.py.
+import { shell } from 'electron'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { MusicToolRun, Song } from '@shared/music'
@@ -15,7 +16,7 @@ import type { Asset, ID } from '@shared/types'
 import { db } from '../../store'
 import { newAssetPath, registerAsset } from '../assets'
 import { engineDir } from '../voice/engine'
-import { atempoChain, measureLoudness } from './edit'
+import { atempoChain, editAudio, measureLoudness } from './edit'
 import { ffmpeg, hasFilter, needFfmpeg, num } from './ffmpeg'
 import { modelsDir, progressInto, registerToolHooks, runScript, startJob, toolEnv, toolInstalled, update, workRoot, type Job, type ProcHolder } from './tools'
 
@@ -130,7 +131,7 @@ export function applyVoice(songId: ID, opts?: { voiceId?: ID; semitones?: number
  */
 export function voiceAfterRender(songId: ID): void {
   const song = db('songs').get(songId)
-  if (!song?.voiceId || song.instrumental || song.status !== 'done' || song.voiceStage === 'pending' || song.voiceStage === 'running') return
+  if (!song?.voiceId || song.instrumental || song.trashedAt || song.status !== 'done' || song.voiceStage === 'pending' || song.voiceStage === 'running') return
   const render = song.assetId ? db('assets').get(song.assetId) : null
   if (!render || render.params?.voiceOf) return
   if (song.voiceStage && song.originalAssetId === render.id) return
@@ -259,11 +260,23 @@ async function runVoice(job: Job): Promise<void> {
         origin: { type: 'music', id: songId },
         params: { voiceOf: render.id, voiceId: voice.id, semitones: shift, steps: DIFFUSION_STEPS, sourceF0: res.sourceF0 ?? null, targetF0: res.targetF0 ?? null, seedVc: SEEDVC.sha }
       })
+      let result = asset
       if (!newerRender(songId, render.id, song.assetId)) {
         const fresh = db('songs').get(songId)
-        patchSong(songId, { assetId: asset.id, originalAssetId: render.id, voiceId: voice.id, voiceStage: 'done', voiceError: undefined, duration: asset.duration ?? fresh?.duration })
+        const now = fresh?.assetId ? db('assets').get(fresh.assetId) : null
+        // The render was evened out (Remaster / Add Instrumental) while it was converted: so is the voiced song, and
+        // only that version is kept.
+        if (now && now.id !== render.id && sameRender(now, render.id)) {
+          update(job, { activity: 'Evening out the loudness', progress: 0.97 })
+          const lufs = (now.params as { edit?: { lufs?: number } } | undefined)?.edit?.lufs ?? -14
+          const even = await editAudio({ op: 'normalize', assetId: asset.id, lufs }, { name: asset.name, songId })
+          result = db('assets').put({ ...even, params: { ...even.params, voiceOf: render.id, voiceId: voice.id, semitones: shift } })
+          db('assets').delete(asset.id)
+          void shell.trashItem(asset.path).catch(() => {})
+        }
+        patchSong(songId, { assetId: result.id, originalAssetId: now && sameRender(now, render.id) ? now.id : render.id, voiceId: voice.id, voiceStage: 'done', voiceError: undefined, duration: result.duration ?? fresh?.duration })
       }
-      update(job, { state: 'done', progress: 1, activity: undefined, resultAssetId: asset.id, finishedAt: Date.now() }, true)
+      update(job, { state: 'done', progress: 1, activity: undefined, resultAssetId: result.id, finishedAt: Date.now() }, true)
     } finally {
       rmSync(work, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 })
     }
@@ -281,16 +294,31 @@ async function runVoice(job: Job): Promise<void> {
 function newerRender(songId: ID, renderId: ID, startedWith?: ID): boolean {
   const fresh = db('songs').get(songId)
   const cur = fresh?.assetId ? db('assets').get(fresh.assetId) : null
-  if (!fresh || !cur || cur.id === renderId || cur.id === startedWith || cur.params?.voiceOf) return false
+  if (!fresh || !cur || sameRender(cur, renderId) || sameRender(cur, startedWith) || cur.params?.voiceOf) return false
   patchSong(songId, { voiceStage: undefined, voiceError: undefined })
   voiceAfterRender(songId)
   return true
+}
+
+/** `a` is the render itself, or its loudness-normalized copy (Remaster / Add Instrumental even out a fresh render). */
+function sameRender(a: Asset | null | undefined, renderId: ID | undefined): boolean {
+  if (!a || !renderId) return false
+  if (a.id === renderId) return true
+  const p = a.params as { edit?: { op?: string }; editedFrom?: ID[] } | undefined
+  return p?.edit?.op === 'normalize' && !!p.editedFrom?.includes(renderId)
 }
 
 /** Songs left mid-conversion by a quit; cached splits and voice prompts nobody used for two weeks. */
 function settleStale(): void {
   for (const s of db('songs').list()) {
     if (s.voiceStage === 'pending' || s.voiceStage === 'running') patchSong(s.id, { voiceStage: 'error', voiceError: 'Stitch closed before the voice was done — try again.' })
+    // Half made when Stitch (or the phone that started it) closed: still being written, queued or rendering with no
+    // render behind it any more (a quick edit has none; a render interrupted at startup is closed out silently).
+    if (s.status === 'writing' || s.status === 'queued' || s.status === 'rendering') {
+      const job = s.jobId ? db('jobs').get(s.jobId) : null
+      const live = !!job && (job.status === 'queued' || job.status === 'running')
+      if (!live && job?.status !== 'done') patchSong(s.id, { status: 'error', error: 'Stitch closed before it was done — try again.' })
+    }
   }
   try {
     for (const f of readdirSync(refCache())) {

@@ -1103,6 +1103,8 @@ export interface IpcInvoke {
   'music:midi': [[assetId: ID, opts?: { songId?: ID }], import('./music').MusicToolRun]
   'music:toolRuns': [[], import('./music').MusicToolRun[]]
   'music:cancelTool': [[id: string], void]
+  /** Stop everything still being made for these songs (render, artwork, + Voice, stems / MIDI runs). */
+  'music:stop': [[songIds: ID[]], void]
   /** Parse a MIDI file into notes (beats) + tempo for the DAW. */
   'music:readMidi': [[path: string], { bpm: number; tracks: { name: string; notes: import('./music').MidiNote[] }[] }]
   /** Share a DAW project: a .stitchsong zip with the project and every audio file it uses. */
