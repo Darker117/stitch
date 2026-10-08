@@ -31,6 +31,7 @@ import { registerChub } from './services/chub'
 import { registerWebRadio } from './services/webradio'
 import { registerAgents, shutdownAgents } from './services/agents'
 import { cancelTurn } from './services/agents/runs'
+import { cancelWhere } from './services/comfy/jobs'
 import { registerLeases } from './services/leases'
 
 registerSchemePrivileges()
@@ -243,6 +244,9 @@ void app.whenReady().then(() => {
   handle('db:delete', (col, id) => {
     // A deleted chat's harness turn stops with it (whoever deleted it: the PC, a phone, a skill).
     if (col === 'chats') cancelTurn(id)
+    // A deleted character's / Character Studio workflow's renders stop too (nothing would keep what they make).
+    if (col === 'characters') void cancelWhere({ type: 'character', id })
+    if (col === 'flows') void cancelWhere({ type: 'flow', id })
     db(col).delete(id)
   })
 

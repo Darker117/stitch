@@ -289,7 +289,7 @@ export interface VoiceEngineStatus {
 
 /** Something that still shows an asset: deleting it from the library keeps it working there. */
 export interface AssetUse {
-  kind: 'avatar' | 'portrait' | 'sheet' | 'voice' | 'cover' | 'card' | 'music'
+  kind: 'avatar' | 'portrait' | 'sheet' | 'voice' | 'cover' | 'card' | 'music' | 'timeline'
   /** e.g. "Your profile avatar", "Elara's sheet", "Cover of The Sunken City". */
   label: string
 }
@@ -313,6 +313,8 @@ export interface ExportProgress {
   /** Library asset registered for the finished export. */
   assetId?: ID
   canceled?: boolean
+  /** Clips whose media is gone from the library or the disk — left out of the export (a gap). */
+  missing?: string[]
 }
 
 // ─── Phone remote ────────────────────────────────────────────────────────────

@@ -424,6 +424,14 @@ export function registerEditor(): void {
 
     const exportId = nanoid(10)
     const name = tl.name || 'timeline'
+    // Clips whose media is gone are left out (a gap): the result says which, so it's not a silent hole.
+    const missing = tl.clips
+      .filter((c) => c.assetId && !c.text)
+      .filter((c) => {
+        const a = db('assets').get(c.assetId)
+        return !a || !existsSync(a.path)
+      })
+      .map((c) => db('assets').get(c.assetId)?.name ?? c.assetId)
     const { id: assetId, path } = newAssetPath('video', '.mp4', name)
     const assets = db('assets')
     const job = renderTimeline(ffmpeg, tl, (id) => assets.get(id) ?? undefined, path, (progress) =>
@@ -446,7 +454,7 @@ export function registerEditor(): void {
           copyFileSync(path, outPath)
           finalPath = outPath
         }
-        emit('editor:export', { exportId, timelineId, progress: 1, done: true, path: finalPath, assetId: asset.id })
+        emit('editor:export', { exportId, timelineId, progress: 1, done: true, path: finalPath, assetId: asset.id, ...(missing.length ? { missing } : {}) })
       })
       .catch((err: unknown) => {
         const message = err instanceof Error ? err.message : String(err)

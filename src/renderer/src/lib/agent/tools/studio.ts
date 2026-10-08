@@ -169,7 +169,7 @@ function exportResult(tl: Timeline, ev: ExportProgress | undefined): ReturnType<
   if (!ev) return ok({ timeline: tl.name, status: 'not exported in this session' })
   if (!ev.done) return ok({ timeline: tl.name, status: 'exporting', progress: `${Math.round(ev.progress * 100)}%`, note: 'Call export_timeline with check: true later.' })
   if (ev.error) return fail(ev.canceled ? 'The export was cancelled.' : `Export failed: ${ev.error}`)
-  return ok({ timeline: tl.name, status: 'done', ...(ev.assetId ? { asset: assetInfo(ev.assetId) } : {}), ...(ev.path ? { file: ev.path } : {}) }, ev.assetId ? { assets: [ev.assetId] } : {})
+  return ok({ timeline: tl.name, status: 'done', ...(ev.assetId ? { asset: assetInfo(ev.assetId) } : {}), ...(ev.path ? { file: ev.path } : {}), ...(ev.missing?.length ? { left_out: ev.missing, note: 'Those clips’ media is gone from the library: they exported as gaps.' } : {}) }, ev.assetId ? { assets: [ev.assetId] } : {})
 }
 
 // ─── projects ────────────────────────────────────────────────────────────────

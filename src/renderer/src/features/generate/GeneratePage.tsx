@@ -41,7 +41,8 @@ import { Segmented } from '@/components/ui/controls'
 import { Textarea } from '@/components/ui/input'
 import { Badge, EmptyState, Field, ProgressBar, Spinner } from '@/components/ui/misc'
 import { Dialog, Menu, MenuItem, MenuSeparator, Popover, Tooltip } from '@/components/ui/overlay'
-import { db, useCollection } from '@/stores/db'
+import { db, useCollection, useCollectionLoaded } from '@/stores/db'
+import { askToDelete } from '@/features/assets/ask-delete'
 import { isActive, isGenerateJob, jobStatusText, useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { JobModelsFix } from '@/components/shell/job-tray'
@@ -194,7 +195,7 @@ function JobMenu({ asset, onReuse, onAnimate }: { asset: Asset; onReuse: () => v
           {REVEAL_LABEL}
         </MenuItem>
         <MenuSeparator />
-        <MenuItem icon={<Trash2 />} danger onSelect={() => void invoke('assets:delete', asset.id, true)}>
+        <MenuItem icon={<Trash2 />} danger onSelect={() => askToDelete([asset.id])}>
           Delete
         </MenuItem>
       </Menu>
@@ -204,9 +205,12 @@ function JobMenu({ asset, onReuse, onAnimate }: { asset: Asset; onReuse: () => v
 
 function JobCard({ job, onOpen, onReuse, onAnimate }: { job: GenJob; onOpen: (id: string) => void; onReuse: (j: GenJob) => void; onAnimate: (assetId: string) => void }): React.JSX.Element {
   const assets = useCollection('assets')
+  const assetsIn = useCollectionLoaded('assets')
   const cancel = useGen((s) => s.cancel)
   const compact = useCompact()
   const outs = job.outputs.map((id) => assets.find((a) => a.id === id)).filter(Boolean) as Asset[]
+  // Its results were deleted since (not just not loaded yet): a finished card, not one that looks like it's running.
+  const deleted = job.status === 'done' && job.outputs.length > 0 && !outs.length && assetsIn
   const pct = job.progress?.max ? job.progress.value / job.progress.max : undefined
   const aspect = String(job.params.aspect ?? (job.kind === 'video' ? '16:9' : '1:1')).replace(':', ' / ')
   // Audio cards are wide strips on desktop; the phone's two-column grid needs them squarer.
@@ -248,7 +252,7 @@ function JobCard({ job, onOpen, onReuse, onAnimate }: { job: GenJob; onOpen: (id
                   </IconButton>
                 </Tooltip>
                 <Tooltip content="Delete">
-                  <IconButton label="Delete" size="sm" variant="glass" onClick={() => void invoke('assets:delete', a.id, true)}>
+                  <IconButton label="Delete" size="sm" variant="glass" onClick={() => askToDelete([a.id])}>
                     <Trash2 className="size-3.5" />
                   </IconButton>
                 </Tooltip>
@@ -272,6 +276,8 @@ function JobCard({ job, onOpen, onReuse, onAnimate }: { job: GenJob; onOpen: (id
               </div>
             ) : job.status === 'canceled' ? (
               <div className="text-[11.5px] text-white/60">Canceled</div>
+            ) : deleted ? (
+              <div className="text-[11.5px] text-white/60">Deleted from the library</div>
             ) : (
               <>
                 <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] font-medium text-white/85">
@@ -283,7 +289,7 @@ function JobCard({ job, onOpen, onReuse, onAnimate }: { job: GenJob; onOpen: (id
                   <span className="tabular-nums">{pct !== undefined ? `${Math.round(pct * 100)}%` : ''}</span>
                 </div>
                 {/* Waiting isn't progress: no bar until ComfyUI takes the job. */}
-                {job.status === 'running' || job.promptId ? <ProgressBar value={pct} /> : job.waiting === 'models' ? <JobModelsFix job={job} className="mt-0" /> : <div className="h-[3px] rounded-full bg-white/10" />}
+                {isActive(job) && (job.status === 'running' || job.promptId) ? <ProgressBar value={pct} /> : job.waiting === 'models' ? <JobModelsFix job={job} className="mt-0" /> : <div className="h-[3px] rounded-full bg-white/10" />}
               </>
             )}
           </div>
@@ -427,11 +433,15 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
     try {
       const cast = form.cast.map((id) => db.get('characters', id)).filter((c): c is Character => !!c)
       if (kind === 'image' && cast.length) {
-        const req = sceneImageRequest({ prompt, characters: cast, aspect: String(values.aspect ?? '3:4') })
-        // The scene picked this very model: keep every setting made here (the scene's prompt and references win).
-        if (req.recipeId === recipe.id) {
-          const { prompt: _p, images: _i, ...mine } = params
-          req.params = { ...req.params, ...mine }
+        // The model and settings picked here: an edit model renders the cast from their references, a model that
+        // paints from words paints and the image editor then puts them in (the scene's prompt and references win).
+        const { [promptSpec?.key ?? 'prompt']: _p, images: own, initImage: _ii, mask: _m, ...mine } = params
+        const req = sceneImageRequest({ prompt, characters: cast, aspect: String(values.aspect ?? '3:4'), recipeId: recipe.id, extraParams: mine })
+        // The user's own reference pictures go after the cast's.
+        const ownImages = Array.isArray(own) ? (own as string[]) : []
+        if (ownImages.length && req.recipeId === recipe.id && Array.isArray(req.params.images)) {
+          const cap = recipe.params.find((x) => x.key === 'images')?.maxItems ?? 8
+          req.params = { ...req.params, images: [...(req.params.images as string[]), ...ownImages.filter((id) => !(req.params.images as string[]).includes(id))].slice(0, cap) }
         }
         await submit({ ...req, batch: form.count, label: undefined, origin })
       } else {
@@ -457,7 +467,8 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
             }
           }
         }
-        await submit({ recipeId: recipe.id, params: p, batch: kind === 'image' ? form.count : 1, characterIds: form.cast, origin })
+        // Tagged with the cast only when the cast went into the render (references); else it's not theirs.
+        await submit({ recipeId: recipe.id, params: p, batch: kind === 'image' ? form.count : 1, characterIds: cast.length && hasRefs ? cast.map((c) => c.id) : undefined, origin })
       }
       // Phone: follow the new job to Results so its live preview is on screen.
       if (compact) {

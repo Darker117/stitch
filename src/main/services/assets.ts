@@ -179,8 +179,16 @@ export function assetUsage(): Map<ID, AssetUse[]> {
   }
   for (const s of [...db('scenarios').list(), ...db('adventures').list()]) {
     add(s.coverAssetId, { kind: 'cover', label: `Cover of ${s.title || 'a story'}` })
-    for (const card of s.cards ?? []) add(card.imageAssetId, { kind: 'card', label: `${card.name || 'A story'} card` })
+    for (const card of s.cards ?? []) {
+      add(card.imageAssetId, { kind: 'card', label: `${card.name || 'A story'} card` })
+      // A location card's views of the place (its references for stills and clips).
+      for (const id of Object.values(card.sheet?.views ?? {})) add(id as ID, { kind: 'card', label: `${card.name || 'A place'}’s location sheet` })
+    }
+    // The stills that set how each place of the story looks.
+    for (const p of ('scene' in s ? s.scene?.places : undefined) ?? []) add(p.stillAssetId, { kind: 'card', label: `${p.name || 'A place'} in ${s.title || 'a story'}` })
   }
+  // Video Studio timelines.
+  for (const t of db('timelines').list()) for (const c of t.clips) add(c.assetId, { kind: 'timeline', label: `Timeline “${t.name || 'Untitled'}”` })
   for (const p of db('projects').list()) add(p.coverAssetId, { kind: 'cover', label: `Cover of ${p.name}` })
   for (const k of db('skills').list()) add(k.coverAssetId, { kind: 'cover', label: `Cover of ${k.name}` })
   // Music studio: songs (trashed ones can be restored), their stems and cover art, voices, playlists, DAW projects.
