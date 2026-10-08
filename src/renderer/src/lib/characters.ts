@@ -1,6 +1,6 @@
 // Character consistency: sheet slots, reference selection and scene requests
 // that keep characters on-model across images and video.
-import type { Character, GenJob, GenRequest, ID, ImageChoice, LoraRef, RecipeInfo, SheetSlot } from '@shared/types'
+import type { Character, GenFollowUp, GenJob, GenRequest, ID, ImageChoice, LoraRef, RecipeInfo, SheetSlot } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { imageChoice, withImageSettings } from '@/lib/image-settings'
 import { buildPrompt, promptFormat } from '@/lib/prompt-format'
@@ -605,6 +605,11 @@ export async function animateScene(opts: {
   pin?: (req: GenRequest) => GenRequest
   /** …and the keyframe / the clip run as its image / video steps (each until its render is in), spoken lines as a voice step. */
   step?: <T>(phase: 'images' | 'video' | 'voice', fn: () => Promise<T>) => Promise<T>
+  /**
+   * FastH3 with a keyframe to paint: the keyframe (with `origin`) and the clip go to the queue as one chain, so the clip
+   * is made even when this window closes or a phone loses its link while the keyframe paints (Gen Space).
+   */
+  chain?: boolean
 }): Promise<GenJob> {
   const pin = opts.pin ?? ((r: GenRequest): GenRequest => r)
   const step = opts.step ?? (<T>(_phase: 'images' | 'video' | 'voice', fn: () => Promise<T>): Promise<T> => fn())
@@ -682,6 +687,35 @@ export async function animateScene(opts: {
   const speaking = !opts.voiceGuide && opts.autoVoices !== false && opts.characters.some((c) => hasVoice(c.voice)) && !!quotedLines(fastPrompt, opts.characters)
   const guiding = speaking ? step('voice', () => spokenGuide(fastPrompt, opts.characters, { projectId: opts.projectId })) : undefined
   let keyframe: string | undefined = opts.firstFrame ?? opts.keyframeAssetId
+  const clipRequest = (first: string | undefined, guide: { asset: { id: ID }; duration: number } | undefined): GenRequest => ({
+    recipeId: 'h3-fast',
+    params: {
+      prompt: fastPrompt,
+      ...(first ? { firstFrame: first } : {}),
+      // The clip lasts at least as long as its lines.
+      duration: guide ? Math.min(15, Math.max(opts.duration ?? 5, Math.ceil(guide.duration * 2) / 2)) : (opts.duration ?? 5),
+      aspect: opts.aspect ?? '16:9',
+      ...common('h3-fast'),
+      ...(guide ? { voiceGuide: guide.asset.id } : {})
+    },
+    label: 'Animated scene',
+    origin: opts.origin,
+    characterIds: opts.characters.map((c) => c.id),
+    projectId: opts.projectId
+  })
+  if (!keyframe && opts.chain) {
+    // One chain: the keyframe (and any repaint of it), then the clip on its picture.
+    const guide = await guiding
+    const req = opts.keyframeRequest ?? sceneImageRequest({ prompt: opts.prompt, characters: opts.characters, aspect: opts.aspect ?? '16:9', projectId: opts.projectId, recipeId: opts.imageRecipeId, extraParams: opts.imageParams, angles: opts.angles })
+    const chained = chainAfter({ ...req, origin: req.origin ?? opts.origin }, clipRequest(undefined, guide), 'firstFrame')
+    try {
+      const [kf] = await submit(chained)
+      opts.onStage?.('keyframe', kf)
+      return await waitForChain(kf.id)
+    } finally {
+      if (guide) void invoke('assets:delete', guide.asset.id, true).catch(() => {})
+    }
+  }
   if (!keyframe) {
     const req =
       opts.keyframeRequest ??
@@ -702,28 +736,19 @@ export async function animateScene(opts: {
   const guide = await guiding
   try {
     return await step('video', async () => {
-      const [job] = await submit({
-        recipeId: 'h3-fast',
-        params: {
-          prompt: fastPrompt,
-          firstFrame: first,
-          // The clip lasts at least as long as its lines.
-          duration: guide ? Math.min(15, Math.max(opts.duration ?? 5, Math.ceil(guide.duration * 2) / 2)) : (opts.duration ?? 5),
-          aspect: opts.aspect ?? '16:9',
-          ...common('h3-fast'),
-          ...(guide ? { voiceGuide: guide.asset.id } : {})
-        },
-        label: 'Animated scene',
-        origin: opts.origin,
-        characterIds: opts.characters.map((c) => c.id),
-        projectId: opts.projectId
-      })
+      const [job] = await submit(clipRequest(first, guide))
       opts.onStage?.('video', job)
       return waitForChain(job.id)
     })
   } finally {
     if (guide) void invoke('assets:delete', guide.asset.id, true).catch(() => {})
   }
+}
+
+/** `next` after the last render of `req`'s chain (a repaint of the picture…), on its picture; that model unloads first. */
+function chainAfter(req: GenRequest, next: GenRequest, into: GenFollowUp['into']): GenRequest {
+  if (!req.then) return { ...req, then: { request: next, into, free: true } }
+  return { ...req, then: { ...req.then, request: chainAfter(req.then.request, next, into) } }
 }
 
 function hasModel(re: RegExp): boolean {

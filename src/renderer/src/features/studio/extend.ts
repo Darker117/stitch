@@ -12,7 +12,8 @@ import { startFlow, type FlowRun } from '@/lib/flows'
 import { voiceReferences } from '@/lib/voice-refs'
 import { encodeWav } from '@/components/audio'
 import { db } from '@/stores/db'
-import { useGen } from '@/stores/gen'
+import { retryJob, useGen } from '@/stores/gen'
+import { deviceKey } from '@/lib/platform'
 import { ensureTrack } from './actions'
 import { editor, type ExtendTarget } from './store'
 import { clipDur, clipEnd, clipForAsset, rippleInsert, trackAccepts } from './model'
@@ -653,6 +654,8 @@ async function queueExtend(
       trimHead: TRIM_HEAD,
       framePath: frame.path,
       ...(guide.temp.length ? { temp: guide.temp } : {}),
+      // This device places it (two editors on the same timeline never both do).
+      by: deviceKey(),
       createdAt: Date.now()
     }
     editor.setPending((p) => [...p, pending])
@@ -667,8 +670,9 @@ async function queueExtend(
 export async function retryExtend(p: TimelinePending): Promise<void> {
   const job = useGen.getState().jobs[p.jobId]
   if (!job) throw new Error('That run is gone — extend the clip again')
-  const [next] = await useGen.getState().submit({ recipeId: job.recipeId, params: job.params, label: job.label, origin: job.origin, projectId: job.projectId, characterIds: job.characterIds })
-  editor.setPending((list) => list.map((x) => (x.id === p.id ? { ...x, jobId: next.id } : x)))
+  const [next] = await retryJob(job)
+  // Retried here: this device places it now.
+  editor.setPending((list) => list.map((x) => (x.id === p.id ? { ...x, jobId: next.id, by: deviceKey() } : x)))
 }
 
 /** Drop an extension that's on its way (cancelling its run). */

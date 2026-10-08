@@ -306,12 +306,13 @@ export interface PickContext {
  * Director's own pick (locked) wins while it can run.
  */
 export function pickModel(shot: Shot, ctx: PickContext): ShotModel | undefined {
+  // The Director's own pick stays while its recipe is listed at all — a model that's briefly unavailable (a linked PC
+  // not back yet, files being moved) never undoes it.
+  if (shot.model?.locked && ctx.models.some((m) => m.id === shot.model!.recipeId)) return shot.model
   const ok = ctx.models.filter((m) => m.available)
   if (!ok.length) return undefined
   const needsSync = !!shot.lipSync && ((shot.lines ?? []).some((l) => !l.thought) || shot.lines === undefined)
   const fits = (m: VideoCaps): boolean => (!needsSync || m.lipSync)
-  const locked = shot.model?.locked ? ok.find((m) => m.id === shot.model!.recipeId) : undefined
-  if (locked) return { ...shot.model!, recipeId: locked.id }
   const prefer = ctx.prefer ? ok.find((m) => m.id === ctx.prefer && fits(m)) : undefined
   const firstFrame = (list: VideoCaps[]): VideoCaps | undefined => list.find((m) => m.firstFrame && fits(m) && m.refs === 0) ?? list.find((m) => m.firstFrame && fits(m))
   const refModel = ok.find((m) => m.refs > 0 && fits(m))

@@ -519,12 +519,14 @@ export const tools: AppTool[] = [
     async run(args) {
       const tl = await findTimeline(args.timeline)
       if (!tl || !str(args.timeline)) return fail(`No timeline "${str(args.timeline)}".`)
+      // The editor's copy has the newest extensions on their way (they're canceled with it).
+      const pendingNow = useEditor.getState().tl?.id === tl.id ? useEditor.getState().tl?.pending : undefined
       if (useEditor.getState().tl?.id === tl.id) {
         editor.unload()
         navigateApp('/studio')
       }
       const { deleteTimeline } = await import('@/features/studio/director/autopilot')
-      const production = await deleteTimeline(tl.id)
+      const production = await deleteTimeline(tl.id, pendingNow)
       return ok({ deleted: tl.name, ...(production ? { production_deleted: production } : {}) })
     }
   },

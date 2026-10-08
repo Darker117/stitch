@@ -293,7 +293,7 @@ function JobCard({ job, onOpen, onReuse, onAnimate }: { job: GenJob; onOpen: (id
             </button>
           )}
           {!isActive(job) && (
-            <button onClick={() => void invoke('db:delete', 'jobs', job.id).then(() => useGen.setState((s) => { const j = { ...s.jobs }; delete j[job.id]; return { jobs: j } }))} aria-label="Dismiss" className="absolute top-2 right-2 grid size-7 place-items-center rounded-lg bg-black/50 text-white/80 opacity-0 backdrop-blur transition group-hover:opacity-100 max-md:top-1.5 max-md:right-1.5 max-md:size-9 max-md:rounded-full max-md:opacity-100" title="Dismiss">
+            <button onClick={() => void invoke('gen:dismiss', [job.id]).then(() => useGen.setState((s) => { const j = { ...s.jobs }; delete j[job.id]; return { jobs: j } }))} aria-label="Dismiss" className="absolute top-2 right-2 grid size-7 place-items-center rounded-lg bg-black/50 text-white/80 opacity-0 backdrop-blur transition group-hover:opacity-100 max-md:top-1.5 max-md:right-1.5 max-md:size-9 max-md:rounded-full max-md:opacity-100" title="Dismiss">
               <X className="size-3.5" />
             </button>
           )}
@@ -375,7 +375,7 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
   const running = feed.filter(isActive).length
   const failed = feed.filter((j) => j.status === 'error' || j.status === 'canceled')
   const dismiss = (ids: string[]): void => {
-    for (const id of ids) void invoke('db:delete', 'jobs', id)
+    void invoke('gen:dismiss', ids)
     useGen.setState((s) => {
       const next = { ...s.jobs }
       for (const id of ids) delete next[id]

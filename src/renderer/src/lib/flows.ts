@@ -147,6 +147,15 @@ function makeRun(plan: FlowPlan | undefined): FlowRun {
     return p
   }
   const turns = new Turns(prepare)
+  // A run can wait long in one phase (sheets still painting, a queue of clips): it keeps its plan alive while it goes
+  // (main lets plans go 45 min after they were last used) — for six hours at most, should a caller never call done().
+  const started = Date.now()
+  const heartbeat = plan
+    ? setInterval(() => {
+        if (Date.now() - started > 6 * 3600_000) clearInterval(heartbeat)
+        else void invoke('flow:touch', plan.id).catch(() => {})
+      }, 10 * 60_000)
+    : undefined
   const pick = (p: FlowPlan['image']): FlowModelPick | undefined => (p ? { recipeId: p.recipeId, model: p.model, connectorId: p.connectorId } : undefined)
   const image = pick(plan?.image)
   const edit = pick(plan?.edit)
@@ -220,6 +229,7 @@ function makeRun(plan: FlowPlan | undefined): FlowRun {
     done() {
       if (finished || !plan) return
       finished = true
+      if (heartbeat) clearInterval(heartbeat)
       live.delete(run)
       void invoke('flow:done', plan.id).catch(() => {})
     }

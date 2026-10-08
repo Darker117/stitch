@@ -784,6 +784,8 @@ export interface IpcInvoke {
   'gen:cancelWhere': [[origin: { type: string; id: ID }, also?: ID[]], number]
   'gen:jobs': [[], GenJob[]]
   'gen:clearFinished': [[], void]
+  /** Forget these finished jobs (a dismissed card stays gone; ones still running, or a chain's earlier steps, stay). */
+  'gen:dismiss': [[ids: ID[]], void]
   'gen:wait': [[jobId: ID], GenJob]
 
   // skills (plugins: SKILL.md folders in <userData>/skills — `@shared/skills`, services/skills/)
@@ -1069,6 +1071,8 @@ export interface IpcInvoke {
   'flow:prepare': [[planId: string, phase: 'start' | FlowPhase], FlowPrepareResult]
   /** The flow is finished: engine pins and voice device overrides are released. */
   'flow:done': [[planId: string], void]
+  /** A run is still going (it may wait long between phases): its plan isn't let go. False = the plan is gone. */
+  'flow:touch': [[planId: string], boolean]
   /** Devices and engines for Settings → Automations. */
   'flow:hardware': [[], FlowHardwareInfo]
 

@@ -322,8 +322,8 @@ function publish(job: GenJob, persist: boolean): void {
   sendJob(job, persist || !prev || prev.status !== job.status || prev.next !== job.next || prev.waiting !== job.waiting)
   // Songs follow their render (rendering / error) even with the music studio closed.
   if (job.origin?.type === 'music' && prev?.status !== job.status) musicJobChanged(job)
-  // The Director's shots and reference sheets too.
-  if (job.origin?.type === 'production' && prev?.status !== job.status) productionJobChanged(job)
+  // The Director's shots and reference sheets too (a clip that failed keeps the keyframe its chain painted first).
+  if (job.origin?.type === 'production' && prev?.status !== job.status) productionJobChanged(job, job.prev ? (jobs.get(job.prev) ?? db('jobs').get(job.prev) ?? undefined) : undefined)
   if (job.status === 'done' || job.status === 'error' || job.status === 'canceled') {
     releaseUploads(job.id)
     for (const w of waiters.get(job.id) ?? []) w(job)
@@ -389,7 +389,7 @@ function unloadModels(connectorId: string): Promise<void> {
 }
 
 function fallBack(job: GenJob): void {
-  const first = jobs.get(job.prev!)
+  const first = jobs.get(job.prev!) ?? db('jobs').get(job.prev!) ?? undefined
   if (!first?.then?.fallback || !first.outputs.length) return
   const assets = first.outputs.map((id) => db('assets').get(id)).filter((a): a is Asset => !!a)
   if (assets.length) runHooks({ ...first, next: undefined, origin: job.origin ?? first.origin }, assets)
@@ -467,8 +467,34 @@ export function listJobs(): GenJob[] {
   return [...jobs.values()].sort((a, b) => b.createdAt - a.createdAt).slice(0, 300)
 }
 
+/** Earlier steps of chains still going: a failed follow-up hands their picture back, a clip names its keyframe. */
+function chainSteps(): Set<string> {
+  const keep = new Set<string>()
+  for (const j of jobs.values()) {
+    if (j.status !== 'queued' && j.status !== 'running') continue
+    for (let p = j.prev, i = 0; p && i < 8; i++) {
+      keep.add(p)
+      p = jobs.get(p)?.prev
+    }
+  }
+  return keep
+}
+
+/** Forget finished jobs (dismissed cards): gone from the list for good, not just until the next re-read. */
+export function dismissJobs(ids: string[]): void {
+  const keep = chainSteps()
+  for (const id of ids) {
+    const j = jobs.get(id) ?? db('jobs').get(id) ?? undefined
+    if (!j || keep.has(id) || !(j.status === 'done' || j.status === 'error' || j.status === 'canceled')) continue
+    jobs.delete(id)
+    db('jobs').delete(id)
+  }
+}
+
 export function clearFinished(): void {
+  const keep = chainSteps()
   for (const j of [...jobs.values()]) {
+    if (keep.has(j.id)) continue
     if (j.status === 'done' || j.status === 'error' || j.status === 'canceled') {
       jobs.delete(j.id)
       db('jobs').delete(j.id)
@@ -488,6 +514,11 @@ export async function cancel(id: string): Promise<void> {
   if (!j) return
   if (j.status === 'queued' && !j.promptId) {
     update(id, { status: 'canceled', finishedAt: Date.now(), waiting: undefined }, true)
+    // Being handed to a ComfyUI right now: dispatch sees it was canceled, takes the prompt back and frees the slot.
+    if (!dispatching.has(id)) {
+      finishInflight(j)
+      pump()
+    }
     return
   }
   const inst = getInstances().find((i) => i.connector.id === j.connectorId)
@@ -662,19 +693,38 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
   return recipe.build(params, inst.models).nodes
 }
 
+/** Jobs being handed to a ComfyUI (uploading inputs, queueing the prompt): a cancel then is finished by `dispatch`. */
+const dispatching = new Set<string>()
+
 async function dispatch(job: GenJob, inst: Instance): Promise<void> {
+  dispatching.add(job.id)
+  // Canceled meanwhile: its slot is freed and nothing more is sent.
+  const canceled = (): boolean => jobs.get(job.id)?.status === 'canceled'
+  const giveUp = (): void => {
+    finishInflight(job)
+    pump()
+  }
   try {
     update(job.id, { connectorId: inst.connector.id, waiting: undefined, missing: undefined })
     const graph = await buildGraph(job, inst)
+    if (canceled()) return giveUp()
     // Pictures and sounds render into ComfyUI's temp folder, never its outputs: they stay only in Stitch.
     const temps = keepInApp(graph)
     const promptId = await inst.client.queuePrompt(graph)
+    if (canceled()) {
+      // Too late to not send it: take it back (or stop it, if ComfyUI already started on it).
+      await inst.client.deleteQueued(promptId).catch(() => {})
+      await inst.client.interrupt(promptId).catch(() => {})
+      return giveUp()
+    }
     graphs.set(promptId, Object.fromEntries(Object.entries(graph).map(([id, n]) => [id, { type: n.class_type, title: (n as { _meta?: { title?: string } })._meta?.title }])))
     update(job.id, { promptId, ...(temps.length ? { temps } : {}) }, true)
   } catch (err) {
     finishInflight(job)
-    update(job.id, { status: 'error', error: err instanceof Error ? err.message : String(err), finishedAt: Date.now() }, true)
+    if (!canceled()) update(job.id, { status: 'error', error: err instanceof Error ? err.message : String(err), finishedAt: Date.now() }, true)
     pump()
+  } finally {
+    dispatching.delete(job.id)
   }
 }
 
@@ -739,9 +789,11 @@ export function attachInstance(inst: Instance): void {
         break
       case 'execution_success':
         if (job && job.status !== 'canceled') void finalize(job, inst)
+        else if (job) settleEnded(job)
         break
       case 'execution_error':
-        if (job) {
+        if (job && over(job)) settleEnded(job)
+        else if (job) {
           finishInflight(job)
           graphs.delete(job.promptId!)
           const msgText = `${d.node_type ?? 'Node'}: ${String(d.exception_message ?? 'failed').trim()}`
@@ -750,7 +802,8 @@ export function attachInstance(inst: Instance): void {
         }
         break
       case 'execution_interrupted':
-        if (job) {
+        if (job && over(job)) settleEnded(job)
+        else if (job) {
           finishInflight(job)
           graphs.delete(job.promptId!)
           update(job.id, { status: 'canceled', finishedAt: Date.now(), preview: undefined, phase: undefined }, true)
@@ -762,7 +815,7 @@ export function attachInstance(inst: Instance): void {
   inst.client.on('preview', (promptId: string | null, dataUrl: string) => {
     // Previews of someone else's prompt on a shared ComfyUI never land on our cards; unlabelled ones go to our running job.
     const job = promptId ? jobByPrompt(promptId) : [...jobs.values()].find((j) => j.connectorId === inst.connector.id && j.status === 'running')
-    if (job) update(job.id, { preview: dataUrl })
+    if (job && !over(job)) update(job.id, { preview: dataUrl })
   })
   inst.client.on('open', () => {
     void refreshModels(inst, true)
@@ -770,13 +823,28 @@ export function attachInstance(inst: Instance): void {
   })
 }
 
-/** An instance went away: fail its in-flight jobs so the UI doesn't hang. */
+/** ComfyUI's last word on a job that's already over here (canceled…): its slot is free, its status stays. */
+function settleEnded(job: GenJob): void {
+  finishInflight(job)
+  if (job.promptId) graphs.delete(job.promptId)
+  pump()
+}
+
+/**
+ * An instance went away: jobs it hadn't accepted yet fail so the UI doesn't hang. Jobs it accepted may still finish
+ * (a slow or briefly lost link): they keep their slot and are closed out by `reconcile` once it has been offline past
+ * the grace, or found in neither its queue nor its history.
+ */
 export function instanceLost(inst: Instance): void {
+  const kept = new Set<string>()
   for (const id of inflight.get(inst.connector.id) ?? []) {
     const j = jobs.get(id)
-    if (j && (j.status === 'queued' || j.status === 'running')) fail(j, `${inst.connector.name} disconnected`)
+    if (!j || (j.status !== 'queued' && j.status !== 'running')) continue
+    if (j.promptId) kept.add(id)
+    else fail(j, `${inst.connector.name} disconnected`)
   }
-  inflight.delete(inst.connector.id)
+  if (kept.size) inflight.set(inst.connector.id, kept)
+  else inflight.delete(inst.connector.id)
   // Jobs still waiting now wait for a ComfyUI again — say so.
   pump()
 }
@@ -787,6 +855,8 @@ async function finalize(job: GenJob, inst: Instance): Promise<void> {
   // Websocket success and the orphan poller can both land here; a canceled job stays canceled (nothing follows it).
   const was = jobs.get(job.id)?.status
   if (finalizing.has(job.id) || was === 'done' || was === 'canceled') return
+  // Closed out as failed, and finished after all: a follow-up's draft already went to the origin (`fallBack`).
+  const delivered = was === 'error' && !!job.prev
   finalizing.add(job.id)
   orphans.delete(job.id)
   try {
@@ -842,8 +912,8 @@ async function finalize(job: GenJob, inst: Instance): Promise<void> {
       }
     }
     const done = update(job.id, { status: 'done', outputs: assets.map((a) => a.id), finishedAt: Date.now(), preview: undefined, progress: undefined, phase: undefined, error: undefined, ...(next ? { next: next.id } : {}) }, true)
-    // Only the last render of a chain goes to its origin.
-    if (done && !next) runHooks(done, assets)
+    // Only the last render of a chain goes to its origin (and only once).
+    if (done && !next && !delivered) runHooks(done, assets)
   } catch (err) {
     finishInflight(job)
     update(job.id, { status: 'error', error: err instanceof Error ? err.message : String(err), finishedAt: Date.now(), preview: undefined, phase: undefined }, true)

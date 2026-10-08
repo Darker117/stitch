@@ -27,8 +27,18 @@ function patchRef(p: Production, id: ID, fn: (r: RefSheet) => RefSheet): Product
   return { ...p, refs: p.refs.map((r) => (r.id === id ? fn(r) : r)), updatedAt: Date.now() }
 }
 
+/**
+ * The keyframe a shot's chain painted before its clip (`before` = the job before the clip): its picture, when that
+ * job really was this shot's keyframe and it's in the library — a clip that fails or is canceled keeps it, so a retry
+ * only renders the clip again.
+ */
+function chainKeyframe(before: GenJob | undefined, shotId: ID): ID | undefined {
+  if (!before || before.status !== 'done' || before.origin?.sub !== `key:${shotId}`) return undefined
+  return before.outputs.find((id) => db('assets').get(id)?.kind === 'image')
+}
+
 /** A production job's status changed: a failed or canceled render marks its shot / sheet view. */
-export function productionJobChanged(job: GenJob): void {
+export function productionJobChanged(job: GenJob, before?: GenJob): void {
   const o = job.origin
   if (o?.type !== 'production' || (job.status !== 'error' && job.status !== 'canceled')) return
   const p = db('productions').get(o.id)
@@ -47,8 +57,10 @@ export function productionJobChanged(job: GenJob): void {
   const shot = p.shots.find((s) => s.id === sub.shotId)
   if (!shot?.jobs || shot.jobs.at !== run) return
   // Canceled: back to where it was; failed: say why.
-  if (job.status === 'canceled') db('productions').put(patchShot(p, shot.id, (s) => ({ ...s, status: s.clipAssetId ? 'done' : 'planned', error: undefined, jobs: undefined })))
-  else db('productions').put(patchShot(p, shot.id, (s) => ({ ...s, status: 'error', error, jobs: undefined })))
+  const key = sub.kind === 'clip' ? chainKeyframe(before, shot.id) : undefined
+  const kept = key ? { keyframeAssetId: key } : {}
+  if (job.status === 'canceled') db('productions').put(patchShot(p, shot.id, (s) => ({ ...s, ...kept, status: s.clipAssetId ? 'done' : 'planned', error: undefined, jobs: undefined })))
+  else db('productions').put(patchShot(p, shot.id, (s) => ({ ...s, ...kept, status: 'error', error, jobs: undefined })))
 }
 
 /**
@@ -68,6 +80,18 @@ export function releaseStuckShots(jobOf: (id: ID) => GenJob | undefined): number
     }
     return false
   }
+  // The keyframe a chain finished before it stopped (its clip never came): the shot keeps it.
+  const keyframeOf = (id: ID | undefined, shotId: ID): ID | undefined => {
+    let found: ID | undefined
+    for (let i = 0; i < 8 && id; i++) {
+      const j = jobOf(id)
+      if (!j) break
+      const pic = chainKeyframe(j, shotId)
+      if (pic) found = pic
+      id = j.next
+    }
+    return found
+  }
   let n = 0
   for (const p of db('productions').list()) {
     let changed = false
@@ -75,7 +99,8 @@ export function releaseStuckShots(jobOf: (id: ID) => GenJob | undefined): number
       if (s.status !== 'rendering' || going(s.jobs?.keyframe) || going(s.jobs?.clip)) return s
       changed = true
       n++
-      return { ...s, status: s.clipAssetId ? ('done' as const) : ('planned' as const), jobs: undefined }
+      const key = keyframeOf(s.jobs?.keyframe, s.id)
+      return { ...s, ...(key ? { keyframeAssetId: key } : {}), status: s.clipAssetId ? ('done' as const) : ('planned' as const), jobs: undefined }
     })
     const refs = p.refs.map((r) => {
       if (!r.pending || Object.values(r.pending.jobs ?? {}).some((id) => going(id as ID))) return r

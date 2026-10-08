@@ -602,6 +602,13 @@ export async function shootShots(prodId: ID, which: ID[] | 'all' | 'missing', wh
   const chosen = p.shots.filter((s) => !s.footage && (which === 'all' ? true : which === 'missing' ? (what === 'keyframes' ? !live(s.keyframeAssetId) : !live(s.clipAssetId)) : which.includes(s.id)))
   // Stopped before anything went out: no plan, no models moved.
   if (!chosen.length || stop?.()) return report
+  // Keyframes paint from the sheets: sheets still painting (asked for a moment ago) are waited for first, so no shot is
+  // made from half a character — and the plan below is made from the GPUs as they are once they're in.
+  if (what !== 'clips' && refsBusy(getProduction(prodId)!)) {
+    if (!(await refsSettled(prodId, undefined, stop))) report.notes.push('Some reference sheets were still painting after an hour; the shots used what was ready.')
+    if (stop?.() || !getProduction(prodId)) return report
+    p = getProduction(prodId)!
+  }
   const recipes = useGen.getState().recipes
   const intent = [p.look, p.logline].filter(Boolean).join('. ')
   const run = await startFlow(
@@ -618,11 +625,6 @@ export async function shootShots(prodId: ID, which: ID[] | 'all' | 'missing', wh
     { background: true }
   )
   try {
-    // Keyframes paint from the sheets: sheets still painting (asked for a moment ago) are waited for, so no shot is
-    // made from half a character.
-    if (what !== 'clips' && refsBusy(getProduction(prodId)!)) {
-      if (!(await refsSettled(prodId, undefined, stop))) report.notes.push('Some reference sheets were still painting after an hour; the shots used what was ready.')
-    }
     for (const target of chosen) {
       // Stopped (or the production deleted) meanwhile: nothing more goes out.
       if (stop?.() || !getProduction(prodId)) break

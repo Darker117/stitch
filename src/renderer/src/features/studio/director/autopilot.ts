@@ -15,7 +15,7 @@
 import { useEffect } from 'react'
 import { nanoid } from 'nanoid'
 import { AUTOPILOT_ACTIVE, autopilotActive, autopilotLabel, type Autopilot, type AutopilotStage, type CameraMove, type Facing, type Production, type RefSheet, type Scene, type Shot, type ShotPerson, type ShotSize } from '@shared/production'
-import type { ID } from '@shared/types'
+import type { ID, TimelinePending } from '@shared/types'
 import { errorText, invoke } from '@/lib/api'
 import { hasVoice } from '@/lib/voice-refs'
 import { isPhone } from '@/lib/platform'
@@ -181,8 +181,19 @@ export async function stopRunsFrom(chatId: ID, why?: string, since?: number): Pr
  * Delete a Studio timeline — and, when the Director made it, its production with it (the run stops, its renders are
  * canceled), so nothing lands on a timeline the user threw away.
  */
-export async function deleteTimeline(timelineId: ID): Promise<string | undefined> {
+export async function deleteTimeline(timelineId: ID, pendingNow?: TimelinePending[]): Promise<string | undefined> {
   await loadCollection('productions').catch(() => {})
+  // Its extensions on their way stop too (only those: Generate-panel renders share the origin and stay), and the
+  // spoken guides made for them go. The editor's copy knows the newest ones (its save waits a moment).
+  const { editor, useEditor } = await import('../store')
+  const open = useEditor.getState().tl?.id === timelineId ? useEditor.getState().tl : undefined
+  const pending = pendingNow ?? open?.pending ?? db.get('timelines', timelineId)?.pending ?? []
+  if (open) editor.unload()
+  if (pending.length) {
+    await invoke('gen:cancelWhere', { type: 'timeline-extend', id: '' }, pending.map((p) => p.jobId)).catch(() => 0)
+    const { dropTemp } = await import('../extend')
+    for (const p of pending) dropTemp(p.temp)
+  }
   const prod = db.all('productions').find((p) => p.timelineId === timelineId)
   // The production first: a run assembling its cut right now would make the timeline again.
   if (prod) await deleteProduction(prod.id)
