@@ -242,6 +242,8 @@ export const tools: AppTool[] = [
         required: ['action']
       }
     },
+    // status and stop make no songs.
+    generativeCall: (a) => !/^(status|stop)$/.test(String(a.action ?? '').trim()),
     ui: { running: 'Tuning the radio', done: 'Tuned the radio', icon: Radio, detail: 'prompt' },
     async run(args) {
       await need('songs')

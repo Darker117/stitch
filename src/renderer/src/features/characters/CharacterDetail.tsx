@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ComponentTyp
 import { useNavigate, useParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
 import { AlertTriangle, ArrowLeft, BookOpen, Clapperboard, ImagePlus, Lock, LockOpen, MoreHorizontal, RefreshCw, ScanEye, Sparkles, Trash2, Unlock } from 'lucide-react'
-import type { Character, CharacterVoice, SheetSlot } from '@shared/types'
+import type { Character, CharacterVoice, ID, SheetSlot } from '@shared/types'
 import { errorText, fileUrl, streamLlm } from '@/lib/api'
 import { slotsFor, type SlotDef } from '@/lib/characters'
 import { defaultLlm } from '@/lib/llm'
@@ -126,12 +126,31 @@ export function CharacterDetail(): React.JSX.Element {
   const [appearance, setAppearance] = useState(c?.appearance ?? '')
   const [description, setDescription] = useState(c?.description ?? '')
   const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  // Typed but not saved yet, all fields together (one field's save never drops another's).
+  const pending = useRef<{ id: ID; patch: Partial<Character> } | null>(null)
+  const flushPending = (): void => {
+    clearTimeout(saveTimer.current)
+    const p = pending.current
+    pending.current = null
+    if (p) void db.patch('characters', p.id, { ...p.patch, updatedAt: Date.now() })
+  }
 
   useEffect(() => {
     setName(c?.name ?? '')
     setAppearance(c?.appearance ?? '')
     setDescription(c?.description ?? '')
+    // Leaving the page (or this character): what was typed is saved.
+    return flushPending
   }, [c?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Changed elsewhere while this page is open (an agent, a story, the phone): a field not being typed in shows it.
+  useEffect(() => {
+    if (!c) return
+    const typing = pending.current?.id === c.id ? pending.current.patch : {}
+    if (!('name' in typing)) setName(c.name ?? '')
+    if (!('appearance' in typing)) setAppearance(c.appearance ?? '')
+    if (!('description' in typing)) setDescription(c.description ?? '')
+  }, [c?.name, c?.appearance, c?.description]) // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!c) {
     return (
@@ -146,7 +165,10 @@ export function CharacterDetail(): React.JSX.Element {
   }
   const patchDebounced = (p: Partial<Character>): void => {
     clearTimeout(saveTimer.current)
-    saveTimer.current = setTimeout(() => patch(p), 350)
+    // A new look by hand: tag models stop using the tags read from the old one.
+    const more = p.appearance !== undefined ? { appearanceTags: undefined } : {}
+    pending.current = { id: c.id, patch: { ...(pending.current?.id === c.id ? pending.current.patch : {}), ...p, ...more } }
+    saveTimer.current = setTimeout(flushPending, 350)
   }
 
   const slots = slotsFor(c.sheetDetail)
@@ -253,6 +275,8 @@ export function CharacterDetail(): React.JSX.Element {
             danger
             onSelect={async () => {
               await db.remove('characters', c.id)
+              // Story cards linked to them become plain cards (a story character can be made again from its card).
+              void import('@/features/stories/engine/story-characters').then((m) => m.unlinkCharacterCards(c.id))
               navigate('/characters')
             }}
           >

@@ -15,7 +15,7 @@ import { defaultLlm } from '@/lib/llm'
 import { db, loadCollection } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
 import { navigateApp } from '../app-nav'
-import { bool, confirmed, fail, num, ok, str } from '../helpers'
+import { bool, confirmed, fail, lookup, num, ok, str } from '../helpers'
 import type { AppTool } from '../types'
 import { ago } from './media-util'
 
@@ -28,10 +28,7 @@ function findChat(ref: unknown, current?: string): Chat | undefined {
 }
 
 function findAgentId(ref: unknown): string | undefined {
-  const n = str(ref).toLowerCase().trim()
-  if (!n) return undefined
-  const all = db.all('agents')
-  return (all.find((a) => a.id === n || a.name.toLowerCase() === n) ?? all.find((a) => a.name.toLowerCase().includes(n)))?.id
+  return lookup(db.all('agents'), ref, (a) => a.name)?.id
 }
 
 const ask = (error: string): ReturnType<typeof ok> => ({ text: JSON.stringify({ ok: false, needsConfirmation: true, error }) })
@@ -197,9 +194,10 @@ export const tools: AppTool[] = [
           return ok({ chat: c.title, effort: runs ? effortLabel(runs) : 'none', ...(level === 'default' ? { note: `the model’s recommended level (${effortLabel(sup.recommended)})` } : runs && runs !== level ? { note: `this model doesn’t have ${level}; it runs at ${runs}` } : {}), how: sup.how === 'budget' ? 'Stitch caps the thinking at each level’s budget' : 'the model’s own thinking setting' })
         }
         case 'skill': {
-          const n = str(args.skill).toLowerCase().trim()
+          const raw = str(args.skill).trim()
+          const n = raw.toLowerCase()
           const all = db.all('skills').filter((x) => !x.native)
-          const sk = all.find((x) => x.id === n || x.slug === n || x.name.toLowerCase() === n) ?? all.find((x) => x.name.toLowerCase().includes(n) || x.slug.includes(n))
+          const sk = all.find((x) => x.id === raw || x.slug === n || x.name.toLowerCase() === n) ?? all.find((x) => x.name.toLowerCase().includes(n) || x.slug.includes(n))
           if (!n || !sk) return fail(`No skill "${str(args.skill)}". list_skills shows them.`)
           const on = args.on !== false
           if (on && !sk.enabled && sk.capabilities.some((cap) => !sk.grants.includes(cap)))
@@ -210,8 +208,9 @@ export const tools: AppTool[] = [
         case 'delete': {
           if (c.id === ctx.chatId) return fail('Can’t delete the conversation we’re in.')
           if (!confirmed(args, ctx, 'unsafe')) return ask(`Deleting the chat “${c.title}” (${c.messages.length} messages) removes it for good. Ask the user; call again with confirm: true only after a yes.`)
-          await db.remove('chats', c.id)
-          return ok({ deleted: c.title })
+          const { deleteChat } = await import('@/features/create/runtime')
+          await deleteChat(c.id)
+          return ok({ deleted: c.title, note: 'Its reply in progress, its subagents and any Director run it started stopped with it.' })
         }
       }
       return fail('action is new, rename, set_agent, stop, ask_first, approvals, skill, effort, open or delete.')

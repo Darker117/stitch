@@ -24,7 +24,7 @@ import { Menu, MenuItem, MenuLabel, MenuSeparator } from '@/components/ui/overla
 import { db, useCollection, useDoc } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
-import { RunProgress } from './ComposerTools'
+import { ProductionRuns, RunProgress } from './ComposerTools'
 import { Composer, type ComposerHandle } from './Composer'
 import { Messages } from './Messages'
 import { resolveApproval, send, startChat, stop, useChatRunning, useRuntime } from './runtime'
@@ -494,6 +494,7 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
       {/* The floating voice capsule's default spot keeps clear of the composer. */}
       <div data-voice-float-avoid className="shrink-0 px-6 pb-5 max-md:px-2 max-md:pb-2">
         <div className="mx-auto max-w-[760px]">
+          <ProductionRuns chatId={id} productionId={chat.productionId} />
           <RunProgress chat={chat} onStop={() => stop(id)} />
           <Composer
             ref={composer}

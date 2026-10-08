@@ -271,6 +271,15 @@ async function openSession(h: Harness, chat: Chat, agent: AgentDef, voice: boole
 
 // ─── sending ─────────────────────────────────────────────────────────────────
 
+/**
+ * Turns still starting (the harness launching, the session opening, its options being set) — not in `turns` yet, so
+ * Stop or deleting the chat marks them here and they end before their prompt is sent.
+ */
+const starting = new Map<ID, { canceled: boolean }>()
+
+/** What a send that was stopped (or whose chat went away) before it started throws. */
+export const STOPPED_BEFORE_START = 'Stopped before it started.'
+
 export async function sendTurn(req: AgentSendRequest): Promise<{ turn: string }> {
   const running = turns.get(req.chatId)
   if (running && !running.finished) {
@@ -278,6 +287,25 @@ export async function sendTurn(req: AgentSendRequest): Promise<{ turn: string }>
     if (!req.voice) throw new Error(running.background ? 'The agent is still working on its own (a goal, a job or a helper) — stop it first, or wait' : 'The agent is still working on the last message')
     cancelTurn(req.chatId)
     await running.done.catch(() => {})
+  }
+  const before = starting.get(req.chatId)
+  if (before) {
+    if (!req.voice) throw new Error('The agent is still getting ready for the last message')
+    before.canceled = true
+  }
+  const start = { canceled: false }
+  starting.set(req.chatId, start)
+  try {
+    return await startTurn(req, start)
+  } finally {
+    if (starting.get(req.chatId) === start) starting.delete(req.chatId)
+  }
+}
+
+async function startTurn(req: AgentSendRequest, start: { canceled: boolean }): Promise<{ turn: string }> {
+  // Stopped (or the chat deleted) while it got ready: it ends here, before anything is sent.
+  const check = (): void => {
+    if (start.canceled || !db('chats').get(req.chatId)) throw new Error(STOPPED_BEFORE_START)
   }
   let chat = db('chats').get(req.chatId)
   if (!chat) throw new Error('This chat no longer exists')
@@ -309,7 +337,9 @@ export async function sendTurn(req: AgentSendRequest): Promise<{ turn: string }>
   // New Stitch models since launch: restart DeepSeek Harness first (when nothing else runs) so it has them.
   if (h.stale() && ![...turns.values()].some((t) => !t.finished && t.harness === h)) h.stop()
   await h.ensure()
+  check()
   const session = await openSession(h, chat, agent, !!req.voice)
+  check()
   const turnId = nanoid(10)
   const turn: Turn = {
     id: turnId,
@@ -362,6 +392,7 @@ export async function sendTurn(req: AgentSendRequest): Promise<{ turn: string }>
     console.warn('[agents] model option', err)
   }
 
+  check()
   const earlier = chat.messages.slice(0, chat.messages.findIndex((m) => m.id === user.id))
   const prompt = promptBlocks(turn, { fresh: session.fresh, cwd: session.cwd, workspace: session.workspace, earlier, user, context: req.context })
   turns.set(chat.id, turn)
@@ -837,6 +868,9 @@ export function answerPermission(requestId: string, optionId: string | null): vo
 // ─── cancel / wait / reset ───────────────────────────────────────────────────
 
 export function cancelTurn(chatId: ID, heard?: { messages: { id: ID; text: string }[] }): void {
+  // Still starting: it ends before its prompt goes out.
+  const pending = starting.get(chatId)
+  if (pending) pending.canceled = true
   const turn = turns.get(chatId)
   if (!turn || turn.finished) return
   turn.canceled = true

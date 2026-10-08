@@ -5,6 +5,22 @@ import { useSyncExternalStore } from 'react'
 /** Running inside the Stitch phone app. */
 export const isPhone: boolean = typeof window !== 'undefined' && !!window.stitch?.phone
 
+let key: string | undefined
+/** This device's own id (the PC's window, a phone or tablet app), kept across restarts. */
+export function deviceKey(): string {
+  if (key) return key
+  try {
+    key = localStorage.getItem('stitch.deviceKey') ?? undefined
+    if (!key) {
+      key = `d${Math.random().toString(36).slice(2, 12)}`
+      localStorage.setItem('stitch.deviceKey', key)
+    }
+  } catch {
+    key = key ?? `d${Math.random().toString(36).slice(2, 12)}`
+  }
+  return key
+}
+
 const compactQuery = '(max-width: 767px)'
 
 function subscribe(cb: () => void): () => void {

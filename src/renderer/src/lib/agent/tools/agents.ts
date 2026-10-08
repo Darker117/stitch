@@ -9,22 +9,19 @@ import { defaultLlm } from '@/lib/llm'
 import { db, loadCollection } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
 import { navigateApp } from '../app-nav'
-import { bool, confirmed, fail, list, ok, str } from '../helpers'
+import { bool, confirmed, fail, list, lookup, ok, str } from '../helpers'
 import type { AppTool } from '../types'
 import { ago } from './media-util'
 
 function findAgent(name: unknown): AgentDef | undefined {
-  const n = str(name).toLowerCase().trim()
-  if (!n) return undefined
-  const all = db.all('agents')
-  return all.find((a) => a.id === n || a.name.toLowerCase() === n) ?? all.find((a) => a.name.toLowerCase().includes(n))
+  return lookup(db.all('agents'), name, (a) => a.name)
 }
 
 function findWorkspace(name: unknown): Workspace | undefined {
-  const n = str(name).toLowerCase().trim()
-  if (!n) return undefined
+  const raw = str(name).trim()
+  if (!raw) return undefined
   const all = db.all('workspaces')
-  return all.find((w) => w.id === n || w.name.toLowerCase() === n || w.path.toLowerCase() === n) ?? all.find((w) => w.name.toLowerCase().includes(n))
+  return all.find((w) => w.id === raw) ?? all.find((w) => w.path.toLowerCase() === raw.toLowerCase()) ?? lookup(all, raw, (w) => w.name)
 }
 
 const engineName = (e: AgentEngine): string => (e === 'stitch' ? 'Stitch' : HARNESS_NAME[e])
@@ -69,16 +66,17 @@ export const tools: AppTool[] = [
     ui: { running: 'Handing it over', done: 'Handed it over', icon: Send, detail: 'task' },
     async run(args, ctx) {
       await Promise.all([loadCollection('agents'), loadCollection('workspaces')])
-      const agent = findAgent(args.agent ?? 'coder') ?? db.get('agents', 'coder')
+      // An agent that was named but isn't found is an error — never quietly the Coder instead.
+      const agent = str(args.agent).trim() ? findAgent(args.agent) : (db.get('agents', 'coder') ?? findAgent('coder'))
       if (!agent) return fail(`No agent called ${str(args.agent)}. Call list_agents.`)
       if (agent.id === (ctx.agentId ?? 'stitch') && !args.agent) return fail('That is you — pick another agent.')
       const task = str(args.task).trim()
       if (!task) return fail('Say what the task is.')
-      let ws = findWorkspace(args.workspace) ?? (agent.workspaceId ? db.get('workspaces', agent.workspaceId) : undefined)
+      // A workspace that was named but isn't found is an error too (not the agent's own one instead).
+      let ws = str(args.workspace).trim() ? findWorkspace(args.workspace) : agent.workspaceId ? (db.get('workspaces', agent.workspaceId) ?? undefined) : undefined
       if (str(args.new_workspace).trim()) ws = await invoke('agents:newWorkspace', { name: str(args.new_workspace).trim(), agentId: agent.id })
-      if (args.workspace && !ws) return fail(`No workspace called ${str(args.workspace)}. Call list_agents, or pass new_workspace.`)
+      if (str(args.workspace).trim() && !ws) return fail(`No workspace called ${str(args.workspace)}. Call list_agents, or pass new_workspace.`)
       const now = Date.now()
-      const messageId = nanoid(10)
       const chat: Chat = {
         id: nanoid(10),
         title: task.replace(/\s+/g, ' ').slice(0, 48),
@@ -88,15 +86,23 @@ export const tools: AppTool[] = [
         askBeforeGenerating: false,
         llm: ctx.llm ?? defaultLlm(),
         agent: { agentId: agent.id, workspaceId: ws?.id },
-        messages: [{ id: messageId, role: 'user', content: task, createdAt: now }]
+        messages: []
       }
       await db.put('chats', chat)
-      if (agent.engine === 'stitch') return fail(`${agent.name} runs on Stitch’s own engine; open its chat to continue.`, { chat: chat.id })
-      await invoke('agents:send', { chatId: chat.id, messageId })
+      // Started the way a person starts it: on its harness when that's usable, else on Stitch's own loop (the
+      // Director, an agent made for it, a harness that's switched off) — never a chat left unanswered.
+      const { send, useRuntime } = await import('@/features/create/runtime')
+      await send(chat.id, task, [])
       if (bool(args.open)) navigateApp(`/chat/${chat.id}`)
       if (!bool(args.wait)) return ok({ status: 'working', agent: agent.name, chat: chat.id, workspace: ws?.name, note: 'It works in its own chat; tell the user they can open it.' })
-      const r = await invoke('agents:wait', chat.id, 45_000)
-      return ok({ status: r.done ? 'answered' : 'still working', agent: agent.name, chat: chat.id, reply: r.text?.slice(0, ctx.voice ? 400 : 4000), error: r.error })
+      // Its first answer, up to ~45 s (whichever engine runs it; the turn ends in the runtime either way).
+      const until = Date.now() + 45_000
+      while (Date.now() < until && useRuntime.getState().running[chat.id] && !ctx.signal?.aborted) await new Promise((r) => setTimeout(r, 400))
+      const done = !useRuntime.getState().running[chat.id]
+      const reply = [...(db.get('chats', chat.id)?.messages ?? [])].reverse().find((m) => m.role === 'assistant' && m.content.trim())
+      const { useAgents } = await import('@/stores/agents')
+      const error = useAgents.getState().runs[chat.id]?.error || undefined
+      return ok({ status: done ? 'answered' : 'still working', agent: agent.name, chat: chat.id, reply: reply?.content.slice(0, ctx.voice ? 400 : 4000), ...(error ? { error } : {}) })
     }
   },
   {

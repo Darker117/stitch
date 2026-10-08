@@ -10,7 +10,7 @@ import { cn, formatEta } from '@/lib/utils'
 import { isTouch, useCompact } from '@/lib/platform'
 import { ease, spring } from '@/lib/motion'
 import { db, useDoc } from '@/stores/db'
-import { isActive, useGen } from '@/stores/gen'
+import { isActive, retryJob, useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { MediaList, MediaSlot } from '@/components/media'
 import { NsfwJobImg, NsfwVeil, useAssetNsfw } from '@/components/nsfw'
@@ -169,7 +169,9 @@ export function GenSpace(): React.JSX.Element {
         autoVoices: !guide,
         voiceIds: guide && cast.mode !== 'music' ? [] : undefined,
         meta: soundtrack,
-        promptFor: (_path, tags) => words(tags)
+        promptFor: (_path, tags) => words(tags),
+        // Keyframe → clip as one chain in the queue: it's finished even if this window closes meanwhile.
+        chain: true
       }).catch((err) => toast.error('Couldn’t make the clip', errorText(err)))
     }
     const who = people.map((c) => c.name).join(', ')
@@ -385,7 +387,7 @@ function JobCard({ job }: { job: GenJob }): React.JSX.Element {
           )}
           {job.status === 'error' && (
             <button
-              onClick={() => void useGen.getState().submit({ recipeId: job.recipeId, params: job.params, label: job.label, origin: job.origin, projectId: job.projectId })}
+              onClick={() => void retryJob(job)}
               className="absolute top-1 right-1 grid size-5 place-items-center rounded-md bg-black/55 text-white max-md:size-7 max-md:rounded-lg"
               title="Retry"
               aria-label="Retry"

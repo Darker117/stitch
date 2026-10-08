@@ -1,7 +1,7 @@
 // Extensions on their way: a placeholder where each will land on its track (the start frame, live
 // preview and progress, then retry / dismiss if it fails), a hatch over the tail it replaces when it
 // continues from an earlier frame, and the watcher that puts finished ones on the timeline.
-import { memo, useEffect } from 'react'
+import { memo, useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { AlertTriangle, RotateCcw, Sparkles, X } from 'lucide-react'
 import type { Asset, ID, TimelineClip, TimelinePending } from '@shared/types'
@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils'
 import { spring } from '@/lib/motion'
 import { db, useCollection } from '@/stores/db'
 import { isActive, useGen } from '@/stores/gen'
+import { deviceKey } from '@/lib/platform'
 import { toast, useToasts } from '@/stores/toast'
 import { dismissExtend, dropTemp, landExtension, landedAsset, pendingSpan, retryExtend } from './extend'
 import { editor, useEditor } from './store'
@@ -47,18 +48,43 @@ function land(p: TimelinePending, asset: Asset): void {
   })
 }
 
-/** Put finished extensions of the open timeline where they belong (also ones that finished while it was closed). */
+/** How long another device leaves a finished extension to the one that started it (its save has long arrived by then). */
+const HANDOVER = 20_000
+const later = new Map<ID, ReturnType<typeof setTimeout>>()
+
+/**
+ * Put finished extensions of the open timeline where they belong (also ones that finished while it was closed). The
+ * device that started one places it; another editor on the same timeline only when it's still waiting a while after
+ * its render finished (that device is gone) — so two devices never both place it.
+ */
 export function useExtendLanding(): void {
   const tlId = useEditor((s) => s.tl?.id)
   const pending = useEditor((s) => s.tl?.pending)
   const jobs = useGen((s) => s.jobs)
   const assets = useCollection('assets')
+  const [, recheck] = useState(0)
   useEffect(() => {
     if (!tlId || !pending?.length) return
+    const me = deviceKey()
     for (const p of pending) {
       if (landing.has(p.id)) continue
-      const asset = landedAsset(p, tlId, jobs[p.jobId], assets)
+      const job = jobs[p.jobId]
+      const asset = landedAsset(p, tlId, job, assets)
       if (!asset) continue
+      if (p.by && p.by !== me) {
+        const wait = (job?.finishedAt ?? asset.createdAt) + HANDOVER - Date.now()
+        if (wait > 0) {
+          if (!later.has(p.id))
+            later.set(
+              p.id,
+              setTimeout(() => {
+                later.delete(p.id)
+                recheck((n) => n + 1)
+              }, wait + 50)
+            )
+          continue
+        }
+      }
       landing.add(p.id)
       land(p, asset)
     }
@@ -110,12 +136,15 @@ function PendingItem({
   compact: boolean
 }): React.JSX.Element {
   const job = useGen((s) => s.jobs[p.jobId])
+  // Its run is gone from the job list (cleared, or days old): nothing will come — extend again or dismiss it.
+  // (A fresh one may just not have reached this device's list yet.)
+  const lost = useGen((s) => s.ready && !s.jobs[p.jobId] && Date.now() - p.createdAt > 30_000)
   const h = height - 4
   const w = Math.max(18, p.duration * zoom)
-  const failed = job?.status === 'error' || job?.status === 'canceled'
+  const failed = lost || job?.status === 'error' || job?.status === 'canceled'
   const running = !!job && isActive(job)
   const value = job?.progress ? job.progress.value / Math.max(1, job.progress.max) : undefined
-  const label = failed ? (job?.status === 'canceled' ? 'Canceled' : 'Failed') : !job ? 'Waiting…' : job.status === 'queued' ? 'Queued' : value !== undefined ? `${Math.round(value * 100)}%` : job.status === 'done' ? 'Placing…' : 'Starting…'
+  const label = lost ? 'Lost — extend again' : failed ? (job?.status === 'canceled' ? 'Canceled' : 'Failed') : !job ? 'Waiting…' : job.status === 'queued' ? 'Queued' : value !== undefined ? `${Math.round(value * 100)}%` : job.status === 'done' ? 'Placing…' : 'Starting…'
   const art = job?.preview ?? (p.framePath ? fileUrl(p.framePath) : undefined)
   return (
     <>
@@ -136,7 +165,7 @@ function PendingItem({
         transition={spring}
         className="group/pend pointer-events-none absolute top-[2px] z-[7] origin-left"
         style={{ left: start * zoom, width: w, height: h }}
-        title={failed ? (job?.error ?? 'The extension failed') : String(job?.label ?? 'Extension')}
+        title={lost ? 'Its run is gone — extend the clip again, or dismiss this' : failed ? (job?.error ?? 'The extension failed') : String(job?.label ?? 'Extension')}
       >
         <div
           className={cn(
@@ -163,7 +192,7 @@ function PendingItem({
           )}
           {w > 44 && h > 30 && (
             <div className={cn('pointer-events-auto absolute right-1 bottom-1 flex items-center gap-0.5 transition-opacity', !failed && !compact && 'opacity-0 group-hover/pend:opacity-100')}>
-              {failed && (
+              {failed && !lost && (
                 <button
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={() => void retryExtend(p).catch((err) => toast.error('Could not retry', errorText(err)))}

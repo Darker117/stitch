@@ -1,6 +1,6 @@
 // Add Vocal (words sung over an instrumental), Add Instrumental (a new backing under a song's vocals — split first
 // when it has no stems) and Voice (the song's vocals become a singing voice for new songs).
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Mic, MicVocal, Piano, UserRound } from 'lucide-react'
 import { nanoid } from 'nanoid'
 import type { MusicToolRun, MusicVoice } from '@shared/music'
@@ -118,6 +118,22 @@ export function AddVocalDialog({ open, song, onClose }: ActionDialogProps): Reac
   )
 }
 
+/**
+ * Work a dialog started that Cancel (or closing it) calls off: the vocal split it's waiting for stops, and nothing it
+ * would have done after (renders, a saved voice) happens. `token()` when it starts, `alive(t)` after each wait.
+ */
+function useCallOff(runId: string | undefined): { token: () => number; alive: (t: number) => boolean; callOff: () => void } {
+  const gen = useRef(0)
+  return {
+    token: () => gen.current,
+    alive: (t) => t === gen.current,
+    callOff: () => {
+      gen.current++
+      if (runId) void invoke('music:cancelTool', runId).catch(() => {})
+    }
+  }
+}
+
 export function AddInstrumentalDialog({ open, song, onClose }: ActionDialogProps): React.JSX.Element {
   const [style, setStyle] = useState('')
   const [keep, setKeep] = useState(30)
@@ -126,15 +142,22 @@ export function AddInstrumentalDialog({ open, song, onClose }: ActionDialogProps
   const [runId, setRunId] = useState<string>()
   const run = useToolRun(runId)
   const stem = vocalsStem(song)
+  const { token, alive, callOff } = useCallOff(run && !run.finishedAt ? runId : undefined)
+  const cancel = (): void => {
+    callOff()
+    onClose()
+  }
   useEffect(() => {
     if (!open) return
     setStyle('')
     setRunId(undefined)
   }, [open, song.id])
   const go = async (): Promise<void> => {
+    const t = token()
     setBusy(true)
     try {
       const vocals = await ensureVocals(song, (r: MusicToolRun) => setRunId(r.id))
+      if (!alive(t)) return
       const ok = await startRework(
         inputFrom(song, { style: style.trim() || song.style, lyrics: song.lyrics ?? '', instrumental: false, count, audio: { assetId: vocals.assetId, songId: song.id, use: 'add-instrumental', strength: keep } }),
         { op: 'add-instrumental', parentIds: [song.id], coverAssetId: song.coverAssetId, normalize: true },
@@ -142,7 +165,7 @@ export function AddInstrumentalDialog({ open, song, onClose }: ActionDialogProps
       )
       if (ok) onClose()
     } catch (err) {
-      toast.error('Couldn’t get the vocals', errorText(err))
+      if (alive(t)) toast.error('Couldn’t get the vocals', errorText(err))
     } finally {
       setBusy(false)
     }
@@ -150,7 +173,7 @@ export function AddInstrumentalDialog({ open, song, onClose }: ActionDialogProps
   return (
     <Dialog
       open={open}
-      onOpenChange={(o) => !o && onClose()}
+      onOpenChange={(o) => !o && cancel()}
       title="Add Instrumental"
       description="Keeps the singing and writes a new backing under it."
       width={600}
@@ -159,7 +182,7 @@ export function AddInstrumentalDialog({ open, song, onClose }: ActionDialogProps
           <div className="mr-auto">
             <CountChoice value={count} onChange={setCount} />
           </div>
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" onClick={cancel}>
             Cancel
           </Button>
           <Button variant="primary" icon={<Piano className="size-3.5" />} loading={busy} onClick={() => void go()}>
@@ -198,6 +221,25 @@ async function bestWindow(assetId: string, total: number, len: number): Promise<
   return { start: Math.round(start * 10) / 10, end: Math.round(Math.min(total, start + len) * 10) / 10 }
 }
 
+/** Sing in a voice…: one of your voices sings the song's vocals (+ Voice after the fact; the music stays as it is). */
+export function SingInVoiceDialog({ open, song, onClose }: ActionDialogProps): React.JSX.Element {
+  return (
+    <VoicePicker
+      open={open}
+      onClose={onClose}
+      value={song.voiceId}
+      onPick={(voiceId) => {
+        onClose()
+        if (!voiceId) return
+        const voice = db.get('musicVoices', voiceId)
+        invoke('music:applyVoice', song.id, { voiceId })
+          .then(() => toast.success('Putting the voice on', `${song.title} is sung in ${voice?.name ?? 'that voice'} once its vocals are converted — the song changes over by itself.`))
+          .catch((err) => toast.error('Couldn’t put the voice on', errorText(err)))
+      }}
+    />
+  )
+}
+
 export function MakeVoiceDialog({ open, song, onClose }: ActionDialogProps): React.JSX.Element {
   const [name, setName] = useState(`${song.title} voice`)
   const [description, setDescription] = useState('')
@@ -211,15 +253,24 @@ export function MakeVoiceDialog({ open, song, onClose }: ActionDialogProps): Rea
     setDescription(/vocals?/i.test(song.style) ? (song.style.split(',').find((t) => /vocal/i.test(t))?.trim() ?? '') : '')
     setRunId(undefined)
   }, [open, song.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  const { token, alive, callOff } = useCallOff(run && !run.finishedAt ? runId : undefined)
+  const cancel = (): void => {
+    callOff()
+    onClose()
+  }
   const go = async (use: boolean): Promise<void> => {
+    const t = token()
     setBusy(true)
     try {
       const vocals = await ensureVocals(song, (r) => setRunId(r.id))
+      if (!alive(t)) return
       const asset = await loadAsset(vocals.assetId)
       const total = asset?.duration ?? song.duration ?? 0
       const win = await bestWindow(vocals.assetId, total, 30)
+      if (!alive(t)) return
       const clip = total > 32 ? await invoke('music:edit', { op: 'crop', assetId: vocals.assetId, start: win.start, end: win.end }, { name: `${song.title} — voice sample`, songId: song.id }) : asset
       if (!clip) throw new Error('The vocals are missing')
+      if (!alive(t)) return
       const now = Date.now()
       const v: MusicVoice = { id: nanoid(10), name: name.trim() || `${song.title} voice`, description: description.trim() || undefined, sampleAssetId: clip.id, imageAssetId: song.coverAssetId, songId: song.id, createdAt: now, updatedAt: now }
       await db.put('musicVoices', v)
@@ -227,7 +278,7 @@ export function MakeVoiceDialog({ open, song, onClose }: ActionDialogProps): Rea
       toast.success('Voice created', use ? `${v.name} — it’s on the Create form.` : v.name)
       onClose()
     } catch (err) {
-      toast.error('Couldn’t make the voice', errorText(err))
+      if (alive(t)) toast.error('Couldn’t make the voice', errorText(err))
     } finally {
       setBusy(false)
     }
@@ -235,13 +286,13 @@ export function MakeVoiceDialog({ open, song, onClose }: ActionDialogProps): Rea
   return (
     <Dialog
       open={open}
-      onOpenChange={(o) => !o && onClose()}
+      onOpenChange={(o) => !o && cancel()}
       title="Voice from this song"
       description="Takes the singing out of this song and keeps its clearest 30 seconds as a voice for new songs."
       width={520}
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" onClick={cancel}>
             Cancel
           </Button>
           <Button variant="secondary" loading={busy} onClick={() => void go(false)}>

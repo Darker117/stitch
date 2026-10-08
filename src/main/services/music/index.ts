@@ -2,6 +2,7 @@
 // exports, stem separation / audio → MIDI / singing voice conversion in the voice engine's Python env, MIDI
 // parsing and .stitchsong project files. Everything here works with the UI closed (stems/MIDI patch their song docs themselves).
 import { handle } from '../../ipc'
+import { cancelWhere } from '../comfy/jobs'
 import { convertAsset, writeRendered } from './convert'
 import { editAudio } from './edit'
 import { readMidiFile } from './midi'
@@ -26,6 +27,12 @@ export function registerMusic(): void {
   handle('music:applyVoice', (songId, opts) => applyVoice(songId, opts))
   handle('music:toolRuns', () => toolRuns())
   handle('music:cancelTool', (id) => cancelTool(id))
+  handle('music:stop', async (songIds) => {
+    for (const id of songIds) {
+      await cancelWhere({ type: 'music', id })
+      for (const r of toolRuns()) if (r.songId === id && !r.finishedAt) cancelTool(r.id)
+    }
+  })
   handle('music:readMidi', (path) => readMidiFile(path))
   handle('music:exportProject', (projectId, dest) => exportProject(projectId, dest))
   handle('music:importProject', (path) => importProject(path))

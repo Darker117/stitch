@@ -81,9 +81,13 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
   }
   let handle: StreamHandle | undefined
   let aborted = false
+  // Stop also ends a wait behind a render ("Finishing the picture first").
+  const stopper = new AbortController()
   // While a story plan lets this model go for its pictures (they take turns on a GPU), the turn waits for the render
   // in progress and holds the model until the reply is done (`withTextTurn`).
   const done = withTextTurn(llm, async () => {
+    // Stopped before it began: no scripts run, nothing is sent.
+    if (aborted) throw new Error('Stopped')
     const ctx = contextFor(adv, history, llm)
     sent = ctx
     // Context hook: scripts may rewrite what the model sees.
@@ -117,11 +121,12 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
     const text = cleanOutput(raw, { raw: s.rawOutput })
     if (!text) throw new Error('The model returned an empty reply. Try Retry, or raise the response length.')
     return { text, raw, reasoning: r.reasoning, llm, context: ctx }
-  })
+  }, stopper.signal)
   return {
     done,
     abort: () => {
       aborted = true
+      stopper.abort()
       handle?.abort()
     }
   }

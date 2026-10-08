@@ -261,9 +261,10 @@ export function AssetLightbox({ assetId, onClose, actions }: { assetId: ID | nul
                 size="sm"
                 variant="danger"
                 icon={<Trash2 className="size-3.5" />}
-                onClick={async () => {
+                onClick={() => {
                   onClose()
-                  await invoke('assets:delete', asset.id, true)
+                  // Asks first (what uses it; Delete or Remove from library instead).
+                  void import('@/features/assets/ask-delete').then((m) => m.askToDelete([asset.id]))
                 }}
               >
                 Delete

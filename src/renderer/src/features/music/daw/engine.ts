@@ -51,19 +51,33 @@ async function applySink(deviceId: string): Promise<void> {
 
 const buffers = new Map<ID, AudioBuffer>()
 const pendingBuffers = new Map<ID, Promise<AudioBuffer>>()
+/** Bumped when the decoded audio is let go: a decode that finishes after that isn't kept. */
+let bufferGen = 0
+
+/**
+ * Leaving the DAW: the decoded audio goes (a few minutes of stems is hundreds of MB of PCM) and the audio thread sleeps
+ * until the next project plays. A context rebuild (`rebuildContext`) keeps them; only this lets them go.
+ */
+function release(): void {
+  bufferGen++
+  buffers.clear()
+  pendingBuffers.clear()
+  if (ctx && ctx.state === 'running') void ctx.suspend().catch(() => {})
+}
 
 function buffer(assetId: ID): Promise<AudioBuffer> {
   const hit = buffers.get(assetId)
   if (hit) return Promise.resolve(hit)
   let p = pendingBuffers.get(assetId)
   if (p) return p
+  const gen = bufferGen
   p = (async () => {
     const asset = db.get('assets', assetId) ?? ((await invoke('db:get', 'assets', assetId)) as Asset | null)
     if (!asset) throw new Error('This audio file is no longer in the library')
     const res = await fetch(fileUrl(asset.path))
     if (!res.ok) throw new Error(`Couldn’t read ${asset.name}`)
     const buf = await context().decodeAudioData(await res.arrayBuffer())
-    buffers.set(assetId, buf)
+    if (gen === bufferGen) buffers.set(assetId, buf)
     return buf
   })()
   pendingBuffers.set(assetId, p)
@@ -601,6 +615,8 @@ let lastKey: unknown[] = []
 
 function attach(): void {
   const p = useDaw.getState().project
+  // The audio thread slept while the DAW was closed (`release`).
+  if (ctx && ctx.state === 'suspended') void ctx.resume().catch(() => {})
   if (p) {
     syncGraph(p)
     lastKey = schedKey(p)
@@ -732,6 +748,8 @@ async function stopRecording(): Promise<void> {
   const r = rec
   if (!r) return
   rec = null
+  // The project it was recorded in — the take goes there even if another one is open by the time it's saved.
+  const p = useDaw.getState().project
   const c = context()
   const stoppedAt = c.currentTime
   const pos = position()
@@ -747,7 +765,6 @@ async function stopRecording(): Promise<void> {
   })
   for (const t of r.stream.getTracks()) t.stop()
   if (stoppedAt < r.passAt + 0.05) return // stopped during the count-in
-  const p = useDaw.getState().project
   if (!p) return
   try {
     const blob = new Blob(r.chunks, { type: r.recorder.mimeType || 'audio/webm' })
@@ -765,15 +782,32 @@ async function stopRecording(): Promise<void> {
     const offset = Math.max(0, r.passAt - r.startedAt + lat)
     const duration = Math.min(buf.duration - offset, stoppedAt - r.passAt)
     if (duration < 0.05) return
-    addTake(r.trackId, { assetId: asset.id, start: r.from, offset, duration, name: `${trackName} take` })
+    const take = { assetId: asset.id, start: r.from, offset, duration, name: `${trackName} take` }
+    if (useDaw.getState().project?.id === p.id) addTake(r.trackId, take)
+    else {
+      // That project was closed meanwhile: the take goes into its saved copy.
+      await db.update('dawProjects', p.id, (d) => {
+        const next = structuredClone(d)
+        pushTake(next, r.trackId, take)
+        return { ...next, updatedAt: Date.now() }
+      })
+      toast.success('Take saved', `In “${p.name}”.`)
+    }
   } catch (err) {
     toast.error('The recording couldn’t be saved', errorText(err))
   }
 }
 
+type TakeClip = { assetId?: ID; notes?: DawTrack['clips'][number]['notes']; start: number; offset: number; duration: number; name?: string }
+
 /** A recorded (or generated) clip lands as a new take that plays; earlier loose clips there become Take 1. */
-export function addTake(trackId: ID, clip: { assetId?: ID; notes?: DawTrack['clips'][number]['notes']; start: number; offset: number; duration: number; name?: string }, takeName?: string): void {
-  useDaw.getState().update((d) => {
+export function addTake(trackId: ID, clip: TakeClip, takeName?: string): void {
+  useDaw.getState().update((d) => pushTake(d, trackId, clip, takeName), 'record')
+}
+
+/** Add a take to a project (a working copy being edited, or a saved one). */
+function pushTake(d: DawProject, trackId: ID, clip: TakeClip, takeName?: string): void {
+  {
     const t = d.tracks.find((x) => x.id === trackId)
     if (!t) return
     const id = nanoid(10)
@@ -786,7 +820,7 @@ export function addTake(trackId: ID, clip: { assetId?: ID; notes?: DawTrack['cli
     const takeId = `${id}-t`
     t.takes.push({ id: takeId, name: takeName ?? `Take ${t.takes.length + 1}`, clips: [c], createdAt: Date.now() })
     chooseTake(t, takeId)
-  }, 'record')
+  }
 }
 
 // ─── Public API ──────────────────────────────────────────────────────────────
@@ -841,6 +875,10 @@ export const engine = {
   toggleRecord,
   position,
   isPlaying: (): boolean => !!session,
+  /** Leaving the DAW: decoded audio freed, the audio thread asleep. */
+  release,
+  /** A recording in progress stops and its take is saved (waits until it's in). */
+  finishRecording: (): Promise<void> => (rec ? stopRecording() : Promise.resolve()),
   /** Timeline time the current play started from. */
   origin: (): number | undefined => session?.origin,
   setOutputDevice: (id: string) => setStudioSettings({ outputDevice: id })

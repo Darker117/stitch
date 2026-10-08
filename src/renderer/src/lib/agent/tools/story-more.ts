@@ -455,6 +455,8 @@ const locationSheets: AppTool = {
       required: ['story', 'action']
     }
   },
+  // Only painting (now, or automatically from now on) renders; list / remove don't.
+  generativeCall: (a) => /^(paint|auto)$/.test(String(a.action ?? '').trim()),
   ui: { running: 'Working on location sheets', done: 'Location sheets', icon: MapIcon, detail: 'story' },
   async run(args) {
     await ensureStoryData()

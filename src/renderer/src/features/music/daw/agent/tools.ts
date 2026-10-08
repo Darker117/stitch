@@ -534,10 +534,13 @@ export async function runTool(name: string, args: Record<string, unknown>, ctx: 
       if (!r.design.graph.nodes.length || r.errors.some((e) => e.startsWith('No audio path'))) return fail(`The design didn’t work: ${r.errors.slice(0, 3).join(' ')}`)
       const plugin = await savePlugin(r.design, { prompt: String(args.description ?? '') })
       let where = ''
-      if (t) {
+      // Only on the track it was made for, in the project it was asked in (the user may have opened another meanwhile).
+      const live = useDaw.getState().project
+      const still = t && live?.id === ctx.projectId && (t.id === 'master' || live.tracks.some((x) => x.id === t.id))
+      if (t && still) {
         useDaw.getState().addEffect(t.id, `plugin:${plugin.id}`)
         where = ` and put it on ${trackName(t)}`
-      }
+      } else if (t) where = ' (its project isn’t open any more — it’s in the plugin browser)'
       const test = r.test ? { ok: r.test.ok, peak_db: r.test.peakDb, problems: r.test.problems.length ? r.test.problems : undefined } : undefined
       return ok(`Made the plugin “${plugin.name}”${where}${r.test && !r.test.ok ? ' (it still has sound problems)' : ''}`, {
         plugin_id: plugin.id,
@@ -632,6 +635,8 @@ async function generateAudio(args: Record<string, unknown>, ctx: ToolContext): P
   }
   if (job.status !== 'done' || !job.outputs.length) return fail(job.error ?? (job.status === 'canceled' ? 'The render was canceled.' : 'The render failed.'))
   const assetId = job.outputs[0]
+  // Rendered for a project that isn't open any more (the user opened another, or left): it isn't placed anywhere.
+  if (useDaw.getState().project?.id !== ctx.projectId) return fail(`It rendered (asset ${assetId}, in the library), but its project isn’t open any more, so it wasn’t placed. Open the project and drag it in from the Library panel.`)
   // Where it lands.
   let target = args.track !== undefined ? findTrack(args.track) : undefined
   if (target?.id === 'master' || (target?.track && target.track.kind !== 'audio')) target = undefined
@@ -640,8 +645,9 @@ async function generateAudio(args: Record<string, unknown>, ctx: ToolContext): P
   const trackId = (target?.id as ID | undefined) ?? s.addTrack({ kind: 'audio', name })
   const start = typeof args.at_bar === 'number' ? barToSec(p, args.at_bar) : s.transport.time
   const clipName = db.get('assets', assetId)?.name?.replace(/\.[a-z0-9]+$/i, '') ?? name
-  const clipId = await useDaw.getState().addClip(trackId, { assetId, start, name: kind === 'loop' ? `${name} loop` : clipName })
-  useDaw.getState().select({ trackId, clipIds: clipId ? [clipId] : [] })
+  const clipId = trackId ? await useDaw.getState().addClip(trackId, { assetId, start, name: kind === 'loop' ? `${name} loop` : clipName }) : ''
+  if (!clipId) return fail(`It rendered (asset ${assetId}, in the library), but it couldn’t be placed on the timeline.`)
+  useDaw.getState().select({ trackId, clipIds: [clipId] })
   const tn = target?.track?.name ?? name
   return ok(`Generated “${name}” and placed it on ${tn} at bar ${secToBar(p, start)}`, { asset_id: assetId, clip_id: clipId, track_id: trackId, seconds: Math.round(seconds * 10) / 10 })
 }

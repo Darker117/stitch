@@ -939,6 +939,8 @@ export interface StoryShot {
   mood?: string
   /** The planner's prompt for the still's image model (already in that model's format). */
   prompt?: string
+  /** The passage it was planned for (`textSig`): a reworded turn (Retry, Edit, another version) is planned again. */
+  textSig?: string
   createdAt: number
 }
 
@@ -1367,6 +1369,8 @@ export interface TimelinePending {
   framePath?: string
   /** Inputs made just for this run (a spoken dialogue guide), deleted once it lands or is dismissed. */
   temp?: ID[]
+  /** The device that started it (`deviceKey`): it places the result; another one only once it has waited a while. */
+  by?: string
   createdAt: number
 }
 

@@ -13,6 +13,7 @@ import { ProgressBar, ProgressRing } from '@/components/ui/misc'
 import { REVEAL_LABEL, RevealIcon } from '@/components/media'
 import { AspectGlyph } from './common'
 import { flushSave } from './store'
+import { toast } from '@/stores/toast'
 import { shortDuration, timelineDuration } from './model'
 
 type Phase = 'setup' | 'running' | 'done' | 'error'
@@ -64,6 +65,7 @@ export function ExportDialog({ open, onClose, tl }: { open: boolean; onClose: ()
         setProgress(1)
         setResult(ev)
         setPhase('done')
+        if (ev.missing?.length) toast.info('Some clips were left out', `Their media is gone from the library: ${ev.missing.slice(0, 4).join(', ')}${ev.missing.length > 4 ? ` and ${ev.missing.length - 4} more` : ''}. They export as gaps.`)
       }),
     [tl.id]
   )

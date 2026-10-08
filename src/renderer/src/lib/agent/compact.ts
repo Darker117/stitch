@@ -84,6 +84,20 @@ export async function compactMessages(chat: Chat, llm: LlmChoice, opts: { auto?:
   return [...chat.messages.slice(0, plan.cut), marker, ...chat.messages.slice(plan.cut)]
 }
 
+/**
+ * The chat's messages as they are now with a summary from `compactMessages` put in (`folded` = its result): the
+ * summary goes right before the first message it kept, and everything the chat got while it was being written (a
+ * spoken turn, a reply step) stays. Null when that message is gone (the chat changed too much: nothing is folded).
+ */
+export function withSummary(current: ChatMessage[], folded: ChatMessage[]): ChatMessage[] | null {
+  const at = folded.findIndex((m) => m.compaction && !current.some((x) => x.id === m.id))
+  if (at < 0) return null
+  const anchor = folded[at + 1]?.id
+  const i = anchor ? current.findIndex((m) => m.id === anchor) : -1
+  if (i < 0) return null
+  return [...current.slice(0, i), folded[at], ...current.slice(i)]
+}
+
 /** Chats Stitch's loop should compact before its next step (the app tool asked during a turn). */
 export const compactSoon = new Set<ID>()
 
@@ -108,9 +122,18 @@ export async function compactChat(chatId: ID): Promise<{ ok: boolean; folded?: n
   if (!next) return { ok: false, error: 'Nothing to compact yet — the conversation is still short.' }
   const marker = next.find((m) => m.compaction && !chat.messages.some((x) => x.id === m.id))!
   const { voicePatch } = await import('@/lib/voice-chat/conversation')
-  const apply = (c: Chat): Chat => ({ ...c, messages: next.filter((m) => m.id === marker.id || c.messages.some((x) => x.id === m.id)), usage: undefined })
+  // Against the chat as it is now: what came in while the summary was written (a voice turn, a message) stays.
+  let applied = false
+  const apply = (c: Chat): Chat => {
+    const messages = withSummary(c.messages, next)
+    if (!messages) return c
+    applied = true
+    return { ...c, messages, usage: undefined }
+  }
   if (!voicePatch(chatId, apply)) await db.update('chats', chatId, apply)
-  // A harness session still holds the whole conversation: the next message starts a fresh one from the summary.
-  if (chat.agent?.sessionId) await invoke('agents:reset', chatId).catch(() => {})
+  if (!applied) return { ok: false, error: 'The conversation changed while it was being summarised — try again.' }
+  // A harness session still holds the whole conversation: the next message starts a fresh one from the summary — not
+  // under a turn that started meanwhile (it would be canceled).
+  if (chat.agent?.sessionId && !isRunning(chatId)) await invoke('agents:reset', chatId).catch(() => {})
   return { ok: true, folded: marker.compaction?.messages }
 }

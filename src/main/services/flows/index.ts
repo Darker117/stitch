@@ -150,6 +150,11 @@ export function registerFlows(): void {
   handle('flow:plan', (req) => planForFlow(req))
   handle('flow:prepare', (planId, phase) => prepareFlow(planId, phase))
   handle('flow:done', (planId) => finishFlow(planId))
+  handle('flow:touch', (planId) => {
+    const entry = active.get(planId)
+    if (entry) entry.touched = Date.now()
+    return !!entry
+  })
   handle('flow:hardware', () => hardware())
   // A window that closed mid-flow never says it's done: plans (and their pins) expire.
   setInterval(() => {

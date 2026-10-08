@@ -118,6 +118,8 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
     mounted.current = true
     return () => {
       mounted.current = false
+      // Leaving mid-reply is like Stop: what streamed so far is kept.
+      if (handle.current) stopped.current = true
       handle.current?.abort()
     }
   }, [])
@@ -208,9 +210,10 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
       const job = jobs?.[0]
       if (!job) return
       mark(id, { animate: 'keyframe', keyframeJobId: job.id })
-      // The still (after its repaint, when the characters are put in by the edit model).
-      const done = await waitForChain(job.id)
-      if (done.status !== 'done' || !done.outputs?.length) {
+      // The still (after its repaint, when the characters are put in by the edit model). A wait that can't go on
+      // (the job is gone) clears the keyframe mark rather than leaving it spinning.
+      const done = await waitForChain(job.id).catch(() => undefined)
+      if (!done || done.status !== 'done' || !done.outputs?.length) {
         mark(id, { animate: undefined, keyframeJobId: undefined })
         return
       }
@@ -292,7 +295,8 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
       } finally {
         handle.current = null
       }
-      if (!mounted.current) return
+      // (The play screen may be gone by now: the reply is still kept — the store works without it — only the screen's
+      // own state isn't touched.)
       if (text === null && stopped.current && partial.current.trim()) text = partial.current.trim()
       // Output hook: scripts may rewrite (or swallow) the reply before it is kept.
       if (text) text = (await runOutputScripts(advId, history, text)).trim()
@@ -318,9 +322,9 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
             actions: [...cur.actions, { id: targetId, type: 'continue', text: final, createdAt: Date.now(), alternates: [final], model, reasoning: thought?.text, thinkingMs: thought?.ms }]
           }
         })
-        setFreshId(targetId)
+        if (mounted.current) setFreshId(targetId)
         if (ctx) {
-          setLastCtx(ctx)
+          if (mounted.current) setLastCtx(ctx)
           void upkeep(advId, ctx)
         }
         const fresh = latest(advId)
@@ -334,7 +338,7 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
           if (autoNarrate) void narrate(targetId)
         }
       }
-      setStreaming(null)
+      if (mounted.current) setStreaming(null)
     }
   }
 

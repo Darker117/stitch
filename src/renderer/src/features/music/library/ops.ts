@@ -64,6 +64,8 @@ function toastUndo(title: string, body: string | undefined, undo: () => void): v
 export async function trashSongs(ids: ID[]): Promise<void> {
   const at = Date.now()
   await Promise.all(ids.map((id) => patchSong(id, { trashedAt: at })))
+  // What's still being made for them stops (the render, its artwork, + Voice).
+  void invoke('music:stop', ids).catch(() => {})
   const one = ids.length === 1 ? db.get('songs', ids[0]) : undefined
   toastUndo(one ? `Moved “${one.title}” to the trash` : `Moved ${ids.length} songs to the trash`, 'Library → Trash restores it.', () => void restoreSongs(ids))
 }
@@ -79,17 +81,22 @@ export async function deleteSongsForever(ids: ID[], deleteFiles: boolean): Promi
   for (const p of db.all('playlists')) {
     if (p.songIds.some((id) => gone.has(id))) await db.update('playlists', p.id, (cur) => ({ ...cur, songIds: cur.songIds.filter((id) => !gone.has(id)), updatedAt: Date.now() }))
   }
+  // Nothing goes on rendering (or converting) for songs that are gone.
+  await invoke('music:stop', ids).catch(() => {})
   await Promise.all(ids.map((id) => db.remove('songs', id)))
   if (deleteFiles) {
     const assets = new Set<ID>()
     for (const s of songs) {
       if (s.assetId) assets.add(s.assetId)
       if (s.coverAssetId) assets.add(s.coverAssetId)
+      // A + Voice song's render before the conversion.
+      if (s.originalAssetId) assets.add(s.originalAssetId)
     }
     // Another song may share the file (a stem of a kept song, the same upload twice): keep those.
     for (const s of db.all('songs')) {
       if (s.assetId) assets.delete(s.assetId)
       if (s.coverAssetId) assets.delete(s.coverAssetId)
+      if (s.originalAssetId) assets.delete(s.originalAssetId)
     }
     for (const id of assets) await invoke('assets:delete', id, true).catch(() => {})
   }

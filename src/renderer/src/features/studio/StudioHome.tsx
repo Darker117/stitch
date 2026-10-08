@@ -30,6 +30,9 @@ export function StudioHome(): React.JSX.Element {
   const [query, setQuery] = useState('')
   const [renaming, setRenaming] = useState<Timeline | null>(null)
   const [deleting, setDeleting] = useState<Timeline | null>(null)
+  // A timeline the Director made goes with its production (its run and renders stop too).
+  const productions = useCollection('productions')
+  const deletingProduction = deleting ? productions.find((p) => p.timelineId === deleting.id) : undefined
 
   const list = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -116,8 +119,12 @@ export function StudioHome(): React.JSX.Element {
         open={!!deleting}
         onClose={() => setDeleting(null)}
         title={`Delete “${deleting?.name ?? ''}”?`}
-        body="The timeline is removed. Media in your library and past exports stay where they are."
-        onConfirm={() => deleting && void db.remove('timelines', deleting.id)}
+        body={
+          deletingProduction
+            ? `The timeline is removed, and with it the Director’s production “${deletingProduction.title}”: its shot list goes and anything it’s still rendering stops. Media in your library and past exports stay where they are.`
+            : 'The timeline is removed. Media in your library and past exports stay where they are.'
+        }
+        onConfirm={() => deleting && void import('./director/autopilot').then((m) => m.deleteTimeline(deleting.id))}
       />
     </Page>
   )

@@ -207,7 +207,21 @@ function AdventureCard({ a, onPlay }: { a: Adventure; onPlay: () => void }): Rea
           </MenuItem>
           <ChubShareMenuItems onMode={setShare} />
           <MenuSeparator />
-          <MenuItem icon={<Trash2 />} danger onSelect={() => void db.remove('adventures', a.id)}>
+          <MenuItem
+            icon={<Trash2 />}
+            danger
+            onSelect={() => {
+              // Hours of play: an Undo puts it all back (turns, memories, cards, script state), like a scenario's delete.
+              const snapshot = a
+              void db.remove('adventures', a.id).then(() =>
+                useToasts.getState().push({
+                  title: `Deleted “${a.title || 'Untitled adventure'}”`,
+                  ms: 8000,
+                  action: { label: 'Undo', run: () => void db.put('adventures', snapshot) }
+                })
+              )
+            }}
+          >
             Delete adventure
           </MenuItem>
         </Menu>

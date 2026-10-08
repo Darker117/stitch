@@ -8,6 +8,7 @@
 import { useEffect } from 'react'
 import type { Production } from '@shared/production'
 import type { ID, Timeline } from '@shared/types'
+import { invoke } from '@/lib/api'
 import { db, useCollection } from '@/stores/db'
 import { carve, clipEnd, clipForAsset, newTimeline, sourceLength } from '../model'
 import { editor, useEditor } from '../store'
@@ -28,10 +29,17 @@ async function apply(id: ID, fn: (tl: Timeline) => Timeline): Promise<void> {
   await db.update('timelines', id, (tl) => ({ ...fn(tl), updatedAt: Date.now() }))
 }
 
-/** The production's timeline, made when it has none (size from its aspect, 24 fps — H3's rate). */
-export async function timelineFor(p: Production): Promise<Timeline> {
-  const have = p.timelineId ? current(p.timelineId) : undefined
+/**
+ * The production's timeline, made when it has none (size from its aspect, 24 fps — H3's rate). `remake` false = a
+ * timeline the user deleted stays deleted (finished shots landing on their own never bring it back; assembling the cut
+ * on purpose does).
+ */
+export async function timelineFor(p: Production): Promise<Timeline>
+export async function timelineFor(p: Production, remake: boolean): Promise<Timeline | undefined>
+export async function timelineFor(p: Production, remake = true): Promise<Timeline | undefined> {
+  const have = p.timelineId ? (current(p.timelineId) ?? ((await invoke('db:get', 'timelines', p.timelineId).catch(() => null)) as Timeline | null) ?? undefined) : undefined
   if (have) return have
+  if (p.timelineId && !remake) return undefined
   const { width, height } = frameOf(p.aspect)
   const tl = newTimeline(p.title, width, height, 24)
   await db.put('timelines', tl)
@@ -46,14 +54,15 @@ const audio = (tl: Timeline) => tl.tracks.find((t) => t.kind === 'audio')
  * Put shots on the timeline: `only` those (default: every shot whose clip isn't there yet; `all` re-places every
  * finished shot at its current start — after the cut was re-timed). Returns how many clips were placed.
  */
-export async function landShots(prodId: ID, opts: { all?: boolean; only?: ID[] } = {}): Promise<number> {
+export async function landShots(prodId: ID, opts: { all?: boolean; only?: ID[]; remake?: boolean } = {}): Promise<number> {
   let p = getProduction(prodId)
   if (!p) return 0
   const due = p.shots.filter((s) => s.clipAssetId && db.get('assets', s.clipAssetId) && (opts.all || (opts.only ? opts.only.includes(s.id) : s.placed?.assetId !== s.clipAssetId)))
   const song = songOf(p)
   const songAsset = song?.assetId ? db.get('assets', song.assetId) : undefined
   if (!due.length && !opts.all) return 0
-  const tl = await timelineFor(p)
+  const tl = await timelineFor(p, opts.remake ?? true)
+  if (!tl) return 0
   p = getProduction(prodId)!
   const { starts } = layout(p.shots)
   const placed: Record<ID, { clipId: ID; assetId: ID }> = {}
@@ -91,7 +100,10 @@ export async function landShots(prodId: ID, opts: { all?: boolean; only?: ID[] }
 
 let busy = false
 
-const dueNow = (): Production[] => db.all('productions').filter((p) => p.shots.some((s) => s.clipAssetId && s.placed?.assetId !== s.clipAssetId && db.get('assets', s.clipAssetId)))
+/** Productions with finished shots to land — not ones whose timeline the user deleted. */
+const dueNow = (): Production[] => db.all('productions').filter((p) => !(p.timelineId && gone.get(p.id) === p.timelineId) && p.shots.some((s) => s.clipAssetId && s.placed?.assetId !== s.clipAssetId && db.get('assets', s.clipAssetId)))
+/** Production → the timeline of it the user deleted (a cut assembled again makes a new one, and landing resumes). */
+const gone = new Map<ID, ID>()
 
 /** Land every finished shot that isn't on its timeline yet (again while more come in meanwhile). */
 async function drain(): Promise<void> {
@@ -101,7 +113,14 @@ async function drain(): Promise<void> {
     for (let round = 0; round < 5; round++) {
       const due = dueNow()
       if (!due.length) break
-      for (const p of due) await landShots(p.id).catch((err) => console.warn('[director] landing failed', err))
+      for (const p of due) {
+        const n = await landShots(p.id, { remake: false }).catch((err) => {
+          console.warn('[director] landing failed', err)
+          return 0
+        })
+        // Its timeline was deleted: leave it be until the cut is assembled again.
+        if (!n && p.timelineId && !(await timelineFor(getProduction(p.id) ?? p, false))) gone.set(p.id, p.timelineId)
+      }
     }
   } finally {
     busy = false

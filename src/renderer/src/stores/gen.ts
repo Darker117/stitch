@@ -2,10 +2,12 @@
 import { create } from 'zustand'
 import type { ComfyStatus } from '@shared/ipc'
 import type { GenJob, GenKind, GenRequest, RecipeInfo } from '@shared/types'
-import { invoke, on } from '@/lib/api'
+import { errorText, invoke, on } from '@/lib/api'
 
 interface GenState {
   jobs: Record<string, GenJob>
+  /** The job list has been read: a job not in it is gone, not still loading. */
+  ready: boolean
   recipes: RecipeInfo[]
   comfy: ComfyStatus[]
   /** Model files per ComfyUI folder (diffusion_models, loras, checkpoints…). */
@@ -25,6 +27,7 @@ let inited = false
 
 export const useGen = create<GenState>((set, get) => ({
   jobs: {},
+  ready: false,
   recipes: [],
   comfy: [],
   models: {},
@@ -64,7 +67,7 @@ export const useGen = create<GenState>((set, get) => ({
       }
     })
     const [jobs, recipes, comfy] = await Promise.all([invoke('gen:jobs'), invoke('gen:recipes'), invoke('comfy:status')])
-    set({ jobs: Object.fromEntries(jobs.map((j) => [j.id, j])), recipes, comfy })
+    set({ jobs: Object.fromEntries(jobs.map((j) => [j.id, j])), recipes, comfy, ready: true })
     void get().loadModels()
   },
   refreshRecipes: async () => set({ recipes: await invoke('gen:recipes') }),
@@ -137,15 +140,46 @@ export function jobStatusText(j: GenJob): string {
   }
 }
 
-/** Wait for a job to finish (resolves with the final job). */
-export function waitForJob(id: string): Promise<GenJob> {
-  return invoke('gen:wait', id)
+/**
+ * Wait for a job to finish (resolves with the final job). On the PC the wait only fails for a job that doesn't exist;
+ * a phone's wait also fails when its link to the PC drops or a long wait times out — the render goes on there, so it's
+ * followed again once the link is back (for a while).
+ */
+export async function waitForJob(id: string): Promise<GenJob> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await invoke('gen:wait', id)
+    } catch (err) {
+      if (/not found/i.test(errorText(err)) || attempt >= 40) throw err
+      await new Promise((r) => setTimeout(r, Math.min(30_000, 2000 * (attempt + 1))))
+    }
+  }
 }
 
 /**
  * Wait for a job and the follow-ups the queue started on its picture (`GenRequest.then`): resolves with the last
  * one — its outputs are the result (a story still's repaint, not its draft).
  */
+/**
+ * Run a render again as it was asked for: same recipe and settings, where it goes (origin, project), who is in it (so
+ * NSFW labels and character stacks still apply) and what follows it (`then`). A chain's later step retries from its
+ * first job (its picture is what the next one starts on).
+ */
+export async function retryJob(job: GenJob): Promise<GenJob[]> {
+  const jobs = useGen.getState().jobs
+  let first = job
+  for (let i = 0; i < 6 && first.prev && jobs[first.prev]; i++) first = jobs[first.prev]
+  return useGen.getState().submit({
+    recipeId: first.recipeId,
+    params: first.params,
+    label: first.label,
+    origin: first.origin,
+    projectId: first.projectId,
+    characterIds: first.characterIds,
+    ...(first.then ? { then: first.then } : {})
+  })
+}
+
 export async function waitForChain(id: string): Promise<GenJob> {
   let j = await waitForJob(id)
   for (let i = 0; i < 4 && j.status === 'done' && j.next; i++) j = await waitForJob(j.next)

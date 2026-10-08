@@ -44,6 +44,7 @@ import { Avatar, EmptyState, Kbd, ProgressBar, StatusDot } from '@/components/ui
 import { Menu, MenuItem, MenuLabel, MenuSeparator, Popover, PopoverClose, Select } from '@/components/ui/overlay'
 import { LiveDot, Pane, PaneTabs } from './mobile'
 import { useCharacterNsfw } from '@/components/nsfw'
+import { askToDelete } from '@/features/assets/ask-delete'
 
 // ─── Draft state (survives tab switches and restarts) ────────────────────────
 
@@ -534,7 +535,7 @@ function ClipCard({ asset, fresh, onReuse }: { asset: Asset; fresh: boolean; onR
                 <IconButton label={REVEAL_LABEL} size="xs" onClick={() => void invoke('sys:showInFolder', asset.path)}>
                   <RevealIcon className="size-3" />
                 </IconButton>
-                <IconButton label="Delete" size="xs" className="hover:text-danger" onClick={() => void invoke('assets:delete', asset.id, true)}>
+                <IconButton label="Delete" size="xs" className="hover:text-danger" onClick={() => askToDelete([asset.id])}>
                   <Trash2 className="size-3" />
                 </IconButton>
               </div>
@@ -560,7 +561,7 @@ function ClipCard({ asset, fresh, onReuse }: { asset: Asset; fresh: boolean; onR
               {REVEAL_LABEL}
             </MenuItem>
             <MenuSeparator />
-            <MenuItem icon={<Trash2 />} danger onSelect={() => void invoke('assets:delete', asset.id, true)}>
+            <MenuItem icon={<Trash2 />} danger onSelect={() => askToDelete([asset.id])}>
               Delete
             </MenuItem>
           </Menu>

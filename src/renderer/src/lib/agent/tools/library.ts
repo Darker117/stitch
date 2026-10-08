@@ -9,7 +9,7 @@ import { invoke } from '@/lib/api'
 import { isPhone } from '@/lib/platform'
 import { db } from '@/stores/db'
 import { useGen } from '@/stores/gen'
-import { asset, assetInfo, fail, findCharacter, list, num, ok, str } from '../helpers'
+import { asset, assetInfo, fail, findCharacter, list, lookup, num, ok, str } from '../helpers'
 import type { AppTool } from '../types'
 import { ago, clip, need, pictureData } from './media-util'
 import { showAsset } from './asset-viewer'
@@ -87,9 +87,7 @@ const searchLibrary: AppTool = {
     }
     let projectId: ID | undefined
     if (str(args.project).trim()) {
-      const want = str(args.project).toLowerCase().trim()
-      const projects = db.all('projects')
-      projectId = (projects.find((p) => p.id === want || p.name.toLowerCase() === want) ?? projects.find((p) => p.name.toLowerCase().includes(want)))?.id
+      projectId = lookup(db.all('projects'), args.project, (p) => p.name)?.id
       if (!projectId) return fail(`No project “${str(args.project)}”.`)
     }
     const names = new Map(db.all('characters').map((c) => [c.id, c.name.toLowerCase()]))

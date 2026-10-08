@@ -905,6 +905,14 @@ export async function updateFresh(advId: ID, fn: (cur: Adventure) => Adventure):
   return db.put('adventures', fn(cur))
 }
 
+/** A short signature of a passage: a shot or still made for other words isn't reused for these. */
+export function textSig(text: string): string {
+  let h = 5381
+  const t = text.trim()
+  for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) | 0
+  return `${t.length.toString(36)}-${(h >>> 0).toString(36)}`
+}
+
 export async function keepShot(advId: ID, actionId: ID, shot: StoryShot): Promise<Adventure | undefined> {
   return updateFresh(advId, (cur) => {
     // A re-shot of an older turn adds its place but doesn't move the story there.
@@ -913,7 +921,7 @@ export async function keepShot(advId: ID, actionId: ID, shot: StoryShot): Promis
     const next = sceneAfter(cur.scene, shot)
     // …nor its people's poses: they are where the newer turns left them.
     const scene = older && cur.scene ? { ...cur.scene, places: next.places } : next
-    return { ...cur, scene, actions: cur.actions.map((a) => (a.id === actionId ? { ...a, shot } : a)) }
+    return { ...cur, scene, actions: cur.actions.map((a) => (a.id === actionId ? { ...a, shot: { ...shot, textSig: shot.textSig ?? textSig(a.text) } } : a)) }
   })
 }
 

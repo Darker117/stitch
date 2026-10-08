@@ -17,6 +17,7 @@ import { setStudioSettings, useStudioSettings, type StudioSettings } from './set
 import { setUi, useDawUi } from './ui'
 import { formatClock, projectEnd, SNAP_OPTIONS, type SnapMode } from './model'
 import { renameProject } from './actions'
+import { deleteDawProject } from './open'
 import { useLearn } from './learn'
 import { exportMultitrack, exportToFile, exportToLibrary, type ExportFormat } from './export'
 
@@ -89,8 +90,7 @@ function OpenDialog(): React.JSX.Element {
                   onClick={() => {
                     if (confirm !== p.id) return setConfirm(p.id)
                     setConfirm(null)
-                    void db.remove('dawProjects', p.id)
-                    for (const v of db.all('dawVersions').filter((x) => x.projectId === p.id)) void db.remove('dawVersions', v.id)
+                    void deleteDawProject(p.id)
                   }}
                 >
                   {confirm === p.id ? 'Delete' : ''}

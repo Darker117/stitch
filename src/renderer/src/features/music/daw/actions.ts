@@ -7,12 +7,12 @@ import type { DawAutomation, DawClip, DawProject, DawTrack, MusicToolRun, Song, 
 import type { Asset, ID } from '@shared/types'
 import { db, loadCollection } from '@/stores/db'
 import { errorText, invoke, on } from '@/lib/api'
-import { toast } from '@/stores/toast'
+import { toast, useToasts } from '@/stores/toast'
 import { ACCEPT } from '@/components/media'
 import { useDaw } from './store'
 import { instruments } from './fx/registry'
 import type { FxTarget } from './contract'
-import { barSec, chooseTake, clipEnd, colorFor, snapTime, splitClip, SONG_COLOR, type AutoPoint } from './model'
+import { barSec, chooseTake, clipEnd, colorFor, makeTrack, snapTime, splitClip, SONG_COLOR, type AutoPoint } from './model'
 import { safeName } from './export'
 import { useDawUi } from './ui'
 
@@ -461,12 +461,26 @@ export async function getStems(trackId: ID, split: 2 | 4 | 6 | 'full' = 6): Prom
   const track = p?.tracks.find((t) => t.id === trackId)
   const clip = track?.clips.find((c) => c.assetId)
   if (!p || !track || !clip?.assetId) return
+  // One split per track at a time (a second would add its stems twice).
+  if (useStemRuns.getState()[trackId]) {
+    toast.info('Already splitting', `${track.name} is being split into stems — they land under it.`)
+    return
+  }
   const song = songOfTrack(track)
+  // The project it lands in, even if another one is open when it's done.
+  const projectId = p.id
   try {
     const run = await invoke('music:stems', clip.assetId, { split, songId: song?.id })
     useStemRuns.setState({ [trackId]: run })
+    if (run.state !== 'done')
+      useToasts.getState().push({
+        title: 'Splitting into stems',
+        body: `${track.name} — it takes a few minutes; the stems land as tracks under it.`,
+        ms: 9000,
+        action: { label: 'Cancel', run: () => void invoke('music:cancelTool', run.id).catch(() => {}) }
+      })
     const done = (r: MusicToolRun): void => {
-      if (r.state === 'done' && r.stems?.length) void addStemTracks(trackId, r.stems, song?.title ?? track.name, clip)
+      if (r.state === 'done' && r.stems?.length) void addStemTracks(projectId, trackId, r.stems, song?.title ?? track.name, clip)
       else if (r.state === 'error') toast.error('Get stems failed', r.error)
       const next = { ...useStemRuns.getState() }
       delete next[trackId]
@@ -486,11 +500,30 @@ export async function getStems(trackId: ID, split: 2 | 4 | 6 | 'full' = 6): Prom
   }
 }
 
-async function addStemTracks(trackId: ID, stems: SongStem[], title: string, source: DawClip): Promise<void> {
+async function addStemTracks(projectId: ID, trackId: ID, stems: SongStem[], title: string, source: DawClip): Promise<void> {
   const s = st()
   const p = s.project
-  const i = p?.tracks.findIndex((t) => t.id === trackId) ?? -1
-  if (!p || i < 0) return
+  if (p?.id !== projectId) {
+    // Its project was closed meanwhile: the stem tracks go into its saved copy.
+    let name = ''
+    await db.update('dawProjects', projectId, (d) => {
+      const next = structuredClone(d)
+      const at = next.tracks.findIndex((t) => t.id === trackId)
+      if (at < 0) return d
+      name = next.name
+      for (const [k, stem] of stems.entries()) {
+        const t = makeTrack({ kind: 'audio', name: stem.label, color: colorFor(stem.label, k), stemOf: stem.songId ? { songId: stem.songId, label: stem.label } : undefined }, next.tracks.length)
+        t.clips = [{ id: nanoid(10), assetId: stem.assetId, start: source.start, offset: source.offset, duration: source.duration, name: `${title} (${stem.label})` }]
+        next.tracks.splice(at + 1 + k, 0, t)
+      }
+      next.tracks[at] = { ...next.tracks[at], mute: true }
+      return { ...next, updatedAt: Date.now() }
+    })
+    if (name) toast.success('Stems added', `${stems.length} tracks under ${title}, in “${name}”.`)
+    return
+  }
+  const i = p.tracks.findIndex((t) => t.id === trackId)
+  if (i < 0) return
   await oneStep(async () => {
     for (const [k, stem] of stems.entries()) {
       const id = s.addTrack({ kind: 'audio', name: stem.label, color: colorFor(stem.label, k), stemOf: stem.songId ? { songId: stem.songId, label: stem.label } : undefined }, i + 1 + k)

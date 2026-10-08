@@ -289,7 +289,7 @@ export interface VoiceEngineStatus {
 
 /** Something that still shows an asset: deleting it from the library keeps it working there. */
 export interface AssetUse {
-  kind: 'avatar' | 'portrait' | 'sheet' | 'voice' | 'cover' | 'card' | 'music'
+  kind: 'avatar' | 'portrait' | 'sheet' | 'voice' | 'cover' | 'card' | 'music' | 'timeline'
   /** e.g. "Your profile avatar", "Elara's sheet", "Cover of The Sunken City". */
   label: string
 }
@@ -313,6 +313,8 @@ export interface ExportProgress {
   /** Library asset registered for the finished export. */
   assetId?: ID
   canceled?: boolean
+  /** Clips whose media is gone from the library or the disk — left out of the export (a gap). */
+  missing?: string[]
 }
 
 // ─── Phone remote ────────────────────────────────────────────────────────────
@@ -693,6 +695,9 @@ export interface IpcInvoke {
   'db:put': [[collection: CollectionName, doc: unknown], unknown]
   'db:patch': [[collection: CollectionName, id: ID, patch: Record<string, unknown>], unknown]
   'db:delete': [[collection: CollectionName, id: ID], void]
+  /** Take (or renew) a short lease on `key` for `holder` (a device): true while it's this holder's. */
+  'lease:take': [[key: string, holder: string], boolean]
+  'lease:drop': [[key: string, holder: string], void]
 
   // system
   'sys:pickFiles': [[opts: { filters?: FileFilter[]; multi?: boolean; title?: string }], string[]]
@@ -780,8 +785,12 @@ export interface IpcInvoke {
   'gen:recipes': [[], RecipeInfo[]]
   'gen:submit': [[req: GenRequest], GenJob[]]
   'gen:cancel': [[jobId: ID], void]
+  /** Cancel every render still queued or running for an origin (+ `also` by id), follow-ups included; how many. */
+  'gen:cancelWhere': [[origin: { type: string; id: ID }, also?: ID[]], number]
   'gen:jobs': [[], GenJob[]]
   'gen:clearFinished': [[], void]
+  /** Forget these finished jobs (a dismissed card stays gone; ones still running, or a chain's earlier steps, stay). */
+  'gen:dismiss': [[ids: ID[]], void]
   'gen:wait': [[jobId: ID], GenJob]
 
   // skills (plugins: SKILL.md folders in <userData>/skills — `@shared/skills`, services/skills/)
@@ -1067,6 +1076,8 @@ export interface IpcInvoke {
   'flow:prepare': [[planId: string, phase: 'start' | FlowPhase], FlowPrepareResult]
   /** The flow is finished: engine pins and voice device overrides are released. */
   'flow:done': [[planId: string], void]
+  /** A run is still going (it may wait long between phases): its plan isn't let go. False = the plan is gone. */
+  'flow:touch': [[planId: string], boolean]
   /** Devices and engines for Settings → Automations. */
   'flow:hardware': [[], FlowHardwareInfo]
 
@@ -1097,6 +1108,8 @@ export interface IpcInvoke {
   'music:midi': [[assetId: ID, opts?: { songId?: ID }], import('./music').MusicToolRun]
   'music:toolRuns': [[], import('./music').MusicToolRun[]]
   'music:cancelTool': [[id: string], void]
+  /** Stop everything still being made for these songs (render, artwork, + Voice, stems / MIDI runs). */
+  'music:stop': [[songIds: ID[]], void]
   /** Parse a MIDI file into notes (beats) + tempo for the DAW. */
   'music:readMidi': [[path: string], { bpm: number; tracks: { name: string; notes: import('./music').MidiNote[] }[] }]
   /** Share a DAW project: a .stitchsong zip with the project and every audio file it uses. */

@@ -171,6 +171,8 @@ async function ensureNext(): Promise<void> {
     failed(st.id, errorText(err))
   } finally {
     making = false
+    // Another station went on air while this one's song was written: it gets its next song now.
+    if (useRadio.getState().station?.id !== st.id) void ensureNext()
   }
 }
 
@@ -216,7 +218,14 @@ async function makeSong(st: AiStation): Promise<Song> {
     const first = st.made[0] ? db.get('songs', st.made[0]) : undefined
     input = { mode: 'advanced', model: st.model, style: seed?.style || first?.style || st.prompt || '', instrumental: true, title: `${st.title.replace(/ radio$/i, '')} ${n}`, count: 1, workspaceId }
   }
-  const [song] = await createSongs(input, { background: true })
+  // On air as "Writing the next song" from the moment it exists (not only once it's queued).
+  const [song] = await createSongs(input, {
+    background: true,
+    onSongs: ([s]) => {
+      const now = useRadio.getState().station
+      if (s && now?.id === st.id && !now.next) patch({ next: s.id })
+    }
+  })
   if (!song) throw new Error('The song was canceled.')
   return song
 }

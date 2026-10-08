@@ -8,7 +8,7 @@ import { comfyPlan, enabledGpus, remotePool, type Device } from '../gpu'
 import { isLinked, nodeLink, setWantedRemoteComfy } from '../../cluster'
 import { detectGpus } from '../system'
 import { ComfyClient } from './client'
-import { attachInstance, cancel, clearFinished, initJobs, instanceLost, knownModels, listJobs, listRecipes, pump, refreshModels, submit, waitFor, type Instance } from './jobs'
+import { attachInstance, cancel, cancelWhere, clearFinished, dismissJobs, initJobs, instanceLost, knownModels, listJobs, listRecipes, pump, refreshModels, submit, waitFor, type Instance } from './jobs'
 import { launchComfy, processLogs, processState, stopAllComfy, stopComfy } from './process'
 import { copiesOf, deleteComfyCopies, sweepStitchOutputs } from './outputs'
 import { setCopyCleaner } from '../assets'
@@ -103,6 +103,8 @@ export function comfyStatuses(): ComfyStatus[] {
 let lastSig = ''
 /** When each offline ComfyUI was last asked (an idle one that isn't there is asked every 10 s, not every 2.5 s). */
 const lastTry = new Map<string, number>()
+/** Status polls missed in a row per instance (one slow answer isn't a ComfyUI gone). */
+const misses = new Map<string, number>()
 
 async function poll(): Promise<void> {
   sync()
@@ -132,7 +134,13 @@ async function poll(): Promise<void> {
           await refreshModels(inst, true)
           pump()
         }
+        misses.delete(inst.connector.id)
       } catch {
+        // One slow answer (ComfyUI busy loading a big model, a busy tunnel to a linked PC) isn't gone: three in a row,
+        // or its socket closed too.
+        const n = (misses.get(inst.connector.id) ?? 0) + 1
+        misses.set(inst.connector.id, n)
+        if (was && n < 3 && inst.client.connected) return
         inst.online = false
         if (was) instanceLost(inst)
       }
@@ -242,8 +250,10 @@ export function registerComfy(): void {
   handle('gen:recipes', () => listRecipes())
   handle('gen:submit', (req) => submit(req))
   handle('gen:cancel', (id) => cancel(id))
+  handle('gen:cancelWhere', (origin, also) => cancelWhere(origin, also ?? []))
   handle('gen:jobs', () => listJobs())
   handle('gen:clearFinished', () => clearFinished())
+  handle('gen:dismiss', (ids) => dismissJobs(ids))
   handle('gen:wait', (id) => waitFor(id))
 }
 

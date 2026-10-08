@@ -12,7 +12,7 @@ import { APP_TOOL_GROUPS, type AgentDef, type AppToolGroup } from '@shared/agent
 import { approvalModeOf } from '@shared/approvals'
 import { loadNeed, planSubagents, trimTranscript, type PlanModel, type SubagentBatchView, type SubagentPlan, type SubagentRun, type TranscriptItem } from '@shared/subagents'
 import type { Chat, ChatMessage, ID, LlmConnector } from '@shared/types'
-import { invoke } from '@/lib/api'
+import { invoke, on } from '@/lib/api'
 import { defaultLlm, type LlmChoice } from '@/lib/llm'
 import { db, loadCollection } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
@@ -355,6 +355,18 @@ export function cancelSubagents(batch: string, run?: string): number {
 export function runningBatches(chatId?: ID): SubagentBatchView[] {
   return Object.values(useSubagents.getState().batches).filter((b) => !b.endedAt && (!chatId || b.chatId === chatId))
 }
+
+/** Stop the batches a chat started — `since`: only those started from then on (the reply being stopped). */
+export function cancelChatBatches(chatId: ID, since?: number): number {
+  let n = 0
+  for (const b of runningBatches(chatId)) if (since === undefined || b.startedAt >= since) n += cancelSubagents(b.id)
+  return n
+}
+
+// A chat deleted anywhere (here, on the other device, by a tool): the helpers working for it stop with it.
+on('db:changed', (e) => {
+  if (e.collection === 'chats' && e.op === 'delete') cancelChatBatches(e.id)
+})
 
 /** A batch's results for a model to read. */
 export function batchSummary(b: SubagentBatchView, voice = false): Record<string, unknown> {

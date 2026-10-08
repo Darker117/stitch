@@ -139,8 +139,8 @@ const generateVideo: AppTool = {
     const guide = audio?.guide
     const soundtrack = audio?.soundtrack ? { soundtrack: audio.soundtrack } : {}
     // Who sings / speaks the audio (named, else the first character).
-    const named = Array.isArray(args.singers) ? args.singers.map(str).map((n) => n.toLowerCase()) : []
-    const singers = mode === 'music' ? [] : (named.length ? chars.filter((c) => named.some((n) => c.name.toLowerCase().includes(n) || c.id === n)) : []).map((c) => c.name)
+    const named = Array.isArray(args.singers) ? args.singers.map(str).map((n) => n.trim()).filter(Boolean) : []
+    const singers = mode === 'music' ? [] : (named.length ? chars.filter((c) => named.some((n) => c.id === n || c.name.toLowerCase().includes(n.toLowerCase()))) : []).map((c) => c.name)
     const line = span ? lipSyncLine(mode, singers.length ? singers : chars.slice(0, 1).map((c) => c.name)) : ''
     const words = (tags = ''): string => sentences(tags, prompt, line)
     const extra = {

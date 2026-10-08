@@ -225,8 +225,8 @@ export const tools: AppTool[] = [
       }
       if (action === 'install') {
         const engines = await invoke('voice:engines')
-        const want = str(args.engine).toLowerCase()
-        const e = engines.find((x) => x.id === want) ?? engines.find((x) => x.name.toLowerCase().includes(want))
+        const want = str(args.engine).trim()
+        const e = engines.find((x) => x.id === want || x.id === want.toLowerCase()) ?? engines.find((x) => x.name.toLowerCase().includes(want.toLowerCase()))
         if (!e) return fail(`No voice engine "${str(args.engine)}". There are: ${engines.map((x) => `${x.name} [${x.id}]`).join(', ')}.`)
         if (e.kind === 'cloud') return fail(`${e.name} is a cloud voice: the user adds its API key under Connectors.`)
         if (e.installed) return ok({ note: `${e.name} is already installed.` })
@@ -257,8 +257,9 @@ export const tools: AppTool[] = [
     ui: { running: 'Getting models', done: 'Got models', icon: Download, detail: 'recipe' },
     run: async (args, ctx) => {
       const recipes = await recipesNow()
-      const want = str(args.recipe).toLowerCase()
-      const r = recipes.find((x) => x.id === want || x.name.toLowerCase() === want) ?? recipes.find((x) => x.name.toLowerCase().includes(want) || x.id.includes(want))
+      const raw = str(args.recipe).trim()
+      const want = raw.toLowerCase()
+      const r = recipes.find((x) => x.id === raw || x.id.toLowerCase() === want || x.name.toLowerCase() === want) ?? recipes.find((x) => x.name.toLowerCase().includes(want) || x.id.toLowerCase().includes(want))
       if (!r) return fail(`No recipe "${str(args.recipe)}".`)
       const plan = await invoke('models:installPlan', r.id, str(args.option) || undefined)
       const missing = plan.files.filter((f) => f.status === 'missing')
@@ -331,8 +332,9 @@ export const tools: AppTool[] = [
         const hits = all.filter((w) => !q || `${w.title} ${(w.tags ?? []).join(' ')}`.toLowerCase().includes(q))
         return ok({ wallpapers: hits.slice(0, 60).map((w) => ({ id: w.id, title: w.title, type: w.type, ...(w.contentRating && w.contentRating !== 'Everyone' ? { rating: w.contentRating } : {}) })), ...(hits.length > 60 ? { more: hits.length - 60 } : {}), ...(all.length ? {} : { note: 'No Wallpaper Engine wallpapers found on this PC.' }) })
       }
-      const want = str(args.wallpaper).toLowerCase().trim()
-      const w = all.find((x) => x.id === want || x.title.toLowerCase() === want) ?? all.find((x) => x.title.toLowerCase().includes(want))
+      const raw = str(args.wallpaper).trim()
+      const want = raw.toLowerCase()
+      const w = all.find((x) => x.id === raw || x.title.toLowerCase() === want) ?? all.find((x) => x.title.toLowerCase().includes(want))
       if (!w || !want) return fail(`No wallpaper "${str(args.wallpaper)}". wallpaper list shows them.`)
       if (w.type === 'application') return fail(`${w.title} is an application wallpaper — Stitch can’t show those.`)
       const r = await invoke('wallpaper:apply', w.id)

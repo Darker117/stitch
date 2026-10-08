@@ -203,6 +203,16 @@ export interface PaintResult {
  * the first step and carries on in the background; failures land on the sheet (`error`) and as a toast.
  */
 export async function paintRef(prodId: ID, refId: ID, opts: { only?: string[]; voice?: boolean; missing?: boolean; again?: boolean } = {}): Promise<PaintResult> {
+  // Called off (the production's run stopped, it was deleted): the steps still to come don't run.
+  const gen = paintGen.get(prodId) ?? 0
+  const halt: Halt = {
+    off: () => (paintGen.get(prodId) ?? 0) !== gen,
+    track: (jobs) => {
+      let set = paintJobs.get(prodId)
+      if (!set) paintJobs.set(prodId, (set = new Set()))
+      for (const j of jobs) set.add(j.id)
+    }
+  }
   // What a sheet already has is read from the cache: never judge it before the library is in.
   await Promise.all((['assets', 'characters'] as const).map((n) => loadCollection(n).catch(() => {})))
   const p = getProduction(prodId)
@@ -214,12 +224,12 @@ export async function paintRef(prodId: ID, refId: ID, opts: { only?: string[]; v
   // `missing`: only what the sheet doesn't have yet (a character's portrait / sheet / voice, a place's absent views).
   const only = opts.missing && ref.kind !== 'character' && !opts.only?.length ? viewsOf(ref.kind).map((v) => v.view).filter((v) => !live(ref.views[v as View])) : opts.only
   if (opts.missing && ref.kind !== 'character' && !only?.length) return out
-  const work = ref.kind === 'character' ? paintCharacter(p, ref, opts, firstJobs) : paintViews(p, ref, only, firstJobs)
+  const work = ref.kind === 'character' ? paintCharacter(p, ref, opts, firstJobs, halt) : paintViews(p, ref, only, firstJobs, halt)
   inFlight.set(refId, work)
   void work.catch(() => {}).finally(() => inFlight.get(refId) === work && inFlight.delete(refId))
   work.catch(async (err) => {
     firstJobs([])
-    if (isFlowCanceled(err)) return
+    if (isFlowCanceled(err) || halt.off()) return
     await patchRef(prodId, refId, (r) => ({ ...r, pending: undefined, error: errorText(err) })).catch(() => {})
     toast.error(`Couldn’t paint ${ref.name}`, errorText(err))
   })
@@ -233,6 +243,29 @@ export async function paintRef(prodId: ID, refId: ID, opts: { only?: string[]; v
 /** Sheets being painted in this window (their first steps queue in the background). */
 const inFlight = new Map<ID, Promise<void>>()
 
+/** Every render a production's sheet painting queued (portraits and sheet panels are their character's jobs). */
+const paintJobs = new Map<ID, Set<ID>>()
+/** Bumped when a production's painting is called off. */
+const paintGen = new Map<ID, number>()
+
+interface Halt {
+  /** Called off since this paint began. */
+  off: () => boolean
+  /** Renders it queued (so calling it off can cancel them). */
+  track: (jobs: GenJob[]) => void
+}
+
+/**
+ * Call off a production's sheet painting: steps of paints already going don't run (the next panel, view or voice),
+ * and the renders they queued are returned for canceling.
+ */
+export function haltPainting(prodId: ID): ID[] {
+  paintGen.set(prodId, (paintGen.get(prodId) ?? 0) + 1)
+  const ids = [...(paintJobs.get(prodId) ?? [])]
+  paintJobs.delete(prodId)
+  return ids
+}
+
 /** Is anything of a production's reference sheets still painting (a sheet's views, a cast member's portrait / sheet)? */
 export function refsBusy(p: Production): boolean {
   if (p.refs.some((r) => r.pending || inFlight.has(r.id))) return true
@@ -245,11 +278,11 @@ export function refsBusy(p: Production): boolean {
 }
 
 /** Wait until a production's reference sheets are painted (true), or `ms` passed / it's gone (false). */
-export async function refsSettled(prodId: ID, ms = 60 * 60_000): Promise<boolean> {
+export async function refsSettled(prodId: ID, ms = 60 * 60_000, stop?: () => boolean): Promise<boolean> {
   const end = Date.now() + ms
   for (;;) {
     const p = getProduction(prodId)
-    if (!p) return false
+    if (!p || stop?.()) return false
     if (!refsBusy(p)) return true
     if (Date.now() > end) return false
     await new Promise((r) => setTimeout(r, 2000))
@@ -265,7 +298,7 @@ export function refPainted(r: RefSheet): boolean {
   return viewsOf(r.kind).every((v) => live(r.views[v.view as View]))
 }
 
-async function paintCharacter(p: Production, ref: RefSheet, opts: { voice?: boolean; missing?: boolean; again?: boolean }, firstJobs: (jobs: GenJob[]) => void): Promise<void> {
+async function paintCharacter(p: Production, ref: RefSheet, opts: { voice?: boolean; missing?: boolean; again?: boolean }, firstJobs: (jobs: GenJob[]) => void, halt: Halt): Promise<void> {
   let c = ref.characterId ? db.get('characters', ref.characterId) : undefined
   if (!c) throw new Error(`${ref.name}'s character is gone`)
   // Only a voice missing: design it without painting the sheet again.
@@ -274,7 +307,7 @@ async function paintCharacter(p: Production, ref: RefSheet, opts: { voice?: bool
     const run = await startFlow({ kind: 'production-refs', label: `${p.title} · ${c.name}'s voice`, prompt: c.appearance || c.name, needs: { voice: { design: true } } }, { background: true })
     try {
       firstJobs([])
-      await designVoice(c, run, { llm: productionLlm(p) })
+      if (!halt.off()) await designVoice(c, run, { llm: productionLlm(p) })
     } finally {
       run.done()
     }
@@ -302,17 +335,21 @@ async function paintCharacter(p: Production, ref: RefSheet, opts: { voice?: bool
     let free: ID | undefined
     if (portrait) {
       const jobs = await portraitJobs(c, run, { style: p.look || undefined, choice: own?.choice, llm: productionLlm(p) })
+      halt.track(jobs)
       firstJobs(jobs)
       const id = await outputOf(jobs[0].id)
+      if (halt.off()) return
       free = await painterToFree(jobs[0].id, run)
       await db.update('characters', c.id, (cur) => ({ ...cur, referenceAssetId: opts.again ? id : (cur.referenceAssetId ?? id), updatedAt: Date.now() }))
       c = db.get('characters', c.id)!
     }
     // `missing` keeps the panels they already have: only the absent ones are made (none = nothing to paint).
     const absent = opts.missing && !portrait ? slotsFor(c.sheetDetail).map((s) => s.slot).filter((slot) => !live(c!.sheet[slot])) : undefined
+    if (halt.off()) return
     const sheet = absent && !absent.length ? [] : await sheetJobs(c, run, absent, { editor: true, free })
+    halt.track(sheet)
     if (!portrait) firstJobs(sheet)
-    if (opts.voice && !hasVoice(c.voice)) await designVoice(c, run, { llm: productionLlm(p) })
+    if (opts.voice && !hasVoice(c.voice) && !halt.off()) await designVoice(c, run, { llm: productionLlm(p) })
   } finally {
     run.done()
   }
@@ -402,7 +439,7 @@ function viewRequest(p: Production, ref: RefSheet, from: ID, view: { view: View;
   return withEditSettings({ recipeId: edit.id, params, label: `${ref.name} · ${view.label}`, origin: { type: 'production', id: p.id, sub: `ref:${ref.id}:${view.view}` }, ...(free ? { free } : {}) })
 }
 
-async function paintViews(p: Production, ref: RefSheet, only: string[] | undefined, firstJobs: (jobs: GenJob[]) => void): Promise<void> {
+async function paintViews(p: Production, ref: RefSheet, only: string[] | undefined, firstJobs: (jobs: GenJob[]) => void, halt: Halt): Promise<void> {
   const all = viewsOf(ref.kind)
   const want = all.filter((v) => !only?.length || only.includes(v.view))
   if (!want.length) throw new Error(`A ${ref.kind} sheet has the views ${all.map((v) => v.view).join(', ')}.`)
@@ -422,9 +459,11 @@ async function paintViews(p: Production, ref: RefSheet, only: string[] | undefin
     if (!base || want.some((v) => v.view === first.view)) {
       const req = await firstRequest(p, ref, run, at)
       const [job] = await run.step('images', () => useGen.getState().submit(run.pin(req)))
+      halt.track([job])
       firstJobs([job])
       await patchRef(p.id, ref.id, (r) => ({ ...r, pending: { jobs: { ...r.pending?.jobs, [first.view]: job.id }, at } }))
       const done = await waitForChain(job.id)
+      if (halt.off()) return
       if (done.status !== 'done' || !done.outputs[0]) throw new Error(done.error ?? `The ${first.label.toLowerCase()} view didn't render`)
       base = done.outputs[0]
       free = await painterToFree(done.id, run)
@@ -432,9 +471,11 @@ async function paintViews(p: Production, ref: RefSheet, only: string[] | undefin
     const rest = want.filter((v) => v.view !== first.view)
     const jobs: GenJob[] = []
     for (const v of rest) {
+      if (halt.off()) return
       const req = viewRequest(p, ref, base, v, at, free)
       if (!req) continue
       const [job] = await useGen.getState().submit(run.pin(req))
+      halt.track([job])
       jobs.push(job)
     }
     if (rest.length && !jobs.length) throw new Error('The other views need an image editor (Qwen Image Edit or Flux 2 Klein).')

@@ -22,12 +22,14 @@ import {
   Replace,
   Rewind,
   RotateCcw,
+  RotateCw,
   Scissors,
   SlidersHorizontal,
   Sparkles,
   SquarePen,
   TrendingDown,
   TrendingUp,
+  UserRound,
   type LucideIcon
 } from 'lucide-react'
 import type { Song } from '@shared/music'
@@ -38,12 +40,13 @@ import { useCreateDraft } from '../create/draft'
 import { anyCan, modelWith, type CapKey } from './models'
 import { editSong, inputOf } from './songs'
 import { vocalsStem } from './tools'
-import { DEFAULT_STRENGTH } from './create'
+import { DEFAULT_STRENGTH, retrySong } from './create'
+import { errorText } from '@/lib/api'
 import { closeAction, openAction, openEditor, useActionHost, useSong } from './dialogs/common'
 import { RangeDialog } from './dialogs/range'
 import { ExtendDialog } from './dialogs/extend'
 import { FadeDialog, RemasterDialog, SpeedDialog } from './dialogs/simple'
-import { AddInstrumentalDialog, AddVocalDialog, MakeVoiceDialog } from './dialogs/vocals'
+import { AddInstrumentalDialog, AddVocalDialog, MakeVoiceDialog, SingInVoiceDialog } from './dialogs/vocals'
 import { MashupDialog } from './dialogs/mashup'
 import { StemsDialog } from './dialogs/stems'
 import { CoverArtDialog } from './dialogs/cover-art'
@@ -58,6 +61,7 @@ export const SONG_ACTIONS: SongActionInfo[] = [
   { id: 'sample', label: 'Sample this song', group: 'remix', icon: 'AudioWaveform', hint: 'Build a new song around a part of it' },
   { id: 'use-as-inspiration', label: 'Use as Inspiration', group: 'remix', icon: 'Lightbulb', hint: 'Let its sound shape your next song' },
   { id: 'make-voice', label: 'Voice', group: 'remix', icon: 'Mic', hint: 'Make a singing voice from its vocals' },
+  { id: 'sing-in-voice', label: 'Sing in a voice…', group: 'remix', icon: 'UserRound', hint: 'Its vocals sung again in one of your voices (the music stays)' },
   // Edit ▸
   { id: 'extend', label: 'Extend', group: 'edit', icon: 'FastForward', hint: 'Continue it from any point' },
   { id: 'crop', label: 'Crop', group: 'edit', icon: 'Crop', hint: 'Keep just a part of it' },
@@ -75,11 +79,12 @@ export const SONG_ACTIONS: SongActionInfo[] = [
   { id: 'open-in-studio', label: 'Open in Studio', group: 'edit', icon: 'SlidersHorizontal', hint: 'Edit it in the multitrack studio' },
   { id: 'open-in-editor', label: 'Open in Editor', group: 'edit', icon: 'SquarePen', hint: 'Waveform editor: crop, fade, replace, extend' },
   // Manage ▸
-  { id: 'cover-art', label: 'Artwork', group: 'manage', icon: 'ImagePlus', hint: 'Paint, pick or upload its artwork' }
+  { id: 'cover-art', label: 'Artwork', group: 'manage', icon: 'ImagePlus', hint: 'Paint, pick or upload its artwork' },
+  { id: 'try-again', label: 'Try again', group: 'manage', icon: 'RotateCw', hint: 'Make it again with the same settings' }
 ]
 
 const ICONS: Record<string, LucideIcon> = {
-  Disc3, RotateCcw, Blend, AudioWaveform, Lightbulb, Mic, FastForward, Crop, Scissors, Rewind, Gauge, TrendingUp, TrendingDown, MicVocal, Piano, Replace, Layers, KeyboardMusic, Sparkles, SlidersHorizontal, SquarePen, ImagePlus
+  Disc3, RotateCcw, RotateCw, Blend, AudioWaveform, Lightbulb, Mic, UserRound, FastForward, Crop, Scissors, Rewind, Gauge, TrendingUp, TrendingDown, MicVocal, Piano, Replace, Layers, KeyboardMusic, Sparkles, SlidersHorizontal, SquarePen, ImagePlus
 }
 
 /** The icon of an action (menus can render `<SongActionIcon id=… />` instead of mapping names). */
@@ -112,6 +117,7 @@ export function songActionState(action: SongAction, song: Song): { enabled: bool
   const has = song.status === 'done' && !!song.assetId
   if (action === 'reuse-prompt') return song.input || song.style || song.lyrics || song.description ? { enabled: true } : no('Nothing to reuse — it was uploaded')
   if (action === 'cover-art') return { enabled: true }
+  if (action === 'try-again') return song.status === 'error' ? (song.params || song.input ? { enabled: true } : no('There’s nothing to make it from')) : no('Only for songs that didn’t render')
   if (!has) return no(song.status === 'error' ? 'It didn’t render — nothing to work with' : 'Still rendering')
   const sound = song.kind === 'sound'
   const vocals = !song.instrumental && (song.kind === 'song' || song.kind === 'upload' || song.kind === 'recording' || song.kind === 'studio' || (song.kind === 'stem' && /vocal/i.test(song.title)))
@@ -127,8 +133,10 @@ export function songActionState(action: SongAction, song: Song): { enabled: bool
       if (sound && song.sound?.type === 'one-shot') return no('Not for one-shots')
       break
     case 'make-voice':
+    case 'sing-in-voice':
       if (sound) return no('Not for sounds')
-      if (song.instrumental) return no('It’s instrumental — no voice to take')
+      if (song.instrumental) return no(action === 'make-voice' ? 'It’s instrumental — no voice to take' : 'It’s instrumental — no vocals to sing')
+      if (action === 'sing-in-voice' && (song.voiceStage === 'pending' || song.voiceStage === 'running')) return no('A voice is being put on it right now')
       break
     case 'add-vocal':
       if (vocals && song.kind === 'song') return no('It already has vocals — try Replace Section or Cover')
@@ -185,6 +193,11 @@ export async function runSongAction(action: SongAction, song: Song): Promise<voi
     case 'open-in-editor':
       openEditor(song.id)
       return
+    case 'try-again':
+      await retrySong(song.id)
+        .then(() => toast.info('Trying again', `${song.title} is on its way.`))
+        .catch((err) => toast.error('Couldn’t try again', errorText(err)))
+      return
     default:
       openAction(action, song.id)
   }
@@ -238,6 +251,8 @@ function ActionDialog({ action, ...p }: { action: SongAction } & React.Component
       return <AddInstrumentalDialog {...p} />
     case 'make-voice':
       return <MakeVoiceDialog {...p} />
+    case 'sing-in-voice':
+      return <SingInVoiceDialog {...p} />
     case 'mashup':
       return <MashupDialog {...p} />
     case 'get-stems':

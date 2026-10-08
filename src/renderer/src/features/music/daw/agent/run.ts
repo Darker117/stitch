@@ -255,6 +255,13 @@ export async function sendToAgent(projectId: ID, text: string, context: string[]
         if (ctl.signal.aborted) break
         const setCall = (patch: Partial<AgentCall>): void => patchMsg(msgId, (m) => ({ ...m, calls: m.calls?.map((c) => (c.id === call.id ? { ...c, ...patch } : c)) }))
         let result: string
+        // Its project was closed (another one opened) mid-step: nothing more runs on whatever is open now.
+        if (useDaw.getState().project?.id !== projectId) {
+          const msg = 'The project was closed, so this wasn’t done.'
+          setCall({ status: 'error', summary: msg, result: JSON.stringify({ ok: false, error: msg }), status_text: undefined })
+          put([...msgs, { id: nanoid(10), role: 'tool', callId: call.id, content: JSON.stringify({ ok: false, error: msg }), createdAt: Date.now() }])
+          continue
+        }
         try {
           const out = await runTool(call.name, call.args, {
             projectId,

@@ -180,7 +180,8 @@ function RecentChats({ max = 40, renamable, onOpen }: { max?: number; renamable?
             <button
               onClick={(e) => {
                 e.preventDefault()
-                void db.remove('chats', c.id)
+                // Its reply and anything it set going (the Director's runs, their renders) stop with it.
+                void import('@/features/create/runtime').then((m) => m.deleteChat(c.id))
                 if (active) navigate('/')
               }}
               title="Delete"

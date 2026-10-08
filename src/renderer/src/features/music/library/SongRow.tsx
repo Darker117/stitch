@@ -3,9 +3,13 @@
 import { memo, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'motion/react'
-import { AudioLines, Check, Globe, Layers, Minus, MoreHorizontal, Pin, Play, Repeat2, Share2, SlidersHorizontal, ThumbsDown, ThumbsUp, Trash2, Undo2, Upload } from 'lucide-react'
+import { AudioLines, Check, Globe, Layers, Minus, MoreHorizontal, Pin, Play, Repeat2, RotateCw, Share2, SlidersHorizontal, ThumbsDown, ThumbsUp, Trash2, Undo2, Upload } from 'lucide-react'
 import type { Song } from '@shared/music'
 import { cn, timeAgo } from '@/lib/utils'
+import { errorText, invoke } from '@/lib/api'
+import { db } from '@/stores/db'
+import { toast } from '@/stores/toast'
+import { runSongAction } from '../engine/actions'
 import { spring, springSnappy } from '@/lib/motion'
 import { ProgressBar } from '@/components/ui/misc'
 import { Tooltip } from '@/components/ui/overlay'
@@ -135,6 +139,10 @@ export const SongRow = memo(function SongRow({ song, onPlay, selecting, selected
   const playing = useIsPlaying(song.id)
   const done = song.status === 'done'
   const failed = song.status === 'error'
+  // + Voice: the conversion running after the render, or why it didn't work.
+  const voicing = !failed && (song.voiceStage === 'pending' || song.voiceStage === 'running')
+  const voiceFailed = !failed && song.voiceStage === 'error'
+  const voiceName = song.voiceId ? db.get('musicVoices', song.voiceId)?.name : undefined
   const open = (): void => {
     void navigate(`/studio/music/song/${song.id}`)
   }
@@ -167,8 +175,14 @@ export const SongRow = memo(function SongRow({ song, onPlay, selecting, selected
           </button>
           <SongBadges song={song} className="max-md:hidden" />
         </div>
-        <div className={cn('mt-0.5 truncate text-[12px]', failed ? 'text-danger' : 'text-fg-3')}>
-          {failed ? (song.error ?? 'It didn’t render.') : song.style || song.description || (song.kind === 'upload' ? 'Uploaded audio' : 'No style')}
+        <div className={cn('mt-0.5 truncate text-[12px]', failed || voiceFailed ? 'text-danger' : 'text-fg-3')}>
+          {failed
+            ? (song.error ?? 'It didn’t render.')
+            : voicing
+              ? `Singing it in ${voiceName ?? 'your voice'}…`
+              : voiceFailed
+                ? `+ Voice: ${song.voiceError ?? 'it didn’t work'}`
+                : song.style || song.description || (song.kind === 'upload' ? 'Uploaded audio' : 'No style')}
         </div>
         {meta && <div className="mt-0.5 truncate text-[11px] text-fg-3">{meta}</div>}
         {song.status !== 'done' && !failed ? (
@@ -241,6 +255,24 @@ export const SongRow = memo(function SongRow({ song, onPlay, selecting, selected
                   </motion.button>
                 }
               />
+            )}
+            {failed && (song.params || song.input) && (
+              <RowAction label="Try again" onClick={() => void runSongAction('try-again', song)} className="size-9">
+                <RotateCw />
+              </RowAction>
+            )}
+            {voiceFailed && song.voiceId && (
+              <RowAction
+                label="Try the voice again"
+                onClick={() =>
+                  void invoke('music:applyVoice', song.id, { voiceId: song.voiceId })
+                    .then(() => toast.info('Trying the voice again', song.title))
+                    .catch((err) => toast.error('Couldn’t put the voice on', errorText(err)))
+                }
+                className="size-9"
+              >
+                <RotateCw />
+              </RowAction>
             )}
             {failed && (
               <RowAction label="Move to trash" onClick={() => void trashSongs([song.id])} className="size-9">

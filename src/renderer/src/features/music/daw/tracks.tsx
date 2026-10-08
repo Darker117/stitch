@@ -6,6 +6,7 @@ import { AudioLines, ChevronDown, Circle, FileAudio, FileMusic, MoreHorizontal, 
 import type { DawTrack } from '@shared/music'
 import type { ID } from '@shared/types'
 import { cn } from '@/lib/utils'
+import { invoke } from '@/lib/api'
 import { useCollection } from '@/stores/db'
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from '@/components/ui/overlay'
 import { instruments } from './fx/registry'
@@ -113,6 +114,7 @@ function NameField({ track, compact }: { track: DawTrack; compact: boolean }): R
 }
 
 function TrackMenu({ track, index }: { track: DawTrack; index: number }): React.JSX.Element {
+  const stemRun = useStemRuns((s) => s[track.id])
   const count = useDaw((s) => s.project?.tracks.length ?? 0)
   const song = track.kind === 'audio' ? songOfTrack(track) : undefined
   const hasAudio = track.kind === 'audio' && track.clips.some((c) => c.assetId)
@@ -160,18 +162,26 @@ function TrackMenu({ track, index }: { track: DawTrack; index: number }): React.
         <>
           <MenuSeparator />
           <MenuLabel>Get stems{song ? '' : ' from this audio'}</MenuLabel>
-          <MenuItem icon={<Scissors />} onSelect={() => void getStems(track.id, 2)}>
-            Vocals + instrumental
-          </MenuItem>
-          <MenuItem icon={<Scissors />} onSelect={() => void getStems(track.id, 4)}>
-            4 stems
-          </MenuItem>
-          <MenuItem icon={<Scissors />} onSelect={() => void getStems(track.id, 6)}>
-            6 stems
-          </MenuItem>
-          <MenuItem icon={<Scissors />} onSelect={() => void getStems(track.id, 'full')}>
-            Full (lead / backing vocals)
-          </MenuItem>
+          {stemRun ? (
+            <MenuItem icon={<Scissors />} danger onSelect={() => void invoke('music:cancelTool', stemRun.id).catch(() => {})}>
+              Stop splitting ({Math.round((stemRun.progress ?? 0) * 100)}%)
+            </MenuItem>
+          ) : (
+            <>
+              <MenuItem icon={<Scissors />} onSelect={() => void getStems(track.id, 2)}>
+                Vocals + instrumental
+              </MenuItem>
+              <MenuItem icon={<Scissors />} onSelect={() => void getStems(track.id, 4)}>
+                4 stems
+              </MenuItem>
+              <MenuItem icon={<Scissors />} onSelect={() => void getStems(track.id, 6)}>
+                6 stems
+              </MenuItem>
+              <MenuItem icon={<Scissors />} onSelect={() => void getStems(track.id, 'full')}>
+                Full (lead / backing vocals)
+              </MenuItem>
+            </>
+          )}
         </>
       )}
       <MenuSeparator />

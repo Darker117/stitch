@@ -547,6 +547,8 @@ const deleteCharacter: AppTool = {
     const c = findCharacter(args.character)
     if (!c) return notFound(args.character)
     await db.remove('characters', c.id)
+    const { unlinkCharacterCards } = await import('@/features/stories/engine/story-characters')
+    await unlinkCharacterCards(c.id)
     return ok({ deleted: { id: c.id, name: c.name } })
   }
 }

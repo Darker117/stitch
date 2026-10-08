@@ -6,7 +6,8 @@ import { nanoid } from 'nanoid'
 import type { DawClip, DawEffect, DawProject, DawTrack, DawVersion } from '@shared/music'
 import type { Asset, ID } from '@shared/types'
 import { db, loadCollection } from '@/stores/db'
-import { invoke } from '@/lib/api'
+import { invoke, on } from '@/lib/api'
+import { useToasts } from '@/stores/toast'
 import type { DawPanel, DawState, DawTransport, FxTarget } from './contract'
 import { fxRegistry, instruments } from './fx/registry'
 import { engine } from './engine'
@@ -87,6 +88,8 @@ export const useDaw = create<DawStore>((set, get) => {
       return
     }
     const project = migrate(doc)
+    orphaned = false
+    written.clear()
     past = []
     future = []
     lastLabel = undefined
@@ -348,9 +351,18 @@ export const useDaw = create<DawStore>((set, get) => {
     async unload() {
       const p = get().project
       if (!p) return
+      // A take being recorded lands in this project before it closes.
+      await engine.finishRecording().catch(() => {})
       engine.detach()
-      get().setView({ playhead: get().transport.time })
-      await get().flush()
+      engine.release()
+      // Only the playhead moved: it's kept without writing the whole project over (another device may have changed
+      // it, or deleted it — a patch never brings a deleted project back).
+      const playhead = get().transport.time
+      if (get().saveState === 'saved' && !orphaned) void db.patch('dawProjects', p.id, { view: { ...get().project?.view, playhead } }).catch(() => {})
+      else if (!orphaned) {
+        get().setView({ playhead })
+        await get().flush()
+      }
       past = []
       future = []
       gestureBase = null
@@ -376,9 +388,11 @@ async function flushSave(): Promise<void> {
     saveTimer = null
   }
   const p = useDaw.getState().project
-  if (!p || useDaw.getState().saveState === 'saved') return saving
+  // Deleted on another device: nothing is written back unless the user keeps it.
+  if (!p || orphaned || useDaw.getState().saveState === 'saved') return saving
   useDaw.setState({ saveState: 'saving' })
   const doc: DawProject = { ...p, updatedAt: Date.now() }
+  written.add(doc.updatedAt)
   saving = saving
     .then(() => db.put('dawProjects', doc))
     .then(() => {
@@ -391,6 +405,48 @@ async function flushSave(): Promise<void> {
 
 // Leaving the page / closing the window: write what's pending.
 if (typeof window !== 'undefined') window.addEventListener('beforeunload', () => void flushSave())
+
+/** `updatedAt` of this window's own writes (their `db:changed` echoes aren't outside changes). */
+const written = new Set<number>()
+/** The open project was deleted elsewhere: this window writes nothing until the user keeps it. */
+let orphaned = false
+
+// The open project changed on another device (a rename, its own DAW) or was deleted there.
+if (typeof window !== 'undefined')
+  on('db:changed', (e) => {
+    if (e.collection !== 'dawProjects') return
+    const p = useDaw.getState().project
+    if (!p || e.id !== p.id) return
+    if (e.op === 'delete') {
+      if (orphaned) return
+      orphaned = true
+      if (saveTimer) clearTimeout(saveTimer)
+      saveTimer = null
+      useToasts.getState().push({
+        title: 'This project was deleted',
+        body: `“${p.name}” was deleted on another device. It's still open here — keep it to save it again.`,
+        ms: 20_000,
+        action: {
+          label: 'Keep it',
+          run: () => {
+            orphaned = false
+            useDaw.setState({ saveState: 'dirty' })
+            void flushSave()
+          }
+        }
+      })
+      return
+    }
+    const doc = e.doc as DawProject | undefined
+    if (!doc || written.has(doc.updatedAt) || doc.updatedAt <= p.updatedAt) return
+    // Newer, from elsewhere: taken in when nothing here is unsaved (one undo step); else this window's edits win.
+    if (useDaw.getState().saveState === 'saved') {
+      past.push(p)
+      if (past.length > HISTORY) past.shift()
+      future = []
+      useDaw.setState({ project: migrate(doc), canUndo: true, canRedo: false })
+    }
+  })
 
 // ─── Versions ────────────────────────────────────────────────────────────────
 
