@@ -212,8 +212,12 @@ export function assetUsage(): Map<ID, AssetUse[]> {
     for (const r of p.refs ?? []) for (const id of Object.values(r.views ?? {})) add(id, { kind: 'sheet', label })
     for (const s of p.shots ?? []) for (const id of [s.keyframeAssetId, s.clipAssetId, s.guideAssetId]) add(id, { kind: 'cover', label })
   }
-  // Saved versions of a project restore their clips too.
-  for (const v of db('dawVersions').list()) dawAssets(projects.find((p) => p.id === v.projectId)?.name ?? v.snapshot.name, v.snapshot.tracks)
+  // Saved versions of a project restore their clips too — only while the project is there (a deleted project's
+  // leftover versions never keep its audio "in use").
+  for (const v of db('dawVersions').list()) {
+    const p = projects.find((x) => x.id === v.projectId)
+    if (p) dawAssets(p.name, v.snapshot.tracks)
+  }
   return out
 }
 

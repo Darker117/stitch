@@ -88,3 +88,18 @@ export async function openSongInStudio(songId: ID): Promise<ID> {
   await db.put('dawProjects', p)
   return p.id
 }
+
+/**
+ * Delete a DAW project for good: the project, its saved versions (each a full snapshot — they'd keep its recordings
+ * "in use" forever) and its Studio Agent conversation. Songs and audio in the library stay.
+ */
+export async function deleteDawProject(id: ID): Promise<void> {
+  await loadCollection('dawVersions').catch(() => {})
+  await db.remove('dawProjects', id)
+  for (const v of db.all('dawVersions').filter((x) => x.projectId === id)) await db.remove('dawVersions', v.id).catch(() => {})
+  try {
+    localStorage.removeItem(`stitch.daw.agent.${id}`)
+  } catch {
+    /* storage unavailable */
+  }
+}

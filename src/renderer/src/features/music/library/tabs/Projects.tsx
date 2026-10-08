@@ -116,7 +116,7 @@ export function ProjectsGrid({ className }: { className?: string }): React.JSX.E
                       kind: 'confirm',
                       title: `Delete “${p.name}”?`,
                       body: 'The project goes. Songs and audio in your library stay.',
-                      run: () => void db.remove('dawProjects', p.id)
+                      run: () => void import('../../daw/open').then((m) => m.deleteDawProject(p.id))
                     })
                   }
                 />

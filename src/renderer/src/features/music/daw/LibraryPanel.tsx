@@ -1,6 +1,6 @@
 // The Library side panel (right): All songs, Liked, Stems and Uploads tiles, workspaces and Studio
 // projects. Songs and stems drag onto tracks (or empty space for a new track); + adds at the playhead.
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
 import { AudioLines, ChevronLeft, ChevronRight, FileAudio, Music, Pause, Play, Plus, Search, ThumbsUp, X } from 'lucide-react'
@@ -11,6 +11,7 @@ import { ease, springSoft } from '@/lib/motion'
 import { fileUrl, thumbUrl } from '@/lib/api'
 import { db, useCollection } from '@/stores/db'
 import { SearchField } from '@/components/ui/input'
+import { playPreview, stopPreview, usePreviewKey } from '@/components/audio'
 import { useDaw } from './store'
 import { setUi } from './ui'
 import { ASSET_DRAG, colorFor, SONG_DRAG, STEM_DRAG } from './model'
@@ -19,26 +20,29 @@ import { clipLook, lighten } from './clip'
 
 type View = { kind: 'home' } | { kind: 'all' | 'liked' | 'stems' | 'uploads'; title: string } | { kind: 'space'; id: ID; title: string }
 
-// One preview player for the whole panel.
-let preview: HTMLAudioElement | null = null
+/**
+ * The panel's previews play on the app's shared preview player: the project's Play and the music player pause it (it
+ * claims playback), a reopened panel still shows what plays, and closing the panel stops it.
+ */
 function usePreview(): [string | null, (key: string, path: string | undefined) => void] {
-  const [playing, setPlaying] = useState<string | null>(null)
+  const current = usePreviewKey()
+  const playing = current?.startsWith(PREVIEW) ? current.slice(PREVIEW.length) : null
+  const mine = useRef(playing)
+  mine.current = playing
+  useEffect(
+    () => () => {
+      if (mine.current) stopPreview()
+    },
+    []
+  )
   const toggle = (key: string, path: string | undefined): void => {
     if (!path) return
-    if (playing === key) {
-      preview?.pause()
-      setPlaying(null)
-      return
-    }
-    preview?.pause()
-    preview = new Audio(fileUrl(path))
-    preview.volume = 0.8
-    preview.onended = () => setPlaying(null)
-    void preview.play().catch(() => setPlaying(null))
-    setPlaying(key)
+    if (playing === key) return stopPreview()
+    void playPreview(fileUrl(path), PREVIEW + key)
   }
   return [playing, toggle]
 }
+const PREVIEW = 'daw-library:'
 
 function Cover({ song, size = 36 }: { song?: Song; size?: number }): React.JSX.Element {
   const cover = song?.coverAssetId ? db.get('assets', song.coverAssetId) : undefined
