@@ -305,6 +305,8 @@ let remoteEngines: Record<string, boolean> | null = null
 let pollTimer: NodeJS.Timeout | null = null
 let emitTimer: NodeJS.Timeout | null = null
 let downloadChain: Promise<void> = Promise.resolve()
+/** The weights download running now (server.py --download): installs and removals stop it before touching folders. */
+let downloadProc: ChildProcess | null = null
 /** Filled by index.ts: builds the `engines` list for status events (needs connectors + voices). */
 let enginesProvider: (() => VoiceEngineStatus['engines']) | null = null
 
@@ -1053,6 +1055,14 @@ export function installEngine(id: LocalEngineId = 'qwen3'): Promise<void> {
 
 async function stopForMaintenance(): Promise<void> {
   if (inflight > 0) throw new Error('Wait for the current voice generation to finish, then try again.')
+  // A weights download would write into the folders about to change (or recreate a removed one): stop it first.
+  const dl = downloadProc
+  if (dl && dl.exitCode === null) {
+    logLine('▸ Stopping a model download first')
+    const gone = new Promise<void>((r) => dl.once('exit', () => r()))
+    killTree(dl)
+    await Promise.race([gone, sleep(8000)])
+  }
   for (const fn of maintenance) await fn()
   if (child || st.running) await stopEngine()
   await waitForChildExit()
@@ -1603,6 +1613,8 @@ async function doDownload(id: string, hfToken?: string): Promise<void> {
     return
   }
   if (!engineInstalled(model.engine)) throw new Error(`Install ${LOCAL_ENGINES[model.engine].name} first`)
+  // An install or removal is changing the engine's folders: no download until it's done.
+  if ([...opPending.keys()].some((k) => k.startsWith('install:') || k.startsWith('remove:'))) throw new Error('The voice engine is being installed or removed — download the model once that is done.')
   syncServer()
   const prevBusy = st.busy
   if (prevBusy === 'idle') st.busy = 'loading-model'
@@ -1612,11 +1624,16 @@ async function doDownload(id: string, hfToken?: string): Promise<void> {
   try {
     await new Promise<void>((resolve, reject) => {
       const proc = spawn(venvPython(), [serverDest(), '--download', id], { cwd: engineDir(), env: engineEnv({ HF_TOKEN: token }), windowsHide: true })
+      downloadProc = proc
       const reader = makeLineReader()
       proc.stdout?.on('data', reader)
       proc.stderr?.on('data', reader)
       proc.on('error', reject)
-      proc.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`Download of ${model.label} failed (exit code ${code}) — see the log`))))
+      proc.on('exit', (code) => {
+        if (downloadProc === proc) downloadProc = null
+        if (code === 0) resolve()
+        else reject(new Error(`Download of ${model.label} failed (exit code ${code}) — see the log`))
+      })
     })
     logLine(`✓ ${model.label} is ready`)
     if (st.error?.startsWith(`Download of ${model.label}`)) st.error = undefined

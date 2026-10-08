@@ -643,8 +643,22 @@ class LoadError extends Error {
 
 const progress = (label: string, p?: number): void => set({ state: 'installing', step: { label, progress: p } })
 
+/** A load's progress: once Stop was pressed (`generation` moved on) it no longer touches the status. */
+const progressFor =
+  (gen: number) =>
+  (label: string, p?: number): void => {
+    if (gen === generation) progress(label, p)
+  }
+
+/** Throws when Stop was pressed since this load began (checked after every wait, before anything starts). */
+function aliveCheck(gen: number): () => void {
+  return () => {
+    if (gen !== generation) throw new LoadError('The text engine was stopped', true)
+  }
+}
+
 /** The build for this load: a pending update first (it's validated by this load), else the one in use. */
-async function buildForLoad(): Promise<{ inst: LlamaInstall; isNext: boolean }> {
+async function buildForLoad(gen = generation): Promise<{ inst: LlamaInstall; isNext: boolean }> {
   const next = nextLlama()
   if (next) return { inst: next, isNext: true }
   let inst = installedLlama()
@@ -652,34 +666,37 @@ async function buildForLoad(): Promise<{ inst: LlamaInstall; isNext: boolean }> 
   // test): switch to it, downloading it when needed.
   if (inst) {
     const want = await wantedFlavor()
-    if (inst.flavor !== want) inst = await llamaForFlavor(want, progress)
+    if (inst.flavor !== want) inst = await llamaForFlavor(want, progressFor(gen))
   }
-  inst ??= await ensureLlama(progress)
+  inst ??= await ensureLlama(progressFor(gen))
   return { inst, isNext: false }
 }
 
 async function doLoad(want: Want): Promise<void> {
   const { entry } = want
+  const gen = generation
+  const alive = aliveCheck(gen)
   if (!existsSync(entry.path)) throw new LoadError(`${entry.path} is gone — pick another model.`, true)
   log(`[stitch] ── loading ${entry.id} (${want.ctx} tokens of context) ──`)
   set({ state: 'starting', step: { label: 'Preparing llama.cpp' }, error: undefined, tokensPerSecond: undefined, promptPerSecond: undefined, modelId: entry.id, model: entry.path, ctx: want.ctx, plan: undefined, placement: undefined, unloadAt: undefined, pending: undefined })
   try {
-    const build = await buildForLoad()
+    const build = await buildForLoad(gen)
+    alive()
     try {
-      await loadWith(build.inst, want)
+      await loadWith(build.inst, want, gen)
       if (build.isNext) {
         promoteNext(build.inst)
         log(`[stitch] llama.cpp ${build.inst.tag} works — it's now the build in use`)
       }
     } catch (err) {
       const cur = installedLlama()
-      const userStop = status.state === 'stopped' || status.state === 'missing'
+      const userStop = gen !== generation || status.state === 'stopped' || status.state === 'missing'
       if (!build.isNext || userStop || (err instanceof LoadError && err.notBuild) || !cur) throw err
       const msg = err instanceof Error ? err.message : String(err)
       failNext(msg)
       log(`[stitch] llama.cpp ${build.inst.tag} couldn't load the model (${msg}) — back to ${cur.tag}`)
       killProc()
-      await loadWith(cur, want)
+      await loadWith(cur, want, gen)
     }
   } catch (err) {
     removeKeyFile()
@@ -689,7 +706,7 @@ async function doLoad(want: Want): Promise<void> {
     stopNodes()
     loaded = null
     // Stop pressed while loading: that's not an error.
-    if (status.state !== 'stopped' && status.state !== 'missing') set({ state: 'error', step: undefined, error: message })
+    if (gen === generation && status.state !== 'stopped' && status.state !== 'missing') set({ state: 'error', step: undefined, error: message })
     throw err
   }
 }
@@ -706,12 +723,15 @@ function explain(tail: string[], entry: ModelEntry, ctx: number, tag: string): s
   return line ? line.replace(/^[\d.]+\s+[EWI]\s+/, '').replace(/^.*?(error|failed)/i, '$1') : 'llama-server stopped while loading — see the log'
 }
 
-async function loadWith(inst: LlamaInstall, want: Want): Promise<void> {
+async function loadWith(inst: LlamaInstall, want: Want, gen = generation): Promise<void> {
   const { entry, ctx } = want
+  const alive = aliveCheck(gen)
+  alive()
   set({ state: 'starting', installed: { tag: inst.tag, flavor: inst.flavor }, step: { label: 'Planning where the model goes' } })
   const caps = await buildCaps(inst)
   await ensureCalibrated(inst)
   const devices = await llamaDevices()
+  alive()
   // A flow's pin (services/flows) places this model on its devices only.
   const cfg = cfgFor(entry.path, devices)
   const pinned = pinFor(entry.path)
@@ -735,6 +755,7 @@ async function loadWith(inst: LlamaInstall, want: Want): Promise<void> {
     set({ step: { label: `Getting ${link.rec.name} ready` } })
     const prev = usedNodes.find((u) => u.node === d.node && u.gpu === d.index)
     if (!prev || prev.tag !== inst.tag) await link.call('rpc.stop', { gpu: d.index }).catch(() => {})
+    alive()
     const t = setInterval(() => {
       const svc = link.service('rpc', d.index!)
       if (svc?.state === 'installing') set({ step: { label: `${link.rec.name}: downloading llama.cpp ${inst.tag}`, progress: svc.progress } })
@@ -744,7 +765,11 @@ async function loadWith(inst: LlamaInstall, want: Want): Promise<void> {
     } finally {
       clearInterval(t)
     }
+    // Known at once, so a Stop from here on (stopNodes) stops this rpc-server too.
+    usedNodes = [...usedNodes.filter((u) => !(u.node === d.node && u.gpu === d.index)), { node: d.node!, gpu: d.index!, tag: inst.tag }]
+    alive()
     const port = await link.tunnel('rpc', d.index!)
+    alive()
     rpc.push({ key: d.key, port, node: d.node!, gpu: d.index!, label: `${link.rec.name} · ${d.label}` })
     keep.push({ node: d.node!, gpu: d.index!, tag: inst.tag })
     log(`[stitch] ${link.rec.name} GPU ${d.index} → rpc via 127.0.0.1:${port}`)
@@ -761,6 +786,7 @@ async function loadWith(inst: LlamaInstall, want: Want): Promise<void> {
   // This PC's GPUs stay visible unless the user turned them off; --device picks the ones in the plan.
   const off = new Set(cfg.off ?? [])
   const gpus = await gpuStats()
+  alive()
   const visible = gpus.map((g) => g.index).filter((i) => !off.has(`local:${i}`))
   const env: NodeJS.ProcessEnv = { ...process.env, CUDA_DEVICE_ORDER: 'PCI_BUS_ID' }
   if (cudaBuild) env.CUDA_VISIBLE_DEVICES = visible.length ? visible.join(',') : '-1'
@@ -769,6 +795,7 @@ async function loadWith(inst: LlamaInstall, want: Want): Promise<void> {
   // Name every device the way llama.cpp does, in the plan's order.
   set({ step: { label: 'Checking devices' } })
   const listed = use.devices.length || rpc.length ? await listDevices(inst, env, rpcArg) : []
+  alive()
   if (cudaBuild) calibrate(listed, visible, gpus)
   log(`[stitch] llama.cpp devices: ${listed.map((d) => `${d.name} (${d.desc})`).join('; ') || 'CPU only'}`)
   const rpcListed = listed.filter((d) => /^RPC/i.test(d.name))
@@ -796,6 +823,7 @@ async function loadWith(inst: LlamaInstall, want: Want): Promise<void> {
   }
 
   const port = await freePort(cfg.port)
+  alive()
   // RPC servers first: llama.cpp resolves --device names while parsing.
   const args = rpcArg ? ['--rpc', rpcArg] : []
   // Loopback only, and an API key: llama-server allows every browser origin, so without one any web page

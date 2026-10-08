@@ -13,7 +13,7 @@ import { localHardware } from './hardware'
 import { NodeLink } from './link'
 import { modelsForget, modelsOnline, modelsPush, registerClusterModels } from './models'
 import { registerVoiceRemote, voiceForget, voiceOnline, voicePush } from './voice-remote'
-import { closeLinkWindow, initNode, linkWindow, nodeHttp, nodeLinkStatus, nodeName, nodeServices, nodeUpgrade, openLinkWindow, revokeMain, shutdownNode, stopAllServices } from './node'
+import { closeLinkWindow, dropMains, initNode, linkWindow, nodeHttp, nodeLinkStatus, nodeName, nodeServices, nodeUpgrade, openLinkWindow, revokeMain, shutdownNode, stopAllServices } from './node'
 import { forgetNode, getNode, listNodes, saveNode } from './store'
 
 const links = new Map<string, NodeLink>()
@@ -60,7 +60,11 @@ function onNodesChanged(): void {
 
 const finder = new Finder(
   () => pcId(),
-  changed,
+  () => {
+    // A linked PC found at a new address / port: its link reconnects there instead of staying offline.
+    for (const s of finder.list()) links.get(s.id)?.seenAt(s.addresses, s.port)
+    changed()
+  },
   // Often while Settings → Computers is open or a linked PC is missing; otherwise now and then.
   () => Date.now() < interestUntil || [...links.values()].some((l) => !l.online)
 )
@@ -173,6 +177,7 @@ function applyRole(): void {
   } else {
     responder.stop()
     closeLinkWindow()
+    dropMains()
     stopAllServices()
     finder.start()
     for (const rec of listNodes()) if (!links.has(rec.id)) addLink(rec)
@@ -238,6 +243,7 @@ async function probe(address: string): Promise<FoundPc> {
   if (!j.node) throw new Error(`${j.nodeName ?? j.pcName ?? 'That PC'} isn't offering itself as a node — switch it to Node in Settings → Computers`)
   const pc: FoundPc & { at: number } = { id: j.pcId, name: j.nodeName ?? j.pcName ?? host, address: host, port, version: j.version, gpus: [], linked: links.has(j.pcId), at: Date.now() }
   probed.set(pc.id, pc)
+  links.get(pc.id)?.seenAt([host], port)
   changed()
   return pc
 }
@@ -281,8 +287,9 @@ export function registerCluster(): void {
   handle('cluster:setRole', async (r) => {
     if (r !== 'main' && r !== 'node') throw new Error('Unknown role')
     updateSettings({ cluster: { role: r } })
-    await applyRemote()
+    // The role first: leaving 'node' closes the mains' sockets, which the server's stop would otherwise wait on.
     applyRole()
+    await applyRemote()
     return status()
   })
   handle('cluster:linkWindow', (open) => {

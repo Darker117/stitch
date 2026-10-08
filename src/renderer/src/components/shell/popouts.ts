@@ -5,5 +5,5 @@ import { create } from 'zustand'
 
 export const POPOUT_GAP = 12
 
-/** `bar`: the music player bar's height while it's on screen; `tray`: the queue's. */
-export const usePopouts = create<{ tray: number; bar: number }>(() => ({ tray: 0, bar: 0 }))
+/** `bar`: the music player bar's height while it's on screen; `tray`: the queue's; `dock`: the phone's generation bar's. */
+export const usePopouts = create<{ tray: number; bar: number; dock: number }>(() => ({ tray: 0, bar: 0, dock: 0 }))

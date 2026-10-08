@@ -6,6 +6,7 @@ import { Capacitor } from '@capacitor/core'
 import type { DbChange } from '@shared/types'
 import { phoneSlots, useOffline } from '@/lib/offline'
 import { reloadLoaded } from '@/stores/db'
+import { isActive, useGen } from '@/stores/gen'
 import { link, useLink } from '@mobile/bridge/connection'
 import { emitLocal, OfflineNow, setOfflineTransport } from '@mobile/bridge/router'
 import { catalogFor, onDeviceChange, sizeText, useDevice } from '@mobile/device/store'
@@ -58,6 +59,9 @@ export function engage(cold = false): void {
   publish()
   // Calls that were waiting for the PC: the copy answers them now.
   link.failWaiting(new OfflineNow())
+  // The PC's renders go on there but can't be followed or cancelled from here: out of the queue views until it's
+  // back (the reconnect re-reads them as they are then). The phone's own renders stay.
+  useGen.setState((s) => ({ jobs: Object.fromEntries(Object.entries(s.jobs).filter(([id, j]) => id.startsWith('phone-') || !isActive(j))) }))
   // Recipe lists and pickers show the phone's own models; lists re-read from the copy.
   emitLocal('models:changed', null)
   void mirror.load().then(() => reloadLoaded().catch(() => undefined))

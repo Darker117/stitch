@@ -2,7 +2,7 @@
 // it; the wheel / a swipe scrolls it), the whole list behind "View all", or a small pill once the user minimizes it
 // (remembered). Live previews on every card. Finished cards can be let go of (× / swipe right / Clear): they leave the
 // tray only — the jobs and their renders stay (`useDismissed`, per PC).
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { AlertTriangle, ArrowDownToLine, Check, ChevronDown, ChevronUp, Copy, Layers, Minus, Monitor, X } from 'lucide-react'
 import type { IncomingTransfer } from '@shared/cluster-models'
@@ -202,12 +202,16 @@ function JobThumb({ job, name }: { job: GenJob; name: string }): React.JSX.Eleme
   )
 }
 
+/** Whether the stack is open: on touch, Cancel works (and shows) only then — a tap on the folded stack opens it. */
+const TrayOpen = createContext(false)
+
 /** One job as a pop-out card: what it is, what it's doing, its progress. */
 function JobCard({ job, onDismiss }: { job: GenJob; onDismiss?: () => void }): React.JSX.Element {
   const recipe = useGen((s) => s.recipes.find((r) => r.id === job.recipeId))
   const cancel = useGen((s) => s.cancel)
   const name = job.label ?? recipe?.name ?? 'Generation'
   const active = isActive(job)
+  const trayOpen = useContext(TrayOpen)
   const pct = job.progress && job.progress.max ? job.progress.value / job.progress.max : undefined
   const caption = active
     ? `${jobStatusText(job)}${job.status === 'running' && pct !== undefined ? ` · ${Math.round(pct * 100)}%` : ''}`
@@ -224,7 +228,7 @@ function JobCard({ job, onDismiss }: { job: GenJob; onDismiss?: () => void }): R
       right={
         active ? (
           <span className="group/x relative grid size-7 shrink-0 place-items-center">
-            <ProgressRing value={job.status === 'running' ? pct : undefined} size={22} className="transition-opacity group-hover/x:opacity-0" />
+            <ProgressRing value={job.status === 'running' ? pct : undefined} size={22} className={cn('transition-opacity group-hover/x:opacity-0', trayOpen && '[@media(hover:none)]:opacity-0')} />
             <button
               aria-label="Cancel"
               title="Cancel"
@@ -232,7 +236,7 @@ function JobCard({ job, onDismiss }: { job: GenJob; onDismiss?: () => void }): R
                 e.stopPropagation()
                 void cancel(job.id)
               }}
-              className="clay-ghost absolute inset-0 grid place-items-center rounded-full text-fg-3 opacity-0 transition-opacity group-hover/x:opacity-100 hover:text-fg"
+              className={cn('clay-ghost absolute inset-0 grid place-items-center rounded-full text-fg-3 opacity-0 transition-opacity group-hover/x:opacity-100 hover:text-fg', trayOpen ? '[@media(hover:none)]:opacity-100' : '[@media(hover:none)]:pointer-events-none')}
             >
               <X className="size-3.5" />
             </button>
@@ -315,9 +319,13 @@ export function JobTray(): React.JSX.Element | null {
   const [hover, setHover] = useState(false)
   const [peek, setPeek] = useState(false)
   const [lightbox, setLightbox] = useState<string | null>(null)
-  const list = useMemo(() => Object.values(jobs).sort((a, b) => b.createdAt - a.createdAt).slice(0, 30), [jobs])
-  const active = list.filter(isActive)
-  const recent = list.filter((j) => !isActive(j) && Date.now() - (j.finishedAt ?? j.createdAt) < 10 * 60_000 && !dismissed[j.id])
+  // Every job still going counts (the queue runs oldest first, so the one rendering is the oldest); only what
+  // finished is capped.
+  const { active, done } = useMemo(() => {
+    const all = Object.values(jobs).sort((a, b) => b.createdAt - a.createdAt)
+    return { active: all.filter(isActive), done: all.filter((j) => !isActive(j)).slice(0, 30) }
+  }, [jobs])
+  const recent = done.filter((j) => Date.now() - (j.finishedAt ?? j.createdAt) < 10 * 60_000 && !dismissed[j.id])
   const inKey = (t: IncomingTransfer): string => `in:${t.id}:${t.finishedAt ?? t.startedAt}`
   const clearAll = (): void => dismiss([...recent.map((j) => j.id), ...inRecent.map(inKey)])
   const running = active.find((j) => j.status === 'running')
@@ -396,6 +404,7 @@ export function JobTray(): React.JSX.Element | null {
         <AnimatePresence mode="popLayout" initial={false}>
           {mode === 'cards' ? (
             <motion.div key="cards" initial={{ opacity: 0, y: 12, scale: 0.96 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 10, scale: 0.96 }} transition={spring}>
+              <TrayOpen.Provider value={open}>
               <CardStack
                 label="Generations"
                 cards={cards}
@@ -418,6 +427,7 @@ export function JobTray(): React.JSX.Element | null {
                   </>
                 }
               />
+              </TrayOpen.Provider>
             </motion.div>
           ) : mode === 'min' ? (
             <motion.button

@@ -127,7 +127,24 @@ function llamaHolder(): GpuHolder | null {
 }
 
 /** Dedicated GPU memory per process, from Windows' GPU counters (WMI class names aren't localized). */
-async function otherPrograms(): Promise<GpuMemory['others']> {
+// Other programs' VRAM comes from a PowerShell WMI query (slow, a process each time): shared by callers at once and
+// reused for 20 s, so a panel left open, app_state and the subagent planner don't each start one.
+let othersCache: { at: number; list: GpuMemory['others'] } | null = null
+let othersRun: Promise<GpuMemory['others']> | null = null
+function otherPrograms(): Promise<GpuMemory['others']> {
+  if (othersCache && Date.now() - othersCache.at < 20_000) return Promise.resolve(othersCache.list)
+  othersRun ??= queryOtherPrograms()
+    .then((list) => {
+      othersCache = { at: Date.now(), list }
+      return list
+    })
+    .finally(() => {
+      othersRun = null
+    })
+  return othersRun
+}
+
+async function queryOtherPrograms(): Promise<GpuMemory['others']> {
   if (process.platform !== 'win32') return []
   const script = [
     "$r = Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory -ErrorAction Stop",

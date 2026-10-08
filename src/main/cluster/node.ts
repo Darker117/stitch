@@ -335,6 +335,8 @@ function onControl(ws: WebSocket, main: StoredMain, ip: string): void {
     const id = msg.id
     void (async () => {
       try {
+        // Switched back to Main: no more work for linked PCs (dropMains closes them too).
+        if (getSettings().cluster?.role !== 'node') throw new Error(`${nodeName()} is no longer lending its GPUs`)
         if (!op) throw new Error(`Unknown request ${msg.op}`)
         const v = await op(main, msg.a && typeof msg.a === 'object' ? msg.a : {})
         send(conn, { t: 'res', id, ok: true, v: v ?? null })
@@ -530,6 +532,15 @@ export function initNode(onChange: () => void): void {
 
 export function nodeLinkStatus(): { mains: ReturnType<typeof listMains>; online: Set<string> } {
   return { mains: listMains(), online: onlineMainIds() }
+}
+
+/**
+ * This PC stopped being a node: every linked main's control socket and tunnel closes (not as "unlinked" — the
+ * link stays, so the mains show it offline and reconnect if it becomes a node again).
+ */
+export function dropMains(): void {
+  for (const c of conns) c.ws.close(4001, 'No longer a node')
+  for (const ws of wss?.clients ?? []) ws.terminate()
 }
 
 export function shutdownNode(): void {

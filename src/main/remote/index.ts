@@ -103,6 +103,8 @@ async function apply(): Promise<void> {
     } catch (err) {
       console.error('[remote] could not start:', err instanceof Error ? err.message : err)
     }
+    // Up only because this PC is a node: phones already connected are switched off with the rest.
+    if (!s.enabled && server.running) server.closePhones(4003, 'Phones are switched off on this PC')
   } else if (server.running) await server.stop()
   // The beacon and direct Wi-Fi follow it too.
   const phones = s.enabled && server.running
