@@ -8,7 +8,7 @@
 <p align="center"><b>Your own AI studio and storyteller, running on your PC.</b></p>
 
 <p align="center">
-  <a href="https://github.com/Darker117/stitch-releases/releases/latest"><b>⬇ Download for Windows</b></a> · <a href="https://github.com/Darker117/stitch-releases/releases/latest"><b>Android app</b></a>
+  <a href="https://github.com/Darker117/stitch-releases/releases/latest"><b>⬇ Download for Windows</b></a> · <a href="https://github.com/Darker117/stitch-releases/releases/latest"><b>Android app</b></a> · <a href="https://github.com/Darker117/stitch-releases/releases/latest"><b>iPhone app</b></a>
 </p>
 
 <p align="center">
@@ -39,14 +39,25 @@ You'll need Windows 10 or 11 and an NVIDIA graphics card.
 
 ## Stitch on your phone
 
-The Android app is a remote for Stitch on your PC: chats, stories, characters and generations all run on your graphics card and stay in your library. The phone just drives it, with the same look and every feature.
+The Stitch app for Android and iPhone is a remote for Stitch on your PC. Chats, stories, characters and generations all run on your graphics card and stay in your library. The phone just drives it, with the same look and every feature. Tablets and iPads get the PC's layout.
 
-- **Install:** download `Stitch-Android-<version>.apk` from the [**Releases**](https://github.com/Darker117/stitch-releases/releases/latest) page on your phone and open it (allow installing from your browser when Android asks).
+**Android**
+
+- **Install:** on your phone, download `Stitch-Android-<version>.apk` from the [**Releases**](https://github.com/Darker117/stitch-releases/releases/latest) page and open it. Allow installing from your browser when Android asks.
+
+**iPhone and iPad** (iOS 16 or newer)
+
+- **Install:** on your PC, download `Stitch-iOS-<version>.ipa` from the [**Releases**](https://github.com/Darker117/stitch-releases/releases/latest) page. Install it with [Sideloadly](https://sideloadly.io) (free), signing in with your own Apple ID.
+- **First launch:** on the iPhone, trust your Apple ID under **Settings → General → VPN & Device Management**. Then turn on **Settings → Privacy & Security → Developer Mode** when iOS asks.
+- **Keep it going:** with a free Apple ID, iOS asks you to reinstall the app every 7 days. Installing over the old app keeps your data. The app tells you when a new version is out.
+
+**Both**
+
 - **Pair once:** in Stitch on the PC, open **Settings → Phone → Pair a phone** and scan the QR code.
-- **Use it anywhere:** at home it talks to your PC over Wi-Fi. Turn on **Access from anywhere** to keep going on mobile data, or connect straight to your PC's own Wi-Fi when there's no internet.
-- **Make things on the phone too:** text, images and voice can also run on the phone itself, so your stories keep working away from your PC and sync back when it's reachable again.
+- **Use it anywhere:** at home it talks to your PC over Wi-Fi. Turn on **Access from anywhere** to keep going on mobile data. When there's no internet, connect straight to your PC's own Wi-Fi. On iPhone you join that network yourself: the app copies its password and shows you the steps.
+- **Make things on the phone too:** text, images and voice can also run on the phone itself. Your stories keep working away from your PC and sync back when it's reachable again.
 
-The app's source lives in [`mobile/`](mobile).
+The app's source lives in [`mobile/`](mobile). The iPhone build is on the [`ios-app`](https://github.com/Darker117/stitch/tree/ios-app) branch until it's merged.
 
 ## A look inside
 
