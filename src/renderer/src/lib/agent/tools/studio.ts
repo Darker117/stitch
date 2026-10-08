@@ -2,7 +2,7 @@
 // history when that timeline is open (`editor.commit`, so the open editor never saves over them), else straight
 // into the timeline document. Export renders an MP4 into the library with ffmpeg (`editor:export`).
 import { nanoid } from 'nanoid'
-import { Clapperboard, Film, FolderKanban, Scissors } from 'lucide-react'
+import { Clapperboard, Film, FolderKanban, Scissors, StepForward } from 'lucide-react'
 import type { ExportProgress } from '@shared/ipc'
 import type { Asset, ID, Project, Timeline, TimelineClip, TimelineTrack } from '@shared/types'
 import { invoke, on } from '@/lib/api'
@@ -108,7 +108,7 @@ function describe(tl: Timeline, full: boolean): Record<string, unknown> {
           tracks: tl.tracks.map((t) => `${t.name} [${t.id}] ${t.kind}${t.muted ? ' muted' : ''}${t.hidden ? ' hidden' : ''}${t.locked ? ' locked' : ''}`),
           clips: clips.slice(0, 120).map((c) => clipLine(tl, c)),
           ...(clips.length > 120 ? { more_clips: clips.length - 120 } : {}),
-          ...(tl.pending?.length ? { extending: tl.pending.length } : {})
+          ...(tl.pending?.length ? { extending: tl.pending.map((p) => ({ id: p.id, after_clip: p.afterClipId, job: p.jobId, seconds: r1(p.duration) })) } : {})
         }
       : { clips: tl.clips.length })
   }
@@ -526,6 +526,101 @@ export const tools: AppTool[] = [
       const { deleteTimeline } = await import('@/features/studio/director/autopilot')
       const production = await deleteTimeline(tl.id)
       return ok({ deleted: tl.name, ...(production ? { production_deleted: production } : {}) })
+    }
+  },
+  {
+    spec: {
+      name: 'extend_clip',
+      group: 'studio',
+      generative: true,
+      description:
+        'Extend a video clip on a timeline, like the editor’s Extend: a new clip that carries on from its last frame (or from an earlier moment — the clip is then cut there) and lands right after it on its track (later clips move along), its repeated first frame trimmed. Optional: what happens next (prompt), how long (2–15 s), characters in it (their sheets and voices), lines they say, music under it. The timeline opens in the Studio. action retry / dismiss = a failed or unwanted extension (`pending` id from get_timeline’s `extending`).',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['extend', 'retry', 'dismiss'], description: 'Default extend.' },
+          timeline: { type: 'string', description: 'Timeline id or name (default: the one open in the editor).' },
+          clip: { type: 'string', description: 'The clip id (get_timeline lists them). Default: the selected video clip, else the last video clip.' },
+          from: { type: ['number', 'string'], description: '"last" (default) = carry on from the clip’s last frame; a number = the second of the clip’s source to carry on from (the clip is cut there).' },
+          prompt: { type: 'string', description: 'What happens next. Default: carries on from the clip’s own prompt.' },
+          duration: { type: 'number', description: 'Seconds, 2–15 (default the clip’s own setting).' },
+          characters: { type: 'array', items: { type: 'string' }, description: 'Characters in it (names or ids): their sheets as references.' },
+          lines: { type: 'array', items: { type: 'object', properties: { speaker: { type: 'string' }, text: { type: 'string' } } }, description: 'Lines spoken in the clip, each in its speaker’s voice.' },
+          music: { type: 'string', description: 'An audio asset id to play under it.' },
+          engine: { type: 'string', enum: ['auto', 'fast', 'reference'], description: 'auto (default), fast = FastH3 from the frame, reference = H3 Reference.' },
+          pending: { type: 'string', description: 'retry / dismiss: the extension’s id.' }
+        }
+      }
+    },
+    ui: { running: 'Extending a clip', done: 'Extended a clip', icon: StepForward, detail: 'prompt' },
+    async run(args) {
+      const tl0 = await findTimeline(args.timeline)
+      if (!tl0) return fail(str(args.timeline) ? `No timeline "${str(args.timeline)}".` : 'No timeline is open — say which one (list_timelines).')
+      // Extend works on the editor's working copy: open the timeline there first.
+      if (useEditor.getState().tl?.id !== tl0.id) {
+        navigateApp(`/studio/${tl0.id}`)
+        for (let i = 0; i < 40 && useEditor.getState().tl?.id !== tl0.id; i++) await new Promise((r) => setTimeout(r, 100))
+        if (useEditor.getState().tl?.id !== tl0.id) return fail('The timeline didn’t open in the Studio — open it, then try again.')
+      }
+      const tl = useEditor.getState().tl!
+      const ext = await import('@/features/studio/extend')
+      const action = str(args.action) || 'extend'
+      if (action === 'retry' || action === 'dismiss') {
+        const p = (tl.pending ?? []).find((x) => x.id === str(args.pending).trim()) ?? (tl.pending?.length === 1 ? tl.pending[0] : undefined)
+        if (!p) return fail(tl.pending?.length ? 'Say which extension (`pending`: an id from get_timeline’s extending).' : 'Nothing is being extended on this timeline.')
+        if (action === 'dismiss') {
+          ext.dismissExtend(p)
+          return ok({ dismissed: p.id })
+        }
+        await ext.retryExtend(p)
+        const again = useEditor.getState().tl?.pending?.find((x) => x.id === p.id)
+        return { text: JSON.stringify({ ok: true, retrying: p.id }), jobIds: again ? [again.jobId] : undefined }
+      }
+      // The clip: as named, else the one selected, else the last video clip.
+      const isVideo = (c: TimelineClip): boolean => !!c.assetId && db.get('assets', c.assetId)?.kind === 'video'
+      const selected = useEditor.getState().selection.map((id) => tl.clips.find((c) => c.id === id)).filter((c): c is TimelineClip => !!c && isVideo(c))
+      const clip = str(args.clip).trim() ? clipOf(tl, args.clip) : selected.length === 1 ? selected[0] : [...tl.clips].filter(isVideo).sort((a, b) => clipEnd(b) - clipEnd(a))[0]
+      if (!clip) return fail(str(args.clip) ? `No clip ${str(args.clip)} on ${tl.name}.` : `${tl.name} has no video clip to extend.`)
+      if (!isVideo(clip)) return fail('Only video clips can be extended.')
+      const source = db.get('assets', clip.assetId!)!
+      const { useGen } = await import('@/stores/gen')
+      const base = ext.defaultSettings(source, useGen.getState().recipes)
+      const chars = findCharacters(args.characters)
+      const people = Array.isArray(args.lines) ? args.lines : []
+      const lines = people
+        .map((l) => (l && typeof l === 'object' ? (l as Record<string, unknown>) : {}))
+        .filter((l) => str(l.text).trim())
+        .map((l) => ({ id: nanoid(6), characterId: findCharacters([l.speaker])[0]?.id, speaker: str(l.speaker).trim(), text: str(l.text).trim() }))
+      // Every line is spoken in its speaker's own voice: a saved character with one.
+      const unvoiced = lines.filter((l) => !l.characterId || !ext.hasVoice(db.get('characters', l.characterId) ?? undefined))
+      if (unvoiced.length)
+        return fail(
+          `Each line needs a saved character with a voice: ${unvoiced.map((l) => (l.characterId ? `${db.get('characters', l.characterId)?.name} has no voice yet` : `“${l.speaker || '?'}” isn’t a saved character`)).join('; ')}.`
+        )
+      const music = str(args.music).trim()
+      if (music && db.get('assets', music)?.kind !== 'audio') return fail(`No audio asset ${music}.`)
+      const settings = {
+        ...base,
+        ...(str(args.prompt).trim() ? { prompt: str(args.prompt).trim() } : {}),
+        ...(typeof args.duration === 'number' ? { duration: ext.clampSeconds(args.duration) } : {}),
+        // Speakers are in it too.
+        characterIds: [...new Set([...base.characterIds, ...chars.map((c) => c.id), ...lines.map((l) => l.characterId).filter((id): id is ID => !!id)])],
+        ...(lines.length ? { lines: lines.map(({ id, characterId, text }) => ({ id, characterId, text })) } : {}),
+        ...(music ? { music } : {}),
+        ...(['auto', 'fast', 'reference'].includes(str(args.engine)) ? { engine: str(args.engine) as typeof base.engine } : {})
+      }
+      const from = typeof args.from === 'number' ? args.from : /^\d+(\.\d+)?$/.test(str(args.from).trim()) ? Number(str(args.from)) : 'last'
+      const { job, pending } = await ext.submitExtend({ target: { assetId: source.id, clipId: clip.id }, settings, from })
+      return {
+        text: JSON.stringify({
+          ok: true,
+          extending: clip.id,
+          pending: pending.id,
+          seconds: settings.duration,
+          note: 'It lands right after the clip on the timeline when it’s rendered (later clips move along).'
+        }),
+        jobIds: [job.id]
+      }
     }
   },
   {

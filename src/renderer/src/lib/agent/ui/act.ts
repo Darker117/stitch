@@ -149,6 +149,9 @@ const clicks = (a: UiActionName): boolean => ['click', 'double_click', 'right_cl
 
 /** Why a step must not run as asked (or `null`). */
 export function guardStep(step: UiStep, t: Target, g: Guard): StepResult | null {
+  // Enter / Space on a control that isn't a text field presses it, like a click (Radix menu items run on Enter).
+  const activates = step.action === 'press' && /^(enter|return|space| )$/i.test(step.key ?? '') && !isEditable(t.el)
+  const click = clicks(step.action) || activates
   const where = `${t.role} "${t.label}"${t.layer ? ` in ${t.layer}` : t.section ? ` (${t.section})` : ''}`
   const zone = t.el.closest('[data-agent-block]')?.getAttribute('data-agent-block')
   if (zone === 'approval') return refuse('That control answers a request the user decides on themselves (an approval or permission prompt). Ask them to choose.')
@@ -160,7 +163,7 @@ export function guardStep(step: UiStep, t: Target, g: Guard): StepResult | null 
     if (isSecretField(t.el)) return refuse('That field holds a password, key or token. Agents never type into those — the user enters it themselves.')
     if (CREDENTIALS.test(`${t.layer ?? ''} ${t.section ?? ''}`)) return refuse('That field is part of a sign-in / credentials form. The user fills it in themselves.')
   }
-  if (clicks(step.action) && t.role !== 'textbox') {
+  if (click && t.role !== 'textbox') {
     if (CREDENTIALS.test(t.label) && !SAFE_CLOSE.test(t.label)) return refuse(`"${t.label}" starts signing in, pairing or handling credentials — the user does that themselves.`)
     // The user's own safety switch: agents never flip it here (chat { action: 'ask_first' } can only switch it on).
     if (ASK_FIRST.test(t.label)) return refuse('“Ask before generating” is the user’s switch. To turn it on for a chat use chat { action: "ask_first" }; only the user turns it off.')
@@ -170,7 +173,7 @@ export function guardStep(step: UiStep, t: Target, g: Guard): StepResult | null 
     if (/(ctrl|cmd|meta)\+(q|w)$|alt\+f4/.test(k)) return refuse('That key would close Stitch or its window.')
     if (/^(delete|del|backspace)$/.test(k) && !isEditable(document.activeElement) && !isEditable(t.el) && !(g.confirm || autoApproves(g.mode, 'unsafe'))) return ask(`Pressing ${step.key} here`, 'deletes what’s selected', 'confirm')
   }
-  if (clicks(step.action) && !g.confirm) {
+  if (click && !g.confirm) {
     // The chat's approval mode lets some through ("Approve for me": routine; "Full access": all).
     const yes = (risk: ActionRisk): boolean => autoApproves(g.mode, risk)
     const danger = DESTRUCTIVE.test(t.label) || /\b(clay-danger|text-danger)\b/.test(typeof t.el.className === 'string' ? t.el.className : '')
@@ -178,7 +181,7 @@ export function guardStep(step: UiStep, t: Target, g: Guard): StepResult | null 
     if (PUBLISH.test(t.label) && !yes('unsafe')) return ask(`Clicking ${where}`, 'uploads, publishes or shares something outside Stitch', 'confirm')
     if (isExternalLink(t.el) && !yes('caution')) return ask(`Clicking ${where}`, 'opens a web page in the user’s browser', 'confirm')
   }
-  if (g.askFirst && !g.approved && clicks(step.action) && RENDER.test(t.label) && !SAFE_CLOSE.test(t.label)) return ask(`Clicking ${where}`, 'may start a render, and this chat asks before generating', 'approved')
+  if (g.askFirst && !g.approved && click && RENDER.test(t.label) && !SAFE_CLOSE.test(t.label)) return ask(`Clicking ${where}`, 'may start a render, and this chat asks before generating', 'approved')
   return null
 }
 
@@ -437,13 +440,20 @@ function openList(): HTMLElement | undefined {
   return lists[lists.length - 1]
 }
 
-async function chooseOption(t: Target, value: string): Promise<StepResult> {
+/**
+ * Pick an option of a select / menu. The option itself goes through the click guards (`guard`): choosing "Delete" in a
+ * menu asks first just like clicking it would.
+ */
+async function chooseOption(t: Target, value: string, step: UiStep, guard?: Guard): Promise<StepResult> {
   const el = t.el
+  const checked = (opt: Target): StepResult | null => (guard ? guardStep({ ...step, action: 'click' }, opt, guard) : null)
   if (el instanceof HTMLSelectElement) {
     const opts = [...el.options]
     const want = norm(value)
     const hit = opts.find((o) => norm(o.text) === want || o.value === value) ?? opts.find((o) => norm(o.text).includes(want))
     if (!hit) return { ok: false, error: `No option "${value}". Options: ${opts.map((o) => o.text.trim()).join(' | ')}` }
+    const blocked = checked({ ...t, label: hit.text.trim() })
+    if (blocked) return blocked
     setNative(el, hit.value)
     return { ok: true, did: `Chose "${hit.text.trim()}" in ${t.role} "${t.label}"` }
   }
@@ -462,6 +472,11 @@ async function chooseOption(t: Target, value: string): Promise<StepResult> {
     return { ok: false, error: `No option "${value}". Options: ${options.map((o) => (o.innerText || '').replace(/\s+/g, ' ').trim()).slice(0, 30).join(' | ')}` }
   }
   if (hit.getAttribute('aria-disabled') === 'true' || hit.hasAttribute('data-disabled')) return { ok: false, error: `"${value}" can’t be chosen right now (disabled).` }
+  const blocked = checked({ el: hit, role: roleOf(hit) ?? 'menuitem', label: (hit.innerText || hit.textContent || value).replace(/\s+/g, ' ').trim(), layer: t.layer, section: t.section })
+  if (blocked) {
+    pressKey(list, parseKey('Escape')!)
+    return blocked
+  }
   await clickEl(hit)
   await sleep(80)
   // Radix select items take the keyboard too, if the pointer path didn't close the list.
@@ -508,8 +523,8 @@ async function dragTo(src: HTMLElement, dst: HTMLElement): Promise<void> {
   fire('mouseup', end, b.x, b.y)
 }
 
-/** Run one step on its target (guards already passed). */
-export async function runStep(step: UiStep, t: Target, scan: UiScan): Promise<StepResult> {
+/** Run one step on its target (its own guards already passed; `guard` checks the options it picks). */
+export async function runStep(step: UiStep, t: Target, scan: UiScan, guard?: Guard): Promise<StepResult> {
   const el = t.el
   const name = `${t.role} "${t.label}"`
   const disabled = (el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true' || (el.hasAttribute('data-disabled') && t.role !== 'item')
@@ -554,7 +569,7 @@ export async function runStep(step: UiStep, t: Target, scan: UiScan): Promise<St
         await clickEl(el)
         return { ok: true, did: `Chose ${name}` }
       }
-      return chooseOption(t, value)
+      return chooseOption(t, value, step, guard)
     }
     case 'check':
     case 'uncheck':
@@ -576,7 +591,7 @@ export async function runStep(step: UiStep, t: Target, scan: UiScan): Promise<St
         if (step.submit) pressKey(el, parseKey('Enter')!)
         return { ok: true, did: `Set ${name}` }
       }
-      if (t.role === 'select' || t.role === 'option') return chooseOption(t, String(step.value ?? ''))
+      if (t.role === 'select' || t.role === 'option') return chooseOption(t, String(step.value ?? ''), step, guard)
       if (t.role === 'switch' || t.role === 'checkbox') {
         const want = step.value === true || step.value === 'true' || step.value === 'on' || step.value === 1
         if (checkedState(el) !== want) await clickEl(el)

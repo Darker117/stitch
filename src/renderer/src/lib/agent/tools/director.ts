@@ -711,6 +711,13 @@ const referenceTool: AppTool = {
       required: ['action']
     }
   },
+  // check / list / remove don't paint; add paints what's missing unless paint: false.
+  generativeCall: (a) => {
+    const action = String(a.action ?? '').toLowerCase().trim().replace(/[\s_-]+/g, ' ')
+    if (/^(check|find|lookup|exists|search|list|show|get|remove|delete)$/.test(action)) return false
+    if (!action && !String(a.name ?? '').trim() && !(Array.isArray(a.sheets) && a.sheets.length)) return false
+    return !(a.paint === false && /^(add|create|new|make|)$/.test(action))
+  },
   ui: { running: 'Making reference sheets', done: 'Made reference sheets', icon: Layers, detail: 'name' },
   run: async (input, ctx) => {
     try {
@@ -1222,6 +1229,8 @@ const finishTool: AppTool = {
       }
     }
   },
+  // status and stop don't render.
+  generativeCall: (a) => !/^(status|check|progress|get|stop|cancel|pause|halt)$/.test(String(a.action ?? '').toLowerCase().trim().replace(/[\s_-]+/g, ' ')),
   ui: { running: 'Starting the production run', done: 'Started the production run', icon: Clapperboard, detail: 'title' },
   run: async (input, ctx) => {
     try {

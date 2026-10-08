@@ -413,6 +413,8 @@ const songAction: AppTool = {
       required: ['song_id', 'action']
     }
   },
+  // The quick ffmpeg edits, MIDI and opening it in the Studio aren't renders.
+  generativeCall: (a) => !(QUICK[a.action as Action] || a.action === 'get-midi' || a.action === 'open-in-studio'),
   ui: { running: 'Working on a song', done: 'Worked on a song', icon: Wand, detail: 'action' },
   async run(args, ctx) {
     await need('songs', 'musicSpaces', 'musicVoices', 'playlists', 'assets')

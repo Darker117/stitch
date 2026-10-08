@@ -122,8 +122,9 @@ export const tools: AppTool[] = [
       if (!b) return fail(ref ? `No batch "${ref}" here.` : 'No subagents in this chat yet.')
       if (action === 'status') return ok(batchSummary(b, !!ctx.voice))
       if (action === 'cancel') {
-        const name = str(args.subagent).toLowerCase().trim()
-        const run = name ? b.runs.find((r) => r.id === name || r.name.toLowerCase() === name) ?? b.runs.find((r) => r.name.toLowerCase().includes(name)) : undefined
+        const raw = str(args.subagent).trim()
+        const name = raw.toLowerCase()
+        const run = name ? b.runs.find((r) => r.id === raw || r.name.toLowerCase() === name) ?? b.runs.find((r) => r.name.toLowerCase().includes(name)) : undefined
         if (name && !run) return fail(`No subagent "${str(args.subagent)}" in that batch.`)
         return ok({ cancelled: cancelSubagents(b.id, run?.id) })
       }

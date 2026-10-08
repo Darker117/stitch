@@ -160,7 +160,7 @@ export const tools: AppTool[] = [
           stop = blocked
           break
         }
-        const r = await runStep(step, target, scan)
+        const r = await runStep(step, target, scan, guard)
         if (!r.ok) {
           stop = r
           break

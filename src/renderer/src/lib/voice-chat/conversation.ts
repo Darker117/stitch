@@ -144,9 +144,21 @@ function send(msg: Record<string, unknown>): void {
   if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg))
 }
 
+/**
+ * The call's chat: the conversation is the call's own copy (messages and usage — its replies write faster than the
+ * store echoes them back), every other field is the chat as it is now, so a model, "Ask before generating" or approval
+ * mode changed in the chat's header mid-call counts and the call's next write never puts the old one back.
+ */
+function callDoc(): Chat | null {
+  if (!doc) return null
+  const now = db.get('chats', doc.id)
+  return now ? { ...now, messages: doc.messages, ...(doc.usage ? { usage: doc.usage } : {}) } : doc
+}
+
 function saveChat(fn: (c: Chat) => Chat): void {
-  if (!doc) return
-  doc = { ...fn(doc), updatedAt: Date.now() }
+  const base = callDoc()
+  if (!base) return
+  doc = { ...fn(base), updatedAt: Date.now() }
   void db.put('chats', doc)
 }
 
@@ -459,9 +471,10 @@ function spokenPart(text: string): string {
 }
 
 async function respond(): Promise<void> {
-  const c = doc
+  const c = callDoc()
   if (!c) return
-  const llm = llmChoice ?? c.llm ?? defaultLlm()
+  // The chat's model now (picked mid-call counts), else the one the call started with.
+  const llm = c.llm ?? llmChoice ?? defaultLlm()
   if (!llm) {
     set({ phase: 'error', error: 'No text model is set up — add one in Connectors.' })
     return
@@ -484,7 +497,7 @@ async function respond(): Promise<void> {
     {
       voice: true,
       llm,
-      doc: { get: () => doc ?? undefined, save: saveChat },
+      doc: { get: () => callDoc() ?? undefined, save: saveChat },
       onText: (full, step) => {
         if (r.canceled) return
         stepOf(step.index)
@@ -620,6 +633,9 @@ async function harnessFor(chat: Chat): Promise<HarnessId | null> {
   return status?.harnesses.some((h) => h.id === engine && h.available) ? engine : null
 }
 
+/** Bumped by every start and stop: a start still connecting when the call is ended (or another starts) gives up. */
+let callGen = 0
+
 export const useVoiceChat = create<State>(() => ({
   phase: 'off',
   muted: false,
@@ -627,7 +643,11 @@ export const useVoiceChat = create<State>(() => ({
   said: '',
   async start(chatId, opts = {}) {
     if (get().phase !== 'off') get().stop()
+    const gen = ++callGen
+    // Ended while connecting: what this start opened is closed and it goes no further.
+    const stale = (): boolean => gen !== callGen
     const chat = db.get('chats', chatId) ?? ((await invoke('db:get', 'chats', chatId)) as Chat | null)
+    if (stale()) return
     if (!chat) {
       set({ phase: 'error', chatId, error: 'This chat no longer exists.' })
       return
@@ -635,20 +655,34 @@ export const useVoiceChat = create<State>(() => ({
     doc = chat
     set({ phase: 'connecting', chatId, error: undefined, heard: '', said: '', latency: undefined })
     llmChoice = opts.llm
-    harness = await harnessFor(chat)
+    const engine = await harnessFor(chat)
+    if (stale()) return
+    harness = engine
     offLive = harness ? on('agents:live', onLive) : null
     debug('agent engine', harness ?? 'stitch')
     try {
       const session = await invoke('voice:chatStart', opts.voice)
+      if (stale()) return
       set({ voice: session.voice })
       pushed = 0
       // The worklet reports progress per ~100 ms slice and when it runs dry: both move the caption on.
-      player = await openPlayer({ onHeard: progress, onIdle: progress }, audioOutput())
+      const out = await openPlayer({ onHeard: progress, onIdle: progress }, audioOutput())
+      if (stale()) {
+        out.close()
+        return
+      }
+      player = out
       await new Promise<void>((resolve, reject) => {
         const sock = new WebSocket(session.url)
         sock.binaryType = 'arraybuffer'
         ws = sock
         sock.onopen = () => {
+          // Ended while it opened: it never asks the server to start listening.
+          if (stale()) {
+            sock.close()
+            reject(new Error('ended'))
+            return
+          }
           if (session.hello) sock.send(JSON.stringify(session.hello))
           sock.send(JSON.stringify({ type: 'start', tts: session.tts }))
           resolve()
@@ -662,7 +696,13 @@ export const useVoiceChat = create<State>(() => ({
           else onAudio(e.data as ArrayBuffer)
         }
       })
-      mic = await openMic(sendMic, audioInput())
+      if (stale()) return
+      const input = await openMic(sendMic, audioInput())
+      if (stale()) {
+        input.close()
+        return
+      }
+      mic = input
       if (get().muted) mic.setMuted(true)
       // Picking another microphone or speaker mid-call switches it without hanging up.
       const offIn = onAudioInput((id) => void switchMic(id))
@@ -672,11 +712,14 @@ export const useVoiceChat = create<State>(() => ({
         offOut()
       }
     } catch (err) {
+      // A start that was ended (or replaced by a newer call) must not tear that one down.
+      if (stale()) return
       get().stop()
       set({ phase: 'error', chatId, error: errorText(err) })
     }
   },
   stop() {
+    callGen++
     cutReply(true)
     offLive?.()
     offLive = null

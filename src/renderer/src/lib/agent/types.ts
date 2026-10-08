@@ -29,6 +29,11 @@ export interface AppToolContext {
 
 export interface AppTool {
   spec: AppToolSpec
+  /**
+   * For a `generative` tool with actions that don't render (status, stop, list, check…): whether this call does — only
+   * those ask first in chats that ask before generating. Unset = every call does.
+   */
+  generativeCall?: (args: Record<string, unknown>) => boolean
   /** How the chat's tool card names the call: while running ("Composing a song") and once done ("Composed a song"). */
   ui: { running: string; done: string; icon: LucideIcon; /** The argument the card shows under the label. */ detail?: string }
   run: (args: Record<string, unknown>, ctx: AppToolContext) => Promise<AppToolResult>

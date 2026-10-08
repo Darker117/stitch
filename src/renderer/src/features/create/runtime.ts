@@ -26,6 +26,8 @@ interface RuntimeState {
 export const useRuntime = create<RuntimeState>(() => ({ live: {}, running: {}, approvals: {} }))
 
 const handles = new Map<ID, { abort: () => void }>()
+/** Stop pressed before the turn had a handle (it was still picking its engine): it doesn't start. */
+const stopEarly = new Set<ID>()
 /** When each chat's turn in progress started (Stop ends the Director runs that turn started). */
 const turnStarted = new Map<ID, number>()
 
@@ -52,10 +54,12 @@ function finish(chatId: ID): void {
 
 function start(chatId: ID): void {
   turnStarted.set(chatId, Date.now())
+  stopEarly.delete(chatId)
   useRuntime.setState((s) => ({ running: { ...s.running, [chatId]: true } }))
   void (async () => {
     // Which engine runs this turn needs the harness status and the agents list (bounded wait on a PC without them).
     await ensureAgentsReady()
+    if (stopEarly.delete(chatId)) return finish(chatId)
     const chat = db.get('chats', chatId)
     if (chat && engineFor(chat) !== 'stitch') startHarness(chat)
     else startLoop(chatId)
@@ -89,7 +93,18 @@ function startHarness(chat: Chat): void {
     .finally(() => finish(chatId))
   invoke('agents:send', { chatId, messageId: user.id })
     .then((r) => setRunTurn(chatId, r.turn))
-    .catch((err) => failRun(chatId, errorText(err)))
+    .catch((err) => {
+      const msg = errorText(err)
+      // Stopped while it got ready: it just ends (no error to show).
+      if (/stopped before it started/i.test(msg)) return failRun(chatId, '')
+      // A turn this window didn't start (the other device, after a restart) is still going: say so, not "stopped".
+      if (/still (working|getting ready)/i.test(msg)) {
+        failRun(chatId, '')
+        toast.info('The agent is still working', `${msg}. Press Stop first, or wait for it.`)
+        return
+      }
+      failRun(chatId, msg)
+    })
 }
 
 export function resolveApproval(chatId: ID, ok: boolean): void {
@@ -102,23 +117,28 @@ export function resolveApproval(chatId: ID, ok: boolean): void {
 /** Stop the turn in progress (its own loop or a harness turn). */
 function stopTurn(chatId: ID): void {
   const h = handles.get(chatId)
+  if (!h && useRuntime.getState().running[chatId]) stopEarly.add(chatId)
   if (h) h.abort()
-  // A harness turn started elsewhere (voice chat, the phone) stops the same way.
-  else if (isHarnessRunning(chatId)) void invoke('agents:cancel', chatId).catch(() => {})
+  // A harness turn started elsewhere (voice chat, the phone, carried on after a restart) stops the same way — also
+  // before this window has heard a word of it (the chat's `agent.run` says it runs; main ignores it when nothing does).
+  else if (isHarnessRunning(chatId) || db.get('chats', chatId)?.agent?.run) void invoke('agents:cancel', chatId).catch(() => {})
   resolveApproval(chatId, false)
 }
 
 /**
- * Stop: the reply, and the Director runs it started (with their renders) — runs started by earlier replies keep going
- * (their bar above the box stops them).
+ * Stop: the reply, and what it started in the background — subagent batches, the Director runs (with their renders);
+ * what earlier replies started keeps going (a run's bar above the box stops it).
  */
 export function stop(chatId: ID): void {
-  const since = turnStarted.get(chatId) ?? (isHarnessRunning(chatId) ? useAgents.getState().runs[chatId]?.startedAt : undefined)
+  const since = turnStarted.get(chatId) ?? (isHarnessRunning(chatId) ? useAgents.getState().runs[chatId]?.startedAt : undefined) ?? db.get('chats', chatId)?.agent?.run?.startedAt
   stopTurn(chatId)
   if (since !== undefined) void stopBackground(chatId, 'stopped — its renders still going were canceled (finished shots stay). Say “carry on” to pick it up again.', since)
 }
 
+/** What a chat's reply set going in the background — subagent batches, the Director's runs — stops too. */
 async function stopBackground(chatId: ID, why?: string, since?: number): Promise<void> {
+  const { cancelChatBatches } = await import('@/lib/agent/subagents')
+  cancelChatBatches(chatId, since)
   const { stopRunsFrom } = await import('@/features/studio/director/autopilot')
   await stopRunsFrom(chatId, why, since).catch(() => {})
 }

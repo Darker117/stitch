@@ -124,7 +124,7 @@ export async function runAppTool(name: string, args: Record<string, unknown>, ct
   if (spec.destructive && !confirmed(args, ctx, spec.risk ?? 'unsafe')) {
     return { text: JSON.stringify({ ok: false, needsConfirmation: true, error: `This changes or removes the user's things. Tell the user exactly what ${name} will do with these arguments and ask them; only if they say yes, call it again with confirm: true.` }) }
   }
-  if (spec.generative && !opts.approved && ctx.chatId && db.get('chats', ctx.chatId)?.askBeforeGenerating && args.approved !== true) {
+  if (isGenerativeCall(tool, args) && !opts.approved && ctx.chatId && db.get('chats', ctx.chatId)?.askBeforeGenerating && args.approved !== true) {
     return { text: JSON.stringify({ ok: false, needsConfirmation: true, error: 'This chat asks before generating: describe what you would make and ask the user; if they agree, call again with approved: true.' }) }
   }
   if (spec.vision && ctx.vision === false) return fail('The current model can’t look at pictures.')
@@ -133,6 +133,12 @@ export async function runAppTool(name: string, args: Record<string, unknown>, ct
   } catch (err) {
     return fail(errorText(err).replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
   }
+}
+
+/** Does this call render (a generative tool, and — when it says per call — this action of it)? */
+export function isGenerativeCall(tool: AppTool | undefined, args: Record<string, unknown>): boolean {
+  if (!tool?.spec.generative) return false
+  return tool.generativeCall ? tool.generativeCall(args) : true
 }
 
 /** Specs with `approved` for chats that ask first (so the model can pass it after the user agreed). */

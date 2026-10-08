@@ -15,12 +15,12 @@ import { defaultLlm, type LlmChoice } from '@/lib/llm'
 import { runWebTool, WEB_GUIDE, WEB_TOOL_NAMES, WEB_TOOLS, webEnabled } from '@/lib/web'
 import { chatSkillsGuide, ensureSkills } from '@/lib/skills'
 import { chatSkillLlmTools, chatSkillToolNames, executeSkillCall, skillCallNeedsApproval } from '@/lib/skills-tools'
-import { appTool, appToolGuide, appToolSpecs, isAppTool, runAppTool, toLlmTool, withApprovalParam } from '@/lib/agent/registry'
+import { appTool, appToolGuide, appToolSpecs, isAppTool, isGenerativeCall, runAppTool, toLlmTool, withApprovalParam } from '@/lib/agent/registry'
 import { useAppLocation } from '@/lib/agent/app-nav'
 import { db } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
 import { needsCompaction, promptEstimate, requestEffort, requestTokens, usageAfter } from '@/lib/agent/context'
-import { compactMessages, compactSoon } from '@/lib/agent/compact'
+import { compactMessages, compactSoon, withSummary } from '@/lib/agent/compact'
 
 /** Offers more app tools by area to models that start with the core set. */
 export const LOAD_TOOLS = 'load_tools'
@@ -192,13 +192,24 @@ export function toLlmMessages(all: ChatMessage[], model?: string): LlmMessage[] 
     out.push({ role: 'user', content: '[Pictures returned by the tool calls above]', images: pictures })
     pictures = []
   }
+  // Native calls of the last assistant step still without a result (a reply stopped between two calls): they get one,
+  // or the next request fails on providers that check every call is answered.
+  let open: string[] = []
+  const answerOpen = (): void => {
+    for (const id of open) out.push({ role: 'tool', content: '{"ok":false,"error":"Not run — the user stopped the reply."}', toolCallId: id })
+    open = []
+  }
   for (const m of messages) {
-    if (m.role !== 'tool') flush()
+    if (m.role !== 'tool') {
+      answerOpen()
+      flush()
+    }
     // Calls recovered from plain text are replayed as text, because the model
     // (or its server template) has no native tool channel.
     if (m.role === 'tool') {
       if (m.toolCallId?.startsWith('txt_')) out.push({ role: 'user', content: `[Tool result]\n${m.content}` })
       else out.push({ role: 'tool', content: m.content, toolCallId: m.toolCallId })
+      open = open.filter((id) => id !== m.toolCallId)
       if (m.images?.length) pictures.push(...m.images)
       continue
     }
@@ -214,6 +225,7 @@ export function toLlmMessages(all: ChatMessage[], model?: string): LlmMessage[] 
           toolCalls: m.toolCalls?.map((t) => ({ id: t.id, name: t.name, args: t.args })),
           ...(m.thinkingBlocks?.length && model && m.thinkingModel === model ? { thinkingBlocks: m.thinkingBlocks } : {})
         })
+        open = (m.toolCalls ?? []).map((t) => t.id)
       }
       continue
     }
@@ -323,6 +335,11 @@ export async function executeTool(
   return { result: JSON.stringify({ ok: false, error: `Unknown tool ${call.name}` }) }
 }
 
+const STOPPED = Symbol('stopped')
+/** Resolves when the turn is stopped. */
+const whenAborted = (signal: AbortSignal): Promise<typeof STOPPED> =>
+  new Promise((resolve) => (signal.aborted ? resolve(STOPPED) : signal.addEventListener('abort', () => resolve(STOPPED), { once: true })))
+
 /**
  * Run the agent until it stops calling tools. Persists every step so the
  * conversation survives navigation. Returns a handle for aborting.
@@ -382,7 +399,14 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
         compactSoon.delete(chatId)
         const folded = await compactMessages(chat, llm, { auto }).catch(() => null)
         if (aborted) return
-        if (folded) chat = (await save((c) => ({ ...c, messages: folded.filter((m) => m.compaction || c.messages.some((x) => x.id === m.id)), usage: undefined }))) ?? chat
+        // Against the chat as it is now (a spoken turn can come in while the summary is written).
+        if (folded) {
+          chat =
+            (await save((c) => {
+              const messages = withSummary(c.messages, folded)
+              return messages ? { ...c, messages, usage: undefined } : c
+            })) ?? chat
+        }
       }
       const msgId = nanoid(10)
       await save((c) => ({ ...c, messages: [...c.messages, { id: msgId, role: 'assistant', content: '', createdAt: Date.now(), ...(opts.voice ? { voice: {} } : {}) }] }))
@@ -508,7 +532,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
           }))
         const addResult = (content: string, extra: Partial<ChatMessage> = {}): Promise<Chat | undefined> =>
           save((c) => ({ ...c, messages: [...c.messages, { id: nanoid(10), role: 'tool', toolCallId: call.id, content, createdAt: Date.now(), ...extra }] }))
-        const generative = !!appTool(call.name)?.spec.generative || skillCallNeedsApproval(call.name, reserved())
+        const generative = isGenerativeCall(appTool(call.name), (call.args ?? {}) as Record<string, unknown>) || skillCallNeedsApproval(call.name, reserved())
         // Spoken chats ask out loud instead (the tool answers the first call with what to ask).
         const needsOk = generative && !opts.voice && latest()?.askBeforeGenerating
         if (needsOk) {
@@ -520,8 +544,38 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
           }
         }
         await setCall({ status: 'running' })
+        // Writes after the turn ended (a stopped tool that runs on) go to the chat as it is now, never through this
+        // run's own copy of the messages (that would drop whatever came after).
+        const patchLater = (patch: Partial<ChatToolCall>): void => {
+          const fn = (c: Chat): Chat => ({ ...c, messages: c.messages.map((m) => (m.id === msgId ? { ...m, toolCalls: m.toolCalls?.map((t) => (t.id === call.id ? { ...t, ...patch } : t)) } : m)) })
+          if (opts.doc) opts.doc.save(fn)
+          else void db.update('chats', chatId, fn).catch(() => {})
+        }
+        let jobIds: ID[] | undefined
         try {
-          const r = await executeTool(call, { chat: latest() ?? chat, llm, voice: opts.voice, approved: !!needsOk, onJobs: (ids) => void setCall({ jobIds: ids }), signal: stopper.signal, attachTo: opts.attachTo })
+          const work = executeTool(call, {
+            chat: latest() ?? chat,
+            llm,
+            voice: opts.voice,
+            approved: !!needsOk,
+            onJobs: (ids) => {
+              jobIds = ids
+              if (aborted) patchLater({ jobIds: ids })
+              else void setCall({ jobIds: ids })
+            },
+            signal: stopper.signal,
+            attachTo: opts.attachTo
+          })
+          const r = await Promise.race([work, whenAborted(stopper.signal)])
+          if (r === STOPPED) {
+            // Stopped while it ran (a render it waits for, an export): the turn ends now; what it started carries on
+            // and its results still reach the card.
+            work.then((late) => patchLater({ jobIds: late.jobIds ?? jobIds, assets: late.assets }), () => {})
+            const note = jobIds?.length ? 'Stopped by the user while it ran — its renders keep going and land here.' : 'Stopped by the user while it ran.'
+            await setCall({ status: 'done', result: note, jobIds })
+            await addResult(JSON.stringify({ ok: true, stopped: true, note, ...(jobIds?.length ? { jobIds } : {}) }))
+            return
+          }
           await setCall({ status: 'done', result: r.result, jobIds: r.jobIds, assets: r.assets, ...(r.subagents ? { subagents: r.subagents } : {}) })
           await addResult(r.result, { attachments: r.assets, images: r.images?.length ? r.images : undefined })
         } catch (err) {

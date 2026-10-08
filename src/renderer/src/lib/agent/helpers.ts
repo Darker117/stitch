@@ -59,12 +59,32 @@ export function assetInfo(id: ID): Record<string, unknown> {
 
 // ─── lookups ─────────────────────────────────────────────────────────────────
 
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * A record by its id exactly as given (ids are mixed case), else by name: the same name, a name that contains what was
+ * given, then a name of 3+ letters that appears as whole words in it ("Nova's cousin" → Nova) — never a short name
+ * found inside an id or another word.
+ */
+export function lookup<T extends { id: string }>(all: T[], ref: unknown, nameOf: (x: T) => string): T | undefined {
+  const raw = str(ref).trim()
+  if (!raw) return undefined
+  const byId = all.find((x) => x.id === raw)
+  if (byId) return byId
+  const n = raw.toLowerCase()
+  const named = all.map((x) => ({ x, name: nameOf(x).toLowerCase().trim() })).filter((e) => e.name)
+  return (
+    named.find((e) => e.name === n)?.x ??
+    named.find((e) => e.name.includes(n))?.x ??
+    named.find((e) => e.name.length >= 3 && new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRe(e.name)}($|[^\\p{L}\\p{N}])`, 'u').test(n))?.x
+  )
+}
+
 /** Saved characters by (fuzzy) name or id. */
 export function findCharacters(names: unknown): Character[] {
   const all = db.all('characters')
   return list(names)
-    .map((n) => n.toLowerCase().trim())
-    .map((n) => all.find((c) => c.id === n || c.name.toLowerCase() === n) ?? all.find((c) => c.name.toLowerCase().includes(n) || n.includes(c.name.toLowerCase())))
+    .map((n) => lookup(all, n, (c) => c.name))
     .filter((c, i, arr): c is Character => !!c && arr.indexOf(c) === i)
 }
 
