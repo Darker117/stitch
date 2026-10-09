@@ -16,6 +16,10 @@
 // family its LoRAs need) paints first and the edit model repaints every character from their references — the
 // player from their avatar — as the queue's follow-up render (`GenRequest.then`, runs with the page closed).
 // Without an edit model, a still of one person close up starts from their picture. Clips start from the turn's still.
+// Who is in a picture is said outright: an edit model gets everyone left to right (`rosterOf`), "nobody else", and the
+// people a reference picture shows who aren't in this moment by name. It carries on from the moment before only when
+// that still shows everyone now in it (else the place's own picture: `placePicture`), image to image only with the same
+// people, and only from pictures made for their turn's current words (`madeFor`).
 //
 // Every prompt carries the moment itself (`shot.moment` + `props`: what happens and the things in it), not only who
 // stands where. Work for different GPUs overlaps: a clip's lines are spoken while its keyframe renders, narration
@@ -29,19 +33,21 @@ import { nanoid } from 'nanoid'
 import { REF_WORDING } from '@shared/ref-tags'
 import type { Adventure, Asset, Character, GenJob, GenRequest, ID, RecipeInfo, SheetSlot, ShotLine, ShotSubject, StoryAction, StoryShot, Timeline, TimelineClip, TimelineTrack } from '@shared/types'
 import { errorText, invoke } from '@/lib/api'
-import { animateScene, characterRefs, characterRefsFor, clipPath, facesPassRequest, loraFits, loraInfo, lorasFor, pickEditRecipe, resolveSceneRecipe, sceneImageRequest, takesImages, type LoraInfo } from '@/lib/characters'
+import { andList, animateScene, characterRefs, characterRefsFor, clipPath, facesPassRequest, loraFits, loraInfo, lorasFor, pickEditRecipe, resolveSceneRecipe, sceneImageRequest, takesImages, type LoraInfo, type SceneCast } from '@/lib/characters'
 import type { FlowRun } from '@/lib/flows'
 import { withImageSettings } from '@/lib/image-settings'
 import { buildPrompt, negativeFor, promptFormat, type FormatInfo, type PromptParts, type PromptSubject } from '@/lib/prompt-format'
 import { voiceReferences } from '@/lib/voice-refs'
 import { db } from '@/stores/db'
-import { useGen, waitForChain } from '@/stores/gen'
+import { chainResult, useGen, type ChainResult } from '@/stores/gen'
 import { useSettings } from '@/stores/settings'
+import { toast } from '@/stores/toast'
 import { bubbleLayers, bubblesOn, COMIC_STYLE, storyLines } from './bubbles'
 import { resolveCharacter, voiceCharacter, voiceNotes } from './cast-voices'
 import { cardMatches } from './context'
 import { clampClip, estimateTimings, lineSpeaker, speakLines, storyPeople, type SpokenLines } from './dialogue'
-import { angleFor, cameraWords, castOverride, currentPlace, directorInput, keepShot, momentOf, notePeople, placeRefFor, planShot, POSITION_X, recentStory, rememberPlaceStill, strayNames, textSig, updateFresh } from './director'
+import { angleFor, cameraWords, castOverride, currentPlace, directorInput, keepShot, liveShot, momentOf, notePeople, planShot, POSITION_X, recentStory, rememberPlaceStill, strayNames, textSig, updateFresh } from './director'
+import { locationRefFor } from './location-sheets'
 import { characterById, playerCharacter } from './player'
 import { ingClause, poseShift, quietPose } from './poses'
 import { isPlayerAction, playerLine } from './text'
@@ -167,10 +173,39 @@ function subjectParts(shot: StoryShot, format: FormatInfo, refs: boolean, opts: 
   })
 }
 
+function facingWords(s: Pick<ShotSubject, 'facing'>): string {
+  return s.facing === 'camera' ? 'facing the camera' : s.facing === 'away' ? 'with their back to the camera' : s.facing.startsWith('three-quarter') ? `turned three-quarters toward frame ${s.facing.endsWith('left') ? 'left' : 'right'}` : `in profile facing frame ${s.facing}`
+}
+
 function positionWords(s: StoryShot['subjects'][number]): string {
   const side = s.position === 'center' ? 'in the centre of the frame' : `on the ${s.position} of the frame`
-  const facing = s.facing === 'camera' ? 'facing the camera' : s.facing === 'away' ? 'with their back to the camera' : s.facing.startsWith('three-quarter') ? `turned three-quarters toward frame ${s.facing.endsWith('left') ? 'left' : 'right'}` : `in profile facing frame ${s.facing}`
-  return `${side}, ${facing}`
+  return `${side}, ${facingWords(s)}`
+}
+
+const ORDINAL = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth']
+
+/**
+ * Everyone in the shot, left to right, as an edit model is told: where each stands ("second from the left") and faces, a
+ * pose or a thing in hand that tells them apart, and their look in words (for whoever has no picture).
+ */
+export function rosterOf(shot: StoryShot): SceneCast[] {
+  const order = shot.subjects
+    .map((s, i) => ({ s, i }))
+    .sort((a, b) => POSITION_X[a.s.position] - POSITION_X[b.s.position] || a.i - b.i)
+    .map((x) => x.s)
+  return order.map((s, i) => {
+    const at = order.length === 1 ? WHERE[s.position] : `${ORDINAL[i] ?? `number ${i + 1}`} from the left`
+    const pose = unyou(shot, s.pose) || unyou(shot, s.action)
+    const held = s.holding?.find((h) => !covered(pose ?? '', h))
+    const c = characterById(s.characterId)
+    return {
+      name: s.name,
+      characterId: s.characterId,
+      where: `${at}, ${facingWords(s)}`,
+      doing: [pose, held ? `holding the ${held}` : ''].filter(Boolean).join(', ') || undefined,
+      look: c?.appearance || s.look
+    }
+  })
 }
 
 function shotParts(shot: StoryShot, format: FormatInfo, opts: { refs: boolean; trigger?: string; clip?: boolean; lean?: boolean }): PromptParts {
@@ -300,6 +335,8 @@ interface Directed {
   characters: Character[]
   angles: Record<ID, SheetSlot>
   placeRef?: ID
+  /** The place's picture and who is in it (`placePicture`). */
+  place?: PlacePicture
 }
 
 /** Plan (or reuse) the shot for a turn and keep it on the turn and in the scene state. */
@@ -324,7 +361,8 @@ async function direct(adv: Adventure, target: StoryAction, opts: { focus?: strin
     characters.push(c)
     angles[c.id] = s.angle
   }
-  return { adv, shot, characters, angles, placeRef: placeRefFor(adv, shot, target) }
+  const place = placePicture(adv, shot, target)
+  return { adv, shot, characters, angles, placeRef: place?.id, place }
 }
 
 /** Anime / comic style for this render (auto bubbles, headroom). */
@@ -369,7 +407,7 @@ function expectedStillFormat(adv: Adventure, target: StoryAction, loras: LoraInf
   if (pc && /\byou\b/i.test(moment.text) && !guess.some((c) => c.id === pc.id)) guess.push(pc)
   const here = currentPlace(adv)
   const people = guess.some((c) => characterRefs(c, 1).length > 0)
-  const place = !!here && !!placeRefFor(adv, { location: here, change: 'same' }, target)
+  const place = !!here && !!placePicture(adv, { location: here, change: 'same' }, target)
   const pre = stillRecipe(adv, { refs: people || place, placeOnly: !people, people, loras, flow })
   return promptFormat(pre.recipe?.id, pre.model, { refs: pre.refs })
 }
@@ -397,45 +435,102 @@ function stillRecipe(adv: Adventure, o: { refs: boolean; placeOnly: boolean; peo
   return r
 }
 
-/** The edit model for repaints: the one the story's plan placed, else the best installed. */
+/** The edit model for repaints (everyone at once, from their references): the one the story's plan placed, else the best installed. */
 function editRecipeFor(flow: FlowRun | undefined): RecipeInfo | undefined {
   const recipes = useGen.getState().recipes
-  const planned = flow?.edit ? recipes.find((r) => r.id === flow.edit!.recipeId && r.available && !r.autoNsfw && takesImages(r)) : undefined
-  return planned ?? pickEditRecipe(recipes)
+  const planned = flow?.edit ? recipes.find((r) => r.id === flow.edit!.recipeId && r.available && !r.autoNsfw && takesImages(r) && r.mode === 'reference') : undefined
+  return planned ?? pickEditRecipe(recipes, { multiRef: true })
 }
 
 const takesInit = (r: RecipeInfo | undefined): boolean => !!r?.params.some((p) => p.key === 'initImage')
 
+/** Was this still (or clip) made for the words its turn has now? One made before a Retry or an Edit isn't (older ones don't say). */
+export function madeFor(asset: Asset | undefined, a: Pick<StoryAction, 'text'>): asset is Asset {
+  const sig = asset?.params?.storyTextSig
+  return !!asset && (sig === undefined || sig === textSig(a.text))
+}
+
+/** Who a still shows, by name: as it was painted (`storyPeopleNames`), else its turn's plan; undefined = not known. */
+function peopleIn(asset: Asset, shot?: StoryShot): string[] | undefined {
+  const named = asset.params?.storyPeopleNames
+  if (Array.isArray(named)) return named.filter((n): n is string => typeof n === 'string')
+  return shot?.subjects.map((x) => x.name)
+}
+
+/** Every one of `names` is among `shown` (names, ignoring case). */
+const among = (names: string[], shown: string[]): boolean => names.every((n) => shown.some((m) => m.toLowerCase() === n.toLowerCase()))
+
+/** A picture of the place, and who is in it (an edit model is told to leave them out). */
+export interface PlacePicture {
+  id: ID
+  people: string[]
+  /** A view of the place's location sheet: nobody in it. */
+  sheet?: boolean
+}
+
+/**
+ * The picture that shows a place (stills, clips): the view of its location sheet that fits the shot (nobody in it); else
+ * a still taken there with nobody in it; else one with people — the latest for a scene carrying on, the one that
+ * established the place for a revisit — whose people are then left out by name. Only stills made for the words their
+ * turns have now.
+ */
+export function placePicture(adv: Adventure, shot: Pick<StoryShot, 'location' | 'change'> & Partial<Pick<StoryShot, 'camera' | 'time' | 'lighting'>>, target: StoryAction): PlacePicture | undefined {
+  const sheet = locationRefFor(adv, shot)
+  if (sheet) return { id: sheet, people: [], sheet: true }
+  if (shot.change === 'new') return undefined
+  const idx = adv.actions.findIndex((a) => a.id === target.id)
+  const stills: (PlacePicture & { known: boolean })[] = []
+  for (const a of [...(idx >= 0 ? adv.actions.slice(0, idx) : adv.actions)].reverse()) {
+    const live = liveShot(a)
+    if (live?.location.id !== shot.location.id) continue
+    for (const m of wholeFirst(a.media)) {
+      const asset = db.get('assets', m.assetId)
+      if (!madeFor(asset, a) || stills.some((x) => x.id === asset.id)) continue
+      const people = peopleIn(asset, live)
+      stills.push({ id: asset.id, people: people ?? [], known: !!people })
+    }
+  }
+  const pick = (x: PlacePicture | undefined): PlacePicture | undefined => x && { id: x.id, people: x.people }
+  const empty = stills.find((x) => x.known && !x.people.length)
+  if (empty) return pick(empty)
+  // The still that established the place (kept for revisits), when its turn is gone or planned anew.
+  const est = adv.scene?.places.find((p) => p.id === shot.location.id)?.stillAssetId
+  const established = stills.find((x) => x.id === est) ?? (est && db.get('assets', est) ? { id: est, people: peopleIn(db.get('assets', est)!) ?? [] } : undefined)
+  return pick(shot.change === 'same' ? (stills[0] ?? established) : (established ?? stills[0]))
+}
+
 /**
  * The previous turn's still, when this shot carries on in the same place (and the still has this aspect): what a
- * continuing still grows from. `close` = straight on and framed the same (a small step); `framed` = the same framing.
+ * continuing still grows from. `close` = straight on and framed the same (a small step); `framed` = the same framing;
+ * `people` = who it shows. Turns planned for other words (retried or edited since) and stills made for them don't count.
  */
-function previousStill(adv: Adventure, target: StoryAction, shot: StoryShot, aspect: string): { asset: Asset; close: boolean; framed: boolean; shot?: StoryShot } | undefined {
+function previousStill(adv: Adventure, target: StoryAction, shot: StoryShot, aspect: string): { asset: Asset; close: boolean; framed: boolean; shot?: StoryShot; people: string[] } | undefined {
   if (adv.settings.imageGen?.continuity === false || shot.change !== 'same') return undefined
   const idx = adv.actions.findIndex((a) => a.id === target.id)
   const before = idx >= 0 ? adv.actions.slice(0, idx) : adv.actions
   for (const a of before.slice(-6).reverse()) {
-    if (!a.shot) continue
+    const live = liveShot(a)
+    if (!live) continue
     // The story moved away and back since: no carrying on.
-    if (a.shot.location.id !== shot.location.id) return undefined
+    if (live.location.id !== shot.location.id) return undefined
     const asset = wholeFirst(a.media)
       .map((m) => db.get('assets', m.assetId))
-      .find((x): x is Asset => !!x && fitsAspect(x, aspect))
+      .find((x): x is Asset => madeFor(x, a) && fitsAspect(x, aspect))
     // That turn only has a clip: look one turn further back.
     if (!asset) continue
-    const framed = a.shot.camera.shot === shot.camera.shot && a.shot.camera.view === shot.camera.view
-    return { asset, close: shot.continuous && framed, framed, shot: a.shot }
+    const framed = live.camera.shot === shot.camera.shot && live.camera.view === shot.camera.view
+    return { asset, close: shot.continuous && framed, framed, shot: live, people: peopleIn(asset, live) ?? [] }
   }
   return undefined
 }
 
 /**
- * How freely image to image repaints the previous still: a small step keeps most of it (0.58), the same framing a
- * little less (0.7); when someone's posture changed (sat down, jumped, fell) the picture must be free to re-pose them.
+ * How freely image to image repaints the previous still of the same people: a small step keeps most of it (0.58), the
+ * same framing a little less (0.7); when someone's pose changed (sat down, drew a sword, jumped) it must be free to
+ * re-pose them (0.85).
  */
 export function carryDenoise(prev: { close: boolean; shot?: StoryShot }, shot: StoryShot): number {
-  const shift = poseShift(prev.shot, shot)
-  return shift === 'big' ? 0.8 : prev.close && shift === 'none' ? 0.58 : 0.7
+  return poseShift(prev.shot, shot) === 'none' ? (prev.close ? 0.58 : 0.7) : 0.85
 }
 
 /** No edit model to keep someone on-model: a still of one person, close enough, starts from their picture (image to image). */
@@ -533,7 +628,11 @@ function stillRequest(
   // A model that can't take their pictures paints; the edit model then repaints each of them from their references.
   const edit = run.refs ? undefined : (run.restage ?? (people && s.imageGen?.faces !== false && run.recipe && !run.recipe.id.startsWith('phone') ? editRecipeFor(opts.flow) : undefined))
   // What it grows from: the first picture of this moment for a later panel, else the previous turn's still.
-  const prev = opts.after ? { asset: opts.after, close: false, framed: false } : previousStill(d.adv, target, d.shot, opts.aspect)
+  const prev = opts.after ? { asset: opts.after, close: false, framed: false, shot: undefined, people: peopleIn(opts.after) ?? [] } : previousStill(d.adv, target, d.shot, opts.aspect)
+  // Who is in this moment: the picture it grows from must show all of them (else the editor invents who arrived), and
+  // whoever it shows who isn't here now is left out by name.
+  const names = d.shot.subjects.map((x) => x.name)
+  const roster = rosterOf(d.shot)
   const format = promptFormat(run.recipe?.id, run.model, { refs: run.refs })
   const comic = comicStyle(d.adv, run.recipe, run.model, loras, s.imageGen?.trigger, format)
   const bubbles = wantsBubbles(d.adv, comic)
@@ -548,16 +647,20 @@ function stillRequest(
     storyBubbles: comic,
     storyFormat: format.format,
     storyPeople: peopleAt(d.shot),
+    storyPeopleNames: names,
     ...(opts.panel ? { storyPanel: opts.panel.i, storyPanels: opts.panel.n, storyPanelOf: opts.panel.id } : {})
   }
-  // An edit model carrying on straight from the moment before gets that still as the picture to grow from.
-  const carry = run.refs && !!prev && d.shot.continuous
+  // An edit model carrying on straight from the moment before gets that still as the picture to grow from — when it
+  // shows everyone in this moment; else the place's own picture.
+  const carry = run.refs && !!prev && d.shot.continuous && among(names, prev.people)
   const req = sceneImageRequest({
     prompt,
     characters: d.characters,
     angles: d.angles,
-    placeRef: run.refs ? (carry ? prev!.asset.id : d.placeRef) : undefined,
+    placeRef: run.refs ? (carry ? prev!.asset.id : d.place?.id) : undefined,
     placeMode: carry ? 'continue' : 'place',
+    placePeople: carry ? prev!.people : d.place?.people,
+    cast: roster,
     aspect: opts.aspect,
     origin: opts.origin,
     projectId: adv.projectId,
@@ -572,25 +675,25 @@ function stillRequest(
   })
   // The settings chosen for the stills' model (sampling, size, hires fix…; on Automatic the hires fix).
   Object.assign(req, withImageSettings(req, s.imageRecipeId, s.imageGen?.params))
-  // Image to image for a model that paints from words: the previous still when the moment carries on there (a small
-  // step keeps more of it), else — with no edit model to repaint them — one person's own picture for a close shot.
-  // A later panel is framed anew, so it starts fresh.
+  // Image to image for a model that paints from words: the previous still when the moment carries on there with the same
+  // people (a small step keeps more of it; someone who left would stay as a ghost, someone new be painted over another),
+  // else — with no edit model to repaint them — one person's own picture for a close shot. A later panel is framed
+  // anew, so it starts fresh.
   if (!run.refs && takesInit(run.recipe) && !opts.after) {
-    const init = prev && (prev.framed || d.shot.continuous) ? { id: prev.asset.id, denoise: carryDenoise(prev, d.shot) } : !edit ? ((id) => (id ? { id, denoise: 0.78 } : undefined))(portraitInit(d.shot, opts.aspect)) : undefined
+    const same = !!prev && among(names, prev.people) && among(prev.people, names)
+    const init = prev && same && (prev.framed || d.shot.continuous) ? { id: prev.asset.id, denoise: carryDenoise(prev, d.shot) } : !edit ? ((id) => (id ? { id, denoise: 0.78 } : undefined))(portraitInit(d.shot, opts.aspect)) : undefined
     if (init) req.params = { ...req.params, initImage: init.id, denoise: init.denoise, resizeMode: 'crop' }
   }
   if (edit) {
-    const inShot = d.shot.subjects.filter((x) => x.characterId && pictured.some((c) => c.id === x.characterId))
-    const where = Object.fromEntries(inShot.map((x) => [x.characterId!, WHERE[x.position]]))
-    // Each person's pose as painted, what they do and hold: the repaint keeps them posed exactly so.
-    const doing = Object.fromEntries(inShot.map((x) => [x.characterId!, poseWords(d.shot, x)]).filter(([, t]) => t))
-    const others = d.shot.subjects.filter((x) => !inShot.includes(x)).map((x) => ({ name: x.name, where: WHERE[x.position] }))
-    const follow = facesPassRequest({ characters: pictured, edit, aspect: opts.aspect, angles: d.angles, where, doing, others, origin: opts.origin, projectId: adv.projectId, loras: lorasFor(edit, loras), meta })
-    // The painting's picture goes first; if the repaint fails the painting stands as the turn's still. Only the
-    // repaint counts as the characters' picture.
+    // Everyone left to right as painted, each told apart by where they stand and what they do: the repaint keeps them
+    // posed exactly so. The place's picture keeps the setting the same place (a later panel's: the moment's first).
+    const follow = facesPassRequest({ characters: pictured, edit, aspect: opts.aspect, angles: d.angles, cast: roster, place: opts.after?.id ?? d.place?.id, origin: opts.origin, projectId: adv.projectId, loras: lorasFor(edit, loras), meta })
+    // The painting's picture goes first; if the repaint fails the painting stands as the turn's still (a draft). Only
+    // the repaint counts as the characters' picture.
     if (follow) {
       req.then = { request: follow, into: 'images', fallback: true }
       req.characterIds = undefined
+      req.params = { ...req.params, storyStage: 'draft' }
     }
   }
   return req
@@ -680,15 +783,17 @@ export async function seeAction(adv: Adventure, target: StoryAction, focus?: str
       () => useGen.getState().submit(flow.pin(named(plan.req))),
       async (j) => {
         if (!j[0]) return
-        const done = await waitForChain(j[0].id)
-        const first = done.status === 'done' && done.outputs[0] ? db.get('assets', done.outputs[0]) : undefined
+        // A repaint that failed leaves its draft as the still: the moment's other pictures and the place go on from it.
+        const done = await chainResult(j[0].id)
+        noteDraft(adv, done)
+        const first = done.outputs[0] ? db.get('assets', done.outputs[0]) : undefined
         if (!first) return
         // The first still in a place becomes its look for later visits.
         void rememberPlaceStill(adv.id, plan.shot.location.id, first.id)
         if (!plan.more) return
         // The other pictures of the moment, side by side where there's a second GPU for them.
         const rest = (await Promise.all(plan.more(first).map((req) => useGen.getState().submit(flow.pin(named(req)))))).flat()
-        await Promise.all(rest.map((job) => waitForChain(job.id).catch(() => undefined)))
+        await Promise.all(rest.map((job) => chainResult(job.id).then((r) => noteDraft(adv, r), () => undefined)))
         if (plan.panels) await orderPanels(adv.id, target.id, plan.panels).catch(() => {})
       }
     )
@@ -696,16 +801,39 @@ export async function seeAction(adv: Adventure, target: StoryAction, focus?: str
   })
 }
 
+/** Stories told this session that a repaint couldn't put their characters in. */
+const toldDraft = new Set<ID>()
+
+/** The repaint that puts the characters in failed and the painting stands as the picture: say so once per story — who, and why. */
+function noteDraft(adv: Pick<Adventure, 'id'>, r: ChainResult): void {
+  if (r.stage !== 'draft' || toldDraft.has(adv.id)) return
+  toldDraft.add(adv.id)
+  const who = (r.failed?.characterIds ?? []).map((id) => characterById(id)?.name).filter((n): n is string => !!n)
+  toast.error(`Couldn’t put ${who.length ? andList(who) : 'the characters'} in the picture`, `${r.failed?.error ? `${r.failed.error} — ` : ''}the painting before the repaint stands as the still.`)
+}
+
 // ─── Clips ───────────────────────────────────────────────────────────────────
 
-/** The clip this one continues: the latest clip a few turns back, if it was in the same place (and aspect). */
-function previousClip(adv: Adventure, target: StoryAction, shot: StoryShot, aspect: string): Asset | undefined {
+/**
+ * The clip this one carries straight on from: the clip of the nearest turn before with a shot (passages without one in
+ * between are fine), in the same place, made for that turn's words, with no still of that moment made after it, and
+ * showing everyone in this shot. Else none: the clip starts on the turn's own still, or a keyframe.
+ */
+export function previousClip(adv: Adventure, target: StoryAction, shot: StoryShot, aspect: string): Asset | undefined {
   const idx = adv.actions.findIndex((a) => a.id === target.id)
   for (const a of adv.actions.slice(Math.max(0, idx - 6), Math.max(0, idx)).reverse()) {
-    const m = [...(a.media ?? [])].reverse().find((x) => x.kind === 'video')
-    if (!m) continue
-    const asset = db.get('assets', m.assetId)
-    return asset && asset.params?.storyLocation === shot.location.id && fitsAspect(asset, aspect) ? asset : undefined
+    const live = liveShot(a)
+    if (!live) continue
+    if (live.location.id !== shot.location.id) return undefined
+    const media = (a.media ?? []).map((m) => ({ kind: m.kind, asset: db.get('assets', m.assetId) })).filter((m) => madeFor(m.asset, a))
+    const clip = [...media].reverse().find((m) => m.kind === 'video')?.asset
+    if (!clip || clip.params?.storyLocation !== shot.location.id || !fitsAspect(clip, aspect)) return undefined
+    // A still of that moment made after the clip: the story's picture moved on from its last frame.
+    if (media.some((m) => m.kind === 'image' && (m.asset?.createdAt ?? 0) > (clip.createdAt ?? 0))) return undefined
+    // Everyone in this shot is in the clip: else they'd appear from nowhere on its last frame.
+    const ids = clip.characterIds ?? []
+    const named = peopleIn(clip)
+    return shot.subjects.every((x) => (x.characterId ? ids.includes(x.characterId) : !named || among([x.name], named))) ? clip : undefined
   }
   return undefined
 }
@@ -785,31 +913,30 @@ async function animateWith(flow: FlowRun, adv: Adventure, target: StoryAction, o
     // FastH3 without continuity animates a keyframe: the turn's still when it fits the clip, else a fresh one from the plan.
     // H3 Reference starts on the turn's still too, so the clip is the picture the reader saw coming to life.
     let keyframeAssetId: ID | undefined
-    let keyframe: Promise<GenJob | undefined> = Promise.resolve(undefined)
+    let keyframe: Promise<ChainResult | undefined> = Promise.resolve(undefined)
     // A still made for other words (before a Retry or an Edit) isn't this passage's start frame.
-    const sig = textSig(target.text)
-    const madeFor = (id: ID): boolean => {
-      const s = db.get('assets', id)?.params?.storyTextSig
-      return s === undefined || s === sig
-    }
-    const still = firstFrame ? undefined : wholeFirst(target.media).find((m) => fitsAspect(db.get('assets', m.assetId), aspect) && madeFor(m.assetId))
+    const still = firstFrame ? undefined : wholeFirst(target.media).find((m) => fitsAspect(db.get('assets', m.assetId), aspect) && madeFor(db.get('assets', m.assetId), target))
     if (path === 'fast' && !firstFrame) {
       if (still) keyframeAssetId = still.assetId
       else {
         // The clip's own plan: the keyframe and the clip's prompt are the same shot.
         const req = (await planStill(adv, target, { aspect, reuse: true, flow, directed: d })).req
+        if (!req.then) req.params = { ...req.params, storyStage: 'keyframe' }
         keyframe = flow.step('images', async () => {
           const [kf] = await useGen.getState().submit(flow.pin(req))
           onStage?.('keyframe', kf)
-          // Painted in the story's style and then repainted with the characters: the repaint is the frame.
-          return waitForChain(kf.id)
+          // Painted in the story's style and then repainted with the characters: the repaint is the frame (its draft
+          // when the repaint failed).
+          const r = await chainResult(kf.id)
+          noteDraft(adv, r)
+          return r
         })
       }
     } else if (path === 'reference' && still) firstFrame = still.assetId
 
     const [spoken, voiceRefs, kf] = await Promise.all([speaking, voicing, keyframe])
     if (kf) {
-      if (kf.status !== 'done' || !kf.outputs[0]) return kf
+      if (!kf.outputs[0]) return kf.job
       keyframeAssetId = kf.outputs[0]
     }
     // The clip lasts as long as its lines (2–15 s); without lines the Clip length setting applies.
@@ -842,7 +969,7 @@ async function animateWith(flow: FlowRun, adv: Adventure, target: StoryAction, o
       videoRecipeId: s.videoRecipeId,
       videoParams: { model: s.videoGen?.model },
       loras: lorasFor(video, vloras),
-      meta: { storyLines: lines, storyLocation: shot.location.id, storyBubbles: comic, storyPeople: peopleAt(shot), ...(firstFrame && prev ? { chainedFrom: prev.id } : {}) },
+      meta: { storyLines: lines, storyTextSig: shot.textSig, storyLocation: shot.location.id, storyBubbles: comic, storyPeople: peopleAt(shot), storyPeopleNames: shot.subjects.map((x) => x.name), ...(firstFrame && prev ? { chainedFrom: prev.id } : {}) },
       // The clip on the ComfyUI the plan picked, as its step.
       pin: flow.pin,
       step: flow.step

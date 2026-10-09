@@ -7,6 +7,7 @@ import { buildPrompt, promptFormat } from '@/lib/prompt-format'
 import { hasVoice, quotedLines, spokenGuide, voiceReferences } from '@/lib/voice-refs'
 import { db } from '@/stores/db'
 import { useGen, waitForChain } from '@/stores/gen'
+import { toast } from '@/stores/toast'
 
 export interface SlotDef {
   slot: SheetSlot
@@ -47,16 +48,37 @@ export function slotsFor(detail: Character['sheetDetail']): SlotDef[] {
   return detail === 'studio' ? SHEET_SLOTS : SHEET_SLOTS.filter((s) => s.group === 'angles')
 }
 
+/** Said once a session: the chosen editor edits one picture, so work with several went to another. */
+let toldOnePicture = false
+
 /**
  * The app's image editor, for every edit (sheets, scenes with references, repaints, Character Studio's Edit, the agents'
  * edit tool): the one chosen in Settings → Images → Image edits, else Qwen Image Edit, else Flux 2 Klein.
+ * `multiRef` = work with several pictures at once (a scene with its people, a repaint of everyone, a keyframe): only an
+ * editor that takes them as references does it — Flux Kontext edits one picture (it stitches the rest beside it), so
+ * Qwen / Klein stand in for it there.
  */
-export function pickEditRecipe(recipes: RecipeInfo[] = useGen.getState().recipes): RecipeInfo | undefined {
+export function pickEditRecipe(recipes: RecipeInfo[] = useGen.getState().recipes, opts: { multiRef?: boolean } = {}): RecipeInfo | undefined {
   const chosen = imageChoice('edits').recipeId
   const mine = chosen ? recipes.find((r) => r.id === chosen && r.available && takesImages(r)) : undefined
-  if (mine) return mine
+  if (mine && (!opts.multiRef || mine.mode === 'reference')) return mine
   const ok = (r: RecipeInfo): boolean => !!r.available && !r.autoNsfw
-  return recipes.find((r) => r.id === 'qwen21-edit' && ok(r)) ?? recipes.find((r) => r.id === 'flux2-klein' && ok(r)) ?? recipes.find((r) => r.id === 'qwen21-edit' && r.available) ?? recipes.find((r) => r.id === 'flux2-klein' && r.available)
+  const auto = recipes.find((r) => r.id === 'qwen21-edit' && ok(r)) ?? recipes.find((r) => r.id === 'flux2-klein' && ok(r)) ?? recipes.find((r) => r.id === 'qwen21-edit' && r.available) ?? recipes.find((r) => r.id === 'flux2-klein' && r.available)
+  if (mine && !toldOnePicture) {
+    toldOnePicture = true
+    toast.info(`${mine.name} edits one picture at a time`, auto ? `Pictures with several people use ${auto.name} instead.` : 'Pictures with several people are painted from words — install Qwen Image 2.1 Edit or Flux 2 Klein for them.')
+  }
+  return auto
+}
+
+/**
+ * How many pictures an editor gets for one render at most (a repaint's own painting counts): Qwen Image 2.1 Edit reads
+ * each at about a megapixel, so past six looks blend and memory and time balloon; Flux 2 Klein takes four.
+ */
+export function refBudget(recipe: RecipeInfo): number {
+  if (recipe.id === 'qwen21-edit') return 6
+  if (recipe.id === 'flux2-klein') return 4
+  return Math.min(recipe.params.find((p) => p.key === 'images')?.maxItems ?? 6, 6)
 }
 
 const T2I_ORDER = ['krea2-t2i', 'flux2-klein', 'qwen21-t2i', 'anima-t2i', 'sdxl-checkpoint']
@@ -278,7 +300,7 @@ export function resolveSceneRecipe(opts: { recipeId?: string; refs: boolean; pla
         .sort((a, b) => b.n - a.n)[0]?.r
     : undefined
   if (opts.refs) {
-    const edit = pickEditRecipe(recipes)
+    const edit = pickEditRecipe(recipes, { multiRef: true })
     // Only the place to keep (no character references): LoRAs made for another family win — the look the user chose.
     const lorasElsewhere = opts.placeOnly && forLoras && edit && !known.some((l) => loraFits(l, edit))
     if (edit && !lorasElsewhere) return { recipe: edit, auto: true, refs: true, model: autoModel(edit) }
@@ -300,6 +322,43 @@ function autoModel(recipe: RecipeInfo | undefined): string | undefined {
     return list.find((m) => /^anima-base/i.test(m)) ?? list.find((m) => /anima/i.test(m))
   }
   return undefined
+}
+
+/** Someone in a picture as its plan has them: where they stand and face, what they do, and their look in words. */
+export interface SceneCast {
+  name: string
+  characterId?: ID
+  /** Across the frame and which way they face ("second from the left, facing frame right"). */
+  where?: string
+  /** A pose or a thing in hand that tells them apart ("leaning over the bar, holding the map"). */
+  doing?: string
+  /** Their look, for when no picture of them goes along. */
+  look?: string
+}
+
+const COUNT = ['nobody', 'one person', 'two people', 'three people', 'four people', 'five people', 'six people']
+const countOf = (n: number): string => COUNT[n] ?? `${n} people`
+/** "Mira, Kael and Rhys". */
+export const andList = (names: string[]): string => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : (names[0] ?? ''))
+
+/**
+ * Pictures for people: one each first (how the shot sees them), then whatever the caller adds (`between`: the place,
+ * things), then a second one (the face) for the first two while `images` has room (`cap`). `images` may already hold
+ * pictures (the moment before). Returns each person's places in `images` (1-based).
+ */
+function allotPictures(people: Character[], angles: Record<ID, SheetSlot> | undefined, images: ID[], cap: number, between: () => void): Map<ID, number[]> {
+  const refs = new Map(people.map((c) => [c.id, characterRefsFor(c, angles?.[c.id], 2)]))
+  const pics = new Map<ID, number[]>()
+  const take = (c: Character, i: number): void => {
+    const id = refs.get(c.id)?.[i]
+    if (!id || images.length >= cap || images.includes(id)) return
+    images.push(id)
+    pics.set(c.id, [...(pics.get(c.id) ?? []), images.length])
+  }
+  for (const c of people) take(c, 0)
+  between()
+  for (const c of people.filter((x) => pics.has(x.id)).slice(0, 2)) take(c, 1)
+  return pics
 }
 
 /**
@@ -325,6 +384,13 @@ interface SceneOpts {
    * place — setting, light, and the people's clothes and places carry on into the new moment.
    */
   placeMode?: 'place' | 'continue'
+  /**
+   * Everyone in the frame, left to right (a story still's plan): the prompt says exactly who is there — each with their
+   * picture, or their look in words when they have none or there's no room for it — and nobody else.
+   */
+  cast?: SceneCast[]
+  /** Who the `placeRef` picture shows (the moment before, a still of the place): those not in `cast` are left out by name. */
+  placePeople?: string[]
   /** Things that must look exactly as in their picture (a prop / vehicle / creature sheet view), after the people. */
   things?: { name: string; ref: ID }[]
   /** A picture of the look to match (a production's style frame) — its rendering, not its content. */
@@ -366,8 +432,8 @@ export function sceneImageRequest(opts: SceneOpts): GenRequest {
   // then the image editor puts them in from their sheets — never a picture of strangers in their place.
   const pictured = opts.characters.filter((c) => characterRefs(c, 1).length)
   if (opts.facesPass !== false && pictured.length && recipe && !takesImages(recipe) && !req.then) {
-    const editor = pickEditRecipe(useGen.getState().recipes)
-    const pass = editor ? facesPassRequest({ characters: pictured, edit: editor, aspect: opts.aspect ?? '16:9', angles: opts.angles, origin: opts.origin, projectId: opts.projectId, label: req.label, meta: opts.meta }) : undefined
+    const editor = pickEditRecipe(useGen.getState().recipes, { multiRef: true })
+    const pass = editor ? facesPassRequest({ characters: pictured, edit: editor, aspect: opts.aspect ?? '16:9', angles: opts.angles, cast: opts.cast, origin: opts.origin, projectId: opts.projectId, label: req.label, meta: opts.meta }) : undefined
     if (pass) req = { ...req, characterIds: undefined, then: { request: pass, into: 'images', fallback: true } }
   }
   return req
@@ -387,68 +453,98 @@ const angleWords: Partial<Record<SheetSlot, string>> = {
 function buildSceneRequest(opts: SceneOpts): GenRequest {
   const recipes = useGen.getState().recipes
   const withRefs = opts.characters.filter((c) => characterRefs(c, 1).length)
-  const edit = opts.recipeId ? recipes.find((r) => r.id === opts.recipeId && r.mode === 'reference') : pickEditRecipe(recipes)
+  const chosen = opts.recipeId ? recipes.find((r) => r.id === opts.recipeId) : undefined
+  // A chosen editor that edits one picture (Flux Kontext) can't take a scene's pictures: the multi-reference editor does.
+  const onePicture = !!chosen && takesImages(chosen) && chosen.mode !== 'reference'
+  const edit = chosen && !onePicture ? (chosen.mode === 'reference' ? chosen : undefined) : pickEditRecipe(recipes, { multiRef: true })
   const style = opts.style && !opts.formatted ? ` Style: ${opts.style}.` : ''
   const placeRef = opts.placeRef && db.get('assets', opts.placeRef) ? opts.placeRef : undefined
   const things = (opts.things ?? []).filter((t) => db.get('assets', t.ref))
   const styleRef = opts.styleRef && db.get('assets', opts.styleRef) ? opts.styleRef : undefined
-  if ((withRefs.length || placeRef || things.length || styleRef) && edit && (!opts.recipeId || edit.id === opts.recipeId)) {
+  if ((withRefs.length || placeRef || things.length || styleRef) && edit) {
     const klein = edit.id === 'flux2-klein'
-    const cap = edit.params.find((p) => p.key === 'images')?.maxItems ?? (klein ? 4 : 6)
+    const cap = refBudget(edit)
     const label = (n: number): string => (klein ? `image ${n}` : `<image${n}>`)
-    // Who comes first: one picture per person, the place, then things and the look with what's left.
-    const fixed = placeRef ? 1 : 0
-    const room = Math.max(0, cap - fixed - Math.min(withRefs.length, Math.max(0, cap - fixed)))
-    const thingRefs = things.slice(0, room)
-    const styleOn = !!styleRef && room - thingRefs.length > 0
-    const budget = Math.max(1, cap - fixed - thingRefs.length - (styleOn ? 1 : 0))
-    const people = withRefs.slice(0, budget)
-    // Two references each (the shot's angle + the face) when the model takes enough of them.
-    const each = Math.max(1, Math.min(2, Math.floor(budget / Math.max(1, people.length))))
+    const Label = (n: number): string => (klein ? `Image ${n}` : label(n))
     // Carrying on from the moment before: that still comes first — the picture the new moment grows from.
     const carry = !!placeRef && opts.placeMode === 'continue'
     const images: ID[] = carry ? [placeRef!] : []
-    const names: string[] = []
-    for (const c of people) {
-      const angle = opts.angles?.[c.id]
-      const refs = characterRefsFor(c, angle, each).filter((id) => !images.includes(id))
-      if (!refs.length) continue
-      const first = images.length + 1
-      images.push(...refs)
-      const where = refs.map((_, i) => label(first + i)).join(' and ')
-      const view = angle && angle !== 'front' ? angleWords[angle] : ''
-      names.push(`${c.name} is the person in ${where}${view ? ` — show them ${view}` : ''}`)
-    }
+    let placeAt = carry ? 1 : 0
     const objects: string[] = []
-    for (const t of thingRefs) {
-      if (images.includes(t.ref)) continue
-      images.push(t.ref)
-      objects.push(`the ${t.name} is the object in ${label(images.length)} — keep its design, shape and colours exactly`)
-    }
     let look = ''
-    if (styleOn && !images.includes(styleRef!)) {
-      images.push(styleRef!)
-      look = ` Match the art style, colour palette and rendering of ${label(images.length)} — it shows the look, not this scene.`
-    }
+    // One picture per person, then the place, things and the look, then a second picture (the face) for the first two.
+    // Nobody is dropped for want of room: whoever gets no picture is described in words.
+    const pics = allotPictures(withRefs, opts.angles, images, cap, () => {
+      if (placeRef && !carry && images.length < cap) {
+        images.push(placeRef)
+        placeAt = images.length
+      }
+      for (const t of things) {
+        if (images.length >= cap || images.includes(t.ref)) continue
+        images.push(t.ref)
+        objects.push(`the ${t.name} is the object in ${label(images.length)} — keep its design, shape and colours exactly`)
+      }
+      if (styleRef && images.length < cap && !images.includes(styleRef)) {
+        images.push(styleRef)
+        look = ` Match the art style, colour palette and rendering of ${label(images.length)} — it shows the look, not this scene.`
+      }
+    })
+    const pictured = (c: Character): string => (pics.get(c.id) ?? []).map(label).join(' and ')
     let place = ''
     if (carry) {
-      place = ` ${klein ? 'Image 1' : label(1)} is the moment just before, in this same place: keep its setting, layout, colours and light, and anyone from it who is still here dressed exactly as they are there — then show the new moment described, each person in the pose described for them now (anyone whose pose isn't described keeps theirs).`
-    } else if (placeRef) {
-      images.push(placeRef)
-      place = ` ${klein ? `Image ${images.length}` : label(images.length)} shows the place: keep its layout, architecture, colours and light, but not the people in it.`
+      place = opts.cast
+        ? ` ${Label(1)} is the moment just before, in this same place: keep its setting, layout, colours and light, and the clothes of everyone from it who is in this moment — then show the new moment described, each person in the pose described for them now.`
+        : ` ${Label(1)} is the moment just before, in this same place: keep its setting, layout, colours and light, and anyone from it who is still here dressed exactly as they are there — then show the new moment described, each person in the pose described for them now (anyone whose pose isn't described keeps theirs).`
+    } else if (placeAt) {
+      place = ` ${Label(placeAt)} shows the place: keep its layout, architecture, colours and light, but not the people in it.`
     }
-    const keep = names.length ? ` ${names.join('; ')}. Keep each character's face, hair and outfit exactly as in their reference, but pose them as described here, not as they stand in the reference.` : ''
     const props = objects.length ? ` In it, ${objects.join('; ')}.` : ''
+    let prompt: string
+    if (opts.cast) {
+      // Who is in the frame, left to right, and nobody else — each with their picture, or their look in words.
+      const byId = new Map(opts.characters.map((c) => [c.id, c]))
+      const said = opts.prompt.toLowerCase()
+      let unseen = false
+      const who = opts.cast.map((p) => {
+        const c = p.characterId ? byId.get(p.characterId) : undefined
+        const how = [p.where, p.doing].filter(Boolean).join('; ')
+        if (c && pics.has(c.id)) return `${p.name}${how ? ` (${how})` : ''} — the face, hair and outfit of ${pictured(c)}`
+        unseen = true
+        const words = p.look ? (said.includes(p.look.toLowerCase().slice(0, 40)) ? ', as described' : `: ${p.look}`) : ''
+        return `${p.name}${how ? ` (${how})` : ''} — no picture${words}`
+      })
+      // People a reference picture shows who aren't in this moment: named, so the editor doesn't bring them along.
+      const gone = placeAt ? [...new Set(opts.placePeople ?? [])].filter((n) => !opts.cast!.some((p) => p.name.toLowerCase() === n.toLowerCase())) : []
+      const roster = opts.cast.length ? `Exactly ${countOf(opts.cast.length)} in the frame, left to right: ${who.join('; ')}. Nobody else.` : 'Nobody in the frame.'
+      const out = gone.length ? ` ${andList(gone)} from ${label(placeAt)} ${gone.length > 1 ? 'are' : 'is'} not here — leave them out.` : ''
+      const rules = opts.cast.length ? ` Never mix one person's look with another's. Pose people as described, not as in their pictures.${unseen ? " Draw anyone without a picture as described, never with someone else's face." : ''}` : ''
+      prompt = `${opts.prompt}${style}${place}${props}${look} ${roster}${out}${rules}`
+    } else {
+      const names = withRefs
+        .filter((c) => pics.has(c.id))
+        .map((c) => {
+          const angle = opts.angles?.[c.id]
+          const view = angle && angle !== 'front' ? angleWords[angle] : ''
+          return `${c.name} is the person in ${pictured(c)}${view ? ` — show them ${view}` : ''}`
+        })
+      // No room left for someone's picture (or, unless the prompt is complete, none at all): their look in words.
+      const unseen = opts.characters
+        .filter((c) => !pics.has(c.id) && (withRefs.includes(c) || (!opts.formatted && c.appearance)))
+        .map((c) => `${c.name} has no picture here${c.appearance ? `: ${c.appearance}` : ''} — never give them anyone else's face`)
+      const keep = names.length ? ` ${names.join('; ')}. Keep each character's face, hair and outfit exactly as in their reference, but pose them as described here, not as they stand in the reference.` : ''
+      prompt = `${opts.prompt}${style}${keep}${unseen.length ? ` ${unseen.join('; ')}.` : ''}${props}${place}${look}`
+    }
     return {
       recipeId: edit.id,
-      params: { prompt: `${opts.prompt}${style}${keep}${props}${place}${look}`, images, aspect: opts.aspect ?? '16:9', quality: '1' },
+      params: { prompt, images, aspect: opts.aspect ?? '16:9', quality: '1' },
       label: 'Scene',
       origin: opts.origin,
       characterIds: opts.characters.map((c) => c.id),
       projectId: opts.projectId
     }
   }
-  const t2i = (opts.recipeId && recipes.find((r) => r.id === opts.recipeId)) || pickTextImageRecipe(recipes)
+  // A chosen editor that needs a picture to edit never paints from words alone.
+  const t2i = (!onePicture && chosen) || pickTextImageRecipe(recipes)
   if (!t2i) throw new Error('No image model is available. Start ComfyUI and check Connectors.')
   const looks = opts.formatted ? [] : opts.characters.filter((c) => c.appearance).map((c) => `${c.name}: ${c.appearance}`)
   return {
@@ -479,6 +575,11 @@ export function facesPassRequest(opts: {
   doing?: Record<ID, string>
   /** Others in the shot without a picture: they stay as painted (and count toward how many people are there). */
   others?: { name: string; where?: string }[]
+  /**
+   * Everyone in the frame, left to right (a story still's plan): listed in that order, each with their picture or — with
+   * none, or no room for it — as painted, and all of them counted. Takes the place of `where` / `doing` / `others`.
+   */
+  cast?: SceneCast[]
   /** The place's sheet view: the setting is made exactly that place (the Director's keyframes keep their location). */
   place?: ID
   /** Things on their sheets (props, vehicles): each made exactly the one in its picture. */
@@ -492,53 +593,56 @@ export function facesPassRequest(opts: {
 }): GenRequest | undefined {
   const { edit } = opts
   const klein = edit.id === 'flux2-klein'
-  const cap = edit.params.find((p) => p.key === 'images')?.maxItems ?? (klein ? 4 : 6)
   const label = (n: number): string => (klein ? `image ${n}` : `<image${n}>`)
-  const people = opts.characters.filter((c) => characterRefs(c, 1).length).slice(0, Math.max(1, cap - 1))
-  // The place and the things take a picture each after the people's (one per person kept back for them).
-  const extras = (opts.place ? 1 : 0) + (opts.things?.length ?? 0)
-  if (!people.length && !extras) return undefined
-  const each = people.length ? Math.max(1, Math.min(2, Math.floor((cap - 1 - Math.min(extras, cap - 1 - people.length)) / people.length))) : 0
+  const people = opts.characters.filter((c) => characterRefs(c, 1).length)
+  if (!people.length && !opts.place && !opts.things?.length) return undefined
+  // The painting is image 1: the rest of the editor's pictures go to the people (one each first), the place and the
+  // things, then a second picture for the first two. Nobody is dropped for want of room — they stay as painted.
+  const room = refBudget(edit) - 1
   const images: ID[] = []
-  const names: string[] = []
-  for (const c of people) {
-    const refs = characterRefsFor(c, opts.angles?.[c.id], each)
-      .filter((id) => !images.includes(id))
-      .slice(0, Math.max(0, cap - 1 - images.length))
-    if (!refs.length) continue
-    const first = images.length + 2
-    images.push(...refs)
-    const how = [opts.where?.[c.id], opts.doing?.[c.id]].filter(Boolean).join(', ')
-    names.push(`${c.name}${how ? `, ${how}` : ''} — looks exactly like ${refs.map((_, i) => label(first + i)).join(' and ')}`)
-  }
-  for (const o of opts.others ?? []) names.push(`${o.name}${o.where ? `, ${o.where}` : ''} — as painted`)
-  // The place and the things, while there's room for their pictures.
-  let place = ''
-  if (opts.place && images.length < cap - 1 && !images.includes(opts.place)) {
-    images.push(opts.place)
-    place = ` The setting is exactly the place in ${label(images.length + 1)} — the same architecture, layout, materials, colours and landmarks — seen from ${label(1)}'s camera; nobody from ${label(images.length + 1)} joins the picture.`
-  }
+  let placeAt = 0
   const things: string[] = []
-  for (const t of opts.things ?? []) {
-    if (images.length >= cap - 1 || images.includes(t.ref)) continue
-    images.push(t.ref)
-    things.push(`the ${t.name} is exactly the one in ${label(images.length + 1)} (the same shape, materials, colours and markings)`)
-  }
+  const pics = allotPictures(people, opts.angles, images, room, () => {
+    if (opts.place && images.length < room && !images.includes(opts.place)) {
+      images.push(opts.place)
+      placeAt = images.length + 1
+    }
+    for (const t of opts.things ?? []) {
+      if (images.length >= room || images.includes(t.ref)) continue
+      images.push(t.ref)
+      things.push(`the ${t.name} is exactly the one in ${label(images.length + 1)} (the same shape, materials, colours and markings)`)
+    }
+  })
   if (!images.length) return undefined
+  const looks = (c: Character | undefined): string => (c && pics.has(c.id) ? `looks exactly like ${pics.get(c.id)!.map((i) => label(i + 1)).join(' and ')}` : 'as painted')
+  const names = opts.cast
+    ? opts.cast.map((p) => {
+        const how = [p.where, p.doing].filter(Boolean).join(', ')
+        return `${p.name}${how ? `, ${how}` : ''} — ${looks(people.find((c) => c.id === p.characterId))}`
+      })
+    : [
+        ...people.map((c) => {
+          const how = [opts.where?.[c.id], opts.doing?.[c.id]].filter(Boolean).join(', ')
+          return `${c.name}${how ? `, ${how}` : ''} — ${looks(c)}`
+        }),
+        ...(opts.others ?? []).map((o) => `${o.name}${o.where ? `, ${o.where}` : ''} — as painted`)
+      ]
+  const place = placeAt ? ` The setting is exactly the place in ${label(placeAt)} — the same architecture, layout, materials, colours and landmarks — seen from ${label(1)}'s camera; nobody from ${label(placeAt)} joins the picture.` : ''
   // Painting models often blend two people into one (or add strangers): say how many belong in the frame and who.
   const n = names.length
   const count = n === 1 ? 'exactly one person' : `exactly ${['', '', 'two', 'three', 'four', 'five', 'six'][n] ?? n} people`
+  const doing = opts.cast?.some((p) => p.doing) || (opts.doing && Object.keys(opts.doing).length)
   // The references give looks only: their poses (a sheet stands straight) must not replace the painting's.
-  const poses = `Keep every person's pose exactly as painted in ${label(1)} — the same posture, body position, limbs, hands, head turn and gaze, and anything they hold${opts.doing && Object.keys(opts.doing).length ? ' (as described above)' : ''}; take only looks from the reference pictures, never their pose or background.`
+  const poses = `Keep every person's pose exactly as painted in ${label(1)} — the same posture, body position, limbs, hands, head turn and gaze, and anything they hold${doing ? ' (as described above)' : ''}; take only looks from the reference pictures, never their pose or background.`
   const keep = place ? 'its art style, composition, lighting, colours and camera' : 'its art style, setting, background, lighting, colours and camera'
   const thingsLine = things.length ? ` In it, ${things.join('; ')}.` : ''
   const prompt = n
-    ? `Redraw ${label(1)} as the same picture — keep ${keep} — with ${count} in the foreground: ${names.join('; ')}. Give each of them the face, hair, skin tone, build and outfit of their reference, drawn in the art style of ${label(1)}. ${poses}${place}${thingsLine} Anyone else in the foreground of ${label(1)} becomes one of them or is removed; people far in the background stay. Change nothing else and add no text.`
+    ? `Redraw ${label(1)} as the same picture — keep ${keep} — with ${count} in the foreground${opts.cast ? ', left to right' : ''}: ${names.join('; ')}. Give everyone with a picture the face, hair, skin tone, build and outfit in it, drawn in the art style of ${label(1)}, and never mix one person's look with another's. ${poses}${place}${thingsLine} Anyone else in the foreground of ${label(1)} becomes one of them or is removed; people far in the background stay. Change nothing else and add no text.`
     : `Redraw ${label(1)} as the same picture — keep ${keep}, and everyone in it exactly as painted.${place}${thingsLine} Draw it all in the art style of ${label(1)}. Change nothing else and add no text.`
   const params: Record<string, unknown> = { prompt, images, aspect: opts.aspect, quality: '1', storyStage: 'faces', ...(opts.meta ?? {}) }
   if (edit.params.some((p) => p.key === 'sizeFrom')) params.sizeFrom = 'reference'
   if (opts.loras?.length && edit.params.some((p) => p.type === 'loras')) params.loras = opts.loras
-  return withEditSettings({ recipeId: edit.id, params, label: opts.label, origin: opts.origin, characterIds: people.map((c) => c.id), projectId: opts.projectId })
+  return withEditSettings({ recipeId: edit.id, params, label: opts.label, origin: opts.origin, characterIds: people.filter((c) => pics.has(c.id)).map((c) => c.id), projectId: opts.projectId })
 }
 
 // ─── Clips ───────────────────────────────────────────────────────────────────

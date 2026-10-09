@@ -6,7 +6,7 @@ import { nanoid } from 'nanoid'
 import type { ActionType, Adventure, GenJob, StoryAction } from '@shared/types'
 import { errorText } from '@/lib/api'
 import { db } from '@/stores/db'
-import { hasRecipeKind, waitForChain } from '@/stores/gen'
+import { chainResult, hasRecipeKind } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { action as makeAction } from '../engine/adventure'
 import { joinAction, syncAdventureCast } from '../engine/cast'
@@ -218,10 +218,10 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
       const job = jobs?.[0]
       if (!job) return
       mark(id, { animate: 'keyframe', keyframeJobId: job.id })
-      // The still (after its repaint, when the characters are put in by the edit model). A wait that can't go on
-      // (the job is gone) clears the keyframe mark rather than leaving it spinning.
-      const done = await waitForChain(job.id).catch(() => undefined)
-      if (!done || done.status !== 'done' || !done.outputs?.length) {
+      // The still (after its repaint, when the characters are put in by the edit model — its draft when that failed). A
+      // wait that can't go on (the job is gone) clears the keyframe mark rather than leaving it spinning.
+      const done = await chainResult(job.id).catch(() => undefined)
+      if (!done?.outputs.length) {
         mark(id, { animate: undefined, keyframeJobId: undefined })
         return
       }

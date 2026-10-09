@@ -5,7 +5,7 @@
 import { nanoid } from 'nanoid'
 import type { ActionType, Adventure, Character, CollectionName, ID, Scenario, StoryAction } from '@shared/types'
 import { loadCollection, db } from '@/stores/db'
-import { hasRecipeKind, waitForChain } from '@/stores/gen'
+import { chainResult, hasRecipeKind } from '@/stores/gen'
 import { action as makeAction, finalizeAdventure, mergeScenario, needsSetup, scenarioTexts, startAdventure } from '@/features/stories/engine/adventure'
 import { addToCast, syncAdventureCast } from '@/features/stories/engine/cast'
 import { animateAction, narrateAction, seeAction } from '@/features/stories/engine/media'
@@ -347,8 +347,9 @@ function autoMedia(advId: ID, actionId: ID): TurnOutcome['media'] {
     void (async () => {
       const [job] = await seeAction(adv, target)
       if (!job) return
-      const done = await waitForChain(job.id)
-      if (done.status !== 'done' || !done.outputs?.length) return
+      // The still — its draft when the repaint that puts the characters in failed (the clip still comes).
+      const done = await chainResult(job.id)
+      if (!done.outputs.length) return
       await untilAttached(advId, actionId, done.outputs[0])
       const fresh = db.get('adventures', advId)
       const t = fresh?.actions.find((a) => a.id === actionId)

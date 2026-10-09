@@ -5,7 +5,8 @@
 //   1. Presence — who is in each picture: names (findPerson, cast cards first, the user's own characters), the presence
 //      gate (named in the telling, stayers, exits, POV), the per-turn cast pick, strays, location cards.
 //   2. Clips — one plan for the keyframe and the clip, off-screen speakers, who is on screen, thoughts.
-//   3. Requests — (later) how stills' and keyframes' requests are built.
+//   3. Requests — how stills' requests are built: the roster and who to leave out, picture budgets, the place's picture,
+//      carrying on (stale stills, same people), the editor for several pictures, failed repaints, clip continuity.
 import { build } from 'esbuild'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -62,6 +63,7 @@ const STUBS = {
       return { ...j, status: 'done', outputs: [asset.id] }
     }
     export async function waitForChain(id) { return waitForJob(id) }
+    export async function chainResult(id) { const j = await waitForChain(id); return { job: j, outputs: j.status === 'done' ? j.outputs : [] } }
     export async function retryJob() { return [] }
     export function isActive() { return false }
     export function useHasRecipeKind() { return true }
@@ -410,7 +412,199 @@ console.log('Animate plans the shot once')
 }
 
 // ═══ 3. Requests ═════════════════════════════════════════════════════════════════════════════════════════════════════
-// (How stills' and keyframes' requests are built — numbered pictures, rosters, budgets — goes here.)
+// How stills' requests are built: who is in the frame (the roster, who to leave out), which pictures go along (budgets,
+// the place's picture, carrying on), the editor (never Kontext for several pictures), failed repaints, clip continuity.
+
+const qwen = { id: 'qwen21-edit', name: 'Qwen Image 2.1 Edit', kind: 'image', mode: 'reference', available: true, params: [{ key: 'prompt' }, { key: 'images', type: 'images', maxItems: 10 }, { key: 'aspect' }] }
+const klein = { id: 'flux2-klein', name: 'Flux 2 Klein', kind: 'image', mode: 'reference', available: true, params: [{ key: 'prompt' }, { key: 'images', type: 'images', maxItems: 4 }, { key: 'aspect' }] }
+const kontext = { id: 'flux-kontext', name: 'Flux Kontext', kind: 'image', mode: 'image-edit', available: true, params: [{ key: 'prompt' }, { key: 'images', type: 'images', maxItems: 2 }] }
+const krea = { id: 'krea2-t2i', name: 'Krea', kind: 'image', mode: 'text', available: true, params: [{ key: 'prompt' }, { key: 'negative' }, { key: 'aspect' }, { key: 'initImage', type: 'image' }, { key: 'denoise' }] }
+/** The recipes ComfyUI lists, and the image editor chosen in Settings → Images (if any). */
+const setup = (recipes, edits) => {
+  g.__gen.recipes = recipes
+  g.__gen.models = {}
+  g.__settings.imageGen = edits ? { edits: { recipeId: edits } } : {}
+  g.__toasts = []
+}
+/** A turn's still in the library, made for `text`, showing `people`. */
+const still = (id, text, people, extra = {}) => {
+  data.assets[id] = { ...asset(id, 1344, 768, { storyTextSig: director.textSig(text), storyPeopleNames: people, storyLocation: tavern.id }), createdAt: 1, ...extra }
+  return { kind: 'image', assetId: id }
+}
+/** A plan made for `text` (the current words of its turn). */
+const shotOf = (text, subjects, extra = {}) => ({ ...prevShot(subjects, extra), textSig: director.textSig(text) })
+/** A turn with its plan for its own words. */
+const planned = (id, text, subjects, extra = {}, media) => turn(id, text, { shot: shotOf(text, subjects, extra), ...(media ? { media } : {}) })
+const stillOf = async (adv, target) => (await media.planStill(adv, target, { aspect: '16:9', reuse: true })).req
+const kreaStory = { settings: { imageGen: { aspect: '16:9' }, imageRecipeId: 'krea2-t2i' } }
+
+console.log('the roster, and who to leave out')
+{
+  setup([qwen])
+  const t1 = 'Mira, Kael and Rhys drink at the bar.'
+  const a1 = planned('r1', t1, [subj('Mira', 'mira', 'left'), subj('Kael', 'kael', 'center'), subj('Rhys', 'rhys', 'right')], {}, [still('st-r1', t1, ['Mira', 'Kael', 'Rhys'])])
+  const a2 = planned('r2', 'Mira turns to Kael.', [subj('Kael', 'kael', 'right', { facing: 'left', pose: 'leaning on the bar' }), subj('Mira', 'mira', 'left', { facing: 'right', holding: ['map'] })])
+  const r = await stillOf(adv5([a1, a2]), a2)
+  const p = String(r.params.prompt)
+  check('fewer people than the moment before: it carries on from that still (image 1)', r.recipeId === 'qwen21-edit' && r.params.images[0] === 'st-r1', JSON.stringify(r.params.images))
+  check('…with who is there, left to right', /Exactly two people in the frame, left to right: Mira \(first from the left, in profile facing frame right; holding the map\) — the face, hair and outfit of <image\d>; Kael \(second from the left, in profile facing frame left; leaning on the bar\) — the face, hair and outfit of <image\d>\. Nobody else\./.test(p), p)
+  check('…who from it isn’t here', /Rhys from <image1> is not here — leave them out\./.test(p), p)
+  check('…and the rules', /Never mix one person's look with another's\. Pose people as described, not as in their pictures\./.test(p), p)
+  check('the still remembers who it shows', JSON.stringify(r.params.storyPeopleNames) === '["Kael","Mira"]', JSON.stringify(r.params.storyPeopleNames))
+
+  const a3 = planned('r3', 'Bo bursts in and sits beside Mira.', [subj('Mira', 'mira', 'left'), subj('Bo', 'bo', 'center'), subj('Sam the barkeep', undefined, 'right', { look: 'a bald barkeep with a grey beard' })])
+  const q = await stillOf(adv5([a1, a3]), a3)
+  const qp = String(q.params.prompt)
+  check('someone arrived: not carried on from — the place’s picture, after the people', q.params.images[0] !== 'st-r1' && q.params.images.at(-1) === 'st-r1', JSON.stringify(q.params.images))
+  check('…whose people who aren’t here are left out by name', /Kael and Rhys from <image3> are not here — leave them out\./.test(qp), qp)
+  check('…everyone counted, whoever has no picture described', /Exactly three people in the frame/.test(qp) && /Sam the barkeep \([^)]*\) — no picture/.test(qp) && qp.includes('a bald barkeep with a grey beard'), qp)
+}
+
+console.log('stills made for other words')
+{
+  setup([qwen])
+  const old = 'The five of you drink at the bar.'
+  const fresh = 'The bar is empty but for Mira.'
+  const a2 = planned('s2', 'Mira sighs.', [subj('Mira', 'mira', 'center')])
+  // Turn 1 was retried: its words changed; its plan and its still are of the old ones.
+  const a1 = turn('s1', fresh, { shot: shotOf(old, [subj('Mira', 'mira', 'left'), subj('Kael', 'kael', 'right')]), media: [still('st-s1', old, ['Mira', 'Kael'])] })
+  check('a retried turn’s old still is neither carried on from nor the place', !(await stillOf(adv5([a1, a2]), a2)).params.images.includes('st-s1'))
+  const b1 = planned('s1', fresh, [subj('Mira', 'mira', 'center')], {}, [still('st-s1', old, ['Mira'])])
+  check('…also when only the still is old', !(await stillOf(adv5([b1, a2]), a2)).params.images.includes('st-s1'))
+  const c1 = planned('s1', fresh, [subj('Mira', 'mira', 'center')], {}, [still('st-c1', fresh, ['Mira'])])
+  check('…one made for its words is', (await stillOf(adv5([c1, a2]), a2)).params.images[0] === 'st-c1')
+}
+
+console.log('picture budgets')
+{
+  setup([klein])
+  const t = 'Everyone gathers at the bar.'
+  const all = [subj('Mira', 'mira', 'left'), subj('Kael', 'kael', 'left'), subj('Rhys', 'rhys', 'center'), subj('Ana', 'ana', 'right'), subj('Bo', 'bo', 'right')]
+  const a = planned('k1', t, all, { change: 'new' })
+  const r = await stillOf(adv5([a]), a)
+  const kp = String(r.params.prompt)
+  check('Klein: four pictures at most', r.recipeId === 'flux2-klein' && r.params.images.length === 4, JSON.stringify(r.params.images))
+  check('…the fifth person in words, and counted', /Exactly five people in the frame/.test(kp) && /Bo \([^)]*\) — no picture: Bo: tall, dark coat/.test(kp), kp)
+
+  setup([klein, krea])
+  const b = planned('k2', t, all.slice(0, 4), { change: 'new' })
+  const f = await stillOf(adv5([b], kreaStory), b)
+  const pass = f.then?.request
+  const fp = String(pass?.params.prompt)
+  check('a painting model paints (a draft), Klein repaints the people', f.recipeId === 'krea2-t2i' && pass?.recipeId === 'flux2-klein' && f.params.storyStage === 'draft' && pass?.params.storyStage === 'faces', `${f.recipeId} ${pass?.recipeId} ${f.params.storyStage}`)
+  check('…three pictures besides the painting; the fourth person stays as painted, counted', pass?.params.images.length === 3 && /exactly four people in the foreground, left to right/.test(fp) && /Ana, [^;]* — as painted/.test(fp), fp)
+  check('…only those it puts in are its characters', JSON.stringify(pass?.characterIds) === '["mira","kael","rhys"]', JSON.stringify(pass?.characterIds))
+
+  setup([qwen])
+  data.characters.mira.sheet['full-body'] = 'mira-fb'
+  data.characters.kael.sheet['full-body'] = 'kael-fb'
+  data.assets['mira-fb'] = asset('mira-fb')
+  data.assets['kael-fb'] = asset('kael-fb')
+  data.assets['stag-wide'] = asset('stag-wide', 1344, 768)
+  const stag = { id: 'loc-stag', type: 'location', name: 'The Gilded Stag', entry: 'A smoky tavern.', triggers: 'Gilded Stag', createdAt: 0, updatedAt: 0, sheet: { views: { wide: 'stag-wide' } } }
+  const c = planned('k3', t, all.slice(0, 4))
+  const withSheet = adv5([c])
+  withSheet.cards.push(stag)
+  const q = await stillOf(withSheet, c)
+  check('Qwen: six pictures — one per person, the place, then a second for the first', JSON.stringify(q.params.images) === '["mira-f","kael-f","rhys-f","ana-f","stag-wide","mira-fb"]', JSON.stringify(q.params.images))
+  check('…numbered for who they are', /Mira \([^)]*\) — the face, hair and outfit of <image1> and <image6>/.test(String(q.params.prompt)) && /<image5> shows the place/.test(String(q.params.prompt)), String(q.params.prompt))
+}
+
+console.log('the place’s picture')
+{
+  const t1 = 'Mira and Kael at the bar.'
+  const t0 = 'The bar, empty at dawn.'
+  const a0 = planned('p0', t0, [], {}, [still('pl-empty', t0, [])])
+  const a1 = planned('p1', t1, [subj('Mira', 'mira', 'left'), subj('Kael', 'kael', 'right')], {}, [still('pl-people', t1, ['Mira', 'Kael'])])
+  const target = turn('p2', 'Mira waits.')
+  const here = { location: tavern, change: 'same' }
+  check('a still with nobody in it beats a newer one with people', media.placePicture(adv5([a0, a1, target]), here, target)?.id === 'pl-empty')
+  check('…one with people says who', JSON.stringify(media.placePicture(adv5([a1, target]), here, target)) === '{"id":"pl-people","people":["Mira","Kael"]}', JSON.stringify(media.placePicture(adv5([a1, target]), here, target)))
+  const sheet = adv5([a0, a1, target])
+  sheet.cards.push({ id: 'loc-stag', type: 'location', name: 'The Gilded Stag', entry: 'A smoky tavern.', triggers: 'Gilded Stag', createdAt: 0, updatedAt: 0, sheet: { views: { wide: 'stag-wide' } } })
+  check('the location sheet’s view beats both', JSON.stringify(media.placePicture(sheet, here, target)) === '{"id":"stag-wide","people":[],"sheet":true}')
+
+  setup([klein, krea])
+  const b = planned('p3', 'Mira waits by the bar.', [subj('Mira', 'mira', 'center')], { continuous: false })
+  const f = await stillOf(adv5([a0, b], kreaStory), b)
+  check('a painting model’s repaint gets the place’s picture too', f.then?.request.params.images.includes('pl-empty') && /The setting is exactly the place in image 3/.test(String(f.then?.request.params.prompt)), JSON.stringify(f.then?.request.params.images))
+}
+
+console.log('image to image carries on only with the same people')
+{
+  setup([krea])
+  const t1 = 'Mira and Kael talk at the bar.'
+  const two = (pose = 'standing') => [subj('Mira', 'mira', 'left', { pose }), subj('Kael', 'kael', 'right', { pose: 'standing' })]
+  const a1 = planned('i1', t1, two(), {}, [still('st-i1', t1, ['Mira', 'Kael'])])
+  const same = planned('i2', 'Kael goes on talking.', two())
+  const r = await stillOf(adv5([a1, same], kreaStory), same)
+  check('the same people, the same pose: a small step (0.58)', r.params.initImage === 'st-i1' && r.params.denoise === 0.58, `${r.params.initImage} ${r.params.denoise}`)
+  const sat = planned('i2', 'Mira sits down at the bar.', two('sitting at the bar'))
+  const s = await stillOf(adv5([a1, sat], kreaStory), sat)
+  check('…someone’s pose changed: free to re-pose them (0.85)', s.params.initImage === 'st-i1' && s.params.denoise === 0.85, `${s.params.initImage} ${s.params.denoise}`)
+  const left = planned('i2', 'Kael leaves; Mira stays.', [subj('Mira', 'mira', 'left', { pose: 'standing' })])
+  check('…someone left: not carried on from (no ghost)', (await stillOf(adv5([a1, left], kreaStory), left)).params.initImage !== 'st-i1')
+}
+
+console.log('the image editor for several pictures')
+{
+  setup([kontext, qwen], 'flux-kontext')
+  const a = planned('x1', 'Mira and Kael at the bar.', [subj('Mira', 'mira', 'left'), subj('Kael', 'kael', 'right')], { change: 'new' })
+  const r = await stillOf(adv5([a]), a)
+  check('a chosen Kontext isn’t given a scene’s pictures: Qwen does it', r.recipeId === 'qwen21-edit' && ['mira-f', 'kael-f'].every((id) => r.params.images.includes(id)), r.recipeId)
+  await stillOf(adv5([a]), a)
+  check('…said once a session', g.__toasts.length === 1 && /one picture at a time/.test(g.__toasts[0].title), JSON.stringify(g.__toasts))
+  const kontextStory = { settings: { imageGen: { aspect: '16:9' }, imageRecipeId: 'flux-kontext' } }
+  const k = await stillOf(adv5([a], kontextStory), a)
+  check('the story’s model set to Kontext: the still still gets its pictures', k.recipeId === 'qwen21-edit' && ['mira-f', 'kael-f'].every((id) => k.params.images.includes(id)), `${k.recipeId} ${JSON.stringify(k.params.images)}`)
+  setup([kontext, krea], 'flux-kontext')
+  const n = await stillOf(adv5([a], kontextStory), a)
+  check('…with no other editor it is painted from words, never sent to Kontext without a picture', n.recipeId === 'krea2-t2i', n.recipeId)
+}
+
+console.log('which clip a clip carries on from')
+{
+  const clip = (id, text, ids, extra = {}) => {
+    data.assets[id] = { id, kind: 'video', path: `C:/x/${id}.mp4`, name: id, width: 1344, height: 768, params: { storyTextSig: director.textSig(text), storyLocation: tavern.id }, characterIds: ids, createdAt: 2, ...extra }
+    return { kind: 'video', assetId: id }
+  }
+  const t1 = 'Mira and Kael by the hearth.'
+  const a1 = planned('c1', t1, [subj('Mira', 'mira', 'left'), subj('Kael', 'kael', 'right')], {}, [still('cs-1', t1, ['Mira', 'Kael']), clip('cl-1', t1, ['mira', 'kael'])])
+  const target = turn('c3', 'Mira stands.')
+  const shot = shotOf('Mira stands.', [subj('Mira', 'mira', 'left')])
+  const from = (actions, s = shot) => media.previousClip(adv5([...actions, target]), target, s, '16:9')?.id
+  check('the clip of the turn before, same place, with everyone in this shot', from([a1]) === 'cl-1')
+  check('…passages without a shot in between are fine', from([a1, turn('c2', 'Silence.')]) === 'cl-1')
+  check('…not when someone in this shot isn’t in it', from([a1], shotOf('Mira stands.', [subj('Mira', 'mira', 'left'), subj('Rhys', 'rhys', 'right')])) === undefined)
+  check('…not when a still of that moment came after it', from([{ ...a1, media: [...a1.media, still('cs-1b', t1, ['Mira'], { createdAt: 5 })] }]) === undefined)
+  check('…not past a nearer turn with a shot', from([a1, planned('c2', 'Mira looks at the fire.', [subj('Mira', 'mira', 'left')])]) === undefined)
+  check('…not a retried turn’s clip', from([{ ...a1, text: 'Mira alone by the hearth.' }]) === undefined)
+}
+
+console.log('a failed repaint leaves its draft')
+{
+  // The real stores/gen.ts (the engine bundle above has a stub), its waits answered from these jobs.
+  const genDir = mkdtempSync(join(tmpdir(), 'story-gen-'))
+  const real = { name: 'real-gen', setup: (b) => (b.onResolve({ filter: /^@\/stores\/gen$/ }, () => ({ path: resolveTs(join(renderer, 'stores/gen')) })), plugin.setup(b)) }
+  await build({ stdin: { contents: `export * from '@/stores/gen'`, resolveDir: renderer, loader: 'ts' }, bundle: true, format: 'esm', platform: 'node', target: 'node22', outfile: join(genDir, 'gen.mjs'), logLevel: 'error', plugins: [real], nodePaths: [join(root, 'node_modules')] })
+  const gen = await import(pathToFileURL(join(genDir, 'gen.mjs')).href)
+  rmSync(genDir, { recursive: true, force: true })
+  const jobs = {
+    paint: { id: 'paint', status: 'done', outputs: ['draft-1'], then: { request: {}, into: 'images', fallback: true }, next: 'faces' },
+    faces: { id: 'faces', status: 'error', error: 'Out of memory', outputs: [], prev: 'paint', characterIds: ['mira'] },
+    paint2: { id: 'paint2', status: 'done', outputs: ['draft-2'], then: { request: {}, into: 'images', fallback: true }, next: 'faces2' },
+    faces2: { id: 'faces2', status: 'done', outputs: ['final-2'], prev: 'paint2' },
+    paint3: { id: 'paint3', status: 'done', outputs: ['draft-3'], then: { request: {}, into: 'images' }, next: 'faces3' },
+    faces3: { id: 'faces3', status: 'error', error: 'boom', outputs: [], prev: 'paint3' }
+  }
+  g.__invoke = { 'gen:wait': (id) => jobs[id] }
+  const r = await gen.chainResult('paint')
+  check('the draft stands, marked as one, with the repaint’s error', r.stage === 'draft' && r.outputs[0] === 'draft-1' && r.failed?.error === 'Out of memory' && r.failed?.characterIds?.[0] === 'mira', JSON.stringify(r))
+  const ok = await gen.chainResult('paint2')
+  check('a repaint that worked is the result', ok.stage === undefined && ok.outputs[0] === 'final-2')
+  const none = await gen.chainResult('paint3')
+  check('no fallback: nothing', none.outputs.length === 0 && none.job.id === 'faces3')
+}
 
 function errorOf(e) {
   return e instanceof Error ? e.message : String(e)
