@@ -26,6 +26,7 @@
 // posture changed), panels, keyframes and clips (each person's starting pose, their motion with their first line, the
 // lines at the times they're heard) say what each body is doing, what they hold and how they look.
 import { nanoid } from 'nanoid'
+import { REF_WORDING } from '@shared/ref-tags'
 import type { Adventure, Asset, Character, GenJob, GenRequest, ID, RecipeInfo, SheetSlot, ShotLine, ShotSubject, StoryAction, StoryShot, Timeline, TimelineClip, TimelineTrack } from '@shared/types'
 import { errorText, invoke } from '@/lib/api'
 import { animateScene, characterRefs, characterRefsFor, clipPath, facesPassRequest, loraFits, loraInfo, lorasFor, pickEditRecipe, resolveSceneRecipe, sceneImageRequest, takesImages, type LoraInfo } from '@/lib/characters'
@@ -37,22 +38,22 @@ import { db } from '@/stores/db'
 import { useGen, waitForChain } from '@/stores/gen'
 import { useSettings } from '@/stores/settings'
 import { bubbleLayers, bubblesOn, COMIC_STYLE, storyLines } from './bubbles'
-import { voiceCharacter, voiceNotes } from './cast-voices'
+import { resolveCharacter, voiceCharacter, voiceNotes } from './cast-voices'
 import { cardMatches } from './context'
 import { clampClip, estimateTimings, lineSpeaker, speakLines, storyPeople, type SpokenLines } from './dialogue'
-import { angleFor, cameraWords, currentPlace, directorInput, keepShot, momentOf, notePeople, placeRefFor, planShot, POSITION_X, recentStory, rememberPlaceStill, textSig, updateFresh } from './director'
+import { angleFor, cameraWords, castOverride, currentPlace, directorInput, keepShot, momentOf, notePeople, placeRefFor, planShot, POSITION_X, recentStory, rememberPlaceStill, strayNames, textSig, updateFresh } from './director'
 import { characterById, playerCharacter } from './player'
 import { ingClause, poseShift, quietPose } from './poses'
 import { isPlayerAction, playerLine } from './text'
 import { textOf, withStoryRun } from './story-characters'
 import { planNarration, speakNarration } from './narration'
 
-/** Linked Stitch characters whose cards are mentioned in `text`. */
+/** Stitch characters whose cards are mentioned in `text` (an unlinked card naming one of the user's characters too). */
 export function charactersIn(adv: Adventure, text: string): Character[] {
   const out: Character[] = []
   for (const card of adv.cards) {
-    if (!card.characterId || !cardMatches(card, text)) continue
-    const c = db.get('characters', card.characterId)
+    if ((!card.characterId && card.type !== 'character') || !cardMatches(card, text)) continue
+    const c = card.characterId ? db.get('characters', card.characterId) : resolveCharacter(adv, { name: card.name })
     if (c && !out.some((x) => x.id === c.id)) out.push(c)
   }
   // The player: their character, or the persona with the profile avatar as its picture (`engine/player.ts`).
@@ -213,7 +214,7 @@ function stillPrompt(shot: StoryShot, format: FormatInfo, opts: { refs: boolean;
   // prose), anchored so the camera and the place are always in it.
   // …unless it paints people who aren't in the moment, or parrots the format guide back.
   const strays = (opts.absent ?? []).some((n) => n.length > 1 && new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(planned ?? ''))
-  const parroted = /\b(the image model|reference images?|image \d|<image\d>)\b/i.test(planned ?? '')
+  const parroted = REF_WORDING.test(planned ?? '')
   if (TAG_FORMATS.has(format.format) || !planned || planned.split(/\s+/).length < 10 || looksLikeTags(planned) || /\[shot\s*\d/i.test(planned) || strays || parroted) {
     prompt = buildPrompt(format, parts)
     // Prose kept to a sensible length: with many people, their poses stay and the extras go first.
@@ -240,27 +241,47 @@ function stillPrompt(shot: StoryShot, format: FormatInfo, opts: { refs: boolean;
   return prompt
 }
 
-/** The clip's prompt for MiniMax H3: a director's shot with the exact lines and the sound bed. */
-export function clipPrompt(shot: StoryShot, lines: ShotLine[], opts: { trigger?: string; path: 'reference' | 'fast'; tags: string; chained?: boolean }): string {
+/** "Exactly two people on screen: Mira (on the left), Kael (on the right). Nobody else appears." — who the clip shows, and only them. */
+export function onScreenRoster(shot: Pick<StoryShot, 'subjects'>): string {
+  const n = shot.subjects.length
+  if (!n) return 'No people on screen.'
+  const count = ['', 'one person', 'two people', 'three people', 'four people'][n] ?? `${n} people`
+  const who = [...shot.subjects].sort((a, b) => POSITION_X[a.position] - POSITION_X[b.position]).map((s) => `${s.name} (${WHERE[s.position]})`)
+  return `Exactly ${count} on screen: ${who.join(', ')}. Nobody else appears.`
+}
+
+/** Where a speaker is across the frame, from their line's x. */
+const sideOf = (x: number): string => (x < 0.4 ? WHERE.left : x > 0.6 ? WHERE.right : WHERE.center)
+
+/**
+ * The clip's prompt for MiniMax H3: a director's shot with the exact lines and the sound bed. Who is on screen is said
+ * outright; a line from someone off screen is a voice only. `voiced` = the lines are in the spoken guide: thoughts are
+ * silent there, so they aren't given to H3 to voice.
+ */
+export function clipPrompt(shot: StoryShot, lines: ShotLine[], opts: { trigger?: string; path: 'reference' | 'fast'; tags: string; chained?: boolean; voiced?: boolean }): string {
   const format = promptFormat('h3-fast')
+  const said = opts.voiced ? lines.filter((l) => l.kind !== 'thought') : lines
   const build = (lean: boolean): string => {
     const parts = shotParts(shot, format, { refs: opts.path === 'reference', trigger: opts.trigger, clip: true, lean })
     // One shot per turn: H3 otherwise likes to cut away when the first frame and the description differ.
     parts.camera = `${parts.camera}. ${opts.chained ? 'One continuous take that carries straight on from the first frame' : 'One continuous take'}, no cuts`
+    parts.action = [parts.action?.trim().replace(/[.]?$/, '.'), onScreenRoster(shot)].filter(Boolean).join(' ')
     // Each person starts in their pose. A speaker's movement goes with their first line (they move as they say it, at the
     // time it's heard); everyone else's with who they are.
     const first = new Map<string, number>()
-    lines.forEach((l, i) => {
+    said.forEach((l, i) => {
       const k = l.speaker?.toLowerCase()
-      if (k && l.kind === 'speech' && !first.has(k)) first.set(k, i)
+      if (k && l.kind === 'speech' && l.x !== undefined && !first.has(k)) first.set(k, i)
     })
     const movers = new Map(shot.subjects.filter((s) => s.motion).map((s) => [s.name.toLowerCase(), s]))
     parts.subjects = parts.subjects?.map((p) => (p.name && first.has(p.name.toLowerCase()) && movers.has(p.name.toLowerCase()) ? { ...p, motion: undefined } : p))
-    parts.dialogue = lines.map((l, i) => {
+    parts.dialogue = said.map((l, i) => {
       const k = l.speaker?.toLowerCase()
       const mover = k && first.get(k) === i ? movers.get(k) : undefined
       const motion = mover?.motion ? unyou(shot, mover.motion.replace(new RegExp(`^${mover.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+`, 'i'), '')) : undefined
-      return { speaker: l.player && l.x === undefined ? 'The player, off screen,' : (l.speaker ?? 'Someone off screen'), text: l.text, thought: l.kind === 'thought', at: l.start, doing: motion ? ingClause(motion) : undefined }
+      // Someone not in frame is a voice only (else H3 puts them in, or moves another mouth to their words).
+      const who = l.x === undefined ? `${l.player ? 'The player' : (l.speaker ?? 'Someone')} (off screen, voice only)` : `${l.speaker ?? 'Someone'} (${sideOf(l.x)})`
+      return { speaker: who, text: l.text, thought: l.kind === 'thought', at: l.start, doing: motion ? ingClause(motion) : undefined }
     })
     parts.sound = shot.sound
     if (lean) parts.mood = undefined
@@ -293,6 +314,8 @@ async function direct(adv: Adventure, target: StoryAction, opts: { focus?: strin
     adv = (await keepShot(adv.id, target.id, shot)) ?? adv
     notePeople(adv, shot)
   }
+  // Who the user picked for this turn's pictures has the last word (kept on the turn, not in the plan).
+  shot = castOverride(adv, target, shot)
   const characters: Character[] = []
   const angles: Record<ID, SheetSlot> = {}
   for (const s of shot.subjects) {
@@ -514,9 +537,8 @@ function stillRequest(
   const format = promptFormat(run.recipe?.id, run.model, { refs: run.refs })
   const comic = comicStyle(d.adv, run.recipe, run.model, loras, s.imageGen?.trigger, format)
   const bubbles = wantsBubbles(d.adv, comic)
-  const absent = storyPeople(d.adv)
-    .filter((p) => !p.player && !d.shot.subjects.some((x) => x.name === p.name))
-    .map((p) => p.name)
+  // People the director's prose mustn't paint: everyone not in the shot (the player by name too, when they aren't).
+  const absent = strayNames(d.adv, d.shot)
   const prompt = stillPrompt(d.shot, format, { refs: run.refs, trigger: s.imageGen?.trigger, bubbles, absent })
   const negative = [negativeFor(format), bubbles && opts.lines.length ? BUBBLE_NEGATIVE : ''].filter(Boolean).join(', ') || undefined
   const meta = {
@@ -592,11 +614,15 @@ function directedFor(d: Directed, shot: StoryShot): Directed {
  * room for (with bubbles on) gets more pictures: `more` builds them once the first is in — each closer on the
  * speakers of its lines, carrying on from the first so the place and everyone in it stay the same.
  */
-export async function planStill(adv: Adventure, target: StoryAction, opts: { focus?: string; aspect: string; origin?: GenRequest['origin']; reuse?: boolean; flow?: FlowRun }): Promise<StillPlan> {
+export async function planStill(
+  adv: Adventure,
+  target: StoryAction,
+  opts: { focus?: string; aspect: string; origin?: GenRequest['origin']; reuse?: boolean; flow?: FlowRun; directed?: Directed }
+): Promise<StillPlan> {
   const s = adv.settings
   const loras = await loraInfo(s.imageGen?.loras)
-  // Resolve Automatic before planning so the director writes for the model that will run.
-  const d = await direct(adv, target, { focus: opts.focus, format: expectedStillFormat(adv, target, loras, opts.focus, opts.flow), reuse: opts.reuse, run: opts.flow })
+  // Resolve Automatic before planning so the director writes for the model that will run (a clip's keyframe uses the clip's own plan).
+  const d = opts.directed ?? (await direct(adv, target, { focus: opts.focus, format: expectedStillFormat(adv, target, loras, opts.focus, opts.flow), reuse: opts.reuse, run: opts.flow }))
   // Lettered lines decide how many pictures: is this still drawn in a style that gets bubbles?
   const guess = stillRecipe(adv, { refs: d.characters.some((c) => characterRefs(c, 1).length > 0) || !!d.placeRef, placeOnly: !d.characters.length, people: d.characters.length > 0, loras, flow: opts.flow })
   const lettered = wantsBubbles(d.adv, comicStyle(d.adv, guess.recipe, guess.model, loras, s.imageGen?.trigger, promptFormat(guess.recipe?.id, guess.model, { refs: guess.refs })))
@@ -700,6 +726,7 @@ async function animateWith(flow: FlowRun, adv: Adventure, target: StoryAction, o
   const iloras = await loraInfo(s.imageGen?.loras)
   const d = await direct(adv, target, { format: expectedStillFormat(adv, target, iloras, undefined, flow), clip: true, reuse: true, run: flow })
   adv = d.adv
+  target = adv.actions.find((a) => a.id === target.id) ?? target
   const shot = d.shot
   const path = clipPath({ videoRecipeId: s.videoRecipeId, characters: d.characters })
   const video = useGen.getState().recipes.find((r) => r.id === (path === 'reference' ? 'h3-reference' : 'h3-fast'))
@@ -743,11 +770,13 @@ async function animateWith(flow: FlowRun, adv: Adventure, target: StoryAction, o
             return null
           })
       : Promise.resolve(null)
-  // H3 Reference hears who speaks: each speaker's voice as an <Audio> reference (their sample, or a line in their voice).
+  // H3 Reference hears who speaks: each on-screen speaker's voice as an <Audio> reference (their sample, or a line in their
+  // voice). Someone heard off screen has no face in the clip to give it to.
+  const onScreen = speakers.filter((id) => d.characters.some((c) => c.id === id))
   const voicing: Promise<Record<ID, ID>> =
-    path === 'reference' && wantVoices && speakers.length
+    path === 'reference' && wantVoices && onScreen.length
       ? flow
-          .step('voice', () => voiceReferences(speakers.map((id) => characterById(id)).filter((c): c is Character => !!c), 3))
+          .step('voice', () => voiceReferences(onScreen.map((id) => characterById(id)).filter((c): c is Character => !!c), 3))
           .catch(() => ({}))
       : Promise.resolve({})
   const dropSpoken = (): void => void speaking.then((sp) => sp && invoke('assets:delete', sp.asset.id, true)).catch(() => {})
@@ -767,7 +796,8 @@ async function animateWith(flow: FlowRun, adv: Adventure, target: StoryAction, o
     if (path === 'fast' && !firstFrame) {
       if (still) keyframeAssetId = still.assetId
       else {
-        const req = (await planStill(adv, target, { aspect, reuse: true, flow })).req
+        // The clip's own plan: the keyframe and the clip's prompt are the same shot.
+        const req = (await planStill(adv, target, { aspect, reuse: true, flow, directed: d })).req
         keyframe = flow.step('images', async () => {
           const [kf] = await useGen.getState().submit(flow.pin(req))
           onStage?.('keyframe', kf)
@@ -792,14 +822,14 @@ async function animateWith(flow: FlowRun, adv: Adventure, target: StoryAction, o
     }
     return await animateScene({
       prompt: '',
-      promptFor: (p, tags) => clipPrompt(shot, lines, { trigger: s.videoGen?.trigger, path: p, tags, chained: !!firstFrame }),
+      promptFor: (p, tags) => clipPrompt(shot, lines, { trigger: s.videoGen?.trigger, path: p, tags, chained: !!firstFrame, voiced: !!spoken }),
       characters: d.characters,
       angles: d.angles,
       placeRef: d.placeRef,
       keyframeAssetId,
       firstFrame,
       voiceGuide: spoken?.asset.id,
-      voiceIds: speakers,
+      voiceIds: onScreen,
       voiceRefs,
       // The story's lines are its own business (spoken above, or left to the model when the story says so).
       autoVoices: false,

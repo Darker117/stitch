@@ -9,13 +9,13 @@
 // adventure (`voiceCast`) so they sound the same all story long; it yields (and is forgotten) once they have a voice
 // of their own. Off with `settings.castVoices: false` (then only real voices are used).
 import type { VoiceInfo } from '@shared/ipc'
-import type { Adventure, Character, CharacterVoice, ID } from '@shared/types'
+import type { Adventure, Character, CharacterVoice, ID, StoryCard } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { hasVoice, voiceRoute } from '@/lib/voice-refs'
 import { db } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
-import { castTriggers } from './cast'
+import { castTriggers, isCastCard } from './cast'
 import { characterById, playerCharacter } from './player'
 
 export interface VoiceChoice {
@@ -195,15 +195,22 @@ export function namedCharacter(adv: Pick<Adventure, 'id'> & { scenarioId?: ID },
 }
 
 /**
- * The character whose voice someone's lines are read in: the player's character, the character a card is linked
- * to, else the user's own character of that name.
+ * The character someone in a story is — for their pictures and their voice alike: the player's character (or the
+ * persona standing in), the character their card is linked to, a cast member of that name, else the user's own
+ * character of that name (an unlinked "Mira" card is the user's Mira).
  */
-export function voiceCharacter(adv: Pick<Adventure, 'id' | 'player'> & { scenarioId?: ID }, who: Speaking): Character | undefined {
+export function resolveCharacter(adv: Pick<Adventure, 'id' | 'player'> & { scenarioId?: ID; cards?: StoryCard[] }, who: Speaking): Character | undefined {
   if (who.player) return playerCharacter(adv)
-  // A card linked to a character speaks as that character (even one still waiting for its voice).
+  // A card linked to a character is that character (even one still waiting for its voice).
   const linked = who.characterId && !who.characterId.startsWith('card:') ? characterById(who.characterId) : undefined
-  return linked ?? namedCharacter(adv, who.name)
+  if (linked) return linked
+  const n = normName(who.name)
+  const cast = n ? (adv.cards ?? db.get('adventures', adv.id)?.cards ?? []).find((c) => isCastCard(c) && normName(c.name) === n) : undefined
+  return (cast ? characterById(cast.characterId) : undefined) ?? namedCharacter(adv, who.name)
 }
+
+/** The character whose voice someone's lines are read in (`resolveCharacter`). */
+export const voiceCharacter = resolveCharacter
 
 /**
  * The voice someone's lines are read in: their own (the player's = the character they play) on an engine that makes

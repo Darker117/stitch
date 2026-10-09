@@ -13,21 +13,26 @@
 // reading — and what lasts carries over from the last moment shown or told (`carriedPeople`, `StoryScene.people`):
 // someone who sat down stays seated in the same place, a drawn sword stays in hand, a wound stays, unless the story
 // changes it or jumps ahead in time. The director is told both (WHERE EVERYONE WAS, WHAT THE PASSAGE SAYS).
+//
+// Who is in frame has one say (`presentSubjects`): the people the telling names (not those only spoken of or
+// remembered), those still here from the shot just before (nobody walked out — `PoseCue.exit`, `StoryShot.exits`), the
+// player when the passage puts them there (never in a POV shot); a turn's own pick (`StoryAction.cast`) goes on top.
 import { nanoid } from 'nanoid'
+import { canonicalRefTags, stripRefTags } from '@shared/ref-tags'
 import type { Adventure, Character, ID, ScenePerson, ShotAngle, ShotLine, ShotPose, ShotSubject, StoryAction, StoryPlace, StoryScene, StoryShot } from '@shared/types'
 import { characterRefs } from '@/lib/characters'
 import type { LlmChoice } from '@/lib/llm'
 import type { FormatInfo } from '@/lib/prompt-format'
 import { useOffline } from '@/lib/offline'
 import { db } from '@/stores/db'
-import { pronounInStory, pronounOf } from './cast-voices'
+import { pronounInStory, pronounOf, resolveCharacter } from './cast-voices'
 import { cardKeys, triggeredCards } from './context'
 import { locationRefFor } from './location-sheets'
 import { extractQuotes, findPerson, passageText, storyPeople, verbatim, type Person, type Quote } from './dialogue'
 import { invoke, parseJsonLoose } from '@/lib/api'
 import { complete, storyModel } from './llm'
-import { playerCharacter } from './player'
-import { applyCue, carriedPose, poseCues, reconcilePose, stripPostureTags, timeJump, type PoseActor, type PoseCue } from './poses'
+import { characterById, PERSONA_ID, playerCharacter } from './player'
+import { applyCue, carriedPose, narrationOnly, poseCues, reconcilePose, stripPostureTags, timeJump, type PoseActor, type PoseCue } from './poses'
 import { noteStoryPeople } from './story-characters'
 import { isPlayerAction, playerLine } from './text'
 import { helperEffort } from './thinking'
@@ -62,11 +67,20 @@ function storyBefore(adv: Adventure, moment: StoryAction): string {
     .join('\n\n')
 }
 
-/** The most recent shot planned before `target`. */
+/** A turn's shot while it is still the plan of its words (a retried or edited turn's old plan isn't). */
+export function liveShot(a: StoryAction): StoryShot | undefined {
+  return a.shot && (!a.shot.textSig || a.shot.textSig === textSig(a.text)) ? a.shot : undefined
+}
+
+/** The most recent shot planned before `target` (for the words those turns have now). */
 export function previousShot(adv: Adventure, target: StoryAction): StoryShot | undefined {
   const idx = adv.actions.findIndex((a) => a.id === target.id)
   const before = idx >= 0 ? adv.actions.slice(0, idx) : adv.actions
-  return [...before].reverse().find((a) => a.shot)?.shot
+  for (const a of [...before].reverse()) {
+    const shot = liveShot(a)
+    if (shot) return shot
+  }
+  return undefined
 }
 
 export function currentPlace(adv: Adventure): StoryPlace | undefined {
@@ -257,11 +271,18 @@ export function carriedPeople(adv: Adventure, target: StoryAction, actors: PoseA
   if (!later) for (const [k, p] of Object.entries(adv.scene?.people ?? {})) out.set(k, { ...p })
   let place = adv.scene?.locationId
   for (const a of window) {
-    if (a.shot) {
-      if (a.shot.jump) for (const [k, p] of out) out.set(k, { ...p, pose: undefined, posture: undefined, holding: undefined })
-      place = a.shot.location.id
-      for (const s of [...a.shot.subjects, ...(a.shot.offscreen ?? [])]) {
-        out.set(s.name.toLowerCase(), { name: s.name, characterId: s.characterId, player: s.player, placeId: place, pose: s.pose, posture: s.posture, holding: s.holding, state: s.state, at: a.shot.createdAt })
+    const shot = liveShot(a)
+    if (shot) {
+      if (shot.jump) for (const [k, p] of out) out.set(k, { ...p, pose: undefined, posture: undefined, holding: undefined })
+      place = shot.location.id
+      for (const s of [...shot.subjects, ...(shot.offscreen ?? [])]) {
+        out.set(s.name.toLowerCase(), { name: s.name, characterId: s.characterId, player: s.player, placeId: place, pose: s.pose, posture: s.posture, holding: s.holding, state: s.state, at: shot.createdAt })
+      }
+      // Whoever walked out in that moment isn't there any more (plans from before exits were kept: read from the passage).
+      const exits = shot.exits ?? (a.type === 'see' ? [] : [...poseCues(passageText(a), actors, { before: storyBefore(adv, a) }).cues].filter(([, c]) => c.exit).map(([k]) => k))
+      for (const k of exits) {
+        const p = out.get(k)
+        if (p) out.set(k, { ...p, placeId: undefined })
       }
       continue
     }
@@ -275,7 +296,8 @@ export function carriedPeople(adv: Adventure, target: StoryAction, actors: PoseA
       const was = out.get(k)
       const actor = actors.find((x) => x.name.toLowerCase() === k)
       const next = applyCue(was && was.placeId === place ? was : was ? { holding: was.holding, state: was.state } : undefined, c)
-      out.set(k, { ...(was ?? { name: actor?.name ?? k, player: actor?.player }), ...next, placeId: place, at: a.createdAt })
+      // Someone who leaves (walks out, vanishes, dies) belongs to no place until the story brings them back.
+      out.set(k, { ...(was ?? { name: actor?.name ?? k, player: actor?.player }), ...next, placeId: c.exit ? undefined : place, at: a.createdAt })
     }
   }
   return out
@@ -313,6 +335,173 @@ function cueText(cues: Map<string, PoseCue>, actors: PoseActor[]): string[] {
   return out.slice(0, 8)
 }
 
+// ─── Who is in the picture ───────────────────────────────────────────────────
+
+/** Words before a name that make it a memory or a topic, not someone here ("remembers Kael", "asks about Mira", "wonders where Kael went"). */
+const RECALL =
+  /(?:remember(?:s|ed|ing)?|recall(?:s|ed|ing)?|think(?:s|ing)?\s+(?:of|about)|thought\s+(?:of|about)|talk(?:s|ed|ing)?\s+(?:of|about)|speak(?:s|ing)?\s+(?:of|about)|spoke\s+(?:of|about)|ask(?:s|ed|ing)?\s+(?:about|after)|wonder(?:s|ed|ing)?\s+(?:where|about|if|whether|what|how|why)|dream(?:s|ed|t|ing)?\s+(?:of|about)|miss(?:es|ed|ing)?|mention(?:s|ed|ing)?|news\s+of|word\s+of|letter\s+from|memor(?:y|ies)\s+of)\s+(?:[\p{L}'’]+\s+){0,3}$/iu
+
+const escRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const keyRe = (k: string, flags = 'giu'): RegExp => new RegExp(`(?<![\\p{L}\\p{N}_])${escRe(k)}(?![\\p{L}\\p{N}_])`, flags)
+
+/** Is someone named in the telling itself (`narrationOnly`: not in speech or thoughts), and not only as a memory or a topic? */
+export function namedInNarration(narration: string, keys: string[]): boolean {
+  for (const k of keys) {
+    if (k.length < 2) continue
+    for (const m of narration.matchAll(keyRe(k))) {
+      const back = narration.slice(Math.max(0, (m.index ?? 0) - 60), m.index ?? 0)
+      const clause = back.slice(Math.max(back.lastIndexOf('.'), back.lastIndexOf('!'), back.lastIndexOf('?'), back.lastIndexOf('\n')) + 1)
+      if (!RECALL.test(clause)) return true
+    }
+  }
+  return false
+}
+
+/** "Kael, duck!" / "Duck, Kael!": a line said to someone, who is there to hear it. */
+function addressed(quotes: Quote[], keys: string[]): boolean {
+  return quotes.some(
+    (q) =>
+      q.kind === 'speech' &&
+      keys.some((k) => k.length > 1 && (new RegExp(`^\\s*(?:(?:hey|oh|listen|look)\\s*,?\\s*)?${escRe(k)}\\s*[,!?—–-]`, 'iu').test(q.text) || new RegExp(`[,—–-]\\s*${escRe(k)}\\s*[!?.,…]*\\s*$`, 'iu').test(q.text)))
+  )
+}
+
+/** Was the previous shot one of the last two passages before this moment (no long stretch of story since)? */
+function shotIsRecent(adv: Adventure, moment: StoryAction, prev: StoryShot | undefined): boolean {
+  if (!prev) return false
+  const at = adv.actions.findIndex((a) => a.shot === prev || (!!a.shot && a.shot.createdAt === prev.createdAt && a.shot.location.id === prev.location.id))
+  if (at < 0) return false
+  const end = adv.actions.findIndex((a) => a.id === moment.id)
+  const between = adv.actions.slice(at + 1, end < 0 ? undefined : end).filter((a) => a.type !== 'see' && a.type !== 'do' && a.type !== 'say')
+  return between.length <= 1
+}
+
+export interface PresenceInput {
+  passage?: string
+  focus?: string
+  people?: Person[]
+  quotes?: Quote[]
+  carried?: Map<string, Carried>
+  /** Who the director said isn't in this moment (its `absent`, or a `present_because` that only remembers them). */
+  absent?: string[]
+}
+
+/**
+ * The one say on who is in a picture. Someone the director lists is in frame only when (a) the telling names them
+ * (speech and thoughts left out, a memory or a topic too — but a line said to them or by them counts), or what the
+ * player asked to see does; or (b) they stay: in the previous shot, still in this place as the story tells it (nobody
+ * walked out since — `carriedPeople`) and that shot was one of the last two passages; or (c) for the player, when the
+ * passage puts them there. Through the player's eyes (POV) the player is never in frame; over their shoulder they
+ * are, from behind at an edge. Everyone else goes `offscreen`.
+ */
+export function presentSubjects(
+  adv: Adventure,
+  target: StoryAction,
+  shot: Pick<StoryShot, 'subjects' | 'camera' | 'location'>,
+  prev: StoryShot | undefined,
+  input: PresenceInput = {}
+): { keep: ShotSubject[]; offscreen: ShotSubject[]; why: Record<string, string> } {
+  const moment = momentOf(adv, target)
+  const passage = input.passage ?? passageText(moment)
+  const people = input.people ?? storyPeople(adv)
+  const quotes = input.quotes ?? extractQuotes(passage, people, moment)
+  const carried = input.carried ?? carriedPeople(adv, target)
+  const narration = narrationOnly(passage)
+  const focus = input.focus?.trim() ?? ''
+  const absent = new Set((input.absent ?? []).map((n) => n.trim().toLowerCase()))
+  const recent = shotIsRecent(adv, moment, prev)
+  const keep: ShotSubject[] = []
+  const offscreen: ShotSubject[] = []
+  const why: Record<string, string> = {}
+  for (const s of shot.subjects) {
+    const key = s.name.toLowerCase()
+    const person = s.player ? people.find((p) => p.player) : (people.find((p) => p.name === s.name) ?? findPerson(people, s.name))
+    const keys = [...new Set([key, ...(person?.keys ?? []), ...(s.player ? ['you', 'your'] : [])])]
+    if (s.player && shot.camera.view === 'pov') {
+      offscreen.push(s)
+      why[s.name] = 'the camera is their eyes'
+      continue
+    }
+    const evidence = namedInNarration(narration, keys)
+      ? 'named in the telling'
+      : focus && namedInNarration(focus, keys)
+        ? 'what the player asked to see'
+        : quotes.some((q) => q.speaker && (q.speaker === person || q.speaker.name === s.name))
+          ? 'says a line here'
+          : !s.player && addressed(quotes, keys)
+            ? 'spoken to here'
+            : undefined
+    const was = carried.get(key)
+    const stays = !evidence && !s.player && recent && !absent.has(key) && !!prev?.subjects.some((x) => x.name.toLowerCase() === key) && was?.placeId === shot.location.id
+    if (!evidence && !stays) {
+      offscreen.push(s)
+      why[s.name] = absent.has(key) ? 'the director says they aren’t here' : was && !was.placeId ? 'left' : 'not in this moment'
+      continue
+    }
+    why[s.name] = evidence ?? 'still here from the moment before'
+    keep.push(s)
+  }
+  // Over the player's shoulder: their back at an edge of the frame, the others beyond.
+  if (shot.camera.view === 'over-the-shoulder') {
+    const others = keep.filter((s) => !s.player)
+    const side: ShotSubject['position'] = others.some((s) => s.position === 'right') && !others.some((s) => s.position === 'left') ? 'left' : 'right'
+    for (const [i, s] of keep.entries()) if (s.player) keep[i] = { ...s, position: side, facing: 'away', angle: 'back' }
+  }
+  return { keep, offscreen, why }
+}
+
+/** The character a name or an id means in a story ("you" / the player's name = theirs): for picking who is in a picture. */
+export function characterFor(adv: Adventure, ref: string): ID | undefined {
+  const r = ref.trim()
+  if (!r) return undefined
+  if (characterById(r)) return r
+  const person = findPerson(storyPeople(adv), r)
+  if (person?.player) return playerCharacter(adv)?.id ?? PERSONA_ID
+  return resolveCharacter(adv, person ?? { name: r })?.id
+}
+
+/** The turn's own pick of who is in its pictures (`StoryAction.cast`), on the director's plan — a reused one too. */
+export function castOverride(adv: Adventure, target: StoryAction, shot: StoryShot): StoryShot {
+  const pick = (adv.actions.find((a) => a.id === target.id) ?? target).cast
+  const exclude = new Set(pick?.exclude ?? [])
+  const include = (pick?.include ?? []).filter((id) => !exclude.has(id))
+  if (!exclude.size && !include.length) return shot
+  const pc = playerCharacter(adv)
+  const idOf = (s: Pick<ShotSubject, 'characterId' | 'player'>): ID | undefined => s.characterId ?? (s.player ? (pc?.id ?? PERSONA_ID) : undefined)
+  const subjects = shot.subjects.filter((s) => !exclude.has(idOf(s) ?? ''))
+  for (const id of include) {
+    if (subjects.some((s) => idOf(s) === id)) continue
+    const c = characterById(id)
+    if (!c) continue
+    const taken = new Set(subjects.map((s) => s.position))
+    const position = (['center', 'left', 'right'] as const).find((p) => !taken.has(p)) ?? 'right'
+    const player = id === PERSONA_ID || pc?.id === id
+    subjects.push({ name: player ? adv.player.name?.trim() || c.name : c.name, characterId: id, player: player || undefined, position, facing: 'camera', angle: angleFor('camera', shot.camera) })
+  }
+  // Lines are placed over whoever says them now.
+  const lines = shot.lines.map((l) => {
+    const s = subjects.find((x) => (!!l.characterId && idOf(x) === l.characterId) || (!!l.player && x.player) || (!!l.speaker && x.name.toLowerCase() === l.speaker.toLowerCase()))
+    return { ...l, x: s ? POSITION_X[s.position] : undefined }
+  })
+  return { ...shot, subjects, lines }
+}
+
+/**
+ * Names (and the names they go by) of people a prose prompt must not paint: everyone the story knows who isn't in
+ * the shot — the player by name too when they aren't in it (the camera is them).
+ */
+export function strayNames(adv: Adventure, shot: Pick<StoryShot, 'subjects'>): string[] {
+  const people = storyPeople(adv)
+  const inShot = (p: Person): boolean => shot.subjects.some((s) => (p.player ? !!s.player : s.name === p.name || (!!p.characterId && s.characterId === p.characterId)))
+  const mine = people.filter(inShot).flatMap((p) => [p.name.toLowerCase(), ...p.keys])
+  const out = new Set<string>()
+  for (const p of people) {
+    if (inShot(p)) continue
+    for (const k of [p.name.toLowerCase(), ...p.keys]) if (k.length > 2 && k !== 'you' && !mine.some((m) => m.includes(k) || k.includes(m))) out.add(k)
+  }
+  return [...out]
+}
+
 // ─── Planning ────────────────────────────────────────────────────────────────
 
 interface RawShot {
@@ -340,7 +529,10 @@ interface RawShot {
     look?: string
     tags?: unknown
     pose_tags?: unknown
+    present_because?: unknown
   }[]
+  /** People the director says aren't in this moment. */
+  absent?: unknown
   lines?: { n?: unknown; speaker?: string; kind?: string; in_shot?: unknown }[]
   sound?: string
   mood?: string
@@ -363,6 +555,11 @@ const tagList = (v: unknown): string[] | undefined => {
   return out.length ? [...new Set(out)].slice(0, 30) : undefined
 }
 const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n).trimEnd()}…` : s)
+/** Names in a list (["Kael"] or "Kael, Rhys"). */
+const nameList = (v: unknown): string[] =>
+  (Array.isArray(v) ? v : typeof v === 'string' ? v.split(/[,;]/) : [])
+    .map((x) => (typeof x === 'string' ? x.replace(/\s+/g, ' ').trim() : ''))
+    .filter((x) => x && x.length <= 60 && !/^(?:none|nobody|no one|n\/a|null|…|\.\.\.)$/i.test(x))
 
 /** Short things named in a list ("a drawn sword", "the sealed letter"). */
 const propList = (v: unknown): string[] | undefined => {
@@ -471,7 +668,7 @@ export async function planShot(input: PlanInput): Promise<StoryShot> {
   const pov = third
     ? `Third person. The protagonist is ${pname || 'the main character'}${pc ? ' (has reference pictures)' : ''}.`
     : pc
-      ? `Second person: "you" is the player, ${pname || pc.name} (has reference pictures) — show them as a subject named "${pname || pc.name}" when they are in the frame, seen the way the moment calls for.`
+      ? `Second person: "you" is the player, ${pname || pc.name} (has reference pictures) — show them as a subject named "${pname || pc.name}" when they are in the frame, seen the way the moment calls for (never in a "pov" shot: the camera is their eyes).`
       : 'Second person: "you" is the player, who has no picture — never show the player\'s face. When the player is part of the moment use view "pov" (their hands may show) or "over-the-shoulder" (from behind them); never list the player as a subject.'
 
   const prevText = prev
@@ -509,7 +706,8 @@ export async function planShot(input: PlanInput): Promise<StoryShot> {
  "time": "…", "lighting": "…", "weather": "…",
  "camera": {"shot": "medium", "angle": "eye level", "lens": "35mm", "view": "third-person", "motion": "…"},
  "moment": "…", "props": ["…"],${tags ? ' "moment_tags": ["…"],' : ''}
- "subjects": [{"name": "…", "position": "left", "facing": "camera", "pose": "…", "action": "…", "motion": "…", "hands": "…", "gaze": "…", "holding": [], "state": [], "expression": "…", "look": "…"${tags ? ', "tags": ["1girl", "…"], "pose_tags": ["…"]' : ''}}],
+ "subjects": [{"name": "…", "present_because": "…", "position": "left", "facing": "camera", "pose": "…", "action": "…", "motion": "…", "hands": "…", "gaze": "…", "holding": [], "state": [], "expression": "…", "look": "…"${tags ? ', "tags": ["1girl", "…"], "pose_tags": ["…"]' : ''}}],
+ "absent": [],
  "lines": [{"n": 1, "speaker": "…", "kind": "speech", "in_shot": true}],
  "sound": "…",
  "mood": "…",
@@ -521,7 +719,7 @@ Fields:
 - continuous: true if this follows straight on from the previous shot with no jump in time or place.
 - camera.shot: extreme wide | wide | full | medium | medium close-up | close-up. camera.angle: eye level | low angle | high angle | overhead | dutch angle. camera.view: third-person | pov | over-the-shoulder. camera.motion: ${input.clip ? 'camera movement over a 5-second clip' : 'camera movement if it were animated'}.
 - moment: ONE sentence saying what this picture shows — the key action of this moment and the things it involves, as the story tells it (who does what, with what, to whom: "Kael lifts the rusted sword from the altar as dust falls around him"), people by name. props: up to 5 objects the story puts in this moment that must be visible (the sword, the sealed letter) — not the place's furniture; [] when there are none.${tags ? ' moment_tags: Danbooru tags for that action and those objects (holding sword, sword, kneeling).' : ''}
-- subjects: people physically present and visible (at most 4). position: left | center | right. facing (screen direction): camera | away | left | right | three-quarter-left | three-quarter-right. look: visible appearance, for people without reference pictures.${tags ? ' tags: Danbooru tags, count tag first (1girl / 1boy / 1other), then hair, eyes, clothing, expression.' : ''}
+- subjects: people physically present and visible in THIS moment (at most 4) — someone only spoken of, remembered, asked about or thought of is not here. present_because: why they are in this picture ("named in the passage", "still here from the previous shot"). absent: names from PEOPLE or WHERE EVERYONE WAS who are not in this picture ([] if none). position: left | center | right. facing (screen direction): camera | away | left | right | three-quarter-left | three-quarter-right. look: visible appearance, for people without reference pictures.${tags ? ' tags: Danbooru tags, count tag first (1girl / 1boy / 1other), then hair, eyes, clothing, expression.' : ''}
 - subjects[].pose: their exact body posture at this moment, in the passage's own terms — standing, sitting (on what), kneeling, crouching, lying, bent forward, leaning back, in mid-jump, running… and how the body is arranged (arms, hands, legs). Someone the passage doesn't move keeps their pose from WHERE EVERYONE WAS. action: what they are doing, a few words. motion: if this frame were animated, how they move over the next seconds, in order, present tense. hands, gaze: only what the text says, else "". holding: what is in their hands now ([] if nothing). state: lasting visible condition — wounds, bandages, torn / wet / changed clothes ([] if none).${tags ? ' pose_tags: Danbooru tags for the pose and hands (sitting, kneeling, bent over, jumping, holding sword…).' : ''}
 - lines: one entry per numbered line above — speaker is a name, "you" or "unknown"; kind is speech or thought; in_shot is true if it belongs to this moment.
 - sound: ambient sound only, no dialogue. mood: a few words.
@@ -530,19 +728,19 @@ Fields:
   const system = `You are the director and cinematographer of an illustrated interactive story. For the moment given, plan ONE shot: a single frame that may also be animated into a short clip.
 Be faithful to the story. The picture shows the moment itself — what is happening right now, with the objects and details the text gives — not only the place it happens in. The setting is exactly where this moment happens — the street, room, ship deck or forest path the text puts the characters in right now — with concrete visual details the story gives. If they have gone somewhere new, the place changes; if they are still in the same place, keep its established look. Never invent a different place, extra people, or props that contradict the text.
 Pick the camera a film director would: shot size, angle and lens that fit the action and mood. Keep screen direction continuous with the previous shot (people stay on the same side of the frame unless the story moves them; 180° rule). Facing is in screen terms ("left" = toward the left edge of the frame, "away" = back to the camera).
-Only people who are physically present and visible go in "subjects" (at most 4).
-Poses are part of the story: each subject's pose is exactly what the passage says their body is doing at this moment — use its verbs (if one person bends forward and another jumps, one is bent forward and the other is in mid-air). Whoever the passage doesn't move keeps the pose they had in WHERE EVERYONE WAS: someone seated stays seated, a drawn sword stays in hand, wounds and clothes stay — unless time has jumped or they went somewhere else.`
+Only people who are physically present and visible in this moment go in "subjects" (at most 4): someone the passage names or who is still here from the previous shot. Someone only mentioned, remembered or asked about ("Where did Kael go?") is not here; nor is anyone who walked out.
+Poses are part of the story: each subject's pose is exactly what the passage says their body is doing at this moment — use its verbs (if one person bends forward and another jumps, one is bent forward and the other is in mid-air). A subject the passage doesn't move keeps the pose they had in WHERE EVERYONE WAS: someone seated stays seated, a drawn sword stays in hand, wounds and clothes stay — unless time has jumped or they went somewhere else. WHERE EVERYONE WAS is only for the poses of people who ARE in this moment; it never puts anyone in frame.`
 
   const prompt = [
     `STORY: ${adv.title || 'Untitled'}${style ? ` (${style})` : ''}`,
     world ? `THE WORLD (era, genre and tone the picture must belong to):\n${world}` : '',
     `POINT OF VIEW: ${pov}`,
-    cast.length ? `PEOPLE:\n${cast.join('\n')}` : '',
+    cast.length ? `PEOPLE (mentioned recently — they may not be here):\n${cast.join('\n')}` : '',
     others.length ? `REFERENCE:\n${others.join('\n')}` : '',
     placeText,
     prevText,
     `RECENT STORY (oldest first):\n${clip(recent, 2600)}`,
-    wasText.length ? `WHERE EVERYONE WAS (at the last moment shown or told${jump ? ' — but time has jumped since, so postures and things in hand start fresh' : ''}; keep each unless the moment below changes it):\n${wasText.join('\n')}` : '',
+    wasText.length ? `WHERE EVERYONE WAS (only for the poses of people who ARE in this moment — it never puts anyone in frame; at the last moment shown or told${jump ? ' — but time has jumped since, so postures and things in hand start fresh' : ''}; keep each unless the moment below changes it):\n${wasText.join('\n')}` : '',
     `THE MOMENT TO SHOW:\n"""\n${clip(passage, 1800)}\n"""`,
     saysText.length ? `WHAT THE PASSAGE SAYS THEIR BODIES DO (in order — the picture shows where each one ends up):\n${saysText.join('\n')}` : '',
     input.focus ? `The player wants to see: ${input.focus}` : '',
@@ -720,27 +918,30 @@ export function normalizeShot(
   }
   // ── subjects ──
   const hidePlayer = !ctx.third && !ctx.pc
-  // Only people the moment actually has in it: named in the passage (or what the player asked to see), or still
-  // there from the previous shot of a continuing scene. Small models add whoever was in the story lately.
   const scope = `${passage}\n${ctx.focus ?? ''}`
-  const named = (keys: string[]): boolean => keys.some((k) => k.length > 1 && new RegExp(`(?<![\\p{L}\\p{N}_])${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_])`, 'iu').test(scope))
-  const stays = (name: string): boolean => change === 'same' && !!prev?.subjects.some((x) => x.name === name)
-  const subjects: ShotSubject[] = []
+  // The character each person is (pictures and voice alike): an unlinked "Mira" card is the user's Mira.
+  const characterOf = (p: Pick<Person, 'name' | 'characterId' | 'player'>): ID | undefined => (p.player ? ctx.pc?.id : resolveCharacter(adv, p)?.id)
+  // Everyone the director lists, as the story's own people; then only those the moment has in it (`presentSubjects`):
+  // small models add whoever was in the story lately.
+  const listed: ShotSubject[] = []
+  const absent = nameList(raw?.absent).map((n) => findPerson(people, n)?.name ?? n)
   // The director's own pose reading per subject (checked against the passage below).
   const read = new Map<string, ReturnType<typeof modelPose>>()
-  for (const s of (raw?.subjects ?? []).slice(0, 6)) {
+  for (const s of (raw?.subjects ?? []).slice(0, 8)) {
     if (!s || typeof s !== 'object') continue
     const nm = text(s.name, 60)
     if (!nm) continue
     const person = findPerson(people, nm)
     if (person?.player && hidePlayer) continue
     if (!person && /^(you|the player|player)$/i.test(nm)) continue
-    const inFrame = person?.player ? /\byou\b/i.test(scope) || named(person.keys) : named(person ? person.keys : [nm.toLowerCase()])
-    if (!inFrame && !stays(person?.name ?? nm)) continue
+    const name = person?.name ?? nm
+    if (listed.some((x) => x.name === name)) continue
+    // "Here because they were mentioned": the director itself says they aren't.
+    if (/\b(?:mention|remember|recall|thought|think|talk|spoken|asked about|memory|absent|not (?:here|present))/i.test(text(s.present_because, 120) ?? '')) absent.push(name)
     const facing = normFacing(s.facing)
-    const subject: ShotSubject = {
-      name: person?.name ?? nm,
-      characterId: person?.characterId ?? (person?.player ? ctx.pc?.id : undefined),
+    listed.push({
+      name,
+      characterId: characterOf(person ?? { name }),
       player: person?.player || undefined,
       position: normPosition(s.position),
       facing,
@@ -748,23 +949,24 @@ export function normalizeShot(
       expression: text(s.expression, 60),
       look: text(s.look, 240),
       tags: tagList(s.tags)
-    }
-    if (!subjects.some((x) => x.name === subject.name)) {
-      subjects.push(subject)
-      read.set(subject.name, modelPose(s))
-    }
-    if (subjects.length >= 4) break
+    })
+    read.set(name, modelPose(s))
   }
-  // Without a plan: whoever the passage names (in the order it names them), spread across the frame.
+  const subjects = presentSubjects(adv, ctx.target, { subjects: listed, camera, location }, prev, { passage, focus: ctx.focus, people, quotes, carried, absent }).keep.slice(0, 4)
+  // Without a plan: whoever the telling names (in the order it names them), spread across the frame.
   if (!raw) {
+    const narration = narrationOnly(passage)
     const inPassage = people
-      .filter((p) => !p.player && named(p.keys))
+      .filter((p) => !p.player && (namedInNarration(narration, p.keys) || (!!ctx.focus && namedInNarration(ctx.focus, p.keys))))
       .map((p) => ({ p, at: Math.min(...p.keys.map((k) => scope.toLowerCase().indexOf(k)).filter((i) => i >= 0)) }))
       .sort((a, b) => a.at - b.at)
       .slice(0, 3)
       .map((x) => x.p)
     const pos: ShotSubject['position'][] = inPassage.length === 1 ? ['center'] : inPassage.length === 2 ? ['left', 'right'] : ['left', 'center', 'right']
-    inPassage.forEach((p, i) => subjects.push({ name: p.name, characterId: p.characterId, position: pos[i], facing: 'camera', angle: 'front', look: p.characterId ? undefined : clip(p.character?.description ?? '', 200) || undefined }))
+    inPassage.forEach((p, i) => {
+      const id = characterOf(p)
+      subjects.push({ name: p.name, characterId: id, position: pos[i], facing: 'camera', angle: 'front', look: id ? undefined : clip(p.character?.description ?? '', 200) || undefined })
+    })
   }
   // ── poses: the passage's verbs win, then the director's reading, then what carried over (same place, no jump in time) ──
   for (const subject of subjects) {
@@ -818,7 +1020,7 @@ export function normalizeShot(
       text: q.text,
       kind,
       speaker,
-      characterId: person?.characterId ?? (person?.player ? ctx.pc?.id : undefined),
+      characterId: person ? characterOf(person) : undefined,
       player: person?.player || undefined,
       x: subject ? POSITION_X[subject.position] : undefined
     })
@@ -854,11 +1056,14 @@ export function normalizeShot(
     subjects,
     ...(offscreen.length ? { offscreen } : {}),
     ...(jump ? { jump } : {}),
+    // Whoever walks out in this moment (always written, so later readers know it was looked for).
+    exits: [...poses.cues].filter(([, c]) => c.exit).map(([k]) => k),
     lines,
     sound: replanned ? undefined : text(raw?.sound, 200),
     mood: replanned ? undefined : text(raw?.mood, 80),
-    // A prompt written for the wrong place is dropped (the still is then built from the corrected plan).
-    prompt: replanned ? undefined : text(raw?.prompt, 1600),
+    // A prompt written for the wrong place is dropped (the still is then built from the corrected plan). Stitch numbers
+    // the reference pictures itself: tokens the director wrote go.
+    prompt: replanned ? undefined : text(typeof raw?.prompt === 'string' ? stripRefTags(canonicalRefTags(raw.prompt)) : undefined, 1600),
     createdAt: Date.now()
   }
 }
@@ -890,6 +1095,8 @@ export function peopleAfter(people: StoryScene['people'], shot: StoryShot): NonN
   for (const s of [...shot.subjects, ...(shot.offscreen ?? [])]) {
     out[s.name.toLowerCase()] = { name: s.name, characterId: s.characterId, player: s.player, placeId: shot.location.id, pose: s.pose, posture: s.posture, holding: s.holding, state: s.state, at: shot.createdAt }
   }
+  // Whoever walked out belongs to no place now.
+  for (const k of shot.exits ?? []) if (out[k]) out[k] = { ...out[k], placeId: undefined }
   const keys = Object.keys(out)
   if (keys.length > MAX_PEOPLE) for (const k of keys.sort((a, b) => out[a].at - out[b].at).slice(0, keys.length - MAX_PEOPLE)) delete out[k]
   return out

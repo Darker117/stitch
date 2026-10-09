@@ -847,6 +847,12 @@ export interface StoryAction {
   thinkingForced?: boolean
   /** The scene director's plan for this turn's latest still / clip (`engine/director.ts`). */
   shot?: StoryShot
+  /**
+   * Who this turn's pictures and clips show, as the user picked it (character ids; the player's = their character or
+   * `persona`): applied after the director's plan (`director.ts castOverride`) — `exclude` leaves them out, `include` puts
+   * them in whatever the passage says.
+   */
+  cast?: { include?: ID[]; exclude?: ID[] }
 }
 
 // ─── Scene director (story stills and clips) ─────────────────────────────────
@@ -939,6 +945,8 @@ export interface StoryShot {
   offscreen?: (Pick<ShotSubject, 'name' | 'characterId' | 'player'> & Pick<ShotPose, 'pose' | 'posture' | 'holding' | 'state'>)[]
   /** The passage jumps ahead in time ("the next morning"): postures and things in hand don't carry over it. */
   jump?: boolean
+  /** People (lower-case names) the passage takes out of the place — walks out, vanishes, dies: they don't stay for later shots. */
+  exits?: string[]
   lines: ShotLine[]
   sound?: string
   mood?: string

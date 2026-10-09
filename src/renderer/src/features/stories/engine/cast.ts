@@ -15,6 +15,18 @@ export const TITLES = new Set(
   'the a an sir dame lady lord mr mrs ms miss mx dr doctor prof professor captain capt cap commander general major sergeant sgt lieutenant lt officer agent detective king queen prince princess duke duchess count countess baron baroness father mother brother sister saint st master mistress madam madame uncle aunt old young little big'.split(' ')
 )
 
+/** What someone is rather than who ("Guard Captain Rhys" — "the guard" is anyone on duty), and family words. */
+export const ROLES = new Set(
+  'guard soldier knight squire warrior mercenary bandit thief pirate sailor merchant trader vendor shopkeeper innkeeper barkeep bartender barmaid waiter waitress servant maid butler cook chef smith blacksmith farmer hunter ranger scout sentry watchman priest priestess monk nun healer nurse mage wizard witch sorcerer assassin stranger traveler traveller villager peasant noble chief leader elder boss clerk driver pilot cop police teacher student friend man woman boy girl child kid guy lad lass figure son daughter wife husband cousin grandmother grandfather grandma grandpa'.split(' ')
+)
+
+/** A single word that is a title or a role, not a name ("captain", "guards", "the barkeep"). */
+export function isRoleWord(word: string): boolean {
+  const w = word.trim().toLowerCase().replace(/^(?:the|a|an)\s+/, '').replace(/\.$/, '')
+  if (!w || /\s/.test(w)) return false
+  return TITLES.has(w) || ROLES.has(w) || (w.endsWith('s') && ROLES.has(w.slice(0, -1)))
+}
+
 function clip(text: string, max: number): string {
   const t = text.replace(/\s+/g, ' ').trim()
   if (t.length <= max) return t
@@ -33,7 +45,7 @@ export function castTriggers(c: Pick<Character, 'name'>): string {
   if (nick) keys.push(nick)
   const words = plain.split(' ').filter(Boolean)
   if (words.length > 1) {
-    const called = words.find((w) => !TITLES.has(w.toLowerCase().replace(/\.$/, '')))
+    const called = words.find((w) => !isRoleWord(w))
     if (called && called.length >= 3 && called !== plain) keys.push(called.replace(/[,.]$/, ''))
   }
   return [...new Set(keys)].join(', ')

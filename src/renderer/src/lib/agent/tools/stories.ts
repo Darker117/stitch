@@ -19,6 +19,7 @@ import { draftToScenario, emptyDraft, toCardDraft, type CardDraft } from '@/feat
 import { action as makeAction, deleteScenarioTree, scenarioTexts } from '@/features/stories/engine/adventure'
 import { addToCast, castTriggers, detachIfEdited } from '@/features/stories/engine/cast'
 import { generateCover } from '@/features/stories/engine/cover'
+import { characterFor } from '@/features/stories/engine/director'
 import { CARD_TYPES, LIMITS, newCard } from '@/features/stories/engine/defaults'
 import { storyModel } from '@/features/stories/engine/llm'
 import { animateAction, narrateAction, seeAction } from '@/features/stories/engine/media'
@@ -486,6 +487,12 @@ const storyMedia: AppTool = {
         kind: { type: 'string', enum: ['see', 'animate', 'narrate'] },
         turn: { type: 'string', description: 'A passage id (turn_id from story_turn / get_story); default the latest passage.' },
         focus: { type: 'string', description: 'see: what to show ("the dragon’s lair from above").' },
+        people: {
+          type: 'object',
+          description:
+            'see / animate: who is in the picture, by name or character id ("you" = the player). include = put them in whatever the passage says; exclude = leave them out. Kept on the turn for its later pictures; empty lists clear it. Without it, the scene director decides (only people the passage has there).',
+          properties: { include: { type: 'array', items: { type: 'string' } }, exclude: { type: 'array', items: { type: 'string' } } }
+        },
         ...WAIT_PARAM
       },
       required: ['adventure', 'kind']
@@ -514,6 +521,27 @@ const storyMedia: AppTool = {
       if (!target) return fail(want ? 'No turn with that id in this adventure.' : 'The adventure has no passage yet — play a turn first.')
     }
     const t = target
+    // Who is in this turn's pictures, as asked: kept on the turn (`StoryAction.cast`), applied after the director's plan.
+    const people = args.people && typeof args.people === 'object' ? (args.people as { include?: unknown; exclude?: unknown }) : undefined
+    if (people && (kind === 'see' || kind === 'animate')) {
+      const refs = (v: unknown): string[] => (Array.isArray(v) ? v.map(str).filter((x) => x.trim()) : [])
+      const unknown: string[] = []
+      const ids = (v: unknown): ID[] => [
+        ...new Set(
+          refs(v).flatMap((r) => {
+            const id = characterFor(adv, r)
+            if (!id) unknown.push(r)
+            return id ? [id] : []
+          })
+        )
+      ]
+      const include = ids(people.include)
+      const exclude = ids(people.exclude)
+      if (unknown.length) return fail(`Not a character in this story or one of yours: ${unknown.join(', ')}. People without a character are painted from the passage's words — leave them out of include.`)
+      const cast = include.length || exclude.length ? { ...(include.length ? { include } : {}), ...(exclude.length ? { exclude } : {}) } : undefined
+      await db.update('adventures', adv.id, (cur) => ({ ...cur, actions: cur.actions.map((a) => (a.id === t.id ? { ...a, cast } : a)) }))
+      adv = db.get('adventures', adv.id) ?? adv
+    }
     if (kind === 'see') {
       const jobs = await seeAction(adv, t, focus || undefined)
       if (!jobs.length) return fail('The still wasn’t queued.')
