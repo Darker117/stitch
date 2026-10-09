@@ -2,10 +2,11 @@
 // harness turns per chat (`agents:live` — streamed text and thinking, the plan, context use, permission prompts), and
 // which agent / engine a chat runs with. Main writes every committed step of a harness turn into the chat doc; this
 // store only holds what hasn't landed there yet.
-import { useEffect } from 'react'
+import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
 import type { AgentDef, AgentEngine, AgentLiveEvent, AgentPermissionRequest, AgentPlanEntry, AgentsStatus, HarnessId, HarnessStatus } from '@shared/agents'
 import { HARNESS_NAME } from '@shared/agents'
+import { harnessEffortSupport, type EffortSupport } from '@shared/llm-params'
 import { DIRECTOR_INSTRUCTIONS } from '@shared/production'
 import type { Chat, ChatMessage, ID } from '@shared/types'
 import { errorText, invoke, on } from '@/lib/api'
@@ -367,6 +368,23 @@ export function useEngineOf(agent: AgentDef): AgentEngine {
 /** The agent runs on the chat's own model (the chat's model picker applies). */
 export function usesChatModel(agent: AgentDef): boolean {
   return !agent.model && (agent.engine === 'stitch' || agent.engine === 'dsh')
+}
+
+/**
+ * The effort levels of a harness agent with a model of its own: the reasoning values its harness offers, on Stitch's
+ * scale (`@shared/llm-params harnessEffortSupport`; recommended = the agent's own setting). None offered (Gemini CLI, or
+ * a harness that hasn't opened a session yet) = no levels, so no pill. The chat's choice reaches the harness as the
+ * nearest value it has (`services/agents/runs.ts`).
+ */
+export function useHarnessEffort(agent: AgentDef): EffortSupport {
+  const values = useAgents((s) => (agent.engine === 'stitch' ? undefined : s.status?.harnesses.find((h) => h.id === agent.engine)?.reasoning))
+  return useMemo(() => harnessEffortSupport(values?.map((v) => v.value) ?? [], agent.reasoning), [values, agent.reasoning])
+}
+
+/** `useHarnessEffort` outside React (app tools). */
+export function harnessEffortOf(agent: AgentDef): EffortSupport {
+  const values = agent.engine === 'stitch' ? undefined : harnessStatus(agent.engine)?.reasoning
+  return harnessEffortSupport(values?.map((v) => v.value) ?? [], agent.reasoning)
 }
 
 /** The agent's model as a short label ("DeepSeek V3.2", "Chat’s model", "Harness default"). */

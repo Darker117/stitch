@@ -1,5 +1,5 @@
 // Domain types shared by the main process and the renderer.
-import type { LlmLoadOptions, LlmParamKey, LlmReasoning, LlmSamplers } from './llm-params'
+import type { LlmLoadOptions, LlmParamKey, LlmReasoning, LlmSamplers, ThinkingEffort } from './llm-params'
 import type { AutomationSettings } from './flows'
 
 export type ID = string
@@ -99,8 +99,11 @@ export interface AppSettings {
   onboardingDone: boolean
   /** Civitai browsing preferences (the API key itself lives in encrypted secrets under id "civitai"). */
   civitai: { hideNsfw: boolean }
-  /** Stories: `nsfwThumbs` = how pictures of stories tagged NSFW look in lists and grids (unset = 'blur'; inside the story they always show). */
-  stories?: { nsfwThumbs?: 'blur' | 'show' }
+  /**
+   * Stories: `nsfwThumbs` = how pictures of stories tagged NSFW look in lists and grids (unset = 'blur'; inside the story
+   * they always show); `thinking` = how stories think when a story has no thinking settings of its own.
+   */
+  stories?: { nsfwThumbs?: 'blur' | 'show'; thinking?: StoryThinking }
   /** App updates from GitHub Releases. */
   updates: { autoDownload: boolean }
   /** Phone remote: the Stitch Android app connects over the LAN (or Tailscale) on this port. */
@@ -161,7 +164,7 @@ export interface AppSettings {
     resume?: boolean
     /** Subagents of Stitch’s own loop (`spawn_subagents`): at most this many at once; 0 / unset = auto (by memory, `@shared/subagents`). */
     subagents?: { maxParallel?: number }
-    /** Chats compact themselves before a request when the context is this full (0.5–0.98; 0 = never; unset = 0.85). */
+    /** Chats compact themselves before a request when the context is this full (0–1; unset = 1 = when it's full — the next reply wouldn't fit, `@shared/context AUTO_COMPACT`; 0 = never). */
     autoCompact?: number
   }
   /** Stitch-managed llama.cpp text engine (Settings → Text engine). */
@@ -840,6 +843,8 @@ export interface StoryAction {
   /** Hidden model thinking for this passage (shown behind “Show thinking”). */
   reasoning?: string
   thinkingMs?: number
+  /** Budget forcing closed the thinking at its budget and the passage carried on without it. */
+  thinkingForced?: boolean
   /** The scene director's plan for this turn's latest still / clip (`engine/director.ts`). */
   shot?: StoryShot
 }
@@ -1036,14 +1041,37 @@ export interface AdventureSettings {
   castVoices?: boolean
   /** Samplers beyond temperature / top K / top P (unset = the server's default). */
   samplers?: LlmSamplers
-  /** Thinking on/off for models that can switch it (unset = the model's default). */
+  /** @deprecated The older thinking switch — read as `thinking.effort` while that's unset (`engine/thinking.ts`). */
   reasoning?: LlmReasoning
+  /** How much the narrator and the story's helpers think, and how thinking is shown and kept (`engine/thinking.ts`). */
+  thinking?: StoryThinking
   /** How LM Studio loads the story model (flash attention, KV cache, batch size); unset = LM Studio's default. */
   load?: LlmLoadOptions
   /** Story characters: character cards (and people the scene director names) become Stitch characters. */
   storyCast?: StoryCastSettings
   /** Story skills switched on (true) or off (false) for this story only; unset = the skill's own setting. */
   skills?: Record<ID, boolean>
+}
+
+/** The story's helper calls to the story model, each with its own thinking level. */
+export type StoryHelper = 'director' | 'speakers' | 'upkeep' | 'characters' | 'writing'
+
+/**
+ * Thinking in a story, on the chat's effort scale (`@shared/llm-params`). `effort` = the narrator's level (unset = the
+ * older `reasoning` switch, else `STORY_EFFORT`); `budget` = about how many tokens it thinks (256–32768; unset = the
+ * level's own); `helpers` = every helper's level (unset = Off; 'story' = the narrator's), `helper` = per helper;
+ * `show` = how thinking shows while and after it's written (unset = collapsed); `keep` = which passages keep their
+ * thinking ('last' = the last few, the default); `scripts` = a script's reply format wins over thinking ('format', the
+ * default: that turn runs at Off where the model can switch it off) or thinking wins ('think': the format is skipped).
+ */
+export interface StoryThinking {
+  effort?: ThinkingEffort
+  budget?: number
+  helpers?: ThinkingEffort | 'story'
+  helper?: Partial<Record<StoryHelper, ThinkingEffort | 'story'>>
+  show?: 'collapsed' | 'open' | 'hidden'
+  keep?: 'last' | 'all' | 'none'
+  scripts?: 'format' | 'think'
 }
 
 /** Story characters (`features/stories/engine/story-characters.ts`). Unset = manual only, with portrait, angles and voice. */
@@ -1107,8 +1135,17 @@ export interface Adventure {
   scripts?: (ScriptRef & { fromScenario?: boolean })[]
   /** The AID `state` object scripts share across turns (persisted per adventure). */
   scriptState?: Record<string, unknown>
-  /** Last full context sent to the model — for "Inspect input". */
-  lastInput?: { system: string; messages: { role: string; content: string }[]; tokens: number; droppedCards: number }
+  /**
+   * Last full context sent to the model — for "Inspect input". `thinking`: the level it ran at, its budget and the
+   * tokens of context kept free for it.
+   */
+  lastInput?: {
+    system: string
+    messages: { role: string; content: string }[]
+    tokens: number
+    droppedCards: number
+    thinking?: { effort?: ThinkingEffort; budget?: number; reserve: number }
+  }
   /** Where the story is, for stills and clips that match it (`engine/director.ts`). */
   scene?: StoryScene
   /** Stand-in voices given to characters who have none of their own, by name (lower case): kept so each sounds the same all story long. */
@@ -1176,6 +1213,11 @@ export interface ChatMessage {
   /** Anthropic: this step's thinking blocks with their signatures (passed back unchanged in its tool loop) and the model that made them. */
   thinkingBlocks?: import('./ipc').LlmThinkingBlock[]
   thinkingModel?: string
+  /**
+   * The reply stopped at its token limit (`limit` = the reply cap, `thinking` = the room thinking had on top):
+   * `whileThinking` = it was still thinking and wrote no answer; `reason` 'context' = the context window was full.
+   */
+  cutOff?: { limit: number; thinking?: number; whileThinking?: boolean; reason?: 'length' | 'context' }
 }
 
 /** Context use of a chat at its last request (`@shared/context`). */

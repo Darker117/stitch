@@ -117,6 +117,14 @@ const ours = new Set<string>()
 /** Models a flow let go of for a render (`releaseLmStudioModel`): the next request loads them again as they were. */
 const released = new Map<string, LlmLoadTarget>()
 
+/** The context each instance a request went to is loaded with (it may hold more than a request asked for). */
+const instanceCtx = new Map<string, number>()
+
+/** The context the instance `prepareLmStudio` returned is loaded with, when known. */
+export function lmStudioContext(connectorId: string, instanceId: string): number | undefined {
+  return instanceCtx.get(`${connectorId}|${instanceId}`)
+}
+
 /** Did Stitch load this instance (rather than the user, in LM Studio)? */
 export function loadedByStitch(connectorId: string, instanceId: string): boolean {
   return ours.has(`${connectorId}|${instanceId}`)
@@ -188,6 +196,7 @@ async function ensureLoaded(c: LlmConnector, key: string | undefined, model: str
     if (ok) {
       live.delete(k)
       released.delete(k)
+      if (ok.config?.context_length) instanceCtx.set(`${c.id}|${ok.id}`, ok.config.context_length)
       return { state: loadedState(c, model, m, ok), id: ok.id }
     }
     const since = Date.now()
@@ -210,6 +219,7 @@ async function ensureLoaded(c: LlmConnector, key: string | undefined, model: str
       live.delete(k)
       ours.add(`${c.id}|${inst.id}`)
       released.delete(k)
+      if (inst.config?.context_length) instanceCtx.set(`${c.id}|${inst.id}`, inst.config.context_length)
       return { state: publish(loadedState(c, model, m, inst)), id: inst.id }
     } catch (err) {
       const detail = (err instanceof Error ? err.message : String(err)).replace(/^LM Studio load failed \(\d+\): /, '')

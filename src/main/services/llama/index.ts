@@ -370,7 +370,8 @@ function modelInfos(): LlmModelInfo[] {
   return ordered.map((e) => {
     const meta = peekGgufMeta(e.path)
     const vision = !!mmprojFor(e.path)
-    return { id: e.id, name: e.name, contextLength: meta?.trainedCtx ?? cfg.ctx, description: `${fmtGb(e.size)} · ${e.where}${meta?.sizeLabel ? ` · ${meta.sizeLabel}` : ''}${vision ? ' · vision' : ''}`, ...(vision ? { vision } : {}), ...thinkingOf(meta) }
+    // The model's own maximum — unknown until its header is read (the engine's default load isn't the model's limit).
+    return { id: e.id, name: e.name, contextLength: meta?.trainedCtx, description: `${fmtGb(e.size)} · ${e.where}${meta?.sizeLabel ? ` · ${meta.sizeLabel}` : ''}${vision ? ' · vision' : ''}`, ...(vision ? { vision } : {}), ...thinkingOf(meta) }
   })
 }
 

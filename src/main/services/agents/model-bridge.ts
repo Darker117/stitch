@@ -13,8 +13,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import type { LlmMessage, LlmRequest, LlmTool } from '@shared/ipc'
 import type { LlmConnector } from '@shared/types'
-import { CHAT_REPLY, chatModelKey, chatWindow, estimateTokens, IMAGE_TOKENS, loadContext, type ChatModelTokens } from '@shared/context'
-import { effortSupport, type ThinkingEffort } from '@shared/llm-params'
+import { CHAT_REPLY, chatModelKey, chatWindow, estimateTokens, fitReply, IMAGE_TOKENS, loadContext, modelOutput, modelWindow, type ChatModelTokens } from '@shared/context'
+import { effortSupport, thinkingRoom, type ThinkingEffort } from '@shared/llm-params'
 import { recoverToolCalls, toolTextStart } from '@shared/tool-text'
 import { getSettings } from '../../settings'
 import { db } from '../../store'
@@ -58,19 +58,35 @@ function tokensOf(connectorId: string, model: string): ChatModelTokens | undefin
   return getSettings().chatModels?.[chatModelKey(connectorId, model)]
 }
 
-/** The window a harness sees for a Stitch model: the chat context length chosen for it, else automatic (as chats). */
+/**
+ * The window a harness sees for a Stitch model: the chat context length chosen for it, else automatic (as chats) — a
+ * hosted model's known window when its provider doesn't list one (`@shared/context modelWindow`, as the renderer).
+ */
 function windowOf(c: LlmConnector, model: string, max: number | undefined): number | undefined {
-  return chatWindow(LOADS.has(c.kind), max ?? (c.kind === 'ollama' ? 32768 : undefined), tokensOf(c.id, model))
+  return chatWindow(LOADS.has(c.kind), modelWindow(c.kind, model, max), tokensOf(c.id, model))
 }
 
-/** Every enabled Stitch text model (phone-only connectors left out). */
-export function bridgeModels(): { id: string; name: string; connector: LlmConnector; contextLength?: number; vision?: boolean; reasoning?: boolean; efforts?: ThinkingEffort[] }[] {
+/** The longest reply a harness gets on Auto (what DeepSeek Harness asked for before its ceiling was raised). */
+const HARNESS_REPLY = 16384
+
+/** The reply cap harness requests on this bridge model run with: the user's Longest reply, else Auto's. */
+export function bridgeReplyCap(id: string): number {
+  const i = id.indexOf(SEP)
+  return (i >= 0 && tokensOf(id.slice(0, i), id.slice(i + SEP.length))?.maxTokens) || HARNESS_REPLY
+}
+
+/**
+ * Every enabled Stitch text model (phone-only connectors left out). `maxOutput` = the most one reply can be — the
+ * harness's own ceiling; the user's Longest reply is applied per request (`sized`).
+ */
+export function bridgeModels(): { id: string; name: string; connector: LlmConnector; contextLength?: number; maxOutput?: number; vision?: boolean; reasoning?: boolean; efforts?: ThinkingEffort[] }[] {
   const out: ReturnType<typeof bridgeModels> = []
   for (const c of db('connectors').list()) {
     if (c.category !== 'llm' || !c.enabled || c.kind === 'device') continue
     for (const m of c.models ?? []) {
       const efforts = effortSupport(c.kind, m).levels
-      out.push({ id: bridgeModelId(c.id, m.id), name: `${c.name} · ${m.name ?? m.id}`, connector: c, contextLength: windowOf(c, m.id, m.contextLength), vision: m.vision, reasoning: efforts.length > 0, efforts })
+      const maxOutput = modelOutput(c.kind, m.id, m.maxOutput)
+      out.push({ id: bridgeModelId(c.id, m.id), name: `${c.name} · ${m.name ?? m.id}`, connector: c, contextLength: windowOf(c, m.id, m.contextLength), ...(maxOutput ? { maxOutput } : {}), vision: m.vision, reasoning: efforts.length > 0, efforts })
     }
   }
   return out
@@ -176,20 +192,25 @@ function toLlmRequest(body: OaRequest): LlmRequest {
 }
 
 /**
- * The chat token limits on a harness request: the longest reply the user chose, and on servers that load models (LM
- * Studio, Ollama, llama.cpp) the context this request needs — up to the window the harness was told — instead of the
- * server's small default (an agent's prompt with Stitch's tools alone outgrows 8k).
+ * The chat token limits on a harness request: the longest reply the user chose (it wins over what the harness asks;
+ * Auto = the harness's ask up to `HARNESS_REPLY`), and on servers that load models (LM Studio, Ollama, llama.cpp) the
+ * context this request needs — the prompt, the reply (all of a chosen one, else up to 16k) and the thinking room of the
+ * request's effort, up to the window the harness was told — instead of the server's small default (an agent's prompt
+ * with Stitch's tools alone outgrows 8k). The reply is then fitted to what's left of the window and the model's cap.
  */
-function sized(req: LlmRequest): LlmRequest {
+export function sized(req: LlmRequest): LlmRequest {
   const c = db('connectors').get(req.connectorId)
   if (!c || c.category !== 'llm') return req
   const tokens = tokensOf(c.id, req.model)
-  const maxTokens = tokens?.maxTokens ? Math.min(tokens.maxTokens, req.maxTokens ?? Infinity) : req.maxTokens
-  if (!LOADS.has(c.kind)) return { ...req, maxTokens }
-  const window = windowOf(c, req.model, c.models?.find((m) => m.id === req.model)?.contextLength)
+  const info = c.models?.find((m) => m.id === req.model)
+  const chosen = tokens?.maxTokens || undefined
+  let maxTokens = chosen ?? Math.min(req.maxTokens ?? CHAT_REPLY, HARNESS_REPLY)
+  const thinking = req.effort ? thinkingRoom(c.kind, effortSupport(c.kind, info ?? { id: req.model }), req.effort) : 0
+  const window = windowOf(c, req.model, info?.contextLength)
   const prompt = estimateTokens(`${req.system ?? ''}${JSON.stringify(req.messages)}${req.tools ? JSON.stringify(req.tools) : ''}`) + req.messages.reduce((n, m) => n + (m.images?.length ?? 0) * IMAGE_TOKENS, 0)
-  const contextLength = loadContext(window, prompt + Math.min(maxTokens ?? CHAT_REPLY, CHAT_REPLY * 2), tokens)
-  return { ...req, maxTokens, ...(contextLength ? { contextLength } : {}) }
+  const contextLength = LOADS.has(c.kind) ? loadContext(window, prompt + (chosen ? maxTokens : Math.min(maxTokens, 16384)) + thinking, tokens) : undefined
+  maxTokens = fitReply(maxTokens, { window: contextLength ?? window, prompt, thinking, maxOutput: modelOutput(c.kind, req.model, info?.maxOutput) })
+  return { ...req, maxTokens, ...(contextLength ? { contextLength, ...(tokens?.contextLength ? {} : { contextAuto: true }) } : {}) }
 }
 
 // ─── HTTP ────────────────────────────────────────────────────────────────────
@@ -267,7 +288,11 @@ export async function onBridgeRequest(req: IncomingMessage, res: ServerResponse,
       ctrl.signal
     )
     let text = result.text
-    let calls = result.toolCalls ?? []
+    // A call cut off at the token limit never goes to the harness: the step ends 'length' (it retries or compacts).
+    let calls = (result.toolCalls ?? []).filter((t) => !t.partial)
+    const cut = !!result.cutOff || calls.length < (result.toolCalls?.length ?? 0)
+    // The window filled up before the model wrote anything: say so the way harnesses compact on.
+    if (result.cutOff === 'context' && !text.trim() && !calls.length) throw new Error('context_length_exceeded: the context window is full')
     if (!calls.length && names.size) {
       const got = recoverToolCalls(text, names)
       if (got.calls.length) {
@@ -278,7 +303,7 @@ export async function onBridgeRequest(req: IncomingMessage, res: ServerResponse,
     // The usage the model's server reported (OpenAI's names), so the harness meters its context with real numbers.
     const u = result.usage
     const usage = u ? { prompt_tokens: u.input, completion_tokens: u.output, total_tokens: u.input + u.output, ...(u.reasoning ? { completion_tokens_details: { reasoning_tokens: u.reasoning } } : {}) } : { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
-    const finish = calls.length ? 'tool_calls' : result.stopReason === 'length' || result.stopReason === 'max_tokens' ? 'length' : 'stop'
+    const finish = calls.length ? 'tool_calls' : cut || result.stopReason === 'length' || result.stopReason === 'max_tokens' ? 'length' : 'stop'
     const toolCalls = calls.map((c, i) => ({ index: i, id: c.id || `call_${randomUUID().slice(0, 8)}`, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args ?? {}) } }))
     tellStream({ requestId: id, model: oa.model, type: 'end' })
     if (oa.stream) {

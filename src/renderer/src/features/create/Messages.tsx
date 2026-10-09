@@ -26,6 +26,7 @@ import { useAgents, withLive } from '@/stores/agents'
 import { AgentIntro, HarnessToolCard, PermissionCard, PlanCard, RunEnd } from '@/features/agents/chat'
 import { SubagentsPanel, SubagentsRows } from './SubagentsCard'
 import { QuestionCard } from './QuestionCard'
+import { CutOffNote } from './CutOffNote'
 import { formatTokens } from '@shared/context'
 
 const TOOL_META: Record<string, { label: string; icon: React.ReactNode }> = {
@@ -259,8 +260,8 @@ function NoteCard({ text, subagents }: { text: string; subagents?: ChatMessage['
 }
 
 /** Collapsed-by-default view of the model's hidden thinking. */
-export function ThinkingBlock({ reasoning, ms, live }: { reasoning: string; ms?: number; live: boolean }): React.JSX.Element {
-  const [open, setOpen] = useState(false)
+export function ThinkingBlock({ reasoning, ms, live, defaultOpen = false }: { reasoning: string; ms?: number; live: boolean; defaultOpen?: boolean }): React.JSX.Element {
+  const [open, setOpen] = useState(defaultOpen)
   const body = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (open && live && body.current) body.current.scrollTop = body.current.scrollHeight
@@ -606,6 +607,7 @@ export function Messages({
                   )
                 )}
                 {answer && <Markdown text={answer} />}
+                {end.cutOff && !live && <CutOffNote cut={end.cutOff} chatId={chatId} voice={!!end.voice} actions={bi === blocks.length - 1} />}
                 {plans[end.id] && <PlanCard entries={plans[end.id]} live={live} />}
                 {live && !group && !cards.length && !answer && (
                   <div className="flex items-center gap-1.5 pt-1.5">

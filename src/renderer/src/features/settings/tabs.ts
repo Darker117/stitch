@@ -1,0 +1,22 @@
+// The Settings page's tabs, in order — one list for the page (`SettingsPage.tsx`, which adds the icons) and for
+// agents (`lib/agent/tools/app-util.ts SETTINGS_TABS`: navigate, app_guide, the page in words), so neither misses one.
+
+export type SettingsTab = 'general' | 'appearance' | 'sound' | 'images' | 'gpus' | 'computers' | 'engine' | 'agents' | 'automations' | 'storage' | 'chub' | 'phone' | 'updates' | 'about'
+
+/** `detail`: what's on it, for agents. `pc`: settings of the PC itself — hidden while the phone app runs without it (`lib/offline.ts`). */
+export const SETTINGS_TAB_LIST: readonly { value: SettingsTab; label: string; detail?: string; pc?: boolean }[] = [
+  { value: 'general', label: 'General', detail: 'profile, default text model, voice provider' },
+  { value: 'appearance', label: 'Appearance', detail: 'background, wallpaper, accent colours' },
+  { value: 'sound', label: 'Sound', detail: 'microphone and speaker' },
+  { value: 'images', label: 'Images', detail: 'image model + settings per kind of picture: chat, edits, portraits, sheets, locations, director, covers, artwork, avatar' },
+  { value: 'gpus', label: 'GPUs', detail: 'which GPU runs what, free GPU memory', pc: true },
+  { value: 'computers', label: 'Computers', detail: 'linked PCs', pc: true },
+  { value: 'engine', label: 'Text engine', detail: 'llama.cpp', pc: true },
+  { value: 'agents', label: 'Agents', detail: 'DeepSeek Harness on/off, start with Stitch, start / stop', pc: true },
+  { value: 'automations', label: 'Automations', detail: 'where create-with-AI flows run', pc: true },
+  { value: 'storage', label: 'Models & storage', detail: 'folders, ffmpeg', pc: true },
+  { value: 'chub', label: 'Chub.ai', detail: 'account', pc: true },
+  { value: 'phone', label: 'Phone', detail: 'remote access' },
+  { value: 'updates', label: 'Updates', pc: true },
+  { value: 'about', label: 'About' }
+]

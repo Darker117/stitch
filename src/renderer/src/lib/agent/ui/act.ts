@@ -60,6 +60,8 @@ const RENDER =
   /\b(generate|regenerate|render|animate|paint|repaint|redraw|compose|create|make|extend|run|see|narrate|speak|design|clone|remix|cover|remaster|upscale|retry|variation|take|stems|separate|imagine|dream|enhance|refresh look)\b/i
 const ASK_FIRST = /ask (me )?before generat/i
 const PUBLISH = /\b(publish|post|share|upload to|update on)\b/i
+/** Downloads and installs ("Download all (6.7 GB)", "Install missing models"): the user's yes every time, whatever the mode (as install_models / download_model). */
+const DOWNLOAD = /\b(download|install|reinstall)\b/i
 const SAFE_CLOSE = /^(cancel|close|back|not now|later|no|dismiss|done|x icon)$/i
 
 // ─── finding the target ──────────────────────────────────────────────────────
@@ -179,6 +181,7 @@ export function guardStep(step: UiStep, t: Target, g: Guard): StepResult | null 
     const danger = DESTRUCTIVE.test(t.label) || /\b(clay-danger|text-danger)\b/.test(typeof t.el.className === 'string' ? t.el.className : '')
     if (danger && !SAFE_CLOSE.test(t.label) && !yes('unsafe')) return ask(`Clicking ${where}`, 'removes, resets or stops something', 'confirm')
     if (PUBLISH.test(t.label) && !yes('unsafe')) return ask(`Clicking ${where}`, 'uploads, publishes or shares something outside Stitch', 'confirm')
+    if (DOWNLOAD.test(t.label) && t.role !== 'tab' && !SAFE_CLOSE.test(t.label)) return ask(`Clicking ${where}`, 'downloads or installs something (it can be gigabytes)', 'confirm')
     if (isExternalLink(t.el) && !yes('caution')) return ask(`Clicking ${where}`, 'opens a web page in the user’s browser', 'confirm')
   }
   if (g.askFirst && !g.approved && click && RENDER.test(t.label) && !SAFE_CLOSE.test(t.label)) return ask(`Clicking ${where}`, 'may start a render, and this chat asks before generating', 'approved')

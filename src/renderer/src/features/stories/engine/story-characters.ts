@@ -40,6 +40,7 @@ import { castTriggers, TITLES } from './cast'
 import { cardKeys } from './context'
 import { LIMITS, newCard } from './defaults'
 import { completeJson, storyModel } from './llm'
+import { helperEffort } from './thinking'
 import { isAiAction } from './text'
 import { isLocationCard, makeLocationSheet, resumeLocationSheets } from './location-sheets'
 
@@ -542,7 +543,7 @@ async function readCharacter(doc: StoryDoc, card: StoryCard, fmt: FormatInfo | u
     .join('\n\n')
   const fallback = (note: string): Reading => ({ appearance: clip(card.entry, 320), tags: [], personality: clip(card.entry, 420), note })
   try {
-    const res = await completeJson<Record<string, unknown>>({ system: readSystem(fmt), prompt, maxTokens: 900, temperature: 0.4, llm })
+    const res = await completeJson<Record<string, unknown>>({ system: readSystem(fmt), prompt, maxTokens: 900, temperature: 0.4, llm, effort: helperEffort(isAdventureDoc(doc) ? doc.settings : undefined, 'characters') })
     if (!res) return fallback("The story model's answer wasn't usable — made from the card text")
     const appearance = clip(str(res.appearance), 700)
     const gender = str(res.gender).toLowerCase()
@@ -764,7 +765,8 @@ async function readVoice(c: Character, doc: StoryDoc | undefined, llm: LlmChoice
     prompt: `${doc?.title ? `Story: ${doc.title}\n` : ''}Character: ${c.name}\nLooks: ${c.appearance || 'unknown'}\nWho they are: ${c.description || 'unknown'}`,
     maxTokens: 300,
     temperature: 0.6,
-    llm
+    llm,
+    effort: helperEffort(doc && isAdventureDoc(doc) ? doc.settings : undefined, 'characters')
   })
   return { voice: clip(str(res?.voice), 300) || undefined, line: clip(str(res?.line).replace(/^["“'‘]+|["”'’]+$/g, ''), 200) || undefined }
 }
@@ -993,7 +995,7 @@ async function updateLook(ref: StoryRef, cardId: ID, id: ID, evidence?: string):
       .filter(Boolean)
       .join('\n\n')
     // Under the story's plan (automatic, so it never asks): the text model it placed.
-    const res = await withStoryRun(ref, true, (run) => run.step('text', () => llmQueue(() => completeJson<Record<string, unknown>>({ system: LOOK_SYSTEM, prompt, maxTokens: 700, temperature: 0.3, llm: textOf(run, doc) }))))
+    const res = await withStoryRun(ref, true, (run) => run.step('text', () => llmQueue(() => completeJson<Record<string, unknown>>({ system: LOOK_SYSTEM, prompt, maxTokens: 700, temperature: 0.3, llm: textOf(run, doc), effort: helperEffort(isAdventureDoc(doc) ? doc.settings : undefined, 'characters') }))))
     const appearance = clip(str(res?.appearance), 700)
     const changed = res?.changed === true || str(res?.changed).toLowerCase() === 'true'
     if (!res || !changed || !appearance || norm(appearance) === norm(c.appearance)) {

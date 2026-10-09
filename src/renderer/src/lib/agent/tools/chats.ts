@@ -4,14 +4,15 @@
 // for one chat. Switching "Ask before generating" off — and answering approval cards — stays with the user.
 import { nanoid } from 'nanoid'
 import { Gauge, MessagesSquare } from 'lucide-react'
-import { CHAT_REPLY, contextLine, formatTokens, replyRoom, sizeLabel, untilCompact, usedTokens, VOICE_REPLY } from '@shared/context'
-import { EFFORT_LEVELS, effortLabel, isEffort } from '@shared/llm-params'
-import { autoCompactAt, chatTokens, contextLimit, contextLoads, effortOf, modelMaxContext, replyTokens, requestEffort, setChatTokens } from '../context'
+import { contextLine, formatTokens, sizeLabel, untilCompact, usedTokens } from '@shared/context'
+import { EFFORT_LEVELS, effectiveEffort, effortLabel, isEffort } from '@shared/llm-params'
+import { autoCompactAt, chatReplyRoom, chatTokens, contextLimit, contextLoads, effortOf, modelMaxContext, modelMaxOutput, replyLine, replyTokens, requestEffort, setChatTokens } from '../context'
 import { compactChat } from '../compact'
 import { APPROVAL_MODES, approvalModeOf, isApprovalMode } from '@shared/approvals'
 import type { Chat } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { defaultLlm } from '@/lib/llm'
+import { agentFor, engineFor, harnessEffortOf, usesChatModel } from '@/stores/agents'
 import { db, loadCollection } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
 import { navigateApp } from '../app-nav'
@@ -77,7 +78,7 @@ export const tools: AppTool[] = [
       name: 'chat',
       group: 'app',
       description:
-        'Do something with a chat: new (an empty chat, optionally with an agent, a project, a workspace folder and a first message the agent then answers), rename, set_agent (hand it to another agent), stop (stop a reply running in another chat), ask_first (switch “Ask before generating” on), approvals (how its agent’s actions are approved: ask = ask for approval, auto = approve routine actions and ask only for unsafe ones, full = full access — raising it needs the user’s clear yes), skill (switch a skill on / off for that chat only), effort (how much its model thinks: off / low / medium / high / max; "default" = the model’s recommended), open, or delete (asks first). `chat` is an id or title ("this" = the current one).',
+        'Do something with a chat: new (an empty chat, optionally with an agent, a project, a workspace folder and a first message the agent then answers), rename, set_agent (hand it to another agent), stop (stop a reply running in another chat), ask_first (switch “Ask before generating” on), approvals (how its agent’s actions are approved: ask = ask for approval, auto = approve routine actions and ask only for unsafe ones, full = full access — raising it needs the user’s clear yes), skill (switch a skill on / off for that chat only), effort (how much its model thinks: off / low / medium / high / max; "default" = the model’s recommended; a level the model doesn’t have runs at the nearest one it has — the answer says which), open, or delete (asks first). `chat` is an id or title ("this" = the current one).',
       parameters: {
         type: 'object',
         properties: {
@@ -185,13 +186,22 @@ export const tools: AppTool[] = [
         case 'effort': {
           const level = str(args.level)
           if (level !== 'default' && !isEffort(level)) return fail(`level is ${EFFORT_LEVELS.map((l) => l.id).join(', ')} or default.`)
-          const sup = effortOf(c.llm)
-          if (!sup.levels.length && c.agent?.agentId === undefined) return fail('This chat’s model doesn’t think — there’s no effort to set.')
+          // A harness agent with a model of its own thinks at its harness's levels; else the chat's model.
+          const agent = agentFor(c)
+          const own = engineFor(c) !== 'stitch' && !usesChatModel(agent)
+          const sup = own ? harnessEffortOf(agent) : effortOf(c.llm ?? defaultLlm())
+          if (!sup.levels.length) return fail(own ? `${agent.name}’s engine offers no thinking levels for its model.` : 'This chat’s model doesn’t think — there’s no effort to set.')
           const patch = { effort: level === 'default' ? undefined : level }
           const { voicePatch } = await import('@/lib/voice-chat/conversation')
           if (!voicePatch(c.id, (x) => ({ ...x, ...patch }))) await db.patch('chats', c.id, patch)
-          const runs = requestEffort({ effort: patch.effort }, c.llm, false)
-          return ok({ chat: c.title, effort: runs ? effortLabel(runs) : 'none', ...(level === 'default' ? { note: `the model’s recommended level (${effortLabel(sup.recommended)})` } : runs && runs !== level ? { note: `this model doesn’t have ${level}; it runs at ${runs}` } : {}), how: sup.how === 'budget' ? 'Stitch caps the thinking at each level’s budget' : 'the model’s own thinking setting' })
+          // The level it really runs at (the one the effort pill shows).
+          const runs = effectiveEffort(sup, patch.effort) ?? sup.recommended
+          return ok({
+            chat: c.title,
+            effort: effortLabel(runs),
+            ...(level === 'default' ? { note: `the model’s recommended level (${effortLabel(sup.recommended)})` } : runs !== level ? { note: `this model doesn’t have ${level}; it runs at ${runs}` } : {}),
+            how: own ? 'the engine’s own thinking setting (the nearest value it has)' : sup.how === 'budget' ? 'Stitch caps the thinking at each level’s budget' : 'the model’s own thinking setting'
+          })
         }
         case 'skill': {
           const raw = str(args.skill).trim()
@@ -221,14 +231,15 @@ export const tools: AppTool[] = [
       name: 'chat_context',
       group: 'app',
       description:
-        'A chat’s context window: how full it is (tokens used / the window, split into instructions, tools, messages, tool results, attachments, thinking), how far from compacting itself, the thinking effort it runs at — or compact it now (older turns folded into a summary written by its model; the recent turns stay) — or `limits`: read / set the token limits of the chat’s model in chat and voice chat (context_length = the context a local model — LM Studio, Ollama, llama.cpp — is loaded with, max_tokens = the longest reply; "auto" = Stitch sizes it: as much context as the conversation needs up to 128k, 4k replies in chat, 1.5k spoken). Raise the context when a local model fails with a context / token-limit error. `chat` is an id or title ("this" = the current one).',
+        'A chat’s context window: how full it is (tokens used / the window, split into instructions, tools, messages, tool results, attachments, thinking), how far from compacting itself, the thinking effort it runs at — or compact it now (older turns folded into a summary written by its model; the recent turns stay) — or `limits`: read / set the token limits of the chat’s model in chat and voice chat (context_length = the context a local model — LM Studio, Ollama, llama.cpp — is loaded with; max_tokens = the longest typed reply, voice_max_tokens = the longest spoken one; thinking comes on top of a reply; "auto" = Stitch sizes it: as much context as the conversation needs up to 128k, 8k replies in chat, 1.5k spoken — never more than the model can write). `effective` says what one reply may take ("8k reply + up to 4k thinking at Medium"). Raise max_tokens when replies stop at their limit; raise the context when a local model fails with a context / token-limit error. `chat` is an id or title ("this" = the current one).',
       parameters: {
         type: 'object',
         properties: {
           action: { type: 'string', enum: ['usage', 'compact', 'limits'] },
           chat: { type: 'string', description: 'Chat id or title (default: this one).' },
-          context_length: { type: ['number', 'string'], description: 'limits: context tokens (e.g. 32768, 65536) or "auto".' },
-          max_tokens: { type: ['number', 'string'], description: 'limits: longest reply in tokens (e.g. 8192) or "auto".' }
+          context_length: { type: ['number', 'string'], description: 'limits: context tokens (e.g. 32768, "64k") or "auto".' },
+          max_tokens: { type: ['number', 'string'], description: 'limits: longest typed reply in tokens (e.g. 16384, "16k") or "auto".' },
+          voice_max_tokens: { type: ['number', 'string'], description: 'limits: longest spoken reply in voice chat (e.g. 2048) or "auto".' }
         },
         required: ['action']
       }
@@ -243,38 +254,60 @@ export const tools: AppTool[] = [
         return r.ok ? ok({ chat: c.title, ...(r.folded ? { folded_messages: r.folded } : {}), ...(r.error ? { note: r.error } : {}) }) : fail(r.error ?? 'Couldn’t compact.')
       }
       const llm = c.llm ?? defaultLlm()
+      const effort = requestEffort(c, llm, false)
       const limits = (): Record<string, unknown> => {
         const t = chatTokens(llm)
         const window = contextLimit(llm)
+        const most = modelMaxOutput(llm)
         return {
           context_length: contextLoads(llm) ? (t?.contextLength ? sizeLabel(t.contextLength) : `auto (as needed, up to ${window ? sizeLabel(window) : '128k'})`) : `${window ? sizeLabel(window) : 'unknown'} (set by the provider)`,
-          max_tokens: t?.maxTokens ? sizeLabel(t.maxTokens) : `auto (${sizeLabel(CHAT_REPLY)} in chat, ${formatTokens(VOICE_REPLY)} spoken)`
+          max_tokens: t?.maxTokens ? sizeLabel(replyTokens(llm)) : `auto (${sizeLabel(replyTokens(llm))})`,
+          voice_max_tokens: t?.voiceMaxTokens ? sizeLabel(replyTokens(llm, true)) : `auto (${sizeLabel(replyTokens(llm, true))})`,
+          ...(most ? { model_max_reply: sizeLabel(most) } : {}),
+          effective: replyLine(llm, false, effort)
         }
       }
       if (str(args.action) === 'limits') {
         if (!llm) return fail('This chat has no text model.')
-        const tokens = (v: unknown, min: number, max: number): number | null | undefined => {
+        const unread: string[] = []
+        const tokens = (key: string, min: number, max: number): number | null | undefined => {
+          const v = args[key]
           if (v === undefined || v === null || v === '') return undefined
           const s = String(v).trim()
           if (/^(auto|default|reset)$/i.test(s)) return null
-          // "8k" = 8192, "1M" = 1048576 (as model sizes are counted).
-          const m = /^([\d.]+)\s*([km])?$/i.exec(s)
+          // "8k" = 8192, "1M" = 1048576 (as model sizes are counted); "16k tokens" too.
+          const m = /^([\d.]+)\s*([km])?(?:\s*tokens?)?$/i.exec(s)
           const n = m ? Math.round(Number(m[1]) * (m[2]?.toLowerCase() === 'k' ? 1024 : m[2] ? 1_048_576 : 1)) : NaN
-          return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : undefined
+          if (!Number.isFinite(n) || n <= 0) {
+            unread.push(`${key} "${s}"`)
+            return undefined
+          }
+          return Math.min(max, Math.max(min, n))
         }
-        const contextLength = tokens(args.context_length, 2048, modelMaxContext(llm) ?? 1_048_576)
-        const maxTokens = tokens(args.max_tokens, 256, 131_072)
-        if (contextLength === undefined && maxTokens === undefined) return ok({ chat: c.title, model: llm.model, ...limits() })
-        if (contextLength !== undefined && !contextLoads(llm)) return fail(`${llm.model}’s context window is set by its provider — only max_tokens can change.`)
-        await setChatTokens(llm, { ...(contextLength !== undefined ? { contextLength } : {}), ...(maxTokens !== undefined ? { maxTokens } : {}) })
-        return ok({ chat: c.title, model: llm.model, ...limits(), note: 'Applies to every chat and voice chat on this model from the next reply.' })
+        const most = modelMaxOutput(llm)
+        const contextLength = tokens('context_length', 2048, modelMaxContext(llm) ?? 1_048_576)
+        const asked = { maxTokens: tokens('max_tokens', 256, 131_072), voiceMaxTokens: tokens('voice_max_tokens', 256, 131_072) }
+        if (unread.length) return fail(`Couldn’t read ${unread.join(' and ')} — give a number of tokens (8192, "8k", "64k") or "auto".`)
+        if (contextLength === undefined && asked.maxTokens === undefined && asked.voiceMaxTokens === undefined) return ok({ chat: c.title, model: llm.model, ...limits() })
+        if (contextLength !== undefined && !contextLoads(llm)) return fail(`${llm.model}’s context window is set by its provider — only max_tokens and voice_max_tokens can change.`)
+        // Never more than the model can write in one reply.
+        const capped = most && [asked.maxTokens, asked.voiceMaxTokens].some((n) => n && n > most)
+        const fit = (n: number | null | undefined): number | null | undefined => (n && most ? Math.min(n, most) : n)
+        const maxTokens = fit(asked.maxTokens)
+        const voiceMaxTokens = fit(asked.voiceMaxTokens)
+        await setChatTokens(llm, { ...(contextLength !== undefined ? { contextLength } : {}), ...(maxTokens !== undefined ? { maxTokens } : {}), ...(voiceMaxTokens !== undefined ? { voiceMaxTokens } : {}) })
+        return ok({
+          chat: c.title,
+          model: llm.model,
+          ...limits(),
+          note: `${capped ? `${llm.model} writes at most ${sizeLabel(most)} in one reply, so the limit is that. ` : ''}Applies to every chat and voice chat on this model from the next reply.`
+        })
       }
       const u = c.usage
-      const effort = requestEffort(c, c.llm, false)
       if (!u) return ok({ chat: c.title, usage: 'none yet — the chat hasn’t made a request', ...limits(), ...(effort ? { effort: effortLabel(effort) } : {}) })
       const used = usedTokens(u)
       const live = { ...u, limit: contextLimit(llm) ?? u.limit }
-      const left = u.autoCompactAt !== undefined ? u.autoCompactAt - used : untilCompact(live, autoCompactAt(), live.limit ? replyRoom(live.limit, replyTokens(llm)) : undefined)
+      const left = u.autoCompactAt !== undefined ? u.autoCompactAt - used : untilCompact(live, autoCompactAt(), chatReplyRoom(llm, false, effort, live.limit))
       return ok({
         chat: c.title,
         context: contextLine(live),

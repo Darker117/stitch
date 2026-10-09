@@ -277,10 +277,11 @@ function ModelStrip({ chat, effort, onEffort }: { chat?: Chat; effort?: Thinking
     <div className="flex items-center gap-1 px-2 pt-1 pb-1">
       <ModelPicker value={llm} onChange={(c) => void setDirectorLlm(c, chat?.id)} variant="ghost" className="h-7 max-w-[220px] min-w-0 px-1.5 text-[11.5px]" />
       <span className="min-w-2 flex-1" />
-      <EffortPill value={chat ? chat.effort : effort} support={support} onChange={(e) => void setEffort(e)} />
+      <EffortPill value={chat ? chat.effort : effort} support={support} onChange={(e) => void setEffort(e)} llm={llm} />
       <ContextRing
         usage={chat?.usage}
         llm={llm}
+        effort={chat ? chat.effort : effort}
         onCompact={
           chat
             ? async () => {

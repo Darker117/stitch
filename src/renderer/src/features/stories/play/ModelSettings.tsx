@@ -2,7 +2,8 @@
 // @shared/llm-params), the thinking toggle, and the context length — which on
 // LM Studio is what the model gets loaded with, shown live ("Loaded in
 // LM Studio · 16k context"). `ModelSettings` and `ContextSettings` are generic
-// (chat can use them); `StoryModelSettings` is the play panel's AI models block.
+// (chat can use them); `StoryModelSettings` is the play panel's AI models block,
+// whose thinking lives in its own section (`StoryThinking.tsx`).
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Brain, ChevronDown, Dices, SlidersHorizontal } from 'lucide-react'
@@ -10,6 +11,7 @@ import {
   CONTEXT_LOADS,
   LOAD_SUPPORT,
   PARAM_GROUP_LABEL,
+  effortLabel,
   formatParam,
   isOff,
   paramFor,
@@ -32,13 +34,15 @@ import { Segmented, Slider, SliderField, SwitchRow } from '@/components/ui/contr
 import { Input } from '@/components/ui/input'
 import { Badge, Spinner, StatusDot } from '@/components/ui/misc'
 import { errorText, invoke, on } from '@/lib/api'
-import { LLM_KIND_LABEL, modelLabel, type LlmChoice } from '@/lib/llm'
+import { LLM_KIND_LABEL, contextWindow, modelLabel, type LlmChoice } from '@/lib/llm'
 import { ease } from '@/lib/motion'
 import { cn } from '@/lib/utils'
 import { useCollection } from '@/stores/db'
 import { DEFAULT_CONTEXT, DEFAULT_RESPONSE, defaultSettings } from '../engine/defaults'
+import { narratorThink } from '../engine/thinking'
 import { Accordion } from './bits'
 import { ModelChooser } from './ModelChooser'
+import { StoryThinkingSettings } from './StoryThinking'
 import { PresetApply } from '../../chub/Presets'
 
 export interface ModelParamValues extends LlmSamplers {
@@ -576,6 +580,9 @@ export function StoryModelSettings({ adv, set, model, onModel }: { adv: Adventur
     if (v === undefined) delete next[key]
     set({ samplers: Object.keys(next).length ? next : undefined })
   }
+  // The narrator's thinking on this model and context: what it adds on top of each reply, its budget and the cap.
+  const plan = narratorThink(s, kind, info, { contextLength: Math.min(s.contextLength, contextWindow(model) ?? Infinity) })
+  const thinks = plan.runs !== undefined && plan.runs !== 'off' && plan.room > 0
   return (
     <>
       <div className="rounded-2xl border border-line bg-white/[0.03] p-4">
@@ -586,7 +593,7 @@ export function StoryModelSettings({ adv, set, model, onModel }: { adv: Adventur
             <div className="truncate text-[11.5px] text-fg-3">
               {conn ? `${conn.name}${LLM_KIND_LABEL[conn.kind] !== conn.name ? ` · ${LLM_KIND_LABEL[conn.kind]}` : ''}` : 'Pick a model to play'}
               {info?.contextLength ? ` · ${kTokens(info.contextLength)} context` : ''}
-              {info?.reasoning && info.reasoning.options.length > 1 ? ' · thinking' : ''}
+              {plan.support.levels.length ? ' · thinking' : ''}
               {info?.vision ? ' · vision' : ''}
             </div>
           </div>
@@ -614,21 +621,30 @@ export function StoryModelSettings({ adv, set, model, onModel }: { adv: Adventur
 
       <Accordion title="Model settings" icon={<SlidersHorizontal />} aside={kind ? <Badge>{LLM_KIND_LABEL[kind]}</Badge> : undefined}>
         <PresetApply onApply={set} />
-        <SliderField label="Response length" help="Maximum length of each AI reply." value={s.responseLength} onChange={(v) => set({ responseLength: v })} min={32} max={1024} step={8} defaultValue={DEFAULT_RESPONSE} format={(v) => `${v} tokens`} />
+        <SliderField
+          label="Response length"
+          help={`Maximum length of each AI reply${thinks ? ` (+ up to ${plan.room.toLocaleString()} thinking tokens at ${effortLabel(plan.runs!)})` : ''}.`}
+          value={s.responseLength}
+          onChange={(v) => set({ responseLength: v })}
+          min={32}
+          max={4096}
+          step={8}
+          defaultValue={DEFAULT_RESPONSE}
+          format={(v) => `${v} tokens`}
+        />
         <ModelSettings
-          // No model yet: just temperature / top P / top K (the 'device' table).
+          // No model yet: just temperature / top P / top K (the 'device' table). Thinking has its own section.
           kind={kind ?? 'device'}
           model={info}
           values={values}
           onChange={onParam}
           required={REQUIRED}
           defaults={STORY_DEFAULTS}
-          reasoning={s.reasoning}
-          onReasoning={(reasoning) => set({ reasoning })}
-          onResetAll={() => set({ temperature: STORY.temperature, topP: STORY.topP, topK: STORY.topK, samplers: undefined, reasoning: undefined })}
-          thinkingHelp="Let the model reason before it writes. Off is faster; thinking never shows up in the story."
+          onResetAll={() => set({ temperature: STORY.temperature, topP: STORY.topP, topK: STORY.topK, samplers: undefined })}
         />
       </Accordion>
+
+      <StoryThinkingSettings settings={s} set={set} kind={kind} info={info} plan={plan} />
     </>
   )
 }

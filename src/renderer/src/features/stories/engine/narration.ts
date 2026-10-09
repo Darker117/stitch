@@ -13,6 +13,7 @@ import { joinAudio } from '@/lib/voice-refs'
 import { castVoice, namedCharacter, narratorOf, type VoiceChoice } from './cast-voices'
 import { extractQuotes, findPerson, storyPeople, type Person, type Quote } from './dialogue'
 import { complete, storyModel } from './llm'
+import { helperEffort } from './thinking'
 
 export interface NarrationPiece {
   text: string
@@ -77,12 +78,14 @@ async function askSpeakers(adv: Adventure, passage: string, recent: string, quot
       json: true,
       temperature: 0.1,
       maxTokens: 120 + quotes.length * 24,
-      llm: llm ?? storyModel(adv)
+      llm: llm ?? storyModel(adv),
+      effort: helperEffort(adv.settings, 'speakers')
     })
     const raw = parseJsonLoose<{ speakers?: Record<string, unknown> }>(reply)
     const out: Record<number, string> = {}
     for (const [n, who] of Object.entries(raw?.speakers ?? raw ?? {})) if (typeof who === 'string' && Number(n) > 0) out[Number(n)] = who
-    asked.set(key, out)
+    // Nothing usable isn't an answer: the next narration of this passage asks again.
+    if (Object.keys(out).length) asked.set(key, out)
     if (asked.size > 40) asked.delete(asked.keys().next().value as string)
     return out
   } catch (err) {

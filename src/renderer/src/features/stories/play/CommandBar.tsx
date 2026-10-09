@@ -1,15 +1,17 @@
 // Bottom command row (Take a Turn / Continue / Retry / Erase) and the turn
-// input with Do / Say / Story / See modes.
+// input with Do / Say / Story / See modes and the narrator's thinking effort.
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { ArrowUp, ChevronDown, Eraser, FastForward, PenLine, RotateCcw, Square, TriangleAlert, X } from 'lucide-react'
 import type { AdventureSettings } from '@shared/types'
 import { Menu, MenuItem, Popover, Tooltip } from '@/components/ui/overlay'
 import { LiquidGroup } from '@/components/ui/liquid'
+import type { LlmChoice } from '@/lib/llm'
 import { cn } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
 import { ActionIcon, CmdButton, useTheme } from './bits'
+import { StoryEffortPill } from './StoryThinking'
 import type { PlayController, TurnMode } from './usePlay'
 
 const MODES: { value: TurnMode; label: string; hint: string; placeholder: string }[] = [
@@ -23,7 +25,7 @@ const MODES: { value: TurnMode; label: string; hint: string; placeholder: string
 const keepFocus = (e: React.MouseEvent): void => e.preventDefault()
 
 /** Phones: the four modes as a thumb-sized segmented row above the input. */
-function ModeTabs({ mode, onChange }: { mode: TurnMode; onChange: (m: TurnMode) => void }): React.JSX.Element {
+function ModeTabs({ mode, onChange, className }: { mode: TurnMode; onChange: (m: TurnMode) => void; className?: string }): React.JSX.Element {
   const t = useTheme()
   const r = t.id === 'cyber' ? 0 : 14
   return (
@@ -32,7 +34,7 @@ function ModeTabs({ mode, onChange }: { mode: TurnMode; onChange: (m: TurnMode) 
       round={r}
       surface="bg-[color-mix(in_oklab,var(--accent)_16%,transparent)]"
       rim="stroke-[color-mix(in_oklab,var(--accent)_38%,transparent)]"
-      className="mb-2 grid grid-cols-4 gap-1 border border-line bg-[var(--panel)] p-1 shadow-[0_18px_40px_-20px_rgb(0_0_0/0.7)] backdrop-blur-2xl"
+      className={cn('grid grid-cols-4 gap-1 border border-line bg-[var(--panel)] p-1 shadow-[0_18px_40px_-20px_rgb(0_0_0/0.7)] backdrop-blur-2xl', className)}
       style={{ borderRadius: r + 4 }}
     >
       {MODES.map((x) => {
@@ -63,7 +65,9 @@ export function CommandBar({
   settings,
   open,
   setOpen,
-  onDraft
+  onDraft,
+  model,
+  onSettings
 }: {
   ctl: PlayController
   settings: AdventureSettings
@@ -71,6 +75,9 @@ export function CommandBar({
   setOpen: (o: boolean) => void
   /** Whether a turn is typed but not sent (the bar stays put while it is). */
   onDraft?: (has: boolean) => void
+  /** The story model and a settings setter: the narrator's thinking effort pill (models that think). */
+  model?: LlmChoice
+  onSettings?: (p: Partial<AdventureSettings>) => void
 }): React.JSX.Element {
   const t = useTheme()
   const phone = useCompact()
@@ -119,6 +126,12 @@ export function CommandBar({
   )
 
   const radius = t.button.radius
+  // Taps on the pill keep the keyboard up on phones.
+  const effort = onSettings ? (
+    <span onMouseDown={keepFocus} className="contents">
+      <StoryEffortPill settings={settings} model={model} onSettings={onSettings} className={phone ? 'max-md:h-10 rounded-xl px-3' : 'mb-1.5'} />
+    </span>
+  ) : null
   return (
     <div className="pointer-events-auto flex w-full flex-col items-center gap-2">
       <AnimatePresence mode="wait" initial={false}>
@@ -133,7 +146,12 @@ export function CommandBar({
             // Phones: the Android back button closes open layers via Escape.
             {...(phone ? { role: 'dialog', 'aria-label': 'Take a turn', 'data-state': 'open' } : {})}
           >
-            {phone && <ModeTabs mode={mode} onChange={setMode} />}
+            {phone && (
+              <div className="mb-2 flex items-center gap-2">
+                <ModeTabs mode={mode} onChange={setMode} className="min-w-0 flex-1" />
+                {effort}
+              </div>
+            )}
             <div className="glow-border" data-active="true" style={{ borderRadius: t.id === 'cyber' ? 0 : 20, clipPath: t.button.clip }}>
             <div className="flex items-end gap-2 border border-line-strong bg-[var(--panel)] p-2 shadow-[0_24px_60px_-20px_rgb(0_0_0/0.7)] backdrop-blur-2xl max-md:gap-1.5 max-md:p-1.5" style={{ borderRadius: t.id === 'cyber' ? 0 : 20 }}>
               {!phone && (
@@ -156,6 +174,7 @@ export function CommandBar({
                   ))}
                 </Menu>
               )}
+              {!phone && effort}
               <textarea
                 ref={area}
                 value={text}

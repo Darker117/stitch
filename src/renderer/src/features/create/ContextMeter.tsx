@@ -2,17 +2,19 @@
 // past 90%), "Context 683.8k / 1M (68%)" on hover, and a popover with a bar that fills with what's used (split into
 // instructions, tools, summary, messages, tool results, attachments, thinking, reply — legend under it; full = it
 // compacts), how far it is from compacting itself, Compact session, the model's token limits in chat and voice chat
-// (context length for local models, longest reply — `settings.chatModels`) and rate limits when the provider reports
-// them. Numbers: `Chat.usage` + the live window (`lib/agent/context.ts`).
-import { forwardRef, useState } from 'react'
+// (context length for local models, the longest typed and spoken reply — `settings.chatModels` — with what one reply may
+// take, thinking included, at the chat's effort) and rate limits when the provider reports them. Numbers: `Chat.usage`
+// + the live window (`lib/agent/context.ts`). The reply limit is also in the effort popover (`ReplyLimitRow`).
+import { Fragment, forwardRef, useState } from 'react'
 import { motion } from 'motion/react'
 import { Minimize2 } from 'lucide-react'
-import { CHAT_REPLY, CONTEXT_CHOICES, CONTEXT_PARTS, contextLine, formatTokens, replyRoom, REPLY_CHOICES, sizeLabel, untilCompact, usedTokens, type ContextPart } from '@shared/context'
+import { CHAT_REPLY, CONTEXT_CHOICES, CONTEXT_PARTS, contextLine, formatTokens, sizeLabel, untilCompact, usedTokens, VOICE_REPLY, type ContextPart } from '@shared/context'
+import type { ThinkingEffort } from '@shared/llm-params'
 import type { ChatUsage } from '@shared/types'
 import { cn } from '@/lib/utils'
 import { springSnappy } from '@/lib/motion'
 import type { LlmChoice } from '@/lib/llm'
-import { autoCompactAt, chatTokens, contextLimit, contextLoads, modelMaxContext, replyTokens, setChatTokens } from '@/lib/agent/context'
+import { autoCompactAt, chatReplyRoom, chatTokens, contextLimit, contextLoads, modelMaxContext, modelMaxOutput, replyChoices, replyLine, replyTokens, requestEffort, setChatTokens } from '@/lib/agent/context'
 import { useSettings } from '@/stores/settings'
 import { Button } from '@/components/ui/button'
 import { Popover, Select, Tooltip } from '@/components/ui/overlay'
@@ -102,8 +104,57 @@ function UsageBar({ usage, used, limit, compactShare }: { usage?: ChatUsage; use
   )
 }
 
-/** Context length (local models) and the longest reply, per model — for chat and voice chat alike. */
-function TokenLimits({ llm, voice, used }: { llm: LlmChoice; voice?: boolean; used: number }): React.JSX.Element {
+/** The longest typed (or spoken) reply on this model: Auto, the usual sizes up to what it can write, its most. */
+function ReplySelect({ llm, voice }: { llm: LlmChoice; voice?: boolean }): React.JSX.Element {
+  const t = chatTokens(llm)
+  const set = (voice ? t?.voiceMaxTokens : t?.maxTokens) || undefined
+  const most = modelMaxOutput(llm)
+  const auto = Math.min(voice ? VOICE_REPLY : CHAT_REPLY, most ?? Infinity)
+  const options = [{ value: 'auto', label: `Auto · ${sizeLabel(auto)}${voice ? ' spoken' : ''}` }, ...replyChoices(llm).map((c) => ({ value: String(c.value), label: c.most ? `${sizeLabel(c.value)} (the model’s most)` : sizeLabel(c.value) }))]
+  // A size set elsewhere (the chat_context tool takes any number) is listed too.
+  if (set && !options.some((o) => o.value === String(set))) options.push({ value: String(set), label: sizeLabel(set) })
+  return (
+    <Select
+      size="sm"
+      align="end"
+      className="w-[170px]"
+      value={set ? String(set) : 'auto'}
+      onChange={(v) => {
+        const n = v === 'auto' ? null : Number(v)
+        void setChatTokens(llm, voice ? { voiceMaxTokens: n } : { maxTokens: n })
+      }}
+      options={options}
+    />
+  )
+}
+
+const REPLY_HELP = 'The most one reply may have — thinking comes on top. Applies in every chat on this model.'
+const SPOKEN_HELP = 'The most one spoken reply (voice chat) may have — thinking comes on top. Applies in every voice chat on this model.'
+
+/**
+ * The longest reply in the effort popover (the same setting as the context popover's): typed, or spoken in voice
+ * chat, and what one reply may take at this effort — thinking comes on top of it.
+ */
+export function ReplyLimitRow({ llm, voice, effort }: { llm: LlmChoice; voice?: boolean; effort?: ThinkingEffort }): React.JSX.Element {
+  useSettings((s) => s.settings?.chatModels)
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center gap-3">
+        <span className="min-w-0 flex-1 text-[11.5px] text-fg-2" title={voice ? SPOKEN_HELP : REPLY_HELP}>
+          {voice ? 'Longest spoken reply' : 'Longest reply'}
+        </span>
+        <ReplySelect llm={llm} voice={voice} />
+      </div>
+      <span className="text-[10.5px] leading-snug text-fg-3">Up to {replyLine(llm, voice, effort)} — for {llm.model} in every {voice ? 'voice chat' : 'chat'}.</span>
+    </div>
+  )
+}
+
+/**
+ * Context length (local models) and the longest replies, typed and spoken (the current mode's first), per model — for
+ * chat and voice chat alike; what one reply may take at the chat's effort, and warnings when the window is too small.
+ */
+function TokenLimits({ llm, voice, used, effort, usage }: { llm: LlmChoice; voice?: boolean; used: number; effort?: ThinkingEffort; usage?: ChatUsage }): React.JSX.Element {
   // Re-render when the settings change (the helpers read the store).
   useSettings((s) => s.settings?.chatModels)
   const t = chatTokens(llm)
@@ -115,10 +166,12 @@ function TokenLimits({ llm, voice, used }: { llm: LlmChoice; voice?: boolean; us
     ...CONTEXT_CHOICES.filter((n) => !max || n <= max).map((n) => ({ value: String(n), label: sizeLabel(n) })),
     ...(max && !CONTEXT_CHOICES.includes(max) ? [{ value: String(max), label: `${sizeLabel(max)} (the model’s most)` }] : [])
   ]
-  const replyOptions = [{ value: 'auto', label: `Auto · ${voice ? '1.5k spoken' : sizeLabel(CHAT_REPLY)}` }, ...REPLY_CHOICES.map((n) => ({ value: String(n), label: sizeLabel(n) }))]
   // A size set elsewhere (the chat_context tool takes any number) is listed too.
   if (t?.contextLength && !ctxOptions.some((o) => o.value === String(t.contextLength))) ctxOptions.push({ value: String(t.contextLength), label: sizeLabel(t.contextLength) })
-  if (t?.maxTokens && !REPLY_CHOICES.includes(t.maxTokens)) replyOptions.push({ value: String(t.maxTokens), label: sizeLabel(t.maxTokens) })
+  // The agent's instructions and tools alone (as the last request had them): a window that can't hold them and a reply
+  // can't hold the chat.
+  const fixed = (usage?.parts?.system ?? 0) + (usage?.parts?.tools ?? 0)
+  const tooSmall = !!window && fixed > 0 && fixed + (chatReplyRoom(llm, voice, effort, window) ?? 0) > window
   return (
     <div className="mt-2.5 grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1.5 border-t border-line pt-2.5">
       <span className="min-w-0 text-[11.5px] text-fg-2" title="How much of the conversation the model can hold. Local models are loaded with it — Auto loads as much as the conversation needs, up to this. Bigger needs more memory.">
@@ -129,26 +182,42 @@ function TokenLimits({ llm, voice, used }: { llm: LlmChoice; voice?: boolean; us
       ) : (
         <span className="text-right text-[11.5px] text-fg-3 tabular-nums">{window ? `${sizeLabel(window)} · set by the provider` : 'set by the provider'}</span>
       )}
-      <span className="min-w-0 text-[11.5px] text-fg-2" title="The most a reply may have (thinking comes on top). Applies in chat and voice chat on this model.">
-        Longest reply
-      </span>
-      <Select size="sm" align="end" className="w-[170px]" value={t?.maxTokens ? String(t.maxTokens) : 'auto'} onChange={(v) => void setChatTokens(llm, { maxTokens: v === 'auto' ? null : Number(v) })} options={replyOptions} />
+      {(voice ? [true, false] : [false, true]).map((spoken) => (
+        <Fragment key={spoken ? 'spoken' : 'typed'}>
+          <span className="min-w-0 text-[11.5px] text-fg-2" title={spoken ? SPOKEN_HELP : REPLY_HELP}>
+            {spoken ? 'Longest spoken reply' : 'Longest reply'}
+          </span>
+          <ReplySelect llm={llm} voice={spoken} />
+        </Fragment>
+      ))}
+      <span className="col-span-2 text-[10.5px] leading-snug text-fg-2">Up to {replyLine(llm, voice, effort)}.</span>
       {loads && t?.contextLength && used > t.contextLength * 0.9 && (
         <span className="col-span-2 text-[10.5px] leading-snug text-warning">This chat already holds {formatTokens(used)} — that barely fits or doesn’t: it compacts first, and an agent’s instructions and tools alone can outgrow a small context.</span>
+      )}
+      {tooSmall && (
+        <span className="col-span-2 text-[10.5px] leading-snug text-warning">
+          {sizeLabel(window)} can’t hold the agent’s instructions and tools ({formatTokens(fixed)}) and a reply — {loads ? 'choose a longer context length' : 'pick a model with a bigger window'}, or an agent with fewer tools.
+        </span>
       )}
       <span className="col-span-2 text-[10.5px] leading-snug text-fg-3">For {llm.model} in every chat and voice chat.</span>
     </div>
   )
 }
 
-export function ContextPanel({ usage, llm, voice, onCompact, harness }: { usage?: ChatUsage; llm?: LlmChoice; voice?: boolean; onCompact?: () => Promise<void> | void; harness?: boolean }): React.JSX.Element {
+/**
+ * The ring's popover. `effort` = the chat's choice (unset = the model's recommended; voice: off unless set) — its
+ * thinking room counts in when the chat is full.
+ */
+export function ContextPanel({ usage, llm, voice, onCompact, harness, effort }: { usage?: ChatUsage; llm?: LlmChoice; voice?: boolean; onCompact?: () => Promise<void> | void; harness?: boolean; effort?: ThinkingEffort }): React.JSX.Element {
   const [busy, setBusy] = useState(false)
   useSettings((s) => s.settings?.chatModels)
   const live = liveUsage(usage, llm, harness)
   const used = usedTokens(live)
-  // Where it compacts itself: the harness says, else Stitch's threshold (Settings → Agents; default: when it's full).
+  const runs = llm ? requestEffort({ effort }, llm, voice) : undefined
+  // Where it compacts itself: the harness says, else Stitch's threshold (Settings → Agents; default: when it's full —
+  // the next reply and its thinking wouldn't fit, as the loop counts it).
   const at = autoCompactAt()
-  const left = usage?.autoCompactAt !== undefined ? usage.autoCompactAt - used : untilCompact(live, at, live.limit ? replyRoom(live.limit, replyTokens(llm, voice)) : undefined)
+  const left = usage?.autoCompactAt !== undefined ? usage.autoCompactAt - used : untilCompact(live, at, chatReplyRoom(llm, voice, runs, live.limit))
   const compactShare = live.limit ? (usage?.autoCompactAt !== undefined ? usage.autoCompactAt / live.limit : at < 1 ? at : undefined) : undefined
   const parts = CONTEXT_PARTS.map((p) => ({ ...p, n: usage?.parts?.[p.id] ?? 0 })).filter((p) => p.n > 0)
   const limits = usage?.rateLimits
@@ -157,7 +226,7 @@ export function ContextPanel({ usage, llm, voice, onCompact, harness }: { usage?
       <div className="flex items-baseline gap-2 pb-2.5">
         <span className="text-[13px] font-semibold">Context window</span>
         <span className="flex-1" />
-        <span className="text-[12px] text-fg-2 tabular-nums">{usage ? contextLine(live) : live.limit ? `0 / ${formatTokens(live.limit)}` : '—'}</span>
+        <span className="text-[12px] text-fg-2 tabular-nums">{usage ? contextLine(live) : live.limit ? `0 / ${sizeLabel(live.limit)}` : '—'}</span>
       </div>
       <UsageBar usage={usage} used={used} limit={live.limit} compactShare={compactShare} />
       {parts.length > 0 && (
@@ -204,7 +273,7 @@ export function ContextPanel({ usage, llm, voice, onCompact, harness }: { usage?
           </Button>
         )}
       </div>
-      {llm && <TokenLimits llm={llm} voice={voice} used={used} />}
+      {llm && <TokenLimits llm={llm} voice={voice} used={used} effort={runs} usage={usage} />}
       {limits && (limits.requests || limits.tokens) && (
         <div className="mt-2 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-fg-3">
           {limits.requests?.remaining !== undefined && (
@@ -225,17 +294,37 @@ export function ContextPanel({ usage, llm, voice, onCompact, harness }: { usage?
   )
 }
 
-/** The ring and its popover (shown once there's a model; empty until the chat's first request). */
-export function ContextRing({ usage, llm, voice, onCompact, harness, className }: { usage?: ChatUsage; llm?: LlmChoice; voice?: boolean; onCompact?: () => Promise<void> | void; harness?: boolean; className?: string }): React.JSX.Element | null {
+/**
+ * The ring and its popover (shown once there's a model; empty until the chat's first request). Hover: "Context 12k /
+ * 128k (9%) · replies up to 8k". `effort` = the chat's choice (see `ContextPanel`).
+ */
+export function ContextRing({
+  usage,
+  llm,
+  voice,
+  onCompact,
+  harness,
+  effort,
+  className
+}: {
+  usage?: ChatUsage
+  llm?: LlmChoice
+  voice?: boolean
+  onCompact?: () => Promise<void> | void
+  harness?: boolean
+  effort?: ThinkingEffort
+  className?: string
+}): React.JSX.Element | null {
   useSettings((s) => s.settings?.chatModels)
   if (!usage && !llm) return null
   const live = liveUsage(usage, llm, harness)
   const used = usedTokens(live)
   const fraction = live.limit ? used / live.limit : 0
-  const line = usage ? `Context ${contextLine(live)}` : `Context ${live.limit ? `0 / ${formatTokens(live.limit)}` : 'window'}`
+  const replies = llm ? ` · ${voice ? 'spoken replies' : 'replies'} up to ${sizeLabel(replyTokens(llm, voice))}` : ''
+  const line = `${usage ? `Context ${contextLine(live)}` : `Context ${live.limit ? `0 / ${sizeLabel(live.limit)}` : 'window'}`}${replies}`
   return (
     <Popover side="top" align="end" tooltip={line} trigger={<Ring fraction={fraction} label={line} className={className} />}>
-      <ContextPanel usage={usage} llm={llm} voice={voice} onCompact={onCompact} harness={harness} />
+      <ContextPanel usage={usage} llm={llm} voice={voice} onCompact={onCompact} harness={harness} effort={effort} />
     </Popover>
   )
 }

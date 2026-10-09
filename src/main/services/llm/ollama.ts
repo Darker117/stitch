@@ -22,6 +22,25 @@ const OPTION: Partial<Record<LlmParamKey, string>> = {
   mirostatEta: 'mirostat_eta'
 }
 
+/** The context each model was last loaded with, per connector + model (Ollama reloads a model whenever num_ctx changes). */
+const loadedCtx = new Map<string, number>()
+const ctxKey = (c: LlmConnector, model: string): string => `${c.id}::${model}`
+
+/**
+ * num_ctx for a request: a length the user chose, as is; an automatic one (`contextAuto`) never smaller than what the
+ * model is already loaded with — up to `window` — so it isn't reloaded to shrink; none (side requests: titles, helpers)
+ * = what it's loaded with, when Stitch loaded it.
+ */
+export function ollamaNumCtx(c: LlmConnector, req: Pick<LlmRequest, 'model' | 'contextLength' | 'contextAuto'>, window?: number): number | undefined {
+  const k = ctxKey(c, req.model)
+  const was = loadedCtx.get(k)
+  if (!req.contextLength) return was
+  let n = req.contextLength
+  if (req.contextAuto && was && was > n && (!window || was <= window)) n = was
+  loadedCtx.set(k, n)
+  return n
+}
+
 /** Ollama's `think`: gpt-oss takes low / medium / high, other thinking models true / false (their levels are budget-forced). */
 export function ollamaThink(model: string, e: ThinkingEffort): boolean | string {
   if (/gpt-oss/i.test(model)) return e === 'max' ? 'high' : e === 'off' ? 'low' : e
@@ -112,7 +131,7 @@ export async function streamOllama(
       if (typeof j.prompt_eval_count === 'number' || typeof j.eval_count === 'number') usage = { input: j.prompt_eval_count ?? 0, output: j.eval_count ?? 0, reported: true }
     }
   }
-  return { text, toolCalls: toolCalls.length ? toolCalls : undefined, stopReason, usage }
+  return { text, toolCalls: toolCalls.length ? toolCalls : undefined, stopReason, usage, ...(stopReason === 'length' ? { cutOff: 'length' as const } : {}) }
 }
 
 export async function listOllamaModels(c: LlmConnector): Promise<LlmModelInfo[]> {
@@ -163,7 +182,9 @@ export async function ollamaLoaded(c: LlmConnector): Promise<{ name: string; vra
 export async function ollamaUnloadModel(c: LlmConnector, model: string): Promise<number> {
   const loaded = await ollamaLoaded(c).catch(() => [] as { name: string }[])
   const hit = loaded.find((m) => m.name === model || m.name === `${model}:latest`)
+  loadedCtx.delete(ctxKey(c, model))
   if (!hit) return 0
+  loadedCtx.delete(ctxKey(c, hit.name))
   const res = await fetch(`${baseUrl(c)}/api/generate`, { method: 'POST', body: JSON.stringify({ model: hit.name, keep_alive: 0 }), signal: AbortSignal.timeout(30_000) })
   await ensureOk(res, `Ollama unload ${hit.name}`)
   await res.text()
@@ -173,6 +194,7 @@ export async function ollamaUnloadModel(c: LlmConnector, model: string): Promise
 /** Unload every model Ollama holds (keep_alive 0). Returns how many it dropped. */
 export async function ollamaUnloadAll(c: LlmConnector): Promise<number> {
   const loaded = await ollamaLoaded(c)
+  for (const k of [...loadedCtx.keys()]) if (k.startsWith(`${c.id}::`)) loadedCtx.delete(k)
   for (const m of loaded) {
     const res = await fetch(`${baseUrl(c)}/api/generate`, { method: 'POST', body: JSON.stringify({ model: m.name, keep_alive: 0 }), signal: AbortSignal.timeout(30_000) })
     await ensureOk(res, `Ollama unload ${m.name}`)

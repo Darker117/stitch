@@ -3,6 +3,7 @@
 import { matchPath } from 'react-router'
 import type { CollectionMap, CollectionName, ID } from '@shared/types'
 import { invoke } from '@/lib/api'
+import { SETTINGS_TAB_LIST } from '@/features/settings/tabs'
 import { db, loadCollection } from '@/stores/db'
 
 // ─── routes ──────────────────────────────────────────────────────────────────
@@ -43,22 +44,8 @@ export function isKnownRoute(path: string): boolean {
   return ROUTES.some((r) => !!matchPath(r, p))
 }
 
-/** Settings page tabs (`features/settings/SettingsPage.tsx`). */
-export const SETTINGS_TABS: Record<string, string> = {
-  general: 'General (profile, default text model, voice provider)',
-  appearance: 'Appearance (background, wallpaper, accent colours)',
-  sound: 'Sound (microphone and speaker)',
-  gpus: 'GPUs (which GPU runs what, free GPU memory)',
-  computers: 'Computers (linked PCs)',
-  engine: 'Text engine (llama.cpp)',
-  agents: 'Agents (DeepSeek Harness on/off, start with Stitch, start / stop)',
-  automations: 'Automations (where create-with-AI flows run)',
-  storage: 'Models & storage (folders, ffmpeg)',
-  chub: 'Chub.ai account',
-  phone: 'Phone (remote access)',
-  updates: 'Updates',
-  about: 'About'
-}
+/** Settings page tabs, "Label (what's on it)" (`features/settings/tabs.ts`, the list the page shows). */
+export const SETTINGS_TABS: Record<string, string> = Object.fromEntries(SETTINGS_TAB_LIST.map((t) => [t.value, t.detail ? `${t.label} (${t.detail})` : t.label]))
 
 export const MODELS_TABS: Record<string, string> = { local: 'Installed models', civitai: 'Civitai', text: 'Text models (GGUF)', manage: 'Manage & storage' }
 

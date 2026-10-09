@@ -30,6 +30,7 @@ import { playerCharacter } from './player'
 import { applyCue, carriedPose, poseCues, reconcilePose, stripPostureTags, timeJump, type PoseActor, type PoseCue } from './poses'
 import { noteStoryPeople } from './story-characters'
 import { isPlayerAction, playerLine } from './text'
+import { helperEffort } from './thinking'
 
 // ─── Story text around the moment ────────────────────────────────────────────
 
@@ -557,7 +558,7 @@ Poses are part of the story: each subject's pose is exactly what the passage say
   // An on-device model (the phone app while its PC is away) would spend minutes on this plan: build it from the text instead.
   if (useOffline.getState().slowText) return normalizeShot(null, ctx)
   try {
-    const reply = await complete({ system: `${system}\n\nReply with a single JSON object only — no prose, no code fences.`, prompt, json: true, temperature: 0.35, maxTokens: tags ? 2600 : 2200, llm: input.llm ?? storyModel(adv) })
+    const reply = await complete({ system: `${system}\n\nReply with a single JSON object only — no prose, no code fences.`, prompt, json: true, temperature: 0.35, maxTokens: tags ? 2600 : 2200, llm: input.llm ?? storyModel(adv), effort: helperEffort(adv.settings, 'director') })
     raw = parsePlan(reply)
     if (!raw) console.warn('[stories] the scene director did not reply with JSON, using a plain plan:', reply.slice(0, 400))
   } catch (err) {

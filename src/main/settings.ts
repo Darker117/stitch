@@ -1,11 +1,11 @@
 import { app, safeStorage } from 'electron'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { DeepPartial } from '@shared/ipc'
 import type { AppSettings } from '@shared/types'
 import { SUNSET } from '@shared/theme'
 import { emit } from './ipc'
-import { dataDir } from './store'
+import { dataDir, renameRetry } from './store'
 
 function defaults(): AppSettings {
   return {
@@ -65,6 +65,44 @@ function merge<T>(base: T, patch: unknown): T {
 
 let current: AppSettings | null = null
 const file = (): string => join(dataDir(), 'settings.json')
+/** Unreadable files already copied aside, by their time (see keepCorrupt). */
+const copiedAside = new Map<string, number>()
+
+/**
+ * A file that doesn't parse is kept as `<file>.corrupt-<time>` before anything writes over it (moved, else copied).
+ * False = it couldn't be kept.
+ */
+function keepCorrupt(path: string, err: unknown): boolean {
+  let at: number | undefined
+  try {
+    at = statSync(path).mtimeMs
+  } catch {
+    return true
+  }
+  // Copied already (it couldn't be moved): once is enough.
+  if (copiedAside.get(path) === at) return true
+  console.error(`[settings] could not read ${path}, keeping it as .corrupt`, err)
+  const aside = `${path}.corrupt-${Date.now()}`
+  try {
+    renameSync(path, aside)
+    return true
+  } catch {
+    try {
+      copyFileSync(path, aside)
+      copiedAside.set(path, at)
+      return true
+    } catch {
+      return false
+    }
+  }
+}
+
+/** Write a small file whole or not at all: a tmp file renamed over it. */
+function writeAtomic(path: string, text: string): void {
+  const tmp = `${path}.tmp`
+  writeFileSync(tmp, text)
+  renameRetry(tmp, path)
+}
 
 export function getSettings(): AppSettings {
   if (current) return current
@@ -72,7 +110,9 @@ export function getSettings(): AppSettings {
   if (existsSync(file())) {
     try {
       stored = JSON.parse(readFileSync(file(), 'utf8'))
-    } catch {
+    } catch (err) {
+      // Starts on the defaults; the next change writes them, so the unreadable file is kept first.
+      keepCorrupt(file(), err)
       stored = {}
     }
   }
@@ -94,9 +134,7 @@ export function onSettingsChanged(fn: (s: AppSettings) => void): () => void {
 export function updateSettings(patch: DeepPartial<AppSettings>): AppSettings {
   current = merge(getSettings(), patch)
   mkdirSync(current.libraryDir, { recursive: true })
-  const tmp = `${file()}.tmp`
-  writeFileSync(tmp, JSON.stringify(current, null, 2))
-  renameSync(tmp, file())
+  writeAtomic(file(), JSON.stringify(current, null, 2))
   emit('settings:changed', current)
   for (const fn of changeListeners) {
     try {
@@ -113,28 +151,33 @@ export function updateSettings(patch: DeepPartial<AppSettings>): AppSettings {
 type SecretFile = Record<string, string>
 const secretsFile = (): string => join(dataDir(), 'secrets.json')
 
-function readSecrets(): SecretFile {
-  if (!existsSync(secretsFile())) return {}
+/** The stored secrets; `kept` false = the file doesn't parse and couldn't be kept aside, so nothing may write it. */
+function readSecrets(): { all: SecretFile; kept: boolean } {
+  if (!existsSync(secretsFile())) return { all: {}, kept: true }
   try {
-    return JSON.parse(readFileSync(secretsFile(), 'utf8')) as SecretFile
-  } catch {
-    return {}
+    const all = JSON.parse(readFileSync(secretsFile(), 'utf8')) as unknown
+    if (all && typeof all === 'object' && !Array.isArray(all)) return { all: all as SecretFile, kept: true }
+    throw new Error('not a JSON object')
+  } catch (err) {
+    return { all: {}, kept: keepCorrupt(secretsFile(), err) }
   }
 }
 
 export function setSecret(id: string, value: string | null): void {
-  const all = readSecrets()
+  const { all, kept } = readSecrets()
+  // Writing now would replace every other key with nothing.
+  if (!kept) throw new Error('Stitch can’t read its saved keys (secrets.json) and couldn’t set the file aside, so it won’t overwrite it.')
   if (value === null || value === '') delete all[id]
   else {
     all[id] = safeStorage.isEncryptionAvailable()
       ? 'enc:' + safeStorage.encryptString(value).toString('base64')
       : 'raw:' + Buffer.from(value, 'utf8').toString('base64')
   }
-  writeFileSync(secretsFile(), JSON.stringify(all))
+  writeAtomic(secretsFile(), JSON.stringify(all))
 }
 
 export function getSecret(id: string): string | undefined {
-  const v = readSecrets()[id]
+  const v = readSecrets().all[id]
   if (!v) return undefined
   const data = Buffer.from(v.slice(4), 'base64')
   try {

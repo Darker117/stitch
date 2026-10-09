@@ -3,7 +3,8 @@
 // system  = AI instructions + POV + safety + player + plot essentials
 //           + cast roster + story summary + memories + triggered story cards
 // history = actions as alternating assistant (story) / user (player) messages,
-//           fitted newest-first into (contextLength − responseLength).
+//           fitted newest-first into (contextLength − responseLength − the
+//           tokens kept free for the model's thinking).
 // Author's note rides on the final user message; Continue adds a short cue.
 //
 // Story scripts see the same context rendered the AI Dungeon way (`aidContext`)
@@ -27,6 +28,8 @@ export interface ContextInput {
   modelWindow?: number
   /** Script front memory (`state.memory.frontMemory`): after the last action. */
   frontMemory?: string
+  /** Tokens of the context kept free for the model's thinking (`engine/thinking.ts`; at most half of what's left). */
+  reserve?: number
 }
 
 export interface ContextMessage {
@@ -184,7 +187,9 @@ function cardBlock(c: StoryCard): string {
 export function buildContext(input: ContextInput): ContextResult {
   const { plot, settings, player } = input
   const window = input.modelWindow && input.modelWindow > 0 ? input.modelWindow : Infinity
-  const budget = Math.max(512, Math.min(settings.contextLength, window) - settings.responseLength)
+  const room = Math.min(settings.contextLength, window) - settings.responseLength
+  const reserve = Math.max(0, Math.min(input.reserve ?? 0, Math.floor(room / 2)))
+  const budget = Math.max(512, room - reserve)
 
   // ── Fixed system core ─────────────────────────────────────────────────────
   const thirdPerson = plot.enabled.thirdPerson && plot.thirdPerson

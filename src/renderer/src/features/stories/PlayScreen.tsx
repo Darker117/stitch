@@ -332,7 +332,15 @@ function Play({ id }: { id: string | undefined }): React.JSX.Element {
                     onFocusCapture={(e) => e.target instanceof HTMLTextAreaElement && setTyping(true)}
                     onBlurCapture={(e) => e.target instanceof HTMLTextAreaElement && setTyping(false)}
                   >
-                    <CommandBar ctl={ctl} settings={adv.settings} open={input} setOpen={setInput} onDraft={setDraft} />
+                    <CommandBar
+                      ctl={ctl}
+                      settings={adv.settings}
+                      open={input}
+                      setOpen={setInput}
+                      onDraft={setDraft}
+                      model={model}
+                      onSettings={(p) => change((cur) => ({ settings: { ...cur.settings, ...p } }))}
+                    />
                   </motion.div>
                 </motion.div>
               </motion.div>

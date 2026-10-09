@@ -579,7 +579,8 @@ export function visibleText(scan: UiScan, max = 2500): string {
     const t = squash(n.nodeValue)
     if (!t) continue
     const p = n.parentElement
-    if (!p || p.closest('[aria-hidden="true"], script, style')) continue
+    // Panels agents work through their own tools (the Director's window) aren't "what the page says".
+    if (!p || p.closest('[aria-hidden="true"], [data-agent-ignore], script, style')) continue
     if (p.closest('[data-agent-block="credentials"]')) {
       if (!parts.includes('(sign-in / pairing details — the user’s)')) parts.push('(sign-in / pairing details — the user’s)')
       continue

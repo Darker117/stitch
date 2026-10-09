@@ -1,7 +1,7 @@
 // Media for phones: range-served files, OS thumbnails, wallpaper folders and uploads.
 import { app, nativeImage } from 'electron'
 import { createHash } from 'node:crypto'
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { basename, dirname, extname, join, normalize, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
@@ -25,12 +25,76 @@ export function inExports(path: unknown): boolean {
 
 // ─── Which files a phone may read ────────────────────────────────────────────
 
-let staticRoots: { at: number; roots: string[] } | null = null
+/**
+ * A path as Windows really opens it, lower case — junctions, 8.3 short names and the `name.` / `name::$…` spellings
+ * Windows accepts all resolved (`APPDAT~1\…\data.\secrets.json` is `…\data\secrets.json`) — or null when it doesn't exist.
+ */
+function realOf(path: string): string | null {
+  try {
+    return realpathSync.native(path).toLowerCase()
+  } catch {
+    return null
+  }
+}
 
-function roots(): string[] {
-  if (staticRoots && Date.now() - staticRoots.at < 30_000) return staticRoots.roots
+const rootOf = (path: string): string => realOf(path) ?? resolve(path).toLowerCase()
+const within = (full: string, root: string): boolean => full === root || full.startsWith(root.endsWith(sep) ? root : root + sep)
+
+let staticRoots: { at: number; roots: string[]; denied: string[] } | null = null
+
+/**
+ * What a phone never gets, even inside Stitch's own folders: the document store and settings (every chat and story,
+ * the keys, paired phones, linked PCs), Chromium's profile (local storage, cookies, caches, the sign-in windows'
+ * partitions), agent homes and their session logs, logs, programs, backups. Phones do read thumbnails, Chub images,
+ * previews, wallpapers… under userData — just never these.
+ */
+const DENIED_IN_USERDATA = [
+  'data',
+  'dsh',
+  'agents',
+  'logs',
+  'bin',
+  'backups',
+  'searxng',
+  'local storage',
+  'session storage',
+  'indexeddb',
+  'network',
+  'cookies',
+  'cookies-journal',
+  'cache/cache_data',
+  'code cache',
+  'gpucache',
+  'dawncache',
+  'dawngraphitecache',
+  'dawnwebgpucache',
+  'grshadercache',
+  'graphitedawncache',
+  'shadercache',
+  'service worker',
+  'blob_storage',
+  'databases',
+  'shared_proto_db',
+  'sharedstorage',
+  'shared dictionary',
+  'webstorage',
+  'partitions',
+  'crashpad',
+  'local state',
+  'preferences',
+  'trust tokens',
+  'transportsecurity',
+  'dips',
+  'web data',
+  'login data',
+  'file system',
+  'quotamanager'
+]
+
+function folders(): { roots: string[]; denied: string[] } {
+  if (staticRoots && Date.now() - staticRoots.at < 30_000) return staticRoots
   const s = getSettings()
-  const list = [s.libraryDir, dataDir(), app.getPath('userData'), s.modelsDir, s.comfyDir, ...(s.extraModelDirs ?? [])]
+  const list = [s.libraryDir, app.getPath('userData'), s.modelsDir, s.comfyDir, ...(s.extraModelDirs ?? [])]
   try {
     for (const b of modelBases()) list.push(b.dir)
   } catch {
@@ -41,18 +105,36 @@ function roots(): string[] {
   const we = detectWallpaperEngine()
   if (we) list.push(dirname(dirname(we.workshopDir)))
   if (s.theme.background.path) list.push(dirname(s.theme.background.path))
-  const out = [...new Set(list.filter((p): p is string => !!p).map((p) => resolve(p).toLowerCase()))]
-  staticRoots = { at: Date.now(), roots: out }
-  return out
+  const user = rootOf(app.getPath('userData'))
+  // ComfyUI's user folder: its settings and its manager's config.
+  const comfy = [s.comfyDir, sm?.comfyDir].filter((p): p is string => !!p).map((p) => join(rootOf(p), 'user'))
+  staticRoots = {
+    at: Date.now(),
+    roots: [...new Set(list.filter((p): p is string => !!p).map(rootOf))],
+    denied: [...DENIED_IN_USERDATA.map((d) => join(user, d)), rootOf(dataDir()), ...comfy]
+  }
+  return staticRoots
 }
 
-/** Files under Stitch's own folders, model folders, the wallpaper, or any library asset. */
+/** Files under Stitch's own folders, model folders, the wallpaper, or any library asset — never what's denied above. */
 export function mayServe(path: string): boolean {
+  const real = realOf(path)
+  if (!real) return false
+  const { roots, denied } = folders()
+  if (denied.some((d) => within(real, d))) return false
+  if (roots.some((r) => within(real, r))) return true
   const full = resolve(path).toLowerCase()
-  if (roots().some((r) => full === r || full.startsWith(r.endsWith(sep) ? r : r + sep))) return true
   return db('assets')
     .list()
     .some((a) => resolve(a.path).toLowerCase() === full || (a.thumbPath && resolve(a.thumbPath).toLowerCase() === full))
+}
+
+/** PC files a phone may read as text (`sys:readText`): what it uploaded and the library (its exports too). */
+export function phoneMayRead(path: unknown): boolean {
+  if (typeof path !== 'string' || !path) return false
+  const real = realOf(path)
+  if (!real || folders().denied.some((d) => within(real, d))) return false
+  return [uploadDir(), getSettings().libraryDir].some((r) => within(real, rootOf(r)))
 }
 
 // ─── Range file serving ──────────────────────────────────────────────────────

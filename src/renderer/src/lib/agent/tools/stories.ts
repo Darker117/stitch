@@ -25,6 +25,8 @@ import { animateAction, narrateAction, seeAction } from '@/features/stories/engi
 import { findPrompts, promptLabel } from '@/features/stories/engine/placeholders'
 import { playerLabel } from '@/features/stories/engine/player'
 import { isAiAction, playerLine } from '@/features/stories/engine/text'
+import { storyThinking } from '@/features/stories/engine/thinking'
+import { turnThinking } from '@/features/stories/engine/turn'
 import { storyNsfw } from '@/components/nsfw'
 import { navigateApp } from '../app-nav'
 import { assetInfo, bool, fail, failed, findCharacter, findCharacters, followJobs, list, num, ok, renderResult, shouldWait, str, WAIT_PARAM } from '../helpers'
@@ -125,7 +127,8 @@ const getStory: AppTool = {
   spec: {
     name: 'get_story',
     group: 'stories',
-    description: 'Read a scenario or adventure: premise, plot essentials, story cards and cast; for adventures also who the player is, the model and the last few turns.',
+    description:
+      'Read a scenario or adventure: premise, plot essentials, story cards and cast; for adventures also who the player is, the model, how it thinks (the levels the model has — none = it doesn’t think — and the story’s narrator / helper levels and budget) and the last few turns.',
     parameters: {
       type: 'object',
       properties: {
@@ -173,12 +176,28 @@ const getStory: AppTool = {
     const a = hit.doc
     const n = num(args.turns, 0, 20, 4)
     const model = storyModel(a)
+    // The narrator's thinking on this model: what it has, what the story asks for, what runs.
+    const plan = turnThinking(a, model)
+    const think = storyThinking(a.settings)
+    const thinking = plan.support.levels.length
+      ? {
+          levels: plan.support.levels,
+          recommended: plan.support.recommended,
+          how: plan.support.how,
+          effort: think.effort,
+          runsAt: plan.runs,
+          budget: plan.budget ?? (plan.takesBudget ? plan.levelBudget : undefined),
+          helpers: think.helpers,
+          perHelper: Object.keys(think.helper).length ? think.helper : undefined
+        }
+      : { levels: [], note: 'This model doesn’t think — the thinking settings do nothing on it.' }
     return ok(
       {
         ...common,
         scenarioId: a.scenarioId,
         player: `${playerLabel(a)}${a.player.name ? ` (${a.player.name})` : ''}`,
         model: model?.model,
+        thinking,
         turns: turnCount(a),
         lastPlayed: timeAgo(a.lastPlayedAt ?? a.updatedAt),
         setupPending: awaitingSetup(a) || undefined,

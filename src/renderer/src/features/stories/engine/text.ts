@@ -41,10 +41,14 @@ export function contextLine(a: Pick<StoryAction, 'type' | 'text'>): string {
   return a.text.trim()
 }
 
-/** Reasoning models may emit <think> blocks; never show or keep them. */
+/** Thinking blocks: <think>, <thinking> and Mistral's [THINK]. */
+const THINK_BLOCK = /<think>[\s\S]*?<\/think>|<thinking>[\s\S]*?<\/thinking>|\[THINK\][\s\S]*?\[\/THINK\]/gi
+const THINK_OPEN = /<think>|<thinking>|\[THINK\]/i
+
+/** Reasoning models may emit thinking blocks; never show or keep them (one still open hides everything after it). */
 export function stripThinking(text: string): string {
-  let t = text.replace(/<think>[\s\S]*?<\/think>/gi, '')
-  const open = t.search(/<think>/i)
+  let t = text.replace(THINK_BLOCK, '')
+  const open = t.search(THINK_OPEN)
   if (open >= 0) t = t.slice(0, open)
   return t
 }

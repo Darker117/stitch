@@ -41,6 +41,8 @@ export interface LlmToolCall {
   id: string
   name: string
   args: Record<string, unknown>
+  /** The reply hit its token limit while this call's arguments were written: they're cut off — never run it. */
+  partial?: true
 }
 
 export interface LlmMessage {
@@ -105,6 +107,15 @@ export interface LlmRequest extends LlmSamplers {
   reasoning?: LlmReasoning
   /** How much to think (`@shared/llm-params` ThinkingEffort): mapped per backend, or budget-forced for on/off models. */
   effort?: import('./llm-params').ThinkingEffort
+  /**
+   * Thinking tokens instead of the level's own budget (`THINK_BUDGET` range): where thinking stops on budget-forced
+   * models, Anthropic `budget_tokens`, OpenRouter `reasoning.max_tokens`. Unset = the level's.
+   */
+  thinkingBudget?: number
+  /** Most tokens of reply text, thinking not counted (stories): the stream is cut there with stopReason 'length'. Unset = `maxTokens` only. */
+  replyTokens?: number
+  /** `contextLength` was chosen automatically: main may grow it by the thinking room it adds, up to the model's window. */
+  contextAuto?: boolean
   /** How LM Studio loads the model (unset = its defaults); Ollama takes the batch size. */
   load?: LlmLoadOptions
   /** Ask the model for a JSON object back. */
@@ -133,6 +144,11 @@ export interface LlmResult {
   rateLimits?: LlmRateLimits
   /** Budget forcing closed the thinking at the effort level's budget and the reply carried on without it. */
   forced?: boolean
+  /**
+   * The reply stopped before it was done: 'length' = at its token limit (raise the limit or lower the effort),
+   * 'context' = the context window was full (compact, don't retry bigger).
+   */
+  cutOff?: 'length' | 'context'
 }
 
 // ─── ComfyUI ─────────────────────────────────────────────────────────────────

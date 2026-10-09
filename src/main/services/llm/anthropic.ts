@@ -4,11 +4,14 @@
 // on Sonnet 5.5, and the lowest effort on models that always think (Fable, Opus 5.5). Older thinking models take a
 // token budget (`thinking: { type: 'enabled', budget_tokens }`, max_tokens above it). With thinking on the API wants
 // no temperature / top_k and top_p ≥ 0.95; the newest models take no sampling parameters at all. Thinking blocks come
-// back with signatures and are passed back unchanged within a tool loop on the same model.
+// back with signatures and are passed back unchanged within a tool loop on the same model. Every max_tokens stays under
+// the model's output cap (the Models API's, else `@shared/context` knownOutput); a 400 that names a smaller cap or a
+// context overflow is retried once with a max_tokens that fits.
 import type { LlmRateLimits, LlmRequest, LlmResult, LlmThinkingBlock, LlmToolCall, LlmUsage } from '@shared/ipc'
-import { ANTHROPIC_BUDGET, CLAUDE_ADAPTIVE, CLAUDE_ALWAYS_THINKS, CLAUDE_BUDGET, type ThinkingEffort } from '@shared/llm-params'
+import { knownOutput } from '@shared/context'
+import { ANTHROPIC_BUDGET, ANTHROPIC_HEADROOM, CLAUDE_ADAPTIVE, CLAUDE_ALWAYS_THINKS, CLAUDE_BUDGET, clampBudget, type ThinkingEffort } from '@shared/llm-params'
 import type { LlmConnector, LlmModelInfo } from '@shared/types'
-import { baseUrl, ensureOk, HttpError, imageData, isParamError, sseEvents } from './common'
+import { baseUrl, capFromError, ensureOk, HttpError, imageData, isParamError, learnCap, learnedCap, roomFromError, sseEvents } from './common'
 
 const VERSION = '2023-06-01'
 
@@ -18,8 +21,10 @@ function headers(key?: string): Record<string, string> {
 
 type Block = Record<string, unknown>
 
-/** Models that take no sampling parameters (a 400 otherwise). */
-const NO_SAMPLING = /claude-(fable|mythos)|claude-opus-(5|4-[7-9])|claude-sonnet-5/
+/** Models that take no sampling parameters (a 400 otherwise): Opus 4.7+, every family numbered 5 or up. */
+const NO_SAMPLING = /claude-(fable|mythos)|claude-opus-4-[7-9]|claude-[a-z]+-([5-9]|[1-9]\d)\b/
+/** Models that think when the request doesn't say (no `thinking` field): their earlier thinking blocks go back too. */
+const THINKS_BY_DEFAULT = /claude-(fable|mythos)|claude-[a-z]+-([5-9]|[1-9]\d)\b/
 
 function toAnthropicMessages(req: LlmRequest, withThinking: boolean): { role: 'user' | 'assistant'; content: Block[] }[] {
   const out: { role: 'user' | 'assistant'; content: Block[] }[] = []
@@ -59,27 +64,41 @@ function toAnthropicMessages(req: LlmRequest, withThinking: boolean): { role: 'u
   return out
 }
 
-/** Room for thinking on top of the reply (adaptive thinking counts against max_tokens). */
-const HEADROOM: Record<Exclude<ThinkingEffort, 'off'>, number> = { low: 8000, medium: 16000, high: 32000, max: 64000 }
+/** A Claude model's output cap: the Models API's, else the known one (`@shared/context`), else 64k for 4.5 and older. */
+export function claudeOutputCap(model: string, maxOutput?: number): number {
+  return maxOutput ?? knownOutput(model) ?? (/haiku-4|claude-3|-4-[0-5]\b|-4-[0-5]-|-4-\d{8}/.test(model) ? 64000 : 128000)
+}
 
-/** The thinking part of a request for this model and effort (exported for the protocol tests). */
-export function anthropicThinking(model: string, effort: ThinkingEffort | undefined, maxTokens: number, maxOutput?: number): { thinking?: Block; outputConfig?: Block; maxTokens: number; thinkingOn: boolean } {
-  const cap = maxOutput ?? (/haiku|claude-3|-4-[0-5]\b|-4-[0-5]-|-4-\d{8}/.test(model) ? 64000 : 128000)
-  if (!effort) return { maxTokens, thinkingOn: false }
+/**
+ * The thinking part of a request for this model and effort (exported for the protocol tests). The room it adds on top
+ * of the reply is `@shared/llm-params` thinkingRoom's; every branch stays under the output cap. `budget` = an exact
+ * `budget_tokens` (models that take one).
+ */
+export function anthropicThinking(
+  model: string,
+  effort: ThinkingEffort | undefined,
+  maxTokens: number,
+  maxOutput?: number,
+  budget?: number
+): { thinking?: Block; outputConfig?: Block; maxTokens: number; thinkingOn: boolean } {
+  const cap = claudeOutputCap(model, maxOutput)
+  const fit = (n: number): number => Math.min(cap, n)
+  if (!effort) return { maxTokens: fit(maxTokens), thinkingOn: THINKS_BY_DEFAULT.test(model) }
   if (CLAUDE_ADAPTIVE.test(model)) {
     if (effort === 'off') {
-      if (CLAUDE_ALWAYS_THINKS.test(model)) return { outputConfig: { effort: 'low' }, maxTokens: Math.min(cap, maxTokens + HEADROOM.low), thinkingOn: true }
-      if (/claude-sonnet-5-5/.test(model)) return { thinking: { type: 'between_tools' }, outputConfig: { effort: 'low' }, maxTokens, thinkingOn: false }
-      return { thinking: { type: 'disabled' }, maxTokens, thinkingOn: false }
+      if (CLAUDE_ALWAYS_THINKS.test(model)) return { outputConfig: { effort: 'low' }, maxTokens: fit(maxTokens + ANTHROPIC_HEADROOM.low), thinkingOn: true }
+      if (/claude-sonnet-5-5/.test(model)) return { thinking: { type: 'between_tools' }, outputConfig: { effort: 'low' }, maxTokens: fit(maxTokens), thinkingOn: false }
+      return { thinking: { type: 'disabled' }, maxTokens: fit(maxTokens), thinkingOn: false }
     }
-    return { thinking: { type: 'adaptive', display: 'summarized' }, outputConfig: { effort }, maxTokens: Math.min(cap, maxTokens + HEADROOM[effort]), thinkingOn: true }
+    return { thinking: { type: 'adaptive', display: 'summarized' }, outputConfig: { effort }, maxTokens: fit(maxTokens + ANTHROPIC_HEADROOM[effort]), thinkingOn: true }
   }
   if (CLAUDE_BUDGET.test(model)) {
-    if (effort === 'off') return { maxTokens, thinkingOn: false }
-    const budget = Math.min(ANTHROPIC_BUDGET[effort], cap - 1024)
-    return { thinking: { type: 'enabled', budget_tokens: budget }, maxTokens: Math.min(cap, budget + Math.max(maxTokens, 4096)), thinkingOn: true }
+    if (effort === 'off') return { maxTokens: fit(maxTokens), thinkingOn: false }
+    // budget_tokens: at least 1024, and under max_tokens.
+    const tokens = Math.min(Math.max(1024, budget ? clampBudget(budget) : ANTHROPIC_BUDGET[effort]), cap - 1024)
+    return { thinking: { type: 'enabled', budget_tokens: tokens }, maxTokens: fit(tokens + Math.max(maxTokens, 1)), thinkingOn: true }
   }
-  return { maxTokens, thinkingOn: false }
+  return { maxTokens: fit(maxTokens), thinkingOn: false }
 }
 
 /** anthropic-ratelimit-* response headers. */
@@ -102,11 +121,12 @@ function rateLimitsOf(h: Headers): LlmRateLimits | undefined {
 /** Models that refused temperature + top_p together — learned from their first 400, then top_p is left out. */
 const noTopP = new Set<string>()
 
-/** The request body (exported for the protocol tests). `drop`: what an earlier 400 ruled out. */
-export function anthropicBody(req: LlmRequest, drop: { topP?: boolean; sampling?: boolean; thinking?: boolean } = {}, maxOutput?: number): Record<string, unknown> {
+/** The request body (exported for the protocol tests). `drop`: what an earlier 400 ruled out (`cap` = a max_tokens it said fits). */
+export function anthropicBody(req: LlmRequest, drop: { topP?: boolean; sampling?: boolean; thinking?: boolean; cap?: number } = {}, maxOutput?: number): Record<string, unknown> {
   let system = req.system ?? ''
   if (req.json) system += '\n\nRespond with a single JSON object only, no prose and no code fences.'
-  const t = drop.thinking ? { maxTokens: req.maxTokens ?? 1024, thinkingOn: false } : anthropicThinking(req.model, req.effort, req.maxTokens ?? 1024, maxOutput)
+  const out = drop.cap ? Math.min(drop.cap, maxOutput ?? Infinity) : maxOutput
+  const t = drop.thinking ? { maxTokens: Math.min(req.maxTokens ?? 1024, claudeOutputCap(req.model, out)), thinkingOn: false } : anthropicThinking(req.model, req.effort, req.maxTokens ?? 1024, out, req.thinkingBudget)
   const body: Record<string, unknown> = {
     model: req.model,
     max_tokens: t.maxTokens,
@@ -136,23 +156,39 @@ export async function streamAnthropic(
   signal: AbortSignal,
   onReasoning?: (t: string) => void
 ): Promise<LlmResult> {
-  const maxOutput = c.models?.find((m) => m.id === req.model)?.maxOutput
+  const maxOutput = c.models?.find((m) => m.id === req.model)?.maxOutput ?? learnedCap(c.id, req.model)
+  let sent = 0
   const send = async (drop: Parameters<typeof anthropicBody>[1]): Promise<Response> => {
-    const res = await fetch(`${baseUrl(c)}/v1/messages`, { method: 'POST', headers: headers(key), body: JSON.stringify(anthropicBody(req, drop, maxOutput)), signal })
+    const body = anthropicBody(req, drop, maxOutput)
+    sent = typeof body.max_tokens === 'number' ? body.max_tokens : 0
+    const res = await fetch(`${baseUrl(c)}/v1/messages`, { method: 'POST', headers: headers(key), body: JSON.stringify(body), signal })
     await ensureOk(res, 'Anthropic request')
     return res
   }
 
-  // A 400 about one part: try without it (top_p, then sampling, then thinking), as the other backends do.
+  // A 400 naming the output cap (or a context overflow): once more with a max_tokens that fits. One about another part:
+  // try without it (top_p, then sampling, then thinking), as the other backends do.
   let res: Response
-  const drop: { topP?: boolean; sampling?: boolean; thinking?: boolean } = {}
+  const drop: { topP?: boolean; sampling?: boolean; thinking?: boolean; cap?: number } = {}
   for (let attempt = 0; ; attempt++) {
     try {
       res = await send(drop)
       break
     } catch (err) {
-      if (attempt >= 3 || !(err instanceof HttpError) || !isParamError(err)) throw err
+      if (attempt >= 4 || !(err instanceof HttpError) || err.status !== 400) throw err
       const msg = err.message
+      const cap = drop.cap ? undefined : capFromError(msg)
+      const room = drop.cap ? undefined : roomFromError(msg)
+      if (cap && cap < sent) {
+        learnCap(c.id, req.model, cap)
+        drop.cap = cap
+        continue
+      }
+      if (room && room < sent) {
+        drop.cap = room
+        continue
+      }
+      if (!isParamError(err)) throw err
       if (/thinking|effort|output_config|budget/i.test(msg) && !drop.thinking) drop.thinking = true
       else if (/top_p/i.test(msg) && !drop.topP) {
         drop.topP = true
@@ -220,20 +256,24 @@ export async function streamAnthropic(
     }
   }
 
+  // Cut off at max_tokens (or the context window's end): a tool call whose input doesn't parse was still being written.
+  const cut = stopReason === 'max_tokens' || stopReason === 'model_context_window_exceeded'
   const toolCalls: LlmToolCall[] = [...tools.values()].map((t) => {
     let args: Record<string, unknown> = {}
+    let broken = false
     try {
       args = t.json ? JSON.parse(t.json) : {}
     } catch {
-      args = {}
+      broken = true
     }
-    return { id: t.id, name: t.name, args }
+    return { id: t.id, name: t.name, args, ...(cut && broken ? { partial: true as const } : {}) }
   })
   const thinkingBlocks = [...thinking.entries()].sort((a, b) => a[0] - b[0]).map(([, b]) => b)
   return {
     text,
     toolCalls: toolCalls.length ? toolCalls : undefined,
     stopReason,
+    ...(cut ? { cutOff: stopReason === 'max_tokens' ? ('length' as const) : ('context' as const) } : {}),
     usage: usage.reported ? usage : undefined,
     thinkingBlocks: thinkingBlocks.length ? thinkingBlocks : undefined,
     rateLimits: rateLimitsOf(res.headers)

@@ -2,9 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
 import { BookOpen, Clapperboard, Download, ImageIcon, Mic2, MoreHorizontal, Music, ScanFace, Settings2, Sparkles, Wand2, Zap } from 'lucide-react'
+import type { AgentDef } from '@shared/agents'
 import { approvalModeOf, type ApprovalMode } from '@shared/approvals'
 import type { Chat, ID, LlmConnector } from '@shared/types'
-import type { EffortSupport, ThinkingEffort } from '@shared/llm-params'
+import type { ThinkingEffort } from '@shared/llm-params'
 import { effortOf } from '@/lib/agent/context'
 import { compactChat } from '@/lib/agent/compact'
 import { invoke } from '@/lib/api'
@@ -30,7 +31,7 @@ import { Messages } from './Messages'
 import { resolveApproval, send, startChat, stop, useChatRunning, useRuntime } from './runtime'
 import { AgentChip, ChatAgentBar } from '@/features/agents/AgentChip'
 import { chatAgentFor } from '@/features/agents/parts'
-import { agentById, engineFor, engineOf, useAgent, usesChatModel } from '@/stores/agents'
+import { agentById, engineFor, engineOf, useAgent, useHarnessEffort, usesChatModel } from '@/stores/agents'
 import { newVoiceChat, VoiceMode } from './VoiceMode'
 import { WorkspacesPanel, WorkspacesToggle } from './WorkspacesPanel'
 
@@ -137,7 +138,10 @@ function useAgentControls(p: {
   onEffort: (e: ThinkingEffort) => void
   /** A harness agent with a model of its own: its levels are the harness's. */
   harnessModel?: boolean
+  /** The agent (its harness's levels). */
+  agent: AgentDef
 }): Pick<React.ComponentProps<typeof Composer>, 'approvals' | 'onApprovals' | 'agentName' | 'tray'> {
+  const harnessEffort = useHarnessEffort(p.agent)
   return {
     agentName: p.agentName,
     approvals: p.approvals,
@@ -152,14 +156,11 @@ function useAgentControls(p: {
       modelLabel: modelLabel(p.llm),
       llm: p.harnessModel ? undefined : p.llm,
       effort: p.effort,
-      effortSupport: p.harnessModel ? HARNESS_EFFORT : effortOf(p.llm),
+      effortSupport: p.harnessModel ? harnessEffort : effortOf(p.llm),
       onEffort: p.onEffort
     }
   }
 }
-
-/** A harness model's levels (DeepSeek Harness maps them to its own reasoning_effort values). */
-const HARNESS_EFFORT: EffortSupport = { levels: ['off', 'low', 'medium', 'high', 'max'], recommended: 'medium', how: 'native' }
 
 /** The chat model's name for the tray. */
 function modelLabel(llm: LlmChoice | undefined): string | undefined {
@@ -233,7 +234,8 @@ function Hero(): React.JSX.Element {
     llm,
     effort,
     onEffort: setEffort,
-    harnessModel: engineOf(agent) !== 'stitch' && !usesChatModel(agent)
+    harnessModel: engineOf(agent) !== 'stitch' && !usesChatModel(agent),
+    agent
   })
 
   // Voice chat runs on the PC (a phone reaches it through the PC link), so not while the phone is offline.
@@ -384,7 +386,9 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
   const live = useRuntime((s) => s.live[id])
   const running = useChatRunning(id)
   const approval = useRuntime((s) => s.approvals[id])
-  const chat: Chat | undefined = live ?? stored
+  // A running turn owns only the messages and usage (its live copy); every other field — model, effort, ask-first,
+  // approvals, project — is the chat as stored, so a change made mid-turn shows at once.
+  const chat: Chat | undefined = live && stored ? { ...stored, messages: live.messages, ...(live.usage ? { usage: live.usage } : {}) } : (live ?? stored)
   const scroller = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
   const compact = useCompact()
@@ -401,6 +405,7 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
   useCollection('connectors')
   useCollection('workspaces')
   const chatAgentDef = useAgent(chat?.agent?.agentId ?? 'stitch')
+  const harnessEffort = useHarnessEffort(chatAgentDef)
   const composer = useRef<ComposerHandle>(null)
 
   const lastContent = chat?.messages[chat.messages.length - 1]?.content.length ?? 0
@@ -513,7 +518,7 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
               // A harness agent with a model of its own has its own limits; else the chat's model (also through the bridge).
               llm: engineFor(chat) !== 'stitch' && !usesChatModel(chatAgentDef) ? undefined : (chat.llm ?? defaultLlm()),
               effort: chat.effort,
-              effortSupport: engineFor(chat) !== 'stitch' && !usesChatModel(chatAgentDef) ? HARNESS_EFFORT : effortOf(chat.llm ?? defaultLlm()),
+              effortSupport: engineFor(chat) !== 'stitch' && !usesChatModel(chatAgentDef) ? harnessEffort : effortOf(chat.llm ?? defaultLlm()),
               onEffort: (e) => void setChatField(id, { effort: e }),
               usage: chat.usage,
               onCompact: async () => {

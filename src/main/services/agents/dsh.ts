@@ -211,7 +211,9 @@ function overlay(user: UserDsh | null, base: string, skillsDir: string, helperTo
       id: m.id,
       name: m.name,
       contextWindow: m.contextLength ?? 32768,
-      maxTokens: 16384,
+      // A fixed high ceiling (the model's most, within its window): the bridge applies the user's Longest reply — or
+      // Auto — per request, so changing it never restarts dsh.
+      maxTokens: Math.min(m.maxOutput ?? 32768, m.contextLength ?? 32768),
       input: m.vision ? ['text', 'image'] : ['text'],
       // Stitch's effort levels for this model (`@shared/llm-params`); the bridge maps the wire value back.
       ...(m.efforts?.some((e) => e !== 'off') ? { reasoningEfforts: Object.fromEntries(m.efforts.map((e) => [e, e === 'off' ? 'none' : e])) } : {})

@@ -210,7 +210,7 @@ function dispatcher(skill: SkillRef, ctx: SkillToolContext, collect: { jobIds: I
         const init = (p[1] && typeof p[1] === 'object' ? p[1] : {}) as Record<string, unknown>
         const headers = init.headers && typeof init.headers === 'object' ? Object.fromEntries(Object.entries(init.headers as Record<string, unknown>).map(([k, v]) => [k, str(v)])) : undefined
         const body = init.body === undefined ? undefined : typeof init.body === 'string' ? init.body : JSON.stringify(init.body)
-        return invoke('skills:fetch', { url: u.toString(), method: init.method ? str(init.method) : undefined, headers, body, allow: fetchPatterns(grants) })
+        return invoke('skills:fetch', { url: u.toString(), method: init.method ? str(init.method) : undefined, headers, body, allow: fetchPatterns(grants), skill: skill.id || undefined })
       }
       case 'readFile':
         if (!skill.id) throw new Error('Save the skill first — its files are read from its folder')

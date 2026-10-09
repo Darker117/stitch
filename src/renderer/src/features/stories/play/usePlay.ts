@@ -12,8 +12,9 @@ import { action as makeAction } from '../engine/adventure'
 import { joinAction, syncAdventureCast } from '../engine/cast'
 import type { ContextResult } from '../engine/context'
 import { animateAction, narrateAction, seeAction } from '../engine/media'
-import { runTurn, upkeep, type TurnHandle } from '../engine/turn'
+import { runTurn, stopUpkeep, upkeep, type TurnHandle } from '../engine/turn'
 import { cleanOutput, isAiAction } from '../engine/text'
+import { keepThinking, passageThinking, storyThinking } from '../engine/thinking'
 import { prepareScripts, runInputScripts, runOutputScripts, ScriptStopError } from '../engine/scripts/play'
 
 export type TurnMode = 'do' | 'say' | 'story' | 'see'
@@ -27,11 +28,15 @@ export interface Streaming {
   /** Hidden model thinking, if the model reasons. */
   reasoning: string
   startedAt: number
+  /** How long it thought, once the passage's text started (the label stops counting there). */
+  thinkMs?: number
 }
 
 export interface Thought {
   text: string
   ms: number
+  /** Budget forcing closed the thinking at its budget. */
+  forced?: boolean
 }
 
 export interface MediaPending {
@@ -123,6 +128,9 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
       handle.current?.abort()
     }
   }, [])
+
+  // Leaving the story stops its summary / memory upkeep (it runs again after the next turn).
+  useEffect(() => () => void (advId && stopUpkeep(advId)), [advId])
 
   const mark = useCallback((id: string, patch: MediaPending | null) => {
     setPending((p) => {
@@ -255,13 +263,13 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
       const h = runTurn(
         adv,
         history,
-        (display) => {
+        (display, thinkMs) => {
           partial.current = display
           if (!mounted.current) return
           setStreaming((s) => {
             if (!s || s.targetId !== targetId) return s
             const chunks = display.startsWith(s.text) ? (display.length > s.text.length ? [...s.chunks, display.slice(s.text.length)] : s.chunks) : [display]
-            return { ...s, text: display, chunks }
+            return { ...s, text: display, chunks, thinkMs }
           })
         },
         (reasoning) => {
@@ -273,14 +281,15 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
       let text: string | null = null
       let ctx: ContextResult | null = null
       let model: string | undefined
-      let thought: { text: string; ms: number } | undefined
+      let thought: Thought | undefined
       try {
         const res = await h.done
         text = res.text
         ctx = res.context
         model = res.llm.model
         if (res.reasoning) {
-          const t = { text: res.reasoning, ms: Date.now() - startedAt }
+          // Only the thinking itself counts — not a wait behind a render, nor the prose.
+          const t = { text: res.reasoning, ms: res.thinkingMs ?? 0, forced: res.forced }
           thought = t
           if (mounted.current) setThoughts((all) => ({ ...all, [targetId]: t }))
         }
@@ -303,23 +312,29 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
       if (text) {
         const final = text
         await db.update('adventures', advId, (cur) => {
+          // Thinking is kept on the last few passages (or all, or none — the story's Keep thinking).
+          const { keep } = storyThinking(cur.settings)
+          const thinking = passageThinking(keep, thought)
           if (retryId) {
             return {
               ...cur,
               updatedAt: Date.now(),
               lastPlayedAt: Date.now(),
-              actions: cur.actions.map((a) => {
-                if (a.id !== retryId) return a
-                const alts = a.alternates?.length ? a.alternates : [a.text]
-                return { ...a, text: final, alternates: [...alts.filter((x) => x !== final), final], model, media: a.media, reasoning: thought?.text, thinkingMs: thought?.ms }
-              })
+              actions: keepThinking(
+                cur.actions.map((a) => {
+                  if (a.id !== retryId) return a
+                  const alts = a.alternates?.length ? a.alternates : [a.text]
+                  return { ...a, text: final, alternates: [...alts.filter((x) => x !== final), final], model, media: a.media, ...thinking }
+                }),
+                keep
+              )
             }
           }
           return {
             ...cur,
             updatedAt: Date.now(),
             lastPlayedAt: Date.now(),
-            actions: [...cur.actions, { id: targetId, type: 'continue', text: final, createdAt: Date.now(), alternates: [final], model, reasoning: thought?.text, thinkingMs: thought?.ms }]
+            actions: keepThinking([...cur.actions, { id: targetId, type: 'continue', text: final, createdAt: Date.now(), alternates: [final], model, ...thinking }], keep)
           }
         })
         if (mounted.current) setFreshId(targetId)

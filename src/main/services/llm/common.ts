@@ -97,6 +97,51 @@ export function imageData(path: string): { mime: string; base64: string } {
   return { mime: IMG_MIME[extname(path).toLowerCase()] ?? 'image/png', base64: readFileSync(path).toString('base64') }
 }
 
+const num = (s: string): number => Number(s.replace(/[,_]/g, ''))
+
+/**
+ * The model's output cap a 400 names ("supports at most 16384 completion tokens", "65536 > 64000, which is the maximum
+ * allowed number of output tokens"). Only output caps — a context overflow is `roomFromError`.
+ */
+export function capFromError(msg: string): number | undefined {
+  if (roomFromError(msg) !== undefined || !/max_tokens|max_completion_tokens|max_output_tokens|output tokens|completion tokens|maxOutputTokens/i.test(msg)) return undefined
+  const m =
+    /at most ([\d,]+)/i.exec(msg) ??
+    /([\d,]+),? which is the maximum allowed (?:number of )?(?:output )?tokens/i.exec(msg) ??
+    /maximum (?:allowed )?(?:number of )?(?:output |completion )?tokens(?: is| of| allowed)?:? ([\d,]+)/i.exec(msg) ??
+    /(?:less than or equal to|<=|up to) ([\d,]+)/i.exec(msg)
+  const n = m ? num(m[1]) : NaN
+  return Number.isFinite(n) && n >= 256 ? n : undefined
+}
+
+/**
+ * The reply cap that fits when a 400 says prompt + cap overflow the window ("188000 + 40000 > 200000", "maximum
+ * context length is 131072 … 100000 of text input"): what the window has left after the prompt, less a margin.
+ * 0 = nothing is left (the chat must compact); undefined = not an overflow message.
+ */
+export function roomFromError(msg: string): number | undefined {
+  const left = (window: number, prompt: number): number => {
+    const n = window - prompt - Math.max(64, Math.round(window * 0.01))
+    return n >= 256 ? n : 0
+  }
+  let m = /([\d,]+)\s*\+\s*([\d,]+)\s*>\s*([\d,]+)/.exec(msg)
+  if (m && /context|window|length|limit/i.test(msg)) return left(num(m[3]), num(m[1]))
+  m = /maximum context length is ([\d,]+)[\s\S]*?([\d,]+) (?:tokens )?(?:of text input|in the messages|of input)/i.exec(msg)
+  if (m) return left(num(m[1]), num(m[2]))
+  return undefined
+}
+
+/** Output caps learned from a provider's 400, per connector + model: later requests start under them. */
+const learned = new Map<string, number>()
+
+export function learnedCap(connectorId: string, model: string): number | undefined {
+  return learned.get(`${connectorId}::${model}`)
+}
+
+export function learnCap(connectorId: string, model: string, n: number): void {
+  learned.set(`${connectorId}::${model}`, n)
+}
+
 /** Is this 4xx about a sampling parameter the model doesn't accept? */
 export function isParamError(err: unknown): boolean {
   return (

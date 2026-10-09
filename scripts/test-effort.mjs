@@ -16,13 +16,24 @@ const dir = mkdtempSync(join(tmpdir(), 'effort-'))
 const out = join(dir, 'llm.mjs')
 const STUBS = {
   store: `export const db = (name) => ({ get: (id) => (globalThis.__db[name] ?? {})[id], list: () => Object.values(globalThis.__db[name] ?? {}), put: () => {}, patch: () => {} })`,
-  settings: `export const getSecret = () => undefined; export const getSettings = () => ({})`,
+  settings: `export const getSecret = () => undefined; export const getSettings = () => globalThis.__settings ?? {}`,
   ipc: `export const emit = () => {}; export const handle = () => {}`,
   // `llamaModelInfo` = what the GGUF header says (`__llamaInfo[id]`); unset = not read, so the name decides.
-  llama: `export const llamaModels = () => []; export const llamaModelInfo = (id) => (globalThis.__llamaInfo ?? {})[id]; export const llamaReady = async () => {}; export const llamaState = () => globalThis.__llama ?? { state: 'stopped' }`
+  llama: `export const llamaModels = () => []; export const llamaModelInfo = (id) => (globalThis.__llamaInfo ?? {})[id]; export const llamaReady = async () => {}; export const llamaState = () => globalThis.__llama ?? { state: 'stopped' }`,
+  electron: `export const app = { getPath: () => globalThis.__tmp }`
 }
 await build({
-  stdin: { contents: `export { runLlm } from './src/main/services/llm/index.ts'; export { continuedPrompt } from './src/main/services/llm/budget.ts'`, resolveDir: root, loader: 'ts' },
+  stdin: {
+    contents: [
+      `export { runLlm } from './src/main/services/llm/index.ts'`,
+      `export { continuedPrompt } from './src/main/services/llm/budget.ts'`,
+      `export { ThinkSplitter } from './src/main/services/llm/think.ts'`,
+      `export { capFromError, roomFromError } from './src/main/services/llm/common.ts'`,
+      `export { sized, bridgeModels } from './src/main/services/agents/model-bridge.ts'`
+    ].join('\n'),
+    resolveDir: root,
+    loader: 'ts'
+  },
   bundle: true,
   format: 'esm',
   platform: 'node',
@@ -33,14 +44,15 @@ await build({
     {
       name: 'stubs',
       setup(b) {
-        b.onResolve({ filter: /^\.\.\/\.\.\/(store|settings|ipc)$|^\.\.\/llama$/ }, (a) => ({ path: a.path.replace(/^.*\//, ''), namespace: 'stub' }))
+        b.onResolve({ filter: /^\.\.\/\.\.\/(store|settings|ipc)$|^\.\.\/llama$|^electron$/ }, (a) => ({ path: a.path.replace(/^.*\//, ''), namespace: 'stub' }))
         b.onLoad({ filter: /.*/, namespace: 'stub' }, (a) => ({ contents: STUBS[a.path], loader: 'js' }))
       }
     }
   ]
 })
-const { runLlm, continuedPrompt } = await import(pathToFileURL(out).href)
+const { runLlm, continuedPrompt, ThinkSplitter, capFromError, roomFromError, sized, bridgeModels } = await import(pathToFileURL(out).href)
 rmSync(dir, { recursive: true, force: true })
+globalThis.__tmp = tmpdir()
 
 let failed = 0
 const check = (name, cond, detail = '') => {
@@ -57,24 +69,65 @@ const sse = (res) => {
 /** Thinking stream length the mock produces when thinking is on (long enough to hit any budget). */
 const THINK = 20000
 
+/** The text of a message (string, or OpenAI content parts). */
+const textOf = (m) => (typeof m?.content === 'string' ? m.content : Array.isArray(m?.content) ? m.content.map((p) => p.text ?? '').join('') : '')
+/** A continuation carries the thinking so far as notes after the last message. */
+const continuingOf = (messages) => textOf((messages ?? [])[(messages ?? []).length - 1]).includes('<thinking>')
+
+// Mock models (by name): `stubborn` ignores Off, `always-thinks` thinks even when continued, `long-writer` writes 200
+// words, `raw-think` writes Mistral's [THINK] block as text. Every model stops at its max tokens ('length').
 function openAiReply(body, res) {
   const send = sse(res)
-  const sys = (body.messages ?? []).find((m) => m.role === 'system')?.content ?? ''
-  const off = body.chat_template_kwargs?.enable_thinking === false || ['none', 'minimal'].includes(body.reasoning_effort) || body.reasoning?.effort === 'none'
-  const continuing = sys.includes('<thinking>')
+  const stubborn = /stubborn|always-thinks/.test(body.model)
+  const thinks = !/plain-model|local-model|picky|cap-test|gpt-4o|gpt-5-chat/.test(body.model)
+  const off = !thinks || (!stubborn && (body.chat_template_kwargs?.enable_thinking === false || ['none', 'minimal'].includes(body.reasoning_effort) || body.reasoning?.effort === 'none'))
+  const continuing = continuingOf(body.messages) && !/always-thinks/.test(body.model)
+  const cap = body.max_completion_tokens ?? body.max_tokens ?? Infinity
+  const usage = (out) => (body.stream_options?.include_usage || body.usage?.include ? send({ choices: [], usage: { prompt_tokens: 1234, completion_tokens: out, completion_tokens_details: { reasoning_tokens: off ? 0 : 40 } } }) : undefined)
+  if (body.model === 'long-writer') {
+    for (let k = 0; k < 200 && !res.destroyed; k++) send({ choices: [{ delta: { content: ' word' } }] })
+    send({ choices: [{ delta: {}, finish_reason: 'stop' }] })
+    send('[DONE]')
+    return res.end()
+  }
+  // A local server whose context fills up: it stops ('length') after 100 tokens of thinking, well before its cap.
+  if (body.model === 'ctx-full') {
+    for (let k = 0; k < 100; k++) send({ choices: [{ delta: { reasoning_content: ' t' } }] })
+    send({ choices: [{ delta: {}, finish_reason: 'length' }] })
+    usage(100)
+    send('[DONE]')
+    return res.end()
+  }
+  if (body.model === 'raw-think') {
+    for (const c of ['[THI', 'NK]plan it', '[/THI', 'NK]Answer.']) send({ choices: [{ delta: { content: c } }] })
+    send({ choices: [{ delta: {}, finish_reason: 'stop' }] })
+    send('[DONE]')
+    return res.end()
+  }
   let i = 0
   const step = () => {
     if (res.destroyed) return
     if (!off && !continuing && i < THINK) {
-      for (let k = 0; k < 50 && i < THINK; k++, i++) send({ choices: [{ delta: { reasoning_content: ' t' } }] })
+      for (let k = 0; k < 50 && i < THINK && i < cap; k++, i++) send({ choices: [{ delta: { reasoning_content: ' t' } }] })
+      if (i >= cap) {
+        send({ choices: [{ delta: {}, finish_reason: 'length' }] })
+        usage(cap)
+        send('[DONE]')
+        return res.end()
+      }
       return setImmediate(step)
     }
     send({ choices: [{ delta: { content: continuing ? 'Answer after the budget.' : 'Answer.' }, finish_reason: 'stop' }] })
-    if (body.stream_options?.include_usage || body.usage?.include) send({ choices: [], usage: { prompt_tokens: 1234, completion_tokens: 56, completion_tokens_details: { reasoning_tokens: off ? 0 : 40 } } })
+    usage(56)
     send('[DONE]')
     res.end()
   }
   step()
+}
+
+const fail = (res, message) => {
+  res.writeHead(400, { 'content-type': 'application/json' })
+  res.end(JSON.stringify({ error: { message } }))
 }
 
 const server = createServer((req, res) => {
@@ -83,6 +136,10 @@ const server = createServer((req, res) => {
   req.on('end', () => {
     const body = raw ? JSON.parse(raw) : {}
     seen.push({ url: req.url, body })
+    const asked = body.max_completion_tokens ?? body.max_tokens
+    if (body.model === 'cap-test' && asked > 16384) return fail(res, `max_tokens is too large: ${asked}. This model supports at most 16384 completion tokens, whereas you provided ${asked}.`)
+    if (body.model === 'picky' && 'temperature' in body) return fail(res, 'Unsupported parameter: temperature')
+    if (body.model === 'claude-overflow' && body.max_tokens > 10000) return fail(res, 'input length and `max_tokens` exceed context limit: 188000 + 40000 > 200000, decrease input length or `max_tokens` and try again')
     if (req.url.endsWith('/chat/completions')) return openAiReply(body, res)
     if (req.url === '/props') {
       res.writeHead(200, { 'content-type': 'application/json' })
@@ -114,8 +171,8 @@ const server = createServer((req, res) => {
     }
     if (req.url === '/api/chat') {
       res.writeHead(200, { 'content-type': 'application/x-ndjson' })
-      const sys = (body.messages ?? []).find((m) => m.role === 'system')?.content ?? ''
-      const thinking = body.think !== false && !sys.includes('<thinking>')
+      const continuing = continuingOf(body.messages)
+      const thinking = body.think !== false && !continuing
       let i = 0
       const step = () => {
         if (res.destroyed) return
@@ -123,7 +180,7 @@ const server = createServer((req, res) => {
           for (let k = 0; k < 50 && i < THINK; k++, i++) res.write(JSON.stringify({ message: { thinking: ' t' } }) + '\n')
           return setImmediate(step)
         }
-        res.write(JSON.stringify({ message: { content: sys.includes('<thinking>') ? 'Ollama after budget.' : 'Ollama answer.' } }) + '\n')
+        res.write(JSON.stringify({ message: { content: continuing ? 'Ollama after budget.' : 'Ollama answer.' } }) + '\n')
         res.write(JSON.stringify({ done: true, done_reason: 'stop', prompt_eval_count: 321, eval_count: 12 }) + '\n')
         res.end()
       }
@@ -139,13 +196,24 @@ const conn = (id, kind, models, baseUrl = `${base}/v1`) => ({ id, category: 'llm
 globalThis.__db = {
   connectors: Object.fromEntries(
     [
-      conn('oa', 'openai', [{ id: 'gpt-5' }, { id: 'o3' }, { id: 'gpt-4o' }]),
-      conn('or', 'openrouter', [{ id: 'anthropic/claude-sonnet-4.5', reasoning: { options: ['off', 'on'] } }]),
-      conn('gm', 'gemini', [{ id: 'gemini-2.5-flash' }]),
-      conn('lms', 'lmstudio', [{ id: 'qwen3-4b', reasoning: { options: ['off', 'on'] } }, { id: 'openai/gpt-oss-20b', reasoning: { options: ['low', 'medium', 'high'] } }]),
-      conn('gen', 'openai-compatible', [{ id: 'local-model' }, { id: 'qwen3-8b' }]),
+      conn('oa', 'openai', [{ id: 'gpt-5' }, { id: 'o3' }, { id: 'gpt-4o' }, { id: 'gpt-5.1' }, { id: 'gpt-5.2' }, { id: 'gpt-5-chat-latest' }, { id: 'cap-test' }]),
+      conn('or', 'openrouter', [{ id: 'anthropic/claude-sonnet-4.5', reasoning: { options: ['off', 'on'] } }, { id: 'deepseek/deepseek-r1', reasoning: { options: ['off', 'on'] }, maxOutput: 8000 }]),
+      conn('gm', 'gemini', [{ id: 'gemini-2.5-flash' }, { id: 'gemini-2.5-pro' }]),
+      conn('lms', 'lmstudio', [
+        { id: 'qwen3-4b', reasoning: { options: ['off', 'on'] }, contextLength: 131072 },
+        { id: 'openai/gpt-oss-20b', reasoning: { options: ['low', 'medium', 'high'] } },
+        { id: 'deepseek-r1-distill-qwen-7b' },
+        { id: 'picky' },
+        { id: 'ctx-full' }
+      ]),
+      conn('gen', 'openai-compatible', [{ id: 'local-model' }, { id: 'qwen3-8b' }, { id: 'qwq-32b' }, { id: 'qwen3-stubborn' }, { id: 'qwq-always-thinks' }, { id: 'long-writer' }, { id: 'raw-think' }]),
       conn('lc', 'llamacpp', [], `${base}/v1`),
-      conn('an', 'anthropic', [{ id: 'claude-opus-4-8' }, { id: 'claude-opus-5-5' }, { id: 'claude-sonnet-5-5' }, { id: 'claude-haiku-4-5' }, { id: 'claude-sonnet-4-6' }], base),
+      conn(
+        'an',
+        'anthropic',
+        [{ id: 'claude-opus-4-8' }, { id: 'claude-opus-5-5' }, { id: 'claude-sonnet-5-5' }, { id: 'claude-haiku-4-5' }, { id: 'claude-sonnet-4-6' }, { id: 'claude-haiku-5-5' }, { id: 'claude-sonnet-4-5' }, { id: 'claude-capped', maxOutput: 8192 }, { id: 'claude-overflow' }],
+        base
+      ),
       conn('ol', 'ollama', [{ id: 'qwen3:8b', reasoning: { options: ['off', 'on'] } }, { id: 'gpt-oss:20b', reasoning: { options: ['off', 'on'] } }], base)
     ].map((c) => [c.id, c])
   )
@@ -169,7 +237,7 @@ for (const [e, want] of [['off', 'minimal'], ['low', 'low'], ['medium', 'medium'
   check(`OpenAI gpt-5 ${e} → reasoning_effort "${want}"`, firstBody(r, '/chat/completions').reasoning_effort === want, JSON.stringify(firstBody(r, '/chat/completions')))
 }
 {
-  const r = await run('oa', 'o3', 'off')
+  const r = await run('oa', 'o3', 'off', { maxTokens: 20000 })
   check('OpenAI o3 off (no "minimal" there) → its lowest, low', firstBody(r, '/chat/completions').reasoning_effort === 'low')
   const n = await run('oa', 'gpt-4o', 'high')
   check('OpenAI gpt-4o (not a reasoning model) → no effort field', !('reasoning_effort' in firstBody(n, '/chat/completions')))
@@ -190,8 +258,8 @@ for (const [e, want] of [['off', 'none'], ['medium', 'medium'], ['max', 'high']]
   check(`Gemini ${e} → reasoning_effort "${want}"`, firstBody(r, '/chat/completions').reasoning_effort === want)
 }
 {
-  const r = await run('lms', 'openai/gpt-oss-20b', 'high')
-  check('LM Studio gpt-oss (has levels) high → reasoning_effort "high", no budget cut', firstBody(r, '/chat/completions').reasoning_effort === 'high' && !r.res.forced && r.reqs.length === 1)
+  const r = await run('lms', 'openai/gpt-oss-20b', 'high', { maxTokens: 4000 })
+  check('LM Studio gpt-oss (has levels) high → reasoning_effort "high", no budget cut', firstBody(r, '/chat/completions').reasoning_effort === 'high' && !r.res.forced && r.reqs.length === 1, JSON.stringify({ f: r.res.forced, n: r.reqs.length }))
   const off = await run('lms', 'qwen3-4b', 'off')
   check('LM Studio on/off model, off → reasoning_effort "none", no thinking', firstBody(off, '/chat/completions').reasoning_effort === 'none' && !off.res.reasoning)
 }
@@ -203,7 +271,12 @@ for (const e of ['low', 'medium', 'high']) {
   const r = await run('lms', 'qwen3-4b', e)
   budgets[e] = tokens(r)
   const second = r.reqs.filter((x) => x.url.endsWith('/chat/completions'))[1]?.body
-  check(`LM Studio qwen3 ${e}: thinking cut near its budget (${tokens(r)} tokens), continued with thinking off + notes`, r.res.forced === true && !!second && second.reasoning_effort === 'none' && second.messages[0].content.includes('<thinking>') && r.res.text.includes('after the budget'), JSON.stringify({ forced: r.res.forced, t: tokens(r), second: !!second }))
+  check(`LM Studio qwen3 ${e}: thinking cut near its budget (${tokens(r)} tokens), continued with thinking off + notes`, r.res.forced === true && !!second && second.reasoning_effort === 'none' && continuingOf(second.messages) && r.res.text.includes('after the budget'), JSON.stringify({ forced: r.res.forced, t: tokens(r), second: !!second }))
+  if (e === 'medium') {
+    const msgs = second?.messages ?? []
+    check('…the notes go after the last message (onto the user’s turn), never into the system prompt (the prompt cache holds)', msgs.length === 1 && msgs[0].role === 'user' && msgs[0].content.startsWith('Hi\n\n') && !msgs.some((m) => m.role === 'system'), JSON.stringify(msgs).slice(0, 200))
+    check('…the continuation gets the reply’s own cap (1000), not the one with thinking room on top', second?.max_tokens === 1000, String(second?.max_tokens))
+  }
 }
 check('…and Low < Medium < High thinks less', budgets.low < budgets.medium && budgets.medium < budgets.high, JSON.stringify(budgets))
 check('…each within 10% of its budget (1024 / 4096 / 12288)', Math.abs(budgets.low - 1024) < 103 && Math.abs(budgets.medium - 4096) < 410 && Math.abs(budgets.high - 12288) < 1229, JSON.stringify(budgets))
@@ -299,6 +372,150 @@ check('…each within 10% of its budget (1024 / 4096 / 12288)', Math.abs(budgets
   check('Ollama usage from prompt_eval_count / eval_count', off.res.usage?.input === 321 && off.res.usage?.output === 12)
   const oss = await run('ol', 'gpt-oss:20b', 'high')
   check('Ollama gpt-oss high → think "high" (levels, no budget cut)', firstBody(oss, '/api/chat').think === 'high' && !oss.res.forced)
+}
+
+// ─── levels per model ────────────────────────────────────────────────────────
+{
+  const g = await run('oa', 'gpt-5', 'high')
+  check('OpenAI reasoning model: no temperature / top_p sent (they 400)', !('temperature' in firstBody(g, '/chat/completions')) && !('top_p' in firstBody(g, '/chat/completions')))
+  const o51 = await run('oa', 'gpt-5.1', 'off')
+  check('OpenAI gpt-5.1 off → reasoning_effort "none"', firstBody(o51, '/chat/completions').reasoning_effort === 'none', firstBody(o51, '/chat/completions').reasoning_effort)
+  const o52 = await run('oa', 'gpt-5.2', 'max')
+  check('OpenAI gpt-5.2 max → reasoning_effort "xhigh"', firstBody(o52, '/chat/completions').reasoning_effort === 'xhigh')
+  const chat = await run('oa', 'gpt-5-chat-latest', 'high')
+  check('OpenAI gpt-5-chat-latest → no effort field (it takes none), temperature kept', !('reasoning_effort' in firstBody(chat, '/chat/completions')) && firstBody(chat, '/chat/completions').temperature === 0.7)
+  const pro = await run('gm', 'gemini-2.5-pro', 'off')
+  check('Gemini 2.5 Pro off (it can’t stop thinking) → reasoning_effort "low", never "none"', firstBody(pro, '/chat/completions').reasoning_effort === 'low', firstBody(pro, '/chat/completions').reasoning_effort)
+  const qwq = await run('gen', 'qwq-32b', 'off')
+  check('generic QwQ (always thinks) off → its lowest level: budget-forced at ~1024', qwq.res.forced === true && Math.abs(tokens(qwq) - 1024) < 103, JSON.stringify({ t: tokens(qwq), f: qwq.res.forced }))
+  const r1 = await run('lms', 'deepseek-r1-distill-qwen-7b', 'low')
+  check('LM Studio R1 distill the server lists no reasoning for → budget-forced by name (~1024)', r1.res.forced === true && Math.abs(tokens(r1) - 1024) < 103 && firstBody(r1, '/chat/completions').max_tokens === 2024, JSON.stringify({ t: tokens(r1), max: firstBody(r1, '/chat/completions').max_tokens }))
+  const stub = await run('gen', 'qwen3-stubborn', 'off')
+  check('Off on a budget model whose server ignores it → cut at ~256 (OFF_BUDGET) and continued', firstBody(stub, '/chat/completions').chat_template_kwargs?.enable_thinking === false && stub.res.forced === true && Math.abs(tokens(stub) - 256) < 60 && stub.res.text.includes('after the budget'), JSON.stringify({ t: tokens(stub), text: stub.res.text }))
+  const again = await run('gen', 'qwq-always-thinks', 'low')
+  const reqs = again.reqs.filter((x) => x.url.endsWith('/chat/completions'))
+  check('…a model that thinks in the continuation too is cut again at ~256, whatever it wrote is the reply', reqs.length === 2 && again.res.forced === true && again.s.reasoning.length >= (1024 + 256) * 2 - 100 && again.s.reasoning.length < (1024 + 256 + 120) * 2, JSON.stringify({ n: reqs.length, chars: again.s.reasoning.length }))
+}
+
+// ─── exact thinking budgets ──────────────────────────────────────────────────
+{
+  const lms = await run('lms', 'qwen3-4b', 'medium', { thinkingBudget: 2000 })
+  check('thinkingBudget 2000 on LM Studio (budget-forced): cut at ~2000, max_tokens 1000 + 2000', lms.res.forced && Math.abs(tokens(lms) - 2000) < 200 && firstBody(lms, '/chat/completions').max_tokens === 3000, JSON.stringify({ t: tokens(lms), max: firstBody(lms, '/chat/completions').max_tokens }))
+  globalThis.__llama = { state: 'running', modelId: 'qwen3-4b', port: server.address().port }
+  const lc = await run('lc', 'qwen3-4b', 'low', { thinkingBudget: 1536 })
+  check('thinkingBudget 1536 on llama.cpp: cut at ~1536, exact continuation', lc.res.forced && Math.abs(tokens(lc) - 1536) < 154 && lc.res.text === 'Exact continuation.', JSON.stringify({ t: tokens(lc), text: lc.res.text }))
+  const comp = lc.reqs.find((x) => x.url === '/completion')?.body
+  check('…the exact continuation predicts the reply’s own cap (n_predict 1000)', comp?.n_predict === 1000, String(comp?.n_predict))
+  const an = await run('an', 'claude-haiku-4-5', 'medium', { thinkingBudget: 3000 })
+  check('thinkingBudget 3000 on Claude Haiku 4.5 → budget_tokens 3000, max_tokens 3000 + the reply', firstBody(an, '/v1/messages').thinking?.budget_tokens === 3000 && firstBody(an, '/v1/messages').max_tokens === 4000, JSON.stringify(firstBody(an, '/v1/messages').thinking))
+  const or = await run('or', 'anthropic/claude-sonnet-4.5', 'medium', { thinkingBudget: 5000 })
+  check('thinkingBudget 5000 on OpenRouter → reasoning.max_tokens 5000, max_tokens 1000 + 5000', JSON.stringify(firstBody(or, '/chat/completions').reasoning) === '{"max_tokens":5000}' && firstBody(or, '/chat/completions').max_tokens === 6000, JSON.stringify(firstBody(or, '/chat/completions')).slice(0, 200))
+}
+
+// ─── Claude: Haiku 5.5, output caps ──────────────────────────────────────────
+{
+  const a = (r) => firstBody(r, '/v1/messages')
+  const h55 = await run('an', 'claude-haiku-5-5', 'medium')
+  check('Claude Haiku 5.5 medium → adaptive + output_config.effort medium, no temperature, max_tokens 1000 + 16000', a(h55).thinking?.type === 'adaptive' && a(h55).output_config?.effort === 'medium' && !('temperature' in a(h55)) && a(h55).max_tokens === 17000, JSON.stringify(a(h55)).slice(0, 240))
+  const capped = await run('an', 'claude-capped', undefined, { maxTokens: 32768 })
+  check('Claude without effort, model lists maxOutput 8192, asked 32k → max_tokens 8192', a(capped).max_tokens === 8192, String(a(capped).max_tokens))
+  const s45 = await run('an', 'claude-sonnet-4-5', 'off', { maxTokens: 65536 })
+  check('Claude Sonnet 4.5 off, Longest reply 64k → max_tokens 64000 (its known cap)', a(s45).max_tokens === 64000, String(a(s45).max_tokens))
+  const ov = await run('an', 'claude-overflow', undefined, { maxTokens: 40000 })
+  const two = ov.reqs.filter((x) => x.url === '/v1/messages').map((x) => x.body.max_tokens)
+  check('Claude 400 "188000 + 40000 > 200000" → retried once with 200000 − 188000 − margin', two.length === 2 && two[1] === 10000 && ov.res.text === 'Claude answer.', JSON.stringify(two))
+  // A tool loop on adaptive Haiku passes its thinking blocks back.
+  seen.length = 0
+  await runLlm(
+    {
+      connectorId: 'an',
+      model: 'claude-haiku-5-5',
+      effort: 'medium',
+      messages: [
+        { role: 'user', content: 'Hi' },
+        { role: 'assistant', content: '', toolCalls: [{ id: 't1', name: 'x', args: {} }], thinkingBlocks: [{ thinking: 'Plan.', signature: 'sig-1' }] },
+        { role: 'tool', content: '{}', toolCallId: 't1' }
+      ]
+    },
+    sink().sink,
+    new AbortController().signal
+  )
+  check('Claude Haiku 5.5 tool loop: thinking block kept first', seen[0]?.body?.messages?.[1]?.content?.[0]?.type === 'thinking')
+}
+
+// ─── reply limits, cut-offs, retries ─────────────────────────────────────────
+{
+  const capRun = await run('oa', 'cap-test', undefined, { maxTokens: 32768 })
+  const sent = capRun.reqs.filter((x) => x.url.endsWith('/chat/completions')).map((x) => x.body.max_completion_tokens)
+  check('OpenAI 400 "supports at most 16384 completion tokens" → retried once with 16384', JSON.stringify(sent) === '[32768,16384]' && capRun.res.text === 'Answer.', JSON.stringify(sent))
+  const next = await run('oa', 'cap-test', undefined, { maxTokens: 32768 })
+  check('…and remembered: the next request starts at 16384', firstBody(next, '/chat/completions').max_completion_tokens === 16384 && next.reqs.length === 1)
+  const picky = await run('lms', 'picky', undefined, { maxTokens: 1000 })
+  const pb = picky.reqs.filter((x) => x.url.endsWith('/chat/completions')).map((x) => x.body)
+  check('a sampler 400 on LM Studio → retried without samplers, still max_tokens (not max_completion_tokens)', pb.length === 2 && pb[1].max_tokens === 1000 && !('max_completion_tokens' in pb[1]) && !('temperature' in pb[1]), JSON.stringify(pb[1]).slice(0, 200))
+  const rescue = await run('gen', 'qwen3-8b', undefined, { maxTokens: 1000 })
+  const rb = rescue.reqs.filter((x) => x.url.endsWith('/chat/completions')).map((x) => x.body)
+  check('a reply that hits its cap while still thinking (no answer) → continued like a budget cut', rb.length === 2 && continuingOf(rb[1].messages) && rescue.res.text === 'Answer after the budget.' && rescue.res.forced === true, JSON.stringify({ n: rb.length, text: rescue.res.text }))
+  const words = await run('gen', 'long-writer', undefined, { maxTokens: 4000, replyTokens: 50 })
+  check('replyTokens 50: the reply text is cut there — stopReason length, cutOff length', words.res.stopReason === 'length' && words.res.cutOff === 'length' && words.res.text.split(/\s+/).length <= 52 && words.res.text.split(/\s+/).length >= 35, JSON.stringify({ n: words.res.text.split(/\s+/).length, stop: words.res.stopReason }))
+  const raw = await run('gen', 'raw-think', undefined)
+  check('[THINK]…[/THINK] split off as thinking, never in the reply', raw.res.text === 'Answer.' && raw.res.reasoning === 'plan it', JSON.stringify({ t: raw.res.text, r: raw.res.reasoning }))
+  // Local context: High on a 16k load with a ~6k-token prompt — the reply and the budget fit what's loaded.
+  const big = 'x'.repeat(6000 * 3.6)
+  seen.length = 0
+  const { sink: k } = sink()
+  const fit = await runLlm({ connectorId: 'lms', model: 'qwen3-4b', system: big, messages: [{ role: 'user', content: 'Hi' }], maxTokens: 1000, effort: 'high', contextLength: 16384 }, k, new AbortController().signal)
+  const fb = seen.find((x) => x.url.endsWith('/chat/completions'))?.body ?? {}
+  check('High on a 16k context with a ~6k prompt: max_tokens ≤ 16384 − prompt, thinking cut before the context ends', fb.max_tokens <= 16384 - 6000 && fit.forced === true && (fit.usage?.reasoning ?? 0) < fb.max_tokens - 500, JSON.stringify({ max: fb.max_tokens, t: fit.usage?.reasoning }))
+  const s2 = seen.filter((x) => x.url.endsWith('/chat/completions'))[1]?.body
+  check('…the continuation keeps the system prompt as it was (notes after the last message)', s2?.messages?.[0]?.role === 'system' && s2.messages[0].content === big, String(s2?.messages?.[0]?.content?.length))
+  // Out of room while thinking, and no room left to continue in: the caller hears why (raise the limit / compact).
+  const tight = await run('lms', 'qwen3-4b', undefined, { system: 'x'.repeat(5400), contextLength: 2048 })
+  check('cap reached while thinking, notes can’t fit the loaded context → no continuation, cutOff "length"', tight.res.cutOff === 'length' && tight.res.text === '' && tight.reqs.filter((x) => x.url.endsWith('/chat/completions')).length === 1, JSON.stringify({ cut: tight.res.cutOff, n: tight.reqs.length }))
+  const full = await run('lms', 'ctx-full', undefined, { system: 'x'.repeat(6500), contextLength: 2048 })
+  check('a local server that stopped well before the cap with the context full → cutOff "context" (compact, don’t retry bigger)', full.res.cutOff === 'context', JSON.stringify({ cut: full.res.cutOff }))
+  // Ollama: an automatic context grows by the thinking room, and stays put (no reload) for smaller requests after it.
+  const ol = async (extra) => {
+    seen.length = 0
+    await runLlm({ connectorId: 'ol', model: 'qwen3:8b', system: big, messages: [{ role: 'user', content: 'Hi' }], maxTokens: 1000, ...extra }, sink().sink, new AbortController().signal)
+    return seen.find((x) => x.url === '/api/chat')?.body?.options ?? {}
+  }
+  const grow = await ol({ effort: 'high', contextLength: 16384, contextAuto: true })
+  check('Ollama High, Auto 16k, ~6k prompt → num_ctx grown to 32k for the thinking room, num_predict 1000 + 12288', grow.num_ctx === 32768 && grow.num_predict === 13288, JSON.stringify(grow))
+  const keep = await ol({ effort: 'off', contextLength: 16384, contextAuto: true })
+  check('…the next Auto request that needs less keeps num_ctx 32k (no reload)', keep.num_ctx === 32768, JSON.stringify(keep))
+  const side = await ol({})
+  check('…a side request without a context length gets the loaded 32k too', side.num_ctx === 32768, JSON.stringify(side))
+  const chosen = await ol({ contextLength: 8192 })
+  check('…a length the user chose is sent as is', chosen.num_ctx === 8192, JSON.stringify(chosen))
+}
+
+// ─── errors and splitting ────────────────────────────────────────────────────
+{
+  check('capFromError: OpenAI "at most 16384 completion tokens"', capFromError('max_tokens is too large: 32768. This model supports at most 16384 completion tokens, whereas you provided 32768.') === 16384)
+  check('capFromError: Anthropic "65536 > 64000, which is the maximum allowed number of output tokens"', capFromError('max_tokens: 65536 > 64000, which is the maximum allowed number of output tokens for claude-sonnet-4-5') === 64000)
+  check('capFromError: a context overflow is not an output cap', capFromError('input length and `max_tokens` exceed context limit: 188000 + 40000 > 200000') === undefined)
+  check('roomFromError: "188000 + 40000 > 200000" → 200000 − 188000 − margin', roomFromError('input length and `max_tokens` exceed context limit: 188000 + 40000 > 200000') === 10000)
+  check('roomFromError: OpenRouter "maximum context length is 131072 … 100000 of text input"', roomFromError("This endpoint's maximum context length is 131072 tokens. However, you requested about 140000 tokens (100000 of text input, 40000 in the output).") === 131072 - 100000 - 1311)
+  const out = { text: '', reasoning: '' }
+  const sp = new ThinkSplitter({ text: (t) => (out.text += t), reasoning: (t) => (out.reasoning += t), reset: (c, r) => ((out.text = c), (out.reasoning = r)) })
+  for (const c of ['[THI', 'NK]x y', '[/THINK]', 'Done.']) sp.push(c)
+  sp.end()
+  check('ThinkSplitter: [THINK] split across chunks', out.text === 'Done.' && out.reasoning === 'x y', JSON.stringify(out))
+}
+
+// ─── the agents' model bridge ────────────────────────────────────────────────
+{
+  const req = { connectorId: 'lms', model: 'qwen3-4b', messages: [{ role: 'user', content: 'Hi' }], maxTokens: 16384 }
+  globalThis.__settings = { chatModels: { 'lms::qwen3-4b': { maxTokens: 32768 } } }
+  const s = sized(req)
+  check('bridge: the user’s Longest reply 32k wins over what the harness asks (16k)', s.maxTokens === 32768, String(s.maxTokens))
+  check('…and the context is loaded for all of it', s.contextLength >= 32768 && s.contextAuto === true, JSON.stringify({ ctx: s.contextLength, auto: s.contextAuto }))
+  globalThis.__settings = {}
+  const auto = sized({ ...req, maxTokens: 40000, effort: 'high' })
+  check('bridge Auto: the harness’s ask up to 16k; the load has room for the thinking (12288)', auto.maxTokens === 16384 && auto.contextLength >= 16384 + 12288, JSON.stringify({ max: auto.maxTokens, ctx: auto.contextLength }))
+  const gpt5 = bridgeModels().find((m) => m.id === 'oa::gpt-5')
+  check('bridge: gpt-5 (no window listed) is told its known 400k window', gpt5?.contextLength === 400000, String(gpt5?.contextLength))
 }
 
 server.close()

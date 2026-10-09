@@ -6,6 +6,7 @@
 import { nanoid } from 'nanoid'
 import { APP_TOOL_GROUPS, type AgentDef, type AppToolGroup } from '@shared/agents'
 import { approvalModeOf } from '@shared/approvals'
+import { sizeLabel } from '@shared/context'
 import { appMap } from '@shared/manual'
 import type { LlmMessage, LlmTool } from '@shared/ipc'
 import { recoverToolCalls } from '@shared/tool-text'
@@ -19,7 +20,7 @@ import { appTool, appToolGuide, appToolSpecs, isAppTool, isGenerativeCall, runAp
 import { useAppLocation } from '@/lib/agent/app-nav'
 import { db } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
-import { needsCompaction, promptEstimate, requestEffort, requestTokens, usageAfter } from '@/lib/agent/context'
+import { modelMaxOutput, needsCompaction, promptEstimate, requestEffort, requestTokens, usageAfter } from '@/lib/agent/context'
 import { compactMessages, compactSoon, withSummary } from '@/lib/agent/compact'
 
 /** Offers more app tools by area to models that start with the core set. */
@@ -288,6 +289,9 @@ export function announcesWork(text: string): boolean {
 const NUDGE =
   '(Stitch) You said what you would do next but called no tool, so nothing happened. Do it now with your tools — don’t describe it again. If there is truly nothing to do, or you need the user, say so in one line (use ask_user for a question).'
 
+/** The answer to a tool call whose arguments were cut off at the reply limit (it never runs). */
+const cutCall = (limit: number): string => `Cut off at the ${sizeLabel(limit)}-token reply limit while writing this call — split it into smaller calls or write less per call.`
+
 export interface ToolRunResult {
   result: string
   jobIds?: ID[]
@@ -388,13 +392,20 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
     let nudges = 0
     let nudge: string | undefined
     const recent: string[] = []
+    // A reply cut off at its limit — a tool call half written, or all thinking and no answer — is tried again once a
+    // turn: with twice the room (`boost`), or after compacting when the context window was what filled up.
+    let retried = false
+    let boost: number | undefined
     for (let step = 0; step < limit && !aborted; step++) {
       let chat = latest()
       if (!chat) return
       const llm = opts.llm ?? chat.llm ?? defaultLlm()
       if (!llm) throw new Error('No text model available. Add one in Connectors.')
+      // The chat's effort pill; spoken replies default to as little thinking as the model allows (seconds of silence
+      // otherwise) unless the pill says more. Its thinking room counts when the chat is full.
+      const effort = requestEffort(chat, llm, opts.voice)
       // Too full (or asked to): fold the older conversation into a summary first (subagents' chats are short-lived).
-      if (!virtualAgents.has(chatId) && (needsCompaction(chat.usage, llm, opts.voice) || compactSoon.has(chatId))) {
+      if (!virtualAgents.has(chatId) && (needsCompaction(chat.usage, llm, opts.voice, effort) || compactSoon.has(chatId))) {
         const auto = !compactSoon.has(chatId)
         compactSoon.delete(chatId)
         const folded = await compactMessages(chat, llm, { auto }).catch(() => null)
@@ -423,9 +434,6 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
           messages: c.messages.map((m) => (m.id === msgId ? { ...m, content: liveText, reasoning: liveThought || undefined, thinkingMs } : m))
         })
       }
-      // The chat's effort pill; spoken replies default to as little thinking as the model allows (seconds of silence
-      // otherwise) unless the pill says more.
-      const effort = requestEffort(chat, llm, opts.voice)
       // Earlier replies that failed stay out of what the model reads.
       const history = chat.messages.filter((m) => m.id !== msgId && !(m.role === 'assistant' && !m.toolCalls?.length && !m.compaction && (!m.content || m.content.startsWith('⚠'))))
       const request = {
@@ -434,14 +442,16 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
         tools: chatTools(chat, llm, !!opts.voice)
       }
       nudge = undefined
+      // The reply cap and the context a local server loads the model with (the chat's token limits, else Auto: as much
+      // context as this request needs, its thinking included — a fixed small default overflowed with the agent's tools).
+      const { thinking, ...tokens } = requestTokens(llm, Math.max(promptEstimate(request.system, request.tools, request.messages), chat.usage ? chat.usage.input + chat.usage.output : 0), opts.voice, effort, boost)
+      boost = undefined
       current = streamLlm(
         {
           connectorId: llm.connectorId,
           model: llm.model,
           ...request,
-          // The reply cap and the context a local server loads the model with (the chat's token limits, else Auto:
-          // as much context as this request needs — a fixed small default overflowed with the agent's tools).
-          ...requestTokens(llm, Math.max(promptEstimate(request.system, request.tools, request.messages), chat.usage ? chat.usage.input + chat.usage.output : 0), opts.voice),
+          ...tokens,
           temperature: 0.7,
           ...(effort ? { effort } : {})
         },
@@ -467,7 +477,10 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
       }
       if (aborted) return
       let text = res.text
-      let calls: ChatToolCall[] = (res.toolCalls ?? []).map((t) => ({ id: t.id || nanoid(8), name: t.name, args: t.args, status: 'pending' }))
+      const native = (res.toolCalls ?? []).map((t) => ({ call: { id: t.id || nanoid(8), name: t.name, args: t.args, status: 'pending' } as ChatToolCall, partial: !!t.partial }))
+      let calls: ChatToolCall[] = native.map((x) => x.call)
+      // Calls whose arguments the reply limit cut off: answered, never run.
+      const partial = new Set(native.filter((x) => x.partial).map((x) => x.call.id))
       if (!calls.length) {
         const recovered = extractTextToolCalls(text)
         if (recovered.calls.length) {
@@ -477,6 +490,10 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
       }
       const reasoning = res.reasoning || liveThought || undefined
       if (reasoning && thinkingMs === undefined) thinkingMs = Date.now() - started
+      // Stopped at its limit (the chat shows why, with Continue / Raise limit): 'context' = the window was full.
+      const cutOff: ChatMessage['cutOff'] = res.cutOff
+        ? { limit: tokens.maxTokens, ...(thinking ? { thinking } : {}), ...(!text.trim() && !calls.length && reasoning ? { whileThinking: true } : {}), reason: res.cutOff }
+        : undefined
       // What this request held (the composer's ring and popover).
       const usage = await usageAfter({ llm, ...request }, res).catch(() => undefined)
       await save((c) => ({
@@ -490,16 +507,34 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
                 reasoning,
                 thinkingMs: reasoning ? thinkingMs : undefined,
                 toolCalls: calls.length ? calls : undefined,
-                ...(res.thinkingBlocks?.length ? { thinkingBlocks: res.thinkingBlocks, thinkingModel: llm.model } : {})
+                ...(res.thinkingBlocks?.length ? { thinkingBlocks: res.thinkingBlocks, thinkingModel: llm.model } : {}),
+                ...(cutOff ? { cutOff } : {})
               }
             : m
         )
       }))
       opts.onStepDone?.(text, { messageId: msgId, index: step, tools: calls.length })
       if (aborted) return
+      // A full window compacts before the next request; the first cut-off of a typed turn that left nothing usable (a
+      // half-written call, only thinking) is tried again — with twice the reply room, or after compacting.
+      const compacts = cutOff?.reason === 'context' && !virtualAgents.has(chatId)
+      if (compacts) compactSoon.add(chatId)
+      let again = false
+      if (cutOff && !retried && !opts.voice && (partial.size > 0 || cutOff.whileThinking)) {
+        const max = modelMaxOutput(llm)
+        const more = Math.min(tokens.maxTokens * 2, max ?? Infinity)
+        if (compacts) again = true
+        else if (cutOff.reason !== 'context' && more > tokens.maxTokens) {
+          boost = more
+          again = true
+        }
+        retried = again
+      }
       if (!calls.length) {
-        // Said it would do something and stopped: carry on (typed chats; a spoken reply is the user's to answer).
-        if (!opts.voice && nudges < 2 && request.tools.length && announcesWork(text)) {
+        if (again) continue
+        // Said it would do something and stopped: carry on (typed chats; a spoken reply is the user's to answer; a
+        // reply cut off at its limit isn't one that stopped).
+        if (!opts.voice && !cutOff && nudges < 2 && request.tools.length && announcesWork(text)) {
           nudges++
           nudge = NUDGE
           continue
@@ -532,6 +567,13 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
           }))
         const addResult = (content: string, extra: Partial<ChatMessage> = {}): Promise<Chat | undefined> =>
           save((c) => ({ ...c, messages: [...c.messages, { id: nanoid(10), role: 'tool', toolCallId: call.id, content, createdAt: Date.now(), ...extra }] }))
+        if (partial.has(call.id)) {
+          // Its arguments are cut off: running it would act on half of them. The answer keeps the conversation valid.
+          const why = cutCall(tokens.maxTokens)
+          await setCall({ status: 'error', result: why })
+          await addResult(JSON.stringify({ ok: false, error: why }))
+          continue
+        }
         const generative = isGenerativeCall(appTool(call.name), (call.args ?? {}) as Record<string, unknown>) || skillCallNeedsApproval(call.name, reserved())
         // Spoken chats ask out loud instead (the tool answers the first call with what to ask).
         const needsOk = generative && !opts.voice && latest()?.askBeforeGenerating

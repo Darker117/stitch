@@ -1,7 +1,8 @@
 // What `update_settings` may change: every `AppSettings` key (`@shared/types`) with its type and a one-line
 // meaning, plus three settings that live elsewhere (`updates.channel` → update:setChannel, `sound` → this device's
-// microphone / speaker, `chub.nsfw` → chub:setNsfw). Validation, flattening and the changes that need the user's
-// clear yes first (network exposure, other PCs, updates, folders / programs Stitch runs, safety filters).
+// microphone / speaker, `chub.nsfw` → chub:setNsfw), and two get_settings reads but other tools change (`voiceChat`,
+// `chatModels`: `via`). Validation, flattening and the changes that need the user's clear yes first (network exposure,
+// other PCs, updates, folders / programs Stitch runs, safety filters).
 import { rgbToHex } from '@shared/theme'
 
 type Leaf = 'string' | 'number' | 'boolean' | 'hex' | 'path' | 'array' | 'any'
@@ -18,6 +19,8 @@ export interface Field {
   opt?: true
   /** Not in AppSettings: read and written through its own channel. */
   virtual?: true
+  /** Read here, changed only with this tool (update_settings says so). */
+  via?: string
 }
 
 const B: Field = { t: 'boolean' }
@@ -142,7 +145,18 @@ export const SCHEMA: Record<string, Field> = {
   }),
   onboardingDone: { t: 'boolean', hint: 'The first-run welcome is finished (false shows it again).' },
   sound: O('This device’s microphone and speaker (by name, or "default") — voice chat, recordings and everything that plays.', { microphone: S(), speaker: S() }, { virtual: true }),
-  chub: O('Chub.ai: nsfw (show NSFW cards; the account’s own setting still applies).', { nsfw: B }, { virtual: true })
+  chub: O('Chub.ai: nsfw (show NSFW cards; the account’s own setting still applies).', { nsfw: B }, { virtual: true }),
+  voiceChat: O(
+    'Voice chat: voice = the voice it speaks with ({ key, engine kokoro | pocket | qwen3, voice, name }; unset = the default voice). Change it with set_voice_chat_voice (a preset or one of the user’s characters), not here.',
+    { voice: { t: 'any', opt: true } },
+    { via: 'set_voice_chat_voice' }
+  ),
+  chatModels: {
+    t: 'object',
+    hint: 'Token limits per text model, for chat and voice chat alike: "<connectorId>::<model>" → { contextLength (tokens to load the model with on LM Studio / Ollama / llama.cpp), maxTokens (longest reply) }, null = Auto. Change them with chat_context { action: "limits" }, not here.',
+    values: O('Context length and longest reply.', { contextLength: { t: 'number', opt: true }, maxTokens: { t: 'number', opt: true } }),
+    via: 'chat_context { action: "limits" }'
+  }
 }
 
 export const SECTIONS = Object.keys(SCHEMA)
@@ -260,6 +274,10 @@ export function validate(patch: Record<string, unknown>, prefix = '', fields: Re
     const f = fields[k]
     if (!f) {
       errors.push(prefix ? `"${path}" isn’t a setting (${prefix} has: ${Object.keys(fields).join(', ')})` : `"${k}" isn’t a settings section (sections: ${SECTIONS.join(', ')})`)
+      continue
+    }
+    if (f.via) {
+      errors.push(`"${path}" is changed with ${f.via}, not update_settings`)
       continue
     }
     if (f.t === 'object') {

@@ -9,17 +9,24 @@ import { Dialog } from '@/components/ui/overlay'
 import { Badge } from '@/components/ui/misc'
 import { ease } from '@/lib/motion'
 import { toast } from '@/stores/toast'
-import { contextFor } from '../engine/turn'
+import { storyModel } from '../engine/llm'
+import { describeThinking, inputThinking } from '../engine/thinking'
+import { contextFor, turnThinking } from '../engine/turn'
 
 export function InspectDialog({ open, onClose, adv }: { open: boolean; onClose: () => void; adv: Adventure }): React.JSX.Element {
   const [which, setWhich] = useState<'last' | 'next'>(adv.lastInput ? 'last' : 'next')
-  const next = useMemo(() => (open ? contextFor(adv, adv.actions) : null), [open, adv])
+  const next = useMemo(() => {
+    if (!open) return null
+    // The next turn's thinking as planned without a script's prefill (a script may still turn it off).
+    return { ctx: contextFor(adv, adv.actions), thinking: inputThinking(turnThinking(adv, storyModel(adv))) }
+  }, [open, adv])
   const data =
     which === 'last' && adv.lastInput
       ? { ...adv.lastInput, budget: undefined as number | undefined, included: undefined as string[] | undefined }
       : next
-        ? { system: next.system, messages: next.messages, tokens: next.tokens, droppedCards: next.droppedCards, budget: next.budget, included: next.included.map((c) => c.name) }
+        ? { system: next.ctx.system, messages: next.ctx.messages, tokens: next.ctx.tokens, droppedCards: next.ctx.droppedCards, budget: next.ctx.budget, included: next.ctx.included.map((c) => c.name), thinking: next.thinking }
         : null
+  const thinking = describeThinking(data?.thinking)
   const full = data ? `SYSTEM:\n${data.system}\n\n${data.messages.map((m) => `${m.role.toUpperCase()}:\n${m.content}`).join('\n\n')}` : ''
   return (
     <Dialog
@@ -61,6 +68,7 @@ export function InspectDialog({ open, onClose, adv }: { open: boolean; onClose: 
             {data.budget !== undefined && <Badge>budget {data.budget.toLocaleString()}</Badge>}
             <Badge>{data.messages.length} messages</Badge>
             {data.droppedCards > 0 && <Badge tone="warning">{data.droppedCards} card(s) didn&apos;t fit</Badge>}
+            {thinking && <Badge>{thinking}</Badge>}
             {data.included?.map((n) => (
               <Badge key={n} tone="outline">
                 {n}

@@ -54,6 +54,12 @@ async function nowPlaying(): Promise<Record<string, unknown> | undefined> {
   }
 }
 
+/** Inside a panel agents work through their own tools (the Director's window, and what it opened): not the user's focus. */
+function ignored(n: Node | null | undefined): boolean {
+  const el = n?.nodeType === Node.ELEMENT_NODE ? (n as Element) : n?.parentElement
+  return !!el?.closest('[data-agent-ignore]')
+}
+
 /** What's on screen beyond the route: open dialogs / menus, the focused field, selected text, the page's selection. */
 async function onScreen(path: string): Promise<Record<string, unknown> | undefined> {
   if (typeof document === 'undefined') return undefined
@@ -64,14 +70,15 @@ async function onScreen(path: string): Promise<Record<string, unknown> | undefin
     const layers = scan.layers.filter((l) => l.kind !== 'page').map(layerName)
     if (layers.length) out.open = layers
     const f = document.activeElement as HTMLElement | null
-    if (f && f !== document.body) {
+    if (f && f !== document.body && !ignored(f)) {
       const role = roleOf(f)
       if (role) out.focused = `${role} "${labelFor(f, role)}"`
     }
   } catch {
     /* no DOM view */
   }
-  const sel = window.getSelection?.()?.toString().replace(/\s+/g, ' ').trim()
+  const range = window.getSelection?.()
+  const sel = range && !ignored(range.anchorNode) && !ignored(range.focusNode) ? range.toString().replace(/\s+/g, ' ').trim() : ''
   if (sel) out.selected_text = sel.length > 300 ? `${sel.slice(0, 299)}…` : sel
   try {
     if (/^\/studio\/(?!music)[^/]+/.test(path)) {

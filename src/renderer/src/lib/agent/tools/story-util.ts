@@ -13,6 +13,7 @@ import { characterKey, findPrompts, isNamePrompt, promptLabel } from '@/features
 import { profileName, type PlayerMode, type StartPlayer } from '@/features/stories/engine/player'
 import { runInputScripts, runOutputScripts, ScriptStopError } from '@/features/stories/engine/scripts/play'
 import { isAiAction } from '@/features/stories/engine/text'
+import { keepThinking, passageThinking, storyThinking } from '@/features/stories/engine/thinking'
 import { runTurn, upkeep } from '@/features/stories/engine/turn'
 
 const warn = (what: string) => (err: unknown): void => console.warn(`[agent · stories] ${what}`, err)
@@ -273,7 +274,6 @@ async function generate(advId: ID, retryId: ID | undefined, signal?: AbortSignal
   const idx = retryId ? adv.actions.findIndex((a) => a.id === retryId) : -1
   const history = idx >= 0 ? adv.actions.slice(0, idx) : adv.actions
   const targetId = retryId ?? nanoid(10)
-  const startedAt = Date.now()
   const h = runTurn(adv, history, () => {})
   const onAbort = (): void => h.abort()
   signal?.addEventListener('abort', onAbort, { once: true })
@@ -290,25 +290,32 @@ async function generate(advId: ID, retryId: ID | undefined, signal?: AbortSignal
   const final = (await runOutputScripts(advId, history, res.text)).trim()
   if (!final) return 'A story script replaced the reply with nothing, so no passage was added.'
   const model = res.llm.model
-  const thought = res.reasoning ? { text: res.reasoning, ms: Date.now() - startedAt } : undefined
+  // Only the thinking itself is timed (not a wait behind a render, nor the prose).
+  const thought = res.reasoning ? { text: res.reasoning, ms: res.thinkingMs, forced: res.forced } : undefined
   await db.update('adventures', advId, (cur) => {
+    // Thinking is kept on the last few passages (or all, or none — the story's Keep thinking).
+    const { keep } = storyThinking(cur.settings)
+    const thinking = passageThinking(keep, thought)
     if (retryId) {
       return {
         ...cur,
         updatedAt: Date.now(),
         lastPlayedAt: Date.now(),
-        actions: cur.actions.map((a) => {
-          if (a.id !== retryId) return a
-          const alts = a.alternates?.length ? a.alternates : [a.text]
-          return { ...a, text: final, alternates: [...alts.filter((x) => x !== final), final], model, reasoning: thought?.text, thinkingMs: thought?.ms }
-        })
+        actions: keepThinking(
+          cur.actions.map((a) => {
+            if (a.id !== retryId) return a
+            const alts = a.alternates?.length ? a.alternates : [a.text]
+            return { ...a, text: final, alternates: [...alts.filter((x) => x !== final), final], model, ...thinking }
+          }),
+          keep
+        )
       }
     }
     return {
       ...cur,
       updatedAt: Date.now(),
       lastPlayedAt: Date.now(),
-      actions: [...cur.actions, { id: targetId, type: 'continue', text: final, createdAt: Date.now(), alternates: [final], model, reasoning: thought?.text, thinkingMs: thought?.ms }]
+      actions: keepThinking([...cur.actions, { id: targetId, type: 'continue', text: final, createdAt: Date.now(), alternates: [final], model, ...thinking }], keep)
     }
   })
   void upkeep(advId, res.context)

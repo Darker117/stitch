@@ -63,6 +63,8 @@ export interface SkillFetchRequest {
   body?: string
   /** Host patterns the skill was granted (`fetch:<pattern>`); every redirect is checked too. */
   allow: string[]
+  /** The skill asking: a phone's request gets that skill's own grants instead of `allow` (none without it). */
+  skill?: ID
 }
 
 export interface SkillFetchResponse {

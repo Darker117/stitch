@@ -4,7 +4,7 @@
 // stubs the store, toasts and model transport. Not imported by the app.
 import { nanoid } from 'nanoid'
 import type { LlmRequest } from '@shared/ipc'
-import type { ActionType, Adventure, LlmKind, StoryAction, StoryCard, StoryScript } from '@shared/types'
+import type { ActionType, Adventure, LlmKind, LlmModelInfo, StoryAction, StoryCard, StoryScript } from '@shared/types'
 import { db } from '@/stores/db'
 import { buildContext, cardMatches } from '../context'
 import { defaultSettings, emptyPlot, newCard } from '../defaults'
@@ -44,9 +44,9 @@ function act(type: StoryAction['type'], text: string): StoryAction {
   return { id: nanoid(10), type, text, createdAt: Date.now() }
 }
 
-/** The mock model's connector: `kind` decides whether replies can be prefilled. */
-async function useBackend(kind: LlmKind): Promise<void> {
-  await db.put('connectors', { id: 'mock', name: 'Mock', category: 'llm', kind, baseUrl: 'http://mock', hasKey: false, enabled: true, createdAt: 0, models: [{ id: 'mock-model' }] })
+/** The mock model's connector: `kind` decides whether replies can be prefilled; `model` what the server says of the model (thinking). */
+async function useBackend(kind: LlmKind, model: Partial<LlmModelInfo> = {}): Promise<void> {
+  await db.put('connectors', { id: 'mock', name: 'Mock', category: 'llm', kind, baseUrl: 'http://mock', hasKey: false, enabled: true, createdAt: 0, models: [{ ...model, id: 'mock-model' }] })
 }
 
 export async function makeAdventure(scripts: string[], partial: Partial<Adventure> = {}): Promise<Adventure> {
@@ -254,6 +254,38 @@ async function innerSelfIgnored(t: Ctx): Promise<void> {
   t.check(consoleOf(a0.id).some((l) => l.level === 'warn' && /asked the story model for a thought from Iris, but the reply didn’t start/.test(l.message)), 'The console explains that the model skipped the thought')
 }
 
+async function innerSelfThinking(t: Ctx): Promise<void> {
+  // A model that thinks unless told not to (Qwen3 on LM Studio), at the story's Medium.
+  await useBackend('lmstudio', { reasoning: { options: ['off', 'on'] } })
+  const settings = { ...defaultSettings(), memoryBank: false, autoSummarize: false, contextLength: 8192, responseLength: 250, thinking: { effort: 'medium' as const } }
+  const plain = await makeAdventure([], { settings })
+  const model = innerSelfModel(THOUGHTS)
+  const r0 = await playTurn(plain.id, 'do', 'shake the rain off your coat', model)
+  t.check(r0.sent?.effort === 'medium' && r0.sent.messages[r0.sent.messages.length - 1]?.role === 'user', `A plain turn thinks at the story's level (${r0.sent?.effort})`)
+  t.check(r0.sent?.maxTokens === 250 && r0.sent.replyTokens === 250 && r0.sent.contextAuto === false, 'The reply cap is the passage length (main adds the thinking on top) and the context stays the story’s')
+  const a0 = await makeAdventure([INNER], { settings })
+  await playTurn(a0.id, 'do', 'shake the rain off your coat', model)
+  await alwaysThink(a0.id)
+  const r = await playTurn(a0.id, 'say', 'Iris, have you seen my sister?', model)
+  const last = r.sent?.messages[r.sent.messages.length - 1]
+  t.check(/STRICT OUTPUT FORMAT/.test(promptOf(r.sent)), 'Inner Self asked for a thought')
+  t.check(last?.role === 'assistant' && last.content === '(', 'The thought turn is prefilled with "("')
+  t.check(r.sent?.effort === 'off', `…and runs without thinking (effort ${r.sent?.effort})`)
+  t.check(adv(a0.id).lastInput?.thinking?.effort === 'off', 'Inspect input records that turn at Off')
+  t.check(brainThoughts(brainOf(adv(a0.id), 'Iris')?.notes ?? '').length >= 1, 'The thought is stored')
+
+  // A model that always thinks: thinking can't be switched off, so the format is left to it.
+  await useBackend('lmstudio', { reasoning: { options: ['on'] } })
+  const r2 = await playTurn(a0.id, 'say', 'Iris, what do you owe the Guild?', model)
+  t.check(r2.sent?.messages[r2.sent.messages.length - 1]?.role === 'user' && r2.sent.effort === 'medium', 'A model that always thinks gets no prefill and keeps thinking')
+
+  // The story lets thinking win.
+  await useBackend('lmstudio', { reasoning: { options: ['off', 'on'] } })
+  await db.update('adventures', a0.id, (a) => ({ ...a, settings: { ...a.settings, thinking: { ...a.settings.thinking, scripts: 'think' } } }))
+  const r3 = await playTurn(a0.id, 'say', 'Iris, any news?', model)
+  t.check(r3.sent?.messages[r3.sent.messages.length - 1]?.role === 'user' && r3.sent.effort === 'medium', '"Thinking wins": no prefill, the story’s level')
+}
+
 async function innerSelfIdle(t: Ctx): Promise<void> {
   await useBackend('lmstudio')
   const a0 = await makeAdventure([INNER], { cards: [] })
@@ -382,6 +414,7 @@ const TESTS: { name: string; run: (t: Ctx) => Promise<void> }[] = [
   { name: 'Inner Self: retry keeps the brain', run: innerSelfRetry },
   { name: 'Inner Self: backends without prefill', run: innerSelfNoPrefill },
   { name: 'Inner Self: model ignores the format', run: innerSelfIgnored },
+  { name: 'Inner Self: a thinking model', run: innerSelfThinking },
   { name: 'Inner Self: no characters', run: innerSelfIdle },
   { name: 'Inner Self: installs Auto-Cards', run: innerSelfWithAutoCards },
   { name: 'Auto-Cards: writes a requested card', run: autoCardsRequest },
