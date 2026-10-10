@@ -938,6 +938,10 @@ export interface IpcInvoke {
   // model library & civitai
   'models:local': [[refresh?: boolean], LocalModel[]]
   /** Restore points (`@shared/backups`, `services/backups.ts`). */
+  /** ComfyUI extensions (custom nodes) in the ComfyUI Stitch runs — read-only (`comfy/extensions.ts`). */
+  'comfy:extensions': [[], { comfyDir?: string; items: import('./comfy-extensions').InstalledExtension[]; classesKnown: boolean }]
+  /** Which extension provides each node class: installed, core, or a Comfy Registry pack. */
+  'comfy:findExtensions': [[classes: string[]], import('./comfy-extensions').ExtensionMatch[]]
   'backup:list': [[], import('./backups').RestorePoint[]]
   'backup:create': [[o?: { label?: string }], import('./backups').RestorePoint]
   /** Before an agent's first change in a turn: one point per turn (`created` false = nothing changed since the last one). */

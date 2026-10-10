@@ -14,6 +14,7 @@ import { registerEditor } from './services/editor'
 import { registerLlm } from './services/llm'
 import { registerModels } from './services/models'
 import { registerBackups } from './services/backups'
+import { registerExtensions } from './services/comfy/extensions'
 import { registerGgufHub } from './services/models/gguf-hub'
 import { registerSkills } from './services/skills'
 import { registerScripts } from './services/scripts'
@@ -283,6 +284,7 @@ void app.whenReady().then(() => {
   step('registerEditor', () => registerEditor())
   step('registerModels', () => registerModels())
   step('registerBackups', () => registerBackups())
+  step('registerExtensions', () => registerExtensions())
   step('registerGgufHub', () => registerGgufHub())
   step('registerUpdater', () => registerUpdater())
   step('registerWeb', () => registerWeb())
