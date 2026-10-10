@@ -25,3 +25,47 @@ export interface ExtensionMatch {
   /** No extension known for it. */
   unknown?: boolean
 }
+
+/** A pack in the Comfy Registry (api.comfy.org), as search and details give it. */
+export interface ExtensionPack {
+  id: string
+  name: string
+  description?: string
+  repo?: string
+  version?: string
+  downloads?: number
+  stars?: number
+  /** "Unclaimed" = added from GitHub by the registry, not published by its author. */
+  publisher?: string
+  active: boolean
+  page: string
+  /** Its folder in custom_nodes, when it's installed already. */
+  installed?: string
+}
+
+/** A pack in full: the node classes it adds (by name, from the registry), its Python dependencies, what it runs on. */
+export interface ExtensionPackInfo extends ExtensionPack {
+  nodes: string[]
+  nodesTotal?: number
+  dependencies?: string[]
+  license?: string
+  os?: string[]
+  accelerators?: string[]
+}
+
+/** An install through ComfyUI Manager, from queueing to ComfyUI back up with its nodes. */
+export interface ExtensionInstall {
+  id: string
+  pack: string
+  connectorId: string
+  state: 'queued' | 'installing' | 'restarting' | 'done' | 'failed'
+  startedAt: number
+  finishedAt?: number
+  /** What Manager / the restart said. */
+  log: string[]
+  /** Node classes ComfyUI has now that it didn't before. */
+  newClasses?: string[]
+  error?: string
+  /** ComfyUI wasn't started by Stitch: the user restarts it. */
+  restartByUser?: boolean
+}

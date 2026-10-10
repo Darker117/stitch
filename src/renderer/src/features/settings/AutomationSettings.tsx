@@ -193,7 +193,7 @@ export function AutomationSettings(): React.JSX.Element {
           Automations
         </SectionTitle>
         <p className="mt-1 text-[12.5px] leading-relaxed text-fg-3">
-          The “create with AI” buttons — Character Studio, story characters, See / Animate / Narrate (and the automatic ones after each turn), covers, Generate scenario, Extend, Enhance, character sheets, the profile avatar, and the chat’s image, video and voice tools — plan before they start: which models fit what you asked for, which are loaded, and where each one runs, so a large text model never tries to load onto a GPU that’s full with an image model. Generating by hand, story turns and chatting aren’t affected. In a story, automations never unload the story’s own model and never stop to ask.
+          The “create with AI” buttons — story characters, See / Animate / Narrate (and the automatic ones after each turn), covers, Generate scenario, Extend, Enhance, character sheets, the profile avatar, and the chat’s image, video and voice tools — plan before they start: which models fit what you asked for, which are loaded, and where each one runs, so a large text model never tries to load onto a GPU that’s full with an image model. Generating by hand, story turns and chatting aren’t affected. In a story, automations never unload the story’s own model and never stop to ask.
         </p>
       </div>
 

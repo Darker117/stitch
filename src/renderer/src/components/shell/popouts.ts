@@ -5,5 +5,9 @@ import { create } from 'zustand'
 
 export const POPOUT_GAP = 12
 
-/** `bar`: the music player bar's height while it's on screen; `tray`: the queue's; `dock`: the phone's generation bar's. */
-export const usePopouts = create<{ tray: number; bar: number; dock: number }>(() => ({ tray: 0, bar: 0, dock: 0 }))
+/**
+ * `bar`: the music player bar's height while it's on screen; `tray`: the queue's; `dock`: the phone's generation bar's;
+ * `right`: a panel docked on the window's right edge (the ComfyUI page's Workflow Builder) — the pop-outs sit left of it;
+ * `lift`: a page's own bottom bar they stay above (ComfyUI's canvas toolbar).
+ */
+export const usePopouts = create<{ tray: number; bar: number; dock: number; right: number; lift: number }>(() => ({ tray: 0, bar: 0, dock: 0, right: 0, lift: 0 }))

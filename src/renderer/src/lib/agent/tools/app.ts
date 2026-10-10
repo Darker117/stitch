@@ -110,10 +110,32 @@ async function onScreen(path: string): Promise<Record<string, unknown> | undefin
   } catch {
     /* the page's store isn't loaded */
   }
+  // The ComfyUI page (or the Characters page's ComfyUI tab): what's on its canvas.
+  try {
+    const { canvasOnScreen } = await import('@/features/comfyui/store')
+    const id = canvasOnScreen()
+    if (id) {
+      const r = await within(invoke('comfy:canvasRead', id), 1500)
+      const name = useGen.getState().comfy.find((c) => c.connectorId === id)?.name
+      if (r?.ready) {
+        const g = r.graph ?? {}
+        const { analyzeWorkflow } = await import('@shared/comfy-workflows')
+        const a = Object.keys(g).length ? analyzeWorkflow(g) : undefined
+        out.comfyui = {
+          comfyui: name ?? id,
+          ...(r.name ? { workflow: r.name } : {}),
+          nodes: Object.keys(g).length,
+          ...(a ? { makes: `${a.kind} (${a.mode})`, classes: a.classes.slice(0, 24) } : { canvas: 'empty' })
+        }
+      } else out.comfyui = { comfyui: name ?? id, canvas: 'loading' }
+    }
+  } catch {
+    /* no canvas */
+  }
   return Object.keys(out).length ? out : undefined
 }
 
-/** Work going on besides renders: harness turns, voice chat, Character Studio runs. */
+/** Work going on besides renders: harness turns, voice chat. */
 async function busyElsewhere(): Promise<Record<string, unknown> | undefined> {
   const out: Record<string, unknown> = {}
   try {
@@ -233,7 +255,7 @@ const DESTINATIONS: Record<string, { path: string; label: string; sections?: Rec
   story_composer: { path: '/stories/compose', label: 'Scenario Composer' },
   chub_stories: { path: '/stories/chub', label: 'Chub.ai story cards' },
   characters: { path: '/characters', label: 'Characters' },
-  character_studio: { path: '/characters/studio', label: 'Character Studio' },
+  comfyui: { path: '/comfyui', label: 'ComfyUI (the canvas + the Workflow Builder; saved workflows)' },
   chub_characters: { path: '/characters/chub', label: 'Chub.ai characters' },
   generate_image: { path: '/generate/image', label: 'Generate images' },
   generate_video: { path: '/generate/video', label: 'Generate video' },

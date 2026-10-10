@@ -19,7 +19,7 @@ export const BACKUP_AREAS: { area: BackupArea; label: string }[] = [
   { area: 'chats', label: 'Chats' },
   { area: 'agents', label: 'Agents and workspaces' },
   { area: 'library', label: 'Library items (their files are never deleted)' },
-  { area: 'skills', label: 'Skills' },
+  { area: 'skills', label: 'Skills and saved ComfyUI workflows' },
   { area: 'connections', label: 'Connections (keys stay as they are)' }
 ]
 
@@ -50,7 +50,8 @@ export const COLLECTION_AREA: Record<CollectionName, BackupArea | null> = {
   workspaces: 'agents',
   productions: 'studio',
   radioStations: 'music',
-  imageStyles: 'settings'
+  imageStyles: 'settings',
+  comfyWorkflows: 'skills'
 }
 
 /**

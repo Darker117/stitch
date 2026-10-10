@@ -15,6 +15,7 @@ import { registerLlm } from './services/llm'
 import { registerModels } from './services/models'
 import { registerBackups } from './services/backups'
 import { registerExtensions } from './services/comfy/extensions'
+import { isComfyOrigin, registerCanvas } from './services/comfy/canvas'
 import { registerGgufHub } from './services/models/gguf-hub'
 import { registerSkills } from './services/skills'
 import { registerScripts } from './services/scripts'
@@ -173,6 +174,16 @@ function createWindow(): void {
     return { action: 'deny' }
   })
 
+  // Frames inside the page (the ComfyUI page's ComfyUI, wallpapers) stay on what they were opened on: a link in them
+  // that leads elsewhere opens in the browser instead.
+  mainWindow.webContents.on('will-frame-navigate', (e) => {
+    if (e.isMainFrame) return
+    const url = e.url
+    if (/^(stitch:|about:blank|data:|blob:)/.test(url) || isComfyOrigin(url)) return
+    e.preventDefault()
+    if (/^https?:\/\//.test(url)) void shell.openExternal(url)
+  })
+
   mainWindow.webContents.on('will-navigate', (e, url) => {
     const current = mainWindow?.webContents.getURL() ?? ''
     if (url !== current && /^https?:\/\//.test(url) && !url.startsWith(process.env.ELECTRON_RENDERER_URL ?? '\0')) {
@@ -220,9 +231,11 @@ app.on('second-instance', () => showWindow())
 void app.whenReady().then(() => {
   registerProtocolHandler()
 
-  // Microphone for voice samples / dictation; everything else denied.
-  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => {
-    cb(permission === 'media' || permission === 'clipboard-sanitized-write' || permission === 'fullscreen')
+  // Microphone for voice samples / dictation; everything else denied. Pages inside frames (the ComfyUI page runs
+  // ComfyUI's extensions there) never get the microphone — only clipboard writes and full screen.
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb, details) => {
+    const framed = details && 'isMainFrame' in details && details.isMainFrame === false
+    cb((permission === 'media' && !framed) || permission === 'clipboard-sanitized-write' || permission === 'fullscreen')
   })
 
   const settings = getSettings()
@@ -285,6 +298,7 @@ void app.whenReady().then(() => {
   step('registerModels', () => registerModels())
   step('registerBackups', () => registerBackups())
   step('registerExtensions', () => registerExtensions())
+  step('registerCanvas', () => registerCanvas())
   step('registerGgufHub', () => registerGgufHub())
   step('registerUpdater', () => registerUpdater())
   step('registerWeb', () => registerWeb())

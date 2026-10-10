@@ -9,8 +9,11 @@ import { AnimatePresence } from 'motion/react'
 import { ChevronDown, Compass, History, MessageSquare, Plus, Undo2, X } from 'lucide-react'
 import { approvalModeOf } from '@shared/approvals'
 import type { Chat, ID } from '@shared/types'
+import type { ThinkingEffort } from '@shared/llm-params'
+import { compactChat } from '@/lib/agent/compact'
+import { effortOf } from '@/lib/agent/context'
 import { errorText, invoke } from '@/lib/api'
-import { defaultLlm } from '@/lib/llm'
+import { defaultLlm, type LlmChoice } from '@/lib/llm'
 import { navigateApp, useAppLocation } from '@/lib/agent/app-nav'
 import { useOffline } from '@/lib/offline'
 import { MeshArt } from '@/components/art'
@@ -25,6 +28,7 @@ import { toast } from '@/stores/toast'
 import { Composer, type ComposerHandle } from '@/features/create/Composer'
 import { RunProgress } from '@/features/create/ComposerTools'
 import { ContextRing } from '@/features/create/ContextMeter'
+import { EffortPill } from '@/features/create/EffortControl'
 import { Messages } from '@/features/create/Messages'
 import { resolveApproval, send, startChat, stop, useChatRunning, useRuntime } from '@/features/create/runtime'
 import { closeSystemDirector, useSystemDirector } from './store'
@@ -67,7 +71,7 @@ function SystemWindow(): React.JSX.Element {
           <span className="clay glow-accent grid size-7 shrink-0 place-items-center rounded-lg">
             <Compass className="size-3.5" />
           </span>
-          <ChatMenu chat={chat} />
+          <ChatMenu chat={chat} onPick={(chatId) => set({ chatId })} />
           <div className="flex-1" />
           <IconButton label="Restore points" size="sm" onClick={() => navigateApp('/settings?tab=backups')}>
             <History className="size-4" />
@@ -79,17 +83,17 @@ function SystemWindow(): React.JSX.Element {
       }
     >
       <div className="relative flex min-h-0 flex-1 flex-col">
-        <ChatPane chat={chat} />
+        <ChatPane chat={chat} onChat={(chatId) => set({ chatId })} />
       </div>
     </FloatingWindow>
   )
 }
 
-/** Which conversation the window shows, and a new one. */
-function ChatMenu({ chat }: { chat?: Chat }): React.JSX.Element {
+/** Which conversation the window shows (an agent's latest), and a new one. */
+export function ChatMenu({ chat, onPick, agentId = 'system', title = 'System Director' }: { chat?: Chat; onPick: (chatId: ID | undefined) => void; agentId?: string; title?: string }): React.JSX.Element {
   const chats = useCollection('chats')
   const mine = chats
-    .filter((c) => c.agent?.agentId === 'system')
+    .filter((c) => c.agent?.agentId === agentId)
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, 12)
   return (
@@ -98,20 +102,20 @@ function ChatMenu({ chat }: { chat?: Chat }): React.JSX.Element {
       trigger={
         <button type="button" className="flex min-w-0 items-center gap-1 rounded-lg px-1.5 py-1 text-left hover:bg-white/[0.05]">
           <span className="min-w-0">
-            <span className="block text-[12.5px] leading-tight font-semibold text-fg">System Director</span>
+            <span className="block text-[12.5px] leading-tight font-semibold text-fg">{title}</span>
             <span className="block max-w-[170px] truncate text-[11px] leading-tight text-fg-3">{chat ? chat.title : 'New conversation'}</span>
           </span>
           <ChevronDown className="size-3 shrink-0 text-fg-3" />
         </button>
       }
     >
-      <MenuItem icon={<Plus />} onSelect={() => useSystemDirector.getState().set({ chatId: undefined })}>
+      <MenuItem icon={<Plus />} onSelect={() => onPick(undefined)}>
         New conversation
       </MenuItem>
       {mine.length > 0 && <MenuSeparator />}
       {mine.length > 0 && <MenuLabel>Recent</MenuLabel>}
       {mine.map((c) => (
-        <MenuItem key={c.id} icon={<MessageSquare />} onSelect={() => useSystemDirector.getState().set({ chatId: c.id })}>
+        <MenuItem key={c.id} icon={<MessageSquare />} onSelect={() => onPick(c.id)}>
           <span className="block max-w-[220px] truncate">{c.title}</span>
         </MenuItem>
       ))}
@@ -138,13 +142,32 @@ function useLookingAt(): string {
   return label
 }
 
-function ChatPane({ chat }: { chat?: Chat }): React.JSX.Element {
+export interface PaneIntro {
+  title: string
+  body: string
+  icon: React.ReactNode
+  seed: string
+  starts: string[]
+  placeholder: string
+}
+
+const SYSTEM_INTRO: PaneIntro = {
+  title: 'What should I change?',
+  body: 'I know every page, button and setting in Stitch. Ask me to change anything, set something up, or explain how it works — I can see the page you’re on. Before I change anything I save a restore point, so “undo that” always works.',
+  icon: <Compass />,
+  seed: 'system-director',
+  starts: STARTS,
+  placeholder: 'Ask me to change anything in Stitch…'
+}
+
+/** A chat with one agent in a narrow pane (the System Director's window, the ComfyUI page's Workflow Builder). */
+export function ChatPane({ chat, onChat, agentId = 'system', agentName = 'the System Director', intro = SYSTEM_INTRO }: { chat?: Chat; onChat: (chatId: ID) => void; agentId?: string; agentName?: string; intro?: PaneIntro }): React.JSX.Element {
   const id = chat?.id ?? ''
   const live = useRuntime((s) => (id ? s.live[id] : undefined))
   const running = useChatRunning(id)
   const approval = useRuntime((s) => (id ? s.approvals[id] : undefined))
   const shown = live ?? chat
-  const agent = useAgent('system')
+  const agent = useAgent(agentId)
   const scroller = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
   const composer = useRef<ComposerHandle>(null)
@@ -152,6 +175,9 @@ function ChatPane({ chat }: { chat?: Chat }): React.JSX.Element {
   const [undoing, setUndoing] = useState(false)
   const [askFirst, setAskFirst] = useState(false)
   const [canUndo, setCanUndo] = useState(false)
+  // Before the first message: the model and thinking picked for the new conversation.
+  const [newLlm, setNewLlm] = useState<LlmChoice>()
+  const [newEffort, setNewEffort] = useState<ThinkingEffort>()
   const lastContent = shown?.messages[shown.messages.length - 1]?.content.length ?? 0
   useEffect(() => {
     const el = scroller.current
@@ -170,8 +196,8 @@ function ChatPane({ chat }: { chat?: Chat }): React.JSX.Element {
   }, [id, running, shown?.messages.length])
 
   const begin = async (text: string, attachments: ID[]): Promise<void> => {
-    const chatId = await startChat(text, attachments, { askBeforeGenerating: askFirst, agent: { agentId: 'system' }, llm: defaultLlm() })
-    useSystemDirector.getState().set({ chatId })
+    const chatId = await startChat(text, attachments, { askBeforeGenerating: askFirst, agent: { agentId }, llm: newLlm ?? defaultLlm(), ...(newEffort ? { effort: newEffort } : {}) })
+    onChat(chatId)
   }
   const undo = async (): Promise<void> => {
     if (!id) return
@@ -204,16 +230,14 @@ function ChatPane({ chat }: { chat?: Chat }): React.JSX.Element {
         ) : (
           <div className="flex flex-col gap-4 p-4">
             <div className="relative h-24 overflow-hidden rounded-2xl">
-              <MeshArt seed="system-director" live icon={<Compass />} className="absolute inset-0" />
+              <MeshArt seed={intro.seed} live icon={intro.icon} className="absolute inset-0" />
             </div>
             <div>
-              <div className="text-[15px] font-semibold text-fg">What should I change?</div>
-              <p className="mt-1 text-[12.5px] leading-relaxed text-fg-3">
-                I know every page, button and setting in Stitch. Ask me to change anything, set something up, or explain how it works — I can see the page you’re on. Before I change anything I save a restore point, so “undo that” always works.
-              </p>
+              <div className="text-[15px] font-semibold text-fg">{intro.title}</div>
+              <p className="mt-1 text-[12.5px] leading-relaxed text-fg-3">{intro.body}</p>
             </div>
             <div className="flex flex-wrap gap-1.5">
-              {STARTS.map((s) => (
+              {intro.starts.map((s) => (
                 <button key={s} type="button" onClick={() => composer.current?.setText(s)} className="clay-btn flex h-8 items-center rounded-full px-3 text-[12px] text-fg-2 hover:text-fg">
                   {s}
                 </button>
@@ -236,34 +260,58 @@ function ChatPane({ chat }: { chat?: Chat }): React.JSX.Element {
           ref={composer}
           docked
           slim
-          agentName="the System Director"
+          agentName={agentName}
           approvals={shown ? approvalModeOf(shown, agent) : undefined}
           onApprovals={shown ? (m) => void db.patch('chats', id, { approvals: m }) : undefined}
           running={running}
           onStop={() => stop(id)}
           askFirst={shown?.askBeforeGenerating ?? askFirst}
           onAskFirst={(v) => (id ? void db.patch('chats', id, { askBeforeGenerating: v }) : setAskFirst(v))}
-          placeholder={shown?.messages.length ? 'Ask for another change…' : 'Ask me to change anything in Stitch…'}
+          placeholder={shown?.messages.length ? 'Ask for another change…' : intro.placeholder}
           onSend={(text, attachments) => {
             stick.current = true
             if (id) void send(id, text, attachments)
             else void begin(text, attachments)
           }}
-          footer={<ModelStrip chat={chat} />}
+          footer={<ModelStrip chat={chat} llm={newLlm} onLlm={setNewLlm} effort={newEffort} onEffort={setNewEffort} />}
         />
       </div>
     </>
   )
 }
 
-/** Under the box: the conversation's text model and how full its context is. */
-function ModelStrip({ chat }: { chat?: Chat }): React.JSX.Element {
-  const llm = chat?.llm ?? defaultLlm()
+/**
+ * Under the box: the conversation's text model, its thinking effort (when it thinks — the same pill as the chat
+ * composer's) and how full its context is. Before the first message they set the new conversation's.
+ */
+function ModelStrip({ chat, llm: pending, onLlm, effort: pendingEffort, onEffort }: { chat?: Chat; llm?: LlmChoice; onLlm: (c: LlmChoice) => void; effort?: ThinkingEffort; onEffort: (e: ThinkingEffort) => void }): React.JSX.Element {
+  const llm = chat?.llm ?? pending ?? defaultLlm()
+  const effort = chat ? chat.effort : pendingEffort
+  const setEffort = async (e: ThinkingEffort): Promise<void> => {
+    if (!chat) return onEffort(e)
+    const { voicePatch } = await import('@/lib/voice-chat/conversation')
+    if (!voicePatch(chat.id, (c) => ({ ...c, effort: e }))) await db.patch('chats', chat.id, { effort: e })
+  }
   return (
     <div className="flex items-center gap-1 px-2 pt-1 pb-1">
-      <ModelPicker value={llm} onChange={(c) => (chat ? void db.patch('chats', chat.id, { llm: c }) : undefined)} variant="ghost" className="h-7 max-w-[220px] min-w-0 px-1.5 text-[11.5px]" />
+      <ModelPicker value={llm} onChange={(c) => (chat ? void db.patch('chats', chat.id, { llm: c }) : onLlm(c))} variant="ghost" className="h-7 max-w-[220px] min-w-0 px-1.5 text-[11.5px]" />
       <span className="min-w-2 flex-1" />
-      <ContextRing usage={chat?.usage} llm={llm} effort={chat?.effort} />
+      {llm && <EffortPill value={effort} support={effortOf(llm)} onChange={(e) => void setEffort(e)} llm={llm} />}
+      <ContextRing
+        usage={chat?.usage}
+        llm={llm}
+        effort={effort}
+        onCompact={
+          chat
+            ? async () => {
+                const r = await compactChat(chat.id)
+                if (!r.ok) toast.error('Couldn’t compact', r.error)
+                else if (r.error) toast.info(r.error)
+                else toast.success('Session compacted', r.folded ? `${r.folded} messages folded into a summary` : undefined)
+              }
+            : undefined
+        }
+      />
     </div>
   )
 }

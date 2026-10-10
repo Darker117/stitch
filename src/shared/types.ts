@@ -83,6 +83,8 @@ export interface AppSettings {
   comfyDir?: string
   /** Launch managed ComfyUI instances when Stitch starts. */
   comfyAutoLaunch: boolean
+  /** ComfyUI Manager (custom nodes from ComfyUI's own menu) in the ComfyUIs Stitch starts: unset = as Stability Matrix launches it. */
+  comfyManager?: boolean
   ffmpegPath?: string
   theme: ThemeSettings
   /** Default text model used across the app (story, agent, card generation). */
@@ -359,7 +361,7 @@ export interface Asset {
    * `generate` = the Generate page (id = its tab kind): only those jobs show in its feed.
    * `music` = a song (id = Song id; `sub: 'cover-art'` = its cover art); `daw` = a DAW project (id = DawProject id).
    */
-  origin?: { type: 'adventure' | 'scenario' | 'character' | 'chat' | 'studio' | 'timeline' | 'flow' | 'generate' | 'music' | 'daw' | 'production'; id: ID; sub?: ID }
+  origin?: { type: 'adventure' | 'scenario' | 'character' | 'chat' | 'studio' | 'timeline' | 'flow' | 'generate' | 'music' | 'daw' | 'production' | 'comfyui'; id: ID; sub?: ID }
   /**
    * Deleted from the library while still in use (profile avatar, a character, a cover…): left out of
    * `useCollection('assets')` lists but still found by id, so what uses it keeps working. Main drops it
@@ -1749,6 +1751,7 @@ export type CollectionName =
   | 'productions'
   | 'radioStations'
   | 'imageStyles'
+  | 'comfyWorkflows'
 
 export interface CollectionMap {
   connectors: Connector
@@ -1783,6 +1786,8 @@ export interface CollectionMap {
   radioStations: import('./webradio').SavedStation
   /** Image style presets people and agents saved (`@shared/image-styles`; the built-in ones live in code). */
   imageStyles: import('./image-styles').ImageStylePreset
+  /** ComfyUI workflows saved from the ComfyUI page (`@shared/comfy-workflows`; recipes `workflow:<id>`). */
+  comfyWorkflows: import('./comfy-workflows').ComfyWorkflowDoc
 }
 
 export interface DbChange {

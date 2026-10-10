@@ -14,7 +14,7 @@ import type { ID } from './types'
 
 // ─── App tools ───────────────────────────────────────────────────────────────
 
-export type AppToolGroup = 'app' | 'settings' | 'library' | 'jobs' | 'images' | 'video' | 'stories' | 'characters' | 'music' | 'voices' | 'agents' | 'studio' | 'director' | 'system'
+export type AppToolGroup = 'app' | 'settings' | 'library' | 'jobs' | 'images' | 'video' | 'stories' | 'characters' | 'music' | 'voices' | 'agents' | 'studio' | 'director' | 'system' | 'workflows'
 
 export const APP_TOOL_GROUPS: { id: AppToolGroup; label: string; description: string }[] = [
   { id: 'app', label: 'App', description: 'See what’s open, move around Stitch, read its manual, operate anything on screen' },
@@ -30,7 +30,8 @@ export const APP_TOOL_GROUPS: { id: AppToolGroup; label: string; description: st
   { id: 'agents', label: 'Agents', description: 'Hand coding and long tasks to other agents' },
   { id: 'studio', label: 'Studio', description: 'Edit video timelines and projects, export videos' },
   { id: 'director', label: 'Director', description: 'Plan and shoot music videos, films, episodes, anime and adverts: reference sheets, scenes, shot lists, rendering' },
-  { id: 'system', label: 'System', description: 'Engines, GPUs, ComfyUI, models, wallpapers and updates' }
+  { id: 'system', label: 'System', description: 'Engines, GPUs, ComfyUI, models, wallpapers and updates' },
+  { id: 'workflows', label: 'ComfyUI workflows', description: 'Build, check, run and save ComfyUI workflows on the ComfyUI page; its nodes and extensions' }
 ]
 
 export interface AppToolSpec {
@@ -188,7 +189,7 @@ export interface AgentDef {
   /** Where it works (coding agents): a workspace; unset = Stitch's own scratch folder. */
   workspaceId?: ID
   /** Shipped with Stitch (can be edited, not deleted). */
-  builtin?: 'stitch' | 'coder' | 'director' | 'system'
+  builtin?: 'stitch' | 'coder' | 'director' | 'system' | 'workflows'
   /** Steps a turn may take on Stitch's loop (default 60; the Director 150). */
   maxSteps?: number
   /** 'screen': each step it's told where the user is right now (page, open dialogs, focus, selection) — the System Director. */

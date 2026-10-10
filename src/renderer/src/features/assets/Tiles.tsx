@@ -277,7 +277,7 @@ function openOf(stack: Stack): { to: string; label: string } | null {
     case 'character':
       return stack.character ? { to: `/characters/${stack.character.id}`, label: 'Open character' } : null
     case 'flow':
-      return { to: '/characters/studio', label: 'Open Studio' }
+      return null
     case 'story':
       if (!stack.story || stack.gone) return null
       return stack.story.type === 'adventure' ? { to: `/play/${stack.story.id}`, label: 'Open story' } : { to: `/stories/scenario/${stack.story.id}`, label: 'Open scenario' }

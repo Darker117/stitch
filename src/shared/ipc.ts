@@ -1,6 +1,7 @@
 // Typed IPC contract between the renderer and the main process.
 // `IpcInvoke` maps channel → [args tuple, result]; `IpcEvents` maps event → payload.
 
+import type * as WF from './comfy-workflows'
 import type {
   AppSettings,
   Asset,
@@ -937,11 +938,31 @@ export interface IpcInvoke {
   // editor
   // model library & civitai
   'models:local': [[refresh?: boolean], LocalModel[]]
-  /** Restore points (`@shared/backups`, `services/backups.ts`). */
   /** ComfyUI extensions (custom nodes) in the ComfyUI Stitch runs — read-only (`comfy/extensions.ts`). */
   'comfy:extensions': [[], { comfyDir?: string; items: import('./comfy-extensions').InstalledExtension[]; classesKnown: boolean }]
   /** Which extension provides each node class: installed, core, or a Comfy Registry pack. */
   'comfy:findExtensions': [[classes: string[]], import('./comfy-extensions').ExtensionMatch[]]
+  /** Comfy Registry packs by words; a pack in full (every node class it adds, dependencies). */
+  'comfy:searchExtensions': [[query: string, limit?: number], import('./comfy-extensions').ExtensionPack[]]
+  'comfy:extensionInfo': [[id: string], import('./comfy-extensions').ExtensionPackInfo]
+  /** Install a pack with ComfyUI Manager (this PC's ComfyUI), then restart Stitch's ComfyUIs: goes on in the background. */
+  'comfy:installExtension': [[id: string, connectorId?: ID], import('./comfy-extensions').ExtensionInstall]
+  'comfy:extensionInstalls': [[], import('./comfy-extensions').ExtensionInstall[]]
+  /** A running ComfyUI's node catalogue for agents: named classes in full, or a search (`comfy/canvas.ts`). */
+  'comfy:nodes': [[q: { connectorId?: ID; search?: string; category?: string; input?: string; output?: string; classes?: string[]; limit?: number; refresh?: boolean }], { connectorId: ID; total: number; nodes: WF.CompactNode[]; missing?: string[] }]
+  /** A workflow (API format) checked against a running ComfyUI (`checked: false` when none is up), with what it makes and drives. */
+  'comfy:validateWorkflow': [[graph: WF.ApiGraph, connectorId?: ID], { checked: boolean; connectorId?: ID; issues: WF.WorkflowIssue[]; missingClasses: string[]; analysis?: WF.WorkflowAnalysis }]
+  /** Save a workflow into Stitch (collection `comfyWorkflows`; it becomes the recipe `workflow:<id>`). */
+  'comfy:saveWorkflow': [[input: { id?: ID; name: string; description?: string; graph: WF.ApiGraph; ui?: unknown; connectorId?: ID }], { doc: WF.ComfyWorkflowDoc; issues: WF.WorkflowIssue[] }]
+  /** The ComfyUI page's canvas (PC only): read it, load a workflow, edit it in place, run it, the run's state. */
+  'comfy:canvasRead': [[connectorId: ID], WF.CanvasRead]
+  'comfy:canvasLoad': [[connectorId: ID, input: { graph?: WF.ApiGraph; ui?: unknown; name?: string }], { loaded: boolean }]
+  'comfy:canvasEdit': [[connectorId: ID, ops: WF.CanvasOp[]], { results: unknown[] }]
+  'comfy:canvasRun': [[connectorId: ID], { promptId: string; number?: number }]
+  'comfy:canvasRun:status': [[connectorId: ID, promptId: string], { status: 'queued' | 'done' | 'error' | 'unknown'; assetIds: ID[] }]
+  /** The page shows this ComfyUI's canvas (null = closed): main learns its runs to bring their files into the library. */
+  'comfy:canvasOpen': [[connectorId: ID | null], void]
+  /** Restore points (`@shared/backups`, `services/backups.ts`). */
   'backup:list': [[], import('./backups').RestorePoint[]]
   'backup:create': [[o?: { label?: string }], import('./backups').RestorePoint]
   /** Before an agent's first change in a turn: one point per turn (`created` false = nothing changed since the last one). */
@@ -1202,6 +1223,10 @@ export interface IpcEvents {
   /** A model started/finished loading on its server (LM Studio), or failed to. */
   'llm:loadState': LlmLoadState
   'comfy:status': ComfyStatus[]
+  /** A run made on the ComfyUI page finished: its files are in the library now. */
+  'comfy:canvasAdopted': { connectorId: ID; promptId: string; assetIds: ID[] }
+  /** An extension install moved on (queued → installing → restarting → done / failed). */
+  'comfy:extensionInstall': import('./comfy-extensions').ExtensionInstall
   'gen:job': GenJob
   'voice:engine': VoiceEngineStatus
   'voice:chat': import('./voice-chat').VoiceChatStatus

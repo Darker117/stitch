@@ -18,7 +18,7 @@ export const ROUTES = [
   '/stories/scenario/:id',
   '/stories/compose',
   '/characters',
-  '/characters/studio',
+  '/comfyui',
   '/characters/chub',
   '/characters/:id',
   '/generate/:kind',
@@ -152,7 +152,6 @@ export async function describePage(path: string, search = ''): Promise<PageInfo>
       break
     case 'characters':
       if (!b) return { page: 'Characters' }
-      if (b === 'studio') return { page: 'Character Studio (node workflows)' }
       if (b === 'chub') return { page: 'Chub.ai browser (characters)' }
       return itemPage('character', b)
     case 'generate':
@@ -177,6 +176,8 @@ export async function describePage(path: string, search = ''): Promise<PageInfo>
       return { page: q.get('stack') ? 'Assets (library) — one stack open' : 'Assets (library)' }
     case 'projects':
       return b ? itemPage('project', b) : { page: 'Projects' }
+    case 'comfyui':
+      return { page: 'ComfyUI (canvas, Workflow Builder, saved workflows)' }
     case 'models':
       return { page: `Models → ${MODELS_TABS[q.get('tab') ?? 'local'] ?? 'Installed models'}` }
     case 'skills':

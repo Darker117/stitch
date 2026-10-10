@@ -29,6 +29,12 @@ import { inExports, mayServe, notFound, phoneMayRead, receiveUpload, sendFile, s
 const BLOCKED = new Set<string>([
   // A folder on the PC.
   'backup:openFolder',
+  // The ComfyUI page's canvas lives in the PC's window.
+  'comfy:canvasRead',
+  'comfy:canvasLoad',
+  'comfy:canvasEdit',
+  'comfy:canvasRun',
+  'comfy:canvasOpen',
   'sys:backdrop',
   'app:busy',
   'agents:install',

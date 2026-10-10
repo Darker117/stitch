@@ -48,6 +48,10 @@ export const useGen = create<GenState>((set, get) => ({
     inited = true
     on('gen:job', (job) => set((s) => ({ jobs: { ...s.jobs, [job.id]: job } })))
     on('models:changed', () => void get().refreshRecipes())
+    // A ComfyUI workflow saved, changed or deleted (here or on another device): its recipe comes or goes.
+    on('db:changed', (c) => {
+      if (c.collection === 'comfyWorkflows') void get().refreshRecipes()
+    })
     on('comfy:status', (comfy) => {
       const sig = (list: ComfyStatus[]): string => list.map((c) => `${c.connectorId}:${c.online}`).join('|')
       const before = get().comfy

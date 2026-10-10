@@ -82,7 +82,7 @@ export const SKILL_AREAS: { id: SkillArea; label: string; hint: string }[] = [
   { id: 'chat', label: 'Chat', hint: 'The chat assistant can load its instructions and call its tools.' },
   { id: 'stories', label: 'Stories', hint: "Added to the story narrator's instructions." },
   { id: 'composer', label: 'Composer', hint: 'Guides the Scenario Composer while it writes scenarios.' },
-  { id: 'characters', label: 'Characters', hint: 'Guides character creation (Character Studio ideas).' },
+  { id: 'characters', label: 'Characters', hint: 'Guides character creation (characters made from an idea).' },
   { id: 'generate', label: 'Generate', hint: 'Prompt-writing guidance for image and video models, and ComfyUI workflows.' },
   { id: 'studio', label: 'Studio', hint: 'Timeline tools, offered to the chat assistant.' }
 ]

@@ -95,6 +95,7 @@ export const SCHEMA: Record<string, Field> = {
     remote: { t: 'array', opt: true }
   }),
   comfyAutoLaunch: { t: 'boolean', hint: 'Start Stitch-managed ComfyUI when Stitch opens.' },
+  comfyManager: { t: 'boolean', hint: 'ComfyUI Manager (custom nodes from ComfyUI’s own menu, extension installs) in the ComfyUIs Stitch starts; unset = as Stability Matrix launches it. Takes effect when ComfyUI restarts.' },
   llama: O('Stitch’s llama.cpp text engine (Settings → Text engine): model (GGUF file name), ctx (tokens), autoStart, autoLoad (load other GGUFs on request), idleUnload (minutes, 0 = never), strategy, gpuLayers, kvType, flashAttn, kvOffload, guardrail, flavor, autoUpdate… Apply on the next model load.', {
     model: { t: 'string', opt: true },
     ctx: N(512, 1048576),

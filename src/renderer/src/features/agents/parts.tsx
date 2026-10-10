@@ -22,7 +22,8 @@ import {
   Sparkles,
   SquareTerminal,
   Wand2,
-  Wrench
+  Wrench,
+  Workflow
 } from 'lucide-react'
 import { nanoid } from 'nanoid'
 import type { AgentDef, AppToolGroup, ChatAgent, Workspace } from '@shared/agents'
@@ -59,7 +60,8 @@ export const AGENT_ICONS: { name: string; icon: ReactNode }[] = [
   { name: 'Lightbulb', icon: <Lightbulb /> },
   { name: 'Compass', icon: <Compass /> },
   { name: 'Rocket', icon: <Rocket /> },
-  { name: 'Wrench', icon: <Wrench /> }
+  { name: 'Wrench', icon: <Wrench /> },
+  { name: 'Workflow', icon: <Workflow /> }
 ]
 
 const norm = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, '')

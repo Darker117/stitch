@@ -19,6 +19,8 @@ import { productionJobChanged, productionJobDone, releaseStuckShots } from './pr
 import { copyRef, dropCopy, dropUpload, keepInApp, sha1Of } from './outputs'
 import { withSoundtrack } from './soundtrack'
 import { translateRefTags, type RefCounts } from '@shared/ref-tags'
+import { workflowGraph } from '@shared/comfy-workflows'
+import { savedWorkflow, savedWorkflowRecipes } from './saved-workflows'
 
 export interface Instance {
   connector: ComfyConnector
@@ -276,8 +278,8 @@ export function listRecipes(): RecipeInfo[] {
       ...(where ? { runs: where.runs } : {})
     }
   })
-  // ComfyUI workflows shipped in skills (services/skills/workflows.ts).
-  return [...builtins, ...workflowRecipes()]
+  // ComfyUI workflows shipped in skills (services/skills/workflows.ts), and the ones saved from the ComfyUI page.
+  return [...builtins, ...workflowRecipes(), ...savedWorkflowRecipes(models)]
 }
 
 // ─── queue ───────────────────────────────────────────────────────────────────
@@ -459,11 +461,10 @@ function update(id: string, patch: Partial<GenJob>, persist = false): GenJob | u
 }
 
 export function submit(req: GenRequest): GenJob[] {
-  const known = req.recipeId.startsWith('skill:') || recipeById(req.recipeId)
-  if (!known) throw new Error(`Unknown recipe ${req.recipeId}`)
-  const kind = req.recipeId.startsWith('skill:')
-    ? (workflowForRecipe(req.recipeId)?.wf.kind ?? 'image')
-    : recipeById(req.recipeId)!.kind
+  const saved = savedWorkflow(req.recipeId)
+  const known = req.recipeId.startsWith('skill:') || saved || recipeById(req.recipeId)
+  if (!known) throw new Error(req.recipeId.startsWith('workflow:') ? 'That ComfyUI workflow was deleted — pick another model.' : `Unknown recipe ${req.recipeId}`)
+  const kind = req.recipeId.startsWith('skill:') ? (workflowForRecipe(req.recipeId)?.wf.kind ?? 'image') : saved ? saved.kind : recipeById(req.recipeId)!.kind
   const count = Math.max(1, Math.min(8, req.batch ?? 1))
   const created: GenJob[] = []
   // Batch count with fixed seeds: each run takes the next seed (and the next variation seed), like A1111.
@@ -697,6 +698,8 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
     }
     return graph
   }
+  const saved = savedWorkflow(job.recipeId)
+  if (saved) return savedGraph(job, inst, saved)
   const recipe = recipeById(job.recipeId)!
   const params: Record<string, unknown> = { ...job.params }
   // Image and music recipes: pick random seeds here and remember them, so a result can be reproduced ("reuse seed").
@@ -733,6 +736,31 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
   await refreshModels(inst)
   localizeFiles(recipe, params, inst.models)
   return recipe.build(params, inst.models).nodes
+}
+
+/** A saved ComfyUI workflow with the job's params written in: its pictures / sounds uploaded, tags in its model's words. */
+async function savedGraph(job: GenJob, inst: Instance, doc: NonNullable<ReturnType<typeof savedWorkflow>>): Promise<Record<string, { class_type: string; inputs: Record<string, unknown> }>> {
+  const params: Record<string, unknown> = { ...job.params }
+  const media = new Set(doc.bindings.filter((b) => ['image', 'images', 'audio', 'audios', 'video'].includes(b.type)).map((b) => b.key))
+  for (const key of media) {
+    const v = params[key]
+    if (Array.isArray(v)) {
+      const out: string[] = []
+      for (const x of v) {
+        const r = await resolveMedia(inst, x, job.id)
+        if (r) out.push(r)
+      }
+      params[key] = out
+    } else if (v) params[key] = await resolveMedia(inst, v, job.id)
+  }
+  if (typeof params.prompt === 'string' && params.prompt) {
+    const len = (v: unknown): number => (Array.isArray(v) ? v.filter(Boolean).length : v ? 1 : 0)
+    const counts: RefCounts = { images: len(params.images) + len(params.firstFrame) + len(params.lastFrame) + len(params.initImage), audios: len(params.audios), videos: params.refVideo ? 1 : 0, videoAudio: false }
+    params.prompt = translateRefTags(params.prompt, doc.refSyntax ?? 'none', counts).text
+  }
+  const { graph, seeds } = workflowGraph(doc, params)
+  if (Object.keys(seeds).length) update(job.id, { seeds }, true)
+  return graph
 }
 
 /** The local file of a media param (an asset id, or a path). */
@@ -962,7 +990,7 @@ async function finalize(job: GenJob, inst: Instance): Promise<void> {
       // A clip lip-synced to the vocals alone gets the whole song back as its sound (`params.soundtrack`).
       const data = kind === 'video' && job.params.soundtrack ? await withSoundtrack(bytes, extname(f.filename), job.params.soundtrack) : bytes
       const saved = await saveBytes(data, kind, extname(f.filename), {
-        name: job.label ?? recipe?.name ?? skill?.name ?? 'generation',
+        name: job.label ?? recipe?.name ?? skill?.name ?? savedWorkflow(job.recipeId)?.name ?? 'generation',
         source: 'generated', prompt, recipeId: job.recipeId, params: cleanParams,
         projectId: job.projectId, origin: job.origin, characterIds: job.characterIds
       })

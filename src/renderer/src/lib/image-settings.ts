@@ -118,7 +118,7 @@ export const IMAGE_USES: Record<ImageUse, { label: string; help: string; modes: 
   },
   portraits: {
     label: 'Character portraits',
-    help: 'A new character’s first picture from words — Character Studio’s Portrait and the agents’ portrait tool.',
+    help: 'A new character’s first picture from words — new characters, story characters and the agents’ portrait tool.',
     modes: PAINT_MODES,
     automatic: 'The best installed model for the look asked for.',
     omit: ['aspect']
@@ -168,7 +168,7 @@ export const IMAGE_USES: Record<ImageUse, { label: string; help: string; modes: 
   },
   edits: {
     label: 'Image edits',
-    help: 'The default image editor: changing a picture, repaints that keep characters on-model, Character Studio’s Edit and the agents’ edit tool.',
+    help: 'The default image editor: changing a picture, repaints that keep characters on-model and the agents’ edit tool.',
     modes: EDIT_MODES,
     automatic: 'Qwen Image Edit (Flux 2 Klein when it isn’t installed).',
     omit: ['aspect']

@@ -25,7 +25,8 @@ export const GROUP_TOPIC: Record<AppToolGroup, string> = {
   agents: 'agents',
   studio: 'studio',
   director: 'director',
-  system: 'gpus'
+  system: 'gpus',
+  workflows: 'comfyui'
 }
 
 /** Where each settings section is changed in the app (Settings tab id). */
@@ -39,6 +40,7 @@ const SETTING_TAB: Record<string, string> = {
   sound: 'sound',
   gpu: 'gpus',
   comfyAutoLaunch: 'gpus',
+  comfyManager: 'gpus',
   cluster: 'computers',
   llama: 'engine',
   agents: 'agents',
