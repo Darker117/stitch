@@ -48,8 +48,17 @@ function toB64(bytes: Uint8Array): string {
   return btoa(s)
 }
 
-function encode(v: unknown): string {
-  return JSON.stringify(v, (_k, x) => {
+/**
+ * JSON drops `undefined` object values (and makes array ones null): a patch like `{ ultraBudget: undefined }` reached
+ * the PC as `{}` and cleared nothing. With `keepUndefined` (a PC that says it restores them — `caps` in its `ready`)
+ * each one goes as `{ "$undef": 1 }` and the PC hands its handler a key holding undefined, as Electron's IPC does
+ * from its own window (`src/main/remote/codec.ts`). Older PCs get the old encoding.
+ */
+const UNDEF = '$undef'
+
+function encode(v: unknown, keepUndefined = false): string {
+  return JSON.stringify(v, (k, x) => {
+    if (x === undefined) return keepUndefined && k !== '' ? { [UNDEF]: 1 } : x
     if (x instanceof Uint8Array) return { [BYTES]: toB64(x) }
     if (x instanceof ArrayBuffer) return { [BYTES]: toB64(new Uint8Array(x)) }
     return x
@@ -112,6 +121,8 @@ class Link {
   /** Joined the PC's Wi-Fi by itself during this outage already (it asks at most once per outage). */
   private triedDirect = false
   private offNet: (() => void) | null = null
+  /** The PC restores undefined values in call arguments (said in its `ready`; each connection may be another PC build). */
+  private keepUndefined = false
 
   get ready(): boolean {
     return useLink.getState().state === 'ready'
@@ -207,6 +218,8 @@ class Link {
         endpoints?: string[]
         rendezvous?: Pairing['rendezvous']
         direct?: Pairing['direct']
+        /** What the PC's wire understands (`undefined`: it restores marked undefined values). */
+        caps?: string[]
       }
       try {
         msg = decode(String(ev.data)) as typeof msg
@@ -219,6 +232,7 @@ class Link {
           clearTimeout(openTimer)
           this.attempt = 0
           this.triedDirect = false
+          this.keepUndefined = Array.isArray(msg.caps) && msg.caps.includes('undefined')
           const cur = useLink.getState().pairing ?? p
           const next: Pairing = {
             ...cur,
@@ -495,7 +509,7 @@ class Link {
           SLOW.test(ch) ? 30 * 60_000 : 90_000
         )
         this.pending.set(id, { resolve, reject, timer })
-        ws.send(encode({ t: 'call', id, ch, a: wireArgs(args) }))
+        ws.send(encode({ t: 'call', id, ch, a: wireArgs(args) }, this.keepUndefined))
       }
       if (this.ready && this.ws) return send()
       if (useLink.getState().state === 'unpaired') return reject(new Error('This phone is not paired with a PC'))

@@ -112,7 +112,8 @@ function levelOf(v: unknown, also: string[] = []): { value?: ThinkingEffort | 's
   const s = v === null ? 'default' : str(v).trim().toLowerCase()
   if (s === 'default' || s === 'auto') return { unset: true }
   if (s === 'on') return { value: 'medium' }
-  if (isEffort(s)) return { value: s }
+  // Ultra (multi-agent workflows) is for chats, not stories.
+  if (isEffort(s) && s !== 'ultra') return { value: s }
   if (also.includes('story') && (s === 'story' || s === 'same' || s === 'narrator')) return { value: 'story' }
   return { error: `must be ${LEVELS}${also.length ? `, ${also.join(', ')}` : ''} or null for the default` }
 }

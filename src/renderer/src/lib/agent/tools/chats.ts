@@ -1,14 +1,19 @@
 // App tools: chats — the user's conversations: list them, start a new one (with an agent, in a project or a workspace
 // folder), rename, hand one to another agent, stop a reply that's running, delete (asks first), switch "Ask before
-// generating" on, set how the agent's actions are approved (raising it needs the user's yes) and switch skills on or off
-// for one chat. Switching "Ask before generating" off — and answering approval cards — stays with the user.
+// generating" on, set how the agent's actions are approved (raising it needs the user's yes), switch skills on or off
+// for one chat, and set how much its model thinks — up to Ultra / Ultracode (multi-agent workflows, `@shared/workflows`)
+// with its budget (turning Ultra on and raising the budget need the user's yes). Switching "Ask before generating"
+// off — and answering approval cards — stays with the user.
 import { nanoid } from 'nanoid'
 import { Gauge, MessagesSquare } from 'lucide-react'
 import { contextLine, formatTokens, sizeLabel, untilCompact, usedTokens } from '@shared/context'
-import { EFFORT_LEVELS, effectiveEffort, effortLabel, isEffort } from '@shared/llm-params'
+import { EFFORT_LEVELS, effectiveEffort, effortLabel, isEffort, type ThinkingEffort } from '@shared/llm-params'
 import { autoCompactAt, chatReplyRoom, chatTokens, contextLimit, contextLoads, effortOf, modelMaxContext, modelMaxOutput, replyLine, replyTokens, requestEffort, setChatTokens } from '../context'
 import { compactChat } from '../compact'
+import { useWorkflows } from '../workflows'
 import { APPROVAL_MODES, approvalModeOf, isApprovalMode } from '@shared/approvals'
+import { HARNESS_NAME } from '@shared/agents'
+import { budgetLabel, chatLedgerSpend, isUltra, ultraHelp, ultraKindOf, ultraLabel } from '@shared/workflows'
 import type { Chat } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { defaultLlm } from '@/lib/llm'
@@ -33,6 +38,25 @@ function findAgentId(ref: unknown): string | undefined {
 }
 
 const ask = (error: string): ReturnType<typeof ok> => ({ text: JSON.stringify({ ok: false, needsConfirmation: true, error }) })
+
+/**
+ * The Ultra budget from a tool argument: output tokens (500000, "500k", "1.5M") — null = no limit ("none"), undefined =
+ * not readable.
+ */
+function budgetOf(v: unknown): number | null | undefined {
+  const s = str(v).trim().toLowerCase()
+  if (/^(none|no limit|unlimited|off|null|default|auto)$/.test(s)) return null
+  const m = /^([\d.]+)\s*([km])?(?:\s*tokens?)?$/.exec(s.replace(/[,_](?=\d)/g, ''))
+  const n = m ? Math.round(Number(m[1]) * (m[2] === 'k' ? 1000 : m[2] === 'm' ? 1_000_000 : 1)) : NaN
+  return Number.isFinite(n) && n > 0 ? Math.min(50_000_000, Math.max(10_000, n)) : undefined
+}
+
+/** Where Ultra's workflows run for a chat's engine. */
+function ultraRuns(engine: ReturnType<typeof engineFor>): string {
+  if (engine === 'stitch') return 'Stitch’s workflow tool: helper agents on Stitch’s own loop, as many at once as memory allows'
+  if (engine === 'dsh') return 'DeepSeek Harness’s own workflow tool (its helpers can also edit files), asked for in every prompt — the Ultra budget doesn’t cap those runs'
+  return `Stitch’s workflow tool over MCP — ${HARNESS_NAME[engine]} makes file changes itself`
+}
 
 /** Raising an approval mode: the user says yes first (no mode lets an agent widen its own permissions). */
 function raise(mode: 'auto' | 'full', where: string): ReturnType<typeof ok> {
@@ -78,12 +102,13 @@ export const tools: AppTool[] = [
       name: 'chat',
       group: 'app',
       description:
-        'Do something with a chat: new (an empty chat, optionally with an agent, a project, a workspace folder and a first message the agent then answers), rename, set_agent (hand it to another agent), stop (stop a reply running in another chat), ask_first (switch “Ask before generating” on), approvals (how its agent’s actions are approved: ask = ask for approval, auto = approve routine actions and ask only for unsafe ones, full = full access — raising it needs the user’s clear yes), skill (switch a skill on / off for that chat only), effort (how much its model thinks: off / low / medium / high / max; "default" = the model’s recommended; a level the model doesn’t have runs at the nearest one it has — the answer says which), open, or delete (asks first). `chat` is an id or title ("this" = the current one).',
+        'Do something with a chat: new (an empty chat, optionally with an agent, a project, a workspace folder and a first message the agent then answers), rename, set_agent (hand it to another agent), stop (stop a reply running in another chat), ask_first (switch “Ask before generating” on), approvals (how its agent’s actions are approved: ask = ask for approval, auto = approve routine actions and ask only for unsafe ones, full = full access — raising it needs the user’s clear yes), skill (switch a skill on / off for that chat only), effort (how much its model thinks: off / low / medium / high / max; "default" = the model’s recommended; a level the model doesn’t have runs at the nearest one it has — the answer says which; a model or engine without thinking levels has just Standard (off or default: one agent answers as usual — also how Ultra goes off there) and ultra; ultra = the top of the slider, called Ultracode in code chats: Max thinking and the agent runs every substantive task as a multi-agent workflow — much more thorough, and it uses the user’s limits far faster, so switching it on needs the user’s clear yes; `budget` caps what all of the chat’s workflow runs may spend in output tokens — lowering it is free, raising it or "none" needs the user’s yes), open, or delete (asks first). `chat` is an id or title ("this" = the current one).',
       parameters: {
         type: 'object',
         properties: {
           action: { type: 'string', enum: ['new', 'rename', 'set_agent', 'stop', 'ask_first', 'approvals', 'skill', 'effort', 'open', 'delete'] },
-          level: { type: 'string', enum: [...EFFORT_LEVELS.map((l) => l.id), 'default'], description: 'effort: the thinking level.' },
+          level: { type: 'string', enum: [...EFFORT_LEVELS.map((l) => l.id), 'default'], description: 'effort: the thinking level (ultra = Ultra / Ultracode).' },
+          budget: { type: ['number', 'string'], description: 'effort: the Ultra budget — output tokens all of the chat’s workflow runs may spend (500000, "500k", "1M"), or "none" for no limit. Can be given without level.' },
           chat: { type: 'string', description: 'Chat id or title (not for new).' },
           title: { type: 'string', description: 'new / rename.' },
           agent: { type: 'string', description: 'new / set_agent: agent name or id.' },
@@ -94,7 +119,7 @@ export const tools: AppTool[] = [
           skill: { type: 'string', description: 'skill: the skill’s name or id.' },
           on: { type: 'boolean', description: 'skill: on (true) or off (false) in that chat.' },
           open: { type: 'boolean', description: 'new: show it to the user.' },
-          confirm: { type: 'boolean', description: 'delete, and approvals auto / full: only after the user said yes.' }
+          confirm: { type: 'boolean', description: 'delete, approvals auto / full, effort ultra and raising the Ultra budget: only after the user said yes.' }
         },
         required: ['action']
       }
@@ -184,23 +209,71 @@ export const tools: AppTool[] = [
           return ok({ chat: c.title, approvals: APPROVAL_MODES.find((m) => m.id === mode)?.label, was: APPROVAL_MODES.find((m) => m.id === was)?.label })
         }
         case 'effort': {
-          const level = str(args.level)
-          if (level !== 'default' && !isEffort(level)) return fail(`level is ${EFFORT_LEVELS.map((l) => l.id).join(', ')} or default.`)
+          const level = str(args.level).trim().toLowerCase()
+          const budgetGiven = args.budget !== undefined && args.budget !== null && str(args.budget).trim() !== ''
+          if (!level && !budgetGiven) return fail('effort needs level (and / or budget for Ultra).')
+          if (level && level !== 'default' && !isEffort(level)) return fail(`level is ${EFFORT_LEVELS.map((l) => l.id).join(', ')} or default.`)
+          const budget = budgetGiven ? budgetOf(args.budget) : undefined
+          if (budgetGiven && budget === undefined) return fail(`Couldn’t read budget "${str(args.budget)}" — give output tokens (500000, "500k", "1M") or "none".`)
           // A harness agent with a model of its own thinks at its harness's levels; else the chat's model.
           const agent = agentFor(c)
-          const own = engineFor(c) !== 'stitch' && !usesChatModel(agent)
+          const engine = engineFor(c)
+          const own = engine !== 'stitch' && !usesChatModel(agent)
           const sup = own ? harnessEffortOf(agent) : effortOf(c.llm ?? defaultLlm())
-          if (!sup.levels.length) return fail(own ? `${agent.name}’s engine offers no thinking levels for its model.` : 'This chat’s model doesn’t think — there’s no effort to set.')
-          const patch = { effort: level === 'default' ? undefined : level }
+          const ultra = isUltra(level as ThinkingEffort)
+          const kind = ultraKindOf(c, agent)
+          const name = ultraLabel(kind)
+          // Without thinking levels the slider has Standard and Ultra: off / default = Standard, which clears the choice
+          // (as the slider does) — that's also how Ultra goes off there. Ultra is workflows as well as thinking, so it
+          // works on a model that doesn't think too (no extra thinking then).
+          const standard = !sup.levels.length && (level === 'off' || level === 'default')
+          if (level && !ultra && !standard && !sup.levels.length)
+            return fail(`${own ? `${agent.name}’s engine offers no thinking levels for its model` : 'This chat’s model doesn’t think'} — its effort is Standard (level "off") or ${name} (level "ultra").`)
+          // More spending is the user's call: Ultra on, a higher budget or none at all — an explicit yes every time.
+          if (ultra && !isUltra(c.effort) && args.confirm !== true)
+            return ask(`${name} makes the agent run every substantive task as a multi-agent workflow with Max thinking — the most thorough, and it uses the user’s limits far faster. Ask the user in plain words; call again with confirm: true only after a clear yes.`)
+          const raises = budget !== undefined && c.ultraBudget !== undefined && (budget === null || budget > c.ultraBudget)
+          if (raises && args.confirm !== true)
+            return ask(`Raising this chat’s ${name} budget from ${budgetLabel(c.ultraBudget)} to ${budgetLabel(budget)} lets its workflow runs spend more of the user’s limits. Ask the user; call again with confirm: true only after a clear yes.`)
+          const patch: Partial<Chat> = {
+            ...(level ? { effort: level === 'default' || standard ? undefined : (level as ThinkingEffort) } : {}),
+            ...(budget !== undefined ? { ultraBudget: budget ?? undefined } : {})
+          }
           const { voicePatch } = await import('@/lib/voice-chat/conversation')
           if (!voicePatch(c.id, (x) => ({ ...x, ...patch }))) await db.patch('chats', c.id, patch)
+          const effort = level ? patch.effort : c.effort
+          const total = budget !== undefined ? budget : (c.ultraBudget ?? null)
+          // What the budget's ledger counts: the chat's runs in this window (going, or not on a card yet) and its cards' others.
+          const spend = { budget: budgetLabel(total), spent: chatLedgerSpend(c.id, c.messages, Object.values(useWorkflows.getState().runs)) }
+          // Only the budget: what it caps.
+          if (!level) return ok({ chat: c.title, ...spend, note: `Caps what all of this chat’s workflow runs spend in output tokens${isUltra(effort) ? '' : ` (it’s not on ${name} now — runs still count when the user asks for a workflow)`}.` })
+          const ultraOff = isUltra(c.effort) && !ultra ? { ultra: `${name} is off now — no more workflows unless the user asks for one` } : {}
+          if (standard) {
+            return ok({
+              chat: c.title,
+              effort: 'Standard',
+              note: `${own ? `${agent.name}’s engine offers no thinking levels for its model` : 'this model doesn’t think'}: one agent answers as usual`,
+              ...ultraOff
+            })
+          }
           // The level it really runs at (the one the effort pill shows).
-          const runs = effectiveEffort(sup, patch.effort) ?? sup.recommended
+          const runs = sup.levels.length ? (effectiveEffort(sup, effort) ?? sup.recommended) : undefined
+          if (ultra) {
+            return ok({
+              chat: c.title,
+              effort: name,
+              thinking: runs ? effortLabel(runs) : `none — this model doesn’t think, so ${name} means the workflows alone`,
+              means: ultraHelp(kind),
+              runs_on: ultraRuns(engine),
+              ...spend
+            })
+          }
           return ok({
             chat: c.title,
-            effort: effortLabel(runs),
+            effort: effortLabel(runs!),
             ...(level === 'default' ? { note: `the model’s recommended level (${effortLabel(sup.recommended)})` } : runs !== level ? { note: `this model doesn’t have ${level}; it runs at ${runs}` } : {}),
-            how: own ? 'the engine’s own thinking setting (the nearest value it has)' : sup.how === 'budget' ? 'Stitch caps the thinking at each level’s budget' : 'the model’s own thinking setting'
+            how: own ? 'the engine’s own thinking setting (the nearest value it has)' : sup.how === 'budget' ? 'Stitch caps the thinking at each level’s budget' : 'the model’s own thinking setting',
+            ...ultraOff
           })
         }
         case 'skill': {

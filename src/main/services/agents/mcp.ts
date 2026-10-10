@@ -9,11 +9,13 @@ import { app } from 'electron'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
-import type { AppToolCallRequest, AppToolGroup } from '@shared/agents'
+import type { AppToolCallRequest, AppToolGroup, HarnessId } from '@shared/agents'
 import { appMap } from '@shared/manual'
 import type { WebPage, WebSearchResult } from '@shared/ipc'
+import { isUltra } from '@shared/workflows'
 import { invokeHandler } from '../../ipc'
 import { getSettings } from '../../settings'
+import { db } from '../../store'
 import { appToolSpecs, callAppTool } from './relay'
 import { onBridgeRequest } from './model-bridge'
 
@@ -30,6 +32,8 @@ export interface McpSessionContext {
   ctx: AppToolCallRequest['ctx']
   /** Tool groups this session may use. */
   groups: 'all' | 'none' | AppToolGroup[]
+  /** The engine the session runs on (DeepSeek Harness has a `workflow` tool of its own, so it never gets Stitch's). */
+  harness?: HarnessId
 }
 
 let server: Server | null = null
@@ -74,6 +78,22 @@ export function updateMcpSession(key: string, patch: Partial<McpSessionContext['
 
 export function dropMcpSession(key: string): void {
   sessions.delete(key)
+  listedWorkflow.delete(key)
+}
+
+/** How a call that starts background work in Stitch meets the harness turn it belongs to (`runs.ts`). */
+export interface TurnHooks {
+  /** The chat's card for the call (the harness's own id for it, reported over ACP). */
+  cardFor(chatId: string, name: string, args: Record<string, unknown>): Promise<string | undefined>
+  /** The chat's turn was stopped: what it asks to start now isn't started. */
+  stopped(chatId: string): boolean
+  /** Work that started while its turn was being stopped (the stop went out before it existed) stops too. */
+  restop(chatId: string): void
+}
+let turnHooks: TurnHooks | undefined
+
+export function setTurnHooks(hooks: TurnHooks): void {
+  turnHooks = hooks
 }
 
 /** The loopback server's base URL and token (harness launch: the model bridge's provider). */
@@ -140,7 +160,8 @@ async function onRequest(req: IncomingMessage, res: ServerResponse): Promise<voi
     return onBridgeRequest(req, res, body)
   }
   const m = /^\/mcp\/([^/?#]+)/.exec(req.url ?? '')
-  const session = m ? sessions.get(decodeURIComponent(m[1])) : undefined
+  const key = m ? decodeURIComponent(m[1]) : ''
+  const session = m ? sessions.get(key) : undefined
   if (!m || !authorized(req)) return send(res, 401, { error: 'unauthorized' })
   if (!session) return send(res, 404, { error: 'unknown session' })
   if (req.method !== 'POST') debug(req.method, m[1])
@@ -154,7 +175,7 @@ async function onRequest(req: IncomingMessage, res: ServerResponse): Promise<voi
   }
   const batch = Array.isArray(msg) ? msg : [msg]
   debug(req.method, m[1], batch.map((b) => (b as RpcMessage).method ?? 'response').join(','))
-  const replies = (await Promise.all(batch.map((one) => answer(one as RpcMessage, session)))).filter((r): r is RpcReply => !!r)
+  const replies = (await Promise.all(batch.map((one) => answer(one as RpcMessage, session, key)))).filter((r): r is RpcReply => !!r)
   if (!replies.length) return send(res, 202)
   send(res, 200, Array.isArray(msg) ? replies : replies[0])
 }
@@ -169,7 +190,7 @@ interface RpcMessage {
 }
 type RpcReply = { jsonrpc: '2.0'; id: string | number | null; result?: unknown; error?: { code: number; message: string } }
 
-async function answer(msg: RpcMessage, session: McpSessionContext): Promise<RpcReply | null> {
+async function answer(msg: RpcMessage, session: McpSessionContext, key: string): Promise<RpcReply | null> {
   // Notifications and responses (no method / no id) need no answer.
   if (!msg || typeof msg.method !== 'string' || msg.id === undefined) return null
   const id = msg.id
@@ -189,6 +210,7 @@ async function answer(msg: RpcMessage, session: McpSessionContext): Promise<RpcR
     case 'tools/list': {
       const { direct, rest } = listed(session)
       const tools = [...direct, ...(rest.length ? dispatchTools(rest) : [])]
+      listedWorkflow.set(key, direct.some((s) => s.name === WORKFLOW))
       debug('tools/list →', tools.length, 'tools', rest.length ? `(${rest.length} through stitch_call)` : '', [...new Set(tools.map((t) => t.name).filter((n, i, all) => all.indexOf(n) !== i))].join(',') || '(no duplicates)')
       return ok({ tools: tools.map((s) => ({ name: s.name, description: s.description, inputSchema: s.parameters })) })
     }
@@ -204,7 +226,11 @@ async function answer(msg: RpcMessage, session: McpSessionContext): Promise<RpcR
         const inner = args.args && typeof args.args === 'object' ? (args.args as Record<string, unknown>) : {}
         args = helper ? helperCall({ ...inner, [HELPER_MARK]: {} }).args : inner
       }
-      if (!toolsFor(session).some((s) => s.name === name)) return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${name}${msg.params?.name === CALL ? ` — ${LOOKUP} lists them` : ''}` } }
+      if (!toolsFor(session, !!helper).some((s) => s.name === name)) {
+        // Listed while the chat was on Ultra, called after the user turned it off.
+        if (name === WORKFLOW && !helper && session.harness && session.harness !== 'dsh') return fail(id, 'Stitch’s workflow tool is for chats on Ultra / Ultracode (the effort slider’s top stop), and this chat isn’t on it any more — do the work yourself, or ask the user to turn Ultra on.')
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${name}${msg.params?.name === CALL ? ` — ${LOOKUP} lists them` : ''}` } }
+      }
       if (helper) debug('helper', helper.id, `(depth ${helper.depth}, parent ${helper.parent})`, '→', name)
       if (WEB_TOOLS.some((t) => t.name === name)) {
         try {
@@ -213,7 +239,22 @@ async function answer(msg: RpcMessage, session: McpSessionContext): Promise<RpcR
           return ok({ content: [{ type: 'text', text: JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }) }], isError: true })
         }
       }
-      const r = await callAppTool(name, args, helper ? { ...session.ctx, helper: helper.id } : session.ctx)
+      // Work a harness call starts in the background (a workflow run, a subagent batch) belongs to its turn: a turn
+      // that was stopped starts none — a call already on its way when Stop went out is refused, or, when it got in
+      // first, what it started is stopped right after (`restop`). A workflow run takes its card's id (the harness's
+      // own for the call), so the card follows the run.
+      const chatId = session.ctx.chatId
+      const starts = !!chatId && ((name === WORKFLOW && !helper && startsRun(args)) || name === 'spawn_subagents')
+      const stoppedNow = (): boolean => !!chatId && !!turnHooks?.stopped(chatId)
+      let callId: string | undefined
+      if (starts && stoppedNow()) return fail(id, STOPPED)
+      if (starts && name === WORKFLOW && chatId) {
+        callId = await turnHooks?.cardFor(chatId, name, args)
+        debug('workflow run', callId ? `→ card ${callId}` : '(no card matched)')
+        if (stoppedNow()) return fail(id, STOPPED)
+      }
+      const r = await callAppTool(name, args, helper ? { ...session.ctx, helper: helper.id } : { ...session.ctx, ...(callId ? { callId } : {}) })
+      if (starts && chatId && stoppedNow()) turnHooks?.restop(chatId)
       return ok({
         content: [{ type: 'text', text: helper ? forHelper(r.text) : r.text }, ...(r.images ?? []).map((img) => ({ type: 'image', data: img.data, mimeType: img.mimeType }))],
         isError: !!r.isError
@@ -257,20 +298,69 @@ function forHelper(text: string): string {
 
 type Spec = ReturnType<typeof appToolSpecs>[number]
 
-/** Every tool this session may call. */
-function toolsFor(session: McpSessionContext): Spec[] {
+/** Every tool this session may call (`helper` = for a harness's helper agent). */
+function toolsFor(session: McpSessionContext, helper = false): Spec[] {
   const g = session.groups
   const web = getSettings().web?.enabled === false ? [] : WEB_TOOLS
-  if (g === 'none') return web
-  return [...appToolSpecs().filter((s) => g === 'all' || g.includes(s.group)), ...web]
+  const all = appToolSpecs()
+  const apps = g === 'none' ? [] : all.filter((s) => s.name !== WORKFLOW && (g === 'all' || g.includes(s.group)))
+  return [...apps, ...(offersWorkflow(session, helper) ? all.filter((s) => s.name === WORKFLOW) : []), ...web]
+}
+
+// ─── workflows (Ultra / Ultracode) ───────────────────────────────────────────
+//
+// Stitch's `workflow` tool (`@shared/workflows`: a script that hands the work to many helper agents in phases) for the
+// harnesses without one of their own — Codex, Gemini CLI, Hermes — when the agent may use the agents tools (its groups
+// include them, or are all) or the chat is on Ultra / Ultracode (the user's own opt-in; an Ultra turn's note sends the
+// agent to it). Listed directly, and checked again on every call (a chat that left Ultra starts no more runs); its
+// helpers get no more tools than the agent has. A harness reads the list once per session, so a session that listed
+// it without `workflow` before the chat went Ultra is reopened (`mcpMissesWorkflow`, `runs.ts openSession`). Its run
+// gets the card's id (`TurnHooks.cardFor`), so the chat's card follows the run. DeepSeek Harness has its own
+// `workflow` (the same contract, and its helpers can edit files): two tools of that name would confuse it, so its
+// sessions never get Stitch's — and no harness helper agent may start a run.
+
+const WORKFLOW = 'workflow'
+const STOPPED = 'The user stopped this turn, so nothing new was started.'
+
+/** Whether each session's last tool listing had `workflow`. */
+const listedWorkflow = new Map<string, boolean>()
+
+function offersWorkflow(session: McpSessionContext, helper: boolean): boolean {
+  if (helper || session.ctx.source !== 'harness' || !session.harness || session.harness === 'dsh') return false
+  const g = session.groups
+  if (g === 'all' || (g !== 'none' && g.includes('agents'))) return true
+  return !!session.ctx.chatId && isUltra(db('chats').get(session.ctx.chatId)?.effort)
+}
+
+/** The session listed Stitch's tools without `workflow`, which it would get now (its chat went Ultra since). */
+export function mcpMissesWorkflow(key: string): boolean {
+  const s = sessions.get(key)
+  return !!s && listedWorkflow.get(key) === false && offersWorkflow(s, false)
+}
+
+/** The session is reopened to list the tools again: what it listed before no longer counts. */
+export function mcpRelisting(key: string): void {
+  listedWorkflow.delete(key)
+}
+
+/** A tool's own failure (the model reads it, unlike a JSON-RPC error). */
+function fail(id: RpcReply['id'], error: string): RpcReply {
+  return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify({ ok: false, error }) }], isError: true } }
+}
+
+/** A `workflow` call that starts a run (action "run", the default when a script or meta is given). */
+function startsRun(args: Record<string, unknown>): boolean {
+  const action = typeof args.action === 'string' ? args.action.trim() : ''
+  return action ? action === 'run' : args.script !== undefined || args.meta !== undefined
 }
 
 // ─── the tool budget ─────────────────────────────────────────────────────────
 //
 // A harness sends its own tools with Stitch's on every request (DeepSeek Harness: ~23), and the OpenAI and DeepSeek APIs
 // take at most 128 tools a request — all of Stitch's (~124) would get every request to those providers refused. So a
-// session lists at most `DIRECT_MAX` directly — the core tools, then whole groups in `GROUP_ORDER` — and reaches the rest
-// through `stitch_tools` (look them up: names, what they do, parameters) and `stitch_call` (run one by name).
+// session lists at most `DIRECT_MAX` directly — the core tools (and `workflow` where offered), then whole groups in
+// `GROUP_ORDER` — and reaches the rest through `stitch_tools` (look them up: names, what they do, parameters) and
+// `stitch_call` (run one by name).
 
 const DIRECT_MAX = 96
 const GROUP_ORDER: AppToolGroup[] = ['app', 'jobs', 'images', 'video', 'director', 'library', 'settings', 'voices', 'characters', 'agents', 'system', 'workflows', 'studio', 'music', 'stories']
@@ -281,7 +371,7 @@ const CALL = 'stitch_call'
 function listed(session: McpSessionContext): { direct: Spec[]; rest: Spec[] } {
   const all = toolsFor(session)
   if (all.length <= DIRECT_MAX) return { direct: all, rest: [] }
-  const take = new Set<Spec>(all.filter((s) => s.core || WEB_TOOLS.includes(s)))
+  const take = new Set<Spec>(all.filter((s) => s.core || s.name === WORKFLOW || WEB_TOOLS.includes(s)))
   const order = [...GROUP_ORDER, ...new Set(all.map((s) => s.group).filter((g) => !GROUP_ORDER.includes(g)))]
   for (const g of order) {
     const more = all.filter((s) => s.group === g && !take.has(s))

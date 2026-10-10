@@ -1235,6 +1235,8 @@ export interface IpcEvents {
   'agents:status': import('./agents').AgentsStatus
   /** Live progress of harness turns (text/thinking as it streams, plans, permission prompts, the end). */
   'agents:live': import('./agents').AgentLiveEvent
+  /** A harness turn was stopped (anywhere): the PC window stops the workflow runs / subagent batches it started since `since`. */
+  'agents:turnCancelled': { chatId: ID; since: number }
   /** A linked PC's voice engine changed (install progress, servers, weights) or a copy to it moved. */
   'voice:node': { nodeId: string; status: import('./voice-node').NodeVoiceStatus | null; copy?: import('./voice-node').VoiceRemoteState['copy'] }
   'editor:export': ExportProgress

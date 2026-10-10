@@ -1208,6 +1208,8 @@ export interface ChatToolCall {
   harness?: import('./agents').HarnessToolInfo
   /** `spawn_subagents`: each subagent as it ended, with its (trimmed) conversation. */
   subagents?: import('./subagents').SubagentRun[]
+  /** `workflow` run: the run as it ended (phases, every agent with its trimmed conversation, logs, spend). */
+  workflow?: import('./workflows').WorkflowRunView
 }
 
 export interface ChatMessage {
@@ -1228,6 +1230,8 @@ export interface ChatMessage {
   note?: true
   /** A background batch's subagents (on its note), with their conversations. */
   subagents?: import('./subagents').SubagentRun[]
+  /** A background workflow run (on its note), as it ended. */
+  workflow?: import('./workflows').WorkflowRunView
   /** An agent's plan as it stood when this reply was written. */
   plan?: import('./agents').AgentPlanEntry[]
   /** Tool results: pictures it returned for vision models (screen, asset frames), as file paths. */
@@ -1287,6 +1291,8 @@ export interface Chat {
   skills?: Record<ID, boolean>
   /** How much the model thinks (the composer's effort pill); unset = the model's recommended level (voice: off where it can). */
   effort?: import('./llm-params').ThinkingEffort
+  /** Ultra / Ultracode: the most output tokens this chat's workflow runs may spend in all (unset = no limit). */
+  ultraBudget?: number
   /** Context use at the last request (the composer's ring). */
   usage?: ChatUsage
 }

@@ -12,7 +12,16 @@ import { appWindow } from '../../app-window'
 import { handle } from '../../ipc'
 
 const RELAY_WAIT = 50_000
+/**
+ * Calls that are a bounded wait themselves (up to 50 s: wait_for_jobs, a workflow's / subagent batch's `wait`) get
+ * the rest of the harness's minute, so they answer with their own status instead of the relay's "still running".
+ */
+const WAIT_CALL_RELAY = 57_000
 const SHOTS_KEPT = 20
+
+function relayWait(name: string, args: Record<string, unknown>): number {
+  return name === 'wait_for_jobs' || (args.action === 'wait' && (name === 'workflow' || name === 'manage_subagents')) ? WAIT_CALL_RELAY : RELAY_WAIT
+}
 
 let specs: AppToolSpec[] = []
 const pending = new Map<string, { resolve: (r: AppToolResult) => void; jobIds: ID[]; name: string; ctx: AppToolCallRequest['ctx'] }>()
@@ -40,7 +49,7 @@ export function appToolSpecs(): AppToolSpec[] {
 }
 
 /** Run an app tool in the desktop window. */
-export function callAppTool(name: string, args: Record<string, unknown>, ctx: AppToolCallRequest['ctx'], wait = RELAY_WAIT): Promise<AppToolResult> {
+export function callAppTool(name: string, args: Record<string, unknown>, ctx: AppToolCallRequest['ctx'], wait = relayWait(name, args)): Promise<AppToolResult> {
   const win = appWindow()
   if (!win) return Promise.resolve({ text: JSON.stringify({ ok: false, error: 'Stitch’s window is closed, so app tools can’t run right now.' }), isError: true })
   if (!specs.some((s) => s.name === name)) return Promise.resolve({ text: JSON.stringify({ ok: false, error: `There is no Stitch tool called ${name}.` }), isError: true })

@@ -4,7 +4,7 @@ import { memo, useEffect, useRef, useState } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { AnimatePresence, motion } from 'motion/react'
-import { AlertTriangle, AudioLines, BookOpen, Brain, Check, ChevronDown, Clapperboard, FileText, GitFork, Globe, ImageIcon, ListChecks, Mic2, Minimize2, PenLine, Puzzle, ScanFace, Users, Wrench, X } from 'lucide-react'
+import { AlertTriangle, AudioLines, BookOpen, Brain, Check, ChevronDown, Clapperboard, FileText, GitFork, Globe, ImageIcon, ListChecks, Mic2, Minimize2, PenLine, Puzzle, ScanFace, Users, Workflow, Wrench, X } from 'lucide-react'
 import { useNavigate } from 'react-router'
 import type { ChatMessage, ChatToolCall, ID } from '@shared/types'
 import { invoke } from '@/lib/api'
@@ -25,6 +25,7 @@ import type { AgentPlanEntry } from '@shared/agents'
 import { useAgents, withLive } from '@/stores/agents'
 import { AgentIntro, HarnessToolCard, PermissionCard, PlanCard, RunEnd } from '@/features/agents/chat'
 import { SubagentsPanel, SubagentsRows } from './SubagentsCard'
+import { isWorkflowRun, workflowCallMeta, WorkflowCallCard, WorkflowNoteCard } from './WorkflowCard'
 import { QuestionCard } from './QuestionCard'
 import { CutOffNote } from './CutOffNote'
 import { formatTokens } from '@shared/context'
@@ -64,6 +65,8 @@ const PAST: Record<string, string> = { Generating: 'Generated', Editing: 'Edited
 /** How a tool call names itself: its label (past tense once done), icon and the one argument that says what it's about. */
 function toolMeta(call: ChatToolCall): { label: string; icon: React.ReactNode; detail: string } {
   if (call.harness) return { label: call.harness.title || call.name, icon: <Wrench />, detail: '' }
+  // Workflow calls: what they do to which run ("Ran workflow · fox-research", "Waited for workflow · …").
+  if (call.name === 'workflow') return { ...workflowCallMeta(call), icon: <Workflow /> }
   // App tools name themselves (`lib/agent` ui); skill calls (load_skill, a skill's tools) come from `lib/skills-tools.ts`.
   const app = appTool(call.name)?.ui
   const skill = TOOL_META[call.name] || app ? null : skillCallMeta(call.name, call.args)
@@ -227,16 +230,14 @@ function CompactionCard({ m }: { m: ChatMessage }): React.JSX.Element {
 }
 
 /** A note from Stitch itself (subagents finished…): its first line, the rest (or the subagents' rows) behind a toggle. */
-function NoteCard({ text, subagents }: { text: string; subagents?: ChatMessage['subagents'] }): React.JSX.Element {
+function NoteCard({ text, subagents, icon = <GitFork /> }: { text: string; subagents?: ChatMessage['subagents']; icon?: React.ReactNode }): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const [head, ...rest] = text.split('\n')
   const body = rest.join('\n').trim()
   return (
     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, ease }} className="glass hairline mx-auto w-full max-w-[640px] overflow-hidden rounded-2xl">
       <button type="button" disabled={!body} onClick={() => setOpen((o) => !o)} className="flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left max-md:px-3">
-        <span className="clay glow-accent grid size-7 shrink-0 place-items-center rounded-lg [&>svg]:size-3.5">
-          <GitFork />
-        </span>
+        <span className="clay glow-accent grid size-7 shrink-0 place-items-center rounded-lg [&>svg]:size-3.5">{icon}</span>
         <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">{head}</span>
         {body && <ChevronDown className={cn('size-3.5 shrink-0 text-fg-3 transition-transform duration-300', open && 'rotate-180')} />}
       </button>
@@ -316,10 +317,10 @@ const Markdown = memo(function Markdown({ text }: { text: string }) {
 /** A step of an assistant turn, in order: its thinking, what it said between tool calls, each call. */
 type Step = { kind: 'thought'; id: string; text: string; ms?: number; live: boolean } | { kind: 'say'; id: string; text: string } | { kind: 'call'; call: ChatToolCall }
 
-/** Calls whose card stays in view under the actions: renders, approvals, questions, subagents, things they made. */
+/** Calls whose card stays in view under the actions: renders, approvals, questions, subagents, workflow runs, things they made. */
 function showsCard(call: ChatToolCall, pending: boolean): boolean {
   if (call.harness) return false
-  if (pending || call.name === 'ask_user' || call.name === 'spawn_subagents') return true
+  if (pending || call.name === 'ask_user' || call.name === 'spawn_subagents' || isWorkflowRun(call)) return true
   if (call.jobIds?.length) return true
   if (call.status === 'done' && call.name === 'speak') return true
   if (call.status === 'done' && (call.name === 'create_character' || call.name === 'create_story')) return true
@@ -555,7 +556,16 @@ export function Messages({
       {chatId && !visible.length && <AgentIntro chatId={chatId} />}
       <AnimatePresence initial={false}>
         {blocks.map((b, bi) => {
-          if (b.kind === 'note') return <NoteCard key={b.m.id} text={b.m.content} subagents={b.m.subagents} />
+          if (b.kind === 'note')
+            return b.m.workflow ? (
+              // A background workflow run's note: its line, then the run's card.
+              <div key={b.m.id} className="mx-auto flex w-full max-w-[640px] flex-col gap-2">
+                <NoteCard text={b.m.content} icon={<Workflow />} />
+                <WorkflowNoteCard run={b.m.workflow} />
+              </div>
+            ) : (
+              <NoteCard key={b.m.id} text={b.m.content} subagents={b.m.subagents} />
+            )
           if (b.kind === 'compaction') return <CompactionCard key={b.m.id} m={b.m} />
           if (b.kind === 'user') {
             const m = b.m
@@ -578,13 +588,18 @@ export function Messages({
           const end = ms[ms.length - 1]
           const steps: Step[] = []
           const cards: ChatToolCall[] = []
+          /** When each card's call was written (a workflow card's live run started after it). */
+          const writtenAt = new Map<string, number>()
           for (const m of ms) {
             if (m.reasoning) steps.push({ kind: 'thought', id: m.id, text: m.reasoning, ms: m.thinkingMs, live: live && m.id === last?.id && !m.content && !m.toolCalls?.length })
             // What it said along the way (a reply that went on to call tools); the last reply is the answer.
             if (m.content && (m.toolCalls?.length || m !== end)) steps.push({ kind: 'say', id: m.id, text: m.content })
             for (const t of m.toolCalls ?? []) {
               steps.push({ kind: 'call', call: t })
-              if (showsCard(t, approvalFor === t.id)) cards.push(t)
+              if (showsCard(t, approvalFor === t.id)) {
+                cards.push(t)
+                writtenAt.set(t.id, m.createdAt)
+              }
             }
           }
           const answer = end.content && !end.toolCalls?.length ? end.content : ''
@@ -602,6 +617,9 @@ export function Messages({
                   t.name === 'ask_user' && t.status === 'done' ? (
                     // The answer is the user's next message.
                     <QuestionCard key={t.id} call={t} chatId={chatId} answer={nextUser?.kind === 'user' ? nextUser.m.content : undefined} />
+                  ) : isWorkflowRun(t) && approvalFor !== t.id ? (
+                    // The run by its phases and threads, live while it runs; folded to a line once the turn is over.
+                    <WorkflowCallCard key={t.id} call={t} chatId={chatId} turn={live} since={writtenAt.get(t.id)} />
                   ) : (
                     <ToolCard key={t.id} call={t} pending={approvalFor === t.id} onApprove={onApprove} onOpen={setLightbox} chatId={chatId} />
                   )

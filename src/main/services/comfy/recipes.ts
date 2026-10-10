@@ -101,6 +101,18 @@ const NOT_AUDIO_CKPT = /^(?!.*(stable_audio|yue|ace_?step|audio)).+$/i
 const KREA2_FILE = /krea[-_ ]?2|(^|[^a-z0-9])k2([^a-z0-9]|$)/i
 /** Flux 2 Klein 4B files (the encoder Stitch loads is the 4B's; a 9B never loads with it). */
 const KLEIN4B_FILE = /^(?!.*9b).*klein/i
+/**
+ * Qwen Image 2.1 diffusion models by name, wherever they came from: Comfy-Org's qwen_image_2.1_…, Qwen-Image-2.1-…
+ * repackages, qwenImage21… on Civitai — not Qwen-Image 2512 / Edit 2511 (1.x).
+ */
+const QWEN21_FILE = /qwen[-_ ]?image[-_ ]?2[._]?1(?![0-9])/i
+/** …the base model's builds, which the recipes prefer when both are there. */
+const QWEN21_BASE_FILE = /^(?!.*turbo).*qwen[-_ ]?image[-_ ]?2[._]?1(?![0-9])/i
+/** Qwen Image 2.1 Turbo (distilled to 8 steps at CFG 1) — any of its builds (int8, bf16, fp8…). */
+export function isQwenTurbo(file: string): boolean {
+  return QWEN21_FILE.test(file) && /turbo/i.test(file)
+}
+const QWEN_TURBO_STEPS = 8
 
 const ASPECT_OPTIONS = ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '21:9'].map((v) => ({ value: v, label: v }))
 
@@ -721,6 +733,18 @@ const krea2: RecipeDef = {
   }
 }
 
+/**
+ * The Qwen Image 2.1 file a job runs: the one chosen, else the base model, else any other Qwen Image 2.1 build (a Turbo
+ * one when that's all there is). A Turbo file runs at its 8 steps while Sampling steps is left at the default.
+ */
+function qwenModel(m: Models, p: Params, raw: Params): string {
+  const name = pick(m, 'diffusion_models', p.model, [QWEN21_BASE_FILE, QWEN21_FILE], 'qwen_image_2.1_int8_convrot.safetensors')
+  if (isQwenTurbo(name) && (raw.steps === undefined || num(raw.steps, QWEN.steps) === QWEN.steps)) p.steps = QWEN_TURBO_STEPS
+  return name
+}
+
+const QWEN_MODEL_HELP = 'Qwen Image 2.1, or Qwen Image 2.1 Turbo (runs in 8 steps while Sampling steps stays at its default).'
+
 /** Qwen Image 2.1's encoder takes the prompt, the negative and any references in one node. */
 function qwenEncoder(g: Graph, clip: string, vae: Link, images: string[]): (pos: string, neg: string) => Cond {
   const loaded = images.slice(0, 10).map((name) => out(g.add('LoadImage', { image: name })))
@@ -749,7 +773,7 @@ const qwenT2i: RecipeDef = {
     ...negativeParam(QWEN),
     P.aspect('1:1'),
     P.quality(1, IMAGE_QUALITY),
-    P.model('diffusion_models'),
+    P.model('diffusion_models', 'Model', QWEN_MODEL_HELP),
     P.loras(),
     ...samplingParams(QWEN),
     ...sizeParams(QWEN),
@@ -757,14 +781,14 @@ const qwenT2i: RecipeDef = {
     ...img2imgParams()
   ],
   requires: [
-    { folder: 'diffusion_models', label: 'Qwen Image 2.1', match: /qwen_image_2\.1/i },
+    { folder: 'diffusion_models', label: 'Qwen Image 2.1 (or 2.1 Turbo)', match: QWEN21_FILE },
     { folder: 'text_encoders', label: 'Qwen3-VL 8B encoder', name: 'qwen3vl_8b_int8_convrot.safetensors' },
     { folder: 'vae', label: 'Qwen Image 2.1 VAE', name: 'qwen_image_2.1_vae_bf16.safetensors' }
   ],
   build(raw, m) {
     const p = withDefaults(qwenT2i.params, raw)
     const g = new Graph()
-    const unet = g.add('UNETLoader', { unet_name: pick(m, 'diffusion_models', p.model, [/qwen_image_2\.1/i], 'qwen_image_2.1_int8_convrot.safetensors'), weight_dtype: 'default' })
+    const unet = g.add('UNETLoader', { unet_name: qwenModel(m, p, raw), weight_dtype: 'default' })
     const clip = g.add('CLIPLoader', { clip_name: 'qwen3vl_8b_int8_convrot.safetensors', type: 'qwen_image', device: 'default' })
     const vae = out(g.add('VAELoader', { vae_name: 'qwen_image_2.1_vae_bf16.safetensors' }))
     const encode = qwenEncoder(g, clip, vae, [])
@@ -790,7 +814,7 @@ const qwenEdit: RecipeDef = {
     { key: 'sizeFrom', label: 'Output size', type: 'select', default: 'aspect', options: [{ value: 'aspect', label: 'Use aspect ratio' }, { value: 'reference', label: 'Match first reference' }] },
     { ...P.aspect('3:4'), showIf: { key: 'sizeFrom', is: ['aspect'] } },
     { ...P.quality(1, IMAGE_QUALITY), showIf: { key: 'sizeFrom', is: ['aspect'] } },
-    P.model('diffusion_models'),
+    P.model('diffusion_models', 'Model', QWEN_MODEL_HELP),
     P.loras(),
     ...samplingParams(QWEN),
     ...sizeParams(QWEN, 'Leave on Auto to follow the aspect ratio and quality.', { key: 'sizeFrom', is: ['aspect'] }),
@@ -800,7 +824,7 @@ const qwenEdit: RecipeDef = {
   build(raw, m) {
     const p = withDefaults(qwenEdit.params, raw)
     const g = new Graph()
-    const unet = g.add('UNETLoader', { unet_name: pick(m, 'diffusion_models', p.model, [/qwen_image_2\.1/i], 'qwen_image_2.1_int8_convrot.safetensors'), weight_dtype: 'default' })
+    const unet = g.add('UNETLoader', { unet_name: qwenModel(m, p, raw), weight_dtype: 'default' })
     const cached = g.add('QwenImage21Cache', { model: withLora(g, out(unet), p), device: 'auto', dtype: 'default' })
     const clip = g.add('CLIPLoader', { clip_name: 'qwen3vl_8b_int8_convrot.safetensors', type: 'qwen_image', device: 'default' })
     const vae = out(g.add('VAELoader', { vae_name: 'qwen_image_2.1_vae_bf16.safetensors' }))

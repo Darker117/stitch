@@ -6,6 +6,11 @@
 // The only way out is the `stitch` object: each call is a message to the host (`skills-sandbox.ts`), which
 // checks the skill's approved permissions before doing anything and answers with the result.
 //
+// Workflow runs (`lib/agent/workflows.ts`, the run's context carries `workflow`) use the same worker with another
+// surface: no `stitch`, and the object handed to `run` has only the workflow's host calls (agent / phase / log /
+// budget), which the prelude of `@shared/workflow-script` wraps into the script's hooks. Errors point at the script's
+// own lines. A script's own `import (` is marked instead of stubbed (`rewrite`): it can't run, and its prompts keep it.
+//
 // This file must not import runtime code: type imports only.
 
 type Scope = Record<string, unknown> & {
@@ -64,21 +69,38 @@ function skipTrivia(src: string, i: number): number {
   return i
 }
 
-/** Rewrite every `import (` call to a stub that throws (blunt on purpose: strings and comments too). */
-function guard(src: string): string {
+/**
+ * A zero-width space: neither whitespace nor part of a name in JavaScript, so `import\u200B(` is a SyntaxError in code —
+ * while in a string or a comment it reads exactly the same.
+ */
+const MARK = '\u200B'
+
+/**
+ * Rewrite every `import (` call to a stub that throws (blunt on purpose: strings and comments too). `mark` (workflow
+ * scripts, which are mostly prompt text): put a zero-width space after the `import` instead — code that calls import()
+ * can't even be parsed, and a prompt that mentions one reaches its agent readable. Returns how many it changed.
+ */
+function rewrite(src: string, mark: boolean): { code: string; n: number } {
   let out = ''
   let from = 0
+  let n = 0
   let at = apply(indexOf, src, ['import', 0]) as number
   while (at >= 0) {
     const before = src[at - 1]
     const member = before === '.' && src[at - 2] !== '.'
     if (!isIdentChar(before) && !member && !isIdentChar(src[at + 6]) && src[skipTrivia(src, at + 6)] === '(') {
-      out += (apply(slice, src, [from, at]) as string) + STUB
+      out += mark ? (apply(slice, src, [from, at + 6]) as string) + MARK : (apply(slice, src, [from, at]) as string) + STUB
       from = at + 6
+      n++
     }
     at = apply(indexOf, src, ['import', at + 6]) as number
   }
-  return from === 0 ? src : out + (apply(slice, src, [from]) as string)
+  return { code: from === 0 ? src : out + (apply(slice, src, [from]) as string), n }
+}
+
+/** Rewrite every `import (` call to a stub that throws (blunt on purpose: strings and comments too). */
+function guard(src: string): string {
+  return rewrite(src, false).code
 }
 
 // ─── Harden the global ───────────────────────────────────────────────────────
@@ -242,12 +264,56 @@ function api(context: Record<string, unknown>): Record<string, unknown> {
   })
 }
 
+/** What a workflow run's context says about its code (the prelude's lines, the body's, the budget). */
+interface WorkflowContext {
+  total: number | null
+  maxAgents: number
+  lineOffset: number
+  bodyLines: number
+}
+
+function workflowContext(context: Record<string, unknown>): WorkflowContext | undefined {
+  const w = context.workflow as Partial<WorkflowContext> | undefined
+  if (!w || typeof w !== 'object') return undefined
+  return {
+    total: typeof w.total === 'number' ? w.total : null,
+    maxAgents: typeof w.maxAgents === 'number' ? w.maxAgents : 200,
+    lineOffset: typeof w.lineOffset === 'number' ? w.lineOffset : 0,
+    bodyLines: typeof w.bodyLines === 'number' ? w.bodyLines : Infinity
+  }
+}
+
+/** A workflow run's host calls (the prelude turns them into agent() / phase() / log() / budget). */
+function workflowApi(w: WorkflowContext): Record<string, unknown> {
+  return freeze({
+    context: freeze({ total: w.total, maxAgents: w.maxAgents }),
+    agent: (prompt: unknown, opts: unknown) => call('workflow.agent', prompt, opts ?? {}),
+    phase: (title: unknown) => call('workflow.phase', title),
+    log: (text: unknown) => call('workflow.log', text),
+    budget: () => call('workflow.budget')
+  })
+}
+
 // ─── Run ─────────────────────────────────────────────────────────────────────
 
-function errorLine(err: unknown): number | undefined {
+/** The failing line: the first frame in the code (workflows: the first in the script's body, as a script line). */
+function errorLine(err: unknown, wf?: WorkflowContext): number | undefined {
   const stack = err instanceof Error ? String(err.stack ?? '') : ''
-  const m = /stitch-skill\.js:(\d+):\d+/.exec(stack)
-  return m ? Number(m[1]) : undefined
+  const frames = /stitch-skill\.js:(\d+):\d+/g
+  for (let m = frames.exec(stack); m; m = frames.exec(stack)) {
+    const n = Number(m[1])
+    if (!wf) return n
+    const l = n - wf.lineOffset
+    if (l >= 1 && l <= wf.bodyLines) return l
+  }
+  return undefined
+}
+
+/** An error as the model reads it: workflows name the kind (TypeError…) except for plain errors and misused hooks. */
+function errorText(err: unknown, wf?: WorkflowContext): string {
+  if (!(err instanceof Error)) return `Uncaught ${show(err)}`
+  if (!wf || err.name === 'Error' || err.name === 'WorkflowMisuse') return err.message
+  return `${err.name}: ${err.message}`
 }
 
 async function execute(req: { code: string; args: unknown; context: Record<string, unknown> }): Promise<void> {
@@ -256,22 +322,28 @@ async function execute(req: { code: string; args: unknown; context: Record<strin
   g.console = freeze({ log, info: logger('info'), debug: log, warn: logger('warn'), error: logger('error'), trace: log, dir: log, table: log })
   g.module = { exports: {} }
   g.exports = (g.module as { exports: unknown }).exports
-  const stitch = api(req.context)
-  defineProperty(g, 'stitch', { value: stitch, writable: false, configurable: false })
-  const code = `${guard(req.code)}\n;typeof run === 'function' ? run : typeof module.exports === 'function' ? module.exports : typeof module.exports.run === 'function' ? module.exports.run : undefined\n//# sourceURL=stitch-skill.js`
+  const wf = workflowContext(req.context)
+  const host = wf ? workflowApi(wf) : api(req.context)
+  if (!wf) defineProperty(g, 'stitch', { value: host, writable: false, configurable: false })
+  // A workflow's prompts may well mention import(): marked, not stubbed, so they reach its agents as written.
+  const guarded = wf ? rewrite(req.code, true) : { code: guard(req.code), n: 0 }
+  const code = `${guarded.code}\n;typeof run === 'function' ? run : typeof module.exports === 'function' ? module.exports : typeof module.exports.run === 'function' ? module.exports.run : undefined\n//# sourceURL=stitch-skill.js`
   let fn: unknown
   try {
     fn = nativeEval(code)
   } catch (err) {
-    send({ type: 'done', ok: false, error: err instanceof Error ? `${err.name}: ${err.message}` : `Uncaught ${show(err)}`, line: err instanceof SyntaxError ? undefined : errorLine(err) })
+    const syntax = err instanceof SyntaxError
+    const error = err instanceof Error ? `${err.name}: ${err.message}` : `Uncaught ${show(err)}`
+    const hint = `the script must be plain JavaScript (no TypeScript types, no import / export besides meta${guarded.n ? ', no import()' : ''}; await only inside async functions)`
+    send({ type: 'done', ok: false, error: wf && syntax ? `${error} — ${hint}` : error, line: syntax ? undefined : errorLine(err, wf) })
     return
   }
   if (typeof fn !== 'function') {
-    send({ type: 'done', ok: false, error: 'The tool must define async function run(args, stitch).' })
+    send({ type: 'done', ok: false, error: wf ? 'The workflow did not start (its code has no run function).' : 'The tool must define async function run(args, stitch).' })
     return
   }
   try {
-    const value = await (fn as (a: unknown, s: unknown) => unknown)(req.args, stitch)
+    const value = await (fn as (a: unknown, s: unknown) => unknown)(req.args, host)
     let out: unknown
     try {
       out = value === undefined ? null : plain(value)
@@ -280,7 +352,7 @@ async function execute(req: { code: string; args: unknown; context: Record<strin
     }
     send({ type: 'done', ok: true, value: out })
   } catch (err) {
-    send({ type: 'done', ok: false, error: err instanceof Error ? err.message : `Uncaught ${show(err)}`, line: errorLine(err) })
+    send({ type: 'done', ok: false, error: errorText(err, wf), line: errorLine(err, wf) })
   }
 }
 

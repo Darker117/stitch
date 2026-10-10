@@ -135,7 +135,8 @@ function useAgentControls(p: {
   onSkills: (s: Record<ID, boolean>) => void
   llm?: LlmChoice
   effort?: ThinkingEffort
-  onEffort: (e: ThinkingEffort) => void
+  /** undefined = Standard (the choice cleared). */
+  onEffort: (e: ThinkingEffort | undefined) => void
   /** A harness agent with a model of its own: its levels are the harness's. */
   harnessModel?: boolean
   /** The agent (its harness's levels). */
@@ -157,7 +158,9 @@ function useAgentControls(p: {
       llm: p.harnessModel ? undefined : p.llm,
       effort: p.effort,
       effortSupport: p.harnessModel ? harnessEffort : effortOf(p.llm),
-      onEffort: p.onEffort
+      onEffort: p.onEffort,
+      // The agent picked for the chat-to-be (the Coder makes the slider's top stop Ultracode).
+      agentId: p.agent.id
     }
   }
 }
@@ -527,7 +530,9 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
                 else if (r.error) toast.info(r.error)
                 else toast.success('Session compacted', r.folded ? `${r.folded} messages folded into a summary` : undefined)
               },
-              harness: engineFor(chat) !== 'stitch'
+              harness: engineFor(chat) !== 'stitch',
+              // Ultra / Ultracode on the effort slider: its budget and what this chat's workflow runs spent.
+              chat
             }}
             running={running}
             onStop={() => stop(id)}

@@ -6,12 +6,14 @@
 // model or the parent's; never unload the user's models; what the batch loaded is let go after). Live state is
 // `useSubagents` (the chat's subagent card); a batch started from voice chat or a harness runs in the background and
 // its results arrive in the chat as a note — spoken at the next pause when a voice call is on that chat.
+// The helper runner itself (`openHelper`) and the memory plan are shared with workflow runs (`workflows.ts`).
 import { nanoid } from 'nanoid'
 import { create } from 'zustand'
 import { APP_TOOL_GROUPS, type AgentDef, type AppToolGroup } from '@shared/agents'
 import { approvalModeOf } from '@shared/approvals'
-import { loadNeed, planSubagents, trimTranscript, type PlanModel, type SubagentBatchView, type SubagentPlan, type SubagentRun, type TranscriptItem } from '@shared/subagents'
-import type { Chat, ChatMessage, ID, LlmConnector } from '@shared/types'
+import type { ThinkingEffort } from '@shared/llm-params'
+import { helperToolGroups, loadNeed, planSubagents, trimTranscript, type PlanModel, type SubagentBatchView, type SubagentPlan, type SubagentRun, type TranscriptItem } from '@shared/subagents'
+import type { Chat, ChatMessage, ChatUsage, ID, LlmConnector } from '@shared/types'
 import { invoke, on } from '@/lib/api'
 import { defaultLlm, type LlmChoice } from '@/lib/llm'
 import { db, loadCollection } from '@/stores/db'
@@ -32,7 +34,7 @@ export const useSubagents = create<{ batches: Record<string, SubagentBatchView> 
 
 const runHandles = new Map<string, { abort: () => void }>()
 const batchStops = new Map<string, AbortController>()
-/** Models batches loaded (key → batches using it), let go when the last one ends. */
+/** Models batches and workflow runs loaded (key → the batches / runs using it), let go when the last one ends. */
 const loadedBy = new Map<string, Set<string>>()
 
 const HOSTED_KINDS = new Set<LlmConnector['kind']>(['openai', 'anthropic', 'openrouter', 'gemini'])
@@ -47,8 +49,13 @@ function loopback(url: string): boolean {
   }
 }
 
-const keyOf = (llm: LlmChoice): string => `${llm.connectorId}::${llm.model}`
-const choiceOf = (key: string): LlmChoice => {
+/** A connector that costs no local memory (a provider, or a server on another machine); unknown counts as hosted. */
+export function isHostedConnector(conn: LlmConnector | undefined): boolean {
+  return !conn || HOSTED_KINDS.has(conn.kind) || (conn.kind === 'openai-compatible' && !loopback(conn.baseUrl))
+}
+
+export const keyOf = (llm: LlmChoice): string => `${llm.connectorId}::${llm.model}`
+export const choiceOf = (key: string): LlmChoice => {
   const i = key.indexOf('::')
   return { connectorId: key.slice(0, i), model: key.slice(i + 2) }
 }
@@ -62,7 +69,7 @@ function patchRun(batch: string, run: string, p: Partial<SubagentRun>): void {
 }
 
 /** A model the user asked for by "connectorId::model", id or name. */
-function findModel(ref: string | undefined): LlmChoice | undefined {
+export function findModel(ref: string | undefined): LlmChoice | undefined {
   const r = (ref ?? '').trim()
   if (!r) return undefined
   if (r.includes('::')) {
@@ -84,7 +91,7 @@ async function describe(llm: LlmChoice, mem: { ollama: string[] }): Promise<Plan
   const info = conn?.models?.find((m) => m.id === llm.model)
   const key = keyOf(llm)
   const label = info?.name ?? llm.model
-  if (!conn || HOSTED_KINDS.has(conn.kind) || (conn.kind === 'openai-compatible' && !loopback(conn.baseUrl))) return { key, label, place: 'hosted', loaded: true }
+  if (!conn || isHostedConnector(conn)) return { key, label, place: 'hosted', loaded: true }
   const need = loadNeed(info?.sizeBytes)
   if (conn.kind === 'llamacpp') {
     const st = await invoke('llama:status').catch(() => null)
@@ -110,8 +117,8 @@ function hostedChoice(): LlmChoice | undefined {
   return c ? { connectorId: c.id, model: c.models![0].id } : undefined
 }
 
-/** The plan for a batch: who runs on what, how many at once. */
-export async function planBatch(parent: LlmChoice, specs: SubagentSpec[], mode: 'parallel' | 'sequence', voiceCall: boolean): Promise<SubagentPlan> {
+/** The plan for a batch: who runs on what, how many at once (`autoCap`: workflow runs' cap, see `SubagentPlanInput`). */
+export async function planBatch(parent: LlmChoice, specs: SubagentSpec[], mode: 'parallel' | 'sequence', voiceCall: boolean, opts: { autoCap?: number } = {}): Promise<SubagentPlan> {
   const [mem, hw] = await Promise.all([invoke('gpu:memory').catch(() => null), invoke('llama:hardware').catch(() => null)])
   const ollama = (mem?.holders ?? []).filter((h) => h.kind === 'ollama' && !h.pc).flatMap((h) => (h.detail ?? '').split(/,\s*/).filter(Boolean))
   const facts = { ollama }
@@ -128,6 +135,7 @@ export async function planBatch(parent: LlmChoice, specs: SubagentSpec[], mode: 
     reserve: local.map((g) => ({ gpu: g.key, bytes: 1.5 * GB })),
     ramReserve: 2 * GB + (voiceCall ? 1 * GB : 0),
     maxParallel: useSettings.getState().settings?.agents?.subagents?.maxParallel,
+    ...(opts.autoCap ? { autoCap: opts.autoCap } : {}),
     mode,
     hosted: hosted ? await describe(hosted, facts) : undefined
   })
@@ -164,82 +172,205 @@ export function transcriptOf(messages: ChatMessage[]): TranscriptItem[] {
   return trimTranscript(items)
 }
 
-/** One subagent: the agent loop on its own in-memory chat, its tools acting for the parent chat. */
-async function runOne(batchId: string, run: SubagentRun, spec: SubagentSpec, llm: LlmChoice, parent: Chat): Promise<void> {
+/** A helper agent (a subagent, a workflow's agent): who it is, what it does, what it runs on. */
+export interface HelperOptions {
+  /** Its in-memory chat's id — `sub_…` (tools that open windows for a chat leave helpers out by it). */
+  chatId: string
+  name: string
+  /** Its task: the conversation's first message. */
+  task: string
+  /** Its virtual agent's instructions (who it is, how it works, what to end with). */
+  instructions: string
+  /** The tool areas it asks for (unset = its parent agent's), within what its parent agent may use. */
+  tools?: 'all' | 'none' | AppToolGroup[]
+  llm: LlmChoice
+  /** The chat it works for: its tools act for it (renders land there), its approvals and skills apply. */
+  parent: Chat
+  workspaceId?: ID
+  /** Its own thinking (unset = the model's recommended level). */
+  effort?: ThinkingEffort
+  maxSteps: number
+  /** After each step (not each streamed token). */
+  onStep?: (p: HelperProgress) => void
+}
+
+export interface HelperProgress {
+  /** Tool calls finished so far. */
+  steps: number
+  transcript: TranscriptItem[]
+  /** Context use at its last request. */
+  usage?: { used: number; limit?: number }
+  /** Output tokens its requests spent so far (thinking included). */
+  spent: number
+}
+
+/** How a turn of a helper ended. */
+export interface HelperTurn extends HelperProgress {
+  cancelled: boolean
+  /** Its last reply this turn ('' = none). */
+  text: string
+  /** The turn failed: the model's error, or the loop's. */
+  error?: string
+  /** The loop itself threw (before or around the model's replies). */
+  thrown?: boolean
+}
+
+export interface Helper {
+  /** Run a turn: the first works on the task; a later one adds `text` as the next message first. */
+  turn(text?: string, maxSteps?: number): Promise<HelperTurn>
+  abort(): void
+  /** Done with it (its virtual agent goes). */
+  close(): void
+}
+
+/** Tool calls a chat finished. */
+const stepsOf = (c: Chat): number => c.messages.reduce((n, m) => n + (m.toolCalls?.filter((t) => t.status === 'done' || t.status === 'error').length ?? 0), 0)
+const usageOf = (u: ChatUsage | undefined): HelperProgress['usage'] => (u ? { used: u.input + u.output, limit: u.limit } : undefined)
+
+/** The tool areas a chat's own agent may use ('all' for a chat without an agent of its own: Stitch's, which has all). */
+export function parentToolGroups(parent: Chat): 'all' | 'none' | AppToolGroup[] {
+  const a = parent.agent?.agentId ? db.get('agents', parent.agent.agentId) : undefined
+  return a?.appTools ?? 'all'
+}
+
+/**
+ * A helper agent: the agent loop on its own in-memory chat with an agent made for it, its tools acting for the parent
+ * — the areas it asked for, never more than the parent's agent may use.
+ */
+export async function openHelper(o: HelperOptions): Promise<Helper> {
   const { runAgent, setVirtualAgent } = await import('@/features/create/agent')
-  const chatId = `sub_${run.id}`
+  const parent = o.parent
   const parentAgent = parent.agent?.agentId ? db.get('agents', parent.agent.agentId) : undefined
   const now = Date.now()
   const agent: AgentDef = {
-    id: `sub:${run.id}`,
-    name: run.name,
-    description: run.task.slice(0, 120),
+    id: o.chatId.replace(/^sub_/, 'sub:'),
+    name: o.name,
+    description: o.task.slice(0, 120),
     engine: 'stitch',
-    instructions: instructionsFor(spec, parent),
-    appTools: spec.tools ?? parentAgent?.appTools ?? 'all',
+    instructions: o.instructions,
+    appTools: helperToolGroups(parentToolGroups(parent), o.tools),
     approvals: approvalModeOf(parent, parentAgent),
     createdAt: now,
     updatedAt: now
   }
-  setVirtualAgent(chatId, agent)
-  const workspaceId = workspaceOf(spec.workspace) ?? parent.agent?.workspaceId
+  setVirtualAgent(o.chatId, agent)
+  const workspaceId = o.workspaceId ?? parent.agent?.workspaceId
   let doc: Chat = {
-    id: chatId,
-    title: run.name,
+    id: o.chatId,
+    title: o.name,
     createdAt: now,
     updatedAt: now,
     askBeforeGenerating: parent.askBeforeGenerating,
-    llm,
+    llm: o.llm,
     projectId: parent.projectId,
     agent: { agentId: agent.id, ...(workspaceId ? { workspaceId } : {}) },
     approvals: agent.approvals,
     ...(parent.skills ? { skills: parent.skills } : {}),
-    messages: [{ id: nanoid(10), role: 'user', content: spec.task, createdAt: now }]
+    ...(o.effort ? { effort: o.effort } : {}),
+    messages: [{ id: nanoid(10), role: 'user', content: o.task, createdAt: now }]
   }
-  const steps = (c: Chat): number => c.messages.reduce((n, m) => n + (m.toolCalls?.filter((t) => t.status === 'done' || t.status === 'error').length ?? 0), 0)
-  patchRun(batchId, run.id, { status: 'running', waitingFor: undefined, startedAt: Date.now() })
-  let lastKey = ''
-  const h = runAgent(
-    chatId,
-    {
-      onUpdate: (c) => {
-        const n = steps(c)
-        const used = c.usage ? c.usage.input + c.usage.output : undefined
-        // Its conversation follows each step (not every streamed token); usage when a request reports it.
-        const key = `${n}|${c.messages.length}|${c.messages[c.messages.length - 1]?.toolCalls?.length ?? 0}|${used}`
-        if (key === lastKey) return
-        lastKey = key
-        patchRun(batchId, run.id, { steps: n, transcript: transcriptOf(c.messages), ...(used !== undefined ? { usage: { used, limit: c.usage?.limit } } : {}) })
-      },
-      // A subagent can't show the user an approval card: renders in ask-first chats are left to the main agent.
-      approve: async () => false
-    },
-    {
-      llm,
-      attachTo: parent.id,
-      maxSteps: 16,
-      doc: {
-        get: () => doc,
-        save: (fn) => {
-          doc = { ...fn(doc), updatedAt: Date.now() }
-        }
+  // Output tokens: each request's usage is a new object on the chat — summed as they arrive.
+  let spent = 0
+  let counted: ChatUsage | undefined
+  const progress = (): HelperProgress => ({ steps: stepsOf(doc), transcript: transcriptOf(doc.messages), usage: usageOf(doc.usage), spent })
+  let handle: { abort: () => void; done: Promise<void> } | null = null
+  let aborted = false
+  let turns = 0
+  return {
+    async turn(text, maxSteps) {
+      if (turns++ > 0 && text) doc = { ...doc, updatedAt: Date.now(), messages: [...doc.messages, { id: nanoid(10), role: 'user', content: text, createdAt: Date.now() }] }
+      const from = doc.messages.length
+      if (aborted) return { ...progress(), cancelled: true, text: '' }
+      let lastKey = ''
+      try {
+        handle = runAgent(
+          o.chatId,
+          {
+            onUpdate: (c) => {
+              const n = stepsOf(c)
+              const used = c.usage ? c.usage.input + c.usage.output : undefined
+              // Its conversation follows each step (not every streamed token); usage when a request reports it.
+              const key = `${n}|${c.messages.length}|${c.messages[c.messages.length - 1]?.toolCalls?.length ?? 0}|${used}`
+              if (key === lastKey) return
+              lastKey = key
+              o.onStep?.({ steps: n, transcript: transcriptOf(c.messages), usage: usageOf(c.usage), spent })
+            },
+            // A helper can't show the user an approval card: renders in ask-first chats are left to the main agent.
+            approve: async () => false
+          },
+          {
+            llm: o.llm,
+            attachTo: parent.id,
+            maxSteps: maxSteps ?? o.maxSteps,
+            doc: {
+              get: () => doc,
+              save: (fn) => {
+                doc = { ...fn(doc), updatedAt: Date.now() }
+                if (doc.usage && doc.usage !== counted) {
+                  counted = doc.usage
+                  spent += doc.usage.output
+                }
+              }
+            }
+          }
+        )
+        await handle.done
+      } catch (err) {
+        return { ...progress(), cancelled: aborted, text: '', error: err instanceof Error ? err.message : String(err), thrown: true }
+      } finally {
+        handle = null
       }
+      // Stopped — unless its answer was already written (a final reply, no calls left): a stop that lands after it,
+      // like a budget its own last reply used up, doesn't undo the answer.
+      const end = doc.messages[doc.messages.length - 1]
+      const answered = doc.messages.length > from && end?.role === 'assistant' && !!end.content.trim() && !end.toolCalls?.length && !end.cutOff && !end.content.startsWith('⚠')
+      if (aborted && !answered) return { ...progress(), cancelled: true, text: '' }
+      const last = doc.messages.slice(from).reverse().find((m) => m.role === 'assistant' && m.content.trim())
+      if (last?.content.startsWith('⚠')) return { ...progress(), cancelled: false, text: '', error: last.content.replace(/^⚠\s*/, '') }
+      return { ...progress(), cancelled: false, text: last?.content ?? '' }
+    },
+    abort() {
+      aborted = true
+      handle?.abort()
+    },
+    close() {
+      setVirtualAgent(o.chatId, null)
     }
-  )
-  runHandles.set(run.id, h)
+  }
+}
+
+/** One subagent: a helper on its own in-memory chat, its tools acting for the parent chat. */
+async function runOne(batchId: string, run: SubagentRun, spec: SubagentSpec, llm: LlmChoice, parent: Chat): Promise<void> {
+  let h: Helper | undefined
   try {
-    await h.done
+    h = await openHelper({
+      chatId: `sub_${run.id}`,
+      name: run.name,
+      task: run.task,
+      instructions: instructionsFor(spec, parent),
+      tools: spec.tools,
+      llm,
+      parent,
+      workspaceId: workspaceOf(spec.workspace),
+      maxSteps: 16,
+      onStep: (p) => patchRun(batchId, run.id, { steps: p.steps, transcript: p.transcript, ...(p.usage ? { usage: p.usage } : {}) })
+    })
+    patchRun(batchId, run.id, { status: 'running', waitingFor: undefined, startedAt: Date.now() })
+    runHandles.set(run.id, h)
+    const t = await h.turn()
+    if (t.thrown) {
+      patchRun(batchId, run.id, { status: 'error', error: t.error, endedAt: Date.now() })
+      return
+    }
     const cur = useSubagents.getState().batches[batchId]?.runs.find((r) => r.id === run.id)
     if (cur?.status === 'cancelled') return
-    const last = [...doc.messages].reverse().find((m) => m.role === 'assistant' && m.content.trim())
-    const failed = last?.content.startsWith('⚠')
-    const end = { endedAt: Date.now(), steps: steps(doc), transcript: transcriptOf(doc.messages), ...(doc.usage ? { usage: { used: doc.usage.input + doc.usage.output, limit: doc.usage.limit } } : {}) }
-    patchRun(batchId, run.id, failed ? { status: 'error', error: last!.content.replace(/^⚠\s*/, '').slice(0, 400), ...end } : { status: 'done', report: (last?.content ?? 'Finished without a report.').slice(0, 1800), ...end })
+    const end = { endedAt: Date.now(), steps: t.steps, transcript: t.transcript, ...(t.usage ? { usage: t.usage } : {}) }
+    patchRun(batchId, run.id, t.error !== undefined ? { status: 'error', error: t.error.slice(0, 400), ...end } : { status: 'done', report: (t.text || 'Finished without a report.').slice(0, 1800), ...end })
   } catch (err) {
     patchRun(batchId, run.id, { status: 'error', error: err instanceof Error ? err.message : String(err), endedAt: Date.now() })
   } finally {
     runHandles.delete(run.id)
-    setVirtualAgent(chatId, null)
+    h?.close()
   }
 }
 
@@ -278,13 +409,7 @@ export async function startBatch(opts: {
   const stop = new AbortController()
   batchStops.set(id, stop)
   if (!opts.background) opts.signal?.addEventListener('abort', () => cancelSubagents(id))
-  for (const [i, a] of plan.assign.entries()) {
-    if (!a.load) continue
-    const users = loadedBy.get(a.model.key) ?? new Set<string>()
-    users.add(id)
-    loadedBy.set(a.model.key, users)
-    void i
-  }
+  for (const a of plan.assign) if (a.load) holdLoad(id, a.model.key)
 
   const done = new Promise<SubagentBatchView>((resolve) => {
     const pending = runs.map((_, i) => i)
@@ -325,10 +450,17 @@ export async function startBatch(opts: {
   return { id, plan, done }
 }
 
-/** Let go of models only this batch loaded (never the user's: those were loaded before it started). */
-async function releaseLoads(batch: string): Promise<void> {
+/** A batch or workflow run (`owner`) loads this model: it's let go once nobody that loaded it still uses it. */
+export function holdLoad(owner: string, key: string): void {
+  const users = loadedBy.get(key) ?? new Set<string>()
+  users.add(owner)
+  loadedBy.set(key, users)
+}
+
+/** Let go of models only this batch / run loaded (never the user's: those were loaded before it started). */
+export async function releaseLoads(owner: string): Promise<void> {
   for (const [key, users] of loadedBy) {
-    if (!users.delete(batch) || users.size) continue
+    if (!users.delete(owner) || users.size) continue
     loadedBy.delete(key)
     const c = choiceOf(key)
     await invoke('llm:release', c.connectorId, c.model).catch(() => {})

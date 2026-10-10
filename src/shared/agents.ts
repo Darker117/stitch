@@ -76,6 +76,8 @@ export interface AppToolResult {
   jobIds?: ID[]
   /** `spawn_subagents`: the subagents as they ended, with their conversations (kept on the tool card). */
   subagents?: import('./subagents').SubagentRun[]
+  /** `workflow` run: the run as it ended (kept on the tool card). */
+  workflow?: import('./workflows').WorkflowRunView
 }
 
 /** Who is calling: the chat's own loop, voice chat, or a harness session (through MCP). */
@@ -96,6 +98,8 @@ export interface AppToolCallRequest {
     voice?: boolean
     /** A harness's own helper agent made the call for this chat (DeepSeek Harness `subagent` / `workflow`): its id. */
     helper?: string
+    /** The harness's own id for this call (its card in the chat), when main matched it — workflow runs follow it. */
+    callId?: string
   }
 }
 

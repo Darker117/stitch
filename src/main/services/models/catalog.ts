@@ -57,6 +57,8 @@ const F = {
   qwenImageVae: f('vae', 'Comfy-Org/Krea-2', 'vae/qwen_image_vae.safetensors', 253806246, 'a70580f0213e67967ee9c95f05bb400e8fb08307e017a924bf3441223e023d1f'),
   // Qwen Image 2.1
   qwen21: f('diffusion_models', 'Comfy-Org/Qwen-Image-2.1', 'diffusion_models/qwen_image_2.1_int8_convrot.safetensors', 7256783064, 'cb74113cb03faecd79611b01fd7fd642f0aa60d6f0b95086abee214d75eaa57d'),
+  // Qwen Image 2.1 Turbo (Qwen/Qwen-Image-2.1-Turbo: 8 steps, CFG 1; hub API 2026-10-10) — runs on the Qwen Image 2.1 recipes
+  qwen21Turbo: f('diffusion_models', 'Comfy-Org/Qwen-Image-2.1', 'diffusion_models/qwen_image_2.1_turbo_int8_convrot.safetensors', 7256787829, '8144a0182964aa8403ad6dbc011db837304167d235161b9aabaa8532e967314c'),
   qwen3vl8b: f('text_encoders', 'Comfy-Org/Qwen-Image-2.1', 'text_encoders/qwen3vl_8b_int8_convrot.safetensors', 9350798360, '8bfd0f6e12abf2d2d697ecc888e5e90b0d6741d6708f05799f53afa560452e8f'),
   qwen21Vae: f('vae', 'Comfy-Org/Qwen-Image-2.1', 'vae/qwen_image_2.1_vae_bf16.safetensors', 675509688, 'bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9'),
   // Flux 2 Klein 4B
@@ -230,6 +232,15 @@ export const CATALOG: CatalogEntry[] = [
     files: [F.qwen21, F.qwen3vl8b, F.qwen21Vae],
     license: 'Qwen Research License (non-commercial)',
     url: 'https://huggingface.co/Comfy-Org/Qwen-Image-2.1'
+  },
+  {
+    id: 'qwen-image-2.1-turbo',
+    name: 'Qwen Image 2.1 Turbo',
+    description: 'Qwen Image 2.1 Turbo (int8): text-to-image and editing in 8 steps, with the Qwen Image 2.1 encoder and VAE. Pick it as the model of Qwen Image 2.1 or Qwen Image 2.1 Edit.',
+    recipes: ['qwen21-t2i', 'qwen21-edit'],
+    files: [F.qwen21Turbo, F.qwen3vl8b, F.qwen21Vae],
+    license: 'Qwen Research License (non-commercial)',
+    url: 'https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo'
   },
   {
     id: 'flux-2-klein-4b',

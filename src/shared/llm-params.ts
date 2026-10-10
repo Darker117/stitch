@@ -294,19 +294,29 @@ export function pickLoad(src: LlmLoadOptions | undefined): LlmLoadOptions | unde
 //   Stitch counts the thinking as it streams and, at the level's budget (`EFFORT_BUDGET`), stops it and continues the
 //   same turn with the thinking closed (`services/llm/budget.ts`) — so Low really thinks less than High.
 // - none: the model doesn't think (the pill is hidden).
+//
+// Ultra sits above Max and isn't a model level: it's Max thinking (the model's highest level — `effectiveEffort`
+// resolves it, so no backend ever sees 'ultra') plus multi-agent workflows — the agent writes a workflow and Stitch runs
+// many helper agents through it (`@shared/workflows`). Called "Ultracode" in code chats (`ultraKindOf`).
 
-export type ThinkingEffort = 'off' | 'low' | 'medium' | 'high' | 'max'
+export type ThinkingEffort = 'off' | 'low' | 'medium' | 'high' | 'max' | 'ultra'
 
 export const EFFORT_LEVELS: { id: ThinkingEffort; label: string; help: string }[] = [
   { id: 'off', label: 'Off', help: 'Answers straight away, without thinking first.' },
   { id: 'low', label: 'Low', help: 'A quick think — fast answers for everyday requests.' },
   { id: 'medium', label: 'Medium', help: 'Thinks things through before answering.' },
   { id: 'high', label: 'High', help: 'Thinks hard — for tricky problems and multi-step work.' },
-  { id: 'max', label: 'Max', help: 'As much thinking as the model can do. Slowest.' }
+  { id: 'max', label: 'Max', help: 'As much thinking as the model can do. Slowest.' },
+  { id: 'ultra', label: 'Ultra', help: 'Max thinking, and the agent plans the work as a workflow: many helper agents take it in phases at the same time, check each other and report back combined. The most thorough — and it uses your limits far faster.' }
 ]
 
 export function isEffort(v: unknown): v is ThinkingEffort {
-  return v === 'off' || v === 'low' || v === 'medium' || v === 'high' || v === 'max'
+  return v === 'off' || v === 'low' || v === 'medium' || v === 'high' || v === 'max' || v === 'ultra'
+}
+
+/** Ultra = Max for the model (the orchestration is the agent's); every other level as it is. */
+export function modelLevel(e: ThinkingEffort): Exclude<ThinkingEffort, 'ultra'> {
+  return e === 'ultra' ? 'max' : e
 }
 
 export function effortLabel(e: ThinkingEffort): string {
@@ -314,7 +324,7 @@ export function effortLabel(e: ThinkingEffort): string {
 }
 
 /** Budget forcing: thinking tokens each level may spend before Stitch closes the thinking (max = no limit). */
-export const EFFORT_BUDGET: Record<Exclude<ThinkingEffort, 'off'>, number | undefined> = { low: 1024, medium: 4096, high: 12288, max: undefined }
+export const EFFORT_BUDGET: Record<Exclude<ThinkingEffort, 'off'>, number | undefined> = { low: 1024, medium: 4096, high: 12288, max: undefined, ultra: undefined }
 
 /**
  * Off on a budget-forced model: thinking is switched off, and a server or template that ignores the switch is cut here
@@ -329,10 +339,10 @@ export const THINK_BUDGET = { min: 256, max: 32768, step: 256 }
 export const STORY_EFFORT: ThinkingEffort = 'low'
 
 /** Anthropic `budget_tokens` for models that take a thinking budget (Haiku 4.5, Sonnet / Opus 4.5 and older). */
-export const ANTHROPIC_BUDGET: Record<Exclude<ThinkingEffort, 'off'>, number> = { low: 2048, medium: 8192, high: 16384, max: 32000 }
+export const ANTHROPIC_BUDGET: Record<Exclude<ThinkingEffort, 'off'>, number> = { low: 2048, medium: 8192, high: 16384, max: 32000, ultra: 32000 }
 
 /** Room on top of the reply for Claude's adaptive thinking (it counts against max_tokens). */
-export const ANTHROPIC_HEADROOM: Record<Exclude<ThinkingEffort, 'off'>, number> = { low: 8000, medium: 16000, high: 32000, max: 64000 }
+export const ANTHROPIC_HEADROOM: Record<Exclude<ThinkingEffort, 'off'>, number> = { low: 8000, medium: 16000, high: 32000, max: 64000, ultra: 64000 }
 
 export interface EffortSupport {
   /** Levels this model can be set to (in order). Empty = it doesn't think. */
@@ -373,7 +383,7 @@ export function isOpenAiReasoning(id: string): boolean {
 /** OpenAI's `reasoning_effort` for a level (the model has it — `effortSupport`). */
 export function openAiEffort(id: string, e: ThinkingEffort): string {
   if (e === 'off') return OPENAI_NONE.test(id) ? 'none' : 'minimal'
-  if (e === 'max') return OPENAI_XHIGH.test(id) ? 'xhigh' : 'high'
+  if (e === 'max' || e === 'ultra') return OPENAI_XHIGH.test(id) ? 'xhigh' : 'high'
   return e
 }
 
@@ -462,6 +472,8 @@ export function effortSupport(kind: LlmKind, model?: Pick<LlmModelInfo, 'id' | '
 export function effectiveEffort(support: EffortSupport, chosen: ThinkingEffort | undefined): ThinkingEffort | undefined {
   if (!support.levels.length) return undefined
   if (!chosen) return support.recommended
+  // Ultra thinks at Max (the model's highest level); the workflows are the agent's part.
+  if (chosen === 'ultra') chosen = 'max'
   if (support.levels.includes(chosen)) return chosen
   const order = ALL.indexOf(chosen)
   // The nearest level the model has, preferring the next one up (Off on a model that always thinks = its lowest).
@@ -475,7 +487,7 @@ export function effortFromReasoning(r: LlmReasoning | undefined): ThinkingEffort
 }
 
 /** Tokens added to a reply's cap for thinking at each level (servers count thinking against max tokens). */
-export const EFFORT_HEADROOM: Record<Exclude<ThinkingEffort, 'off'>, number> = { low: 2048, medium: 8192, high: 16384, max: 32768 }
+export const EFFORT_HEADROOM: Record<Exclude<ThinkingEffort, 'off'>, number> = { low: 2048, medium: 8192, high: 16384, max: 32768, ultra: 32768 }
 
 /** An exact thinking budget, kept inside `THINK_BUDGET`. */
 export function clampBudget(n: number): number {
@@ -528,7 +540,7 @@ const HARNESS_PREFER = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'max'
 
 /** The harness value for a Stitch level: the same step, else the nearest it has (higher on a tie). Undefined = it has no levels. */
 export function nearestHarnessValue(e: ThinkingEffort, values: string[]): string | undefined {
-  const want = ALL.indexOf(e)
+  const want = ALL.indexOf(modelLevel(e))
   let best: { v: string; rank: number } | undefined
   for (const v of values) {
     const rank = HARNESS_RANK[v.toLowerCase()]

@@ -12,6 +12,7 @@ import { approvalModeOf } from '@shared/approvals'
 import { confirmed, fail } from './helpers'
 import * as agentsMod from './tools/agents'
 import * as subagentsMod from './tools/subagents'
+import * as workflowsMod from './tools/workflows'
 import * as appMod from './tools/app'
 import * as charactersMod from './tools/characters'
 import * as chatsMod from './tools/chats'
@@ -70,7 +71,8 @@ const MODULES: ToolModule[] = [
   musicMoreMod,
   voicesMod,
   agentsMod,
-  subagentsMod
+  subagentsMod,
+  workflowsMod
 ]
 const ALL: AppTool[] = MODULES.flatMap((m) => m.tools)
 guideMod.setGuideCatalogue(() => ALL.map((t) => t.spec))
@@ -188,6 +190,8 @@ async function relay(req: AppToolCallRequest): Promise<void> {
   const ctx: AppToolContext = {
     source: req.ctx.source,
     chatId: req.ctx.chatId,
+    // The call's card in the chat, when main matched it (what the call starts — a workflow run — is followed there).
+    callId: req.ctx.callId,
     projectId: req.ctx.projectId ?? chat?.projectId,
     agentId: req.ctx.agentId,
     voice: req.ctx.voice,

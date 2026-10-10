@@ -14,6 +14,7 @@
 //   model, free RAM. Stitch's llama.cpp engine holds one model at a time, so a different GGUF there never loads
 //   beside the parent's. What doesn't fit runs on a hosted model when the user has one, else on the parent's model.
 // - The user's own LM Studio / Ollama models are never unloaded for subagents; what a batch loaded is let go after.
+// - A subagent's tools are the areas it asked for, never more than its parent agent may use (`helperToolGroups`).
 
 export type SubagentStatus = 'waiting' | 'running' | 'done' | 'error' | 'cancelled'
 
@@ -46,6 +47,20 @@ export interface TranscriptItem {
   reasoning?: string
   /** Tool calls this step made, with what they answered. */
   tools?: { name: string; args?: string; result?: string; error?: boolean }[]
+}
+
+/**
+ * The tool areas a helper agent (a subagent, a workflow's agent) gets: what it asked for — unset = all of its
+ * parent's — but never more than the parent agent may use ('all' = every area, 'none' = none, a list = those).
+ */
+export function helperToolGroups<G extends string>(parent: 'all' | 'none' | G[] | undefined, asked: 'all' | 'none' | G[] | undefined): 'all' | 'none' | G[] {
+  const p = parent ?? 'all'
+  if (asked === undefined) return p
+  if (p === 'none' || asked === 'none') return 'none'
+  if (p === 'all') return asked
+  if (asked === 'all') return p
+  const both = [...new Set(asked)].filter((g) => p.includes(g))
+  return both.length ? both : 'none'
 }
 
 /** Limits that keep stored conversations small. */
@@ -112,6 +127,11 @@ export interface SubagentPlanInput {
   ramReserve: number
   /** `settings.agents.subagents.maxParallel`: 0 / unset = auto. */
   maxParallel?: number
+  /**
+   * Workflow runs (`@shared/workflows`): how many at once on auto, and the most `maxParallel` may ask for — hosted
+   * models run up to `WORKFLOW_LIMITS.hostedParallel` there. Unset (batches) = 4 on auto, at most 8.
+   */
+  autoCap?: number
   mode: 'parallel' | 'sequence'
   /** A hosted model the user has set up, for what doesn't fit locally. */
   hosted?: PlanModel
@@ -143,7 +163,8 @@ const gb = (b: number): string => `${(b / 2 ** 30).toFixed(b >= 10 * 2 ** 30 ? 0
 
 export function planSubagents(input: SubagentPlanInput): SubagentPlan {
   const n = input.wanted.length
-  const cap = Math.max(1, Math.min(MAX_CAP, input.maxParallel && input.maxParallel > 0 ? Math.round(input.maxParallel) : AUTO_CAP))
+  const auto = input.autoCap && input.autoCap > 0 ? Math.round(input.autoCap) : AUTO_CAP
+  const cap = Math.max(1, Math.min(Math.max(MAX_CAP, auto), input.maxParallel && input.maxParallel > 0 ? Math.round(input.maxParallel) : auto))
   // Room left per GPU and in RAM after the reserves; loads the batch decides on come off it.
   const room = new Map(input.gpus.map((g) => [g.key, g.free - input.reserve.filter((r) => r.gpu === g.key).reduce((a, r) => a + r.bytes, 0)]))
   const unplaced = input.reserve.filter((r) => !r.gpu || !room.has(r.gpu)).reduce((a, r) => a + r.bytes, 0)

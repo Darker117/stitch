@@ -184,6 +184,17 @@ function createWindow(): void {
     if (/^https?:\/\//.test(url)) void shell.openExternal(url)
   })
 
+  // ComfyUI answers a request the browser marks cross-site with an empty 403 (its origin check refuses
+  // `Sec-Fetch-Site: cross-site`), and the ComfyUI page's iframe is always cross-site to this window — the page showed
+  // plain white. This window opening a ComfyUI Stitch knows is the user's own doing, so only that frame load is marked
+  // same-origin; what the frame then loads is same-origin anyway, and nothing else is touched.
+  const ownId = mainWindow.webContents.id
+  session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['http://127.0.0.1/*', 'http://localhost/*'] }, (d, cb) => {
+    const h = d.requestHeaders
+    if (d.resourceType === 'subFrame' && d.webContentsId === ownId && h['Sec-Fetch-Site'] === 'cross-site' && isComfyOrigin(d.url)) cb({ requestHeaders: { ...h, 'Sec-Fetch-Site': 'same-origin' } })
+    else cb({})
+  })
+
   mainWindow.webContents.on('will-navigate', (e, url) => {
     const current = mainWindow?.webContents.getURL() ?? ''
     if (url !== current && /^https?:\/\//.test(url) && !url.startsWith(process.env.ELECTRON_RENDERER_URL ?? '\0')) {
