@@ -4,7 +4,7 @@
 // and why, its video model and path, and what a script supervisor would flag. `ask_user` puts a question card with
 // options in the chat (any agent).
 import { nanoid } from 'nanoid'
-import { Boxes, Clapperboard, Film, Layers, ListOrdered, MessageCircleQuestion, Play, Scissors, Video } from 'lucide-react'
+import { Boxes, Clapperboard, Compass, Film, Layers, ListOrdered, MessageCircleQuestion, Play, Scissors, Video } from 'lucide-react'
 import type { Autopilot, CameraAngle, CameraMove, DialogueLine, Facing, FrameSide, MoveSpeed, Production, ProductionKind, RefKind, Scene, Shot, ShotPerson, ShotSize, Transition } from '@shared/production'
 import { autopilotActive, PRODUCTION_KINDS } from '@shared/production'
 import { isPhone } from '@/lib/platform'
@@ -490,6 +490,22 @@ const openDirectorTool: AppTool = {
       d.set({ place: { ...d.place, snap: where ?? undefined } })
     }
     return ok({ opened: true, ...(where !== undefined ? { placed: lc(args.place) } : {}) })
+  }
+}
+
+const openSystemDirectorTool: AppTool = {
+  spec: {
+    name: 'open_system_director',
+    group: 'app',
+    description: 'Open the System Director’s floating window (the built-in agent that knows every page, button and setting and changes anything, with a restore point before each change) — optionally on a new conversation.',
+    parameters: { type: 'object', properties: { fresh: { type: 'boolean', description: 'Start a new conversation.' } } }
+  },
+  ui: { running: 'Opening the System Director', done: 'Opened the System Director', icon: Compass },
+  run: async (args) => {
+    const { openSystemDirector, useSystemDirector } = await import('@/features/system/store')
+    if (!useSystemDirector.getState().hosted) return fail('The System Director’s window opens in Stitch on the PC and on tablets — on a phone, start a chat with the System Director agent instead.')
+    openSystemDirector({ fresh: args.fresh === true })
+    return ok({ opened: true })
   }
 }
 
@@ -1291,7 +1307,7 @@ const finishTool: AppTool = {
   }
 }
 
-export const tools: AppTool[] = [askUser, openDirectorTool, productionTool, referenceTool, scenesTool, shotsTool, videoModelsTool, renderTool, assembleTool, finishTool]
+export const tools: AppTool[] = [openSystemDirectorTool, askUser, openDirectorTool, productionTool, referenceTool, scenesTool, shotsTool, videoModelsTool, renderTool, assembleTool, finishTool]
 
 export function guide(ctx: { groups: 'all' | AppToolGroup[]; vision: boolean; voice: boolean }): string {
   if (ctx.groups !== 'all' && !ctx.groups.includes('director')) return '- ask_user: a question card with options, for choices that are the user’s — then end your turn and wait.'

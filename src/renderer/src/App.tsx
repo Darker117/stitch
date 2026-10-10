@@ -23,6 +23,7 @@ import { useSettings } from '@/stores/settings'
 import { CreatePage } from '@/features/create/CreatePage'
 import { Onboarding } from '@/features/onboarding/Onboarding'
 import { DirectorHost } from '@/features/studio/director/DirectorWindow'
+import { SystemHost } from '@/features/system/SystemWindow'
 import { AgentPointer } from '@/components/agent-pointer'
 import { BusyReport } from '@/components/shell/busy-report'
 
@@ -122,6 +123,7 @@ function Shell(): React.JSX.Element {
       <NowPlayingPopout />
       <VoiceFloat />
       <DirectorHost />
+      <SystemHost />
       <AgentPointer />
       <BusyReport />
       <UpdatePrompt left={gutter + 8} />
@@ -144,6 +146,7 @@ function Immersive(): React.JSX.Element {
       </AdventureScope>
       <NowPlayingPopout />
       <VoiceFloat />
+      <SystemHost />
       <AgentPointer />
       <BusyReport />
       <UpdatePrompt />

@@ -17,6 +17,7 @@ import { VoiceFloat } from '@/components/shell/voice-float'
 import { AgentPointer } from '@/components/agent-pointer'
 import { NowPlayingPopout } from '@/features/music/player/NowPlaying'
 import { DirectorHost } from '@/features/studio/director/DirectorWindow'
+import { SystemHost } from '@/features/system/SystemWindow'
 import { useAppNavBridge } from '@/lib/agent/app-nav'
 import { SyncSheet } from '@mobile/offline/SyncSheet'
 import { AppUpdateBanner } from './AppUpdate'
@@ -86,6 +87,7 @@ export function TabletShell({ onPair }: { onPair: () => void }): React.JSX.Eleme
       <NowPlayingPopout />
       <VoiceFloat />
       <DirectorHost />
+      <SystemHost />
       <AgentPointer />
       <LinkBanner onPair={onPair} />
       <AppUpdateBanner />

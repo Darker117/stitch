@@ -188,7 +188,11 @@ export interface AgentDef {
   /** Where it works (coding agents): a workspace; unset = Stitch's own scratch folder. */
   workspaceId?: ID
   /** Shipped with Stitch (can be edited, not deleted). */
-  builtin?: 'stitch' | 'coder' | 'director'
+  builtin?: 'stitch' | 'coder' | 'director' | 'system'
+  /** Steps a turn may take on Stitch's loop (default 60; the Director 150). */
+  maxSteps?: number
+  /** 'screen': each step it's told where the user is right now (page, open dialogs, focus, selection) — the System Director. */
+  context?: 'screen'
   createdAt: number
   updatedAt: number
 }

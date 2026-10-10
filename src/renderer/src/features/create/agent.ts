@@ -125,6 +125,18 @@ export const VOICE_RULES = [
   'When you use a tool, first say in a few words what you’re doing ("Sure, making that now."). Renders keep going after you answer and show up in the chat — don’t wait for them unless the next step needs the result.'
 ].join('\n')
 
+/** Where the user is right now (app_state: the page and the item open, dialogs, focus, selection, what's running), as a note. */
+async function whereNow(chatId: ID): Promise<string | undefined> {
+  try {
+    const { runAppTool } = await import('@/lib/agent/registry')
+    const r = await runAppTool('app_state', {}, { source: 'chat', chatId })
+    const text = r.text.length > 2400 ? `${r.text.slice(0, 2400)}…` : r.text
+    return `Now (a note from Stitch, not the user — where the user is in the app this moment): ${text}`
+  } catch {
+    return undefined
+  }
+}
+
 /** The page the user is on, in words (`app_state`'s description), for the system prompt. */
 async function currentPage(): Promise<string> {
   const { path, search } = useAppLocation.getState()
@@ -386,7 +398,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
   const done = (async () => {
     await ensureSkills()
     const first = latest()
-    const limit = opts.maxSteps ?? (opts.voice ? VOICE_STEPS : chatAgent(first)?.focus?.includes('director') ? LONG_STEPS : MAX_STEPS)
+    const limit = opts.maxSteps ?? (opts.voice ? VOICE_STEPS : (chatAgent(first)?.maxSteps ?? (chatAgent(first)?.focus?.includes('director') ? LONG_STEPS : MAX_STEPS)))
     // A step that only says what it will do gets a nudge (twice a turn at most); one that repeats the same calls
     // three times in a row ends the turn.
     let nudges = 0
@@ -436,9 +448,12 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
       }
       // Earlier replies that failed stay out of what the model reads.
       const history = chat.messages.filter((m) => m.id !== msgId && !(m.role === 'assistant' && !m.toolCalls?.length && !m.compaction && (!m.content || m.content.startsWith('⚠'))))
+      // An agent that works on what's on screen (the System Director) is told where the user is right now — as a note
+      // at the end, so the system prompt (and the model's cache of the conversation) stays as it was.
+      const now = chatAgent(chat)?.context === 'screen' ? await whereNow(chat.id) : undefined
       const request = {
         system: systemPrompt(chat, { llm, voice: opts.voice, page: await currentPage() }),
-        messages: [...toLlmMessages(history, llm.model), ...(nudge ? [{ role: 'user' as const, content: nudge }] : [])],
+        messages: [...toLlmMessages(history, llm.model), ...(now ? [{ role: 'user' as const, content: now }] : []), ...(nudge ? [{ role: 'user' as const, content: nudge }] : [])],
         tools: chatTools(chat, llm, !!opts.voice)
       }
       nudge = undefined
