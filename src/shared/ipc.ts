@@ -937,6 +937,22 @@ export interface IpcInvoke {
   // editor
   // model library & civitai
   'models:local': [[refresh?: boolean], LocalModel[]]
+  /** Restore points (`@shared/backups`, `services/backups.ts`). */
+  'backup:list': [[], import('./backups').RestorePoint[]]
+  'backup:create': [[o?: { label?: string }], import('./backups').RestorePoint]
+  /** Before an agent's first change in a turn: one point per turn (`created` false = nothing changed since the last one). */
+  'backup:auto': [[r: { chatId?: ID; turn: string; tool: string; reason?: string }], { id: string; created: boolean }]
+  /** An agent's turn ended: the point after it (so it can be undone on its own). */
+  'backup:turnEnd': [[r: { chatId: ID; turn: string }], void]
+  'backup:diff': [[id: string], import('./backups').RestoreDiff]
+  'backup:restore': [[id: string, o?: import('./backups').RestoreOptions], import('./backups').RestoreResult]
+  /** What an agent's turn changed (`turn` unset / 'last' = the chat's latest), or null. */
+  'backup:turnChanges': [[chatId: ID, turn?: string], import('./backups').TurnChanges | null]
+  'backup:undoTurn': [[chatId: ID, turn?: string, o?: { force?: boolean }], import('./backups').RestoreResult]
+  'backup:delete': [[id: string], void]
+  'backup:pin': [[id: string, pinned: boolean], void]
+  'backup:usage': [[], { bytes: number; points: number }]
+  'backup:openFolder': [[], void]
   /** Hash a local file and fetch its Civitai info; writes a Stability Matrix-style sidecar. */
   'models:identify': [[path: string], ModelMeta | null]
   'models:delete': [[path: string], void]
@@ -1196,6 +1212,7 @@ export interface IpcEvents {
   'download:progress': DownloadState
   /** Local model files or their metadata changed (download finished, identified, deleted). */
   'models:changed': null
+  'backup:changed': import('./backups').RestorePoint[]
   'update:state': UpdateState
   'remote:changed': RemoteStatus
   /** A phone just paired (Settings → Phone celebrates, then closes the QR). */

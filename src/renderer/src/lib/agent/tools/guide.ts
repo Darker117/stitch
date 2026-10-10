@@ -44,6 +44,7 @@ const SETTING_TAB: Record<string, string> = {
   agents: 'agents',
   automation: 'automations',
   imageGen: 'images',
+  backups: 'backups',
   libraryDir: 'storage',
   modelsDir: 'storage',
   extraModelDirs: 'storage',

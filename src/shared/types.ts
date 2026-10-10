@@ -143,6 +143,8 @@ export interface AppSettings {
   automation?: Partial<AutomationSettings>
   /** Free radio (music studio → Radio): where downloaded tracks are saved (unset = the library folder). */
   radio?: { downloadDir?: string }
+  /** Restore points (`@shared/backups`): made before agents change things (`auto`, default on), kept `keepDays` (7), at most `maxGb` (2). */
+  backups?: { auto?: boolean; keepDays?: number; maxGb?: number }
   /**
    * The image model and its settings for each kind of picture Stitch makes for you (Settings → Images, `lib/image-settings.ts`).
    * Unset = Automatic. Stories keep their own (`AdventureSettings.imageGen`). Cleared params are stored as null.

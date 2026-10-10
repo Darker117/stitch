@@ -27,6 +27,8 @@ import { inExports, mayServe, notFound, phoneMayRead, receiveUpload, sendFile, s
 
 /** Channels a phone may not call: PC-side dialogs, pairing management and files by PC path. */
 const BLOCKED = new Set<string>([
+  // A folder on the PC.
+  'backup:openFolder',
   'sys:backdrop',
   'app:busy',
   'agents:install',

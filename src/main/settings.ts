@@ -132,7 +132,34 @@ export function onSettingsChanged(fn: (s: AppSettings) => void): () => void {
 }
 
 export function updateSettings(patch: DeepPartial<AppSettings>): AppSettings {
-  current = merge(getSettings(), patch)
+  return save(merge(getSettings(), patch))
+}
+
+/**
+ * The settings put back to an earlier state (a restore point): the defaults under it — so settings that are newer than
+ * it get their defaults — with `keep` (dotted paths: folders, network access, linked PCs) as they are now.
+ */
+export function replaceSettings(next: unknown, keep: readonly string[]): AppSettings {
+  const now = getSettings() as unknown as Record<string, unknown>
+  const out = merge(defaults(), next) as unknown as Record<string, unknown>
+  for (const path of keep) {
+    const parts = path.split('.')
+    let src: unknown = now
+    for (const p of parts) src = src && typeof src === 'object' ? (src as Record<string, unknown>)[p] : undefined
+    let dst = out
+    for (const p of parts.slice(0, -1)) {
+      if (!dst[p] || typeof dst[p] !== 'object') dst[p] = {}
+      dst = dst[p] as Record<string, unknown>
+    }
+    const last = parts[parts.length - 1]
+    if (src === undefined) delete dst[last]
+    else dst[last] = src
+  }
+  return save(out as unknown as AppSettings)
+}
+
+function save(next: AppSettings): AppSettings {
+  current = next
   mkdirSync(current.libraryDir, { recursive: true })
   writeAtomic(file(), JSON.stringify(current, null, 2))
   emit('settings:changed', current)

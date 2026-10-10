@@ -75,6 +75,8 @@ class Collection<T extends { id: ID }> {
   private renaming: string | null = null
   /** Tmp files earlier runs (or failed writes) left behind: removed once a write is in. */
   private leftovers: string[] = []
+  /** Bumped by every change (restore points reuse a collection's last snapshot while it stands still). */
+  version = 0
 
   constructor(
     readonly name: CollectionName,
@@ -245,6 +247,30 @@ class Collection<T extends { id: ID }> {
     return [...this.docs.values()]
   }
 
+  /** The whole collection as its file's JSON (each document's cached JSON reused): what restore points keep. */
+  snapshotText(): string {
+    this.load()
+    return this.serialize()
+  }
+
+  /** A document's JSON as stored (cached), or undefined when there's none. */
+  jsonOf(id: ID): string | undefined {
+    this.load()
+    const doc = this.docs.get(id)
+    if (!doc) return undefined
+    let j = this.json.get(id)
+    if (j === undefined) {
+      j = JSON.stringify(doc)
+      this.json.set(id, j)
+    }
+    return j
+  }
+
+  ids(): ID[] {
+    this.load()
+    return [...this.docs.keys()]
+  }
+
   get(id: ID): T | null {
     this.load()
     return this.docs.get(id) ?? null
@@ -254,6 +280,7 @@ class Collection<T extends { id: ID }> {
     this.load()
     this.docs.set(doc.id, doc)
     this.json.delete(doc.id)
+    this.version++
     this.scheduleFlush()
     if (!silent) emit('db:changed', { collection: this.name, id: doc.id, op: 'put', doc })
     return doc
@@ -269,6 +296,7 @@ class Collection<T extends { id: ID }> {
     this.load()
     if (!this.docs.delete(id)) return
     this.json.delete(id)
+    this.version++
     this.scheduleFlush()
     if (!silent) emit('db:changed', { collection: this.name, id, op: 'delete' })
   }

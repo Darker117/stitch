@@ -270,6 +270,17 @@ Song actions (song menu: Remix ▸ / Edit ▸ / Manage ▸): cover, remix, remas
     body: `Settings → Updates: Stitch checks for new versions, downloads in the background (auto-download setting) and asks to restart; it always jumps straight to the newest release. Channel: Stable (public releases) or Dev (the user's private builds, signed in by the user). The phone app offers new APKs in a banner. Agents: updates (status / check / download / install — install restarts Stitch, so ask first).`
   },
   {
+    id: 'backups',
+    title: 'Restore points',
+    summary: 'Backups of your data before agents change it, undoing an agent’s reply, restoring an earlier state',
+    see: ['agents', 'settings'],
+    body: `Stitch keeps restore points of your stories, characters, chats, music, studio projects, the Director's productions, agents and workspaces, library items, skills, connections and settings — never API keys or tokens. One is made before an agent's first change in each reply (and one after it), once a day, before every restore, and whenever you make one (Settings → Backups → Make a restore point, optionally named). A point that would equal the one before isn't made again, and a collection that didn't change costs no space.
+
+Settings → Backups lists them by day (Before an agent / After an agent / Made by you / Daily / Before a restore) with what changed, Pin (keep it until deleted), Delete and Restore…: the dialog shows, area by area, how many things differ, were deleted since (they come back) or were made since, with a box per area (chats are off unless you tick them); "Also remove what was made since" never removes chats, characters, productions, timelines, DAW projects or library items. A restore never changes folders, phone access, linked PCs or update settings, never brings back a library item whose file is gone, leaves chats an agent is working in as they are, and makes a restore point of how things were first — so a restore can be undone too. Agent points are kept 7 days (one a day after the newest 30), up to 2 GB; both are settings there.
+
+"Undo that" after an agent's reply takes back only what that reply changed (and nothing that was changed again since), keeping the chat itself and anything it rendered. Agents: restore_points list / create / diff / restore / changes / undo_turn / delete / pin / settings — restore and undo_turn always need your yes first.`
+  },
+  {
     id: 'ui-control',
     title: 'Operating the screen',
     summary: 'ui_snapshot and ui_act: doing anything a person can do on screen',
