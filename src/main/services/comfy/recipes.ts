@@ -5,6 +5,7 @@ import { dims, Graph, h3Frames, out, randomSeed } from './graph'
 import { baseSize, hiresSize } from '@shared/gen-size'
 import { estimateSongSeconds } from '@shared/music'
 import { RECIPE_BASES } from '@shared/image-styles'
+import type { RefSyntax } from '@shared/ref-tags'
 
 export interface Requirement {
   folder: string
@@ -31,6 +32,8 @@ export interface RecipeDef {
   family: string
   /** Regex (source) for compatible Civitai base models, used to filter model & LoRA pickers. */
   baseModelMatch?: string
+  /** How the model names its inputs: prompts' `@image1` / `@audio1` / `@video1` tags are put in its words at dispatch ('none' = it never sees pictures: tags are dropped). Unset = prompts pass as written (audio recipes: lyrics). */
+  refs?: { syntax: RefSyntax }
   description: string
   estSeconds: number
   params: ParamSpec[]
@@ -681,6 +684,7 @@ const krea2: RecipeDef = {
   mode: 'text',
   family: 'Krea 2',
   baseModelMatch: RECIPE_BASES['krea2-t2i'],
+  refs: { syntax: 'none' },
   description: 'Fast, aesthetic text-to-image in 8 steps. Great default for scenes and portraits.',
   estSeconds: 12,
   params: [
@@ -737,6 +741,7 @@ const qwenT2i: RecipeDef = {
   mode: 'text',
   family: 'Qwen Image',
   baseModelMatch: RECIPE_BASES['qwen21-t2i'],
+  refs: { syntax: 'none' },
   description: 'Precise prompt following and crisp text rendering, native up to 2K.',
   estSeconds: 45,
   params: [
@@ -775,10 +780,11 @@ const qwenEdit: RecipeDef = {
   mode: 'reference',
   family: 'Qwen Image',
   baseModelMatch: RECIPE_BASES['qwen21-edit'],
-  description: 'Edit or re-stage images with up to 10 references. Refer to them as <image1>, <image2>… Best for character-consistent shots.',
+  refs: { syntax: 'qwen' },
+  description: 'Edit or re-stage images with up to 10 references. Refer to them as @image1, @image2… Best for character-consistent shots.',
   estSeconds: 55,
   params: [
-    P.prompt('Refer to references as <image1>, <image2>, …'),
+    P.prompt('Refer to references as @image1, @image2, … (type @ to pick one)'),
     { key: 'images', label: 'Reference images', type: 'images', maxItems: 10, required: true },
     ...negativeParam(QWEN),
     { key: 'sizeFrom', label: 'Output size', type: 'select', default: 'aspect', options: [{ value: 'aspect', label: 'Use aspect ratio' }, { value: 'reference', label: 'Match first reference' }] },
@@ -819,10 +825,11 @@ const klein: RecipeDef = {
   mode: 'reference',
   family: 'Flux 2',
   baseModelMatch: RECIPE_BASES['flux2-klein'],
+  refs: { syntax: 'flux2' },
   description: 'Sub-10-second generation and editing in 4 steps. Add references to edit or keep a character on-model.',
   estSeconds: 8,
   params: [
-    P.prompt('With references: “put image1 character in a rainy alley at night”'),
+    P.prompt('With references: “put the character from @image1 in a rainy alley at night”'),
     { key: 'images', label: 'References (optional)', type: 'images', maxItems: 4 },
     ...negativeParam(KLEIN),
     P.aspect('3:4'),
@@ -871,6 +878,7 @@ const kontext: RecipeDef = {
   mode: 'image-edit',
   family: 'Flux 1',
   baseModelMatch: RECIPE_BASES['flux-kontext'],
+  refs: { syntax: 'kontext' },
   description: 'Instruction-based editing that keeps characters and style intact. One or two input images.',
   estSeconds: 40,
   params: [
@@ -928,6 +936,7 @@ const anima: RecipeDef = {
   mode: 'text',
   family: 'Anima',
   baseModelMatch: RECIPE_BASES['anima-t2i'],
+  refs: { syntax: 'none' },
   description: 'Anime and illustration specialist. Tag-style or natural prompts both work.',
   estSeconds: 25,
   params: [
@@ -978,6 +987,7 @@ const sdxl: RecipeDef = {
   mode: 'text',
   family: 'SDXL',
   baseModelMatch: RECIPE_BASES['sdxl-checkpoint'],
+  refs: { syntax: 'none' },
   description: 'Classic checkpoint pipeline for SDXL, Pony and Illustrious models with LoRA support.',
   estSeconds: 15,
   params: [
@@ -1093,6 +1103,7 @@ const h3Fast: RecipeDef = {
   mode: 'first-frame',
   family: 'MiniMax H3',
   baseModelMatch: RECIPE_BASES['h3-fast'],
+  refs: { syntax: 'h3-frames' },
   description: 'Video with native voice, sound effects and music in 8 steps. Optional first/last frame to animate a shot — use a locked character keyframe for consistency.',
   estSeconds: 150,
   params: [
@@ -1155,16 +1166,17 @@ const h3Ref: RecipeDef = {
   kind: 'video',
   mode: 'reference',
   family: 'MiniMax H3',
-  baseModelMatch: RECIPE_BASES['h3-fast'],
-  description: 'Lock identity and voice: up to 9 reference images and 3 voice clips, referenced in the prompt as <Picture 1>, <Audio 1>…',
+  baseModelMatch: RECIPE_BASES['h3-reference'],
+  refs: { syntax: 'h3' },
+  description: 'Lock identity and voice: up to 9 reference images and 3 voice clips, referenced in the prompt as @image1, @audio1…',
   estSeconds: 240,
   params: [
-    P.prompt('e.g. “<Picture 1> walks into the tavern and says, in the voice of <Audio 1>: ‘Evening.’”'),
+    P.prompt('e.g. “@image1 walks into the tavern and says, in the voice of @audio1: ‘Evening.’” (type @ to pick one)'),
     { key: 'images', label: 'Reference images', type: 'images', maxItems: 9, required: true },
     { key: 'audios', label: 'Voice references', type: 'audios', maxItems: 3 },
     { key: 'firstFrame', label: 'First frame', type: 'image', advanced: true, help: 'Start the clip on this exact frame (e.g. the previous clip’s last frame) so shots join without a jump.' },
     { key: 'voiceGuide', label: 'Voice line (audio guide)', type: 'audio', advanced: true, help: 'Anchor a pre-recorded line from the first frame so the character says exactly it, in that voice.' },
-    { key: 'refVideo', label: 'Reference clip', type: 'video', advanced: true, help: '2–15 s clip referenced as <Video 1> (its soundtrack as the <Audio> right before it) — e.g. the previous shot for motion and continuity.' },
+    { key: 'refVideo', label: 'Reference clip', type: 'video', advanced: true, help: '2–15 s clip referenced as @video1 (its sound comes along with it) — e.g. the previous shot for motion and continuity.' },
     { key: 'duration', label: 'Duration (s)', type: 'number', default: 5, min: 2, max: 15, step: 0.5 },
     P.aspect('16:9'),
     P.quality(0.4, H3_QUALITY),

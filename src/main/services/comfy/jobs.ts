@@ -6,7 +6,7 @@ import { nanoid } from 'nanoid'
 import type { Asset, Character, ComfyConnector, GenJob, GenRequest, RecipeInfo } from '@shared/types'
 import { emit } from '../../ipc'
 import { db } from '../../store'
-import { kindForPath, saveBytes } from '../assets'
+import { hasSoundtrack, kindForPath, saveBytes } from '../assets'
 import type { ComfyClient, OutputFile } from './client'
 import { autoPickFlagged, recipeById, RECIPES, setFlaggedModels, type Models, type RecipeDef } from './recipes'
 import { cachedLibrary, listLocal } from '../models/library'
@@ -18,6 +18,7 @@ import { musicJobChanged, musicJobDone } from './music-jobs'
 import { productionJobChanged, productionJobDone, releaseStuckShots } from './production-jobs'
 import { copyRef, dropCopy, dropUpload, keepInApp, sha1Of } from './outputs'
 import { withSoundtrack } from './soundtrack'
+import { translateRefTags, type RefCounts } from '@shared/ref-tags'
 
 export interface Instance {
   connector: ComfyConnector
@@ -270,7 +271,7 @@ export function listRecipes(): RecipeInfo[] {
     return {
       id: r.id, name: r.name, kind: r.kind, mode: r.mode, family: r.family, description: r.description,
       params: r.params, requires: r.requires.map((q) => ({ folder: q.folder, name: q.name ?? q.label })),
-      estSeconds: r.estSeconds, builtin: true, available: missing.length === 0, missing, baseModelMatch: r.baseModelMatch,
+      estSeconds: r.estSeconds, builtin: true, available: missing.length === 0, missing, baseModelMatch: r.baseModelMatch, refSyntax: r.refs?.syntax,
       autoNsfw: missing.length === 0 && autoPickFlagged(r, models),
       ...(where ? { runs: where.runs } : {})
     }
@@ -727,9 +728,46 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
       params[spec.key] = outArr
     }
   }
+  // Picture / sound / clip tags (`@image1`…) in the words of the model that runs (`@shared/ref-tags`); legacy wording passes.
+  if (recipe.refs && typeof params.prompt === 'string' && params.prompt) params.prompt = await promptForModel(recipe, job, params)
   await refreshModels(inst)
   localizeFiles(recipe, params, inst.models)
   return recipe.build(params, inst.models).nodes
+}
+
+/** The local file of a media param (an asset id, or a path). */
+function mediaPath(v: unknown): string | undefined {
+  if (typeof v !== 'string' || !v) return undefined
+  return db('assets').get(v)?.path ?? (isAbsolute(v) ? v : undefined)
+}
+
+/**
+ * A job's prompt with its reference tags in its model's words, counted against the inputs it really has. H3's reference
+ * clip brings an <Audio> of its own only when it has sound (ComfyUI labels none for a silent clip), so voices after it
+ * shift only then — also for older prompts that numbered them from <Audio 2>.
+ */
+async function promptForModel(recipe: RecipeDef, job: GenJob, params: Record<string, unknown>): Promise<string> {
+  const syntax = recipe.refs!.syntax
+  const len = (v: unknown): number => (Array.isArray(v) ? v.filter(Boolean).length : v ? 1 : 0)
+  const cap = (key: string, n: number): number => Math.min(n, recipe.params.find((p) => p.key === key)?.maxItems ?? n)
+  let videoAudio: boolean | undefined
+  if (syntax === 'h3' && params.refVideo) {
+    const path = mediaPath(job.params.refVideo)
+    videoAudio = path ? await hasSoundtrack(path) : undefined
+  }
+  const counts: RefCounts = {
+    images: syntax === 'h3-frames' ? (params.firstFrame ? 1 : 0) + (params.lastFrame ? 1 : 0) : cap('images', len(params.images)),
+    audios: cap('audios', len(params.audios)),
+    videos: params.refVideo ? 1 : 0,
+    // Unknown: as it always was (the clip's sound is labelled).
+    videoAudio: params.refVideo ? videoAudio !== false : false
+  }
+  let text = String(params.prompt)
+  // A silent reference clip: older prompts counted its soundtrack as <Audio 1>; the voices are one lower.
+  if (syntax === 'h3' && videoAudio === false) text = text.replace(/<Audio (\d+)>/g, (m, n: string) => (Number(n) >= 2 ? `<Audio ${Number(n) - 1}>` : m))
+  const out = translateRefTags(text, syntax, counts)
+  if (out.unmatched.length) console.warn(`[comfy] ${job.id}: ${out.unmatched.map((t) => t.raw).join(', ')} had nothing to point at — left out`)
+  return out.text
 }
 
 /** Jobs being handed to a ComfyUI (uploading inputs, queueing the prompt): a cancel then is finished by `dispatch`. */

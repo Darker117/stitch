@@ -55,6 +55,8 @@ import { autoSize, changed, groupOf, keptOnReset, resolved, visible } from './sp
 import { useGenerateForm } from './form'
 import { StyleButton } from '@/components/image-styles'
 import { applyStyleToGenerate, styleNow } from '@/lib/image-styles'
+import { PromptField, useRefs } from '@/components/ref-tags'
+import { remapRefTags, shiftRefTags } from '@shared/ref-tags'
 
 // Voice panel is built separately; load it only if present.
 const voiceModules = import.meta.glob<{ VoicePanel: ComponentType }>('./VoicePanel.tsx')
@@ -330,6 +332,8 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
   const kindRecipes = recipes.filter((r) => r.kind === kind)
   const recipe = kindRecipes.find((r) => r.id === form.recipe[kind]) ?? kindRecipes.find((r) => r.available) ?? kindRecipes[0]
   const params = (recipe && form.params[recipe.id]) ?? {}
+  // What @image / @audio / @video tags in the prompt point at (the pictures and sounds set below).
+  const promptRefs = useRefs(recipe, params)
   const prompt = form.prompt[kind] ?? ''
   const promptSpec = recipe?.params.find((p) => p.type === 'prompt')
   const hasRefs = !!recipe?.params.some((p) => p.type === 'images')
@@ -444,8 +448,15 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
         const ownImages = Array.isArray(own) ? (own as string[]) : []
         if (ownImages.length && req.recipeId === recipe.id && Array.isArray(req.params.images)) {
           const cap = recipe.params.find((x) => x.key === 'images')?.maxItems ?? 8
-          req.params = { ...req.params, images: [...(req.params.images as string[]), ...ownImages.filter((id) => !(req.params.images as string[]).includes(id))].slice(0, cap) }
+          const images = [...(req.params.images as string[]), ...ownImages.filter((id) => !(req.params.images as string[]).includes(id))].slice(0, cap)
+          // The user's @image tags point at their own pictures: move them to where those pictures ended up (gone = left out).
+          const sent = typeof req.params.prompt === 'string' ? remapRefTags(req.params.prompt, 'image', (n) => (ownImages[n - 1] && images.includes(ownImages[n - 1]) ? images.indexOf(ownImages[n - 1]) + 1 : undefined)) : req.params.prompt
+          const cut = ownImages.filter((id) => !images.includes(id)).length
+          if (cut) toast.info(`${cut} of your pictures didn’t fit`, `${recipe.name} takes ${cap} pictures and the cast’s come first.`)
+          req.params = { ...req.params, images, prompt: sent }
         }
+        // What you wrote and picked, for Reuse settings (the prompt sent also has the cast's lines).
+        req.params = { ...req.params, userPrompt: prompt, userImages: ownImages }
         await submit({ ...req, batch: form.count, label: undefined, origin })
       } else {
         const p = { ...params }
@@ -455,6 +466,8 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
           const pictured = cast.filter((c) => c.referenceAssetId || c.sheet.front)
           const refs = pictured.map((c) => (c.referenceAssetId ?? c.sheet.front) as string)
           p.images = [...refs, ...((p.images as string[]) ?? [])]
+          // The user's own picture tags move past the cast's pictures.
+          if (promptSpec) p[promptSpec.key] = shiftRefTags(String(p[promptSpec.key] ?? ''), 'image', refs.length)
           // A model that takes voice references (H3 Reference): the cast's voices go in too — their sample, or a line
           // spoken in their voice — and the prompt says who is who, so they look and sound like themselves.
           const voiceSpec = recipe.params.find((x) => x.type === 'audios')
@@ -463,11 +476,15 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
             const voices = await voiceReferences(cast, Math.max(0, (voiceSpec.maxItems ?? 3) - mine.length))
             const voiced = cast.filter((c) => voices[c.id])
             if (voiced.length) p[voiceSpec.key] = [...voiced.map((c) => voices[c.id]), ...mine]
+            if (promptSpec && voiced.length) p[promptSpec.key] = shiftRefTags(String(p[promptSpec.key] ?? ''), 'audio', voiced.length)
+            // Who is who, as tags (main numbers them for the model — the reference clip's sound included).
             if (promptSpec && !/<(Picture|Audio|Video) \d+>/i.test(prompt)) {
-              const skip = p.refVideo ? 1 : 0
-              const who = [...pictured.map((c, i) => `<Picture ${i + 1}> is ${c.name}`), ...voiced.map((c, i) => `${c.name} speaks with the voice of <Audio ${i + 1 + skip}>`)]
-              if (who.length) p[promptSpec.key] = `${who.join('. ')}. ${prompt}`
+              const who = [...pictured.map((c, i) => `@image${i + 1} is ${c.name}`), ...voiced.map((c, i) => `${c.name} speaks with the voice of @audio${i + 1}`)]
+              if (who.length) p[promptSpec.key] = `${who.join('. ')}. ${String(p[promptSpec.key] ?? '')}`
             }
+          }
+          if (promptSpec) {
+            p.userPrompt = prompt
           }
         }
         // Tagged with the cast only when the cast went into the render (references); else it's not theirs.
@@ -489,7 +506,10 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
     const r = recipes.find((x) => x.id === j.recipeId)
     if (!r) return
     const pKey = r.params.find((p) => p.type === 'prompt')?.key ?? 'prompt'
-    const { [pKey]: pr, ...rest } = j.params
+    // What the user wrote and picked (a cast render's prompt also carries the lines Stitch added).
+    const { [pKey]: sent, userPrompt, userImages, ...rest } = j.params
+    const pr = typeof userPrompt === 'string' ? userPrompt : sent
+    if (Array.isArray(userImages)) rest.images = userImages
     // Pictures deleted since (an init image, a mask) can't come back.
     for (const s of r.params) {
       const v = rest[s.key]
@@ -532,6 +552,7 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
       onPatch={patch}
       lastSeed={lastSeeds[spec.key]}
       auto={spec.type === 'size' ? autoSize(recipe, spec, values) : undefined}
+      onRefRemoved={(k, n) => form.set((s) => ({ prompt: { ...s.prompt, [kind]: remapRefTags(s.prompt[kind] ?? '', k, (x) => (x < n ? x : x === n ? undefined : x - 1)) } }))}
     />
   )
 
@@ -561,18 +582,24 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
               </button>
             }
           >
-            <div className="glow-border rounded-[12px]" data-active={enhancing || undefined}>
-              <Textarea
+            <PromptField
+                wrap={(field) => (
+                  <div className="glow-border rounded-[12px]" data-active={enhancing || undefined}>
+                    {field}
+                  </div>
+                )}
+                refs={promptRefs}
+                syntax={recipe?.refSyntax}
+                modelName={recipe?.name}
                 value={prompt}
                 minRows={compact ? 4 : 5}
                 maxRows={compact ? 9 : 14}
                 placeholder={kind === 'video' ? 'Describe the shots, motion and the sound…' : kind === 'audio' ? (music ? 'Genre, mood, instruments, vocals, tempo…' : 'Describe the music or sound…') : 'Describe what you want to see…'}
-                onChange={(e) => form.set((s) => ({ prompt: { ...s.prompt, [kind]: e.target.value } }))}
+                onChange={(v) => form.set((s) => ({ prompt: { ...s.prompt, [kind]: v } }))}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void generate()
                 }}
               />
-            </div>
             {music && <StyleTags value={prompt} onChange={(v) => form.set((s) => ({ prompt: { ...s.prompt, [kind]: v } }))} />}
           </Field>
         )}

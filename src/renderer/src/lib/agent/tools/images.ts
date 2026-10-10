@@ -61,7 +61,7 @@ function imageGuide(): string {
   const lead = `- Image prompts (${t2i?.name ?? 'the image model'} reads ${fmt.label.toLowerCase()}): ${fmt.guide}`
   // With saved characters an edit model renders the picture from their references, and it reads plain English.
   const refs = fmt.format === 'natural' ? '' : '\n  When you pass `characters`, write the prompt in plain English instead — an edit model draws them from their reference images.'
-  return `${lead}${refs}\n- Pass saved characters by name in \`characters\` to keep them on-model. edit_image changes an existing picture; refer to its inputs as image 1, image 2… in order. Another model (list_image_models) may read another prompt format.`
+  return `${lead}${refs}\n- Pass saved characters by name in \`characters\` to keep them on-model. edit_image changes an existing picture; refer to its inputs as @image1, @image2… in order (characters you name come after them) — Stitch puts the tags in the editing model's own words. Another model (list_image_models) may read another prompt format.`
 }
 
 export function guide(): string {
@@ -176,8 +176,8 @@ const editImage: AppTool = {
       type: 'object',
       properties: {
         asset_id: { type: 'string', description: 'The picture to edit.' },
-        asset_ids: { type: 'array', items: { type: 'string' }, description: 'Several input pictures (image 1, image 2… in this order).' },
-        instruction: { type: 'string', description: 'What to change, in plain English. Refer to inputs as image 1, image 2….' },
+        asset_ids: { type: 'array', items: { type: 'string' }, description: 'Several input pictures (@image1, @image2… in this order).' },
+        instruction: { type: 'string', description: 'What to change, in plain English. Refer to inputs as @image1, @image2….' },
         aspect: { type: 'string', enum: ASPECTS, description: 'Output shape (default: like the first picture).' },
         characters: { type: 'array', items: { type: 'string' }, description: 'Saved characters to bring in.' },
         model: { type: 'string', description: 'Edit model id or name (default: the app’s image editor — Qwen Image Edit unless Settings → Images says otherwise).' },
@@ -215,12 +215,12 @@ const editImage: AppTool = {
     const cap = recipe.params.find((p) => p.key === 'images')?.maxItems ?? 4
     const images: ID[] = ids.slice(0, cap)
     const who: string[] = []
-    const klein = recipe.id === 'flux2-klein'
     for (const c of chars) {
       const refs = characterRefs(c, 1).filter((id) => !images.includes(id))
       if (!refs.length || images.length >= cap) continue
       images.push(refs[0])
-      who.push(`${c.name} is the person in ${klein ? `image ${images.length}` : `<image${images.length}>`}`)
+      // A tag: main writes it the editing model's way (Qwen <image3>, Klein "image 3", Kontext left / right).
+      who.push(`${c.name} is the person in @image${images.length}`)
     }
     const notes: string[] = []
     if (ids.length > cap) notes.push(`${recipe.name} takes ${cap} pictures — used the first ${cap}.`)

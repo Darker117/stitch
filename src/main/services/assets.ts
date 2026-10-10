@@ -53,6 +53,30 @@ async function ffprobe(): Promise<string | null> {
   return ffprobePath
 }
 
+const soundtracks = new Map<string, boolean>()
+
+/** Does a clip have sound? undefined = can't tell (no ffprobe, unreadable): callers keep their usual assumption. */
+export async function hasSoundtrack(path: string): Promise<boolean | undefined> {
+  let key: string
+  try {
+    key = `${path}|${statSync(path).mtimeMs}`
+  } catch {
+    return undefined
+  }
+  const known = soundtracks.get(key)
+  if (known !== undefined) return known
+  const probe = await ffprobe()
+  if (!probe) return undefined
+  try {
+    const { stdout } = await run(probe, ['-v', 'error', '-select_streams', 'a', '-show_entries', 'stream=index', '-of', 'csv=p=0', path])
+    const has = stdout.trim().length > 0
+    soundtracks.set(key, has)
+    return has
+  } catch {
+    return undefined
+  }
+}
+
 export async function probeMedia(path: string): Promise<MediaProbe> {
   const probe = await ffprobe()
   if (!probe) return { hasAudio: false, hasVideo: kindForPath(path) !== 'audio' }

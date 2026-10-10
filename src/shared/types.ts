@@ -475,6 +475,8 @@ export interface RecipeInfo {
   autoNsfw?: boolean
   /** How prompts for it are written, when the recipe knows better than its id and model name (phone recipes, from their catalog family). */
   promptFormat?: 'danbooru' | 'pony' | 'anima' | 'natural'
+  /** How its model names inputs: `@image1` tags in prompts are put in its words at dispatch (`@shared/ref-tags`; 'none' = dropped). */
+  refSyntax?: import('./ref-tags').RefSyntax
   /** Linked PCs take this kind of job (Settings → GPUs): where it runs and what that PC lacks. `available` then follows it. */
   runs?: import('./cluster-models').RecipeRuns
 }
