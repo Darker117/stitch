@@ -23,6 +23,7 @@ import { characterFor } from '@/features/stories/engine/director'
 import { CARD_TYPES, LIMITS, newCard } from '@/features/stories/engine/defaults'
 import { storyModel } from '@/features/stories/engine/llm'
 import { animateAction, narrateAction, seeAction } from '@/features/stories/engine/media'
+import { clipRecipe, clipsRunnable } from '@/lib/characters'
 import { findPrompts, promptLabel } from '@/features/stories/engine/placeholders'
 import { playerLabel } from '@/features/stories/engine/player'
 import { isAiAction, playerLine } from '@/features/stories/engine/text'
@@ -549,6 +550,7 @@ const storyMedia: AppTool = {
     }
     if (kind === 'animate') {
       if (!hasRecipeKind('video')) return fail('No video model is listed — clips need MiniMax H3 in ComfyUI.')
+      if (!clipsRunnable()) return fail(clipRecipe({ videoRecipeId: adv.settings.videoRecipeId, characters: [] }).why ?? 'No video model can run yet — install MiniMax H3 (install_models).')
       const ids: ID[] = []
       let begun: () => void = () => {}
       const started = new Promise<void>((r) => (begun = r))

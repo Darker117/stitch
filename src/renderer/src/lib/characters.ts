@@ -6,7 +6,7 @@ import { imageChoice, withImageSettings } from '@/lib/image-settings'
 import { buildPrompt, promptFormat } from '@/lib/prompt-format'
 import { hasVoice, quotedLines, spokenGuide, voiceReferences } from '@/lib/voice-refs'
 import { db } from '@/stores/db'
-import { useGen, waitForChain } from '@/stores/gen'
+import { chainResult, useGen, waitForChain } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 
 export interface SlotDef {
@@ -682,6 +682,33 @@ export function clipPath(opts: { videoRecipeId?: string; characters: Character[]
   return hasRef2va() && (!opts.videoRecipeId || opts.videoRecipeId === 'h3-reference') && opts.characters.some((c) => characterRefs(c, 1).length) ? 'reference' : 'fast'
 }
 
+/** A video model the user picked that isn't one of the H3 pair (a ComfyUI workflow from a skill): it runs as itself. */
+export function customVideo(videoRecipeId: string | undefined): RecipeInfo | undefined {
+  if (!videoRecipeId || videoRecipeId.startsWith('h3-')) return undefined
+  return useGen.getState().recipes.find((r) => r.id === videoRecipeId && r.kind === 'video')
+}
+
+/**
+ * The video model a clip will run on, or why none can — checked before anything is painted or spoken: the one chosen
+ * (when it can run), else Automatic's H3 path.
+ */
+export function clipRecipe(opts: { videoRecipeId?: string; characters: Character[] }): { recipe?: RecipeInfo; path: 'reference' | 'fast' | 'custom'; why?: string } {
+  const recipes = useGen.getState().recipes
+  const missing = (r: RecipeInfo | undefined, name: string): string =>
+    r ? `Clips need ${r.name}${r.missing?.length ? ` (missing ${r.missing.join(', ')})` : ''} — install it from the Models page, or pick another video model in the story’s side panel.` : `Clips need ${name} — install it from the Models page.`
+  const custom = customVideo(opts.videoRecipeId)
+  if (custom) return custom.available ? { recipe: custom, path: 'custom' } : { path: 'custom', why: missing(custom, custom.name) }
+  if (opts.videoRecipeId && !recipes.some((r) => r.id === opts.videoRecipeId)) return { path: 'fast', why: `The story’s video model (${opts.videoRecipeId}) isn’t installed any more — pick another in the side panel.` }
+  const path = clipPath(opts)
+  const r = recipes.find((x) => x.id === (path === 'reference' ? 'h3-reference' : 'h3-fast'))
+  return r?.available ? { recipe: r, path } : { path, why: missing(r, 'MiniMax H3') }
+}
+
+/** Can story clips run at all (a video model that's installed where it runs)? */
+export function clipsRunnable(): boolean {
+  return useGen.getState().recipes.some((r) => r.kind === 'video' && r.available)
+}
+
 /**
  * Animate a scene with consistent characters. With the H3 ref2va model it
  * references the characters (and their voices) directly; otherwise it first
@@ -735,9 +762,13 @@ export async function animateScene(opts: {
   step?: <T>(phase: 'images' | 'video' | 'voice', fn: () => Promise<T>) => Promise<T>
   /**
    * FastH3 with a keyframe to paint: the keyframe (with `origin`) and the clip go to the queue as one chain, so the clip
-   * is made even when this window closes or a phone loses its link while the keyframe paints (Gen Space).
+   * is made even when this window closes or a phone loses its link while the keyframe paints (Gen Space, story clips).
    */
   chain?: boolean
+  /** In a chain: a clip that fails hands its keyframe to the origin (a story turn keeps the picture). */
+  keepKeyframe?: boolean
+  /** An automated flow's phase entered before a chain is handed over (its make-room steps for the keyframe run). */
+  between?: (phase: 'images' | 'video') => Promise<void>
 }): Promise<GenJob> {
   const pin = opts.pin ?? ((r: GenRequest): GenRequest => r)
   const step = opts.step ?? (<T>(_phase: 'images' | 'video' | 'voice', fn: () => Promise<T>): Promise<T> => fn())
@@ -750,6 +781,8 @@ export async function animateScene(opts: {
     ...(opts.voiceGuide ? { voiceGuide: opts.voiceGuide } : {}),
     ...(opts.meta ?? {})
   })
+  const custom = customVideo(opts.videoRecipeId)
+  if (custom) return animateCustom(custom, opts, { submit, step, common })
   if (clipPath(opts) === 'reference') {
     const images: ID[] = []
     const audios: ID[] = []
@@ -774,9 +807,13 @@ export async function animateScene(opts: {
         tags.push(`${c.name} speaks with the voice of <Audio ${audios.length + (opts.refVideo ? 1 : 0)}>`)
       }
     }
-    if (opts.placeRef && db.get('assets', opts.placeRef)) {
-      images.push(opts.placeRef)
-      tags.push(`<Picture ${images.length}> shows the place where it happens`)
+    // The place, when the first frame doesn't set it already: an empty view, or an earlier still whose people aren't
+    // necessarily in this shot.
+    const place = opts.placeRef && !opts.firstFrame ? db.get('assets', opts.placeRef) : undefined
+    if (place) {
+      images.push(place.id)
+      const peopled = !!(place.characterIds?.length || (Array.isArray(place.params?.storyPeopleNames) && place.params.storyPeopleNames.length))
+      tags.push(`<Picture ${images.length}> shows the place where it happens${peopled ? ' — only the place: nobody in that picture is in this shot unless named above' : ''}`)
     }
     if (extra.length) {
       const first = images.length + 1
@@ -835,13 +872,17 @@ export async function animateScene(opts: {
     // One chain: the keyframe (and any repaint of it), then the clip on its picture.
     const guide = await guiding
     const req = opts.keyframeRequest ?? sceneImageRequest({ prompt: opts.prompt, characters: opts.characters, aspect: opts.aspect ?? '16:9', projectId: opts.projectId, recipeId: opts.imageRecipeId, extraParams: opts.imageParams, angles: opts.angles })
-    const chained = chainAfter({ ...req, origin: req.origin ?? opts.origin }, clipRequest(undefined, guide), 'firstFrame')
+    const chained = chainAfter({ ...req, origin: req.origin ?? opts.origin }, clipRequest(undefined, guide), 'firstFrame', opts.keepKeyframe)
+    // The keyframe's turn to make room comes first; the whole chain then holds the video's turn until the clip is in.
+    await opts.between?.('images')
     try {
-      const [kf] = await submit(chained)
-      opts.onStage?.('keyframe', kf)
-      return await waitForChain(kf.id)
+      return await step('video', async () => {
+        const [kf] = await submit(chained)
+        opts.onStage?.('keyframe', kf)
+        return waitForChain(kf.id)
+      })
     } finally {
-      if (guide) void invoke('assets:delete', guide.asset.id, true).catch(() => {})
+      if (guide && !opts.voiceGuide) void invoke('assets:delete', guide.asset.id, true).catch(() => {})
     }
   }
   if (!keyframe) {
@@ -874,9 +915,59 @@ export async function animateScene(opts: {
 }
 
 /** `next` after the last render of `req`'s chain (a repaint of the picture…), on its picture; that model unloads first. */
-function chainAfter(req: GenRequest, next: GenRequest, into: GenFollowUp['into']): GenRequest {
-  if (!req.then) return { ...req, then: { request: next, into, free: true } }
-  return { ...req, then: { ...req.then, request: chainAfter(req.then.request, next, into) } }
+type AnimateOpts = Parameters<typeof animateScene>[0]
+
+/**
+ * A clip on a video model of the user's own (a skill's ComfyUI workflow): only the settings it has — the prompt, a start
+ * picture (the keyframe: painted first when there's none), length, aspect, the spoken guide, its model and LoRAs.
+ */
+async function animateCustom(
+  recipe: RecipeInfo,
+  opts: AnimateOpts,
+  io: { submit: (req: GenRequest) => Promise<GenJob[]>; step: <T>(phase: 'images' | 'video' | 'voice', fn: () => Promise<T>) => Promise<T>; common: (id: string) => Record<string, unknown> }
+): Promise<GenJob> {
+  const has = (key: string): boolean => recipe.params.some((p) => p.key === key)
+  const promptKey = recipe.params.find((p) => p.type === 'prompt')?.key ?? 'prompt'
+  const imageKey = has('firstFrame') ? 'firstFrame' : recipe.params.find((p) => p.type === 'image')?.key
+  const prompt = opts.promptFor ? opts.promptFor('fast', '') : opts.prompt
+  const extra = io.common(recipe.id)
+  const params: Record<string, unknown> = {
+    [promptKey]: prompt,
+    ...(has('duration') ? { duration: opts.duration ?? 5 } : {}),
+    ...(has('aspect') ? { aspect: opts.aspect ?? '16:9' } : {}),
+    ...Object.fromEntries(Object.entries(extra).filter(([k]) => k !== 'voiceGuide' || has('voiceGuide'))),
+    ...(extra.loras && !recipe.params.some((p) => p.type === 'loras') ? { loras: undefined } : {})
+  }
+  let first = opts.firstFrame ?? opts.keyframeAssetId
+  if (imageKey && !first) {
+    const req = opts.keyframeRequest ?? sceneImageRequest({ prompt: opts.prompt, characters: opts.characters, aspect: opts.aspect ?? '16:9', projectId: opts.projectId, recipeId: opts.imageRecipeId, extraParams: opts.imageParams, angles: opts.angles })
+    if (imageKey === 'firstFrame' && opts.chain) {
+      await opts.between?.('images')
+      return io.step('video', async () => {
+        const [kf] = await io.submit(chainAfter({ ...req, origin: req.origin ?? opts.origin }, { recipeId: recipe.id, params, label: 'Animated scene', origin: opts.origin, characterIds: opts.characters.map((c) => c.id), projectId: opts.projectId }, 'firstFrame', opts.keepKeyframe))
+        opts.onStage?.('keyframe', kf)
+        return waitForChain(kf.id)
+      })
+    }
+    const done = await io.step('images', async () => {
+      const [kf] = await io.submit(req)
+      opts.onStage?.('keyframe', kf)
+      return chainResult(kf.id)
+    })
+    if (!done.outputs[0]) return done.job
+    first = done.outputs[0]
+  }
+  return io.step('video', async () => {
+    const [job] = await io.submit({ recipeId: recipe.id, params: { ...params, ...(imageKey && first ? { [imageKey]: first } : {}) }, label: 'Animated scene', origin: opts.origin, characterIds: opts.characters.map((c) => c.id), projectId: opts.projectId })
+    opts.onStage?.('video', job)
+    return waitForChain(job.id)
+  })
+}
+
+/** `req` (and its own follow-ups), then `next` on its last picture; `fallback` = a failed `next` hands that picture to the origin. */
+export function chainAfter(req: GenRequest, next: GenRequest, into: GenFollowUp['into'], fallback = false): GenRequest {
+  if (!req.then) return { ...req, then: { request: next, into, free: true, ...(fallback ? { fallback } : {}) } }
+  return { ...req, then: { ...req.then, request: chainAfter(req.then.request, next, into, fallback) } }
 }
 
 function hasModel(re: RegExp): boolean {

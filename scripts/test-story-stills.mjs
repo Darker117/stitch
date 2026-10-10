@@ -407,7 +407,13 @@ console.log('Animate plans the shot once')
   const sub = g.__gen.submitted
   check('one director call for the keyframe and the clip', calls === 1, `calls=${calls} ${err ? errorOf(err) : ''}`)
   const kf = String(sub[0]?.params?.prompt ?? '')
-  const clip = String(sub[1]?.params?.prompt ?? '')
+  // The clip rides on the keyframe as its last follow-up: one chain in the queue.
+  const lastOf = (r) => (r?.then ? lastOf(r.then.request) : r)
+  const link = (r) => (r?.then?.request?.then ? link(r.then.request) : r?.then)
+  const clipReq = sub.length === 1 ? lastOf(sub[0]) : sub[1]
+  const clip = String(clipReq?.params?.prompt ?? '')
+  check('keyframe → clip go to the queue as one chain', sub.length === 1 && clipReq?.recipeId === 'h3-fast' && link(sub[0])?.into === 'firstFrame' && link(sub[0])?.fallback === true, `submitted ${sub.length}: ${sub.map((r) => r.recipeId).join(', ')}`)
+  check('the keyframe is the turn’s (origin) and marked as a keyframe', sub[0]?.origin?.id === 'adv1' && sub[0]?.origin?.sub === 't1' && sub[0]?.params?.storyKeyframe === true)
   check('the keyframe and the clip show the same shot', /wide/i.test(kf) && /wide/i.test(clip) && /Kael/.test(kf) && /Exactly two people on screen/.test(clip), `\n    keyframe: ${kf}\n    clip: ${clip}`)
 }
 

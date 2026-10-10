@@ -540,6 +540,11 @@ export interface GenFollowUp {
   fallback?: boolean
   /** Unload the first render's models from its ComfyUI before this one runs (paint → unload → the image editor loads). */
   free?: boolean
+  /**
+   * A step the chain can do without (a repaint that puts characters in): when it fails, its own `then` starts on the
+   * picture it was given, so a story clip is still made on the painting.
+   */
+  skip?: boolean
 }
 
 export interface GenRequest {

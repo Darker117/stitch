@@ -6,12 +6,12 @@ import { nanoid } from 'nanoid'
 import type { ActionType, Adventure, GenJob, StoryAction } from '@shared/types'
 import { errorText } from '@/lib/api'
 import { db } from '@/stores/db'
-import { chainResult, hasRecipeKind } from '@/stores/gen'
+import { chainResult } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { action as makeAction } from '../engine/adventure'
 import { joinAction, syncAdventureCast } from '../engine/cast'
 import type { ContextResult } from '../engine/context'
-import { animateAction, narrateAction, seeAction } from '../engine/media'
+import { animateAction, autoClips, narrateAction, seeAction } from '../engine/media'
 import { runTurn, stopUpkeep, upkeep, type TurnHandle } from '../engine/turn'
 import { cleanOutput, isAiAction } from '../engine/text'
 import { keepThinking, passageThinking, storyThinking } from '../engine/thinking'
@@ -345,8 +345,8 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
         const fresh = latest(advId)
         if (fresh && !stopped.current) {
           const { autoSee, autoNarrate } = fresh.settings
-          // No video recipe listed at all (the phone app offline): clips are skipped, stills still render.
-          const autoAnimate = fresh.settings.autoAnimate && hasRecipeKind('video')
+          // No video model that can run (or none listed: the phone app offline): clips are skipped, stills still render.
+          const autoAnimate = autoClips(fresh)
           if (autoSee && autoAnimate) void seeThenAnimate(targetId)
           else if (autoSee) void see(targetId)
           else if (autoAnimate) void animate(targetId)

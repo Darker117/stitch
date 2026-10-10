@@ -5,10 +5,10 @@
 import { nanoid } from 'nanoid'
 import type { ActionType, Adventure, Character, CollectionName, ID, Scenario, StoryAction } from '@shared/types'
 import { loadCollection, db } from '@/stores/db'
-import { chainResult, hasRecipeKind } from '@/stores/gen'
+import { chainResult } from '@/stores/gen'
 import { action as makeAction, finalizeAdventure, mergeScenario, needsSetup, scenarioTexts, startAdventure } from '@/features/stories/engine/adventure'
 import { addToCast, syncAdventureCast } from '@/features/stories/engine/cast'
-import { animateAction, narrateAction, seeAction } from '@/features/stories/engine/media'
+import { animateAction, autoClips, narrateAction, seeAction } from '@/features/stories/engine/media'
 import { characterKey, findPrompts, isNamePrompt, promptLabel } from '@/features/stories/engine/placeholders'
 import { profileName, type PlayerMode, type StartPlayer } from '@/features/stories/engine/player'
 import { runInputScripts, runOutputScripts, ScriptStopError } from '@/features/stories/engine/scripts/play'
@@ -338,8 +338,8 @@ function autoMedia(advId: ID, actionId: ID): TurnOutcome['media'] {
   const target = adv?.actions.find((a) => a.id === actionId)
   if (!adv || !target) return undefined
   const { autoSee, autoNarrate } = adv.settings
-  // No video recipe listed at all: clips are skipped, stills still render.
-  const autoAnimate = !!adv.settings.autoAnimate && hasRecipeKind('video')
+  // No video model that can run: clips are skipped (said once), stills still render.
+  const autoAnimate = autoClips(adv)
   const out: NonNullable<TurnOutcome['media']> = []
   if (autoSee && autoAnimate) {
     out.push('see', 'animate')

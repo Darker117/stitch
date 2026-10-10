@@ -3,7 +3,7 @@
 // model), then the image editor (Qwen Image Edit) turns that picture into the reverse angle, a side view, the view
 // from above, a closer look and the place at night. They live on the card (`StoryCard.sheet`); stills of the place
 // use the view that fits the shot as the edit model's place reference and H3 Reference clips get it as a picture of
-// the place (`director.ts placeRefFor`). Job ids stay on the card until the views are in, so a run carries on when
+// the place (`media.ts placePicture`). Job ids stay on the card until the views are in, so a run carries on when
 // the story opens again (`resumeLocationSheets`).
 import { create } from 'zustand'
 import { refTag, translateRefTags, type RefSyntax } from '@shared/ref-tags'

@@ -33,14 +33,14 @@ import { nanoid } from 'nanoid'
 import { REF_WORDING } from '@shared/ref-tags'
 import type { Adventure, Asset, Character, GenJob, GenRequest, ID, LoraRef, RecipeInfo, SheetSlot, ShotLine, ShotSubject, StoryAction, StoryShot, Timeline, TimelineClip, TimelineTrack } from '@shared/types'
 import { errorText, invoke } from '@/lib/api'
-import { andList, animateScene, characterRefs, characterRefsFor, clipPath, facesPassRequest, loraFits, loraInfo, lorasFor, pickEditRecipe, resolveSceneRecipe, sceneImageRequest, takesImages, type LoraInfo, type SceneCast } from '@/lib/characters'
+import { andList, animateScene, characterRefs, characterRefsFor, clipRecipe, clipsRunnable, facesPassRequest, loraFits, loraInfo, lorasFor, pickEditRecipe, resolveSceneRecipe, sceneImageRequest, takesImages, type LoraInfo, type SceneCast } from '@/lib/characters'
 import type { FlowRun } from '@/lib/flows'
 import { withImageSettings } from '@/lib/image-settings'
 import { storyEditLoras, storyEditStyle } from '@/lib/image-styles'
 import { buildPrompt, negativeFor, promptFormat, type FormatInfo, type PromptParts, type PromptSubject } from '@/lib/prompt-format'
 import { voiceReferences } from '@/lib/voice-refs'
 import { db } from '@/stores/db'
-import { chainResult, useGen, type ChainResult } from '@/stores/gen'
+import { chainResult, hasRecipeKind, useGen, type ChainResult } from '@/stores/gen'
 import { useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
 import { bubbleLayers, bubblesOn, COMIC_STYLE, storyLines } from './bubbles'
@@ -694,7 +694,9 @@ function stillRequest(
     // The painting's picture goes first; if the repaint fails the painting stands as the turn's still (a draft). Only
     // the repaint counts as the characters' picture.
     if (follow) {
-      req.then = { request: follow, into: 'images', fallback: true }
+      // The painter leaves its GPU for the editor when they share a ComfyUI; a clip chained after a repaint that failed
+      // still goes on, on the painting (`skip`).
+      req.then = { request: follow, into: 'images', fallback: true, skip: true, free: true }
       req.characterIds = undefined
       req.params = { ...req.params, storyStage: 'draft' }
     }
@@ -842,6 +844,23 @@ export function previousClip(adv: Adventure, target: StoryAction, shot: StorySho
   return undefined
 }
 
+/** Stories told this session that their automatic clips are skipped. */
+const toldNoClips = new Set<ID>()
+
+/**
+ * Should a new turn get its clip on its own? Auto clips are on and a video model is listed (none at all: the phone app
+ * offline) — and one can run: else the clip is skipped (said once per story) instead of painting a keyframe for nothing.
+ */
+export function autoClips(adv: Adventure): boolean {
+  if (!adv.settings.autoAnimate || !hasRecipeKind('video')) return false
+  if (clipsRunnable()) return true
+  if (!toldNoClips.has(adv.id)) {
+    toldNoClips.add(adv.id)
+    toast.info('Clips are skipped for now', clipRecipe({ videoRecipeId: adv.settings.videoRecipeId, characters: [] }).why ?? 'No video model can run yet.')
+  }
+  return false
+}
+
 /** Animate a turn: the shot's place, camera and people, its exact lines in the speakers' voices, continuing the last clip. */
 export async function animateAction(adv: Adventure, target: StoryAction, onStage?: (stage: 'keyframe' | 'video', job: GenJob) => void): Promise<GenJob> {
   return withStoryRun({ kind: 'adventures', id: adv.id }, true, (flow) => animateWith(flow, adv, target, onStage))
@@ -852,6 +871,8 @@ async function animateWith(flow: FlowRun, adv: Adventure, target: StoryAction, o
   target = adv.actions.find((a) => a.id === target.id) ?? target
   const s = adv.settings
   const aspect = clipAspect(adv)
+  // No video model that can run: say so before anything is planned, spoken or painted.
+  if (!clipsRunnable()) throw new Error(clipRecipe({ videoRecipeId: s.videoRecipeId, characters: [] }).why ?? 'Clips need a video model (MiniMax H3) — install it from the Models page.')
   const vloras = await loraInfo(s.videoGen?.loras)
   // Reuse this turn's plan (a still was just planned for it), else plan now.
   // The director writes the keyframe's image prompt; the H3 prompt is assembled from the plan.
@@ -860,8 +881,10 @@ async function animateWith(flow: FlowRun, adv: Adventure, target: StoryAction, o
   adv = d.adv
   target = adv.actions.find((a) => a.id === target.id) ?? target
   const shot = d.shot
-  const path = clipPath({ videoRecipeId: s.videoRecipeId, characters: d.characters })
-  const video = useGen.getState().recipes.find((r) => r.id === (path === 'reference' ? 'h3-reference' : 'h3-fast'))
+  const pick = clipRecipe({ videoRecipeId: s.videoRecipeId, characters: d.characters })
+  if (!pick.recipe) throw new Error(pick.why ?? 'Clips need a video model.')
+  const video = pick.recipe
+  const path = pick.path
   const comic = comicStyle(adv, video, s.videoGen?.model, vloras, s.videoGen?.trigger)
 
   // Continuity: same place, straight on from the last clip → start on its last frame.
@@ -917,32 +940,23 @@ async function animateWith(flow: FlowRun, adv: Adventure, target: StoryAction, o
     // FastH3 without continuity animates a keyframe: the turn's still when it fits the clip, else a fresh one from the plan.
     // H3 Reference starts on the turn's still too, so the clip is the picture the reader saw coming to life.
     let keyframeAssetId: ID | undefined
-    let keyframe: Promise<ChainResult | undefined> = Promise.resolve(undefined)
+    let keyframeRequest: GenRequest | undefined
     // A still made for other words (before a Retry or an Edit) isn't this passage's start frame.
     const still = firstFrame ? undefined : wholeFirst(target.media).find((m) => fitsAspect(db.get('assets', m.assetId), aspect) && madeFor(db.get('assets', m.assetId), target))
-    if (path === 'fast' && !firstFrame) {
+    const takesFrame = path !== 'custom' || video.params.some((p) => p.key === 'firstFrame' || p.type === 'image')
+    if (path !== 'reference' && !firstFrame && takesFrame) {
       if (still) keyframeAssetId = still.assetId
       else {
-        // The clip's own plan: the keyframe and the clip's prompt are the same shot.
-        const req = (await planStill(adv, target, { aspect, reuse: true, flow, directed: d })).req
-        if (!req.then) req.params = { ...req.params, storyStage: 'keyframe' }
-        keyframe = flow.step('images', async () => {
-          const [kf] = await useGen.getState().submit(flow.pin(req))
-          onStage?.('keyframe', kf)
-          // Painted in the story's style and then repainted with the characters: the repaint is the frame (its draft
-          // when the repaint failed).
-          const r = await chainResult(kf.id)
-          noteDraft(adv, r)
-          return r
-        })
+        // The clip's own plan: the keyframe and the clip's prompt are the same shot. It goes to the queue with the clip
+        // as one chain (painted, the characters put in, then animated), so the clip comes even if this window closes.
+        keyframeRequest = (await planStill(adv, target, { aspect, reuse: true, flow, directed: d, origin: { type: 'adventure', id: adv.id, sub: target.id } })).req
+        const stage = (r: GenRequest): GenRequest => ({ ...r, params: { ...r.params, storyKeyframe: true }, ...(r.then ? { then: { ...r.then, request: stage(r.then.request) } } : {}) })
+        keyframeRequest = stage(keyframeRequest)
       }
     } else if (path === 'reference' && still) firstFrame = still.assetId
 
-    const [spoken, voiceRefs, kf] = await Promise.all([speaking, voicing, keyframe])
-    if (kf) {
-      if (!kf.outputs[0]) return kf.job
-      keyframeAssetId = kf.outputs[0]
-    }
+    // The lines are spoken first: the chain needs its guide when it's handed over.
+    const [spoken, voiceRefs] = await Promise.all([speaking, voicing])
     // The clip lasts as long as its lines (2–15 s); without lines the Clip length setting applies.
     let lines = shot.lines
     let duration = s.videoGen?.duration ?? 5
@@ -960,6 +974,10 @@ async function animateWith(flow: FlowRun, adv: Adventure, target: StoryAction, o
       keyframeAssetId,
       firstFrame,
       voiceGuide: spoken?.asset.id,
+      keyframeRequest,
+      chain: !!keyframeRequest,
+      keepKeyframe: true,
+      between: flow.between,
       voiceIds: onScreen,
       voiceRefs,
       // The story's lines are its own business (spoken above, or left to the model when the story says so).

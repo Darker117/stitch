@@ -182,7 +182,8 @@ export async function retryJob(job: GenJob): Promise<GenJob[]> {
  */
 export async function waitForChain(id: string): Promise<GenJob> {
   let j = await waitForJob(id)
-  for (let i = 0; i < 4 && j.status === 'done' && j.next; i++) j = await waitForJob(j.next)
+  // A step that failed but was skipped (`GenFollowUp.skip`) has a `next` too: the chain went on without it.
+  for (let i = 0; i < 6 && (j.status === 'done' || j.status === 'error') && j.next; i++) j = await waitForJob(j.next)
   return j
 }
 

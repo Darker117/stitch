@@ -317,6 +317,12 @@ function sendJob(job: GenJob, urgent: boolean): void {
 
 function publish(job: GenJob, persist: boolean): void {
   const prev = jobs.get(job.id)
+  // A step the chain can skip failed: the chain goes on from the picture before it — decided first, so everyone who
+  // hears of the failure also hears where the chain went (`next`).
+  if (prev && prev.status !== 'error' && job.status === 'error' && job.prev && job.then && !job.next) {
+    const next = skipFailed(job)
+    if (next) job = { ...job, next: next.id }
+  }
   jobs.set(job.id, job)
   if (persist) db('jobs').put({ ...job, preview: undefined }, true)
   sendJob(job, persist || !prev || prev.status !== job.status || prev.next !== job.next || prev.waiting !== job.waiting)
@@ -332,7 +338,7 @@ function publish(job: GenJob, persist: boolean): void {
       notifyFinished(job, job.label ?? recipeById(job.recipeId)?.name ?? 'Generation')
     }
     // A follow-up that failed: the render it followed goes where the chain was headed (a still keeps its draft).
-    if (prev && prev.status !== 'error' && job.status === 'error' && job.prev) fallBack(job)
+    if (prev && prev.status !== 'error' && job.status === 'error' && job.prev && !job.next) fallBack(job)
   }
 }
 
@@ -388,8 +394,39 @@ function unloadModels(connectorId: string): Promise<void> {
   return run
 }
 
+/** The job before this one in its chain, done with pictures: past steps that failed and were skipped. */
+function doneBefore(job: GenJob): GenJob | undefined {
+  let cur: GenJob | undefined = job
+  for (let i = 0; i < 6 && cur?.prev; i++) {
+    cur = jobs.get(cur.prev) ?? db('jobs').get(cur.prev) ?? undefined
+    if (cur?.status === 'done' && cur.outputs.length) return cur
+  }
+  return undefined
+}
+
+/** A skippable step failed (`GenFollowUp.skip`): start what came after it on the picture it was given. */
+function skipFailed(job: GenJob): GenJob | undefined {
+  const first = jobs.get(job.prev!) ?? db('jobs').get(job.prev!) ?? undefined
+  if (!first?.then?.skip || !first.outputs.length) return undefined
+  const assets = first.outputs.map((id) => db('assets').get(id)).filter((a): a is Asset => !!a)
+  if (!assets.length) return undefined
+  try {
+    return followUp(job, assets)
+  } catch (err) {
+    console.warn('[comfy] could not carry on after a skipped step', err)
+    return undefined
+  }
+}
+
 function fallBack(job: GenJob): void {
   const first = jobs.get(job.prev!) ?? db('jobs').get(job.prev!) ?? undefined
+  // The step before failed and was skipped: what it was given is the picture to fall back on.
+  if (first?.then?.fallback && first.status === 'error') {
+    const before = doneBefore(first)
+    const assets = (before?.outputs ?? []).map((id) => db('assets').get(id)).filter((a): a is Asset => !!a)
+    if (before && assets.length) runHooks({ ...before, next: undefined, origin: job.origin ?? before.origin }, assets)
+    return
+  }
   if (!first?.then?.fallback || !first.outputs.length) return
   const assets = first.outputs.map((id) => db('assets').get(id)).filter((a): a is Asset => !!a)
   if (assets.length) runHooks({ ...first, next: undefined, origin: job.origin ?? first.origin }, assets)
@@ -403,8 +440,10 @@ function followUp(job: GenJob, assets: Asset[]): GenJob | undefined {
   const params = { ...f.request.params }
   if (f.into === 'images') params.images = [pic.id, ...(Array.isArray(params.images) ? params.images : [])]
   else params[f.into] = pic.id
-  // Another model takes over: the first one leaves the GPU first.
-  const free = f.free && job.connectorId && f.request.recipeId !== job.recipeId ? job.connectorId : f.request.free
+  // Another model takes over on the same ComfyUI: the first one leaves its GPU first. One pinned to another ComfyUI
+  // (a plan with a GPU each) needs no room made here — the first model stays loaded for the next turn.
+  const elsewhere = !!f.request.connectorId && f.request.connectorId !== job.connectorId
+  const free = f.free && job.connectorId && f.request.recipeId !== job.recipeId && !elsewhere ? job.connectorId : f.request.free
   const [next] = submit({ ...f.request, params, ...(free ? { free } : {}) })
   if (next) update(next.id, { prev: job.id }, true)
   return next

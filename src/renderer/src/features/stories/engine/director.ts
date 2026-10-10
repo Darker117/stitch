@@ -27,7 +27,6 @@ import { useOffline } from '@/lib/offline'
 import { db } from '@/stores/db'
 import { pronounInStory, pronounOf, resolveCharacter } from './cast-voices'
 import { cardKeys, triggeredCards } from './context'
-import { locationRefFor } from './location-sheets'
 import { extractQuotes, findPerson, passageText, storyPeople, verbatim, type Person, type Quote } from './dialogue'
 import { invoke, parseJsonLoose } from '@/lib/api'
 import { complete, storyModel } from './llm'
@@ -203,41 +202,6 @@ export function placeCue(passage: string, adv: Pick<Adventure, 'cards'>): { name
     return { name: m[1], description: clip(sentence.trim(), 300), entered: true }
   }
   return undefined
-}
-
-/**
- * The picture that shows a place: the latest still in the same place for a continuing scene; else the view of its
- * location sheet that fits the shot (a place its card has a sheet for — new places too); else the still that
- * established it.
- */
-export function placeRefFor(adv: Adventure, shot: Pick<StoryShot, 'location' | 'change'> & Partial<Pick<StoryShot, 'camera' | 'time' | 'lighting'>>, target: StoryAction): ID | undefined {
-  const idx = adv.actions.findIndex((a) => a.id === target.id)
-  const before = (idx >= 0 ? adv.actions.slice(0, idx) : adv.actions).slice(-8)
-  if (shot.change === 'same') {
-    for (const a of [...before].reverse()) {
-      if (a.shot?.location.id !== shot.location.id) continue
-      const img = sceneStill(a)
-      if (img) return img
-    }
-  }
-  const sheet = locationRefFor(adv, shot)
-  if (sheet) return sheet
-  if (shot.change === 'new') return undefined
-  const place = adv.scene?.places.find((p) => p.id === shot.location.id)
-  if (place?.stillAssetId && db.get('assets', place.stillAssetId)) return place.stillAssetId
-  // Any still ever shot there.
-  for (const a of [...adv.actions].reverse()) {
-    if (a.shot?.location.id !== shot.location.id) continue
-    const img = sceneStill(a)
-    if (img) return img
-  }
-  return undefined
-}
-
-/** The still of a turn that shows its scene: the latest whole picture, before any closer panel of the same moment. */
-function sceneStill(a: StoryAction): ID | undefined {
-  const images = [...(a.media ?? [])].reverse().filter((m) => m.kind === 'image' && db.get('assets', m.assetId))
-  return (images.find((m) => !(Number(db.get('assets', m.assetId)?.params?.storyPanel ?? 0) > 0)) ?? images[0])?.assetId
 }
 
 // ─── Poses carried over ──────────────────────────────────────────────────────
