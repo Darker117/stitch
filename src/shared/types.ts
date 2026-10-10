@@ -989,6 +989,10 @@ export type ImageUse = 'sheets' | 'portraits' | 'locations' | 'covers' | 'artwor
 export interface ImageChoice {
   recipeId?: string
   params?: Record<string, unknown>
+  /** The image style these settings came from (`@shared/image-styles`), shown as its name. */
+  styleId?: string
+  /** Words every prompt of this kind gets (the style's LoRA activation words). */
+  trigger?: string
 }
 
 export interface AdventureSettings {
@@ -1031,6 +1035,10 @@ export interface AdventureSettings {
     faces?: boolean
     /** Default on: a moment with more lines than fit in one picture's bubbles gets up to three pictures, each closer on who speaks. */
     panels?: boolean
+    /** The image style applied (`@shared/image-styles` id) — its editor line and edit LoRAs go to the faces pass. */
+    style?: string
+    /** That style's optional files switched on. */
+    styleExtras?: string[]
   }
   /**
    * Model, LoRA stack and length for story clips. `aspect` defaults to the stills'; `continuity` (default on) starts a clip in
@@ -1525,6 +1533,10 @@ export interface CivitaiVersion {
   files: CivitaiFile[]
   publishedAt?: string
   downloadCount?: number
+  /** Civitai's rating of the version (a single level: 1 PG … 16 XXX). */
+  nsfwLevel?: number
+  /** 'Public', or 'EarlyAccess' / 'Private' (those can't be downloaded freely). */
+  availability?: string
 }
 
 export interface CivitaiModel {
@@ -1532,6 +1544,10 @@ export interface CivitaiModel {
   name: string
   type: string
   nsfw: boolean
+  /** Bitmask of the levels its pictures reach (1 PG, 2 PG-13, 4 R, 8 X, 16 XXX, 32 blocked): 29 = PG + R + X + XXX. */
+  nsfwLevel?: number
+  /** What the licence lets people do with images made with it ('Image' = sell them). */
+  allowCommercialUse?: string[]
   description?: string
   tags: string[]
   creator?: string
@@ -1546,6 +1562,8 @@ export interface CivitaiQuery {
   types?: string[]
   /** Civitai base models: "SDXL 1.0", "SD 1.5", "Illustrious", "Pony", "Flux.1 D", "Krea 2", "Qwen", … */
   baseModels?: string[]
+  /** One Civitai tag ("manga", "painting", "cinematic") — finds style LoRAs a word search misses. */
+  tag?: string
   sort?: string
   period?: string
   /** Include NSFW results (thumbnails are still hidden in the UI when the toggle is on). */
@@ -1721,6 +1739,7 @@ export type CollectionName =
   | 'workspaces'
   | 'productions'
   | 'radioStations'
+  | 'imageStyles'
 
 export interface CollectionMap {
   connectors: Connector
@@ -1753,6 +1772,8 @@ export interface CollectionMap {
   productions: import('./production').Production
   /** Live radio stations the user saved (music studio → Radio, `@shared/webradio`). */
   radioStations: import('./webradio').SavedStation
+  /** Image style presets people and agents saved (`@shared/image-styles`; the built-in ones live in code). */
+  imageStyles: import('./image-styles').ImageStylePreset
 }
 
 export interface DbChange {

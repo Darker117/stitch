@@ -31,11 +31,12 @@
 // lines at the times they're heard) say what each body is doing, what they hold and how they look.
 import { nanoid } from 'nanoid'
 import { REF_WORDING } from '@shared/ref-tags'
-import type { Adventure, Asset, Character, GenJob, GenRequest, ID, RecipeInfo, SheetSlot, ShotLine, ShotSubject, StoryAction, StoryShot, Timeline, TimelineClip, TimelineTrack } from '@shared/types'
+import type { Adventure, Asset, Character, GenJob, GenRequest, ID, LoraRef, RecipeInfo, SheetSlot, ShotLine, ShotSubject, StoryAction, StoryShot, Timeline, TimelineClip, TimelineTrack } from '@shared/types'
 import { errorText, invoke } from '@/lib/api'
 import { andList, animateScene, characterRefs, characterRefsFor, clipPath, facesPassRequest, loraFits, loraInfo, lorasFor, pickEditRecipe, resolveSceneRecipe, sceneImageRequest, takesImages, type LoraInfo, type SceneCast } from '@/lib/characters'
 import type { FlowRun } from '@/lib/flows'
 import { withImageSettings } from '@/lib/image-settings'
+import { storyEditLoras, storyEditStyle } from '@/lib/image-styles'
 import { buildPrompt, negativeFor, promptFormat, type FormatInfo, type PromptParts, type PromptSubject } from '@/lib/prompt-format'
 import { voiceReferences } from '@/lib/voice-refs'
 import { db } from '@/stores/db'
@@ -618,7 +619,7 @@ function stillRequest(
   target: StoryAction,
   d: Directed,
   loras: LoraInfo[],
-  opts: { aspect: string; origin?: GenRequest['origin']; flow?: FlowRun; lines: ShotLine[]; panel?: { id: string; i: number; n: number }; after?: Asset }
+  opts: { aspect: string; origin?: GenRequest['origin']; flow?: FlowRun; lines: ShotLine[]; panel?: { id: string; i: number; n: number }; after?: Asset; editLoras?: LoraRef[] }
 ): GenRequest {
   const s = adv.settings
   // Who's really in frame and whether the place has a still.
@@ -687,7 +688,9 @@ function stillRequest(
   if (edit) {
     // Everyone left to right as painted, each told apart by where they stand and what they do: the repaint keeps them
     // posed exactly so. The place's picture keeps the setting the same place (a later panel's: the moment's first).
-    const follow = facesPassRequest({ characters: pictured, edit, aspect: opts.aspect, angles: d.angles, cast: roster, place: opts.after?.id ?? d.place?.id, origin: opts.origin, projectId: adv.projectId, loras: lorasFor(edit, loras), meta })
+    // The story's image style: its line for the editor ("keep it black-and-white…") and its edit LoRAs.
+    const editLoras = [...lorasFor(edit, loras), ...(opts.editLoras ?? []).filter((l) => !loras.some((x) => x.ref.name === l.name))]
+    const follow = facesPassRequest({ characters: pictured, edit, aspect: opts.aspect, angles: d.angles, cast: roster, place: opts.after?.id ?? d.place?.id, origin: opts.origin, projectId: adv.projectId, loras: editLoras.length ? editLoras : undefined, meta, style: storyEditStyle(s) })
     // The painting's picture goes first; if the repaint fails the painting stands as the turn's still (a draft). Only
     // the repaint counts as the characters' picture.
     if (follow) {
@@ -731,7 +734,8 @@ export async function planStill(
   const lettered = wantsBubbles(d.adv, comicStyle(d.adv, guess.recipe, guess.model, loras, s.imageGen?.trigger, promptFormat(guess.recipe?.id, guess.model, { refs: guess.refs })))
   const groups = panelLines(d.shot.lines, lettered && s.imageGen?.panels !== false)
   const panel = groups.length > 1 ? { id: nanoid(8), n: groups.length } : undefined
-  const req = stillRequest(adv, target, d, loras, { ...opts, lines: groups[0], panel: panel ? { ...panel, i: 0 } : undefined })
+  const editLoras = await storyEditLoras(s)
+  const req = stillRequest(adv, target, d, loras, { ...opts, lines: groups[0], panel: panel ? { ...panel, i: 0 } : undefined, editLoras })
   const more = panel
     ? (first: Asset): GenRequest[] => {
         const out: GenRequest[] = []
@@ -739,7 +743,7 @@ export async function planStill(
         groups.slice(1).forEach((lines, k) => {
           const shot = panelShot(d.shot, lines, before)
           before = shot.subjects
-          out.push(stillRequest(adv, target, directedFor(d, shot), loras, { ...opts, lines: shot.lines, panel: { ...panel, i: k + 1 }, after: first }))
+          out.push(stillRequest(adv, target, directedFor(d, shot), loras, { ...opts, lines: shot.lines, panel: { ...panel, i: k + 1 }, after: first, editLoras }))
         })
         return out
       }

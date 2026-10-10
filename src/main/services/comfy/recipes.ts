@@ -4,6 +4,7 @@ import type { GenKind, ParamSpec } from '@shared/types'
 import { dims, Graph, h3Frames, out, randomSeed } from './graph'
 import { baseSize, hiresSize } from '@shared/gen-size'
 import { estimateSongSeconds } from '@shared/music'
+import { RECIPE_BASES } from '@shared/image-styles'
 
 export interface Requirement {
   folder: string
@@ -93,6 +94,10 @@ export function autoPickFlagged(r: RecipeDef, models: Models): boolean {
 
 /** Checkpoints that aren't audio models (Stable Audio, YuE, ACE-Step all ship as "checkpoints" too). */
 const NOT_AUDIO_CKPT = /^(?!.*(stable_audio|yue|ace_?step|audio)).+$/i
+/** Krea 2 model files (not Flux.1 Krea finetunes, a different architecture): krea2_…, krea-2…, …_k2 / KREA2 finetunes. */
+const KREA2_FILE = /krea[-_ ]?2|(^|[^a-z0-9])k2([^a-z0-9]|$)/i
+/** Flux 2 Klein 4B files (the encoder Stitch loads is the 4B's; a 9B never loads with it). */
+const KLEIN4B_FILE = /^(?!.*9b).*klein/i
 
 const ASPECT_OPTIONS = ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '21:9'].map((v) => ({ value: v, label: v }))
 
@@ -675,7 +680,7 @@ const krea2: RecipeDef = {
   kind: 'image',
   mode: 'text',
   family: 'Krea 2',
-  baseModelMatch: 'krea',
+  baseModelMatch: RECIPE_BASES['krea2-t2i'],
   description: 'Fast, aesthetic text-to-image in 8 steps. Great default for scenes and portraits.',
   estSeconds: 12,
   params: [
@@ -691,14 +696,14 @@ const krea2: RecipeDef = {
     ...img2imgParams()
   ],
   requires: [
-    { folder: 'diffusion_models', label: 'Krea 2 model', match: /krea/i },
+    { folder: 'diffusion_models', label: 'Krea 2 model', match: KREA2_FILE },
     { folder: 'text_encoders', label: 'Qwen3-VL 4B encoder', name: 'qwen3vl_4b_fp8_scaled.safetensors' },
     { folder: 'vae', label: 'Qwen Image VAE', name: 'qwen_image_vae.safetensors' }
   ],
   build(raw, m) {
     const p = withDefaults(krea2.params, raw)
     const g = new Graph()
-    const unet = g.add('UNETLoader', { unet_name: pick(m, 'diffusion_models', p.model, [/krea2.*turbo/i, /krea/i], 'krea2_turbo_int8_convrot.safetensors'), weight_dtype: 'default' })
+    const unet = g.add('UNETLoader', { unet_name: pick(m, 'diffusion_models', p.model, [/krea2.*turbo/i, KREA2_FILE], 'krea2_turbo_int8_convrot.safetensors'), weight_dtype: 'default' })
     const model = withLora(g, out(unet), p)
     const clip = g.add('CLIPLoader', { clip_name: 'qwen3vl_4b_fp8_scaled.safetensors', type: 'krea2', device: 'default' })
     const vae = out(g.add('VAELoader', { vae_name: 'qwen_image_vae.safetensors' }))
@@ -731,7 +736,7 @@ const qwenT2i: RecipeDef = {
   kind: 'image',
   mode: 'text',
   family: 'Qwen Image',
-  baseModelMatch: 'qwen',
+  baseModelMatch: RECIPE_BASES['qwen21-t2i'],
   description: 'Precise prompt following and crisp text rendering, native up to 2K.',
   estSeconds: 45,
   params: [
@@ -769,7 +774,7 @@ const qwenEdit: RecipeDef = {
   kind: 'image',
   mode: 'reference',
   family: 'Qwen Image',
-  baseModelMatch: 'qwen',
+  baseModelMatch: RECIPE_BASES['qwen21-edit'],
   description: 'Edit or re-stage images with up to 10 references. Refer to them as <image1>, <image2>… Best for character-consistent shots.',
   estSeconds: 55,
   params: [
@@ -813,7 +818,7 @@ const klein: RecipeDef = {
   kind: 'image',
   mode: 'reference',
   family: 'Flux 2',
-  baseModelMatch: 'flux\.2|klein',
+  baseModelMatch: RECIPE_BASES['flux2-klein'],
   description: 'Sub-10-second generation and editing in 4 steps. Add references to edit or keep a character on-model.',
   estSeconds: 8,
   params: [
@@ -830,14 +835,14 @@ const klein: RecipeDef = {
     ...img2imgParams()
   ],
   requires: [
-    { folder: 'diffusion_models', label: 'Flux 2 Klein', match: /klein/i },
+    { folder: 'diffusion_models', label: 'Flux 2 Klein', match: KLEIN4B_FILE },
     { folder: 'text_encoders', label: 'Qwen3 4B encoder', name: 'qwen_3_4b.safetensors' },
     { folder: 'vae', label: 'Flux 2 VAE', name: 'flux2-vae.safetensors' }
   ],
   build(raw, m) {
     const p = withDefaults(klein.params, raw)
     const g = new Graph()
-    const unet = g.add('UNETLoader', { unet_name: pick(m, 'diffusion_models', p.model, [/klein/i], 'flux-2-klein-4b.safetensors'), weight_dtype: 'default' })
+    const unet = g.add('UNETLoader', { unet_name: pick(m, 'diffusion_models', p.model, [KLEIN4B_FILE], 'flux-2-klein-4b.safetensors'), weight_dtype: 'default' })
     const model = withLora(g, out(unet), p)
     const clip = g.add('CLIPLoader', { clip_name: 'qwen_3_4b.safetensors', type: 'flux2', device: 'default' })
     const vae = out(g.add('VAELoader', { vae_name: 'flux2-vae.safetensors' }))
@@ -865,7 +870,7 @@ const kontext: RecipeDef = {
   kind: 'image',
   mode: 'image-edit',
   family: 'Flux 1',
-  baseModelMatch: 'kontext|flux\.1',
+  baseModelMatch: RECIPE_BASES['flux-kontext'],
   description: 'Instruction-based editing that keeps characters and style intact. One or two input images.',
   estSeconds: 40,
   params: [
@@ -922,7 +927,7 @@ const anima: RecipeDef = {
   kind: 'image',
   mode: 'text',
   family: 'Anima',
-  baseModelMatch: 'anima',
+  baseModelMatch: RECIPE_BASES['anima-t2i'],
   description: 'Anime and illustration specialist. Tag-style or natural prompts both work.',
   estSeconds: 25,
   params: [
@@ -972,7 +977,7 @@ const sdxl: RecipeDef = {
   kind: 'image',
   mode: 'text',
   family: 'SDXL',
-  baseModelMatch: 'sdxl|pony|illustrious|noob',
+  baseModelMatch: RECIPE_BASES['sdxl-checkpoint'],
   description: 'Classic checkpoint pipeline for SDXL, Pony and Illustrious models with LoRA support.',
   estSeconds: 15,
   params: [
@@ -1087,7 +1092,7 @@ const h3Fast: RecipeDef = {
   kind: 'video',
   mode: 'first-frame',
   family: 'MiniMax H3',
-  baseModelMatch: 'h3|minimax',
+  baseModelMatch: RECIPE_BASES['h3-fast'],
   description: 'Video with native voice, sound effects and music in 8 steps. Optional first/last frame to animate a shot — use a locked character keyframe for consistency.',
   estSeconds: 150,
   params: [
@@ -1150,7 +1155,7 @@ const h3Ref: RecipeDef = {
   kind: 'video',
   mode: 'reference',
   family: 'MiniMax H3',
-  baseModelMatch: 'h3|minimax',
+  baseModelMatch: RECIPE_BASES['h3-fast'],
   description: 'Lock identity and voice: up to 9 reference images and 3 voice clips, referenced in the prompt as <Picture 1>, <Audio 1>…',
   estSeconds: 240,
   params: [
@@ -1580,7 +1585,7 @@ const aceStep: RecipeDef = {
   kind: 'audio',
   mode: 'text',
   family: 'ACE-Step',
-  baseModelMatch: 'ace',
+  baseModelMatch: RECIPE_BASES['ace-step-music'],
   description: 'Full songs with vocals or instrumentals from a style and lyrics in seconds; covers, remixes, extends and section edits.',
   estSeconds: 40,
   params: aceParams,
@@ -1739,7 +1744,7 @@ const stableAudio: RecipeDef = {
   kind: 'audio',
   mode: 'text',
   family: 'Stable Audio',
-  baseModelMatch: 'stable audio',
+  baseModelMatch: RECIPE_BASES['stable-audio-sfx'],
   description: 'Sound effects, ambiences, one-shots, loops and instrumental beds from a description.',
   estSeconds: 20,
   params: saParams,
@@ -1837,7 +1842,7 @@ const yue2: RecipeDef = {
   kind: 'audio',
   mode: 'text',
   family: 'YuE',
-  baseModelMatch: 'yue',
+  baseModelMatch: RECIPE_BASES['yue2-music'],
   description: 'Complete songs with sung vocals from your lyrics and a style description, up to 6 minutes; melody-true covers of a song.',
   estSeconds: 300,
   params: yue2Params,
@@ -1922,7 +1927,7 @@ const minimaxMusic: RecipeDef = {
   kind: 'audio',
   mode: 'text',
   family: 'MiniMax Music',
-  baseModelMatch: 'minimax',
+  baseModelMatch: RECIPE_BASES['minimax-music3'],
   description: 'Studio-quality songs up to 5 minutes with stable structure, from a caption and lyrics.',
   estSeconds: 120,
   params: minimaxParams,

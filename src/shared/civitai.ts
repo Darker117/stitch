@@ -1,6 +1,7 @@
 // Model-library rules shared by main and renderer: ComfyUI folders, model
 // kinds, where Civitai downloads go, and a fallback list of base models.
-import type { ModelKind } from './types'
+import { isNsfwTagName } from './chub'
+import type { CivitaiModel, ModelKind } from './types'
 
 /** ComfyUI model folders Stitch lists, with their kind and a friendly label. */
 export const MODEL_FOLDERS: { key: string; kind: ModelKind; label: string }[] = [
@@ -185,4 +186,30 @@ export function civitaiImageVariant(url: string, opts: { width?: number; poster?
   const parts = opts.poster ? ['anim=false', 'transcode=true', `width=${width}`, 'optimized=true'] : [`width=${width}`]
   if (opts.optimized && !opts.poster) parts.push('optimized=true')
   return `${m[1]}${parts.join(',')}/${file}`
+}
+
+/** Body words that make a trigger or a name adult even where Civitai's own flags say it isn't. */
+const EXPLICIT = /\b(nsfw|nsfl|hentai|porn\w*|nude|nudity|naked|nipples?|breasts?|pussy|penis|genitals?|masturbat\w*|cum|orgasm|sex|topless|bottomless|lingerie|ahegao)\b/i
+
+/** An adult word in a name / tag / trigger (explicit body words, or what Chub counts as an adult tag). */
+export function adultWords(text: string): boolean {
+  return EXPLICIT.test(text) || text.split(/[,;|/]+/).some((w) => w.trim() && isNsfwTagName(w))
+}
+
+/**
+ * Is a Civitai model adult? Its own flag, the levels its pictures reach — `nsfwLevel` is a bitmask (1 PG, 2 PG-13,
+ * 4 R, 8 X, 16 XXX, 32 blocked), so anything with X, XXX or blocked bits (56) — or adult words in its name or its
+ * versions' trigger words. Civitai's own `nsfw=false` search still returns models like "… SFW+NSFW" with explicit
+ * triggers, so safe searches check this too.
+ */
+export function isAdultModel(m: Pick<CivitaiModel, 'nsfw' | 'nsfwLevel' | 'name' | 'versions'>): boolean {
+  if (m.nsfw) return true
+  if (typeof m.nsfwLevel === 'number' && (m.nsfwLevel & 56) !== 0) return true
+  if (adultWords(m.name)) return true
+  return m.versions.some((v) => v.trainedWords.some((w) => adultWords(w)))
+}
+
+/** Trigger words without adult ones (shown to agents and put into style prompts). */
+export function safeTriggers(words: string[]): string[] {
+  return words.filter((w) => !adultWords(w))
 }

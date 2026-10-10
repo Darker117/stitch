@@ -87,7 +87,12 @@ export function withImageSettings(req: GenRequest, chosenId: string | undefined,
   if (!Object.keys(mine).length && !loras) return req
   const next = { ...req.params, ...mine }
   const theirs = typeof req.params.negative === 'string' ? req.params.negative.trim() : ''
-  if (typeof mine.negative === 'string' && theirs && !mine.negative.includes(theirs)) next.negative = [theirs, mine.negative.trim()].filter(Boolean).join(', ')
+  if (typeof mine.negative === 'string' && theirs && !mine.negative.includes(theirs)) {
+    // Theirs, then the words of mine it doesn't have already (a style's negative repeats the usual quality words).
+    const have = new Set(theirs.split(',').map((w) => w.trim().toLowerCase()))
+    const extra = mine.negative.split(',').map((w) => w.trim()).filter((w) => w && !have.has(w.toLowerCase()))
+    next.negative = [theirs, ...extra].join(', ')
+  }
   if (loras && recipe?.params.some((p) => p.type === 'loras')) next.loras = loras
   return { ...req, params: next }
 }
@@ -173,7 +178,12 @@ export const IMAGE_USES: Record<ImageUse, { label: string; help: string; modes: 
 /** Settings without the nulls that mark cleared ones. */
 function clean(choice: ImageChoice | undefined): ImageChoice {
   const params = Object.fromEntries(Object.entries(choice?.params ?? {}).filter(([, v]) => v !== null && v !== undefined))
-  return { recipeId: choice?.recipeId || undefined, params: Object.keys(params).length ? params : undefined }
+  return {
+    recipeId: choice?.recipeId || undefined,
+    params: Object.keys(params).length ? params : undefined,
+    ...(choice?.styleId ? { styleId: choice.styleId } : {}),
+    ...(choice?.trigger ? { trigger: choice.trigger } : {})
+  }
 }
 
 /** The model + settings chosen for a kind of picture (Automatic when nothing is). */
@@ -191,7 +201,9 @@ export function saveImageChoice(use: ImageUse, next: ImageChoice): void {
   const cur = imageChoice(use)
   const params: Record<string, unknown> = { ...next.params }
   for (const k of Object.keys(cur.params ?? {})) if (!(k in params)) params[k] = null
-  void useSettings.getState().update({ imageGen: { [use]: { recipeId: next.recipeId ?? '', params } } } as never)
+  // A style's name and words go with the settings it set: tuning them keeps both, another model drops them ('').
+  const keep = (k: 'styleId' | 'trigger'): string => (k in next ? (next[k] ?? '') : (next.recipeId ?? '') === (cur.recipeId ?? '') ? (cur[k] ?? '') : '')
+  void useSettings.getState().update({ imageGen: { [use]: { recipeId: next.recipeId ?? '', params, styleId: keep('styleId'), trigger: keep('trigger') } } } as never)
 }
 
 /** The recipe a kind of picture runs on when it's chosen and can run (else undefined = the caller's Automatic). */

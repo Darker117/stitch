@@ -228,14 +228,21 @@ export interface LoraInfo {
   base?: string
 }
 
+/**
+ * Civitai's exact base model for a file without metadata, guessed from its name. A name that could be several
+ * architectures ("krea" alone: Flux.1 Krea or Krea 2; "qwen" alone: Qwen-Image 1.x or 2.1) gets no guess — an
+ * unknown base fits every model, so the user's pick is never hidden. "anima" only as its own word ("animagine",
+ * "animation" are SDXL names).
+ */
 const FAMILY_HINTS: [RegExp, string][] = [
   [/minimax|(^|[^a-z])h3([^a-z0-9]|$)|fasth3/i, 'MiniMax H3'],
-  [/krea/i, 'Krea 2'],
-  [/anima/i, 'Anima'],
-  [/klein|flux[._ -]?2/i, 'Flux.2 Klein'],
+  [/krea[-_ ]?2|(^|[^a-z0-9])k2([^a-z0-9]|$)/i, 'Krea 2'],
+  [/illustrious|noob|pony|sdxl|(^|[^a-z])(il|xl)([^a-z]|$)/i, 'Illustrious'],
+  [/(^|[^a-z])anima([^a-z]|$)|anima[-_ ]?(base|turbo|v\d)/i, 'Anima'],
+  [/klein[-_ ]?9b/i, 'Flux.2 Klein 9B'],
+  [/klein|flux[._ -]?2/i, 'Flux.2 Klein 4B'],
   [/kontext/i, 'Flux.1 Kontext'],
-  [/qwen|qi2\.?1/i, 'Qwen'],
-  [/illustrious|noob|pony|sdxl|(^|[^a-z])(il|xl)([^a-z]|$)/i, 'Illustrious']
+  [/qwen[-_ ]?image[-_ ]?2[._]?1|qwen[-_ ]?2[._]1|qi2\.?1/i, 'Qwen 2.1']
 ]
 
 /** The base model a model file was made for: its Civitai metadata, else guessed from its name. */
@@ -264,6 +271,18 @@ export function loraFits(info: LoraInfo, recipe: RecipeInfo | undefined): boolea
   }
 }
 
+/** A request with words added to the end of its prompt (those it has already stay once). */
+export function withTrigger(req: GenRequest, trigger: string | undefined): GenRequest {
+  const prompt = typeof req.params.prompt === 'string' ? req.params.prompt : ''
+  const have = prompt.toLowerCase()
+  const add = (trigger ?? '')
+    .split(',')
+    .map((w) => w.trim())
+    .filter((w) => w && !have.includes(w.toLowerCase()))
+  if (!add.length) return req
+  return { ...req, params: { ...req.params, prompt: [prompt.trim().replace(/[,.]?$/, prompt.trim() ? ',' : ''), add.join(', ')].filter(Boolean).join(' ') } }
+}
+
 /** The LoRAs from a stack that fit the recipe that will run. */
 export function lorasFor(recipe: RecipeInfo | undefined, infos: LoraInfo[]): LoraRef[] {
   return infos.filter((i) => loraFits(i, recipe)).map((i) => i.ref)
@@ -275,7 +294,9 @@ export function lorasFor(recipe: RecipeInfo | undefined, infos: LoraInfo[]): Lor
  */
 export async function withChoice(req: GenRequest, choice: ImageChoice): Promise<GenRequest> {
   const loras = !choice.recipeId && Array.isArray(choice.params?.loras) ? lorasFor(useGen.getState().recipes.find((r) => r.id === req.recipeId), await loraInfo(choice.params.loras as LoraRef[])) : undefined
-  return withImageSettings(req, choice.recipeId, choice.params, loras?.length ? loras : undefined)
+  const out = withImageSettings(req, choice.recipeId, choice.params, loras?.length ? loras : undefined)
+  // A style's words (its LoRAs' activation words) when its model is the one that runs.
+  return choice.trigger && (!choice.recipeId || choice.recipeId === req.recipeId) ? withTrigger(out, choice.trigger) : out
 }
 
 // ─── Scene stills ────────────────────────────────────────────────────────────
@@ -590,6 +611,8 @@ export function facesPassRequest(opts: {
   label?: string
   /** Params that ride along to the final asset (the shot's lines…). */
   meta?: Record<string, unknown>
+  /** The look to keep, in words (an image style's editor line: "Keep it a black-and-white manga panel…"). */
+  style?: string
 }): GenRequest | undefined {
   const { edit } = opts
   const klein = edit.id === 'flux2-klein'
@@ -636,9 +659,10 @@ export function facesPassRequest(opts: {
   const poses = `Keep every person's pose exactly as painted in ${label(1)} — the same posture, body position, limbs, hands, head turn and gaze, and anything they hold${doing ? ' (as described above)' : ''}; take only looks from the reference pictures, never their pose or background.`
   const keep = place ? 'its art style, composition, lighting, colours and camera' : 'its art style, setting, background, lighting, colours and camera'
   const thingsLine = things.length ? ` In it, ${things.join('; ')}.` : ''
+  const styleLine = opts.style?.trim() ? ` ${opts.style.trim().replace(/[.]?$/, '.')}` : ''
   const prompt = n
-    ? `Redraw ${label(1)} as the same picture — keep ${keep} — with ${count} in the foreground${opts.cast ? ', left to right' : ''}: ${names.join('; ')}. Give everyone with a picture the face, hair, skin tone, build and outfit in it, drawn in the art style of ${label(1)}, and never mix one person's look with another's. ${poses}${place}${thingsLine} Anyone else in the foreground of ${label(1)} becomes one of them or is removed; people far in the background stay. Change nothing else and add no text.`
-    : `Redraw ${label(1)} as the same picture — keep ${keep}, and everyone in it exactly as painted.${place}${thingsLine} Draw it all in the art style of ${label(1)}. Change nothing else and add no text.`
+    ? `Redraw ${label(1)} as the same picture — keep ${keep} — with ${count} in the foreground${opts.cast ? ', left to right' : ''}: ${names.join('; ')}. Give everyone with a picture the face, hair, skin tone, build and outfit in it, drawn in the art style of ${label(1)}, and never mix one person's look with another's. ${poses}${place}${thingsLine}${styleLine} Anyone else in the foreground of ${label(1)} becomes one of them or is removed; people far in the background stay. Change nothing else and add no text.`
+    : `Redraw ${label(1)} as the same picture — keep ${keep}, and everyone in it exactly as painted.${place}${thingsLine}${styleLine} Draw it all in the art style of ${label(1)}. Change nothing else and add no text.`
   const params: Record<string, unknown> = { prompt, images, aspect: opts.aspect, quality: '1', storyStage: 'faces', ...(opts.meta ?? {}) }
   if (edit.params.some((p) => p.key === 'sizeFrom')) params.sizeFrom = 'reference'
   if (opts.loras?.length && edit.params.some((p) => p.type === 'loras')) params.loras = opts.loras

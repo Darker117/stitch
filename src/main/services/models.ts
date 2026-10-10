@@ -18,6 +18,7 @@ import { CATALOG, install, installPlan } from './models/catalog'
 import { HfError, hfWhoami } from './models/hf'
 import { modelsHome } from './models/home'
 import { comfyYamlSnippet, forgetDir, invalidateInventory, modelInventory, trashModel } from './models/manager'
+import { installStyle, styleStatus } from './models/styles'
 
 /** Tell ComfyUI instances (and through them, recipes) to re-read their model lists. */
 function refreshComfy(): void {
@@ -121,6 +122,8 @@ export function registerModels(): void {
   handle('civitai:download', (req) => startDownload(req, refreshComfy))
   handle('civitai:cancelDownload', (id) => cancelDownload(id))
   handle('civitai:downloads', () => listDownloads())
+  handle('styles:status', (id, preset, optional) => styleStatus(id, preset, optional ?? []))
+  handle('styles:install', (id, opts) => installStyle(id, opts ?? {}, refreshComfy))
 
   handle('models:home', () => modelsHome())
   handle('models:catalog', () => CATALOG)

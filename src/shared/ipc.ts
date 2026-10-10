@@ -946,6 +946,10 @@ export interface IpcInvoke {
   'civitai:model': [[id: number], CivitaiModel]
   'civitai:baseModels': [[], string[]]
   'civitai:download': [[req: { modelId: number; versionId: number; fileId?: number; folder?: string }], DownloadState]
+  /** A style preset's files: what's installed, missing, downloading (`@shared/image-styles`; a saved style is passed whole). */
+  'styles:status': [[id: string, preset?: import('./image-styles').ImageStylePreset, optional?: string[]], import('./image-styles').StyleStatus]
+  /** Download a style's missing files (its catalog base and Civitai files, one `style:<id>` group); `optional` = extra files switched on. */
+  'styles:install': [[id: string, opts?: { preset?: import('./image-styles').ImageStylePreset; optional?: string[]; only?: string[] }], DownloadState[]]
   'civitai:cancelDownload': [[id: string], void]
   'civitai:downloads': [[], DownloadState[]]
   // curated model catalog (Hugging Face), installs and the model manager.

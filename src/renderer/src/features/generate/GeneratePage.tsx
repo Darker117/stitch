@@ -1,7 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { create } from 'zustand'
 import {
   AlertTriangle,
   AudioLines,
@@ -53,6 +52,9 @@ import { LiveDot, Pane, PaneTabs } from './mobile'
 import { CastPicker, ParamControl, StyleTags } from './params'
 import { ParamSections } from './sections'
 import { autoSize, changed, groupOf, keptOnReset, resolved, visible } from './spec'
+import { useGenerateForm } from './form'
+import { StyleButton } from '@/components/image-styles'
+import { applyStyleToGenerate, styleNow } from '@/lib/image-styles'
 
 // Voice panel is built separately; load it only if present.
 const voiceModules = import.meta.glob<{ VoicePanel: ComponentType }>('./VoicePanel.tsx')
@@ -60,21 +62,8 @@ const VoicePanel = voiceModules['./VoicePanel.tsx'] ? lazy(() => voiceModules['.
 
 type Tab = 'image' | 'video' | 'audio' | 'voice'
 
-/** Form state survives tab switches and navigation. */
-interface FormState {
-  recipe: Partial<Record<GenKind, string>>
-  params: Record<string, Record<string, unknown>>
-  prompt: Partial<Record<GenKind, string>>
-  cast: string[]
-  /** Batch count: runs queued at once (each with the next seed when the seed is locked). */
-  count: number
-  /** Open settings sections (Sampling, Hires. fix…), by id. */
-  open: Record<string, boolean>
-  /** Per recipe: the seeds of the result whose settings were reused, for "reuse seed". */
-  seedsFrom: Record<string, Record<string, number>>
-  set: (fn: (s: FormState) => Partial<FormState>) => void
-}
-const useForm = create<FormState>((set) => ({ recipe: {}, params: {}, prompt: {}, cast: [], count: 1, open: {}, seedsFrom: {}, set: (fn) => set(fn) }))
+/** Form state survives tab switches and navigation (`./form.ts`). */
+const useForm = useGenerateForm
 
 /** Most runs queued by one click of Generate (the job queue takes at most 8). */
 const MAX_COUNT = 8
@@ -550,6 +539,16 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
     <RunMissingContext.Provider value={missingPicks}>
     <div className="flex w-[380px] shrink-0 flex-col border-r border-line max-md:h-full max-md:w-full max-md:border-r-0">
       <div ref={controlsScroll} className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5 max-md:px-4 max-md:pt-4 max-md:pb-6">
+        {kind === 'image' && (
+          <StyleButton
+            value={form.style && styleNow(form.style)?.recipeId === recipe?.id ? form.style : undefined}
+            applyLabel="Use here"
+            onApply={async (style, optional) => {
+              const r = await applyStyleToGenerate(style, optional)
+              if (r.notes[0]) toast.info(style.name, r.notes[0])
+            }}
+          />
+        )}
         <RecipePicker kind={kind} recipes={recipes} value={recipe} onChange={(id) => form.set((s) => ({ recipe: { ...s.recipe, [kind]: id } }))} />
         {recipe?.runs ? <RunWhere key={recipe.id} recipeId={recipe.id} files={picked} label={recipe.name} availability={avail} /> : recipe && !recipe.available && <InstallModelsCard key={recipe.id} recipe={recipe} />}
         {promptSpec && (

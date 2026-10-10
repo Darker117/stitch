@@ -20,6 +20,9 @@ import {
 import type { Adventure, AdventureSettings, Character, GenKind, LoraRef, Scenario } from '@shared/types'
 import { LoraStack, ModelFilePicker } from '@/components/model-library'
 import { ImageSettings } from '@/components/image-settings'
+import { StylePicker } from '@/components/image-styles'
+import type { ImageStylePreset } from '@shared/image-styles'
+import { storyStylePatch } from '@/lib/image-styles'
 import { keptOnModelChange, mergeImageParams, type ImageParams } from '@/lib/image-settings'
 import { Button, IconButton } from '@/components/ui/button'
 import { Segmented, SliderField, SwitchRow, Tabs } from '@/components/ui/controls'
@@ -33,6 +36,7 @@ import { ease, spring } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
 import type { LlmChoice } from '@/lib/llm'
 import { useGen, useHasRecipeKind } from '@/stores/gen'
+import { toast } from '@/stores/toast'
 import { SAFETY_TEXT } from '../engine/defaults'
 import type { StoryInfo } from '../engine/ai'
 import { storyText } from '../engine/text'
@@ -288,10 +292,20 @@ function StillModel({ s, set }: { s: AdventureSettings; set: (p: Partial<Adventu
     setTrigger(next)
     set({ imageGen: { ...s.imageGen, trigger: next || undefined } })
   }
+  // A style sets the model, checkpoint, LoRAs, settings and words in one go; picking another model by hand leaves it.
+  const applyStyle = async (style: ImageStylePreset, optional: string[]): Promise<void> => {
+    const { patch, resolved } = await storyStylePatch(s, style, optional)
+    set(patch)
+    toast.success(`Stills now use ${style.name}`, resolved.notes[0] ?? (resolved.missing.length ? `Not installed yet: ${resolved.missing.join(', ')}` : undefined))
+  }
   return (
+    <>
+    <Field label="Style" help="A look with its exact models, LoRAs and settings. Your characters still come from their sheets.">
+      <StylePicker value={g.style} extras={g.styleExtras} onApply={applyStyle} applyLabel="Use for this story" />
+    </Field>
     <ImageSettings
       recipeId={s.imageRecipeId}
-      onRecipe={(imageRecipeId) => set({ imageRecipeId, imageGen: { ...s.imageGen, model: undefined, params: keptOnModelChange(g.params) } })}
+      onRecipe={(imageRecipeId) => set({ imageRecipeId, imageGen: { ...s.imageGen, model: undefined, params: keptOnModelChange(g.params), style: undefined, styleExtras: undefined } })}
       params={params}
       onParams={onParams}
       modes={STILL_MODES}
@@ -304,6 +318,7 @@ function StillModel({ s, set }: { s: AdventureSettings; set: (p: Partial<Adventu
         <Input value={trigger} placeholder="e.g. ghibli style, film grain" onChange={(e) => setTrigger(e.target.value)} onBlur={() => set({ imageGen: { ...s.imageGen, trigger: trigger.trim() || undefined } })} />
       </Field>
     </ImageSettings>
+    </>
   )
 }
 

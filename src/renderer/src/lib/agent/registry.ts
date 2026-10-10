@@ -19,6 +19,7 @@ import * as chubMod from './tools/chub'
 import * as guideMod from './tools/guide'
 import * as imagesMod from './tools/images'
 import * as modelsMod from './tools/models'
+import * as stylesMod from './tools/styles'
 import * as jobsMod from './tools/jobs'
 import * as libraryMod from './tools/library'
 import * as musicMod from './tools/music'
@@ -51,6 +52,7 @@ const MODULES: ToolModule[] = [
   jobsMod,
   imagesMod,
   modelsMod,
+  stylesMod,
   recipesMod,
   videoMod,
   studioMod,

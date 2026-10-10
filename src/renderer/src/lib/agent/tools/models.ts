@@ -7,7 +7,7 @@
 import { Download, Globe, PackageSearch } from 'lucide-react'
 import type { CivitaiModel, CivitaiQuery, DownloadState, LocalModel, LoraRef, RecipeInfo } from '@shared/types'
 import { ANIME_CHECKPOINT, imageIntent, PHOTO_CHECKPOINT, STYLE_RANK, type ImageStyle } from '@shared/flows'
-import { folderForCivitai, folderLabel } from '@shared/civitai'
+import { folderForCivitai, folderLabel, isAdultModel, safeTriggers } from '@shared/civitai'
 import { invoke } from '@/lib/api'
 import { baseOfFile, takesImages } from '@/lib/characters'
 import { useGen } from '@/stores/gen'
@@ -261,12 +261,13 @@ const searchCivitai: AppTool = {
         query: { type: 'string', description: 'What to look for.' },
         type: { type: 'string', enum: ['lora', 'checkpoint', 'any'], description: 'Default any.' },
         for_model: { type: 'string', description: 'An image model id or name: only what runs on it (e.g. "anima-t2i", "sdxl-checkpoint", "krea2-t2i").' },
-        base_model: { type: 'string', description: 'A Civitai base model instead ("Illustrious", "Flux.2 Klein", "Qwen"…).' },
+        base_model: { type: 'string', description: 'A Civitai base model instead (exact names: "Illustrious", "Krea 2", "Flux.2 Klein 4B", "Qwen 2.1", "Anima"…).' },
+        tag: { type: 'string', description: 'A Civitai tag ("manga", "painting", "cinematic", "monochrome", "watercolor") — finds style LoRAs a word search misses; query may then be empty.' },
         sort: { type: 'string', enum: ['popular', 'rated', 'newest'], description: 'Default popular.' },
         include_nsfw: { type: 'boolean', description: 'Only when the user asks for adult content.' },
         limit: { type: 'number', description: '1–10 (default 6).' }
       },
-      required: ['query']
+      required: []
     }
   },
   ui: { running: 'Searching Civitai', done: 'Searched Civitai', icon: Globe, detail: 'query' },
@@ -279,8 +280,10 @@ const searchCivitai: AppTool = {
       const type = str(args.type) || 'any'
       const baseArg = str(args.base_model)
       const bases = baseArg ? [baseArg] : await basesFor(target, recipes)
+      if (!str(args.query) && !str(args.tag)) return fail('What to look for: query and / or tag.')
       const q: CivitaiQuery = {
-        query: str(args.query),
+        query: str(args.query) || undefined,
+        ...(str(args.tag) ? { tag: str(args.tag).toLowerCase() } : {}),
         types: type === 'lora' ? LORA_TYPES : type === 'checkpoint' ? ['Checkpoint'] : [...LORA_TYPES, 'Checkpoint'],
         ...(bases.length ? { baseModels: bases } : {}),
         sort: SORTS[str(args.sort)] ?? SORTS.popular,
@@ -291,9 +294,11 @@ const searchCivitai: AppTool = {
       const res = await invoke('civitai:search', q)
       const local = await invoke('models:local', false).catch(() => [] as LocalModel[])
       const limit = num(args.limit, 1, 10, 6)
+      const adult = args.include_nsfw === true
+      // Civitai's own nsfw=false still returns adult-capable models ("… SFW+NSFW" with explicit triggers).
       const items = res.items
-        .filter((m) => args.include_nsfw === true || !m.nsfw)
-        .map((m) => civitaiLine(m, recipes, local))
+        .filter((m) => adult || !isAdultModel(m))
+        .map((m) => civitaiLine(m, target ? [target] : recipes, local, adult))
         .filter((x) => baseArg || (x.runs_on as string[]).length > 0)
         .slice(0, limit)
       const status = await invoke('civitai:status').catch(() => ({ hasKey: false }))
@@ -309,11 +314,18 @@ const searchCivitai: AppTool = {
   }
 }
 
-function civitaiLine(m: CivitaiModel, recipes: RecipeInfo[], local: LocalModel[]): Record<string, unknown> {
-  const v = m.versions[0]
+/** The model's newest version one of these image models runs (a model can have an Illustrious and a Krea 2 version). */
+function fittingVersion(m: CivitaiModel, recipes: RecipeInfo[]): CivitaiModel['versions'][number] | undefined {
+  return m.versions.find((v) => (v.availability ?? 'Public') === 'Public' && recipesFor(v.baseModel, recipes).length > 0) ?? m.versions.find((v) => recipesFor(v.baseModel, recipes).length > 0)
+}
+
+function civitaiLine(m: CivitaiModel, recipes: RecipeInfo[], local: LocalModel[], adult = false): Record<string, unknown> {
+  const v = fittingVersion(m, recipes) ?? m.versions[0]
   const file = v?.files.find((f) => f.primary) ?? v?.files.find((f) => f.type === 'Model') ?? v?.files[0]
   const runs = recipesFor(v?.baseModel, recipes).filter((r) => (m.type === 'Checkpoint' ? !!modelFolder(r) : true))
   const mine = local.filter((l) => l.meta?.modelId === m.id)
+  const words = v?.trainedWords ? (adult ? v.trainedWords : safeTriggers(v.trainedWords)) : []
+  const others = m.versions.filter((x) => x !== v && recipesFor(x.baseModel, recipes).length > 0).slice(0, 3)
   return {
     model_id: m.id,
     name: m.name,
@@ -323,8 +335,10 @@ function civitaiLine(m: CivitaiModel, recipes: RecipeInfo[], local: LocalModel[]
     version: v?.name,
     base_model: v?.baseModel,
     runs_on: runs.map((r) => r.id),
-    ...(v?.trainedWords?.length ? { trigger_words: triggerWords(v.trainedWords) } : {}),
+    ...(words.length ? { trigger_words: triggerWords(words) } : {}),
     ...(file ? { size_mb: Math.round(file.sizeKB / 1024) } : {}),
+    ...(others.length ? { other_versions: others.map((x) => ({ version_id: x.id, version: x.name, base_model: x.baseModel })) } : {}),
+    ...(m.allowCommercialUse && !m.allowCommercialUse.includes('Image') ? { license: 'images made with it may not be sold' } : {}),
     downloads: m.stats?.downloadCount,
     likes: m.stats?.thumbsUpCount,
     ...(m.nsfw ? { nsfw: true } : {}),
@@ -347,7 +361,8 @@ const downloadModel: AppTool = {
       properties: {
         action: { type: 'string', enum: ['start', 'status', 'cancel'], description: 'Default start.' },
         model_id: { type: 'number' },
-        version_id: { type: 'number', description: 'Default the newest version.' },
+        version_id: { type: 'number', description: 'The version search_civitai gave. Without it: the newest version for_model runs.' },
+        for_model: { type: 'string', description: 'The image model it’s for (e.g. "krea2-t2i") — picks the version made for it when version_id isn’t given.' },
         download_id: { type: 'string', description: 'cancel / status: one download.' },
         confirm: { type: 'boolean', description: 'Only after the user said yes to this download.' }
       }
@@ -372,8 +387,24 @@ const downloadModel: AppTool = {
       const modelId = typeof args.model_id === 'number' ? args.model_id : Number(args.model_id)
       if (!Number.isFinite(modelId)) return fail('model_id from search_civitai.')
       const m = await invoke('civitai:model', modelId)
-      const v = args.version_id ? m.versions.find((x) => x.id === Number(args.version_id)) : m.versions[0]
-      if (!v) return fail(`${m.name} has no version ${args.version_id}.`)
+      let v = args.version_id ? m.versions.find((x) => x.id === Number(args.version_id)) : undefined
+      if (args.version_id && !v) return fail(`${m.name} has no version ${args.version_id}.`)
+      if (!v) {
+        // Versions are newest first and can be for different model families: never just take the first.
+        const images = (await recipesNow()).filter((r) => r.kind === 'image')
+        const forRef = str(args.for_model).toLowerCase()
+        const target = forRef ? images.find((r) => r.id.toLowerCase() === forRef || r.name.toLowerCase().includes(forRef)) : undefined
+        if (forRef && !target) return fail(`No image model called “${args.for_model}” — list_image_models has them.`)
+        const bases = [...new Set(m.versions.map((x) => x.baseModel))]
+        v = fittingVersion(m, target ? [target] : images)
+        if (!target && bases.length > 1)
+          return ok({
+            needs_version: true,
+            versions: m.versions.slice(0, 8).map((x) => ({ version_id: x.id, version: x.name, base_model: x.baseModel, runs_on: recipesFor(x.baseModel, images).map((r) => r.id) })),
+            ask: `${m.name} has versions for ${bases.join(', ')} — call again with the version_id (or for_model) for the model it’s meant for.`
+          })
+        if (!v) return fail(`${m.name} has no version ${target ? `${target.name} runs` : 'one of Stitch’s image models runs'} (it’s for ${bases.join(', ')}).`)
+      }
       const file = v.files.find((f) => f.primary) ?? v.files.find((f) => f.type === 'Model') ?? v.files[0]
       if (!file) return fail(`${m.name} · ${v.name} has no file to download.`)
       const folder = folderForCivitai(m.type, v.baseModel, file.type)
