@@ -10,14 +10,14 @@ import { nanoid } from 'nanoid'
 import { approvalModeOf, autoApproves, harnessRequestRisk } from '@shared/approvals'
 import type { AgentDef, AgentLiveEvent, AgentPermissionRequest, AgentSendRequest, AgentToolKind, ChatAgent, HarnessId, HarnessToolInfo } from '@shared/agents'
 import type { Chat, ChatMessage, ChatToolCall, ID } from '@shared/types'
-import type { ThinkingEffort } from '@shared/llm-params'
+import { nearestHarnessValue, type ThinkingEffort } from '@shared/llm-params'
 import { emit } from '../../ipc'
 import { db } from '../../store'
 import { AcpError, type AcpContent, type AcpPermissionOutcome, type AcpPermissionRequest, type AcpToolCall, type AcpUpdate } from './acp'
 import { dshCompactRatio, presetFor, withPreset } from './dsh'
 import { Harness, scratchDir, type SessionInfo } from './harness'
 import { agentsDebug, dropMcpSession, mcpSession, updateMcpSession } from './mcp'
-import { bridgeModelId, onBridgeStream } from './model-bridge'
+import { bridgeModelId, bridgeReplyCap, onBridgeStream } from './model-bridge'
 import { onRelayResult } from './relay'
 import { workspacePath } from './workspaces'
 import { readFileSync } from 'node:fs'
@@ -158,10 +158,13 @@ function agentPreamble(agent: AgentDef, cwd: string, workspace: boolean, harness
   return lines.join('\n')
 }
 
-/** The harness's value for a Stitch effort level (its own names: none / minimal / low / medium / high / xhigh / max). */
-function effortValue(e: ThinkingEffort, values: string[]): string | undefined {
-  const want: Record<ThinkingEffort, string[]> = { off: ['off', 'none', 'minimal'], low: ['low', 'minimal'], medium: ['medium'], high: ['high'], max: ['max', 'xhigh', 'high'] }
-  return want[e].map((w) => values.find((v) => v.toLowerCase() === w)).find(Boolean)
+/**
+ * The harness's value for a Stitch effort level (its own names: none / minimal / low / medium / high / xhigh / max):
+ * the same step, else the nearest it has — Medium on an engine with only off / low / high / max runs at High — never
+ * the level it had before.
+ */
+export function effortValue(e: ThinkingEffort, values: string[]): string | undefined {
+  return nearestHarnessValue(e, values)
 }
 
 /** Earlier messages of the chat as plain text (context for a fresh session); a compacted chat starts at its summary. */
@@ -458,6 +461,20 @@ function finish(turn: Turn, stopReason: string, error?: string): void {
       })
       .filter((m) => !(m.id === turn.msgId && m.role === 'assistant' && !m.content && !m.toolCalls?.length && !m.reasoning))
   }))
+  // Stopped at its token limit: the turn's last reply says so (and keeps saying so after a reload). The limit is known
+  // for Stitch's own models (the bridge's reply cap); 0 = the engine's own model, limit unknown.
+  if (stopReason === 'max_tokens' && !turn.canceled) {
+    const limit = turn.bridgeModel ? bridgeReplyCap(turn.bridgeModel) : 0
+    const ours = new Set([...turn.calls.values(), ...(turn.msgId ? [turn.msgId] : [])])
+    mutate(turn.chatId, (c) => {
+      const i = c.messages.findLastIndex((m) => m.role === 'assistant' && ours.has(m.id))
+      if (i < 0) return c
+      const m = c.messages[i]
+      const messages = [...c.messages]
+      messages[i] = { ...m, cutOff: { limit, reason: 'length', ...(!m.content.trim() && !m.toolCalls?.length ? { whileThinking: true } : {}) } }
+      return { ...c, messages }
+    })
+  }
   if (error && !turn.canceled) {
     turn.error = error
     const text = `⚠ ${error.replace(/^The agent stopped: /, '')}`

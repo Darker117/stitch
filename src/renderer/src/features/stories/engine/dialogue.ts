@@ -6,6 +6,7 @@ import type { Adventure, Asset, Character, CharacterVoice, ID, ShotLine, StoryAc
 import { encodeWav } from '@/components/audio'
 import { errorText, fileUrl, invoke } from '@/lib/api'
 import { db } from '@/stores/db'
+import { isCastCard, isRoleWord } from './cast'
 import { castVoice, narratorOf } from './cast-voices'
 import { cardKeys } from './context'
 import { playerCharacter } from './player'
@@ -43,19 +44,29 @@ function pseudo(id: string, name: string, description: string): Character {
   return { id, name, description, appearance: '', createdAt: 0, updatedAt: 0, sheet: {}, sheetDetail: 'compact', locked: false, tags: [] }
 }
 
-/** Everyone in the story who might speak. */
+const bare = (s: string): string => s.trim().toLowerCase().replace(/^(?:the|a|an)\s+/, '')
+
+/** A key that is only a title or a role ("captain", "the guard") names nobody in particular — unless it is their name. */
+const roleOnly = (key: string, name: string): boolean => isRoleWord(key) && bare(key) !== bare(name)
+
+/**
+ * Everyone in the story who might speak. Cast members come first; two cards with one name are one person — the
+ * character a card is linked to over an unlinked card, the user's own character over one a story made from its cards.
+ */
 export function storyPeople(adv: Adventure): Person[] {
   const out: Person[] = []
-  for (const card of adv.cards) {
+  for (const card of [...adv.cards.filter(isCastCard), ...adv.cards.filter((c) => !isCastCard(c))]) {
     if (card.type !== 'character' && !card.characterId) continue
     const c = card.characterId ? db.get('characters', card.characterId) : undefined
-    const keys = [...new Set([...cardKeys(card), ...(c ? [c.name.trim().toLowerCase()] : [])].filter((k) => k.length > 1))]
-    const have = out.find((p) => (c && p.characterId === c.id) || p.name.toLowerCase() === (c?.name ?? card.name).toLowerCase())
+    const name = c?.name ?? card.name
+    const keys = [...new Set([...cardKeys(card), ...(c ? [c.name.trim().toLowerCase()] : [])].filter((k) => k.length > 1 && !roleOnly(k, name)))]
+    const have = out.find((p) => (c && p.characterId === c.id) || p.name.toLowerCase() === name.toLowerCase())
     if (have) {
       have.keys = [...new Set([...have.keys, ...keys])]
+      if (c && (!have.characterId || (have.character?.fromStory && !c.fromStory))) Object.assign(have, { name: c.name, characterId: c.id, cardId: card.id, character: c })
       continue
     }
-    out.push({ name: c?.name ?? card.name, keys, characterId: c?.id, cardId: card.id, character: c ?? pseudo(`card:${card.id}`, card.name, card.entry) })
+    out.push({ name, keys, characterId: c?.id, cardId: card.id, character: c ?? pseudo(`card:${card.id}`, card.name, card.entry) })
   }
   const pc = playerCharacter(adv)
   const pname = adv.player.name?.trim() || pc?.name || 'You'
@@ -63,11 +74,30 @@ export function storyPeople(adv: Adventure): Person[] {
   return out
 }
 
+/** Words that make a name someone else ("Mira's mother", "the brother of Kael"). */
+const KIN = '(?:mother|father|brother|sister|son|daughter|wife|husband|friend|cousin|uncle|aunt|grandmother|grandfather|servant|guard|master|mistress|lover|widow|child|children|men|people|family|ghost|spirit|voice|shadow|statue|portrait)'
+
+/** Is `key` named in `name` as someone else ("Mira's mother", "the mother of Mira")? */
+function relatedTo(name: string, key: string): boolean {
+  const k = esc(key)
+  return new RegExp(`(?<![\\p{L}\\p{N}_])${k}['’]s?\\s+\\p{L}`, 'iu').test(name) || new RegExp(`\\b${KIN}\\s+of\\s+(?:the\\s+)?${k}(?![\\p{L}\\p{N}_])`, 'iu').test(name)
+}
+
+/**
+ * The person a name means: their name or one of their keys exactly; else the one person whose key is a whole word of
+ * it ("Captain Kael" → Kael) or whose key it is a whole word of ("Kael" → "Kael Varn"). Titles and roles alone
+ * ("the guard", "captain"), people named only in relation to someone ("Mira's mother") and names that fit two people
+ * are nobody: they're painted from words.
+ */
 export function findPerson(people: Person[], name: string | undefined): Person | undefined {
-  const n = name?.trim().toLowerCase().replace(/^the\s+/, '')
+  const n = bare(name ?? '')
   if (!n || /^(unknown|narrator|none|n\/a|someone|nobody)$/.test(n)) return undefined
   if (/^(you|player|the player|yourself|me|i)$/.test(n)) return people.find((p) => p.player)
-  return people.find((p) => p.name.toLowerCase() === n || p.keys.includes(n)) ?? people.find((p) => !p.player && p.keys.some((k) => k.length > 2 && (n.includes(k) || k.includes(n))))
+  const exact = people.find((p) => bare(p.name) === n || p.keys.some((k) => bare(k) === n))
+  if (exact) return exact
+  if (isRoleWord(n)) return undefined
+  const hits = people.filter((p) => !p.player && p.keys.some((k) => k.length > 2 && !isRoleWord(k) && ((wordRe(k).test(n) && !relatedTo(n, k)) || (n.length > 2 && wordRe(n).test(k)))))
+  return hits.length === 1 ? hits[0] : undefined
 }
 
 /** What the passage reads as in the story (a player's `say` is "You say "…""). */

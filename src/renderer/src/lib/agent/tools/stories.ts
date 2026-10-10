@@ -19,12 +19,16 @@ import { draftToScenario, emptyDraft, toCardDraft, type CardDraft } from '@/feat
 import { action as makeAction, deleteScenarioTree, scenarioTexts } from '@/features/stories/engine/adventure'
 import { addToCast, castTriggers, detachIfEdited } from '@/features/stories/engine/cast'
 import { generateCover } from '@/features/stories/engine/cover'
+import { characterFor } from '@/features/stories/engine/director'
 import { CARD_TYPES, LIMITS, newCard } from '@/features/stories/engine/defaults'
 import { storyModel } from '@/features/stories/engine/llm'
 import { animateAction, narrateAction, seeAction } from '@/features/stories/engine/media'
+import { clipRecipe, clipsRunnable } from '@/lib/characters'
 import { findPrompts, promptLabel } from '@/features/stories/engine/placeholders'
 import { playerLabel } from '@/features/stories/engine/player'
 import { isAiAction, playerLine } from '@/features/stories/engine/text'
+import { storyThinking } from '@/features/stories/engine/thinking'
+import { turnThinking } from '@/features/stories/engine/turn'
 import { storyNsfw } from '@/components/nsfw'
 import { navigateApp } from '../app-nav'
 import { assetInfo, bool, fail, failed, findCharacter, findCharacters, followJobs, list, num, ok, renderResult, shouldWait, str, WAIT_PARAM } from '../helpers'
@@ -125,7 +129,8 @@ const getStory: AppTool = {
   spec: {
     name: 'get_story',
     group: 'stories',
-    description: 'Read a scenario or adventure: premise, plot essentials, story cards and cast; for adventures also who the player is, the model and the last few turns.',
+    description:
+      'Read a scenario or adventure: premise, plot essentials, story cards and cast; for adventures also who the player is, the model, how it thinks (the levels the model has — none = it doesn’t think — and the story’s narrator / helper levels and budget) and the last few turns.',
     parameters: {
       type: 'object',
       properties: {
@@ -173,12 +178,28 @@ const getStory: AppTool = {
     const a = hit.doc
     const n = num(args.turns, 0, 20, 4)
     const model = storyModel(a)
+    // The narrator's thinking on this model: what it has, what the story asks for, what runs.
+    const plan = turnThinking(a, model)
+    const think = storyThinking(a.settings)
+    const thinking = plan.support.levels.length
+      ? {
+          levels: plan.support.levels,
+          recommended: plan.support.recommended,
+          how: plan.support.how,
+          effort: think.effort,
+          runsAt: plan.runs,
+          budget: plan.budget ?? (plan.takesBudget ? plan.levelBudget : undefined),
+          helpers: think.helpers,
+          perHelper: Object.keys(think.helper).length ? think.helper : undefined
+        }
+      : { levels: [], note: 'This model doesn’t think — the thinking settings do nothing on it.' }
     return ok(
       {
         ...common,
         scenarioId: a.scenarioId,
         player: `${playerLabel(a)}${a.player.name ? ` (${a.player.name})` : ''}`,
         model: model?.model,
+        thinking,
         turns: turnCount(a),
         lastPlayed: timeAgo(a.lastPlayedAt ?? a.updatedAt),
         setupPending: awaitingSetup(a) || undefined,
@@ -467,6 +488,12 @@ const storyMedia: AppTool = {
         kind: { type: 'string', enum: ['see', 'animate', 'narrate'] },
         turn: { type: 'string', description: 'A passage id (turn_id from story_turn / get_story); default the latest passage.' },
         focus: { type: 'string', description: 'see: what to show ("the dragon’s lair from above").' },
+        people: {
+          type: 'object',
+          description:
+            'see / animate: who is in the picture, by name or character id ("you" = the player). include = put them in whatever the passage says; exclude = leave them out. Kept on the turn for its later pictures; empty lists clear it. Without it, the scene director decides (only people the passage has there).',
+          properties: { include: { type: 'array', items: { type: 'string' } }, exclude: { type: 'array', items: { type: 'string' } } }
+        },
         ...WAIT_PARAM
       },
       required: ['adventure', 'kind']
@@ -495,6 +522,27 @@ const storyMedia: AppTool = {
       if (!target) return fail(want ? 'No turn with that id in this adventure.' : 'The adventure has no passage yet — play a turn first.')
     }
     const t = target
+    // Who is in this turn's pictures, as asked: kept on the turn (`StoryAction.cast`), applied after the director's plan.
+    const people = args.people && typeof args.people === 'object' ? (args.people as { include?: unknown; exclude?: unknown }) : undefined
+    if (people && (kind === 'see' || kind === 'animate')) {
+      const refs = (v: unknown): string[] => (Array.isArray(v) ? v.map(str).filter((x) => x.trim()) : [])
+      const unknown: string[] = []
+      const ids = (v: unknown): ID[] => [
+        ...new Set(
+          refs(v).flatMap((r) => {
+            const id = characterFor(adv, r)
+            if (!id) unknown.push(r)
+            return id ? [id] : []
+          })
+        )
+      ]
+      const include = ids(people.include)
+      const exclude = ids(people.exclude)
+      if (unknown.length) return fail(`Not a character in this story or one of yours: ${unknown.join(', ')}. People without a character are painted from the passage's words — leave them out of include.`)
+      const cast = include.length || exclude.length ? { ...(include.length ? { include } : {}), ...(exclude.length ? { exclude } : {}) } : undefined
+      await db.update('adventures', adv.id, (cur) => ({ ...cur, actions: cur.actions.map((a) => (a.id === t.id ? { ...a, cast } : a)) }))
+      adv = db.get('adventures', adv.id) ?? adv
+    }
     if (kind === 'see') {
       const jobs = await seeAction(adv, t, focus || undefined)
       if (!jobs.length) return fail('The still wasn’t queued.')
@@ -502,6 +550,7 @@ const storyMedia: AppTool = {
     }
     if (kind === 'animate') {
       if (!hasRecipeKind('video')) return fail('No video model is listed — clips need MiniMax H3 in ComfyUI.')
+      if (!clipsRunnable()) return fail(clipRecipe({ videoRecipeId: adv.settings.videoRecipeId, characters: [] }).why ?? 'No video model can run yet — install MiniMax H3 (install_models).')
       const ids: ID[] = []
       let begun: () => void = () => {}
       const started = new Promise<void>((r) => (begun = r))

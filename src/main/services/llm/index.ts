@@ -1,15 +1,17 @@
 import type { LlmRequest, LlmResult } from '@shared/ipc'
-import { EFFORT_BUDGET, EFFORT_HEADROOM, effectiveEffort, effortSupport } from '@shared/llm-params'
-import type { LlmConnector, LlmModelInfo } from '@shared/types'
+import { chatWindow, estimateTokens, IMAGE_TOKENS, modelOutput } from '@shared/context'
+import { clampBudget, CONTEXT_LOADS, EFFORT_BUDGET, effectiveEffort, effortSupport, OFF_BUDGET, thinkingRoom } from '@shared/llm-params'
+import type { LlmConnector, LlmKind, LlmModelInfo } from '@shared/types'
 import { emit, handle } from '../../ipc'
 import { getSecret } from '../../settings'
 import { db } from '../../store'
 import { listAnthropicModels, streamAnthropic } from './anthropic'
-import { listOllamaModels, ollamaUnloadModel, streamOllama } from './ollama'
+import { listOllamaModels, ollamaNumCtx, ollamaUnloadModel, streamOllama } from './ollama'
 import { listOpenAiModels, streamOpenAi } from './openai'
-import { lmStudioLoad, lmStudioLoadState, lmStudioUnloadModel, prepareLmStudio } from './lmstudio'
+import { lmStudioContext, lmStudioLoad, lmStudioLoadState, lmStudioUnloadModel, prepareLmStudio } from './lmstudio'
 import { ThinkSplitter, type ThinkSink } from './think'
-import { continuationRequest, llamaContinue, ThinkCounter } from './budget'
+import { continuationRequest, fitNotes, llamaContinue, ThinkCounter } from './budget'
+import { learnedCap } from './common'
 import { llamaModelInfo, llamaModels, llamaReady, llamaState } from '../llama'
 
 const active = new Map<string, AbortController>()
@@ -50,21 +52,77 @@ function untilStopped<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
   })
 }
 
+/** Kinds whose thinking can be cut and the turn continued (budget forcing): exactly on llama.cpp, with notes elsewhere. */
+const CONTINUES = new Set<LlmKind>(['llamacpp', 'lmstudio', 'ollama', 'openai-compatible'])
+
+/** What a request's prompt comes to, estimated: system, messages, tool calls, tool definitions, pictures. */
+export function promptTokens(req: LlmRequest): number {
+  let text = req.system ?? ''
+  let images = 0
+  for (const m of req.messages) {
+    text += m.content
+    if (m.toolCalls?.length) text += JSON.stringify(m.toolCalls)
+    images += m.images?.length ?? 0
+  }
+  if (req.tools?.length) text += JSON.stringify(req.tools)
+  return estimateTokens(text) + images * IMAGE_TOKENS + req.messages.length * 4
+}
+
+/** One streamed request's outcome: its result, the text and thinking split apart, and what was cut. */
+interface Pass {
+  res: LlmResult
+  text: string
+  reasoning: string
+  /** Thinking tokens counted as they streamed. */
+  thought: number
+  /** Stopped at the thinking budget / at the reply text's own cap (`replyTokens`). */
+  thinkCut: boolean
+  textCut: boolean
+}
+
 export async function runLlm(req: LlmRequest, sink: ThinkSink, signal: AbortSignal): Promise<LlmResult> {
   let c = connector(req.connectorId)
+  const listed = c.kind === 'llamacpp' ? undefined : c.models?.find((m) => m.id === req.model)
+  // The reply's own cap, before thinking gets room on top: a continuation gets this one.
+  const replyCap = req.maxTokens
   // Thinking effort: the level this model has (or none — it doesn't think), and a budget for on / off models.
   let budget: number | undefined
   if (req.effort) {
-    const info = (c.kind === 'llamacpp' ? llamaModelInfo(req.model) : c.models?.find((m) => m.id === req.model)) ?? { id: req.model }
+    const info = (c.kind === 'llamacpp' ? llamaModelInfo(req.model) : listed) ?? { id: req.model }
     const sup = effortSupport(c.kind, info)
     const effort = effectiveEffort(sup, req.effort)
     req = { ...req, effort }
     if (!effort) delete req.effort
-    if (effort && effort !== 'off' && sup.how === 'budget') budget = EFFORT_BUDGET[effort]
-    // Thinking spends the reply's token cap on most servers: room for the level's thinking on top of the reply's own
-    // (Anthropic adds its own headroom in anthropicThinking).
-    if (effort && effort !== 'off' && req.maxTokens && c.kind !== 'anthropic') req = { ...req, maxTokens: req.maxTokens + (budget ?? EFFORT_HEADROOM[effort]) }
+    // Budget forcing: the level's budget, or the exact one asked for. Off keeps a small one: a server or template that
+    // ignores the switch is cut there and the reply continued.
+    if (effort && sup.how === 'budget') budget = effort === 'off' ? OFF_BUDGET : req.thinkingBudget ? clampBudget(req.thinkingBudget) : EFFORT_BUDGET[effort]
+    // Thinking spends the reply's token cap on most servers: room for it on top of the reply's own — `thinkingRoom`,
+    // which the renderer sizes contexts with too (Anthropic adds it in anthropicThinking).
+    const room = thinkingRoom(c.kind, sup, effort, req.thinkingBudget)
+    if (room && req.maxTokens && c.kind !== 'anthropic') req = { ...req, maxTokens: req.maxTokens + room }
   }
+  // Never more than the model can write in one reply: what its server lists, a known hosted cap, or one a 400 named.
+  const outCap = learnedCap(c.id, req.model) ?? modelOutput(c.kind, req.model, listed?.maxOutput)
+  if (outCap && req.maxTokens && req.maxTokens > outCap && c.kind !== 'anthropic') req = { ...req, maxTokens: outCap }
+
+  // Servers that load the model with a context: an automatic one grows by the thinking room added here (the renderer
+  // sized it for prompt + reply), up to the model's window; Ollama keeps the size it's loaded with.
+  const loads = CONTEXT_LOADS.includes(c.kind) && c.kind !== 'device'
+  const prompt = loads ? promptTokens(req) : 0
+  if (loads) {
+    const window = chatWindow(true, c.kind === 'llamacpp' ? llamaModelInfo(req.model)?.contextLength : listed?.contextLength, undefined)
+    if (req.contextAuto && req.contextLength && req.maxTokens) {
+      let n = req.contextLength
+      while (window && n < window && n < (prompt + req.maxTokens) * 1.1) n *= 2
+      if (window) n = Math.min(n, Math.max(window, req.contextLength))
+      if (n > req.contextLength) req = { ...req, contextLength: n }
+    }
+    if (c.kind === 'ollama') {
+      const n = ollamaNumCtx(c, req, window)
+      if (n) req = { ...req, contextLength: n }
+    }
+  }
+
   // Stitch's llama.cpp engine starts on demand (its port may change between runs)
   // with the requested model and at least the requested context.
   if (c.kind === 'llamacpp') {
@@ -77,71 +135,156 @@ export async function runLlm(req: LlmRequest, sink: ThinkSink, signal: AbortSign
   if (c.kind === 'lmstudio') req = { ...req, model: await prepareLmStudio(c, key, req, signal) }
   if (signal.aborted) throw new Error('Stopped')
   const conn = c
+
+  // The reply has to fit what's really loaded (llama.cpp and LM Studio may hold more than asked) after the prompt — with
+  // a margin, the estimate undercounts code and JSON. The thinking budget then leaves room for the answer.
+  const st = c.kind === 'llamacpp' ? llamaState() : undefined
+  const ctx = c.kind === 'llamacpp' ? (st?.state === 'running' && st.ctx ? st.ctx : req.contextLength) : c.kind === 'lmstudio' ? (lmStudioContext(c.id, req.model) ?? req.contextLength) : req.contextLength
+  if (loads && ctx && req.maxTokens) {
+    const left = ctx - Math.ceil(prompt * 1.08) - 64
+    if (left < req.maxTokens) req = { ...req, maxTokens: Math.max(256, left) }
+  }
+  if (budget !== undefined && req.maxTokens && replyCap) budget = Math.max(64, Math.min(budget, req.maxTokens - Math.min(1024, replyCap)))
+
   const stream = (r: LlmRequest, onDelta: (t: string) => void, sig: AbortSignal, onReasoning: (t: string) => void): Promise<LlmResult> =>
     conn.kind === 'anthropic' ? streamAnthropic(conn, key, r, onDelta, sig, onReasoning) : conn.kind === 'ollama' ? streamOllama(conn, r, onDelta, sig, onReasoning) : streamOpenAi(conn, key, r, onDelta, sig, onReasoning)
 
-  // Thinking is counted as it streams; past the budget the request stops (`inner`) and the turn carries on below.
-  const counter = new ThinkCounter()
-  const inner = new AbortController()
-  const stopInner = (): void => inner.abort()
-  if (signal.aborted) inner.abort()
-  else signal.addEventListener('abort', stopInner)
-  let cut = false
-  const counted: ThinkSink = {
-    text: (t) => sink.text(t),
-    reasoning: (t) => {
-      sink.reasoning(t)
-      counter.add(t)
-      if (budget !== undefined && !cut && counter.tokens >= budget) {
-        cut = true
-        inner.abort()
+  /**
+   * One request, streamed: thinking is counted and past `thinkCap` the request stops (the turn carries on below); the
+   * reply text stops at `replyTokens`. `before` = what earlier passes of this turn already showed.
+   */
+  const pass = async (r: LlmRequest, thinkCap: number | undefined, before: { text: string; reasoning: string }): Promise<Pass> => {
+    const counter = new ThinkCounter()
+    let words = new ThinkCounter()
+    const inner = new AbortController()
+    const stopInner = (): void => inner.abort()
+    if (signal.aborted) inner.abort()
+    else signal.addEventListener('abort', stopInner)
+    let thinkCut = false
+    // The reply text's length at its cut (what's still buffered in the stream after that is dropped).
+    let textCut: number | undefined
+    const counted: ThinkSink = {
+      text: (t) => {
+        if (textCut !== undefined) return
+        sink.text(t)
+        if (r.replyTokens === undefined) return
+        words.add(t)
+        if (words.tokens >= r.replyTokens) {
+          textCut = splitter.content.length
+          inner.abort()
+        }
+      },
+      reasoning: (t) => {
+        sink.reasoning(t)
+        counter.add(t)
+        if (thinkCap !== undefined && !thinkCut && counter.tokens >= thinkCap) {
+          thinkCut = true
+          inner.abort()
+        }
+      },
+      reset: (content, reasoning) => {
+        counter.reset(reasoning)
+        words = new ThinkCounter()
+        if (content) words.reset(content)
+        sink.reset(before.text + content, before.reasoning + reasoning)
       }
-    },
-    reset: (content, reasoning) => {
-      counter.reset(reasoning)
-      sink.reset(content, reasoning)
     }
-  }
-  const splitter = new ThinkSplitter(counted)
-  let native = ''
-  const onDelta = (t: string): void => splitter.push(t)
-  const onReasoning = (t: string): void => {
-    native += t
-    counted.reasoning(t)
-  }
-  let res: LlmResult
-  try {
-    res = await stream(req, onDelta, inner.signal, onReasoning)
-  } catch (err) {
-    if (!cut || signal.aborted) throw err
-    res = { text: '' }
-  } finally {
-    signal.removeEventListener('abort', stopInner)
-  }
-  splitter.end()
-  let reasoning = (native + splitter.reasoning).trim()
-  if (!cut) {
-    const usage = res.usage && reasoning && res.usage.reasoning === undefined ? { ...res.usage, reasoning: counter.tokens } : res.usage
-    return { ...res, usage, text: splitter.content.trim(), reasoning: reasoning || undefined }
+    const splitter = new ThinkSplitter(counted)
+    let native = ''
+    let res: LlmResult
+    try {
+      res = await stream(
+        r,
+        (t) => splitter.push(t),
+        inner.signal,
+        (t) => {
+          native += t
+          counted.reasoning(t)
+        }
+      )
+    } catch (err) {
+      if (!(thinkCut || textCut !== undefined) || signal.aborted) throw err
+      res = { text: '' }
+    } finally {
+      signal.removeEventListener('abort', stopInner)
+    }
+    splitter.end()
+    return { res, text: textCut === undefined ? splitter.content : splitter.content.slice(0, textCut), reasoning: (native + splitter.reasoning).trim(), thought: counter.tokens, thinkCut, textCut: textCut !== undefined }
   }
 
-  // Budget reached: carry on with the thinking closed — exactly on llama.cpp (`</think>` in the template's prompt),
-  // else the same request with thinking off and the thinking so far as notes.
-  const thought = counter.tokens
+  /** Why a reply that stopped on its limit stopped: the context window filled up before its cap was spent ('context'). */
+  const cutOf = (p: Pass, cap: number | undefined): LlmResult['cutOff'] => {
+    if (p.textCut) return 'length'
+    if (p.res.cutOff === 'context') return 'context'
+    if (p.res.stopReason !== 'length' && p.res.stopReason !== 'max_tokens' && !p.res.cutOff) return undefined
+    const wrote = p.res.usage?.output ?? p.thought + Math.ceil(p.text.length / 4)
+    return loads && ctx && cap && wrote < cap - 32 && prompt + wrote >= ctx * 0.9 ? 'context' : 'length'
+  }
+
+  const first = await pass(req, budget, { text: '', reasoning: '' })
+  let reasoning = first.reasoning
+  const before = first.text
+  // The reply ran out while still thinking (no budget cut, no answer yet): carry on like a budget cut, where it can.
+  const rescue = !first.thinkCut && !first.textCut && !before.trim() && !!reasoning && !!cutOf(first, req.maxTokens) && CONTINUES.has(c.kind)
+  if (!first.thinkCut && !rescue) {
+    const usage = first.res.usage && reasoning && first.res.usage.reasoning === undefined ? { ...first.res.usage, reasoning: first.thought } : first.res.usage
+    const cutOff = cutOf(first, req.maxTokens)
+    return { ...first.res, usage, text: before.trim(), reasoning: reasoning || undefined, ...(first.textCut ? { stopReason: 'length' } : {}), ...(cutOff ? { cutOff } : {}) }
+  }
+
+  // Budget reached (or the cap, thinking): carry on with the thinking closed — exactly on llama.cpp (`</think>` in the
+  // template's prompt), else the same request with thinking off and the thinking so far as notes after the last message.
+  // Both get the reply's own cap, and notes that fit what's loaded next to the prompt and that reply.
+  const thought = first.thought
+  const cap = replyCap ?? req.maxTokens
+  const room = loads && ctx ? ctx - Math.ceil(prompt * 1.08) - (cap ?? 0) - 160 : Infinity
+  if (rescue && room < 256) {
+    return { ...first.res, text: '', reasoning: reasoning || undefined, usage: first.res.usage, cutOff: cutOf(first, req.maxTokens) }
+  }
+  const notes = fitNotes(reasoning, Math.max(0, room))
+  const next: LlmRequest = { ...req, maxTokens: cap }
   let more: LlmResult | null = null
-  const before = splitter.content
-  if (c.kind === 'llamacpp') more =await llamaContinue(c, key, req, reasoning, (t) => counted.text(t), signal).catch(() => null)
   let extra = ''
-  if (!more) {
-    const second = new ThinkSplitter({ text: (t) => sink.text(t), reasoning: (t) => sink.reasoning(t), reset: (cont, r) => sink.reset(before + cont, reasoning + r) })
-    let native2 = ''
-    const r2 = await stream(continuationRequest(req, reasoning), (t) => second.push(t), signal, (t) => {
-      native2 += t
-      sink.reasoning(t)
+  if (c.kind === 'llamacpp') {
+    const ctrl = new AbortController()
+    const stopCtrl = (): void => ctrl.abort()
+    signal.addEventListener('abort', stopCtrl)
+    let got = ''
+    const words = new ThinkCounter()
+    let cutText = false
+    more = await llamaContinue(
+      c,
+      key,
+      next,
+      notes,
+      (t) => {
+        if (cutText) return
+        got += t
+        sink.text(t)
+        if (next.replyTokens === undefined) return
+        words.add(t)
+        if (words.tokens >= next.replyTokens) {
+          cutText = true
+          ctrl.abort()
+        }
+      },
+      ctrl.signal
+    ).catch((err: unknown) => {
+      if (signal.aborted) throw err
+      return cutText ? { text: got, stopReason: 'length', cutOff: 'length' as const, forced: true } : null
     })
-    second.end()
-    more = { ...r2, text: second.content }
-    extra = (native2 + second.reasoning).trim()
+    signal.removeEventListener('abort', stopCtrl)
+    if (more?.stopReason === 'length') more = { ...more, cutOff: 'length' }
+  }
+  if (!more) {
+    // A model that thinks anyway (Off ignored) is cut again, and whatever it wrote is the reply.
+    const p = await pass(continuationRequest(next, notes), OFF_BUDGET, { text: before, reasoning })
+    more = { ...p.res, text: p.text }
+    const cutOff = cutOf(p, cap)
+    if (cutOff) more.cutOff = cutOff
+    else delete more.cutOff
+    if (p.textCut) more.stopReason = 'length'
+    extra = p.reasoning
   }
   if (extra) reasoning = `${reasoning}\n\n${extra}`
   const usage = more.usage ? { ...more.usage, output: more.usage.output + thought, reasoning: thought, reported: more.usage.reported } : { input: 0, output: thought, reasoning: thought, reported: false }

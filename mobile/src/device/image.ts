@@ -3,6 +3,7 @@
 import type { PluginListenerHandle } from '@capacitor/core'
 import { nanoid } from 'nanoid'
 import type { Asset, GenJob, GenRequest, ParamSpec, RecipeInfo } from '@shared/types'
+import { stripRefTags } from '@shared/ref-tags'
 import { isOffline } from '@/lib/offline'
 import { link } from '@mobile/bridge/connection'
 import { emitLocal, merge, override, PASS } from '@mobile/bridge/router'
@@ -163,7 +164,8 @@ async function run(job: GenJob): Promise<void> {
       dir: st.dir,
       format: m.format,
       file: m.entry,
-      prompt: String(p.prompt ?? ''),
+      // The phone's models paint from words: picture tags (`@image1`) are left out.
+      prompt: stripRefTags(String(p.prompt ?? '')),
       negativePrompt: p.negative ? String(p.negative) : undefined,
       steps,
       guidance: Number(p.cfg ?? m.guidance ?? 1),

@@ -155,6 +155,23 @@ async function poll(): Promise<void> {
   }
 }
 
+/**
+ * Restart this PC's running Stitch-managed ComfyUIs (they share one custom_nodes folder), e.g. after an extension was
+ * installed. Returns the ones restarted.
+ */
+export function restartLocalComfy(): string[] {
+  const out: string[] = []
+  for (const inst of instances.values()) {
+    const c = inst.connector
+    if (c.node || !c.managed || processState(c.id) !== 'running') continue
+    stopComfy(c.id)
+    launchComfy(c, () => void poll())
+    out.push(c.id)
+  }
+  void poll()
+  return out
+}
+
 export function allInstances(): Instance[] {
   return [...instances.values()]
 }

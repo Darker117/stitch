@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { Bot, BrainCircuit, Cpu, FolderCog, Globe, ImageIcon, Info, Network, Palette, SlidersHorizontal, Smartphone, Sparkles, Volume2, Workflow } from 'lucide-react'
+import { Bot, BrainCircuit, Cpu, FolderCog, Globe, History, ImageIcon, Info, Network, Palette, SlidersHorizontal, Smartphone, Sparkles, Volume2, Workflow } from 'lucide-react'
 import type { DetectResult } from '@shared/ipc'
 import { invoke } from '@/lib/api'
 import { LiquidGroup } from '@/components/ui/liquid'
@@ -33,27 +33,32 @@ import { ProfileSettings } from './ProfileSettings'
 import { UpdateSettings } from './UpdateSettings'
 import { AgentsSettings } from './AgentsSettings'
 import { ImagesSettings } from './ImagesSettings'
+import { BackupsSettings } from './BackupsSettings'
+import { SETTINGS_TAB_LIST, type SettingsTab } from './tabs'
 import { ChubAccountPanel } from '../chub/Account'
 
-type Tab = 'general' | 'appearance' | 'sound' | 'images' | 'gpus' | 'computers' | 'engine' | 'agents' | 'automations' | 'storage' | 'chub' | 'phone' | 'updates' | 'about'
+type Tab = SettingsTab
 
-/** `pc`: settings of the PC itself — hidden while the phone app runs without it (`lib/offline.ts`). */
-const TABS: { value: Tab; label: string; icon: React.ReactNode; pc?: boolean }[] = [
-  { value: 'general', label: 'General', icon: <SlidersHorizontal /> },
-  { value: 'appearance', label: 'Appearance', icon: <Palette /> },
-  { value: 'sound', label: 'Sound', icon: <Volume2 /> },
-  { value: 'images', label: 'Images', icon: <ImageIcon /> },
-  { value: 'gpus', label: 'GPUs', icon: <Cpu />, pc: true },
-  { value: 'computers', label: 'Computers', icon: <Network />, pc: true },
-  { value: 'engine', label: 'Text engine', icon: <BrainCircuit />, pc: true },
-  { value: 'agents', label: 'Agents', icon: <Bot />, pc: true },
-  { value: 'automations', label: 'Automations', icon: <Workflow />, pc: true },
-  { value: 'storage', label: 'Models & storage', icon: <FolderCog />, pc: true },
-  { value: 'chub', label: 'Chub.ai', icon: <Globe />, pc: true },
-  { value: 'phone', label: 'Phone', icon: <Smartphone /> },
-  { value: 'updates', label: 'Updates', icon: <Sparkles />, pc: true },
-  { value: 'about', label: 'About', icon: <Info /> }
-]
+const ICONS: Record<Tab, React.ReactNode> = {
+  general: <SlidersHorizontal />,
+  appearance: <Palette />,
+  sound: <Volume2 />,
+  images: <ImageIcon />,
+  backups: <History />,
+  gpus: <Cpu />,
+  computers: <Network />,
+  engine: <BrainCircuit />,
+  agents: <Bot />,
+  automations: <Workflow />,
+  storage: <FolderCog />,
+  chub: <Globe />,
+  phone: <Smartphone />,
+  updates: <Sparkles />,
+  about: <Info />
+}
+
+/** The tabs (`./tabs.ts`, which agents read too) with their icons. */
+const TABS = SETTINGS_TAB_LIST.map((t) => ({ ...t, icon: ICONS[t.value] }))
 
 function PathRow({ label, help, value, placeholder, onPick, onClear }: { label: string; help?: string; value?: string; placeholder?: string; onPick: () => void; onClear?: () => void }): React.JSX.Element {
   return (
@@ -272,6 +277,7 @@ export function SettingsPage(): React.JSX.Element {
             {tab === 'agents' && <AgentsSettings />}
             {tab === 'automations' && <AutomationSettings />}
             {tab === 'storage' && <Storage />}
+            {tab === 'backups' && <BackupsSettings />}
             {tab === 'chub' && <ChubAccountPanel />}
             {tab === 'phone' && <PhoneSettings />}
             {tab === 'updates' && <UpdateSettings />}

@@ -31,7 +31,7 @@ const AREA_TEXT_HINT: Partial<Record<SkillArea, string>> = {
   chat: 'Always in the chat assistant’s system prompt — keep it to a few lines. The instructions above load only when the model asks for them.',
   stories: 'Added to the story narrator’s instructions on every turn (narration style, house rules, genre conventions).',
   composer: 'Added to every Scenario Composer prompt (how to write cards, openings, rules…).',
-  characters: 'Added when Character Studio invents a character from an idea (a rubric, a style).',
+  characters: 'Added when Stitch invents a character from an idea (a rubric, a style).',
   generate: 'Added to the prompt-writing guide for the image and video models below (story stills, portraits, chat images).'
 }
 

@@ -10,6 +10,7 @@ import { animate, AnimatePresence, motion, useMotionValue } from 'motion/react'
 import { cn } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { isTouch } from '@/lib/platform'
+import { AgentIgnore } from './agent-ignore'
 
 export type Snap = 'left' | 'right' | 'max' | 'tl' | 'tr' | 'bl' | 'br'
 
@@ -323,14 +324,17 @@ export function FloatingWindow({
         style={{ x, y, width: w, height: h }}
         className={cn('glass-strong hairline pointer-events-auto absolute top-0 left-0 flex flex-col overflow-hidden rounded-[18px] shadow-[0_40px_90px_-30px_rgb(0_0_0/0.85)]', className)}
       >
-        <div
-          onPointerDown={startMove}
-          onDoubleClick={(e) => Date.now() - lastToggle.current > 500 && !(e.target as HTMLElement).closest('button, a, input, [role="tab"]') && toggleMax()}
-          className="shrink-0 cursor-grab touch-none select-none active:cursor-grabbing"
-        >
-          {header}
-        </div>
-        {children}
+        {/* Its popovers, menus and selects portal out of it: they carry the mark themselves (`agent-ignore.ts`). */}
+        <AgentIgnore.Provider value={!!agentIgnore}>
+          <div
+            onPointerDown={startMove}
+            onDoubleClick={(e) => Date.now() - lastToggle.current > 500 && !(e.target as HTMLElement).closest('button, a, input, [role="tab"]') && toggleMax()}
+            className="shrink-0 cursor-grab touch-none select-none active:cursor-grabbing"
+          >
+            {header}
+          </div>
+          {children}
+        </AgentIgnore.Provider>
         {/* The top edge stays clear of the header's buttons on touch: it would take their taps. */}
         {handle('n', t ? 'inset-x-8 top-0 h-1.5 cursor-ns-resize' : 'inset-x-3 top-0 h-1.5 cursor-ns-resize')}
         {handle('s', t ? 'inset-x-8 bottom-0 h-3.5 cursor-ns-resize' : 'inset-x-3 bottom-0 h-1.5 cursor-ns-resize')}

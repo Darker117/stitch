@@ -94,13 +94,19 @@ export function launchComfy(c: ComfyConnector, onState: () => void): void {
   const port = c.managed?.port ?? Number(new URL(c.url).port || 8188)
   const sm = detectStabilityMatrix()
   const args = ['main.py', '--listen', '127.0.0.1', '--port', String(port), '--disable-auto-launch']
-  const smArgs = (sm?.launchArgs ?? ['--preview-method', 'auto', '--use-pytorch-cross-attention']).filter((a) => a !== '--enable-manager')
+  // ComfyUI Manager (custom nodes from ComfyUI's own menu, on Stitch's ComfyUI page): as Stability Matrix launches it, unless set.
+  const manager = getSettings().comfyManager
+  const smArgs = (sm?.launchArgs ?? ['--preview-method', 'auto', '--use-pytorch-cross-attention']).filter((a) => manager !== false || a !== '--enable-manager')
   args.push(...smArgs)
+  if (manager === true && !args.includes('--enable-manager')) args.push('--enable-manager')
   if (!args.includes('--preview-method')) args.push('--preview-method', 'auto')
   if (c.managed?.cudaDevice !== undefined) args.push('--cuda-device', String(c.managed.cudaDevice))
   // Renders land in the temp folder until Stitch has them (`comfy/outputs.ts`), and ComfyUI empties its temp folder
   // whenever it starts or stops: each instance gets its own, so one starting never deletes another's render.
   if (!args.includes('--temp-directory')) args.push('--temp-directory', join(app.getPath('userData'), 'comfy-temp', c.id.replace(/[^\w.-]+/g, '_')))
+  // Runs made on the ComfyUI page save to ComfyUI's output folder: Stitch's own, so they never land in Stability
+  // Matrix's Images — their files move into the library when they finish (`canvas.ts`).
+  if (!args.includes('--output-directory')) args.push('--output-directory', join(app.getPath('userData'), 'comfy-output', c.id.replace(/[^\w.-]+/g, '_')))
   // ComfyUI already reads its own extra_model_paths.yaml (Stability Matrix's
   // shared Models folder); add Stitch's folders on top.
   const extra = extraModelPathsFile()

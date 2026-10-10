@@ -6,6 +6,7 @@ import { Check, ChevronDown, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { ease, springSoft } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
+import { useAgentIgnore } from '@/components/agent-ignore'
 
 // ─── Dialog ──────────────────────────────────────────────────────────────────
 
@@ -112,7 +113,8 @@ export function Popover({
   onOpenChange,
   className,
   sideOffset = 8,
-  tooltip
+  tooltip,
+  onOpenAutoFocus
 }: {
   trigger: ReactNode
   children: ReactNode
@@ -124,7 +126,10 @@ export function Popover({
   sideOffset?: number
   /** A hover tooltip on the trigger (composed with it). */
   tooltip?: ReactNode
+  /** Where focus goes as it opens (call `preventDefault()` and focus your own; default: the first focusable inside). */
+  onOpenAutoFocus?: (e: Event) => void
 }): React.JSX.Element {
+  const ignore = useAgentIgnore()
   return (
     <P.Root open={open} onOpenChange={onOpenChange}>
       {tooltip ? (
@@ -135,7 +140,7 @@ export function Popover({
         <P.Trigger asChild>{trigger}</P.Trigger>
       )}
       <P.Portal>
-        <P.Content side={side} align={align} sideOffset={sideOffset} collisionPadding={12} className="z-50 outline-none">
+        <P.Content side={side} align={align} sideOffset={sideOffset} collisionPadding={12} onOpenAutoFocus={onOpenAutoFocus} className="z-50 outline-none" {...ignore}>
           <motion.div
             initial={{ opacity: 0, scale: 0.96, y: side === 'top' ? 6 : -6 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -172,11 +177,12 @@ export function Menu({
   side?: 'top' | 'bottom' | 'left' | 'right'
   className?: string
 }): React.JSX.Element {
+  const ignore = useAgentIgnore()
   return (
     <M.Root>
       <M.Trigger asChild>{trigger}</M.Trigger>
       <M.Portal>
-        <M.Content align={align} side={side} sideOffset={6} collisionPadding={12} className="z-50 outline-none">
+        <M.Content align={align} side={side} sideOffset={6} collisionPadding={12} className="z-50 outline-none" {...ignore}>
           <motion.div
             initial={{ opacity: 0, scale: 0.96, y: -4 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -298,6 +304,7 @@ export function Select({
   align?: 'start' | 'center' | 'end'
 }): React.JSX.Element {
   const current = options.find((o) => o.value === value)
+  const ignore = useAgentIgnore()
   return (
     <S.Root value={value ?? ''} onValueChange={onChange}>
       <S.Trigger
@@ -313,7 +320,7 @@ export function Select({
         <ChevronDown className="size-3.5 shrink-0 text-fg-3 transition-[transform,color] duration-300 group-data-[state=open]:rotate-180 group-data-[state=open]:text-accent" />
       </S.Trigger>
       <S.Portal>
-        <S.Content position="popper" sideOffset={6} align={align} collisionPadding={12} className="z-50 outline-none">
+        <S.Content position="popper" sideOffset={6} align={align} collisionPadding={12} className="z-50 outline-none" {...ignore}>
           <motion.div
             initial={{ opacity: 0, y: -4, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -361,12 +368,13 @@ export function TooltipProvider({ children }: { children: ReactNode }): React.JS
 
 export function Tooltip({ content, children, side = 'top' }: { content: ReactNode; children: ReactNode; side?: 'top' | 'bottom' | 'left' | 'right' }): React.JSX.Element {
   const ready = useContext(TooltipReady)
+  const ignore = useAgentIgnore()
   if (!ready || !content) return <>{children}</>
   return (
     <T.Root>
       <T.Trigger asChild>{children}</T.Trigger>
       <T.Portal>
-        <T.Content side={side} sideOffset={6} className="z-[60]">
+        <T.Content side={side} sideOffset={6} className="z-[60]" {...ignore}>
           <motion.div
             initial={{ opacity: 0, y: side === 'top' ? 3 : -3, scale: 0.97 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}

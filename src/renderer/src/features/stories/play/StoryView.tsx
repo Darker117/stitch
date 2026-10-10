@@ -10,6 +10,7 @@ import { isTouch, useCompact } from '@/lib/platform'
 import { useHasRecipeKind } from '@/stores/gen'
 import { ThinkingBlock } from '@/features/create/Messages'
 import { isAiAction, playerLine } from '../engine/text'
+import { storyThinking, type ThinkingChoice } from '../engine/thinking'
 import { ActionIcon } from './bits'
 import { TurnMedia } from './TurnMedia'
 import type { PlayController, Streaming } from './usePlay'
@@ -101,16 +102,26 @@ function Editor({ text, onDone, className }: { text: string; onDone: (t: string 
   )
 }
 
-function Thinking({ reasoning, ms, live }: { reasoning: string; ms?: number; live: boolean }): React.JSX.Element {
+/** The model's thinking above a passage: `open` = shown open from the start, `forced` = cut at its budget. */
+function Thinking({ reasoning, ms, live, open, forced }: { reasoning: string; ms?: number; live: boolean; open?: boolean; forced?: boolean }): React.JSX.Element {
   return (
-    <div className="mb-1.5 font-sans" style={{ fontSize: 13, lineHeight: 1.5 }}>
-      <ThinkingBlock reasoning={reasoning} ms={ms} live={live} />
+    <div className="mb-1.5 flex items-start gap-3 font-sans" style={{ fontSize: 13, lineHeight: 1.5 }}>
+      <div className="min-w-0 flex-1">
+        <ThinkingBlock reasoning={reasoning} ms={ms} live={live} defaultOpen={open} />
+      </div>
+      {forced && !live && (
+        <Tooltip content="Stitch stopped the thinking at its budget and the passage carried on without it.">
+          <span className="mt-0.5 shrink-0 rounded-full border border-line px-2 py-px text-[11px] font-medium text-fg-3 max-md:mt-1.5">Stopped at its budget</span>
+        </Tooltip>
+      )}
     </div>
   )
 }
 
-function StreamingText({ s, animate }: { s: Streaming; animate: boolean }): React.JSX.Element {
-  if (!s.text && s.reasoning) return <Thinking reasoning={s.reasoning} live />
+function StreamingText({ s, animate, show }: { s: Streaming; animate: boolean; show: ThinkingChoice['show'] }): React.JSX.Element {
+  // Hidden thinking: the waiting dots until the passage starts.
+  const thinking = show !== 'hidden' && !!s.reasoning
+  if (!s.text && thinking) return <Thinking reasoning={s.reasoning} live open={show === 'open'} />
   if (!s.text) {
     return (
       <span className="inline-flex items-center gap-1.5 py-2 text-[0.85em] text-fg-3">
@@ -122,7 +133,7 @@ function StreamingText({ s, animate }: { s: Streaming; animate: boolean }): Reac
   }
   return (
     <>
-      {s.reasoning && <Thinking reasoning={s.reasoning} ms={Date.now() - s.startedAt} live={false} />}
+      {thinking && <Thinking reasoning={s.reasoning} ms={s.thinkMs} live={false} open={show === 'open'} />}
       <span className="whitespace-pre-wrap">
       {animate
         ? s.chunks.map((c, i) => (
@@ -171,8 +182,10 @@ const Passage = memo(function Passage({
   const pending = ctl.pending[a.id]
   const alts = a.alternates ?? []
   const altIdx = alts.indexOf(a.text)
-  // Session thoughts first, then whatever was saved with the passage.
-  const thought = ctl.thoughts[a.id] ?? (a.reasoning ? { text: a.reasoning, ms: a.thinkingMs ?? 0 } : undefined)
+  // Session thoughts first, then whatever was saved with the passage (shown on the newest, or on every passage that
+  // kept it when the story keeps all of it).
+  const { show, keep } = storyThinking(adv.settings)
+  const thought = ctl.thoughts[a.id] ?? (a.reasoning ? { text: a.reasoning, ms: a.thinkingMs ?? 0, forced: a.thinkingForced } : undefined)
 
   const done = (t: string | null): void => {
     setEditing(false)
@@ -245,10 +258,10 @@ const Passage = memo(function Passage({
           touch && selected && !fresh && !live && 'bg-[color-mix(in_oklab,var(--fg)_5%,transparent)] duration-300'
         )}
       >
-        {thought && !live && isLast && <Thinking reasoning={thought.text} ms={thought.ms} live={false} />}
+        {thought && !live && show !== 'hidden' && (isLast || keep === 'all') && <Thinking reasoning={thought.text} ms={thought.ms} live={false} forced={thought.forced} />}
         <div className="cursor-text" onClick={() => !live && tap(() => setEditing(true))} style={{ color: 'var(--st-text)' }}>
           {live && streaming ? (
-            <StreamingText s={streaming} animate={animateText} />
+            <StreamingText s={streaming} animate={animateText} show={show} />
           ) : editing ? (
             <Editor text={a.text} onDone={done} className="whitespace-pre-wrap" />
           ) : (
@@ -278,6 +291,7 @@ const Passage = memo(function Passage({
 export function StoryView({ adv, ctl, animateText, onOpen }: { adv: Adventure; ctl: PlayController; animateText: boolean; onOpen: (id: ID) => void }): React.JSX.Element {
   const s = ctl.streaming
   const newStream = s && !s.retry
+  const { show } = storyThinking(adv.settings)
   const touch = useCompact() || isTouch
   const [sel, setSel] = useState<ID | null>(null)
   // Tapping anywhere outside the selected passage puts its tools away.
@@ -312,7 +326,7 @@ export function StoryView({ adv, ctl, animateText, onOpen }: { adv: Adventure; c
       {newStream && s && (
         <motion.div key={s.targetId} layout="position" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.3 }} className="my-3">
           <div className="-mx-4 rounded-2xl bg-[color-mix(in_oklab,var(--accent)_7%,transparent)] px-4 py-2 max-md:-mx-3 max-md:px-3 shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--accent)_12%,transparent)]" style={{ color: 'var(--st-text)' }}>
-            <StreamingText s={s} animate={animateText} />
+            <StreamingText s={s} animate={animateText} show={show} />
           </div>
         </motion.div>
       )}

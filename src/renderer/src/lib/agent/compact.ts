@@ -49,13 +49,14 @@ export async function summarize(messages: ChatMessage[], llm: LlmChoice, earlier
   let body = messages.map(line).join('\n\n')
   if (body.length > budget) body = `…${body.slice(-budget)}`
   const content = `${earlier ? `Summary so far:\n${earlier}\n\nWhat happened next:\n` : ''}${body}\n\nWrite the summary now.`
-  const { contextLength } = requestTokens(llm, estimateTokens(SYSTEM + content))
+  // Loaded like a chat request (a reply's room on top), so a local model loaded for the chat usually stays as it is.
+  const { contextLength, contextAuto } = requestTokens(llm, estimateTokens(SYSTEM + content), false, 'off')
   const r = await invoke('llm:complete', {
     connectorId: llm.connectorId,
     model: llm.model,
     system: SYSTEM,
     messages: [{ role: 'user', content }],
-    ...(contextLength ? { contextLength } : {}),
+    ...(contextLength ? { contextLength, ...(contextAuto ? { contextAuto } : {}) } : {}),
     maxTokens: 1500,
     temperature: 0.2,
     effort: 'off'

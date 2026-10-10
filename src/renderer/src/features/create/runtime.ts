@@ -11,6 +11,7 @@ import { beginRun, engineFor, ensureAgentsReady, failRun, isHarnessRunning, setR
 import { db } from '@/stores/db'
 import { toast } from '@/stores/toast'
 import { runAgent, systemPrompt, titleChat } from './agent'
+import { endTurnPoint } from '@/lib/agent/effects'
 
 interface Approval {
   call: ChatToolCall
@@ -42,9 +43,15 @@ export function useChatRunning(chatId: ID): boolean {
   return own || harness
 }
 
+/** Each running turn's key for its restore points (`lib/agent/effects.ts`): the user's message, or the harness turn. */
+const turnKeys = new Map<ID, string>()
+
 function finish(chatId: ID): void {
   handles.delete(chatId)
   turnStarted.delete(chatId)
+  // The point after the turn (when it changed anything), so it can be undone on its own.
+  endTurnPoint(chatId, turnKeys.get(chatId))
+  turnKeys.delete(chatId)
   useRuntime.setState((s) => {
     const live = { ...s.live }
     delete live[chatId]
@@ -68,6 +75,8 @@ function start(chatId: ID): void {
 
 /** Stitch's own agent loop with the chat's text model. */
 function startLoop(chatId: ID): void {
+  const lastUser = [...(db.get('chats', chatId)?.messages ?? [])].reverse().find((m) => m.role === 'user')
+  if (lastUser) turnKeys.set(chatId, lastUser.id)
   const h = runAgent(chatId, {
     onUpdate: (chat) => useRuntime.setState((s) => ({ live: { ...s.live, [chatId]: chat } })),
     approve: (call) =>
@@ -92,7 +101,10 @@ function startHarness(chat: Chat): void {
     })
     .finally(() => finish(chatId))
   invoke('agents:send', { chatId, messageId: user.id })
-    .then((r) => setRunTurn(chatId, r.turn))
+    .then((r) => {
+      turnKeys.set(chatId, r.turn)
+      setRunTurn(chatId, r.turn)
+    })
     .catch((err) => {
       const msg = errorText(err)
       // Stopped while it got ready: it just ends (no error to show).

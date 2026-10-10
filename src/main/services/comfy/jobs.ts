@@ -6,7 +6,7 @@ import { nanoid } from 'nanoid'
 import type { Asset, Character, ComfyConnector, GenJob, GenRequest, RecipeInfo } from '@shared/types'
 import { emit } from '../../ipc'
 import { db } from '../../store'
-import { kindForPath, saveBytes } from '../assets'
+import { hasSoundtrack, kindForPath, saveBytes } from '../assets'
 import type { ComfyClient, OutputFile } from './client'
 import { autoPickFlagged, recipeById, RECIPES, setFlaggedModels, type Models, type RecipeDef } from './recipes'
 import { cachedLibrary, listLocal } from '../models/library'
@@ -18,6 +18,9 @@ import { musicJobChanged, musicJobDone } from './music-jobs'
 import { productionJobChanged, productionJobDone, releaseStuckShots } from './production-jobs'
 import { copyRef, dropCopy, dropUpload, keepInApp, sha1Of } from './outputs'
 import { withSoundtrack } from './soundtrack'
+import { translateRefTags, type RefCounts } from '@shared/ref-tags'
+import { workflowGraph } from '@shared/comfy-workflows'
+import { savedWorkflow, savedWorkflowRecipes } from './saved-workflows'
 
 export interface Instance {
   connector: ComfyConnector
@@ -270,13 +273,13 @@ export function listRecipes(): RecipeInfo[] {
     return {
       id: r.id, name: r.name, kind: r.kind, mode: r.mode, family: r.family, description: r.description,
       params: r.params, requires: r.requires.map((q) => ({ folder: q.folder, name: q.name ?? q.label })),
-      estSeconds: r.estSeconds, builtin: true, available: missing.length === 0, missing, baseModelMatch: r.baseModelMatch,
+      estSeconds: r.estSeconds, builtin: true, available: missing.length === 0, missing, baseModelMatch: r.baseModelMatch, refSyntax: r.refs?.syntax,
       autoNsfw: missing.length === 0 && autoPickFlagged(r, models),
       ...(where ? { runs: where.runs } : {})
     }
   })
-  // ComfyUI workflows shipped in skills (services/skills/workflows.ts).
-  return [...builtins, ...workflowRecipes()]
+  // ComfyUI workflows shipped in skills (services/skills/workflows.ts), and the ones saved from the ComfyUI page.
+  return [...builtins, ...workflowRecipes(), ...savedWorkflowRecipes(models)]
 }
 
 // ─── queue ───────────────────────────────────────────────────────────────────
@@ -317,6 +320,12 @@ function sendJob(job: GenJob, urgent: boolean): void {
 
 function publish(job: GenJob, persist: boolean): void {
   const prev = jobs.get(job.id)
+  // A step the chain can skip failed: the chain goes on from the picture before it — decided first, so everyone who
+  // hears of the failure also hears where the chain went (`next`).
+  if (prev && prev.status !== 'error' && job.status === 'error' && job.prev && job.then && !job.next) {
+    const next = skipFailed(job)
+    if (next) job = { ...job, next: next.id }
+  }
   jobs.set(job.id, job)
   if (persist) db('jobs').put({ ...job, preview: undefined }, true)
   sendJob(job, persist || !prev || prev.status !== job.status || prev.next !== job.next || prev.waiting !== job.waiting)
@@ -332,7 +341,7 @@ function publish(job: GenJob, persist: boolean): void {
       notifyFinished(job, job.label ?? recipeById(job.recipeId)?.name ?? 'Generation')
     }
     // A follow-up that failed: the render it followed goes where the chain was headed (a still keeps its draft).
-    if (prev && prev.status !== 'error' && job.status === 'error' && job.prev) fallBack(job)
+    if (prev && prev.status !== 'error' && job.status === 'error' && job.prev && !job.next) fallBack(job)
   }
 }
 
@@ -388,8 +397,39 @@ function unloadModels(connectorId: string): Promise<void> {
   return run
 }
 
+/** The job before this one in its chain, done with pictures: past steps that failed and were skipped. */
+function doneBefore(job: GenJob): GenJob | undefined {
+  let cur: GenJob | undefined = job
+  for (let i = 0; i < 6 && cur?.prev; i++) {
+    cur = jobs.get(cur.prev) ?? db('jobs').get(cur.prev) ?? undefined
+    if (cur?.status === 'done' && cur.outputs.length) return cur
+  }
+  return undefined
+}
+
+/** A skippable step failed (`GenFollowUp.skip`): start what came after it on the picture it was given. */
+function skipFailed(job: GenJob): GenJob | undefined {
+  const first = jobs.get(job.prev!) ?? db('jobs').get(job.prev!) ?? undefined
+  if (!first?.then?.skip || !first.outputs.length) return undefined
+  const assets = first.outputs.map((id) => db('assets').get(id)).filter((a): a is Asset => !!a)
+  if (!assets.length) return undefined
+  try {
+    return followUp(job, assets)
+  } catch (err) {
+    console.warn('[comfy] could not carry on after a skipped step', err)
+    return undefined
+  }
+}
+
 function fallBack(job: GenJob): void {
   const first = jobs.get(job.prev!) ?? db('jobs').get(job.prev!) ?? undefined
+  // The step before failed and was skipped: what it was given is the picture to fall back on.
+  if (first?.then?.fallback && first.status === 'error') {
+    const before = doneBefore(first)
+    const assets = (before?.outputs ?? []).map((id) => db('assets').get(id)).filter((a): a is Asset => !!a)
+    if (before && assets.length) runHooks({ ...before, next: undefined, origin: job.origin ?? before.origin }, assets)
+    return
+  }
   if (!first?.then?.fallback || !first.outputs.length) return
   const assets = first.outputs.map((id) => db('assets').get(id)).filter((a): a is Asset => !!a)
   if (assets.length) runHooks({ ...first, next: undefined, origin: job.origin ?? first.origin }, assets)
@@ -403,8 +443,10 @@ function followUp(job: GenJob, assets: Asset[]): GenJob | undefined {
   const params = { ...f.request.params }
   if (f.into === 'images') params.images = [pic.id, ...(Array.isArray(params.images) ? params.images : [])]
   else params[f.into] = pic.id
-  // Another model takes over: the first one leaves the GPU first.
-  const free = f.free && job.connectorId && f.request.recipeId !== job.recipeId ? job.connectorId : f.request.free
+  // Another model takes over on the same ComfyUI: the first one leaves its GPU first. One pinned to another ComfyUI
+  // (a plan with a GPU each) needs no room made here — the first model stays loaded for the next turn.
+  const elsewhere = !!f.request.connectorId && f.request.connectorId !== job.connectorId
+  const free = f.free && job.connectorId && f.request.recipeId !== job.recipeId && !elsewhere ? job.connectorId : f.request.free
   const [next] = submit({ ...f.request, params, ...(free ? { free } : {}) })
   if (next) update(next.id, { prev: job.id }, true)
   return next
@@ -419,11 +461,10 @@ function update(id: string, patch: Partial<GenJob>, persist = false): GenJob | u
 }
 
 export function submit(req: GenRequest): GenJob[] {
-  const known = req.recipeId.startsWith('skill:') || recipeById(req.recipeId)
-  if (!known) throw new Error(`Unknown recipe ${req.recipeId}`)
-  const kind = req.recipeId.startsWith('skill:')
-    ? (workflowForRecipe(req.recipeId)?.wf.kind ?? 'image')
-    : recipeById(req.recipeId)!.kind
+  const saved = savedWorkflow(req.recipeId)
+  const known = req.recipeId.startsWith('skill:') || saved || recipeById(req.recipeId)
+  if (!known) throw new Error(req.recipeId.startsWith('workflow:') ? 'That ComfyUI workflow was deleted — pick another model.' : `Unknown recipe ${req.recipeId}`)
+  const kind = req.recipeId.startsWith('skill:') ? (workflowForRecipe(req.recipeId)?.wf.kind ?? 'image') : saved ? saved.kind : recipeById(req.recipeId)!.kind
   const count = Math.max(1, Math.min(8, req.batch ?? 1))
   const created: GenJob[] = []
   // Batch count with fixed seeds: each run takes the next seed (and the next variation seed), like A1111.
@@ -657,6 +698,8 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
     }
     return graph
   }
+  const saved = savedWorkflow(job.recipeId)
+  if (saved) return savedGraph(job, inst, saved)
   const recipe = recipeById(job.recipeId)!
   const params: Record<string, unknown> = { ...job.params }
   // Image and music recipes: pick random seeds here and remember them, so a result can be reproduced ("reuse seed").
@@ -688,9 +731,71 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
       params[spec.key] = outArr
     }
   }
+  // Picture / sound / clip tags (`@image1`…) in the words of the model that runs (`@shared/ref-tags`); legacy wording passes.
+  if (recipe.refs && typeof params.prompt === 'string' && params.prompt) params.prompt = await promptForModel(recipe, job, params)
   await refreshModels(inst)
   localizeFiles(recipe, params, inst.models)
   return recipe.build(params, inst.models).nodes
+}
+
+/** A saved ComfyUI workflow with the job's params written in: its pictures / sounds uploaded, tags in its model's words. */
+async function savedGraph(job: GenJob, inst: Instance, doc: NonNullable<ReturnType<typeof savedWorkflow>>): Promise<Record<string, { class_type: string; inputs: Record<string, unknown> }>> {
+  const params: Record<string, unknown> = { ...job.params }
+  const media = new Set(doc.bindings.filter((b) => ['image', 'images', 'audio', 'audios', 'video'].includes(b.type)).map((b) => b.key))
+  for (const key of media) {
+    const v = params[key]
+    if (Array.isArray(v)) {
+      const out: string[] = []
+      for (const x of v) {
+        const r = await resolveMedia(inst, x, job.id)
+        if (r) out.push(r)
+      }
+      params[key] = out
+    } else if (v) params[key] = await resolveMedia(inst, v, job.id)
+  }
+  if (typeof params.prompt === 'string' && params.prompt) {
+    const len = (v: unknown): number => (Array.isArray(v) ? v.filter(Boolean).length : v ? 1 : 0)
+    const counts: RefCounts = { images: len(params.images) + len(params.firstFrame) + len(params.lastFrame) + len(params.initImage), audios: len(params.audios), videos: params.refVideo ? 1 : 0, videoAudio: false }
+    params.prompt = translateRefTags(params.prompt, doc.refSyntax ?? 'none', counts).text
+  }
+  const { graph, seeds } = workflowGraph(doc, params)
+  if (Object.keys(seeds).length) update(job.id, { seeds }, true)
+  return graph
+}
+
+/** The local file of a media param (an asset id, or a path). */
+function mediaPath(v: unknown): string | undefined {
+  if (typeof v !== 'string' || !v) return undefined
+  return db('assets').get(v)?.path ?? (isAbsolute(v) ? v : undefined)
+}
+
+/**
+ * A job's prompt with its reference tags in its model's words, counted against the inputs it really has. H3's reference
+ * clip brings an <Audio> of its own only when it has sound (ComfyUI labels none for a silent clip), so voices after it
+ * shift only then — also for older prompts that numbered them from <Audio 2>.
+ */
+async function promptForModel(recipe: RecipeDef, job: GenJob, params: Record<string, unknown>): Promise<string> {
+  const syntax = recipe.refs!.syntax
+  const len = (v: unknown): number => (Array.isArray(v) ? v.filter(Boolean).length : v ? 1 : 0)
+  const cap = (key: string, n: number): number => Math.min(n, recipe.params.find((p) => p.key === key)?.maxItems ?? n)
+  let videoAudio: boolean | undefined
+  if (syntax === 'h3' && params.refVideo) {
+    const path = mediaPath(job.params.refVideo)
+    videoAudio = path ? await hasSoundtrack(path) : undefined
+  }
+  const counts: RefCounts = {
+    images: syntax === 'h3-frames' ? (params.firstFrame ? 1 : 0) + (params.lastFrame ? 1 : 0) : cap('images', len(params.images)),
+    audios: cap('audios', len(params.audios)),
+    videos: params.refVideo ? 1 : 0,
+    // Unknown: as it always was (the clip's sound is labelled).
+    videoAudio: params.refVideo ? videoAudio !== false : false
+  }
+  let text = String(params.prompt)
+  // A silent reference clip: older prompts counted its soundtrack as <Audio 1>; the voices are one lower.
+  if (syntax === 'h3' && videoAudio === false) text = text.replace(/<Audio (\d+)>/g, (m, n: string) => (Number(n) >= 2 ? `<Audio ${Number(n) - 1}>` : m))
+  const out = translateRefTags(text, syntax, counts)
+  if (out.unmatched.length) console.warn(`[comfy] ${job.id}: ${out.unmatched.map((t) => t.raw).join(', ')} had nothing to point at — left out`)
+  return out.text
 }
 
 /** Jobs being handed to a ComfyUI (uploading inputs, queueing the prompt): a cancel then is finished by `dispatch`. */
@@ -885,7 +990,7 @@ async function finalize(job: GenJob, inst: Instance): Promise<void> {
       // A clip lip-synced to the vocals alone gets the whole song back as its sound (`params.soundtrack`).
       const data = kind === 'video' && job.params.soundtrack ? await withSoundtrack(bytes, extname(f.filename), job.params.soundtrack) : bytes
       const saved = await saveBytes(data, kind, extname(f.filename), {
-        name: job.label ?? recipe?.name ?? skill?.name ?? 'generation',
+        name: job.label ?? recipe?.name ?? skill?.name ?? savedWorkflow(job.recipeId)?.name ?? 'generation',
         source: 'generated', prompt, recipeId: job.recipeId, params: cleanParams,
         projectId: job.projectId, origin: job.origin, characterIds: job.characterIds
       })

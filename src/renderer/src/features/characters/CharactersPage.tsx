@@ -26,8 +26,8 @@ import { ChubCharactersTab } from '../chub/CharactersTab'
 import { CardDropListener, useCardFile } from '../chub/Files'
 import { NsfwCharacterImg } from '@/components/nsfw'
 
-// The node editor is heavy; load it when the Studio tab opens.
-const CharacterStudio = lazy(() => import('./studio/Studio').then((m) => ({ default: m.CharacterStudio })))
+// ComfyUI (the real one, in the page) is heavy; load it when its tab opens.
+const ComfyTab = lazy(() => import('../comfyui/ComfyPage').then((m) => ({ default: m.ComfyTab })))
 
 /** New character from a photo: reference, name, sheet detail → the sheet renders and the character page opens. */
 function UploadCard(): React.JSX.Element {
@@ -227,7 +227,7 @@ export function CharactersPage(): React.JSX.Element {
   const characters = useCollection('characters')
   const navigate = useNavigate()
   const compact = useCompact()
-  const [tab, setTab] = useState<'studio' | 'mine' | 'gens' | 'chub'>('mine')
+  const [tab, setTab] = useState<'comfyui' | 'mine' | 'gens' | 'chub'>('mine')
   const cardFile = useCardFile()
   const [lightbox, setLightbox] = useState<string | null>(null)
   const [newOpen, setNewOpen] = useState(false)
@@ -266,7 +266,7 @@ export function CharactersPage(): React.JSX.Element {
               className="max-md:w-max max-md:min-w-full max-md:gap-0.5 max-md:[&>button]:h-10 max-md:[&>button]:px-2"
               items={[
                 { value: 'mine', label: compact ? 'Characters' : 'My characters', icon: compact ? undefined : <Users />, count: characters.length },
-                { value: 'studio', label: compact ? 'Studio' : 'Character Studio', icon: compact ? undefined : <Workflow /> },
+                { value: 'comfyui', label: 'ComfyUI', icon: compact ? undefined : <Workflow /> },
                 { value: 'gens', label: 'Generations', icon: compact ? undefined : <Images />, count: genCount },
                 { value: 'chub', label: 'Chub', icon: compact ? undefined : <Globe /> }
               ]}
@@ -275,9 +275,9 @@ export function CharactersPage(): React.JSX.Element {
           <div className="pt-8 max-md:pt-5">
             <AnimatePresence mode="wait">
               <motion.div key={tab} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.3, ease }}>
-                {tab === 'studio' && (
+                {tab === 'comfyui' && (
                   <Suspense fallback={<div className="grid h-[420px] place-items-center"><Spinner className="size-12" label="Loading" /></div>}>
-                    <CharacterStudio />
+                    <ComfyTab />
                   </Suspense>
                 )}
                 {tab === 'mine' &&
@@ -301,7 +301,7 @@ export function CharactersPage(): React.JSX.Element {
                     <EmptyState
                       icon={<Users />}
                       title="No characters yet"
-                      body="Start from a photo — Stitch renders a sheet of angles, expressions and lighting from it — or start blank and build them up. Character Studio has node workflows for both."
+                      body="Start from a photo — Stitch renders a sheet of angles, expressions and lighting from it — or start blank and build them up. Your own ComfyUI workflows (the ComfyUI tab) can paint their portraits and sheets."
                       action={
                         <div className="flex flex-wrap justify-center gap-2">
                           <Button variant="primary" icon={<ImagePlus className="size-4" />} onClick={() => setNewOpen(true)}>

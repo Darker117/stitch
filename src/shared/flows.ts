@@ -274,14 +274,15 @@ const STYLE_WORDS: [ImageStyle, number, RegExp][] = [
   [
     'anime',
     2,
-    /\b(anime|manga|manhwa|manhua|webtoon|chibi|waifu|husbando|cel[- ]?shad(?:ed|ing)|visual novel|vtuber|danbooru|booru|kawaii|shoujo|shojo|shonen|shounen|seinen|isekai|ghibli|genshin|jrpg|hentai|ecchi|bishoujo|bishounen|2d|illustration|illustrated|cartoon|toon|comic|comics|illustrious|noobai)\b/gi
+    /\b(anime|manga|manhwa|manhua|webtoon|chibi|waifu|husbando|cel[- ]?shad(?:ed|ing)|visual novel|vtuber|danbooru|booru|kawaii|shoujo|shojo|shonen|shounen|seinen|isekai|ghibli|genshin|jrpg|hentai|ecchi|bishoujo|bishounen|2d|cartoon|toon|comic|comics|illustrious|noobai)\b/gi
   ],
   [
     'photo',
     1,
     /\b(photo|photos|photograph|photography|photographic|photoreal|photorealistic|realistic|realism|hyper-?realistic|lifelike|cinematic|film still|35 ?mm|50 ?mm|85 ?mm|dslr|bokeh|headshot|candid|documentary|raw photo|editorial|selfie|polaroid|analog film|kodak|fujifilm|portra|studio photo|product shot|stock photo)\b/gi
   ],
-  ['art', 1, /\b(painting|painted|oil on canvas|watercolou?r|gouache|concept art|digital art|fantasy art|artstation|ink drawing|sketch|charcoal|impressionis\w*|art nouveau|ukiyo-?e|storybook|pastel)\b/gi],
+  ['art', 2, /\b(painterly|fantasy illustration|book illustration|children'?s book|concept art|oil painting|oil on canvas|impasto|brushwork|brush ?strokes?|watercolou?r|gouache|storybook)\b/gi],
+  ['art', 1, /\b(painting|painted|oils|digital art|fantasy art|artstation|ink drawing|sketch|charcoal|impressionis\w*|art nouveau|ukiyo-?e|pastel)\b/gi],
   ['render', 1, /\b(3d|3-d|pixar|octane|unreal engine|blender|cgi|claymation|clay|low[- ]poly|isometric|voxel|render(?:ed)?)\b/gi]
 ]
 
@@ -302,11 +303,20 @@ export function imageIntent(text: string | undefined): { style?: ImageStyle; let
     score.set(style, (score.get(style) ?? 0) + hits.length * weight)
     for (const h of hits) if (!words.includes(h.toLowerCase())) words.push(h.toLowerCase())
   }
+  // "Illustration" on its own reads as anime (tag-trained models draw it best); next to painterly words it's a painting.
+  const illustration = t.match(/\b(illustration|illustrated)\b/gi) ?? []
+  if (illustration.length) {
+    const as: ImageStyle = (score.get('art') ?? 0) > 0 ? 'art' : 'anime'
+    score.set(as, (score.get(as) ?? 0) + illustration.length * 2)
+    for (const h of illustration) if (!words.includes(h.toLowerCase())) words.push(h.toLowerCase())
+  }
   const quoted = /["“][^"”]{2,60}["”]/.test(t)
   const lettering = LETTERING.test(t) && (quoted || /\b(logo|typography|lettering|poster|sign|banner|title card|book cover|album cover)\b/i.test(t))
   let style: ImageStyle | undefined
   let best = 0
-  for (const [s, n] of score) if (n > best || (n === best && s === 'anime')) [style, best] = [s, n]
+  // A tie goes to the painterly / photo side ("storybook watercolor illustration" is a painting).
+  const TIE: ImageStyle[] = ['art', 'photo', 'render', 'anime']
+  for (const [s, n] of score) if (n > best || (n === best && style && TIE.indexOf(s) < TIE.indexOf(style))) [style, best] = [s, n]
   if (!style && lettering) style = 'lettering'
   return { style, lettering, words: words.slice(0, 6) }
 }

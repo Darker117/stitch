@@ -48,6 +48,10 @@ export const useGen = create<GenState>((set, get) => ({
     inited = true
     on('gen:job', (job) => set((s) => ({ jobs: { ...s.jobs, [job.id]: job } })))
     on('models:changed', () => void get().refreshRecipes())
+    // A ComfyUI workflow saved, changed or deleted (here or on another device): its recipe comes or goes.
+    on('db:changed', (c) => {
+      if (c.collection === 'comfyWorkflows') void get().refreshRecipes()
+    })
     on('comfy:status', (comfy) => {
       const sig = (list: ComfyStatus[]): string => list.map((c) => `${c.connectorId}:${c.online}`).join('|')
       const before = get().comfy
@@ -157,10 +161,6 @@ export async function waitForJob(id: string): Promise<GenJob> {
 }
 
 /**
- * Wait for a job and the follow-ups the queue started on its picture (`GenRequest.then`): resolves with the last
- * one — its outputs are the result (a story still's repaint, not its draft).
- */
-/**
  * Run a render again as it was asked for: same recipe and settings, where it goes (origin, project), who is in it (so
  * NSFW labels and character stacks still apply) and what follows it (`then`). A chain's later step retries from its
  * first job (its picture is what the next one starts on).
@@ -180,8 +180,37 @@ export async function retryJob(job: GenJob): Promise<GenJob[]> {
   })
 }
 
+/**
+ * Wait for a job and the follow-ups the queue started on its picture (`GenRequest.then`): resolves with the last
+ * one — its outputs are the result (a story still's repaint, not its draft).
+ */
 export async function waitForChain(id: string): Promise<GenJob> {
   let j = await waitForJob(id)
-  for (let i = 0; i < 4 && j.status === 'done' && j.next; i++) j = await waitForJob(j.next)
+  // A step that failed but was skipped (`GenFollowUp.skip`) has a `next` too: the chain went on without it.
+  for (let i = 0; i < 6 && (j.status === 'done' || j.status === 'error') && j.next; i++) j = await waitForJob(j.next)
   return j
+}
+
+/** What a chain of renders came to (`chainResult`). */
+export interface ChainResult {
+  /** The job whose pictures are the result: the chain's last, or the one whose draft stands. */
+  job: GenJob
+  /** Its pictures — none when the chain failed (or was canceled) with nothing to fall back on. */
+  outputs: string[]
+  /** A follow-up with `fallback` failed: the picture it was to repaint is the result (main gave that to the origin). */
+  stage?: 'draft'
+  /** That follow-up (its error, who it was to put in). */
+  failed?: GenJob
+}
+
+/**
+ * Wait for a chain like `waitForChain`, and when a follow-up with `fallback` failed (a story still's repaint), hand back
+ * the picture it was given — the draft that stands in its place — so what comes next (panels, a clip) carries on.
+ */
+export async function chainResult(id: string): Promise<ChainResult> {
+  const last = await waitForChain(id)
+  if (last.status === 'done') return { job: last, outputs: last.outputs }
+  const first = last.status === 'error' && last.prev ? await waitForJob(last.prev).catch(() => undefined) : undefined
+  if (first?.status === 'done' && first.then?.fallback && first.outputs.length) return { job: first, outputs: first.outputs, stage: 'draft', failed: last }
+  return { job: last, outputs: [] }
 }

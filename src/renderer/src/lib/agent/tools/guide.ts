@@ -25,7 +25,8 @@ export const GROUP_TOPIC: Record<AppToolGroup, string> = {
   agents: 'agents',
   studio: 'studio',
   director: 'director',
-  system: 'gpus'
+  system: 'gpus',
+  workflows: 'comfyui'
 }
 
 /** Where each settings section is changed in the app (Settings tab id). */
@@ -39,11 +40,13 @@ const SETTING_TAB: Record<string, string> = {
   sound: 'sound',
   gpu: 'gpus',
   comfyAutoLaunch: 'gpus',
+  comfyManager: 'gpus',
   cluster: 'computers',
   llama: 'engine',
   agents: 'agents',
   automation: 'automations',
   imageGen: 'images',
+  backups: 'backups',
   libraryDir: 'storage',
   modelsDir: 'storage',
   extraModelDirs: 'storage',
@@ -79,7 +82,14 @@ function toolsTopic(): ManualTopic {
 }
 
 /** Settings changed somewhere other than the Settings page. */
-const ELSEWHERE: Record<string, string> = { web: 'Skills → Web search', civitai: 'Models → Civitai', onboardingDone: 'the first-run welcome' }
+const ELSEWHERE: Record<string, string> = {
+  web: 'Skills → Web search',
+  civitai: 'Models → Civitai',
+  onboardingDone: 'the first-run welcome',
+  radio: 'Music studio → Radio',
+  voiceChat: 'voice chat — the voice chip picks the voice (set_voice_chat_voice)',
+  chatModels: 'the chat composer — the context meter’s Context length / Longest reply (chat_context limits)'
+}
 
 function settingsTopic(): ManualTopic {
   const byTab = new Map<string, string[]>()

@@ -5,14 +5,18 @@
 // to the accent, brightest near the knob and dimmer towards Faster, dots twinkling at random (`MaxHalftone`, a canvas
 // drawn per frame while it's on screen; replays whenever the slider shows Max). Levels and what they do per model
 // come from `@shared/llm-params` (effortSupport); the chat keeps its choice (`Chat.effort`). Reusable wherever a model
-// is picked (`EffortPanel`).
-import { forwardRef, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+// is picked (`EffortPanel`). The pill shows the level a request really runs at (the nearest the model has —
+// `effort-math.ts displayLevel`), and the popover keeps the reply limit next to it (thinking comes on top of it).
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Brain, ChevronDown, HelpCircle } from 'lucide-react'
 import { EFFORT_LEVELS, effortLabel, type EffortSupport, type ThinkingEffort } from '@shared/llm-params'
 import { cn } from '@/lib/utils'
 import { spring, springSnappy } from '@/lib/motion'
+import type { LlmChoice } from '@/lib/llm'
 import { Popover, Tooltip } from '@/components/ui/overlay'
+import { ReplyLimitRow } from './ContextMeter'
+import { displayLevel, KNOB, pickIndex, stopLeft } from './effort-math'
 
 // ─── Max: the halftone ───────────────────────────────────────────────────────
 
@@ -153,11 +157,20 @@ function smooth(a: number, b: number, x: number): number {
 
 // ─── The slider ──────────────────────────────────────────────────────────────
 
-/** Levels as stops (the recommended one a bar), a soft fill up to the knob below Max, the halftone at Max, a white knob. */
-function EffortSlider({ levels, value, recommended, onChange }: { levels: ThinkingEffort[]; value: ThinkingEffort; recommended: ThinkingEffort; onChange: (e: ThinkingEffort) => void }): React.JSX.Element {
+/**
+ * Levels as stops (the recommended one a bar), a soft fill up to the knob below Max, the halftone at Max, a white knob.
+ * A press always sets the level under it (also the one shown — a chat whose choice the model doesn't have takes it);
+ * a drag sets each new level once.
+ */
+const EffortSlider = forwardRef<HTMLDivElement, { levels: ThinkingEffort[]; value: ThinkingEffort; recommended: ThinkingEffort; onChange: (e: ThinkingEffort) => void }>(function EffortSlider(
+  { levels, value, recommended, onChange },
+  ref
+) {
   const track = useRef<HTMLDivElement>(null)
+  useImperativeHandle(ref, () => track.current as HTMLDivElement, [])
   const [width, setWidth] = useState(0)
   const dragging = useRef(false)
+  const lastEmitted = useRef<ThinkingEffort | undefined>(undefined)
   useEffect(() => {
     const el = track.current
     if (!el) return
@@ -167,22 +180,19 @@ function EffortSlider({ levels, value, recommended, onChange }: { levels: Thinki
     return () => ro.disconnect()
   }, [])
   const n = Math.max(1, levels.length - 1)
-  const at = (i: number): number => i / n
   const index = Math.max(0, levels.indexOf(value))
-  const p = at(index)
-  const KNOB = 17
-  const INSET = 3
   const max = value === 'max'
   /** Left edge of the knob at stop i. */
-  const stopX = (i: number): number => INSET + at(i) * Math.max(0, width - KNOB - 2 * INSET)
+  const stopX = (i: number): number => stopLeft(i, levels.length, width)
   const knobX = stopX(index)
-  const pick = (clientX: number): void => {
+  /** The level under the pointer (the nearest stop): a press always sets it, a drag only when it changes. */
+  const pick = (clientX: number, press: boolean): void => {
     const el = track.current
     if (!el) return
-    const r = el.getBoundingClientRect()
-    const f = Math.min(1, Math.max(0, (clientX - r.left) / Math.max(1, r.width)))
-    const next = levels[Math.round(f * n)]
-    if (next && next !== value) onChange(next)
+    const next = levels[pickIndex(clientX, el.getBoundingClientRect(), levels.length)]
+    if (!next || (!press && next === lastEmitted.current)) return
+    lastEmitted.current = next
+    onChange(next)
   }
   const rec = levels.indexOf(recommended)
   return (
@@ -199,9 +209,9 @@ function EffortSlider({ levels, value, recommended, onChange }: { levels: Thinki
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture(e.pointerId)
           dragging.current = true
-          pick(e.clientX)
+          pick(e.clientX, true)
         }}
-        onPointerMove={(e) => dragging.current && pick(e.clientX)}
+        onPointerMove={(e) => dragging.current && pick(e.clientX, false)}
         onPointerUp={() => (dragging.current = false)}
         onPointerCancel={() => (dragging.current = false)}
         onKeyDown={(e) => {
@@ -261,17 +271,41 @@ function EffortSlider({ levels, value, recommended, onChange }: { levels: Thinki
       </div>
     </div>
   )
+})
+
+/** Why the chosen level isn't the one that runs (the model doesn't have it). */
+function missingLevel(chosen: ThinkingEffort, runs: ThinkingEffort): string {
+  return chosen === 'off' ? `This model always thinks — Off runs at ${effortLabel(runs)}.` : `This model has no ${effortLabel(chosen)} — runs at ${effortLabel(runs)}.`
 }
 
-/** The popover's body (also usable inline, e.g. a story's model settings). */
-export function EffortPanel({ value, support, onChange, note }: { value: ThinkingEffort; support: EffortSupport; onChange: (e: ThinkingEffort) => void; note?: ReactNode }): React.JSX.Element {
-  const level = EFFORT_LEVELS.find((l) => l.id === value)
+/**
+ * The popover's body (also usable inline, e.g. a story's model settings). `value` = the choice as stored (unset =
+ * recommended); the slider shows the level it runs at on this model. `footer` sits under a line (the reply limit).
+ */
+export function EffortPanel({
+  value,
+  support,
+  onChange,
+  note,
+  footer,
+  sliderRef
+}: {
+  value: ThinkingEffort | undefined
+  support: EffortSupport
+  onChange: (e: ThinkingEffort) => void
+  note?: ReactNode
+  footer?: ReactNode
+  /** The slider (the popover focuses it when it opens). */
+  sliderRef?: Ref<HTMLDivElement>
+}): React.JSX.Element {
+  const runs = displayLevel(support, value)
+  const level = EFFORT_LEVELS.find((l) => l.id === runs)
   const how = support.how === 'budget' ? 'This model only switches thinking on or off — Stitch stops its thinking at each level’s budget, so lower levels really think less.' : 'Sent to the model as its own thinking setting.'
   return (
     <div className="w-[340px] max-w-full p-2.5 max-md:w-[calc(100vw-40px)]">
       <div className="flex items-center gap-2 pb-2">
         <span className="text-[13px] font-semibold">Effort</span>
-        <span className="text-[13px] font-semibold text-accent drop-shadow-[0_0_6px_var(--glow-soft)]">{effortLabel(value)}</span>
+        <span className="text-[13px] font-semibold text-accent drop-shadow-[0_0_6px_var(--glow-soft)]">{effortLabel(runs)}</span>
         <span className="flex-1" />
         <Tooltip content={<span className="block max-w-[240px] leading-snug">How much the model thinks before it answers. {how}</span>}>
           <button type="button" aria-label="About effort" className="clay-ghost grid size-6 place-items-center rounded-md text-fg-3 hover:text-fg">
@@ -283,9 +317,11 @@ export function EffortPanel({ value, support, onChange, note }: { value: Thinkin
         <span>Faster</span>
         <span>Smarter</span>
       </div>
-      <EffortSlider levels={support.levels} value={value} recommended={support.recommended} onChange={onChange} />
+      <EffortSlider ref={sliderRef} levels={support.levels} value={runs} recommended={support.recommended} onChange={onChange} />
       <p className="px-1 pt-1.5 text-[11.5px] leading-snug text-fg-2">{level?.help}</p>
+      {value && value !== runs && <p className="px-1 pt-1 text-[11px] leading-snug text-warning">{missingLevel(value, runs)}</p>}
       {note && <p className="px-1 pt-1 text-[11px] leading-snug text-fg-3">{note}</p>}
+      {footer && <div className="mt-2.5 border-t border-line px-1 pt-2.5">{footer}</div>}
     </div>
   )
 }
@@ -308,13 +344,40 @@ const Pill = forwardRef<HTMLButtonElement, { label: string; className?: string }
   )
 })
 
-/** The pill (the level's name) that opens the effort popover. Renders nothing for models that don't think. */
-export function EffortPill({ value, support, onChange, className }: { value: ThinkingEffort | undefined; support: EffortSupport; onChange: (e: ThinkingEffort) => void; className?: string }): React.JSX.Element | null {
+/**
+ * The pill (the level a request runs at) that opens the effort popover — focus lands on the slider, so the arrow keys
+ * work at once. With `llm` the popover also sets the model's longest reply (`voice`: the spoken one). Renders nothing
+ * for models that don't think.
+ */
+export function EffortPill({
+  value,
+  support,
+  onChange,
+  className,
+  llm,
+  voice
+}: {
+  value: ThinkingEffort | undefined
+  support: EffortSupport
+  onChange: (e: ThinkingEffort) => void
+  className?: string
+  llm?: LlmChoice
+  voice?: boolean
+}): React.JSX.Element | null {
+  const slider = useRef<HTMLDivElement>(null)
   if (!support.levels.length) return null
-  const current = value && support.levels.includes(value) ? value : support.recommended
+  const runs = displayLevel(support, value)
   return (
-    <Popover side="top" align="end" trigger={<Pill label={effortLabel(current)} className={className} />}>
-      <EffortPanel value={current} support={support} onChange={onChange} />
+    <Popover
+      side="top"
+      align="end"
+      onOpenAutoFocus={(e) => {
+        e.preventDefault()
+        slider.current?.focus()
+      }}
+      trigger={<Pill label={effortLabel(runs)} className={className} />}
+    >
+      <EffortPanel value={value} support={support} onChange={onChange} sliderRef={slider} footer={llm ? <ReplyLimitRow llm={llm} voice={voice} effort={runs} /> : undefined} />
     </Popover>
   )
 }

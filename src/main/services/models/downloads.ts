@@ -332,7 +332,7 @@ async function openCivitai(url: string, key: string, signal: AbortSignal, offset
 }
 
 export async function startDownload(
-  req: { modelId: number; versionId: number; fileId?: number; folder?: string },
+  req: { modelId: number; versionId: number; fileId?: number; folder?: string; group?: string; label?: string },
   onDone: () => void
 ): Promise<DownloadState> {
   const key = civitaiKey()
@@ -358,7 +358,7 @@ export async function startDownload(
   const sha = typeof file.hashes?.SHA256 === 'string' ? String(file.hashes.SHA256).toLowerCase() : undefined
   const state: DownloadState = {
     id: nanoid(10),
-    name: version?.name ? `${model.name} · ${version.name}` : String(model.name),
+    name: req.label ?? (version?.name ? `${model.name} · ${version.name}` : String(model.name)),
     modelId: req.modelId,
     versionId: req.versionId,
     folder,
@@ -367,7 +367,8 @@ export async function startDownload(
     status: 'queued',
     path: dest,
     startedAt: Date.now(),
-    source: 'civitai'
+    source: 'civitai',
+    ...(req.group ? { group: req.group } : {})
   }
   return enqueue(
     state,

@@ -249,12 +249,9 @@ export function isOff(spec: LlmParamSpec, value: number | undefined): boolean {
   return value === undefined || (spec.off !== undefined && value === spec.off)
 }
 
-/** Thinking modes the user can pick between (none or one = no toggle). */
-export function reasoningOptions(kind: LlmKind, model?: LlmModelInfo): LlmReasoning[] {
-  if (model?.reasoning?.options.length) return model.reasoning.options
-  // Stitch's llama.cpp: chat templates that know `enable_thinking` (Qwen3 and friends) honour it.
-  if (kind === 'llamacpp') return ['off', 'on']
-  return []
+/** Thinking modes the user can pick between (none or one = no toggle). Only what the server lists for the model. */
+export function reasoningOptions(_kind: LlmKind, model?: LlmModelInfo): LlmReasoning[] {
+  return model?.reasoning?.options ?? []
 }
 
 export function formatParam(spec: Pick<LlmParamSpec, 'choices' | 'off' | 'step'>, v: number): string {
@@ -319,36 +316,85 @@ export function effortLabel(e: ThinkingEffort): string {
 /** Budget forcing: thinking tokens each level may spend before Stitch closes the thinking (max = no limit). */
 export const EFFORT_BUDGET: Record<Exclude<ThinkingEffort, 'off'>, number | undefined> = { low: 1024, medium: 4096, high: 12288, max: undefined }
 
+/**
+ * Off on a budget-forced model: thinking is switched off, and a server or template that ignores the switch is cut here
+ * and the reply continued.
+ */
+export const OFF_BUDGET = 256
+
+/** An exact thinking budget (`LlmRequest.thinkingBudget`, a story's budget slider): its range in tokens. */
+export const THINK_BUDGET = { min: 256, max: 32768, step: 256 }
+
+/** The level stories start at (they favour quick turns; the narrator's slider marks it). */
+export const STORY_EFFORT: ThinkingEffort = 'low'
+
 /** Anthropic `budget_tokens` for models that take a thinking budget (Haiku 4.5, Sonnet / Opus 4.5 and older). */
 export const ANTHROPIC_BUDGET: Record<Exclude<ThinkingEffort, 'off'>, number> = { low: 2048, medium: 8192, high: 16384, max: 32000 }
+
+/** Room on top of the reply for Claude's adaptive thinking (it counts against max_tokens). */
+export const ANTHROPIC_HEADROOM: Record<Exclude<ThinkingEffort, 'off'>, number> = { low: 8000, medium: 16000, high: 32000, max: 64000 }
 
 export interface EffortSupport {
   /** Levels this model can be set to (in order). Empty = it doesn't think. */
   levels: ThinkingEffort[]
   recommended: ThinkingEffort
   how: 'native' | 'budget' | 'none'
+  /** The provider takes the thinking budget in tokens (Claude `budget_tokens`, OpenRouter `reasoning.max_tokens`). */
+  budgetTokens?: boolean
 }
 
 const NONE: EffortSupport = { levels: [], recommended: 'off', how: 'none' }
 const ALL: ThinkingEffort[] = ['off', 'low', 'medium', 'high', 'max']
+const NO_OFF: ThinkingEffort[] = ['low', 'medium', 'high', 'max']
 
-/** Claude models that think adaptively (effort sets the depth) — the 4.6+ families. */
-export const CLAUDE_ADAPTIVE = /claude-(fable|mythos)|claude-(opus|sonnet)-(5|4-[6-9])\b|claude-(opus|sonnet)-(5|4-[6-9])-/
+/** Claude models that think adaptively (effort sets the depth) — the 4.6+ families, and any family numbered 5 or up. */
+export const CLAUDE_ADAPTIVE = /claude-(fable|mythos)|claude-(opus|sonnet|haiku)-4-[6-9]\b|claude-[a-z]+-([5-9]|[1-9]\d)\b/
 /** Claude models whose thinking can't be switched off (effort only). */
 export const CLAUDE_ALWAYS_THINKS = /claude-(fable|mythos)|claude-opus-5-5/
 /** Claude models that think with a token budget (`budget_tokens`). */
 export const CLAUDE_BUDGET = /claude-3-7|claude-(opus|sonnet|haiku)-4-[0-5]\b|claude-(opus|sonnet|haiku)-4-[0-5]-|claude-(opus|sonnet)-4-\d{8}|claude-haiku-4-5/
 
-/** OpenAI reasoning models (o-series, GPT-5, gpt-oss). */
+/** OpenAI reasoning models (o-series, GPT-5, gpt-oss) — not the GPT-5 chat builds, which take no reasoning effort. */
 const OPENAI_REASONING = /^(o\d|gpt-5|gpt-oss)/i
-const GEMINI_THINKING = /gemini-(2\.5|3|[4-9])/i
+const OPENAI_CHAT = /^gpt-5(\.\d+)?-chat/i
+/** GPT-5.1 and later: Off is `none` (GPT-5 itself has `minimal`). */
+const OPENAI_NONE = /^gpt-5\.([1-9]|\d{2,})/i
+/** Models that take `xhigh` (Max): GPT-5.2 and later, the Codex Max builds. */
+const OPENAI_XHIGH = /^gpt-5\.([2-9]|\d{2,})|codex-max/i
+const GEMINI_THINKING = /gemini-(2\.5|3|[4-9])|gemini-(flash|pro)(-lite)?-latest/i
+/** Gemini Pro models think whatever they're told (no Off). */
+const GEMINI_PRO = /gemini-[\d.]+-pro|gemini-pro-latest/i
+
+/** Does this OpenAI model take `reasoning_effort` (and refuse temperature / top_p / penalties)? */
+export function isOpenAiReasoning(id: string): boolean {
+  return OPENAI_REASONING.test(id) && !OPENAI_CHAT.test(id)
+}
+
+/** OpenAI's `reasoning_effort` for a level (the model has it — `effortSupport`). */
+export function openAiEffort(id: string, e: ThinkingEffort): string {
+  if (e === 'off') return OPENAI_NONE.test(id) ? 'none' : 'minimal'
+  if (e === 'max') return OPENAI_XHIGH.test(id) ? 'xhigh' : 'high'
+  return e
+}
 
 /** Open models that think, by name — for servers that don't say (a generic OpenAI-compatible server, a GGUF whose header isn't read yet). */
 const THINKS_BY_NAME = /thinking|thinker|reason(ing|er)|(^|[-_/.\s])r1([-_.\s]|$)|qwq|gpt-oss|magistral|deepseek-v3\.[1-9]|deepseek-v[4-9]|glm-4\.[5-9]|glm-[5-9]|kimi-k2-thinking|seed-oss|exaone-deep|hermes-4|gemma-?4/i
+/** …of those, the ones that always think (thinking can't be switched off — Off is their lowest level instead). */
+const THINKS_ALWAYS = /thinking|thinker|reasoner|(^|[-_/.\s])r1([-_.\s]|$)|qwq|exaone-deep|kimi-k2-thinking|magistral/i
 
 export function thinksByName(id: string): boolean {
   // Qwen3 hybrids think; their Instruct / Coder / VL builds don't.
   return THINKS_BY_NAME.test(id) || (/qwen-?3/i.test(id) && !/instruct|coder|embed|rerank|-vl|omni/i.test(id))
+}
+
+/** A model that thinks whatever it's told, by name (QwQ, DeepSeek-R1, *-Thinking-2507, Magistral…). */
+export function thinksAlways(id: string): boolean {
+  return THINKS_ALWAYS.test(id)
+}
+
+/** Budget-forced levels for a model known to think by name: no Off for the ones that always think. */
+function byName(id: string): EffortSupport {
+  return { levels: thinksAlways(id) ? NO_OFF : ALL, recommended: 'medium', how: 'budget' }
 }
 
 /**
@@ -373,32 +419,39 @@ export function effortSupport(kind: LlmKind, model?: Pick<LlmModelInfo, 'id' | '
   const opts = model?.reasoning?.options ?? []
   const levelled = opts.some((o) => o === 'low' || o === 'medium' || o === 'high')
   if (model?.thinks === false) return NONE
+  const oss: EffortSupport = { levels: ['low', 'medium', 'high'], recommended: 'medium', how: 'native' }
   switch (kind) {
     case 'anthropic':
-      if (CLAUDE_ADAPTIVE.test(id)) return { levels: CLAUDE_ALWAYS_THINKS.test(id) ? ['low', 'medium', 'high', 'max'] : ALL, recommended: 'medium', how: 'native' }
-      if (CLAUDE_BUDGET.test(id)) return { levels: ALL, recommended: 'off', how: 'native' }
+      if (CLAUDE_ADAPTIVE.test(id)) return { levels: CLAUDE_ALWAYS_THINKS.test(id) ? NO_OFF : ALL, recommended: 'medium', how: 'native' }
+      if (CLAUDE_BUDGET.test(id)) return { levels: ALL, recommended: 'off', how: 'native', budgetTokens: true }
       return NONE
-    case 'openai':
-      if (!OPENAI_REASONING.test(id)) return NONE
-      return { levels: /^gpt-5|^gpt-oss/.test(id) ? ['off', 'low', 'medium', 'high'] : ['low', 'medium', 'high'], recommended: 'medium', how: 'native' }
+    case 'openai': {
+      if (!isOpenAiReasoning(id)) return NONE
+      const levels: ThinkingEffort[] = /^gpt-5|^gpt-oss/.test(id) ? ['off', 'low', 'medium', 'high'] : ['low', 'medium', 'high']
+      return { levels: OPENAI_XHIGH.test(id) ? [...levels, 'max'] : levels, recommended: 'medium', how: 'native' }
+    }
     case 'gemini':
-      return GEMINI_THINKING.test(id) ? { levels: ['off', 'low', 'medium', 'high'], recommended: 'medium', how: 'native' } : NONE
+      return GEMINI_THINKING.test(id) ? { levels: GEMINI_PRO.test(id) ? ['low', 'medium', 'high'] : ['off', 'low', 'medium', 'high'], recommended: 'medium', how: 'native' } : NONE
     case 'openrouter':
-      return opts.length ? { levels: ALL, recommended: 'medium', how: 'native' } : NONE
+      // Routes that always reason (R1, Gemini Pro…) have no Off; a budget goes as reasoning.max_tokens.
+      return opts.length ? { levels: thinksAlways(id) || GEMINI_PRO.test(id) ? NO_OFF : ALL, recommended: 'medium', how: 'native', budgetTokens: true } : NONE
     case 'ollama':
-      if (!opts.length) return NONE
-      return /gpt-oss/.test(id) ? { levels: ['low', 'medium', 'high'], recommended: 'medium', how: 'native' } : { levels: ALL, recommended: 'medium', how: 'budget' }
+      // Older Ollama doesn't report thinking: the name decides then.
+      if (/gpt-oss/.test(id) && (opts.length || thinksByName(id))) return oss
+      if (opts.length) return { levels: ALL, recommended: 'medium', how: 'budget' }
+      return thinksByName(id) ? byName(id) : NONE
     case 'lmstudio':
-      if (!opts.length) return NONE
+      // LM Studio often lists no reasoning for R1 distills / QwQ (and never on its older API): the name decides then.
+      if (!opts.length) return /gpt-oss/.test(id) ? oss : thinksByName(id) ? byName(id) : NONE
       if (levelled) return { levels: [...(opts.includes('off') ? (['off'] as const) : []), 'low', 'medium', 'high'], recommended: 'medium', how: 'native' }
-      return { levels: opts.includes('off') ? ALL : ['low', 'medium', 'high', 'max'], recommended: 'medium', how: 'budget' }
+      return { levels: opts.includes('off') ? ALL : NO_OFF, recommended: 'medium', how: 'budget' }
     case 'llamacpp':
     case 'openai-compatible': {
-      if (/gpt-oss/.test(id)) return { levels: ['low', 'medium', 'high'], recommended: 'medium', how: 'native' }
+      if (/gpt-oss/.test(id)) return oss
       // llama.cpp: the GGUF's chat template says (`thinks`, `reasoning`); a generic server only has the name. Levels act
       // through budget forcing (and enable_thinking off).
-      if (!(model?.thinks ?? (opts.length > 0 || thinksByName(id)))) return NONE
-      return { levels: opts.length && !opts.includes('off') ? ['low', 'medium', 'high', 'max'] : ALL, recommended: 'medium', how: 'budget' }
+      if (opts.length) return { levels: opts.includes('off') ? ALL : NO_OFF, recommended: 'medium', how: 'budget' }
+      return model?.thinks || (model?.thinks === undefined && thinksByName(id)) ? byName(id) : NONE
     }
     default:
       return NONE
@@ -423,3 +476,81 @@ export function effortFromReasoning(r: LlmReasoning | undefined): ThinkingEffort
 
 /** Tokens added to a reply's cap for thinking at each level (servers count thinking against max tokens). */
 export const EFFORT_HEADROOM: Record<Exclude<ThinkingEffort, 'off'>, number> = { low: 2048, medium: 8192, high: 16384, max: 32768 }
+
+/** An exact thinking budget, kept inside `THINK_BUDGET`. */
+export function clampBudget(n: number): number {
+  return Math.max(THINK_BUDGET.min, Math.min(THINK_BUDGET.max, Math.round(n)))
+}
+
+/** Does this model take an exact thinking budget (`LlmRequest.thinkingBudget`)? Budget-forced models, Claude's budget models, OpenRouter. */
+export function takesBudget(kind: LlmKind, model: string | { id: string } | undefined, support: EffortSupport): boolean {
+  if (!support.levels.length) return false
+  const id = (typeof model === 'string' ? model : (model?.id ?? '')).toLowerCase()
+  return support.how === 'budget' || !!support.budgetTokens || (kind === 'anthropic' && CLAUDE_BUDGET.test(id)) || kind === 'openrouter'
+}
+
+/**
+ * Tokens of thinking room a request gets on top of its reply cap — exactly what main adds (`services/llm` runLlm, and
+ * `anthropicThinking` for Claude) before it clamps to the model's output cap, so the renderer can size the context and
+ * the compaction point the same way. 0 when the model doesn't think or `effort` is unset or Off — except Off on a
+ * budget-forced model (`OFF_BUDGET`: a server that ignores the switch is cut there). `budget` = `thinkingBudget`.
+ */
+export function thinkingRoom(kind: LlmKind, support: EffortSupport, effort?: ThinkingEffort, budget?: number): number {
+  if (!effort || support.how === 'none') return 0
+  const e = effectiveEffort(support, effort)
+  if (!e) return 0
+  const exact = budget !== undefined && budget > 0 && takesBudget(kind, undefined, support) ? clampBudget(budget) : undefined
+  if (support.how === 'budget') return e === 'off' ? OFF_BUDGET : (exact ?? EFFORT_BUDGET[e] ?? EFFORT_HEADROOM.max)
+  if (e === 'off') return 0
+  if (kind === 'anthropic') return support.budgetTokens ? Math.max(1024, exact ?? ANTHROPIC_BUDGET[e]) : ANTHROPIC_HEADROOM[e]
+  return exact ?? EFFORT_HEADROOM[e]
+}
+
+/**
+ * Tokens of a loaded context to keep free for thinking (stories budget their prompt with it): 0 on servers that don't
+ * load the model with a context, and when it doesn't think. The level's budget on budget-forced models (16k for Max),
+ * the headroom on models with levels — or `budget` when given.
+ */
+export function thinkReserve(kind: LlmKind, effort: ThinkingEffort | undefined, how: EffortSupport['how'], budget?: number): number {
+  if (!CONTEXT_LOADS.includes(kind) || !effort || effort === 'off' || how === 'none') return 0
+  return budget ?? (how === 'budget' ? (EFFORT_BUDGET[effort] ?? 16384) : EFFORT_HEADROOM[effort])
+}
+
+// ─── Harness effort ──────────────────────────────────────────────────────────
+//
+// Agent harnesses (DeepSeek Harness, Codex, Gemini CLI…) offer their own reasoning values (ACP config option
+// `reasoning_effort`: none / minimal / low / medium / high / xhigh / max, or only some of them). Each sits on Stitch's
+// scale; a level the harness lacks runs at the nearest one it has (the higher one on a tie).
+
+const HARNESS_RANK: Record<string, number> = { none: 0, minimal: 0, off: 0, low: 1, medium: 2, high: 3, xhigh: 4, max: 4 }
+/** Among values on the same step: the plainest first (Off = none before minimal, Max = max before xhigh). */
+const HARNESS_PREFER = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'max', 'xhigh']
+
+/** The harness value for a Stitch level: the same step, else the nearest it has (higher on a tie). Undefined = it has no levels. */
+export function nearestHarnessValue(e: ThinkingEffort, values: string[]): string | undefined {
+  const want = ALL.indexOf(e)
+  let best: { v: string; rank: number } | undefined
+  for (const v of values) {
+    const rank = HARNESS_RANK[v.toLowerCase()]
+    if (rank === undefined) continue
+    if (!best) {
+      best = { v, rank }
+      continue
+    }
+    const d = Math.abs(rank - want)
+    const bd = Math.abs(best.rank - want)
+    const better = d < bd || (d === bd && rank > best.rank) || (d === bd && rank === best.rank && HARNESS_PREFER.indexOf(v.toLowerCase()) < HARNESS_PREFER.indexOf(best.v.toLowerCase()))
+    if (better) best = { v, rank }
+  }
+  return best?.v
+}
+
+/** What a harness's reasoning values give the effort pill (`current` = the value it runs at now: shown as recommended). */
+export function harnessEffortSupport(values: string[], current?: string): EffortSupport {
+  const ranks = new Set(values.map((v) => HARNESS_RANK[v.toLowerCase()]).filter((r): r is number => r !== undefined))
+  const levels = ALL.filter((_, i) => ranks.has(i))
+  if (!levels.length) return NONE
+  const now = current === undefined ? undefined : HARNESS_RANK[current.toLowerCase()]
+  const recommended = now !== undefined && ranks.has(now) ? ALL[now] : effectiveEffort({ levels, recommended: levels[0], how: 'native' }, 'medium')!
+  return { levels, recommended, how: 'native' }
+}

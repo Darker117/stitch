@@ -1,5 +1,5 @@
 // Domain types shared by the main process and the renderer.
-import type { LlmLoadOptions, LlmParamKey, LlmReasoning, LlmSamplers } from './llm-params'
+import type { LlmLoadOptions, LlmParamKey, LlmReasoning, LlmSamplers, ThinkingEffort } from './llm-params'
 import type { AutomationSettings } from './flows'
 
 export type ID = string
@@ -83,6 +83,8 @@ export interface AppSettings {
   comfyDir?: string
   /** Launch managed ComfyUI instances when Stitch starts. */
   comfyAutoLaunch: boolean
+  /** ComfyUI Manager (custom nodes from ComfyUI's own menu) in the ComfyUIs Stitch starts: unset = as Stability Matrix launches it. */
+  comfyManager?: boolean
   ffmpegPath?: string
   theme: ThemeSettings
   /** Default text model used across the app (story, agent, card generation). */
@@ -99,8 +101,11 @@ export interface AppSettings {
   onboardingDone: boolean
   /** Civitai browsing preferences (the API key itself lives in encrypted secrets under id "civitai"). */
   civitai: { hideNsfw: boolean }
-  /** Stories: `nsfwThumbs` = how pictures of stories tagged NSFW look in lists and grids (unset = 'blur'; inside the story they always show). */
-  stories?: { nsfwThumbs?: 'blur' | 'show' }
+  /**
+   * Stories: `nsfwThumbs` = how pictures of stories tagged NSFW look in lists and grids (unset = 'blur'; inside the story
+   * they always show); `thinking` = how stories think when a story has no thinking settings of its own.
+   */
+  stories?: { nsfwThumbs?: 'blur' | 'show'; thinking?: StoryThinking }
   /** App updates from GitHub Releases. */
   updates: { autoDownload: boolean }
   /** Phone remote: the Stitch Android app connects over the LAN (or Tailscale) on this port. */
@@ -140,6 +145,8 @@ export interface AppSettings {
   automation?: Partial<AutomationSettings>
   /** Free radio (music studio → Radio): where downloaded tracks are saved (unset = the library folder). */
   radio?: { downloadDir?: string }
+  /** Restore points (`@shared/backups`): made before agents change things (`auto`, default on), kept `keepDays` (7), at most `maxGb` (2). */
+  backups?: { auto?: boolean; keepDays?: number; maxGb?: number }
   /**
    * The image model and its settings for each kind of picture Stitch makes for you (Settings → Images, `lib/image-settings.ts`).
    * Unset = Automatic. Stories keep their own (`AdventureSettings.imageGen`). Cleared params are stored as null.
@@ -161,7 +168,7 @@ export interface AppSettings {
     resume?: boolean
     /** Subagents of Stitch’s own loop (`spawn_subagents`): at most this many at once; 0 / unset = auto (by memory, `@shared/subagents`). */
     subagents?: { maxParallel?: number }
-    /** Chats compact themselves before a request when the context is this full (0.5–0.98; 0 = never; unset = 0.85). */
+    /** Chats compact themselves before a request when the context is this full (0–1; unset = 1 = when it's full — the next reply wouldn't fit, `@shared/context AUTO_COMPACT`; 0 = never). */
     autoCompact?: number
   }
   /** Stitch-managed llama.cpp text engine (Settings → Text engine). */
@@ -354,7 +361,7 @@ export interface Asset {
    * `generate` = the Generate page (id = its tab kind): only those jobs show in its feed.
    * `music` = a song (id = Song id; `sub: 'cover-art'` = its cover art); `daw` = a DAW project (id = DawProject id).
    */
-  origin?: { type: 'adventure' | 'scenario' | 'character' | 'chat' | 'studio' | 'timeline' | 'flow' | 'generate' | 'music' | 'daw' | 'production'; id: ID; sub?: ID }
+  origin?: { type: 'adventure' | 'scenario' | 'character' | 'chat' | 'studio' | 'timeline' | 'flow' | 'generate' | 'music' | 'daw' | 'production' | 'comfyui'; id: ID; sub?: ID }
   /**
    * Deleted from the library while still in use (profile avatar, a character, a cover…): left out of
    * `useCollection('assets')` lists but still found by id, so what uses it keeps working. Main drops it
@@ -472,6 +479,8 @@ export interface RecipeInfo {
   autoNsfw?: boolean
   /** How prompts for it are written, when the recipe knows better than its id and model name (phone recipes, from their catalog family). */
   promptFormat?: 'danbooru' | 'pony' | 'anima' | 'natural'
+  /** How its model names inputs: `@image1` tags in prompts are put in its words at dispatch (`@shared/ref-tags`; 'none' = dropped). */
+  refSyntax?: import('./ref-tags').RefSyntax
   /** Linked PCs take this kind of job (Settings → GPUs): where it runs and what that PC lacks. `available` then follows it. */
   runs?: import('./cluster-models').RecipeRuns
 }
@@ -537,6 +546,11 @@ export interface GenFollowUp {
   fallback?: boolean
   /** Unload the first render's models from its ComfyUI before this one runs (paint → unload → the image editor loads). */
   free?: boolean
+  /**
+   * A step the chain can do without (a repaint that puts characters in): when it fails, its own `then` starts on the
+   * picture it was given, so a story clip is still made on the painting.
+   */
+  skip?: boolean
 }
 
 export interface GenRequest {
@@ -840,8 +854,16 @@ export interface StoryAction {
   /** Hidden model thinking for this passage (shown behind “Show thinking”). */
   reasoning?: string
   thinkingMs?: number
+  /** Budget forcing closed the thinking at its budget and the passage carried on without it. */
+  thinkingForced?: boolean
   /** The scene director's plan for this turn's latest still / clip (`engine/director.ts`). */
   shot?: StoryShot
+  /**
+   * Who this turn's pictures and clips show, as the user picked it (character ids; the player's = their character or
+   * `persona`): applied after the director's plan (`director.ts castOverride`) — `exclude` leaves them out, `include` puts
+   * them in whatever the passage says.
+   */
+  cast?: { include?: ID[]; exclude?: ID[] }
 }
 
 // ─── Scene director (story stills and clips) ─────────────────────────────────
@@ -934,6 +956,8 @@ export interface StoryShot {
   offscreen?: (Pick<ShotSubject, 'name' | 'characterId' | 'player'> & Pick<ShotPose, 'pose' | 'posture' | 'holding' | 'state'>)[]
   /** The passage jumps ahead in time ("the next morning"): postures and things in hand don't carry over it. */
   jump?: boolean
+  /** People (lower-case names) the passage takes out of the place — walks out, vanishes, dies: they don't stay for later shots. */
+  exits?: string[]
   lines: ShotLine[]
   sound?: string
   mood?: string
@@ -976,6 +1000,10 @@ export type ImageUse = 'sheets' | 'portraits' | 'locations' | 'covers' | 'artwor
 export interface ImageChoice {
   recipeId?: string
   params?: Record<string, unknown>
+  /** The image style these settings came from (`@shared/image-styles`), shown as its name. */
+  styleId?: string
+  /** Words every prompt of this kind gets (the style's LoRA activation words). */
+  trigger?: string
 }
 
 export interface AdventureSettings {
@@ -1018,6 +1046,10 @@ export interface AdventureSettings {
     faces?: boolean
     /** Default on: a moment with more lines than fit in one picture's bubbles gets up to three pictures, each closer on who speaks. */
     panels?: boolean
+    /** The image style applied (`@shared/image-styles` id) — its editor line and edit LoRAs go to the faces pass. */
+    style?: string
+    /** That style's optional files switched on. */
+    styleExtras?: string[]
   }
   /**
    * Model, LoRA stack and length for story clips. `aspect` defaults to the stills'; `continuity` (default on) starts a clip in
@@ -1036,14 +1068,37 @@ export interface AdventureSettings {
   castVoices?: boolean
   /** Samplers beyond temperature / top K / top P (unset = the server's default). */
   samplers?: LlmSamplers
-  /** Thinking on/off for models that can switch it (unset = the model's default). */
+  /** @deprecated The older thinking switch — read as `thinking.effort` while that's unset (`engine/thinking.ts`). */
   reasoning?: LlmReasoning
+  /** How much the narrator and the story's helpers think, and how thinking is shown and kept (`engine/thinking.ts`). */
+  thinking?: StoryThinking
   /** How LM Studio loads the story model (flash attention, KV cache, batch size); unset = LM Studio's default. */
   load?: LlmLoadOptions
   /** Story characters: character cards (and people the scene director names) become Stitch characters. */
   storyCast?: StoryCastSettings
   /** Story skills switched on (true) or off (false) for this story only; unset = the skill's own setting. */
   skills?: Record<ID, boolean>
+}
+
+/** The story's helper calls to the story model, each with its own thinking level. */
+export type StoryHelper = 'director' | 'speakers' | 'upkeep' | 'characters' | 'writing'
+
+/**
+ * Thinking in a story, on the chat's effort scale (`@shared/llm-params`). `effort` = the narrator's level (unset = the
+ * older `reasoning` switch, else `STORY_EFFORT`); `budget` = about how many tokens it thinks (256–32768; unset = the
+ * level's own); `helpers` = every helper's level (unset = Off; 'story' = the narrator's), `helper` = per helper;
+ * `show` = how thinking shows while and after it's written (unset = collapsed); `keep` = which passages keep their
+ * thinking ('last' = the last few, the default); `scripts` = a script's reply format wins over thinking ('format', the
+ * default: that turn runs at Off where the model can switch it off) or thinking wins ('think': the format is skipped).
+ */
+export interface StoryThinking {
+  effort?: ThinkingEffort
+  budget?: number
+  helpers?: ThinkingEffort | 'story'
+  helper?: Partial<Record<StoryHelper, ThinkingEffort | 'story'>>
+  show?: 'collapsed' | 'open' | 'hidden'
+  keep?: 'last' | 'all' | 'none'
+  scripts?: 'format' | 'think'
 }
 
 /** Story characters (`features/stories/engine/story-characters.ts`). Unset = manual only, with portrait, angles and voice. */
@@ -1107,8 +1162,17 @@ export interface Adventure {
   scripts?: (ScriptRef & { fromScenario?: boolean })[]
   /** The AID `state` object scripts share across turns (persisted per adventure). */
   scriptState?: Record<string, unknown>
-  /** Last full context sent to the model — for "Inspect input". */
-  lastInput?: { system: string; messages: { role: string; content: string }[]; tokens: number; droppedCards: number }
+  /**
+   * Last full context sent to the model — for "Inspect input". `thinking`: the level it ran at, its budget and the
+   * tokens of context kept free for it.
+   */
+  lastInput?: {
+    system: string
+    messages: { role: string; content: string }[]
+    tokens: number
+    droppedCards: number
+    thinking?: { effort?: ThinkingEffort; budget?: number; reserve: number }
+  }
   /** Where the story is, for stills and clips that match it (`engine/director.ts`). */
   scene?: StoryScene
   /** Stand-in voices given to characters who have none of their own, by name (lower case): kept so each sounds the same all story long. */
@@ -1176,6 +1240,11 @@ export interface ChatMessage {
   /** Anthropic: this step's thinking blocks with their signatures (passed back unchanged in its tool loop) and the model that made them. */
   thinkingBlocks?: import('./ipc').LlmThinkingBlock[]
   thinkingModel?: string
+  /**
+   * The reply stopped at its token limit (`limit` = the reply cap, `thinking` = the room thinking had on top):
+   * `whileThinking` = it was still thinking and wrote no answer; `reason` 'context' = the context window was full.
+   */
+  cutOff?: { limit: number; thinking?: number; whileThinking?: boolean; reason?: 'length' | 'context' }
 }
 
 /** Context use of a chat at its last request (`@shared/context`). */
@@ -1475,6 +1544,10 @@ export interface CivitaiVersion {
   files: CivitaiFile[]
   publishedAt?: string
   downloadCount?: number
+  /** Civitai's rating of the version (a single level: 1 PG … 16 XXX). */
+  nsfwLevel?: number
+  /** 'Public', or 'EarlyAccess' / 'Private' (those can't be downloaded freely). */
+  availability?: string
 }
 
 export interface CivitaiModel {
@@ -1482,6 +1555,10 @@ export interface CivitaiModel {
   name: string
   type: string
   nsfw: boolean
+  /** Bitmask of the levels its pictures reach (1 PG, 2 PG-13, 4 R, 8 X, 16 XXX, 32 blocked): 29 = PG + R + X + XXX. */
+  nsfwLevel?: number
+  /** What the licence lets people do with images made with it ('Image' = sell them). */
+  allowCommercialUse?: string[]
   description?: string
   tags: string[]
   creator?: string
@@ -1496,6 +1573,8 @@ export interface CivitaiQuery {
   types?: string[]
   /** Civitai base models: "SDXL 1.0", "SD 1.5", "Illustrious", "Pony", "Flux.1 D", "Krea 2", "Qwen", … */
   baseModels?: string[]
+  /** One Civitai tag ("manga", "painting", "cinematic") — finds style LoRAs a word search misses. */
+  tag?: string
   sort?: string
   period?: string
   /** Include NSFW results (thumbnails are still hidden in the UI when the toggle is on). */
@@ -1671,6 +1750,8 @@ export type CollectionName =
   | 'workspaces'
   | 'productions'
   | 'radioStations'
+  | 'imageStyles'
+  | 'comfyWorkflows'
 
 export interface CollectionMap {
   connectors: Connector
@@ -1703,6 +1784,10 @@ export interface CollectionMap {
   productions: import('./production').Production
   /** Live radio stations the user saved (music studio → Radio, `@shared/webradio`). */
   radioStations: import('./webradio').SavedStation
+  /** Image style presets people and agents saved (`@shared/image-styles`; the built-in ones live in code). */
+  imageStyles: import('./image-styles').ImageStylePreset
+  /** ComfyUI workflows saved from the ComfyUI page (`@shared/comfy-workflows`; recipes `workflow:<id>`). */
+  comfyWorkflows: import('./comfy-workflows').ComfyWorkflowDoc
 }
 
 export interface DbChange {

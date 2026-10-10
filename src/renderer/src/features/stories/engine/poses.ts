@@ -259,10 +259,12 @@ export interface PoseCue {
   holding: { add: string[]; remove: string[] }
   state: { add: string[]; remove: string[] }
   gaze?: string
+  /** They leave the place in this passage (walk out, vanish, die): they aren't there for the next moment. */
+  exit?: boolean
 }
 
 /** Speech, thoughts and markup blanked out (same length, so offsets still match the passage). */
-function narrationOnly(passage: string): string {
+export function narrationOnly(passage: string): string {
   return passage
     .replace(/["“][^"“”\n]*["”]/g, (m) => ' '.repeat(m.length))
     .replace(/(?<![*_\w])[*_][^*_\n]+[*_](?![*_\w])/g, (m) => ' '.repeat(m.length))
@@ -458,6 +460,28 @@ const UNWEAR = /(?<![\p{L}])(?:takes?|took|pulls?|pulled|shrugs?|shrugged|slips?
 const CLEANED = /(?<![\p{L}])(?:dries\s+off|dried\s+off|towels?\s+off|washes|washed|cleans?\s+up|cleaned\s+up|changes?\s+(?:clothes|into)|changed\s+(?:clothes|into)|heals?|healed|bandag(?:es|ed|ing)\s+(?:the|her|his|their|your|my)\s+(?:wound|cut|arm|leg|hand|side))(?![\p{L}])/giu
 const GAZE = /(?<![\p{L}])(?:looks?|looked|looking|stares?|stared|staring|glanc(?:es|ed|ing)|gazes?|gazed|gazing|peers?|peered|peering|glares?|glared|glaring|squints?|squinted|squinting)\s+((?:up|down|back|away|over|across|out|around)\b\s*)?(?:(at|toward|towards|into|over|across|through|out\s+of|to|up\s+at|down\s+at)\s+([^,.;!?]{1,40}))?/giu
 
+/** Leaving the place (or the living). */
+const EXIT =
+  /(?<![\p{L}])(?:leaves|left|departs|departed|exits|exited|disappears|disappeared|vanish(?:es|ed)|dies|died|flees|fled|(?:is|was|has|had)\s+gone|(?:walks?|walked|storms?|stormed|stalks?|stalked|marches|marched|stomps?|stomped|slips?|slipped|hurries|hurried|rushes|rushed|runs|ran|strides?|strode|heads?|headed|steps?|stepped|rides?|rode|drives?|drove|flies|flew|wanders?|wandered|limps?|limped|sweeps?|swept|bolts?|bolted|races?|raced|sprints?|sprinted|sneaks?|snuck)\s+(?:back\s+)?(?:out|off|away)|go(?:es)?\s+(?:out|outside|home|away)|went\s+(?:out|outside|home|away)|(?:is|was)\s+(?:no\s+longer\s+(?:there|here)|nowhere\s+to\s+be\s+(?:seen|found)))(?![\p{L}])/giu
+
+/** Does a person's clause take them out of the place ("storms out of the tavern", "has left", not "her left hand" / "leaves the map on the table")? */
+function exitIn(clause: string): boolean {
+  for (const m of clause.matchAll(EXIT)) {
+    const at = m.index ?? 0
+    const before = clause.slice(Math.max(0, at - 16), at)
+    const after = clause.slice(at + m[0].length, at + m[0].length + 48)
+    if (DETERMINER.test(before)) continue
+    if (/^(?:leaves|left)$/i.test(m[0])) {
+      if (/(?:^|\s)(?:to|turns?|turned|turning|veers?|veered|is|was|are|were|be|been|being|keeps?|kept|on|at|far)\s+$/i.test(before)) continue
+      if (/^\s+(?:hand|arm|side|eye|leg|foot|knee|shoulder|cheek|ear|wing|flank|of|alone|unsaid|untouched|open|behind\s+(?:him|her|them|you|it))\b/i.test(after)) continue
+      // "leaves the map on the table": something put down, not a way out.
+      if (/^\s+(?:(?:the|a|an|his|her|their|your|my|its|some)\s+[\p{L}'’-]+(?:\s+[\p{L}'’-]+)?|it|them)\s+(?:on|onto|with|for|to|beside|behind|under|by|at|inside|next|there|here)\b/iu.test(after)) continue
+    }
+    return true
+  }
+  return false
+}
+
 function gazeOf(m: RegExpMatchArray, player: boolean): string {
   const dir = (m[1] ?? '').trim().toLowerCase()
   const what = (m[3] ?? '').trim().replace(/\s{2,}.*$/, '')
@@ -520,6 +544,7 @@ export function poseCues(passage: string, actors: PoseActor[], opts: { before?: 
       }
       const c = cueOf(m.actor!)
       const clause = text.slice(m.end, end)
+      if (exitIn(clause)) for (const who of group) cueOf(who).exit = true
       // Taking and putting down in the order they happen ("picks up the coin and pockets it").
       const events = [...[...clause.matchAll(TAKE)].map((t) => ({ t, take: true })), ...[...clause.matchAll(DROP)].map((t) => ({ t, take: false }))].sort((a, b) => (a.t.index ?? 0) - (b.t.index ?? 0))
       for (const { t, take } of events) {

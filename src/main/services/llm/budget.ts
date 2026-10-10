@@ -6,6 +6,8 @@
 //   `</think>`, continued with `/completion` (the model writes its answer from there; tool calls it writes as text are
 //   recovered by the chat like any other).
 // - other servers: the same request again with thinking off and the thinking so far handed to the model as its notes.
+// The continuation gets the reply's own cap (not the one with thinking room on top) and its thinking is counted too:
+// a model that thinks anyway (Off ignored) is cut again at `OFF_BUDGET`.
 import type { LlmRequest, LlmResult, LlmUsage } from '@shared/ipc'
 import { baseUrl, ensureOk, sseEvents } from './common'
 import { toOpenAiMessages } from './openai'
@@ -32,7 +34,11 @@ export class ThinkCounter {
 /** Models whose thinking is a `<think>…</think>` block (the exact continuation closes it with `</think>`). */
 export const THINK_TAG = /qwen|qwq|deepseek|-r1|r1-|think|glm|kimi|magistral|hunyuan|ernie|phi-4-reasoning|exaone|seed|olmo|nemotron|granite|smollm3/i
 
-/** The request again, thinking off, with the thinking so far as the model's own notes. */
+/**
+ * The request again, thinking off, with the thinking so far as the model's own notes — after the last message, never in
+ * the system prompt: everything before them stays the same, so the server's prompt cache still holds (a long story or
+ * chat isn't read again). `req.maxTokens` should be the reply's own cap.
+ */
 export function continuationRequest(req: LlmRequest, partial: string): LlmRequest {
   const notes = [
     'You have already thought about this reply — your thinking so far is below, and it has reached your thinking budget.',
@@ -41,7 +47,19 @@ export function continuationRequest(req: LlmRequest, partial: string): LlmReques
     partial.trim(),
     '</thinking>'
   ].join('\n')
-  return { ...req, effort: 'off', reasoning: 'off', system: [req.system ?? '', notes].filter(Boolean).join('\n\n') }
+  const messages = [...req.messages]
+  const last = messages[messages.length - 1]
+  // Onto the user's last message (templates that want turns to alternate keep working), else as a message of its own.
+  if (last?.role === 'user') messages[messages.length - 1] = { ...last, content: [last.content, notes].filter(Boolean).join('\n\n') }
+  else messages.push({ role: 'user', content: notes })
+  return { ...req, effort: 'off', reasoning: 'off', messages }
+}
+
+/** Thinking cut to about `tokens` for the notes (its end — where the conclusions are — is kept). */
+export function fitNotes(partial: string, tokens: number): string {
+  const t = partial.trim()
+  const chars = Math.max(0, Math.floor(tokens * 3.6))
+  return t.length <= chars ? t : `…${t.slice(t.length - chars)}`
 }
 
 /** The prompt that continues the turn after the thinking (exported for the tests). */

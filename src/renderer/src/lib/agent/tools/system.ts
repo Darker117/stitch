@@ -230,7 +230,8 @@ export const tools: AppTool[] = [
         if (!e) return fail(`No voice engine "${str(args.engine)}". There are: ${engines.map((x) => `${x.name} [${x.id}]`).join(', ')}.`)
         if (e.kind === 'cloud') return fail(`${e.name} is a cloud voice: the user adds its API key under Connectors.`)
         if (e.installed) return ok({ note: `${e.name} is already installed.` })
-        if (!confirmed(args, ctx, 'caution')) return askFirst(`Installing ${e.name}`, `downloads its packages and weights${e.sizeBytes ? ` (about ${gb(e.sizeBytes)})` : ''} from the internet`)
+        // Downloads ask every time, whatever the chat's approval mode (like download_model).
+        if (args.confirm !== true) return askFirst(`Installing ${e.name}`, `downloads its packages and weights${e.sizeBytes ? ` (about ${gb(e.sizeBytes)})` : ''} from the internet`)
         void invoke('voice:installEngine', e.id).catch(() => {})
         return ok({ note: `Installing ${e.name} — it takes a while; voice_engine status shows progress.` })
       }
@@ -239,7 +240,7 @@ export const tools: AppTool[] = [
         const m = st.models.find((x) => x.id === str(args.model)) ?? st.models.find((x) => x.label.toLowerCase().includes(str(args.model).toLowerCase()))
         if (!m) return fail(`No voice model "${str(args.model)}". There are: ${st.models.map((x) => x.id).join(', ')}.`)
         if (m.downloaded) return ok({ note: `${m.label} is already downloaded.` })
-        if (!confirmed(args, ctx, 'caution')) return askFirst(`Downloading ${m.label}`, 'downloads its weights from the internet')
+        if (args.confirm !== true) return askFirst(`Downloading ${m.label}`, 'downloads its weights from the internet')
         void invoke('voice:engineDownload', m.id).catch(() => {})
         return ok({ note: `Downloading ${m.label}.` })
       }
@@ -255,7 +256,7 @@ export const tools: AppTool[] = [
       parameters: { type: 'object', properties: { recipe: { type: 'string' }, option: { type: 'string', description: 'Another download option (alternative id from the first answer).' }, ...CONFIRM }, required: ['recipe'] }
     },
     ui: { running: 'Getting models', done: 'Got models', icon: Download, detail: 'recipe' },
-    run: async (args, ctx) => {
+    run: async (args) => {
       const recipes = await recipesNow()
       const raw = str(args.recipe).trim()
       const want = raw.toLowerCase()
@@ -265,7 +266,8 @@ export const tools: AppTool[] = [
       const missing = plan.files.filter((f) => f.status === 'missing')
       if (!missing.length && !plan.unknown.length) return ok({ recipe: r.name, note: 'Everything it needs is already there (or downloading).' })
       if (plan.gated && !plan.hasHfToken) return fail(`${r.name}’s files need a Hugging Face sign-in token — the user adds it on the Models page.`)
-      if (!confirmed(args, ctx, 'caution')) {
+      // Always the user's yes first — whatever the chat's approval mode (gigabytes; like download_model).
+      if (args.confirm !== true) {
         return {
           text: JSON.stringify({
             ok: false,

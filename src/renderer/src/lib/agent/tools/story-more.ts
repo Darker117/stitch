@@ -3,7 +3,8 @@
 // and narration settings, memories, cover), the cast and who the player is, story characters, deleting a story
 // card and turning a story's media into a video timeline. (stories.ts holds the core story tools.)
 import { BookMarked, ImagePlus, Map as MapIcon, PenLine, UserRoundCog, Users } from 'lucide-react'
-import type { Adventure, AdventureSettings, ID, LlmConnector, LocationView, Scenario, StoryAction, StoryCard } from '@shared/types'
+import { THINK_BUDGET, isEffort, type ThinkingEffort } from '@shared/llm-params'
+import type { Adventure, AdventureSettings, ID, LlmConnector, LocationView, Scenario, StoryAction, StoryCard, StoryHelper, StoryThinking } from '@shared/types'
 import { clearLocationSheet, isLocationCard, LOCATION_VIEWS, locationSheetCandidates, locationSig, makeLocationSheet } from '@/features/stories/engine/location-sheets'
 import { addToCast, castMembers, refreshCastCard, removeFromCast } from '@/features/stories/engine/cast'
 import { generateCover } from '@/features/stories/engine/cover'
@@ -11,6 +12,7 @@ import { buildTimeline } from '@/features/stories/engine/media'
 import { playerFields, withoutCastMember } from '@/features/stories/engine/player'
 import { makeAllStoryCharacters, makeStoryCharacter, storyCastOf, type StoryRef } from '@/features/stories/engine/story-characters'
 import { isAiAction } from '@/features/stories/engine/text'
+import { HELPERS, thinkingPatch } from '@/features/stories/engine/thinking'
 import { mergeImageParams } from '@/lib/image-settings'
 import { db } from '@/stores/db'
 import { navigateApp } from '../app-nav'
@@ -65,7 +67,7 @@ function modelChoice(ref: string): { connectorId: ID; model: string } | undefine
 type Kind = 'bool' | 'num' | 'str' | readonly string[]
 const SETTING: Record<string, { key: keyof AdventureSettings; kind: Kind; min?: number; max?: number }> = {
   context_length: { key: 'contextLength', kind: 'num', min: 512, max: 1048576 },
-  response_length: { key: 'responseLength', kind: 'num', min: 16, max: 8192 },
+  response_length: { key: 'responseLength', kind: 'num', min: 16, max: 4096 },
   temperature: { key: 'temperature', kind: 'num', min: 0, max: 2 },
   top_k: { key: 'topK', kind: 'num', min: 0, max: 500 },
   top_p: { key: 'topP', kind: 'num', min: 0, max: 1 },
@@ -102,10 +104,74 @@ function coerce(kind: Kind, v: unknown, min?: number, max?: number): { value?: u
   return kind.includes(str(v)) ? { value: str(v) } : { error: `must be one of ${kind.join(', ')}` }
 }
 
+const THINKING_KEYS = ['effort', 'budget', 'helpers', ...HELPERS.map((h) => h.id), 'show', 'keep', 'scripts']
+const LEVELS = 'off, low, medium, high, max'
+
+/** A thinking level from a tool argument: "on" = medium; null / "default" / "auto" = back to the default (`unset`). */
+function levelOf(v: unknown, also: string[] = []): { value?: ThinkingEffort | 'story'; unset?: boolean; error?: string } {
+  const s = v === null ? 'default' : str(v).trim().toLowerCase()
+  if (s === 'default' || s === 'auto') return { unset: true }
+  if (s === 'on') return { value: 'medium' }
+  if (isEffort(s)) return { value: s }
+  if (also.includes('story') && (s === 'story' || s === 'same' || s === 'narrator')) return { value: 'story' }
+  return { error: `must be ${LEVELS}${also.length ? `, ${also.join(', ')}` : ''} or null for the default` }
+}
+
+/** update_story's `thinking` object (and the `reasoning` / `effort` shorthands) → a StoryThinking change. */
+function thinkingFrom(obj: Record<string, unknown>, cur: StoryThinking | undefined, errors: string[]): Partial<StoryThinking> {
+  const out: Partial<StoryThinking> = {}
+  const helper: Partial<Record<StoryHelper, ThinkingEffort | 'story' | undefined>> = { ...cur?.helper }
+  let helperSet = false
+  for (const [k, v] of Object.entries(obj)) {
+    if (k === 'effort') {
+      const l = levelOf(v)
+      if (l.error || l.value === 'story') errors.push(`thinking.effort ${l.error ?? `must be ${LEVELS}`}`)
+      else out.effort = l.value as ThinkingEffort | undefined
+    } else if (k === 'budget') {
+      const n = Number(v)
+      if (v === null || v === 'default') out.budget = undefined
+      else if (!Number.isFinite(n) || n < THINK_BUDGET.min || n > THINK_BUDGET.max) errors.push(`thinking.budget must be a number of tokens from ${THINK_BUDGET.min} to ${THINK_BUDGET.max}, or null for the level’s own`)
+      else out.budget = Math.round(n)
+    } else if (k === 'helpers') {
+      const l = levelOf(v, ['story'])
+      if (l.error) errors.push(`thinking.helpers ${l.error}`)
+      else out.helpers = l.value
+    } else if (HELPERS.some((h) => h.id === k)) {
+      const l = levelOf(v, ['story'])
+      if (l.error) errors.push(`thinking.${k} ${l.error}`)
+      else {
+        helper[k as StoryHelper] = l.value
+        helperSet = true
+      }
+    } else if (k === 'show') {
+      const s = str(v) === 'folded' ? 'collapsed' : str(v)
+      if (s === 'collapsed' || s === 'open' || s === 'hidden') out.show = s
+      else errors.push('thinking.show must be collapsed, open or hidden')
+    } else if (k === 'keep') {
+      if (v === 'last' || v === 'all' || v === 'none') out.keep = v
+      else errors.push('thinking.keep must be last (the last few passages), all or none')
+    } else if (k === 'scripts') {
+      const s = v === true ? 'format' : v === false ? 'think' : str(v)
+      if (s === 'format' || s === 'think') out.scripts = s
+      else errors.push('thinking.scripts must be format (a script’s reply format wins; that turn runs without thinking) or think')
+    } else errors.push(`thinking.${k} isn’t a thinking setting (${THINKING_KEYS.join(', ')})`)
+  }
+  if (helperSet) out.helper = helper
+  return out
+}
+
 function settingsPatch(raw: Record<string, unknown>, cur: AdventureSettings): { patch: Partial<AdventureSettings>; errors: string[] } {
   const patch: Partial<AdventureSettings> = {}
   const errors: string[] = []
+  let thinking: Partial<StoryThinking> | undefined
   for (const [k, v] of Object.entries(raw)) {
+    // Thinking: the object, or the narrator's level on its own ("reasoning" / "effort", "on" = medium).
+    if (k === 'thinking' || k === 'reasoning' || k === 'effort') {
+      const obj = k !== 'thinking' ? { effort: v } : v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined
+      if (!obj) errors.push(`settings.thinking must be an object (${THINKING_KEYS.join(', ')})`)
+      else thinking = { ...thinking, ...thinkingFrom(obj, { ...cur.thinking, ...thinking }, errors) }
+      continue
+    }
     if (k === 'model') {
       if (!str(v)) patch.llm = undefined
       else {
@@ -162,12 +228,17 @@ function settingsPatch(raw: Record<string, unknown>, cur: AdventureSettings): { 
     }
     const s = SETTING[k]
     if (!s) {
-      errors.push(`settings.${k} isn’t a story setting (${[...Object.keys(SETTING), 'model', 'stills', 'clips', 'story_characters'].join(', ')})`)
+      errors.push(`settings.${k} isn’t a story setting (${[...Object.keys(SETTING), 'model', 'stills', 'clips', 'story_characters', 'thinking'].join(', ')})`)
       continue
     }
     const c = coerce(s.kind, v, s.min, s.max)
     if (c.error) errors.push(`settings.${k} ${c.error}`)
     else (patch as Record<string, unknown>)[s.key] = c.value === '' ? undefined : c.value
+  }
+  if (thinking) {
+    const t = thinkingPatch(cur, thinking)
+    patch.thinking = t.thinking
+    if (t.reasoning !== cur.reasoning) patch.reasoning = t.reasoning
   }
   return { patch, errors }
 }
@@ -243,7 +314,7 @@ const updateStory: AppTool = {
     name: 'update_story',
     group: 'stories',
     description:
-      'Change a scenario or adventure the way its Details, Plot and settings panels do: title, description, tags, the opening (scenarios), plot (AI instructions, Plot Essentials, Author’s Note, Story Summary, third person), cover (an image asset id, or "" to remove), forget memories, and — for adventures — settings: model ("connectorId::model" or a model name), context_length, response_length, temperature, top_k, top_p, memory_bank, auto_summarize, safety, auto_see / auto_animate / auto_narrate, image_model / video_model (recipe ids), bubbles, cast_voices, stills { aspect, trigger, continuity, faces, panels, checkpoint, loras [{ name, strength }], settings { sampler, scheduler, steps, cfg, seed, quality, width, height, hires, hiresScale, hiresUpscaler, hiresDenoise… of the stills’ model — recipe_params lists them; on Automatic only the hires fix applies; null clears one } }, clips { aspect, trigger, duration, continuity, voices, ref_clip }, story_characters { auto, sheets, voices, sheet_detail, locations (paint location sheets on their own) }, theme, text_style and other display switches. Only what’s given changes.',
+      'Change a scenario or adventure the way its Details, Plot and settings panels do: title, description, tags, the opening (scenarios), plot (AI instructions, Plot Essentials, Author’s Note, Story Summary, third person), cover (an image asset id, or "" to remove), forget memories, and — for adventures — settings: model ("connectorId::model" or a model name), context_length, response_length, temperature, top_k, top_p, memory_bank, auto_summarize, safety, auto_see / auto_animate / auto_narrate, image_model / video_model (recipe ids), bubbles, cast_voices, stills { aspect, trigger, continuity, faces, panels, checkpoint, loras [{ name, strength }], settings { sampler, scheduler, steps, cfg, seed, quality, width, height, hires, hiresScale, hiresUpscaler, hiresDenoise… of the stills’ model — recipe_params lists them; on Automatic only the hires fix applies; null clears one } }, clips { aspect, trigger, duration, continuity, voices, ref_clip }, story_characters { auto, sheets, voices, sheet_detail, locations (paint location sheets on their own) }, thinking { effort (the narrator: off / low / medium / high / max — the model runs the nearest level it has; null = the default, Low), budget (about how many tokens it thinks, 256–32768, on models that take a budget; null = the level’s own), helpers (the scene director, who says what, summary & memories, story characters, covers: a level or "story" = like the narrator; default off), director / speakers / upkeep / characters / writing (one helper; "default" = helpers), show (collapsed / open / hidden), keep (last = the last few passages keep their thinking, all, none), scripts (format = a script’s reply format wins and that turn runs without thinking, or think) } — get_story says which levels the model has (none = it doesn’t think); "reasoning" / "effort" alone set the narrator’s level, theme, text_style and other display switches. Only what’s given changes.',
     parameters: {
       type: 'object',
       properties: {

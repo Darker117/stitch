@@ -120,7 +120,7 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
         <AnimatePresence>{voice && <VoiceChatVoicePicker />}</AnimatePresence>
         <div className="flex items-center gap-1">
           {/* How full the conversation is, and the model's token limits (context length, longest reply). */}
-          <ContextRing usage={chat.usage} llm={ownModel ? undefined : (chat.llm ?? defaultLlm())} voice harness={engineFor(chat) !== 'stitch'} onCompact={compactNow} className="size-9 rounded-xl" />
+          <ContextRing usage={chat.usage} llm={ownModel ? undefined : (chat.llm ?? defaultLlm())} voice effort={chat.effort} harness={engineFor(chat) !== 'stitch'} onCompact={compactNow} className="size-9 rounded-xl" />
           <AudioDeviceButton />
         </div>
       </div>

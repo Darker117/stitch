@@ -15,6 +15,8 @@ import { Dialog } from './ui/overlay'
 import { Segmented } from './ui/controls'
 import { EmptyState } from './ui/misc'
 import { NsfwBlur, NsfwReveal, useAssetNsfw } from './nsfw'
+import { PromptText, useRefs } from './ref-tags'
+import { useGen } from '@/stores/gen'
 
 export const ACCEPT: Record<AssetKind, string[]> = {
   image: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'],
@@ -247,7 +249,9 @@ export function AssetLightbox({ assetId, onClose, actions }: { assetId: ID | nul
             {asset.prompt && (
               <div>
                 <div className="label-caps mb-1.5">Prompt</div>
-                <p className="selectable rounded-xl border border-line bg-white/[0.03] p-3 text-[12.5px] leading-relaxed text-fg-2">{asset.prompt}</p>
+                <p className="selectable rounded-xl border border-line bg-white/[0.03] p-3 text-[12.5px] leading-relaxed text-fg-2">
+                  <AssetPrompt asset={asset} />
+                </p>
               </div>
             )}
             <div className="flex flex-wrap gap-2">
@@ -487,13 +491,19 @@ export function MediaList({
   onChange,
   kind,
   max = 9,
-  label = 'Add'
+  label = 'Add',
+  tags,
+  onRemoved
 }: {
   value: ID[]
   onChange: (ids: ID[]) => void
   kind: AssetKind
   max?: number
   label?: string
+  /** Number them as the prompt's tags (`@image 1`…): their place in the request. */
+  tags?: 'image' | 'audio'
+  /** One was taken out (its 1-based place): prompts move their tags along (`remapRefTags`). */
+  onRemoved?: (n: number) => void
 }): React.JSX.Element {
   useCollection('assets')
   const [picker, setPicker] = useState(false)
@@ -506,9 +516,20 @@ export function MediaList({
           {items.map((a, i) => (
             <motion.div key={a.id} layout initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.9 }} transition={spring}>
               <AssetThumb asset={a} className={kind === 'audio' ? 'h-16' : 'aspect-square'} hoverPlay={false}>
-                <span className="absolute top-1 left-1 rounded bg-black/60 px-1 font-mono text-[9.5px] text-white/90">{i + 1}</span>
+                {tags ? (
+                  <span className="absolute top-1 left-1 rounded-full bg-[color-mix(in_oklab,var(--accent)_70%,rgb(0_0_0/0.5))] px-1.5 text-[9.5px] leading-[15px] font-semibold text-white shadow-[0_1px_4px_rgb(0_0_0/0.5)]" title={`Write @${tags}${value.indexOf(a.id) + 1} in the prompt to point at it`}>
+                    @{tags} {value.indexOf(a.id) + 1}
+                  </span>
+                ) : (
+                  <span className="absolute top-1 left-1 rounded bg-black/60 px-1 font-mono text-[9.5px] text-white/90">{i + 1}</span>
+                )}
                 <button
-                  onClick={() => onChange(value.filter((x) => x !== a.id))}
+                  aria-label="Remove"
+                  onClick={() => {
+                    const n = value.indexOf(a.id) + 1
+                    onChange(value.filter((x) => x !== a.id))
+                    if (n) onRemoved?.(n)
+                  }}
                   className="absolute top-1 right-1 grid size-5 place-items-center rounded bg-black/60 text-white opacity-0 transition group-hover:opacity-100 max-md:size-6 max-md:opacity-100"
                 >
                   <X className="size-3" />
@@ -533,4 +554,11 @@ export function MediaList({
       <AssetPicker open={picker} onClose={() => setPicker(false)} kinds={[kind]} multiple onPick={(a) => onChange([...value, ...a.map((x) => x.id)].slice(0, max))} />
     </DropZone>
   )
+}
+
+/** An asset's prompt with its picture / sound tags as chips, resolved against what its render was given. */
+function AssetPrompt({ asset }: { asset: Asset }): React.JSX.Element {
+  const recipe = useGen((s) => s.recipes.find((r) => r.id === asset.recipeId))
+  const refs = useRefs(recipe, asset.params)
+  return <PromptText text={asset.prompt ?? ''} refs={refs} />
 }

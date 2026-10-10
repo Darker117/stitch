@@ -5,14 +5,15 @@
 import { nanoid } from 'nanoid'
 import type { ActionType, Adventure, Character, CollectionName, ID, Scenario, StoryAction } from '@shared/types'
 import { loadCollection, db } from '@/stores/db'
-import { hasRecipeKind, waitForChain } from '@/stores/gen'
+import { chainResult } from '@/stores/gen'
 import { action as makeAction, finalizeAdventure, mergeScenario, needsSetup, scenarioTexts, startAdventure } from '@/features/stories/engine/adventure'
 import { addToCast, syncAdventureCast } from '@/features/stories/engine/cast'
-import { animateAction, narrateAction, seeAction } from '@/features/stories/engine/media'
+import { animateAction, autoClips, narrateAction, seeAction } from '@/features/stories/engine/media'
 import { characterKey, findPrompts, isNamePrompt, promptLabel } from '@/features/stories/engine/placeholders'
 import { profileName, type PlayerMode, type StartPlayer } from '@/features/stories/engine/player'
 import { runInputScripts, runOutputScripts, ScriptStopError } from '@/features/stories/engine/scripts/play'
 import { isAiAction } from '@/features/stories/engine/text'
+import { keepThinking, passageThinking, storyThinking } from '@/features/stories/engine/thinking'
 import { runTurn, upkeep } from '@/features/stories/engine/turn'
 
 const warn = (what: string) => (err: unknown): void => console.warn(`[agent · stories] ${what}`, err)
@@ -273,7 +274,6 @@ async function generate(advId: ID, retryId: ID | undefined, signal?: AbortSignal
   const idx = retryId ? adv.actions.findIndex((a) => a.id === retryId) : -1
   const history = idx >= 0 ? adv.actions.slice(0, idx) : adv.actions
   const targetId = retryId ?? nanoid(10)
-  const startedAt = Date.now()
   const h = runTurn(adv, history, () => {})
   const onAbort = (): void => h.abort()
   signal?.addEventListener('abort', onAbort, { once: true })
@@ -290,25 +290,32 @@ async function generate(advId: ID, retryId: ID | undefined, signal?: AbortSignal
   const final = (await runOutputScripts(advId, history, res.text)).trim()
   if (!final) return 'A story script replaced the reply with nothing, so no passage was added.'
   const model = res.llm.model
-  const thought = res.reasoning ? { text: res.reasoning, ms: Date.now() - startedAt } : undefined
+  // Only the thinking itself is timed (not a wait behind a render, nor the prose).
+  const thought = res.reasoning ? { text: res.reasoning, ms: res.thinkingMs, forced: res.forced } : undefined
   await db.update('adventures', advId, (cur) => {
+    // Thinking is kept on the last few passages (or all, or none — the story's Keep thinking).
+    const { keep } = storyThinking(cur.settings)
+    const thinking = passageThinking(keep, thought)
     if (retryId) {
       return {
         ...cur,
         updatedAt: Date.now(),
         lastPlayedAt: Date.now(),
-        actions: cur.actions.map((a) => {
-          if (a.id !== retryId) return a
-          const alts = a.alternates?.length ? a.alternates : [a.text]
-          return { ...a, text: final, alternates: [...alts.filter((x) => x !== final), final], model, reasoning: thought?.text, thinkingMs: thought?.ms }
-        })
+        actions: keepThinking(
+          cur.actions.map((a) => {
+            if (a.id !== retryId) return a
+            const alts = a.alternates?.length ? a.alternates : [a.text]
+            return { ...a, text: final, alternates: [...alts.filter((x) => x !== final), final], model, ...thinking }
+          }),
+          keep
+        )
       }
     }
     return {
       ...cur,
       updatedAt: Date.now(),
       lastPlayedAt: Date.now(),
-      actions: [...cur.actions, { id: targetId, type: 'continue', text: final, createdAt: Date.now(), alternates: [final], model, reasoning: thought?.text, thinkingMs: thought?.ms }]
+      actions: keepThinking([...cur.actions, { id: targetId, type: 'continue', text: final, createdAt: Date.now(), alternates: [final], model, ...thinking }], keep)
     }
   })
   void upkeep(advId, res.context)
@@ -331,8 +338,8 @@ function autoMedia(advId: ID, actionId: ID): TurnOutcome['media'] {
   const target = adv?.actions.find((a) => a.id === actionId)
   if (!adv || !target) return undefined
   const { autoSee, autoNarrate } = adv.settings
-  // No video recipe listed at all: clips are skipped, stills still render.
-  const autoAnimate = !!adv.settings.autoAnimate && hasRecipeKind('video')
+  // No video model that can run: clips are skipped (said once), stills still render.
+  const autoAnimate = autoClips(adv)
   const out: NonNullable<TurnOutcome['media']> = []
   if (autoSee && autoAnimate) {
     out.push('see', 'animate')
@@ -340,8 +347,9 @@ function autoMedia(advId: ID, actionId: ID): TurnOutcome['media'] {
     void (async () => {
       const [job] = await seeAction(adv, target)
       if (!job) return
-      const done = await waitForChain(job.id)
-      if (done.status !== 'done' || !done.outputs?.length) return
+      // The still — its draft when the repaint that puts the characters in failed (the clip still comes).
+      const done = await chainResult(job.id)
+      if (!done.outputs.length) return
       await untilAttached(advId, actionId, done.outputs[0])
       const fresh = db.get('adventures', advId)
       const t = fresh?.actions.find((a) => a.id === actionId)

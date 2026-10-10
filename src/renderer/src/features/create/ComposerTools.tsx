@@ -121,7 +121,7 @@ export interface TrayProps {
   fileCount?: number
   skills?: Record<ID, boolean>
   onSkills: (next: Record<ID, boolean>) => void
-  /** The model (its name on the right), its thinking effort and the context ring (+ its token limits). */
+  /** The model (its name on the right), its thinking effort (+ the longest reply) and the context ring (+ its token limits). */
   modelLabel?: string
   llm?: LlmChoice
   effort?: ThinkingEffort
@@ -232,8 +232,8 @@ export function ComposerTray({ workspaceId, onWorkspace, projectId, onProject, o
       </Menu>
       <span className="min-w-2 flex-1" />
       {modelLabel && <span className="max-w-[160px] min-w-0 shrink truncate px-1 text-[11.5px] text-fg-3 max-md:hidden" title={modelLabel}>{modelLabel}</span>}
-      {effortSupport && onEffort && <EffortPill value={effort} support={effortSupport} onChange={onEffort} />}
-      <ContextRing usage={usage} llm={llm} onCompact={onCompact} harness={harness} />
+      {effortSupport && onEffort && <EffortPill value={effort} support={effortSupport} onChange={onEffort} llm={llm} />}
+      <ContextRing usage={usage} llm={llm} onCompact={onCompact} harness={harness} effort={effort} />
       <NewWorkspaceDialog open={!!dialog} mode={dialog ?? 'new'} onClose={() => setDialog(null)} onCreated={(w) => onWorkspace(w.id)} />
     </div>
   )

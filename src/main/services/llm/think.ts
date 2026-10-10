@@ -1,10 +1,10 @@
 // Separates model "thinking" from the visible reply in a token stream.
-// Handles <think>…</think> (and <thinking>), tags split across chunks, and
-// templates that open the think block in the prompt so the output only
-// contains the closing tag.
+// Handles <think>…</think> (and <thinking>, Mistral's [THINK]…[/THINK]), tags
+// split across chunks, and templates that open the think block in the prompt so
+// the output only contains the closing tag.
 
-const OPEN = ['<think>', '<thinking>']
-const CLOSE = ['</think>', '</thinking>']
+const OPEN = ['<think>', '<thinking>', '[think]']
+const CLOSE = ['</think>', '</thinking>', '[/think]']
 const MAX_TAG = 11
 
 export interface ThinkSink {

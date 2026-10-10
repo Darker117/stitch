@@ -17,14 +17,24 @@ import { hostname, networkInterfaces } from 'node:os'
 import type { Duplex } from 'node:stream'
 import { WebSocket as WebSocketClient, WebSocketServer, type RawData, type WebSocket } from 'ws'
 import type { EventChannel, PairingInfo, RemoteHost } from '@shared/ipc'
+import { fetchPatterns, type SkillFetchRequest } from '@shared/skills'
 import { invokeHandler, onEmit } from '../ipc'
+import { db } from '../store'
 import { realtimeUpstream } from '../services/voice/realtime'
 import { decode, encode } from './codec'
 import { addDevice, deviceForMediaKey, deviceForToken, pcId, removeDevice, rendezvous, touchDevice, type StoredDevice } from './devices'
-import { inExports, mayServe, notFound, receiveUpload, sendFile, sendWallpaperFile, thumbnail } from './files'
+import { inExports, mayServe, notFound, phoneMayRead, receiveUpload, sendFile, sendWallpaperFile, thumbnail } from './files'
 
-/** Channels a phone may not call: PC-side dialogs and pairing management. */
+/** Channels a phone may not call: PC-side dialogs, pairing management and files by PC path. */
 const BLOCKED = new Set<string>([
+  // A folder on the PC.
+  'backup:openFolder',
+  // The ComfyUI page's canvas lives in the PC's window.
+  'comfy:canvasRead',
+  'comfy:canvasLoad',
+  'comfy:canvasEdit',
+  'comfy:canvasRun',
+  'comfy:canvasOpen',
   'sys:backdrop',
   'app:busy',
   'agents:install',
@@ -56,14 +66,43 @@ const BLOCKED = new Set<string>([
   'agent:toolProgress',
   'agent:screenshot',
   // Opens Explorer / VS Code on the PC.
-  'agents:open'
+  'agents:open',
+  // Open (run), read or write any path on the PC: the phone opens files itself (`mobile/src/bridge/system.ts`), and
+  // reads / writes only inside its own folders there (PHONE_READ, EXPORT_DEST).
+  'sys:openPath',
+  'sys:readText',
+  'sys:writeText',
+  'assets:copyTo',
+  'skills:export',
+  'editor:export'
 ])
 
 /**
  * Blocked file writers a phone may still use to write into the PC's exports folder — where its save dialog points
  * (`remote:savePath`); the phone then saves the file onto itself. Value: the index of the destination argument.
  */
-const EXPORT_DEST: Record<string, number> = { 'music:convert': 2, 'music:writeFile': 0, 'music:exportProject': 1 }
+const EXPORT_DEST: Record<string, number> = {
+  'music:convert': 2,
+  'music:writeFile': 0,
+  'music:exportProject': 1,
+  'sys:writeText': 0,
+  'assets:copyTo': 1,
+  'skills:export': 1,
+  'editor:export': 1
+}
+/** …which may also leave the destination to Stitch (its library). */
+const OWN_DEST = new Set(['editor:export'])
+
+/** Blocked file readers a phone may still use on what it uploaded and the library (`files.ts phoneMayRead`). Value: the path's index. */
+const PHONE_READ: Record<string, number> = { 'sys:readText': 0 }
+
+/** May a phone make this blocked call after all — a writer aimed at the exports folder, a reader at its own files? */
+function phonePathOk(ch: string, args: unknown[]): boolean {
+  if (ch in PHONE_READ) return phoneMayRead(args[PHONE_READ[ch]])
+  if (!(ch in EXPORT_DEST)) return false
+  const dest = args[EXPORT_DEST[ch]]
+  return inExports(dest) || (OWN_DEST.has(ch) && !dest)
+}
 
 interface Client {
   ws: WebSocket
@@ -546,7 +585,13 @@ export class RemoteServer {
         this.hooks.changed()
         reply = { t: 'res', id, ok: true, v: null }
       } else {
-        if (BLOCKED.has(ch) && !(ch in EXPORT_DEST && inExports(args[EXPORT_DEST[ch]]))) throw new Error(`${ch} is only available on the PC`)
+        if (BLOCKED.has(ch) && !phonePathOk(ch, args)) throw new Error(`${ch} is only available on the PC`)
+        // A skill's web access is what the user granted it on the PC, never what the phone says it was.
+        if (ch === 'skills:fetch' && args[0] && typeof args[0] === 'object') {
+          const req = args[0] as SkillFetchRequest
+          const skill = typeof req.skill === 'string' && req.skill ? db('skills').get(req.skill) : null
+          args[0] = { ...req, allow: skill ? fetchPatterns(skill.grants ?? []) : [] }
+        }
         // Phone-remote settings change only through the remote:* channels (which apply them).
         if (ch === 'settings:update' && args[0] && typeof args[0] === 'object') {
           const patch = args[0] as { remote?: { background?: boolean } }

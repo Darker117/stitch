@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { BookOpen, Blocks, Bot, Clapperboard, Eraser, FolderOpen, Image, Layers, MessageSquare, Music, Plus, ScanFace, Search, Settings, Sparkles, Video, Zap } from 'lucide-react'
+import { Blocks, BookOpen, Bot, Clapperboard, Compass, Eraser, FolderOpen, Image, Layers, MessageSquare, Music, Plus, ScanFace, Search, Settings, Sparkles, Video, Zap } from 'lucide-react'
 import { freeAllGpuMemory } from '@/lib/gpu-memory'
 import { cn } from '@/lib/utils'
 import { ease, springSoft } from '@/lib/motion'
@@ -11,6 +11,7 @@ import { useCollection } from '@/stores/db'
 import { toast } from '@/stores/toast'
 import { Kbd } from '../ui/misc'
 import { openDirector, useDirector } from '@/features/studio/director/store'
+import { openSystemDirector, useSystemDirector } from '@/features/system/store'
 
 interface Cmd {
   id: string
@@ -34,6 +35,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const compact = useCompact()
   // The Director's window is on the PC and tablets (a phone's chats still have the Director agent).
   const director = useDirector((s) => s.hosted)
+  const system = useSystemDirector((s) => s.hosted)
 
   const go = (to: string) => () => {
     navigate(to)
@@ -57,6 +59,18 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       { id: 'agt', label: 'Agents', hint: 'Agents, workspaces, engines', icon: <Bot />, group: 'Go to', run: go('/agents') },
       { id: 'con', label: 'Connectors', icon: <Blocks />, group: 'Go to', run: go('/connectors') },
       { id: 'set', label: 'Settings', icon: <Settings />, group: 'Go to', run: go('/settings') },
+      {
+        id: 'system',
+        label: 'System Director',
+        hint: 'Change anything in Stitch — it knows every page, button and setting (Ctrl+J)',
+        icon: <Compass />,
+        group: 'Actions',
+        run: () => {
+          onClose()
+          if (system) openSystemDirector()
+          else navigate('/agents')
+        }
+      },
       director && {
         id: 'director',
         label: 'Director',

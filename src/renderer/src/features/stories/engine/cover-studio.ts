@@ -28,6 +28,7 @@ import type { StoryInfo } from './ai'
 import { castIds } from './cast'
 import type { CoverTarget } from './cover'
 import { complete, storyModel } from './llm'
+import { helperEffort } from './thinking'
 import { characterById, PERSONA_ID, personaAvatarId, playerMode } from './player'
 import { withStoryRun } from './story-characters'
 
@@ -304,7 +305,8 @@ export async function writeCoverPrompt(opts: { info: StoryInfo; plan: CoverPlan;
   ]
     .filter(Boolean)
     .join('\n\n')
-  const text = await complete({ system, prompt, temperature: 0.85, maxTokens: 420, llm: opts.llm })
+  // The cover studio isn't tied to a story's settings: Settings' default for stories (else Off).
+  const text = await complete({ system, prompt, temperature: 0.85, maxTokens: 420, llm: opts.llm, effort: helperEffort(undefined, 'writing') })
   let out = text
     .replace(/^(image |cover )?prompt:\s*/i, '')
     .replace(/[*_`#]+/g, '')

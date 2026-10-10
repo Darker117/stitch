@@ -114,7 +114,9 @@ export function mapVersion(v: any): CivitaiVersion {
     images: (Array.isArray(v.images) ? v.images : []).map(mapImage).filter((i: CivitaiImage) => i.url),
     files: (Array.isArray(v.files) ? v.files : []).map(mapFile),
     publishedAt: v.publishedAt ?? undefined,
-    downloadCount: v.stats?.downloadCount ?? undefined
+    downloadCount: v.stats?.downloadCount ?? undefined,
+    nsfwLevel: typeof v.nsfwLevel === 'number' ? v.nsfwLevel : undefined,
+    availability: typeof v.availability === 'string' ? v.availability : undefined
   }
 }
 
@@ -124,6 +126,8 @@ export function mapModel(m: any): CivitaiModel {
     name: String(m.name ?? 'Untitled'),
     type: String(m.type ?? 'Other'),
     nsfw: m.nsfw === true,
+    nsfwLevel: typeof m.nsfwLevel === 'number' ? m.nsfwLevel : undefined,
+    allowCommercialUse: Array.isArray(m.allowCommercialUse) ? strs(m.allowCommercialUse) : typeof m.allowCommercialUse === 'string' ? [m.allowCommercialUse] : undefined,
     description: typeof m.description === 'string' ? m.description : undefined,
     tags: strs(m.tags),
     creator: m.creator?.username ?? undefined,
@@ -145,6 +149,7 @@ export async function searchModels(q: CivitaiQuery): Promise<{ items: CivitaiMod
     const p = new URLSearchParams()
     p.set('limit', String(Math.min(100, Math.max(1, q.limit ?? 24))))
     if (query) p.set('query', query)
+    if (q.tag?.trim()) p.set('tag', q.tag.trim())
     for (const t of q.types ?? []) p.append('types', t)
     for (const b of q.baseModels ?? []) p.append('baseModels', b)
     if (q.sort) p.set('sort', q.sort)

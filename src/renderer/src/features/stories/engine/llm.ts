@@ -1,7 +1,8 @@
 // Model resolution and one-shot completions for the story engine's helpers.
-import type { LlmMessage } from '@shared/ipc'
+import type { LlmMessage, LlmRequest, LlmResult } from '@shared/ipc'
+import type { ThinkingEffort } from '@shared/llm-params'
 import type { Adventure, LlmConnector } from '@shared/types'
-import { invoke, parseJsonLoose } from '@/lib/api'
+import { parseJsonLoose, streamLlm } from '@/lib/api'
 import { defaultLlm, type LlmChoice } from '@/lib/llm'
 import { db } from '@/stores/db'
 import { stripThinking } from './text'
@@ -27,6 +28,15 @@ function supportsJsonMode(connectorId: string): boolean {
   return !!c && (c.kind === 'openai' || c.kind === 'ollama' || c.kind === 'anthropic' || c.kind === 'openrouter')
 }
 
+/** Did the reply stop at its token limit (thinking used it up)? */
+function ranOut(res: LlmResult): boolean {
+  return !!res.cutOff || res.stopReason === 'length' || res.stopReason === 'max_tokens'
+}
+
+/**
+ * One reply from the model, thinking removed. `effort`: how much it thinks first — Off unless a story's helper
+ * setting says otherwise (a model that always thinks runs at its lowest level); `signal` stops it (rejects "Stopped").
+ */
 export async function complete(opts: {
   system?: string
   prompt?: string
@@ -35,30 +45,51 @@ export async function complete(opts: {
   temperature?: number
   json?: boolean
   llm?: LlmChoice
+  effort?: ThinkingEffort
+  thinkingBudget?: number
+  signal?: AbortSignal
 }): Promise<string> {
   const llm = opts.llm ?? defaultLlm()
   if (!llm) throw new NoModelError()
   const messages: LlmMessage[] = opts.messages ?? [{ role: 'user', content: opts.prompt ?? '' }]
-  const req = {
+  const req: LlmRequest = {
     connectorId: llm.connectorId,
     model: llm.model,
     system: opts.system,
     messages,
     maxTokens: opts.maxTokens ?? 600,
     temperature: opts.temperature ?? 0.8,
-    json: opts.json && supportsJsonMode(llm.connectorId)
+    json: opts.json && supportsJsonMode(llm.connectorId),
+    effort: opts.effort ?? 'off',
+    thinkingBudget: opts.thinkingBudget
   }
-  const run = async (r: typeof req): Promise<string> => {
-    const res = await invoke('llm:complete', r)
+  const signal = opts.signal
+  // Streamed (with nothing shown) so a stop reaches the request in main.
+  const once = async (r: LlmRequest): Promise<LlmResult> => {
+    if (signal?.aborted) throw new Error('Stopped')
+    const h = streamLlm(r)
+    const stop = (): void => h.abort()
+    signal?.addEventListener('abort', stop, { once: true })
+    try {
+      const res = await h.done
+      if (signal?.aborted) throw new Error('Stopped')
+      return res
+    } finally {
+      signal?.removeEventListener('abort', stop)
+    }
+  }
+  const run = async (r: LlmRequest): Promise<string> => {
+    const res = await once(r)
     const text = stripThinking(res.text).trim()
-    // Reasoning models can spend the whole budget thinking; give them room once.
-    if (!text && res.reasoning) return stripThinking((await invoke('llm:complete', { ...r, maxTokens: (r.maxTokens ?? 600) + 2048 })).text).trim()
-    return text
+    if (text || !(res.reasoning || ranOut(res))) return text
+    // Thinking used up the reply: once more without it (already Off: with more room, for servers that think anyway).
+    const again = r.effort === 'off' ? { ...r, maxTokens: (r.maxTokens ?? 600) + 2048 } : { ...r, effort: 'off' as const, thinkingBudget: undefined }
+    return stripThinking((await once(again)).text).trim()
   }
   try {
     return await run(req)
   } catch (err) {
-    if (!req.json) throw err
+    if (!req.json || signal?.aborted) throw err
     return run({ ...req, json: false })
   }
 }

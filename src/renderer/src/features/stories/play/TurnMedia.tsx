@@ -170,7 +170,7 @@ export function TurnMedia({
               key={j.id}
               ratio={aspectRatio(j.kind === 'video' || pending?.keyframeJobId === j.id ? clipAspect(adv) : stillAspect(adv))}
               job={j}
-              label={j.kind === 'video' ? 'Animating…' : j.params.storyStage === 'faces' ? 'Keeping everyone on-model…' : pending?.keyframeJobId === j.id ? 'Painting the keyframe…' : 'Painting the scene…'}
+              label={j.kind === 'video' ? 'Animating…' : j.params.storyStage === 'faces' ? 'Keeping everyone on-model…' : pending?.keyframeJobId === j.id || j.params.storyKeyframe ? 'Painting the keyframe…' : 'Painting the scene…'}
             />
           ))}
         </AnimatePresence>

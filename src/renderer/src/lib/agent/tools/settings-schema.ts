@@ -1,7 +1,8 @@
 // What `update_settings` may change: every `AppSettings` key (`@shared/types`) with its type and a one-line
 // meaning, plus three settings that live elsewhere (`updates.channel` → update:setChannel, `sound` → this device's
-// microphone / speaker, `chub.nsfw` → chub:setNsfw). Validation, flattening and the changes that need the user's
-// clear yes first (network exposure, other PCs, updates, folders / programs Stitch runs, safety filters).
+// microphone / speaker, `chub.nsfw` → chub:setNsfw), and two get_settings reads but other tools change (`voiceChat`,
+// `chatModels`: `via`). Validation, flattening and the changes that need the user's clear yes first (network exposure,
+// other PCs, updates, folders / programs Stitch runs, safety filters).
 import { rgbToHex } from '@shared/theme'
 
 type Leaf = 'string' | 'number' | 'boolean' | 'hex' | 'path' | 'array' | 'any'
@@ -18,6 +19,8 @@ export interface Field {
   opt?: true
   /** Not in AppSettings: read and written through its own channel. */
   virtual?: true
+  /** Read here, changed only with this tool (update_settings says so). */
+  via?: string
 }
 
 const B: Field = { t: 'boolean' }
@@ -79,6 +82,7 @@ export const SCHEMA: Record<string, Field> = {
     'Image models per kind of picture (Settings → Images): chat (what chats / agents make when they name no model), edits (the app’s image editor — Qwen Image Edit unless set), portraits, sheets (character sheets), locations (location sheets), director (the video Studio Director’s keyframes and reference sheets, unless a production picks its own), covers (story covers), artwork (song artwork), avatar. Each is { recipeId (an image model id from list_image_models; "" = Automatic), params { model (checkpoint file), loras [{ name, strength }], sampler, scheduler, steps, cfg, seed, quality, width, height, hires, hiresScale, hiresUpscaler, hiresDenoise, hiresSteps, refine… — recipe_params lists a model’s keys; null clears one } }.',
     Object.fromEntries(['chat', 'edits', 'portraits', 'sheets', 'locations', 'director', 'covers', 'artwork', 'avatar'].map((k) => [k, O('Model + settings.', { recipeId: { t: 'string', opt: true }, params: { t: 'object', values: { t: 'any' }, opt: true } })]))
   ),
+  backups: O('Restore points (Settings → Backups; restore_points does the rest): auto = make one before agents change things (default on), keepDays = how long agent points stay (1–90, default 7), maxGb = the space they may use (0.2–50, default 2).', { auto: { t: 'boolean', opt: true }, keepDays: { t: 'number', min: 1, max: 90, opt: true }, maxGb: { t: 'number', min: 0.2, max: 50, opt: true } }),
   radio: O('Free radio (music studio → Radio): downloadDir = the folder downloaded tracks are saved in (an absolute path on this PC; empty = the library folder).', { downloadDir: { t: 'string', opt: true } }),
   automation: O(
     'Create-with-AI flows (models placed automatically): text / images / voice hardware ("auto", "cpu", or a device key such as "local:0" = GPU 0 of this PC), makeRoom (unload idle models when memory is short), unloadUserModels (also unload LM Studio / Ollama models without asking), preferLoaded, showPlan (show the plan and wait), music (plan music generation too).',
@@ -91,6 +95,7 @@ export const SCHEMA: Record<string, Field> = {
     remote: { t: 'array', opt: true }
   }),
   comfyAutoLaunch: { t: 'boolean', hint: 'Start Stitch-managed ComfyUI when Stitch opens.' },
+  comfyManager: { t: 'boolean', hint: 'ComfyUI Manager (custom nodes from ComfyUI’s own menu, extension installs) in the ComfyUIs Stitch starts; unset = as Stability Matrix launches it. Takes effect when ComfyUI restarts.' },
   llama: O('Stitch’s llama.cpp text engine (Settings → Text engine): model (GGUF file name), ctx (tokens), autoStart, autoLoad (load other GGUFs on request), idleUnload (minutes, 0 = never), strategy, gpuLayers, kvType, flashAttn, kvOffload, guardrail, flavor, autoUpdate… Apply on the next model load.', {
     model: { t: 'string', opt: true },
     ctx: N(512, 1048576),
@@ -142,7 +147,18 @@ export const SCHEMA: Record<string, Field> = {
   }),
   onboardingDone: { t: 'boolean', hint: 'The first-run welcome is finished (false shows it again).' },
   sound: O('This device’s microphone and speaker (by name, or "default") — voice chat, recordings and everything that plays.', { microphone: S(), speaker: S() }, { virtual: true }),
-  chub: O('Chub.ai: nsfw (show NSFW cards; the account’s own setting still applies).', { nsfw: B }, { virtual: true })
+  chub: O('Chub.ai: nsfw (show NSFW cards; the account’s own setting still applies).', { nsfw: B }, { virtual: true }),
+  voiceChat: O(
+    'Voice chat: voice = the voice it speaks with ({ key, engine kokoro | pocket | qwen3, voice, name }; unset = the default voice). Change it with set_voice_chat_voice (a preset or one of the user’s characters), not here.',
+    { voice: { t: 'any', opt: true } },
+    { via: 'set_voice_chat_voice' }
+  ),
+  chatModels: {
+    t: 'object',
+    hint: 'Token limits per text model, for chat and voice chat alike: "<connectorId>::<model>" → { contextLength (tokens to load the model with on LM Studio / Ollama / llama.cpp), maxTokens (longest reply) }, null = Auto. Change them with chat_context { action: "limits" }, not here.',
+    values: O('Context length and longest reply.', { contextLength: { t: 'number', opt: true }, maxTokens: { t: 'number', opt: true } }),
+    via: 'chat_context { action: "limits" }'
+  }
 }
 
 export const SECTIONS = Object.keys(SCHEMA)
@@ -260,6 +276,10 @@ export function validate(patch: Record<string, unknown>, prefix = '', fields: Re
     const f = fields[k]
     if (!f) {
       errors.push(prefix ? `"${path}" isn’t a setting (${prefix} has: ${Object.keys(fields).join(', ')})` : `"${k}" isn’t a settings section (sections: ${SECTIONS.join(', ')})`)
+      continue
+    }
+    if (f.via) {
+      errors.push(`"${path}" is changed with ${f.via}, not update_settings`)
       continue
     }
     if (f.t === 'object') {

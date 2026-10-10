@@ -99,8 +99,11 @@ export function ParamControl({
   values,
   onPatch,
   lastSeed,
-  auto
+  auto,
+  onRefRemoved
 }: {
+  /** A picture / sound left the request (its kind, 1-based place): the prompt's tags move along. */
+  onRefRemoved?: (kind: 'image' | 'audio', n: number) => void
   spec: ParamSpec
   value: unknown
   onChange: (v: unknown) => void
@@ -239,7 +242,14 @@ export function ParamControl({
     case 'audios':
       return (
         <Field label={spec.label} help={spec.help}>
-          <MediaList kind={spec.type === 'images' ? 'image' : 'audio'} value={(v as string[] | undefined) ?? []} onChange={onChange} max={spec.maxItems ?? 9} />
+          <MediaList
+            kind={spec.type === 'images' ? 'image' : 'audio'}
+            value={(v as string[] | undefined) ?? []}
+            onChange={onChange}
+            max={spec.maxItems ?? 9}
+            tags={spec.key === 'images' ? 'image' : spec.key === 'audios' ? 'audio' : undefined}
+            onRemoved={onRefRemoved && (spec.key === 'images' || spec.key === 'audios') ? (n) => onRefRemoved(spec.key === 'images' ? 'image' : 'audio', n) : undefined}
+          />
         </Field>
       )
     default:

@@ -3,6 +3,8 @@
 // (not delete them).
 import type { AgentDef } from '@shared/agents'
 import { DIRECTOR_INSTRUCTIONS } from '@shared/production'
+import { SYSTEM_DIRECTOR_INSTRUCTIONS } from '@shared/system-director'
+import { WORKFLOW_BUILDER_INSTRUCTIONS } from '@shared/comfy-workflows'
 import { db } from '../../store'
 
 const BUILTIN: AgentDef[] = [
@@ -46,6 +48,38 @@ const BUILTIN: AgentDef[] = [
     builtin: 'director',
     createdAt: 0,
     updatedAt: 0
+  },
+  {
+    id: 'system',
+    name: 'System Director',
+    description: 'Knows every page, button and setting in Stitch and changes anything for you — with a restore point before each change.',
+    icon: 'Compass',
+    engine: 'stitch',
+    instructions: SYSTEM_DIRECTOR_INSTRUCTIONS,
+    appTools: 'all',
+    focus: ['app', 'settings', 'system', 'library', 'jobs', 'images'],
+    approvals: 'ask',
+    builtin: 'system',
+    maxSteps: 150,
+    context: 'screen',
+    createdAt: 0,
+    updatedAt: 0
+  },
+  {
+    id: 'workflows',
+    name: 'Workflow Builder',
+    description: 'Builds, fixes and explains ComfyUI workflows on the ComfyUI page — from the nodes and models your ComfyUI really has — and saves them into Stitch.',
+    icon: 'Workflow',
+    engine: 'stitch',
+    instructions: WORKFLOW_BUILDER_INSTRUCTIONS,
+    appTools: 'all',
+    focus: ['workflows', 'app', 'system', 'images', 'settings'],
+    approvals: 'ask',
+    builtin: 'workflows',
+    maxSteps: 150,
+    context: 'screen',
+    createdAt: 0,
+    updatedAt: 0
   }
 ]
 
@@ -73,9 +107,9 @@ export function seedAgents(): void {
     }
     if (!had.builtin) continue
     // The tool groups a built-in offers local models up front are the app's (nothing in Agents edits them): keep them current.
-    const focus = JSON.stringify(had.focus ?? null) !== JSON.stringify(a.focus ?? null)
+    const focus = JSON.stringify(had.focus ?? null) !== JSON.stringify(a.focus ?? null) || had.maxSteps !== a.maxSteps || had.context !== a.context
     // Its instructions too, unless the user has changed them.
     const instructions = had.instructions !== a.instructions && (SEEDED_BEFORE[a.id] ?? []).includes(had.instructions)
-    if (focus || instructions) col.put({ ...had, focus: a.focus, ...(instructions ? { instructions: a.instructions } : {}), updatedAt: now }, true)
+    if (focus || instructions) col.put({ ...had, focus: a.focus, maxSteps: a.maxSteps, context: a.context, ...(instructions ? { instructions: a.instructions } : {}), updatedAt: now }, true)
   }
 }

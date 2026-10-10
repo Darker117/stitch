@@ -3,9 +3,10 @@
 // model), then the image editor (Qwen Image Edit) turns that picture into the reverse angle, a side view, the view
 // from above, a closer look and the place at night. They live on the card (`StoryCard.sheet`); stills of the place
 // use the view that fits the shot as the edit model's place reference and H3 Reference clips get it as a picture of
-// the place (`director.ts placeRefFor`). Job ids stay on the card until the views are in, so a run carries on when
+// the place (`media.ts placePicture`). Job ids stay on the card until the views are in, so a run carries on when
 // the story opens again (`resumeLocationSheets`).
 import { create } from 'zustand'
+import { refTag, translateRefTags, type RefSyntax } from '@shared/ref-tags'
 import type { Adventure, GenJob, GenRequest, ID, LocationSheet, LocationView, StoryCard, StoryShot } from '@shared/types'
 import { errorText } from '@/lib/api'
 import { pickEditRecipe, pickTextImageRecipe, withChoice, withEditSettings } from '@/lib/characters'
@@ -55,15 +56,18 @@ const key = (s: string): string =>
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim()
 
-/** The location card a place is: its name, one of its keys, or named in the place's description. */
+/** `b`'s words, whole, inside `a`'s (both `key`-normalized): "the inn" is in "the old inn", not in "dinner hall". */
+const hasWords = (a: string, b: string): boolean => !!b && ` ${a} `.includes(` ${b} `)
+
+/** The location card a place is: its name, one of its keys (whole words), or named in the place's description. */
 export function locationCardFor(doc: Pick<StoryDoc, 'cards'>, place: { name: string; description?: string }): StoryCard | undefined {
   const name = key(place.name)
   const desc = key(place.description ?? '')
   const cards = doc.cards.filter(isLocationCard)
   return (
     cards.find((c) => key(c.name) === name) ??
-    cards.find((c) => cardKeys(c).some((k) => k.length > 3 && (name.includes(key(k)) || key(k).includes(name)))) ??
-    cards.find((c) => key(c.name).length > 4 && desc.includes(key(c.name)))
+    cards.find((c) => name.length >= 4 && cardKeys(c).some((k) => key(k).length > 3 && (hasWords(name, key(k)) || hasWords(key(k), name)))) ??
+    cards.find((c) => key(c.name).length > 4 && hasWords(desc, key(c.name)))
   )
 }
 
@@ -159,9 +163,11 @@ async function wideRequest(ref: StoryRef, doc: StoryDoc, card: StoryCard, run: F
 function viewRequest(ref: StoryRef, doc: StoryDoc, card: StoryCard, wide: ID, view: (typeof LOCATION_VIEWS)[number]): GenRequest | undefined {
   const edit = pickEditRecipe()
   if (!edit || !view.edit) return undefined
-  const image = edit.id === 'flux2-klein' ? 'image 1' : '<image1>'
+  // Written with the canonical picture token, then in the words the editor reads (Qwen `<image1>`, Klein "image 1").
+  const image = refTag('image', 1)
   const what = card.entry.trim() ? ` This place is ${card.name}: ${card.entry.trim().slice(0, 600)}` : ''
-  const prompt = `Show the place in ${image} ${view.edit}.${what} Keep it exactly the same place — the same architecture, layout, materials, colours, era and art style as ${image}. Nobody in it: no people, no text.`
+  const syntax: RefSyntax = /klein|flux2/i.test(edit.id) ? 'flux2' : /kontext/i.test(edit.id) ? 'kontext' : 'qwen'
+  const prompt = translateRefTags(`Show the place in ${image} ${view.edit}.${what} Keep it exactly the same place — the same architecture, layout, materials, colours, era and art style as ${image}. Nobody in it: no people, no text.`, syntax, { images: 1, audios: 0, videos: 0 }).text
   const params: Record<string, unknown> = { prompt, images: [wide], aspect: aspectOf(doc) }
   if (edit.params.some((p) => p.key === 'sizeFrom')) params.sizeFrom = 'reference'
   if (edit.params.some((p) => p.key === 'negative')) params.negative = NO_PEOPLE

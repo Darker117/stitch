@@ -273,7 +273,7 @@ function toolsFor(session: McpSessionContext): Spec[] {
 // through `stitch_tools` (look them up: names, what they do, parameters) and `stitch_call` (run one by name).
 
 const DIRECT_MAX = 96
-const GROUP_ORDER: AppToolGroup[] = ['app', 'jobs', 'images', 'video', 'director', 'library', 'settings', 'voices', 'characters', 'agents', 'system', 'studio', 'music', 'stories']
+const GROUP_ORDER: AppToolGroup[] = ['app', 'jobs', 'images', 'video', 'director', 'library', 'settings', 'voices', 'characters', 'agents', 'system', 'workflows', 'studio', 'music', 'stories']
 const LOOKUP = 'stitch_tools'
 const CALL = 'stitch_call'
 

@@ -1,30 +1,53 @@
 // One generation turn (streamed) plus background upkeep: auto summarization
 // of passages that fell out of the window and the memory bank. Story scripts'
 // Context hook runs between building the context and calling the model.
-import type { Adventure, StoryAction } from '@shared/types'
-import { pickLoad, pickSamplers, reasoningOptions } from '@shared/llm-params'
+// Thinking (`thinking.ts`): the narrator's level and budget go with the request,
+// and the context keeps room for them on servers that load the model with it.
+import type { LlmRequest, LlmResult } from '@shared/ipc'
+import type { Adventure, LlmKind, LlmModelInfo, StoryAction } from '@shared/types'
+import { pickLoad, pickSamplers } from '@shared/llm-params'
 import { streamLlm, type StreamHandle } from '@/lib/api'
 import { withTextTurn } from '@/lib/flows'
 import { contextWindow, type LlmChoice } from '@/lib/llm'
 import { db } from '@/stores/db'
+import { toast } from '@/stores/toast'
 import { extractMemories, summarize } from './ai'
 import { buildContext, type ContextResult, type ScriptedInput } from './context'
 import { NoModelError, storyModel } from './llm'
 import { applyPrefill, hideLeadingBlock, prefillSupported, type ReplyPrefill } from './scripts/format'
 import { hasScriptHook, runContextScripts, scriptMemory } from './scripts/play'
 import { cleanOutput, contextLine, isAiAction, streamingDisplay } from './text'
+import { helperEffort, inputThinking, narratorThink, ThinkTimer, type ThinkPlan } from './thinking'
 import { nanoid } from 'nanoid'
 
+export interface TurnResult {
+  text: string
+  raw: string
+  reasoning?: string
+  llm: LlmChoice
+  context: ContextResult
+  /** How long the model thought (not the wait before it, nor the prose). */
+  thinkingMs?: number
+  /** Budget forcing closed the thinking at its budget. */
+  forced?: boolean
+}
+
 export interface TurnHandle {
-  done: Promise<{ text: string; raw: string; reasoning?: string; llm: LlmChoice; context: ContextResult }>
+  done: Promise<TurnResult>
   abort: () => void
 }
 
-/** Models seen emitting reasoning: they get extra output headroom (thinking eats tokens on some servers). */
-const reasoners = new Set<string>()
-const REASONING_HINT = /(think|reason|r1\b|qwq|qwen3|gpt-oss|magistral|deepseek|o[134]-|o[134]$)/i
-export function isReasoner(model: string): boolean {
-  return reasoners.has(model) || REASONING_HINT.test(model)
+/** The story model's kind and what Stitch knows of the model (llama.cpp entries say whether its template thinks). */
+function modelOf(llm: LlmChoice | undefined): { kind?: LlmKind; info?: LlmModelInfo } {
+  const conn = llm ? db.get('connectors', llm.connectorId) : undefined
+  if (!llm || conn?.category !== 'llm') return {}
+  return { kind: conn.kind, info: conn.models?.find((m) => m.id === llm.model) }
+}
+
+/** The narrator's thinking for a turn of `adv` on `llm`; `prefill` = a script starts the reply. */
+export function turnThinking(adv: Pick<Adventure, 'settings'>, llm: LlmChoice | undefined, prefill = false): ThinkPlan {
+  const { kind, info } = modelOf(llm)
+  return narratorThink(adv.settings, kind, info, { contextLength: Math.min(adv.settings.contextLength, contextWindow(llm) ?? Infinity), prefill })
 }
 
 export function contextFor(adv: Adventure, history: StoryAction[], llm?: LlmChoice): ContextResult {
@@ -40,43 +63,63 @@ export function contextFor(adv: Adventure, history: StoryAction[], llm?: LlmChoi
     settings: adv.settings,
     player: adv.player,
     modelWindow: contextWindow(choice),
-    frontMemory: mem?.frontMemory
+    frontMemory: mem?.frontMemory,
+    // Room for the narrator's thinking without a script's prefill: the most a turn may need.
+    reserve: turnThinking(adv, choice).reserve
   })
 }
 
-/** Stream a story continuation for `history`. `onText` gets display-ready text, `onReasoning` the model's hidden thinking. */
-export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: string) => void, onReasoning?: (thinking: string) => void): TurnHandle {
+/** The reply stopped at its token limit (thinking used it up). */
+function ranOut(r: LlmResult): boolean {
+  return !!r.cutOff || r.stopReason === 'length' || r.stopReason === 'max_tokens'
+}
+
+/**
+ * Stream a story continuation for `history`. `onText` gets display-ready text (and, once the model is done thinking,
+ * how long it thought), `onReasoning` the model's hidden thinking.
+ */
+export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: string, thinkingMs?: number) => void, onReasoning?: (thinking: string) => void): TurnHandle {
   const llm = storyModel(adv)
   if (!llm) {
     return { done: Promise.reject(new NoModelError()), abort: () => {} }
   }
+  // Summary / memory upkeep of this story gives way to the new turn (it runs again after it).
+  stopUpkeep(adv.id)
   const window = contextWindow(llm)
-  const conn = db.get('connectors', llm.connectorId)
-  const canThink = conn?.category === 'llm' && reasoningOptions(conn.kind, conn.models?.find((m) => m.id === llm.model)).length > 1
+  const { kind } = modelOf(llm)
   const s = adv.settings
+  // Without a script's prefill: the context was budgeted with this plan's room for thinking.
+  let plan = turnThinking(adv, llm)
+  const reserve = plan.reserve
   let sent: Pick<ScriptedInput, 'system' | 'messages' | 'tokens'>
   // A script asked for a reply that starts a set way (Inner Self's thought block): the model continues it.
   let prefill: ReplyPrefill | undefined
   const messages = () => (prefill ? [...sent.messages, { role: 'assistant' as const, content: prefill.text }] : sent.messages)
-  const request = (extra: number) => ({
+  const request = (effort = plan.effort): LlmRequest => ({
     connectorId: llm.connectorId,
     model: llm.model,
     system: sent.system,
     messages: messages(),
-    maxTokens: s.responseLength + extra,
+    // The passage's own length: main adds the thinking's room on top and cuts the text there.
+    maxTokens: s.responseLength,
+    replyTokens: s.responseLength,
     temperature: s.temperature,
     topP: s.topP,
     // 0 = off: sent as 0 so local servers really switch it off instead of using their default.
     topK: Math.max(0, Math.round(s.topK)),
-    // Extra samplers, thinking and LM Studio load options — each backend sends what its server accepts.
+    // Extra samplers and LM Studio load options — each backend sends what its server accepts.
     ...pickSamplers(s.samplers),
-    // Only to models that can switch thinking (a stored "Off" must not reach one that can't).
-    reasoning: canThink ? s.reasoning : undefined,
+    // How much it thinks: main runs the nearest level the model has (none, when it doesn't think).
+    effort,
+    thinkingBudget: effort === plan.effort ? plan.budget : undefined,
     load: pickLoad(s.load),
-    contextLength: Math.min(s.contextLength, window ?? Infinity)
+    contextLength: Math.min(s.contextLength, window ?? Infinity),
+    // The story's own context length: main never grows it.
+    contextAuto: false
   })
+  const timer = new ThinkTimer()
   const onReason = (t: string): void => {
-    if (t) reasoners.add(llm.model)
+    timer.reasoning(t)
     onReasoning?.(t)
   }
   let handle: StreamHandle | undefined
@@ -94,11 +137,14 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
     const scripted = await runContextScripts(adv.id, history, ctx)
     if (scripted) sent = scripted
     if (aborted) throw new Error('Stopped')
-    if (scripted?.prefill && conn?.category === 'llm') {
-      // Prefilling skips a thinking model's reasoning, so only when the model won't think first.
-      const def = conn.models?.find((m) => m.id === llm.model)?.reasoning?.default
-      const thinking = canThink && s.reasoning ? s.reasoning !== 'off' : def ? def !== 'off' : isReasoner(llm.model)
-      if (prefillSupported(conn.kind, thinking)) prefill = scripted.prefill
+    if (scripted?.prefill && prefillSupported(kind, false)) {
+      // Prefilling skips a model's thinking: the turn runs at Off where it can stop thinking (unless the story lets
+      // thinking win); a model that always thinks keeps thinking and the format is left to it.
+      const withPrefill = turnThinking(adv, llm, true)
+      if (withPrefill.prefill) {
+        plan = withPrefill
+        prefill = scripted.prefill
+      }
     }
     // While output scripts run, a leading script block (e.g. Inner Self's thought) stays hidden: the Output hook removes it.
     const hideBlock = !!scripted && hasScriptHook(adv, 'output')
@@ -106,21 +152,27 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
       const t = streamingDisplay(prefill ? prefill.text + full : full)
       return hideBlock ? hideLeadingBlock(t) : t
     }
-    handle = streamLlm(request(!(canThink && s.reasoning === 'off') && isReasoner(llm.model) ? 1536 : 0), (full) => onText(display(full)), onReason)
+    const onOut = (full: string, delta: string): void => {
+      // An empty delta is a reset: text so far was re-filed as thinking.
+      timer.text(full, delta === '')
+      onText(display(full), timer.thinking ? undefined : timer.ms())
+    }
+    handle = streamLlm(request(), onOut, onReason)
     // Record exactly what was sent, for Inspect Input.
     void db.patch('adventures', adv.id, {
-      lastInput: { system: sent.system, messages: messages(), tokens: sent.tokens, droppedCards: ctx.droppedCards }
+      lastInput: { system: sent.system, messages: messages(), tokens: sent.tokens, droppedCards: ctx.droppedCards, thinking: inputThinking(plan, reserve) }
     })
     let r = await handle.done
-    // Thinking used up the whole budget: try once more with room for the reply.
-    if (!cleanOutput(r.text).trim() && r.reasoning && !aborted) {
-      handle = streamLlm(request(2048), (full) => onText(display(full)), onReason)
+    // Thinking used up the reply: once more without it (already Off: with more room, for servers that think anyway).
+    if (!cleanOutput(r.text).trim() && (r.reasoning || ranOut(r)) && !aborted) {
+      handle = streamLlm(plan.effort === 'off' ? { ...request(), maxTokens: s.responseLength + 2048 } : request('off'), onOut, onReason)
       r = await handle.done
     }
+    timer.finish()
     const raw = applyPrefill(prefill, r.text)
     const text = cleanOutput(raw, { raw: s.rawOutput })
-    if (!text) throw new Error('The model returned an empty reply. Try Retry, or raise the response length.')
-    return { text, raw, reasoning: r.reasoning, llm, context: ctx }
+    if (!text) throw new Error('The model returned an empty reply. Try Retry, raise the response length, or lower the thinking.')
+    return { text, raw, reasoning: r.reasoning, llm, context: ctx, thinkingMs: r.reasoning ? timer.ms() : undefined, forced: r.forced }
   }, stopper.signal)
   return {
     done,
@@ -135,6 +187,45 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
 // ─── Background upkeep ───────────────────────────────────────────────────────
 
 const busy = new Set<string>()
+/** Each story's upkeep in progress: a new turn, or leaving the story, stops it. */
+const running = new Map<string, AbortController>()
+
+/** Stop the story's summary / memory upkeep in progress (a turn starts, or the story was left). */
+export function stopUpkeep(advId: string): void {
+  running.get(advId)?.abort()
+}
+
+/**
+ * Summaries / memories the model came back empty for (this session): after two misses in a row they're skipped
+ * until `RETRY_AFTER` more passages are in, and the user hears about it once. `memChecked` = the last action a
+ * memory pass read when it found nothing new.
+ */
+interface Miss {
+  count: number
+  until: number
+}
+const misses = new Map<string, { summary?: Miss; memories?: Miss; told?: boolean; memChecked?: number }>()
+const RETRY_AFTER = 6
+
+const skipped = (m: Miss | undefined, passages: number): boolean => !!m && m.count >= 2 && passages < m.until
+
+function missed(advId: string, part: 'summary' | 'memories', passages: number): void {
+  const memo = misses.get(advId) ?? {}
+  const m = memo[part] ?? { count: 0, until: 0 }
+  m.count++
+  if (m.count >= 2) m.until = passages + RETRY_AFTER
+  memo[part] = m
+  misses.set(advId, memo)
+  if (m.count === 2 && !memo.told) {
+    memo.told = true
+    toast.info(part === 'summary' ? 'Couldn’t update the story summary' : 'Couldn’t update the story’s memories', 'The story model returned nothing — try a lower thinking level for helpers.')
+  }
+}
+
+function settled(advId: string, part: 'summary' | 'memories'): void {
+  const memo = misses.get(advId)
+  if (memo) delete memo[part]
+}
 
 function passages(actions: StoryAction[]): string {
   return actions
@@ -147,42 +238,70 @@ function passages(actions: StoryAction[]): string {
 export async function upkeep(advId: string, ctx: ContextResult): Promise<void> {
   if (busy.has(advId)) return
   busy.add(advId)
+  const stop = new AbortController()
+  running.set(advId, stop)
+  const signal = stop.signal
   try {
     let adv = db.get('adventures', advId)
     if (!adv) return
     const llm = storyModel(adv)
     if (!llm) return
+    const run = { effort: helperEffort(adv.settings, 'upkeep'), signal }
+    const count = adv.actions.filter(isAiAction).length
 
     // Auto summarization: fold everything before the context window into the summary.
     const upTo = adv.summaryUpTo ?? 0
-    if (adv.settings.autoSummarize && ctx.firstIncluded > upTo) {
+    if (adv.settings.autoSummarize && ctx.firstIncluded > upTo && !skipped(misses.get(advId)?.summary, count)) {
       const text = passages(adv.actions.slice(upTo, ctx.firstIncluded))
       if (text.length > 200) {
-        const summary = await withTextTurn(llm, () => summarize(adv!.plot.storySummary, text, llm))
-        if (summary) {
-          adv =
-            (await db.update('adventures', advId, (cur) => ({
-              ...cur,
-              plot: { ...cur.plot, storySummary: summary, enabled: { ...cur.plot.enabled, storySummary: true } },
-              summaryUpTo: ctx.firstIncluded
-            }))) ?? adv
+        try {
+          const summary = await withTextTurn(llm, () => summarize(adv!.plot.storySummary, text, llm, run), signal)
+          if (summary) {
+            settled(advId, 'summary')
+            adv =
+              (await db.update('adventures', advId, (cur) => ({
+                ...cur,
+                plot: { ...cur.plot, storySummary: summary, enabled: { ...cur.plot.enabled, storySummary: true } },
+                summaryUpTo: ctx.firstIncluded
+              }))) ?? adv
+          } else missed(advId, 'summary', count)
+        } catch (err) {
+          if (signal.aborted) return
+          console.warn('[stories] summary failed', err)
+          missed(advId, 'summary', count)
         }
       }
     }
+    if (signal.aborted) return
 
-    // Memory bank: every ~8 actions, remember a few durable facts.
-    if (adv.settings.memoryBank) {
-      const last = adv.memories.reduce((m, x) => Math.max(m, x.upTo), -1)
+    // Memory bank: every ~8 actions, remember a few durable facts (also when the summary didn't work out).
+    if (adv.settings.memoryBank && !skipped(misses.get(advId)?.memories, count)) {
+      const last = Math.max(
+        adv.memories.reduce((m, x) => Math.max(m, x.upTo), -1),
+        misses.get(advId)?.memChecked ?? -1
+      )
       const end = adv.actions.length - 1
       if (end - last >= 8) {
         const memories = adv.memories.map((m) => m.text)
-        const facts = await withTextTurn(llm, () => extractMemories(passages(adv!.actions.slice(last + 1)), memories, llm))
-        if (facts.length) {
-          const now = Date.now()
-          await db.update('adventures', advId, (cur) => ({
-            ...cur,
-            memories: [...cur.memories, ...facts.map((text) => ({ id: nanoid(8), text, upTo: end, createdAt: now }))]
-          }))
+        try {
+          const facts = await withTextTurn(llm, () => extractMemories(passages(adv!.actions.slice(last + 1)), memories, llm, run), signal)
+          if (!facts) missed(advId, 'memories', count)
+          else {
+            settled(advId, 'memories')
+            // Nothing new is an answer too: these passages are done.
+            misses.set(advId, { ...misses.get(advId), memChecked: end })
+            if (facts.length) {
+              const now = Date.now()
+              await db.update('adventures', advId, (cur) => ({
+                ...cur,
+                memories: [...cur.memories, ...facts.map((text) => ({ id: nanoid(8), text, upTo: end, createdAt: now }))]
+              }))
+            }
+          }
+        } catch (err) {
+          if (signal.aborted) return
+          console.warn('[stories] memories failed', err)
+          missed(advId, 'memories', count)
         }
       }
     }
@@ -190,5 +309,6 @@ export async function upkeep(advId: string, ctx: ContextResult): Promise<void> {
     console.warn('[stories] upkeep failed', err)
   } finally {
     busy.delete(advId)
+    if (running.get(advId) === stop) running.delete(advId)
   }
 }

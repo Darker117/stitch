@@ -1,9 +1,9 @@
 // OpenAI Chat Completions — also used for OpenRouter, LM Studio, Gemini's
 // OpenAI endpoint and any other OpenAI-compatible server.
 import type { LlmMessage, LlmRateLimits, LlmRequest, LlmResult, LlmToolCall, LlmUsage } from '@shared/ipc'
-import { SAMPLER_KEYS, supportsParam, type LlmParamKey, type LlmReasoning, type ThinkingEffort } from '@shared/llm-params'
+import { clampBudget, EFFORT_HEADROOM, isOpenAiReasoning, openAiEffort, SAMPLER_KEYS, supportsParam, type LlmParamKey, type LlmReasoning, type ThinkingEffort } from '@shared/llm-params'
 import type { LlmConnector, LlmKind, LlmModelInfo } from '@shared/types'
-import { baseUrl, ensureOk, imageData, isParamError, sseEvents } from './common'
+import { baseUrl, capFromError, ensureOk, HttpError, imageData, isParamError, learnCap, roomFromError, sseEvents } from './common'
 import { listLmStudioModels } from './lmstudio'
 
 function headers(c: LlmConnector, key?: string): Record<string, string> {
@@ -107,18 +107,20 @@ export function reasoningFields(kind: LlmKind, r: LlmReasoning): Record<string, 
 /**
  * Thinking effort in each server's dialect (`@shared/llm-params` effortSupport decided the level is one the model has).
  * On / off models on local servers get enable_thinking (Qwen3-style templates) — their levels are budget-forced.
+ * `budget` = an exact thinking budget (OpenRouter takes it as reasoning.max_tokens).
  */
-export function effortFields(kind: LlmKind, model: string, e: ThinkingEffort): Record<string, unknown> {
+export function effortFields(kind: LlmKind, model: string, e: ThinkingEffort, budget?: number): Record<string, unknown> {
   const oss = /gpt-oss/i.test(model)
   switch (kind) {
-    // o-series: low / medium / high; GPT-5: minimal for "off".
+    // o-series: low / medium / high; GPT-5: minimal for "off", GPT-5.1+: none; xhigh for Max where the model has it.
     case 'openai':
-      return { reasoning_effort: e === 'off' ? 'minimal' : e === 'max' ? 'high' : e }
+      return { reasoning_effort: openAiEffort(model, e) }
     // Gemini's OpenAI endpoint: none (Flash models) / low / medium / high.
     case 'gemini':
       return { reasoning_effort: e === 'off' ? 'none' : e === 'max' ? 'high' : e }
-    // OpenRouter: an effort, or a token budget for Max (it converts it per provider).
+    // OpenRouter: an effort, or a token budget (an exact one, or 32k for Max — it converts it per provider).
     case 'openrouter':
+      if (e !== 'off' && budget) return { reasoning: { max_tokens: clampBudget(budget) } }
       return { reasoning: e === 'off' ? { effort: 'none' } : e === 'max' ? { max_tokens: 32000 } : { effort: e } }
     // LM Studio 0.4.8+: none | minimal | low | medium | high | xhigh (on / off models: none = off, the rest = on).
     case 'lmstudio':
@@ -162,14 +164,23 @@ export async function streamOpenAi(
   signal: AbortSignal,
   onReasoning?: (t: string) => void
 ): Promise<LlmResult> {
-  const build = (minimal: boolean): Record<string, unknown> => {
+  const official = c.kind === 'openai'
+  // OpenAI's reasoning models refuse temperature / top_p / penalties: they're never sent there.
+  const samplers = official && isOpenAiReasoning(req.model) ? {} : samplerFields(c.kind, req)
+  // `full` = everything; `lean` = without the samplers (a 400 about one of them keeps the effort); `minimal` = the
+  // messages, tools and cap only. `cap` = a max tokens a 400 said fits; `renamed` = the 400 wanted max_completion_tokens.
+  let cap = req.maxTokens
+  let renamed = official
+  const build = (level: 'full' | 'lean' | 'minimal'): Record<string, unknown> => {
+    const minimal = level === 'minimal'
     const body: Record<string, unknown> = { model: req.model, messages: toOpenAiMessages(req), stream: true }
-    const official = c.kind === 'openai'
-    if (req.maxTokens) body[official || minimal ? 'max_completion_tokens' : 'max_tokens'] = req.maxTokens
+    // Thinking still happens on a model whose effort fields were dropped: give it a little room for that.
+    const room = minimal && req.effort && req.effort !== 'off' && cap === req.maxTokens ? EFFORT_HEADROOM.low : 0
+    if (cap) body[renamed ? 'max_completion_tokens' : 'max_tokens'] = cap + room
     if (!minimal) {
-      Object.assign(body, samplerFields(c.kind, req))
+      if (level === 'full') Object.assign(body, samplers)
       if (req.stop?.length) body.stop = req.stop.slice(0, 4)
-      if (req.effort) Object.assign(body, effortFields(c.kind, req.model, req.effort))
+      if (req.effort) Object.assign(body, effortFields(c.kind, req.model, req.effort, req.thinkingBudget))
       else if (req.reasoning) Object.assign(body, reasoningFields(c.kind, req.reasoning))
       if (USAGE_IN_STREAM.has(c.kind)) body.stream_options = { include_usage: true }
     }
@@ -184,23 +195,40 @@ export async function streamOpenAi(
     return body
   }
 
-  const send = async (minimal: boolean): Promise<Response> => {
+  const send = async (level: 'full' | 'lean' | 'minimal'): Promise<Response> => {
     const res = await fetch(`${baseUrl(c)}/chat/completions`, {
       method: 'POST',
       headers: headers(c, key),
-      body: JSON.stringify(build(minimal)),
+      body: JSON.stringify(build(level)),
       signal
     })
     await ensureOk(res, `${c.name} request`)
     return res
   }
 
+  // A 400 naming the output cap (or a context overflow): once more with a cap that fits. One about a sampler: without
+  // the samplers; about the effort fields or anything else: the minimal request.
   let res: Response
-  try {
-    res = await send(false)
-  } catch (err) {
-    if (!isParamError(err)) throw err
-    res = await send(true)
+  let level: 'full' | 'lean' | 'minimal' = 'full'
+  let capped = false
+  for (;;) {
+    try {
+      res = await send(level)
+      break
+    } catch (err) {
+      if (!(err instanceof HttpError) || err.status !== 400) throw err
+      const msg = err.message
+      const fits = capped ? undefined : (capFromError(msg) ?? roomFromError(msg))
+      if (fits && cap && fits < cap) {
+        if (capFromError(msg)) learnCap(c.id, req.model, fits)
+        cap = fits
+        capped = true
+        continue
+      }
+      if (!isParamError(err) || level === 'minimal') throw err
+      if (/max_tokens[\s\S]*?(not supported|unsupported|max_completion_tokens)/i.test(msg)) renamed = true
+      level = level === 'full' && Object.keys(samplers).length && !/reasoning|effort|thinking|chat_template_kwargs/i.test(msg) ? 'lean' : 'minimal'
+    }
   }
 
   let text = ''
@@ -252,22 +280,28 @@ export async function streamOpenAi(
     if (choice.finish_reason) stopReason = choice.finish_reason
   }
 
+  // Cut off at the token limit: a call whose arguments don't parse was still being written.
+  const cut = stopReason === 'length'
   const toolCalls: LlmToolCall[] = [...calls.values()].map((t, i) => {
     let args: Record<string, unknown> = {}
+    let broken = false
     try {
       args = t.args ? JSON.parse(t.args) : {}
     } catch {
       args = { _raw: t.args }
+      broken = true
     }
-    return { id: t.id || `call_${i}`, name: t.name, args }
+    return { id: t.id || `call_${i}`, name: t.name, args, ...(cut && broken ? { partial: true as const } : {}) }
   })
-  return { text, toolCalls: toolCalls.length ? toolCalls : undefined, stopReason, usage, rateLimits }
+  return { text, toolCalls: toolCalls.length ? toolCalls : undefined, stopReason, usage, rateLimits, ...(cut ? { cutOff: 'length' as const } : {}) }
 }
 
-/** OpenRouter lists the parameters and inputs each model takes. */
-function openRouterCaps(m: { supported_parameters?: string[]; architecture?: { input_modalities?: string[] } }): Partial<LlmModelInfo> {
+/** OpenRouter lists the parameters, inputs and output cap of each model. */
+function openRouterCaps(m: { supported_parameters?: string[]; architecture?: { input_modalities?: string[] }; top_provider?: { max_completion_tokens?: number | null } }): Partial<LlmModelInfo> {
   const sp = m.supported_parameters
-  if (!sp?.length) return {}
+  const out = m.top_provider?.max_completion_tokens
+  const maxOutput = typeof out === 'number' && out > 0 ? { maxOutput: out } : {}
+  if (!sp?.length) return maxOutput
   const names: Record<string, LlmParamKey> = {
     temperature: 'temperature',
     top_p: 'topP',
@@ -283,7 +317,8 @@ function openRouterCaps(m: { supported_parameters?: string[]; architecture?: { i
     samplers: sp.map((p) => names[p]).filter((k): k is LlmParamKey => !!k),
     reasoning: sp.includes('reasoning') ? { options: ['off', 'on'] } : undefined,
     toolUse: sp.includes('tools'),
-    vision: m.architecture?.input_modalities?.includes('image')
+    vision: m.architecture?.input_modalities?.includes('image'),
+    ...maxOutput
   }
 }
 
@@ -308,7 +343,15 @@ export async function listOpenAiModels(c: LlmConnector, key?: string): Promise<L
   const res = await fetch(`${baseUrl(c)}/models`, { headers: headers(c, key) })
   await ensureOk(res, `${c.name} model list`)
   const j = (await res.json()) as {
-    data?: { id: string; name?: string; context_length?: number; description?: string; supported_parameters?: string[]; architecture?: { input_modalities?: string[] } }[]
+    data?: {
+      id: string
+      name?: string
+      context_length?: number
+      description?: string
+      supported_parameters?: string[]
+      architecture?: { input_modalities?: string[] }
+      top_provider?: { max_completion_tokens?: number | null }
+    }[]
   }
   let models: LlmModelInfo[] = (j.data ?? []).map((m) => ({
     id: c.kind === 'gemini' ? m.id.replace(/^models\//, '') : m.id,

@@ -20,6 +20,9 @@ await build({
   logLevel: 'error'
 })
 const { planFlow } = await import(pathToFileURL(out).href)
+const stylesOut = join(dir, 'styles.mjs')
+await build({ entryPoints: [join(root, 'src/shared/image-styles.ts')], bundle: true, format: 'esm', platform: 'node', outfile: stylesOut, logLevel: 'error' })
+const { RECIPE_BASES: B } = await import(pathToFileURL(stylesOut).href)
 rmSync(dir, { recursive: true, force: true })
 
 const GB = 2 ** 30
@@ -27,13 +30,13 @@ const DEFAULTS = { text: 'auto', images: 'auto', voice: 'auto', makeRoom: true, 
 
 const recipe = (id, name, family, need, extra = {}) => ({ id, name, kind: 'image', mode: 'text', family, available: true, need: need * GB, estSeconds: 15, refs: false, ...extra })
 const RECIPES = [
-  recipe('krea2-t2i', 'Krea 2 Turbo', 'Krea 2', 12, { baseModelMatch: 'krea' }),
-  recipe('qwen21-t2i', 'Qwen Image 2.1', 'Qwen Image', 18, { baseModelMatch: 'qwen' }),
-  recipe('flux2-klein', 'Flux 2 Klein', 'Flux 2', 9, { mode: 'reference', refs: true, baseModelMatch: 'flux\\.2|klein' }),
-  recipe('qwen21-edit', 'Qwen Image 2.1 Edit', 'Qwen Image', 18, { mode: 'reference', refs: true, baseModelMatch: 'qwen' }),
-  recipe('anima-t2i', 'Anima', 'Anima', 6, { baseModelMatch: 'anima' }),
+  recipe('krea2-t2i', 'Krea 2 Turbo', 'Krea 2', 12, { baseModelMatch: B['krea2-t2i'] }),
+  recipe('qwen21-t2i', 'Qwen Image 2.1', 'Qwen Image', 18, { baseModelMatch: B['qwen21-t2i'] }),
+  recipe('flux2-klein', 'Flux 2 Klein', 'Flux 2', 9, { mode: 'reference', refs: true, baseModelMatch: B['flux2-klein'] }),
+  recipe('qwen21-edit', 'Qwen Image 2.1 Edit', 'Qwen Image', 18, { mode: 'reference', refs: true, baseModelMatch: B['qwen21-edit'] }),
+  recipe('anima-t2i', 'Anima', 'Anima', 6, { baseModelMatch: B['anima-t2i'] }),
   recipe('sdxl-checkpoint', 'SDXL checkpoint', 'SDXL', 8, {
-    baseModelMatch: 'sdxl|pony|illustrious|noob',
+    baseModelMatch: B['sdxl-checkpoint'],
     autoModel: 'waiIllustrious_v14.safetensors',
     choices: [
       { name: 'waiIllustrious_v14.safetensors', bytes: 6.9 * GB, base: 'Illustrious', need: 8.5 * GB },

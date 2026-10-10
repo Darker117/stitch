@@ -1,6 +1,7 @@
 // Typed IPC contract between the renderer and the main process.
 // `IpcInvoke` maps channel → [args tuple, result]; `IpcEvents` maps event → payload.
 
+import type * as WF from './comfy-workflows'
 import type {
   AppSettings,
   Asset,
@@ -41,6 +42,8 @@ export interface LlmToolCall {
   id: string
   name: string
   args: Record<string, unknown>
+  /** The reply hit its token limit while this call's arguments were written: they're cut off — never run it. */
+  partial?: true
 }
 
 export interface LlmMessage {
@@ -105,6 +108,15 @@ export interface LlmRequest extends LlmSamplers {
   reasoning?: LlmReasoning
   /** How much to think (`@shared/llm-params` ThinkingEffort): mapped per backend, or budget-forced for on/off models. */
   effort?: import('./llm-params').ThinkingEffort
+  /**
+   * Thinking tokens instead of the level's own budget (`THINK_BUDGET` range): where thinking stops on budget-forced
+   * models, Anthropic `budget_tokens`, OpenRouter `reasoning.max_tokens`. Unset = the level's.
+   */
+  thinkingBudget?: number
+  /** Most tokens of reply text, thinking not counted (stories): the stream is cut there with stopReason 'length'. Unset = `maxTokens` only. */
+  replyTokens?: number
+  /** `contextLength` was chosen automatically: main may grow it by the thinking room it adds, up to the model's window. */
+  contextAuto?: boolean
   /** How LM Studio loads the model (unset = its defaults); Ollama takes the batch size. */
   load?: LlmLoadOptions
   /** Ask the model for a JSON object back. */
@@ -133,6 +145,11 @@ export interface LlmResult {
   rateLimits?: LlmRateLimits
   /** Budget forcing closed the thinking at the effort level's budget and the reply carried on without it. */
   forced?: boolean
+  /**
+   * The reply stopped before it was done: 'length' = at its token limit (raise the limit or lower the effort),
+   * 'context' = the context window was full (compact, don't retry bigger).
+   */
+  cutOff?: 'length' | 'context'
 }
 
 // ─── ComfyUI ─────────────────────────────────────────────────────────────────
@@ -921,6 +938,46 @@ export interface IpcInvoke {
   // editor
   // model library & civitai
   'models:local': [[refresh?: boolean], LocalModel[]]
+  /** ComfyUI extensions (custom nodes) in the ComfyUI Stitch runs — read-only (`comfy/extensions.ts`). */
+  'comfy:extensions': [[], { comfyDir?: string; items: import('./comfy-extensions').InstalledExtension[]; classesKnown: boolean }]
+  /** Which extension provides each node class: installed, core, or a Comfy Registry pack. */
+  'comfy:findExtensions': [[classes: string[]], import('./comfy-extensions').ExtensionMatch[]]
+  /** Comfy Registry packs by words; a pack in full (every node class it adds, dependencies). */
+  'comfy:searchExtensions': [[query: string, limit?: number], import('./comfy-extensions').ExtensionPack[]]
+  'comfy:extensionInfo': [[id: string], import('./comfy-extensions').ExtensionPackInfo]
+  /** Install a pack with ComfyUI Manager (this PC's ComfyUI), then restart Stitch's ComfyUIs: goes on in the background. */
+  'comfy:installExtension': [[id: string, connectorId?: ID], import('./comfy-extensions').ExtensionInstall]
+  'comfy:extensionInstalls': [[], import('./comfy-extensions').ExtensionInstall[]]
+  /** A running ComfyUI's node catalogue for agents: named classes in full, or a search (`comfy/canvas.ts`). */
+  'comfy:nodes': [[q: { connectorId?: ID; search?: string; category?: string; input?: string; output?: string; classes?: string[]; limit?: number; refresh?: boolean }], { connectorId: ID; total: number; nodes: WF.CompactNode[]; missing?: string[] }]
+  /** A workflow (API format) checked against a running ComfyUI (`checked: false` when none is up), with what it makes and drives. */
+  'comfy:validateWorkflow': [[graph: WF.ApiGraph, connectorId?: ID], { checked: boolean; connectorId?: ID; issues: WF.WorkflowIssue[]; missingClasses: string[]; analysis?: WF.WorkflowAnalysis }]
+  /** Save a workflow into Stitch (collection `comfyWorkflows`; it becomes the recipe `workflow:<id>`). */
+  'comfy:saveWorkflow': [[input: { id?: ID; name: string; description?: string; graph: WF.ApiGraph; ui?: unknown; connectorId?: ID }], { doc: WF.ComfyWorkflowDoc; issues: WF.WorkflowIssue[] }]
+  /** The ComfyUI page's canvas (PC only): read it, load a workflow, edit it in place, run it, the run's state. */
+  'comfy:canvasRead': [[connectorId: ID], WF.CanvasRead]
+  'comfy:canvasLoad': [[connectorId: ID, input: { graph?: WF.ApiGraph; ui?: unknown; name?: string }], { loaded: boolean }]
+  'comfy:canvasEdit': [[connectorId: ID, ops: WF.CanvasOp[]], { results: unknown[] }]
+  'comfy:canvasRun': [[connectorId: ID], { promptId: string; number?: number }]
+  'comfy:canvasRun:status': [[connectorId: ID, promptId: string], { status: 'queued' | 'done' | 'error' | 'unknown'; assetIds: ID[] }]
+  /** The page shows this ComfyUI's canvas (null = closed): main learns its runs to bring their files into the library. */
+  'comfy:canvasOpen': [[connectorId: ID | null], void]
+  /** Restore points (`@shared/backups`, `services/backups.ts`). */
+  'backup:list': [[], import('./backups').RestorePoint[]]
+  'backup:create': [[o?: { label?: string }], import('./backups').RestorePoint]
+  /** Before an agent's first change in a turn: one point per turn (`created` false = nothing changed since the last one). */
+  'backup:auto': [[r: { chatId?: ID; turn: string; tool: string; reason?: string }], { id: string; created: boolean }]
+  /** An agent's turn ended: the point after it (so it can be undone on its own). */
+  'backup:turnEnd': [[r: { chatId: ID; turn: string }], void]
+  'backup:diff': [[id: string], import('./backups').RestoreDiff]
+  'backup:restore': [[id: string, o?: import('./backups').RestoreOptions], import('./backups').RestoreResult]
+  /** What an agent's turn changed (`turn` unset / 'last' = the chat's latest), or null. */
+  'backup:turnChanges': [[chatId: ID, turn?: string], import('./backups').TurnChanges | null]
+  'backup:undoTurn': [[chatId: ID, turn?: string, o?: { force?: boolean }], import('./backups').RestoreResult]
+  'backup:delete': [[id: string], void]
+  'backup:pin': [[id: string, pinned: boolean], void]
+  'backup:usage': [[], { bytes: number; points: number }]
+  'backup:openFolder': [[], void]
   /** Hash a local file and fetch its Civitai info; writes a Stability Matrix-style sidecar. */
   'models:identify': [[path: string], ModelMeta | null]
   'models:delete': [[path: string], void]
@@ -930,6 +987,10 @@ export interface IpcInvoke {
   'civitai:model': [[id: number], CivitaiModel]
   'civitai:baseModels': [[], string[]]
   'civitai:download': [[req: { modelId: number; versionId: number; fileId?: number; folder?: string }], DownloadState]
+  /** A style preset's files: what's installed, missing, downloading (`@shared/image-styles`; a saved style is passed whole). */
+  'styles:status': [[id: string, preset?: import('./image-styles').ImageStylePreset, optional?: string[]], import('./image-styles').StyleStatus]
+  /** Download a style's missing files (its catalog base and Civitai files, one `style:<id>` group); `optional` = extra files switched on. */
+  'styles:install': [[id: string, opts?: { preset?: import('./image-styles').ImageStylePreset; optional?: string[]; only?: string[] }], DownloadState[]]
   'civitai:cancelDownload': [[id: string], void]
   'civitai:downloads': [[], DownloadState[]]
   // curated model catalog (Hugging Face), installs and the model manager.
@@ -1162,6 +1223,10 @@ export interface IpcEvents {
   /** A model started/finished loading on its server (LM Studio), or failed to. */
   'llm:loadState': LlmLoadState
   'comfy:status': ComfyStatus[]
+  /** A run made on the ComfyUI page finished: its files are in the library now. */
+  'comfy:canvasAdopted': { connectorId: ID; promptId: string; assetIds: ID[] }
+  /** An extension install moved on (queued → installing → restarting → done / failed). */
+  'comfy:extensionInstall': import('./comfy-extensions').ExtensionInstall
   'gen:job': GenJob
   'voice:engine': VoiceEngineStatus
   'voice:chat': import('./voice-chat').VoiceChatStatus
@@ -1176,6 +1241,7 @@ export interface IpcEvents {
   'download:progress': DownloadState
   /** Local model files or their metadata changed (download finished, identified, deleted). */
   'models:changed': null
+  'backup:changed': import('./backups').RestorePoint[]
   'update:state': UpdateState
   'remote:changed': RemoteStatus
   /** A phone just paired (Settings → Phone celebrates, then closes the QR). */

@@ -1,4 +1,5 @@
 // AI helpers: story cards, cover/scene prompts, summaries and memories.
+import type { ThinkingEffort } from '@shared/llm-params'
 import type { PlotComponents, StoryCard, StoryCardGenerator, StoryCardType } from '@shared/types'
 import type { LlmChoice } from '@/lib/llm'
 import { cardTypeLabel, CARD_TYPES } from './defaults'
@@ -78,15 +79,16 @@ export async function generateCard(opts: {
   return { name, entry: (res.entry ?? '').toString().trim().slice(0, 1000), triggers, notes: res.notes?.toString().trim() }
 }
 
-/** Short visual prompt for a cover image, written from the title, description and opening. */
-export async function coverPrompt(info: StoryInfo, llm?: LlmChoice, steer?: string): Promise<string> {
+/** Short visual prompt for a cover image, written from the title, description and opening. `effort`: how much it thinks first (Off). */
+export async function coverPrompt(info: StoryInfo, llm?: LlmChoice, steer?: string, effort?: ThinkingEffort): Promise<string> {
   const text = await complete({
     system:
       'You write prompts for an image model. Reply with ONE vivid prompt only (40–80 words): the key subject, setting, composition, lighting, colour palette, mood and art style. Pick the single most iconic, intriguing image for the story — like a book cover or a game key art. Describe only what is visible: no quoted words, names of ships or places written out, numbers, coordinates, signs, captions, titles or lettering (image models paint those as text). No preamble.',
     prompt: `Design the cover illustration for this interactive story.${steer?.trim() ? `\nArt direction from the author: ${clip(steer, 300)}` : ''}\n\n${storyBrief({ ...info, cards: info.cards.slice(0, 12) })}`,
     temperature: 0.9,
     maxTokens: 260,
-    llm
+    llm,
+    effort
   })
   // Quoted phrases and markdown emphasis make image models letter them onto the picture.
   const prompt = text
@@ -101,7 +103,7 @@ export async function coverPrompt(info: StoryInfo, llm?: LlmChoice, steer?: stri
 }
 
 /** "See": a concise visual prompt for the current moment. */
-export async function scenePrompt(opts: { recent: string; focus?: string; cards: StoryCard[]; names: string[]; llm?: LlmChoice }): Promise<string> {
+export async function scenePrompt(opts: { recent: string; focus?: string; cards: StoryCard[]; names: string[]; llm?: LlmChoice; effort?: ThinkingEffort }): Promise<string> {
   const refs = opts.cards
     .filter((c) => c.type !== 'character' || !opts.names.includes(c.name))
     .slice(0, 5)
@@ -113,7 +115,8 @@ export async function scenePrompt(opts: { recent: string; focus?: string; cards:
     prompt: `${refs ? `Reference:\n${refs}\n\n` : ''}Story (most recent last):\n${clip(opts.recent, 2400)}\n\n${opts.focus ? `The player wants to see: ${opts.focus}\n` : ''}${opts.names.length ? `Characters present: ${opts.names.join(', ')}\n` : ''}Write the image prompt.`,
     temperature: 0.7,
     maxTokens: 220,
-    llm: opts.llm
+    llm: opts.llm,
+    effort: opts.effort
   })
   return text.replace(/^["']|["']$/g, '').trim()
 }
@@ -139,27 +142,40 @@ function capSentences(text: string, max: number): string {
   return (end > max * 0.5 ? cut.slice(0, end + 1) : cut).trim()
 }
 
+/** How a background helper call runs: how much the model thinks first, and what stops it. */
+export interface HelperRun {
+  effort?: ThinkingEffort
+  signal?: AbortSignal
+}
+
 /** Fold passages that fell out of the context window into the running summary. */
-export async function summarize(existing: string, passages: string, llm?: LlmChoice): Promise<string> {
+export async function summarize(existing: string, passages: string, llm?: LlmChoice, run: HelperRun = {}): Promise<string> {
   const text = await complete({
     system:
       'You condense interactive fiction into a running summary. Only summarize what is written — never continue the story, never add dialogue, never invent events. Past tense, third person (call the protagonist "the player" or by name). Plain prose, no headings or lists.',
     prompt: `${existing ? `Summary so far:\n${existing}\n\n` : ''}New passages to fold in:\n"""\n${clip(passages, 6000)}\n"""\n\nWrite the updated summary of everything above in at most 8 sentences. Keep characters, relationships, locations, items, goals and unresolved threads${existing.length > 1600 ? '; compress older events harder' : ''}. Output only the summary.`,
     temperature: 0.2,
     maxTokens: 420,
-    llm
+    llm,
+    ...run
   })
   return capSentences(text.replace(/^(updated )?summary:\s*/i, ''), 1800)
 }
 
-/** Memory bank: 3–5 durable facts from recent passages. */
-export async function extractMemories(passages: string, existing: string[], llm?: LlmChoice): Promise<string[]> {
-  const res = await completeJson<{ memories?: string[] }>({
+/**
+ * Memory bank: 3–5 durable facts from recent passages (the newest 6000 characters of them). [] = the model found
+ * nothing new; null = no usable answer.
+ */
+export async function extractMemories(passages: string, existing: string[], llm?: LlmChoice, run: HelperRun = {}): Promise<string[] | null> {
+  const recent = passages.length > 6000 ? `…${passages.slice(-6000).trim()}` : passages
+  const res = await completeJson<{ memories?: unknown }>({
     system: 'You extract durable facts from an interactive story for long-term memory: names, relationships, promises, discoveries, injuries, possessions, locations and goals. Each fact is one short standalone sentence.',
-    prompt: `${existing.length ? `Already remembered:\n- ${existing.slice(-20).join('\n- ')}\n\n` : ''}Passages:\n${passages}\n\nReturn JSON {"memories": ["3 to 5 NEW facts not already remembered"]}`,
+    prompt: `${existing.length ? `Already remembered:\n- ${existing.slice(-20).join('\n- ')}\n\n` : ''}Passages:\n${recent}\n\nReturn JSON {"memories": ["3 to 5 NEW facts not already remembered"]}`,
     temperature: 0.3,
     maxTokens: 500,
-    llm
+    llm,
+    ...run
   })
-  return (res?.memories ?? []).map((m) => String(m).trim()).filter((m) => m.length > 8).slice(0, 5)
+  if (!res || !Array.isArray(res.memories)) return null
+  return res.memories.map((m) => String(m).trim()).filter((m) => m.length > 8).slice(0, 5)
 }

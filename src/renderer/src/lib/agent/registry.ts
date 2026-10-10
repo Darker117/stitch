@@ -19,6 +19,9 @@ import * as chubMod from './tools/chub'
 import * as guideMod from './tools/guide'
 import * as imagesMod from './tools/images'
 import * as modelsMod from './tools/models'
+import * as stylesMod from './tools/styles'
+import * as backupsMod from './tools/backups'
+import * as comfyMod from './tools/comfy'
 import * as jobsMod from './tools/jobs'
 import * as libraryMod from './tools/library'
 import * as musicMod from './tools/music'
@@ -33,6 +36,7 @@ import * as systemMod from './tools/system'
 import * as uiMod from './tools/ui'
 import * as videoMod from './tools/video'
 import * as voicesMod from './tools/voices'
+import { ensureRestorePoint } from './effects'
 
 /** A tools module: its tools, and optionally system-prompt lines on using them well (`guide`). */
 interface ToolModule {
@@ -51,6 +55,9 @@ const MODULES: ToolModule[] = [
   jobsMod,
   imagesMod,
   modelsMod,
+  stylesMod,
+  backupsMod,
+  comfyMod,
   recipesMod,
   videoMod,
   studioMod,
@@ -128,6 +135,8 @@ export async function runAppTool(name: string, args: Record<string, unknown>, ct
     return { text: JSON.stringify({ ok: false, needsConfirmation: true, error: 'This chat asks before generating: describe what you would make and ask the user; if they agree, call again with approved: true.' }) }
   }
   if (spec.vision && ctx.vision === false) return fail('The current model can’t look at pictures.')
+  // A restore point before this turn's first change (`effects.ts`): undo is always one step away.
+  await ensureRestorePoint(name, args, ctx)
   try {
     return await tool.run(args, ctx)
   } catch (err) {
