@@ -1,6 +1,7 @@
 // The composer's agent controls: the approval pill (how the chat's agent actions are approved, `@shared/approvals`),
 // the tray under the box — Choose project (the workspace folder the agent works in + the Stitch project), Files
-// (attach any file; the agent reads them) and Plugins (skills on / off for this chat) — and the progress strip of a
+// (attach any file; the agent reads them) and Plugins (skills on / off for this chat), and on its right the model's
+// effort (up to Ultra — Ultracode in code chats — with the chat's workflow budget) — and the progress strip of a
 // long harness turn (steps, elapsed, the plan, Stop).
 import { forwardRef, useEffect, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
@@ -12,7 +13,7 @@ import { autopilotActive, autopilotLabel } from '@shared/production'
 import type { Chat, ChatUsage, ID, SkillDoc } from '@shared/types'
 import type { EffortSupport, ThinkingEffort } from '@shared/llm-params'
 import type { LlmChoice } from '@/lib/llm'
-import { EffortPill } from './EffortControl'
+import { EffortPill, useUltra } from './EffortControl'
 import { ContextRing } from './ContextMeter'
 import { cn } from '@/lib/utils'
 import { springSnappy } from '@/lib/motion'
@@ -126,14 +127,19 @@ export interface TrayProps {
   llm?: LlmChoice
   effort?: ThinkingEffort
   effortSupport?: EffortSupport
-  onEffort?: (e: ThinkingEffort) => void
+  /** undefined = Standard (the choice cleared — before there's a chat; a chat clears its own: `useUltra`). */
+  onEffort?: (e: ThinkingEffort | undefined) => void
   usage?: ChatUsage
   onCompact?: () => Promise<void> | void
   /** The chat runs on a harness (it compacts itself). */
   harness?: boolean
+  /** The chat (Ultra's budget and what its workflow runs spent; Ultracode when it's a code chat). */
+  chat?: Chat
+  /** Before there's a chat: the agent picked for it (the coder makes the top stop Ultracode). */
+  agentId?: string
 }
 
-export function ComposerTray({ workspaceId, onWorkspace, projectId, onProject, onFiles, fileCount, skills, onSkills, modelLabel, llm, effort, effortSupport, onEffort, usage, onCompact, harness }: TrayProps): React.JSX.Element {
+export function ComposerTray({ workspaceId, onWorkspace, projectId, onProject, onFiles, fileCount, skills, onSkills, modelLabel, llm, effort, effortSupport, onEffort, usage, onCompact, harness, chat, agentId }: TrayProps): React.JSX.Element {
   const navigate = useNavigate()
   const workspaces = useCollection('workspaces')
   const projects = useCollection('projects')
@@ -149,6 +155,10 @@ export function ComposerTray({ workspaceId, onWorkspace, projectId, onProject, o
   const picture = useImageChoice('chat')
   const pictureLine = useImageUseSummary('chat')
   const tuned = !!picture.recipeId || !!picture.params
+  // The effort slider's top stop: Ultra, or Ultracode for a chat in a workspace folder / with the coder. Standard clears
+  // the chat's effort — or, before there's a chat, the one the chat-to-be will get.
+  const chatUltra = useUltra(chat, undefined, { agentId, workspaceId })
+  const ultra = chatUltra.onStandard || !onEffort ? chatUltra : { ...chatUltra, onStandard: () => onEffort(undefined) }
 
   return (
     // PC: everything fits (the model's name gives way first) — no scrolling; phones scroll it sideways, without a bar.
@@ -232,7 +242,7 @@ export function ComposerTray({ workspaceId, onWorkspace, projectId, onProject, o
       </Menu>
       <span className="min-w-2 flex-1" />
       {modelLabel && <span className="max-w-[160px] min-w-0 shrink truncate px-1 text-[11.5px] text-fg-3 max-md:hidden" title={modelLabel}>{modelLabel}</span>}
-      {effortSupport && onEffort && <EffortPill value={effort} support={effortSupport} onChange={onEffort} llm={llm} />}
+      {effortSupport && onEffort && <EffortPill value={effort} support={effortSupport} onChange={onEffort} llm={llm} ultra={ultra} />}
       <ContextRing usage={usage} llm={llm} onCompact={onCompact} harness={harness} effort={effort} />
       <NewWorkspaceDialog open={!!dialog} mode={dialog ?? 'new'} onClose={() => setDialog(null)} onCreated={(w) => onWorkspace(w.id)} />
     </div>

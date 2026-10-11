@@ -48,8 +48,17 @@ function toB64(bytes: Uint8Array): string {
   return btoa(s)
 }
 
-function encode(v: unknown): string {
-  return JSON.stringify(v, (_k, x) => {
+/**
+ * JSON drops `undefined` object values (and makes array ones null): a patch like `{ ultraBudget: undefined }` reached
+ * the PC as `{}` and cleared nothing. With `keepUndefined` (a PC that says it restores them — `caps` in its `ready`)
+ * each one goes as `{ "$undef": 1 }` and the PC hands its handler a key holding undefined, as Electron's IPC does
+ * from its own window (`src/main/remote/codec.ts`). Older PCs get the old encoding.
+ */
+const UNDEF = '$undef'
+
+function encode(v: unknown, keepUndefined = false): string {
+  return JSON.stringify(v, (k, x) => {
+    if (x === undefined) return keepUndefined && k !== '' ? { [UNDEF]: 1 } : x
     if (x instanceof Uint8Array) return { [BYTES]: toB64(x) }
     if (x instanceof ArrayBuffer) return { [BYTES]: toB64(new Uint8Array(x)) }
     return x
@@ -67,7 +76,9 @@ function wireArgs(args: unknown[]): unknown[] {
   return n === args.length ? args : args.slice(0, n)
 }
 
+/** Messages carrying binary are rare; the rest parse without a reviver (several times faster on big lists). */
 function decode(text: string): unknown {
+  if (!text.includes(`"${BYTES}"`)) return JSON.parse(text)
   return JSON.parse(text, (_k, x) => {
     if (x && typeof x === 'object' && !Array.isArray(x) && typeof x[BYTES] === 'string' && Object.keys(x).length === 1) {
       const bin = atob(x[BYTES])
@@ -112,6 +123,8 @@ class Link {
   /** Joined the PC's Wi-Fi by itself during this outage already (it asks at most once per outage). */
   private triedDirect = false
   private offNet: (() => void) | null = null
+  /** The PC restores undefined values in call arguments (said in its `ready`; each connection may be another PC build). */
+  private keepUndefined = false
 
   get ready(): boolean {
     return useLink.getState().state === 'ready'
@@ -142,7 +155,13 @@ class Link {
   kick(): void {
     if (this.stopped) return
     if (useLink.getState().state === 'ready') {
+      // Still alive after the phone slept? A socket that died meanwhile doesn't say so: no answer soon = reconnect.
+      const asked = Date.now()
+      const ws = this.ws
       this.ping()
+      setTimeout(() => {
+        if (this.ws === ws && ws?.readyState === WebSocket.OPEN && this.pongAt < asked) ws.close()
+      }, 5000)
       void this.preferLocal()
       return
     }
@@ -207,6 +226,8 @@ class Link {
         endpoints?: string[]
         rendezvous?: Pairing['rendezvous']
         direct?: Pairing['direct']
+        /** What the PC's wire understands (`undefined`: it restores marked undefined values). */
+        caps?: string[]
       }
       try {
         msg = decode(String(ev.data)) as typeof msg
@@ -219,6 +240,7 @@ class Link {
           clearTimeout(openTimer)
           this.attempt = 0
           this.triedDirect = false
+          this.keepUndefined = Array.isArray(msg.caps) && msg.caps.includes('undefined')
           const cur = useLink.getState().pairing ?? p
           const next: Pairing = {
             ...cur,
@@ -433,11 +455,24 @@ class Link {
     }
   }
 
+  /**
+   * Keep-alive pings and the look for a better route — only while the app is on screen: in the background they woke
+   * the phone's radio every 10 s for nothing (the PC's own heartbeat keeps the socket; coming back pings at once).
+   */
   private startPing(): void {
     this.stopTimers()
     this.pongAt = Date.now()
+    if (typeof document !== 'undefined' && document.hidden) return
     this.pingTimer = setInterval(() => this.ping(), 10_000)
     this.localTimer = setInterval(() => void this.preferLocal(), 45_000)
+  }
+
+  /** The app went to the background or came back (the visibilitychange listener below). */
+  shown(visible: boolean): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || useLink.getState().state !== 'ready') return
+    if (!visible) return this.stopTimers()
+    this.startPing()
+    this.kick()
   }
 
   private stopTimers(): void {
@@ -495,7 +530,7 @@ class Link {
           SLOW.test(ch) ? 30 * 60_000 : 90_000
         )
         this.pending.set(id, { resolve, reject, timer })
-        ws.send(encode({ t: 'call', id, ch, a: wireArgs(args) }))
+        ws.send(encode({ t: 'call', id, ch, a: wireArgs(args) }, this.keepUndefined))
       }
       if (this.ready && this.ws) return send()
       if (useLink.getState().state === 'unpaired') return reject(new Error('This phone is not paired with a PC'))
@@ -536,3 +571,5 @@ class Link {
 }
 
 export const link = new Link()
+
+if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => link.shown(!document.hidden))

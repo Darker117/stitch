@@ -21,7 +21,7 @@ import { fetchPatterns, type SkillFetchRequest } from '@shared/skills'
 import { invokeHandler, onEmit } from '../ipc'
 import { db } from '../store'
 import { realtimeUpstream } from '../services/voice/realtime'
-import { decode, encode } from './codec'
+import { decode, encode, hasUndefinedMarks, restoreUndefined, WIRE_CAPS } from './codec'
 import { addDevice, deviceForMediaKey, deviceForToken, pcId, removeDevice, rendezvous, touchDevice, type StoredDevice } from './devices'
 import { inExports, mayServe, notFound, phoneMayRead, receiveUpload, sendFile, sendWallpaperFile, thumbnail } from './files'
 
@@ -203,6 +203,12 @@ export class RemoteServer {
   private pairing: { code: string; secret: string; expiresAt: number; failures: number } | null = null
   /** Coalesce rapid job progress (live previews) per job so phones get ~6 updates/s. */
   private throttled = new Map<string, { timer: NodeJS.Timeout; payload: unknown; event: EventChannel }>()
+  /**
+   * Model replies stream to the phone that asked (`llm:stream` request id → its device): every token of every reply,
+   * the PC's own chats included, used to go to every phone, which parsed and dropped it. By device, so a phone that
+   * reconnects mid-reply still gets the rest.
+   */
+  private streams = new Map<string, string>()
   port = 0
   error?: string
   private limiter = new Limiter()
@@ -463,8 +469,9 @@ export class RemoteServer {
 
     ws.on('message', (data) => {
       let msg: { t: string; id?: number; ch?: string; a?: unknown[]; token?: string; device?: { name?: string; appVersion?: string } }
+      const text = data.toString()
       try {
-        msg = decode(data.toString())
+        msg = decode(text)
       } catch {
         return
       }
@@ -481,12 +488,13 @@ export class RemoteServer {
         client = { ws, device, alive: true }
         this.clients.add(client)
         touchDevice(device.id, { lastAddress: address, appVersion: msg.device?.appVersion })
-        ws.send(encode({ t: 'ready', deviceId: device.id, mediaKey: device.mediaKey, pc: { id: pcId(), name: pcName(), version: app.getVersion() }, endpoints: this.endpoints(), rendezvous: rendezvous(), port: this.port, direct: this.hooks.direct() }))
+        ws.send(encode({ t: 'ready', deviceId: device.id, mediaKey: device.mediaKey, pc: { id: pcId(), name: pcName(), version: app.getVersion() }, endpoints: this.endpoints(), rendezvous: rendezvous(), port: this.port, direct: this.hooks.direct(), caps: WIRE_CAPS }))
         this.hooks.changed()
         return
       }
       if (msg.t === 'ping') return ws.send('{"t":"pong"}')
-      if (msg.t === 'call' && typeof msg.id === 'number' && typeof msg.ch === 'string') void this.onCall(client, msg.id, msg.ch, Array.isArray(msg.a) ? msg.a : [])
+      // Arguments keep their undefined values (`codec.ts restoreUndefined`), as from the PC's own window.
+      if (msg.t === 'call' && typeof msg.id === 'number' && typeof msg.ch === 'string') void this.onCall(client, msg.id, msg.ch, Array.isArray(msg.a) ? (hasUndefinedMarks(text) ? restoreUndefined(msg.a) : msg.a) : [])
     })
     ws.on('pong', () => {
       if (client) client.alive = true
@@ -577,9 +585,11 @@ export class RemoteServer {
     let reply: unknown
     // JSON can't carry `undefined`: an argument the phone left out arrives as null, and a handler's default
     // (`meta = {}`) wouldn't apply — `assets:import(paths, null)` failed with "Cannot read properties of null
-    // (reading 'name')". Top-level nulls from a phone mean "not given".
+    // (reading 'name')". Top-level nulls from a phone mean "not given". (Undefined values inside arguments come
+    // marked and are restored before this — `codec.ts restoreUndefined`.)
     const args = (Array.isArray(raw) ? raw : []).map((a) => (a === null ? undefined : a))
     try {
+      if (ch === 'llm:stream' && typeof args[1] === 'string') this.streams.set(args[1], client.device.id)
       if (ch === 'remote:forgetMe') {
         this.revoke(client.device.id)
         this.hooks.changed()
@@ -600,6 +610,7 @@ export class RemoteServer {
         reply = { t: 'res', id, ok: true, v: (await invokeHandler(ch, args)) ?? null }
       }
     } catch (err) {
+      if (ch === 'llm:stream') this.streams.delete(String(args[1]))
       reply = { t: 'res', id, ok: false, e: err instanceof Error ? err.message : String(err) }
     }
     if (client.ws.readyState === client.ws.OPEN) client.ws.send(encode(reply))
@@ -607,6 +618,13 @@ export class RemoteServer {
 
   private broadcast(event: EventChannel, payload: unknown): void {
     if (!this.clients.size) return
+    if (event === 'llm:event') {
+      const ev = payload as { requestId?: string; type?: string }
+      const owner = ev.requestId ? this.streams.get(ev.requestId) : undefined
+      if (ev.type === 'done' || ev.type === 'error') this.streams.delete(ev.requestId ?? '')
+      if (owner) this.send(event, payload, owner)
+      return
+    }
     // Live previews stream many frames a second; phones get the latest ~6/s per job.
     if (event === 'gen:job') {
       const job = payload as { id: string; status: string }
@@ -639,9 +657,14 @@ export class RemoteServer {
     this.send(event, payload)
   }
 
-  private send(event: EventChannel, payload: unknown): void {
-    const text = encode({ t: 'ev', ev: event, p: payload })
-    for (const c of this.clients) if (c.ws.readyState === c.ws.OPEN) c.ws.send(text)
+  /** To every phone, or only `deviceId`'s connections. */
+  private send(event: EventChannel, payload: unknown, deviceId?: string): void {
+    let text: string | undefined
+    for (const c of this.clients) {
+      if (c.ws.readyState !== c.ws.OPEN || (deviceId && c.device.id !== deviceId)) continue
+      text ??= encode({ t: 'ev', ev: event, p: payload })
+      c.ws.send(text)
+    }
   }
 }
 

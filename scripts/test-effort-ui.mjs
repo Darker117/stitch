@@ -1,5 +1,6 @@
 // The chat's effort and token-limit maths, without a window: the effort slider (which level a pointer picks — the
-// nearest stop centre — and the level the pill shows: the one a request runs at), harness reasoning values on Stitch's
+// nearest stop centre — the level the pill shows: the one a request runs at — and what a chat keeps for the stop picked:
+// Standard clears it), harness reasoning values on Stitch's
 // scale, and `lib/agent/context.ts` (reply caps, thinking room, the context a local model is loaded with, when a chat
 // compacts) bundled with stubs for the settings / db stores.
 // Run: node scripts/test-effort-ui.mjs
@@ -46,7 +47,7 @@ await build({
 })
 const m = await import(pathToFileURL(out).href)
 rmSync(dir, { recursive: true, force: true })
-const { KNOB, stopLeft, pickIndex, displayLevel, effortSupport, nearestHarnessValue, harnessEffortSupport, sizeLabel, ctx } = m
+const { KNOB, stopLeft, pickIndex, displayLevel, effortStops, levelName, isStandard, storedEffort, effortSupport, nearestHarnessValue, harnessEffortSupport, sizeLabel, ctx } = m
 
 let failed = 0
 const check = (name, cond, detail = '') => {
@@ -86,6 +87,32 @@ check('Max on gpt-5 (no Max) shows and runs High', displayLevel(gpt5, 'max') ===
 check('Off on o3 (always thinks) shows and runs Low', displayLevel(o3, 'off') === 'low', JSON.stringify(o3))
 check('unset shows the recommended level', displayLevel(gpt5, undefined) === gpt5.recommended)
 check('a level the model has shows as it is', displayLevel(gpt5, 'low') === 'low')
+
+// ─── Ultra / Ultracode: the top stop where agents work ───────────────────────
+const none = effortSupport('openai', { id: 'gpt-4o' })
+check('without Ultra the stops are the model’s levels', JSON.stringify(effortStops(gpt5)) === JSON.stringify(gpt5.levels))
+check('with Ultra it sits above the model’s levels', JSON.stringify(effortStops(gpt5, true)) === JSON.stringify([...gpt5.levels, 'ultra']))
+check('a model that doesn’t think: Standard and Ultra', none.levels.length === 0 && JSON.stringify(effortStops(none, true)) === '["off","ultra"]', JSON.stringify(none))
+check('Ultra shows as itself where it’s offered', displayLevel(gpt5, 'ultra', true) === 'ultra')
+check('Ultra where it isn’t offered (stories) shows the level it runs at', displayLevel(gpt5, 'ultra') === 'high')
+check('Ultra and Ultracode name the top stop', levelName('ultra', 'ultra', true) === 'Ultra' && levelName('ultra', 'ultracode', true) === 'Ultracode')
+check('Off on a model that doesn’t think reads Standard next to Ultra', levelName('off', 'ultra', false) === 'Standard' && levelName('off', undefined, false) === 'Off')
+check('the other levels keep their names', levelName('max', 'ultracode', true) === 'Max')
+
+// ─── Standard: not a level — picking it clears the chat's effort ─────────────
+{
+  const stops = effortStops(none, true)
+  const shown = displayLevel(none, undefined, true)
+  check('unset on a model that doesn’t think shows Standard, selected', stops.indexOf(shown) === 0 && levelName(shown, 'ultra', false) === 'Standard', JSON.stringify({ stops, shown }))
+  check('…and so does an Off kept from before', displayLevel(none, 'off', true) === 'off')
+  check('…and a level the model doesn’t have (a chat moved from a thinking model)', displayLevel(none, 'high', true) === 'off')
+  check('Standard is the lowest stop of a model that doesn’t think, only where Ultra is offered', isStandard(none, 'off', true) && !isStandard(none, 'off', false) && !isStandard(gpt5, 'off', true) && !isStandard(none, 'ultra', true))
+  check('picking Standard clears the choice (unset)', storedEffort(none, 'off', true) === undefined)
+  check('…so a model that thinks later runs at its recommended level, not Off', displayLevel(gpt5, storedEffort(none, 'off', true), true) === gpt5.recommended && gpt5.recommended !== 'off')
+  check('Ultra on a model that doesn’t think is kept', storedEffort(none, 'ultra', true) === 'ultra')
+  check('a thinking model’s Off is a level and is kept', storedEffort(gpt5, 'off', true) === 'off' && storedEffort(gpt5, 'off') === 'off')
+  check('other levels are kept as picked', storedEffort(gpt5, 'high', true) === 'high' && storedEffort(gpt5, 'max') === 'max')
+}
 
 // ─── harness reasoning values on Stitch's scale ──────────────────────────────
 check('Medium on [off, low, high, max] → high', nearestHarnessValue('medium', ['off', 'low', 'high', 'max']) === 'high')

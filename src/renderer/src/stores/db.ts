@@ -47,17 +47,71 @@ export async function loadCollection(name: CollectionName, force = false): Promi
   return load
 }
 
-async function readCollection(name: CollectionName): Promise<void> {
-  const docs = (await invoke('db:list', name)) as { id: ID }[]
+/**
+ * Where each cached collection stands on the PC (`db:since`): a phone catching up after its link dropped asks only
+ * for what changed since — reconnecting used to read every collection whole again (megabytes with a big library, on
+ * every wake). Collections read some other way (the phone's offline copy answers `db:list`) have none and are read
+ * whole, as before.
+ */
+const marks: Partial<Record<CollectionName, { epoch: string; version: number }>> = {}
+/** The PC's app predates `db:since` (a phone linked to an older PC). */
+let noSince = false
+
+function replace(name: CollectionName, docs: { id: ID }[]): void {
   const rec: Record<ID, unknown> = {}
   for (const d of docs) rec[d.id] = d
   useDbStore.setState((st) => ({ data: { ...st.data, [name]: rec } }))
 }
 
-/** Re-read every collection already in the cache (the phone app calls this after reconnecting). */
+async function readCollection(name: CollectionName, catchUp = false): Promise<void> {
+  const mark = catchUp ? marks[name] : undefined
+  if (!noSince) {
+    try {
+      const r = await invoke('db:since', name, mark?.epoch ?? null, mark?.version ?? 0)
+      marks[name] = { epoch: r.epoch, version: r.version }
+      if (r.full || !mark) return replace(name, r.docs as { id: ID }[])
+      if (!r.docs.length && !r.deleted.length) return
+      useDbStore.setState((st) => {
+        const next = { ...(st.data[name] ?? {}) }
+        for (const d of r.docs as { id: ID }[]) next[d.id] = d
+        for (const id of r.deleted) delete next[id]
+        return { data: { ...st.data, [name]: next } }
+      })
+      return
+    } catch (err) {
+      // An older PC; or the phone's offline copy, which answers whole lists only.
+      if (err instanceof Error && /Unknown channel/.test(err.message)) noSince = true
+    }
+  }
+  delete marks[name]
+  replace(name, (await invoke('db:list', name)) as { id: ID }[])
+}
+
+/**
+ * A collection as the PC has it, when this cache read it from the PC (and keeps it current through db:changed) —
+ * the phone's offline copy takes it from here instead of pulling a second copy over the link. Null otherwise.
+ */
+export async function pcCopy(name: CollectionName): Promise<unknown[] | null> {
+  await loads.get(name)?.catch(() => {})
+  const rec = useDbStore.getState().data[name]
+  return marks[name] && rec ? Object.values(rec) : null
+}
+
+/** Bring every collection already in the cache up to date (the phone app calls this after reconnecting). */
 export async function reloadLoaded(): Promise<void> {
   const names = Object.keys(useDbStore.getState().data) as CollectionName[]
-  await Promise.all(names.map((n) => loadCollection(n, true).catch(() => {})))
+  await Promise.all(names.map((n) => catchUp(n).catch(() => {})))
+}
+
+/** Like `loadCollection(name, true)`, but only what changed since the last read when that can be told. */
+function catchUp(name: CollectionName): Promise<void> {
+  const pending = loads.get(name)
+  if (pending) return pending
+  const load = readCollection(name, true).finally(() => {
+    if (loads.get(name) === load) loads.delete(name)
+  })
+  loads.set(name, load)
+  return load
 }
 
 const EMPTY: Record<ID, unknown> = {}
@@ -72,14 +126,31 @@ function listed(name: CollectionName, d: unknown): boolean {
   return name !== 'assets' || !(d as { hidden?: boolean }).hidden
 }
 
-/** All docs in a collection, newest first. */
+/**
+ * Each version of a collection sorted once, newest first: dozens of components read the same collection (the assets
+ * one has ~30 readers), and each used to sort all of it again on every change — tens of milliseconds a change with a
+ * big library, more on a phone. Readers get their own copy of the shared order (cheap), so none can disturb another's.
+ */
+const sorted = new WeakMap<Record<ID, unknown>, unknown[]>()
+
+function sortedOf(name: CollectionName, rec: Record<ID, unknown>): unknown[] {
+  let list = sorted.get(rec)
+  if (!list) {
+    list = Object.values(rec)
+      .filter((d) => listed(name, d))
+      .sort((a, b) => sortKey(b) - sortKey(a))
+    sorted.set(rec, list)
+  }
+  return list
+}
+
 /** A whole collection, newest first. `load: false` reads only what's cached (a closed palette loads nothing). */
 export function useCollection<N extends CollectionName>(name: N, load = true): CollectionMap[N][] {
   useEffect(() => {
     if (load) void loadCollection(name)
   }, [name, load])
   const rec = useDbStore((s) => s.data[name] ?? EMPTY)
-  return useMemo(() => (Object.values(rec).filter((d) => listed(name, d)) as CollectionMap[N][]).sort((a, b) => sortKey(b) - sortKey(a)), [rec, name])
+  return useMemo(() => sortedOf(name, rec).slice() as CollectionMap[N][], [rec, name])
 }
 
 export function useCollectionLoaded(name: CollectionName): boolean {

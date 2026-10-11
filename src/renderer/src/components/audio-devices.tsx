@@ -158,6 +158,10 @@ export function AudioDeviceButton({ className, side = 'bottom', align = 'end' }:
 /** "Mic & speaker" chip that opens the pickers (the Voice studio's header). */
 export function AudioDeviceChip({ className }: { className?: string }): React.JSX.Element {
   const { input, inputs } = useAudioDevices()
+  // Its label names the chosen microphone: list them (the app no longer lists devices at start).
+  useEffect(() => {
+    void refreshAudioDevices()
+  }, [])
   const name = input ? inputs.find((d) => d.deviceId === input)?.label : undefined
   return (
     <Popover

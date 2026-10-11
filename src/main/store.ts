@@ -77,6 +77,14 @@ class Collection<T extends { id: ID }> {
   private leftovers: string[] = []
   /** Bumped by every change (restore points reuse a collection's last snapshot while it stands still). */
   version = 0
+  /**
+   * What changed when, for `since` (a phone catching up after its link dropped): each document's version at its last
+   * write, and deleted ids at their deletion. Documents read from the file are version 0. Too many deletions kept →
+   * they're let go and anyone asking from before `floor` gets the whole collection.
+   */
+  private revs = new Map<ID, number>()
+  private gone = new Map<ID, number>()
+  private floor = 0
 
   constructor(
     readonly name: CollectionName,
@@ -247,6 +255,24 @@ class Collection<T extends { id: ID }> {
     return [...this.docs.values()]
   }
 
+  /**
+   * What changed after `version` (as of this run of the app, `EPOCH`): the documents written since and the ids
+   * deleted since — or `full` with every document when that can't be told (another run, deletions let go).
+   */
+  since(version: number): { version: number; full: boolean; docs: T[]; deleted: ID[] } {
+    this.load()
+    if (!(version >= this.floor) || version > this.version) return { version: this.version, full: true, docs: this.list(), deleted: [] }
+    const docs: T[] = []
+    for (const [id, v] of this.revs) {
+      if (v <= version) continue
+      const doc = this.docs.get(id)
+      if (doc) docs.push(doc)
+    }
+    const deleted: ID[] = []
+    for (const [id, v] of this.gone) if (v > version) deleted.push(id)
+    return { version: this.version, full: false, docs, deleted }
+  }
+
   /** The whole collection as its file's JSON (each document's cached JSON reused): what restore points keep. */
   snapshotText(): string {
     this.load()
@@ -281,6 +307,8 @@ class Collection<T extends { id: ID }> {
     this.docs.set(doc.id, doc)
     this.json.delete(doc.id)
     this.version++
+    this.revs.set(doc.id, this.version)
+    this.gone.delete(doc.id)
     this.scheduleFlush()
     if (!silent) emit('db:changed', { collection: this.name, id: doc.id, op: 'put', doc })
     return doc
@@ -297,12 +325,21 @@ class Collection<T extends { id: ID }> {
     if (!this.docs.delete(id)) return
     this.json.delete(id)
     this.version++
+    this.revs.delete(id)
+    this.gone.set(id, this.version)
+    if (this.gone.size > 5000) {
+      this.gone.clear()
+      this.floor = this.version
+    }
     this.scheduleFlush()
     if (!silent) emit('db:changed', { collection: this.name, id, op: 'delete' })
   }
 }
 
 const collections = new Map<CollectionName, Collection<{ id: ID }>>()
+
+/** This run of the app: versions (`Collection.since`) only mean something within one. */
+export const EPOCH = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 
 export function dataDir(): string {
   const dir = join(app.getPath('userData'), 'data')

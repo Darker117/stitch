@@ -3,20 +3,24 @@
 // tool calls (the harness's own shell/file/web tools with their output and diffs; Stitch's app tools through MCP as
 // ordinary app tool cards with their renders), the plan, permission prompts (asked in the chat or allowed on their
 // own, per agent). A chat's first turn in a session carries the agent's instructions and, when the chat already had
-// messages (another agent, voice turns run elsewhere, a restarted session), the conversation so far.
+// messages (another agent, voice turns run elsewhere, a restarted session), the conversation so far; later turns
+// carry Stitch's notes posted since (a background workflow run or subagent batch finished).
 // DeepSeek Harness sends each message whole once its model step ends; when the step runs on a Stitch model the
 // model bridge's own stream is shown (and spoken) as it comes, and the harness's message replaces it at the end.
+// On Ultra / Ultracode (the effort slider's top stop) every prompt also carries the user's opt-in to multi-agent
+// workflows (`@shared/workflows ultraTurnNote`): dsh runs them with its own `workflow` tool, the others with Stitch's.
 import { nanoid } from 'nanoid'
 import { approvalModeOf, autoApproves, harnessRequestRisk } from '@shared/approvals'
 import type { AgentDef, AgentLiveEvent, AgentPermissionRequest, AgentSendRequest, AgentToolKind, ChatAgent, HarnessId, HarnessToolInfo } from '@shared/agents'
 import type { Chat, ChatMessage, ChatToolCall, ID } from '@shared/types'
 import { nearestHarnessValue, type ThinkingEffort } from '@shared/llm-params'
+import { isUltra, ultraKindOf, ultraTurnNote } from '@shared/workflows'
 import { emit } from '../../ipc'
 import { db } from '../../store'
 import { AcpError, type AcpContent, type AcpPermissionOutcome, type AcpPermissionRequest, type AcpToolCall, type AcpUpdate } from './acp'
 import { dshCompactRatio, presetFor, withPreset } from './dsh'
 import { Harness, scratchDir, type SessionInfo } from './harness'
-import { agentsDebug, dropMcpSession, mcpSession, updateMcpSession } from './mcp'
+import { agentsDebug, dropMcpSession, mcpMissesWorkflow, mcpRelisting, mcpSession, setTurnHooks, updateMcpSession } from './mcp'
 import { bridgeModelId, bridgeReplyCap, onBridgeStream } from './model-bridge'
 import { onRelayResult } from './relay'
 import { workspacePath } from './workspaces'
@@ -27,6 +31,7 @@ const SAVE_EVERY = 1000
 const LIVE_EVERY = 60
 const OUTPUT_MAX = 6000
 const CONTEXT_MAX = 14_000
+const NOTES_MAX = 8000
 const STITCH_TOOL = /^mcp__stitch__([a-z0-9_]+)$/i
 
 /**
@@ -91,8 +96,12 @@ interface Turn {
   liveThought: string
   /** Tool call → the message holding it. */
   calls: Map<string, ID>
+  /** Stitch tool cards an MCP call was matched to (`cardFor`). */
+  matched?: Set<string>
   permissions: Map<string, (outcome: AcpPermissionOutcome) => void>
   canceled: boolean
+  /** Ended by a Stop (anywhere) — not a voice cut-in or a spoken turn replacing it: what it started stops too. */
+  stopped?: boolean
   done: Promise<void>
   finished: boolean
   stopReason?: string
@@ -177,19 +186,56 @@ function transcript(all: ChatMessage[]): string {
     if (m.role === 'tool') continue
     const calls = m.toolCalls?.map((t) => `[used ${t.harness?.title ?? t.name}]`).join(' ') ?? ''
     const text = [m.content.trim(), calls].filter(Boolean).join(' ')
-    if (text) parts.push(`${m.role === 'user' ? 'User' : 'Assistant'}: ${text}`)
+    // Stitch's notes (a background workflow or subagents finished) are user-role messages, but not the user's words.
+    if (text) parts.push(`${m.note ? 'Stitch (a note, not the user)' : m.role === 'user' ? 'User' : 'Assistant'}: ${text}`)
   }
   let out = parts.join('\n')
   if (out.length > CONTEXT_MAX) out = `…${out.slice(-CONTEXT_MAX)}`
   return out
 }
 
-function promptBlocks(turn: Turn, opts: { fresh: boolean; cwd: string; workspace: boolean; earlier: ChatMessage[]; user: ChatMessage; context?: string }): AcpContent[] {
+/**
+ * Stitch's notes posted since the harness last heard from the chat — the notes right before this message (a
+ * background workflow run or subagent batch it started finished meanwhile). A resumed session has only its own log,
+ * so they come with the next message.
+ */
+export function unseenNotes(earlier: Pick<ChatMessage, 'content' | 'note'>[]): string {
+  const notes: string[] = []
+  for (let i = earlier.length - 1; i >= 0 && earlier[i].note; i--) notes.unshift(earlier[i].content.trim())
+  const out = notes.filter(Boolean).join('\n\n')
+  return out.length > NOTES_MAX ? `${out.slice(0, NOTES_MAX)}\n…` : out
+}
+
+/**
+ * The prompt's text: Stitch's `<stitch>` block (context), then — on Ultra / Ultracode — the mode note right before
+ * the user's words (dsh's own `workflow` tool wants an explicit ask from the user), then their words. Neither block
+ * goes into the chat: the user's message there stays as they wrote it.
+ */
+export function promptText(head: string[], mode: string | undefined, text: string, noted: string): string {
+  return [head.length ? `<stitch>\n${head.join('\n').trim()}\n</stitch>\n\n` : '', mode ? `${mode}\n\n` : '', text, noted ? `\n\n${noted}` : ''].join('')
+}
+
+/**
+ * The note an Ultra / Ultracode turn's prompt carries (undefined below Ultra). Never on DeepSeek Harness's spoken
+ * turns: its own `workflow` runs in the foreground (the call returns once the whole script has finished), which a
+ * voice reply can't wait for. Stitch's `workflow` (the other harnesses) runs in the background from voice chat.
+ */
+export function ultraNoteFor(chat: Pick<Chat, 'effort' | 'agent'>, agent: Pick<AgentDef, 'id' | 'workspaceId'>, harnessId: HarnessId, voice = false): string | undefined {
+  if (!isUltra(chat.effort) || (voice && harnessId === 'dsh')) return undefined
+  // A session in a workspace folder is a code chat, also when the folder is the agent's own default.
+  const kind = ultraKindOf({ agent: { agentId: agent.id, workspaceId: chat.agent?.workspaceId } }, agent)
+  return ultraTurnNote(kind, harnessId === 'dsh')
+}
+
+function promptBlocks(turn: Turn, opts: { fresh: boolean; cwd: string; workspace: boolean; earlier: ChatMessage[]; user: ChatMessage; context?: string; mode?: string }): AcpContent[] {
   const head: string[] = []
   if (opts.fresh) {
     head.push(agentPreamble(turn.agent, opts.cwd, opts.workspace, turn.harness.id))
     const before = transcript(opts.earlier)
     if (before) head.push('', 'The conversation so far (for context):', before)
+  } else {
+    const notes = unseenNotes(opts.earlier)
+    if (notes) head.push('Notes from Stitch since your last reply (not the user’s words):', notes)
   }
   if (opts.context) head.push('', opts.context)
   if (turn.voice) head.push('', VOICE_NOTE)
@@ -198,7 +244,7 @@ function promptBlocks(turn: Turn, opts: { fresh: boolean; cwd: string; workspace
   const assets = (opts.user.attachments ?? []).map((id) => db('assets').get(id)).filter((a) => !!a)
   const images = turn.harness.init?.agentCapabilities?.promptCapabilities?.image ? assets.filter((a) => a.kind === 'image') : []
   const noted = assets.map((a) => `[Attached ${a.kind} (Stitch asset id ${a.id})]`).join('\n')
-  blocks.push({ type: 'text', text: [head.length ? `<stitch>\n${head.join('\n').trim()}\n</stitch>\n\n` : '', text, noted ? `\n\n${noted}` : ''].join('') })
+  blocks.push({ type: 'text', text: promptText(head, opts.mode, text, noted) })
   for (const a of images) {
     try {
       const data = readFileSync(a.path).toString('base64')
@@ -255,9 +301,17 @@ async function openSession(h: Harness, chat: Chat, agent: AgentDef, voice: boole
   const prev = chat.agent?.sessionId && chat.agent.harness === h.id ? chat.agent.sessionId : undefined
   const key = mcpKeys.get(chat.id) ?? `${chat.id}.${nanoid(6)}`
   mcpKeys.set(chat.id, key)
-  const mcp = await mcpSession(key, { ctx: { source: 'harness', chatId: chat.id, agentId: agent.id, projectId: chat.projectId, voice }, groups: agent.appTools })
+  const mcp = await mcpSession(key, { ctx: { source: 'harness', chatId: chat.id, agentId: agent.id, projectId: chat.projectId, voice }, groups: agent.appTools, harness: h.id })
   const servers = [{ type: 'http', name: 'stitch', url: mcp.url, headers: mcp.headers }]
   if (prev) sessionChats.set(prev, chat.id)
+  // A harness reads Stitch's tools once per session: one that listed them before this chat went Ultra has no
+  // `workflow`. Closed and reopened it lists them again — resumed where the engine can, else a fresh session that
+  // starts from the chat so far. (Once: if it doesn't list them again, it isn't reopened every turn.)
+  if (prev && h.sessions.has(prev) && mcpMissesWorkflow(key)) {
+    if (agentsDebug) console.log('[agents] reopening', prev, 'so it lists Stitch’s workflow tool')
+    mcpRelisting(key)
+    await h.closeSession(prev)
+  }
   if (prev && h.sessions.has(prev)) return { info: h.sessions.get(prev)!, fresh: false, cwd, workspace: !!wsPath, mcpKey: key }
   if (prev) {
     const resumed = await h.resumeSession(prev, cwd, servers)
@@ -288,7 +342,7 @@ export async function sendTurn(req: AgentSendRequest): Promise<{ turn: string }>
   if (running && !running.finished) {
     // A spoken turn replaces the reply in progress; typed chats wait for the stop button.
     if (!req.voice) throw new Error(running.background ? 'The agent is still working on its own (a goal, a job or a helper) — stop it first, or wait' : 'The agent is still working on the last message')
-    cancelTurn(req.chatId)
+    cancelTurn(req.chatId, undefined, true)
     await running.done.catch(() => {})
   }
   const before = starting.get(req.chatId)
@@ -388,7 +442,8 @@ async function startTurn(req: AgentSendRequest, start: { canceled: boolean }): P
     await applyMode(h, turn.sessionId, approvalModeOf(chat, agent)).catch((err) => console.warn('[agents] mode', err))
     const effort = session.info.configOptions.find((o) => o.id === 'reasoning_effort' || o.category === 'thought_level')
     const values = (effort?.options ?? []).map((x) => ('value' in x ? x.value : '')).filter(Boolean)
-    // The chat's effort pill (its nearest value), else spoken replies: the least thinking the model allows; else the agent's.
+    // The chat's effort pill (its nearest value; Ultra thinks at Max — `modelLevel`), else spoken replies: the least
+    // thinking the model allows; else the agent's.
     const wantEffort = chat.effort ? effortValue(chat.effort, values) : turn.voice ? values.find((v) => /^(none|off|minimal|low)$/i.test(v)) : agent.reasoning
     if (effort && wantEffort && effort.currentValue !== wantEffort) await h.setOption(turn.sessionId, effort.id, wantEffort)
   } catch (err) {
@@ -397,7 +452,8 @@ async function startTurn(req: AgentSendRequest, start: { canceled: boolean }): P
 
   check()
   const earlier = chat.messages.slice(0, chat.messages.findIndex((m) => m.id === user.id))
-  const prompt = promptBlocks(turn, { fresh: session.fresh, cwd: session.cwd, workspace: session.workspace, earlier, user, context: req.context })
+  const mode = ultraNoteFor(chat, agent, h.id, turn.voice)
+  const prompt = promptBlocks(turn, { fresh: session.fresh, cwd: session.cwd, workspace: session.workspace, earlier, user, context: req.context, mode })
   turns.set(chat.id, turn)
   bySession.set(turn.sessionId, turn)
   progress(turn)
@@ -884,13 +940,23 @@ export function answerPermission(requestId: string, optionId: string | null): vo
 
 // ─── cancel / wait / reset ───────────────────────────────────────────────────
 
-export function cancelTurn(chatId: ID, heard?: { messages: { id: ID; text: string }[] }): void {
+/**
+ * End a chat's turn. A Stop (no `heard`, not `quiet`) also ends what the turn set going in Stitch: the workflow runs
+ * and subagent batches it started over MCP live in the PC window, which hears `agents:turnCancelled` — wherever Stop
+ * was pressed (the phone, another window) or the chat was deleted. A voice cut-in (`heard`), a spoken turn replacing
+ * the reply (`quiet`), a reset, quitting or switching the harness off leave them running, as Stitch's own loop does.
+ */
+export function cancelTurn(chatId: ID, heard?: { messages: { id: ID; text: string }[] }, quiet = false): void {
   // Still starting: it ends before its prompt goes out.
   const pending = starting.get(chatId)
   if (pending) pending.canceled = true
   const turn = turns.get(chatId)
   if (!turn || turn.finished) return
   turn.canceled = true
+  if (!heard && !quiet && !turn.stopped) {
+    turn.stopped = true
+    emit('agents:turnCancelled', { chatId, since: turn.startedAt })
+  }
   turn.harness.conn?.notify('session/cancel', { sessionId: turn.sessionId })
   for (const resolve of turn.permissions.values()) resolve({ outcome: { outcome: 'cancelled' } })
   // Work it did on its own has no prompt to end it: it's over now (session/cancel also pauses a goal).
@@ -932,7 +998,7 @@ export async function waitTurn(chatId: ID, timeoutMs = 50_000): Promise<{ done: 
 }
 
 export async function resetChat(chatId: ID): Promise<void> {
-  cancelTurn(chatId)
+  cancelTurn(chatId, undefined, true)
   const chat = db('chats').get(chatId)
   const s = chat?.agent
   if (s?.sessionId && s.harness) await harness(s.harness).closeSession(s.sessionId)
@@ -950,7 +1016,7 @@ export function markShutdown(): void {
 }
 
 export function stopAllTurns(h?: Harness): void {
-  for (const [chatId, t] of turns) if (!h || t.harness === h) cancelTurn(chatId)
+  for (const [chatId, t] of turns) if (!h || t.harness === h) cancelTurn(chatId, undefined, true)
 }
 
 // ─── work between prompts ────────────────────────────────────────────────────
@@ -1089,6 +1155,41 @@ onRelayResult((ctx, name, r) => {
     }
     return c
   })
+})
+
+/**
+ * The chat's card for a Stitch tool call that just reached the MCP server: the harness reports a call over ACP and
+ * makes it over MCP — two channels, so either may come first. The turn's newest card of that tool still open and not
+ * matched yet (with the same script when both carry one), waited for briefly. Its id becomes the call's own, so the
+ * card follows what the call started (a workflow run: `workflowRunId(chatId, callId)`).
+ */
+async function cardFor(chatId: ID, name: string, args: Record<string, unknown>): Promise<string | undefined> {
+  const until = Date.now() + 1500
+  for (;;) {
+    const turn = turns.get(chatId)
+    if (!turn || turn.finished || turn.canceled) return undefined
+    const msgs = db('chats').get(chatId)?.messages ?? []
+    for (const [callId, msgId] of [...turn.calls].reverse()) {
+      if (turn.matched?.has(callId)) continue
+      const t = msgs.find((m) => m.id === msgId)?.toolCalls?.find((x) => x.id === callId)
+      if (!t || t.harness || t.name !== name || (t.status !== 'running' && t.status !== 'pending')) continue
+      if (typeof args.script === 'string' && typeof t.args.script === 'string' && t.args.script !== args.script) continue
+      turn.matched ??= new Set()
+      turn.matched.add(callId)
+      return callId
+    }
+    if (Date.now() > until) return undefined
+    await new Promise((r) => setTimeout(r, 60))
+  }
+}
+setTurnHooks({
+  cardFor,
+  stopped: (chatId) => !!turns.get(chatId)?.stopped,
+  // A run that started while Stop went out (its call was already on its way): the window stops it too.
+  restop: (chatId) => {
+    const t = turns.get(chatId)
+    if (t?.stopped) emit('agents:turnCancelled', { chatId, since: t.startedAt })
+  }
 })
 
 // A Stitch model's stream through the bridge: shown (and spoken) while dsh is still waiting for the whole step. Only

@@ -152,7 +152,11 @@ export function CommandBar({
                 {effort}
               </div>
             )}
-            <div className="glow-border" data-active="true" style={{ borderRadius: t.id === 'cyber' ? 0 : 20, clipPath: t.button.clip }}>
+            <div className="relative" style={{ borderRadius: t.id === 'cyber' ? 0 : 20, clipPath: t.button.clip }}>
+              {/* The lit outline (`.glow-border`'s light), turned by the compositor while the turn is typed. */}
+              <span aria-hidden className="glow-ring">
+                <span data-idle-pause className="glow-turn" />
+              </span>
             <div className="flex items-end gap-2 border border-line-strong bg-[var(--panel)] p-2 shadow-[0_24px_60px_-20px_rgb(0_0_0/0.7)] backdrop-blur-2xl max-md:gap-1.5 max-md:p-1.5" style={{ borderRadius: t.id === 'cyber' ? 0 : 20 }}>
               {!phone && (
                 <Menu

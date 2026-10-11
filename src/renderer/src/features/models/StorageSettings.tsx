@@ -32,7 +32,7 @@ export function ModelStorageSettings(): React.JSX.Element {
   }, [])
   useEffect(() => {
     load()
-    return on('models:changed', load)
+    return on('models:changed', (c) => void (c?.looks || load()))
   }, [load, settings.modelsDir, settings.extraModelDirs, settings.comfyDir])
 
   const external = comfy.some((c) => !c.managed)

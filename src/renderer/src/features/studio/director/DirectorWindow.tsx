@@ -34,7 +34,7 @@ import { toast } from '@/stores/toast'
 import { Composer, type ComposerHandle } from '@/features/create/Composer'
 import { ProductionRuns, RunProgress } from '@/features/create/ComposerTools'
 import { ContextRing } from '@/features/create/ContextMeter'
-import { EffortPill } from '@/features/create/EffortControl'
+import { EffortPill, useUltra } from '@/features/create/EffortControl'
 import { Messages } from '@/features/create/Messages'
 import { resolveApproval, send, startChat, stop, useChatRunning, useRuntime } from '@/features/create/runtime'
 import { Board } from './Board'
@@ -262,12 +262,16 @@ function ChatPane({ chat }: { chat?: Chat }): React.JSX.Element {
 
 /**
  * Under the message box: the Director's text model (picking one sets this production's chat and new productions —
- * Agents → Director shows the same choice), its thinking effort when it thinks, and how full the context is.
+ * Agents → Director shows the same choice), its effort (thinking, up to Ultra: multi-agent workflows, with the
+ * production chat's budget), and how full the context is. Before the first message the effort is the chat-to-be's
+ * (Standard clears it: `onEffort(undefined)`).
  */
-function ModelStrip({ chat, effort, onEffort }: { chat?: Chat; effort?: ThinkingEffort; onEffort: (e: ThinkingEffort) => void }): React.JSX.Element {
+function ModelStrip({ chat, effort, onEffort }: { chat?: Chat; effort?: ThinkingEffort; onEffort: (e: ThinkingEffort | undefined) => void }): React.JSX.Element {
   const fallback = useDirectorLlm()
   const llm = chat?.llm ?? fallback
   const support = effortOf(llm)
+  const chatUltra = useUltra(chat, 'ultra')
+  const ultra = chatUltra.onStandard ? chatUltra : { ...chatUltra, onStandard: () => onEffort(undefined) }
   const setEffort = async (e: ThinkingEffort): Promise<void> => {
     if (!chat) return onEffort(e)
     const { voicePatch } = await import('@/lib/voice-chat/conversation')
@@ -277,7 +281,7 @@ function ModelStrip({ chat, effort, onEffort }: { chat?: Chat; effort?: Thinking
     <div className="flex items-center gap-1 px-2 pt-1 pb-1">
       <ModelPicker value={llm} onChange={(c) => void setDirectorLlm(c, chat?.id)} variant="ghost" className="h-7 max-w-[220px] min-w-0 px-1.5 text-[11.5px]" />
       <span className="min-w-2 flex-1" />
-      <EffortPill value={chat ? chat.effort : effort} support={support} onChange={(e) => void setEffort(e)} llm={llm} />
+      <EffortPill value={chat ? chat.effort : effort} support={support} onChange={(e) => void setEffort(e)} llm={llm} ultra={ultra} />
       <ContextRing
         usage={chat?.usage}
         llm={llm}

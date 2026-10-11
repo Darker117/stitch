@@ -171,7 +171,7 @@ export function voicePatch(chatId: ID, fn: (c: Chat) => Chat): boolean {
 }
 
 /**
- * Something finished while the call goes on (subagents' results): Stitch's loop tells the user about it at the next
+ * Something finished while the call goes on (subagents' results, a workflow run): Stitch's loop tells the user about it at the next
  * pause. Returns false when no call is on that chat (the caller writes it into the chat instead).
  */
 export function voiceAnnounce(chatId: ID, note: string): boolean {
@@ -179,7 +179,7 @@ export function voiceAnnounce(chatId: ID, note: string): boolean {
   if (!doc || get().chatId !== chatId || ph === 'off' || ph === 'error' || ph === 'connecting') return false
   if (harness) {
     // A harness chat: the note goes into the chat once its turn is done; the call just says it's there.
-    lines.push('By the way, the subagents finished — their results are in the chat.')
+    lines.push('By the way, the work running in the background finished — the results are in the chat.')
     armNotes()
     return false
   }

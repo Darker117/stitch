@@ -5,6 +5,7 @@ import { AudioLines, Clapperboard, ImageIcon, ListChecks, SlidersHorizontal, Spa
 import type { Asset, AssetKind, ID, Project } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { useCompact } from '@/lib/platform'
+import { usePaged } from '@/lib/paged'
 import { cn } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { Page, PageHeader } from '@/components/shell/page'
@@ -115,6 +116,27 @@ function scroller(el: HTMLElement | null): HTMLElement | null {
   return (el?.closest('.overflow-y-auto') as HTMLElement | null) ?? null
 }
 
+/**
+ * Big libraries show their tiles a page at a time while you scroll: every tile is a motion component with a layout
+ * animation, and a library of 20 000 put them all on the page at once and froze it (on phones for minutes). Up to
+ * `ALL_AT_ONCE` tiles show together as before; past that the grid fills row by row in its own columns, so tiles that
+ * come in at the bottom never move the ones above them.
+ */
+const ALL_AT_ONCE = 360
+const PAGE = 120
+
+/** The grid's columns at this width (the CSS grid: 5, phones 2, wider phones 3). */
+function useColumns(): number {
+  const read = (): number => (typeof window === 'undefined' ? 5 : window.innerWidth >= 768 ? 5 : window.innerWidth >= 440 ? 3 : 2)
+  const [n, setN] = useState(read)
+  useEffect(() => {
+    const on = (): void => setN(read())
+    window.addEventListener('resize', on)
+    return () => window.removeEventListener('resize', on)
+  }, [])
+  return n
+}
+
 export function AssetsPage(): React.JSX.Element {
   const assets = useCollection('assets')
   const projects = useCollection('projects')
@@ -171,6 +193,11 @@ export function AssetsPage(): React.JSX.Element {
 
   const viewTiles: Tile[] = useMemo(() => (focused ? focused.items.map((a) => ({ key: a.id, asset: a })) : tiles), [focused, tiles])
   const viewIds = useMemo(() => viewTiles.flatMap(tileIds), [viewTiles])
+
+  // Paging (big libraries): how many tiles show; more come as the end of the grid nears.
+  const paged = viewTiles.length > ALL_AT_ONCE
+  const { shown, more } = usePaged(paged ? viewTiles.length : 0, { first: ALL_AT_ONCE, page: PAGE, reset: [focus, kind, source, character, q].join('|') })
+  const columns = useColumns()
 
   // ─── Selection ──────────────────────────────────────────────────────────────
   // A Set keeps click order (a Studio cut follows it). Only items the filters still show count.
@@ -361,6 +388,54 @@ export function AssetsPage(): React.JSX.Element {
     </IconButton>
   )
 
+  // One tile of the grid (`i` = its place among the tiles in view, for shift-click ranges).
+  const renderTile = (t: Tile, i: number): React.JSX.Element => {
+    const ids = tileIds(t)
+    const state = stateOf(ids)
+    // An opened stack deals its cards out; the grid just rises in.
+    const tilt = focused ? (i % 2 ? 2.5 : -2.5) : 0
+    return (
+      <motion.div
+        key={t.key}
+        layout={!paged}
+        initial={{ opacity: 0, y: focused ? 22 : 12, scale: focused ? 0.94 : 1, rotate: tilt }}
+        animate={{ opacity: 1, y: 0, scale: 1, rotate: 0, transition: { ...spring, opacity: { duration: 0.35, ease }, delay: Math.min(i, 15) * (focused ? 0.03 : 0.02) } }}
+        exit={{ opacity: 0, scale: 0.94, transition: { duration: 0.2, ease } }}
+        className="break-inside-avoid"
+      >
+        <div
+          draggable={!compact && !!t.asset}
+          onDragStart={(e) => t.asset && e.dataTransfer.setData('application/x-stitch-asset', t.asset.id)}
+          onPointerDown={(e) => pressStart(e, ids)}
+          onPointerUp={pressEnd}
+          onPointerLeave={pressEnd}
+          onPointerCancel={pressEnd}
+          onContextMenu={compact ? (e) => e.preventDefault() : undefined}
+          onClickCapture={(e) => {
+            // The tap that ends a long-press must not also toggle / open the tile.
+            if (press.current.fired) {
+              press.current.fired = false
+              e.stopPropagation()
+            }
+          }}
+        >
+          {t.stack ? (
+            <StackTile
+              stack={t.stack}
+              state={state}
+              picked={ids.filter((id) => sel.has(id)).length}
+              selecting={selecting}
+              onClick={(e) => onTileClick(i, t, e)}
+              onToggle={(e) => onTileToggle(i, t, e)}
+            />
+          ) : (
+            <AssetTile asset={t.asset} selected={state === 'all'} selecting={selecting} onClick={(e) => onTileClick(i, t, e)} onToggle={(e) => onTileToggle(i, t, e)} />
+          )}
+        </div>
+      </motion.div>
+    )
+  }
+
   return (
     <Page>
       <PageHeader
@@ -425,56 +500,22 @@ export function AssetsPage(): React.JSX.Element {
             >
               {focused && <StackHeader stack={focused} onBack={closeStack} />}
               {viewTiles.length ? (
-                <motion.div layout className="columns-5 gap-3 select-none [&>*]:mb-3 max-md:columns-2 max-md:gap-2.5 max-md:[&>*]:mb-2.5 min-[440px]:max-md:columns-3">
-                  <AnimatePresence>
-                    {viewTiles.map((t, i) => {
-                      const ids = tileIds(t)
-                      const state = stateOf(ids)
-                      // An opened stack deals its cards out; the grid just rises in.
-                      const tilt = focused ? (i % 2 ? 2.5 : -2.5) : 0
-                      return (
-                        <motion.div
-                          key={t.key}
-                          layout
-                          initial={{ opacity: 0, y: focused ? 22 : 12, scale: focused ? 0.94 : 1, rotate: tilt }}
-                          animate={{ opacity: 1, y: 0, scale: 1, rotate: 0, transition: { ...spring, opacity: { duration: 0.35, ease }, delay: Math.min(i, 15) * (focused ? 0.03 : 0.02) } }}
-                          exit={{ opacity: 0, scale: 0.94, transition: { duration: 0.2, ease } }}
-                          className="break-inside-avoid"
-                        >
-                          <div
-                            draggable={!compact && !!t.asset}
-                            onDragStart={(e) => t.asset && e.dataTransfer.setData('application/x-stitch-asset', t.asset.id)}
-                            onPointerDown={(e) => pressStart(e, ids)}
-                            onPointerUp={pressEnd}
-                            onPointerLeave={pressEnd}
-                            onPointerCancel={pressEnd}
-                            onContextMenu={compact ? (e) => e.preventDefault() : undefined}
-                            onClickCapture={(e) => {
-                              // The tap that ends a long-press must not also toggle / open the tile.
-                              if (press.current.fired) {
-                                press.current.fired = false
-                                e.stopPropagation()
-                              }
-                            }}
-                          >
-                            {t.stack ? (
-                              <StackTile
-                                stack={t.stack}
-                                state={state}
-                                picked={ids.filter((id) => sel.has(id)).length}
-                                selecting={selecting}
-                                onClick={(e) => onTileClick(i, t, e)}
-                                onToggle={(e) => onTileToggle(i, t, e)}
-                              />
-                            ) : (
-                              <AssetTile asset={t.asset} selected={state === 'all'} selecting={selecting} onClick={(e) => onTileClick(i, t, e)} onToggle={(e) => onTileToggle(i, t, e)} />
-                            )}
-                          </div>
-                        </motion.div>
-                      )
-                    })}
-                  </AnimatePresence>
-                </motion.div>
+                paged ? (
+                  <>
+                    <div className="flex gap-3 select-none max-md:gap-2.5">
+                      {Array.from({ length: columns }, (_, c) => (
+                        <div key={c} className="min-w-0 flex-1 [&>*]:mb-3 max-md:[&>*]:mb-2.5">
+                          <AnimatePresence>{viewTiles.slice(0, shown).map((t, i) => (i % columns === c ? renderTile(t, i) : null))}</AnimatePresence>
+                        </div>
+                      ))}
+                    </div>
+                    {shown < viewTiles.length && <div ref={more} className="h-px" />}
+                  </>
+                ) : (
+                  <motion.div layout className="columns-5 gap-3 select-none [&>*]:mb-3 max-md:columns-2 max-md:gap-2.5 max-md:[&>*]:mb-2.5 min-[440px]:max-md:columns-3">
+                    <AnimatePresence>{viewTiles.map((t, i) => renderTile(t, i))}</AnimatePresence>
+                  </motion.div>
+                )
               ) : (
                 <EmptyState
                   icon={<Sparkles />}

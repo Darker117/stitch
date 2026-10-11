@@ -28,7 +28,7 @@ import { toast } from '@/stores/toast'
 import { Composer, type ComposerHandle } from '@/features/create/Composer'
 import { RunProgress } from '@/features/create/ComposerTools'
 import { ContextRing } from '@/features/create/ContextMeter'
-import { EffortPill } from '@/features/create/EffortControl'
+import { EffortPill, useUltra } from '@/features/create/EffortControl'
 import { Messages } from '@/features/create/Messages'
 import { resolveApproval, send, startChat, stop, useChatRunning, useRuntime } from '@/features/create/runtime'
 import { closeSystemDirector, useSystemDirector } from './store'
@@ -281,12 +281,15 @@ export function ChatPane({ chat, onChat, agentId = 'system', agentName = 'the Sy
 }
 
 /**
- * Under the box: the conversation's text model, its thinking effort (when it thinks — the same pill as the chat
- * composer's) and how full its context is. Before the first message they set the new conversation's.
+ * Under the box: the conversation's text model, its thinking effort (the same pill as the chat composer's, up to
+ * Ultra: multi-agent workflows, with the conversation's budget) and how full its context is. Before the first message
+ * they set the new conversation's (Standard clears it: `onEffort(undefined)`).
  */
-function ModelStrip({ chat, llm: pending, onLlm, effort: pendingEffort, onEffort }: { chat?: Chat; llm?: LlmChoice; onLlm: (c: LlmChoice) => void; effort?: ThinkingEffort; onEffort: (e: ThinkingEffort) => void }): React.JSX.Element {
+function ModelStrip({ chat, llm: pending, onLlm, effort: pendingEffort, onEffort }: { chat?: Chat; llm?: LlmChoice; onLlm: (c: LlmChoice) => void; effort?: ThinkingEffort; onEffort: (e: ThinkingEffort | undefined) => void }): React.JSX.Element {
   const llm = chat?.llm ?? pending ?? defaultLlm()
   const effort = chat ? chat.effort : pendingEffort
+  const chatUltra = useUltra(chat, 'ultra')
+  const ultra = chatUltra.onStandard ? chatUltra : { ...chatUltra, onStandard: () => onEffort(undefined) }
   const setEffort = async (e: ThinkingEffort): Promise<void> => {
     if (!chat) return onEffort(e)
     const { voicePatch } = await import('@/lib/voice-chat/conversation')
@@ -296,7 +299,7 @@ function ModelStrip({ chat, llm: pending, onLlm, effort: pendingEffort, onEffort
     <div className="flex items-center gap-1 px-2 pt-1 pb-1">
       <ModelPicker value={llm} onChange={(c) => (chat ? void db.patch('chats', chat.id, { llm: c }) : onLlm(c))} variant="ghost" className="h-7 max-w-[220px] min-w-0 px-1.5 text-[11.5px]" />
       <span className="min-w-2 flex-1" />
-      {llm && <EffortPill value={effort} support={effortOf(llm)} onChange={(e) => void setEffort(e)} llm={llm} />}
+      {llm && <EffortPill value={effort} support={effortOf(llm)} onChange={(e) => void setEffort(e)} llm={llm} ultra={ultra} />}
       <ContextRing
         usage={chat?.usage}
         llm={llm}

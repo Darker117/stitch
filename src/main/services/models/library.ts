@@ -135,12 +135,12 @@ async function drainThumbs(): Promise<void> {
       }
       // Let IPC breathe between decodes.
       await new Promise((r) => setTimeout(r, 15))
-      if (made && made % 12 === 0) emit('models:changed', null)
+      if (made && made % 12 === 0) emit('models:changed', { looks: true })
     }
   } finally {
     thumbing = false
   }
-  if (made) emit('models:changed', null)
+  if (made) emit('models:changed', { looks: true })
 }
 
 /** Thumbnail for a preview image, generating it synchronously (used right after downloads). */
@@ -290,7 +290,7 @@ function startScan(): Promise<LocalModel[]> {
             for (const m of cache ?? []) if (m.meta?.previewPath === previewPath) m.meta.previewNsfwLevel = level
           },
           // Only tells the UI: it doesn't invalidate, so it can't start a rescan loop.
-          () => emit('models:changed', null)
+          () => emit('models:changed', { looks: true })
         )
       return list
     })

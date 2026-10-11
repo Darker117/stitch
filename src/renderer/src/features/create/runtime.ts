@@ -5,8 +5,9 @@ import { create } from 'zustand'
 import { nanoid } from 'nanoid'
 import type { ChatAgent } from '@shared/agents'
 import type { Chat, ChatToolCall, ID } from '@shared/types'
-import { errorText, invoke } from '@/lib/api'
+import { errorText, invoke, on } from '@/lib/api'
 import { defaultLlm } from '@/lib/llm'
+import { isPhone } from '@/lib/platform'
 import { beginRun, engineFor, ensureAgentsReady, failRun, isHarnessRunning, setRunTurn, useAgents, waitRunEnd } from '@/stores/agents'
 import { db } from '@/stores/db'
 import { toast } from '@/stores/toast'
@@ -29,7 +30,7 @@ export const useRuntime = create<RuntimeState>(() => ({ live: {}, running: {}, a
 const handles = new Map<ID, { abort: () => void }>()
 /** Stop pressed before the turn had a handle (it was still picking its engine): it doesn't start. */
 const stopEarly = new Set<ID>()
-/** When each chat's turn in progress started (Stop ends the Director runs that turn started). */
+/** When each chat's turn in progress started (Stop ends the subagents, workflow runs and Director runs that turn started). */
 const turnStarted = new Map<ID, number>()
 
 export function isRunning(chatId: ID): boolean {
@@ -138,8 +139,8 @@ function stopTurn(chatId: ID): void {
 }
 
 /**
- * Stop: the reply, and what it started in the background — subagent batches, the Director runs (with their renders);
- * what earlier replies started keeps going (a run's bar above the box stops it).
+ * Stop: the reply, and what it started in the background — subagent batches, workflow runs, the Director runs (with
+ * their renders); what earlier replies started keeps going (a run's bar above the box stops it).
  */
 export function stop(chatId: ID): void {
   const since = turnStarted.get(chatId) ?? (isHarnessRunning(chatId) ? useAgents.getState().runs[chatId]?.startedAt : undefined) ?? db.get('chats', chatId)?.agent?.run?.startedAt
@@ -147,17 +148,30 @@ export function stop(chatId: ID): void {
   if (since !== undefined) void stopBackground(chatId, 'stopped — its renders still going were canceled (finished shots stay). Say “carry on” to pick it up again.', since)
 }
 
-/** What a chat's reply set going in the background — subagent batches, the Director's runs — stops too. */
+/** What a chat's reply set going in the background — subagent batches, workflow runs, the Director's runs — stops too. */
 async function stopBackground(chatId: ID, why?: string, since?: number): Promise<void> {
-  const { cancelChatBatches } = await import('@/lib/agent/subagents')
-  cancelChatBatches(chatId, since)
+  await stopHelpers(chatId, since)
   const { stopRunsFrom } = await import('@/features/studio/director/autopilot')
   await stopRunsFrom(chatId, why, since).catch(() => {})
 }
 
+/** The subagent batches and workflow runs a chat started (since then) — they live in this window only. */
+async function stopHelpers(chatId: ID, since?: number): Promise<void> {
+  const { cancelChatBatches } = await import('@/lib/agent/subagents')
+  cancelChatBatches(chatId, since)
+  const { cancelChatWorkflows } = await import('@/lib/agent/workflows')
+  cancelChatWorkflows(chatId, since)
+}
+
+// A harness turn stopped anywhere — Stop on the phone or in another window, its chat deleted — ends the workflow runs
+// and subagent batches it started over MCP, which run here in the PC's window (a Stop pressed here has already ended
+// them: stopping a run twice does nothing; the Director's runs stop through their documents from any device).
+if (typeof window !== 'undefined' && window.stitch && !isPhone) on('agents:turnCancelled', (e) => void stopHelpers(e.chatId, e.since))
+
 /**
  * Delete a chat: its turn stops first (a loop still writing would otherwise outlive it), a voice call on it ends, and
- * the Director's runs it started stop with their renders — nothing it set going carries on, now or after a restart.
+ * everything it set going stops — its subagents, every workflow run, the Director's runs with their renders — so
+ * nothing carries on, now or after a restart.
  */
 export async function deleteChat(chatId: ID): Promise<void> {
   stopTurn(chatId)

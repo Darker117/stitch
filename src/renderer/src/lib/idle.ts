@@ -45,6 +45,12 @@ export function isIdle(): boolean {
   return idle
 }
 
+/** Follow idle changes outside React; returns the unsubscribe. */
+export function onIdleChange(fn: () => void): () => void {
+  listeners.add(fn)
+  return () => listeners.delete(fn)
+}
+
 /** True while nobody's looking (re-renders when that changes). */
 export function useIdle(): boolean {
   return useSyncExternalStore(

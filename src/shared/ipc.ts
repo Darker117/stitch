@@ -14,6 +14,7 @@ import type {
   CollectionName,
   Connector,
   DbChange,
+  DbSince,
   DownloadState,
   GenJob,
   GenRequest,
@@ -708,6 +709,8 @@ export interface IpcInvoke {
 
   // generic document store
   'db:list': [[collection: CollectionName], unknown[]]
+  /** Catching up (a phone after its link dropped): what changed after `version` of `epoch` (null = all of it). */
+  'db:since': [[collection: CollectionName, epoch: string | null, version: number], DbSince]
   'db:get': [[collection: CollectionName, id: ID], unknown | null]
   'db:put': [[collection: CollectionName, doc: unknown], unknown]
   'db:patch': [[collection: CollectionName, id: ID, patch: Record<string, unknown>], unknown]
@@ -1235,12 +1238,15 @@ export interface IpcEvents {
   'agents:status': import('./agents').AgentsStatus
   /** Live progress of harness turns (text/thinking as it streams, plans, permission prompts, the end). */
   'agents:live': import('./agents').AgentLiveEvent
+  /** A harness turn was stopped (anywhere): the PC window stops the workflow runs / subagent batches it started since `since`. */
+  'agents:turnCancelled': { chatId: ID; since: number }
   /** A linked PC's voice engine changed (install progress, servers, weights) or a copy to it moved. */
   'voice:node': { nodeId: string; status: import('./voice-node').NodeVoiceStatus | null; copy?: import('./voice-node').VoiceRemoteState['copy'] }
   'editor:export': ExportProgress
   'download:progress': DownloadState
   /** Local model files or their metadata changed (download finished, identified, deleted). */
-  'models:changed': null
+  /** `{ looks: true }`: only model previews changed (thumbnails made, NSFW ratings) — the files and recipes didn't. */
+  'models:changed': null | { looks: true }
   'backup:changed': import('./backups').RestorePoint[]
   'update:state': UpdateState
   'remote:changed': RemoteStatus

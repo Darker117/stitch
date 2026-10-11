@@ -2,7 +2,8 @@
 // the app: pictures, clips, stories, characters, music, voices, settings, moving around, looking at the screen),
 // web search and skills. It also runs voice chat's turns (`voice`: short spoken replies; each step's text is handed
 // to the caller as it streams). Chats run by a harness agent (DeepSeek Harness / Hermes) go through
-// `services/agents` instead (see `runtime.ts`).
+// `services/agents` instead (see `runtime.ts`). A chat on Ultra / Ultracode (the effort slider's top stop) also gets
+// the `workflow` tool and its guide (`@shared/workflows`): the agent orchestrates helper agents through workflows.
 import { nanoid } from 'nanoid'
 import { APP_TOOL_GROUPS, type AgentDef, type AppToolGroup } from '@shared/agents'
 import { approvalModeOf } from '@shared/approvals'
@@ -10,6 +11,7 @@ import { sizeLabel } from '@shared/context'
 import { appMap } from '@shared/manual'
 import type { LlmMessage, LlmTool } from '@shared/ipc'
 import { recoverToolCalls } from '@shared/tool-text'
+import { isUltra, ultraKindOf, workflowGuide } from '@shared/workflows'
 import type { Asset, Chat, ChatMessage, ChatToolCall, ID, LlmConnector, LlmModelInfo } from '@shared/types'
 import { invoke, streamLlm, type StreamHandle } from '@/lib/api'
 import { defaultLlm, type LlmChoice } from '@/lib/llm'
@@ -22,6 +24,7 @@ import { db } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
 import { modelMaxOutput, needsCompaction, promptEstimate, requestEffort, requestTokens, usageAfter } from '@/lib/agent/context'
 import { compactMessages, compactSoon, withSummary } from '@/lib/agent/compact'
+import { WORKFLOW_TOOL } from '@/lib/agent/tools/workflows'
 
 /** Offers more app tools by area to models that start with the core set. */
 export const LOAD_TOOLS = 'load_tools'
@@ -51,8 +54,8 @@ export function setVirtualAgent(chatId: ID, agent: AgentDef | null): void {
   else virtualAgents.delete(chatId)
 }
 
-/** Tools a subagent never gets (no subagents of subagents). */
-export const PARENT_ONLY_TOOLS = new Set(['spawn_subagents', 'manage_subagents'])
+/** Tools a subagent (or a workflow's agent) never gets: no subagents of subagents, no workflows inside workflows. */
+export const PARENT_ONLY_TOOLS = new Set(['spawn_subagents', 'manage_subagents', WORKFLOW_TOOL])
 
 /** The agent a chat runs with (Stitch's own engine only — harness chats never reach this loop). */
 function chatAgent(chat: Chat | undefined): AgentDef | undefined {
@@ -63,6 +66,11 @@ function chatAgent(chat: Chat | undefined): AgentDef | undefined {
 
 function toolGroups(chat: Chat | undefined): 'all' | 'none' | AppToolGroup[] {
   return chatAgent(chat)?.appTools ?? 'all'
+}
+
+/** The chat is on Ultra / Ultracode: its agent orchestrates workflows (never a subagent's or a workflow agent's own chat). */
+function ultraOn(chat: Chat | undefined): boolean {
+  return !!chat && isUltra(chat.effort) && !virtualAgents.has(chat.id)
 }
 
 /** Groups the model loaded earlier in this chat. */
@@ -89,15 +97,19 @@ function chatTools(chat: Chat, llm: LlmChoice, voice: boolean): LlmTool[] {
   const vision = canSee(llm)
   // Spoken chats can't show the approval card: the model asks out loud and passes `approved`.
   const ask = (s: ReturnType<typeof appToolSpecs>[number]): typeof s => (voice && chat.askBeforeGenerating ? withApprovalParam(s) : s)
+  // On Ultra the workflow tool is offered directly, whatever the agent's tool areas (the Director, the System Director…).
+  const ultra = ultraOn(chat)
   let specs = appToolSpecs({ groups, vision })
-    .filter((s) => !virtualAgents.has(chat.id) || !PARENT_ONLY_TOOLS.has(s.name))
-    .map(ask)
+  if (ultra && !specs.some((s) => s.name === WORKFLOW_TOOL)) specs.push(...appToolSpecs({ groups: ['agents'], vision }).filter((s) => s.name === WORKFLOW_TOOL))
+  specs = specs.filter((s) => !virtualAgents.has(chat.id) || !PARENT_ONLY_TOOLS.has(s.name)).map(ask)
   const tools: LlmTool[] = []
   if (!HOSTED.has(modelOf(llm).conn?.kind ?? 'lmstudio')) {
     // The agent's own areas come loaded (the Director's tools…).
     const loaded = new Set([...loadedGroups(chat), ...(chatAgent(chat)?.focus ?? [])])
-    const rest = APP_TOOL_GROUPS.filter((g) => !loaded.has(g.id) && specs.some((s) => s.group === g.id && !s.core))
-    specs = specs.filter((s) => s.core || loaded.has(s.group))
+    // The core tools (and on Ultra the workflow tool) are always there.
+    const always = (s: (typeof specs)[number]): boolean => !!s.core || (ultra && s.name === WORKFLOW_TOOL)
+    const rest = APP_TOOL_GROUPS.filter((g) => !loaded.has(g.id) && specs.some((s) => s.group === g.id && !always(s)))
+    specs = specs.filter((s) => always(s) || loaded.has(s.group))
     if (rest.length) {
       tools.push({
         name: LOAD_TOOLS,
@@ -148,6 +160,10 @@ async function currentPage(): Promise<string> {
   }
 }
 
+/**
+ * The chat's system prompt. Nothing in it changes from turn to turn on its own (Ultra's guide carries no live numbers —
+ * how many agents run at once is in each run's result), so the model's prompt cache holds.
+ */
 export function systemPrompt(chat: Chat, opts: { llm: LlmChoice; voice?: boolean; page?: string }): string {
   const settings = useSettings.getState().settings
   const agent = chatAgent(chat)
@@ -159,6 +175,7 @@ export function systemPrompt(chat: Chat, opts: { llm: LlmChoice; voice?: boolean
   const where = opts.page ?? useAppLocation.getState().path
   const guide = appToolGuide({ groups, vision, voice: opts.voice })
   const skills = chatSkillsGuide(chat)
+  const ultra = ultraOn(chat) ? workflowGuide({ kind: ultraKindOf(chat, agent), askFirst: chat.askBeforeGenerating, voice: opts.voice }) : ''
   return [
     agent?.builtin === 'stitch' || !agent ? 'You are Stitch, the agent inside the user’s local AI studio.' : `You are ${agent.name}, an agent inside Stitch, the user’s local AI studio.`,
     'You can operate the whole app for them with your tools: make pictures and short videos with sound, compose music, speak lines and make voices, design characters, write and play interactive stories, edit videos, find things in their library, move around the app, change any setting and run its engines. Everything runs on their own GPUs.',
@@ -178,6 +195,7 @@ export function systemPrompt(chat: Chat, opts: { llm: LlmChoice; voice?: boolean
     settings?.userName ? `The user's name is ${settings.userName}.` : '',
     project?.style ? `\nProject style to respect: ${project.style}` : '',
     agent?.instructions?.trim() ? `\nYour instructions:\n${agent.instructions.trim()}` : '',
+    ultra ? `\n${ultra}` : '',
     `\nSaved characters:\n${roster}`
   ]
     .filter((l) => l !== '')
@@ -310,6 +328,7 @@ export interface ToolRunResult {
   assets?: ID[]
   images?: string[]
   subagents?: import('@shared/subagents').SubagentRun[]
+  workflow?: import('@shared/workflows').WorkflowRunView
 }
 
 /** Run one tool call of the chat's own agent. */
@@ -324,6 +343,8 @@ export async function executeTool(
     return { result: JSON.stringify(names.length ? { ok: true, loaded: groups, tools: names } : { ok: false, error: 'Unknown area' }) }
   }
   if (WEB_TOOL_NAMES.has(call.name)) return { result: await runWebTool(call.name, a) }
+  // A helper agent never orchestrates (it isn't offered these, but a call written as text could still name one).
+  if (virtualAgents.has(ctx.chat.id) && PARENT_ONLY_TOOLS.has(call.name)) return { result: JSON.stringify({ ok: false, error: `${call.name} isn’t available to helper agents — do the task yourself.` }) }
   if (isAppTool(call.name)) {
     const r = await runAppTool(
       call.name,
@@ -343,7 +364,7 @@ export async function executeTool(
       },
       { approved: ctx.approved }
     )
-    return { result: r.text, jobIds: r.jobIds, assets: r.assets, images: r.images?.map((i) => i.path).filter((p): p is string => !!p), subagents: r.subagents }
+    return { result: r.text, jobIds: r.jobIds, assets: r.assets, images: r.images?.map((i) => i.path).filter((p): p is string => !!p), subagents: r.subagents, workflow: r.workflow }
   }
   // Skills: load_skill / read_skill_file and the tools of installed skills (sandboxed, permission-checked).
   const skillCall = await executeSkillCall(call, { chatId: ctx.attachTo ?? ctx.chat.id, projectId: ctx.chat.projectId, llm: ctx.llm, reserved: reserved(), onJobs: ctx.onJobs })
@@ -398,7 +419,9 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
   const done = (async () => {
     await ensureSkills()
     const first = latest()
-    const limit = opts.maxSteps ?? (opts.voice ? VOICE_STEPS : (chatAgent(first)?.maxSteps ?? (chatAgent(first)?.focus?.includes('director') ? LONG_STEPS : MAX_STEPS)))
+    // An Ultra turn orchestrates (scout, run a workflow, read it, run the next): at least the long limit.
+    const typed = chatAgent(first)?.maxSteps ?? (chatAgent(first)?.focus?.includes('director') ? LONG_STEPS : MAX_STEPS)
+    const limit = opts.maxSteps ?? (opts.voice ? VOICE_STEPS : ultraOn(first) ? Math.max(typed, LONG_STEPS) : typed)
     // A step that only says what it will do gets a nudge (twice a turn at most); one that repeats the same calls
     // three times in a row ends the turn.
     let nudges = 0
@@ -627,13 +650,13 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
           if (r === STOPPED) {
             // Stopped while it ran (a render it waits for, an export): the turn ends now; what it started carries on
             // and its results still reach the card.
-            work.then((late) => patchLater({ jobIds: late.jobIds ?? jobIds, assets: late.assets }), () => {})
+            work.then((late) => patchLater({ jobIds: late.jobIds ?? jobIds, assets: late.assets, ...(late.workflow ? { workflow: late.workflow } : {}) }), () => {})
             const note = jobIds?.length ? 'Stopped by the user while it ran — its renders keep going and land here.' : 'Stopped by the user while it ran.'
             await setCall({ status: 'done', result: note, jobIds })
             await addResult(JSON.stringify({ ok: true, stopped: true, note, ...(jobIds?.length ? { jobIds } : {}) }))
             return
           }
-          await setCall({ status: 'done', result: r.result, jobIds: r.jobIds, assets: r.assets, ...(r.subagents ? { subagents: r.subagents } : {}) })
+          await setCall({ status: 'done', result: r.result, jobIds: r.jobIds, assets: r.assets, ...(r.subagents ? { subagents: r.subagents } : {}), ...(r.workflow ? { workflow: r.workflow } : {}) })
           await addResult(r.result, { attachments: r.assets, images: r.images?.length ? r.images : undefined })
         } catch (err) {
           const msg = err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(err)

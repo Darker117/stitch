@@ -7,16 +7,32 @@
 // come from `@shared/llm-params` (effortSupport); the chat keeps its choice (`Chat.effort`). Reusable wherever a model
 // is picked (`EffortPanel`). The pill shows the level a request really runs at (the nearest the model has —
 // `effort-math.ts displayLevel`), and the popover keeps the reply limit next to it (thinking comes on top of it).
+//
+// Where agents work (chats, the System Director, the Director, the Workflow Builder — not stories) the slider goes one
+// stop further: Ultra, called Ultracode in code chats (`@shared/workflows`) — Max thinking plus multi-agent workflows.
+// Choosing it grows the track (a clip, so nothing reflows), the deep accent gradient sweeps in from the right and the
+// pixel unicorn takes the knob's place and gallops, each stride sending a grid wave across the track
+// (`components/unicorn-run`); a Budget row under it caps what the chat's workflow runs may spend. A model that doesn't
+// think gets two stops then: Standard (one agent, as usual — it clears the chat's effort: `UltraOption.onStandard`)
+// and Ultra.
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Brain, ChevronDown, HelpCircle } from 'lucide-react'
-import { EFFORT_LEVELS, effortLabel, type EffortSupport, type ThinkingEffort } from '@shared/llm-params'
+import { EFFORT_LEVELS, effectiveEffort, effortLabel, type EffortSupport, type ThinkingEffort } from '@shared/llm-params'
+import { budgetLabel, chatLedgerSpend, ultraHelp, ultraKindOf, ultraLabel, ULTRA_BUDGETS, type UltraKind } from '@shared/workflows'
+import { formatTokens } from '@shared/context'
+import type { Chat, ID } from '@shared/types'
 import { cn } from '@/lib/utils'
-import { spring, springSnappy } from '@/lib/motion'
+import { ease, spring, springSnappy } from '@/lib/motion'
 import type { LlmChoice } from '@/lib/llm'
+import { db, useDoc } from '@/stores/db'
+import { engineFor, useAgents } from '@/stores/agents'
+import { useWorkflows } from '@/lib/agent/workflows'
+import { Segmented } from '@/components/ui/controls'
 import { Popover, Tooltip } from '@/components/ui/overlay'
+import { UnicornGlyph, UnicornRun } from '@/components/unicorn-run'
 import { ReplyLimitRow } from './ContextMeter'
-import { displayLevel, KNOB, pickIndex, stopLeft } from './effort-math'
+import { displayLevel, effortStops, KNOB, levelName, pickIndex, stopLeft, storedEffort } from './effort-math'
 
 // ─── Max: the halftone ───────────────────────────────────────────────────────
 
@@ -157,15 +173,20 @@ function smooth(a: number, b: number, x: number): number {
 
 // ─── The slider ──────────────────────────────────────────────────────────────
 
+/** The Ultra plate's shape: the track's own pill, grown 8 px above and below (`-top-2 -bottom-2`). */
+const PLATE_TRACK = 'inset(8px 0px 8px 0px round 999px)'
+const PLATE_FULL = 'inset(0px 0px 0px 0px round 999px)'
+
 /**
  * Levels as stops (the recommended one a bar), a soft fill up to the knob below Max, the halftone at Max, a white knob.
- * A press always sets the level under it (also the one shown — a chat whose choice the model doesn't have takes it);
- * a drag sets each new level once.
+ * With Ultra as the last stop the slider keeps room above and below the track, and at Ultra a taller plate grows out
+ * of the track (clip-path) with the running unicorn where the knob was. A press always sets the level under it (also
+ * the one shown — a chat whose choice the model doesn't have takes it); a drag sets each new level once.
  */
-const EffortSlider = forwardRef<HTMLDivElement, { levels: ThinkingEffort[]; value: ThinkingEffort; recommended: ThinkingEffort; onChange: (e: ThinkingEffort) => void }>(function EffortSlider(
-  { levels, value, recommended, onChange },
-  ref
-) {
+const EffortSlider = forwardRef<
+  HTMLDivElement,
+  { levels: ThinkingEffort[]; value: ThinkingEffort; recommended: ThinkingEffort; onChange: (e: ThinkingEffort) => void; labelOf: (e: ThinkingEffort) => string }
+>(function EffortSlider({ levels, value, recommended, onChange, labelOf }, ref) {
   const track = useRef<HTMLDivElement>(null)
   useImperativeHandle(ref, () => track.current as HTMLDivElement, [])
   const [width, setWidth] = useState(0)
@@ -182,6 +203,8 @@ const EffortSlider = forwardRef<HTMLDivElement, { levels: ThinkingEffort[]; valu
   const n = Math.max(1, levels.length - 1)
   const index = Math.max(0, levels.indexOf(value))
   const max = value === 'max'
+  const tall = levels[levels.length - 1] === 'ultra'
+  const ultra = tall && value === 'ultra'
   /** Left edge of the knob at stop i. */
   const stopX = (i: number): number => stopLeft(i, levels.length, width)
   const knobX = stopX(index)
@@ -205,7 +228,7 @@ const EffortSlider = forwardRef<HTMLDivElement, { levels: ThinkingEffort[]; valu
         aria-valuemin={0}
         aria-valuemax={n}
         aria-valuenow={index}
-        aria-valuetext={effortLabel(value)}
+        aria-valuetext={labelOf(value)}
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture(e.pointerId)
           dragging.current = true
@@ -222,41 +245,59 @@ const EffortSlider = forwardRef<HTMLDivElement, { levels: ThinkingEffort[]; valu
           else return
           e.preventDefault()
         }}
-        className="milled relative h-7 cursor-pointer touch-none rounded-full outline-none focus-visible:shadow-[var(--milled-shadow),var(--glow-ring)] max-md:h-9"
+        className={cn('group relative cursor-pointer touch-none outline-none focus-visible:shadow-none', tall && 'py-2')}
       >
-        <div className="absolute inset-0 overflow-hidden rounded-full">
-          {/* Below Max: a soft fill up to the knob (a clip, so it glides). */}
-          <motion.div
-            className="absolute inset-0 bg-[linear-gradient(90deg,color-mix(in_oklab,var(--accent-2)_16%,transparent),color-mix(in_oklab,var(--accent)_34%,transparent))]"
-            initial={false}
-            animate={{ clipPath: `inset(0 ${Math.max(0, 100 - ((knobX + KNOB) / Math.max(1, width)) * 100).toFixed(2)}% 0 0 round 999px)`, opacity: max ? 0 : 1 }}
-            transition={spring}
-          />
-          {/* Max: the halftone grows out of the knob (replays each time Max shows). */}
+        <div className="milled relative h-7 rounded-full group-focus-visible:shadow-[var(--milled-shadow),var(--glow-ring)] max-md:h-9">
+          <div className="absolute inset-0 overflow-hidden rounded-full">
+            {/* Below Max: a soft fill up to the knob (a clip, so it glides). */}
+            <motion.div
+              className="absolute inset-0 bg-[linear-gradient(90deg,color-mix(in_oklab,var(--accent-2)_16%,transparent),color-mix(in_oklab,var(--accent)_34%,transparent))]"
+              initial={false}
+              animate={{ clipPath: `inset(0 ${Math.max(0, 100 - ((knobX + KNOB) / Math.max(1, width)) * 100).toFixed(2)}% 0 0 round 999px)`, opacity: max || ultra ? 0 : 1 }}
+              transition={spring}
+            />
+            {/* Max: the halftone grows out of the knob (replays each time Max shows). */}
+            <AnimatePresence>
+              {max && width > 0 && (
+                <motion.div key="max" className="absolute inset-0" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.25 }}>
+                  <MaxHalftone originX={stopX(index) + KNOB / 2} />
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+          {/* Ultra: the plate grows out of the track and the unicorn runs on it (its grid dissolves when it goes). */}
           <AnimatePresence>
-            {max && width > 0 && (
-              <motion.div key="max" className="absolute inset-0" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.25 }}>
-                <MaxHalftone originX={stopX(index) + KNOB / 2} />
+            {ultra && width > 0 && (
+              <motion.div
+                key="ultra"
+                className="pointer-events-none absolute inset-x-0 -top-2 -bottom-2"
+                initial={{ clipPath: PLATE_TRACK }}
+                animate={{ clipPath: PLATE_FULL, transition: { type: 'spring', stiffness: 380, damping: 24 } }}
+                exit={{ clipPath: PLATE_TRACK, opacity: 0, transition: { duration: 0.34, ease } }}
+              >
+                <UnicornRun />
+                <span className="absolute inset-0 rounded-full shadow-[inset_0_1px_0_rgb(255_255_255/0.14),inset_0_0_0_1px_rgb(255_255_255/0.06)]" />
               </motion.div>
             )}
           </AnimatePresence>
+          {ultra && <span className="pointer-events-none absolute inset-x-0 -top-2 -bottom-2 rounded-full opacity-0 shadow-[var(--glow-ring)] group-focus-visible:opacity-100" />}
+          {/* Stops — the recommended one a bar; on the Ultra plate they stay as faint marks (none under the unicorn). */}
+          {levels.map((l, i) =>
+            ultra && i === index ? null : i === rec ? (
+              <span key={l} className={cn('absolute top-1/2 h-2.5 w-0.5 -translate-y-1/2 rounded-full', ultra ? 'bg-white/45' : i < index && !max ? 'bg-white/75' : 'bg-fg-3/80')} style={{ left: stopX(i) + KNOB / 2 - 1 }} />
+            ) : (
+              <span key={l} className={cn('absolute top-1/2 size-[3px] -translate-y-1/2 rounded-[1px]', ultra ? 'bg-white/40' : i < index && !max ? 'bg-white/70' : 'bg-fg-3/70')} style={{ left: stopX(i) + KNOB / 2 - 1.5 }} />
+            )
+          )}
+          {/* Knob: a white rounded tile (at Ultra the unicorn takes its place) */}
+          <motion.span
+            className="absolute top-[3px] bottom-[3px] left-0 rounded-[7px] bg-white shadow-[0_1px_6px_rgb(0_0_0/0.45)]"
+            style={{ width: KNOB }}
+            initial={false}
+            animate={{ x: knobX, opacity: ultra ? 0 : 1, scale: ultra ? 0.4 : 1 }}
+            transition={springSnappy}
+          />
         </div>
-        {/* Stops — the recommended one a bar */}
-        {levels.map((l, i) =>
-          i === rec ? (
-            <span key={l} className={cn('absolute top-1/2 h-2.5 w-0.5 -translate-y-1/2 rounded-full', i < index && !max ? 'bg-white/75' : 'bg-fg-3/80')} style={{ left: stopX(i) + KNOB / 2 - 1 }} />
-          ) : (
-            <span key={l} className={cn('absolute top-1/2 size-[3px] -translate-y-1/2 rounded-[1px]', i < index && !max ? 'bg-white/70' : 'bg-fg-3/70')} style={{ left: stopX(i) + KNOB / 2 - 1.5 }} />
-          )
-        )}
-        {/* Knob: a white rounded tile */}
-        <motion.span
-          className="absolute top-[3px] bottom-[3px] left-0 rounded-[7px] bg-white shadow-[0_1px_6px_rgb(0_0_0/0.45)]"
-          style={{ width: KNOB }}
-          initial={false}
-          animate={{ x: knobX }}
-          transition={springSnappy}
-        />
       </div>
       {/* "Recommended" under its stop */}
       <div className="relative mt-1.5 h-4">
@@ -274,13 +315,106 @@ const EffortSlider = forwardRef<HTMLDivElement, { levels: ThinkingEffort[]; valu
 })
 
 /** Why the chosen level isn't the one that runs (the model doesn't have it). */
-function missingLevel(chosen: ThinkingEffort, runs: ThinkingEffort): string {
-  return chosen === 'off' ? `This model always thinks — Off runs at ${effortLabel(runs)}.` : `This model has no ${effortLabel(chosen)} — runs at ${effortLabel(runs)}.`
+function missingLevel(chosen: ThinkingEffort, runs: ThinkingEffort, name: (e: ThinkingEffort) => string, thinks: boolean): string {
+  if (!thinks) return `This model doesn’t think — runs at ${name(runs)}.`
+  return chosen === 'off' ? `This model always thinks — Off runs at ${name(runs)}.` : `This model has no ${effortLabel(chosen)} — runs at ${name(runs)}.`
+}
+
+/**
+ * Its content's height, eased: the popover opens upwards from its pill, so whatever under the slider grows or shrinks
+ * (Ultra's longer help, its Budget row) would make the slider jump — this way it glides.
+ */
+function Glide({ children }: { children: ReactNode }): React.JSX.Element {
+  const inner = useRef<HTMLDivElement>(null)
+  const [height, setHeight] = useState<number>()
+  // Clipped only while it moves (the budget's segments and focus rings show whole otherwise).
+  const [moving, setMoving] = useState(false)
+  useLayoutEffect(() => {
+    const el = inner.current
+    if (!el) return
+    const ro = new ResizeObserver(() => setHeight(el.offsetHeight))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  return (
+    <motion.div
+      initial={false}
+      animate={height === undefined ? undefined : { height }}
+      transition={springSnappy}
+      onAnimationStart={() => setMoving(true)}
+      onAnimationComplete={() => setMoving(false)}
+      className={cn(moving && 'overflow-hidden')}
+    >
+      <div ref={inner}>{children}</div>
+    </motion.div>
+  )
+}
+
+/** Standard's help (a model that doesn't think, where Ultra is offered). */
+const STANDARD_HELP = 'One agent answers as usual.'
+
+/**
+ * Ultra / Ultracode on the slider: what the top stop is called and, with a chat to keep it, the budget its workflow
+ * runs may spend (`Chat.ultraBudget`, output tokens) and what they've spent so far.
+ */
+export interface UltraOption {
+  kind: UltraKind
+  /** null = no limit. */
+  budget?: number | null
+  spent?: number
+  /** Set the budget (absent before there's a chat: the Budget row stays hidden). */
+  onBudget?: (n: number | null) => void
+  /** Shown at Ultra instead of the Budget row when the chat's engine runs workflows of its own (no budget applies). */
+  budgetNote?: string
+  /**
+   * Standard picked (a model that doesn't think): it isn't a level, so the choice is cleared, not kept as Off — a model
+   * that thinks later runs at its recommended level. `useUltra` sets it for a chat; before there's one, the caller
+   * clears the pending choice the chat-to-be gets (the composer tray, the Director's / System Director's strips).
+   * Absent, `onChange` gets 'off'.
+   */
+  onStandard?: () => void
+}
+
+/** DeepSeek Harness runs its own `workflow` tool: Stitch can't count or cap what those runs spend. */
+const DSH_BUDGET_NOTE = 'DeepSeek Harness runs these workflows with its own tool — there’s no budget to set; what they spend shows in the context ring.'
+
+/** Budget choices as Segmented keys. */
+const budgetKey = (n: number | null): string => (n ? String(n) : 'none')
+
+/** Under the slider at Ultra: the budget for all of this chat's workflow runs, and what they've spent so far. */
+function BudgetRow({ budget, spent, onBudget }: { budget: number | null; spent: number; onBudget: (n: number | null) => void }): React.JSX.Element {
+  // A budget set elsewhere (an app tool) that isn't one of the choices still shows, in its place.
+  const choices = ULTRA_BUDGETS.includes(budget) ? ULTRA_BUDGETS : [...ULTRA_BUDGETS, budget].sort((a, b) => (a ?? 0) - (b ?? 0))
+  const over = !!budget && spent >= budget
+  return (
+    <div className="mt-2.5 border-t border-line px-1 pt-2.5">
+      <div className="flex items-center gap-1.5 pb-2">
+        <span className="label-caps">Budget</span>
+        <Tooltip content={<span className="block max-w-[240px] leading-snug">The most output tokens all of this chat’s workflow runs may spend together (thinking included). Once it’s spent, runs start no more agents and finish with what they have.</span>}>
+          <button type="button" aria-label="About the budget" className="clay-ghost grid size-5 place-items-center rounded-md text-fg-3 hover:text-fg">
+            <HelpCircle className="size-3" />
+          </button>
+        </Tooltip>
+        <span className="flex-1" />
+        {spent > 0 && (
+          <span className={cn('text-[11px] tabular-nums', over ? 'text-warning' : 'text-fg-3')}>
+            Spent so far: {formatTokens(spent)}
+            {budget ? ` of ${budgetLabel(budget)}` : ''}
+          </span>
+        )}
+      </div>
+      <div className="max-md:overflow-x-auto max-md:[scrollbar-width:none]! max-md:[&::-webkit-scrollbar]:hidden">
+        <Segmented size="sm" value={budgetKey(budget)} onChange={(k) => onBudget(k === 'none' ? null : Number(k))} items={choices.map((n) => ({ value: budgetKey(n), label: budgetLabel(n) }))} />
+      </div>
+      {over && <p className="pt-1.5 text-[11px] leading-snug text-warning">The budget is spent — new workflow runs won’t start agents until you raise it.</p>}
+    </div>
+  )
 }
 
 /**
  * The popover's body (also usable inline, e.g. a story's model settings). `value` = the choice as stored (unset =
  * recommended); the slider shows the level it runs at on this model. `footer` sits under a line (the reply limit).
+ * `ultra` adds the Ultra / Ultracode stop on top (where agents work) and, at Ultra, its Budget row.
  */
 export function EffortPanel({
   value,
@@ -288,7 +422,8 @@ export function EffortPanel({
   onChange,
   note,
   footer,
-  sliderRef
+  sliderRef,
+  ultra
 }: {
   value: ThinkingEffort | undefined
   support: EffortSupport
@@ -297,17 +432,33 @@ export function EffortPanel({
   footer?: ReactNode
   /** The slider (the popover focuses it when it opens). */
   sliderRef?: Ref<HTMLDivElement>
+  ultra?: UltraOption
 }): React.JSX.Element {
-  const runs = displayLevel(support, value)
+  const thinks = support.levels.length > 0
+  const runs = displayLevel(support, value, !!ultra)
+  const isUltra = runs === 'ultra'
+  const name = (e: ThinkingEffort): string => levelName(e, ultra?.kind, thinks)
+  // Standard clears the chat's choice (unset still shows Standard: `displayLevel`); every other stop is kept as it is.
+  const choose = (e: ThinkingEffort): void => {
+    if (storedEffort(support, e, !!ultra) === undefined && ultra?.onStandard) ultra.onStandard()
+    else onChange(e)
+  }
   const level = EFFORT_LEVELS.find((l) => l.id === runs)
-  const how = support.how === 'budget' ? 'This model only switches thinking on or off — Stitch stops its thinking at each level’s budget, so lower levels really think less.' : 'Sent to the model as its own thinking setting.'
+  const help = isUltra && ultra ? ultraHelp(ultra.kind) : !thinks && ultra ? STANDARD_HELP : level?.help
+  // Ultra thinks at the model's highest level — say so when that isn't Max (or when the model doesn't think at all).
+  const top = support.levels[support.levels.length - 1]
+  const ultraThinks = !isUltra ? undefined : !thinks ? 'This model doesn’t think — its agents answer straight away.' : top !== 'max' ? `Thinks at ${effortLabel(top)} — this model’s most.` : undefined
+  const how = !thinks
+    ? 'This model doesn’t think before it answers.'
+    : `How much the model thinks before it answers. ${support.how === 'budget' ? 'This model only switches thinking on or off — Stitch stops its thinking at each level’s budget, so lower levels really think less.' : 'Sent to the model as its own thinking setting.'}`
+  const about = ultra ? `${how} At the top, ${ultraLabel(ultra.kind)}: the agent also hands the work to many helper agents at once.` : how
   return (
-    <div className="w-[340px] max-w-full p-2.5 max-md:w-[calc(100vw-40px)]">
+    <div className="w-[340px] max-w-full p-2.5 max-md:w-[calc(100vw-56px)]">
       <div className="flex items-center gap-2 pb-2">
         <span className="text-[13px] font-semibold">Effort</span>
-        <span className="text-[13px] font-semibold text-accent drop-shadow-[0_0_6px_var(--glow-soft)]">{effortLabel(runs)}</span>
+        <span className={cn('text-[13px] font-semibold drop-shadow-[0_0_6px_var(--glow-soft)]', isUltra ? 'text-grad' : 'text-accent')}>{name(runs)}</span>
         <span className="flex-1" />
-        <Tooltip content={<span className="block max-w-[240px] leading-snug">How much the model thinks before it answers. {how}</span>}>
+        <Tooltip content={<span className="block max-w-[240px] leading-snug">{about}</span>}>
           <button type="button" aria-label="About effort" className="clay-ghost grid size-6 place-items-center rounded-md text-fg-3 hover:text-fg">
             <HelpCircle className="size-3.5" />
           </button>
@@ -317,16 +468,40 @@ export function EffortPanel({
         <span>Faster</span>
         <span>Smarter</span>
       </div>
-      <EffortSlider ref={sliderRef} levels={support.levels} value={runs} recommended={support.recommended} onChange={onChange} />
-      <p className="px-1 pt-1.5 text-[11.5px] leading-snug text-fg-2">{level?.help}</p>
-      {value && value !== runs && <p className="px-1 pt-1 text-[11px] leading-snug text-warning">{missingLevel(value, runs)}</p>}
-      {note && <p className="px-1 pt-1 text-[11px] leading-snug text-fg-3">{note}</p>}
+      <EffortSlider ref={sliderRef} levels={effortStops(support, !!ultra)} value={runs} recommended={thinks ? support.recommended : 'off'} onChange={choose} labelOf={name} />
+      {/* With Ultra on the slider, what's under it changes height between levels: it glides (`Glide`). */}
+      {ultra ? (
+        <Glide>
+          <p className="px-1 pt-1.5 text-[11.5px] leading-snug text-fg-2">{help}</p>
+          {ultraThinks && <p className="px-1 pt-1 text-[11px] leading-snug text-fg-3">{ultraThinks}</p>}
+          {value && value !== runs && <p className="px-1 pt-1 text-[11px] leading-snug text-warning">{missingLevel(value, runs, name, thinks)}</p>}
+          {note && <p className="px-1 pt-1 text-[11px] leading-snug text-fg-3">{note}</p>}
+          <AnimatePresence initial={false}>
+            {isUltra && ultra.onBudget && (
+              <motion.div key="budget" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }}>
+                <BudgetRow budget={ultra.budget ?? null} spent={ultra.spent ?? 0} onBudget={ultra.onBudget} />
+              </motion.div>
+            )}
+            {isUltra && !ultra.onBudget && ultra.budgetNote && (
+              <motion.p key="budget-note" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.2 }} className="px-1 pt-1 text-[11px] leading-snug text-fg-3">
+                {ultra.budgetNote}
+              </motion.p>
+            )}
+          </AnimatePresence>
+        </Glide>
+      ) : (
+        <>
+          <p className="px-1 pt-1.5 text-[11.5px] leading-snug text-fg-2">{help}</p>
+          {value && value !== runs && <p className="px-1 pt-1 text-[11px] leading-snug text-warning">{missingLevel(value, runs, name, thinks)}</p>}
+          {note && <p className="px-1 pt-1 text-[11px] leading-snug text-fg-3">{note}</p>}
+        </>
+      )}
       {footer && <div className="mt-2.5 border-t border-line px-1 pt-2.5">{footer}</div>}
     </div>
   )
 }
 
-const Pill = forwardRef<HTMLButtonElement, { label: string; className?: string }>(function Pill({ label, className, ...rest }, ref) {
+const Pill = forwardRef<HTMLButtonElement, { label: string; ultra?: boolean; className?: string }>(function Pill({ label, ultra, className, ...rest }, ref) {
   return (
     <motion.button
       ref={ref}
@@ -337,8 +512,8 @@ const Pill = forwardRef<HTMLButtonElement, { label: string; className?: string }
       className={cn('clay-ghost inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12px] font-medium text-fg-2 hover:text-fg max-md:h-8 [&>svg]:size-3.5', className)}
       {...rest}
     >
-      <Brain className="glow-accent" />
-      <span>{label}</span>
+      {ultra ? <UnicornGlyph size={14} /> : <Brain className="glow-accent" />}
+      <span className={cn(ultra && 'text-grad')}>{label}</span>
       <ChevronDown className="size-3! opacity-60" />
     </motion.button>
   )
@@ -347,7 +522,8 @@ const Pill = forwardRef<HTMLButtonElement, { label: string; className?: string }
 /**
  * The pill (the level a request runs at) that opens the effort popover — focus lands on the slider, so the arrow keys
  * work at once. With `llm` the popover also sets the model's longest reply (`voice`: the spoken one). Renders nothing
- * for models that don't think.
+ * for models that don't think — unless `ultra` is offered (Standard / Ultra), where the unicorn stands in for the
+ * brain while Ultra is chosen.
  */
 export function EffortPill({
   value,
@@ -355,7 +531,8 @@ export function EffortPill({
   onChange,
   className,
   llm,
-  voice
+  voice,
+  ultra
 }: {
   value: ThinkingEffort | undefined
   support: EffortSupport
@@ -363,10 +540,11 @@ export function EffortPill({
   className?: string
   llm?: LlmChoice
   voice?: boolean
+  ultra?: UltraOption
 }): React.JSX.Element | null {
   const slider = useRef<HTMLDivElement>(null)
-  if (!support.levels.length) return null
-  const runs = displayLevel(support, value)
+  if (!support.levels.length && !ultra) return null
+  const runs = displayLevel(support, value, !!ultra)
   return (
     <Popover
       side="top"
@@ -375,9 +553,45 @@ export function EffortPill({
         e.preventDefault()
         slider.current?.focus()
       }}
-      trigger={<Pill label={effortLabel(runs)} className={className} />}
+      trigger={<Pill label={levelName(runs, ultra?.kind, support.levels.length > 0)} ultra={runs === 'ultra'} className={className} />}
     >
-      <EffortPanel value={value} support={support} onChange={onChange} sliderRef={slider} footer={llm ? <ReplyLimitRow llm={llm} voice={voice} effort={runs} /> : undefined} />
+      <EffortPanel value={value} support={support} onChange={onChange} sliderRef={slider} ultra={ultra} footer={llm ? <ReplyLimitRow llm={llm} voice={voice} effort={effectiveEffort(support, runs) ?? runs} /> : undefined} />
     </Popover>
   )
+}
+
+// ─── Ultra for a chat ────────────────────────────────────────────────────────
+
+/**
+ * A chat's fields changed from the effort popover: through a voice call's copy when one is on this chat. A patch — main
+ * may be writing the chat (a harness turn), so never the whole doc; undefined clears a field.
+ */
+async function patchChat(chatId: ID, patch: Partial<Chat>): Promise<void> {
+  const { voicePatch } = await import('@/lib/voice-chat/conversation')
+  if (!voicePatch(chatId, (c) => ({ ...c, ...patch }))) await db.patch('chats', chatId, patch)
+}
+
+/** A chat's Ultra budget changed (null = no limit: the field is cleared). */
+export async function setUltraBudget(chatId: ID, n: number | null): Promise<void> {
+  await patchChat(chatId, { ultraBudget: n ?? undefined })
+}
+
+/**
+ * The Ultra option for an effort pill: for a chat, its kind (Ultracode in code chats — also when its agent has a
+ * default folder), budget and what its workflow runs spent, and Standard clearing its effort; before there's a chat,
+ * just the kind — from `kind`, else the agent / workspace picked for it.
+ */
+export function useUltra(chat: Chat | undefined, kind?: UltraKind, pending?: { agentId?: string; workspaceId?: ID }): UltraOption {
+  // Spent so far = the budget's ledger: the chat's runs in this window's store (going, or ended before their card or
+  // note is in) and what its cards kept of the others.
+  const spent = useWorkflows((s) => (chat ? chatLedgerSpend(chat.id, chat.messages, Object.values(s.runs)) : 0))
+  const agent = useDoc('agents', kind ? undefined : (chat ? chat.agent?.agentId : pending?.agentId))
+  const k = kind ?? ultraKindOf(chat ?? { agent: pending }, agent)
+  // (Re-read when the harnesses' status changes: a chat runs on DeepSeek Harness only while it's usable.)
+  useAgents((s) => s.status)
+  if (!chat) return { kind: k }
+  const id = chat.id
+  const onStandard = (): void => void patchChat(id, { effort: undefined })
+  if (engineFor(chat) === 'dsh') return { kind: k, budgetNote: DSH_BUDGET_NOTE, onStandard }
+  return { kind: k, budget: chat.ultraBudget ?? null, spent, onBudget: (n) => void setUltraBudget(id, n), onStandard }
 }

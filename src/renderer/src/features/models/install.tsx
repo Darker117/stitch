@@ -74,7 +74,8 @@ export function useInstallPlan(recipeId: string | undefined, opts: { entryId?: s
   useEffect(() => {
     if (!enabled) return
     let t: ReturnType<typeof setTimeout> | undefined
-    const off = on('models:changed', () => {
+    const off = on('models:changed', (c) => {
+      if (c?.looks) return
       clearTimeout(t)
       t = setTimeout(reload, 300)
     })
