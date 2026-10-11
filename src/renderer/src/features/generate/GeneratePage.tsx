@@ -39,7 +39,7 @@ import { AssetLightbox, AssetThumb, downloadAssets, REVEAL_LABEL, RevealIcon } f
 import { Button, IconButton } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/controls'
 import { Textarea } from '@/components/ui/input'
-import { Badge, EmptyState, Field, ProgressBar, Spinner } from '@/components/ui/misc'
+import { Badge, EmptyState, Field, GlowRing, ProgressBar, Spinner } from '@/components/ui/misc'
 import { Dialog, Menu, MenuItem, MenuSeparator, Popover, Tooltip } from '@/components/ui/overlay'
 import { db, useCollection, useCollectionLoaded } from '@/stores/db'
 import { askToDelete } from '@/features/assets/ask-delete'
@@ -585,6 +585,7 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
             <PromptField
                 wrap={(field) => (
                   <div className="glow-border rounded-[12px]" data-active={enhancing || undefined}>
+                    <GlowRing />
                     {field}
                   </div>
                 )}

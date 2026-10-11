@@ -15,12 +15,13 @@ import { Textarea } from '@/components/ui/input'
 import { Dialog, Menu, MenuItem, MenuSeparator } from '@/components/ui/overlay'
 import { invoke } from '@/lib/api'
 import { micStream } from '@/lib/audio-devices'
-import { useCollection } from '@/stores/db'
+import { useCollection, useDocs } from '@/stores/db'
 import { toast } from '@/stores/toast'
 import { ApprovalPill, ComposerTray, type TrayProps } from './ComposerTools'
+import { GlowRing } from '@/components/ui/misc'
 
 /**
- * The box's animated glow outline (`.glow-border`'s light: the same conic gradient and `spin-angle` turn) drawn once
+ * The box's animated glow outline (`.glow-border`'s light: the same conic gradient and turn, `.glow-turn`) drawn once
  * around the box and the tray under it together, so the two read as one lit shape. The outline is an SVG mask of their
  * joined shape, re-measured whenever either changes size.
  */
@@ -310,6 +311,7 @@ export const Composer = forwardRef<
 >(function Composer({ onSend, running, onStop, askFirst, onAskFirst, projectId, onProject, placeholder = 'Ask anything, or describe what to create…', autoFocus, className, docked, slim, onVoice, approvals, onApprovals, agentName = 'the agent', tray, footer }, ref) {
   const [text, setText] = useState('')
   const [attachments, setAttachments] = useState<ID[]>([])
+  const attachedById = new Map(useDocs('assets', attachments).flatMap((x) => (x && !x.hidden ? [[x.id, x] as const] : [])))
   const [files, setFiles] = useState<FileRef[]>([])
   const [picker, setPicker] = useState(false)
   const [sheet, setSheet] = useState(false)
@@ -320,7 +322,6 @@ export const Composer = forwardRef<
   const input = useRef<HTMLTextAreaElement>(null)
   const boxRef = useRef<HTMLDivElement>(null)
   const trayRef = useRef<HTMLDivElement>(null)
-  const assets = useCollection('assets')
   const projects = useCollection('projects')
   const project = projects.find((p) => p.id === projectId)
   const recorder = useRecorder((a) => setAttachments((x) => [...x, a.id]))
@@ -467,6 +468,7 @@ export const Composer = forwardRef<
             data-active={focused || undefined}
             className={cn('glass hairline relative z-[1] rounded-[18px] transition-[box-shadow] duration-500', !strip && 'glow-border', (focused || (strip && within)) && 'shadow-[0_18px_60px_-20px_color-mix(in_oklab,var(--accent)_45%,transparent)]')}
           >
+            {!strip && <GlowRing />}
             <AnimatePresence initial={false}>
               {files.length > 0 && (
                 <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={spring} className="overflow-hidden">
@@ -489,7 +491,7 @@ export const Composer = forwardRef<
                 <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={spring} className="overflow-hidden">
                   <div className="flex flex-wrap gap-2 px-3.5 pt-3">
                     {attachments.map((id) => {
-                      const a = assets.find((x) => x.id === id)
+                      const a = attachedById.get(id)
                       if (!a) return null
                       return (
                         <motion.div key={id} layout initial={{ scale: 0.8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring}>

@@ -36,11 +36,27 @@ import { MobileImmersive, MobileShell } from './shell/MobileShell'
 import { PhoneStudio } from './studio/PhoneStudio'
 import { installStudioSync } from './studio/sync'
 
+/** The PC's recipe list as of the last look (`gen:recipesIf` signature): a reconnect re-reads the list (~100 KB) only when it changed. */
+let recipesSig: string | null = null
+
+async function recipesChanged(): Promise<boolean> {
+  try {
+    const r = await invoke('gen:recipesIf', recipesSig)
+    const changed = recipesSig === null || r.sig !== recipesSig
+    recipesSig = r.sig
+    return changed
+  } catch {
+    return true // an older PC
+  }
+}
+
 /** After a reconnect, catch up on whatever changed on the PC meanwhile. */
 async function resync(): Promise<void> {
-  const [settings, jobs, recipes, comfy] = await Promise.all([invoke('settings:get'), invoke('gen:jobs'), invoke('gen:recipes'), invoke('comfy:status')])
+  const [settings, jobs, comfy, changed] = await Promise.all([invoke('settings:get'), invoke('gen:jobs'), invoke('comfy:status'), recipesChanged()])
   useSettings.setState({ settings })
-  useGen.setState({ jobs: Object.fromEntries(jobs.map((j) => [j.id, j])), recipes, comfy })
+  useGen.setState({ jobs: Object.fromEntries(jobs.map((j) => [j.id, j])), comfy })
+  // Through the store: the phone adds its own models to the PC's list.
+  if (changed) await useGen.getState().refreshRecipes()
   await reloadLoaded()
 }
 
@@ -111,6 +127,8 @@ function Root({ initial }: { initial: Pairing | null }): React.JSX.Element {
     return link.onReady(() => {
       if (first && !useOfflineMode.getState().coldStart) {
         first = false
+        // Where the PC's recipes stand now (the list itself is being read at start).
+        void recipesChanged()
         return
       }
       first = false

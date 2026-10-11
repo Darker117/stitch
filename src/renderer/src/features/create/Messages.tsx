@@ -19,7 +19,7 @@ import { Button } from '@/components/ui/button'
 import { ProgressBar, Spinner } from '@/components/ui/misc'
 import { Loader } from '@/components/ui/loader'
 import { Orb } from '@/components/ui/orb'
-import { useCollection } from '@/stores/db'
+import { loadCollection, useDbSelect, useDocs } from '@/stores/db'
 import { useGen } from '@/stores/gen'
 import type { AgentPlanEntry } from '@shared/agents'
 import { useAgents, withLive } from '@/stores/agents'
@@ -80,11 +80,15 @@ function toolMeta(call: ChatToolCall): { label: string; icon: React.ReactNode; d
 
 function ToolCard({ call, onApprove, pending, onOpen, chatId }: { call: ChatToolCall; onApprove?: (ok: boolean) => void; pending: boolean; onOpen: (id: ID) => void; chatId?: ID }): React.JSX.Element {
   const jobs = useGen((s) => s.jobs)
-  const assets = useCollection('assets')
   const navigate = useNavigate()
   const meta = toolMeta(call)
   const callJobs = (call.jobIds ?? []).map((id) => jobs[id]).filter(Boolean)
-  const outputs = callJobs.flatMap((j) => j.outputs).map((id) => assets.find((a) => a.id === id)).filter(Boolean)
+  // The few library items this card shows, by id (not the whole library: a chat has a card per call).
+  const jobOutputs = callJobs.flatMap((j) => j.outputs)
+  const madeIds = call.status === 'done' && (call.assets?.length ?? 0) <= 4 ? (call.assets ?? []) : []
+  const shown = useDocs('assets', [...jobOutputs, ...madeIds])
+  const byId = new Map(shown.filter((a) => !!a && !a.hidden).map((a) => [a!.id, a!]))
+  const outputs = jobOutputs.map((id) => byId.get(id)).filter(Boolean)
   const res = parseResult(call.result)
   const prompt = meta.detail
   const sources = call.name === 'web_search' && call.status === 'done' ? searchSources(call.result).slice(0, 5) : []
@@ -92,9 +96,14 @@ function ToolCard({ call, onApprove, pending, onOpen, chatId }: { call: ChatTool
   const active = callJobs.find((j) => j.status === 'running') ?? callJobs.find((j) => j.status === 'queued')
   const pct = active?.progress?.max ? active.progress.value / active.progress.max : undefined
   // Things a call made or means that no render card shows (a spoken line, a designed voice…), when there are few.
-  const fromJobs = new Set(callJobs.flatMap((j) => j.outputs))
-  const extras = call.status === 'done' && (call.assets?.length ?? 0) <= 4 ? (call.assets ?? []).filter((id) => !fromJobs.has(id)).map((id) => assets.find((a) => a.id === id)).filter((a) => !!a) : []
-  const voiceAsset = !extras.length && call.name === 'speak' && call.status === 'done' ? assets.find((a) => res && call.result?.includes(a.id)) : undefined
+  const fromJobs = new Set(jobOutputs)
+  const extras = madeIds.filter((id) => !fromJobs.has(id)).map((id) => byId.get(id)).filter((a) => !!a)
+  // A spoken line names its asset in the result: found by that (only for these cards).
+  const speakDone = !extras.length && call.name === 'speak' && call.status === 'done' && !!res
+  const voiceAsset = useDbSelect((d) => (speakDone ? Object.values(d.assets ?? {}).find((a) => !a.hidden && call.result?.includes(a.id)) : undefined))
+  useEffect(() => {
+    if (speakDone) void loadCollection('assets')
+  }, [speakDone])
 
   return (
     <motion.div layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={spring} className="glass hairline overflow-hidden rounded-2xl">
@@ -130,7 +139,7 @@ function ToolCard({ call, onApprove, pending, onOpen, chatId }: { call: ChatTool
         <div className="border-t border-line p-2.5">
           <div className={cn('grid gap-2', outputs.length > 1 || callJobs.length > 1 ? 'grid-cols-2' : 'grid-cols-1')}>
             {callJobs.map((j) => {
-              const out = assets.find((a) => a.id === j.outputs[0])
+              const out = byId.get(j.outputs[0])
               if (out) return <AssetThumb key={j.id} asset={out} className={out.kind === 'audio' ? 'h-24' : 'aspect-video max-h-[360px]'} fit="cover" onClick={() => onOpen(out.id)} />
               return (
                 <div key={j.id} className="relative aspect-video overflow-hidden rounded-xl bg-white/[0.03] ring-1 ring-line">
@@ -525,10 +534,12 @@ export function Messages({
   /** A narrow panel (the Director window): tighter spacing, the full width. */
   compact?: boolean
 }): React.JSX.Element {
-  const assets = useCollection('assets')
   const [lightbox, setLightbox] = useState<string | null>(null)
   const run = useAgents((s) => (chatId ? s.runs[chatId] : undefined))
   const visible = withLive(messages, run).filter((m) => m.role !== 'tool')
+  // The pictures people attached, by id (the transcript doesn't need the whole library).
+  const attached = useDocs('assets', visible.flatMap((m) => (m.role === 'user' ? (m.attachments ?? []) : [])))
+  const attachedById = new Map(attached.filter((a) => !!a && !a.hidden).map((a) => [a!.id, a!]))
   const last = visible[visible.length - 1]
   const busy = running || !!run?.running
   // An agent's plan as it stood at the end of each turn (live during the running one), on that turn's last reply.
@@ -574,7 +585,7 @@ export function Messages({
                 {(m.attachments?.length ?? 0) > 0 && (
                   <div className="flex flex-wrap justify-end gap-2">
                     {m.attachments!.map((id) => {
-                      const a = assets.find((x) => x.id === id)
+                      const a = attachedById.get(id)
                       return a ? <AssetThumb key={id} asset={a} className="size-20 max-md:size-24" onClick={() => setLightbox(id)} /> : null
                     })}
                   </div>

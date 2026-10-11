@@ -14,6 +14,7 @@ import { AspectGlyph } from './common'
 import { deleteSelection, duplicateSelection, splitAtPlayhead } from './actions'
 import { editor, useEditor } from './store'
 import { RES_PRESETS, carve, parseTime, clipDur, clipEnd, clipKind, presetFor, shortDuration, sourceLength, timecode, timelineDuration } from './model'
+import { GlowRing } from '@/components/ui/misc'
 
 // ─── Live edits: slider drags and typing collapse into one undo step ─────────
 
@@ -238,6 +239,7 @@ function ClipInspector({ clip, tl }: { clip: TimelineClip; tl: Timeline }): Reac
             onClick={() => editor.openExtend({ assetId: asset.id, clipId: clip.id })}
             className="group/ext glow-border relative flex w-full items-center gap-3 overflow-hidden rounded-xl border border-[color-mix(in_oklab,var(--accent)_30%,var(--line))] bg-[color-mix(in_oklab,var(--accent)_7%,transparent)] px-3 py-2.5 text-left transition-[background,border-color] duration-200 hover:border-[color-mix(in_oklab,var(--accent)_55%,transparent)] hover:bg-[color-mix(in_oklab,var(--accent)_12%,transparent)] max-md:py-3"
           >
+            <GlowRing />
             <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-grad text-white shadow-[0_6px_16px_-6px_var(--accent)] transition-transform duration-300 group-hover/ext:scale-105">
               <Sparkles className="size-3.5" />
             </span>

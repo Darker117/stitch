@@ -143,6 +143,19 @@ export function Divider({ className, vertical }: { className?: string; vertical?
   return <div className={cn(vertical ? 'w-px self-stretch bg-line' : 'h-px w-full bg-line', className)} />
 }
 
+/**
+ * The lit outline of a `.glow-border` box (styles.css): put it first inside the box. The light shows while the box
+ * is active (`data-active`) or focused, and turns on the compositor — no restyling or repainting while it moves. Outside a
+ * `.glow-border` box it always shows.
+ */
+export function GlowRing(): React.JSX.Element {
+  return (
+    <span aria-hidden className="glow-ring">
+      <span data-idle-pause className="glow-turn" />
+    </span>
+  )
+}
+
 export function Skeleton({ className }: { className?: string }): React.JSX.Element {
   return <div className={cn('shimmer rounded-lg shadow-[inset_0_1px_3px_rgb(0_0_0/0.3)]', className)} />
 }

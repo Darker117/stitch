@@ -40,7 +40,7 @@ import { Orb } from '@/components/ui/orb'
 import { Button, Chip, IconButton } from '@/components/ui/button'
 import { Input, SearchField, Textarea } from '@/components/ui/input'
 import { Segmented } from '@/components/ui/controls'
-import { Avatar, EmptyState, Kbd, ProgressBar, StatusDot } from '@/components/ui/misc'
+import { Avatar, EmptyState, GlowRing, Kbd, ProgressBar, StatusDot } from '@/components/ui/misc'
 import { Menu, MenuItem, MenuLabel, MenuSeparator, Popover, PopoverClose, Select } from '@/components/ui/overlay'
 import { LiveDot, Pane, PaneTabs } from './mobile'
 import { useCharacterNsfw } from '@/components/nsfw'
@@ -232,6 +232,7 @@ function ScriptCard({ busy, onGenerate, character, kind, model, blocked }: { bus
   const hint = blocked ?? deliveryHint(kind, voice, model, instructions)
   return (
     <div className="glass hairline glow-border rounded-[20px]" data-active={busy}>
+      <GlowRing />
       <div className="flex items-center gap-2 px-4 pt-3.5">
         <SpeakingAs character={character} />
         <div className="flex-1" />
@@ -467,6 +468,7 @@ function PendingClip({ p }: { p: Pending }): React.JSX.Element {
       className="glow-border rounded-2xl border border-[color-mix(in_oklab,var(--accent)_28%,transparent)] bg-[color-mix(in_oklab,var(--accent)_5%,transparent)] p-3"
       data-active="true"
     >
+      <GlowRing />
       <p className="line-clamp-2 font-serif text-[13px] leading-snug text-fg-2">{p.text}</p>
       <PendingWave className="my-2.5" height={28} />
       <div className="flex items-center justify-between text-[11px] text-fg-3">

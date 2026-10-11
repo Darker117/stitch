@@ -803,6 +803,8 @@ export interface IpcInvoke {
 
   // generation
   'gen:recipes': [[], RecipeInfo[]]
+  /** The recipes' signature, plus the recipes when they differ from `sig` (null = only the signature). */
+  'gen:recipesIf': [[sig: string | null], { sig: string; recipes?: RecipeInfo[] }]
   'gen:submit': [[req: GenRequest], GenJob[]]
   'gen:cancel': [[jobId: ID], void]
   /** Cancel every render still queued or running for an origin (+ `also` by id), follow-ups included; how many. */

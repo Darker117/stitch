@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { ComfyStatus } from '@shared/ipc'
 import type { ComfyConnector, GenKind } from '@shared/types'
 import { emit, handle } from '../../ipc'
@@ -265,6 +266,13 @@ export function registerComfy(): void {
   handle('gpu:apply', () => applyGpuLayout())
 
   handle('gen:recipes', () => listRecipes())
+  // A phone catching up after a reconnect: whether the list changed since `sig` (it's ~100 KB a read). `null` asks
+  // only for the signature; a different one gets the list too.
+  handle('gen:recipesIf', (sig) => {
+    const recipes = listRecipes()
+    const now = createHash('sha1').update(JSON.stringify(recipes)).digest('hex').slice(0, 16)
+    return sig === null || sig === undefined || now === sig ? { sig: now } : { sig: now, recipes }
+  })
   handle('gen:submit', (req) => submit(req))
   handle('gen:cancel', (id) => cancel(id))
   handle('gen:cancelWhere', (origin, also) => cancelWhere(origin, also ?? []))
