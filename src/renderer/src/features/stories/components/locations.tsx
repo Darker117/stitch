@@ -1,6 +1,7 @@
 // Location sheets in the UI (engine: `engine/location-sheets.ts`): the panel next to Story characters (Paint all,
 // automatic mode, the model they're painted with), the chip on a location card, and the views in the card editor.
 import { useMemo, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { AnimatePresence, motion } from 'motion/react'
 import { AlertTriangle, ChevronDown, Map as MapIcon, RefreshCw, RotateCcw, Sparkles, Trash2, WandSparkles } from 'lucide-react'
 import type { GenJob, ID, LocationView, StoryCard, StoryCastSettings } from '@shared/types'
@@ -25,9 +26,9 @@ const CHIP_ACCENT = 'border-[color-mix(in_oklab,var(--accent)_40%,transparent)] 
 /** A card's sheet state: views in, rendering (with progress), outdated, failed. */
 function useSheetState(card: StoryCard): { views: number; running: boolean; progress?: number; outdated: boolean; error?: string; jobs: GenJob[] } {
   const phase = useLocationRuns((s) => s.cards[card.id])
-  const all = useGen((s) => s.jobs)
   const pending = card.sheet?.pending
-  const jobs = useMemo(() => (Object.values(pending?.jobs ?? {}).filter(Boolean) as ID[]).map((id) => all[id]).filter((j): j is GenJob => !!j), [all, pending])
+  // Only this card's renders.
+  const jobs = useGen(useShallow((s) => (Object.values(pending?.jobs ?? {}).filter(Boolean) as ID[]).map((id) => s.jobs[id]).filter((j): j is GenJob => !!j)))
   const views = Object.values(card.sheet?.views ?? {}).filter(Boolean).length
   const live = jobs.filter(isActive)
   const progress = live.length ? live.reduce((n, j) => n + (j.progress?.max ? j.progress.value / j.progress.max : 0), 0) / live.length : undefined

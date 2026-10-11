@@ -1,6 +1,7 @@
 // Chat transcript: markdown replies, attachments and live tool cards. Each assistant turn's work (thinking, what it
 // said along the way, every action) folds into one line above its answer — open it to see each action's input and result.
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { AnimatePresence, motion } from 'motion/react'
@@ -79,10 +80,10 @@ function toolMeta(call: ChatToolCall): { label: string; icon: React.ReactNode; d
 }
 
 function ToolCard({ call, onApprove, pending, onOpen, chatId }: { call: ChatToolCall; onApprove?: (ok: boolean) => void; pending: boolean; onOpen: (id: ID) => void; chatId?: ID }): React.JSX.Element {
-  const jobs = useGen((s) => s.jobs)
+  // This call's renders only (a chat has a card per call; every job's progress re-rendered all of them).
+  const callJobs = useGen(useShallow((s) => (call.jobIds ?? []).map((id) => s.jobs[id]).filter(Boolean)))
   const navigate = useNavigate()
   const meta = toolMeta(call)
-  const callJobs = (call.jobIds ?? []).map((id) => jobs[id]).filter(Boolean)
   // The few library items this card shows, by id (not the whole library: a chat has a card per call).
   const jobOutputs = callJobs.flatMap((j) => j.outputs)
   const madeIds = call.status === 'done' && (call.assets?.length ?? 0) <= 4 ? (call.assets ?? []) : []
