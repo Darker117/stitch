@@ -1,6 +1,7 @@
 // Offline mode: stories, the composer, characters, settings and This phone keep working when the PC can't be
 // reached, from a copy kept on the phone (`mirror.ts`), with text and stills made on the phone. Edits are
 // journaled (`journal.ts`) and settled with the PC on reconnect (`sync.ts`, `SyncSheet.tsx`).
+import { createElement, lazy, Suspense } from 'react'
 import { App as CapApp } from '@capacitor/app'
 import { Capacitor } from '@capacitor/core'
 import type { DbChange } from '@shared/types'
@@ -15,11 +16,12 @@ import { loadJournal, saveJournal, useJournal } from './journal'
 import { loadLocalAssets, useLocalAssets } from './local-assets'
 import { loadMediaCache, useMediaCache } from './media-cache'
 import { installMirrorEvents, mirror } from './mirror'
-import { PhoneOfflineSettings } from './PhoneOfflineSettings'
 import { clearSettingsQueue, loadSettingsQueue } from './settings-queue'
 import { useOfflineMode } from './state'
 import { applyChoices, choose, chooseAll, later, noteOutage, queuePictures, refresh, reopen, startSync, useSync } from './sync'
 import { offlineTransport } from './transport'
+
+const OfflineSettings = lazy(() => import('./PhoneOfflineSettings').then((m) => ({ default: m.PhoneOfflineSettings })))
 
 /** A drop this long (while the app was up) switches to the offline copy. */
 const ENGAGE_MS = 2500
@@ -148,7 +150,8 @@ export async function installOffline(): Promise<void> {
     void mirror.flush()
   })
 
-  phoneSlots.settings = PhoneOfflineSettings
+  // Loaded when Settings → Phone shows it (it brings This phone's model pickers along).
+  phoneSlots.settings = () => createElement(Suspense, { fallback: null }, createElement(OfflineSettings))
 
   if (import.meta.env.DEV) {
     ;(window as unknown as { __offline: unknown }).__offline = { mirror, useOfflineMode, useJournal, useMediaCache, useLocalAssets, useSync, engage, disengage, startSync, refresh, choose, chooseAll, applyChoices, later, reopen }
