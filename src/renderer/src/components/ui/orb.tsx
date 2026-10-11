@@ -3,6 +3,7 @@
 import { useEffect, useRef } from 'react'
 import { hexToRgb, type RGB } from '@shared/theme'
 import { cn } from '@/lib/utils'
+import { addSlowLoop } from '@/lib/slow-loops'
 
 export type OrbState = 'idle' | 'thinking' | 'listening' | 'generating'
 
@@ -63,23 +64,21 @@ export function Orb({ size = 132, state = 'idle', className, density = 1 }: { si
     let colorsAt = 0
 
     let raf = 0
-    let wait: ReturnType<typeof setTimeout> | undefined
     let last = performance.now()
     let rotY = 0
     let energy = 0 // eases towards the target for the current state
     let visible = true
-    // Resting, the sphere turns a few pixels a second: it draws at RESTING fps (each step a fraction of a pixel, so it
-    // looks the same) instead of the display's 60–120. Busy states, and the ease into and out of them, draw every frame.
-    // Off screen (a chat's earlier replies each have one) it stops altogether until it scrolls back.
-    const resting = 1000 / (size <= 40 ? 15 : 30)
-    const next = (now: number): void => {
-      if (!visible || document.hidden) return
-      if (stateRef.current === 'idle' && energy < 0.01) {
-        wait = setTimeout(() => (raf = requestAnimationFrame(frame)), Math.max(0, resting - (performance.now() - now)))
-      } else raf = requestAnimationFrame(frame)
+    // Resting, the sphere turns a few pixels a second: it draws on the shared slow clock (`lib/slow-loops`, 30 fps — 15
+    // when small — every orb on the same ticks; each step a fraction of a pixel, so it looks the same) instead of the
+    // display's 60–120. Busy states, and the ease into and out of them, draw every frame. Off screen (a chat's earlier
+    // replies each have one), hidden or with the window idle, it stops until it's seen again.
+    const resting = (): boolean => stateRef.current === 'idle' && energy < 0.01
+    const next = (): void => {
+      if (!visible || document.hidden || resting()) return
+      raf = requestAnimationFrame(frame)
     }
     const wake = (): void => {
-      if (raf || wait || !visible || document.hidden) return
+      if (raf || !visible || document.hidden || resting()) return
       last = performance.now()
       raf = requestAnimationFrame(frame)
     }
@@ -92,14 +91,13 @@ export function Orb({ size = 132, state = 'idle', className, density = 1 }: { si
 
     const frame = (now: number): void => {
       raf = 0
-      wait = undefined
       if (!visible || document.hidden) return
       if (now - colorsAt > 400) {
         colors = readColors()
         colorsAt = now
       }
-      // (Resting steps are up to 67 ms apart; longer gaps — back on screen — were reset by `wake`.)
-      const dt = Math.min(0.1, (now - last) / 1000)
+      // (Resting steps are up to 67 ms apart; a longer gap — back on screen, the window back — turns it by at most that.)
+      const dt = Math.min(0.07, (now - last) / 1000)
       last = now
       const s = stateRef.current
       const target = s === 'idle' ? 0 : s === 'listening' ? 0.55 : s === 'thinking' ? 0.8 : 1
@@ -141,19 +139,15 @@ export function Orb({ size = 132, state = 'idle', className, density = 1 }: { si
         ctx.fill()
       }
       ctx.globalCompositeOperation = 'source-over'
-      next(now)
+      next()
     }
     raf = requestAnimationFrame(frame)
-    // A state change (idle → thinking) shouldn't wait out a resting step.
-    poke.current = () => {
-      if (!wait) return
-      clearTimeout(wait)
-      wait = undefined
-      wake()
-    }
+    const offSlow = addSlowLoop(el, () => resting() && !raf && frame(performance.now()), size <= 40 ? 15 : 30)
+    // A state change (idle → thinking) starts the frame-by-frame drawing at once.
+    poke.current = wake
     return () => {
       cancelAnimationFrame(raf)
-      clearTimeout(wait)
+      offSlow()
       io.disconnect()
       document.removeEventListener('visibilitychange', wake)
       poke.current = () => {}
