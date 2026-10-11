@@ -12,7 +12,7 @@ import { invoke } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { searchSources } from '@/lib/web'
 import { skillCallMeta } from '@/lib/skills-tools'
-import { appTool } from '@/lib/agent/registry'
+import { appTool, useCatalogue } from '@/lib/agent/registry'
 import { ease, spring } from '@/lib/motion'
 import { AssetLightbox, AssetThumb } from '@/components/media'
 import { NsfwJobImg } from '@/components/nsfw'
@@ -80,6 +80,7 @@ function toolMeta(call: ChatToolCall): { label: string; icon: React.ReactNode; d
 }
 
 function ToolCard({ call, onApprove, pending, onOpen, chatId }: { call: ChatToolCall; onApprove?: (ok: boolean) => void; pending: boolean; onOpen: (id: ID) => void; chatId?: ID }): React.JSX.Element {
+  useCatalogue() // labels and icons come from the tools, which load on first use
   // This call's renders only (a chat has a card per call; every job's progress re-rendered all of them).
   const callJobs = useGen(useShallow((s) => (call.jobIds ?? []).map((id) => s.jobs[id]).filter(Boolean)))
   const navigate = useNavigate()
@@ -383,6 +384,7 @@ function resultText(r: string | undefined): { text: string; error?: string } {
 
 /** One action in the list: what it is, and — opened — what it was given and what came back. */
 function ActionRow({ call, chatId }: { call: ChatToolCall; chatId?: ID }): React.JSX.Element {
+  useCatalogue() // labels and icons come from the tools, which load on first use
   const [open, setOpen] = useState(false)
   if (call.harness) return <HarnessToolCard call={call} chatId={chatId} />
   const meta = toolMeta(call)
@@ -445,6 +447,7 @@ function ActionRow({ call, chatId }: { call: ChatToolCall; chatId?: ID }): React
  * (or "Thought for 6s"). Opened, every step in order — thinking, what it said along the way, each action.
  */
 function ActivityGroup({ steps, running, since, until, chatId }: { steps: Step[]; running: boolean; since: number; until: number; chatId?: ID }): React.JSX.Element {
+  useCatalogue() // labels and icons come from the tools, which load on first use
   const [open, setOpen] = useState(false)
   const calls = steps.flatMap((x) => (x.kind === 'call' ? [x.call] : []))
   const failed = calls.filter((c) => c.status === 'error').length

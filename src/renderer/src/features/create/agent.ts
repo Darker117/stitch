@@ -18,7 +18,7 @@ import { defaultLlm, type LlmChoice } from '@/lib/llm'
 import { runWebTool, WEB_GUIDE, WEB_TOOL_NAMES, WEB_TOOLS, webEnabled } from '@/lib/web'
 import { chatSkillsGuide, ensureSkills } from '@/lib/skills'
 import { chatSkillLlmTools, chatSkillToolNames, executeSkillCall, skillCallNeedsApproval } from '@/lib/skills-tools'
-import { appTool, appToolGuide, appToolSpecs, isAppTool, isGenerativeCall, runAppTool, toLlmTool, withApprovalParam } from '@/lib/agent/registry'
+import { appTool, appToolGuide, appToolSpecs, isAppTool, isGenerativeCall, loadCatalogue, runAppTool, toLlmTool, withApprovalParam } from '@/lib/agent/registry'
 import { useAppLocation } from '@/lib/agent/app-nav'
 import { db } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
@@ -336,6 +336,7 @@ export async function executeTool(
   call: ChatToolCall,
   ctx: { chat: Chat; llm: LlmChoice; voice?: boolean; approved?: boolean; onJobs: (ids: ID[]) => void; signal?: AbortSignal; attachTo?: ID }
 ): Promise<ToolRunResult> {
+  await loadCatalogue()
   const a = call.args as Record<string, unknown>
   if (call.name === LOAD_TOOLS) {
     const groups = (Array.isArray(a.groups) ? a.groups : [a.groups]).map(String).filter((g) => APP_TOOL_GROUPS.some((x) => x.id === g)) as AppToolGroup[]
@@ -417,6 +418,8 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
   if (webEnabled('chat') && !opts.voice && /https?:\/\/|www\.|\b(search|google|look (it |this )?up|find out|web|online|internet|news|latest|today|tonight|this week|current(ly)?|right now|price|weather|score|release(d)?|who is|what is|when (is|did|was)|where is|wiki)\b/i.test(asked)) void invoke('web:start').catch(() => {})
 
   const done = (async () => {
+    // The tools come in on first use (`registry.ts loadCatalogue`).
+    await loadCatalogue()
     await ensureSkills()
     const first = latest()
     // An Ultra turn orchestrates (scout, run a workflow, read it, run the next): at least the long limit.
