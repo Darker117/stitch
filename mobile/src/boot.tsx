@@ -1,5 +1,5 @@
 // Boot: restore the pairing, connect to the PC, then mount the desktop app with phone chrome.
-import { StrictMode, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, StrictMode, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createHashRouter } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
@@ -25,7 +25,6 @@ import { installVoiceRelay } from './bridge/voice'
 import { loadPairing, type Pairing } from './bridge/pairing'
 import { installSystem } from './bridge/system'
 import { installDevice } from './device'
-import { DevicePage } from './device/DevicePage'
 import { engage, installOffline, offlineCopyExists, useOfflineMode } from './offline'
 import { guardRoutes } from './offline/guard'
 import { ConnectScreen, pairFromQr } from './pair/ConnectScreen'
@@ -35,6 +34,9 @@ import { installInsets } from './shell/insets'
 import { MobileImmersive, MobileShell } from './shell/MobileShell'
 import { PhoneStudio } from './studio/PhoneStudio'
 import { installStudioSync } from './studio/sync'
+
+/** More → This phone, loaded when it's opened. */
+const DevicePage = lazy(() => import('./device/DevicePage').then((m) => ({ default: m.DevicePage })))
 
 /** The PC's recipe list as of the last look (`gen:recipesIf` signature): a reconnect re-reads the list (~100 KB) only when it changed. */
 let recipesSig: string | null = null
@@ -105,7 +107,7 @@ function Root({ initial }: { initial: Pairing | null }): React.JSX.Element {
   const router = useMemo(
     () =>
       createHashRouter([
-        { element: <MobileShell onPair={repair} />, children: [...guardRoutes(shellRoutes), { path: '/phone', element: <DevicePage /> }] },
+        { element: <MobileShell onPair={repair} />, children: [...guardRoutes(shellRoutes), { path: '/phone', element: <Suspense fallback={null}><DevicePage /></Suspense> }] },
         { element: <MobileImmersive onPair={repair} />, children: immersiveRoutes }
       ]),
     // eslint-disable-next-line react-hooks/exhaustive-deps

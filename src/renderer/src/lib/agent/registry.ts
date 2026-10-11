@@ -8,79 +8,50 @@ import { isPhone } from '@/lib/platform'
 import { db, loadCollection } from '@/stores/db'
 import { defaultLlm } from '@/lib/llm'
 import type { AppTool, AppToolContext } from './types'
+import type { ToolModule } from './catalogue'
+import { useSyncExternalStore } from 'react'
 import { approvalModeOf } from '@shared/approvals'
 import { confirmed, fail } from './helpers'
-import * as agentsMod from './tools/agents'
-import * as subagentsMod from './tools/subagents'
-import * as workflowsMod from './tools/workflows'
-import * as appMod from './tools/app'
-import * as charactersMod from './tools/characters'
-import * as chatsMod from './tools/chats'
-import * as chubMod from './tools/chub'
-import * as guideMod from './tools/guide'
-import * as imagesMod from './tools/images'
-import * as modelsMod from './tools/models'
-import * as stylesMod from './tools/styles'
-import * as backupsMod from './tools/backups'
-import * as comfyMod from './tools/comfy'
-import * as jobsMod from './tools/jobs'
-import * as libraryMod from './tools/library'
-import * as musicMod from './tools/music'
-import * as musicMoreMod from './tools/music-more'
-import * as recipesMod from './tools/recipes'
-import * as settingsMod from './tools/settings'
-import * as storiesMod from './tools/stories'
-import * as storyMoreMod from './tools/story-more'
-import * as studioMod from './tools/studio'
-import * as directorMod from './tools/director'
-import * as systemMod from './tools/system'
-import * as uiMod from './tools/ui'
-import * as videoMod from './tools/video'
-import * as voicesMod from './tools/voices'
 import { ensureRestorePoint } from './effects'
 
-/** A tools module: its tools, and optionally system-prompt lines on using them well (`guide`). */
-interface ToolModule {
-  tools: AppTool[]
-  guide?: (ctx: { groups: 'all' | AppToolGroup[]; vision: boolean; voice: boolean }) => string
+/** The tools (`catalogue.ts`), once loaded. */
+let MODULES: ToolModule[] = []
+let ALL: AppTool[] = []
+const byName = new Map<string, AppTool>()
+let loading: Promise<void> | null = null
+let loaded = false
+const onLoaded = new Set<() => void>()
+
+/**
+ * Load the tools (once). They're most of the app's code, and a phone opening a story never needs them, so they come
+ * in on first use (the phone warms them a few seconds after start; the PC's window loads them at once to register
+ * them with main). Every async entry point here awaits it; the sync ones see no tools until it's in.
+ */
+export function loadCatalogue(): Promise<void> {
+  loading ??= import('./catalogue').then((m) => {
+    MODULES = m.MODULES
+    ALL = m.ALL
+    for (const t of ALL) {
+      if (byName.has(t.spec.name)) console.warn(`[agent] duplicate app tool ${t.spec.name}`)
+      byName.set(t.spec.name, t)
+    }
+    loaded = true
+    for (const fn of onLoaded) fn()
+  })
+  return loading
 }
 
-const MODULES: ToolModule[] = [
-  appMod,
-  guideMod,
-  uiMod,
-  chatsMod,
-  settingsMod,
-  systemMod,
-  libraryMod,
-  jobsMod,
-  imagesMod,
-  modelsMod,
-  stylesMod,
-  backupsMod,
-  comfyMod,
-  recipesMod,
-  videoMod,
-  studioMod,
-  directorMod,
-  storiesMod,
-  storyMoreMod,
-  chubMod,
-  charactersMod,
-  musicMod,
-  musicMoreMod,
-  voicesMod,
-  agentsMod,
-  subagentsMod,
-  workflowsMod
-]
-const ALL: AppTool[] = MODULES.flatMap((m) => m.tools)
-guideMod.setGuideCatalogue(() => ALL.map((t) => t.spec))
-
-const byName = new Map<string, AppTool>()
-for (const t of ALL) {
-  if (byName.has(t.spec.name)) console.warn(`[agent] duplicate app tool ${t.spec.name}`)
-  byName.set(t.spec.name, t)
+/** True once the tools are in; re-renders then (tool cards show their names and icons from them). */
+export function useCatalogue(): boolean {
+  return useSyncExternalStore(
+    (fn) => {
+      onLoaded.add(fn)
+      if (!loaded) void loadCatalogue()
+      return () => onLoaded.delete(fn)
+    },
+    () => loaded,
+    () => loaded
+  )
 }
 
 const CONFIRM_PARAM = { type: 'boolean', description: 'Set only after the user has clearly said yes to exactly this.' }
@@ -127,6 +98,7 @@ export function toLlmTool(spec: AppToolSpec): LlmTool {
  * first do the same unless `approved` (the chat's own loop asks through its approval card and passes it).
  */
 export async function runAppTool(name: string, args: Record<string, unknown>, ctx: AppToolContext, opts: { approved?: boolean } = {}): Promise<AppToolResult> {
+  await loadCatalogue()
   const tool = byName.get(name)
   if (!tool) return fail(`There is no app tool called ${name}.`)
   const { spec } = tool
@@ -179,8 +151,9 @@ let relayOn = false
 export function installToolRelay(): void {
   if (relayOn || isPhone || !window.stitch) return
   relayOn = true
-  const specs = ALL.map((t) => published(withApprovalParam(t.spec)))
-  void invoke('agent:tools', specs).catch((err) => console.warn('[agent] couldn’t register the app tools', err))
+  void loadCatalogue()
+    .then(() => invoke('agent:tools', ALL.map((t) => published(withApprovalParam(t.spec)))))
+    .catch((err) => console.warn('[agent] couldn’t register the app tools', err))
   on('agent:toolCall', (req: AppToolCallRequest) => void relay(req))
 }
 

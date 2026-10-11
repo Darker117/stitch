@@ -23,12 +23,12 @@ const SLOW: Record<string, number> = {
   // a story's blurred backdrop (features/stories/PlayScreen.tsx) and placeholder art (components/art.tsx MeshArt)
   'st-drift': 15,
   'mesh-drift': 15,
-  // the Take a turn button's glow pulse (features/stories/play/bits.tsx): a third of a pixel a step
-  'st-glow': 20,
+  // the Take a turn button's glow pulse (features/stories/play/bits.tsx): under half a pixel a step
+  'st-glow': 15,
   // the switches' foil (.holo-foil): its sheen crosses a switch in a second or so
   'holo-foil': 30,
   // the phone's status LEDs (mobile.css .phone-led)
-  'phone-breathe': 20
+  'phone-breathe': 15
 }
 
 interface Css {

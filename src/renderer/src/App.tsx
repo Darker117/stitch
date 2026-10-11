@@ -15,6 +15,7 @@ import { useAutoAccent } from '@/components/shell/live-accent'
 import { applyTheme } from '@/lib/theme'
 import { loadBackdrop, useBackdrop } from '@/lib/backdrop'
 import { useAppNavBridge } from '@/lib/agent/app-nav'
+import { loadCatalogue } from '@/lib/agent/registry'
 import { invoke } from '@/lib/api'
 import { isPhone } from '@/lib/platform'
 import type { Connector } from '@shared/types'
@@ -23,14 +24,15 @@ import { useGen } from '@/stores/gen'
 import { useSettings } from '@/stores/settings'
 import { CreatePage } from '@/features/create/CreatePage'
 import { Onboarding } from '@/features/onboarding/Onboarding'
-import { DirectorHost } from '@/features/studio/director/DirectorWindow'
+import { DirectorHost } from '@/features/studio/director/LazyHost'
 import { SystemHost } from '@/features/system/SystemWindow'
 import { AgentPointer } from '@/components/agent-pointer'
 import { BusyReport } from '@/components/shell/busy-report'
 
 // Pages load on demand and are warmed in the background right after first paint — on a phone only the pages its tab
 // bar leads to (and the story player), since every page warmed there is code a phone parses and keeps in memory.
-const loaders: { load: () => Promise<unknown>; phone: boolean }[] = []
+// First the app tools (they load on first use — `lib/agent/registry` — and a chat wants them).
+const loaders: { load: () => Promise<unknown>; phone: boolean }[] = [{ load: loadCatalogue, phone: true }]
 function lazyPage<M extends Record<string, unknown>>(loader: () => Promise<M>, name: keyof M, phone = false): ComponentType {
   loaders.push({ load: loader, phone })
   const C = lazy(() => loader().then((m) => ({ default: m[name] as ComponentType })))

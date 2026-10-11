@@ -1,6 +1,6 @@
 // Chat transcript: markdown replies, attachments and live tool cards. Each assistant turn's work (thinking, what it
 // said along the way, every action) folds into one line above its answer — open it to see each action's input and result.
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -12,7 +12,7 @@ import { invoke } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { searchSources } from '@/lib/web'
 import { skillCallMeta } from '@/lib/skills-tools'
-import { appTool } from '@/lib/agent/registry'
+import { appTool, useCatalogue } from '@/lib/agent/registry'
 import { ease, spring } from '@/lib/motion'
 import { AssetLightbox, AssetThumb } from '@/components/media'
 import { NsfwJobImg } from '@/components/nsfw'
@@ -30,6 +30,7 @@ import { isWorkflowRun, workflowCallMeta, WorkflowCallCard, WorkflowNoteCard } f
 import { QuestionCard } from './QuestionCard'
 import { CutOffNote } from './CutOffNote'
 import { formatTokens } from '@shared/context'
+import { useRecent } from '@/lib/recent'
 
 const TOOL_META: Record<string, { label: string; icon: React.ReactNode }> = {
   generate_image: { label: 'Generating image', icon: <ImageIcon /> },
@@ -80,6 +81,7 @@ function toolMeta(call: ChatToolCall): { label: string; icon: React.ReactNode; d
 }
 
 function ToolCard({ call, onApprove, pending, onOpen, chatId }: { call: ChatToolCall; onApprove?: (ok: boolean) => void; pending: boolean; onOpen: (id: ID) => void; chatId?: ID }): React.JSX.Element {
+  useCatalogue() // labels and icons come from the tools, which load on first use
   // This call's renders only (a chat has a card per call; every job's progress re-rendered all of them).
   const callJobs = useGen(useShallow((s) => (call.jobIds ?? []).map((id) => s.jobs[id]).filter(Boolean)))
   const navigate = useNavigate()
@@ -383,6 +385,7 @@ function resultText(r: string | undefined): { text: string; error?: string } {
 
 /** One action in the list: what it is, and — opened — what it was given and what came back. */
 function ActionRow({ call, chatId }: { call: ChatToolCall; chatId?: ID }): React.JSX.Element {
+  useCatalogue() // labels and icons come from the tools, which load on first use
   const [open, setOpen] = useState(false)
   if (call.harness) return <HarnessToolCard call={call} chatId={chatId} />
   const meta = toolMeta(call)
@@ -445,6 +448,7 @@ function ActionRow({ call, chatId }: { call: ChatToolCall; chatId?: ID }): React
  * (or "Thought for 6s"). Opened, every step in order — thinking, what it said along the way, each action.
  */
 function ActivityGroup({ steps, running, since, until, chatId }: { steps: Step[]; running: boolean; since: number; until: number; chatId?: ID }): React.JSX.Element {
+  useCatalogue() // labels and icons come from the tools, which load on first use
   const [open, setOpen] = useState(false)
   const calls = steps.flatMap((x) => (x.kind === 'call' ? [x.call] : []))
   const failed = calls.filter((c) => c.status === 'error').length
@@ -500,57 +504,6 @@ function ActivityGroup({ steps, running, since, until, chatId }: { steps: Step[]
 type Block = { kind: 'user'; m: ChatMessage } | { kind: 'note'; m: ChatMessage } | { kind: 'compaction'; m: ChatMessage } | { kind: 'turn'; id: ID; messages: ChatMessage[]; since: number }
 
 /** The transcript as blocks: the user's messages, Stitch's notes, and each assistant turn (its messages together). */
-/** Blocks a long chat shows when it opens; earlier ones come in as you scroll up. */
-const RECENT = 40
-
-/**
- * A long chat opens on its latest stretch: a 400-message chat rendered every message before it could show (seconds on
- * a phone). The blocks before the last `RECENT` come in a stretch at a time as the top of the transcript scrolls near,
- * and the scroll position stays on what you were reading. Returns the first block shown and the sentinel's ref.
- */
-function useRecent(count: number, chatId?: ID): { start: number; top: React.RefObject<HTMLDivElement | null> } {
-  // Frozen once there are blocks, so replies coming in don't push older ones out from under you.
-  const [from, setFrom] = useState<{ chat?: ID; start: number } | null>(null)
-  // (A chat that got shorter — a reply undone, history edited — starts over from its latest stretch.)
-  const kept = from && from.chat === chatId && from.start < count
-  const start = kept ? from.start : Math.max(0, count - RECENT)
-  useEffect(() => {
-    if (count && !kept) setFrom({ chat: chatId, start: Math.max(0, count - RECENT) })
-  }, [count, chatId, kept])
-  const top = useRef<HTMLDivElement>(null)
-  const keep = useRef<{ el: HTMLElement; fromBottom: number } | null>(null)
-  useEffect(() => {
-    const el = top.current
-    if (!el || start <= 0) return
-    let scroller: HTMLElement | null = null
-    for (let p = el.parentElement; p; p = p.parentElement) {
-      const y = getComputedStyle(p).overflowY
-      if (y === 'auto' || y === 'scroll') {
-        scroller = p
-        break
-      }
-    }
-    const io = new IntersectionObserver(
-      ([e]) => {
-        if (!e?.isIntersecting || !scroller) return
-        keep.current = { el: scroller, fromBottom: scroller.scrollHeight - scroller.scrollTop }
-        setFrom({ chat: chatId, start: Math.max(0, start - RECENT) })
-      },
-      { root: scroller, rootMargin: '1200px 0px 0px 0px' }
-    )
-    io.observe(el)
-    return () => io.disconnect()
-  }, [start, chatId])
-  // Earlier blocks went in above: stay on the same messages (WebKit has no scroll anchoring of its own).
-  useLayoutEffect(() => {
-    const k = keep.current
-    if (!k) return
-    keep.current = null
-    k.el.scrollTop = k.el.scrollHeight - k.fromBottom
-  }, [start])
-  return { start, top }
-}
-
 function blocksOf(visible: ChatMessage[]): Block[] {
   const out: Block[] = []
   let lastUser: ChatMessage | undefined

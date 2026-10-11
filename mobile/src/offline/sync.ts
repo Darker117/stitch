@@ -79,7 +79,8 @@ const marks: Partial<Record<string, { epoch: string; version: number }>> = {}
  * reconnect with only what changed); against an older PC, the whole list as before.
  */
 async function pull(col: (typeof PULLED)[number]): Promise<Doc[]> {
-  // Read once, into the app's cache (which db:changed keeps current): the copy takes it from there.
+  // Read once, into the app's cache (which db:changed keeps current): the copy takes it from there. (The app reads
+  // these lists at start anyway — leaving it to the app pulled each twice, measured 7.5 vs 14.8 MB with a big library.)
   await loadCollection(col).catch(() => {})
   const cached = (await pcCopy(col)) as Doc[] | null
   if (cached) return cached
