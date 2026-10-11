@@ -14,6 +14,7 @@ import { storyThinking, type ThinkingChoice } from '../engine/thinking'
 import { ActionIcon } from './bits'
 import { TurnMedia } from './TurnMedia'
 import type { PlayController, Streaming } from './usePlay'
+import { useRecent } from '@/lib/recent'
 
 function norm(text: string): string {
   return text.replace(/\n{3,}/g, '\n\n')
@@ -303,15 +304,18 @@ export function StoryView({ adv, ctl, animateText, onOpen }: { adv: Adventure; c
     document.addEventListener('pointerdown', away, true)
     return () => document.removeEventListener('pointerdown', away, true)
   }, [sel])
+  // A long story opens on its latest stretch; earlier passages come in as you scroll up (`lib/recent`).
+  const { start, top } = useRecent(adv.actions.length, adv.id)
   return (
     <div>
+      {start > 0 && <div ref={top} aria-hidden className="h-px" />}
       <AnimatePresence initial={false}>
-        {adv.actions.map((a, i) => (
+        {adv.actions.slice(start).map((a, i) => (
           <Passage
             key={a.id}
             adv={adv}
             a={a}
-            isLast={i === adv.actions.length - 1}
+            isLast={start + i === adv.actions.length - 1}
             fresh={ctl.freshId === a.id}
             streaming={s?.retry && s.targetId === a.id ? s : null}
             ctl={ctl}
