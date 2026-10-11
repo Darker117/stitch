@@ -25,8 +25,8 @@ const SHEEN_S = 4.6
 
 /**
  * The foil's gradients. `still` drops the drift (reduced motion). The drift is a few pixels a second, so it steps on
- * the shared slow clock (`lib/slow-loops`, 20 fps — it rests while the window is idle) instead of an SVG animation
- * that redrew the logo, and so the whole page, every frame.
+ * the shared slow clock (`lib/slow-loops`, 15 fps with the background's drift; it rests while the window is idle)
+ * instead of an SVG animation that redrew the logo, and so the whole page, every frame.
  */
 function HoloDefs({ id, still }: { id: string; still?: boolean }): React.JSX.Element {
   const mid = 'color-mix(in oklab, var(--accent) 50%, var(--accent-2))'
@@ -42,7 +42,7 @@ function HoloDefs({ id, still }: { id: string; still?: boolean }): React.JSX.Ele
       bands.current?.setAttribute('gradientTransform', `translate(${(W * 1.15 * a).toFixed(2)} ${(H * 0.55 * a).toFixed(2)})`)
       sheen.current?.setAttribute('gradientTransform', `translate(${(W * 0.8 * b).toFixed(2)} ${(-H * b).toFixed(2)})`)
     },
-    20,
+    15,
     !still
   )
   return (
