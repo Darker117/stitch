@@ -1,7 +1,7 @@
 // Generation jobs, recipes and ComfyUI instance status.
 import { create } from 'zustand'
 import type { ComfyStatus } from '@shared/ipc'
-import type { GenJob, GenKind, GenRequest, RecipeInfo } from '@shared/types'
+import type { GenJob, GenKind, GenRequest, ID, RecipeInfo } from '@shared/types'
 import { errorText, invoke, on } from '@/lib/api'
 
 interface GenState {
@@ -122,6 +122,32 @@ export function hasRecipeKind(kind: GenKind): boolean {
 export function isActive(j: GenJob): boolean {
   return j.status === 'queued' || j.status === 'running'
 }
+
+/**
+ * Jobs by origin (`type|id|sub`), oldest first — one index per version of the job list, shared by every reader. A
+ * story's turns, a chat's cards and a story's location cards each want their own few jobs: each of them going
+ * through every job on every progress tick (several a second while something renders) added up.
+ */
+const byOrigin = new WeakMap<Record<ID, GenJob>, Map<string, GenJob[]>>()
+
+export function jobsOf(jobs: Record<ID, GenJob>, type: string, id: string, sub?: string): GenJob[] {
+  let index = byOrigin.get(jobs)
+  if (!index) {
+    index = new Map()
+    for (const j of Object.values(jobs)) {
+      const o = j.origin
+      if (!o) continue
+      const key = `${o.type}|${o.id}|${o.sub ?? ''}`
+      const list = index.get(key)
+      if (list) list.push(j)
+      else index.set(key, [j])
+    }
+    for (const list of index.values()) list.sort((a, b) => a.createdAt - b.createdAt)
+    byOrigin.set(jobs, index)
+  }
+  return index.get(`${type}|${id}|${sub ?? ''}`) ?? NO_JOBS
+}
+const NO_JOBS: GenJob[] = []
 
 /**
  * Started on the Generate page. Stories, chats, characters, the Studio, the phone's own pages and other

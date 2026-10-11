@@ -35,6 +35,7 @@ import { checkCreate, createSongs, USE_LABEL } from '../engine/create'
 import { coverModeOf, resolveModel, useMusicRecipes, type CapKey } from '../engine/models'
 import { SONG_IDEAS } from '../engine/styles'
 import { RadioFooter, RadioForm, runRadio, useRadioTab } from './RadioForm'
+import { GlowRing } from '@/components/ui/misc'
 
 type Mode = MusicCreateInput['mode']
 
@@ -215,6 +216,7 @@ function SimpleForm({ flash }: { flash: number }): React.JSX.Element {
     <>
       <Attachments mode="simple" />
       <div className={cn('milled-field rounded-2xl p-3', glow && 'glow-border')} data-active={glow ? 'true' : undefined}>
+        {glow && <GlowRing />}
         <Textarea
           bare
           value={draft.description ?? ''}

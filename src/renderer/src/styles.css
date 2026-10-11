@@ -638,36 +638,27 @@ html[data-clay='glass'] .clay-accent.bg-accent {
   }
 }
 
-/* Animated gradient border used on focused prompt boxes and active cards. */
-@property --angle {
-  syntax: '<angle>';
-  initial-value: 0deg;
-  inherits: false;
-}
+/* Animated gradient border used on focused prompt boxes and active cards: the box is `.glow-border`, its light a
+   `GlowRing` (components/ui/misc: `.glow-ring` > `.glow-turn`, below) first inside it. */
 .glow-border {
   position: relative;
 }
-.glow-border::before {
-  content: '';
-  position: absolute;
-  inset: -1px;
-  border-radius: inherit;
-  padding: 1px;
-  background: conic-gradient(from var(--angle), transparent 0deg, var(--accent-2) 70deg, var(--accent) 140deg, transparent 220deg);
-  -webkit-mask:
-    linear-gradient(#000 0 0) content-box,
-    linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask-composite: exclude;
+/* The light only shows — and only turns — while the box is active or focused (a turning layer nobody sees still
+   costs frames). */
+.glow-border > .glow-ring {
   opacity: 0;
   transition: opacity 0.5s var(--ease-out);
-  pointer-events: none;
 }
-/* The light only travels while the border shows (an invisible spinning conic gradient still repaints every frame). */
-.glow-border[data-active='true']::before,
-.glow-border:focus-within::before {
+.glow-border[data-active='true'] > .glow-ring,
+.glow-border:focus-within > .glow-ring {
   opacity: 1;
-  animation: spin-angle 5s linear infinite;
+}
+.glow-border > .glow-ring > .glow-turn {
+  animation-play-state: paused;
+}
+.glow-border[data-active='true'] > .glow-ring > .glow-turn,
+.glow-border:focus-within > .glow-ring > .glow-turn {
+  animation-play-state: running;
 }
 
 /* The same light as a turning layer (the composer's joined outline, features/create/Composer.tsx JoinedGlow): a square
@@ -747,7 +738,6 @@ html[data-clay='glass'] .clay-accent.bg-accent {
    Loaders and progress keep going. */
 html[data-idle='true'] .sg-drift,
 html[data-idle='true'] .holo-foil,
-html[data-idle='true'] .glow-border::before,
 html[data-idle='true'] [data-idle-pause] {
   animation-play-state: paused !important;
 }
@@ -758,11 +748,6 @@ html[data-idle='true'] [data-idle-pause] {
   }
   to {
     transform: translateY(-50%);
-  }
-}
-@keyframes spin-angle {
-  to {
-    --angle: 360deg;
   }
 }
 

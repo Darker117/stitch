@@ -9,7 +9,7 @@ import { cn } from '@/lib/utils'
 import { LiquidGroup } from '@/components/ui/liquid'
 import { ease, spring } from '@/lib/motion'
 import { Tooltip } from '@/components/ui/overlay'
-import { Spinner } from '@/components/ui/misc'
+import { GlowRing, Spinner } from '@/components/ui/misc'
 
 /** A card with a chevron header (open/closed), header actions, and its body. */
 export function Card({
@@ -46,6 +46,7 @@ export function Card({
       className={cn('glass rounded-2xl shadow-[0_18px_40px_-28px_rgb(0_0_0/0.8),inset_0_1px_0_rgb(255_255_255/0.06)]', glow && 'glow-border', className)}
       data-active={glow ? 'true' : undefined}
     >
+      {glow && <GlowRing />}
       <div className="flex min-h-11 items-center gap-1 pr-2 pl-1.5">
         <button onClick={() => onOpen(!open)} aria-expanded={open} className="group flex min-w-0 flex-1 items-center gap-1.5 rounded-lg py-2 pl-1.5 text-left">
           <ChevronDown className={cn('size-3.5 shrink-0 text-fg-3 transition-transform duration-300 group-hover:text-fg-2', !open && '-rotate-90')} />

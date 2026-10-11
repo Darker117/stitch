@@ -1,6 +1,7 @@
 // Renderer cache of the main-process document store, kept live via db:changed.
 import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
+import { useShallow } from 'zustand/react/shallow'
 import type { CollectionMap, CollectionName, ID } from '@shared/types'
 import { invoke, on } from '@/lib/api'
 
@@ -166,6 +167,19 @@ export function useDoc<N extends CollectionName>(name: N, id: ID | undefined | n
     if (id) void loadCollection(name)
   }, [name, id])
   return useDbStore((s) => (id ? (s.data[name]?.[id] as CollectionMap[N] | undefined) : undefined))
+}
+
+/**
+ * Several documents by id, in that order (undefined for missing ones) — for a component that shows a few of a big
+ * collection: it re-renders only when one of them changes, not on every change to the collection, and finds them
+ * without walking all of it.
+ */
+export function useDocs<N extends CollectionName>(name: N, ids: readonly (ID | undefined)[]): (CollectionMap[N] | undefined)[] {
+  const any = ids.some(Boolean)
+  useEffect(() => {
+    if (any) void loadCollection(name)
+  }, [name, any])
+  return useDbStore(useShallow((s) => ids.map((id) => (id ? (s.data[name]?.[id] as CollectionMap[N] | undefined) : undefined))))
 }
 
 /**

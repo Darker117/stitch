@@ -11,7 +11,7 @@ import { errorText, invoke, thumbUrl } from '@/lib/api'
 import { cn, formatBytes, formatEta, timeAgo } from '@/lib/utils'
 import { useIncoming } from '@/stores/cluster'
 import { spring } from '@/lib/motion'
-import { useCollection, useDoc } from '@/stores/db'
+import { useDoc } from '@/stores/db'
 import { isActive, jobStatusText, useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { AssetLightbox, AssetThumb } from '../media'
@@ -63,9 +63,8 @@ export function JobModelsFix({ job, className }: { job: GenJob; className?: stri
 export function JobRow({ job, onOpen, onDismiss }: { job: GenJob; onOpen: (id: string) => void; onDismiss?: () => void }): React.JSX.Element {
   const recipes = useGen((s) => s.recipes)
   const cancel = useGen((s) => s.cancel)
-  const assets = useCollection('assets')
   const recipe = recipes.find((r) => r.id === job.recipeId)
-  const output = assets.find((a) => a.id === job.outputs[0])
+  const output = useDoc('assets', job.outputs[0])
   const pct = job.progress && job.progress.max ? job.progress.value / job.progress.max : undefined
   const elapsed = job.startedAt ? (Date.now() - job.startedAt) / 1000 : 0
   const eta = recipe?.estSeconds && job.status === 'running' ? Math.max(1, recipe.estSeconds - elapsed) : undefined

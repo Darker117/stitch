@@ -14,7 +14,7 @@ import { LogoMark } from '@/components/shell/logo'
 import { Button, IconButton } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/input'
 import { Segmented } from '@/components/ui/controls'
-import { Badge, EmptyState, Loader, ProgressRing, StatusDot } from '@/components/ui/misc'
+import { Badge, EmptyState, GlowRing, Loader, ProgressRing, StatusDot } from '@/components/ui/misc'
 import { Orb } from '@/components/ui/orb'
 import { Select } from '@/components/ui/overlay'
 import { ThinkingBlock } from '@/features/create/Messages'
@@ -112,6 +112,7 @@ function ChatTab(): React.JSX.Element {
       </div>
       <div className="px-3 pt-2 pb-[calc(var(--sab)+10px)]">
         <div className="glass-strong glow-border flex items-end gap-2 rounded-[22px] p-2 pl-3.5" data-active={!!live}>
+          <GlowRing />
           {/* Bare: the composer itself is the field (the kit's milled well would sit inside it). */}
           <Textarea bare minRows={1} maxRows={6} value={input} onChange={(e) => setInput(e.target.value)} placeholder="Message the phone…" rows={1} className="min-h-9 flex-1 py-2 text-[14px] leading-5" />
           {live ? (

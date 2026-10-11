@@ -13,6 +13,7 @@ import { useCompact } from '@/lib/platform'
 import { ActionIcon, CmdButton, useTheme } from './bits'
 import { StoryEffortPill } from './StoryThinking'
 import type { PlayController, TurnMode } from './usePlay'
+import { GlowRing } from '@/components/ui/misc'
 
 const MODES: { value: TurnMode; label: string; hint: string; placeholder: string }[] = [
   { value: 'do', label: 'Do', hint: 'Take an action', placeholder: 'What do you do?' },
@@ -153,10 +154,8 @@ export function CommandBar({
               </div>
             )}
             <div className="relative" style={{ borderRadius: t.id === 'cyber' ? 0 : 20, clipPath: t.button.clip }}>
-              {/* The lit outline (`.glow-border`'s light), turned by the compositor while the turn is typed. */}
-              <span aria-hidden className="glow-ring">
-                <span data-idle-pause className="glow-turn" />
-              </span>
+              {/* The lit outline (`.glow-border`'s light) while the turn is typed. */}
+              <GlowRing />
             <div className="flex items-end gap-2 border border-line-strong bg-[var(--panel)] p-2 shadow-[0_24px_60px_-20px_rgb(0_0_0/0.7)] backdrop-blur-2xl max-md:gap-1.5 max-md:p-1.5" style={{ borderRadius: t.id === 'cyber' ? 0 : 20 }}>
               {!phone && (
                 <Menu

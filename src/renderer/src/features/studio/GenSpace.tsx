@@ -18,7 +18,7 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/input'
 import { Segmented, Slider } from '@/components/ui/controls'
 import { Select } from '@/components/ui/overlay'
-import { Badge, ProgressBar, StatusDot } from '@/components/ui/misc'
+import { Badge, GlowRing, ProgressBar, StatusDot } from '@/components/ui/misc'
 import { InstallMissingButton } from '../models/install'
 import { ImageSettingsButton } from '@/components/image-settings'
 import { mergeImageParams } from '@/lib/image-settings'
@@ -245,6 +245,7 @@ export function GenSpace(): React.JSX.Element {
         )}
 
         <div className="glow-border mt-2.5 rounded-xl border border-line bg-white/[0.03] p-2.5 transition-colors focus-within:bg-white/[0.045]">
+          <GlowRing />
           <Textarea
             bare
             minRows={3}

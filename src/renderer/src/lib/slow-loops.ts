@@ -190,23 +190,30 @@ export function installSlowLoops(): void {
 }
 
 /**
- * A JS loop on the clock: `step(t)` gets the clock's seconds `fps` times a second while `ref`'s element is on screen
- * and the window isn't idle. `on: false` (reduced motion, a still variant) leaves it alone.
+ * A JS loop on the clock: `step(t)` gets the clock's seconds `fps` times a second while `el` is on screen and the
+ * window isn't idle (steps of several loops land on the same ticks, so they share frames). Returns the unsubscribe.
+ * Reduced motion: never stepped.
  */
+export function addSlowLoop(el: Element, step: (t: number) => void, fps: number): () => void {
+  if (reduced()) return () => {}
+  const entry: Js = { el, fps, visible: true, due: 0, step }
+  js.add(entry)
+  observe(el, entry)
+  entry.step(clock)
+  kick()
+  return () => {
+    js.delete(entry)
+    forget(el, entry)
+  }
+}
+
+/** `addSlowLoop` for a component: `on: false` (reduced motion, a still variant) leaves it alone. */
 export function useSlowLoop(ref: RefObject<Element | null>, step: (t: number) => void, fps: number, on = true): void {
   const fn = useRef(step)
   fn.current = step
   useEffect(() => {
     const el = ref.current
-    if (!on || !el || reduced()) return
-    const entry: Js = { el, fps, visible: true, due: 0, step: (t) => fn.current(t) }
-    js.add(entry)
-    observe(el, entry)
-    entry.step(clock)
-    kick()
-    return () => {
-      js.delete(entry)
-      forget(el, entry)
-    }
+    if (!on || !el) return
+    return addSlowLoop(el, (t) => fn.current(t), fps)
   }, [ref, fps, on])
 }

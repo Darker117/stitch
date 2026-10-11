@@ -8,6 +8,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion, useReducedMotion, type Transition } from 'motion/react'
 import { cn } from '@/lib/utils'
+import { isIdle } from '@/lib/idle'
 
 export interface BentoItem {
   key: string
@@ -110,6 +111,7 @@ export function Bento({ items, className, every = 3000, label = 'Featured' }: { 
   /** A drag is on (or just ended): the tile under the pointer still sees a tap on release — that isn't a click. */
   const moved = useRef(false)
   const step = useRef(0)
+  const onScreen = useRef(true)
   const reduce = useReducedMotion()
   const [fine, setFine] = useState(true)
 
@@ -123,7 +125,13 @@ export function Bento({ items, className, every = 3000, label = 'Featured' }: { 
       setSize((s) => (s && s.w === w && s.h === h ? s : { w, h }))
     })
     ro.observe(el)
-    return () => ro.disconnect()
+    // Off screen (scrolled past the hero), it holds still.
+    const io = new IntersectionObserver(([e]) => (onScreen.current = !!e?.isIntersecting))
+    io.observe(el)
+    return () => {
+      ro.disconnect()
+      io.disconnect()
+    }
   }, [])
 
   useEffect(() => {
@@ -134,7 +142,8 @@ export function Bento({ items, className, every = 3000, label = 'Featured' }: { 
   useEffect(() => {
     if (!grid || reduce || !size) return
     const t = setInterval(() => {
-      if (held.current || document.hidden) return
+      // Resting while nobody's looking (hidden, the window idle, scrolled away), like the other decorative loops.
+      if (held.current || document.hidden || isIdle() || !onScreen.current) return
       const kind = step.current++ % 4
       if (kind === 0 || kind === 2) slideRow(kind === 0 ? 0 : 1)
       else roll()

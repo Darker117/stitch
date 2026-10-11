@@ -19,7 +19,7 @@ import { LoraStack } from '@/components/model-library'
 import { Button, IconButton } from '@/components/ui/button'
 import { Input, Textarea } from '@/components/ui/input'
 import { Segmented, Slider, Switch } from '@/components/ui/controls'
-import { Badge, StatusDot } from '@/components/ui/misc'
+import { Badge, GlowRing, StatusDot } from '@/components/ui/misc'
 import { Dialog, Menu, MenuItem, Select } from '@/components/ui/overlay'
 import { InstallMissingButton } from '../models/install'
 import { pickedFiles, RunWhere } from '@/components/run-where'
@@ -247,6 +247,7 @@ function ExtendDialogBody({ target, open }: { target: ExtendTarget; open: boolea
           {init.droppedLines && <span className="text-[10.5px] text-fg-3">Its spoken lines were left out</span>}
         </div>
         <div className="glow-border rounded-xl border border-line bg-white/[0.03] p-2.5 transition-colors focus-within:bg-white/[0.045]">
+          <GlowRing />
           <Textarea
             bare
             minRows={compact ? 3 : 4}

@@ -1,6 +1,7 @@
 // Media attached to a story turn: See stills, Animate clips, narration —
 // plus live progress while jobs run.
 import { useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { AnimatePresence, motion } from 'motion/react'
 import { Clapperboard, Eye, Maximize2, Volume2 } from 'lucide-react'
 import type { Adventure, Asset, GenJob, ID, StoryAction } from '@shared/types'
@@ -10,7 +11,7 @@ import { fileUrl } from '@/lib/api'
 import { cn, formatDuration } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { useDoc } from '@/stores/db'
-import { isActive, useGen, useHasRecipeKind } from '@/stores/gen'
+import { isActive, jobsOf, useGen, useHasRecipeKind } from '@/stores/gen'
 import { bubblesOn, storyLines } from '../engine/bubbles'
 import { clipAspect, stillAspect } from '../engine/media'
 import { BubbleOverlay } from './Bubbles'
@@ -139,15 +140,15 @@ export function TurnMedia({
   onAnimate: () => void
   autoplay: string | null
 }): React.JSX.Element | null {
-  const jobs = useGen((s) => s.jobs)
-  const clips = useHasRecipeKind('video')
-  const active = useMemo(
-    () =>
-      Object.values(jobs)
-        .filter((j) => isActive(j) && ((j.origin?.type === 'adventure' && j.origin.id === adv.id && j.origin.sub === action.id) || (pending?.keyframeJobId && j.id === pending.keyframeJobId)))
-        .sort((a, b) => a.createdAt - b.createdAt),
-    [jobs, adv.id, action.id, pending?.keyframeJobId]
+  // Only this turn's renders (re-renders when one of them changes, not on every job's progress).
+  const active = useGen(
+    useShallow((s) => {
+      const own = jobsOf(s.jobs, 'adventure', adv.id, action.id).filter(isActive)
+      const key = pending?.keyframeJobId ? s.jobs[pending.keyframeJobId] : undefined
+      return key && isActive(key) && !own.includes(key) ? [...own, key].sort((a, b) => a.createdAt - b.createdAt) : own
+    })
   )
+  const clips = useHasRecipeKind('video')
   const media = action.media ?? []
   const visuals = media.filter((m) => m.kind !== 'audio')
   const audio = media.filter((m) => m.kind === 'audio')

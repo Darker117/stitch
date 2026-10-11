@@ -1,6 +1,7 @@
 // Chat transcript: markdown replies, attachments and live tool cards. Each assistant turn's work (thinking, what it
 // said along the way, every action) folds into one line above its answer — open it to see each action's input and result.
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { AnimatePresence, motion } from 'motion/react'
@@ -19,7 +20,7 @@ import { Button } from '@/components/ui/button'
 import { ProgressBar, Spinner } from '@/components/ui/misc'
 import { Loader } from '@/components/ui/loader'
 import { Orb } from '@/components/ui/orb'
-import { useCollection } from '@/stores/db'
+import { loadCollection, useDbSelect, useDocs } from '@/stores/db'
 import { useGen } from '@/stores/gen'
 import type { AgentPlanEntry } from '@shared/agents'
 import { useAgents, withLive } from '@/stores/agents'
@@ -79,12 +80,16 @@ function toolMeta(call: ChatToolCall): { label: string; icon: React.ReactNode; d
 }
 
 function ToolCard({ call, onApprove, pending, onOpen, chatId }: { call: ChatToolCall; onApprove?: (ok: boolean) => void; pending: boolean; onOpen: (id: ID) => void; chatId?: ID }): React.JSX.Element {
-  const jobs = useGen((s) => s.jobs)
-  const assets = useCollection('assets')
+  // This call's renders only (a chat has a card per call; every job's progress re-rendered all of them).
+  const callJobs = useGen(useShallow((s) => (call.jobIds ?? []).map((id) => s.jobs[id]).filter(Boolean)))
   const navigate = useNavigate()
   const meta = toolMeta(call)
-  const callJobs = (call.jobIds ?? []).map((id) => jobs[id]).filter(Boolean)
-  const outputs = callJobs.flatMap((j) => j.outputs).map((id) => assets.find((a) => a.id === id)).filter(Boolean)
+  // The few library items this card shows, by id (not the whole library: a chat has a card per call).
+  const jobOutputs = callJobs.flatMap((j) => j.outputs)
+  const madeIds = call.status === 'done' && (call.assets?.length ?? 0) <= 4 ? (call.assets ?? []) : []
+  const shown = useDocs('assets', [...jobOutputs, ...madeIds])
+  const byId = new Map(shown.filter((a) => !!a && !a.hidden).map((a) => [a!.id, a!]))
+  const outputs = jobOutputs.map((id) => byId.get(id)).filter(Boolean)
   const res = parseResult(call.result)
   const prompt = meta.detail
   const sources = call.name === 'web_search' && call.status === 'done' ? searchSources(call.result).slice(0, 5) : []
@@ -92,9 +97,14 @@ function ToolCard({ call, onApprove, pending, onOpen, chatId }: { call: ChatTool
   const active = callJobs.find((j) => j.status === 'running') ?? callJobs.find((j) => j.status === 'queued')
   const pct = active?.progress?.max ? active.progress.value / active.progress.max : undefined
   // Things a call made or means that no render card shows (a spoken line, a designed voice…), when there are few.
-  const fromJobs = new Set(callJobs.flatMap((j) => j.outputs))
-  const extras = call.status === 'done' && (call.assets?.length ?? 0) <= 4 ? (call.assets ?? []).filter((id) => !fromJobs.has(id)).map((id) => assets.find((a) => a.id === id)).filter((a) => !!a) : []
-  const voiceAsset = !extras.length && call.name === 'speak' && call.status === 'done' ? assets.find((a) => res && call.result?.includes(a.id)) : undefined
+  const fromJobs = new Set(jobOutputs)
+  const extras = madeIds.filter((id) => !fromJobs.has(id)).map((id) => byId.get(id)).filter((a) => !!a)
+  // A spoken line names its asset in the result: found by that (only for these cards).
+  const speakDone = !extras.length && call.name === 'speak' && call.status === 'done' && !!res
+  const voiceAsset = useDbSelect((d) => (speakDone ? Object.values(d.assets ?? {}).find((a) => !a.hidden && call.result?.includes(a.id)) : undefined))
+  useEffect(() => {
+    if (speakDone) void loadCollection('assets')
+  }, [speakDone])
 
   return (
     <motion.div layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={spring} className="glass hairline overflow-hidden rounded-2xl">
@@ -130,7 +140,7 @@ function ToolCard({ call, onApprove, pending, onOpen, chatId }: { call: ChatTool
         <div className="border-t border-line p-2.5">
           <div className={cn('grid gap-2', outputs.length > 1 || callJobs.length > 1 ? 'grid-cols-2' : 'grid-cols-1')}>
             {callJobs.map((j) => {
-              const out = assets.find((a) => a.id === j.outputs[0])
+              const out = byId.get(j.outputs[0])
               if (out) return <AssetThumb key={j.id} asset={out} className={out.kind === 'audio' ? 'h-24' : 'aspect-video max-h-[360px]'} fit="cover" onClick={() => onOpen(out.id)} />
               return (
                 <div key={j.id} className="relative aspect-video overflow-hidden rounded-xl bg-white/[0.03] ring-1 ring-line">
@@ -490,6 +500,57 @@ function ActivityGroup({ steps, running, since, until, chatId }: { steps: Step[]
 type Block = { kind: 'user'; m: ChatMessage } | { kind: 'note'; m: ChatMessage } | { kind: 'compaction'; m: ChatMessage } | { kind: 'turn'; id: ID; messages: ChatMessage[]; since: number }
 
 /** The transcript as blocks: the user's messages, Stitch's notes, and each assistant turn (its messages together). */
+/** Blocks a long chat shows when it opens; earlier ones come in as you scroll up. */
+const RECENT = 40
+
+/**
+ * A long chat opens on its latest stretch: a 400-message chat rendered every message before it could show (seconds on
+ * a phone). The blocks before the last `RECENT` come in a stretch at a time as the top of the transcript scrolls near,
+ * and the scroll position stays on what you were reading. Returns the first block shown and the sentinel's ref.
+ */
+function useRecent(count: number, chatId?: ID): { start: number; top: React.RefObject<HTMLDivElement | null> } {
+  // Frozen once there are blocks, so replies coming in don't push older ones out from under you.
+  const [from, setFrom] = useState<{ chat?: ID; start: number } | null>(null)
+  // (A chat that got shorter — a reply undone, history edited — starts over from its latest stretch.)
+  const kept = from && from.chat === chatId && from.start < count
+  const start = kept ? from.start : Math.max(0, count - RECENT)
+  useEffect(() => {
+    if (count && !kept) setFrom({ chat: chatId, start: Math.max(0, count - RECENT) })
+  }, [count, chatId, kept])
+  const top = useRef<HTMLDivElement>(null)
+  const keep = useRef<{ el: HTMLElement; fromBottom: number } | null>(null)
+  useEffect(() => {
+    const el = top.current
+    if (!el || start <= 0) return
+    let scroller: HTMLElement | null = null
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      const y = getComputedStyle(p).overflowY
+      if (y === 'auto' || y === 'scroll') {
+        scroller = p
+        break
+      }
+    }
+    const io = new IntersectionObserver(
+      ([e]) => {
+        if (!e?.isIntersecting || !scroller) return
+        keep.current = { el: scroller, fromBottom: scroller.scrollHeight - scroller.scrollTop }
+        setFrom({ chat: chatId, start: Math.max(0, start - RECENT) })
+      },
+      { root: scroller, rootMargin: '1200px 0px 0px 0px' }
+    )
+    io.observe(el)
+    return () => io.disconnect()
+  }, [start, chatId])
+  // Earlier blocks went in above: stay on the same messages (WebKit has no scroll anchoring of its own).
+  useLayoutEffect(() => {
+    const k = keep.current
+    if (!k) return
+    keep.current = null
+    k.el.scrollTop = k.el.scrollHeight - k.fromBottom
+  }, [start])
+  return { start, top }
+}
+
 function blocksOf(visible: ChatMessage[]): Block[] {
   const out: Block[] = []
   let lastUser: ChatMessage | undefined
@@ -525,10 +586,12 @@ export function Messages({
   /** A narrow panel (the Director window): tighter spacing, the full width. */
   compact?: boolean
 }): React.JSX.Element {
-  const assets = useCollection('assets')
   const [lightbox, setLightbox] = useState<string | null>(null)
   const run = useAgents((s) => (chatId ? s.runs[chatId] : undefined))
   const visible = withLive(messages, run).filter((m) => m.role !== 'tool')
+  // The pictures people attached, by id (the transcript doesn't need the whole library).
+  const attached = useDocs('assets', visible.flatMap((m) => (m.role === 'user' ? (m.attachments ?? []) : [])))
+  const attachedById = new Map(attached.filter((a) => !!a && !a.hidden).map((a) => [a!.id, a!]))
   const last = visible[visible.length - 1]
   const busy = running || !!run?.running
   // An agent's plan as it stood at the end of each turn (live during the running one), on that turn's last reply.
@@ -550,12 +613,15 @@ export function Messages({
   if (run?.running && run.plan?.length) turnPlan = run.plan
   flushPlan()
   const blocks = blocksOf(visible)
+  const { start, top } = useRecent(blocks.length, chatId)
 
   return (
     <div className={cn('mx-auto flex w-full flex-col', compact ? 'gap-4 px-3.5 pt-3.5 pb-4' : 'max-w-[760px] gap-6 px-6 pt-6 pb-10 max-md:gap-5 max-md:px-4 max-md:pt-4 max-md:pb-4')}>
       {chatId && !visible.length && <AgentIntro chatId={chatId} />}
+      {start > 0 && <div ref={top} aria-hidden className="h-px" />}
       <AnimatePresence initial={false}>
-        {blocks.map((b, bi) => {
+        {blocks.slice(start).map((b, i) => {
+          const bi = start + i
           if (b.kind === 'note')
             return b.m.workflow ? (
               // A background workflow run's note: its line, then the run's card.
@@ -574,7 +640,7 @@ export function Messages({
                 {(m.attachments?.length ?? 0) > 0 && (
                   <div className="flex flex-wrap justify-end gap-2">
                     {m.attachments!.map((id) => {
-                      const a = assets.find((x) => x.id === id)
+                      const a = attachedById.get(id)
                       return a ? <AssetThumb key={id} asset={a} className="size-20 max-md:size-24" onClick={() => setLightbox(id)} /> : null
                     })}
                   </div>
