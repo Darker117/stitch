@@ -1,6 +1,6 @@
 // Chat transcript: markdown replies, attachments and live tool cards. Each assistant turn's work (thinking, what it
 // said along the way, every action) folds into one line above its answer — open it to see each action's input and result.
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { AnimatePresence, motion } from 'motion/react'
@@ -499,6 +499,57 @@ function ActivityGroup({ steps, running, since, until, chatId }: { steps: Step[]
 type Block = { kind: 'user'; m: ChatMessage } | { kind: 'note'; m: ChatMessage } | { kind: 'compaction'; m: ChatMessage } | { kind: 'turn'; id: ID; messages: ChatMessage[]; since: number }
 
 /** The transcript as blocks: the user's messages, Stitch's notes, and each assistant turn (its messages together). */
+/** Blocks a long chat shows when it opens; earlier ones come in as you scroll up. */
+const RECENT = 40
+
+/**
+ * A long chat opens on its latest stretch: a 400-message chat rendered every message before it could show (seconds on
+ * a phone). The blocks before the last `RECENT` come in a stretch at a time as the top of the transcript scrolls near,
+ * and the scroll position stays on what you were reading. Returns the first block shown and the sentinel's ref.
+ */
+function useRecent(count: number, chatId?: ID): { start: number; top: React.RefObject<HTMLDivElement | null> } {
+  // Frozen once there are blocks, so replies coming in don't push older ones out from under you.
+  const [from, setFrom] = useState<{ chat?: ID; start: number } | null>(null)
+  // (A chat that got shorter — a reply undone, history edited — starts over from its latest stretch.)
+  const kept = from && from.chat === chatId && from.start < count
+  const start = kept ? from.start : Math.max(0, count - RECENT)
+  useEffect(() => {
+    if (count && !kept) setFrom({ chat: chatId, start: Math.max(0, count - RECENT) })
+  }, [count, chatId, kept])
+  const top = useRef<HTMLDivElement>(null)
+  const keep = useRef<{ el: HTMLElement; fromBottom: number } | null>(null)
+  useEffect(() => {
+    const el = top.current
+    if (!el || start <= 0) return
+    let scroller: HTMLElement | null = null
+    for (let p = el.parentElement; p; p = p.parentElement) {
+      const y = getComputedStyle(p).overflowY
+      if (y === 'auto' || y === 'scroll') {
+        scroller = p
+        break
+      }
+    }
+    const io = new IntersectionObserver(
+      ([e]) => {
+        if (!e?.isIntersecting || !scroller) return
+        keep.current = { el: scroller, fromBottom: scroller.scrollHeight - scroller.scrollTop }
+        setFrom({ chat: chatId, start: Math.max(0, start - RECENT) })
+      },
+      { root: scroller, rootMargin: '1200px 0px 0px 0px' }
+    )
+    io.observe(el)
+    return () => io.disconnect()
+  }, [start, chatId])
+  // Earlier blocks went in above: stay on the same messages (WebKit has no scroll anchoring of its own).
+  useLayoutEffect(() => {
+    const k = keep.current
+    if (!k) return
+    keep.current = null
+    k.el.scrollTop = k.el.scrollHeight - k.fromBottom
+  }, [start])
+  return { start, top }
+}
+
 function blocksOf(visible: ChatMessage[]): Block[] {
   const out: Block[] = []
   let lastUser: ChatMessage | undefined
@@ -561,12 +612,15 @@ export function Messages({
   if (run?.running && run.plan?.length) turnPlan = run.plan
   flushPlan()
   const blocks = blocksOf(visible)
+  const { start, top } = useRecent(blocks.length, chatId)
 
   return (
     <div className={cn('mx-auto flex w-full flex-col', compact ? 'gap-4 px-3.5 pt-3.5 pb-4' : 'max-w-[760px] gap-6 px-6 pt-6 pb-10 max-md:gap-5 max-md:px-4 max-md:pt-4 max-md:pb-4')}>
       {chatId && !visible.length && <AgentIntro chatId={chatId} />}
+      {start > 0 && <div ref={top} aria-hidden className="h-px" />}
       <AnimatePresence initial={false}>
-        {blocks.map((b, bi) => {
+        {blocks.slice(start).map((b, i) => {
+          const bi = start + i
           if (b.kind === 'note')
             return b.m.workflow ? (
               // A background workflow run's note: its line, then the run's card.
