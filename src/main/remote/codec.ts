@@ -26,6 +26,8 @@ export function encode(value: unknown): string {
 }
 
 export function decode<T = unknown>(text: string): T {
+  // Most messages carry no binary: parse them without the reviver.
+  if (!text.includes(`"${BYTES}"`)) return JSON.parse(text) as T
   return JSON.parse(text, (_key, v) => {
     if (v && typeof v === 'object' && !Array.isArray(v) && typeof v[BYTES] === 'string' && Object.keys(v).length === 1) {
       const buf = Buffer.from(v[BYTES] as string, 'base64')

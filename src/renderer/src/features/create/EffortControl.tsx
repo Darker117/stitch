@@ -453,7 +453,7 @@ export function EffortPanel({
     : `How much the model thinks before it answers. ${support.how === 'budget' ? 'This model only switches thinking on or off — Stitch stops its thinking at each level’s budget, so lower levels really think less.' : 'Sent to the model as its own thinking setting.'}`
   const about = ultra ? `${how} At the top, ${ultraLabel(ultra.kind)}: the agent also hands the work to many helper agents at once.` : how
   return (
-    <div className="w-[340px] max-w-full p-2.5 max-md:w-[calc(100vw-40px)]">
+    <div className="w-[340px] max-w-full p-2.5 max-md:w-[calc(100vw-56px)]">
       <div className="flex items-center gap-2 pb-2">
         <span className="text-[13px] font-semibold">Effort</span>
         <span className={cn('text-[13px] font-semibold drop-shadow-[0_0_6px_var(--glow-soft)]', isUltra ? 'text-grad' : 'text-accent')}>{name(runs)}</span>

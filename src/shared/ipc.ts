@@ -14,6 +14,7 @@ import type {
   CollectionName,
   Connector,
   DbChange,
+  DbSince,
   DownloadState,
   GenJob,
   GenRequest,
@@ -708,6 +709,8 @@ export interface IpcInvoke {
 
   // generic document store
   'db:list': [[collection: CollectionName], unknown[]]
+  /** Catching up (a phone after its link dropped): what changed after `version` of `epoch` (null = all of it). */
+  'db:since': [[collection: CollectionName, epoch: string | null, version: number], DbSince]
   'db:get': [[collection: CollectionName, id: ID], unknown | null]
   'db:put': [[collection: CollectionName, doc: unknown], unknown]
   'db:patch': [[collection: CollectionName, id: ID, patch: Record<string, unknown>], unknown]
@@ -1242,7 +1245,8 @@ export interface IpcEvents {
   'editor:export': ExportProgress
   'download:progress': DownloadState
   /** Local model files or their metadata changed (download finished, identified, deleted). */
-  'models:changed': null
+  /** `{ looks: true }`: only model previews changed (thumbnails made, NSFW ratings) — the files and recipes didn't. */
+  'models:changed': null | { looks: true }
   'backup:changed': import('./backups').RestorePoint[]
   'update:state': UpdateState
   'remote:changed': RemoteStatus

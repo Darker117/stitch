@@ -203,6 +203,12 @@ export class RemoteServer {
   private pairing: { code: string; secret: string; expiresAt: number; failures: number } | null = null
   /** Coalesce rapid job progress (live previews) per job so phones get ~6 updates/s. */
   private throttled = new Map<string, { timer: NodeJS.Timeout; payload: unknown; event: EventChannel }>()
+  /**
+   * Model replies stream to the phone that asked (`llm:stream` request id → its device): every token of every reply,
+   * the PC's own chats included, used to go to every phone, which parsed and dropped it. By device, so a phone that
+   * reconnects mid-reply still gets the rest.
+   */
+  private streams = new Map<string, string>()
   port = 0
   error?: string
   private limiter = new Limiter()
@@ -583,6 +589,7 @@ export class RemoteServer {
     // marked and are restored before this — `codec.ts restoreUndefined`.)
     const args = (Array.isArray(raw) ? raw : []).map((a) => (a === null ? undefined : a))
     try {
+      if (ch === 'llm:stream' && typeof args[1] === 'string') this.streams.set(args[1], client.device.id)
       if (ch === 'remote:forgetMe') {
         this.revoke(client.device.id)
         this.hooks.changed()
@@ -603,6 +610,7 @@ export class RemoteServer {
         reply = { t: 'res', id, ok: true, v: (await invokeHandler(ch, args)) ?? null }
       }
     } catch (err) {
+      if (ch === 'llm:stream') this.streams.delete(String(args[1]))
       reply = { t: 'res', id, ok: false, e: err instanceof Error ? err.message : String(err) }
     }
     if (client.ws.readyState === client.ws.OPEN) client.ws.send(encode(reply))
@@ -610,6 +618,13 @@ export class RemoteServer {
 
   private broadcast(event: EventChannel, payload: unknown): void {
     if (!this.clients.size) return
+    if (event === 'llm:event') {
+      const ev = payload as { requestId?: string; type?: string }
+      const owner = ev.requestId ? this.streams.get(ev.requestId) : undefined
+      if (ev.type === 'done' || ev.type === 'error') this.streams.delete(ev.requestId ?? '')
+      if (owner) this.send(event, payload, owner)
+      return
+    }
     // Live previews stream many frames a second; phones get the latest ~6/s per job.
     if (event === 'gen:job') {
       const job = payload as { id: string; status: string }
@@ -642,9 +657,14 @@ export class RemoteServer {
     this.send(event, payload)
   }
 
-  private send(event: EventChannel, payload: unknown): void {
-    const text = encode({ t: 'ev', ev: event, p: payload })
-    for (const c of this.clients) if (c.ws.readyState === c.ws.OPEN) c.ws.send(text)
+  /** To every phone, or only `deviceId`'s connections. */
+  private send(event: EventChannel, payload: unknown, deviceId?: string): void {
+    let text: string | undefined
+    for (const c of this.clients) {
+      if (c.ws.readyState !== c.ws.OPEN || (deviceId && c.device.id !== deviceId)) continue
+      text ??= encode({ t: 'ev', ev: event, p: payload })
+      c.ws.send(text)
+    }
   }
 }
 

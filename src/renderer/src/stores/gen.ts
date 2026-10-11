@@ -23,6 +23,8 @@ interface GenState {
   setRunHere: (recipeId: string, on: boolean) => void
 }
 
+let recipesRead: Promise<void> | null = null
+let recipesAgain = false
 let inited = false
 
 export const useGen = create<GenState>((set, get) => ({
@@ -47,7 +49,8 @@ export const useGen = create<GenState>((set, get) => ({
     if (inited) return
     inited = true
     on('gen:job', (job) => set((s) => ({ jobs: { ...s.jobs, [job.id]: job } })))
-    on('models:changed', () => void get().refreshRecipes())
+    // (Previews alone — thumbnails, NSFW ratings — don't change what recipes can run.)
+    on('models:changed', (c) => void (c?.looks || get().refreshRecipes()))
     // A ComfyUI workflow saved, changed or deleted (here or on another device): its recipe comes or goes.
     on('db:changed', (c) => {
       if (c.collection === 'comfyWorkflows') void get().refreshRecipes()
@@ -74,7 +77,21 @@ export const useGen = create<GenState>((set, get) => ({
     set({ jobs: Object.fromEntries(jobs.map((j) => [j.id, j])), recipes, comfy, ready: true })
     void get().loadModels()
   },
-  refreshRecipes: async () => set({ recipes: await invoke('gen:recipes') }),
+  // Bursts of changes (a model library scan announces itself every dozen files, ComfyUIs coming up) re-read the list
+  // once more after the read in flight instead of once per change — on a phone each read is ~100 KB over the link.
+  refreshRecipes: () => {
+    if (recipesRead) {
+      recipesAgain = true
+      return recipesRead
+    }
+    recipesRead = (async () => {
+      do {
+        recipesAgain = false
+        set({ recipes: await invoke('gen:recipes') })
+      } while (recipesAgain)
+    })().finally(() => (recipesRead = null))
+    return recipesRead
+  },
   submit: async (req) => {
     // One job on this PC ("Run on this PC instead"), then the layout decides again.
     const here = !!get().runHere[req.recipeId]

@@ -16,6 +16,7 @@ import { applyTheme } from '@/lib/theme'
 import { loadBackdrop, useBackdrop } from '@/lib/backdrop'
 import { useAppNavBridge } from '@/lib/agent/app-nav'
 import { invoke } from '@/lib/api'
+import { isPhone } from '@/lib/platform'
 import type { Connector } from '@shared/types'
 import { ease } from '@/lib/motion'
 import { useGen } from '@/stores/gen'
@@ -27,10 +28,11 @@ import { SystemHost } from '@/features/system/SystemWindow'
 import { AgentPointer } from '@/components/agent-pointer'
 import { BusyReport } from '@/components/shell/busy-report'
 
-// Pages load on demand and are warmed in the background right after first paint.
-const loaders: (() => Promise<unknown>)[] = []
-function lazyPage<M extends Record<string, unknown>>(loader: () => Promise<M>, name: keyof M): ComponentType {
-  loaders.push(loader)
+// Pages load on demand and are warmed in the background right after first paint — on a phone only the pages its tab
+// bar leads to (and the story player), since every page warmed there is code a phone parses and keeps in memory.
+const loaders: { load: () => Promise<unknown>; phone: boolean }[] = []
+function lazyPage<M extends Record<string, unknown>>(loader: () => Promise<M>, name: keyof M, phone = false): ComponentType {
+  loaders.push({ load: loader, phone })
   const C = lazy(() => loader().then((m) => ({ default: m[name] as ComponentType })))
   return function LazyPage() {
     return (
@@ -40,16 +42,16 @@ function lazyPage<M extends Record<string, unknown>>(loader: () => Promise<M>, n
     )
   }
 }
-const StoriesHome = lazyPage(() => import('@/features/stories/StoriesHome'), 'StoriesHome')
+const StoriesHome = lazyPage(() => import('@/features/stories/StoriesHome'), 'StoriesHome', true)
 const ChubPage = lazyPage(() => import('@/features/chub/ChubPage'), 'ChubPage')
 const TemplatesPage = lazyPage(() => import('@/features/stories/TemplatesPage'), 'TemplatesPage')
 const ScenarioEditor = lazyPage(() => import('@/features/stories/ScenarioEditor'), 'ScenarioEditor')
 const ComposerPage = lazyPage(() => import('@/features/stories/composer/ComposerPage'), 'ComposerPage')
-const PlayScreen = lazyPage(() => import('@/features/stories/PlayScreen'), 'PlayScreen')
-const CharactersPage = lazyPage(() => import('@/features/characters/CharactersPage'), 'CharactersPage')
+const PlayScreen = lazyPage(() => import('@/features/stories/PlayScreen'), 'PlayScreen', true)
+const CharactersPage = lazyPage(() => import('@/features/characters/CharactersPage'), 'CharactersPage', true)
 const CharacterDetail = lazyPage(() => import('@/features/characters/CharacterDetail'), 'CharacterDetail')
 const ComfyPage = lazyPage(() => import('@/features/comfyui/ComfyPage'), 'ComfyPage')
-const GeneratePage = lazyPage(() => import('@/features/generate/GeneratePage'), 'GeneratePage')
+const GeneratePage = lazyPage(() => import('@/features/generate/GeneratePage'), 'GeneratePage', true)
 const StudioHome = lazyPage(() => import('@/features/studio/StudioHome'), 'StudioHome')
 const EditorPage = lazyPage(() => import('@/features/studio/EditorPage'), 'EditorPage')
 const MusicStudio = lazyPage(() => import('@/features/music/MusicStudio'), 'MusicStudio')
@@ -226,9 +228,10 @@ export function App({ router }: { router?: AppRouter } = {}): React.JSX.Element 
     let handle = 0
     const later = (fn: () => void, timeout: number): number => (window.requestIdleCallback ? window.requestIdleCallback(fn, { timeout }) : window.setTimeout(fn, 400))
     const next = (): void => {
-      const l = loaders[i++]
+      let l = loaders[i++]
+      while (l && isPhone && !l.phone) l = loaders[i++]
       if (!l) return
-      void l().finally(() => (handle = later(next, 4000)))
+      void l.load().finally(() => (handle = later(next, 4000)))
     }
     const start = window.setTimeout(() => (handle = later(next, 4000)), 4000)
     return () => {

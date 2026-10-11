@@ -55,9 +55,20 @@ function save(): void {
 /** Real devices only (Chromium also lists 'default' / 'communications' aliases). */
 const real = (d: MediaDeviceInfo): boolean => d.deviceId !== '' && d.deviceId !== 'default' && d.deviceId !== 'communications'
 
+let watching = false
+
+/**
+ * List the microphones and speakers (and follow them from then on). Only when something shows or uses the lists —
+ * listing devices starts the browser's device services (on the PC a ~110 MB video-capture process that stayed for
+ * the whole session), and playback only needs the chosen id, which is saved.
+ */
 export async function refreshAudioDevices(): Promise<void> {
   const md = navigator.mediaDevices
   if (!md?.enumerateDevices) return
+  if (!watching) {
+    watching = true
+    md.addEventListener?.('devicechange', () => void refreshAudioDevices())
+  }
   try {
     const all = await md.enumerateDevices()
     const inputs = all.filter((d) => d.kind === 'audioinput' && real(d))
@@ -152,8 +163,6 @@ let installed = false
 export function installAudioOutput(): void {
   if (installed || typeof window === 'undefined') return
   installed = true
-  void refreshAudioDevices()
-  navigator.mediaDevices?.addEventListener?.('devicechange', () => void refreshAudioDevices())
   if (!canSink) return
   // Elements that have played, so a new choice can move them (weakly held: players come and go).
   const played = new Set<WeakRef<HTMLMediaElement>>()

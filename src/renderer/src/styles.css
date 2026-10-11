@@ -670,6 +670,42 @@ html[data-clay='glass'] .clay-accent.bg-accent {
   animation: spin-angle 5s linear infinite;
 }
 
+/* The same light as a turning layer (the composer's joined outline, features/create/Composer.tsx JoinedGlow): a square
+   of the conic gradient as wide as the box's diagonal, centred on it, rotating — the compositor turns it without
+   restyling or repainting anything, and the outline's mask cuts it to the edge exactly as before. Its parent is a
+   size container (`container-type: size`). */
+.glow-turn {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: calc(hypot(100cqw, 100cqh) + 4px);
+  aspect-ratio: 1;
+  background: conic-gradient(from 0deg, transparent 0deg, var(--accent-2) 70deg, var(--accent) 140deg, transparent 220deg);
+  transform: translate(-50%, -50%) rotate(0deg);
+  animation: glow-turn 5s linear infinite;
+}
+@keyframes glow-turn {
+  to {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+}
+/* `.glow-border`'s outline as an element of its own (`<span class="glow-ring"><span class="glow-turn" /></span>` first in a
+   positioned box): the ring cut by the same mask, the light turning inside it. */
+.glow-ring {
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  overflow: hidden;
+  container-type: size;
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+
 /* The sunset background's drifting light (components/shell/background.tsx). */
 .sg-drift {
   will-change: transform;

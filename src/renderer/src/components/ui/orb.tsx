@@ -45,6 +45,7 @@ export function Orb({ size = 132, state = 'idle', className, density = 1 }: { si
   const canvas = useRef<HTMLCanvasElement>(null)
   const stateRef = useRef(state)
   stateRef.current = state
+  const poke = useRef<() => void>(() => {})
 
   useEffect(() => {
     const el = canvas.current!
@@ -59,21 +60,46 @@ export function Orb({ size = 132, state = 'idle', className, density = 1 }: { si
     const points = fibonacciSphere(Math.round(900 * density))
     // Re-read the (possibly transitioning) accent colours a few times a second.
     let colors = readColors()
-    let frameNo = 0
+    let colorsAt = 0
 
     let raf = 0
+    let wait: ReturnType<typeof setTimeout> | undefined
     let last = performance.now()
     let rotY = 0
     let energy = 0 // eases towards the target for the current state
     let visible = true
-    const io = new IntersectionObserver(([e]) => (visible = e.isIntersecting))
+    // Resting, the sphere turns a few pixels a second: it draws at RESTING fps (each step a fraction of a pixel, so it
+    // looks the same) instead of the display's 60–120. Busy states, and the ease into and out of them, draw every frame.
+    // Off screen (a chat's earlier replies each have one) it stops altogether until it scrolls back.
+    const resting = 1000 / (size <= 40 ? 15 : 30)
+    const next = (now: number): void => {
+      if (!visible || document.hidden) return
+      if (stateRef.current === 'idle' && energy < 0.01) {
+        wait = setTimeout(() => (raf = requestAnimationFrame(frame)), Math.max(0, resting - (performance.now() - now)))
+      } else raf = requestAnimationFrame(frame)
+    }
+    const wake = (): void => {
+      if (raf || wait || !visible || document.hidden) return
+      last = performance.now()
+      raf = requestAnimationFrame(frame)
+    }
+    const io = new IntersectionObserver(([e]) => {
+      visible = !!e?.isIntersecting
+      wake()
+    })
     io.observe(el)
+    document.addEventListener('visibilitychange', wake)
 
     const frame = (now: number): void => {
-      raf = requestAnimationFrame(frame)
-      if (!visible) return
-      if (++frameNo % 12 === 0) colors = readColors()
-      const dt = Math.min(0.05, (now - last) / 1000)
+      raf = 0
+      wait = undefined
+      if (!visible || document.hidden) return
+      if (now - colorsAt > 400) {
+        colors = readColors()
+        colorsAt = now
+      }
+      // (Resting steps are up to 67 ms apart; longer gaps — back on screen — were reset by `wake`.)
+      const dt = Math.min(0.1, (now - last) / 1000)
       last = now
       const s = stateRef.current
       const target = s === 'idle' ? 0 : s === 'listening' ? 0.55 : s === 'thinking' ? 0.8 : 1
@@ -115,13 +141,25 @@ export function Orb({ size = 132, state = 'idle', className, density = 1 }: { si
         ctx.fill()
       }
       ctx.globalCompositeOperation = 'source-over'
+      next(now)
     }
     raf = requestAnimationFrame(frame)
+    // A state change (idle → thinking) shouldn't wait out a resting step.
+    poke.current = () => {
+      if (!wait) return
+      clearTimeout(wait)
+      wait = undefined
+      wake()
+    }
     return () => {
       cancelAnimationFrame(raf)
+      clearTimeout(wait)
       io.disconnect()
+      document.removeEventListener('visibilitychange', wake)
+      poke.current = () => {}
     }
   }, [size, density])
+  useEffect(() => poke.current(), [state])
 
   const full = size * 1.36
   return (

@@ -1802,3 +1802,15 @@ export interface DbChange {
   op: 'put' | 'delete'
   doc?: unknown
 }
+
+/**
+ * `db:since`: what changed in a collection after `version` of this run of the PC's app (`epoch`) — the documents
+ * written since and the ids deleted since — or `full` = every document (another run, or too long ago to tell).
+ */
+export interface DbSince {
+  epoch: string
+  version: number
+  full: boolean
+  docs: unknown[]
+  deleted: ID[]
+}

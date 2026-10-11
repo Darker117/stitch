@@ -7,11 +7,11 @@
 // `LogoReveal` plays the "logo ripple" reference when it mounts: a dot swells into a foil disc with the mark cut out
 // of it, the disc hollows into a ring as the mark turns solid, the ring ripples out to nothing, then the mark slides
 // over while the wordmark wipes in letter by letter.
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { motion, useReducedMotion } from 'motion/react'
 import { cn } from '@/lib/utils'
 import { LOCKUP, MARK, WORDMARK } from './logo-paths'
-import { useIdle } from '@/lib/idle'
+import { useSlowLoop } from '@/lib/slow-loops'
 
 const W = MARK.w
 const H = MARK.h
@@ -19,15 +19,36 @@ const H = MARK.h
 /** Pearl tinted toward a colour. */
 const pearl = (color: string, pct: number): string => `color-mix(in oklab, oklch(from ${color} l calc(c * 1.25) h) ${pct}%, #f6f3f8)`
 
-/** The foil's gradients. `still` drops the drift (reduced motion). */
-function HoloDefs({ id, still: stillProp }: { id: string; still?: boolean }): React.JSX.Element {
+/** The bands drift one period every 7 s, the sheen crosses every 4.6 s (moved by `lib/slow-loops`). */
+const BANDS_S = 7
+const SHEEN_S = 4.6
+
+/**
+ * The foil's gradients. `still` drops the drift (reduced motion). The drift is a few pixels a second, so it steps on
+ * the shared slow clock (`lib/slow-loops`, 20 fps — it rests while the window is idle) instead of an SVG animation
+ * that redrew the logo, and so the whole page, every frame.
+ */
+function HoloDefs({ id, still }: { id: string; still?: boolean }): React.JSX.Element {
   const mid = 'color-mix(in oklab, var(--accent) 50%, var(--accent-2))'
-  // The foil rests while nobody's looking (`lib/idle`).
-  const still = useIdle() || stillProp
+  const bands = useRef<SVGLinearGradientElement>(null)
+  const sheen = useRef<SVGLinearGradientElement>(null)
+  // On screen = the svg the gradients paint (they have no box of their own).
+  const host = useMemo(() => ({ get current(): Element | null { return bands.current?.ownerSVGElement ?? null } }), [])
+  useSlowLoop(
+    host,
+    (t) => {
+      const a = (t % BANDS_S) / BANDS_S
+      const b = (t % SHEEN_S) / SHEEN_S
+      bands.current?.setAttribute('gradientTransform', `translate(${(W * 1.15 * a).toFixed(2)} ${(H * 0.55 * a).toFixed(2)})`)
+      sheen.current?.setAttribute('gradientTransform', `translate(${(W * 0.8 * b).toFixed(2)} ${(-H * b).toFixed(2)})`)
+    },
+    20,
+    !still
+  )
   return (
     <>
       {/* Pearl and accent bands, repeating along a diagonal and drifting one period every 7 s. */}
-      <linearGradient id={`${id}-h`} gradientUnits="userSpaceOnUse" x1={0} y1={0} x2={W * 1.15} y2={H * 0.55} spreadMethod="repeat">
+      <linearGradient ref={bands} id={`${id}-h`} gradientUnits="userSpaceOnUse" x1={0} y1={0} x2={W * 1.15} y2={H * 0.55} spreadMethod="repeat">
         <stop offset="0" style={{ stopColor: pearl('var(--accent)', 34) }} />
         <stop offset="0.17" style={{ stopColor: pearl('var(--accent)', 82) }} />
         <stop offset="0.33" style={{ stopColor: pearl(mid, 44) }} />
@@ -35,16 +56,14 @@ function HoloDefs({ id, still: stillProp }: { id: string; still?: boolean }): Re
         <stop offset="0.67" style={{ stopColor: pearl(mid, 62) }} />
         <stop offset="0.83" style={{ stopColor: pearl('var(--accent)', 56) }} />
         <stop offset="1" style={{ stopColor: pearl('var(--accent)', 34) }} />
-        {!still && <animateTransform attributeName="gradientTransform" type="translate" from="0 0" to={`${W * 1.15} ${H * 0.55}`} dur="7s" repeatCount="indefinite" />}
       </linearGradient>
       {/* A narrow bright sheen crossing the other way, at its own pace. */}
-      <linearGradient id={`${id}-s`} gradientUnits="userSpaceOnUse" x1={0} y1={H} x2={W * 0.8} y2={0} spreadMethod="repeat">
+      <linearGradient ref={sheen} id={`${id}-s`} gradientUnits="userSpaceOnUse" x1={0} y1={H} x2={W * 0.8} y2={0} spreadMethod="repeat">
         <stop offset="0" stopColor="#fff" stopOpacity="0" />
         <stop offset="0.38" stopColor="#fff" stopOpacity="0" />
         <stop offset="0.5" stopColor="#fff" stopOpacity="0.85" />
         <stop offset="0.62" stopColor="#fff" stopOpacity="0" />
         <stop offset="1" stopColor="#fff" stopOpacity="0" />
-        {!still && <animateTransform attributeName="gradientTransform" type="translate" from="0 0" to={`${W * 0.8} ${-H}`} dur="4.6s" repeatCount="indefinite" />}
       </linearGradient>
       {/* Shading where the shape turns away (lower left), so it reads as a surface. */}
       <radialGradient id={`${id}-d`} gradientUnits="userSpaceOnUse" cx={W * 0.25} cy={H * 1.02} r={H * 0.85}>

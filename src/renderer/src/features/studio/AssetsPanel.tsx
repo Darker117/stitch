@@ -10,6 +10,7 @@ import type { Asset, GenJob } from '@shared/types'
 import { fileUrl, invoke, thumbUrl } from '@/lib/api'
 import { characterRefs } from '@/lib/characters'
 import { cn } from '@/lib/utils'
+import { usePaged } from '@/lib/paged'
 import { ease, spring } from '@/lib/motion'
 import { useCollection, useCollectionLoaded, useDoc } from '@/stores/db'
 import { isActive, useGen } from '@/stores/gen'
@@ -65,6 +66,8 @@ export function AssetsPanel(): React.JSX.Element {
   const list = useMemo(() => searchStacked(kindList, query, characters, flows, stacking, opts), [kindList, query, stacking, characters, flows, opts])
 
   const { tiles, stacks } = useMemo(() => buildTiles(list, characters, flows, stacking, opts), [list, characters, flows, stacking, opts])
+  // A big library: tiles come in a page at a time as the grid's end scrolls near (all at once froze the editor).
+  const grid = usePaged(tiles.length, { first: 240, page: 120, reset: `${filter}|${query}` })
 
   // An opened stack lives in the URL (?stack=…) so Back — and the phone's back button — close it.
   const [params, setParams] = useSearchParams()
@@ -184,13 +187,14 @@ export function AssetsPanel(): React.JSX.Element {
                       <JobTile key={j.id} job={j} highlight={j.origin?.type === 'timeline' && j.origin.id === tlId} />
                     ))}
                   </AnimatePresence>
-                  {tiles.map((t, i) =>
+                  {tiles.slice(0, grid.shown).map((t, i) =>
                     t.stack ? (
                       <StackTile key={t.key} stack={t.stack} index={i} used={t.stack.items.some((a) => used.has(a.id))} onOpen={() => openStack(t.stack.key)} />
                     ) : (
                       <AssetTile key={t.key} asset={t.asset} index={i} active={t.asset.id === sourceId} used={used.has(t.asset.id)} />
                     )
                   )}
+                  {grid.shown < tiles.length && <div ref={grid.more} className="col-span-full h-px" />}
                 </div>
               </motion.div>
             )}

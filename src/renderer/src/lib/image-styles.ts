@@ -70,7 +70,7 @@ export function useStyleStatus(style: ImageStylePreset | undefined, optional: st
     const soon = (): void => {
       if (!timer) timer = setTimeout(() => ((timer = undefined), refresh()), 400)
     }
-    const offs = [on('models:changed', soon), on('download:progress', (d) => (d.status !== 'downloading' || status?.downloading ? soon() : undefined))]
+    const offs = [on('models:changed', (c) => void (c?.looks || soon())), on('download:progress', (d) => (d.status !== 'downloading' || status?.downloading ? soon() : undefined))]
     return () => {
       offs.forEach((off) => off())
       if (timer) clearTimeout(timer)

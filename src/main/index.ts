@@ -6,7 +6,7 @@ import { setAppWindow } from './app-window'
 import { registerProtocolHandler, registerSchemePrivileges } from './protocol'
 import { getSettings, onSettingsChanged, updateSettings } from './settings'
 import { applyBackdrop, materialOf, registerBackdrop, WINDOW_COLOR } from './backdrop'
-import { db, flushAll } from './store'
+import { db, EPOCH, flushAll } from './store'
 import { registerAssets } from './services/assets'
 import { autoLaunchComfy, registerComfy, shutdownComfy } from './services/comfy'
 import { registerConnectors, seedConnectors } from './services/connectors'
@@ -263,6 +263,7 @@ void app.whenReady().then(() => {
   handle('settings:get', () => getSettings())
   handle('settings:update', (patch) => updateSettings(patch))
   handle('db:list', (col) => db(col).list())
+  handle('db:since', (col, epoch, version) => ({ epoch: EPOCH, ...db(col).since(epoch === EPOCH ? version : -1) }))
   handle('db:get', (col, id) => db(col).get(id))
   handle('db:put', (col, doc) => db(col).put(doc as never))
   handle('db:patch', (col, id, patch) => db(col).patch(id, patch as never))

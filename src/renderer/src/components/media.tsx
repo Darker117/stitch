@@ -6,6 +6,7 @@ import type { DownloadFile } from '@shared/ipc'
 import type { Asset, AssetKind, ID } from '@shared/types'
 import { errorText, fileUrl, invoke, thumbUrl } from '@/lib/api'
 import { isPhone, isTouch, useCompact } from '@/lib/platform'
+import { usePaged } from '@/lib/paged'
 import { cn, formatDuration } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { db, useCollection, useDoc } from '@/stores/db'
@@ -372,7 +373,9 @@ export function AssetPicker({
   const compact = useCompact()
   const [kind, setKind] = useState<AssetKind>(kinds[0])
   const [sel, setSel] = useState<ID[]>([])
-  const list = assets.filter((a) => a.kind === kind)
+  // Only while it's open (it stays mounted closed in many forms); a big library shows a page of thumbnails at a time.
+  const list = useMemo(() => (open ? assets.filter((a) => a.kind === kind) : []), [open, assets, kind])
+  const { shown, more } = usePaged(list.length, { first: 120, page: 120, reset: `${open}|${kind}` })
   const done = (picked: Asset[]): void => {
     onPick(picked)
     setSel([])
@@ -416,7 +419,7 @@ export function AssetPicker({
       <DropZone kinds={kinds} onAssets={done} className="min-h-[360px] p-4 max-md:min-h-[280px] max-md:p-3">
         {list.length ? (
           <div className="grid grid-cols-5 gap-2.5 max-md:grid-cols-3 max-md:gap-2">
-            {list.map((a) => (
+            {list.slice(0, shown).map((a) => (
               <AssetThumb
                 key={a.id}
                 asset={a}
@@ -425,6 +428,7 @@ export function AssetPicker({
                 onClick={() => (multiple ? setSel((s) => (s.includes(a.id) ? s.filter((x) => x !== a.id) : [...s, a.id])) : done([a]))}
               />
             ))}
+            {shown < list.length && <div ref={more} className="col-span-full h-px" />}
           </div>
         ) : (
           <EmptyState icon={kind === 'audio' ? <Music /> : <ImagePlus />} title={`No ${kind}s yet`} body={<><span className="max-md:hidden">Import from disk or drop files here.</span><span className="md:hidden">Tap Import to add one.</span></>} />

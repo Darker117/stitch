@@ -87,13 +87,9 @@ function JoinedGlow({ box, tray, active }: { box: RefObject<HTMLDivElement | nul
   return (
     <span
       aria-hidden
-      data-idle-pause
-      className="pointer-events-none absolute -inset-px z-10 transition-opacity duration-500 ease-out"
+      className="pointer-events-none absolute -inset-px z-10 overflow-hidden transition-opacity duration-500 ease-out [container-type:size]"
       style={{
         opacity: active && mask ? 1 : 0,
-        background: 'conic-gradient(from var(--angle), transparent 0deg, var(--accent-2) 70deg, var(--accent) 140deg, transparent 220deg)',
-        // Only while it shows: an invisible spinning gradient still repaints every frame.
-        animation: active && mask ? 'spin-angle 5s linear infinite' : 'none',
         WebkitMaskImage: mask,
         maskImage: mask,
         WebkitMaskSize: '100% 100%',
@@ -101,7 +97,12 @@ function JoinedGlow({ box, tray, active }: { box: RefObject<HTMLDivElement | nul
         WebkitMaskRepeat: 'no-repeat',
         maskRepeat: 'no-repeat'
       }}
-    />
+    >
+      {/* Only while it shows. The light is a square of the same conic gradient turning about the box's centre (a
+          transform the compositor runs on its own) — the same picture as turning the gradient's start angle, which
+          made the page restyle and repaint the outline every frame while you typed. */}
+      {active && mask && <span data-idle-pause className="glow-turn" />}
+    </span>
   )
 }
 

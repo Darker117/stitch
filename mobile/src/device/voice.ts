@@ -11,6 +11,7 @@ import { readBytes } from '@mobile/offline/fsio'
 import { keepLocal } from '@mobile/offline/local-assets'
 import type { CatalogModel } from './catalog'
 import { StitchDevice } from './plugin'
+import { inUse } from './idle-unload'
 import { BACKEND_LABEL, catalogFor, deviceOnly, isReady, modelById, readyModels, resolveBackend, useDevice } from './store'
 
 export const PHONE_VOICE_ID = 'phone-voice'
@@ -87,7 +88,7 @@ async function speak(req: SpeakRequest): Promise<unknown> {
   if (m.format !== 'tts-system' && !st?.ready) throw new Error(`${m.name} isn't downloaded yet — get it in More → This phone.`)
   // A PC voice id (rerouted in "This phone only") means nothing here: use the model's first voice.
   const voice = (m === named && speaker) || m.voices?.[0]?.id || useDevice.getState().systemVoices[0]?.id
-  const res = await StitchDevice.speak({
+  const res = await inUse('voice', () => StitchDevice.speak({
     modelId: m.id,
     backend: resolveBackend('voice', m),
     dir: st?.dir ?? '',
@@ -95,7 +96,7 @@ async function speak(req: SpeakRequest): Promise<unknown> {
     text: req.text,
     voice,
     config: m.config
-  })
+  }))
   const asset = await save(res.path, {
     source: 'voice',
     name: req.name ?? (req.text.length > 40 ? `${req.text.slice(0, 40)}…` : req.text),

@@ -12,6 +12,7 @@ import { attachResults } from '@mobile/offline/hooks'
 import { keepLocal } from '@mobile/offline/local-assets'
 import type { CatalogModel } from './catalog'
 import { StitchDevice, type DeviceBackend } from './plugin'
+import { inUse } from './idle-unload'
 import { backendAvailable, BACKEND_LABEL, catalogFor, isReady, modelById, resolveBackend, useDevice } from './store'
 
 export const PHONE_RECIPE = 'phone:'
@@ -157,7 +158,7 @@ async function run(job: GenJob): Promise<void> {
       if (e.jobId !== job.id) return
       patch(job.id, { progress: { value: e.step, max: e.steps, node: e.phase }, ...(e.preview ? { preview: e.preview } : {}) })
     })
-    const res = await StitchDevice.imageGenerate({
+    const res = await inUse('image', () => StitchDevice.imageGenerate({
       jobId: job.id,
       modelId: m.id,
       backend,
@@ -174,7 +175,7 @@ async function run(job: GenJob): Promise<void> {
       height,
       scheduler: m.scheduler ?? 'euler',
       config: m.config
-    })
+    }))
     if (jobs.get(job.id)?.status === 'canceled') return
     patch(job.id, { progress: { value: steps, max: steps, node: 'saving' } })
     const asset = await save(res.path, {

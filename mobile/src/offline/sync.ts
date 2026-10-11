@@ -6,9 +6,9 @@
 // cleared. Choices are saved before applying, so a restart mid-way resumes where it stopped.
 import { nanoid } from 'nanoid'
 import { create } from 'zustand'
-import type { AppSettings, Asset } from '@shared/types'
+import type { AppSettings, Asset, DbSince } from '@shared/types'
 import { errorText } from '@/lib/api'
-import { reloadLoaded } from '@/stores/db'
+import { loadCollection, pcCopy, reloadLoaded } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
 import { link, useLink } from '@mobile/bridge/connection'
@@ -70,12 +70,39 @@ type Lists = Record<WritableCol | 'connectors' | 'assets' | 'skills', Doc[]>
 
 // ─── Pulling from the PC ─────────────────────────────────────────────────────
 
+/** Where each collection of the copy stood on the PC at the last pull (`db:since`; this session only). */
+const marks: Partial<Record<string, { epoch: string; version: number }>> = {}
+
+/**
+ * The PC's current list of one collection — every reconnect used to pull all eight whole (all of a big library's
+ * assets twice, with the app's own reload). It comes from the app's cache (`pcCopy`: read once, catching up after a
+ * reconnect with only what changed); against an older PC, the whole list as before.
+ */
+async function pull(col: (typeof PULLED)[number]): Promise<Doc[]> {
+  // Read once, into the app's cache (which db:changed keeps current): the copy takes it from there.
+  await loadCollection(col).catch(() => {})
+  const cached = (await pcCopy(col)) as Doc[] | null
+  if (cached) return cached
+  const mark = col === 'assets' ? undefined : marks[col]
+  try {
+    const r = (await link.call('db:since', [col, mark?.epoch ?? null, mark?.version ?? 0])) as DbSince
+    marks[col] = { epoch: r.epoch, version: r.version }
+    if (r.full || !mark) return r.docs as Doc[]
+    const docs = new Map(mirror.list(col).map((d) => [d.id, d]))
+    for (const d of r.docs as Doc[]) docs.set(d.id, d)
+    for (const id of r.deleted) docs.delete(id)
+    return [...docs.values()]
+  } catch {
+    delete marks[col]
+    return ((await link.call('db:list', [col])) as Doc[]) ?? []
+  }
+}
+const PULLED = ['connectors', 'scripts', 'skills', 'characters', 'scenarios', 'adventures', 'chats', 'assets'] as const
+
 async function fetchPc(): Promise<{ lists: Lists; settings: AppSettings }> {
   const lists = {} as Lists
   // One at a time: the link stays free for whatever the user does meanwhile.
-  for (const col of ['connectors', 'scripts', 'skills', 'characters', 'scenarios', 'adventures', 'chats', 'assets'] as const) {
-    lists[col] = ((await link.call('db:list', [col])) as Doc[]) ?? []
-  }
+  for (const col of PULLED) lists[col] = await pull(col)
   const settings = (await link.call('settings:get', [])) as AppSettings
   return { lists, settings }
 }

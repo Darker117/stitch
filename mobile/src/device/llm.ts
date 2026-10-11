@@ -7,6 +7,7 @@ import { emitLocal, override, PASS } from '@mobile/bridge/router'
 import type { PluginListenerHandle } from '@capacitor/core'
 import type { CatalogModel } from './catalog'
 import { StitchDevice, type ChatTurn } from './plugin'
+import { inUse } from './idle-unload'
 import { deviceOnly, modelById, readyModels, resolveBackend, useDevice, BACKEND_LABEL } from './store'
 import { thinkSplitter } from './think'
 
@@ -112,7 +113,7 @@ async function generate(req: LlmRequest, requestId: string, onDelta: (t: string)
   running.set(requestId, { off })
   try {
     const { system, messages } = turns(req)
-    const res = await StitchDevice.textGenerate({
+    const res = await inUse('text', () => StitchDevice.textGenerate({
       requestId,
       modelId: m.id,
       backend,
@@ -129,7 +130,7 @@ async function generate(req: LlmRequest, requestId: string, onDelta: (t: string)
       // A PC model's context doesn't fit a phone model: never ask for more than the phone's own.
       contextLength: own ? (req.contextLength ?? m.contextLength) : Math.min(req.contextLength ?? m.contextLength ?? PHONE_STORY_CONTEXT, m.contextLength ?? PHONE_STORY_CONTEXT),
       config: m.config
-    })
+    }))
     split.end()
     // Events may lag the final result; trust the full text if deltas were missed.
     if (!split.text && !split.reasoning && res.text) {

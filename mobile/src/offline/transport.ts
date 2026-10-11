@@ -107,6 +107,9 @@ function answerDb(channel: string, [a, b, c]: unknown[]): unknown {
     throw new NeedsPcError()
   }
   switch (channel) {
+    // Only whole lists here: the renderer's cache then reads it with db:list (and forgets where it stood on the PC).
+    case 'db:since':
+      throw new NeedsPcError()
     case 'db:list':
       return listDocs(a)
     case 'db:get':
