@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 import { motion } from 'motion/react'
 import type { BackgroundSettings } from '@shared/types'
 import { errorText, fileUrl, invoke } from '@/lib/api'
+import { isIdle, onIdleChange } from '@/lib/idle'
 import { isPhone } from '@/lib/platform'
 import { subscribeAudio } from '@/lib/wallpaper-audio'
 import { SceneRenderer, type SceneRendererOptions } from './renderer'
@@ -45,9 +46,11 @@ export function SceneBackground({ bg, style }: { bg: BackgroundSettings; style?:
       dprQuery.addEventListener('change', size)
     }
     const onMove = (e: PointerEvent): void => renderer?.setPointer(e.clientX / window.innerWidth, e.clientY / window.innerHeight)
+    // It rests while nobody's looking — hidden, or (like the other decorative loops) the window idle — except an
+    // audio-reactive scene, which keeps following the sound.
     const onVisible = (): void => {
       if (!renderer) return
-      if (document.hidden) renderer.stop()
+      if (document.hidden || (isIdle() && !(renderer.needsAudio && audio))) renderer.stop()
       else renderer.start()
     }
 
@@ -66,7 +69,13 @@ export function SceneBackground({ bg, style }: { bg: BackgroundSettings; style?:
         const r = renderer
         window.__stitchScene = () => ({ id, skipped: data.skipped, ...r.stats() })
         // Reveal once the first frame is on screen.
-        requestAnimationFrame(() => requestAnimationFrame(() => alive && setState('ready')))
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            if (!alive) return
+            setState('ready')
+            onVisible()
+          })
+        )
       } catch (err) {
         console.warn('[wallpaper] scene renderer unavailable:', errorText(err))
         if (alive) setState('failed')
@@ -75,8 +84,10 @@ export function SceneBackground({ bg, style }: { bg: BackgroundSettings; style?:
 
     window.addEventListener('pointermove', onMove, { passive: true })
     document.addEventListener('visibilitychange', onVisible)
+    const offIdle = onIdleChange(onVisible)
     return () => {
       alive = false
+      offIdle()
       window.removeEventListener('pointermove', onMove)
       document.removeEventListener('visibilitychange', onVisible)
       dprQuery?.removeEventListener('change', size)

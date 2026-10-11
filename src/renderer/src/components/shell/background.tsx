@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import type { BackgroundSettings } from '@shared/types'
 import { fileUrl, on, resolveUrl } from '@/lib/api'
 import { seeThrough, useBackdrop } from '@/lib/backdrop'
+import { useIdle } from '@/lib/idle'
 import { subscribeAudio } from '@/lib/wallpaper-audio'
 
 // The Wallpaper Engine scene renderer (WebGL, shader translation, particles) loads only when a scene is the background.
@@ -132,6 +133,19 @@ function WebWallpaper({ bg, filter }: { bg: BackgroundSettings; filter?: string 
   )
 }
 
+/** A video wallpaper: it rests on its frame while nobody's looking (`lib/idle`), like the other decorative loops. */
+function VideoWallpaper({ src, style }: { src: string; style?: React.CSSProperties }): React.JSX.Element {
+  const ref = useRef<HTMLVideoElement>(null)
+  const idle = useIdle()
+  useEffect(() => {
+    const v = ref.current
+    if (!v) return
+    if (idle) v.pause()
+    else void v.play().catch(() => {})
+  }, [idle])
+  return <video ref={ref} data-bg-video crossOrigin="anonymous" src={src} autoPlay muted loop playsInline className="absolute inset-0 size-full object-cover" style={style} />
+}
+
 export const Background = memo(function Background({ bg }: { bg: BackgroundSettings }): React.JSX.Element {
   const key = `${bg.type}|${bg.path ?? ''}|${bg.wallpaperId ?? ''}`
   const blurred = bg.blur ? { filter: `blur(${bg.blur}px)`, transform: 'scale(1.06)' } : undefined
@@ -145,9 +159,7 @@ export const Background = memo(function Background({ bg }: { bg: BackgroundSetti
           {bg.type === 'none' && <div className="absolute inset-0 bg-bg" />}
           {bg.type === 'desktop' && <DesktopBackdrop bg={bg} />}
           {bg.type === 'image' && bg.path && <img src={fileUrl(bg.path)} decoding="async" className="absolute inset-0 size-full object-cover" style={blurred} />}
-          {bg.type === 'video' && bg.path && (
-            <video data-bg-video crossOrigin="anonymous" src={fileUrl(bg.path)} autoPlay muted loop playsInline className="absolute inset-0 size-full object-cover" style={blurred} />
-          )}
+          {bg.type === 'video' && bg.path && <VideoWallpaper src={fileUrl(bg.path)} style={blurred} />}
           {bg.type === 'web' && bg.wallpaperId && <WebWallpaper bg={bg} filter={bg.blur ? `blur(${bg.blur}px)` : undefined} />}
           {bg.type === 'scene' && bg.wallpaperId && (
             <Suspense fallback={null}>
