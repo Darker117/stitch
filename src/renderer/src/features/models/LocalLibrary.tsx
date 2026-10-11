@@ -4,6 +4,7 @@ import { useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Copy, Download, ExternalLink, FolderOpen, HardDrive, RefreshCw, ScanSearch, Square, ThumbsUp, Trash2, User } from 'lucide-react'
 import { isPhone } from '@/lib/platform'
+import { usePaged } from '@/lib/paged'
 import type { LocalModel, ModelKind } from '@shared/types'
 import { folderLabel } from '@shared/civitai'
 import { errorText, invoke } from '@/lib/api'
@@ -313,6 +314,8 @@ export function LocalLibrary(): React.JSX.Element {
   }, [models, kind, base, q, sort])
 
   const unknown = useMemo(() => list.filter((m) => !identified(m)), [list])
+  // A big collection (hundreds of LoRAs) shows a page of cards at a time as you scroll.
+  const paged = usePaged(list.length, { first: 120, page: 120, reset: [kind, base, q, sort].join('|') })
   const totalSize = useMemo(() => models.reduce((n, m) => n + m.size, 0), [models])
   const open = openPath ? models.find((m) => m.path === openPath) : undefined
 
@@ -449,10 +452,11 @@ export function LocalLibrary(): React.JSX.Element {
         ) : list.length ? (
           <motion.div layout className="grid grid-cols-[repeat(auto-fill,minmax(196px,1fr))] gap-3.5 max-md:grid-cols-2 max-md:gap-2.5">
             <AnimatePresence initial={false} mode="popLayout">
-              {list.map((m, i) => (
+              {list.slice(0, paged.shown).map((m, i) => (
                 <LocalCard key={m.path} m={m} index={i} busy={!!busy[m.path]} onOpen={() => setOpenPath(m.path)} onIdentify={() => void identify(m)} onDelete={() => setConfirm(m)} />
               ))}
             </AnimatePresence>
+            {paged.shown < list.length && <div ref={paged.more} className="col-span-full h-px" />}
           </motion.div>
         ) : (
           <EmptyState
