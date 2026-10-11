@@ -6,6 +6,7 @@ import type { ThemeSettings } from '@shared/types'
 import { SUNSET } from '@shared/theme'
 import { accentDistance, accentsForBackground, accentsFromSource, applyAccentsLive, type Accents } from '@/lib/theme'
 import { useSettings } from '@/stores/settings'
+import { isIdle } from '@/lib/idle'
 
 const LIVE_INTERVAL = 3500
 
@@ -35,7 +36,8 @@ export function useAutoAccent(theme: ThemeSettings | undefined): void {
     if (!theme || theme.accentMode !== 'auto' || theme.background.type !== 'video') return
     let last: Accents = { accent: theme.accent, accent2: theme.accent2, tint: theme.tint }
     const tick = (): void => {
-      if (document.hidden) return
+      // (Idle, the video wallpaper rests on its frame: nothing new to read.)
+      if (document.hidden || isIdle()) return
       const v = document.querySelector<HTMLVideoElement>('video[data-bg-video]')
       if (!v || v.readyState < 2 || v.videoWidth === 0) return
       const next = accentsFromSource(v)
