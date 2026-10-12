@@ -4,6 +4,8 @@ import type { Character, GenFollowUp, GenJob, GenRequest, ID, ImageChoice, LoraR
 import { invoke } from '@/lib/api'
 import { imageChoice, withImageSettings } from '@/lib/image-settings'
 import { buildPrompt, promptFormat } from '@/lib/prompt-format'
+import type { VideoQuality } from '@shared/video-quality'
+import { lipSyncPass, needsLipSyncPass, withLipSync } from './lip-sync'
 import { hasVoice, quotedLines, spokenGuide, voiceReferences } from '@/lib/voice-refs'
 import { db } from '@/stores/db'
 import { chainResult, useGen, waitForChain } from '@/stores/gen'
@@ -661,7 +663,7 @@ export function facesPassRequest(opts: {
   const thingsLine = things.length ? ` In it, ${things.join('; ')}.` : ''
   const styleLine = opts.style?.trim() ? ` ${opts.style.trim().replace(/[.]?$/, '.')}` : ''
   const prompt = n
-    ? `Redraw ${label(1)} as the same picture — keep ${keep} — with ${count} in the foreground${opts.cast ? ', left to right' : ''}: ${names.join('; ')}. Give everyone with a picture the face, hair, skin tone, build and outfit in it, drawn in the art style of ${label(1)}, and never mix one person's look with another's. ${poses}${place}${thingsLine}${styleLine} Anyone else in the foreground of ${label(1)} becomes one of them or is removed; people far in the background stay. Change nothing else and add no text.`
+    ? `Redraw ${label(1)} as the same picture — keep ${keep} — with ${count} in the foreground${opts.cast ? ', left to right' : ''}: ${names.join('; ')}. Give everyone with a picture the face, hair, skin tone, build and outfit in it, drawn in the art style of ${label(1)}, and never mix one person's look with another's. ${poses}${place}${thingsLine}${styleLine} Anyone else in the foreground of ${label(1)} becomes one of them or is removed; people far in the background stay.${n > 1 ? ` If ${label(1)} shows fewer than ${['', '', 'two', 'three', 'four', 'five', 'six'][n] ?? n} people in the foreground, add whoever is missing where they are described, posed as described.` : ''} Change nothing else and add no text.`
     : `Redraw ${label(1)} as the same picture — keep ${keep}, and everyone in it exactly as painted.${place}${thingsLine}${styleLine} Draw it all in the art style of ${label(1)}. Change nothing else and add no text.`
   const params: Record<string, unknown> = { prompt, images, aspect: opts.aspect, quality: '1', storyStage: 'faces', ...(opts.meta ?? {}) }
   if (edit.params.some((p) => p.key === 'sizeFrom')) params.sizeFrom = 'reference'
@@ -752,6 +754,8 @@ export async function animateScene(opts: {
   refVideo?: ID
   /** LoRAs applied to whichever H3 recipe runs. */
   loras?: LoraRef[]
+  /** Clip quality for models that take a preset (H3); unset = as the recipe defaults. */
+  quality?: VideoQuality
   /** Builds the final prompt for the path taken; `tags` are the <Picture i>/<Audio j> bindings (reference path). */
   promptFor?: (path: 'reference' | 'fast', tags: string) => string
   /** Extra job params that ride along to the clip's asset (dialogue lines, chain source). */
@@ -776,6 +780,7 @@ export async function animateScene(opts: {
   const extras = (id: string): Record<string, unknown> =>
     opts.videoParams && opts.videoRecipeId === id ? Object.fromEntries(Object.entries(opts.videoParams).filter(([, v]) => v !== undefined && !(Array.isArray(v) && !v.length))) : {}
   const common = (id: string): Record<string, unknown> => ({
+    ...(opts.quality && id.startsWith('h3-') ? { videoQuality: opts.quality } : {}),
     ...(opts.loras?.length ? { loras: opts.loras } : {}),
     ...extras(id),
     ...(opts.voiceGuide ? { voiceGuide: opts.voiceGuide } : {}),
@@ -938,13 +943,16 @@ async function animateCustom(
     ...Object.fromEntries(Object.entries(extra).filter(([k]) => k !== 'voiceGuide' || has('voiceGuide'))),
     ...(extra.loras && !recipe.params.some((p) => p.type === 'loras') ? { loras: undefined } : {})
   }
+  // A model that can't take the spoken lines itself: the lip-sync pass after it syncs the mouths to them (when installed).
+  const voice = opts.voiceGuide && !has('voiceGuide') && needsLipSyncPass(recipe) && lipSyncPass() ? opts.voiceGuide : undefined
+  const synced = (r: GenRequest): GenRequest => (voice ? withLipSync(r, voice) : r)
   let first = opts.firstFrame ?? opts.keyframeAssetId
   if (imageKey && !first) {
     const req = opts.keyframeRequest ?? sceneImageRequest({ prompt: opts.prompt, characters: opts.characters, aspect: opts.aspect ?? '16:9', projectId: opts.projectId, recipeId: opts.imageRecipeId, extraParams: opts.imageParams, angles: opts.angles })
     if (imageKey === 'firstFrame' && opts.chain) {
       await opts.between?.('images')
       return io.step('video', async () => {
-        const [kf] = await io.submit(chainAfter({ ...req, origin: req.origin ?? opts.origin }, { recipeId: recipe.id, params, label: 'Animated scene', origin: opts.origin, characterIds: opts.characters.map((c) => c.id), projectId: opts.projectId }, 'firstFrame', opts.keepKeyframe))
+        const [kf] = await io.submit(synced(chainAfter({ ...req, origin: req.origin ?? opts.origin }, { recipeId: recipe.id, params, label: 'Animated scene', origin: opts.origin, characterIds: opts.characters.map((c) => c.id), projectId: opts.projectId }, 'firstFrame', opts.keepKeyframe)))
         opts.onStage?.('keyframe', kf)
         return waitForChain(kf.id)
       })
@@ -958,7 +966,7 @@ async function animateCustom(
     first = done.outputs[0]
   }
   return io.step('video', async () => {
-    const [job] = await io.submit({ recipeId: recipe.id, params: { ...params, ...(imageKey && first ? { [imageKey]: first } : {}) }, label: 'Animated scene', origin: opts.origin, characterIds: opts.characters.map((c) => c.id), projectId: opts.projectId })
+    const [job] = await io.submit(synced({ recipeId: recipe.id, params: { ...params, ...(imageKey && first ? { [imageKey]: first } : {}) }, label: 'Animated scene', origin: opts.origin, characterIds: opts.characters.map((c) => c.id), projectId: opts.projectId }))
     opts.onStage?.('video', job)
     return waitForChain(job.id)
   })

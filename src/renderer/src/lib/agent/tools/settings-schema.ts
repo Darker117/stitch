@@ -95,6 +95,7 @@ export const SCHEMA: Record<string, Field> = {
     remote: { t: 'array', opt: true }
   }),
   comfyAutoLaunch: { t: 'boolean', hint: 'Start Stitch-managed ComfyUI when Stitch opens.' },
+  craft: O('The Studio’s editing engines (ArtCraft’s FilmCraft and EffectCraft, Settings → Updates → Studio engines): autoUpdate = keep them up to date from their GitHub releases (checksum-verified and smoke-tested first; default on).', { autoUpdate: { t: 'boolean', opt: true } }),
   comfyManager: { t: 'boolean', hint: 'ComfyUI Manager (custom nodes from ComfyUI’s own menu, extension installs) in the ComfyUIs Stitch starts; unset = as Stability Matrix launches it. Takes effect when ComfyUI restarts.' },
   llama: O('Stitch’s llama.cpp text engine (Settings → Text engine): model (GGUF file name), ctx (tokens), autoStart, autoLoad (load other GGUFs on request), idleUnload (minutes, 0 = never), strategy, gpuLayers, kvType, flashAttn, kvOffload, guardrail, flavor, autoUpdate… Apply on the next model load.', {
     model: { t: 'string', opt: true },

@@ -139,6 +139,8 @@ export interface PromptParts {
   actionTags?: string[]
   /** Things that must be in the picture. */
   props?: string[]
+  /** Inside or outside, leading the prompt right after the camera ("Interior, inside the Gilded Stag"). */
+  where?: string
   /** Setting in words, and optional tags for it. */
   setting?: string
   settingTags?: string[]
@@ -258,6 +260,7 @@ export function buildPrompt(info: FormatInfo, parts: PromptParts): string {
       const lines = (parts.dialogue ?? []).map((d) => (d.thought ? `${when(d)}${d.speaker} thinks, in voice-over: "${d.text}"` : `${when(d)}${d.speaker}${d.doing ? `, ${d.doing},` : ''} says: "${d.text}"`))
       const body = [
         `[Shot 1] ${sentence(parts.camera ?? 'Cinematic shot')}`,
+        parts.where && sentence(parts.where),
         parts.action && sentence(parts.action),
         who && sentence(who),
         parts.props?.length ? sentence(`In the shot: ${parts.props.join(', ')}`) : '',
@@ -281,6 +284,7 @@ export function buildPrompt(info: FormatInfo, parts: PromptParts): string {
         .join('; ')
       const body = [
         parts.camera && sentence(parts.camera),
+        parts.where && sentence(parts.where),
         parts.action && sentence(parts.action),
         who && sentence(who),
         parts.props?.length ? sentence(`In the picture: ${parts.props.join(', ')}`) : '',

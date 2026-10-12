@@ -30,6 +30,7 @@ import { registerLlama, shutdownLlama } from './services/llama'
 import { registerGpuMemory } from './services/gpu-memory'
 import { registerFlows } from './services/flows'
 import { registerMusic, shutdownMusic } from './services/music'
+import { registerCraft, shutdownCraft } from './services/craft'
 import { registerChub } from './services/chub'
 import { registerWebRadio } from './services/webradio'
 import { registerAgents, shutdownAgents } from './services/agents'
@@ -307,6 +308,7 @@ void app.whenReady().then(() => {
   step('registerSkills', () => registerSkills())
   step('registerScripts', () => registerScripts())
   step('registerEditor', () => registerEditor())
+  step('registerCraft', () => registerCraft())
   step('registerModels', () => registerModels())
   step('registerBackups', () => registerBackups())
   step('registerExtensions', () => registerExtensions())
@@ -342,6 +344,7 @@ app.on('before-quit', () => {
   shutdownLlama()
   shutdownCluster()
   shutdownMusic()
+  shutdownCraft()
   shutdownAgents()
   void shutdownRemote()
 })

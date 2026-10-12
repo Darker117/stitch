@@ -5,6 +5,7 @@
 // never touches the production.
 import type { Production, RefSheet, Shot } from '@shared/production'
 import type { Asset, GenJob, ID } from '@shared/types'
+import { LIP_SYNC_RECIPE } from '@shared/video-quality'
 import { db } from '../../store'
 
 type Sub = { kind: 'key' | 'clip'; shotId: ID } | { kind: 'ref'; refId: ID; view: string }
@@ -41,6 +42,8 @@ function chainKeyframe(before: GenJob | undefined, shotId: ID): ID | undefined {
 export function productionJobChanged(job: GenJob, before?: GenJob): void {
   const o = job.origin
   if (o?.type !== 'production' || (job.status !== 'error' && job.status !== 'canceled')) return
+  // A lip-sync pass that failed leaves the clip it was given as the shot's (its `fallback` lands it): no error here.
+  if (job.status === 'error' && job.recipeId === LIP_SYNC_RECIPE) return
   const p = db('productions').get(o.id)
   const sub = parse(o.sub)
   if (!p || !sub) return

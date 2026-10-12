@@ -219,6 +219,11 @@ export interface Production {
   image?: ImageChoice
   /** A video model to prefer for every shot (else picked per shot). */
   videoRecipeId?: string
+  /** Clip quality (`@shared/video-quality`); unset = Auto (the best the rendering GPU holds). */
+  quality?: import('./video-quality').VideoQuality
+  /** LoRAs on every clip's video model (motion, camera, style — `director/loras.ts`), and their trigger words. */
+  videoLoras?: import('./types').LoraRef[]
+  videoTrigger?: string
   /** Lip sync dialogue by default. */
   lipSync?: boolean
   notes?: string

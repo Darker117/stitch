@@ -85,6 +85,8 @@ export interface AppSettings {
   comfyAutoLaunch: boolean
   /** ComfyUI Manager (custom nodes from ComfyUI's own menu) in the ComfyUIs Stitch starts: unset = as Stability Matrix launches it. */
   comfyManager?: boolean
+  /** ArtCraft's engines (FilmCraft, EffectCraft) behind the Studio: keep them up to date from their releases (default on). */
+  craft?: { autoUpdate?: boolean }
   ffmpegPath?: string
   theme: ThemeSettings
   /** Default text model used across the app (story, agent, card generation). */
@@ -540,8 +542,11 @@ export interface GenJob {
  */
 export interface GenFollowUp {
   request: GenRequest
-  /** Where the picture goes: in front of `images`, or as `initImage` / `firstFrame` (a keyframe a video starts on). */
-  into: 'images' | 'initImage' | 'firstFrame'
+  /**
+   * Where the result goes: the picture in front of `images`, or as `initImage` / `firstFrame` (a keyframe a video starts
+   * on); `video` = the clip itself, for a pass over it (the lip sync after a video model that can't take a voice).
+   */
+  into: 'images' | 'initImage' | 'firstFrame' | 'video'
   /** When the follow-up fails, this job's own result goes to the origin instead (a still keeps its draft). */
   fallback?: boolean
   /** Unload the first render's models from its ComfyUI before this one runs (paint → unload → the image editor loads). */
@@ -744,11 +749,23 @@ export interface StoryCard {
 }
 
 /** The views of a location sheet (`features/stories/engine/location-sheets.ts`). */
-export type LocationView = 'wide' | 'reverse' | 'side' | 'high' | 'close' | 'night'
+/**
+ * Views of a place. Outdoors (or the outside of a building): wide, reverse, side, high, close, night. A room is all
+ * inside, in the same six. A building seen from both sides adds its main room: inside, inside-reverse, inside-side,
+ * inside-close.
+ */
+export type LocationView = 'wide' | 'reverse' | 'side' | 'high' | 'close' | 'night' | 'inside' | 'inside-reverse' | 'inside-side' | 'inside-close'
+
+/** Where a camera can be in a place: inside a room / building / vehicle / cave, or out in the open. */
+export type SceneSetting = 'interior' | 'exterior'
+/** What a place is: a room (interior), somewhere outdoors (exterior), or a building seen from outside and in (both). */
+export type PlaceSetting = SceneSetting | 'both'
 
 /** A location card's sheet: views of the place with nobody in them — references for stills and clips set there. */
 export interface LocationSheet {
   views: Partial<Record<LocationView, ID>>
+  /** What the views show: a room (all inside), outdoors, or a building (outside views + its main room). Unset = painted before this was known. */
+  setting?: PlaceSetting
   /** Renders in progress (picked up again when the story opens): the job per view, and when the run started. */
   pending?: { jobs: Partial<Record<LocationView, ID>>; at: number }
   /** The card's words the views were painted from (a changed card can be painted again). */
@@ -774,6 +791,8 @@ export interface PlotComponents {
   thirdPerson: boolean
   /** Optional components the user added. */
   enabled: { storySummary: boolean; thirdPerson: boolean }
+  /** Stitch's writing guide goes before the AI instructions (`engine/defaults.ts WRITING_GUIDE`). Unset = on. */
+  writingGuide?: boolean
 }
 
 export interface Scenario {
@@ -937,6 +956,8 @@ export interface ScenePerson extends Pick<ShotPose, 'pose' | 'posture' | 'holdin
 
 export interface StoryShot {
   location: { id: string; name: string; description: string; tags?: string[] }
+  /** Inside or outside: the passage's own words first ("steps inside", "out into the rain"), then the director's, then the scene so far. */
+  setting?: SceneSetting
   /** Where this shot is compared with the story's previous one. */
   change: 'same' | 'new' | 'revisit'
   /** Follows straight on from the previous shot (no cut in time). */
@@ -974,19 +995,28 @@ export interface StoryPlace {
   name: string
   description: string
   tags?: string[]
+  /** The first still made there (any side). */
   stillAssetId?: ID
+  /** What the place is (a room, outdoors, a building with an inside). */
+  setting?: PlaceSetting
+  /** The still that established each side of it: an interior shot never takes the outside's look, nor the other way round. */
+  stills?: Partial<Record<SceneSetting, ID>>
   seenAt: number
 }
 
 /** Where the story is now (the scene director keeps it up to date). */
 export interface StoryScene {
   locationId?: string
+  /** Inside or outside, at the last shot. */
+  setting?: SceneSetting
   time?: string
   lighting?: string
   weather?: string
   places: StoryPlace[]
   /** Each person's last pose, what they hold and their condition, by name (lower case) — carried into the next shot. */
   people?: Record<string, ScenePerson>
+  /** How people without a picture look, by name (lower case): the first look given, so they look the same every time. */
+  looks?: Record<string, string>
 }
 
 export type SafetyLevel = 'safe' | 'moderate' | 'mature'
@@ -1056,7 +1086,18 @@ export interface AdventureSettings {
    * the same place from the previous clip's last frame; `voices` (default on) speaks the shot's lines in the characters'
    * voices as an audio guide; `refClip` passes the previous clip to the H3 reference model as <Video 1>.
    */
-  videoGen?: { model?: string; loras?: LoraRef[]; trigger?: string; duration?: number; aspect?: string; continuity?: boolean; voices?: boolean; refClip?: boolean }
+  videoGen?: {
+    model?: string
+    loras?: LoraRef[]
+    trigger?: string
+    duration?: number
+    aspect?: string
+    continuity?: boolean
+    voices?: boolean
+    refClip?: boolean
+    /** Clip quality (`@shared/video-quality`); unset = Auto (the best the rendering GPU holds). */
+    quality?: import('./video-quality').VideoQuality
+  }
   /** Speech / thought bubbles drawn over stills and clips with the story's exact words (default auto = anime / comic styles). */
   bubbles?: 'off' | 'auto' | 'always'
   /** Voice used by Narrate / Auto Narrate. */
@@ -1117,12 +1158,58 @@ export interface StoryCastSettings {
   locations?: boolean
 }
 
+/** A remembered fact of the older memory bank (stories before the scene memory; still read, no longer written). */
 export interface MemoryEntry {
   id: ID
   text: string
   /** Index of the last action the memory covers. */
   upTo: number
   createdAt: number
+}
+
+/** One remembered scene of a story (`features/stories/engine/memory.ts`). */
+export interface StoryMemoryScene {
+  id: ID
+  /** A few words: "Room Setup", "The Track". */
+  title: string
+  /** When it happens in the story, when the story says ("Sun 11:49", "Day 3 · evening"). */
+  when?: string
+  /** What happened: plain facts, present tense, the player by name. */
+  text: string
+  /** The first and last action (index into `Adventure.actions`) it covers. */
+  from: number
+  upTo: number
+  /** Those actions as they were remembered: a retry, edit or undo there makes the scene stale (`memory.ts actionsSig`). */
+  sig: string
+  /** short = the latest scenes (with the status); long = everything before them. */
+  tier: 'short' | 'long'
+  createdAt: number
+  updatedAt: number
+  /** Added by the user (covers no passages). */
+  manual?: boolean
+  /** Its words are the user's (added or edited): never rewritten, never dropped as stale. */
+  byUser?: boolean
+}
+
+/** Someone who matters to the player: "Emma (Girlfriend)". */
+export interface StoryRelationship {
+  id: ID
+  name: string
+  /** What they are to the player, in a word or three. */
+  role: string
+  text: string
+  updatedAt: number
+  byUser?: boolean
+}
+
+/** A story's memory: its scenes, where things stand, the people in it and the player's goal. */
+export interface StoryMemory {
+  scenes: StoryMemoryScene[]
+  /** Where things stand as of the passages it was written from (`from`..`upTo`, `sig` as on a scene: stale after a retry or undo there). */
+  status?: { text: string; from: number; upTo: number; sig: string; updatedAt: number; byUser?: boolean }
+  relationships: StoryRelationship[]
+  /** What the player is working towards. */
+  goal?: { text: string; updatedAt: number; byUser?: boolean }
 }
 
 export interface Adventure {
@@ -1141,6 +1228,8 @@ export interface Adventure {
   actions: StoryAction[]
   redo: StoryAction[]
   memories: MemoryEntry[]
+  /** The story's memory (scenes, status, relationships, goal), written as it's played while `settings.memoryBank` is on. */
+  memory?: StoryMemory
   /** Actions before this index are folded into plot.storySummary by auto summarization. */
   summaryUpTo?: number
   /**
@@ -1422,6 +1511,11 @@ export interface Timeline {
   updatedAt: number
   /** Generations that land on the timeline when they finish (Studio → Extend); drawn as placeholders meanwhile. */
   pending?: TimelinePending[]
+  /**
+   * Edited in FilmCraft (the Studio's Edit tab, `services/craft/film.ts`): its project is the truth and this document a
+   * mirror of it (tracks, clips, titles) for the rest of Stitch; `clips` = this doc's clip id → the engine's.
+   */
+  craft?: { project: string; rev: number; at: number; clips?: Record<ID, number> }
 }
 
 /** A clip extension on its way: it lands right after the clip it continues, and later clips on that track ripple along. */
@@ -1624,6 +1718,8 @@ export interface CatalogFile {
   revision?: string
   size: number
   sha256?: string
+  /** What the file is for, shown in install plans when it isn't one of the recipe's requirements ("VAE config"). */
+  role?: string
   /** Needs a Hugging Face token whose account accepted the licence. */
   gated?: boolean
 }
@@ -1635,8 +1731,19 @@ export interface CatalogEntry {
   /** Recipes this download makes runnable. */
   recipes: string[]
   files: CatalogFile[]
+  /** ComfyUI extensions (Comfy Registry packs) the recipe's nodes come from, installed through ComfyUI Manager. */
+  extensions?: CatalogExtension[]
   license?: string
   /** Model page. */
+  url?: string
+}
+
+export interface CatalogExtension {
+  /** Comfy Registry id. */
+  id: string
+  name: string
+  /** Node classes it adds (any one is enough). */
+  classes: string[]
   url?: string
 }
 
@@ -1670,6 +1777,8 @@ export interface InstallPlan {
   bytes: number
   /** Missing requirements the catalog has no source for. */
   unknown: string[]
+  /** ComfyUI extensions the recipe needs: installed (a ComfyUI lists its nodes) or not yet. */
+  extensions?: (CatalogExtension & { status: 'installed' | 'missing' })[]
   gated: boolean
   hasHfToken: boolean
   home: ModelsHome

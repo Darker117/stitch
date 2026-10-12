@@ -11,11 +11,12 @@
     "build": "electron-vite build",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
-    "dist": "npm run searxng && npm run dsh && electron-vite build && electron-builder --win --x64",
+    "dist": "npm run searxng && npm run dsh && npm run craft && electron-vite build && electron-builder --win --x64",
     "postinstall": "install-electron",
     "icons": "node scripts/make-icons.mjs",
     "searxng": "node scripts/searxng.mjs",
     "dsh": "node scripts/dsh.mjs",
+    "craft": "node scripts/craft.mjs",
     "codex-acp": "node scripts/codex-acp.mjs",
     "release": "npm version patch -m \"Release v%s\" && git push --follow-tags",
     "release:minor": "npm version minor -m \"Release v%s\" && git push --follow-tags",
@@ -106,6 +107,10 @@
           "!**/__pycache__/**",
           "!.venv/**"
         ]
+      },
+      {
+        "from": "resources/craft",
+        "to": "craft"
       },
       {
         "from": "resources/searxng",

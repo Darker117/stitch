@@ -3,6 +3,8 @@ import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { ArrowUpRight, Check, Download, RefreshCw, RotateCw, TriangleAlert } from 'lucide-react'
 import type { UpdateChannel, UpdateState } from '@shared/types'
+import type { CraftStatus } from '@shared/craft'
+import { useCraftStatus } from '@/features/studio/craft'
 import { DEV_RELEASES_URL, DEV_REPO, RELEASES_URL } from '@shared/release'
 import { errorText, invoke } from '@/lib/api'
 import { isPhone } from '@/lib/platform'
@@ -222,6 +224,92 @@ export function UpdateSettings(): React.JSX.Element {
           All releases on GitHub
         </Button>
       </div>
+      <CraftEngines />
+    </div>
+  )
+}
+
+const CRAFT_NAME: Record<CraftStatus['app'], { name: string; what: string; repo: string }> = {
+  filmcraft: { name: 'FilmCraft', what: 'The Studio’s Edit tab — cutting, colour, titles, captions, sound and export.', repo: 'https://github.com/storytold/filmcraft' },
+  effectcraft: { name: 'EffectCraft', what: 'The Studio’s Effects tab — compositions, motion graphics and effects.', repo: 'https://github.com/storytold/effectcraft' }
+}
+
+/** ArtCraft's engines behind the Studio: what runs, where from, and their own updates (checked, tested, then used). */
+function CraftEngines(): React.JSX.Element {
+  const status = useCraftStatus()
+  const settings = useAppSettings()
+  const update = useSettings((s) => s.update)
+  const [checking, setChecking] = useState(false)
+  return (
+    <div className="space-y-4">
+      <SectionTitle>Studio engines</SectionTitle>
+      <p className="-mt-2 text-[12.5px] text-fg-2">
+        The Studio edits with ArtCraft’s open-source engines (MIT / Apache-2.0). They come with Stitch; when a new release is out, Stitch downloads it, checks it and only switches once it passes.
+      </p>
+      <div className="grid gap-3 md:grid-cols-2">
+        {(status ?? []).map((e) => {
+          const meta = CRAFT_NAME[e.app]
+          const u = e.update
+          const state =
+            u.state === 'checking'
+              ? 'Checking for a new version…'
+              : u.state === 'downloading'
+                ? `Downloading ${u.latest ?? ''}… ${u.progress !== undefined ? `${Math.round(u.progress * 100)}%` : ''}`
+                : u.state === 'testing'
+                  ? `Testing ${u.latest ?? ''}…`
+                  : u.state === 'ready'
+                    ? `Updated to ${u.latest} — used from the next session`
+                    : u.state === 'error'
+                      ? `Couldn’t update: ${u.error ?? 'unknown error'}`
+                      : u.latest && u.latest !== e.version
+                        ? `${u.latest} is available`
+                        : u.checkedAt
+                          ? `Up to date · checked ${timeAgo(u.checkedAt)}`
+                          : 'Up to date'
+          return (
+            <Surface key={e.app} className="p-4">
+              <div className="flex items-center gap-2">
+                <span className="text-[13.5px] font-semibold">{meta.name}</span>
+                <span className="font-mono text-[11.5px] text-fg-3">{e.version ?? (e.source === 'missing' ? 'not installed' : '')}</span>
+                <span className="ml-auto text-[11px] text-fg-3">{e.source === 'bundled' ? 'Bundled' : e.source === 'updated' ? 'Updated' : e.source === 'dev' ? 'Dev build' : ''}</span>
+              </div>
+              <p className="mt-1 text-[12px] text-fg-2">{meta.what}</p>
+              <div className={cn('mt-2 flex items-center gap-1.5 text-[12px]', u.state === 'error' ? 'text-danger' : u.state === 'ready' ? 'text-success' : 'text-fg-3')}>
+                {(u.state === 'checking' || u.state === 'downloading' || u.state === 'testing') && <Spinner className="size-3.5" />}
+                {state}
+              </div>
+              {u.state === 'downloading' && u.progress !== undefined && <ProgressBar value={u.progress} className="mt-2" />}
+              <Button variant="ghost" size="sm" className="mt-2 -ml-2.5" iconRight={<ArrowUpRight className="size-3.5" />} onClick={() => void invoke('sys:openExternal', meta.repo)}>
+                {meta.name} on GitHub
+              </Button>
+            </Surface>
+          )
+        })}
+      </div>
+      <SwitchRow
+        label="Keep the Studio engines up to date"
+        help="Checks their GitHub releases every few hours; a new version is checksum-verified and smoke-tested before Stitch uses it."
+        checked={settings.craft?.autoUpdate !== false}
+        onChange={(v) => void update({ craft: { autoUpdate: v } })}
+      />
+      <Button
+        variant="secondary"
+        size="sm"
+        loading={checking}
+        icon={<RefreshCw className="size-3.5" />}
+        onClick={async () => {
+          setChecking(true)
+          try {
+            await invoke('craft:checkUpdates')
+          } catch (err) {
+            toast.error('Couldn’t check the Studio engines', errorText(err))
+          } finally {
+            setChecking(false)
+          }
+        }}
+      >
+        Check the engines now
+      </Button>
     </div>
   )
 }

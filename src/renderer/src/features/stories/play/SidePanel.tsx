@@ -1,10 +1,9 @@
-// Right side panel: ADVENTURE (plot / cards / scripts / details) and
-// GAMEPLAY (AI models / appearance).
+// Right side panel: ADVENTURE (plot / cards / scripts / details), MEMORY
+// (the story's memory: `MemoryPanel.tsx`) and GAMEPLAY (AI models / appearance).
 import { useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { AnimatePresence, motion, useDragControls } from 'motion/react'
 import {
   Accessibility,
-  Brain,
   Film,
   Clapperboard,
   FlaskConical,
@@ -14,7 +13,6 @@ import {
   MousePointerClick,
   ScanSearch,
   ShieldCheck,
-  Trash2,
   X
 } from 'lucide-react'
 import type { Adventure, AdventureSettings, Character, GenKind, LoraRef, Scenario } from '@shared/types'
@@ -26,6 +24,7 @@ import { storyStylePatch } from '@/lib/image-styles'
 import { keptOnModelChange, mergeImageParams, type ImageParams } from '@/lib/image-settings'
 import { Button, IconButton } from '@/components/ui/button'
 import { Segmented, SliderField, SwitchRow, Tabs } from '@/components/ui/controls'
+import { LipSyncNote, VideoQualityField } from '@/components/video-quality'
 import { Input } from '@/components/ui/input'
 import { Badge, Field, StatusDot } from '@/components/ui/misc'
 import { Select } from '@/components/ui/overlay'
@@ -53,6 +52,7 @@ import type { StoryChange } from '../hooks'
 import { TEXT_STYLES, THEMES, type ThemeDef } from '../themes'
 import { Accordion } from './bits'
 import { StoryModelSettings } from './ModelSettings'
+import { MemoryPanel } from './MemoryPanel'
 import { PlayerChoice } from './PlayerChoice'
 import { InstallMissingButton } from '../../models/install'
 import { pickedFiles, runHint, RunWhere } from '@/components/run-where'
@@ -65,27 +65,6 @@ type Change = (p: Partial<Adventure> | ((cur: Adventure) => Partial<Adventure>))
 type CastProps = { onAdd: (characters: Character[], announce: boolean) => void; busy: boolean }
 
 // ─── Adventure tab ───────────────────────────────────────────────────────────
-
-function Memories({ adv, change }: { adv: Adventure; change: Change }): React.JSX.Element | null {
-  if (!adv.settings.memoryBank && !adv.memories.length) return null
-  return (
-    <PlotCard title="Memory bank" icon={<Brain />} help={adv.memories.length ? 'Durable facts the AI recalls when they become relevant.' : 'Every few turns the AI saves durable facts here.'} action={<Badge>{adv.memories.length}</Badge>}>
-      <div className="flex max-h-[260px] flex-col gap-1.5 overflow-y-auto">
-        <AnimatePresence initial={false}>
-          {[...adv.memories].reverse().map((m) => (
-            <motion.div key={m.id} layout initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, height: 0 }} className="group/m flex items-start gap-2 rounded-lg bg-white/[0.03] px-2.5 py-2 text-[12px] leading-snug text-fg-2">
-              <span className="mt-1.5 size-1 shrink-0 rounded-full bg-accent" />
-              <span className="flex-1">{m.text}</span>
-              <button onClick={() => change((cur) => ({ memories: cur.memories.filter((x) => x.id !== m.id) }))} aria-label="Forget" className="text-fg-3 opacity-0 transition group-hover/m:opacity-100 hover:text-danger max-md:-m-2 max-md:grid max-md:size-8 max-md:shrink-0 max-md:place-items-center max-md:opacity-100">
-                <Trash2 className="size-3 max-md:size-3.5" />
-              </button>
-            </motion.div>
-          ))}
-        </AnimatePresence>
-      </div>
-    </PlotCard>
-  )
-}
 
 function AdventureTab({
   adv,
@@ -129,8 +108,7 @@ function AdventureTab({
         <motion.div key={sub} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.22, ease }}>
           {sub === 'plot' && (
             <div className="flex flex-col gap-3">
-              <PlotComponentsEditor plot={adv.plot} onChange={(plot) => change({ plot })} always presets scenarioInstructions={scenario?.plot.aiInstructions} />
-              <Memories adv={adv} change={change} />
+              <PlotComponentsEditor plot={adv.plot} onChange={(plot) => change({ plot })} always presets scenarioInstructions={scenario?.plot.aiInstructions} responseLength={adv.settings.responseLength} />
             </div>
           )}
           {sub === 'scripts' && <AdventureScripts adv={adv} scenario={scenario} change={change} />}
@@ -433,6 +411,8 @@ function ScenesSection({ s, set }: { s: AdventureSettings; set: (p: Partial<Adve
           ) : (
             <div className="flex flex-col gap-4">
               <SceneModel kind="video" recipeId={s.videoRecipeId} prefs={v} onRecipe={(videoRecipeId) => set({ videoRecipeId, videoGen: { ...s.videoGen, model: undefined } })} onPrefs={(p) => video(p)} />
+              <VideoQualityField value={v.quality} onChange={(quality) => video({ quality })} />
+              <LipSyncNote recipe={recipes.find((r) => r.id === s.videoRecipeId)} />
               <SwitchRow label="Same aspect as stills" help={`Clips are ${s.imageGen?.aspect ?? '16:9'} like the stills, so a turn’s still can start its clip.`} checked={!v.aspect} onChange={(same) => video({ aspect: same ? undefined : (s.imageGen?.aspect ?? '16:9') })} />
               <AnimatePresence initial={false}>
                 {v.aspect && (
@@ -641,7 +621,7 @@ export function SidePanel({
   dynamicVars: CSSProperties
   cast?: CastProps
 }): React.JSX.Element {
-  const [tab, setTab] = useState<'adventure' | 'gameplay'>('adventure')
+  const [tab, setTab] = useState<'adventure' | 'memory' | 'gameplay'>('adventure')
   const [sub, setSub] = useState<'models' | 'appearance'>('models')
   // Phones: a bottom sheet under the top bar — drag the grabber down (or tap the scrim) to close.
   const phone = useCompact()
@@ -701,6 +681,7 @@ export function SidePanel({
               onChange={setTab}
               items={[
                 { value: 'adventure', label: <span className="tracking-[0.06em] uppercase">Adventure</span> },
+                { value: 'memory', label: <span className="tracking-[0.06em] uppercase">Memory</span> },
                 { value: 'gameplay', label: <span className="tracking-[0.06em] uppercase">Gameplay</span> }
               ]}
             />
@@ -714,6 +695,8 @@ export function SidePanel({
               <motion.div key={tab} initial={{ opacity: 0, x: tab === 'adventure' ? -12 : 12 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: tab === 'adventure' ? -12 : 12 }} transition={{ duration: 0.22, ease }}>
                 {tab === 'adventure' ? (
                   <AdventureTab adv={adv} change={change} flush={flush} scenario={scenario} info={info} onStudio={onStudio} studioBusy={studioBusy} cast={cast} />
+                ) : tab === 'memory' ? (
+                  <MemoryPanel adv={adv} onEnable={() => set({ memoryBank: true })} />
                 ) : (
                   <div className="flex flex-col gap-4">
                     <Segmented

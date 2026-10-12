@@ -22,7 +22,7 @@ import { isPhone } from '@/lib/platform'
 import { db, loadCollection, useCollection, useCollectionLoaded } from '@/stores/db'
 import { toast, useToasts } from '@/stores/toast'
 import { clock, layout, SIZES } from './cinema'
-import { landShots, timelineFor } from './landing'
+import { cutCaptions, landShots, timelineFor } from './landing'
 import { beatFor, getProduction, loadProductions, songOf, updateProduction } from './production'
 import { addRef, castCharacter, haltPainting, paintRef, refPainted, refsSettled } from './refs'
 import { shootShots, vocalsOf, vocalsReady } from './shoot'
@@ -567,7 +567,9 @@ async function clips(p: Production, pilot: Autopilot): Promise<void> {
 async function cut(prodId: ID): Promise<void> {
   const placed = await landShots(prodId, { all: true })
   const p = getProduction(prodId)!
-  await timelineFor(p)
+  const tl = await timelineFor(p)
+  // Every line as a caption in the cut (FilmCraft's track "Lines", burned in on export).
+  await cutCaptions(p, tl.id)
   const missing = p.shots.filter((s) => !s.clipAssetId).map((s) => `#${p.shots.indexOf(s) + 1}`)
   await note(p, `the cut is on its timeline — ${placed} of ${p.shots.length} shots, ${clock(layout(p.shots).total)}${missing.length ? `; not shot: ${missing.join(', ')}` : ''}. Open it from the Studio (or assemble_cut with open).`, missing.length ? 'info' : 'success')
 }

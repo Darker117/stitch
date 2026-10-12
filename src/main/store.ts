@@ -311,6 +311,7 @@ class Collection<T extends { id: ID }> {
     this.gone.delete(doc.id)
     this.scheduleFlush()
     if (!silent) emit('db:changed', { collection: this.name, id: doc.id, op: 'put', doc })
+    for (const fn of putHooks.get(this.name) ?? []) fn(doc)
     return doc
   }
 
@@ -337,6 +338,12 @@ class Collection<T extends { id: ID }> {
 }
 
 const collections = new Map<CollectionName, Collection<{ id: ID }>>()
+
+/** Main-side listeners for every write of a collection (a FilmCraft session taking a Director's edit of its timeline). */
+const putHooks = new Map<string, ((doc: unknown) => void)[]>()
+export function onPut<N extends CollectionName>(name: N, fn: (doc: CollectionMap[N]) => void): void {
+  putHooks.set(name, [...(putHooks.get(name) ?? []), fn as (doc: unknown) => void])
+}
 
 /** This run of the app: versions (`Collection.since`) only mean something within one. */
 export const EPOCH = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`

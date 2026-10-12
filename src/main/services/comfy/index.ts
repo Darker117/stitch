@@ -9,8 +9,9 @@ import { comfyPlan, enabledGpus, remotePool, type Device } from '../gpu'
 import { isLinked, nodeLink, setWantedRemoteComfy } from '../../cluster'
 import { detectGpus } from '../system'
 import { ComfyClient } from './client'
-import { attachInstance, cancel, cancelWhere, clearFinished, dismissJobs, initJobs, instanceLost, knownModels, listJobs, listRecipes, pump, refreshModels, submit, waitFor, type Instance } from './jobs'
+import { attachInstance, cancel, cancelWhere, clearFinished, dismissJobs, graphFor, initJobs, instanceLost, knownModels, listJobs, listRecipes, pump, refreshModels, submit, waitFor, type Instance } from './jobs'
 import { launchComfy, processLogs, processState, stopAllComfy, stopComfy } from './process'
+import { HELPER_FILES } from './recipes'
 import { copiesOf, deleteComfyCopies, sweepStitchOutputs } from './outputs'
 import { setCopyCleaner } from '../assets'
 
@@ -260,7 +261,8 @@ export function registerComfy(): void {
   handle('comfy:models', async (folder) => {
     const online = allInstances().filter((i) => i.online)
     for (const i of online) await refreshModels(i)
-    return knownModels()[folder] ?? []
+    // A runtime's own files (LatentSync's UNet, Whisper and VAE under checkpoints/LatentSync-1.6/) are no checkpoint to pick.
+    return (knownModels()[folder] ?? []).filter((f) => !HELPER_FILES.test(f))
   })
   handle('gpu:list', () => detectGpus())
   handle('gpu:apply', () => applyGpuLayout())
@@ -279,6 +281,7 @@ export function registerComfy(): void {
   handle('gen:jobs', () => listJobs())
   handle('gen:clearFinished', () => clearFinished())
   handle('gen:dismiss', (ids) => dismissJobs(ids))
+  handle('gen:graph', (req, connectorId) => graphFor(req, connectorId))
   handle('gen:wait', (id) => waitFor(id))
 }
 

@@ -47,10 +47,11 @@ import { bubbleLayers, bubblesOn, COMIC_STYLE, storyLines } from './bubbles'
 import { resolveCharacter, voiceCharacter, voiceNotes } from './cast-voices'
 import { cardMatches } from './context'
 import { clampClip, estimateTimings, lineSpeaker, speakLines, storyPeople, type SpokenLines } from './dialogue'
-import { angleFor, cameraWords, castOverride, currentPlace, directorInput, keepShot, liveShot, momentOf, notePeople, planShot, POSITION_X, recentStory, rememberPlaceStill, strayNames, textSig, updateFresh } from './director'
+import { angleFor, cameraWords, castOverride, strangerIn, currentPlace, directorInput, keepShot, liveShot, momentOf, notePeople, planShot, POSITION_X, recentStory, rememberPlaceStill, strayNames, textSig, updateFresh } from './director'
 import { locationRefFor } from './location-sheets'
 import { characterById, playerCharacter } from './player'
 import { ingClause, poseShift, quietPose } from './poses'
+import { settingLead, settingNegative, settingTags } from './setting'
 import { isPlayerAction, playerLine } from './text'
 import { textOf, withStoryRun } from './story-characters'
 import { planNarration, speakNarration } from './narration'
@@ -138,9 +139,18 @@ function poseExtras(shot: StoryShot, s: ShotSubject, opts: { tags?: boolean; hel
   if (!opts.tags && held.length) add(`holding the ${held.join(' and the ')}`)
   if (opts.held) return out.map((t) => unyou(shot, t)!).join(', ')
   if (!opts.tags) add(s.hands)
-  if (!opts.tags && s.gaze) add(/^(?:looking|staring|glancing|gazing|glaring|peering|eyes|watching)\b/i.test(s.gaze) ? s.gaze : `looking ${s.gaze.replace(/^(?:at|towards?)\s+/i, (m) => m.toLowerCase())}`)
+  if (!opts.tags && s.gaze) add(gazeWords(s.gaze))
   if (s.state?.length) add(s.state.join(', '))
   return out.map((t) => unyou(shot, t)!).join(', ')
+}
+
+/** Where someone looks, as a phrase: "looking at the street" for a bare "street", "looking down", "staring at Kael". */
+export function gazeWords(gaze: string): string {
+  const g = gaze.trim()
+  if (/^(?:looking|staring|glancing|gazing|glaring|peering|eyes|watching)\b/i.test(g)) return g
+  if (/^(?:fixed|focused|locked|lost|glued|riveted)\b/i.test(g)) return `eyes ${g}`
+  if (/^(?:up|down|away|back|ahead|around|out|over|forward|straight|sideways|left|right|off|into|through|toward|towards|at|to|past|across)\b/i.test(g)) return `looking ${g.replace(/^(?:At|Towards?|Into)\b/, (m) => m.toLowerCase())}`
+  return `looking at ${/^(?:the|a|an|his|her|their|your|its|[\p{Lu}])/u.test(g) ? g : `the ${g}`}`
 }
 
 /** Pose, action and the rest for someone, as one phrase ("bent forward over the table, tracing the route, holding a quill"). */
@@ -216,14 +226,18 @@ function shotParts(shot: StoryShot, format: FormatInfo, opts: { refs: boolean; t
     action: unyou(shot, shot.moment),
     actionTags: shot.momentTags,
     props: shot.props,
+    where: settingLead(shot.setting, shot.location.name),
     setting: `${shot.location.name} — ${unyou(shot, shot.location.description)}`,
-    settingTags: shot.location.tags,
+    // Tag models: indoors / outdoors first (they know those tags well), then the place's own.
+    settingTags: shot.setting || shot.location.tags?.length ? [...settingTags(shot.setting), ...(shot.location.tags ?? []).filter((t) => !/^(?:indoors|outdoors)$/.test(t))] : undefined,
     camera: cameraWords(shot, opts.clip),
     lighting: lighting || undefined,
     mood: shot.mood,
     extra: opts.trigger?.trim() || undefined
   }
 }
+
+export { strangerIn } from './director'
 
 /** A prompt written as comma-separated tags rather than prose. */
 function looksLikeTags(p: string): boolean {
@@ -249,7 +263,7 @@ function stillPrompt(shot: StoryShot, format: FormatInfo, opts: { refs: boolean;
   // Tag models get tags assembled from the plan; prose models the director's own prompt (when it is
   // prose), anchored so the camera and the place are always in it.
   // …unless it paints people who aren't in the moment, or parrots the format guide back.
-  const strays = (opts.absent ?? []).some((n) => n.length > 1 && new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(planned ?? ''))
+  const strays = (opts.absent ?? []).some((n) => n.length > 1 && new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(planned ?? '')) || strangerIn(planned ?? '', shot)
   const parroted = REF_WORDING.test(planned ?? '')
   if (TAG_FORMATS.has(format.format) || !planned || planned.split(/\s+/).length < 10 || looksLikeTags(planned) || /\[shot\s*\d/i.test(planned) || strays || parroted) {
     prompt = buildPrompt(format, parts)
@@ -266,6 +280,12 @@ function stillPrompt(shot: StoryShot, format: FormatInfo, opts: { refs: boolean;
     const low = prompt.toLowerCase()
     if (!new RegExp(`\\b${shot.camera.shot.split(' ')[0]}`, 'i').test(prompt) || (shot.camera.view !== 'third-person' && !/pov|point of view|shoulder/i.test(prompt))) prompt = `${cameraWords(shot)[0].toUpperCase()}${cameraWords(shot).slice(1)}. ${prompt}`
     if (!words(shot.location.name).some((w) => low.includes(w))) prompt = `${prompt.replace(/\s*$/, '')} Setting: ${shot.location.name} — ${shot.location.description}.`
+    // Inside or outside, said up front: a prose prompt that doesn't say it often paints the street outside the room.
+    const lead = settingLead(shot.setting, shot.location.name)
+    if (lead && !(shot.setting === 'interior' ? /\b(?:interior|inside|indoors)\b/i : /\b(?:exterior|outside|outdoors)\b/i).test(prompt.slice(0, 220))) {
+      const cam = cameraWords(shot)
+      prompt = prompt.toLowerCase().startsWith(cam.toLowerCase().slice(0, 12)) ? prompt.replace(/^([^.]*\.)/, `$1 ${lead}.`) : `${lead}. ${prompt}`
+    }
     // The moment itself: a prompt that only paints the place gets what happens in it, and the things the story puts there.
     const told = words(shot.moment ?? '')
     if (told.length && told.filter((w) => low.includes(w)).length < told.length / 3) prompt = `${prompt.trim().replace(/[,.]?$/, '.')} ${unyou(shot, shot.moment)!.replace(/[.]?$/, '.')}`
@@ -475,7 +495,7 @@ export interface PlacePicture {
  * established the place for a revisit — whose people are then left out by name. Only stills made for the words their
  * turns have now.
  */
-export function placePicture(adv: Adventure, shot: Pick<StoryShot, 'location' | 'change'> & Partial<Pick<StoryShot, 'camera' | 'time' | 'lighting'>>, target: StoryAction): PlacePicture | undefined {
+export function placePicture(adv: Adventure, shot: Pick<StoryShot, 'location' | 'change'> & Partial<Pick<StoryShot, 'camera' | 'time' | 'lighting' | 'setting'>>, target: StoryAction): PlacePicture | undefined {
   const sheet = locationRefFor(adv, shot)
   if (sheet) return { id: sheet, people: [], sheet: true }
   if (shot.change === 'new') return undefined
@@ -484,9 +504,11 @@ export function placePicture(adv: Adventure, shot: Pick<StoryShot, 'location' | 
   for (const a of [...(idx >= 0 ? adv.actions.slice(0, idx) : adv.actions)].reverse()) {
     const live = liveShot(a)
     if (live?.location.id !== shot.location.id) continue
+    // Only a picture of the same side of the place: an interior shot never takes the street outside as its place.
+    if (!sameSide(live.setting, shot.setting)) continue
     for (const m of wholeFirst(a.media)) {
       const asset = db.get('assets', m.assetId)
-      if (!madeFor(asset, a) || stills.some((x) => x.id === asset.id)) continue
+      if (!madeFor(asset, a) || stills.some((x) => x.id === asset.id) || !sameSide(stillSide(asset), shot.setting)) continue
       const people = peopleIn(asset, live)
       stills.push({ id: asset.id, people: people ?? [], known: !!people })
     }
@@ -494,11 +516,23 @@ export function placePicture(adv: Adventure, shot: Pick<StoryShot, 'location' | 
   const pick = (x: PlacePicture | undefined): PlacePicture | undefined => x && { id: x.id, people: x.people }
   const empty = stills.find((x) => x.known && !x.people.length)
   if (empty) return pick(empty)
-  // The still that established the place (kept for revisits), when its turn is gone or planned anew.
-  const est = adv.scene?.places.find((p) => p.id === shot.location.id)?.stillAssetId
+  // The still that established the place (kept for revisits) — on this side of it — when its turn is gone or planned anew.
+  const place = adv.scene?.places.find((p) => p.id === shot.location.id)
+  const side = shot.setting ? place?.stills?.[shot.setting] : undefined
+  const first = place?.stillAssetId && sameSide(stillSide(db.get('assets', place.stillAssetId)), shot.setting) ? place.stillAssetId : undefined
+  const est = side && db.get('assets', side) ? side : first
   const established = stills.find((x) => x.id === est) ?? (est && db.get('assets', est) ? { id: est, people: peopleIn(db.get('assets', est)!) ?? [] } : undefined)
   return pick(shot.change === 'same' ? (stills[0] ?? established) : (established ?? stills[0]))
 }
+
+/** Which side of its place a still shows (`params.storySetting`); unset for stills made before it was recorded. */
+function stillSide(asset: Asset | undefined): StoryShot['setting'] {
+  const v = asset?.params?.storySetting
+  return v === 'interior' || v === 'exterior' ? v : undefined
+}
+
+/** Two shots on the same side of a place: both inside, both outside, or one of them not known. */
+const sameSide = (a: StoryShot['setting'], b: StoryShot['setting']): boolean => !a || !b || a === b
 
 /**
  * The previous turn's still, when this shot carries on in the same place (and the still has this aspect): what a
@@ -512,8 +546,8 @@ function previousStill(adv: Adventure, target: StoryAction, shot: StoryShot, asp
   for (const a of before.slice(-6).reverse()) {
     const live = liveShot(a)
     if (!live) continue
-    // The story moved away and back since: no carrying on.
-    if (live.location.id !== shot.location.id) return undefined
+    // The story moved away and back since, or went inside / out: no carrying on.
+    if (live.location.id !== shot.location.id || !sameSide(live.setting, shot.setting)) return undefined
     const asset = wholeFirst(a.media)
       .map((m) => db.get('assets', m.assetId))
       .find((x): x is Asset => madeFor(x, a) && fitsAspect(x, aspect))
@@ -640,11 +674,12 @@ function stillRequest(
   // People the director's prose mustn't paint: everyone not in the shot (the player by name too, when they aren't).
   const absent = strayNames(d.adv, d.shot)
   const prompt = stillPrompt(d.shot, format, { refs: run.refs, trigger: s.imageGen?.trigger, bubbles, absent })
-  const negative = [negativeFor(format), bubbles && opts.lines.length ? BUBBLE_NEGATIVE : ''].filter(Boolean).join(', ') || undefined
+  const negative = [negativeFor(format), bubbles && opts.lines.length ? BUBBLE_NEGATIVE : '', settingNegative(d.shot.setting) ?? ''].filter(Boolean).join(', ') || undefined
   const meta = {
     storyLines: opts.lines,
     storyTextSig: d.shot.textSig,
     storyLocation: d.shot.location.id,
+    ...(d.shot.setting ? { storySetting: d.shot.setting } : {}),
     storyBubbles: comic,
     storyFormat: format.format,
     storyPeople: peopleAt(d.shot),
@@ -794,8 +829,8 @@ export async function seeAction(adv: Adventure, target: StoryAction, focus?: str
         noteDraft(adv, done)
         const first = done.outputs[0] ? db.get('assets', done.outputs[0]) : undefined
         if (!first) return
-        // The first still in a place becomes its look for later visits.
-        void rememberPlaceStill(adv.id, plan.shot.location.id, first.id)
+        // The first still in a place (on each side of it) becomes its look for later visits.
+        void rememberPlaceStill(adv.id, plan.shot.location.id, first.id, plan.shot.setting)
         if (!plan.more) return
         // The other pictures of the moment, side by side where there's a second GPU for them.
         const rest = (await Promise.all(plan.more(first).map((req) => useGen.getState().submit(flow.pin(named(req)))))).flat()
@@ -830,7 +865,7 @@ export function previousClip(adv: Adventure, target: StoryAction, shot: StorySho
   for (const a of adv.actions.slice(Math.max(0, idx - 6), Math.max(0, idx)).reverse()) {
     const live = liveShot(a)
     if (!live) continue
-    if (live.location.id !== shot.location.id) return undefined
+    if (live.location.id !== shot.location.id || !sameSide(live.setting, shot.setting)) return undefined
     const media = (a.media ?? []).map((m) => ({ kind: m.kind, asset: db.get('assets', m.assetId) })).filter((m) => madeFor(m.asset, a))
     const clip = [...media].reverse().find((m) => m.kind === 'video')?.asset
     if (!clip || clip.params?.storyLocation !== shot.location.id || !fitsAspect(clip, aspect)) return undefined
@@ -990,8 +1025,10 @@ async function animateWith(flow: FlowRun, adv: Adventure, target: StoryAction, o
       onStage,
       videoRecipeId: s.videoRecipeId,
       videoParams: { model: s.videoGen?.model },
+      // Auto unless the story says: the best the GPU that renders it holds (low quality is what smears and morphs).
+      quality: s.videoGen?.quality ?? 'auto',
       loras: lorasFor(video, vloras),
-      meta: { storyLines: lines, storyTextSig: shot.textSig, storyLocation: shot.location.id, storyBubbles: comic, storyPeople: peopleAt(shot), storyPeopleNames: shot.subjects.map((x) => x.name), ...(firstFrame && prev ? { chainedFrom: prev.id } : {}) },
+      meta: { storyLines: lines, storyTextSig: shot.textSig, storyLocation: shot.location.id, ...(shot.setting ? { storySetting: shot.setting } : {}), storyBubbles: comic, storyPeople: peopleAt(shot), storyPeopleNames: shot.subjects.map((x) => x.name), ...(firstFrame && prev ? { chainedFrom: prev.id } : {}) },
       // The clip on the ComfyUI the plan picked, as its step.
       pin: flow.pin,
       step: flow.step

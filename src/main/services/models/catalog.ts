@@ -81,6 +81,12 @@ const F = {
   h3VideoVae: f('vae', H3, 'vae/minimax_h3_video_vae_fp16.safetensors', 5207808496, '7c1f131492e7eddacaac9069a61b81bdd39de5cc96561e677c5eab1cdce5e522'),
   h3AudioVae: f('vae', H3, 'vae/minimax_h3_audio_vae_fp32.safetensors', 605254808, '8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48'),
   h3RefTurbo: f('loras', H3, 'loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors', 1956193000, '5b9ab5ade15d0775676d01a907268a69a1468dc6033b3b0d3ded5502f3ebb84c'),
+  // LatentSync 1.6 (ByteDance, openrail++) for the lip-sync pass: its UNet and Whisper tiny, and the SD VAE it encodes
+  // with (stabilityai/sd-vae-ft-mse, MIT) — all under checkpoints/LatentSync-1.6/, where its node looks (hub API 2026-10-12)
+  latentsyncUnet: f('checkpoints', 'ByteDance/LatentSync-1.6', 'latentsync_unet.pt', 5072222488, '0a478e89eb660f82da4c35dbdde8a5adfb27f99d1b4e50edd03729e1e98316d3', 'LatentSync-1.6/latentsync_unet.pt'),
+  latentsyncWhisper: f('checkpoints', 'ByteDance/LatentSync-1.6', 'whisper/tiny.pt', 75572083, '65147644a518d12f04e32d6f3b26facc3f8dd46e5390956a9424a650c0ce22b9', 'LatentSync-1.6/whisper/tiny.pt'),
+  latentsyncVae: f('checkpoints', 'stabilityai/sd-vae-ft-mse', 'diffusion_pytorch_model.safetensors', 334643276, 'a1d993488569e928462932c8c38a0760b874d166399b14414135bd9c42df5815', 'LatentSync-1.6/vae/diffusion_pytorch_model.safetensors'),
+  latentsyncVaeConfig: { ...f('checkpoints', 'stabilityai/sd-vae-ft-mse', 'config.json', 547, '', 'LatentSync-1.6/vae/config.json'), sha256: undefined, role: 'VAE config' },
   // SDXL / Illustrious
   illustrious2: f('checkpoints', 'OnomaAIResearch/Illustrious-XL-v2.0', 'Illustrious-XL-v2.0.safetensors', 6938040674, 'c2a1a3eaa13d4c107dc7e00c3fe830cab427aa026362740ea094745b3422a331')
 }
@@ -89,6 +95,16 @@ const F = {
 
 /** First entry listing a recipe is its default; later ones are alternatives. */
 export const CATALOG: CatalogEntry[] = [
+  {
+    id: 'latentsync-1.6',
+    name: 'LatentSync 1.6 lip sync',
+    description: 'Syncs mouths to a voice line or a song’s vocals after any video model — for models that can’t take a voice themselves. The ComfyUI node (installed with ComfyUI Manager) plus the lip-sync model, its audio encoder and VAE. About 5.5 GB.',
+    recipes: ['lipsync-latentsync'],
+    files: [F.latentsyncUnet, F.latentsyncWhisper, F.latentsyncVae, F.latentsyncVaeConfig],
+    extensions: [{ id: 'comfyui-latentsync-enhanced', name: 'ComfyUI LatentSync Enhanced', classes: ['LatentSyncEnhanced'], url: 'https://github.com/GuardSkill/ComfyUI-LatentSyncEnhanced' }],
+    license: 'OpenRAIL++ (LatentSync) · MIT (SD VAE) · Apache-2.0 (node)',
+    url: 'https://huggingface.co/ByteDance/LatentSync-1.6'
+  },
   {
     id: 'ace-step-1.5-turbo',
     name: 'ACE-Step 1.5 Turbo',
@@ -388,8 +404,17 @@ export function installPlan(recipeId: string, entryId?: string): InstallPlan {
   const files: InstallPlanFile[] = []
   const unknown: string[] = []
   const seen = new Set<string>()
+  const extensions: NonNullable<InstallPlan['extensions']> = []
   for (const req of recipe.requires) {
     if (req.optional) continue
+    // Nodes from a ComfyUI extension: installed when a ComfyUI lists one of its classes.
+    if (req.folder === '__nodes') {
+      const have = (comfy.__nodes ?? []).some((c) => req.match!.test(c)) || (!!req.or && (comfy[req.or.folder] ?? []).some((c) => req.or!.match.test(c)))
+      const ext = entry?.extensions?.find((x) => x.classes.some((c) => req.match!.test(c)))
+      if (ext) extensions.push({ ...ext, status: have ? 'installed' : 'missing' })
+      else if (!have) unknown.push(req.label)
+      continue
+    }
     const listed = comfy[req.folder] ?? []
     const have = listed.find((n) => satisfies(req, n)) ?? (req.or ? (comfy[req.or.folder] ?? []).find((n) => req.or!.match.test(n)) : undefined)
     const src = entry?.files.find((x) => (x.folder === req.folder && satisfies(req, x.name)) || (!!req.or && x.folder === req.or.folder && req.or.match.test(x.name)))
@@ -427,7 +452,9 @@ export function installPlan(recipeId: string, entryId?: string): InstallPlan {
     if (seen.has(key) || files.some((p) => p.folder === x.folder && p.name === x.name)) continue
     if (recipe.requires.some((r) => !r.optional && ((r.folder === x.folder && satisfies(r, x.name)) || (!!r.or && r.or.folder === x.folder && r.or.match.test(x.name))))) continue
     seen.add(key)
-    const present = (comfy[x.folder] ?? []).some((n) => fileName(n) === fileName(x.name)) || disk(x.folder).some((n) => fileName(n) === fileName(x.name))
+    // A file in a subfolder (LatentSync-1.6/vae/config.json) is that file there, not any config.json.
+    const same = (n: string): boolean => (x.name.includes('/') ? n.replace(/\\/g, '/').toLowerCase().endsWith(x.name.toLowerCase()) : fileName(n) === fileName(x.name))
+    const present = (comfy[x.folder] ?? []).some(same) || disk(x.folder).some(same)
     let dest: string | undefined
     try {
       dest = catalogDest(x)
@@ -435,7 +462,7 @@ export function installPlan(recipeId: string, entryId?: string): InstallPlan {
       dest = undefined
     }
     const dl = dest ? downloadFor(dest) : undefined
-    files.push({ ...x, label: 'Recommended extra', status: present ? 'installed' : dl ? (dl.status === 'queued' ? 'queued' : 'downloading') : 'missing', dest, downloadId: dl?.id })
+    files.push({ ...x, label: x.role ?? 'Recommended extra', status: present ? 'installed' : dl ? (dl.status === 'queued' ? 'queued' : 'downloading') : 'missing', dest, downloadId: dl?.id })
   }
   const bytes = files.filter((x) => x.status === 'missing').reduce((n, x) => n + x.size, 0)
   const alternatives = entries.map((e) => ({
@@ -444,7 +471,7 @@ export function installPlan(recipeId: string, entryId?: string): InstallPlan {
     description: e.description,
     bytes: e.files.reduce((n, x) => n + x.size, 0)
   }))
-  return { recipeId, entryId: entry?.id, files, bytes, unknown, gated: files.some((x) => x.gated && x.status === 'missing'), hasHfToken: !!hfToken(), home, alternatives }
+  return { recipeId, entryId: entry?.id, files, bytes, unknown, ...(extensions.length ? { extensions } : {}), gated: files.some((x) => x.gated && x.status === 'missing'), hasHfToken: !!hfToken(), home, alternatives }
 }
 
 // ─── Installs ────────────────────────────────────────────────────────────────

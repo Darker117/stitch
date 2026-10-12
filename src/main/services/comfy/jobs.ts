@@ -8,7 +8,7 @@ import { emit } from '../../ipc'
 import { db } from '../../store'
 import { hasSoundtrack, kindForPath, saveBytes } from '../assets'
 import type { ComfyClient, OutputFile } from './client'
-import { autoPickFlagged, recipeById, RECIPES, setFlaggedModels, type Models, type RecipeDef } from './recipes'
+import { autoPickFlagged, EXTENSION_CLASSES, recipeById, RECIPES, setFlaggedModels, type Models, type RecipeDef } from './recipes'
 import { cachedLibrary, listLocal } from '../models/library'
 import { MODEL_EXT as MODEL_FILE } from '../models/home'
 import { scanModelsDir } from './process'
@@ -180,6 +180,18 @@ export async function refreshModels(inst: Instance, force = false): Promise<void
       models[f] = []
     }
   }
+  // Node classes recipes need from ComfyUI extensions (the lip-sync pass), as the pseudo folder `__nodes`: asked one by
+  // one (`/object_info/<class>` is small), so a recipe is only available — and only sent — where its node is installed.
+  const nodes: string[] = []
+  for (const cls of EXTENSION_CLASSES) {
+    try {
+      const info = await inst.client.objectInfo(cls)
+      if (info && typeof info === 'object' && cls in info) nodes.push(cls)
+    } catch {
+      // an older ComfyUI or a hiccup: not listed this round
+    }
+  }
+  models.__nodes = nodes
   inst.models = models
   inst.modelsAt = Date.now()
 }
@@ -193,6 +205,7 @@ export function knownModels(): Models {
   const localUp = online.some((i) => !i.connector.node)
   const out: Models = {}
   for (const f of MODEL_FOLDERS) out[f] = [...new Set([...online.flatMap((i) => i.models[f] ?? []), ...(localUp ? [] : scanModelsDir(f))])].sort()
+  out.__nodes = [...new Set(online.flatMap((i) => i.models.__nodes ?? []))].sort()
   return out
 }
 
@@ -438,7 +451,8 @@ function fallBack(job: GenJob): void {
 /** Start a job's follow-up on its picture (`GenRequest.then`). */
 function followUp(job: GenJob, assets: Asset[]): GenJob | undefined {
   const f = job.then
-  const pic = assets.find((a) => a.kind === 'image') ?? assets[0]
+  // A pass over the clip itself takes the video; everything else the picture (a keyframe's, a still's).
+  const pic = f?.into === 'video' ? assets.find((a) => a.kind === 'video') : (assets.find((a) => a.kind === 'image') ?? assets[0])
   if (!f || !pic) return undefined
   const params = { ...f.request.params }
   if (f.into === 'images') params.images = [pic.id, ...(Array.isArray(params.images) ? params.images : [])]
@@ -702,6 +716,8 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
   if (saved) return savedGraph(job, inst, saved)
   const recipe = recipeById(job.recipeId)!
   const params: Record<string, unknown> = { ...job.params }
+  // The GPU it renders on: quality presets ("Auto") and the lip-sync pass's chunks are sized for it.
+  if (inst.vramTotal && params.gpuVramGb === undefined) params.gpuVramGb = Math.round((inst.vramTotal / 1024 ** 3) * 10) / 10
   // Image and music recipes: pick random seeds here and remember them, so a result can be reproduced ("reuse seed").
   if (recipe.kind === 'image' || recipe.kind === 'audio') {
     const seeds: Record<string, number> = {}
@@ -831,6 +847,19 @@ async function dispatch(job: GenJob, inst: Instance): Promise<void> {
   } finally {
     dispatching.delete(job.id)
   }
+}
+
+/**
+ * A request's ComfyUI graph as it would be sent, without queueing it (the Director's "Open in ComfyUI"): built for a
+ * ComfyUI that can run it — the one asked for, else this PC's that has its files — with its pictures and sounds uploaded
+ * so it runs from the canvas as it is. Outputs are left as Save nodes: canvas runs land in the library on their own.
+ */
+export async function graphFor(req: GenRequest, connectorId?: string): Promise<{ graph: Record<string, { class_type: string; inputs: Record<string, unknown> }>; connectorId: string }> {
+  const job: GenJob = { id: `canvas-${Date.now().toString(36)}`, recipeId: req.recipeId, kind: recipeById(req.recipeId)?.kind ?? 'image', params: { ...req.params }, status: 'queued', outputs: [], createdAt: Date.now() }
+  const online = getInstances().filter((i) => i.online)
+  const inst = (connectorId ? online.find((i) => i.connector.id === connectorId) : undefined) ?? online.filter((i) => !i.connector.node).find((i) => capable(i, job)) ?? online.find((i) => capable(i, job)) ?? online[0]
+  if (!inst) throw new Error('No ComfyUI is running — start one first.')
+  return { graph: await buildGraph(job, inst), connectorId: inst.connector.id }
 }
 
 function jobByPrompt(promptId: string | undefined | null): GenJob | undefined {
@@ -1029,6 +1058,20 @@ async function finalize(job: GenJob, inst: Instance): Promise<void> {
   pump()
 }
 
+/** The picture the nearest render before this one in its chain made (a clip's keyframe), skipping renders that made a video. */
+function pictureBefore(job: GenJob): string | undefined {
+  let id = job.prev
+  for (let i = 0; i < 6 && id; i++) {
+    const prev = jobs.get(id) ?? db('jobs').get(id)
+    if (!prev) return undefined
+    const pic = prev.outputs.find((x) => db('assets').get(x)?.kind === 'image')
+    if (pic) return pic
+    if (prev.outputs.some((x) => db('assets').get(x)?.kind !== 'video')) return prev.outputs[0]
+    id = prev.prev
+  }
+  return undefined
+}
+
 /** Attach results to whatever asked for them, even if that screen is closed. */
 function runHooks(job: GenJob, assets: Asset[]): void {
   const o = job.origin
@@ -1038,9 +1081,9 @@ function runHooks(job: GenJob, assets: Asset[]): void {
     return
   }
   if (o.type === 'production') {
-    // A clip's keyframe is the picture of the render before it in the chain.
-    const before = job.prev ? (jobs.get(job.prev) ?? db('jobs').get(job.prev))?.outputs[0] : undefined
-    productionJobDone(job, assets, before)
+    // A clip's keyframe is the picture of the render before it in the chain — past a pass over the clip itself (the lip
+    // sync: the job before it made a video).
+    productionJobDone(job, assets, pictureBefore(job))
     return
   }
   if (o.type === 'character' && o.sub) {

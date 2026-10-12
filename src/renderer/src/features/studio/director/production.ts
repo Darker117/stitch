@@ -8,6 +8,8 @@ import type { Chat, ID, ImageChoice } from '@shared/types'
 import type { Song } from '@shared/music'
 import { characterRefs, hasRef2va, pickEditRecipe, pickTextImageRecipe } from '@/lib/characters'
 import { hasVoice } from '@/lib/voice-refs'
+import { lipSyncPass } from '@/lib/lip-sync'
+import { LIP_SYNC_RECIPE } from '@shared/video-quality'
 import { imageChoice } from '@/lib/image-settings'
 import { db, loadCollection } from '@/stores/db'
 import { useGen } from '@/stores/gen'
@@ -119,7 +121,9 @@ export function placeSheet(p: Production, scene: Scene | undefined): RefSheet | 
  */
 export function replan(p: Production): Production {
   const recipes = useGen.getState().recipes
-  const models = recipes.filter((r) => r.kind === 'video').map(videoCaps)
+  // Every video model can take a lip-synced shot once the lip-sync pass is installed (it syncs their clips afterwards).
+  const pass = !!lipSyncPass()
+  const models = recipes.filter((r) => r.kind === 'video' && r.id !== LIP_SYNC_RECIPE).map((r) => videoCaps(r, pass))
   const beat = beatFor(p)
   const canPaint = !!(pickEditRecipe(recipes) || pickTextImageRecipe(recipes))
   const refModelReady = hasRef2va()

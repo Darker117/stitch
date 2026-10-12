@@ -70,8 +70,12 @@ export function CreatePanel(): React.JSX.Element {
         }
       }}
     >
-      <header className="flex items-center gap-2 border-b border-line px-3 py-2.5 max-md:px-3">
+      {/* The row is a container: in the 400–440 px column the four tabs, the switch and the pill didn't fit, and
+          the pill slid under the songs' "Workspaces" button (which then took its clicks). Below 480 px the switch
+          lives only in the model menu; below 420 px the tabs tighten and a long model name truncates. */}
+      <header className="@container/create flex min-w-0 items-center gap-2 border-b border-line px-3 py-2.5 max-md:px-3">
         <Segmented<Mode | 'radio'>
+          className="shrink-0 @max-[26rem]/create:[&>button]:px-2"
           value={tab}
           onChange={(m) => {
             if (m === 'radio') {
@@ -89,8 +93,8 @@ export function CreatePanel(): React.JSX.Element {
             { value: 'radio', label: 'Radio' }
           ]}
         />
-        <div className="flex-1" />
-        <SmartSwitch />
+        <div className="min-w-0 flex-1" />
+        <SmartSwitch className="@max-[30rem]/create:hidden" />
         <ModelPicker draft={draft} onChange={(m) => set({ model: m })} />
       </header>
       {offline ? (

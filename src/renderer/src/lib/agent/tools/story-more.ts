@@ -1,8 +1,9 @@
 // App tools: stories, the rest of the play screen and the scenario editor — editing / deleting / redoing turns and
 // switching retry versions, everything in a story's side panel (plot, details, the story model and samplers, scene
 // and narration settings, memories, cover), the cast and who the player is, story characters, deleting a story
-// card and turning a story's media into a video timeline. (stories.ts holds the core story tools.)
-import { BookMarked, ImagePlus, Map as MapIcon, PenLine, UserRoundCog, Users } from 'lucide-react'
+// card, turning a story's media into a video timeline and the story's memory (`story_memory`). (stories.ts holds the core story tools.)
+import { BookMarked, Brain, ImagePlus, Map as MapIcon, PenLine, UserRoundCog, Users } from 'lucide-react'
+import { nanoid } from 'nanoid'
 import { THINK_BUDGET, isEffort, type ThinkingEffort } from '@shared/llm-params'
 import type { Adventure, AdventureSettings, ID, LlmConnector, LocationView, Scenario, StoryAction, StoryCard, StoryHelper, StoryThinking } from '@shared/types'
 import { clearLocationSheet, isLocationCard, LOCATION_VIEWS, locationSheetCandidates, locationSig, makeLocationSheet } from '@/features/stories/engine/location-sheets'
@@ -12,6 +13,8 @@ import { buildTimeline } from '@/features/stories/engine/media'
 import { playerFields, withoutCastMember } from '@/features/stories/engine/player'
 import { makeAllStoryCharacters, makeStoryCharacter, storyCastOf, type StoryRef } from '@/features/stories/engine/story-characters'
 import { isAiAction } from '@/features/stories/engine/text'
+import { inOrder, memoryOf, samePerson, statusLive, unremembered } from '@/features/stories/engine/memory'
+import { editMemory, rebuildMemory, rememberAll } from '@/features/stories/engine/memory-run'
 import { HELPERS, thinkingPatch } from '@/features/stories/engine/thinking'
 import { mergeImageParams } from '@/lib/image-settings'
 import { db } from '@/stores/db'
@@ -315,7 +318,7 @@ const updateStory: AppTool = {
     name: 'update_story',
     group: 'stories',
     description:
-      'Change a scenario or adventure the way its Details, Plot and settings panels do: title, description, tags, the opening (scenarios), plot (AI instructions, Plot Essentials, Author’s Note, Story Summary, third person), cover (an image asset id, or "" to remove), forget memories, and — for adventures — settings: model ("connectorId::model" or a model name), context_length, response_length, temperature, top_k, top_p, memory_bank, auto_summarize, safety, auto_see / auto_animate / auto_narrate, image_model / video_model (recipe ids), bubbles, cast_voices, stills { aspect, trigger, continuity, faces, panels, checkpoint, loras [{ name, strength }], settings { sampler, scheduler, steps, cfg, seed, quality, width, height, hires, hiresScale, hiresUpscaler, hiresDenoise… of the stills’ model — recipe_params lists them; on Automatic only the hires fix applies; null clears one } }, clips { aspect, trigger, duration, continuity, voices, ref_clip }, story_characters { auto, sheets, voices, sheet_detail, locations (paint location sheets on their own) }, thinking { effort (the narrator: off / low / medium / high / max — the model runs the nearest level it has; null = the default, Low), budget (about how many tokens it thinks, 256–32768, on models that take a budget; null = the level’s own), helpers (the scene director, who says what, summary & memories, story characters, covers: a level or "story" = like the narrator; default off), director / speakers / upkeep / characters / writing (one helper; "default" = helpers), show (collapsed / open / hidden), keep (last = the last few passages keep their thinking, all, none), scripts (format = a script’s reply format wins and that turn runs without thinking, or think) } — get_story says which levels the model has (none = it doesn’t think); "reasoning" / "effort" alone set the narrator’s level, theme, text_style and other display switches. Only what’s given changes.',
+      'Change a scenario or adventure the way its Details, Plot and settings panels do: title, description, tags, the opening (scenarios), plot (AI instructions, Plot Essentials, Author’s Note, Story Summary, third person), cover (an image asset id, or "" to remove), forget older memory-bank facts (the story’s memory itself: story_memory), and — for adventures — settings: model ("connectorId::model" or a model name), context_length, response_length, temperature, top_k, top_p, memory_bank (the story’s Memory switch), auto_summarize, safety, auto_see / auto_animate / auto_narrate, image_model / video_model (recipe ids), bubbles, cast_voices, stills { aspect, trigger, continuity, faces, panels, checkpoint, loras [{ name, strength }], settings { sampler, scheduler, steps, cfg, seed, quality, width, height, hires, hiresScale, hiresUpscaler, hiresDenoise… of the stills’ model — recipe_params lists them; on Automatic only the hires fix applies; null clears one } }, clips { aspect, trigger, duration, continuity, voices, ref_clip }, story_characters { auto, sheets, voices, sheet_detail, locations (paint location sheets on their own) }, thinking { effort (the narrator: off / low / medium / high / max — the model runs the nearest level it has; null = the default, Low), budget (about how many tokens it thinks, 256–32768, on models that take a budget; null = the level’s own), helpers (the scene director, who says what, summary & memories, story characters, covers: a level or "story" = like the narrator; default off), director / speakers / upkeep / characters / writing (one helper; "default" = helpers), show (collapsed / open / hidden), keep (last = the last few passages keep their thinking, all, none), scripts (format = a script’s reply format wins and that turn runs without thinking, or think) } — get_story says which levels the model has (none = it doesn’t think); "reasoning" / "effort" alone set the narrator’s level, theme, text_style and other display switches. Only what’s given changes.',
     parameters: {
       type: 'object',
       properties: {
@@ -329,8 +332,8 @@ const updateStory: AppTool = {
           properties: { ai_instructions: { type: 'string' }, plot_essentials: { type: 'string' }, authors_note: { type: 'string' }, story_summary: { type: 'string' }, third_person: { type: 'boolean' } }
         },
         cover: { type: 'string', description: 'Image asset id for the cover; "" removes it. (paint_story_cover paints a new one.)' },
-        forget_memories: { type: 'array', items: { type: 'string' }, description: 'Adventures: memory ids to forget (get_story / this tool’s memories list).' },
-        list_memories: { type: 'boolean', description: 'Adventures: also return the memories.' },
+        forget_memories: { type: 'array', items: { type: 'string' }, description: 'Adventures: older memory-bank fact ids to forget (list_memories lists them).' },
+        list_memories: { type: 'boolean', description: 'Adventures: also return the older memory-bank facts.' },
         settings: { type: 'object', description: 'Adventures: settings to change (see the description).' }
       },
       required: ['story']
@@ -607,4 +610,132 @@ const toTimeline: AppTool = {
   }
 }
 
-export const tools: AppTool[] = [editTurn, updateStory, storyCast, makeStoryCharacters, locationSheets, paintCover, deleteCard, toTimeline]
+const storyMemory: AppTool = {
+  spec: {
+    name: 'story_memory',
+    group: 'stories',
+    description:
+      'An adventure’s memory (side panel → Memory): the scenes remembered as it’s played — short-term (the latest few, with the status: where things stand) and long-term (everything before them) — the relationships (the people who matter to the player: name, role, about) and the goal. The story model writes it every few turns; the narrator reads it every turn. action get = all of it (scene id, title, when, text, tier, the passages it covers); add_scene { title, when, text, tier }; edit_scene { id, title / when / text / tier }; forget_scenes { ids }; set_status { text }; set_person { name, role, about } (adds or updates them; what the user or you write here stays); forget_person { name }; set_goal { text } ("" = the story sets it); remember_now = remember every passage not remembered yet (in the background); rebuild = forget what the story model wrote and remember the whole story again (the user’s own entries stay); on / off = the story’s Memory switch.',
+    parameters: {
+      type: 'object',
+      properties: {
+        adventure: { type: 'string' },
+        action: { type: 'string', enum: ['get', 'add_scene', 'edit_scene', 'forget_scenes', 'set_status', 'set_person', 'forget_person', 'set_goal', 'remember_now', 'rebuild', 'on', 'off'] },
+        id: { type: 'string', description: 'edit_scene: the scene’s id (get lists them).' },
+        ids: { type: 'array', items: { type: 'string' }, description: 'forget_scenes: scene ids.' },
+        title: { type: 'string' },
+        when: { type: 'string', description: 'When the scene happens in the story ("Sun 11:49", "Day 3, dawn"); "" clears it.' },
+        text: { type: 'string', description: 'The scene / status / goal text.' },
+        tier: { type: 'string', enum: ['short', 'long'] },
+        name: { type: 'string', description: 'set_person / forget_person.' },
+        role: { type: 'string', description: 'set_person: what they are to the player, in 1–3 words.' },
+        about: { type: 'string', description: 'set_person: who they are to the player and how things stand.' },
+        confirm: { type: 'boolean', description: 'forget_scenes / forget_person / rebuild: only after the user said yes.' }
+      },
+      required: ['adventure', 'action']
+    }
+  },
+  ui: { running: 'Working on the story’s memory', done: 'The story’s memory', icon: Brain, detail: 'adventure' },
+  async run(args, ctx) {
+    await ensureStoryData()
+    const adv = adventureOf(args.adventure)
+    if (!adv) return notFound(args.adventure)
+    const action = str(args.action)
+    const now = Date.now()
+    const m = memoryOf(adv)
+    const view = (a: Adventure): Record<string, unknown> => {
+      const mm = memoryOf(a)
+      return {
+        story: a.title,
+        on: a.settings.memoryBank,
+        goal: mm.goal?.text ?? '',
+        status: mm.status?.text ?? '',
+        status_current: statusLive(mm, a.actions),
+        relationships: mm.relationships.map((r) => ({ name: r.name, role: r.role, about: r.text })),
+        scenes: inOrder(mm.scenes).map((s) => ({ id: s.id, title: s.title, ...(s.when ? { when: s.when } : {}), tier: s.tier, text: s.text, ...(s.manual ? { added_by_user: true } : { passages: `${s.from + 1}-${s.upTo + 1}` }) })),
+        not_remembered_yet: unremembered(a.actions, mm.scenes)
+      }
+    }
+    if (action === 'get') return ok(view(adv))
+    if (action === 'on' || action === 'off') {
+      await db.update('adventures', adv.id, (cur) => ({ ...cur, settings: { ...cur.settings, memoryBank: action === 'on' } }))
+      return ok({ story: adv.title, on: action === 'on' })
+    }
+    if (action === 'remember_now') {
+      if (!adv.settings.memoryBank) return fail('Memory is off for this story (action on switches it on).')
+      void rememberAll(adv.id)
+      return ok({ story: adv.title, remembering: unremembered(adv.actions, m.scenes), note: 'It runs in the background; get shows the scenes as they’re written. A new turn stops it.' })
+    }
+    if (action === 'rebuild') {
+      if (!confirmed(args, ctx, 'caution')) return ask(`This forgets every scene, the status, relationships and goal the story model wrote for “${adv.title}” and reads the whole story again (the user’s own entries stay). Ask the user; call again with confirm: true after a yes.`)
+      void rebuildMemory(adv.id)
+      return ok({ story: adv.title, note: 'Remembering the whole story again in the background.' })
+    }
+    const text = str(args.text).trim()
+    if (action === 'add_scene') {
+      if (!text) return fail('add_scene needs text.')
+      const at = Math.max(0, adv.actions.length - 1)
+      const scene = { id: nanoid(8), title: str(args.title).trim() || text.split(/\s+/).slice(0, 4).join(' '), ...(str(args.when).trim() ? { when: str(args.when).trim() } : {}), text, from: at, upTo: at, sig: '', tier: (str(args.tier) === 'long' ? 'long' : 'short') as 'short' | 'long', manual: true, byUser: true, createdAt: now, updatedAt: now }
+      await editMemory(adv.id, (cur) => ({ ...cur, scenes: [...cur.scenes, scene] }))
+      return ok({ story: adv.title, added: scene.id })
+    }
+    if (action === 'edit_scene') {
+      const id = str(args.id)
+      if (!m.scenes.some((s) => s.id === id)) return fail('No scene with that id (get lists them).')
+      await editMemory(adv.id, (cur) => ({
+        ...cur,
+        scenes: cur.scenes.map((s) => {
+          if (s.id !== id) return s
+          const when = args.when !== undefined ? str(args.when).trim() : s.when
+          return { ...s, ...(str(args.title).trim() ? { title: str(args.title).trim() } : {}), ...(text ? { text } : {}), ...(args.tier === 'long' || args.tier === 'short' ? { tier: args.tier } : {}), when: when || undefined, byUser: true, updatedAt: now }
+        })
+      }))
+      return ok({ story: adv.title, edited: id })
+    }
+    if (action === 'forget_scenes') {
+      const ids = Array.isArray(args.ids) ? args.ids.map(str) : []
+      const hits = m.scenes.filter((s) => ids.includes(s.id))
+      if (!hits.length) return fail('No scenes with those ids (get lists them).')
+      if (!confirmed(args, ctx, 'caution')) return ask(`Forget ${hits.length} remembered scene${hits.length === 1 ? '' : 's'} (${hits.map((s) => s.title).join(', ')})? Ask the user; call again with confirm: true after a yes.`)
+      await editMemory(adv.id, (cur) => ({ ...cur, scenes: cur.scenes.filter((s) => !ids.includes(s.id)) }))
+      return ok({ story: adv.title, forgot: hits.length })
+    }
+    if (action === 'set_status') {
+      if (!text) return fail('set_status needs text.')
+      await editMemory(adv.id, (cur) => ({ ...cur, status: { ...(cur.status ?? { from: 0, upTo: Math.max(0, adv.actions.length - 1), sig: '' }), text, updatedAt: now, byUser: true } }))
+      return ok({ story: adv.title, status: text })
+    }
+    if (action === 'set_goal') {
+      await editMemory(adv.id, (cur) => {
+        const { goal: _drop, ...rest } = cur
+        return text ? { ...rest, goal: { text, updatedAt: now, byUser: true } } : rest
+      })
+      return ok({ story: adv.title, goal: text || '(the story sets it)' })
+    }
+    const name = str(args.name).trim()
+    if (action === 'set_person') {
+      if (!name) return fail('set_person needs a name.')
+      await editMemory(adv.id, (cur) => {
+        const at = cur.relationships.findIndex((r) => samePerson(r.name, name))
+        const role = args.role !== undefined ? str(args.role).trim() : undefined
+        const about = args.about !== undefined ? str(args.about).trim() : undefined
+        if (at < 0) return { ...cur, relationships: [...cur.relationships, { id: nanoid(8), name, role: role ?? '', text: about ?? '', updatedAt: now, byUser: true }] }
+        const r = cur.relationships[at]
+        const next = [...cur.relationships]
+        next[at] = { ...r, name, ...(role !== undefined ? { role } : {}), ...(about !== undefined ? { text: about } : {}), updatedAt: now, byUser: true }
+        return { ...cur, relationships: next }
+      })
+      return ok({ story: adv.title, person: name })
+    }
+    if (action === 'forget_person') {
+      const hit = m.relationships.find((r) => samePerson(r.name, name))
+      if (!hit) return fail('No such person in the relationships.', { relationships: m.relationships.map((r) => r.name) })
+      if (!confirmed(args, ctx, 'caution')) return ask(`Forget ${hit.name} from the relationships of “${adv.title}”? Ask the user; call again with confirm: true after a yes.`)
+      await editMemory(adv.id, (cur) => ({ ...cur, relationships: cur.relationships.filter((r) => r.id !== hit.id) }))
+      return ok({ story: adv.title, forgot: hit.name })
+    }
+    return fail(`Unknown action ${action}.`)
+  }
+}
+
+export const tools: AppTool[] = [editTurn, updateStory, storyCast, makeStoryCharacters, locationSheets, paintCover, deleteCard, toTimeline, storyMemory]

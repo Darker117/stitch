@@ -16,9 +16,10 @@ import type { Production, Scene, Shot, ShotPerson } from '@shared/production'
 import type { Character, GenJob, GenRequest, ID, RecipeInfo, SheetSlot } from '@shared/types'
 import { errorText, fileUrl, invoke } from '@/lib/api'
 import { characterRefs, pickEditRecipe, pickTextImageRecipe, sceneImageRequest, takesImages, withChoice, withEditSettings } from '@/lib/characters'
-import { isFlowCanceled, startFlow, type FlowRun } from '@/lib/flows'
+import { isFlowCanceled, passthroughRun, startFlow, type FlowRun } from '@/lib/flows'
 import { buildPrompt, cameraTags, negativeFor, promptFormat, type PromptSubject } from '@/lib/prompt-format'
 import { hasVoice, voiceReferences } from '@/lib/voice-refs'
+import { lipSyncPass, needsLipSyncPass, withLipSync } from '@/lib/lip-sync'
 import { encodeWav } from '@/components/audio'
 import { db } from '@/stores/db'
 import { useGen, waitForChain } from '@/stores/gen'
@@ -87,7 +88,7 @@ export function clipPrompt(p: Production, shot: Shot, scene: Scene | undefined, 
     setting: place || undefined,
     lighting: light || undefined,
     mood: scene?.mood,
-    style: p.look || undefined,
+    style: [p.look, p.videoTrigger].filter(Boolean).join(', ') || undefined,
     dialogue: (shot.lines ?? []).map((l) => ({ speaker: l.speaker, text: l.text, thought: l.thought || undefined, at: l.at })),
     sound: shot.sound || (p.kind === 'music-video' ? 'the music of the song' : [scene?.weather, refOf(p, scene?.locationId) ? `the ambience of ${refOf(p, scene?.locationId)!.name}` : ''].filter(Boolean).join(', ') || undefined)
   })
@@ -504,6 +505,10 @@ async function clipRequest(p: Production, shot: Shot, recipe: RecipeInfo, at: nu
   if (opts.firstFrame && recipe.params.some((x) => x.key === 'firstFrame')) params.firstFrame = opts.firstFrame
   if (recipe.params.some((x) => x.key === 'sizeFrom')) params.sizeFrom = opts.firstFrame || path === 'keyframe' ? 'image' : 'aspect'
   if (opts.guide && recipe.params.some((x) => x.key === 'voiceGuide')) params.voiceGuide = opts.guide
+  // The production's quality (Auto = the best the GPU that renders it holds), for models that take a preset.
+  if (recipe.params.some((x) => x.key === 'videoQuality')) params.videoQuality = p.quality ?? 'auto'
+  // Its LoRAs for the video model (motion, camera, style), on models that take them.
+  if (p.videoLoras?.length && recipe.params.some((x) => x.type === 'loras')) params.loras = p.videoLoras
   const refs = refsFor(p, shot, scene)
   let tags = ''
   if (path === 'reference' && recipe.params.some((x) => x.key === 'images')) {
@@ -672,7 +677,12 @@ export async function shootShots(prodId: ID, which: ID[] | 'all' | 'missing', wh
             guide = g.id
             report.notes.push(...g.notes.map((n) => `${no}: ${n}`))
           }
-          const clip = await clipRequest(p, shot, recipe, at, { firstFrame, guide })
+          let clip = await clipRequest(p, shot, recipe, at, { firstFrame, guide })
+          // A model that can't take the voice itself: the lip-sync pass over its clip syncs the mouths to the guide.
+          if (guide && needsLipSyncPass(recipe)) {
+            if (lipSyncPass()) clip = withLipSync(clip, guide)
+            else report.notes.push(`${no}: ${recipe.name} can’t follow a voice by itself and the lip-sync pass (LatentSync) isn’t installed — the lips won’t match the line. Install it from Models (Lip sync), or use MiniMax H3.`)
+          }
           req = key ? chainTo(key, clip, 'firstFrame') : clip
           used = used ?? (clip.params.shotRefs as string[] | undefined)
         }
@@ -697,6 +707,30 @@ export async function shootShots(prodId: ID, which: ID[] | 'all' | 'missing', wh
     run.done()
   }
   return report
+}
+
+/**
+ * The request a shot's keyframe or clip renders with, as the Director would send it (its references, prompt, quality,
+ * LoRAs, the lip-sync pass) — to open as a workflow on the ComfyUI page. The clip starts on the shot's keyframe, or the
+ * last frame of the clip before for a carried-on take.
+ */
+export async function shotRequest(prodId: ID, shotId: ID, which: 'keyframe' | 'clip'): Promise<GenRequest> {
+  const p = getProduction(prodId)
+  const shot = p?.shots.find((s) => s.id === shotId)
+  if (!p || !shot) throw new Error('That shot is gone.')
+  const at = Date.now()
+  if (which === 'keyframe') return keyframeRequest(p, shot, at, passthroughRun())
+  const recipe = useGen.getState().recipes.find((r) => r.id === shot.model?.recipeId)
+  if (!recipe) throw new Error('No video model is picked for this shot yet — plan it first.')
+  let firstFrame = live(shot.keyframeAssetId) ? shot.keyframeAssetId : undefined
+  if (shot.model?.path === 'continue') {
+    const i = p.shots.findIndex((s) => s.id === shot.id)
+    const prevClip = live(p.shots[i - 1]?.clipAssetId)
+    if (prevClip) firstFrame = await invoke('editor:lastFrame', prevClip)
+  }
+  const guide = live(shot.guideAssetId) ? shot.guideAssetId : undefined
+  const clip = await clipRequest(p, shot, recipe, at, { firstFrame, guide })
+  return guide && needsLipSyncPass(recipe) && lipSyncPass() ? withLipSync(clip, guide) : clip
 }
 
 /** Cancel a shot's render in progress. */

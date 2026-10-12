@@ -32,7 +32,7 @@ import type { AppTool } from '../types'
 
 const r1 = (n: number): number => Math.round(n * 100) / 100
 
-async function findTimeline(ref: unknown): Promise<Timeline | undefined> {
+export async function findTimeline(ref: unknown): Promise<Timeline | undefined> {
   await loadCollection('timelines')
   const r = str(ref).trim()
   if (!r) {

@@ -6,6 +6,7 @@ import { baseSize, hiresSize } from '@shared/gen-size'
 import { estimateSongSeconds } from '@shared/music'
 import { RECIPE_BASES } from '@shared/image-styles'
 import type { RefSyntax } from '@shared/ref-tags'
+import { H3_PRESETS, LIP_SYNC_RECIPE, lipSyncChunk, resolveQuality, VIDEO_QUALITIES, type H3Preset } from '@shared/video-quality'
 
 export interface Requirement {
   folder: string
@@ -70,7 +71,7 @@ export function isFlaggedModel(name: string): boolean {
  * files that aren't flagged NSFW.
  */
 function pick(models: Models, folder: string, explicit: unknown, prefer: RegExp[], fallback: string): string {
-  const available = models[folder] ?? []
+  const available = (models[folder] ?? []).filter((m) => !HELPER_FILES.test(m))
   const e = str(explicit)
   if (e && (available.includes(e) || !available.length)) return e
   if (fallback && available.includes(fallback)) return fallback
@@ -1086,6 +1087,8 @@ const sdxl: RecipeDef = {
 }
 
 // ─── Video recipes (MiniMax H3) ──────────────────────────────────────────────
+// A quality preset (`@shared/video-quality`: Auto by the rendering GPU's VRAM, Draft, Balanced, Best) sets the
+// resolution, block-sparse attention, the turbo LoRA and steps together; "Custom" keeps each setting as given.
 
 const H3_QUALITY = [
   { value: '0.3', label: '416p · fastest' },
@@ -1100,13 +1103,29 @@ const H3_COMMON_REQ: Requirement[] = [
   { folder: 'vae', label: 'H3 audio VAE', name: 'minimax_h3_audio_vae_fp32.safetensors' }
 ]
 
+const VIDEO_QUALITY_PARAM: ParamSpec = {
+  key: 'videoQuality',
+  label: 'Quality preset',
+  type: 'select',
+  default: 'custom',
+  help: 'Auto = the best the GPU that renders it holds (Best on 20 GB+). Low resolution with sparse attention is what makes clips smear and morph.',
+  options: [{ value: 'custom', label: 'Custom (the settings below)' }, ...VIDEO_QUALITIES.map((q) => ({ value: q.value, label: `${q.label} · ${q.hint}` }))]
+}
+
+/** The preset a job asked for, resolved for the GPU it runs on (`gpuVramGb`, set at dispatch); undefined = Custom. */
+const presetOf = (p: Params): H3Preset | undefined => {
+  const q = resolveQuality(p.videoQuality, typeof p.gpuVramGb === 'number' ? p.gpuVramGb : undefined)
+  return q ? H3_PRESETS[q] : undefined
+}
+
 const H3_PROMPT_HELP =
   'Describe shots, camera motion and sound in one block. Dialogue in quotes is spoken with native audio. e.g. “[Shot 1] … She whispers, ‘We’re not alone.’ Ambient sound: rain on tin.”'
 
 function h3Size(g: Graph, p: Params, firstFrame?: [string, number]): { width: number | [string, number]; height: number | [string, number] } {
   const mp = num(p.quality, 0.4)
   if (firstFrame && str(p.sizeFrom, 'image') === 'image') {
-    const scaled = g.add('ImageScaleToTotalPixels', { image: firstFrame, upscale_method: 'nearest-exact', megapixels: mp, resolution_steps: 32 })
+    // Lanczos, not nearest-exact: jagged edges on the first frame turn into shimmering and glitches once it moves.
+    const scaled = g.add('ImageScaleToTotalPixels', { image: firstFrame, upscale_method: 'lanczos', megapixels: mp, resolution_steps: 32 })
     const size = g.add('GetImageSize', { image: out(scaled) })
     return { width: out(size, 0), height: out(size, 1) }
   }
@@ -1138,15 +1157,20 @@ const h3Fast: RecipeDef = {
     { key: 'duration', label: 'Duration (s)', type: 'number', default: 5, min: 2, max: 15, step: 0.5 },
     P.aspect('16:9'),
     { key: 'sizeFrom', label: 'Frame size', type: 'select', default: 'image', advanced: true, options: [{ value: 'image', label: 'Follow first frame' }, { value: 'aspect', label: 'Use aspect ratio' }] },
+    VIDEO_QUALITY_PARAM,
     P.quality(0.4, H3_QUALITY),
     P.model('diffusion_models', 'H3 model'),
     P.loras(),
     { key: 'sparse', label: 'Sparse attention (faster)', type: 'bool', default: true, advanced: true },
+    { key: 'sparseKeep', label: 'Sparse attention keeps (%)', type: 'number', default: 10, min: 5, max: 60, step: 5, advanced: true, help: 'More keeps faces and fine detail steadier; less is faster.' },
     P.steps(8, 50),
     P.seed()
   ],
   requires: [{ folder: 'diffusion_models', label: 'FastH3 / H3 model', match: /h3/i }, ...H3_COMMON_REQ],
-  build(p, m) {
+  build(raw, m) {
+    // A quality preset sets resolution and attention together.
+    const preset = presetOf(raw)
+    const p: Params = preset ? { ...raw, quality: preset.quality, sparse: preset.sparse, sparseKeep: preset.keep } : raw
     const g = new Graph()
     const unetName = pick(m, 'diffusion_models', p.model, [/fasth3/i, /h3(?!.*ref2va)/i], 'fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors')
     const unet = g.add('UNETLoader', { unet_name: unetName, weight_dtype: 'default' })
@@ -1155,7 +1179,7 @@ const h3Fast: RecipeDef = {
     model = out(g.add('ModelAttentionBackend', { model, attention: 'comfy kitchen attention' }))
     if (p.sparse !== false && /fasth3/i.test(unetName)) {
       model = out(g.add('BlockSparseAttention', {
-        model, selection: 'vsa', 'selection.keep_percent': 10, start_percent: 0.2, end_percent: 1,
+        model, selection: 'vsa', 'selection.keep_percent': Math.round(Math.min(60, Math.max(5, num(p.sparseKeep, 10)))), start_percent: 0.2, end_percent: 1,
         dense_blocks: '', min_tokens: 12288, extra_tokens: 256, sink_conditioning: 'exact_kv_and_rows', verbose: false
       }))
     }
@@ -1203,6 +1227,7 @@ const h3Ref: RecipeDef = {
     { key: 'refVideo', label: 'Reference clip', type: 'video', advanced: true, help: '2–15 s clip referenced as @video1 (its sound comes along with it) — e.g. the previous shot for motion and continuity.' },
     { key: 'duration', label: 'Duration (s)', type: 'number', default: 5, min: 2, max: 15, step: 0.5 },
     P.aspect('16:9'),
+    VIDEO_QUALITY_PARAM,
     P.quality(0.4, H3_QUALITY),
     { key: 'refSize', label: 'Identity fidelity', type: 'select', default: 'match', advanced: true, options: [{ value: 'match', label: 'Fast (match output)' }, { value: 'max', label: 'Max (slower)' }] },
     P.model('diffusion_models', 'H3 model', 'Needs the MiniMax H3 ref2va model for best results.'),
@@ -1213,7 +1238,10 @@ const h3Ref: RecipeDef = {
     P.seed()
   ],
   requires: [{ folder: 'diffusion_models', label: 'H3 ref2va model (or FastH3)', match: /h3/i }, ...H3_COMMON_REQ],
-  build(p, m) {
+  build(raw, m) {
+    // A quality preset: resolution, how closely the references are matched, and the turbo LoRA (4 steps) or full steps.
+    const preset = presetOf(raw)
+    const p: Params = preset ? { ...raw, quality: preset.quality, refSize: preset.refSize, turbo: preset.turbo, steps: preset.refSteps } : raw
     const g = new Graph()
     const unetName = pick(m, 'diffusion_models', p.model, [/ref2va/i, /h3/i], 'minimax_h3_ref2va_pruned_int8_convrot.safetensors')
     const unet = g.add('UNETLoader', { unet_name: unetName, weight_dtype: 'default' })
@@ -1259,6 +1287,61 @@ const h3Ref: RecipeDef = {
     const noise = g.add('RandomNoise', { noise_seed: seedOf(p.seed) })
     const s = g.add('SamplerCustomAdvanced', { noise: out(noise), guider: out(guider), sampler: out(sampler), sigmas: out(sched), latent_image: out(cond, 1) })
     h3Finish(g, out(s), vvae, avae, 'h3-ref')
+    return g
+  }
+}
+
+// ─── Lip sync (any video model) ──────────────────────────────────────────────
+// A clip from a video model that can't take a voice line (a ComfyUI workflow of the user's, Wan, LTX…) gets its mouths
+// synced to the line or the song's vocals afterwards: ByteDance LatentSync 1.6 through the "ComfyUI LatentSync
+// Enhanced" node (no-face frames pass through untouched; it works in chunks sized for the GPU), or the AV-LatentSync
+// node when that's the one installed. The clip keeps its own frame rate and the full-quality audio.
+
+const LATENTSYNC_NODES = /^(?:LatentSyncEnhanced|AVLatentSync)$/
+/** Files a runtime keeps in a model folder that aren't models to pick (LatentSync's UNet, Whisper, VAE). */
+export const HELPER_FILES = /(?:^|[\\/])latentsync-[\d.]+[\\/]/i
+
+/** Node classes from ComfyUI extensions that recipes need: the queue asks each ComfyUI for them (`jobs.ts refreshModels`). */
+export const EXTENSION_CLASSES = ['LatentSyncEnhanced', 'AVLatentSync']
+const lipSync: RecipeDef = {
+  id: LIP_SYNC_RECIPE,
+  name: 'Lip sync (LatentSync)',
+  kind: 'video',
+  mode: 'video-edit',
+  family: 'LatentSync',
+  // No prompt: it reads no @image / @audio tags (the clip and the voice are its inputs).
+  refs: { syntax: 'none' },
+  description: 'Syncs the mouths in a clip to a voice line or a song’s vocals — for any video model. Faces it can’t find are left as they are.',
+  estSeconds: 120,
+  params: [
+    { key: 'video', label: 'Clip', type: 'video', required: true },
+    { key: 'audio', label: 'Voice or vocals', type: 'audio', required: true, help: 'The line, or the song’s vocals alone (lips follow the voice, not the beat).' },
+    { key: 'mix', label: 'Soundtrack', type: 'audio', advanced: true, help: 'What the finished clip plays (the whole song); unset = the voice above.' },
+    { key: 'lips', label: 'Lip movement', type: 'number', default: 1.5, min: 1, max: 3, step: 0.1 },
+    P.steps(20, 60),
+    { key: 'chunkFrames', label: 'Frames at a time', type: 'number', default: 0, min: 0, max: 512, step: 16, advanced: true, help: '0 = by the GPU (80 on 24 GB, 32 on 12 GB). Lower it if it runs out of memory.' },
+    P.seed()
+  ],
+  requires: [
+    { folder: '__nodes', label: 'LatentSync node (ComfyUI extension “ComfyUI LatentSync Enhanced”)', match: LATENTSYNC_NODES },
+    { folder: 'checkpoints', label: 'LatentSync 1.6 lip-sync model', match: /latentsync-1\.6[\\/]latentsync_unet\.pt$/i, or: { folder: '__nodes', match: /^AVLatentSync$/ } },
+    { folder: 'checkpoints', label: 'LatentSync 1.6 audio encoder (Whisper tiny)', match: /latentsync-1\.6[\\/]whisper[\\/]tiny\.pt$/i, or: { folder: '__nodes', match: /^AVLatentSync$/ } },
+    { folder: 'checkpoints', label: 'LatentSync 1.6 VAE', match: /latentsync-1\.6[\\/]vae[\\/]diffusion_pytorch_model\.safetensors$/i, or: { folder: '__nodes', match: /^AVLatentSync$/ } }
+  ],
+  build(p, m) {
+    const g = new Graph()
+    const enhanced = (m.__nodes ?? []).includes('LatentSyncEnhanced') || !(m.__nodes ?? []).includes('AVLatentSync')
+    const parts = g.add('GetVideoComponents', { video: out(g.add('LoadVideo', { file: str(p.video) })) })
+    const voice = g.add('LoadAudio', { audio: str(p.audio) })
+    const vram = typeof p.gpuVramGb === 'number' ? p.gpuVramGb : undefined
+    const chunk = num(p.chunkFrames, 0) > 0 ? Math.round(num(p.chunkFrames, 80) / 16) * 16 : lipSyncChunk(vram)
+    const synced = enhanced
+      ? g.add('LatentSyncEnhanced', { images: out(parts, 0), audio: out(voice), seed: seedOf(p.seed) % 2 ** 32, lips_expression: num(p.lips, 1.5), inference_steps: num(p.steps, 20), chunk_frames: Math.max(16, chunk), video_fps: out(parts, 2) }, 'Lip sync')
+      : g.add('AVLatentSync', { images: out(parts, 0), audio: out(voice), seed: seedOf(p.seed) % 2 ** 32, lips_expression: num(p.lips, 1.5), inference_steps: num(p.steps, 20) }, 'Lip sync')
+    // The finished clip plays the whole mix when one is given, else the voice (never LatentSync's 16 kHz copy).
+    const sound = str(p.mix) ? out(g.add('LoadAudio', { audio: str(p.mix) })) : out(voice)
+    const video = g.add('CreateVideo', { images: out(synced, 0), audio: sound, fps: out(parts, 2) })
+    g.add('SaveVideo', { video: out(video), filename_prefix: 'stitch/lipsync', format: 'auto', 'format.codec': 'auto' })
     return g
   }
 }
@@ -2003,7 +2086,7 @@ const minimaxMusic: RecipeDef = {
 /** Pure helpers for scripts that check the audio graphs. */
 export const audioTestHooks = { flowSigmas, keyOf, languageOf, guessBpm, styleWith, minimaxCaption }
 
-export const RECIPES: RecipeDef[] = [krea2, klein, qwenT2i, qwenEdit, kontext, anima, sdxl, h3Fast, h3Ref, aceStep, yue2, minimaxMusic, stableAudio]
+export const RECIPES: RecipeDef[] = [krea2, klein, qwenT2i, qwenEdit, kontext, anima, sdxl, h3Fast, h3Ref, lipSync, aceStep, yue2, minimaxMusic, stableAudio]
 
 export function recipeById(id: string): RecipeDef | undefined {
   return RECIPES.find((r) => r.id === id)

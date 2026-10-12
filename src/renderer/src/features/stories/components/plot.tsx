@@ -1,6 +1,6 @@
 // Plot components (AI Instructions, Plot Essentials, Author's Note, Story
 // Summary, Third Person) — shared by the scenario editor and the play panel.
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { BookMarked, Bot, CircleHelp, Feather, Plus, ScrollText, Trash2, UserRound } from 'lucide-react'
 import type { PlotComponents } from '@shared/types'
@@ -10,7 +10,7 @@ import { Dialog, Menu, MenuItem, Select } from '@/components/ui/overlay'
 import { Switch } from '@/components/ui/controls'
 import { cn } from '@/lib/utils'
 import { ease, springSoft } from '@/lib/motion'
-import { DEFAULT_INSTRUCTIONS, INSTRUCTION_PRESETS, LIMITS } from '../engine/defaults'
+import { INSTRUCTION_PRESETS, LIMITS, WRITING_GUIDE, lengthLine, ownInstructions } from '../engine/defaults'
 import { tokens } from '../engine/text'
 
 type Key = 'aiInstructions' | 'plotEssentials' | 'authorsNote' | 'storySummary' | 'thirdPerson'
@@ -19,8 +19,8 @@ const META: Record<Key, { title: string; icon: ReactNode; help: string; placehol
   aiInstructions: {
     title: 'AI Instructions',
     icon: <Bot />,
-    help: 'How the AI should write. Leave empty to use the Stitch default.',
-    placeholder: DEFAULT_INSTRUCTIONS,
+    help: 'Your own rules for this story. Stitch’s writing guide comes first; where your rules differ, they win. Leave empty for the guide alone.',
+    placeholder: 'e.g. A slow-burn romance: let feelings build over many scenes. Keep the banter dry and funny.',
     max: LIMITS.plot
   },
   plotEssentials: {
@@ -102,7 +102,8 @@ export function PlotComponentsEditor({
   onChange,
   always = false,
   scenarioInstructions,
-  presets = false
+  presets = false,
+  responseLength
 }: {
   plot: PlotComponents
   onChange: (plot: PlotComponents) => void
@@ -111,9 +112,18 @@ export function PlotComponentsEditor({
   /** Enables the "Scenario Default" preset. */
   scenarioInstructions?: string
   presets?: boolean
+  /** The story's response length (the writing guide says it in words). */
+  responseLength?: number
 }): React.JSX.Element {
   const [added, setAdded] = useState<Set<Key>>(new Set())
   const [help, setHelp] = useState(false)
+  const [guide, setGuide] = useState(false)
+  // Stories (templates, presets, older scenarios) that copied the old default instructions: the guide takes its place.
+  const own = ownInstructions(plot.aiInstructions)
+  const legacy = own !== plot.aiInstructions.replace(/\r\n/g, '\n').trim()
+  useEffect(() => {
+    if (legacy) onChange({ ...plot, aiInstructions: own })
+  }, [legacy]) // eslint-disable-line react-hooks/exhaustive-deps
   const keys: Key[] = ['aiInstructions', 'plotEssentials', 'authorsNote', 'storySummary', 'thirdPerson']
   const shown = keys.filter((k) => isShown(k, plot, added, always))
   const missing = keys.filter((k) => !shown.includes(k))
@@ -135,9 +145,9 @@ export function PlotComponentsEditor({
   }
 
   const presetValue = (): string => {
-    if (scenarioInstructions !== undefined && plot.aiInstructions === scenarioInstructions) return 'scenario'
-    if (!plot.aiInstructions.trim()) return 'stitch'
-    return INSTRUCTION_PRESETS.find((p) => p.text === plot.aiInstructions)?.id ?? 'custom'
+    if (scenarioInstructions !== undefined && own === ownInstructions(scenarioInstructions)) return 'scenario'
+    if (!own) return 'stitch'
+    return INSTRUCTION_PRESETS.find((p) => p.text === own)?.id ?? 'custom'
   }
 
   return (
@@ -171,7 +181,7 @@ export function PlotComponentsEditor({
                     className="w-[168px] max-md:w-[140px]"
                     value={presetValue()}
                     onChange={(v) => {
-                      if (v === 'scenario') onChange({ ...plot, aiInstructions: scenarioInstructions ?? '' })
+                      if (v === 'scenario') onChange({ ...plot, aiInstructions: ownInstructions(scenarioInstructions ?? '') })
                       else if (v === 'custom') return
                       else onChange({ ...plot, aiInstructions: INSTRUCTION_PRESETS.find((p) => p.id === v)?.text ?? '' })
                     }}
@@ -186,6 +196,20 @@ export function PlotComponentsEditor({
             >
               <Textarea bare value={value} onChange={(e) => onChange({ ...plot, [k]: e.target.value })} minRows={k === 'authorsNote' ? 2 : 4} maxRows={k === 'aiInstructions' ? 14 : 18} placeholder={m.placeholder} className="leading-relaxed" />
               <Counter value={value} max={m.max ?? LIMITS.plot} />
+              {k === 'aiInstructions' && (
+                <div className="mt-2 flex items-center gap-3 border-t border-line pt-2.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12.5px] font-medium text-fg">Writing guide</div>
+                    <div className="text-[11.5px] leading-snug text-fg-3">
+                      Stitch’s rules for good prose: other characters with minds of their own, real dialogue, no clichés, never acting for you.{' '}
+                      <button onClick={() => setGuide(true)} className="font-medium text-fg-2 underline decoration-line-strong underline-offset-2 hover:text-fg max-md:inline-block max-md:py-1">
+                        Read it
+                      </button>
+                    </div>
+                  </div>
+                  <Switch checked={plot.writingGuide !== false} onChange={(v) => onChange({ ...plot, writingGuide: v ? undefined : false })} />
+                </div>
+              )}
             </PlotCard>
           )
         })}
@@ -215,6 +239,13 @@ export function PlotComponentsEditor({
           <CircleHelp className="size-3.5" /> Plot Components Help
         </button>
       </div>
+
+      <Dialog open={guide} onOpenChange={setGuide} title="Stitch’s writing guide" description="What the AI reads before this story’s own instructions, every turn." width={600}>
+        <pre className="px-5 py-4 font-sans text-[12.5px] leading-relaxed whitespace-pre-wrap text-fg-2">
+          {WRITING_GUIDE}
+          {responseLength ? `\n- ${lengthLine(responseLength)}` : ''}
+        </pre>
+      </Dialog>
 
       <Dialog open={help} onOpenChange={setHelp} title="Plot components" description="What the AI reads every turn, in this order." width={560}>
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.3, ease }} className="flex flex-col gap-3 p-5">

@@ -146,7 +146,7 @@ export function StoryThinkingSettings({ settings, set, kind, info, plan }: { set
       </div>
       {plan.takesBudget && plan.runs && plan.runs !== 'off' && <BudgetRow plan={plan} value={own.budget} onChange={(budget) => patch({ budget })} />}
       <div className="flex flex-col gap-2">
-        <RowHead label="Helpers" help="The story model’s other jobs — planning pictures, who says what, the summary and memories, story characters, covers. Off keeps them quick; Same thinks like the narrator." />
+        <RowHead label="Helpers" help="The story model’s other jobs — planning pictures, who says what, the summary and memory, story characters, covers. Off keeps them quick; Same thinks like the narrator." />
         <Segmented size="sm" className="w-full [&>button]:flex-1 [&>button]:justify-center" value={t.helpers} onChange={(helpers) => patch({ helpers })} items={HELPER_LEVELS} />
       </div>
       <PerHelper t={own} onChange={(h, v) => patch({ helper: { ...own.helper, [h]: v } })} />

@@ -254,8 +254,9 @@ export interface VideoCaps {
   refs: number
   /** Voice samples it takes. */
   voices: number
-  /** Lips follow a spoken / sung guide track. */
+  /** Lips follow a spoken / sung guide track: the model itself, or the lip-sync pass after it (`native` = by itself). */
   lipSync: boolean
+  nativeLipSync: boolean
   /** Takes a reference clip. */
   refVideo: boolean
   limits: ModelLimits
@@ -263,9 +264,14 @@ export interface VideoCaps {
 
 const has = (r: RecipeInfo, test: (p: ParamSpec) => boolean): boolean => r.params.some(test)
 
-export function videoCaps(r: RecipeInfo): VideoCaps {
+/**
+ * What a video model can do for a shot. `lipSyncPass` = the lip-sync pass (LatentSync) is installed: then any model's
+ * clips can be synced to a voice afterwards, so every model can take a lip-synced shot.
+ */
+export function videoCaps(r: RecipeInfo, lipSyncPass = false): VideoCaps {
   const images = r.params.find((p) => p.key === 'images' || p.type === 'images')
   const audios = r.params.find((p) => p.key === 'audios' || p.type === 'audios')
+  const native = has(r, (p) => p.key === 'voiceGuide' || (p.type === 'audio' && /voice|speech|audio|guide|lip/i.test(p.key)))
   return {
     id: r.id,
     name: r.name,
@@ -273,7 +279,8 @@ export function videoCaps(r: RecipeInfo): VideoCaps {
     firstFrame: has(r, (p) => p.key === 'firstFrame' || (p.type === 'image' && /first|start|init/i.test(p.key))),
     refs: images ? (images.maxItems ?? 4) : 0,
     voices: audios ? (audios.maxItems ?? 1) : 0,
-    lipSync: has(r, (p) => p.key === 'voiceGuide' || (p.type === 'audio' && /voice|speech|audio|guide|lip/i.test(p.key))),
+    lipSync: native || (lipSyncPass && r.id !== 'lipsync-latentsync'),
+    nativeLipSync: native,
     refVideo: has(r, (p) => p.key === 'refVideo' || p.type === 'video'),
     limits: limitsOf(r)
   }

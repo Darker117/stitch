@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { AlertCircle, Check, ChevronLeft, Clapperboard, CloudOff, Download, GalleryHorizontalEnd, Images, PanelRight, Redo2, SlidersHorizontal, Sparkles, Undo2 } from 'lucide-react'
+import { AlertCircle, Check, ChevronLeft, Clapperboard, CloudOff, Download, GalleryHorizontalEnd, Images, PanelRight, Redo2, SlidersHorizontal, Sparkles, Undo2, Wand2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { ease, rise, spring, stagger } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
@@ -30,6 +30,9 @@ import { editor, flushSave, useEditor } from './store'
 import { addTitle, deleteSelection, duplicateSelection, extendSelected, jumpToEdit, selectAll, splitAtPlayhead } from './actions'
 import { isEditableTarget } from './model'
 import { toggleDirector, useDirector } from './director/store'
+import { FilmEditor } from './film/FilmEditor'
+import { MotionEditor } from './motion/MotionEditor'
+import { useCraft } from './craft'
 
 // ─── Layout persistence ──────────────────────────────────────────────────────
 
@@ -102,6 +105,7 @@ export function EditorPage(): React.JSX.Element {
   const tab = useEditor((s) => s.tab)
   const inspector = useEditor((s) => s.inspector)
   const compact = useCompact()
+  const craft = useCraft()
   const [exporting, setExporting] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
   const midRef = useRef<HTMLDivElement>(null)
@@ -131,9 +135,20 @@ export function EditorPage(): React.JSX.Element {
     [id]
   )
 
+  // ArtCraft's engines present: the Edit tab replaces the classic editor (phones keep the classic one).
+  useEffect(() => {
+    const t = useEditor.getState().tab
+    if (!compact && craft.film && t === 'editor') useEditor.setState({ tab: 'edit' })
+    if ((compact || !craft.film) && t === 'edit') useEditor.setState({ tab: 'editor' })
+    if ((compact || !craft.effect) && t === 'effects') useEditor.setState({ tab: craft.film && !compact ? 'edit' : 'editor' })
+  }, [compact, craft.film, craft.effect])
+
   // Keyboard
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
+      // The Edit / Effects tabs have their own (Premiere's / After Effects') shortcuts.
+      const tab = useEditor.getState().tab
+      if (tab === 'edit' || tab === 'effects') return
       if (isEditableTarget(e.target) || e.defaultPrevented) return
       if (document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')) return
       if (!useEditor.getState().tl) return
@@ -315,9 +330,19 @@ export function EditorPage(): React.JSX.Element {
     )
   }
 
+  if (tab === 'edit' || tab === 'effects') {
+    return (
+      <Page scroll={false} className="flex flex-col">
+        <TopBar onExport={() => setExporting(true)} craft={craft} />
+        {tab === 'edit' ? <FilmEditor timelineId={tl.id} exportOpen={exporting} onExportClose={() => setExporting(false)} /> : <MotionEditor timelineId={tl.id} exportOpen={exporting} onExportClose={() => setExporting(false)} />}
+        <ExtendDialog />
+      </Page>
+    )
+  }
+
   return (
     <Page scroll={false} className="flex flex-col">
-      <TopBar onExport={() => setExporting(true)} />
+      <TopBar onExport={() => setExporting(true)} craft={craft} />
       <motion.div
         ref={rootRef}
         variants={stagger(0.05, 0.02)}
@@ -557,7 +582,7 @@ function MobileTopBar({ onExport }: { onExport: () => void }): React.JSX.Element
 
 // ─── Top bar ─────────────────────────────────────────────────────────────────
 
-function TopBar({ onExport }: { onExport: () => void }): React.JSX.Element {
+function TopBar({ onExport, craft }: { onExport: () => void; craft: { film: boolean; effect: boolean } }): React.JSX.Element {
   const navigate = useNavigate()
   const tl = useEditor((s) => s.tl)!
   const tab = useEditor((s) => s.tab)
@@ -602,7 +627,8 @@ function TopBar({ onExport }: { onExport: () => void }): React.JSX.Element {
           onChange={(v) => useEditor.setState({ tab: v })}
           items={[
             { value: 'gen', label: 'Gen Space', icon: <Sparkles /> },
-            { value: 'editor', label: 'Video Editor', icon: <Clapperboard /> }
+            ...(craft.film ? [{ value: 'edit' as const, label: 'Edit', icon: <Clapperboard /> }] : [{ value: 'editor' as const, label: 'Video Editor', icon: <Clapperboard /> }]),
+            ...(craft.effect ? [{ value: 'effects' as const, label: 'Effects', icon: <Wand2 /> }] : [])
           ]}
         />
       </div>
@@ -615,11 +641,13 @@ function TopBar({ onExport }: { onExport: () => void }): React.JSX.Element {
           </IconButton>
         </Tooltip>
       )}
-      <Tooltip content={inspector ? 'Hide inspector' : 'Show inspector'}>
-        <IconButton label="Inspector" size="sm" active={inspector} onClick={() => useEditor.setState({ inspector: !inspector })}>
-          <PanelRight className="size-4" />
-        </IconButton>
-      </Tooltip>
+      {(tab === 'gen' || tab === 'editor') && (
+        <Tooltip content={inspector ? 'Hide inspector' : 'Show inspector'}>
+          <IconButton label="Inspector" size="sm" active={inspector} onClick={() => useEditor.setState({ inspector: !inspector })}>
+            <PanelRight className="size-4" />
+          </IconButton>
+        </Tooltip>
+      )}
       <Button variant="primary" size="sm" icon={<Download className="size-3.5" />} onClick={onExport}>
         Export
       </Button>

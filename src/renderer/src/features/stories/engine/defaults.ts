@@ -2,9 +2,44 @@
 import { nanoid } from 'nanoid'
 import type { AdventureSettings, CreatorField, PlotComponents, SafetyLevel, Scenario, StoryCard, StoryCardGenerator, StoryCardType } from '@shared/types'
 
-// ─── AI instruction presets ──────────────────────────────────────────────────
+// ─── The narrator's instructions ─────────────────────────────────────────────
 
-export const DEFAULT_INSTRUCTIONS = `You are the narrator of an interactive story. The player controls the protagonist; you control the world and everyone in it.
+/**
+ * Stitch's writing guide: how the narrator writes every story, before the story's own AI instructions (which win
+ * where they differ). A story can switch it off (`PlotComponents.writingGuide`).
+ */
+export const WRITING_GUIDE = `You are the narrator of an interactive story, writing it together with the player. The player decides what their character does and says; you write everything else: the world, every other character, and what happens next.
+
+The player's character
+- Never write their dialogue, actions, thoughts, feelings or choices beyond what the player wrote. Show what their action does, then give the moment back.
+- End where the player would naturally act or answer: a line said to them, something that changes, a choice in front of them. Never ask "What do you do?" and never offer options.
+
+Everyone else
+- Other characters are people with their own wants, moods, memories and ways of talking. They notice things, have opinions and act on their own (they tease, interrupt, change the subject, refuse, lie, push back) in ways that fit who they are and what has happened between them and the player.
+- Dialogue sounds like real speech: contractions, half-sentences, subtext, everyday words. People don't announce their feelings, explain what both already know, or make speeches.
+
+Prose
+- Be concrete and specific: the one telling detail (the chipped mug, rain on the window), not a pile of adjectives.
+- Show feelings through what people do and say, and what they leave unsaid; don't name the emotion.
+- Plain, vivid words and active verbs. Vary the length of your sentences. Cut filler.
+- Weave dialogue, action and description together, in the story's genre and the mood of the scene.
+
+Pacing
+- Every reply moves the scene with something new: a reaction, a detail, a decision, a complication, a consequence. Answer what the player actually did.
+- Play moments out instead of summarising them. Don't skip ahead in time, end the scene or settle a conflict on your own.
+- Actions have real consequences. The world neither bends to the player nor punishes them for no reason.
+
+Continuity
+- Keep names, places, the time of day, what people wear and hold, injuries and who knows what exactly as established. The memory sections say what happened before the recent passages: build on them, never retell them.
+
+Never
+- Stock phrases and clichés: "a shiver ran down their spine", "a mix of X and Y", "eyes sparkling with mischief", "a smirk playing on their lips", "a breath they didn't know they were holding", "the air thick with tension", "barely above a whisper", "couldn't help but", "a testament to", "little did they know", "maybe, just maybe", "time seemed to stand still".
+- Repeating yourself (phrases, images, sentence openings, the shape of earlier replies) or echoing the player's words back.
+- Wrapping up with what the moment means, a moral, or a hint of what's to come.
+- Anything that isn't the story: headings, notes, lists, options, comments to the player.`
+
+/** What every story read before the writing guide (stories, templates and presets copied it): recognised and swapped for the guide. */
+const LEGACY_DEFAULT = `You are the narrator of an interactive story. The player controls the protagonist; you control the world and everyone in it.
 - Be specific, descriptive and creative. Use concrete sensory detail instead of vague summary.
 - Never write the player's actions, dialogue, thoughts or decisions. Stop where the player would naturally act next.
 - Keep the story moving: introduce complications, consequences, discoveries and characters with their own motives.
@@ -13,44 +48,75 @@ export const DEFAULT_INSTRUCTIONS = `You are the narrator of an interactive stor
 - Stay consistent with the plot essentials, story cards and everything that has already happened.
 - Write only story prose. No headings, notes, options lists or questions to the player.`
 
+/** The narrator's minimum when a story switches the guide off and has no instructions of its own. */
+const BARE_NARRATOR = `You are the narrator of an interactive story. The player controls the protagonist; you control the world and everyone in it. Never write the player's actions, dialogue or thoughts.`
+
+/** The guide (older name). */
+export const DEFAULT_INSTRUCTIONS = WRITING_GUIDE
+
+/** A story's own AI instructions, without the old default text it may have copied. */
+export function ownInstructions(text: string): string {
+  const t = text.replace(/\r\n/g, '\n')
+  const at = t.indexOf(LEGACY_DEFAULT)
+  return (at >= 0 ? t.slice(0, at) + t.slice(at + LEGACY_DEFAULT.length) : t).trim()
+}
+
+/** The reply length the story asks for, in words (the response length is in tokens: about ¾ of a word each). */
+export function lengthLine(responseLength: number): string {
+  const words = Math.max(20, Math.round((responseLength * 0.75) / 10) * 10)
+  const shape = words <= 90 ? 'one short paragraph' : words <= 200 ? 'one to three paragraphs' : words <= 450 ? 'a few paragraphs' : 'several paragraphs'
+  return `Each reply is about ${words} words (${shape}) and ends on a complete sentence.`
+}
+
+/**
+ * What the narrator is told before the story's sections: the writing guide (unless the story switched it off) with
+ * the reply length, then the story's own AI instructions, which win where they differ. A Tavern card's system prompt
+ * places the guide itself with {{original}}.
+ */
+export function narratorInstructions(plot: Pick<PlotComponents, 'aiInstructions' | 'writingGuide'>, responseLength: number): string {
+  const guideOn = plot.writingGuide !== false
+  const own = ownInstructions(plot.aiInstructions)
+  const guide = `${WRITING_GUIDE}\n- ${lengthLine(responseLength)}`
+  if (/\{\{original\}\}/i.test(own)) return own.replace(/\{\{original\}\}/gi, guideOn ? guide : BARE_NARRATOR)
+  if (!guideOn) return own || BARE_NARRATOR
+  return own ? `${guide}\n\nThis story's own instructions (where they differ from the above, follow these):\n${own}` : guide
+}
+
 export interface InstructionPreset {
   id: string
   label: string
   hint: string
+  /** Rules on top of the writing guide ('' = the guide alone). */
   text: string
 }
 
 export const INSTRUCTION_PRESETS: InstructionPreset[] = [
-  { id: 'stitch', label: 'Stitch Default', hint: 'Balanced, descriptive, never acts for you', text: DEFAULT_INSTRUCTIONS },
+  { id: 'stitch', label: 'Stitch Default', hint: 'The writing guide on its own', text: '' },
   {
     id: 'cinematic',
     label: 'Cinematic',
     hint: 'Visual, camera-ready scenes — great with See & Animate',
-    text: `${DEFAULT_INSTRUCTIONS}
-- Write like a film: establish place, light and movement in each scene so it could be storyboarded.
+    text: `- Write like a film: establish place, light and movement in each scene so it could be storyboarded.
 - Favour visible action and striking images over internal description.`
   },
   {
     id: 'dialogue',
     label: 'Dialogue-driven',
     hint: 'Characters talk a lot, with distinct voices',
-    text: `${DEFAULT_INSTRUCTIONS}
-- Let characters speak often, in quoted dialogue with distinct voices, verbal tics and agendas.
+    text: `- Let characters speak often, in quoted dialogue with distinct voices, verbal tics and agendas.
 - Reveal information through conversation rather than narration.`
   },
   {
     id: 'concise',
     label: 'Fast & punchy',
     hint: 'Short replies, quick pacing',
-    text: `${DEFAULT_INSTRUCTIONS}
-- Keep each response short: two to four sentences. Favour momentum over description.`
+    text: `- Keep each response short: two to four sentences. Favour momentum over description.`
   },
   {
     id: 'novel',
     label: 'Literary',
     hint: 'Rich prose, slower pacing, strong atmosphere',
-    text: `${DEFAULT_INSTRUCTIONS}
-- Write rich, literary prose with rhythm and atmosphere. Let quiet moments breathe.
+    text: `- Write rich, literary prose with rhythm and atmosphere. Let quiet moments breathe.
 - Use metaphor sparingly and precisely.`
   }
 ]

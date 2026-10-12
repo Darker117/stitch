@@ -13,16 +13,22 @@ import type { Song } from '@shared/music'
 import type { Asset, ID, LocationView } from '@shared/types'
 import { characterRefs } from '@/lib/characters'
 import { hasVoice } from '@/lib/voice-refs'
+import { lipSyncPass } from '@/lib/lip-sync'
+import { LIP_SYNC_RECIPE } from '@shared/video-quality'
 import { db } from '@/stores/db'
 import { useGen } from '@/stores/gen'
 import { ANGLES, cameraShort, clock, layout, MOVES, SIZES, videoCaps } from '@/features/studio/director/cinema'
 import { beatFor, createProduction, findProduction, getProduction, imageOf, loadProductions, refOf, shotNo, songOf, updateProduction } from '@/features/studio/director/production'
 import { addRef, borrowViews, castCharacter, firstViewOf, paintRef, refPainted, refsBusy, removeRef, setRefView, sheetElsewhere, viewsOf } from '@/features/studio/director/refs'
 import { createCharacter } from '@/features/characters/sheet'
-import { cancelShot, shootShots, vocalsOf, vocalsReady, type ShootWhat } from '@/features/studio/director/shoot'
-import { landShots, timelineFor } from '@/features/studio/director/landing'
+import { cancelShot, shootShots, shotRequest, vocalsOf, vocalsReady, type ShootWhat } from '@/features/studio/director/shoot'
+import { recommendLoras, applyLora } from '@/features/studio/director/loras'
+import { invoke } from '@/lib/api'
+import { cutCaptions, landShots, timelineFor } from '@/features/studio/director/landing'
 import { openDirector, useDirector } from '@/features/studio/director/store'
 import { autopilotRunning, deleteProduction, startAutopilot, stopAutopilot } from '@/features/studio/director/autopilot'
+import { productionEta } from '@/features/studio/director/eta'
+import { etaWords, finishWords } from '@/lib/render-eta'
 import type { Snap } from '@/components/floating-window'
 import { navigateApp } from '../app-nav'
 import { bool, confirmed, fail, failed, list, num, ok, str } from '../helpers'
@@ -1109,10 +1115,10 @@ const videoModelsTool: AppTool = {
     const p = await productionFor(args, ctx)
     const models = useGen
       .getState()
-      .recipes.filter((r) => r.kind === 'video')
+      .recipes.filter((r) => r.kind === 'video' && r.id !== LIP_SYNC_RECIPE)
       .map((r) => {
-        const c = videoCaps(r)
-        return { id: c.id, name: c.name, ready: c.available, first_frame: c.firstFrame, reference_pictures: c.refs, voice_samples: c.voices, lip_sync: c.lipSync, reference_clip: c.refVideo, seconds: `${c.limits.min}–${c.limits.max} (step ${c.limits.step})`, shots: p ? p.shots.filter((s) => s.model?.recipeId === c.id).map((s) => `#${shotNo(p, s.id)} ${s.model!.path}`) : undefined }
+        const c = videoCaps(r, !!lipSyncPass())
+        return { id: c.id, name: c.name, ready: c.available, first_frame: c.firstFrame, reference_pictures: c.refs, voice_samples: c.voices, lip_sync: c.lipSync ? (c.nativeLipSync ? 'built in' : 'through the lip-sync pass (LatentSync)') : 'no — install the lip-sync pass (LatentSync) from Models', reference_clip: c.refVideo, seconds: `${c.limits.min}–${c.limits.max} (step ${c.limits.step})`, shots: p ? p.shots.filter((s) => s.model?.recipeId === c.id).map((s) => `#${shotNo(p, s.id)} ${s.model!.path}`) : undefined }
       })
     return ok({ models, paths: 'keyframe = painted from the sheets, then animated (exact framing and identity) · reference = sheets straight in (big moves around a subject) · continue = from the previous shot’s last frame · text = from words only' })
   }
@@ -1172,8 +1178,8 @@ const assembleTool: AppTool = {
   spec: {
     name: 'assemble_cut',
     group: 'director',
-    description: 'Lay every shot that has a clip on the production’s timeline at its place in the cut (re-placing all of them after re-timing), the song on the audio track for music videos; `open` shows it in the editor.',
-    parameters: { type: 'object', properties: { production: { type: 'string' }, open: { type: 'boolean' } } }
+    description: 'Lay every shot that has a clip on the production’s timeline at its place in the cut (re-placing all of them after re-timing), the song on the audio track for music videos, and every line as a caption (FilmCraft caption track “Lines”, burned in on export; `captions: false` leaves them out); `open` shows it in the editor.',
+    parameters: { type: 'object', properties: { production: { type: 'string' }, open: { type: 'boolean' }, captions: { type: 'boolean', description: 'Lines as captions (default true when the shots have lines).' } } }
   },
   ui: { running: 'Assembling the cut', done: 'Assembled the cut', icon: Scissors },
   run: async (args, ctx) => {
@@ -1182,9 +1188,10 @@ const assembleTool: AppTool = {
       if (!p) return noProduction()
       const n = await landShots(p.id, { all: true })
       const tl = await timelineFor(getProduction(p.id)!)
+      const captions = bool(args.captions, true) ? await cutCaptions(getProduction(p.id)!, tl.id) : undefined
       if (bool(args.open)) navigateApp(`/studio/${tl.id}`)
       const missing = p.shots.filter((s) => !s.clipAssetId).map((s) => `#${shotNo(p, s.id)}`)
-      return ok({ timeline: tl.id, placed: n, not_shot_yet: missing.length ? missing : undefined, runtime: clock(layout(p.shots).total) })
+      return ok({ timeline: tl.id, placed: n, ...(captions ? { captions } : {}), not_shot_yet: missing.length ? missing : undefined, runtime: clock(layout(p.shots).total) })
     } catch (err) {
       return failed(err)
     }
@@ -1192,6 +1199,16 @@ const assembleTool: AppTool = {
 }
 
 /** Where a production's background run is, in numbers. */
+/** How long what's left takes on this PC, in words an agent can pass on ("about 2 h 10 min on 2 GPUs, done around 21:40"). */
+function renderTime(p: Production): Record<string, unknown> {
+  const eta = productionEta(p)
+  if (!eta.clips && !eta.keyframes && !eta.sheets) return {}
+  return {
+    time_left: `${etaWords(eta.seconds)} on ${eta.lanes} GPU${eta.lanes === 1 ? '' : 's'}, done ${finishWords(eta.seconds)}${eta.measured ? '' : ' (estimated — this PC hasn’t rendered these models yet)'}`,
+    ...(eta.runtime > 60 || eta.seconds > 15 * 60 ? { tell_the_user: `This is ${clock(eta.runtime)} of film: it takes a while on this hardware — ${etaWords(eta.seconds)}. It keeps going in the background, with the Director window closed too.` } : {})
+  }
+}
+
 function runStatus(p: Production): Record<string, unknown> {
   const a = p.autopilot
   return {
@@ -1205,6 +1222,7 @@ function runStatus(p: Production): Record<string, unknown> {
     rendering: p.shots.filter((s) => s.status === 'rendering').length,
     failed: p.shots.filter((s) => s.status === 'error').map((s) => `#${shotNo(p, s.id)}: ${s.error}`),
     runtime: clock(layout(p.shots).total),
+    ...renderTime(p),
     timeline: p.timelineId
   }
 }
@@ -1293,6 +1311,7 @@ const finishTool: AppTool = {
       await startAutopilot(p.id, { stopAfter, chatId, beats: beats.length ? beats : undefined, installTools: bool(input.install_tools) })
       return ok({
         started: p.title,
+        ...renderTime(getProduction(p.id) ?? p),
         kind: PRODUCTION_KINDS[p.kind].label,
         song: songOf(p)?.title,
         cast: p.refs.filter((r) => r.kind === 'character').map((r) => r.name),
@@ -1307,12 +1326,106 @@ const finishTool: AppTool = {
   }
 }
 
-export const tools: AppTool[] = [openSystemDirectorTool, askUser, openDirectorTool, productionTool, referenceTool, scenesTool, shotsTool, videoModelsTool, renderTool, assembleTool, finishTool]
+const lorasTool: AppTool = {
+  spec: {
+    name: 'production_loras',
+    group: 'director',
+    description:
+      'LoRAs for a production: recommend (Civitai LoRAs made for exactly the video model its shots run on and the image model of its keyframes, picked for its look, kind, camera moves and lip sync — each with what it is for, why, trigger words, size, installed or not), use (an installed one onto the clips or the keyframes, trigger words into the look), remove, or list what it uses. Downloading is download_model { model_id, version_id, confirm: true } after the user says yes.',
+    parameters: {
+      type: 'object',
+      properties: {
+        production: { type: 'string' },
+        action: { type: 'string', enum: ['recommend', 'use', 'remove', 'list'], description: 'Default recommend.' },
+        model_id: { type: 'number', description: 'use / remove: the Civitai model id from recommend.' },
+        strength: { type: 'number', description: 'use: 0.1–1.5 (default 0.8).' }
+      }
+    }
+  },
+  ui: { running: 'Looking for LoRAs', done: 'Looked for LoRAs', icon: Layers },
+  run: async (args, ctx) => {
+    try {
+      const p = await productionFor(args, ctx)
+      if (!p) return noProduction()
+      const action = lc(args.action) || 'recommend'
+      const keyframeLoras = (pp: Production): string[] => (Array.isArray(pp.image?.params?.loras) ? (pp.image!.params!.loras as { name: string }[]).map((l) => l.name) : [])
+      if (action === 'list') return ok({ production: p.title, clips: (p.videoLoras ?? []).map((l) => `${l.name} @ ${l.strength}`), keyframes: keyframeLoras(p), clip_trigger_words: p.videoTrigger })
+      const recs = await recommendLoras(p)
+      if (action === 'recommend')
+        return ok({
+          production: p.title,
+          picks: recs.picks.map((x) => ({ model_id: x.modelId, version_id: x.versionId, name: x.name, for: `${x.target === 'video' ? 'clips' : 'keyframes'} (${x.recipeName})`, purpose: x.purpose, why: x.why, trigger_words: x.trigger, size_mb: x.sizeMb, installed: !!x.installed, url: x.url })),
+          ...(recs.notes.length ? { notes: recs.notes } : {}),
+          next: 'Tell the user what each is for and ask which to download (download_model { model_id, version_id, confirm: true }), then production_loras use { model_id }. The Board’s LoRAs button lists them too.'
+        })
+      const id = num(args.model_id, 0, 1e12, 0)
+      const pick = recs.picks.find((x) => x.modelId === id)
+      if (!pick) return fail(`No recommended LoRA with model_id ${args.model_id} — production_loras recommend lists them.`)
+      if (!pick.installed) return fail(`${pick.name} isn’t downloaded yet — ask the user, then download_model { model_id: ${pick.modelId}, version_id: ${pick.versionId}, confirm: true }.`)
+      if (action === 'use') {
+        const strength = num(args.strength, 0.1, 1.5, 0.8)
+        const next = await updateProduction(p.id, (cur) => applyLora(cur, pick, strength))
+        return ok({ using: pick.name, on: pick.target === 'video' ? 'every clip' : 'every keyframe', strength, ...(pick.trigger.length ? { trigger_words: pick.trigger } : {}), clips: (next.videoLoras ?? []).map((l) => l.name), keyframes: keyframeLoras(next) })
+      }
+      const next = await updateProduction(p.id, (cur) =>
+        pick.target === 'video'
+          ? { ...cur, videoLoras: (cur.videoLoras ?? []).filter((l) => l.name !== pick.installed) }
+          : { ...cur, image: { ...(cur.image ?? {}), params: { ...(cur.image?.params ?? {}), loras: keyframeLoras(cur).filter((n) => n !== pick.installed).map((name) => ({ name, strength: 0.8 })) } } }
+      )
+      return ok({ removed: pick.name, clips: (next.videoLoras ?? []).map((l) => l.name), keyframes: keyframeLoras(next) })
+    } catch (err) {
+      return failed(err)
+    }
+  }
+}
+
+const workflowOfShotTool: AppTool = {
+  spec: {
+    name: 'shot_workflow',
+    group: 'director',
+    description: 'A shot’s keyframe or clip as the ComfyUI workflow the Director sends (its references, prompt, quality, LoRAs, lip-sync pass): open it on the ComfyUI page’s canvas (default), or return the graph.',
+    parameters: {
+      type: 'object',
+      properties: {
+        production: { type: 'string' },
+        shot: { type: 'string', description: 'Shot number ("3") or id.' },
+        which: { type: 'string', enum: ['keyframe', 'clip'], description: 'Default clip.' },
+        open: { type: 'boolean', description: 'Default true: put it on the canvas. false = return the graph.' }
+      },
+      required: ['shot']
+    }
+  },
+  ui: { running: 'Building the shot’s workflow', done: 'Built the shot’s workflow', icon: Clapperboard },
+  run: async (args, ctx) => {
+    try {
+      const p = await productionFor(args, ctx)
+      if (!p) return noProduction()
+      const ref = str(args.shot).replace(/^#/, '')
+      const shot = p.shots.find((s) => s.id === ref) ?? p.shots[Number(ref) - 1]
+      if (!shot) return fail(`No shot ${args.shot} in ${p.title}.`)
+      const which = lc(args.which) === 'keyframe' ? 'keyframe' : 'clip'
+      const req = await shotRequest(p.id, shot.id, which)
+      const { graph, connectorId } = await invoke('gen:graph', req)
+      if (args.open === false) return ok({ shot: shotNo(p, shot.id), which, node_count: Object.keys(graph).length, graph })
+      if (isPhone) return fail('The ComfyUI canvas is in Stitch on the PC — ask with open: false for the graph.')
+      const { openOnCanvas } = await import('@/features/comfyui/open')
+      await openOnCanvas(graph, `${p.title} · #${shotNo(p, shot.id)} ${which}`, connectorId)
+      return ok({ opened: `Shot ${shotNo(p, shot.id)}’s ${which} on the ComfyUI page`, node_count: Object.keys(graph).length })
+    } catch (err) {
+      return failed(err)
+    }
+  }
+}
+
+export const tools: AppTool[] = [openSystemDirectorTool, askUser, openDirectorTool, productionTool, referenceTool, scenesTool, shotsTool, videoModelsTool, renderTool, assembleTool, finishTool, lorasTool, workflowOfShotTool]
 
 export function guide(ctx: { groups: 'all' | AppToolGroup[]; vision: boolean; voice: boolean }): string {
   if (ctx.groups !== 'all' && !ctx.groups.includes('director')) return '- ask_user: a question card with options, for choices that are the user’s — then end your turn and wait.'
   return [
-    'Directing (production, reference_sheet, scenes, shots, video_models, render_shots, assemble_cut, finish_production):',
+    'Directing (production, reference_sheet, scenes, shots, video_models, render_shots, assemble_cut, finish_production, production_loras, shot_workflow):',
+    '- Quality and time: clips render at the production’s quality (Auto = the best the GPU holds). finish_production / status say how long it takes (time_left): tell the user — anything over a minute of film takes a while on most hardware.',
+    '- LoRAs: production_loras recommend finds the ones its video and keyframe models need (style, motion, camera, lip sync); tell the user what each does, download only after their yes, then use. shot_workflow opens a shot’s exact ComfyUI workflow on the ComfyUI page.',
+    '- Lip sync works on every video model: H3 follows the voice itself; any other model’s clips get the lip-sync pass (LatentSync) — video_models says which, and how to install it.',
     '- Never end a turn after saying what you will do — do it with the tools in the same turn. Keep going step by step until the plan is done or you need the user (ask_user).',
     '- finish_production makes the whole video in the background (sheets → shot list for music videos → keyframes → clips → the cut) and posts progress here: use it once the plan is ready (episodes / films: after the shot list; music videos: as soon as you know the song, cast, places and the user’s moments — `beats`).',
     '- Before adding anyone or anywhere, reference_sheet check their names: a saved character (or a place painted for another production) is used as it is — ask the user whether to use it, regenerate it (paint again: true) or make a new one (add new: true). Re-render any shot by number (render_shots shots: ["3"]) to regenerate its keyframe or clip.',

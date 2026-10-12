@@ -42,7 +42,7 @@ import { LIMITS, newCard } from './defaults'
 import { completeJson, storyModel } from './llm'
 import { helperEffort } from './thinking'
 import { isAiAction } from './text'
-import { isLocationCard, makeLocationSheet, resumeLocationSheets } from './location-sheets'
+import { isLocationCard, makeLocationSheet, missingViews, resumeLocationSheets } from './location-sheets'
 
 /** Someone the scene director sees in a shot. */
 export interface StoryPerson {
@@ -1265,7 +1265,10 @@ export function useStoryCharacters<T extends StoryDoc>(kind: StoryKind, doc: T |
   }, [ref, cards, s?.auto, s?.sheets, oursKey, lead])
 
   // Location sheets on their own: location cards with none get one (a card being written waits until it settles).
-  const unsheeted = useMemo(() => (cards ?? []).filter((c) => isLocationCard(c) && c.name.trim() && c.entry.trim() && !c.sheet).map((c) => c.id).join(','), [cards])
+  const unsheeted = useMemo(
+    () => (cards ?? []).filter((c) => isLocationCard(c) && c.name.trim() && c.entry.trim() && (!c.sheet || (!c.sheet.pending && !c.sheet.error && missingViews(c).some((v) => v.startsWith('inside'))))).map((c) => c.id).join(','),
+    [cards]
+  )
   useEffect(() => {
     if (!ref || !lead || !s?.locations || !unsheeted) return
     const t = setTimeout(() => {
@@ -1273,6 +1276,8 @@ export function useStoryCharacters<T extends StoryDoc>(kind: StoryKind, doc: T |
       if (!doc) return
       void (async () => {
         for (const c of doc.cards.filter((x) => isLocationCard(x) && x.name.trim() && x.entry.trim() && !x.sheet)) await makeLocationSheet(ref, c.id, { background: true }).catch((err) => console.warn('[location sheets]', errorText(err)))
+        // A building painted before sheets had an inside gets its main room (once: a failed run leaves its error and waits).
+        for (const c of doc.cards.filter((x) => isLocationCard(x) && x.sheet && !x.sheet.pending && !x.sheet.error && missingViews(x).some((v) => v.startsWith('inside')))) await makeLocationSheet(ref, c.id, { background: true, only: missingViews(c).filter((v) => v.startsWith('inside')) }).catch((err) => console.warn('[location sheets]', errorText(err)))
       })()
     }, 4000)
     return () => clearTimeout(t)

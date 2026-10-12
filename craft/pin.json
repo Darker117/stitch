@@ -1,0 +1,17 @@
+{
+  "comment": "ArtCraft's engines Stitch's Studio runs on (github.com/storytold, MIT OR Apache-2.0): only their command-line programs ship (headless MCP sessions). Installed apps update them from these repos' releases (services/craft/updates.ts); bump here for the bundled ones (npm run craft).",
+  "filmcraft": {
+    "repo": "storytold/filmcraft",
+    "version": "0.6.0",
+    "asset": "filmcraft-0.6.0-windows-x64-portable.zip",
+    "sha256": "cd8d46a78bad8aaa9a7f974ad9cd9d038c314410345a98dfdaada0e0711e45c4",
+    "exe": "filmcraft-cli.exe"
+  },
+  "effectcraft": {
+    "repo": "storytold/effectcraft",
+    "version": "0.8.0",
+    "asset": "effectcraft-0.8.0-windows-x64-portable.zip",
+    "sha256": "02fb44910957160b92c8bca8f9e04cdf9beb74a4a5d7adac315f768b8be1b0d2",
+    "exe": "effectcraft-cli.exe"
+  }
+}

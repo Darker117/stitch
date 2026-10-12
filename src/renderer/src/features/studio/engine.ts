@@ -49,6 +49,8 @@ export class Engine {
   /** Master monitor volume 0..1 (does not affect export). */
   volume = 1
   muted = false
+  /** Sound only (the Edit tab: FilmCraft draws the picture, this plays the timeline's sound in step with the clock). */
+  audioOnly = false
 
   attach(stage: HTMLDivElement): void {
     this.stage = stage
@@ -75,12 +77,16 @@ export class Engine {
       if (!track) continue
       const layer = trackLayer(tl.tracks, track.id)
       if (clip.text) {
-        if (!track.hidden) plans.push({ clip, type: 'text', visual: true, audible: false, layer })
+        if (!track.hidden && !this.audioOnly) plans.push({ clip, type: 'text', visual: true, audible: false, layer })
         continue
       }
       const asset = getAsset(clip.assetId)
       if (!asset) continue
       const audible = !track.muted && !clip.muted && clip.volume > 0
+      if (this.audioOnly) {
+        if (audible && (asset.kind === 'video' || asset.kind === 'audio')) plans.push({ clip, asset, type: 'audio', visual: false, audible: true, layer })
+        continue
+      }
       if (asset.kind === 'video') {
         if (track.hidden && !audible) continue
         plans.push({ clip, asset, type: 'video', visual: !track.hidden, audible, layer })

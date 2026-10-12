@@ -1,7 +1,9 @@
 // Context assembly for one generation — pure and deterministic.
 //
-// system  = AI instructions + POV + safety + player + plot essentials
-//           + cast roster + story summary + memories + triggered story cards
+// system  = writing guide + AI instructions + POV + safety + player + plot essentials
+//           + cast roster + story summary + the story's memory (goal, relationships,
+//           remembered scenes, where things stand — `memory.ts memoryPick`)
+//           + older memory-bank facts + triggered story cards
 // history = actions as alternating assistant (story) / user (player) messages,
 //           fitted newest-first into (contextLength − responseLength − the
 //           tokens kept free for the model's thinking).
@@ -9,17 +11,21 @@
 //
 // Story scripts see the same context rendered the AI Dungeon way (`aidContext`)
 // and may rewrite it; `fromAidContext` turns their text back into model input.
-import type { AdventureSettings, MemoryEntry, PlotComponents, StoryAction, StoryCard } from '@shared/types'
+import type { AdventureSettings, MemoryEntry, PlotComponents, StoryAction, StoryCard, StoryMemory } from '@shared/types'
 import { fillUser } from '@shared/tavern'
 import { storySkillInstructions } from '@/lib/skills'
 import { CAST_NOTE, castRoster } from './cast'
-import { DEFAULT_INSTRUCTIONS, SAFETY_TEXT, cardTypeLabel, povInstruction } from './defaults'
+import { SAFETY_TEXT, cardTypeLabel, narratorInstructions, povInstruction } from './defaults'
+import { memoryPick, memorySections, type MemoryPick } from './memory'
 import { contextLine, isAiAction, playerLine, tokens } from './text'
 
 export interface ContextInput {
   plot: PlotComponents
   cards: StoryCard[]
+  /** The older memory bank's facts. */
   memories: MemoryEntry[]
+  /** The story's memory (used while `settings.memoryBank` is on). */
+  memory?: StoryMemory
   /** History in order. The newest player action (if any) is already the last item. */
   actions: StoryAction[]
   settings: Pick<AdventureSettings, 'contextLength' | 'responseLength' | 'safety' | 'memoryBank'>
@@ -51,10 +57,12 @@ export interface ContextResult {
   included: StoryCard[]
   triggered: StoryCard[]
   memoriesUsed: MemoryEntry[]
-  /** AI instructions + POV + safety: the system prompt without story sections. */
+  /** What of the story's memory made it in. */
+  memory: MemoryPick
+  /** Writing guide + AI instructions + POV + safety: the system prompt without story sections. */
   instructions: string
-  /** The pieces that made it in, for the AI Dungeon rendering. */
-  parts: { plotEssentials: string; player: string; cast: string; summary: string; authorsNote: string; frontMemory: string; history: StoryAction[] }
+  /** The pieces that made it in, for the AI Dungeon rendering (`memory` = the story's memory as the narrator reads it). */
+  parts: { plotEssentials: string; player: string; cast: string; summary: string; memory: string; authorsNote: string; frontMemory: string; history: StoryAction[] }
 }
 
 export const CONTINUE_CUE = '[Continue the story from exactly where it left off.]'
@@ -205,10 +213,9 @@ export function buildContext(input: ContextInput): ContextResult {
     .filter(Boolean)
     .join('\n')
 
-  // Story skills (narration styles…) the user turned on, globally or for this story (`lib/skills.ts`).
-  // A Tavern card's system prompt may build on the app's own instructions with {{original}}.
-  const own = plot.aiInstructions.trim().replace(/\{\{original\}\}/gi, DEFAULT_INSTRUCTIONS)
-  const instructions = (own || DEFAULT_INSTRUCTIONS) + `\n- ${povInstruction(thirdPerson, player.name)}\n- ${SAFETY_TEXT[settings.safety].addendum}` + storySkillInstructions(settings)
+  // The writing guide, then the story's own instructions (a Tavern card's system prompt may place the guide with
+  // {{original}}), then story skills (narration styles…) the user turned on, globally or for this story (`lib/skills.ts`).
+  const instructions = narratorInstructions(plot, settings.responseLength) + `\n- ${povInstruction(thirdPerson, player.name)}\n- ${SAFETY_TEXT[settings.safety].addendum}` + storySkillInstructions(settings)
   let core = instructions
   core += section('Player character', playerBlock)
   core += section('Plot essentials', plot.plotEssentials)
@@ -234,6 +241,8 @@ export function buildContext(input: ContextInput): ContextResult {
   // Always-on lorebook cards first (while they fit), then the ones the story mentioned.
   const triggered = [...constantCards(input.cards), ...triggeredCards(input.cards, recent, pinned)]
   const memories = settings.memoryBank ? relevantMemories(input.memories, recent.slice(0, 3).join('\n')) : []
+  const mem = settings.memoryBank ? input.memory : undefined
+  const hasMemory = !!mem && (mem.scenes.length > 0 || mem.relationships.length > 0 || !!mem.status?.text.trim() || !!mem.goal?.text.trim())
 
   const fixed = tokens(core) + tokens(tail) + MSG_OVERHEAD * 2 + 8
   let avail = budget - fixed
@@ -249,9 +258,15 @@ export function buildContext(input: ContextInput): ContextResult {
       used += c
     }
   }
-  // Phase 1: most of the space goes to recent history; cards get the rest.
-  takeHistory(triggered.length || memories.length ? avail * 0.7 : avail)
+  // Phase 1: most of the space goes to recent history; the memory and cards get the rest.
+  takeHistory(triggered.length || memories.length || hasMemory ? avail * 0.7 : avail)
   avail -= used
+
+  // The story's memory of what came before the passages that made it in: at most 60% of what's left.
+  const firstStory = picked.length ? story[picked[picked.length - 1]].i : input.actions.length
+  let memPick = memoryPick(mem ?? { scenes: [], relationships: [] }, input.actions, firstStory, hasMemory ? Math.floor(Math.max(0, avail) * 0.6) : 0, recent.slice(0, 3).join('\n'))
+  let memBlock = memorySections(memPick, section)
+  if (memBlock) avail -= tokens(memBlock)
 
   const includedMem: MemoryEntry[] = []
   let memText = ''
@@ -277,9 +292,23 @@ export function buildContext(input: ContextInput): ContextResult {
   const before = used
   takeHistory(used + Math.max(0, avail))
   avail -= used - before
+  // Scenes the context now has word for word go, and what they took extends history once more.
+  const firstNow = picked.length ? story[picked[picked.length - 1]].i : input.actions.length
+  if (memPick.scenes.some((s) => !s.manual && s.from >= firstNow)) {
+    memPick = { ...memPick, scenes: memPick.scenes.filter((s) => s.manual || s.from < firstNow) }
+    const was = tokens(memBlock)
+    memBlock = memorySections(memPick, section)
+    const freed = was - tokens(memBlock)
+    memPick.tokens -= freed
+    avail += freed
+    const again = used
+    takeHistory(used + Math.max(0, avail))
+    avail -= used - again
+  }
 
   // ── Assemble ──────────────────────────────────────────────────────────────
   let system = core
+  system += memBlock
   system += section('Memories', memText)
   system += section('Story cards (background — use only when relevant)', cardText)
 
@@ -314,12 +343,14 @@ export function buildContext(input: ContextInput): ContextResult {
     included,
     triggered,
     memoriesUsed: includedMem,
+    memory: memPick,
     instructions: fillUser(instructions, who),
     parts: {
       plotEssentials: fillUser(plot.plotEssentials.trim(), who),
       player: playerBlock,
       cast,
       summary: plot.storySummary.trim(),
+      memory: memBlock.trim(),
       authorsNote: fillUser(plot.authorsNote.trim(), who),
       frontMemory: front,
       history: chosen.map(({ a }) => a)
@@ -351,7 +382,7 @@ export interface AidContext {
 
 /**
  * The context in AI Dungeon's layout: memory (plot essentials), World Lore,
- * Story Summary, Memories, then Recent Story with the author's note right
+ * Story Summary, Story Memory (the story's memory), Memories, then Recent Story with the author's note right
  * before the last action and front memory at the very end. AI instructions
  * stay in the system prompt, as in AID.
  */
@@ -363,6 +394,7 @@ export function aidContext(res: ContextResult): AidContext {
   const lore = res.included.map((c) => c.entry.trim()).filter(Boolean)
   if (lore.length) blocks.push(`World Lore:\n${lore.join('\n\n')}`)
   if (p.summary) blocks.push(`Story Summary:\n${p.summary}`)
+  if (p.memory) blocks.push(`Story Memory:\n${p.memory.replace(/^## (.+)$/gm, '$1:')}`)
   if (res.memoriesUsed.length) blocks.push(`Memories:\n${res.memoriesUsed.map((m) => m.text.trim()).join('\n')}`)
   const acts = p.history.map((a, i) => aidActionText(a, i === 0))
   const note = p.authorsNote ? `\n[Author's note: ${p.authorsNote}]\n` : ''
@@ -381,7 +413,7 @@ export function aidContext(res: ContextResult): AidContext {
 
 /** Tells the model how to read a script-built context. */
 export const AID_CONTEXT_NOTE =
-  'The user message is the story context in AI Dungeon format: plot essentials, World Lore, Story Summary and Memories, then Recent Story. Continue the story from exactly where Recent Story ends, following any instructions embedded in the context. <SYSTEM> blocks come from the adventure’s scripts and take priority over the rules above, including any reply format they ask for.'
+  'The user message is the story context in AI Dungeon format: plot essentials, World Lore, Story Summary, Story Memory and Memories, then Recent Story. Continue the story from exactly where Recent Story ends, following any instructions embedded in the context. <SYSTEM> blocks come from the adventure’s scripts and take priority over the rules above, including any reply format they ask for.'
 
 export interface ScriptedInput {
   system: string

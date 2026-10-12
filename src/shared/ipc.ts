@@ -813,6 +813,35 @@ export interface IpcInvoke {
   'gen:clearFinished': [[], void]
   /** Forget these finished jobs (a dismissed card stays gone; ones still running, or a chain's earlier steps, stay). */
   'gen:dismiss': [[ids: ID[]], void]
+  /** A request's ComfyUI graph as it would be sent (media uploaded), without queueing it — to open on the ComfyUI page. */
+  'gen:graph': [[req: GenRequest, connectorId?: ID], { graph: Record<string, { class_type: string; inputs: Record<string, unknown> }>; connectorId: ID }]
+  // ArtCraft's engines (`services/craft`, `@shared/craft`): FilmCraft behind the Studio's Edit tab.
+  'craft:status': [[], import('./craft').CraftStatus[]]
+  'craft:checkUpdates': [[], import('./craft').CraftStatus[]]
+  /** Open a timeline in FilmCraft (its project is built from the timeline the first time). */
+  'film:open': [[timelineId: ID], import('./craft').FilmDoc]
+  'film:doc': [[timelineId: ID], import('./craft').FilmDoc]
+  /** Engine commands in order (each undoable in FilmCraft); `media.importAssets { assets }` brings library items in. */
+  'film:run': [[timelineId: ID, steps: import('./craft').FilmStep[]], import('./craft').FilmRunResult]
+  /** The program frame at a time, as PNG bytes (longest side `maxSide`, default 960). */
+  'film:frame': [[timelineId: ID, seconds: number, maxSide?: number], Uint8Array | null]
+  'film:keys': [[timelineId: ID, clipId: number], import('./craft').FilmKeys]
+  'film:commands': [[filter?: string], import('./craft').FilmCommand[]]
+  'film:effects': [[kind?: string], import('./craft').FilmEffectInfo[]]
+  'film:export': [[timelineId: ID, opts?: import('./craft').FilmExportOptions], { assetId: ID }]
+  'film:cancelExport': [[timelineId: ID], void]
+  'film:close': [[timelineId: ID], void]
+  // EffectCraft behind the Studio's Effects tab (`services/craft/effect.ts`): a motion project per timeline.
+  'motion:open': [[timelineId: ID], import('./craft').MotionDoc]
+  'motion:doc': [[timelineId: ID], import('./craft').MotionDoc]
+  /** Engine commands, or its MCP tools as `tool:<name>` steps (`tool:set_property`, `tool:add_keyframe`, `tool:run_script`…). */
+  'motion:run': [[timelineId: ID, steps: import('./craft').FilmStep[]], { results: unknown[]; errors: { id: string; error: string }[]; doc: import('./craft').MotionDoc }]
+  'motion:layer': [[timelineId: ID, layer: number, opts?: { comp?: number; time?: number }], import('./craft').MotionLayerTree]
+  'motion:frame': [[timelineId: ID, seconds: number, maxSide?: number, opts?: { comp?: number; transparent?: boolean }], Uint8Array | null]
+  'motion:effects': [[timelineId: ID], import('./craft').MotionEffectInfo[]]
+  /** Render a composition into the library (ProRes 4444 with alpha by default), optionally onto the Edit timeline. */
+  'motion:render': [[timelineId: ID, opts?: import('./craft').MotionRenderOptions], { assetId: ID }]
+  'motion:close': [[timelineId: ID], void]
   'gen:wait': [[jobId: ID], GenJob]
 
   // skills (plugins: SKILL.md folders in <userData>/skills — `@shared/skills`, services/skills/)
@@ -1221,6 +1250,12 @@ export interface IpcInvoke {
 
 export interface IpcEvents {
   'settings:changed': AppSettings
+  'craft:status': import('./craft').CraftStatus[]
+  /** A FilmCraft session's document changed (`rev`), or its engine closed. */
+  'film:changed': { timelineId: ID; rev?: number; closed?: boolean }
+  'film:export': import('./craft').FilmExportProgress
+  'motion:changed': { timelineId: ID; rev?: number; closed?: boolean }
+  'motion:render': import('./craft').MotionRenderProgress
   /** The desktop window became the active window (true) or another one did (false) — the see-through theme's frost pauses while inactive. */
   'app:windowActive': boolean
   'db:changed': DbChange

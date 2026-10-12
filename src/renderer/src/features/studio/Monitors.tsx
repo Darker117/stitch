@@ -40,7 +40,7 @@ import { DEFAULT_STILL, timecode, timelineDuration } from './model'
 
 // ─── Shared chrome ───────────────────────────────────────────────────────────
 
-function MonitorFrame({
+export function MonitorFrame({
   title,
   subtitle,
   focused,
@@ -83,7 +83,7 @@ function MonitorFrame({
   )
 }
 
-function useFitBox(ref: React.RefObject<HTMLDivElement | null>, aspect: number, pad = 12): { w: number; h: number } {
+export function useFitBox(ref: React.RefObject<HTMLDivElement | null>, aspect: number, pad = 12): { w: number; h: number } {
   const [box, setBox] = useState({ w: 0, h: 0 })
   useLayoutEffect(() => {
     const el = ref.current
@@ -107,7 +107,7 @@ function useFitBox(ref: React.RefObject<HTMLDivElement | null>, aspect: number, 
   return box
 }
 
-function TransportButton({ label, onClick, children, big, active, disabled, compact }: { label: ReactNode; onClick: () => void; children: ReactNode; big?: boolean; active?: boolean; disabled?: boolean; compact?: boolean }): React.JSX.Element {
+export function TransportButton({ label, onClick, children, big, active, disabled, compact }: { label: ReactNode; onClick: () => void; children: ReactNode; big?: boolean; active?: boolean; disabled?: boolean; compact?: boolean }): React.JSX.Element {
   return (
     <Tooltip content={label}>
       <motion.button
@@ -129,7 +129,7 @@ function TransportButton({ label, onClick, children, big, active, disabled, comp
   )
 }
 
-function tip(label: string, key?: string): ReactNode {
+export function tip(label: string, key?: string): ReactNode {
   return (
     <span className="flex items-center gap-2">
       {label}
@@ -144,7 +144,7 @@ function tip(label: string, key?: string): ReactNode {
 const PHONE_MONITOR_MAX_H = '30vh'
 
 /** Pointer drag along a horizontal bar (seek/scrub), touch-safe. */
-function dragAlong(e: React.PointerEvent<HTMLDivElement>, apply: (x: number) => void): void {
+export function dragAlong(e: React.PointerEvent<HTMLDivElement>, apply: (x: number) => void): void {
   const pid = e.pointerId
   apply(e.clientX)
   const move = (ev: PointerEvent): void => {

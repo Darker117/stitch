@@ -19,7 +19,7 @@
 // player when the passage puts them there (never in a POV shot); a turn's own pick (`StoryAction.cast`) goes on top.
 import { nanoid } from 'nanoid'
 import { canonicalRefTags, stripRefTags } from '@shared/ref-tags'
-import type { Adventure, Character, ID, ScenePerson, ShotAngle, ShotLine, ShotPose, ShotSubject, StoryAction, StoryPlace, StoryScene, StoryShot } from '@shared/types'
+import type { Adventure, Character, ID, PlaceSetting, ScenePerson, SceneSetting, ShotAngle, ShotLine, ShotPose, ShotSubject, StoryAction, StoryPlace, StoryScene, StoryShot } from '@shared/types'
 import { characterRefs } from '@/lib/characters'
 import type { LlmChoice } from '@/lib/llm'
 import type { FormatInfo } from '@/lib/prompt-format'
@@ -31,7 +31,9 @@ import { extractQuotes, findPerson, passageText, storyPeople, verbatim, type Per
 import { invoke, parseJsonLoose } from '@/lib/api'
 import { complete, storyModel } from './llm'
 import { characterById, PERSONA_ID, playerCharacter } from './player'
-import { applyCue, carriedPose, narrationOnly, poseCues, reconcilePose, stripPostureTags, timeJump, type PoseActor, type PoseCue } from './poses'
+import { applyCue, carriedPose, narrationOnly, poseCues, reconcilePose, referredIn, stripPostureTags, timeJump, type PoseActor, type PoseCue, type Referral } from './poses'
+import { storyLook } from './looks'
+import { bareRoom, fixedSide, justOutside, mainRoom, placeSetting, settingCue } from './setting'
 import { noteStoryPeople } from './story-characters'
 import { isPlayerAction, playerLine } from './text'
 import { helperEffort } from './thinking'
@@ -56,12 +58,28 @@ export function momentOf(adv: Adventure, target: StoryAction): StoryAction {
   return [...adv.actions.slice(0, idx)].reverse().find((a) => a.type !== 'see') ?? target
 }
 
+/**
+ * The player's own turn that led into a passage ("You push the door open and step inside."), as the story reads it: the
+ * actions between the last story passage and this one. Where the scene goes is often said there, not in the reply.
+ */
+export function leadIn(adv: Adventure, moment: StoryAction): string {
+  const idx = adv.actions.findIndex((a) => a.id === moment.id)
+  const out: string[] = []
+  for (const a of [...(idx >= 0 ? adv.actions.slice(0, idx) : [])].reverse()) {
+    if (a.type === 'see') continue
+    if (!isPlayerAction(a)) break
+    out.unshift(playerLine(a.type, a.text))
+    if (out.length >= 2) break
+  }
+  return out.join('\n\n')
+}
+
 /** The story just before a passage (who "she" may be at its start). */
-function storyBefore(adv: Adventure, moment: StoryAction): string {
+function storyBefore(adv: Adventure, moment: StoryAction, count = 2): string {
   const idx = adv.actions.findIndex((a) => a.id === moment.id)
   return (idx >= 0 ? adv.actions.slice(0, idx) : [])
     .filter((a) => a.type !== 'see')
-    .slice(-2)
+    .slice(-count)
     .map(passageText)
     .join('\n\n')
 }
@@ -155,6 +173,7 @@ function findPlace(places: StoryPlace[], name: string | undefined): StoryPlace |
   const k = name ? placeKey(name) : ''
   if (!k) return undefined
   return places.find((p) => placeKey(p.name) === k) ?? places.find((p) => {
+    if (/\s—\s/.test(p.name) || /\s—\s/.test(name ?? '')) return false
     const q = placeKey(p.name)
     return q.length > 3 && k.length > 3 && (q.includes(k) || k.includes(q))
   })
@@ -168,7 +187,10 @@ function samePlace(p: Pick<StoryPlace, 'name' | 'description'>, name: string): b
   const a = placeKey(p.name)
   const b = placeKey(name)
   if (!a || !b) return false
-  return a === b || (b.length > 3 && a.includes(b)) || (a.length > 3 && b.includes(a)) || (b.length > 4 && placeKey(p.description).includes(b))
+  if (a === b) return true
+  // A room of a building ("The Gilded Stag — back room") is only itself, never the building or another of its rooms.
+  if (/\s—\s/.test(p.name) || /\s—\s/.test(name)) return false
+  return (b.length > 3 && a.includes(b)) || (a.length > 3 && b.includes(a)) || (b.length > 4 && placeKey(p.description).includes(b))
 }
 
 const mentions = (text: string | undefined, name: string): boolean => !!text && placeKey(text).includes(placeKey(name))
@@ -315,11 +337,21 @@ export function namedInNarration(narration: string, keys: string[]): boolean {
     for (const m of narration.matchAll(keyRe(k))) {
       const back = narration.slice(Math.max(0, (m.index ?? 0) - 60), m.index ?? 0)
       const clause = back.slice(Math.max(back.lastIndexOf('.'), back.lastIndexOf('!'), back.lastIndexOf('?'), back.lastIndexOf('\n')) + 1)
-      if (!RECALL.test(clause)) return true
+      if (RECALL.test(clause)) continue
+      // "the crowns Kael paid her", "the map Kael drew": a thing they did before, not someone here.
+      const after = narration.slice((m.index ?? 0) + m[0].length, (m.index ?? 0) + m[0].length + 30)
+      if (THING_BEFORE.test(clause) && PAST_DEED.test(after)) continue
+      return true
     }
   }
   return false
 }
+
+/** "…the crowns " / "…a letter " right before a name: the name starts a clause about that thing. */
+const THING_BEFORE = /(?:^|\s)(?:the|a|an|his|her|their|those|these|that|this|your|my)\s+(?:[\p{L}'’-]+\s+){0,2}$/iu
+/** What someone did before (past tense) after their name in such a clause: "Kael paid", "Mira had drawn". */
+const PAST_DEED =
+  /^\s+(?:had\s+|once\s+)?(?:[\p{L}]+ed|paid|gave|drew|drawn|made|left|sent|wrote|written|bought|sold|brought|took|taken|told|said|stole|stolen|won|lost|built|found|hid|hidden|kept|lent|owed|sang|sung|spoke|spoken|chose|chosen|threw|thrown|wore|worn)\b/iu
 
 /** "Kael, duck!" / "Duck, Kael!": a line said to someone, who is there to hear it. */
 function addressed(quotes: Quote[], keys: string[]): boolean {
@@ -348,6 +380,35 @@ export interface PresenceInput {
   carried?: Map<string, Carried>
   /** Who the director said isn't in this moment (its `absent`, or a `present_because` that only remembers them). */
   absent?: string[]
+  /** Who the telling refers to, by name or as he / she (`poses.ts referredIn`); read here when not given. */
+  refs?: Map<string, Referral>
+}
+
+/** Name words of someone the story has no card for ("Lou Petrakis" → lou, petrakis): a passage calls them by either. */
+function nameParts(name: string): string[] {
+  const ws = name.toLowerCase().replace(/[^\p{L}\s'’-]/gu, ' ').split(/\s+/).filter((w) => w.length > 2)
+  return ws.length > 1 ? ws.filter((w) => !/^(?:the|of|and|von|van|der|del|mr|mrs|ms|dr|sir|lady|lord|captain|old|young|little|big)$/.test(w)) : []
+}
+
+/**
+ * Was someone named in the telling of the last few passages before the moment, with the scene in the same place all
+ * along (a place the story moved to since, or a shot elsewhere, ends the look back)? Someone the story keeps in the
+ * room without naming them every passage stays in frame.
+ */
+function namedLately(adv: Adventure, moment: StoryAction, keys: string[], placeId: string, count = 3): boolean {
+  const idx = adv.actions.findIndex((a) => a.id === moment.id)
+  let seen = 0
+  for (const a of [...(idx >= 0 ? adv.actions.slice(0, idx) : [])].reverse()) {
+    if (a.type === 'see') continue
+    const shot = liveShot(a)
+    if (shot && shot.location.id !== placeId) return false
+    const passage = passageText(a)
+    if (namedInNarration(narrationOnly(passage), keys)) return true
+    const cue = placeCue(passage, adv)
+    if (cue?.entered && !samePlace({ name: shot?.location.name ?? '', description: shot?.location.description ?? '' }, cue.name)) return false
+    if (++seen >= count) return false
+  }
+  return false
 }
 
 /**
@@ -374,20 +435,26 @@ export function presentSubjects(
   const focus = input.focus?.trim() ?? ''
   const absent = new Set((input.absent ?? []).map((n) => n.trim().toLowerCase()))
   const recent = shotIsRecent(adv, moment, prev)
+  const refs = input.refs ?? referredIn(passage, poseActors(adv, people), storyBefore(adv, moment, 8))
   const keep: ShotSubject[] = []
   const offscreen: ShotSubject[] = []
   const why: Record<string, string> = {}
   for (const s of shot.subjects) {
     const key = s.name.toLowerCase()
     const person = s.player ? people.find((p) => p.player) : (people.find((p) => p.name === s.name) ?? findPerson(people, s.name))
-    const keys = [...new Set([key, ...(person?.keys ?? []), ...(s.player ? ['you', 'your'] : [])])]
+    const keys = [...new Set([key, ...(person?.keys ?? (s.player ? [] : nameParts(s.name))), ...(s.player ? ['you', 'your'] : [])])]
     if (s.player && shot.camera.view === 'pov') {
       offscreen.push(s)
       why[s.name] = 'the camera is their eyes'
       continue
     }
+    const was = carried.get(key)
+    const gone = !!was && !was.placeId
+    const ref = person ? refs.get(person.name.toLowerCase()) : undefined
     const evidence = namedInNarration(narration, keys)
       ? 'named in the telling'
+      : !s.player && ref?.by === 'pronoun' && !gone && !absent.has(key)
+        ? 'the telling means them (he / she)'
       : focus && namedInNarration(focus, keys)
         ? 'what the player asked to see'
         : quotes.some((q) => q.speaker && (q.speaker === person || q.speaker.name === s.name))
@@ -395,8 +462,11 @@ export function presentSubjects(
           : !s.player && addressed(quotes, keys)
             ? 'spoken to here'
             : undefined
-    const was = carried.get(key)
-    const stays = !evidence && !s.player && recent && !absent.has(key) && !!prev?.subjects.some((x) => x.name.toLowerCase() === key) && was?.placeId === shot.location.id
+    // Still here: in the shot just before (one of the last two passages), or named in the last few passages in this same
+    // place — and nothing says they left.
+    const here = was ? was.placeId === shot.location.id : true
+    const inPrev = !!prev?.subjects.some((x) => x.name.toLowerCase() === key)
+    const stays = !evidence && !s.player && !absent.has(key) && !gone && here && ((recent && inPrev && !!was) || namedLately(adv, moment, keys, shot.location.id))
     if (!evidence && !stays) {
       offscreen.push(s)
       why[s.name] = absent.has(key) ? 'the director says they aren’t here' : was && !was.placeId ? 'left' : 'not in this moment'
@@ -468,8 +538,27 @@ export function strayNames(adv: Adventure, shot: Pick<StoryShot, 'subjects'>): s
 
 // ─── Planning ────────────────────────────────────────────────────────────────
 
+/** A room of a building, by the building's name: "The Gilded Stag — back room". */
+function roomOf(building: Pick<StoryPlace, 'name'>, room: string): string {
+  const r = room.toLowerCase().replace(/^(?:the|a|an|his|her|their|your|my|our)\s+/, '').trim()
+  return `${building.name.replace(/\s+—\s+.*$/, '')} — ${r}`
+}
+
+/** Whom the camera follows (their moves move it): the player's names; "you", "we" and "I" always do. */
+function selfKeys(people: Person[], pname: string): string[] {
+  const me = people.find((p) => p.player)
+  return [...new Set([pname.toLowerCase(), ...(me?.keys ?? [])].filter((k) => k && k !== 'you'))]
+}
+
+/** What a place's location card says it is (a room, outdoors, a building), when the story has a card for it. */
+function cardKind(adv: Pick<Adventure, 'cards'>, place: { name: string; description?: string }): PlaceSetting | undefined {
+  const card = adv.cards.find((c) => (c.type === 'location' || /place|location|building|room|city|town|district/i.test(c.customType ?? '')) && (samePlace({ name: c.name, description: '' }, place.name) || cardKeys(c).some((k) => k.length > 3 && placeKey(place.name).includes(placeKey(k)))))
+  if (!card) return undefined
+  return card.sheet?.setting ?? placeSetting(card.name, card.entry)
+}
+
 interface RawShot {
-  place?: { name?: string; description?: string; tags?: unknown; same_as_previous?: unknown; returning_to?: unknown }
+  place?: { name?: string; description?: string; setting?: unknown; tags?: unknown; same_as_previous?: unknown; returning_to?: unknown }
   continuous?: unknown
   time?: string
   lighting?: string
@@ -586,6 +675,42 @@ export function momentFrom(passage: string, focus?: string): string | undefined 
   return told.length ? clip(told.slice(-2).join(' '), 240) : undefined
 }
 
+/** People nouns a prose prompt or a moment may bring in ("the girl", "a guard"). */
+const PERSON_NOUN = /\b(?:the|a|an|another|two|three|several)\s+(?:(?:young|old|little|tall|small|hooded|cloaked|masked|burly)\s+)?(girl|boy|man|woman|child|kid|stranger|guard|guards|soldier|soldiers|waitress|waiter|barmaid|bartender|barkeep|innkeeper|merchant|baker|servant|maid|priest|monk|thief|traveller|traveler|figure|figures|crowd|patrons?|customers?)\b/gi
+
+/**
+ * Does a prose prompt (or a plan's moment) paint someone the plan doesn't have ("the girl looks up" in a shot of two
+ * others)? A person noun no subject's name, look, pose or the moment accounts for: it's built from the plan instead.
+ */
+export function strangerIn(prompt: string, shot: Pick<StoryShot, 'subjects' | 'moment'>): boolean {
+  if (!prompt) return false
+  const known = [shot.moment ?? '', ...shot.subjects.flatMap((s) => [s.name, s.look ?? '', s.pose ?? '', s.action ?? '', ...(s.tags ?? [])])].join(' ').toLowerCase()
+  for (const m of prompt.matchAll(PERSON_NOUN)) {
+    const noun = m[1].toLowerCase().replace(/s$/, '')
+    if (/^(?:crowd|patron|customer|figure)$/.test(noun) && /\b(?:crowd|patrons?|customers?|figures?|busy|bustling|full|packed)\b/.test(known)) continue
+    if (!new RegExp(`\\b${noun}`).test(known)) return true
+  }
+  return false
+}
+
+/**
+ * The passage's own words for its moment, made to stand alone: a "She" / "He" opening a sentence becomes the one person
+ * in the shot it means, and people who aren't in it are "someone" ("the crowns Kael paid her" → "someone paid her").
+ */
+function momentInWords(passage: string, focus: string | undefined, subjects: ShotSubject[], refs: Map<string, Referral>, actors: PoseActor[], absent: string[]): string | undefined {
+  let m = momentFrom(passage, focus)
+  if (!m || focus?.trim()) return m
+  for (const pron of ['she', 'he'] as const) {
+    const meant = subjects.filter((s) => {
+      const p = actors.find((a) => a.name === s.name)?.pronoun
+      return !s.player && refs.get(s.name.toLowerCase())?.by === 'pronoun' && (!p || p === pron)
+    })
+    if (meant.length === 1) m = m.replace(new RegExp(`(^|[.!?]\\s+)${pron === 'she' ? 'She' : 'He'}\\b`, 'g'), `$1${meant[0].name}`)
+  }
+  for (const n of absent) if (n.length > 2) m = m.replace(keyRe(n, 'giu'), 'someone')
+  return m
+}
+
 export interface PlanInput {
   adv: Adventure
   target: StoryAction
@@ -599,9 +724,16 @@ export interface PlanInput {
   llm?: LlmChoice
 }
 
-function lookOf(p: Person): string {
+/**
+ * How someone looks, for the director: a character added to the story keeps their own profile; anyone else the story's
+ * own words about them (their card, the memory, Plot Essentials, the passages — `looks.ts storyLook`), else the look a
+ * still already gave them (`StoryScene.looks`).
+ */
+function lookOf(adv: Adventure, p: Person): string {
   const c = p.characterId ? db.get('characters', p.characterId) : undefined
-  return clip(c?.appearance || p.character?.description || '', 180)
+  if (c?.appearance?.trim()) return clip(c.appearance, 180)
+  const card = p.cardId ? adv.cards.find((x) => x.id === p.cardId) : undefined
+  return storyLook(adv, p.name, p.keys, { cardEntry: card?.entry, max: 220 }) ?? adv.scene?.looks?.[p.name.toLowerCase()] ?? ''
 }
 
 /** Plan one shot for `target`. Never throws: without a usable answer it falls back to a plain plan. */
@@ -625,7 +757,13 @@ export async function planShot(input: PlanInput): Promise<StoryShot> {
   const scope = `${recent}\n${input.focus ?? ''}`
   const cards = triggeredCards(adv.cards, [passage, scope])
   const named = people.filter((p) => !p.player && (cards.some((c) => c.id === p.cardId || (p.characterId && c.characterId === p.characterId)) || p.keys.some((k) => scope.toLowerCase().includes(k))))
-  const cast = named.slice(0, 8).map((p) => `- ${p.name}${p.characterId && characterRefs(db.get('characters', p.characterId)!, 1).length ? ' (has reference pictures)' : ''}: ${lookOf(p) || 'no description'}`)
+  const cast = named.slice(0, 8).map((p) => `- ${p.name}${p.characterId && characterRefs(db.get('characters', p.characterId)!, 1).length ? ' (has reference pictures)' : ''}: ${lookOf(adv, p) || 'no description'}`)
+  // People with no card whose look a shot already gave: the same look every time.
+  const lowScope = scope.toLowerCase()
+  const looks = Object.entries(adv.scene?.looks ?? {})
+    .filter(([k]) => !named.some((p) => p.name.toLowerCase() === k) && lowScope.includes(k))
+    .slice(0, 6)
+    .map(([k, v]) => `- ${k.replace(/(^|\s)\p{L}/gu, (m) => m.toUpperCase())}: ${storyLook(adv, k, nameParts(k), { max: 180 }) ?? clip(v, 180)}`)
   const places = (adv.scene?.places ?? []).filter((p) => p.id !== here?.id).slice(-10)
   const others = cards.filter((c) => c.type !== 'character' && c.entry.trim()).slice(0, 4).map((c) => `- ${c.name}: ${clip(c.entry, 200)}`)
 
@@ -640,7 +778,7 @@ export async function planShot(input: PlanInput): Promise<StoryShot> {
     : 'PREVIOUS SHOT: none (this is the first).'
   // The scene as it stands: the light and weather last seen here carry on unless the story changes them.
   const sc = adv.scene
-  const now = here && sc?.locationId === here.id ? [sc.time && `time ${sc.time}`, sc.lighting && `light ${sc.lighting}`, sc.weather && `weather ${sc.weather}`].filter(Boolean).join('; ') : ''
+  const now = here && sc?.locationId === here.id ? [sc.setting && (sc.setting === 'interior' ? 'inside' : 'outside'), sc.time && `time ${sc.time}`, sc.lighting && `light ${sc.lighting}`, sc.weather && `weather ${sc.weather}`].filter(Boolean).join('; ') : ''
   const placeText = [
     here ? `CURRENT PLACE: ${here.name} — ${here.description}` : 'CURRENT PLACE: not established yet.',
     now ? `THE SCENE SO FAR (keep unless the story has moved on): ${now}` : '',
@@ -665,7 +803,7 @@ export async function planShot(input: PlanInput): Promise<StoryShot> {
 
   // A valid JSON example (small models copy the shape literally), with the rules for each field below it.
   const schema = `{
- "place": {"name": "…", "description": "…",${tags ? ' "tags": ["…"],' : ''} "same_as_previous": false, "returning_to": null},
+ "place": {"name": "…", "description": "…", "setting": "interior",${tags ? ' "tags": ["…"],' : ''} "same_as_previous": false, "returning_to": null},
  "continuous": false,
  "time": "…", "lighting": "…", "weather": "…",
  "camera": {"shot": "medium", "angle": "eye level", "lens": "35mm", "view": "third-person", "motion": "…"},
@@ -678,7 +816,7 @@ export async function planShot(input: PlanInput): Promise<StoryShot> {
  "prompt": "…"
 }
 Fields:
-- place.name: short name of where this moment happens, using the story's own name for it when it has one. place.description: the setting as it looks right now — architecture, surfaces, objects, crowd, colours (20-45 words, only what the story supports).${tags ? ' place.tags: Danbooru tags for the setting.' : ''}
+- place.name: short name of where this moment happens, using the story's own name for it when it has one. place.description: the setting as it looks right now — architecture, surfaces, objects, crowd, colours (20-45 words, only what the story supports; for an interior, the room itself — walls, floor, furniture, windows, light sources).${tags ? ' place.tags: Danbooru tags for the setting.' : ''} place.setting: "interior" if the camera is inside a building, room, vehicle, cave or tunnel at this moment, "exterior" if it is outdoors. Someone who stepped inside is inside; someone who walked out of a building is outside it.
 - place.same_as_previous: true if this is still the place of the previous shot. place.returning_to: the name of a place seen before if the story goes back there, else null.
 - continuous: true if this follows straight on from the previous shot with no jump in time or place.
 - camera.shot: extreme wide | wide | full | medium | medium close-up | close-up. camera.angle: eye level | low angle | high angle | overhead | dutch angle. camera.view: third-person | pov | over-the-shoulder. camera.motion: ${input.clip ? 'camera movement over a 5-second clip' : 'camera movement if it were animated'}.
@@ -700,6 +838,7 @@ Poses are part of the story: each subject's pose is exactly what the passage say
     world ? `THE WORLD (era, genre and tone the picture must belong to):\n${world}` : '',
     `POINT OF VIEW: ${pov}`,
     cast.length ? `PEOPLE (mentioned recently — they may not be here):\n${cast.join('\n')}` : '',
+    looks.length ? `LOOKS ALREADY SHOWN (people without pictures — keep each exactly, in "look"):\n${looks.join('\n')}` : '',
     others.length ? `REFERENCE:\n${others.join('\n')}` : '',
     placeText,
     prevText,
@@ -845,7 +984,11 @@ export function normalizeShot(
   // door of the Gilded Stag" / "step back out onto Lantern Row". Small models often keep the old place.
   let replanned = false
   const modelSaid = change
-  const cue = placeCue(passage, adv)
+  // Where the scene goes is read from the player's turn into this passage too ("You duck into the bakery." → the reply
+  // describes the bakery).
+  const lead = leadIn(adv, momentOf(adv, ctx.target))
+  const moves = lead && lead !== passage ? `${lead}\n\n${passage}` : passage
+  const cue = placeCue(moves, adv)
   // A place only named in passing ("tomorrow at the Gilded Stag") names a new place the model saw, but moves nothing.
   if (cue && !cue.entered && here) {
     const known = places.find((p) => samePlace(p, cue.name))
@@ -871,6 +1014,62 @@ export function normalizeShot(
       replanned = modelSaid !== 'new'
     }
   }
+  // ── inside or outside: the passage's own move first ("you step inside", "out into the rain", "into the bakery"), then
+  // a place that is only one side (a room, a street), then the director's word, then the scene as it was ──
+  let staleProse = false
+  const sc = settingCue(moves, selfKeys(people, ctx.pname))
+  const kindOf = (pl: { id?: string; name: string; description?: string }): PlaceSetting | undefined =>
+    places.find((p) => p.id === pl.id)?.setting ?? cardKind(adv, pl) ?? placeSetting(pl.name, pl.description)
+  if (sc?.place && !(cue?.entered && cue.card)) {
+    const hereKind = here ? kindOf(here) : undefined
+    // "into the back room" in an inn, "out into the street" from it: the same place, another side of it.
+    // Its main room is the same place; another room of it ("the back room", "the cellar") is a room of its own, named
+    // after the building ("The Gilded Stag — back room"), so it looks like itself, not like the taproom.
+    const inBuilding = !!here && hereKind !== 'exterior' && sc.setting === 'interior' && bareRoom(sc.place)
+    const same =
+      !!here &&
+      (samePlace(here, sc.place) ||
+        (inBuilding && mainRoom(sc.place)) ||
+        (sc.setting === 'exterior' && (sc.leaving || justOutside(sc.place)) && hereKind === 'both'))
+    const roomName = inBuilding && !same ? roomOf(here!, sc.place) : undefined
+    // A room of a building matches only itself (its name holds the building's, which `samePlace` would take for it).
+    const known = same ? undefined : roomName ? places.find((p) => placeKey(p.name) === placeKey(roomName)) : places.find((p) => samePlace(p, sc.place!))
+    // The director's own new place, named after that move ("…and walk down Lantern Row"), stands.
+    const theirs = !!here && location.id !== here.id && mentions(moves.slice(sc.at), location.name) && !(roomName && bareRoom(location.name))
+    if (theirs) {
+      // keep it
+    } else if (same && here && location.id !== here.id) {
+      change = 'same'
+      location = { id: here.id, name: here.name, description: here.description, tags: here.tags }
+      staleProse = true
+    } else if (!same && known && location.id !== known.id) {
+      change = 'revisit'
+      location = { id: known.id, name: known.name, description: known.description, tags: known.tags }
+      staleProse = true
+    } else if (!same && !known && (!here || location.id === here.id || (sc.leaving && location.id === here.id))) {
+      // The director kept the old place, but the passage went somewhere else (a building, a room, a street it names).
+      const nm = roomName ?? (/^(?:the|a|an)\s/i.test(sc.place) ? sc.place : `the ${sc.place}`)
+      const name = nm[0].toUpperCase() + nm.slice(1)
+      const sentence = moves.slice(Math.max(0, moves.lastIndexOf('.', sc.at) + 1)).split(/(?<=[.!?])\s+/)[0]?.trim() ?? ''
+      change = 'new'
+      location = { id: `${placeKey(name).replace(/\s+/g, '-').slice(0, 32) || 'place'}-${nanoid(4)}`, name, description: description && mentions(description, sc.place) ? description : clip(sentence, 300) || name, tags: tagList(raw?.place?.tags) }
+      staleProse = modelSaid !== 'new'
+    }
+  }
+  // The director's own new place that is only a room word ("Back Room") inside a building: a room of that building.
+  const stayedIn = !(cue?.entered && !samePlace(here ?? { name: '', description: '' }, cue.name)) && (!sc || (sc.setting === 'interior' && !sc.leaving && sc.kind !== 'both'))
+  const plainRoom = (n: string): boolean => (bareRoom(n) || (placeSetting(n) === 'interior' && !/[\p{Lu}]/u.test(n.replace(/^(?:the|a|an)\s+/i, '').slice(1)))) && !mainRoom(n)
+  if (here && change === 'new' && location.id !== here.id && !/\s—\s/.test(location.name) && plainRoom(location.name) && kindOf(here) !== 'exterior' && stayedIn) {
+    const name = roomOf(here, location.name)
+    const known = places.find((p) => placeKey(p.name) === placeKey(name))
+    location = known ? { id: known.id, name: known.name, description: known.description, tags: known.tags } : { ...location, name, id: `${placeKey(name).replace(/\s+/g, '-').slice(0, 32) || 'place'}-${nanoid(4)}` }
+    if (known) change = 'revisit'
+  }
+  const said: SceneSetting | undefined = /^\s*int|inside|indoor/i.test(text(raw?.place?.setting, 30) ?? '') ? 'interior' : /^\s*ext|outside|outdoor/i.test(text(raw?.place?.setting, 30) ?? '') ? 'exterior' : undefined
+  const carriedSide = change === 'same' ? ((prev?.location.id === location.id ? prev.setting : undefined) ?? (adv.scene?.locationId === location.id ? adv.scene.setting : undefined)) : undefined
+  const setting = sc?.setting ?? fixedSide(kindOf(location)) ?? said ?? carriedSide
+  // The director's prose painted the other side of the place: it's built again from the plan.
+  if (said && setting && said !== setting) staleProse = true
   // ── camera ──
   const view = /pov|first/i.test(raw?.camera?.view ?? '') ? 'pov' : /shoulder/i.test(raw?.camera?.view ?? '') ? 'over-the-shoulder' : 'third-person'
   const camera: StoryShot['camera'] = {
@@ -920,17 +1119,53 @@ export function normalizeShot(
   // Without a plan: whoever the telling names (in the order it names them), spread across the frame.
   if (!raw) {
     const narration = narrationOnly(passage)
+    const refs = referredIn(passage, poseActors(adv, people), storyBefore(adv, momentOf(adv, ctx.target), 8))
     const inPassage = people
-      .filter((p) => !p.player && (namedInNarration(narration, p.keys) || (!!ctx.focus && namedInNarration(ctx.focus, p.keys))))
-      .map((p) => ({ p, at: Math.min(...p.keys.map((k) => scope.toLowerCase().indexOf(k)).filter((i) => i >= 0)) }))
+      .filter((p) => !p.player && (namedInNarration(narration, p.keys) || refs.get(p.name.toLowerCase())?.by === 'pronoun' || (!!ctx.focus && namedInNarration(ctx.focus, p.keys))))
+      .map((p) => ({ p, at: Math.min(Infinity, ...p.keys.map((k) => scope.toLowerCase().indexOf(k)).filter((i) => i >= 0)) }))
       .sort((a, b) => a.at - b.at)
       .slice(0, 3)
       .map((x) => x.p)
     const pos: ShotSubject['position'][] = inPassage.length === 1 ? ['center'] : inPassage.length === 2 ? ['left', 'right'] : ['left', 'center', 'right']
     inPassage.forEach((p, i) => {
       const id = characterOf(p)
-      subjects.push({ name: p.name, characterId: id, position: pos[i], facing: 'camera', angle: 'front', look: id ? undefined : clip(p.character?.description ?? '', 200) || undefined })
+      subjects.push({ name: p.name, characterId: id, position: pos[i], facing: 'camera', angle: 'front', look: id ? undefined : lookOf(adv, p) || undefined })
     })
+  }
+  // People the telling names doing something here whom the director left out (small models drop the second person of a
+  // scene): they're in it — unless the director said they aren't, or the shot is a close-up of someone else.
+  if (raw) {
+    const narration = narrationOnly(passage)
+    const refs = referredIn(passage, poseActors(adv, people), storyBefore(adv, momentOf(adv, ctx.target), 8))
+    const close = /close-up/.test(camera.shot) && subjects.length > 0
+    const out = new Set(absent.map((n) => n.toLowerCase()))
+    for (const p of people) {
+      if (subjects.length >= 4 || close) break
+      if (p.player || subjects.some((x) => x.name === p.name) || out.has(p.name.toLowerCase())) continue
+      const r = refs.get(p.name.toLowerCase())
+      if (!r || !r.subject || r.possessiveOnly) continue
+      const was = carried.get(p.name.toLowerCase())
+      if (was && !was.placeId && !poses.cues.has(p.name.toLowerCase())) continue
+      // Named here, or "she" acting here for someone who was last here (a scene told by pronoun alone).
+      if (r.by === 'name' ? !namedInNarration(narration, p.keys) : was?.placeId !== location.id) continue
+      const taken = new Set(subjects.map((x) => x.position))
+      const position = (['right', 'left', 'center'] as const).find((x) => !taken.has(x)) ?? 'right'
+      const id = characterOf(p)
+      subjects.push({ name: p.name, characterId: id, position, facing: 'camera', angle: angleFor('camera', camera), look: id ? undefined : lookOf(adv, p) || undefined })
+    }
+  }
+  // People without a picture look the same every time: what the story says they look like (their card, the memory, the
+  // passages), else the look first given for them (`StoryScene.looks`), else this plan's. A character added to the story
+  // is painted from their own profile and pictures.
+  for (const subject of subjects) {
+    if (subject.player) continue
+    const c = characterById(subject.characterId)
+    if (c && (characterRefs(c, 1).length || c.appearance?.trim())) continue
+    const person = people.find((x) => x.name === subject.name)
+    const card = person?.cardId ? adv.cards.find((x) => x.id === person.cardId) : undefined
+    const told = storyLook(adv, subject.name, person?.keys ?? nameParts(subject.name), { cardEntry: card?.entry, max: 220 })
+    const kept = adv.scene?.looks?.[subject.name.toLowerCase()]
+    subject.look = told ?? kept ?? subject.look
   }
   // ── poses: the passage's verbs win, then the director's reading, then what carried over (same place, no jump in time) ──
   for (const subject of subjects) {
@@ -991,7 +1226,14 @@ export function normalizeShot(
   }
   const continuous = change === 'same' && bool(raw?.continuous, !!prev)
   // What the picture shows: the director's sentence, else read from the passage itself.
-  const moment = text(raw?.moment, 280) ?? momentFrom(passage, ctx.focus)
+  // The director's sentence for the moment, unless it brings in someone who isn't in the shot ("the girl" of another
+  // scene, the player when the camera is theirs, someone only mentioned): then the passage's own words, standing alone.
+  const told = text(raw?.moment, 280)
+  const absentNow = strayNames(adv, { subjects })
+  const plainMoment = (m: string | undefined): m is string => !!m && !strangerIn(m, { subjects, moment: '' }) && !absentNow.some((n) => n.length > 2 && keyRe(n, 'iu').test(m))
+  const moment = plainMoment(told)
+    ? told
+    : momentInWords(passage, ctx.focus, subjects, referredIn(passage, poseActors(adv, people), storyBefore(adv, momentOf(adv, ctx.target), 8)), poseActors(adv, people), absentNow)
   // Still in the same place with nothing said about the light: it is as it was (the scene's time, light and weather carry on).
   const held = change === 'same' && adv.scene?.locationId === location.id ? adv.scene : undefined
   // Through the player's eyes: what they hold is in the picture, in their hands at the bottom of the frame.
@@ -1007,6 +1249,7 @@ export function normalizeShot(
   }
   return {
     location,
+    ...(setting ? { setting } : {}),
     change,
     continuous,
     moment,
@@ -1027,7 +1270,7 @@ export function normalizeShot(
     mood: replanned ? undefined : text(raw?.mood, 80),
     // A prompt written for the wrong place is dropped (the still is then built from the corrected plan). Stitch numbers
     // the reference pictures itself: tokens the director wrote go.
-    prompt: replanned ? undefined : text(typeof raw?.prompt === 'string' ? stripRefTags(canonicalRefTags(raw.prompt)) : undefined, 1600),
+    prompt: replanned || staleProse ? undefined : text(typeof raw?.prompt === 'string' ? stripRefTags(canonicalRefTags(raw.prompt)) : undefined, 1600),
     createdAt: Date.now()
   }
 }
@@ -1041,13 +1284,26 @@ export function sceneAfter(scene: StoryScene | undefined, shot: StoryShot): Stor
   const places = [...(scene?.places ?? [])]
   const i = places.findIndex((p) => p.id === shot.location.id)
   const now = Date.now()
-  if (i >= 0) places[i] = { ...places[i], seenAt: now, tags: places[i].tags ?? shot.location.tags }
-  else places.push({ id: shot.location.id, name: shot.location.name, description: shot.location.description, tags: shot.location.tags, seenAt: now })
+  // What the place is: a room, outdoors, or a building — one seen from both sides is a building.
+  const kindNow = (was: PlaceSetting | undefined): PlaceSetting | undefined => {
+    const k = was ?? placeSetting(shot.location.name, shot.location.description)
+    return shot.setting && k && k !== 'both' && k !== shot.setting ? 'both' : (k ?? shot.setting)
+  }
+  if (i >= 0) places[i] = { ...places[i], seenAt: now, tags: places[i].tags ?? shot.location.tags, setting: kindNow(places[i].setting) }
+  else places.push({ id: shot.location.id, name: shot.location.name, description: shot.location.description, tags: shot.location.tags, setting: kindNow(undefined), seenAt: now })
   while (places.length > MAX_PLACES) {
     const oldest = places.filter((p) => p.id !== shot.location.id).sort((a, b) => a.seenAt - b.seenAt)[0]
     places.splice(places.indexOf(oldest), 1)
   }
-  return { ...scene, locationId: shot.location.id, time: shot.time ?? scene?.time, lighting: shot.lighting ?? scene?.lighting, weather: shot.weather ?? scene?.weather, places, people: peopleAfter(scene?.people, shot) }
+  // The first look given for someone without a picture stays theirs.
+  const looks = { ...(scene?.looks ?? {}) }
+  for (const s of shot.subjects) {
+    const k = s.name.toLowerCase()
+    if (!s.player && s.look && !looks[k] && !(characterById(s.characterId) && characterRefs(characterById(s.characterId)!, 1).length)) looks[k] = s.look
+  }
+  const names = Object.keys(looks)
+  if (names.length > MAX_PEOPLE) for (const k of names.slice(0, names.length - MAX_PEOPLE)) delete looks[k]
+  return { ...scene, locationId: shot.location.id, setting: shot.setting, time: shot.time ?? scene?.time, lighting: shot.lighting ?? scene?.lighting, weather: shot.weather ?? scene?.weather, places, people: peopleAfter(scene?.people, shot), ...(names.length ? { looks } : {}) }
 }
 
 const MAX_PEOPLE = 24
@@ -1097,11 +1353,16 @@ export async function keepShot(advId: ID, actionId: ID, shot: StoryShot): Promis
   })
 }
 
-/** The first still rendered in a place becomes its look for later visits. */
-export async function rememberPlaceStill(advId: ID, placeId: string, assetId: ID): Promise<void> {
+/** The first still rendered in a place — on each side of it, inside and out — becomes its look for later visits. */
+export async function rememberPlaceStill(advId: ID, placeId: string, assetId: ID, setting?: SceneSetting): Promise<void> {
   const cur = ((await invoke('db:get', 'adventures', advId)) as Adventure | null) ?? db.get('adventures', advId)
   if (!cur?.scene) return
-  const places = cur.scene.places.map((p) => (p.id === placeId && !(p.stillAssetId && db.get('assets', p.stillAssetId)) ? { ...p, stillAssetId: assetId } : p))
+  const live = (id: ID | undefined): boolean => !!id && !!db.get('assets', id)
+  const places = cur.scene.places.map((p) => {
+    if (p.id !== placeId) return p
+    const next = live(p.stillAssetId) ? p : { ...p, stillAssetId: assetId }
+    return setting && !live(p.stills?.[setting]) ? { ...next, stills: { ...p.stills, [setting]: assetId } } : next
+  })
   // Only the scene field: the turn's media and the settings may change meanwhile.
   await db.patch('adventures', advId, { scene: { ...cur.scene, places } })
 }

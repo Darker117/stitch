@@ -2,13 +2,16 @@
 // sheets (each a little stack of its views), and the scenes with every shot: its frame (clip, else keyframe), number,
 // place in the cut and length (and why), camera, action, who's in it, lip sync, the video model and path (why in the
 // tooltip), status and the notes. Buttons shoot what's missing and assemble the cut; a shot's menu re-shoots it.
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { AlertTriangle, AudioLines, Box, Clapperboard, Film, ImageIcon, Link2, MapPin, MoreHorizontal, Palette, Play, Scissors, Sparkles, UserRound, Wand2, X } from 'lucide-react'
+import { AlertTriangle, AudioLines, Box, Check, ChevronDown, Clapperboard, Clock, Film, Gauge, ImageIcon, Layers, Link2, MapPin, MoreHorizontal, Palette, Play, Scissors, Sparkles, UserRound, Wand2, Workflow, X } from 'lucide-react'
 import type { Production, RefSheet, Shot } from '@shared/production'
 import { PRODUCTION_KINDS } from '@shared/production'
 import type { ID } from '@shared/types'
+import { presetForVram, VIDEO_QUALITIES, type VideoQuality } from '@shared/video-quality'
+import { useRenderVram } from '@/components/video-quality'
+import { etaWords, finishWords } from '@/lib/render-eta'
 import { errorText } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
@@ -21,9 +24,13 @@ import { useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { cameraShort, clock, layout } from './cinema'
 import { landShots, timelineFor } from './landing'
-import { getProduction, songOf } from './production'
+import { productionEta } from './eta'
+import { getProduction, songOf, updateProduction } from './production'
 import { paintRef, viewsOf } from './refs'
-import { cancelShot, shootShots, type ShootWhat } from './shoot'
+import { cancelShot, shootShots, shotRequest, type ShootWhat } from './shoot'
+import { LorasDialog } from './LorasDialog'
+import { invoke } from '@/lib/api'
+import { openOnCanvas } from '@/features/comfyui/open'
 
 const KIND_ICON: Record<RefSheet['kind'], React.ReactNode> = { character: <UserRound />, location: <MapPin />, prop: <Box />, style: <Palette /> }
 
@@ -31,6 +38,19 @@ function Thumb({ id, className, onOpen }: { id?: ID; className?: string; onOpen:
   const a = useDoc('assets', id)
   if (!a) return <div className={cn('milled grid place-items-center rounded-lg text-fg-3 [&>svg]:size-4', className)}><ImageIcon /></div>
   return <AssetThumb asset={a} className={className} rounded="rounded-lg" onClick={() => onOpen(a.id)} />
+}
+
+/** A shot's keyframe or clip as a ComfyUI workflow on the ComfyUI page (exactly what the Director would send). */
+async function openWorkflow(p: Production, shotId: ID, which: 'keyframe' | 'clip'): Promise<void> {
+  try {
+    const req = await shotRequest(p.id, shotId, which)
+    const { graph, connectorId } = await invoke('gen:graph', req)
+    const no = p.shots.findIndex((s) => s.id === shotId) + 1
+    await openOnCanvas(graph, `${p.title} · #${no} ${which}`, connectorId)
+    toast.success(`Shot ${no}’s ${which} is on the canvas`, 'Change it there, run it, or save it to Stitch as a workflow of your own.')
+  } catch (err) {
+    toast.error('Couldn’t open the workflow', errorText(err))
+  }
 }
 
 async function shoot(p: Production, which: ID[] | 'missing' | 'all', what: ShootWhat): Promise<void> {
@@ -43,9 +63,65 @@ async function shoot(p: Production, which: ID[] | 'missing' | 'all', what: Shoot
   }
 }
 
+const PRESET = { draft: 'Draft', balanced: 'Balanced', best: 'Best' } as const
+
+/** The production's clip quality: Auto (what it comes to on this PC) or a preset. */
+function QualityChip({ p }: { p: Production }): React.JSX.Element {
+  const vram = useRenderVram()
+  const q = p.quality ?? 'auto'
+  const label = q === 'auto' ? `Auto · ${PRESET[presetForVram(vram)]}` : PRESET[q]
+  return (
+    <Menu
+      trigger={
+        <button aria-label={`Clip quality: ${label}`} className="clay-ghost flex h-6 items-center gap-1 rounded-full px-2 text-[10.5px] font-semibold text-fg-2">
+          <Gauge className="size-3 text-accent" />
+          {label}
+          <ChevronDown className="size-3 text-fg-3" />
+        </button>
+      }
+    >
+      {VIDEO_QUALITIES.map((x) => (
+        <MenuItem key={x.value} icon={q === x.value ? <Check /> : <span className="size-3.5" />} onSelect={() => void updateProduction(p.id, (cur) => ({ ...cur, quality: x.value as VideoQuality }))}>
+          <span className="flex flex-col">
+            <span>{x.label}</span>
+            <span className="text-[11px] text-fg-3">{x.value === 'auto' ? `${PRESET[presetForVram(vram)]} on ${vram ? `your ${Math.round(vram)} GB GPU` : 'this PC'}` : x.hint}</span>
+          </span>
+        </MenuItem>
+      ))}
+    </Menu>
+  )
+}
+
+/**
+ * How long what's left takes on this PC, and when it should be done — said before anything renders, and as it goes.
+ * Over a minute of film takes a while on most hardware: it says so, and that it carries on with the window closed.
+ */
+function RenderTime({ p, rendering }: { p: Production; rendering: boolean }): React.JSX.Element | null {
+  const jobs = useGen((s) => s.jobs)
+  const comfy = useGen((s) => s.comfy)
+  const vram = useRenderVram()
+  // The job list and ComfyUIs feed the estimate (measured times, GPUs up).
+  const eta = useMemo(() => productionEta(p, { vramGb: vram }), [p, jobs, comfy, vram]) // eslint-disable-line react-hooks/exhaustive-deps
+  if (!eta.clips && !eta.keyframes && !eta.sheets) return null
+  const parts = [eta.sheets ? `${eta.sheets} sheet${eta.sheets === 1 ? '' : 's'}` : '', eta.keyframes ? `${eta.keyframes} keyframe${eta.keyframes === 1 ? '' : 's'}` : '', eta.clips ? `${eta.clips} clip${eta.clips === 1 ? '' : 's'}` : ''].filter(Boolean)
+  const gpus = `${eta.lanes} GPU${eta.lanes === 1 ? '' : 's'}`
+  return (
+    <div className="mt-2.5 flex items-start gap-1.5 text-[11.5px] leading-snug text-fg-2">
+      <Clock className="mt-px size-3 shrink-0 text-accent" />
+      <span>
+        <span className="font-semibold text-fg">{rendering ? `≈ ${etaWords(eta.seconds).replace(/^about /, '')} left` : `${etaWords(eta.seconds)[0].toUpperCase()}${etaWords(eta.seconds).slice(1)} to render`}</span>
+        {` — ${parts.join(', ')} on ${gpus}, done ${finishWords(eta.seconds)}.`}
+        {eta.runtime > 60 && ' Over a minute of film takes a while on most hardware; it keeps going with this window closed.'}
+        {!eta.measured && <span className="text-fg-3"> Estimated until this PC has rendered a few.</span>}
+      </span>
+    </div>
+  )
+}
+
 export function Board({ production: p }: { production: Production }): React.JSX.Element {
   const navigate = useNavigate()
   const [lightbox, setLightbox] = useState<ID | null>(null)
+  const [loras, setLoras] = useState(false)
   const { starts, total } = layout(p.shots)
   const song = songOf(p)
   const missingKeys = p.shots.filter((s) => !s.keyframeAssetId && s.model?.path !== 'continue').length
@@ -58,7 +134,10 @@ export function Board({ production: p }: { production: Production }): React.JSX.
       <section className="glass hairline rounded-2xl p-3.5">
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
-            <div className="label-caps">{PRODUCTION_KINDS[p.kind].label} · {p.aspect}</div>
+            <div className="flex items-center gap-2">
+              <div className="label-caps">{PRODUCTION_KINDS[p.kind].label} · {p.aspect}</div>
+              <QualityChip p={p} />
+            </div>
             <div className="mt-1 truncate text-[14px] font-semibold text-fg">{p.title}</div>
             {p.logline && <div className="mt-0.5 line-clamp-2 text-[12px] leading-snug text-fg-3">{p.logline}</div>}
           </div>
@@ -77,6 +156,7 @@ export function Board({ production: p }: { production: Production }): React.JSX.
             {clock(total)} <span className="text-fg-3">/ {clock(p.target)}</span>
           </span>
         </div>
+        <RenderTime p={p} rendering={rendering > 0} />
         {!!p.checks?.length && (
           <div className="mt-2.5 flex flex-col gap-1">
             {p.checks.map((c) => (
@@ -106,6 +186,9 @@ export function Board({ production: p }: { production: Production }): React.JSX.
             }}
           >
             Open the cut
+          </Button>
+          <Button size="sm" variant="ghost" icon={<Layers className="size-3.5" />} onClick={() => setLoras(true)}>
+            LoRAs{p.videoLoras?.length ? ` (${p.videoLoras.length})` : ''}
           </Button>
           {rendering > 0 && (
             <span className="ml-auto flex items-center gap-1.5 text-[11.5px] text-fg-2">
@@ -154,6 +237,7 @@ export function Board({ production: p }: { production: Production }): React.JSX.
         </div>
       )}
       <AssetLightbox assetId={lightbox} onClose={() => setLightbox(null)} />
+      <LorasDialog production={p} open={loras} onOpenChange={setLoras} />
     </div>
   )
 }
@@ -245,6 +329,13 @@ function ShotRow({ p, s, start, onOpen }: { p: Production; s: Shot; start: numbe
               <MenuItem icon={<Film />} onSelect={() => void shoot(p, [s.id], 'clips')}>
                 Shoot the clip
               </MenuItem>
+              <MenuItem icon={<Workflow />} onSelect={() => void openWorkflow(p, s.id, 'keyframe')}>
+                Keyframe workflow in ComfyUI
+              </MenuItem>
+              <MenuItem icon={<Workflow />} disabled={!s.model} onSelect={() => void openWorkflow(p, s.id, 'clip')}>
+                Clip workflow in ComfyUI
+              </MenuItem>
+              <MenuSeparator />
               <MenuItem icon={<Sparkles />} onSelect={() => void shoot(p, [s.id], 'both')}>
                 New keyframe and clip
               </MenuItem>
