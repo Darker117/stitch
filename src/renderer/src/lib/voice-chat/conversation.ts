@@ -1,34 +1,39 @@
-// Voice chat — a realtime, full-duplex conversation with the chat's agent. The microphone is always open: the
-// voice server (`voice:chatStart` → realtime.py) says when a turn ends, the agent's reply streams in and is spoken
-// clause by clause as it arrives, and talking over it stops it mid-word (the reply is kept up to where it was heard).
-// The agent can use every app tool while talking: it says what it's doing, the tools run, and it carries on
-// speaking. A chat whose agent runs on a harness (DeepSeek Harness / Hermes) talks through `agents:send` — main owns
-// that chat's writes then, and the reply streams back on `agents:live`; otherwise Stitch's own loop runs here
-// (`features/create/agent.ts runAgent` with `voice`). Everything lands in the chat as ordinary messages
+// Voice chat — duplex: the model speaks and listens at the same time (micro-turns, `@shared/duplex`). There are no
+// turns. Every 0.6 s the voice server (`voice:chatStart` → realtime.py duplex mode) sends what the microphone heard in
+// that moment, the chat's own text model reads it as one more message and writes the next few words to say, or
+// <listen> — so it carries on through "mm-hm", stops when the user cuts in (it chose to listen: the rest of the reply
+// is dropped, what was heard stays), waits through mid-thought pauses and can cut in itself. Its words are phrased
+// for the voice as they come (`phraseCut`) and spoken by the voice server.
+//
+// Agent mode, always: when the user asks for something in the app the model writes <do>, and the chat's agent works
+// on it in the background — Stitch's own loop (`runAgent` with `duplex`) or a harness (`agents:send`) — while the call
+// goes on. What the agent does and says comes back to the voice as [app] lines it tells the user about at a good
+// moment. The user steers it by talking: their new words reach a running loop at its next step (a harness turn is
+// cancelled and sent again with them — same session). Everything is in the chat as ordinary messages
 // (`ChatMessage.voice`).
 //
 //   useVoiceChat.getState().start(chatId)   // connect + listen
 //   useVoiceChat.getState().stop()
 //
 // Levels for the orb come from `voiceLevels()` (read per frame; not store state).
-//
-// Work that finishes while the call goes on — subagents the agent started (`lib/agent/subagents.ts`), a harness
-// agent's background rounds — is told at the next pause (`voiceAnnounce`): never over the user, never mid-reply.
 import { nanoid } from 'nanoid'
 import { create } from 'zustand'
 import type { AgentLiveEvent, HarnessId } from '@shared/agents'
 import type { Chat, ChatMessage, CharacterVoice, ID, VoiceChatPick } from '@shared/types'
+import type { LlmRequest } from '@shared/ipc'
 import type { VoiceChatEvent, VoiceChatSession } from '@shared/voice-chat'
-import { toolTextStart } from '@shared/tool-text'
-import { errorText, invoke, on } from '@/lib/api'
+import { cutsIn, DO, DuplexHistory, duplexSystem, isBackchannel, LISTEN, looksLikeRequest, phraseCut, readReply, shouldResample, tagProbability, tagTokens, TICK, tickMessage, type DuplexReply } from '@shared/duplex'
+import { errorText, invoke, on, streamLlm, type StreamHandle } from '@/lib/api'
 import { defaultLlm, type LlmChoice } from '@/lib/llm'
 import { isOffline } from '@/lib/offline'
 import { useAppLocation } from '@/lib/agent/app-nav'
+import { requestTokens } from '@/lib/agent/context'
 import { db } from '@/stores/db'
-import { runAgent } from '@/features/create/agent'
+import { useSettings } from '@/stores/settings'
+import { agentPromptTokens, canSee, runAgent } from '@/features/create/agent'
 import { audioInput, audioOutput, onAudioInput, onAudioOutput } from '@/lib/audio-devices'
 import { openMic, openPlayer, type MicHandle, type PlayerHandle } from './audio'
-import { Clauses, speakable } from './clauses'
+import { speakable } from './clauses'
 
 export type VoicePhase = 'off' | 'connecting' | 'listening' | 'hearing' | 'thinking' | 'speaking' | 'error'
 
@@ -38,19 +43,23 @@ interface State {
   muted: boolean
   /** What the user is saying right now (live caption). */
   heard: string
-  /** What the assistant has said so far in this reply. */
+  /** What the assistant has said so far in what it's saying now. */
   said: string
   voice?: VoiceChatSession['voice']
-  /** Fatal (phase 'error') or about the last reply (the conversation goes on). */
+  /** Fatal (phase 'error') or about the last moment (the conversation goes on). */
   error?: string
-  /** Latency of the last reply: end of the user's turn → first sound (ms). */
+  /** The user's last words → the first sound of the answer (ms). */
   latency?: number
+  /** The agent is working on something the user asked for (what, in a few words). */
+  working?: string
+  /** How long the model takes to answer a moment (ms, the median of the last few): above ~1.5 s duplex feels slow. */
+  tickMs?: number
   start: (chatId: ID, opts?: { voice?: CharacterVoice; llm?: LlmChoice }) => Promise<void>
   stop: () => void
   setMuted: (m: boolean) => void
   /**
    * Speak with another voice (null = the default voice): remembered for voice chat, and a call in progress switches
-   * from its next clause on (the voice server loads it right away).
+   * from its next phrase on (the voice server loads it right away).
    */
   setVoice: (pick: VoiceChatPick | null) => Promise<void>
 }
@@ -72,68 +81,25 @@ export function voiceLevels(): { input: number; output: number } {
   return levels
 }
 
-// ─── the conversation ────────────────────────────────────────────────────────
-
-interface Reply {
-  id: string
-  /** The agent run behind this reply (one or more steps: text, tools, more text). */
-  run: { abort: () => void } | null
-  /** Harness turns: the `agents:send` turn id (its live events), the message being spoken and its text so far. */
-  turn?: string
-  msg?: ID
-  msgText: string
-  /** The step being spoken and its clause splitter. */
-  step: number
-  clauses: Clauses
-  /** Next clause number. */
-  seq: number
-  /** Clause texts by seq. */
-  texts: Map<number, string>
-  /** Which step's message each clause belongs to. */
-  owner: Map<number, ID>
-  /** Where each clause's audio sits in the player (absolute sample positions at the player's rate). */
-  queued: Map<number, { start: number; end: number }>
-  /** Clauses whose audio has all arrived (or that had none). */
-  audioDone: Set<number>
-  llmDone: boolean
-  firstSound?: number
-  canceled: boolean
-  /** Ready-made lines said at a pause (no agent run behind them: cutting them stops nothing else). */
-  lines?: boolean
-  /** When the reply began (its step messages are newer). */
-  started: number
-}
+// ─── the call ────────────────────────────────────────────────────────────────
 
 let ws: WebSocket | null = null
-let reply: Reply | null = null
-/** The chat's agent runs on a harness: turns go through main (`agents:send`). */
+/** The chat's agent runs on a harness: requests go through main (`agents:send`). */
 let harness: HarnessId | null = null
 let offLive: (() => void) | null = null
-let lastTurnAt = 0
-let lastUserMsg: ID | undefined
+let offDevices: (() => void) | null = null
 let llmChoice: LlmChoice | undefined
-let pending: { seq: number; rate: number } | null = null
-/** Samples pushed to the player since it opened (its own `written` count). */
-let pushed = 0
-/** The user is mid-turn (from the server's voice activity) — live captions only count then. */
-let userTalking = false
 /** The server is listening (its models are loaded): microphone audio goes out only from then on. */
 let listening = false
-/** When the user last made a sound (voice activity / captions): announcements wait for a real pause after it. */
-let lastVoiceAt = 0
-/** Notes waiting for the next pause (Stitch's loop answers them) and lines to say as they are (harness background work). */
-const notes: string[] = []
-const lines: string[] = []
-let noteTimer: ReturnType<typeof setInterval> | null = null
-/** Background harness rounds on this chat: their text so far, per turn (said at the next pause when they end). */
-const bgText = new Map<string, string>()
-const PAUSE_MS = 1500
-/** Unsubscribes from microphone / speaker changes made during the call. */
-let offDevices: (() => void) | null = null
+/** The microphone hears voice right now (the server's voice activity — only for the orb and ducking). */
+let userTalking = false
+/** Bumped by every start and stop: work of an ended call stops where it is. */
+let callGen = 0
+let pumpTimer: ReturnType<typeof setInterval> | null = null
 /**
  * This conversation's copy of the chat. Every write goes out from it: the store's copy can briefly hold an older
  * version (main's echo of an earlier write lands after a newer optimistic one), and reading that back would drop
- * turns.
+ * words.
  */
 let doc: Chat | null = null
 
@@ -145,389 +111,684 @@ function send(msg: Record<string, unknown>): void {
 }
 
 /**
- * The call's chat: the conversation is the call's own copy (messages and usage — its replies write faster than the
- * store echoes them back), every other field is the chat as it is now, so a model, "Ask before generating" or approval
- * mode changed in the chat's header mid-call counts and the call's next write never puts the old one back.
+ * The call's chat: the conversation is the call's own copy (messages and usage — it writes faster than the store
+ * echoes back), every other field is the chat as it is now, so a model, "Ask before generating" or approval mode
+ * changed mid-call counts and the call's next write never puts the old one back.
  */
 function callDoc(): Chat | null {
   if (!doc) return null
   const now = db.get('chats', doc.id)
-  return now ? { ...now, messages: doc.messages, ...(doc.usage ? { usage: doc.usage } : {}) } : doc
+  if (!now) return doc
+  // Messages something else added during the call (another device, a note) aren't lost under the call's copy.
+  const mine = new Set(doc.messages.map((m) => m.id))
+  const added = now.messages.filter((m) => !mine.has(m.id) && m.createdAt >= callStarted && !dropped.has(m.id))
+  const messages = added.length ? [...doc.messages, ...added].sort((a, b) => a.createdAt - b.createdAt) : doc.messages
+  return { ...now, messages, ...(doc.usage ? { usage: doc.usage } : {}) }
 }
 
-function saveChat(fn: (c: Chat) => Chat): void {
+/** When the call started (messages added elsewhere since are kept), and transcript lines the call removed itself. */
+let callStarted = 0
+const dropped = new Set<ID>()
+
+let putTimer: ReturnType<typeof setTimeout> | null = null
+function flushPut(): void {
+  if (putTimer) clearTimeout(putTimer)
+  putTimer = null
+  if (doc) void db.put('chats', doc)
+}
+
+/** Change the call's chat now; the store hears of it at most every 0.5 s (words arrive every tick) unless `now`. */
+function saveChat(fn: (c: Chat) => Chat, now = false): void {
   const base = callDoc()
   if (!base) return
   doc = { ...fn(base), updatedAt: Date.now() }
-  void db.put('chats', doc)
+  if (now) flushPut()
+  else if (!putTimer) putTimer = setTimeout(flushPut, 500)
+}
+
+/**
+ * Harness chats: main owns the chat's writes while a harness turn runs, so the call's own lines wait until it's done
+ * (and the user's words that become a request go to main as its message instead).
+ */
+const held: ((c: Chat) => Chat)[] = []
+let harnessTurn: string | null = null
+
+function writeTranscript(fn: (c: Chat) => Chat, now = false): void {
+  if (!harness) return saveChat(fn, now)
+  if (harnessTurn) {
+    held.push(fn)
+    return
+  }
+  const id = get().chatId
+  if (id) void db.update('chats', id, fn).catch(() => {})
+}
+
+function releaseHeld(): void {
+  const id = get().chatId
+  const fns = held.splice(0)
+  if (id && fns.length) void db.update('chats', id, (c) => fns.reduce((acc, f) => f(acc), c)).catch(() => {})
 }
 
 /** Write to the chat a call is on through the call's own copy (else the next write of the call would drop it). */
 export function voicePatch(chatId: ID, fn: (c: Chat) => Chat): boolean {
   if (!doc || get().chatId !== chatId || get().phase === 'off') return false
   if (harness) return false // main owns a harness chat's writes during its turns
-  saveChat(fn)
+  saveChat(fn, true)
   return true
 }
 
 /**
- * Something finished while the call goes on (subagents' results, a workflow run): Stitch's loop tells the user about it at the next
- * pause. Returns false when no call is on that chat (the caller writes it into the chat instead).
+ * Something finished while the call goes on (subagents' results, a workflow run): the note goes into the chat for the
+ * agent, and the voice tells the user about it at a good moment. Returns false when no call is on that chat (the caller
+ * writes it into the chat instead).
  */
 export function voiceAnnounce(chatId: ID, note: string): boolean {
   const ph = get().phase
   if (!doc || get().chatId !== chatId || ph === 'off' || ph === 'error' || ph === 'connecting') return false
   if (harness) {
-    // A harness chat: the note goes into the chat once its turn is done; the call just says it's there.
-    lines.push('By the way, the work running in the background finished — the results are in the chat.')
-    armNotes()
+    appLines.push('The work running in the background finished — the results are in the chat.')
     return false
   }
-  notes.push(note)
-  armNotes()
+  saveChat((c) => ({ ...c, messages: [...c.messages, { id: nanoid(10), role: 'user', content: note, createdAt: Date.now(), note: true, voice: {} }] }), true)
+  appLines.push(`Finished in the background: ${short(note, 360)}`)
   return true
 }
 
-function armNotes(): void {
-  if (!noteTimer) noteTimer = setInterval(tellNotes, 400)
+const short = (s: string, n: number): string => {
+  const t = speakable(s).replace(/\s+/g, ' ').trim()
+  return t.length > n ? `${t.slice(0, n - 1)}…` : t
 }
 
-/** At a real pause (nothing playing or being written, the user quiet for a moment), say what's waiting. */
-function tellNotes(): void {
-  if ((!notes.length && !lines.length) || get().phase === 'off') {
-    if (noteTimer) clearInterval(noteTimer)
-    noteTimer = null
-    if (get().phase === 'off') notes.length = lines.length = 0
-    return
-  }
-  if (reply || userTalking || get().phase !== 'listening' || performance.now() - lastVoiceAt < PAUSE_MS) return
-  if (notes.length && !harness) {
-    const text = notes.splice(0).join('\n\n')
-    saveChat((c) => ({ ...c, messages: [...c.messages, { id: nanoid(10), role: 'user', content: text, createdAt: Date.now(), note: true, voice: {} }] }))
-    debug('telling a note at the pause')
-    void respond()
-    return
-  }
-  if (lines.length) speakLines(lines.splice(0))
-}
+// ─── the micro-turn brain ────────────────────────────────────────────────────
 
-/** Say ready-made lines (no model): a reply that is only these clauses. */
-function speakLines(texts: string[]): void {
-  const r = newReply()
-  r.lines = true
-  reply = r
-  set({ phase: 'speaking', said: '', error: undefined })
-  for (const t of texts) for (const clause of r.clauses.flush(t)) sayClause(r, clause, '')
-  replyDone(r)
-}
-
-const played = (): number => player?.played().samples ?? 0
-
-/** A clause has been heard once all its audio arrived and the player went past its last sample. */
-function clauseHeard(r: Reply, seq: number): boolean {
-  if (!r.audioDone.has(seq)) return false
-  const q = r.queued.get(seq)
-  return !q || played() >= q.end
-}
-
-function finished(r: Reply): boolean {
-  return r.llmDone && [...r.texts.keys()].every((seq) => clauseHeard(r, seq))
-}
-
+let hist = new DuplexHistory()
+/** This call's system prompt — fixed for the call so the model's prompt cache holds (the fold adds to it). */
+let system = ''
+let busy: StreamHandle | null = null
+/** Ticks that came in while the model was still answering one: they go together in the next. */
+let waiting = { heard: '', ticks: 0 }
+/** [app] lines for the next tick (what the agent did, notes). */
+const appLines: string[] = []
+/** Ticks in a row with nothing going on (the model is asked again only for a few of them). */
+let idle = 0
+/** When the user last said words, and whether the model has spoken since. */
+let lastWordsAt = 0
+let spokeSince = true
+let failures = 0
+let retryTimer: ReturnType<typeof setTimeout> | null = null
 /**
- * What was actually heard, per step message (whole clauses heard + the heard part of the one playing), and whether
- * everything that step said was heard.
+ * Their words since the last hand-off. A slow moment can come back after more words arrived: a <do> takes only what
+ * the model had read when it wrote it (`seen`), the rest waits for the next.
  */
-function heardParts(r: Reply): Map<ID, { text: string; whole: boolean }> {
-  const now = played()
-  const out = new Map<ID, { text: string; whole: boolean }>()
-  let stopped = false
-  for (const [seq, text] of [...r.texts.entries()].sort((a, b) => a[0] - b[0])) {
-    const owner = r.owner.get(seq) ?? ''
-    const cur = out.get(owner) ?? { text: '', whole: true }
-    out.set(owner, cur)
-    if (stopped) {
-      cur.whole = false
-      continue
-    }
-    const q = r.queued.get(seq)
-    if (clauseHeard(r, seq)) cur.text = `${cur.text} ${text}`.trim()
-    else {
-      if (q && now > q.start) {
-        const frac = Math.min(1, (now - q.start) / Math.max(1, q.end - q.start))
-        const words = text.split(/\s+/)
-        cur.text = `${cur.text} ${words.slice(0, Math.max(1, Math.round(words.length * frac))).join(' ')}`.trim()
-      }
-      cur.whole = false
-      stopped = true
-    }
+let reqWords = ''
+const tickTimes: number[] = []
+/** The voice server sends ticks (an older one only sends turns: the call ticks itself then). */
+let serverTicks = false
+let lastTickAt = 0
+/**
+ * The context the call's model is loaded with: room for the agent's turns too, asked for on the first moment only — so
+ * the agent starting mid-call never makes a local server reload the model (seconds of silence), and later moments
+ * just use what's loaded.
+ */
+let loadContext: { contextLength: number; contextAuto?: boolean } | null = null
+let loaded = false
+
+/** The chat's model now (picked mid-call counts), else the one the call started with. */
+function callLlm(): LlmChoice | undefined {
+  return callDoc()?.llm ?? llmChoice ?? defaultLlm()
+}
+
+/** Servers that report the first token's probabilities (the speak-or-listen rule). */
+const PROBS = new Set(['llamacpp', 'lmstudio', 'openai', 'openai-compatible', 'openrouter'])
+
+function onTick(ev: { text: string; voice?: boolean; final?: boolean }): void {
+  lastTickAt = performance.now()
+  const heard = ev.text.trim()
+  if (heard) {
+    lastWordsAt = performance.now()
+    spokeSince = false
+    userWords(heard)
+    reqWords = `${reqWords} ${heard}`.trim().slice(-600)
   }
-  return out
+  waiting = { heard: [waiting.heard, heard].filter(Boolean).join(' '), ticks: waiting.ticks + 1 }
+  if (!busy && !retryTimer) void nextTick()
 }
 
-/** Text of the reply that was actually heard (for the caption). */
-function heardText(r: Reply): string {
-  return [...heardParts(r).values()]
-    .map((p) => p.text)
-    .filter(Boolean)
-    .join(' ')
-}
-
-/** Playback moved on: update the caption and close the reply once it has all been heard. */
-function progress(): void {
-  const r = reply
-  if (!r || r.canceled) return
-  const said = heardText(r)
-  if (said !== get().said) set({ said })
-  if (finished(r)) {
-    debug('reply heard in full', r.id)
-    reply = null
-    send({ type: 'playback', playing: false })
-    set({ phase: userTalking ? 'hearing' : 'listening' })
-  }
-}
-
-/** Stop the reply now: cut the sound, stop the agent, keep what was heard (and every tool call it made). */
-function cutReply(keepText: boolean): void {
-  const r = reply
-  if (!r || r.canceled) return
-  r.canceled = true
-  r.run?.abort()
-  send({ type: 'cancel', id: r.id })
-  const parts = heardParts(r)
-  debug('cut reply', r.id, keepText ? `kept “${heardText(r)}”` : 'dropped')
-  player?.stop()
-  send({ type: 'playback', playing: false })
-  reply = null
-  if (r.lines) {
-    set({ said: '' })
-    return
-  }
-  if (harness) {
-    // Main owns the chat during harness turns: it stops the turn and cuts the spoken messages to what was heard.
-    const messages = [...parts].filter(([, p]) => !p.whole || !keepText).map(([id, p]) => ({ id, text: keepText ? p.text : '' }))
-    const chatId = get().chatId
-    if (chatId) void invoke('agents:cancel', chatId, { messages }).catch(() => {})
-    set({ said: '' })
-    return
-  }
-  saveChat((c) => ({
-    ...c,
-    messages: c.messages
-      .map((m) => {
-        const p = parts.get(m.id)
-        if (!p || (p.whole && keepText)) return m
-        const text = keepText ? p.text : ''
-        return { ...m, content: text ? `${text} —` : '', voice: { interrupted: true } }
-      })
-      // Steps with nothing heard and no tool calls go (including the one still being written).
-      .filter((m) => !(m.role === 'assistant' && m.voice && !m.content && !m.toolCalls?.length && (parts.has(m.id) || m.createdAt >= r.started)))
-  }))
-  set({ said: '' })
-}
-
-function onTurn(text: string, continues: boolean): void {
-  const clean = text.trim()
-  userTalking = false
-  if (!clean) return
-  lastTurnAt = performance.now()
-  if (harness) {
-    // They picked up right after the previous turn: main replaces that message with the whole turn.
-    const merge = continues ? lastUserMsg : undefined
-    if (reply) cutReply(!merge)
-    const id = merge ?? nanoid(10)
-    lastUserMsg = id
-    debug('turn', merge ? '(continues)' : '', clean)
-    set({ heard: '' })
-    void respondHarness({ text: clean, messageId: id, replaces: merge })
-    return
-  }
-  // They picked up right after the previous turn (it ended too early): that turn and this are one.
-  if (continues && lastUserMsg && doc?.messages.some((m) => m.id === lastUserMsg)) {
-    cutReply(false)
-    const id = lastUserMsg
-    saveChat((c) => ({
-      ...c,
-      // The reply to the first part goes (its tool calls stay: whatever they started is running).
-      messages: c.messages
-        .filter((m, i, all) => !(m.role === 'assistant' && m.voice && !m.toolCalls?.length && all[i - 1]?.id === id))
-        .map((m) => (m.id === id ? { ...m, content: clean } : m)),
-      // The chat was named after the first part ("Hey."): name it after the whole turn.
-      title: c.messages[0]?.id === id ? clean.slice(0, 60) : c.title
-    }))
-  } else {
-    if (reply) cutReply(true)
-    const msg: ChatMessage = { id: nanoid(10), role: 'user', content: clean, createdAt: Date.now(), voice: {} }
-    lastUserMsg = msg.id
-    saveChat((c) => ({ ...c, messages: [...c.messages, msg], title: c.messages.length ? c.title : clean.slice(0, 60) }))
-  }
-  debug('turn', continues ? '(continues)' : '', clean)
-  set({ heard: '' })
-  void respond()
-}
-
-function newReply(): Reply {
-  return { id: nanoid(8), run: null, msgText: '', step: -1, clauses: new Clauses(), seq: 0, texts: new Map(), owner: new Map(), queued: new Map(), audioDone: new Set(), llmDone: false, canceled: false, started: Date.now() }
-}
-
-/** Send one clause of the reply to the voice. */
-function sayClause(r: Reply, clause: string, owner: ID): void {
-  if (r.canceled) return
-  const t = speakable(clause)
-  if (!t) return
-  const seq = r.seq++
-  r.texts.set(seq, t)
-  r.owner.set(seq, owner)
-  send({ type: 'say', id: r.id, seq, text: t })
-  debug('say', r.id, seq, t)
-}
-
-/** The reply is complete: close its playback once heard (or right away when it said nothing). */
-function replyDone(r: Reply): void {
-  r.llmDone = true
-  if (!r.texts.size) {
-    if (reply === r) reply = null
-    set({ phase: userTalking ? 'hearing' : 'listening' })
-  } else progress()
-}
-
-// ─── harness turns ───────────────────────────────────────────────────────────
-
-/** Speak what's left of the message being spoken (its last sentence may have no full stop yet). */
-function finishMessage(r: Reply): void {
-  if (!r.msg) return
-  for (const clause of r.clauses.flush(spokenPart(r.msgText))) sayClause(r, clause, r.msg)
-}
-
-async function respondHarness(req: { text: string; messageId: ID; replaces?: ID }): Promise<void> {
-  const chatId = get().chatId
-  if (!chatId) return
-  const r = newReply()
-  reply = r
-  set({ phase: userTalking ? 'hearing' : 'thinking', said: '', error: undefined })
-  const loc = useAppLocation.getState()
-  // The page in words ("Settings → GPUs", "Playing the story: “The Harbor”"), so "this" / "here" resolve.
-  const page = await import('@/lib/agent/tools/app-util')
-    .then((m) => m.describePage(loc.path, loc.search))
-    .then((p) => `${p.page} (${loc.path || '/'})`)
-    .catch(() => loc.path || '/')
-  try {
-    const { turn } = await invoke('agents:send', { chatId, messageId: req.messageId, text: req.text, replaces: req.replaces, voice: true, context: `The user is talking with you by voice while looking at ${page} in Stitch.` })
-    r.turn = turn
-  } catch (err) {
-    if (reply !== r) return
-    reply = null
-    set({ phase: userTalking ? 'hearing' : 'listening', error: errorText(err) })
-  }
-}
-
-function onLive(ev: AgentLiveEvent): void {
-  // The harness agent working on its own (goal rounds, helper agents, jobs) — tell the user when it settles.
-  if (ev.chatId === get().chatId && ev.turn.startsWith('bg-')) {
-    if (ev.type === 'text') bgText.set(ev.turn, ev.text)
-    if (ev.type === 'done' || ev.type === 'error') {
-      const text = spokenPart(bgText.get(ev.turn) ?? '')
-      bgText.delete(ev.turn)
-      const short = speakable(text).split(/(?<=[.!?])\s+/).slice(0, 2).join(' ').slice(0, 280)
-      if (short) {
-        lines.push(short)
-        armNotes()
-      }
-    }
-    return
-  }
-  const r = reply
-  if (!r || r.canceled || !r.turn || ev.turn !== r.turn || ev.chatId !== get().chatId) return
-  switch (ev.type) {
-    case 'text':
-      if (r.msg !== ev.messageId) {
-        finishMessage(r)
-        r.msg = ev.messageId
-        r.msgText = ''
-        r.clauses = new Clauses()
-      }
-      r.msgText = ev.text
-      for (const clause of r.clauses.feed(spokenPart(ev.text))) sayClause(r, clause, ev.messageId)
-      break
-    case 'permission':
-      set({ error: 'The agent is asking for your OK — answer it in the chat.' })
-      break
-    case 'error':
-      finishMessage(r)
-      set({ error: ev.message })
-      replyDone(r)
-      break
-    case 'done':
-      finishMessage(r)
-      replyDone(r)
-      break
-  }
-}
-
-/** The part of a reply before any tool call the model wrote as text (those are never spoken). */
-function spokenPart(text: string): string {
-  const cut = toolTextStart(text)
-  return cut >= 0 ? text.slice(0, cut) : text
-}
-
-async function respond(): Promise<void> {
-  const c = callDoc()
-  if (!c) return
-  // The chat's model now (picked mid-call counts), else the one the call started with.
-  const llm = c.llm ?? llmChoice ?? defaultLlm()
+async function nextTick(): Promise<void> {
+  if (!waiting.ticks) return
+  const gen = callGen
+  const heard = waiting.heard
+  waiting = { heard: '', ticks: 0 }
+  const app = appLines.splice(0)
+  // Nothing going on (no words, nothing to tell, nothing being said): the model has had its say after a few such
+  // moments — it isn't asked again until something happens (its history doesn't fill with silence).
+  const quiet = !heard && !app.length && !userTalking && (!utter || utter.written)
+  if (quiet) {
+    idle++
+    // It spoke and they haven't answered: nothing to add until they do (a plain model fills silences otherwise).
+    // They spoke last: a few moments to answer. At the start of the call: a moment to say hello.
+    const limit = spokeSince ? 0 : lastWordsAt ? 6 : 2
+    if (idle > limit) return
+  } else idle = 0
+  const llm = callLlm()
   if (!llm) {
     set({ phase: 'error', error: 'No text model is set up — add one in Connectors.' })
     return
   }
-  const r = newReply()
-  reply = r
-  set({ phase: userTalking ? 'hearing' : 'thinking', said: '', error: undefined })
-  const say = (clause: string, owner: ID): void => sayClause(r, clause, owner)
-  // Each step of the run has its own text: a new step starts a new splitter.
-  const stepOf = (index: number): void => {
-    if (index === r.step) return
-    r.step = index
-    r.clauses = new Clauses()
+  const user = tickMessage(heard, app)
+  const seen = reqWords.length
+  const sys = system + hist.earlierText()
+  const messages = hist.messages(user)
+  const conn = db.get('connectors', llm.connectorId)
+  const kind = conn && 'kind' in conn ? String(conn.kind) : ''
+  const req: LlmRequest = {
+    connectorId: llm.connectorId,
+    model: llm.model,
+    system: sys,
+    messages,
+    temperature: 0,
+    effort: 'off',
+    maxTokens: 32,
+    ...(!loaded && loadContext ? loadContext : {}),
+    ...(PROBS.has(kind) ? { firstProbs: 8 } : {})
   }
   const started = performance.now()
-  let tokens = false
-  const run = runAgent(
-    c.id,
-    { onUpdate: () => {}, approve: async () => true },
-    {
-      voice: true,
-      llm,
-      doc: { get: () => callDoc() ?? undefined, save: saveChat },
-      onText: (full, step) => {
-        if (r.canceled) return
-        stepOf(step.index)
-        if (!tokens && full.trim()) {
-          tokens = true
-          debug('first tokens after', Math.round(performance.now() - started), 'ms')
-        }
-        for (const clause of r.clauses.feed(spokenPart(full))) say(clause, step.messageId)
-      },
-      onStepDone: (text, step) => {
-        if (r.canceled) return
-        stepOf(step.index)
-        for (const clause of r.clauses.flush(spokenPart(text))) say(clause, step.messageId)
-        if (step.tools) debug('step', step.index, 'uses', step.tools, 'tool(s)')
+  let reply: DuplexReply
+  try {
+    busy = streamLlm(req)
+    const res = await busy.done
+    loaded = true
+    reply = readReply(res.text)
+    // Plain greedy decoding stops mid-sentence: a <listen> it wasn't sure of is taken off the table.
+    const p = tagProbability(res.firstTokens, res.text)
+    if (shouldResample(reply, p)) {
+      const ban = tagTokens(res.firstTokens)
+      if (ban.length) {
+        busy = streamLlm({ ...req, firstProbs: undefined, banTokens: ban })
+        const again = readReply((await busy.done).text)
+        if (again.kind === 'say' && (again.text || again.act)) reply = again
       }
     }
-  )
-  r.run = run
-  try {
-    await run.done
-    if (r.canceled) return
-    replyDone(r)
+    failures = 0
+    debug('tick', Math.round(performance.now() - started), 'ms', JSON.stringify(user), '→', reply.kind === 'listen' ? LISTEN : `${reply.act ? `${DO} ` : ''}${reply.text}`, p === undefined ? '' : `P(<) ${p.toFixed(2)}`)
   } catch (err) {
-    if (r.canceled) return
-    debug('reply failed', errorText(err))
-    reply = null
-    saveChat((cc) => ({ ...cc, messages: cc.messages.filter((m) => !(m.role === 'assistant' && m.voice && m.createdAt >= r.started && (!m.content || m.content.startsWith('⚠')) && !m.toolCalls?.length)) }))
-    set({ phase: userTalking ? 'hearing' : 'listening', error: errorText(err) })
+    busy = null
+    if (gen !== callGen) return
+    // Try the same moment again shortly (its words and lines stay for the model).
+    waiting = { heard: [heard, waiting.heard].filter(Boolean).join(' '), ticks: waiting.ticks + 1 }
+    appLines.unshift(...app)
+    failures++
+    if (failures === 1 || failures % 10 === 0) set({ error: errorText(err) })
+    retryTimer = setTimeout(() => {
+      retryTimer = null
+      void nextTick()
+    }, Math.min(4000, 400 * failures))
+    return
+  }
+  busy = null
+  if (gen !== callGen) return
+  tickTimes.push(performance.now() - started)
+  if (tickTimes.length > 9) tickTimes.shift()
+  const sorted = [...tickTimes].sort((a, b) => a - b)
+  set({ tickMs: Math.round(sorted[Math.floor(sorted.length / 2)]) })
+  hist.push(user, reply.kind === 'listen' ? LISTEN : [reply.act ? DO : '', reply.text].filter(Boolean).join(' '))
+  act(reply, heard, seen)
+  if (waiting.ticks) void nextTick()
+}
+
+function act(reply: DuplexReply, heard: string, seen: number): void {
+  const cut = cutsIn(heard) && !!utter && !utter.canceled && !finished(utter)
+  if (reply.kind === 'listen') {
+    // It chose to listen while they cut in: what it was saying stops here (what was heard stays).
+    if (cut) {
+      cutReply(true)
+      set({ phase: 'hearing' })
+    } else if (utter && !utter.written) endUtter(utter)
+    return
+  }
+  // They cut in and it answers them: the rest of what it was saying (not heard yet) goes — its new words are the
+  // answer to what they just said.
+  if (cut) cutReply(true)
+  if (reply.act) handOff(seen)
+  if (reply.text) speak(reply.text)
+  spokeSince = true
+}
+
+// ─── speaking ────────────────────────────────────────────────────────────────
+
+interface Utter {
+  /** The voice server's reply id (say / cancel / audio). */
+  id: string
+  /** Its message in the chat (the latest — `segs` has one per message when they spoke in between). */
+  msgId: ID
+  /** Where each of its messages starts in `text`: it carries on after they said something → a new message after theirs. */
+  segs: { msgId: ID; start: number }[]
+  /** Every word the model wrote in it so far. */
+  text: string
+  /** It began answering their words (performance.now() of the last words before it): the latency counts from there. */
+  answers?: number
+  /** How much of `text` went to the voice. */
+  sent: number
+  seq: number
+  texts: Map<number, string>
+  /** Where each phrase's audio sits in the player (absolute sample positions at the player's rate). */
+  queued: Map<number, { start: number; end: number }>
+  audioDone: Set<number>
+  /** The model is done with it (it listened). */
+  written: boolean
+  canceled: boolean
+  firstSound?: number
+}
+
+let utter: Utter | null = null
+let pendingAudio: { seq: number; rate: number } | null = null
+/** Samples pushed to the player since it opened (its own `written` count). */
+let pushed = 0
+/** The call's transcript messages (the agent's own messages are the rest). */
+const transcript = new Set<ID>()
+
+const played = (): number => player?.played().samples ?? 0
+const queuedSec = (): number => (player ? Math.max(0, pushed - played()) / player.played().rate : 0)
+
+function clauseHeard(u: Utter, seq: number): boolean {
+  if (!u.audioDone.has(seq)) return false
+  const q = u.queued.get(seq)
+  return !q || played() >= q.end
+}
+
+function finished(u: Utter): boolean {
+  return u.written && u.sent >= u.text.length && [...u.texts.keys()].every((seq) => clauseHeard(u, seq))
+}
+
+/** What of it was actually heard (whole phrases + the heard part of the one playing). */
+function heardText(u: Utter): string {
+  const now = played()
+  let out = ''
+  for (const [seq, text] of [...u.texts.entries()].sort((a, b) => a[0] - b[0])) {
+    if (clauseHeard(u, seq)) {
+      out = `${out} ${text}`.trim()
+      continue
+    }
+    const q = u.queued.get(seq)
+    if (q && now > q.start) {
+      const frac = Math.min(1, (now - q.start) / Math.max(1, q.end - q.start))
+      const w = text.split(/\s+/)
+      out = `${out} ${w.slice(0, Math.max(1, Math.round(w.length * frac))).join(' ')}`.trim()
+    }
+    break
+  }
+  return out
+}
+
+function startUtter(): Utter {
+  closeUserMessage()
+  const msgId = nanoid(10)
+  const u: Utter = { id: nanoid(8), msgId, segs: [{ msgId, start: 0 }], text: '', sent: 0, seq: 0, texts: new Map(), queued: new Map(), audioDone: new Set(), written: false, canceled: false }
+  utter = u
+  addSegMessage(msgId)
+  return u
+}
+
+function addSegMessage(msgId: ID): void {
+  transcript.add(msgId)
+  writeTranscript((c) => ({ ...c, messages: [...c.messages, { id: msgId, role: 'assistant', content: '', createdAt: Date.now(), voice: {} }] }))
+}
+
+/** Write what it said into its messages (`content` = the whole text, or what was heard of it). */
+function setUtterText(u: Utter, content: string, interrupted = false): void {
+  const parts = u.segs.map((s, i) => ({ id: s.msgId, text: content.slice(s.start, u.segs[i + 1]?.start ?? content.length).trim() }))
+  for (const p of parts) if (!p.text) dropped.add(p.id)
+  const last = parts[parts.length - 1]?.id
+  writeTranscript((c) => ({
+    ...c,
+    messages: c.messages
+      .map((m) => {
+        const p = parts.find((x) => x.id === m.id)
+        return p && p.text ? { ...m, content: interrupted && m.id === last ? `${p.text} —` : p.text, voice: interrupted && m.id === last ? { interrupted: true } : {} } : m
+      })
+      .filter((m) => !parts.some((p) => p.id === m.id && !p.text))
+  }))
+}
+
+function speak(text: string): void {
+  let u = utter
+  if (!u || u.canceled || finished(u)) {
+    u = startUtter()
+    if (!spokeSince && lastWordsAt) u.answers = lastWordsAt
+  } else {
+    // It carries on while it's still being heard: the same reply (after a pause of its own)…
+    if (u.written) u.written = false
+    // …but when they said something in between, what it says now is a new message after theirs.
+    if (userMsg) {
+      closeUserMessage()
+      const msgId = nanoid(10)
+      u.segs.push({ msgId, start: u.text.length + 1 })
+      u.msgId = msgId
+      addSegMessage(msgId)
+    }
+  }
+  u.text = u.text ? `${u.text} ${text}` : text.charAt(0).toUpperCase() + text.slice(1)
+  setUtterText(u, u.text)
+  pump(u)
+  if (!u.firstSound) set({ phase: 'thinking' })
+}
+
+function endUtter(u: Utter): void {
+  u.written = true
+  pump(u)
+  progress()
+}
+
+/** Hand the voice what's ready: phrases, not three-word scraps (`phraseCut`). */
+function pump(u: Utter | null = utter): void {
+  if (!u || u.canceled) return
+  for (let guard = 0; guard < 8; guard++) {
+    const rest = u.text.slice(u.sent)
+    const cut = phraseCut(rest, { first: u.seq === 0, queuedSec: queuedSec(), done: u.written })
+    if (cut <= 0) return
+    u.sent += cut
+    const piece = speakable(rest.slice(0, cut))
+    if (!piece) continue
+    const seq = u.seq++
+    u.texts.set(seq, piece)
+    send({ type: 'say', id: u.id, seq, text: piece })
+    debug('say', u.id, seq, piece)
   }
 }
+
+/** Playback moved on: the caption, and the reply closes once it's all been heard. */
+function progress(): void {
+  const u = utter
+  if (!u || u.canceled) return
+  const said = heardText(u)
+  if (said !== get().said) set({ said })
+  if (finished(u)) {
+    utter = null
+    setUtterText(u, u.text)
+    send({ type: 'playback', playing: false })
+    set({ phase: userTalking ? 'hearing' : 'listening', said: '' })
+  }
+}
+
+/** Stop what it's saying now: cut the sound, keep what was heard in the chat. */
+function cutReply(keepText: boolean): void {
+  const u = utter
+  if (!u || u.canceled) return
+  u.canceled = true
+  send({ type: 'cancel', id: u.id })
+  const heard = keepText ? heardText(u) : ''
+  debug('cut', u.id, heard ? `kept “${heard}”` : 'dropped')
+  player?.stop()
+  send({ type: 'playback', playing: false })
+  utter = null
+  setUtterText(u, heard, true)
+  set({ said: '' })
+}
+
+// ─── the user's words in the chat ────────────────────────────────────────────
+
+let userMsg: { id: ID; text: string } | null = null
+/** User messages since the last hand-off (their words that become the next request). */
+let since: ID[] = []
+
+function userWords(words: string): void {
+  // "mm-hm" under the reply is listening, not a message.
+  if (utter && !utter.canceled && !finished(utter) && isBackchannel(words)) return
+  set({ heard: userMsg ? `${userMsg.text} ${words}` : words })
+  if (!userMsg) {
+    const msg: ChatMessage = { id: nanoid(10), role: 'user', content: words, createdAt: Date.now(), voice: {} }
+    userMsg = { id: msg.id, text: words }
+    transcript.add(msg.id)
+    // A request is what they said lately (the last few things), not everything since the last one.
+    since = [...since.slice(-3), msg.id]
+    // Harness chats: their words wait for the hand-off (they become main's message) or the call's end.
+    if (harness) heldWords.set(msg.id, msg)
+    else saveChat((c) => ({ ...c, messages: [...c.messages, msg], title: c.messages.length ? c.title : words.slice(0, 60) }))
+    return
+  }
+  userMsg.text = `${userMsg.text} ${words}`
+  const { id, text } = userMsg
+  if (harness) {
+    const m = heldWords.get(id)
+    if (m) heldWords.set(id, { ...m, content: text })
+  } else saveChat((c) => ({ ...c, messages: c.messages.map((m) => (m.id === id ? { ...m, content: text } : m)), title: c.messages[0]?.id === id ? text.slice(0, 60) : c.title }))
+}
+
+/** Harness chats: the user's words not written yet. */
+const heldWords = new Map<ID, ChatMessage>()
+
+function closeUserMessage(): void {
+  userMsg = null
+  set({ heard: '' })
+}
+
+// ─── typed in the chat during the call, and pictures ─────────────────────────
+
+/**
+ * The user typed (or attached files) in the chat while a call is on it: it goes through the call — the voice hears
+ * what they typed, sees the pictures (described once by the call's model, when it can see) and the agent takes it as
+ * a request (it reads the pictures themselves). False when no call is on that chat.
+ */
+export function voiceTyped(chatId: ID, text: string, attachments: ID[]): boolean {
+  const ph = get().phase
+  if (!doc || get().chatId !== chatId || ph === 'off' || ph === 'error' || ph === 'connecting') return false
+  const words = text.trim()
+  const msg: ChatMessage = { id: nanoid(10), role: 'user', content: words, createdAt: Date.now(), ...(attachments.length ? { attachments } : {}), voice: { request: !!words } }
+  closeUserMessage()
+  if (harness) {
+    if (words || attachments.length) void handHarness(words || 'Look at what I attached.', attachments)
+  } else {
+    transcript.add(msg.id)
+    saveChat((c) => ({ ...c, messages: [...c.messages, msg], title: c.messages.length ? c.title : (words || 'Voice chat').slice(0, 60) }), true)
+  }
+  if (words) appLines.push(`They typed: "${short(words, 400)}"`)
+  const pictures = attachments.map((id) => db.get('assets', id)).filter((a): a is NonNullable<typeof a> => !!a && a.kind === 'image')
+  if (pictures.length) void describePictures(pictures.map((a) => a.path))
+  else if (attachments.length) appLines.push(`They attached ${attachments.length === 1 ? 'a file' : `${attachments.length} files`}.`)
+  // Typed words are a request; a picture alone is something to talk about.
+  if (words && !harness) {
+    if (agentRun) steerAt = Date.now()
+    else startAgent()
+  }
+  return true
+}
+
+/** When they last shared a picture: a <do> about it goes to the agent (it sees the picture itself). */
+let pictureAt = 0
+
+/** The voice can't read pictures every moment: the call's model looks once and tells it what's there. */
+async function describePictures(paths: string[]): Promise<void> {
+  pictureAt = performance.now()
+  const gen = callGen
+  const llm = callLlm()
+  const one = paths.length === 1
+  if (!llm || !canSee(llm)) {
+    appLines.push(`They shared ${one ? 'a picture' : `${paths.length} pictures`} — this model can't see pictures, but the app's assistant can work with ${one ? 'it' : 'them'}.`)
+    return
+  }
+  try {
+    const r = await invoke('llm:complete', {
+      connectorId: llm.connectorId,
+      model: llm.model,
+      system: 'You describe pictures for a voice assistant on a live call that cannot see them. Plain sentences, no lists or preamble: what it shows, the people and things in it and where they are, the colours and style — then every piece of readable text in it word for word (buttons, labels, signs, titles), with where it is.',
+      messages: [{ role: 'user', content: one ? 'What is in this picture?' : `What is in these ${paths.length} pictures? One or two sentences each.`, images: paths }],
+      maxTokens: 420,
+      temperature: 0.2,
+      effort: 'off'
+    })
+    if (gen !== callGen) return
+    const said = short(r.text, 600)
+    appLines.push(said ? `They shared ${one ? 'a picture' : `${paths.length} pictures`}: ${said}` : 'They shared a picture.')
+  } catch (err) {
+    if (gen === callGen) appLines.push(`They shared a picture (looking at it failed: ${short(errorText(err), 120)}).`)
+  }
+}
+
+// ─── agent mode ──────────────────────────────────────────────────────────────
+
+let agentRun: { abort: () => void; startedAt: number } | null = null
+/** They added to the task while it ran (when): cleared once a step of the run starts after it — else the run ended before reading it, and another starts. */
+let steerAt = 0
+
+const label = (name: string): string => name.replace(/^mcp__stitch__/, '').replace(/_/g, ' ')
+
+/** The model wrote <do>: what the user asked since the last hand-off (as far as it had heard it) goes to the agent. */
+function handOff(seen: number = reqWords.length): void {
+  const ids = since
+  since = []
+  const words = reqWords.slice(0, seen).trim()
+  reqWords = reqWords.slice(seen).trim()
+  closeUserMessage()
+  if (!words) return
+  debug('hand-off', JSON.stringify(words), agentRun || harnessTurn ? '(steering)' : '')
+  // "Stop that" / "never mind" with a task running: it stops.
+  if (/^(stop|cancel|never ?mind|forget (it|that)|don'?t (do|bother))\b/i.test(words) && (agentRun || harnessTurn)) {
+    stopAgent()
+    appLines.push('Stopped the task, as they asked.')
+    return
+  }
+  // A question or a thought isn't work for the app: the voice answers it itself (a running task still hears it).
+  const aboutPicture = !!pictureAt && performance.now() - pictureAt < 10 * 60_000
+  if (!looksLikeRequest(words) && !aboutPicture && !agentRun && !harnessTurn) {
+    debug('not an app request — the voice answers it')
+    return
+  }
+  if (harness) {
+    for (const id of ids) heldWords.delete(id)
+    void handHarness(words)
+    return
+  }
+  saveChat((c) => ({ ...c, messages: c.messages.map((m) => (ids.includes(m.id) ? { ...m, voice: { request: true } } : m)) }), true)
+  // A run going on reads their new words at its next step: that's how they steer it.
+  if (agentRun) {
+    steerAt = Date.now()
+    return
+  }
+  startAgent()
+}
+
+function startAgent(): void {
+  const chatId = get().chatId
+  const llm = callLlm()
+  if (!chatId || !llm) return
+  const startedAt = Date.now()
+  const told = new Map<string, string>()
+  const gen = callGen
+  set({ working: 'On it' })
+  const run = runAgent(
+    chatId,
+    {
+      // What the agent does reaches the voice as [app] lines.
+      onUpdate: (c) => {
+        for (const m of c.messages) {
+          if (m.role !== 'assistant' || m.createdAt < startedAt || transcript.has(m.id)) continue
+          // A step that started after they steered has read their words.
+          if (steerAt && m.createdAt > steerAt) steerAt = 0
+          for (const t of m.toolCalls ?? []) {
+            const before = told.get(t.id)
+            if (before === t.status) continue
+            told.set(t.id, t.status)
+            if (t.status === 'running' && before !== 'done') {
+              appLines.push(`Working: ${label(t.name)}`)
+              set({ working: label(t.name) })
+            } else if (t.status === 'error') appLines.push(`${label(t.name)} failed: ${short(t.result ?? '', 160)}`)
+          }
+        }
+      },
+      approve: async () => true
+    },
+    { voice: true, duplex: true, llm, doc: { get: () => callDoc() ?? undefined, save: (fn) => saveChat(fn, true) } }
+  )
+  agentRun = { abort: run.abort, startedAt }
+  const mine = agentRun
+  run.done
+    .then(() => {
+      if (gen !== callGen) return
+      // Its last words are what it has to say: done, or a question for them.
+      const last = [...(callDoc()?.messages ?? [])].reverse().find((m) => m.role === 'assistant' && m.createdAt >= startedAt && !transcript.has(m.id) && m.content.trim())
+      const said = last ? short(last.content, 420) : ''
+      appLines.push(said ? (/\?\s*$/.test(said) ? `Asks: ${said}` : `Done: ${said}`) : 'Done.')
+    })
+    .catch((err: unknown) => {
+      if (gen === callGen) appLines.push(`The task failed: ${short(errorText(err), 200)}`)
+    })
+    .finally(() => {
+      if (agentRun !== mine) return
+      agentRun = null
+      set({ working: undefined })
+      // They added to it after its last step began: it never read that — another run takes it.
+      if (steerAt && gen === callGen) {
+        steerAt = 0
+        startAgent()
+      }
+    })
+}
+
+function stopAgent(): void {
+  agentRun?.abort()
+  agentRun = null
+  const chatId = get().chatId
+  if (harnessTurn && chatId) void invoke('agents:cancel', chatId, { messages: [] }).catch(() => {})
+  set({ working: undefined })
+}
+
+/** A harness chat: the request goes to main; a turn already running is stopped and sent again with the new words (same session — that steers it). */
+async function handHarness(words: string, attachments: ID[] = []): Promise<void> {
+  const chatId = get().chatId
+  if (!chatId) return
+  if (harnessTurn) {
+    await invoke('agents:cancel', chatId, { messages: [] }).catch(() => {})
+    harnessTurn = null
+    releaseHeld()
+  }
+  const loc = useAppLocation.getState()
+  const page = await import('@/lib/agent/tools/app-util')
+    .then((m) => m.describePage(loc.path, loc.search))
+    .then((p) => `${p.page} (${loc.path || '/'})`)
+    .catch(() => loc.path || '/')
+  set({ working: 'On it' })
+  try {
+    const { turn } = await invoke('agents:send', {
+      chatId,
+      messageId: nanoid(10),
+      text: words,
+      ...(attachments.length ? { attachments } : {}),
+      voice: true,
+      context: `The user is on a live voice call while looking at ${page} in Stitch. A voice talks with them and passes on what they ask; your replies are told to them in short — keep them brief and plain. They may correct you mid-task: the latest words win.`
+    })
+    harnessTurn = turn
+  } catch (err) {
+    appLines.push(`The task couldn't start: ${short(errorText(err), 200)}`)
+    set({ working: undefined })
+  }
+}
+
+const harnessText = new Map<string, string>()
+
+function onLive(ev: AgentLiveEvent): void {
+  if (ev.chatId !== get().chatId) return
+  // The harness agent working on its own (goal rounds, helpers, jobs): told when it settles.
+  const mine = ev.turn === harnessTurn
+  if (!mine && !ev.turn.startsWith('bg-')) return
+  if (ev.type === 'text') harnessText.set(ev.turn, ev.text)
+  else if (ev.type === 'permission') appLines.push('It needs their OK for something — the request is in the chat.')
+  else if (ev.type === 'plan' && mine) {
+    const doing = ev.entries.find((e) => e.status === 'in_progress')
+    if (doing) set({ working: short(doing.content, 60) })
+  } else if (ev.type === 'done' || ev.type === 'error') {
+    const said = short(harnessText.get(ev.turn) ?? '', 420)
+    harnessText.delete(ev.turn)
+    if (ev.type === 'error') appLines.push(`The task failed: ${short(ev.message, 200)}`)
+    else if (said) appLines.push(/\?\s*$/.test(said) ? `Asks: ${said}` : `Done: ${said}`)
+    if (mine) {
+      harnessTurn = null
+      set({ working: undefined })
+      releaseHeld()
+    }
+  }
+}
+
+// ─── the voice server ────────────────────────────────────────────────────────
 
 function onEvent(ev: VoiceChatEvent): void {
   switch (ev.type) {
@@ -536,41 +797,32 @@ function onEvent(ev: VoiceChatEvent): void {
       listening = true
       set({ phase: 'listening', error: undefined })
       break
+    case 'tick':
+      serverTicks = true
+      onTick(ev)
+      break
     case 'vad':
-      lastVoiceAt = performance.now()
-      if (ev.speaking) {
-        userTalking = true
-        if (reply?.firstSound) player?.duck(0.28)
-        else set({ phase: 'hearing' })
-        // Picking up right after a turn: whatever reply was starting is premature — hold it until the turn is clear.
-        if (ev.continues && reply && !reply.firstSound) player?.duck(0.1)
-      } else {
-        userTalking = false
-        player?.duck(1)
-        const phase: VoicePhase = reply ? (reply.firstSound ? 'speaking' : 'thinking') : 'listening'
-        set({ phase, ...(ev.backchannel ? { heard: '' } : {}) })
-      }
+      userTalking = ev.speaking
+      // Talking over it: the reply eases down while they talk (it stops only if the model chooses to listen).
+      player?.duck(ev.speaking && utter?.firstSound ? 0.35 : 1)
+      if (ev.speaking && !utter?.firstSound) set({ phase: 'hearing' })
+      else if (!ev.speaking && get().phase === 'hearing') set({ phase: utter ? (utter.firstSound ? 'speaking' : 'thinking') : 'listening' })
       break
     case 'partial':
-      lastVoiceAt = performance.now()
-      // Late partials of a turn that already ended would put old words back up.
-      if (userTalking) set({ heard: ev.text, ...(reply?.firstSound ? {} : { phase: 'hearing' as const }) })
+      set({ heard: ev.text, ...(utter?.firstSound ? {} : { phase: 'hearing' as const }) })
       break
     case 'turn':
-      debug('turn timing', JSON.stringify(ev.timing))
-      onTurn(ev.text, !!ev.continues)
+      // An older voice server (no duplex mode): its turns come in as one tick each.
+      onTick({ text: ev.text, final: true })
       break
     case 'interrupt':
-      debug('interrupt', ev.text)
-      cutReply(true)
-      set({ phase: 'hearing' })
       break
     case 'audio_start':
-      if (reply && ev.id === reply.id) pending = { seq: ev.seq, rate: ev.sampleRate }
+      if (utter && ev.id === utter.id) pendingAudio = { seq: ev.seq, rate: ev.sampleRate }
       break
     case 'audio_end':
-      if (reply && ev.id === reply.id) {
-        reply.audioDone.add(ev.seq)
+      if (utter && ev.id === utter.id) {
+        utter.audioDone.add(ev.seq)
         progress()
       }
       break
@@ -582,24 +834,24 @@ function onEvent(ev: VoiceChatEvent): void {
 }
 
 function onAudio(data: ArrayBuffer): void {
-  const r = reply
-  if (!r || r.canceled || !player || data.byteLength < 6) return
+  const u = utter
+  if (!u || u.canceled || !player || data.byteLength < 6) return
   const view = new DataView(data)
   const seq = view.getUint32(1, true)
-  const rate = pending?.seq === seq ? pending.rate : 24000
+  const rate = pendingAudio?.seq === seq ? pendingAudio.rate : 24000
   const pcm = new Int16Array(data.slice(5))
   const outLen = Math.floor(pcm.length / (rate / player.played().rate))
-  const q = r.queued.get(seq) ?? { start: pushed, end: pushed }
+  const q = u.queued.get(seq) ?? { start: Math.max(pushed, played()), end: Math.max(pushed, played()) }
   q.end += outLen
-  r.queued.set(seq, q)
-  pushed += outLen
+  u.queued.set(seq, q)
+  pushed = q.end
   player.push(seq, pcm, rate)
-  if (!r.firstSound) {
-    r.firstSound = performance.now()
-    const latency = Math.round(r.firstSound - lastTurnAt)
-    debug('first sound', latency, 'ms after the turn')
-    set({ ...(userTalking ? {} : { phase: 'speaking' as const }), latency })
-    if (userTalking) player.duck(0.28)
+  if (!u.firstSound) {
+    u.firstSound = performance.now()
+    const latency = u.answers ? Math.round(u.firstSound - u.answers) : undefined
+    if (latency !== undefined) debug('first sound', latency, 'ms after their last words')
+    set({ phase: 'speaking', ...(latency !== undefined && latency < 20000 ? { latency } : {}) })
+    if (userTalking) player.duck(0.35)
     send({ type: 'playback', playing: true })
   }
 }
@@ -622,7 +874,7 @@ async function switchMic(deviceId: string): Promise<void> {
   }
 }
 
-/** The harness the chat's agent runs on, when it's available (else Stitch's own loop talks). */
+/** The harness the chat's agent runs on, when it's available (else Stitch's own loop does the work). */
 async function harnessFor(chat: Chat): Promise<HarnessId | null> {
   if (isOffline()) return null
   const agentId = chat.agent?.agentId ?? 'stitch'
@@ -633,8 +885,70 @@ async function harnessFor(chat: Chat): Promise<HarnessId | null> {
   return status?.harnesses.some((h) => h.id === engine && h.available) ? engine : null
 }
 
-/** Bumped by every start and stop: a start still connecting when the call is ended (or another starts) gives up. */
-let callGen = 0
+/** The call's system prompt: the trained micro-turn prompt + how to behave + who it is, where the user is, the chat before. */
+async function callSystem(chat: Chat): Promise<string> {
+  const agent = db.get('agents', chat.agent?.agentId ?? 'stitch')
+  const loc = useAppLocation.getState()
+  const page = await import('@/lib/agent/tools/app-util')
+    .then((m) => m.describePage(loc.path, loc.search))
+    .then((p) => p.page)
+    .catch(() => loc.path || '')
+  const before = chat.messages
+    .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim() && !m.note)
+    .slice(-8)
+    .map((m) => `${m.role === 'user' ? 'User' : 'You'}: ${short(m.content, 280)}`)
+    .join('\n')
+  return duplexSystem({
+    name: agent?.builtin === 'stitch' || !agent ? 'Stitch' : agent.name,
+    userName: useSettings.getState().settings?.userName || undefined,
+    agent: true,
+    persona: agent?.builtin === 'stitch' ? undefined : agent?.instructions,
+    page: page || undefined,
+    before
+  })
+}
+
+/** The context to load the call's model with (the agent's turns need the most). */
+async function callContext(chat: Chat): Promise<{ contextLength: number; contextAuto?: boolean } | null> {
+  const llm = chat.llm ?? llmChoice ?? defaultLlm()
+  if (!llm) return null
+  const need = await agentPromptTokens(chat, llm).catch(() => 0)
+  const t = requestTokens(llm, Math.max(need, 4000), true)
+  return t.contextLength ? { contextLength: t.contextLength, ...(t.contextAuto ? { contextAuto: true } : {}) } : null
+}
+
+function reset(): void {
+  hist = new DuplexHistory()
+  system = ''
+  busy?.abort()
+  busy = null
+  waiting = { heard: '', ticks: 0 }
+  appLines.length = 0
+  idle = 0
+  lastWordsAt = 0
+  spokeSince = true
+  failures = 0
+  if (retryTimer) clearTimeout(retryTimer)
+  retryTimer = null
+  loadContext = null
+  loaded = false
+  serverTicks = false
+  lastTickAt = 0
+  utter = null
+  pendingAudio = null
+  pushed = 0
+  steerAt = 0
+  reqWords = ''
+  pictureAt = 0
+  tickTimes.length = 0
+  transcript.clear()
+  dropped.clear()
+  userMsg = null
+  since = []
+  heldWords.clear()
+  held.length = 0
+  harnessText.clear()
+}
 
 export const useVoiceChat = create<State>(() => ({
   phase: 'off',
@@ -652,14 +966,19 @@ export const useVoiceChat = create<State>(() => ({
       set({ phase: 'error', chatId, error: 'This chat no longer exists.' })
       return
     }
+    reset()
     doc = chat
-    set({ phase: 'connecting', chatId, error: undefined, heard: '', said: '', latency: undefined })
+    callStarted = Date.now()
+    set({ phase: 'connecting', chatId, error: undefined, heard: '', said: '', latency: undefined, working: undefined, tickMs: undefined })
     llmChoice = opts.llm
     const engine = await harnessFor(chat)
     if (stale()) return
     harness = engine
     offLive = harness ? on('agents:live', onLive) : null
     debug('agent engine', harness ?? 'stitch')
+    system = await callSystem(chat)
+    loadContext = await callContext(chat)
+    if (stale()) return
     try {
       const session = await invoke('voice:chatStart', opts.voice)
       if (stale()) return
@@ -677,14 +996,13 @@ export const useVoiceChat = create<State>(() => ({
         sock.binaryType = 'arraybuffer'
         ws = sock
         sock.onopen = () => {
-          // Ended while it opened: it never asks the server to start listening.
           if (stale()) {
             sock.close()
             reject(new Error('ended'))
             return
           }
           if (session.hello) sock.send(JSON.stringify(session.hello))
-          sock.send(JSON.stringify({ type: 'start', tts: session.tts }))
+          sock.send(JSON.stringify({ type: 'start', mode: 'duplex', tick: TICK, tts: session.tts }))
           resolve()
         }
         sock.onerror = () => reject(new Error('Couldn’t reach the voice engine'))
@@ -704,6 +1022,12 @@ export const useVoiceChat = create<State>(() => ({
       }
       mic = input
       if (get().muted) mic.setMuted(true)
+      // Phrases go out as the voice is about to run dry, and the caption follows playback.
+      pumpTimer = setInterval(() => {
+        pump()
+        progress()
+        if (!serverTicks && listening && performance.now() - lastTickAt >= TICK * 1000) onTick({ text: '' })
+      }, 120)
       // Picking another microphone or speaker mid-call switches it without hanging up.
       const offIn = onAudioInput((id) => void switchMic(id))
       const offOut = onAudioOutput((id) => player?.setSink(id))
@@ -712,7 +1036,6 @@ export const useVoiceChat = create<State>(() => ({
         offOut()
       }
     } catch (err) {
-      // A start that was ended (or replaced by a newer call) must not tear that one down.
       if (stale()) return
       get().stop()
       set({ phase: 'error', chatId, error: errorText(err) })
@@ -721,9 +1044,17 @@ export const useVoiceChat = create<State>(() => ({
   stop() {
     callGen++
     cutReply(true)
+    // Their words still waiting (harness chats) go into the chat; a harness turn's own writes are main's.
+    if (harness) {
+      const words = [...heldWords.values()]
+      if (words.length) held.push((c) => ({ ...c, messages: [...c.messages, ...words] }))
+      if (!harnessTurn) releaseHeld()
+    }
+    flushPut()
+    if (pumpTimer) clearInterval(pumpTimer)
+    pumpTimer = null
     offLive?.()
     offLive = null
-    harness = null
     offDevices?.()
     offDevices = null
     mic?.close()
@@ -733,15 +1064,16 @@ export const useVoiceChat = create<State>(() => ({
     const sock = ws
     ws = null
     sock?.close()
-    reply = null
-    lastUserMsg = undefined
-    userTalking = false
+    // The agent's work carries on in the chat after the call (it isn't the call's to stop).
+    agentRun = null
+    harness = null
+    harnessTurn = null
     listening = false
+    userTalking = false
+    reset()
     doc = null
-    notes.length = lines.length = 0
-    bgText.clear()
     levels.input = levels.output = 0
-    set({ phase: 'off', chatId: undefined, heard: '', said: '' })
+    set({ phase: 'off', chatId: undefined, heard: '', said: '', working: undefined })
   },
   setMuted(m) {
     mic?.setMuted(m)
@@ -755,19 +1087,33 @@ export const useVoiceChat = create<State>(() => ({
 }))
 
 if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof window !== 'undefined') {
-  ;(window as unknown as Record<string, unknown>).__voiceChat = useVoiceChat
-  // Tests without the voice engine: put a chat "on a call" (no audio) so announcements and voice turns can be driven.
-  ;(window as unknown as Record<string, unknown>).__voiceChatAttach = async (chatId: ID): Promise<void> => {
-    doc = db.get('chats', chatId) ?? ((await invoke('db:get', 'chats', chatId)) as Chat | null)
-    harness = null
-    lastVoiceAt = 0
+  const w = window as unknown as Record<string, unknown>
+  w.__voiceChat = useVoiceChat
+  // Tests without the voice engine: put a chat "on a call" (no audio) and drive it tick by tick.
+  w.__voiceChatAttach = async (chatId: ID): Promise<void> => {
+    const chat = db.get('chats', chatId) ?? ((await invoke('db:get', 'chats', chatId)) as Chat | null)
+    reset()
+    doc = chat
+    callStarted = Date.now()
+    harness = chat ? await harnessFor(chat) : null
+    if (harness) offLive = on('agents:live', onLive)
+    system = chat ? await callSystem(chat) : ''
+    loadContext = chat ? await callContext(chat) : null
     set({ phase: 'listening', chatId })
   }
-  // …a turn as if the server heard it, and "the speaker played everything" (no audio in these tests).
-  ;(window as unknown as Record<string, unknown>).__voiceChatTurn = (text: string): void => onTurn(text, false)
-  ;(window as unknown as Record<string, unknown>).__voiceChatDrain = (): void => {
-    if (!reply) return
-    for (const seq of reply.texts.keys()) reply.audioDone.add(seq)
+  /** One tick as if the server heard `text` ('' = nothing). */
+  w.__voiceChatTick = (text: string): void => onTick({ text })
+  /** Speak a sentence: three words a tick, then a few silent ticks. */
+  w.__voiceChatTurn = (text: string): void => {
+    const words = text.split(/\s+/).filter(Boolean)
+    for (let i = 0; i < words.length; i += 3) onTick({ text: words.slice(i, i + 3).join(' ') })
+    onTick({ text: '', final: true })
+  }
+  /** "The speaker played everything" (no audio in these tests). */
+  w.__voiceChatDrain = (): void => {
+    if (!utter) return
+    for (const seq of utter.texts.keys()) utter.audioDone.add(seq)
     progress()
   }
+  w.__voiceChatHistory = () => ({ system, earlier: hist.earlier, turns: hist.turns, appLines: [...appLines], working: get().working })
 }

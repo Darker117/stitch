@@ -1,6 +1,7 @@
 // Voice chat — realtime, full-duplex conversations (`voice:chat*`, types `@shared/voice-chat`). The listening half runs
 // inside Stitch Voice's server (`resources/voice-server/realtime.py`): a WebSocket on this PC's loopback that takes
-// the microphone, decides when a turn ends and speaks reply clauses with the engine's own voices. It needs the voice
+// the microphone, streams what it hears in 0.6 s micro-turns (duplex: the text model decides when to talk — see
+// `@shared/duplex`) and speaks reply phrases with the engine's own voices. It needs the voice
 // engine's env plus `websockets` + `onnx-asr` (installed as an env extra) and three small models in
 // `<voice-engine>/realtime-models` (Silero VAD, Smart Turn v3, Parakeet TDT 0.6B v3 int8 ≈ 680 MB), downloaded by
 // `server.py --download realtime`. The renderer (`lib/voice-chat`) connects to the URL `voice:chatStart` returns.

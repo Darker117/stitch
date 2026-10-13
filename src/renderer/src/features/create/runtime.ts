@@ -213,6 +213,9 @@ export async function startChat(
 }
 
 export async function send(chatId: ID, text: string, attachments: ID[]): Promise<void> {
+  // A voice call is on this chat: what they typed (and the pictures) goes through the call — the voice hears it.
+  const { voiceTyped } = await import('@/lib/voice-chat/conversation')
+  if (voiceTyped(chatId, text, attachments)) return
   if (isRunning(chatId)) return
   // A chat started empty (from Agents or a workspace) takes its title from the first message.
   const first = !db.get('chats', chatId)?.messages.some((m) => m.role === 'user')

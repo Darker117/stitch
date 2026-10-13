@@ -1,6 +1,6 @@
 // OpenAI Chat Completions — also used for OpenRouter, LM Studio, Gemini's
 // OpenAI endpoint and any other OpenAI-compatible server.
-import type { LlmMessage, LlmRateLimits, LlmRequest, LlmResult, LlmToolCall, LlmUsage } from '@shared/ipc'
+import type { LlmMessage, LlmRateLimits, LlmRequest, LlmResult, LlmTokenProb, LlmToolCall, LlmUsage } from '@shared/ipc'
 import { clampBudget, EFFORT_HEADROOM, isOpenAiReasoning, openAiEffort, SAMPLER_KEYS, supportsParam, type LlmParamKey, type LlmReasoning, type ThinkingEffort } from '@shared/llm-params'
 import type { LlmConnector, LlmKind, LlmModelInfo } from '@shared/types'
 import { baseUrl, capFromError, ensureOk, HttpError, imageData, isParamError, learnCap, roomFromError, sseEvents } from './common'
@@ -192,6 +192,9 @@ export async function streamOpenAi(
     if (req.json && !req.tools?.length && !minimal)
       body.response_format = c.kind === 'lmstudio' ? { type: 'json_schema', json_schema: { name: 'reply', schema: { type: 'object' } } } : { type: 'json_object' }
     if (c.kind === 'openrouter') body.usage = { include: true }
+    // The first token's candidates (voice chat's micro-turns read how sure the model is it should stay quiet).
+    if (req.firstProbs && !minimal) Object.assign(body, { logprobs: true, top_logprobs: Math.min(20, req.firstProbs) })
+    if (req.banTokens?.length && !minimal) body.logit_bias = Object.fromEntries(req.banTokens.map((t) => [String(t), -100]))
     return body
   }
 
@@ -234,6 +237,7 @@ export async function streamOpenAi(
   let text = ''
   let stopReason: string | undefined
   let usage: LlmUsage | undefined
+  let firstTokens: LlmTokenProb[] | undefined
   const rateLimits = rateLimitsOf(res.headers)
   const calls = new Map<number, { id: string; name: string; args: string }>()
   for await (const ev of sseEvents(res.body!)) {
@@ -243,6 +247,7 @@ export async function streamOpenAi(
       choices?: {
         delta?: { content?: string; reasoning?: string; reasoning_content?: string; tool_calls?: { index: number; id?: string; function?: { name?: string; arguments?: string } }[] }
         finish_reason?: string
+        logprobs?: { content?: { id?: number; token?: string; logprob?: number; top_logprobs?: { id?: number; token?: string; logprob?: number }[] }[] | null } | null
       }[]
       error?: { message?: string }
     }
@@ -266,6 +271,12 @@ export async function streamOpenAi(
     const d = choice.delta
     const thought = d?.reasoning_content ?? d?.reasoning
     if (thought) onReasoning?.(thought)
+    if (req.firstProbs && !firstTokens && d?.content) {
+      const tok = choice.logprobs?.content?.[0]
+      const top = tok?.top_logprobs?.length ? tok.top_logprobs : tok ? [tok] : []
+      const list = top.filter((t) => typeof t.token === 'string' && typeof t.logprob === 'number').map((t) => ({ token: t.token!, logprob: t.logprob!, ...(typeof t.id === 'number' ? { id: t.id } : {}) }))
+      if (list.length) firstTokens = list
+    }
     if (d?.content) {
       text += d.content
       onDelta(d.content)
@@ -293,7 +304,7 @@ export async function streamOpenAi(
     }
     return { id: t.id || `call_${i}`, name: t.name, args, ...(cut && broken ? { partial: true as const } : {}) }
   })
-  return { text, toolCalls: toolCalls.length ? toolCalls : undefined, stopReason, usage, rateLimits, ...(cut ? { cutOff: 'length' as const } : {}) }
+  return { text, toolCalls: toolCalls.length ? toolCalls : undefined, stopReason, usage, rateLimits, ...(cut ? { cutOff: 'length' as const } : {}), ...(firstTokens ? { firstTokens } : {}) }
 }
 
 /** OpenRouter lists the parameters, inputs and output cap of each model. */

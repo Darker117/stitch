@@ -1,4 +1,4 @@
-// Voice chat — realtime, full-duplex conversations with the chat's text model (`services/voice/realtime.ts` +
+// Voice chat — realtime, full-duplex (micro-turn, `@shared/duplex`) conversations with the chat's text model (`services/voice/realtime.ts` +
 // `resources/voice-server/realtime.py` in main, `lib/voice-chat/` in the renderer).
 
 /** What voice chat needs on this PC. */
@@ -50,6 +50,8 @@ export type VoiceChatEvent =
   | { type: 'partial'; text: string }
   | { type: 'turn'; text: string; continues?: boolean; timing?: Record<string, number> }
   | { type: 'interrupt'; text: string }
+  /** Duplex: what was heard in this moment ('' = no words); `voice`: speech in it; `open`: they're mid-utterance; `final`: they paused. */
+  | { type: 'tick'; n: number; text: string; voice: boolean; open?: boolean; final?: boolean }
   | { type: 'audio_start'; id: string; seq: number; sampleRate: number }
   | { type: 'audio_end'; id: string; seq: number; samples: number }
   | { type: 'error'; message: string }

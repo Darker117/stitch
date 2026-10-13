@@ -122,6 +122,21 @@ export interface LlmRequest extends LlmSamplers {
   load?: LlmLoadOptions
   /** Ask the model for a JSON object back. */
   json?: boolean
+  /**
+   * Report the first reply token's `firstProbs` most likely candidates (`LlmResult.firstTokens`) where the server gives
+   * log-probabilities: OpenAI, llama.cpp, LM Studio and other OpenAI-compatible servers (not Anthropic or Ollama).
+   */
+  firstProbs?: number
+  /** Tokens the reply may not use (ids from `firstTokens`, or their text where the server takes that): logit bias −100. */
+  banTokens?: (number | string)[]
+}
+
+/** One candidate for a reply's first token (`LlmRequest.firstProbs`). */
+export interface LlmTokenProb {
+  token: string
+  logprob: number
+  /** The token id, where the server reports it (llama.cpp). */
+  id?: number
 }
 
 export type LlmEvent =
@@ -146,6 +161,8 @@ export interface LlmResult {
   rateLimits?: LlmRateLimits
   /** Budget forcing closed the thinking at the effort level's budget and the reply carried on without it. */
   forced?: boolean
+  /** The first reply token's likeliest candidates (`LlmRequest.firstProbs`), when the server reported them. */
+  firstTokens?: LlmTokenProb[]
   /**
    * The reply stopped before it was done: 'length' = at its token limit (raise the limit or lower the effort),
    * 'context' = the context window was full (compact, don't retry bigger).

@@ -137,6 +137,18 @@ export const VOICE_RULES = [
   'When you use a tool, first say in a few words what you’re doing ("Sure, making that now."). Renders keep going after you answer and show up in the chat — don’t wait for them unless the next step needs the result.'
 ].join('\n')
 
+/**
+ * Agent mode in a duplex voice call: a voice talks with the user live (`lib/voice-chat`) and hands their requests to
+ * this run, which works in the background. Its replies aren't read out word for word — the voice tells the user what
+ * matters — and the user can steer it while it works (their words arrive as new messages between steps).
+ */
+export const DUPLEX_AGENT_RULES = [
+  'The user is on a live voice call. A voice assistant talks with them in real time and passes on what they ask; you do the work in the app with your tools, in the background, while they keep talking.',
+  'The call transcript is in the chat as it happens (their words and the voice’s). Act on what they asked for. They may change or add to it while you work — new messages from them between your steps are corrections: follow the latest.',
+  'Your replies are not read out as they are: the voice tells them what matters. Keep replies short and plain — what you did, what you made, what you need. No markdown or lists.',
+  'If you need something from them (a choice, a yes), ask in one plain line and stop; their answer comes as their next message. Renders keep going after you answer and show up in the chat — don’t wait for them unless the next step needs the result.'
+].join('\n')
+
 /** Where the user is right now (app_state: the page and the item open, dialogs, focus, selection, what's running), as a note. */
 async function whereNow(chatId: ID): Promise<string | undefined> {
   try {
@@ -164,7 +176,7 @@ async function currentPage(): Promise<string> {
  * The chat's system prompt. Nothing in it changes from turn to turn on its own (Ultra's guide carries no live numbers —
  * how many agents run at once is in each run's result), so the model's prompt cache holds.
  */
-export function systemPrompt(chat: Chat, opts: { llm: LlmChoice; voice?: boolean; page?: string }): string {
+export function systemPrompt(chat: Chat, opts: { llm: LlmChoice; voice?: boolean; duplex?: boolean; page?: string }): string {
   const settings = useSettings.getState().settings
   const agent = chatAgent(chat)
   const groups = toolGroups(chat)
@@ -191,7 +203,7 @@ export function systemPrompt(chat: Chat, opts: { llm: LlmChoice; voice?: boolean
     guide,
     webEnabled('chat') ? WEB_GUIDE : '',
     skills,
-    opts.voice ? `\n${VOICE_RULES}` : '',
+    opts.duplex ? `\n${DUPLEX_AGENT_RULES}` : opts.voice ? `\n${VOICE_RULES}` : '',
     settings?.userName ? `The user's name is ${settings.userName}.` : '',
     project?.style ? `\nProject style to respect: ${project.style}` : '',
     agent?.instructions?.trim() ? `\nYour instructions:\n${agent.instructions.trim()}` : '',
@@ -200,6 +212,17 @@ export function systemPrompt(chat: Chat, opts: { llm: LlmChoice; voice?: boolean
   ]
     .filter((l) => l !== '')
     .join('\n')
+}
+
+/**
+ * About how many tokens a turn of this chat's agent sends (system prompt, tools, the chat so far). A duplex voice call
+ * loads its model with room for that from its first moment, so the agent starting mid-call never reloads it.
+ */
+export async function agentPromptTokens(chat: Chat, llm: LlmChoice): Promise<number> {
+  await loadCatalogue()
+  await ensureSkills()
+  const system = systemPrompt(chat, { llm, voice: true, duplex: true })
+  return Math.max(promptEstimate(system, chatTools(chat, llm, true), toLlmMessages(chat.messages, llm.model)), chat.usage ? chat.usage.input + chat.usage.output : 0)
 }
 
 /** Tool calls a model wrote as text (`@shared/tool-text`), for this chat's tools. */
@@ -281,6 +304,11 @@ export interface RunCallbacks {
 export interface RunOptions {
   /** A spoken conversation (voice chat): voice rules, short replies, thinking off where it can be. */
   voice?: boolean
+  /**
+   * Agent mode of a duplex voice call (with `voice`): the run works in the background on what the voice handed it —
+   * typed step limits, its own rules (its replies are relayed, not read out), the user's new words read between steps.
+   */
+  duplex?: boolean
   /**
    * The caller's own copy of the chat (voice chat keeps one): the run reads and writes through it instead of the
    * store, so both write from the same version.
@@ -424,7 +452,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
     const first = latest()
     // An Ultra turn orchestrates (scout, run a workflow, read it, run the next): at least the long limit.
     const typed = chatAgent(first)?.maxSteps ?? (chatAgent(first)?.focus?.includes('director') ? LONG_STEPS : MAX_STEPS)
-    const limit = opts.maxSteps ?? (opts.voice ? VOICE_STEPS : ultraOn(first) ? Math.max(typed, LONG_STEPS) : typed)
+    const limit = opts.maxSteps ?? (opts.voice && !opts.duplex ? VOICE_STEPS : ultraOn(first) ? Math.max(typed, LONG_STEPS) : typed)
     // A step that only says what it will do gets a nudge (twice a turn at most); one that repeats the same calls
     // three times in a row ends the turn.
     let nudges = 0
@@ -458,7 +486,8 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
         }
       }
       const msgId = nanoid(10)
-      await save((c) => ({ ...c, messages: [...c.messages, { id: msgId, role: 'assistant', content: '', createdAt: Date.now(), ...(opts.voice ? { voice: {} } : {}) }] }))
+      // (A duplex call's agent works in the background: its messages are ordinary replies, not spoken lines.)
+      await save((c) => ({ ...c, messages: [...c.messages, { id: msgId, role: 'assistant', content: '', createdAt: Date.now(), ...(opts.voice && !opts.duplex ? { voice: {} } : {}) }] }))
       // Live view of this step: visible reply + hidden thinking (+ how long it took).
       let liveText = ''
       let liveThought = ''
@@ -478,7 +507,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
       // at the end, so the system prompt (and the model's cache of the conversation) stays as it was.
       const now = chatAgent(chat)?.context === 'screen' ? await whereNow(chat.id) : undefined
       const request = {
-        system: systemPrompt(chat, { llm, voice: opts.voice, page: await currentPage() }),
+        system: systemPrompt(chat, { llm, voice: opts.voice, duplex: opts.duplex, page: await currentPage() }),
         messages: [...toLlmMessages(history, llm.model), ...(now ? [{ role: 'user' as const, content: now }] : []), ...(nudge ? [{ role: 'user' as const, content: nudge }] : [])],
         tools: chatTools(chat, llm, !!opts.voice)
       }

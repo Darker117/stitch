@@ -12,9 +12,18 @@ in the phrase so far, so when the turn really ends only its last phrase is left 
 ~100 ms into the pause, before Smart Turn is even asked. Live captions run on a second recognizer so the end of a
 turn never waits for one.
 
+Duplex mode (`"mode":"duplex"` in start — what Stitch's voice chat uses): no turns at all. Every TICK seconds the
+server sends the words the microphone heard in that moment (a streaming transcript fragment, '' = nothing), and the
+text model decides by itself, tick by tick, whether to say a few words or listen — the micro-turn loop of
+DuplexCascade (Yang, Fujita & Sudo 2026) as Codacus ran it on a plain text LLM. Parakeet streams: the words since the
+last committed one are decoded every tick and a word is committed once two decodes in a row agree on it (or the
+speaker pauses), so each word goes out once. Nothing here decides when anyone's turn is over or stops the reply:
+the model's own `<listen>` does (the renderer cancels the reply then).
+
   client → server
     binary                                   PCM16 LE mono 16 kHz microphone audio (echo-cancelled by the client)
-    {"type":"start", "tts":{…}, "turn":{…}}  voice (a /tts request without text) and optional tuning
+    {"type":"start", "tts":{…}, "turn":{…}, "mode"?: "duplex", "tick"?: 0.6}  voice (a /tts request without text),
+                                             optional tuning, and the duplex micro-turn loop
     {"type":"playback", "playing": bool}     the reply is (not) being heard — interruption rules apply while it is
     {"type":"say", "id", "seq", "text"}      one clause of the reply, in order
     {"type":"cancel", "id"}                  drop the rest of that reply
@@ -26,6 +35,9 @@ turn never waits for one.
                                              right after the previous one (it ended too early) — `text` is both
                                              together, and the reply to the first part should be dropped
     {"type":"interrupt", "text"}             the user is talking over the reply: stop it now
+    {"type":"tick", "n", "text", "voice", "final"?}  duplex: what was heard in this moment ('' = no words; `voice`: the
+                                             microphone heard speech in it; `final`: the speaker paused, every word so
+                                             far is in) — sent every TICK seconds, and at once when the speaker pauses
     {"type":"audio_start", "id", "seq", "sampleRate"} · binary [u8 1][u32 LE seq][PCM16 LE…] · {"type":"audio_end", "id", "seq", "samples"}
                                              every clause gets its audio_end (samples 0 when it had nothing to say or
                                              failed) unless its reply was canceled
@@ -63,6 +75,14 @@ FILES: Dict[str, Tuple[str, List[str]]] = {
 MERGE_S = 1.2
 # A turn that cut into the reply waits this many times longer before asking whether it's over.
 PATIENCE = 3.5
+
+# Duplex: one micro-turn. The speaker pausing this long sends the tick at once (every word so far committed).
+TICK_S = 0.6
+PAUSE_FLUSH_MS = 320.0
+# Duplex: the utterance kept for decoding never grows past this (older words are committed as they are).
+MAX_UTTERANCE_S = 14.0
+# Duplex: audio kept before the first uncommitted word (the recognizer needs a little run-up).
+RUN_UP_S = 0.35
 
 # Short replies that keep the speaker talking rather than take the turn ("mm-hm" while the assistant speaks).
 BACKCHANNEL = {"mm", "mhm", "mmhm", "hmm", "hm", "uh", "huh", "uhhuh", "uh-huh", "yeah", "yep", "yes", "ok", "okay", "right", "sure", "ah", "oh", "aha", "i see", "got it"}
@@ -177,6 +197,8 @@ class Ears:
                 turn = ex.submit(ort.InferenceSession, model_path("smart-turn", "smart-turn-v3.2-cpu.onnx"), opts(2), providers=["CPUExecutionProvider"])
                 self.fe = WhisperFeatures()
                 self.vad, self.turn, self.asr, self.asr_live = vad.result(), turn.result(), asr.result(), live.result()
+            # Duplex streams words with their times (the same model, another adapter).
+            self.asr_words = self.asr.with_timestamps()
             # Warm up so the first turn isn't slow.
             import numpy as np
 
@@ -194,6 +216,23 @@ class Ears:
         with self.stt_lock:
             text = self.asr.recognize(np.ascontiguousarray(x, dtype=np.float32), sample_rate=SR)
         return str(text or "").strip()
+
+    def transcribe_words(self, x: Any) -> List[Tuple[str, float]]:
+        """Words with the time each starts (seconds into `x`), punctuation kept on the word before it."""
+        import numpy as np
+
+        if x.size < SR // 10:
+            return []
+        with self.stt_lock:
+            r = self.asr_words.recognize(np.ascontiguousarray(x, dtype=np.float32), sample_rate=SR)
+        out: List[List[Any]] = []
+        for tok, t in zip(r.tokens or [], r.timestamps or []):
+            # A token that starts with a space starts a word (SentencePiece's ▁); the rest go on the word before.
+            if tok.startswith(" ") or not out:
+                out.append([tok.strip(), float(t)])
+            else:
+                out[-1][0] += tok
+        return [(w, t) for w, t in out if w]
 
     def transcribe_live(self, x: Any) -> str:
         import numpy as np
@@ -308,6 +347,25 @@ class Conversation:
         self.queue: "asyncio.Queue[Tuple[str, int, str]]" = asyncio.Queue()
         self.canceled: set = set()
         self.closed = False
+        # Duplex (micro-turns): the utterance being decoded and the words committed from it.
+        self.duplex = False
+        self.tick_s = TICK_S
+        self.tick_n = 0
+        self.d_time = 0.0  # seconds of microphone audio received (the call's clock)
+        self.d_active = False  # an utterance is open (voice heard, the speaker hasn't paused yet)
+        self.d_run = 0
+        self.d_silence = 0
+        self.d_frames: List[Any] = []  # its audio from a little before the first word not yet committed
+        self.d_t0 = 0.0  # call time of d_frames[0]
+        self.d_boundary = 0.0  # words starting before this are committed
+        self.d_prev: List[Tuple[str, float]] = []  # the last decode's uncommitted words (call times)
+        self.d_out: List[str] = []  # committed, not yet sent in a tick
+        self.d_said: List[str] = []  # committed words of the open utterance (the caption)
+        self.d_voice = False  # speech heard during this tick
+        self.d_busy = False  # a decode is running (its result sends the tick)
+        self.d_flush = False  # the speaker paused: send everything now
+        self.d_last_tick = 0.0
+        self.d_ticker: Optional["asyncio.Task[None]"] = None
 
     # ── output ──
     async def send(self, msg: Dict[str, Any]) -> None:
@@ -351,6 +409,12 @@ class Conversation:
             self.cand_ms = float(turn.get("pauseMs", self.cand_ms))
             self.max_ms = float(turn.get("maxPauseMs", self.max_ms))
             self.hard_ms = float(turn.get("hardPauseMs", self.hard_ms))
+            if m.get("mode") == "duplex":
+                self.duplex = True
+                self.tick_s = min(2.0, max(0.2, float(m.get("tick") or TICK_S)))
+                self.d_last_tick = time.time()
+                if self.d_ticker is None:
+                    self.d_ticker = asyncio.create_task(self.ticker())
         elif t == "playback":
             playing = bool(m.get("playing"))
             if self.playing and not playing:
@@ -403,6 +467,9 @@ class Conversation:
 
     # ── turn taking (state only changes on the event loop; worker threads compute and report back) ──
     def on_frame(self, frame: Any, prob: float) -> None:
+        if self.duplex:
+            self.duplex_frame(frame, prob)
+            return
         self.history.append(frame)
         guarded = self.playing or time.time() - self.play_ended < 0.4
         if not self.speaking:
@@ -592,6 +659,150 @@ class Conversation:
         self.last_turn_at = time.time()
         self.send_soon({"type": "vad", "speaking": False})
         self.send_soon({"type": "turn", "text": text, "continues": self.continues, "timing": {"turn": t_turn, "stt": t_stt, "spoke": round((time.time() - self.started) * 1000), "prob": round(prob, 3)}})
+
+    # ── duplex: micro-turns ──
+    # The microphone is cut into ticks; each tick carries the words committed since the one before. An utterance opens
+    # when voice starts (with ~400 ms of run-up) and closes when the speaker pauses (its last words go out at once).
+    def duplex_frame(self, frame: Any, prob: float) -> None:
+        self.d_time += FRAME / SR
+        guarded = self.playing or time.time() - self.play_ended < 0.4
+        voiced = prob >= (0.6 if guarded else 0.5)
+        if voiced:
+            self.d_voice = True
+        if not self.d_active:
+            self.pre.append(frame)
+            self.d_run = self.d_run + 1 if voiced else 0
+            if self.d_run >= (4 if guarded else 2):
+                self.d_active = True
+                self.d_frames = list(self.pre)
+                self.pre.clear()
+                self.d_t0 = self.d_time - sum(f.size for f in self.d_frames) / SR
+                self.d_boundary = self.d_t0
+                self.d_prev = []
+                self.d_said = []
+                self.d_silence = 0
+                self.send_soon({"type": "vad", "speaking": True})
+            return
+        self.d_frames.append(frame)
+        if prob >= 0.5:
+            self.d_silence = 0
+        elif prob < 0.35:
+            self.d_silence += 1
+            if self.d_silence == int(PAUSE_FLUSH_MS / FRAME_MS):
+                # A pause: everything said so far goes out now, not at the next tick.
+                self.d_flush = True
+                self.duplex_tick()
+
+    async def ticker(self) -> None:
+        while not self.closed:
+            await asyncio.sleep(0.03)
+            if time.time() - self.d_last_tick >= self.tick_s:
+                self.duplex_tick()
+
+    def duplex_tick(self) -> None:
+        if self.d_busy:
+            return  # the decode running sends this tick when it's done
+        self.d_last_tick = time.time()
+        if self.d_active and self.d_frames:
+            x = self.np.concatenate(self.d_frames)
+            final = self.d_flush or self.d_silence * FRAME_MS >= PAUSE_FLUSH_MS
+            self.d_busy = True
+            self.later(self.rt.stt_pool.submit(self.rt.ears.transcribe_words, x), self.duplex_words, self.d_t0, x.size, final, len(self.d_frames))
+        else:
+            self.send_tick(False)
+
+    def duplex_words(self, result: Any, t0: float, n: int, final: bool, count: int) -> None:
+        self.d_busy = False
+        # The audio that came in while this decode ran (a pause can be followed by more words).
+        later = self.d_frames[count:]
+        if isinstance(result, Exception):
+            self.send_soon({"type": "error", "message": f"Listening failed: {result}"})
+            self.send_tick(final)
+            return
+        end_t = t0 + n / SR
+        norm = lambda w: re.sub(r"[^\w']", "", w.lower())  # noqa: E731
+        # Only words after the last committed one (the run-up repeats its tail).
+        new = [(w, t0 + t) for w, t in result if t0 + t >= self.d_boundary - 0.05]
+        # Word times move a little between decodes of different windows: a committed word decoded again just past the
+        # boundary is the same word, not a new one.
+        tail = [norm(w) for w in self.d_said[-3:]]
+        for k in (3, 2, 1):
+            if len(new) >= k and len(tail) >= k and [norm(w) for w, _ in new[:k]] == tail[-k:] and new[k - 1][1] < self.d_boundary + 0.6:
+                new = new[k:]
+                break
+        if final:
+            commit, rest = new, []
+        else:
+            # LocalAgreement: what two decodes in a row agree on is settled — except the last ~quarter second, which
+            # the next audio can still change.
+            k = 0
+            while k < len(new) and k < len(self.d_prev) and norm(new[k][0]) == norm(self.d_prev[k][0]):
+                k += 1
+            commit = [w for w in new[:k] if w[1] < end_t - 0.25]
+            if not commit and new and end_t - self.d_t0 > MAX_UTTERANCE_S:
+                # Long speech the decodes keep disagreeing on: settle all but the last few seconds.
+                commit = [w for w in new if w[1] < end_t - 3.0]
+            rest = new[len(commit) :]
+        if commit:
+            heard = [w for w, _ in commit]
+            if not self.echo_words(heard):
+                self.d_out += heard
+                self.d_said += heard
+            # Next time only what starts after the last committed word counts; the audio before it (minus the run-up)
+            # needn't be decoded again.
+            self.d_boundary = commit[-1][1] + 0.1
+            keep_from = (rest[0][1] if rest else self.d_boundary) - RUN_UP_S
+            drop = int((keep_from - self.d_t0) * SR)
+            while self.d_frames and drop >= self.d_frames[0].size:
+                drop -= self.d_frames[0].size
+                self.d_t0 += self.d_frames[0].size / SR
+                self.d_frames.pop(0)
+        self.d_prev = rest
+        caption = " ".join(self.d_said + [w for w, _ in rest]).strip()
+        if caption:
+            self.send_soon({"type": "partial", "text": caption})
+        if final:
+            # The speaker picked up again while it was decoded: that audio opens the next stretch.
+            resumed = self.d_active and self.d_silence < len(later)
+            self.d_prev = []
+            if resumed:
+                self.d_frames = later
+                self.d_t0 = end_t
+                self.d_boundary = end_t
+            else:
+                self.d_active = False
+                self.d_frames = []
+                self.d_run = 0
+                self.d_silence = 0
+                self.send_soon({"type": "vad", "speaking": False})
+        elif self.d_active and self.d_silence * FRAME_MS >= PAUSE_FLUSH_MS:
+            # They paused while this decode ran: one more, final, and this tick goes out with it.
+            self.d_flush = True
+            self.duplex_tick()
+            return
+        self.send_tick(final)
+
+    def echo_words(self, heard: List[str]) -> bool:
+        """Words that are the reply coming back through the microphone (only while it plays, or just after)."""
+        if not (self.playing or time.time() - self.play_ended < 1.0):
+            return False
+        w = words(" ".join(heard))
+        if not w:
+            return False
+        said = set(words(" ".join(t for at, t in self.spoken if time.time() - at < 20)))
+        return bool(said) and sum(1 for x in w if x in said) / len(w) >= (1.0 if len(w) < 3 else 0.7)
+
+    def send_tick(self, final: bool) -> None:
+        self.tick_n += 1
+        text = " ".join(self.d_out).strip()
+        self.d_out = []
+        msg: Dict[str, Any] = {"type": "tick", "n": self.tick_n, "text": text, "voice": bool(self.d_voice), "open": self.d_active}
+        if final:
+            msg["final"] = True
+        self.d_voice = False
+        self.d_flush = False
+        self.d_last_tick = time.time()
+        self.send_soon(msg)
 
     # ── speaking ──
     async def speaker(self) -> None:

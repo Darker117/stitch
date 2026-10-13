@@ -48,7 +48,7 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
   const [status, refresh] = useChatStatus()
   const [installErr, setInstallErr] = useState<string>()
   const phase = useVoiceChat((s) => (s.chatId === chat.id ? s.phase : 'off'))
-  const { muted, heard, said, voice, error, latency } = useVoiceChat()
+  const { muted, heard, said, voice, error, latency, working, tickMs } = useVoiceChat()
   const ready = !!status?.ready
   // A harness agent with a model of its own keeps its own limits.
   const ownModel = engineFor(chat) !== 'stitch' && !usesChatModel(useAgent(chat.agent?.agentId ?? 'stitch'))
@@ -139,6 +139,23 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
           </AnimatePresence>
           {latency !== undefined && phase !== 'error' && ready && <span className="text-[11px] text-fg-3 tabular-nums">· replied in {(latency / 1000).toFixed(2)} s</span>}
         </div>
+        {/* Agent mode: what it's doing in the app for them while the call goes on (they can steer it by talking). */}
+        <AnimatePresence>
+          {working && ready && phase !== 'error' && (
+            <motion.div
+              key="working"
+              initial={{ opacity: 0, y: 4, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -4, scale: 0.96 }}
+              transition={spring}
+              className="milled mt-2 flex max-w-[420px] items-center gap-2 rounded-full px-3 py-1 text-[11.5px] text-fg-2"
+              title="Working in the app — talk to change or stop it"
+            >
+              <Loader className="size-3.5" />
+              <span className="truncate first-letter:uppercase">{working}</span>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {ready ? (
           <div className="mt-5 flex min-h-[96px] w-full max-w-[560px] items-start justify-center">
@@ -163,7 +180,7 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
                 </motion.p>
               ) : (
                 <motion.p key="hint" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="text-center text-[12.5px] text-fg-3">
-                  {phase === 'connecting' ? 'Warming up the voice…' : phase === 'speaking' || phase === 'thinking' ? 'Talk any time to interrupt' : muted ? 'Unmute to talk' : 'Just start talking'}
+                  {phase === 'connecting' ? 'Warming up the voice…' : phase === 'speaking' || phase === 'thinking' ? 'It hears you while it talks — just cut in' : muted ? 'Unmute to talk' : 'Just start talking'}
                 </motion.p>
               )}
             </AnimatePresence>
@@ -179,6 +196,12 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
           )}
         </AnimatePresence>
         {voice?.note && ready && <div className="mt-2 max-w-[440px] text-center text-[11.5px] text-fg-3">{voice.note}</div>}
+        {/* Duplex asks the model every 0.6 s: a model that takes much longer makes the call slow to react. */}
+        {tickMs !== undefined && tickMs > 1500 && ready && phase !== 'error' && (
+          <div className="mt-2 max-w-[440px] text-center text-[11.5px] text-fg-3">
+            This model takes {(tickMs / 1000).toFixed(1)} s a moment, so it reacts slowly. A smaller or faster model — or one on a single GPU — makes the call much snappier.
+          </div>
+        )}
       </div>
 
       <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: 0.1 }} className="flex shrink-0 items-center gap-4 pt-4 pb-10 max-md:pb-8">
@@ -220,7 +243,7 @@ function Setup({ status, error, onInstall, onVoices }: { status: VoiceChatStatus
         <>
           <p className="text-fg">Talk with the chat's model, out loud.</p>
           <p className="mt-1.5">
-            Voice chat listens on this PC: it hears when you speak, knows when you've finished and writes down what you said — then the reply is spoken as it's written, and you can cut in any time. The listening models download once ({gb(status.downloadBytes)}) and run on the processor.
+            Voice chat listens on this PC while it talks: every moment the model hears what you just said and decides whether to speak or listen — so it can go “mm-hm”, wait while you think, and stop when you cut in. Ask it to do things in the app and it gets on with them while you keep talking. The listening models download once ({gb(status.downloadBytes)}) and run on the processor.
           </p>
           {(error || status.error) && <p className="mt-2 text-danger">{error || status.error}</p>}
           <Button size="sm" variant="primary" className="mt-3" onClick={onInstall}>

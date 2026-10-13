@@ -1319,8 +1319,11 @@ export interface ChatMessage {
   reasoning?: string
   /** How long the model thought, ms. */
   thinkingMs?: number
-  /** Said in voice chat (`lib/voice-chat`); `interrupted`: the reply was cut off there by the user talking. */
-  voice?: { interrupted?: boolean }
+  /**
+   * Said in voice chat (`lib/voice-chat`); `interrupted`: the reply was cut off there by the user talking; `request`:
+   * the voice handed these words to the agent (duplex agent mode).
+   */
+  voice?: { interrupted?: boolean; request?: boolean }
   /** A note from Stitch itself, not the user (subagents finished…): shown as a small card; the model reads it as context. */
   note?: true
   /** A background batch's subagents (on its note), with their conversations. */
