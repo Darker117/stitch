@@ -276,7 +276,17 @@ void app.whenReady().then(() => {
     if (col === 'characters') void cancelWhere({ type: 'character', id })
     if (col === 'flows') void cancelWhere({ type: 'flow', id })
     db(col).delete(id)
+    // A deleted story's memory bank goes once its Undo has passed (Stories offers one).
+    if (col === 'adventures')
+      setTimeout(() => {
+        if (!db('adventures').get(id) && db('storyMemory').get(id)) db('storyMemory').delete(id)
+      }, 120_000)
   })
+  // …and banks of stories deleted while Stitch was closed (or before the Undo passed).
+  setTimeout(() => {
+    const ids = new Set(db('adventures').list().map((a) => a.id))
+    for (const m of db('storyMemory').list()) if (!ids.has(m.id)) db('storyMemory').delete(m.id)
+  }, 90_000)
 
   // Dev: STITCH_BOOT_TRACE=1 prints how long each service took to register.
   const trace = !app.isPackaged && process.env.STITCH_BOOT_TRACE === '1'

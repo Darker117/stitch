@@ -1,8 +1,9 @@
 // Context assembly for one generation — pure and deterministic.
 //
 // system  = writing guide + AI instructions + POV + safety + player + plot essentials
-//           + cast roster + story summary + the story's memory (goal, relationships,
-//           remembered scenes, where things stand — `memory.ts memoryPick`)
+//           + cast roster + story summary + the story's memory — its Hindsight bank
+//           (`@shared/hindsight memoryContext`: the standing answers, then what recall
+//           finds for this moment), or a story's older memory (`memory.ts memoryPick`)
 //           + older memory-bank facts + triggered story cards
 // history = actions as alternating assistant (story) / user (player) messages,
 //           fitted newest-first into (contextLength − responseLength − the
@@ -12,6 +13,7 @@
 // Story scripts see the same context rendered the AI Dungeon way (`aidContext`)
 // and may rewrite it; `fromAidContext` turns their text back into model input.
 import type { AdventureSettings, MemoryEntry, PlotComponents, StoryAction, StoryCard, StoryMemory } from '@shared/types'
+import { memoryContext, recallLine, type MemoryBank, type RecallItem } from '@shared/hindsight'
 import { fillUser } from '@shared/tavern'
 import { storySkillInstructions } from '@/lib/skills'
 import { CAST_NOTE, castRoster } from './cast'
@@ -24,8 +26,11 @@ export interface ContextInput {
   cards: StoryCard[]
   /** The older memory bank's facts. */
   memories: MemoryEntry[]
-  /** The story's memory (used while `settings.memoryBank` is on). */
+  /** The story's older memory (used while `settings.memoryBank` is on and it has no bank yet). */
   memory?: StoryMemory
+  /** The story's memory bank (Hindsight's system, `@shared/hindsight`), and the moment's embedding for its meaning search. */
+  bank?: MemoryBank
+  bankVector?: number[]
   /** History in order. The newest player action (if any) is already the last item. */
   actions: StoryAction[]
   settings: Pick<AdventureSettings, 'contextLength' | 'responseLength' | 'safety' | 'memoryBank'>
@@ -57,8 +62,8 @@ export interface ContextResult {
   included: StoryCard[]
   triggered: StoryCard[]
   memoriesUsed: MemoryEntry[]
-  /** What of the story's memory made it in. */
-  memory: MemoryPick
+  /** What of the story's memory made it in (`bank`: recalled from its Hindsight bank). */
+  memory: MemoryPick & { bank?: { recalled: RecallItem[]; sections: string[] } }
   /** Writing guide + AI instructions + POV + safety: the system prompt without story sections. */
   instructions: string
   /** The pieces that made it in, for the AI Dungeon rendering (`memory` = the story's memory as the narrator reads it). */
@@ -241,8 +246,9 @@ export function buildContext(input: ContextInput): ContextResult {
   // Always-on lorebook cards first (while they fit), then the ones the story mentioned.
   const triggered = [...constantCards(input.cards), ...triggeredCards(input.cards, recent, pinned)]
   const memories = settings.memoryBank ? relevantMemories(input.memories, recent.slice(0, 3).join('\n')) : []
-  const mem = settings.memoryBank ? input.memory : undefined
-  const hasMemory = !!mem && (mem.scenes.length > 0 || mem.relationships.length > 0 || !!mem.status?.text.trim() || !!mem.goal?.text.trim())
+  const bank = settings.memoryBank && input.bank && (input.bank.facts.length > 0 || input.bank.models.some((m) => m.answer.trim())) ? input.bank : undefined
+  const mem = settings.memoryBank && !bank ? input.memory : undefined
+  const hasMemory = !!bank || (!!mem && (mem.scenes.length > 0 || mem.relationships.length > 0 || !!mem.status?.text.trim() || !!mem.goal?.text.trim()))
 
   const fixed = tokens(core) + tokens(tail) + MSG_OVERHEAD * 2 + 8
   let avail = budget - fixed
@@ -264,8 +270,16 @@ export function buildContext(input: ContextInput): ContextResult {
 
   // The story's memory of what came before the passages that made it in: at most 60% of what's left.
   const firstStory = picked.length ? story[picked[picked.length - 1]].i : input.actions.length
-  let memPick = memoryPick(mem ?? { scenes: [], relationships: [] }, input.actions, firstStory, hasMemory ? Math.floor(Math.max(0, avail) * 0.6) : 0, recent.slice(0, 3).join('\n'))
+  let memPick: ContextResult['memory'] = memoryPick(mem ?? { scenes: [], relationships: [] }, input.actions, firstStory, mem ? Math.floor(Math.max(0, avail) * 0.6) : 0, recent.slice(0, 3).join('\n'))
   let memBlock = memorySections(memPick, section)
+  // A bank: the standing answers, then what recall finds for this moment (passages the context has word for word left out).
+  let bankCtx: ReturnType<typeof memoryContext> | undefined
+  if (bank) {
+    const inContext = new Set(picked.map((k) => story[k].a.id))
+    bankCtx = memoryContext(bank, { text: recent.slice(0, 3).join('\n'), vector: input.bankVector, now: input.actions.length, exclude: inContext, playerName: player.name }, Math.floor(Math.max(0, avail) * 0.6))
+    memBlock = bankCtx.sections.map((s) => section(s.title, s.body)).join('')
+    memPick = { goal: '', people: '', scenes: [], status: '', tokens: bankCtx.tokens, bank: { recalled: bankCtx.recalled, sections: bankCtx.sections.map((s) => s.title) } }
+  }
   if (memBlock) avail -= tokens(memBlock)
 
   const includedMem: MemoryEntry[] = []
@@ -294,7 +308,13 @@ export function buildContext(input: ContextInput): ContextResult {
   avail -= used - before
   // Scenes the context now has word for word go, and what they took extends history once more.
   const firstNow = picked.length ? story[picked[picked.length - 1]].i : input.actions.length
-  if (memPick.scenes.some((s) => !s.manual && s.from >= firstNow)) {
+  // Recalled facts the context now has word for word go (their passages made it in after all).
+  if (bankCtx && bankCtx.recalled.some((r) => r.kind === 'fact' && r.turn >= firstNow)) {
+    const kept = bankCtx.recalled.filter((r) => !(r.kind === 'fact' && r.turn >= firstNow))
+    const was = tokens(memBlock)
+    memBlock = bankCtx.sections.map((s) => (s.title.startsWith('Remembered') ? section(s.title, kept.map(recallLine).join('\n')) : section(s.title, s.body))).join('')
+    memPick = { ...memPick, tokens: memPick.tokens - (was - tokens(memBlock)), bank: { recalled: kept, sections: memPick.bank?.sections ?? [] } }
+  } else if (memPick.scenes.some((s) => !s.manual && s.from >= firstNow)) {
     memPick = { ...memPick, scenes: memPick.scenes.filter((s) => s.manual || s.from < firstNow) }
     const was = tokens(memBlock)
     memBlock = memorySections(memPick, section)

@@ -1,5 +1,5 @@
 // One generation turn (streamed) plus background upkeep: the story's memory
-// (`memory-run.ts`) and auto summarization of passages that fell out of the
+// (Hindsight's system, `hindsight-run.ts`) and auto summarization of passages that fell out of the
 // window. Story scripts'
 // Context hook runs between building the context and calling the model.
 // Thinking (`thinking.ts`): the narrator's level and budget go with the request,
@@ -19,7 +19,8 @@ import { applyPrefill, hideLeadingBlock, prefillSupported, type ReplyPrefill } f
 import { hasScriptHook, runContextScripts, scriptMemory } from './scripts/play'
 import { cleanOutput, contextLine, isAiAction, streamingDisplay } from './text'
 import { helperEffort, inputThinking, narratorThink, ThinkTimer, type ThinkPlan } from './thinking'
-import { stopRemembering, updateMemory } from './memory-run'
+import type { MemoryBank } from '@shared/hindsight'
+import { recallInput, stopRemembering, updateMemory } from './hindsight-run'
 
 export interface TurnResult {
   text: string
@@ -51,7 +52,7 @@ export function turnThinking(adv: Pick<Adventure, 'settings'>, llm: LlmChoice | 
   return narratorThink(adv.settings, kind, info, { contextLength: Math.min(adv.settings.contextLength, contextWindow(llm) ?? Infinity), prefill })
 }
 
-export function contextFor(adv: Adventure, history: StoryAction[], llm?: LlmChoice): ContextResult {
+export function contextFor(adv: Adventure, history: StoryAction[], llm?: LlmChoice, recalled: { bank?: MemoryBank; vector?: number[] } = {}): ContextResult {
   const choice = llm ?? storyModel(adv)
   // Scripts' state.memory takes precedence over the plot components (as in AID).
   const mem = scriptMemory(adv)
@@ -61,6 +62,9 @@ export function contextFor(adv: Adventure, history: StoryAction[], llm?: LlmChoi
     cards: adv.cards,
     memories: adv.memories,
     memory: adv.memory,
+    // The story's memory bank (as the store has it, unless the turn fetched it with the moment's embedding).
+    bank: recalled.bank ?? db.get('storyMemory', adv.id),
+    bankVector: recalled.vector,
     actions: history,
     settings: adv.settings,
     player: adv.player,
@@ -133,7 +137,15 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
   const done = withTextTurn(llm, async () => {
     // Stopped before it began: no scripts run, nothing is sent.
     if (aborted) throw new Error('Stopped')
-    const ctx = contextFor(adv, history, llm)
+    // The memory recalls for this moment (its meaning search embeds the latest passages first, when it can).
+    const moment = history
+      .filter((a) => a.type !== 'see' && a.text.trim())
+      .slice(-3)
+      .map((a) => a.text)
+      .join('\n')
+    const recalled = await recallInput(adv, moment).catch(() => ({}))
+    if (aborted) throw new Error('Stopped')
+    const ctx = contextFor(adv, history, llm, recalled)
     sent = ctx
     // Context hook: scripts may rewrite what the model sees.
     const scripted = await runContextScripts(adv.id, history, ctx)
@@ -251,7 +263,8 @@ export async function upkeep(advId: string, ctx: ContextResult): Promise<void> {
     const run = { effort: helperEffort(adv.settings, 'upkeep'), signal }
     const count = adv.actions.filter(isAiAction).length
 
-    // Memory (`memory-run.ts`): the passages played since become scenes, with the status, people and goal.
+    // Memory (Hindsight's system, `hindsight-run.ts`): the passages played since become facts, observations form from
+    // them and the standing answers (where things stand, the goal, the people, open threads, the world) are kept current.
     if (adv.settings.memoryBank && !skipped(misses.get(advId)?.memories, count)) {
       const r = await updateMemory(advId, ctx.firstIncluded, llm, run)
       if (signal.aborted) return

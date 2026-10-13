@@ -113,7 +113,12 @@ export interface AppSettings {
    * Stories: `nsfwThumbs` = how pictures of stories tagged NSFW look in lists and grids (unset = 'blur'; inside the story
    * they always show); `thinking` = how stories think when a story has no thinking settings of its own.
    */
-  stories?: { nsfwThumbs?: 'blur' | 'show'; thinking?: StoryThinking }
+  /**
+   * `memoryEmbed`: the embedding model story memory's meaning search uses (`@shared/hindsight` recall) — unset =
+   * automatic (the first local one the text connectors offer, e.g. LM Studio's nomic-embed-text), null = off (recall
+   * then runs on keywords, the graph and story time).
+   */
+  stories?: { nsfwThumbs?: 'blur' | 'show'; thinking?: StoryThinking; memoryEmbed?: { connectorId: ID; model: string } | null }
   /** App updates from GitHub Releases. */
   updates: { autoDownload: boolean }
   /** Phone remote: the Stitch Android app connects over the LAN (or Tailscale) on this port. */
@@ -1876,6 +1881,7 @@ export type CollectionName =
   | 'radioStations'
   | 'imageStyles'
   | 'comfyWorkflows'
+  | 'storyMemory'
 
 export interface CollectionMap {
   connectors: Connector
@@ -1912,6 +1918,8 @@ export interface CollectionMap {
   imageStyles: import('./image-styles').ImageStylePreset
   /** ComfyUI workflows saved from the ComfyUI page (`@shared/comfy-workflows`; recipes `workflow:<id>`). */
   comfyWorkflows: import('./comfy-workflows').ComfyWorkflowDoc
+  /** Each story's memory bank — Hindsight's system (`@shared/hindsight`), one per adventure (id = the adventure's). */
+  storyMemory: import('./hindsight').MemoryBank
 }
 
 export interface DbChange {

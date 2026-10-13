@@ -13,8 +13,8 @@ import { buildTimeline } from '@/features/stories/engine/media'
 import { playerFields, withoutCastMember } from '@/features/stories/engine/player'
 import { makeAllStoryCharacters, makeStoryCharacter, storyCastOf, type StoryRef } from '@/features/stories/engine/story-characters'
 import { isAiAction } from '@/features/stories/engine/text'
-import { inOrder, memoryOf, samePerson, statusLive, unremembered } from '@/features/stories/engine/memory'
-import { editMemory, rebuildMemory, rememberAll } from '@/features/stories/engine/memory-run'
+import { bankStats, entitiesIn, findEntity, modelTitle, recall, type MemEntity, type MemFact, type MemModel, type MemObservation } from '@shared/hindsight'
+import { askMemory, bankOf, editBank, loadBank, rebuildMemory, recallInput, refreshModel, rememberAll } from '@/features/stories/engine/hindsight-run'
 import { HELPERS, thinkingPatch } from '@/features/stories/engine/thinking'
 import { mergeImageParams } from '@/lib/image-settings'
 import { db } from '@/stores/db'
@@ -615,22 +615,30 @@ const storyMemory: AppTool = {
     name: 'story_memory',
     group: 'stories',
     description:
-      'An adventure’s memory (side panel → Memory): the scenes remembered as it’s played — short-term (the latest few, with the status: where things stand) and long-term (everything before them) — the relationships (the people who matter to the player: name, role, about) and the goal. The story model writes it every few turns; the narrator reads it every turn. action get = all of it (scene id, title, when, text, tier, the passages it covers); add_scene { title, when, text, tier }; edit_scene { id, title / when / text / tier }; forget_scenes { ids }; set_status { text }; set_person { name, role, about } (adds or updates them; what the user or you write here stays); forget_person { name }; set_goal { text } ("" = the story sets it); remember_now = remember every passage not remembered yet (in the background); rebuild = forget what the story model wrote and remember the whole story again (the user’s own entries stay); on / off = the story’s Memory switch.',
+      'An adventure’s memory (side panel → Memory) — Hindsight’s system: facts read from the passages as it’s played (the world’s and the player’s own; when / where / who / why, the people, places and things they name, what caused them), observations the memory forms from them (beliefs with their evidence and history), the people, places and things it knows, and standing answers it keeps current (now = where things stand, goal, people, threads = open threads, world). The narrator reads the standing answers and what recall finds every turn. Actions: get (overview); recall { query } = what the narrator would remember for that (with which searches found it); ask { question } = an answer from all of it, with what it cites; facts { entity, type world|experience, limit }; observations { entity, limit }; entities; entity { name } = their observations and facts; add_fact { text, when, type }; edit_fact { id, text }; forget_facts { ids }; add_observation { text }; edit_observation { id, text }; forget_observations { ids }; set_answer { model: now|goal|people|threads|world, text } (the user’s from then on); auto_answer { model } (the memory keeps it current again); refresh { model } (rewrite it now); mission { text } (what the memory should care about); disposition { skepticism, literalism, empathy } (1–5, how ask reasons); remember_now (read every passage not read yet, in the background); rebuild (forget what the story model wrote and read the whole story again — the user’s own stays); on / off (the story’s Memory switch). What the user or you write or edit stays.',
     parameters: {
       type: 'object',
       properties: {
         adventure: { type: 'string' },
-        action: { type: 'string', enum: ['get', 'add_scene', 'edit_scene', 'forget_scenes', 'set_status', 'set_person', 'forget_person', 'set_goal', 'remember_now', 'rebuild', 'on', 'off'] },
-        id: { type: 'string', description: 'edit_scene: the scene’s id (get lists them).' },
-        ids: { type: 'array', items: { type: 'string' }, description: 'forget_scenes: scene ids.' },
-        title: { type: 'string' },
-        when: { type: 'string', description: 'When the scene happens in the story ("Sun 11:49", "Day 3, dawn"); "" clears it.' },
-        text: { type: 'string', description: 'The scene / status / goal text.' },
-        tier: { type: 'string', enum: ['short', 'long'] },
-        name: { type: 'string', description: 'set_person / forget_person.' },
-        role: { type: 'string', description: 'set_person: what they are to the player, in 1–3 words.' },
-        about: { type: 'string', description: 'set_person: who they are to the player and how things stand.' },
-        confirm: { type: 'boolean', description: 'forget_scenes / forget_person / rebuild: only after the user said yes.' }
+        action: {
+          type: 'string',
+          enum: ['get', 'recall', 'ask', 'facts', 'observations', 'entities', 'entity', 'add_fact', 'edit_fact', 'forget_facts', 'add_observation', 'edit_observation', 'forget_observations', 'set_answer', 'auto_answer', 'refresh', 'mission', 'disposition', 'remember_now', 'rebuild', 'on', 'off']
+        },
+        query: { type: 'string', description: 'recall: what to look for.' },
+        question: { type: 'string', description: 'ask: the question.' },
+        id: { type: 'string' },
+        ids: { type: 'array', items: { type: 'string' } },
+        text: { type: 'string' },
+        when: { type: 'string', description: 'add_fact: when it happens in the story ("Day 2, evening").' },
+        type: { type: 'string', enum: ['world', 'experience'], description: 'experience = the player’s own; world = everything else.' },
+        entity: { type: 'string', description: 'facts / observations: only those about this person, place or thing.' },
+        name: { type: 'string', description: 'entity: a person, place or thing (any name it goes by).' },
+        model: { type: 'string', description: 'set_answer / auto_answer / refresh: now, goal, people, threads, world (or a model id).' },
+        skepticism: { type: 'number' },
+        literalism: { type: 'number' },
+        empathy: { type: 'number' },
+        limit: { type: 'number' },
+        confirm: { type: 'boolean', description: 'forget_facts / forget_observations / rebuild: only after the user said yes.' }
       },
       required: ['adventure', 'action']
     }
@@ -642,97 +650,140 @@ const storyMemory: AppTool = {
     if (!adv) return notFound(args.adventure)
     const action = str(args.action)
     const now = Date.now()
-    const m = memoryOf(adv)
-    const view = (a: Adventure): Record<string, unknown> => {
-      const mm = memoryOf(a)
-      return {
-        story: a.title,
-        on: a.settings.memoryBank,
-        goal: mm.goal?.text ?? '',
-        status: mm.status?.text ?? '',
-        status_current: statusLive(mm, a.actions),
-        relationships: mm.relationships.map((r) => ({ name: r.name, role: r.role, about: r.text })),
-        scenes: inOrder(mm.scenes).map((s) => ({ id: s.id, title: s.title, ...(s.when ? { when: s.when } : {}), tier: s.tier, text: s.text, ...(s.manual ? { added_by_user: true } : { passages: `${s.from + 1}-${s.upTo + 1}` }) })),
-        not_remembered_yet: unremembered(a.actions, mm.scenes)
-      }
-    }
-    if (action === 'get') return ok(view(adv))
     if (action === 'on' || action === 'off') {
       await db.update('adventures', adv.id, (cur) => ({ ...cur, settings: { ...cur.settings, memoryBank: action === 'on' } }))
       return ok({ story: adv.title, on: action === 'on' })
     }
+    const bank = await loadBank(adv)
+    const name = (id: string): string => bank.entities.find((e) => e.id === id)?.name ?? id
+    const factView = (f: MemFact): Record<string, unknown> => ({ id: f.id, text: f.text, ...(f.when ? { when: f.when } : {}), ...(f.where ? { where: f.where } : {}), type: f.type, kind: f.kind, about: f.entities.map(name), passage: f.turn + 1, ...(f.causes?.length ? { caused_by: f.causes } : {}), ...(f.byUser ? { by_user: true } : {}) })
+    const obsView = (o: MemObservation): Record<string, unknown> => ({ id: o.id, text: o.text, facts: o.proof, about: o.entities.map(name), ...(o.history.length ? { versions: o.history.length + 1 } : {}), ...(o.byUser ? { by_user: true } : {}) })
+    const modelOf = (key: string): MemModel | undefined => bank.models.find((m) => m.builtin === key || m.id === key || modelTitle(m).toLowerCase() === key.toLowerCase())
+    const entityOf = (n: string): MemEntity | undefined => findEntity(bank, n, adv.player.name) ?? bank.entities.find((e) => e.name.toLowerCase().includes(n.toLowerCase()))
+    const limit = Math.max(1, Math.min(200, typeof args.limit === "number" ? args.limit : 40))
+    if (action === 'get') {
+      const s = bankStats(bank)
+      return ok({
+        story: adv.title,
+        on: adv.settings.memoryBank,
+        ...s,
+        not_read_yet: adv.actions.filter((a, i) => a.type !== 'see' && a.text.trim() && i < adv.actions.length - 3 && !bank.retained[a.id]).length,
+        answers: bank.models.map((m) => ({ model: m.builtin ?? m.id, title: modelTitle(m), answer: m.answer || '(not written yet)', ...(m.byUser ? { by_user: true } : {}) })),
+        recent_observations: [...bank.observations].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 12).map(obsView),
+        entities: bank.entities.slice(0, 40).map((e) => ({ name: e.name, kind: e.kind, ...(e.aliases.length ? { also: e.aliases } : {}) })),
+        mission: bank.mission ?? '(default: everything the narrator needs)',
+        disposition: bank.disposition,
+        meaning_search: bank.embed ? bank.embed.model : 'off (keywords, the graph and story time)'
+      })
+    }
+    if (action === 'recall') {
+      const query = str(args.query ?? args.text).trim()
+      if (!query) return fail('recall needs a query.')
+      const { vector } = await recallInput(adv, query)
+      const found = recall(bank, { text: query, vector, now: adv.actions.length, budget: 1600, playerName: adv.player.name })
+      return ok({ story: adv.title, found: found.map((r) => ({ id: r.id, kind: r.kind, text: r.text, ...(r.when ? { when: r.when } : {}), found_by: Object.keys(r.ranks) })) })
+    }
+    if (action === 'ask') {
+      const question = str(args.question ?? args.query ?? args.text).trim()
+      if (!question) return fail('ask needs a question.')
+      const r = await askMemory(adv.id, question, ctx.signal)
+      return ok({ story: adv.title, answer: r.answer, cites: r.cites })
+    }
+    if (action === 'facts') {
+      const e = args.entity ? entityOf(str(args.entity)) : undefined
+      if (args.entity && !e) return fail('Nobody / nothing by that name in this memory.', { entities: bank.entities.slice(0, 40).map((x) => x.name) })
+      const t = str(args.type)
+      const list = bank.facts.filter((f) => (!e || f.entities.includes(e.id)) && (t !== 'world' && t !== 'experience' ? true : f.type === t))
+      return ok({ story: adv.title, total: list.length, facts: list.slice(-limit).map(factView) })
+    }
+    if (action === 'observations') {
+      const e = args.entity ? entityOf(str(args.entity)) : undefined
+      if (args.entity && !e) return fail('Nobody / nothing by that name in this memory.')
+      const list = bank.observations.filter((o) => !e || o.entities.includes(e.id)).sort((a, b) => b.updatedAt - a.updatedAt)
+      return ok({ story: adv.title, total: list.length, observations: list.slice(0, limit).map(obsView) })
+    }
+    if (action === 'entities') {
+      const count = (id: string): number => bank.facts.filter((f) => f.entities.includes(id)).length
+      return ok({ story: adv.title, entities: [...bank.entities].sort((a, b) => count(b.id) - count(a.id)).map((e) => ({ name: e.name, kind: e.kind, facts: count(e.id), ...(e.aliases.length ? { also: e.aliases } : {}) })) })
+    }
+    if (action === 'entity') {
+      const e = entityOf(str(args.name ?? args.entity))
+      if (!e) return fail('Nobody / nothing by that name in this memory.', { entities: bank.entities.slice(0, 40).map((x) => x.name) })
+      return ok({ story: adv.title, name: e.name, kind: e.kind, also: e.aliases, observations: bank.observations.filter((o) => o.entities.includes(e.id)).map(obsView), facts: bank.facts.filter((f) => f.entities.includes(e.id)).slice(-limit).map(factView) })
+    }
+    const text = str(args.text).trim()
+    if (action === 'add_fact') {
+      if (!text) return fail('add_fact needs text.')
+      const turn = Math.max(0, adv.actions.length - 1)
+      const id = nanoid(8)
+      await editBank(adv.id, (b) => ({ ...b, facts: [...b.facts, { id, text, ...(str(args.when).trim() ? { when: str(args.when).trim() } : {}), kind: 'state', type: str(args.type) === 'experience' ? 'experience' : 'world', entities: entitiesIn(b, text, adv.player.name), turn, actionId: adv.actions[turn]?.id ?? '', sig: '', at: now, byUser: true }], pending: [...b.pending, id] }))
+      return ok({ story: adv.title, added: id })
+    }
+    if (action === 'edit_fact') {
+      const id = str(args.id)
+      if (!bank.facts.some((f) => f.id === id) || !text) return fail('edit_fact needs the id of a fact (facts lists them) and text.')
+      await editBank(adv.id, (b) => ({ ...b, facts: b.facts.map((f) => (f.id === id ? { ...f, text, byUser: true, vec: undefined } : f)) }))
+      return ok({ story: adv.title, edited: id })
+    }
+    if (action === 'forget_facts' || action === 'forget_observations') {
+      const ids = Array.isArray(args.ids) ? args.ids.map(str) : [str(args.id)].filter(Boolean)
+      const facts = action === 'forget_facts'
+      const hits = facts ? bank.facts.filter((f) => ids.includes(f.id)) : bank.observations.filter((o) => ids.includes(o.id))
+      if (!hits.length) return fail(`No ${facts ? 'facts' : 'observations'} with those ids.`)
+      if (!confirmed(args, ctx, 'caution')) return ask(`Forget ${hits.length} ${facts ? 'fact' : 'observation'}${hits.length === 1 ? '' : 's'} from the memory of “${adv.title}”? Ask the user; call again with confirm: true after a yes.`)
+      await editBank(adv.id, (b) =>
+        facts
+          ? { ...b, facts: b.facts.filter((f) => !ids.includes(f.id)), pending: b.pending.filter((x) => !ids.includes(x)), observations: b.observations.map((o) => ({ ...o, facts: o.facts.filter((x) => !ids.includes(x)) })) }
+          : { ...b, observations: b.observations.filter((o) => !ids.includes(o.id)) }
+      )
+      return ok({ story: adv.title, forgot: hits.length })
+    }
+    if (action === 'add_observation') {
+      if (!text) return fail('add_observation needs text.')
+      const turn = Math.max(0, adv.actions.length - 1)
+      const id = nanoid(8)
+      await editBank(adv.id, (b) => ({ ...b, observations: [...b.observations, { id, text, entities: entitiesIn(b, text, adv.player.name), facts: [], proof: 0, history: [], from: turn, to: turn, at: now, updatedAt: now, byUser: true }] }))
+      return ok({ story: adv.title, added: id })
+    }
+    if (action === 'edit_observation') {
+      const id = str(args.id)
+      if (!bank.observations.some((o) => o.id === id) || !text) return fail('edit_observation needs the id of an observation (observations lists them) and text.')
+      await editBank(adv.id, (b) => ({ ...b, observations: b.observations.map((o) => (o.id === id ? { ...o, text, byUser: true, history: [...o.history, { text: o.text, at: o.updatedAt, facts: o.facts, reason: 'Edited' }], updatedAt: now, vec: undefined } : o)) }))
+      return ok({ story: adv.title, edited: id })
+    }
+    if (action === 'set_answer' || action === 'auto_answer' || action === 'refresh') {
+      const m = modelOf(str(args.model))
+      if (!m) return fail('Which answer? model: now, goal, people, threads or world.', { models: bank.models.map((x) => x.builtin ?? x.id) })
+      if (action === 'refresh') {
+        await refreshModel(adv.id, m.id)
+        return ok({ story: adv.title, model: modelTitle(m), answer: bankOf(adv.id)?.models.find((x) => x.id === m.id)?.answer ?? '' })
+      }
+      if (action === 'auto_answer') {
+        await editBank(adv.id, (b) => ({ ...b, models: b.models.map((x) => (x.id === m.id ? { ...x, byUser: false, seen: 0 } : x)) }))
+        return ok({ story: adv.title, model: modelTitle(m), note: 'The memory keeps it current again (it’s rewritten after the next turn).' })
+      }
+      if (!text) return fail('set_answer needs text.')
+      await editBank(adv.id, (b) => ({ ...b, models: b.models.map((x) => (x.id === m.id ? { ...x, answer: text, byUser: true, history: x.answer ? [...x.history, { answer: x.answer, at: x.refreshedAt }] : x.history, refreshedAt: now } : x)) }))
+      return ok({ story: adv.title, model: modelTitle(m), answer: text })
+    }
+    if (action === 'mission') {
+      await editBank(adv.id, (b) => ({ ...b, mission: text || undefined }))
+      return ok({ story: adv.title, mission: text || '(default)' })
+    }
+    if (action === 'disposition') {
+      const clamp = (v: unknown, cur: number): number => (typeof v === 'number' ? Math.max(1, Math.min(5, Math.round(v))) : cur)
+      await editBank(adv.id, (b) => ({ ...b, disposition: { skepticism: clamp(args.skepticism, b.disposition.skepticism), literalism: clamp(args.literalism, b.disposition.literalism), empathy: clamp(args.empathy, b.disposition.empathy) } }))
+      return ok({ story: adv.title, disposition: bankOf(adv.id)?.disposition })
+    }
     if (action === 'remember_now') {
       if (!adv.settings.memoryBank) return fail('Memory is off for this story (action on switches it on).')
       void rememberAll(adv.id)
-      return ok({ story: adv.title, remembering: unremembered(adv.actions, m.scenes), note: 'It runs in the background; get shows the scenes as they’re written. A new turn stops it.' })
+      return ok({ story: adv.title, note: 'Reading every passage not read yet, in the background (facts, then observations and the standing answers); get shows it as it grows. A new turn stops it.' })
     }
     if (action === 'rebuild') {
-      if (!confirmed(args, ctx, 'caution')) return ask(`This forgets every scene, the status, relationships and goal the story model wrote for “${adv.title}” and reads the whole story again (the user’s own entries stay). Ask the user; call again with confirm: true after a yes.`)
+      if (!confirmed(args, ctx, 'caution')) return ask(`This forgets every fact, observation and standing answer the story model wrote for “${adv.title}” and reads the whole story again (the user’s own stay). Ask the user; call again with confirm: true after a yes.`)
       void rebuildMemory(adv.id)
-      return ok({ story: adv.title, note: 'Remembering the whole story again in the background.' })
-    }
-    const text = str(args.text).trim()
-    if (action === 'add_scene') {
-      if (!text) return fail('add_scene needs text.')
-      const at = Math.max(0, adv.actions.length - 1)
-      const scene = { id: nanoid(8), title: str(args.title).trim() || text.split(/\s+/).slice(0, 4).join(' '), ...(str(args.when).trim() ? { when: str(args.when).trim() } : {}), text, from: at, upTo: at, sig: '', tier: (str(args.tier) === 'long' ? 'long' : 'short') as 'short' | 'long', manual: true, byUser: true, createdAt: now, updatedAt: now }
-      await editMemory(adv.id, (cur) => ({ ...cur, scenes: [...cur.scenes, scene] }))
-      return ok({ story: adv.title, added: scene.id })
-    }
-    if (action === 'edit_scene') {
-      const id = str(args.id)
-      if (!m.scenes.some((s) => s.id === id)) return fail('No scene with that id (get lists them).')
-      await editMemory(adv.id, (cur) => ({
-        ...cur,
-        scenes: cur.scenes.map((s) => {
-          if (s.id !== id) return s
-          const when = args.when !== undefined ? str(args.when).trim() : s.when
-          return { ...s, ...(str(args.title).trim() ? { title: str(args.title).trim() } : {}), ...(text ? { text } : {}), ...(args.tier === 'long' || args.tier === 'short' ? { tier: args.tier } : {}), when: when || undefined, byUser: true, updatedAt: now }
-        })
-      }))
-      return ok({ story: adv.title, edited: id })
-    }
-    if (action === 'forget_scenes') {
-      const ids = Array.isArray(args.ids) ? args.ids.map(str) : []
-      const hits = m.scenes.filter((s) => ids.includes(s.id))
-      if (!hits.length) return fail('No scenes with those ids (get lists them).')
-      if (!confirmed(args, ctx, 'caution')) return ask(`Forget ${hits.length} remembered scene${hits.length === 1 ? '' : 's'} (${hits.map((s) => s.title).join(', ')})? Ask the user; call again with confirm: true after a yes.`)
-      await editMemory(adv.id, (cur) => ({ ...cur, scenes: cur.scenes.filter((s) => !ids.includes(s.id)) }))
-      return ok({ story: adv.title, forgot: hits.length })
-    }
-    if (action === 'set_status') {
-      if (!text) return fail('set_status needs text.')
-      await editMemory(adv.id, (cur) => ({ ...cur, status: { ...(cur.status ?? { from: 0, upTo: Math.max(0, adv.actions.length - 1), sig: '' }), text, updatedAt: now, byUser: true } }))
-      return ok({ story: adv.title, status: text })
-    }
-    if (action === 'set_goal') {
-      await editMemory(adv.id, (cur) => {
-        const { goal: _drop, ...rest } = cur
-        return text ? { ...rest, goal: { text, updatedAt: now, byUser: true } } : rest
-      })
-      return ok({ story: adv.title, goal: text || '(the story sets it)' })
-    }
-    const name = str(args.name).trim()
-    if (action === 'set_person') {
-      if (!name) return fail('set_person needs a name.')
-      await editMemory(adv.id, (cur) => {
-        const at = cur.relationships.findIndex((r) => samePerson(r.name, name))
-        const role = args.role !== undefined ? str(args.role).trim() : undefined
-        const about = args.about !== undefined ? str(args.about).trim() : undefined
-        if (at < 0) return { ...cur, relationships: [...cur.relationships, { id: nanoid(8), name, role: role ?? '', text: about ?? '', updatedAt: now, byUser: true }] }
-        const r = cur.relationships[at]
-        const next = [...cur.relationships]
-        next[at] = { ...r, name, ...(role !== undefined ? { role } : {}), ...(about !== undefined ? { text: about } : {}), updatedAt: now, byUser: true }
-        return { ...cur, relationships: next }
-      })
-      return ok({ story: adv.title, person: name })
-    }
-    if (action === 'forget_person') {
-      const hit = m.relationships.find((r) => samePerson(r.name, name))
-      if (!hit) return fail('No such person in the relationships.', { relationships: m.relationships.map((r) => r.name) })
-      if (!confirmed(args, ctx, 'caution')) return ask(`Forget ${hit.name} from the relationships of “${adv.title}”? Ask the user; call again with confirm: true after a yes.`)
-      await editMemory(adv.id, (cur) => ({ ...cur, relationships: cur.relationships.filter((r) => r.id !== hit.id) }))
-      return ok({ story: adv.title, forgot: hit.name })
+      return ok({ story: adv.title, note: 'Reading the whole story again in the background.' })
     }
     return fail(`Unknown action ${action}.`)
   }

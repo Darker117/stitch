@@ -793,6 +793,10 @@ export interface IpcInvoke {
   'llm:countTokens': [[connectorId: ID, model: string, texts: string[]], number[] | null]
   /** Unload one model that something of Stitch's own loaded (subagents): LM Studio instances of it / Ollama keep_alive 0. */
   'llm:release': [[connectorId: ID, model: string], { unloaded: number }]
+  /** Embedding models the text connectors offer (story memory's meaning search, `services/llm/embed.ts`). */
+  'llm:embedModels': [[], { connectorId: ID; model: string; name: string; local: boolean }[]]
+  /** Texts → vectors with an embedding model. */
+  'llm:embed': [[req: { connectorId: ID; model: string; input: string[] }], { vectors: number[][]; dims: number }]
 
   // comfy
   'comfy:status': [[], ComfyStatus[]]

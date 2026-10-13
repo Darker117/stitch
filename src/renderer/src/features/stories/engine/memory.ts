@@ -1,4 +1,6 @@
-// A story's memory, as the user's reference app keeps it: the scenes played so far, each a titled paragraph of
+// A story's OLDER memory (before Hindsight's system — `@shared/hindsight`, `hindsight-run.ts`): read as the turn's
+// memory only while a story has no bank yet (it becomes one — `fromOldMemory` — the first time its bank is made), as the
+// user's reference app kept it: the scenes played so far, each a titled paragraph of
 // what happened (the latest few short-term, everything before them long-term), where things stand now (status), the
 // people who matter to the player (relationships) and what the player is working towards (goal).
 //

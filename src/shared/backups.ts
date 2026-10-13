@@ -51,7 +51,8 @@ export const COLLECTION_AREA: Record<CollectionName, BackupArea | null> = {
   productions: 'studio',
   radioStations: 'music',
   imageStyles: 'settings',
-  comfyWorkflows: 'skills'
+  comfyWorkflows: 'skills',
+  storyMemory: 'stories'
 }
 
 /**

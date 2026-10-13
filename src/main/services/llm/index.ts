@@ -1,4 +1,5 @@
 import type { LlmRequest, LlmResult } from '@shared/ipc'
+import { embedModels, embedTexts } from './embed'
 import { chatWindow, estimateTokens, IMAGE_TOKENS, modelOutput } from '@shared/context'
 import { clampBudget, CONTEXT_LOADS, EFFORT_BUDGET, effectiveEffort, effortSupport, OFF_BUDGET, thinkingRoom } from '@shared/llm-params'
 import type { LlmConnector, LlmKind, LlmModelInfo } from '@shared/types'
@@ -397,6 +398,8 @@ export function registerLlm(): void {
   handle('llm:complete', (req) => completeLlm(req))
 
   handle('llm:countTokens', (id, model, texts) => countTokens(id, model, texts))
+  handle('llm:embedModels', () => embedModels())
+  handle('llm:embed', (req) => embedTexts(req.connectorId, req.model, req.input))
 
   handle('llm:loadState', async (id, model) => {
     const c = connector(id)
