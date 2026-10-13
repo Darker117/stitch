@@ -103,6 +103,9 @@ export function beatFor(p: Production): number | undefined {
 }
 
 export const sceneOf = (p: Production, id: ID | undefined): Scene | undefined => p.scenes.find((s) => s.id === id)
+
+/** Clips run first frame → last frame (on unless the production turned it off). */
+export const firstLastOn = (p: Pick<Production, 'qa'>): boolean => p.qa?.firstLast !== false
 export const refOf = (p: Production, id: ID | undefined): RefSheet | undefined => p.refs.find((r) => r.id === id)
 
 /** "#3" — a shot's number in the cut. */
@@ -147,7 +150,7 @@ export function replan(p: Production): Production {
     const place = !!placeSheet(p, scene) || !!refOf(p, scene?.locationId)
     const lipSync = raw.lipSync ?? (!!p.lipSync && (raw.lines ?? []).some((l) => !l.thought))
     const shot: Shot = { ...raw, lipSync }
-    const model = pickModel(shot, { models, prefer: p.videoRecipeId, refs, place, prevClip: prevPlanned, refModelReady, canPaint, refVideo: !!(raw.refVideo && db.get('assets', raw.refVideo)) })
+    const model = pickModel(shot, { models, prefer: p.videoRecipeId, refs, place, prevClip: prevPlanned, refModelReady, canPaint, refVideo: !!(raw.refVideo && db.get('assets', raw.refVideo)), firstLast: firstLastOn(p) })
     const recipe = recipes.find((r) => r.id === model?.recipeId)
     const timing = timeShot(shot, { kind: p.kind, beat, limits: recipe ? limitsOf(recipe) : undefined, modelName: recipe?.name })
     const lines: DialogueLine[] | undefined = shot.lines?.map((l, i) => ({ ...l, at: timing.lineAt[i] ?? l.at }))

@@ -371,6 +371,27 @@ export function registerAssets(): void {
     }
     return { deleted, kept }
   })
+  handle('assets:trash', async (ids) => {
+    const copies = comfyCopiesOf(ids)
+    void Promise.resolve().then(() => copies?.())
+    const uses = assetUsage()
+    let trashed = 0
+    let kept = 0
+    for (const id of ids) {
+      const a = db('assets').get(id)
+      if (!a) continue
+      // Still in use somewhere: only out of the library, its file kept (the next launch tidies it like any other).
+      if (uses.has(id)) {
+        db('assets').patch(id, { hidden: true })
+        kept++
+        continue
+      }
+      db('assets').delete(id)
+      trashed++
+      for (const p of [a.path, a.thumbPath]) if (p && existsSync(p) && statSync(p).isFile()) await shell.trashItem(p).catch(() => {})
+    }
+    return { trashed, kept }
+  })
   handle('assets:usage', (ids) => {
     const uses = assetUsage()
     return Object.fromEntries(ids.filter((id) => uses.has(id)).map((id) => [id, uses.get(id)!]))

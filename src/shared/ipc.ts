@@ -748,6 +748,11 @@ export interface IpcInvoke {
   'assets:delete': [[id: ID, deleteFile: boolean], void]
   /** Bulk delete / remove from library (`deleteFiles: false` keeps the files on disk). */
   'assets:deleteMany': [[ids: ID[], deleteFiles: boolean], { deleted: number; kept: number }]
+  /**
+   * Rejected takes (picture checks): out of the library with their files moved to the Recycle Bin, never deleted for
+   * good; one still in use only leaves the library (like `assets:deleteMany`).
+   */
+  'assets:trash': [[ids: ID[]], { trashed: number; kept: number }]
   /** What still uses each asset, for ids that are in use. */
   'assets:usage': [[ids: ID[]], Record<ID, AssetUse[]>]
   'assets:probe': [[path: string], MediaProbe]

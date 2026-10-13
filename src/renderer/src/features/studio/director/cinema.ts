@@ -250,6 +250,8 @@ export interface VideoCaps {
   available: boolean
   /** Starts on a given picture (keyframe / previous shot's last frame). */
   firstFrame: boolean
+  /** Also ends on a given picture (first frame → last frame takes). */
+  lastFrame: boolean
   /** Reference pictures it takes (characters, places, props). */
   refs: number
   /** Voice samples it takes. */
@@ -277,6 +279,7 @@ export function videoCaps(r: RecipeInfo, lipSyncPass = false): VideoCaps {
     name: r.name,
     available: !!r.available,
     firstFrame: has(r, (p) => p.key === 'firstFrame' || (p.type === 'image' && /first|start|init/i.test(p.key))),
+    lastFrame: has(r, (p) => p.key === 'lastFrame' || (p.type === 'image' && /last|end/i.test(p.key))),
     refs: images ? (images.maxItems ?? 4) : 0,
     voices: audios ? (audios.maxItems ?? 1) : 0,
     lipSync: native || (lipSyncPass && r.id !== 'lipsync-latentsync'),
@@ -303,6 +306,11 @@ export interface PickContext {
   canPaint: boolean
   /** The user gave a clip whose motion / camera the shot follows. */
   refVideo?: boolean
+  /**
+   * Clips go first frame → last frame (the production's checks, on by default): a keyframe and a last frame made from
+   * it hold everyone on-model at both ends, so a model that takes both is used even for big moves and lip sync.
+   */
+  firstLast?: boolean
 }
 
 /**
@@ -335,6 +343,11 @@ export function pickModel(shot: Shot, ctx: PickContext): ShotModel | undefined {
     if (m) return pick(m, 'reference', `${m.name} follows the motion and camera of your reference clip, with the sheets as references.`)
   }
   const big = MOVES[shot.camera.move]?.big
+  // First frame → last frame: the keyframe and a last frame edited from it pin the look at both ends of the take —
+  // steadier than references, which drift in style (seen on anime: washed-out, semi-3D) — unless the production asked
+  // for another model.
+  const both = ctx.firstLast && ctx.canPaint ? (prefer?.firstFrame && prefer.lastFrame ? prefer : !prefer ? ok.find((m) => m.firstFrame && m.lastFrame && fits(m)) : undefined) : undefined
+  if (both && (ctx.refs || ctx.place || needsSync || big)) return pick(both, 'keyframe', `A keyframe painted from the ${[ctx.refs ? 'character sheets' : '', ctx.place ? 'location sheet' : ''].filter(Boolean).join(' and ') || 'production’s look'} and a last frame made from it hold everyone on-model at both ends of the take; ${both.name} animates between them.`)
   if ((ctx.refs || ctx.place) && big && ctx.refModelReady && refModel && (!prefer || prefer.refs > 0)) {
     return pick(prefer ?? refModel, 'reference', `${(prefer ?? refModel).name} with the sheets as references: the ${MOVES[shot.camera.move].label.toLowerCase()} shows them from new sides, which references keep on-model better than one keyframe.`)
   }

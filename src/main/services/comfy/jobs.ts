@@ -15,7 +15,7 @@ import { scanModelsDir } from './process'
 import { notifyFinished, updateTaskbar } from '../native'
 import { workflowForRecipe, workflowRecipes } from '../skills/workflows'
 import { musicJobChanged, musicJobDone } from './music-jobs'
-import { productionJobChanged, productionJobDone, releaseStuckShots } from './production-jobs'
+import { isTake, productionJobChanged, productionJobDone, releaseStuckShots } from './production-jobs'
 import { copyRef, dropCopy, dropUpload, keepInApp, sha1Of } from './outputs'
 import { withSoundtrack } from './soundtrack'
 import { translateRefTags, type RefCounts } from '@shared/ref-tags'
@@ -83,6 +83,10 @@ export function initJobs(instances: () => Instance[]): void {
   for (const j of interrupted) fallBack(j)
   // The Director's shots waiting on renders that didn't survive the restart wait no more.
   releaseStuckShots((id) => jobs.get(id) ?? db('jobs').get(id) ?? undefined)
+  // Picture-check takes still out belong to a check run that's gone with the restart: nothing would use them, so they
+  // stop once the ComfyUIs are reachable again (their shots were released above and are made again by the next run).
+  const takes = [...jobs.values()].filter((j) => isTake(j) && (j.status === 'queued' || j.status === 'running')).map((j) => j.id)
+  if (takes.length) setTimeout(() => takes.forEach((id) => void cancel(id).catch(() => {})), 15_000)
   setInterval(() => void reconcile(), 3000)
 }
 

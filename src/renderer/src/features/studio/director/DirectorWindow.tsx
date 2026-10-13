@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from 'react'
 import { nanoid } from 'nanoid'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { ChevronDown, Clapperboard, Film, Megaphone, Music2, Plus, Sparkles, Tv, X } from 'lucide-react'
+import { ChevronDown, Clapperboard, EyeOff, Film, Megaphone, Music2, Plus, Sparkles, Tv, X } from 'lucide-react'
 import { approvalModeOf } from '@shared/approvals'
 import type { ThinkingEffort } from '@shared/llm-params'
 import type { Chat, ID } from '@shared/types'
@@ -27,7 +27,9 @@ import { FloatingWindow } from '@/components/floating-window'
 import { useDockGutter } from '@/components/shell/dock'
 import { IconButton } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/controls'
-import { Menu, MenuItem, MenuLabel, MenuSeparator } from '@/components/ui/overlay'
+import { Menu, MenuItem, MenuLabel, MenuSeparator, Tooltip } from '@/components/ui/overlay'
+import { inspectModelName, modelSees, useInspectLlm } from '@/lib/inspect'
+import { modelLabel } from '@/lib/llm'
 import { db, useCollection, useDoc } from '@/stores/db'
 import { useAgent } from '@/stores/agents'
 import { toast } from '@/stores/toast'
@@ -270,6 +272,10 @@ function ModelStrip({ chat, effort, onEffort }: { chat?: Chat; effort?: Thinking
   const fallback = useDirectorLlm()
   const llm = chat?.llm ?? fallback
   const support = effortOf(llm)
+  // The Director works best on a model that can see (it looks at keyframes and clips itself); the picture checks run on
+  // one either way when there is one.
+  const sees = modelSees(llm)
+  const checker = useInspectLlm(llm)
   const chatUltra = useUltra(chat, 'ultra')
   const ultra = chatUltra.onStandard ? chatUltra : { ...chatUltra, onStandard: () => onEffort(undefined) }
   const setEffort = async (e: ThinkingEffort): Promise<void> => {
@@ -280,6 +286,14 @@ function ModelStrip({ chat, effort, onEffort }: { chat?: Chat; effort?: Thinking
   return (
     <div className="flex items-center gap-1 px-2 pt-1 pb-1">
       <ModelPicker value={llm} onChange={(c) => void setDirectorLlm(c, chat?.id)} variant="ghost" className="h-7 max-w-[220px] min-w-0 px-1.5 text-[11.5px]" />
+      {sees === false && (
+        <Tooltip content={`${modelLabel(llm)} can’t look at pictures. A model that can see gets the best results here: it looks at the keyframes and clips itself. ${checker ? `The picture checks still run with ${inspectModelName(checker)}.` : 'The picture checks need one too: Settings → Images → Picture checks.'}`}>
+          <span className="flex shrink-0 items-center gap-1 rounded-full px-1.5 py-px text-[10.5px] text-warning milled">
+            <EyeOff className="size-2.5" />
+            can’t see
+          </span>
+        </Tooltip>
+      )}
       <span className="min-w-2 flex-1" />
       <EffortPill value={chat ? chat.effort : effort} support={support} onChange={(e) => void setEffort(e)} llm={llm} ultra={ultra} />
       <ContextRing

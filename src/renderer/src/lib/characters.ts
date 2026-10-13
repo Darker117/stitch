@@ -1,6 +1,7 @@
 // Character consistency: sheet slots, reference selection and scene requests
 // that keep characters on-model across images and video.
 import type { Character, GenFollowUp, GenJob, GenRequest, ID, ImageChoice, LoraRef, RecipeInfo, SheetSlot } from '@shared/types'
+import { faceHidden } from '@shared/inspect'
 import { invoke } from '@/lib/api'
 import { imageChoice, withImageSettings } from '@/lib/image-settings'
 import { buildPrompt, promptFormat } from '@/lib/prompt-format'
@@ -22,7 +23,17 @@ export interface SlotDef {
   aspect: string
 }
 
-const KEEP = 'Keep the exact same person from <image1>: identical face, hairstyle, hair colour, skin tone, body shape, outfit, accessories and markings. Plain light-grey studio background, soft even light, sharp focus, character reference photo.'
+/**
+ * What a sheet panel keeps from the character's reference (`label`): the same person — or, when their face is always
+ * hidden (a mask, a helmet), the same mask with the face kept hidden ("identical face" made editors draw one) — in the
+ * reference's own art style: a drawing stays a drawing, so steep angles don't drift into 3D renders.
+ */
+export function keepWords(c: Pick<Character, 'appearance'>, label = '<image1>'): string {
+  const who = faceHidden(c.appearance)
+    ? `Keep the exact same character from ${label}: the same mask covering their whole face — the face stays completely hidden exactly as in ${label}, never a human face, skin, nose or mouth where the mask is — and the same hair or hood, body shape, outfit, accessories and markings.`
+    : `Keep the exact same person from ${label}: identical face, hairstyle, hair colour, eye colour, skin tone, body shape, outfit, accessories and markings.`
+  return `${who} Drawn in exactly the same art style, line work, shading and colouring as ${label} — a drawing stays a drawing and a photo stays a photo, never turned into a 3D render. Plain light-grey studio background, soft even light, sharp focus, a clean character reference sheet panel.`
+}
 
 export const SHEET_SLOTS: SlotDef[] = [
   { slot: 'front', label: 'Front', group: 'angles', aspect: '3:4', tags: 'upper body, portrait, looking at viewer, facing viewer, expressionless', prompt: 'Head-and-shoulders portrait facing the camera straight on, neutral expression.' },
@@ -152,7 +163,7 @@ export function takesImages(recipe: RecipeInfo | undefined): boolean {
 export function sheetSlotRequest(c: Character, slot: SlotDef, recipe: RecipeInfo, extra?: Record<string, unknown>): GenRequest {
   const ref = c.referenceAssetId ?? c.sheet.front
   if (!ref) throw new Error('Upload a reference image first')
-  const prompt = recipe.id === 'flux2-klein' ? `${slot.prompt} ${KEEP.replace(/<image1>/g, 'image 1')}` : `${slot.prompt} ${KEEP}`
+  const prompt = `${slot.prompt} ${keepWords(c, recipe.id === 'flux2-klein' ? 'image 1' : '<image1>')}`
   const words = Array.isArray(extra?.words) && extra.words.length ? ` ${(extra.words as string[]).join(', ')}` : ''
   const params = Object.fromEntries(Object.entries(extra ?? {}).filter(([k, v]) => k !== 'words' && v !== undefined && v !== '' && !(Array.isArray(v) && !v.length)))
   return {
@@ -205,7 +216,7 @@ export function paintedSheetRequest(c: Character, slot: SlotDef, paint: RecipeIn
   const klein = edit.id === 'flux2-klein'
   const label = (n: number): string => (klein ? `image ${n}` : `<image${n}>`)
   const match: Record<string, unknown> = {
-    prompt: `Redraw ${label(1)} as the same picture — keep its art style, pose, camera angle, framing, expression, lighting and background exactly — but make the person in it exactly the person in ${label(2)}: identical face, hairstyle, hair colour, eye colour, skin tone, body shape, outfit, accessories and markings, drawn in the art style of ${label(1)}. Exactly one person. Change nothing else and add no text.`,
+    prompt: `Redraw ${label(1)} as the same picture — keep its art style, pose, camera angle, framing, expression, lighting and background exactly — but make the person in it exactly the person in ${label(2)}: ${faceHidden(c.appearance) ? `the same mask hiding their whole face (no human face visible), the same hair or hood` : 'identical face, hairstyle, hair colour, eye colour, skin tone'}, body shape, outfit, accessories and markings, drawn in the art style of ${label(1)}. Exactly one person. Change nothing else and add no text.`,
     images: [ref],
     aspect: slot.aspect,
     quality: params.quality

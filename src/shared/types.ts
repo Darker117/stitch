@@ -87,6 +87,12 @@ export interface AppSettings {
   comfyManager?: boolean
   /** ArtCraft's engines (FilmCraft, EffectCraft) behind the Studio: keep them up to date from their releases (default on). */
   craft?: { autoUpdate?: boolean }
+  /**
+   * Picture checks (`@shared/inspect`, `lib/inspect.ts`): the model that looks at every picture and clip before it's
+   * used (one that can see; unset = the Director's own model when it can, else the first model that can), and how
+   * hard it thinks.
+   */
+  inspect?: { llm?: { connectorId: ID; model: string } | null; effort?: import('./llm-params').ThinkingEffort }
   ffmpegPath?: string
   theme: ThemeSettings
   /** Default text model used across the app (story, agent, card generation). */

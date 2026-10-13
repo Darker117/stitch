@@ -257,7 +257,7 @@ function ExtendDialogBody({ target, open }: { target: ExtendTarget; open: boolea
             onKeyDown={(e) => {
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void go()
             }}
-            placeholder="[Shot 1] Slow push-in as she turns toward the door… Ambient sound: rain on the window."
+            placeholder="One continuous take: slow push-in as she turns toward the door… Ambient sound: rain on the window."
             className="text-[12.5px] leading-relaxed"
           />
           <div className="mt-1 text-[10.5px] text-fg-3">Camera, action and setting like a director; lines below are added word for word.</div>

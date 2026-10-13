@@ -1,11 +1,13 @@
 // The Director window's Board: the production at a glance — its runtime against the target, the checks, the reference
 // sheets (each a little stack of its views), and the scenes with every shot: its frame (clip, else keyframe), number,
 // place in the cut and length (and why), camera, action, who's in it, lip sync, the video model and path (why in the
-// tooltip), status and the notes. Buttons shoot what's missing and assemble the cut; a shot's menu re-shoots it.
+// tooltip), status and the notes. Buttons shoot what's missing and assemble the cut; a shot's menu re-shoots it. The
+// picture checks (`qa.ts`): on / off, the model that checks, first → last frame clips and takes per picture in the
+// Checks chip; each shot shows what its checks are doing, its verdicts and what still needs a look.
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { AlertTriangle, AudioLines, Box, Check, ChevronDown, Clapperboard, Clock, Film, Gauge, ImageIcon, Layers, Link2, MapPin, MoreHorizontal, Palette, Play, Scissors, Sparkles, UserRound, Wand2, Workflow, X } from 'lucide-react'
+import { AlertTriangle, ArrowRight, AudioLines, Box, Check, ChevronDown, Clapperboard, Clock, Eye, Film, Gauge, ImageIcon, Layers, Link2, MapPin, MoreHorizontal, Palette, Play, Scissors, ShieldAlert, ShieldCheck, Sparkles, UserRound, Wand2, Workflow, X } from 'lucide-react'
 import type { Production, RefSheet, Shot } from '@shared/production'
 import { PRODUCTION_KINDS } from '@shared/production'
 import type { ID } from '@shared/types'
@@ -25,12 +27,15 @@ import { toast } from '@/stores/toast'
 import { cameraShort, clock, layout } from './cinema'
 import { landShots, timelineFor } from './landing'
 import { productionEta } from './eta'
-import { getProduction, songOf, updateProduction } from './production'
+import { firstLastOn, getProduction, songOf, updateProduction } from './production'
 import { paintRef, viewsOf } from './refs'
 import { cancelShot, shootShots, shotRequest, type ShootWhat } from './shoot'
 import { LorasDialog } from './LorasDialog'
 import { invoke } from '@/lib/api'
 import { openOnCanvas } from '@/features/comfyui/open'
+import { inspectModelName, useInspectLlm } from '@/lib/inspect'
+import { productionLlm } from './llm'
+import { checkSheets, qaLine, writeBibles } from './qa'
 
 const KIND_ICON: Record<RefSheet['kind'], React.ReactNode> = { character: <UserRound />, location: <MapPin />, prop: <Box />, style: <Palette /> }
 
@@ -73,7 +78,7 @@ function QualityChip({ p }: { p: Production }): React.JSX.Element {
   return (
     <Menu
       trigger={
-        <button aria-label={`Clip quality: ${label}`} className="clay-ghost flex h-6 items-center gap-1 rounded-full px-2 text-[10.5px] font-semibold text-fg-2">
+        <button aria-label={`Clip quality: ${label}`} className="clay-ghost flex h-6 shrink-0 items-center gap-1 rounded-full px-2 text-[10.5px] font-semibold whitespace-nowrap text-fg-2">
           <Gauge className="size-3 text-accent" />
           {label}
           <ChevronDown className="size-3 text-fg-3" />
@@ -88,6 +93,79 @@ function QualityChip({ p }: { p: Production }): React.JSX.Element {
           </span>
         </MenuItem>
       ))}
+    </Menu>
+  )
+}
+
+const TAKES = [2, 4, 6]
+
+/**
+ * The production's picture checks: on / off (on whenever a model that can see is set up), the model that checks,
+ * first → last frame clips, how many takes a picture gets, and checking the sheets now.
+ */
+function ChecksChip({ p }: { p: Production }): React.JSX.Element {
+  const navigate = useNavigate()
+  const llm = useInspectLlm(productionLlm(p))
+  const [busy, setBusy] = useState(false)
+  const off = p.qa?.enabled === false
+  const label = !llm ? 'Checks · no model' : off ? 'Checks off' : `Checks · ${inspectModelName(llm)}`
+  const set = (patch: Partial<NonNullable<Production['qa']>>): void => void updateProduction(p.id, (cur) => ({ ...cur, qa: { ...cur.qa, ...patch } }))
+  const attempts = p.qa?.attempts ?? 4
+  return (
+    <Menu
+      trigger={
+        <button aria-label={`Picture checks: ${label}`} className={cn('clay-ghost flex h-6 max-w-[220px] min-w-0 items-center gap-1 rounded-full px-2 text-[10.5px] font-semibold whitespace-nowrap', !llm || off ? 'text-fg-3' : 'text-fg-2')}>
+          {!llm || off ? <ShieldAlert className="size-3 shrink-0 text-warning" /> : <ShieldCheck className="size-3 shrink-0 text-accent" />}
+          <span className="truncate">{label}</span>
+          {busy ? <Spinner className="size-3" /> : <ChevronDown className="size-3 shrink-0 text-fg-3" />}
+        </button>
+      }
+    >
+      <MenuItem icon={!off && llm ? <Check /> : <span className="size-3.5" />} disabled={!llm} onSelect={() => set({ enabled: off })}>
+        <span className="flex flex-col">
+          <span>Check every picture and clip</span>
+          <span className="text-[11px] text-fg-3">{llm ? 'Keyframes, last frames, clips and sheets, before the next step' : 'Needs a model that can see pictures'}</span>
+        </span>
+      </MenuItem>
+      <MenuItem icon={firstLastOn(p) ? <Check /> : <span className="size-3.5" />} onSelect={() => set({ firstLast: !firstLastOn(p) })}>
+        <span className="flex flex-col">
+          <span>First → last frame clips</span>
+          <span className="text-[11px] text-fg-3">A last frame made from each keyframe holds everyone on-model</span>
+        </span>
+      </MenuItem>
+      <MenuItem icon={p.qa?.keepRejects ? <Check /> : <span className="size-3.5" />} onSelect={() => set({ keepRejects: !p.qa?.keepRejects })}>
+        Keep turned-down takes
+      </MenuItem>
+      <MenuSeparator />
+      {TAKES.map((n) => (
+        <MenuItem key={n} icon={attempts === n ? <Check /> : <span className="size-3.5" />} onSelect={() => set({ attempts: n, clipAttempts: Math.max(2, Math.round(n * 0.75)) })}>
+          Up to {n} takes a picture
+        </MenuItem>
+      ))}
+      <MenuSeparator />
+      <MenuItem
+        icon={<Eye />}
+        disabled={!llm || off || busy}
+        onSelect={() => {
+          setBusy(true)
+          void (async () => {
+            try {
+              const line = await checkSheets(p.id)
+              const n = await writeBibles(p.id)
+              toast.success('Reference sheets checked', [line ?? 'Every sheet picture was already checked', n ? `wrote ${n} word-for-word look${n === 1 ? '' : 's'}` : ''].filter(Boolean).join(' — '))
+            } catch (err) {
+              toast.error('Couldn’t check the sheets', errorText(err))
+            } finally {
+              setBusy(false)
+            }
+          })()
+        }}
+      >
+        Check the reference sheets now
+      </MenuItem>
+      <MenuItem icon={<Gauge />} onSelect={() => navigate('/settings?tab=images')}>
+        The model that checks…
+      </MenuItem>
     </Menu>
   )
 }
@@ -134,9 +212,10 @@ export function Board({ production: p }: { production: Production }): React.JSX.
       <section className="glass hairline rounded-2xl p-3.5">
         <div className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <div className="label-caps">{PRODUCTION_KINDS[p.kind].label} · {p.aspect}</div>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <div className="label-caps whitespace-nowrap">{PRODUCTION_KINDS[p.kind].label} · {p.aspect}</div>
               <QualityChip p={p} />
+              <ChecksChip p={p} />
             </div>
             <div className="mt-1 truncate text-[14px] font-semibold text-fg">{p.title}</div>
             {p.logline && <div className="mt-0.5 line-clamp-2 text-[12px] leading-snug text-fg-3">{p.logline}</div>}
@@ -295,7 +374,10 @@ function ShotRow({ p, s, start, onOpen }: { p: Production; s: Shot; start: numbe
   const recipe = useGen((st) => st.recipes.find((r) => r.id === s.model?.recipeId))
   const no = p.shots.indexOf(s) + 1
   const frame = s.clipAssetId ?? s.keyframeAssetId
-  const st = s.status === 'planned' && s.keyframeAssetId ? { label: 'Keyframe', tone: 'text-fg-2' } : STATUS[s.status]
+  const st = s.status === 'rendering' && s.qa?.stage ? { label: s.qa.stage, tone: 'text-accent' } : s.status === 'planned' && s.keyframeAssetId ? { label: 'Keyframe', tone: 'text-fg-2' } : STATUS[s.status]
+  const review = s.qa?.review ?? []
+  const checked = !review.length && [s.qa?.keyframe, s.qa?.end, s.qa?.clip].some((v) => v?.pass)
+  const notesList = [...review, ...(s.notes ?? [])]
   return (
     <motion.div layout transition={spring} className="glass hairline rounded-xl p-2">
       <div className="flex gap-2.5">
@@ -314,7 +396,9 @@ function ShotRow({ p, s, start, onOpen }: { p: Production; s: Shot; start: numbe
             <Tooltip content={s.timing ?? ''}>
               <span className="rounded-full px-1.5 py-px text-[10.5px] text-fg-2 tabular-nums milled">{s.duration.toFixed(1)} s</span>
             </Tooltip>
-            <span className={cn('ml-auto shrink-0 text-[10.5px] font-medium', st.tone)}>{st.label}</span>
+            <span className={cn('ml-auto min-w-0 truncate text-[10.5px] font-medium', st.tone)} title={st.label}>
+              {st.label}
+            </span>
             <Menu
               align="end"
               trigger={
@@ -358,6 +442,25 @@ function ShotRow({ p, s, start, onOpen }: { p: Production; s: Shot; start: numbe
               </span>
             ))}
             {s.lipSync && <span className="rounded-full px-1.5 py-px text-[10.5px] text-accent milled">lip sync</span>}
+            {checked && (
+              <Tooltip content={qaLine(s) ?? 'Checked'}>
+                <span className="flex items-center gap-0.5 rounded-full px-1.5 py-px text-[10.5px] text-success milled">
+                  <ShieldCheck className="size-2.5" /> checked
+                </span>
+              </Tooltip>
+            )}
+            {review.length > 0 && (
+              <Tooltip content={review.join(' · ')}>
+                <span className="flex items-center gap-0.5 rounded-full px-1.5 py-px text-[10.5px] text-warning milled">
+                  <ShieldAlert className="size-2.5" /> needs a look
+                </span>
+              </Tooltip>
+            )}
+            {s.endFrameAssetId && (
+              <button type="button" onClick={() => onOpen(s.endFrameAssetId!)} className="flex items-center gap-0.5 rounded-full px-1.5 py-px text-[10.5px] text-fg-2 milled hover:text-fg" aria-label={`Shot ${no}: its last frame`}>
+                <ArrowRight className="size-2.5" /> last frame
+              </button>
+            )}
             {s.continuity === 'continue' && (
               <span className="flex items-center gap-0.5 rounded-full px-1.5 py-px text-[10.5px] text-fg-2 milled">
                 <Link2 className="size-2.5" /> continues
@@ -373,16 +476,16 @@ function ShotRow({ p, s, start, onOpen }: { p: Production; s: Shot; start: numbe
           </div>
         </div>
       </div>
-      {(s.error || s.notes?.length) && (
+      {(s.error || notesList.length > 0) && (
         <button type="button" onClick={() => setNotes((v) => !v)} className="mt-1.5 flex w-full items-center gap-1.5 text-left text-[11px] text-warning">
           <AlertTriangle className="size-3 shrink-0" />
-          <span className="truncate">{s.error ? <span className="text-danger">{s.error}</span> : `${s.notes!.length} note${s.notes!.length === 1 ? '' : 's'}`}</span>
+          <span className="truncate">{s.error ? <span className="text-danger">{s.error}</span> : `${notesList.length} note${notesList.length === 1 ? '' : 's'}${review.length ? ` — ${review.length} from the picture checks` : ''}`}</span>
         </button>
       )}
       <AnimatePresence initial={false}>
-        {notes && s.notes?.length && (
+        {notes && notesList.length > 0 && (
           <motion.ul initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.22, ease }} className="overflow-hidden">
-            {s.notes.map((n) => (
+            {notesList.map((n) => (
               <li key={n} className="mt-1 pl-4.5 text-[11px] leading-snug text-fg-3">
                 {n}
               </li>

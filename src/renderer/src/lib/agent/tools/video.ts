@@ -18,7 +18,7 @@ import { need, notReady, recipesNow, renderInFlow } from './media-util'
 const VIDEO_ASPECTS = ['16:9', '9:16', '1:1', '4:3', '3:4']
 
 export function guide(): string {
-  return `- Video prompts (MiniMax H3): ${promptFormat('h3-fast').guide} More shots can follow as "[Shot 2] At 00:02.5 the camera cuts to …". Durations 4–8 s work best.\n- To animate a picture you made, pass its asset id as first_frame_asset_id (or use animate_image).
+  return `- Video prompts (MiniMax H3): ${promptFormat('h3-fast').guide} Only a clip that is meant to cut numbers its shots ("[Shot 1] … [Shot 2] At 00:02.5 the camera cuts to …"); otherwise it is one continuous take. When nobody speaks, say every mouth stays closed (H3 makes up speech otherwise). Animating a picture of people, a last frame (last_frame_asset_id) made from it by the image editor keeps them on-model. Durations 4–8 s work best.\n- To animate a picture you made, pass its asset id as first_frame_asset_id (or use animate_image).
 - A song or recording the user gives (attached audio, or a song by title): pass it as audio with the part to use (audio_start / audio_end, up to 15 s) and the characters — the clip follows it from the first frame and their lips move with it (lip_sync sung / spoken), or music = it just plays under the shot. Sung clips lip-sync to the song's vocals alone (split out with the stem splitter, then cut at the same part) and get the whole song back as their sound.
 - A whole music video from a full song the user uploads: use the Director (production kind music-video with the song, then finish_production) — it splits the vocals out, cuts them per shot and renders each lip-synced shot on H3 Reference with the characters' sheets.`
 }

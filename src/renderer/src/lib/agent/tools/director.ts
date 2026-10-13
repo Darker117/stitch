@@ -28,6 +28,8 @@ import { cutCaptions, landShots, timelineFor } from '@/features/studio/director/
 import { openDirector, useDirector } from '@/features/studio/director/store'
 import { autopilotRunning, deleteProduction, startAutopilot, stopAutopilot } from '@/features/studio/director/autopilot'
 import { productionEta } from '@/features/studio/director/eta'
+import { qaLine, qaSettings } from '@/features/studio/director/qa'
+import { inspectModelName } from '@/lib/inspect'
 import { etaWords, finishWords } from '@/lib/render-eta'
 import type { Snap } from '@/components/floating-window'
 import { navigateApp } from '../app-nav'
@@ -290,10 +292,10 @@ function refLine(r: Production['refs'][number]): Record<string, unknown> {
   if (r.kind === 'character') {
     const c = r.characterId ? db.get('characters', r.characterId) : undefined
     const sheet = c ? Object.values(c.sheet).filter((id) => id && db.get('assets', id)).length : 0
-    return { id: r.id, kind: r.kind, name: r.name, character: c?.id, portrait: !!(c && characterRefs(c, 1).length), sheet_panels: sheet, voice: !!(c && hasVoice(c.voice)), painting: !!r.pending, error: r.error }
+    return { id: r.id, kind: r.kind, name: r.name, character: c?.id, portrait: !!(c && characterRefs(c, 1).length), sheet_panels: sheet, voice: !!(c && hasVoice(c.voice)), painting: !!r.pending, error: r.error, ...(r.bible ? { look: r.bible } : {}) }
   }
   const views = viewsOf(r.kind).map((v) => v.view)
-  return { id: r.id, kind: r.kind, name: r.name, views_done: views.filter((v) => r.views[v as keyof typeof r.views] && db.get('assets', r.views[v as keyof typeof r.views]!)), views_missing: views.filter((v) => !r.views[v as keyof typeof r.views]), painting: r.pending ? Object.keys(r.pending.jobs) : undefined, error: r.error }
+  return { id: r.id, kind: r.kind, name: r.name, views_done: views.filter((v) => r.views[v as keyof typeof r.views] && db.get('assets', r.views[v as keyof typeof r.views]!)), views_missing: views.filter((v) => !r.views[v as keyof typeof r.views]), painting: r.pending ? Object.keys(r.pending.jobs) : undefined, error: r.error, ...(r.bible ? { look: r.bible } : {}) }
 }
 
 function shotLine(p: Production, s: Shot, start: number): string {
@@ -302,7 +304,8 @@ function shotLine(p: Production, s: Shot, start: number): string {
   const lines = (s.lines ?? []).map((l) => `${l.speaker} @${l.at ?? '?'}s: "${l.text.slice(0, 60)}"`).join(' ')
   const model = s.model ? `${useGen.getState().recipes.find((r) => r.id === s.model!.recipeId)?.name ?? s.model.recipeId} via ${s.model.path}` : 'no video model'
   const state = s.status === 'done' ? 'shot' : s.status === 'rendering' ? 'rendering' : s.status === 'error' ? `failed: ${s.error}` : s.keyframeAssetId ? 'keyframe ready' : 'planned'
-  return [`#${shotNo(p, s.id)} (${s.id}) scene ${scene} @${clock(start)} ${s.duration}s [${s.timing ?? ''}]`, cameraShort(s.camera), s.action.slice(0, 90), who, lines, s.lipSync ? 'lip sync' : '', s.continuity === 'continue' ? 'continues' : '', model, state, s.notes?.length ? `NOTES: ${s.notes.join(' / ')}` : '']
+  const checks = qaLine(s)
+  return [`#${shotNo(p, s.id)} (${s.id}) scene ${scene} @${clock(start)} ${s.duration}s [${s.timing ?? ''}]`, cameraShort(s.camera), s.action.slice(0, 90), who, lines, s.lipSync ? 'lip sync' : '', s.continuity === 'continue' ? 'continues' : '', model, state, s.endFrameAssetId ? 'first → last frame' : '', checks ? `CHECKS: ${checks}` : '', s.qa?.review?.length ? `NEEDS A LOOK: ${s.qa.review.join(' / ')}` : '', s.notes?.length ? `NOTES: ${s.notes.join(' / ')}` : '']
     .filter(Boolean)
     .join(' | ')
 }
@@ -316,8 +319,17 @@ function report(p: Production, opts: { shots?: ID[] } = {}): Record<string, unkn
     references: p.refs.map(refLine),
     scenes: p.scenes.map((s, i) => ({ n: i + 1, id: s.id, title: s.title, location: refOf(p, s.locationId)?.name, time: s.time, lighting: s.lighting, axis: s.axis })),
     shots: picked.map((s) => shotLine(p, s, starts[p.shots.indexOf(s)])),
-    checks: p.checks
+    checks: p.checks,
+    picture_checks: checksReport(p)
   }
+}
+
+/** The production's picture checks in a line an agent can pass on. */
+function checksReport(p: Production): Record<string, unknown> {
+  const q = qaSettings(p)
+  return q.on
+    ? { on: true, checked_by: inspectModelName(q.llm), first_last_frame: q.firstLast, takes_per_picture: q.attempts, takes_per_clip: q.clipAttempts }
+    : { on: false, why: q.why, first_last_frame: q.firstLast }
 }
 
 // ─── Shot input ──────────────────────────────────────────────────────────────
@@ -542,6 +554,11 @@ const productionTool: AppTool = {
             'The image model’s settings: model (its checkpoint / model file, by name), loras ([{ name, strength }] or names — found among the installed ones by file or Civitai name; find_models / search_civitai + download_model for others), sampler, steps, cfg… With loras and no image_model, the model they were made for. The LoRAs’ trigger words are added to the look.'
         },
         video_model: { type: 'string', description: 'Recipe id every shot prefers ("auto" = picked per shot).' },
+        checks: {
+          type: 'object',
+          description: 'Picture checks (on by default whenever a model that can see is set up): a model that can see checks every keyframe, last frame, clip and sheet picture before the next step and repairs or remakes what fails. on, first_last (clips from the keyframe to a last frame made from it; default on), takes (most takes per picture, default 4), keep_rejects (default false: turned-down takes go to the Recycle Bin).',
+          properties: { on: { type: 'boolean' }, first_last: { type: 'boolean' }, takes: { type: 'number' }, keep_rejects: { type: 'boolean' } }
+        },
         notes: { type: 'string' },
         confirm: { type: 'boolean', description: 'delete: only after the user said yes.' }
       },
@@ -568,6 +585,7 @@ const productionTool: AppTool = {
         )
         const img = await imageArgs(args, undefined)
         if (str(args.image_model) || str(args.video_model) || img) await updateProduction(p.id, (cur) => withModels(cur, args, img))
+        if (args.checks && typeof args.checks === 'object') await updateProduction(p.id, (cur) => withChecks(cur, args.checks as Record<string, unknown>))
         const vocals = await prepareVocals(getProduction(p.id)!)
         return ok({ created: report(getProduction(p.id)!), ...imageNotes(img), ...songNote, ...vocals, next: 'Add reference sheets for the cast, places and props (reference_sheet), then scenes and shots — or make_music_video to have the rest done in one go.' })
       }
@@ -606,12 +624,28 @@ const productionTool: AppTool = {
             img
           )
         )
+        if (args.checks && typeof args.checks === 'object') await updateProduction(p.id, (cur) => withChecks(cur, args.checks as Record<string, unknown>))
         const vocals = song ? await prepareVocals(next) : {}
         return ok({ ...report(next), ...imageNotes(img), ...songNote, ...vocals })
       }
       return fail('action: list, get, create, update, use or delete.')
     } catch (err) {
       return failed(err)
+    }
+  }
+}
+
+/** The `checks` argument onto the production. */
+function withChecks(p: Production, c: Record<string, unknown>): Production {
+  const takes = typeof c.takes === 'number' ? Math.max(1, Math.min(8, Math.round(c.takes))) : undefined
+  return {
+    ...p,
+    qa: {
+      ...p.qa,
+      ...(c.on !== undefined || c.enabled !== undefined ? { enabled: bool(c.on ?? c.enabled) } : {}),
+      ...(c.first_last !== undefined ? { firstLast: bool(c.first_last) } : {}),
+      ...(takes ? { attempts: takes, clipAttempts: Math.max(2, Math.round(takes * 0.75)) } : {}),
+      ...(c.keep_rejects !== undefined ? { keepRejects: bool(c.keep_rejects) } : {})
     }
   }
 }
@@ -1130,7 +1164,7 @@ const renderTool: AppTool = {
     group: 'director',
     generative: true,
     description:
-      'Shoot shots: what = keyframes (cheap — review the framing first), clips (on each shot’s keyframe when it has one) or both. shots = numbers / ids (re-renders them even when they have a keyframe / clip — to regenerate one), "missing" (default: not shot yet) or "all". Shots wait for reference sheets still painting, and a shot that carries on waits for the one before. Clips land on the production’s timeline as they finish. Tell the user what is rendering; it takes minutes per clip.',
+      'Shoot shots: what = keyframes (cheap — review the framing first), clips (on each shot’s keyframe when it has one) or both. shots = numbers / ids (re-renders them even when they have a keyframe / clip — to regenerate one), "missing" (default: not shot yet) or "all". Shots wait for reference sheets still painting, and a shot that carries on waits for the one before. With picture checks on (the default whenever a model that can see is set up) every keyframe is checked and repaired or remade until it passes, each clip goes from its keyframe to a last frame made from it and checked, and the clips are checked frame by frame — all in the background; a shot that never passes keeps its best take and says what needs a look (production get). Clips land on the production’s timeline as they finish. Tell the user what is rendering; it takes minutes per clip.',
     parameters: {
       type: 'object',
       properties: {
@@ -1167,7 +1201,9 @@ const renderTool: AppTool = {
       const done = await Promise.race([work.then((r) => ({ r, all: true })), new Promise<{ r: typeof latest; all: boolean }>((res) => setTimeout(() => res({ r: latest, all: false }), 25_000))])
       const jobIds = done.r.queued.flatMap((q) => q.jobs)
       const waiting = !done.all ? (refsBusy(getProduction(p.id)!) ? 'The reference sheets are still painting: the shots wait for them, then queue by themselves.' : 'Some shots are still waiting for the shot before them; they queue by themselves.') : undefined
-      return ok({ queued: done.r.queued, skipped: done.r.skipped, notes: done.r.notes, ...(waiting ? { more: waiting } : {}) }, { jobIds })
+      const q = qaSettings(getProduction(p.id) ?? p)
+      const checking = q.on ? { picture_checks: `on — ${inspectModelName(q.llm)} checks every keyframe${what !== 'keyframes' ? ', last frame and clip' : ''} before the next step and repairs or remakes what fails, in the background; progress shows on the Board and as notes here` } : { picture_checks: `off — ${q.why}` }
+      return ok({ queued: done.r.queued, skipped: done.r.skipped, notes: done.r.notes, ...checking, ...(waiting ? { more: waiting } : {}) }, { jobIds })
     } catch (err) {
       return failed(err)
     }
@@ -1424,6 +1460,8 @@ export function guide(ctx: { groups: 'all' | AppToolGroup[]; vision: boolean; vo
   return [
     'Directing (production, reference_sheet, scenes, shots, video_models, render_shots, assemble_cut, finish_production, production_loras, shot_workflow):',
     '- Quality and time: clips render at the production’s quality (Auto = the best the GPU holds). finish_production / status say how long it takes (time_left): tell the user — anything over a minute of film takes a while on most hardware.',
+    '- Picture checks (on by default whenever a model that can see is set up — production get says picture_checks): every sheet picture, keyframe, last frame and clip is checked in detail by that model (fingers, faces, outfits against the sheets, who is in it, the place, text, style; clips for cuts, morphing and moving lips) and repaired or remade until it passes; each clip runs from its keyframe to a last frame made from it. A shot whose best take still has problems says NEEDS A LOOK: tell the user, and re-render it (render_shots) after changing what caused it. No model that can see: recommend adding one (Settings → Images → Picture checks) — the results are far better with it.',
+    '- Prompts: say everything — each person’s exact look (the references’ word-for-word look is quoted for you), where they stand and face, their pose and hands, what moves over the shot (camera move and speed, what each person does, cloth / hair / smoke), the light. Places: a few big, simple structures (busy scenery morphs), nobody in them. Nobody speaks or sings unless the shot has lines.',
     '- LoRAs: production_loras recommend finds the ones its video and keyframe models need (style, motion, camera, lip sync); tell the user what each does, download only after their yes, then use. shot_workflow opens a shot’s exact ComfyUI workflow on the ComfyUI page.',
     '- Lip sync works on every video model: H3 follows the voice itself; any other model’s clips get the lip-sync pass (LatentSync) — video_models says which, and how to install it.',
     '- Never end a turn after saying what you will do — do it with the tools in the same turn. Keep going step by step until the plan is done or you need the user (ask_user).',

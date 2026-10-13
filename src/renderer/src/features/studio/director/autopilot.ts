@@ -256,6 +256,7 @@ async function runStage(p: Production, pilot: Autopilot): Promise<AutopilotStage
   switch (pilot.stage) {
     case 'references':
       await references(p)
+      await sheetChecks(p.id)
       return after(pilot, 'references', 'plan')
     case 'plan':
       await plan(p, pilot)
@@ -319,6 +320,25 @@ async function references(p0: Production): Promise<void> {
   const now = getProduction(p.id)!
   const failed = now.refs.filter((r) => r.error || !refPainted(r))
   await note(now, settled ? `reference sheets are ready${failed.length ? ` (still missing: ${failed.map((r) => `${r.name}${r.error ? ` — ${r.error}` : ''}`).join('; ')})` : ''}.` : 'reference sheets are still painting after 3 hours; carrying on with what is ready.')
+}
+
+/**
+ * Before any shot is made from the sheets: every generated sheet picture is checked by a model that can see (repaired
+ * or painted again when it fails), and each reference's approved pictures are written up word for word — the bible
+ * every keyframe, last frame and clip prompt quotes after.
+ */
+async function sheetChecks(prodId: ID): Promise<void> {
+  if (halted(prodId)) return
+  const { checkSheets, checksOn, writeBibles } = await import('./qa')
+  const p = getProduction(prodId)
+  if (!p || !checksOn(p)) return
+  await note(p, 'checking every reference sheet picture before the shots are made from them…')
+  const line = await checkSheets(prodId, () => halted(prodId)).catch((err) => `couldn’t check the sheets (${errorText(err)})`)
+  if (halted(prodId)) return
+  const n = await writeBibles(prodId, () => halted(prodId)).catch(() => 0)
+  if (halted(prodId)) return
+  const parts = [line, n ? `wrote the word-for-word look of ${n} reference${n === 1 ? '' : 's'} from their approved pictures (every prompt quotes it)` : ''].filter(Boolean)
+  if (parts.length) await note(getProduction(prodId) ?? p, `${parts.join(' — ')}.`)
 }
 
 // ─── Plan ────────────────────────────────────────────────────────────────────

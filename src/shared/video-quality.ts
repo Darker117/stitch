@@ -13,10 +13,13 @@ export const VIDEO_QUALITIES: { value: VideoQuality; label: string; hint: string
   { value: 'best', label: 'Best', hint: '768p native, full attention, full steps' }
 ]
 
-/** Auto: Best on 20 GB and up (an RTX 4090 / 3090), Balanced from 11 GB, else Draft. Unknown VRAM: Balanced. */
+/**
+ * Auto: Best from 15 GB (a 16 GB RTX 4080 / 5060 Ti renders FastH3 at native 768p with full attention fine — measured;
+ * sparse attention is what smears and morphs), Balanced from 11 GB, else Draft. Unknown VRAM: Balanced.
+ */
 export function presetForVram(gb: number | undefined): VideoPreset {
   if (!gb || !Number.isFinite(gb)) return 'balanced'
-  return gb >= 20 ? 'best' : gb >= 11 ? 'balanced' : 'draft'
+  return gb >= 15 ? 'best' : gb >= 11 ? 'balanced' : 'draft'
 }
 
 export function resolveQuality(q: unknown, vramGb?: number): VideoPreset | undefined {

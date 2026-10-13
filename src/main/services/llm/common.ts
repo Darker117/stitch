@@ -93,7 +93,10 @@ export async function* ndjson(body: ReadableStream<Uint8Array>): AsyncGenerator<
 
 const IMG_MIME: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' }
 
+/** A picture for a vision model: a file path, or a `data:image/…;base64,` URL (crops the renderer made, e.g. picture checks). */
 export function imageData(path: string): { mime: string; base64: string } {
+  const data = /^data:(image\/[a-z0-9.+-]+);base64,(.*)$/is.exec(path)
+  if (data) return { mime: data[1].toLowerCase(), base64: data[2] }
   return { mime: IMG_MIME[extname(path).toLowerCase()] ?? 'image/png', base64: readFileSync(path).toString('base64') }
 }
 

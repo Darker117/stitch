@@ -129,7 +129,7 @@ export function continuationPrompt(asset: Asset | undefined): { prompt: string; 
   const meta = asset?.params?.extend as ExtendMeta | undefined
   if (meta?.body) return { prompt: meta.body, droppedLines: !!meta.lines?.length }
   const raw = asset?.prompt?.trim() ?? ''
-  if (!raw) return { prompt: '[Shot 1] The shot continues seamlessly from the first frame. Ambient sound: natural room tone.', droppedLines: false }
+  if (!raw) return { prompt: 'One single continuous take — the shot continues seamlessly from the first frame, no cuts. Ambient sound: natural room tone.', droppedLines: false }
   let dropped = false
   const kept = sentences(raw).filter((s) => {
     if (BINDING.some((re) => re.test(s))) return false
