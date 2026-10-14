@@ -627,11 +627,11 @@ export function packVec(v: ArrayLike<number>): string {
   for (let i = 0; i < v.length; i++) bytes[i + 4] = (Math.round((v[i] / scale) * 127) + 256) & 255
   let s = ''
   for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i])
-  return typeof btoa === 'function' ? btoa(s) : Buffer.from(s, 'binary').toString('base64')
+  return btoa(s)
 }
 
 export function unpackVec(s: string): Float32Array {
-  const bin = typeof atob === 'function' ? atob(s) : Buffer.from(s, 'base64').toString('binary')
+  const bin = atob(s)
   const bytes = new Uint8Array(bin.length)
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
   const scale = new DataView(bytes.buffer).getFloat32(0, true)

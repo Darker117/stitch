@@ -198,9 +198,9 @@ export const tools: AppTool[] = [
       }
       if (action === 'delete') {
         if (a.builtin) return fail(`${a.name} is built in — it can be changed but not deleted.`)
-        if (!confirmed(args, ctx, 'unsafe')) return { text: JSON.stringify({ ok: false, needsConfirmation: true, error: `Deleting the agent ${a.name} can’t be undone from here (its chats go back to Stitch). Ask the user; call again with confirm: true only after a yes.` }) }
+        if (!confirmed(args, ctx, 'unsafe')) return { text: JSON.stringify({ ok: false, needsConfirmation: true, error: `Deleting the agent ${a.name} moves it to the Trash (its chats go back to Stitch until it’s restored). Ask the user; call again with confirm: true only after a yes.` }) }
         const chats = db.all('chats').filter((c) => c.agent?.agentId === a.id)
-        await db.remove('agents', a.id)
+        await db.remove('agents', a.id, { meta: { chatAgents: chats.map((c) => ({ id: c.id, agent: c.agent })) } })
         for (const c of chats) await db.patch('chats', c.id, { agent: { agentId: 'stitch', ...(c.agent?.workspaceId ? { workspaceId: c.agent.workspaceId } : {}) } })
         return ok({ deleted: a.name, chats_moved_to_stitch: chats.length })
       }
@@ -360,14 +360,15 @@ export const tools: AppTool[] = [
         case 'trash_folder': {
           // Only ever on the user's explicit request: an explicit yes every time, whatever the approval mode.
           if (args.confirm !== true)
-            return { text: JSON.stringify({ ok: false, needsConfirmation: true, error: `This moves the folder ${w.path} and everything in it to the Recycle Bin and removes ${w.name} from Stitch (${sessionsOf(w.id).length} sessions stay as chats). Only do it if the user asked to delete the folder itself; ask them to confirm, then call again with confirm: true.` }) }
+            return { text: JSON.stringify({ ok: false, needsConfirmation: true, error: `This moves the folder ${w.path} and everything in it to Stitch’s Trash (restorable from there) and removes ${w.name} from Stitch (${sessionsOf(w.id).length} sessions stay as chats). Only do it if the user asked to delete the folder itself; ask them to confirm, then call again with confirm: true.` }) }
           const r = await invoke('agents:trashWorkspace', w.id)
-          return ok({ moved_to_recycle_bin: r.trashed, workspace_removed: w.name })
+          return ok({ moved_to_trash: r.trashed, workspace_removed: w.name, restore: 'trash tool, action restore' })
         }
         case 'remove': {
           if (!confirmed(args, ctx, 'caution')) return { text: JSON.stringify({ ok: false, needsConfirmation: true, error: `Removing ${w.name} takes it out of Stitch (the folder ${w.path} and its files stay). Ask the user; call again with confirm: true after a yes.` }) }
-          await db.remove('workspaces', w.id)
-          for (const a of db.all('agents').filter((x) => x.workspaceId === w.id)) await db.patch('agents', a.id, { workspaceId: undefined })
+          const agents = db.all('agents').filter((x) => x.workspaceId === w.id)
+          await db.remove('workspaces', w.id, { meta: { workspaceAgents: agents.map((x) => x.id), defaultWorkspace: defaultWs === w.id } })
+          for (const a of agents) await db.patch('agents', a.id, { workspaceId: undefined })
           if (defaultWs === w.id) await useSettings.getState().update({ agents: { workspace: '' } })
           return ok({ removed: w.name, folder_kept: w.path })
         }

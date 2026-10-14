@@ -1,7 +1,8 @@
-// The chat page's Workspaces side panel (start page and chats): the workspaces list (`WorkspaceSection` — header with
-// search / sort / new, each workspace with "New session" and its sessions) in a glass panel left of the chat, which
-// moves over while it's open. Open / closed and its width are remembered per machine; the toggle sits by the agent and
-// model chips. On phones the same list is a drawer from the left.
+// The chat page's side panel (start page and chats): every chat, like ChatGPT's sidebar — Workspaces first
+// (`WorkspaceSection`: header with search / sort / new, each workspace with "New session" and its sessions), then
+// Recents (the chats outside a workspace) — `components/shell/sidebar.tsx ChatList`, in a glass panel left of the chat,
+// which moves over while it's open. Open / closed and its width are remembered per machine; the toggle sits by the
+// agent and model chips. On phones the same list is a drawer from the left. (The dock has no Chats button: this is it.)
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { create } from 'zustand'
@@ -10,7 +11,7 @@ import { cn } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
 import { IconButton } from '@/components/ui/button'
-import { WorkspaceSection } from '@/features/agents/WorkspaceList'
+import { ChatList } from '@/components/shell/sidebar'
 
 const KEY = 'stitch.chat.workspacesPanel'
 const MIN = 220
@@ -57,7 +58,7 @@ export function WorkspacesToggle({ className, variant }: { className?: string; v
   const set = useWorkspacesPanel((s) => s.set)
   return (
     <IconButton
-      label={open ? 'Hide workspaces' : 'Show workspaces'}
+      label={open ? 'Hide chats' : 'Show chats and workspaces'}
       variant={variant ?? (compact ? 'ghost' : 'glass')}
       active={open}
       aria-expanded={open}
@@ -110,7 +111,7 @@ function Side(): React.JSX.Element {
       <div className="h-full py-2 pl-2" style={{ width: shown + 8 }}>
         <div className="glass hairline flex h-full flex-col overflow-hidden rounded-[14px]">
           <div className="scroll-fade min-h-0 flex-1 overflow-y-auto p-1.5">
-            <WorkspaceSection size="compact" />
+            <ChatList renamable max={80} />
           </div>
         </div>
       </div>
@@ -118,7 +119,7 @@ function Side(): React.JSX.Element {
       <div
         role="separator"
         aria-orientation="vertical"
-        aria-label="Resize workspaces"
+        aria-label="Resize the chats panel"
         onPointerDown={onDown}
         onPointerMove={onMove}
         onPointerUp={onUp}
@@ -151,7 +152,7 @@ function Drawer(): React.JSX.Element {
           <motion.div className="absolute inset-0 bg-black/50" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.25, ease }} onClick={close} />
           <motion.div
             role="dialog"
-            aria-label="Workspaces"
+            aria-label="Workspaces and chats"
             className="glass-strong absolute inset-y-0 left-0 flex w-[min(320px,86vw)] flex-col overflow-hidden rounded-r-[26px] pt-[var(--sat,0px)] pb-[var(--sab,0px)] shadow-[var(--shadow-pop)]"
             initial={{ x: '-100%' }}
             animate={{ x: 0 }}
@@ -165,8 +166,9 @@ function Drawer(): React.JSX.Element {
             }}
           >
             <div className="scroll-fade min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-              <WorkspaceSection
-                size="compact"
+              <ChatList
+                renamable
+                max={80}
                 heading
                 onOpen={close}
                 trailing={

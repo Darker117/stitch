@@ -2,10 +2,12 @@
 // Stitch's theme. Not installed → what it is and an Install button (the user's word starts the download);
 // installing → the steps; installed → it starts by itself and the frame shows it.
 import { useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
 import { AudioLines, Check, Coffee, FolderOpen, Info, MoreHorizontal, Power, RotateCcw, ScrollText, Trash2, X } from 'lucide-react'
 import { VOICESTUDIO_CREATOR, VOICESTUDIO_KOFI, VOICESTUDIO_PHASES, VOICESTUDIO_RELEASE, VOICESTUDIO_SOURCE, type VoiceStudioStatus } from '@shared/voicestudio'
 import { errorText, invoke } from '@/lib/api'
+import { useIdle } from '@/lib/idle'
 import { cn } from '@/lib/utils'
 import { ease, rise, spring } from '@/lib/motion'
 import { MeshArt } from '@/components/art'
@@ -245,6 +247,13 @@ function Frame({ url }: { url: string }): React.JSX.Element {
   const ref = useRef<HTMLIFrameElement>(null)
   const [ready, setReady] = useState(false)
   const origin = new URL(url).origin
+  const idle = useIdle()
+  const navigate = useNavigate()
+
+  // Stitch idle (not the active window, or hidden): the page's own decorative loops rest too (bridge.js setIdle).
+  useEffect(() => {
+    ref.current?.contentWindow?.postMessage({ type: 'stitch:idle', idle }, origin)
+  }, [idle, ready, origin])
 
   // Stitch's theme into the page: now, on every load, and whenever the theme changes.
   useEffect(() => {
@@ -266,8 +275,10 @@ function Frame({ url }: { url: string }): React.JSX.Element {
     obs.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class', 'data-bg', 'data-clay', 'data-see'] })
     const onMsg = (e: MessageEvent): void => {
       if (e.origin !== origin) return
-      const d = e.data as { type?: string; hash?: string; title?: string }
+      const d = e.data as { type?: string; hash?: string; title?: string; to?: string }
       if (d?.type === 'voicestudio:where') useVoiceStudio.setState({ where: { hash: String(d.hash ?? ''), title: String(d.title ?? '') } })
+      // Its notes' buttons (keys, the text model and its AI features are Stitch's): only these pages of Stitch.
+      if (d?.type === 'voicestudio:open' && typeof d.to === 'string' && /^\/(connectors(\?tab=keys)?|settings\?tab=general|skills)$/.test(d.to)) navigate(d.to)
     }
     window.addEventListener('message', onMsg)
     const frame = ref.current

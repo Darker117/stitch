@@ -323,6 +323,7 @@ class Collection<T extends { id: ID }> {
 
   delete(id: ID, silent = false): void {
     this.load()
+    const old = this.docs.get(id)
     if (!this.docs.delete(id)) return
     this.json.delete(id)
     this.version++
@@ -334,6 +335,7 @@ class Collection<T extends { id: ID }> {
     }
     this.scheduleFlush()
     if (!silent) emit('db:changed', { collection: this.name, id, op: 'delete' })
+    for (const fn of deleteHooks.get(this.name) ?? []) fn(old)
   }
 }
 
@@ -343,6 +345,12 @@ const collections = new Map<CollectionName, Collection<{ id: ID }>>()
 const putHooks = new Map<string, ((doc: unknown) => void)[]>()
 export function onPut<N extends CollectionName>(name: N, fn: (doc: CollectionMap[N]) => void): void {
   putHooks.set(name, [...(putHooks.get(name) ?? []), fn as (doc: unknown) => void])
+}
+
+/** …and for every delete (the doc as it was — the Trash lets go of an entry whose document went another way). */
+const deleteHooks = new Map<string, ((doc: unknown) => void)[]>()
+export function onDelete<N extends CollectionName>(name: N, fn: (doc: CollectionMap[N]) => void): void {
+  deleteHooks.set(name, [...(deleteHooks.get(name) ?? []), fn as (doc: unknown) => void])
 }
 
 /** This run of the app: versions (`Collection.since`) only mean something within one. */

@@ -10,6 +10,7 @@ import type { ID } from '@shared/types'
 import { handle } from '../../ipc'
 import { db } from '../../store'
 import { getSettings, updateSettings } from '../../settings'
+import { trashDoc } from '../trash'
 
 const READ_MAX = 256 * 1024
 /** Folders the viewer leaves out (version control, dependencies, caches, build output). */
@@ -138,8 +139,9 @@ async function open(id: ID, rel?: string, appName: 'explorer' | 'code' = 'explor
 }
 
 /**
- * The workspace leaves Stitch and its folder goes to the Recycle Bin (restorable; nothing is deleted outright). Agents
- * and the new-chat default stop pointing at it; chats keep their history and work in Stitch's scratch folder.
+ * The workspace leaves Stitch and its folder goes to Stitch's Trash (restorable from there — folder, agents and the
+ * new-chat default come back with it). Agents and the new-chat default stop pointing at it meanwhile; chats keep their
+ * history and work in Stitch's scratch folder.
  */
 async function trash(id: ID): Promise<{ trashed: string }> {
   const w = db('workspaces').get(id)
@@ -147,12 +149,14 @@ async function trash(id: ID): Promise<{ trashed: string }> {
   const root = resolve(w.path)
   // Never a drive root, the user's home or Stitch's own data.
   const forbidden = [resolve(app.getPath('home')), resolve(app.getPath('userData')), resolve(app.getPath('documents')), resolve(app.getPath('desktop')), resolve(workspacesRoot())]
-  if (/^[a-z]:\\?$/i.test(root) || forbidden.some((f) => f.toLowerCase() === root.toLowerCase())) throw new Error(`${root} can’t be moved to the Recycle Bin from Stitch`)
-  if (existsSync(root)) await shell.trashItem(root)
-  db('workspaces').delete(id)
-  for (const a of db('agents').list()) if (a.workspaceId === id) db('agents').patch(a.id, { workspaceId: undefined })
-  const s = getSettings()
-  if (s.agents?.workspace === id) updateSettings({ agents: { workspace: '' } })
+  if (/^[a-z]:\\?$/i.test(root) || forbidden.some((f) => f.toLowerCase() === root.toLowerCase())) throw new Error(`${root} can’t be moved to the Trash from Stitch`)
+  const agents = db('agents')
+    .list()
+    .filter((a) => a.workspaceId === id)
+  const wasDefault = getSettings().agents?.workspace === id
+  if (!trashDoc('workspaces', id, { meta: { workspaceAgents: agents.map((a) => a.id), defaultWorkspace: wasDefault } }, { files: existsSync(root) ? [root] : [] })) db('workspaces').delete(id)
+  for (const a of agents) db('agents').patch(a.id, { workspaceId: undefined })
+  if (wasDefault) updateSettings({ agents: { workspace: '' } })
   return { trashed: root }
 }
 

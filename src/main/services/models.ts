@@ -17,7 +17,7 @@ import { buildCmInfo, pickPreview, savePreview, writeCmInfo } from './models/sid
 import { CATALOG, install, installPlan } from './models/catalog'
 import { HfError, hfWhoami } from './models/hf'
 import { modelsHome } from './models/home'
-import { comfyYamlSnippet, forgetDir, invalidateInventory, modelInventory, trashModel } from './models/manager'
+import { comfyYamlSnippet, deleteModel, forgetDir, invalidateInventory, modelInventory } from './models/manager'
 import { installStyle, styleStatus } from './models/styles'
 
 /** Tell ComfyUI instances (and through them, recipes) to re-read their model lists. */
@@ -63,9 +63,9 @@ async function identify(path: string): Promise<ModelMeta | null> {
   return list.find((m) => m.path.toLowerCase() === full.toLowerCase())?.meta ?? metaFromCmInfo(info, stem)
 }
 
-/** Delete = move to the Recycle Bin (model + sidecars). Never a permanent delete. */
+/** Delete = gone at once (model + sidecars): model files never wait in the Trash — the space comes back now. */
 async function remove(path: string): Promise<void> {
-  await trashModel(path)
+  await deleteModel(path)
   changed()
 }
 

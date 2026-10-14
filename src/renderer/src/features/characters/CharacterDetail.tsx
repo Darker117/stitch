@@ -274,9 +274,8 @@ export function CharacterDetail(): React.JSX.Element {
             icon={<Trash2 />}
             danger
             onSelect={async () => {
-              await db.remove('characters', c.id)
-              // Story cards linked to them become plain cards (a story character can be made again from its card).
-              void import('@/features/stories/engine/story-characters').then((m) => m.unlinkCharacterCards(c.id))
+              // Into the Trash; story cards linked to them become plain cards (a restore links them again).
+              await import('@/features/stories/engine/story-characters').then((m) => m.deleteCharacter(c.id))
               navigate('/characters')
             }}
           >

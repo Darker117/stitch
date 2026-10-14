@@ -17,7 +17,7 @@ import { EmptyState } from '@/components/ui/misc'
 import { Dialog, Select } from '@/components/ui/overlay'
 import { db, useCollection, useCollectionLoaded } from '@/stores/db'
 import { toast, useToasts } from '@/stores/toast'
-import { DeleteDialog } from './DeleteDialog'
+import { DeleteDialog, trashedToast } from './DeleteDialog'
 import { SelectionBar } from './SelectionBar'
 import { useStackOptions } from './options'
 import { buildTiles, searchStacked, tileIds, type Tile } from './stacks'
@@ -332,10 +332,9 @@ export function AssetsPage(): React.JSX.Element {
     toast.success(`${items(docs.length)} back in your library`)
   }
   const removed = (before: Asset[], res: { deleted: number; kept: number }): void => {
-    const n = res.deleted + res.kept
     useToasts.getState().push({
-      title: `Removed ${items(n)} from your library`,
-      body: 'The files stay on disk.',
+      title: `Removed ${items(res.deleted)} from your library`,
+      body: 'In the Trash for now — the files stay on disk for good.',
       action: before.length ? { label: 'Undo', run: () => void restore(before) } : undefined,
       ms: 8000
     })
@@ -357,8 +356,7 @@ export function AssetsPage(): React.JSX.Element {
     setConfirmOpen(false)
     clearSelection()
     if (!files) return removed(before, res)
-    if (!res.deleted) toast.success(`Removed ${items(res.kept)} from your library`, 'In use — they keep working where they’re used.')
-    else toast.info(`Deleted ${items(res.deleted)}`, res.kept ? `${res.kept} in use ${res.kept === 1 ? 'was' : 'were'} only removed from your library and keep${res.kept === 1 ? 's' : ''} working.` : undefined)
+    trashedToast(before, res, files)
   }
 
   const importAssets = async (): Promise<void> => {

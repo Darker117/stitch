@@ -52,7 +52,9 @@ export const COLLECTION_AREA: Record<CollectionName, BackupArea | null> = {
   radioStations: 'music',
   imageStyles: 'settings',
   comfyWorkflows: 'skills',
-  storyMemory: 'stories'
+  storyMemory: 'stories',
+  // The Trash keeps its own copies; a restore point never brings an emptied entry back.
+  trash: null
 }
 
 /**

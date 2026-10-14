@@ -1,6 +1,6 @@
 // Settings → Computers → a linked PC → Models: the main manages every model on its nodes. What's on
 // that PC next to this one (by feature and by file), copies over the network (resumable), downloads
-// the node makes itself, removals (its Recycle Bin), and live transfers. The pieces here are reused by
+// the node makes itself, removals (deleted at once, like this PC's), and live transfers. The pieces here are reused by
 // the GPU page (a workload assigned to a node that lacks its models), the install dialog ("Install on")
 // and the job tray (a job waiting for a node's files).
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -453,7 +453,7 @@ function Files({ view, transfers }: { view: NodeModelsView; transfers: ModelTran
     setRemoving(true)
     try {
       await invoke('cluster:nodeRemove', view.nodeId, confirm.folder, confirm.nodeName ?? confirm.name)
-      toast.success(`Removed from ${view.nodeName}`, `${baseName(confirm.name)} is in ${view.nodeName}'s Recycle Bin.`)
+      toast.success(`Removed from ${view.nodeName}`, `${baseName(confirm.name)} was deleted there.`)
       setConfirm(null)
     } catch (err) {
       toast.error('Could not remove it', errorText(err))
@@ -518,7 +518,7 @@ function Files({ view, transfers }: { view: NodeModelsView; transfers: ModelTran
               Cancel
             </Button>
             <Button variant="danger" loading={removing} icon={<Trash2 className="size-3.5" />} onClick={() => void remove()}>
-              Move to its Recycle Bin
+              Delete there
             </Button>
           </>
         }
@@ -532,7 +532,7 @@ function Files({ view, transfers }: { view: NodeModelsView; transfers: ModelTran
                 {confirm.nodeSize ? ` · ${formatBytes(confirm.nodeSize)}` : ''}
               </div>
             </div>
-            <p>It goes to {view.nodeName}'s Recycle Bin — restore it there if you change your mind.{confirm.status === 'both' ? ' The copy on this PC stays.' : ''}</p>
+            <p>It's deleted for good on {view.nodeName} — model files skip the Trash.{confirm.status === 'both' ? ' The copy on this PC stays.' : ''}</p>
             {confirm.usedBy.some((u) => u.id !== 'loras') && (
               <p className="rounded-xl border border-warning/25 bg-warning/[0.07] p-3 text-[12px]">
                 <b className="text-warning">In use:</b> {view.nodeName} can't run {confirm.usedBy.filter((u) => u.id !== 'loras').map((u) => u.name).join(', ')} without it.
@@ -659,7 +659,7 @@ export function NodeModelsDialog({ node, onClose }: { node: { id: string; name: 
             <p className="flex items-start gap-2 text-[11.5px] leading-relaxed text-fg-3">
               <Info className="mt-0.5 size-3.5 shrink-0" />
               <span>
-                Text models (GGUF) stay on this PC — when the text engine uses {view.nodeName}’s GPUs, llama.cpp streams the layers there. The voice engine always runs on this PC. Removed files go to {view.nodeName}’s Recycle Bin.
+                Text models (GGUF) stay on this PC — when the text engine uses {view.nodeName}’s GPUs, llama.cpp streams the layers there. The voice engine always runs on this PC. Removed files are deleted there at once.
               </span>
             </p>
           </>

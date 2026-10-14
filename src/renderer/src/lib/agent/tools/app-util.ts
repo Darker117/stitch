@@ -29,6 +29,7 @@ export const ROUTES = [
   '/assets',
   '/projects',
   '/projects/:id',
+  '/trash',
   '/models',
   '/skills',
   '/skills/edit/:id',

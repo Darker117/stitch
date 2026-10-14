@@ -97,6 +97,20 @@ async function linkCard(ref: StoryRef, cardId: ID, characterId: ID): Promise<voi
 }
 
 /**
+ * Delete a character: into the Trash with the story cards it was linked to noted, then those cards become plain cards
+ * (a restore links them again).
+ */
+export async function deleteCharacter(characterId: ID): Promise<void> {
+  await Promise.all([loadCollection('adventures'), loadCollection('scenarios')]).catch(() => {})
+  const cardLinks = [
+    ...db.all('adventures').flatMap((d) => d.cards.filter((c) => c.characterId === characterId).map((c) => ({ kind: 'adventures' as const, id: d.id, cardId: c.id, cast: !!c.cast }))),
+    ...db.all('scenarios').flatMap((d) => d.cards.filter((c) => c.characterId === characterId).map((c) => ({ kind: 'scenarios' as const, id: d.id, cardId: c.id, cast: !!c.cast })))
+  ]
+  await db.remove('characters', characterId, { meta: { cardLinks } })
+  await unlinkCharacterCards(characterId)
+}
+
+/**
  * A character was deleted: the story cards linked to it become plain cards again (a story character's card can be made
  * into a character anew; a cast member's stays as the text it had).
  */

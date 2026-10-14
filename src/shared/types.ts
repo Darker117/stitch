@@ -92,7 +92,8 @@ export interface AppSettings {
    * voicestudio`, shared by every Stitch profile on this PC), `stopAfter` = minutes without use before its backend
    * stops and frees the GPU (default 20, 0 = never).
    */
-  voiceStudio?: { dir?: string; stopAfter?: number }
+  /** VoiceStudio: its engine folder, the idle stop (minutes), and its AI features on / off (`@shared/voicestudio VOICESTUDIO_SKILLS`, Skills page; unset = on). */
+  voiceStudio?: { dir?: string; stopAfter?: number; skills?: Record<string, boolean> }
   /**
    * Picture checks (`@shared/inspect`, `lib/inspect.ts`): the model that looks at every picture and clip before it's
    * used (one that can see; unset = the Director's own model when it can, else the first model that can), and how
@@ -166,6 +167,10 @@ export interface AppSettings {
   radio?: { downloadDir?: string }
   /** Restore points (`@shared/backups`): made before agents change things (`auto`, default on), kept `keepDays` (7), at most `maxGb` (2). */
   backups?: { auto?: boolean; keepDays?: number; maxGb?: number }
+  /** The Trash (`@shared/trash`): deleted things go for good after `keepDays` (30; 0 = only when the trash is emptied). */
+  trash?: { keepDays?: number }
+  /** Keys for services that aren't connectors (`@shared/keys`): their optional endpoints; the keys are secrets of the same id. */
+  serviceKeys?: Partial<Record<import('./keys').ServiceKeyId, { baseUrl?: string }>>
   /**
    * The image model and its settings for each kind of picture Stitch makes for you (Settings → Images, `lib/image-settings.ts`).
    * Unset = Automatic. Stories keep their own (`AdventureSettings.imageGen`). Cleared params are stored as null.
@@ -387,6 +392,10 @@ export interface Asset {
    * once nothing uses it any more (`services/assets.ts`).
    */
   hidden?: boolean
+  /** In the Trash since then (`services/trash.ts`): hidden like above, its file kept until it's deleted for good. */
+  trashedAt?: number
+  /** Deleted for good while still in use: it goes (file and all) once nothing uses it. */
+  purged?: boolean
   /** ComfyUI's own copy of this render (its output folder — Stability Matrix's Images): deleted along with the asset's file. */
   comfyCopy?: ComfyCopy
 }
@@ -1888,6 +1897,7 @@ export type CollectionName =
   | 'imageStyles'
   | 'comfyWorkflows'
   | 'storyMemory'
+  | 'trash'
 
 export interface CollectionMap {
   connectors: Connector
@@ -1926,6 +1936,8 @@ export interface CollectionMap {
   comfyWorkflows: import('./comfy-workflows').ComfyWorkflowDoc
   /** Each story's memory bank — Hindsight's system (`@shared/hindsight`), one per adventure (id = the adventure's). */
   storyMemory: import('./hindsight').MemoryBank
+  /** The Trash: what was deleted, waiting to be restored or to go for good (`@shared/trash`, `services/trash.ts`). */
+  trash: import('./trash').TrashEntry
 }
 
 export interface DbChange {

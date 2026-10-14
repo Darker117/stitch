@@ -195,19 +195,21 @@ export async function deleteTimeline(timelineId: ID, pendingNow?: TimelinePendin
     for (const p of pending) dropTemp(p.temp)
   }
   const prod = db.all('productions').find((p) => p.timelineId === timelineId)
-  // The production first: a run assembling its cut right now would make the timeline again.
-  if (prod) await deleteProduction(prod.id)
-  await db.remove('timelines', timelineId)
+  // The production first: a run assembling its cut right now would make the timeline again. Both wait in the Trash
+  // as one entry (named by the timeline).
+  const group = `timelines:${timelineId}`
+  if (prod) await deleteProduction(prod.id, group)
+  await db.remove('timelines', timelineId, { group })
   return prod?.title
 }
 
 /** Delete a production: its run stops and its renders are canceled (pictures and clips already made stay in the library). */
-export async function deleteProduction(prodId: ID): Promise<void> {
+export async function deleteProduction(prodId: ID, group?: string): Promise<void> {
   ending.add(prodId)
   try {
     if (!over(prodId)) await setPilot(prodId, { stage: 'stopped' })
     await cancelProductionRenders(prodId)
-    await db.remove('productions', prodId)
+    await db.remove('productions', prodId, group ? { group } : undefined)
   } finally {
     ending.delete(prodId)
   }

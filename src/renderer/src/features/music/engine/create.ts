@@ -242,7 +242,7 @@ export async function createSongs(input: MusicCreateInput, opts: CreateOptions =
     run = await startMusicFlow({ kind: 'music-create', label: sounds ? 'Make sounds' : 'Make a song', prompt: [description, input.style].filter(Boolean).join('. ') || 'album cover art', needs }, { background: opts.background })
   } catch (err) {
     if (isFlowCanceled(err)) {
-      await Promise.all(songs.map((s) => db.remove('songs', s.id)))
+      await Promise.all(songs.map((s) => db.remove('songs', s.id, { forever: true })))
       return []
     }
     run = passthroughRun()
@@ -563,7 +563,7 @@ export async function retrySong(songId: ID): Promise<void> {
   }
   if (!song.input) throw new Error('There’s nothing to make it from — try Reuse Prompt.')
   await createSongs({ mode: 'advanced', ...song.input, count: 1 } as MusicCreateInput, { op: song.op, parentIds: song.parentIds, coverAssetId: song.coverAssetId, background: true })
-  await db.remove('songs', song.id)
+  await db.remove('songs', song.id, { forever: true })
 }
 
 async function afterRender(songId: ID, jobId: ID, fn: (assetId: ID) => Promise<void>): Promise<void> {

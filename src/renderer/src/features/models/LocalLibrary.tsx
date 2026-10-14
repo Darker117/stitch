@@ -365,7 +365,7 @@ export function LocalLibrary(): React.JSX.Element {
     setDeleting(true)
     try {
       await invoke('models:delete', confirm.path)
-      toast.info(`Deleted ${modelTitle(confirm)}`, 'Moved to the Recycle Bin with its preview and metadata.')
+      toast.info(`Deleted ${modelTitle(confirm)}`, 'Its preview and metadata went with it — the space is free now.')
       if (openPath === confirm.path) setOpenPath(null)
       setConfirm(null)
     } catch (err) {
@@ -494,7 +494,7 @@ export function LocalLibrary(): React.JSX.Element {
               <div className="truncate font-semibold text-fg">{modelTitle(confirm)}</div>
               <div className="truncate font-mono text-[11px] text-fg-3 max-md:line-clamp-2 max-md:whitespace-normal">{confirm.path}</div>
               <p className="pt-1 leading-relaxed">
-                The file ({formatBytes(confirm.size)}) and its preview and metadata go to the Recycle Bin. Stability Matrix and ComfyUI will stop seeing it.
+                The file ({formatBytes(confirm.size)}) and its preview and metadata are deleted for good — model files skip the Trash, so the space comes back at once. Stability Matrix and ComfyUI will stop seeing it.
               </p>
             </div>
           </div>

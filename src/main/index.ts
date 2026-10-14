@@ -38,6 +38,8 @@ import { registerAgents, shutdownAgents } from './services/agents'
 import { cancelTurn } from './services/agents/runs'
 import { cancelWhere } from './services/comfy/jobs'
 import { registerLeases } from './services/leases'
+import { inTrash, registerTrash, trashDoc } from './services/trash'
+import { registerKeys } from './services/keys'
 
 registerSchemePrivileges()
 // Dev runs are electron.exe: a separate taskbar identity keeps Windows from filing the installed
@@ -275,23 +277,21 @@ void app.whenReady().then(() => {
   handle('db:put', (col, doc) => db(col).put(doc as never))
   handle('db:patch', (col, id, patch) => db(col).patch(id, patch as never))
   registerLeases()
-  handle('db:delete', (col, id) => {
+  registerTrash()
+  registerKeys()
+  handle('db:delete', (col, id, opts) => {
     // A deleted chat's harness turn stops with it (whoever deleted it: the PC, a phone, a skill).
     if (col === 'chats') cancelTurn(id)
     // A deleted character's / Character Studio workflow's renders stop too (nothing would keep what they make).
     if (col === 'characters') void cancelWhere({ type: 'character', id })
     if (col === 'flows') void cancelWhere({ type: 'flow', id })
-    db(col).delete(id)
-    // A deleted story's memory bank goes once its Undo has passed (Stories offers one).
-    if (col === 'adventures')
-      setTimeout(() => {
-        if (!db('adventures').get(id) && db('storyMemory').get(id)) db('storyMemory').delete(id)
-      }, 120_000)
+    // Into the Trash when it's something people keep (an adventure takes its memory bank along); else gone.
+    if (!trashDoc(col, id, opts ?? {})) db(col).delete(id)
   })
-  // …and banks of stories deleted while Stitch was closed (or before the Undo passed).
+  // Memory banks whose story is gone (deleted while Stitch was closed, or for good) — not those waiting in the Trash.
   setTimeout(() => {
     const ids = new Set(db('adventures').list().map((a) => a.id))
-    for (const m of db('storyMemory').list()) if (!ids.has(m.id)) db('storyMemory').delete(m.id)
+    for (const m of db('storyMemory').list()) if (!ids.has(m.id) && !inTrash('adventures', m.id)) db('storyMemory').delete(m.id)
   }, 90_000)
 
   // Dev: STITCH_BOOT_TRACE=1 prints how long each service took to register.

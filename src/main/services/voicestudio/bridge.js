@@ -30,6 +30,8 @@
   window.addEventListener('message', function (e) {
     if (e.source !== window.parent) return
     var d = e.data
+    // Stitch's window went idle (not the active window, or hidden): decorative loops rest, like Stitch's own.
+    if (d && d.type === 'stitch:idle') return setIdle(!!d.idle)
     if (!d || d.type !== 'stitch:theme' || typeof d.css !== 'string') return
     var el = document.getElementById(ID)
     if (!el || el.tagName !== 'STYLE') {
@@ -274,6 +276,8 @@
         canvas.height = Math.round(h * dpr)
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      // Drawn while Stitch is idle: the settled grid (and it stays settled when it wakes).
+      if (idle) t0 = Math.min(t0, now - 60000)
       var t = still ? 60 : (now - t0) / 1000
       ctx.clearRect(0, 0, w, h)
       var cols = Math.ceil(w / PITCH)
@@ -317,9 +321,10 @@
           ctx.fill()
         }
       }
-      // Rests while the page is hidden (Stitch idle / minimised) and once settled with reduced motion.
-      if (!still && s.value === LEVELS.length - 1) s.raf = requestAnimationFrame(draw)
+      // Rests while the page is hidden or Stitch is idle (the last frame stays), and once settled with reduced motion.
+      if (!still && !idle && s.value === LEVELS.length - 1) s.raf = requestAnimationFrame(draw)
     }
+    s.draw = draw
     s.raf = requestAnimationFrame(draw)
   }
   function stopDots(s) {
@@ -334,9 +339,156 @@
     })
   })
 
+  // ── Idle: what moves rests (the foil, the halftone keeps its last frame) and carries on after ─────────────
+  var idle = false
+  function setIdle(on) {
+    idle = on
+    document.documentElement.setAttribute('data-st-idle', on ? 'true' : 'false')
+    speeds.forEach(function (s) {
+      if (on) {
+        if (s.raf) cancelAnimationFrame(s.raf)
+        s.raf = 0
+      } else if (s.draw && !s.raf && !document.hidden && s.value === LEVELS.length - 1) s.raf = requestAnimationFrame(s.draw)
+    })
+  }
+
+  // ── VoiceStudio's mark in Stitch's holographic foil ───────────────────────────────────────────────────────
+  // Its own logo file, read here at runtime: the backing tile (a rect about as big as the picture) is left out and
+  // what's left — the waveform, the sparkle — becomes a mask the foil shows through (theme.ts img[data-st-foil]),
+  // the way Stitch's unicorn wears it. Nothing of the file is kept outside this page.
+  var masks = {}
+  var SHAPES = 'path, circle, ellipse, polygon, polyline, line, rect'
+  function maskFor(src) {
+    if (masks[src]) return masks[src]
+    masks[src] = fetch(src)
+      .then(function (r) {
+        return r.ok ? r.text() : ''
+      })
+      .then(function (text) {
+        if (!text) return ''
+        var svg = new DOMParser().parseFromString(text, 'image/svg+xml').documentElement
+        if (!svg || svg.nodeName.toLowerCase() !== 'svg') return ''
+        var vb = (svg.getAttribute('viewBox') || '').split(/[\s,]+/).map(Number)
+        var W = vb[2] || Number(svg.getAttribute('width')) || 64
+        var H = vb[3] || Number(svg.getAttribute('height')) || 64
+        Array.prototype.slice.call(svg.querySelectorAll('rect')).forEach(function (r) {
+          if (Number(r.getAttribute('width')) >= W * 0.8 && Number(r.getAttribute('height')) >= H * 0.8) r.remove()
+        })
+        var left = svg.querySelectorAll(SHAPES)
+        if (!left.length) return ''
+        Array.prototype.forEach.call(left, function (n) {
+          var fill = n.getAttribute('fill')
+          var stroke = n.getAttribute('stroke')
+          if (stroke && stroke !== 'none') {
+            n.setAttribute('stroke', '#fff')
+            // A stroked line with no fill of its own would fill the shape it outlines (SVG's default black).
+            if (!fill) n.setAttribute('fill', 'none')
+          }
+          if (fill && fill !== 'none') n.setAttribute('fill', '#fff')
+          n.removeAttribute('stroke-opacity')
+          n.removeAttribute('fill-opacity')
+          n.removeAttribute('opacity')
+        })
+        return 'url("data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(svg)) + '")'
+      })
+      .catch(function () {
+        return ''
+      })
+    return masks[src]
+  }
+  function logos() {
+    Array.prototype.forEach.call(document.querySelectorAll('img[src*="/assets/favicon"]'), function (img) {
+      if (img.getAttribute('data-st-logo') === img.src) return
+      img.setAttribute('data-st-logo', img.src)
+      maskFor(img.src).then(function (m) {
+        if (!m || !img.isConnected) return
+        img.style.setProperty('--st-logo-mask', m)
+        img.setAttribute('data-st-foil', '')
+        // The home page's square around it (it holds only the logo) becomes a clay tile.
+        var tile = img.parentElement
+        if (tile && tile.children.length === 1 && /rounded/.test(String(tile.className))) tile.setAttribute('data-st-logo-tile', '')
+      })
+    })
+  }
+
+  // ── What Stitch does for it: keys, the text model, its AI features ─────────────────────────────────────────
+  // Stitch hands VoiceStudio its keys (the Hugging Face token, DeepL / Microsoft Translator) as its environment, answers
+  // its text requests with the model Stitch uses, and keeps its AI features ("LLM skills") on Stitch's Skills page
+  // (services/voicestudio/shared.ts). So those sections of its settings go, a note with a way to Stitch in their place,
+  // and so does any other key row (the transcription server's).
+  var SECTIONS = [
+    {
+      re: /^(hugging ?face token|translation providers)$/i,
+      key: 'keys',
+      lead: 'Keys come from Stitch. ',
+      text: 'Your Hugging Face token and the translator keys (DeepL, Microsoft) are kept in Stitch → Connectors → Keys and used here too.',
+      to: '/connectors?tab=keys',
+      label: 'Open Connectors'
+    },
+    {
+      // Its providers and its engine picker (OpenAI-compatible = Stitch's, Off).
+      re: /^(llm providers|llm)$/i,
+      key: 'llm',
+      lead: 'The text model is Stitch’s. ',
+      text: 'VoiceStudio’s translation and writing features use the model Stitch uses — change it in Stitch (Settings → General).',
+      to: '/settings?tab=general',
+      label: 'Open Settings'
+    },
+    {
+      re: /^llm skills$/i,
+      key: 'skills',
+      lead: 'These are on Stitch’s Skills page. ',
+      text: 'Switch VoiceStudio’s AI features (dub translation, autofit, glossary, dictation clean-up…) on or off there.',
+      to: '/skills',
+      label: 'Open Skills'
+    }
+  ]
+  var KEY_ROW = { key: 'keyrow', lead: 'Keys come from Stitch. ', text: 'This one is kept in Stitch → Connectors → Keys.', to: '/connectors?tab=keys', label: 'Open Connectors' }
+  function stitchNote(n, row) {
+    var d = el('div', 'st-keys-note' + (row ? ' st-keys-row' : ''))
+    d.setAttribute('data-st-keys-note', n.key)
+    var text = el('div', 'st-keys-text')
+    var b = el('b')
+    b.textContent = n.lead
+    text.appendChild(b)
+    text.appendChild(document.createTextNode(n.text))
+    var open = el('button', 'st-keys-open')
+    open.type = 'button'
+    open.textContent = n.label
+    open.addEventListener('click', function () {
+      window.parent.postMessage({ type: 'voicestudio:open', to: n.to }, '*')
+    })
+    d.appendChild(text)
+    d.appendChild(open)
+    return d
+  }
+  function keyFields() {
+    var heads = document.querySelectorAll('section > h2')
+    SECTIONS.forEach(function (n) {
+      var first = null
+      Array.prototype.forEach.call(heads, function (h) {
+        if (!n.re.test(h.textContent.trim())) return
+        h.parentElement.setAttribute('data-st-hide', '')
+        if (!first) first = h.parentElement
+      })
+      var box = first && first.parentElement
+      if (box && !box.querySelector(':scope > [data-st-keys-note="' + n.key + '"]')) box.insertBefore(stitchNote(n, false), first)
+    })
+    Array.prototype.forEach.call(document.querySelectorAll('input[type="password"]'), function (input) {
+      if (input.closest('[data-st-hide]')) return
+      var row = input.closest('[data-slot="settings-row"]') || input.closest('form') || input.parentElement
+      if (!row) return
+      row.setAttribute('data-st-hide', '')
+      var prev = row.previousElementSibling
+      if (row.parentElement && !(prev && prev.hasAttribute('data-st-keys-note'))) row.parentElement.insertBefore(stitchNote(KEY_ROW, true), row)
+    })
+  }
+
   var pending = 0
   function scan() {
     pending = 0
+    logos()
+    keyFields()
     speedInputs().forEach(mount)
     speeds = speeds.filter(function (s) {
       if (s.box.isConnected) return true

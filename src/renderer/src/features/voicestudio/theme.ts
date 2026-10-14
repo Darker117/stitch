@@ -83,6 +83,8 @@ export function voiceStudioCss(t: Tokens = readTokens()): string {
   const blur = t['glass-blur']
   const glassStrong = `background: ${t['panel-strong']} !important; backdrop-filter: blur(calc(${blur} + 8px)) saturate(155%) !important; border: 1px solid ${t['line-strong']} !important;`
   const popShadow = `0 24px 60px -12px rgb(0 0 0 / 0.65), 0 0 0 1px ${t.line}, inset 0 1px 0.5px rgb(255 255 255 / 0.07)`
+  // Stitch's holographic foil (styles.css .holo-foil): the accents' bands drifting under a sheen — the logo and switches.
+  const foil = `--st-holo-a: oklch(from var(--st-accent) l calc(c * 1.25) h); --st-holo-b: oklch(from var(--st-accent-2) l calc(c * 1.25) h); --st-holo-m: oklch(from color-mix(in oklab, var(--st-accent) 50%, var(--st-accent-2)) l calc(c * 1.25) h); background-color: var(--st-accent) !important; background-image: linear-gradient(105deg, transparent 0 38%, rgb(255 255 255 / 0.62) 50%, transparent 62% 100%), linear-gradient(100deg, color-mix(in oklab, var(--st-holo-a) 34%, #f6f3f8) 0%, color-mix(in oklab, var(--st-holo-a) 82%, #f6f3f8) 17%, color-mix(in oklab, var(--st-holo-m) 44%, #f6f3f8) 33%, color-mix(in oklab, var(--st-holo-b) 84%, #f6f3f8) 50%, color-mix(in oklab, var(--st-holo-m) 62%, #f6f3f8) 67%, color-mix(in oklab, var(--st-holo-a) 56%, #f6f3f8) 83%, color-mix(in oklab, var(--st-holo-a) 34%, #f6f3f8) 100%) !important; background-size: 120px 100%, 88px 100% !important; animation: st-holo 7s linear infinite;`
   const raised = `background-color: ${clayBase} !important; background-image: ${clay} !important; box-shadow: ${clayShadow} !important;`
   // Every colour role of VoiceStudio's theme. Its page sits in Stitch's glass frame, so the canvas is clear and its
   // side panels a shade darker, like Stitch's own panels inside a window.
@@ -196,18 +198,29 @@ aside, [data-slot='secondary-sidebar'], [data-slot='compact-main-sidebar'] { bac
 header { border-color: ${t.line} !important; }
 
 /* Cards, rows and sections: Stitch's hairline cards (a faint lift, a 1 px line, the top edge lit). */
-${boxes}, [data-slot='card'], [data-slot='settings-row'], [data-slot='alert'] {
+${boxes}, [data-slot='card'], [data-slot='alert'] {
   background: ${t['panel-hi']} !important;
   border-color: ${t.line} !important;
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05) !important;
 }
 [data-slot='card'] { border: 1px solid ${t.line} !important; border-radius: 14px !important; }
-[data-slot='settings-row'] { border-radius: 14px !important; }
+/* Rows (and boxes) inside a card are part of it — Stitch never boxes a row or a switch inside a card: no fill or edge
+   of their own, only the hairline between rows. */
+[data-slot='settings-row'], :is(.glass-panel, [data-slot='card']) :is(${boxes}) { background: transparent !important; box-shadow: none !important; border-radius: 0 !important; }
+:is(.glass-panel, [data-slot='card']) > [data-slot='settings-row'] + [data-slot='settings-row'], :is(.glass-panel, [data-slot='card']) > * + * { border-color: ${t.line} !important; }
 label[class*="border-dashed"], div[class*="border-dashed"] { border-color: ${t['line-strong']} !important; background: ${milled} !important; box-shadow: ${milledShadow} !important; }
 [class^="bg-primary/"], [class*=" bg-primary/"] { background: ${mix(t.accent, 14)} !important; }
 
 /* Buttons: Stitch's clay, raised, lifting on hover, sunk while pressed; the main action lit with the accents. */
 [data-slot='button'] { transition: box-shadow 0.25s cubic-bezier(0.16, 1, 0.3, 1), filter 0.2s, color 0.2s !important; font-weight: 500; }
+/* Breathing room: Stitch's raised buttons and chips need more space than VoiceStudio's flat ones — rows of buttons,
+   chips and statuses get even gaps (icon bars a little), and a settings row's actions line up row to row (the last
+   button one width, Select / Selected alike). */
+[class~="gap-0.5"]:has(> button, > [data-slot='button']) { gap: 4px !important; }
+:is([class~="gap-1"], [class~="gap-1.5"]):has(> button, > [data-slot='button'], > [data-slot='badge']) { gap: 8px !important; }
+[class~="gap-2"]:has(> button, > [data-slot='button'], > [data-slot='badge']) { column-gap: 10px !important; }
+[data-slot='settings-row'] [class*="@2xl:justify-end"] { column-gap: 12px !important; row-gap: 8px !important; }
+[data-slot='settings-row'] [class*="@2xl:justify-end"] > [data-slot='button']:last-child { min-width: 96px; justify-content: center; }
 [data-slot='button'][data-variant='default'] { background: ${grad} !important; border-color: transparent !important; color: #fff !important; box-shadow: ${accentGlow} !important; }
 [data-slot='button'][data-variant='default']:hover { filter: brightness(1.08); }
 [data-slot='button'][data-variant='outline'], [data-slot='button'][data-variant='secondary'] { ${raised} border-color: transparent !important; color: ${t.fg} !important; }
@@ -221,7 +234,7 @@ label[class*="border-dashed"], div[class*="border-dashed"] { border-color: ${t['
 a[class^="bg-[var(--sidebar-row-active)]"], a[class*=" bg-[var(--sidebar-row-active)]"], a[class^="bg-sidebar-accent"], a[class*=" bg-sidebar-accent"] { ${raised} color: ${t.fg} !important; }
 
 /* Pills and chips. */
-span[class*="rounded-full"][class*="border"], span[class*="rounded-md"][class*="border"][class*="bg-muted"] { ${raised} border-color: transparent !important; }
+span[class*="rounded-full"][class*="border"]:not([data-slot="switch"]), span[class*="rounded-md"][class*="border"][class*="bg-muted"] { ${raised} border-color: transparent !important; }
 [data-slot='kbd'] { ${raised} border-color: transparent !important; }
 
 /* Fields: milled wells that light up when focused. */
@@ -308,11 +321,43 @@ span[class*="rounded-full"][class*="border"], span[class*="rounded-md"][class*="
 .st-speed-rec.st-on { background: rgb(255 255 255 / 0.75); }
 .st-speed-knob { position: absolute; top: 3px; bottom: 3px; left: 0; width: 17px; border-radius: 7px; background: #fff; box-shadow: 0 1px 6px rgb(0 0 0 / 0.45); transition: transform 0.34s cubic-bezier(0.3, 1.18, 0.5, 1); }
 @media (prefers-reduced-motion: reduce) { .st-speed-knob, .st-speed-fill { transition: none; } }
+/* VoiceStudio's mark in Stitch's holographic foil (bridge.js: its own logo file read at runtime, the backing tile
+   left out, the rest a mask): the logo's own pixels move out of the box and the foil — the bands of the live accents
+   drifting under a sheen, as on Stitch's unicorn (styles.css .holo-foil) — shows through the mask. */
+img[data-st-foil] {
+  object-position: -9999px -9999px;
+  ${foil}
+  -webkit-mask: var(--st-logo-mask) center / contain no-repeat;
+  mask: var(--st-logo-mask) center / contain no-repeat;
+}
+@keyframes st-holo { to { background-position: 240px 0, 88px 0; } }
+html[data-st-idle='true'] img[data-st-foil], html[data-st-idle='true'] [data-slot='switch'][data-checked] { animation-play-state: paused !important; }
+@media (prefers-reduced-motion: reduce) { img[data-st-foil], [data-slot='switch'][data-checked] { animation: none !important; } }
+/* The home page's tile around it: a raised clay tile, like Stitch's agent badges. */
+[data-st-logo-tile] { ${raised} border: 0 !important; }
+/* Its key fields are Stitch's (bridge.js keyFields): hidden, a note with a way to Connectors → Keys in their place. */
+[data-st-hide] { display: none !important; }
+/* …and the settings pages that held only those (its Credentials, its LLM page): out of its settings menu. */
+a[href$='/settings/credentials'], a[href$='/settings/models/llm'] { display: none !important; }
+.st-keys-note { display: flex; align-items: center; gap: 14px; padding: 12px 14px; border-radius: 14px; border: 1px solid ${mix(t.accent, 30)}; background: ${mix(t.accent, 8)}; color: ${t['fg-2']}; font-size: 12.5px; line-height: 1.5; }
+.st-keys-note b { color: ${t.fg}; font-weight: 600; }
+.st-keys-text { min-width: 0; flex: 1; }
+.st-keys-row { margin: 8px 12px; padding: 9px 12px; border-radius: 10px; font-size: 12px; }
+.st-keys-open { ${raised} flex-shrink: 0; border: 0 !important; border-radius: 999px; padding: 5px 12px; color: ${t.fg}; font-size: 12px; font-weight: 600; cursor: pointer; }
+.st-keys-open:hover { filter: brightness(1.12); }
+.st-keys-open:active { box-shadow: ${pressed} !important; }
 
 /* Switches, sliders, progress: the accent light. */
-[data-slot='switch'] { background: ${milled} !important; box-shadow: ${milledShadow} !important; border-color: transparent !important; }
-[data-slot='switch'][data-checked], [data-slot='switch'][aria-checked='true'] { background: ${grad} !important; box-shadow: 0 0 12px -2px ${mix(t.accent, 55)}, inset 0 1px 2px rgb(0 0 0 / 0.25) !important; }
-[data-slot='switch-thumb'] { ${raised} }
+/* Switches = Stitch's (components/ui/controls Switch): a dark clay knob as wide and tall as the track with half of it
+   showing, the open half a milled well — wearing the holographic foil with the accent glow when on; pressing slides the
+   knob to fill the track, letting go lands it on the other side (0.3 s). */
+[data-slot='switch'] { width: 44px !important; height: 24px !important; overflow: hidden !important; border: 0 !important; background: ${milled} !important; box-shadow: inset 0 0 10px rgb(0 0 0 / 0.45), inset 0 1px 2px rgb(0 0 0 / 0.35), 0 1px 0 rgb(255 255 255 / 0.05) !important; transition: box-shadow 0.3s ease !important; }
+[data-slot='switch'][data-size='sm'] { width: 34px !important; height: 19px !important; }
+[data-slot='switch'][data-checked] { ${foil} box-shadow: 0 0 14px -3px ${mix(t.accent, 70)}, 0 0 4px -1px ${mix(t.accent, 70)}, inset 0 0 8px rgb(0 0 0 / 0.3) !important; }
+[data-slot='switch'] [data-slot='switch-thumb'] { ${raised} width: 100% !important; height: 100% !important; border-radius: 9999px !important; translate: -50% 0 !important; transform: none !important; transition: translate 0.3s ease !important; }
+[data-slot='switch'] [data-slot='switch-thumb'][data-checked] { translate: 50% 0 !important; }
+[data-slot='switch']:active [data-slot='switch-thumb'] { translate: 0 0 !important; }
+[data-slot='switch'][data-disabled] { opacity: 0.4; }
 [data-slot='slider-track'], [data-slot='progress-track'] { background: ${milled} !important; box-shadow: ${milledShadow} !important; }
 [data-slot='slider-range'], [data-slot='progress-indicator'] { background: ${grad} !important; box-shadow: 0 0 10px -2px ${mix(t.accent, 55)}; }
 [data-slot='slider-thumb'] { background: #f4f1fa !important; border-color: transparent !important; box-shadow: 0 2px 6px rgb(0 0 0 / 0.55), 0 0 0 3px ${mix(t.accent, 25)} !important; }

@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, extname, join, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
-import { app, shell } from 'electron'
+import { app } from 'electron'
 import { nanoid } from 'nanoid'
 import type { AssetUse, MediaProbe } from '@shared/ipc'
 import type { DawTrack } from '@shared/music'
@@ -11,6 +11,7 @@ import { handle } from '../ipc'
 import { getSettings } from '../settings'
 import { db } from '../store'
 import { detectFfmpeg } from './system'
+import { addSoft, entryOf, registerSoft } from './trash'
 
 const run = promisify(execFile)
 
@@ -250,6 +251,8 @@ export function assetUsage(): Map<ID, AssetUse[]> {
     const p = projects.find((x) => x.id === v.projectId)
     if (p) dawAssets(p.name, v.snapshot.tracks)
   }
+  // What waits in the Trash (a deleted character, story, project): its pictures stay until it's gone for good.
+  for (const e of db('trash').list()) for (const id of e.holds ?? []) add(id, { kind: 'trash', label: `“${e.title}” in the Trash` })
   return out
 }
 
@@ -326,21 +329,89 @@ function removeAsset(id: ID, deleteFile: boolean, uses: Map<ID, AssetUse[]>): 'd
   return 'deleted'
 }
 
-/** Drop hidden assets nothing uses any more. Kept files go to the Recycle Bin, never straight to oblivion. */
+/** Delete assets now (no Trash): internal clean-ups (spoken pieces, guides) and a song deleted for good. */
+export function removeAssetsNow(ids: ID[], deleteFile: boolean): void {
+  const copies = deleteFile ? comfyCopiesOf(ids) : null
+  const uses = assetUsage()
+  for (const id of ids) removeAsset(id, deleteFile, uses)
+  void copies?.()
+}
+
+/**
+ * Library media someone deleted: into the Trash (hidden, its file kept where it is until it's deleted for good — or
+ * kept for good with `keepFiles`, "remove from library"). Whatever still points at it keeps working meanwhile.
+ */
+export function trashAssets(ids: ID[], o: { keepFiles?: boolean; by?: 'user' | 'app'; reason?: string } = {}): { trashed: number; inUse: number } {
+  const uses = assetUsage()
+  const now = Date.now()
+  let trashed = 0
+  let inUse = 0
+  for (const id of ids) {
+    const a = db('assets').get(id)
+    if (!a || a.trashedAt) continue
+    const bytes = [a.path, a.thumbPath].reduce((n, p) => {
+      try {
+        return n + (p && existsSync(p) ? statSync(p).size : 0)
+      } catch {
+        return n
+      }
+    }, 0)
+    // The entry first (its size, "keep the files"), then the mark — a crash in between leaves an entry the Trash drops.
+    addSoft('assets', { ...a, trashedAt: now } as never, { by: o.by, reason: o.reason, keepFiles: o.keepFiles, bytes, at: now })
+    db('assets').patch(id, { hidden: true, trashedAt: now, purged: undefined })
+    trashed++
+    if (uses.has(id)) inUse++
+  }
+  return { trashed, inUse }
+}
+
+/** One asset out of the Trash for good: gone now, or — still in use — hidden until nothing uses it. */
+function purgeAsset(id: ID, keepFiles: boolean): 'gone' | 'used' {
+  const a = db('assets').get(id)
+  if (!a) return 'gone'
+  const uses = assetUsage()
+  if (uses.has(id)) {
+    const patch: Partial<Asset> = { trashedAt: undefined, purged: true, hidden: true }
+    if (!keepFiles) {
+      patch.path = keep(a.path) ?? a.path
+      if (a.thumbPath) patch.thumbPath = keep(a.thumbPath)
+    }
+    db('assets').patch(id, patch)
+    return 'used'
+  }
+  const copies = keepFiles ? null : comfyCopiesOf([id])
+  db('assets').delete(id)
+  if (!keepFiles) {
+    unlinkQuiet(a.path)
+    unlinkQuiet(a.thumbPath)
+  }
+  void copies?.()
+  return 'gone'
+}
+
+/**
+ * Hidden assets nothing uses any more: deleted for good when that was asked (`purged`; only files Stitch moved into its
+ * kept folder are deleted — "remove from library" files stay), else (hidden before the Trash existed) into the Trash.
+ */
 export function sweepHiddenAssets(): number {
   const hidden = db('assets')
     .list()
-    .filter((a) => a.hidden)
+    .filter((a) => a.hidden && !a.trashedAt)
   if (!hidden.length) return 0
   const uses = assetUsage()
   let n = 0
   for (const a of hidden) {
-    if (uses.has(a.id)) continue
-    db('assets').delete(a.id)
+    if (uses.has(a.id) || entryOf('assets', a.id)) continue
     n++
-    for (const p of [a.path, a.thumbPath]) {
-      if (p && inside(keptDir(), p) && existsSync(p)) void shell.trashItem(p).catch(() => {})
+    if (a.purged) {
+      db('assets').delete(a.id)
+      for (const p of [a.path, a.thumbPath]) if (p && inside(keptDir(), p)) unlinkQuiet(p)
+      continue
     }
+    const kept = inside(keptDir(), a.path)
+    const at = Date.now()
+    addSoft('assets', { ...a, trashedAt: at } as never, { by: 'app', reason: 'Deleted while it was in use — nothing uses it now', keepFiles: !kept, at })
+    db('assets').patch(a.id, { trashedAt: at })
   }
   return n
 }
@@ -358,39 +429,22 @@ export function registerAssets(): void {
     removeAsset(id, deleteFile, assetUsage())
     void copies?.()
   })
+  // What people delete from the library goes to the Trash ("Remove from library" = its file stays even then).
   handle('assets:deleteMany', (ids, deleteFiles) => {
-    const copies = deleteFiles ? comfyCopiesOf(ids) : null
-    void Promise.resolve().then(() => copies?.())
-    const uses = assetUsage()
-    let deleted = 0
-    let kept = 0
-    for (const id of ids) {
-      const r = removeAsset(id, deleteFiles, uses)
-      if (r === 'deleted') deleted++
-      else if (r === 'kept') kept++
-    }
-    return { deleted, kept }
+    const r = trashAssets(ids, { keepFiles: !deleteFiles })
+    return { deleted: r.trashed, kept: r.inUse }
   })
-  handle('assets:trash', async (ids) => {
-    const copies = comfyCopiesOf(ids)
-    void Promise.resolve().then(() => copies?.())
-    const uses = assetUsage()
-    let trashed = 0
-    let kept = 0
-    for (const id of ids) {
-      const a = db('assets').get(id)
-      if (!a) continue
-      // Still in use somewhere: only out of the library, its file kept (the next launch tidies it like any other).
-      if (uses.has(id)) {
-        db('assets').patch(id, { hidden: true })
-        kept++
-        continue
-      }
-      db('assets').delete(id)
-      trashed++
-      for (const p of [a.path, a.thumbPath]) if (p && existsSync(p) && statSync(p).isFile()) await shell.trashItem(p).catch(() => {})
-    }
-    return { trashed, kept }
+  // What the app turns down (the Director's rejected takes): the Trash too, with the reason.
+  handle('assets:trash', (ids) => {
+    const r = trashAssets(ids, { by: 'app', reason: 'Turned down by the picture checks' })
+    return { trashed: r.trashed, kept: r.inUse }
+  })
+  registerSoft('assets', {
+    isTrashed: (d) => !!d.trashedAt,
+    restore: (id) => {
+      db('assets').patch(id, { hidden: undefined, trashedAt: undefined, purged: undefined })
+    },
+    purge: (id, e) => purgeAsset(id, !!e.keepFiles)
   })
   handle('assets:usage', (ids) => {
     const uses = assetUsage()

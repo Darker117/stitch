@@ -2,12 +2,15 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { Blocks, BookOpen, Bot, Clapperboard, Compass, Eraser, FolderOpen, Image, Layers, MessageSquare, Music, Plus, ScanFace, Search, Settings, Sparkles, Video, Zap } from 'lucide-react'
+import { Blocks, BookOpen, Bot, Clapperboard, Compass, Eraser, FolderOpen, Image, Layers, MessageSquare, Moon, Music, Plus, ScanFace, Search, Settings, Sparkles, Sun, Trash2, Video, Zap } from 'lucide-react'
+import { THEME_MODES, themeModePatch, type ThemeMode } from '@shared/theme'
+import type { ThemeSettings } from '@shared/types'
 import { freeAllGpuMemory } from '@/lib/gpu-memory'
 import { cn } from '@/lib/utils'
 import { ease, springSoft } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
 import { useCollection } from '@/stores/db'
+import { useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
 import { Kbd } from '../ui/misc'
 import { openDirector, useDirector } from '@/features/studio/director/store'
@@ -55,6 +58,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       { id: 'stu', label: 'Studio', icon: <Clapperboard />, group: 'Go to', run: go('/studio') },
       { id: 'ass', label: 'Assets', icon: <FolderOpen />, group: 'Go to', run: go('/assets') },
       { id: 'pro', label: 'Projects', icon: <Layers />, group: 'Go to', run: go('/projects') },
+      { id: 'trash', label: 'Trash', hint: 'Restore what you deleted', icon: <Trash2 />, group: 'Go to', run: go('/trash') },
       { id: 'ski', label: 'Skills', icon: <Zap />, group: 'Go to', run: go('/skills') },
       { id: 'agt', label: 'Agents', hint: 'Agents, workspaces, engines', icon: <Bot />, group: 'Go to', run: go('/agents') },
       { id: 'con', label: 'Connectors', icon: <Blocks />, group: 'Go to', run: go('/connectors') },
@@ -93,7 +97,20 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           toast.info('Freeing GPU memory…')
           void freeAllGpuMemory()
         }
-      }
+      },
+      // The classic looks (Settings → Appearance → Mode).
+      ...(['light-classic', 'dark-classic'] as ThemeMode[]).map((m) => ({
+        id: m,
+        label: THEME_MODES[m].label,
+        hint: 'Appearance mode',
+        icon: m === 'light-classic' ? <Sun /> : <Moon />,
+        group: 'Actions',
+        run: () => {
+          onClose()
+          const s = useSettings.getState()
+          void s.update({ theme: themeModePatch(m, s.settings?.theme.accentMode) as Partial<ThemeSettings> })
+        }
+      }))
     ]
     return [
       ...nav.filter((c): c is Cmd => !!c),

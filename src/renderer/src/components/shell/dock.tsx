@@ -23,18 +23,17 @@ import { flushSync } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router'
 import { AnimatePresence, MotionConfig, animate, motion, useMotionValue, useTransform, type MotionValue, type Transition, type Variants } from 'motion/react'
 import { create } from 'zustand'
-import { Cpu, Ellipsis, MessagesSquare, Plus, RotateCw, Search } from 'lucide-react'
+import { Cpu, Ellipsis, RotateCw, Search, Trash2 } from 'lucide-react'
 import { fileUrl } from '@/lib/api'
 import { ease, springSoft } from '@/lib/motion'
 import { isPhone } from '@/lib/platform'
-import { useDoc } from '@/stores/db'
+import { useCollection, useDoc } from '@/stores/db'
 import { useAppSettings } from '@/stores/settings'
-import { Button } from '../ui/button'
 import { Avatar } from '../ui/misc'
 import { DockToggleIcon } from './dock-icons'
 import { DockStyles } from './dock-style'
 import { LogoMark, LogoReveal, RippleMark } from './logo'
-import { ChatList, NAV, NAV_MORE, isNavActive, useComfyStatus, useUpdateReady, type NavDef } from './sidebar'
+import { NAV, NAV_MORE, isNavActive, useComfyStatus, useUpdateReady, type NavDef } from './sidebar'
 import { useAssetNsfw } from '../nsfw'
 
 /** Which rail the dock rides on. */
@@ -591,7 +590,7 @@ function useSize(ref: RefObject<HTMLElement | null>, dep: unknown): { w: number;
   return size
 }
 
-type Fly = 'chats' | 'more' | null
+type Fly = 'more' | null
 
 /** Distance past which a press on the dock becomes a drag (px). */
 const DRAG_FROM = 5
@@ -624,7 +623,6 @@ export function Dock({ onSearch, extraNav = [] }: { onSearch: () => void; extraN
   const update = useUpdateReady()
   const col = useRef<HTMLElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
-  const chatsBtn = useRef<HTMLButtonElement>(null)
   const moreBtn = useRef<HTMLButtonElement>(null)
   const size = useSize(col, edge)
   const avail = edge === 'top' ? size.w : size.h
@@ -658,17 +656,17 @@ export function Dock({ onSearch, extraNav = [] }: { onSearch: () => void; extraN
   }
 
   const secondary = [...NAV_MORE, ...extraNav]
+  const trashCount = useCollection('trash').length
   const utilities: Entry[] = [
     { kind: 'button', key: 'search', label: 'Search', hint: 'Ctrl K', icon: <Search />, onClick: () => onSearch() },
+    // Chats live on the chat page's side panel (Workspaces, then Recents) — the Trash has this place.
     {
       kind: 'button',
-      key: 'chats',
-      label: 'Chats',
-      icon: <MessagesSquare />,
-      active: fly === 'chats' || pathname.startsWith('/chat/'),
-      expanded: fly === 'chats',
-      trigger: chatsBtn,
-      onClick: toggleFly('chats')
+      key: 'trash',
+      label: trashCount ? `Trash · ${trashCount}` : 'Trash',
+      icon: <Trash2 />,
+      active: pathname.startsWith('/trash'),
+      onClick: go('/trash')
     },
     {
       kind: 'button',
@@ -961,25 +959,6 @@ export function Dock({ onSearch, extraNav = [] }: { onSearch: () => void; extraN
           <Toggle open={open} unfolded={unfolded} logo={logo} parked={parked} onToggle={onToggle} col={col} />
         </motion.div>
         <DockTip edge={edge} />
-        <Flyout open={fly === 'chats'} trigger={chatsBtn} col={col} edge={edge} label="Chats" onClose={closeFly}>
-          <div className="flex items-center justify-between px-4 pt-3.5 pb-2">
-            <span className="label-caps">Chats</span>
-            <Button
-              size="sm"
-              icon={<Plus className="size-3.5" />}
-              className="rounded-full"
-              onClick={() => {
-                setFly(null)
-                navigate('/')
-              }}
-            >
-              New chat
-            </Button>
-          </div>
-          <div className="scroll-fade min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-            <ChatList renamable onOpen={() => setFly(null)} />
-          </div>
-        </Flyout>
         <Flyout open={fly === 'more'} trigger={moreBtn} col={col} edge={edge} label="More" onClose={closeFly}>
           <div className="px-4 pt-3.5 pb-1.5">
             <span className="label-caps">More</span>

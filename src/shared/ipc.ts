@@ -324,7 +324,8 @@ export interface VoiceEngineStatus {
 
 /** Something that still shows an asset: deleting it from the library keeps it working there. */
 export interface AssetUse {
-  kind: 'avatar' | 'portrait' | 'sheet' | 'voice' | 'cover' | 'card' | 'music' | 'timeline'
+  /** `trash` = something waiting in the Trash points at it (a deleted character's portrait): kept so a restore finds it. */
+  kind: 'avatar' | 'portrait' | 'sheet' | 'voice' | 'cover' | 'card' | 'music' | 'timeline' | 'trash'
   /** e.g. "Your profile avatar", "Elara's sheet", "Cover of The Sunken City". */
   label: string
 }
@@ -731,7 +732,8 @@ export interface IpcInvoke {
   'db:get': [[collection: CollectionName, id: ID], unknown | null]
   'db:put': [[collection: CollectionName, doc: unknown], unknown]
   'db:patch': [[collection: CollectionName, id: ID, patch: Record<string, unknown>], unknown]
-  'db:delete': [[collection: CollectionName, id: ID], void]
+  /** Into the Trash when it's something people keep (`@shared/trash trashLook`), else gone; `opts.forever` skips the Trash. */
+  'db:delete': [[collection: CollectionName, id: ID, opts?: import('./trash').DbDeleteOpts], void]
   /** Take (or renew) a short lease on `key` for `holder` (a device): true while it's this holder's. */
   'lease:take': [[key: string, holder: string], boolean]
   'lease:drop': [[key: string, holder: string], void]
@@ -1040,6 +1042,12 @@ export interface IpcInvoke {
   'comfy:canvasOpen': [[connectorId: ID | null], void]
   /** Restore points (`@shared/backups`, `services/backups.ts`). */
   'backup:list': [[], import('./backups').RestorePoint[]]
+  /** The Trash (`services/trash.ts`): put entries back / delete them for good / empty a tab (or all of it). */
+  'trash:restore': [[ids: ID[]], { restored: number; skipped: number; notes: string[] }]
+  'trash:delete': [[ids: ID[]], { deleted: number; stillUsed: number }]
+  'trash:empty': [[tab?: import('./trash').TrashTab], { deleted: number; stillUsed: number }]
+  /** What's in an entry's saved copy (a peek before restoring): its documents, trimmed. */
+  'trash:peek': [[id: ID], { items: { col: CollectionName; id: ID; doc: unknown }[] } | null]
   'backup:create': [[o?: { label?: string }], import('./backups').RestorePoint]
   /** Before an agent's first change in a turn: one point per turn (`created` false = nothing changed since the last one). */
   'backup:auto': [[r: { chatId?: ID; turn: string; tool: string; reason?: string }], { id: string; created: boolean }]
@@ -1086,6 +1094,9 @@ export interface IpcInvoke {
   /** extra_model_paths.yaml snippet that points a ComfyUI you run yourself at Stitch's model folders. */
   'models:comfyYaml': [[], string]
   'hf:status': [[], { hasToken: boolean; username?: string }]
+  /** Keys for services that aren't connectors (`@shared/keys`; Connectors → Keys): which are saved, set / remove (and test) one. */
+  'keys:status': [[], import('./keys').ServiceKeyStatus[]]
+  'keys:set': [[id: import('./keys').ServiceKeyId, key: string | null, baseUrl?: string | null], { ok: boolean; message: string }]
   'hf:setToken': [[token: string | null], { ok: boolean; message: string }]
   // Hugging Face GGUF browser (Models → Text models, services/models/gguf-hub.ts)
   /** Search GGUF repos, or the live staff-picks feed when there's no query. */

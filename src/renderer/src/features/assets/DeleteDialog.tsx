@@ -1,10 +1,12 @@
-// Confirm deleting assets from disk. Items still in use (profile avatar, a character, a cover…) only
-// leave the library and keep working where they're used — the dialog says which.
+// Confirm deleting library media: it moves to the Trash (`@shared/trash`; restorable there, its files deleted when
+// the Trash lets it go — or kept for good with "Remove from library"). Items still in use (profile avatar, a
+// character, a cover…) keep working where they're used — the dialog says which.
 import { useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { ShieldCheck, Trash2 } from 'lucide-react'
 import type { AssetUse } from '@shared/ipc'
-import type { ID } from '@shared/types'
+import { TRASH_KEEP_DAYS } from '@shared/trash'
+import type { Asset, ID } from '@shared/types'
 import { invoke, thumbUrl } from '@/lib/api'
 import { useCompact } from '@/lib/platform'
 import { ease, spring } from '@/lib/motion'
@@ -12,8 +14,10 @@ import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/overlay'
 import { db } from '@/stores/db'
+import { useSettings } from '@/stores/settings'
+import { useToasts } from '@/stores/toast'
 
-const ORDER: AssetUse['kind'][] = ['avatar', 'portrait', 'sheet', 'voice', 'music', 'timeline', 'cover', 'card']
+const ORDER: AssetUse['kind'][] = ['avatar', 'portrait', 'sheet', 'voice', 'music', 'timeline', 'cover', 'card', 'trash']
 
 const PHRASE: Record<AssetUse['kind'], string> = {
   avatar: 'as avatars',
@@ -23,7 +27,22 @@ const PHRASE: Record<AssetUse['kind'], string> = {
   cover: 'as covers',
   card: 'on story cards',
   music: 'in your music',
-  timeline: 'in your video timelines'
+  timeline: 'in your video timelines',
+  trash: 'by things in the Trash'
+}
+
+/** "Moved 3 items to the Trash" with Undo (the documents as they were before — main lets go of their entries). */
+export function trashedToast(before: Asset[], res: { deleted: number; kept: number }, files: boolean): void {
+  const n = res.deleted
+  if (!n) return
+  const what = n === 1 ? (before[0]?.name ? `“${before[0].name}”` : '1 item') : `${n} items`
+  const days = useSettings.getState().settings?.trash?.keepDays ?? TRASH_KEEP_DAYS
+  useToasts.getState().push({
+    title: `Moved ${what} to the Trash`,
+    body: files ? (days > 0 ? `Restore from the Trash on the dock for ${days} days.` : 'Restore from the Trash on the dock.') : 'Out of your library — the files stay on disk.',
+    action: before.length ? { label: 'Undo', run: () => void Promise.all(before.map((d) => db.put('assets', { ...d, trashedAt: undefined }))) } : undefined,
+    ms: 8000
+  })
 }
 
 function listJoin(parts: string[]): string {
@@ -91,6 +110,7 @@ export function DeleteDialog({
   const n = ids.length
   const inUse = uses ? Object.keys(uses).length : 0
   const allInUse = inUse > 0 && inUse === n
+  const days = useSettings((s) => s.settings?.trash?.keepDays ?? TRASH_KEEP_DAYS)
 
   const run = async (files: boolean): Promise<void> => {
     setBusy(files ? 'delete' : 'remove')
@@ -106,7 +126,7 @@ export function DeleteDialog({
     <Dialog
       open={open}
       onOpenChange={(o) => !o && !busy && onClose()}
-      title={`Delete ${n} ${n === 1 ? 'item' : 'items'}?`}
+      title={`Move ${n} ${n === 1 ? 'item' : 'items'} to the Trash?`}
       width={460}
       footer={
         <>
@@ -120,7 +140,7 @@ export function DeleteDialog({
             </Button>
           )}
           <Button variant="danger" disabled={!uses || !!busy} loading={busy === 'delete'} icon={<Trash2 className="size-3.5" />} onClick={() => void run(true)}>
-            Delete
+            Move to Trash
           </Button>
         </>
       }
@@ -144,9 +164,7 @@ export function DeleteDialog({
           </div>
         )}
         <p className="text-[13px] leading-relaxed text-fg-2">
-          {allInUse
-            ? `${n === 1 ? 'It' : 'They'} will leave your library and ${n === 1 ? 'its file moves' : 'their files move'} out of your library folder.`
-            : `${n === 1 ? 'It' : 'They'} will be removed from your library and ${n === 1 ? 'its file' : 'their files'} deleted from disk. This can’t be undone.`}
+          {`${n === 1 ? 'It' : 'They'} leave${n === 1 ? 's' : ''} your library and wait${n === 1 ? 's' : ''} in the Trash${days > 0 ? ` for ${days} days` : ''} — restore from there. ${n === 1 ? 'Its file is' : 'Their files are'} deleted when the Trash lets ${n === 1 ? 'it' : 'them'} go${allInUse ? ', once nothing uses them' : ''}. “Remove from library” keeps the files on disk for good.`}
         </p>
         <AnimatePresence initial={false}>
           {!uses ? (
@@ -166,7 +184,7 @@ export function DeleteDialog({
                   <ShieldCheck className="mt-px size-4 shrink-0 text-accent" />
                   <div className="min-w-0 flex-1">
                     <div className="text-[12.5px] font-semibold text-fg">{info.headline}.</div>
-                    <div className="mt-0.5 text-[12px] text-fg-3">They leave your library but stay wherever they’re used.</div>
+                    <div className="mt-0.5 text-[12px] text-fg-3">They leave your library but stay wherever they’re used, even after the Trash is emptied.</div>
                     <ul className="mt-2 space-y-1">
                       {info.lines.slice(0, 4).map((l) => (
                         <li key={l.label} className="flex items-center gap-2 text-[12px] text-fg-2">

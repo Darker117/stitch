@@ -60,6 +60,7 @@ const MusicStudio = lazyPage(() => import('@/features/music/MusicStudio'), 'Musi
 const DawPage = lazyPage(() => import('@/features/music/daw/DawPage'), 'DawPage')
 const AssetsPage = lazyPage(() => import('@/features/assets/AssetsPage'), 'AssetsPage')
 const ProjectsPage = lazyPage(() => import('@/features/projects/ProjectsPage'), 'ProjectsPage')
+const TrashPage = lazyPage(() => import('@/features/trash/TrashPage'), 'TrashPage')
 const ModelsPage = lazyPage(() => import('@/features/models/ModelsPage'), 'ModelsPage')
 const SkillsPage = lazyPage(() => import('@/features/skills/SkillsPage'), 'SkillsPage')
 const SkillEditorPage = lazyPage(() => import('@/features/skills/SkillEditor'), 'SkillEditorPage')
@@ -180,6 +181,7 @@ export const shellRoutes: RouteObject[] = [
   { path: '/studio/:id', element: <EditorPage /> },
   { path: '/assets', element: <AssetsPage /> },
   { path: '/projects', element: <ProjectsPage /> },
+  { path: '/trash', element: <TrashPage /> },
   { path: '/projects/:id', element: <ProjectsPage /> },
   { path: '/models', element: <ModelsPage /> },
   { path: '/skills', element: <SkillsPage /> },

@@ -20,6 +20,26 @@ export const SUNSET = {
   tint: '#1b1830' // dusk
 }
 
+/**
+ * The two classic looks (Settings → Appearance → Mode, `set_theme mode`, the command palette): Light classic = the
+ * Sunset glow behind airy glass (the default); Dark classic = a plain dusk background behind denser glass. Each sets
+ * the background and the glass; with accents on automatic they take the Sunset accents too. A wallpaper or the desktop
+ * is neither (`themeModeOf` → null).
+ */
+export type ThemeMode = 'light-classic' | 'dark-classic'
+export const THEME_MODES: Record<ThemeMode, { label: string; background: { type: 'gradient' | 'none'; dim: number; blur: number }; glass: number; glassBlur: number }> = {
+  'light-classic': { label: 'Light classic', background: { type: 'gradient', dim: 0.35, blur: 0 }, glass: -1, glassBlur: -1 },
+  'dark-classic': { label: 'Dark classic', background: { type: 'none', dim: 0, blur: 0 }, glass: 0.34, glassBlur: -1 }
+}
+export function themeModeOf(theme: { background: { type: string } }): ThemeMode | null {
+  return theme.background.type === 'gradient' ? 'light-classic' : theme.background.type === 'none' ? 'dark-classic' : null
+}
+/** The theme patch for a mode (`accentMode` = the theme's: automatic accents become the Sunset ones). */
+export function themeModePatch(mode: ThemeMode, accentMode?: string): Record<string, unknown> {
+  const m = THEME_MODES[mode]
+  return { background: { ...m.background }, glass: m.glass, glassBlur: m.glassBlur, ...(accentMode === 'auto' ? SUNSET : {}) }
+}
+
 export interface RGB {
   r: number
   g: number

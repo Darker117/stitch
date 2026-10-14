@@ -11,6 +11,7 @@ import { voiceGpu } from '../gpu'
 import { hfToken } from '../models/hf'
 import { cleanEnv } from './install'
 import { dataDir, modelsDir, venvPython, type Current } from './paths'
+import { voiceStudioKeyEnv } from './shared'
 
 const EXIT_PORT_IN_USE = 78
 const START_BUDGET_MS = 300_000
@@ -81,7 +82,9 @@ export async function startBackend(cur: Current, h: BackendHooks): Promise<void>
       TORCHDYNAMO_DISABLE: '1',
       FOR_DISABLE_CONSOLE_CTRL_HANDLER: '1',
       CUDA_DEVICE_ORDER: 'PCI_BUS_ID',
-      CUDA_VISIBLE_DEVICES: g ? String(g.index) : '-1'
+      CUDA_VISIBLE_DEVICES: g ? String(g.index) : '-1',
+      // Stitch's other keys (translators, AI providers) — VoiceStudio never asks for its own (shared.ts).
+      ...voiceStudioKeyEnv()
     })
     h.log(`▸ Starting VoiceStudio ${cur.version} on ${device} (port ${port})`)
     const proc = spawn(venvPython(cur.project), ['-m', 'uvicorn', 'main:app', '--app-dir', 'backend', '--host', '127.0.0.1', '--port', String(port)], {

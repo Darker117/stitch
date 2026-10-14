@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
-import { useNavigate } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
 import { Blocks, Check, CircleDashed, Cloud, Cpu, ExternalLink, KeyRound, LayoutGrid, Link2, Plus, RefreshCw, Rocket, Trash2 } from 'lucide-react'
 import type { ComfyConnector, Connector, GenKind, LlmConnector, VoiceConnector } from '@shared/types'
@@ -20,6 +20,7 @@ import { engineWhere, useVoiceEngine } from '@/lib/voice'
 import { toast } from '@/stores/toast'
 import { CATALOG, catalogFor, Mono, type CatalogEntry } from './catalog'
 import { CivitaiConnectorSection } from '@/features/models/parts'
+import { KeysTab } from './Keys'
 
 const engineModules = import.meta.glob<{ VoiceEngineCard: ComponentType }>('./VoiceEngineCard.tsx')
 const engineLoader = Object.values(engineModules)[0]
@@ -296,7 +297,12 @@ const CAT_LABEL: Record<Cat, string> = { llm: 'Text & story models', comfy: 'Ima
 
 export function ConnectorsPage(): React.JSX.Element {
   const connectors = useCollection('connectors')
-  const [tab, setTab] = useState<'explore' | 'mine'>('explore')
+  const [params] = useSearchParams()
+  const [tab, setTab] = useState<'explore' | 'mine' | 'keys'>(params.get('tab') === 'keys' ? 'keys' : 'explore')
+  // Opened as /connectors?tab=keys (VoiceStudio's "Open Connectors", the manual): that tab.
+  useEffect(() => {
+    if (params.get('tab') === 'keys') setTab('keys')
+  }, [params])
   const [q, setQ] = useState('')
   const [cats, setCats] = useState<Cat[]>(['llm', 'comfy', 'voice'])
   const [editing, setEditing] = useState<{ entry: CatalogEntry; existing?: Connector } | null>(null)
@@ -364,10 +370,11 @@ export function ConnectorsPage(): React.JSX.Element {
           className="max-md:[&>button]:h-10"
           items={[
             { value: 'explore', label: 'Explore', icon: <LayoutGrid /> },
-            { value: 'mine', label: 'My connectors', icon: <Check />, count: connectors.length }
+            { value: 'mine', label: 'My connectors', icon: <Check />, count: connectors.length },
+            { value: 'keys', label: 'Keys', icon: <KeyRound /> }
           ]}
         />
-        <div className="mt-5 flex items-center justify-between gap-3 max-md:mt-4 max-md:gap-2">
+        <div className={cn('mt-5 flex items-center justify-between gap-3 max-md:mt-4 max-md:gap-2', tab === 'keys' && 'hidden')}>
           <SearchField value={q} onChange={setQ} className="w-[280px] max-md:w-auto max-md:min-w-0 max-md:flex-1" />
           <Menu
             align="end"
@@ -386,7 +393,11 @@ export function ConnectorsPage(): React.JSX.Element {
         </div>
 
         <AnimatePresence mode="wait">
-          {tab === 'explore' ? (
+          {tab === 'keys' ? (
+            <motion.div key="keys" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.3, ease }} className="mt-6 max-md:mt-5">
+              <KeysTab onEditConnector={(c) => setEditing({ entry: catalogFor(c) ?? CATALOG.find((x) => x.key === 'custom')!, existing: c })} />
+            </motion.div>
+          ) : tab === 'explore' ? (
             <motion.div key="explore" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.3, ease }} className="mt-6 space-y-9 max-md:mt-5 max-md:space-y-7">
               {(Object.keys(CAT_LABEL) as Cat[])
                 .filter((cat) => cats.includes(cat))

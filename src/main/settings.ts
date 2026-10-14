@@ -190,6 +190,12 @@ function readSecrets(): { all: SecretFile; kept: boolean } {
   }
 }
 
+/** Listeners for a key being saved or removed (VoiceStudio takes Stitch's keys, so it restarts for new ones). */
+const secretHooks: ((id: string) => void)[] = []
+export function onSecretChanged(fn: (id: string) => void): void {
+  secretHooks.push(fn)
+}
+
 export function setSecret(id: string, value: string | null): void {
   const { all, kept } = readSecrets()
   // Writing now would replace every other key with nothing.
@@ -201,6 +207,13 @@ export function setSecret(id: string, value: string | null): void {
       : 'raw:' + Buffer.from(value, 'utf8').toString('base64')
   }
   writeAtomic(secretsFile(), JSON.stringify(all))
+  for (const fn of secretHooks) {
+    try {
+      fn(id)
+    } catch (err) {
+      console.warn('[secrets] listener failed', err)
+    }
+  }
 }
 
 export function getSecret(id: string): string | undefined {

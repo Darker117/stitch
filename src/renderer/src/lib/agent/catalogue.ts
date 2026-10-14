@@ -14,6 +14,7 @@ import * as imagesMod from './tools/images'
 import * as modelsMod from './tools/models'
 import * as stylesMod from './tools/styles'
 import * as backupsMod from './tools/backups'
+import * as trashMod from './tools/trash'
 import * as comfyMod from './tools/comfy'
 import * as jobsMod from './tools/jobs'
 import * as libraryMod from './tools/library'
@@ -52,6 +53,7 @@ export const MODULES: ToolModule[] = [
   modelsMod,
   stylesMod,
   backupsMod,
+  trashMod,
   comfyMod,
   recipesMod,
   videoMod,

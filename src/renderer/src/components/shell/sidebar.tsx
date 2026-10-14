@@ -20,6 +20,7 @@ import {
   Search,
   Settings,
   Sparkles,
+  SquarePen,
   Trash2,
   Workflow,
   Zap
@@ -32,6 +33,7 @@ import { useGen } from '@/stores/gen'
 import { useAppSettings } from '@/stores/settings'
 import { useUpdate } from '@/stores/update'
 import { WorkspaceSection } from '@/features/agents/WorkspaceList'
+import { IconButton } from '../ui/button'
 import { Avatar, StatusDot } from '../ui/misc'
 import { Tooltip } from '../ui/overlay'
 import { LogoMark, Wordmark } from './logo'
@@ -89,13 +91,33 @@ export function useUpdateReady(): { show: boolean; version?: string; install: ()
  * The chats list: workspaces with their sessions first (`WorkspaceSection`), then the other recent chats — open,
  * delete, and (where there's room for it) rename in place.
  */
-export function ChatList({ max = 40, renamable, onOpen }: { max?: number; renamable?: boolean; onOpen?: () => void }): React.JSX.Element {
-  const workspaces = useCollection('workspaces')
+/**
+ * Every chat in one list, like ChatGPT's sidebar: Workspaces first (each folds open to its sessions), then Recents =
+ * the chats outside a workspace. The chat page's side panel and the phone's chats drawer. `heading` / `trailing` =
+ * a panel of its own (the drawer: the title as a heading, its close button).
+ */
+export function ChatList({ max = 40, renamable, onOpen, heading, trailing }: { max?: number; renamable?: boolean; onOpen?: () => void; heading?: boolean; trailing?: ReactNode }): React.JSX.Element {
+  const navigate = useNavigate()
   return (
     <>
-      <WorkspaceSection size="compact" onOpen={onOpen} className="mb-2" />
-      {workspaces.length > 0 && <div className="label-caps flex h-8 items-center px-2">Recent</div>}
-      <RecentChats max={max} renamable={renamable} onOpen={onOpen} />
+      <WorkspaceSection size="compact" onOpen={onOpen} heading={heading} trailing={trailing} className="mb-3" />
+      <section aria-label="Recents" className="flex flex-col gap-0.5">
+        <div className="flex h-8 items-center gap-2 pr-1 pl-2">
+          <span className="label-caps flex-1">Recents</span>
+          <IconButton
+            label="New chat"
+            size="xs"
+            variant="ghost"
+            onClick={() => {
+              onOpen?.()
+              navigate('/')
+            }}
+          >
+            <SquarePen className="size-3.5" />
+          </IconButton>
+        </div>
+        <RecentChats max={max} renamable={renamable} onOpen={onOpen} />
+      </section>
     </>
   )
 }

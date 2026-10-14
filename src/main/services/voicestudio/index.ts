@@ -3,18 +3,20 @@
 // the GPU back, and the `voicestudio` voice connector that makes its voices usable everywhere a voice is picked.
 import { app, shell } from 'electron'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { VoiceEngineInfo } from '@shared/ipc'
 import { VOICESTUDIO_NEED_BYTES, VOICESTUDIO_RELEASE, VOICESTUDIO_SOURCE, type VoiceStudioPhase, type VoiceStudioStatus, type VoiceStudioVoice } from '@shared/voicestudio'
 import type { VoiceConnector } from '@shared/types'
 import { emit, handle } from '../../ipc'
-import { getSettings } from '../../settings'
+import { getSettings, onSecretChanged, onSettingsChanged } from '../../settings'
 import { db } from '../../store'
 import { backendDevice, backendPort, backendUrl, killBackendNow, startBackend, stopBackend } from './backend'
 import { freeBytes, installVoiceStudio, runtimeReady } from './install'
 import { appRoot, dataDir, downloadsDir, engineDir, readCurrent, runtimeRoot, type Current } from './paths'
 import { openSockets, proxyOrigin, setThemeCss, startProxy, stopProxy } from './proxy'
-import { shareWithVoiceStudio } from './shared'
+import { applySkills, fillTranscripts, shareWithVoiceStudio, voiceStudioReads } from './shared'
+import { trashFolders } from '../trash'
 
 export { isVoiceStudioOrigin } from './proxy'
 
@@ -322,10 +324,19 @@ export function voiceStudioState(): VoiceStudioStatus {
 async function remove(opts: { data?: boolean } = {}): Promise<void> {
   if (installing) installing.abort()
   await stop()
-  for (const p of [appRoot(), runtimeRoot(), downloadsDir(), join(engineDir(), 'current.json'), join(engineDir(), 'unpack'), ...(opts.data ? [dataDir()] : [])]) {
-    if (existsSync(p)) await shell.trashItem(p).catch((err: unknown) => log(`✗ Couldn’t move ${p} to the Recycle Bin: ${err instanceof Error ? err.message : String(err)}`))
+  // The app and its runtime are software (downloaded again on the next install): deleted at once, like model files.
+  for (const p of [appRoot(), runtimeRoot(), downloadsDir(), join(engineDir(), 'current.json'), join(engineDir(), 'unpack')]) {
+    if (existsSync(p)) await rm(p, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 }).catch((err: unknown) => log(`✗ Couldn’t delete ${p}: ${err instanceof Error ? err.message : String(err)}`))
   }
-  // The model cache stays: moving several GB of weights to the Recycle Bin by surprise helps no one.
+  // The voices and projects made in it are the user's: into Stitch's Trash (restorable from there).
+  if (opts.data) {
+    try {
+      trashFolders({ tab: 'audio', what: 'VoiceStudio data', title: 'VoiceStudio voices and projects', detail: 'Its voices, projects and history' }, [dataDir()])
+    } catch (err) {
+      log(`✗ Couldn’t move its voices to the Trash: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+  // The model cache stays: deleting several GB of weights by surprise helps no one.
   current = null
   st.stage = 'missing'
   st.error = undefined
@@ -358,9 +369,27 @@ export function registerVoiceStudio(): void {
     const p = which === 'data' ? dataDir() : engineDir()
     if (existsSync(p)) await shell.openPath(p)
   })
+  // Keys come from Stitch (Connectors → Keys, AI connectors, the Hugging Face token) as its environment at start: a key
+  // saved meanwhile restarts it as soon as nothing is open on it and none of its jobs run (it starts again when used).
+  // Its AI features switched on Stitch's Skills page: at once while it runs (and on every start).
+  let skillsNow = JSON.stringify(getSettings().voiceStudio?.skills ?? {})
+  onSettingsChanged((s) => {
+    const next = JSON.stringify(s.voiceStudio?.skills ?? {})
+    if (next === skillsNow) return
+    skillsNow = next
+    if (st.stage === 'running') void applySkills(backendUrl(), log)
+  })
+  onSecretChanged((id) => {
+    if (!voiceStudioReads(id) || st.stage !== 'running') return
+    keysStale = true
+    restartForKeys()
+  })
   // Idle stop: no page open on it (no sockets), nothing asked of it for a while and none of its job queues working
   // (a dub or an audiobook goes on with the page closed) → its GPU memory goes back.
   setInterval(() => {
+    if (keysStale) restartForKeys()
+    // A voice saved without a transcript gets one (shared.ts fillTranscripts).
+    if (st.stage === 'running') void fillTranscripts(backendUrl(), log).catch(() => 0)
     const mins = getSettings().voiceStudio?.stopAfter ?? 20
     if (!mins || st.stage !== 'running' || openSockets() > 0 || Date.now() - lastUse < mins * 60_000) return
     void busyJobs().then((busy) => {
@@ -373,6 +402,21 @@ export function registerVoiceStudio(): void {
       void stop()
     })
   }, 60_000).unref()
+}
+
+let keysStale = false
+function restartForKeys(): void {
+  if (st.stage !== 'running') {
+    keysStale = false
+    return
+  }
+  if (openSockets() > 0) return
+  void busyJobs().then((busy) => {
+    if (busy || !keysStale || st.stage !== 'running' || openSockets() > 0) return
+    keysStale = false
+    log('· New keys from Stitch: stopping so the next start uses them')
+    void stop()
+  })
 }
 
 export function shutdownVoiceStudio(): void {

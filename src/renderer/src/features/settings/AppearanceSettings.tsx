@@ -1,9 +1,10 @@
-// Backgrounds (sunset, Wallpaper Engine, custom, see-through to the desktop) and accent colours.
+// The mode (Light classic / Dark classic), backgrounds (sunset, Wallpaper Engine, custom, see-through to the desktop)
+// and accent colours.
 import { useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Droplet, Film, ImageIcon, Layers, Monitor, Paintbrush, Palette, Sparkles, Upload, Wand2 } from 'lucide-react'
+import { Droplet, Film, ImageIcon, Layers, Monitor, Moon, Paintbrush, Palette, Sparkles, Sun, SunMoon, Upload, Wand2 } from 'lucide-react'
 import type { BackgroundSettings, ThemeSettings } from '@shared/types'
-import { SUNSET, SUNSET_STOPS, tintFrom, tuneAccent } from '@shared/theme'
+import { SUNSET, SUNSET_STOPS, THEME_MODES, themeModeOf, themeModePatch, tintFrom, tuneAccent, type ThemeMode } from '@shared/theme'
 import { errorText, invoke } from '@/lib/api'
 import { accentsForBackground, blurFor, buttonOpacityFor, glassFor } from '@/lib/theme'
 import { desktopWallpaper, useBackdrop } from '@/lib/backdrop'
@@ -101,8 +102,32 @@ export function AppearanceSettings(): React.JSX.Element {
     }
   }
 
+  const mode = themeModeOf(theme)
+  const applyMode = async (m: ThemeMode): Promise<void> => {
+    setSource(m === 'light-classic' ? 'sunset' : 'plain')
+    await setTheme(themeModePatch(m, theme.accentMode) as Partial<ThemeSettings>)
+  }
+
   return (
     <div className="space-y-8">
+      <div>
+        <SectionTitle icon={<SunMoon />}>Mode</SectionTitle>
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <Segmented
+            className={segFull}
+            value={(mode ?? '') as ThemeMode}
+            onChange={(m) => void applyMode(m)}
+            items={[
+              { value: 'light-classic', label: THEME_MODES['light-classic'].label, icon: <Sun /> },
+              { value: 'dark-classic', label: THEME_MODES['dark-classic'].label, icon: <Moon /> }
+            ]}
+          />
+          <p className="text-[12px] text-fg-3 max-md:w-full">
+            {mode === 'light-classic' ? 'The Sunset glow behind airy glass.' : mode === 'dark-classic' ? 'A plain dusk background behind denser glass.' : 'Your own background is on — pick a mode to go back to a classic look.'}
+          </p>
+        </div>
+      </div>
+
       <div>
         <SectionTitle icon={<ImageIcon />} action={busy && <Spinner className="size-4 text-fg-3" />}>
           Background

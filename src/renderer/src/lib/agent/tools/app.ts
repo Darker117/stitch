@@ -2,6 +2,7 @@
 // (`dock`), searching everything by name (`find`), looking at the window (`look_at_screen`, vision models) and toasts
 // (`notify`).
 import { Bell, Compass, LayoutDashboard, PanelLeft, ScanEye, Search } from 'lucide-react'
+import { TRASH_TABS } from '@shared/trash'
 import type { AppSettings, LlmConnector } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { pickEditRecipe, pickTextImageRecipe } from '@/lib/characters'
@@ -255,6 +256,8 @@ async function appState(ctx: AppToolContext): Promise<Record<string, unknown>> {
 
 // ─── navigate ────────────────────────────────────────────────────────────────
 
+const TRASH_SECTIONS: Record<string, string> = Object.fromEntries(TRASH_TABS.filter((t) => t.value !== 'all').map((t) => [t.value, t.label]))
+
 const DESTINATIONS: Record<string, { path: string; label: string; sections?: Record<string, string> }> = {
   home: { path: '/', label: 'Start page (new chat)' },
   current_chat: { path: '/', label: 'This conversation' },
@@ -274,6 +277,7 @@ const DESTINATIONS: Record<string, { path: string; label: string; sections?: Rec
   music_library: { path: '/studio/music/library/songs', label: 'Music library', sections: MUSIC_LIBRARY_TABS },
   assets: { path: '/assets', label: 'Assets' },
   projects: { path: '/projects', label: 'Projects' },
+  trash: { path: '/trash', label: 'Trash (deleted things by tab; restore / delete for good)', sections: TRASH_SECTIONS },
   models: { path: '/models', label: 'Models', sections: MODELS_TABS },
   skills: { path: '/skills', label: 'Skills' },
   skill_new: { path: '/skills/edit/new', label: 'New skill' },

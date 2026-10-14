@@ -188,7 +188,8 @@ export async function duplicateAgent(agent: AgentDef): Promise<AgentDef> {
 export async function deleteAgent(agent: AgentDef): Promise<void> {
   if (agent.builtin) return
   const chats = db.all('chats').filter((c) => c.agent?.agentId === agent.id)
-  await db.remove('agents', agent.id)
+  // A restore from the Trash points these chats at it again.
+  await db.remove('agents', agent.id, { meta: { chatAgents: chats.map((c) => ({ id: c.id, agent: c.agent })) } })
   for (const c of chats) {
     void db.patch('chats', c.id, { agent: { agentId: 'stitch', ...(c.agent?.workspaceId ? { workspaceId: c.agent.workspaceId } : {}) } })
   }
@@ -208,9 +209,12 @@ export async function deleteAgent(agent: AgentDef): Promise<void> {
 
 /** Take a workspace out of Stitch — the folder and its files stay where they are. */
 export async function removeWorkspace(w: Workspace): Promise<void> {
-  await db.remove('workspaces', w.id)
-  for (const a of db.all('agents').filter((a) => a.workspaceId === w.id)) void db.patch('agents', a.id, { workspaceId: undefined })
-  if (useSettings.getState().settings?.agents?.workspace === w.id) void useSettings.getState().update({ agents: { workspace: '' } })
+  const agents = db.all('agents').filter((a) => a.workspaceId === w.id)
+  const wasDefault = useSettings.getState().settings?.agents?.workspace === w.id
+  // A restore from the Trash points its agents (and new chats) at it again.
+  await db.remove('workspaces', w.id, { meta: { workspaceAgents: agents.map((a) => a.id), defaultWorkspace: wasDefault } })
+  for (const a of agents) void db.patch('agents', a.id, { workspaceId: undefined })
+  if (wasDefault) void useSettings.getState().update({ agents: { workspace: '' } })
   toast.success(`${w.name} removed from Stitch`, 'The folder is still on your PC.')
 }
 
