@@ -15,6 +15,10 @@ export const VOICESTUDIO_RELEASE = {
 export const VOICESTUDIO_REPO = 'debpalash/VoiceStudio'
 export const VOICESTUDIO_SOURCE = `https://github.com/${VOICESTUDIO_REPO}`
 export const VOICESTUDIO_LICENSE = 'AGPL-3.0-only'
+/** Its creator (github.com/debpalash, voicestudio.sh), credited and thanked wherever Stitch shows it. */
+export const VOICESTUDIO_CREATOR = 'Palash Debnath'
+/** Their donation page (what its own Support page links): Stitch shows it in place of that page. */
+export const VOICESTUDIO_KOFI = 'https://ko-fi.com/debpalash'
 
 /** What the install needs on its drive: the runtime (≈ 9 GiB per VoiceStudio) + the app + a first model. */
 export const VOICESTUDIO_NEED_BYTES = 12 * 1024 ** 3

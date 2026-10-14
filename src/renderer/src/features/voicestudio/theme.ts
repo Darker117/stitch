@@ -1,8 +1,10 @@
-// Stitch's theme for VoiceStudio's page, built from the live tokens (accents from the user's palette or wallpaper,
+// Stitch's look for VoiceStudio's page, built from the live tokens (accents from the user's palette or wallpaper,
 // panel colours, button opacity). VoiceStudio has a full theme system of its own — every colour is one of its
 // `--app-theme-*` roles, and its components carry `data-slot` / `data-variant` — so Stitch's look goes on as one
-// more theme: every role set (`!important` beats the inline values its theme hook writes), then its controls
-// restyled as Stitch's clay buttons, milled fields, glass cards and liquid accents.
+// more theme: every role set (`!important` beats the inline values its theme hook writes), Stitch's rounding and
+// type sizes, then its surfaces and controls as Stitch's own: hairline cards, clay buttons and chips, milled fields,
+// strong-glass dialogs / menus / tooltips / toasts. The definitions are copied from styles.css (glass, clay,
+// milled), with the live values.
 
 type Tokens = Record<string, string>
 
@@ -63,12 +65,29 @@ const mix = (a: string, pct: number, b = 'transparent'): string => `color-mix(in
 export function voiceStudioCss(t: Tokens = readTokens()): string {
   const solid = t['panel-solid']
   const alpha = Number.parseFloat(t['clay-alpha']) || 1
-  const clayA = `${Math.round(alpha * 100)}%`
-  const clayTop = mix(mix(solid, 87, 'white'), Number.parseFloat(clayA))
-  const clayBase = mix(mix(solid, 93.5, 'white'), Number.parseFloat(clayA))
+  const a100 = Math.round(alpha * 100)
+  const clayTop = mix(mix(solid, 87, 'white'), a100)
+  const clayBase = mix(mix(solid, 93.5, 'white'), a100)
+  const clay = `linear-gradient(145deg, ${clayTop}, ${clayBase})`
+  const claySunk = `linear-gradient(145deg, ${clayBase}, ${mix(mix(mix(solid, 93.5, 'white'), 86, 'black'), a100)})`
   const milled = `oklch(from ${solid} calc(l - 0.075) c h / ${(0.45 + alpha * 0.45).toFixed(3)})`
+  const milledHover = `oklch(from ${solid} calc(l - 0.05) c h / ${(0.45 + alpha * 0.45).toFixed(3)})`
+  const clayShadow = '0 3px 7px -1px rgb(0 0 0 / 0.5), 0 1px 1.5px rgb(0 0 0 / 0.32), inset 0 1px 0.5px rgb(255 255 255 / 0.1), inset 0 -1.5px 3px rgb(0 0 0 / 0.2)'
+  const clayLift = '0 6px 14px -3px rgb(0 0 0 / 0.55), 0 1px 2px rgb(0 0 0 / 0.32), inset 0 1px 0.5px rgb(255 255 255 / 0.13), inset 0 -1.5px 3px rgb(0 0 0 / 0.18)'
+  const pressed = '0 1px 0 rgb(255 255 255 / 0.05), 0 0 0 transparent, inset 0 1px 0 transparent, inset 0 2.5px 6px rgb(0 0 0 / 0.62)'
+  const milledShadow = 'inset 0 2px 4.5px rgb(0 0 0 / 0.5), inset 0 0 0 1px rgb(0 0 0 / 0.16), 0 1px 0 rgb(255 255 255 / 0.05)'
+  const glowRing = `0 0 0 1px ${mix(t.accent, 58)}, 0 0 16px -3px ${mix(t.accent, 60)}`
+  const ring = `0 0 0 1px ${mix(t.accent, 55)}, 0 0 0 4px ${mix(t.accent, 16)}`
+  const grad = `linear-gradient(120deg, ${t['accent-2']} 0%, ${mix(t['accent-2'], 45, t.accent)} 50%, ${t.accent} 100%)`
+  const accentGlow = `0 6px 16px -6px ${mix(t.accent, 75)}, 0 0 18px -6px ${mix(t.accent, 60)}, inset 0 1px 0.5px rgb(255 255 255 / 0.3), inset 0 -2px 5px rgb(0 0 0 / 0.16)`
+  const blur = t['glass-blur']
+  const glassStrong = `background: ${t['panel-strong']} !important; backdrop-filter: blur(calc(${blur} + 8px)) saturate(155%) !important; border: 1px solid ${t['line-strong']} !important;`
+  const popShadow = `0 24px 60px -12px rgb(0 0 0 / 0.65), 0 0 0 1px ${t.line}, inset 0 1px 0.5px rgb(255 255 255 / 0.07)`
+  const raised = `background-color: ${clayBase} !important; background-image: ${clay} !important; box-shadow: ${clayShadow} !important;`
+  // Every colour role of VoiceStudio's theme. Its page sits in Stitch's glass frame, so the canvas is clear and its
+  // side panels a shade darker, like Stitch's own panels inside a window.
   const roles: Record<string, string> = {
-    canvas: mix(solid, 78),
+    canvas: 'transparent',
     chrome: 'transparent',
     toolbar: 'transparent',
     'toolbar-foreground': t.fg,
@@ -78,7 +97,7 @@ export function voiceStudioCss(t: Tokens = readTokens()): string {
     'toolbar-control-hover': mix(solid, 88, 'white'),
     surface: t['panel-hi'],
     'surface-raised': t['panel-hover'],
-    'surface-overlay': mix(solid, 97),
+    'surface-overlay': t['panel-strong'],
     text: t.fg,
     'text-muted': t['fg-2'],
     border: t.line,
@@ -86,7 +105,7 @@ export function voiceStudioCss(t: Tokens = readTokens()): string {
     focus: t.accent,
     accent: t.accent,
     'accent-foreground': t['accent-fg'],
-    secondary: t['panel-hover'],
+    secondary: clayBase,
     'secondary-foreground': t.fg,
     muted: t['panel-hi'],
     'muted-foreground': t['fg-2'],
@@ -111,13 +130,13 @@ export function voiceStudioCss(t: Tokens = readTokens()): string {
     'message-action-hover': mix(t.accent, 88, 'white'),
     'code-background': 'rgb(0 0 0 / 0.32)',
     'code-foreground': t.fg,
-    sidebar: 'rgb(0 0 0 / 0.16)',
+    sidebar: 'rgb(0 0 0 / 0.14)',
     'sidebar-foreground': t.fg,
     'sidebar-muted-foreground': t['fg-2'],
     'sidebar-control-surface': t['panel-hover'],
     'sidebar-row-hover': t['panel-hover'],
-    'sidebar-row-active': mix(t.accent, 14),
-    'sidebar-row-selected': mix(t.accent, 18),
+    'sidebar-row-active': clayBase,
+    'sidebar-row-selected': clayBase,
     'sidebar-border': t.line,
     'terminal-background': 'rgb(0 0 0 / 0.4)',
     'terminal-foreground': t.fg,
@@ -129,98 +148,173 @@ export function voiceStudioCss(t: Tokens = readTokens()): string {
   const vars = Object.entries(roles)
     .map(([k, v]) => `  --app-theme-${k}: ${v} !important;`)
     .join('\n')
-  const grad = `linear-gradient(120deg, ${t['accent-2']} 0%, ${mix(t['accent-2'], 45, t.accent)} 50%, ${t.accent} 100%)`
-  const clay = `linear-gradient(145deg, ${clayTop}, ${clayBase})`
-  const clayShadow = '0 3px 7px -1px rgb(0 0 0 / 0.5), 0 1px 1.5px rgb(0 0 0 / 0.32), inset 0 1px 0.5px rgb(255 255 255 / 0.1), inset 0 -1.5px 3px rgb(0 0 0 / 0.2)'
-  const pressed = '0 1px 0 rgb(255 255 255 / 0.05), inset 0 2.5px 6px rgb(0 0 0 / 0.62)'
-  const milledShadow = 'inset 0 2px 4.5px rgb(0 0 0 / 0.5), inset 0 0 0 1px rgb(0 0 0 / 0.16), 0 1px 0 rgb(255 255 255 / 0.05)'
-  const glowRing = `0 0 0 1px ${mix(t.accent, 58)}, 0 0 16px -3px ${mix(t.accent, 60)}`
-  return `/* Stitch's theme over VoiceStudio — generated from Stitch's live theme; VoiceStudio itself is unchanged. */
+  // Boxes VoiceStudio paints with Tailwind classes (cards, rows, sections), matched by a class that starts with it.
+  const boxes = ['bg-card', 'bg-muted', 'bg-background/', 'bg-sidebar-accent', 'bg-secondary/']
+    .map((c) => `[class^="${c}"]:not([data-slot='button']), [class*=" ${c}"]:not([data-slot='button'])`)
+    .join(', ')
+  return `/* Stitch's look over VoiceStudio — generated from Stitch's live theme; VoiceStudio itself is unchanged. */
 :root, :root[data-theme-id] {
   color-scheme: dark !important;
 ${vars}
-  --radius: 14px !important;
+  /* Stitch's rounding (10 / 14 / 18 / 22 px from this) and type (12-13 px body). */
+  --radius: 10px !important;
   --control-radius: 10px !important;
+  --text-ui: 0.8125rem !important;
+  --text-xs: 0.6875rem !important;
+  --text-sm: 0.8125rem !important;
+  --text-base: 0.875rem !important;
+  --text-lg: 1rem !important;
+  --text-xl: 1.125rem !important;
+  --font-sans: 'Inter Variable', 'Segoe UI Variable Text', system-ui, sans-serif !important;
+  /* Stitch's tokens for what Stitch draws in the page itself (bridge.js: the speed slider). */
+  --st-accent: ${t.accent};
+  --st-accent-2: ${t['accent-2']};
+  --st-fg: ${t.fg};
+  --st-fg-3: ${t['fg-3']};
+  --st-milled: ${milled};
+  --st-milled-shadow: ${milledShadow};
+  --st-glow-soft: ${mix(t.accent, 34)};
+  --st-glow-ring: ${glowRing};
 }
 html, body, #root { background: transparent !important; }
-body { color: ${t.fg}; -webkit-font-smoothing: antialiased; }
+body { color: ${t.fg}; -webkit-font-smoothing: antialiased; letter-spacing: 0; }
 ::selection { background: ${mix(t.accent, 34)}; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
 ::-webkit-scrollbar-thumb { background: ${t['line-strong']}; border-radius: 10px; border: 3px solid transparent; background-clip: padding-box; }
 ::-webkit-scrollbar-thumb:hover { background: ${t['fg-3']}; border: 3px solid transparent; background-clip: padding-box; }
 ::-webkit-scrollbar-button { display: none; height: 0; width: 0; }
+h1, h2, h3 { letter-spacing: -0.015em; }
 
-/* Inside Stitch: no sponsor / integrations ad strip (its directory stays on the Integrations page), and no theme
-   picker of its own — Stitch's theme (Settings → Appearance in Stitch) is the one it wears. */
-.sponsor-strip { display: none !important; }
+/* Inside Stitch: no sponsor / integrations ad strip, no support or "Get Pro" pages (Stitch links the creator's Ko-fi
+   in its own menu), and no theme picker of its own: Stitch's theme is the one it wears. */
+.sponsor-strip, .support-shortcut, a[href*="settings/support"] { display: none !important; }
 [data-slot='settings-row']:has(#theme-label), section:has(#palette-light):not(:has(#glass-label)), section:has(#palette-dark):not(:has(#glass-label)) { display: none !important; }
 
-/* Buttons: Stitch's clay — raised, sunk while pressed; the main action lit in the accent. */
-[data-slot='button'] { transition: background 0.18s, box-shadow 0.18s, color 0.18s, transform 0.12s !important; }
-[data-slot='button'][data-variant='default'] {
-  background: ${grad} !important;
-  border-color: transparent !important;
-  color: #fff !important;
-  box-shadow: 0 6px 18px -6px ${mix(t.accent, 70)}, inset 0 1px 0 rgb(255 255 255 / 0.28), inset 0 -2px 4px rgb(0 0 0 / 0.18) !important;
+/* Side panels and the page's own bars. */
+aside, [data-slot='secondary-sidebar'], [data-slot='compact-main-sidebar'] { background: rgb(0 0 0 / 0.14) !important; border-color: ${t.line} !important; box-shadow: none !important; }
+header { border-color: ${t.line} !important; }
+
+/* Cards, rows and sections: Stitch's hairline cards (a faint lift, a 1 px line, the top edge lit). */
+${boxes}, [data-slot='card'], [data-slot='settings-row'], [data-slot='alert'] {
+  background: ${t['panel-hi']} !important;
+  border-color: ${t.line} !important;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05) !important;
 }
-[data-slot='button'][data-variant='default']:hover { filter: brightness(1.06) saturate(1.05); }
-[data-slot='button'][data-variant='outline'], [data-slot='button'][data-variant='secondary'] {
-  background: ${clay} !important;
-  border-color: transparent !important;
-  color: ${t.fg} !important;
-  box-shadow: ${clayShadow} !important;
-}
-[data-slot='button'][data-variant='outline']:hover, [data-slot='button'][data-variant='secondary']:hover { filter: brightness(1.12); }
-[data-slot='button'][data-variant='ghost']:hover, [data-slot='button'][data-variant='ghost'][aria-expanded='true'] { background: ${t['panel-hover']} !important; }
-[data-slot='button'][data-variant='destructive'] { background: ${mix(t.danger, 16)} !important; color: ${t.danger} !important; }
-[data-slot='button']:active:not(:disabled) { box-shadow: ${pressed} !important; transform: translateY(0.5px); }
-[data-slot='button']:focus-visible { box-shadow: ${glowRing} !important; }
+[data-slot='card'] { border: 1px solid ${t.line} !important; border-radius: 14px !important; }
+[data-slot='settings-row'] { border-radius: 14px !important; }
+label[class*="border-dashed"], div[class*="border-dashed"] { border-color: ${t['line-strong']} !important; background: ${milled} !important; box-shadow: ${milledShadow} !important; }
+[class^="bg-primary/"], [class*=" bg-primary/"] { background: ${mix(t.accent, 14)} !important; }
+
+/* Buttons: Stitch's clay, raised, lifting on hover, sunk while pressed; the main action lit with the accents. */
+[data-slot='button'] { transition: box-shadow 0.25s cubic-bezier(0.16, 1, 0.3, 1), filter 0.2s, color 0.2s !important; font-weight: 500; }
+[data-slot='button'][data-variant='default'] { background: ${grad} !important; border-color: transparent !important; color: #fff !important; box-shadow: ${accentGlow} !important; }
+[data-slot='button'][data-variant='default']:hover { filter: brightness(1.08); }
+[data-slot='button'][data-variant='outline'], [data-slot='button'][data-variant='secondary'] { ${raised} border-color: transparent !important; color: ${t.fg} !important; }
+[data-slot='button'][data-variant='outline']:hover, [data-slot='button'][data-variant='secondary']:hover { box-shadow: ${clayLift} !important; filter: brightness(1.07); }
+[data-slot='button'][data-variant='ghost'] { color: ${t['fg-2']}; }
+[data-slot='button'][data-variant='ghost']:hover, [data-slot='button'][data-variant='ghost'][aria-expanded='true'] { ${raised} color: ${t.fg} !important; }
+[data-slot='button'][data-variant='destructive'] { background-color: ${clayBase} !important; background-image: linear-gradient(145deg, ${mix(clayTop, 84, t.danger)}, ${mix(clayBase, 89, t.danger)}) !important; box-shadow: ${clayShadow} !important; color: ${t.danger} !important; border-color: transparent !important; }
+[data-slot='button']:active:not(:disabled), [data-slot='button'][data-state='open'] { background-image: ${claySunk} !important; box-shadow: ${pressed} !important; filter: none !important; }
+[data-slot='button'][data-variant='default']:active:not(:disabled) { background: ${grad} !important; filter: brightness(0.96) !important; box-shadow: 0 2px 6px -2px ${mix(t.accent, 60)}, inset 0 3px 7px rgb(0 0 0 / 0.3) !important; }
+[data-slot='button']:focus-visible { box-shadow: ${clayShadow}, ${ring} !important; }
+a[class^="bg-[var(--sidebar-row-active)]"], a[class*=" bg-[var(--sidebar-row-active)]"], a[class^="bg-sidebar-accent"], a[class*=" bg-sidebar-accent"] { ${raised} color: ${t.fg} !important; }
+
+/* Pills and chips. */
+span[class*="rounded-full"][class*="border"], span[class*="rounded-md"][class*="border"][class*="bg-muted"] { ${raised} border-color: transparent !important; }
+[data-slot='kbd'] { ${raised} border-color: transparent !important; }
 
 /* Fields: milled wells that light up when focused. */
-[data-slot='input'], [data-slot='textarea'], [data-slot='select-trigger'] {
+[data-slot='input'], [data-slot='textarea'], [data-slot='select-trigger'], input[class*="bg-input"], textarea[class*="bg-background"] {
   background: ${milled} !important;
   border-color: transparent !important;
   box-shadow: ${milledShadow} !important;
+  transition: background-color 0.2s, box-shadow 0.3s !important;
 }
-[data-slot='input']:focus-visible, [data-slot='textarea']:focus-visible, [data-slot='select-trigger']:focus-visible, [data-slot='select-trigger'][aria-expanded='true'] {
+[data-slot='input']:hover, [data-slot='textarea']:hover, [data-slot='select-trigger']:hover { background: ${milledHover} !important; }
+[data-slot='input']:focus-visible, [data-slot='textarea']:focus-visible, [data-slot='select-trigger']:focus-visible, [data-slot='select-trigger'][aria-expanded='true'], input[class*="bg-input"]:focus, textarea[class*="bg-background"]:focus {
+  background: ${milledHover} !important;
   box-shadow: ${milledShadow}, ${glowRing} !important;
+  outline: none !important;
 }
+:focus-visible { outline-color: ${mix(t.accent, 55)} !important; }
 
-/* Cards and panels: glass with a hairline. */
-[data-slot='card'] {
-  background: ${t['panel-hi']} !important;
-  border: 1px solid ${t.line} !important;
-  border-radius: 16px !important;
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.03) !important;
+/* Windows: Stitch's dialogs, strong glass with 20 px corners and a deep shadow over a dimmed, softened page. */
+[data-slot='dialog-overlay'] { background: rgb(0 0 0 / 0.55) !important; backdrop-filter: blur(6px) !important; }
+[data-slot='dialog-content'], [role='dialog'], [role='alertdialog'] {
+  ${glassStrong}
+  border-radius: 20px !important;
+  box-shadow: 0 40px 90px -24px rgb(0 0 0 / 0.85), 0 0 0 1px ${t.line}, inset 0 1px 1px rgb(255 255 255 / 0.07) !important;
 }
+[data-slot='dialog-title'] { font-size: 15px !important; font-weight: 600 !important; letter-spacing: -0.015em; }
+[data-slot='dialog-description'] { font-size: 12px !important; color: ${t['fg-3']} !important; }
+[data-slot='dialog-header'] { border-color: ${t.line} !important; }
+[data-slot='dialog-footer'] { border-color: ${t.line} !important; background: transparent !important; }
+[data-slot='dialog-close'] { border-radius: 8px !important; color: ${t['fg-3']} !important; }
 
-/* Floating layers: the strong glass of Stitch's menus and dialogs. */
-[data-slot='popover-content'], [data-slot='select-content'], [data-slot='dialog-content'], [data-slot='tooltip-content'], [role='menu'] {
-  background: ${mix(solid, 94)} !important;
+/* Menus, lists and popovers: Stitch's strong glass, rows that rise as clay under the pointer. */
+[data-slot='popover-content'], [data-slot='select-content'], [role='menu'], [role='listbox'] {
+  ${glassStrong}
+  border-radius: 14px !important;
+  box-shadow: ${popShadow} !important;
+}
+/* A list inside a window or menu is part of it, not another box. */
+[role='dialog'] [role='listbox'], [data-slot='dialog-content'] [role='listbox'], [data-slot='popover-content'] [role='listbox'], [role='menu'] [role='menu'] { background: transparent !important; border: 0 !important; box-shadow: none !important; backdrop-filter: none !important; }
+[data-slot='select-item'], [role='menuitem'], [role='option'], [role='menuitemradio'], [role='menuitemcheckbox'] { border-radius: 8px !important; font-size: 12.5px; }
+[role='option'][aria-selected='true'], [role='option'][data-selected='true'], [cmdk-item][data-selected='true'] { ${raised} color: ${t.fg} !important; }
+[data-slot='select-item'][data-highlighted], [role='menuitem'][data-highlighted], [role='option'][data-highlighted], [role='menuitemradio'][data-highlighted], [role='menuitemcheckbox'][data-highlighted] {
+  ${raised}
+  color: ${t.fg} !important;
+}
+[data-slot='tooltip-content'], [role='tooltip'] {
+  background: ${mix(solid, 95)} !important;
   border: 1px solid ${t['line-strong']} !important;
-  box-shadow: 0 24px 60px -12px rgb(0 0 0 / 0.65), 0 0 0 1px ${t.line} !important;
-  backdrop-filter: blur(${t['glass-blur']}) saturate(140%);
+  border-radius: 8px !important;
+  color: ${t.fg} !important;
+  font-size: 11.5px !important;
+  box-shadow: 0 12px 28px -8px rgb(0 0 0 / 0.6) !important;
+  backdrop-filter: blur(8px) !important;
 }
-[data-slot='dialog-content'] { border-radius: 18px !important; }
-[data-slot='dialog-overlay'] { background: rgb(4 3 8 / 0.55) !important; backdrop-filter: blur(4px); }
-[data-slot='select-item'][data-highlighted], [role='menuitem'][data-highlighted] { background: ${t['panel-hover']} !important; }
-
-/* Tabs and toggle groups: a milled rail with a clay pill on the chosen one. */
-[data-slot='tabs-list'], [data-slot='toggle-group'] { background: ${milled} !important; box-shadow: ${milledShadow} !important; border-color: transparent !important; }
-[data-slot='tabs-trigger'][data-active], [data-slot='tabs-trigger'][aria-selected='true'], [data-slot='toggle-group-item'][data-pressed], [data-slot='toggle-group-item'][aria-pressed='true'] {
-  background: ${clay} !important;
-  box-shadow: ${clayShadow} !important;
+[data-sonner-toast] {
+  ${glassStrong}
+  border-radius: 18px !important;
+  box-shadow: ${popShadow} !important;
   color: ${t.fg} !important;
 }
 
+/* Tabs and toggle groups: a milled rail with a clay pill on the chosen one. */
+[data-slot='tabs-list'], [data-slot='toggle-group'] { background: ${milled} !important; box-shadow: ${milledShadow} !important; border-color: transparent !important; }
+[data-slot='tabs-trigger'][data-active], [data-slot='tabs-trigger'][aria-selected='true'], [data-slot='toggle-group-item'][data-pressed], [data-slot='toggle-group-item'][aria-pressed='true'], button[role='radio'][aria-checked='true'] {
+  ${raised}
+  border-color: transparent !important;
+  color: ${t.fg} !important;
+}
+
+/* Speed / quality: Stitch's effort slider (bridge.js builds it; sizes and timings from EffortControl.tsx). */
+.st-speed { padding: 6px 2px 2px; user-select: none; }
+.st-speed-head { display: flex; align-items: center; gap: 6px; padding: 0 4px 3px; font-size: 12px; font-weight: 600; color: var(--st-fg); }
+.st-speed-name { color: var(--st-accent); filter: drop-shadow(0 0 6px var(--st-glow-soft)); }
+.st-speed-ends { display: flex; justify-content: space-between; padding: 0 4px 5px; font-size: 10.5px; color: var(--st-fg-3); }
+.st-speed-track { position: relative; padding: 0 2px; cursor: pointer; touch-action: none; outline: none; }
+.st-speed-well { position: relative; height: 28px; border-radius: 999px; background: var(--st-milled); box-shadow: var(--st-milled-shadow); }
+.st-speed-track:focus-visible .st-speed-well { box-shadow: var(--st-milled-shadow), var(--st-glow-ring); }
+.st-speed-clip { position: absolute; inset: 0; overflow: hidden; border-radius: 999px; }
+.st-speed-fill { position: absolute; inset: 0; background: linear-gradient(90deg, color-mix(in oklab, var(--st-accent-2) 16%, transparent), color-mix(in oklab, var(--st-accent) 34%, transparent)); transition: clip-path 0.45s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s; }
+.st-speed-dots { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; pointer-events: none; transition: opacity 0.25s; }
+.st-speed-dots.st-on { opacity: 1; }
+.st-speed-stop { position: absolute; top: 50%; width: 3px; height: 3px; transform: translateY(-50%); border-radius: 1px; background: color-mix(in oklab, var(--st-fg-3) 70%, transparent); transition: background-color 0.2s; }
+.st-speed-stop.st-on { background: rgb(255 255 255 / 0.7); }
+.st-speed-rec { position: absolute; top: 50%; width: 2px; height: 10px; transform: translateY(-50%); border-radius: 999px; background: color-mix(in oklab, var(--st-fg-3) 80%, transparent); transition: background-color 0.2s; }
+.st-speed-rec.st-on { background: rgb(255 255 255 / 0.75); }
+.st-speed-knob { position: absolute; top: 3px; bottom: 3px; left: 0; width: 17px; border-radius: 7px; background: #fff; box-shadow: 0 1px 6px rgb(0 0 0 / 0.45); transition: transform 0.34s cubic-bezier(0.3, 1.18, 0.5, 1); }
+@media (prefers-reduced-motion: reduce) { .st-speed-knob, .st-speed-fill { transition: none; } }
+
 /* Switches, sliders, progress: the accent light. */
-[data-slot='switch'] { background: ${milled} !important; box-shadow: ${milledShadow} !important; }
-[data-slot='switch'][data-checked], [data-slot='switch'][aria-checked='true'] { background: ${grad} !important; box-shadow: 0 0 12px -2px ${mix(t.accent, 55)} !important; }
-[data-slot='switch-thumb'] { background: ${clay} !important; box-shadow: ${clayShadow} !important; }
+[data-slot='switch'] { background: ${milled} !important; box-shadow: ${milledShadow} !important; border-color: transparent !important; }
+[data-slot='switch'][data-checked], [data-slot='switch'][aria-checked='true'] { background: ${grad} !important; box-shadow: 0 0 12px -2px ${mix(t.accent, 55)}, inset 0 1px 2px rgb(0 0 0 / 0.25) !important; }
+[data-slot='switch-thumb'] { ${raised} }
 [data-slot='slider-track'], [data-slot='progress-track'] { background: ${milled} !important; box-shadow: ${milledShadow} !important; }
 [data-slot='slider-range'], [data-slot='progress-indicator'] { background: ${grad} !important; box-shadow: 0 0 10px -2px ${mix(t.accent, 55)}; }
 [data-slot='slider-thumb'] { background: #f4f1fa !important; border-color: transparent !important; box-shadow: 0 2px 6px rgb(0 0 0 / 0.55), 0 0 0 3px ${mix(t.accent, 25)} !important; }
-[data-slot='kbd'] { background: ${clay} !important; box-shadow: ${clayShadow} !important; border-color: transparent !important; }
 `
 }

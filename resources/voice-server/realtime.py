@@ -1004,3 +1004,154 @@ class Realtime:
 
     def status(self) -> Dict[str, Any]:
         return {"running": bool(self.port), "port": self.port or None, "conversations": self.conversations, "loaded": self.ears.loaded}
+
+
+# ─── Files (OpenAI-compatible transcription) ─────────────────────────────────
+# Stitch's Parakeet — the voice chat's ears — also transcribes whole files for anything on this PC that speaks
+# OpenAI's `/v1/audio/transcriptions` (VoiceStudio uses it instead of downloading a speech-to-text model of its own).
+# CPU, its own session (a file never waits behind a call's live recognizer), loaded on the first file.
+
+_FILE_ASR: Any = None
+_FILE_LOCK = threading.Lock()
+FILE_CHUNK_S = 20.0
+
+
+def _file_asr() -> Any:
+    global _FILE_ASR
+    with _FILE_LOCK:
+        if _FILE_ASR is None:
+            if not packages_ready() or not models_ready():
+                raise RuntimeError("Stitch's speech-to-text (Parakeet) isn't set up yet — start voice chat once in Stitch (the chat's voice button) to install it.")
+            import onnx_asr
+            import onnxruntime as ort
+
+            so = ort.SessionOptions()
+            so.intra_op_num_threads = max(2, min(4, (os.cpu_count() or 8) // 4))
+            so.inter_op_num_threads = 1
+            so.log_severity_level = 3
+            t0 = time.time()
+            model = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3", os.path.join(models_dir(), "parakeet"), quantization="int8", sess_options=so)
+            _FILE_ASR = model.with_timestamps()
+            log(f"Speech-to-text for files loaded in {time.time() - t0:.1f}s")
+        return _FILE_ASR
+
+
+def _decode_audio(data: bytes) -> Any:
+    """Any audio file → mono float32 at 16 kHz (soundfile reads WAV / FLAC / OGG / MP3; ffmpeg the rest)."""
+    import io
+    import numpy as np
+
+    try:
+        import soundfile as sf
+
+        x, sr = sf.read(io.BytesIO(data), dtype="float32", always_2d=True)
+        x = x.mean(axis=1)
+    except Exception:
+        import shutil
+        import subprocess
+
+        ff = os.environ.get("STITCH_FFMPEG") or shutil.which("ffmpeg")
+        if not ff:
+            raise RuntimeError("Stitch can't read this audio format (no ffmpeg) — send WAV, FLAC, OGG or MP3.")
+        p = subprocess.run([ff, "-v", "error", "-i", "pipe:0", "-ac", "1", "-ar", str(SR), "-f", "f32le", "pipe:1"], input=data, capture_output=True, timeout=600)
+        if p.returncode != 0:
+            raise RuntimeError(f"Stitch couldn't read this audio: {p.stderr.decode('utf-8', 'replace')[-300:]}")
+        return np.frombuffer(p.stdout, dtype=np.float32).copy()
+    if sr != SR:
+        import soxr
+
+        x = soxr.resample(x, sr, SR)
+    return np.ascontiguousarray(x, dtype=np.float32)
+
+
+def _cuts(x: Any) -> List[Tuple[int, int]]:
+    """~20 s pieces, each cut at the quietest 50 ms between 15 and 25 s in."""
+    import numpy as np
+
+    n = x.size
+    step = int(FILE_CHUNK_S * SR)
+    if n <= step + 5 * SR:
+        return [(0, n)]
+    out: List[Tuple[int, int]] = []
+    start = 0
+    hop = SR // 20
+    while n - start > step + 5 * SR:
+        lo, hi = start + 15 * SR, min(n, start + 25 * SR)
+        frames = (hi - lo) // hop
+        seg = x[lo : lo + frames * hop].reshape(frames, hop)
+        cut = lo + int(np.argmin((seg * seg).mean(axis=1))) * hop + hop // 2
+        out.append((start, cut))
+        start = cut
+    out.append((start, n))
+    return out
+
+
+def transcribe_file(data: bytes) -> Dict[str, Any]:
+    """Words (with start / end) and sentence-sized segments for a whole file."""
+    x = _decode_audio(data)
+    asr = _file_asr()
+    words: List[Dict[str, Any]] = []
+    for a, b in _cuts(x):
+        piece = x[a:b]
+        if piece.size < SR // 10:
+            continue
+        with _FILE_LOCK:
+            r = asr.recognize(piece, sample_rate=SR)
+        base = a / SR
+        mine: List[List[Any]] = []
+        for tok, t in zip(r.tokens or [], r.timestamps or []):
+            if tok.startswith(" ") or not mine:
+                mine.append([tok.strip(), base + float(t)])
+            else:
+                mine[-1][0] += tok
+        for i, (w, t) in enumerate(mine):
+            if not w:
+                continue
+            # A word ends where the next begins — but not across a pause (a word is rarely over a second long).
+            end = min(mine[i + 1][1] if i + 1 < len(mine) else b / SR, t + max(0.4, min(1.2, 0.09 * len(w) + 0.2)))
+            words.append({"word": w, "start": round(t, 3), "end": round(max(t + 0.05, end), 3)})
+    segments: List[Dict[str, Any]] = []
+    cur: List[Dict[str, Any]] = []
+
+    def close() -> None:
+        if cur:
+            segments.append({"id": len(segments), "seek": 0, "start": cur[0]["start"], "end": cur[-1]["end"], "text": " ".join(w["word"] for w in cur), "tokens": [], "temperature": 0.0, "avg_logprob": 0.0, "compression_ratio": 1.0, "no_speech_prob": 0.0})
+            cur.clear()
+
+    for i, w in enumerate(words):
+        if cur and (w["start"] - cur[-1]["end"] > 0.9 or w["start"] - cur[0]["start"] > 14):
+            close()
+        cur.append(w)
+        if re.search(r"[.!?…。！？]$", w["word"]) and cur[-1]["end"] - cur[0]["start"] > 1.0:
+            close()
+    close()
+    text = " ".join(s["text"] for s in segments).strip()
+    return {"task": "transcribe", "duration": round(x.size / SR, 3), "text": text, "segments": segments, "words": words}
+
+
+def _clock(t: float, sep: str) -> str:
+    ms = int(round(t * 1000))
+    h, ms = divmod(ms, 3_600_000)
+    m, ms = divmod(ms, 60_000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d}{sep}{ms:03d}"
+
+
+def transcription_response(result: Dict[str, Any], fmt: str, language: Optional[str]) -> Tuple[bytes, str]:
+    """OpenAI's response formats: json, text, verbose_json, srt, vtt."""
+    fmt = (fmt or "json").lower()
+    if language:
+        result = {**result, "language": language}
+    if fmt == "text":
+        return result["text"].encode("utf-8"), "text/plain; charset=utf-8"
+    if fmt in ("srt", "vtt"):
+        lines: List[str] = ["WEBVTT", ""] if fmt == "vtt" else []
+        for i, s in enumerate(result["segments"], 1):
+            if fmt == "srt":
+                lines.append(str(i))
+            sep = "," if fmt == "srt" else "."
+            lines += [f"{_clock(s['start'], sep)} --> {_clock(s['end'], sep)}", s["text"], ""]
+        return "\n".join(lines).encode("utf-8"), "text/plain; charset=utf-8"
+    if fmt == "verbose_json":
+        return json.dumps(result).encode("utf-8"), "application/json"
+    return json.dumps({"text": result["text"]}).encode("utf-8"), "application/json"

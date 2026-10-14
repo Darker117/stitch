@@ -8,6 +8,7 @@ import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { detectGpus } from '../system'
 import { voiceGpu } from '../gpu'
+import { hfToken } from '../models/hf'
 import { cleanEnv } from './install'
 import { dataDir, modelsDir, venvPython, type Current } from './paths'
 
@@ -72,6 +73,9 @@ export async function startBackend(cur: Current, h: BackendHooks): Promise<void>
       OMNIVOICE_CACHE_DIR: modelsDir(),
       OMNIVOICE_ANALYTICS_DISABLED: '1',
       HF_HUB_DISABLE_TELEMETRY: '1',
+      // The user's Hugging Face token (Settings → Models & storage) for gated downloads (pyannote…), as its own app reads it.
+      HF_TOKEN: hfToken(),
+      HUGGING_FACE_HUB_TOKEN: hfToken(),
       HF_HUB_DISABLE_SYMLINKS: '1',
       HF_HUB_DISABLE_SYMLINKS_WARNING: '1',
       TORCHDYNAMO_DISABLE: '1',

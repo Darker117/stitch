@@ -1,6 +1,6 @@
 // How someone looks, from the story itself: for people without a picture (a story card with no character, someone the
-// passages introduce), the words the story gives their appearance — their card, the story's memory (relationships and
-// remembered scenes), Plot Essentials, then the passages, the earliest first (introductions describe people). The scene
+// passages introduce), the words the story gives their appearance — their card, the story's memory bank (what it knows of
+// their looks; the older memory's relationships and scenes), Plot Essentials, then the passages, the earliest first. The scene
 // director is told it, so a still paints "the red-haired innkeeper with the scarred cheek" every time; a character added
 // to the story keeps their own profile and pictures (`director.ts lookOf`). Pure: no stores.
 import type { Adventure } from '@shared/types'
@@ -48,7 +48,7 @@ export function lookSentences(text: string, keys: string[], max = 2): string[] {
  * relationship note, remembered scenes), Plot Essentials, then the passages from the start (where people are introduced).
  * Undefined when nothing describes them.
  */
-export function storyLook(adv: Pick<Adventure, 'cards' | 'memory' | 'plot' | 'actions'>, name: string, keys: string[] = [], opts: { cardEntry?: string; max?: number } = {}): string | undefined {
+export function storyLook(adv: Pick<Adventure, 'cards' | 'memory' | 'plot' | 'actions'>, name: string, keys: string[] = [], opts: { cardEntry?: string; max?: number; memory?: string[] } = {}): string | undefined {
   const all = [...new Set([name.toLowerCase(), ...keys.map((k) => k.toLowerCase())])].filter((k) => k.length > 1)
   const max = opts.max ?? 260
   const found: string[] = []
@@ -58,7 +58,12 @@ export function storyLook(adv: Pick<Adventure, 'cards' | 'memory' | 'plot' | 'ac
   // Their card: the whole entry is about them, so any sentence with a physical word counts.
   const entry = opts.cardEntry ?? adv.cards.find((c) => c.type === 'character' && all.includes(c.name.toLowerCase()))?.entry ?? ''
   if (entry) add(sentencesOf(entry).filter((s) => PHYSICAL.test(s)).slice(0, 2))
-  // The story's memory: how they stand with the player, and the scenes it remembers.
+  // The story's memory bank (`@shared/hindsight pictureMemory`): what it knows of their looks, the newest first.
+  for (const f of opts.memory ?? []) {
+    if (found.length >= 3) break
+    add(PHYSICAL.test(f) ? [f] : [])
+  }
+  // The older memory: how they stand with the player, and the scenes it remembers.
   const rel = adv.memory?.relationships?.find((r) => all.includes(r.name.toLowerCase()) || all.some((k) => r.name.toLowerCase().split(/\s+/).includes(k)))
   if (rel?.text) add(sentencesOf(rel.text).filter((s) => PHYSICAL.test(s)).slice(0, 1))
   for (const s of adv.memory?.scenes ?? []) {

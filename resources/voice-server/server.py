@@ -1033,6 +1033,26 @@ class Handler(BaseHTTPRequestHandler):
             raise BadRequest("expected a JSON object")
         return data
 
+    def _form(self) -> Dict[str, Tuple[bytes, Optional[str]]]:
+        """A multipart/form-data body (OpenAI's transcription uploads): field → (bytes, filename)."""
+        from email.parser import BytesParser
+        from email.policy import HTTP
+
+        ctype = self.headers.get("Content-Type") or ""
+        if "multipart/form-data" not in ctype:
+            raise BadRequest("send the audio as multipart/form-data with a 'file' field")
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0 or n > 1024 * 1024 * 1024:
+            raise BadRequest("the upload is empty or larger than 1 GB")
+        raw = self.rfile.read(n)
+        msg = BytesParser(policy=HTTP).parsebytes(b"Content-Type: " + ctype.encode("latin-1") + b"\r\n\r\n" + raw)
+        out: Dict[str, Tuple[bytes, Optional[str]]] = {}
+        for part in msg.iter_parts():
+            name = part.get_param("name", header="content-disposition")
+            if name:
+                out[str(name)] = (part.get_payload(decode=True) or b"", part.get_filename())
+        return out
+
     def _audio(self, audio: Any, sr: int, info: Dict[str, str], fmt: str = "wav") -> None:
         headers = {"X-Sample-Rate": str(sr)}
         for k, v in info.items():
@@ -1110,6 +1130,21 @@ class Handler(BaseHTTPRequestHandler):
             fmt = str(body.get("response_format") or "wav").lower()
             self._audio(audio, sr, info, fmt if fmt in ("wav", "pcm", "flac") else "wav")
 
+        def openai_transcribe() -> None:
+            # Stitch's Parakeet for whole files (realtime.py transcribe_file): OpenAI's /v1/audio/transcriptions.
+            import realtime as rt
+
+            form = self._form()
+            if "file" not in form or not form["file"][0]:
+                raise BadRequest("send the audio in a 'file' field")
+            field = lambda k: (form.get(k, (b"", None))[0] or b"").decode("utf-8", "replace").strip()  # noqa: E731
+            try:
+                result = rt.transcribe_file(form["file"][0])
+            except RuntimeError as err:
+                raise BadRequest(str(err))
+            body, ctype = rt.transcription_response(result, field("response_format") or "json", field("language") or None)
+            self._send(200, body, ctype)
+
         def dl() -> None:
             body = self._body()
             key = str(body.get("model") or "")
@@ -1142,6 +1177,8 @@ class Handler(BaseHTTPRequestHandler):
             "/design": design,
             "/v1/audio/speech": openai_speech,
             "/audio/speech": openai_speech,
+            "/v1/audio/transcriptions": openai_transcribe,
+            "/audio/transcriptions": openai_transcribe,
             "/download": dl,
             "/unload": unload,
             "/realtime/start": realtime_start,

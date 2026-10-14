@@ -3,8 +3,8 @@
 // installing → the steps; installed → it starts by itself and the frame shows it.
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AudioLines, Check, ExternalLink, FolderOpen, Info, MoreHorizontal, Power, RotateCcw, ScrollText, Trash2, X } from 'lucide-react'
-import { VOICESTUDIO_PHASES, VOICESTUDIO_RELEASE, VOICESTUDIO_SOURCE, type VoiceStudioStatus } from '@shared/voicestudio'
+import { AudioLines, Check, Coffee, FolderOpen, Info, MoreHorizontal, Power, RotateCcw, ScrollText, Trash2, X } from 'lucide-react'
+import { VOICESTUDIO_CREATOR, VOICESTUDIO_KOFI, VOICESTUDIO_PHASES, VOICESTUDIO_RELEASE, VOICESTUDIO_SOURCE, type VoiceStudioStatus } from '@shared/voicestudio'
 import { errorText, invoke } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ease, rise, spring } from '@/lib/motion'
@@ -45,10 +45,30 @@ function LogLines({ lines, className }: { lines: string[]; className?: string })
   )
 }
 
+/** The creator, a thank-you and their Ko-fi: VoiceStudio is free, and it's their work. */
+export function CreatorThanks({ className }: { className?: string }): React.JSX.Element {
+  return (
+    <div className={cn('milled flex items-start gap-3 rounded-2xl px-4 py-3', className)}>
+      <span className="glow-accent mt-0.5 shrink-0 text-accent">
+        <Coffee className="size-4" />
+      </span>
+      <div className="min-w-0 flex-1 space-y-2">
+        <p className="text-[12.5px] leading-relaxed text-fg-2">
+          VoiceStudio is made by <span className="font-semibold text-fg">{VOICESTUDIO_CREATOR}</span>. Thank you, Palash, for all the hard work that goes into building it and keeping it free.
+          If it helps you, please consider supporting them on Ko-fi — every bit keeps it going.
+        </p>
+        <Button size="sm" variant="primary" icon={<Coffee className="size-3.5" />} onClick={() => window.open(VOICESTUDIO_KOFI, '_blank')}>
+          Support {VOICESTUDIO_CREATOR.split(' ')[0]} on Ko-fi
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 export function LicenseNote({ className }: { className?: string }): React.JSX.Element {
   return (
     <p className={cn('text-[11.5px] leading-relaxed text-fg-3', className)}>
-      VoiceStudio is free software by its contributors under the GNU AGPL-3.0. Stitch downloads the official release from GitHub and runs it unchanged, in Stitch’s theme.{' '}
+      VoiceStudio is free software by {VOICESTUDIO_CREATOR} and its contributors under the GNU AGPL-3.0. Stitch downloads the official release from GitHub and runs it unchanged, in Stitch’s theme.{' '}
       <a className="text-fg-2 underline decoration-line-strong underline-offset-2 hover:text-fg" href={VOICESTUDIO_SOURCE} target="_blank" rel="noreferrer">
         Source code
       </a>
@@ -85,6 +105,7 @@ function InstallCard({ s, onTts }: { s: VoiceStudioStatus; onTts: () => void }):
           </Row>
         </div>
         {s.error && <p className="rounded-xl bg-danger/10 px-3 py-2 text-[12.5px] text-danger">{s.error}</p>}
+        <CreatorThanks />
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="primary" icon={<AudioLines className="size-4" />} disabled={short} onClick={() => void invoke('voicestudio:install').catch((err: unknown) => toast.error('Couldn’t install VoiceStudio', errorText(err)))}>
             Install VoiceStudio
@@ -356,24 +377,27 @@ export function VoiceStudioMenu(): React.JSX.Element | null {
         <MenuItem icon={<Info />} onSelect={() => setAbout(true)}>
           About VoiceStudio
         </MenuItem>
+        <MenuItem icon={<Coffee />} onSelect={() => window.open(VOICESTUDIO_KOFI, '_blank')} description={`VoiceStudio's creator — thank them on Ko-fi`}>
+          Support {VOICESTUDIO_CREATOR}
+        </MenuItem>
         <MenuSeparator />
         <MenuItem icon={<Trash2 />} danger onSelect={() => setRemove(true)}>
           Remove VoiceStudio…
         </MenuItem>
       </Menu>
       <Dialog open={log} onOpenChange={setLog} title="VoiceStudio’s log" width={720}>
-        <LogLines lines={s.log} className="max-h-[60vh]" />
+        <div className="p-5">
+          <LogLines lines={s.log} className="max-h-[60vh]" />
+        </div>
       </Dialog>
       <Dialog open={about} onOpenChange={setAbout} title="About VoiceStudio" width={520}>
-        <div className="space-y-3 text-[13px] text-fg-2">
+        <div className="space-y-3.5 p-5 text-[13px] leading-relaxed text-fg-2">
           <p>
-            VoiceStudio {s.version ?? VOICESTUDIO_RELEASE.version} by debpalash and its contributors — local voice cloning, design, dubbing, audiobooks and transcription. Stitch runs the official
-            release as it is, with its backend on this PC only and its analytics off, and lays Stitch’s theme over its page.
+            VoiceStudio {s.version ?? VOICESTUDIO_RELEASE.version} by {VOICESTUDIO_CREATOR} (debpalash) and its contributors — local voice cloning, design, dubbing, audiobooks and
+            transcription. Stitch runs the official release as it is, with its backend on this PC only and its analytics off, and lays Stitch’s theme over its page.
           </p>
+          <CreatorThanks />
           <LicenseNote />
-          <Button size="sm" variant="secondary" icon={<ExternalLink className="size-3.5" />} onClick={() => window.open(VOICESTUDIO_SOURCE, '_blank')}>
-            github.com/debpalash/VoiceStudio
-          </Button>
         </div>
       </Dialog>
       <RemoveDialog open={remove} onOpenChange={setRemove} />
@@ -415,7 +439,7 @@ function RemoveDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o:
         </>
       }
     >
-      <p className="text-[12.5px] text-fg-3">Characters that speak with a VoiceStudio voice need it installed again to keep that voice.</p>
+      <p className="px-5 py-4 text-[12.5px] text-fg-3">Characters that speak with a VoiceStudio voice need it installed again to keep that voice.</p>
     </Dialog>
   )
 }

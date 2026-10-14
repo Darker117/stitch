@@ -1113,6 +1113,96 @@ export function fromOldMemory(
   return { ...bank, retained }
 }
 
+// ─── Memory for pictures ─────────────────────────────────────────────────────
+// What the bank knows that a picture or clip of a moment needs: how each person there looks and how they are NOW
+// (clothes, what they carry, wounds, condition — states change, so the newest first), what the place looks like, the
+// things in it, and what recall finds for the moment. The scene director is told it (`director.ts planShot`) and people
+// without pictures get their looks from it (`looks.ts storyLook`).
+
+/** Words that make a fact something a camera can see. */
+const SEEN =
+  /\b(?:hair(?:ed)?|eyes?|eyed|skin(?:ned)?|face|freckle[sd]?|beard(?:ed)?|mustache|moustache|stubble|scar(?:red|s)?|tattoo(?:ed|s)?|piercings?|braid(?:s|ed)?|bald|tall|short|slender|slim|stocky|muscular|petite|plump|wiry|lanky|wear(?:s|ing)?|wore|worn|dressed|clad|coat|cloak|dress|gown|armou?r|jacket|hood(?:ed)?|robes?|uniform|boots|glasses|apron|vest|suit|kimono|hat|cap|scarf|gloves?|necklace|ring|amulet|pendant|mask(?:ed)?|veil|crown|horns?|tail|ears|wings|fangs|claws?|years? old|aged|elderly|young|pale|tanned|wound(?:ed|s)?|injur(?:ed|y|ies)|bleed(?:s|ing)?|blood(?:y|ied)?|bandage[sd]?|limp(?:s|ing)?|bruise[sd]?|burn(?:ed|t|s)?|broken|missing|blind(?:ed)?|cast|sling|soaked|wet|muddy|torn|ripped|filthy|dirty|exhausted|pregnant|carr(?:y|ies|ying|ied)|hold(?:s|ing)?|held|wield(?:s|ing)?|armed|sword|blade|dagger|knife|bow|staff|wand|gun|pistol|rifle|shield|lantern|torch|bag|satchel|pack|key|book|letter|map|bottle|cup)\b/i
+
+/** Words that describe how a place looks (light, state, build, weather). */
+const PLACE_SEEN =
+  /\b(?:dark|dim|bright|lit|candle(?:s|lit)?|lantern|torch(?:es|lit)?|fire(?:place)?|hearth|smok(?:e|y)|dust(?:y)?|cold|damp|wet|flooded|ruin(?:ed|s)?|burn(?:ed|t|ing)|collapsed|broken|crowded|empty|deserted|abandoned|stone|wood(?:en)?|marble|brick|iron|glass|tower|hall|room|cellar|attic|courtyard|garden|forest|river|lake|sea|shore|beach|mountain|cave|street|alley|market|tavern|inn|castle|temple|ship|deck|walls?|floor|ceiling|roof|window|door|gate|stairs?|bridge|banner|tapestr(?:y|ies)|rain(?:ing)?|snow(?:ing|y)?|fog(?:gy)?|mist|storm|night|dawn|dusk|sunset|moon(?:lit)?|neon|ornate|shabby|grand|cramped|vast|narrow|overgrown)\b/i
+
+export interface PictureMemory {
+  /** Per person in or around the moment: visible facts, the newest first. */
+  people: { name: string; lines: string[] }[]
+  /** How the place looks, from what the story has said about it. */
+  place: string[]
+  /** Things the moment names: what the story says about them. */
+  things: { name: string; lines: string[] }[]
+  /** What recall finds for the moment itself (context: who did what just before). */
+  moment: string[]
+}
+
+const shorten = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n).replace(/\s+\S*$/, '')}…` : s)
+
+/** Facts and observations about one entity, the newest first; `seen` keeps only what a picture can show. */
+function aboutEntity(bank: MemoryBank, id: string, now: number, seen: RegExp, max: number): string[] {
+  const facts = bank.facts
+    .filter((f) => f.entities.includes(id) && f.turn <= now && seen.test(f.text))
+    // Lasting states first (looks, clothes, wounds), then events that leave a mark; the newest of each first.
+    .sort((a, b) => (a.kind === b.kind ? b.turn - a.turn : a.kind === 'state' ? -1 : 1))
+    .map((f) => f.text)
+  const obs = bank.observations.filter((o) => o.entities.includes(id) && seen.test(o.text)).sort((a, b) => b.to - a.to).map((o) => o.text)
+  const out: string[] = []
+  for (const t of [...obs.slice(0, 2), ...facts]) {
+    const k = normName(t)
+    if (out.some((x) => normName(x) === k || normName(x).includes(k) || k.includes(normName(x)))) continue
+    out.push(shorten(t.replace(/\s+/g, ' ').trim(), 170))
+    if (out.length >= max) break
+  }
+  return out
+}
+
+export function pictureMemory(
+  bank: MemoryBank | undefined,
+  q: { names: string[]; place?: string; text: string; now: number; vector?: ArrayLike<number>; playerName?: string }
+): PictureMemory {
+  const empty: PictureMemory = { people: [], place: [], things: [], moment: [] }
+  if (!bank || !bank.facts.length) return empty
+  const people: PictureMemory['people'] = []
+  const seenIds = new Set<string>()
+  for (const name of q.names) {
+    const e = findEntity(bank, name, q.playerName)
+    if (!e || seenIds.has(e.id)) continue
+    seenIds.add(e.id)
+    const lines = aboutEntity(bank, e.id, q.now, SEEN, 4)
+    if (lines.length) people.push({ name: e.id === PLAYER_ID ? name : e.name, lines })
+    if (people.length >= 6) break
+  }
+  const placeEntity = q.place ? findEntity(bank, q.place, q.playerName) : null
+  const place = placeEntity ? aboutEntity(bank, placeEntity.id, q.now, PLACE_SEEN, 3) : []
+  const things: PictureMemory['things'] = []
+  for (const id of entitiesIn(bank, q.text, q.playerName)) {
+    const e = bank.entities.find((x) => x.id === id)
+    if (!e || e.kind !== 'thing' || seenIds.has(e.id)) continue
+    seenIds.add(e.id)
+    const lines = aboutEntity(bank, e.id, q.now, /./, 2)
+    if (lines.length) things.push({ name: e.name, lines })
+    if (things.length >= 3) break
+  }
+  const shown = new Set([...people.flatMap((p) => p.lines), ...place, ...things.flatMap((t) => t.lines)].map(normName))
+  const moment = recall(bank, { text: q.text, vector: q.vector, now: q.now, budget: 260, playerName: q.playerName })
+    .map((r) => shorten(r.text.replace(/\s+/g, ' ').trim(), 170))
+    .filter((t) => !shown.has(normName(t)))
+    .slice(0, 4)
+  return { people, place, things, moment }
+}
+
+/** The director's section for it (empty when the bank knows nothing about this moment). */
+export function pictureMemoryText(m: PictureMemory): string {
+  const parts: string[] = []
+  for (const p of m.people) parts.push(`${p.name}:\n${p.lines.map((l) => `  - ${l}`).join('\n')}`)
+  if (m.place.length) parts.push(`The place:\n${m.place.map((l) => `  - ${l}`).join('\n')}`)
+  for (const t of m.things) parts.push(`${t.name}:\n${t.lines.map((l) => `  - ${l}`).join('\n')}`)
+  if (m.moment.length) parts.push(`Just before / around this moment:\n${m.moment.map((l) => `  - ${l}`).join('\n')}`)
+  return parts.join('\n')
+}
+
 /** How much the bank holds (for the panel's header). */
 export function bankStats(bank: MemoryBank): { facts: number; world: number; experience: number; entities: number; observations: number; models: number; pending: number } {
   return {

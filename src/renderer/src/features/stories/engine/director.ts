@@ -33,6 +33,8 @@ import { complete, storyModel } from './llm'
 import { characterById, PERSONA_ID, playerCharacter } from './player'
 import { applyCue, carriedPose, narrationOnly, poseCues, reconcilePose, referredIn, stripPostureTags, timeJump, type PoseActor, type PoseCue, type Referral } from './poses'
 import { storyLook } from './looks'
+import { pictureMemory, pictureMemoryText, type PictureMemory } from '@shared/hindsight'
+import { recallInput } from './hindsight-run'
 import { bareRoom, fixedSide, justOutside, mainRoom, placeSetting, settingCue } from './setting'
 import { noteStoryPeople } from './story-characters'
 import { isPlayerAction, playerLine } from './text'
@@ -729,11 +731,37 @@ export interface PlanInput {
  * own words about them (their card, the memory, Plot Essentials, the passages — `looks.ts storyLook`), else the look a
  * still already gave them (`StoryScene.looks`).
  */
-function lookOf(adv: Adventure, p: Person): string {
+function lookOf(adv: Adventure, p: Person, mem?: PictureMemory): string {
   const c = p.characterId ? db.get('characters', p.characterId) : undefined
   if (c?.appearance?.trim()) return clip(c.appearance, 180)
   const card = p.cardId ? adv.cards.find((x) => x.id === p.cardId) : undefined
-  return storyLook(adv, p.name, p.keys, { cardEntry: card?.entry, max: 220 }) ?? adv.scene?.looks?.[p.name.toLowerCase()] ?? ''
+  return storyLook(adv, p.name, p.keys, { cardEntry: card?.entry, max: 220, memory: memoryOf(mem, p.name) }) ?? adv.scene?.looks?.[p.name.toLowerCase()] ?? ''
+}
+
+/** What the memory bank knows of someone (`pictureMemory`), by name. */
+function memoryOf(mem: PictureMemory | undefined, name: string): string[] | undefined {
+  const n = name.toLowerCase()
+  return mem?.people.find((x) => {
+    const m = x.name.toLowerCase()
+    return m === n || m.split(/\s+/).includes(n) || n.split(/\s+/).includes(m)
+  })?.lines
+}
+
+/**
+ * The story's memory bank for this moment (`@shared/hindsight pictureMemory`): looks, clothes, what they carry, wounds,
+ * how the place looks, the things named, what happened just before — up to this passage (a picture of an earlier turn
+ * never knows what came later). Off with the story's memory bank off; never throws.
+ */
+async function momentMemory(adv: Adventure, moment: StoryAction, names: string[], place: string | undefined, passage: string): Promise<PictureMemory | undefined> {
+  if (!adv.settings.memoryBank) return undefined
+  try {
+    const { bank, vector } = await recallInput(adv, passage)
+    if (!bank) return undefined
+    const now = Math.max(0, adv.actions.findIndex((a) => a.id === moment.id))
+    return pictureMemory(bank, { names, place, text: passage, now, vector, playerName: adv.player.name })
+  } catch {
+    return undefined
+  }
 }
 
 /** Plan one shot for `target`. Never throws: without a usable answer it falls back to a plain plan. */
@@ -757,13 +785,17 @@ export async function planShot(input: PlanInput): Promise<StoryShot> {
   const scope = `${recent}\n${input.focus ?? ''}`
   const cards = triggeredCards(adv.cards, [passage, scope])
   const named = people.filter((p) => !p.player && (cards.some((c) => c.id === p.cardId || (p.characterId && c.characterId === p.characterId)) || p.keys.some((k) => scope.toLowerCase().includes(k))))
-  const cast = named.slice(0, 8).map((p) => `- ${p.name}${p.characterId && characterRefs(db.get('characters', p.characterId)!, 1).length ? ' (has reference pictures)' : ''}: ${lookOf(adv, p) || 'no description'}`)
+  // What the story's memory knows about who and what is here (looks, clothes, things in hand, wounds, the place).
+  const memNames = [...named.map((p) => p.name), ...(prev?.subjects ?? []).map((s) => s.name), ...(pc || third ? [pname] : [])].filter(Boolean)
+  const mem = await momentMemory(adv, moment, memNames, here?.name, `${passage}\n${input.focus ?? ''}`)
+  const memText = mem ? pictureMemoryText(mem) : ''
+  const cast = named.slice(0, 8).map((p) => `- ${p.name}${p.characterId && characterRefs(db.get('characters', p.characterId)!, 1).length ? ' (has reference pictures)' : ''}: ${lookOf(adv, p, mem) || 'no description'}`)
   // People with no card whose look a shot already gave: the same look every time.
   const lowScope = scope.toLowerCase()
   const looks = Object.entries(adv.scene?.looks ?? {})
     .filter(([k]) => !named.some((p) => p.name.toLowerCase() === k) && lowScope.includes(k))
     .slice(0, 6)
-    .map(([k, v]) => `- ${k.replace(/(^|\s)\p{L}/gu, (m) => m.toUpperCase())}: ${storyLook(adv, k, nameParts(k), { max: 180 }) ?? clip(v, 180)}`)
+    .map(([k, v]) => `- ${k.replace(/(^|\s)\p{L}/gu, (m) => m.toUpperCase())}: ${storyLook(adv, k, nameParts(k), { max: 180, memory: memoryOf(mem, k) }) ?? clip(v, 180)}`)
   const places = (adv.scene?.places ?? []).filter((p) => p.id !== here?.id).slice(-10)
   const others = cards.filter((c) => c.type !== 'character' && c.entry.trim()).slice(0, 4).map((c) => `- ${c.name}: ${clip(c.entry, 200)}`)
 
@@ -840,6 +872,9 @@ Poses are part of the story: each subject's pose is exactly what the passage say
     cast.length ? `PEOPLE (mentioned recently — they may not be here):\n${cast.join('\n')}` : '',
     looks.length ? `LOOKS ALREADY SHOWN (people without pictures — keep each exactly, in "look"):\n${looks.join('\n')}` : '',
     others.length ? `REFERENCE:\n${others.join('\n')}` : '',
+    memText
+      ? `THE STORY'S MEMORY of who and what is here (what it has said so far — use it so the picture matches the story: how people look, what they wear now, what they carry, wounds and condition, how the place looks, the things named; the moment's own words win where they differ, and the newest line about something is the one that holds):\n${memText}`
+      : '',
     placeText,
     prevText,
     `RECENT STORY (oldest first):\n${clip(recent, 2600)}`,
@@ -855,7 +890,7 @@ Poses are part of the story: each subject's pose is exactly what the passage say
     .join('\n\n')
 
   let raw: RawShot | null = null
-  const ctx = { adv, target, quotes, people, passage, here, prev, third, pname, pc, focus: input.focus, poses, carried, jump }
+  const ctx = { adv, target, quotes, people, passage, here, prev, third, pname, pc, focus: input.focus, poses, carried, jump, memory: mem }
   // An on-device model (the phone app while its PC is away) would spend minutes on this plan: build it from the text instead.
   if (useOffline.getState().slowText) return normalizeShot(null, ctx)
   try {
@@ -948,6 +983,8 @@ export function normalizeShot(
     carried?: Map<string, Carried>
     /** The passage jumps ahead in time. */
     jump?: boolean
+    /** What the story's memory bank knows about who and what is here (`momentMemory`). */
+    memory?: PictureMemory
   }
 ): StoryShot {
   const { adv, quotes, people, passage, here, prev } = ctx
@@ -1163,7 +1200,7 @@ export function normalizeShot(
     if (c && (characterRefs(c, 1).length || c.appearance?.trim())) continue
     const person = people.find((x) => x.name === subject.name)
     const card = person?.cardId ? adv.cards.find((x) => x.id === person.cardId) : undefined
-    const told = storyLook(adv, subject.name, person?.keys ?? nameParts(subject.name), { cardEntry: card?.entry, max: 220 })
+    const told = storyLook(adv, subject.name, person?.keys ?? nameParts(subject.name), { cardEntry: card?.entry, max: 220, memory: memoryOf(ctx.memory, subject.name) })
     const kept = adv.scene?.looks?.[subject.name.toLowerCase()]
     subject.look = told ?? kept ?? subject.look
   }

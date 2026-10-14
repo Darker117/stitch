@@ -13,6 +13,7 @@ import { request as httpRequest, createServer, type IncomingMessage, type Server
 import { connect } from 'node:net'
 import { extname, join, normalize, resolve, sep } from 'node:path'
 import type { Duplex } from 'node:stream'
+import { stitchApi } from './shared'
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -88,54 +89,8 @@ function theme(): string {
   return themeCss
 }
 
-const BRIDGE = `(() => {
-  // Stitch's frame around VoiceStudio: its dark theme on (Stitch's theme rides on top of it), Stitch's theme kept
-  // after every stylesheet VoiceStudio adds, theme changes Stitch posts applied live, and its page reported back.
-  try {
-    var k = 'voicestudio.theme.v2'
-    var cur = JSON.parse(localStorage.getItem(k) || '{}') || {}
-    if (cur.mode !== 'dark' || cur.dark !== 'signal') localStorage.setItem(k, JSON.stringify({ mode: 'dark', dark: 'signal', light: cur.light || 'signal' }))
-  } catch (e) {}
-  var root = document.documentElement
-  root.classList.add('dark')
-  root.setAttribute('data-stitch', '')
-  var ID = 'stitch-theme'
-  function last() {
-    var el = document.getElementById(ID)
-    if (el && document.head && el !== document.head.lastElementChild) document.head.appendChild(el)
-  }
-  function watch() {
-    if (!document.head) return
-    new MutationObserver(last).observe(document.head, { childList: true })
-    last()
-  }
-  if (document.head) watch()
-  else document.addEventListener('DOMContentLoaded', watch)
-  window.addEventListener('message', function (e) {
-    if (e.source !== window.parent) return
-    var d = e.data
-    if (!d || d.type !== 'stitch:theme' || typeof d.css !== 'string') return
-    var el = document.getElementById(ID)
-    if (!el || el.tagName !== 'STYLE') {
-      var s = document.createElement('style')
-      s.id = ID
-      if (el) el.remove()
-      document.head.appendChild(s)
-      el = s
-    }
-    el.textContent = d.css
-  })
-  function report() {
-    try {
-      window.parent.postMessage({ type: 'voicestudio:where', hash: location.hash, title: document.title }, '*')
-    } catch (e) {}
-  }
-  window.addEventListener('hashchange', report)
-  window.addEventListener('popstate', report)
-  window.addEventListener('load', report)
-  setInterval(report, 4000)
-})()
-`
+/** The script added to its page (bridge.js: theme upkeep, the page it's on, the speed slider as Stitch's). */
+const BRIDGE = Object.values(import.meta.glob('./bridge.js', { query: '?raw', import: 'default', eager: true }) as Record<string, string>)[0] ?? ''
 
 function hostOk(req: IncomingMessage): boolean {
   const h = req.headers.host ?? ''
@@ -255,6 +210,8 @@ export async function startProxy(d: ProxyDeps): Promise<string> {
     const p = u.pathname
     if (p === '/__stitch/theme.css') return send(res, 200, theme(), 'text/css; charset=utf-8')
     if (p === '/__stitch/bridge.js') return send(res, 200, BRIDGE, 'text/javascript; charset=utf-8')
+    // What Stitch shares with it (speech-to-text): OpenAI-compatible routes its backend is pointed at.
+    if (p.startsWith('/__stitch/v1')) return void stitchApi(req, res, p).catch((err: unknown) => send(res, 500, JSON.stringify({ error: { message: err instanceof Error ? err.message : String(err) } }), 'application/json; charset=utf-8'))
     if (p === '/api' || p.startsWith('/api/')) {
       deps?.used()
       return forward(req, res, (p.slice(4) || '/') + u.search)

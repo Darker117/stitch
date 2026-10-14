@@ -174,5 +174,33 @@ check('scenes → facts, people → entities', mig.facts.length === 1 && mig.ent
 check('status / goal / people → their mental models', mig.models.find((m) => m.builtin === 'now').answer === 'By the fire with Kael.' && mig.models.find((m) => m.builtin === 'goal').answer.includes('key') && mig.models.find((m) => m.builtin === 'people').answer.includes('Kael (Friend)'))
 check('their passages count as read', !!mig.retained.a0 && !!mig.retained.a2 && !mig.retained.a3)
 
+console.log('memory for pictures')
+let pb = h.emptyBank('p', now)
+const pr1 = h.resolveEntity(pb, 'Mira', 'person', { now, newId })
+pb = pr1.bank
+const pr2 = h.resolveEntity(pb, 'The Gilded Stag', 'place', { now, newId })
+pb = pr2.bank
+const pr3 = h.resolveEntity(pb, 'moth key', 'thing', { now, newId })
+pb = pr3.bank
+const PF = (id, text, kind, ents, turn) => ({ id, text, kind, type: 'world', entities: ents, turn, actionId: `a${turn}`, sig: 's', at: now })
+pb = {
+  ...pb,
+  facts: [
+    PF('f1', 'Mira has red hair and a scar across her cheek.', 'state', [pr1.id], 0),
+    PF('f2', 'Mira now wears a soaked grey cloak after the storm.', 'state', [pr1.id], 5),
+    PF('f3', 'Mira poured ale for the travellers.', 'event', [pr1.id], 3),
+    PF('f4', 'The Gilded Stag is a smoky, candlelit inn with a low ceiling.', 'state', [pr2.id], 1),
+    PF('f5', 'The moth key is tarnished silver, shaped like a moth.', 'state', [pr3.id], 2),
+    PF('f6', 'Mira lost her cloak in the river.', 'event', [pr1.id], 9)
+  ]
+}
+const pm = h.pictureMemory(pb, { names: ['Mira'], place: 'The Gilded Stag', text: 'Mira turns the moth key over in her hands.', now: 6 })
+check('a person: what can be seen, lasting states first, the newest first', pm.people[0]?.lines[0].includes('soaked grey cloak') && pm.people[0].lines.some((l) => l.includes('red hair')) && !pm.people[0].lines.some((l) => l.includes('poured ale')), JSON.stringify(pm.people))
+check('nothing from after the passage pictured', !pm.people[0].lines.some((l) => l.includes('river')))
+check('the place and the things it names', pm.place[0]?.includes('candlelit') && pm.things[0]?.name === 'moth key', JSON.stringify(pm))
+const pmt = h.pictureMemoryText(pm)
+check('the director gets every part', /Mira:/.test(pmt) && /The place:/.test(pmt) && /moth key:/.test(pmt), pmt)
+check('no bank, nothing', h.pictureMemory(undefined, { names: ['Mira'], text: '', now: 0 }).people.length === 0)
+
 console.log(failed ? `\n${failed} FAILED` : '\nall passed')
 process.exit(failed ? 1 : 0)

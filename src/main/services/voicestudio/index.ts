@@ -14,6 +14,7 @@ import { backendDevice, backendPort, backendUrl, killBackendNow, startBackend, s
 import { freeBytes, installVoiceStudio, runtimeReady } from './install'
 import { appRoot, dataDir, downloadsDir, engineDir, readCurrent, runtimeRoot, type Current } from './paths'
 import { openSockets, proxyOrigin, setThemeCss, startProxy, stopProxy } from './proxy'
+import { shareWithVoiceStudio } from './shared'
 
 export { isVoiceStudioOrigin } from './proxy'
 
@@ -172,6 +173,10 @@ export function ensureVoiceStudio(): Promise<string> {
         lastUse = Date.now()
         ensureConnector()
         void voiceStudioVoices().catch(() => {})
+        void shareWithVoiceStudio(backendUrl(), proxyOrigin(), (l) => {
+          log(l)
+          changed()
+        })
       } catch (err) {
         st.stage = 'error'
         st.error = err instanceof Error ? err.message : String(err)
