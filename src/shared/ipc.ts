@@ -243,7 +243,7 @@ export interface VoiceLibraryQuery {
  * downloaded weights); removing the last local engine also removes the shared runtime. Ask the
  * user to confirm first. Cloud engines can't be installed/removed here (use Connectors).
  */
-export type VoiceEngineId = 'qwen3' | 'kokoro' | 'pocket' | 'elevenlabs' | 'openai' | 'azure' | 'device'
+export type VoiceEngineId = 'qwen3' | 'kokoro' | 'pocket' | 'elevenlabs' | 'openai' | 'azure' | 'device' | 'voicestudio'
 
 export interface VoiceEngineInfo {
   id: VoiceEngineId
@@ -937,6 +937,22 @@ export interface IpcInvoke {
   'voice:chatVoices': [[], { options: import('./voice-chat').VoiceChatVoiceOption[]; current?: string }]
   /** Switch voice chat to this voice (null = back to the default voice) and remember it; → what to send the call. */
   'voice:chatVoice': [[pick: import('./types').VoiceChatPick | null], Pick<import('./voice-chat').VoiceChatSession, 'tts' | 'voice'>]
+  // VoiceStudio packaged into the Voice studio (`@shared/voicestudio`, `services/voicestudio`): installed on demand, its
+  // backend on loopback, its UI served through Stitch's themed proxy. PC-only.
+  'voicestudio:status': [[], import('./voicestudio').VoiceStudioStatus]
+  /** Download + unpack + install its runtime (progress on the `voicestudio:status` event). */
+  'voicestudio:install': [[], void]
+  'voicestudio:cancel': [[], void]
+  /** Start the backend (installed only) and wait until it answers. */
+  'voicestudio:start': [[], import('./voicestudio').VoiceStudioStatus]
+  'voicestudio:stop': [[], void]
+  /** Move the engine files to the Recycle Bin (`data` too: this profile's VoiceStudio voices and projects). */
+  'voicestudio:remove': [[opts?: { data?: boolean }], void]
+  /** Stitch's theme as CSS for the VoiceStudio page (the renderer builds it from the live tokens). */
+  'voicestudio:theme': [[css: string], void]
+  /** Its voice profiles (starts it when needed: `start`). */
+  'voicestudio:voices': [[opts?: { start?: boolean }], import('./voicestudio').VoiceStudioVoice[]]
+  'voicestudio:openFolder': [[which: 'engine' | 'data'], void]
   // Agents (`@shared/agents`, `services/agents`). App tools run in the desktop window; harness sessions reach them over MCP.
   /** The desktop window registers the app tool catalogue main offers to harnesses. */
   'agent:tools': [[specs: import('./agents').AppToolSpec[]], void]
@@ -1296,6 +1312,7 @@ export interface IpcEvents {
   'gen:job': GenJob
   'voice:engine': VoiceEngineStatus
   'voice:chat': import('./voice-chat').VoiceChatStatus
+  'voicestudio:status': import('./voicestudio').VoiceStudioStatus
   /** An app tool call from a harness session, for the desktop window to run (answered with `agent:toolResult`). */
   'agent:toolCall': import('./agents').AppToolCallRequest
   'agents:status': import('./agents').AgentsStatus

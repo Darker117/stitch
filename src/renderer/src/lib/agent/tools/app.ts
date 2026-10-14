@@ -132,6 +132,14 @@ async function onScreen(path: string): Promise<Record<string, unknown> | undefin
   } catch {
     /* no canvas */
   }
+  // VoiceStudio in the Voice studio: which of its screens is open.
+  try {
+    const { useVoiceStudio } = await import('@/features/voicestudio/store')
+    const vs = useVoiceStudio.getState()
+    if (vs.mounted) out.voicestudio = { page: vs.where?.hash.replace(/^#/, '') || '/', ...(vs.where?.title ? { title: vs.where.title } : {}), note: 'its own page — ui_act can’t reach inside; voice_studio / speak do' }
+  } catch {
+    /* not loaded */
+  }
   return Object.keys(out).length ? out : undefined
 }
 

@@ -88,6 +88,12 @@ export interface AppSettings {
   /** ArtCraft's engines (FilmCraft, EffectCraft) behind the Studio: keep them up to date from their releases (default on). */
   craft?: { autoUpdate?: boolean }
   /**
+   * VoiceStudio in the Voice studio (`@shared/voicestudio`): `dir` = where its engine files go (unset = `~/.stitch/
+   * voicestudio`, shared by every Stitch profile on this PC), `stopAfter` = minutes without use before its backend
+   * stops and frees the GPU (default 20, 0 = never).
+   */
+  voiceStudio?: { dir?: string; stopAfter?: number }
+  /**
    * Picture checks (`@shared/inspect`, `lib/inspect.ts`): the model that looks at every picture and clip before it's
    * used (one that can see; unset = the Director's own model when it can, else the first model that can), and how
    * hard it thinks.
@@ -277,7 +283,7 @@ export type LlmKind =
   | 'llamacpp'
 
 /** 'device' = on-device speech in the Stitch phone app (answered on the phone, never by the PC). */
-export type VoiceKind = 'local-qwen' | 'local-kokoro' | 'local-pocket' | 'elevenlabs' | 'openai-tts' | 'azure' | 'device'
+export type VoiceKind = 'local-qwen' | 'local-kokoro' | 'local-pocket' | 'elevenlabs' | 'openai-tts' | 'azure' | 'device' | 'voicestudio'
 
 export type ConnectorCategory = 'llm' | 'comfy' | 'voice'
 

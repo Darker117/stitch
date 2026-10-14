@@ -30,7 +30,8 @@ import { sceneImageRequest } from '@/lib/characters'
 import { voiceReferences } from '@/lib/voice-refs'
 import { isFlowCanceled, startFlow, type FlowRun } from '@/lib/flows'
 import { defaultLlm } from '@/lib/llm'
-import { useCompact } from '@/lib/platform'
+import { isPhone, useCompact } from '@/lib/platform'
+import { useVoiceStudio } from '@/features/voicestudio/store'
 import { cn, formatBytes, formatEta } from '@/lib/utils'
 import { ease, spring, springSoft } from '@/lib/motion'
 import { Page } from '@/components/shell/page'
@@ -61,6 +62,10 @@ import { remapRefTags, shiftRefTags } from '@shared/ref-tags'
 // Voice panel is built separately; load it only if present.
 const voiceModules = import.meta.glob<{ VoicePanel: ComponentType }>('./VoicePanel.tsx')
 const VoicePanel = voiceModules['./VoicePanel.tsx'] ? lazy(() => voiceModules['./VoicePanel.tsx']().then((m) => ({ default: m.VoicePanel }))) : null
+// VoiceStudio (packaged, `@shared/voicestudio`) is the Voice studio's main view on the PC; Stitch's own text to speech
+// stays one switch away (and is all a phone gets: VoiceStudio's page only runs on the PC).
+const VoiceStudioPane = lazy(() => import('@/features/voicestudio/VoiceStudioPane').then((m) => ({ default: m.VoiceStudioPane })))
+const VoiceStudioMenu = lazy(() => import('@/features/voicestudio/VoiceStudioPane').then((m) => ({ default: m.VoiceStudioMenu })))
 
 type Tab = 'image' | 'video' | 'audio' | 'voice'
 
@@ -748,6 +753,8 @@ export function GeneratePage(): React.JSX.Element {
   const { kind = 'image' } = useParams()
   const navigate = useNavigate()
   const tab = (['image', 'video', 'audio', 'voice'].includes(kind) ? kind : 'image') as Tab
+  const voiceView = useVoiceStudio((s) => (isPhone ? 'tts' : s.view))
+  const setVoiceView = useVoiceStudio((s) => s.setView)
   useCollection('characters')
   useCollection('assets')
 
@@ -760,12 +767,35 @@ export function GeneratePage(): React.JSX.Element {
           items={(Object.keys(TAB_META) as Tab[]).map((t) => ({ value: t, label: TAB_META[t].label, icon: TAB_META[t].icon }))}
           className="max-md:flex max-md:w-full max-md:[&>button]:h-9 max-md:[&>button]:flex-1 max-md:[&>button]:justify-center max-md:[&>button]:px-1"
         />
-        <div className="text-[12px] text-fg-3 max-md:hidden">Ctrl+Enter to generate</div>
+        {tab === 'voice' && !isPhone ? (
+          <div className="flex items-center gap-2 max-md:hidden">
+            <Segmented
+              size="sm"
+              value={voiceView}
+              onChange={setVoiceView}
+              items={[
+                { value: 'studio', label: 'VoiceStudio' },
+                { value: 'tts', label: 'Text to speech' }
+              ]}
+            />
+            {voiceView === 'studio' && (
+              <Suspense fallback={null}>
+                <VoiceStudioMenu />
+              </Suspense>
+            )}
+          </div>
+        ) : (
+          <div className="text-[12px] text-fg-3 max-md:hidden">Ctrl+Enter to generate</div>
+        )}
       </div>
       <div className="relative min-h-0 flex-1">
         <AnimatePresence mode="wait" initial={false}>
           <motion.div key={tab} className="absolute inset-0" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.28, ease }}>
-            {tab === 'voice' ? (
+            {tab === 'voice' && voiceView === 'studio' ? (
+              <Suspense fallback={<div className="grid h-full place-items-center"><Spinner className="size-12" label="Loading" /></div>}>
+                <VoiceStudioPane onTts={() => setVoiceView('tts')} />
+              </Suspense>
+            ) : tab === 'voice' ? (
               VoicePanel ? (
                 <Suspense fallback={<div className="grid h-full place-items-center"><Spinner className="size-12" label="Loading" /></div>}>
                   <VoicePanel />

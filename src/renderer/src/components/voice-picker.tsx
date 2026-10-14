@@ -4,7 +4,7 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { AudioLines, Check, Cloud, Cpu, Download, ExternalLink, Feather, FolderOpen, HardDrive, KeyRound, Library, Mic, Plus, RefreshCw, Smartphone, Sparkles, Square, Trash2, UserRound, Wand2, X, Zap } from 'lucide-react'
+import { AudioLines, AudioWaveform, Check, Cloud, Cpu, Download, ExternalLink, Feather, FolderOpen, HardDrive, KeyRound, Library, Mic, Plus, RefreshCw, Smartphone, Sparkles, Square, Trash2, UserRound, Wand2, X, Zap } from 'lucide-react'
 import type { VoiceEngineInfo, VoiceInfo } from '@shared/ipc'
 import type { Asset, CharacterVoice, ID, VoiceConnector } from '@shared/types'
 import { errorText, fileUrl, invoke } from '@/lib/api'
@@ -412,6 +412,7 @@ export function ProviderIcon({ kind, className }: { kind: VoiceConnector['kind']
     )
   if (kind === 'openai-tts') return <Sparkles className={className} />
   if (kind === 'device') return <Smartphone className={className} />
+  if (kind === 'voicestudio') return <AudioWaveform className={className} />
   return <Cloud className={className} />
 }
 

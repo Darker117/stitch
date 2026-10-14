@@ -7,7 +7,7 @@ import { invoke } from '@/lib/api'
 import { LiquidGroup } from '@/components/ui/liquid'
 import { cn } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
-import { useCompact } from '@/lib/platform'
+import { isPhone, useCompact } from '@/lib/platform'
 import { Page } from '@/components/shell/page'
 import { OfflineNote } from '@/components/offline'
 import { useOffline } from '@/lib/offline'
@@ -118,7 +118,58 @@ function Sound(): React.JSX.Element {
       <div className="max-w-[480px]">
         <AudioDeviceFields />
       </div>
+      {!isPhone && <VoiceStudioSettings />}
     </div>
+  )
+}
+
+/** VoiceStudio (Generate → Voice): where its engine files go and when it lets go of the GPU. */
+function VoiceStudioSettings(): React.JSX.Element {
+  const settings = useAppSettings()
+  const update = useSettings((s) => s.update)
+  const [dir, setDir] = useState('')
+  useEffect(() => {
+    void invoke('voicestudio:status').then((s) => setDir(s.dir)).catch(() => {})
+  }, [settings.voiceStudio?.dir])
+  const stopAfter = settings.voiceStudio?.stopAfter ?? 20
+  const save = (patch: NonNullable<typeof settings.voiceStudio>): void => void update({ voiceStudio: { ...settings.voiceStudio, ...patch } })
+  return (
+    <>
+      <SectionTitle>VoiceStudio</SectionTitle>
+      <div className="max-w-[560px] space-y-4">
+        <Field label="Engine folder" help="Its app, Python runtime and voice models (≈ 12 GB), shared by every Stitch profile on this PC. A new folder is used by the next install — remove VoiceStudio (Generate → Voice → ⋯) and install it again to move it.">
+          <div className="flex gap-2">
+            <Input readOnly value={dir} className="font-mono text-[11.5px]" />
+            <Button
+              variant="secondary"
+              onClick={async () => {
+                const picked = await invoke('sys:pickFolder', { title: 'Folder for VoiceStudio', defaultPath: dir })
+                if (picked) save({ dir: picked })
+              }}
+            >
+              Change…
+            </Button>
+            {settings.voiceStudio?.dir && (
+              <Button variant="ghost" onClick={() => save({ dir: '' })}>
+                Default
+              </Button>
+            )}
+          </div>
+        </Field>
+        <Field label="Stop when idle" help="Its backend stops — and gives its GPU memory back — when its page is closed and nothing has used it for this long. Never while one of its jobs (a dub, an audiobook) is running.">
+          <Select
+            value={String(stopAfter)}
+            onChange={(v) => save({ stopAfter: Number(v) })}
+            options={[
+              { value: '10', label: 'After 10 minutes' },
+              { value: '20', label: 'After 20 minutes' },
+              { value: '60', label: 'After an hour' },
+              { value: '0', label: 'Never' }
+            ]}
+          />
+        </Field>
+      </div>
+    </>
   )
 }
 

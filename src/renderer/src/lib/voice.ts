@@ -14,7 +14,8 @@ export const VOICE_KIND_LABEL: Record<VoiceKind, string> = {
   elevenlabs: 'ElevenLabs',
   'openai-tts': 'OpenAI',
   azure: 'Azure',
-  device: 'This phone'
+  device: 'This phone',
+  voicestudio: 'VoiceStudio'
 }
 
 export const VOICE_KIND_TAGLINE: Record<VoiceKind, string> = {
@@ -24,7 +25,8 @@ export const VOICE_KIND_TAGLINE: Record<VoiceKind, string> = {
   elevenlabs: 'Cloud · voice library & instant cloning',
   'openai-tts': 'Cloud · steerable gpt-4o-mini-tts',
   azure: 'Cloud · 400+ neural voices & styles',
-  device: 'On-device · runs on your phone'
+  device: 'On-device · runs on your phone',
+  voicestudio: 'Local · VoiceStudio · its voices and engines'
 }
 
 /** "707 MB" / "1.2 GB" for engine sizes. */
@@ -47,7 +49,8 @@ export const ENGINE_OF_KIND: Record<VoiceKind, VoiceEngineId> = {
   elevenlabs: 'elevenlabs',
   'openai-tts': 'openai',
   azure: 'azure',
-  device: 'device'
+  device: 'device',
+  voicestudio: 'voicestudio'
 }
 
 export const isLocalKind = (kind: VoiceKind | undefined): boolean => !!kind && kind.startsWith('local-')
@@ -75,7 +78,8 @@ export const VOICE_MODELS: Record<VoiceKind, { value: string; label: string; hin
   ],
   azure: [{ value: 'neural', label: 'Neural', hint: 'Styles from delivery notes' }],
   // Filled at runtime from the phone's downloaded models (voice:models).
-  device: []
+  device: [],
+  voicestudio: [{ value: 'omnivoice', label: 'Active engine', hint: 'The engine chosen in VoiceStudio' }]
 }
 
 export const VOICE_LANGUAGES = ['Auto', 'English', 'Chinese', 'Japanese', 'Korean', 'German', 'French', 'Russian', 'Portuguese', 'Spanish', 'Italian']

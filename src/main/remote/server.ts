@@ -37,6 +37,12 @@ const BLOCKED = new Set<string>([
   'comfy:canvasOpen',
   'sys:backdrop',
   'app:busy',
+  // VoiceStudio's page runs in the PC's window; installing / removing it is done there.
+  'voicestudio:install',
+  'voicestudio:cancel',
+  'voicestudio:remove',
+  'voicestudio:openFolder',
+  'voicestudio:theme',
   'agents:install',
   'agents:signIn',
   'sys:pickFiles',

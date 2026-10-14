@@ -22,6 +22,7 @@ import { registerScripts } from './services/scripts'
 import { registerSystem } from './services/system'
 import { registerUpdater } from './services/updater'
 import { registerVoice, shutdownVoice } from './services/voice'
+import { isVoiceStudioOrigin, registerVoiceStudio, shutdownVoiceStudio } from './services/voicestudio'
 import { registerWallpaper, restoreWallpaperRoot } from './services/wallpaper'
 import { registerWeb, shutdownWeb } from './services/web'
 import { registerRemote, shutdownRemote } from './remote'
@@ -180,7 +181,7 @@ function createWindow(): void {
   mainWindow.webContents.on('will-frame-navigate', (e) => {
     if (e.isMainFrame) return
     const url = e.url
-    if (/^(stitch:|about:blank|data:|blob:)/.test(url) || isComfyOrigin(url)) return
+    if (/^(stitch:|about:blank|data:|blob:)/.test(url) || isComfyOrigin(url) || isVoiceStudioOrigin(url)) return
     e.preventDefault()
     if (/^https?:\/\//.test(url)) void shell.openExternal(url)
   })
@@ -195,6 +196,9 @@ function createWindow(): void {
     if (d.resourceType === 'subFrame' && d.webContentsId === ownId && h['Sec-Fetch-Site'] === 'cross-site' && isComfyOrigin(d.url)) cb({ requestHeaders: { ...h, 'Sec-Fetch-Site': 'same-origin' } })
     else cb({})
   })
+  // VoiceStudio's analytics are opt-in and Stitch runs its backend with them off; its page inside the Voice studio
+  // never reaches them either.
+  session.defaultSession.webRequest.onBeforeRequest({ urls: ['https://*.posthog.com/*'] }, (_d, cb) => cb({ cancel: true }))
 
   mainWindow.webContents.on('will-navigate', (e, url) => {
     const current = mainWindow?.webContents.getURL() ?? ''
@@ -244,10 +248,12 @@ void app.whenReady().then(() => {
   registerProtocolHandler()
 
   // Microphone for voice samples / dictation; everything else denied. Pages inside frames (the ComfyUI page runs
-  // ComfyUI's extensions there) never get the microphone — only clipboard writes and full screen.
+  // ComfyUI's extensions there) never get the microphone — only clipboard writes and full screen — except
+  // VoiceStudio in the Voice studio, which records voice samples and dictation: the microphone only, no camera.
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb, details) => {
     const framed = details && 'isMainFrame' in details && details.isMainFrame === false
-    cb((permission === 'media' && !framed) || permission === 'clipboard-sanitized-write' || permission === 'fullscreen')
+    const studio = framed && permission === 'media' && isVoiceStudioOrigin(details.requestingUrl ?? '') && !('mediaTypes' in details && (details.mediaTypes ?? []).includes('video'))
+    cb((permission === 'media' && !framed) || studio || permission === 'clipboard-sanitized-write' || permission === 'fullscreen')
   })
 
   const settings = getSettings()
@@ -314,6 +320,7 @@ void app.whenReady().then(() => {
   step('registerLlm', () => registerLlm())
   step('registerComfy', () => registerComfy())
   step('registerVoice', () => registerVoice())
+  step('registerVoiceStudio', () => registerVoiceStudio())
   step('registerWallpaper', () => registerWallpaper())
   step('registerSkills', () => registerSkills())
   step('registerScripts', () => registerScripts())
@@ -350,6 +357,7 @@ app.on('before-quit', () => {
   flushAll()
   shutdownComfy()
   shutdownVoice()
+  shutdownVoiceStudio()
   shutdownWeb()
   shutdownLlama()
   shutdownCluster()
