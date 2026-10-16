@@ -1,7 +1,7 @@
 // Settings → Updates: current version, check / download / restart, release notes.
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowUpRight, Check, Download, RefreshCw, RotateCw, TriangleAlert } from 'lucide-react'
+import { ArrowUpRight, Check, Download, FileText, RefreshCw, RotateCw, TriangleAlert } from 'lucide-react'
 import type { UpdateChannel, UpdateState } from '@shared/types'
 import type { CraftStatus } from '@shared/craft'
 import { useCraftStatus } from '@/features/studio/craft'
@@ -223,6 +223,12 @@ export function UpdateSettings(): React.JSX.Element {
         <Button variant="ghost" className="max-md:-ml-3.5" iconRight={<ArrowUpRight className="size-3.5" />} onClick={() => void invoke('sys:openExternal', s.channel === 'dev' ? DEV_RELEASES_URL : RELEASES_URL)}>
           All releases on GitHub
         </Button>
+        {/* What went wrong, for the times something did: crashes, hangs, connection errors (logs/main.log). */}
+        {!isPhone && (
+          <Button variant="ghost" className="max-md:-ml-3.5" icon={<FileText className="size-3.5" />} onClick={() => void invoke('app:openLogs')}>
+            Open logs folder
+          </Button>
+        )}
       </div>
       <CraftEngines />
     </div>

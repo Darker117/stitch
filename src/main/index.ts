@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { emit, handle } from './ipc'
 import { setAppWindow } from './app-window'
 import { registerProtocolHandler, registerSchemePrivileges } from './protocol'
-import { getSettings, onSettingsChanged, updateSettings } from './settings'
+import { getSecret, getSettings, onSettingsChanged, updateSettings } from './settings'
 import { applyBackdrop, materialOf, registerBackdrop, WINDOW_COLOR } from './backdrop'
 import { db, EPOCH, flushAll } from './store'
 import { registerAssets } from './services/assets'
@@ -12,6 +12,10 @@ import { autoLaunchComfy, registerComfy, shutdownComfy } from './services/comfy'
 import { registerConnectors, seedConnectors } from './services/connectors'
 import { registerEditor } from './services/editor'
 import { registerLlm } from './services/llm'
+import { releaseIdleLmStudio, setLmStudioGpuProbe } from './services/llm/lmstudio'
+import { setLlamaBeforeLoad } from './services/llama'
+import type { LlmConnector } from '@shared/types'
+import { gpuStats } from './cluster/hardware'
 import { registerModels } from './services/models'
 import { registerBackups } from './services/backups'
 import { registerExtensions } from './services/comfy/extensions'
@@ -40,6 +44,18 @@ import { cancelWhere } from './services/comfy/jobs'
 import { registerLeases } from './services/leases'
 import { inTrash, registerTrash, trashDoc } from './services/trash'
 import { registerKeys } from './services/keys'
+import { registerProfileCharacter } from './services/profile-character'
+import { installConsoleLog, log, logDir, logTail } from './log'
+import { startWatchdog } from './watchdog'
+import { installHttpAgent } from './net'
+
+// Packaged builds have no console: warnings, errors, crashes and hangs go to <userData>/logs/main.log.
+installConsoleLog()
+// One HTTP agent for every request main makes: no 5-minute limit on a slow first answer, short keep-alive.
+installHttpAgent()
+// An exception nothing caught is logged and Stitch carries on (Electron's default was a modal error box).
+process.on('uncaughtException', (err) => log('error', 'crash', 'uncaught exception:', err))
+process.on('unhandledRejection', (reason) => log('error', 'crash', 'unhandled rejection:', reason))
 
 registerSchemePrivileges()
 // Dev runs are electron.exe: a separate taskbar identity keeps Windows from filing the installed
@@ -147,6 +163,8 @@ function createWindow(): void {
     }
   })
   for (const ev of ['minimize', 'restore', 'hide', 'show'] as const) mainWindow.on(ev as 'minimize', applyThrottle)
+  mainWindow.on('unresponsive', () => log('warn', 'window', 'the page stopped responding'))
+  mainWindow.on('responsive', () => log('info', 'window', 'the page responds again'))
   setAppWindow(mainWindow)
   mainWindow.on('closed', () => setAppWindow(null))
   applyBackdrop(mainWindow, getSettings().theme.background)
@@ -246,7 +264,27 @@ function createWindow(): void {
 
 app.on('second-instance', () => showWindow())
 
+/** Page crashes (out of memory, a GPU fault, a renderer bug) reload the window instead of leaving it blank — a few
+ *  times; one that keeps crashing stays as it is so it can't loop. */
+const crashes: number[] = []
+app.on('render-process-gone', (_e, wc, d) => {
+  log('error', 'crash', `a page went away: ${d.reason} (exit code ${d.exitCode}) — ${wc.getURL().slice(0, 120)}`)
+  if (d.reason === 'clean-exit' || quitting || !mainWindow || mainWindow.isDestroyed() || wc !== mainWindow.webContents) return
+  const now = Date.now()
+  while (crashes.length && now - crashes[0] > 120_000) crashes.shift()
+  crashes.push(now)
+  if (crashes.length > 3) return log('error', 'crash', 'the window crashed 4 times in 2 minutes — not reloading again')
+  setTimeout(() => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload()
+  }, 800)
+})
+app.on('child-process-gone', (_e, d) => {
+  if (d.reason !== 'clean-exit') log('warn', 'crash', `${d.type}${d.name ? ` (${d.name})` : ''} process went away: ${d.reason} (exit code ${d.exitCode})`)
+})
+
 void app.whenReady().then(() => {
+  log('info', 'app', `Stitch ${app.getVersion()} starting (Electron ${process.versions.electron})`)
+  startWatchdog()
   registerProtocolHandler()
 
   // Microphone for voice samples / dictation; everything else denied. Pages inside frames (the ComfyUI page runs
@@ -264,6 +302,9 @@ void app.whenReady().then(() => {
   // The window first: its renderer starts up while the services below register (all in this same tick, so no call
   // from it can arrive before its handler).
   createWindow()
+  handle('app:log', (level, area, message) => log(level === 'error' || level === 'warn' ? level : 'info', String(area).slice(0, 40), String(message).slice(0, 6000)))
+  handle('app:openLogs', () => shell.openPath(logDir()).then(() => undefined))
+  handle('app:logTail', (lines, filter) => logTail(lines, filter))
   handle('app:busy', (busy) => {
     rendererBusy = !!busy
     applyThrottle()
@@ -279,6 +320,8 @@ void app.whenReady().then(() => {
   registerLeases()
   registerTrash()
   registerKeys()
+  // The profile as a character (in every character picker), in step with Settings → Profile.
+  registerProfileCharacter()
   handle('db:delete', (col, id, opts) => {
     // A deleted chat's harness turn stops with it (whoever deleted it: the PC, a phone, a skill).
     if (col === 'chats') cancelTurn(id)
@@ -292,6 +335,10 @@ void app.whenReady().then(() => {
   setTimeout(() => {
     const ids = new Set(db('adventures').list().map((a) => a.id))
     for (const m of db('storyMemory').list()) if (!ids.has(m.id) && !inTrash('adventures', m.id)) db('storyMemory').delete(m.id)
+    // Chats that never got a message (a voice call that ended with nothing said, a new session never used) stop
+    // piling up in Recents once they're half a day old.
+    const stale = Date.now() - 12 * 3600_000
+    for (const c of db('chats').list()) if (!c.messages?.length && !c.agent?.run && (c.updatedAt ?? c.createdAt ?? 0) < stale) db('chats').delete(c.id)
   }, 90_000)
 
   // Dev: STITCH_BOOT_TRACE=1 prints how long each service took to register.
@@ -302,14 +349,14 @@ void app.whenReady().then(() => {
     if (trace) console.log(`[boot] ${name} ${(performance.now() - t).toFixed(1)} ms`)
   }
   if (trace) {
-    // …and when the main thread was blocked (> 80 ms) in the first 15 s.
+    // …and when the main thread was blocked (> 80 ms) in the first 15 s (STITCH_TRACE_SECONDS for longer).
     const t0 = performance.now()
     let last = t0
     const lag = setInterval(() => {
       const now = performance.now()
       if (now - last > 130) console.log(`[boot] main blocked ~${(now - last - 50).toFixed(0)} ms at +${(last - t0).toFixed(0)} ms`)
       last = now
-      if (now - t0 > 15000) clearInterval(lag)
+      if (now - t0 > Number(process.env.STITCH_TRACE_SECONDS ?? 15) * 1000) clearInterval(lag)
     }, 50)
   }
   step('registerSystem', () => registerSystem())
@@ -318,6 +365,17 @@ void app.whenReady().then(() => {
   step('registerAssets', () => registerAssets())
   step('registerConnectors', () => registerConnectors())
   step('registerLlm', () => registerLlm())
+  // LM Studio frees idle models Stitch loaded when the GPUs have no room for the next one…
+  setLmStudioGpuProbe(gpuStats)
+  // …and when Stitch's llama.cpp engine is about to load onto this PC's GPUs (not when it runs on linked PCs only).
+  setLlamaBeforeLoad(async (model) => {
+    const devices = getSettings().llama.devices ?? []
+    if (devices.length && !devices.some((d) => d.startsWith('local:'))) return
+    const lms = db('connectors')
+      .list()
+      .filter((c): c is LlmConnector => c.category === 'llm' && c.kind === 'lmstudio' && c.enabled)
+    if (lms.length) await releaseIdleLmStudio(lms, getSecret, model.size)
+  })
   step('registerComfy', () => registerComfy())
   step('registerVoice', () => registerVoice())
   step('registerVoiceStudio', () => registerVoiceStudio())

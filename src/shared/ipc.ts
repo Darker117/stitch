@@ -755,6 +755,12 @@ export interface IpcInvoke {
   'sys:backdrop': [[], { supported: boolean; wallpaper?: string }]
   /** The window is doing something that must keep running at full speed while minimised / in the tray (PC-only). */
   'app:busy': [[busy: boolean], void]
+  /** A line for main's log (`<userData>/logs/main.log`): the renderer's errors and crashes. */
+  'app:log': [[level: 'info' | 'warn' | 'error', area: string, message: string], void]
+  /** Open the logs folder in Explorer (PC only). */
+  'app:openLogs': [[], void]
+  /** The log's last lines (`filter` = only lines containing it) — for the `app_log` app tool. */
+  'app:logTail': [[lines?: number, filter?: string], string[]]
   'sys:readText': [[path: string], string]
   'sys:writeText': [[path: string, content: string], void]
   /** Download a story script (or its JSON) from an http(s) URL. Size-capped. */

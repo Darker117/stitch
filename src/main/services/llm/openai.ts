@@ -5,6 +5,8 @@ import { clampBudget, EFFORT_HEADROOM, isOpenAiReasoning, openAiEffort, SAMPLER_
 import type { LlmConnector, LlmKind, LlmModelInfo } from '@shared/types'
 import { baseUrl, capFromError, ensureOk, HttpError, imageData, isParamError, learnCap, roomFromError, sseEvents } from './common'
 import { listLmStudioModels } from './lmstudio'
+import { fetchRetry } from '../../net'
+import { ResponsesUnavailable, streamResponses, usesResponses } from './responses'
 
 function headers(c: LlmConnector, key?: string): Record<string, string> {
   const h: Record<string, string> = { 'Content-Type': 'application/json' }
@@ -164,6 +166,14 @@ export async function streamOpenAi(
   signal: AbortSignal,
   onReasoning?: (t: string) => void
 ): Promise<LlmResult> {
+  // OpenAI itself: the Responses API (its newer models need it); Chat Completions only when that's missing.
+  if (usesResponses(c, req)) {
+    try {
+      return await streamResponses(c, key, req, onDelta, signal, onReasoning)
+    } catch (err) {
+      if (!(err instanceof ResponsesUnavailable)) throw err
+    }
+  }
   const official = c.kind === 'openai'
   // OpenAI's reasoning models refuse temperature / top_p / penalties: they're never sent there.
   const samplers = official && isOpenAiReasoning(req.model) ? {} : samplerFields(c.kind, req)
@@ -171,9 +181,11 @@ export async function streamOpenAi(
   // messages, tools and cap only. `cap` = a max tokens a 400 said fits; `renamed` = the 400 wanted max_completion_tokens.
   let cap = req.maxTokens
   let renamed = official
+  // "Your organization must be verified to stream this model": the same request, answered in one piece.
+  let streamed = true
   const build = (level: 'full' | 'lean' | 'minimal'): Record<string, unknown> => {
     const minimal = level === 'minimal'
-    const body: Record<string, unknown> = { model: req.model, messages: toOpenAiMessages(req), stream: true }
+    const body: Record<string, unknown> = { model: req.model, messages: toOpenAiMessages(req), stream: streamed }
     // Thinking still happens on a model whose effort fields were dropped: give it a little room for that.
     const room = minimal && req.effort && req.effort !== 'off' && cap === req.maxTokens ? EFFORT_HEADROOM.low : 0
     if (cap) body[renamed ? 'max_completion_tokens' : 'max_tokens'] = cap + room
@@ -182,7 +194,7 @@ export async function streamOpenAi(
       if (req.stop?.length) body.stop = req.stop.slice(0, 4)
       if (req.effort) Object.assign(body, effortFields(c.kind, req.model, req.effort, req.thinkingBudget))
       else if (req.reasoning) Object.assign(body, reasoningFields(c.kind, req.reasoning))
-      if (USAGE_IN_STREAM.has(c.kind)) body.stream_options = { include_usage: true }
+      if (USAGE_IN_STREAM.has(c.kind) && streamed) body.stream_options = { include_usage: true }
     }
     if (req.tools?.length) {
       body.tools = req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }))
@@ -199,12 +211,7 @@ export async function streamOpenAi(
   }
 
   const send = async (level: 'full' | 'lean' | 'minimal'): Promise<Response> => {
-    const res = await fetch(`${baseUrl(c)}/chat/completions`, {
-      method: 'POST',
-      headers: headers(c, key),
-      body: JSON.stringify(build(level)),
-      signal
-    })
+    const res = await fetchRetry(`${baseUrl(c)}/chat/completions`, { method: 'POST', headers: headers(c, key), body: JSON.stringify(build(level)), signal }, { name: c.name })
     await ensureOk(res, `${c.name} request`)
     return res
   }
@@ -221,6 +228,10 @@ export async function streamOpenAi(
     } catch (err) {
       if (!(err instanceof HttpError) || err.status !== 400) throw err
       const msg = err.message
+      if (streamed && /verif/i.test(msg) && /stream/i.test(msg)) {
+        streamed = false
+        continue
+      }
       const fits = capped ? undefined : (capFromError(msg) ?? roomFromError(msg))
       if (fits && cap && fits < cap) {
         if (capFromError(msg)) learnCap(c.id, req.model, fits)
@@ -240,7 +251,22 @@ export async function streamOpenAi(
   let firstTokens: LlmTokenProb[] | undefined
   const rateLimits = rateLimitsOf(res.headers)
   const calls = new Map<number, { id: string; name: string; args: string }>()
-  for await (const ev of sseEvents(res.body!)) {
+  if (!streamed) {
+    const j = (await res.json()) as {
+      choices?: { message?: { content?: string | null; reasoning_content?: string; tool_calls?: { id?: string; function?: { name?: string; arguments?: string } }[] }; finish_reason?: string }[]
+      usage?: { prompt_tokens?: number; completion_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number } }
+    }
+    const ch = j.choices?.[0]
+    if (ch?.message?.reasoning_content) onReasoning?.(ch.message.reasoning_content)
+    if (ch?.message?.content) {
+      text = ch.message.content
+      onDelta(text)
+    }
+    ;(ch?.message?.tool_calls ?? []).forEach((t, i) => calls.set(i, { id: t.id ?? '', name: t.function?.name ?? '', args: t.function?.arguments ?? '' }))
+    stopReason = ch?.finish_reason
+    if (j.usage && typeof j.usage.prompt_tokens === 'number') usage = { input: j.usage.prompt_tokens, output: j.usage.completion_tokens ?? 0, ...(j.usage.completion_tokens_details?.reasoning_tokens ? { reasoning: j.usage.completion_tokens_details.reasoning_tokens } : {}), reported: true }
+  }
+  for await (const ev of streamed ? sseEvents(res.body!) : []) {
     if (ev.data === '[DONE]') break
     let j: {
       usage?: { prompt_tokens?: number; completion_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number }; prompt_tokens_details?: { cached_tokens?: number } } | null
@@ -342,7 +368,7 @@ export async function listOpenAiModels(c: LlmConnector, key?: string): Promise<L
     if (v1) return v1
     try {
       const root = baseUrl(c).replace(/\/v1$/, '')
-      const res = await fetch(`${root}/api/v0/models`, { headers: headers(c, key) })
+      const res = await fetch(`${root}/api/v0/models`, { headers: headers(c, key), signal: AbortSignal.timeout(10_000) })
       if (res.ok) {
         const j = (await res.json()) as { data: { id: string; type?: string; max_context_length?: number }[] }
         return j.data.filter((m) => m.type !== 'embeddings').map((m) => ({ id: m.id, contextLength: m.max_context_length }))
@@ -351,7 +377,7 @@ export async function listOpenAiModels(c: LlmConnector, key?: string): Promise<L
       /* fall through */
     }
   }
-  const res = await fetch(`${baseUrl(c)}/models`, { headers: headers(c, key) })
+  const res = await fetchRetry(`${baseUrl(c)}/models`, { headers: headers(c, key), signal: AbortSignal.timeout(20_000) }, { name: c.name, busyRetries: 1, refusedRetries: 0 })
   await ensureOk(res, `${c.name} model list`)
   const j = (await res.json()) as {
     data?: {

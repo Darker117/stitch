@@ -1,8 +1,9 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { AlertTriangle, ArrowLeft, BookOpen, Clapperboard, ImagePlus, Lock, LockOpen, MoreHorizontal, RefreshCw, ScanEye, Sparkles, Trash2, Unlock } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, BookOpen, Clapperboard, ImagePlus, Lock, LockOpen, MoreHorizontal, RefreshCw, ScanEye, Sparkles, Trash2, Unlock, UserRound } from 'lucide-react'
 import type { Character, CharacterVoice, ID, SheetSlot } from '@shared/types'
+import { isProfileCharacter } from '@shared/profile'
 import { errorText, fileUrl, streamLlm } from '@/lib/api'
 import { slotsFor, type SlotDef } from '@/lib/characters'
 import { defaultLlm } from '@/lib/llm'
@@ -106,6 +107,23 @@ function FromStory({ c }: { c: Character }): React.JSX.Element {
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[12.5px] font-medium">From {origin?.title ?? c.fromStory?.title}</span>
         <span className="block text-[11px] text-fg-3">Made from the story’s card — it keeps their look in step with the story.</span>
+      </span>
+    </button>
+  )
+}
+
+/** The user's own profile character: what follows what. */
+function ProfileNote(): React.JSX.Element {
+  const navigate = useNavigate()
+  return (
+    <button
+      onClick={() => navigate('/settings?tab=general')}
+      className="flex w-full items-center gap-2.5 rounded-xl border border-line bg-white/[0.03] px-3 py-2.5 text-left transition-colors hover:border-line-strong hover:bg-white/[0.05] max-md:order-2"
+    >
+      <UserRound className="size-3.5 shrink-0 text-accent" />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[12.5px] font-medium">This is you</span>
+        <span className="block text-[11px] text-fg-3">Your profile as a character — its name, personality, look and portrait are your profile’s (Settings → Profile).</span>
       </span>
     </button>
   )
@@ -279,7 +297,7 @@ export function CharacterDetail(): React.JSX.Element {
               navigate('/characters')
             }}
           >
-            Delete character
+            {isProfileCharacter(c) ? 'Remove me from characters' : 'Delete character'}
           </MenuItem>
         </Menu>
       </div>
@@ -310,6 +328,7 @@ export function CharacterDetail(): React.JSX.Element {
             </button>
           </DropZone>
 
+          {isProfileCharacter(c) && <ProfileNote />}
           {c.fromStory && <FromStory c={c} />}
           {c.chub && <ChubOrigin link={c.chub} className="max-md:order-2" />}
 

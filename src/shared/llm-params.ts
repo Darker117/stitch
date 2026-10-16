@@ -365,12 +365,13 @@ export const CLAUDE_ALWAYS_THINKS = /claude-(fable|mythos)|claude-opus-5-5/
 export const CLAUDE_BUDGET = /claude-3-7|claude-(opus|sonnet|haiku)-4-[0-5]\b|claude-(opus|sonnet|haiku)-4-[0-5]-|claude-(opus|sonnet)-4-\d{8}|claude-haiku-4-5/
 
 /** OpenAI reasoning models (o-series, GPT-5, gpt-oss) — not the GPT-5 chat builds, which take no reasoning effort. */
-const OPENAI_REASONING = /^(o\d|gpt-5|gpt-oss)/i
-const OPENAI_CHAT = /^gpt-5(\.\d+)?-chat/i
+// GPT-5 and later (gpt-6…), the o-series, the codex builds.
+const OPENAI_REASONING = /^(o\d|gpt-([5-9]|\d{2,})|gpt-oss|codex)/i
+const OPENAI_CHAT = /^gpt-\d+(\.\d+)?-chat|^chatgpt-/i
 /** GPT-5.1 and later: Off is `none` (GPT-5 itself has `minimal`). */
-const OPENAI_NONE = /^gpt-5\.([1-9]|\d{2,})/i
+const OPENAI_NONE = /^gpt-(5\.([1-9]|\d{2,})|[6-9]|\d{2,})/i
 /** Models that take `xhigh` (Max): GPT-5.2 and later, the Codex Max builds. */
-const OPENAI_XHIGH = /^gpt-5\.([2-9]|\d{2,})|codex-max/i
+const OPENAI_XHIGH = /^gpt-(5\.([2-9]|\d{2,})|[6-9]|\d{2,})|codex-max/i
 const GEMINI_THINKING = /gemini-(2\.5|3|[4-9])|gemini-(flash|pro)(-lite)?-latest/i
 /** Gemini Pro models think whatever they're told (no Off). */
 const GEMINI_PRO = /gemini-[\d.]+-pro|gemini-pro-latest/i
@@ -437,7 +438,7 @@ export function effortSupport(kind: LlmKind, model?: Pick<LlmModelInfo, 'id' | '
       return NONE
     case 'openai': {
       if (!isOpenAiReasoning(id)) return NONE
-      const levels: ThinkingEffort[] = /^gpt-5|^gpt-oss/.test(id) ? ['off', 'low', 'medium', 'high'] : ['low', 'medium', 'high']
+      const levels: ThinkingEffort[] = /^gpt-([5-9]|\d{2,})|^gpt-oss/.test(id) ? ['off', 'low', 'medium', 'high'] : ['low', 'medium', 'high']
       return { levels: OPENAI_XHIGH.test(id) ? [...levels, 'max'] : levels, recommended: 'medium', how: 'native' }
     }
     case 'gemini':

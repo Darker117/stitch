@@ -12,7 +12,7 @@ import { app } from 'electron'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join, relative } from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
@@ -369,9 +369,23 @@ export async function updateLlama(): Promise<void> {
   }).finally(() => {
     downloading = undefined
   })
+  // The update it replaces (never loaded, or failed) goes: updates waiting on a PC whose text model runs elsewhere
+  // piled up one after another (0.7 GB each).
+  const old = readJson<Next>(nextMarker())
   if (!cur) writeFileSync(marker(), JSON.stringify(inst, null, 2))
   else writeFileSync(nextMarker(), JSON.stringify(inst, null, 2))
+  if (old && cur && old.dir !== inst.dir && !cur.dir.startsWith(buildRoot(old.dir)) && !(runningDir && runningDir.startsWith(buildRoot(old.dir)))) {
+    rmSync(buildRoot(old.dir), { recursive: true, force: true })
+    sizes.delete(basename(buildRoot(old.dir)))
+  }
   changed()
+}
+
+/** A build's own folder under bin/llama.cpp (its binaries may sit in a subfolder). */
+function buildRoot(dir: string): string {
+  const rel = relative(llamaRoot(), dir)
+  const top = rel.split(/[\\/]/)[0]
+  return top && !top.startsWith('..') ? join(llamaRoot(), top) : dir
 }
 
 /** Make an installed build the one in use (from the next load). */
@@ -397,13 +411,23 @@ export function removeLlamaBuild(id: string, inUse?: string): void {
   changed()
 }
 
+/** Auto-updates at most this often: llama.cpp publishes several builds a day, each ~0.7 GB (and linked PCs fetch the
+ *  same build to match). "Update" in Settings → Text engine always gets the newest. */
+const AUTO_EVERY = 3 * 24 * 3600_000
+const autoStamp = (): string => join(llamaRoot(), 'auto-update.json')
+
 /** Auto-update: check now and then, download in the background, switch on the next load. */
 export function startLlamaAutoUpdate(): void {
   const tick = async (): Promise<void> => {
     if (!getSettings().llama.autoUpdate || downloading || !installedLlama() || process.platform !== 'win32') return
+    const last = readJson<{ at?: number }>(autoStamp())?.at ?? 0
+    if (Date.now() - last < AUTO_EVERY) return
     if (!checkedAt || Date.now() - checkedAt > 6 * 3600_000) await checkLlamaUpdates()
     const r = await runtimeInfo()
-    if (r.updateAvailable) await updateLlama().catch((err) => console.warn('[llama] auto-update failed:', err.message))
+    if (!r.updateAvailable) return
+    await updateLlama()
+      .then(() => writeFileSync(autoStamp(), JSON.stringify({ at: Date.now() })))
+      .catch((err) => console.warn('[llama] auto-update failed:', err.message))
   }
   setTimeout(() => void tick(), 60_000)
   setInterval(() => void tick(), 3 * 3600_000).unref()
@@ -606,6 +630,12 @@ function findBinDir(dir: string, depth = 0): string | null {
   return null
 }
 
+/** The build llama-server runs from right now (index.ts): never deleted under it. */
+let runningDir: string | undefined
+export function setLlamaRunningDir(dir: string | undefined): void {
+  runningDir = dir
+}
+
 /** Keep the build in use, a pending update and one fallback (a node may serve mains on two versions). */
 function prune(keep: string): void {
   try {
@@ -613,12 +643,21 @@ function prune(keep: string): void {
     const dirs = readdirSync(llamaRoot(), { withFileTypes: true })
       .filter((e) => e.isDirectory() && BUILD_RE.test(e.name))
       .map((e) => join(llamaRoot(), e.name))
-      .filter((p) => !keep.startsWith(p) && !(nx && nx.dir.startsWith(p)))
+      .filter((p) => !keep.startsWith(p) && !(nx && !nx.failed && nx.dir.startsWith(p)) && !(runningDir && runningDir.startsWith(p)))
       .map((p) => ({ p, t: statSync(p).mtimeMs }))
       .sort((a, b) => b.t - a.t)
-    for (const d of dirs.slice(1)) rmSync(d.p, { recursive: true, force: true })
+    for (const d of dirs.slice(1)) {
+      rmSync(d.p, { recursive: true, force: true })
+      console.log(`[llama] removed an old build: ${d.p}`)
+    }
   } catch {
     /* in use or gone */
   }
+}
+
+/** At startup: old builds beyond the one in use, a pending update and one fallback go (each is ~0.7 GB). */
+export function pruneLlamaBuilds(): void {
+  const cur = installedLlama()
+  if (cur) prune(cur.dir)
 }
 

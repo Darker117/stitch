@@ -6,6 +6,7 @@ import type { LlmConnector } from '@shared/types'
 import { getSecret } from '../../settings'
 import { db } from '../../store'
 import { baseUrl, ensureOk } from './common'
+import { fetchRetry } from '../../net'
 
 export interface EmbedModel {
   connectorId: string
@@ -66,11 +67,11 @@ export async function embedTexts(connectorId: string, model: string, input: stri
   const sig = signal ?? AbortSignal.timeout(120_000)
   let vectors: number[][]
   if (c.kind === 'ollama') {
-    const res = await fetch(`${root(c)}/api/embed`, { method: 'POST', headers: auth(), body: JSON.stringify({ model, input }), signal: sig })
+    const res = await fetchRetry(`${root(c)}/api/embed`, { method: 'POST', headers: auth(), body: JSON.stringify({ model, input }), signal: sig }, { name: c.name })
     await ensureOk(res, 'Ollama embeddings')
     vectors = ((await res.json()) as { embeddings?: number[][] }).embeddings ?? []
   } else {
-    const res = await fetch(`${baseUrl(c)}/embeddings`, { method: 'POST', headers: auth(key), body: JSON.stringify({ model, input }), signal: sig })
+    const res = await fetchRetry(`${baseUrl(c)}/embeddings`, { method: 'POST', headers: auth(key), body: JSON.stringify({ model, input }), signal: sig }, { name: c.name })
     await ensureOk(res, `${c.name} embeddings`)
     const j = (await res.json()) as { data?: { index?: number; embedding: number[] }[] }
     vectors = [...(j.data ?? [])].sort((a, b) => (a.index ?? 0) - (b.index ?? 0)).map((d) => d.embedding)

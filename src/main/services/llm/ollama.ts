@@ -3,6 +3,7 @@ import type { LlmRequest, LlmResult, LlmToolCall, LlmUsage } from '@shared/ipc'
 import { SAMPLER_KEYS, supportsParam, type LlmParamKey, type ThinkingEffort } from '@shared/llm-params'
 import type { LlmConnector, LlmModelInfo } from '@shared/types'
 import { baseUrl, ensureOk, HttpError, imageData, isParamError, ndjson } from './common'
+import { fetchRetry } from '../../net'
 
 /** Ollama option name for each sampler it takes (`llm-params.ts` PARAM_SUPPORT.ollama). */
 const OPTION: Partial<Record<LlmParamKey, string>> = {
@@ -90,7 +91,7 @@ export async function streamOllama(
     return body
   }
   const send = async (level: 0 | 1 | 2): Promise<Response> => {
-    const res = await fetch(`${baseUrl(c)}/api/chat`, { method: 'POST', body: JSON.stringify(build(level)), signal })
+    const res = await fetchRetry(`${baseUrl(c)}/api/chat`, { method: 'POST', body: JSON.stringify(build(level)), signal }, { name: c.name })
     await ensureOk(res, 'Ollama request')
     return res
   }
@@ -134,7 +135,7 @@ export async function streamOllama(
 }
 
 export async function listOllamaModels(c: LlmConnector): Promise<LlmModelInfo[]> {
-  const res = await fetch(`${baseUrl(c)}/api/tags`)
+  const res = await fetchRetry(`${baseUrl(c)}/api/tags`, { signal: AbortSignal.timeout(10_000) }, { name: c.name, busyRetries: 0, refusedRetries: 0 })
   await ensureOk(res, 'Ollama model list')
   const j = (await res.json()) as { models: { name: string; size?: number; details?: { parameter_size?: string; family?: string; quantization_level?: string } }[] }
   return Promise.all(

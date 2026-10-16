@@ -3,7 +3,7 @@
 // PCs), starting / stopping ComfyUI, the text engine and the voice engine, freeing GPU memory, installing what a
 // recipe needs, updates and Wallpaper Engine wallpapers. Anything that stops, unloads, downloads or restarts asks
 // for the user's yes first.
-import { Cpu, Download, Gauge, Power, RefreshCw, Server, Wallpaper } from 'lucide-react'
+import { Cpu, Download, Gauge, ScrollText, Power, RefreshCw, Server, Wallpaper } from 'lucide-react'
 import type { ThemeSettings, UpdateState } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { accentsForBackground } from '@/lib/theme'
@@ -111,6 +111,20 @@ export const tools: AppTool[] = [
     },
     ui: { running: 'Checking the system', done: 'Checked the system', icon: Gauge, detail: 'part' },
     run: async (args) => ok(await statusPart(str(args.part) || 'all'))
+  },
+  {
+    spec: {
+      name: 'app_log',
+      group: 'system',
+      description:
+        'The last lines of Stitch’s own log (logs/main.log on the PC): crashes, hangs (with what held the app up), errors talking to model servers (LM Studio, Ollama, llama.cpp, OpenAI…), failed renders and engine problems. `filter` keeps only lines containing it (e.g. "llm", "hang", "crash", "comfy"). Read it when something failed and the reason isn’t on screen.',
+      parameters: { type: 'object', properties: { lines: { type: 'number', description: 'How many (default 60, at most 400).' }, filter: { type: 'string' } } }
+    },
+    ui: { running: 'Reading the log', done: 'Read the log', icon: ScrollText, detail: 'filter' },
+    run: async (args) => {
+      const lines = await invoke('app:logTail', typeof args.lines === 'number' ? args.lines : 60, str(args.filter) || undefined)
+      return ok({ lines: lines.length ? lines : ['(nothing logged yet — or nothing matches)'] })
+    }
   },
   {
     spec: {

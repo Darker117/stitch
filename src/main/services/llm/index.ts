@@ -13,6 +13,7 @@ import { lmStudioContext, lmStudioLoad, lmStudioLoadState, lmStudioUnloadModel, 
 import { ThinkSplitter, type ThinkSink } from './think'
 import { continuationRequest, fitNotes, llamaContinue, ThinkCounter } from './budget'
 import { learnedCap } from './common'
+import { holdModel, type ModelHold } from './inuse'
 import { llamaModelInfo, llamaModels, llamaReady, llamaState } from '../llama'
 
 const active = new Map<string, AbortController>()
@@ -81,7 +82,24 @@ interface Pass {
   textCut: boolean
 }
 
+/**
+ * One request to a text model. The model counts as in use until it ends (`inuse.ts`), so nothing unloads or reloads it
+ * under the reply; failures other than Stop go to the log.
+ */
 export async function runLlm(req: LlmRequest, sink: ThinkSink, signal: AbortSignal): Promise<LlmResult> {
+  const c = connector(req.connectorId)
+  const hold = holdModel(c.id, c.kind, req.model)
+  try {
+    return await runLlmOnce(req, sink, signal, hold)
+  } catch (err) {
+    if (!signal.aborted) console.warn(`[llm] ${c.name} · ${req.model}: ${err instanceof Error ? err.message : String(err)}`)
+    throw err
+  } finally {
+    hold.release()
+  }
+}
+
+async function runLlmOnce(req: LlmRequest, sink: ThinkSink, signal: AbortSignal, hold: ModelHold): Promise<LlmResult> {
   let c = connector(req.connectorId)
   const listed = c.kind === 'llamacpp' ? undefined : c.models?.find((m) => m.id === req.model)
   // The reply's own cap, before thinking gets room on top: a continuation gets this one.
@@ -136,6 +154,8 @@ export async function runLlm(req: LlmRequest, sink: ThinkSink, signal: AbortSign
   if (c.kind === 'lmstudio') req = { ...req, model: await prepareLmStudio(c, key, req, signal) }
   if (signal.aborted) throw new Error('Stopped')
   const conn = c
+  // From here it streams from the loaded model: a reload for another request waits until it's done.
+  hold.streaming()
 
   // The reply has to fit what's really loaded (llama.cpp and LM Studio may hold more than asked) after the prompt — with
   // a margin, the estimate undercounts code and JSON. The thinking budget then leaves room for the answer.

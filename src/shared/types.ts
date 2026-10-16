@@ -117,7 +117,8 @@ export interface AppSettings {
   userName: string
   /** The player's persona: used as the default player in stories and shown in the sidebar. */
   /** `appearance`: how the user looks in words, for image models that can't take the avatar as a reference (and tag models). */
-  persona?: { personality?: string; avatarAssetId?: ID; appearance?: string }
+  /** `asCharacter: false` = the user removed their profile character (`PROFILE_CHARACTER_ID`); unset = it's there. */
+  persona?: { personality?: string; avatarAssetId?: ID; appearance?: string; asCharacter?: boolean }
   onboardingDone: boolean
   /** Civitai browsing preferences (the API key itself lives in encrypted secrets under id "civitai"). */
   civitai: { hideNsfw: boolean }
@@ -685,6 +686,11 @@ export interface Character {
   fromStory?: StoryCharacterOrigin
   /** Imported from Chub or a Tavern card file (`services/chub`): the card is kept for a faithful export / upload. */
   chub?: import('./chub').ChubLink
+  /**
+   * The user's own profile as a character (id `@shared/profile PROFILE_CHARACTER_ID`): name, personality, look and portrait follow
+   * Settings → Profile both ways (`services/profile-character.ts`); `sig` = what both sides last agreed on.
+   */
+  profile?: { sig: string }
 }
 
 /** A character a story introduced, and its background run (persisted so renders resume after a restart). */

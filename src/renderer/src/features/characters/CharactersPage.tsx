@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
 import { ArrowRight, BookOpen, CircleCheck, Globe, Images, ImagePlus, Lock, Mic2, Sparkles, UserRound, Users, Wand2, Workflow, Zap } from 'lucide-react'
 import type { Asset, Character } from '@shared/types'
+import { isProfileCharacter, profileFirst } from '@shared/profile'
 import { errorText, fileUrl } from '@/lib/api'
 import { characterRefs, pickEditRecipe } from '@/lib/characters'
 import { useCompact } from '@/lib/platform'
@@ -125,6 +126,11 @@ function CharacterCard({ c }: { c: Character }): React.JSX.Element {
         {ref ? <NsfwCharacterImg id={c.id} src={fileUrl(ref.path)} className="size-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.04]" pill /> : <UserRound className="absolute inset-0 m-auto size-10 text-fg-3" />}
         <div className="absolute inset-x-0 bottom-0 h-1/2 bg-gradient-to-t from-black/80 to-transparent" />
         <div className="absolute top-2.5 left-2.5 flex gap-1.5">
+          {isProfileCharacter(c) && (
+            <Badge tone="accent" className="backdrop-blur">
+              <UserRound className="size-2.5" /> You
+            </Badge>
+          )}
           {c.locked && (
             <Badge tone="accent" className="backdrop-blur">
               <Lock className="size-2.5" /> Locked
@@ -174,7 +180,7 @@ function useStoryGroups(characters: Character[]): { own: Character[]; groups: { 
       g.list.push(c)
       by.set(key, g)
     }
-    return { own, groups: [...by.values()] }
+    return { own: profileFirst(own), groups: [...by.values()] }
     // The story titles come from the adventures and scenarios.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [characters, adventures, scenarios])

@@ -11,6 +11,7 @@ import { useEffect } from 'react'
 import type { Adventure, AppSettings, Character, ID, StoryCard } from '@shared/types'
 import { db, loadCollection, useCollection, useDoc } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
+import { PROFILE_CHARACTER_ID } from '@shared/profile'
 
 export type PlayerMode = NonNullable<Adventure['player']['as']>
 type Player = Adventure['player']
@@ -26,8 +27,8 @@ export interface StartPlayer {
 /** Names an adventure gets before the profile is known. */
 export const PLACEHOLDER_NAMES = new Set(['', 'You', 'Storyteller', 'Player'])
 
-/** The persona standing in as a character (scene references). Never a document in `characters`. */
-export const PERSONA_ID = 'persona'
+/** The persona as a character: the profile's own character document (`@shared/profile`) — same id. */
+export const PERSONA_ID = PROFILE_CHARACTER_ID
 
 const settingsNow = (): AppSettings | null => useSettings.getState().settings
 
@@ -51,8 +52,13 @@ export function playerMode(p: Player, settings: AppSettings | null = settingsNow
   return PLACEHOLDER_NAMES.has(name) || name === profileName(settings) ? 'persona' : 'story'
 }
 
-/** The persona as a character: profile name and personality, the avatar as its reference picture. */
+/**
+ * The persona as a character: the profile's character document when there is one (its sheet panels and voice too),
+ * else a stand-in from the profile — name and personality, the avatar as its reference picture.
+ */
 export function personaCharacter(settings: AppSettings | null = settingsNow()): Character {
+  const doc = db.get('characters', PROFILE_CHARACTER_ID)
+  if (doc) return { ...doc, name: profileName(settings) || doc.name || 'You', referenceAssetId: doc.referenceAssetId ?? personaAvatarId(settings) }
   return {
     id: PERSONA_ID,
     name: profileName(settings) || 'You',
@@ -93,6 +99,8 @@ export function playerFields(choice: StartPlayer, settings: AppSettings | null =
   if (choice.as === 'persona') {
     return { as: 'persona', name: profileName(settings) || 'You', characterId: undefined, persona: settings?.persona?.personality?.trim() || undefined, appearance: settings?.persona?.appearance?.trim() || undefined }
   }
+  // Their own profile character is playing as themself.
+  if (choice.as === 'character' && choice.characterId === PROFILE_CHARACTER_ID) return playerFields({ as: 'persona' }, settings)
   if (choice.as === 'character') {
     const c = choice.characterId ? db.get('characters', choice.characterId) : undefined
     if (c) return { as: 'character', characterId: c.id, name: c.name.trim() || 'You', persona: c.description.trim() || undefined, appearance: c.appearance.trim() || undefined }

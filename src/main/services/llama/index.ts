@@ -42,6 +42,8 @@ import {
   promoteNext,
   removeLlamaBuild,
   runtimeInfo,
+  pruneLlamaBuilds,
+  setLlamaRunningDir,
   startLlamaAutoUpdate,
   updateLlama,
   useLlamaBuild,
@@ -49,6 +51,7 @@ import {
   type LlamaInstall
 } from './install'
 import { planLoad, type PlanModel } from './plan'
+import { modelUses } from '../llm/inuse'
 
 const run = promisify(execFile)
 export const LLAMA_CONNECTOR = 'llamacpp'
@@ -558,7 +561,8 @@ async function drain(): Promise<void> {
   const until = Date.now() + 10 * 60_000
   let said = false
   while (proc && Date.now() < until) {
-    const busy = Date.now() - lastGrant < 3000 || (await slotsBusy())
+    // Replies streaming from it (counted by runLlm), or slots the server says are working.
+    const busy = Date.now() - lastGrant < 3000 || modelUses({ kind: 'llamacpp' }, true) > 0 || (await slotsBusy())
     if (!busy) return
     if (!said) {
       log('[stitch] waiting for replies in flight before switching…')
@@ -628,6 +632,15 @@ function writeKeyFile(): string {
   return file
 }
 
+/** Key files no engine needs any more (llama-server reads its key once, at start). */
+function sweepKeyFiles(): void {
+  try {
+    for (const f of readdirSync(llamaRoot())) if (/^llama-key-[0-9a-f]+\.txt$/.test(f) && join(llamaRoot(), f) !== keyFile) rmSync(join(llamaRoot(), f), { force: true })
+  } catch {
+    /* nothing there yet */
+  }
+}
+
 function removeKeyFile(): void {
   if (keyFile) rmSync(keyFile, { force: true })
   keyFile = undefined
@@ -673,11 +686,19 @@ async function buildForLoad(gen = generation): Promise<{ inst: LlamaInstall; isN
   return { inst, isNext: false }
 }
 
+/** Before a load: make room on this PC's GPUs (main `index.ts`: idle LM Studio models Stitch loaded go when short). */
+let beforeLoad: ((model: { path: string; size: number }) => Promise<void>) | undefined
+export function setLlamaBeforeLoad(fn: typeof beforeLoad): void {
+  beforeLoad = fn
+}
+
 async function doLoad(want: Want): Promise<void> {
   const { entry } = want
   const gen = generation
   const alive = aliveCheck(gen)
   if (!existsSync(entry.path)) throw new LoadError(`${entry.path} is gone — pick another model.`, true)
+  await beforeLoad?.({ path: entry.path, size: entry.size }).catch((err) => console.warn('[llama] making room failed:', err instanceof Error ? err.message : err))
+  alive()
   log(`[stitch] ── loading ${entry.id} (${want.ctx} tokens of context) ──`)
   set({ state: 'starting', step: { label: 'Preparing llama.cpp' }, error: undefined, tokensPerSecond: undefined, promptPerSecond: undefined, modelId: entry.id, model: entry.path, ctx: want.ctx, plan: undefined, placement: undefined, unloadAt: undefined, pending: undefined })
   try {
@@ -872,6 +893,7 @@ async function loadWith(inst: LlamaInstall, want: Want, gen = generation): Promi
   proc = child
   const sig = llamaLoadSig(getSettings().llama)
   loaded = { entry, ctx, port, inst, sig }
+  setLlamaRunningDir(inst.dir)
   const placement = placementParser(order)
   const since = logs.length
   const onData = (b: Buffer): void => {
@@ -997,6 +1019,7 @@ function killProc(): void {
   const p = proc
   proc = null
   loaded = null
+  setLlamaRunningDir(undefined)
   if (!p || p.exitCode !== null) return
   if (process.platform === 'win32' && p.pid) execFile('taskkill', ['/pid', String(p.pid), '/T', '/F'], () => {})
   else p.kill()
@@ -1036,7 +1059,8 @@ function scheduleIdle(): void {
 async function idleTick(): Promise<void> {
   const mins = getSettings().llama.idleUnload ?? 0
   if (!mins || !llamaRunning() || op) return scheduleIdle()
-  if (await slotsBusy()) {
+  // A request on its way (still loading, or streaming) or a reply being written counts as activity.
+  if (modelUses({ kind: 'llamacpp' }) || (await slotsBusy())) {
     lastActivity = Date.now()
     return scheduleIdle()
   }
@@ -1218,6 +1242,11 @@ export function registerLlama(): void {
 
   setInterval(() => void idleTick(), 30_000).unref()
   startLlamaAutoUpdate()
+  // Leftovers of earlier runs: old builds (each ~0.7 GB) and key files a crash didn't get to remove.
+  setTimeout(() => {
+    pruneLlamaBuilds()
+    sweepKeyFiles()
+  }, 20_000)
   // Every local GGUF becomes a model in the pickers (after startup settles: it walks the model folders).
   setTimeout(() => syncConnector(), 10_000)
 

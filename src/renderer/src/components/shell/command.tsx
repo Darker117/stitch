@@ -8,7 +8,8 @@ import type { ThemeSettings } from '@shared/types'
 import { freeAllGpuMemory } from '@/lib/gpu-memory'
 import { cn } from '@/lib/utils'
 import { ease, springSoft } from '@/lib/motion'
-import { useCompact } from '@/lib/platform'
+import { isPhone, useCompact } from '@/lib/platform'
+import { invoke } from '@/lib/api'
 import { useCollection } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
@@ -96,6 +97,17 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
           onClose()
           toast.info('Freeing GPU memory…')
           void freeAllGpuMemory()
+        }
+      },
+      !isPhone && {
+        id: 'logs',
+        label: 'Open logs folder',
+        hint: 'Crashes, hangs and connection errors (main.log)',
+        icon: <FolderOpen />,
+        group: 'Actions',
+        run: () => {
+          onClose()
+          void invoke('app:openLogs')
         }
       },
       // The classic looks (Settings → Appearance → Mode).

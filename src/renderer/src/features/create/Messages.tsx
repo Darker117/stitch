@@ -523,6 +523,32 @@ function blocksOf(visible: ChatMessage[]): Block[] {
   return out
 }
 
+/** A reply that failed: what went wrong, Try again (the last reply), and the connectors when the model couldn't be reached. */
+function FailedReply({ text, chatId, messageId, last }: { text: string; chatId?: ID; messageId: ID; last: boolean }): React.JSX.Element {
+  const navigate = useNavigate()
+  const network = /isn’t answering|Couldn’t reach|Couldn’t find|closed the connection|didn’t answer|connector not found|is disabled|refused the connection/i.test(text)
+  return (
+    <div className="flex flex-col gap-2.5 rounded-2xl border border-[color-mix(in_oklab,var(--warning)_35%,transparent)] bg-[color-mix(in_oklab,var(--warning)_7%,transparent)] px-3.5 py-3">
+      <div className="flex items-start gap-2 text-[13px] leading-relaxed text-fg">
+        <AlertTriangle className="mt-[3px] size-3.5 shrink-0 text-warning" />
+        <span className="selectable min-w-0 break-words">{text}</span>
+      </div>
+      {chatId && last && (
+        <div className="flex flex-wrap gap-2 pl-5.5">
+          <Button size="xs" variant="secondary" onClick={() => void import('./runtime').then((m) => m.retryReply(chatId, messageId))}>
+            Try again
+          </Button>
+          {network && (
+            <Button size="xs" variant="ghost" onClick={() => navigate('/connectors')}>
+              Connectors
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function Messages({
   messages,
   running,
@@ -645,7 +671,7 @@ export function Messages({
                     <ToolCard key={t.id} call={t} pending={approvalFor === t.id} onApprove={onApprove} onOpen={setLightbox} chatId={chatId} />
                   )
                 )}
-                {answer && <Markdown text={answer} />}
+                {answer && (answer.startsWith('⚠ ') && !live ? <FailedReply text={answer.slice(2)} chatId={chatId} messageId={end.id} last={bi === blocks.length - 1} /> : <Markdown text={answer} />)}
                 {end.cutOff && !live && <CutOffNote cut={end.cutOff} chatId={chatId} voice={!!end.voice} actions={bi === blocks.length - 1} />}
                 {plans[end.id] && <PlanCard entries={plans[end.id]} live={live} />}
                 {live && !group && !cards.length && !answer && (

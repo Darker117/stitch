@@ -212,6 +212,19 @@ export async function startChat(
   return chat.id
 }
 
+/**
+ * A reply that failed ("⚠ …" — the model's server was down, the connection dropped, the provider was busy): it goes,
+ * and the turn runs again from where it stood (the user's message, the steps before it).
+ */
+export async function retryReply(chatId: ID, messageId: ID): Promise<void> {
+  if (isRunning(chatId)) return
+  await db.update('chats', chatId, (c) => {
+    const i = c.messages.findIndex((m) => m.id === messageId)
+    return i < 0 ? c : { ...c, messages: c.messages.slice(0, i), updatedAt: Date.now() }
+  })
+  start(chatId)
+}
+
 export async function send(chatId: ID, text: string, attachments: ID[]): Promise<void> {
   // A voice call is on this chat: what they typed (and the pictures) goes through the call — the voice hears it.
   const { voiceTyped } = await import('@/lib/voice-chat/conversation')

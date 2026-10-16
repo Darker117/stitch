@@ -3,6 +3,7 @@ import { autoApproves, type ActionRisk, type ApprovalMode } from '@shared/approv
 import type { FlowNeeds } from '@shared/flows'
 import type { AppToolResult } from '@shared/agents'
 import type { Asset, Character, GenJob, ID } from '@shared/types'
+import { PROFILE_CHARACTER_ID } from '@shared/profile'
 import { errorText } from '@/lib/api'
 import { passthroughRun, startFlow, type FlowRun } from '@/lib/flows'
 import { defaultLlm } from '@/lib/llm'
@@ -80,11 +81,15 @@ export function lookup<T extends { id: string }>(all: T[], ref: unknown, nameOf:
   )
 }
 
-/** Saved characters by (fuzzy) name or id. */
+/** Words for the user themself: their profile character (`@shared/profile`). */
+const ME = /^(me|myself|i|the user|user|my profile|profile|persona|my character|yourself)$/i
+
+/** Saved characters by (fuzzy) name or id — "me" / "myself" / "the user" = the user's own profile character. */
 export function findCharacters(names: unknown): Character[] {
   const all = db.all('characters')
+  const me = all.find((c) => c.id === PROFILE_CHARACTER_ID)
   return list(names)
-    .map((n) => lookup(all, n, (c) => c.name))
+    .map((n) => (me && ME.test(str(n).trim()) ? me : lookup(all, n, (c) => c.name)))
     .filter((c, i, arr): c is Character => !!c && arr.indexOf(c) === i)
 }
 

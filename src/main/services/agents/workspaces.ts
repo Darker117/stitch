@@ -128,7 +128,8 @@ async function open(id: ID, rel?: string, appName: 'explorer' | 'code' = 'explor
   if (appName === 'code') {
     const code = await vscode()
     if (!code) throw new Error('VS Code isn’t installed')
-    spawn(code, [abs], { detached: true, stdio: 'ignore', windowsHide: true, shell: true }).unref()
+    // Through the shell (code.cmd): both paths quoted — VS Code's and the folder's have spaces.
+    spawn(`"${code}"`, [`"${abs}"`], { detached: true, stdio: 'ignore', windowsHide: true, shell: true }).unref()
     return
   }
   if (abs !== resolve(w.path) && statSync(abs).isFile()) shell.showItemInFolder(abs)

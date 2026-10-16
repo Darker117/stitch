@@ -33,7 +33,7 @@ import { localHardware } from './hardware'
 import { comfyLogs, comfyServices, initNodeComfy, runningComfyPort, startComfyFor, stopAllNodeComfy, stopComfyFor } from './node-comfy'
 import { initNodeModels, MODEL_OPS, receiveModel } from './node-models'
 import { initNodeVoice, receiveVoiceFile, shutdownNodeVoice, stopNodeVoice, VOICE_OPS, voiceServices, voiceTunnelPort } from './node-voice'
-import { splice } from './tunnel'
+import { pipeBoth, splice } from './tunnel'
 
 export interface NodeCtx {
   ip: string
@@ -474,6 +474,18 @@ export async function nodeHttp(req: IncomingMessage, res: ServerResponse, ctx: N
   return true
 }
 
+/**
+ * The local port a tunnel request names (`to` = comfy | rpc | voice, `gpu`): null = not a GPU this PC shares,
+ * undefined = that service isn't up. Only a ComfyUI this PC runs and that is up: a crashed one's port may belong to
+ * another program by now.
+ */
+function servicePort(url: URL, mainName: string): number | null | undefined {
+  const to = url.searchParams.get('to')
+  const gpu = Number(url.searchParams.get('gpu'))
+  if (!Number.isInteger(gpu) || !shares(gpu)) return null
+  return to === 'comfy' ? runningComfyPort(gpu) : to === 'rpc' ? (rpcs.get(gpu)?.state === 'running' ? rpcs.get(gpu)!.port : undefined) : to === 'voice' ? voiceTunnelPort(gpu, mainName) : undefined
+}
+
 /** Handle /api/node/* WebSocket upgrades. Returns false when the path isn't ours. */
 export function nodeUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, ctx: NodeCtx): boolean {
   const url = new URL(req.url ?? '/', 'http://x')
@@ -489,17 +501,31 @@ export function nodeUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, 
     ctx.limiter.fail(ctx.ip)
     return refuse(401, 'Unauthorized')
   }
+  // A raw byte pipe to a service (mains from 0.21.4): the upgrade hands over the socket and the bytes flow as they are —
+  // no WebSocket frames to mask and unmask in JavaScript, which put every byte of a model llama.cpp streams to this
+  // PC's GPU (gigabytes) through both PCs' main threads.
+  if (url.pathname === '/api/node/pipe') {
+    const port = servicePort(url, main.name)
+    if (port === null) return refuse(403, 'Forbidden')
+    if (!port) return refuse(503, 'Service Unavailable')
+    const tcp = connect(port, '127.0.0.1')
+    const failed = (): void => void refuse(503, 'Service Unavailable')
+    tcp.once('error', failed)
+    tcp.once('connect', () => {
+      tcp.off('error', failed)
+      socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: stitch-pipe\r\nConnection: Upgrade\r\n\r\n')
+      pipeBoth(socket, tcp, head)
+    })
+    return true
+  }
   wss ??= new WebSocketServer({ noServer: true, perMessageDeflate: false, maxPayload: 256 * 1024 * 1024 })
   if (url.pathname === '/api/node/ws') {
     wss.handleUpgrade(req, socket, head, (ws) => onControl(ws, main, ctx.ip))
     return true
   }
   if (url.pathname === '/api/node/tcp') {
-    const to = url.searchParams.get('to')
-    const gpu = Number(url.searchParams.get('gpu'))
-    if (!Number.isInteger(gpu) || !shares(gpu)) return refuse(403, 'Forbidden')
-    // Only a ComfyUI this PC runs and that is up: a crashed one's port may belong to another program by now.
-    const port = to === 'comfy' ? runningComfyPort(gpu) : to === 'rpc' ? (rpcs.get(gpu)?.state === 'running' ? rpcs.get(gpu)!.port : undefined) : to === 'voice' ? voiceTunnelPort(gpu, main.name) : undefined
+    const port = servicePort(url, main.name)
+    if (port === null) return refuse(403, 'Forbidden')
     if (!port) return refuse(503, 'Service Unavailable')
     wss.handleUpgrade(req, socket, head, (ws) => {
       const tcp = connect(port, '127.0.0.1')

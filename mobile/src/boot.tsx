@@ -8,6 +8,7 @@ import { Capacitor } from '@capacitor/core'
 import { Network } from '@capacitor/network'
 import { App, immersiveRoutes, shellRoutes } from '@/App'
 import { LogoMark } from '@/components/shell/logo'
+import { installErrorReporting, RootBoundary, RouteError } from '@/components/error-boundary'
 import { installIdle } from '@/lib/idle'
 import { installSlowLoops } from '@/lib/slow-loops'
 import { Toaster } from '@/components/shell/toaster'
@@ -107,8 +108,8 @@ function Root({ initial }: { initial: Pairing | null }): React.JSX.Element {
   const router = useMemo(
     () =>
       createHashRouter([
-        { element: <MobileShell onPair={repair} />, children: [...guardRoutes(shellRoutes), { path: '/phone', element: <Suspense fallback={null}><DevicePage /></Suspense> }] },
-        { element: <MobileImmersive onPair={repair} />, children: immersiveRoutes }
+        { element: <MobileShell onPair={repair} />, errorElement: <RouteError />, children: [...guardRoutes(shellRoutes), { path: '/phone', element: <Suspense fallback={null}><DevicePage /></Suspense> }] },
+        { element: <MobileImmersive onPair={repair} />, errorElement: <RouteError />, children: immersiveRoutes }
       ]),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
@@ -229,9 +230,12 @@ export async function boot(): Promise<void> {
   const pairing = await loadPairing()
   if (pairing) link.start(pairing)
 
+  installErrorReporting()
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      <Root initial={pairing} />
+      <RootBoundary>
+        <Root initial={pairing} />
+      </RootBoundary>
     </StrictMode>
   )
   launchGo()
