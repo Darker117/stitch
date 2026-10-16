@@ -11,6 +11,7 @@ import { sizeLabel } from '@shared/context'
 import { appMap } from '@shared/manual'
 import type { LlmMessage, LlmTool } from '@shared/ipc'
 import { recoverToolCalls } from '@shared/tool-text'
+import { TAG_GUIDE } from '@shared/audio-tags'
 import { isUltra, ultraKindOf, workflowGuide } from '@shared/workflows'
 import type { Asset, Chat, ChatMessage, ChatToolCall, ID, LlmConnector, LlmModelInfo } from '@shared/types'
 import { invoke, streamLlm, type StreamHandle } from '@/lib/api'
@@ -137,6 +138,9 @@ export const VOICE_RULES = [
   'When you use a tool, first say in a few words what you’re doing ("Sure, making that now."). Renders keep going after you answer and show up in the chat — don’t wait for them unless the next step needs the result.'
 ].join('\n')
 
+/** Voice chat on a voice that performs ElevenLabs audio tags: the model directs its own delivery. */
+const VOICE_TAG_RULES = `Your voice is an expressive one that performs audio tags — use them to sound alive, like a person on the phone (they're the one exception to "no stage directions"):\n${TAG_GUIDE}`
+
 /**
  * Agent mode in a duplex voice call: a voice talks with the user live (`lib/voice-chat`) and hands their requests to
  * this run, which works in the background. Its replies aren't read out word for word — the voice tells the user what
@@ -176,7 +180,7 @@ async function currentPage(): Promise<string> {
  * The chat's system prompt. Nothing in it changes from turn to turn on its own (Ultra's guide carries no live numbers —
  * how many agents run at once is in each run's result), so the model's prompt cache holds.
  */
-export function systemPrompt(chat: Chat, opts: { llm: LlmChoice; voice?: boolean; duplex?: boolean; page?: string }): string {
+export function systemPrompt(chat: Chat, opts: { llm: LlmChoice; voice?: boolean; duplex?: boolean; page?: string; voiceTags?: boolean }): string {
   const settings = useSettings.getState().settings
   const agent = chatAgent(chat)
   const groups = toolGroups(chat)
@@ -203,7 +207,7 @@ export function systemPrompt(chat: Chat, opts: { llm: LlmChoice; voice?: boolean
     guide,
     webEnabled('chat') ? WEB_GUIDE : '',
     skills,
-    opts.duplex ? `\n${DUPLEX_AGENT_RULES}` : opts.voice ? `\n${VOICE_RULES}` : '',
+    opts.duplex ? `\n${DUPLEX_AGENT_RULES}` : opts.voice ? `\n${VOICE_RULES}${opts.voiceTags ? `\n${VOICE_TAG_RULES}` : ''}` : '',
     settings?.userName ? `The user's name is ${settings.userName}.` : '',
     project?.style ? `\nProject style to respect: ${project.style}` : '',
     agent?.instructions?.trim() ? `\nYour instructions:\n${agent.instructions.trim()}` : '',
@@ -316,6 +320,10 @@ export interface RunOptions {
   doc?: { get: () => Chat | undefined; save: (fn: (c: Chat) => Chat) => void }
   /** Each step's reply text as it streams (voice chat speaks it). */
   onText?: (full: string, step: { messageId: ID; index: number }) => void
+  /** Each step's thinking as it streams (voice chat shows that it's thinking, and says so when it takes a while). */
+  onReasoning?: (thought: string, step: { messageId: ID; index: number }) => void
+  /** Voice chat whose voice performs ElevenLabs audio tags ("[laughs]"): the model is told how to use them. */
+  voiceTags?: boolean
   /** A step's reply is complete (before its tools run). */
   onStepDone?: (text: string, step: { messageId: ID; index: number; tools: number }) => void
   /** Model override (voice chat's choice); else the chat's. */
@@ -507,7 +515,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
       // at the end, so the system prompt (and the model's cache of the conversation) stays as it was.
       const now = chatAgent(chat)?.context === 'screen' ? await whereNow(chat.id) : undefined
       const request = {
-        system: systemPrompt(chat, { llm, voice: opts.voice, duplex: opts.duplex, page: await currentPage() }),
+        system: systemPrompt(chat, { llm, voice: opts.voice, duplex: opts.duplex, page: await currentPage(), voiceTags: opts.voiceTags }),
         messages: [...toLlmMessages(history, llm.model), ...(now ? [{ role: 'user' as const, content: now }] : []), ...(nudge ? [{ role: 'user' as const, content: nudge }] : [])],
         tools: chatTools(chat, llm, !!opts.voice)
       }
@@ -533,6 +541,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
         },
         (thought) => {
           liveThought = thought
+          opts.onReasoning?.(thought, { messageId: msgId, index: step })
           push()
         }
       )

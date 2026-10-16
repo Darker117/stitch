@@ -6,6 +6,11 @@ Started by server.py (POST /realtime/start): a WebSocket server on 127.0.0.1 (a 
 URL query). It shares server.py's Engine, so replies are spoken by the models the voice engine already manages
 (Kokoro, Pocket TTS streamed chunk by chunk, Qwen3-TTS clause by clause). One connection = one conversation.
 
+Voices: the engine's own (Kokoro, Pocket TTS, Qwen3-TTS) or ElevenLabs (`{"engine":"elevenlabs", "key": <secret id>,
+"voice", "model", "base"}` — streamed as 24 kHz PCM per clause; the API key itself is handed to this process by Stitch
+(`/realtime/start` secrets, `/realtime/secret`) and never travels with the tts request). Audio tags ("[laughs]") reach
+only voices that perform them (Eleven v3 / v4); every other voice gets the clause without them.
+
 Listening runs on the CPU (the GPUs stay with the text model and the voice): Silero VAD (32 ms frames), Smart Turn
 v3 (does the pause end the turn?) and Parakeet TDT 0.6B v3 (25 languages, punctuation). A pause mid-thought locks
 in the phrase so far, so when the turn really ends only its last phrase is left to transcribe — and that starts
@@ -24,6 +29,13 @@ the model's own `<listen>` does (the renderer cancels the reply then).
     binary                                   PCM16 LE mono 16 kHz microphone audio (echo-cancelled by the client)
     {"type":"start", "tts":{…}, "turn":{…}, "mode"?: "duplex", "tick"?: 0.6}  voice (a /tts request without text),
                                              optional tuning, and the duplex micro-turn loop
+    {"type":"turn", "turn":{…}}              new tuning mid-call — turn: {pauseMs, maxPauseMs, hardPauseMs, threshold,
+                                             mergeMs} (how long a pause is before Smart Turn is asked, how long an
+                                             unfinished thought may pause, the pause that always ends a turn, Smart
+                                             Turn's bar for "done", how soon speaking again carries the turn on)
+    {"type":"voice", "tts":{…}, "lazy"?: bool}  speak with another voice from the next clause; the old voice's model is
+                                             unloaded when it's another model, and `lazy` loads the new one only when
+                                             the user starts talking (or a clause needs it)
     {"type":"playback", "playing": bool}     the reply is (not) being heard — interruption rules apply while it is
     {"type":"say", "id", "seq", "text"}      one clause of the reply, in order
     {"type":"cancel", "id"}                  drop the rest of that reply
@@ -71,7 +83,7 @@ FILES: Dict[str, Tuple[str, List[str]]] = {
     "silero": ("onnx-community/silero-vad", ["onnx/model.onnx"]),
 }
 
-# Speech that starts this soon after a turn ended carries that turn on (it ended too early).
+# Speech that starts this soon after a turn ended carries that turn on (it ended too early) — the default; `turn.mergeMs` tunes it.
 MERGE_S = 1.2
 # A turn that cut into the reply waits this many times longer before asking whether it's over.
 PATIENCE = 3.5
@@ -150,6 +162,42 @@ def speakable(text: str) -> str:
     t = re.sub(r"\s+", " ", t).strip()
     # Dividers ("---"), ellipses and other punctuation-only pieces have nothing to say.
     return t if any(ch.isalnum() for ch in t) else ""
+
+
+TAG = re.compile(r"\[[^\]\n]{1,60}\]")
+
+
+def takes_tags(tts: Dict[str, Any]) -> bool:
+    """ElevenLabs' Eleven v3 / v4 perform audio tags ("[whispers]"); every other voice would read them out."""
+    return str(tts.get("engine") or "").lower() == "elevenlabs" and bool(re.match(r"^eleven_v(3|4)(_|$)", str(tts.get("model") or "")))
+
+
+def strip_tags(text: str) -> str:
+    t = TAG.sub(lambda m: " " if re.fullmatch(r"\[[\w\s,'’-]+\]", m.group(0)) else m.group(0), text)
+    return re.sub(r"\s+([,.!?;:])", r"\1", re.sub(r"\s{2,}", " ", t)).strip()
+
+
+def voice_model(tts: Optional[Dict[str, Any]], rt: "Realtime") -> Optional[str]:
+    """The engine model a voice request speaks with (what has to be loaded for it), mirroring server.py's choices —
+    None for voices that load nothing here (ElevenLabs)."""
+    if not tts:
+        return None
+    engine = str(tts.get("engine") or "kokoro").lower()
+    if engine == "kokoro":
+        return "kokoro"
+    if engine == "pocket":
+        try:
+            return f"pocket-{rt.srv.pocket_language(tts.get('language'))}"
+        except Exception:
+            return "pocket"
+    if engine == "qwen3":
+        size = "0.6b" if str(tts.get("size") or getattr(rt.engine.args, "clone_size", "1.7B")).lower().startswith("0.6") else "1.7b"
+        if tts.get("ref_audio") or tts.get("ref_audio_b64"):
+            return f"base-{size}"
+        if str(tts.get("design") or "").strip():
+            return "design-1.7b"
+        return f"custom-{size}"
+    return None
 
 
 # ─── Listening models (shared by every conversation) ────────────────────────
@@ -311,6 +359,10 @@ class Conversation:
         self.cand_ms = 200.0  # a pause this long asks Smart Turn whether the turn is over
         self.max_ms = 1300.0  # … and this long ends it anyway (after "not done yet")
         self.hard_ms = 2600.0  # silence after which a turn always ends
+        self.threshold = 0.5  # Smart Turn's probability at or above which the pause ends the turn
+        self.merge_s = MERGE_S
+        # The voice was switched with `lazy`: it loads when the user starts talking (or a clause needs it).
+        self.voice_cold = False
         # VAD
         self.pending = np.zeros(0, dtype=np.float32)
         self.vstate = np.zeros((2, 1, 128), dtype=np.float32)
@@ -329,6 +381,7 @@ class Conversation:
         self.silence = 0
         self.started = 0.0
         self.commit_at = 0  # samples of this turn already transcribed
+        self.voiced_to = 0  # samples of this turn up to its last voiced frame
         self.committed = ""
         self.gen = 0  # bumps whenever the turn changes under an evaluation in flight
         self.evaluating = False
@@ -405,10 +458,7 @@ class Conversation:
             if isinstance(m.get("tts"), dict):
                 self.tts = dict(m["tts"])
             self.warm()
-            turn = m.get("turn") or {}
-            self.cand_ms = float(turn.get("pauseMs", self.cand_ms))
-            self.max_ms = float(turn.get("maxPauseMs", self.max_ms))
-            self.hard_ms = float(turn.get("hardPauseMs", self.hard_ms))
+            self.tune(m.get("turn") or {})
             if m.get("mode") == "duplex":
                 self.duplex = True
                 self.tick_s = min(2.0, max(0.2, float(m.get("tick") or TICK_S)))
@@ -434,12 +484,43 @@ class Conversation:
             await self.queue.put((rid, seq, text))
         elif t == "cancel":
             self.canceled.add(str(m.get("id") or ""))
+        elif t == "turn" and isinstance(m.get("turn"), dict):
+            self.tune(m["turn"])
         elif t == "voice" and isinstance(m.get("tts"), dict):
-            self.tts = dict(m["tts"])
+            self.switch_voice(dict(m["tts"]), bool(m.get("lazy")))
+
+    def tune(self, turn: Dict[str, Any]) -> None:
+        """How patient turn-taking is (the renderer's "Wait for me" setting)."""
+        try:
+            self.cand_ms = max(120.0, float(turn.get("pauseMs", self.cand_ms)))
+            self.max_ms = max(self.cand_ms, float(turn.get("maxPauseMs", self.max_ms)))
+            self.hard_ms = max(self.max_ms, float(turn.get("hardPauseMs", self.hard_ms)))
+            self.threshold = min(0.95, max(0.2, float(turn.get("threshold", self.threshold))))
+            self.merge_s = min(4.0, max(0.0, float(turn.get("mergeMs", self.merge_s * 1000)) / 1000))
+        except (TypeError, ValueError):
+            pass
+        dbg(f"turn tuning: pause {self.cand_ms:.0f} / {self.max_ms:.0f} / {self.hard_ms:.0f} ms, done >= {self.threshold:.2f}, merge {self.merge_s:.1f} s")
+
+    def switch_voice(self, tts: Dict[str, Any], lazy: bool) -> None:
+        """Another voice from the next clause on. The old one's model goes when the new voice runs on another model (a
+        Qwen3-TTS model held in VRAM the call no longer speaks with); the new one loads now, or — `lazy` — once the user
+        starts talking, so it's ready for the reply without loading voices that are only being tried out."""
+        old = self.tts
+        self.tts = tts
+        before, after = voice_model(old, self.rt), voice_model(tts, self.rt)
+        if before and before != after:
+            self.rt.tts_pool.submit(self.rt.unload_voice, before)
+        if lazy and after:
+            self.voice_cold = True
+        else:
+            self.voice_cold = False
             self.warm()
 
     def warm(self) -> None:
         """Load the voice now (model, text frontend, voice pack) so the first reply doesn't wait for it."""
+        self.voice_cold = False
+        if str(self.tts.get("engine") or "").lower() == "elevenlabs":
+            return  # nothing to load here (and every request costs the user credits)
 
         def run() -> None:
             try:
@@ -481,6 +562,7 @@ class Conversation:
         self.frames.append(frame)
         if prob >= 0.5:
             self.voiced += 1
+            self.voiced_to = self.samples()
             if self.silence:
                 self.silence = 0
                 self.incomplete = False
@@ -511,13 +593,16 @@ class Conversation:
         self.silence = 0
         self.started = time.time()
         self.commit_at = 0
+        self.voiced_to = 0
         self.committed = ""
         self.incomplete = False
         self.barge = None
         self.barge_at = 0.0
         self.last_partial = time.time()
         self.gen += 1
-        self.continues = bool(self.last_turn_text) and time.time() - self.last_turn_at < MERGE_S
+        self.continues = bool(self.last_turn_text) and time.time() - self.last_turn_at < self.merge_s
+        if self.voice_cold:
+            self.warm()
         # Talking over the reply (or right after it stopped): people cut in with bursts — "Wait, stop… make it funnier."
         self.cut_in = self.playing or time.time() - self.play_ended < 1.0
         self.send_soon({"type": "vad", "speaking": True, "continues": self.continues})
@@ -608,7 +693,9 @@ class Conversation:
             end, early = spec[2], spec[3]
         else:
             early = None
-        piece = x[self.commit_at : end]
+        # Nothing was said since the last phrase was locked in (a long pause after "not done yet"): no words to read —
+        # Parakeet would make some up out of the silence ("Thank you.").
+        piece = x[self.commit_at : end] if self.voiced_to > self.commit_at else x[:0]
 
         def work() -> Tuple[float, str, int, int]:
             t0 = time.time()
@@ -628,10 +715,11 @@ class Conversation:
         if gen != self.gen or not self.speaking:
             return
         prob, text, t_turn, t_stt = result
+        dbg(f"pause judged: {'done' if prob >= self.threshold else 'not done'} ({prob:.2f}, {'forced' if force else f'{self.silence * FRAME_MS:.0f} ms'}) | {text}")
         self.committed = f"{self.committed} {text}".strip()
         self.commit_at = end
         resumed = not force and self.silence * FRAME_MS < self.cand_ms * 0.5
-        if prob < 0.5 or resumed:
+        if prob < self.threshold or resumed:
             # Not done yet ("I was thinking about going to the beach, but…"): keep listening.
             self.incomplete = True
             if self.committed:
@@ -643,6 +731,7 @@ class Conversation:
                     self.interrupt(self.committed)
             return
         full = self.committed
+        pause_ms = self.silence * FRAME_MS  # how long they had been quiet when the turn ended
         barged, playing, voiced_ms = self.barge, self.playing, self.voiced * FRAME_MS
         self.speaking = False
         self.frames = []
@@ -658,7 +747,7 @@ class Conversation:
         self.last_turn_text = text
         self.last_turn_at = time.time()
         self.send_soon({"type": "vad", "speaking": False})
-        self.send_soon({"type": "turn", "text": text, "continues": self.continues, "timing": {"turn": t_turn, "stt": t_stt, "spoke": round((time.time() - self.started) * 1000), "prob": round(prob, 3)}})
+        self.send_soon({"type": "turn", "text": text, "continues": self.continues, "timing": {"turn": t_turn, "stt": t_stt, "spoke": round((time.time() - self.started) * 1000), "prob": round(prob, 3), "pause": round(pause_ms)}})
 
     # ── duplex: micro-turns ──
     # The microphone is cut into ticks; each tick carries the words committed since the one before. An utterance opens
@@ -682,6 +771,8 @@ class Conversation:
                 self.d_said = []
                 self.d_silence = 0
                 self.send_soon({"type": "vad", "speaking": True})
+                if self.voice_cold:
+                    self.warm()
             return
         self.d_frames.append(frame)
         if prob >= 0.5:
@@ -865,14 +956,63 @@ class Conversation:
         """Yield (float32 audio, sample rate) pieces of one clause."""
         eng = self.rt.engine
         req = dict(self.tts)
+        engine = str(req.get("engine") or "kokoro").lower()
+        if not takes_tags(req):
+            text = strip_tags(text)
+            if not any(ch.isalnum() for ch in text):
+                return
         req["text"] = text
         req["realtime"] = True
-        engine = str(req.get("engine") or "kokoro").lower()
+        if engine == "elevenlabs":
+            yield from self.stream_eleven(req, stop)
+            return
         if engine == "pocket":
             yield from self.stream_pocket(req, stop)
             return
         audio, sr, _ = eng.synthesize(req)
         yield audio, sr
+
+    def stream_eleven(self, req: Dict[str, Any], stop: Callable[[], bool]):
+        """ElevenLabs streams each clause as raw 24 kHz PCM while it's generated (Eleven v4 Turbo / Flash answer in ~0.1 s)."""
+        import urllib.error
+        import urllib.parse
+        import urllib.request
+
+        np = self.np
+        key = self.rt.secrets.get(str(req.get("key") or ""))
+        if not key:
+            raise RuntimeError("ElevenLabs isn't signed in for voice chat — check its key in Connectors.")
+        voice = str(req.get("voice") or "").strip()
+        if not voice:
+            raise RuntimeError("No ElevenLabs voice picked.")
+        base = str(req.get("base") or "https://api.elevenlabs.io").rstrip("/")
+        body: Dict[str, Any] = {"text": req["text"], "model_id": str(req.get("model") or "eleven_flash_v2_5")}
+        if isinstance(req.get("voice_settings"), dict):
+            body["voice_settings"] = req["voice_settings"]
+        url = f"{base}/v1/text-to-speech/{urllib.parse.quote(voice, safe='')}/stream?output_format=pcm_24000"
+        http = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST", headers={"xi-api-key": key, "content-type": "application/json", "accept": "audio/pcm"})
+        try:
+            resp = urllib.request.urlopen(http, timeout=30)
+        except urllib.error.HTTPError as err:
+            detail = ""
+            try:
+                j = json.loads(err.read().decode("utf-8", "replace"))
+                d = j.get("detail")
+                detail = str(d.get("message") or d) if isinstance(d, dict) else str(d or j)
+            except Exception:
+                pass
+            raise RuntimeError(f"ElevenLabs answered {err.code}{': ' + detail if detail else ''}")
+        with resp:
+            rest = b""
+            while not stop():
+                chunk = resp.read(4800)  # 0.1 s
+                if not chunk:
+                    break
+                buf = rest + chunk
+                n = len(buf) // 2 * 2
+                rest = buf[n:]
+                if n:
+                    yield np.frombuffer(buf[:n], dtype="<i2").astype(np.float32) / 32768.0, 24000
 
     def stream_pocket(self, req: Dict[str, Any], stop: Callable[[], bool]):
         """Pocket TTS on the CPU streams its audio as it's generated — the first sound comes long before the clause ends."""
@@ -917,6 +1057,31 @@ class Realtime:
         self.ready = threading.Event()
         self.error: Optional[str] = None
         self.conversations = 0
+        # API keys of cloud voices (ElevenLabs), by Stitch's connector id — given by Stitch, kept in memory only.
+        self.secrets: Dict[str, str] = {}
+
+    def set_secrets(self, secrets: Any) -> None:
+        if isinstance(secrets, dict):
+            for k, v in secrets.items():
+                if isinstance(k, str) and isinstance(v, str) and v:
+                    self.secrets[k] = v
+
+    def unload_voice(self, key: str) -> None:
+        """Free one voice model (the call switched away from it)."""
+        eng = self.engine
+        try:
+            if key == "kokoro":
+                with eng.gpu_lock:
+                    eng._unload_kokoro()
+            elif key.startswith("pocket"):
+                with eng.cpu_lock:
+                    eng._unload_pocket(key.split("-", 1)[1] if "-" in key else None)
+            else:
+                with eng.gpu_lock:
+                    if key in eng.resident:
+                        eng._unload(key)
+        except Exception as err:
+            log(f"Unloading {key} failed: {err}")
 
     def prepare(self, tts: Optional[Dict[str, Any]]) -> None:
         """Start loading what a conversation needs — the listening models and the reply's voice, side by side — while
@@ -929,6 +1094,8 @@ class Realtime:
                 pass
 
         def voice() -> None:
+            if str((tts or {}).get("engine") or "").lower() == "elevenlabs":
+                return
             try:
                 req = dict(tts or {})
                 req.update(text="Hi.", realtime=True)

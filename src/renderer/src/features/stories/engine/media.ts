@@ -54,7 +54,7 @@ import { ingClause, poseShift, quietPose } from './poses'
 import { settingLead, settingNegative, settingTags } from './setting'
 import { isPlayerAction, playerLine } from './text'
 import { textOf, withStoryRun } from './story-characters'
-import { planNarration, speakNarration } from './narration'
+import { performNarration, planNarration, speakNarration } from './narration'
 
 /** Stitch characters whose cards are mentioned in `text` (an unlinked card naming one of the user's characters too). */
 export function charactersIn(adv: Adventure, text: string): Character[] {
@@ -1062,10 +1062,12 @@ export async function narrateAction(adv: Adventure, target: StoryAction): Promis
   const connectorId = voice.connectorId ?? settings?.defaultVoice?.connectorId
   const assets = await withStoryRun({ kind: 'adventures', id: adv.id }, true, async (flow) => {
     // Who reads what: from the text, and for lines it leaves open the story model (a text step of the plan).
-    const plan = await planNarration(adv, target, text, { ask: (fn) => flow.step('text', fn), llm: textOf(flow, adv), recent: before(adv, target) }).catch((err) => {
+    const cast = await planNarration(adv, target, text, { ask: (fn) => flow.step('text', fn), llm: textOf(flow, adv), recent: before(adv, target) }).catch((err) => {
       console.warn('[stories] could not cast the narration, narrating plainly', err)
       return null
     })
+    // Voices that perform audio tags (ElevenLabs v3 / v4) get the passage performed by the story model first.
+    const { plan, text: spoken } = await performNarration(adv, text, cast, { ask: (fn) => flow.step('text', fn), llm: textOf(flow, adv) })
     // A voice step of the story's plan: the engine where it planned it, its turn on a shared GPU.
     return flow.step('voice', async () => {
       // A character's voice that can't speak (engine off or failing) gives only their lines to the narrator, with a note.
@@ -1081,7 +1083,7 @@ export async function narrateAction(adv: Adventure, target: StoryAction): Promis
         voiced?.assets ?? [
           await invoke('voice:speak', {
             connectorId,
-            text,
+            text: spoken,
             voice,
             name: `${adv.title} · narration`,
             origin: { type: 'adventure', id: adv.id, sub: target.id },
@@ -1243,6 +1245,14 @@ async function dumpShot(advOrId: Adventure | ID, actionOrId: StoryAction | ID, o
 }
 
 // Dev: plan a still for a turn that already has its shot (no director call) — `__storyMedia.planStill(adv, action, { aspect, reuse: true })`;
-// `__storyMedia.dumpShot(advId, actionId)` = the shot and every prompt built from it.
+// `__storyMedia.dumpShot(advId, actionId)` = the shot and every prompt built from it; `castNarration(advId, actionId)` = who
+// reads what and how it's performed for voices that take audio tags (no voice spoken).
 // (Also in `--mode development` test builds, like `__chat`.)
-if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__storyMedia = { planStill, seeAction, animateAction, dumpShot }
+async function castNarration(advId: ID, actionId: ID): Promise<unknown> {
+  const adv = (db.get('adventures', advId) ?? (await invoke('db:get', 'adventures', advId))) as Adventure
+  const target = adv.actions.find((a) => a.id === actionId)!
+  const text = isPlayerAction(target) ? playerLine(target.type, target.text) : target.text
+  const cast = await planNarration(adv, target, text, { recent: before(adv, target) })
+  return performNarration(adv, text, cast)
+}
+if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__storyMedia = { planStill, seeAction, animateAction, dumpShot, castNarration }

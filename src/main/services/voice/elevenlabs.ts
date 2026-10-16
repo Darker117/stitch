@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { basename, extname } from 'node:path'
 import type { VoiceInfo, VoiceLibraryQuery } from '@shared/ipc'
 import type { VoiceConnector } from '@shared/types'
+import { deliveryTags, elevenChunkChars, hasTags, tagModel } from '@shared/audio-tags'
 import { concatBytes, fetchOk, requireKey, splitForApi, type SynthArgs, type SynthOut, type VoiceProvider } from './common'
 
 const P = 'ElevenLabs'
@@ -126,11 +127,14 @@ export async function elevenAddShared(c: VoiceConnector, key: string | undefined
   return j.voice_id
 }
 
+/** Speech models in the order pickers show them (first = the default, as before Eleven v4 came out). */
 export const ELEVEN_MODELS: { value: string; label: string; hint?: string }[] = [
   { value: 'eleven_multilingual_v2', label: 'Multilingual v2', hint: 'Stable, lifelike' },
-  { value: 'eleven_v3', label: 'Eleven v3', hint: 'Most expressive · audio tags' },
-  { value: 'eleven_flash_v2_5', label: 'Flash v2.5', hint: 'Fast & cheap' },
-  { value: 'eleven_turbo_v2_5', label: 'Turbo v2.5', hint: 'Low latency, good quality' }
+  { value: 'eleven_v4', label: 'Eleven v4', hint: 'Most expressive · audio tags' },
+  { value: 'eleven_v4_turbo', label: 'Eleven v4 Turbo', hint: 'Real time · audio tags' },
+  { value: 'eleven_v3', label: 'Eleven v3', hint: 'Expressive · audio tags' },
+  { value: 'eleven_flash_v2_5', label: 'Flash v2.5', hint: 'Fastest & cheapest' },
+  { value: 'eleven_turbo_v2_5', label: 'Turbo v2.5', hint: 'Older — Flash is faster' }
 ]
 
 const modelCache = new Map<string, { at: number; models: { value: string; label: string; hint?: string }[] }>()
@@ -144,13 +148,17 @@ export async function elevenModels(c: VoiceConnector, key: string | undefined): 
     const res = await fetchOk(`${base(c)}/v1/models`, { headers: { 'xi-api-key': key } }, P, 20_000)
     const list = (await res.json()) as { model_id: string; name?: string; description?: string; can_do_text_to_speech?: boolean; requires_alpha_access?: boolean; languages?: unknown[] }[]
     const known = new Map(ELEVEN_MODELS.map((m) => [m.value, m]))
+    // Every speech model the account lists — new ones (and alpha ones it has access to) too, named as the API names them.
     const models = list
-      .filter((m) => m.can_do_text_to_speech !== false && !m.requires_alpha_access && m.model_id)
-      .map((m) => ({
-        value: m.model_id,
-        label: known.get(m.model_id)?.label ?? m.name?.replace(/^Eleven\s*/i, '') ?? m.model_id,
-        hint: known.get(m.model_id)?.hint ?? (Array.isArray(m.languages) && m.languages.length ? `${m.languages.length} languages` : undefined)
-      }))
+      .filter((m) => m.can_do_text_to_speech !== false && m.model_id)
+      .map((m) => {
+        const hint = known.get(m.model_id)?.hint ?? (tagModel(m.model_id) ? 'Audio tags' : Array.isArray(m.languages) && m.languages.length ? `${m.languages.length} languages` : undefined)
+        return {
+          value: m.model_id,
+          label: known.get(m.model_id)?.label ?? m.name ?? m.model_id,
+          hint: m.requires_alpha_access ? [hint, 'alpha'].filter(Boolean).join(' · ') : hint
+        }
+      })
     // Known models first in our order; the rest keep the API's order (sort is stable).
     const rank = (v: string): number => {
       const i = ELEVEN_MODELS.findIndex((x) => x.value === v)
@@ -165,19 +173,11 @@ export async function elevenModels(c: VoiceConnector, key: string | undefined): 
   }
 }
 
-/** eleven_v3 understands inline audio tags like [whispers] — map delivery notes onto them. */
-function v3Tags(instructions: string | undefined): string {
-  if (!instructions?.trim()) return ''
-  return (
-    instructions
-      .split(/[,;]+/)
-      .map((s) => s.trim().replace(/[[\]]/g, ''))
-      .filter(Boolean)
-      .slice(0, 3)
-      .map((s) => `[${s}]`)
-      .join(' ') + ' '
-  )
-}
+/** The account's voices (cached 5 min) — voice chat lists them. */
+export const elevenVoices = (c: VoiceConnector, key: string): Promise<VoiceInfo[]> => listVoices(c, key)
+
+/** The API base for a connector (voice chat's server streams from it). */
+export const elevenBase = base
 
 export const elevenlabsProvider: VoiceProvider = {
   voices: (c, key) => listVoices(c, requireKey(c, key)),
@@ -192,12 +192,15 @@ export const elevenlabsProvider: VoiceProvider = {
       if (!voiceId) throw new Error('ElevenLabs: no voices available on this account')
     }
     const model = a.model ?? a.c.model ?? ELEVEN_DEFAULT_MODEL
-    const v3 = /v3/.test(model)
-    const chunks = splitForApi(a.text, v3 ? 2800 : 4500)
+    // Eleven v3 / v4 perform audio tags ("[whispers] …"): delivery notes become tags in front of each piece — unless the
+    // text directs itself already (tags written by hand or by the story model). Other models would read tags out loud.
+    const tags = tagModel(model)
+    const lead = tags && !hasTags(a.text) ? deliveryTags(a.instructions) : ''
+    const chunks = splitForApi(a.text, elevenChunkChars(model))
     const parts: Uint8Array[] = []
     for (let i = 0; i < chunks.length; i++) {
-      const body: Record<string, unknown> = { text: v3 ? v3Tags(a.instructions) + chunks[i] : chunks[i], model_id: model }
-      if (!v3 && chunks.length > 1) {
+      const body: Record<string, unknown> = { text: lead + chunks[i], model_id: model }
+      if (!tags && chunks.length > 1) {
         if (i > 0) body.previous_text = chunks[i - 1].slice(-600)
         if (i < chunks.length - 1) body.next_text = chunks[i + 1].slice(0, 600)
       }
@@ -210,7 +213,7 @@ export const elevenlabsProvider: VoiceProvider = {
       parts.push(new Uint8Array(await res.arrayBuffer()))
     }
     const voiceName = cache.get(a.c.id)?.voices.find((v) => v.id === voiceId)?.name
-    return { bytes: concatBytes(parts), ext: 'mp3', model, voiceId, voiceName, kbps: 128, note: !v3 && a.instructions ? 'Delivery notes need eleven_v3 on ElevenLabs.' : undefined }
+    return { bytes: concatBytes(parts), ext: 'mp3', model, voiceId, voiceName, kbps: 128, note: !tags && a.instructions ? 'Delivery notes need Eleven v3 or v4 on ElevenLabs (as audio tags).' : undefined }
   },
 
   async clone(c, key, name, sample, sampleText) {

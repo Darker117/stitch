@@ -1,4 +1,11 @@
-// Voice chat — duplex: the model speaks and listens at the same time (micro-turns, `@shared/duplex`). There are no
+// Voice chat — the call: the voice server's socket, the microphone, the player, the chat's copy. Two conversation
+// styles run on it (`settings.voiceChat.mode`):
+//
+// Natural turns (the default, `turns.ts`): the user's turn ends when they're done (Smart Turn after a pause, as patient
+// as the "Wait for me" setting says), the chat's agent answers it in one reply — thinking first when the chat's effort
+// says so — and the user can cut in at any time. One message per turn in the chat.
+//
+// Micro-turns (experimental, below): the model speaks and listens at the same time (`@shared/duplex`). There are no
 // turns. Every 0.6 s the voice server (`voice:chatStart` → realtime.py duplex mode) sends what the microphone heard in
 // that moment, the chat's own text model reads it as one more message and writes the next few words to say, or
 // <listen> — so it carries on through "mm-hm", stops when the user cuts in (it chose to listen: the rest of the reply
@@ -19,9 +26,9 @@
 import { nanoid } from 'nanoid'
 import { create } from 'zustand'
 import type { AgentLiveEvent, HarnessId } from '@shared/agents'
-import type { Chat, ChatMessage, CharacterVoice, ID, VoiceChatPick } from '@shared/types'
+import type { Chat, ChatMessage, CharacterVoice, ID, VoiceChatMode, VoiceChatPick, VoicePatience } from '@shared/types'
 import type { LlmRequest } from '@shared/ipc'
-import type { VoiceChatEvent, VoiceChatSession } from '@shared/voice-chat'
+import { VOICE_PATIENCE, type VoiceChatEvent, type VoiceChatSession } from '@shared/voice-chat'
 import { cutsIn, DO, DuplexHistory, duplexSystem, isBackchannel, LISTEN, looksLikeRequest, phraseCut, readReply, shouldResample, tagProbability, tagTokens, TICK, tickMessage, type DuplexReply } from '@shared/duplex'
 import { errorText, invoke, on, streamLlm, type StreamHandle } from '@/lib/api'
 import { defaultLlm, type LlmChoice } from '@/lib/llm'
@@ -34,6 +41,7 @@ import { agentPromptTokens, canSee, runAgent } from '@/features/create/agent'
 import { audioInput, audioOutput, onAudioInput, onAudioOutput } from '@/lib/audio-devices'
 import { openMic, openPlayer, type MicHandle, type PlayerHandle } from './audio'
 import { speakable } from './clauses'
+import { turnBrain, type TurnBrain } from './turns'
 
 export type VoicePhase = 'off' | 'connecting' | 'listening' | 'hearing' | 'thinking' | 'speaking' | 'error'
 
@@ -54,6 +62,12 @@ interface State {
   working?: string
   /** How long the model takes to answer a moment (ms, the median of the last few): above ~1.5 s duplex feels slow. */
   tickMs?: number
+  /** The model has been thinking since (Date.now()) — nothing said yet. */
+  thinkingSince?: number
+  /** The user's last finished turn (shown above the reply). */
+  lastTurn?: string
+  /** The call's conversation style. */
+  mode: VoiceChatMode
   start: (chatId: ID, opts?: { voice?: CharacterVoice; llm?: LlmChoice }) => Promise<void>
   stop: () => void
   setMuted: (m: boolean) => void
@@ -62,6 +76,29 @@ interface State {
    * from its next phrase on (the voice server loads it right away).
    */
   setVoice: (pick: VoiceChatPick | null) => Promise<void>
+  /** ElevenLabs voices: the model they speak with (a call on one switches from its next phrase). */
+  setElevenModel: (model: string) => Promise<void>
+  /** How long it waits through pauses (remembered; a call in progress changes at once). */
+  setPatience: (p: VoicePatience) => Promise<void>
+  /** Natural turns or micro-turns (remembered; a call in progress starts over in the new style). */
+  setMode: (m: VoiceChatMode) => Promise<void>
+}
+
+/** What the conversation styles get from the call (`turns.ts`). */
+export interface CallContext {
+  send: (msg: Record<string, unknown>) => void
+  player: () => PlayerHandle | null
+  /** The call's copy of the chat, and writing through it (`now` = to the store at once). */
+  doc: () => Chat | null
+  save: (fn: (c: Chat) => Chat, now?: boolean) => void
+  set: (p: Partial<State>) => void
+  get: () => State
+  harness: () => HarnessId | null
+  /** The call's generation: work of an ended call stops where it is. */
+  gen: () => number
+  llm: () => LlmChoice | undefined
+  voice: () => VoiceChatSession['voice'] | undefined
+  debug: (...args: unknown[]) => void
 }
 
 const debug = (...args: unknown[]): void => console.debug('[voice-chat]', ...args)
@@ -95,6 +132,11 @@ let listening = false
 let userTalking = false
 /** Bumped by every start and stop: work of an ended call stops where it is. */
 let callGen = 0
+/** Natural turns: the brain of this call (null = micro-turns, the code below). */
+let brain: TurnBrain | null = null
+
+const voicePatience = (): VoicePatience => useSettings.getState().settings?.voiceChat?.patience ?? 'normal'
+const voiceMode = (): VoiceChatMode => useSettings.getState().settings?.voiceChat?.mode ?? 'turns'
 let pumpTimer: ReturnType<typeof setInterval> | null = null
 /**
  * This conversation's copy of the chat. Every write goes out from it: the store's copy can briefly hold an older
@@ -185,6 +227,7 @@ export function voicePatch(chatId: ID, fn: (c: Chat) => Chat): boolean {
 export function voiceAnnounce(chatId: ID, note: string): boolean {
   const ph = get().phase
   if (!doc || get().chatId !== chatId || ph === 'off' || ph === 'error' || ph === 'connecting') return false
+  if (brain) return brain.announce(note)
   if (harness) {
     appLines.push('The work running in the background finished — the results are in the chat.')
     return false
@@ -572,6 +615,10 @@ function closeUserMessage(): void {
 export function voiceTyped(chatId: ID, text: string, attachments: ID[]): boolean {
   const ph = get().phase
   if (!doc || get().chatId !== chatId || ph === 'off' || ph === 'error' || ph === 'connecting') return false
+  if (brain) {
+    brain.typed(text, attachments)
+    return true
+  }
   const words = text.trim()
   const msg: ChatMessage = { id: nanoid(10), role: 'user', content: words, createdAt: Date.now(), ...(attachments.length ? { attachments } : {}), voice: { request: !!words } }
   closeUserMessage()
@@ -766,6 +813,7 @@ async function handHarness(words: string, attachments: ID[] = []): Promise<void>
 const harnessText = new Map<string, string>()
 
 function onLive(ev: AgentLiveEvent): void {
+  if (brain) return brain.onLive(ev)
   if (ev.chatId !== get().chatId) return
   // The harness agent working on its own (goal rounds, helpers, jobs): told when it settles.
   const mine = ev.turn === harnessTurn
@@ -791,6 +839,10 @@ function onLive(ev: AgentLiveEvent): void {
 // ─── the voice server ────────────────────────────────────────────────────────
 
 function onEvent(ev: VoiceChatEvent): void {
+  if (brain && ev.type !== 'ready' && ev.type !== 'error') {
+    brain.onEvent(ev)
+    return
+  }
   switch (ev.type) {
     case 'ready':
       debug('ready')
@@ -834,6 +886,7 @@ function onEvent(ev: VoiceChatEvent): void {
 }
 
 function onAudio(data: ArrayBuffer): void {
+  if (brain) return brain.onAudio(data)
   const u = utter
   if (!u || u.canceled || !player || data.byteLength < 6) return
   const view = new DataView(data)
@@ -917,6 +970,23 @@ async function callContext(chat: Chat): Promise<{ contextLength: number; context
   return t.contextLength ? { contextLength: t.contextLength, ...(t.contextAuto ? { contextAuto: true } : {}) } : null
 }
 
+const callCtx: CallContext = {
+  send,
+  player: () => player,
+  doc: callDoc,
+  save: saveChat,
+  set,
+  get,
+  harness: () => harness,
+  gen: () => callGen,
+  llm: callLlm,
+  voice: () => get().voice,
+  debug
+}
+
+/** Playback moved on: the conversation style's caption and close-out. */
+const onPlayback = (): void => (brain ? brain.progress() : progress())
+
 function reset(): void {
   hist = new DuplexHistory()
   system = ''
@@ -955,6 +1025,7 @@ export const useVoiceChat = create<State>(() => ({
   muted: false,
   heard: '',
   said: '',
+  mode: 'turns',
   async start(chatId, opts = {}) {
     if (get().phase !== 'off') get().stop()
     const gen = ++callGen
@@ -969,15 +1040,18 @@ export const useVoiceChat = create<State>(() => ({
     reset()
     doc = chat
     callStarted = Date.now()
-    set({ phase: 'connecting', chatId, error: undefined, heard: '', said: '', latency: undefined, working: undefined, tickMs: undefined })
+    const style = voiceMode()
+    set({ phase: 'connecting', chatId, error: undefined, heard: '', said: '', latency: undefined, working: undefined, tickMs: undefined, thinkingSince: undefined, lastTurn: undefined, mode: style })
     llmChoice = opts.llm
     const engine = await harnessFor(chat)
     if (stale()) return
     harness = engine
     offLive = harness ? on('agents:live', onLive) : null
-    debug('agent engine', harness ?? 'stitch')
-    system = await callSystem(chat)
-    loadContext = await callContext(chat)
+    debug('agent engine', harness ?? 'stitch', '· style', style)
+    if (style === 'micro') {
+      system = await callSystem(chat)
+      loadContext = await callContext(chat)
+    }
     if (stale()) return
     try {
       const session = await invoke('voice:chatStart', opts.voice)
@@ -985,7 +1059,7 @@ export const useVoiceChat = create<State>(() => ({
       set({ voice: session.voice })
       pushed = 0
       // The worklet reports progress per ~100 ms slice and when it runs dry: both move the caption on.
-      const out = await openPlayer({ onHeard: progress, onIdle: progress }, audioOutput())
+      const out = await openPlayer({ onHeard: onPlayback, onIdle: onPlayback }, audioOutput())
       if (stale()) {
         out.close()
         return
@@ -1002,7 +1076,8 @@ export const useVoiceChat = create<State>(() => ({
             return
           }
           if (session.hello) sock.send(JSON.stringify(session.hello))
-          sock.send(JSON.stringify({ type: 'start', mode: 'duplex', tick: TICK, tts: session.tts }))
+          if (style === 'micro') sock.send(JSON.stringify({ type: 'start', mode: 'duplex', tick: TICK, tts: session.tts }))
+          else sock.send(JSON.stringify({ type: 'start', tts: session.tts, turn: VOICE_PATIENCE[voicePatience()] }))
           resolve()
         }
         sock.onerror = () => reject(new Error('Couldn’t reach the voice engine'))
@@ -1022,12 +1097,14 @@ export const useVoiceChat = create<State>(() => ({
       }
       mic = input
       if (get().muted) mic.setMuted(true)
-      // Phrases go out as the voice is about to run dry, and the caption follows playback.
-      pumpTimer = setInterval(() => {
-        pump()
-        progress()
-        if (!serverTicks && listening && performance.now() - lastTickAt >= TICK * 1000) onTick({ text: '' })
-      }, 120)
+      if (style === 'turns') brain = turnBrain(callCtx)
+      // Micro-turns: phrases go out as the voice is about to run dry, and the caption follows playback.
+      else
+        pumpTimer = setInterval(() => {
+          pump()
+          progress()
+          if (!serverTicks && listening && performance.now() - lastTickAt >= TICK * 1000) onTick({ text: '' })
+        }, 120)
       // Picking another microphone or speaker mid-call switches it without hanging up.
       const offIn = onAudioInput((id) => void switchMic(id))
       const offOut = onAudioOutput((id) => player?.setSink(id))
@@ -1043,6 +1120,8 @@ export const useVoiceChat = create<State>(() => ({
   },
   stop() {
     callGen++
+    brain?.close()
+    brain = null
     cutReply(true)
     // Their words still waiting (harness chats) go into the chat; a harness turn's own writes are main's.
     if (harness) {
@@ -1073,7 +1152,7 @@ export const useVoiceChat = create<State>(() => ({
     reset()
     doc = null
     levels.input = levels.output = 0
-    set({ phase: 'off', chatId: undefined, heard: '', said: '', working: undefined })
+    set({ phase: 'off', chatId: undefined, heard: '', said: '', working: undefined, thinkingSince: undefined, lastTurn: undefined })
   },
   setMuted(m) {
     mic?.setMuted(m)
@@ -1081,8 +1160,28 @@ export const useVoiceChat = create<State>(() => ({
   },
   async setVoice(pick) {
     const next = await invoke('voice:chatVoice', pick)
-    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'voice', tts: next.tts }))
+    // The old voice's model is let go now; the new one loads when they next start talking (ready for the reply).
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'voice', tts: next.tts, lazy: true }))
     if (get().phase !== 'off') set({ voice: next.voice })
+  },
+  async setElevenModel(model) {
+    const next = await invoke('voice:chatElevenModel', model)
+    if (!next) return
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'voice', tts: next.tts, lazy: true }))
+    if (get().phase !== 'off') set({ voice: next.voice })
+  },
+  async setPatience(p) {
+    await useSettings.getState().update({ voiceChat: { patience: p } })
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'turn', turn: VOICE_PATIENCE[p] }))
+  },
+  async setMode(m) {
+    await useSettings.getState().update({ voiceChat: { mode: m } })
+    const { chatId, phase } = get()
+    // The call starts over in the new style (same chat, same voice).
+    if (chatId && phase !== 'off' && get().mode !== m) {
+      get().stop()
+      await get().start(chatId, { llm: llmChoice })
+    }
   }
 }))
 
@@ -1097,20 +1196,29 @@ if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof wi
     callStarted = Date.now()
     harness = chat ? await harnessFor(chat) : null
     if (harness) offLive = on('agents:live', onLive)
-    system = chat ? await callSystem(chat) : ''
-    loadContext = chat ? await callContext(chat) : null
-    set({ phase: 'listening', chatId })
+    const style = voiceMode()
+    brain?.close()
+    brain = style === 'turns' ? turnBrain(callCtx) : null
+    if (style === 'micro') {
+      system = chat ? await callSystem(chat) : ''
+      loadContext = chat ? await callContext(chat) : null
+    }
+    set({ phase: 'listening', chatId, mode: style })
   }
   /** One tick as if the server heard `text` ('' = nothing). */
   w.__voiceChatTick = (text: string): void => onTick({ text })
-  /** Speak a sentence: three words a tick, then a few silent ticks. */
-  w.__voiceChatTurn = (text: string): void => {
+  /** Any voice server event (an interruption, voice activity…). */
+  w.__voiceChatEvent = (ev: VoiceChatEvent): void => onEvent(ev)
+  /** Speak a sentence: one turn (natural turns), or three words a tick then a silent one (micro-turns). */
+  w.__voiceChatTurn = (text: string, continues = false): void => {
+    if (brain) return brain.onEvent({ type: 'turn', text, continues })
     const words = text.split(/\s+/).filter(Boolean)
     for (let i = 0; i < words.length; i += 3) onTick({ text: words.slice(i, i + 3).join(' ') })
     onTick({ text: '', final: true })
   }
   /** "The speaker played everything" (no audio in these tests). */
   w.__voiceChatDrain = (): void => {
+    if (brain) return brain.drain()
     if (!utter) return
     for (const seq of utter.texts.keys()) utter.audioDone.add(seq)
     progress()

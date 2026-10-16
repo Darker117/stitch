@@ -3,6 +3,7 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import ReactMarkdown, { type Components } from 'react-markdown'
+import { tagsAsNotes } from '@shared/audio-tags'
 import remarkGfm from 'remark-gfm'
 import { AnimatePresence, motion } from 'motion/react'
 import { AlertTriangle, AudioLines, BookOpen, Brain, Check, ChevronDown, Clapperboard, FileText, GitFork, Globe, ImageIcon, ListChecks, Mic2, Minimize2, PenLine, Puzzle, ScanFace, Users, Workflow, Wrench, X } from 'lucide-react'
@@ -612,7 +613,7 @@ export function Messages({
           for (const m of ms) {
             if (m.reasoning) steps.push({ kind: 'thought', id: m.id, text: m.reasoning, ms: m.thinkingMs, live: live && m.id === last?.id && !m.content && !m.toolCalls?.length })
             // What it said along the way (a reply that went on to call tools); the last reply is the answer.
-            if (m.content && (m.toolCalls?.length || m !== end)) steps.push({ kind: 'say', id: m.id, text: m.content })
+            if (m.content && (m.toolCalls?.length || m !== end)) steps.push({ kind: 'say', id: m.id, text: m.voice ? tagsAsNotes(m.content) : m.content })
             for (const t of m.toolCalls ?? []) {
               steps.push({ kind: 'call', call: t })
               if (showsCard(t, approvalFor === t.id)) {
@@ -621,7 +622,8 @@ export function Messages({
               }
             }
           }
-          const answer = end.content && !end.toolCalls?.length ? end.content : ''
+          // Spoken replies: the audio tags the voice performed read as soft directions — “(laughs)”.
+          const answer = end.content && !end.toolCalls?.length ? (end.voice ? tagsAsNotes(end.content) : end.content) : ''
           // A lone render needs no list above its own card; anything more (or any thinking) gets one.
           const group = steps.some((x) => x.kind !== 'call' || !cards.includes(x.call))
           const nextUser = blocks.slice(bi + 1).find((x) => x.kind === 'user')

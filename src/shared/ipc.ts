@@ -936,9 +936,11 @@ export interface IpcInvoke {
   'voice:chatInstall': [[], import('./voice-chat').VoiceChatStatus]
   'voice:chatStart': [[voice?: CharacterVoice], import('./voice-chat').VoiceChatSession]
   /** Voices voice chat can speak with (installed local engines' voices + your characters'), and the one in use. */
-  'voice:chatVoices': [[], { options: import('./voice-chat').VoiceChatVoiceOption[]; current?: string }]
+  'voice:chatVoices': [[], { options: import('./voice-chat').VoiceChatVoiceOption[]; current?: string; eleven?: import('./voice-chat').VoiceChatElevenModels }]
   /** Switch voice chat to this voice (null = back to the default voice) and remember it; → what to send the call. */
   'voice:chatVoice': [[pick: import('./types').VoiceChatPick | null], Pick<import('./voice-chat').VoiceChatSession, 'tts' | 'voice'>]
+  /** The ElevenLabs model voice chat speaks with (remembered); → what to send the call when its voice is an ElevenLabs one. */
+  'voice:chatElevenModel': [[model: string], Pick<import('./voice-chat').VoiceChatSession, 'tts' | 'voice'> | null]
   // VoiceStudio packaged into the Voice studio (`@shared/voicestudio`, `services/voicestudio`): installed on demand, its
   // backend on loopback, its UI served through Stitch's themed proxy. PC-only.
   'voicestudio:status': [[], import('./voicestudio').VoiceStudioStatus]

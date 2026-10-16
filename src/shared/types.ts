@@ -105,8 +105,13 @@ export interface AppSettings {
   /** Default text model used across the app (story, agent, card generation). */
   defaultLlm?: { connectorId: ID; model: string }
   defaultVoice?: { connectorId: ID }
-  /** Voice chat: the voice it speaks with (picked in the voice chat window); unset = the default voice. */
-  voiceChat?: { voice?: VoiceChatPick }
+  /**
+   * Voice chat: `voice` = the voice it speaks with (picked in the voice chat window; unset = the default voice);
+   * `patience` = how long it waits through your pauses before answering (unset = normal); `mode` = natural turns (unset)
+   * or the experimental micro-turn loop; `elevenModel` = the ElevenLabs model it speaks with (unset = Eleven v4 Turbo
+   * when the account has it, else Flash v2.5).
+   */
+  voiceChat?: { voice?: VoiceChatPick; patience?: VoicePatience; mode?: VoiceChatMode; elevenModel?: string }
   /** Chat + voice chat token limits per text model (`<connectorId>::<model>`, `@shared/context`); unset = automatic. */
   chatModels?: Record<string, import('./context').ChatModelTokens>
   userName: string
@@ -635,10 +640,16 @@ export type SheetSlot =
  */
 export interface VoiceChatPick {
   key: string
-  engine: 'kokoro' | 'pocket' | 'qwen3'
+  engine: 'kokoro' | 'pocket' | 'qwen3' | 'elevenlabs'
   voice: CharacterVoice
   name?: string
 }
+
+/** How long voice chat waits through a pause before it takes the turn: quick, normal (the default), patient. */
+export type VoicePatience = 'quick' | 'normal' | 'patient'
+
+/** Voice chat's conversation style: natural turns (the default) or the experimental duplex micro-turn loop. */
+export type VoiceChatMode = 'turns' | 'micro'
 
 export interface CharacterVoice {
   connectorId?: ID

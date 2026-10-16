@@ -189,7 +189,7 @@ function ConfigureDialog({ entry, existing, onClose }: { entry: CatalogEntry | n
             </Field>
           )}
           {entry.category === 'voice' && (entry.kind === 'elevenlabs' || entry.kind === 'openai-tts') && (
-            <Field label="Model (optional)" help={entry.kind === 'elevenlabs' ? 'e.g. eleven_multilingual_v2, or eleven_v3 for delivery directions.' : 'e.g. gpt-4o-mini-tts.'}>
+            <Field label="Model (optional)" help={entry.kind === 'elevenlabs' ? 'e.g. eleven_multilingual_v2, or eleven_v4 / eleven_v3 for audio tags and delivery directions.' : 'e.g. gpt-4o-mini-tts.'}>
               <Input value={voiceModel} onChange={(e) => setVoiceModel(e.target.value)} placeholder={entry.kind === 'elevenlabs' ? 'eleven_multilingual_v2' : 'gpt-4o-mini-tts'} />
             </Field>
           )}

@@ -1,9 +1,39 @@
-// Voice chat — realtime, full-duplex (micro-turn, `@shared/duplex`) conversations with the chat's text model (`services/voice/realtime.ts` +
-// `resources/voice-server/realtime.py` in main, `lib/voice-chat/` in the renderer).
+// Voice chat — realtime, full-duplex conversations with the chat's text model (`services/voice/realtime.ts` +
+// `resources/voice-server/realtime.py` in main, `lib/voice-chat/` in the renderer): natural turns (Smart Turn decides when
+// you're done, tuned by `VoicePatience`; you can cut in any time) or the experimental micro-turn loop (`@shared/duplex`).
+
+import type { VoicePatience } from './types'
+
+/**
+ * How patient turn-taking is (realtime.py turn mode, `{ type: 'turn' }`): `pauseMs` = the pause after which Smart Turn v3
+ * is asked whether they're done, `threshold` = how sure it has to be, `maxPauseMs` = the longest an unfinished thought
+ * may pause, `hardPauseMs` = the pause that always ends a turn, `mergeMs` = speaking again this soon carries the turn on
+ * (the early reply is dropped). Quick is how voice chat used to be. Smart Turn is sure a sentence's end is a turn's end
+ * (0.97 for "I'm cleaning the bathroom right now." with "and I got some bleach…" still to come — measured), so what
+ * really makes it wait is `pauseMs`: people pause 0.3–0.6 s between sentences of one thought.
+ */
+export const VOICE_PATIENCE: Record<VoicePatience, { pauseMs: number; maxPauseMs: number; hardPauseMs: number; threshold: number; mergeMs: number }> = {
+  quick: { pauseMs: 250, maxPauseMs: 1300, hardPauseMs: 2600, threshold: 0.5, mergeMs: 1200 },
+  normal: { pauseMs: 680, maxPauseMs: 2200, hardPauseMs: 3800, threshold: 0.6, mergeMs: 1800 },
+  patient: { pauseMs: 1100, maxPauseMs: 3500, hardPauseMs: 6000, threshold: 0.7, mergeMs: 2500 }
+}
+
+/**
+ * The reply is thought of as soon as a turn ends, but its voice starts only once they've been quiet this long (ms after
+ * their last word) — so a reply that comes fast never talks into a pause they were going to fill; picking up again
+ * meanwhile drops it unheard. Quick: as soon as it's ready.
+ */
+export const SPEAK_AFTER: Record<VoicePatience, number> = { quick: 0, normal: 1150, patient: 1900 }
+
+export const PATIENCE_LABEL: Record<VoicePatience, { label: string; hint: string }> = {
+  quick: { label: 'Quick', hint: 'Answers as soon as you pause' },
+  normal: { label: 'Normal', hint: 'Waits through short pauses' },
+  patient: { label: 'Patient', hint: 'Lets you think out loud' }
+}
 
 /** What voice chat needs on this PC. */
 export interface VoiceChatStatus {
-  /** A local voice engine (Kokoro, Pocket TTS or Qwen3-TTS) is installed — replies are spoken with it. */
+  /** A local voice engine (Kokoro, Pocket TTS or Qwen3-TTS) is installed — the listening runs in its environment (and replies are spoken with it unless an ElevenLabs voice is picked). */
   engine: boolean
   /** The listening tools (websockets + onnx-asr) are in the voice engine's Python environment. */
   packages: boolean
@@ -25,19 +55,35 @@ export interface VoiceChatSession {
   url: string
   /** Sent as the first message before anything else (the phone relay's sign-in). */
   hello?: Record<string, unknown>
-  /** The voice server request (without text) every reply clause is spoken with. */
+  /** The voice server request (without text) every reply clause is spoken with (never an API key: main hands those to the voice server itself). */
   tts: Record<string, unknown>
-  voice: { engine: 'kokoro' | 'pocket' | 'qwen3'; name: string; note?: string }
+  voice: VoiceChatVoice
+}
+
+/** The voice a call speaks with: `tags` = it performs ElevenLabs audio tags ("[laughs]"), so the model may write them. */
+export interface VoiceChatVoice {
+  engine: 'kokoro' | 'pocket' | 'qwen3' | 'elevenlabs'
+  name: string
+  note?: string
+  tags?: boolean
+  /** ElevenLabs: the model it speaks with. */
+  model?: string
+}
+
+/** ElevenLabs models voice chat can speak with (the account's), and the one it uses. */
+export interface VoiceChatElevenModels {
+  models: { value: string; label: string; hint?: string }[]
+  model: string
 }
 
 /** One voice the voice chat window offers (`voice:chatVoices`). */
 export interface VoiceChatVoiceOption {
-  /** Stable key: `kokoro:<id>`, `pocket:<id>`, `qwen3:<id>`, `char:<characterId>`. */
+  /** Stable key: `kokoro:<id>`, `pocket:<id>`, `qwen3:<id>`, `eleven:<connectorId>:<voiceId>`, `char:<characterId>`. */
   key: string
   name: string
   /** "American English · female", "Clone · Pocket TTS"… */
   detail?: string
-  group: 'yours' | 'kokoro' | 'pocket' | 'qwen3'
+  group: 'yours' | 'kokoro' | 'pocket' | 'qwen3' | 'elevenlabs'
   pick: import('./types').VoiceChatPick
   /** Your characters: their picture. */
   avatarAssetId?: string

@@ -28,7 +28,8 @@ JSON in, WAV bytes out. Everything binds to 127.0.0.1 by default.
   POST /download           {model}  download weights without loading them
   POST /unload             free all VRAM
   POST /shutdown           stop the server
-  POST /realtime/start     start the voice chat WebSocket (realtime.py) → {port, token}
+  POST /realtime/start     start the voice chat WebSocket (realtime.py) → {port, token}; body {tts?, secrets?: {id: key}}
+  POST /realtime/secret    a cloud voice's API key for voice chat {id, key} (kept in memory, never returned)
 
     python server.py --download realtime         # fetch the voice chat listening models (VAD, turn, speech recognition)
 
@@ -982,8 +983,9 @@ def realtime_status() -> Dict[str, Any]:
     return out
 
 
-def start_realtime(tts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Start the voice chat server (once) and begin loading the listening models + `tts`'s voice."""
+def start_realtime(tts: Optional[Dict[str, Any]] = None, secrets: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """Start the voice chat server (once) and begin loading the listening models + `tts`'s voice. `secrets`: API keys
+    of cloud voices (ElevenLabs) the conversations may speak with, by Stitch's connector id."""
     global REALTIME
     with REALTIME_LOCK:
         if REALTIME is None:
@@ -996,6 +998,7 @@ def start_realtime(tts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
             server = rt.Realtime(ENGINE, sys.modules[__name__])
             server.start()
             REALTIME = server
+        REALTIME.set_secrets(secrets)
         REALTIME.prepare(tts)
         return {"port": REALTIME.port, "token": REALTIME.token, "sampleRate": 16000}
 
@@ -1165,7 +1168,15 @@ class Handler(BaseHTTPRequestHandler):
         def realtime_start() -> None:
             body = self._body()
             tts = body.get("tts")
-            self._json(200, start_realtime(tts if isinstance(tts, dict) else None))
+            secrets = body.get("secrets")
+            self._json(200, start_realtime(tts if isinstance(tts, dict) else None, secrets if isinstance(secrets, dict) else None))
+
+        def realtime_secret() -> None:
+            body = self._body()
+            if REALTIME is None:
+                raise BadRequest("voice chat isn't running")
+            REALTIME.set_secrets({str(body.get("id") or ""): str(body.get("key") or "")})
+            self._json(200, {"ok": True})
 
         def shutdown() -> None:
             self._json(200, {"ok": True})
@@ -1182,6 +1193,7 @@ class Handler(BaseHTTPRequestHandler):
             "/download": dl,
             "/unload": unload,
             "/realtime/start": realtime_start,
+            "/realtime/secret": realtime_secret,
             "/shutdown": shutdown,
         }
         fn = routes.get(path)

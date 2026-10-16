@@ -68,9 +68,11 @@ export const VOICE_MODELS: Record<VoiceKind, { value: string; label: string; hin
   'local-pocket': [{ value: 'pocket-tts', label: 'Pocket TTS 100M' }],
   elevenlabs: [
     { value: 'eleven_multilingual_v2', label: 'Multilingual v2', hint: 'Stable, lifelike' },
-    { value: 'eleven_v3', label: 'Eleven v3', hint: 'Most expressive · audio tags' },
-    { value: 'eleven_flash_v2_5', label: 'Flash v2.5', hint: 'Fast & cheap' },
-    { value: 'eleven_turbo_v2_5', label: 'Turbo v2.5', hint: 'Low latency, good quality' }
+    { value: 'eleven_v4', label: 'Eleven v4', hint: 'Most expressive · audio tags' },
+    { value: 'eleven_v4_turbo', label: 'Eleven v4 Turbo', hint: 'Real time · audio tags' },
+    { value: 'eleven_v3', label: 'Eleven v3', hint: 'Expressive · audio tags' },
+    { value: 'eleven_flash_v2_5', label: 'Flash v2.5', hint: 'Fastest & cheapest' },
+    { value: 'eleven_turbo_v2_5', label: 'Turbo v2.5', hint: 'Older — Flash is faster' }
   ],
   'openai-tts': [
     { value: 'gpt-4o-mini-tts', label: 'gpt-4o-mini-tts', hint: 'Follows delivery notes' },
