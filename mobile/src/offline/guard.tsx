@@ -17,6 +17,7 @@ const PC_ONLY: Record<string, string> = {
   '/connectors': 'Connectors',
   '/assets': 'The asset library',
   '/comfyui': 'ComfyUI',
+  '/strata': 'Strata',
   '/agents': 'Agents',
   '/agents/workspace/:id': 'Workspaces'
 }

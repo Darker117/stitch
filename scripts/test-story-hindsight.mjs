@@ -202,5 +202,36 @@ const pmt = h.pictureMemoryText(pm)
 check('the director gets every part', /Mira:/.test(pmt) && /The place:/.test(pmt) && /moth key:/.test(pmt), pmt)
 check('no bank, nothing', h.pictureMemory(undefined, { names: ['Mira'], text: '', now: 0 }).people.length === 0)
 
+console.log('who knows what')
+{
+  let kb = h.emptyBank('adv2', now)
+  const read = h.readRetain({
+    facts: [
+      { what: 'You suspect Bren stole the ledger', type: 'experience', entities: ['you', 'Bren'], knows: ['you'], passage: 1 },
+      { what: 'Bren hid the ledger under the inn floor while you were at the market', entities: ['Bren', 'ledger'], knows: ['Bren'], passage: 1 },
+      { what: 'Mira told Bren about the debt', entities: ['Mira', 'Bren'], knows: 'Mira and Bren', passage: 1 },
+      { what: 'The river floods every spring', entities: ['river'], knows: ['everyone'], passage: 1 },
+      { what: 'Old fact from before', entities: ['Mira'], passage: 1 }
+    ]
+  })
+  check('"knows" read (lists, "a and b", everyone)', JSON.stringify(read[0].knows) === '["you"]' && JSON.stringify(read[2].knows) === '["Mira","Bren"]' && read[3].common === true && !read[4].knows, JSON.stringify(read.map((x) => [x.knows, x.common])))
+  const ps = [{ index: 0, actionId: 'k0', sig: 's0', text: 'You watch Bren. Mira told Bren about the debt. The river floods every spring.' }]
+  kb = h.applyRetain(kb, ps, read, { playerName: 'Ana', now, newId }).bank
+  const [thought, secret, told, common, old] = kb.facts
+  check('the player’s own thought: known only to the player', JSON.stringify(thought.knownBy) === JSON.stringify([h.PLAYER_ID]))
+  check('a secret: only who did it', secret.knownBy?.length === 1 && kb.entities.find((e) => e.id === secret.knownBy[0])?.name === 'Bren')
+  check('common knowledge has no list', common.common === true && !common.knownBy)
+  check('a fact read before this says nothing', !old.knownBy && !old.common)
+  check('note: only the player', h.knowledgeNote(kb, thought, 'Ana').includes('known only to the player'))
+  check('note: not the player', /known to: Bren — not the player/.test(h.knowledgeNote(kb, secret)), h.knowledgeNote(kb, secret))
+  check('note: none for common or unknown', h.knowledgeNote(kb, common) === '' && h.knowledgeNote(kb, old) === '')
+  const obs = { facts: [secret.id, told.id, common.id] }
+  check('a belief: those who know all of it', JSON.stringify(h.observationKnowers(kb, obs)?.knownBy) === JSON.stringify(secret.knownBy), JSON.stringify(h.observationKnowers(kb, obs)))
+  check('a belief resting on an unknown fact claims nothing', h.observationKnowers(kb, { facts: [secret.id, old.id] }) === undefined)
+  const kctx = h.memoryContext(kb, { text: 'Bren ledger debt', now: 1, playerName: 'Ana' }, 800)
+  const body = kctx.sections.find((x) => x.title.startsWith('Remembered'))?.body ?? ''
+  check('the narrator reads who knows each fact', /known only to the player/.test(body) && /not the player/.test(body), body)
+}
+
 console.log(failed ? `\n${failed} FAILED` : '\nall passed')
 process.exit(failed ? 1 : 0)

@@ -9,7 +9,7 @@
 // The expand button opens the same memory wide.
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Box, Brain, ChevronDown, Ellipsis, Flag, History, Lightbulb, Link2, MapPin, Maximize2, MessageCircleQuestion, Network, Pencil, Plus, Quote, RefreshCw, Search, Settings2, Sparkles, Trash2, Users } from 'lucide-react'
+import { Box, Brain, ChevronDown, Ellipsis, Eye, Flag, History, Lightbulb, Link2, MapPin, Maximize2, MessageCircleQuestion, Network, Pencil, Plus, Quote, RefreshCw, Search, Settings2, Sparkles, Trash2, Users } from 'lucide-react'
 import { nanoid } from 'nanoid'
 import type { Adventure } from '@shared/types'
 import { bankStats, modelTitle, PLAYER_ID, type EntityKind, type MemEntity, type MemFact, type MemModel, type MemObservation, type MemoryBank } from '@shared/hindsight'
@@ -313,6 +313,44 @@ function Observations({ adv, bank, onEntity, filter }: { adv: Adventure; bank: M
 
 // ─── Facts ───────────────────────────────────────────────────────────────────
 
+/**
+ * Who knows a fact (the narrator keeps everyone else from acting on it): read with the fact, changeable here — the
+ * player alone, everyone, or the people it names.
+ */
+function KnownTo({ adv, bank, f }: { adv: Adventure; bank: MemoryBank; f: MemFact }): React.JSX.Element | null {
+  const name = (id: string): string | undefined => (id === PLAYER_ID ? 'you' : bank.entities.find((e) => e.id === id)?.name)
+  const people = f.entities.filter((id) => id === PLAYER_ID || bank.entities.find((e) => e.id === id)?.kind === 'person')
+  const label = f.common ? 'Everyone' : f.knownBy?.length ? (f.knownBy.length === 1 && f.knownBy[0] === PLAYER_ID ? 'Only you' : f.knownBy.map(name).filter(Boolean).join(', ')) : null
+  if (!label && !people.length) return null
+  const set = (p: Pick<MemFact, 'knownBy' | 'common'>): void =>
+    void editBank(adv.id, (b) => ({ ...b, facts: b.facts.map((x) => (x.id === f.id ? { ...x, knownBy: p.knownBy, common: p.common, byUser: true } : x)) }))
+  return (
+    <div className="mt-1 flex items-center gap-1 text-[10.5px] leading-snug text-fg-3">
+      <Eye className="size-3 shrink-0 text-accent" />
+      <span>Known to: {label ?? 'not said'}</span>
+      <Menu
+        trigger={
+          <button className="rounded px-1 text-[10px] underline-offset-2 hover:text-fg-2 hover:underline" aria-label="Change who knows this">
+            change
+          </button>
+        }
+      >
+        <MenuItem onSelect={() => set({ knownBy: [PLAYER_ID], common: undefined })} description="A thought or a secret of yours: nobody else acts on it">
+          Only you
+        </MenuItem>
+        {people.length > 0 && (
+          <MenuItem onSelect={() => set({ knownBy: [...new Set(people)], common: undefined })} description={people.map(name).filter(Boolean).join(', ')}>
+            The people in it
+          </MenuItem>
+        )}
+        <MenuItem onSelect={() => set({ knownBy: undefined, common: true })} description="Common knowledge, or something anyone around could see">
+          Everyone
+        </MenuItem>
+      </Menu>
+    </div>
+  )
+}
+
 function FactRow({ adv, bank, f, onEntity }: { adv: Adventure; bank: MemoryBank; f: MemFact; onEntity: (id: string) => void }): React.JSX.Element {
   const [editing, setEditing] = useState(false)
   const [quote, setQuote] = useState(false)
@@ -349,6 +387,7 @@ function FactRow({ adv, bank, f, onEntity }: { adv: Adventure; bank: MemoryBank;
               <span>Because: {c.text}</span>
             </div>
           ))}
+          <KnownTo adv={adv} bank={bank} f={f} />
           <div className="mt-1 flex flex-wrap items-center gap-1">
             {f.entities.slice(0, 6).map((id) => (
               <EntityChip key={id} e={bank.entities.find((e) => e.id === id)} onClick={() => onEntity(id)} />

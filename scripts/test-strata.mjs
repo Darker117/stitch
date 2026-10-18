@@ -11,6 +11,8 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+// Never the default port: a real Strata may be running there.
+process.env.STITCH_STRATA_NO_DEFAULT_PORT = '1'
 mkdirSync(join(root, 'node_modules', '.cache'), { recursive: true })
 const work = mkdtempSync(join(root, 'node_modules', '.cache', 'strata-'))
 const out = join(work, 'strata.mjs')

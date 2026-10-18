@@ -58,6 +58,7 @@ const PlayScreen = lazyPage(() => import('@/features/stories/PlayScreen'), 'Play
 const CharactersPage = lazyPage(() => import('@/features/characters/CharactersPage'), 'CharactersPage', true)
 const CharacterDetail = lazyPage(() => import('@/features/characters/CharacterDetail'), 'CharacterDetail')
 const ComfyPage = lazyPage(() => import('@/features/comfyui/ComfyPage'), 'ComfyPage')
+const StrataPage = lazyPage(() => import('@/features/strata/StrataPage'), 'StrataPage')
 const GeneratePage = lazyPage(() => import('@/features/generate/GeneratePage'), 'GeneratePage', true)
 const StudioHome = lazyPage(() => import('@/features/studio/StudioHome'), 'StudioHome')
 const EditorPage = lazyPage(() => import('@/features/studio/EditorPage'), 'EditorPage')
@@ -217,6 +218,7 @@ export const shellRoutes: RouteObject[] = [
   { path: '/stories/compose', element: <ComposerPage /> },
   { path: '/characters', element: <CharactersPage /> },
   { path: '/comfyui', element: <ComfyPage /> },
+  { path: '/strata', element: <StrataPage /> },
   // Character Studio's place is ComfyUI's now.
   { path: '/characters/studio', element: <ComfyPage /> },
   { path: '/characters/chub', element: <ChubPage /> },

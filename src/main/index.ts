@@ -32,7 +32,7 @@ import { registerWeb, shutdownWeb } from './services/web'
 import { registerRemote, shutdownRemote } from './remote'
 import { registerCluster, shutdownCluster } from './cluster'
 import { registerLlama, shutdownLlama } from './services/llama'
-import { registerStrata, shutdownStrata, strataGiveWay } from './services/strata'
+import { isStrataOrigin, registerStrata, shutdownStrata, strataGiveWay } from './services/strata'
 import { setBeforeRender } from './services/comfy/jobs'
 import { registerGpuMemory } from './services/gpu-memory'
 import { registerFlows } from './services/flows'
@@ -198,12 +198,12 @@ function createWindow(): void {
     return { action: 'deny' }
   })
 
-  // Frames inside the page (the ComfyUI page's ComfyUI, wallpapers) stay on what they were opened on: a link in them
+  // Frames inside the page (the ComfyUI page's ComfyUI, Strata's app, wallpapers) stay on what they were opened on: a link in them
   // that leads elsewhere opens in the browser instead.
   mainWindow.webContents.on('will-frame-navigate', (e) => {
     if (e.isMainFrame) return
     const url = e.url
-    if (/^(stitch:|about:blank|data:|blob:)/.test(url) || isComfyOrigin(url) || isVoiceStudioOrigin(url)) return
+    if (/^(stitch:|about:blank|data:|blob:)/.test(url) || isComfyOrigin(url) || isVoiceStudioOrigin(url) || isStrataOrigin(url)) return
     e.preventDefault()
     if (/^https?:\/\//.test(url)) void shell.openExternal(url)
   })

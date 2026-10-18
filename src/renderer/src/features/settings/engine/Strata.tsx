@@ -2,6 +2,7 @@
 // step by step, the installed models, the install (Strata's own setup, run by Stitch: what fits this PC, the download,
 // or model files the user already has), and how it shares the GPUs with everything else.
 import { useEffect, useMemo, useState } from 'react'
+import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
 import { Check, Cpu, Download, ExternalLink, FolderOpen, Gauge, HardDrive, Layers, Play, RefreshCw, ScrollText, Share2, Square, Zap } from 'lucide-react'
 import { STRATA_HOME, strataOf, type StrataCatalog, type StrataInstallRequest, type StrataPlace, type StrataPlan, type StrataStatus } from '@shared/strata'
@@ -350,6 +351,7 @@ export function StrataInstallDialog({ open, onOpenChange, status }: { open: bool
 /** Settings → Text engine → Strata. */
 export function StrataPanel(): React.JSX.Element {
   const s = useStrata(true)
+  const navigate = useNavigate()
   const settings = useAppSettings()
   const update = useSettings((x) => x.update)
   const cfg = strataOf(settings)
@@ -429,7 +431,7 @@ export function StrataPanel(): React.JSX.Element {
               </Button>
             )}
             {running && !isPhone && (
-              <Button size="sm" variant="ghost" icon={<ExternalLink className="size-3.5" />} onClick={() => void invoke('strata:openApp')}>
+              <Button size="sm" variant="ghost" icon={<ExternalLink className="size-3.5" />} onClick={() => navigate('/strata')}>
                 Strata’s app
               </Button>
             )}

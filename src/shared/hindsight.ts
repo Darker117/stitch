@@ -41,6 +41,13 @@ export interface MemFact {
   type: FactType
   /** Entity ids. */
   entities: string[]
+  /**
+   * Who knows it (entity ids; the player = `PLAYER_ID`): who saw it, heard it or was told it in the story — a thought
+   * the player kept to themselves is known only to the player, a scene the player wasn't in only to those there. Unset
+   * on facts read before this was asked (and `common` facts: history, how the world works, what anyone could see).
+   */
+  knownBy?: string[]
+  common?: boolean
   /** Fact ids this one was caused by. */
   causes?: string[]
   /** The passage it came from (index into the adventure's actions — story order) and its id / signature then. */
@@ -136,7 +143,7 @@ export const DEFAULT_DISPOSITION: Disposition = { skepticism: 3, literalism: 3, 
 export const BUILTIN_MODELS: { builtin: BuiltinModel; question: string; title: string }[] = [
   { builtin: 'now', title: 'Where things stand', question: 'Where do things stand right now: where is the player, with whom, what just happened and what is unresolved?' },
   { builtin: 'goal', title: 'The goal', question: 'What is the player working towards right now, and what stands in the way?' },
-  { builtin: 'people', title: 'The people', question: 'Who matters to the player, what is each of them to the player, and how do things stand with each one now?' },
+  { builtin: 'people', title: 'The people', question: 'Who matters to the player, what is each of them to the player, how do things stand with each one now, and what does each of them know (or not know) about the player and what has happened?' },
   { builtin: 'threads', title: 'Open threads', question: 'Which promises, plans, secrets, mysteries and dangers are still open?' },
   { builtin: 'world', title: 'The world', question: 'What has the story established about its world: places, rules, factions, history and how things work?' }
 ]
@@ -438,6 +445,8 @@ CLASSIFICATION
 
 ENTITIES: "entities" = every person, place, group, important object and idea the fact names, as plain strings (the player character as "you"). "kinds" = what each entity is: person / place / thing / group / idea.
 
+WHO KNOWS IT: "knows" = the people who know this fact from the story itself — who did it, saw or heard it happen, or were told it (the player character as "you"). People somewhere else when it happened don't know it. A thought, feeling, suspicion or plan the player character keeps to themselves (narrated, or written in their own lines but not said aloud) is ["you"] only; a conversation is known to those in it; something done in secret only to whoever did it and whoever saw. ["everyone"] = common knowledge: history, how the world works, what anyone around could plainly see.
+
 CAUSES: "causes" = indexes (0-based) of EARLIER facts in your list that caused this one (at most 2), else [].
 
 "passage" = the number of the passage the fact comes from.
@@ -455,7 +464,7 @@ export function retainPrompt(brief: RetainBrief, passages: MemPassage[]): string
     brief.lastWhen && `Last known time in the story: ${brief.lastWhen}`
   ].filter(Boolean)
   const numbered = passages.map((p, i) => `[${i + 1}] ${p.text}`).join('\n\n')
-  const shape = '{"facts": [{"what": "...", "when": "...", "where": "...", "who": "...", "why": "...", "kind": "event", "type": "world", "entities": ["..."], "kinds": {"Name": "person"}, "causes": [], "passage": 1}]}'
+  const shape = '{"facts": [{"what": "...", "when": "...", "where": "...", "who": "...", "why": "...", "kind": "event", "type": "world", "entities": ["..."], "kinds": {"Name": "person"}, "knows": ["you", "..."], "causes": [], "passage": 1}]}'
   return `${lines.join('\n')}\n\nPassages (numbered):\n${numbered}\n\nReturn JSON only:\n${shape}`
 }
 
@@ -469,6 +478,9 @@ export interface RetainedFact {
   type: FactType
   entities: string[]
   kinds: Record<string, EntityKind>
+  /** Who knows it (names; "you" = the player character); `common` = everyone. */
+  knows?: string[]
+  common?: boolean
   causes: number[]
   passage?: number
 }
@@ -519,6 +531,11 @@ export function readRetain(raw: unknown): RetainedFact[] | null {
     const typ = clean(o.type ?? o.fact_type).toLowerCase()
     const knd = clean(o.kind ?? o.fact_kind).toLowerCase()
     const passage = Number(o.passage ?? o.from ?? o.source)
+    const knowsRaw = o.knows ?? o.known_by ?? o.knownBy ?? o.witnesses
+    const knows = (Array.isArray(knowsRaw) ? knowsRaw : typeof knowsRaw === 'string' ? knowsRaw.split(/,\s*|\s+and\s+/) : [])
+      .map((k) => clean(typeof k === 'string' ? k : k && typeof k === 'object' ? (k as Record<string, unknown>).name : ''))
+      .filter((k) => k && k.length < 60)
+    const common = knows.some((k) => /^(everyone|everybody|all|anyone|common knowledge|public)$/i.test(k))
     out.push({
       what,
       when: opt(o.when),
@@ -530,6 +547,7 @@ export function readRetain(raw: unknown): RetainedFact[] | null {
       entities: [...new Set(ents)].slice(0, 12),
       kinds,
       causes: [...new Set(causes)].slice(0, 2),
+      ...(common ? { common: true } : knows.length ? { knows: [...new Set(knows)].slice(0, 12) } : {}),
       ...(Number.isInteger(passage) && passage > 0 ? { passage } : {})
     })
   }
@@ -578,6 +596,13 @@ export function applyRetain(
       b = r.bank
       if (r.id && !entities.includes(r.id)) entities.push(r.id)
     }
+    // Who knows it: the same people as entities (the player = "you"), never a place or a thing.
+    const knownBy: string[] = []
+    for (const name of x.knows ?? []) {
+      const r = resolveEntity(b, name, 'person', opts)
+      b = r.bank
+      if (r.id && !knownBy.includes(r.id)) knownBy.push(r.id)
+    }
     const id = opts.newId()
     ids[i] = id
     const quote = quoteFor(x.what, p.text)
@@ -591,6 +616,7 @@ export function applyRetain(
       kind: x.kind,
       type: x.type,
       entities,
+      ...(x.common ? { common: true } : knownBy.length ? { knownBy } : {}),
       ...(x.causes.length ? { causes: x.causes.map((c) => ids[c]).filter(Boolean) } : {}),
       turn: p.index,
       actionId: p.actionId,
@@ -834,6 +860,36 @@ export function recall(bank: MemoryBank, q: RecallQuery): RecallItem[] {
 
 export const recallLine = (it: Pick<RecallItem, 'text' | 'when'>): string => `- ${it.when ? `(${it.when}) ` : ''}${it.text.trim()}`
 
+/**
+ * Who knows a fact, for the narrator ("[known only to the player]", "[known to: the player, Kael]"): characters act
+ * only on what they could know. Nothing for common knowledge, observations and facts read before this was asked.
+ */
+export function knowledgeNote(bank: Pick<MemoryBank, 'entities'>, f: Pick<MemFact, 'knownBy' | 'common'> | undefined, playerName?: string): string {
+  if (!f || f.common || !f.knownBy?.length) return ''
+  const you = playerName?.trim() ? `the player (${playerName.trim()})` : 'the player'
+  const names = f.knownBy.map((id) => (id === PLAYER_ID ? you : bank.entities.find((e) => e.id === id)?.name)).filter((n): n is string => !!n)
+  if (!names.length) return ''
+  if (names.length === 1 && f.knownBy[0] === PLAYER_ID) return ' [known only to the player — nobody else knows this]'
+  return ` [known to: ${names.join(', ')}${f.knownBy.includes(PLAYER_ID) ? '' : ' — not the player'}]`
+}
+
+/**
+ * Who knows a belief: those who know every fact it stands on (common facts restrict nothing). Undefined when one of
+ * them doesn't say (read before this was asked) — then nothing is claimed.
+ */
+export function observationKnowers(bank: Pick<MemoryBank, 'facts'>, o: Pick<MemObservation, 'facts'>): Pick<MemFact, 'knownBy' | 'common'> | undefined {
+  const facts = o.facts.map((id) => bank.facts.find((f) => f.id === id)).filter((f): f is MemFact => !!f)
+  if (!facts.length) return undefined
+  let who: string[] | null = null
+  for (const f of facts) {
+    if (f.common) continue
+    if (!f.knownBy?.length) return undefined
+    who = who ? who.filter((id) => f.knownBy!.includes(id)) : [...f.knownBy]
+  }
+  if (!who) return { common: true }
+  return who.length ? { knownBy: who } : undefined
+}
+
 // ─── Observations (consolidation) ────────────────────────────────────────────
 
 export const DEFAULT_MISSION = 'Track everything the narrator needs to keep the story consistent: who people are and what they are to the player, what happened and why, promises, secrets and plans, who has what, where things are, how the world works, and how relationships change.'
@@ -1069,7 +1125,10 @@ export function memoryContext(bank: MemoryBank, q: Omit<RecallQuery, 'budget'>, 
   }
   const recalled = recall(bank, { ...q, budget: left - 12 })
   if (recalled.length) {
-    const body = [...recalled].map(recallLine).join('\n')
+    const factOf = new Map(bank.facts.map((f) => [f.id, f]))
+    const obsOf = new Map(bank.observations.map((o) => [o.id, o]))
+    const knowers = (it: RecallItem): Pick<MemFact, 'knownBy' | 'common'> | undefined => (it.kind === 'fact' ? factOf.get(it.id) : obsOf.get(it.id) ? observationKnowers(bank, obsOf.get(it.id)!) : undefined)
+    const body = [...recalled].map((it) => recallLine(it) + knowledgeNote(bank, knowers(it), q.playerName)).join('\n')
     out.sections.push({ title: 'Remembered (most relevant first)', body })
     left -= tokensOf(body) + 8
   }

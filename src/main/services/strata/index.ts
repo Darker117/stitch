@@ -146,7 +146,9 @@ async function health(port: number): Promise<Health | null> {
 
 /** Ports a Strata may answer on: the one Stitch started, the installed models', the default. */
 function ports(): number[] {
-  const list = [own?.port, ...folderConfigs(folder()).map((c) => (typeof c.cfg.port === 'number' ? c.cfg.port : STRATA_PORT)), STRATA_PORT]
+  // Dev: STITCH_STRATA_NO_DEFAULT_PORT=1 — tests never probe 8080 (a real Strata may be running there).
+  const def = process.env.STITCH_STRATA_NO_DEFAULT_PORT ? [] : [STRATA_PORT]
+  const list = [own?.port, ...folderConfigs(folder()).map((c) => (typeof c.cfg.port === 'number' ? c.cfg.port : STRATA_PORT)), ...def]
   return [...new Set(list.filter((p): p is number => typeof p === 'number'))]
 }
 
@@ -471,6 +473,17 @@ export async function strataModels(): Promise<LlmModelInfo[]> {
   return (db('connectors').get(STRATA_CONNECTOR) as LlmConnector | undefined)?.models ?? []
 }
 
+/** Strata's own page (this window's /strata frame may show it, and only while it runs). */
+export function isStrataOrigin(url: string): boolean {
+  if (!status.port) return false
+  try {
+    const u = new URL(url)
+    return u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost') && Number(u.port) === status.port
+  } catch {
+    return false
+  }
+}
+
 export function strataStatus(): StrataStatus {
   return status
 }
@@ -640,6 +653,24 @@ function runConfig(dir: string, c: StrataConfig): string {
   }
 }
 
+/**
+ * A console program with no window, its output appended to `outFile`. Windows: through `cmd /c "…" >> file 2>&1` with
+ * nothing inherited, which Node starts with CREATE_NO_WINDOW — its children share that windowless console.
+ */
+function startHidden(exe: string, args: string[], outFile: string, cwd: string): ChildProcess {
+  if (process.platform !== 'win32') {
+    const fd = openSync(outFile, 'a')
+    try {
+      return spawn(exe, args, { cwd, env: setupEnv(), detached: true, stdio: ['ignore', fd, fd] })
+    } finally {
+      closeSync(fd)
+    }
+  }
+  const q = (a: string): string => (/[\s&()^|<>"]/.test(a) ? `"${a.replace(/"/g, '')}"` : a)
+  const line = `${[exe, ...args].map(q).join(' ')} >> ${q(outFile)} 2>&1`
+  return spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], { cwd, env: setupEnv(), windowsHide: true, windowsVerbatimArguments: true, stdio: 'ignore' })
+}
+
 /** Start the server with an installed model (another one: the one Stitch runs stops first). */
 export function startStrata(want?: string): Promise<void> {
   if (starting) return starting
@@ -683,13 +714,13 @@ export function startStrata(want?: string): Promise<void> {
     }
     log(`===== Stitch: start ${m.title} on port ${port} at ${new Date().toLocaleString()} =====`)
     const args = [join(dir, 'serve', 'server.py'), '--engine', 'strata', '--config', runConfig(dir, c), '--port', String(port), '--fit-max-tokens']
-    // Its own process with its output in a file: it keeps running when Stitch quits with "keep running" (a pipe
-    // closing under it would end it at its next line), and a later Stitch reads the same file.
+    // Its output goes to a file (a pipe closing under it when Stitch quits would end it at its next line, and a later
+    // Stitch reads the same file), and it runs in a console without a window: everything it starts — its engine,
+    // nvidia-smi, the image encoder — shares that console, so no terminal ever opens (started detached it had no
+    // console at all, and Windows gave each of them a window of its own). cmd does the redirecting.
     mkdirSync(stitchDir(dir), { recursive: true })
     const outFile = join(stitchDir(dir), 'server.log')
-    const fd = openSync(outFile, 'a')
-    const proc = spawn(py, args, { cwd: dir, env: setupEnv(), windowsHide: true, detached: true, stdio: ['ignore', fd, fd] })
-    closeSync(fd)
+    const proc = startHidden(py, args, outFile, dir)
     own = { pid: proc.pid ?? 0, port, model: m.name, proc }
     saveRecord()
     let exited: number | null | undefined
