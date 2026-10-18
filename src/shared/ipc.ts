@@ -822,6 +822,8 @@ export interface IpcInvoke {
   /** Rebuild Stitch-managed ComfyUI instances from settings.gpu and (re)launch them. */
   'gpu:apply': [[], void]
   'gpu:list': [[], DetectResult['gpus']]
+  /** What the split across GPUs measured on this PC (Stitch's ComfyUI node, `GET /stitch/split` of the ComfyUI that renders video): per job size, each way's step time. Null = no such ComfyUI running. */
+  'gpu:splitStatus': [[], { measured: Record<string, Record<string, number>>; gpus: string[] } | null]
   /** What holds GPU memory (Stitch's engines, ComfyUI, LM Studio, Ollama) and which other programs use it. */
   'gpu:memory': [[], GpuMemory]
   /** Unload models to free GPU memory: the given holder ids, or all of them. */

@@ -69,8 +69,13 @@ console.log('presets')
 {
   check('Auto: Best on 24 and 16 GB, Balanced on 12 GB, Draft on 8 GB, Balanced when unknown', quality.presetForVram(24) === 'best' && quality.presetForVram(16) === 'best' && quality.presetForVram(12) === 'balanced' && quality.presetForVram(8) === 'draft' && quality.presetForVram(undefined) === 'balanced')
   const fast = (p) => recipe('h3-fast').build({ prompt: 'x', firstFrame: 'kf.png', ...p }, models)
-  const custom = fast({})
+  const custom = fast({ videoQuality: 'custom' })
   check('Custom keeps the recipe’s own settings (480p, 10% sparse)', node(custom, 'ImageScaleToTotalPixels').inputs.megapixels === 0.4 && node(custom, 'BlockSparseAttention').inputs['selection.keep_percent'] === 10)
+  check('the setting defaults to Auto (Custom’s own 480p with sparse attention is what smears)', recipe('h3-fast').params.find((x) => x.key === 'videoQuality').default === 'auto')
+  const unsaid = fast({ gpuVramGb: 16 })
+  check('a job that doesn’t say is Auto: 768p, full attention on 16 GB', node(unsaid, 'ImageScaleToTotalPixels').inputs.megapixels === 0.98 && !node(unsaid, 'BlockSparseAttention'))
+  const ownSize = fast({ quality: '0.6', gpuVramGb: 16 })
+  check('…but one that set its own resolution keeps it (Custom)', node(ownSize, 'ImageScaleToTotalPixels').inputs.megapixels === 0.6)
   const auto16 = fast({ videoQuality: 'auto', gpuVramGb: 16 })
   check('Auto on a 16 GB GPU: native 768p, full attention', node(auto16, 'ImageScaleToTotalPixels').inputs.megapixels === 0.98 && !node(auto16, 'BlockSparseAttention'))
   const auto12 = fast({ videoQuality: 'auto', gpuVramGb: 12 })
@@ -83,6 +88,38 @@ console.log('presets')
   check('H3 Reference Best: no turbo LoRA, 20 steps, references matched at full size', !node(refBest, 'LoraLoaderModelOnly') && node(refBest, 'BasicScheduler').inputs.steps === 20 && node(refBest, 'MiniMaxH3ReferenceToVideo').inputs.ref_image_size === 'max')
   const refDraft = ref({ videoQuality: 'draft' })
   check('…Draft: the turbo LoRA at 4 steps', !!node(refDraft, 'LoraLoaderModelOnly') && node(refDraft, 'BasicScheduler').inputs.steps === 4)
+}
+
+console.log('what made clips smear')
+{
+  const onlyFast = { ...models, diffusion_models: ['darkBeastH3Director_darkBeastKREA2FP8_fp8.safetensors', 'fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors'], loras: [...models.loras] }
+  const unmet = (id, m) => recipe(id).requires.filter((q) => !q.optional && !(m[q.folder] ?? []).some((f) => (q.name ? f === q.name : q.match.test(f))))
+  check('H3 Reference needs the ref2va model — FastH3 alone doesn’t make it available', unmet('h3-reference', onlyFast).length === 1 && unmet('h3-reference', models).length === 0)
+  const ref = recipe('h3-reference').build({ prompt: 'x', images: ['a.png'], model: 'fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors', videoQuality: 'draft' }, models)
+  check('…and never runs FastH3 for references, even when it was picked', node(ref, 'UNETLoader').inputs.unet_name === 'minimax_h3_ref2va_pruned_int8_convrot.safetensors')
+  check('H3 Reference samples on the simple schedule (ComfyUI’s template), not beta', node(ref, 'BasicScheduler').inputs.scheduler === 'simple')
+  const fast = recipe('h3-fast').build({ prompt: 'x', videoQuality: 'best' }, onlyFast)
+  check('FastH3 never takes a Krea 2 checkpoint that has “H3” in its name', node(fast, 'UNETLoader').inputs.unet_name.startsWith('fastvideo_fasth3'))
+  check('a Krea 2 file alone doesn’t make FastH3 available', unmet('h3-fast', { ...onlyFast, diffusion_models: ['darkBeastH3Director_darkBeastKREA2FP8_fp8.safetensors'] }).length === 1)
+  const base = { ...models, diffusion_models: ['minimax_h3_fl2va_pruned_int8_convrot.safetensors'] }
+  const plain = recipe('h3-fast').build({ prompt: 'x', videoQuality: 'best' }, base)
+  check('the base H3 model without its turbo LoRA: 20 steps (8 leave it half-made), no FastH3 shift', node(plain, 'BasicScheduler').inputs.steps === 20 && !node(plain, 'MiniMaxH3SigmaShift') && !node(plain, 'BlockSparseAttention'))
+  const turbo = recipe('h3-fast').build({ prompt: 'x', videoQuality: 'best' }, { ...base, loras: ['minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors'] })
+  check('…with it: the turbo LoRA at 8 steps', node(turbo, 'LoraLoaderModelOnly')?.inputs.lora_name.includes('fl2v_turbo_8step') && node(turbo, 'BasicScheduler').inputs.steps === 8)
+}
+
+console.log('one clip on every GPU')
+{
+  const split = (p) => recipe('h3-fast').build({ prompt: 'x', firstFrame: 'kf.png', splitGpus: true, ...p }, models)
+  const dense = split({ videoQuality: 'best' })
+  const s = node(dense, 'StitchSplitGPUs')
+  check('lent other GPUs, a dense clip gets Stitch’s split node, after the LoRAs and attention backend, before the guider', !!s && node(dense, 'BasicGuider').inputs.model[0] === Object.entries(dense.nodes).find(([, n]) => n === s)[0] && s.inputs.model[0] === Object.entries(dense.nodes).find(([, n]) => n.class_type === 'ModelAttentionBackend')[0])
+  const sparse = split({ videoQuality: 'draft' })
+  check('a sparse-attention clip (Draft) stays on one GPU', !node(sparse, 'StitchSplitGPUs') && !!node(sparse, 'BlockSparseAttention'))
+  check('without other GPUs lent, no split node', !node(recipe('h3-fast').build({ prompt: 'x', videoQuality: 'best' }, models), 'StitchSplitGPUs'))
+  const ref = recipe('h3-reference').build({ prompt: 'x', images: ['a.png'], videoQuality: 'draft', splitGpus: true }, models)
+  check('H3 Reference splits after its turbo LoRA', node(ref, 'StitchSplitGPUs')?.inputs.model[0] === Object.entries(ref.nodes).find(([, n]) => n.class_type === 'LoraLoaderModelOnly')[0])
+  check('the queue asks each ComfyUI for the split node', recipes.EXTENSION_CLASSES.includes('StitchSplitGPUs'))
 }
 
 console.log('the lip-sync pass')

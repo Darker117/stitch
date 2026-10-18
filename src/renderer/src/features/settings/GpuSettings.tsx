@@ -31,6 +31,43 @@ const WORKLOADS: { key: Work; label: string; hint: string; icon: React.ReactNode
   { key: 'text', label: 'Text · llama.cpp', hint: 'GPUs it may use — it takes what each model needs', icon: <MessageSquareText /> }
 ]
 
+/** What the split across GPUs measured here, per job size: each way of running a clip → seconds a step (`gpu:splitStatus`). */
+function SplitMeasured(): React.JSX.Element | null {
+  const [status, setStatus] = useState<{ measured: Record<string, Record<string, number>> } | null>(null)
+  useEffect(() => {
+    void invoke('gpu:splitStatus').then(setStatus).catch(() => setStatus(null))
+  }, [])
+  // per job size ("~38000 rows"), smallest first; each line: every way it tried, fastest first
+  const sizes = Object.entries(status?.measured ?? {})
+    .filter(([, ways]) => Object.keys(ways).length)
+    .sort((a, b) => Number(a[0].replace(/\D/g, '')) - Number(b[0].replace(/\D/g, '')))
+  if (!sizes.length) return null
+  const name = (n: string): string => short(n.replace(/@.*$/, ''))
+  const way = (w: string): string => {
+    const parts = w.split(' + ')
+    return parts.length === 1 ? `${name(parts[0])} alone` : parts.map(name).join(' + ')
+  }
+  return (
+    <div className="space-y-1 text-[12px] text-fg-3">
+      <div className="label-caps">Measured on this PC</div>
+      {sizes.map(([size, ways]) => {
+        const best = Object.entries(ways).sort((a, b) => a[1] - b[1])[0]?.[0]
+        return (
+          <div key={size}>
+            {Object.entries(ways)
+              .sort((a, b) => a[1] - b[1])
+              .map(([w, s]) => (
+                <span key={w} className={cn('mr-3', w === best && 'text-fg-1')}>
+                  {way(w)} {s >= 1e8 ? 'didn’t fit in memory' : `${s.toFixed(1)} s a step${w === best ? ' — used' : ''}`}
+                </span>
+              ))}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 function short(name: string): string {
   return name.replace(/NVIDIA GeForce /i, '').replace(/NVIDIA /i, '')
 }
@@ -379,6 +416,17 @@ export function GpuSettings(): React.JSX.Element {
           onChange={(v) => setDraft((d) => ({ ...d, managed: v }))}
         />
         <SwitchRow label="Start with Stitch" help="Launch the managed ComfyUI instances automatically when Stitch opens (and on linked PCs when they connect)." checked={settings.comfyAutoLaunch} onChange={(v) => void update({ comfyAutoLaunch: v })} disabled={!draft.managed && !remote.length} />
+        {draft.managed && enabled.length > 1 && (
+          <>
+            <SwitchRow
+              label="Use every GPU for a clip"
+              help="A video clip borrows this PC's other GPUs while they're free, and each works on its share of every frame at once. Stitch times what's fastest here — the GPUs together, or the fastest one alone (a much slower card or a narrow PCIe slot can make splitting slower) — and keeps to that. Jobs for a borrowed GPU wait until the clip is done."
+              checked={draft.videoSplit !== 'off'}
+              onChange={(v) => setDraft((d) => ({ ...d, videoSplit: v ? 'auto' : 'off' }))}
+            />
+            {draft.videoSplit !== 'off' && <SplitMeasured />}
+          </>
+        )}
         <div className="flex items-center justify-end gap-2 pt-1 max-md:justify-between">
           {dirty && <span className="text-[12px] text-fg-3">Unsaved changes</span>}
           <Button variant="primary" className="max-md:ml-auto" loading={applying} icon={<Power className="size-3.5" />} onClick={() => void apply()}>

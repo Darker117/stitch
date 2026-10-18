@@ -21,6 +21,8 @@ import { withSoundtrack } from './soundtrack'
 import { translateRefTags, type RefCounts } from '@shared/ref-tags'
 import { workflowGraph } from '@shared/comfy-workflows'
 import { savedWorkflow, savedWorkflowRecipes } from './saved-workflows'
+import { getSettings } from '../../settings'
+import { H3_PRESETS, resolveQuality } from '@shared/video-quality'
 
 export interface Instance {
   connector: ComfyConnector
@@ -198,6 +200,8 @@ export async function refreshModels(inst: Instance, force = false): Promise<void
   models.__nodes = nodes
   inst.models = models
   inst.modelsAt = Date.now()
+  // a ComfyUI that can borrow GPUs: what its split has measured so far (`borrowingWins`)
+  if (inst.connector.managed?.alsoGpus?.length && nodes.includes(SPLIT_NODE)) void readSplit(inst)
 }
 
 /**
@@ -633,6 +637,110 @@ function eligible(inst: Instance, job: GenJob): boolean {
 
 function finishInflight(job: GenJob): void {
   if (job.connectorId) inflight.get(job.connectorId)?.delete(job.id)
+  // a clip that may have borrowed GPUs: what the split measured, for the next clip's choice (`borrowingWins`)
+  if (lending.has(job.id) && job.connectorId) {
+    const inst = getInstances().find((i) => i.connector.id === job.connectorId)
+    if (inst) void readSplit(inst)
+  }
+  releaseLent(job.id)
+}
+
+// ─── A clip on more than one GPU ────────────────────────────────────────────
+// With Settings → GPUs → "Use every GPU for a clip" (`gpu.videoSplit`, on unless switched off) the ComfyUI that renders
+// video also sees this PC's other GPUs (`managed.alsoGpus`), and a clip goes out with Stitch's split node
+// (resources/comfy-nodes/stitch_split) when those GPUs' own ComfyUIs are idle. They're lent to it: no other job goes
+// to them until it's over, and they let go of their models first. The node measures what's fastest on this PC — the
+// GPUs together, or the fastest one alone — and keeps to it.
+
+/** ComfyUI connector id → the job it's lent to. */
+const lent = new Map<string, string>()
+/** Job id → the ComfyUIs lent to it. */
+const lending = new Map<string, string[]>()
+
+const SPLIT_RECIPES = new Set(['h3-fast', 'h3-reference'])
+export const SPLIT_NODE = 'StitchSplitGPUs'
+
+/** Will this run use dense attention? The split node works on dense attention only (FastH3's sparse attention picks blocks over the whole sequence). */
+function denseRun(job: GenJob, inst: Instance): boolean {
+  if (job.recipeId === 'h3-reference') return true
+  const q = resolveQuality(job.params.videoQuality, inst.vramTotal ? inst.vramTotal / 1024 ** 3 : undefined)
+  return q ? !H3_PRESETS[q].sparse : job.params.sparse === false
+}
+
+/** Could this clip on `inst` borrow other GPUs at all (setting, recipe, dense attention, the node there)? Their ComfyUIs. */
+function splitCandidates(inst: Instance, job: GenJob): Instance[] | undefined {
+  if (getSettings().gpu.videoSplit === 'off' || inst.connector.node || !SPLIT_RECIPES.has(job.recipeId)) return undefined
+  const also = inst.connector.managed?.alsoGpus ?? []
+  if (!also.length || !(inst.models.__nodes ?? []).includes(SPLIT_NODE) || !denseRun(job, inst)) return undefined
+  return getInstances().filter((i) => !i.connector.node && i.connector.managed?.cudaDevice !== undefined && also.includes(i.connector.managed.cudaDevice))
+}
+
+const partnerBusy = (i: Instance): boolean => (inflight.get(i.connector.id)?.size ?? 0) > 0 || lent.has(i.connector.id) || i.queueRemaining > 0
+
+/** The other GPUs' ComfyUIs a clip about to go to `inst` can borrow — all of them idle — or undefined to run it on one GPU. */
+function splitPartners(inst: Instance, job: GenJob): Instance[] | undefined {
+  const partners = splitCandidates(inst, job)
+  if (!partners) return undefined
+  return partners.some((p) => partnerBusy(p) || (reserved.has(p.connector.id) && reserved.get(p.connector.id) !== job.id)) ? undefined : partners
+}
+
+// What the split measured on each ComfyUI that can borrow GPUs (`GET /stitch/split`, read after its clips): per job
+// size, each way → seconds a step. When the fastest way here always borrows another GPU, a clip waits for that GPU's
+// current job instead of starting alone on the slower card (`HOLD_MS` at most), and holds it (`reserved`).
+const splitSeen = new Map<string, { gpus: string[]; measured: Record<string, Record<string, number>> }>()
+/** ComfyUI connector id → the clip waiting to borrow it (no new job goes there meanwhile). */
+const reserved = new Map<string, string>()
+const holdSince = new Map<string, number>()
+const HOLD_MS = 20 * 60_000
+
+async function readSplit(inst: Instance): Promise<void> {
+  try {
+    const r = await fetch(`${inst.connector.url.replace(/\/+$/, '')}/stitch/split`, { signal: AbortSignal.timeout(3000) })
+    if (!r.ok) return
+    const j = (await r.json()) as { gpus?: string[]; measured?: Record<string, Record<string, number>> }
+    if (j.gpus?.length) splitSeen.set(inst.connector.id, { gpus: j.gpus, measured: j.measured ?? {} })
+  } catch {
+    // not answering: keep what it said before
+  }
+}
+
+/** On this ComfyUI, has the fastest way for every size measured used another GPU? */
+function borrowingWins(inst: Instance): boolean {
+  const st = splitSeen.get(inst.connector.id)
+  if (!st) return false
+  const bests = Object.values(st.measured).map((ways) => Object.entries(ways).sort((a, b) => a[1] - b[1])[0]?.[0])
+  return bests.length > 0 && bests.every((w) => !!w && w !== st.gpus[0])
+}
+
+/** Hold the clip for its partners' current jobs to finish (and reserve them), when borrowing them wins here. */
+function holdForPartners(inst: Instance, job: GenJob): boolean {
+  const partners = splitCandidates(inst, job)
+  if (!partners?.length || !borrowingWins(inst)) return false
+  // never behind another clip (that could take long), never for long
+  const since = holdSince.get(job.id) ?? Date.now()
+  if (Date.now() - since > HOLD_MS) return false
+  if (partners.some((p) => [...(inflight.get(p.connector.id) ?? [])].some((id) => jobs.get(id)?.kind === 'video'))) return false
+  holdSince.set(job.id, since)
+  for (const p of partners) if (!reserved.has(p.connector.id)) reserved.set(p.connector.id, job.id)
+  return true
+}
+
+function releaseHold(jobId: string): void {
+  holdSince.delete(jobId)
+  for (const [c, j] of reserved) if (j === jobId) reserved.delete(c)
+}
+
+function releaseLent(jobId: string): void {
+  releaseHold(jobId)
+  const ids = lending.get(jobId)
+  if (!ids) return
+  lending.delete(jobId)
+  for (const id of ids) if (lent.get(id) === jobId) lent.delete(id)
+}
+
+/** Is this ComfyUI lent to a clip right now? (Free GPU memory and the flows planner leave it alone meanwhile.) */
+export function lentTo(connectorId: string): string | undefined {
+  return lent.get(connectorId)
 }
 
 let pumping = false
@@ -652,9 +760,13 @@ export function pump(): void {
       const pool = job.pin && eligibleNow.some((i) => i.connector.id === job.pin) ? eligibleNow.filter((i) => i.connector.id === job.pin) : eligibleNow
       const withModels = pool.filter((i) => capable(i, job))
       const usable = withModels.length ? withModels : pool.filter((i) => !i.connector.node)
+      // a ComfyUI rendering a clip on borrowed GPUs takes no second clip meanwhile: the next one borrows them too
+      const splitting = (i: Instance): boolean => [...lending.keys()].some((id) => jobs.get(id)?.connectorId === i.connector.id)
       const candidates = usable
         .map((i) => ({ i, load: inflight.get(i.connector.id)?.size ?? 0 }))
-        .filter((c) => c.load < MAX_INFLIGHT)
+        // lent (or held for a clip about to borrow it) to a clip on another ComfyUI: its GPU is busy with that
+        .filter((c) => c.load < MAX_INFLIGHT && !lent.has(c.i.connector.id) && !(reserved.has(c.i.connector.id) && reserved.get(c.i.connector.id) !== job.id))
+        .filter((c) => !(splitCandidates(c.i, job) && splitting(c.i)))
         .sort((a, b) => a.load - b.load || (b.i.vramFree ?? 0) - (a.i.vramFree ?? 0))
       const target = candidates[0]?.i
       if (!target) {
@@ -672,7 +784,16 @@ export function pump(): void {
       const set = inflight.get(target.connector.id) ?? new Set()
       set.add(job.id)
       inflight.set(target.connector.id, set)
+      const partners = splitPartners(target, job)
+      if (!partners && holdForPartners(target, job)) {
+        if (job.waiting !== 'busy') update(job.id, { waiting: 'busy', phase: 'Waiting for the other GPU — it renders clips faster here' })
+        continue
+      }
       job.connectorId = target.connector.id
+      if (partners) {
+        lending.set(job.id, partners.map((p) => p.connector.id))
+        for (const p of partners) lent.set(p.connector.id, job.id)
+      }
       void dispatch(job, target)
     }
   } finally {
@@ -731,6 +852,8 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
   const params: Record<string, unknown> = { ...job.params }
   // The GPU it renders on: quality presets ("Auto") and the lip-sync pass's chunks are sized for it.
   if (inst.vramTotal && params.gpuVramGb === undefined) params.gpuVramGb = Math.round((inst.vramTotal / 1024 ** 3) * 10) / 10
+  // Other GPUs lent to it (splitPartners): the recipe adds Stitch's split node.
+  params.splitGpus = lending.has(job.id)
   // Image and music recipes: pick random seeds here and remember them, so a result can be reproduced ("reuse seed").
   if (recipe.kind === 'image' || recipe.kind === 'audio') {
     const seeds: Record<string, number> = {}
@@ -842,6 +965,18 @@ async function dispatch(job: GenJob, inst: Instance): Promise<void> {
     update(job.id, { connectorId: inst.connector.id, waiting: undefined, missing: undefined })
     const graph = await buildGraph(job, inst)
     if (canceled()) return giveUp()
+    const borrowed = lending.get(job.id)
+    if (borrowed?.length) {
+      // the GPUs it borrows let go of their models first (kept in their RAM cache for their next job)
+      update(job.id, { phase: borrowed.length > 1 ? 'Borrowing the other GPUs…' : 'Borrowing the other GPU…' })
+      await Promise.all(borrowed.map((id) => unloadModels(id)))
+      // an engine that fills a GPU (Strata) lets go of the borrowed ones too
+      for (const id of borrowed) {
+        const p = getInstances().find((i) => i.connector.id === id)
+        if (p && beforeRender) await beforeRender(p, (text) => update(job.id, { phase: text })).catch((err: unknown) => console.warn('[comfy] making room on the borrowed GPU:', err instanceof Error ? err.message : err))
+      }
+      if (canceled()) return giveUp()
+    }
     if (beforeRender && !inst.connector.node) {
       await beforeRender(inst, (text) => update(job.id, { phase: text })).catch((err: unknown) => console.warn('[comfy] making room before the render:', err instanceof Error ? err.message : err))
       if (canceled()) return giveUp()

@@ -115,6 +115,14 @@
         "to": "craft"
       },
       {
+        "from": "resources/comfy-nodes",
+        "to": "comfy-nodes",
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**"
+        ]
+      },
+      {
         "from": "resources/strata",
         "to": "strata",
         "filter": [

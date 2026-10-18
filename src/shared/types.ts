@@ -70,6 +70,12 @@ export interface GpuSettings {
   managed: boolean
   /** GPUs on linked PCs that join the pool (auto-balancing and pinning). */
   remote?: NodeGpu[]
+  /**
+   * A video clip may use this PC's other GPUs while they're free (default 'auto'; 'off' = one GPU a clip): the
+   * ComfyUI that renders it sees them and Stitch's split node gives each GPU the share that finishes soonest — the
+   * fastest GPU alone when the others would only slow it down (a slower card, a narrow PCIe slot).
+   */
+  videoSplit?: 'auto' | 'off'
 }
 
 export interface AppSettings {
@@ -326,7 +332,8 @@ export interface ComfyConnector extends ConnectorBase {
   /** Which job kinds this instance accepts. Empty = everything. */
   roles: GenKind[]
   /** When set, Stitch launches and owns this ComfyUI process. */
-  managed?: { cudaDevice?: number; port: number }
+  /** `alsoGpus`: this PC's other GPUs it can see and borrow for a clip (`GpuSettings.videoSplit`). */
+  managed?: { cudaDevice?: number; port: number; alsoGpus?: number[] }
   /** ComfyUI run by the Stitch on a linked node PC, reached through the authenticated link (`url` is the local tunnel). */
   node?: NodeGpu
 }

@@ -171,6 +171,8 @@ export function jobStatusText(j: GenJob): string {
         const files = j.missing?.files ?? []
         return files.length === 1 ? `${files[0]} isn’t on ${pc}` : files.length ? `${files[0]} and ${files.length - 1} more aren’t on ${pc}` : `Waiting for models on ${pc}`
       }
+      // e.g. a clip waiting for the GPU it borrows to finish its job ("Waiting for the other GPU…")
+      if (j.waiting === 'busy' && j.phase) return j.phase
       return 'Queued'
     case 'running':
       // Phone renders report their own steps; before the first one the phone loads its model.

@@ -266,6 +266,18 @@ export function registerComfy(): void {
   })
   handle('gpu:list', () => detectGpus())
   handle('gpu:apply', () => applyGpuLayout())
+  handle('gpu:splitStatus', async () => {
+    const inst = allInstances().find((i) => i.online && !i.connector.node && i.connector.managed?.alsoGpus?.length)
+    if (!inst) return null
+    try {
+      const r = await fetch(`${inst.connector.url.replace(/\/+$/, '')}/stitch/split`, { signal: AbortSignal.timeout(3000) })
+      if (!r.ok) return null
+      const j = (await r.json()) as { gpus?: string[]; measured?: Record<string, Record<string, number>> }
+      return { gpus: j.gpus ?? [], measured: j.measured ?? {} }
+    } catch {
+      return null
+    }
+  })
 
   handle('gen:recipes', () => listRecipes())
   // A phone catching up after a reconnect: whether the list changed since `sig` (it's ~100 KB a read). `null` asks
@@ -286,6 +298,31 @@ export function registerComfy(): void {
 }
 
 const MANAGED_BASE_PORT = 8190
+
+/** A ComfyUI that renders video also sees this PC's other enabled GPUs, to borrow them for a clip (jobs.ts splitPartners). */
+function splitGpusFor(gpu: number, roles: GenKind[], local: number[]): number[] {
+  return getSettings().gpu.videoSplit !== 'off' && (!roles.length || roles.includes('video')) ? local.filter((g) => g !== gpu) : []
+}
+
+/**
+ * At launch: the managed ComfyUIs' borrowable GPUs (`managed.alsoGpus`) as the settings say now — so the setting's
+ * default (or a change made elsewhere) applies without Settings → GPUs → Apply. Only GPUs nvidia-smi sees: a GPU that's
+ * gone would stop ComfyUI from starting.
+ */
+async function syncSplitGpus(): Promise<void> {
+  if (!getSettings().gpu.managed) return
+  const gpus = await detectGpus().catch(() => [])
+  if (!gpus.length) return
+  const local = enabledGpus(gpus.map((g) => g.index))
+  const col = db('connectors')
+  for (const c of comfyConnectors()) {
+    if (!c.managed || c.node || c.managed.cudaDevice === undefined || processState(c.id) !== 'stopped') continue
+    const also = splitGpusFor(c.managed.cudaDevice, c.roles, local)
+    if (JSON.stringify(c.managed.alsoGpus ?? []) === JSON.stringify(also)) continue
+    const { alsoGpus: _was, ...rest } = c.managed
+    col.put({ ...c, managed: also.length ? { ...rest, alsoGpus: also } : rest })
+  }
+}
 
 /**
  * Rebuild the Stitch-managed ComfyUI instances from settings.gpu: one per
@@ -314,6 +351,8 @@ export async function applyGpuLayout(): Promise<void> {
   const names = new Map(gpus.map((g) => [g.index, g.name.replace(/NVIDIA GeForce /i, '')]))
   const plan = fullPlan.filter((p) => !p.device.node).map((p) => ({ gpu: p.device.gpu, roles: p.roles }))
   const wanted = new Set(plan.map((p) => `comfy-gpu${p.gpu}`))
+  const local = gpus.length ? enabledGpus(gpus.map((g) => g.index)) : []
+  const alsoFor = (p: { gpu: number; roles: GenKind[] }): number[] => splitGpusFor(p.gpu, p.roles, local)
 
   for (const c of managed) {
     if (!wanted.has(c.id)) {
@@ -325,7 +364,9 @@ export async function applyGpuLayout(): Promise<void> {
     const id = `comfy-gpu${p.gpu}`
     const port = MANAGED_BASE_PORT + i
     const prev = col.get(id)
-    const changed = !prev || prev.category !== 'comfy' || prev.managed?.port !== port || JSON.stringify(prev.roles) !== JSON.stringify(p.roles)
+    const also = alsoFor(p)
+    const changed =
+      !prev || prev.category !== 'comfy' || prev.managed?.port !== port || JSON.stringify(prev.roles) !== JSON.stringify(p.roles) || JSON.stringify(prev.managed?.alsoGpus ?? []) !== JSON.stringify(also)
     col.put({
       id,
       name: `ComfyUI · ${names.get(p.gpu) ?? `GPU ${p.gpu}`}`,
@@ -334,7 +375,7 @@ export async function applyGpuLayout(): Promise<void> {
       roles: p.roles,
       enabled: true,
       createdAt: prev?.createdAt ?? Date.now(),
-      managed: { cudaDevice: p.gpu, port }
+      managed: { cudaDevice: p.gpu, port, ...(also.length ? { alsoGpus: also } : {}) }
     })
     if (changed && processState(id) !== 'stopped') stopComfy(id)
   })
@@ -407,14 +448,18 @@ export async function refreshRemoteComfy(): Promise<void> {
 }
 
 export function autoLaunchComfy(): void {
-  if (!getSettings().comfyAutoLaunch) return
-  for (const c of comfyConnectors()) if (c.managed && c.enabled) {
-    try {
-      launchComfy(c, () => void poll())
-    } catch (err) {
-      console.error('[comfy] auto-launch failed', err)
-    }
-  }
+  void syncSplitGpus()
+    .catch((err) => console.warn('[comfy] could not check the GPUs a clip may borrow', err))
+    .finally(() => {
+      if (!getSettings().comfyAutoLaunch) return
+      for (const c of comfyConnectors()) if (c.managed && c.enabled) {
+        try {
+          launchComfy(c, () => void poll())
+        } catch (err) {
+          console.error('[comfy] auto-launch failed', err)
+        }
+      }
+    })
 }
 
 export function shutdownComfy(): void {

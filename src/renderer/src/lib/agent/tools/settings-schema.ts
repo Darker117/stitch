@@ -89,11 +89,12 @@ export const SCHEMA: Record<string, Field> = {
     'Create-with-AI flows (models placed automatically): text / images / voice hardware ("auto", "cpu", or a device key such as "local:0" = GPU 0 of this PC), makeRoom (unload idle models when memory is short), unloadUserModels (also unload LM Studio / Ollama models without asking), preferLoaded, showPlan (show the plan and wait), music (plan music generation too).',
     { text: S(), images: S(), voice: S(), makeRoom: B, unloadUserModels: B, preferLoaded: B, showPlan: B, music: B }
   ),
-  gpu: O('GPU layout (Settings → GPUs): enabled (GPU indices Stitch may use), assign { image, video, audio, voice } → which GPU runs each, managed (Stitch runs its own ComfyUI per GPU), remote (linked PCs’ GPUs in the pool). Applied at once — ComfyUI may restart.', {
+  gpu: O('GPU layout (Settings → GPUs): enabled (GPU indices Stitch may use), assign { image, video, audio, voice } → which GPU runs each, managed (Stitch runs its own ComfyUI per GPU), remote (linked PCs’ GPUs in the pool), videoSplit ("auto" = a video clip borrows this PC’s other GPUs while they’re free and runs on whatever measured fastest here — the GPUs together or the fastest one alone; "off" = one GPU a clip). Applied at once — ComfyUI may restart.', {
     enabled: { t: 'array' },
     assign: O('Which GPU runs each workload.', { image: WORKLOAD, video: WORKLOAD, audio: WORKLOAD, voice: WORKLOAD }),
     managed: B,
-    remote: { t: 'array', opt: true }
+    remote: { t: 'array', opt: true },
+    videoSplit: { t: ['auto', 'off'], opt: true }
   }),
   comfyAutoLaunch: { t: 'boolean', hint: 'Start Stitch-managed ComfyUI when Stitch opens.' },
   voiceStudio: O('VoiceStudio in the Voice studio (voice_studio does the rest): dir = where its engine files go (unset = ~/.stitch/voicestudio; a change applies to the next install), stopAfter = idle minutes before its backend stops and frees the GPU (0 = never, default 20), skills = its AI features on / off by id (dub_translation, cinematic_translation, slot_fitting, glossary_extract, direction_parse, dictation_refinement; false = off, unset = on; they run on the text model Stitch uses — the Skills page shows them).', { dir: { t: 'string', opt: true }, stopAfter: { t: 'number', min: 0, max: 1440, opt: true }, skills: { t: 'object', values: { t: 'boolean' }, opt: true } }),

@@ -55,10 +55,20 @@ function extraModelPathsFile(): string | undefined {
   const bases = modelBases()
     .filter((b) => b.kind !== 'comfyui' && (b.kind === 'app' || existsSync(b.dir)) && !comfySearches(b.dir))
     .map((b) => b.dir)
-  if (!bases.length) return undefined
+  const nodes = comfyNodesDir()
+  if (!bases.length && !nodes) return undefined
   const file = join(app.getPath('userData'), 'comfy_extra_model_paths.yaml')
-  writeFileSync(file, comfyYamlFor(bases))
+  // Stitch's own ComfyUI nodes (resources/comfy-nodes: the split across GPUs) load from where Stitch keeps them —
+  // nothing is written into the user's ComfyUI folder.
+  const extra = nodes ? `stitch_nodes:\n  custom_nodes: ${JSON.stringify(nodes.replace(/\\/g, '/'))}\n` : ''
+  writeFileSync(file, (bases.length ? comfyYamlFor(bases) : '') + extra)
   return file
+}
+
+/** Stitch's own ComfyUI nodes, shipped with it. */
+export function comfyNodesDir(): string | undefined {
+  const dirs = app.isPackaged ? [join(process.resourcesPath, 'comfy-nodes')] : [join(app.getAppPath(), 'resources', 'comfy-nodes'), join(__dirname, '../../resources/comfy-nodes')]
+  return dirs.find((d) => existsSync(join(d, 'stitch_split', '__init__.py')))
 }
 
 /** Scan every models folder on disk (used when ComfyUI is offline). */
@@ -100,7 +110,8 @@ export function launchComfy(c: ComfyConnector, onState: () => void): void {
   args.push(...smArgs)
   if (manager === true && !args.includes('--enable-manager')) args.push('--enable-manager')
   if (!args.includes('--preview-method')) args.push('--preview-method', 'auto')
-  if (c.managed?.cudaDevice !== undefined) args.push('--cuda-device', String(c.managed.cudaDevice))
+  // Its own GPU first (ComfyUI's default device), then the ones it may borrow for a clip (`managed.alsoGpus`).
+  if (c.managed?.cudaDevice !== undefined) args.push('--cuda-device', [c.managed.cudaDevice, ...(c.managed.alsoGpus ?? [])].join(','))
   // Renders land in the temp folder until Stitch has them (`comfy/outputs.ts`), and ComfyUI empties its temp folder
   // whenever it starts or stops: each instance gets its own, so one starting never deletes another's render.
   if (!args.includes('--temp-directory')) args.push('--temp-directory', join(app.getPath('userData'), 'comfy-temp', c.id.replace(/[^\w.-]+/g, '_')))
@@ -114,7 +125,8 @@ export function launchComfy(c: ComfyConnector, onState: () => void): void {
 
   const child = spawn(pythonFor(dir), args, {
     cwd: dir,
-    env: { ...process.env, PYTHONUNBUFFERED: '1', CUDA_DEVICE_ORDER: 'PCI_BUS_ID' },
+    // STITCH_SPLIT_DATA: what the split across GPUs measured on this PC, in Stitch's folder (not the ComfyUI install's)
+    env: { ...process.env, PYTHONUNBUFFERED: '1', CUDA_DEVICE_ORDER: 'PCI_BUS_ID', STITCH_SPLIT_DATA: join(app.getPath('userData'), 'data', 'comfy-split.json') },
     windowsHide: true
   })
   const proc: Proc = { child, state: 'starting', logs: [], onState }
