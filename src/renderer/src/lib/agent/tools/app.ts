@@ -180,7 +180,7 @@ async function appState(ctx: AppToolContext): Promise<Record<string, unknown>> {
   const loc = useAppLocation.getState()
   const settings: AppSettings | undefined = useSettings.getState().settings ?? (await within(invoke('settings:get')))
   const [screen, busy, loaded] = await Promise.all([onScreen(loc.path), busyElsewhere(), loadedModels()])
-  const [page, characters, stories, scenarios, songs, chats, assets, projects, timelines, voice, llama, music] = await Promise.all([
+  const [page, characters, stories, scenarios, songs, chats, assets, projects, timelines, voice, llama, music, strata] = await Promise.all([
     describePage(loc.path, loc.search),
     docsOf('characters'),
     docsOf('adventures'),
@@ -192,7 +192,8 @@ async function appState(ctx: AppToolContext): Promise<Record<string, unknown>> {
     docsOf('timelines'),
     within(invoke('voice:engineStatus')),
     within(invoke('llama:status')),
-    nowPlaying()
+    nowPlaying(),
+    within(invoke('strata:status'))
   ])
 
   const gen = useGen.getState()
@@ -250,6 +251,7 @@ async function appState(ctx: AppToolContext): Promise<Record<string, unknown>> {
     },
     voice_engine: voice ? [engineStateLabel(voice).label, engineWhere(voice)].filter(Boolean).join(' · ') : 'unknown',
     ...(llama && llama.state !== 'missing' ? { text_engine: `${llama.state}${llama.model ? ` · ${llama.model}` : ''}` } : {}),
+    ...(strata && strata.state !== 'missing' ? { strata: `${strata.load ? `loading (${strata.load.step})` : strata.state === 'running' && strata.loaded === false ? 'running, model unloaded' : strata.state}${strata.modelName ? ` · ${strata.modelName}` : ''}` } : {}),
     music_player: music ?? 'idle'
   }
 }

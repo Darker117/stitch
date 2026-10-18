@@ -56,9 +56,9 @@ export interface SnapDevice {
 }
 
 export interface SnapHolder {
-  /** 'llama' | 'voice' | 'comfy:<connectorId>' | 'lmstudio:<connectorId>|<model>' | 'ollama:<connectorId>|<model>' */
+  /** 'llama' | 'voice' | 'comfy:<connectorId>' | 'lmstudio:<connectorId>|<model>' | 'ollama:<connectorId>|<model>' | 'strata' */
   id: string
-  kind: 'llama' | 'voice' | 'comfy' | 'lmstudio' | 'ollama'
+  kind: 'llama' | 'voice' | 'comfy' | 'lmstudio' | 'ollama' | 'strata'
   label: string
   /** Bytes per device key (LM Studio / Ollama: estimated from what's unexplained on each GPU). */
   on: Record<string, number>
@@ -89,6 +89,8 @@ export interface SnapText {
   params?: number
   /** Where it's loaded right now. */
   loaded?: { holderId: string }
+  /** Strata: the GPUs it runs on (device keys) — it fills them when it loads. */
+  devices?: string[]
 }
 
 export interface SnapComfy {
@@ -448,7 +450,7 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
       const on = Object.fromEntries(Object.entries(holder.on).filter(([, n]) => n > 256 * MB))
       const devices = Object.keys(on)
       const ok = hwText === 'auto' || (hwText !== 'cpu' && devices.length === 1 && devices[0] === hwText)
-      const inWhat = holder.kind === 'lmstudio' ? ' in LM Studio' : holder.kind === 'ollama' ? ' in Ollama' : holder.kind === 'llama' ? ' in Stitch’s llama.cpp engine' : ''
+      const inWhat = holder.kind === 'lmstudio' ? ' in LM Studio' : holder.kind === 'ollama' ? ' in Ollama' : holder.kind === 'llama' ? ' in Stitch’s llama.cpp engine' : holder.kind === 'strata' ? ' in Strata' : ''
       if (ok) out.push({ m, kind: 'loaded', demand: {}, holds: on, devices, need: 0, cost: base + gen, why: `already loaded${inWhat}`, swapped, holder })
     }
     const friction = isPreferred || holder ? 0 : 10
@@ -532,6 +534,11 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
         out.push({ m, kind: 'ollama', demand: best ? { [best.key]: n } : {}, holds: {}, devices: best ? [best.key] : [], need: n, cost: base + friction + load + gen, why: 'Ollama loads it on the GPU with the most room', swapped })
       } else if (m.kind === 'llamacpp' && !llamaOk) {
         if (isPreferred) notes.push(`${m.name} isn't loaded and automatic model loading is off in Settings → Text engine.`)
+      } else if (m.kind === 'strata') {
+        // Strata takes what's free on its GPUs when it loads (its expert cache adapts): pictures on those GPUs take turns.
+        const keys = (m.devices?.length ? m.devices : local.map((d) => d.key)).filter((k) => dev(k))
+        const demand = Object.fromEntries(keys.map((k) => [k, Math.max(2 * GB, dev(k)!.free - MARGIN)]))
+        out.push({ m, kind: 'other', demand, holds: {}, devices: keys, need: sum(demand), cost: base + friction + 25 + gen, why: 'Strata loads it on its GPUs (it fills what’s free)', swapped })
       } else if (m.kind !== 'llamacpp') {
         out.push({ m, kind: 'other', demand: {}, holds: {}, devices: [], need: 0, cost: base + gen + 5, why: `${m.connectorName} places it itself`, swapped })
       }
@@ -552,6 +559,8 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
     if (h.kind === 'comfy') return { cost: 1.5 + (h.busy ? 8 : 0) + bytes / LOAD_RATE / 2, ask: false }
     if (h.busy) return null
     if (h.kind === 'llama') return { cost: 3 + bytes / LOAD_RATE / 2, ask: false }
+    // Strata loads again in a minute or so (tens of GB back into RAM): worth it only when nothing cheaper frees the room.
+    if (h.kind === 'strata') return { cost: 30 + bytes / LOAD_RATE, ask: false }
     return { cost: 1.5, ask: false }
   }
   const freeAction = (h: SnapHolder, phase: FlowAction['phase'], bytes: number, ask: boolean): FlowAction => {
@@ -568,6 +577,8 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
         return act({ kind: 'lmstudio-unload', phase, target: conn, model, label: `Unload ${h.label} from LM Studio`, bytes, ask })
       case 'ollama':
         return act({ kind: 'ollama-unload', phase, target: conn, model, label: `Unload ${h.label} from Ollama`, bytes, ask })
+      case 'strata':
+        return act({ kind: 'strata-unload', phase, target: h.connectorId, model: h.model, label: `Unload Strata${h.model ? ` (${h.model})` : ''} — it loads again on its next request`, bytes, ask })
     }
   }
 
@@ -722,7 +733,7 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
   const to = chosen.text
   if (to) {
     const m = to.m
-    const engine: FlowTextPlan['engine'] = to.kind === 'pin' ? 'llamacpp' : to.kind === 'cloud' ? 'cloud' : to.kind === 'other' ? 'other' : m.kind === 'llamacpp' ? 'llamacpp' : m.kind === 'lmstudio' ? 'lmstudio' : m.kind === 'ollama' ? 'ollama' : 'other'
+    const engine: FlowTextPlan['engine'] = to.kind === 'pin' ? 'llamacpp' : m.kind === 'strata' ? 'strata' : to.kind === 'cloud' ? 'cloud' : to.kind === 'other' ? 'other' : m.kind === 'llamacpp' ? 'llamacpp' : m.kind === 'lmstudio' ? 'lmstudio' : m.kind === 'ollama' ? 'ollama' : 'other'
     const via = to.kind === 'pin' && !!to.via
     const whereText = to.devices.length ? to.devices.map(where).join(' + ') : to.kind === 'cloud' ? m.connectorName : m.connectorName
     const swappedWhy = to.swapped && preferred ? ` — quicker than ${preferred.name} for this` : ''

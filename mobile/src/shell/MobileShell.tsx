@@ -9,6 +9,7 @@ import { LogoReveal } from '@/components/shell/logo'
 import { CommandPalette } from '@/components/shell/command'
 import { VoiceFloat } from '@/components/shell/voice-float'
 import { NowPlayingPopout } from '@/features/music/player/NowPlaying'
+import { StrataLoadingFloat } from '@/components/shell/strata-loading'
 import { IconButton } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { useAppNavBridge } from '@/lib/agent/app-nav'
@@ -134,6 +135,7 @@ function PhoneShell({ onPair }: { onPair: () => void }): React.JSX.Element {
       {!detail && <NowPlayingPopout phone />}
       <VoiceFloat />
       <AgentPointer />
+      {!detail && <StrataLoadingFloat phone />}
       <LinkBanner onPair={onPair} />
       <AppUpdateBanner />
       <UploadPill />

@@ -101,6 +101,8 @@ export function reasoningFields(kind: LlmKind, r: LlmReasoning): Record<string, 
     // llama-server hands chat_template_kwargs to the model's Jinja template (Qwen3-style enable_thinking).
     case 'llamacpp':
       return { chat_template_kwargs: { enable_thinking: r !== 'off' }, ...(r === 'low' || r === 'medium' || r === 'high' ? { reasoning_effort: r } : {}) }
+    case 'strata':
+      return { reasoning_effort: r === 'off' ? 'none' : r === 'on' ? 'medium' : r }
     default:
       return {}
   }
@@ -127,6 +129,9 @@ export function effortFields(kind: LlmKind, model: string, e: ThinkingEffort, bu
     // LM Studio 0.4.8+: none | minimal | low | medium | high | xhigh (on / off models: none = off, the rest = on).
     case 'lmstudio':
       return { reasoning_effort: e === 'off' ? 'none' : e === 'max' ? 'xhigh' : e }
+    // Strata: none / low / medium / high (its high is the model's xhigh), and an exact budget it ends the thinking at.
+    case 'strata':
+      return { reasoning_effort: e === 'off' ? 'none' : e === 'max' || e === 'ultra' ? 'high' : e, ...(e !== 'off' && budget ? { reasoning_budget_tokens: clampBudget(budget) } : {}) }
     // llama-server hands chat_template_kwargs to the Jinja template: gpt-oss reads reasoning_effort, Qwen3-style
     // templates enable_thinking.
     case 'llamacpp':
@@ -137,8 +142,21 @@ export function effortFields(kind: LlmKind, model: string, e: ThinkingEffort, bu
   }
 }
 
+/** How far a server got reading a long prompt (llama.cpp's `prompt_progress`: Strata sends it when asked). */
+export interface PromptProgress {
+  total: number
+  cache: number
+  processed: number
+  time_ms: number
+}
+let promptProgress: ((connectorId: string, p: PromptProgress | null) => void) | undefined
+/** services/strata shows it while a long prompt is read (null = the reply has started, or it ended). */
+export function setPromptProgressHook(fn: typeof promptProgress): void {
+  promptProgress = fn
+}
+
 /** Servers that report usage in the stream when asked (`stream_options.include_usage`). */
-const USAGE_IN_STREAM = new Set<LlmKind>(['openai', 'gemini', 'lmstudio', 'llamacpp', 'openai-compatible'])
+const USAGE_IN_STREAM = new Set<LlmKind>(['openai', 'gemini', 'lmstudio', 'llamacpp', 'openai-compatible', 'strata'])
 
 /** x-ratelimit-* response headers (OpenAI and servers that copy them). */
 export function rateLimitsOf(h: Headers): LlmRateLimits | undefined {
@@ -195,6 +213,8 @@ export async function streamOpenAi(
       if (req.effort) Object.assign(body, effortFields(c.kind, req.model, req.effort, req.thinkingBudget))
       else if (req.reasoning) Object.assign(body, reasoningFields(c.kind, req.reasoning))
       if (USAGE_IN_STREAM.has(c.kind) && streamed) body.stream_options = { include_usage: true }
+      // Strata: how far it is reading a long prompt (a fresh chat's first turn reads tens of thousands of tokens).
+      if (c.kind === 'strata' && streamed) body.return_progress = true
     }
     if (req.tools?.length) {
       body.tools = req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }))
@@ -251,6 +271,7 @@ export async function streamOpenAi(
   let firstTokens: LlmTokenProb[] | undefined
   const rateLimits = rateLimitsOf(res.headers)
   const calls = new Map<number, { id: string; name: string; args: string }>()
+  let reading = c.kind === 'strata'
   if (!streamed) {
     const j = (await res.json()) as {
       choices?: { message?: { content?: string | null; reasoning_content?: string; tool_calls?: { id?: string; function?: { name?: string; arguments?: string } }[] }; finish_reason?: string }[]
@@ -283,6 +304,8 @@ export async function streamOpenAi(
       continue
     }
     if (j.error) throw new Error(j.error.message ?? 'Stream error')
+    const pp = (j as { prompt_progress?: PromptProgress }).prompt_progress
+    if (pp && typeof pp.total === 'number') promptProgress?.(c.id, pp)
     if (j.usage && typeof j.usage.prompt_tokens === 'number') {
       usage = {
         input: j.usage.prompt_tokens,
@@ -295,6 +318,10 @@ export async function streamOpenAi(
     const choice = j.choices?.[0]
     if (!choice) continue
     const d = choice.delta
+    if (reading && (d?.content || d?.reasoning_content || d?.reasoning || d?.tool_calls?.length)) {
+      reading = false
+      promptProgress?.(c.id, null)
+    }
     const thought = d?.reasoning_content ?? d?.reasoning
     if (thought) onReasoning?.(thought)
     if (req.firstProbs && !firstTokens && d?.content) {
@@ -388,14 +415,18 @@ export async function listOpenAiModels(c: LlmConnector, key?: string): Promise<L
       supported_parameters?: string[]
       architecture?: { input_modalities?: string[] }
       top_provider?: { max_completion_tokens?: number | null }
+      /** Strata / llama.cpp router: the loaded context. */
+      meta?: { n_ctx?: number }
     }[]
   }
   let models: LlmModelInfo[] = (j.data ?? []).map((m) => ({
     id: c.kind === 'gemini' ? m.id.replace(/^models\//, '') : m.id,
     name: m.name,
-    contextLength: m.context_length,
+    contextLength: m.context_length ?? m.meta?.n_ctx,
     description: m.description?.slice(0, 200),
-    ...(c.kind === 'openrouter' ? openRouterCaps(m) : {})
+    ...(c.kind === 'openrouter' ? openRouterCaps(m) : {}),
+    // Strata elsewhere (another PC): it thinks, takes tools, and pictures when its encoder is on.
+    ...(c.kind === 'strata' ? { thinks: true, toolUse: true, vision: !!m.architecture?.input_modalities?.includes('image') } : {})
   }))
   if (c.kind === 'openai' || c.kind === 'gemini') models = models.filter((m) => !NON_CHAT.test(m.id))
   return models.sort((a, b) => a.id.localeCompare(b.id))

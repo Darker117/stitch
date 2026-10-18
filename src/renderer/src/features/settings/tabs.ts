@@ -11,7 +11,7 @@ export const SETTINGS_TAB_LIST: readonly { value: SettingsTab; label: string; de
   { value: 'images', label: 'Images', detail: 'image model + settings per kind of picture: chat, edits, portraits, sheets, locations, director, covers, artwork, avatar' },
   { value: 'gpus', label: 'GPUs', detail: 'which GPU runs what, free GPU memory', pc: true },
   { value: 'computers', label: 'Computers', detail: 'linked PCs', pc: true },
-  { value: 'engine', label: 'Text engine', detail: 'llama.cpp', pc: true },
+  { value: 'engine', label: 'Text engine', detail: 'llama.cpp (engine / hardware / runtime) and Strata (part=strata: the big local model — install, start, models, sharing the GPUs)', pc: true },
   { value: 'agents', label: 'Agents', detail: 'DeepSeek Harness on/off, start with Stitch, start / stop', pc: true },
   { value: 'automations', label: 'Automations', detail: 'where create-with-AI flows run', pc: true },
   { value: 'storage', label: 'Models & storage', detail: 'folders, ffmpeg', pc: true },

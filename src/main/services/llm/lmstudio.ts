@@ -259,6 +259,12 @@ export function setLmStudioGpuProbe(fn: typeof gpuProbe): void {
  * (the one used longest ago first) — switching a chat to another model no longer stacks them in VRAM. The user's own
  * loads and any model answering a request are never touched.
  */
+/** Another engine that fills the GPUs while idle (Strata) — asked when LM Studio's own idle models weren't enough. */
+let otherRoom: ((why: string) => Promise<unknown>) | undefined
+export function setLmStudioOtherRoom(fn: typeof otherRoom): void {
+  otherRoom = fn
+}
+
 async function roomFor(c: LlmConnector, key: string | undefined, m: V1Model): Promise<void> {
   const size = m.size_bytes ?? 0
   if (!size) return
@@ -287,6 +293,7 @@ async function roomFor(c: LlmConnector, key: string | undefined, m: V1Model): Pr
     publish({ connectorId: c.id, model: x.key, state: 'unloaded', maxContextLength: x.max_context_length })
     console.log(`[lmstudio] unloaded ${x.key} (idle, loaded by Stitch) to make room for ${m.key}`)
   }
+  if (free < need && otherRoom) await otherRoom(`LM Studio loading ${m.key}`)
 }
 
 /**

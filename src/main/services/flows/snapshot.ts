@@ -25,6 +25,8 @@ import { nodeVoiceHolders, voiceTarget, voiceWhere } from '../../cluster/voice-r
 import { instanceModels, nodeNameOf } from '../../cluster/where'
 import { engineInstalled, engineStatus, engineUrl, isLocalUrl, voiceDeviceState } from '../voice/engine'
 import { needFor } from '../voice/needs'
+import { strataHolding, strataStatus } from '../strata'
+import { STRATA_CONNECTOR, strataArenaBytes } from '@shared/strata'
 import type { FlowSnapshot, SnapComfy, SnapDevice, SnapHolder, SnapRecipe, SnapText } from './plan'
 
 const GB = 2 ** 30
@@ -196,7 +198,7 @@ function llmConnectors(): LlmConnector[] {
 function defaultLlm(conns: LlmConnector[]): LlmRef | undefined {
   const d = getSettings().defaultLlm
   if (d && conns.some((c) => c.id === d.connectorId)) return d
-  const local = (k: LlmConnector['kind']): boolean => k === 'ollama' || k === 'lmstudio' || k === 'openai-compatible' || k === 'llamacpp'
+  const local = (k: LlmConnector['kind']): boolean => k === 'ollama' || k === 'lmstudio' || k === 'openai-compatible' || k === 'llamacpp' || k === 'strata'
   const c = [...conns].filter((x) => x.models?.length).sort((a, b) => Number(local(b.kind)) - Number(local(a.kind)))[0]
   return c ? { connectorId: c.id, model: c.models![0].id } : undefined
 }
@@ -234,6 +236,19 @@ async function textModels(refs: (LlmRef | undefined)[]): Promise<TextScan> {
         for (const f of llamaModelFiles()) {
           texts.push({ connectorId: c.id, connectorName: c.name, kind: c.kind, model: f.id, name: f.name, local: true, path: f.path, bytes: f.size + projectorBytes(f.path), ...ggufFacts(f.path), loaded: samePath(llamaLoaded, f.path) ? { holderId: 'llama' } : undefined })
         }
+        return
+      }
+      // Strata (Stitch-run): its installed models; loaded, it holds most of each of its GPUs.
+      if (c.kind === 'strata' && c.id === STRATA_CONNECTOR) {
+        const held = await strataHolding().catch(() => null)
+        const st = strataStatus()
+        for (const m of c.models ?? []) {
+          const sm = st.models.find((x) => x.name === m.id)
+          const keys = (sm?.gpus ?? []).map((i) => `local:${i}`)
+          // ~30 B parameters' worth of time per token (it writes 30–60 tokens/s on 12–16 GB cards).
+          texts.push({ connectorId: c.id, connectorName: c.name, kind: 'strata', model: m.id, name: m.name ?? m.id, local: true, params: 30, bytes: strataArenaBytes(sm?.id), ...(keys.length ? { devices: keys } : {}), loaded: held && st.modelName === m.id ? { holderId: 'strata' } : undefined })
+        }
+        if (held) holders.push({ id: 'strata', kind: 'strata', label: 'Strata', on: Object.fromEntries(held.gpus.map((g) => [`local:${g.index}`, g.bytes])), busy: held.busy, model: held.model, connectorId: c.id, user: held.user })
         return
       }
       if (c.kind === 'lmstudio' && isLocalBase(c)) {

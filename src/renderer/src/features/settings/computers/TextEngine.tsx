@@ -1,6 +1,7 @@
 // Settings → Text engine: Stitch's llama.cpp. Every GGUF on this PC is a model under "llama.cpp" in
 // the pickers; a chat that asks for another one loads it on demand. Engine (models, placement
-// plan, loading rules), Hardware (GPUs, priority, strategy, resource monitor) and Runtime (builds).
+// plan, loading rules), Hardware (GPUs, priority, strategy, resource monitor) and Runtime (builds) —
+// and Strata, the big local model (`../engine/Strata.tsx`).
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
@@ -23,6 +24,7 @@ import { toast } from '@/stores/toast'
 import { ctxLabel, PlanView, useCountdown, usePlan } from '../engine/common'
 import { EngineHardware } from '../engine/EngineHardware'
 import { EngineRuntime } from '../engine/EngineRuntime'
+import { StrataPanel } from '../engine/Strata'
 
 const CONTEXTS = [2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144]
 const IDLE = [0, 5, 10, 15, 30, 60]
@@ -301,18 +303,18 @@ function EngineTab({ onLayers }: { onLayers: (n: number | undefined) => void }):
   )
 }
 
-type Part = 'engine' | 'hardware' | 'runtime'
+type Part = 'engine' | 'hardware' | 'runtime' | 'strata'
 
 /** Settings → Text engine. */
 export function TextEngine(): React.JSX.Element {
   // Keeps llama:status events flowing and linked PCs' hardware fresh while the page is open.
   useClusterLive()
   const [params, setParams] = useSearchParams()
-  const part = (['engine', 'hardware', 'runtime'] as Part[]).find((p) => p === params.get('part')) ?? 'engine'
+  const part = (['engine', 'hardware', 'runtime', 'strata'] as Part[]).find((p) => p === params.get('part')) ?? 'engine'
   const [layers, setLayers] = useState<number | undefined>()
   return (
     <div className="space-y-6">
-      <div className="relative overflow-hidden rounded-2xl border border-line bg-white/[0.02] p-5 max-md:p-4">
+      {part !== 'strata' && <div className="relative overflow-hidden rounded-2xl border border-line bg-white/[0.02] p-5 max-md:p-4">
         <div className="pointer-events-none absolute -top-20 -right-12 size-64 rounded-full bg-[radial-gradient(circle,var(--accent),transparent_65%)] opacity-20 blur-2xl" />
         <div className="relative flex items-start gap-4 max-md:gap-3.5">
           <div className="grid size-11 shrink-0 place-items-center rounded-2xl bg-grad text-white shadow-[0_10px_30px_-10px_var(--accent)]">
@@ -325,14 +327,15 @@ export function TextEngine(): React.JSX.Element {
             </p>
           </div>
         </div>
-      </div>
+      </div>}
       <Tabs
         value={part}
         onChange={(p) => setParams({ tab: 'engine', part: p }, { replace: true })}
         items={[
           { value: 'engine', label: 'Engine' },
           { value: 'hardware', label: 'Hardware' },
-          { value: 'runtime', label: 'Runtime' }
+          { value: 'runtime', label: 'Runtime' },
+          { value: 'strata', label: 'Strata' }
         ]}
       />
       <AnimatePresence mode="wait" initial={false}>
@@ -340,6 +343,7 @@ export function TextEngine(): React.JSX.Element {
           {part === 'engine' && <EngineTab onLayers={setLayers} />}
           {part === 'hardware' && <EngineHardware layers={layers} />}
           {part === 'runtime' && <EngineRuntime />}
+          {part === 'strata' && <StrataPanel />}
         </motion.div>
       </AnimatePresence>
     </div>

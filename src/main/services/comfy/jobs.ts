@@ -388,6 +388,15 @@ function releaseUploads(jobId: string): void {
 
 /** Jobs held until a ComfyUI has unloaded its models. */
 const unloading = new Set<string>()
+
+/**
+ * Before a prompt goes to a ComfyUI on this PC: an engine that fills its GPU (Strata) lets go while it's idle — set by
+ * services/strata. `note` says what the job waits for meanwhile.
+ */
+let beforeRender: ((inst: Instance, note: (text: string | undefined) => void) => Promise<void>) | undefined
+export function setBeforeRender(fn: typeof beforeRender): void {
+  beforeRender = fn
+}
 /** One unload per ComfyUI at a time; jobs asking meanwhile wait for the same one. */
 const unloads = new Map<string, Promise<void>>()
 
@@ -833,6 +842,10 @@ async function dispatch(job: GenJob, inst: Instance): Promise<void> {
     update(job.id, { connectorId: inst.connector.id, waiting: undefined, missing: undefined })
     const graph = await buildGraph(job, inst)
     if (canceled()) return giveUp()
+    if (beforeRender && !inst.connector.node) {
+      await beforeRender(inst, (text) => update(job.id, { phase: text })).catch((err: unknown) => console.warn('[comfy] making room before the render:', err instanceof Error ? err.message : err))
+      if (canceled()) return giveUp()
+    }
     // Pictures and sounds render into ComfyUI's temp folder, never its outputs: they stay only in Stitch.
     const temps = keepInApp(graph)
     const promptId = await inst.client.queuePrompt(graph)

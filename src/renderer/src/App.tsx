@@ -29,6 +29,7 @@ import { SystemHost } from '@/features/system/SystemWindow'
 import { AgentPointer } from '@/components/agent-pointer'
 import { BusyReport } from '@/components/shell/busy-report'
 import { PageBoundary, QuietBoundary, RouteError } from '@/components/error-boundary'
+import { StrataLoadingFloat } from '@/components/shell/strata-loading'
 
 // Pages load on demand and are warmed in the background right after first paint — on a phone only the pages its tab
 // bar leads to (and the story player), since every page warmed there is code a phone parses and keeps in memory.
@@ -146,6 +147,9 @@ function Shell(): React.JSX.Element {
       <QuietBoundary area="agent pointer">
         <AgentPointer />
       </QuietBoundary>
+      <QuietBoundary area="strata loading">
+        <StrataLoadingFloat />
+      </QuietBoundary>
       <BusyReport />
       <QuietBoundary area="update prompt">
         <UpdatePrompt left={gutter + 8} />
@@ -182,6 +186,9 @@ function Immersive(): React.JSX.Element {
       </QuietBoundary>
       <QuietBoundary area="agent pointer">
         <AgentPointer />
+      </QuietBoundary>
+      <QuietBoundary area="strata loading">
+        <StrataLoadingFloat />
       </QuietBoundary>
       <BusyReport />
       <QuietBoundary area="update prompt">

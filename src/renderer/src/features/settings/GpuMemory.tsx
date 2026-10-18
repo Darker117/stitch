@@ -1,8 +1,8 @@
-// Free GPU memory: live VRAM per GPU, what holds it (Stitch's engines, ComfyUI, LM Studio, Ollama)
+// Free GPU memory: live VRAM per GPU, what holds it (Stitch's engines, Strata, ComfyUI, LM Studio, Ollama)
 // with an Unload per row and one "Free GPU memory" for all, and the other programs using the GPU.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Box, ChevronDown, Eraser, MemoryStick, MessageSquareText, Mic2, RefreshCw, Server, Workflow } from 'lucide-react'
+import { Box, ChevronDown, Eraser, Layers, MemoryStick, MessageSquareText, Mic2, RefreshCw, Server, Workflow } from 'lucide-react'
 import type { GpuHolder, GpuMemory as Mem } from '@shared/ipc'
 import { errorText, invoke } from '@/lib/api'
 import { cn, formatBytes } from '@/lib/utils'
@@ -17,7 +17,8 @@ const ICON: Record<GpuHolder['kind'], React.ReactNode> = {
   voice: <Mic2 />,
   comfy: <Workflow />,
   lmstudio: <Box />,
-  ollama: <Box />
+  ollama: <Box />,
+  strata: <Layers />
 }
 
 export function GpuMemoryPanel({ className }: { className?: string }): React.JSX.Element {
@@ -94,7 +95,7 @@ export function GpuMemoryPanel({ className }: { className?: string }): React.JSX
       >
         GPU memory
       </SectionTitle>
-      <p className="mt-1 text-[12.5px] text-fg-3">Unload every model Stitch, ComfyUI, LM Studio and Ollama keep on your GPUs. They load again the next time you use them.</p>
+      <p className="mt-1 text-[12.5px] text-fg-3">Unload every model Stitch, Strata, ComfyUI, LM Studio and Ollama keep on your GPUs. They load again the next time you use them.</p>
 
       {/* Per-GPU usage */}
       <motion.div variants={stagger(0.04)} initial="initial" animate="animate" className="mt-4 grid grid-cols-2 gap-2.5 max-md:grid-cols-1">

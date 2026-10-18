@@ -16,6 +16,7 @@ import type { NavDef } from '@/components/shell/sidebar'
 import { VoiceFloat } from '@/components/shell/voice-float'
 import { AgentPointer } from '@/components/agent-pointer'
 import { NowPlayingPopout } from '@/features/music/player/NowPlaying'
+import { StrataLoadingFloat } from '@/components/shell/strata-loading'
 import { DirectorHost } from '@/features/studio/director/LazyHost'
 import { SystemHost } from '@/features/system/SystemWindow'
 import { useAppNavBridge } from '@/lib/agent/app-nav'
@@ -85,6 +86,7 @@ export function TabletShell({ onPair }: { onPair: () => void }): React.JSX.Eleme
       </main>
       <JobTray />
       <NowPlayingPopout />
+      <StrataLoadingFloat />
       <VoiceFloat />
       <DirectorHost />
       <SystemHost />

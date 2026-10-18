@@ -638,9 +638,9 @@ export interface LlamaDevice {
 
 /** Something that holds GPU memory and can let go of it on request (Free GPU memory). */
 export interface GpuHolder {
-  /** 'llama' | 'voice' | 'comfy:<connectorId>' | 'lmstudio:<connectorId>' | 'ollama:<connectorId>' */
+  /** 'llama' | 'voice' | 'comfy:<connectorId>' | 'lmstudio:<connectorId>' | 'ollama:<connectorId>' | 'strata' */
   id: string
-  kind: 'llama' | 'voice' | 'comfy' | 'lmstudio' | 'ollama'
+  kind: 'llama' | 'voice' | 'comfy' | 'lmstudio' | 'ollama' | 'strata'
   label: string
   /** What is loaded (model names), or where it runs. */
   detail?: string
@@ -1225,6 +1225,39 @@ export interface IpcInvoke {
   /** CPU, RAM and GPUs (this PC and linked PCs) with live usage, for the resource monitor. */
   'llama:hardware': [[], LlamaHardware]
 
+  // Strata: the big local model (@shared/strata, services/strata). The model loads with Start or the first request.
+  /** `fresh` = read the folder, the server and the GPUs again. */
+  'strata:status': [[fresh?: boolean], import('./strata').StrataStatus]
+  /** Start an installed model (config tag or model name; unset = the default). Resolves once it answers. */
+  'strata:start': [[model?: string], import('./strata').StrataStatus]
+  /** Stop the server Stitch started (a Strata the user runs is only unloaded: `note` says so). */
+  'strata:stop': [[opts?: { force?: boolean }], import('./strata').StrataStatus & { note?: string }]
+  /** Unload / load the model, the server staying up (it loads again by itself on the next request). */
+  'strata:unload': [[], import('./strata').StrataStatus]
+  'strata:load': [[], import('./strata').StrataStatus]
+  /** What Strata's setup offers and what fits this PC (its own tables, via its MCP server). */
+  'strata:catalog': [[refresh?: boolean], import('./strata').StrataCatalog]
+  /** Drives a new Strata could go on, the roomiest first. */
+  'strata:places': [[], import('./strata').StrataPlace[]]
+  /** An install's plan (download, disk, RAM check) — nothing runs. `place` = where a new Strata goes. */
+  'strata:plan': [[req: import('./strata').StrataInstallRequest & { place?: string }], import('./strata').StrataPlan]
+  /** Install a model (the user's yes: downloads 58–111 GB) — with no Strata yet, Stitch's own copy goes to `place`. PC-only. */
+  'strata:install': [[req: import('./strata').StrataInstallRequest & { place?: string }], import('./strata').StrataStatus]
+  'strata:cancelInstall': [[], import('./strata').StrataStatus]
+  /** Stitch's own copy → the Strata this Stitch ships (code, then Strata's own update of its engine and packages). PC-only. */
+  'strata:update': [[], import('./strata').StrataStatus]
+  /** Use a Strata folder the user already has. PC-only. */
+  'strata:useFolder': [[dir: string], import('./strata').StrataStatus]
+  /** Stop using the folder (nothing on disk is touched). */
+  'strata:forget': [[], import('./strata').StrataStatus]
+  /** The server's output (Stitch-started), the engine's log, or the install's. */
+  'strata:logs': [[which?: 'server' | 'engine' | 'setup'], string[]]
+  /** Strata's own web app (chat, live monitor) in the browser. PC-only. */
+  'strata:openApp': [[], void]
+  /** Which model a folder of model files holds (family + size from the file names), or null. */
+  'strata:guessFiles': [[dir: string], { family: string; model: string; files: number } | null]
+  'strata:openFolder': [[], void]
+
   // automated flows ("create with AI" buttons): model management (@shared/flows, services/flows)
   /** Plan which models run where for a flow (read-only; the plan is kept ~30 min for flow:prepare). */
   'flow:plan': [[req: FlowRequest], FlowPlan]
@@ -1363,6 +1396,8 @@ export interface IpcEvents {
   'cluster:incoming': import('./cluster-models').IncomingTransfer[]
   'llama:status': LlamaStatus
   'llama:runtime': LlamaRuntime
+  /** Strata's state: running / loading (step by step) / installing. */
+  'strata:status': import('./strata').StrataStatus
   /** Stem separation / MIDI transcription progress. */
   'music:tool': import('./music').MusicToolRun
   /** Chub account / reachability / NSFW changed (sign-in finished in the browser, token expired, blocked…). */

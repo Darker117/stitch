@@ -19,6 +19,8 @@ import { clearVoiceDevice, isInstalled, setVoiceDevice } from '../voice/engine'
 import { planFlow } from './plan'
 import { whenFree, type ModelQuery } from '../llm/inuse'
 import { takeSnapshot } from './snapshot'
+import { unloadStrataNow } from '../strata'
+import { STRATA_CONNECTOR } from '@shared/strata'
 
 interface Active {
   plan: FlowPlan
@@ -91,6 +93,11 @@ async function perform(planId: string, a: FlowAction): Promise<string | undefine
       await ollamaUnload(c, a.model)
       return undefined
     }
+    case 'strata-unload': {
+      if (!(await quiet({ connectorId: STRATA_CONNECTOR }))) return STILL_ANSWERING
+      await unloadStrataNow()
+      return undefined
+    }
     case 'voice-unload': {
       const r = await freeOne({ id: a.target ? `voice:${a.target}` : 'voice', kind: 'voice', label: 'Stitch Voice' })
       return r.note
@@ -117,6 +124,7 @@ async function perform(planId: string, a: FlowAction): Promise<string | undefine
       // LM Studio: its next request loads it again with the context it had (a story's next turn).
       if (c.kind === 'lmstudio') await releaseLmStudioModel(c, getSecret(c.id), a.model)
       else if (c.kind === 'ollama') await ollamaUnload(c, a.model)
+      else if (c.id === STRATA_CONNECTOR) await unloadStrataNow()
       return undefined
     }
   }

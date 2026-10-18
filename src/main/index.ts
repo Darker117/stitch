@@ -12,7 +12,7 @@ import { autoLaunchComfy, registerComfy, shutdownComfy } from './services/comfy'
 import { registerConnectors, seedConnectors } from './services/connectors'
 import { registerEditor } from './services/editor'
 import { registerLlm } from './services/llm'
-import { releaseIdleLmStudio, setLmStudioGpuProbe } from './services/llm/lmstudio'
+import { releaseIdleLmStudio, setLmStudioGpuProbe, setLmStudioOtherRoom } from './services/llm/lmstudio'
 import { setLlamaBeforeLoad } from './services/llama'
 import type { LlmConnector } from '@shared/types'
 import { gpuStats } from './cluster/hardware'
@@ -32,6 +32,8 @@ import { registerWeb, shutdownWeb } from './services/web'
 import { registerRemote, shutdownRemote } from './remote'
 import { registerCluster, shutdownCluster } from './cluster'
 import { registerLlama, shutdownLlama } from './services/llama'
+import { registerStrata, shutdownStrata, strataGiveWay } from './services/strata'
+import { setBeforeRender } from './services/comfy/jobs'
 import { registerGpuMemory } from './services/gpu-memory'
 import { registerFlows } from './services/flows'
 import { registerMusic, shutdownMusic } from './services/music'
@@ -375,6 +377,14 @@ void app.whenReady().then(() => {
       .list()
       .filter((c): c is LlmConnector => c.category === 'llm' && c.kind === 'lmstudio' && c.enabled)
     if (lms.length) await releaseIdleLmStudio(lms, getSecret, model.size)
+    // Strata fills its GPUs: while it's idle it lets go (it loads again around llama.cpp on its next request).
+    await strataGiveWay('llama.cpp loading a model', devices.filter((d) => d.startsWith('local:')).map((d) => Number(d.slice(6))))
+  })
+  setLmStudioOtherRoom((why) => strataGiveWay(why))
+  // Renders on this PC: Strata gives way while idle (or once its reply is done).
+  setBeforeRender(async (inst, note) => {
+    const dev = inst.connector.managed?.cudaDevice
+    await strataGiveWay(`a render on ${inst.connector.name}`, dev !== undefined ? [dev] : undefined, undefined, note)
   })
   step('registerComfy', () => registerComfy())
   step('registerVoice', () => registerVoice())
@@ -394,6 +404,7 @@ void app.whenReady().then(() => {
   step('registerRemote', () => registerRemote())
   step('registerCluster', () => registerCluster())
   step('registerLlama', () => registerLlama())
+  step('registerStrata', () => registerStrata())
   step('registerGpuMemory', () => registerGpuMemory())
   step('registerFlows', () => registerFlows())
   step('registerMusic', () => registerMusic())
@@ -418,6 +429,7 @@ app.on('before-quit', () => {
   shutdownVoiceStudio()
   shutdownWeb()
   shutdownLlama()
+  shutdownStrata()
   shutdownCluster()
   shutdownMusic()
   shutdownCraft()

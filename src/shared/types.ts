@@ -1,6 +1,7 @@
 // Domain types shared by the main process and the renderer.
 import type { LlmLoadOptions, LlmParamKey, LlmReasoning, LlmSamplers, ThinkingEffort } from './llm-params'
 import type { AutomationSettings } from './flows'
+import type { StrataSettings } from './strata'
 
 export type ID = string
 
@@ -169,6 +170,8 @@ export interface AppSettings {
   }
   /** Automated flows ("create with AI" buttons): hardware per role and how room is made (`@shared/flows`, read with `automationOf`). */
   automation?: Partial<AutomationSettings>
+  /** Strata, the big local text model (`@shared/strata`, read with `strataOf`): its folder, the model, when it starts / unloads / gives way. */
+  strata?: StrataSettings
   /** Free radio (music studio → Radio): where downloaded tracks are saved (unset = the library folder). */
   radio?: { downloadDir?: string }
   /** Restore points (`@shared/backups`): made before agents change things (`auto`, default on), kept `keepDays` (7), at most `maxGb` (2). */
@@ -292,6 +295,8 @@ export type LlmKind =
   | 'device'
   /** Stitch's own llama.cpp server (OpenAI-compatible on 127.0.0.1, layers may span linked PCs). */
   | 'llamacpp'
+  /** Strata (`@shared/strata`): Qwen3.8-Flash-Next on this PC's GPU + RAM, OpenAI-compatible; the `strata` connector is Stitch-run. */
+  | 'strata'
 
 /** 'device' = on-device speech in the Stitch phone app (answered on the phone, never by the PC). */
 export type VoiceKind = 'local-qwen' | 'local-kokoro' | 'local-pocket' | 'elevenlabs' | 'openai-tts' | 'azure' | 'device' | 'voicestudio'

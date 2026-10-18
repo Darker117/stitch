@@ -29,6 +29,13 @@ import { inExports, mayServe, notFound, phoneMayRead, receiveUpload, sendFile, s
 const BLOCKED = new Set<string>([
   // A folder on the PC.
   'backup:openFolder',
+  // Strata: installs (big downloads), folders and its web app are the PC's.
+  'strata:install',
+  'strata:update',
+  'strata:useFolder',
+  'strata:openApp',
+  'strata:openFolder',
+  'strata:guessFiles',
   // The ComfyUI page's canvas lives in the PC's window.
   'comfy:canvasRead',
   'comfy:canvasLoad',

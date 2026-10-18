@@ -197,7 +197,9 @@ export const PARAM_SUPPORT: Record<LlmKind, readonly LlmParamKey[]> = {
   ollama: ['temperature', 'topP', 'topK', 'minP', 'typicalP', 'repeatPenalty', 'repeatLastN', 'presencePenalty', 'frequencyPenalty', 'seed'],
   llamacpp: LLAMA,
   'openai-compatible': LLAMA,
-  device: ['temperature', 'topP', 'topK']
+  device: ['temperature', 'topP', 'topK'],
+  // Strata's server (serve/server.py): these, under llama.cpp's names too (repeat_penalty / repeat_last_n).
+  strata: ['temperature', 'topP', 'topK', 'minP', 'repeatPenalty', 'repeatLastN', 'presencePenalty', 'frequencyPenalty', 'seed']
 }
 
 /** Server defaults that differ from the spec's, for what an unset control shows. */
@@ -208,7 +210,9 @@ const KIND_DEFAULTS: Partial<Record<LlmKind, Partial<Record<LlmParamKey, number>
   gemini: { temperature: 1, topP: 0.95 },
   ollama: { topP: 0.9, minP: 0 },
   llamacpp: { repeatPenalty: 1 },
-  'openai-compatible': { repeatPenalty: 1 }
+  'openai-compatible': { repeatPenalty: 1 },
+  // Qwen3.8-Flash-Next's own (its /props); min_p 0 and repetition 1 are its "off".
+  strata: { temperature: 1, topP: 0.95, topK: 20, minP: 0, repeatPenalty: 1 }
 }
 
 /** Load options each kind can apply. */
@@ -456,6 +460,10 @@ export function effortSupport(kind: LlmKind, model?: Pick<LlmModelInfo, 'id' | '
       if (!opts.length) return /gpt-oss/.test(id) ? oss : thinksByName(id) ? byName(id) : NONE
       if (levelled) return { levels: [...(opts.includes('off') ? (['off'] as const) : []), 'low', 'medium', 'high'], recommended: 'medium', how: 'native' }
       return { levels: opts.includes('off') ? ALL : NO_OFF, recommended: 'medium', how: 'budget' }
+    case 'strata':
+      // Qwen3.8-Flash-Next takes none / low / medium / high (high = its xhigh) and a hard thinking budget
+      // (reasoning_budget_tokens). Its default is high.
+      return { levels: ['off', 'low', 'medium', 'high'], recommended: 'medium', how: 'native', budgetTokens: true }
     case 'llamacpp':
     case 'openai-compatible': {
       if (/gpt-oss/.test(id)) return oss

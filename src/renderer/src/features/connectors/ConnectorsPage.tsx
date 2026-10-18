@@ -38,7 +38,8 @@ const NODES: { key: string; x: number; y: number }[] = [
   { key: 'elevenlabs', x: 0.9, y: 0.32 },
   { key: 'voice-local', x: 0.78, y: 0.7 },
   { key: 'azure', x: 0.95, y: 0.82 },
-  { key: 'gemini', x: 0.6, y: 0.9 }
+  { key: 'gemini', x: 0.6, y: 0.9 },
+  { key: 'strata', x: 0.86, y: 0.08 }
 ]
 
 function Constellation(): React.JSX.Element {

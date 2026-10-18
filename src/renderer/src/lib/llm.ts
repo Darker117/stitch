@@ -20,11 +20,12 @@ export const LLM_KIND_LABEL: Record<LlmConnector['kind'], string> = {
   gemini: 'Google Gemini',
   'openai-compatible': 'OpenAI-compatible',
   device: 'This phone',
-  llamacpp: 'llama.cpp'
+  llamacpp: 'llama.cpp',
+  strata: 'Strata'
 }
 
 export function isLocalKind(kind: LlmConnector['kind']): boolean {
-  return kind === 'ollama' || kind === 'lmstudio' || kind === 'openai-compatible' || kind === 'llamacpp'
+  return kind === 'ollama' || kind === 'lmstudio' || kind === 'openai-compatible' || kind === 'llamacpp' || kind === 'strata'
 }
 
 export function useLlmConnectors(): LlmConnector[] {

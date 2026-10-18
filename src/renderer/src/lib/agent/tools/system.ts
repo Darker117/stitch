@@ -5,6 +5,7 @@
 // for the user's yes first.
 import { Cpu, Download, Gauge, ScrollText, Power, RefreshCw, Server, Wallpaper } from 'lucide-react'
 import type { ThemeSettings, UpdateState } from '@shared/types'
+import { strataOf, type StrataInstallRequest, type StrataStatus } from '@shared/strata'
 import { invoke } from '@/lib/api'
 import { accentsForBackground } from '@/lib/theme'
 import { isPhone } from '@/lib/platform'
@@ -27,7 +28,7 @@ const CONFIRM = { confirm: { type: 'boolean', description: 'Only after the user 
 async function statusPart(part: string): Promise<Record<string, unknown>> {
   const want = (p: string): boolean => part === 'all' || part === p
   const out: Record<string, unknown> = {}
-  const [mem, comfy, llama, voice, harness, update, remote, cluster] = await Promise.all([
+  const [mem, comfy, llama, voice, harness, update, remote, cluster, strata] = await Promise.all([
     want('gpus') ? within(invoke('gpu:memory'), 6000) : undefined,
     want('comfyui') ? within(invoke('comfy:status')) : undefined,
     want('text_engine') ? within(invoke('llama:status')) : undefined,
@@ -35,7 +36,8 @@ async function statusPart(part: string): Promise<Record<string, unknown>> {
     want('agents') ? within(invoke('agents:status')) : undefined,
     want('updates') ? within(invoke('update:get')) : undefined,
     want('phone') ? within(invoke('remote:status')) : undefined,
-    want('computers') ? within(invoke('cluster:status')) : undefined
+    want('computers') ? within(invoke('cluster:status')) : undefined,
+    want('strata') || want('text_engine') ? within(invoke('strata:status')) : undefined
   ])
   if (want('gpus'))
     out.gpus = mem
@@ -66,6 +68,14 @@ async function statusPart(part: string): Promise<Record<string, unknown>> {
       ...(llama.devices?.length ? { on: llama.devices.map((d) => `${d.label} ${Math.round(d.split * 100)}%`) } : {}),
       ...(llama.step ? { doing: llama.step.label } : {}),
       ...(llama.error ? { error: llama.error } : {})
+    }
+  if ((want('strata') || want('text_engine')) && strata && strata.state !== 'missing')
+    out.strata = {
+      state: strata.state,
+      ...(strata.modelName ? { running: strata.modelName, loaded: strata.loaded !== false, ...(strata.busy ? { busy: true } : {}), ...(strata.external ? { started_outside_stitch: true } : {}) } : {}),
+      ...(strata.load ? { loading: strata.load.step } : {}),
+      installed: strata.models.map((m) => m.name),
+      ...(strata.install?.running ? { installing: `${strata.install.title}${strata.install.step ? ` · ${strata.install.step}` : ''}` } : {})
     }
   if (want('voice') && voice)
     out.voice_engine = {
@@ -106,8 +116,8 @@ export const tools: AppTool[] = [
       name: 'system_status',
       group: 'system',
       description:
-        'What runs underneath, in one read: every GPU (this PC’s and linked PCs’) with memory used and what holds it (holder ids for free_gpu_memory), ComfyUI instances, the llama.cpp text engine, the voice engine and its models, agent engines (DeepSeek Harness / Hermes), updates, the phone link and linked PCs. `part` reads only one of them.',
-      parameters: { type: 'object', properties: { part: { type: 'string', enum: ['all', 'gpus', 'comfyui', 'text_engine', 'voice', 'agents', 'updates', 'phone', 'computers'], description: 'Default all.' } } }
+        'What runs underneath, in one read: every GPU (this PC’s and linked PCs’) with memory used and what holds it (holder ids for free_gpu_memory), ComfyUI instances, the llama.cpp text engine, Strata (the big local model), the voice engine and its models, agent engines (DeepSeek Harness / Hermes), updates, the phone link and linked PCs. `part` reads only one of them.',
+      parameters: { type: 'object', properties: { part: { type: 'string', enum: ['all', 'gpus', 'comfyui', 'text_engine', 'strata', 'voice', 'agents', 'updates', 'phone', 'computers'], description: 'Default all.' } } }
     },
     ui: { running: 'Checking the system', done: 'Checked the system', icon: Gauge, detail: 'part' },
     run: async (args) => ok(await statusPart(str(args.part) || 'all'))
@@ -205,6 +215,103 @@ export const tools: AppTool[] = [
         return ok({ state: s.state, ...(s.model ? { model: s.model } : {}), ...(s.error ? { error: s.error } : {}), note: s.state === 'running' ? 'Loaded.' : 'Loading — check with text_engine status.' })
       }
       return fail('action is status, load, unload or logs.')
+    }
+  },
+  {
+    spec: {
+      name: 'strata',
+      group: 'system',
+      description:
+        'Strata — the big local text model (Qwen3.8-Flash-Next, 125B, on this PC’s GPU + RAM; Settings → Text engine → Strata). status: running / loading step by step / installed models / install progress. start (model = an installed model’s id or name; loading takes a minute or more), stop (a Strata the user runs themselves is only unloaded), unload / load (the server stays; it also loads by itself on the next request), models, catalog (what its setup offers and what fits this PC), plan (an install’s download / disk / RAM check — nothing runs), install (downloads 58–111 GB: ALWAYS ask the user first, confirm: true only after they agreed to that size), install_progress, cancel_install, logs, settings (start_on_use, give_way, idle_unload minutes, reserve_gb, keep_running). Its models are under connector "Strata" in the model pickers.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['status', 'start', 'stop', 'unload', 'load', 'models', 'catalog', 'plan', 'install', 'install_progress', 'cancel_install', 'logs', 'settings'] },
+          model: { type: 'string', description: 'start: installed model id ("swift-iq3_xxs") or name. plan / install: the size (Q2_0, IQ2_XS, IQ3_XXS, IQ3_S, IQ1_M, UD-IQ4_XS…).' },
+          family: { type: 'string', description: 'plan / install: qwen, swift, coder, unsloth.' },
+          context: { type: 'number', description: 'plan / install: context in tokens (from catalog contexts).' },
+          images: { type: 'string', enum: ['no', 'gpu', 'cpu'], description: 'plan / install: let it read pictures.' },
+          gpus: { type: 'array', items: { type: 'number' }, description: 'plan / install: GPUs sharing the model (nvidia-smi numbers).' },
+          gguf_dir: { type: 'string', description: 'plan / install: a folder with model files the user already has (nothing is downloaded).' },
+          which: { type: 'string', enum: ['server', 'engine', 'setup'], description: 'logs.' },
+          start_on_use: { type: 'boolean' },
+          give_way: { type: 'boolean' },
+          idle_unload: { type: 'number', description: 'Minutes (0 = never).' },
+          reserve_gb: { type: 'number', description: 'VRAM left free per GPU when Stitch starts it (0 = its default).' },
+          keep_running: { type: 'boolean' },
+          ...CONFIRM
+        },
+        required: ['action']
+      }
+    },
+    ui: { running: 'Working on Strata', done: 'Worked on Strata', icon: Cpu, detail: 'action' },
+    run: async (args, ctx) => {
+      const action = str(args.action)
+      const brief = (st: StrataStatus): Record<string, unknown> => ({
+        state: st.state,
+        ...(st.dir ? { folder: st.dir, own_copy: !!st.own } : { note: 'Not set up: install it (catalog → plan → install with the user’s yes) or the user points Stitch at their Strata folder in Settings → Text engine → Strata.' }),
+        ...(st.modelName ? { running: st.modelName, loaded: st.loaded !== false, busy: !!st.busy, ...(st.external ? { started_outside_stitch: true } : {}) } : {}),
+        ...(st.load ? { loading: { step: st.load.step, detail: st.load.detail, progress: st.load.progress, seconds: Math.round((Date.now() - st.load.startedAt) / 1000) } } : {}),
+        ...(st.error ? { error: st.error } : {}),
+        models: st.models.map((m) => ({ id: m.id, name: m.name, title: m.title, context: m.context, images: m.images, ready: m.ready })),
+        ...(st.install ? { install: { running: st.install.running, title: st.install.title, step: st.install.step, download: st.install.download, result: st.install.result, error: st.install.error } } : {})
+      })
+      const req = (): StrataInstallRequest => ({
+        family: str(args.family) || 'qwen',
+        model: str(args.model),
+        ...(typeof args.context === 'number' ? { context: Math.round(args.context) } : {}),
+        ...(args.images === 'gpu' || args.images === 'cpu' ? { images: args.images } : {}),
+        ...(Array.isArray(args.gpus) && args.gpus.length ? { gpus: args.gpus.map(Number).filter(Number.isFinite) } : {}),
+        ...(str(args.gguf_dir) ? { ggufDir: str(args.gguf_dir) } : {})
+      })
+      if (action === 'status' || action === 'install_progress') return ok(brief(await invoke('strata:status', true)))
+      if (action === 'models') return ok({ models: (await invoke('strata:status', true)).models })
+      if (action === 'catalog') {
+        const c = await invoke('strata:catalog')
+        return ok({ recommendation: c.recommendation, this_pc: c.pc, contexts: c.contexts, families: c.families.map((f) => ({ family: f.family, title: f.title, sizes: f.sizes.map((z) => ({ model: z.model, download_gb: z.downloadGb, ram_gb: z.ramGb, fit: z.fit, installed: z.installed })) })) })
+      }
+      if (action === 'plan') {
+        if (!str(args.model)) return fail('plan needs model (a size) and family — catalog lists them.')
+        return ok({ plan: await invoke('strata:plan', req()) })
+      }
+      if (action === 'install') {
+        if (isPhone) return fail('Installing Strata happens on the PC.')
+        if (!str(args.model)) return fail('install needs model (a size) and family — catalog lists them, plan shows the download.')
+        const p = await invoke('strata:plan', req())
+        if (p.diskShort) return fail(p.diskShort)
+        // Downloads ask every time, whatever the chat's approval mode (like download_model).
+        if (args.confirm !== true) return askFirst(`Installing ${p.title}`, p.downloadGb ? `downloads about ${Math.round(p.downloadGb)} GB from Hugging Face (and Strata’s engine for this PC’s GPU) — 20–90 minutes` : 'sets it up from the model files you have')
+        return ok(brief(await invoke('strata:install', req())))
+      }
+      if (action === 'cancel_install') return ok(brief(await invoke('strata:cancelInstall')))
+      if (action === 'start') {
+        void invoke('strata:start', str(args.model) || undefined).catch(() => {})
+        return ok({ note: 'Starting — loading takes a minute or more; strata status shows the step it’s at.' })
+      }
+      if (action === 'stop' || action === 'unload') {
+        const st = await invoke('strata:status')
+        if (!st.port) return ok({ note: 'Strata isn’t running.' })
+        if (!confirmed(args, ctx, 'caution')) return askFirst(action === 'stop' ? 'Stopping Strata' : 'Unloading Strata’s model', 'loading it again takes a minute or more, and a reply in progress is waited for')
+        const r = action === 'stop' ? await invoke('strata:stop') : await invoke('strata:unload')
+        return ok({ ...brief(r), ...('note' in r && r.note ? { note: r.note } : {}) })
+      }
+      if (action === 'load') {
+        void invoke('strata:load').catch(() => {})
+        return ok({ note: 'Loading — strata status shows the step it’s at.' })
+      }
+      if (action === 'logs') return ok({ log: (await invoke('strata:logs', (str(args.which) || 'server') as 'server' | 'engine' | 'setup')).slice(-40) })
+      if (action === 'settings') {
+        const patch: Record<string, unknown> = {}
+        if (typeof args.start_on_use === 'boolean') patch.startOnUse = args.start_on_use
+        if (typeof args.give_way === 'boolean') patch.giveWay = args.give_way
+        if (typeof args.keep_running === 'boolean') patch.keepRunning = args.keep_running
+        if (typeof args.idle_unload === 'number') patch.idleUnload = Math.max(0, Math.round(args.idle_unload))
+        if (typeof args.reserve_gb === 'number') patch.reserveGb = Math.max(0, Math.min(12, args.reserve_gb))
+        if (!Object.keys(patch).length) return ok({ settings: strataOf(useSettings.getState().settings ?? undefined) })
+        await useSettings.getState().update({ strata: patch })
+        return ok({ settings: strataOf(useSettings.getState().settings ?? undefined), note: 'reserve_gb applies from Strata’s next start.' })
+      }
+      return fail('action is status, start, stop, unload, load, models, catalog, plan, install, install_progress, cancel_install, logs or settings.')
     }
   },
   {

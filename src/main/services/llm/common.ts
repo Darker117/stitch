@@ -11,7 +11,8 @@ export const DEFAULT_BASE: Record<LlmConnector['kind'], string> = {
   gemini: 'https://generativelanguage.googleapis.com/v1beta/openai',
   'openai-compatible': 'http://127.0.0.1:5000/v1',
   device: '',
-  llamacpp: 'http://127.0.0.1:8480/v1'
+  llamacpp: 'http://127.0.0.1:8480/v1',
+  strata: 'http://127.0.0.1:8080/v1'
 }
 
 export function baseUrl(c: LlmConnector): string {
