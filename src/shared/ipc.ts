@@ -732,6 +732,13 @@ export interface IpcInvoke {
   'db:get': [[collection: CollectionName, id: ID], unknown | null]
   'db:put': [[collection: CollectionName, doc: unknown], unknown]
   'db:patch': [[collection: CollectionName, id: ID, patch: Record<string, unknown>], unknown]
+  /**
+   * Change some of a chat's messages against main's own copy, in one step: `upsert` replaces the message with the same
+   * id (else adds it in time order), `remove` drops these, `title` names a chat that had no messages yet. For writers
+   * that share a chat with main's own writes — voice chat while a harness agent works in it — where putting the whole
+   * document from a copy could undo what main just wrote.
+   */
+  'chats:messages': [[chatId: ID, change: { upsert?: import('./types').ChatMessage[]; remove?: ID[]; title?: string }], void]
   /** Into the Trash when it's something people keep (`@shared/trash trashLook`), else gone; `opts.forever` skips the Trash. */
   'db:delete': [[collection: CollectionName, id: ID, opts?: import('./trash').DbDeleteOpts], void]
   /** Take (or renew) a short lease on `key` for `holder` (a device): true while it's this holder's. */

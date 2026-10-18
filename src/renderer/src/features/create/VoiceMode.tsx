@@ -300,7 +300,7 @@ function CallSettings({ disabled }: { disabled?: boolean }): React.JSX.Element {
           <span className="text-[11.5px] text-fg-3">
             {mode === 'turns'
               ? 'It answers each turn in one reply, thinks first when its effort is on, and keeps the chat tidy: one message per turn.'
-              : 'Experimental: the model decides every moment whether to speak — it can say “mm-hm”, but small models talk over pauses and can’t think.'}
+              : 'Experimental: the model decides every moment whether to speak — it can say “mm-hm” and waits for your pause too, but it can’t think first.'}
           </span>
         </div>
       </div>

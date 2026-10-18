@@ -28,7 +28,7 @@ import { create } from 'zustand'
 import type { AgentLiveEvent, HarnessId } from '@shared/agents'
 import type { Chat, ChatMessage, CharacterVoice, ID, VoiceChatMode, VoiceChatPick, VoicePatience } from '@shared/types'
 import type { LlmRequest } from '@shared/ipc'
-import { VOICE_PATIENCE, type VoiceChatEvent, type VoiceChatSession } from '@shared/voice-chat'
+import { LEARN_EASE, LEARN_MAX, LEARN_STEP, speakAfter, VOICE_PATIENCE, type VoiceChatEvent, type VoiceChatSession } from '@shared/voice-chat'
 import { cutsIn, DO, DuplexHistory, duplexSystem, isBackchannel, LISTEN, looksLikeRequest, phraseCut, readReply, shouldResample, tagProbability, tagTokens, TICK, tickMessage, type DuplexReply } from '@shared/duplex'
 import { errorText, invoke, on, streamLlm, type StreamHandle } from '@/lib/api'
 import { defaultLlm, type LlmChoice } from '@/lib/llm'
@@ -39,7 +39,7 @@ import { db } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
 import { agentPromptTokens, canSee, runAgent } from '@/features/create/agent'
 import { audioInput, audioOutput, onAudioInput, onAudioOutput } from '@/lib/audio-devices'
-import { openMic, openPlayer, type MicHandle, type PlayerHandle } from './audio'
+import { openMic, openPlayer, readAudioFrame, type MicHandle, type PlayerHandle } from './audio'
 import { speakable } from './clauses'
 import { turnBrain, type TurnBrain } from './turns'
 
@@ -173,10 +173,20 @@ let callStarted = 0
 const dropped = new Set<ID>()
 
 let putTimer: ReturnType<typeof setTimeout> | null = null
+/** The call's copy has changes the store hasn't had yet. */
+let unsaved = false
+
+/**
+ * Hand the call's copy to the store — only when it changed since: a copy nothing wrote through (a harness chat's,
+ * whose lines go to main as they happen) is the chat as it was when the call began, and putting it back when the call
+ * ended erased every turn of the call and every reply the agent wrote.
+ */
 function flushPut(): void {
   if (putTimer) clearTimeout(putTimer)
   putTimer = null
-  if (doc) void db.put('chats', doc)
+  if (!doc || !unsaved) return
+  unsaved = false
+  void db.put('chats', doc)
 }
 
 /** Change the call's chat now; the store hears of it at most every 0.5 s (words arrive every tick) unless `now`. */
@@ -184,31 +194,46 @@ function saveChat(fn: (c: Chat) => Chat, now = false): void {
   const base = callDoc()
   if (!base) return
   doc = { ...fn(base), updatedAt: Date.now() }
+  unsaved = true
   if (now) flushPut()
   else if (!putTimer) putTimer = setTimeout(flushPut, 500)
 }
 
 /**
- * Harness chats: main owns the chat's writes while a harness turn runs, so the call's own lines wait until it's done
- * (and the user's words that become a request go to main as its message instead).
+ * Harness chats: main writes the agent's messages into the chat while it works, so the call never puts the whole chat
+ * from a copy (that could undo main's latest). Its own lines — the user's words, what the voice said — go to main as
+ * they happen (`chats:messages`, applied to main's copy), so they're in the chat at once, whatever the agent is doing.
+ * (They used to wait for the agent's turn to end, and were lost when the call ended first.)
  */
-const held: ((c: Chat) => Chat)[] = []
 let harnessTurn: string | null = null
+/** The call's own lines in a harness chat as it last wrote them (the store's copy may not have them back yet). */
+const lines = new Map<ID, ChatMessage>()
+const linesGone = new Set<ID>()
 
 function writeTranscript(fn: (c: Chat) => Chat, now = false): void {
   if (!harness) return saveChat(fn, now)
-  if (harnessTurn) {
-    held.push(fn)
-    return
+  const id = get().chatId
+  const cur = id ? db.get('chats', id) : undefined
+  if (!id || !cur) return
+  // The chat as the store has it, with the call's own lines as the call last wrote them.
+  const seen = new Set(cur.messages.map((m) => m.id))
+  const base: Chat = { ...cur, messages: [...cur.messages.filter((m) => !linesGone.has(m.id)).map((m) => lines.get(m.id) ?? m), ...[...lines.values()].filter((m) => !seen.has(m.id))] }
+  const next = fn(base)
+  const after = new Map(next.messages.map((m) => [m.id, m]))
+  const upsert: ChatMessage[] = []
+  const remove: ID[] = []
+  for (const m of next.messages) {
+    if (!transcript.has(m.id) || lines.get(m.id) === m) continue
+    lines.set(m.id, m)
+    upsert.push(m)
   }
-  const id = get().chatId
-  if (id) void db.update('chats', id, fn).catch(() => {})
-}
-
-function releaseHeld(): void {
-  const id = get().chatId
-  const fns = held.splice(0)
-  if (id && fns.length) void db.update('chats', id, (c) => fns.reduce((acc, f) => f(acc), c)).catch(() => {})
+  for (const m of base.messages) {
+    if (!transcript.has(m.id) || after.has(m.id)) continue
+    lines.delete(m.id)
+    linesGone.add(m.id)
+    remove.push(m.id)
+  }
+  if (upsert.length || remove.length) void invoke('chats:messages', id, { upsert, remove, ...(next.title !== base.title ? { title: next.title } : {}) }).catch(() => {})
 }
 
 /** Write to the chat a call is on through the call's own copy (else the next write of the call would drop it). */
@@ -380,7 +405,14 @@ async function nextTick(): Promise<void> {
 }
 
 function act(reply: DuplexReply, heard: string, seen: number): void {
+  // They talked on while its answer waited for their pause: that answer goes unheard (this moment's reply is new).
+  if (cutsIn(heard)) dropWaiting(hist.count - 1)
   const cut = cutsIn(heard) && !!utter && !utter.canceled && !finished(utter)
+  // It had only just begun to speak when they carried on: it started too early — wait longer from now on.
+  if (cut && utter?.firstSound && performance.now() - utter.firstSound < 2500) {
+    microLearned = Math.min(LEARN_MAX, microLearned + LEARN_STEP)
+    debug('spoke too early — waiting', microLearned, 'ms longer from now on')
+  }
   if (reply.kind === 'listen') {
     // It chose to listen while they cut in: what it was saying stops here (what was heard stays).
     if (cut) {
@@ -421,6 +453,44 @@ interface Utter {
   written: boolean
   canceled: boolean
   firstSound?: number
+  /**
+   * Its voice waits for the user's pause (the "Wait for me" setting) — ms of quiet after their last sound — and the
+   * moment (`hist.count`) whose reply began it: when they talk on before it's heard, those words are taken back.
+   */
+  wait?: number
+  histAt?: number
+  /** It's in the chat (from its first phrase sent to the voice). */
+  shown?: boolean
+}
+
+/** When the user's microphone last heard them (micro-turns: a new utterance waits for their pause after it). */
+let voiceAt = 0
+/** What this call learned of their pace: added to every wait (they carried on right after it began to speak). */
+let microLearned = 0
+
+/** The utterance is waiting for the user's pause. */
+function holding(u: Utter): boolean {
+  if (!u.wait || u.firstSound || u.seq) return false
+  if (userTalking || performance.now() - voiceAt < u.wait) return true
+  u.wait = 0
+  return false
+}
+
+/**
+ * They talked on before a waiting utterance was heard: it goes, and the model's history says it listened (moments
+ * `histAt`…`to`; a moment just answered with new words keeps them).
+ */
+function dropWaiting(to?: number): boolean {
+  const u = utter
+  if (!u || u.canceled || !u.wait || u.firstSound || u.seq) return false
+  u.canceled = true
+  utter = null
+  setUtterText(u, '')
+  if (u.histAt !== undefined) hist.retract(u.histAt, to)
+  spokeSince = false
+  debug('dropped a reply that waited for their pause:', JSON.stringify(u.text))
+  set({ phase: userTalking ? 'hearing' : 'listening', said: '' })
+  return true
 }
 
 let utter: Utter | null = null
@@ -463,13 +533,24 @@ function heardText(u: Utter): string {
   return out
 }
 
+/**
+ * A new utterance. It joins the chat (and their words so far become a message of their own) once its first phrase goes
+ * to the voice — one that waits for their pause and is dropped never shows, and their words stay one message.
+ */
 function startUtter(): Utter {
-  closeUserMessage()
   const msgId = nanoid(10)
   const u: Utter = { id: nanoid(8), msgId, segs: [{ msgId, start: 0 }], text: '', sent: 0, seq: 0, texts: new Map(), queued: new Map(), audioDone: new Set(), written: false, canceled: false }
   utter = u
-  addSegMessage(msgId)
   return u
+}
+
+/** The utterance is about to be heard: their message ends here and its own goes in after it. */
+function showUtter(u: Utter): void {
+  if (u.shown) return
+  u.shown = true
+  closeUserMessage()
+  addSegMessage(u.msgId)
+  setUtterText(u, u.text)
 }
 
 function addSegMessage(msgId: ID): void {
@@ -479,6 +560,7 @@ function addSegMessage(msgId: ID): void {
 
 /** Write what it said into its messages (`content` = the whole text, or what was heard of it). */
 function setUtterText(u: Utter, content: string, interrupted = false): void {
+  if (!u.shown) return // not in the chat yet (it waits for their pause, or never got heard)
   const parts = u.segs.map((s, i) => ({ id: s.msgId, text: content.slice(s.start, u.segs[i + 1]?.start ?? content.length).trim() }))
   for (const p of parts) if (!p.text) dropped.add(p.id)
   const last = parts[parts.length - 1]?.id
@@ -496,13 +578,20 @@ function setUtterText(u: Utter, content: string, interrupted = false): void {
 function speak(text: string): void {
   let u = utter
   if (!u || u.canceled || finished(u)) {
+    const asked = userMsg?.text ?? ''
     u = startUtter()
     if (!spokeSince && lastWordsAt) u.answers = lastWordsAt
+    // Answering them: its voice waits for their pause ("Wait for me"), longer after a statement than a question — so
+    // it never talks into a pause they're about to fill. "Mm-hm" under their words goes at once.
+    if (u.answers && !isBackchannel(text)) {
+      u.wait = speakAfter(voicePatience(), asked, { learned: microLearned })
+      u.histAt = hist.count - 1
+    }
   } else {
     // It carries on while it's still being heard: the same reply (after a pause of its own)…
     if (u.written) u.written = false
     // …but when they said something in between, what it says now is a new message after theirs.
-    if (userMsg) {
+    if (userMsg && u.shown) {
       closeUserMessage()
       const msgId = nanoid(10)
       u.segs.push({ msgId, start: u.text.length + 1 })
@@ -524,7 +613,7 @@ function endUtter(u: Utter): void {
 
 /** Hand the voice what's ready: phrases, not three-word scraps (`phraseCut`). */
 function pump(u: Utter | null = utter): void {
-  if (!u || u.canceled) return
+  if (!u || u.canceled || holding(u)) return
   for (let guard = 0; guard < 8; guard++) {
     const rest = u.text.slice(u.sent)
     const cut = phraseCut(rest, { first: u.seq === 0, queuedSec: queuedSec(), done: u.written })
@@ -532,6 +621,7 @@ function pump(u: Utter | null = utter): void {
     u.sent += cut
     const piece = speakable(rest.slice(0, cut))
     if (!piece) continue
+    showUtter(u)
     const seq = u.seq++
     u.texts.set(seq, piece)
     send({ type: 'say', id: u.id, seq, text: piece })
@@ -548,6 +638,8 @@ function progress(): void {
   if (finished(u)) {
     utter = null
     setUtterText(u, u.text)
+    // Heard in full without them talking over its start: it waited long enough — a little of what it learned goes back.
+    if (u.wait !== undefined) microLearned = Math.max(0, microLearned - LEARN_EASE)
     send({ type: 'playback', playing: false })
     set({ phase: userTalking ? 'hearing' : 'listening', said: '' })
   }
@@ -584,21 +676,13 @@ function userWords(words: string): void {
     transcript.add(msg.id)
     // A request is what they said lately (the last few things), not everything since the last one.
     since = [...since.slice(-3), msg.id]
-    // Harness chats: their words wait for the hand-off (they become main's message) or the call's end.
-    if (harness) heldWords.set(msg.id, msg)
-    else saveChat((c) => ({ ...c, messages: [...c.messages, msg], title: c.messages.length ? c.title : words.slice(0, 60) }))
+    writeTranscript((c) => ({ ...c, messages: [...c.messages, msg], title: c.messages.length ? c.title : words.slice(0, 60) }))
     return
   }
   userMsg.text = `${userMsg.text} ${words}`
   const { id, text } = userMsg
-  if (harness) {
-    const m = heldWords.get(id)
-    if (m) heldWords.set(id, { ...m, content: text })
-  } else saveChat((c) => ({ ...c, messages: c.messages.map((m) => (m.id === id ? { ...m, content: text } : m)), title: c.messages[0]?.id === id ? text.slice(0, 60) : c.title }))
+  writeTranscript((c) => ({ ...c, messages: c.messages.map((m) => (m.id === id ? { ...m, content: text } : m)), title: c.messages[0]?.id === id ? text.slice(0, 60) : c.title }))
 }
-
-/** Harness chats: the user's words not written yet. */
-const heldWords = new Map<ID, ChatMessage>()
 
 function closeUserMessage(): void {
   userMsg = null
@@ -700,12 +784,12 @@ function handOff(seen: number = reqWords.length): void {
     debug('not an app request — the voice answers it')
     return
   }
+  writeTranscript((c) => ({ ...c, messages: c.messages.map((m) => (ids.includes(m.id) ? { ...m, voice: { request: true } } : m)) }), true)
   if (harness) {
-    for (const id of ids) heldWords.delete(id)
-    void handHarness(words)
+    // Their words are in the chat already: the agent gets the request they add up to, as the latest of them.
+    void handHarness(words, [], ids[ids.length - 1])
     return
   }
-  saveChat((c) => ({ ...c, messages: c.messages.map((m) => (ids.includes(m.id) ? { ...m, voice: { request: true } } : m)) }), true)
   // A run going on reads their new words at its next step: that's how they steer it.
   if (agentRun) {
     steerAt = Date.now()
@@ -779,14 +863,17 @@ function stopAgent(): void {
   set({ working: undefined })
 }
 
-/** A harness chat: the request goes to main; a turn already running is stopped and sent again with the new words (same session — that steers it). */
-async function handHarness(words: string, attachments: ID[] = []): Promise<void> {
+/**
+ * A harness chat: the request goes to main; a turn already running is stopped and sent again with the new words (same
+ * session — that steers it). `messageId`: their words are already in the chat (spoken) — else main adds `words` as a
+ * message of theirs (typed).
+ */
+async function handHarness(words: string, attachments: ID[] = [], messageId?: ID): Promise<void> {
   const chatId = get().chatId
   if (!chatId) return
   if (harnessTurn) {
     await invoke('agents:cancel', chatId, { messages: [] }).catch(() => {})
     harnessTurn = null
-    releaseHeld()
   }
   const loc = useAppLocation.getState()
   const page = await import('@/lib/agent/tools/app-util')
@@ -797,8 +884,7 @@ async function handHarness(words: string, attachments: ID[] = []): Promise<void>
   try {
     const { turn } = await invoke('agents:send', {
       chatId,
-      messageId: nanoid(10),
-      text: words,
+      ...(messageId ? { messageId, prompt: words } : { messageId: nanoid(10), text: words }),
       ...(attachments.length ? { attachments } : {}),
       voice: true,
       context: `The user is on a live voice call while looking at ${page} in Stitch. A voice talks with them and passes on what they ask; your replies are told to them in short — keep them brief and plain. They may correct you mid-task: the latest words win.`
@@ -831,7 +917,6 @@ function onLive(ev: AgentLiveEvent): void {
     if (mine) {
       harnessTurn = null
       set({ working: undefined })
-      releaseHeld()
     }
   }
 }
@@ -851,10 +936,14 @@ function onEvent(ev: VoiceChatEvent): void {
       break
     case 'tick':
       serverTicks = true
+      if (ev.voice) voiceAt = performance.now()
       onTick(ev)
       break
     case 'vad':
       userTalking = ev.speaking
+      // (The server says they stopped once they've paused a third of a second.) An answer waiting for their pause
+      // waits on while they make a sound; their words drop it (`act`) — a cough doesn't.
+      voiceAt = performance.now() - (ev.speaking ? 0 : 320)
       // Talking over it: the reply eases down while they talk (it stops only if the model chooses to listen).
       player?.duck(ev.speaking && utter?.firstSound ? 0.35 : 1)
       if (ev.speaking && !utter?.firstSound) set({ phase: 'hearing' })
@@ -889,10 +978,11 @@ function onAudio(data: ArrayBuffer): void {
   if (brain) return brain.onAudio(data)
   const u = utter
   if (!u || u.canceled || !player || data.byteLength < 6) return
-  const view = new DataView(data)
-  const seq = view.getUint32(1, true)
+  // Slices of an utterance that was cut can still be on their way: they never play as part of the next one.
+  const frame = readAudioFrame(data)
+  if (!frame || (frame.id !== undefined && frame.id !== u.id)) return
+  const { seq, pcm } = frame
   const rate = pendingAudio?.seq === seq ? pendingAudio.rate : 24000
-  const pcm = new Int16Array(data.slice(5))
   const outLen = Math.floor(pcm.length / (rate / player.played().rate))
   const q = u.queued.get(seq) ?? { start: Math.max(pushed, played()), end: Math.max(pushed, played()) }
   q.end += outLen
@@ -984,11 +1074,18 @@ const callCtx: CallContext = {
   debug
 }
 
-/** Playback moved on: the conversation style's caption and close-out. */
-const onPlayback = (): void => (brain ? brain.progress() : progress())
+/** Playback moved on: the conversation style's caption and close-out (micro-turns: and the next phrase, before it runs dry). */
+const onPlayback = (): void => {
+  if (brain) return brain.progress()
+  pump()
+  progress()
+}
 
 function reset(): void {
   hist = new DuplexHistory()
+  unsaved = false
+  voiceAt = 0
+  microLearned = 0
   system = ''
   busy?.abort()
   busy = null
@@ -1015,8 +1112,8 @@ function reset(): void {
   dropped.clear()
   userMsg = null
   since = []
-  heldWords.clear()
-  held.length = 0
+  lines.clear()
+  linesGone.clear()
   harnessText.clear()
 }
 
@@ -1059,7 +1156,7 @@ export const useVoiceChat = create<State>(() => ({
       set({ voice: session.voice })
       pushed = 0
       // The worklet reports progress per ~100 ms slice and when it runs dry: both move the caption on.
-      const out = await openPlayer({ onHeard: onPlayback, onIdle: onPlayback }, audioOutput())
+      const out = await openPlayer({ onHeard: onPlayback, onIdle: onPlayback, onProgress: onPlayback }, audioOutput())
       if (stale()) {
         out.close()
         return
@@ -1076,8 +1173,9 @@ export const useVoiceChat = create<State>(() => ({
             return
           }
           if (session.hello) sock.send(JSON.stringify(session.hello))
-          if (style === 'micro') sock.send(JSON.stringify({ type: 'start', mode: 'duplex', tick: TICK, tts: session.tts }))
-          else sock.send(JSON.stringify({ type: 'start', tts: session.tts, turn: VOICE_PATIENCE[voicePatience()] }))
+          // (frames 2: audio slices carry their reply's id — `readAudioFrame`.)
+          if (style === 'micro') sock.send(JSON.stringify({ type: 'start', mode: 'duplex', tick: TICK, tts: session.tts, frames: 2 }))
+          else sock.send(JSON.stringify({ type: 'start', tts: session.tts, turn: VOICE_PATIENCE[voicePatience()], frames: 2 }))
           resolve()
         }
         sock.onerror = () => reject(new Error('Couldn’t reach the voice engine'))
@@ -1123,12 +1221,6 @@ export const useVoiceChat = create<State>(() => ({
     brain?.close()
     brain = null
     cutReply(true)
-    // Their words still waiting (harness chats) go into the chat; a harness turn's own writes are main's.
-    if (harness) {
-      const words = [...heldWords.values()]
-      if (words.length) held.push((c) => ({ ...c, messages: [...c.messages, ...words] }))
-      if (!harnessTurn) releaseHeld()
-    }
     flushPut()
     if (pumpTimer) clearInterval(pumpTimer)
     pumpTimer = null

@@ -1,6 +1,8 @@
 // Unit checks for duplex voice chat's micro-turn rules (src/shared/duplex.ts): the trained system prompt kept byte
 // for byte, the history (append-only, folding old ticks into who-said-what), reading a plain model's reply, the
-// speak-or-listen rule on the first token's probability, back-channels, and how words are phrased for the voice.
+// speak-or-listen rule on the first token's probability, back-channels, and how words are phrased for the voice; words
+// that waited for the user's pause and were taken back; and when a reply may speak (src/shared/voice-chat.ts
+// speakAfter: questions vs statements vs trailing thoughts, patience, what a call learned).
 // Pure — no Electron. Run: node scripts/test-duplex.mjs
 import { build } from 'esbuild'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -13,6 +15,9 @@ const dir = mkdtempSync(join(tmpdir(), 'duplex-'))
 const out = join(dir, 'duplex.mjs')
 await build({ entryPoints: [join(root, 'src/shared/duplex.ts')], bundle: true, format: 'esm', platform: 'node', outfile: out, logLevel: 'error' })
 const d = await import(pathToFileURL(out).href)
+const vcOut = join(dir, 'voice-chat.mjs')
+await build({ entryPoints: [join(root, 'src/shared/voice-chat.ts')], bundle: true, format: 'esm', platform: 'node', outfile: vcOut, logLevel: 'error' })
+const vc = await import(pathToFileURL(vcOut).href)
 rmSync(dir, { recursive: true, force: true })
 
 let failed = 0
@@ -108,6 +113,42 @@ check('later: waits for more while there is audio queued', d.phraseCut('It creat
 check('later: running dry → says what is there', d.phraseCut('It creates toxic', { first: false, queuedSec: 0.2, done: false }) === 'It creates toxic'.length)
 check('done → everything', d.phraseCut('gas', { first: false, queuedSec: 3, done: true }) === 3)
 check('long run → a clause', d.phraseCut('Well, the thing about roasts, they build oils over time and', { first: false, queuedSec: 3, done: false }) === 'Well, the thing about roasts,'.length)
+
+console.log('words that waited and were never heard')
+{
+  const h3 = new d.DuplexHistory(16, 44)
+  h3.push('Hey.', 'Sure thing, I')
+  h3.push(d.NOVOICE, 'can help with')
+  h3.push('I was cleaning', 'Okay.')
+  h3.retract(0, 2)
+  check('retracted moments read as listening', h3.turns[0].reply === d.LISTEN && h3.turns[1].reply === d.LISTEN, JSON.stringify(h3.turns))
+  check('the moment after keeps its words', h3.turns[2].reply === 'Okay.')
+  const h4 = new d.DuplexHistory(16, 44)
+  h4.push('Make me a cat picture.', `${d.DO} On it.`)
+  h4.retract(0)
+  check('a hand-off keeps its <do>', h4.turns[0].reply === d.DO, h4.turns[0].reply)
+  check('count tracks every moment', h3.count === 3 && h4.count === 1)
+}
+
+console.log('when a reply may speak (natural turns + micro-turns)')
+check('a question asks', vc.asksSomething('What do you think?'))
+check('a question without its mark asks', vc.asksSomething('can you make it funnier'))
+check('a request asks', vc.asksSomething('Tell me a story about a lighthouse.'))
+check('the last sentence decides', vc.asksSomething("I'm cleaning the bathroom. What should I use?"))
+check('a statement doesn’t', !vc.asksSomething("Hey, I'm cleaning the bathroom right now."))
+check("'and' trails off", vc.trailsOff('I got some bleach here and'))
+check("'um' trails off", vc.trailsOff('so I was thinking um'))
+check("'I think so.' doesn't", !vc.trailsOff('I think so.'))
+const q = vc.speakAfter('normal', 'What do you think?', { prob: 0.9 })
+const s = vc.speakAfter('normal', "Hey, I'm cleaning the bathroom right now.", { prob: 0.9 })
+const t = vc.speakAfter('normal', 'I got some bleach here and', { prob: 0.9 })
+check('a statement waits longer than a question', s > q, `${s} vs ${q}`)
+check('a trailing thought waits longest', t > s, `${t} vs ${s}`)
+check('normal statement waits past a 1.3 s pause (the test recording)', s > 1400, String(s))
+check('patient waits longer than normal', vc.speakAfter('patient', "Hey, I'm cleaning.", {}) > s)
+check('quick answers a question at once', vc.speakAfter('quick', 'What time is it?', { prob: 0.9 }) === 0)
+check('what it learned adds on', vc.speakAfter('normal', 'Hello there.', { learned: 900 }) === vc.speakAfter('normal', 'Hello there.') + 900)
+check('an unsure end waits a little more', vc.speakAfter('normal', 'Hello there.', { prob: 0.6 }) > vc.speakAfter('normal', 'Hello there.', { prob: 0.9 }))
 
 console.log(failed ? `\n${failed} FAILED` : '\nall passed')
 process.exit(failed ? 1 : 0)

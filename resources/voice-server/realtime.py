@@ -27,8 +27,9 @@ the model's own `<listen>` does (the renderer cancels the reply then).
 
   client → server
     binary                                   PCM16 LE mono 16 kHz microphone audio (echo-cancelled by the client)
-    {"type":"start", "tts":{…}, "turn":{…}, "mode"?: "duplex", "tick"?: 0.6}  voice (a /tts request without text),
-                                             optional tuning, and the duplex micro-turn loop
+    {"type":"start", "tts":{…}, "turn":{…}, "mode"?: "duplex", "tick"?: 0.6, "frames"?: 2}  voice (a /tts request
+                                             without text), optional tuning, the duplex micro-turn loop, and audio
+                                             slices with their reply's id (frames 2)
     {"type":"turn", "turn":{…}}              new tuning mid-call — turn: {pauseMs, maxPauseMs, hardPauseMs, threshold,
                                              mergeMs} (how long a pause is before Smart Turn is asked, how long an
                                              unfinished thought may pause, the pause that always ends a turn, Smart
@@ -46,13 +47,17 @@ the model's own `<listen>` does (the renderer cancels the reply then).
     {"type":"turn", "text", "continues"?, "timing":{…}}  the user finished a turn; `continues`: they picked up again
                                              right after the previous one (it ended too early) — `text` is both
                                              together, and the reply to the first part should be dropped
-    {"type":"interrupt", "text"}             the user is talking over the reply: stop it now
+    {"type":"interrupt", "text"}             the user is talking over the reply: stop it now (the server stops speaking
+                                             every reply it has been given so far at once — it doesn't wait for cancel)
     {"type":"tick", "n", "text", "voice", "final"?}  duplex: what was heard in this moment ('' = no words; `voice`: the
                                              microphone heard speech in it; `final`: the speaker paused, every word so
                                              far is in) — sent every TICK seconds, and at once when the speaker pauses
-    {"type":"audio_start", "id", "seq", "sampleRate"} · binary [u8 1][u32 LE seq][PCM16 LE…] · {"type":"audio_end", "id", "seq", "samples"}
+    {"type":"audio_start", "id", "seq", "sampleRate"} · binary [u8 2][u32 LE seq][u8 n][n bytes: the reply's id][PCM16 LE…]
+                                             · {"type":"audio_end", "id", "seq", "samples"}
                                              every clause gets its audio_end (samples 0 when it had nothing to say or
-                                             failed) unless its reply was canceled
+                                             failed) unless its reply was canceled. The id in every audio slice lets the
+                                             client drop slices of a reply it already stopped (a client that didn't ask
+                                             for frames 2 — an older phone app — gets [u8 1][u32 LE seq][PCM16 LE…])
     {"type":"error", "message"}
 """
 
@@ -87,6 +92,28 @@ FILES: Dict[str, Tuple[str, List[str]]] = {
 MERGE_S = 1.2
 # A turn that cut into the reply waits this many times longer before asking whether it's over.
 PATIENCE = 3.5
+# Speech this soon after the reply began playing carries the user's turn on too: the reply started into a pause they
+# were about to fill, so it goes and their words join the turn before (within this long of that turn's end).
+GRACE_S = 2.0
+GRACE_TURN_S = 12.0
+# A phrase that ends on one of these isn't a finished thought ("…and", "…because um"): the pause waits for more —
+# STRONG ones unless it's a question, WEAK ones only when the recognizer put no full stop after them ("I think so.").
+TRAILING_STRONG = {"and", "but", "or", "because", "cause", "plus", "um", "uh", "er", "erm", "uhm"}
+TRAILING_WEAK = {"so", "like", "the", "a", "an", "to", "of", "with", "if", "then", "my", "your", "our", "their", "his", "her", "for", "in", "on", "at", "about", "which"}
+
+
+def trails_off(text: str) -> bool:
+    """Does this phrase stop mid-thought (on "and", "um", "the"…)?"""
+    t = text.strip()
+    if not t or t.endswith("?"):
+        return False
+    w = words(t)
+    if not w:
+        return False
+    last = w[-1]
+    if last in TRAILING_STRONG:
+        return True
+    return last in TRAILING_WEAK and not re.search(r"[.!]$", t)
 
 # Duplex: one micro-turn. The speaker pausing this long sends the tick at once (every word so far committed).
 TICK_S = 0.6
@@ -391,7 +418,15 @@ class Conversation:
         self.partial_busy = False
         # Talking over the reply
         self.playing = False
+        self.play_started = 0.0
         self.play_ended = 0.0
+        self.interrupted_at = 0.0
+        # The turn being spoken began while the reply could be heard (only then can it be the reply's own echo).
+        self.over_reply = False
+        # Replies given since the last interruption (an interruption stops them all at once).
+        self.rids: List[str] = []
+        # Audio slices: 2 = with the reply's id (the client asks for it in start), 1 = without (older clients).
+        self.frame_kind = 1
         self.cut_in = False
         self.barge: Optional[str] = None  # None | 'checking' | 'yes' | 'no' | 'echo'
         self.barge_at = 0.0
@@ -457,6 +492,8 @@ class Conversation:
         if t == "start":
             if isinstance(m.get("tts"), dict):
                 self.tts = dict(m["tts"])
+            # A client that reads audio slices with their reply's id says so (an older phone app reads kind 1 only).
+            self.frame_kind = 2 if m.get("frames") == 2 else 1
             self.warm()
             self.tune(m.get("turn") or {})
             if m.get("mode") == "duplex":
@@ -469,6 +506,8 @@ class Conversation:
             playing = bool(m.get("playing"))
             if self.playing and not playing:
                 self.play_ended = time.time()
+            if playing and not self.playing:
+                self.play_started = time.time()
             self.playing = playing
         elif t == "say":
             text = speakable(str(m.get("text") or ""))
@@ -476,6 +515,9 @@ class Conversation:
             seq = int(m.get("seq") or 0)
             if rid in self.canceled:
                 return
+            if rid and rid not in self.rids:
+                self.rids.append(rid)
+                del self.rids[:-8]
             if not text:
                 # Nothing to say in it: still close the clause, or the reply never finishes on the other side.
                 await self.send({"type": "audio_end", "id": rid, "seq": seq, "samples": 0})
@@ -600,11 +642,17 @@ class Conversation:
         self.barge_at = 0.0
         self.last_partial = time.time()
         self.gen += 1
-        self.continues = bool(self.last_turn_text) and time.time() - self.last_turn_at < self.merge_s
+        now = time.time()
+        # Right after their turn ended — or right after the reply began (it started into a pause they were filling):
+        # this is the same turn carrying on, and the reply that started goes.
+        early_reply = self.playing and now - self.play_started < GRACE_S and now - self.last_turn_at < GRACE_TURN_S
+        self.continues = bool(self.last_turn_text) and (now - self.last_turn_at < self.merge_s or early_reply)
         if self.voice_cold:
             self.warm()
-        # Talking over the reply (or right after it stopped): people cut in with bursts — "Wait, stop… make it funnier."
-        self.cut_in = self.playing or time.time() - self.play_ended < 1.0
+        # Talking over the reply (or right after cutting it off): people cut in with bursts — "Wait, stop… make it
+        # funnier." Answering quickly once the reply has finished is an ordinary turn (it waited 3.5× longer before).
+        self.cut_in = self.playing or now - self.interrupted_at < 1.0
+        self.over_reply = self.playing or now - self.play_ended < 0.35
         self.send_soon({"type": "vad", "speaking": True, "continues": self.continues})
 
     def samples(self) -> int:
@@ -626,12 +674,16 @@ class Conversation:
 
         fut.add_done_callback(done)
 
+    def recent_said(self) -> set:
+        """The words of the reply lately (its clauses of the last 25 s)."""
+        return set(words(" ".join(t for at, t in self.spoken if time.time() - at < 25)))
+
     def echo(self, text: str) -> bool:
         """Is this the reply leaking back into the microphone?"""
         heard = words(text)
         if len(heard) < 2:
             return False
-        said = set(words(" ".join(t for at, t in self.spoken if time.time() - at < 25)))
+        said = self.recent_said()
         return bool(said) and sum(1 for w in heard if w in said) / len(heard) >= 0.7
 
     # Talking over the reply: after 300 ms of voice, look at the words. The reply's own echo and a quick
@@ -660,13 +712,20 @@ class Conversation:
             self.barge = "echo"
         elif all(x in BACKCHANNEL for x in w):
             self.barge = None if self.voiced * FRAME_MS < 900 else "no"
+        elif len(w) == 1 and w[0] in self.recent_said() and self.voiced * FRAME_MS < 900:
+            # One word the reply itself just said: maybe its echo — look again once more has been heard.
+            self.barge = None
         else:
             self.barge = "yes"
             self.interrupt(text)
 
     def interrupt(self, text: str) -> None:
         self.playing = False
-        self.play_ended = time.time()
+        self.play_ended = self.interrupted_at = time.time()
+        # Stop speaking now, not once the client's cancel arrives: audio sent in between reached it after the next
+        # reply had begun and played as part of it — the reply seemed to talk over itself.
+        self.canceled.update(self.rids)
+        self.rids.clear()
         self.send_soon({"type": "interrupt", "text": text})
 
     def partial(self) -> None:
@@ -719,7 +778,11 @@ class Conversation:
         self.committed = f"{self.committed} {text}".strip()
         self.commit_at = end
         resumed = not force and self.silence * FRAME_MS < self.cand_ms * 0.5
-        if prob < self.threshold or resumed:
+        # Smart Turn hears a finished sentence; the words say it trails off ("…and", "…because um"): wait for more.
+        trailing = not force and trails_off(self.committed)
+        if trailing:
+            dbg(f"phrase trails off — waiting: {self.committed[-40:]!r}")
+        if prob < self.threshold or resumed or trailing:
             # Not done yet ("I was thinking about going to the beach, but…"): keep listening.
             self.incomplete = True
             if self.committed:
@@ -737,8 +800,10 @@ class Conversation:
         self.frames = []
         self.run = 0
         self.gen += 1
-        # Noise, a cough, the reply's own echo, or a quick "mm-hm" under the reply: not a turn.
-        if not full or voiced_ms < 160 or self.echo(full) or barged == "echo" or (playing and barged != "yes" and all(w in BACKCHANNEL for w in words(full))):
+        # Noise, a cough, the reply's own echo, or a quick "mm-hm" under the reply: not a turn. (Only speech that began
+        # while the reply could be heard can be its echo — an answer that repeats its words, "The blue one.", is a turn.)
+        echoed = self.over_reply and (self.echo(full) or barged == "echo")
+        if not full or voiced_ms < 160 or echoed or (playing and barged != "yes" and all(w in BACKCHANNEL for w in words(full))):
             self.send_soon({"type": "vad", "speaking": False, "backchannel": bool(full)})
             return
         if playing and barged != "yes":
@@ -897,19 +962,34 @@ class Conversation:
 
     # ── speaking ──
     async def speaker(self) -> None:
+        """Clauses are spoken in order, and the next one is made while this one goes out: a voice that streams (ElevenLabs
+        takes a few hundred ms to start each clause) is ready the moment the clause before ends, so no gap opens between
+        them. (Local engines take their own GPU / CPU lock, so theirs still run one at a time.)"""
+        ahead: Optional[Tuple[str, int, "asyncio.Queue[Optional[Tuple[Any, int]]]"]] = None
         while not self.closed:
-            rid, seq, text = await self.queue.get()
-            if rid in self.canceled:
-                continue
+            if ahead is None:
+                rid, seq, text = await self.queue.get()
+                if rid in self.canceled:
+                    continue
+                ahead = (rid, seq, self.synth(rid, seq, text))
+            rid, seq, chunks = ahead
+            ahead = None
+            task = asyncio.ensure_future(self.deliver(rid, seq, chunks))
+            while not task.done():
+                if ahead is None and not self.queue.empty():
+                    r2, s2, t2 = self.queue.get_nowait()
+                    if r2 not in self.canceled:
+                        ahead = (r2, s2, self.synth(r2, s2, t2))
+                await asyncio.wait({task}, timeout=0.05)
             try:
-                await self.speak(rid, seq, text)
+                task.result()
             except Exception as err:
                 traceback.print_exc()
                 await self.send({"type": "error", "message": f"Couldn't speak: {err}"})
                 await self.send({"type": "audio_end", "id": rid, "seq": seq, "samples": 0})
 
-    async def speak(self, rid: str, seq: int, text: str) -> None:
-        np = self.np
+    def synth(self, rid: str, seq: int, text: str) -> "asyncio.Queue[Optional[Tuple[Any, int]]]":
+        """Start making one clause's audio (in the TTS pool); its pieces arrive on the queue returned, then None."""
         chunks: "asyncio.Queue[Optional[Tuple[Any, int]]]" = asyncio.Queue()
         loop = self.loop
 
@@ -923,11 +1003,22 @@ class Conversation:
                 loop.call_soon_threadsafe(chunks.put_nowait, None)
 
         dbg(f"speak {rid}#{seq}: {text[:60]!r}")
-        t0 = time.time()
         self.rt.tts_pool.submit(produce)
+        return chunks
+
+    async def speak(self, rid: str, seq: int, text: str) -> None:
+        """Make and send one clause (on its own)."""
+        await self.deliver(rid, seq, self.synth(rid, seq, text))
+
+    async def deliver(self, rid: str, seq: int, chunks: "asyncio.Queue[Optional[Tuple[Any, int]]]") -> None:
+        """Send one clause's audio as it's made: audio_start, ~100 ms slices, audio_end."""
+        np = self.np
+        t0 = time.time()
         started = False
         total = 0
-        header = struct.pack("<BI", 1, seq & 0xFFFFFFFF)
+        # Every slice says whose it is: the client drops slices of a reply it has stopped.
+        tag = rid.encode("utf-8")[:255]
+        header = struct.pack("<BIB", 2, seq & 0xFFFFFFFF, len(tag)) + tag if self.frame_kind == 2 else struct.pack("<BI", 1, seq & 0xFFFFFFFF)
         while True:
             item = await chunks.get()
             if item is None:

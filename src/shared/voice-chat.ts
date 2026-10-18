@@ -25,6 +25,54 @@ export const VOICE_PATIENCE: Record<VoicePatience, { pauseMs: number; maxPauseMs
  */
 export const SPEAK_AFTER: Record<VoicePatience, number> = { quick: 0, normal: 1150, patient: 1900 }
 
+/**
+ * A turn that ends on a statement often isn't the whole thought ("I'm cleaning the bathroom right now." … "and I got
+ * some bleach — what do you think?"): its reply waits this much longer than after a question or a request. Measured on
+ * the test recording: 1.15 s of quiet spoke "Got it." into the user's 1.3 s pause between the two.
+ */
+export const STATEMENT_EXTRA: Record<VoicePatience, number> = { quick: 250, normal: 650, patient: 900 }
+/** Each reply that started too early (they carried on right after it began) makes the call this much more patient… */
+export const LEARN_STEP = 450
+/** …up to this much; every exchange that went well takes some of it back. */
+export const LEARN_MAX = 1800
+export const LEARN_EASE = 150
+
+/** Is this turn a question or a request — clearly handing the turn over? */
+export function asksSomething(text: string): boolean {
+  const t = text.trim().toLowerCase()
+  if (!t) return false
+  if (/\?\s*["”')]*$/.test(t)) return true
+  // The last sentence (the one that ends the turn).
+  const last = t.split(/(?<=[.!?])\s+/).filter(Boolean).pop() ?? t
+  return /^(please |ok(ay)?,? |so,? |hey,? |and )?(what|why|how|when|where|who|whom|whose|which|can|could|would|will|should|shall|do|does|did|is|are|was|were|am|have|has|tell me|show me|give me|let me|let's|help|make|write|play|find|open|turn|set|stop|start|go|read|explain|describe|remind|add|create|generate|draw|paint|change|put|take|send|call|search|look)\b/.test(last)
+}
+
+/** Does this turn stop mid-thought (on "and", "um", "the"…)? The voice server waits for more after those too. */
+export function trailsOff(text: string): boolean {
+  const t = text.trim()
+  if (!t || /\?\s*$/.test(t)) return false
+  const w = t.toLowerCase().match(/[\p{L}\p{N}']+/gu)
+  const last = w?.[w.length - 1]
+  if (!last) return false
+  if (/^(and|but|or|because|cause|plus|um|uh|er|erm|uhm)$/.test(last)) return true
+  return /^(so|like|the|a|an|to|of|with|if|then|my|your|our|their|his|her|for|in|on|at|about|which)$/.test(last) && !/[.!]\s*$/.test(t)
+}
+
+/**
+ * How long after their last word a reply's voice may start (ms): the patience setting's wait — shorter after a clear
+ * question or request, longer after a statement or a thought that trails off, plus what this call has learned
+ * (`learned`: their pauses ran longer than it waited).
+ */
+export function speakAfter(patience: VoicePatience, text: string, opts: { prob?: number; learned?: number } = {}): number {
+  const base = SPEAK_AFTER[patience]
+  const sure = (opts.prob ?? 1) >= 0.8
+  let quiet: number
+  if (trailsOff(text)) quiet = base + STATEMENT_EXTRA[patience] + 600
+  else if (asksSomething(text) && sure) quiet = base * 0.7
+  else quiet = base + STATEMENT_EXTRA[patience] + (sure ? 0 : 300)
+  return Math.round(quiet + Math.max(0, opts.learned ?? 0))
+}
+
 export const PATIENCE_LABEL: Record<VoicePatience, { label: string; hint: string }> = {
   quick: { label: 'Quick', hint: 'Answers as soon as you pause' },
   normal: { label: 'Normal', hint: 'Waits through short pauses' },

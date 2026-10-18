@@ -98,9 +98,26 @@ export class DuplexHistory {
     readonly max = 44
   ) {}
 
+  /** Moments pushed so far (the index the next one gets). */
+  count = 0
+
   push(user: string, reply: string): void {
     this.turns.push({ user, reply })
+    this.count++
     if (this.turns.length > this.max) this.fold(this.turns.length - this.keep)
+  }
+
+  /**
+   * The words of moments `from`…`to` (exclusive, by `count`) were never heard — they waited for the user's pause and
+   * the user talked on: those moments read as listening (moments already folded stay as they are).
+   */
+  retract(from: number, to = this.count): void {
+    const first = this.count - this.turns.length
+    for (let i = Math.max(from, first); i < Math.min(to, this.count); i++) {
+      const t = this.turns[i - first]
+      // (A hand-off still happened: only its words go.)
+      t.reply = t.reply.trim().startsWith(DO) ? DO : LISTEN
+    }
   }
 
   /** Fold the oldest `n` ticks into transcript lines (consecutive words merged per speaker; silences dropped). */
@@ -262,8 +279,9 @@ export function phraseCut(pending: string, o: { first: boolean; queuedSec: numbe
   for (let m = sentence.exec(text); m; m = sentence.exec(text)) lastEnd = m.index + m[0].length
   if (lastEnd > 0 && wordsOf(text.slice(0, lastEnd)).length >= (o.first ? 1 : 2)) return lastEnd
   if (o.first) return n >= 2 ? text.length : 0
-  // Running low: say what's there rather than leave a gap.
-  if (o.queuedSec < 0.45 && n >= 1) return text.length
+  // Running low: say what's there rather than leave a gap (a voice streamed as it's made takes a moment to start,
+  // and the player keeps a quarter second in hand — 0.45 s left gaps between phrases).
+  if (o.queuedSec < 0.9 && n >= 1) return text.length
   if (n >= 7) {
     const clause = /[,;:—–](?=\s)/g
     let cut = 0

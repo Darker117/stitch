@@ -453,7 +453,9 @@ async function startTurn(req: AgentSendRequest, start: { canceled: boolean }): P
   check()
   const earlier = chat.messages.slice(0, chat.messages.findIndex((m) => m.id === user.id))
   const mode = ultraNoteFor(chat, agent, h.id, turn.voice)
-  const prompt = promptBlocks(turn, { fresh: session.fresh, cwd: session.cwd, workspace: session.workspace, earlier, user, context: req.context, mode })
+  // (Micro-turn voice chat: the request their words add up to, spoken over several messages already in the chat.)
+  const asked = req.prompt?.trim() ? { ...user, content: req.prompt.trim() } : user
+  const prompt = promptBlocks(turn, { fresh: session.fresh, cwd: session.cwd, workspace: session.workspace, earlier, user: asked, context: req.context, mode })
   turns.set(chat.id, turn)
   bySession.set(turn.sessionId, turn)
   progress(turn)

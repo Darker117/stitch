@@ -319,6 +319,25 @@ void app.whenReady().then(() => {
   handle('db:get', (col, id) => db(col).get(id))
   handle('db:put', (col, doc) => db(col).put(doc as never))
   handle('db:patch', (col, id, patch) => db(col).patch(id, patch as never))
+  handle('chats:messages', (chatId, change) => {
+    const c = db('chats').get(chatId)
+    if (!c) return
+    const gone = new Set(change.remove ?? [])
+    const ups = new Map((change.upsert ?? []).filter((m) => m && typeof m.id === 'string' && !gone.has(m.id)).map((m) => [m.id, m]))
+    const messages = c.messages.filter((m) => !gone.has(m.id)).map((m) => {
+      const u = ups.get(m.id)
+      if (!u) return m
+      ups.delete(m.id)
+      return u
+    })
+    // New ones go in time order (after the last message made no later than they were).
+    for (const m of ups.values()) {
+      let at = messages.length
+      while (at > 0 && (messages[at - 1].createdAt ?? 0) > (m.createdAt ?? 0)) at--
+      messages.splice(at, 0, m)
+    }
+    db('chats').put({ ...c, messages, ...(change.title && !c.messages.length ? { title: change.title } : {}), updatedAt: Date.now() })
+  })
   registerLeases()
   registerTrash()
   registerKeys()

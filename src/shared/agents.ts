@@ -296,6 +296,11 @@ export interface AgentSendRequest {
   messageId?: ID
   /** The user's words for main to add as their message (voice chat: during harness turns main owns the chat's writes). */
   text?: string
+  /**
+   * What to ask, when it isn't the message's own words: micro-turn voice chat writes the user's words into the chat
+   * as they talk (`messageId` = the latest of them) and hands the agent the request they add up to.
+   */
+  prompt?: string
   attachments?: ID[]
   /** Replace this earlier user message instead of adding one (voice: they carried on after a pause — one turn). */
   replaces?: ID

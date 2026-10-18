@@ -20,6 +20,26 @@ async function addProcessors(ctx: BaseAudioContext): Promise<void> {
   }
 }
 
+const utf8 = new TextDecoder()
+
+/**
+ * One slice of a reply's audio from the voice server: [u8 2][u32 LE seq][u8 n][n bytes reply id][PCM16 LE…] — or, from
+ * an older server, [u8 1][u32 LE seq][PCM16…] without the reply's id.
+ */
+export function readAudioFrame(data: ArrayBuffer): { id?: string; seq: number; pcm: Int16Array } | null {
+  if (data.byteLength < 5) return null
+  const view = new DataView(data)
+  const kind = view.getUint8(0)
+  const seq = view.getUint32(1, true)
+  if (kind === 1) return { seq, pcm: new Int16Array(data.slice(5, 5 + Math.floor((data.byteLength - 5) / 2) * 2)) }
+  if (kind !== 2 || data.byteLength < 6) return null
+  const n = view.getUint8(5)
+  const at = 6 + n
+  if (data.byteLength < at) return null
+  const id = utf8.decode(new Uint8Array(data, 6, n))
+  return { id, seq, pcm: new Int16Array(data.slice(at, at + Math.floor((data.byteLength - at) / 2) * 2)) }
+}
+
 export interface MicHandle {
   /** Peak of the last 20 ms (0…1). */
   level(): number
@@ -77,6 +97,8 @@ export interface PlayerEvents {
   onStart?: () => void
   onIdle?: () => void
   onHeard?: (seq: number) => void
+  /** Playback moved on (about every 100 ms while it plays): captions and close-outs follow it without a timer. */
+  onProgress?: () => void
 }
 
 async function loopback(stream: MediaStream): Promise<{ audio: HTMLAudioElement; close: () => void } | null> {
@@ -135,11 +157,18 @@ export async function openPlayer(ev: PlayerEvents, sinkId?: string): Promise<Pla
   node.connect(dest)
   let peak = 0
   let played = 0
+  let reported = 0
   node.port.onmessage = (e: MessageEvent<{ type: string; peak?: number; played?: number; seq?: number }>) => {
     const m = e.data
+    // Every report says how far playback is: "heard" / "idle" are judged on the count they came with.
+    if (typeof m.played === 'number') played = m.played
     if (m.type === 'level') {
       peak = m.peak ?? 0
-      played = m.played ?? played
+      // The worklet's own clock drives the caption while it plays (timers can be slowed; these messages aren't).
+      if (played - reported >= ctx.sampleRate / 10) {
+        reported = played
+        ev.onProgress?.()
+      }
     } else if (m.type === 'start') ev.onStart?.()
     else if (m.type === 'idle') ev.onIdle?.()
     else if (m.type === 'heard' && m.seq !== undefined) ev.onHeard?.(m.seq)
@@ -151,24 +180,12 @@ export async function openPlayer(ev: PlayerEvents, sinkId?: string): Promise<Pla
     await sinkContext(ctx, sinkId ?? '')
   }
   if (ctx.state === 'suspended') await ctx.resume()
-  const resample = (x: Float32Array, from: number): Float32Array => {
-    if (from === ctx.sampleRate) return x
-    const ratio = from / ctx.sampleRate
-    const n = Math.floor(x.length / ratio)
-    const out = new Float32Array(n)
-    for (let i = 0; i < n; i++) {
-      const p = i * ratio
-      const j = Math.floor(p)
-      const f = p - j
-      out[i] = x[j] * (1 - f) + (x[Math.min(j + 1, x.length - 1)] ?? 0) * f
-    }
-    return out
-  }
   return {
     push(seq, pcm, rate) {
-      const f = new Float32Array(pcm.length)
-      for (let i = 0; i < pcm.length; i++) f[i] = pcm[i] / 32768
-      node.port.postMessage({ type: 'push', seq, samples: resample(f, rate) })
+      // Handed over as it is (the worklet converts and resamples to `floor(length / (rate / sampleRate))` samples, as
+      // the callers count): the page's main thread, busy with the chat, never holds the voice up.
+      const own = pcm.byteOffset === 0 && pcm.byteLength === pcm.buffer.byteLength ? pcm : pcm.slice()
+      node.port.postMessage({ type: 'push', seq, pcm: own, rate }, [own.buffer as ArrayBuffer])
     },
     duck: (value) => node.port.postMessage({ type: 'duck', value }),
     stop: () => node.port.postMessage({ type: 'stop' }),

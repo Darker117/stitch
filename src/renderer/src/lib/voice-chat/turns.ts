@@ -5,8 +5,9 @@
 // its words are spoken clause by clause as they stream. The user can cut in at any time: the reply stops where they
 // were heard and the chat keeps what was said up to there ("…—"). Picking up again right after a turn ended carries
 // that turn on: the early reply is dropped and both parts are one message. The reply is thought of as soon as a turn
-// ends, but its voice waits until they've been quiet a moment longer (`SPEAK_AFTER`), so a fast model never talks into
-// a pause they were about to fill. Every turn is a message of its own in the
+// ends, but its voice waits until they've been quiet a moment longer (`speakAfter`: shorter after a question, longer
+// after a statement or a trailing "and…", longer still once a reply of this call started too early), so a fast model
+// never talks into a pause they were about to fill. Every turn is a message of its own in the
 // chat — the user's words, then the reply (one message per step when it uses tools).
 //
 // Run by `conversation.ts` (`turnBrain(ctx)`): it owns the call (socket, microphone, player, the chat's copy) and hands
@@ -14,7 +15,7 @@
 import { nanoid } from 'nanoid'
 import type { AgentLiveEvent } from '@shared/agents'
 import type { ChatMessage, ID } from '@shared/types'
-import { SPEAK_AFTER, VOICE_PATIENCE, type VoiceChatEvent } from '@shared/voice-chat'
+import { LEARN_EASE, LEARN_MAX, LEARN_STEP, speakAfter, VOICE_PATIENCE, type VoiceChatEvent } from '@shared/voice-chat'
 import { stripTags } from '@shared/audio-tags'
 import { toolTextStart } from '@shared/tool-text'
 import { errorText, invoke } from '@/lib/api'
@@ -22,6 +23,7 @@ import { useAppLocation } from '@/lib/agent/app-nav'
 import { runAgent } from '@/features/create/agent'
 import { useSettings } from '@/stores/settings'
 import { Clauses, speakable } from './clauses'
+import { readAudioFrame } from './audio'
 import type { CallContext } from './conversation'
 
 interface Reply {
@@ -115,12 +117,24 @@ export function turnBrain(ctx: CallContext): TurnBrain {
   let holdTimer: ReturnType<typeof setTimeout> | null = null
   /** The speech going on carries the last turn on (the server said so when it began). */
   let carrying = false
+  /**
+   * What this call has learned of their pace (ms added to every wait): a reply that started into a pause they then
+   * filled makes it wait longer from then on; replies that land well take some of that back.
+   */
+  let learned = 0
+  /** The last reply that was stopped: when, and whether it had been heard at all (a premature start, if they carry on). */
+  let lastCut: { at: number; audible: boolean } | null = null
   const timer = setInterval(tick, 300)
 
-  /** How much longer than the pause that ended the turn (`pause` ms, when the server says) its reply waits to talk. */
-  function holdFor(pause?: number): number {
+  /**
+   * How much longer than the pause that ended the turn (`timing.pause` ms) its reply waits to talk: the patience
+   * setting's wait, shorter after a question or request, longer after a statement or a trailing "and…", plus what the
+   * call has learned.
+   */
+  function holdFor(text: string, timing?: Record<string, number>): number {
     const p = useSettings.getState().settings?.voiceChat?.patience ?? 'normal'
-    return Math.max(0, SPEAK_AFTER[p] - (pause ?? VOICE_PATIENCE[p].pauseMs))
+    const quiet = speakAfter(p, text, { prob: timing?.prob, learned })
+    return Math.max(0, quiet - (timing?.pause ?? VOICE_PATIENCE[p].pauseMs))
   }
 
   function dropHeld(): void {
@@ -206,6 +220,8 @@ export function turnBrain(ctx: CallContext): TurnBrain {
     if (said !== ctx.get().said) ctx.set({ said })
     if (finished(r)) {
       ctx.debug('reply heard in full', r.id)
+      // It waited long enough this time: a little of what it learned goes back.
+      if (!r.lines) learned = Math.max(0, learned - LEARN_EASE)
       reply = null
       ctx.send({ type: 'playback', playing: false })
       ctx.set({ phase: idlePhase(), thinkingSince: undefined, working: undefined })
@@ -219,6 +235,7 @@ export function turnBrain(ctx: CallContext): TurnBrain {
     r.canceled = true
     r.run?.abort()
     ctx.send({ type: 'cancel', id: r.id })
+    lastCut = { at: performance.now(), audible: !!r.firstSound && !r.lines }
     const parts = heardParts(r)
     ctx.debug('cut reply', r.id, keepText ? `kept “${heardText(r)}”` : 'dropped')
     ctx.player()?.stop()
@@ -282,12 +299,19 @@ export function turnBrain(ctx: CallContext): TurnBrain {
 
   // ─── the user's turns ──────────────────────────────────────────────────────
 
-  function onTurn(text: string, continues: boolean, pause?: number): void {
+  function onTurn(text: string, continues: boolean, timing?: Record<string, number>): void {
     const clean = text.trim()
     userTalking = false
     if (!clean) return
+    // They carried on after a reply had begun to speak: it started too early — wait longer from now on.
+    const premature = continues && ((!!reply?.firstSound && !reply.lines) || (!!lastCut?.audible && performance.now() - lastCut.at < 8000))
+    if (premature) {
+      learned = Math.min(LEARN_MAX, learned + LEARN_STEP)
+      ctx.debug('the reply started too early — waiting', learned, 'ms longer from now on')
+    }
+    lastCut = null
     lastTurnAt = performance.now()
-    holdUntil = lastTurnAt + holdFor(pause)
+    holdUntil = lastTurnAt + holdFor(clean, timing)
     ctx.set({ heard: '', lastTurn: clean })
     if (ctx.harness()) {
       // They picked up right after the previous turn: main replaces that message with the whole turn.
@@ -535,6 +559,9 @@ export function turnBrain(ctx: CallContext): TurnBrain {
     const ph = ctx.get().phase
     if (ph === 'off' || ph === 'error' || ph === 'connecting') return
     const r = reply
+    // A reply whose sound is all out closes even when no playback report came after its last clause (it sat on
+    // "speaking" and the voice server took the next turn for a cut-in).
+    if (r && !r.canceled && r.firstSound && r.llmDone) progress()
     // Thinking a while with nothing said: the voice says so (once a reply), so the silence isn't taken for a dropped call.
     if (r && !r.canceled && !r.seq && r.thinkingAt && !r.filler && !userTalking && performance.now() - r.thinkingAt > FILLER_AFTER) {
       r.filler = true
@@ -564,8 +591,9 @@ export function turnBrain(ctx: CallContext): TurnBrain {
           carrying = !!ev.continues
           if (reply?.firstSound) player?.duck(0.28)
           else ctx.set({ phase: 'hearing' })
-          // Picking up right after a turn: whatever reply was starting is premature — hold it down until the turn is clear.
-          if (ev.continues && reply && !reply.firstSound) player?.duck(0.1)
+          // Picking up right after a turn (or right after its reply began): that reply is premature — hold it down
+          // until the turn is clear (it goes when their words carry the turn on).
+          if (ev.continues && reply) player?.duck(0.1)
         } else {
           userTalking = false
           player?.duck(1)
@@ -582,7 +610,7 @@ export function turnBrain(ctx: CallContext): TurnBrain {
         break
       case 'turn':
         ctx.debug('turn timing', JSON.stringify(ev.timing))
-        onTurn(ev.text, !!ev.continues, ev.timing?.pause)
+        onTurn(ev.text, !!ev.continues, ev.timing)
         break
       case 'interrupt':
         ctx.debug('interrupt', ev.text)
@@ -606,6 +634,9 @@ export function turnBrain(ctx: CallContext): TurnBrain {
   function onAudio(data: ArrayBuffer): void {
     const r = reply
     if (!r || r.canceled || data.byteLength < 6) return
+    // Slices of a reply that was stopped can still be on their way: they never play as part of this one.
+    const frame = readAudioFrame(data)
+    if (!frame || (frame.id !== undefined && frame.id !== r.id)) return
     // The reply came quicker than the hold: it waits (they may still be finishing their thought).
     if (!r.firstSound && (held.length || performance.now() < holdUntil || (holdUntil && userTalking))) {
       held.push(data)
@@ -619,10 +650,10 @@ export function turnBrain(ctx: CallContext): TurnBrain {
     const r = reply
     const player = ctx.player()
     if (!r || r.canceled || !player || data.byteLength < 6) return
-    const view = new DataView(data)
-    const seq = view.getUint32(1, true)
+    const frame = readAudioFrame(data)
+    if (!frame || (frame.id !== undefined && frame.id !== r.id)) return
+    const { seq, pcm } = frame
     const rate = pending?.seq === seq ? pending.rate : 24000
-    const pcm = new Int16Array(data.slice(5))
     const outLen = Math.floor(pcm.length / (rate / player.played().rate))
     const q = r.queued.get(seq) ?? { start: Math.max(pushed, played()), end: Math.max(pushed, played()) }
     q.end += outLen
