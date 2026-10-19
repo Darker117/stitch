@@ -1350,9 +1350,13 @@ function stageParams(prefix: string, group: string, d: { steps: number; cfg: num
   ]
 }
 
-function meshParams(pixal: boolean): ParamSpec[] {
+function meshParams(pixal: boolean, multi = false): ParamSpec[] {
+  const view = (key: string, label: string): ParamSpec => ({ key, label, type: 'image', help: `The subject seen from its ${label.toLowerCase()}, framed like the front.` })
   return [
-    { key: 'image', label: 'Picture', type: 'image', required: true, help: 'One subject, whole and centred, on a plain background works best.' },
+    multi
+      ? { key: 'image', label: 'Front', type: 'image', required: true, help: 'The subject from the front; the views go front, left, back, right — the mesh faces the way the front does.' }
+      : { key: 'image', label: 'Picture', type: 'image', required: true, help: 'One subject, whole and centred, on a plain background works best.' },
+    ...(multi ? [view('left', 'Left side'), view('back', 'Back'), view('right', 'Right side')] : []),
     { key: 'detail', label: 'Detail', type: 'select', default: '1024', options: DETAIL_OPTIONS, help: 'The shape’s voxel resolution: more detail, more GPU memory and time (1024 takes about 5 min on a 16 GB card).' },
     { key: 'textures', label: 'PBR textures', type: 'bool', default: true, help: 'Off = colours painted on the vertices (faster, no UVs).' },
     P.seed(),
@@ -1362,13 +1366,23 @@ function meshParams(pixal: boolean): ParamSpec[] {
     { key: 'pad', label: 'Margin', type: 'number', default: 0, min: 0, max: 2, step: 0.01, group: 'input', zeroLabel: pixal ? 'Model default (1.1)' : 'Model default (1.0)', help: 'Space around the subject in the crop, as a multiple of its size.' },
     { key: 'growMask', label: 'Grow the cut-out', type: 'int', default: 0, min: -32, max: 32, group: 'input', help: 'Pixels the subject’s mask grows (or shrinks, below 0) before the crop.' },
     { key: 'inputSize', label: 'Crop size', type: 'int', default: 1024, min: 512, max: 2048, step: 64, group: 'input' },
-    ...(pixal
+    ...(multi
       ? [
-          { key: 'camera', label: 'Camera', type: 'select' as const, default: 'moge', options: [{ value: 'moge', label: 'Estimate from the picture (MoGe)' }, { value: 'manual', label: 'Set the field of view' }], group: 'camera', help: 'Pixal3D places the shape as the picture’s camera saw it.' },
-          { key: 'fov', label: 'Field of view', type: 'number' as const, default: 49.13, min: 1, max: 170, step: 0.01, group: 'camera', showIf: { key: 'camera', is: ['manual'] }, help: 'Horizontal, in degrees: ~50 for a normal lens, ~20 for a long one.' },
+          {
+            key: 'camera', label: 'Camera', type: 'select' as const, default: 'rig',
+            options: [{ value: 'rig', label: 'Turnaround / rendered views (20°)' }, { value: 'moge', label: 'Estimate from the front (MoGe)' }, { value: 'manual', label: 'Set the field of view' }],
+            group: 'camera', help: 'How the views were framed: sheets, turnarounds and renders are near 20°; photos — estimate it.'
+          },
+          { key: 'fov', label: 'Field of view', type: 'number' as const, default: 20, min: 1, max: 170, step: 0.01, group: 'camera', showIf: { key: 'camera', is: ['manual'] }, help: 'Horizontal, in degrees, the same for every view.' },
           { key: 'mogeDetail', label: 'Estimate detail', type: 'int' as const, default: 9, min: 0, max: 9, group: 'camera', showIf: { key: 'camera', is: ['moge'] } }
         ]
-      : []),
+      : pixal
+        ? [
+            { key: 'camera', label: 'Camera', type: 'select' as const, default: 'moge', options: [{ value: 'moge', label: 'Estimate from the picture (MoGe)' }, { value: 'manual', label: 'Set the field of view' }], group: 'camera', help: 'Pixal3D places the shape as the picture’s camera saw it.' },
+            { key: 'fov', label: 'Field of view', type: 'number' as const, default: 49.13, min: 1, max: 170, step: 0.01, group: 'camera', showIf: { key: 'camera', is: ['manual'] }, help: 'Horizontal, in degrees: ~50 for a normal lens, ~20 for a long one.' },
+            { key: 'mogeDetail', label: 'Estimate detail', type: 'int' as const, default: 9, min: 0, max: 9, group: 'camera', showIf: { key: 'camera', is: ['moge'] } }
+          ]
+        : []),
     { key: 'model', label: 'Weights', type: 'model', folder: 'diffusion_models', group: 'advanced', placeholder: 'Automatic (int8)', help: 'The bf16 file is a little more faithful and needs more memory.' },
     { key: 'structureRes', label: 'Structure grid', type: 'select', default: '32', options: [{ value: '32', label: '32³' }, { value: '64', label: '64³ (finer, slower)' }], group: 'advanced' },
     ...stageParams('struct', 'structure', { steps: 12, cfg: 7.5, scheduler: 'normal', until: 0.667, rescale: 0.7, shift: 5 }),
@@ -1412,8 +1426,11 @@ const TEXTURE_VAE = /trellis[_-]?2.*texture.*vae/i
 const MOGE = /moge/i
 const TRELLIS2_FILE = /trellis[_-]?2(?!.*vae)/i
 const PIXAL3D_FILE = /pixal3d(?!.*multi)/i
+const PIXAL3D_MV_FILE = /pixal3d.*multi/i
+/** The views of the multi-view model, in its order, and their recipe params (the front is `image`). */
+const MV_VIEWS: [string, string][] = [['front', 'image'], ['left', 'left'], ['back', 'back'], ['right', 'right']]
 
-function meshGraph(p: Params, m: Models, pixal: boolean): Graph {
+function meshGraph(p: Params, m: Models, pixal: boolean, multi = false): Graph {
   const g = new Graph()
   const seed = seedOf(p.seed)
   const sampler = (prefix: string, model: Link, cond: string, latent: Link, s: number, d: { steps: number; cfg: number; scheduler: string }, title: string): string =>
@@ -1423,31 +1440,43 @@ function meshGraph(p: Params, m: Models, pixal: boolean): Graph {
       sampler_name: str(p[`${prefix}Sampler`], 'euler'), scheduler: str(p[`${prefix}Scheduler`], d.scheduler), denoise: 1
     }, title)
 
-  // the picture: cut out, cropped square around the subject
-  const img = g.add('LoadImage', { image: str(p.image) })
-  const mask: Link = p.removeBackground !== false
-    ? out(g.add('RemoveBackground', { bg_removal_model: out(g.add('LoadBackgroundRemovalModel', { bg_removal_name: pick(m, 'background_removal', p.bgModel, [/birefnet/i], 'birefnet.safetensors') })), image: out(img) }, 'Removing the background'))
-    : out(img, 1)
+  // the picture(s): cut out, cropped square around the subject (every view alike)
   const size = clamp(Math.round(num(p.inputSize, 1024) / 8) * 8, 512, 2048)
   const pad = num(p.pad, 0) > 0 ? clamp(num(p.pad, 1), 1, 2) : pixal ? 1.1 : 1
-  const crop = g.add('ImageCropToMask', { images: out(img), masks: mask, width: size, height: size, pad_factor: pad, grow_mask: clamp(Math.round(num(p.growMask, 0)), -32, 32), background: '#000000' })
+  let remover: string | undefined
+  const cutOut = (file: unknown, title: string): string => {
+    const img = g.add('LoadImage', { image: str(file) })
+    const loader = (): string => (remover ??= g.add('LoadBackgroundRemovalModel', { bg_removal_name: pick(m, 'background_removal', p.bgModel, [/birefnet/i], 'birefnet.safetensors') }))
+    const mask: Link = p.removeBackground !== false ? out(g.add('RemoveBackground', { bg_removal_model: out(loader()), image: out(img) }, title)) : out(img, 1)
+    return g.add('ImageCropToMask', { images: out(img), masks: mask, width: size, height: size, pad_factor: pad, grow_mask: clamp(Math.round(num(p.growMask, 0)), -32, 32), background: '#000000' })
+  }
+  const views = multi ? MV_VIEWS.filter(([, key]) => typeof p[key] === 'string' && p[key]) : [['front', 'image'] as [string, string]]
+  const crops = views.map(([view, key]) => [view, cutOut(p[key], views.length > 1 ? `Cutting out the ${view} view` : 'Removing the background')] as const)
+  const crop = crops[0][1]
 
   // DINOv3 conditioning (Pixal3D also gets the picture's camera)
   const dino = g.add('CLIPVisionLoader', { clip_name: pick(m, 'clip_vision', undefined, pixal ? [DINO_NAF] : [/dino_?v3_vit/i, DINO], pixal ? 'dino_v3_L_naf_fp32.safetensors' : 'dino_v3_vit_l.safetensors') })
+  const camera = str(p.camera, multi ? 'rig' : 'moge')
+  const estimated = (): unknown =>
+    out(g.add('MoGeGeometryToFOV', {
+      moge_geometry: out(g.add('MoGeInference', { moge_model: out(g.add('LoadMoGeModel', { model_name: pick(m, 'geometry_estimation', undefined, [/moge_2/i, MOGE], 'moge_2_vitl_normal_fp16.safetensors') })), image: out(crop), resolution_level: clamp(Math.round(num(p.mogeDetail, 9)), 0, 9), fov_x_degrees: 0, batch_size: 1, force_projection: true, apply_mask: true, refine_steps: 3 }, 'Estimating the camera')),
+      axis: 'horizontal', unit: 'degrees'
+    }))
   let cond: string
-  if (pixal) {
-    const fov: unknown = str(p.camera, 'moge') === 'manual'
-      ? clamp(num(p.fov, 49.13), 1, 170)
-      : out(g.add('MoGeGeometryToFOV', {
-          moge_geometry: out(g.add('MoGeInference', { moge_model: out(g.add('LoadMoGeModel', { model_name: pick(m, 'geometry_estimation', undefined, [/moge_2/i, MOGE], 'moge_2_vitl_normal_fp16.safetensors') })), image: out(crop), resolution_level: clamp(Math.round(num(p.mogeDetail, 9)), 0, 9), fov_x_degrees: 0, batch_size: 1, force_projection: true, apply_mask: true, refine_steps: 3 }, 'Estimating the camera')),
-          axis: 'horizontal', unit: 'degrees'
-        }))
+  if (multi) {
+    const fov: unknown = camera === 'moge' ? estimated() : camera === 'manual' ? clamp(num(p.fov, 20), 1, 170) : 20
+    cond = g.add('Pixal3DMultiViewConditioning', { clip_vision_model: out(dino), fov, ...Object.fromEntries(crops.map(([view, c]) => [view, out(c)])) })
+  } else if (pixal) {
+    const fov: unknown = camera === 'manual' ? clamp(num(p.fov, 49.13), 1, 170) : estimated()
     cond = g.add('Pixal3DConditioning', { clip_vision_model: out(dino), image: out(crop), camera_angle_x: fov })
   } else {
     cond = g.add('Trellis2Conditioning', { clip_vision_model: out(dino), image: out(crop) })
   }
 
-  const unet = g.add('UNETLoader', { unet_name: pick(m, 'diffusion_models', p.model, pixal ? [/pixal3d.*int8/i, PIXAL3D_FILE] : [/trellis[_-]?2.*int8/i, TRELLIS2_FILE], pixal ? 'pixal3d_int8_convrot.safetensors' : 'trellis_2_int8_convrot.safetensors'), weight_dtype: 'default' })
+  const weights = multi
+    ? pick(m, 'diffusion_models', p.model, [/pixal3d.*multi.*int8/i, PIXAL3D_MV_FILE], 'pixal3d_multiview_int8_convrot.safetensors')
+    : pick(m, 'diffusion_models', p.model, pixal ? [/pixal3d.*int8/i, PIXAL3D_FILE] : [/trellis[_-]?2.*int8/i, TRELLIS2_FILE], pixal ? 'pixal3d_int8_convrot.safetensors' : 'trellis_2_int8_convrot.safetensors')
+  const unet = g.add('UNETLoader', { unet_name: weights, weight_dtype: 'default' })
   /** The model with guidance dropping to 1 for the last part of the steps, rescaled. */
   const guided = (until: number, rescale: number): Link => {
     let model: Link = out(g.add('CFGOverride', { model: out(unet), cfg: 1, start_percent: unit(until, 0.7), end_percent: 1 }))
@@ -1505,7 +1534,7 @@ function meshGraph(p: Params, m: Models, pixal: boolean): Graph {
   } else {
     final = out(g.add('PaintMesh', { mesh, voxel_colors: out(colours) }, 'Painting the colours'))
   }
-  g.add('SaveGLB', { mesh: final, filename_prefix: `stitch/3d/${pixal ? 'pixal3d' : 'trellis2'}` }, 'Saving the model')
+  g.add('SaveGLB', { mesh: final, filename_prefix: `stitch/3d/${multi ? 'pixal3d-mv' : pixal ? 'pixal3d' : 'trellis2'}` }, 'Saving the model')
   return g
 }
 
@@ -1548,6 +1577,27 @@ const pixal3d: RecipeDef = {
     { folder: 'background_removal', label: 'BiRefNet background remover', match: /birefnet|lucida/i }
   ],
   build: (p, m) => meshGraph(p, m, true)
+}
+
+const pixal3dMv: RecipeDef = {
+  id: 'pixal3d-mv-3d',
+  name: 'Pixal3D multi-view',
+  kind: '3d',
+  mode: 'image-to-3d',
+  family: 'Pixal3D',
+  refs: { syntax: 'none' },
+  description: 'Pixal3D from up to four views of one subject (front, left, back, right — a character’s sheet, a turnaround, photos around a thing): every side comes from what it really looks like.',
+  estSeconds: 340,
+  params: meshParams(true, true),
+  requires: [
+    { folder: 'diffusion_models', label: 'Pixal3D multi-view model', match: PIXAL3D_MV_FILE },
+    { folder: 'vae', label: 'TRELLIS.2 shape VAE', match: SHAPE_VAE },
+    { folder: 'vae', label: 'TRELLIS.2 texture VAE', match: TEXTURE_VAE },
+    { folder: 'clip_vision', label: 'DINOv3 image encoder with NAF', match: DINO_NAF },
+    { folder: 'background_removal', label: 'BiRefNet background remover', match: /birefnet|lucida/i },
+    { folder: '__nodes', label: 'ComfyUI’s multi-view Pixal3D node (ComfyUI 0.41 or newer)', match: /^Pixal3DMultiViewConditioning$/ }
+  ],
+  build: (p, m) => meshGraph(p, m, true, true)
 }
 
 // ─── HY-Motion (text → human motion) ─────────────────────────────────────────
@@ -2527,7 +2577,7 @@ const minimaxMusic: RecipeDef = {
 /** Pure helpers for scripts that check the audio graphs. */
 export const audioTestHooks = { flowSigmas, keyOf, languageOf, guessBpm, styleWith, minimaxCaption }
 
-export const RECIPES: RecipeDef[] = [krea2, klein, qwenT2i, qwenEdit, kontext, anima, sdxl, h3Fast, h3Ref, lipSync, aceStep, yue2, minimaxMusic, stableAudio, trellis2, pixal3d, hyMotion, msflow, meshClean]
+export const RECIPES: RecipeDef[] = [krea2, klein, qwenT2i, qwenEdit, kontext, anima, sdxl, h3Fast, h3Ref, lipSync, aceStep, yue2, minimaxMusic, stableAudio, trellis2, pixal3d, pixal3dMv, hyMotion, msflow, meshClean]
 
 export function recipeById(id: string): RecipeDef | undefined {
   return RECIPES.find((r) => r.id === id)

@@ -1,23 +1,27 @@
 // Gen Space: a compact generator inside the editor. Jobs are tagged with the
 // timeline as origin; finished media lands in the Assets panel. MiniMax H3 video also takes characters (their sheets)
-// and a part of a song / recording the clip follows from its first frame, lips and all (`GenCastSound`).
+// and a part of a song / recording the clip follows from its first frame, lips and all (`GenCastSound`). Its prompt
+// tags characters (`@Ren Kuroe says “…”`: they join the clip and that line is spoken in their voice); video and image
+// models with LoRAs show them right under the prompt.
 import { useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { AlertTriangle, AudioLines, Check, Film, ImageIcon, Plus, RotateCcw, Sparkles, Undo2, Wand2, X } from 'lucide-react'
-import type { Asset, GenJob, ParamSpec, RecipeInfo } from '@shared/types'
+import type { Asset, Character, GenJob, LoraRef, ParamSpec, RecipeInfo } from '@shared/types'
+import { resolvePersonTags } from '@shared/ref-tags'
 import { errorText, fileUrl } from '@/lib/api'
 import { isFlowCanceled } from '@/lib/flows'
 import { enhancePrompt, NoTextModelError } from '@/lib/enhance-prompt'
 import { cn, formatEta } from '@/lib/utils'
 import { isTouch, useCompact } from '@/lib/platform'
 import { ease, spring } from '@/lib/motion'
-import { db, useDoc } from '@/stores/db'
+import { db, useCollection, useDoc } from '@/stores/db'
 import { isActive, retryJob, useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { MediaList, MediaSlot } from '@/components/media'
 import { NsfwJobImg, NsfwVeil, useAssetNsfw } from '@/components/nsfw'
 import { Button } from '@/components/ui/button'
-import { Textarea } from '@/components/ui/input'
+import { PromptField, type PromptPerson } from '@/components/ref-tags'
+import { LoraStack } from '@/components/model-library'
 import { Segmented, Slider } from '@/components/ui/controls'
 import { Select } from '@/components/ui/overlay'
 import { Badge, GlowRing, ProgressBar, Spinner, StatusDot } from '@/components/ui/misc'
@@ -27,17 +31,31 @@ import { mergeImageParams } from '@/lib/image-settings'
 import { chosenFiles, runHint, RunWhere } from '@/components/run-where'
 import { animateScene, characterRefs } from '@/lib/characters'
 import { lipSyncAudio, lipSyncLine, sentences, spanSeconds, stemSplitter, vocalsStemOf } from '@/lib/lip-sync'
+import { hasVoice, quotedLines } from '@/lib/voice-refs'
 import { endAssetDrag, startAssetDrag } from './helpers'
 import { castActive, GenCastSound, NO_CAST, singersOf, type CastSound } from './GenCastSound'
 import { appendAsset } from './actions'
+import { Face } from './ExtendDialog'
 import { editor, useEditor } from './store'
 
 type GenKindUi = 'video' | 'image' | 'audio'
+
+const NO_REFS: [] = []
 
 function defaultsOf(r: RecipeInfo): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const p of r.params) if (p.default !== undefined) out[p.key] = p.default
   return out
+}
+
+/** A spoken line in quotes ("…" / “…”). */
+const QUOTE = /["“][^"“”\n]{2,}["”]/
+
+/** What the text model is told about the people in a clip, so Enhance tags them and gets them right ("his", "her"). */
+function castContext(people: Character[]): string {
+  if (!people.length) return ''
+  const who = people.map((c) => `@${c.name.trim()}${(c.appearance || c.description).trim() ? ` — ${(c.appearance || c.description).trim().replace(/\s+/g, ' ').slice(0, 180)}` : ''}`)
+  return `People in the clip (tag each one exactly like this wherever they act, and write their lines as @Name says "…"):\n${who.join('\n')}\n\nIdea:`
 }
 
 function aspectFor(w: number, h: number, options: string[]): string | undefined {
@@ -92,8 +110,25 @@ export function GenSpace(): React.JSX.Element {
 
   // MiniMax H3 (FastH3, H3 Reference): characters and the audio the clip follows.
   const h3 = kind === 'video' && !!recipe?.params.some((p) => p.key === 'voiceGuide')
-  const castOn = h3 && castActive(cast)
-  const pictured = cast.characterIds.some((id) => {
+  // Characters the prompt can tag (`@Ren Kuroe`): the clip's first, then everyone else's of the user's.
+  const characters = useCollection('characters')
+  const taggable = useMemo<PromptPerson[]>(() => {
+    if (!h3) return []
+    const inClip = (c: Character): boolean => cast.characterIds.includes(c.id)
+    return characters
+      .filter((c) => !c.fromStory || inClip(c))
+      .sort((a, b) => Number(inClip(b)) - Number(inClip(a)) || b.updatedAt - a.updatedAt)
+      .map((c) => ({
+        id: c.id,
+        name: c.name,
+        face: (className: string) => <Face c={c} className={className} />,
+        hint: [inClip(c) ? 'in the clip' : '', hasVoice(c.voice) ? '' : 'no voice yet'].filter(Boolean).join(' · ') || undefined
+      }))
+  }, [h3, characters, cast.characterIds])
+  const tagged = useMemo(() => resolvePersonTags(prompt, taggable), [prompt, taggable])
+  const castIds = useMemo(() => [...new Set([...cast.characterIds, ...tagged.ids])], [cast.characterIds, tagged.ids])
+  const castOn = h3 && (castActive(cast) || tagged.ids.length > 0)
+  const pictured = castIds.some((id) => {
     const c = db.get('characters', id)
     return !!c && characterRefs(c, 1).length > 0
   })
@@ -129,7 +164,9 @@ export function GenSpace(): React.JSX.Element {
   const goCast = async (): Promise<void> => {
     if (!recipe) return
     const origin = { type: 'timeline' as const, id: tl.id }
-    const people = cast.characterIds.map((id) => db.get('characters', id)).filter((c) => !!c)
+    // Tagged characters join the clip (and stay in its list).
+    if (castIds.length > cast.characterIds.length) setCast({ ...cast, characterIds: castIds })
+    const people = castIds.map((id) => db.get('characters', id)).filter((c) => !!c)
     // Sung: the lips follow the song's vocals alone (split first), and the clip gets the whole mix back as its sound.
     const vocals = cast.mode === 'sung' && !!cast.span && (cast.vocals ?? (!!vocalsStemOf(cast.span.assetId) || (await stemSplitter()).ready))
     if (vocals && cast.span && !vocalsStemOf(cast.span.assetId)) toast.info('Splitting out the vocals first', 'The clip starts as soon as they’re ready.')
@@ -137,8 +174,16 @@ export function GenSpace(): React.JSX.Element {
     const guide = audio?.guide
     const soundtrack = audio?.soundtrack ? { soundtrack: audio.soundtrack } : {}
     const duration = cast.span ? spanSeconds(cast.span) : typeof params.duration === 'number' ? params.duration : 5
-    const line = cast.span ? lipSyncLine(cast.mode, singersOf(cast)) : ''
-    const body = prompt.trim()
+    const line = cast.span ? lipSyncLine(cast.mode, singersOf({ ...cast, characterIds: castIds })) : ''
+    // the model reads names, not tags
+    const body = tagged.text.trim()
+    // Their own voices: every quoted line needs a speaker, and the speaker a voice — else the clip makes voices up.
+    if (!guide && QUOTE.test(body) && people.some((c) => hasVoice(c.voice))) {
+      const lines = quotedLines(body, people)
+      const silent = [...new Set((lines ?? []).filter((l) => !hasVoice(l.speaker.voice)).map((l) => l.speaker.name))]
+      if (!lines) toast.info('Who says each line?', `Tag the speaker before each line — @${people[0].name.trim()} says “…” — so it’s spoken in their own voice.`)
+      else if (silent.length) toast.info(`${silent.join(' and ')} ${silent.length > 1 ? 'have' : 'has'} no voice yet`, 'The clip makes the voices up this time — give them a voice on the Characters page so every line is theirs.')
+    }
     const words = (tags = ''): string => sentences(tags, body, line)
     // The rest of the model's settings ride along (quality, model, LoRAs, steps, seed…); what the cast sets doesn't.
     const own = Object.fromEntries(Object.entries(params).filter(([k]) => !['prompt', 'images', 'audios', 'duration', 'firstFrame', 'voiceGuide', 'aspect'].includes(k)))
@@ -262,7 +307,8 @@ export function GenSpace(): React.JSX.Element {
                 const original = prompt
                 setEnhancing(true)
                 try {
-                  const text = await enhancePrompt({ text: original, kind, recipeId: recipe?.id, onText: setPrompt })
+                  const people = h3 ? castIds.map((id) => db.get('characters', id)).filter((c) => !!c) : []
+                  const text = await enhancePrompt({ text: original, kind, recipeId: recipe?.id, context: castContext(people), onText: setPrompt })
                   setPrompt(text)
                   setBefore(original)
                 } catch (err) {
@@ -280,23 +326,54 @@ export function GenSpace(): React.JSX.Element {
         </div>
         <div className="glow-border mt-1.5 rounded-xl border border-line bg-white/[0.03] p-2.5 transition-colors focus-within:bg-white/[0.045]" data-active={enhancing || undefined}>
           <GlowRing />
-          <Textarea
+          <PromptField
             bare
             minRows={3}
             maxRows={7}
             value={prompt}
+            refs={NO_REFS}
+            people={taggable}
+            onPerson={(id) => !cast.characterIds.includes(id) && setCast({ ...cast, characterIds: [...cast.characterIds, id] })}
             readOnly={enhancing}
-            onChange={(e) => (setPrompt(e.target.value), setBefore(null))}
+            onChange={(v) => (setPrompt(v), setBefore(null))}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void go()
             }}
-            placeholder={kind === 'video' ? 'A lantern-lit alley in the rain, the courier turns and says “we’re late”…' : kind === 'audio' ? 'Slow cinematic synth pads, distant thunder, 80 BPM' : 'Wide shot of a desert caravan at golden hour…'}
+            placeholder={
+              kind === 'video'
+                ? h3 && taggable.length
+                  ? `A lantern-lit alley in the rain, @${taggable[0].name.trim()} turns and says “we’re late”…`
+                  : 'A lantern-lit alley in the rain, the courier turns and says “we’re late”…'
+                : kind === 'audio'
+                  ? 'Slow cinematic synth pads, distant thunder, 80 BPM'
+                  : 'Wide shot of a desert caravan at golden hour…'
+            }
             className="text-[12.5px] leading-relaxed"
           />
           {recipe?.description && <div className="mt-1 line-clamp-1 text-[10.5px] text-fg-3">{recipe.description}</div>}
         </div>
 
         {h3 && recipe && <GenCastSound value={cast} onChange={setCast} recipeId={recipe.id} hasFirstFrame={typeof params.firstFrame === 'string'} />}
+
+        {recipe && kind !== 'audio' && recipe.params.some((p) => p.type === 'loras') && (
+          // LoRAs for the model that runs (only the ones made for it are offered first); their words go into the prompt.
+          <div className="mt-2.5">
+            <div className="mb-1 truncate text-[10.5px] font-semibold tracking-wide text-fg-3 uppercase">LoRAs</div>
+            <LoraStack
+              value={Array.isArray(params.loras) ? (params.loras as LoraRef[]) : []}
+              onChange={(v) => setParams((s) => ({ ...s, loras: v }))}
+              baseModelMatch={recipe.baseModelMatch}
+              onInsertWords={(words) =>
+                setPrompt((cur) => {
+                  const add = words.filter((w) => w && !cur.toLowerCase().includes(w.toLowerCase()))
+                  if (!add.length) return cur
+                  // a clip's prompt ends on its soundscape: its words go first
+                  return kind === 'video' ? [add.join(', '), cur.trim()].filter(Boolean).join('. ') : [cur.trim(), add.join(', ')].filter(Boolean).join(', ')
+                })
+              }
+            />
+          </div>
+        )}
 
         {keyParams.length > 0 && (
           <div className="mt-2.5 grid grid-cols-2 gap-2">
@@ -314,7 +391,7 @@ export function GenSpace(): React.JSX.Element {
             params={overrides}
             onParams={(patch) => setParams((s) => ({ ...defaultsOf(recipe), ...mergeImageParams(s, patch) }))}
             automatic={false}
-            omit={keyParams.map((p) => p.key)}
+            omit={[...keyParams.map((p) => p.key), 'loras']}
             context={params}
           />
         )}

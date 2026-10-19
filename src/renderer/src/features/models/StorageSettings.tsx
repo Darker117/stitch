@@ -4,7 +4,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowRight, Check, Copy, FolderOpen, Info, Unlink } from 'lucide-react'
+import { ArrowRight, Check, Copy, FolderOpen, FolderPlus, Info, Unlink } from 'lucide-react'
+import { isPhone } from '@/lib/platform'
 import type { ModelsHome } from '@shared/types'
 import { errorText, invoke, on } from '@/lib/api'
 import { ease } from '@/lib/motion'
@@ -47,6 +48,18 @@ export function ModelStorageSettings(): React.JSX.Element {
     }
   }
 
+  // A folder of models the user already has (another drive, an older install): listed and handed to ComfyUI.
+  const add = async (): Promise<void> => {
+    const dir = await invoke('sys:pickFolder', { title: 'The folder that holds your model folders (checkpoints, loras, vae, diffusion_models…)' })
+    if (!dir) return
+    try {
+      const r = await invoke('models:addDir', dir)
+      toast.success(r.known ? 'Stitch already reads that folder' : 'Folder added', `${r.dir} — ${r.folders.slice(0, 5).join(', ')}${r.folders.length > 5 ? '…' : ''}.${r.restarting ? ' ComfyUI restarts to read it once its renders are done.' : ''}`)
+    } catch (err) {
+      toast.error('Couldn’t add that folder', errorText(err))
+    }
+  }
+
   const forget = async (dir: string): Promise<void> => {
     try {
       await invoke('models:forgetDir', dir)
@@ -84,8 +97,14 @@ export function ModelStorageSettings(): React.JSX.Element {
         </div>
       </Field>
 
-      {extras.length > 0 && (
-        <Field label="Added model folders" help="Folders you installed models into. Stitch lists their models and hands them to the ComfyUI it runs.">
+      {(extras.length > 0 || !isPhone) && (
+        <Field label="Added model folders" help="Folders of models you installed into or already had. Stitch lists their models and hands them to the ComfyUI it runs.">
+          {!isPhone && (
+            <Button size="sm" variant="secondary" icon={<FolderPlus className="size-3.5" />} className="mb-2" onClick={() => void add()}>
+              Add a folder you already have
+            </Button>
+          )}
+          {extras.length > 0 && (
           <div className="divide-y divide-line rounded-xl border border-line">
             {extras.map((d) => (
               <div key={d} className="flex items-center gap-2 px-3.5 py-2">
@@ -101,6 +120,7 @@ export function ModelStorageSettings(): React.JSX.Element {
               </div>
             ))}
           </div>
+          )}
         </Field>
       )}
 

@@ -174,6 +174,22 @@ export function restartLocalComfy(): string[] {
   return out
 }
 
+/**
+ * `restartLocalComfy` once the renders running on those ComfyUIs are done (≤ 15 min; a restart would lose them) — e.g.
+ * after a model folder was added. False when none of them runs.
+ */
+export function restartLocalComfyWhenIdle(): boolean {
+  const mine = (): Instance[] => [...instances.values()].filter((i) => !i.connector.node && i.connector.managed && processState(i.connector.id) === 'running')
+  if (!mine().length) return false
+  const until = Date.now() + 15 * 60_000
+  const tick = (): void => {
+    if (mine().some((i) => i.online && i.queueRemaining > 0) && Date.now() < until) return void setTimeout(tick, 2000)
+    restartLocalComfy()
+  }
+  tick()
+  return true
+}
+
 export function allInstances(): Instance[] {
   return [...instances.values()]
 }

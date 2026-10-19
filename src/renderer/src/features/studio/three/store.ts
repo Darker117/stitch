@@ -2,7 +2,7 @@
 // settings. Renders themselves are ordinary queue jobs (origin `three`), so they finish with the studio closed.
 import { create } from 'zustand'
 import type { ID } from '@shared/types'
-import type { MeshModel, MotionModelId, RigType } from '@shared/three-d'
+import type { MeshModel, MotionModelId, RigType, Views } from '@shared/three-d'
 import type { ImageParams } from '@/lib/image-settings'
 import type { LlmChoice } from '@/lib/llm'
 import type { Lighting, ViewMode } from './engine/viewer'
@@ -18,8 +18,11 @@ export interface CreateForm {
   imageParams?: ImageParams
   /** Pictures to choose from (1 = straight on to the 3D model). */
   variations: number
-  /** The picture the model is made from (an image asset). */
+  /** The picture the model is made from (an image asset) — the front view. */
   pictureId?: ID
+  /** The other views for a multi-view model (left / back / right; the front is `pictureId`), and where they came from. */
+  views?: Views
+  viewsFrom?: string
   mesh: MeshModel
   /** Each 3D model's own settings (only what differs from its defaults). */
   meshParams: Partial<Record<MeshModel, Record<string, unknown>>>

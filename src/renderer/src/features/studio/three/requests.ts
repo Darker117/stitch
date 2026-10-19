@@ -2,7 +2,7 @@
 // from (any image model, painted as a whole subject on a plain background) and the model itself (TRELLIS.2 / Pixal3D).
 // Describe → picture → model goes as one chain (paint → unload → model), so it finishes with the studio closed.
 import type { Asset, GenRequest, ID, RecipeInfo } from '@shared/types'
-import { meshModel, objectPrompt, type MeshModel } from '@shared/three-d'
+import { meshModel, objectPrompt, VIEW_PARAM, VIEW_SLOTS, type MeshModel, type Views } from '@shared/three-d'
 import { withImageSettings, type ImageParams } from '@/lib/image-settings'
 import { promptFormat } from '@/lib/prompt-format'
 import { resolved } from '@/features/generate/spec'
@@ -24,13 +24,18 @@ export function cleanRequest(asset: Asset, params: Record<string, unknown>): Gen
   }
 }
 
-/** A model render on a picture (unset = the picture comes from the step before it in the chain). */
-export function meshRequest(mesh: MeshModel, recipe: RecipeInfo | undefined, params: Record<string, unknown>, picture: ID | undefined, prompt = ''): GenRequest {
+/**
+ * A model render on a picture (unset = the picture comes from the step before it in the chain). A multi-view model also
+ * takes the other views (`views`: left / back / right; the front is `picture`); the others use the front alone.
+ */
+export function meshRequest(mesh: MeshModel, recipe: RecipeInfo | undefined, params: Record<string, unknown>, picture: ID | undefined, prompt = '', views: Views = {}): GenRequest {
   const info = meshModel(mesh)!
   const values = resolved(recipe, params)
+  const viewKeys = new Set(Object.values(VIEW_PARAM))
+  const sides = info.views ? Object.fromEntries(VIEW_SLOTS.filter((s) => s !== 'front' && views[s]).map((s) => [VIEW_PARAM[s], views[s]])) : {}
   return {
     recipeId: info.recipeId,
-    params: { ...Object.fromEntries(Object.entries(values).filter(([k]) => k !== 'image')), ...(picture ? { image: picture } : {}) },
+    params: { ...Object.fromEntries(Object.entries(values).filter(([k]) => !viewKeys.has(k))), ...(picture ? { image: picture } : {}), ...sides },
     label: `${info.name}${prompt ? ` · ${prompt.slice(0, 40)}` : ''}`,
     origin: ORIGIN_MODEL
   }

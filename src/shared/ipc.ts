@@ -1112,6 +1112,8 @@ export interface IpcInvoke {
   'models:trash': [[path: string], void]
   /** Forget a folder added through "Choose folder" (files stay on disk). */
   'models:forgetDir': [[path: string], void]
+  /** Add a models folder the user already has (PC-only): its base, the model folders found, already known, ComfyUI restarting to read it. */
+  'models:addDir': [[path: string], { dir: string; folders: string[]; known: boolean; restarting: boolean }]
   /** extra_model_paths.yaml snippet that points a ComfyUI you run yourself at Stitch's model folders. */
   'models:comfyYaml': [[], string]
   'hf:status': [[], { hasToken: boolean; username?: string }]

@@ -3,12 +3,14 @@
 // `<image1>` / `<Picture 1>` wording too); `PromptField` is a prompt box where typing `@` offers the pictures and sounds
 // the request carries, and every tag shows as its chip while you type — a mirror drawn over a transparent-text
 // textarea, so typing, the phone keyboard and agents' input work exactly as in any other field. Main puts the tags in
-// the model's own words at dispatch.
+// the model's own words at dispatch. With `people`, `@` also offers characters: `@Ren Kuroe` shows as a chip with
+// their face (`@shared/ref-tags parsePersonTags`) and the caller puts plain names back before submitting
+// (`resolvePersonTags`).
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { AudioLines, Film } from 'lucide-react'
 import type { ID, RecipeInfo } from '@shared/types'
-import { canonicalRefTags, parseRefTags, refLabel, refTag, type RefKind, type RefSyntax, type RefTag } from '@shared/ref-tags'
+import { canonicalRefTags, parsePersonTags, parseRefTags, refLabel, refTag, type PersonTag, type RefKind, type RefSyntax, type RefTag } from '@shared/ref-tags'
 import { fileUrl, thumbUrl } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ease } from '@/lib/motion'
@@ -26,6 +28,16 @@ export interface PromptRef {
   /** …or a file path (a frame Extend picked). */
   path?: string
   name: string
+}
+
+/** A character a prompt can tag (`@Ren Kuroe`). */
+export interface PromptPerson {
+  id: ID
+  name: string
+  /** Their face, drawn at the size of the class it's given (the chip's and the menu's). */
+  face?: (className: string) => ReactNode
+  /** A word in the @ menu ("in the clip", "no voice yet"). */
+  hint?: string
 }
 
 const asList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x) : typeof v === 'string' && v ? [v] : [])
@@ -85,6 +97,9 @@ function chipTone(kind: RefKind, missing: boolean): string {
   if (kind === 'video') return 'bg-[color-mix(in_oklab,var(--accent)_14%,color-mix(in_oklab,var(--accent-2)_14%,transparent))] text-fg [box-shadow:inset_0_0_0_1px_color-mix(in_oklab,var(--accent)_40%,transparent)]'
   return 'bg-[color-mix(in_oklab,var(--accent)_18%,transparent)] text-[color-mix(in_oklab,var(--accent)_80%,white)] [box-shadow:inset_0_0_0_1px_color-mix(in_oklab,var(--accent)_45%,transparent)]'
 }
+
+/** A tagged person in the prompt box: the accent pair, like a picture and a sound together. */
+const PERSON_TONE = 'text-fg bg-[color-mix(in_oklab,var(--accent)_16%,color-mix(in_oklab,var(--accent-2)_12%,transparent))] [box-shadow:0_0_0_2px_color-mix(in_oklab,var(--accent)_18%,transparent)]'
 
 /** The same colours for a tag drawn in place in the prompt box: the pill is a spread shadow (no padding, no border), so the text keeps its width. */
 function mirrorTone(kind: RefKind, missing: boolean): string {
@@ -146,6 +161,10 @@ export interface PromptFieldProps extends Omit<TextareaProps, 'value' | 'onChang
   onChange: (value: string) => void
   /** What tags can point at (`refsFor`). */
   refs: readonly PromptRef[]
+  /** Characters `@` can tag (`@Ren Kuroe`). */
+  people?: readonly PromptPerson[]
+  /** A character picked from the @ menu (e.g. to put them in the clip). */
+  onPerson?: (id: ID) => void
   /** The model's syntax: 'none' = it paints from words (tags are left out, said under the field). */
   syntax?: RefSyntax
   /** The model's name, for that note. */
@@ -155,6 +174,7 @@ export interface PromptFieldProps extends Omit<TextareaProps, 'value' | 'onChang
 }
 
 const KIND_WORD: Record<RefKind, string> = { image: 'picture', audio: 'sound', video: 'clip' }
+const NO_PEOPLE: readonly PromptPerson[] = []
 const same = (f: ReactNode): ReactNode => f
 
 /**
@@ -162,15 +182,20 @@ const same = (f: ReactNode): ReactNode => f
  * Textarea. The chips are drawn by a mirror over the textarea with exactly its characters and metrics (the tag's text
  * keeps its width; the pill is a shadow, the thumbnail covers the `@`), so caret, selection and wrapping line up.
  */
-export const PromptField = forwardRef<HTMLTextAreaElement, PromptFieldProps>(function PromptField({ value, onChange, refs, syntax, modelName, wrap = same, className, onKeyDown, ...rest }, ref) {
+type MenuOption = { type: 'ref'; r: PromptRef } | { type: 'person'; p: PromptPerson }
+type Tag = { type: 'ref'; t: RefTag } | { type: 'person'; t: PersonTag }
+
+export const PromptField = forwardRef<HTMLTextAreaElement, PromptFieldProps>(function PromptField({ value, onChange, refs, people = NO_PEOPLE, onPerson, syntax, modelName, wrap = same, className, onKeyDown, ...rest }, ref) {
   const area = useRef<HTMLTextAreaElement>(null)
   useImperativeHandle(ref, () => area.current!)
   const mirror = useRef<HTMLDivElement>(null)
   const tags = useMemo(() => parseRefTags(value), [value])
-  const rich = refs.length > 0 || tags.length > 0
+  const personTags = useMemo(() => parsePersonTags(value, people), [value, people])
+  const allTags = useMemo<Tag[]>(() => [...tags.map((t) => ({ type: 'ref' as const, t })), ...personTags.map((t) => ({ type: 'person' as const, t }))].sort((a, b) => a.t.start - b.t.start), [tags, personTags])
+  const rich = refs.length > 0 || tags.length > 0 || people.length > 0
   const [menu, setMenu] = useState<{ start: number; query: string; index: number } | null>(null)
 
-  // The mirror follows the textarea's scroll and its scrollbar (which narrows the text).
+  // The mirror has the textarea's metrics (a bare one too) and follows its scroll and its scrollbar (which narrows the text).
   const sync = (): void => {
     const el = area.current
     const m = mirror.current
@@ -178,7 +203,12 @@ export const PromptField = forwardRef<HTMLTextAreaElement, PromptFieldProps>(fun
     m.scrollTop = el.scrollTop
     const cs = getComputedStyle(el)
     const bar = el.offsetWidth - el.clientWidth - (parseFloat(cs.borderLeftWidth) || 0) - (parseFloat(cs.borderRightWidth) || 0)
-    m.style.paddingRight = `calc(0.75rem + ${Math.max(0, bar)}px)`
+    m.style.font = cs.font
+    m.style.letterSpacing = cs.letterSpacing
+    m.style.padding = `${cs.paddingTop} ${cs.paddingRight} ${cs.paddingBottom} ${cs.paddingLeft}`
+    m.style.borderWidth = `${cs.borderTopWidth} ${cs.borderRightWidth} ${cs.borderBottomWidth} ${cs.borderLeftWidth}`
+    m.style.borderRadius = cs.borderRadius
+    m.style.paddingRight = `calc(${cs.paddingRight} + ${Math.max(0, bar)}px)`
   }
   useLayoutEffect(sync)
   useEffect(() => {
@@ -189,23 +219,31 @@ export const PromptField = forwardRef<HTMLTextAreaElement, PromptFieldProps>(fun
     return () => ro.disconnect()
   }, [rich])
 
-  const options = useMemo(() => {
+  const options = useMemo<MenuOption[]>(() => {
     if (!menu) return []
-    const q = menu.query.replace(/\s+/g, '').toLowerCase()
+    const said = menu.query.trim().toLowerCase()
+    const q = said.replace(/\s+/g, '')
     const word = q.replace(/\d+$/, '')
     const num = q.replace(/^\D+/, '')
-    return refs.filter((r) => !q || `${r.kind}${r.n}`.startsWith(q) || (r.kind.startsWith(word) && String(r.n).startsWith(num)) || r.name.toLowerCase().includes(q))
-  }, [menu, refs])
+    const pictures = refs.filter((r) => !q || `${r.kind}${r.n}`.startsWith(q) || (r.kind.startsWith(word) && String(r.n).startsWith(num)) || r.name.toLowerCase().includes(q))
+    const named = people.filter((p) => {
+      const name = p.name.toLowerCase()
+      return !said || name.startsWith(said) || name.split(/\s+/).some((w) => w.startsWith(said))
+    })
+    return [...named.map((p) => ({ type: 'person' as const, p })), ...pictures.map((r) => ({ type: 'ref' as const, r }))].slice(0, 30)
+  }, [menu, refs, people])
 
   const look = (text: string, caret: number): void => {
-    const m = /(?<![\w@])@([a-z]*\s?\d{0,2})$/i.exec(text.slice(0, caret))
-    setMenu(m && refs.length ? { start: caret - m[0].length, query: m[1], index: 0 } : null)
+    // "@ima", "@image 2", "@ren ku" — a name may have a space in it
+    const m = /(?<![\w@])@([\p{L}\p{N}'’-]*(?: [\p{L}\p{N}'’-]*)?)$/u.exec(text.slice(0, caret))
+    setMenu(m && (refs.length || people.length) ? { start: caret - m[0].length, query: m[1], index: 0 } : null)
   }
-  const choose = (r: PromptRef): void => {
+  const choose = (o: MenuOption): void => {
     const el = area.current
     if (!el || !menu) return
     const caret = el.selectionStart ?? value.length
-    const insert = `${refTag(r.kind, r.n)} `
+    const insert = o.type === 'ref' ? `${refTag(o.r.kind, o.r.n)} ` : `@${o.p.name.trim()} `
+    if (o.type === 'person') onPerson?.(o.p.id)
     const next = value.slice(0, menu.start) + insert + value.slice(caret).replace(/^ /, '')
     onChange(next)
     setMenu(null)
@@ -229,7 +267,7 @@ export const PromptField = forwardRef<HTMLTextAreaElement, PromptFieldProps>(fun
         return
       }
     }
-    if (menu && e.key === 'Escape') {
+    if (menu && options.length && e.key === 'Escape') {
       e.preventDefault()
       setMenu(null)
       return
@@ -242,15 +280,31 @@ export const PromptField = forwardRef<HTMLTextAreaElement, PromptFieldProps>(fun
   const missing = tags.filter((t) => !find(refs, t))
   const segments: ReactNode[] = []
   let at = 0
-  for (const t of tags) {
+  for (const tag of allTags) {
+    const t = tag.t
+    if (t.start < at) continue
     if (t.start > at) segments.push(value.slice(at, t.start))
-    const r = find(refs, t)
+    if (tag.type === 'person') {
+      const p = people.find((x) => x.id === tag.t.id)
+      segments.push(
+        <span key={t.start} className={cn('rounded-full [box-decoration-break:clone]', PERSON_TONE)}>
+          <span className="relative">
+            <span className="opacity-0">@</span>
+            <span className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2">{p?.face?.('size-[0.98em]')}</span>
+          </span>
+          {t.raw.slice(1)}
+        </span>
+      )
+      at = t.end
+      continue
+    }
+    const r = find(refs, tag.t)
     // Exactly the tag's characters: the '@' is covered by the thumbnail, the rest coloured.
     segments.push(
-      <span key={t.start} className={cn('rounded-full [box-decoration-break:clone]', mirrorTone(t.kind, !r))}>
+      <span key={t.start} className={cn('rounded-full [box-decoration-break:clone]', mirrorTone(tag.t.kind, !r))}>
         <span className="relative">
           <span className="opacity-0">{t.raw[0]}</span>
-          <Thumb r={r} kind={t.kind} className="absolute top-1/2 left-1/2 size-[0.98em] -translate-x-1/2 -translate-y-1/2" />
+          <Thumb r={r} kind={tag.t.kind} className="absolute top-1/2 left-1/2 size-[0.98em] -translate-x-1/2 -translate-y-1/2" />
         </span>
         {t.raw.slice(1)}
       </span>
@@ -281,7 +335,7 @@ export const PromptField = forwardRef<HTMLTextAreaElement, PromptFieldProps>(fun
             className={cn('text-transparent caret-fg selection:bg-[color-mix(in_oklab,var(--accent)_32%,transparent)] selection:text-transparent', className)}
             {...rest}
           />
-          <div ref={mirror} aria-hidden data-agent-ignore className="pointer-events-none absolute inset-0 overflow-hidden rounded-[10px] border border-transparent px-3 py-2.5 text-[13px] leading-relaxed break-words whitespace-pre-wrap text-fg">
+          <div ref={mirror} aria-hidden data-agent-ignore className="pointer-events-none absolute inset-0 overflow-hidden border-solid border-transparent break-words whitespace-pre-wrap text-fg">
             {segments}
           </div>
           <AnimatePresence>
@@ -292,24 +346,34 @@ export const PromptField = forwardRef<HTMLTextAreaElement, PromptFieldProps>(fun
                 exit={{ opacity: 0, y: -4 }}
                 transition={{ duration: 0.16, ease }}
                 role="listbox"
-                aria-label="Pictures and sounds to tag"
+                aria-label={people.length ? 'Characters, pictures and sounds to tag' : 'Pictures and sounds to tag'}
                 className="glass-strong absolute top-full left-0 z-50 mt-1.5 max-h-64 w-full min-w-56 overflow-y-auto rounded-xl border border-line-strong p-1 shadow-[0_18px_40px_-14px_rgb(0_0_0/0.7)]"
               >
-                {options.map((r, i) => (
+                {options.map((o, i) => (
                   <button
-                    key={`${r.kind}${r.n}`}
+                    key={o.type === 'ref' ? `${o.r.kind}${o.r.n}` : `p:${o.p.id}`}
                     type="button"
                     role="option"
                     aria-selected={i === menu.index}
                     onMouseDown={(e) => {
                       e.preventDefault()
-                      choose(r)
+                      choose(o)
                     }}
                     className={cn('flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-[12.5px] transition-colors', i === menu.index ? 'bg-white/[0.08] text-fg' : 'text-fg-2 hover:bg-white/[0.05]')}
                   >
-                    <Thumb r={r} kind={r.kind} className="size-7 rounded-md" />
-                    <RefChip kind={r.kind} n={r.n} r={r} />
-                    <span className="min-w-0 flex-1 truncate text-fg-3">{r.name}</span>
+                    {o.type === 'ref' ? (
+                      <>
+                        <Thumb r={o.r} kind={o.r.kind} className="size-7 rounded-md" />
+                        <RefChip kind={o.r.kind} n={o.r.n} r={o.r} />
+                        <span className="min-w-0 flex-1 truncate text-fg-3">{o.r.name}</span>
+                      </>
+                    ) : (
+                      <>
+                        {o.p.face?.('size-7')}
+                        <span className="min-w-0 flex-1 truncate">@{o.p.name}</span>
+                        {o.p.hint && <span className="shrink-0 text-[11px] text-fg-3">{o.p.hint}</span>}
+                      </>
+                    )}
                   </button>
                 ))}
               </motion.div>
@@ -326,7 +390,11 @@ export const PromptField = forwardRef<HTMLTextAreaElement, PromptFieldProps>(fun
           </motion.p>
         )}
       </AnimatePresence>
-      {refs.length > 0 && !value.includes('@') && <p className="mt-1.5 text-[11.5px] text-fg-3">Type @ to point at a picture{refs.some((r) => r.kind !== 'image') ? ' or sound' : ''}.</p>}
+      {(refs.length > 0 || people.length > 0) && !value.includes('@') && (
+        <p className="mt-1.5 text-[11.5px] text-fg-3">
+          {people.length ? `Type @ to tag a character${refs.length ? ' or point at a picture' : ''} — “@${people[0].name.trim()} says …” speaks the line in their voice.` : `Type @ to point at a picture${refs.some((r) => r.kind !== 'image') ? ' or sound' : ''}.`}
+        </p>
+      )}
     </div>
   )
 })

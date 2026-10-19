@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { Box, ChevronLeft, Download, FolderOpen, Library, PersonStanding, Play, Sparkles, Trash2, X } from 'lucide-react'
+import { Box, ChevronLeft, Download, FolderOpen, HardDriveDownload, Library, PersonStanding, Play, Sparkles, Trash2, X } from 'lucide-react'
 import type { Asset, GenJob, ID } from '@shared/types'
 import { EXPORT_FORMATS, meshModel, type ExportFormat } from '@shared/three-d'
 import { cn, timeAgo } from '@/lib/utils'
@@ -35,6 +35,7 @@ import { useRig } from './rig/store'
 import { RigPanel } from './rig/RigPanel'
 import { AnimatePanel } from './rig/AnimatePanel'
 import { CleanPanel, applyQuick, useQuick } from './CleanPanel'
+import { ModelsDialog } from './ModelsDialog'
 
 type View = 'create' | 'library'
 
@@ -75,6 +76,7 @@ function Nav({ view }: { view: View }): React.JSX.Element {
 function Header({ view }: { view: View }): React.JSX.Element {
   const navigate = useNavigate()
   const compact = useCompact()
+  const [models, setModels] = useState(false)
   return (
     <header className="relative z-20 flex shrink-0 items-center gap-4 border-b border-line px-5 py-2.5 max-md:flex-wrap max-md:gap-2.5 max-md:px-3">
       {compact && (
@@ -85,6 +87,11 @@ function Header({ view }: { view: View }): React.JSX.Element {
       <StudioSwitch value="3d" />
       <span className="h-5 w-px bg-line max-md:hidden" />
       <Nav view={view} />
+      <div className="flex-1" />
+      <Button size="sm" variant="ghost" icon={<HardDriveDownload className="size-3.5" />} onClick={() => setModels(true)}>
+        3D models
+      </Button>
+      <ModelsDialog open={models} onOpenChange={setModels} />
     </header>
   )
 }
@@ -395,8 +402,17 @@ function LibraryView(): React.JSX.Element {
   )
 }
 
+/** The location while it's a 3D studio page: leaving (to Music, Video…) keeps rendering the last one during the exit
+ * animation instead of handing the nested routes a path outside /studio/3d. */
+function useThreeLocation(): ReturnType<typeof useLocation> {
+  const live = useLocation()
+  const last = useRef(live)
+  if (/^\/studio\/3d(\/|$)/.test(live.pathname)) last.current = live
+  return last.current
+}
+
 export function ThreeStudio(): React.JSX.Element {
-  const location = useLocation()
+  const location = useThreeLocation()
   const view: View = location.pathname.startsWith('/studio/3d/library') ? 'library' : 'create'
   useEffect(() => rememberThreePath(location.pathname + location.search), [location.pathname, location.search])
   // the background remover / MoGe files for the model settings' pickers

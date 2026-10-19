@@ -106,6 +106,43 @@ section('settings reach their nodes')
   ok(one(m, 'MoGeInference') && one(m, 'MoGeGeometryToFOV'), 'Pixal3D estimates the camera by default')
 }
 
+section('multi-view')
+{
+  const unmet = (r, m) => r.requires.filter((q) => !q.optional && !(m[q.folder] ?? []).some((f) => (q.name ? f === q.name || f.endsWith('/' + q.name) : q.match.test(f))))
+  const mv = recipes.recipeById('pixal3d-mv-3d')
+  ok(mv && mv.kind === '3d' && mv.mode === 'image-to-3d', 'Pixal3D multi-view is built in')
+  ok(unmet(mv, { ...MODELS, __nodes: ['Pixal3DMultiViewConditioning'] }).length === 0, 'its files + ComfyUI’s multi-view node are all it needs')
+  ok(unmet(mv, MODELS).length === 1, 'without the multi-view node it isn’t available')
+  ok(unmet(mv, { ...MODELS, diffusion_models: ['pixal3d_int8_convrot.safetensors'], __nodes: ['Pixal3DMultiViewConditioning'] }).length === 1, 'the single-view Pixal3D file doesn’t count for it')
+  const g = mv.build({ ...defaults(mv), image: 'f.png', left: 'l.png', back: 'b.png', right: 'r.png', seed: 3 }, MODELS)
+  const id = (n) => Object.entries(g.nodes).find(([, x]) => x === n)[0]
+  const c = one(g, 'Pixal3DMultiViewConditioning')
+  ok(byClass(g, 'LoadImage').map((n) => n.inputs.image).join() === 'f.png,l.png,b.png,r.png', 'four views loaded, front first')
+  ok(byClass(g, 'RemoveBackground').length === 4 && byClass(g, 'LoadBackgroundRemovalModel').length === 1, 'each view cut out, with one background remover')
+  ok(byClass(g, 'ImageCropToMask').every((n) => n.inputs.pad_factor === 1.1), 'every view cropped like Pixal3D’s rig (1.1)')
+  const crops = byClass(g, 'ImageCropToMask').map(id)
+  ok(['front', 'left', 'back', 'right'].every((v, i) => c.inputs[v]?.[0] === crops[i]), 'each crop reaches its view of the conditioning')
+  ok(c.inputs.fov === 20 && !one(g, 'MoGeInference'), 'turnaround framing (20°) by default, no MoGe')
+  ok(one(g, 'UNETLoader').inputs.unet_name === 'pixal3d_multiview_int8_convrot.safetensors', 'the multi-view weights')
+  ok(one(g, 'SaveGLB').inputs.filename_prefix === 'stitch/3d/pixal3d-mv' && byClass(g, 'KSampler').length === 4, 'the same four stages, saved as a GLB')
+  const two = mv.build({ ...defaults(mv), image: 'f.png', back: 'b.png' }, MODELS)
+  const c2 = one(two, 'Pixal3DMultiViewConditioning')
+  ok(c2.inputs.front && c2.inputs.back && !c2.inputs.left && !c2.inputs.right && byClass(two, 'LoadImage').length === 2, 'only the views given are connected')
+  ok(one(mv.build({ ...defaults(mv), image: 'f.png', camera: 'moge' }, MODELS), 'MoGeInference'), 'MoGe on the front when asked')
+  ok(one(mv.build({ ...defaults(mv), image: 'f.png', camera: 'manual', fov: 35 }, MODELS), 'Pixal3DMultiViewConditioning').inputs.fov === 35, 'a set field of view')
+  if (info) {
+    const { issues, missingClasses } = wf.validateWorkflow(g.nodes, info)
+    const errors = issues.filter((i) => i.level === 'error' && !/isn’t one of|not one of|installed/i.test(i.message))
+    ok(!missingClasses.length, `every node class exists in this ComfyUI${missingClasses.length ? ` (missing ${missingClasses.join(', ')})` : ''}`)
+    ok(!errors.length, `validates against /object_info${errors.length ? '\n' + errors.map((e) => '       ' + e.message).join('\n') : ''}`)
+  }
+  const sheet = { front: 'F', 'profile-left': 'L', back: 'B', 'profile-right': 'R', 'full-body': 'FB' }
+  ok(JSON.stringify(three.sheetViews(sheet)) === JSON.stringify({ front: 'F', left: 'L', back: 'B', right: 'R' }), 'a sheet’s front, profiles and back become the four views')
+  ok(JSON.stringify(three.sheetViews({ 'full-body': 'FB', front: 'F' })) === JSON.stringify({ front: 'FB' }), 'a sheet without sides: the full body alone')
+  ok(JSON.stringify(three.sheetViews({}, 'P')) === JSON.stringify({ front: 'P' }), 'no sheet: the portrait')
+  ok(three.viewCount({ front: 'a', back: 'b' }) === 2 && three.meshModel('pixal3d-mv').views === true, 'views counted; the multi-view model says it takes them')
+}
+
 section('HY-Motion')
 {
   // as jobs.ts recipeUnmet: a requirement is met by a file (or node class) matching it

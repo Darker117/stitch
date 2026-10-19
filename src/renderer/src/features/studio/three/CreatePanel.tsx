@@ -1,12 +1,14 @@
 // The 3D studio's Create panel: describe a thing (a picture is painted first — any image model, its settings) or
-// start from a picture, pick TRELLIS.2 or Pixal3D (with a word on whether it fits this PC's GPU, and an install button
-// when its files are missing), set anything the model has, then make it. Text → picture → model runs as one queue
-// chain (paint → unload → model), so it finishes with the studio closed; several pictures wait for a pick.
+// start from pictures — the front, and for Pixal3D multi-view the sides and back too, from the library, a character's
+// sheet or any stack (`ViewsDialog`) — pick TRELLIS.2, Pixal3D or Pixal3D multi-view (with a word on whether it fits
+// this PC's GPU, and an install button when its files are missing; every model's download in `ModelsDialog`), set
+// anything the model has, then make it. Text → picture → model runs as one queue chain (paint → unload → model), so it
+// finishes with the studio closed; several pictures wait for a pick.
 import { useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AlertTriangle, Box, Check, ImagePlus, RotateCcw, Sparkles, Type, Wand2 } from 'lucide-react'
+import { AlertTriangle, Box, Check, HardDriveDownload, ImagePlus, Layers, RotateCcw, Sparkles, Type, UsersRound, Wand2, X } from 'lucide-react'
 import type { GenRequest, ID, RecipeInfo } from '@shared/types'
-import { MESH_MODELS, meshFit, meshModel, type MeshFit, type MeshModel } from '@shared/three-d'
+import { MESH_MODELS, meshFit, meshModel, VIEW_LABEL, viewCount, type MeshFit, type MeshModel, type Views } from '@shared/three-d'
 import { cn } from '@/lib/utils'
 import { ease } from '@/lib/motion'
 import { errorText } from '@/lib/api'
@@ -28,6 +30,8 @@ import { changed, resolved } from '@/features/generate/spec'
 import { useMeshGpus } from './hardware'
 import { useThree } from './store'
 import { meshRequest, pictureRequest } from './requests'
+import { ModelsDialog } from './ModelsDialog'
+import { ViewsDialog, type ViewsSource } from './ViewsDialog'
 
 /** The tone and words of a fit verdict. */
 export function FitBadge({ fit }: { fit: MeshFit | null }): React.JSX.Element | null {
@@ -106,6 +110,9 @@ export function CreatePanel({ onStarted }: { onStarted?: (jobs: ID[]) => void })
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const [busy, setBusy] = useState(false)
   const [warn, setWarn] = useState<MeshFit | null>(null)
+  const [viewsOpen, setViewsOpen] = useState<ViewsSource | null>(null)
+  const [viewsSource, setViewsSource] = useState<ViewsSource>('characters')
+  const [modelsOpen, setModelsOpen] = useState(false)
 
   const info = meshModel(form.mesh)!
   const recipe = recipes.find((r) => r.id === info.recipeId)
@@ -122,7 +129,21 @@ export function CreatePanel({ onStarted }: { onStarted?: (jobs: ID[]) => void })
   const prompt = form.prompt.trim()
   const ready = !!recipe?.available && (fromText ? !!picRecipe && (!!prompt || !!form.pictureId) : !!form.pictureId)
 
-  const meshFor = (picture: ID | undefined, overrides: Record<string, unknown> = {}): GenRequest => meshRequest(form.mesh, recipe, { ...form.meshParams[form.mesh], ...overrides }, picture, prompt)
+  const sides = fromText ? 0 : viewCount(form.views)
+  const multiRecipe = recipes.find((r) => r.id === meshModel('pixal3d-mv')?.recipeId)
+  const meshFor = (picture: ID | undefined, overrides: Record<string, unknown> = {}): GenRequest => meshRequest(form.mesh, recipe, { ...form.meshParams[form.mesh], ...overrides }, picture, prompt, fromText ? {} : (form.views ?? {}))
+
+  /** Views from a character or a stack: the front becomes the picture; several move to the multi-view model when it's installed. */
+  const pickViews = (views: Views, from: string): void => {
+    setViewsOpen(null)
+    setForm({ source: 'picture', pictureId: views.front, views: { left: views.left, back: views.back, right: views.right }, viewsFrom: from })
+    const n = viewCount(views)
+    if (n < 2 || meshModel(form.mesh)?.views) return
+    if (multiRecipe?.available) {
+      setForm({ mesh: 'pixal3d-mv' })
+      toast.info('Using Pixal3D multi-view', `It makes the model from all ${n} views.`)
+    } else toast.info(`${n} views ready`, 'Pixal3D multi-view makes every side from them — it downloads from 3D models.')
+  }
   const pictureFor = (count: number, then?: GenRequest): GenRequest | null => (picRecipe ? pictureRequest(picRecipe, prompt, count, then, form.imageRecipeId, form.imageParams) : null)
 
   const start = async (overrides: Record<string, unknown> = {}): Promise<void> => {
@@ -166,7 +187,7 @@ export function CreatePanel({ onStarted }: { onStarted?: (jobs: ID[]) => void })
           onChange={(source) => setForm({ source })}
           items={[
             { value: 'text', label: 'Describe it', icon: <Type /> },
-            { value: 'picture', label: 'A picture', icon: <ImagePlus /> }
+            { value: 'picture', label: 'Pictures', icon: <ImagePlus /> }
           ]}
           className="w-full [&>button]:flex-1 [&>button]:justify-center"
         />
@@ -210,20 +231,63 @@ export function CreatePanel({ onStarted }: { onStarted?: (jobs: ID[]) => void })
             <PictureChoices value={form.pictureId} onPick={(id) => setForm({ pictureId: id === form.pictureId ? undefined : id })} />
           </motion.div>
         ) : (
-          <motion.div key="pic" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.22, ease }}>
-            <MediaSlot value={form.pictureId} onChange={(id) => setForm({ pictureId: id })} kind="image" label="Choose or drop a picture" aspect="aspect-square" />
+          <motion.div key="pic" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -6 }} transition={{ duration: 0.22, ease }} className="flex flex-col gap-2.5">
+            <MediaSlot value={form.pictureId} onChange={(id) => setForm({ pictureId: id, viewsFrom: undefined })} kind="image" label={info.views ? 'The front — choose or drop' : 'Choose or drop a picture'} aspect="aspect-square" />
+            <div className="grid grid-cols-3 gap-2">
+              {(['left', 'back', 'right'] as const).map((s) => (
+                <div key={s} className="flex min-w-0 flex-col gap-1">
+                  <span className="truncate text-[10.5px] font-semibold tracking-wide text-fg-3 uppercase">{VIEW_LABEL[s]}</span>
+                  <MediaSlot value={form.views?.[s]} onChange={(id) => setForm({ views: { ...form.views, [s]: id }, viewsFrom: undefined })} kind="image" label="Add" aspect="aspect-square" />
+                </div>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="secondary" icon={<UsersRound className="size-3.5" />} onClick={() => (setViewsSource('characters'), setViewsOpen('characters'))}>
+                From a character
+              </Button>
+              <Button size="sm" variant="secondary" icon={<Layers className="size-3.5" />} onClick={() => (setViewsSource('stacks'), setViewsOpen('stacks'))}>
+                From a stack
+              </Button>
+              {(form.pictureId || sides > 0) && (
+                <Button size="sm" variant="ghost" icon={<X className="size-3.5" />} onClick={() => setForm({ pictureId: undefined, views: undefined, viewsFrom: undefined })}>
+                  Clear
+                </Button>
+              )}
+            </div>
+            <p className="text-[11px] leading-relaxed text-fg-3">
+              {form.viewsFrom ? `From ${form.viewsFrom}. ` : ''}
+              {info.views
+                ? sides
+                  ? `${info.name} makes the model from all ${sides + (form.pictureId ? 1 : 0)} views.`
+                  : 'Add the sides and back too and every side comes from what it really looks like — or it works from the front alone.'
+                : sides
+                  ? `${info.name} uses the front picture; Pixal3D multi-view makes the sides and back from these views.`
+                  : 'The sides and back are for Pixal3D multi-view; the other models use the front picture.'}
+            </p>
+            {sides > 0 && !info.views && (
+              <Button size="sm" variant="ghost" icon={<Box className="size-3.5" />} className="self-start" onClick={() => setForm({ mesh: 'pixal3d-mv' })}>
+                Use Pixal3D multi-view
+              </Button>
+            )}
           </motion.div>
         )}
       </AnimatePresence>
 
       {/* 2. the model */}
-      <Field label="3D model">
-        <div role="radiogroup" className="flex flex-col gap-2">
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="label-caps">3D model</span>
+          <button onClick={() => setModelsOpen(true)} className="flex items-center gap-1 text-[11px] font-semibold text-accent transition hover:brightness-125">
+            <HardDriveDownload className="size-3" /> All models & downloads
+          </button>
+        </div>
+        <div role="radiogroup" aria-label="3D model" className="flex flex-col gap-2">
           {MESH_MODELS.map((m) => (
             <ModelCard key={m.id} id={m.id} recipe={recipes.find((r) => r.id === m.recipeId)} fit={fits[m.id] ?? null} active={form.mesh === m.id} onPick={() => setForm({ mesh: m.id })} />
           ))}
         </div>
-      </Field>
+        {info.views && fromText && <p className="text-[11px] leading-relaxed text-fg-3">Describe it paints the front only — start from pictures to give it the sides and back.</p>}
+      </div>
       {recipe && !recipe.available && (
         <div className="milled flex flex-col gap-2 rounded-xl p-3 text-[12px] text-fg-2">
           <span>{info.name} isn’t installed yet — its model files download into your models folder.</span>
@@ -277,6 +341,9 @@ export function CreatePanel({ onStarted }: { onStarted?: (jobs: ID[]) => void })
         {fromText && !form.pictureId ? (form.variations > 1 ? `Paint ${form.variations} pictures` : 'Make the 3D model') : 'Make the 3D model'}
       </Button>
       {!picRecipe && fromText && <p className="-mt-3 text-[11px] text-fg-3">No image model is installed to paint the picture — start from a picture, or install one in Models.</p>}
+
+      <ViewsDialog open={!!viewsOpen} onOpenChange={(o) => !o && setViewsOpen(null)} source={viewsSource} onSource={setViewsSource} onPick={pickViews} />
+      <ModelsDialog open={modelsOpen} onOpenChange={setModelsOpen} />
 
       <Dialog
         open={!!warn}

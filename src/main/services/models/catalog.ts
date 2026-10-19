@@ -94,6 +94,8 @@ const F = {
   trellis2Bf16: f('diffusion_models', 'Comfy-Org/TRELLIS.2', 'diffusion_models/trellis_2_bf16.safetensors', 10338297616, 'bf8ebe29f2d73722ca8a17b7aa65ef07650eb26d04799ae600482058f96921b5'),
   pixal3dInt8: f('diffusion_models', 'Comfy-Org/Pixal3D', 'diffusion_models/pixal3d_int8_convrot.safetensors', 5584555824, '4621eac3b715484f79303c7152af641fe0b2b14f4d0e3d394fd6922d00f955ec'),
   pixal3dBf16: f('diffusion_models', 'Comfy-Org/Pixal3D', 'diffusion_models/pixal3d_bf16.safetensors', 10999317704, '5f3cd67b7ff9104d810754bcd89e47a6c2393e41f8c0a808d0dead37802d85fe'),
+  pixal3dMvInt8: f('diffusion_models', 'Comfy-Org/Pixal3D', 'diffusion_models/pixal3d_multiview_int8_convrot.safetensors', 5584555824, '6b1eb3328930d921d3b57508d9c46cceec1c174dcedeebc14f176ab67d49f477'),
+  pixal3dMvBf16: f('diffusion_models', 'Comfy-Org/Pixal3D', 'diffusion_models/pixal3d_multiview_bf16.safetensors', 10999317704, '302d00adb453f089c87ea083ebde2c9087bc259170d17910136ad1d8231f49a3'),
   trellis2ShapeVae: f('vae', 'Comfy-Org/TRELLIS.2', 'vae/trellis_2_shape_vae_bf16.safetensors', 1095844024, 'de0cb4949a76c59ee5c091a995a69bcc8c51d5aeda939f0c641a50d2a72341f4'),
   trellis2TextureVae: f('vae', 'Comfy-Org/TRELLIS.2', 'vae/trellis_2_texture_vae_bf16.safetensors', 948461364, '714e5ebf094a610e12a8e3b5175c18a62f37f6ea4218acb6073644456b73ab0e'),
   dinoV3Naf: f('clip_vision', 'Comfy-Org/Pixal3D', 'clip_vision/dino_v3_L_naf_fp32.safetensors', 1215214176, '4ad2ec4e0879a5b5b04cd97325cc37da954a7b6edca5170b86510f17f2b2290f'),
@@ -388,6 +390,24 @@ export const CATALOG: CatalogEntry[] = [
     description: 'The full-precision Pixal3D weights — a little more faithful, about 5.4 GB more.',
     recipes: ['pixal3d-3d'],
     files: [F.pixal3dBf16, F.trellis2ShapeVae, F.trellis2TextureVae, F.dinoV3Naf, F.moge2, F.birefnet],
+    license: 'MIT',
+    url: 'https://huggingface.co/TencentARC/Pixal3D'
+  },
+  {
+    id: 'pixal3d-multiview',
+    name: 'Pixal3D multi-view (views to 3D)',
+    description: 'Pixal3D trained on up to four views of one subject (front, left, back, right — a character’s sheet, a turnaround) for the 3D studio (int8), with the TRELLIS.2 VAEs, DINOv3 + NAF, MoGe 2 and BiRefNet. About 9.9 GB (5.6 GB when Pixal3D is already installed); 12 GB+ GPUs, best on 16 GB+.',
+    recipes: ['pixal3d-mv-3d'],
+    files: [F.pixal3dMvInt8, F.trellis2ShapeVae, F.trellis2TextureVae, F.dinoV3Naf, F.moge2, F.birefnet],
+    license: 'MIT',
+    url: 'https://huggingface.co/TencentARC/Pixal3D'
+  },
+  {
+    id: 'pixal3d-multiview-bf16',
+    name: 'Pixal3D multi-view (bf16)',
+    description: 'The full-precision multi-view weights — a little more faithful, about 5.4 GB more.',
+    recipes: ['pixal3d-mv-3d'],
+    files: [F.pixal3dMvBf16, F.trellis2ShapeVae, F.trellis2TextureVae, F.dinoV3Naf, F.moge2, F.birefnet],
     license: 'MIT',
     url: 'https://huggingface.co/TencentARC/Pixal3D'
   },

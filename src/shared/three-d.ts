@@ -1,9 +1,10 @@
-// The 3D studio's shared facts: the image → 3D models (TRELLIS.2, Pixal3D — both run natively in ComfyUI 0.41+), what
+// The 3D studio's shared facts: the image → 3D models (TRELLIS.2, Pixal3D and Pixal3D multi-view — all run natively in
+// ComfyUI 0.41+), the views a multi-view model takes (and a character sheet's panels as views), what
 // they need from a GPU, the skeletons a model can be rigged with (Mesh2Motion's, MIT code / CC0 rigs and animations)
 // and the text → animation models. Pure: used by main (recipes, catalog), the renderer (studio, warnings) and app tools.
 
 /** The image → 3D models. */
-export type MeshModel = 'trellis2' | 'pixal3d'
+export type MeshModel = 'trellis2' | 'pixal3d' | 'pixal3d-mv'
 
 export interface MeshModelInfo {
   id: MeshModel
@@ -19,6 +20,8 @@ export interface MeshModelInfo {
   blurb: string
   /** What it's best at, for the picker's detail line. */
   good: string
+  /** Takes several views of the subject (front, left, back, right); the others use the front picture alone. */
+  views?: boolean
 }
 
 export const MESH_MODELS: MeshModelInfo[] = [
@@ -43,8 +46,49 @@ export const MESH_MODELS: MeshModelInfo[] = [
     url: 'https://huggingface.co/TencentARC/Pixal3D',
     blurb: 'TRELLIS.2’s architecture, pixel-aligned to the picture: it keeps what the image shows where it shows it.',
     good: 'Matching the picture closely, photos (it estimates the camera)'
+  },
+  {
+    id: 'pixal3d-mv',
+    recipeId: 'pixal3d-mv-3d',
+    catalogId: 'pixal3d-multiview',
+    name: 'Pixal3D multi-view',
+    by: 'TencentARC',
+    license: 'MIT',
+    url: 'https://huggingface.co/TencentARC/Pixal3D',
+    blurb: 'Pixal3D from up to four views of the same subject — front, left, back and right — so its sides and back come out as they really look.',
+    good: 'A character from their sheet, turnarounds, a thing photographed from around it',
+    views: true
   }
 ]
+
+// ─── Views (multi-view models) ───────────────────────────────────────────────
+
+export const VIEW_SLOTS = ['front', 'left', 'back', 'right'] as const
+export type ViewSlot = (typeof VIEW_SLOTS)[number]
+/** Image asset ids by view. */
+export type Views = Partial<Record<ViewSlot, string>>
+
+export const VIEW_LABEL: Record<ViewSlot, string> = { front: 'Front', left: 'Left side', back: 'Back', right: 'Right side' }
+/** Each view's recipe parameter — the front is the model's `image`, which a describe → picture chain hands on. */
+export const VIEW_PARAM: Record<ViewSlot, string> = { front: 'image', left: 'left', back: 'back', right: 'right' }
+
+export const viewCount = (v: Views | undefined): number => (v ? VIEW_SLOTS.filter((s) => !!v[s]).length : 0)
+
+/**
+ * A character sheet's panels as views: its front, profiles and back (the subject's left side is the profile facing the
+ * picture's left), all framed alike — head and shoulders. Without side or back panels, one picture: the full body, the
+ * front panel or the portrait.
+ */
+export function sheetViews(sheet: Partial<Record<string, string>>, portrait?: string): Views {
+  const front = sheet.front
+  const sides: Views = {}
+  if (sheet['profile-left']) sides.left = sheet['profile-left']
+  if (sheet.back) sides.back = sheet.back
+  if (sheet['profile-right']) sides.right = sheet['profile-right']
+  if (front && Object.keys(sides).length) return { front, ...sides }
+  const one = sheet['full-body'] ?? front ?? portrait
+  return one ? { front: one } : {}
+}
 
 export const meshModel = (id: string | undefined): MeshModelInfo | undefined => MESH_MODELS.find((m) => m.id === id || m.recipeId === id)
 export const isMeshRecipe = (recipeId: string | undefined): boolean => !!recipeId && MESH_MODELS.some((m) => m.recipeId === recipeId)
@@ -84,8 +128,11 @@ function lerp(table: [number, number][], x: number): number {
   return yb + ((yb - ya) * (x - xb)) / (xb - xa)
 }
 
-/** Pixal3D peaks lower than TRELLIS.2 at the same settings (measured at 1024 + 4K textures: 12.3 GB against 14.8). */
-const MODEL_OFFSET_GB: Record<MeshModel, number> = { trellis2: 0, pixal3d: -2.5 }
+/**
+ * Pixal3D peaks lower than TRELLIS.2 at the same settings (measured at 1024 + 4K textures: 12.3 GB against 14.8); the
+ * multi-view model is the same network conditioned on up to four views (not measured: a little more for the views).
+ */
+const MODEL_OFFSET_GB: Record<MeshModel, number> = { trellis2: 0, pixal3d: -2.5, 'pixal3d-mv': -2 }
 
 const numParam = (params: Record<string, unknown>, k: string, d: number): number => (typeof params[k] === 'number' ? (params[k] as number) : Number(params[k]) || d)
 

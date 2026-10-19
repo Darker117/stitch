@@ -7,7 +7,7 @@ import { resolve } from 'node:path'
 import type { ModelMeta } from '@shared/types'
 import { emit, handle } from '../ipc'
 import { getSecret, getSettings, setSecret } from '../settings'
-import { allInstances } from './comfy'
+import { allInstances, restartLocalComfyWhenIdle } from './comfy'
 import { refreshModels } from './comfy/jobs'
 import { CivitaiError, civitaiKey, getModel, listBaseModels, me, searchModels, versionByHash } from './models/civitai'
 import { cancelDownload, listDownloads, startDownload } from './models/downloads'
@@ -17,7 +17,7 @@ import { buildCmInfo, pickPreview, savePreview, writeCmInfo } from './models/sid
 import { CATALOG, install, installPlan } from './models/catalog'
 import { HfError, hfWhoami } from './models/hf'
 import { modelsHome } from './models/home'
-import { comfyYamlSnippet, deleteModel, forgetDir, invalidateInventory, modelInventory } from './models/manager'
+import { addDir, comfyYamlSnippet, deleteModel, forgetDir, invalidateInventory, modelInventory } from './models/manager'
 import { installStyle, styleStatus } from './models/styles'
 
 /** Tell ComfyUI instances (and through them, recipes) to re-read their model lists. */
@@ -140,6 +140,13 @@ export function registerModels(): void {
   handle('models:forgetDir', (path) => {
     forgetDir(path)
     changed()
+  })
+  handle('models:addDir', (path) => {
+    const r = addDir(path)
+    changed()
+    // The ComfyUIs Stitch runs read their model folders when they start: restarted once their renders are done.
+    const restarting = !r.known && restartLocalComfyWhenIdle()
+    return { ...r, restarting }
   })
   handle('models:comfyYaml', () => comfyYamlSnippet())
 

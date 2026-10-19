@@ -1,20 +1,20 @@
-// App tools: the 3D studio — a textured 3D model from a description (a picture is painted first) or a picture, with
-// TRELLIS.2 or Pixal3D and any of their settings; cleaning a rough one up (quick here, or rebuilt in ComfyUI); the
+// App tools: the 3D studio — a textured 3D model from a description (a picture is painted first), a picture, several
+// views of one subject or a character's sheet, with TRELLIS.2, Pixal3D or Pixal3D multi-view and any of their settings; cleaning a rough one up (quick here, or rebuilt in ComfyUI); the
 // user's 3D models; opening one in the studio (rigging and animating happen there, and through ui_act).
 import { Box, Boxes, Wand2 } from 'lucide-react'
-import { MESH_MODELS, meshFit, meshModel, type MeshModel } from '@shared/three-d'
+import { MESH_MODELS, meshFit, meshModel, sheetViews, viewCount, type MeshModel, type Views } from '@shared/three-d'
 import { fileUrl, invoke } from '@/lib/api'
 import { pickTextImageRecipe } from '@/lib/characters'
 import { db } from '@/stores/db'
 import { useGen } from '@/stores/gen'
 import { cleanRequest, madeName, meshRequest, pictureRequest } from '@/features/studio/three/requests'
 import { navigateApp } from '../app-nav'
-import { asset, bool, fail, followJobs, list, num, ok, renderResult, shouldWait, str, WAIT_PARAM } from '../helpers'
+import { asset, bool, fail, findCharacters, followJobs, list, num, ok, renderResult, shouldWait, str, WAIT_PARAM } from '../helpers'
 import type { AppTool } from '../types'
 import { need, notReady, recipesNow } from './media-util'
 
 export function guide(): string {
-  return `- 3D models (generate_3d_model): TRELLIS.2 for objects, props and characters in a neutral pose; Pixal3D to match a picture or photo closely. Describe ONE subject — it is painted whole, centred, on a plain background first. Detail 1024 is quick and fits 12–16 GB GPUs; 1536+ needs more memory and time. The result is a GLB in the library; rigging, text-to-animation and export happen in the 3D studio (open_3d_model, then ui_snapshot / ui_act on its Rig and Animate tabs). A rough or bumpy model: clean_3d_model — quick (loose bits off, the surface smoothed, textures kept; instant) or rebuild (a new even surface, holes filled, simplified, colours baked back; a ComfyUI job). Clean before rigging.`
+  return `- 3D models (generate_3d_model): TRELLIS.2 for objects, props and characters in a neutral pose; Pixal3D to match a picture or photo closely; Pixal3D multi-view (pixal3d-mv) from up to four views of one subject — views { left, back, right } with image_asset_id as the front, or character: their sheet's front, profiles and back. Describe ONE subject — it is painted whole, centred, on a plain background first. Detail 1024 is quick and fits 12–16 GB GPUs; 1536+ needs more memory and time. The result is a GLB in the library; rigging, text-to-animation and export happen in the 3D studio (open_3d_model, then ui_snapshot / ui_act on its Rig and Animate tabs). A rough or bumpy model: clean_3d_model — quick (loose bits off, the surface smoothed, textures kept; instant) or rebuild (a new even surface, holes filled, simplified, colours baked back; a ComfyUI job). Clean before rigging.`
 }
 
 const generate3d: AppTool = {
@@ -22,13 +22,15 @@ const generate3d: AppTool = {
     name: 'generate_3d_model',
     group: 'studio',
     generative: true,
-    description: 'Make a textured 3D model (GLB with PBR textures) from a description — a picture of it is painted first — or from a picture in the library, with TRELLIS.2 or Pixal3D. Any of the model’s settings can be passed. When the settings are probably too big for the GPU the call asks first: tell the user and call again with try_anyway: true, or lower detail.',
+    description: 'Make a textured 3D model (GLB with PBR textures) from a description — a picture of it is painted first — from a picture in the library, from several views of one subject, or from one of the user’s characters (their sheet), with TRELLIS.2, Pixal3D or Pixal3D multi-view. Any of the model’s settings can be passed. When the settings are probably too big for the GPU the call asks first: tell the user and call again with try_anyway: true, or lower detail.',
     parameters: {
       type: 'object',
       properties: {
         prompt: { type: 'string', description: 'What to model (one subject). Not needed with image_asset_id.' },
-        image_asset_id: { type: 'string', description: 'A picture in the library to model instead of painting one.' },
-        model: { type: 'string', enum: MESH_MODELS.map((m) => m.id), description: 'trellis2 (default) or pixal3d.' },
+        image_asset_id: { type: 'string', description: 'A picture in the library to model instead of painting one (the front, with views).' },
+        views: { type: 'object', properties: { left: { type: 'string' }, back: { type: 'string' }, right: { type: 'string' } }, description: 'More pictures of the same subject (library ids) for pixal3d-mv: its left side, back, right side.' },
+        character: { type: 'string', description: 'One of the user’s characters (name or id): their sheet’s front, profiles and back become the views (else their full body / portrait).' },
+        model: { type: 'string', enum: MESH_MODELS.map((m) => m.id), description: 'trellis2 (default), pixal3d, or pixal3d-mv (default when there are several views).' },
         detail: { type: 'number', enum: [1024, 1280, 1536, 1792, 2048], description: 'Voxel resolution of the shape: more detail, more GPU memory and time (default 1024).' },
         textures: { type: 'boolean', description: 'Bake PBR textures (default true); false = vertex colours.' },
         faces: { type: 'number', description: 'Most triangles after decimation (default 700000; games want 10k–100k; 0 = keep all).' },
@@ -42,11 +44,29 @@ const generate3d: AppTool = {
   ui: { running: 'Making a 3D model', done: 'Made a 3D model', icon: Box, detail: 'prompt' },
   async run(args, ctx) {
     const prompt = str(args.prompt).trim()
-    const pic = asset(args.image_asset_id)
+    await need('assets')
+    // the views: a character's sheet, or pictures given
+    let views: Views = {}
+    if (args.character) {
+      await need('characters')
+      const c = findCharacters([args.character])[0]
+      if (!c) return fail(`No character called ${str(args.character)}.`)
+      views = sheetViews(c.sheet as Record<string, string>, c.referenceAssetId)
+      if (!views.front) return fail(`${c.name} has no portrait or sheet yet — make one first (generate_character_sheet).`)
+    }
+    const given = (args.views && typeof args.views === 'object' ? args.views : {}) as Record<string, unknown>
+    for (const s of ['left', 'back', 'right'] as const) {
+      if (!given[s]) continue
+      const a = asset(given[s])
+      if (!a || a.kind !== 'image') return fail(`views.${s} must be a picture in the library.`)
+      views[s] = a.id
+    }
+    const pic = asset(args.image_asset_id) ?? (views.front ? asset(views.front) : undefined)
     if (args.image_asset_id && !pic) return fail(`No library item ${str(args.image_asset_id)}.`)
     if (pic && pic.kind !== 'image') return fail('image_asset_id must be a picture.')
-    if (!prompt && !pic) return fail('Describe what to model, or give image_asset_id.')
-    const mesh = (MESH_MODELS.some((m) => m.id === str(args.model)) ? str(args.model) : 'trellis2') as MeshModel
+    if (!prompt && !pic) return fail('Describe what to model, or give image_asset_id (or a character).')
+    const several = viewCount({ ...views, front: pic?.id }) > 1
+    const mesh = (MESH_MODELS.some((m) => m.id === str(args.model)) ? str(args.model) : several ? 'pixal3d-mv' : 'trellis2') as MeshModel
     const recipes = await recipesNow()
     const info = meshModel(mesh)!
     const recipe = recipes.find((r) => r.id === info.recipeId)
@@ -62,14 +82,14 @@ const generate3d: AppTool = {
     if (fit.verdict === 'unlikely' && !bool(args.try_anyway, false)) return fail(`Probably too big for this PC: ${fit.note} Ask the user, then call again with try_anyway: true — or lower detail.`, { need_gb: fit.needGb, gpu: fit.gpu?.name })
     const submit = useGen.getState().submit
     let jobs
-    if (pic) jobs = await submit(meshRequest(mesh, recipe, params, pic.id, prompt))
+    if (pic) jobs = await submit(meshRequest(mesh, recipe, params, pic.id, prompt, views))
     else {
       const picRecipe = pickTextImageRecipe(recipes)
       if (!picRecipe) return fail('No image model is installed to paint the picture — give image_asset_id, or install one in Models.')
       jobs = await submit(pictureRequest(picRecipe, prompt, 1, meshRequest(mesh, recipe, params, undefined, prompt), undefined, undefined))
     }
     const r = await followJobs(jobs, ctx, { wait: shouldWait(args, ctx) })
-    return renderResult(r, { model: info.name, fit: fit.verdict, ...(fit.verdict !== 'fits' ? { note: fit.note } : {}), open_with: 'open_3d_model' })
+    return renderResult(r, { model: info.name, ...(info.views ? { views: viewCount({ ...views, front: pic?.id }) } : several ? { note_views: `${info.name} uses the front picture only — pixal3d-mv uses every view.` } : {}), fit: fit.verdict, ...(fit.verdict !== 'fits' ? { note: fit.note } : {}), open_with: 'open_3d_model' })
   }
 }
 

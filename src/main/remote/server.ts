@@ -55,6 +55,7 @@ const BLOCKED = new Set<string>([
   'agents:signIn',
   'sys:pickFiles',
   'sys:pickFolder',
+  'models:addDir',
   'sys:saveDialog',
   // Phones download onto themselves (answered on the phone); never a save dialog on the PC.
   'sys:download',
