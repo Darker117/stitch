@@ -11,6 +11,16 @@ export const GROUPS: { id: string; label: string }[] = [
   { id: 'hires', label: 'Hires. fix' },
   { id: 'refiner', label: 'Refiner' },
   { id: 'img2img', label: 'Image to image' },
+  // the 3D studio's (TRELLIS.2 / Pixal3D)
+  { id: 'input', label: 'Picture' },
+  { id: 'camera', label: 'Camera' },
+  { id: 'holes', label: 'Holes' },
+  { id: 'mesh', label: 'Mesh' },
+  { id: 'bake', label: 'Textures & maps' },
+  { id: 'structure', label: 'Structure stage' },
+  { id: 'shape', label: 'Shape stage' },
+  { id: 'detailing', label: 'Detail stage' },
+  { id: 'texture', label: 'Texture stage' },
   { id: 'advanced', label: 'Advanced' }
 ]
 

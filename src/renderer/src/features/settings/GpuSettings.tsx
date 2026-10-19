@@ -1,7 +1,7 @@
 // GPU layout: pick which GPUs Stitch uses (on this PC and on linked PCs) and which workload runs where.
 import { useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AudioLines, Check, Clapperboard, Cpu, ImageIcon, MessageSquareText, Mic2, Power, Server } from 'lucide-react'
+import { AudioLines, Box, Check, Clapperboard, Cpu, ImageIcon, MessageSquareText, Mic2, Power, Server } from 'lucide-react'
 import type { DetectResult, GpuLive } from '@shared/ipc'
 import type { GpuSettings as Gpu, GpuTarget, GpuWorkload, NodeGpu } from '@shared/types'
 import { errorText, invoke } from '@/lib/api'
@@ -27,6 +27,7 @@ const WORKLOADS: { key: Work; label: string; hint: string; icon: React.ReactNode
   { key: 'image', label: 'Images', hint: 'Krea 2, Qwen, Flux, character sheets', icon: <ImageIcon /> },
   { key: 'video', label: 'Video', hint: 'MiniMax H3 / FastH3 with audio', icon: <Clapperboard /> },
   { key: 'audio', label: 'Music & SFX', hint: 'ACE-Step, Stable Audio', icon: <AudioLines /> },
+  { key: '3d', label: '3D models', hint: 'TRELLIS.2, Pixal3D, MSFlow, HY-Motion', icon: <Box /> },
   { key: 'voice', label: 'Voice engine', hint: 'Qwen3-TTS cloning & design', icon: <Mic2 /> },
   { key: 'text', label: 'Text · llama.cpp', hint: 'GPUs it may use — it takes what each model needs', icon: <MessageSquareText /> }
 ]

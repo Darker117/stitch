@@ -8,7 +8,7 @@ import { thumbUrl } from '@/lib/api'
 import { characterRefs } from '@/lib/characters'
 import { cn } from '@/lib/utils'
 import { spring } from '@/lib/motion'
-import { AssetThumb } from '@/components/media'
+import { AssetThumb, posterPath } from '@/components/media'
 import { NsfwBlur, useCharacterNsfw, useStoryNsfw, type NsfwState } from '@/components/nsfw'
 import { Button, IconButton } from '@/components/ui/button'
 import { useDoc } from '@/stores/db'
@@ -84,7 +84,8 @@ export function useStackNsfw(stack: Stack): NsfwState {
 /** A stack's face: the character's sheet front / reference, the story's cover, else a glyph for where it's from. */
 export function StackAvatar({ stack, className }: { stack: Stack; className?: string }): React.JSX.Element {
   const face = useDoc('assets', stack.character ? characterRefs(stack.character, 1)[0] : stack.story?.coverAssetId)
-  const src = face && face.kind !== 'audio' ? thumbUrl(face.kind === 'video' ? face.thumbPath : face.path, 120) : ''
+  const poster = face ? posterPath(face) : undefined
+  const src = poster ? thumbUrl(poster, 120) : ''
   const nsfw = useStackNsfw(stack)
   const Icon = KIND_ICON[stack.kind]
   // People are round; places things were made in (a story, a chat, a timeline…) are tiles.
@@ -234,12 +235,13 @@ export function StackTile({
 }
 
 function countLine(items: Asset[]): string {
-  const by = { image: 0, video: 0, audio: 0 }
+  const by = { image: 0, video: 0, audio: 0, '3d': 0 }
   for (const a of items) by[a.kind]++
   const parts = [
     by.image && `${by.image} ${by.image === 1 ? 'image' : 'images'}`,
     by.video && `${by.video} ${by.video === 1 ? 'video' : 'videos'}`,
-    by.audio && `${by.audio} audio`
+    by.audio && `${by.audio} audio`,
+    by['3d'] && `${by['3d']} 3D ${by['3d'] === 1 ? 'model' : 'models'}`
   ].filter(Boolean)
   return parts.join(' · ')
 }

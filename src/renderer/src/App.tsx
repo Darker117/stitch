@@ -63,6 +63,7 @@ const GeneratePage = lazyPage(() => import('@/features/generate/GeneratePage'), 
 const StudioHome = lazyPage(() => import('@/features/studio/StudioHome'), 'StudioHome')
 const EditorPage = lazyPage(() => import('@/features/studio/EditorPage'), 'EditorPage')
 const MusicStudio = lazyPage(() => import('@/features/music/MusicStudio'), 'MusicStudio')
+const ThreeStudio = lazyPage(() => import('@/features/studio/three/ThreeStudio'), 'ThreeStudio')
 const DawPage = lazyPage(() => import('@/features/music/daw/DawPage'), 'DawPage')
 const AssetsPage = lazyPage(() => import('@/features/assets/AssetsPage'), 'AssetsPage')
 const ProjectsPage = lazyPage(() => import('@/features/projects/ProjectsPage'), 'ProjectsPage')
@@ -227,6 +228,7 @@ export const shellRoutes: RouteObject[] = [
   { path: '/studio', element: <StudioHome /> },
   { path: '/studio/music/project/:id', element: <DawPage /> },
   { path: '/studio/music/*', element: <MusicStudio /> },
+  { path: '/studio/3d/*', element: <ThreeStudio /> },
   { path: '/studio/:id', element: <EditorPage /> },
   { path: '/assets', element: <AssetsPage /> },
   { path: '/projects', element: <ProjectsPage /> },

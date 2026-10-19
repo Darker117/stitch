@@ -29,7 +29,7 @@ import { endAssetDrag, startAssetDrag, startAssetsDrag, useAssetMap } from './he
 import { frameAt, getFrames, useFrames } from './media-cache'
 import { appendAsset, placeAssets } from './actions'
 import { editor, useEditor } from './store'
-import { clipEnd, shortDuration, timelineDuration } from './model'
+import { clipEnd, onTimeline, shortDuration, timelineDuration } from './model'
 
 type Filter = 'all' | 'video' | 'image' | 'audio'
 
@@ -44,7 +44,9 @@ function extendAsset(asset: Asset): void {
 }
 
 export function AssetsPanel(): React.JSX.Element {
-  const assets = useCollection('assets')
+  // 3D models aren't timeline media: the 3D studio has them
+  const all = useCollection('assets')
+  const assets = useMemo(() => all.filter(onTimeline), [all])
   const characters = useCollection('characters')
   const flows = useCollection('flows')
   const loaded = [useCollectionLoaded('assets'), useCollectionLoaded('characters'), useCollectionLoaded('flows')].every(Boolean)
@@ -211,7 +213,7 @@ const KIND_LABEL: Record<StackKind, string> = { character: 'Character', flow: 'C
 
 function countLine(items: Asset[]): string {
   const by = { image: 0, video: 0, audio: 0 }
-  for (const a of items) by[a.kind]++
+  for (const a of items.filter(onTimeline)) by[a.kind]++
   return [by.video && `${by.video} ${by.video === 1 ? 'clip' : 'clips'}`, by.image && `${by.image} ${by.image === 1 ? 'image' : 'images'}`, by.audio && `${by.audio} audio`].filter(Boolean).join(' · ')
 }
 

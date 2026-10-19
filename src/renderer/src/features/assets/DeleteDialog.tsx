@@ -13,6 +13,7 @@ import { ease, spring } from '@/lib/motion'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/overlay'
+import { posterPath } from '@/components/media'
 import { db } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
 import { useToasts } from '@/stores/toast'
@@ -151,7 +152,7 @@ export function DeleteDialog({
             {preview.map((a, i) => (
               <motion.img
                 key={a!.id}
-                src={thumbUrl(a!.kind === 'video' ? a!.thumbPath : a!.path, 160)}
+                src={thumbUrl(posterPath(a!), 160)}
                 alt=""
                 draggable={false}
                 initial={{ opacity: 0, y: 8, rotate: 0 }}

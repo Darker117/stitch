@@ -48,7 +48,7 @@ export interface ThemeSettings {
 }
 
 /** A workload that can be pinned to a GPU. */
-export type GpuWorkload = 'image' | 'video' | 'audio' | 'voice'
+export type GpuWorkload = 'image' | 'video' | 'audio' | 'voice' | '3d'
 
 /** A GPU on a linked node PC (Settings → Computers). */
 export interface NodeGpu {
@@ -375,7 +375,8 @@ export interface LlmModelInfo {
 
 // ─── Assets ──────────────────────────────────────────────────────────────────
 
-export type AssetKind = 'image' | 'video' | 'audio'
+/** `3d` = a 3D model (GLB, also glTF / OBJ / FBX / STL / PLY): the 3D studio's (`@shared/three-d`). */
+export type AssetKind = 'image' | 'video' | 'audio' | '3d'
 
 export interface Asset {
   id: ID
@@ -390,7 +391,7 @@ export interface Asset {
   height?: number
   /** Seconds. */
   duration?: number
-  /** Poster/thumbnail for video. */
+  /** Poster/thumbnail for video, and a 3D model's render (made by the viewer the first time it shows it). */
   thumbPath?: string
   prompt?: string
   recipeId?: string
@@ -402,8 +403,10 @@ export interface Asset {
    * Where it was made from, e.g. an adventure turn. `sub: 'cover'` on a scenario/adventure sets its cover.
    * `generate` = the Generate page (id = its tab kind): only those jobs show in its feed.
    * `music` = a song (id = Song id; `sub: 'cover-art'` = its cover art); `daw` = a DAW project (id = DawProject id).
+   * `three` = the 3D studio (id = 'studio'; `sub`: 'picture' = a picture to make a model from, 'model' = a 3D model,
+   * 'motion' = an animation, 'export' = a model exported with its rig / animations).
    */
-  origin?: { type: 'adventure' | 'scenario' | 'character' | 'chat' | 'studio' | 'timeline' | 'flow' | 'generate' | 'music' | 'daw' | 'production' | 'comfyui'; id: ID; sub?: ID }
+  origin?: { type: 'adventure' | 'scenario' | 'character' | 'chat' | 'studio' | 'timeline' | 'flow' | 'generate' | 'music' | 'daw' | 'production' | 'comfyui' | 'three'; id: ID; sub?: ID }
   /**
    * Deleted from the library while still in use (profile avatar, a character, a cover…): left out of
    * `useCollection('assets')` lists but still found by id, so what uses it keeps working. Main drops it
@@ -432,7 +435,7 @@ export interface ComfyCopy {
 
 // ─── Generation ──────────────────────────────────────────────────────────────
 
-export type GenKind = 'image' | 'video' | 'audio' | 'voice'
+export type GenKind = 'image' | 'video' | 'audio' | 'voice' | '3d'
 
 export type ParamType =
   | 'prompt'
@@ -458,6 +461,8 @@ export type ParamType =
   | 'upscaler'
   /** Inpaint mask painted over the image param named in `source` (an image asset id; white = repaint). */
   | 'mask'
+  /** A 3D file (a 3D asset id or an absolute path), uploaded to ComfyUI's input like a picture (HY-Motion's character). */
+  | 'file3d'
 
 /**
  * Collapsible sections of the Generate page. Params without a group stay visible (`advanced` ones go to
@@ -588,9 +593,10 @@ export interface GenFollowUp {
   request: GenRequest
   /**
    * Where the result goes: the picture in front of `images`, or as `initImage` / `firstFrame` (a keyframe a video starts
-   * on); `video` = the clip itself, for a pass over it (the lip sync after a video model that can't take a voice).
+   * on) / `image` (the picture a 3D model is made from); `video` = the clip itself, for a pass over it (the lip sync after
+   * a video model that can't take a voice).
    */
-  into: 'images' | 'initImage' | 'firstFrame' | 'video'
+  into: 'images' | 'initImage' | 'firstFrame' | 'image' | 'video'
   /** When the follow-up fails, this job's own result goes to the origin instead (a still keeps its draft). */
   fallback?: boolean
   /** Unload the first render's models from its ComfyUI before this one runs (paint → unload → the image editor loads). */

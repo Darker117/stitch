@@ -1,6 +1,6 @@
-// Video | Music: the two studios of the Studio section (the video editor's home and the music studio).
+// Video | Music | 3D: the studios of the Studio section (the video editor's home, the music studio, the 3D studio).
 import { useNavigate } from 'react-router'
-import { Clapperboard, Music } from 'lucide-react'
+import { Box, Clapperboard, Music } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { LiquidGroup } from '@/components/ui/liquid'
 
@@ -10,11 +10,20 @@ export function rememberMusicPath(path: string): void {
   if (path.startsWith('/studio/music') && !path.startsWith('/studio/music/project/')) lastMusicPath = path
 }
 
-export function StudioSwitch({ value, className }: { value: 'video' | 'music'; className?: string }): React.JSX.Element {
+/** Likewise for the 3D studio (Create with the model open, or Library). */
+let lastThreePath = '/studio/3d'
+export function rememberThreePath(path: string): void {
+  if (path.startsWith('/studio/3d')) lastThreePath = path
+}
+
+export type StudioKind = 'video' | 'music' | '3d'
+
+export function StudioSwitch({ value, className }: { value: StudioKind; className?: string }): React.JSX.Element {
   const navigate = useNavigate()
   const items = [
     { value: 'video' as const, label: 'Video', icon: <Clapperboard />, to: '/studio' },
-    { value: 'music' as const, label: 'Music', icon: <Music />, to: lastMusicPath }
+    { value: 'music' as const, label: 'Music', icon: <Music />, to: lastMusicPath },
+    { value: '3d' as const, label: '3D', icon: <Box />, to: lastThreePath }
   ]
   return (
     <LiquidGroup

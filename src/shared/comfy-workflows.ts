@@ -536,6 +536,34 @@ export function closest(value: string, options: string[], n = 8): string[] {
 }
 
 /** Everything ComfyUI would refuse in a graph (and what it would quietly ignore), checked against its node list. */
+/**
+ * A node's inputs with ComfyUI's dynamic combos (`COMFY_DYNAMICCOMBO_V3`: a choice that brings its own inputs, e.g.
+ * RemeshMesh's `sign_mode` udf / sdf) expanded the way the API takes them: the combo itself becomes a plain combo of
+ * its option keys, and the chosen option's inputs join as `<combo>.<input>` (nested combos too).
+ */
+export function expandDynamicInputs(def: NodeDef, values: Record<string, unknown>): { required: Record<string, InputSpec>; optional: Record<string, InputSpec> } {
+  const required: Record<string, InputSpec> = {}
+  const optional: Record<string, InputSpec> = {}
+  const walk = (specs: Record<string, InputSpec> | undefined, into: Record<string, InputSpec>, prefix: string): void => {
+    for (const [name, spec] of Object.entries(specs ?? {})) {
+      const id = prefix + name
+      if (spec[0] !== 'COMFY_DYNAMICCOMBO_V3') {
+        into[id] = spec
+        continue
+      }
+      const options = (Array.isArray(spec[1]?.options) ? spec[1]!.options : []) as { key: string; inputs?: { required?: Record<string, InputSpec>; optional?: Record<string, InputSpec> } }[]
+      into[id] = ['COMBO', { ...spec[1], options: options.map((o) => o.key) }]
+      const chosen = options.find((o) => o.key === values[id]) ?? options[0]
+      if (!chosen) continue
+      walk(chosen.inputs?.required, into === optional ? optional : required, `${id}.`)
+      walk(chosen.inputs?.optional, optional, `${id}.`)
+    }
+  }
+  walk(def.input.required, required, '')
+  walk(def.input.optional, optional, '')
+  return { required, optional }
+}
+
 export function validateWorkflow(g: ApiGraph, info: ObjectInfo): { issues: WorkflowIssue[]; missingClasses: string[] } {
   const issues: WorkflowIssue[] = []
   const missing = new Set<string>()
@@ -548,8 +576,7 @@ export function validateWorkflow(g: ApiGraph, info: ObjectInfo): { issues: Workf
       issues.push({ level: 'error', node: id, message: `${n.class_type} isn’t a node this ComfyUI has — a custom node that isn’t installed, or a misspelt class name.` })
       continue
     }
-    const required = def.input.required ?? {}
-    const optional = def.input.optional ?? {}
+    const { required, optional } = expandDynamicInputs(def, n.inputs)
     for (const name of Object.keys(required)) {
       if (!(name in n.inputs)) issues.push({ level: 'error', node: id, input: name, message: `${n.class_type} #${id} needs “${name}” (${typeOf(required[name])}).` })
     }

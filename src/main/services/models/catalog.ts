@@ -87,9 +87,53 @@ const F = {
   latentsyncWhisper: f('checkpoints', 'ByteDance/LatentSync-1.6', 'whisper/tiny.pt', 75572083, '65147644a518d12f04e32d6f3b26facc3f8dd46e5390956a9424a650c0ce22b9', 'LatentSync-1.6/whisper/tiny.pt'),
   latentsyncVae: f('checkpoints', 'stabilityai/sd-vae-ft-mse', 'diffusion_pytorch_model.safetensors', 334643276, 'a1d993488569e928462932c8c38a0760b874d166399b14414135bd9c42df5815', 'LatentSync-1.6/vae/diffusion_pytorch_model.safetensors'),
   latentsyncVaeConfig: { ...f('checkpoints', 'stabilityai/sd-vae-ft-mse', 'config.json', 547, '', 'LatentSync-1.6/vae/config.json'), sha256: undefined, role: 'VAE config' },
+  // TRELLIS.2 (microsoft/TRELLIS.2-4B, MIT) and Pixal3D (TencentARC/Pixal3D, MIT), repackaged by Comfy-Org for ComfyUI's
+  // native nodes; both use TRELLIS.2's shape / texture VAEs, DINOv3 (Pixal3D's copy bundles its NAF upsampler), MoGe 2
+  // for Pixal3D's camera and BiRefNet to cut the subject out (hub API 2026-10-18)
+  trellis2Int8: f('diffusion_models', 'Comfy-Org/TRELLIS.2', 'diffusion_models/trellis_2_int8_convrot.safetensors', 5253048192, 'd01952ad137213f6a868f86b6b877026276f84af5eec23069217475a0bad3a31'),
+  trellis2Bf16: f('diffusion_models', 'Comfy-Org/TRELLIS.2', 'diffusion_models/trellis_2_bf16.safetensors', 10338297616, 'bf8ebe29f2d73722ca8a17b7aa65ef07650eb26d04799ae600482058f96921b5'),
+  pixal3dInt8: f('diffusion_models', 'Comfy-Org/Pixal3D', 'diffusion_models/pixal3d_int8_convrot.safetensors', 5584555824, '4621eac3b715484f79303c7152af641fe0b2b14f4d0e3d394fd6922d00f955ec'),
+  pixal3dBf16: f('diffusion_models', 'Comfy-Org/Pixal3D', 'diffusion_models/pixal3d_bf16.safetensors', 10999317704, '5f3cd67b7ff9104d810754bcd89e47a6c2393e41f8c0a808d0dead37802d85fe'),
+  trellis2ShapeVae: f('vae', 'Comfy-Org/TRELLIS.2', 'vae/trellis_2_shape_vae_bf16.safetensors', 1095844024, 'de0cb4949a76c59ee5c091a995a69bcc8c51d5aeda939f0c641a50d2a72341f4'),
+  trellis2TextureVae: f('vae', 'Comfy-Org/TRELLIS.2', 'vae/trellis_2_texture_vae_bf16.safetensors', 948461364, '714e5ebf094a610e12a8e3b5175c18a62f37f6ea4218acb6073644456b73ab0e'),
+  dinoV3Naf: f('clip_vision', 'Comfy-Org/Pixal3D', 'clip_vision/dino_v3_L_naf_fp32.safetensors', 1215214176, '4ad2ec4e0879a5b5b04cd97325cc37da954a7b6edca5170b86510f17f2b2290f'),
+  moge2: f('geometry_estimation', 'Comfy-Org/MoGe', 'geometry_estimation/moge_2_vitl_normal_fp16.safetensors', 661859924, 'cb1a692d03235671e959e81360d7b4d9f44aefadb1f852d6ca6aa17799d5e31f'),
+  birefnet: f('background_removal', 'Comfy-Org/BiRefNet', 'background_removal/birefnet.safetensors', 444473596, '9ab37426bf4de0567af6b5d21b16151357149139362e6e8992021b8ce356a154'),
+  // HY-Motion 1.0 (tencent/HY-Motion-1.0, Tencent Hunyuan Community License) with the text encoders its ComfyUI
+  // extension reads: Qwen3-8B pre-quantized to 4-bit (unsloth, Apache-2.0) and CLIP-L (OpenAI, MIT) — all under
+  // <models>/HY-Motion/ckpts/ where ComfyUI-HY-Motion1 looks (hub API 2026-10-19)
+  hyMotion: f('hymotion', 'tencent/HY-Motion-1.0', 'HY-Motion-1.0/latest.ckpt', 4171703514, '4fa91c6085f30c49bccda150b28d6c8d0887dc07e6d5d4ec0055482732635f10', 'ckpts/tencent/HY-Motion-1.0/latest.ckpt'),
+  hyMotionConfig: { ...f('hymotion', 'tencent/HY-Motion-1.0', 'HY-Motion-1.0/config.yml', 956, '', 'ckpts/tencent/HY-Motion-1.0/config.yml'), sha256: undefined, role: 'config' },
+  hyMotionLite: f('hymotion', 'tencent/HY-Motion-1.0', 'HY-Motion-1.0-Lite/latest.ckpt', 1843542538, 'd83f118f8d74db76249db86dcf9982a8229f43ef4e9fa11f683019d6230dd486', 'ckpts/tencent/HY-Motion-1.0-Lite/latest.ckpt'),
+  hyMotionLiteConfig: { ...f('hymotion', 'tencent/HY-Motion-1.0', 'HY-Motion-1.0-Lite/config.yml', 955, '', 'ckpts/tencent/HY-Motion-1.0-Lite/config.yml'), sha256: undefined, role: 'config' },
+  qwen3_8bBnb: f('hymotion', 'unsloth/Qwen3-8B-bnb-4bit', 'model.safetensors', 6073558089, '2d7930212c1a43efade360fa2d66cc0188ebda793b08fb4f8ec1143299147381', 'ckpts/Qwen3-8B-bnb-4bit/model.safetensors'),
+  clipL14: f('hymotion', 'openai/clip-vit-large-patch14', 'model.safetensors', 1710540580, 'a2bf730a0c7debf160f7a6b50b3aaf3703e7e88ac73de7a314903141db026dcb', 'ckpts/clip-vit-large-patch14/model.safetensors'),
+  // MSFlow (ly-corporation/MSFlow's MMDiT_xyz_pretrained, Apache-2.0, trained on HumanML3D) and the DistilBERT it reads
+  // the words with (distilbert/distilbert-base-uncased, Apache-2.0) — laid out as on the hub under <models>/MSFlow/
+  msflowCkpt: { ...f('msflow', 'ly-corporation/MSFlow', 'checkpoints/t2m/MMDiT_xyz_pretrained/model/latest.tar', 548761266, '5e6da1dfc23cf20e45a40bc9a5f150caa0c88fa53052de62926b460c786f946c', 'MMDiT_xyz_pretrained/model/latest.tar'), revision: 'e272ad6d023a18af53d248ffdd7b36560d1cea4a' },
+  msflowConfig: { ...f('msflow', 'ly-corporation/MSFlow', 'checkpoints/t2m/MMDiT_xyz_pretrained/config.yaml', 951, '18bd99f504ae86c68f2b3dc90d59054a5d726f51c3e09229a2832f9a09e60074', 'MMDiT_xyz_pretrained/config.yaml'), revision: 'e272ad6d023a18af53d248ffdd7b36560d1cea4a', role: 'config' },
+  msflowLicense: { ...f('msflow', 'ly-corporation/MSFlow', 'LICENSE', 11356, '43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1', 'MMDiT_xyz_pretrained/LICENSE'), revision: 'e272ad6d023a18af53d248ffdd7b36560d1cea4a', role: 'license' },
+  distilbert: { ...f('msflow', 'distilbert/distilbert-base-uncased', 'model.safetensors', 267954768, '5e3f1108e3cb34ee048634875d8482665b65ac713291a7e32396fb18f6ff0063', 'distilbert-base-uncased/model.safetensors'), revision: '12040accade4e8a0f71eabdb258fecc2e7e948be' },
+  distilbertConfig: { ...f('msflow', 'distilbert/distilbert-base-uncased', 'config.json', 483, '69c94b0222d5d1f4b0ad027ca7416cdafb98378cbbb8305d0bf47c9365c60c83', 'distilbert-base-uncased/config.json'), revision: '12040accade4e8a0f71eabdb258fecc2e7e948be', role: 'config' },
+  distilbertTokenizer: { ...f('msflow', 'distilbert/distilbert-base-uncased', 'tokenizer.json', 466062, 'ce64fce797c24f68df90b40a3f74f579b336a493db14bd583fd520ea0d8c9a98', 'distilbert-base-uncased/tokenizer.json'), revision: '12040accade4e8a0f71eabdb258fecc2e7e948be', role: 'config' },
+  distilbertTokenizerConfig: { ...f('msflow', 'distilbert/distilbert-base-uncased', 'tokenizer_config.json', 48, 'a025160ef0431f1a392f6f050c1310f4c5d9fb6f275932dbccba73c4d214bf10', 'distilbert-base-uncased/tokenizer_config.json'), revision: '12040accade4e8a0f71eabdb258fecc2e7e948be', role: 'config' },
+  distilbertVocab: { ...f('msflow', 'distilbert/distilbert-base-uncased', 'vocab.txt', 231508, '07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3', 'distilbert-base-uncased/vocab.txt'), revision: '12040accade4e8a0f71eabdb258fecc2e7e948be', role: 'config' },
   // SDXL / Illustrious
   illustrious2: f('checkpoints', 'OnomaAIResearch/Illustrious-XL-v2.0', 'Illustrious-XL-v2.0.safetensors', 6938040674, 'c2a1a3eaa13d4c107dc7e00c3fe830cab427aa026362740ea094745b3422a331')
 }
+
+/** A model repo's small side files (configs, tokenizers) under the same folder as its weights: no hashes on the hub. */
+const sideFiles = (folder: string, repo: string, dir: string, names: [string, number][]): CatalogFile[] =>
+  names.map(([n, size]) => ({ ...f(folder, repo, n, size, '', `${dir}/${n}`), sha256: undefined, role: 'config' }))
+
+const QWEN3_8B_SIDE = sideFiles('hymotion', 'unsloth/Qwen3-8B-bnb-4bit', 'ckpts/Qwen3-8B-bnb-4bit', [
+  ['added_tokens.json', 707], ['chat_template.jinja', 4673], ['config.json', 1330], ['generation_config.json', 237], ['merges.txt', 1671853],
+  ['special_tokens_map.json', 614], ['tokenizer.json', 11422654], ['tokenizer_config.json', 10534], ['vocab.json', 2776833]
+])
+const CLIP_L14_SIDE = sideFiles('hymotion', 'openai/clip-vit-large-patch14', 'ckpts/clip-vit-large-patch14', [
+  ['config.json', 4519], ['merges.txt', 524619], ['preprocessor_config.json', 316], ['special_tokens_map.json', 389], ['tokenizer.json', 2224003], ['tokenizer_config.json', 905], ['vocab.json', 961143]
+])
+const HY_MOTION_EXT = [{ id: 'ComfyUI-HY-Motion1', name: 'ComfyUI HY-Motion1', classes: ['HYMotionGenerate'], url: 'https://github.com/jtydhr88/ComfyUI-HY-Motion1' }]
 
 // ─── Entries ─────────────────────────────────────────────────────────────────
 
@@ -310,6 +354,71 @@ export const CATALOG: CatalogEntry[] = [
     files: [F.h3Ref2va, F.h3Te, F.h3VideoVae, F.h3AudioVae, F.h3RefTurbo],
     license: 'MiniMax H3 Community License',
     url: `https://huggingface.co/${H3}`
+  },
+  {
+    id: 'trellis-2',
+    name: 'TRELLIS.2 (image to 3D)',
+    description: 'Microsoft’s 4B image-to-3D model for the 3D studio (int8), with its shape and texture VAEs, the DINOv3 image encoder and the BiRefNet background remover. About 8.9 GB; runs on 12 GB+ GPUs, best on 16 GB+.',
+    recipes: ['trellis2-3d'],
+    files: [F.trellis2Int8, F.trellis2ShapeVae, F.trellis2TextureVae, F.dinoV3Naf, F.birefnet],
+    license: 'MIT',
+    url: 'https://huggingface.co/microsoft/TRELLIS.2-4B'
+  },
+  {
+    id: 'trellis-2-bf16',
+    name: 'TRELLIS.2 (bf16)',
+    description: 'The full-precision TRELLIS.2 weights — a little more faithful, about 5 GB more on disk and in memory.',
+    recipes: ['trellis2-3d'],
+    files: [F.trellis2Bf16, F.trellis2ShapeVae, F.trellis2TextureVae, F.dinoV3Naf, F.birefnet],
+    license: 'MIT',
+    url: 'https://huggingface.co/microsoft/TRELLIS.2-4B'
+  },
+  {
+    id: 'pixal3d',
+    name: 'Pixal3D (image to 3D)',
+    description: 'TencentARC’s pixel-aligned image-to-3D model for the 3D studio (int8), with the TRELLIS.2 VAEs, DINOv3 + NAF, MoGe 2 (it estimates the picture’s camera) and BiRefNet. About 9.9 GB; 12 GB+ GPUs, best on 16 GB+.',
+    recipes: ['pixal3d-3d'],
+    files: [F.pixal3dInt8, F.trellis2ShapeVae, F.trellis2TextureVae, F.dinoV3Naf, F.moge2, F.birefnet],
+    license: 'MIT',
+    url: 'https://huggingface.co/TencentARC/Pixal3D'
+  },
+  {
+    id: 'pixal3d-bf16',
+    name: 'Pixal3D (bf16)',
+    description: 'The full-precision Pixal3D weights — a little more faithful, about 5.4 GB more.',
+    recipes: ['pixal3d-3d'],
+    files: [F.pixal3dBf16, F.trellis2ShapeVae, F.trellis2TextureVae, F.dinoV3Naf, F.moge2, F.birefnet],
+    license: 'MIT',
+    url: 'https://huggingface.co/TencentARC/Pixal3D'
+  },
+  {
+    id: 'hy-motion-1',
+    name: 'HY-Motion 1.0 (text to motion)',
+    description: 'Tencent’s 1B text-to-motion model for the 3D studio’s Animate step, with its text encoders (Qwen3-8B 4-bit, CLIP-L) and the ComfyUI node (installed with ComfyUI Manager). About 12 GB; needs ~12 GB of GPU memory. Not licensed for use in the EU, UK or South Korea.',
+    recipes: ['hy-motion'],
+    files: [F.hyMotion, F.hyMotionConfig, F.qwen3_8bBnb, ...QWEN3_8B_SIDE, F.clipL14, ...CLIP_L14_SIDE],
+    extensions: HY_MOTION_EXT,
+    license: 'Tencent Hunyuan Community (HY-Motion) · Apache-2.0 (Qwen3) · MIT (CLIP)',
+    url: 'https://huggingface.co/tencent/HY-Motion-1.0'
+  },
+  {
+    id: 'hy-motion-1-lite',
+    name: 'HY-Motion 1.0 Lite (text to motion)',
+    description: 'The 0.46B HY-Motion — lighter on the GPU — with the same text encoders and ComfyUI node. About 9.7 GB.',
+    recipes: ['hy-motion'],
+    files: [F.hyMotionLite, F.hyMotionLiteConfig, F.qwen3_8bBnb, ...QWEN3_8B_SIDE, F.clipL14, ...CLIP_L14_SIDE],
+    extensions: HY_MOTION_EXT,
+    license: 'Tencent Hunyuan Community (HY-Motion) · Apache-2.0 (Qwen3) · MIT (CLIP)',
+    url: 'https://huggingface.co/tencent/HY-Motion-1.0'
+  },
+  {
+    id: 'msflow',
+    name: 'MSFlow (text to motion)',
+    description: 'LY Corporation’s MotionSpaceFlow for the 3D studio’s Animate step: quick, light human motion (2–9.8 s) from a description, with its DistilBERT text encoder. About 820 MB; runs in about 1 GB of GPU memory. Stitch’s own ComfyUI node runs it — nothing to install in ComfyUI. Trained on HumanML3D: follow its license too.',
+    recipes: ['msflow-motion'],
+    files: [F.msflowCkpt, F.msflowConfig, F.msflowLicense, F.distilbert, F.distilbertConfig, F.distilbertTokenizer, F.distilbertTokenizerConfig, F.distilbertVocab],
+    license: 'Apache-2.0 (MSFlow weights, DistilBERT) · CC0 (MSFlow code) · HumanML3D’s terms (training data)',
+    url: 'https://huggingface.co/ly-corporation/MSFlow'
   },
   {
     id: 'illustrious-xl-2',

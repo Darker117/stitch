@@ -23,7 +23,14 @@ export const LAYOUT: Record<string, string[]> = {
   upscale_models: ['ESRGAN', 'RealESRGAN', 'SwinIR', 'upscale_models'],
   clip_vision: ['ClipVision', 'clip_vision'],
   model_patches: ['ModelPatches', 'model_patches'],
-  audio_encoders: ['AudioEncoders', 'audio_encoders']
+  audio_encoders: ['AudioEncoders', 'audio_encoders'],
+  // the 3D studio: MoGe camera estimation and the background remover TRELLIS.2 / Pixal3D crop with
+  geometry_estimation: ['GeometryEstimation', 'geometry_estimation'],
+  background_removal: ['BackgroundRemoval', 'background_removal'],
+  // HY-Motion (text → human motion): the ComfyUI-HY-Motion1 extension reads `<this>/ckpts/…`
+  hymotion: ['HY-Motion'],
+  // MSFlow (text → human motion): Stitch's own node reads `<this>/MMDiT_xyz_pretrained` + `<this>/distilbert-base-uncased`
+  msflow: ['MSFlow']
 }
 
 /** ComfyUI's own names inside `<ComfyUI>/models` (and in a ComfyUI-style folder). */
@@ -38,7 +45,11 @@ export const COMFY_LAYOUT: Record<string, string[]> = {
   upscale_models: ['upscale_models'],
   clip_vision: ['clip_vision'],
   model_patches: ['model_patches'],
-  audio_encoders: ['audio_encoders']
+  audio_encoders: ['audio_encoders'],
+  geometry_estimation: ['geometry_estimation'],
+  background_removal: ['background_removal'],
+  hymotion: ['HY-Motion'],
+  msflow: ['MSFlow']
 }
 
 /** Folders whose presence marks a Stability Matrix-style layout. */

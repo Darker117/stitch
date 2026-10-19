@@ -39,7 +39,7 @@ export interface Instance {
   argv?: string[]
 }
 
-const MODEL_FOLDERS = ['diffusion_models', 'text_encoders', 'vae', 'loras', 'checkpoints', 'upscale_models', 'audio_encoders']
+const MODEL_FOLDERS = ['diffusion_models', 'text_encoders', 'vae', 'loras', 'checkpoints', 'upscale_models', 'audio_encoders', 'clip_vision', 'geometry_estimation', 'background_removal', 'hymotion', 'msflow']
 const MAX_INFLIGHT = 2
 /** An accepted job whose ComfyUI stays offline this long can't finish any more (a restarted ComfyUI forgets its queue). */
 const OFFLINE_GRACE = 90_000
@@ -872,7 +872,7 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
       const seconds = db('assets').get(v)?.duration
       if (seconds) params[`${spec.key}Seconds`] = seconds
     }
-    if (spec.type === 'image' || spec.type === 'mask' || spec.type === 'audio' || spec.type === 'video') params[spec.key] = await resolveMedia(inst, v, job.id)
+    if (spec.type === 'image' || spec.type === 'mask' || spec.type === 'audio' || spec.type === 'video' || spec.type === 'file3d') params[spec.key] = await resolveMedia(inst, v, job.id)
     if (spec.type === 'images' || spec.type === 'audios') {
       const arr = Array.isArray(v) ? v : v ? [v] : []
       const outArr: string[] = []
@@ -1152,7 +1152,7 @@ async function finalize(job: GenJob, inst: Instance): Promise<void> {
     // Saved outputs, and the temp files of the saves pointed there (not previews a graph shows along the way).
     const temps = new Set(jobs.get(job.id)?.temps ?? job.temps ?? [])
     for (const [nodeId, nodeOut] of Object.entries(entry?.outputs ?? {})) {
-      for (const key of ['images', 'gifs', 'videos', 'audio', 'video']) {
+      for (const key of ['images', 'gifs', 'videos', 'audio', 'video', '3d']) {
         const arr = nodeOut[key]
         if (Array.isArray(arr)) for (const f of arr as OutputFile[]) if (f?.filename && (f.type === 'output' || (f.type === 'temp' && temps.has(nodeId)))) files.push(f)
       }

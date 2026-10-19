@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, extname, join, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { app } from 'electron'
@@ -18,7 +18,8 @@ const run = promisify(execFile)
 const KIND_BY_EXT: Record<string, AssetKind> = {
   '.png': 'image', '.jpg': 'image', '.jpeg': 'image', '.webp': 'image', '.gif': 'image', '.bmp': 'image', '.avif': 'image',
   '.mp4': 'video', '.webm': 'video', '.mov': 'video', '.mkv': 'video', '.m4v': 'video',
-  '.mp3': 'audio', '.wav': 'audio', '.flac': 'audio', '.ogg': 'audio', '.m4a': 'audio', '.aac': 'audio', '.opus': 'audio'
+  '.mp3': 'audio', '.wav': 'audio', '.flac': 'audio', '.ogg': 'audio', '.m4a': 'audio', '.aac': 'audio', '.opus': 'audio',
+  '.glb': '3d', '.gltf': '3d', '.obj': '3d', '.fbx': '3d', '.stl': '3d', '.ply': '3d'
 }
 
 export function kindForPath(p: string): AssetKind | undefined {
@@ -29,10 +30,10 @@ function slug(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'asset'
 }
 
-/** Folder for a new asset of a kind: <library>/<kind>s/<yyyy-mm>. */
+/** Folder for a new asset of a kind: <library>/<kind>s/<yyyy-mm> (3D models: <library>/3d models/<yyyy-mm>). */
 export function assetDir(kind: AssetKind): string {
   const d = new Date()
-  const dir = join(getSettings().libraryDir, `${kind}s`, `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`)
+  const dir = join(getSettings().libraryDir, kind === '3d' ? '3d models' : `${kind}s`, `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`)
   mkdirSync(dir, { recursive: true })
   return dir
 }
@@ -129,7 +130,8 @@ async function makeThumb(videoPath: string, id: string): Promise<string | undefi
  * Probes dimensions/duration and makes a video poster.
  */
 export async function registerAsset(id: string, path: string, kind: AssetKind, meta: Partial<Asset> = {}): Promise<Asset> {
-  const probe = await probeMedia(path)
+  // a 3D model has no media streams to probe (its poster is rendered by the viewer: `assets:setPoster`)
+  const probe: MediaProbe = kind === '3d' ? { hasAudio: false, hasVideo: false } : await probeMedia(path)
   const asset: Asset = {
     id,
     kind,
@@ -423,6 +425,33 @@ export function registerAssets(): void {
     return out
   })
   handle('assets:saveBytes', (bytes, kind, ext, meta) => saveBytes(bytes, kind, ext, meta))
+  // A file a render needs only as its input (the 3D studio's rigged character for HY-Motion): <userData>/render-inputs,
+  // never in the library; a day later it goes.
+  const inputs = join(app.getPath('userData'), 'render-inputs')
+  try {
+    for (const f of readdirSync(inputs)) if (Date.now() - statSync(join(inputs, f)).mtimeMs > 86_400_000) unlinkQuiet(join(inputs, f))
+  } catch {
+    // nothing there yet
+  }
+  handle('assets:tempFile', (bytes, ext) => {
+    const e = String(ext).replace(/[^a-z0-9]/gi, '').slice(0, 8) || 'bin'
+    if (!(bytes instanceof Uint8Array) || bytes.length > 512 * 1024 * 1024) throw new Error('Not a file Stitch can keep for a render')
+    mkdirSync(inputs, { recursive: true })
+    const file = join(inputs, `${nanoid(10)}.${e}`)
+    writeFileSync(file, bytes)
+    return file
+  })
+  // A 3D model's poster, rendered by the viewer (main can't draw WebGL): <library>/.thumbs/<id>.png
+  handle('assets:setPoster', (id, png) => {
+    const a = getAsset(id)
+    if (a.kind !== '3d') throw new Error('Only 3D models get a rendered poster')
+    if (!(png instanceof Uint8Array) || png.length < 8 || png.length > 8 * 1024 * 1024 || png[0] !== 0x89 || png[1] !== 0x50) throw new Error('Not a PNG')
+    const dir = join(getSettings().libraryDir, '.thumbs')
+    mkdirSync(dir, { recursive: true })
+    const file = join(dir, `${id}.png`)
+    writeFileSync(file, png)
+    return db('assets').patch(id, { thumbPath: file })
+  })
   handle('assets:delete', (id, deleteFile) => {
     // Deleting the file deletes ComfyUI's copy too (Stability Matrix shows ComfyUI's output as its Images).
     const copies = deleteFile ? comfyCopiesOf([id]) : null

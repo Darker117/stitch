@@ -1321,6 +1321,417 @@ const h3Ref: RecipeDef = {
   }
 }
 
+// ─── 3D models (image → 3D) ──────────────────────────────────────────────────
+// TRELLIS.2 (Microsoft) and Pixal3D (TencentARC, TRELLIS.2's architecture, pixel-aligned) run natively in ComfyUI 0.41+:
+// the picture's subject is cut out and cropped, DINOv3 encodes it, then four sampling stages — sparse structure,
+// shape at 512, the shape upsampled to the detail resolution, texture — decode to a mesh and its voxel colours. The
+// mesh is remeshed, decimated, UV-unwrapped and its PBR textures (base colour, metallic, roughness, normal, AO) baked,
+// as ComfyUI's own "Pixal3D / TRELLIS.2 image to model" template does, every setting exposed. Saved as a GLB.
+
+const DETAIL_OPTIONS = [
+  { value: '1024', label: '1024 · Standard', hint: '12–16 GB GPUs' },
+  { value: '1280', label: '1280', hint: '16 GB+' },
+  { value: '1536', label: '1536 · Detailed', hint: '20 GB+' },
+  { value: '1792', label: '1792', hint: '24 GB+' },
+  { value: '2048', label: '2048 · Max', hint: '32 GB+' }
+]
+const TEXTURE_SIZES = ['1024', '2048', '4096', '8192'].map((v) => ({ value: v, label: `${v} × ${v}` }))
+
+/** One sampling stage's settings (steps, guidance, sampler, schedule), as in ComfyUI's template. */
+function stageParams(prefix: string, group: string, d: { steps: number; cfg: number; scheduler: string; rescale?: number; until?: number; shift?: number }): ParamSpec[] {
+  return [
+    { key: `${prefix}Steps`, label: 'Steps', type: 'int', default: d.steps, min: 1, max: 100, group },
+    { key: `${prefix}Cfg`, label: 'Guidance (CFG)', type: 'number', default: d.cfg, min: 0, max: 20, step: 0.1, group, help: 'How closely it follows the picture. 1 = no guidance.' },
+    ...(d.until !== undefined ? [{ key: `${prefix}GuideUntil`, label: 'Guidance until', type: 'number' as const, default: d.until, min: 0, max: 1, step: 0.01, group, help: 'The share of the steps that use the guidance above; the rest run at 1 (ComfyUI’s CFG override).' }] : []),
+    ...(d.rescale !== undefined ? [{ key: `${prefix}Rescale`, label: 'Rescale guidance', type: 'number' as const, default: d.rescale, min: 0, max: 1, step: 0.01, group, help: 'Tames strong guidance (RescaleCFG). 0 = off.' }] : []),
+    ...(d.shift !== undefined ? [{ key: `${prefix}Shift`, label: 'Shift', type: 'number' as const, default: d.shift, min: 0, max: 20, step: 0.1, group, help: 'Spends more of the steps on the coarse shape.' }] : []),
+    { key: `${prefix}Sampler`, label: 'Sampling method', type: 'select', default: 'euler', options: SAMPLER_OPTIONS, group },
+    { key: `${prefix}Scheduler`, label: 'Schedule type', type: 'select', default: d.scheduler, options: SCHEDULER_OPTIONS, group }
+  ]
+}
+
+function meshParams(pixal: boolean): ParamSpec[] {
+  return [
+    { key: 'image', label: 'Picture', type: 'image', required: true, help: 'One subject, whole and centred, on a plain background works best.' },
+    { key: 'detail', label: 'Detail', type: 'select', default: '1024', options: DETAIL_OPTIONS, help: 'The shape’s voxel resolution: more detail, more GPU memory and time (1024 takes about 5 min on a 16 GB card).' },
+    { key: 'textures', label: 'PBR textures', type: 'bool', default: true, help: 'Off = colours painted on the vertices (faster, no UVs).' },
+    P.seed(),
+    // the picture
+    { key: 'removeBackground', label: 'Remove the background', type: 'bool', default: true, group: 'input', help: 'Cuts the subject out (BiRefNet). Off = the picture’s own transparency.' },
+    { key: 'bgModel', label: 'Background remover', type: 'model', folder: 'background_removal', group: 'input', showIf: { key: 'removeBackground', truthy: true }, placeholder: 'Automatic' },
+    { key: 'pad', label: 'Margin', type: 'number', default: 0, min: 0, max: 2, step: 0.01, group: 'input', zeroLabel: pixal ? 'Model default (1.1)' : 'Model default (1.0)', help: 'Space around the subject in the crop, as a multiple of its size.' },
+    { key: 'growMask', label: 'Grow the cut-out', type: 'int', default: 0, min: -32, max: 32, group: 'input', help: 'Pixels the subject’s mask grows (or shrinks, below 0) before the crop.' },
+    { key: 'inputSize', label: 'Crop size', type: 'int', default: 1024, min: 512, max: 2048, step: 64, group: 'input' },
+    ...(pixal
+      ? [
+          { key: 'camera', label: 'Camera', type: 'select' as const, default: 'moge', options: [{ value: 'moge', label: 'Estimate from the picture (MoGe)' }, { value: 'manual', label: 'Set the field of view' }], group: 'camera', help: 'Pixal3D places the shape as the picture’s camera saw it.' },
+          { key: 'fov', label: 'Field of view', type: 'number' as const, default: 49.13, min: 1, max: 170, step: 0.01, group: 'camera', showIf: { key: 'camera', is: ['manual'] }, help: 'Horizontal, in degrees: ~50 for a normal lens, ~20 for a long one.' },
+          { key: 'mogeDetail', label: 'Estimate detail', type: 'int' as const, default: 9, min: 0, max: 9, group: 'camera', showIf: { key: 'camera', is: ['moge'] } }
+        ]
+      : []),
+    { key: 'model', label: 'Weights', type: 'model', folder: 'diffusion_models', group: 'advanced', placeholder: 'Automatic (int8)', help: 'The bf16 file is a little more faithful and needs more memory.' },
+    { key: 'structureRes', label: 'Structure grid', type: 'select', default: '32', options: [{ value: '32', label: '32³' }, { value: '64', label: '64³ (finer, slower)' }], group: 'advanced' },
+    ...stageParams('struct', 'structure', { steps: 12, cfg: 7.5, scheduler: 'normal', until: 0.667, rescale: 0.7, shift: 5 }),
+    ...stageParams('shape', 'shape', { steps: 20, cfg: 7.5, scheduler: 'normal', until: 0.769, rescale: 0.5 }),
+    ...stageParams('detail', 'detailing', { steps: 12, cfg: 7.5, scheduler: 'simple' }),
+    ...stageParams('tex', 'texture', { steps: 12, cfg: 1, scheduler: 'normal' }),
+    // the mesh
+    { key: 'remesh', label: 'Remesh', type: 'bool', default: true, group: 'mesh', groupToggle: true, help: 'Rebuilds a clean, watertight surface before decimating.' },
+    { key: 'remeshRes', label: 'Remesh resolution', type: 'int', default: 768, min: 32, max: 2048, group: 'mesh', showIf: { key: 'remesh', truthy: true }, help: '256 ≈ 100k faces, 512 ≈ 1M.' },
+    { key: 'signMode', label: 'Surface', type: 'select', default: 'udf', options: [{ value: 'udf', label: 'UDF — robust to messy input' }, { value: 'sdf', label: 'SDF — one clean surface, sharp edges' }], group: 'mesh', showIf: { key: 'remesh', truthy: true } },
+    { key: 'sharpEdges', label: 'Sharp edges (QEF)', type: 'bool', default: false, group: 'mesh', showIf: { key: 'remesh', truthy: true } },
+    { key: 'smoothIters', label: 'Smoothing passes', type: 'int', default: 20, min: 0, max: 20, group: 'mesh', showIf: { key: 'remesh', truthy: true } },
+    { key: 'dropSmall', label: 'Drop small pieces', type: 'number', default: 0.01, min: 0, max: 0.5, step: 0.005, group: 'mesh', showIf: { key: 'remesh', truthy: true }, help: 'Pieces smaller than this share of the largest go.' },
+    { key: 'band', label: 'Band', type: 'number', default: 1, min: 0.5, max: 4, step: 0.1, group: 'mesh', showIf: { key: 'remesh', truthy: true }, advanced: true },
+    { key: 'projectBack', label: 'Snap to the original', type: 'number', default: 0, min: 0, max: 1, step: 0.05, group: 'mesh', showIf: { key: 'remesh', truthy: true }, advanced: true },
+    { key: 'fixPoles', label: 'Fix poles', type: 'bool', default: false, group: 'mesh', showIf: { key: 'remesh', truthy: true }, advanced: true },
+    { key: 'faces', label: 'Faces', type: 'int', default: 700000, min: 0, max: 5000000, step: 1000, group: 'mesh', zeroLabel: 'Keep every face', help: 'Decimates to at most this many triangles (games want 10k–100k).' },
+    { key: 'decimation', label: 'Decimation', type: 'select', default: 'midpoint', options: [{ value: 'midpoint', label: 'Midpoint (recommended)' }, { value: 'qem', label: 'QEM (keeps the shape best)' }], group: 'mesh' },
+    { key: 'creaseAngle', label: 'Smooth normals up to', type: 'number', default: 180, min: 0, max: 180, step: 1, group: 'mesh', help: 'Degrees: edges sharper than this stay hard. 180 = all smooth; 30–60 for hard surfaces.' },
+    // the textures
+    { key: 'textureSize', label: 'Texture size', type: 'select', default: '4096', options: TEXTURE_SIZES, group: 'bake', showIf: { key: 'textures', truthy: true } },
+    { key: 'uvSegmenter', label: 'UV charts', type: 'select', default: 'pec', options: [{ value: 'pec', label: 'Fast (GPU)' }, { value: 'adaptive', label: 'Adaptive (CPU, slower)' }], group: 'bake', showIf: { key: 'textures', truthy: true } },
+    { key: 'uvPadding', label: 'Chart padding', type: 'int', default: 1, min: 0, max: 16, group: 'bake', showIf: { key: 'textures', truthy: true } },
+    { key: 'weld', label: 'Weld distance', type: 'number', default: 0.0002, min: 0, max: 0.01, step: 0.0001, group: 'bake', showIf: { key: 'textures', truthy: true }, advanced: true },
+    { key: 'normalMap', label: 'Normal map', type: 'bool', default: true, group: 'bake', showIf: { key: 'textures', truthy: true }, help: 'Keeps the detail the decimation took out.' },
+    { key: 'normalRes', label: 'Normal map size', type: 'int', default: 2048, min: 64, max: 8192, step: 64, group: 'bake', showIf: { key: 'normalMap', truthy: true } },
+    { key: 'cage', label: 'Search band', type: 'number', default: 0.05, min: 0.001, max: 0.5, step: 0.001, group: 'bake', showIf: { key: 'normalMap', truthy: true }, advanced: true },
+    { key: 'aoMap', label: 'Ambient occlusion', type: 'bool', default: true, group: 'bake', showIf: { key: 'textures', truthy: true } },
+    { key: 'aoRes', label: 'AO map size', type: 'int', default: 1024, min: 64, max: 8192, step: 64, group: 'bake', showIf: { key: 'aoMap', truthy: true } },
+    { key: 'aoSamples', label: 'AO rays', type: 'int', default: 64, min: 4, max: 1024, step: 4, group: 'bake', showIf: { key: 'aoMap', truthy: true } },
+    { key: 'aoDistance', label: 'AO distance', type: 'number', default: 0.71, min: 0.01, max: 2, step: 0.01, group: 'bake', showIf: { key: 'aoMap', truthy: true } },
+    { key: 'aoStrength', label: 'AO strength', type: 'number', default: 1, min: 0, max: 2, step: 0.05, group: 'bake', showIf: { key: 'aoMap', truthy: true } },
+    { key: 'aoBias', label: 'AO bias', type: 'number', default: 0.01, min: 0.0001, max: 0.2, step: 0.0005, group: 'bake', showIf: { key: 'aoMap', truthy: true }, advanced: true }
+  ]
+}
+
+const DINO_NAF = /dino_?v3.*naf/i
+const DINO = /dino_?v3/i
+const SHAPE_VAE = /trellis[_-]?2.*shape.*vae/i
+const TEXTURE_VAE = /trellis[_-]?2.*texture.*vae/i
+const MOGE = /moge/i
+const TRELLIS2_FILE = /trellis[_-]?2(?!.*vae)/i
+const PIXAL3D_FILE = /pixal3d(?!.*multi)/i
+
+function meshGraph(p: Params, m: Models, pixal: boolean): Graph {
+  const g = new Graph()
+  const seed = seedOf(p.seed)
+  const sampler = (prefix: string, model: Link, cond: string, latent: Link, s: number, d: { steps: number; cfg: number; scheduler: string }, title: string): string =>
+    g.add('KSampler', {
+      model, positive: out(cond, 0), negative: out(cond, 1), latent_image: latent, seed: s,
+      steps: num(p[`${prefix}Steps`], d.steps), cfg: num(p[`${prefix}Cfg`], d.cfg),
+      sampler_name: str(p[`${prefix}Sampler`], 'euler'), scheduler: str(p[`${prefix}Scheduler`], d.scheduler), denoise: 1
+    }, title)
+
+  // the picture: cut out, cropped square around the subject
+  const img = g.add('LoadImage', { image: str(p.image) })
+  const mask: Link = p.removeBackground !== false
+    ? out(g.add('RemoveBackground', { bg_removal_model: out(g.add('LoadBackgroundRemovalModel', { bg_removal_name: pick(m, 'background_removal', p.bgModel, [/birefnet/i], 'birefnet.safetensors') })), image: out(img) }, 'Removing the background'))
+    : out(img, 1)
+  const size = clamp(Math.round(num(p.inputSize, 1024) / 8) * 8, 512, 2048)
+  const pad = num(p.pad, 0) > 0 ? clamp(num(p.pad, 1), 1, 2) : pixal ? 1.1 : 1
+  const crop = g.add('ImageCropToMask', { images: out(img), masks: mask, width: size, height: size, pad_factor: pad, grow_mask: clamp(Math.round(num(p.growMask, 0)), -32, 32), background: '#000000' })
+
+  // DINOv3 conditioning (Pixal3D also gets the picture's camera)
+  const dino = g.add('CLIPVisionLoader', { clip_name: pick(m, 'clip_vision', undefined, pixal ? [DINO_NAF] : [/dino_?v3_vit/i, DINO], pixal ? 'dino_v3_L_naf_fp32.safetensors' : 'dino_v3_vit_l.safetensors') })
+  let cond: string
+  if (pixal) {
+    const fov: unknown = str(p.camera, 'moge') === 'manual'
+      ? clamp(num(p.fov, 49.13), 1, 170)
+      : out(g.add('MoGeGeometryToFOV', {
+          moge_geometry: out(g.add('MoGeInference', { moge_model: out(g.add('LoadMoGeModel', { model_name: pick(m, 'geometry_estimation', undefined, [/moge_2/i, MOGE], 'moge_2_vitl_normal_fp16.safetensors') })), image: out(crop), resolution_level: clamp(Math.round(num(p.mogeDetail, 9)), 0, 9), fov_x_degrees: 0, batch_size: 1, force_projection: true, apply_mask: true, refine_steps: 3 }, 'Estimating the camera')),
+          axis: 'horizontal', unit: 'degrees'
+        }))
+    cond = g.add('Pixal3DConditioning', { clip_vision_model: out(dino), image: out(crop), camera_angle_x: fov })
+  } else {
+    cond = g.add('Trellis2Conditioning', { clip_vision_model: out(dino), image: out(crop) })
+  }
+
+  const unet = g.add('UNETLoader', { unet_name: pick(m, 'diffusion_models', p.model, pixal ? [/pixal3d.*int8/i, PIXAL3D_FILE] : [/trellis[_-]?2.*int8/i, TRELLIS2_FILE], pixal ? 'pixal3d_int8_convrot.safetensors' : 'trellis_2_int8_convrot.safetensors'), weight_dtype: 'default' })
+  /** The model with guidance dropping to 1 for the last part of the steps, rescaled. */
+  const guided = (until: number, rescale: number): Link => {
+    let model: Link = out(g.add('CFGOverride', { model: out(unet), cfg: 1, start_percent: unit(until, 0.7), end_percent: 1 }))
+    if (rescale > 0) model = out(g.add('RescaleCFG', { model, multiplier: unit(rescale, 0.7) }))
+    return model
+  }
+  const shapeVae = g.add('VAELoader', { vae_name: pick(m, 'vae', undefined, [SHAPE_VAE], 'trellis_2_shape_vae_bf16.safetensors') })
+
+  // 1. sparse structure
+  const structModel = out(g.add('ModelSamplingSD3', { model: guided(num(p.structGuideUntil, 0.667), num(p.structRescale, 0.7)), shift: num(p.structShift, 5) }))
+  const s1 = sampler('struct', structModel, cond, out(g.add('EmptyTrellis2LatentStructure', { batch_size: 1 })), seed, { steps: 12, cfg: 7.5, scheduler: 'normal' }, 'Structure')
+  const voxels = g.add('VaeDecodeStructureTrellis2', { samples: out(s1), vae: out(shapeVae), resolution: str(p.structureRes, '32') === '64' ? '64' : '32' })
+  // 2. shape at 512, 3. upsampled to the detail resolution
+  const shapeModel = guided(num(p.shapeGuideUntil, 0.769), num(p.shapeRescale, 0.5))
+  const shapeStage = g.add('Trellis2ShapeStage', { positive: out(cond, 0), negative: out(cond, 1), voxel: out(voxels) })
+  const s2 = sampler('shape', shapeModel, shapeStage, out(shapeStage, 2), seed + 1, { steps: 20, cfg: 7.5, scheduler: 'normal' }, 'Shape')
+  const detail = clamp(Math.round(num(p.detail, 1024) / 128) * 128, 1024, 2048)
+  const up = g.add('Trellis2UpsampleStage', { positive: out(shapeStage, 0), negative: out(shapeStage, 1), shape_latent: out(s2), vae: out(shapeVae), target_resolution: detail })
+  const s3 = sampler('detail', shapeModel, up, out(up, 2), seed + 1, { steps: 12, cfg: 7.5, scheduler: 'simple' }, 'Detail')
+  const shape = g.add('VaeDecodeShapeTrellis', { samples: out(s3), vae: out(shapeVae) }, 'Decoding the shape')
+  // 4. texture
+  const texStage = g.add('Trellis2TextureStage', { positive: out(up, 0), negative: out(up, 1), shape_latent: out(s3) })
+  const s4 = sampler('tex', out(unet), texStage, out(texStage, 2), seed + 2, { steps: 12, cfg: 1, scheduler: 'normal' }, 'Texture')
+  const colours = g.add('VaeDecodeTextureTrellis', { samples: out(s4), vae: out(g.add('VAELoader', { vae_name: pick(m, 'vae', undefined, [TEXTURE_VAE], 'trellis_2_texture_vae_bf16.safetensors') })), shape_subdivides: out(shape, 1) }, 'Decoding the colours')
+
+  // the mesh: remeshed, decimated, normals smoothed
+  let mesh: Link = out(shape)
+  if (p.remesh !== false) {
+    const udf = str(p.signMode, 'udf') !== 'sdf'
+    mesh = out(g.add('RemeshMesh', {
+      mesh, resolution: clamp(Math.round(num(p.remeshRes, 768)), 32, 2048),
+      sign_mode: udf ? 'udf' : 'sdf', 'sign_mode.qef': p.sharpEdges === true,
+      ...(udf ? { 'sign_mode.drop_inverted_components': false, 'sign_mode.drop_enclosed_components': false } : { 'sign_mode.manifold': false }),
+      band: clamp(num(p.band, 1), 0.5, 4), project_back: unit(p.projectBack, 0), fix_poles: p.fixPoles === true,
+      smooth_iters: clamp(Math.round(num(p.smoothIters, 20)), 0, 20), drop_small_components: clamp(num(p.dropSmall, 0.01), 0, 0.5), precluster_max_verts: 20000000
+    }, 'Cleaning up the mesh'))
+  }
+  const highPoly = mesh
+  const faces = Math.max(0, Math.round(num(p.faces, 700000)))
+  if (faces > 0) mesh = out(g.add('DecimateMesh', { mesh, target_face_count: faces, placement_mode: str(p.decimation, 'midpoint') === 'qem' ? 'qem' : 'midpoint', ...(str(p.decimation) === 'qem' ? { 'placement_mode.line_quadric_weight': 0, 'placement_mode.feature_edge_quadric_weight': 0, 'placement_mode.feature_edge_min_dihedral_deg': 30, 'placement_mode.clamp_v_to_edge': true } : {}) }, 'Decimating'))
+  const crease = clamp(num(p.creaseAngle, 180), 0, 180)
+  mesh = out(g.add('MeshSmoothNormals', { mesh, crease_angle: crease }))
+
+  let final: Link
+  if (p.textures !== false) {
+    const tex = Number(str(p.textureSize, '4096')) || 4096
+    const uv = g.add('UnwrapMesh', { mesh, segmenter: str(p.uvSegmenter, 'pec') === 'adaptive' ? 'adaptive' : 'pec', resolution: tex, padding: clamp(Math.round(num(p.uvPadding, 1)), 0, 16), weld_distance: clamp(num(p.weld, 0.0002), 0, 1) }, 'Unwrapping UVs')
+    const bake = g.add('BakeTextureFromVoxel', { mesh: out(uv), voxel_colors: out(colours), texture_size: tex, reference_mesh: out(shape) }, 'Baking textures')
+    const normal = p.normalMap !== false ? out(g.add('BakeNormalMapFromMesh', { low_poly: out(uv), high_poly: highPoly, resolution: clamp(Math.round(num(p.normalRes, 2048) / 64) * 64, 64, 8192), cage_distance: clamp(num(p.cage, 0.05), 0.001, 0.5), ignore_backfaces: true }, 'Baking the normal map')) : undefined
+    const ao = p.aoMap !== false
+      ? out(g.add('BakeAmbientOcclusion', { low_poly: out(uv), high_poly: highPoly, resolution: clamp(Math.round(num(p.aoRes, 1024) / 64) * 64, 64, 8192), samples: clamp(Math.round(num(p.aoSamples, 64) / 4) * 4, 4, 1024), max_distance: clamp(num(p.aoDistance, 0.71), 0.01, 2), strength: clamp(num(p.aoStrength, 1), 0, 2), bias: clamp(num(p.aoBias, 0.01), 0.0001, 0.2) }, 'Baking ambient occlusion'))
+      : undefined
+    const textured = g.add('ApplyTextureToMesh', { mesh: out(uv), base_color: out(bake, 0), metallic: out(bake, 1), roughness: out(bake, 2), occlusion: ao, normal_map: normal })
+    final = out(g.add('MeshSmoothNormals', { mesh: out(textured), crease_angle: crease }))
+  } else {
+    final = out(g.add('PaintMesh', { mesh, voxel_colors: out(colours) }, 'Painting the colours'))
+  }
+  g.add('SaveGLB', { mesh: final, filename_prefix: `stitch/3d/${pixal ? 'pixal3d' : 'trellis2'}` }, 'Saving the model')
+  return g
+}
+
+const trellis2: RecipeDef = {
+  id: 'trellis2-3d',
+  name: 'TRELLIS.2',
+  kind: '3d',
+  mode: 'image-to-3d',
+  family: 'TRELLIS.2',
+  refs: { syntax: 'none' },
+  description: 'Microsoft’s 4B image-to-3D model: a textured, game-ready mesh (PBR materials, UVs, normal and AO maps) from one picture.',
+  estSeconds: 300,
+  params: meshParams(false),
+  requires: [
+    { folder: 'diffusion_models', label: 'TRELLIS.2 model', match: TRELLIS2_FILE },
+    { folder: 'vae', label: 'TRELLIS.2 shape VAE', match: SHAPE_VAE },
+    { folder: 'vae', label: 'TRELLIS.2 texture VAE', match: TEXTURE_VAE },
+    { folder: 'clip_vision', label: 'DINOv3 image encoder', match: DINO },
+    { folder: 'background_removal', label: 'BiRefNet background remover', match: /birefnet|lucida/i }
+  ],
+  build: (p, m) => meshGraph(p, m, false)
+}
+
+const pixal3d: RecipeDef = {
+  id: 'pixal3d-3d',
+  name: 'Pixal3D',
+  kind: '3d',
+  mode: 'image-to-3d',
+  family: 'Pixal3D',
+  refs: { syntax: 'none' },
+  description: 'TencentARC’s pixel-aligned image-to-3D model on TRELLIS.2’s architecture: it keeps what the picture shows where it shows it, with the camera estimated from the photo.',
+  estSeconds: 320,
+  params: meshParams(true),
+  requires: [
+    { folder: 'diffusion_models', label: 'Pixal3D model', match: PIXAL3D_FILE },
+    { folder: 'vae', label: 'TRELLIS.2 shape VAE', match: SHAPE_VAE },
+    { folder: 'vae', label: 'TRELLIS.2 texture VAE', match: TEXTURE_VAE },
+    { folder: 'clip_vision', label: 'DINOv3 image encoder with NAF', match: DINO_NAF },
+    { folder: 'geometry_estimation', label: 'MoGe camera estimator', match: MOGE },
+    { folder: 'background_removal', label: 'BiRefNet background remover', match: /birefnet|lucida/i }
+  ],
+  build: (p, m) => meshGraph(p, m, true)
+}
+
+// ─── HY-Motion (text → human motion) ─────────────────────────────────────────
+// Tencent's HY-Motion 1.0 through the ComfyUI-HY-Motion1 extension: Qwen3-8B (4-bit) + CLIP-L encode the words, the
+// motion DiT generates SMPL-H motion, and its GLB export retargets that onto the rigged character Stitch hands it (a
+// copy of the 3D studio's rig with Mixamo bone names) — the GLB comes back with the motion as its animation. Stitch's
+// own file nodes resolve the upload and hand the result to the queue.
+
+const HY_MOTION_FILE = /tencent[\\/]HY-Motion-1\.0[\\/]latest\.ckpt$/i
+const HY_MOTION_LITE_FILE = /tencent[\\/]HY-Motion-1\.0-Lite[\\/]latest\.ckpt$/i
+const hyMotion: RecipeDef = {
+  id: 'hy-motion',
+  name: 'HY-Motion 1.0',
+  kind: '3d',
+  mode: 'text-to-motion',
+  family: 'HY-Motion',
+  refs: { syntax: 'none' },
+  description: 'Tencent’s text-to-motion model: realistic human motion from a description, retargeted onto your rigged character.',
+  estSeconds: 60,
+  params: [
+    { key: 'prompt', label: 'Motion', type: 'prompt', required: true, help: 'What the person does, in plain words (under ~30 words works best).' },
+    { key: 'character', label: 'Rigged character', type: 'file3d', required: true },
+    { key: 'model', label: 'Model', type: 'select', default: 'HY-Motion-1.0', options: [{ value: 'HY-Motion-1.0', label: 'HY-Motion 1.0', hint: '1B' }, { value: 'HY-Motion-1.0-Lite', label: 'HY-Motion 1.0 Lite', hint: '0.46B, lighter' }] },
+    { key: 'duration', label: 'Seconds', type: 'number', default: 4, min: 0.5, max: 12, step: 0.1 },
+    { key: 'cfg', label: 'Guidance', type: 'number', default: 5, min: 1, max: 15, step: 0.5, advanced: true },
+    { key: 'yaw', label: 'Turn', type: 'number', default: 0, min: -180, max: 180, step: 1, advanced: true, help: 'Degrees the motion turns about the vertical axis.' },
+    P.seed()
+  ],
+  requires: [
+    { folder: '__nodes', label: 'HY-Motion nodes (ComfyUI extension “ComfyUI-HY-Motion1”)', match: /^HYMotionGenerate$/ },
+    { folder: '__nodes', label: 'Stitch’s file nodes (in ComfyUIs Stitch runs)', match: /^StitchKeep3D$/ },
+    { folder: 'hymotion', label: 'HY-Motion 1.0 model', match: /tencent[\\/]HY-Motion-1\.0(-Lite)?[\\/]latest\.ckpt$/i },
+    { folder: 'hymotion', label: 'Qwen3-8B text encoder', match: /Qwen3-8B[^\\/]*[\\/]model[^\\/]*\.safetensors$/i },
+    { folder: 'hymotion', label: 'CLIP-L text encoder', match: /clip-vit-large-patch14[\\/]model\.safetensors$/i }
+  ],
+  build(p, m) {
+    const g = new Graph()
+    const files = m.hymotion ?? []
+    // the model asked for, else the one installed
+    const want = str(p.model, 'HY-Motion-1.0') === 'HY-Motion-1.0-Lite' ? 'HY-Motion-1.0-Lite' : 'HY-Motion-1.0'
+    const has = (re: RegExp): boolean => files.some((f) => re.test(f))
+    const model = want === 'HY-Motion-1.0' && !has(HY_MOTION_FILE) && has(HY_MOTION_LITE_FILE) ? 'HY-Motion-1.0-Lite' : want === 'HY-Motion-1.0-Lite' && !has(HY_MOTION_LITE_FILE) && has(HY_MOTION_FILE) ? 'HY-Motion-1.0' : want
+    const qwen = files.map((f) => /(?:^|[\\/])(Qwen3-8B[^\\/]*)[\\/]model[^\\/]*\.safetensors$/i.exec(f)?.[1]).find(Boolean) ?? 'Qwen3-8B-bnb-4bit'
+    const llm = g.add('HYMotionLoadLLM', { model_name: qwen, quantization: /bnb-4bit/i.test(qwen) ? 'bnb-4bit' : /awq/i.test(qwen) ? 'awq' : 'none', offload_to_cpu: false }, 'Loading the text encoder')
+    const cond = g.add('HYMotionEncodeText', { llm: out(llm), text: str(p.prompt) }, 'Reading the description')
+    const net = g.add('HYMotionLoadNetwork', { model_name: model })
+    const motion = g.add('HYMotionGenerate', { network: out(net), conditioning: out(cond), duration: clamp(num(p.duration, 4), 0.5, 12), seed: seedOf(p.seed) % 0x7fffffff, cfg_scale: clamp(num(p.cfg, 5), 1, 15), num_samples: 1 }, 'Generating the motion')
+    const target = g.add('StitchFilePath', { file: str(p.character) })
+    const glb = g.add('HYMotionExportGLB', { motion_data: out(motion), target_glb_path: out(target), output_dir: 'stitch_motion', filename_prefix: 'motion', yaw_offset: clamp(num(p.yaw, 0), -180, 180), scale: 0 }, 'Retargeting onto the character')
+    g.add('StitchKeep3D', { paths: out(glb), subfolder: 'stitch/3d' }, 'Saving the motion')
+    return g
+  }
+}
+
+// ─── MSFlow (text → human motion) ────────────────────────────────────────────
+// MotionSpaceFlow (LY Corporation) through Stitch's own ComfyUI node (resources/comfy-nodes/stitch_msflow, its
+// generation code vendored, CC0): a small model (DistilBERT reads the words) that writes the motion as joint positions —
+// HumanML3D's 22-joint body at 20 fps, 2–9.8 s — saved as a GLB of animated joints. The 3D studio turns the positions
+// into rotations on the rigged character (rig/msflow.ts). Light: about 1 GB of GPU memory for a few seconds.
+
+const msflow: RecipeDef = {
+  id: 'msflow-motion',
+  name: 'MSFlow',
+  kind: '3d',
+  mode: 'text-to-motion',
+  family: 'MSFlow',
+  refs: { syntax: 'none' },
+  description: 'MotionSpaceFlow (LY Corporation): human motion from a description, quick and light — the 3D studio puts it on your rigged character.',
+  estSeconds: 12,
+  params: [
+    { key: 'prompt', label: 'Motion', type: 'prompt', required: true, help: 'What the person does, in plain words — one or two actions works best.' },
+    { key: 'duration', label: 'Seconds', type: 'number', default: 4, min: 2, max: 9.8, step: 0.1, help: 'MSFlow makes 2 to 9.8 seconds (what it was trained on).' },
+    { key: 'cfg', label: 'Guidance', type: 'number', default: 3, min: 1, max: 10, step: 0.1, advanced: true, help: 'How closely it follows the words; higher can look stiffer.' },
+    { key: 'steps', label: 'Steps', type: 'number', default: 50, min: 10, max: 200, step: 1, advanced: true, help: 'Sampling steps: more is smoother and slower.' },
+    P.seed()
+  ],
+  requires: [
+    { folder: '__nodes', label: 'Stitch’s MSFlow node (in ComfyUIs Stitch runs)', match: /^StitchMSFlow$/ },
+    { folder: 'msflow', label: 'MSFlow model', match: /MMDiT_xyz_pretrained[\\/](?:model[\\/])?latest\.(?:tar|pt)$/i },
+    { folder: 'msflow', label: 'DistilBERT text encoder', match: /distilbert-base-uncased[\\/]model\.safetensors$/i }
+  ],
+  build(p) {
+    const g = new Graph()
+    g.add(
+      'StitchMSFlow',
+      { prompt: str(p.prompt), seconds: clamp(num(p.duration, 4), 2, 9.8), guidance: clamp(num(p.cfg, 3), 1, 10), steps: Math.round(clamp(num(p.steps, 50), 10, 200)), seed: seedOf(p.seed) % 0xffffffff, filename_prefix: 'stitch/3d/msflow' },
+      'Generating the motion'
+    )
+    return g
+  }
+}
+
+// ─── Rebuild a rough 3D model ────────────────────────────────────────────────
+// The 3D studio's Clean tab → "Rebuild the mesh": a finished model (any GLB / glTF / OBJ / STL in the library) read by
+// Stitch's own node, holes filled, an even watertight surface re-extracted (Dual Contouring + Taubin smoothing,
+// loose bits dropped), simplified, unwrapped, and its colours baked back from the original (Stitch's node: the
+// closest point on the original's surface per texel) with the normal / AO maps from the rebuilt surface — so the
+// bumps and noise smoothed away don't come back through the normal map.
+
+const meshClean: RecipeDef = {
+  id: 'mesh-cleanup',
+  name: 'Rebuild the mesh',
+  kind: '3d',
+  mode: 'mesh-cleanup',
+  family: 'Mesh clean-up',
+  refs: { syntax: 'none' },
+  description: 'Rebuilds a rough 3D model: holes filled, an even surface without bumps or loose bits, simplified, with its colours baked onto new UVs.',
+  estSeconds: 90,
+  params: [
+    { key: 'model', label: 'Model', type: 'file3d', required: true },
+    {
+      key: 'detail', label: 'Surface detail', type: 'select', default: '512',
+      options: [{ value: '256', label: '256 · Light', hint: 'smooths the most' }, { value: '384', label: '384' }, { value: '512', label: '512 · Standard' }, { value: '768', label: '768 · Fine' }, { value: '1024', label: '1024 · Finest', hint: 'more memory' }],
+      showIf: { key: 'remesh', truthy: true },
+      help: 'The grid the surface is rebuilt on: finer keeps small details, coarser evens out more.'
+    },
+    { key: 'smoothing', label: 'Smoothing', type: 'int', default: 4, min: 0, max: 20, showIf: { key: 'remesh', truthy: true }, help: 'Smoothing passes over the rebuilt surface: more evens out bumps and noise, too many round off sharp edges.' },
+    { key: 'faces', label: 'Faces', type: 'int', default: 200000, min: 0, max: 5000000, step: 1000, zeroLabel: 'Keep every face', help: 'Simplifies to at most this many triangles (games want 10k–100k).' },
+    { key: 'keepColours', label: 'Keep its colours', type: 'bool', default: true, help: 'Bakes the original’s textures (or vertex colours) onto the rebuilt mesh. Off = plain clay.' },
+    // holes
+    { key: 'fillHoles', label: 'Fill holes', type: 'bool', default: true, group: 'holes', groupToggle: true },
+    { key: 'holeSize', label: 'Largest hole', type: 'number', default: 0.03, min: 0, max: 1, step: 0.005, group: 'holes', showIf: { key: 'fillHoles', truthy: true }, help: 'Perimeter of the biggest hole to close, in the model’s units (it is about 1 across).' },
+    // the surface
+    { key: 'remesh', label: 'Rebuild the surface', type: 'bool', default: true, group: 'mesh', groupToggle: true, help: 'Re-extracts an even, watertight surface — fixes messy, doubled or self-crossing triangles.' },
+    { key: 'signMode', label: 'Surface', type: 'select', default: 'udf', options: [{ value: 'udf', label: 'UDF — robust to messy input' }, { value: 'sdf', label: 'SDF — one clean surface, sharp edges' }], group: 'mesh', showIf: { key: 'remesh', truthy: true } },
+    { key: 'sharpEdges', label: 'Sharp edges (QEF)', type: 'bool', default: false, group: 'mesh', showIf: { key: 'remesh', truthy: true }, help: 'Keeps hard edges crisp (props, armour); off is smoother for organic shapes.' },
+    { key: 'dropSmall', label: 'Drop small pieces', type: 'number', default: 0.02, min: 0, max: 0.5, step: 0.005, group: 'mesh', showIf: { key: 'remesh', truthy: true }, help: 'Loose bits smaller than this share of the largest piece go.' },
+    { key: 'projectBack', label: 'Snap to the original', type: 'number', default: 0, min: 0, max: 1, step: 0.05, group: 'mesh', showIf: { key: 'remesh', truthy: true }, help: '0 = the smoothed surface; 1 = pulled back onto the original (keeps its bumps).' },
+    { key: 'fixPoles', label: 'Fix poles', type: 'bool', default: true, group: 'mesh', showIf: { key: 'remesh', truthy: true }, advanced: true },
+    { key: 'band', label: 'Band', type: 'number', default: 1, min: 0.5, max: 4, step: 0.1, group: 'mesh', showIf: { key: 'remesh', truthy: true }, advanced: true },
+    { key: 'decimation', label: 'Simplifying', type: 'select', default: 'midpoint', options: [{ value: 'midpoint', label: 'Midpoint (recommended)' }, { value: 'qem', label: 'QEM (keeps the shape best)' }], group: 'mesh' },
+    { key: 'creaseAngle', label: 'Smooth normals up to', type: 'number', default: 180, min: 0, max: 180, step: 1, group: 'mesh', help: 'Degrees: edges sharper than this stay hard. 180 = all smooth; 30–60 for hard surfaces.' },
+    // the textures
+    { key: 'textureSize', label: 'Texture size', type: 'select', default: '2048', options: TEXTURE_SIZES, group: 'bake', showIf: { key: 'keepColours', truthy: true } },
+    { key: 'uvSegmenter', label: 'UV charts', type: 'select', default: 'pec', options: [{ value: 'pec', label: 'Fast (GPU)' }, { value: 'adaptive', label: 'Adaptive (CPU, slower)' }], group: 'bake', showIf: { key: 'keepColours', truthy: true } },
+    { key: 'uvPadding', label: 'Chart padding', type: 'int', default: 2, min: 0, max: 16, group: 'bake', showIf: { key: 'keepColours', truthy: true } },
+    { key: 'normalMap', label: 'Normal map', type: 'bool', default: true, group: 'bake', showIf: { key: 'keepColours', truthy: true }, help: 'The rebuilt surface’s detail that simplifying took out (not the original’s bumps).' },
+    { key: 'normalRes', label: 'Normal map size', type: 'int', default: 2048, min: 64, max: 8192, step: 64, group: 'bake', showIf: { key: 'normalMap', truthy: true } },
+    { key: 'aoMap', label: 'Ambient occlusion', type: 'bool', default: false, group: 'bake', showIf: { key: 'keepColours', truthy: true } },
+    { key: 'aoRes', label: 'AO map size', type: 'int', default: 1024, min: 64, max: 8192, step: 64, group: 'bake', showIf: { key: 'aoMap', truthy: true } },
+    { key: 'aoStrength', label: 'AO strength', type: 'number', default: 1, min: 0, max: 2, step: 0.05, group: 'bake', showIf: { key: 'aoMap', truthy: true } }
+  ],
+  requires: [
+    { folder: '__nodes', label: 'Stitch’s mesh nodes (in ComfyUIs Stitch runs)', match: /^StitchBakeFromMesh$/ },
+    { folder: '__nodes', label: 'ComfyUI’s mesh nodes (ComfyUI 0.41 or newer)', match: /^RemeshMesh$/ }
+  ],
+  build(p) {
+    const g = new Graph()
+    const original = g.add('StitchLoadMesh', { file: str(p.model) }, 'Reading the model')
+    let mesh: Link = out(g.add('WeldVertices', { mesh: out(original), epsilon_rel: 0.00001, epsilon_abs: 0 }))
+    if (p.fillHoles !== false) mesh = out(g.add('FillHoles', { mesh, max_perimeter: clamp(num(p.holeSize, 0.03), 0, 1), weld_epsilon_rel: 0.00001, max_vertices: 16, fill_chains: false }, 'Filling holes'))
+    if (p.remesh !== false) {
+      const udf = str(p.signMode, 'udf') !== 'sdf'
+      mesh = out(g.add('RemeshMesh', {
+        mesh, resolution: clamp(Math.round(num(p.detail, 512)), 32, 2048),
+        sign_mode: udf ? 'udf' : 'sdf', 'sign_mode.qef': p.sharpEdges === true,
+        ...(udf ? { 'sign_mode.drop_inverted_components': false, 'sign_mode.drop_enclosed_components': false } : { 'sign_mode.manifold': false }),
+        band: clamp(num(p.band, 1), 0.5, 4), project_back: unit(p.projectBack, 0), fix_poles: p.fixPoles !== false,
+        smooth_iters: clamp(Math.round(num(p.smoothing, 4)), 0, 20), drop_small_components: clamp(num(p.dropSmall, 0.02), 0, 0.5), precluster_max_verts: 20000000
+      }, 'Rebuilding the surface'))
+    }
+    // the normal / AO maps come from this (smoothed) surface, the colours from the original
+    const surface = mesh
+    const faces = Math.max(0, Math.round(num(p.faces, 200000)))
+    if (faces > 0) mesh = out(g.add('DecimateMesh', { mesh, target_face_count: faces, placement_mode: str(p.decimation, 'midpoint') === 'qem' ? 'qem' : 'midpoint', ...(str(p.decimation) === 'qem' ? { 'placement_mode.line_quadric_weight': 0, 'placement_mode.feature_edge_quadric_weight': 0, 'placement_mode.feature_edge_min_dihedral_deg': 30, 'placement_mode.clamp_v_to_edge': true } : {}) }, 'Simplifying'))
+    const crease = clamp(num(p.creaseAngle, 180), 0, 180)
+    mesh = out(g.add('MeshSmoothNormals', { mesh, crease_angle: crease }))
+    let final: Link = mesh
+    if (p.keepColours !== false) {
+      const tex = Number(str(p.textureSize, '2048')) || 2048
+      const uv = g.add('UnwrapMesh', { mesh, segmenter: str(p.uvSegmenter, 'pec') === 'adaptive' ? 'adaptive' : 'pec', resolution: tex, padding: clamp(Math.round(num(p.uvPadding, 2)), 0, 16), weld_distance: 0.0002 }, 'Unwrapping UVs')
+      const colours = g.add('StitchBakeFromMesh', { low_poly: out(uv), high_poly: out(original), resolution: tex }, 'Baking its colours')
+      const normal = p.normalMap !== false ? out(g.add('BakeNormalMapFromMesh', { low_poly: out(uv), high_poly: surface, resolution: clamp(Math.round(num(p.normalRes, 2048) / 64) * 64, 64, 8192), cage_distance: 0.05, ignore_backfaces: true }, 'Baking the normal map')) : undefined
+      const ao = p.aoMap === true
+        ? out(g.add('BakeAmbientOcclusion', { low_poly: out(uv), high_poly: surface, resolution: clamp(Math.round(num(p.aoRes, 1024) / 64) * 64, 64, 8192), samples: 64, max_distance: 0.71, strength: clamp(num(p.aoStrength, 1), 0, 2), bias: 0.01 }, 'Baking ambient occlusion'))
+        : undefined
+      const textured = g.add('ApplyTextureToMesh', { mesh: out(uv), base_color: out(colours, 0), metallic: out(colours, 1), roughness: out(colours, 2), occlusion: ao, normal_map: normal })
+      final = out(g.add('MeshSmoothNormals', { mesh: out(textured), crease_angle: crease }))
+    }
+    g.add('SaveGLB', { mesh: final, filename_prefix: 'stitch/3d/cleaned' }, 'Saving the model')
+    return g
+  }
+}
+
 // ─── Lip sync (any video model) ──────────────────────────────────────────────
 // A clip from a video model that can't take a voice line (a ComfyUI workflow of the user's, Wan, LTX…) gets its mouths
 // synced to the line or the song's vocals afterwards: ByteDance LatentSync 1.6 through the "ComfyUI LatentSync
@@ -1332,7 +1743,7 @@ const LATENTSYNC_NODES = /^(?:LatentSyncEnhanced|AVLatentSync)$/
 export const HELPER_FILES = /(?:^|[\\/])latentsync-[\d.]+[\\/]/i
 
 /** Node classes from ComfyUI extensions that recipes need: the queue asks each ComfyUI for them (`jobs.ts refreshModels`). */
-export const EXTENSION_CLASSES = ['LatentSyncEnhanced', 'AVLatentSync', 'StitchSplitGPUs']
+export const EXTENSION_CLASSES = ['LatentSyncEnhanced', 'AVLatentSync', 'StitchSplitGPUs', 'HYMotionGenerate', 'HYMotionExportGLB', 'StitchFilePath', 'StitchKeep3D', 'StitchMSFlow', 'StitchLoadMesh', 'StitchBakeFromMesh', 'RemeshMesh']
 const lipSync: RecipeDef = {
   id: LIP_SYNC_RECIPE,
   name: 'Lip sync (LatentSync)',
@@ -2116,7 +2527,7 @@ const minimaxMusic: RecipeDef = {
 /** Pure helpers for scripts that check the audio graphs. */
 export const audioTestHooks = { flowSigmas, keyOf, languageOf, guessBpm, styleWith, minimaxCaption }
 
-export const RECIPES: RecipeDef[] = [krea2, klein, qwenT2i, qwenEdit, kontext, anima, sdxl, h3Fast, h3Ref, lipSync, aceStep, yue2, minimaxMusic, stableAudio]
+export const RECIPES: RecipeDef[] = [krea2, klein, qwenT2i, qwenEdit, kontext, anima, sdxl, h3Fast, h3Ref, lipSync, aceStep, yue2, minimaxMusic, stableAudio, trellis2, pixal3d, hyMotion, msflow, meshClean]
 
 export function recipeById(id: string): RecipeDef | undefined {
   return RECIPES.find((r) => r.id === id)

@@ -27,6 +27,10 @@ export function presetFor(w: number, h: number): ResPreset | undefined {
 
 export type ClipKind = 'video' | 'image' | 'audio' | 'text'
 
+/** What a timeline can hold: everything but 3D models (they live in the 3D studio). */
+export type TimelineAsset = Asset & { kind: 'video' | 'image' | 'audio' }
+export const onTimeline = (a: Asset): a is TimelineAsset => a.kind !== '3d'
+
 export function newTrack(kind: TimelineTrack['kind'], name: string): TimelineTrack {
   return { id: nanoid(8), kind, name, muted: false, locked: false, hidden: false }
 }
@@ -74,7 +78,7 @@ export function timelineDuration(tl: Pick<Timeline, 'clips'>): number {
 
 export function clipKind(c: TimelineClip, asset: Asset | undefined): ClipKind {
   if (c.text) return 'text'
-  return asset?.kind ?? 'video'
+  return asset && onTimeline(asset) ? asset.kind : 'video'
 }
 
 /** Source length that bounds trimming; undefined = free length (stills, titles). */

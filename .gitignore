@@ -17,3 +17,4 @@ resources/craft/
 resources/craft.build/
 resources/strata/
 resources/strata.build/
+__pycache__/

@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { AudioLines, BookOpen, Check, Clock, Film, Image as ImageIcon, Layers, MessagesSquare, Music, RotateCcw, ScanFace, Shapes, ShieldCheck, Trash2, X } from 'lucide-react'
+import { AudioLines, BookOpen, Box, Check, Clock, Film, Image as ImageIcon, Layers, MessagesSquare, Music, RotateCcw, ScanFace, Shapes, ShieldCheck, Trash2, X } from 'lucide-react'
 import type { AssetUse } from '@shared/ipc'
 import { TRASH_KEEP_CHOICES, TRASH_KEEP_DAYS, TRASH_TABS, expiresIn, sizeText, trashExpiry, type TrashEntry, type TrashTab } from '@shared/trash'
 import type { ID } from '@shared/types'
@@ -39,6 +39,7 @@ const TAB_ICON: Record<TrashTab, React.JSX.Element> = {
   pictures: <ImageIcon />,
   videos: <Film />,
   audio: <AudioLines />,
+  models3d: <Box />,
   music: <Music />,
   projects: <Layers />,
   other: <Shapes />

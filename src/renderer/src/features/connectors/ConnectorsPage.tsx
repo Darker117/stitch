@@ -99,7 +99,7 @@ function Constellation(): React.JSX.Element {
 
 // ─── Configure dialog ────────────────────────────────────────────────────────
 
-const ROLE_LABEL: Record<GenKind, string> = { image: 'Images', video: 'Video', audio: 'Music & SFX', voice: 'Voice' }
+const ROLE_LABEL: Record<GenKind, string> = { image: 'Images', video: 'Video', audio: 'Music & SFX', voice: 'Voice', '3d': '3D models' }
 
 function ConfigureDialog({ entry, existing, onClose }: { entry: CatalogEntry | null; existing?: Connector; onClose: () => void }): React.JSX.Element {
   const [name, setName] = useState(existing?.name ?? entry?.name ?? '')
@@ -197,7 +197,7 @@ function ConfigureDialog({ entry, existing, onClose }: { entry: CatalogEntry | n
           {entry.category === 'comfy' && (
             <Field label="Handles" help="Leave all off to accept every kind of job.">
               <div className="flex flex-wrap gap-1.5">
-                {(['image', 'video', 'audio'] as GenKind[]).map((r) => (
+                {(['image', 'video', 'audio', '3d'] as GenKind[]).map((r) => (
                   <button
                     key={r}
                     onClick={() => setRoles((x) => (x.includes(r) ? x.filter((y) => y !== r) : [...x, r]))}

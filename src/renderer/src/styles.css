@@ -751,6 +751,19 @@ html[data-idle='true'] [data-idle-pause] {
   }
 }
 
+/* The 3D studio: a light sweeping down the picture being read into a 3D model. */
+@keyframes three-scan {
+  from {
+    transform: translateY(-100%);
+  }
+  to {
+    transform: translateY(300%);
+  }
+}
+.three-scan {
+  animation: three-scan 2.2s ease-in-out infinite;
+}
+
 @keyframes shimmer {
   from {
     background-position: -200% 0;

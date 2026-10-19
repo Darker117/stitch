@@ -776,6 +776,10 @@ export interface IpcInvoke {
   // assets
   'assets:import': [[paths: string[], meta?: Partial<Asset>], Asset[]]
   'assets:saveBytes': [[bytes: Uint8Array, kind: AssetKind, ext: string, meta?: Partial<Asset>], Asset]
+  /** Bytes a render takes as an input file but the library shouldn't keep (the 3D studio's rigged character for HY-Motion) → its path; gone after a day. */
+  'assets:tempFile': [[bytes: Uint8Array, ext: string], string]
+  /** A 3D model's poster (a PNG the viewer rendered) → `Asset.thumbPath`. */
+  'assets:setPoster': [[id: ID, png: Uint8Array], Asset | undefined]
   /** Assets still in use (avatar, character, cover…) only leave the library — see `Asset.hidden`. */
   'assets:delete': [[id: ID, deleteFile: boolean], void]
   /** Bulk delete / remove from library (`deleteFiles: false` keeps the files on disk). */

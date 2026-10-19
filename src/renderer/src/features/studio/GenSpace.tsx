@@ -3,9 +3,11 @@
 // and a part of a song / recording the clip follows from its first frame, lips and all (`GenCastSound`).
 import { useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AlertTriangle, AudioLines, Check, Film, ImageIcon, Plus, RotateCcw, Sparkles, X } from 'lucide-react'
+import { AlertTriangle, AudioLines, Check, Film, ImageIcon, Plus, RotateCcw, Sparkles, Undo2, Wand2, X } from 'lucide-react'
 import type { Asset, GenJob, ParamSpec, RecipeInfo } from '@shared/types'
 import { errorText, fileUrl } from '@/lib/api'
+import { isFlowCanceled } from '@/lib/flows'
+import { enhancePrompt, NoTextModelError } from '@/lib/enhance-prompt'
 import { cn, formatEta } from '@/lib/utils'
 import { isTouch, useCompact } from '@/lib/platform'
 import { ease, spring } from '@/lib/motion'
@@ -18,7 +20,7 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/input'
 import { Segmented, Slider } from '@/components/ui/controls'
 import { Select } from '@/components/ui/overlay'
-import { Badge, GlowRing, ProgressBar, StatusDot } from '@/components/ui/misc'
+import { Badge, GlowRing, ProgressBar, Spinner, StatusDot } from '@/components/ui/misc'
 import { InstallMissingButton } from '../models/install'
 import { ImageSettingsButton } from '@/components/image-settings'
 import { mergeImageParams } from '@/lib/image-settings'
@@ -67,6 +69,9 @@ export function GenSpace(): React.JSX.Element {
   const [batch, setBatch] = useState(1)
   const [busy, setBusy] = useState(false)
   const [cast, setCast] = useState<CastSound>(NO_CAST)
+  const [enhancing, setEnhancing] = useState(false)
+  /** The words before the last Enhance (Undo), until the prompt is edited by hand. */
+  const [before, setBefore] = useState<string | null>(null)
 
   const list = useMemo(() => recipes.filter((r) => r.kind === kind), [recipes, kind])
   const recipe = list.find((r) => r.id === recipeId[kind]) ?? list.find((r) => r.available !== false) ?? list[0]
@@ -244,14 +249,44 @@ export function GenSpace(): React.JSX.Element {
           </div>
         )}
 
-        <div className="glow-border mt-2.5 rounded-xl border border-line bg-white/[0.03] p-2.5 transition-colors focus-within:bg-white/[0.045]">
+        <div className="mt-2.5 flex items-center justify-end">
+          {before !== null && !enhancing ? (
+            <button onClick={() => (setPrompt(before), setBefore(null))} className="flex items-center gap-1 text-[11.5px] font-semibold text-accent transition hover:brightness-125">
+              <Undo2 className="size-3" /> Undo
+            </button>
+          ) : (
+            <button
+              disabled={enhancing || !prompt.trim()}
+              className="flex items-center gap-1 text-[11.5px] font-semibold text-accent transition hover:brightness-125 disabled:opacity-40"
+              onClick={async () => {
+                const original = prompt
+                setEnhancing(true)
+                try {
+                  const text = await enhancePrompt({ text: original, kind, recipeId: recipe?.id, onText: setPrompt })
+                  setPrompt(text)
+                  setBefore(original)
+                } catch (err) {
+                  setPrompt(original)
+                  if (err instanceof NoTextModelError) toast.error('No text model', err.message)
+                  else if (!isFlowCanceled(err)) toast.error('Enhance failed', errorText(err))
+                } finally {
+                  setEnhancing(false)
+                }
+              }}
+            >
+              {enhancing ? <Spinner className="size-3" /> : <Wand2 className="size-3" />} Enhance
+            </button>
+          )}
+        </div>
+        <div className="glow-border mt-1.5 rounded-xl border border-line bg-white/[0.03] p-2.5 transition-colors focus-within:bg-white/[0.045]" data-active={enhancing || undefined}>
           <GlowRing />
           <Textarea
             bare
             minRows={3}
             maxRows={7}
             value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
+            readOnly={enhancing}
+            onChange={(e) => (setPrompt(e.target.value), setBefore(null))}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void go()
             }}

@@ -10,7 +10,7 @@ import { dataDir, renameRetry } from './store'
 function defaults(): AppSettings {
   return {
     libraryDir: join(app.getPath('documents'), 'Stitch'),
-    gpu: { enabled: [], assign: { image: 'auto', video: 'auto', audio: 'auto', voice: 'auto' }, managed: false },
+    gpu: { enabled: [], assign: { image: 'auto', video: 'auto', audio: 'auto', voice: 'auto', '3d': 'auto' }, managed: false },
     comfyAutoLaunch: false,
     theme: {
       background: { type: 'gradient', dim: 0.35, blur: 0 },

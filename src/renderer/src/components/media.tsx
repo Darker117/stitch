@@ -1,7 +1,7 @@
 // Media building blocks: thumbnails, lightbox, asset picker, drop zones, slots.
-import { useCallback, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AudioLines, Check, Download, Film, FolderOpen, ImageIcon, ImagePlus, Music, Play, Plus, Share2, Trash2, Upload, X } from 'lucide-react'
+import { AudioLines, Box, Check, Download, Film, FolderOpen, ImageIcon, ImagePlus, Music, Play, Plus, Share2, Trash2, Upload, X } from 'lucide-react'
 import type { DownloadFile } from '@shared/ipc'
 import type { Asset, AssetKind, ID } from '@shared/types'
 import { errorText, fileUrl, invoke, thumbUrl } from '@/lib/api'
@@ -18,11 +18,16 @@ import { EmptyState } from './ui/misc'
 import { NsfwBlur, NsfwReveal, useAssetNsfw } from './nsfw'
 import { PromptText, useRefs } from './ref-tags'
 import { useGen } from '@/stores/gen'
+import { MeshArt } from './art'
+
+/** A 3D model's live viewer (three.js arrives only when one is opened). */
+const ModelPreview = lazy(() => import('@/features/studio/three/ModelPreview'))
 
 export const ACCEPT: Record<AssetKind, string[]> = {
   image: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'],
   video: ['mp4', 'webm', 'mov', 'mkv', 'm4v'],
-  audio: ['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'opus']
+  audio: ['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'opus'],
+  '3d': ['glb', 'gltf', 'obj', 'fbx', 'stl', 'ply']
 }
 
 export async function importFiles(paths: string[], meta?: Partial<Asset>): Promise<Asset[]> {
@@ -76,9 +81,15 @@ export function downloadAssets(assets: Asset[]): Promise<void> {
   return downloadFiles(assets.map((a) => ({ path: a.path, name: a.name })))
 }
 
+/** The file a thumbnail of an asset shows: a picture itself, a clip's or 3D model's poster (none until made), nothing for sound. */
+export function posterPath(a: Asset): string | undefined {
+  return a.kind === 'image' ? a.path : a.kind === 'audio' ? undefined : a.thumbPath
+}
+
 export function kindIcon(kind: AssetKind, className = 'size-3.5'): React.JSX.Element {
   if (kind === 'video') return <Film className={className} />
   if (kind === 'audio') return <AudioLines className={className} />
+  if (kind === '3d') return <Box className={className} />
   return <ImageIcon className={className} />
 }
 
@@ -150,6 +161,20 @@ export function AssetThumb({
         </>
       )}
       <NsfwReveal state={nsfw} />
+      {asset.kind === '3d' &&
+        (asset.thumbPath ? (
+          <div className="relative size-full">
+            <div aria-hidden className="absolute inset-0 bg-[radial-gradient(ellipse_70%_60%_at_50%_60%,color-mix(in_oklab,var(--accent)_12%,transparent),transparent_70%)]" />
+            <img src={thumbUrl(asset.thumbPath)} alt={asset.name} loading="lazy" draggable={false} className="relative size-full object-contain p-2 transition-transform duration-700 ease-out group-hover:scale-[1.04]" />
+          </div>
+        ) : (
+          <MeshArt seed={asset.id} icon={<Box />} className="size-full" />
+        ))}
+      {asset.kind === '3d' && (
+        <div className="pointer-events-none absolute bottom-2 left-2 flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-0.5 text-[10.5px] font-medium text-white/90 backdrop-blur">
+          <Box className="size-2.5" /> 3D
+        </div>
+      )}
       {asset.kind === 'audio' && (
         <div className="flex size-full flex-col items-center justify-center gap-2 bg-grad-soft p-3">
           <AudioWaveGlyph />
@@ -217,7 +242,12 @@ export function AssetLightbox({ assetId, onClose, actions }: { assetId: ID | nul
         >
           <div className="flex min-h-0 min-w-0 flex-1 items-center justify-center p-10 pt-14 max-md:p-3 max-md:pt-[calc(var(--sat,0px)+12px)]" onClick={(e) => e.stopPropagation()}>
             <motion.div initial={{ scale: 0.96, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring} className="max-h-full max-w-full">
-              {asset.kind !== 'audio' && <LightboxMedia asset={asset} />}
+              {asset.kind === '3d' && (
+                <Suspense fallback={<div className="glass-strong grid size-[min(70vh,720px)] place-items-center rounded-2xl" />}>
+                  <ModelPreview asset={asset} className="glass-strong size-[min(70vh,720px)] overflow-hidden rounded-2xl max-md:size-[min(56vh,92vw)]" />
+                </Suspense>
+              )}
+              {asset.kind !== 'audio' && asset.kind !== '3d' && <LightboxMedia asset={asset} />}
               {asset.kind === 'audio' && (
                 <div className="glass-strong flex w-[520px] max-w-[calc(100vw-24px)] flex-col items-center gap-5 rounded-2xl p-8 max-md:p-6">
                   <AudioWaveGlyph />

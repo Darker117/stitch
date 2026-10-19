@@ -160,6 +160,7 @@ function shortPrompt(p: string): string {
 /** What a stack's kind of media is called there: a story's stills and voices, a character's voice… */
 function mediaWord(kind: StackKind, media: AssetKind): string {
   if (media === 'video') return 'clips'
+  if (media === '3d') return '3D models'
   if (media === 'image') return kind === 'story' ? 'stills' : 'pictures'
   return kind === 'story' ? 'voices' : kind === 'character' || kind === 'chat' ? 'voice' : 'audio'
 }

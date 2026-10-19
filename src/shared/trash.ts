@@ -4,7 +4,7 @@
 
 import type { AssetKind, CollectionName, ID } from './types'
 
-export type TrashTab = 'chats' | 'stories' | 'characters' | 'pictures' | 'videos' | 'audio' | 'music' | 'projects' | 'other'
+export type TrashTab = 'chats' | 'stories' | 'characters' | 'pictures' | 'videos' | 'audio' | 'models3d' | 'music' | 'projects' | 'other'
 
 /** The page's tabs, in order (All first). */
 export const TRASH_TABS: { value: TrashTab | 'all'; label: string }[] = [
@@ -15,6 +15,7 @@ export const TRASH_TABS: { value: TrashTab | 'all'; label: string }[] = [
   { value: 'pictures', label: 'Pictures' },
   { value: 'videos', label: 'Videos' },
   { value: 'audio', label: 'Audio' },
+  { value: 'models3d', label: '3D models' },
   { value: 'music', label: 'Music' },
   { value: 'projects', label: 'Projects' },
   { value: 'other', label: 'Other' }
@@ -101,7 +102,7 @@ const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n =
 const nameOf = (d: Doc, fallback: string): string => str(d.title) || str(d.name) || fallback
 
 export function assetTab(kind: AssetKind): TrashTab {
-  return kind === 'image' ? 'pictures' : kind === 'video' ? 'videos' : 'audio'
+  return kind === 'image' ? 'pictures' : kind === 'video' ? 'videos' : kind === '3d' ? 'models3d' : 'audio'
 }
 
 export function clock(seconds: number): string {

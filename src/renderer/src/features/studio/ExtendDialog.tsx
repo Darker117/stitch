@@ -3,10 +3,11 @@
 // sounds, the clip itself as <Video 1>, and the H3 model / LoRAs / quality. The work is in `extend.ts`.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AlertTriangle, AudioLines, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Film, ImageIcon, MessageSquareQuote, Mic, Music, Plus, Sparkles, UserRound, UsersRound, X } from 'lucide-react'
+import { AlertTriangle, AudioLines, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Film, ImageIcon, MessageSquareQuote, Mic, Music, Plus, Sparkles, Undo2, UserRound, UsersRound, Wand2, X } from 'lucide-react'
 import type { Character, ID } from '@shared/types'
 import { errorText, fileUrl, invoke, thumbUrl } from '@/lib/api'
 import { isFlowCanceled } from '@/lib/flows'
+import { enhancePrompt, NoTextModelError } from '@/lib/enhance-prompt'
 import { characterRefs } from '@/lib/characters'
 import { cn, formatEta } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
@@ -19,7 +20,7 @@ import { LoraStack } from '@/components/model-library'
 import { Button, IconButton } from '@/components/ui/button'
 import { Input, Textarea } from '@/components/ui/input'
 import { Segmented, Slider, Switch } from '@/components/ui/controls'
-import { Badge, GlowRing, StatusDot } from '@/components/ui/misc'
+import { Badge, GlowRing, Spinner, StatusDot } from '@/components/ui/misc'
 import { Dialog, Menu, MenuItem, Select } from '@/components/ui/overlay'
 import { InstallMissingButton } from '../models/install'
 import { pickedFiles, RunWhere } from '@/components/run-where'
@@ -95,6 +96,9 @@ function ExtendDialogBody({ target, open }: { target: ExtendTarget; open: boolea
   const [s, setS] = useState<ExtendSettings>(init)
   const set = (patch: Partial<ExtendSettings>): void => setS((cur) => ({ ...cur, ...patch }))
   const [busy, setBusy] = useState<string | null>(null)
+  const [enhancing, setEnhancing] = useState(false)
+  /** The words before the last Enhance (Undo), until the prompt is edited by hand. */
+  const [before, setBefore] = useState<string | null>(null)
   const [more, setMore] = useState(false)
   const [recorded, setRecorded] = useState(false)
 
@@ -238,6 +242,25 @@ function ExtendDialogBody({ target, open }: { target: ExtendTarget; open: boolea
     </div>
   )
 
+  // Enhance: the text model writes it out as an H3 prompt that carries the shot on (no cuts; the lines below stay its own)
+  const enhance = async (): Promise<void> => {
+    const original = s.prompt.trim()
+    if (!original || enhancing) return
+    setEnhancing(true)
+    try {
+      const who = people.map((c) => c.name).join(', ')
+      const text = await enhancePrompt({ text: original, kind: 'extend', recipeId: path === 'fast' ? 'h3-fast' : 'h3-reference', context: who ? `In the shot: ${who}.` : undefined, onText: (full) => set({ prompt: full }) })
+      set({ prompt: text })
+      setBefore(original)
+    } catch (err) {
+      set({ prompt: original })
+      if (err instanceof NoTextModelError) toast.error('No text model', err.message)
+      else if (!isFlowCanceled(err)) toast.error('Enhance failed', errorText(err))
+    } finally {
+      setEnhancing(false)
+    }
+  }
+
   const form = (
     <div className="flex min-w-0 flex-col gap-3.5">
       <div>
@@ -245,15 +268,25 @@ function ExtendDialogBody({ target, open }: { target: ExtendTarget; open: boolea
           <span className="label-caps">What happens next</span>
           <div className="flex-1" />
           {init.droppedLines && <span className="text-[10.5px] text-fg-3">Its spoken lines were left out</span>}
+          {before !== null && !enhancing ? (
+            <button onClick={() => (set({ prompt: before }), setBefore(null))} className="flex items-center gap-1 text-[11.5px] font-semibold text-accent transition hover:brightness-125">
+              <Undo2 className="size-3" /> Undo
+            </button>
+          ) : (
+            <button onClick={() => void enhance()} disabled={enhancing || !s.prompt.trim()} className="flex items-center gap-1 text-[11.5px] font-semibold text-accent transition hover:brightness-125 disabled:opacity-40">
+              {enhancing ? <Spinner className="size-3" /> : <Wand2 className="size-3" />} Enhance
+            </button>
+          )}
         </div>
-        <div className="glow-border rounded-xl border border-line bg-white/[0.03] p-2.5 transition-colors focus-within:bg-white/[0.045]">
+        <div className="glow-border rounded-xl border border-line bg-white/[0.03] p-2.5 transition-colors focus-within:bg-white/[0.045]" data-active={enhancing || undefined}>
           <GlowRing />
           <Textarea
             bare
             minRows={compact ? 3 : 4}
             maxRows={9}
             value={s.prompt}
-            onChange={(e) => set({ prompt: e.target.value })}
+            readOnly={enhancing}
+            onChange={(e) => (set({ prompt: e.target.value }), setBefore(null))}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void go()
             }}

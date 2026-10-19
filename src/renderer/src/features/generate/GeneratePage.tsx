@@ -24,7 +24,7 @@ import {
   Wand2,
   X
 } from 'lucide-react'
-import type { Asset, Character, GenJob, GenKind, ParamSpec, RecipeInfo } from '@shared/types'
+import type { Asset, Character, GenJob, ParamSpec, RecipeInfo } from '@shared/types'
 import { errorText, invoke, streamLlm } from '@/lib/api'
 import { sceneImageRequest } from '@/lib/characters'
 import { voiceReferences } from '@/lib/voice-refs'
@@ -91,7 +91,7 @@ const ENHANCE: Record<string, string> = {
     'Rewrite the user idea as a concise music/sound generation prompt: genre, mood, instruments, tempo (BPM), production style — or for a sound effect, a vivid physical description. Under 50 words, no preamble.'
 }
 
-function RecipePicker({ kind, recipes, value, onChange }: { kind: GenKind; recipes: RecipeInfo[]; value?: RecipeInfo; onChange: (id: string) => void }): React.JSX.Element {
+function RecipePicker({ kind, recipes, value, onChange }: { kind: Tab; recipes: RecipeInfo[]; value?: RecipeInfo; onChange: (id: string) => void }): React.JSX.Element {
   const [open, setOpen] = useState(false)
   // Phones get a bottom sheet instead of a popover.
   const compact = useCompact()
@@ -319,7 +319,7 @@ function JobCard({ job, onOpen, onReuse, onAnimate }: { job: GenJob; onOpen: (id
   )
 }
 
-function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
+function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
   const navigate = useNavigate()
   const location = useLocation()
   const recipes = useGen((s) => s.recipes)
