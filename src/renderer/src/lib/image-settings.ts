@@ -12,7 +12,7 @@ import { useSettings } from '@/stores/settings'
 export type ImageParams = Record<string, unknown>
 
 /** What a picture is made from — always the feature's to fill in, never a saved setting. */
-export const CONTENT_TYPES = new Set(['prompt', 'image', 'images', 'mask', 'audio', 'audios', 'video'])
+export const CONTENT_TYPES = new Set(['prompt', 'image', 'images', 'mask', 'audio', 'audios', 'video', 'layout'])
 export const CONTENT_KEYS = new Set(['sizeFrom', 'firstFrame', 'lastFrame', 'refVideo'])
 export const CONTENT_GROUPS = new Set(['img2img'])
 

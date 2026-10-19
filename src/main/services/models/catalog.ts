@@ -65,6 +65,18 @@ const F = {
   klein4b: f('diffusion_models', 'Comfy-Org/vae-text-encorder-for-flux-klein-4b', 'split_files/diffusion_models/flux-2-klein-4b.safetensors', 7751105712, 'ec3d4e733a771f61c052fb4856c48b336c55eaf2c65487c2a1faeb9bbda7a343'),
   qwen3_4b: f('text_encoders', 'Comfy-Org/vae-text-encorder-for-flux-klein-4b', 'split_files/text_encoders/qwen_3_4b.safetensors', 8044982048, '6c671498573ac2f7a5501502ccce8d2b08ea6ca2f661c458e708f36b36edfc5a'),
   flux2Vae: f('vae', 'Comfy-Org/vae-text-encorder-for-flux-klein-4b', 'split_files/vae/flux2-vae.safetensors', 336211292, '868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3'),
+  // MOSS-Image (OpenMOSS, Apache-2.0) and Ideogram 4 (Ideogram 4 Non-Commercial), Comfy-Org's repackages
+  mossSftInt8: f('diffusion_models', 'Comfy-Org/MOSS-Image', 'diffusion_models/moss_image_sft_int8_convrot.safetensors', 5413698958, 'b4d1475bc7eeffd7b809e82ea13a1fba1fb85c4e18365af3813722faa5c0fe4f'),
+  mossSftBf16: f('diffusion_models', 'Comfy-Org/MOSS-Image', 'diffusion_models/moss_image_sft_bf16.safetensors', 10164655808, 'f96738d8116d78b7316b57c663d8c98591ddafab7488f48e3099b7655e34ab6f'),
+  mossBaseInt8: f('diffusion_models', 'Comfy-Org/MOSS-Image', 'diffusion_models/moss_image_base_int8_convrot.safetensors', 5413698958, 'f601c1e1161915fb3fea003da0c1782e374dd960fbb3978bc0e4e3fa1f2d8e6f'),
+  qwen35_9bW4a8: f('text_encoders', 'Comfy-Org/MOSS-Image', 'text_encoders/qwen3.5_9b_w4a8_gptq.safetensors', 7343591088, '4cc6a1543ad2061806da46f35f90cadb4801dcba246c44782cf42ec0feb6407c'),
+  flux2VaeSmall: f('vae', 'Comfy-Org/MOSS-Image', 'vae/flux2-vae_small.safetensors', 249521340, 'd8d52ba036475f5fb07c8b435e176d3d97ebfa82f0d1a1c317f9cc1e25bd013b'),
+  ideogram4Int8: f('diffusion_models', 'Comfy-Org/Ideogram-4', 'diffusion_models/ideogram4_int8_convrot.safetensors', 9583465712, 'a9164002943463b4c7b2abd88c82a488c088acc35762651e4d8604d6ce4a163d'),
+  ideogram4UncondInt8: f('diffusion_models', 'Comfy-Org/Ideogram-4', 'diffusion_models/ideogram4_unconditional_int8_convrot.safetensors', 9583465712, 'cd03ed94f244c9cb705e7d30ca0f40b5f5b004bb20674117adff88d16416c23d'),
+  ideogram4Nvfp4: f('diffusion_models', 'Comfy-Org/Ideogram-4', 'diffusion_models/ideogram4_nvfp4_mixed.safetensors', 5490550037, 'e7923b4b0a1129ae5afcc09e63046185688c8b09eb9a1a748cccdbde5d381609'),
+  ideogram4UncondNvfp4: f('diffusion_models', 'Comfy-Org/Ideogram-4', 'diffusion_models/ideogram4_unconditional_nvfp4_mixed.safetensors', 5490550037, '639e37bd1dd7ee35e23c7cfccf93a518ddc7f4587818956ec42b31e659fd6ac0'),
+  qwen3vl8bFp8: f('text_encoders', 'Comfy-Org/Ideogram-4', 'text_encoders/qwen3vl_8b_fp8_scaled.safetensors', 10588637512, '4ba424cf62e51392e4d1a39933e803706f4e823c1065f36aaf149c6453f66bcd'),
+  qwen3vl8bNvfp4: f('text_encoders', 'Comfy-Org/Ideogram-4', 'text_encoders/qwen3vl_8b_nvfp4.safetensors', 6305221764, 'e462e9e0c3b9313ae17f82040d7c77beb92d7aef3e40692d7803228dab7c3b98'),
   // Flux.1 Kontext dev
   kontext: f('diffusion_models', 'Comfy-Org/flux1-kontext-dev_ComfyUI', 'split_files/diffusion_models/flux1-dev-kontext_fp8_scaled.safetensors', 11904640136, '630ba795ec64283b4230ea23cf79406c2c68b7c578229ed139f30043eadb30a2'),
   clipL: f('text_encoders', 'comfyanonymous/flux_text_encoders', 'clip_l.safetensors', 246144152, '660c6f5b1abae9dc498ac2d21e1347d2abdb0cf6c0c0c8576cd796491d9a6cdd'),
@@ -276,6 +288,51 @@ export const CATALOG: CatalogEntry[] = [
     files: [F.sa3SmallSfx, F.t5gemma],
     license: 'Stability AI Community License',
     url: `https://huggingface.co/${SA3}`
+  },
+  {
+    id: 'moss-image',
+    name: 'MOSS-Image',
+    description: 'OpenMOSS’s 5B text-to-image model with layout boxes (int8), its Qwen3.5 9B encoder and the Flux 2 VAE. About 13 GB; needs ComfyUI 0.42 or newer.',
+    recipes: ['moss-image'],
+    files: [F.mossSftInt8, F.qwen35_9bW4a8, F.flux2VaeSmall],
+    license: 'Apache-2.0',
+    url: 'https://huggingface.co/Comfy-Org/MOSS-Image'
+  },
+  {
+    id: 'moss-image-bf16',
+    name: 'MOSS-Image (bf16)',
+    description: 'The full-precision MOSS-Image weights — a little more faithful, about 4.8 GB more.',
+    recipes: ['moss-image'],
+    files: [F.mossSftBf16, F.qwen35_9bW4a8, F.flux2VaeSmall],
+    license: 'Apache-2.0',
+    url: 'https://huggingface.co/Comfy-Org/MOSS-Image'
+  },
+  {
+    id: 'moss-image-base',
+    name: 'MOSS-Image Base',
+    description: 'The pre-training checkpoint, kept for fine-tuning (LoRAs) — for pictures, the SFT model above is the one to use.',
+    recipes: ['moss-image'],
+    files: [F.mossBaseInt8, F.qwen35_9bW4a8, F.flux2VaeSmall],
+    license: 'Apache-2.0',
+    url: 'https://huggingface.co/Comfy-Org/MOSS-Image'
+  },
+  {
+    id: 'ideogram-4',
+    name: 'Ideogram 4',
+    description: 'Ideogram’s open 9.3B model (int8, any NVIDIA card) with its unconditional model, the Qwen3-VL 8B encoder (the one Qwen Image 2.1 uses — shared) and the Flux 2 VAE. About 29 GB, 19 GB with Qwen Image 2.1 installed.',
+    recipes: ['ideogram4'],
+    files: [F.ideogram4Int8, F.ideogram4UncondInt8, F.qwen3vl8b, F.flux2Vae],
+    license: 'Ideogram 4 Non-Commercial License — personal and research use only',
+    url: 'https://huggingface.co/Comfy-Org/Ideogram-4'
+  },
+  {
+    id: 'ideogram-4-nvfp4',
+    name: 'Ideogram 4 (nvfp4, RTX 50-series)',
+    description: 'The 4-bit build for Blackwell cards (RTX 50-series): about 17.6 GB and much lighter on the GPU. Other cards: the int8 build.',
+    recipes: ['ideogram4'],
+    files: [F.ideogram4Nvfp4, F.ideogram4UncondNvfp4, F.qwen3vl8bNvfp4, F.flux2Vae],
+    license: 'Ideogram 4 Non-Commercial License — personal and research use only',
+    url: 'https://huggingface.co/Comfy-Org/Ideogram-4'
   },
   {
     id: 'krea-2-turbo',

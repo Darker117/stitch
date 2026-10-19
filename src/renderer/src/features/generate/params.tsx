@@ -18,6 +18,7 @@ import { Field } from '@/components/ui/misc'
 import { db, useCollection } from '@/stores/db'
 import { useGen } from '@/stores/gen'
 import { MaskField } from './mask'
+import { LayoutField } from '@/components/layout-editor'
 import { NsfwCharacterImg } from '@/components/nsfw'
 
 const RATIOS: Record<string, [number, number]> = {
@@ -170,6 +171,12 @@ export function ParamControl({
       return (
         <Field label={spec.label} help={spec.help}>
           <MaskField imageId={spec.source ? (values?.[spec.source] as string | undefined) : undefined} value={v as string | undefined} onChange={onChange} />
+        </Field>
+      )
+    case 'layout':
+      return (
+        <Field label={spec.label}>
+          <LayoutField value={v} onChange={onChange} mode={spec.layout ?? 'moss'} values={values} sourceKey={spec.source} label={spec.layout === 'edit' ? 'Change only parts of it' : 'Where things go'} help={spec.help} />
         </Field>
       )
     case 'select':

@@ -461,6 +461,8 @@ export type ParamType =
   | 'upscaler'
   /** Inpaint mask painted over the image param named in `source` (an image asset id; white = repaint). */
   | 'mask'
+  /** Boxes on the picture, each saying what goes there (`@shared/layout LayoutBox[]`); `layout` = how the model reads them, `source` = the image param they're drawn over (edits). */
+  | 'layout'
   /** A 3D file (a 3D asset id or an absolute path), uploaded to ComfyUI's input like a picture (HY-Motion's character). */
   | 'file3d'
 
@@ -500,8 +502,10 @@ export interface ParamSpec {
   multiple?: number
   /** 'size': automatic size = the base size × this param (e.g. the hires scale); without it, aspect × quality. */
   scaleKey?: string
-  /** 'mask': the image param it's painted over. */
+  /** 'mask': the image param it's painted over; 'layout': the images param whose first picture the boxes are drawn on. */
   source?: string
+  /** 'layout': how the model reads the boxes (MOSS-Image's layout, Ideogram 4's caption, an editor's outlined boxes). */
+  layout?: import('./layout').LayoutMode
   /** Pickers: what the empty choice reads as ("Automatic" by default). */
   placeholder?: string
 }

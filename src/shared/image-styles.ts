@@ -24,6 +24,8 @@ export const RECIPE_BASES: Record<string, string> = {
   'flux-kontext': '^flux\\.1 (kontext|d|krea)$',
   'anima-t2i': '^anima$',
   'sdxl-checkpoint': '^(sdxl( |$)|pony$|illustrious$|noobai$)',
+  'moss-image': '^moss[ -]?image',
+  ideogram4: '^ideogram ?4',
   'h3-fast': '^minimax h3$',
   'h3-reference': '^minimax h3$',
   'ace-step-music': '^ace audio$',

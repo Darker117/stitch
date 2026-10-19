@@ -3,6 +3,7 @@
 // next to the conversation's own text model.
 import { ImageIcon, Images, Wand2 } from 'lucide-react'
 import type { GenRequest, ID, LoraRef, RecipeInfo } from '@shared/types'
+import { normalizeBoxes } from '@shared/layout'
 import { characterRefs, pickEditRecipe, pickTextImageRecipe, sceneImageRequest, takesImages, withChoice, withEditSettings } from '@/lib/characters'
 import { chosenRecipe, imageChoice, withImageSettings } from '@/lib/image-settings'
 import { promptFormat } from '@/lib/prompt-format'
@@ -61,12 +62,36 @@ function imageGuide(): string {
   const lead = `- Image prompts (${t2i?.name ?? 'the image model'} reads ${fmt.label.toLowerCase()}): ${fmt.guide}`
   // With saved characters an edit model renders the picture from their references, and it reads plain English.
   const refs = fmt.format === 'natural' ? '' : '\n  When you pass `characters`, write the prompt in plain English instead — an edit model draws them from their reference images.'
-  return `${lead}${refs}\n- Pass saved characters by name in \`characters\` to keep them on-model. edit_image changes an existing picture; refer to its inputs as @image1, @image2… in order (characters you name come after them) — Stitch puts the tags in the editing model's own words. Another model (list_image_models) may read another prompt format.`
+  return `${lead}${refs}\n- Pass saved characters by name in \`characters\` to keep them on-model. edit_image changes an existing picture; refer to its inputs as @image1, @image2… in order (characters you name come after them) — Stitch puts the tags in the editing model's own words. Another model (list_image_models) may read another prompt format.\n- Layout: generate_image boxes [{ x, y, w, h (0–1), kind object | character | text, desc, text, palette }] place things and exact words (posters, signs, infographics) on MOSS-Image / Ideogram 4; edit_image boxes change only those parts of the first picture (Qwen Image Edit), everything else stays.`
 }
 
 export function guide(): string {
   return imageGuide()
 }
+
+/** Layout boxes as a tool argument (`@shared/layout normalizeBoxes` reads these and a few other shapes). */
+const BOXES_PARAM = (what: string): Record<string, unknown> => ({
+  boxes: {
+    type: 'array',
+    description: what,
+    items: {
+      type: 'object',
+      properties: {
+        x: { type: 'number', description: 'Left edge, 0–1 of the picture’s width.' },
+        y: { type: 'number', description: 'Top edge, 0–1 of the height.' },
+        w: { type: 'number', description: 'Width, 0–1.' },
+        h: { type: 'number', description: 'Height, 0–1.' },
+        kind: { type: 'string', enum: ['object', 'character', 'text'] },
+        desc: { type: 'string', description: 'What goes there (text boxes: how the lettering looks).' },
+        text: { type: 'string', description: 'Text boxes: the exact words to render.' },
+        palette: { type: 'array', items: { type: 'string' }, description: 'Up to 5 #RRGGBB colours.' }
+      }
+    }
+  }
+})
+
+/** The recipe's layout param (models that read where things go; `edit` = an editor's boxed changes). */
+const layoutOf = (r: RecipeInfo | undefined, edit = false): boolean => !!r?.params.some((p) => p.type === 'layout' && (p.layout === 'edit') === edit)
 
 const generateImage: AppTool = {
   spec: {
@@ -75,7 +100,7 @@ const generateImage: AppTool = {
     core: true,
     generative: true,
     description:
-      'Make still images on the user’s GPU. Saved characters named in `characters` stay on-model (their reference pictures are used). Optional: a specific image model, checkpoint file and LoRAs (see list_image_models).',
+      'Make still images on the user’s GPU. Saved characters named in `characters` stay on-model (their reference pictures are used). Optional: a specific image model, checkpoint file and LoRAs (see list_image_models). `boxes` lay out where things and words go — for models that read layouts (MOSS-Image, Ideogram 4; picked automatically when one is installed and no model is named): posters, infographics, signs, scenes with exact placement.',
     parameters: {
       type: 'object',
       properties: {
@@ -88,6 +113,7 @@ const generateImage: AppTool = {
         loras: { type: 'array', items: { type: 'string' }, description: 'LoRA file names (or {name, strength}).' },
         negative: { type: 'string', description: 'What to keep out (models that take a negative prompt).' },
         seed: { type: 'integer', description: 'Fixed seed to repeat a result (default random).' },
+        ...BOXES_PARAM('Where things and text go: each box with what it holds. The prompt still describes the whole picture.'),
         ...SETTINGS_PARAM,
         ...WAIT_PARAM
       },
@@ -127,6 +153,14 @@ const generateImage: AppTool = {
       }
     }
     if (args.seed !== undefined && Number.isFinite(Number(args.seed))) extra.seed = Math.round(Number(args.seed))
+    // Layout boxes: only models that read them; with none named, one that does when it's installed.
+    const boxes = normalizeBoxes(args.boxes)
+    if (boxes.length && !layoutOf(chosen ?? pickTextImageRecipe(recipes))) {
+      const layoutModel = recipes.find((r) => r.kind === 'image' && r.available && layoutOf(r))
+      if (str(args.model).trim() || !layoutModel) notes.push(`${chosen?.name ?? 'This model'} doesn’t read layout boxes — they were left out${layoutModel ? '' : ' (MOSS-Image and Ideogram 4 do; neither is installed)'}.`)
+      else chosen = layoutModel
+    }
+    if (boxes.length && layoutOf(chosen ?? pickTextImageRecipe(recipes))) extra.boxes = boxes
     const { loras, unknown } = await lorasOf(args.loras)
     if (unknown.length) notes.push(`No LoRA file matches ${unknown.map((u) => `“${u}”`).join(', ')}.`)
     const aspect = ASPECTS.includes(str(args.aspect)) ? str(args.aspect) : '1:1'
@@ -182,6 +216,7 @@ const editImage: AppTool = {
         characters: { type: 'array', items: { type: 'string' }, description: 'Saved characters to bring in.' },
         model: { type: 'string', description: 'Edit model id or name (default: the app’s image editor — Qwen Image Edit unless Settings → Images says otherwise).' },
         count: { type: 'integer', minimum: 1, maximum: 4 },
+        ...BOXES_PARAM('Parts of the first picture to change, each with what it becomes — only those parts change, everything else stays exactly as it is (Qwen Image Edit).'),
         ...SETTINGS_PARAM,
         ...WAIT_PARAM
       },
@@ -232,6 +267,11 @@ const editImage: AppTool = {
       aspect: aspect ?? aspectOf(first?.width, first?.height) ?? '1:1'
     }
     if (hasParam(recipe, 'sizeFrom')) params.sizeFrom = aspect ? 'aspect' : 'reference'
+    const boxes = normalizeBoxes(args.boxes)
+    if (boxes.length) {
+      if (layoutOf(recipe, true)) params.boxes = boxes
+      else notes.push(`${recipe.name} can’t change only boxed parts — the whole picture was edited (Qwen Image Edit can).`)
+    }
     const count = Math.round(num(args.count, 1, 4, 1))
     // The image edits' settings (Settings → Images), then the agent's own on top.
     const req: GenRequest = agentSettings(withEditSettings({ recipeId: recipe.id, params, label: 'Edit', origin: originOf(ctx), projectId: ctx.projectId, characterIds: chars.length ? chars.map((c) => c.id) : undefined }), args.settings, notes)

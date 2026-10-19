@@ -547,6 +547,14 @@ export function expandDynamicInputs(def: NodeDef, values: Record<string, unknown
   const walk = (specs: Record<string, InputSpec> | undefined, into: Record<string, InputSpec>, prefix: string): void => {
     for (const [name, spec] of Object.entries(specs ?? {})) {
       const id = prefix + name
+      // Auto-growing inputs (Qwen Image 2.1's references): `images.image_1`, `images.image_2`… each of the template's type, the first `min` required.
+      if (spec[0] === 'COMFY_AUTOGROW_V3') {
+        const t = spec[1]?.template as { input?: { required?: Record<string, InputSpec> }; names?: unknown[]; min?: number } | undefined
+        const inner = Object.values(t?.input?.required ?? {})[0] ?? (['*', {}] as InputSpec)
+        const names = Array.isArray(t?.names) ? t.names.filter((x): x is string => typeof x === 'string') : []
+        names.forEach((n, i) => ((i < (t?.min ?? 0) && into !== optional ? required : optional)[`${id}.${n}`] = inner))
+        continue
+      }
       if (spec[0] !== 'COMFY_DYNAMICCOMBO_V3') {
         into[id] = spec
         continue

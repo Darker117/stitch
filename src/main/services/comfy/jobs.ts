@@ -875,6 +875,13 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
     if (spec.type === 'image' || spec.type === 'mask' || spec.type === 'audio' || spec.type === 'video' || spec.type === 'file3d') params[spec.key] = await resolveMedia(inst, v, job.id)
     if (spec.type === 'images' || spec.type === 'audios') {
       const arr = Array.isArray(v) ? v : v ? [v] : []
+      // Pictures bring their pixel size (an editor's layout boxes are drawn on the first one).
+      if (spec.type === 'images' && params[`${spec.key}Sizes`] === undefined) {
+        params[`${spec.key}Sizes`] = arr.map((x) => {
+          const a = typeof x === 'string' ? db('assets').get(x) : undefined
+          return a?.width && a?.height ? [a.width, a.height] : null
+        })
+      }
       const outArr: string[] = []
       for (const x of arr) {
         const r = await resolveMedia(inst, x, job.id)
@@ -885,6 +892,15 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
   }
   // Picture / sound / clip tags (`@image1`…) in the words of the model that runs (`@shared/ref-tags`); legacy wording passes.
   if (recipe.refs && typeof params.prompt === 'string' && params.prompt) params.prompt = await promptForModel(recipe, job, params)
+  // Layout boxes' words carry tags too ("the jacket from @image2").
+  if (recipe.refs && Array.isArray(params.boxes)) {
+    params.boxes = await Promise.all(
+      (params.boxes as unknown[]).map(async (b) => {
+        const box = b as { desc?: unknown } | null
+        return box && typeof box.desc === 'string' && box.desc.includes('@') ? { ...box, desc: await promptForModel(recipe, job, { ...params, prompt: box.desc }) } : b
+      })
+    )
+  }
   await refreshModels(inst)
   localizeFiles(recipe, params, inst.models)
   return recipe.build(params, inst.models).nodes

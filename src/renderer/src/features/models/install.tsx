@@ -643,6 +643,11 @@ export function InstallModelsCard({ recipe }: { recipe: RecipeInfo }): React.JSX
               </div>
             ) : hidden.length ? (
               <HiddenHelp />
+            ) : plan && recipe.missing?.some((m) => /ComfyUI \d/.test(m)) ? (
+              // the files are there; the ComfyUI is older than the model
+              <p className="text-[11.5px] leading-relaxed text-fg-3">
+                Needs {recipe.missing.filter((m) => /ComfyUI \d/.test(m)).join(', ')} — update ComfyUI in Stability Matrix (Packages → ComfyUI → Update), then restart it.
+              </p>
             ) : plan ? (
               <p className="text-[11.5px] leading-relaxed text-fg-3">Stitch has no download source for these files. Put them in your models folder (Settings → Models & storage) or grab them from Civitai.</p>
             ) : null}

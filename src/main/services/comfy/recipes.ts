@@ -6,6 +6,7 @@ import { baseSize, hiresSize } from '@shared/gen-size'
 import { estimateSongSeconds } from '@shared/music'
 import { RECIPE_BASES } from '@shared/image-styles'
 import type { RefSyntax } from '@shared/ref-tags'
+import { colorInt, boxColor, editInstruction, ideogramCaption, MAX_EDIT_BOXES, mossLayoutPrompt, normalizeBoxes, usableBoxes, type LayoutBox, type LayoutMode } from '@shared/layout'
 import { H3_PRESETS, LIP_SYNC_RECIPE, lipSyncChunk, resolveQuality, VIDEO_QUALITIES, type H3Preset } from '@shared/video-quality'
 
 export interface Requirement {
@@ -746,9 +747,9 @@ function qwenModel(m: Models, p: Params, raw: Params): string {
 
 const QWEN_MODEL_HELP = 'Qwen Image 2.1, or Qwen Image 2.1 Turbo (runs in 8 steps while Sampling steps stays at its default).'
 
-/** Qwen Image 2.1's encoder takes the prompt, the negative and any references in one node. */
-function qwenEncoder(g: Graph, clip: string, vae: Link, images: string[]): (pos: string, neg: string) => Cond {
-  const loaded = images.slice(0, 10).map((name) => out(g.add('LoadImage', { image: name })))
+/** Qwen Image 2.1's encoder takes the prompt, the negative and any references in one node (file names, or pictures already in the graph). */
+function qwenEncoder(g: Graph, clip: string, vae: Link, images: (string | Link)[]): (pos: string, neg: string) => Cond {
+  const loaded = images.slice(0, 10).map((x) => (typeof x === 'string' ? out(g.add('LoadImage', { image: x })) : x))
   return (pos, neg) => {
     const inputs: Record<string, unknown> = { clip: out(clip), vae, prompt: pos, negative_prompt: neg, resolution: 1024 }
     loaded.forEach((img, i) => {
@@ -811,6 +812,7 @@ const qwenEdit: RecipeDef = {
   params: [
     P.prompt('Refer to references as @image1, @image2, … (type @ to pick one)'),
     { key: 'images', label: 'Reference images', type: 'images', maxItems: 10, required: true },
+    layoutParam('edit', 'Boxes on the first picture: say what changes in each — only those parts change.'),
     ...negativeParam(QWEN),
     { key: 'sizeFrom', label: 'Output size', type: 'select', default: 'aspect', options: [{ value: 'aspect', label: 'Use aspect ratio' }, { value: 'reference', label: 'Match first reference' }] },
     { ...P.aspect('3:4'), showIf: { key: 'sizeFrom', is: ['aspect'] } },
@@ -829,18 +831,68 @@ const qwenEdit: RecipeDef = {
     const cached = g.add('QwenImage21Cache', { model: withLora(g, out(unet), p), device: 'auto', dtype: 'default' })
     const clip = g.add('CLIPLoader', { clip_name: 'qwen3vl_8b_int8_convrot.safetensors', type: 'qwen_image', device: 'default' })
     const vae = out(g.add('VAELoader', { vae_name: 'qwen_image_2.1_vae_bf16.safetensors' }))
-    const encode = qwenEncoder(g, clip, vae, list(p.images))
-    const cond = encode(str(p.prompt), str(p.negative))
+    const images = list(p.images)
+    // Boxes: outlined on the first picture in their colours, the instruction naming each; only their insides are put back.
+    const boxes = usableBoxes(normalizeBoxes(p.boxes)).slice(0, MAX_EDIT_BOXES)
+    const firstSize = Array.isArray(p.imagesSizes) ? (p.imagesSizes[0] as [number, number] | null | undefined) : undefined
+    const marks = boxes.length && images[0] && firstSize ? markBoxes(g, out(g.add('LoadImage', { image: images[0] })), boxes, { width: firstSize[0], height: firstSize[1] }) : undefined
+    const encode = qwenEncoder(g, clip, vae, marks ? [marks.marked, ...images.slice(1)] : images)
+    const prompt = boxes.length ? editInstruction(str(p.prompt), boxes, 'The first picture (<image1>)') : str(p.prompt)
+    const cond = encode(prompt, str(p.negative))
     const pipe: Pipe = { g, p, f: QWEN, model: out(cached), vae, cond, encode, prefix: 'qwen21-edit' }
     let start: Start
-    if (str(p.sizeFrom) === 'reference' && cond.latent) {
+    if ((str(p.sizeFrom) === 'reference' || marks) && cond.latent) {
       const batch = batchOf(p)
       const latent = batch > 1 ? out(g.add('RepeatLatentBatch', { samples: cond.latent, amount: batch })) : cond.latent
       // The first reference at about 1 MP (the encoder's resolution 1024); ComfyUI knows the exact size.
       start = { latent, area: 1024 * 1024, shaped: true }
     } else start = emptyStart(pipe)
-    return render(pipe, start)
+    if (!marks) return render(pipe, start)
+    const first = firstPass(pipe, start)
+    finishOnto(pipe, hiresPass(pipe, samplePass(pipe, first), start, first), marks.original, marks.inside)
+    return g
   }
+}
+
+/**
+ * Boxes outlined on a picture for an editor, each in its colour — the outline sits just outside the box, so what's in it
+ * stays as it was — and a soft mask of the boxes' insides (what the result puts back onto the untouched picture).
+ * Core nodes only: rectangles are SolidMasks composited into place, the colour an EmptyImage through the ring's mask.
+ */
+function markBoxes(g: Graph, image: Link, boxes: LayoutBox[], size: { width: number; height: number }): { marked: Link; inside: Link; original: Link } {
+  const W = Math.max(1, Math.round(size.width))
+  const H = Math.max(1, Math.round(size.height))
+  const t = Math.max(3, Math.round(Math.min(W, H) / 170))
+  const rect = (x: number, y: number, w: number, h: number, onto: Link, op: 'add' | 'subtract'): Link =>
+    out(g.add('MaskComposite', { destination: onto, source: out(g.add('SolidMask', { value: 1, width: Math.max(1, w), height: Math.max(1, h) })), x: Math.max(0, x), y: Math.max(0, y), operation: op }))
+  const blank = (): Link => out(g.add('SolidMask', { value: 0, width: W, height: H }))
+  let marked = image
+  let inside = blank()
+  boxes.forEach((b, i) => {
+    const x = Math.floor(b.x * W)
+    const y = Math.floor(b.y * H)
+    const w = Math.ceil(b.w * W)
+    const h = Math.ceil(b.h * H)
+    const ring = rect(x, y, w, h, rect(x - t, y - t, w + 2 * t, h + 2 * t, blank(), 'add'), 'subtract')
+    const colour = out(g.add('EmptyImage', { width: W, height: H, batch_size: 1, color: colorInt(boxColor(i)) }))
+    marked = out(g.add('ImageCompositeMasked', { destination: marked, source: colour, x: 0, y: 0, resize_source: false, mask: ring }, `Outlining box ${i + 1}`))
+    inside = rect(x, y, w, h, inside, 'add')
+  })
+  // a soft edge just inside the boxes, so the edit blends into the picture around it
+  const soft = Math.min(31, Math.max(1, t * 2))
+  const shrunk = out(g.add('GrowMask', { mask: inside, expand: -Math.max(1, Math.round(t / 2)), tapered_corners: true }))
+  const blurred = out(g.add('ImageBlur', { image: out(g.add('MaskToImage', { mask: shrunk })), blur_radius: soft, sigma: Math.min(10, Math.max(0.1, soft / 2)) }))
+  return { marked, inside: out(g.add('ImageToMask', { image: blurred, channel: 'red' })), original: image }
+}
+
+/** Decode and put the result back onto the untouched picture inside `mask` only (boxed edits), then save. */
+function finishOnto(pipe: Pipe, samples: Link, original: Link, mask: Link): void {
+  const { g, p, vae } = pipe
+  const decoded = out(g.add('VAEDecode', { samples, vae }))
+  const batch = batchOf(p)
+  const dest = batch > 1 ? out(g.add('RepeatImageBatch', { image: original, amount: batch })) : original
+  saveImage(g, out(g.add('ImageCompositeMasked', { destination: dest, source: decoded, x: 0, y: 0, resize_source: true, mask }, 'Putting the boxes back')), pipe.prefix)
+  prune(g)
 }
 
 const klein: RecipeDef = {
@@ -1082,6 +1134,149 @@ const sdxl: RecipeDef = {
     const refGuider = g.add('CFGGuider', { model: out(rk, 0), positive: out(rpos), negative: out(rneg), cfg: first.cfg })
     const refined = g.add('SamplerCustomAdvanced', { noise: out(g.add('DisableNoise', {})), guider: out(refGuider), sampler, sigmas: out(split, 1), latent_image: out(based, 0) }, 'Refiner')
     finish(pipe, hiresPass(pipe, out(refined, 0), start, first), start)
+    return g
+  }
+}
+
+// ─── Layout models (MOSS-Image, Ideogram 4) ──────────────────────────────────
+// Text-to-image models that read where things go: boxes drawn in Stitch (`@shared/layout`) become their own JSON
+// prompt — MOSS-Image's layout (pixels, centred), Ideogram 4's caption (0–1000) — at build time.
+
+/** Boxes drawn on the picture, each with what goes there (`@shared/layout LayoutBox[]`). */
+function layoutParam(mode: LayoutMode, help: string): ParamSpec {
+  return { key: 'boxes', label: 'Layout boxes', type: 'layout', layout: mode, default: [], ...(mode === 'edit' ? { source: 'images' } : {}), help }
+}
+
+const MOSS: Family = {
+  flow: true, multiple: 16, steps: 25, cfg: 2.5, sampler: 'er_sde', scheduler: 'simple', hiresDenoise: 0.45,
+  negative: 'worst quality, bad anatomy, watermark, jpeg artifact',
+  cfgHelp: 'The templates run 2.5 for speed; the official setting is 3 with 50 steps.'
+}
+const MOSS_FILE = /moss[_-]?image/i
+
+const mossImage: RecipeDef = {
+  id: 'moss-image',
+  name: 'MOSS-Image',
+  kind: 'image',
+  mode: 'text',
+  family: 'MOSS-Image',
+  baseModelMatch: RECIPE_BASES['moss-image'],
+  refs: { syntax: 'none' },
+  description: 'OpenMOSS’s 5B model: long prompts, Chinese and English text, and layout boxes — draw where things and words go.',
+  estSeconds: 40,
+  params: [
+    P.prompt('The whole picture; boxes say what goes where.'),
+    layoutParam('moss', 'Draw where things and text go, each with what it is.'),
+    ...negativeParam(MOSS),
+    P.aspect('1:1'),
+    P.quality(1, IMAGE_QUALITY),
+    P.model('diffusion_models', 'Model', 'MOSS-Image SFT (the one to use) or Base (for fine-tuning).'),
+    P.loras(),
+    adv({ key: 'slg', label: 'Skip layer guidance', type: 'bool', default: true, group: 'sampling', help: 'MOSS-Image’s own guidance trick (layer 22 on the negative side): cleaner structure.' }),
+    ...samplingParams(MOSS),
+    ...sizeParams(MOSS),
+    ...hiresParams(MOSS),
+    ...img2imgParams()
+  ],
+  requires: [
+    { folder: 'diffusion_models', label: 'MOSS-Image model', match: MOSS_FILE },
+    { folder: 'text_encoders', label: 'Qwen3.5 9B encoder', match: /qwen3\.5_9b/i },
+    { folder: 'vae', label: 'Flux 2 VAE', match: /flux2-vae/i },
+    { folder: '__nodes', label: 'MOSS-Image support (ComfyUI 0.42 or newer)', match: /^MOSSImageLayoutPrompt$/ }
+  ],
+  build(raw, m) {
+    const p = withDefaults(mossImage.params, raw)
+    const g = new Graph()
+    const unet = g.add('UNETLoader', { unet_name: pick(m, 'diffusion_models', p.model, [/moss[_-]?image.*sft.*int8/i, /moss[_-]?image.*sft/i, MOSS_FILE], 'moss_image_sft_int8_convrot.safetensors'), weight_dtype: 'default' })
+    let model = withLora(g, out(unet), p)
+    if (p.slg !== false) model = out(g.add('SkipLayerGuidanceDiTSimple', { model, double_layers: '', single_layers: '22', start_percent: 0, end_percent: 0.5 }))
+    const clip = g.add('CLIPLoader', { clip_name: pick(m, 'text_encoders', undefined, [/qwen3\.5_9b.*w4a8/i, /qwen3\.5_9b.*int8/i, /qwen3\.5_9b/i], 'qwen3.5_9b_w4a8_gptq.safetensors'), type: 'moss_image', device: 'default' })
+    const vae = out(g.add('VAELoader', { vae_name: pick(m, 'vae', undefined, [/flux2-vae_small/i, /flux2-vae/i], 'flux2-vae_small.safetensors') }))
+    const text = (t: string): Link => out(g.add('CLIPTextEncode', { clip: out(clip), text: t }))
+    const encode = (pos: string, neg: string): Cond => {
+      const positive = text(pos)
+      return { positive, negative: negativeFor(g, { p, f: MOSS }, text, positive, neg) }
+    }
+    const { width, height } = baseSize(p, MOSS.multiple)
+    const prompt = mossLayoutPrompt(str(p.prompt), normalizeBoxes(p.boxes), width, height)
+    const pipe: Pipe = { g, p, f: MOSS, model, vae, cond: encode(prompt, str(p.negative)), encode, prefix: 'moss-image' }
+    return render(pipe, initStart(pipe) ?? emptyStart(pipe, (w, h, batch) => out(g.add('EmptyFlux2LatentImage', { width: w, height: h, batch_size: batch }))))
+  }
+}
+
+/** Ideogram 4's sampler presets (its own: steps, mu, std). */
+const IDEOGRAM_PRESETS: Record<string, { steps: number; mu: number; std: number }> = {
+  turbo: { steps: 12, mu: 0.5, std: 1.75 },
+  default: { steps: 20, mu: 0, std: 1.75 },
+  quality: { steps: 48, mu: 0, std: 1.5 }
+}
+const IDEOGRAM_FILE = /ideogram[_-]?4(?!.*uncond)/i
+const IDEOGRAM_UNCOND = /ideogram[_-]?4.*uncond/i
+const IDEOGRAM_MEDIUMS = ['photograph', 'illustration', 'painting', '3d_render', 'graphic_design', 'anime', 'comic', 'pixel_art', 'watercolor', 'sketch']
+
+const ideogram4: RecipeDef = {
+  id: 'ideogram4',
+  name: 'Ideogram 4',
+  kind: 'image',
+  mode: 'text',
+  family: 'Ideogram 4',
+  baseModelMatch: RECIPE_BASES['ideogram4'],
+  refs: { syntax: 'none' },
+  description: 'Ideogram’s open 9.3B model (non-commercial licence): the best text and design of the open models, with layout boxes and colour palettes, up to 2K.',
+  estSeconds: 60,
+  params: [
+    P.prompt('What the picture is — or a full Ideogram 4 JSON caption.'),
+    layoutParam('ideogram', 'Draw where things and text go, each with what it is (and its colours).'),
+    P.aspect('1:1'),
+    P.quality(1, IMAGE_QUALITY),
+    { key: 'preset', label: 'Speed', type: 'select', default: 'default', options: [{ value: 'turbo', label: 'Turbo · 12 steps' }, { value: 'default', label: 'Default · 20 steps' }, { value: 'quality', label: 'Quality · 48 steps' }] },
+    { key: 'medium', label: 'Medium', type: 'select', default: '', options: [{ value: '', label: 'Let the prompt say' }, ...IDEOGRAM_MEDIUMS.map((v) => ({ value: v, label: v.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) }))], group: 'style', help: 'With a medium, the style block below is sent too.' },
+    { key: 'look', label: 'Camera / art style', type: 'text', default: '', group: 'style', showIf: { key: 'medium', truthy: true }, help: 'Photographs: lens and camera (“85mm, f/1.8, shallow depth of field”); else the art style.' },
+    { key: 'aesthetics', label: 'Aesthetics', type: 'text', default: '', group: 'style', showIf: { key: 'medium', truthy: true } },
+    { key: 'lighting', label: 'Lighting', type: 'text', default: '', group: 'style', showIf: { key: 'medium', truthy: true } },
+    { key: 'palette', label: 'Colour palette', type: 'text', default: '', group: 'style', help: 'Up to 16 hex colours (#1B1B2F, #E43F5A…) that steer the picture’s colours.' },
+    { key: 'background', label: 'Background', type: 'text', default: '', group: 'style', help: 'What’s behind everything (empty = the prompt).' },
+    P.model('diffusion_models', 'Model', 'int8 (any NVIDIA card), fp8, or nvfp4 for RTX 50-series cards.'),
+    adv({ key: 'cfg', label: 'Guidance', type: 'number', default: 7, min: 1, max: 20, step: 0.1, group: 'sampling', help: 'Ideogram 4 guides between its own two models; 7 is its default.' }),
+    adv({ key: 'steps', label: 'Sampling steps', type: 'int', default: 0, min: 0, max: 200, group: 'sampling', zeroLabel: 'From Speed' }),
+    adv({ key: 'seed', label: 'Seed', type: 'seed', default: -1, group: 'sampling' }),
+    adv({ key: 'batchSize', label: 'Batch size', type: 'int', default: 1, min: 1, max: 4, group: 'size' }),
+    adv({ key: 'size', label: 'Width × height', type: 'size', keys: ['width', 'height'], multiple: 16, group: 'size', help: '256 to 2048 on each side.' })
+  ],
+  requires: [
+    { folder: 'diffusion_models', label: 'Ideogram 4 model', match: IDEOGRAM_FILE },
+    { folder: 'diffusion_models', label: 'Ideogram 4 unconditional model', match: IDEOGRAM_UNCOND },
+    { folder: 'text_encoders', label: 'Qwen3-VL 8B encoder', match: /qwen3vl_8b/i },
+    { folder: 'vae', label: 'Flux 2 VAE', match: /^flux2-vae\.safetensors$|[\\/]flux2-vae\.safetensors$/i },
+    { folder: '__nodes', label: 'Ideogram 4 support (ComfyUI)', match: /^Ideogram4Scheduler$/ }
+  ],
+  build(raw, m) {
+    const p = withDefaults(ideogram4.params, raw)
+    const g = new Graph()
+    const size = baseSize(p, 16)
+    const width = Math.min(2048, Math.max(256, size.width))
+    const height = Math.min(2048, Math.max(256, size.height))
+    const preset = IDEOGRAM_PRESETS[str(p.preset, 'default')] ?? IDEOGRAM_PRESETS.default
+    const steps = Math.round(num(p.steps, 0)) > 0 ? Math.round(num(p.steps, 0)) : preset.steps
+    const nv = (name: string): boolean => /nvfp4/i.test(name)
+    const cond = pick(m, 'diffusion_models', p.model, [/ideogram[_-]?4.*int8/i, /ideogram[_-]?4.*fp8/i, IDEOGRAM_FILE], 'ideogram4_int8_convrot.safetensors')
+    // the unconditional model in the same format as the one chosen
+    const fmt = /int8/i.test(cond) ? /ideogram[_-]?4.*uncond.*int8/i : nv(cond) ? /ideogram[_-]?4.*uncond.*nvfp4/i : /ideogram[_-]?4.*uncond.*fp8/i
+    const uncond = pick(m, 'diffusion_models', undefined, [fmt, IDEOGRAM_UNCOND], cond.replace(/ideogram4_/i, 'ideogram4_unconditional_'))
+    const positiveModel = out(g.add('CFGOverride', { model: out(g.add('UNETLoader', { unet_name: cond, weight_dtype: 'default' })), cfg: 3, start_percent: 0.7, end_percent: 1 }))
+    const negativeModel = out(g.add('UNETLoader', { unet_name: uncond, weight_dtype: 'default' }))
+    // its encoder in the same format (nvfp4 with nvfp4), else whichever Qwen3-VL 8B build is there
+    // (measured: Qwen Image 2.1's int8 Qwen3-VL 8B reads Ideogram 4's captions as well — one file for both)
+    const encoder = nv(cond) && (m.text_encoders ?? []).some((f) => /qwen3vl_8b.*nvfp4/i.test(f)) ? 'qwen3vl_8b_nvfp4.safetensors' : (m.text_encoders ?? []).some((f) => /qwen3vl_8b.*fp8/i.test(f)) ? 'qwen3vl_8b_fp8_scaled.safetensors' : 'qwen3vl_8b_int8_convrot.safetensors'
+    const clip = g.add('CLIPLoader', { clip_name: pick(m, 'text_encoders', undefined, [nv(cond) ? /qwen3vl_8b.*nvfp4/i : /qwen3vl_8b.*fp8/i, /qwen3vl_8b.*int8/i, /qwen3vl_8b/i], encoder), type: 'ideogram4', device: 'default' })
+    const caption = ideogramCaption(str(p.prompt), normalizeBoxes(p.boxes), { medium: str(p.medium) || undefined, look: str(p.look), aesthetics: str(p.aesthetics), lighting: str(p.lighting), palette: str(p.palette).split(/[\s,]+/) }, str(p.background) || undefined)
+    const positive = out(g.add('CLIPTextEncode', { clip: out(clip), text: caption }))
+    const guider = g.add('DualModelGuider', { model: positiveModel, model_negative: negativeModel, positive, negative: out(g.add('ConditioningZeroOut', { conditioning: positive })), cfg: num(p.cfg, 7) })
+    const sigmas = g.add('Ideogram4Scheduler', { steps, width, height, mu: preset.mu, std: preset.std })
+    const latent = g.add('EmptyFlux2LatentImage', { width, height, batch_size: Math.max(1, Math.min(4, Math.round(num(p.batchSize, 1)))) })
+    const sampled = g.add('SamplerCustomAdvanced', { noise: out(g.add('RandomNoise', { noise_seed: seedOf(p.seed) })), guider: out(guider), sampler: out(g.add('KSamplerSelect', { sampler_name: 'euler' })), sigmas: out(sigmas), latent_image: out(latent) }, 'Painting')
+    const vae = out(g.add('VAELoader', { vae_name: pick(m, 'vae', undefined, [/^flux2-vae\.safetensors$/i, /flux2-vae(?!_small)/i], 'flux2-vae.safetensors') }))
+    saveImage(g, out(g.add('VAEDecode', { samples: out(sampled), vae })), 'ideogram4')
     return g
   }
 }
@@ -2577,7 +2772,7 @@ const minimaxMusic: RecipeDef = {
 /** Pure helpers for scripts that check the audio graphs. */
 export const audioTestHooks = { flowSigmas, keyOf, languageOf, guessBpm, styleWith, minimaxCaption }
 
-export const RECIPES: RecipeDef[] = [krea2, klein, qwenT2i, qwenEdit, kontext, anima, sdxl, h3Fast, h3Ref, lipSync, aceStep, yue2, minimaxMusic, stableAudio, trellis2, pixal3d, pixal3dMv, hyMotion, msflow, meshClean]
+export const RECIPES: RecipeDef[] = [krea2, klein, qwenT2i, qwenEdit, kontext, anima, sdxl, mossImage, ideogram4, h3Fast, h3Ref, lipSync, aceStep, yue2, minimaxMusic, stableAudio, trellis2, pixal3d, pixal3dMv, hyMotion, msflow, meshClean]
 
 export function recipeById(id: string): RecipeDef | undefined {
   return RECIPES.find((r) => r.id === id)

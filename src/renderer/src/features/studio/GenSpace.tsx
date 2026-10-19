@@ -22,6 +22,7 @@ import { NsfwJobImg, NsfwVeil, useAssetNsfw } from '@/components/nsfw'
 import { Button } from '@/components/ui/button'
 import { PromptField, type PromptPerson } from '@/components/ref-tags'
 import { LoraStack } from '@/components/model-library'
+import { LayoutField } from '@/components/layout-editor'
 import { Segmented, Slider } from '@/components/ui/controls'
 import { Select } from '@/components/ui/overlay'
 import { Badge, GlowRing, ProgressBar, Spinner, StatusDot } from '@/components/ui/misc'
@@ -354,6 +355,16 @@ export function GenSpace(): React.JSX.Element {
         </div>
 
         {h3 && recipe && <GenCastSound value={cast} onChange={setCast} recipeId={recipe.id} hasFirstFrame={typeof params.firstFrame === 'string'} />}
+
+        {recipe &&
+          recipe.params
+            .filter((p) => p.type === 'layout')
+            .map((p) => (
+              // Models that read where things go (MOSS-Image, Ideogram 4) and editors that change only boxed parts.
+              <div key={p.key} className="mt-2.5">
+                <LayoutField value={params[p.key]} onChange={(v) => setParams((s) => ({ ...s, [p.key]: v }))} mode={p.layout ?? 'moss'} values={params} sourceKey={p.source} label={p.layout === 'edit' ? 'Change only parts of it' : 'Where things go'} help={p.help} />
+              </div>
+            ))}
 
         {recipe && kind !== 'audio' && recipe.params.some((p) => p.type === 'loras') && (
           // LoRAs for the model that runs (only the ones made for it are offered first); their words go into the prompt.
