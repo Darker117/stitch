@@ -1989,6 +1989,26 @@ export const HELPER_FILES = /(?:^|[\\/])latentsync-[\d.]+[\\/]/i
 
 /** Node classes from ComfyUI extensions that recipes need: the queue asks each ComfyUI for them (`jobs.ts refreshModels`). */
 export const EXTENSION_CLASSES = ['LatentSyncEnhanced', 'AVLatentSync', 'StitchSplitGPUs', 'HYMotionGenerate', 'HYMotionExportGLB', 'StitchFilePath', 'StitchKeep3D', 'StitchMSFlow', 'StitchLoadMesh', 'StitchBakeFromMesh', 'RemeshMesh']
+
+/**
+ * Every node class the queue asks a ComfyUI about (the `__nodes` pseudo folder): the classes above plus each one a
+ * recipe's requirements name (`^Name$` / `^(A|B)$` matches) — a recipe that needs a node is never left unavailable
+ * because nobody asked for it.
+ */
+export function requiredNodeClasses(): string[] {
+  const out = new Set(EXTENSION_CLASSES)
+  for (const r of RECIPES) {
+    for (const q of r.requires) {
+      for (const x of [q, q.or]) {
+        if (!x || x.folder !== '__nodes') continue
+        if ('name' in x && x.name) out.add(x.name)
+        const m = /^\^\(?([A-Za-z0-9_|]+)\)?\$$/.exec(x.match?.source ?? '')
+        if (m) for (const c of m[1].split('|')) if (c) out.add(c)
+      }
+    }
+  }
+  return [...out]
+}
 const lipSync: RecipeDef = {
   id: LIP_SYNC_RECIPE,
   name: 'Lip sync (LatentSync)',

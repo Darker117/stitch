@@ -183,5 +183,14 @@ section('Qwen Image Edit with boxes')
   validate(g, 'Qwen Edit with boxes')
 }
 
+section('node classes the queue asks ComfyUI about')
+{
+  const asked = new Set(recipes.requiredNodeClasses())
+  ok(['Ideogram4Scheduler', 'MOSSImageLayoutPrompt', 'Pixal3DMultiViewConditioning', 'RemeshMesh', 'StitchMSFlow', 'AVLatentSync'].every((c) => asked.has(c)), 'every class a recipe needs is asked for (the new ones were missed in 0.25 / 0.26)')
+  const needed = recipes.RECIPES.flatMap((r) => r.requires.flatMap((q) => [q, q.or].filter((x) => x && x.folder === '__nodes')))
+  const unasked = needed.filter((q) => !(q.name ? asked.has(q.name) : [...asked].some((c) => q.match.test(c))))
+  ok(!unasked.length, `no node requirement left unasked${unasked.length ? ` (${unasked.map((q) => q.match ?? q.name).join(', ')})` : ''}`)
+}
+
 console.log(failed ? `\n${failed} failed` : '\nall passed')
 process.exit(failed ? 1 : 0)

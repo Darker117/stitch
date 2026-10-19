@@ -8,7 +8,7 @@ import { emit } from '../../ipc'
 import { db } from '../../store'
 import { hasSoundtrack, kindForPath, saveBytes } from '../assets'
 import type { ComfyClient, OutputFile } from './client'
-import { autoPickFlagged, EXTENSION_CLASSES, recipeById, RECIPES, setFlaggedModels, type Models, type RecipeDef } from './recipes'
+import { autoPickFlagged, recipeById, RECIPES, requiredNodeClasses, setFlaggedModels, type Models, type RecipeDef } from './recipes'
 import { cachedLibrary, listLocal } from '../models/library'
 import { MODEL_EXT as MODEL_FILE } from '../models/home'
 import { scanModelsDir } from './process'
@@ -189,7 +189,7 @@ export async function refreshModels(inst: Instance, force = false): Promise<void
   // Node classes recipes need from ComfyUI extensions (the lip-sync pass), as the pseudo folder `__nodes`: asked one by
   // one (`/object_info/<class>` is small), so a recipe is only available — and only sent — where its node is installed.
   const nodes: string[] = []
-  for (const cls of EXTENSION_CLASSES) {
+  for (const cls of requiredNodeClasses()) {
     try {
       const info = await inst.client.objectInfo(cls)
       if (info && typeof info === 'object' && cls in info) nodes.push(cls)
