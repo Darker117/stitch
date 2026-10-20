@@ -326,7 +326,7 @@ function registerEngine(): void {
     installed: async () => {
       // Stitch runs it: one ComfyUI per GPU the layout gives work (one on the CPU without an NVIDIA GPU).
       if (!getSettings().gpu.managed) updateSettings({ gpu: { managed: true } })
-      await applyGpuLayout()
+      await applyGpuLayout({ launch: wantsAutoStart() })
       // Ones still running another ComfyUI's code move over once their renders are done.
       restartLocalComfyWhenIdle()
     },
@@ -414,7 +414,7 @@ async function syncSplitGpus(): Promise<void> {
  * Rebuild the Stitch-managed ComfyUI instances from settings.gpu: one per
  * enabled GPU, each accepting only the workloads assigned to it.
  */
-export async function applyGpuLayout(): Promise<void> {
+export async function applyGpuLayout(opts: { launch?: boolean } = {}): Promise<void> {
   const s = getSettings().gpu
   const col = db('connectors')
   const managed = comfyConnectors().filter((c) => c.managed)
@@ -471,6 +471,8 @@ export async function applyGpuLayout(): Promise<void> {
   // External instances would compete for the same work; switch them off.
   for (const c of comfyConnectors()) if (!c.managed && !c.node && c.enabled) col.put({ ...c, enabled: false })
   sync()
+  // Apply layout starts them; a fresh install only when they start with Stitch.
+  if (opts.launch === false) return
   setTimeout(() => {
     for (const c of comfyConnectors()) {
       if (c.managed && processState(c.id) === 'stopped') {

@@ -107,8 +107,14 @@ export function bundledComfy(): { dir: string; data: string; python: string } | 
   return { dir: join(engineRoot(), cur.dir), data: dataDir(), python: venvPython() }
 }
 
+/** Its data folders: ComfyUI lists custom_nodes before anything else and stops when it isn't there. */
+function ensureDataDirs(): void {
+  for (const d of ['custom_nodes', 'models', 'input', 'output', 'user']) mkdirSync(join(dataDir(), d), { recursive: true })
+}
+
 /** Launch arguments of Stitch's own ComfyUI (process.ts adds port, GPU and folders). */
 export function bundledArgs(): string[] {
+  ensureDataDirs()
   const args = ['--base-directory', dataDir(), '--preview-method', 'auto']
   if (getSettings().comfyManager !== false) args.push('--enable-manager')
   return args
@@ -358,7 +364,7 @@ async function installRequirements(uv: string, dir: string): Promise<void> {
 
 /** ComfyUI's own start-up test: every node loads, then it exits (on the CPU — a busy GPU is left alone). */
 async function quickTest(dir: string): Promise<void> {
-  mkdirSync(dataDir(), { recursive: true })
+  ensureDataDirs()
   await runLogged(
     venvPython(),
     ['main.py', '--quick-test-for-ci', '--cpu', '--disable-auto-launch', '--base-directory', dataDir(), '--temp-directory', join(tmpdir(), `stitch-comfy-check-${process.pid}`), '--enable-manager'],
@@ -563,6 +569,7 @@ function freePort(): Promise<number> {
  */
 async function recipeCheck(dir: string): Promise<void> {
   if (!hooks) return
+  ensureDataDirs()
   const port = await freePort()
   const temp = join(tmpdir(), `stitch-comfy-check-${process.pid}-${port}`)
   const args = ['main.py', '--cpu', '--listen', '127.0.0.1', '--port', String(port), '--disable-auto-launch', '--base-directory', dataDir(), '--temp-directory', temp, '--output-directory', temp]
