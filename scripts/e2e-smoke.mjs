@@ -1,10 +1,11 @@
 // End-to-end smoke test of the real app, without a GPU or any of the user's services: starts a stand-in ComfyUI
 // (scripts/mock-comfyui.mjs) and a scripted OpenAI-compatible text model, builds a development snapshot of Stitch,
 // launches it on a throwaway profile (every default connector off, no managed ComfyUI, no discovery) and drives it
-// through the window like a person would: an image through the job queue into the library, a chat turn, a story made,
-// started and played, then every page visited — any page that shows its error card, any error in the window's console
+// through the window like a person would: an image through the job queue into the library, that picture animated (FastH3),
+// a 20 s long scene (two clips, the second on H3 Reference from the first's last frame, joined), a chat turn, a story
+// made, started and played, then every page visited — any page that shows its error card, any error in the window's console
 // and any ERROR in main's log fails the run.
-//   node scripts/e2e-smoke.mjs [--skip-build] [--keep] [--only image,chat,story,pages]
+//   node scripts/e2e-smoke.mjs [--skip-build] [--keep] [--only image,video,scene,chat,story,pages]
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -178,6 +179,7 @@ async function main() {
     throw new Error(`${what} — gave up; last: ${JSON.stringify(last).slice(0, 300)}`)
   }
 
+  let picture
   await until(`return !!window.__agentTools && !!window.__chat && !!window.__stores && document.readyState === 'complete'`, 'the app’s dev hooks', 90_000)
   log('the window is up')
 
@@ -196,8 +198,36 @@ async function main() {
       check('the job finished', done.status === 'done', JSON.stringify(done))
       const file = await run(`const S = window.__stores; await S.loadCollection('assets', true); const a = S.db.get('assets', ${JSON.stringify(done.outputs?.[0] ?? '')}); if (!a) return { found: false }; const r = await fetch(S.fileUrl(a.path)); return { found: true, kind: a.kind, ok: r.ok, bytes: (await r.arrayBuffer()).byteLength }`)
       check('the picture is in the library and loads', file.found && file.ok && file.bytes > 100 && file.kind === 'image', JSON.stringify(file))
+      picture = done.outputs?.[0]
     } catch (err) {
       check('image flow', false, err.message)
+    }
+  }
+
+  if (want('video')) {
+    console.log('\na picture brought to life (FastH3)')
+    try {
+      const r = JSON.parse(await run(`const r = await window.__agentTools.run('animate_image', { asset_id: ${JSON.stringify(picture ?? '')}, prompt: 'the waves roll in; nobody speaks', duration: 3, wait: true }, {}); return r.text`, 180_000))
+      const clip = r.assets?.[0]?.id ?? r.assets?.[0] // renderResult lists them as { id, kind, … }
+      check('animate_image made a clip', !!clip && !r.error, JSON.stringify(r).slice(0, 300))
+      const a = await run(`const S = window.__stores; await S.loadCollection('assets', true); const a = S.db.get('assets', ${JSON.stringify(clip ?? '')}); return a ? { kind: a.kind, duration: a.duration } : null`)
+      check('the clip is in the library', a?.kind === 'video' && a.duration > 2, JSON.stringify(a))
+    } catch (err) {
+      check('video flow', false, err.message)
+    }
+  }
+
+  if (want('scene')) {
+    console.log('\na long scene (two clips, joined)')
+    try {
+      const r = JSON.parse(await run(`const r = await window.__agentTools.run('long_scene', { prompt: 'A lighthouse keeper climbs the stairs at dusk', seconds: 20, beats: ['The keeper starts up the spiral stairs, lantern in hand.', 'At the top the keeper lights the great lamp and looks out to sea.'], timeline: 'none' }, {}); return r.text`, 120_000))
+      check('long_scene started', !!r.started && r.clips?.length === 2, JSON.stringify(r).slice(0, 300))
+      const end = await until(`const r = JSON.parse((await window.__agentTools.run('long_scene', { action: 'status', scene: ${JSON.stringify(r.started ?? '')} }, {})).text); return r.status === 'done' || r.status === 'paused' || r.status === 'stopped' ? r : false`, 'the scene finishing', 120_000)
+      check('the scene finished and was joined', end.status === 'done' && !!end.joined_asset, JSON.stringify(end).slice(0, 300))
+      const joined = await run(`const S = window.__stores; await S.loadCollection('assets', true); const id = JSON.parse((await window.__agentTools.run('long_scene', { action: 'status', scene: ${JSON.stringify(r.started ?? '')} }, {})).text).joined_asset; const a = S.db.get('assets', id); return a ? { kind: a.kind, duration: a.duration } : null`)
+      check('the joined video is about 20 s', joined?.kind === 'video' && Math.abs((joined.duration ?? 0) - 20.2) < 1, JSON.stringify(joined))
+    } catch (err) {
+      check('long scene flow', false, err.message)
     }
   }
 
