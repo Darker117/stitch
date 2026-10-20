@@ -37,6 +37,9 @@ import { endAssetDrag, startAssetDrag } from './helpers'
 import { castActive, GenCastSound, NO_CAST, singersOf, type CastSound } from './GenCastSound'
 import { appendAsset } from './actions'
 import { Face } from './ExtendDialog'
+import { LongSceneForm, NO_SCENE, SceneCards, type LongSceneDraft } from './LongScene'
+import { startLongScene } from '@/lib/long-scene'
+import { clockOf, joinedSeconds, planSegments } from '@shared/long-scene'
 import { editor, useEditor } from './store'
 
 type GenKindUi = 'video' | 'image' | 'audio'
@@ -89,6 +92,11 @@ export function GenSpace(): React.JSX.Element {
   const [busy, setBusy] = useState(false)
   const [cast, setCast] = useState<CastSound>(NO_CAST)
   const [enhancing, setEnhancing] = useState(false)
+  /** H3: one clip, or a long scene of up to 3 minutes (consecutive clips, joined). */
+  const [long, setLong] = useState(false)
+  const [scene, setScene] = useState<LongSceneDraft>(NO_SCENE)
+  /** What a long scene's start is doing (planning, voices). */
+  const [stage, setStage] = useState('')
   /** The words before the last Enhance (Undo), until the prompt is edited by hand. */
   const [before, setBefore] = useState<string | null>(null)
 
@@ -232,10 +240,34 @@ export function GenSpace(): React.JSX.Element {
     )
   }
 
+  /** A long scene: planned, written and started here; main carries it on and joins the clips. */
+  const goLong = async (): Promise<void> => {
+    if (!recipe) return
+    const people = castIds.map((id) => db.get('characters', id)).filter((c) => !!c)
+    if (castIds.length > cast.characterIds.length) setCast({ ...cast, characterIds: castIds })
+    const own = Object.fromEntries(Object.entries(params).filter(([k]) => !['prompt', 'images', 'audios', 'duration', 'firstFrame', 'voiceGuide', 'aspect'].includes(k)))
+    const s = await startLongScene({
+      prompt: tagged.text.trim(),
+      seconds: scene.seconds,
+      beats: scene.beats,
+      characters: people,
+      firstRecipeId: recipe.id,
+      aspect: typeof params.aspect === 'string' ? params.aspect : '16:9',
+      params: own,
+      images: Array.isArray(params.images) ? (params.images as string[]) : undefined,
+      firstFrame: typeof params.firstFrame === 'string' ? params.firstFrame : undefined,
+      timelineId: tl.id,
+      projectId: tl.projectId,
+      onStage: (what) => setStage(what)
+    }).finally(() => setStage(''))
+    toast.success('Scene started', `${s.segments.length} clips — ${clockOf(joinedSeconds(s.segments.map((x) => x.seconds)))}. They’re joined and put on the timeline when the last one is in; Stitch can be closed meanwhile.`)
+  }
+
   const go = async (): Promise<void> => {
     if (!recipe || !prompt.trim()) return
     setBusy(true)
     try {
+      if (h3 && long) return await goLong()
       if (castOn) return await goCast()
       const promptKey = recipe.params.find((p) => p.type === 'prompt')?.key ?? 'prompt'
       await submit({
@@ -278,6 +310,18 @@ export function GenSpace(): React.JSX.Element {
               options={list.map((r) => ({ value: r.id, label: r.name, hint: r.available === false ? (runHint(r) ?? `Missing ${r.missing?.length ?? ''} model file(s)`) : r.family }))}
             />
           </div>
+          {h3 && (
+            <Segmented
+              size="sm"
+              className="w-full [&>button]:flex-1 [&>button]:justify-center"
+              value={long ? 'long' : 'one'}
+              onChange={(v) => setLong(v === 'long')}
+              items={[
+                { value: 'one', label: 'One clip' },
+                { value: 'long', label: 'Long scene · up to 3 min' }
+              ]}
+            />
+          )}
         </div>
 
         {!online && (
@@ -309,7 +353,10 @@ export function GenSpace(): React.JSX.Element {
                 setEnhancing(true)
                 try {
                   const people = h3 ? castIds.map((id) => db.get('characters', id)).filter((c) => !!c) : []
-                  const text = await enhancePrompt({ text: original, kind, recipeId: recipe?.id, context: castContext(people), onText: setPrompt })
+                  // a long scene's Enhance writes the whole scene (Plan the clips cuts it up); a clip's follows its length
+                  const longOne = h3 && long
+                  const seconds = longOne ? joinedSeconds(planSegments(scene.seconds)) : cast.span ? spanSeconds(cast.span) : typeof params.duration === 'number' ? params.duration : undefined
+                  const text = await enhancePrompt({ text: original, kind: longOne ? 'scene' : kind, recipeId: recipe?.id, context: castContext(people), seconds, clips: longOne ? planSegments(scene.seconds).length : undefined, onText: setPrompt })
                   setPrompt(text)
                   setBefore(original)
                 } catch (err) {
@@ -354,7 +401,8 @@ export function GenSpace(): React.JSX.Element {
           {recipe?.description && <div className="mt-1 line-clamp-1 text-[10.5px] text-fg-3">{recipe.description}</div>}
         </div>
 
-        {h3 && recipe && <GenCastSound value={cast} onChange={setCast} recipeId={recipe.id} hasFirstFrame={typeof params.firstFrame === 'string'} />}
+        {h3 && recipe && <GenCastSound value={cast} onChange={setCast} recipeId={recipe.id} hasFirstFrame={typeof params.firstFrame === 'string'} audio={!long} />}
+        {h3 && recipe && long && <LongSceneForm value={scene} onChange={setScene} recipe={recipe} prompt={tagged.text} people={castIds.map((id) => db.get('characters', id)).filter((c) => !!c)} quality={typeof params.videoQuality === 'string' ? params.videoQuality : undefined} />}
 
         {recipe &&
           recipe.params
@@ -388,7 +436,7 @@ export function GenSpace(): React.JSX.Element {
 
         {keyParams.length > 0 && (
           <div className="mt-2.5 grid grid-cols-2 gap-2">
-            {keyParams.map((p) => (
+            {keyParams.filter((p) => !(long && h3 && p.key === 'duration')).map((p) => (
               <ParamControl key={p.key} spec={p} value={params[p.key]} onChange={(v) => setParams((s) => ({ ...s, [p.key]: v }))} />
             ))}
           </div>
@@ -408,7 +456,7 @@ export function GenSpace(): React.JSX.Element {
         )}
 
         <div className="mt-3 flex items-center gap-2">
-          <div className="flex items-center rounded-lg border border-line bg-white/[0.03] p-0.5">
+          <div className={cn('flex items-center rounded-lg border border-line bg-white/[0.03] p-0.5', long && h3 && 'hidden')}>
             {[1, 2, 4].map((n) => (
               <button
                 key={n}
@@ -420,12 +468,14 @@ export function GenSpace(): React.JSX.Element {
               </button>
             ))}
           </div>
-          <div className="flex-1 text-[10.5px] text-fg-3">{recipe?.estSeconds ? `${formatEta(recipe.estSeconds * batch)}` : ''}</div>
-          <Button variant="primary" size="sm" className="max-md:h-9 max-md:px-3.5" icon={<Sparkles className="size-3.5" />} loading={busy} disabled={!recipe || !prompt.trim() || !!missingRequired} onClick={() => void go()}>
-            Generate
+          <div className="flex-1 text-[10.5px] text-fg-3">{long && h3 ? (stage ? `${stage}…` : '') : recipe?.estSeconds ? `${formatEta(recipe.estSeconds * batch)}` : ''}</div>
+          <Button variant="primary" size="sm" className="max-md:h-9 max-md:px-3.5" icon={<Sparkles className="size-3.5" />} loading={busy} disabled={!recipe || !prompt.trim() || (!!missingRequired && !(long && h3 && missingRequired.key === 'images' && (castIds.length > 0 || typeof params.firstFrame === 'string')))} onClick={() => void go()}>
+            {long && h3 ? `Make the scene · ${clockOf(joinedSeconds(planSegments(scene.seconds)))}` : 'Generate'}
           </Button>
         </div>
         {missingRequired && <div className="mt-1.5 text-right text-[10.5px] text-fg-3">Add {missingRequired.label.toLowerCase()} first</div>}
+
+        <SceneCards timelineId={tl.id} />
 
         <div className="mt-4 flex items-center justify-between">
           <span className="label-caps">From this timeline</span>

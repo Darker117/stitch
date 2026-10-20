@@ -16,6 +16,7 @@ import { notifyFinished, updateTaskbar } from '../native'
 import { workflowForRecipe, workflowRecipes } from '../skills/workflows'
 import { musicJobChanged, musicJobDone } from './music-jobs'
 import { isTake, productionJobChanged, productionJobDone, releaseStuckShots } from './production-jobs'
+import { sceneJobChanged, sceneJobDone, settleScenes } from './scene-jobs'
 import { copyRef, dropCopy, dropUpload, keepInApp, sha1Of } from './outputs'
 import { withSoundtrack } from './soundtrack'
 import { translateRefTags, type RefCounts } from '@shared/ref-tags'
@@ -85,6 +86,8 @@ export function initJobs(instances: () => Instance[]): void {
   for (const j of interrupted) fallBack(j)
   // The Director's shots waiting on renders that didn't survive the restart wait no more.
   releaseStuckShots((id) => jobs.get(id) ?? db('jobs').get(id) ?? undefined)
+  // Long scenes a restart interrupted: on with the next clip when theirs came in meanwhile, else waiting for Continue.
+  settleScenes((id) => jobs.get(id) ?? db('jobs').get(id) ?? undefined)
   // Picture-check takes still out belong to a check run that's gone with the restart: nothing would use them, so they
   // stop once the ComfyUIs are reachable again (their shots were released above and are made again by the next run).
   const takes = [...jobs.values()].filter((j) => isTake(j) && (j.status === 'queued' || j.status === 'running')).map((j) => j.id)
@@ -354,6 +357,8 @@ function publish(job: GenJob, persist: boolean): void {
   if (job.origin?.type === 'music' && prev?.status !== job.status) musicJobChanged(job)
   // The Director's shots and reference sheets too (a clip that failed keeps the keyframe its chain painted first).
   if (job.origin?.type === 'production' && prev?.status !== job.status) productionJobChanged(job, job.prev ? (jobs.get(job.prev) ?? db('jobs').get(job.prev) ?? undefined) : undefined)
+  // Long scenes: a clip that failed is tried once more, else its scene waits (`scene-jobs.ts`).
+  if (job.origin?.type === 'scene' && prev?.status !== job.status) sceneJobChanged(job)
   if (job.status === 'done' || job.status === 'error' || job.status === 'canceled') {
     releaseUploads(job.id)
     for (const w of waiters.get(job.id) ?? []) w(job)
@@ -1252,6 +1257,10 @@ function runHooks(job: GenJob, assets: Asset[]): void {
     // A clip's keyframe is the picture of the render before it in the chain — past a pass over the clip itself (the lip
     // sync: the job before it made a video).
     productionJobDone(job, assets, pictureBefore(job))
+    return
+  }
+  if (o.type === 'scene') {
+    sceneJobDone(job, assets)
     return
   }
   if (o.type === 'character' && o.sub) {

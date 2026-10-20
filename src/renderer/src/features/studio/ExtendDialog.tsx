@@ -249,7 +249,7 @@ function ExtendDialogBody({ target, open }: { target: ExtendTarget; open: boolea
     setEnhancing(true)
     try {
       const who = people.map((c) => c.name).join(', ')
-      const text = await enhancePrompt({ text: original, kind: 'extend', recipeId: path === 'fast' ? 'h3-fast' : 'h3-reference', context: who ? `In the shot: ${who}.` : undefined, onText: (full) => set({ prompt: full }) })
+      const text = await enhancePrompt({ text: original, kind: 'extend', recipeId: path === 'fast' ? 'h3-fast' : 'h3-reference', context: who ? `In the shot: ${who}.` : undefined, seconds: duration, onText: (full) => set({ prompt: full }) })
       set({ prompt: text })
       setBefore(original)
     } catch (err) {

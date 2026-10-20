@@ -109,6 +109,12 @@ async function session(timelineId: ID): Promise<Session> {
     }
     await refresh(s)
     if (fresh) mirror(s, true)
+    else {
+      // What the timeline gained or lost while no session was open (a Director shot landing, a long scene placed,
+      // timeline_edit, a phone's editor) goes into the project now — the next mirror rewrote the doc without it before.
+      const now = db('timelines').get(timelineId)
+      if (now) await adoptExternal(now).catch((err) => console.warn('[craft] could not take the timeline’s edits into its project', err))
+    }
     return s
   })()
   opening.set(timelineId, p)
@@ -523,7 +529,7 @@ async function adoptExternal(tl: Timeline): Promise<void> {
   if (!tl.craft) return
   if ((ownWrites.get(tl.id) ?? 0) >= tl.updatedAt) return
   const s = sessions.get(tl.id)
-  if (!s) return // opened later: the doc is taken in then (`syncOnOpen`)
+  if (!s) return // opened later: the doc is taken in when its session opens (`session`)
   const map = tl.craft.clips ?? {}
   const doc = s.doc ?? (await refresh(s))
   const engineClips = new Map([...doc.video, ...doc.audio].flatMap((t) => t.clips.map((c) => [c.id, { c, t }] as const)))

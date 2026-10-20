@@ -160,6 +160,8 @@ export function trashLook(col: CollectionName, doc: unknown): TrashLook | null {
       return { tab: 'projects', what: 'Video timeline', title: nameOf(d, 'Untitled timeline'), detail: plural(len(d.clips), 'clip') }
     case 'productions':
       return { tab: 'projects', what: 'Director production', title: nameOf(d, 'Untitled production'), detail: plural(len(d.shots), 'shot') }
+    case 'longScenes':
+      return { tab: 'projects', what: 'Long scene', title: str(d.title) || 'Untitled scene', detail: plural(len(d.segments), 'clip') }
     case 'projects':
       return { tab: 'projects', what: 'Project', title: nameOf(d, 'Untitled project'), thumb: str(d.coverAssetId) || undefined }
     case 'agents':

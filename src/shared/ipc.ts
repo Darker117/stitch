@@ -870,6 +870,10 @@ export interface IpcInvoke {
   'film:doc': [[timelineId: ID], import('./craft').FilmDoc]
   /** Engine commands in order (each undoable in FilmCraft); `media.importAssets { assets }` brings library items in. */
   'film:run': [[timelineId: ID, steps: import('./craft').FilmStep[]], import('./craft').FilmRunResult]
+  /** Long scenes (`@shared/long-scene`): carry on a waiting scene (`first` = its first clip has to be made by the window), stop one, join its clips again. */
+  'scene:continue': [[id: ID], { first: boolean }]
+  'scene:stop': [[id: ID], void]
+  'scene:join': [[id: ID], void]
   /** The program frame at a time, as PNG bytes (longest side `maxSide`, default 960). */
   'film:frame': [[timelineId: ID, seconds: number, maxSide?: number], Uint8Array | null]
   'film:keys': [[timelineId: ID, clipId: number], import('./craft').FilmKeys]

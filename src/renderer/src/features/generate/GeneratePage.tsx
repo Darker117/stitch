@@ -58,6 +58,7 @@ import { StyleButton } from '@/components/image-styles'
 import { applyStyleToGenerate, styleNow } from '@/lib/image-styles'
 import { PromptField, useRefs } from '@/components/ref-tags'
 import { remapRefTags, shiftRefTags } from '@shared/ref-tags'
+import { enhanceSpec } from '@shared/enhance'
 
 // Voice panel is built separately; load it only if present.
 const voiceModules = import.meta.glob<{ VoicePanel: ComponentType }>('./VoicePanel.tsx')
@@ -80,15 +81,6 @@ const TAB_META: Record<Tab, { label: string; icon: React.ReactNode }> = {
   video: { label: 'Video', icon: <Clapperboard /> },
   audio: { label: 'Audio', icon: <AudioLines /> },
   voice: { label: 'Voice', icon: <Mic2 /> }
-}
-
-const ENHANCE: Record<string, string> = {
-  image:
-    'Rewrite the user idea as a single rich image-generation prompt: subject, action, setting, composition/camera, lighting, colour palette and style. 60–110 words, no preamble, no quotes.',
-  video:
-    'Rewrite the user idea as a MiniMax H3 video prompt. Use 1–3 shots like "[Shot 1] … [Shot 2] At 00:02.5 the camera cuts to …" with camera moves and action, keep people and places consistent across shots, then end with "Soundscape:" describing ambience, sound effects and music, and put any spoken lines in quotes with the speaker. 90–160 words, no preamble.',
-  audio:
-    'Rewrite the user idea as a concise music/sound generation prompt: genre, mood, instruments, tempo (BPM), production style — or for a sound effect, a vivid physical description. Under 50 words, no preamble.'
 }
 
 function RecipePicker({ kind, recipes, value, onChange }: { kind: Tab; recipes: RecipeInfo[]; value?: RecipeInfo; onChange: (id: string) => void }): React.JSX.Element {
@@ -419,10 +411,12 @@ function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
       // An automation (lib/flows.ts): the text model goes where it fits next to the model that renders next,
       // so rewriting the prompt doesn't push the image / video model out. Generate itself stays as it is.
       const next = recipe?.kind === 'image' ? { image: { intent: original, recipeId: recipe.id } } : recipe?.kind === 'video' ? { video: { recipeId: recipe.id } } : {}
-      run = await startFlow({ kind: 'generate-enhance', label: 'Enhance', prompt: original, needs: { text: { purpose: 'creative', context: 2048 }, ...next } })
+      // as much as the idea needs: every shot it names, its lines word for word, the clip's length (`@shared/enhance`)
+      const spec = enhanceSpec(kind === 'video' || kind === 'audio' ? kind : 'image', original, { seconds: kind === 'video' && typeof values.duration === 'number' ? values.duration : undefined })
+      run = await startFlow({ kind: 'generate-enhance', label: 'Enhance', prompt: original, needs: { text: { purpose: 'creative', context: Math.max(2048, spec.maxTokens + 1536) }, ...next } })
       const llm = run.llm ?? defaultLlm()!
       const r = await run.step('text', () =>
-        streamLlm({ connectorId: llm.connectorId, model: llm.model, system: ENHANCE[kind] ?? ENHANCE.image, messages: [{ role: 'user', content: original }], maxTokens: 400, temperature: 0.8 }, (full) =>
+        streamLlm({ connectorId: llm.connectorId, model: llm.model, system: spec.system, messages: [{ role: 'user', content: original }], maxTokens: spec.maxTokens, temperature: 0.8, effort: 'low' }, (full) =>
           form.set((s) => ({ prompt: { ...s.prompt, [kind]: full } }))
         ).done
       )

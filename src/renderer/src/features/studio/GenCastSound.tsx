@@ -51,7 +51,7 @@ export function singersOf(c: CastSound): string[] {
   return c.singer === 'all' && people.length > 1 ? people.map((p) => p.name) : people.slice(0, 1).map((p) => p.name)
 }
 
-export function GenCastSound({ value, onChange, recipeId, hasFirstFrame }: { value: CastSound; onChange: (v: CastSound) => void; recipeId: string; hasFirstFrame: boolean }): React.JSX.Element {
+export function GenCastSound({ value, onChange, recipeId, hasFirstFrame, audio: withAudio = true }: { value: CastSound; onChange: (v: CastSound) => void; recipeId: string; hasFirstFrame: boolean; audio?: boolean }): React.JSX.Element {
   const characters = useCollection('characters')
   const audio = useDoc('assets', value.span?.assetId)
   const compact = useCompact() || isTouch
@@ -134,6 +134,7 @@ export function GenCastSound({ value, onChange, recipeId, hasFirstFrame }: { val
         {how && <div className="text-[10.5px] leading-snug text-fg-3">{how}</div>}
       </div>
 
+      {withAudio && (
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center gap-1.5">
           <AudioLines className="size-3.5 text-fg-3" />
@@ -195,6 +196,7 @@ export function GenCastSound({ value, onChange, recipeId, hasFirstFrame }: { val
           </>
         )}
       </div>
+      )}
     </div>
   )
 }

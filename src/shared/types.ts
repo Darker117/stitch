@@ -406,7 +406,7 @@ export interface Asset {
    * `three` = the 3D studio (id = 'studio'; `sub`: 'picture' = a picture to make a model from, 'model' = a 3D model,
    * 'motion' = an animation, 'export' = a model exported with its rig / animations).
    */
-  origin?: { type: 'adventure' | 'scenario' | 'character' | 'chat' | 'studio' | 'timeline' | 'flow' | 'generate' | 'music' | 'daw' | 'production' | 'comfyui' | 'three'; id: ID; sub?: ID }
+  origin?: { type: 'adventure' | 'scenario' | 'character' | 'chat' | 'studio' | 'timeline' | 'flow' | 'generate' | 'music' | 'daw' | 'production' | 'comfyui' | 'three' | 'scene'; id: ID; sub?: ID }
   /**
    * Deleted from the library while still in use (profile avatar, a character, a cover…): left out of
    * `useCollection('assets')` lists but still found by id, so what uses it keeps working. Main drops it
@@ -1932,6 +1932,7 @@ export type CollectionName =
   | 'agents'
   | 'workspaces'
   | 'productions'
+  | 'longScenes'
   | 'radioStations'
   | 'imageStyles'
   | 'comfyWorkflows'
@@ -1967,6 +1968,8 @@ export interface CollectionMap {
   workspaces: import('./agents').Workspace
   /** The video Studio Director's productions (`@shared/production`). */
   productions: import('./production').Production
+  /** Long scenes: up to 3 minutes of video as consecutive H3 clips, joined (`@shared/long-scene`). */
+  longScenes: import('./long-scene').LongScene
   /** Live radio stations the user saved (music studio → Radio, `@shared/webradio`). */
   radioStations: import('./webradio').SavedStation
   /** Image style presets people and agents saved (`@shared/image-styles`; the built-in ones live in code). */

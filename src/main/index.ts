@@ -11,6 +11,7 @@ import { registerAssets } from './services/assets'
 import { autoLaunchComfy, registerComfy, shutdownComfy } from './services/comfy'
 import { registerConnectors, seedConnectors } from './services/connectors'
 import { registerEditor } from './services/editor'
+import { registerScenes } from './services/comfy/scene-jobs'
 import { registerLlm } from './services/llm'
 import { releaseIdleLmStudio, setLmStudioGpuProbe, setLmStudioOtherRoom } from './services/llm/lmstudio'
 import { setLlamaBeforeLoad } from './services/llama'
@@ -349,6 +350,7 @@ void app.whenReady().then(() => {
     // A deleted character's / Character Studio workflow's renders stop too (nothing would keep what they make).
     if (col === 'characters') void cancelWhere({ type: 'character', id })
     if (col === 'flows') void cancelWhere({ type: 'flow', id })
+    if (col === 'longScenes') void cancelWhere({ type: 'scene', id })
     // Into the Trash when it's something people keep (an adventure takes its memory bank along); else gone.
     if (!trashDoc(col, id, opts ?? {})) db(col).delete(id)
   })
@@ -412,6 +414,7 @@ void app.whenReady().then(() => {
   step('registerSkills', () => registerSkills())
   step('registerScripts', () => registerScripts())
   step('registerEditor', () => registerEditor())
+  step('registerScenes', () => registerScenes())
   step('registerCraft', () => registerCraft())
   step('registerModels', () => registerModels())
   step('registerBackups', () => registerBackups())

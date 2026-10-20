@@ -49,6 +49,7 @@ export const COLLECTION_AREA: Record<CollectionName, BackupArea | null> = {
   agents: 'agents',
   workspaces: 'agents',
   productions: 'studio',
+  longScenes: 'studio',
   radioStations: 'music',
   imageStyles: 'settings',
   comfyWorkflows: 'skills',
