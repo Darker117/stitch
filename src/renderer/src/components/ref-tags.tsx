@@ -15,6 +15,7 @@ import { fileUrl, thumbUrl } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ease } from '@/lib/motion'
 import { db, useCollection } from '@/stores/db'
+import { assetDescription } from '@/lib/asset-describe'
 import { Textarea, type TextareaProps } from './ui/input'
 import { Tooltip } from './ui/overlay'
 import { NsfwBlur, useAssetIdNsfw } from './nsfw'
@@ -62,6 +63,17 @@ export function refsFor(recipe: Pick<RecipeInfo, 'params' | 'refSyntax'> | undef
 }
 
 /** `refsFor`, kept current as the library changes. */
+/** What each tag points at, in words, for a text model writing the prompt (Enhance): "@image1: Picture of Ren…". */
+export function refContext(refs: readonly PromptRef[]): string {
+  const lines = refs
+    .map((r) => {
+      const d = r.id ? assetDescription(db.get('assets', r.id)) : undefined
+      return d ? `@${r.kind}${r.n}: ${d}` : r.name ? `@${r.kind}${r.n}: “${r.name}”` : ''
+    })
+    .filter(Boolean)
+  return lines.length ? `The pictures and sounds the prompt can point at (keep their @ tags):\n${lines.join('\n')}` : ''
+}
+
 export function useRefs(recipe: Pick<RecipeInfo, 'params' | 'refSyntax'> | undefined, params: Record<string, unknown> | undefined): PromptRef[] {
   const assets = useCollection('assets')
   // eslint-disable-next-line react-hooks/exhaustive-deps

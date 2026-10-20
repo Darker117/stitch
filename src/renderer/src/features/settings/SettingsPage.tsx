@@ -203,7 +203,7 @@ function Storage(): React.JSX.Element {
       <ModelStorageSettings />
       <PathRow
         label="ComfyUI folder"
-        help="Used when Stitch launches ComfyUI itself. Detected from Stability Matrix automatically."
+        help="Only for a ComfyUI of your own (Stitch brings its own — Settings → GPUs → ComfyUI). Detected from Stability Matrix automatically."
         value={settings.comfyDir}
         placeholder={detect?.stabilityMatrix?.comfyDir ?? 'Not found'}
         onPick={async () => {

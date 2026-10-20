@@ -90,8 +90,10 @@ export interface AppSettings {
   comfyDir?: string
   /** Launch managed ComfyUI instances when Stitch starts. */
   comfyAutoLaunch: boolean
-  /** ComfyUI Manager (custom nodes from ComfyUI's own menu) in the ComfyUIs Stitch starts: unset = as Stability Matrix launches it. */
+  /** ComfyUI Manager (custom nodes from ComfyUI's own menu) in the ComfyUIs Stitch starts: unset = on for Stitch's own ComfyUI, as Stability Matrix launches it for theirs. */
   comfyManager?: boolean
+  /** ComfyUI built into Stitch (`@shared/comfy-engine`): where it lives, which ComfyUI runs, start / update / other apps. */
+  comfyEngine?: import('./comfy-engine').ComfyEngineSettings
   /** ArtCraft's engines (FilmCraft, EffectCraft) behind the Studio: keep them up to date from their releases (default on). */
   craft?: { autoUpdate?: boolean }
   /**
@@ -360,7 +362,8 @@ export interface LlmModelInfo {
   vision?: boolean
   toolUse?: boolean
   /** Thinking modes the model accepts (e.g. ['off', 'on']) and its default. */
-  reasoning?: { options: LlmReasoning[]; default?: LlmReasoning }
+  /** `xhigh`: LM Studio lists an extra-high level for it (the effort slider's Max). */
+  reasoning?: { options: LlmReasoning[]; default?: LlmReasoning; xhigh?: boolean }
   /** Does it think before answering (llama.cpp: from the GGUF's chat template)? Unset = not known. */
   thinks?: boolean
   /** Samplers this model accepts, when the server lists them per model (OpenRouter); unset = the kind's table in `llm-params.ts`. */
@@ -394,6 +397,11 @@ export interface Asset {
   /** Poster/thumbnail for video, and a 3D model's render (made by the viewer the first time it shows it). */
   thumbPath?: string
   prompt?: string
+  /**
+   * What it is in words (`@shared/asset-describe`: who is in it, what it's from, the model, what it was asked for) —
+   * written when a render is saved, and given to text models along with the picture.
+   */
+  description?: string
   recipeId?: string
   params?: Record<string, unknown>
   characterIds?: ID[]

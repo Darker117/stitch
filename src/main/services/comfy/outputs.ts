@@ -14,7 +14,7 @@ import { app, shell } from 'electron'
 import type { Asset, ComfyCopy } from '@shared/types'
 import { linkedNodes, nodeLink } from '../../cluster'
 import { detectStabilityMatrix } from '../system'
-import { comfyDir } from './process'
+import { comfyHome } from './process'
 
 export const sha1Of = (b: Uint8Array): string => createHash('sha1').update(b).digest('hex')
 
@@ -78,7 +78,7 @@ function stitchTemps(): string[] {
  * `<ComfyUI>/<kind>`, and for temp the folders of the ComfyUIs Stitch runs (a linked PC's for its mains too).
  */
 export function comfyFolders(kind: CopyKind, argvs: (readonly string[] | undefined)[] = []): string[] {
-  const dir = comfyDir()
+  const dir = comfyHome()
   return uniq([...argvs.map((a) => dirFor(a, kind)), dirFor(detectStabilityMatrix()?.launchArgs, kind), dir ? join(dir, kind) : undefined, ...(kind === 'temp' ? stitchTemps() : [])])
 }
 

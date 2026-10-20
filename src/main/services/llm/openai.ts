@@ -113,7 +113,13 @@ export function reasoningFields(kind: LlmKind, r: LlmReasoning): Record<string, 
  * On / off models on local servers get enable_thinking (Qwen3-style templates) — their levels are budget-forced.
  * `budget` = an exact thinking budget (OpenRouter takes it as reasoning.max_tokens).
  */
-export function effortFields(kind: LlmKind, model: string, e: ThinkingEffort, budget?: number): Record<string, unknown> {
+/** LM Studio: does this model list xhigh (undefined = not known — an older LM Studio's list, a model not read yet)? */
+function lmXhigh(c: { models?: { id: string; reasoning?: { xhigh?: boolean; options?: unknown[] } }[] }, model: string): boolean | undefined {
+  const r = c.models?.find((m) => m.id === model)?.reasoning
+  return r ? !!r.xhigh : undefined
+}
+
+export function effortFields(kind: LlmKind, model: string, e: ThinkingEffort, budget?: number, xhigh?: boolean): Record<string, unknown> {
   const oss = /gpt-oss/i.test(model)
   switch (kind) {
     // o-series: low / medium / high; GPT-5: minimal for "off", GPT-5.1+: none; xhigh for Max where the model has it.
@@ -128,7 +134,8 @@ export function effortFields(kind: LlmKind, model: string, e: ThinkingEffort, bu
       return { reasoning: e === 'off' ? { effort: 'none' } : e === 'max' ? { max_tokens: 32000 } : { effort: e } }
     // LM Studio 0.4.8+: none | minimal | low | medium | high | xhigh (on / off models: none = off, the rest = on).
     case 'lmstudio':
-      return { reasoning_effort: e === 'off' ? 'none' : e === 'max' ? 'xhigh' : e }
+      // Max = xhigh where the model lists it (LM Studio's allowed_options), else its high — with Max's room to think.
+      return { reasoning_effort: e === 'off' ? 'none' : e === 'max' || e === 'ultra' ? (xhigh === false ? 'high' : 'xhigh') : e }
     // Strata: none / low / medium / high (its high is the model's xhigh), and an exact budget it ends the thinking at:
     // High stops at High's budget unless one was asked for, Max thinks as long as it needs.
     case 'strata': {
@@ -213,7 +220,7 @@ export async function streamOpenAi(
     if (!minimal) {
       if (level === 'full') Object.assign(body, samplers)
       if (req.stop?.length) body.stop = req.stop.slice(0, 4)
-      if (req.effort) Object.assign(body, effortFields(c.kind, req.model, req.effort, req.thinkingBudget))
+      if (req.effort) Object.assign(body, effortFields(c.kind, req.model, req.effort, req.thinkingBudget, c.kind === 'lmstudio' ? lmXhigh(c, req.model) : undefined))
       else if (req.reasoning) Object.assign(body, reasoningFields(c.kind, req.reasoning))
       if (USAGE_IN_STREAM.has(c.kind) && streamed) body.stream_options = { include_usage: true }
       // Strata: how far it is reading a long prompt (a fresh chat's first turn reads tens of thousands of tokens).

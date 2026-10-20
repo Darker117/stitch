@@ -21,6 +21,7 @@ import { allInstances } from './index'
 import type { Instance } from './jobs'
 import { copyRef, dropCopy } from './outputs'
 import { setKnownClasses } from './saved-workflows'
+import { describeRender } from '../describe'
 
 // ─── Node catalogue ──────────────────────────────────────────────────────────
 
@@ -292,7 +293,8 @@ async function adoptRuns(inst: Instance): Promise<void> {
               })
               const ref = copyRef(file, bytes)
               const left = ref ? await dropCopy(ref, { node: inst.connector.node?.node, argv: inst.argv }).catch(() => undefined) : undefined
-              assets.push(left ? db('assets').put({ ...saved, comfyCopy: left }) : saved)
+              const description = describeRender({ ...saved, recipeName: `a ComfyUI workflow (“${names.get(inst.connector.id) || 'untitled'}”)` })
+              assets.push(db('assets').put({ ...saved, ...(description ? { description } : {}), ...(left ? { comfyCopy: left } : {}) }))
             } catch (err) {
               console.warn('[comfy] canvas output not brought in', f.filename, err)
             }

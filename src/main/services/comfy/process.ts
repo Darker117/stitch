@@ -7,6 +7,7 @@ import type { ComfyConnector } from '@shared/types'
 import { getSettings } from '../../settings'
 import { detectStabilityMatrix } from '../system'
 import { comfySearches, comfyYamlFor, MODEL_EXT, modelBases, modelRoots } from '../models/home'
+import { bundledArgs, bundledComfy, externalComfyDir } from './engine'
 
 /** 'stopping' = asked to stop, the process hasn't exited yet (it still holds its port and GPU memory). */
 export type ProcState = 'stopped' | 'starting' | 'running' | 'stopping' | 'crashed'
@@ -31,13 +32,22 @@ export function processLogs(id: string): string[] {
   return procs.get(id)?.logs ?? []
 }
 
+/** The ComfyUI Stitch runs: its own (`engine.ts`) once installed, else the one in Settings / Stability Matrix's. */
 export function comfyDir(): string | undefined {
-  const s = getSettings()
-  if (s.comfyDir && existsSync(join(s.comfyDir, 'main.py'))) return s.comfyDir
-  return detectStabilityMatrix()?.comfyDir
+  return bundledComfy()?.dir ?? externalComfyDir()
+}
+
+/**
+ * Where that ComfyUI keeps custom_nodes/, models/, input/, output/ and user/: its own folder, or for Stitch's ComfyUI
+ * the engine's data folder (`--base-directory`, so they outlive updates).
+ */
+export function comfyHome(): string | undefined {
+  return bundledComfy()?.data ?? externalComfyDir()
 }
 
 function pythonFor(dir: string): string {
+  const b = bundledComfy()
+  if (b && b.dir === dir) return b.python
   for (const p of [join(dir, 'venv', 'Scripts', 'python.exe'), join(dir, 'venv', 'bin', 'python'), join(dir, '..', 'python_embeded', 'python.exe')]) {
     if (existsSync(p)) return p
   }
@@ -51,7 +61,7 @@ function pythonFor(dir: string): string {
  * folder the user installed into. Folders that don't exist yet are listed
  * too — ComfyUI notices them once a download creates them, no restart needed.
  */
-function extraModelPathsFile(): string | undefined {
+export function extraModelPathsFile(): string | undefined {
   const bases = modelBases()
     .filter((b) => b.kind !== 'comfyui' && (b.kind === 'app' || existsSync(b.dir)) && !comfySearches(b.dir))
     .map((b) => b.dir)
@@ -100,15 +110,18 @@ export function launchComfy(c: ComfyConnector, onState: () => void): void {
     return
   }
   const dir = comfyDir()
-  if (!dir) throw new Error('No ComfyUI install found. Set the ComfyUI folder in Settings or install it with Stability Matrix.')
+  if (!dir) throw new Error("Stitch's ComfyUI isn't set up yet — Settings → GPUs → ComfyUI sets it up.")
   const port = c.managed?.port ?? Number(new URL(c.url).port || 8188)
-  const sm = detectStabilityMatrix()
   const args = ['main.py', '--listen', '127.0.0.1', '--port', String(port), '--disable-auto-launch']
-  // ComfyUI Manager (custom nodes from ComfyUI's own menu, on Stitch's ComfyUI page): as Stability Matrix launches it, unless set.
-  const manager = getSettings().comfyManager
-  const smArgs = (sm?.launchArgs ?? ['--preview-method', 'auto', '--use-pytorch-cross-attention']).filter((a) => manager !== false || a !== '--enable-manager')
-  args.push(...smArgs)
-  if (manager === true && !args.includes('--enable-manager')) args.push('--enable-manager')
+  if (bundledComfy()?.dir === dir) args.push(...bundledArgs())
+  else {
+    const sm = detectStabilityMatrix()
+    // ComfyUI Manager (custom nodes from ComfyUI's own menu, on Stitch's ComfyUI page): as Stability Matrix launches it, unless set.
+    const manager = getSettings().comfyManager
+    const smArgs = (sm?.launchArgs ?? ['--preview-method', 'auto', '--use-pytorch-cross-attention']).filter((a) => manager !== false || a !== '--enable-manager')
+    args.push(...smArgs)
+    if (manager === true && !args.includes('--enable-manager')) args.push('--enable-manager')
+  }
   if (!args.includes('--preview-method')) args.push('--preview-method', 'auto')
   // Its own GPU first (ComfyUI's default device), then the ones it may borrow for a clip (`managed.alsoGpus`).
   if (c.managed?.cudaDevice !== undefined) args.push('--cuda-device', [c.managed.cudaDevice, ...(c.managed.alsoGpus ?? [])].join(','))

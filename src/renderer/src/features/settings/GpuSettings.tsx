@@ -17,6 +17,7 @@ import { useGen } from '@/stores/gen'
 import { useAppSettings, useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
 import { GpuMemoryPanel } from './GpuMemory'
+import { ComfyEnginePanel } from './ComfyEngine'
 import { NodeModelNeeds, NodeModelsDialog } from './computers/NodeModels'
 import { NodeVoicePanel, useVoiceNeeds, voiceGpuFit } from './computers/NodeVoice'
 import { ComfyRow, comfyDot, comfyStateText } from './computers/ComfyRow'
@@ -228,6 +229,8 @@ export function GpuSettings(): React.JSX.Element {
     <div className="space-y-8">
       <GpuMemoryPanel />
 
+      <ComfyEnginePanel />
+
       <div>
         <SectionTitle icon={<Cpu />}>Graphics cards</SectionTitle>
         <p className="mt-1 text-[12.5px] text-fg-3">Choose which GPUs Stitch may use. Each selected GPU gets its own ComfyUI so image and video jobs can run at the same time.</p>
@@ -412,11 +415,10 @@ export function GpuSettings(): React.JSX.Element {
       <div className="space-y-4 rounded-2xl border border-line p-4">
         <SwitchRow
           label="Stitch runs ComfyUI"
-          help={draft.managed ? 'Stitch launches one ComfyUI per selected GPU (ports 8190+) from your Stability Matrix install and routes jobs by the table above. Linked PCs run theirs the same way.' : 'Stitch uses a ComfyUI you start yourself (e.g. from Stability Matrix on port 8188). GPU pinning then only applies to the voice engine and linked PCs.'}
+          help={draft.managed ? 'Stitch launches one ComfyUI per selected GPU (ports 8190+) and routes jobs by the table above. Linked PCs run theirs the same way.' : 'Stitch uses a ComfyUI you start yourself (e.g. on port 8188). GPU pinning then only applies to the voice engine and linked PCs.'}
           checked={draft.managed}
           onChange={(v) => setDraft((d) => ({ ...d, managed: v }))}
         />
-        <SwitchRow label="Start with Stitch" help="Launch the managed ComfyUI instances automatically when Stitch opens (and on linked PCs when they connect)." checked={settings.comfyAutoLaunch} onChange={(v) => void update({ comfyAutoLaunch: v })} disabled={!draft.managed && !remote.length} />
         {draft.managed && enabled.length > 1 && (
           <>
             <SwitchRow

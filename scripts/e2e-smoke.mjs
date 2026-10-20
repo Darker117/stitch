@@ -119,7 +119,8 @@ async function main() {
   const cdpPort = await freePort()
   const electron = require('electron')
   // (ELECTRON_RUN_AS_NODE must be absent, not empty: being set at all makes Electron plain Node)
-  const env = { ...process.env, STITCH_USERDATA: slash(profile), STITCH_DISCOVERY_OFF: '1', STITCH_STRATA_NO_DEFAULT_PORT: '1', STITCH_NO_NOTIFY: '1', STITCH_NO_WATCHDOG: '1' }
+  // Nothing downloads by itself (llama.cpp), Stitch's own ComfyUI lives in the run's folder and keeps off 8190+.
+  const env = { ...process.env, STITCH_USERDATA: slash(profile), STITCH_DISCOVERY_OFF: '1', STITCH_STRATA_NO_DEFAULT_PORT: '1', STITCH_NO_NOTIFY: '1', STITCH_NO_WATCHDOG: '1', STITCH_LLAMA_NO_INSTALL: '1', STITCH_COMFY_ENGINE: slash(join(work, 'comfy-engine')), STITCH_COMFY_BASE_PORT: '18290' }
   delete env.ELECTRON_RUN_AS_NODE
   const app = spawn(electron, [join(BUILD, 'main', 'index.js'), `--remote-debugging-port=${cdpPort}`, '--disable-features=CalculateNativeWinOcclusion'], {
     cwd: root,
@@ -198,6 +199,8 @@ async function main() {
       check('the job finished', done.status === 'done', JSON.stringify(done))
       const file = await run(`const S = window.__stores; await S.loadCollection('assets', true); const a = S.db.get('assets', ${JSON.stringify(done.outputs?.[0] ?? '')}); if (!a) return { found: false }; const r = await fetch(S.fileUrl(a.path)); return { found: true, kind: a.kind, ok: r.ok, bytes: (await r.arrayBuffer()).byteLength }`)
       check('the picture is in the library and loads', file.found && file.ok && file.bytes > 100 && file.kind === 'image', JSON.stringify(file))
+      const described = await run(`return window.__stores.db.get('assets', ${JSON.stringify(done.outputs?.[0] ?? '')})?.description ?? null`)
+      check('it carries a description for text models', typeof described === 'string' && /Picture/.test(described) && /lighthouse/.test(described), described)
       picture = done.outputs?.[0]
     } catch (err) {
       check('image flow', false, err.message)
@@ -260,6 +263,41 @@ async function main() {
     } catch (err) {
       check('story flow', false, err.message)
     }
+  }
+
+  if (want('comfyui')) {
+    console.log('\nStitch’s own ComfyUI')
+    const st = await run(`return await window.__stores.invoke('comfyEngine:status')`)
+    check('the engine reports its status', !!st && typeof st.root === 'string' && st.root.includes('comfy-engine'), JSON.stringify({ root: st?.root, bundled: st?.bundled, installed: !!st?.installed }))
+    if (existsSync(join(root, 'resources', 'comfyui', 'VERSION.json'))) check('the bundled ComfyUI is found', !!st.bundled, st.bundled)
+    const places = await run(`return await window.__stores.invoke('comfyEngine:places')`)
+    check('it offers drives to set up on', Array.isArray(places) && places.length > 0 && places.some((p) => p.suggested), JSON.stringify(places?.slice(0, 2)))
+    // Other apps: the proxy in front of the mock ComfyUI.
+    const port = await freePort()
+    await run(`await window.__stores.invoke('settings:update', { comfyEngine: { expose: { on: true, port: ${port}, target: 'mock-comfy' } } }); return true`)
+    const urls = await until(`const s = await window.__stores.invoke('comfyEngine:status'); return s.expose.urls.length ? s.expose : false`, 'the address for other apps', 15_000)
+    check('it listens for other apps', urls.urls[0] === `http://127.0.0.1:${port}` && urls.target?.id === 'mock-comfy', JSON.stringify(urls))
+    const base = `http://127.0.0.1:${port}`
+    const stats = await fetch(`${base}/system_stats`).then(async (r) => ({ status: r.status, json: await r.json().catch(() => null) }))
+    check('an app reaches ComfyUI through it', stats.status === 200 && !!stats.json?.system, JSON.stringify(stats).slice(0, 200))
+    const evil = await fetch(`${base}/system_stats`, { headers: { origin: 'http://evil.example' } })
+    check('a web page it doesn’t allow is turned away', evil.status === 403, evil.status)
+    await run(`await window.__stores.invoke('settings:update', { comfyEngine: { expose: { on: true, port: ${port}, target: 'mock-comfy', cors: 'http://good.example' } } }); return true`)
+    const good = await fetch(`${base}/system_stats`, { headers: { origin: 'http://good.example' } })
+    check('an allowed page gets CORS headers', good.status === 200 && good.headers.get('access-control-allow-origin') === 'http://good.example', `${good.status} ${good.headers.get('access-control-allow-origin')}`)
+    const pre = await fetch(`${base}/prompt`, { method: 'OPTIONS', headers: { origin: 'http://good.example', 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type' } })
+    check('its preflight is answered', pre.status === 204 && /POST/.test(pre.headers.get('access-control-allow-methods') ?? ''), pre.status)
+    const wsOk = await new Promise((res) => {
+      const s = new WebSocket(`ws://127.0.0.1:${port}/ws?clientId=e2e`)
+      const t = setTimeout(() => (s.close(), res('timeout')), 5000)
+      s.on('open', () => (clearTimeout(t), s.close(), res('open')))
+      s.on('error', (e) => (clearTimeout(t), res(String(e.message))))
+    })
+    check('its WebSocket passes through', wsOk === 'open', wsOk)
+    await run(`await window.__stores.invoke('settings:update', { comfyEngine: { expose: { on: false } } }); return true`)
+    const off = await until(`const s = await window.__stores.invoke('comfyEngine:status'); return s.expose.urls.length ? false : true`, 'the address closing', 10_000)
+    const gone = await fetch(`${base}/system_stats`).then((r) => r.status).catch(() => 'refused')
+    check('switching it off closes the address', off && gone === 'refused', gone)
   }
 
   if (want('pages')) {

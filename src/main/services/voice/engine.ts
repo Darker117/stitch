@@ -857,7 +857,19 @@ export async function uvAvailable(): Promise<boolean> {
 }
 
 /** uv on this PC, downloaded first when there is none. */
-async function ensureUv(): Promise<string> {
+function ensureUv(): Promise<string> {
+  return fetchUv({
+    log: logLine,
+    progress: (p) => {
+      if (st.activity) st.activity = { ...st.activity, ...(p === 0 ? { label: 'Downloading uv' } : {}), progress: p }
+      changed()
+    },
+    canceled: () => installCanceled
+  })
+}
+
+/** uv on this PC — Stitch's own pinned copy downloaded first when there is none (also for the built-in ComfyUI). */
+export async function fetchUv(hooks: { log: (line: string) => void; progress?: (p: number | undefined) => void; canceled?: () => boolean }): Promise<string> {
   const found = await findUv()
   if (found) return found
   const zip = uvZip()
@@ -866,9 +878,9 @@ async function ensureUv(): Promise<string> {
   const dir = dirname(exe)
   mkdirSync(dir, { recursive: true })
   const file = join(dir, zip.name)
+  const logLine = hooks.log
   logLine(`uv isn't installed on this PC — downloading uv ${UV_VERSION} (${Math.round(zip.size / 1e6)} MB) from github.com/astral-sh/uv`)
-  if (st.activity) st.activity = { ...st.activity, label: 'Downloading uv', progress: 0 }
-  changed()
+  hooks.progress?.(0)
   try {
     const res = await fetch(`https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/${zip.name}`, { redirect: 'follow' })
     if (!res.ok || !res.body) throw new Error(`Couldn't download uv (${res.status}) — check this PC's internet connection, or install uv yourself (https://docs.astral.sh/uv/)`)
@@ -881,10 +893,9 @@ async function ensureUv(): Promise<string> {
         got += chunk.length
         if (Date.now() - last > 300) {
           last = Date.now()
-          if (st.activity) st.activity = { ...st.activity, progress: Math.min(1, got / zip.size) }
-          changed()
+          hooks.progress?.(Math.min(1, got / zip.size))
         }
-        cb(installCanceled ? new Error('Install canceled') : null, chunk)
+        cb(hooks.canceled?.() ? new Error('Install canceled') : null, chunk)
       }
     })
     await pipeline(Readable.fromWeb(res.body as never), meter, createWriteStream(file))
@@ -898,7 +909,7 @@ async function ensureUv(): Promise<string> {
     throw err
   } finally {
     rmSync(file, { force: true })
-    if (st.activity) st.activity = { ...st.activity, progress: undefined }
+    hooks.progress?.(undefined)
   }
   logLine(`✓ uv ${UV_VERSION} is ready`)
   return exe

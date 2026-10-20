@@ -65,7 +65,7 @@ export function toModelInfo(m: V1Model): LlmModelInfo {
     description: [m.params_string, m.quantization?.name, m.architecture].filter(Boolean).join(' · ') || undefined,
     vision: m.capabilities?.vision,
     toolUse: m.capabilities?.trained_for_tool_use,
-    reasoning: options.length ? { options, default: REASONING.has(r?.default as LlmReasoning) ? (r!.default as LlmReasoning) : undefined } : undefined,
+    reasoning: options.length ? { options, default: REASONING.has(r?.default as LlmReasoning) ? (r!.default as LlmReasoning) : undefined, ...((r?.allowed_options ?? []).includes('xhigh') ? { xhigh: true } : {}) } : undefined,
     sizeBytes: m.size_bytes,
     quant: m.quantization?.name,
     paramsString: m.params_string ?? undefined

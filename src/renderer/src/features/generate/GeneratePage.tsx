@@ -56,7 +56,7 @@ import { autoSize, changed, groupOf, keptOnReset, resolved, visible } from './sp
 import { useGenerateForm } from './form'
 import { StyleButton } from '@/components/image-styles'
 import { applyStyleToGenerate, styleNow } from '@/lib/image-styles'
-import { PromptField, useRefs } from '@/components/ref-tags'
+import { PromptField, refContext, useRefs } from '@/components/ref-tags'
 import { remapRefTags, shiftRefTags } from '@shared/ref-tags'
 import { enhanceSpec } from '@shared/enhance'
 
@@ -425,7 +425,7 @@ function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
       run = await startFlow({ kind: 'generate-enhance', label: 'Enhance', prompt: original, needs: { text: { purpose: 'creative', context: Math.max(2048, spec.maxTokens + 1536) }, ...next } })
       const llm = run.llm ?? defaultLlm()!
       const r = await run.step('text', () =>
-        streamLlm({ connectorId: llm.connectorId, model: llm.model, system: spec.system, messages: [{ role: 'user', content: original }], maxTokens: spec.maxTokens, temperature: 0.8, effort: 'low' }, (full) =>
+        streamLlm({ connectorId: llm.connectorId, model: llm.model, system: spec.system, messages: [{ role: 'user', content: [refContext(promptRefs), original].filter(Boolean).join('\n\n') }], maxTokens: spec.maxTokens, temperature: 0.8, effort: 'low' }, (full) =>
           form.set((s) => ({ prompt: { ...s.prompt, [kind]: full } }))
         ).done
       )

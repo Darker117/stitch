@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { nanoid } from 'nanoid'
 import { emit, handle } from '../../ipc'
 import { allInstances, restartLocalComfy } from './index'
-import { comfyDir, processLogs, processState } from './process'
+import { comfyHome, processLogs, processState } from './process'
 import { nodeCatalog } from './canvas'
 import type { ExtensionInstall, ExtensionMatch, ExtensionPack, ExtensionPackInfo, InstalledExtension } from '@shared/comfy-extensions'
 
@@ -55,7 +55,7 @@ function failedFolders(): Set<string> {
 }
 
 export async function installedExtensions(): Promise<{ comfyDir?: string; items: InstalledExtension[]; classesKnown: boolean }> {
-  const dir = comfyDir()
+  const dir = comfyHome()
   if (!dir) return { items: [], classesKnown: false }
   const root = join(dir, 'custom_nodes')
   if (!existsSync(root)) return { comfyDir: dir, items: [], classesKnown: false }
@@ -139,7 +139,7 @@ export async function findExtensions(classes: string[]): Promise<ExtensionMatch[
   for (const [folder, list] of known?.byFolder ?? []) for (const c of list) owner.set(c, folder)
   // Without a ComfyUI running, a pack is still known to be installed by its folder.
   const folders = new Map<string, string>()
-  const dir = comfyDir()
+  const dir = comfyHome()
   try {
     if (dir) for (const f of readdirSync(join(dir, 'custom_nodes'))) if (!/\.disabled$/i.test(f)) folders.set(f.toLowerCase(), f)
   } catch {
@@ -175,7 +175,7 @@ type RegistryNode = { id?: string; name?: string; description?: string; reposito
 
 function installedFolders(): Map<string, string> {
   const out = new Map<string, string>()
-  const dir = comfyDir()
+  const dir = comfyHome()
   try {
     if (dir) for (const f of readdirSync(join(dir, 'custom_nodes'))) if (!/\.disabled$/i.test(f)) out.set(f.toLowerCase(), f)
   } catch {

@@ -82,7 +82,7 @@ export function ComfyCanvas({ className }: { className?: string }): React.JSX.El
         <EmptyState
           icon={<Workflow />}
           title="No ComfyUI set up yet"
-          body="Stitch runs the ComfyUI from Stability Matrix on your GPUs. Set it up under Settings → GPUs, then come back here."
+          body="Stitch runs its own ComfyUI on your GPUs. Set it up under Settings → GPUs, then come back here."
           action={
             <Button variant="primary" icon={<Settings2 className="size-3.5" />} onClick={() => navigate('/settings?tab=gpus')}>
               Open Settings → GPUs

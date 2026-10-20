@@ -153,7 +153,7 @@ function ModelRow({ row, recipe }: { row: Row; recipe: RecipeInfo | undefined })
           <Wrench className="mt-px size-3 shrink-0" />
           <span>
             Needs {needsNodes.join(', ')}
-            {needsNodes.some((n) => /ComfyUI 0\.41/.test(n)) ? ' — update ComfyUI in Stability Matrix.' : needsNodes.some((n) => /Stitch’s/.test(n)) ? ' — they load in the ComfyUI Stitch starts (Settings → GPUs).' : '.'}
+            {needsNodes.some((n) => /ComfyUI 0\.4\d/.test(n)) ? ' — Stitch’s own ComfyUI has it (Settings → GPUs → ComfyUI).' : needsNodes.some((n) => /Stitch’s/.test(n)) ? ' — they load in the ComfyUI Stitch starts (Settings → GPUs).' : '.'}
           </span>
         </div>
       )}

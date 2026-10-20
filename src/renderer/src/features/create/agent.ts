@@ -26,6 +26,7 @@ import { useSettings } from '@/stores/settings'
 import { modelMaxOutput, needsCompaction, promptEstimate, requestEffort, requestTokens, usageAfter } from '@/lib/agent/context'
 import { compactMessages, compactSoon, withSummary } from '@/lib/agent/compact'
 import { WORKFLOW_TOOL } from '@/lib/agent/tools/workflows'
+import { describedNote } from '@/lib/asset-describe'
 
 /** Offers more app tools by area to models that start with the core set. */
 export const LOAD_TOOLS = 'load_tools'
@@ -289,7 +290,8 @@ export function toLlmMessages(all: ChatMessage[], model?: string): LlmMessage[] 
     }
     const images = (m.attachments ?? []).map((id) => db.get('assets', id)).filter((x): x is Asset => !!x && x.kind === 'image')
     const others = (m.attachments ?? []).map((id) => db.get('assets', id)).filter((x): x is Asset => !!x && x.kind !== 'image')
-    const note = [...images, ...others].map((x) => `[Attached ${x.kind} asset id: ${x.id}]`).join('\n')
+    // Each with what it is (who is in it, what it's from, what it was made with): models that can't see read it too.
+    const note = [...images, ...others].map((x) => describedNote(x)).join('\n')
     // Stitch's own notes (subagents finished…) read as such, not as the user's words.
     const content = m.note ? `[A note from Stitch, not the user — tell the user what matters in it]\n${m.content}` : m.content
     out.push({ role: 'user', content: note ? `${content}\n\n${note}` : content, images: images.map((x) => x.path) })

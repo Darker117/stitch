@@ -19,6 +19,7 @@ import { useOnlineNodes, useTransfers } from '@/stores/cluster'
 import { useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { installOnNode, PlanFiles, planSummary, useNodePlan } from '../settings/computers/NodeModels'
+import { ComfyTooOld } from '../settings/ComfyEngine'
 import { useCivitai } from './store'
 
 // ─── Plans & progress ────────────────────────────────────────────────────────
@@ -645,9 +646,7 @@ export function InstallModelsCard({ recipe }: { recipe: RecipeInfo }): React.JSX
               <HiddenHelp />
             ) : plan && recipe.missing?.some((m) => /ComfyUI \d/.test(m)) ? (
               // the files are there; the ComfyUI is older than the model
-              <p className="text-[11.5px] leading-relaxed text-fg-3">
-                Needs {recipe.missing.filter((m) => /ComfyUI \d/.test(m)).join(', ')} — update ComfyUI in Stability Matrix (Packages → ComfyUI → Update), then restart it.
-              </p>
+              <ComfyTooOld needs={recipe.missing.filter((m) => /ComfyUI \d/.test(m))} />
             ) : plan ? (
               <p className="text-[11.5px] leading-relaxed text-fg-3">Stitch has no download source for these files. Put them in your models folder (Settings → Models & storage) or grab them from Civitai.</p>
             ) : null}

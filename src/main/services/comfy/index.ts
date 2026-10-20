@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
 import type { ComfyStatus } from '@shared/ipc'
 import type { ComfyConnector, GenKind } from '@shared/types'
 import { emit, handle } from '../../ipc'
-import { getSettings } from '../../settings'
+import { getSettings, onSettingsChanged, updateSettings } from '../../settings'
 import { db } from '../../store'
 import { registerTester } from '../connectors'
 import { comfyPlan, enabledGpus, remotePool, type Device } from '../gpu'
@@ -10,8 +11,10 @@ import { isLinked, nodeLink, setWantedRemoteComfy } from '../../cluster'
 import { detectGpus } from '../system'
 import { ComfyClient } from './client'
 import { attachInstance, cancel, cancelWhere, clearFinished, dismissJobs, graphFor, initJobs, instanceLost, knownModels, listJobs, listRecipes, pump, refreshModels, submit, waitFor, type Instance } from './jobs'
-import { launchComfy, processLogs, processState, stopAllComfy, stopComfy } from './process'
-import { HELPER_FILES } from './recipes'
+import { extraModelPathsFile, launchComfy, processLogs, processState, stopAllComfy, stopComfy } from './process'
+import { HELPER_FILES, RECIPES } from './recipes'
+import { cancelEngineWork, checkEngineUpdate, engineChanged, enginePlaces, engineStatus, initEngine, installEngine, openEngineFolder, removeEngine, rollbackEngine, setEngineHooks, shutdownEngine, updateEngine, wantsAutoStart } from './engine'
+import { exposeStatus, initExpose, shutdownExpose } from './expose'
 import { copiesOf, deleteComfyCopies, sweepStitchOutputs } from './outputs'
 import { setCopyCleaner } from '../assets'
 
@@ -248,6 +251,7 @@ export function registerComfy(): void {
     return { ok: true, message: `ComfyUI ${stats.system?.comfyui_version ?? ''} on ${dev}` }
   })
 
+  registerEngine()
   handle('comfy:status', () => comfyStatuses())
   handle('comfy:launch', async (id) => {
     const c = db('connectors').get(id)
@@ -313,7 +317,73 @@ export function registerComfy(): void {
   handle('gen:wait', (id) => waitFor(id))
 }
 
-const MANAGED_BASE_PORT = 8190
+// STITCH_COMFY_BASE_PORT: dev test profiles keep clear of the ComfyUIs the real Stitch runs on 8190+.
+const MANAGED_BASE_PORT = Number(process.env.STITCH_COMFY_BASE_PORT) || 8190
+
+/** Stitch's own ComfyUI (`engine.ts`): its channels, and what it needs from the queue. */
+function registerEngine(): void {
+  setEngineHooks({
+    installed: async () => {
+      // Stitch runs it: one ComfyUI per GPU the layout gives work (one on the CPU without an NVIDIA GPU).
+      if (!getSettings().gpu.managed) updateSettings({ gpu: { managed: true } })
+      await applyGpuLayout()
+      // Ones still running another ComfyUI's code move over once their renders are done.
+      restartLocalComfyWhenIdle()
+    },
+    restartWhenIdle: () => void restartLocalComfyWhenIdle(),
+    stopAll: async () => {
+      const mine = comfyConnectors().filter((c) => c.managed && !c.node)
+      for (const c of mine) stopComfy(c.id)
+      const until = Date.now() + 30_000
+      while (mine.some((c) => processState(c.id) !== 'stopped' && processState(c.id) !== 'crashed') && Date.now() < until) await new Promise((r) => setTimeout(r, 300))
+      void poll()
+    },
+    models: () => knownModels(),
+    recipes: () => {
+      const info = new Map(listRecipes().map((r) => [r.id, r]))
+      return RECIPES.map((r) => ({ id: r.id, build: (p, m) => r.build(p as never, m as never) as unknown as { nodes: Record<string, unknown> }, params: r.params, available: !!info.get(r.id)?.available }))
+    },
+    extraModelPaths: () => extraModelPathsFile(),
+    currentInfo: async () => {
+      const inst = allInstances().find((i) => i.online && !i.connector.node)
+      if (!inst) return undefined
+      const r = await fetch(`${inst.connector.url.replace(/\/+$/, '')}/object_info`, { signal: AbortSignal.timeout(30_000) })
+      return r.ok ? ((await r.json()) as Record<string, unknown>) : undefined
+    },
+    expose: () => exposeStatus()
+  })
+  initEngine()
+  initExpose(() => allInstances(), () => engineChanged())
+  // Switched between Stitch's ComfyUI and the user's own: the running ones move over once their renders are done.
+  let use = getSettings().comfyEngine?.use
+  onSettingsChanged((s) => {
+    if (s.comfyEngine?.use === use) return
+    use = s.comfyEngine?.use
+    restartLocalComfyWhenIdle()
+    engineChanged()
+  })
+  handle('comfyEngine:status', () => engineStatus())
+  handle('comfyEngine:install', (opts) => installEngine(opts ?? {}))
+  handle('comfyEngine:cancel', () => cancelEngineWork())
+  handle('comfyEngine:checkUpdate', () => checkEngineUpdate())
+  handle('comfyEngine:update', (version) => updateEngine(version ?? undefined))
+  handle('comfyEngine:rollback', () => rollbackEngine())
+  handle('comfyEngine:remove', (opts) => removeEngine(opts ?? {}))
+  handle('comfyEngine:places', () => enginePlaces())
+  handle('comfyEngine:openFolder', () => openEngineFolder())
+  handle('setup:folders', (opts) => {
+    const patch: Parameters<typeof updateSettings>[0] = {}
+    if (opts.modelsDir) {
+      mkdirSync(opts.modelsDir, { recursive: true })
+      patch.modelsDir = opts.modelsDir
+    }
+    if (opts.voiceStudioDir) {
+      mkdirSync(opts.voiceStudioDir, { recursive: true })
+      patch.voiceStudio = { dir: opts.voiceStudioDir }
+    }
+    updateSettings(patch)
+  })
+}
 
 /** A ComfyUI that renders video also sees this PC's other enabled GPUs, to borrow them for a clip (jobs.ts splitPartners). */
 function splitGpusFor(gpu: number, roles: GenKind[], local: number[]): number[] {
@@ -365,10 +435,13 @@ export async function applyGpuLayout(): Promise<void> {
   }
 
   const names = new Map(gpus.map((g) => [g.index, g.name.replace(/NVIDIA GeForce /i, '')]))
-  const plan = fullPlan.filter((p) => !p.device.node).map((p) => ({ gpu: p.device.gpu, roles: p.roles }))
-  const wanted = new Set(plan.map((p) => `comfy-gpu${p.gpu}`))
+  const plan: { gpu?: number; roles: GenKind[] }[] = fullPlan.filter((p) => !p.device.node).map((p) => ({ gpu: p.device.gpu, roles: p.roles }))
+  // No NVIDIA GPU (an AMD / Intel PC, a laptop): one ComfyUI on the CPU, doing everything.
+  if (!gpus.length) plan.push({ roles: [] })
+  const idOf = (p: { gpu?: number }): string => (p.gpu === undefined ? 'comfy-cpu' : `comfy-gpu${p.gpu}`)
+  const wanted = new Set(plan.map(idOf))
   const local = gpus.length ? enabledGpus(gpus.map((g) => g.index)) : []
-  const alsoFor = (p: { gpu: number; roles: GenKind[] }): number[] => splitGpusFor(p.gpu, p.roles, local)
+  const alsoFor = (p: { gpu?: number; roles: GenKind[] }): number[] => (p.gpu === undefined ? [] : splitGpusFor(p.gpu, p.roles, local))
 
   for (const c of managed) {
     if (!wanted.has(c.id)) {
@@ -377,7 +450,7 @@ export async function applyGpuLayout(): Promise<void> {
     }
   }
   plan.forEach((p, i) => {
-    const id = `comfy-gpu${p.gpu}`
+    const id = idOf(p)
     const port = MANAGED_BASE_PORT + i
     const prev = col.get(id)
     const also = alsoFor(p)
@@ -385,13 +458,13 @@ export async function applyGpuLayout(): Promise<void> {
       !prev || prev.category !== 'comfy' || prev.managed?.port !== port || JSON.stringify(prev.roles) !== JSON.stringify(p.roles) || JSON.stringify(prev.managed?.alsoGpus ?? []) !== JSON.stringify(also)
     col.put({
       id,
-      name: `ComfyUI · ${names.get(p.gpu) ?? `GPU ${p.gpu}`}`,
+      name: p.gpu === undefined ? 'ComfyUI · CPU' : `ComfyUI · ${names.get(p.gpu) ?? `GPU ${p.gpu}`}`,
       category: 'comfy',
       url: `http://127.0.0.1:${port}`,
       roles: p.roles,
       enabled: true,
       createdAt: prev?.createdAt ?? Date.now(),
-      managed: { cudaDevice: p.gpu, port, ...(also.length ? { alsoGpus: also } : {}) }
+      managed: { ...(p.gpu === undefined ? {} : { cudaDevice: p.gpu }), port, ...(also.length ? { alsoGpus: also } : {}) }
     })
     if (changed && processState(id) !== 'stopped') stopComfy(id)
   })
@@ -467,7 +540,7 @@ export function autoLaunchComfy(): void {
   void syncSplitGpus()
     .catch((err) => console.warn('[comfy] could not check the GPUs a clip may borrow', err))
     .finally(() => {
-      if (!getSettings().comfyAutoLaunch) return
+      if (!wantsAutoStart()) return
       for (const c of comfyConnectors()) if (c.managed && c.enabled) {
         try {
           launchComfy(c, () => void poll())
@@ -479,6 +552,8 @@ export function autoLaunchComfy(): void {
 }
 
 export function shutdownComfy(): void {
+  shutdownEngine()
+  shutdownExpose()
   for (const inst of instances.values()) inst.client.close()
   stopAllComfy()
 }

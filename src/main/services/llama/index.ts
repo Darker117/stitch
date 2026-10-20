@@ -1071,12 +1071,18 @@ async function idleTick(): Promise<void> {
 
 // ─── GGUF files ──────────────────────────────────────────────────────────────
 
-const llmDir = (): string => join(app.getPath('userData'), 'models', 'llm')
+const appLlmDir = (): string => join(app.getPath('userData'), 'models', 'llm')
+
+/** Where Stitch downloads text models: the models folder the user chose (its LLM/), else <userData>/models/llm. */
+export function llmDir(): string {
+  const custom = getSettings().modelsDir
+  return custom && existsSync(custom) ? join(resolve(custom), 'LLM') : appLlmDir()
+}
 
 function ggufDirs(): { dir: string; where: string }[] {
   const home = modelsHome().path
   const out: { dir: string; where: string }[] = [
-    { dir: llmDir(), where: 'Stitch' },
+    { dir: appLlmDir(), where: 'Stitch' },
     { dir: join(home, 'LLM'), where: 'Models folder' },
     { dir: join(home, 'llm'), where: 'Models folder' },
     { dir: join(homedir(), '.lmstudio', 'models'), where: 'LM Studio' },
@@ -1249,6 +1255,17 @@ export function registerLlama(): void {
   }, 20_000)
   // Every local GGUF becomes a model in the pickers (after startup settles: it walks the model folders).
   setTimeout(() => syncConnector(), 10_000)
+  // The text engine is part of Stitch: a PC without it gets it once things have settled (a few hundred MB, once).
+  // STITCH_LLAMA_NO_INSTALL=1 keeps dev test profiles from downloading it.
+  setTimeout(() => {
+    if (installedLlama() || process.platform !== 'win32' || process.env.STITCH_LLAMA_NO_INSTALL || status.state === 'installing') return
+    void ensureLlama(progress)
+      .then((inst) => set({ state: llamaRunning() ? 'running' : 'stopped', step: undefined, installed: { tag: inst.tag, flavor: inst.flavor } }))
+      .catch((err: Error) => {
+        console.warn('[llama] could not install llama.cpp:', err.message)
+        set({ state: 'stopped', step: undefined })
+      })
+  }, 25_000).unref()
 
   const cfg = getSettings().llama
   if (cfg.autoStart && cfg.model) {

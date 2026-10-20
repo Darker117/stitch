@@ -9,6 +9,7 @@ import { passthroughRun, startFlow, type FlowRun } from '@/lib/flows'
 import { defaultLlm } from '@/lib/llm'
 import { db } from '@/stores/db'
 import { waitForChain } from '@/stores/gen'
+import { assetDescription } from '@/lib/asset-describe'
 import type { AppToolContext } from './types'
 
 // ─── arguments ───────────────────────────────────────────────────────────────
@@ -49,12 +50,15 @@ export function failed(err: unknown): AppToolResult {
 export function assetInfo(id: ID): Record<string, unknown> {
   const a = db.get('assets', id)
   if (!a) return { id }
+  const description = assetDescription(a)
   return {
     id,
     kind: a.kind,
     name: a.name || undefined,
     ...(a.width ? { size: `${a.width}×${a.height}` } : {}),
-    ...(a.duration ? { seconds: Math.round(a.duration * 10) / 10 } : {})
+    ...(a.duration ? { seconds: Math.round(a.duration * 10) / 10 } : {}),
+    // what it shows, who is in it, what it's from — for models that can't see it
+    ...(description ? { description } : {})
   }
 }
 

@@ -24,6 +24,7 @@ import { workflowGraph } from '@shared/comfy-workflows'
 import { savedWorkflow, savedWorkflowRecipes } from './saved-workflows'
 import { getSettings } from '../../settings'
 import { H3_PRESETS, resolveQuality } from '@shared/video-quality'
+import { describeRender } from '../describe'
 
 export interface Instance {
   connector: ComfyConnector
@@ -1196,10 +1197,12 @@ async function finalize(job: GenJob, inst: Instance): Promise<void> {
         source: 'generated', prompt, recipeId: job.recipeId, params: cleanParams,
         projectId: job.projectId, origin: job.origin, characterIds: job.characterIds
       })
+      // What it is, in words — text models get it with the picture (`@shared/asset-describe`).
+      const description = describeRender({ ...saved, recipeName: recipe?.name ?? skill?.name ?? savedWorkflow(job.recipeId)?.name })
       // Renders stay only in Stitch: ComfyUI's copy (same bytes) goes now; one that can't yet goes with the asset.
       const ref = copyRef(f, bytes)
       const left = ref ? await dropCopy(ref, { node: inst.connector.node?.node, argv: inst.argv }).catch(() => undefined) : undefined
-      assets.push(left ? db('assets').put({ ...saved, comfyCopy: left }) : saved)
+      assets.push(left || description ? db('assets').put({ ...saved, ...(description ? { description } : {}), ...(left ? { comfyCopy: left } : {}) }) : saved)
     }
     finishInflight(job)
     if (!assets.length) throw new Error('ComfyUI finished but produced no files')

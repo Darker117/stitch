@@ -170,6 +170,92 @@ export const tools: AppTool[] = [
   },
   {
     spec: {
+      name: 'comfyui_engine',
+      group: 'system',
+      description:
+        'Stitch’s own ComfyUI (Settings → GPUs → ComfyUI): status (version, where, in use, updates, the address for other apps); setup (downloads Python + PyTorch, ~7 GB — always the user’s yes); check_update; update (to the latest release or `version`: installed next to the one in use, checked against Stitch’s recipes, switched once renders are done — ask first); rollback (back to the version before); use ("bundled" = Stitch’s own, "external" = the user’s own ComfyUI folder / Stability Matrix); auto_start / auto_update (true/false); expose (other apps: on, host "local" | "lan", port, cors — opening it to the network always needs the user’s yes).',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['status', 'setup', 'check_update', 'update', 'rollback', 'use', 'auto_start', 'auto_update', 'expose'] },
+          version: { type: 'string', description: 'update: a release ("0.43.0"); default the latest.' },
+          dir: { type: 'string', description: 'setup: the folder (default the suggested drive).' },
+          which: { type: 'string', enum: ['bundled', 'external'], description: 'use: which ComfyUI Stitch runs.' },
+          on: { type: 'boolean', description: 'auto_start / auto_update / expose.' },
+          host: { type: 'string', enum: ['local', 'lan'], description: 'expose: this PC only, or the network.' },
+          port: { type: 'number', description: 'expose: default 8188.' },
+          cors: { type: 'string', description: 'expose: web pages allowed ("*" any, origins comma-separated, "" apps only).' },
+          ...CONFIRM
+        },
+        required: ['action']
+      }
+    },
+    ui: { running: 'Working on ComfyUI', done: 'Worked on ComfyUI', icon: Server, detail: 'action' },
+    run: async (args, ctx) => {
+      if (isPhone && str(args.action) !== 'status') return fail('Stitch’s ComfyUI is set up and changed on the PC.')
+      const st = await invoke('comfyEngine:status')
+      const action = str(args.action)
+      const view = (s: typeof st): Record<string, unknown> => ({
+        bundled: s.bundled,
+        installed: s.installed ? { version: s.installed.version, torch: s.installed.torch, cuda: s.installed.cuda, previous: s.installed.previous?.version } : null,
+        in_use: s.inUse,
+        folder: s.root,
+        your_comfyui: s.external,
+        busy: s.busy ? (s.activity?.label ?? s.busy) : undefined,
+        error: s.error,
+        update: s.update.latest ? { latest: s.update.latest, available: !!s.update.available, failed: s.update.failed } : undefined,
+        other_apps: s.expose.on ? { urls: s.expose.urls, answering: s.expose.target?.name, error: s.expose.error } : 'off'
+      })
+      if (action === 'status') return ok(view(st))
+      const e = useSettings.getState().settings?.comfyEngine ?? {}
+      if (action === 'setup') {
+        if (st.installed) return ok({ note: `ComfyUI ${st.installed.version} is already set up.`, ...view(st) })
+        if (args.confirm !== true) return askFirst('Setting up Stitch’s ComfyUI', `downloads Python and PyTorch for this PC (about ${st.gpu ? 7 : 2} GB) into ${str(args.dir) || 'the suggested folder'}`)
+        void invoke('comfyEngine:install', str(args.dir) ? { dir: str(args.dir) } : null).catch(() => {})
+        return ok({ started: true, note: 'Setting up — progress shows in Settings → GPUs → ComfyUI (comfyui_engine status).' })
+      }
+      if (action === 'check_update') return ok({ ...(await invoke('comfyEngine:checkUpdate')) })
+      if (action === 'update') {
+        if (!st.installed) return fail('Stitch’s ComfyUI isn’t set up yet (action setup).')
+        if (!confirmed(args, ctx, 'caution')) return askFirst(`Updating ComfyUI${str(args.version) ? ` to ${str(args.version)}` : ''}`, 'installs it next to the one in use and switches once its checks pass and renders are done')
+        void invoke('comfyEngine:update', str(args.version) || null).catch(() => {})
+        return ok({ started: true })
+      }
+      if (action === 'rollback') {
+        if (!st.installed?.previous) return fail('There is no earlier version to go back to.')
+        if (!confirmed(args, ctx, 'caution')) return askFirst(`Going back to ComfyUI ${st.installed.previous.version}`, 'Stitch’s ComfyUIs restart into it once their renders are done')
+        void invoke('comfyEngine:rollback').catch(() => {})
+        return ok({ started: true })
+      }
+      if (action === 'use') {
+        const which = str(args.which)
+        if (which !== 'bundled' && which !== 'external') return fail('which is "bundled" or "external".')
+        if (which === 'external' && !st.external) return fail('There’s no other ComfyUI on this PC (Settings → General → ComfyUI folder).')
+        if (which === 'bundled' && !st.installed) return fail('Stitch’s ComfyUI isn’t set up yet (action setup).')
+        await useSettings.getState().update({ comfyEngine: { use: which } })
+        await invoke('gpu:apply')
+        return ok({ using: which === 'bundled' ? 'Stitch’s own ComfyUI' : st.external })
+      }
+      if (action === 'auto_start' || action === 'auto_update') {
+        if (typeof args.on !== 'boolean') return fail('on is true or false.')
+        await useSettings.getState().update(action === 'auto_start' ? { comfyEngine: { autoStart: args.on }, comfyAutoLaunch: args.on } : { comfyEngine: { autoUpdate: args.on } })
+        return ok({ [action]: args.on })
+      }
+      if (action === 'expose') {
+        const host = args.host === 'lan' ? 'lan' : args.host === 'local' ? 'local' : (e.expose?.host ?? 'local')
+        const on = typeof args.on === 'boolean' ? args.on : true
+        // Its own sign-in-less API on the network: the user's yes every time, whatever the approval mode.
+        if (on && host === 'lan' && args.confirm !== true) return askFirst('Opening Stitch’s ComfyUI to your network', 'anyone on the network can run workflows and install custom nodes on it — it has no sign-in')
+        const port = typeof args.port === 'number' && args.port >= 1024 && args.port < 65536 ? Math.round(args.port) : e.expose?.port
+        await useSettings.getState().update({ comfyEngine: { expose: { ...e.expose, on, host, ...(port ? { port } : {}), ...(typeof args.cors === 'string' ? { cors: args.cors } : {}) } } })
+        await new Promise((r) => setTimeout(r, 600))
+        return ok(view(await invoke('comfyEngine:status')).other_apps as Record<string, unknown>)
+      }
+      return fail('action is status, setup, check_update, update, rollback, use, auto_start, auto_update or expose.')
+    }
+  },
+  {
+    spec: {
       name: 'free_gpu_memory',
       group: 'system',
       destructive: true,

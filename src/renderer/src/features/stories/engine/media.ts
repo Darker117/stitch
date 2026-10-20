@@ -679,6 +679,8 @@ function stillRequest(
     storyLines: opts.lines,
     storyTextSig: d.shot.textSig,
     storyLocation: d.shot.location.id,
+    // its name, for the picture's description (`@shared/asset-describe`)
+    storyPlace: d.shot.location.name,
     ...(d.shot.setting ? { storySetting: d.shot.setting } : {}),
     storyBubbles: comic,
     storyFormat: format.format,
@@ -1028,7 +1030,7 @@ async function animateWith(flow: FlowRun, adv: Adventure, target: StoryAction, o
       // Auto unless the story says: the best the GPU that renders it holds (low quality is what smears and morphs).
       quality: s.videoGen?.quality ?? 'auto',
       loras: lorasFor(video, vloras),
-      meta: { storyLines: lines, storyTextSig: shot.textSig, storyLocation: shot.location.id, ...(shot.setting ? { storySetting: shot.setting } : {}), storyBubbles: comic, storyPeople: peopleAt(shot), storyPeopleNames: shot.subjects.map((x) => x.name), ...(firstFrame && prev ? { chainedFrom: prev.id } : {}) },
+      meta: { storyLines: lines, storyTextSig: shot.textSig, storyLocation: shot.location.id, storyPlace: shot.location.name, ...(shot.setting ? { storySetting: shot.setting } : {}), storyBubbles: comic, storyPeople: peopleAt(shot), storyPeopleNames: shot.subjects.map((x) => x.name), ...(firstFrame && prev ? { chainedFrom: prev.id } : {}) },
       // The clip on the ComfyUI the plan picked, as its step.
       pin: flow.pin,
       step: flow.step

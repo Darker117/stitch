@@ -265,6 +265,6 @@ export async function chainResult(id: string): Promise<ChainResult> {
 // (`?.`: tests bundle this file for Node, where import.meta.env doesn't exist)
 if ((import.meta.env?.DEV || import.meta.env?.MODE === 'development') && typeof window !== 'undefined') {
   void Promise.all([import('./db'), import('@/lib/api')]).then(([d, api]) => {
-    ;(window as unknown as Record<string, unknown>).__stores = { db: d.db, loadCollection: d.loadCollection, useGen, waitForJob, fileUrl: api.fileUrl }
+    ;(window as unknown as Record<string, unknown>).__stores = { db: d.db, loadCollection: d.loadCollection, useGen, waitForJob, fileUrl: api.fileUrl, invoke: api.invoke }
   })
 }

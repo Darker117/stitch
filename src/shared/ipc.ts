@@ -980,6 +980,25 @@ export interface IpcInvoke {
   /** Its voice profiles (starts it when needed: `start`). */
   'voicestudio:voices': [[opts?: { start?: boolean }], import('./voicestudio').VoiceStudioVoice[]]
   'voicestudio:openFolder': [[which: 'engine' | 'data'], void]
+  // ComfyUI built into Stitch (`@shared/comfy-engine`, `services/comfy/engine.ts`): set up on first start, updated by
+  // hand or by itself, reachable for other apps (`expose.ts`). Everything but status / checkUpdate is PC-only.
+  'comfyEngine:status': [[], import('./comfy-engine').ComfyEngineStatus]
+  /** Set it up (in `dir` when given and it isn't installed yet); progress on the `comfyEngine:status` event. */
+  'comfyEngine:install': [[opts?: { dir?: string } | null], void]
+  'comfyEngine:cancel': [[], void]
+  /** GitHub's latest ComfyUI release vs the one installed. */
+  'comfyEngine:checkUpdate': [[], import('./comfy-engine').ComfyUpdateInfo]
+  /** Install a newer release (`version`, else the latest) — switched to only once it passed its checks. */
+  'comfyEngine:update': [[version?: string | null], void]
+  /** Back to the version before the last update. */
+  'comfyEngine:rollback': [[], void]
+  /** Remove its code and Python (`data` = its custom nodes and workflows too, to the Recycle Bin). */
+  'comfyEngine:remove': [[opts?: { data?: boolean } | null], void]
+  /** Drives it can go on (the setup intro, Settings). */
+  'comfyEngine:places': [[], import('./comfy-engine').ComfyEnginePlace[]]
+  'comfyEngine:openFolder': [[], void]
+  /** The setup intro's folders on the drive it picked: made, then used for models / VoiceStudio. PC-only. */
+  'setup:folders': [[opts: { modelsDir?: string; voiceStudioDir?: string }], void]
   // Agents (`@shared/agents`, `services/agents`). App tools run in the desktop window; harness sessions reach them over MCP.
   /** The desktop window registers the app tool catalogue main offers to harnesses. */
   'agent:tools': [[specs: import('./agents').AppToolSpec[]], void]
@@ -1384,6 +1403,7 @@ export interface IpcEvents {
   'voice:engine': VoiceEngineStatus
   'voice:chat': import('./voice-chat').VoiceChatStatus
   'voicestudio:status': import('./voicestudio').VoiceStudioStatus
+  'comfyEngine:status': import('./comfy-engine').ComfyEngineStatus
   /** An app tool call from a harness session, for the desktop window to run (answered with `agent:toolResult`). */
   'agent:toolCall': import('./agents').AppToolCallRequest
   'agents:status': import('./agents').AgentsStatus
