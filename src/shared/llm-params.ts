@@ -458,12 +458,14 @@ export function effortSupport(kind: LlmKind, model?: Pick<LlmModelInfo, 'id' | '
     case 'lmstudio':
       // LM Studio often lists no reasoning for R1 distills / QwQ (and never on its older API): the name decides then.
       if (!opts.length) return /gpt-oss/.test(id) ? oss : thinksByName(id) ? byName(id) : NONE
-      if (levelled) return { levels: [...(opts.includes('off') ? (['off'] as const) : []), 'low', 'medium', 'high'], recommended: 'medium', how: 'native' }
+      // Max = its xhigh (LM Studio 0.4.8+): the top stop the effort slider (and its Max animation) offers everywhere
+      if (levelled) return { levels: [...(opts.includes('off') ? (['off'] as const) : []), 'low', 'medium', 'high', 'max'], recommended: 'medium', how: 'native' }
       return { levels: opts.includes('off') ? ALL : NO_OFF, recommended: 'medium', how: 'budget' }
     case 'strata':
       // Qwen3.8-Flash-Next takes none / low / medium / high (high = its xhigh) and a hard thinking budget
-      // (reasoning_budget_tokens). Its default is high.
-      return { levels: ['off', 'low', 'medium', 'high'], recommended: 'medium', how: 'native', budgetTokens: true }
+      // (reasoning_budget_tokens). Its default is high. High thinks within High's budget and Max without a limit
+      // (`openai.ts effortFields`), so the slider's Max stop is real here too.
+      return { levels: ['off', 'low', 'medium', 'high', 'max'], recommended: 'medium', how: 'native', budgetTokens: true }
     case 'llamacpp':
     case 'openai-compatible': {
       if (/gpt-oss/.test(id)) return oss

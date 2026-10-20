@@ -360,7 +360,7 @@ export function restageRequest(opts: { draft: ID; characters: Character[]; edit:
     images.push(...refs)
     names.push(`${c.name} is the person in ${refs.map((_, i) => label(first + i)).join(' and ')}`)
   }
-  const prompt = `Repaint ${label(1)} keeping its composition, camera, poses, setting, lighting, colours and art style exactly, but make each character in it look exactly like their reference: ${names.join('; ')}. Keep their faces, hair and outfits exactly as in the references, drawn in the art style of ${label(1)}. Change nothing else and add no text.`
+  const prompt = `Repaint ${label(1)} keeping its composition, camera, poses, setting, lighting, colours and art style exactly, but make each character in it look exactly like their reference: ${names.join('; ')}. Keep their faces, hair and outfits exactly as in the references, rendered in the art style of ${label(1)}. Change nothing else and add no text.`
   const params: Record<string, unknown> = { prompt, images, aspect: opts.aspect, quality: '1', coverStage: 'characters' }
   if (edit.params.some((p) => p.key === 'sizeFrom')) params.sizeFrom = 'reference'
   if (opts.loras?.length && edit.params.some((p) => p.type === 'loras')) params.loras = opts.loras

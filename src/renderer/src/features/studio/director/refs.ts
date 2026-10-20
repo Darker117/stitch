@@ -41,7 +41,7 @@ export const STYLE_VIEWS: { view: StyleView; label: string; edit?: string }[] = 
   { view: 'key', label: 'Key frame' },
   { view: 'light', label: 'Lighting', edit: 'as the same world at a different time of day, showing how light and shadow are rendered' },
   { view: 'palette', label: 'Palette', edit: 'reduced to its colour palette and shapes — the same colours and rendering, simplified' },
-  { view: 'texture', label: 'Texture', edit: 'in a close-up showing how surfaces, line work and texture are rendered' }
+  { view: 'texture', label: 'Texture', edit: 'in a close-up showing how surfaces and textures are rendered' }
 ]
 
 /** The views a kind of sheet has (characters: their character sheet). */
@@ -433,7 +433,7 @@ export function viewRequest(p: Production, ref: RefSheet, from: ID, view: { view
       ? `Show the place in ${img} ${view.edit}.${what} Keep it exactly the same place — the same architecture, layout, materials, colours, era and art style as ${img}. Nobody in it: no people, no text.`
       : ref.kind === 'prop'
         ? `Show the same ${ref.name} from ${img} ${view.edit}.${what} Keep it exactly the same object — the same shape, proportions, materials, colours, markings and art style as ${img}. Plain light grey background, nothing else, no people, no text.`
-        : `Show the world of ${img} ${view.edit}. Keep exactly the same art style, rendering, line work and colour handling as ${img}.`
+        : `Show the world of ${img} ${view.edit}. Keep exactly the same art style, rendering, finish and colour handling as ${img}.`
   const params: Record<string, unknown> = { prompt, images: [from], aspect: ref.kind === 'prop' ? '1:1' : p.aspect, productionRun: at }
   if (edit.params.some((x) => x.key === 'sizeFrom')) params.sizeFrom = 'reference'
   if (ref.kind !== 'style' && edit.params.some((x) => x.key === 'negative')) params.negative = NO_PEOPLE

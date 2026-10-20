@@ -185,6 +185,9 @@ const same = (f: ReactNode): ReactNode => f
 type MenuOption = { type: 'ref'; r: PromptRef } | { type: 'person'; p: PromptPerson }
 type Tag = { type: 'ref'; t: RefTag } | { type: 'person'; t: PersonTag }
 
+/** What the mirror copies from the textarea so its text lands exactly on the textarea's (and its caret). */
+const MIRRORED = ['font-family', 'font-size', 'font-weight', 'font-style', 'font-stretch', 'font-variant', 'font-feature-settings', 'font-variation-settings', 'font-kerning', 'font-optical-sizing', 'line-height', 'letter-spacing', 'word-spacing', 'text-transform', 'text-indent', 'tab-size', 'text-rendering', 'white-space', 'overflow-wrap', 'word-break']
+
 export const PromptField = forwardRef<HTMLTextAreaElement, PromptFieldProps>(function PromptField({ value, onChange, refs, people = NO_PEOPLE, onPerson, syntax, modelName, wrap = same, className, onKeyDown, ...rest }, ref) {
   const area = useRef<HTMLTextAreaElement>(null)
   useImperativeHandle(ref, () => area.current!)
@@ -200,15 +203,23 @@ export const PromptField = forwardRef<HTMLTextAreaElement, PromptFieldProps>(fun
     const el = area.current
     const m = mirror.current
     if (!el || !m) return
-    m.scrollTop = el.scrollTop
     const cs = getComputedStyle(el)
     const bar = el.offsetWidth - el.clientWidth - (parseFloat(cs.borderLeftWidth) || 0) - (parseFloat(cs.borderRightWidth) || 0)
-    m.style.font = cs.font
-    m.style.letterSpacing = cs.letterSpacing
+    // Every font property on its own: Chromium reports the `font` shorthand as "" when it can't express all of them
+    // (feature / variation settings), and the mirror then kept its own line height — 19.5 px against the textarea's
+    // 20.3 — so the caret drifted a line away from the text by the end of a long prompt.
+    for (const p of MIRRORED) m.style.setProperty(p, cs.getPropertyValue(p))
+    // …and exactly the textarea's box: an inline-block textarea leaves a baseline gap under it, which made the mirror
+    // taller and let it scroll a different distance.
+    m.style.top = `${el.offsetTop}px`
+    m.style.left = `${el.offsetLeft}px`
+    m.style.width = `${el.offsetWidth}px`
+    m.style.height = `${el.offsetHeight}px`
     m.style.padding = `${cs.paddingTop} ${cs.paddingRight} ${cs.paddingBottom} ${cs.paddingLeft}`
     m.style.borderWidth = `${cs.borderTopWidth} ${cs.borderRightWidth} ${cs.borderBottomWidth} ${cs.borderLeftWidth}`
     m.style.borderRadius = cs.borderRadius
     m.style.paddingRight = `calc(${cs.paddingRight} + ${Math.max(0, bar)}px)`
+    m.scrollTop = el.scrollTop
   }
   useLayoutEffect(sync)
   useEffect(() => {
@@ -335,7 +346,7 @@ export const PromptField = forwardRef<HTMLTextAreaElement, PromptFieldProps>(fun
             className={cn('text-transparent caret-fg selection:bg-[color-mix(in_oklab,var(--accent)_32%,transparent)] selection:text-transparent', className)}
             {...rest}
           />
-          <div ref={mirror} aria-hidden data-agent-ignore className="pointer-events-none absolute inset-0 overflow-hidden border-solid border-transparent break-words whitespace-pre-wrap text-fg">
+          <div ref={mirror} aria-hidden data-agent-ignore className="pointer-events-none absolute top-0 left-0 box-border overflow-hidden border-solid border-transparent break-words whitespace-pre-wrap text-fg">
             {segments}
           </div>
           <AnimatePresence>

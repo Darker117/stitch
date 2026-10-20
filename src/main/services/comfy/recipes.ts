@@ -1335,15 +1335,23 @@ const presetOf = (p: Params): H3Preset | undefined => {
 const H3_PROMPT_HELP =
   'Describe shots, camera motion and sound in one block. Dialogue in quotes is spoken with native audio. e.g. “One single continuous take — no cuts. Slow push-in… She whispers, ‘We’re not alone.’ Ambient sound: rain on tin.” Numbered shots ([Shot 1], [Shot 2]) only for a clip meant to cut.'
 
-function h3Size(g: Graph, p: Params, firstFrame?: [string, number]): { width: number | [string, number]; height: number | [string, number] } {
+/**
+ * The clip's canvas and the first frame made exactly its size: the frame Lanczos-scaled when the clip follows its shape,
+ * else cover-cropped to the aspect's canvas. ComfyUI's node stretches whatever it gets to the canvas — the frame used
+ * to go in unscaled (the scaled copy only gave the size), so a 1376 × 768 picture was squeezed onto 1344 × 768, and one
+ * of another shape was stretched.
+ */
+function h3Size(g: Graph, p: Params, firstFrame?: [string, number]): { width: number | [string, number]; height: number | [string, number]; frame?: [string, number] } {
   const mp = num(p.quality, 0.4)
   if (firstFrame && str(p.sizeFrom, 'image') === 'image') {
     // Lanczos, not nearest-exact: jagged edges on the first frame turn into shimmering and glitches once it moves.
     const scaled = g.add('ImageScaleToTotalPixels', { image: firstFrame, upscale_method: 'lanczos', megapixels: mp, resolution_steps: 32 })
     const size = g.add('GetImageSize', { image: out(scaled) })
-    return { width: out(size, 0), height: out(size, 1) }
+    return { width: out(size, 0), height: out(size, 1), frame: out(scaled) }
   }
-  return dims(str(p.aspect, '16:9'), mp, 32)
+  const d = dims(str(p.aspect, '16:9'), mp, 32)
+  if (!firstFrame) return d
+  return { ...d, frame: out(g.add('ImageScale', { image: firstFrame, upscale_method: 'lanczos', width: d.width, height: d.height, crop: 'center' })) }
 }
 
 function h3Finish(g: Graph, sampled: [string, number], videoVae: string, audioVae: string, prefix: string): void {
@@ -1411,10 +1419,10 @@ const h3Fast: RecipeDef = {
     const avae = g.add('VAELoader', { vae_name: 'minimax_h3_audio_vae_fp32.safetensors' })
     const first = str(p.firstFrame) ? out(g.add('LoadImage', { image: str(p.firstFrame) })) : undefined
     const last = str(p.lastFrame) ? out(g.add('LoadImage', { image: str(p.lastFrame) })) : undefined
-    const { width, height } = h3Size(g, p, first)
+    const { width, height, frame } = h3Size(g, p, first)
     const cond = g.add('MiniMaxH3ImageToVideo', {
       clip: out(clip), vae: out(vvae), prompt: str(p.prompt), width, height,
-      length: h3Frames(num(p.duration, 5)), first_frame: first, last_frame: last
+      length: h3Frames(num(p.duration, 5)), first_frame: frame ?? first, last_frame: last
     })
     let positive: [string, number] = out(cond, 0)
     if (str(p.voiceGuide)) {

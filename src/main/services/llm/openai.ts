@@ -1,7 +1,7 @@
 // OpenAI Chat Completions — also used for OpenRouter, LM Studio, Gemini's
 // OpenAI endpoint and any other OpenAI-compatible server.
 import type { LlmMessage, LlmRateLimits, LlmRequest, LlmResult, LlmTokenProb, LlmToolCall, LlmUsage } from '@shared/ipc'
-import { clampBudget, EFFORT_HEADROOM, isOpenAiReasoning, openAiEffort, SAMPLER_KEYS, supportsParam, type LlmParamKey, type LlmReasoning, type ThinkingEffort } from '@shared/llm-params'
+import { clampBudget, EFFORT_BUDGET, EFFORT_HEADROOM, isOpenAiReasoning, openAiEffort, SAMPLER_KEYS, supportsParam, type LlmParamKey, type LlmReasoning, type ThinkingEffort } from '@shared/llm-params'
 import type { LlmConnector, LlmKind, LlmModelInfo } from '@shared/types'
 import { baseUrl, capFromError, ensureOk, HttpError, imageData, isParamError, learnCap, roomFromError, sseEvents } from './common'
 import { listLmStudioModels } from './lmstudio'
@@ -129,9 +129,12 @@ export function effortFields(kind: LlmKind, model: string, e: ThinkingEffort, bu
     // LM Studio 0.4.8+: none | minimal | low | medium | high | xhigh (on / off models: none = off, the rest = on).
     case 'lmstudio':
       return { reasoning_effort: e === 'off' ? 'none' : e === 'max' ? 'xhigh' : e }
-    // Strata: none / low / medium / high (its high is the model's xhigh), and an exact budget it ends the thinking at.
-    case 'strata':
-      return { reasoning_effort: e === 'off' ? 'none' : e === 'max' || e === 'ultra' ? 'high' : e, ...(e !== 'off' && budget ? { reasoning_budget_tokens: clampBudget(budget) } : {}) }
+    // Strata: none / low / medium / high (its high is the model's xhigh), and an exact budget it ends the thinking at:
+    // High stops at High's budget unless one was asked for, Max thinks as long as it needs.
+    case 'strata': {
+      const cap = budget ?? (e === 'high' ? EFFORT_BUDGET.high : undefined)
+      return { reasoning_effort: e === 'off' ? 'none' : e === 'max' || e === 'ultra' ? 'high' : e, ...(e !== 'off' && cap ? { reasoning_budget_tokens: clampBudget(cap) } : {}) }
+    }
     // llama-server hands chat_template_kwargs to the Jinja template: gpt-oss reads reasoning_effort, Qwen3-style
     // templates enable_thinking.
     case 'llamacpp':

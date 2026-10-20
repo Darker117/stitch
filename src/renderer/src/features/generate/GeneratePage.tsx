@@ -381,7 +381,16 @@ function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
   }, [kind, incoming, kindRecipes, form])
 
   // Only what was started here: stories, chats, characters, the Studio and other background work live in the job tray.
-  const feed = useMemo(() => Object.values(jobs).filter((j) => j.kind === kind && isGenerateJob(j)).sort((a, b) => b.createdAt - a.createdAt).slice(0, 60), [jobs, kind])
+  // One card per render: a chain's earlier steps (the base picture the image editor then puts the cast into) showed as a
+  // second result. The step before stays only when the one after it failed — it's what the render left.
+  const feed = useMemo(
+    () =>
+      Object.values(jobs)
+        .filter((j) => j.kind === kind && isGenerateJob(j) && !(j.next && jobs[j.next] && jobs[j.next].status !== 'error' && jobs[j.next].status !== 'canceled'))
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, 60),
+    [jobs, kind]
+  )
   const running = feed.filter(isActive).length
   const failed = feed.filter((j) => j.status === 'error' || j.status === 'canceled')
   const dismiss = (ids: string[]): void => {
