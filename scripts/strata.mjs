@@ -2,10 +2,10 @@
 //   resources/strata/
 //     app/              Strata's code at the commit in strata/pin.json (server, setup, MCP server, data) — no engine,
 //                       no model: its setup fetches the engine for the PC's cards and the model when the user installs
-//     python/           portable CPython (python-build-standalone; the same pin as the SearXNG bundle) — Stitch makes
-//                       Strata's .venv from a copy of it
 //     VERSION.json      what was built (the incremental check reads it)
-//     LICENSE-strata.txt, LICENSE-python.txt
+//     LICENSE-strata.txt
+// No Python of its own: Stitch makes Strata's .venv from a copy of the SearXNG bundle's portable Python
+// (resources/searxng/python — 51 MB the installer carried twice), so `npm run searxng` runs first (dist does both).
 // Run with `npm run strata` (dist does it first). Needs network on the first run (cached in
 // node_modules/.cache/stitch-strata); `STRATA_SOURCE=<a git clone of Strata>` takes the code from that clone instead.
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -19,7 +19,6 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const OUT = join(ROOT, 'resources', 'strata')
 const STAGE = join(ROOT, 'resources', 'strata.build')
 const CACHE = join(ROOT, 'node_modules', '.cache', 'stitch-strata')
-const PY_CACHES = [CACHE, join(ROOT, 'node_modules', '.cache', 'stitch-searxng')]
 const pin = JSON.parse(readFileSync(join(ROOT, 'strata', 'pin.json'), 'utf8'))
 
 // Portable CPython for Windows x64 — keep in step with scripts/searxng.mjs (one download serves both).
@@ -32,12 +31,15 @@ PY.file = `cpython-${PY.version}+${PY.release}-x86_64-pc-windows-msvc-install_on
 PY.url = `https://github.com/astral-sh/python-build-standalone/releases/download/${PY.release}/${encodeURIComponent(PY.file)}`
 
 /** Bump when the bundle layout or trimming changes, so existing bundles get rebuilt. */
-const FORMAT = 1
+const FORMAT = 2
 
 /** What isn't needed to install or run Strata: measurements, tests, pictures, the paper. */
 const DROP = ['bench', 'tests', '.github', 'docs/media', 'docs/paper', 'docs/benchmarks', 'conftest.py', 'flake.nix', 'flake.lock', 'Dockerfile', 'docker-entrypoint.sh', '.dockerignore']
 
-const want = { strata: pin.version, commit: pin.commit, repo: pin.repo, python: `${PY.version}+${PY.release}`, format: FORMAT }
+// The shared Python (the SearXNG bundle's) the smoke test runs on.
+const SHARED = join(ROOT, 'resources', 'searxng', 'python')
+const sharedVersion = readJson(join(ROOT, 'resources', 'searxng', 'VERSION.json'))?.python
+const want = { strata: pin.version, commit: pin.commit, repo: pin.repo, python: sharedVersion ?? `${PY.version}+${PY.release}`, format: FORMAT }
 const log = (msg) => console.log(`[strata] ${msg}`)
 const force = process.argv.includes('--force')
 
@@ -55,7 +57,7 @@ function readJson(p) {
 }
 
 const have = readJson(join(OUT, 'VERSION.json'))
-if (!force && have && Object.entries(want).every(([k, v]) => have[k] === v) && existsSync(join(OUT, 'python', 'python.exe')) && existsSync(join(OUT, 'app', 'setup.py'))) {
+if (!force && have && Object.entries(want).every(([k, v]) => have[k] === v) && existsSync(join(OUT, 'app', 'setup.py')) && !existsSync(join(OUT, 'python'))) {
   log(`up to date (Strata ${pin.version}, ${pin.commit.slice(0, 9)}; Python ${PY.version})`)
   process.exit(0)
 }
@@ -124,19 +126,9 @@ log(`building Strata ${pin.version} (${pin.commit.slice(0, 9)}) with Python ${PY
 rm(STAGE)
 mkdirSync(join(STAGE, 'app'), { recursive: true })
 
-// 1. Portable Python (the SearXNG bundle's download when it's there)
-const cached = PY_CACHES.map((d) => join(d, PY.file)).find((f) => existsSync(f) && sha256(f) === PY.sha256)
-const pyTar = cached ?? (await download(PY.url, join(CACHE, PY.file), PY.sha256))
-run(TAR, ['-xzf', pyTar, '-C', STAGE])
-const python = join(STAGE, 'python', 'python.exe')
-if (!existsSync(python)) throw new Error(`python.exe missing after extracting ${PY.file}`)
-for (const lic of ['LICENSE.txt', 'LICENSE']) {
-  const p = join(STAGE, 'python', lic)
-  if (existsSync(p)) {
-    copyFileSync(p, join(STAGE, 'LICENSE-python.txt'))
-    break
-  }
-}
+// 1. The shared portable Python (the SearXNG bundle's), with venv + ensurepip
+const python = join(SHARED, 'python.exe')
+if (!existsSync(python) || !existsSync(join(SHARED, 'Lib', 'venv')) || !existsSync(join(SHARED, 'Lib', 'ensurepip'))) throw new Error('the shared Python is missing or too old — run `npm run searxng` first (it keeps venv + ensurepip since format 2)')
 
 // 2. Strata's code at the pinned commit: from a local clone (git archive — the commit is the content's hash), else GitHub.
 const src = process.env.STRATA_SOURCE

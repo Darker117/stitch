@@ -547,11 +547,14 @@ export function expandDynamicInputs(def: NodeDef, values: Record<string, unknown
   const walk = (specs: Record<string, InputSpec> | undefined, into: Record<string, InputSpec>, prefix: string): void => {
     for (const [name, spec] of Object.entries(specs ?? {})) {
       const id = prefix + name
-      // Auto-growing inputs (Qwen Image 2.1's references): `images.image_1`, `images.image_2`… each of the template's type, the first `min` required.
+      // Auto-growing inputs, each of the template's type, the first `min` required: named ones (Qwen Image 2.1's
+      // references: `images.image_1`, `images.image_2`…) or numbered from a prefix (MiniMax H3's `ref_images.ref_image_0`…
+      // up to `max` — read as unknown inputs before, so a saved H3 Reference workflow showed false warnings).
       if (spec[0] === 'COMFY_AUTOGROW_V3') {
-        const t = spec[1]?.template as { input?: { required?: Record<string, InputSpec> }; names?: unknown[]; min?: number } | undefined
+        const t = spec[1]?.template as { input?: { required?: Record<string, InputSpec> }; names?: unknown[]; prefix?: unknown; min?: number; max?: number } | undefined
         const inner = Object.values(t?.input?.required ?? {})[0] ?? (['*', {}] as InputSpec)
-        const names = Array.isArray(t?.names) ? t.names.filter((x): x is string => typeof x === 'string') : []
+        const named = Array.isArray(t?.names) ? t.names.filter((x): x is string => typeof x === 'string') : []
+        const names = named.length || typeof t?.prefix !== 'string' ? named : Array.from({ length: Math.max(0, Math.min(64, t.max ?? 16)) }, (_, i) => `${t.prefix}${i}`)
         names.forEach((n, i) => ((i < (t?.min ?? 0) && into !== optional ? required : optional)[`${id}.${n}`] = inner))
         continue
       }

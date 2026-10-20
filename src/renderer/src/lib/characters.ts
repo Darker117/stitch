@@ -1,7 +1,7 @@
 // Character consistency: sheet slots, reference selection and scene requests
 // that keep characters on-model across images and video.
 import type { Character, GenFollowUp, GenJob, GenRequest, ID, ImageChoice, LoraRef, RecipeInfo, SheetSlot } from '@shared/types'
-import { faceHidden } from '@shared/inspect'
+import { faceHidden } from '@shared/face'
 import { invoke } from '@/lib/api'
 import { imageChoice, withImageSettings } from '@/lib/image-settings'
 import { buildPrompt, promptFormat } from '@/lib/prompt-format'

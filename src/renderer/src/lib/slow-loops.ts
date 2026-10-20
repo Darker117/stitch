@@ -27,6 +27,9 @@ const SLOW: Record<string, number> = {
   'st-glow': 15,
   // the switches' foil (.holo-foil): its sheen crosses a switch in a second or so
   'holo-foil': 30,
+  // the focused box's turning light (.glow-turn: a turn in 5 s) — the home page's message box is focused from the
+  // start, and at the display's rate (165 Hz here) it kept the GPU re-blurring the glass above it all the time
+  'glow-turn': 30,
   // the phone's status LEDs (mobile.css .phone-led)
   'phone-breathe': 15
 }

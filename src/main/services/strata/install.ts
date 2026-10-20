@@ -7,7 +7,7 @@
 import { app } from 'electron'
 import { execFile } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readFileSync, statfsSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import { promisify } from 'node:util'
 import type { StrataCatalog, StrataCatalogFamily, StrataInstallRequest, StrataPlace, StrataPlan, StrataRecommendation } from '@shared/strata'
 import { McpClient, resultJson } from '../craft/mcp'
@@ -16,12 +16,25 @@ import { isStrataFolder, stitchDir, venvPython } from './folder'
 const run = promisify(execFile)
 const GB = 1e9
 
-/** The bundled Strata: `<resources>/strata` with `app/` (its code), `python/` and VERSION.json. */
+const PY_EXE = process.platform === 'win32' ? 'python.exe' : 'bin/python3'
+
+/**
+ * The portable Python Strata's environment is made from: the one Stitch ships once, in the web-search bundle
+ * (`<resources>/searxng/python`, with venv + ensurepip), or an older Strata bundle's own `python/`.
+ */
+export function sharedPython(bundle = bundleDir()): string | undefined {
+  const own = bundle && join(bundle, 'python')
+  if (own && existsSync(join(own, PY_EXE))) return own
+  const dirs = app.isPackaged ? [join(process.resourcesPath, 'searxng')] : [join(app.getAppPath(), 'resources', 'searxng'), join(__dirname, '../../resources/searxng')]
+  return dirs.map((d) => join(d, 'python')).find((d) => existsSync(join(d, PY_EXE)) && existsSync(join(d, 'Lib', 'venv')))
+}
+
+/** The bundled Strata: `<resources>/strata` with `app/` (its code) and VERSION.json — when there's a Python to run it on. */
 export function bundleDir(): string | undefined {
   const dirs = app.isPackaged ? [join(process.resourcesPath, 'strata')] : [join(app.getAppPath(), 'resources', 'strata'), join(__dirname, '../../resources/strata')]
   // Dev: STITCH_STRATA_BUNDLE points at another build.
   if (process.env.STITCH_STRATA_BUNDLE) dirs.unshift(process.env.STITCH_STRATA_BUNDLE)
-  return dirs.find((d) => existsSync(join(d, 'app', 'setup.py')) && existsSync(join(d, 'python', process.platform === 'win32' ? 'python.exe' : 'bin/python3')))
+  return dirs.find((d) => existsSync(join(d, 'app', 'setup.py')) && !!sharedPython(d))
 }
 
 export function bundleVersion(): string | undefined {
@@ -38,8 +51,8 @@ const basePython = (dir: string): string => join(stitchDir(dir), 'python', proce
 
 /** A Python that can run Strata's tools for this folder: its .venv, the Python Stitch put there, else the bundled one. */
 export function toolPython(dir: string | undefined): string | undefined {
-  const b = bundleDir()
-  const list = [dir && venvPython(dir), dir && basePython(dir), b && join(b, 'python', process.platform === 'win32' ? 'python.exe' : 'bin/python3')]
+  const shared = sharedPython()
+  const list = [dir && venvPython(dir), dir && basePython(dir), shared && join(shared, PY_EXE)]
   return list.find((p): p is string => !!p && existsSync(p))
 }
 
@@ -194,7 +207,11 @@ export async function makeCopy(dir: string): Promise<void> {
   mkdirSync(dir, { recursive: true })
   cpSync(join(b, 'app'), dir, { recursive: true, force: true })
   const py = join(stitchDir(dir), 'python')
-  if (!existsSync(basePython(dir))) cpSync(join(b, 'python'), py, { recursive: true })
+  const base = sharedPython(b)
+  if (!base) throw new Error('This build of Stitch has no Python for Strata.')
+  // the shared Python without what's installed into it for web search (Strata's .venv brings its own)
+  const site = join(base, 'Lib', 'site-packages')
+  if (!existsSync(basePython(dir))) cpSync(base, py, { recursive: true, filter: (from) => from === site || !from.startsWith(site + sep) })
   writeFileSync(join(stitchDir(dir), 'stitch.json'), JSON.stringify({ version, made: Date.now() }, null, 1))
   // What Strata's own launcher does first: a private environment inside the folder.
   if (!existsSync(venvPython(dir))) await run(basePython(dir), ['-m', 'venv', join(dir, '.venv')], { cwd: dir, env: env(), windowsHide: true, timeout: 5 * 60_000 })

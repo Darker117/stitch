@@ -10,7 +10,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import type { AddressInfo } from 'node:net'
 import type { AppToolCallRequest, AppToolGroup, HarnessId } from '@shared/agents'
-import { appMap } from '@shared/manual'
+import { appMap } from '@shared/app-map'
 import type { WebPage, WebSearchResult } from '@shared/ipc'
 import { isUltra } from '@shared/workflows'
 import { invokeHandler } from '../../ipc'
