@@ -21,7 +21,7 @@ import { chatSkillsGuide, ensureSkills } from '@/lib/skills'
 import { chatSkillLlmTools, chatSkillToolNames, executeSkillCall, skillCallNeedsApproval } from '@/lib/skills-tools'
 import { appTool, appToolGuide, appToolSpecs, isAppTool, isGenerativeCall, loadCatalogue, runAppTool, toLlmTool, withApprovalParam } from '@/lib/agent/registry'
 import { useAppLocation } from '@/lib/agent/app-nav'
-import { db } from '@/stores/db'
+import { db, loadCollection } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
 import { modelMaxOutput, needsCompaction, promptEstimate, requestEffort, requestTokens, usageAfter } from '@/lib/agent/context'
 import { compactMessages, compactSoon, withSummary } from '@/lib/agent/compact'
@@ -473,7 +473,13 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
     for (let step = 0; step < limit && !aborted; step++) {
       let chat = latest()
       if (!chat) return
-      const llm = opts.llm ?? chat.llm ?? defaultLlm()
+      let llm = opts.llm ?? chat.llm ?? defaultLlm()
+      // The connections may not be read yet (a chat started by a tool, a delegated task or a phone right at start):
+      // read them before saying there's no model.
+      if (!llm) {
+        await loadCollection('connectors').catch(() => {})
+        llm = defaultLlm()
+      }
       if (!llm) throw new Error('No text model available. Add one in Connectors.')
       // The chat's effort pill; spoken replies default to as little thinking as the model allows (seconds of silence
       // otherwise) unless the pill says more. Its thinking room counts when the chat is full.

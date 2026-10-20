@@ -259,3 +259,12 @@ export async function chainResult(id: string): Promise<ChainResult> {
   if (first?.status === 'done' && first.then?.fallback && first.outputs.length) return { job: first, outputs: first.outputs, stage: 'draft', failed: last }
   return { job: last, outputs: [] }
 }
+
+// Dev (and `--mode development` test builds — scripts/e2e-smoke.mjs drives the window with it): the stores without
+// importing source paths, which only the dev server can serve.
+// (`?.`: tests bundle this file for Node, where import.meta.env doesn't exist)
+if ((import.meta.env?.DEV || import.meta.env?.MODE === 'development') && typeof window !== 'undefined') {
+  void Promise.all([import('./db'), import('@/lib/api')]).then(([d, api]) => {
+    ;(window as unknown as Record<string, unknown>).__stores = { db: d.db, loadCollection: d.loadCollection, useGen, waitForJob, fileUrl: api.fileUrl }
+  })
+}

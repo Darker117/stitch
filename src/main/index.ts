@@ -368,7 +368,13 @@ void app.whenReady().then(() => {
   const trace = !app.isPackaged && process.env.STITCH_BOOT_TRACE === '1'
   const step = (name: string, fn: () => void): void => {
     const t = performance.now()
-    fn()
+    // One service that can't start must not take the rest down with it: a throw here used to end the whole start-up,
+    // and every service registered after it answered "No handler registered" in the window.
+    try {
+      fn()
+    } catch (err) {
+      console.error(`[boot] ${name} failed — Stitch goes on without it`, err)
+    }
     if (trace) console.log(`[boot] ${name} ${(performance.now() - t).toFixed(1)} ms`)
   }
   if (trace) {

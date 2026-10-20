@@ -116,7 +116,11 @@ export function getSettings(): AppSettings {
       stored = {}
     }
   }
-  current = merge(defaults(), stored)
+  const base = defaults()
+  // A section stored as null (an older version, a restore, a hand-edited file) is its defaults, not null: code reads
+  // `settings.remote.enabled` and the like, and one null section stopped every service after it from starting.
+  if (isObject(stored)) for (const [k, v] of Object.entries(base)) if (isObject(v) && stored[k] === null) delete stored[k]
+  current = merge(base, stored)
   // Screenshot/test runs skip the first-run welcome unless asked for.
   if (!app.isPackaged && process.env.STITCH_CAPTURE && process.env.STITCH_ONBOARDING !== '1') current.onboardingDone = true
   mkdirSync(current.libraryDir, { recursive: true })

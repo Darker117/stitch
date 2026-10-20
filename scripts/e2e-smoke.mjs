@@ -1,0 +1,277 @@
+// End-to-end smoke test of the real app, without a GPU or any of the user's services: starts a stand-in ComfyUI
+// (scripts/mock-comfyui.mjs) and a scripted OpenAI-compatible text model, builds a development snapshot of Stitch,
+// launches it on a throwaway profile (every default connector off, no managed ComfyUI, no discovery) and drives it
+// through the window like a person would: an image through the job queue into the library, a chat turn, a story made,
+// started and played, then every page visited — any page that shows its error card, any error in the window's console
+// and any ERROR in main's log fails the run.
+//   node scripts/e2e-smoke.mjs [--skip-build] [--keep] [--only image,chat,story,pages]
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const require = createRequire(join(root, 'package.json'))
+const WebSocket = require('ws')
+const has = (f) => process.argv.includes(f)
+const only = has('--only') ? new Set(process.argv[process.argv.indexOf('--only') + 1].split(',')) : null
+const want = (step) => !only || only.has(step)
+const BUILD = join(root, 'node_modules', '.cache', 'stitch-e2e', 'build')
+const work = mkdtempSync(join(tmpdir(), 'stitch-e2e-'))
+const profile = join(work, 'profile')
+const children = []
+let failures = 0
+const t0 = Date.now()
+const log = (m) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1).padStart(5)}s] ${m}`)
+const check = (name, ok, detail = '') => {
+  console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${name}${ok || !detail ? '' : ` — ${String(detail).slice(0, 400)}`}`)
+  if (!ok) failures++
+}
+
+const freePort = () =>
+  new Promise((res) => {
+    const s = createServer()
+    s.listen(0, '127.0.0.1', () => {
+      const p = s.address().port
+      s.close(() => res(p))
+    })
+  })
+
+// ─── A scripted text model ───────────────────────────────────────────────────
+const PASSAGE = 'You draw your sword. Wind howls across the ridge, and far below the lanterns of the valley flicker as the storm rolls in.'
+const llmRequests = []
+function reply(body) {
+  const system = String(body.messages?.find((m) => m.role === 'system')?.content ?? '')
+  if (body.response_format?.type === 'json_object' || /json only|answer with json|reply with json/i.test(system)) return '{}'
+  if (/title/i.test(system) && (body.max_tokens ?? 999) < 200) return 'Smoke test'
+  // a chat agent's request offers its tools; the narrator's doesn't
+  if (!body.tools?.length && /narrat|story|adventure/i.test(system)) return PASSAGE
+  return 'Hello from the mock model — everything is working.'
+}
+const llm = createServer((req, res) => {
+  let raw = ''
+  req.on('data', (c) => (raw += c))
+  req.on('end', () => {
+    if (req.url?.endsWith('/models')) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      return res.end(JSON.stringify({ data: [{ id: 'mock', object: 'model' }] }))
+    }
+    let body = {}
+    try {
+      body = JSON.parse(raw || '{}')
+    } catch {}
+    const text = reply(body)
+    llmRequests.push({ system: String(body.messages?.[0]?.content ?? '').slice(0, 80), reply: text.slice(0, 40) })
+    if (body.stream) {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      for (const piece of text.match(/.{1,24}/gs) ?? ['']) res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: piece } }] })}\n\n`)
+      res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 20, total_tokens: 70 } })}\n\n`)
+      res.end('data: [DONE]\n\n')
+    } else {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ id: 'x', object: 'chat.completion', choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 20 } }))
+    }
+  })
+})
+
+async function main() {
+  const llmPort = await freePort()
+  await new Promise((r) => llm.listen(llmPort, '127.0.0.1', r))
+  const comfyPort = await freePort()
+  const comfy = spawn(process.execPath, [join(root, 'scripts', 'mock-comfyui.mjs'), '--port', String(comfyPort), '--dir', join(work, 'comfy'), '--delay', '150'], { stdio: 'ignore', windowsHide: true })
+  children.push(comfy)
+  log(`mock text model on ${llmPort}, mock ComfyUI on ${comfyPort}`)
+
+  // The throwaway profile: forward slashes (Git Bash collapses backslashes), every default connector present and off.
+  const slash = (p) => p.replace(/\\/g, '/')
+  const now = Date.now()
+  mkdirSync(join(profile, 'data'), { recursive: true })
+  writeFileSync(
+    join(profile, 'data', 'settings.json'),
+    JSON.stringify({ libraryDir: slash(join(work, 'library')), onboardingDone: true, defaultLlm: { connectorId: 'mock-llm', model: 'mock' }, gpu: { enabled: [], managed: false }, agents: { dsh: { enabled: false, autoStart: false }, resume: false }, web: { enabled: false }, remote: null, cluster: null })
+  )
+  const off = (id, name, extra) => ({ id, name, ...extra, enabled: false, createdAt: now })
+  writeFileSync(
+    join(profile, 'data', 'connectors.json'),
+    JSON.stringify({
+      'comfy-local': off('comfy-local', 'ComfyUI', { category: 'comfy', url: 'http://127.0.0.1:8188', roles: [] }),
+      lmstudio: off('lmstudio', 'LM Studio', { category: 'llm', kind: 'lmstudio', baseUrl: 'http://127.0.0.1:1234/v1', hasKey: false }),
+      ollama: off('ollama', 'Ollama', { category: 'llm', kind: 'ollama', baseUrl: 'http://127.0.0.1:11434', hasKey: false }),
+      strata: off('strata', 'Strata', { category: 'llm', kind: 'strata', baseUrl: 'http://127.0.0.1:8080/v1', hasKey: false }),
+      'voice-local': off('voice-local', 'Stitch Voice (Qwen3-TTS)', { category: 'voice', kind: 'local-qwen', baseUrl: 'http://127.0.0.1:7862', hasKey: false }),
+      'voice-kokoro': off('voice-kokoro', 'Kokoro (local)', { category: 'voice', kind: 'local-kokoro', hasKey: false }),
+      'voice-pocket': off('voice-pocket', 'Pocket TTS (local)', { category: 'voice', kind: 'local-pocket', hasKey: false }),
+      'mock-llm': { id: 'mock-llm', name: 'Mock model', category: 'llm', kind: 'openai-compatible', baseUrl: `http://127.0.0.1:${llmPort}/v1`, hasKey: false, enabled: true, createdAt: now, models: [{ id: 'mock', name: 'mock', contextLength: 32768 }] },
+      'mock-comfy': { id: 'mock-comfy', name: 'Mock ComfyUI', category: 'comfy', url: `http://127.0.0.1:${comfyPort}`, roles: [], enabled: true, createdAt: now }
+    })
+  )
+
+  if (!has('--skip-build') || !existsSync(join(BUILD, 'main', 'index.js'))) {
+    log('building a development snapshot…')
+    const b = spawnSync(process.execPath, [join(root, 'node_modules', 'electron-vite', 'bin', 'electron-vite.js'), 'build', '--mode', 'development', '--outDir', BUILD], { cwd: root, env: { ...process.env, NODE_ENV: 'development' }, encoding: 'utf8', timeout: 600_000 })
+    if (b.status !== 0) throw new Error(`build failed: ${(b.stderr || b.stdout || '').slice(-800)}`)
+  }
+
+  const cdpPort = await freePort()
+  const electron = require('electron')
+  // (ELECTRON_RUN_AS_NODE must be absent, not empty: being set at all makes Electron plain Node)
+  const env = { ...process.env, STITCH_USERDATA: slash(profile), STITCH_DISCOVERY_OFF: '1', STITCH_STRATA_NO_DEFAULT_PORT: '1', STITCH_NO_NOTIFY: '1', STITCH_NO_WATCHDOG: '1' }
+  delete env.ELECTRON_RUN_AS_NODE
+  const app = spawn(electron, [join(BUILD, 'main', 'index.js'), `--remote-debugging-port=${cdpPort}`, '--disable-features=CalculateNativeWinOcclusion'], {
+    cwd: root,
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true
+  })
+  children.push(app)
+  let appOut = ''
+  app.stdout.on('data', (d) => (appOut = (appOut + d).slice(-40000)))
+  app.stderr.on('data', (d) => (appOut = (appOut + d).slice(-40000)))
+  log('Stitch starting…')
+
+  // ─── The window over the DevTools protocol ─────────────────────────────────
+  let target
+  for (let i = 0; i < 120 && !target; i++) {
+    await new Promise((r) => setTimeout(r, 500))
+    try {
+      const list = await (await fetch(`http://127.0.0.1:${cdpPort}/json`)).json()
+      target = list.find((t) => t.type === 'page' && !/devtools/.test(t.url))
+    } catch {}
+  }
+  if (!target) throw new Error(`the window never came up: ${appOut.slice(-600)}`)
+  const ws = new WebSocket(target.webSocketDebuggerUrl, { perMessageDeflate: false })
+  await new Promise((r, j) => (ws.on('open', r), ws.on('error', j)))
+  let id = 0
+  const pending = new Map()
+  const consoleErrors = []
+  ws.on('message', (data) => {
+    const m = JSON.parse(data)
+    if (m.id && pending.has(m.id)) {
+      pending.get(m.id)(m)
+      pending.delete(m.id)
+    } else if (m.method === 'Runtime.exceptionThrown') consoleErrors.push(m.params.exceptionDetails?.exception?.description ?? m.params.exceptionDetails?.text ?? 'exception')
+    else if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') consoleErrors.push(m.params.args?.map((a) => a.value ?? a.description ?? '').join(' '))
+  })
+  const call = (method, params = {}) =>
+    new Promise((res) => {
+      const my = ++id
+      pending.set(my, res)
+      ws.send(JSON.stringify({ id: my, method, params }))
+    })
+  await call('Runtime.enable')
+  const run = async (expr, timeout = 120_000) => {
+    const r = await call('Runtime.evaluate', { expression: `(async () => { ${expr} })()`, awaitPromise: true, returnByValue: true, timeout })
+    if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description ?? JSON.stringify(r.result.exceptionDetails).slice(0, 400))
+    return r.result?.result?.value
+  }
+  const until = async (expr, what, ms = 60_000) => {
+    const end = Date.now() + ms
+    let last
+    while (Date.now() < end) {
+      last = await run(expr).catch((e) => ({ error: String(e) }))
+      if (last && !last.error && last !== false) return last
+      await new Promise((r) => setTimeout(r, 400))
+    }
+    throw new Error(`${what} — gave up; last: ${JSON.stringify(last).slice(0, 300)}`)
+  }
+
+  await until(`return !!window.__agentTools && !!window.__chat && !!window.__stores && document.readyState === 'complete'`, 'the app’s dev hooks', 90_000)
+  log('the window is up')
+
+  if (want('image')) {
+    console.log('\nan image through the queue')
+    try {
+      const ready = await until(
+        `const g = window.__stores.useGen.getState(); await g.refreshRecipes?.(); const r = g.recipes.find((x) => x.id === 'qwen21-t2i'); return r?.available ? r.name : false`,
+        'Qwen Image on the mock ComfyUI',
+        60_000
+      )
+      check('a recipe is available on the mock ComfyUI', !!ready, ready)
+      const jobId = await run(`const g = window.__stores.useGen.getState(); const jobs = await g.submit({ recipeId: 'qwen21-t2i', params: { prompt: 'e2e: a lighthouse at dusk', aspect: '1:1' }, origin: { type: 'generate', id: 'image' } }); return jobs[0]?.id`)
+      check('Generate queued a job', !!jobId, jobId)
+      const done = await until(`const g = window.__stores.useGen.getState(); const j = g.jobs['${jobId}']; return j && (j.status === 'done' || j.status === 'error' || j.status === 'canceled') ? { status: j.status, outputs: j.outputs, error: j.error } : false`, 'the job finishing', 60_000)
+      check('the job finished', done.status === 'done', JSON.stringify(done))
+      const file = await run(`const S = window.__stores; await S.loadCollection('assets', true); const a = S.db.get('assets', ${JSON.stringify(done.outputs?.[0] ?? '')}); if (!a) return { found: false }; const r = await fetch(S.fileUrl(a.path)); return { found: true, kind: a.kind, ok: r.ok, bytes: (await r.arrayBuffer()).byteLength }`)
+      check('the picture is in the library and loads', file.found && file.ok && file.bytes > 100 && file.kind === 'image', JSON.stringify(file))
+    } catch (err) {
+      check('image flow', false, err.message)
+    }
+  }
+
+  if (want('chat')) {
+    console.log('\na chat turn')
+    try {
+      const chatId = await run(`return await window.__chat.startChat('Say hello', [], { askBeforeGenerating: false })`)
+      check('a chat was started', !!chatId, chatId)
+      const answer = await until(`const S = window.__stores; await S.loadCollection('chats'); const c = S.db.get('chats', '${chatId}'); const running = window.__chat.useRuntime.getState().running['${chatId}']; const a = c?.messages.filter((m) => m.role === 'assistant' && m.content).pop(); return a && !running ? a.content : false`, 'the reply', 60_000)
+      check('the agent answered with the model’s words', /mock model/i.test(answer), answer)
+    } catch (err) {
+      const seen = await run(`const S = window.__stores; const c = S.db.all('chats').sort((a, b) => b.createdAt - a.createdAt)[0]; return c ? { agent: c.agent, llm: c.llm, running: window.__chat.useRuntime.getState().running[c.id], messages: c.messages.map((m) => m.role + ': ' + String(m.content ?? '').slice(0, 160)) } : null`).catch(() => null)
+      check('chat flow', false, `${err.message} — ${JSON.stringify(seen)}`)
+    }
+  }
+
+  if (want('story')) {
+    console.log('\na story made, started and played')
+    try {
+      const tool = (name, args) => run(`const r = await window.__agentTools.run(${JSON.stringify(name)}, ${JSON.stringify(args)}, {}); return r.text`, 120_000).then((t) => JSON.parse(t))
+      const made = await tool('create_story', { title: 'E2E ridge', description: 'A smoke test.', opening: 'You stand on a windswept ridge above a sleeping valley.', confirm: true })
+      const scenario = made.id ?? made.scenario?.id ?? made.scenario_id
+      check('create_story made a scenario', !!scenario, JSON.stringify(made))
+      const started = await tool('start_story', { scenario, play_as: 'yourself', begin: false, confirm: true })
+      const adventure = started.id ?? started.adventure?.id ?? started.adventure_id
+      check('start_story made an adventure', !!adventure, JSON.stringify(started))
+      const turn = await tool('story_turn', { adventure, mode: 'do', text: 'draw my sword' })
+      const passage = JSON.stringify(turn)
+      check('story_turn wrote the next passage', passage.includes('lanterns of the valley'), passage)
+    } catch (err) {
+      check('story flow', false, err.message)
+    }
+  }
+
+  if (want('pages')) {
+    console.log('\nevery page')
+    const pages = ['/', '/stories', '/stories/new', '/stories/compose', '/characters', '/characters/studio', '/comfyui', '/generate/image', '/generate/video', '/generate/audio', '/generate/voice', '/studio', '/studio/music', '/studio/music/library/songs', '/studio/music/radio', '/studio/3d', '/assets', '/projects', '/trash', '/models', '/skills', '/skills/edit/new', '/connectors', '/connectors?tab=keys', '/agents', '/settings', '/settings?tab=appearance', '/settings?tab=images', '/settings?tab=gpus', '/settings?tab=computers', '/settings?tab=engine', '/settings?tab=agents', '/settings?tab=automations', '/settings?tab=storage', '/settings?tab=backups', '/settings?tab=phone', '/settings?tab=updates']
+    const broken = []
+    for (const p of pages) {
+      await run(`location.hash = ${JSON.stringify('#' + p)}`)
+      await new Promise((r) => setTimeout(r, 1300))
+      const bad = await run(`return document.body.innerText.includes('ran into a problem') || document.body.innerText.includes('needs a reload')`)
+      if (bad) broken.push(p)
+    }
+    check(`${pages.length} pages render without their error card`, !broken.length, broken.join(', '))
+  }
+
+  // ─── What went wrong along the way ──────────────────────────────────────────
+  console.log('\nlogs')
+  const benign = /THREE\.WebGLProgram|X4122|ResizeObserver loop|Download the React DevTools/i
+  const errs = consoleErrors.filter((e) => e && !benign.test(e))
+  check('no errors in the window’s console', !errs.length, errs.slice(0, 5).join(' | '))
+  const mainLog = existsSync(join(profile, 'logs', 'main.log')) ? readFileSync(join(profile, 'logs', 'main.log'), 'utf8') : ''
+  const mainErrs = mainLog.split(/\r?\n/).filter((l) => / ERROR /.test(l) && !benign.test(l))
+  check('no ERROR lines in main’s log', !mainErrs.length, mainErrs.slice(0, 5).join(' | '))
+  console.log(`  (${llmRequests.length} requests to the mock model)`)
+  ws.close()
+}
+
+try {
+  await main()
+} catch (err) {
+  check('the run', false, err?.stack ?? err)
+} finally {
+  for (const c of children) {
+    try {
+      if (process.platform === 'win32' && c.pid) spawnSync('taskkill', ['/PID', String(c.pid), '/T', '/F'], { stdio: 'ignore' })
+      else c.kill('SIGKILL')
+    } catch {}
+  }
+  llm.close()
+  await new Promise((r) => setTimeout(r, 800))
+  if (!has('--keep')) rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 })
+  else console.log(`\nkept ${work}`)
+  console.log(failures ? `\n${failures} failed` : '\nall passed')
+  process.exit(failures ? 1 : 0)
+}

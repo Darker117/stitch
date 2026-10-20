@@ -12,6 +12,7 @@
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "node scripts/test-all.mjs",
+    "e2e": "node scripts/e2e-smoke.mjs",
     "dist": "npm run searxng && npm run dsh && npm run craft && npm run strata && electron-vite build && electron-builder --win --x64",
     "postinstall": "install-electron",
     "icons": "node scripts/make-icons.mjs",
