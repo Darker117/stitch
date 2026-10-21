@@ -334,7 +334,7 @@ function StillConsistency({ s, set }: { s: AdventureSettings; set: (p: Partial<A
       />
       <SwitchRow
         label="Write the picture’s prompt from the turn"
-        help="The story model rewrites the turn into one prompt the way the image model reads best — tags for anime models, flowing prose for Krea, Qwen and Flux — keeping everyone, where they stand and what they do. Off: the prompt is put together from the planned shot as it is."
+        help="The story model rewrites the turn into one prompt the way the image model reads best — tags for anime models, flowing prose for Krea, Qwen and Flux — keeping everyone, where they stand and what they do, and naming the camera exactly (shot, angle, lens, how movement shows). A page is storyboarded panel by panel like a manga or manhwa: each panel its own shot and angle, speed lines, focus lines and impact bursts where things move. Off: the prompt is put together from the planned shot as it is."
         checked={s.imageGen?.writePrompt !== false}
         onChange={(writePrompt) => img({ writePrompt })}
       />

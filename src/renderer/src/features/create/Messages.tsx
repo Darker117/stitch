@@ -677,7 +677,7 @@ export function Messages({
                 {live && !group && !cards.length && !answer && (
                   <div className="flex items-center gap-1.5 pt-1.5">
                     {[0, 1, 2].map((i) => (
-                      <motion.span key={i} className="size-1.5 rounded-full bg-fg-3" animate={{ opacity: [0.25, 1, 0.25], y: [0, -2, 0] }} transition={{ duration: 1.1, repeat: Infinity, delay: i * 0.15 }} />
+                      <span key={i} className="typing-dot size-1.5 rounded-full bg-fg-3" style={{ animationDelay: `${i * 0.15}s` }} />
                     ))}
                   </div>
                 )}

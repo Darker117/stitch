@@ -8,6 +8,7 @@ import type { Chat, ChatToolCall, ID } from '@shared/types'
 import { errorText, invoke, on } from '@/lib/api'
 import { defaultLlm } from '@/lib/llm'
 import { isPhone } from '@/lib/platform'
+import { setBusy } from '@/lib/idle'
 import { beginRun, engineFor, ensureAgentsReady, failRun, isHarnessRunning, setRunTurn, useAgents, waitRunEnd } from '@/stores/agents'
 import { db } from '@/stores/db'
 import { toast } from '@/stores/toast'
@@ -26,6 +27,8 @@ interface RuntimeState {
 }
 
 export const useRuntime = create<RuntimeState>(() => ({ live: {}, running: {}, approvals: {} }))
+// A reply being written keeps the window busy (and a phone's link to the PC open in the background).
+useRuntime.subscribe((st) => setBusy('chat', Object.values(st.running).some(Boolean)))
 
 const handles = new Map<ID, { abort: () => void }>()
 /** Stop pressed before the turn had a handle (it was still picking its engine): it doesn't start. */

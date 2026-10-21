@@ -9,6 +9,7 @@
 //  - `sweepStitchOutputs` moves renders earlier versions left in `<output>/stitch` to the Recycle Bin.
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs'
+import { readdir, stat } from 'node:fs/promises'
 import { basename, isAbsolute, join, normalize, resolve, sep } from 'node:path'
 import { app, shell } from 'electron'
 import type { Asset, ComfyCopy } from '@shared/types'
@@ -251,25 +252,19 @@ export async function sweepStitchOutputs(busy: () => boolean): Promise<number> {
   if (busy()) return 0
   const cutoff = Date.now() - 30 * 60_000
   const files: string[] = []
-  const walk = (dir: string, depth: number): void => {
-    let names: string[]
-    try {
-      names = readdirSync(dir)
-    } catch {
-      return
-    }
+  // Asynchronously: these folders can be on a drive busy with a model download or Strata's load.
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    const names = await readdir(dir).catch(() => null)
+    if (!names) return
     for (const name of names) {
       const p = join(dir, name)
-      try {
-        const st = statSync(p)
-        if (st.isDirectory() && depth < 3) walk(p, depth + 1)
-        else if (st.isFile() && st.mtimeMs < cutoff) files.push(p)
-      } catch {
-        /* gone */
-      }
+      const st = await stat(p).catch(() => null)
+      if (!st) continue
+      if (st.isDirectory() && depth < 3) await walk(p, depth + 1)
+      else if (st.isFile() && st.mtimeMs < cutoff) files.push(p)
     }
   }
-  for (const dir of [...comfyFolders('output'), ...comfyFolders('input')]) walk(join(dir, 'stitch'), 0)
+  for (const dir of [...comfyFolders('output'), ...comfyFolders('input')]) await walk(join(dir, 'stitch'), 0)
   if (!files.length || busy()) return 0
   const n = await removeFiles(files, false)
   if (n) console.log(`[comfy] moved ${n} file${n === 1 ? '' : 's'} earlier versions of Stitch left in ComfyUI's folders to the Recycle Bin`)

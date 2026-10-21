@@ -10,14 +10,47 @@ import { isPhone } from '@/lib/platform'
 
 let active = typeof document === 'undefined' ? true : document.hasFocus()
 let idle = false
+/** The decorative loops rest: idle, or asked to stay calm while someone looks (a hot phone — `setCalm`). */
+let decor = false
+const calm = new Set<string>()
 const listeners = new Set<() => void>()
 
 function update(): void {
   const next = !active || document.hidden
-  if (next === idle) return
+  const rest = next || calm.size > 0
+  if (next === idle && rest === decor) return
   idle = next
-  document.documentElement.dataset.idle = idle ? 'true' : 'false'
+  decor = rest
+  // CSS rests only decoration on it, so calm counts there too; `isIdle()` stays "nobody's looking".
+  document.documentElement.dataset.idle = rest ? 'true' : 'false'
   listeners.forEach((fn) => fn())
+}
+
+/**
+ * Rest the decorative loops even while someone looks (`reason` names who asks — the phone app while it runs hot).
+ * Only decoration: what depends on whether anyone is looking (`isIdle`) doesn't change.
+ */
+export function setCalm(reason: string, on: boolean): void {
+  if (on) calm.add(reason)
+  else calm.delete(reason)
+  if (typeof document !== 'undefined') update()
+}
+
+/** Decoration rests now (idle, or calm). */
+export function decorResting(): boolean {
+  return decor
+}
+
+/** True while decoration rests (re-renders when that changes). */
+export function useDecorRest(): boolean {
+  return useSyncExternalStore(
+    (fn) => {
+      listeners.add(fn)
+      return () => listeners.delete(fn)
+    },
+    () => decor,
+    () => false
+  )
 }
 
 let installed = false
@@ -70,6 +103,11 @@ const parts = new Map<string, boolean>()
  * Something in the window must keep running at full speed while it's minimised / in the tray (`part` names who:
  * the shell's watch over calls, turns and renders; the AI radio). Main hears the sum.
  */
+/** The parts busy right now (the phone keeps its link to the PC open in the background while one of them is). */
+export function busyParts(): string[] {
+  return [...parts].filter(([, b]) => b).map(([p]) => p)
+}
+
 export function setBusy(part: string, busy: boolean): void {
   parts.set(part, busy)
   const any = [...parts.values()].some(Boolean)

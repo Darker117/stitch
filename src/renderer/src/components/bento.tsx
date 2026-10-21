@@ -8,7 +8,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion, useReducedMotion, type Transition } from 'motion/react'
 import { cn } from '@/lib/utils'
-import { isIdle } from '@/lib/idle'
+import { decorResting } from '@/lib/idle'
 
 export interface BentoItem {
   key: string
@@ -143,7 +143,7 @@ export function Bento({ items, className, every = 3000, label = 'Featured' }: { 
     if (!grid || reduce || !size) return
     const t = setInterval(() => {
       // Resting while nobody's looking (hidden, the window idle, scrolled away), like the other decorative loops.
-      if (held.current || document.hidden || isIdle() || !onScreen.current) return
+      if (held.current || document.hidden || decorResting() || !onScreen.current) return
       const kind = step.current++ % 4
       if (kind === 0 || kind === 2) slideRow(kind === 0 ? 0 : 1)
       else roll()

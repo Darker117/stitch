@@ -12,6 +12,8 @@ import { db, useDoc } from '@/stores/db'
 import { claimPlayback } from '@/components/audio'
 import { toast } from '@/stores/toast'
 import { playable, shuffled, similarSongs } from '../library/song-utils'
+import { setBusy } from '@/lib/idle'
+import { isPhone } from '@/lib/platform'
 
 export type RepeatMode = 'off' | 'all' | 'one'
 
@@ -142,6 +144,8 @@ function audio(): HTMLAudioElement {
   a.muted = !!saved.muted
   a.addEventListener('play', () => usePlayer.setState({ playing: true }))
   a.addEventListener('pause', () => usePlayer.setState({ playing: false, time: a.currentTime }))
+  // On a phone the link to the PC stays open in the background while music plays (plays counted, the queue topped up).
+  if (isPhone) usePlayer.subscribe((st, prev) => st.playing !== prev.playing && setBusy('audio', st.playing))
   a.addEventListener('waiting', () => usePlayer.setState({ loading: true }))
   a.addEventListener('canplay', () => usePlayer.setState({ loading: false }))
   a.addEventListener('playing', () => {

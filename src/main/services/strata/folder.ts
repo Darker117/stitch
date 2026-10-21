@@ -1,6 +1,7 @@
 // A Strata folder on disk: is it one, which models are installed (its `strata-<tag>.json` run configs), where its
 // Python is, and where Strata's own setup says other installs live. Read-only.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { access, readdir, readFile, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { strataModelTitle, STRATA_PORT, type StrataModel } from '@shared/strata'
 
@@ -89,20 +90,22 @@ const argOf = (args: unknown[], k: string): string | undefined => {
   return i >= 0 && typeof args[i + 1] === 'string' ? (args[i + 1] as string) : undefined
 }
 
-/** What a config runs (Strata's MCP server describes them the same way). */
-export function describe(c: StrataConfig): StrataModel {
+/** What a config runs (Strata's MCP server describes them the same way). `checked` = its files already looked at (`describeAsync`). */
+export function describe(c: StrataConfig, checked?: { gone: Set<string>; lastUsed?: number }): StrataModel {
   const args = c.cfg.args as unknown[]
   const files = [c.cfg.exe, ...args.filter((a) => typeof a === 'string' && /\.gguf$/i.test(a))].filter((p): p is string => typeof p === 'string')
-  const missing = files.filter((p) => !existsSync(p))
+  const missing = files.filter((p) => (checked ? checked.gone.has(p) : !existsSync(p)))
   if (!c.cfg.exe) missing.unshift('the engine')
   const ctx = Number(argOf(args, '--max-context'))
   const gpu = c.cfg.gpu
   const gpus = Array.isArray(gpu) ? gpu.filter((g): g is number => typeof g === 'number') : typeof gpu === 'number' ? [gpu] : undefined
-  let lastUsed: number | undefined
-  try {
-    lastUsed = statSync(c.path).mtimeMs
-  } catch {
-    /* gone */
+  let lastUsed: number | undefined = checked?.lastUsed
+  if (!checked) {
+    try {
+      lastUsed = statSync(c.path).mtimeMs
+    } catch {
+      /* gone */
+    }
   }
   return {
     id: c.tag,
@@ -116,6 +119,64 @@ export function describe(c: StrataConfig): StrataModel {
     ...(missing.length ? { missing: missing.slice(0, 3) } : {}),
     ...(lastUsed ? { lastUsed } : {})
   }
+}
+
+// ─── The same, without blocking ──────────────────────────────────────────────
+// Strata streams its 60–110 GB model off this folder's drive: a sync read there waits behind it (the whole app froze
+// for minutes). The status reads the folder only through these.
+
+const there = (p: string): Promise<boolean> => access(p).then(() => true, () => false)
+const readJson = <T>(p: string): Promise<T | undefined> => readFile(p, 'utf8').then((t) => JSON.parse(t.replace(/^\uFEFF/, '')) as T, () => undefined)
+
+export async function isStrataFolderAsync(dir: string | undefined): Promise<boolean> {
+  return !!dir && (await there(join(dir, 'serve', 'server.py'))) && (await there(join(dir, 'setup.py')))
+}
+
+export async function configsAsync(dir: string): Promise<StrataConfig[]> {
+  const names = await readdir(dir).then((n) => n.filter((x) => /^strata-.+\.json$/i.test(x) && !/\.shared-settings\.json$/i.test(x)), () => [] as string[])
+  const out: (StrataConfig & { at: number })[] = []
+  for (const n of names) {
+    const path = join(dir, n)
+    const cfg = await readJson<Record<string, unknown>>(path)
+    if (!cfg || typeof cfg !== 'object' || !Array.isArray(cfg.args)) continue
+    const at = await stat(path).then((s) => s.mtimeMs, () => 0)
+    out.push({ path, tag: n.slice('strata-'.length, -'.json'.length).toLowerCase(), cfg, at })
+  }
+  return out.sort((a, b) => b.at - a.at)
+}
+
+/** `describe` with its files checked asynchronously. */
+export async function describeAsync(c: StrataConfig): Promise<StrataModel> {
+  const args = c.cfg.args as unknown[]
+  const files = [c.cfg.exe, ...args.filter((a) => typeof a === 'string' && /\.gguf$/i.test(a))].filter((p): p is string => typeof p === 'string')
+  const gone = new Set<string>()
+  for (const f of files) if (!(await there(f))) gone.add(f)
+  const lastUsed = await stat(c.path).then((s) => s.mtimeMs, () => undefined)
+  return describe(c, { gone, lastUsed })
+}
+
+export async function folderFactsAsync(dir: string): Promise<{ own?: OwnCopy; version?: string; engine?: string; needsSetup: boolean }> {
+  const ownJ = await readJson<OwnCopy>(join(stitchDir(dir), 'stitch.json'))
+  const own = ownJ && typeof ownJ.version === 'string' ? ownJ : undefined
+  const engine = (await readJson<{ version?: string }>(join(dir, 'engine', 'BUILD.json')))?.version
+  let version = own?.version
+  if (!version) {
+    try {
+      const git = join(dir, '.git')
+      const head = (await readFile(join(git, 'HEAD'), 'utf8')).trim()
+      const ref = /^ref: (.+)$/.exec(head)?.[1]
+      const sha = ref ? (await readFile(join(git, ref), 'utf8')).trim() : head
+      const packed = await readFile(join(git, 'packed-refs'), 'utf8').catch(() => '')
+      const tags = await readdir(join(git, 'refs', 'tags')).catch(() => [] as string[])
+      let tag: string | undefined
+      for (const t of tags) if ((await readFile(join(git, 'refs', 'tags', t), 'utf8').catch(() => '')).trim() === sha) tag = t
+      tag ??= new RegExp(`^${sha} refs/tags/(\\S+)$`, 'm').exec(packed)?.[1]
+      if (tag) version = tag.replace(/^v/, '')
+    } catch {
+      /* not a clone */
+    }
+  }
+  return { ...(own ? { own } : {}), ...(version ?? engine ? { version: version ?? engine } : {}), ...(engine ? { engine } : {}), needsSetup: !(await there(venvPython(dir))) }
 }
 
 /** The API key a config set (the server then wants it): never shown, only sent. */

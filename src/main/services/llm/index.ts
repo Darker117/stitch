@@ -14,7 +14,7 @@ import { ThinkSplitter, type ThinkSink } from './think'
 import { continuationRequest, fitNotes, llamaContinue, ThinkCounter } from './budget'
 import { learnedCap } from './common'
 import { holdModel, type ModelHold } from './inuse'
-import { llamaModelInfo, llamaModels, llamaReady, llamaState } from '../llama'
+import { ggufLoaded, llamaModelInfo, llamaModels, llamaReady, llamaState } from '../llama'
 import { STRATA_CONNECTOR } from '@shared/strata'
 
 const active = new Map<string, AbortController>()
@@ -114,6 +114,7 @@ export async function runLlm(req: LlmRequest, sink: ThinkSink, signal: AbortSign
 
 async function runLlmOnce(req: LlmRequest, sink: ThinkSink, signal: AbortSignal, hold: ModelHold): Promise<LlmResult> {
   let c = connector(req.connectorId)
+  if (c.kind === 'llamacpp') await ggufLoaded(req.model)
   const listed = c.kind === 'llamacpp' ? undefined : c.models?.find((m) => m.id === req.model)
   // The reply's own cap, before thinking gets room on top: a continuation gets this one.
   const replyCap = req.maxTokens

@@ -54,7 +54,7 @@ function Typing(): React.JSX.Element {
   return (
     <div className="flex h-5 items-center gap-1">
       {[0, 1, 2].map((i) => (
-        <motion.span key={i} className="size-1.5 rounded-full bg-fg-3" animate={{ opacity: [0.3, 1, 0.3], y: [0, -2, 0] }} transition={{ duration: 1, repeat: Infinity, delay: i * 0.15, ease: 'easeInOut' }} />
+        <span key={i} className="typing-dot size-1.5 rounded-full bg-fg-3" style={{ animationDelay: `${i * 0.15}s`, animationDuration: '1s', '--td-lo': 0.3 } as React.CSSProperties} />
       ))}
     </div>
   )

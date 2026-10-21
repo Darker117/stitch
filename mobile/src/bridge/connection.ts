@@ -26,7 +26,16 @@ interface LinkStore {
   downSince: number | null
   /** Joining the PC's own Wi-Fi right now. */
   joining?: boolean
+  /** The app is in the background with nothing that needs the PC: the link is closed until it comes back (`rest`). */
+  resting?: boolean
 }
+
+/**
+ * How long the app sits in the background before the link rests. Every event the PC sends (a render's progress up
+ * to 5× a second, every document change) kept the phone's CPU and radio working in a pocket — the heat and the
+ * battery — while nobody could see any of it. Coming back opens the link again and catches up (`db:since`).
+ */
+const REST_AFTER_MS = 45_000
 
 export const useLink = create<LinkStore>(() => ({ state: 'idle', pairing: null, endpoint: null, host: null, route: 'LAN', pcName: '', failures: 0, downSince: null }))
 
@@ -154,6 +163,11 @@ class Link {
   /** Try again right now (app resumed, network changed, user tapped Retry). */
   kick(): void {
     if (this.stopped) return
+    // Resting in the background: a network change doesn't wake it; coming back on screen does.
+    if (this.resting) {
+      if (typeof document !== 'undefined' && document.hidden) return
+      return this.wake()
+    }
     if (useLink.getState().state === 'ready') {
       // Still alive after the phone slept? A socket that died meanwhile doesn't say so: no answer soon = reconnect.
       const asked = Date.now()
@@ -469,10 +483,68 @@ class Link {
 
   /** The app went to the background or came back (the visibilitychange listener below). */
   shown(visible: boolean): void {
+    if (!visible) this.planRest()
+    else {
+      this.cancelRest()
+      if (this.resting) return this.wake()
+    }
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN || useLink.getState().state !== 'ready') return
     if (!visible) return this.stopTimers()
     this.startPing()
     this.kick()
+  }
+
+  // ─── Resting in the background ─────────────────────────────────────────────
+
+  private restTimer: ReturnType<typeof setTimeout> | null = null
+  private resting = false
+  private holds: (() => boolean)[] = []
+
+  /** Keep the link open in the background while `need()` says so (a call, music, an upload, a render on the phone…). */
+  holdWhile(need: () => boolean): void {
+    this.holds.push(need)
+  }
+
+  private held(): boolean {
+    return this.pending.size > 0 || this.waiting.length > 0 || this.holds.some((h) => {
+      try {
+        return h()
+      } catch {
+        return false
+      }
+    })
+  }
+
+  private planRest(): void {
+    this.cancelRest()
+    // Dev builds: localStorage stitch.dev.restMs shortens it for tests.
+    const dev = import.meta.env.DEV || import.meta.env.MODE === 'development' ? Number(globalThis.localStorage?.getItem('stitch.dev.restMs')) : 0
+    this.restTimer = setTimeout(() => this.rest(), dev > 0 ? dev : REST_AFTER_MS)
+  }
+
+  private cancelRest(): void {
+    if (this.restTimer) clearTimeout(this.restTimer)
+    this.restTimer = null
+  }
+
+  private rest(): void {
+    this.restTimer = null
+    if (typeof document === 'undefined' || !document.hidden || this.stopped || this.resting) return
+    // Something still needs the PC: look again a little later.
+    if (useLink.getState().state !== 'ready' || this.held()) return this.planRest()
+    this.resting = true
+    this.closeSocket()
+    useLink.setState({ state: 'idle', resting: true })
+  }
+
+  /** Back from a rest: connect again (and rest again later when it was only a background call that needed it). */
+  private wake(): void {
+    if (!this.resting) return
+    this.resting = false
+    useLink.setState({ resting: false })
+    this.attempt = 0
+    if (!this.ws) this.connect()
+    if (typeof document !== 'undefined' && document.hidden) this.planRest()
   }
 
   private stopTimers(): void {
@@ -534,6 +606,8 @@ class Link {
       }
       if (this.ready && this.ws) return send()
       if (useLink.getState().state === 'unpaired') return reject(new Error('This phone is not paired with a PC'))
+      // Something in the background needs the PC while the link rests: open it for this.
+      if (this.resting) this.wake()
       // Hold the call until the link is back (briefly).
       const timer = setTimeout(() => {
         this.waiting = this.waiting.filter((w) => w.timer !== timer)
@@ -571,5 +645,6 @@ class Link {
 }
 
 export const link = new Link()
+if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof window !== 'undefined') (window as unknown as { __link: unknown }).__link = { link, useLink }
 
 if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => link.shown(!document.hidden))

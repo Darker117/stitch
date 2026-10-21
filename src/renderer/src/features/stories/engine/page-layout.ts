@@ -6,6 +6,7 @@
 // one panel. Pure; `media.ts planStill` uses it, `node scripts/test-story-page.mjs`.
 import type { LayoutBox } from '@shared/layout'
 import type { ShotLine, StoryShot } from '@shared/types'
+import type { PanelPlan } from './page-planner'
 
 export type PageStyle = 'manga' | 'manhwa' | 'comic'
 
@@ -132,6 +133,49 @@ export interface PagePanel {
   lines: ShotLine[]
   /** What the panel shows, in words (its own prompt). */
   desc: string
+  /** The storyboard's camera, movement and effects for it (`page-planner.ts`); else the shot's own camera. */
+  plan?: PanelPlan
+}
+
+/** A panel's camera in words, first thing in its box: "low-angle close-up, 85mm lens". */
+export function panelCamera(p: Pick<PagePanel, 'shot' | 'plan'>): string {
+  const shot = p.plan?.shot ?? p.shot.camera.shot
+  const angle = p.plan?.angle ?? p.shot.camera.angle
+  const lens = p.plan?.lens ?? p.shot.camera.lens
+  const view = p.shot.camera.view === 'pov' && !p.plan ? 'pov' : p.shot.camera.view === 'over-the-shoulder' && !p.plan ? 'over-the-shoulder' : undefined
+  const size = /shot|insert/i.test(shot) ? shot : `${shot} shot`
+  const a = !angle || /eye/i.test(angle) ? 'eye-level' : /over-the-shoulder|pov/i.test(angle) ? '' : angle.replace(/ angle$/, '-angle')
+  const head = [a, size, /over-the-shoulder/i.test(angle ?? '') || view === 'over-the-shoulder' ? 'over the shoulder' : /pov/i.test(angle ?? '') || view === 'pov' ? "from the player's eyes" : ''].filter(Boolean).join(' ')
+  return [head, lens ? (/lens/i.test(lens) ? lens : `${lens} lens`) : ''].filter(Boolean).join(', ')
+}
+
+/** How movement is drawn in a still panel, read from what moves (the storyboard's own words win). */
+const MARKS: [RegExp, string, string][] = [
+  [/\b(run|runs|running|sprint|dash|charg|rush|flee|chas)/i, 'speed lines streaking behind them', 'motion blur trailing behind them'],
+  [/\b(jump|leap|lung|dive|fall|tumbl)/i, 'motion lines tracing the leap', 'a soft motion trail through the leap'],
+  [/\b(punch|strike|hit|slash|swing|stab|kick|clash|slam|smash|blow)/i, 'an impact burst where the blow lands', 'a bright impact flash where the blow lands'],
+  [/\b(spin|whirl|twirl|whip)/i, 'curved motion lines around the turn', 'a curved motion blur around the turn'],
+  [/\b(shout|scream|yell|roar|bellow)/i, 'focus lines radiating from the speaker', 'a dramatic glow behind the speaker'],
+  [/\b(gasp|shock|startl|stunned|freez)/i, 'focus lines and a stark highlight on the face', 'a sudden light and shadow on the face'],
+  [/\b(push.?in|dolly.?in|zoom.?in|move.?in)/i, 'focus lines converging on the subject', 'a slight radial blur toward the subject'],
+  [/\b(whip.?pan|pan|track)/i, 'horizontal motion blur across the background', 'horizontal motion blur across the background'],
+  [/\b(crane|descend|tilt.?down)/i, 'a steep look down into the scene', 'a steep look down into the scene']
+]
+
+/** Movement marks for a panel: what its people and its camera do, as speed lines / blur / bursts (manhwa: softer). */
+export function motionMarks(words: string, style: PageStyle): string[] {
+  const out: string[] = []
+  for (const [re, ink, soft] of MARKS) if (re.test(words)) out.push(style === 'manhwa' ? soft : ink)
+  return [...new Set(out)].slice(0, 2)
+}
+
+/** What a panel's box says: its camera first, then who and what it frames, then how movement and effects are drawn. */
+export function panelDesc(p: PagePanel, i: number, style: PageStyle): string {
+  const what = p.plan ? [p.plan.frames, p.plan.action, p.plan.expression].filter(Boolean).join(', ') : ''
+  const moving = [p.shot.camera.motion, ...p.shot.subjects.flatMap((s) => [s.action, s.motion, s.pose])].filter(Boolean).join('. ')
+  const marks = p.plan?.movement ? [p.plan.movement] : motionMarks(moving, style)
+  const effects = p.plan?.effects ?? []
+  return [`Comic panel ${i + 1} with a thin black border — ${panelCamera(p)}`, what, p.desc, marks.length ? `Movement: ${marks.join('; ')}` : '', effects.length ? `Drawn effects (no lettering in them): ${effects.join(', ')}` : ''].filter(Boolean).join('. ').replace(/\.\./g, '.')
 }
 
 export interface StoryPage {
@@ -148,6 +192,13 @@ const STYLE_WORDS: Record<PageStyle, string> = {
   comic: 'a comic book page read left to right'
 }
 
+/** How each kind of page is drawn (its conventions, added to the caption; the story's own look decides the rest). */
+const STYLE_CRAFT: Record<PageStyle, string> = {
+  manga: 'Manga paneling: a different camera in every panel, crisp ink line art, screentone shading, speed lines and focus lines where things move or hit',
+  manhwa: 'Webtoon paneling: cinematic panels with generous space between them, soft cel shading, dramatic close-ups for emotion, soft motion blur and glow for movement',
+  comic: 'Comic paneling: a different camera in every panel, bold inks, dynamic angles, motion lines and impact bursts'
+}
+
 /** The page's caption: what kind of page, how many panels, who is in it (the same people in every panel). */
 export function pageCaption(style: PageStyle, panels: PagePanel[], look: string): string {
   // each person once, with how they look where they have no picture (the first look the story gave them)
@@ -155,7 +206,7 @@ export function pageCaption(style: PageStyle, panels: PagePanel[], look: string)
   for (const s of panels.flatMap((p) => p.shot.subjects)) if (!seen.has(s.name) || (!seen.get(s.name) && s.look)) seen.set(s.name, s.look)
   const people = [...seen].map(([name, look]) => (look ? `${name} (${look})` : name))
   const kind = panels.length > 1 ? `${STYLE_WORDS[style].replace(/^a /, `A `)} with ${panels.length} panels, thin black borders and white gutters` : 'A single comic panel'
-  return [kind, look.trim(), people.length ? `The same ${people.length === 1 ? 'character' : 'characters'} throughout: ${people.join(', ')}, each looking exactly the same in every panel.` : '', 'Speech bubbles hold the exact words given, cleanly lettered.'].filter(Boolean).join('. ').replace(/\.\./g, '.')
+  return [kind, panels.length > 1 ? STYLE_CRAFT[style] : '', look.trim(), people.length ? `The same ${people.length === 1 ? 'character' : 'characters'} throughout: ${people.join(', ')}, each looking exactly the same in every panel.` : '', 'Speech bubbles hold the exact words given, cleanly lettered; no other text, captions or sound-effect words anywhere.'].filter(Boolean).join('. ').replace(/\.\./g, '.')
 }
 
 /** Every box of the page: each panel, the people in it, and each line's bubble with its words. */
@@ -165,7 +216,7 @@ export function storyPage(panels: PagePanel[], style: PageStyle): StoryPage {
   const lines: ShotLine[] = []
   panels.forEach((p, i) => {
     const r = rects[i]
-    if (panels.length > 1) boxes.push({ id: `panel${i + 1}`, kind: 'object', ...r, desc: `Comic panel ${i + 1} with a thin black border: ${p.desc}` })
+    if (panels.length > 1) boxes.push({ id: `panel${i + 1}`, kind: 'object', ...r, desc: panelDesc(p, i, style) })
     for (const c of characterBoxes(p.shot, r)) {
       const s = p.shot.subjects.find((x) => x.name === c.name)
       boxes.push({ id: `p${i + 1}-${c.name}`, kind: 'character', ...c.box, desc: [c.name, s?.look, s?.pose, s?.action, s?.expression].filter(Boolean).join(', ') })

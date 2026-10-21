@@ -80,23 +80,37 @@ function readJson<T>(file: string): T | undefined {
 }
 
 function writeJson(file: string, value: unknown): void {
+  memo.installed = memo.external = undefined
   mkdirSync(dirname(file), { recursive: true })
   writeFileSync(file + '.tmp', JSON.stringify(value, null, 2))
   renameSync(file + '.tmp', file)
 }
 
+/**
+ * These two are asked many times a second (every ComfyUI path goes through them) and each looked at the disk — a drive
+ * busy with a model download or Strata's load held the whole app up on them. They're kept 5 s; the engine's own writes
+ * (install, update, switching) and a changed ComfyUI folder forget them at once.
+ */
+const memo: { installed?: { at: number; v: ComfyEngineInstalled | undefined; key: string }; external?: { at: number; v: string | undefined; key: string } } = {}
+
 /** The installed engine, when its code and its Python are both there. */
 export function installedEngine(): ComfyEngineInstalled | undefined {
+  const key = engineRoot()
+  if (memo.installed && memo.installed.key === key && Date.now() - memo.installed.at < 5000) return memo.installed.v
   const cur = readJson<ComfyEngineInstalled & { format?: number }>(currentFile())
-  if (!cur?.dir || !existsSync(join(engineRoot(), cur.dir, 'main.py')) || !existsSync(venvPython())) return undefined
-  return cur
+  const v = !cur?.dir || !existsSync(join(engineRoot(), cur.dir, 'main.py')) || !existsSync(venvPython()) ? undefined : cur
+  memo.installed = { at: Date.now(), v, key }
+  return v
 }
 
 /** Settings' ComfyUI folder or Stability Matrix's — a ComfyUI the user has besides Stitch's. */
 export function externalComfyDir(): string | undefined {
   const s = getSettings()
-  if (s.comfyDir && existsSync(join(s.comfyDir, 'main.py'))) return s.comfyDir
-  return detectStabilityMatrix()?.comfyDir
+  const key = s.comfyDir ?? ''
+  if (memo.external && memo.external.key === key && Date.now() - memo.external.at < 5000) return memo.external.v
+  const v = s.comfyDir && existsSync(join(s.comfyDir, 'main.py')) ? s.comfyDir : detectStabilityMatrix()?.comfyDir
+  memo.external = { at: Date.now(), v, key }
+  return v
 }
 
 /** Stitch's own ComfyUI when it's the one in use: code, data (--base-directory) and Python. */

@@ -1,7 +1,10 @@
 // GGUF header reader + memory estimate for the text engine's planner and guardrails.
 // Only the metadata section is read (a few MB at most, even with a 250k-token vocabulary);
-// tensor data is never touched. Results are cached by path + size + mtime.
+// tensor data is never touched. Results are cached by path + size + mtime. Model files often sit on a drive that's
+// busy (a USB SSD streaming 60 GB into Strata or LM Studio), so the async reader (`ggufMetaAsync`) is what the app
+// uses: lists and planners read only the cache (`peekGgufMeta`, `ggufMeta` for a header already read).
 import { closeSync, openSync, readSync, statSync } from 'node:fs'
+import { open, stat } from 'node:fs/promises'
 import { templateThinking } from '@shared/llm-params'
 
 export interface GgufMeta {
@@ -38,17 +41,32 @@ export interface GgufMeta {
 const T = { U8: 0, I8: 1, U16: 2, I16: 3, U32: 4, I32: 5, F32: 6, BOOL: 7, STR: 8, ARR: 9, U64: 10, I64: 11, F64: 12 } as const
 const FIXED: Record<number, number> = { 0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8 }
 
+/** The header ran past the bytes read ahead (`readGgufKvAsync` reads more and tries again). */
+class NeedMore extends Error {}
+
 class Reader {
   private buf = Buffer.alloc(0)
   private off = 0
   private filePos = 0
   private fd: number
-  constructor(fd: number) {
+  private ahead?: Buffer
+  /** `ahead` = the file's first bytes, read already: reading past them throws `NeedMore` (unless they're the whole file). */
+  constructor(fd: number, ahead?: Buffer, private whole = false) {
     this.fd = fd
+    this.ahead = ahead
   }
   private need(n: number): void {
     if (this.buf.length - this.off >= n) return
     const keep = this.buf.subarray(this.off)
+    if (this.ahead) {
+      const chunk = this.ahead.subarray(this.filePos, this.filePos + Math.max(n, 1 << 20))
+      if (chunk.length < n - keep.length && !this.whole) throw new NeedMore()
+      this.filePos += chunk.length
+      this.buf = Buffer.concat([keep, chunk])
+      this.off = 0
+      if (this.buf.length < n) throw new Error('GGUF header is truncated')
+      return
+    }
     const chunk = Buffer.alloc(Math.max(n, 1 << 20))
     const got = readSync(this.fd, chunk, 0, chunk.length, this.filePos)
     this.filePos += got
@@ -115,58 +133,105 @@ type Value = number | boolean | string | (number | boolean)[] | { count: number 
 export function readGgufKv(path: string): Map<string, Value> {
   const fd = openSync(path, 'r')
   try {
-    const r = new Reader(fd)
-    if (r.u32() !== 0x46554747) throw new Error('Not a GGUF file')
-    const version = r.u32()
-    if (version < 2) throw new Error(`GGUF v${version} is too old`)
-    r.u64() // tensors
-    const kvCount = r.u64()
-    const out = new Map<string, Value>()
-    for (let i = 0; i < kvCount; i++) {
-      const key = r.str()
-      const type = r.u32()
-      if (type !== T.ARR) {
-        out.set(key, r.scalar(type))
-        continue
-      }
-      const et = r.u32()
-      const count = r.u64()
-      if (et === T.STR) {
-        for (let j = 0; j < count; j++) r.skip(r.u64())
-        out.set(key, { count })
-      } else if (FIXED[et] && count <= 4096) {
-        const arr: (number | boolean)[] = []
-        for (let j = 0; j < count; j++) arr.push(r.scalar(et) as number | boolean)
-        out.set(key, arr)
-      } else if (FIXED[et]) {
-        r.skip(FIXED[et] * count)
-        out.set(key, { count })
-      } else throw new Error('Nested GGUF arrays are not supported')
-    }
-    return out
+    return parseKv(new Reader(fd))
   } finally {
     closeSync(fd)
   }
+}
+
+/** The same without blocking: the file's first 4 MB read ahead (asynchronously), more when the header is longer. */
+export async function readGgufKvAsync(path: string): Promise<Map<string, Value>> {
+  const fh = await open(path, 'r')
+  try {
+    const size = (await fh.stat()).size
+    for (let want = 4 << 20; ; want *= 4) {
+      const len = Math.min(want, size)
+      const buf = Buffer.alloc(len)
+      let got = 0
+      while (got < len) {
+        const r = await fh.read(buf, got, len - got, got)
+        if (!r.bytesRead) break
+        got += r.bytesRead
+      }
+      try {
+        return parseKv(new Reader(-1, buf.subarray(0, got), got >= size))
+      } catch (err) {
+        if (!(err instanceof NeedMore) || len >= size || want >= 1 << 30) throw err instanceof NeedMore ? new Error('GGUF header is truncated') : err
+      }
+    }
+  } finally {
+    await fh.close()
+  }
+}
+
+function parseKv(r: Reader): Map<string, Value> {
+  if (r.u32() !== 0x46554747) throw new Error('Not a GGUF file')
+  const version = r.u32()
+  if (version < 2) throw new Error(`GGUF v${version} is too old`)
+  r.u64() // tensors
+  const kvCount = r.u64()
+  const out = new Map<string, Value>()
+  for (let i = 0; i < kvCount; i++) {
+    const key = r.str()
+    const type = r.u32()
+    if (type !== T.ARR) {
+      out.set(key, r.scalar(type))
+      continue
+    }
+    const et = r.u32()
+    const count = r.u64()
+    if (et === T.STR) {
+      for (let j = 0; j < count; j++) r.skip(r.u64())
+      out.set(key, { count })
+    } else if (FIXED[et] && count <= 4096) {
+      const arr: (number | boolean)[] = []
+      for (let j = 0; j < count; j++) arr.push(r.scalar(et) as number | boolean)
+      out.set(key, arr)
+    } else if (FIXED[et]) {
+      r.skip(FIXED[et] * count)
+      out.set(key, { count })
+    } else throw new Error('Nested GGUF arrays are not supported')
+  }
+  return out
 }
 
 const num = (v: Value | undefined): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
 
 const cache = new Map<string, { sig: string; meta: GgufMeta | null }>()
 
-/** The cached header when it's been read already (never touches the file beyond a stat). */
+/** The header as last read (no disk access at all — `ggufMetaAsync` keeps it current); undefined = not read yet. */
 export function peekGgufMeta(path: string): GgufMeta | null | undefined {
-  const hit = cache.get(path)
-  if (!hit) return undefined
-  try {
-    const st = statSync(path)
-    return hit.sig === `${st.size}:${st.mtimeMs}` ? hit.meta : undefined
-  } catch {
-    return undefined
-  }
+  return cache.get(path)?.meta
 }
 
-/** Model shape from the GGUF header (null when the file can't be read). */
+/** Model shape from the GGUF header, read without blocking (null when the file can't be read); cached by size + mtime. */
+export async function ggufMetaAsync(path: string): Promise<GgufMeta | null> {
+  let sig: string
+  try {
+    const st = await stat(path)
+    sig = `${st.size}:${st.mtimeMs}`
+  } catch {
+    return null
+  }
+  const hit = cache.get(path)
+  if (hit?.sig === sig) return hit.meta
+  let meta: GgufMeta | null = null
+  try {
+    meta = parse(await readGgufKvAsync(path))
+  } catch {
+    meta = null
+  }
+  cache.set(path, { sig, meta })
+  return meta
+}
+
+/**
+ * Model shape from the GGUF header (null when the file can't be read): the cached one when it's been read (the async
+ * reader keeps it current), else read now — on the main thread, so only where a header is needed at once.
+ */
 export function ggufMeta(path: string): GgufMeta | null {
+  const known = cache.get(path)
+  if (known) return known.meta
   let sig: string
   try {
     const st = statSync(path)

@@ -9,6 +9,7 @@ import { create } from 'zustand'
 import type { Asset } from '@shared/types'
 import { link, useLink } from '@mobile/bridge/connection'
 import { deleteByPath, localSrc, preloadWeb, readJson, writeBytes, writeJson } from './fsio'
+import { isHot } from '../device/thermal'
 
 interface CacheEntry {
   file: string
@@ -174,6 +175,11 @@ async function pump(): Promise<void> {
   running = true
   try {
     while (queue.length && useLink.getState().state === 'ready') {
+      // A hot phone (or one in the background) fetches nothing more until it's cool and on screen again.
+      if (document.hidden || isHot()) {
+        await new Promise((r) => setTimeout(r, 15_000))
+        continue
+      }
       const path = queue[0]
       if (useMediaCache.getState().entries[path]) {
         queue.shift()

@@ -239,12 +239,23 @@ export interface StitchDevicePlugin {
   deleteFile(opts: { path: string }): Promise<void>
   /** Safe-area and keyboard insets in CSS px (the WebView doesn't report env() reliably). */
   insets(): Promise<{ top: number; bottom: number; left: number; right: number; ime: number }>
+  /** How warm the phone is: Android's thermal status (0 none, 1 light, 2 moderate, 3 severe…), the 10 s headroom forecast (1 = throttling), power saving. */
+  thermal(): Promise<PhoneThermal>
+  /** Ask the display for a refresh rate (60 cools the phone down; 0 = the system's own choice). */
+  frameRate(opts: { fps: number }): Promise<void>
 
   addListener(event: 'download', fn: (e: DownloadEvent) => void): Promise<PluginListenerHandle>
   addListener(event: 'text', fn: (e: TextEvent) => void): Promise<PluginListenerHandle>
   addListener(event: 'image', fn: (e: ImageEvent) => void): Promise<PluginListenerHandle>
   addListener(event: 'insets', fn: (e: { top: number; bottom: number; left: number; right: number; ime: number }) => void): Promise<PluginListenerHandle>
   addListener(event: 'webStatus', fn: (e: PhoneWebStatus) => void): Promise<PluginListenerHandle>
+  addListener(event: 'thermal', fn: (e: PhoneThermal) => void): Promise<PluginListenerHandle>
+}
+
+export interface PhoneThermal {
+  status: number
+  headroom?: number
+  powerSave?: boolean
 }
 
 export const StitchDevice = registerPlugin<StitchDevicePlugin>(

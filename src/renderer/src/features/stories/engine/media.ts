@@ -61,6 +61,8 @@ import { pageAspect, pageCaption, pageStyleFor, storyPage, type PagePanel, type 
 import { storyModel } from './llm'
 import { useOffline } from '@/lib/offline'
 import { writeStillPrompt } from './prompt-writer'
+import { planPanels, type PanelPlan } from './page-planner'
+import type { LlmChoice } from '@/lib/llm'
 
 /** Stitch characters whose cards are mentioned in `text` (an unlinked card naming one of the user's characters too). */
 export function charactersIn(adv: Adventure, text: string): Character[] {
@@ -620,6 +622,17 @@ const ACROSS: ShotSubject['position'][][] = [[], ['center'], ['left', 'right'], 
  * A later picture of the same moment: closer on whoever says its lines (nobody on screen speaking = whoever the
  * picture before was on, listening), in the same place and light, straight on from the first.
  */
+/** A panel's shot with the storyboard's camera on it (its words then follow it into the panel's prompt). */
+function withPanelCamera(shot: StoryShot, plan: PanelPlan | undefined): StoryShot {
+  if (!plan) return shot
+  const view = /pov/.test(plan.angle) ? 'pov' : /over-the-shoulder/.test(plan.angle) ? 'over-the-shoulder' : shot.camera.view === 'pov' ? 'pov' : 'third-person'
+  return {
+    ...shot,
+    camera: { ...shot.camera, shot: plan.shot, angle: /pov|over-the-shoulder/.test(plan.angle) ? 'eye level' : plan.angle, ...(plan.lens ? { lens: plan.lens } : {}), view, ...(plan.movement ? { motion: plan.movement } : {}) },
+    ...(plan.action && plan.frames ? { moment: `${plan.frames}: ${plan.action}` } : {})
+  }
+}
+
 export function panelShot(shot: StoryShot, lines: ShotLine[], before: ShotSubject[]): StoryShot {
   const names = new Set(lines.filter((l) => l.x !== undefined && l.speaker).map((l) => l.speaker!.toLowerCase()))
   let on = shot.subjects.filter((x) => names.has(x.name.toLowerCase()))
@@ -685,8 +698,10 @@ async function stillRequest(
     after?: Asset
     editLoras?: LoraRef[]
     page?: StoryShot[]
+    /** The storyboard's camera, movement and effects per panel of the page. */
+    plans?: PanelPlan[]
     keyframe?: boolean
-    write?: (draft: string, format: FormatInfo, lettering: boolean, absent: string[]) => Promise<string>
+    write?: (draft: string, format: FormatInfo, lettering: boolean, absent: string[], comic: boolean) => Promise<string>
   }
 ): Promise<GenRequest> {
   const s = adv.settings
@@ -713,7 +728,7 @@ async function stillRequest(
   // The story model writes it properly for this model's format (the facts kept; else the assembled one stands). A page
   // of panels is described by its caption and each panel's own words instead.
   const paged = letter !== 'none' && (opts.page?.length ?? 0) > 1
-  if (opts.write && !paged) prompt = await opts.write(prompt, format, letter !== 'none', absent)
+  if (opts.write && !paged) prompt = await opts.write(prompt, format, letter !== 'none', absent, !!comic)
   let lines = opts.lines
   let aspect = opts.aspect
   let boxes: LayoutBox[] | undefined
@@ -721,7 +736,7 @@ async function stillRequest(
   if (letter !== 'none') {
     const shots = opts.page?.length ? opts.page : [d.shot]
     const style = pageStyleFor([run.recipe?.family, run.model, s.imageGen?.trigger, ...(d.adv.tags ?? [])].filter(Boolean).join(' '), s.imageGen?.pageStyle)
-    const panels: PagePanel[] = shots.map((shot) => ({ shot, lines: opts.page?.length ? shot.lines : opts.lines, desc: shots.length === 1 ? prompt : panelWords(shot, format, run.refs, absent) }))
+    const panels: PagePanel[] = shots.map((shot, i) => ({ shot, lines: opts.page?.length ? shot.lines : opts.lines, desc: shots.length === 1 ? prompt : panelWords(shot, format, run.refs, absent), ...(opts.plans?.[i] ? { plan: opts.plans[i] } : {}) }))
     const page = storyPage(panels, style)
     lines = page.lines
     if (shots.length > 1) {
@@ -842,18 +857,29 @@ export async function planStill(
       page.push(shot)
     }
   }
+  const writing = s.imageGen?.writePrompt !== false && !useOffline.getState().slowText
+  const llmFor = (): LlmChoice | undefined => (opts.flow ? textOf(opts.flow, d.adv) : undefined) ?? storyModel(d.adv)
+  // The page storyboarded: each panel's camera (shot, angle, lens), how its movement is drawn and its effects —
+  // planned by the story model like a manga / manhwa artist would, else the panels' own shots.
+  let plans: PanelPlan[] | undefined
+  const llm = writing && page ? llmFor() : undefined
+  if (page && llm) {
+    const style = pageStyleFor([guess.recipe?.family, guess.model, s.imageGen?.trigger, ...(d.adv.tags ?? [])].filter(Boolean).join(' '), s.imageGen?.pageStyle)
+    const board = (): Promise<PanelPlan[] | undefined> => planPanels({ passage: target.text, shot: d.shot, groups, style, llm })
+    plans = await (opts.flow ? opts.flow.step('text', board) : board())
+    if (plans) page = page.map((shot, i) => withPanelCamera(shot, plans![i]))
+  }
   const editLoras = await storyEditLoras(s)
   // The prompt written for the image model by the story model, as a text step of the story's plan.
-  const write =
-    s.imageGen?.writePrompt === false || useOffline.getState().slowText
-      ? undefined
-      : (draft: string, format: FormatInfo, lettering: boolean, absent: string[]): Promise<string> => {
-          const llm = (opts.flow ? textOf(opts.flow, d.adv) : undefined) ?? storyModel(d.adv)
+  const write = !writing
+    ? undefined
+    : (draft: string, format: FormatInfo, lettering: boolean, absent: string[], comic: boolean): Promise<string> => {
+          const llm = llmFor()
           if (!llm) return Promise.resolve(draft)
-          const ask = (): Promise<string> => writeStillPrompt({ turn: target, shot: d.shot, format, draft, llm, absent, lettering })
+          const ask = (): Promise<string> => writeStillPrompt({ turn: target, shot: d.shot, format, draft, llm, absent, lettering, comic })
           return opts.flow ? opts.flow.step('text', ask) : ask()
         }
-  const req = await stillRequest(adv, target, d, loras, { ...opts, lines: groups[0] ?? [], page, editLoras, write })
+  const req = await stillRequest(adv, target, d, loras, { ...opts, lines: groups[0] ?? [], page, plans, editLoras, write })
   return { req, shot: d.shot, adv: d.adv, characters: d.characters }
 }
 

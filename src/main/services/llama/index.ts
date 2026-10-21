@@ -11,6 +11,7 @@ import { app } from 'electron'
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { readdir, stat } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { freemem, homedir, totalmem } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -27,7 +28,7 @@ import { gpuStats } from '../../cluster/hardware'
 import { HF_ORIGIN, hfToken } from '../models/hf'
 import { startHubFile } from '../models/downloads'
 import { modelsHome } from '../models/home'
-import { ggufMeta, peekGgufMeta, type GgufMeta } from './gguf'
+import { ggufMeta, ggufMetaAsync, peekGgufMeta, type GgufMeta } from './gguf'
 import { llamaHardware, setLlamaCpuFeatures } from './hardware'
 import {
   checkLlamaUpdates,
@@ -296,18 +297,53 @@ interface ModelEntry {
 const aliasOf = (p: string): string => basename(p).replace(/(-\d{5}-of-\d{5})?\.gguf$/i, '')
 
 /** A vision model's projector: an mmproj GGUF next to the model (LM Studio and HF repos keep them there). F16/BF16 first. */
-function mmprojFor(model: string): string | undefined {
-  let names: string[]
-  try {
-    names = readdirSync(dirname(model)).filter((n) => /mmproj.*\.gguf$/i.test(n))
-  } catch {
-    return undefined
-  }
+/** Vision projectors per folder (lower-cased), as the last GGUF look found them: name + size. */
+let projectors = new Map<string, { name: string; size: number }[]>()
+
+function bestProjector(names: string[]): string | undefined {
   const rank = (n: string): number => (/bf16|f16/i.test(n) ? 0 : /q8/i.test(n) ? 1 : /f32/i.test(n) ? 2 : 3)
-  const best = names.sort((a, b) => rank(a) - rank(b))[0]
+  return [...names].sort((a, b) => rank(a) - rank(b))[0]
+}
+
+function mmprojFor(model: string): string | undefined {
+  const known = projectors.get(dirname(model).toLowerCase())
+  let names: string[]
+  if (known) names = known.map((p) => p.name)
+  else {
+    // A folder the look didn't cover (a file picked by path): read it now.
+    try {
+      names = readdirSync(dirname(model)).filter((n) => /mmproj.*\.gguf$/i.test(n))
+    } catch {
+      return undefined
+    }
+  }
+  const best = bestProjector(names)
   return best ? join(dirname(model), best) : undefined
 }
+
+/** The size of the vision projector llama.cpp would load next to a model (0 = none), from the last look. */
+export function projectorBytes(model: string): number {
+  const known = projectors.get(dirname(model).toLowerCase()) ?? []
+  const best = bestProjector(known.map((p) => p.name))
+  return known.find((p) => p.name === best)?.size ?? 0
+}
 const samePath = (a: string, b: string): boolean => resolve(a).toLowerCase() === resolve(b).toLowerCase()
+
+/** Size of a model including every shard of a split GGUF (0 = not readable). Async: model folders are often on a drive that's busy. */
+async function modelSizeAsync(path: string): Promise<number> {
+  const m = /^(.*)-(\d{5})-of-(\d{5})\.gguf$/i.exec(basename(path))
+  try {
+    if (!m) return (await stat(path)).size
+    let n = 0
+    for (let i = 1; i <= Number(m[3]); i++) {
+      const part = join(dirname(path), `${m[1]}-${String(i).padStart(5, '0')}-of-${m[3]}.gguf`)
+      n += await stat(part).then((s) => s.size, () => 0)
+    }
+    return n
+  } catch {
+    return 0
+  }
+}
 
 /** Size of a model including every shard of a split GGUF. */
 function modelSize(path: string): number {
@@ -399,16 +435,19 @@ function warmMeta(list: ModelEntry[]): void {
   const todo = list.filter((e) => peekGgufMeta(e.path) === undefined)
   if (warming || !todo.length) return
   warming = true
-  const step = (i: number): void => {
-    if (i >= todo.length) {
-      warming = false
-      syncConnector()
-      return
-    }
-    ggufMeta(todo[i].path)
-    setTimeout(() => step(i + 1), 5)
-  }
-  setTimeout(() => step(0), 5)
+  void (async () => {
+    for (const e of todo) await ggufMetaAsync(e.path)
+  })().finally(() => {
+    warming = false
+    syncConnector()
+  })
+}
+
+/** For a request: the list read at least once and the model's header read — without blocking on a busy drive. */
+export async function ggufLoaded(model?: string): Promise<void> {
+  if (!ggufCache) await ggufFiles()
+  const e = model ? resolveModel(model) : undefined
+  if (e && peekGgufMeta(e.path) === undefined) await ggufMetaAsync(e.path)
 }
 
 /** The connector document: every local GGUF as a model; the base URL follows the running server. */
@@ -486,6 +525,7 @@ function touch(): void {
  * `model` (a connector model id or GGUF path) and/or reloads with at least `contextLength`.
  */
 export async function llamaReady(opts?: { model?: string; contextLength?: number }): Promise<void> {
+  await ggufLoaded(opts?.model)
   for (let tries = 0; tries < 8; tries++) {
     const cfg = getSettings().llama
     // A load or switch is under way: wait for it (while a switch waits for replies in flight, new
@@ -524,6 +564,7 @@ export async function llamaReady(opts?: { model?: string; contextLength?: number
 
 /** Load (or switch to) a model now, from Settings. */
 export async function loadLlama(opts?: { model?: string; ctx?: number }): Promise<LlamaStatus> {
+  await ggufLoaded(opts?.model ?? getSettings().llama.model)
   const cfg = getSettings().llama
   for (let tries = 0; tries < 4; tries++) {
     const want = wantFor({ model: opts?.model ?? (loaded ? loaded.entry.path : cfg.model), contextLength: opts?.ctx ?? (opts?.model || !loaded ? cfg.ctx : loaded.ctx) }, true)
@@ -1094,36 +1135,77 @@ function ggufDirs(): { dir: string; where: string }[] {
 }
 
 let ggufCache: { at: number; files: GgufFile[] } | null = null
+let ggufScan: Promise<GgufFile[]> | null = null
+let ggufAgain = false
 
-/** GGUF models on this PC (split models once, with every part's size; vision projectors left out). */
+/**
+ * GGUF models on this PC (split models once, with every part's size; vision projectors left out): what the last look
+ * found, with a new look in the background when it's older than 30 s (or `refresh`). It never touches the disks itself
+ * — the folders are often on a USB drive in the middle of a 60 GB read, where a walk on the main thread froze the
+ * whole app for 52 s. Callers that need what's on disk right now await `ggufFiles`.
+ */
 export function listGguf(refresh = false): GgufFile[] {
+  if (refresh || !ggufCache || Date.now() - ggufCache.at > 30_000) void scanGguf(refresh)
+  return ggufCache?.files ?? []
+}
+
+/** The GGUF list, waiting for a look in progress or a fresh one when the last is old (or `refresh`). */
+export async function ggufFiles(refresh = false): Promise<GgufFile[]> {
   if (!refresh && ggufCache && Date.now() - ggufCache.at < 30_000) return ggufCache.files
-  const files = new Map<string, GgufFile>()
-  const walk = (dir: string, where: string, depth: number): void => {
-    if (depth > 4 || !existsSync(dir)) return
-    let entries
-    try {
-      entries = readdirSync(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    for (const e of entries) {
-      const p = join(dir, e.name)
-      if (e.isDirectory()) walk(p, where, depth + 1)
-      else if (/\.gguf$/i.test(e.name) && !/mmproj/i.test(e.name) && !/-000(0[2-9]|[1-9]\d)-of-\d{5}\.gguf$/i.test(e.name)) {
-        // The first folder that has it names it (LM Studio before "Chosen folder").
-        const size = files.has(p.toLowerCase()) ? 0 : modelSize(p)
-        if (size) files.set(p.toLowerCase(), { path: p, name: e.name.replace(/(-\d{5}-of-\d{5})?\.gguf$/i, ''), size, where })
+  return scanGguf(refresh)
+}
+
+/** One look at a time; a refresh asked for during one runs once it's over (a download that just landed). */
+function scanGguf(refresh = false): Promise<GgufFile[]> {
+  if (ggufScan) {
+    if (refresh) ggufAgain = true
+    return ggufScan
+  }
+  const run = (async (): Promise<GgufFile[]> => {
+    const files = new Map<string, GgufFile>()
+    const found = new Map<string, { name: string; size: number }[]>()
+    const walk = async (dir: string, where: string, depth: number): Promise<void> => {
+      if (depth > 4) return
+      const entries = await readdir(dir, { withFileTypes: true }).catch(() => null)
+      if (!entries) return
+      found.set(dir.toLowerCase(), [])
+      for (const e of entries) {
+        const p = join(dir, e.name)
+        if (e.isDirectory()) await walk(p, where, depth + 1)
+        else if (/mmproj.*\.gguf$/i.test(e.name)) found.get(dir.toLowerCase())!.push({ name: e.name, size: await stat(p).then((s) => s.size, () => 0) })
+        else if (/\.gguf$/i.test(e.name) && !/-000(0[2-9]|[1-9]\d)-of-\d{5}\.gguf$/i.test(e.name)) {
+          // The first folder that has it names it (LM Studio before "Chosen folder").
+          if (files.has(p.toLowerCase())) continue
+          const size = await modelSizeAsync(p)
+          if (size) files.set(p.toLowerCase(), { path: p, name: e.name.replace(/(-\d{5}-of-\d{5})?\.gguf$/i, ''), size, where })
+        }
       }
     }
-  }
-  for (const d of ggufDirs()) walk(d.dir, d.where, 0)
-  const list = [...files.values()].sort((a, b) => a.name.localeCompare(b.name))
-  const changed = !ggufCache || JSON.stringify(ggufCache.files) !== JSON.stringify(list)
-  ggufCache = { at: Date.now(), files: list }
-  // New or removed GGUFs show up in every model picker.
-  if (changed && registered) setTimeout(() => syncConnector(), 0)
-  return list
+    for (const d of ggufDirs()) await walk(d.dir, d.where, 0)
+    const list = [...files.values()].sort((a, b) => a.name.localeCompare(b.name))
+    const changed = !ggufCache || JSON.stringify(ggufCache.files) !== JSON.stringify(list)
+    ggufCache = { at: Date.now(), files: list }
+    projectors = found
+    // Each model's header (what it is, how it thinks), read in the background so lists never wait on a busy drive.
+    let learned = false
+    for (const f of list) {
+      const before = peekGgufMeta(f.path)
+      const meta = await ggufMetaAsync(f.path)
+      if (before !== meta) learned = true
+    }
+    // New or removed GGUFs show up in every model picker.
+    if ((changed || learned) && registered) setTimeout(() => syncConnector(), 0)
+    return list
+  })()
+  ggufScan = run
+  void run.finally(() => {
+    if (ggufScan === run) ggufScan = null
+    if (ggufAgain) {
+      ggufAgain = false
+      void scanGguf()
+    }
+  }).catch(() => {})
+  return run
 }
 
 async function hfFiles(repo: string): Promise<{ path: string; size: number; sha256?: string }[]> {
@@ -1146,6 +1228,7 @@ async function hfFiles(repo: string): Promise<{ path: string; size: number; sha2
 // ─── Plans, hardware ─────────────────────────────────────────────────────────
 
 async function planFor(opts?: { model?: string; ctx?: number }, replacing = false): Promise<LlamaPlan> {
+  await ggufLoaded(opts?.model ?? getSettings().llama.model)
   const entry = resolveModel(opts?.model) ?? resolveModel(getSettings().llama.model)
   const flavor = loaded?.inst.flavor ?? installedLlama()?.flavor ?? (await wantedFlavor())
   await ensureCalibrated(installedLlama())
@@ -1176,7 +1259,7 @@ export function registerLlama(): void {
     set({ state: llamaRunning() ? 'running' : 'stopped', step: undefined, installed: { tag: inst.tag, flavor: inst.flavor } })
     return status
   })
-  handle('llama:models', (refresh) => listGguf(refresh))
+  handle('llama:models', (refresh) => ggufFiles(refresh))
   handle('llama:devices', () => llamaDevices())
   handle('llama:hfFiles', async (repo) => (await hfFiles(repo)).map(({ path, size }) => ({ path, size })))
   handle('llama:download', async (repo, path) => {

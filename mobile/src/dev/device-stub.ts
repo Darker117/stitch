@@ -302,6 +302,14 @@ class DeviceStub extends WebPlugin implements StitchDevicePlugin {
     await Filesystem.deleteFile({ path: opts.path.replace(/^\/DATA\//, ''), directory: Directory.Data }).catch(() => undefined)
   }
 
+  // A cool phone; localStorage stitch.stub.heat = "warm" | "hot" pretends otherwise.
+  async thermal(): Promise<{ status: number; headroom?: number; powerSave?: boolean }> {
+    const h = localStorage.getItem("stitch.stub.heat")
+    return { status: h === "hot" ? 2 : h === "warm" ? 1 : 0, headroom: h === "hot" ? 1 : h === "warm" ? 0.8 : 0.4 }
+  }
+
+  async frameRate(): Promise<void> {}
+
   async insets(): Promise<{ top: number; bottom: number; left: number; right: number; ime: number }> {
     return { top: 0, bottom: 0, left: 0, right: 0, ime: 0 }
   }

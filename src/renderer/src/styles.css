@@ -898,3 +898,67 @@ html[data-see='desktop'] body {
   backdrop-filter: blur(calc(var(--glass-blur, 16px) * 0.75)) saturate(140%);
   border-right: 1px solid var(--line);
 }
+
+/* Waiting loops, stepped on the slow clock (lib/slow-loops SLOW) instead of the display's rate: a glow breathing
+   behind a logo while something loads or connects, the logo bobbing, a drifting glow, the typing dots. Tuned per use
+   with the custom properties (and animation-duration / -delay). */
+@keyframes glow-breathe {
+  0%,
+  100% {
+    opacity: var(--gb-lo, 0.3);
+    transform: scale(var(--gb-s0, 0.85));
+  }
+  50% {
+    opacity: var(--gb-hi, 0.65);
+    transform: scale(var(--gb-s1, 1.1));
+  }
+}
+.glow-breathe {
+  animation: glow-breathe 2.4s ease-in-out infinite;
+}
+@keyframes mark-bob {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(var(--mb-y, 0px)) scale(var(--mb-s, 1.04));
+  }
+}
+.mark-bob {
+  animation: mark-bob 2.4s ease-in-out infinite;
+}
+@keyframes drift-glow {
+  0%,
+  100% {
+    transform: translateX(-6%) scale(1);
+  }
+  50% {
+    transform: translateX(6%) scale(1.15);
+  }
+}
+.drift-glow {
+  animation: drift-glow 9s ease-in-out infinite;
+}
+@keyframes typing-dot {
+  0%,
+  100% {
+    opacity: var(--td-lo, 0.25);
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(var(--td-y, -2px));
+  }
+}
+.typing-dot {
+  animation: typing-dot 1.1s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .glow-breathe,
+  .mark-bob,
+  .drift-glow,
+  .typing-dot {
+    animation: none;
+  }
+}

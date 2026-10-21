@@ -12,13 +12,27 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const dir = mkdtempSync(join(tmpdir(), 'story-page-'))
 await build({
-  stdin: { contents: `export * from '${join(root, 'src/renderer/src/features/stories/engine/page-layout.ts').replace(/\\/g, '/')}'`, resolveDir: root, loader: 'ts' },
+  stdin: {
+    contents: [`export * from '${join(root, 'src/renderer/src/features/stories/engine/page-layout.ts').replace(/\\/g, '/')}'`, `export { readPanelPlans } from '${join(root, 'src/renderer/src/features/stories/engine/page-planner.ts').replace(/\\/g, '/')}'`].join('\n'),
+    resolveDir: root,
+    loader: 'ts'
+  },
   bundle: true,
   format: 'esm',
   platform: 'node',
   outfile: join(dir, 'b.mjs'),
   logLevel: 'error',
-  plugins: [{ name: 'shared', setup: (b) => b.onResolve({ filter: /^@shared\// }, (a) => ({ path: join(root, 'src/shared', a.path.slice(8)) + '.ts' })) }]
+  plugins: [
+    {
+      name: 'shared',
+      setup: (b) => {
+        b.onResolve({ filter: /^@shared\// }, (a) => ({ path: join(root, 'src/shared', a.path.slice(8)) + '.ts' }))
+        // The storyboard's model call isn't run here: only its reply is read.
+        b.onResolve({ filter: /^\.\/llm$/ }, () => ({ path: 'llm', namespace: 'stub' }))
+        b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export const completeJson = async () => null', loader: 'js' }))
+      }
+    }
+  ]
 })
 const p = await import(pathToFileURL(join(dir, 'b.mjs')).href)
 rmSync(dir, { recursive: true, force: true })
@@ -117,6 +131,33 @@ section('the page')
   ok(!single.boxes.some((b) => b.kind === 'object') && single.panels.length === 1, 'one panel: no panel box, the whole picture')
   const cap = p.pageCaption('manga', panels, 'anime style')
   ok(cap.startsWith('A manga page read right to left with 3 panels') && cap.includes('Bren, Mira') && cap.includes('exactly the same in every panel'), `the caption (${cap.slice(0, 90)}…)`)
+}
+
+section('the camera, movement and effects of each panel')
+{
+  const s = { ...shot([['Kael', 'right']], 'close-up'), camera: { shot: 'close-up', angle: 'low angle', lens: '85mm', view: 'third-person', motion: 'slow push-in on Kael' } }
+  ok(p.panelCamera({ shot: s }) === 'low-angle close-up shot, 85mm lens', `the shot's own camera in words (${p.panelCamera({ shot: s })})`)
+  ok(p.panelCamera({ shot: s, plan: { shot: 'extreme close-up', angle: 'dutch angle', lens: '135mm telephoto' } }) === 'dutch-angle extreme close-up shot, 135mm telephoto lens', 'the storyboard’s camera wins')
+  ok(p.panelCamera({ shot: s, plan: { shot: 'medium', angle: 'over-the-shoulder' } }).includes('over the shoulder'), 'over the shoulder')
+  ok(p.motionMarks('Kael charges across the hall and swings his sword', 'manga').join() === 'speed lines streaking behind them,an impact burst where the blow lands', 'running and a swing: speed lines and an impact burst')
+  ok(/motion blur/.test(p.motionMarks('she runs', 'manhwa')[0]), 'manhwa draws movement softer')
+  ok(p.motionMarks('they sit and talk', 'comic').length === 0, 'nothing moves: no marks')
+  const d = p.panelDesc({ shot: s, lines: [], desc: 'Kael in the map room', plan: { shot: 'close-up', angle: 'low angle', lens: '85mm', frames: 'Kael', action: 'folding his arms', expression: 'scowling', movement: 'his coat swinging as he turns', effects: ['focus lines', 'dark aura'] } }, 1, 'manga')
+  ok(d.startsWith('Comic panel 2 with a thin black border — low-angle close-up shot, 85mm lens. Kael, folding his arms, scowling') && d.includes('Movement: his coat swinging') && d.includes('Drawn effects (no lettering in them): focus lines, dark aura'), `a panel's box: camera first, then who and what, movement and effects (${d.slice(0, 120)}…)`)
+  const bare = p.panelDesc({ shot: s, lines: [], desc: 'Kael charges' }, 0, 'comic')
+  ok(bare.includes('Movement: focus lines converging on the subject'), 'without a storyboard, the camera’s push-in still shows')
+  ok(p.pageCaption('manga', [{ shot: s, lines: [], desc: '' }, { shot: s, lines: [], desc: '' }], '').includes('screentone') && p.pageCaption('manhwa', [{ shot: s, lines: [], desc: '' }, { shot: s, lines: [], desc: '' }], '').includes('Webtoon paneling'), 'the caption names each style’s conventions')
+}
+
+section('the storyboard’s reply')
+{
+  const good = { panels: [{ shot: 'Establishing wide shot', angle: 'high angle looking down', lens: '24mm', frames: 'the map room', action: 'Mira slams the map down', movement: 'papers flying', effects: ['impact burst', 'dust'], transition: 'establishing' }, { shot: 'MCU', angle: 'low', lens: '85mm', frames: 'Kael', action: 'answers', effects: 'sweat drop; focus lines' }] }
+  const r = p.readPanelPlans(good, 2)
+  ok(r?.length === 2 && r[0].shot === 'extreme wide' && r[0].angle === 'high angle' && r[1].shot === 'medium close-up' && r[1].angle === 'low angle', `shots and angles read to the nearest the layout knows (${r?.map((x) => `${x.shot}/${x.angle}`).join(', ')})`)
+  ok(r?.[1].effects?.join() === 'sweat drop,focus lines', 'effects as a list, from a string too')
+  ok(p.readPanelPlans({ panels: [good.panels[0]] }, 2) === undefined, 'too few panels: nothing (the planned shots stand)')
+  ok(p.readPanelPlans({ panels: [{ angle: 'low' }, { shot: 'close' }] }, 2) === undefined, 'a panel without a shot: nothing')
+  ok(p.readPanelPlans([{ shot: 'close-up' }, { shot: 'wide' }, { shot: 'full' }], 2)?.length === 2, 'a bare list, cut to the panels there are')
 }
 
 console.log(failed ? `\n${failed} failed` : '\nall passed')

@@ -3,9 +3,7 @@
 // Ollama models — their GPU split estimated from what's otherwise unexplained on each GPU), the text
 // models there are (GGUF headers for context memory, LM Studio models matched to their files) and the
 // image / video / music recipes with the files they'd load and roughly the VRAM that takes. Read-only.
-import { existsSync, readdirSync, statSync } from 'node:fs'
 import { freemem, totalmem } from 'node:os'
-import { dirname, join } from 'node:path'
 import type { FlowRequest, LlmRef } from '@shared/flows'
 import type { ComfyConnector, GenKind, LlmConnector, LocalModel } from '@shared/types'
 import { getSecret, getSettings } from '../../settings'
@@ -15,8 +13,8 @@ import { knownModels, listJobs, listRecipes, recipeUnmet } from '../comfy/jobs'
 import { RECIPES, type Models, type RecipeDef } from '../comfy/recipes'
 import { listLocal, cachedLibrary } from '../models/library'
 import { gpuStats } from '../../cluster/hardware'
-import { LLAMA_CONNECTOR, listGguf, llamaDevices, llamaModelFiles, llamaModels, llamaState } from '../llama'
-import { computeBytes, ggufMeta, kvBytes } from '../llama/gguf'
+import { ggufFiles, LLAMA_CONNECTOR, llamaDevices, llamaModelFiles, llamaModels, llamaState, projectorBytes } from '../llama'
+import { computeBytes, ggufMetaAsync, kvBytes } from '../llama/gguf'
 import { installedLlama } from '../llama/install'
 import { baseUrl } from '../llm/common'
 import { lmStudioInventory, loadedByStitch } from '../llm/lmstudio'
@@ -53,20 +51,9 @@ function paramsOf(label: string | undefined): number | undefined {
   return m ? Number(m[1]) : undefined
 }
 
-/** The vision projector llama.cpp loads next to a model (F16/BF16 first), if any. */
-function projectorBytes(model: string): number {
-  try {
-    const names = readdirSync(dirname(model)).filter((n) => /mmproj.*\.gguf$/i.test(n))
-    const pick = names.sort((a, b) => Number(!/f16/i.test(a)) - Number(!/f16/i.test(b)))[0]
-    return pick ? statSync(join(dirname(model), pick)).size : 0
-  } catch {
-    return 0
-  }
-}
-
-/** Context memory per token, compute buffer and size class from a GGUF header. */
-function ggufFacts(path: string): Pick<SnapText, 'kvPerToken' | 'compute' | 'params'> {
-  const meta = existsSync(path) ? ggufMeta(path) : null
+/** A local model's shape for the planner (its header read without blocking — model drives are often busy). */
+async function ggufFacts(path: string): Promise<Pick<SnapText, 'kvPerToken' | 'compute' | 'params'>> {
+  const meta = await ggufMetaAsync(path)
   if (!meta) return {}
   const ctx = 16384
   return { kvPerToken: kvBytes(meta, ctx) / ctx, compute: computeBytes(meta, true), params: paramsOf(meta.sizeLabel) }
@@ -229,12 +216,12 @@ async function textModels(refs: (LlmRef | undefined)[]): Promise<TextScan> {
   const llama = llamaState()
   const llamaLoaded = (llama.state === 'running' || llama.state === 'starting') && llama.model ? llama.model : undefined
   const samePath = (a: string | undefined, b: string | undefined): boolean => !!a && !!b && a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase()
-  const lmsFiles = listGguf().filter((f) => f.where === 'LM Studio')
+  const lmsFiles = (await ggufFiles()).filter((f) => f.where === 'LM Studio')
   await Promise.all(
     conns.map(async (c) => {
       if (c.kind === 'llamacpp') {
         for (const f of llamaModelFiles()) {
-          texts.push({ connectorId: c.id, connectorName: c.name, kind: c.kind, model: f.id, name: f.name, local: true, path: f.path, bytes: f.size + projectorBytes(f.path), ...ggufFacts(f.path), loaded: samePath(llamaLoaded, f.path) ? { holderId: 'llama' } : undefined })
+          texts.push({ connectorId: c.id, connectorName: c.name, kind: c.kind, model: f.id, name: f.name, local: true, path: f.path, bytes: f.size + projectorBytes(f.path), ...(await ggufFacts(f.path)), loaded: samePath(llamaLoaded, f.path) ? { holderId: 'llama' } : undefined })
         }
         return
       }
@@ -256,7 +243,7 @@ async function textModels(refs: (LlmRef | undefined)[]): Promise<TextScan> {
         if (inv) {
           for (const m of inv) {
             const path = lmStudioFile(m, lmsFiles)
-            const facts = path ? ggufFacts(path) : {}
+            const facts = path ? await ggufFacts(path) : {}
             const holderId = `lmstudio:${c.id}|${m.key}`
             texts.push({ connectorId: c.id, connectorName: c.name, kind: c.kind, model: m.key, name: m.name, local: true, path, bytes: m.bytes, ...facts, params: paramsOf(m.params) ?? facts.params, loaded: m.loaded.length ? { holderId } : undefined })
             if (m.loaded.length) {

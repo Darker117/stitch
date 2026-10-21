@@ -7,7 +7,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { AudioLines, Check, Coffee, FolderOpen, Info, MoreHorizontal, Power, RotateCcw, ScrollText, Trash2, X } from 'lucide-react'
 import { VOICESTUDIO_CREATOR, VOICESTUDIO_KOFI, VOICESTUDIO_PHASES, VOICESTUDIO_RELEASE, VOICESTUDIO_SOURCE, type VoiceStudioStatus } from '@shared/voicestudio'
 import { errorText, invoke } from '@/lib/api'
-import { useIdle } from '@/lib/idle'
+import { useDecorRest } from '@/lib/idle'
 import { cn } from '@/lib/utils'
 import { ease, rise, spring } from '@/lib/motion'
 import { MeshArt } from '@/components/art'
@@ -247,7 +247,7 @@ function Frame({ url }: { url: string }): React.JSX.Element {
   const ref = useRef<HTMLIFrameElement>(null)
   const [ready, setReady] = useState(false)
   const origin = new URL(url).origin
-  const idle = useIdle()
+  const idle = useDecorRest()
   const navigate = useNavigate()
 
   // Stitch idle (not the active window, or hidden): the page's own decorative loops rest too (bridge.js setIdle).

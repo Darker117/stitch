@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 import { motion } from 'motion/react'
 import type { BackgroundSettings } from '@shared/types'
 import { errorText, fileUrl, invoke } from '@/lib/api'
-import { isIdle, onIdleChange } from '@/lib/idle'
+import { decorResting, onIdleChange } from '@/lib/idle'
 import { isPhone } from '@/lib/platform'
 import { subscribeAudio } from '@/lib/wallpaper-audio'
 import { SceneRenderer, type SceneRendererOptions } from './renderer'
@@ -50,7 +50,7 @@ export function SceneBackground({ bg, style }: { bg: BackgroundSettings; style?:
     // audio-reactive scene, which keeps following the sound.
     const onVisible = (): void => {
       if (!renderer) return
-      if (document.hidden || (isIdle() && !(renderer.needsAudio && audio))) renderer.stop()
+      if (document.hidden || (decorResting() && !(renderer.needsAudio && audio))) renderer.stop()
       else renderer.start()
     }
 

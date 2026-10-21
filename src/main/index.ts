@@ -71,9 +71,10 @@ nativeTheme.themeSource = 'dark'
 // Dev: isolated profile for screenshot/test runs so they never touch real data.
 if (!app.isPackaged && process.env.STITCH_USERDATA) app.setPath('userData', process.env.STITCH_USERDATA)
 
-if (!process.env.STITCH_CAPTURE && !app.requestSingleInstanceLock()) {
-  app.quit()
-}
+// A second copy hands over to the first (`second-instance` shows its window) and starts nothing itself — it used to
+// run the whole start-up on its way out (every service, the phone server's port already taken).
+const primary = !!process.env.STITCH_CAPTURE || app.requestSingleInstanceLock()
+if (!primary) app.quit()
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -287,6 +288,7 @@ app.on('child-process-gone', (_e, d) => {
 })
 
 void app.whenReady().then(() => {
+  if (!primary) return
   log('info', 'app', `Stitch ${app.getVersion()} starting (Electron ${process.versions.electron})`)
   startWatchdog()
   registerProtocolHandler()

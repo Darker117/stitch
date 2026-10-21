@@ -11,7 +11,8 @@
 // and the server refuses /unload while a request runs).
 import { shell } from 'electron'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, utimesSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
+import { open, readFile as readFileAsync } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { freemem } from 'node:os'
 import { join } from 'node:path'
@@ -28,7 +29,7 @@ import { releaseIdleLmStudio } from '../llm/lmstudio'
 import { llamaState, stopLlama } from '../llama'
 import { allInstances } from '../comfy'
 import { listJobs } from '../comfy/jobs'
-import { apiKeyOf, configs, describe, engineVersion, folderOfEngine, folderVersion, isStrataFolder, ownCopy, stitchDir, strataRegistry, venvPython, type StrataConfig } from './folder'
+import { apiKeyOf, configs, configsAsync, describe, describeAsync, folderFactsAsync, folderOfEngine, isStrataFolder, isStrataFolderAsync, ownCopy, stitchDir, strataRegistry, venvPython, type OwnCopy, type StrataConfig } from './folder'
 import { bundleDir, bundleVersion, catalog, forgetCatalog, makeCopy, places, plan, setupArgs, setupEnv } from './install'
 
 const MB = 2 ** 20
@@ -71,13 +72,94 @@ const patch = (p: Partial<StrataStatus>): void => publish({ ...status, ...p })
 // ─── The folder ──────────────────────────────────────────────────────────────
 
 /** The Strata folder Stitch uses: the one chosen in Settings, else one Strata's own setup recorded (newest first). */
+// ─── The folder, without blocking ─────────────────────────────────────────────
+// Strata's folder and its model files sit on the drive it streams a 60–110 GB model from: a sync read there waits
+// behind that read, and the status's reads froze the whole app for up to six minutes (the hang watchdog's log). What
+// the status needs is kept here, read asynchronously in the background and a few seconds old at most.
+
+let folderMemo: { at: number; dir: string | undefined; set: string | undefined } | null = null
+let folderRun: Promise<void> | null = null
+
+/** The Strata folder (the one Settings names, else Strata's own registry's), as last looked at. */
 function folder(): string | undefined {
   const set = strataOf(getSettings()).dir
-  if (isStrataFolder(set)) return set
-  if (set) return undefined
-  const reg = strataRegistry().installs.find((d) => isStrataFolder(d))
-  return reg
+  if (folderMemo && folderMemo.set === set) {
+    if (Date.now() - folderMemo.at > 30_000) void lookForFolder()
+    return folderMemo.dir
+  }
+  // The first look (or another folder chosen): at once.
+  const dir = isStrataFolder(set) ? set : set ? undefined : strataRegistry().installs.find((d) => isStrataFolder(d))
+  folderMemo = { at: Date.now(), dir, set }
+  return dir
 }
+
+function lookForFolder(): Promise<void> {
+  folderRun ??= (async () => {
+    const set = strataOf(getSettings()).dir
+    let dir: string | undefined
+    if (await isStrataFolderAsync(set)) dir = set
+    else if (!set) {
+      const base = process.platform === 'win32' ? join(process.env.APPDATA ?? '', 'Strata') : join(process.env.XDG_CONFIG_HOME ?? join(process.env.HOME ?? '', '.config'), 'strata')
+      const reg = await readFileAsync(join(base, 'settings.json'), 'utf8').then((t) => JSON.parse(t) as { installs?: unknown[] }, () => ({ installs: [] }))
+      for (const d of (reg.installs ?? []).filter((x): x is string => typeof x === 'string')) if (await isStrataFolderAsync(d)) {
+        dir = d
+        break
+      }
+    }
+    folderMemo = { at: Date.now(), dir, set }
+  })().finally(() => {
+    folderRun = null
+  })
+  return folderRun
+}
+
+interface Facts {
+  dir: string
+  at: number
+  configs: StrataConfig[]
+  models: StrataModel[]
+  own?: OwnCopy
+  version?: string
+  engine?: string
+  needsSetup: boolean
+}
+let facts: Facts | null = null
+let factsRun: { dir: string; run: Promise<Facts> } | null = null
+
+function loadFacts(dir: string): Promise<Facts> {
+  if (factsRun?.dir === dir) return factsRun.run
+  const run = (async (): Promise<Facts> => {
+    const list = await configsAsync(dir)
+    const models: StrataModel[] = []
+    for (const c of list) models.push(await describeAsync(c))
+    const f: Facts = { dir, at: Date.now(), configs: list, models, ...(await folderFactsAsync(dir)) }
+    facts = f
+    configsCache = { dir, list }
+    return f
+  })()
+  factsRun = { dir, run }
+  void run.finally(() => {
+    if (factsRun?.run === run) factsRun = null
+  }).catch(() => {})
+  return run
+}
+
+/** The folder's facts: the last ones (a fresh read in the background when they're 15 s old, or `fresh`); waited for only when there are none yet — and then at most a few seconds. */
+async function factsFor(dir: string, fresh = false): Promise<Facts | undefined> {
+  const have = facts?.dir === dir ? facts : undefined
+  if (have && !fresh && Date.now() - have.at < 15_000) return have
+  const run = loadFacts(dir)
+  if (have) return fresh ? Promise.race([run, new Promise<Facts>((r) => setTimeout(() => r(have), 3000))]) : have
+  return Promise.race([run, new Promise<undefined>((r) => setTimeout(() => r(undefined), 5000))]).catch(() => undefined)
+}
+
+/** A config's description, from the facts when they're there (no disk access). */
+function described(c: StrataConfig): StrataModel {
+  return (facts?.dir && c.path.startsWith(facts.dir) ? facts.models.find((m) => m.id === c.tag) : undefined) ?? describe(c)
+}
+
+let bundled: { v: string | undefined } | null = null
+const bundledVersion = (): string | undefined => (bundled ??= { v: bundleVersion() }).v
 
 function folderConfigs(dir: string | undefined, fresh = false): StrataConfig[] {
   if (!dir) return []
@@ -96,7 +178,7 @@ function pickConfig(dir: string | undefined, want?: string): StrataConfig | unde
     if (hit) return hit
   }
   const set = strataOf(getSettings()).model
-  return list.find((c) => c.tag === set) ?? list.find((c) => describe(c).ready) ?? list[0]
+  return list.find((c) => c.tag === set) ?? list.find((c) => described(c).ready) ?? list[0]
 }
 
 // ─── Talking to the server ───────────────────────────────────────────────────
@@ -184,38 +266,33 @@ async function runningFolder(): Promise<string | undefined> {
 
 let watch: { file?: string; offset: number; partial: string; load: StrataLoad; freeAt: number; arena?: number; timer: NodeJS.Timeout; port?: number } | null = null
 
-function fileSize(file: string | undefined): number {
-  if (!file) return 0
-  let fd: number | undefined
+/**
+ * What a log file gained since `t.offset` (asynchronously: the log lives on the drive the model streams from). An
+ * offset below 0 = start at its end — the first read only learns where that is.
+ */
+async function readNew(t: { file?: string; offset: number; partial: string }, max = 4 * 2 ** 20): Promise<string[]> {
+  if (!t.file) return []
+  const fh = await open(t.file, 'r').catch(() => null)
+  if (!fh) return []
   try {
-    fd = openSync(file, 'r')
-    return fstatSync(fd).size
-  } catch {
-    return 0
-  } finally {
-    if (fd !== undefined) closeSync(fd)
-  }
-}
-
-function readNew(w: NonNullable<typeof watch>): string[] {
-  if (!w.file) return []
-  let fd: number | undefined
-  try {
-    fd = openSync(w.file, 'r')
-    const size = fstatSync(fd).size
-    if (size < w.offset) w.offset = 0
-    if (size === w.offset) return []
-    const len = Math.min(size - w.offset, 4 * 2 ** 20)
+    const size = (await fh.stat()).size
+    if (t.offset < 0) {
+      t.offset = size
+      return []
+    }
+    if (size < t.offset) t.offset = 0
+    if (size === t.offset) return []
+    const len = Math.min(size - t.offset, max)
     const buf = Buffer.alloc(len)
-    readSync(fd, buf, 0, len, w.offset)
-    w.offset += len
-    const parts = (w.partial + buf.toString('utf8')).split(/\r?\n/)
-    w.partial = parts.pop() ?? ''
+    const { bytesRead } = await fh.read(buf, 0, len, t.offset)
+    t.offset += bytesRead
+    const parts = (t.partial + buf.subarray(0, bytesRead).toString('utf8')).split(/\r?\n|\r/)
+    t.partial = parts.pop() ?? ''
     return parts
   } catch {
     return []
   } finally {
-    if (fd !== undefined) closeSync(fd)
+    await fh.close().catch(() => {})
   }
 }
 
@@ -251,7 +328,7 @@ function watchLoad(reason: StrataLoad['reason'], c: StrataConfig | undefined, po
   const now = Date.now()
   watch = {
     file,
-    offset: fileSize(file),
+    offset: -1,
     partial: '',
     load: { step: 'start', done: [], startedAt: now, stepAt: now, reason },
     freeAt: freemem(),
@@ -268,7 +345,7 @@ async function watchTick(): Promise<void> {
   if (!w || ticking) return
   ticking = true
   try {
-    for (const line of readNew(w)) feedLoad(line)
+    for (const line of await readNew(w)) feedLoad(line)
     // The long step: RAM filled since it began, against what the model's experts take.
     if (w.load.step === 'experts' && w.arena && w.load.progress !== 1) {
       const filled = Math.max(0, w.freeAt - freemem())
@@ -300,29 +377,20 @@ function endLoad(): void {
 }
 
 // The server's output (Stitch-started: its file): the log, and what it says while it starts.
-let follow: { file: string; offset: number; partial: string; timer: NodeJS.Timeout } | null = null
+let follow: { file: string; offset: number; partial: string; timer: NodeJS.Timeout; busy?: boolean } | null = null
 
 function followServer(file: string): void {
   if (follow) clearInterval(follow.timer)
-  const f = { file, offset: fileSize(file), partial: '', timer: setInterval(() => readServer(), 700) }
+  const f = { file, offset: -1, partial: '', timer: setInterval(() => void readServer(), 700) }
   follow = f
 }
 
-function readServer(): void {
+async function readServer(): Promise<void> {
   const f = follow
-  if (!f) return
-  let fd: number | undefined
+  if (!f || f.busy) return
+  f.busy = true
   try {
-    fd = openSync(f.file, 'r')
-    const size = fstatSync(fd).size
-    if (size <= f.offset) return
-    const len = Math.min(size - f.offset, 2 ** 20)
-    const buf = Buffer.alloc(len)
-    readSync(fd, buf, 0, len, f.offset)
-    f.offset += len
-    const parts = (f.partial + buf.toString('utf8')).split(/\r?\n|\r/)
-    f.partial = parts.pop() ?? ''
-    const lines = parts.map((x) => x.trim()).filter(Boolean)
+    const lines = (await readNew(f, 2 ** 20)).map((x) => x.trim()).filter(Boolean)
     for (const l of lines) log(l)
     // Without an engine log of its own (an older config), the server's output tells the steps.
     if (watch && !watch.file) for (const l of lines) feedLoad(l)
@@ -331,7 +399,7 @@ function readServer(): void {
   } catch {
     /* not there yet */
   } finally {
-    if (fd !== undefined) closeSync(fd)
+    f.busy = false
   }
   // Nothing more to follow once Stitch's server is gone.
   if (!own && !starting) {
@@ -366,8 +434,9 @@ function refresh(deep = false): Promise<StrataStatus> {
 async function readStatus(deep: boolean): Promise<StrataStatus> {
   {
     let dir = folder()
-    if (deep) configsCache = null
-    const models = folderConfigs(dir).map(describe)
+    if (deep) void lookForFolder()
+    const f = dir ? await factsFor(dir, deep) : undefined
+    const models = f?.models ?? []
     let server: { port: number; h: Health } | undefined
     for (const p of ports()) {
       const h = await health(p)
@@ -387,10 +456,10 @@ async function readStatus(deep: boolean): Promise<StrataStatus> {
     }
     if (own && !server && own.proc === undefined && !alive(own.pid)) own = null
     const mine = !!own && !!server && own.port === server.port
-    const cfgs = folderConfigs(dir)
+    const cfgs = f?.configs ?? (dir && configsCache?.dir === dir ? configsCache.list : [])
     const running = server ? cfgs.find((c) => String(c.cfg.model_name ?? c.tag).toLowerCase() === String(server!.h.model ?? '').toLowerCase()) : undefined
     const def = pickConfig(dir)
-    const ownC = dir ? ownCopy(dir) : undefined
+    const ownC = f?.own
     const busy = server ? await call<{ busy?: boolean; phase?: string; tokens_per_s?: number }>(server.port, '/status') : null
     const props = server && deep ? await call<{ total_slots?: number }>(server.port, '/props') : null
     let gpus = status.gpus
@@ -404,10 +473,10 @@ async function readStatus(deep: boolean): Promise<StrataStatus> {
       state: starting ? 'starting' : stopping ? 'stopping' : server ? 'running' : dir ? (status.state === 'error' ? 'error' : 'stopped') : 'missing',
       ...(dir ? { dir } : {}),
       ...(ownC ? { own: true } : {}),
-      ...(bundleVersion() ? { bundled: bundleVersion() } : {}),
-      ...(dir && folderVersion(dir) ? { version: folderVersion(dir) } : {}),
-      ...(dir && !existsSync(venvPython(dir)) ? { needsSetup: true } : {}),
-      ...(dir && engineVersion(dir) ? { engine: engineVersion(dir) } : {}),
+      ...(bundledVersion() ? { bundled: bundledVersion() } : {}),
+      ...(f?.version ? { version: f.version } : {}),
+      ...(f?.needsSetup ? { needsSetup: true } : {}),
+      ...(f?.engine ? { engine: f.engine } : {}),
       models,
       ...(def ? { defaultModel: def.tag } : {}),
       ...(server ? { port: server.port, url: `http://127.0.0.1:${server.port}/v1`, external: !mine, loaded: server.h.loaded !== false, context: server.h.max_context, images: !!server.h.images } : {}),
@@ -429,7 +498,7 @@ async function readStatus(deep: boolean): Promise<StrataStatus> {
 }
 
 function describeRunning(c: StrataConfig | undefined): StrataModel | undefined {
-  return c ? describe(c) : undefined
+  return c ? described(c) : undefined
 }
 
 /** The server's own clock of its last request (other apps use it too: idle unload counts those). */
@@ -450,7 +519,7 @@ function syncConnector(): void {
   // The running one first, then the default.
   infos.sort((a, b) => Number(b.id === status.modelName) - Number(a.id === status.modelName))
   const def = pickConfig(status.dir)
-  const port = status.port ?? (def ? describe(def).port : STRATA_PORT)
+  const port = status.port ?? (def ? described(def).port : STRATA_PORT)
   const key = status.port ? keyFor(status.port) : undefined
   if (key && getSecret(STRATA_CONNECTOR) !== key) setSecret(STRATA_CONNECTOR, key)
   const next: LlmConnector = {

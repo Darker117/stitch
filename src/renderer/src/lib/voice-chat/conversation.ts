@@ -31,6 +31,7 @@ import type { LlmRequest } from '@shared/ipc'
 import { LEARN_EASE, LEARN_MAX, LEARN_STEP, speakAfter, VOICE_PATIENCE, type VoiceChatEvent, type VoiceChatSession } from '@shared/voice-chat'
 import { cutsIn, DO, DuplexHistory, duplexSystem, isBackchannel, LISTEN, looksLikeRequest, phraseCut, readReply, shouldResample, tagProbability, tagTokens, TICK, tickMessage, type DuplexReply } from '@shared/duplex'
 import { errorText, invoke, on, streamLlm, type StreamHandle } from '@/lib/api'
+import { setBusy } from '@/lib/idle'
 import { defaultLlm, type LlmChoice } from '@/lib/llm'
 import { isOffline } from '@/lib/offline'
 import { useAppLocation } from '@/lib/agent/app-nav'
@@ -1317,3 +1318,6 @@ if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof wi
   }
   w.__voiceChatHistory = () => ({ system, earlier: hist.earlier, turns: hist.turns, appLines: [...appLines], working: get().working })
 }
+
+// A call keeps the window busy (and a phone's link to the PC open in the background).
+useVoiceChat.subscribe((st, prev) => st.phase !== prev.phase && setBusy('call', st.phase !== 'off'))

@@ -4,7 +4,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import type { BackgroundSettings } from '@shared/types'
 import { fileUrl, on, resolveUrl } from '@/lib/api'
 import { seeThrough, useBackdrop } from '@/lib/backdrop'
-import { useIdle } from '@/lib/idle'
+import { useDecorRest } from '@/lib/idle'
 import { subscribeAudio } from '@/lib/wallpaper-audio'
 
 // The Wallpaper Engine scene renderer (WebGL, shader translation, particles) loads only when a scene is the background.
@@ -136,7 +136,7 @@ function WebWallpaper({ bg, filter }: { bg: BackgroundSettings; filter?: string 
 /** A video wallpaper: it rests on its frame while nobody's looking (`lib/idle`), like the other decorative loops. */
 function VideoWallpaper({ src, style }: { src: string; style?: React.CSSProperties }): React.JSX.Element {
   const ref = useRef<HTMLVideoElement>(null)
-  const idle = useIdle()
+  const idle = useDecorRest()
   useEffect(() => {
     const v = ref.current
     if (!v) return

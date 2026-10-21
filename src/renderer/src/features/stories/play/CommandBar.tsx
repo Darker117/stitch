@@ -240,7 +240,7 @@ export function CommandBar({
                 <div className="flex h-11 items-center gap-2.5 border border-line bg-[var(--panel)] px-4 text-[12.5px] text-fg-2 backdrop-blur-xl max-md:h-[54px] max-md:min-w-0 max-md:flex-1" style={{ borderRadius: radius, clipPath: t.button.clip }}>
                   <span className="flex shrink-0 gap-1">
                     {[0, 1, 2].map((i) => (
-                      <motion.span key={i} className="size-1.5 rounded-full bg-accent" animate={{ opacity: [0.2, 1, 0.2] }} transition={{ duration: 1, repeat: Infinity, delay: i * 0.15 }} />
+                      <span key={i} className="typing-dot size-1.5 rounded-full bg-accent" style={{ animationDelay: `${i * 0.15}s`, animationDuration: '1s', '--td-lo': 0.2, '--td-y': '0px' } as React.CSSProperties} />
                     ))}
                   </span>
                   <span className="truncate">The story is being written…</span>
