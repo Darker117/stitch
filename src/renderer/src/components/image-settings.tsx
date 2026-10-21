@@ -6,7 +6,7 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { RotateCcw, SlidersHorizontal } from 'lucide-react'
 import type { ImageUse, LoraRef, ParamSpec, RecipeInfo } from '@shared/types'
-import { autoRecipe, IMAGE_USES, imageRecipes, isSetting, keptOnModelChange, mergeImageParams, saveImageChoice, useImageChoice, type ImageParams } from '@/lib/image-settings'
+import { autoRecipe, IMAGE_USES, isSetting, keptOnModelChange, kindRecipes, mergeImageParams, saveImageChoice, useImageChoice, type ImageParams } from '@/lib/image-settings'
 import { cn } from '@/lib/utils'
 import { ease } from '@/lib/motion'
 import { Dialog, Select, Tooltip } from '@/components/ui/overlay'
@@ -75,14 +75,21 @@ export interface ImageSettingsProps {
   /** Extra controls between the model and the settings sections (the feature's own aspect picker…). */
   children?: ReactNode
   className?: string
+  /** What the model makes (image by default): a video, music or 3D model's settings use the same panel. */
+  kind?: RecipeInfo['kind']
+  /** The feature decides the model (`recipeId`): no picker, only its settings. */
+  fixed?: boolean
 }
 
+const KIND_LABEL: Record<string, string> = { image: 'Image model', video: 'Video model', audio: 'Music / sound model', '3d': '3D model' }
+
 /** The model picker and every setting of the chosen model, in the Generate page's sections. */
-export function ImageSettings({ recipeId, onRecipe, params, onParams, modes, automatic, omit = [], context, onInsertWords, label = 'Image model', note, children, className }: ImageSettingsProps): React.JSX.Element {
+export function ImageSettings({ recipeId, onRecipe, params, onParams, modes, automatic, omit = [], context, onInsertWords, label, note, children, className, kind = 'image', fixed }: ImageSettingsProps): React.JSX.Element {
   const all = useGen((s) => s.recipes)
-  const list = useMemo(() => imageRecipes(all, modes), [all, modes])
+  const list = useMemo(() => kindRecipes(all, kind, modes), [all, kind, modes])
   const chosen = recipeId ? all.find((r) => r.id === recipeId) : undefined
-  const auto = useMemo(() => (chosen ? undefined : autoRecipe(all)), [chosen, all])
+  // Automatic's settings for any model (LoRAs, hires fix) are an image thing; other kinds pick a model to tune it.
+  const auto = useMemo(() => (chosen || kind !== 'image' ? undefined : autoRecipe(all)), [chosen, all, kind])
   const recipe = chosen ?? auto
   const p = useMemo(() => params ?? {}, [params])
   const view = useMemo(() => (recipe ? shown(recipe, omit) : undefined), [recipe, omit])
@@ -133,7 +140,12 @@ export function ImageSettings({ recipeId, onRecipe, params, onParams, modes, aut
   return (
     <RunMissingContext.Provider value={missing}>
       <div className={cn('flex flex-col gap-4', className)}>
-        <Field label={label}>
+        {fixed && chosen ? (
+          <p className="text-[12px] text-fg-2">
+            Settings of <span className="font-semibold text-fg">{chosen.name}</span>
+          </p>
+        ) : (
+        <Field label={label ?? KIND_LABEL[kind] ?? 'Model'}>
           <Select
             value={recipeId ?? '__auto'}
             onChange={(v) => onRecipe(v === '__auto' ? undefined : v)}
@@ -144,6 +156,7 @@ export function ImageSettings({ recipeId, onRecipe, params, onParams, modes, aut
             placeholder="Choose a model"
           />
         </Field>
+        )}
         <AnimatePresence mode="wait" initial={false}>
           <motion.div key={recipe?.id ?? 'none'} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.2, ease }} className="flex flex-col gap-4">
             {!chosen && allowAuto && automatic && <p className="-mt-2 text-[12px] leading-relaxed text-fg-3">{automatic}</p>}
@@ -152,6 +165,7 @@ export function ImageSettings({ recipeId, onRecipe, params, onParams, modes, aut
             {chosen?.runs && <RunWhere className="-mt-2" recipeId={chosen.id} files={picked} label={chosen.name} availability={avail} compact />}
             {main.map(control)}
             {children}
+            {!view && !chosen && kind !== 'image' && <p className="text-[11px] leading-snug text-fg-3">Pick a model to set its steps, sampler, LoRAs and every other setting.</p>}
             {view && (
               <div className="space-y-2">
                 <div className="flex h-5 items-center justify-between">
@@ -186,7 +200,8 @@ export function ImageSettings({ recipeId, onRecipe, params, onParams, modes, aut
  * A compact "Model & settings" button for places without room for the whole panel (dialogs, node cards, toolbars):
  * shows what's chosen in one line and opens `ImageSettings` in a dialog (a bottom sheet on phones).
  */
-export function ImageSettingsButton({ title = 'Image model & settings', className, icon, ...props }: ImageSettingsProps & { title?: string; icon?: boolean }): React.JSX.Element {
+export function ImageSettingsButton({ title, className, icon, ...props }: ImageSettingsProps & { title?: string; icon?: boolean }): React.JSX.Element {
+  title ??= `${KIND_LABEL[props.kind ?? 'image'] ?? 'Model'} & settings`
   const [open, setOpen] = useState(false)
   const recipe = useGen((s) => (props.recipeId ? s.recipes.find((r) => r.id === props.recipeId) : undefined))
   const line = imageSettingsSummary(recipe, props.params, props.omit)

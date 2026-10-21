@@ -8,7 +8,8 @@ import type { LayoutBox } from '@shared/layout'
 import type { ShotLine, StoryShot } from '@shared/types'
 import type { PanelPlan } from './page-planner'
 
-export type PageStyle = 'manga' | 'manhwa' | 'comic'
+import type { PageStyle } from '@shared/manga'
+export type { PageStyle }
 
 export interface Rect {
   x: number

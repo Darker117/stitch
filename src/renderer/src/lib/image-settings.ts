@@ -11,9 +11,9 @@ import { useSettings } from '@/stores/settings'
 /** The settings a feature keeps for its image model: the recipe's own param keys (model, loras, sampler, hires…). */
 export type ImageParams = Record<string, unknown>
 
-/** What a picture is made from — always the feature's to fill in, never a saved setting. */
-export const CONTENT_TYPES = new Set(['prompt', 'image', 'images', 'mask', 'audio', 'audios', 'video', 'layout'])
-export const CONTENT_KEYS = new Set(['sizeFrom', 'firstFrame', 'lastFrame', 'refVideo'])
+/** What a picture (clip, song, model) is made from — always the feature's to fill in, never a saved setting. */
+export const CONTENT_TYPES = new Set(['prompt', 'image', 'images', 'mask', 'audio', 'audios', 'video', 'layout', 'file3d'])
+export const CONTENT_KEYS = new Set(['sizeFrom', 'firstFrame', 'lastFrame', 'refVideo', 'voiceGuide', 'soundtrack', 'lyrics', 'sourceAudio'])
 export const CONTENT_GROUPS = new Set(['img2img'])
 
 /** On Automatic the model isn't known yet: what carries over to whichever image model runs. */
@@ -45,7 +45,12 @@ export function keptOnModelChange(cur: ImageParams | undefined): ImageParams | u
 
 /** The image recipes a picker lists. */
 export function imageRecipes(recipes: RecipeInfo[], modes?: readonly string[]): RecipeInfo[] {
-  return recipes.filter((r) => r.kind === 'image' && (!modes || modes.includes(r.mode)))
+  return kindRecipes(recipes, 'image', modes)
+}
+
+/** The recipes of one kind of media (image, video, audio, 3D) a picker lists. */
+export function kindRecipes(recipes: RecipeInfo[], kind: RecipeInfo['kind'], modes?: readonly string[]): RecipeInfo[] {
+  return recipes.filter((r) => r.kind === kind && (!modes || modes.includes(r.mode)))
 }
 
 /** Automatic's settings drawn like a recipe's: the LoRA stack and the hires fix every image model has. */

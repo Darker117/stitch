@@ -93,7 +93,7 @@ const SETTING: Record<string, { key: keyof AdventureSettings; kind: Kind; min?: 
   sticky_input: { key: 'stickyInput', kind: 'bool' },
   compact_buttons: { key: 'compactButtons', kind: 'bool' }
 }
-const STILLS = { aspect: 'str', trigger: 'str', continuity: 'bool', faces: 'bool', panels: 'bool', lettering: 'str', page_style: 'str', write_prompt: 'bool' } as const
+const STILLS = { aspect: 'str', trigger: 'str', continuity: 'bool', faces: 'bool', panels: 'bool', lettering: 'str', page_style: 'str', write_prompt: 'bool', layout: 'str', page_panels: 'num', page_method: 'str', page_color: 'str' } as const
 const CLIPS = { aspect: 'str', trigger: 'str', duration: 'num', continuity: 'bool', voices: 'bool', ref_clip: 'bool' } as const
 
 function coerce(kind: Kind, v: unknown, min?: number, max?: number): { value?: unknown; error?: string } {
@@ -199,6 +199,12 @@ function settingsPatch(raw: Record<string, unknown>, cur: AdventureSettings): { 
           out.loras = Array.isArray(sv) ? sv.map((x) => (x && typeof x === 'object' ? { name: str((x as Record<string, unknown>).name), strength: Number((x as Record<string, unknown>).strength ?? 0.8) } : { name: str(x), strength: 0.8 })).filter((l) => l.name) : []
           continue
         }
+        // The clips' model settings (steps, sampler, attention…), as the side panel's video settings set them.
+        if (k === 'clips' && sk === 'settings') {
+          if (sv && typeof sv === 'object' && !Array.isArray(sv)) out.params = mergeImageParams(cur.videoGen?.params, Object.fromEntries(Object.entries(sv as Record<string, unknown>).map(([pk, pv]) => [pk, pv === null ? undefined : pv])))
+          else errors.push('clips.settings must be an object of the video model’s settings')
+          continue
+        }
         if (k === 'stills' && sk === 'settings') {
           if (sv && typeof sv === 'object' && !Array.isArray(sv)) out.params = mergeImageParams(cur.imageGen?.params, Object.fromEntries(Object.entries(sv as Record<string, unknown>).map(([pk, pv]) => [pk, pv === null ? undefined : pv])))
           else errors.push('stills.settings must be an object of the model’s settings')
@@ -206,7 +212,7 @@ function settingsPatch(raw: Record<string, unknown>, cur: AdventureSettings): { 
         }
         const t = shape[sk]
         if (!t) {
-          errors.push(`${k}.${sk} isn’t a setting (${[...Object.keys(shape), ...(k === 'stills' ? ['checkpoint', 'loras', 'settings'] : [])].join(', ')})`)
+          errors.push(`${k}.${sk} isn’t a setting (${[...Object.keys(shape), ...(k === 'stills' ? ['checkpoint', 'loras', 'settings'] : ['settings'])].join(', ')})`)
           continue
         }
         const c = coerce(t, sv, 1, 60)
@@ -214,6 +220,13 @@ function settingsPatch(raw: Record<string, unknown>, cur: AdventureSettings): { 
         else if (sk === 'lettering' && c.value !== 'model' && c.value !== 'stitch') errors.push('stills.lettering is "model" or "stitch"')
         else if (sk === 'page_style' && !['manga', 'manhwa', 'comic', 'auto'].includes(String(c.value))) errors.push('stills.page_style is manga, manhwa, comic or auto')
         else if (sk === 'page_style') out.pageStyle = c.value === 'auto' ? undefined : c.value
+        else if (sk === 'layout' && !['single', 'manga', 'manhwa', 'comic', 'auto'].includes(String(c.value))) errors.push('stills.layout is single, manga, manhwa, comic or auto')
+        else if (sk === 'layout') out.layout = c.value === 'auto' ? undefined : c.value
+        else if (sk === 'page_method' && !['layout', 'boxes', 'panels', 'auto'].includes(String(c.value))) errors.push('stills.page_method is layout, boxes, panels or auto')
+        else if (sk === 'page_color' && !['color', 'bw', 'auto'].includes(String(c.value))) errors.push('stills.page_color is color, bw or auto')
+        else if (sk === 'page_method') out.pageMethod = c.value === 'auto' ? undefined : c.value
+        else if (sk === 'page_color') out.pageColor = c.value === 'auto' ? undefined : c.value
+        else if (sk === 'page_panels') out.pagePanels = Number(c.value) >= 1 ? Math.min(7, Math.round(Number(c.value))) : undefined
         else if (sk === 'lettering') out.lettering = c.value === 'model' ? undefined : c.value
         else out[sk === 'ref_clip' ? 'refClip' : sk === 'write_prompt' ? 'writePrompt' : sk] = c.value
       }
@@ -322,7 +335,7 @@ const updateStory: AppTool = {
     name: 'update_story',
     group: 'stories',
     description:
-      'Change a scenario or adventure the way its Details, Plot and settings panels do: title, description, tags, the opening (scenarios), plot (AI instructions, Plot Essentials, Author’s Note, Story Summary, third person), cover (an image asset id, or "" to remove), forget older memory-bank facts (the story’s memory itself: story_memory), and — for adventures — settings: model ("connectorId::model" or a model name), context_length, response_length, temperature, top_k, top_p, memory_bank (the story’s Memory switch), auto_summarize, safety, auto_see / auto_animate / auto_narrate, image_model / video_model (recipe ids), bubbles, cast_voices, stills { aspect, trigger, continuity, faces, panels (a busy moment as one page of panels), lettering (model | stitch), page_style (manga | manhwa | comic | auto), write_prompt (the story model writes the picture’s prompt), checkpoint, loras [{ name, strength }], settings { sampler, scheduler, steps, cfg, seed, quality, width, height, hires, hiresScale, hiresUpscaler, hiresDenoise… of the stills’ model — recipe_params lists them; on Automatic only the hires fix applies; null clears one } }, clips { aspect, trigger, duration, continuity, voices, ref_clip }, story_characters { auto, sheets, voices, sheet_detail, locations (paint location sheets on their own) }, thinking { effort (the narrator: off / low / medium / high / max — the model runs the nearest level it has; null = the default, Low), budget (about how many tokens it thinks, 256–32768, on models that take a budget; null = the level’s own), helpers (the scene director, who says what, summary & memories, story characters, covers: a level or "story" = like the narrator; default off), director / speakers / upkeep / characters / writing (one helper; "default" = helpers), show (collapsed / open / hidden), keep (last = the last few passages keep their thinking, all, none), scripts (format = a script’s reply format wins and that turn runs without thinking, or think) } — get_story says which levels the model has (none = it doesn’t think); "reasoning" / "effort" alone set the narrator’s level, theme, text_style and other display switches. Only what’s given changes.',
+      'Change a scenario or adventure the way its Details, Plot and settings panels do: title, description, tags, the opening (scenarios), plot (AI instructions, Plot Essentials, Author’s Note, Story Summary, third person), cover (an image asset id, or "" to remove), forget older memory-bank facts (the story’s memory itself: story_memory), and — for adventures — settings: model ("connectorId::model" or a model name), context_length, response_length, temperature, top_k, top_p, memory_bank (the story’s Memory switch), auto_summarize, safety, auto_see / auto_animate / auto_narrate, image_model / video_model (recipe ids), bubbles, cast_voices, stills { aspect, trigger, continuity, faces, panels (a busy moment as one page of panels), lettering (model | stitch), page_style (manga | manhwa | comic | auto), write_prompt (the story model writes the picture’s prompt), layout (single | manga | manhwa | comic | auto — every See as a manga / manhwa / comic page the story model storyboards, every line, thought and narration lettered; auto = a page when the story’s image style is Manga or its look says manhwa), page_panels (panels a page at most, 1–7; 0 = as the moment needs), page_method (layout = the image editor fills the page’s coloured layout in one render | boxes = a layout-box model (MOSS-Image, Ideogram 4) draws it from boxes, the editor puts the characters in | panels = each panel painted by the stills’ model, put together and lettered by Stitch | auto), page_color (color | bw = black and white with screentone | auto = manga black and white, the rest colour), checkpoint, loras [{ name, strength }], settings { sampler, scheduler, steps, cfg, seed, quality, width, height, hires, hiresScale, hiresUpscaler, hiresDenoise… of the stills’ model — recipe_params lists them; on Automatic only the hires fix applies; null clears one } }, clips { aspect, trigger, duration, continuity, voices, ref_clip, settings { steps, sampler, scheduler, cfg, shift, seed… of the clips’ video model — recipe_params lists them; null clears one } }, story_characters { auto, sheets, voices, sheet_detail, locations (paint location sheets on their own) }, thinking { effort (the narrator: off / low / medium / high / max — the model runs the nearest level it has; null = the default, Low), budget (about how many tokens it thinks, 256–32768, on models that take a budget; null = the level’s own), helpers (the scene director, who says what, summary & memories, story characters, covers: a level or "story" = like the narrator; default off), director / speakers / upkeep / characters / writing (one helper; "default" = helpers), show (collapsed / open / hidden), keep (last = the last few passages keep their thinking, all, none), scripts (format = a script’s reply format wins and that turn runs without thinking, or think) } — get_story says which levels the model has (none = it doesn’t think); "reasoning" / "effort" alone set the narrator’s level, theme, text_style and other display switches. Only what’s given changes.',
     parameters: {
       type: 'object',
       properties: {

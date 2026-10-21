@@ -11,7 +11,7 @@ export type BackupKind = 'auto' | 'after' | 'manual' | 'daily' | 'before-restore
 export type BackupArea = 'settings' | 'chats' | 'stories' | 'characters' | 'studio' | 'music' | 'agents' | 'library' | 'skills' | 'connections'
 
 export const BACKUP_AREAS: { area: BackupArea; label: string }[] = [
-  { area: 'settings', label: 'Settings (and image styles)' },
+  { area: 'settings', label: 'Settings (image styles, saved prompts)' },
   { area: 'stories', label: 'Stories' },
   { area: 'characters', label: 'Characters' },
   { area: 'studio', label: 'Studio projects and the Director' },
@@ -54,6 +54,7 @@ export const COLLECTION_AREA: Record<CollectionName, BackupArea | null> = {
   imageStyles: 'settings',
   comfyWorkflows: 'skills',
   storyMemory: 'stories',
+  savedPrompts: 'settings',
   // The Trash keeps its own copies; a restore point never brings an emptied entry back.
   trash: null
 }

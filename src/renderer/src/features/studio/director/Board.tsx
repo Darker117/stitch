@@ -31,6 +31,8 @@ import { firstLastOn, getProduction, songOf, updateProduction } from './producti
 import { paintRef, viewsOf } from './refs'
 import { cancelShot, shootShots, shotRequest, type ShootWhat } from './shoot'
 import { LorasDialog } from './LorasDialog'
+import { ImageSettingsButton } from '@/components/image-settings'
+import { mergeImageParams, type ImageParams } from '@/lib/image-settings'
 import { invoke } from '@/lib/api'
 import { openOnCanvas } from '@/features/comfyui/open'
 import { inspectModelName, useInspectLlm } from '@/lib/inspect'
@@ -69,6 +71,31 @@ async function shoot(p: Production, which: ID[] | 'missing' | 'all', what: Shoot
 }
 
 const PRESET = { draft: 'Draft', balanced: 'Balanced', best: 'Best' } as const
+
+/** Every setting of the clips' video model (the one the production prefers, else the one most shots use). */
+function ClipSettings({ p }: { p: Production }): React.JSX.Element | null {
+  const recipes = useGen((s) => s.recipes)
+  const recipeId = useMemo(() => {
+    if (p.videoRecipeId) return p.videoRecipeId
+    const used = p.shots.map((s) => s.model?.recipeId).filter((x): x is string => !!x)
+    const most = used.sort((a, b) => used.filter((x) => x === b).length - used.filter((x) => x === a).length)[0]
+    return most ?? recipes.find((r) => r.kind === 'video' && r.available)?.id
+  }, [p.videoRecipeId, p.shots, recipes])
+  if (!recipeId) return null
+  return (
+    <ImageSettingsButton
+      icon
+      kind="video"
+      title="Clip model & settings"
+      recipeId={recipeId}
+      onRecipe={(id) => id && void updateProduction(p.id, (cur) => ({ ...cur, videoRecipeId: id }))}
+      params={(p.videoParams?.[recipeId] ?? {}) as ImageParams}
+      onParams={(patch) => void updateProduction(p.id, (cur) => ({ ...cur, videoParams: { ...cur.videoParams, [recipeId]: mergeImageParams(cur.videoParams?.[recipeId] as ImageParams | undefined, patch) ?? {} } }))}
+      automatic={false}
+      omit={['loras', 'videoQuality', 'aspect', 'duration']}
+    />
+  )
+}
 
 /** The production's clip quality: Auto (what it comes to on this PC) or a preset. */
 function QualityChip({ p }: { p: Production }): React.JSX.Element {
@@ -269,6 +296,7 @@ export function Board({ production: p }: { production: Production }): React.JSX.
           <Button size="sm" variant="ghost" icon={<Layers className="size-3.5" />} onClick={() => setLoras(true)}>
             LoRAs{p.videoLoras?.length ? ` (${p.videoLoras.length})` : ''}
           </Button>
+          <ClipSettings p={p} />
           {rendering > 0 && (
             <span className="ml-auto flex items-center gap-1.5 text-[11.5px] text-fg-2">
               <Spinner className="size-3" /> {rendering} rendering

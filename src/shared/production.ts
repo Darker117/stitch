@@ -269,6 +269,8 @@ export interface Production {
   /** LoRAs on every clip's video model (motion, camera, style — `director/loras.ts`), and their trigger words. */
   videoLoras?: import('./types').LoraRef[]
   videoTrigger?: string
+  /** Every other setting of a video model (steps, sampler, shift, guidance, seed…), per model id — the Board's Clip settings. */
+  videoParams?: Record<string, Record<string, unknown>>
   /** Lip sync dialogue by default. */
   lipSync?: boolean
   /** Picture checks (every keyframe, last frame and clip looked at before it's used) and first → last frame clips. */

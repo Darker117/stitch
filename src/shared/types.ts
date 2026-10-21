@@ -445,6 +445,21 @@ export interface ComfyCopy {
 
 export type GenKind = 'image' | 'video' | 'audio' | 'voice' | '3d'
 
+/** A prompt saved from Generate to use again (`features/generate/SavedPrompts.tsx`, app tool `saved_prompts`). */
+export interface SavedPrompt {
+  id: ID
+  /** Generate's tab it was saved from (it can be used on any model of that kind). */
+  kind: GenKind
+  name?: string
+  prompt: string
+  negative?: string
+  /** The model it was written for (a hint). */
+  recipeId?: string
+  createdAt: number
+  updatedAt: number
+  usedAt?: number
+}
+
 export type ParamType =
   | 'prompt'
   | 'text'
@@ -966,7 +981,11 @@ export type ShotAngle = 'front' | 'three-quarter-left' | 'three-quarter-right' |
 /** A line in a shot, verbatim from the passage. `x`/`start`/`end` place its bubble in frame and time. */
 export interface ShotLine {
   text: string
-  kind: 'speech' | 'thought'
+  /** `narration` = a caption box in the narrator's words (story pages only). */
+  /** 'sfx' = onomatopoeia drawn into a page's art (no balloon, no speaker). */
+  kind: 'speech' | 'thought' | 'narration' | 'sfx'
+  /** How the balloon is drawn: a spiky burst for shouting, a dashed outline for whispering (story pages). */
+  tone?: 'shout' | 'whisper'
   /** Name as the story says it; undefined = someone the story doesn't name. */
   speaker?: string
   characterId?: ID
@@ -985,6 +1004,11 @@ export interface ShotLine {
    */
   box?: { x: number; y: number; w: number; h: number }
   lettered?: 'native' | 'fallback'
+  /**
+   * Lettered wrong inside the model's own balloon: where its wrong words are — Stitch whites out just them and letters
+   * the right words there, the model's balloon left as it drew it.
+   */
+  patch?: { x: number; y: number; w: number; h: number }
 }
 
 /**
@@ -1164,6 +1188,24 @@ export interface AdventureSettings {
     lettering?: 'model' | 'stitch'
     /** A page's layout: manga (right to left), manhwa (a strip top to bottom), comic (left to right); unset = from the story's look. */
     pageStyle?: 'manga' | 'manhwa' | 'comic'
+    /**
+     * Every See as a page (`engine/manga-page.ts`): 'manga' / 'manhwa' / 'comic' = always a page of that kind, the story
+     * model storyboarding how many panels and what each shows, with every line of dialogue, thought and narration
+     * lettered; 'single' = one picture; unset = a page when the story's look is manga / manhwa (its image style or
+     * words), else one picture.
+     */
+    layout?: 'single' | 'manga' | 'manhwa' | 'comic'
+    /** Panels on a page at most (unset = the storyboard decides, up to the kind's own limit). */
+    pagePanels?: number
+    /**
+     * How a page is drawn: 'layout' = one render — the image editor fills in the page's coloured layout; 'panels' = each
+     * panel painted on its own by the stills' model and put together by Stitch; unset = automatic (a model that reads
+     * layout boxes draws the page from them, else the editor fills the layout when the stills' model letters well or is
+     * an editor, else panel by panel).
+     */
+    pageMethod?: 'layout' | 'panels' | 'boxes'
+    /** A page in full colour or black and white (ink and screentone); unset = by its kind (manga black and white, manhwa / comic colour). */
+    pageColor?: 'color' | 'bw'
     /** Default on: the story model writes each still's prompt in the image model's own format (`engine/prompt-writer.ts`). */
     writePrompt?: boolean
     /** The image style applied (`@shared/image-styles` id) — its editor line and edit LoRAs go to the faces pass. */
@@ -1187,6 +1229,8 @@ export interface AdventureSettings {
     refClip?: boolean
     /** Clip quality (`@shared/video-quality`); unset = Auto (the best the rendering GPU holds). */
     quality?: import('./video-quality').VideoQuality
+    /** The chosen video model's other settings (steps, sampler, attention, shift…; `components/image-settings.tsx` for video). */
+    params?: Record<string, unknown>
   }
   /** Speech / thought bubbles drawn over stills and clips with the story's exact words (default auto = anime / comic styles). */
   bubbles?: 'off' | 'auto' | 'always'
@@ -1962,6 +2006,7 @@ export type CollectionName =
   | 'imageStyles'
   | 'comfyWorkflows'
   | 'storyMemory'
+  | 'savedPrompts'
   | 'trash'
 
 export interface CollectionMap {
@@ -2003,6 +2048,8 @@ export interface CollectionMap {
   comfyWorkflows: import('./comfy-workflows').ComfyWorkflowDoc
   /** Each story's memory bank — Hindsight's system (`@shared/hindsight`), one per adventure (id = the adventure's). */
   storyMemory: import('./hindsight').MemoryBank
+  /** Prompts saved from Generate to use again (`features/generate/SavedPrompts.tsx`). */
+  savedPrompts: SavedPrompt
   /** The Trash: what was deleted, waiting to be restored or to go for good (`@shared/trash`, `services/trash.ts`). */
   trash: import('./trash').TrashEntry
 }

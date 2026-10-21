@@ -621,7 +621,9 @@ export function renderSeconds(shot: Shot, recipe: RecipeInfo | undefined): numbe
 export async function clipRequest(p: Production, shot: Shot, recipe: RecipeInfo, at: number, opts: { firstFrame?: string; guide?: ID; lastFrame?: ID; take?: { notes?: string; plan?: TakePlan } }): Promise<GenRequest> {
   const scene = sceneOf(p, shot.sceneId)
   const path = shot.model?.path ?? 'keyframe'
-  const params: Record<string, unknown> = { duration: renderSeconds(shot, recipe), aspect: p.aspect, productionRun: at }
+  // the settings the production chose for this video model first (keys it has); what the shot needs goes over them
+  const chosen = Object.fromEntries(Object.entries(p.videoParams?.[recipe.id] ?? {}).filter(([k, v]) => v !== undefined && v !== null && recipe.params.some((x) => x.key === k)))
+  const params: Record<string, unknown> = { ...chosen, duration: renderSeconds(shot, recipe), aspect: p.aspect, productionRun: at }
   if (opts.firstFrame && recipe.params.some((x) => x.key === 'firstFrame')) params.firstFrame = opts.firstFrame
   const last = opts.lastFrame && params.firstFrame && recipe.params.some((x) => x.key === 'lastFrame') ? opts.lastFrame : undefined
   if (last) params.lastFrame = last

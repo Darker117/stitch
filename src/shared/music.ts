@@ -349,6 +349,8 @@ export interface MusicCreateInput {
   count?: number
   /** Also paint cover art (default on). */
   coverArt?: boolean
+  /** Every other setting of a model picked by hand (steps, guidance, sampler, shift, seed…), per model. */
+  settings?: Partial<Record<Exclude<MusicModelId, 'auto'>, Record<string, unknown>>>
 }
 
 // ─── Audio tools (main: services/music) ──────────────────────────────────────

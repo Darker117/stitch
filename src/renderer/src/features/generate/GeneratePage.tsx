@@ -30,6 +30,8 @@ import { sceneImageRequest } from '@/lib/characters'
 import { voiceReferences } from '@/lib/voice-refs'
 import { isFlowCanceled, startFlow, type FlowRun } from '@/lib/flows'
 import { defaultLlm } from '@/lib/llm'
+import { cleanNegative, negativeAsk, negativeSystem } from '@/lib/negative-prompt'
+import { SavedPromptsButton } from './SavedPrompts'
 import { isPhone, useCompact } from '@/lib/platform'
 import { useVoiceStudio } from '@/features/voicestudio/store'
 import { cn, formatBytes, formatEta } from '@/lib/utils'
@@ -320,6 +322,9 @@ function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
   const form = useForm()
   const [busy, setBusy] = useState(false)
   const [enhancing, setEnhancing] = useState(false)
+  // The negative prompt written / improved by a text model, and what it was before (Undo).
+  const [negBusy, setNegBusy] = useState(false)
+  const [negUndo, setNegUndo] = useState<string | null>(null)
   const [lightbox, setLightbox] = useState<string | null>(null)
   // Phone: the two columns become Create / Results panes.
   const compact = useCompact()
@@ -436,6 +441,33 @@ function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
     } finally {
       run?.done()
       setEnhancing(false)
+    }
+  }
+
+  /** The negative prompt for this model, written from the prompt — or the one there improved (`lib/negative-prompt.ts`). */
+  const writeNegative = async (): Promise<void> => {
+    if (!defaultLlm()) return toast.error('No text model', 'Add one in Connectors to write negative prompts.')
+    if (!prompt.trim()) return toast.info('Write the prompt first', 'The negative prompt is written for it.')
+    const before = String(params.negative ?? '')
+    setNegBusy(true)
+    let run: FlowRun | undefined
+    try {
+      // Like Enhance: the text model goes where it fits next to the model that renders next.
+      const next = recipe?.kind === 'image' ? { image: { intent: prompt, recipeId: recipe.id } } : recipe?.kind === 'video' ? { video: { recipeId: recipe.id } } : {}
+      run = await startFlow({ kind: 'generate-enhance', label: 'Negative prompt', prompt, needs: { text: { purpose: 'creative', context: 4096 }, ...next } })
+      const llm = run.llm ?? defaultLlm()!
+      const r = await run.step('text', () =>
+        streamLlm({ connectorId: llm.connectorId, model: llm.model, system: negativeSystem(recipe, kind, !!before.trim()), messages: [{ role: 'user', content: negativeAsk(prompt, before) }], maxTokens: 700, temperature: 0.4, effort: 'off' }, (full) => setParam('negative', cleanNegative(full, prompt))).done
+      )
+      const clean = cleanNegative(r.text, prompt)
+      setParam('negative', clean || before)
+      setNegUndo(clean && clean !== before ? before : null)
+    } catch (err) {
+      setParam('negative', before)
+      if (!isFlowCanceled(err)) toast.error('Couldn’t write the negative prompt', errorText(err))
+    } finally {
+      run?.done()
+      setNegBusy(false)
     }
   }
 
@@ -561,6 +593,20 @@ function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
       lastSeed={lastSeeds[spec.key]}
       auto={spec.type === 'size' ? autoSize(recipe, spec, values) : undefined}
       onRefRemoved={(k, n) => form.set((s) => ({ prompt: { ...s.prompt, [kind]: remapRefTags(s.prompt[kind] ?? '', k, (x) => (x < n ? x : x === n ? undefined : x - 1)) } }))}
+      action={
+        spec.key === 'negative' ? (
+          <div className="flex items-center gap-3">
+            {negUndo !== null && !negBusy && (
+              <button onClick={() => (setParam('negative', negUndo), setNegUndo(null))} className="flex items-center gap-1 text-[11.5px] font-semibold text-fg-2 transition hover:text-fg">
+                <RotateCcw className="size-3" /> Undo
+              </button>
+            )}
+            <button onClick={() => void writeNegative()} disabled={negBusy || !prompt.trim()} className="flex items-center gap-1 text-[11.5px] font-semibold text-accent transition hover:brightness-125 disabled:opacity-40" title={String(params.negative ?? '').trim() ? 'Improve the negative prompt for this model with AI' : 'Write a negative prompt for this prompt and model with AI'}>
+              {negBusy ? <Spinner className="size-3" /> : <Wand2 className="size-3" />} {String(params.negative ?? '').trim() ? 'Improve' : 'Write with AI'}
+            </button>
+          </div>
+        ) : undefined
+      }
     />
   )
 
@@ -585,9 +631,21 @@ function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
             label={promptSpec.label || 'Prompt'}
             help={promptSpec.help}
             action={
-              <button onClick={() => void enhance()} disabled={enhancing || !prompt.trim()} className="flex items-center gap-1 text-[11.5px] font-semibold text-accent transition hover:brightness-125 disabled:opacity-40">
-                {enhancing ? <Spinner className="size-3" /> : <Wand2 className="size-3" />} Enhance
-              </button>
+              <div className="flex items-center gap-3">
+                <SavedPromptsButton
+                  kind={kind}
+                  prompt={prompt}
+                  negative={recipe?.params.some((p) => p.key === 'negative') ? String(params.negative ?? '') : undefined}
+                  recipeId={recipe?.id}
+                  onUse={(p) => {
+                    form.set((s) => ({ prompt: { ...s.prompt, [kind]: p.prompt } }))
+                    if (p.negative !== undefined && recipe?.params.some((x) => x.key === 'negative')) setParam('negative', p.negative)
+                  }}
+                />
+                <button onClick={() => void enhance()} disabled={enhancing || !prompt.trim()} className="flex items-center gap-1 text-[11.5px] font-semibold text-accent transition hover:brightness-125 disabled:opacity-40">
+                  {enhancing ? <Spinner className="size-3" /> : <Wand2 className="size-3" />} Enhance
+                </button>
+              </div>
             }
           >
             <PromptField

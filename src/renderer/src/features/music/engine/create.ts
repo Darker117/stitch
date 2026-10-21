@@ -406,7 +406,12 @@ export async function createSongs(input: MusicCreateInput, opts: CreateOptions =
     }
     if (base.duration) base.duration = Math.min(caps.maxSeconds, base.duration)
     // + Voice isn't sent to the model: main converts the vocals to the voice after the render (`Song.voiceId` → `voiceStage`).
-    const params = songs.map(() => strip({ ...base, seed: randomSeed() }))
+    // a model picked by hand: its settings from More Options (keys it has) under what the song itself needs; a fixed
+    // seed counts up per variation so they still differ
+    const recipe = recipes.find((r) => r.id === model.recipeId)
+    const chosen = input.model === model.id ? Object.fromEntries(Object.entries(input.settings?.[model.id] ?? {}).filter(([k, v]) => v !== undefined && v !== null && recipe?.params.some((p) => p.key === k))) : {}
+    const fixedSeed = typeof chosen.seed === 'number' && chosen.seed >= 0 ? chosen.seed : undefined
+    const params = songs.map((_, i) => strip({ ...chosen, ...base, seed: fixedSeed !== undefined ? fixedSeed + i : randomSeed() }))
 
     // ── Render ──
     // Pinned to the ComfyUI the plan placed the music model on (`run.audio`).

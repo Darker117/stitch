@@ -7,7 +7,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import type { Asset, ShotLine } from '@shared/types'
 import type { BubbleMap } from '../engine/bubble-map'
 import { frameMap, stillMap } from '../engine/bubble-maps'
-import { BUBBLE_FONT, bubbleWindows, layoutBubbles, nativeBoxes, storyPeopleAt, windowFrame, type BubbleShape } from '../engine/bubbles'
+import { BUBBLE_FONT, bubbleWindows, layoutBubbles, letteringBase, nativeBoxes, storyPeopleAt, windowFrame, type BubbleShape } from '../engine/bubbles'
 
 function Bubble({ s }: { s: BubbleShape }): React.JSX.Element {
   return (
@@ -18,8 +18,14 @@ function Bubble({ s }: { s: BubbleShape }): React.JSX.Element {
       transition={{ type: 'spring', stiffness: 520, damping: 30, mass: 0.7 }}
       style={{ transformBox: 'fill-box', transformOrigin: 'center' }}
     >
+      {s.sfx !== undefined && (
+        // a sound effect: white letters in a heavy black outline, turned
+        <text x={s.text.x} y={s.text.y} textAnchor="middle" fill="#fff" stroke="#111" strokeWidth={s.stroke * 2} strokeLinejoin="round" paintOrder="stroke" fontFamily={BUBBLE_FONT} fontWeight={900} fontSize={s.text.size} transform={`rotate(${s.sfx} ${s.cx} ${s.cy})`}>
+          {s.text.lines[0]}
+        </text>
+      )}
       {s.outline.map((d, i) => (
-        <path key={`s${i}`} d={d} fill="none" stroke="#111" strokeWidth={s.stroke * 2} strokeLinejoin="round" />
+        <path key={`s${i}`} d={d} fill="none" stroke="#111" strokeWidth={s.stroke * 2} strokeLinejoin="round" strokeDasharray={s.dash ? `${s.stroke * 3} ${s.stroke * 2.5}` : undefined} />
       ))}
       {s.outline.map((d, i) => (
         <path key={`f${i}`} d={d} fill="#fff" />
@@ -27,13 +33,13 @@ function Bubble({ s }: { s: BubbleShape }): React.JSX.Element {
       {s.dots.map((d, i) => (
         <ellipse key={`d${i}`} cx={d.cx} cy={d.cy} rx={d.r} ry={d.r * 0.85} fill="#fff" stroke="#111" strokeWidth={s.stroke} />
       ))}
-      <text x={s.text.x} y={s.text.y} textAnchor="middle" fill="#111" fontFamily={BUBBLE_FONT} fontWeight={700} fontSize={s.text.size} fontStyle={s.line.kind === 'thought' ? 'italic' : undefined}>
+      {s.sfx === undefined && <text x={s.text.x} y={s.text.y} textAnchor="middle" fill="#111" fontFamily={BUBBLE_FONT} fontWeight={700} fontSize={s.text.size} fontStyle={s.line.kind === 'thought' ? 'italic' : undefined}>
         {s.text.lines.map((row, i) => (
           <tspan key={i} x={s.text.x} dy={i ? s.text.lineHeight : 0}>
             {row}
           </tspan>
         ))}
-      </text>
+      </text>}
     </motion.g>
   )
 }
@@ -63,7 +69,8 @@ export function BubbleOverlay({ asset, lines, video }: { asset: Asset; lines: Sh
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [asset.id, asset.path, clip, windows])
   const avoid = useMemo(() => nativeBoxes(asset), [asset])
-  const still = useMemo(() => (clip || maps[0] === undefined ? [] : layoutBubbles(lines, W, H, true, maps[0], people, avoid)), [clip, lines, W, H, maps, people, avoid])
+  const base = letteringBase(asset)
+  const still = useMemo(() => (clip || maps[0] === undefined ? [] : layoutBubbles(lines, W, H, true, maps[0], people, avoid, base)), [clip, lines, W, H, maps, people, avoid, base])
   const alone = useMemo(() => windows.map((w, i) => (maps[i] === undefined ? undefined : layoutBubbles([w.line], W, H, false, maps[i], people)[0])), [windows, W, H, maps, people])
   const [on, setOn] = useState<number[]>([])
   const last = useRef('')

@@ -216,6 +216,12 @@ export function assetUsage(): Map<ID, AssetUse[]> {
   }
   // Video Studio timelines.
   for (const t of db('timelines').list()) for (const c of t.clips) add(c.assetId, { kind: 'timeline', label: `Timeline “${t.name || 'Untitled'}”` })
+  // A story page put together panel by panel holds each panel's own picture (`comfy/page-jobs.ts`).
+  for (const a of db('assets').list()) {
+    const panels = a.params?.storyPagePanels
+    if (!Array.isArray(panels) || a.trashedAt) continue
+    for (const id of panels) if (typeof id === 'string') add(id, { kind: 'card', label: 'A panel of a story page' })
+  }
   for (const p of db('projects').list()) add(p.coverAssetId, { kind: 'cover', label: `Cover of ${p.name}` })
   for (const k of db('skills').list()) add(k.coverAssetId, { kind: 'cover', label: `Cover of ${k.name}` })
   // Music studio: songs (trashed ones can be restored), their stems and cover art, voices, playlists, DAW projects.

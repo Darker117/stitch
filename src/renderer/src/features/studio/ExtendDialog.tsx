@@ -45,6 +45,8 @@ import {
   type ExtendSettings
 } from './extend'
 import { NsfwCharacterImg } from '@/components/nsfw'
+import { ImageSettingsButton } from '@/components/image-settings'
+import { mergeImageParams, type ImageParams } from '@/lib/image-settings'
 
 export function ExtendDialog(): React.JSX.Element | null {
   const target = useEditor((s) => s.extend)
@@ -315,6 +317,21 @@ function ExtendDialogBody({ target, open }: { target: ExtendTarget; open: boolea
         </div>
       </div>
       {need > s.duration && <div className="-mt-2 text-[11px] text-fg-3">The lines need about {Math.ceil(need)}s, so the clip runs {duration}s.</div>}
+      {recipe && (
+        // every other setting of the clip's model: steps, sampler, shift, guidance, seed…
+        <ImageSettingsButton
+          kind="video"
+          fixed
+          title="Clip settings"
+          recipeId={recipe.id}
+          onRecipe={() => undefined}
+          params={(s.settings ?? {}) as ImageParams}
+          onParams={(patch) => set({ settings: mergeImageParams(s.settings as ImageParams | undefined, patch) })}
+          automatic={false}
+          omit={['model', 'loras', 'quality', 'videoQuality', 'aspect', 'duration']}
+          className="-mt-1"
+        />
+      )}
 
       <Section
         icon={<UsersRound />}

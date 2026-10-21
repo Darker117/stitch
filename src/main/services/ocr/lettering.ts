@@ -15,7 +15,8 @@ export function letteringOf(a: Asset, recipeId: string | undefined): { boxes: La
   const p = a.params ?? {}
   const lines = Array.isArray(p.storyLines) ? (p.storyLines as ShotLine[]) : []
   if (p.storyLettering && lines.some((l) => l.box)) {
-    return { story: true, boxes: lines.flatMap((l, i) => (l.box ? [{ id: `line${i}`, kind: 'text' as const, ...l.box, desc: '', text: l.text.replace(/[,;]\s*$/, '') }] : [])) }
+    // sound effects are drawn art (tilted, jagged): too stylised to read back, the model's stand
+    return { story: true, boxes: lines.flatMap((l, i) => (l.box && l.kind !== 'sfx' ? [{ id: `line${i}`, kind: 'text' as const, ...l.box, desc: '', text: l.text.replace(/[,;]\s*$/, '') }] : [])) }
   }
   if (textSkill(recipeId) === 'none' && textSkill(typeof p.letteredBy === 'string' ? p.letteredBy : undefined) === 'none') return { story: false, boxes: [] }
   const text = normalizeBoxes(p.boxes).filter((b) => b.kind === 'text' && b.text?.trim())
@@ -41,6 +42,7 @@ export function checkRenderLettering(job: GenJob, assets: Asset[]): void {
         const params: Record<string, unknown> = { ...cur.params, lettering: { summary: textSummaryOf(checks), checks, at: Date.now() } }
         if (story && Array.isArray(cur.params?.storyLines)) {
           params.storyLines = (cur.params.storyLines as ShotLine[]).map((l, i) => {
+            if (l.kind === 'sfx') return { ...l, lettered: 'native' as const }
             const c = checks.find((x) => x.id === `line${i}`)
             if (!c) return l
             // Lettered right — where it really is (a model may letter a line in another bubble). Unclear = lettering
@@ -50,6 +52,8 @@ export function checkRenderLettering(job: GenJob, assets: Asset[]): void {
             // Wrong: Stitch's bubble covers its box when that holds this line misspelled or nothing; when the model
             // lettered other words there, the bubble finds a place of its own instead of covering them.
             const others = !!c.read && textScore(c.want, c.read) < 0.5
+            // misspelled in its own balloon: just those words are lettered over, the balloon stays the model's
+            if (c.status === 'misspelled' && c.found && !others) return { ...l, lettered: 'fallback' as const, patch: c.found }
             return { ...l, lettered: 'fallback' as const, ...(others ? { box: undefined } : {}) }
           })
         }

@@ -17,7 +17,7 @@ import {
 } from 'lucide-react'
 import type { Adventure, AdventureSettings, Character, GenKind, LoraRef, Scenario } from '@shared/types'
 import { LoraStack, ModelFilePicker } from '@/components/model-library'
-import { ImageSettings } from '@/components/image-settings'
+import { ImageSettings, ImageSettingsButton } from '@/components/image-settings'
 import { StylePicker } from '@/components/image-styles'
 import type { ImageStylePreset } from '@shared/image-styles'
 import { storyStylePatch } from '@/lib/image-styles'
@@ -37,6 +37,8 @@ import type { LlmChoice } from '@/lib/llm'
 import { useGen, useHasRecipeKind } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { SAFETY_TEXT } from '../engine/defaults'
+import { pageModeOf } from '../engine/manga-page'
+import { MAX_PANELS } from '@shared/manga'
 import type { StoryInfo } from '../engine/ai'
 import { storyText } from '../engine/text'
 import { adventureBackupJson, saveFile } from '../engine/io'
@@ -301,6 +303,8 @@ function StillModel({ s, set }: { s: AdventureSettings; set: (p: Partial<Adventu
 }
 
 const STILL_MODES = ['text', 'reference']
+/** Clip settings the Clips tab sets itself (checkpoint, LoRAs, quality, aspect, length). */
+const CLIP_OMIT = ['model', 'loras', 'videoQuality', 'aspect', 'duration']
 /** The stills' aspect has its own picker below. */
 const STILL_OMIT = ['aspect']
 
@@ -362,6 +366,101 @@ const PAGE_HELP: Record<(typeof PAGE_STYLES)[number]['value'], string> = {
   comic: 'Panels read left to right, a wide one across the top.'
 }
 
+const LAYOUTS = [
+  { value: 'auto', label: 'Automatic' },
+  { value: 'single', label: 'One picture' },
+  { value: 'manga', label: 'Manga page' },
+  { value: 'manhwa', label: 'Manhwa strip' },
+  { value: 'comic', label: 'Comic page' }
+] as const
+
+const LAYOUT_HELP: Record<(typeof LAYOUTS)[number]['value'], string> = {
+  auto: 'A manga page when the story’s image style is Manga, a manhwa strip when its look says manhwa or webtoon, else one picture a See.',
+  single: 'One picture a See, its bubbles fitted in (a busy moment can still be a small page — below).',
+  manga: 'Every See is a manga page read right to left: the story model storyboards it like a mangaka — how many panels, each one’s shot, angle, framing, faces and effects — and every line, thought and narration caption is lettered word for word.',
+  manhwa: 'Every See is a manhwa strip read top to bottom: wide cinematic panels with room between beats, storyboarded by the story model, every line lettered word for word.',
+  comic: 'Every See is a comic page read left to right, storyboarded by the story model, every line lettered word for word.'
+}
+
+const PAGE_METHODS = [
+  { value: 'auto', label: 'Automatic' },
+  { value: 'layout', label: 'One render with the image editor' },
+  { value: 'boxes', label: 'One render from layout boxes' },
+  { value: 'panels', label: 'Panel by panel' }
+] as const
+
+const METHOD_HELP: Record<(typeof PAGE_METHODS)[number]['value'], string> = {
+  auto: 'Panel by panel: every panel keeps its exact shape, camera and staging, in the stills’ own look; Stitch puts the page together and letters it. The one-render ways are faster but the model may re-lay the page out (it’s checked, and made panel by panel when it does).',
+  layout: 'The image editor (Settings → Images → Image edits) fills in the page’s coloured layout in one render — every panel in one coherent drawing, the characters from their sheets, the balloons lettered by the model.',
+  boxes: 'A model that reads layout boxes (MOSS-Image, Ideogram 4 — chosen as the stills’ model) draws the page from a box for every panel, person and balloon, in its own look and with its LoRAs (a speech-bubble LoRA helps here); the image editor then puts the characters in from their sheets. Any other stills model draws the page another way.',
+  panels: 'The stills’ own model paints each panel on its own, in its own look (its checkpoint, LoRAs and settings); Stitch puts the page together and letters every balloon. Takes as long as one picture a panel.'
+}
+
+/** Whether a See is a manga / manhwa / comic page, how many panels, how it's drawn and who letters it. */
+function PageLayout({ s, set }: { s: AdventureSettings; set: (p: Partial<AdventureSettings>) => void }): React.JSX.Element {
+  const img = (p: Partial<NonNullable<AdventureSettings['imageGen']>>): void => set({ imageGen: { ...s.imageGen, ...p } })
+  const layout = s.imageGen?.layout ?? 'auto'
+  const mode = pageModeOf({ settings: s }, [s.imageGen?.trigger, s.imageGen?.style].filter(Boolean).join(' '))
+  const method = s.imageGen?.pageMethod ?? 'auto'
+  const color = s.imageGen?.pageColor ?? 'auto'
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="label-caps">Pictures as</div>
+      <Select value={layout} onChange={(v) => img({ layout: v === 'auto' ? undefined : (v as NonNullable<NonNullable<AdventureSettings['imageGen']>['layout']>) })} options={LAYOUTS.map((l) => ({ value: l.value, label: l.label }))} />
+      <p className="text-[12px] text-fg-2">
+        {LAYOUT_HELP[layout]}
+        {layout === 'auto' ? (mode ? ` This story’s look: every See is a ${mode === 'manhwa' ? 'manhwa strip' : `${mode} page`}.` : ' This story: one picture a See.') : ''}
+      </p>
+      <AnimatePresence initial={false}>
+        {mode && (
+          <motion.div key="page" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.22, ease }} className="flex flex-col gap-2 overflow-hidden">
+            <div className="label-caps mt-1">Panels a page</div>
+            <Select
+              value={String(s.imageGen?.pagePanels ?? 'auto')}
+              onChange={(v) => img({ pagePanels: v === 'auto' ? undefined : Number(v) })}
+              options={[{ value: 'auto', label: `As the moment needs (up to ${MAX_PANELS[mode]})` }, ...Array.from({ length: MAX_PANELS[mode] }, (_, i) => ({ value: String(i + 1), label: i === 0 ? 'One panel' : `Up to ${i + 1} panels` }))]}
+            />
+            <div className="label-caps mt-1">Colour</div>
+            <Segmented
+              caps
+              className="w-full [&>button]:flex-1 [&>button]:justify-center"
+              value={color}
+              onChange={(v) => img({ pageColor: v === 'auto' ? undefined : v })}
+              items={[
+                { value: 'auto', label: 'Automatic' },
+                { value: 'color', label: 'Full colour' },
+                { value: 'bw', label: 'Black & white' }
+              ]}
+            />
+            <p className="text-[12px] text-fg-2">
+              {color === 'auto' ? `${mode === 'manga' ? 'Black and white with screentone, like printed manga.' : 'Full colour.'} Pick one to choose for yourself.` : color === 'bw' ? 'Ink and screentone shading, no colour anywhere — the storyboard plans light and mood in shadow and tone.' : 'Every panel in colour, its colours from the scene and its light.'}
+            </p>
+            <div className="label-caps mt-1">How the page is drawn</div>
+            <Select value={method} onChange={(v) => img({ pageMethod: v === 'auto' ? undefined : (v as NonNullable<NonNullable<AdventureSettings['imageGen']>['pageMethod']>) })} options={PAGE_METHODS.map((m) => ({ value: m.value, label: m.label }))} />
+            <p className="text-[12px] text-fg-2">{METHOD_HELP[method]}</p>
+            <div className="label-caps mt-1">Who letters the balloons</div>
+            <Segmented
+              caps
+              className="w-full [&>button]:flex-1 [&>button]:justify-center"
+              value={s.imageGen?.lettering ?? 'model'}
+              onChange={(v) => img({ lettering: v === 'model' ? undefined : v })}
+              items={[
+                { value: 'model', label: 'The model' },
+                { value: 'stitch', label: 'Stitch' }
+              ]}
+            />
+            <p className="text-[12px] text-fg-2">
+              {(s.imageGen?.lettering ?? 'model') === 'model'
+                ? 'A page drawn in one render letters its speech, thought and narration balloons itself; Stitch reads them back and covers any line that came out wrong. Pages made panel by panel are lettered by Stitch.'
+                : 'Stitch letters every balloon itself over the page, on any model.'}
+            </p>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  )
+}
+
 /** Busy moments as one page of panels, and who letters the bubbles: the image model (checked by the text reader) or Stitch. */
 function BubbleLettering({ s, set }: { s: AdventureSettings; set: (p: Partial<AdventureSettings>) => void }): React.JSX.Element {
   const img = (p: Partial<NonNullable<AdventureSettings['imageGen']>>): void => set({ imageGen: { ...s.imageGen, ...p } })
@@ -414,6 +513,8 @@ function ScenesSection({ s, set }: { s: AdventureSettings; set: (p: Partial<Adve
   const models = useGen((st) => st.models.diffusion_models)
   const ref2va = useMemo(() => recipes.some((r) => r.id === 'h3-reference' && r.available) && (models ?? []).some((m) => /ref2va/i.test(m)), [recipes, models])
   const bubbles = s.bubbles ?? 'auto'
+  // Every See a page: its balloons are part of it (the bubbles below are for single pictures and clips).
+  const paged = !!pageModeOf({ settings: s }, [s.imageGen?.trigger, s.imageGen?.style].filter(Boolean).join(' '))
   const v = s.videoGen ?? {}
   const video = (p: Partial<NonNullable<AdventureSettings['videoGen']>>): void => set({ videoGen: { ...s.videoGen, ...p } })
   return (
@@ -472,7 +573,21 @@ function ScenesSection({ s, set }: { s: AdventureSettings; set: (p: Partial<Adve
             </div>
           ) : (
             <div className="flex flex-col gap-4">
-              <SceneModel kind="video" recipeId={s.videoRecipeId} prefs={v} onRecipe={(videoRecipeId) => set({ videoRecipeId, videoGen: { ...s.videoGen, model: undefined } })} onPrefs={(p) => video(p)} />
+              <SceneModel kind="video" recipeId={s.videoRecipeId} prefs={v} onRecipe={(videoRecipeId) => set({ videoRecipeId, videoGen: { ...s.videoGen, model: undefined, params: undefined } })} onPrefs={(p) => video(p)} />
+              {s.videoRecipeId && (
+                // every other setting of the chosen video model: steps, sampler, shift, guidance, seed…
+                <ImageSettingsButton
+                  kind="video"
+                  title="Clip model settings"
+                  recipeId={s.videoRecipeId}
+                  onRecipe={(videoRecipeId) => videoRecipeId && set({ videoRecipeId, videoGen: { ...s.videoGen, model: undefined, params: undefined } })}
+                  params={(v.params ?? {}) as ImageParams}
+                  onParams={(patch) => video({ params: mergeImageParams(v.params as ImageParams | undefined, patch) })}
+                  automatic={false}
+                  omit={CLIP_OMIT}
+                  className="-mt-2"
+                />
+              )}
               <VideoQualityField value={v.quality} onChange={(quality) => video({ quality })} />
               <LipSyncNote recipe={recipes.find((r) => r.id === s.videoRecipeId)} />
               <SwitchRow label="Same aspect as stills" help={`Clips are ${s.imageGen?.aspect ?? '16:9'} like the stills, so a turn’s still can start its clip.`} checked={!v.aspect} onChange={(same) => video({ aspect: same ? undefined : (s.imageGen?.aspect ?? '16:9') })} />
@@ -508,8 +623,10 @@ function ScenesSection({ s, set }: { s: AdventureSettings; set: (p: Partial<Adve
         </motion.div>
       </AnimatePresence>
       <div className="h-px bg-line" />
+      <PageLayout s={s} set={set} />
+      <div className="h-px bg-line" />
       <div className="flex flex-col gap-2">
-        <div className="label-caps">Speech bubbles</div>
+        <div className="label-caps">Speech bubbles{paged ? ' on single pictures' : ''}</div>
         <Segmented
           caps
           className="w-full [&>button]:flex-1 [&>button]:justify-center"
@@ -527,7 +644,7 @@ function ScenesSection({ s, set }: { s: AdventureSettings; set: (p: Partial<Adve
           </motion.p>
         </AnimatePresence>
         <AnimatePresence initial={false}>
-          {bubbles !== 'off' && (
+          {bubbles !== 'off' && !paged && (
             <motion.div key="panels" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.22, ease }} className="flex flex-col gap-2 overflow-hidden">
               <BubbleLettering s={s} set={set} />
             </motion.div>

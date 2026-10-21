@@ -441,12 +441,14 @@ export function GenSpace(): React.JSX.Element {
             ))}
           </div>
         )}
-        {kind === 'image' && recipe && (
-          // Every other setting of the image model: checkpoint, LoRAs, sampling, size, hires fix…
+        {recipe && (
+          // Every other setting of the model: checkpoint, LoRAs, sampling, size, hires fix… (a clip's steps, shift,
+          // quality and seed; a sound's sampler and guidance)
           <ImageSettingsButton
             className="mt-2.5"
+            kind={kind}
             recipeId={recipe.id}
-            onRecipe={(id) => id && setRecipeId((r) => ({ ...r, image: id }))}
+            onRecipe={(id) => id && setRecipeId((r) => ({ ...r, [kind]: id }))}
             params={overrides}
             onParams={(patch) => setParams((s) => ({ ...defaultsOf(recipe), ...mergeImageParams(s, patch) }))}
             automatic={false}

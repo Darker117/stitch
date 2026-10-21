@@ -109,7 +109,7 @@ export function describeAsset(a: DescribeInput, look: DescribeLookups = {}): str
   // What it was asked for: the person's own words when a feature wrapped them, else the prompt the model got.
   const asked = clean(typeof p.userPrompt === 'string' && p.userPrompt.trim() ? p.userPrompt : (a.prompt ?? (typeof p.prompt === 'string' ? p.prompt : '')))
   if (asked) line += ` Prompt: ${asked.length > 360 ? `${asked.slice(0, 357).replace(/\s+\S*$/, '')}…` : asked}`
-  const lines = Array.isArray(p.storyLines) ? (p.storyLines as { text?: string; speaker?: string }[]).filter((l) => l?.text).slice(0, 3) : []
+  const lines = Array.isArray(p.storyLines) ? (p.storyLines as { text?: string; speaker?: string; kind?: string }[]).filter((l) => l?.text && l.kind !== 'sfx').slice(0, 3) : []
   if (lines.length) line += ` Lines: ${lines.map((l) => `${l.speaker ? `${l.speaker}: ` : ''}“${l.text}”`).join(' ')}`
   return line.length > 700 ? `${line.slice(0, 697)}…` : line
 }

@@ -17,6 +17,8 @@ import { workflowForRecipe, workflowRecipes } from '../skills/workflows'
 import { musicJobChanged, musicJobDone } from './music-jobs'
 import { isTake, productionJobChanged, productionJobDone, releaseStuckShots } from './production-jobs'
 import { sceneJobChanged, sceneJobDone, settleScenes } from './scene-jobs'
+import { komaFile, layoutPageDone, pageJobChanged, pageJobDone, setPageHooks, setPageResubmit, setPageSubmit } from './page-jobs'
+import type { KomaLayout } from '@shared/manga'
 import { copyRef, dropCopy, dropUpload, keepInApp, sha1Of } from './outputs'
 import { withSoundtrack } from './soundtrack'
 import { translateRefTags, type RefCounts } from '@shared/ref-tags'
@@ -60,6 +62,14 @@ let getInstances: () => Instance[] = () => []
 
 export function initJobs(instances: () => Instance[]): void {
   getInstances = instances
+  // Story pages made panel by panel: put together here once every panel is in (`page-jobs.ts`).
+  setPageHooks({ attach: attachToTurn, jobs: () => [...jobs.values()] })
+  setPageResubmit((j) => {
+    submit({ recipeId: j.recipeId, params: j.params, label: j.label, projectId: j.projectId, origin: j.origin, characterIds: j.characterIds, then: j.then, ...(j.pin ? { connectorId: j.pin } : {}) })
+  })
+  setPageSubmit((req) => {
+    submit(req)
+  })
   // Jobs ComfyUI accepted before Stitch closed keep running there — reattach
   // to them. Jobs that never reached ComfyUI can't be recovered.
   const interrupted: GenJob[] = []
@@ -361,6 +371,8 @@ function publish(job: GenJob, persist: boolean): void {
   if (job.origin?.type === 'production' && prev?.status !== job.status) productionJobChanged(job, job.prev ? (jobs.get(job.prev) ?? db('jobs').get(job.prev) ?? undefined) : undefined)
   // Long scenes: a clip that failed is tried once more, else its scene waits (`scene-jobs.ts`).
   if (job.origin?.type === 'scene' && prev?.status !== job.status) sceneJobChanged(job)
+  // A story page's panel: the same, else the page goes on without it (`page-jobs.ts`).
+  if (job.origin?.type === 'adventure' && job.origin.sub?.startsWith('page:') && prev?.status !== job.status) pageJobChanged(job)
   if (job.status === 'done' || job.status === 'error' || job.status === 'canceled') {
     releaseUploads(job.id)
     for (const w of waiters.get(job.id) ?? []) w(job)
@@ -857,6 +869,17 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
   if (saved) return savedGraph(job, inst, saved)
   const recipe = recipeById(job.recipeId)!
   const params: Record<string, unknown> = { ...job.params }
+  // A story page's coloured layout (`@shared/manga`): drawn now and handed to the editor as its first picture.
+  if (params.komaLayout && recipe.params.some((p) => p.key === 'images')) {
+    const layout = params.komaLayout as KomaLayout
+    const rest = Array.isArray(params.images) ? (params.images as unknown[]) : []
+    params.images = [await komaFile(layout), ...rest]
+    params.imagesSizes = [[layout.width, layout.height], ...rest.map((x) => {
+      const a = typeof x === 'string' ? db('assets').get(x) : undefined
+      return a?.width && a?.height ? [a.width, a.height] : null
+    })]
+  }
+  delete params.komaLayout
   // The GPU it renders on: quality presets ("Auto") and the lip-sync pass's chunks are sized for it.
   if (inst.vramTotal && params.gpuVramGb === undefined) params.gpuVramGb = Math.round((inst.vramTotal / 1024 ** 3) * 10) / 10
   // Other GPUs lent to it (splitPartners): the recipe adds Stitch's split node.
@@ -1288,15 +1311,27 @@ function runHooks(job: GenJob, assets: Asset[]): void {
     }
     return
   }
-  if (o.type === 'adventure' && o.sub) {
-    const adv = db('adventures').get(o.id)
-    if (adv) {
-      const actions = adv.actions.map((a) =>
-        a.id === o.sub
-          ? { ...a, media: [...(a.media ?? []), ...assets.map((x) => ({ assetId: x.id, kind: x.kind, role: (x.kind === 'video' ? 'animate' : 'see') as 'animate' | 'see' }))] }
-          : a
-      )
-      db('adventures').put({ ...adv, actions, updatedAt: Date.now() })
-    }
+  // A panel of a story page made panel by panel: the page goes to the turn once every panel is in (`page-jobs.ts`).
+  if (o.type === 'adventure' && o.sub?.startsWith('page:')) {
+    pageJobDone(job, assets)
+    return
   }
+  // A page drawn in one render: checked against its layout first (`page-jobs.ts layoutPageDone`).
+  if (o.type === 'adventure' && o.sub && job.params.storyKoma) {
+    void layoutPageDone(job, assets)
+    return
+  }
+  if (o.type === 'adventure' && o.sub) attachToTurn(o.id, o.sub, assets)
+}
+
+/** Story media onto its turn (a still / page as a See, a clip as an Animate). */
+function attachToTurn(advId: string, actionId: string, assets: Asset[]): void {
+  const adv = db('adventures').get(advId)
+  if (!adv) return
+  const actions = adv.actions.map((a) =>
+    a.id === actionId
+      ? { ...a, media: [...(a.media ?? []), ...assets.map((x) => ({ assetId: x.id, kind: x.kind, role: (x.kind === 'video' ? 'animate' : 'see') as 'animate' | 'see' }))] }
+      : a
+  )
+  db('adventures').put({ ...adv, actions, updatedAt: Date.now() })
 }

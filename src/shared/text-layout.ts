@@ -188,7 +188,7 @@ export interface TextCheck {
   /** What was read in the box (or where it was found). */
   read?: string
   score: number
-  /** Moved: where the words were lettered instead. */
+  /** Moved: where the words were lettered instead; misspelled: where the wrong words are. */
   found?: { x: number; y: number; w: number; h: number }
 }
 
@@ -258,7 +258,8 @@ export function matchText(boxes: LayoutBox[], lines: OcrLine[], near: Record<str
       if (away.score >= TEXT_OK) return { id: b.id, want, status: 'moved' as const, read: joined(away.ls), score: away.score, found: union(away.ls) }
       // Like the words, but read unsurely: the reader can't tell — not called wrong.
       if (here.length && best.score >= 0.5 && best.sure < READ_SURE) return { id: b.id, want, status: 'unclear' as const, read: best.read, score: best.score }
-      if (here.length) return { id: b.id, want, status: 'misspelled' as const, read: best.read || joined(here[0]), score: best.score }
+      // other words there: where they are (their own balloon) — Stitch letters the right ones over just them
+      if (here.length) return { id: b.id, want, status: 'misspelled' as const, read: best.read || joined(here[0]), score: best.score, found: union(here[0]) }
       return { id: b.id, want, status: 'missing' as const, score: 0 }
     })
 }

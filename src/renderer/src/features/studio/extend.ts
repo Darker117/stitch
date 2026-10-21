@@ -57,6 +57,8 @@ export interface ExtendSettings {
   engine: ExtendEngine
   model?: string
   loras: LoraRef[]
+  /** Every other setting of the clip's model (steps, sampler, shift, seed…) — the dialog's settings. */
+  settings?: Record<string, unknown>
 }
 
 /** Rides along in the job params (and so the new clip's asset) so "Extend again" starts from the same setup. */
@@ -77,6 +79,7 @@ export interface ExtendMeta {
   refClip: boolean
   model?: string
   loras: LoraRef[]
+  settings?: Record<string, unknown>
   lines?: { speaker: string; text: string }[]
 }
 
@@ -210,7 +213,8 @@ export function defaultSettings(asset: Asset | undefined, recipes: RecipeInfo[])
     refClip: meta?.refClip ?? true,
     engine: meta?.engine ?? 'auto',
     model: meta?.model ?? ownModel,
-    loras: meta?.loras ?? ownLoras
+    loras: meta?.loras ?? ownLoras,
+    ...(meta?.settings ? { settings: meta.settings } : {})
   }
 }
 
@@ -293,9 +297,12 @@ export function buildExtendRequest(x: ExtendInputs): GenRequest {
     refClip: s.refClip,
     model: s.model,
     loras: s.loras,
+    ...(s.settings && Object.keys(s.settings).length ? { settings: s.settings } : {}),
     lines: x.lines.map((l) => ({ speaker: l.speaker, text: l.text }))
   }
   const common: Record<string, unknown> = {
+    // the settings chosen in the dialog first; what the extension itself needs goes over them
+    ...Object.fromEntries(Object.entries(s.settings ?? {}).filter(([, v]) => v !== undefined && v !== null)),
     firstFrame: x.framePath,
     duration: x.duration,
     aspect: s.aspect,

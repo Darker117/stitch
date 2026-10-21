@@ -10,7 +10,9 @@ import { ease } from '@/lib/motion'
 import { useCollection } from '@/stores/db'
 import { Slider } from '@/components/ui/controls'
 import { Select } from '@/components/ui/overlay'
-import { ImageUseButton } from '@/components/image-settings'
+import { ImageSettingsButton, ImageUseButton } from '@/components/image-settings'
+import { mergeImageParams, type ImageParams } from '@/lib/image-settings'
+import { MUSIC_MODELS } from '@shared/music'
 import { useCreateDraft } from './draft'
 import { Card, Choice, OptionRow, TickSlider, ToolButton } from './parts'
 import { fmtTime } from '../components/Waveform'
@@ -136,6 +138,11 @@ export function MoreOptionsCard(): React.JSX.Element {
           </OptionRow>
         </div>
         <div className="space-y-2">
+          {draft.model !== 'auto' && (
+            <OptionRow label="Model settings" info="Every other setting of the model you picked: steps, guidance, sampler, shift, seed…">
+              <ModelSettings draft={draft} set={set} />
+            </OptionRow>
+          )}
           <OptionRow label="Variations" info="Songs per Create — each with its own seed.">
             <Choice value={String(draft.count ?? 2) as '1' | '2' | '3' | '4'} onChange={(v) => set({ count: Number(v ?? 2) })} options={(['1', '2', '3', '4'] as const).map((n) => ({ value: n, label: n }))} />
           </OptionRow>
@@ -150,6 +157,30 @@ export function MoreOptionsCard(): React.JSX.Element {
     </Card>
   )
 }
+
+/** The picked model's own settings (only when one is picked: Auto chooses per song). */
+function ModelSettings({ draft, set }: { draft: MusicCreateInput; set: (p: Partial<MusicCreateInput>) => void }): React.JSX.Element | null {
+  const info = MUSIC_MODELS.find((m) => m.id === draft.model)
+  if (!info) return null
+  const id = info.id
+  return (
+    <ImageSettingsButton
+      icon
+      fixed
+      kind="audio"
+      title={`${info.label} settings`}
+      recipeId={info.recipeId}
+      onRecipe={() => undefined}
+      params={(draft.settings?.[id] ?? {}) as ImageParams}
+      onParams={(patch) => set({ settings: { ...draft.settings, [id]: mergeImageParams(draft.settings?.[id] as ImageParams | undefined, patch) } })}
+      automatic={false}
+      omit={MUSIC_OWN}
+    />
+  )
+}
+
+/** What Create sets itself (the song, its words, length, tempo, key, the source audio). */
+const MUSIC_OWN = ['prompt', 'tags', 'lyrics', 'duration', 'bpm', 'key', 'timeSignature', 'language', 'instrumental', 'vocalGender', 'sourceAudio', 'sourceStrength', 'coverMode', 'repaintStart', 'repaintEnd', 'extendFrom', 'quality', 'negative', 'weirdness', 'styleInfluence', 'variety', 'soundType', 'soundCategory', 'referenceAudio']
 
 /** "Auto" or a tempo (40–220). */
 export function BpmField({ value, onChange }: { value: number | undefined; onChange: (v: number | undefined) => void }): React.JSX.Element {
