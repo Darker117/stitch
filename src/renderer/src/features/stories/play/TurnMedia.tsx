@@ -12,7 +12,7 @@ import { cn, formatDuration } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { useDoc } from '@/stores/db'
 import { isActive, jobsOf, useGen, useHasRecipeKind } from '@/stores/gen'
-import { bubblesOn, storyLines } from '../engine/bubbles'
+import { bubblesOn, overlayLines } from '../engine/bubbles'
 import { clipAspect, stillAspect } from '../engine/media'
 import { BubbleOverlay } from './Bubbles'
 import type { MediaPending } from './usePlay'
@@ -49,7 +49,7 @@ function Reveal({ children, className, style }: { children: React.ReactNode; cla
 
 function Still({ adv, id, onOpen, onAnimate, animating }: { adv: Adventure; id: ID; onOpen: (id: ID) => void; onAnimate?: () => void; animating?: boolean }): React.JSX.Element | null {
   const asset = useDoc('assets', id)
-  const lines = useMemo(() => (asset && bubblesOn(adv, asset) ? storyLines(asset) : []), [adv, asset])
+  const lines = useMemo(() => (asset && bubblesOn(adv, asset) ? overlayLines(asset) : []), [adv, asset])
   if (!asset) return null
   return (
     <Reveal className="group/m relative w-full overflow-hidden rounded-2xl ring-1 ring-line" style={frameStyle(ratioOf(asset))}>
@@ -74,7 +74,7 @@ function Clip({ adv, id, onOpen }: { adv: Adventure; id: ID; onOpen: (id: ID) =>
   const asset = useDoc('assets', id)
   const ref = useRef<HTMLVideoElement>(null)
   const [muted, setMuted] = useState(true)
-  const lines = useMemo(() => (asset && bubblesOn(adv, asset) ? storyLines(asset) : []), [adv, asset])
+  const lines = useMemo(() => (asset && bubblesOn(adv, asset) ? overlayLines(asset) : []), [adv, asset])
   if (!asset) return null
   return (
     <Reveal className="group/m relative w-full overflow-hidden rounded-2xl ring-1 ring-line" style={frameStyle(ratioOf(asset))}>

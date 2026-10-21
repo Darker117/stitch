@@ -997,6 +997,13 @@ export interface IpcInvoke {
   /** Drives it can go on (the setup intro, Settings). */
   'comfyEngine:places': [[], import('./comfy-engine').ComfyEnginePlace[]]
   'comfyEngine:openFolder': [[], void]
+  // Reading the words in pictures (`@shared/text-layout`, `services/ocr`: PP-OCRv5 on the CPU; models fetched once).
+  'ocr:status': [[], import('./text-layout').OcrStatus]
+  'ocr:install': [[], void]
+  /** The lines of text in a library picture (or a PNG / JPEG data URL), with where each is. */
+  'ocr:read': [[src: { assetId?: string; dataUrl?: string }], import('./text-layout').OcrResult]
+  /** What was read checked against text boxes (ok / misspelled / moved / missing) and a one-line summary. */
+  'ocr:check': [[src: { assetId?: string; dataUrl?: string }, boxes: unknown[]], import('./text-layout').OcrResult & { checks: import('./text-layout').TextCheck[]; summary: string }]
   /** The setup intro's folders on the drive it picked: made, then used for models / VoiceStudio. PC-only. */
   'setup:folders': [[opts: { modelsDir?: string; voiceStudioDir?: string }], void]
   // Agents (`@shared/agents`, `services/agents`). App tools run in the desktop window; harness sessions reach them over MCP.
@@ -1404,6 +1411,7 @@ export interface IpcEvents {
   'voice:chat': import('./voice-chat').VoiceChatStatus
   'voicestudio:status': import('./voicestudio').VoiceStudioStatus
   'comfyEngine:status': import('./comfy-engine').ComfyEngineStatus
+  'ocr:status': import('./text-layout').OcrStatus
   /** An app tool call from a harness session, for the desktop window to run (answered with `agent:toolResult`). */
   'agent:toolCall': import('./agents').AppToolCallRequest
   'agents:status': import('./agents').AgentsStatus

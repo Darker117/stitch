@@ -5,7 +5,8 @@
 // a 20 s long scene (two clips, the second on H3 Reference from the first's last frame, joined), a chat turn, a story
 // made, started and played, then every page visited — any page that shows its error card, any error in the window's console
 // and any ERROR in main's log fails the run.
-//   node scripts/e2e-smoke.mjs [--skip-build] [--keep] [--only image,video,scene,chat,story,pages]
+//   node scripts/e2e-smoke.mjs [--skip-build] [--keep] [--only image,video,scene,chat,story,ocr,pages] [--ocr <folder with det.onnx, rec.onnx, rec.yml>]
+// (without --ocr the text reader is only asked whether it's installed — nothing downloads)
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -21,6 +22,7 @@ const has = (f) => process.argv.includes(f)
 const only = has('--only') ? new Set(process.argv[process.argv.indexOf('--only') + 1].split(',')) : null
 const want = (step) => !only || only.has(step)
 const BUILD = join(root, 'node_modules', '.cache', 'stitch-e2e', 'build')
+const ocrModels = has('--ocr') ? resolve(process.argv[process.argv.indexOf('--ocr') + 1]) : ''
 const work = mkdtempSync(join(tmpdir(), 'stitch-e2e-'))
 const profile = join(work, 'profile')
 const children = []
@@ -120,7 +122,7 @@ async function main() {
   const electron = require('electron')
   // (ELECTRON_RUN_AS_NODE must be absent, not empty: being set at all makes Electron plain Node)
   // Nothing downloads by itself (llama.cpp), Stitch's own ComfyUI lives in the run's folder and keeps off 8190+.
-  const env = { ...process.env, STITCH_USERDATA: slash(profile), STITCH_DISCOVERY_OFF: '1', STITCH_STRATA_NO_DEFAULT_PORT: '1', STITCH_NO_NOTIFY: '1', STITCH_NO_WATCHDOG: '1', STITCH_LLAMA_NO_INSTALL: '1', STITCH_COMFY_ENGINE: slash(join(work, 'comfy-engine')), STITCH_COMFY_BASE_PORT: '18290' }
+  const env = { ...process.env, STITCH_USERDATA: slash(profile), STITCH_DISCOVERY_OFF: '1', STITCH_STRATA_NO_DEFAULT_PORT: '1', STITCH_NO_NOTIFY: '1', STITCH_NO_WATCHDOG: '1', STITCH_LLAMA_NO_INSTALL: '1', STITCH_COMFY_ENGINE: slash(join(work, 'comfy-engine')), STITCH_COMFY_BASE_PORT: '18290', STITCH_OCR_DIR: slash(ocrModels || join(work, 'ocr')) }
   delete env.ELECTRON_RUN_AS_NODE
   const app = spawn(electron, [join(BUILD, 'main', 'index.js'), `--remote-debugging-port=${cdpPort}`, '--disable-features=CalculateNativeWinOcclusion'], {
     cwd: root,
@@ -298,6 +300,41 @@ async function main() {
     const off = await until(`const s = await window.__stores.invoke('comfyEngine:status'); return s.expose.urls.length ? false : true`, 'the address closing', 10_000)
     const gone = await fetch(`${base}/system_stats`).then((r) => r.status).catch(() => 'refused')
     check('switching it off closes the address', off && gone === 'refused', gone)
+  }
+
+  if (want('ocr')) {
+    console.log('\nthe text reader and Edit picture')
+    try {
+      const st = await run(`return await window.__stores.invoke('ocr:status')`)
+      check('the text reader says whether it’s installed', typeof st?.installed === 'boolean' && (st.installed === !!ocrModels), JSON.stringify(st))
+      // A poster with words on it, imported like a user's picture.
+      const sharp = require('sharp')
+      const poster = join(work, 'poster.png')
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="600"><rect width="900" height="600" fill="#1b1430"/><text x="450" y="200" font-family="Arial" font-weight="bold" font-size="96" fill="#ffd27a" text-anchor="middle">NEON NIGHTS</text><text x="450" y="470" font-family="Arial" font-size="54" fill="#ffffff" text-anchor="middle">Opening Friday</text></svg>`
+      await sharp(Buffer.from(svg)).png().toFile(poster)
+      const id = await run(`const a = await window.__stores.invoke('assets:import', [${JSON.stringify(slash(poster))}]); await window.__stores.loadCollection('assets', true); return a[0]?.id`)
+      check('a picture imported to read', !!id, id)
+      if (ocrModels) {
+        const read = await run(`const r = await window.__stores.invoke('ocr:read', { assetId: '${id}' }); return r.lines.map((l) => l.text)`, 60_000)
+        check('it reads the words in the picture', read.join(' ').includes('NEON NIGHTS') && read.join(' ').includes('Opening Friday'), JSON.stringify(read))
+        const c = await run(`return await window.__stores.invoke('ocr:check', { assetId: '${id}' }, [{ id: 't', kind: 'text', x: 0.15, y: 0.18, w: 0.7, h: 0.2, desc: '', text: 'NEON NIGHTS' }, { id: 'c', kind: 'text', x: 0.2, y: 0.7, w: 0.6, h: 0.15, desc: '', text: 'Opening Saturday' }])`, 60_000)
+        check('and checks text boxes against it', c.checks.find((x) => x.id === 't')?.status === 'ok' && c.checks.find((x) => x.id === 'c')?.status === 'misspelled', c.summary)
+      }
+      // The lightbox's Edit picture: the dialog, its ways, Find text.
+      await run(`await window.__agentTools.run('open_asset', { asset_id: '${id}' }); return true`)
+      await until(`return [...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Edit picture')`, 'the lightbox', 15_000)
+      await run(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Edit picture').click(); return true`)
+      const dialog = await until(`const d = [...document.querySelectorAll('[role=dialog]')].find((x) => x.textContent.includes('Edit picture')); return d ? d.textContent.slice(0, 400) : false`, 'the Edit picture dialog', 15_000)
+      check('Edit picture opens from the lightbox', /Find text/.test(dialog) && /Change it|Make it again|No image editor/.test(dialog), dialog.slice(0, 160))
+      if (ocrModels) {
+        await run(`[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim() === 'Find text').click(); return true`)
+        const boxed = await until(`const d = [...document.querySelectorAll('[role=dialog]')].find((x) => x.textContent.includes('Edit picture')); const vals = [...(d?.querySelectorAll('input, textarea') ?? [])].map((i) => i.value); return vals.some((v) => v.includes('NEON NIGHTS')) ? vals.filter(Boolean) : false`, 'Find text boxing the words', 60_000)
+        check('Find text puts a box around each line with its words', boxed.some((v) => v.includes('Opening Friday')), JSON.stringify(boxed).slice(0, 200))
+      }
+      await run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true`)
+    } catch (e) {
+      check('the text reader and Edit picture', false, String(e).slice(0, 300))
+    }
   }
 
   if (want('pages')) {

@@ -7,7 +7,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import type { Asset, ShotLine } from '@shared/types'
 import type { BubbleMap } from '../engine/bubble-map'
 import { frameMap, stillMap } from '../engine/bubble-maps'
-import { BUBBLE_FONT, bubbleWindows, layoutBubbles, storyPeopleAt, windowFrame, type BubbleShape } from '../engine/bubbles'
+import { BUBBLE_FONT, bubbleWindows, layoutBubbles, nativeBoxes, storyPeopleAt, windowFrame, type BubbleShape } from '../engine/bubbles'
 
 function Bubble({ s }: { s: BubbleShape }): React.JSX.Element {
   return (
@@ -62,7 +62,8 @@ export function BubbleOverlay({ asset, lines, video }: { asset: Asset; lines: Sh
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [asset.id, asset.path, clip, windows])
-  const still = useMemo(() => (clip || maps[0] === undefined ? [] : layoutBubbles(lines, W, H, true, maps[0], people)), [clip, lines, W, H, maps, people])
+  const avoid = useMemo(() => nativeBoxes(asset), [asset])
+  const still = useMemo(() => (clip || maps[0] === undefined ? [] : layoutBubbles(lines, W, H, true, maps[0], people, avoid)), [clip, lines, W, H, maps, people, avoid])
   const alone = useMemo(() => windows.map((w, i) => (maps[i] === undefined ? undefined : layoutBubbles([w.line], W, H, false, maps[i], people)[0])), [windows, W, H, maps, people])
   const [on, setOn] = useState<number[]>([])
   const last = useRef('')

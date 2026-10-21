@@ -12,6 +12,7 @@ import { autoLaunchComfy, registerComfy, shutdownComfy } from './services/comfy'
 import { registerConnectors, seedConnectors } from './services/connectors'
 import { registerEditor } from './services/editor'
 import { registerScenes } from './services/comfy/scene-jobs'
+import { registerOcr, shutdownOcr } from './services/ocr'
 import { registerLlm } from './services/llm'
 import { releaseIdleLmStudio, setLmStudioGpuProbe, setLmStudioOtherRoom } from './services/llm/lmstudio'
 import { setLlamaBeforeLoad } from './services/llama'
@@ -421,6 +422,7 @@ void app.whenReady().then(() => {
   step('registerScripts', () => registerScripts())
   step('registerEditor', () => registerEditor())
   step('registerScenes', () => registerScenes())
+  step('registerOcr', () => registerOcr())
   step('registerCraft', () => registerCraft())
   step('registerModels', () => registerModels())
   step('registerBackups', () => registerBackups())
@@ -453,6 +455,7 @@ app.on('before-quit', () => {
   tray = null
   flushAll()
   shutdownComfy()
+  shutdownOcr()
   shutdownVoice()
   shutdownVoiceStudio()
   shutdownWeb()

@@ -1,7 +1,7 @@
 // Media building blocks: thumbnails, lightbox, asset picker, drop zones, slots.
 import { lazy, Suspense, useCallback, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AudioLines, Box, Check, Download, Film, FolderOpen, ImageIcon, ImagePlus, Music, Play, Plus, Share2, Trash2, Upload, X } from 'lucide-react'
+import { AudioLines, Box, Check, Download, Film, FolderOpen, ImageIcon, ImagePlus, Music, Pencil, Play, Plus, Share2, SpellCheck, Trash2, Upload, X } from 'lucide-react'
 import type { DownloadFile } from '@shared/ipc'
 import type { Asset, AssetKind, ID } from '@shared/types'
 import { errorText, fileUrl, invoke, thumbUrl } from '@/lib/api'
@@ -22,6 +22,7 @@ import { MeshArt } from './art'
 
 /** A 3D model's live viewer (three.js arrives only when one is opened). */
 const ModelPreview = lazy(() => import('@/features/studio/three/ModelPreview'))
+const PictureEditor = lazy(() => import('./picture-editor'))
 
 export const ACCEPT: Record<AssetKind, string[]> = {
   image: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'],
@@ -285,7 +286,9 @@ export function AssetLightbox({ assetId, onClose, actions }: { assetId: ID | nul
                 </p>
               </div>
             )}
+            <LetteringNote asset={asset} />
             <div className="flex flex-wrap gap-2">
+              {asset.kind === 'image' && <EditPictureButton asset={asset} />}
               <Button size="sm" icon={<Download className="size-3.5" />} onClick={() => void downloadAssets([asset])}>
                 Download
               </Button>
@@ -310,6 +313,67 @@ export function AssetLightbox({ assetId, onClose, actions }: { assetId: ID | nul
         </motion.div>
       )}
     </AnimatePresence>
+  )
+}
+
+/** The lightbox's Edit picture: boxes over the picture → the image editor (or the layout model it was made on). */
+function EditPictureButton({ asset }: { asset: Asset }): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <Button size="sm" icon={<Pencil className="size-3.5" />} onClick={() => setOpen(true)}>
+        Edit picture
+      </Button>
+      {open && (
+        <Suspense fallback={null}>
+          <PictureEditor assetId={asset.id} open={open} onOpenChange={setOpen} />
+        </Suspense>
+      )}
+    </>
+  )
+}
+
+interface LetteringNoteData {
+  summary: string
+  checks: { id: string; status: string }[]
+}
+
+/** How the words a lettering model was asked for came out (main `ocr/lettering.ts`), and a fix for what didn't. */
+function LetteringNote({ asset }: { asset: Asset }): React.JSX.Element | null {
+  const [busy, setBusy] = useState(false)
+  const l = asset.params?.lettering as LetteringNoteData | undefined
+  if (!l?.summary) return null
+  // Story pages letter what the model got wrong in Stitch's own bubbles — nothing to fix there.
+  const fixable = !asset.params?.storyLettering && l.checks.some((c) => c.status === 'misspelled' || c.status === 'missing')
+  const fix = async (): Promise<void> => {
+    setBusy(true)
+    try {
+      const [{ letteringBoxes, fixLetteringRequest }, { textToFix }] = await Promise.all([import('@/lib/lettering'), import('@shared/text-layout')])
+      const boxes = letteringBoxes(asset.params, asset.prompt)
+      const wrong = textToFix(boxes, l.checks as never).filter((b) => b.w < 0.99 || b.h < 0.99)
+      const req = wrong.length ? fixLetteringRequest(asset.id, wrong, { origin: asset.origin }) : undefined
+      if (!req) return void toast.info('Nothing Stitch can letter again', wrong.length ? 'No image editor is installed — Models → Image has Qwen Image 2.1 Edit.' : 'Words asked for without a box can be placed with Edit picture.')
+      await useGen.getState().submit(req)
+      toast.success('Lettering it again', 'The fixed picture goes into the library next to this one.')
+    } catch (err) {
+      toast.error('Couldn’t fix the lettering', errorText(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div>
+      <div className="label-caps mb-1.5">Lettering</div>
+      <div className="flex items-start gap-2 rounded-xl border border-line bg-white/[0.03] p-3 text-[12px] leading-relaxed text-fg-2">
+        <SpellCheck className="mt-0.5 size-3.5 shrink-0 text-fg-3" />
+        <span className="min-w-0 flex-1">{l.summary}</span>
+      </div>
+      {fixable && (
+        <Button size="sm" variant="ghost" className="mt-2" loading={busy} onClick={() => void fix()}>
+          Fix the lettering
+        </Button>
+      )}
+    </div>
   )
 }
 

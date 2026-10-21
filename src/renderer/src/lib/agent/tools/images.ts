@@ -1,16 +1,19 @@
 // App tools: images — make pictures (any image model, with saved characters kept on-model), edit pictures with an
 // edit model, and list the image models. Renders run as automations (`lib/flows.ts`): the model goes where it fits
 // next to the conversation's own text model.
-import { ImageIcon, Images, Wand2 } from 'lucide-react'
+import { ImageIcon, Images, ScanText, Wand2 } from 'lucide-react'
 import type { GenRequest, ID, LoraRef, RecipeInfo } from '@shared/types'
-import { normalizeBoxes } from '@shared/layout'
+import { normalizeBoxes, proseLayout } from '@shared/layout'
+import { autoTextBoxes, BOX_PAINTERS, textSkill } from '@shared/text-layout'
+import { invoke } from '@/lib/api'
+import { checkLettering, fixLetteringRequest, letteringBoxes } from '@/lib/lettering'
 import { characterRefs, pickEditRecipe, pickTextImageRecipe, sceneImageRequest, takesImages, withChoice, withEditSettings } from '@/lib/characters'
 import { chosenRecipe, imageChoice, withImageSettings } from '@/lib/image-settings'
 import { promptFormat } from '@/lib/prompt-format'
 import { db } from '@/stores/db'
 import { useGen } from '@/stores/gen'
-import { asset, fail, findCharacters, list, num, ok, originOf, renderResult, shouldWait, str, toolFlow, WAIT_PARAM } from '../helpers'
-import type { AppTool } from '../types'
+import { asset, fail, findCharacters, followJobs, list, num, ok, originOf, renderResult, shouldWait, str, toolFlow, WAIT_PARAM } from '../helpers'
+import type { AppTool, AppToolContext } from '../types'
 import { ASPECTS, aspectOf, findFile, findRecipe, modelFiles, need, notReady, recipesNow, renderInFlow } from './media-util'
 
 /** The model-file picker of a recipe (Checkpoint / Model), when it has one. */
@@ -62,7 +65,7 @@ function imageGuide(): string {
   const lead = `- Image prompts (${t2i?.name ?? 'the image model'} reads ${fmt.label.toLowerCase()}): ${fmt.guide}`
   // With saved characters an edit model renders the picture from their references, and it reads plain English.
   const refs = fmt.format === 'natural' ? '' : '\n  When you pass `characters`, write the prompt in plain English instead — an edit model draws them from their reference images.'
-  return `${lead}${refs}\n- Pass saved characters by name in \`characters\` to keep them on-model. edit_image changes an existing picture; refer to its inputs as @image1, @image2… in order (characters you name come after them) — Stitch puts the tags in the editing model's own words. Another model (list_image_models) may read another prompt format.\n- Layout: generate_image boxes [{ x, y, w, h (0–1), kind object | character | text, desc, text, palette }] place things and exact words (posters, signs, infographics) on MOSS-Image / Ideogram 4; edit_image boxes change only those parts of the first picture (Qwen Image Edit), everything else stays.`
+  return `${lead}${refs}\n- Pass saved characters by name in \`characters\` to keep them on-model. edit_image changes an existing picture; refer to its inputs as @image1, @image2… in order (characters you name come after them) — Stitch puts the tags in the editing model's own words. Another model (list_image_models) may read another prompt format.\n- Layout: generate_image boxes [{ x, y, w, h (0–1), kind object | character | text, desc, text, palette }] place things and exact words (posters, signs, infographics) on MOSS-Image / Ideogram 4 (Qwen Image 2.1 / Klein take them in words); edit_image boxes change only those parts of the first picture (Qwen Image Edit), everything else stays. Words a lettering model was asked for are read back after the render and lettered again once where they came out wrong (lettering in the result); read_text reads the words in any picture with where they are.`
 }
 
 export function guide(): string {
@@ -114,6 +117,7 @@ const generateImage: AppTool = {
         negative: { type: 'string', description: 'What to keep out (models that take a negative prompt).' },
         seed: { type: 'integer', description: 'Fixed seed to repeat a result (default random).' },
         ...BOXES_PARAM('Where things and text go: each box with what it holds. The prompt still describes the whole picture.'),
+        fix_lettering: { type: 'boolean', description: 'When the model letters words (boxes or quoted words): read the result back and have the image editor letter again what came out wrong, once (default true; only when waiting).' },
         ...SETTINGS_PARAM,
         ...WAIT_PARAM
       },
@@ -153,14 +157,26 @@ const generateImage: AppTool = {
       }
     }
     if (args.seed !== undefined && Number.isFinite(Number(args.seed))) extra.seed = Math.round(Number(args.seed))
-    // Layout boxes: only models that read them; with none named, one that does when it's installed.
-    const boxes = normalizeBoxes(args.boxes)
-    if (boxes.length && !layoutOf(chosen ?? pickTextImageRecipe(recipes))) {
-      const layoutModel = recipes.find((r) => r.kind === 'image' && r.available && layoutOf(r))
-      if (str(args.model).trim() || !layoutModel) notes.push(`${chosen?.name ?? 'This model'} doesn’t read layout boxes — they were left out${layoutModel ? '' : ' (MOSS-Image and Ideogram 4 do; neither is installed)'}.`)
-      else chosen = layoutModel
+    // Layout boxes: only models that read them. Nothing named: a model that letters inside its boxes (MOSS-Image,
+    // Ideogram 4) when one is installed — the user's own chat model stays when it reads boxes too (Qwen Image 2.1 and
+    // Klein take them in words) — else any model that reads them.
+    let boxes = normalizeBoxes(args.boxes)
+    const named = !!str(args.model).trim()
+    if (boxes.length) {
+      const current = chosen ?? pickTextImageRecipe(recipes)
+      const painter = BOX_PAINTERS.map((id) => recipes.find((r) => r.id === id && r.available)).find(Boolean)
+      const reader = painter ?? recipes.find((r) => r.kind === 'image' && r.available && layoutOf(r))
+      const ownReads = !!own?.available && chosen === own && layoutOf(own)
+      if (!named && painter && !ownReads && textSkill(current?.id) !== 'boxes') chosen = painter
+      else if (!layoutOf(current)) {
+        if (named || !reader) notes.push(`${current?.name ?? 'This model'} doesn’t read layout boxes — they were left out${reader ? '' : ' (MOSS-Image and Ideogram 4 do; neither is installed)'}.`)
+        else chosen = reader
+      }
     }
-    if (boxes.length && layoutOf(chosen ?? pickTextImageRecipe(recipes))) extra.boxes = boxes
+    const painting = chosen ?? pickTextImageRecipe(recipes)
+    // Quoted words on a model that letters in boxes get a box each (a title across the top, a caption along the bottom…).
+    if (textSkill(painting?.id) === 'boxes' && !layoutOf(painting, true)) boxes = autoTextBoxes(prompt, boxes)
+    if (boxes.length && layoutOf(painting)) extra.boxes = boxes
     const { loras, unknown } = await lorasOf(args.loras)
     if (unknown.length) notes.push(`No LoRA file matches ${unknown.map((u) => `“${u}”`).join(', ')}.`)
     const aspect = ASPECTS.includes(str(args.aspect)) ? str(args.aspect) : '1:1'
@@ -194,8 +210,41 @@ const generateImage: AppTool = {
       prompt
     )
     const r = await renderInFlow(run, 'images', () => useGen.getState().submit(run.pin({ ...req, batch: count, label: 'Image' })), ctx, shouldWait(args, ctx))
-    return renderResult(r, { model: recipe?.name, ...(chars.length ? { characters: chars.map((c) => c.name) } : {}), ...(notes.length ? { notes } : {}) })
+    const lettering = r.waiting ? [] : await letteringPass(r.assets, letteringBoxes({ boxes: extra.boxes, userPrompt: prompt }), recipe, args.fix_lettering !== false, ctx)
+    const fixed = lettering.flatMap((l) => (l.fixed ? [l.fixed] : []))
+    return renderResult(
+      { ...r, assets: [...r.assets, ...fixed] },
+      { model: recipe?.name, ...(chars.length ? { characters: chars.map((c) => c.name) } : {}), ...(lettering.length ? { lettering } : {}), ...(notes.length ? { notes } : {}) }
+    )
   }
+}
+
+type Lettered = { asset: ID; lettering: string; fixed?: ID; fix_error?: string }
+
+/**
+ * Words a lettering model was asked for, read back (the text reader in main) and — once — lettered again by the image
+ * editor where they came out wrong. One entry per picture: what was read, and the fixed copy's id when there is one.
+ */
+async function letteringPass(assets: ID[], boxes: ReturnType<typeof letteringBoxes>, recipe: RecipeInfo | undefined, fix: boolean, ctx: AppToolContext): Promise<Lettered[]> {
+  if (!assets.length || textSkill(recipe?.id) === 'none' || !boxes.some((b) => b.kind === 'text' && b.text?.trim())) return []
+  const out: Lettered[] = []
+  for (const id of assets) {
+    try {
+      const c = await checkLettering(id, boxes)
+      const entry: Lettered = { asset: id, lettering: c.summary }
+      const req = fix && c.fix.length ? fixLetteringRequest(id, c.fix, { origin: originOf(ctx) }) : undefined
+      if (req) {
+        const jobs = await useGen.getState().submit({ ...req, projectId: ctx.projectId })
+        const done = await followJobs(jobs, ctx, { wait: true })
+        if (done.assets[0]) entry.fixed = done.assets[0]
+        else entry.fix_error = done.errors[0] ?? 'the fix made nothing'
+      }
+      out.push(entry)
+    } catch (err) {
+      out.push({ asset: id, lettering: `Couldn’t read it back: ${err instanceof Error ? err.message : String(err)}` })
+    }
+  }
+  return out
 }
 
 const editImage: AppTool = {
@@ -270,7 +319,11 @@ const editImage: AppTool = {
     const boxes = normalizeBoxes(args.boxes)
     if (boxes.length) {
       if (layoutOf(recipe, true)) params.boxes = boxes
-      else notes.push(`${recipe.name} can’t change only boxed parts — the whole picture was edited (Qwen Image Edit can).`)
+      else {
+        // An editor that reads no boxes is told where in words.
+        params.prompt = proseLayout(String(params.prompt), boxes)
+        notes.push(`${recipe.name} reads no boxes — they went to it in words, so the rest may shift a little (Qwen Image Edit changes only the boxed parts).`)
+      }
     }
     const count = Math.round(num(args.count, 1, 4, 1))
     // The image edits' settings (Settings → Images), then the agent's own on top.
@@ -278,6 +331,38 @@ const editImage: AppTool = {
     const run = await toolFlow(ctx, { edit: { recipeId: recipe.id, count } }, instruction)
     const r = await renderInFlow(run, 'images', () => useGen.getState().submit(run.pin({ ...req, batch: count })), ctx, shouldWait(args, ctx))
     return renderResult(r, { model: recipe.name, ...(notes.length ? { notes } : {}) })
+  }
+}
+
+const readText: AppTool = {
+  spec: {
+    name: 'read_text',
+    group: 'images',
+    description:
+      'Read the words in a picture (the text reader on this PC; its small models download once, ~21 MB, the first time): every line with where it is (x, y, w, h as 0–1 of the picture). With `boxes` (text boxes with their `text`), says which came out right, misspelled, somewhere else or missing — edit_image with those boxes letters them again.',
+    parameters: {
+      type: 'object',
+      properties: {
+        asset_id: { type: 'string', description: 'The picture to read.' },
+        ...BOXES_PARAM('Text boxes to check the picture against (their `text` = the words that should be there).')
+      },
+      required: ['asset_id']
+    }
+  },
+  ui: { running: 'Reading the text in a picture', done: 'Read the text in a picture', icon: ScanText, detail: 'asset_id' },
+  async run(args) {
+    const a = asset(args.asset_id)
+    if (!a) return fail(`No library item ${str(args.asset_id)}. search_library finds pictures.`)
+    if (a.kind !== 'image') return fail(`${a.id} is not a picture.`)
+    const boxes = normalizeBoxes(args.boxes).filter((b) => b.kind === 'text' && b.text?.trim())
+    const round = (v: number): number => Math.round(v * 1000) / 1000
+    const lines = (r: { lines: { text: string; x: number; y: number; w: number; h: number }[] }): unknown[] => r.lines.map((l) => ({ text: l.text, x: round(l.x), y: round(l.y), w: round(l.w), h: round(l.h) }))
+    if (boxes.length) {
+      const r = await invoke('ocr:check', { assetId: a.id }, boxes)
+      return ok({ lines: lines(r), checks: r.checks, summary: r.summary })
+    }
+    const r = await invoke('ocr:read', { assetId: a.id })
+    return ok({ lines: lines(r), ...(r.lines.length ? {} : { note: 'No words found.' }) })
   }
 }
 
@@ -321,4 +406,4 @@ const listImageModels: AppTool = {
   }
 }
 
-export const tools: AppTool[] = [generateImage, editImage, listImageModels]
+export const tools: AppTool[] = [generateImage, editImage, readText, listImageModels]

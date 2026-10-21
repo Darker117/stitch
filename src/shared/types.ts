@@ -977,6 +977,14 @@ export interface ShotLine {
   /** Seconds into a clip where it is heard (clips only). */
   start?: number
   end?: number
+  /**
+   * Stills on a lettering model (`stories/engine/page-layout.ts`): the bubble it was asked to letter this line in
+   * (fractions of the picture), and how that went — `native` = the text reader found the words right there (Stitch
+   * draws nothing over it), `fallback` = not right: Stitch's own bubble covers that spot. Unset = not checked yet
+   * (Stitch's bubble covers it).
+   */
+  box?: { x: number; y: number; w: number; h: number }
+  lettered?: 'native' | 'fallback'
 }
 
 /**
@@ -1147,8 +1155,17 @@ export interface AdventureSettings {
     continuity?: boolean
     /** Default on: a model that can't take reference pictures paints first, then the edit model repaints each character (and you, from your avatar) from their references. */
     faces?: boolean
-    /** Default on: a moment with more lines than fit in one picture's bubbles gets up to three pictures, each closer on who speaks. */
+    /**
+     * Default on: a moment with more lines than fit in one picture's bubbles is laid out as one page of up to three
+     * panels (layout boxes — a lettering model only; others get one picture with the first lines). Never more pictures.
+     */
     panels?: boolean
+    /** Who letters the bubbles: unset = the model when it letters well (MOSS-Image, Ideogram 4, Qwen Image, Klein), 'stitch' = Stitch on top. */
+    lettering?: 'model' | 'stitch'
+    /** A page's layout: manga (right to left), manhwa (a strip top to bottom), comic (left to right); unset = from the story's look. */
+    pageStyle?: 'manga' | 'manhwa' | 'comic'
+    /** Default on: the story model writes each still's prompt in the image model's own format (`engine/prompt-writer.ts`). */
+    writePrompt?: boolean
     /** The image style applied (`@shared/image-styles` id) — its editor line and edit LoRAs go to the faces pass. */
     style?: string
     /** That style's optional files switched on. */

@@ -25,6 +25,7 @@ import { savedWorkflow, savedWorkflowRecipes } from './saved-workflows'
 import { getSettings } from '../../settings'
 import { H3_PRESETS, resolveQuality } from '@shared/video-quality'
 import { describeRender } from '../describe'
+import { checkRenderLettering } from '../ocr/lettering'
 
 export interface Instance {
   connector: ComfyConnector
@@ -1224,6 +1225,8 @@ async function finalize(job: GenJob, inst: Instance): Promise<void> {
     const done = update(job.id, { status: 'done', outputs: assets.map((a) => a.id), finishedAt: Date.now(), preview: undefined, progress: undefined, phase: undefined, error: undefined, ...(next ? { next: next.id } : {}) }, true)
     // Only the last render of a chain goes to its origin (and only once).
     if (done && !next && !delivered) runHooks(done, assets)
+    // Words a lettering model drew, read back (in the background): story bubbles left to it when they're right.
+    if (done && !next) checkRenderLettering(done, assets)
   } catch (err) {
     finishInflight(job)
     update(job.id, { status: 'error', error: err instanceof Error ? err.message : String(err), finishedAt: Date.now(), preview: undefined, phase: undefined }, true)

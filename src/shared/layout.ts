@@ -30,8 +30,11 @@ export interface LayoutBox {
   palette?: string[]
 }
 
-/** How a recipe reads boxes (`ParamSpec.layout`). */
-export type LayoutMode = 'moss' | 'ideogram' | 'edit'
+/**
+ * How a recipe reads boxes (`ParamSpec.layout`): MOSS-Image's / Ideogram 4's own layouts, an editor's outlined boxes,
+ * or `prose` = put in words in the prompt for models that letter well but read no layout (Qwen Image 2.1, Flux.2 Klein).
+ */
+export type LayoutMode = 'moss' | 'ideogram' | 'edit' | 'prose'
 
 /** Each box's colour on screen and in the picture an editor gets (strong, far apart, the 1st red like Qwen's examples). */
 export const BOX_COLORS = ['#FF3B30', '#1E88FF', '#00C853', '#FFB300', '#D500F9', '#00E5FF', '#FF6D00', '#FFFFFF']
@@ -97,6 +100,21 @@ export function boxWhere(b: Pick<LayoutBox, 'x' | 'y' | 'w' | 'h'>): string {
   if (b.w > 0.7) return `across the ${v || 'middle'}`
   if (b.h > 0.7) return `down the ${hz || 'middle'}`
   return `the ${[v, hz].filter(Boolean).join(' ')}`
+}
+
+/**
+ * Boxes as sentences after the prompt, for a model that reads no layout: "The exact words "OPEN" are written at the
+ * top left in big red neon letters. A black cat curled up asleep at the bottom right." No boxes = the prompt.
+ */
+export function proseLayout(prompt: string, boxes: LayoutBox[]): string {
+  const lines = usableBoxes(boxes).map((b) => {
+    const where = boxWhere(b)
+    const at = where === 'the centre' ? 'in the centre' : where === 'most of the picture' ? 'filling most of the picture' : where.startsWith('across') || where.startsWith('down') ? where : `at ${where}`
+    const desc = b.desc.trim().replace(/[.\s]+$/, '')
+    if (b.kind === 'text') return `The exact words "${(b.text ?? '').trim()}" are written ${at}${desc ? `, ${desc}` : ''} — spelled exactly like that.`
+    return `${desc.charAt(0).toUpperCase()}${desc.slice(1)} ${at}.`
+  })
+  return lines.length ? `${prompt.trim()}\n\n${lines.join(' ')}` : prompt
 }
 
 // ─── MOSS-Image ──────────────────────────────────────────────────────────────

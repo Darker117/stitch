@@ -121,7 +121,8 @@ await build({
       `export * as locations from '${engine('location-sheets')}'`,
       `export * as setting from '${engine('setting')}'`,
       `export * as looks from '${engine('looks')}'`,
-      `export * as poses from '${engine('poses')}'`
+      `export * as poses from '${engine('poses')}'`,
+      `export * as writer from '${engine('prompt-writer')}'`
     ].join('\n'),
     resolveDir: renderer,
     loader: 'ts'
@@ -180,7 +181,7 @@ const raw = (subjects, extra = {}) => ({ place: { name: 'The Gilded Stag', same_
 
 const m = await import(pathToFileURL(out).href)
 rmSync(dir, { recursive: true, force: true })
-const { dialogue, director, media, cast, castVoices, player, locations, setting, looks, poses } = m
+const { dialogue, director, media, cast, castVoices, player, locations, setting, looks, poses, writer } = m
 
 /** The director's reply for `target`, normalized the way planShot does it (no model call). */
 function plan(adv, target, reply) {
@@ -389,11 +390,17 @@ console.log('Animate plans the shot once')
   g.__gen.models = { diffusion_models: ['fastvideo_fasth3_8step_v2.safetensors'] }
   g.__gen.submitted = []
   let calls = 0
+  let writes = 0
   const plans = [
     { camera: { shot: 'wide', angle: 'high angle', view: 'third-person', motion: 'slow crane down' }, subjects: [{ name: 'Mira', position: 'left', facing: 'right', pose: 'crouching by the fire' }, { name: 'Kael', position: 'right', facing: 'left', pose: 'standing at the treeline' }] },
     { camera: { shot: 'close-up', angle: 'eye level', view: 'third-person', motion: 'static' }, subjects: [{ name: 'Mira', position: 'center', facing: 'camera', pose: 'crouching' }] }
   ]
-  g.__llm = () => {
+  g.__llm = (req) => {
+    // The keyframe's prompt written from the turn (prompt-writer.ts) — not the scene director.
+    if (/You write the prompt for an image model/.test(req.system ?? '')) {
+      writes++
+      return { text: 'Wide high-angle shot of a forest camp at night in firelight: Mira crouches by the fire on the left while Kael stands at the treeline on the right, calling to her.' }
+    }
     const p = plans[Math.min(calls++, plans.length - 1)]
     return { text: JSON.stringify({ place: { name: 'Forest camp', description: 'a clearing with a campfire', same_as_previous: false }, continuous: false, time: 'night', lighting: 'firelight', moment: 'Mira pokes the embers while Kael calls from the trees', props: [], lines: [{ n: 1, speaker: 'Kael', kind: 'speech', in_shot: true }, { n: 2, speaker: 'Mira', kind: 'thought', in_shot: true }], sound: 'crackling fire', mood: 'tense', prompt: '', ...p }) }
   }
@@ -420,6 +427,23 @@ console.log('Animate plans the shot once')
   check('keyframe → clip go to the queue as one chain', sub.length === 1 && clipReq?.recipeId === 'h3-fast' && link(sub[0])?.into === 'firstFrame' && link(sub[0])?.fallback === true, `submitted ${sub.length}: ${sub.map((r) => r.recipeId).join(', ')}`)
   check('the keyframe is the turn’s (origin) and marked as a keyframe', sub[0]?.origin?.id === 'adv1' && sub[0]?.origin?.sub === 't1' && sub[0]?.params?.storyKeyframe === true)
   check('the keyframe and the clip show the same shot', /wide/i.test(kf) && /wide/i.test(clip) && /Kael/.test(kf) && /Exactly two people on screen/.test(clip), `\n    keyframe: ${kf}\n    clip: ${clip}`)
+  check('the keyframe’s prompt is written from the turn by the story model', writes === 1 && kf.startsWith('Wide high-angle shot of a forest camp'), `writes=${writes}`)
+}
+
+console.log('\nthe picture’s prompt from the turn')
+{
+  const shot = { camera: { shot: 'wide' }, location: { name: 'Forest camp', description: '' }, subjects: [{ name: 'Mira', position: 'left', facing: 'right' }, { name: 'Kael', position: 'right', facing: 'left' }] }
+  const draft = 'wide shot, Forest camp, night, firelight, Mira crouching by the fire on the left, Kael at the treeline on the right'
+  const opts = { absent: ['Bren'], tags: false, draft }
+  const keeps = (t, o = opts) => writer.keepsFacts(t, shot, o)
+  const ok = (cond, name) => check(name, cond)
+  ok(keeps('A wide shot of a forest camp at night: Mira crouches by the fire on the left while Kael waits at the treeline on the right.') === undefined, 'a prose rewrite that keeps everyone stands')
+  ok(/left out Kael/.test(keeps('A wide shot of a forest camp at night: Mira crouches by the fire on the left, alone with the embers and the dark.') ?? ''), 'one that loses someone is dropped')
+  ok(/brought in Bren/.test(keeps('A wide shot of a forest camp at night: Mira crouches by the fire while Kael and Bren talk at the treeline.') ?? ''), 'one that brings in someone who isn’t there is dropped')
+  ok(/you/.test(keeps('A wide shot of a forest camp: Mira and Kael look at you across the fire, the night pressing in from the trees.') ?? ''), 'one that says “you” is dropped')
+  ok(/JSON/.test(keeps('{"place": "Forest camp", "subjects": ["Mira", "Kael"], "camera": "wide", "time": "night"}') ?? ''), 'JSON isn’t a prompt')
+  ok(/not tags/.test(keeps('A wide shot of Mira and Kael at the forest camp at night, the fire burning low between them.', { ...opts, tags: true }) ?? ''), 'prose where the model reads tags is dropped')
+  ok(keeps('1girl, 1boy, Mira, Kael, forest camp, night, campfire, firelight, wide shot, crouching, standing, treeline', { ...opts, tags: true }) === undefined, 'tags for a tag model stand')
 }
 
 // ═══ 3. Requests ═════════════════════════════════════════════════════════════════════════════════════════════════════

@@ -55,6 +55,7 @@
     "electron-vite": "^5.0.0",
     "lucide-react": "^1.48.0",
     "motion": "^13.4.3",
+    "onnxruntime-web": "^1.30.0",
     "png-to-ico": "^3.0.2",
     "radix-ui": "^1.6.7",
     "react": "^19.3.0",
@@ -127,6 +128,14 @@
         "filter": [
           "**/*",
           "!**/__pycache__/**"
+        ]
+      },
+      {
+        "from": "node_modules/onnxruntime-web/dist",
+        "to": "ort",
+        "filter": [
+          "ort-wasm-simd-threaded.mjs",
+          "ort-wasm-simd-threaded.wasm"
         ]
       },
       {

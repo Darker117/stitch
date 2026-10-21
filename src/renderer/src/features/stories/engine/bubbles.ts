@@ -29,6 +29,20 @@ export function storyLines(asset: Pick<Asset, 'params'> | undefined): ShotLine[]
   return Array.isArray(v) ? (v as ShotLine[]).filter((l) => l && typeof l.text === 'string' && l.text.trim()) : []
 }
 
+/**
+ * The lines Stitch letters itself: all of them, except those the model lettered in the picture and the text reader
+ * found right (`ShotLine.lettered 'native'`). Lines the model was asked to letter but got wrong — or not checked yet —
+ * keep their box: Stitch's bubble goes exactly over that spot.
+ */
+export function overlayLines(asset: Pick<Asset, 'params'> | undefined): ShotLine[] {
+  return storyLines(asset).filter((l) => l.lettered !== 'native')
+}
+
+/** Where the model's own bubbles are (lines it lettered right): Stitch's bubbles keep off them. */
+export function nativeBoxes(asset: Pick<Asset, 'params'> | undefined): Box01[] {
+  return storyLines(asset).flatMap((l) => (l.lettered === 'native' && l.box ? [l.box] : []))
+}
+
 /** Where everyone in the shot stands across the frame (0..1), saved with a still / clip. */
 export function storyPeopleAt(asset: Pick<Asset, 'params'> | undefined): number[] {
   const v = asset?.params?.storyPeople
@@ -194,8 +208,28 @@ function shapeOf(line: ShotLine, z: Sized, cx: number, cy: number, tx: number, t
  * speaker as fits. An off-screen speaker (the player's POV) speaks from the bottom edge. With `together` off
  * each line is placed as if alone (clip bubbles take turns).
  */
-export function layoutBubbles(lines: ShotLine[], W: number, H: number, together = true, map?: BubbleMap | null, people: number[] = []): BubbleShape[] {
-  return map ? layoutOnMap(lines, W, H, together, map, people) : layoutAlongTop(lines, W, H, together)
+export function layoutBubbles(lines: ShotLine[], W: number, H: number, together = true, map?: BubbleMap | null, people: number[] = [], avoid: Box01[] = []): BubbleShape[] {
+  // Lines with a box (the model's own bubble, checked wrong or not yet): Stitch's bubble over that very spot.
+  const boxed = lines.filter((l) => l.box)
+  const free = lines.filter((l) => !l.box)
+  const over = boxed.map((l) => overBox(l, W, H))
+  if (!free.length) return over
+  // The rest keep off those and off the bubbles the model lettered right (`avoid`).
+  return [...over, ...(map ? layoutOnMap(free, W, H, together, map, people, [...avoid, ...boxed.map((l) => l.box!)]) : layoutAlongTop(free, W, H, together))]
+}
+
+/** A bubble covering a line's box (its own bubble drawn there by the model), its lettering fitted, its tail to the speaker. */
+function overBox(line: ShotLine, W: number, H: number): BubbleShape {
+  const b = line.box!
+  const cx = (b.x + b.w / 2) * W
+  const cy = (b.y + b.h / 2) * H
+  let z = sizeLine(line, W, H)
+  // letters smaller until they sit inside the box's oval, never below two-thirds
+  for (const s of [0.88, 0.78, 0.68]) if (z.rx > b.w * W * 0.62 || z.ry > b.h * H * 0.62) z = sizeLine(line, W, H, s)
+  const sized = { ...z, rx: Math.max(z.rx, (b.w * W) / 2 * 1.08), ry: Math.max(z.ry, (b.h * H) / 2 * 1.12) }
+  const tx = line.x !== undefined ? line.x * W : cx
+  const ty = line.x !== undefined ? Math.min(H * 0.95, cy + sized.ry * 2.2) : H
+  return shapeOf(line, sized, cx, cy, tx, ty, Math.min(W, H) * 0.12, H)
 }
 
 const SCALES = [1, 0.88, 0.78]
@@ -207,12 +241,12 @@ interface Head {
   guess?: Box
 }
 
-function layoutOnMap(lines: ShotLine[], W: number, H: number, together: boolean, map: BubbleMap, people: number[]): BubbleShape[] {
+function layoutOnMap(lines: ShotLine[], W: number, H: number, together: boolean, map: BubbleMap, people: number[], avoid: Box01[] = []): BubbleShape[] {
   const short = Math.min(W, H)
   const diag = Math.hypot(W, H)
   const margin = short * 0.025
   const step = short * 0.03
-  const placed: { box: Box; cx: number; cy: number; ry: number; tail: [number, number][] }[] = []
+  const placed: { box: Box; cx: number; cy: number; ry: number; tail: [number, number][] }[] = avoid.map((b) => ({ box: { x: b.x * W, y: b.y * H, w: b.w * W, h: b.h * H }, cx: (b.x + b.w / 2) * W, cy: (b.y + b.h / 2) * H, ry: (b.h * H) / 2, tail: [] }))
   const out: BubbleShape[] = []
   // One head per place across the frame (a speaker's second line points at the same face): the face found
   // there, else where a head usually is in a shot framed with headroom.
@@ -235,7 +269,7 @@ function layoutOnMap(lines: ShotLine[], W: number, H: number, together: boolean,
     const hx = head?.x ?? W / 2
     const hy = head?.y ?? H * 1.04
     const rivals = [...heads.values()].filter((h) => h !== head)
-    const others = together ? placed : []
+    const others = together ? placed : placed.slice(0, avoid.length)
     // The best spot per lettering size: one that touches no other bubble (or its tail), and the best of all.
     let clear: Spot | undefined
     let any: Spot | undefined
@@ -397,10 +431,12 @@ async function png(W: number, H: number, shapes: BubbleShape[]): Promise<Uint8Ar
 export async function bubbleLayers(asset: Asset): Promise<{ png: Uint8Array; start?: number; end?: number }[]> {
   const W = asset.width ?? 1280
   const H = asset.height ?? 720
-  const lines = storyLines(asset)
+  // what the model lettered right is in the picture already
+  const lines = overlayLines(asset)
+  const avoid = nativeBoxes(asset)
   if (!lines.length) return []
   const people = storyPeopleAt(asset)
-  if (asset.kind !== 'video') return [{ png: await png(W, H, layoutBubbles(lines, W, H, true, await stillMap(asset), people)) }]
+  if (asset.kind !== 'video') return [{ png: await png(W, H, layoutBubbles(lines, W, H, true, await stillMap(asset), people, avoid)) }]
   const out: { png: Uint8Array; start?: number; end?: number }[] = []
   for (const w of bubbleWindows(lines, asset.duration)) out.push({ png: await png(W, H, layoutBubbles([w.line], W, H, false, await frameMap(asset.id, windowFrame(w)), people)), start: w.start, end: w.end })
   return out

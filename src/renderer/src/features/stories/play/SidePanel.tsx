@@ -332,6 +332,12 @@ function StillConsistency({ s, set }: { s: AdventureSettings; set: (p: Partial<A
         disabled={!edit}
         onChange={(faces) => img({ faces })}
       />
+      <SwitchRow
+        label="Write the picture’s prompt from the turn"
+        help="The story model rewrites the turn into one prompt the way the image model reads best — tags for anime models, flowing prose for Krea, Qwen and Flux — keeping everyone, where they stand and what they do. Off: the prompt is put together from the planned shot as it is."
+        checked={s.imageGen?.writePrompt !== false}
+        onChange={(writePrompt) => img({ writePrompt })}
+      />
     </>
   )
 }
@@ -340,6 +346,62 @@ const BUBBLE_HELP: Record<NonNullable<AdventureSettings['bubbles']>, string> = {
   off: 'No bubbles. The lines are still spoken in clips.',
   auto: 'Speech and thought bubbles with the story’s exact words on anime and comic styles (model, LoRAs, style words or story tags).',
   always: 'Speech and thought bubbles on every still and clip that has dialogue.'
+}
+
+const PAGE_STYLES = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'manga', label: 'Manga' },
+  { value: 'manhwa', label: 'Manhwa' },
+  { value: 'comic', label: 'Comic' }
+] as const
+
+const PAGE_HELP: Record<(typeof PAGE_STYLES)[number]['value'], string> = {
+  auto: 'Manga for anime and manga looks, a manhwa strip for webtoon ones, else a comic page.',
+  manga: 'Panels read right to left, a wide one across the top.',
+  manhwa: 'One tall strip of panels read top to bottom, like a webtoon.',
+  comic: 'Panels read left to right, a wide one across the top.'
+}
+
+/** Busy moments as one page of panels, and who letters the bubbles: the image model (checked by the text reader) or Stitch. */
+function BubbleLettering({ s, set }: { s: AdventureSettings; set: (p: Partial<AdventureSettings>) => void }): React.JSX.Element {
+  const img = (p: Partial<NonNullable<AdventureSettings['imageGen']>>): void => set({ imageGen: { ...s.imageGen, ...p } })
+  const page = s.imageGen?.panels !== false
+  const style = s.imageGen?.pageStyle ?? 'auto'
+  return (
+    <>
+      <SwitchRow
+        label="Lay a busy moment out as a page"
+        help="A See always makes one picture. When a moment has more lines than one shot has room for, that picture is a page of up to three panels — each its own shot, closer on whoever speaks — with the bubbles in their own spots. Off: one shot, its bubbles fitted in."
+        checked={page}
+        onChange={(panels) => img({ panels })}
+      />
+      {page && (
+        <div className="flex flex-col gap-1.5">
+          <div className="label-caps">Page style</div>
+          <Segmented caps className="w-full [&>button]:flex-1 [&>button]:justify-center" value={style} onChange={(v) => img({ pageStyle: v === 'auto' ? undefined : v })} items={[...PAGE_STYLES]} />
+          <p className="text-[12px] text-fg-2">{PAGE_HELP[style]}</p>
+        </div>
+      )}
+      <div className="flex flex-col gap-1.5">
+        <div className="label-caps">Who letters the bubbles</div>
+        <Segmented
+          caps
+          className="w-full [&>button]:flex-1 [&>button]:justify-center"
+          value={s.imageGen?.lettering ?? 'model'}
+          onChange={(v) => img({ lettering: v === 'model' ? undefined : v })}
+          items={[
+            { value: 'model', label: 'The model' },
+            { value: 'stitch', label: 'Stitch' }
+          ]}
+        />
+        <p className="text-[12px] text-fg-2">
+          {(s.imageGen?.lettering ?? 'model') === 'model'
+            ? 'Models that letter well — MOSS-Image, Ideogram 4, Qwen Image 2.1, Flux.2 Klein — draw the exact words into the picture; Stitch reads them back and puts its own bubble over any line that came out wrong. Other models: Stitch letters them.'
+            : 'Stitch letters every bubble itself over the picture, on any model.'}
+        </p>
+      </div>
+    </>
+  )
 }
 
 function ScenesSection({ s, set }: { s: AdventureSettings; set: (p: Partial<AdventureSettings>) => void }): React.JSX.Element {
@@ -466,13 +528,8 @@ function ScenesSection({ s, set }: { s: AdventureSettings; set: (p: Partial<Adve
         </AnimatePresence>
         <AnimatePresence initial={false}>
           {bubbles !== 'off' && (
-            <motion.div key="panels" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.22, ease }} className="overflow-hidden">
-              <SwitchRow
-                label="More pictures when needed"
-                help="A moment with more lines than one picture has room for gets up to three pictures — each closer on who is speaking — so bubbles never crowd or cover each other."
-                checked={s.imageGen?.panels !== false}
-                onChange={(panels) => set({ imageGen: { ...s.imageGen, panels } })}
-              />
+            <motion.div key="panels" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.22, ease }} className="flex flex-col gap-2 overflow-hidden">
+              <BubbleLettering s={s} set={set} />
             </motion.div>
           )}
         </AnimatePresence>

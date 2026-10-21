@@ -28,7 +28,8 @@ const KINDS: { value: LayoutKind; label: string; icon: React.ReactNode }[] = [
 const HINT: Record<LayoutMode, string> = {
   moss: 'Each box says what goes there; the prompt still describes the whole picture.',
   ideogram: 'Each box says what goes there (and its colours, if you like); the prompt still describes the whole picture. Big things first, small ones after.',
-  edit: 'Only what’s inside the boxes changes — say what each one becomes. Everything else stays exactly as it is.'
+  edit: 'Only what’s inside the boxes changes — say what each one becomes. Everything else stays exactly as it is.',
+  prose: 'This model reads no boxes: each one is put in words in the prompt (where it is, what it holds, the exact words). Text comes out well; exact placement less so than on MOSS-Image or Ideogram 4.'
 }
 
 let seq = 0

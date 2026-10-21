@@ -6,7 +6,7 @@ import { baseSize, hiresSize } from '@shared/gen-size'
 import { estimateSongSeconds } from '@shared/music'
 import { RECIPE_BASES } from '@shared/image-styles'
 import type { RefSyntax } from '@shared/ref-tags'
-import { colorInt, boxColor, editInstruction, ideogramCaption, MAX_EDIT_BOXES, mossLayoutPrompt, normalizeBoxes, usableBoxes, type LayoutBox, type LayoutMode } from '@shared/layout'
+import { colorInt, boxColor, editInstruction, ideogramCaption, MAX_EDIT_BOXES, mossLayoutPrompt, normalizeBoxes, proseLayout, usableBoxes, type LayoutBox, type LayoutMode } from '@shared/layout'
 import { H3_PRESETS, LIP_SYNC_RECIPE, lipSyncChunk, resolveQuality, VIDEO_QUALITIES, type H3Preset } from '@shared/video-quality'
 
 export interface Requirement {
@@ -772,6 +772,8 @@ const qwenT2i: RecipeDef = {
   estSeconds: 45,
   params: [
     P.prompt(),
+    // It reads no layout, but letters well: boxes go into its prompt as sentences (where, what, the exact words).
+    layoutParam('prose', 'Where things and words go — put in words in the prompt (this model reads no boxes, but letters well).'),
     ...negativeParam(QWEN),
     P.aspect('1:1'),
     P.quality(1, IMAGE_QUALITY),
@@ -794,7 +796,7 @@ const qwenT2i: RecipeDef = {
     const clip = g.add('CLIPLoader', { clip_name: 'qwen3vl_8b_int8_convrot.safetensors', type: 'qwen_image', device: 'default' })
     const vae = out(g.add('VAELoader', { vae_name: 'qwen_image_2.1_vae_bf16.safetensors' }))
     const encode = qwenEncoder(g, clip, vae, [])
-    const pipe: Pipe = { g, p, f: QWEN, model: withLora(g, out(unet), p), vae, cond: encode(str(p.prompt), str(p.negative)), encode, prefix: 'qwen21' }
+    const pipe: Pipe = { g, p, f: QWEN, model: withLora(g, out(unet), p), vae, cond: encode(proseLayout(str(p.prompt), normalizeBoxes(p.boxes)), str(p.negative)), encode, prefix: 'qwen21' }
     return render(pipe, initStart(pipe) ?? emptyStart(pipe))
   }
 }
@@ -907,6 +909,7 @@ const klein: RecipeDef = {
   estSeconds: 8,
   params: [
     P.prompt('With references: “put the character from @image1 in a rainy alley at night”'),
+    layoutParam('prose', 'Where things and words go — put in words in the prompt (this model reads no boxes, but letters well).'),
     { key: 'images', label: 'References (optional)', type: 'images', maxItems: 4 },
     ...negativeParam(KLEIN),
     P.aspect('3:4'),
@@ -943,7 +946,7 @@ const klein: RecipeDef = {
       const positive = text(pos)
       return { positive: withRefs(positive), negative: withRefs(negativeFor(g, { p, f: KLEIN }, text, positive, neg)) }
     }
-    const pipe: Pipe = { g, p, f: KLEIN, model, vae, cond: encode(str(p.prompt), str(p.negative)), encode, prefix: 'flux2-klein' }
+    const pipe: Pipe = { g, p, f: KLEIN, model, vae, cond: encode(proseLayout(str(p.prompt), normalizeBoxes(p.boxes)), str(p.negative)), encode, prefix: 'flux2-klein' }
     return render(pipe, initStart(pipe) ?? emptyStart(pipe, (width, height, batch) => out(g.add('EmptyFlux2LatentImage', { width, height, batch_size: batch }))))
   }
 }

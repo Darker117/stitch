@@ -138,6 +138,23 @@ section('MOSS-Image recipe')
   validate(g, 'MOSS-Image', (i) => /moss_image|MOSSImage/.test(i.message ?? ''))
 }
 
+section('boxes in words: Qwen Image 2.1 and Flux.2 Klein')
+{
+  const P = { ...M, diffusion_models: [...M.diffusion_models, 'flux-2-klein-4b-fp8.safetensors'], text_encoders: [...M.text_encoders, 'qwen_3_4b.safetensors'] }
+  const sign = [{ id: 't', x: 0.05, y: 0.04, w: 0.4, h: 0.12, kind: 'text', text: 'OPEN', desc: 'red neon' }, { id: 'o', x: 0.55, y: 0.5, w: 0.4, h: 0.45, kind: 'object', desc: 'a cat asleep on the counter' }]
+  for (const id of ['qwen21-t2i', 'flux2-klein']) {
+    const r = recipes.recipeById(id)
+    ok(r?.params.some((p) => p.type === 'layout' && p.layout === 'prose'), `${id}: a layout param that reads boxes in words`)
+    const g = r.build({ ...defaults(r), prompt: 'A corner shop at night', aspect: '1:1', quality: '1', boxes: sign }, P)
+    const said = (gr) => nodes(gr).flatMap((n) => [n.inputs.text, n.inputs.prompt].filter((v) => typeof v === 'string'))
+    const enc = said(g)
+    ok(enc.some((t) => t.startsWith('A corner shop at night') && t.includes('The exact words "OPEN" are written at the top left, red neon') && t.includes('A cat asleep on the counter')), `${id}: the prompt carries each box as a sentence`)
+    const plain = r.build({ ...defaults(r), prompt: 'A corner shop at night', aspect: '1:1', quality: '1' }, P)
+    ok(said(plain).includes('A corner shop at night'), `${id}: no boxes, the prompt as it is`)
+  }
+  ok(layout.proseLayout('x', []) === 'x', 'proseLayout without boxes changes nothing')
+}
+
 section('Ideogram 4 recipe')
 {
   const r = recipes.recipeById('ideogram4')
