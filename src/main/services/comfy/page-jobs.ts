@@ -10,13 +10,13 @@ import { app } from 'electron'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import sharp, { type OverlayOptions } from 'sharp'
+import type { OverlayOptions } from 'sharp'
 import { komaBorders, komaMask, komaSvg, type KomaLayout } from '@shared/manga'
 import type { Asset, GenJob, GenRequest, ID, ShotLine } from '@shared/types'
 import { db } from '../../store'
 import { saveBytes } from '../assets'
 import { describeRender } from '../describe'
-import { komaKept } from './page-check'
+import { komaKept, loadSharp } from './page-check'
 
 /** What every panel render of a page made panel by panel carries. */
 export interface PageCompose {
@@ -38,6 +38,7 @@ export async function komaFile(layout: KomaLayout): Promise<string> {
   const file = join(inputs(), `koma-${createHash('sha1').update(svg).digest('hex').slice(0, 16)}.png`)
   if (existsSync(file)) return file
   mkdirSync(inputs(), { recursive: true })
+  const sharp = await loadSharp()
   writeFileSync(file, await sharp(Buffer.from(svg)).png().toBuffer())
   return file
 }
@@ -196,6 +197,7 @@ async function settle(pageId: string, advId: ID): Promise<void> {
 
 /** The page: each panel's picture cut to its panel's shape (filling it, cropped toward what matters), the borders inked over. */
 export async function compose(c: Pick<PageCompose, 'layout'>, pics: (Pick<Asset, 'path'> | null | undefined)[]): Promise<Buffer> {
+  const sharp = await loadSharp()
   const { width: W, height: H } = c.layout
   const layers: OverlayOptions[] = []
   for (const k of c.layout.panels) {

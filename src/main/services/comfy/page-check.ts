@@ -1,7 +1,20 @@
 // Does a story page drawn in one render keep its layout (`page-jobs.ts`): pure apart from sharp, so
 // `node scripts/test-manga.mjs` tests it on real pages.
-import sharp from 'sharp'
+import { createRequire } from 'node:module'
 import type { KomaLayout } from '@shared/manga'
+
+type Sharp = typeof import('sharp').default
+let loading: Promise<Sharp> | undefined
+/**
+ * sharp, loaded the first time a page needs it — never when Stitch starts: a native module that won't load (0.31.0's
+ * installer shipped without it) must cost one feature, not the whole app.
+ */
+export function loadSharp(): Promise<Sharp> {
+  // require, not import(): it resolves inside app.asar the way the packaged app's other modules do
+  loading ??= new Promise<Sharp>((resolve) => resolve(createRequire(import.meta.url)('sharp') as Sharp))
+  loading.catch(() => (loading = undefined))
+  return loading
+}
 
 const inside = (pts: { x: number; y: number }[], x: number, y: number): boolean => {
   let hit = false
@@ -17,6 +30,7 @@ const inside = (pts: { x: number; y: number }[], x: number, y: number): boolean 
  */
 export async function komaKept(file: string, layout: KomaLayout): Promise<{ ok: boolean; why?: string }> {
   const W = 256
+  const sharp = await loadSharp()
   const { data, info } = await sharp(file).greyscale().resize({ width: W }).raw().toBuffer({ resolveWithObject: true })
   const H = info.height
   const lum = (x: number, y: number): number => data[y * W + x]
