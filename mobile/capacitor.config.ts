@@ -16,6 +16,9 @@ const config: CapacitorConfig = {
     backgroundColor: '#07060b',
     allowMixedContent: true
   },
+  // Debug builds logged every plugin call into logcat with its whole payload — each offline-copy save stringified
+  // megabytes of JSON there, work a phone in a pocket did for nobody. Release builds never logged.
+  loggingBehavior: 'none',
   plugins: {
     SplashScreen: { launchShowDuration: 0, backgroundColor: '#07060b', showSpinner: false },
     Keyboard: { resize: 'native', resizeOnFullScreen: true },

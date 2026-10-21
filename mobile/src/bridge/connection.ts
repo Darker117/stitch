@@ -182,6 +182,9 @@ class Link {
     if (this.retryTimer) clearTimeout(this.retryTimer)
     this.retryTimer = null
     this.attempt = 0
+    // An attempt at another address can take seconds to give up: start again from the one that worked last.
+    const p = useLink.getState().pairing
+    if (this.ws && p && useLink.getState().endpoint !== this.endpointsInOrder(p)[0]) this.closeSocket()
     if (!this.ws) this.connect()
   }
 
@@ -328,8 +331,13 @@ class Link {
         useLink.setState({ state: 'unpaired', error: ev.reason || 'This phone was unpaired on the PC.' })
         return
       }
+      if (this.stopped) return
+      // In the background with nothing needing the PC, a dropped link isn't chased: Android cuts a backgrounded app's
+      // network a few seconds after it leaves the screen, and the retries (every address, the relay, Wi-Fi broadcasts)
+      // kept the phone busy in a pocket for nothing. Coming back on screen connects again.
+      if (this.hidden() && !this.held()) return this.restNow()
       if (useLink.getState().state === 'ready') useLink.setState({ downSince: Date.now() })
-      if (!this.stopped) this.scheduleRetry()
+      this.scheduleRetry()
     }
     ws.onerror = () => {
       /* onclose follows */
@@ -352,6 +360,7 @@ class Link {
     }
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null
+      if (this.hidden() && !this.held()) return this.restNow()
       this.connect()
     }, delay)
   }
@@ -488,7 +497,7 @@ class Link {
       this.cancelRest()
       if (this.resting) return this.wake()
     }
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || useLink.getState().state !== 'ready') return
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || useLink.getState().state !== 'ready') return visible ? this.kick() : undefined
     if (!visible) return this.stopTimers()
     this.startPing()
     this.kick()
@@ -527,14 +536,27 @@ class Link {
     this.restTimer = null
   }
 
+  private hidden(): boolean {
+    return typeof document !== 'undefined' && document.hidden
+  }
+
   private rest(): void {
     this.restTimer = null
-    if (typeof document === 'undefined' || !document.hidden || this.stopped || this.resting) return
+    if (!this.hidden() || this.stopped || this.resting) return
     // Something still needs the PC: look again a little later.
-    if (useLink.getState().state !== 'ready' || this.held()) return this.planRest()
+    if (this.held()) return this.planRest()
+    this.restNow()
+  }
+
+  /** Close the link (or stop trying to reach the PC) until the app is on screen again. */
+  private restNow(): void {
+    this.cancelRest()
+    if (this.retryTimer) clearTimeout(this.retryTimer)
+    this.retryTimer = null
     this.resting = true
     this.closeSocket()
-    useLink.setState({ state: 'idle', resting: true })
+    // Not an outage: no banner, no offline copy when it comes back.
+    useLink.setState({ state: 'idle', resting: true, failures: 0, downSince: null })
   }
 
   /** Back from a rest: connect again (and rest again later when it was only a background call that needed it). */
