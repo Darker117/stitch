@@ -50,7 +50,7 @@ function useRows(): Row[] {
   const recipes = useGen((s) => s.recipes)
   const imageRecipeId = useThree((s) => s.form.imageRecipeId)
   return useMemo(() => {
-    const rows: Row[] = MESH_MODELS.map((m) => ({ key: m.id, section: 'make', recipeId: m.recipeId, entryId: m.catalogId, name: m.name, blurb: m.blurb }))
+    const rows: Row[] = MESH_MODELS.filter((m) => !m.anyModel).map((m) => ({ key: m.id, section: 'make', recipeId: m.recipeId, entryId: m.catalogId, name: m.name, blurb: m.blurb }))
     // the picture model: the one chosen, else the best installed; with none installed, Krea 2 Turbo to download
     const chosen = (imageRecipeId && recipes.find((r) => r.id === imageRecipeId)) || pickTextImageRecipe(recipes)
     const pic = chosen ?? recipes.find((r) => r.id === 'krea2-t2i')

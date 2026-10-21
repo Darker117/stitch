@@ -4,7 +4,7 @@
 // and the text → animation models. Pure: used by main (recipes, catalog), the renderer (studio, warnings) and app tools.
 
 /** The image → 3D models. */
-export type MeshModel = 'trellis2' | 'pixal3d' | 'pixal3d-mv'
+export type MeshModel = 'trellis2' | 'pixal3d' | 'pixal3d-mv' | 'hunyuan3d'
 
 export interface MeshModelInfo {
   id: MeshModel
@@ -22,6 +22,8 @@ export interface MeshModelInfo {
   good: string
   /** Takes several views of the subject (front, left, back, right); the others use the front picture alone. */
   views?: boolean
+  /** A model the user brought (`comfy/any-models.ts`): shown only while it's installed, nothing to download. */
+  anyModel?: boolean
 }
 
 export const MESH_MODELS: MeshModelInfo[] = [
@@ -58,6 +60,19 @@ export const MESH_MODELS: MeshModelInfo[] = [
     blurb: 'Pixal3D from up to four views of the same subject — front, left, back and right — so its sides and back come out as they really look.',
     good: 'A character from their sheet, turnarounds, a thing photographed from around it',
     views: true
+  },
+  {
+    id: 'hunyuan3d',
+    recipeId: 'any-hunyuan3d',
+    catalogId: '',
+    name: 'Hunyuan3D 2',
+    by: 'Tencent',
+    license: 'Tencent Hunyuan Community',
+    url: 'https://huggingface.co/tencent/Hunyuan3D-2',
+    blurb: 'Your Hunyuan3D 2 model (2.0, 2mv, mini): a shape from a picture, or from its front, sides and back.',
+    good: 'Clean shapes; texture it in the 3D studio or with another tool',
+    views: true,
+    anyModel: true
   }
 ]
 
@@ -132,7 +147,7 @@ function lerp(table: [number, number][], x: number): number {
  * Pixal3D peaks lower than TRELLIS.2 at the same settings (measured at 1024 + 4K textures: 12.3 GB against 14.8); the
  * multi-view model is the same network conditioned on up to four views (not measured: a little more for the views).
  */
-const MODEL_OFFSET_GB: Record<MeshModel, number> = { trellis2: 0, pixal3d: -2.5, 'pixal3d-mv': -2 }
+const MODEL_OFFSET_GB: Record<MeshModel, number> = { trellis2: 0, pixal3d: -2.5, 'pixal3d-mv': -2, hunyuan3d: -4 }
 
 const numParam = (params: Record<string, unknown>, k: string, d: number): number => (typeof params[k] === 'number' ? (params[k] as number) : Number(params[k]) || d)
 

@@ -137,6 +137,41 @@ function sfxBox(text: string, inner: Rect, plan: PagePanelPlan, taken: Rect[]): 
   return spots.find((r) => !hits(r)) ?? spots[0]
 }
 
+const strip = (l: ShotLine & { drawn?: Rect }): ShotLine => {
+  const { drawn: _d, ...rest } = l
+  return rest
+}
+
+/** A drawn box grown (around its centre) to hold its words, inside the panel. */
+function fitText(b: Rect, l: ShotLine, inner: Rect): Rect {
+  const chars = [...l.text].length
+  const minW = Math.min(inner.w * 0.9, (l.kind === 'sfx' ? 0.14 : 0.16 + Math.min(chars, 60) * 0.005) * inner.w)
+  const minH = Math.min(inner.h * 0.5, (0.08 + Math.min(4, Math.ceil(chars / 16)) * 0.04) * inner.h)
+  const w = Math.max(b.w, minW)
+  const h = Math.max(b.h, minH)
+  const cx = b.x + b.w / 2
+  const cy = b.y + b.h / 2
+  return { x: Math.min(inner.x + inner.w - w, Math.max(inner.x, cx - w / 2)), y: Math.min(inner.y + inner.h - h, Math.max(inner.y, cy - h / 2)), w, h }
+}
+
+const hit = (a: Rect, b: Rect): boolean => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+
+/** The box where it is, else the nearest spot in the panel that touches none of `taken` (undefined: no room). */
+function keepApart(b: Rect, taken: Rect[], inner: Rect): Rect | undefined {
+  if (!taken.some((t) => hit(b, t))) return b
+  let best: Rect | undefined
+  let cost = Infinity
+  for (let ry = 0; ry <= 1.0001; ry += 0.1) {
+    for (let rx = 0; rx <= 1.0001; rx += 0.1) {
+      const c = { x: inner.x + rx * (inner.w - b.w), y: inner.y + ry * (inner.h - b.h), w: b.w, h: b.h }
+      if (taken.some((t) => hit(c, t))) continue
+      const d = Math.hypot(c.x - b.x, c.y - b.y)
+      if (d < cost) [cost, best] = [d, c]
+    }
+  }
+  return best
+}
+
 /** Does a panel lean (any edge off the upright)? */
 const slanted = (k: Koma): boolean => Math.abs(k.points[0].y - k.points[1].y) > 0.008 || Math.abs(k.points[3].y - k.points[2].y) > 0.008 || Math.abs(k.points[0].x - k.points[3].x) > 0.008 || Math.abs(k.points[1].x - k.points[2].x) > 0.008
 
@@ -152,22 +187,45 @@ export function mangaPage(shot: StoryShot, lines: ShotLine[], given: PagePanelPl
   const all: ShotLine[] = []
   plans.forEach((plan, i) => {
     const koma = layout.panels[i]
-    const own: ShotLine[] = plan.balloons.map((b) => ('line' in b ? { ...lines[b.line - 1], ...(b.tone ? { tone: b.tone } : {}) } : { kind: 'narration' as const, text: b.narration }))
-    const ps = panelShot(shot, plan, own.filter(Boolean), i)
     const inner = koma.inner
-    let below = 0
+    // the storyboard's own box for each balloon, on the page
+    const drawn = plan.balloons.map((b) => (b.box ? { x: inner.x + b.box.x * inner.w, y: inner.y + b.box.y * inner.h, w: b.box.w * inner.w, h: b.box.h * inner.h } : undefined))
+    const own: (ShotLine & { drawn?: Rect })[] = plan.balloons.map((b, k) =>
+      'line' in b ? { ...lines[b.line - 1], ...(b.tone ? { tone: b.tone } : {}), drawn: drawn[k] } : { kind: 'narration' as const, text: b.narration, ...(b.memory ? { tone: 'memory' as const } : {}), drawn: drawn[k] }
+    )
+    const ps = panelShot(shot, plan, own.filter((l) => l?.text), i)
     const placed: ShotLine[] = []
-    for (const l of ps.lines.filter((x) => x.kind === 'narration')) {
-      const box = captionBox(l.text, inner, style, below)
+    const taken: Rect[] = []
+    // drawn boxes first: grown to hold their words, kept inside the panel, nudged off ones already placed
+    const fits = ps.lines.map((l) => {
+      const d = (l as ShotLine & { drawn?: Rect }).drawn
+      if (!d) return undefined
+      const box = keepApart(fitText(d, l, inner), taken, inner)
+      if (box) taken.push(box)
+      return box
+    })
+    let below = 0
+    ps.lines.forEach((l, k) => {
+      if (l.kind !== 'narration' || !fits[k]) return
+      placed.push({ ...strip(l), box: fits[k], panel: inner, planned: true })
+    })
+    for (const l of ps.lines.filter((x, k) => x.kind === 'narration' && !fits[k])) {
+      const box = keepApart(captionBox(l.text, inner, style, below), taken, inner) ?? captionBox(l.text, inner, style, below)
       below += box.h + 0.01
-      placed.push({ ...l, box })
+      taken.push(box)
+      placed.push({ ...strip(l), box, panel: inner })
     }
-    const talk = ps.lines.filter((x) => x.kind !== 'narration')
-    // bubbles below the captions, off the heads of everyone in the panel
+    const talk = ps.lines.map((l, k) => ({ l, k })).filter(({ l }) => l.kind !== 'narration')
+    // undrawn bubbles below the captions, off the heads of everyone in the panel and the drawn ones
+    const free = talk.filter(({ k }) => !fits[k]).map(({ l }) => l)
     const room: Rect = { x: inner.x, y: inner.y + below, w: inner.w, h: Math.max(0.05, inner.h - below) }
-    const boxes = bubbleBoxes(talk, room, style, ps.subjects.map((s) => X[s.position]))
+    const boxes = bubbleBoxes(free, room, style, ps.subjects.map((s) => X[s.position]), taken)
     // the speaker's place across the page (their tail points there), not across the panel
-    talk.forEach((l, k) => placed.push({ ...l, box: boxes[k], x: l.x !== undefined ? inner.x + l.x * inner.w : undefined }))
+    let f = 0
+    for (const { l, k } of talk) {
+      const box = fits[k] ?? boxes[f++]
+      placed.push({ ...strip(l), box, panel: inner, ...(fits[k] ? { planned: true } : {}), x: l.x !== undefined ? inner.x + l.x * inner.w : undefined })
+    }
     // onomatopoeia where the action is, clear of the balloons
     for (const text of plan.sfx ?? []) placed.push({ kind: 'sfx', text, box: sfxBox(text, inner, plan, placed.flatMap((x) => (x.box ? [x.box] : []))) })
     // reading order inside the panel: captions, then the bubbles as the lines come
@@ -180,7 +238,7 @@ export function mangaPage(shot: StoryShot, lines: ShotLine[], given: PagePanelPl
 /** "a white oval speech balloon …" — how a balloon is drawn, for the model that letters it. */
 export function balloonWords(l: ShotLine): string {
   if (l.kind === 'sfx') return 'big, bold, jagged hand-drawn Japanese manga sound-effect lettering in katakana, slightly tilted, part of the art — no balloon'
-  if (l.kind === 'narration') return 'a rectangular narration caption box with a thin black border, black lettering on white'
+  if (l.kind === 'narration') return l.tone === 'memory' ? 'a dark flashback caption box: white lettering on black, recounting the past' : 'a rectangular narration caption box with a thin black border, black lettering on white'
   if (l.kind === 'thought') return 'a cloud-shaped thought balloon with a trail of small bubbles, italic lettering'
   if (l.tone === 'shout') return `a spiky burst balloon for a shout${l.speaker ? ` pointing at ${l.speaker}` : ''}, bold lettering`
   if (l.tone === 'whisper') return `a speech balloon with a dashed outline for a whisper${l.speaker ? ` pointing at ${l.speaker}` : ''}, small lettering`
@@ -241,7 +299,8 @@ export function panelCraft(p: MangaPanel, layout?: Pick<KomaLayout, 'width' | 'h
     plan.background ? `background: ${plan.background}` : '',
     plan.movement ? `movement: ${plan.movement}` : '',
     plan.effects?.length ? `drawn effects: ${plan.effects.join(', ')}` : '',
-    energyWords(panelEnergy(plan), layout?.style ?? 'manga')
+    energyWords(panelEnergy(plan), layout?.style ?? 'manga'),
+    plan.flashback ? 'a flashback: softer lines, faded tones, a gentle vignette around the edges' : ''
   ]
     .filter(Boolean)
     .join('; ')

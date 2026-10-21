@@ -497,7 +497,10 @@ export const MANHWA_CRAFT = 'vertical scroll pacing: full-width panels read top 
 // ─── The storyboard's reply ──────────────────────────────────────────────────
 
 /** A balloon in a panel: one of the passage's numbered lines, or a narration caption in the passage's own words. */
-export type PlannedBalloon = { line: number; tone?: 'shout' | 'whisper' } | { narration: string }
+export type PlannedBalloon = ({ line: number; tone?: 'shout' | 'whisper' } | { narration: string; memory?: boolean }) & {
+  /** Where the storyboard drew it, as fractions of its panel. */
+  box?: Rect
+}
 
 /** One panel as the storyboard plans it. */
 export interface PagePanelPlan {
@@ -523,6 +526,25 @@ export interface PagePanelPlan {
   sfx?: string[]
   /** How hard the panel hits: its line work follows (`panelEnergy`, `energyWords`). */
   energy?: PanelEnergy
+  /** A memory / the past: drawn as a flashback. */
+  flashback?: boolean
+}
+
+/** A balloon box the storyboard drew ([x, y, w, h] or { x, y, w, h }, fractions of the panel), kept inside it; none = unusable. */
+export function readBox(v: unknown): Rect | undefined {
+  const a = Array.isArray(v) ? v : v && typeof v === 'object' ? [(v as Rect).x, (v as Rect).y, (v as Rect).w, (v as Rect).h] : undefined
+  if (!a || a.length < 4) return undefined
+  let [x, y, w, h] = a.map((n) => Number(n))
+  if (![x, y, w, h].every(Number.isFinite)) return undefined
+  // percentages / 0–1000 given as numbers above 1
+  const scale = Math.max(x, y, w, h) > 100 ? 1000 : Math.max(x, y, w, h) > 1.5 ? 100 : 1
+  ;[x, y, w, h] = [x / scale, y / scale, w / scale, h / scale]
+  if (w <= 0.02 || h <= 0.02) return undefined
+  w = Math.min(1, w)
+  h = Math.min(1, h)
+  x = Math.min(Math.max(0, x), 1 - w)
+  y = Math.min(Math.max(0, y), 1 - h)
+  return { x, y, w, h }
 }
 
 export type PanelEnergy = 'calm' | 'tense' | 'action'
@@ -775,13 +797,16 @@ export function readPagePlan(raw: unknown, o: { lines: number; max: number; pass
       if (Number.isInteger(n) && n >= 1 && n <= o.lines && !used.has(n)) {
         used.add(n)
         const tone = v.tone === 'shout' || v.tone === 'whisper' ? v.tone : undefined
-        balloons.push(tone ? { line: n, tone } : { line: n })
+        const box = readBox(v.box ?? v.at)
+        balloons.push({ line: n, ...(tone ? { tone } : {}), ...(box ? { box } : {}) })
         continue
       }
       const cap = text(v.narration ?? v.caption, 240)
       if (cap && captions < 3 && !balloons.some((x) => 'narration' in x) && fromPassage(cap, o.passage)) {
         captions++
-        balloons.push({ narration: cap })
+        const box = readBox(v.box ?? v.at)
+        const memory = v.memory === true || /memor|flashback|backstory|past/i.test(String(v.kind ?? v.tone ?? ''))
+        balloons.push({ narration: cap, ...(memory ? { memory: true } : {}), ...(box ? { box } : {}) })
       }
     }
     const effects = (Array.isArray(r.effects) ? r.effects : typeof r.effects === 'string' ? r.effects.split(/[;,]/) : []).map((e) => text(e, 80)).filter((e): e is string => !!e).slice(0, 4)
@@ -826,7 +851,8 @@ export function readPagePlan(raw: unknown, o: { lines: number; max: number; pass
       ...(people.length ? { people } : {}),
       ...(over ? { over } : {}),
       ...(sfx.length && sfxRoom ? { sfx: sfx.slice(0, sfxRoom) } : {}),
-      ...(energy ? { energy } : {})
+      ...(energy ? { energy } : {}),
+      ...(r.flashback === true || balloons.some((b) => 'narration' in b && b.memory) ? { flashback: true } : {})
     })
   }
   if (!out.length) return undefined

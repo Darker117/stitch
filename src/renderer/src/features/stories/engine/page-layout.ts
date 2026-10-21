@@ -62,7 +62,7 @@ const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.m
  * people's heads (`heads` = where they stand across the panel, 0..1). A line nobody in the panel says goes along the
  * top in reading order; the player's own voice (POV) speaks from the bottom edge.
  */
-export function bubbleBoxes(lines: ShotLine[], panel: Rect, style: PageStyle, heads: number[] = []): Rect[] {
+export function bubbleBoxes(lines: ShotLine[], panel: Rect, style: PageStyle, heads: number[] = [], taken: Rect[] = []): Rect[] {
   const out: Rect[] = []
   const rtl = style === 'manga'
   const unseen = lines.filter((l) => l.x === undefined && !l.player)
@@ -82,7 +82,7 @@ export function bubbleBoxes(lines: ShotLine[], panel: Rect, style: PageStyle, he
     for (let ry = 0; ry <= 1.0001; ry += 0.05) {
       for (let rx = 0; rx <= 1.0001; rx += 0.04) {
         const box = { x: panel.x + 0.02 * panel.w + rx * (panel.w * 0.96 - w), y: panel.y + 0.03 * panel.h + ry * (panel.h * 0.94 - h), w, h }
-        if (out.some((o) => o.x < box.x + box.w + gap && box.x < o.x + o.w + gap && o.y < box.y + box.h + gap && box.y < o.y + o.h + gap)) continue
+        if ([...taken, ...out].some((o) => o.x < box.x + box.w + gap && box.x < o.x + o.w + gap && o.y < box.y + box.h + gap && box.y < o.y + o.h + gap)) continue
         const cx = (box.x + w / 2 - panel.x) / panel.w
         const cy = (box.y + h / 2 - panel.y) / panel.h
         let c = Math.abs(cx - want.x) * 1.2 + Math.abs(cy - want.y)

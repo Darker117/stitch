@@ -223,6 +223,41 @@ section('sound effects and line work')
   ok(/extreme action line work/.test(m.page.panelCraft(pg.panels[0], pg.layout)), 'the panel’s words carry its line work')
 }
 
+section('balloon boxes the storyboard draws')
+{
+  ok(JSON.stringify(m.readBox([0.5, 0.05, 0.4, 0.2])) === '{"x":0.5,"y":0.05,"w":0.4,"h":0.2}', 'a box as fractions of its panel')
+  const pct = m.readBox([50, 5, 40, 20])
+  const mil = m.readBox({ x: 500, y: 50, w: 400, h: 200 })
+  ok(pct && Math.abs(pct.x - 0.5) < 1e-9 && mil && Math.abs(mil.w - 0.4) < 1e-9, 'percentages and 0–1000 read the same')
+  const out = m.readBox([0.9, 0.9, 0.4, 0.3])
+  ok(out && out.x + out.w <= 1 + 1e-9 && out.y + out.h <= 1 + 1e-9, 'a box past the edge is moved back inside')
+  ok(m.readBox([0.2, 0.2, 0, 0.1]) === undefined && m.readBox('top left') === undefined, 'an unusable box is none')
+  const passage = 'Years ago, she had pulled him from the burning village. "You lied to me, Mira!" he shouted.'
+  const read = m.readPagePlan({ panels: [
+    { shot: 'wide', angle: 'eye level', flashback: true, balloons: [{ narration: 'Years ago, she had pulled him from the burning village.', memory: true, box: [0.02, 0.02, 0.5, 0.15] }] },
+    { shot: 'close-up', angle: 'low', frames: ['Kael'], balloons: [{ line: 1, tone: 'shout', box: [0.55, 0.04, 0.4, 0.25] }] }
+  ] }, { lines: 1, max: 7, passage, names: ['Kael', 'Mira'] })
+  ok(read[0].balloons[0].memory === true && read[0].flashback === true && read[0].balloons[0].box?.w === 0.5, 'backstory narration: a memory caption with its box, the panel a flashback')
+  ok(read[1].balloons[0].tone === 'shout' && read[1].balloons[0].box?.x === 0.55, 'a line keeps its tone and its drawn box')
+  const shot = { camera: { shot: 'medium', angle: 'eye level', view: 'third-person' }, location: { id: 'l', name: 'x', description: '' }, subjects: [{ name: 'Kael', position: 'left', facing: 'right', angle: 'profile-right' }, { name: 'Mira', position: 'right', facing: 'left', angle: 'profile-left' }], lines: [] }
+  const lines = [{ text: 'You lied to me, Mira!', kind: 'speech', speaker: 'Kael', x: 0.26 }, { text: 'I kept you alive.', kind: 'speech', speaker: 'Mira', x: 0.74 }, { text: 'She always does this.', kind: 'thought', player: true }]
+  const pg = m.page.mangaPage(shot, lines, [
+    { size: 'large', shot: 'wide', angle: 'eye level', frames: ['Kael', 'Mira'], flashback: true, balloons: [{ narration: 'Years ago.', memory: true, box: m.readBox([0.6, 0.02, 0.38, 0.12]) }] },
+    { size: 'medium', shot: 'medium', angle: 'eye level', frames: ['Kael', 'Mira'], balloons: [{ line: 1, box: m.readBox([0.05, 0.05, 0.4, 0.2]) }, { line: 2, box: m.readBox([0.1, 0.1, 0.4, 0.2]) }, { line: 3 }] }
+  ], 'manga', 'boxes')
+  const k = pg.panels[1].koma.inner
+  const first = pg.panels[1].lines.find((l) => l.text === 'You lied to me, Mira!')
+  ok(first.planned && Math.abs(first.box.x - (k.x + 0.05 * k.w)) < 0.02 && Math.abs(first.box.y - (k.y + 0.05 * k.h)) < 0.02, 'a drawn box stays where the storyboard drew it, on the page')
+  const second = pg.panels[1].lines.find((l) => l.text === 'I kept you alive.')
+  const apart = (a, b) => !(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h)
+  ok(second.planned && apart(first.box, second.box) && inBox(second.box, k, 0.003), 'two drawn boxes that overlap are moved apart, inside the panel')
+  const third = pg.panels[1].lines.find((l) => l.text === 'She always does this.')
+  ok(!third.planned && apart(third.box, first.box) && apart(third.box, second.box), 'a balloon with no box is placed clear of the drawn ones')
+  const memo = pg.panels[0].lines[0]
+  ok(memo.tone === 'memory' && /flashback caption/.test(m.page.balloonWords(memo)) && /a flashback/.test(m.page.panelCraft(pg.panels[0], pg.layout)), 'a memory caption reads as a flashback, and so does its panel')
+  ok(pg.lines.every((l) => l.panel), 'every balloon knows its panel (where Stitch may move it off a face)')
+}
+
 section('page mode')
 {
   const s = (g) => ({ settings: { imageGen: g } })
@@ -249,7 +284,7 @@ section('main puts a page together')
     plugins: [{ name: 'stubs', setup: (b) => {
       b.onResolve({ filter: /^@shared\// }, (a) => ({ path: join(root, 'src/shared', a.path.slice(8)) + '.ts' }))
       b.onResolve({ filter: /^electron$|\/store$|\/assets$|\/describe$/ }, (a) => ({ path: a.path, namespace: 'stub' }))
-      b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: `export const app = { getPath: () => ${JSON.stringify(dir.replace(/\\/g, '/'))} }; export const db = () => ({ list: () => [], patch() {}, put: (x) => x }); export const saveBytes = async () => ({}); export const describeRender = () => undefined`, loader: 'js' }))
+      b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: `export const app = { getPath: () => ${JSON.stringify(dir.replace(/\\/g, '/'))} }; export const db = () => ({ list: () => [], patch() {}, put: (x) => x }); export const onPut = () => {}; export const saveBytes = async () => ({}); export const describeRender = () => undefined`, loader: 'js' }))
     } }]
   })
   const pj = await import(pathToFileURL(out).href)

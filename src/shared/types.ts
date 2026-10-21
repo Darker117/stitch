@@ -186,6 +186,8 @@ export interface AppSettings {
   backups?: { auto?: boolean; keepDays?: number; maxGb?: number }
   /** The Trash (`@shared/trash`): deleted things go for good after `keepDays` (30; 0 = only when the trash is emptied). */
   trash?: { keepDays?: number }
+  /** Generate's saved prompts: blurred until hovered / tapped (prompts with adult words are whenever NSFW pictures blur). */
+  savedPrompts?: { blur?: boolean }
   /** Keys for services that aren't connectors (`@shared/keys`): their optional endpoints; the keys are secrets of the same id. */
   serviceKeys?: Partial<Record<import('./keys').ServiceKeyId, { baseUrl?: string }>>
   /**
@@ -506,6 +508,10 @@ export interface ParamSpec {
   options?: { value: string; label: string; hint?: string }[]
   /** For model/lora pickers: the ComfyUI model folder to list. */
   folder?: string
+  /** Model pickers: more folders listed with it (a family that comes as diffusion models and as checkpoints). */
+  folders?: string[]
+  /** Model pickers: only whole models of these families (`@shared/model-arch`, read from each file). */
+  arch?: string[]
   /** Max items for images/audios. */
   maxItems?: number
   help?: string
@@ -546,6 +552,8 @@ export interface RecipeInfo {
   requires: { folder: string; name: string }[]
   /** Filled in at runtime: are all required files visible to ComfyUI or on disk? */
   available?: boolean
+  /** Runs any installed model of its family (read from each file), not only the files Stitch ships it for. */
+  anyModel?: boolean
   missing?: string[]
   /** Rough seconds per run, shown on cards. */
   estSeconds?: number
@@ -985,7 +993,8 @@ export interface ShotLine {
   /** 'sfx' = onomatopoeia drawn into a page's art (no balloon, no speaker). */
   kind: 'speech' | 'thought' | 'narration' | 'sfx'
   /** How the balloon is drawn: a spiky burst for shouting, a dashed outline for whispering (story pages). */
-  tone?: 'shout' | 'whisper'
+  /** 'memory' = narration that recounts the past (a dark flashback caption). */
+  tone?: 'shout' | 'whisper' | 'memory'
   /** Name as the story says it; undefined = someone the story doesn't name. */
   speaker?: string
   characterId?: ID
@@ -1009,6 +1018,10 @@ export interface ShotLine {
    * the right words there, the model's balloon left as it drew it.
    */
   patch?: { x: number; y: number; w: number; h: number }
+  /** A page's balloon: the panel it belongs to (fractions of the page) — where it may move off a face it landed on. */
+  panel?: { x: number; y: number; w: number; h: number }
+  /** Its box was drawn by the storyboard (kept as drawn unless a face turns up under it). */
+  planned?: boolean
 }
 
 /**
@@ -1206,6 +1219,8 @@ export interface AdventureSettings {
     pageMethod?: 'layout' | 'panels' | 'boxes'
     /** A page in full colour or black and white (ink and screentone); unset = by its kind (manga black and white, manhwa / comic colour). */
     pageColor?: 'color' | 'bw'
+      /** Look at every panel of a page made panel by panel (vision model) and fix or redraw a disfigured one; default on while one is set up. */
+      panelChecks?: boolean
     /** Default on: the story model writes each still's prompt in the image model's own format (`engine/prompt-writer.ts`). */
     writePrompt?: boolean
     /** The image style applied (`@shared/image-styles` id) — its editor line and edit LoRAs go to the faces pass. */
@@ -1741,6 +1756,10 @@ export interface LocalModel {
   size: number
   kind: ModelKind
   meta?: ModelMeta
+  /** A whole model's family, read from its own weights (`@shared/model-arch`; checkpoints / diffusion models only). */
+  arch?: import('./model-arch').ModelArch
+  /** What a checkpoint carries besides its diffusion model. */
+  bundles?: ('clip' | 'vae')[]
 }
 
 /** One LoRA in a stack. */

@@ -1,6 +1,7 @@
 // Right side panel: ADVENTURE (plot / cards / scripts / details), MEMORY
 // (the story's memory: `MemoryPanel.tsx`) and GAMEPLAY (AI models / appearance).
 import { useEffect, useMemo, useState, type CSSProperties } from 'react'
+import { useInspectLlm } from '@/lib/inspect'
 import { AnimatePresence, motion, useDragControls } from 'motion/react'
 import {
   Accessibility,
@@ -403,6 +404,7 @@ function PageLayout({ s, set }: { s: AdventureSettings; set: (p: Partial<Adventu
   const mode = pageModeOf({ settings: s }, [s.imageGen?.trigger, s.imageGen?.style].filter(Boolean).join(' '))
   const method = s.imageGen?.pageMethod ?? 'auto'
   const color = s.imageGen?.pageColor ?? 'auto'
+  const canCheck = !!useInspectLlm()
   return (
     <div className="flex flex-col gap-2">
       <div className="label-caps">Pictures as</div>
@@ -435,6 +437,13 @@ function PageLayout({ s, set }: { s: AdventureSettings; set: (p: Partial<Adventu
             <p className="text-[12px] text-fg-2">
               {color === 'auto' ? `${mode === 'manga' ? 'Black and white with screentone, like printed manga.' : 'Full colour.'} Pick one to choose for yourself.` : color === 'bw' ? 'Ink and screentone shading, no colour anywhere — the storyboard plans light and mood in shadow and tone.' : 'Every panel in colour, its colours from the scene and its light.'}
             </p>
+            <SwitchRow
+              label="Check every panel"
+              help={canCheck ? 'A model that can see looks at each panel before the page is put together — melted or extra limbs, wrong fingers, a face off its reference, the wrong camera — and has it repaired or drawn again (panel-by-panel pages).' : 'Needs a model that can see pictures (Settings → Images → Picture checks). Until then panels go in as painted.'}
+              checked={canCheck && s.imageGen?.panelChecks !== false}
+              disabled={!canCheck}
+              onChange={(on) => img({ panelChecks: on ? undefined : false })}
+            />
             <div className="label-caps mt-1">How the page is drawn</div>
             <Select value={method} onChange={(v) => img({ pageMethod: v === 'auto' ? undefined : (v as NonNullable<NonNullable<AdventureSettings['imageGen']>['pageMethod']>) })} options={PAGE_METHODS.map((m) => ({ value: m.value, label: m.label }))} />
             <p className="text-[12px] text-fg-2">{METHOD_HELP[method]}</p>

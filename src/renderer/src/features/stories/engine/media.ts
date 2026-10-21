@@ -56,6 +56,8 @@ import { ingClause, poseShift, quietPose } from './poses'
 import { settingLead, settingNegative, settingTags } from './setting'
 import { isPlayerAction, playerLine } from './text'
 import { textOf, withStoryRun } from './story-characters'
+import { canCheckPanels, checkPanels, panelCheck, type PanelCheck } from './panel-checks'
+import { ANATOMY } from '@shared/inspect'
 import { performNarration, planNarration, speakNarration } from './narration'
 import { pageAspect, pageCaption, pageStyleFor, storyPage, type PagePanel, type PageStyle } from './page-layout'
 import { storyModel } from './llm'
@@ -418,6 +420,8 @@ interface StillPlan {
   req: GenRequest
   /** A page made panel by panel: every panel's render (`req` = the first); main puts the page together. */
   reqs?: GenRequest[]
+  /** …and each panel's check (`panel-checks.ts`) when a model that can see is set up. */
+  checks?: PanelCheck[]
   shot: StoryShot
   adv: Adventure
   characters: Character[]
@@ -1018,7 +1022,7 @@ async function planPagePicture(adv: Adventure, target: StoryAction, d: Directed,
     ...(lettered ? { storyLettering: method === 'boxes' ? 'boxes' : 'prose' } : {})
   }
   const aspect = page.layout.aspect
-  const panelRequests = (): Promise<GenRequest[]> => panelRequestsOf({ adv, target, d, loras, page, pageId, style, color, flow: opts.flow })
+  const panelRequests = async (check = false): Promise<GenRequest[]> => (await panelRequestsOf({ adv, target, d, loras, page, pageId, style, color, flow: opts.flow }, check)).reqs
   // A page drawn in one render carries its layout and the panel-by-panel requests: main checks the page kept the
   // layout (a split or moved panel is drawn again once, then made panel by panel — exact by construction).
   const checked = async (): Promise<Record<string, unknown>> => ({ storyKoma: page.layout, storyPageFallback: await panelRequests() })
@@ -1089,9 +1093,11 @@ async function planPagePicture(adv: Adventure, target: StoryAction, d: Directed,
     Object.assign(req.params, await checked())
     return { req: withEditSettings(req), shot: d.shot, adv: d.adv, characters: d.characters }
   }
-  // Panel by panel: each painted alone in its panel's shape (its characters put in by the editor as usual); main puts the page together.
-  const reqs = await panelRequests()
-  return { req: reqs[0], reqs, shot: d.shot, adv: d.adv, characters: d.characters }
+  // Panel by panel: each painted alone in its panel's shape (its characters put in by the editor as usual); main puts the
+  // page together — after every panel passed its check, when a model that can see is set up.
+  const checking = s.imageGen?.panelChecks !== false && canCheckPanels()
+  const { reqs, checks } = await panelRequestsOf({ adv, target, d, loras, page, pageId, style, color, flow: opts.flow }, checking)
+  return { req: reqs[0], reqs, ...(checks.length ? { checks } : {}), shot: d.shot, adv: d.adv, characters: d.characters }
 }
 
 /** The pieces of a page plan the panel-by-panel requests need. */
@@ -1108,9 +1114,13 @@ interface PanelJob {
 }
 
 /** A page's panels as renders of their own: each panel's exact shape, camera and staging; main puts the page together. */
-async function panelRequestsOf({ adv, target, d, loras, page, pageId, style, color, flow }: PanelJob): Promise<GenRequest[]> {
+/** What a disfigured panel looks like, for models that take a negative prompt. */
+const PANEL_NEGATIVE = 'deformed, disfigured, extra limbs, extra fingers, fused fingers, mutated hands, melted face, duplicate person, malformed body'
+
+async function panelRequestsOf({ adv, target, d, loras, page, pageId, style, color, flow }: PanelJob, check = false): Promise<{ reqs: GenRequest[]; checks: PanelCheck[] }> {
   const editLoras = await storyEditLoras(adv.settings)
   const reqs: GenRequest[] = []
+  const checks: PanelCheck[] = []
   const compose = { pageId, count: page.panels.length, actionId: target.id, layout: page.layout, lines: page.lines }
   const origin = { type: 'adventure' as const, id: adv.id, sub: `page:${target.id}` }
   for (const [i, p] of page.panels.entries()) {
@@ -1118,25 +1128,46 @@ async function panelRequestsOf({ adv, target, d, loras, page, pageId, style, col
     const chars = d.characters.filter((c) => p.shot.subjects.some((x) => x.characterId === c.id))
     // each person's reference as they're turned in this panel (a profile panel gets their profile)
     const dp: Directed = { ...d, shot: p.shot, characters: chars, angles: Object.fromEntries(chars.map((c) => [c.id, p.shot.subjects.find((x) => x.characterId === c.id)?.angle ?? d.angles[c.id]])) }
-    const craft = [colorRule(color), energyWords(panelEnergy(p.plan), style), p.plan.composition ? `Composition: ${p.plan.composition}` : '', p.plan.background ? `Background: ${p.plan.background}` : '', p.plan.effects?.length ? `Drawn effects: ${p.plan.effects.join(', ')}` : '', `A panel of a ${pageWords(style, color)}`].filter(Boolean).join('. ')
+    const craft = [colorRule(color), energyWords(panelEnergy(p.plan), style), ANATOMY, p.plan.composition ? `Composition: ${p.plan.composition}` : '', p.plan.background ? `Background: ${p.plan.background}` : '', p.plan.effects?.length ? `Drawn effects: ${p.plan.effects.join(', ')}` : '', `A panel of a ${pageWords(style, color)}`].filter(Boolean).join('. ')
     const req = await stillRequest(adv, target, dp, loras, { aspect: size.aspect, flow, lines: p.lines, editLoras, panelOfPage: { width: size.width, height: size.height, craft, editStyle: `${colorRule(color)}. Keep the panel's camera exactly as painted — the same framing (how close it is), angle, crop and composition; change only how each person looks. Keep every person turned and placed exactly as painted: ${panelWho(p)}.${p.plan.angle === 'over-the-shoulder' ? ` The dark, out-of-focus shoulder in the near foreground stays exactly as it is — it's ${p.plan.over && p.plan.over !== 'player' ? `${p.plan.over}'s` : `the player's`}, seen from behind.` : ''}`, lead: `${komaShape(p.koma, page.layout)[0].toUpperCase()}${komaShape(p.koma, page.layout).slice(1)}: ${panelCamera(p)}. ${panelWho(p)}` } })
     const stamp = (r: GenRequest): GenRequest => ({ ...r, origin, label: r.label, params: { ...r.params, storyPageCompose: { ...compose, index: i } } })
     const out = stamp(req)
     if (out.then) out.then = { ...out.then, request: stamp(out.then.request) }
-    reqs.push(out)
+    // a painter that takes a negative prompt is also told what a disfigured panel looks like
+    const painter = useGen.getState().recipes.find((r) => r.id === out.recipeId)
+    if (painter?.params.some((x) => x.key === 'negative')) out.params = { ...out.params, negative: [typeof out.params.negative === 'string' ? out.params.negative : '', PANEL_NEGATIVE].filter(Boolean).join(', ') }
+    if (check) {
+      const c = panelCheck(i, out, {
+        brief: `${komaShape(p.koma, page.layout)}: ${panelCamera(p)}. ${panelWho(p)}. ${p.plan.action ?? ''}`.trim(),
+        camera: panelCamera(p),
+        people: p.shot.subjects.map((x) => ({ c: chars.find((c) => c.id === x.characterId), name: x.name, look: x.look, where: `on the ${x.position === 'center' ? 'middle' : x.position}, ${x.facing}`, angle: x.angle })),
+        style: [adv.settings.imageGen?.trigger, colorRule(color)].filter(Boolean).join('. '),
+        overShoulder: p.plan.angle === 'over-the-shoulder'
+      })
+      checks.push(c)
+      reqs.push(c.req)
+    } else reqs.push(out)
   }
-  return reqs
+  return { reqs, checks }
 }
 
 /** Render a still for a turn — more than one when its lines need the room. The images attach to the action as they finish. */
-export async function seeAction(adv: Adventure, target: StoryAction, focus?: string): Promise<GenJob[]> {
+export async function seeAction(adv: Adventure, target: StoryAction, focus?: string, opts: { replaces?: ID } = {}): Promise<GenJob[]> {
   return withStoryRun({ kind: 'adventures', id: adv.id }, true, async (flow) => {
     const origin = { type: 'adventure' as const, id: adv.id, sub: target.id }
     const plan = await planStill(adv, target, { focus, aspect: stillAspect(adv), origin, flow })
     const label = `See · ${adv.title}`.slice(0, 60)
+    // a regenerated picture takes the old one's place on the turn (main moves the old one to the Trash)
+    const stamp = (r: GenRequest): void => {
+      if (opts.replaces) r.params = { ...r.params, storyReplaces: opts.replaces }
+    }
     const named = (req: GenRequest): GenRequest => {
       req.label = label
-      if (req.then) req.then.request.label = label
+      stamp(req)
+      if (req.then) {
+        req.then.request.label = label
+        stamp(req.then.request)
+      }
       return req
     }
     // On the planned ComfyUI; the images' turn on a shared GPU lasts until every picture of the moment is in (repaints too).
@@ -1155,6 +1186,11 @@ export async function seeAction(adv: Adventure, target: StoryAction, focus?: str
         const results = await Promise.all(j.map((x) => chainResult(x.id)))
         const done = results[0]
         noteDraft(adv, done)
+        // every panel looked at (and repaired / drawn again) before main puts the page together
+        if (plan.checks?.length) {
+          const checks = plan.checks
+          void withStoryRun({ kind: 'adventures', id: adv.id }, true, (run) => checkPanels(checks, j, run)).catch((err) => console.warn('[stories] panel checks stopped:', err))
+        }
         if (plan.reqs) return
         const first = done.outputs[0] ? db.get('assets', done.outputs[0]) : undefined
         if (!first) return

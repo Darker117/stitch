@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import type { OverlayOptions } from 'sharp'
 import { komaBorders, komaMask, komaSvg, type KomaLayout } from '@shared/manga'
 import type { Asset, GenJob, GenRequest, ID, ShotLine } from '@shared/types'
-import { db } from '../../store'
+import { db, onPut } from '../../store'
 import { saveBytes } from '../assets'
 import { describeRender } from '../describe'
 import { komaKept, loadSharp } from './page-check'
@@ -120,8 +120,18 @@ export async function layoutPageDone(job: GenJob, assets: Asset[]): Promise<void
     resubmit!({ ...first, params: stamp(first.params), ...(first.then ? { then: { ...first.then, request: { ...first.then.request, params: { ...first.then.request.params, storyKomaTry: tries + 1 } } } } : {}) })
     return
   }
-  for (const r of fallback!) submitReq!(r)
+  // a regenerated page still takes the old one's place when it's made panel by panel
+  const replaces = typeof job.params.storyReplaces === 'string' ? job.params.storyReplaces : undefined
+  const marked = (r: GenRequest): GenRequest => (replaces ? { ...r, params: { ...r.params, storyReplaces: replaces }, ...(r.then ? { then: { ...r.then, request: marked(r.then.request) } } : {}) } : r)
+  for (const r of fallback!) submitReq!(marked(r))
 }
+
+// A panel approved (or the take kept) by the window's checks: the page may be complete now.
+onPut('assets', (doc) => {
+  if (!doc.params?.storyPanelOk) return
+  const c = composeOf(doc.params)
+  if (c && doc.origin?.type === 'adventure') void settle(c.pageId, doc.origin.id)
+})
 
 /** A panel's render failed or was stopped: once more by itself, else the page goes on without it (white). */
 export function pageJobChanged(job: GenJob): void {
@@ -139,42 +149,70 @@ export function pageJobChanged(job: GenJob): void {
   void settle(c.pageId, advId)
 }
 
-/** Every panel of the page: its picture, failed for good, or still coming. */
-function panelsOf(pageId: string): { c: PageCompose; pics: (Asset | null | undefined)[] } | undefined {
+/**
+ * Every panel of the page: its picture, failed for good, or still coming. Checked panels (`storyPanelQa`, the window's
+ * `stories/engine/panel-checks.ts`): the approved take (`storyPanelOk`) wins, a turned-down one never counts.
+ */
+function panelsOf(pageId: string): { c: PageCompose; pics: (Asset | null | undefined)[]; qa: boolean; approved: Set<number> } | undefined {
   let c: PageCompose | undefined
+  let qa = false
   const pics: (Asset | null | undefined)[] = []
+  const ok = new Map<number, Asset>()
   for (const a of db('assets').list()) {
     const x = composeOf(a.params)
     if (!x || x.pageId !== pageId) continue
     c ??= x
+    if (a.params?.storyPanelQa) qa = true
+    if (a.params?.storyPanelReject) continue
+    if (a.params?.storyPanelOk) {
+      const had = ok.get(x.index)
+      if (!had || had.createdAt < a.createdAt) ok.set(x.index, a)
+    }
     const had = pics[x.index]
     if (!had || had.createdAt < a.createdAt) pics[x.index] = a
   }
+  for (const [i, a] of ok) pics[i] = a
   for (const j of allJobs()) {
     const x = composeOf(j.params)
     if (!x || x.pageId !== pageId) continue
     c ??= x
+    if (j.params.storyPanelQa) qa = true
     // failed for good: errored on its last try, or stopped
     const final = !j.next && (j.status === 'canceled' || (j.status === 'error' && Number(j.params.storyPageTry ?? 1) >= 2))
     if (final && pics[x.index] === undefined) pics[x.index] = null
   }
-  return c ? { c, pics } : undefined
+  return c ? { c, pics, qa, approved: new Set(ok.keys()) } : undefined
 }
 
-async function settle(pageId: string, advId: ID): Promise<void> {
+/** Checked pages put together anyway this long after every panel was in (the window that checks them went away). */
+const CHECK_GRACE = 15 * 60_000
+const graceTimers = new Map<string, NodeJS.Timeout>()
+
+async function settle(pageId: string, advId: ID, force = false): Promise<void> {
   if (composing.has(pageId)) return
   // made already (a panel finishing late after a retry)
   if (db('assets').list().some((a) => a.params?.storyPageId === pageId && !a.trashedAt)) return
   const found = panelsOf(pageId)
   if (!found) return
-  const { c, pics } = found
+  const { c, pics, qa, approved } = found
   for (let i = 0; i < c.count; i++) if (pics[i] === undefined) return
   if (!pics.some((p) => p)) return
+  // checked panels: every one approved first (a failed one has nothing to approve)
+  if (qa && !force && pics.some((p, i) => p && !approved.has(i))) {
+    if (!graceTimers.has(pageId)) graceTimers.set(pageId, setTimeout(() => {
+      graceTimers.delete(pageId)
+      void settle(pageId, advId, true)
+    }, CHECK_GRACE))
+    return
+  }
+  const timer = graceTimers.get(pageId)
+  if (timer) clearTimeout(timer)
+  graceTimers.delete(pageId)
   composing.add(pageId)
   try {
     const page = await compose(c, pics)
     const first = pics.find((p): p is Asset => !!p)!
-    const keep = Object.fromEntries(Object.entries(first.params ?? {}).filter(([k]) => /^story(TextSig|Location|Place|Setting|Bubbles|Format|PeopleNames)$/.test(k)))
+    const keep = Object.fromEntries(Object.entries(first.params ?? {}).filter(([k]) => /^story(TextSig|Location|Place|Setting|Bubbles|Format|PeopleNames|Replaces)$/.test(k)))
     const panels = pics.map((p) => p?.id ?? null)
     const saved = await saveBytes(page, 'image', '.png', {
       name: first.name ?? 'Story page',

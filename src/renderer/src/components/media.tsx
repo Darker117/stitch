@@ -1,7 +1,8 @@
 // Media building blocks: thumbnails, lightbox, asset picker, drop zones, slots.
 import { lazy, Suspense, useCallback, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AudioLines, Box, Check, Download, Film, FolderOpen, ImageIcon, ImagePlus, Music, Pencil, Play, Plus, Share2, SpellCheck, Trash2, Upload, X } from 'lucide-react'
+import { AudioLines, Box, Check, Download, Film, FolderOpen, ImageIcon, ImagePlus, Music, Pencil, Play, Plus, RefreshCw, Share2, SpellCheck, Trash2, Upload, X } from 'lucide-react'
+import { canRegenerate, regenerate } from '@/lib/regenerate'
 import type { DownloadFile } from '@shared/ipc'
 import type { Asset, AssetKind, ID } from '@shared/types'
 import { errorText, fileUrl, invoke, thumbUrl } from '@/lib/api'
@@ -288,6 +289,7 @@ export function AssetLightbox({ assetId, onClose, actions }: { assetId: ID | nul
             )}
             <LetteringNote asset={asset} />
             <div className="flex flex-wrap gap-2">
+              {canRegenerate(asset) && <RegenerateButton asset={asset} />}
               {asset.kind === 'image' && <EditPictureButton asset={asset} />}
               <Button size="sm" icon={<Download className="size-3.5" />} onClick={() => void downloadAssets([asset])}>
                 Download
@@ -313,6 +315,31 @@ export function AssetLightbox({ assetId, onClose, actions }: { assetId: ID | nul
         </motion.div>
       )}
     </AnimatePresence>
+  )
+}
+
+/** Make it again with new seeds — it lands where this one did (its turn, its sheet slot, Generate's feed…). */
+function RegenerateButton({ asset }: { asset: Asset }): React.JSX.Element {
+  const [busy, setBusy] = useState(false)
+  return (
+    <Button
+      size="sm"
+      icon={<RefreshCw className="size-3.5" />}
+      loading={busy}
+      onClick={async () => {
+        setBusy(true)
+        try {
+          const jobs = await regenerate(asset)
+          toast.success(asset.kind === 'image' ? 'Painting it again' : 'Making it again', jobs.length > 1 ? `${jobs.length} renders queued — the new one lands where this one is.` : 'The new one lands where this one is.')
+        } catch (err) {
+          toast.error('Couldn’t make it again', errorText(err))
+        } finally {
+          setBusy(false)
+        }
+      }}
+    >
+      Regenerate
+    </Button>
   )
 }
 

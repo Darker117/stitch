@@ -282,7 +282,7 @@ export function CreatePanel({ onStarted }: { onStarted?: (jobs: ID[]) => void })
           </button>
         </div>
         <div role="radiogroup" aria-label="3D model" className="flex flex-col gap-2">
-          {MESH_MODELS.map((m) => (
+          {MESH_MODELS.filter((m) => !m.anyModel || recipes.some((r) => r.id === m.recipeId)).map((m) => (
             <ModelCard key={m.id} id={m.id} recipe={recipes.find((r) => r.id === m.recipeId)} fit={fits[m.id] ?? null} active={form.mesh === m.id} onPick={() => setForm({ mesh: m.id })} />
           ))}
         </div>
@@ -297,6 +297,7 @@ export function CreatePanel({ onStarted }: { onStarted?: (jobs: ID[]) => void })
 
       {recipe && (
         <>
+          {recipe.params.some((p) => p.key === 'detail') && (
           <div className="grid grid-cols-2 gap-3">
             <Field label="Detail">
               <Select size="sm" value={String(values.detail)} onChange={(v) => setMeshParams(form.mesh, { detail: v })} options={recipe.params.find((p) => p.key === 'detail')?.options ?? []} />
@@ -308,6 +309,7 @@ export function CreatePanel({ onStarted }: { onStarted?: (jobs: ID[]) => void })
               </div>
             </Field>
           </div>
+          )}
           {fit && fit.verdict !== 'fits' && (
             <div className={cn('flex items-start gap-2 rounded-xl border p-2.5 text-[11.5px] leading-snug', fit.verdict === 'tight' ? 'border-[color-mix(in_oklab,var(--warning)_35%,transparent)] text-warning' : 'border-[color-mix(in_oklab,var(--danger)_35%,transparent)] text-danger')}>
               <AlertTriangle className="mt-px size-3.5 shrink-0" />

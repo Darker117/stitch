@@ -47,6 +47,7 @@ import { Dialog, Menu, MenuItem, MenuSeparator, Popover, Tooltip } from '@/compo
 import { db, useCollection, useCollectionLoaded } from '@/stores/db'
 import { askToDelete } from '@/features/assets/ask-delete'
 import { isActive, isGenerateJob, jobStatusText, retryJob, useGen } from '@/stores/gen'
+import { regenerate } from '@/lib/regenerate'
 import { toast } from '@/stores/toast'
 import { JobModelsFix } from '@/components/shell/job-tray'
 import { chosenFiles, RunMissingContext, runHint, runMissing, RunWhere, useRunAvailability, useRunHereArmed } from '@/components/run-where'
@@ -160,6 +161,15 @@ function RecipePicker({ kind, recipes, value, onChange }: { kind: Tab; recipes: 
 }
 
 /** Phone: the hover actions of a result live in a "⋯" menu that's always visible. */
+/** The same render again with a new seed (it joins the feed like this one). */
+async function again(a: Asset): Promise<void> {
+  try {
+    await regenerate(a)
+  } catch (err) {
+    toast.error('Couldn’t make it again', errorText(err))
+  }
+}
+
 function JobMenu({ asset, onReuse, onAnimate }: { asset: Asset; onReuse: () => void; onAnimate: () => void }): React.JSX.Element {
   return (
     <div className="absolute top-1.5 right-1.5" onClick={(e) => e.stopPropagation()}>
@@ -176,6 +186,9 @@ function JobMenu({ asset, onReuse, onAnimate }: { asset: Asset; onReuse: () => v
             Animate with H3
           </MenuItem>
         )}
+        <MenuItem icon={<RefreshCw />} onSelect={() => void again(asset)}>
+          Regenerate
+        </MenuItem>
         <MenuItem icon={<RotateCcw />} onSelect={onReuse}>
           Reuse settings
         </MenuItem>
@@ -227,6 +240,11 @@ function JobCard({ job, onOpen, onReuse, onAnimate }: { job: GenJob; onOpen: (id
                     </IconButton>
                   </Tooltip>
                 )}
+                <Tooltip content="Regenerate (new seed)">
+                  <IconButton label="Regenerate" size="sm" variant="glass" onClick={() => void again(a)}>
+                    <RefreshCw className="size-3.5" />
+                  </IconButton>
+                </Tooltip>
                 <Tooltip content="Reuse settings">
                   <IconButton label="Reuse" size="sm" variant="glass" onClick={() => onReuse(job)}>
                     <RotateCcw className="size-3.5" />

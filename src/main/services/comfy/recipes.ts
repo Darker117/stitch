@@ -2,6 +2,7 @@
 // ComfyUI API graph. Media params arrive already uploaded (ComfyUI input names).
 import type { GenKind, ParamSpec } from '@shared/types'
 import { dims, Graph, h3Frames, out, randomSeed } from './graph'
+import { anyModelRecipes } from './any-models'
 import { baseSize, hiresSize } from '@shared/gen-size'
 import { estimateSongSeconds } from '@shared/music'
 import { RECIPE_BASES } from '@shared/image-styles'
@@ -21,6 +22,21 @@ export interface Requirement {
   optional?: boolean
   /** Also met by a file matching this elsewhere (e.g. an all-in-one checkpoint that bundles it). */
   or?: { folder: string; match: RegExp }
+  /** …or a whole model of one of these families (read from its weights — `@shared/model-arch`), in `folder` or `folders`. */
+  arch?: string[]
+  folders?: string[]
+  /** Not needed when a checkpoint of the recipe's family (its `arch` requirement) carries this part itself. */
+  unlessBundled?: 'clip' | 'vae'
+}
+
+/** A model file's family and what it bundles, as the library read it (`jobs.ts` hands the lookup over). */
+export type ArchLookup = (folder: string, name: string) => { arch: string; bundles?: string[] } | undefined
+let archLookup: ArchLookup = () => undefined
+export function setArchLookup(fn: ArchLookup): void {
+  archLookup = fn
+}
+export function fileArch(folder: string, name: string): { arch: string; bundles?: string[] } | undefined {
+  return archLookup(folder, name)
 }
 
 export type Models = Record<string, string[]>
@@ -40,15 +56,17 @@ export interface RecipeDef {
   estSeconds: number
   params: ParamSpec[]
   requires: Requirement[]
+  /** Runs any installed model of its family (`any-models.ts`): listed only while a file of it is installed. */
+  anyModel?: boolean
   build(p: Params, models: Models): Graph
 }
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
-const str = (v: unknown, d = ''): string => (typeof v === 'string' ? v : d)
-const num = (v: unknown, d: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() !== '' && !Number.isNaN(Number(v)) ? Number(v) : d)
-const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x) : typeof v === 'string' && v ? [v] : [])
-const seedOf = (v: unknown): number => {
+export const str = (v: unknown, d = ''): string => (typeof v === 'string' ? v : d)
+export const num = (v: unknown, d: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() !== '' && !Number.isNaN(Number(v)) ? Number(v) : d)
+export const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x) : typeof v === 'string' && v ? [v] : [])
+export const seedOf = (v: unknown): number => {
   const n = num(v, -1)
   return n < 0 ? randomSeed() : Math.floor(n)
 }
@@ -71,7 +89,7 @@ export function isFlaggedModel(name: string): boolean {
  * default when it's installed, else the first pattern match — preferring
  * files that aren't flagged NSFW.
  */
-function pick(models: Models, folder: string, explicit: unknown, prefer: RegExp[], fallback: string): string {
+export function pick(models: Models, folder: string, explicit: unknown, prefer: RegExp[], fallback: string): string {
   const available = (models[folder] ?? []).filter((m) => !HELPER_FILES.test(m))
   const e = str(explicit)
   if (e && (available.includes(e) || !available.length)) return e
@@ -98,7 +116,7 @@ export function autoPickFlagged(r: RecipeDef, models: Models): boolean {
 }
 
 /** Checkpoints that aren't audio models (Stable Audio, YuE, ACE-Step all ship as "checkpoints" too). */
-const NOT_AUDIO_CKPT = /^(?!.*(stable_audio|yue|ace_?step|audio)).+$/i
+export const NOT_AUDIO_CKPT = /^(?!.*(stable_audio|yue|ace_?step|audio)).+$/i
 /** Krea 2 model files (not Flux.1 Krea finetunes, a different architecture): krea2_…, krea-2…, …_k2 / KREA2 finetunes. */
 const KREA2_FILE = /krea[-_ ]?2|(^|[^a-z0-9])k2([^a-z0-9]|$)/i
 /** Flux 2 Klein 4B files (the encoder Stitch loads is the 4B's; a 9B never loads with it). */
@@ -116,9 +134,9 @@ export function isQwenTurbo(file: string): boolean {
 }
 const QWEN_TURBO_STEPS = 8
 
-const ASPECT_OPTIONS = ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '21:9'].map((v) => ({ value: v, label: v }))
+export const ASPECT_OPTIONS = ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '21:9'].map((v) => ({ value: v, label: v }))
 
-const P = {
+export const P = {
   prompt: (help?: string): ParamSpec => ({ key: 'prompt', label: 'Prompt', type: 'prompt', required: true, help }),
   negative: (d = ''): ParamSpec => ({ key: 'negative', label: 'Negative prompt', type: 'text', default: d, advanced: true }),
   aspect: (d = '1:1'): ParamSpec => ({ key: 'aspect', label: 'Aspect ratio', type: 'aspect', default: d, options: ASPECT_OPTIONS }),
@@ -130,19 +148,19 @@ const P = {
   loras: (): ParamSpec => ({ key: 'loras', label: 'LoRAs', type: 'loras', folder: 'loras', default: [], help: 'Stack as many as you like; activation words can be added to the prompt.' })
 }
 
-const IMAGE_QUALITY = [
+export const IMAGE_QUALITY = [
   { value: '0.6', label: 'Draft · 0.6 MP' },
   { value: '1', label: 'Standard · 1 MP' },
   { value: '1.5', label: 'High · 1.5 MP' },
   { value: '2.2', label: 'Ultra · 2.2 MP' }
 ]
 
-function saveImage(g: Graph, image: [string, number], prefix: string): void {
+export function saveImage(g: Graph, image: [string, number], prefix: string): void {
   g.add('SaveImage', { images: image, filename_prefix: `stitch/${prefix}` })
 }
 
 /** The LoRA stack from params (`loras: LoraRef[]`, or the older single `lora`). */
-function loraStack(p: Params): { name: string; strength: number }[] {
+export function loraStack(p: Params): { name: string; strength: number }[] {
   const out: { name: string; strength: number }[] = []
   if (Array.isArray(p.loras)) {
     for (const l of p.loras as { name?: unknown; strength?: unknown; enabled?: unknown }[]) {
@@ -154,7 +172,7 @@ function loraStack(p: Params): { name: string; strength: number }[] {
 }
 
 /** Chain every LoRA in the stack onto a MODEL link. */
-function withLora(g: Graph, model: [string, number], p: Params): [string, number] {
+export function withLora(g: Graph, model: [string, number], p: Params): [string, number] {
   let m = model
   for (const l of loraStack(p)) {
     if (l.strength === 0) continue
@@ -235,8 +253,8 @@ const SCHEDULERS: [string, string][] = [
 ]
 
 const opt = ([value, label]: [string, string]): { value: string; label: string; hint: string } => ({ value, label, hint: value })
-const SAMPLER_OPTIONS = SAMPLERS.map(opt)
-const SCHEDULER_OPTIONS = SCHEDULERS.map(opt)
+export const SAMPLER_OPTIONS = SAMPLERS.map(opt)
+export const SCHEDULER_OPTIONS = SCHEDULERS.map(opt)
 /** Flux 2's own resolution-aware schedule. */
 const FLUX2_SCHEDULE = { value: 'flux2', label: 'Flux 2 (resolution-aware)', hint: 'Flux2Scheduler' }
 const SAME = { value: 'same', label: 'Same as first pass' }
@@ -261,10 +279,10 @@ function modelFactor(name: string): number {
   return m ? Number(m[1] ?? m[2]) : 4
 }
 
-const adv = (s: ParamSpec): ParamSpec => ({ advanced: true, ...s })
+export const adv = (s: ParamSpec): ParamSpec => ({ advanced: true, ...s })
 
 /** What differs between model families. */
-interface Family {
+export interface Family {
   /** Flow-matching model (CONST noise scaling): the variation seed takes the flow path. */
   flow: boolean
   /** Latent grid in pixels. */
@@ -287,7 +305,7 @@ interface Family {
 }
 
 /** Sampling section: sampler, schedule, steps, CFG, seed, variation seed + strength. */
-function samplingParams(f: Family, extra: ParamSpec[] = []): ParamSpec[] {
+export function samplingParams(f: Family, extra: ParamSpec[] = []): ParamSpec[] {
   return [
     adv({ key: 'sampler', label: 'Sampling method', type: 'select', default: f.sampler, options: SAMPLER_OPTIONS, group: 'sampling' }),
     adv({ key: 'scheduler', label: 'Schedule type', type: 'select', default: f.scheduler, options: f.flux2 ? [FLUX2_SCHEDULE, ...SCHEDULER_OPTIONS] : SCHEDULER_OPTIONS, group: 'sampling' }),
@@ -301,7 +319,7 @@ function samplingParams(f: Family, extra: ParamSpec[] = []): ParamSpec[] {
 }
 
 /** Size & batch section. `auto` = what "Auto" means when no exact size is set. */
-function sizeParams(f: Family, auto = 'Leave on Auto to follow the aspect ratio and quality.', show?: ParamSpec['showIf']): ParamSpec[] {
+export function sizeParams(f: Family, auto = 'Leave on Auto to follow the aspect ratio and quality.', show?: ParamSpec['showIf']): ParamSpec[] {
   return [
     adv({ key: 'size', label: 'Width × height', type: 'size', keys: ['width', 'height'], multiple: f.multiple, group: 'size', help: auto, showIf: show }),
     adv({ key: 'batchSize', label: 'Batch size', type: 'int', default: 1, min: 1, max: 8, group: 'size', help: 'Images per run — uses more VRAM. Batch count is the stepper next to Generate.' })
@@ -309,7 +327,7 @@ function sizeParams(f: Family, auto = 'Leave on Auto to follow the aspect ratio 
 }
 
 /** Hires. fix section — A1111's options. */
-function hiresParams(f: Family): ParamSpec[] {
+export function hiresParams(f: Family): ParamSpec[] {
   const negative = f.negative !== undefined
   return [
     adv({ key: 'hires', label: 'Hires. fix', type: 'bool', default: false, group: 'hires', groupToggle: true, showIf: { key: 'mask', truthy: false }, help: 'Render at the base size, upscale, then redraw the details in a second pass.' }),
@@ -327,7 +345,7 @@ function hiresParams(f: Family): ParamSpec[] {
 }
 
 /** Image to image section: init image, denoise, resize mode, inpaint mask. */
-function img2imgParams(): ParamSpec[] {
+export function img2imgParams(): ParamSpec[] {
   const withInit = { key: 'initImage', truthy: true }
   return [
     adv({ key: 'initImage', label: 'Init image', type: 'image', group: 'img2img', help: 'Start from this picture instead of noise.' }),
@@ -350,7 +368,7 @@ function img2imgParams(): ParamSpec[] {
   ]
 }
 
-function negativeParam(f: Family): ParamSpec[] {
+export function negativeParam(f: Family): ParamSpec[] {
   if (f.negative === undefined || f.negative === false) return []
   return [
     adv({
@@ -368,7 +386,7 @@ function negativeParam(f: Family): ParamSpec[] {
  * Recipe defaults under the caller's params (undefined values don't hide a default), with every random
  * seed (-1) picked once — the first pass, the hires pass and the variation noise must agree on it.
  */
-function withDefaults(specs: ParamSpec[], p: Params): Params {
+export function withDefaults(specs: ParamSpec[], p: Params): Params {
   const out: Params = {}
   for (const s of specs) if (s.default !== undefined) out[s.key] = s.default
   for (const [k, v] of Object.entries(p)) if (v !== undefined) out[k] = v
@@ -378,14 +396,14 @@ function withDefaults(specs: ParamSpec[], p: Params): Params {
 
 // ─── Image pipeline ──────────────────────────────────────────────────────────
 
-interface Cond {
+export interface Cond {
   positive: Link
   negative: Link
   /** Qwen Image 2.1's encoder also gives an empty latent the size of the first reference. */
   latent?: Link
 }
 
-interface Pipe {
+export interface Pipe {
   g: Graph
   p: Params
   f: Family
@@ -397,7 +415,7 @@ interface Pipe {
   prefix: string
 }
 
-interface Start {
+export interface Start {
   latent: Link
   /** Pixel size when known here; undefined when only ComfyUI knows it (a reference's or init image's own shape). */
   size?: { width: number; height: number }
@@ -514,7 +532,7 @@ function firstPass(pipe: Pipe, start: Start, overrides: Partial<PassOpts> = {}):
 }
 
 /** Empty latent at the params' size, or `shaped` (e.g. Flux 2's own empty latent). */
-function emptyStart(pipe: Pipe, shaped?: (width: number, height: number, batch: number) => Link): Start {
+export function emptyStart(pipe: Pipe, shaped?: (width: number, height: number, batch: number) => Link): Start {
   const { width, height } = baseSize(pipe.p, pipe.f.multiple)
   const batch = batchOf(pipe.p)
   const latent = shaped ? shaped(width, height, batch) : out(pipe.g.add('EmptyLatentImage', { width, height, batch_size: batch }))
@@ -526,7 +544,7 @@ function emptyStart(pipe: Pipe, shaped?: (width: number, height: number, batch: 
  * or stretch), VAE-encoded, repeated for the batch; an inpaint mask (white = redraw, blurred) limits
  * the redraw. Undefined when there's no init image.
  */
-function initStart(pipe: Pipe): Start | undefined {
+export function initStart(pipe: Pipe): Start | undefined {
   const { g, p, f, vae } = pipe
   const name = str(p.initImage)
   if (!name) return undefined
@@ -642,7 +660,7 @@ function finish(pipe: Pipe, samples: Link, start: Start): void {
 }
 
 /** Drop nodes nothing saved depends on (e.g. the empty latent a variation start replaced), so the graph reads cleanly. */
-function prune(g: Graph): void {
+export function prune(g: Graph): void {
   const keep = new Set<string>()
   const visit = (id: string): void => {
     if (keep.has(id) || !g.nodes[id]) return
@@ -654,7 +672,7 @@ function prune(g: Graph): void {
 }
 
 /** The whole image pipeline after the model and prompts are set up. */
-function render(pipe: Pipe, start: Start, pass?: Partial<PassOpts>): Graph {
+export function render(pipe: Pipe, start: Start, pass?: Partial<PassOpts>): Graph {
   const first = firstPass(pipe, start, pass)
   const sampled = samplePass(pipe, first)
   finish(pipe, hiresPass(pipe, sampled, start, first), start)
@@ -686,7 +704,7 @@ const SDXL: Family = {
 }
 
 /** Real negative conditioning above CFG 1 (else zeroed, which is free). */
-function negativeFor(g: Graph, pipe: { p: Params; f: Family }, encode: (text: string) => Link, positive: Link, text?: string): Link {
+export function negativeFor(g: Graph, pipe: { p: Params; f: Family }, encode: (text: string) => Link, positive: Link, text?: string): Link {
   const t = (text ?? str(pipe.p.negative)).trim()
   return cfgOf(pipe) !== 1 && t ? encode(t) : out(g.add('ConditioningZeroOut', { conditioning: positive }))
 }
@@ -2804,6 +2822,8 @@ const minimaxMusic: RecipeDef = {
 export const audioTestHooks = { flowSigmas, keyOf, languageOf, guessBpm, styleWith, minimaxCaption }
 
 export const RECIPES: RecipeDef[] = [krea2, klein, qwenT2i, qwenEdit, kontext, anima, sdxl, mossImage, ideogram4, h3Fast, h3Ref, lipSync, aceStep, yue2, minimaxMusic, stableAudio, trellis2, pixal3d, pixal3dMv, hyMotion, msflow, meshClean]
+
+RECIPES.push(...anyModelRecipes())
 
 export function recipeById(id: string): RecipeDef | undefined {
   return RECIPES.find((r) => r.id === id)

@@ -24,7 +24,8 @@ export function ModelPicker({ draft, onChange }: { draft: MusicCreateInput; onCh
   const blockedOn = (m: MusicModelInfo): string | undefined => recipes.find((r) => r.id === m.recipeId)?.runs?.blocked?.nodeName
   const auto = resolveModel({ ...draft, model: 'auto' }, recipes)
   const sounds = draft.mode === 'sounds'
-  const pool = MUSIC_MODELS.filter((m) => (sounds ? m.caps.sounds : m.caps.songs))
+  // models the user brought only while installed (there's nothing to download for them)
+  const pool = MUSIC_MODELS.filter((m) => (sounds ? m.caps.sounds : m.caps.songs) && (!m.anyModel || recipes.some((r) => r.id === m.recipeId)))
   const chosen = draft.model !== 'auto' ? MUSIC_MODELS.find((m) => m.id === draft.model) : undefined
   const chosenState = chosen ? modelState(chosen, recipes) : auto.ready ? 'ready' : 'missing'
   return (

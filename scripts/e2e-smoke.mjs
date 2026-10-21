@@ -204,6 +204,11 @@ async function main() {
       const described = await run(`return window.__stores.db.get('assets', ${JSON.stringify(done.outputs?.[0] ?? '')})?.description ?? null`)
       check('it carries a description for text models', typeof described === 'string' && /Picture/.test(described) && /lighthouse/.test(described), described)
       picture = done.outputs?.[0]
+      // Regenerate: the same request with a new seed, back in Generate's feed
+      const again = JSON.parse(await run(`const r = await window.__agentTools.run('regenerate', { asset: ${JSON.stringify(picture ?? '')} }, {}); return r.text`, 60_000))
+      check('Regenerate queues it again', Array.isArray(again.queued) && again.queued.length === 1, JSON.stringify(again))
+      const redone = await until(`const g = window.__stores.useGen.getState(); const j = g.jobs['${again.queued?.[0] ?? ''}']; return j && (j.status === 'done' || j.status === 'error') ? { status: j.status, outputs: j.outputs, origin: j.origin, prompt: j.params.prompt, seed: j.params.seed } : false`, 'the regenerated job finishing', 60_000)
+      check('…with the same prompt and origin, a new seed, into the library', redone.status === 'done' && redone.outputs?.length === 1 && redone.outputs[0] !== picture && redone.prompt === 'e2e: a lighthouse at dusk' && redone.origin?.type === 'generate' && (redone.seed === undefined || redone.seed === -1), JSON.stringify(redone))
     } catch (err) {
       check('image flow', false, err.message)
     }

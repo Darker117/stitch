@@ -28,12 +28,12 @@ function Bubble({ s }: { s: BubbleShape }): React.JSX.Element {
         <path key={`s${i}`} d={d} fill="none" stroke="#111" strokeWidth={s.stroke * 2} strokeLinejoin="round" strokeDasharray={s.dash ? `${s.stroke * 3} ${s.stroke * 2.5}` : undefined} />
       ))}
       {s.outline.map((d, i) => (
-        <path key={`f${i}`} d={d} fill="#fff" />
+        <path key={`f${i}`} d={d} fill={s.dark ? '#151515' : '#fff'} />
       ))}
       {s.dots.map((d, i) => (
         <ellipse key={`d${i}`} cx={d.cx} cy={d.cy} rx={d.r} ry={d.r * 0.85} fill="#fff" stroke="#111" strokeWidth={s.stroke} />
       ))}
-      {s.sfx === undefined && <text x={s.text.x} y={s.text.y} textAnchor="middle" fill="#111" fontFamily={BUBBLE_FONT} fontWeight={700} fontSize={s.text.size} fontStyle={s.line.kind === 'thought' ? 'italic' : undefined}>
+      {s.sfx === undefined && <text x={s.text.x} y={s.text.y} textAnchor="middle" fill={s.dark ? '#f2f2f2' : '#111'} fontFamily={BUBBLE_FONT} fontWeight={700} fontSize={s.text.size} fontStyle={s.line.kind === 'thought' || s.dark ? 'italic' : undefined}>
         {s.text.lines.map((row, i) => (
           <tspan key={i} x={s.text.x} dy={i ? s.text.lineHeight : 0}>
             {row}

@@ -1,9 +1,11 @@
 // App tool: prompts saved to use again (collection `savedPrompts` — Generate's Saved menu next to the prompt). List,
 // save, use (into Generate's form, or just read back), delete (to the Trash).
-import { Bookmark } from 'lucide-react'
+import { Bookmark, RefreshCw } from 'lucide-react'
 import type { GenKind, SavedPrompt } from '@shared/types'
 import { db, loadCollection } from '@/stores/db'
 import { savePrompt, fillGenerateWith } from '@/lib/saved-prompts'
+import { canRegenerate, regenerate } from '@/lib/regenerate'
+import { useSettings } from '@/stores/settings'
 import { fail, failed, lookup, num, ok, str } from '../helpers'
 import type { AppTool } from '../types'
 
@@ -20,7 +22,8 @@ const savedPrompts: AppTool = {
     parameters: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'save', 'use', 'delete'], description: 'Default list.' },
+        action: { type: 'string', enum: ['list', 'save', 'use', 'delete', 'blur'], description: 'Default list. blur = { on }: blur them in the Saved menu until hovered.' },
+        on: { type: 'boolean', description: 'blur: on or off.' },
         kind: { type: 'string', enum: KINDS, description: 'list / save: image, video, audio or 3d.' },
         query: { type: 'string', description: 'list: words in the name or prompt.' },
         prompt: { type: 'string', description: 'save: the prompt.' },
@@ -47,6 +50,11 @@ const savedPrompts: AppTool = {
           .sort((a, b) => (b.usedAt ?? b.updatedAt) - (a.usedAt ?? a.updatedAt))
         return ok({ prompts: shown.slice(0, num(args.limit, 1, 200, 30)).map(line), total: shown.length })
       }
+      if (action === 'blur') {
+        const on = args.on !== false
+        await useSettings.getState().update({ savedPrompts: { blur: on } })
+        return ok({ blurred: on })
+      }
       if (action === 'save') {
         const prompt = str(args.prompt).trim()
         if (!prompt) return fail('save needs the prompt.')
@@ -72,4 +80,28 @@ const savedPrompts: AppTool = {
   }
 }
 
-export const tools: AppTool[] = [savedPrompts]
+const regenerateTool: AppTool = {
+  spec: {
+    name: 'regenerate',
+    group: 'images',
+    generative: true,
+    description:
+      'Make a picture (or clip, sound, 3D model) Stitch made again with new seeds — the lightbox’s Regenerate. It lands where the first one went: a story still on its turn (a manga page is storyboarded again), a character sheet panel in its slot, a cover as the cover, a Generate render in its feed. A chain (a painting + the repaint that put the characters in) runs again from its first step.',
+    parameters: { type: 'object', properties: { asset: { type: 'string', description: 'The asset id to make again.' } }, required: ['asset'] }
+  },
+  ui: { running: 'Making it again', done: 'Made it again', icon: RefreshCw, detail: 'asset' },
+  run: async (args) => {
+    try {
+      await loadCollection('assets').catch(() => {})
+      const a = db.get('assets', str(args.asset))
+      if (!a) return fail(`No asset ${str(args.asset)}.`)
+      if (!canRegenerate(a)) return fail('That wasn’t made by Stitch (or how it was made isn’t known any more) — nothing to make again.')
+      const jobs = await regenerate(a)
+      return ok({ queued: jobs.map((j) => j.id), note: 'It lands where the first one went when it’s done.' })
+    } catch (err) {
+      return failed(err)
+    }
+  }
+}
+
+export const tools: AppTool[] = [savedPrompts, regenerateTool]

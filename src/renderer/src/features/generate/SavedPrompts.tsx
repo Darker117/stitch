@@ -3,7 +3,11 @@
 // prompt and its negative go back into the form), delete (to the Trash).
 import { useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Bookmark, BookmarkPlus, Trash2 } from 'lucide-react'
+import { Bookmark, BookmarkPlus, Eye, EyeOff, Trash2 } from 'lucide-react'
+import { adultWords } from '@shared/civitai'
+import { useHideNsfw } from '@/components/model-tags'
+import { useSettings } from '@/stores/settings'
+import { useCompact } from '@/lib/platform'
 import type { GenKind, SavedPrompt } from '@shared/types'
 import { cn } from '@/lib/utils'
 import { ease } from '@/lib/motion'
@@ -18,6 +22,18 @@ import { savePrompt } from '@/lib/saved-prompts'
 export function SavedPromptsButton({ kind, prompt, negative, recipeId, onUse }: { kind: GenKind; prompt: string; negative?: string; recipeId?: string; onUse: (p: Pick<SavedPrompt, 'prompt' | 'negative'>) => void }): React.JSX.Element {
   const all = useCollection('savedPrompts')
   const [open, setOpen] = useState(false)
+  // blurred until hovered (or its eye tapped on a touch screen): every one while the switch is on, adult ones while NSFW pictures blur
+  const blurAll = useSettings((s) => s.settings?.savedPrompts?.blur === true)
+  const nsfwBlur = useHideNsfw()
+  const compact = useCompact()
+  const [shown, setShown] = useState<Set<string>>(new Set())
+  const blurred = (p: SavedPrompt): boolean => !shown.has(p.id) && (blurAll || (nsfwBlur && adultWords(`${p.name ?? ''}, ${p.prompt}`)))
+  const toggleShown = (id: string): void => setShown((s) => {
+    const next = new Set(s)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    return next
+  })
   const [q, setQ] = useState('')
   const [name, setName] = useState('')
   const list = useMemo(() => {
@@ -58,19 +74,44 @@ export function SavedPromptsButton({ kind, prompt, negative, recipeId, onUse }: 
           </Button>
         </div>
         {negative?.trim() && prompt.trim() && <div className="-mt-1 text-[11px] text-fg-3">Saved with its negative prompt.</div>}
+        <div className="-mt-1 flex items-center justify-between gap-2 text-[11px] text-fg-3">
+          <span>{list.length ? `${list.length} saved` : ''}</span>
+          <button
+            onClick={() => void useSettings.getState().update({ savedPrompts: { blur: !blurAll } })}
+            aria-pressed={blurAll}
+            className={cn('flex items-center gap-1 rounded-md px-1.5 py-0.5 font-semibold transition hover:text-fg', blurAll && 'text-accent')}
+            title={blurAll ? 'Saved prompts are blurred until you hover (or tap their eye)' : 'Blur saved prompts'}
+          >
+            {blurAll ? <EyeOff className="size-3" /> : <Eye className="size-3" />} {blurAll ? 'Blurred' : 'Blur prompts'}
+          </button>
+        </div>
         {list.length > 4 && <SearchField value={q} onChange={setQ} placeholder="Search saved prompts" />}
         <div className="-mx-1 max-h-[320px] overflow-y-auto px-1">
           {list.length === 0 ? (
             <div className="rounded-lg border border-dashed border-line px-3 py-5 text-center text-[11.5px] text-fg-3">{q ? 'No saved prompt matches.' : `No saved ${kind === '3d' ? '3D' : kind} prompts yet.`}</div>
           ) : (
             <AnimatePresence initial={false}>
-              {list.map((p) => (
+              {list.map((p) => {
+                const hide = blurred(p)
+                // hovering shows it on a pointer; a touch screen has its eye
+                const veil = hide ? cn('blur-[5px] select-none transition-[filter] duration-200', !compact && 'group-hover:blur-0') : ''
+                return (
                 <motion.div key={p.id} layout initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.18, ease }} className="group relative">
-                  <button onClick={() => use(p)} className="w-full rounded-lg px-2.5 py-2 text-left transition hover:bg-white/[0.05]" title="Use this prompt">
-                    {p.name && <div className="truncate text-[12px] font-semibold text-fg">{p.name}</div>}
-                    <div className={cn('line-clamp-2 text-[11.5px] leading-snug', p.name ? 'text-fg-3' : 'text-fg-2')}>{p.prompt}</div>
-                    {p.negative && <div className="mt-0.5 truncate text-[10.5px] text-fg-3">Negative: {p.negative}</div>}
+                  <button onClick={() => use(p)} className="w-full rounded-lg px-2.5 py-2 pr-14 text-left transition hover:bg-white/[0.05]" title="Use this prompt" aria-label={hide ? `Use saved prompt${p.name ? ` “${p.name}”` : ''} (blurred)` : undefined}>
+                    {p.name && <div className={cn('truncate text-[12px] font-semibold text-fg', veil)}>{p.name}</div>}
+                    <div className={cn('line-clamp-2 text-[11.5px] leading-snug', p.name ? 'text-fg-3' : 'text-fg-2', veil)}>{p.prompt}</div>
+                    {p.negative && <div className={cn('mt-0.5 truncate text-[10.5px] text-fg-3', veil)}>Negative: {p.negative}</div>}
                   </button>
+                  {(hide || shown.has(p.id)) && (
+                    <button
+                      onClick={() => toggleShown(p.id)}
+                      className="absolute top-1.5 right-8 grid size-6 place-items-center rounded-md text-fg-3 transition hover:text-fg"
+                      aria-label={shown.has(p.id) ? 'Blur this prompt again' : 'Show this prompt'}
+                      title={shown.has(p.id) ? 'Blur it again' : 'Show it'}
+                    >
+                      {shown.has(p.id) ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+                    </button>
+                  )}
                   <button
                     onClick={() => void db.remove('savedPrompts', p.id)}
                     className="absolute top-1.5 right-1.5 grid size-6 place-items-center rounded-md text-fg-3 opacity-0 transition group-hover:opacity-100 hover:text-danger max-md:opacity-100"
@@ -80,7 +121,8 @@ export function SavedPromptsButton({ kind, prompt, negative, recipeId, onUse }: 
                     <Trash2 className="size-3.5" />
                   </button>
                 </motion.div>
-              ))}
+                )
+              })}
             </AnimatePresence>
           )}
         </div>

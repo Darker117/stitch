@@ -46,6 +46,7 @@ const STUBS = {
   '@/lib/llm': `
     export function defaultLlm() { return { connectorId: 'mock', model: 'mock-model' } }
     export function contextWindow() { return undefined }
+    export function isLocalKind() { return true }
     export function useLlmConnectors() { return [] }
     export function useModels() { return [] }`,
   '@/stores/gen': `

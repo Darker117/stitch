@@ -6,9 +6,9 @@ import { nanoid } from 'nanoid'
 import type { Asset, Character, ComfyConnector, GenJob, GenRequest, RecipeInfo } from '@shared/types'
 import { emit } from '../../ipc'
 import { db } from '../../store'
-import { hasSoundtrack, kindForPath, saveBytes } from '../assets'
+import { hasSoundtrack, kindForPath, saveBytes, trashAssets } from '../assets'
 import type { ComfyClient, OutputFile } from './client'
-import { autoPickFlagged, recipeById, RECIPES, requiredNodeClasses, setFlaggedModels, type Models, type RecipeDef } from './recipes'
+import { autoPickFlagged, fileArch, recipeById, RECIPES, requiredNodeClasses, setArchLookup, setFlaggedModels, type Models, type RecipeDef } from './recipes'
 import { cachedLibrary, listLocal } from '../models/library'
 import { MODEL_EXT as MODEL_FILE } from '../models/home'
 import { scanModelsDir } from './process'
@@ -232,10 +232,30 @@ export function knownModels(): Models {
   return out
 }
 
+/** Which family each whole model is, as the library read it from the files (diffusion_models and unet are one folder to ComfyUI). */
+const archFolder = (f: string): string => (f === 'unet' ? 'diffusion_models' : f)
+let archIndex: { lib: unknown; map: Map<string, { arch: string; bundles?: string[] }> } = { lib: null, map: new Map() }
+setArchLookup((folder, name) => {
+  const lib = cachedLibrary()
+  if (!lib) return undefined
+  if (archIndex.lib !== lib) {
+    const map = new Map<string, { arch: string; bundles?: string[] }>()
+    for (const m of lib) if (m.arch) map.set(`${archFolder(m.folder)}|${fileBase(m.name)}`, { arch: m.arch, bundles: m.bundles })
+    archIndex = { lib, map }
+  }
+  return archIndex.map.get(`${archFolder(folder)}|${fileBase(name)}`)
+})
+
 /** A recipe's required files that `models` lacks. */
 export function recipeUnmet(r: RecipeDef, models: Models): RecipeDef['requires'] {
+  const family = r.requires.find((q) => q.arch)
+  const ofFamily = (folder: string, n: string): boolean => !!family?.arch?.includes(fileArch(folder, n)?.arch ?? '')
   return r.requires.filter((req) => {
     if (req.optional) return false
+    // a whole model of the family, read from the files
+    if (req.arch) return !(req.folders ?? [req.folder]).some((f) => (models[f] ?? []).some((n) => req.arch!.includes(fileArch(f, n)?.arch ?? '')))
+    // an encoder / VAE a checkpoint of the family carries itself
+    if (req.unlessBundled && (models.checkpoints ?? []).some((n) => ofFamily('checkpoints', n) && (fileArch('checkpoints', n)?.bundles ?? []).includes(req.unlessBundled!))) return false
     const files = models[req.folder] ?? []
     if (req.name ? files.some((f) => f === req.name || f.endsWith('/' + req.name)) : files.some((f) => req.match!.test(f))) return false
     // Also met by a bundle (e.g. ACE-Step's all-in-one checkpoint).
@@ -303,16 +323,19 @@ export function listRecipes(): RecipeInfo[] {
   if (library) setFlaggedModels(library.filter((m) => m.meta?.nsfw).map((m) => m.name))
   // First call: scan the library once so the flags are there next time.
   else libraryScan ??= listLocal().then(() => emit('models:changed', null)).catch(() => {})
-  const builtins: RecipeInfo[] = RECIPES.map((r) => {
+  const builtins: RecipeInfo[] = RECIPES.flatMap((r) => {
     const where = runInfo(r)
     const missing = where ? where.missing : checkRequirements(r, models)
-    return {
+    // an "any model" recipe only while a model of its family is installed (its first requirement)
+    if (r.anyModel && !where && missing.includes(r.requires[0]?.label)) return []
+    return [{
       id: r.id, name: r.name, kind: r.kind, mode: r.mode, family: r.family, description: r.description,
       params: r.params, requires: r.requires.map((q) => ({ folder: q.folder, name: q.name ?? q.label })),
       estSeconds: r.estSeconds, builtin: true, available: missing.length === 0, missing, baseModelMatch: r.baseModelMatch, refSyntax: r.refs?.syntax,
       autoNsfw: missing.length === 0 && autoPickFlagged(r, models),
+      ...(r.anyModel ? { anyModel: true } : {}),
       ...(where ? { runs: where.runs } : {})
-    }
+    }]
   })
   // ComfyUI workflows shipped in skills (services/skills/workflows.ts), and the ones saved from the ComfyUI page.
   return [...builtins, ...workflowRecipes(), ...savedWorkflowRecipes(models)]
@@ -1324,14 +1347,30 @@ function runHooks(job: GenJob, assets: Asset[]): void {
   if (o.type === 'adventure' && o.sub) attachToTurn(o.id, o.sub, assets)
 }
 
-/** Story media onto its turn (a still / page as a See, a clip as an Animate). */
+/**
+ * Story media onto its turn (a still / page as a See, a clip as an Animate). A regenerated one (`params.storyReplaces`)
+ * takes the place of the picture it was made again from, and that one goes to the Trash.
+ */
 function attachToTurn(advId: string, actionId: string, assets: Asset[]): void {
   const adv = db('adventures').get(advId)
   if (!adv) return
-  const actions = adv.actions.map((a) =>
-    a.id === actionId
-      ? { ...a, media: [...(a.media ?? []), ...assets.map((x) => ({ assetId: x.id, kind: x.kind, role: (x.kind === 'video' ? 'animate' : 'see') as 'animate' | 'see' }))] }
-      : a
-  )
+  const replaced: string[] = []
+  const actions = adv.actions.map((a) => {
+    if (a.id !== actionId) return a
+    const media = [...(a.media ?? [])]
+    for (const x of assets) {
+      const entry = { assetId: x.id, kind: x.kind, role: (x.kind === 'video' ? 'animate' : 'see') as 'animate' | 'see' }
+      if (media.some((m) => m.assetId === x.id)) continue
+      const old = typeof x.params?.storyReplaces === 'string' ? x.params.storyReplaces : undefined
+      const at = old ? media.findIndex((m) => m.assetId === old) : -1
+      if (at >= 0) {
+        media[at] = entry
+        if (!replaced.includes(old!)) replaced.push(old!)
+      } else media.push(entry)
+    }
+    return { ...a, media }
+  })
   db('adventures').put({ ...adv, actions, updatedAt: Date.now() })
+  // once nothing on the turn points at it (anything else that still uses it keeps it, hidden, until it doesn't)
+  if (replaced.length) trashAssets(replaced, { by: 'user', reason: 'Regenerated' })
 }

@@ -209,6 +209,8 @@ export function ParamControl({
         <Field label={spec.label} help={spec.help}>
           <ModelFilePicker
             folder={spec.folder ?? 'diffusion_models'}
+            folders={spec.folders}
+            arch={spec.arch}
             value={typeof v === 'string' ? v : undefined}
             onChange={onChange}
             // Family filters fit the main model; VAEs and upscalers aren't tagged with a base.

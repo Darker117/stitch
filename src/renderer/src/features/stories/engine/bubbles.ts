@@ -83,6 +83,8 @@ export interface BubbleShape {
   dash?: boolean
   /** A sound effect: no balloon, big outlined letters turned this many degrees. */
   sfx?: number
+  /** A flashback caption: white lettering on black. */
+  dark?: boolean
 }
 
 let measureCtx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null | undefined
@@ -233,7 +235,7 @@ function shapeOf(line: ShotLine, z: Sized, cx: number, cy: number, tx: number, t
     const step = Math.min(H * 0.045, Math.max(size * 0.9, Math.hypot(tx - sx, ty - sy) / 5))
     for (let i = 0; i < 3; i++) dots.push({ cx: sx + Math.cos(ang) * step * (i + 0.6), cy: sy + Math.sin(ang) * step * (i + 0.6), r: size * (0.34 - i * 0.09) })
   }
-  return { line, cx, cy, rx, ry, outline, dots, stroke: z.stroke, ...(line.tone === 'whisper' ? { dash: true } : {}), text: { lines: z.rows, x: cx, y: cy - z.th / 2 + z.lineHeight * 0.8, size, lineHeight: z.lineHeight } }
+  return { line, cx, cy, rx, ry, outline, dots, stroke: z.stroke, ...(line.tone === 'whisper' ? { dash: true } : {}), ...(line.kind === 'narration' && line.tone === 'memory' ? { dark: true } : {}), text: { lines: z.rows, x: cx, y: cy - z.th / 2 + z.lineHeight * 0.8, size, lineHeight: z.lineHeight } }
 }
 
 /**
@@ -270,13 +272,38 @@ function sfxShape(line: ShotLine, W: number, H: number, i: number): BubbleShape 
 function layoutTalk(lines: ShotLine[], W: number, H: number, together: boolean, map: BubbleMap | null | undefined, people: number[], avoid: Box01[], base: number): BubbleShape[] {
   // A line the model lettered wrong in its own balloon: just its words, over theirs (the balloon stays the model's).
   const patched = lines.filter((l) => l.patch)
-  // Lines with a box (the model's own bubble, checked wrong or not yet): Stitch's bubble over that very spot.
-  const boxed = lines.filter((l) => l.box && !l.patch)
+  // Lines with a box (the model's own bubble, checked wrong or not yet): Stitch's bubble over that very spot. A page
+  // balloon Stitch letters (its box drawn by the storyboard, which couldn't see the picture) moves off a face it landed on.
+  const boxed = lines.filter((l) => l.box && !l.patch).map((l) => (l.panel && !l.lettered ? offFaces(l, map, [...avoid, ...patched.map((x) => x.patch!)]) : l))
   const free = lines.filter((l) => !l.box && !l.patch)
   const over = [...patched.map((l) => patchOver(l, W, H, base)), ...boxed.map((l) => overBox(l, W, H, base))]
   if (!free.length) return over
   // The rest keep off those and off the bubbles the model lettered right (`avoid`).
   return [...over, ...(map ? layoutOnMap(free, W, H, together, map, people, [...avoid, ...boxed.map((l) => l.box!), ...patched.map((l) => l.patch!)], base) : layoutAlongTop(free, W, H, together, base))]
+}
+
+/** A page balloon's box where it is, unless a face is under it: then the nearest clear spot in its panel. */
+function offFaces(line: ShotLine, map: BubbleMap | null | undefined, taken: Box01[]): ShotLine {
+  const b = line.box
+  const p = line.panel
+  if (!map || !b || !p || line.kind === 'sfx') return line
+  const at = (r: Box01): { mean: number; face: number } => coverage(map, r.x, r.y, r.w, r.h)
+  if (at(b).face < 0.04) return line
+  const clash = (r: Box01): boolean => taken.some((t) => r.x < t.x + t.w && t.x < r.x + r.w && r.y < t.y + t.h && t.y < r.y + r.h)
+  let best: Box01 = b
+  let cost = Infinity
+  const w = Math.min(b.w, p.w)
+  const h = Math.min(b.h, p.h)
+  for (let ry = 0; ry <= 1.0001; ry += 0.1) {
+    for (let rx = 0; rx <= 1.0001; rx += 0.1) {
+      const c = { x: p.x + rx * (p.w - w), y: p.y + ry * (p.h - h), w, h }
+      if (clash(c)) continue
+      const cv = at(c)
+      const k = cv.face * 6 + cv.mean * 0.8 + Math.hypot(c.x - b.x, c.y - b.y) * 1.5
+      if (k < cost) [cost, best] = [k, c]
+    }
+  }
+  return { ...line, box: best }
 }
 
 /** How big a story picture's lettering is: a page's balloons are a page's size, not a single picture's. */
@@ -500,7 +527,7 @@ export function drawBubbles(ctx: CanvasRenderingContext2D | OffscreenCanvasRende
     ctx.save()
     ctx.lineJoin = 'round'
     ctx.strokeStyle = '#111'
-    ctx.fillStyle = '#fff'
+    ctx.fillStyle = s.dark ? '#151515' : '#fff'
     ctx.lineWidth = s.stroke * 2
     if (s.dash) ctx.setLineDash([s.stroke * 3, s.stroke * 2.5])
     if (s.stroke > 0) for (const p of paths) ctx.stroke(p)
@@ -513,10 +540,10 @@ export function drawBubbles(ctx: CanvasRenderingContext2D | OffscreenCanvasRende
       ctx.fill()
       ctx.stroke()
     }
-    ctx.fillStyle = '#111'
+    ctx.fillStyle = s.dark ? '#f2f2f2' : '#111'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'alphabetic'
-    ctx.font = `${s.line.kind === 'thought' ? 'italic ' : ''}${WEIGHT} ${s.text.size}px ${BUBBLE_FONT}`
+    ctx.font = `${s.line.kind === 'thought' || s.dark ? 'italic ' : ''}${WEIGHT} ${s.text.size}px ${BUBBLE_FONT}`
     s.text.lines.forEach((row, i) => ctx.fillText(row, s.text.x, s.text.y + i * s.text.lineHeight))
     ctx.restore()
   }
