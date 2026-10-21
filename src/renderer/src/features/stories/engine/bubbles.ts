@@ -10,6 +10,8 @@ import { frameMap, stillMap } from './bubble-maps'
 
 export const BUBBLE_FONT = '"Comic Neue", "Comic Sans MS", "Chalkboard SE", "Segoe UI", system-ui, sans-serif'
 const WEIGHT = 700
+/** Sound effects are Japanese: the heaviest Japanese face the system has. */
+export const SFX_FONT = '"Yu Gothic", "YuGothic", "Meiryo", "Hiragino Sans", "Noto Sans JP", "Noto Sans CJK JP", sans-serif'
 
 /** Anime / comic looks: model files, recipes, LoRAs, trigger words and story tags that say so. */
 export const COMIC_STYLE = /anime|manga|manhwa|manhua|manwha|webtoon|comic|cartoon|toon|cel[- ]?shad|chibi|waifu|illustrious|noob|pony|anima(?![tl])|ghibli|2d style/i
@@ -84,7 +86,7 @@ export interface BubbleShape {
 }
 
 let measureCtx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null | undefined
-function measure(text: string, size: number): number {
+function measure(text: string, size: number, font = BUBBLE_FONT, weight = WEIGHT): number {
   if (measureCtx === undefined) {
     try {
       measureCtx = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(8, 8).getContext('2d') : document.createElement('canvas').getContext('2d')
@@ -93,7 +95,7 @@ function measure(text: string, size: number): number {
     }
   }
   if (!measureCtx) return text.length * size * 0.55
-  measureCtx.font = `${WEIGHT} ${size}px ${BUBBLE_FONT}`
+  measureCtx.font = `${weight} ${size}px ${font}`
   return measureCtx.measureText(text).width
 }
 
@@ -257,9 +259,9 @@ function sfxShape(line: ShotLine, W: number, H: number, i: number): BubbleShape 
   const b = line.box!
   const w = b.w * W
   const h = b.h * H
-  const text = line.text.toUpperCase()
-  let size = Math.max(14, h * 0.78)
-  while (size > 14 && measure(text, size) > w * 0.94) size *= 0.92
+  const text = line.text
+  let size = Math.max(14, h * 0.82)
+  while (size > 14 && measure(text, size, SFX_FONT, 900) > w * 0.94) size *= 0.92
   const cx = (b.x + b.w / 2) * W
   const cy = (b.y + b.h / 2) * H
   return { line, cx, cy, rx: w / 2, ry: h / 2, outline: [], dots: [], stroke: Math.max(2, size * 0.09), sfx: i % 2 ? 7 : -8, text: { lines: [text], x: cx, y: cy + size * 0.34, size, lineHeight: size } }
@@ -482,7 +484,7 @@ export function drawBubbles(ctx: CanvasRenderingContext2D | OffscreenCanvasRende
       ctx.translate(s.cx, s.cy)
       ctx.rotate((s.sfx * Math.PI) / 180)
       ctx.translate(-s.cx, -s.cy)
-      ctx.font = `900 ${s.text.size}px ${BUBBLE_FONT}`
+      ctx.font = `900 ${s.text.size}px ${SFX_FONT}`
       ctx.textAlign = 'center'
       ctx.textBaseline = 'alphabetic'
       ctx.lineJoin = 'round'

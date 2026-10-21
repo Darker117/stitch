@@ -377,21 +377,119 @@ export const MANGA_EFFECTS = [
 /** Panel cuts (Scott McCloud's transitions). */
 export const MANGA_TRANSITIONS = ['establishing', 'moment to moment', 'action to action', 'subject to subject', 'reverse angle', 'reaction', 'insert', 'aspect to aspect', 'scene to scene']
 
-/** Onomatopoeia (giongo = sounds, gitaigo = states and moods), drawn into the art — English or manga romaji. */
+/** Onomatopoeia in Japanese as manga letters it (giongo = sounds, gitaigo = states and moods), drawn into the art. */
 export const MANGA_SFX: [string, string][] = [
-  ['BAM! / SLAM! / THUD / DON', 'an impact, a fist on a table, a door slammed, a dramatic entrance (DON)'],
-  ['KRAK / CRASH / GASHAN', 'something breaking or shattering'],
-  ['BAKI / WHAM / THWACK', 'a punch or a blow landing'],
-  ['SWISH / FWIP / SHUN', 'fast movement, a blade drawn, someone darting past'],
-  ['BOOM / DOGOOO', 'an explosion, something huge falling'],
-  ['ZAAA', 'pouring rain'],
-  ['DOKUN DOKUN / BA-DUMP', 'a heartbeat, dread or love'],
-  ['GOGOGO / ゴゴゴ', 'menace, an overwhelming presence'],
-  ['SHIIN', 'dead silence after something shocking'],
-  ['GULP / BIKU', 'nervous swallowing, a startled flinch'],
-  ['CREAK / DRIP / TAP TAP', 'small sounds: a door, water, footsteps'],
-  ['GIRI GIRI / GRRR', 'teeth grinding, rage held back']
+  ['ドン / バン / ドンッ', 'don / ban — an impact, a fist on a table, a door slammed, a dramatic entrance'],
+  ['ガシャン / バリン', 'gashan / barin — something breaking or shattering'],
+  ['バキッ / ドゴッ', 'baki / dogo — a punch or a blow landing'],
+  ['シュッ / ヒュン', 'shu / hyun — fast movement, a blade drawn, someone darting past'],
+  ['ドゴォォン / ズドーン', 'dogoon / zudoon — an explosion, something huge falling'],
+  ['ザーッ', 'zaa — pouring rain'],
+  ['ドクン ドクン', 'dokun — a heartbeat, dread or love'],
+  ['ゴゴゴゴ', 'gogogo — menace, an overwhelming presence'],
+  ['ドドドド', 'dododo — someone advancing unstoppably'],
+  ['シーン', 'shiin — dead silence after something shocking'],
+  ['ガーン', 'gaan — shock, a crushing realisation'],
+  ['ゴクッ / ビクッ', 'goku / biku — nervous swallowing, a startled flinch'],
+  ['ギィ / ポタ / コツコツ', 'gii / pota / kotsu — a door creaking, a drip, footsteps'],
+  ['ギリッ', 'giri — teeth grinding, rage held back'],
+  ['キラッ', 'kira — a glint, a sparkle']
 ]
+
+const KANA: Record<string, string> = {
+  a: 'ア', i: 'イ', u: 'ウ', e: 'エ', o: 'オ',
+  ka: 'カ', ki: 'キ', ku: 'ク', ke: 'ケ', ko: 'コ', ga: 'ガ', gi: 'ギ', gu: 'グ', ge: 'ゲ', go: 'ゴ',
+  sa: 'サ', shi: 'シ', si: 'シ', su: 'ス', se: 'セ', so: 'ソ', za: 'ザ', ji: 'ジ', zi: 'ジ', zu: 'ズ', ze: 'ゼ', zo: 'ゾ',
+  ta: 'タ', chi: 'チ', ti: 'チ', tsu: 'ツ', tu: 'ツ', te: 'テ', to: 'ト', da: 'ダ', di: 'ヂ', du: 'ヅ', de: 'デ', do: 'ド',
+  na: 'ナ', ni: 'ニ', nu: 'ヌ', ne: 'ネ', no: 'ノ', ha: 'ハ', hi: 'ヒ', fu: 'フ', hu: 'フ', he: 'ヘ', ho: 'ホ',
+  ba: 'バ', bi: 'ビ', bu: 'ブ', be: 'ベ', bo: 'ボ', pa: 'パ', pi: 'ピ', pu: 'プ', pe: 'ペ', po: 'ポ',
+  ma: 'マ', mi: 'ミ', mu: 'ム', me: 'メ', mo: 'モ', ya: 'ヤ', yu: 'ユ', yo: 'ヨ',
+  ra: 'ラ', ri: 'リ', ru: 'ル', re: 'レ', ro: 'ロ', wa: 'ワ', wo: 'ヲ',
+  kya: 'キャ', kyu: 'キュ', kyo: 'キョ', gya: 'ギャ', gyu: 'ギュ', gyo: 'ギョ', sha: 'シャ', shu: 'シュ', sho: 'ショ', she: 'シェ',
+  ja: 'ジャ', ju: 'ジュ', jo: 'ジョ', je: 'ジェ', cha: 'チャ', chu: 'チュ', cho: 'チョ', che: 'チェ',
+  nya: 'ニャ', nyu: 'ニュ', nyo: 'ニョ', hya: 'ヒャ', hyu: 'ヒュ', hyo: 'ヒョ', bya: 'ビャ', byu: 'ビュ', byo: 'ビョ',
+  pya: 'ピャ', pyu: 'ピュ', pyo: 'ピョ', mya: 'ミャ', myu: 'ミュ', myo: 'ミョ', rya: 'リャ', ryu: 'リュ', ryo: 'リョ',
+  fa: 'ファ', fi: 'フィ', fe: 'フェ', fo: 'フォ', va: 'ヴァ', vi: 'ヴィ', vu: 'ヴ', ve: 'ヴェ', vo: 'ヴォ'
+}
+
+/** English sound words a model may still write, as the Japanese sound manga uses for them. */
+const ENGLISH_SFX: [RegExp, string][] = [
+  [/^(bam|bang|slam|wham)\b/, 'バン'], [/^(thud|thump|thunk)\b/, 'ドスッ'], [/^(crash|smash|shatter)\b/, 'ガシャン'], [/^(crack|krak|snap)\b/, 'バキッ'],
+  [/^(boom|kaboom|blam)\b/, 'ドーン'], [/^(thwack|punch|pow|whack|smack)\b/, 'バキッ'], [/^(swish|whoosh|fwip|swoosh|zip)\b/, 'シュッ'],
+  [/^(creak|squeak)\b/, 'ギィ'], [/^(drip|plip)\b/, 'ポタ'], [/^(gulp)\b/, 'ゴクッ'], [/^(ba-?dump|thump-thump|heartbeat)\b/, 'ドクン'],
+  [/^(splash|splosh)\b/, 'バシャッ'], [/^(clang|clank|klang)\b/, 'ガキン'], [/^(zap|bzzt)\b/, 'バチッ'], [/^(rumble|grrr*)\b/, 'ゴゴゴ'],
+  [/^(tap|step|clack)\b/, 'コツ'], [/^(silence)\b/, 'シーン'], [/^(sparkle|shine|glint|ting)\b/, 'キラッ']
+]
+
+function romajiToKatakana(word: string): string | undefined {
+  const s = word.toLowerCase().replace(/[^a-z!?~-]/g, '')
+  let out = ''
+  let last = ''
+  for (let i = 0; i < s.length; ) {
+    const c = s[i]
+    if (c === '!' || c === '?') {
+      out += c === '!' ? '！' : '？'
+      i++
+      continue
+    }
+    if (c === '-' || c === '~') {
+      out += 'ー'
+      i++
+      continue
+    }
+    // a drawn-out vowel
+    if ('aiueo'.includes(c) && out && last === c) {
+      out += 'ー'
+      i++
+      continue
+    }
+    // a doubled consonant = a small tsu
+    if (i + 1 < s.length && c === s[i + 1] && !'aiueon'.includes(c)) {
+      out += 'ッ'
+      i++
+      continue
+    }
+    if (c === 'n' && (i + 1 >= s.length || !'aiueoy'.includes(s[i + 1]))) {
+      out += 'ン'
+      last = ''
+      i++
+      continue
+    }
+    const hit = [3, 2, 1].map((n) => s.slice(i, i + n)).find((k) => KANA[k])
+    if (!hit) {
+      // a clipped ending (DOGOT → ドゴッ)
+      if (i === s.length - 1 && 'ktpcs'.includes(c)) {
+        out += 'ッ'
+        i++
+        continue
+      }
+      return undefined
+    }
+    out += KANA[hit]
+    last = hit[hit.length - 1]
+    i += hit.length
+  }
+  return out || undefined
+}
+
+/**
+ * A sound effect in Japanese, as manga letters it: kana / kanji kept, romaji written in katakana (ZAAA → ザーー,
+ * SHIIN → シーン, DOKUN → ドクン), common English sound words as their Japanese sound (BAM → バン); anything else none.
+ */
+export function japaneseSfx(raw: string): string | undefined {
+  const t = raw.trim().replace(/^["“”'「]+|["“”'」]+$/g, '')
+  if (!t) return undefined
+  if (/[\u3040-\u30ff\u4e00-\u9fff]/.test(t)) return t.replace(/[a-zA-Z]/g, '').trim() || undefined
+  const words = t.toLowerCase().split(/\s+/)
+  const out: string[] = []
+  for (const w of words) {
+    const en = ENGLISH_SFX.find(([re]) => re.test(w))?.[1]
+    const ja = en ?? romajiToKatakana(w)
+    if (!ja) return undefined
+    out.push(ja)
+  }
+  return out.join(' ')
+}
 
 /** What a manhwa / webtoon strip does differently. */
 export const MANHWA_CRAFT = 'vertical scroll pacing: full-width panels read top to bottom, generous white space between beats, cinematic wide establishing panels, big emotional close-ups, full colour with soft cel shading and glowing light, soft motion blur instead of hard speed lines'
@@ -704,7 +802,7 @@ export function readPagePlan(raw: unknown, o: { lines: number; max: number; pass
     }
     // onomatopoeia: short, a few words at most, two a panel, three a page
     const sfxRaw = Array.isArray(r.sfx) ? r.sfx : Array.isArray(r.sound_effects) ? r.sound_effects : Array.isArray(r.onomatopoeia) ? r.onomatopoeia : typeof r.sfx === 'string' ? [r.sfx] : []
-    const sfx = [...new Set(sfxRaw.map((x) => text(x && typeof x === 'object' ? (x as Record<string, unknown>).text : x, 24)).filter((x): x is string => !!x && /\p{L}/u.test(x) && x.split(/\s+/).length <= 3).map((x) => x.replace(/^["“”']+|["“”']+$/g, '').toUpperCase()))].slice(0, 2)
+    const sfx = [...new Set(sfxRaw.map((x) => text(x && typeof x === 'object' ? (x as Record<string, unknown>).text : x, 24)).filter((x): x is string => !!x && /\p{L}/u.test(x) && x.split(/\s+/).length <= 3).map(japaneseSfx).filter((x): x is string => !!x))].slice(0, 2)
     const sfxRoom = Math.max(0, 3 - out.reduce((n, p) => n + (p.sfx?.length ?? 0), 0))
     const energyRaw = String(r.energy ?? r.intensity ?? '').toLowerCase()
     const energy: PanelEnergy | undefined = /action|fight|explosive|high/.test(energyRaw) ? 'action' : /tense|tension|medium/.test(energyRaw) ? 'tense' : /calm|quiet|low|soft/.test(energyRaw) ? 'calm' : undefined

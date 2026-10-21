@@ -7,7 +7,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import type { Asset, ShotLine } from '@shared/types'
 import type { BubbleMap } from '../engine/bubble-map'
 import { frameMap, stillMap } from '../engine/bubble-maps'
-import { BUBBLE_FONT, bubbleWindows, layoutBubbles, letteringBase, nativeBoxes, storyPeopleAt, windowFrame, type BubbleShape } from '../engine/bubbles'
+import { BUBBLE_FONT, SFX_FONT, bubbleWindows, layoutBubbles, letteringBase, nativeBoxes, storyPeopleAt, windowFrame, type BubbleShape } from '../engine/bubbles'
 
 function Bubble({ s }: { s: BubbleShape }): React.JSX.Element {
   return (
@@ -20,7 +20,7 @@ function Bubble({ s }: { s: BubbleShape }): React.JSX.Element {
     >
       {s.sfx !== undefined && (
         // a sound effect: white letters in a heavy black outline, turned
-        <text x={s.text.x} y={s.text.y} textAnchor="middle" fill="#fff" stroke="#111" strokeWidth={s.stroke * 2} strokeLinejoin="round" paintOrder="stroke" fontFamily={BUBBLE_FONT} fontWeight={900} fontSize={s.text.size} transform={`rotate(${s.sfx} ${s.cx} ${s.cy})`}>
+        <text x={s.text.x} y={s.text.y} textAnchor="middle" fill="#fff" stroke="#111" strokeWidth={s.stroke * 2} strokeLinejoin="round" paintOrder="stroke" fontFamily={SFX_FONT} fontWeight={900} fontSize={s.text.size} transform={`rotate(${s.sfx} ${s.cx} ${s.cy})`}>
           {s.text.lines[0]}
         </text>
       )}

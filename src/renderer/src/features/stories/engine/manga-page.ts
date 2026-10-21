@@ -179,7 +179,7 @@ export function mangaPage(shot: StoryShot, lines: ShotLine[], given: PagePanelPl
 
 /** "a white oval speech balloon …" — how a balloon is drawn, for the model that letters it. */
 export function balloonWords(l: ShotLine): string {
-  if (l.kind === 'sfx') return 'big, bold, jagged hand-drawn manga sound-effect lettering, slightly tilted, part of the art — no balloon'
+  if (l.kind === 'sfx') return 'big, bold, jagged hand-drawn Japanese manga sound-effect lettering in katakana, slightly tilted, part of the art — no balloon'
   if (l.kind === 'narration') return 'a rectangular narration caption box with a thin black border, black lettering on white'
   if (l.kind === 'thought') return 'a cloud-shaped thought balloon with a trail of small bubbles, italic lettering'
   if (l.tone === 'shout') return `a spiky burst balloon for a shout${l.speaker ? ` pointing at ${l.speaker}` : ''}, bold lettering`

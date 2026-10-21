@@ -204,11 +204,12 @@ section('sound effects and line work')
   const names = ['Kael', 'Mira']
   const read = m.readPagePlan({ panels: [
     { shot: 'insert', angle: 'high', sfx: ['bam!', 'crash', 'way too many words here'], energy: 'action', balloons: [] },
-    { shot: 'close-up', angle: 'low', frames: ['Kael'], sfx: [{ text: 'GOGOGO' }, 'DOKUN'], balloons: [] },
+    { shot: 'close-up', angle: 'low', frames: ['Kael'], sfx: [{ text: 'ゴゴゴゴ' }, 'DOKUN'], balloons: [] },
     { shot: 'medium', angle: 'eye level', frames: ['Mira'], sfx: ['SHIIN'], balloons: [] }
   ] }, { lines: 0, max: 7, passage: '', names })
-  ok(JSON.stringify(read[0].sfx) === '["BAM!","CRASH"]' && read[0].energy === 'action', 'sound effects read back in capitals, short ones only, two a panel; the energy')
-  ok(read[1].sfx.length === 1 && !read[2].sfx, 'three sound effects a page at most')
+  ok(JSON.stringify(read[0].sfx) === '["バン","ガシャン"]' && read[0].energy === 'action', 'sound effects read back in Japanese (English sounds as their Japanese ones), short ones only, two a panel; the energy')
+  ok(m.japaneseSfx('ZAAA') === 'ザーー' && m.japaneseSfx('SHIIN') === 'シーン' && m.japaneseSfx('DOKUN DOKUN') === 'ドクン ドクン' && m.japaneseSfx('gogogo') === 'ゴゴゴ' && m.japaneseSfx('GASHAN') === 'ガシャン' && m.japaneseSfx('DON!') === 'ドン！' && m.japaneseSfx('バキッ') === 'バキッ' && m.japaneseSfx('xqzt') === undefined, 'romaji written in katakana, kana kept, gibberish dropped')
+  ok(read[1].sfx.length === 1 && read[1].sfx[0] === 'ゴゴゴゴ' && !read[2].sfx, 'three sound effects a page at most')
   ok(m.panelEnergy({ shot: 'medium', angle: 'eye level', frames: [], balloons: [], effects: ['speed lines (kokasen)'] }) === 'action' && m.panelEnergy({ shot: 'bust', angle: 'eye level', frames: [], balloons: [], expression: 'gritted teeth, a vein mark' }) === 'tense' && m.panelEnergy({ shot: 'medium', angle: 'eye level', frames: [], balloons: [] }) === 'calm', 'energy read from effects and faces when the storyboard leaves it out')
   ok(/thick, bold, sweeping brush-ink strokes/.test(m.energyWords('action', 'manga')) && /exaggerated/.test(m.energyWords('action', 'manga')) && /motion blur/.test(m.energyWords('action', 'manhwa')), 'action panels get extreme line work and exaggerated faces (manhwa its own kind)')
   const shot = { camera: { shot: 'medium', angle: 'eye level', view: 'third-person' }, location: { id: 'l', name: 'x', description: '' }, subjects: [{ name: 'Kael', position: 'left', facing: 'right', angle: 'profile-right' }], lines: [] }
@@ -218,7 +219,7 @@ section('sound effects and line work')
   const talk = pg.lines.find((l) => l.kind === 'speech')
   const apart = (a, b) => !(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h)
   ok(fx && fx.text === 'BAM!' && inBox(fx.box, pg.panels[0].koma.box, 0.003) && apart(fx.box, talk.box), 'a sound effect is placed in its panel, clear of the balloons')
-  ok(/Sound effect/.test(m.page.balloonLead(fx)) && /sound-effect lettering/.test(m.page.balloonWords(fx)) && /no balloon/.test(m.page.balloonWords(fx)), 'its words for a model that letters it: drawn art, no balloon')
+  ok(/Sound effect/.test(m.page.balloonLead(fx)) && /Japanese manga sound-effect lettering in katakana/.test(m.page.balloonWords(fx)) && /no balloon/.test(m.page.balloonWords(fx)), 'its words for a model that letters it: Japanese, drawn art, no balloon')
   ok(/extreme action line work/.test(m.page.panelCraft(pg.panels[0], pg.layout)), 'the panel’s words carry its line work')
 }
 
