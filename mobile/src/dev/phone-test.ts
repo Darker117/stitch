@@ -4,6 +4,9 @@
 // Driven over the WebView's DevTools socket (CDP `Runtime.evaluate`, `userGesture: true` for `pick`).
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { pickPhoneFiles, prepareUpload } from '../bridge/files'
+import type { MindState } from '@shared/mind/types'
+import { phoneTextModel } from '../device/llm'
+import { dreamLine, dreamOnce, mindTestParts } from '../mind'
 
 interface TestPc {
   base: string
@@ -95,6 +98,23 @@ export function installPhoneTest(): void {
       return assets.map((a) => ({ id: a.id, name: a.name, kind: a.kind, w: a.width, h: a.height, path: a.path }))
     },
     rpc: (base: string, token: string, ch: string, args: unknown[]) => rpc({ base, token }, ch, args),
+    /** Stitch's mind on the phone (`mind/index.ts`), against a test PC. */
+    mind: {
+      ...mindTestParts,
+      model: () => phoneTextModel(),
+      /** The test PC's mind copied here, a dream with the phone's model, and the dream merged back — what a reconnect does. */
+      async dream(base: string, token: string, force = true): Promise<unknown> {
+        const model = phoneTextModel()
+        if (!model) return { error: 'no phone model' }
+        const snap = (await rpc({ base, token }, 'mind:snapshot', [])) as MindState | null
+        if (!snap) return { error: 'the test PC has no mind (or phone dreams are off there)' }
+        const t0 = Date.now()
+        const { dream } = await dreamOnce(snap, model, force)
+        if (!dream) return { error: 'no dream came back', ms: Date.now() - t0 }
+        const merged = await rpc({ base, token }, 'mind:merge', [{ dreams: [dream] }])
+        return { ms: Date.now() - t0, dream: dream.reading.dream, line: dreamLine(dream.reading.dream), merged }
+      }
+    },
     /** A test PC's file onto the phone with the native save Download uses (its media URL, like `mediaUrl`). */
     async saveFromPc(base: string, token: string, path: string, name: string, mime?: string): Promise<unknown> {
       const key = (await rpc({ base, token }, '', [])) as string

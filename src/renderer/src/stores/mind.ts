@@ -8,6 +8,8 @@ import { invoke, on } from '@/lib/api'
 
 interface MindStore {
   status: MindStatus | null
+  /** The PC couldn't answer (a phone linked to a Stitch from before the mind). */
+  unavailable: boolean
   follow: () => void
 }
 
@@ -15,17 +17,22 @@ let following = false
 
 export const useMindStore = create<MindStore>((set) => ({
   status: null,
+  unavailable: false,
   follow: () => {
     if (following) return
     following = true
-    on('mind:status', (status) => set({ status }))
+    on('mind:status', (status) => set({ status, unavailable: false }))
     void invoke('mind:status')
-      .then((status) => set({ status }))
+      .then((status) => set({ status, unavailable: false }))
       .catch(() => {
         following = false
+        set({ unavailable: true })
       })
   }
 }))
+
+/** Whether the PC can't answer about the mind at all (an older Stitch there). */
+export const useMindUnavailable = (): boolean => useMindStore((s) => s.unavailable)
 
 export function useMind(): MindStatus | null {
   const status = useMindStore((s) => s.status)
