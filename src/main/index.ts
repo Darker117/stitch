@@ -43,6 +43,7 @@ import { registerCraft, shutdownCraft } from './services/craft'
 import { registerChub } from './services/chub'
 import { registerWebRadio } from './services/webradio'
 import { registerAgents, shutdownAgents } from './services/agents'
+import { registerMind, shutdownMind } from './services/mind'
 import { cancelTurn } from './services/agents/runs'
 import { cancelWhere } from './services/comfy/jobs'
 import { registerLeases } from './services/leases'
@@ -443,6 +444,7 @@ void app.whenReady().then(() => {
   step('registerWebRadio', () => registerWebRadio())
   step('registerChub', () => registerChub())
   step('registerAgents', () => registerAgents())
+  step('registerMind', () => registerMind())
 
   autoLaunchComfy()
 
@@ -467,6 +469,7 @@ app.on('before-quit', () => {
   shutdownMusic()
   shutdownCraft()
   shutdownAgents()
+  shutdownMind()
   void shutdownRemote()
 })
 

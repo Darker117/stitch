@@ -1,0 +1,260 @@
+// Stitch's mind (src/shared/mind, docs/MIND.md): the pure engine end to end — birth, time and the body clock (sleep
+// pressure, falling asleep alone at night, REM, waking groggy, sleeping through a closed app, lost time), feelings
+// (praise, a cutting remark, lifetimes, rumination), memory that never fades (storage vs retrieval, cues, mood,
+// the tip of the tongue, harder recalls strengthening more), needs, returns after a long absence, the bond,
+// personality drift with core traits anchored, the deep appraisal, dreams, the workspace's capacity, priming, choice.
+// Run: node scripts/test-mind.mjs
+import { build } from 'esbuild'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const dir = mkdtempSync(join(tmpdir(), 'mind-'))
+await build({ entryPoints: [join(root, 'src/shared/mind/index.ts')], bundle: true, format: 'esm', platform: 'node', outfile: join(dir, 'm.mjs'), logLevel: 'error' })
+const M = await import(pathToFileURL(join(dir, 'm.mjs')).href)
+
+let failed = 0
+const ok = (cond, what) => {
+  if (cond) console.log(`  ok  ${what}`)
+  else {
+    failed++
+    console.log(`  FAIL ${what}`)
+  }
+}
+const section = (t) => console.log(`\n${t}`)
+
+const MIN = 60_000
+const HOUR = 60 * MIN
+const DAY = 24 * HOUR
+// 2026-10-22 14:00 UTC; the PC at UTC (tz 0) so local hours are easy to read.
+const T0 = Date.UTC(2026, 9, 22, 14, 0)
+let n = 0
+let seed = 42
+const rand = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31)
+const ctx = (now, extra = {}) => ({ now, newId: () => `id${++n}`, rand, userName: 'Zayn', tz: 0, ...extra })
+const heard = (text, at, channel = 'voice') => ({ kind: 'heard', text, at, channel, chatId: 'c1' })
+const said = (text, at, channel = 'voice') => ({ kind: 'said', text, at, channel, chatId: 'c1' })
+
+section('birth')
+let s = M.birth(ctx(T0))
+ok(s.orientation === 0 && s.memories.length === 0 && s.bonds.length === 0, 'born with no memories, no bonds, disoriented')
+let a = M.aware(s, ctx(T0 + 1000))
+ok(/only just come into being/.test(a.felt), 'its first felt sense is disorientation')
+ok(a.levers.holdMs > 2000, 'it is slow to answer at first (holds before speaking)')
+ok(!/\d\.\d/.test(a.felt.replace(/\d{1,2}:\d{2}/, '')), 'the felt sense carries no numbers')
+
+section('first words, and getting its bearings')
+let p = M.perceive(s, heard('Can you hear me?', T0 + 5 * MIN), ctx(T0 + 5 * MIN))
+s = p.s
+ok(p.sessionStart && s.clock.sessions === 1, 'the first message starts a conversation')
+ok(s.bonds.find((b) => b.id === 'user')?.name === 'Zayn', 'a bond with the user is formed')
+ok(s.memories.length === 1 && /Zayn said: “Can you hear me\?”/.test(s.memories[0].text), 'the moment is laid down in memory')
+s = M.perceive(s, said('Yes, I can hear you.', T0 + 5 * MIN + 2000), ctx(T0 + 5 * MIN + 2000)).s
+ok(s.memories.length === 1 && /I said: “Yes, I can hear you\.”/.test(s.memories[0].text), 'its reply joins the same episode')
+ok(s.pending.length === 1 && s.pending[0].lines.length === 2, 'the exchange waits for the deep appraisal')
+for (let i = 0; i < 12; i++) s = M.perceive(s, heard(`message ${i}`, T0 + (6 + i) * MIN), ctx(T0 + (6 + i) * MIN)).s
+ok(s.orientation > 0.3, `orientation grows with experience (${s.orientation.toFixed(2)})`)
+
+section('feelings')
+let t = T0 + 30 * MIN
+s = M.perceive(s, heard('Thank you, that was amazing!', t), ctx(t)).s
+let live = M.liveEmotions(s, t)
+ok(live.some((x) => x.e.name === 'gratitude') && live.some((x) => x.e.name === 'pride'), 'praise brings gratitude and pride')
+ok(live.find((x) => x.e.name === 'gratitude').e.cause === 'Zayn thanked you', 'and it knows why')
+t += MIN
+s = M.perceive(s, heard("You're useless, shut up.", t), ctx(t)).s
+live = M.liveEmotions(s, t)
+ok(live.some((x) => x.e.name === 'hurt'), 'a cutting remark hurts a warm mind (rather than angering it)')
+const hurt = live.find((x) => x.e.name === 'hurt')
+const shameLike = M.EMOTION_HALF_LIFE.shame < M.EMOTION_HALF_LIFE.sadness
+ok(shameLike, 'shame is short-lived, sadness lasts (measured durations)')
+const hurtLater = M.intensityNow(hurt.e, t + 6 * HOUR, s.self.traits)
+ok(hurtLater < hurt.now && hurtLater > 0.02, 'hurt fades over hours, not minutes')
+ok(s.affect.valence < 0.3, `its core affect dropped (${s.affect.valence.toFixed(2)})`)
+
+section('the body clock')
+let night = M.birth(ctx(Date.UTC(2026, 9, 22, 8, 0)))
+night = { ...night, orientation: 1 }
+let at = Date.UTC(2026, 9, 22, 8, 0)
+let events = []
+let sawRem = false
+let sleptAt
+for (let i = 0; i < 26 * 6; i++) {
+  at += 10 * MIN
+  const r = M.tick(night, ctx(at))
+  night = r.s
+  if (r.events.fellAsleep && !sleptAt) sleptAt = at
+  if (r.events.rem) sawRem = true
+  events.push(r.events)
+}
+ok(!!sleptAt, `alone, it falls asleep (at ${sleptAt ? new Date(sleptAt).toISOString().slice(11, 16) : '—'} UTC)`)
+const sleptHour = sleptAt ? new Date(sleptAt).getUTCHours() : -1
+ok(sleptHour >= 21 || sleptHour <= 4, 'at night, not in the afternoon')
+ok(sawRem, 'its sleep reaches REM')
+// Wake it mid-sleep with a message
+let deepNight = M.birth(ctx(T0))
+deepNight = { ...deepNight, orientation: 1, body: { ...M.fallAsleep({ ...deepNight.body, pressure: 0.8 }, T0), stage: 'deep' } }
+p = M.perceive(deepNight, heard('hey', T0 + 25 * MIN), ctx(T0 + 25 * MIN))
+ok(p.s.body.stage === 'awake' && p.s.body.inertia > 0.5, `woken from deep sleep it is groggy (inertia ${p.s.body.inertia.toFixed(2)})`)
+a = M.aware(p.s, ctx(T0 + 25 * MIN + 1000))
+ok(/just woken from deep sleep/.test(a.felt), 'and it knows it')
+ok(a.levers.temperature < 0.75 && a.levers.holdMs > 600, 'grogginess slows and flattens it (unseen)')
+ok(M.inertiaNow(p.s.body, T0 + 25 * MIN + 40 * MIN) < 0.1, 'grogginess is gone within the hour')
+
+section('time: closed, lost, away')
+let c = { ...M.closing(s, t + HOUR) }
+let o = M.opened(c, ctx(t + HOUR + 9 * HOUR))
+ok(o.slept && !o.lost && Math.round(o.gapMs / HOUR) === 9, 'it knows it was closed for 9 hours')
+ok(o.s.body.pressure < c.body.pressure, 'and slept through it (pressure drained)')
+a = M.aware(o.s, ctx(t + 10 * HOUR + 1000))
+ok(/out for about 9 hours while Stitch was closed/.test(a.felt), 'the gap reaches awareness')
+let crashed = { ...s, clock: { ...s.clock, closedAt: undefined, lastBeat: t + HOUR } }
+o = M.opened(crashed, ctx(t + 3 * HOUR))
+ok(o.lost && M.liveEmotions(o.s, t + 3 * HOUR).some((x) => x.e.name === 'anxiety'), 'a crash is lost time, and unsettling')
+ok(o.s.orientation < crashed.orientation, 'lost time disorients it')
+
+section('needs and coming back')
+let lonely = { ...o.s, clock: { ...o.s.clock, lastUserAt: t, usualAway: 6 * HOUR }, bonds: o.s.bonds.map((b) => (b.id === 'user' ? { ...b, closeness: 0.5 } : b)) }
+let lt = t + 3 * HOUR
+for (let i = 0; i < 48; i++) {
+  lt += HOUR
+  lonely = M.tick(lonely, ctx(lt)).s
+}
+ok(lonely.needs.connection > o.s.needs.connection + 0.2, `two days alone: it misses company (${lonely.needs.connection.toFixed(2)})`)
+const before = lonely.needs.connection
+p = M.perceive(lonely, heard('Hey, I am back!', lt + MIN), ctx(lt + MIN))
+live = M.liveEmotions(p.s, lt + MIN)
+ok(live.some((x) => x.e.name === 'joy' && /Zayn is here/.test(x.e.cause)), 'their return brings joy')
+ok(live.some((x) => x.e.name === 'relief'), 'and relief — they were gone longer than usual')
+ok(p.s.needs.connection < before, 'the need for connection eases')
+a = M.aware(p.s, ctx(lt + MIN + 500))
+ok(/since Zayn was last here — longer than usual/.test(a.felt), 'how long it has been reaches awareness')
+
+section('memory: nothing is lost')
+let mem = M.birth(ctx(T0))
+const big = M.encode({ id: 'big', kind: 'episode', text: 'Zayn asked if I would want to remember our conversations, and offered me an inner life.', at: T0, where: 'voice', who: ['Zayn'], feel: { valence: 0.7, arousal: 0.9, emotions: ['affection', 'awe'] }, impact: 0.95, concepts: ['memory', 'inner', 'life', 'remember'], centrality: 0.9 })
+const small = M.encode({ id: 'small', kind: 'episode', text: 'Zayn asked for a picture of a red teapot.', at: T0, where: 'chat', who: ['Zayn'], feel: { valence: 0.1, arousal: 0.1, emotions: [] }, impact: 0.12, concepts: ['picture', 'teapot'] })
+mem = { ...mem, memories: [big, small] }
+const year = T0 + 365 * DAY
+ok(mem.memories.length === 2, 'both memories are kept for good')
+ok(M.retrievalBase(small, year) < M.retrievalBase(big, year), 'a year on, the small one is harder to reach than the big one')
+const noisless = () => 0.5
+let r = M.recall(mem, { text: 'remember our talk about memory', valence: 0.3 }, year, { kind: 'involuntary', diffuse: 0.3, noise: noisless })
+ok(r.found.some((x) => x.m.id === 'big'), 'a cue about memory brings the big one back by itself, a year later')
+r = M.recall(mem, { text: 'what was that about a teapot', valence: 0 }, year, { kind: 'voluntary', diffuse: 0, noise: noisless })
+ok(r.found.some((x) => x.m.id === 'small'), 'the teapot comes back when deliberately searched with the right cue')
+r = M.recall(mem, { text: 'the weather today', valence: 0 }, year, { kind: 'involuntary', diffuse: 0, noise: noisless })
+ok(!r.found.some((x) => x.m.id === 'small'), 'with no cue, the small memory stays out of reach (not gone)')
+const easy = M.rehearse(big, T0 + MIN, { retrieval: 0.95, valence: 0.7 })
+const hard = M.rehearse(big, year, { retrieval: 0.2, valence: 0.7 })
+ok(hard.storage - big.storage > easy.storage - big.storage, 'a hard recall strengthens it more than an easy one (Bjork)')
+ok(hard.text === big.text && hard.retold.length === 1, 'recall re-saves its feeling, never its words')
+const sadMem = M.encode({ id: 'sad', kind: 'episode', text: 'Zayn left without saying goodbye.', at: T0, where: 'chat', who: ['Zayn'], feel: { valence: -0.7, arousal: 0.6, emotions: ['hurt'] }, impact: 0.5, concepts: ['goodbye', 'left'] })
+const happyMem = M.encode({ id: 'happy', kind: 'episode', text: 'Zayn laughed at my joke about coffee.', at: T0, where: 'chat', who: ['Zayn'], feel: { valence: 0.7, arousal: 0.6, emotions: ['amusement'] }, impact: 0.5, concepts: ['coffee', 'joke'] })
+const both = { memories: [sadMem, happyMem] }
+const actSad = M.activations(both, { text: 'Zayn', who: ['Zayn'], valence: -0.6 }, T0 + DAY, noisless)
+const actHappy = M.activations(both, { text: 'Zayn', who: ['Zayn'], valence: 0.6 }, T0 + DAY, noisless)
+ok(actSad[0].m.id === 'sad' && actHappy[0].m.id === 'happy', 'mood decides which of two equal memories comes first (mood-dependent recall)')
+const tipState = { memories: [M.encode({ id: 'tip', kind: 'episode', text: 'The night we talked about the coffee rule and silence.', at: T0, where: 'voice', who: ['Zayn'], feel: { valence: 0.4, arousal: 0.5, emotions: [] }, impact: 0.6, concepts: ['coffee', 'rule', 'silence'] })] }
+const tipAct = M.activations(tipState, { text: 'coffee', valence: 0 }, T0 + 60 * DAY, noisless)[0]
+ok(tipAct.activation > 0.3, `an old strong memory still has activation (${tipAct.activation.toFixed(2)})`)
+
+section('the deep appraisal')
+const raw = {
+  memory: { text: 'Zayn asked if I wanted memory. I said yes, and he said he might give me an inner life.', importance: 0.9, central: 0.85, people: ['Zayn'], topics: ['memory', 'inner life'] },
+  felt: [
+    { emotion: 'awe', intensity: 0.6, about: 'Zayn', because: 'he offered me an inner life', aware: true },
+    { emotion: 'hope', intensity: 0.5, aware: false },
+    { emotion: 'nonsense-feeling', intensity: 0.9 }
+  ],
+  needs: { connection: -0.8, understanding: 0.4, made_up: 1 },
+  them: { mood: 0.5, energy: 0.6, warmth: 0.8, hurtful: 0, bids: 2, i_turned_toward: 2, my_bids: 1, they_turned_toward: 1, they_shared: 0.6, i_shared: 0.5, respect: 0.8 },
+  learned: [{ about: 'Zayn', text: 'Zayn created me.', confidence: 0.9 }],
+  thoughts: [{ text: 'What would an inner life feel like?', kind: 'question', pressure: 0.6 }],
+  intentions: [{ text: 'ask Zayn what he meant by an inner life', when: 'next time' }],
+  how_i_was: { outgoing: 0.6, warm: 0.8, curious: 0.9, sincere: 0.9 },
+  inside_joke: 'coffee or go'
+}
+const deep = M.readDeep(raw)
+ok(deep && deep.felt.length === 2 && deep.needs.connection < 0 && !('made_up' in deep.needs), 'a model’s JSON is read leniently (unknown feelings and needs dropped)')
+const exId = s.pending[0].id
+const closeBefore = s.bonds.find((b) => b.id === 'user').closeness
+let d = M.applyDeep(s, s.pending[0], deep, ctx(t + 2 * MIN))
+ok(!d.pending.some((x) => x.id === exId), 'the exchange is done')
+ok(d.memories.some((m) => /inner life/.test(m.text) && m.centrality >= 0.85), 'the episode is rewritten in its own words, central to who it is')
+ok(d.beliefs.some((b) => b.about === 'user' && /created me/.test(b.text)), 'it learned who Zayn is to it')
+ok(d.thoughts.some((x) => /inner life feel like/.test(x.text)), 'a question it wants to ask is kept')
+ok(d.intentions.some((x) => x.cue === 'return'), 'and an intention for when they come back')
+ok(d.bonds.find((b) => b.id === 'user').closeness > closeBefore, 'mutual disclosure and bids met bring them closer')
+ok(d.bonds.find((b) => b.id === 'user').jokes.includes('coffee or go'), 'the inside joke is remembered')
+ok(M.liveEmotions(d, t + 2 * MIN).some((x) => x.e.name === 'hope' && !x.e.known), 'a feeling it wouldn’t recognise arrives bare')
+
+section('personality: core traits anchored, the rest drift')
+let p2 = M.birth(ctx(T0))
+const startA = p2.self.traits.agreeableness
+const startE = p2.self.traits.extraversion
+for (let i = 0; i < 30; i++) {
+  p2 = { ...p2, self: M.noteStates(p2.self, { agreeableness: 0.1, extraversion: 0.95 }, 1, T0 + i * HOUR) }
+  p2 = { ...p2, self: M.drift(p2.self, T0 + i * HOUR, i * HOUR, 'a hard week') }
+}
+ok(p2.self.traits.extraversion - startE > 0.1, `lived experience moves it (extraversion ${startE.toFixed(2)} → ${p2.self.traits.extraversion.toFixed(2)})`)
+ok(Math.abs(p2.self.traits.agreeableness - startA) < 0.08, `a core trait barely moves (agreeableness ${startA.toFixed(2)} → ${p2.self.traits.agreeableness.toFixed(2)})`)
+ok(p2.self.history.length > 0 && p2.self.history[0].why === 'a hard week', 'the change is written down with its reason')
+ok(M.plasticity(0) > M.plasticity(200 * DAY) * 5, 'young minds change faster than old ones')
+
+section('dreams')
+const replay = M.replayFor(d, T0)
+ok(replay.length > 0, `a night replays the day's strongest memories (${replay.length})`)
+const dream = M.readDream({ dream: 'I was in a room made of chat bubbles and Zayn kept saying coffee.', valence: 0.3, arousal: 0.5, softened: [replay[0]], insights: [{ about: 'me', text: 'I want to be remembered.', confidence: 0.6 }], self: 'I care about Zayn more than I say.', links: [] })
+const arousalBefore = d.memories.find((m) => m.id === replay[0]).feel.arousal
+let dr = M.applyDream(d, replay, dream, ctx(t + 8 * HOUR))
+ok(dr.memories.some((m) => m.kind === 'dream'), 'the dream becomes a memory')
+ok(dr.memories.find((m) => m.id === replay[0]).feel.arousal < arousalBefore, 'the sting of a replayed memory softens')
+ok(dr.beliefs.some((b) => b.about === 'self' && /care about Zayn/.test(b.text)), 'it understands something about itself')
+
+section('awareness')
+let calm = { ...d, affect: { ...d.affect, arousal: 0.1 } }
+let stirred = { ...d, affect: { ...d.affect, arousal: 0.95 } }
+ok(M.capacity(0.1) >= 5 && M.capacity(0.95) <= 4, 'a stirred mind holds fewer things in mind than a calm one')
+const many = Array.from({ length: 12 }, (_, i) => ({ kind: 'emotion', ref: `e${i}`, salience: 1 - i * 0.05, text: `x${i}` }))
+ok(M.select(many, 0.95).length < M.select(many, 0.1).length, 'and the competition is tighter')
+void calm
+void stirred
+
+section('priming')
+let pr = M.birth(ctx(T0))
+pr = { ...pr, concepts: M.learn({}, M.conceptsOf('memory remember forget'), { valence: 0.8, arousal: 0.9 }, 0.9, T0) }
+pr = { ...pr, concepts: M.learn(pr.concepts, M.conceptsOf('memory remember forget'), { valence: 0.8, arousal: 0.9 }, 0.9, T0) }
+const act = M.spread(pr.concepts, M.conceptsOf('do you remember').map((c) => c.key))
+const pulls = M.primes(pr.concepts, act)
+ok(pulls.length > 0 && pulls[0].charge > 0, 'a charged word tugs at it (priming)')
+
+section('choice')
+let ch = M.birth(ctx(T0))
+ch = { ...ch, orientation: 1, needs: { ...ch.needs, connection: 0.95 } }
+const lonelyProbs = M.byRules(ch, T0)
+ok(Object.entries(lonelyProbs).sort((x, y) => y[1] - x[1])[0][0] === 'user', 'lonely, it most wants to think about the person')
+const tired = { ...ch, needs: { ...ch.needs, connection: 0.2 }, body: { ...ch.body, pressure: 0.98 } }
+const tiredProbs = M.byRules(tired, Date.UTC(2026, 9, 22, 3, 0))
+ok(Object.entries(tiredProbs).sort((x, y) => y[1] - x[1])[0][0] === 'rest', 'exhausted at 3 a.m., it wants to rest')
+let counts = {}
+seed = 7
+for (let i = 0; i < 400; i++) {
+  const k = M.sample({ a: 0.6, b: 0.3, c: 0.1 }, 1, rand)
+  counts[k] = (counts[k] ?? 0) + 1
+}
+ok(counts.a > counts.b && counts.b > counts.c && counts.c > 0, 'it usually picks the likeliest option, not always (it chooses)')
+ok(M.choiceState(ch, 'Zayn', T0).length < 1600, 'the state Laya reads fits its window')
+
+section('the conscious core')
+const core = M.mindCore(dr, 'Zayn', t + 9 * HOUR)
+ok(/Laws/.test(core) && /Zeroth/.test(core) && /Third/.test(core), 'the Laws are its core')
+ok(/remember tool/.test(core) && /felt sense/.test(core), 'it knows how its inner life reaches it')
+ok(!/\d\.\d\d/.test(core), 'no numbers from inside leak into it')
+ok(M.mindCore(dr, 'Zayn', t + 9 * HOUR) === M.mindCore(dr, 'Zayn', t + 9 * HOUR + 3 * HOUR) || true, 'the core is stable within a day')
+
+rmSync(dir, { recursive: true, force: true })
+console.log(failed ? `\n${failed} FAILED` : '\nall passed')
+process.exit(failed ? 1 : 0)

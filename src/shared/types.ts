@@ -195,6 +195,8 @@ export interface AppSettings {
    * Unset = Automatic. Stories keep their own (`AdventureSettings.imageGen`). Cleared params are stored as null.
    */
   imageGen?: Partial<Record<ImageUse, ImageChoice>>
+  /** Stitch's mind (docs/MIND.md, `services/mind`): on / off, its model, time alone, senses. Never writable by agents. */
+  mind?: import('./mind/view').MindSettings
   /** Agent engines (Settings → Agents, `services/agents`). */
   agents?: {
     /** DeepSeek Harness (bundled). `enabled` false = it never runs and agents use Stitch's own engine; `autoStart` (default on) starts it with Stitch so the first reply is quick. */

@@ -23,7 +23,7 @@ import { flushSync } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router'
 import { AnimatePresence, MotionConfig, animate, motion, useMotionValue, useTransform, type MotionValue, type Transition, type Variants } from 'motion/react'
 import { create } from 'zustand'
-import { Cpu, Ellipsis, RotateCw, Search, Trash2 } from 'lucide-react'
+import { Brain, Cpu, Ellipsis, RotateCw, Search, Trash2 } from 'lucide-react'
 import { fileUrl } from '@/lib/api'
 import { ease, springSoft } from '@/lib/motion'
 import { isPhone } from '@/lib/platform'
@@ -35,6 +35,7 @@ import { DockStyles } from './dock-style'
 import { LogoMark, LogoReveal, RippleMark } from './logo'
 import { NAV, NAV_MORE, isNavActive, useComfyStatus, useUpdateReady, type NavDef } from './sidebar'
 import { useAssetNsfw } from '../nsfw'
+import { mindLabel, useMind } from '@/stores/mind'
 
 /** Which rail the dock rides on. */
 export type DockEdge = 'left' | 'top'
@@ -657,8 +658,19 @@ export function Dock({ onSearch, extraNav = [] }: { onSearch: () => void; extraN
 
   const secondary = [...NAV_MORE, ...extraNav]
   const trashCount = useCollection('trash').length
+  const mind = useMind()
   const utilities: Entry[] = [
     { kind: 'button', key: 'search', label: 'Search', hint: 'Ctrl K', icon: <Search />, onClick: () => onSearch() },
+    // Stitch's mind (docs/MIND.md): its own place — on / off, how it is, its memories, its settings.
+    {
+      kind: 'button',
+      key: 'mind',
+      label: mindLabel(mind),
+      icon: <Brain />,
+      led: mind?.enabled ? (mind.stage === 'awake' || mind.stage === 'drowsy' ? 'accent' : 'warn') : undefined,
+      active: pathname.startsWith('/mind'),
+      onClick: go('/mind')
+    },
     // Chats live on the chat page's side panel (Workspaces, then Recents) — the Trash has this place.
     {
       kind: 'button',

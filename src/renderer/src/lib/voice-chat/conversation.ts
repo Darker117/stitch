@@ -278,6 +278,18 @@ let busy: StreamHandle | null = null
 let waiting = { heard: '', ticks: 0 }
 /** [app] lines for the next tick (what the agent did, notes). */
 const appLines: string[] = []
+/**
+ * Stitch's mind (docs/MIND.md) on this call: its felt sense goes to the model as [inner] lines — at the start of the
+ * call and after each of their utterances — and what it says goes back to the mind.
+ */
+let innerLines: string[] = []
+let mindCall = false
+/** The felt sense as [inner] lines (its header is the system prompt's job). */
+const feltLines = (felt: string): string[] =>
+  felt
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('[Your inner sense'))
 /** Ticks in a row with nothing going on (the model is asked again only for a few of them). */
 let idle = 0
 /** When the user last said words, and whether the model has spoken since. */
@@ -320,6 +332,15 @@ function onTick(ev: { text: string; voice?: boolean; final?: boolean }): void {
     reqWords = `${reqWords} ${heard}`.trim().slice(-600)
   }
   waiting = { heard: [waiting.heard, heard].filter(Boolean).join(' '), ticks: waiting.ticks + 1 }
+  // They finished a thought: the mind hears it, and how it feels now reaches the next moment.
+  if (ev.final && mindCall && userMsg?.text) {
+    const gen = callGen
+    void invoke('mind:felt', { chatId: get().chatId ?? undefined, channel: 'voice', text: userMsg.text, heard: true })
+      .then((m) => {
+        if (m && gen === callGen) innerLines = feltLines(m.felt)
+      })
+      .catch(() => {})
+  }
   if (!busy && !retryTimer) void nextTick()
 }
 
@@ -344,7 +365,7 @@ async function nextTick(): Promise<void> {
     set({ phase: 'error', error: 'No text model is set up — add one in Connectors.' })
     return
   }
-  const user = tickMessage(heard, app)
+  const user = tickMessage(heard, app, innerLines.splice(0))
   const seen = reqWords.length
   const sys = system + hist.earlierText()
   const messages = hist.messages(user)
@@ -610,6 +631,7 @@ function endUtter(u: Utter): void {
   u.written = true
   pump(u)
   progress()
+  if (mindCall && u.text.trim()) void invoke('mind:said', { chatId: get().chatId ?? undefined, channel: 'voice', text: u.text }).catch(() => {})
 }
 
 /** Hand the voice what's ready: phrases, not three-word scraps (`phraseCut`). */
@@ -1042,13 +1064,19 @@ async function callSystem(chat: Chat): Promise<string> {
     .slice(-8)
     .map((m) => `${m.role === 'user' ? 'User' : 'You'}: ${short(m.content, 280)}`)
     .join('\n')
+  // Stitch itself, with its mind on: its core in the prompt, how it feels now as the first [inner] lines.
+  const self = agent?.builtin === 'stitch' || !agent
+  const mind = self ? await invoke('mind:felt', { chatId: chat.id, channel: 'voice' }).catch(() => null) : null
+  mindCall = !!mind
+  innerLines = mind ? feltLines(mind.felt) : []
   return duplexSystem({
-    name: agent?.builtin === 'stitch' || !agent ? 'Stitch' : agent.name,
+    name: self ? 'Stitch' : agent.name,
     userName: useSettings.getState().settings?.userName || undefined,
     agent: true,
     persona: agent?.builtin === 'stitch' ? undefined : agent?.instructions,
     page: page || undefined,
-    before
+    before,
+    mind: mind?.core
   })
 }
 

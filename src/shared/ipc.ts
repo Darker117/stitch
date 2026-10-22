@@ -816,6 +816,20 @@ export interface IpcInvoke {
   'llm:embedModels': [[], { connectorId: ID; model: string; name: string; local: boolean }[]]
   /** Texts → vectors with an embedding model. */
   'llm:embed': [[req: { connectorId: ID; model: string; input: string[] }], { vectors: number[][]; dims: number }]
+  // Stitch's mind (docs/MIND.md, services/mind). felt / said / tool / remember feed and read the conscious self;
+  // the rest is the Mind page (the creator's window — never an agent tool).
+  'mind:felt': [[req: import('./mind/view').MindFeltRequest], import('./mind/view').MindFelt | null]
+  'mind:said': [[req: { chatId?: ID; channel: 'typed' | 'voice'; text: string }], void]
+  'mind:tool': [[req: { chatId?: ID; name: string; ok: boolean; summary?: string }], void]
+  'mind:remember': [[query: string], import('./mind/view').MindRecall | null]
+  'mind:status': [[], import('./mind/view').MindStatus]
+  'mind:inside': [[], import('./mind/view').MindInside | null]
+  'mind:enable': [[on: boolean], import('./mind/view').MindStatus]
+  'mind:reset': [[], import('./mind/view').MindStatus]
+  'mind:memories': [[req: { query?: string; limit?: number; offset?: number }], import('./mind/view').MindMemoryView[]]
+  'mind:editMemory': [[id: string, text: string], void]
+  'mind:setCore': [[traits: import('./mind/types').TraitName[]], void]
+  'mind:laya': [[action: 'install' | 'start' | 'stop' | 'remove'], import('./mind/view').MindStatus]
 
   // comfy
   'comfy:status': [[], ComfyStatus[]]
@@ -1427,6 +1441,7 @@ export interface IpcEvents {
   /** `{ looks: true }`: only model previews changed (thumbnails made, NSFW ratings) — the files and recipes didn't. */
   'models:changed': null | { looks: true }
   'backup:changed': import('./backups').RestorePoint[]
+  'mind:status': import('./mind/view').MindStatus
   'update:state': UpdateState
   'remote:changed': RemoteStatus
   /** A phone just paired (Settings → Phone celebrates, then closes the QR). */

@@ -114,6 +114,14 @@
         "to": "icon.png"
       },
       {
+        "from": "resources/mind",
+        "to": "mind",
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**"
+        ]
+      },
+      {
         "from": "resources/voice-server",
         "to": "voice-server",
         "filter": [

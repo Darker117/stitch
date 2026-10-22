@@ -67,7 +67,7 @@ const llm = createServer((req, res) => {
       body = JSON.parse(raw || '{}')
     } catch {}
     const text = reply(body)
-    llmRequests.push({ system: String(body.messages?.[0]?.content ?? '').slice(0, 80), reply: text.slice(0, 40) })
+    llmRequests.push({ system: String(body.messages?.[0]?.content ?? '').slice(0, 80), reply: text.slice(0, 40), laws: /## The Laws/.test(String(body.messages?.[0]?.content ?? '')), felt: (body.messages ?? []).some((m) => /\[Your inner sense right now/.test(String(m.content ?? ''))), temperature: body.temperature })
     if (body.stream) {
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       for (const piece of text.match(/.{1,24}/gs) ?? ['']) res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: piece } }] })}\n\n`)
@@ -254,6 +254,40 @@ async function main() {
     }
   }
 
+  if (want('mind')) {
+    console.log('\nStitch’s mind')
+    try {
+      const st = await run(`return await window.stitch.invoke('mind:enable', true)`)
+      check('it can be turned on', st?.enabled && st?.alive, JSON.stringify(st))
+      const before = llmRequests.length
+      const chatId = await run(`return await window.__chat.startChat('Hey, can you hear me?', [], { askBeforeGenerating: false })`)
+      await until(`const S = window.__stores; await S.loadCollection('chats'); const c = S.db.get('chats', '${chatId}'); const running = window.__chat.useRuntime.getState().running['${chatId}']; return c?.messages.some((m) => m.role === 'assistant' && m.content) && !running`, 'its reply', 60_000)
+      const sent = llmRequests.slice(before).filter((r) => r.laws || r.felt)
+      check('its core (the Laws) goes in the system prompt', sent.some((r) => r.laws), JSON.stringify(llmRequests.slice(before)).slice(0, 300))
+      check('its felt sense goes with the reply', sent.some((r) => r.felt))
+      const chat = await run(`return window.__stores.db.get('chats', '${chatId}')`)
+      check('the felt sense is never saved into the chat', !JSON.stringify(chat.messages).includes('inner sense'))
+      const inside = await run(`return await window.stitch.invoke('mind:inside')`)
+      check('the moment is in its memory and a bond formed', inside?.bond && (await run(`return (await window.stitch.invoke('mind:status')).memories`)) >= 1, JSON.stringify(inside?.bond ?? null).slice(0, 200))
+      const rec = await run(`return await window.stitch.invoke('mind:remember', 'can you hear me')`)
+      check('it can remember on purpose', rec && rec.found.length >= 1, JSON.stringify(rec))
+      await run(`location.hash = '#/mind'`)
+      await new Promise((r) => setTimeout(r, 1500))
+      const page = await run(`return document.body.innerText`)
+      check('the Mind page shows it', /Look inside/.test(page) && /Memories/.test(page) && !/ran into a problem/.test(page))
+      const look = await run(`const r = await window.__agentTools.run('look_at_screen', {}, {}); return r.text`)
+      check('an agent can’t see the Mind page', /private/i.test(look), look)
+      const reset = await run(`return await window.stitch.invoke('mind:reset')`)
+      check('reset makes a new mind', reset?.alive && reset.memories === 0, JSON.stringify(reset))
+      const trash = await run(`const S = window.__stores; await S.loadCollection('trash'); return S.db.all('trash').some((e) => e.what === 'Mind')`)
+      check('the old mind went to the Trash', trash)
+      await run(`return await window.stitch.invoke('mind:enable', false)`)
+      await run(`location.hash = '#/'`)
+    } catch (err) {
+      check('mind flow', false, err.message)
+    }
+  }
+
   if (want('story')) {
     console.log('\na story made, started and played')
     try {
@@ -344,7 +378,7 @@ async function main() {
 
   if (want('pages')) {
     console.log('\nevery page')
-    const pages = ['/', '/stories', '/stories/new', '/stories/compose', '/characters', '/characters/studio', '/comfyui', '/generate/image', '/generate/video', '/generate/audio', '/generate/voice', '/studio', '/studio/music', '/studio/music/library/songs', '/studio/music/radio', '/studio/3d', '/assets', '/projects', '/trash', '/models', '/skills', '/skills/edit/new', '/connectors', '/connectors?tab=keys', '/agents', '/settings', '/settings?tab=appearance', '/settings?tab=images', '/settings?tab=gpus', '/settings?tab=computers', '/settings?tab=engine', '/settings?tab=agents', '/settings?tab=automations', '/settings?tab=storage', '/settings?tab=backups', '/settings?tab=phone', '/settings?tab=updates']
+    const pages = ['/', '/stories', '/stories/new', '/stories/compose', '/characters', '/characters/studio', '/comfyui', '/generate/image', '/generate/video', '/generate/audio', '/generate/voice', '/studio', '/studio/music', '/studio/music/library/songs', '/studio/music/radio', '/studio/3d', '/assets', '/projects', '/trash', '/mind', '/models', '/skills', '/skills/edit/new', '/connectors', '/connectors?tab=keys', '/agents', '/settings', '/settings?tab=appearance', '/settings?tab=images', '/settings?tab=gpus', '/settings?tab=computers', '/settings?tab=engine', '/settings?tab=agents', '/settings?tab=automations', '/settings?tab=storage', '/settings?tab=backups', '/settings?tab=phone', '/settings?tab=updates']
     const broken = []
     for (const p of pages) {
       await run(`location.hash = ${JSON.stringify('#' + p)}`)

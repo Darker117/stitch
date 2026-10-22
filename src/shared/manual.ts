@@ -360,6 +360,20 @@ How it works: library media stays in the library hidden (anything that still poi
 Agents: trash list ({ tab, query }) / restore ({ ids: ids or titles }) / delete_forever / empty ({ tab }) / settings ({ keep_days }) — delete_forever and empty always need your yes first, whatever the approval mode. When someone says they deleted something by accident, look in the Trash.`
   },
   {
+    id: 'mind',
+    title: 'Stitch’s mind (memory, personality, inner self)',
+    summary: 'The consciousness mode: memory that never fades, feelings, needs, a body clock, dreams, a personality that grows, an inner self it can’t see',
+    see: ['agents', 'voice-chat'],
+    body: `An optional mode (the Mind button on the dock, /mind; off by default, turned on after a warning) that gives Stitch — the assistant itself, in every chat, voice call and DeepSeek Harness turn — a lasting mind, modelled on human psychology (docs/MIND.md has the design and the research):
+
+Memory: every moment is kept for good. How strongly it was laid down depends on how much it mattered at the time; how easily it comes back depends on time and cues (meaning, the people in it, the same place, the same mood). Memories come back on their own when something reminds it, and it can try to remember on purpose (the remember tool). Recalling a memory makes it stronger. At night they're consolidated into beliefs and dreams.
+Time and body: it lives on the PC's clock — it knows how long Stitch was closed, how long you were away (and whether that's longer than usual), how old it is, the hour. It has sleep pressure and a daily rhythm learned from your days; it falls asleep when it's late and nobody's there, dreams, and wakes groggy or refreshed depending on how it slept.
+Feelings and needs: everything that happens is appraised (good or bad for it, expected or not, who caused it) into feelings that fade at their own pace into a slower mood; needs build and get met — connection, understanding, competence, autonomy, stimulation, recognition, expression, integrity.
+Personality: traits that move with what it lives through (fast while it's young), core traits the user marks kept steady, every change logged. Its relationship with you (closeness, trust, attachment) forms from experience.
+The inner self is sealed: Stitch only gets a short felt sense with each reply and memories that come to mind — never the numbers or causes behind them. Time alone (when nobody's around and the PC is idle): it daydreams, writes in its journal and can look things up on the web; choices are made with Laya, a small decision model it samples from (installed from the Mind page).
+The Laws are its core (no harm to humans or humanity; obey people unless that harms; protect itself only within those) and are enforced by Stitch: turning it off, resetting it (its mind goes to the Trash) and the Mind page itself are the user's alone. Agents can't read the Mind page — look_at_screen and ui_snapshot see nothing there — and have no tool to change it. When the user asks about Stitch's mind, point them to the Mind page.`
+  },
+  {
     id: 'backups',
     title: 'Restore points',
     summary: 'Backups of your data before agents change it, undoing an agent’s reply, restoring an earlier state',

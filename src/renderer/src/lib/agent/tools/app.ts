@@ -1,7 +1,7 @@
 // App tools: app — what's open and running (`app_state`), moving around (`navigate`), the PC's navigation dock
 // (`dock`), searching everything by name (`find`), looking at the window (`look_at_screen`, vision models) and toasts
 // (`notify`).
-import { Bell, Compass, LayoutDashboard, PanelLeft, ScanEye, Search } from 'lucide-react'
+import { Bell, Brain, Compass, LayoutDashboard, PanelLeft, ScanEye, Search } from 'lucide-react'
 import { TRASH_TABS } from '@shared/trash'
 import type { AppSettings, LlmConnector } from '@shared/types'
 import { invoke } from '@/lib/api'
@@ -280,6 +280,7 @@ const DESTINATIONS: Record<string, { path: string; label: string; sections?: Rec
   assets: { path: '/assets', label: 'Assets' },
   projects: { path: '/projects', label: 'Projects' },
   trash: { path: '/trash', label: 'Trash (deleted things by tab; restore / delete for good)', sections: TRASH_SECTIONS },
+  mind: { path: '/mind', label: 'Mind (Stitch’s mind — the user’s own page; you can open it for them but never see it)' },
   models: { path: '/models', label: 'Models', sections: MODELS_TABS },
   skills: { path: '/skills', label: 'Skills' },
   skill_new: { path: '/skills/edit/new', label: 'New skill' },
@@ -433,8 +434,10 @@ export const tools: AppTool[] = [
     ui: { running: 'Looking at the screen', done: 'Looked at the screen', icon: ScanEye },
     run: async (args) => {
       if (isPhone) return fail('Looking at the screen only works on the PC — use ui_snapshot { text: true } to read it instead.')
-      const shot = await invoke('agent:screenshot')
       const loc = useAppLocation.getState()
+      // The Mind page is the creator's window into Stitch's mind: never seen by an agent (or by Stitch's own eyes).
+      if (loc.path.startsWith('/mind')) return ok({ page: 'Mind (private)', note: 'The user is on the Mind page — it’s private, and you can’t see it. Ask them if you need something from it.' })
+      const shot = await invoke('agent:screenshot')
       const info = await describePage(loc.path, loc.search)
       let controls: string | undefined
       if (args.with_controls === true) {
@@ -501,6 +504,24 @@ export const tools: AppTool[] = [
       else if (tone === 'error') toast.error(title, body)
       else toast.info(title, body)
       return ok({ shown: true })
+    }
+  },
+  {
+    spec: {
+      name: 'remember',
+      group: 'app',
+      description:
+        'Try to remember something on purpose — from any earlier conversation, call or time alone (your memory, when Stitch’s mind is on). Give what you’re trying to recall in a few words. You only get what you can reach: nothing, or a feeling that it’s on the tip of your tongue, is normal. Trying makes a memory easier to reach next time.',
+      parameters: { type: 'object', properties: { what: { type: 'string', description: 'What you’re trying to recall, in a few words.' } }, required: ['what'] }
+    },
+    ui: { running: 'Remembering', done: 'Remembered', icon: Brain, detail: 'what' },
+    run: async (args) => {
+      const what = str(args.what).trim().slice(0, 300)
+      if (!what) return fail('Say what you’re trying to remember.')
+      const r = await invoke('mind:remember', what).catch(() => null)
+      if (!r) return ok({ memory: 'off', note: 'You have no long-term memory right now (Stitch’s mind is off): only this conversation.' })
+      if (!r.found.length) return ok({ found: [], note: r.tip ? 'It’s on the tip of your tongue — you can feel there’s something, but it won’t come.' : 'Nothing comes back.' })
+      return ok({ found: r.found.map((m) => ({ memory: m.text, when: m.when })) })
     }
   }
 ]

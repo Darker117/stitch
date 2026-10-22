@@ -24,6 +24,7 @@ import { agentsDebug, dropMcpSession, mcpMissesWorkflow, mcpRelisting, mcpSessio
 import { bridgeModelId, bridgeReplyCap, onBridgeStream } from './model-bridge'
 import { onRelayResult } from './relay'
 import { workspacePath } from './workspaces'
+import { isSelf, mindSaid, mindTurn } from '../mind'
 import { readFileSync } from 'node:fs'
 import { isAbsolute, join } from 'node:path'
 
@@ -227,8 +228,11 @@ export function ultraNoteFor(chat: Pick<Chat, 'effort' | 'agent'>, agent: Pick<A
   return ultraTurnNote(kind, harnessId === 'dsh')
 }
 
-function promptBlocks(turn: Turn, opts: { fresh: boolean; cwd: string; workspace: boolean; earlier: ChatMessage[]; user: ChatMessage; context?: string; mode?: string }): AcpContent[] {
+function promptBlocks(turn: Turn, opts: { fresh: boolean; cwd: string; workspace: boolean; earlier: ChatMessage[]; user: ChatMessage; context?: string; mode?: string; mind?: { core: string; felt: string } | null }): AcpContent[] {
   const head: string[] = []
+  // Stitch's mind (docs/MIND.md): who it is leads a fresh session (it changes only when who it is changes); the felt
+  // sense comes with every prompt.
+  if (opts.mind && opts.fresh) head.push(opts.mind.core, '')
   if (opts.fresh) {
     head.push(agentPreamble(turn.agent, opts.cwd, opts.workspace, turn.harness.id))
     const before = transcript(opts.earlier)
@@ -239,6 +243,7 @@ function promptBlocks(turn: Turn, opts: { fresh: boolean; cwd: string; workspace
   }
   if (opts.context) head.push('', opts.context)
   if (turn.voice) head.push('', VOICE_NOTE)
+  if (opts.mind) head.push('', opts.mind.felt)
   const blocks: AcpContent[] = []
   const text = opts.user.content.trim()
   const assets = (opts.user.attachments ?? []).map((id) => db('assets').get(id)).filter((a) => !!a)
@@ -455,7 +460,9 @@ async function startTurn(req: AgentSendRequest, start: { canceled: boolean }): P
   const mode = ultraNoteFor(chat, agent, h.id, turn.voice)
   // (Micro-turn voice chat: the request their words add up to, spoken over several messages already in the chat.)
   const asked = req.prompt?.trim() ? { ...user, content: req.prompt.trim() } : user
-  const prompt = promptBlocks(turn, { fresh: session.fresh, cwd: session.cwd, workspace: session.workspace, earlier, user: asked, context: req.context, mode })
+  // Stitch itself hears their words and answers with its felt sense (other agents and helpers have no mind).
+  const mind = isSelf(agent.id) ? mindTurn(asked.content, turn.voice ? 'voice' : 'typed', chat.id) : null
+  const prompt = promptBlocks(turn, { fresh: session.fresh, cwd: session.cwd, workspace: session.workspace, earlier, user: asked, context: req.context, mode, mind })
   turns.set(chat.id, turn)
   bySession.set(turn.sessionId, turn)
   progress(turn)
@@ -507,6 +514,14 @@ function finish(turn: Turn, stopReason: string, error?: string): void {
   for (const resolve of turn.permissions.values()) resolve({ outcome: { outcome: 'cancelled' } })
   turn.permissions.clear()
   if (!turn.canceled) commitText(turn)
+  // What it said this turn goes back to its mind (a turn of its own in the background is its own business).
+  if (isSelf(turn.agent.id) && !turn.background) {
+    const said = (db('chats').get(turn.chatId)?.messages ?? [])
+      .filter((m) => m.role === 'assistant' && m.createdAt >= turn.startedAt && m.content.trim())
+      .map((m) => m.content.trim())
+      .join('\n')
+    if (said) mindSaid(said, turn.voice ? 'voice' : 'typed', turn.chatId)
+  }
   // Calls the harness never closed (cancelled mid-way) stop spinning.
   mutate(turn.chatId, (c) => ({
     ...c,

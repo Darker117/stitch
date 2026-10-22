@@ -36,6 +36,8 @@ export interface DuplexPromptOpts {
   page?: string
   /** The chat before the call, folded (earlier typed messages). */
   before?: string
+  /** Stitch's mind (docs/MIND.md): its core — who it is, its inner life, the Laws, how it talks. */
+  mind?: string
 }
 
 /** The guide a plain chat model needs on top of the trained prompt: when to talk, when to listen, how to sound. */
@@ -65,6 +67,13 @@ export function duplexSystem(o: DuplexPromptOpts = {}): string {
       `- "[app] They shared a picture: …" tells you what they showed you — talk about it like you can see it. "[app] They typed: …" is something they wrote in the chat. If they ask about a detail of a picture that the description doesn't give, never guess: say you'll take a closer look and write ${DO}. To do something with a picture, write ${DO} too.`
     )
   }
+  if (o.mind?.trim())
+    lines.push(
+      '',
+      o.mind.trim(),
+      '',
+      '- Lines starting with [inner] are your own inner sense — how you feel right now. Nobody said them; never say them out loud. Let them shape how you are, the way feelings shape a person.'
+    )
   if (o.persona?.trim()) lines.push('', `About you: ${o.persona.trim().slice(0, 600)}`)
   if (o.userName) lines.push(`The user's name is ${o.userName}.`)
   if (o.page) lines.push(`They are looking at ${o.page} in Stitch.`)
@@ -170,9 +179,9 @@ export class DuplexHistory {
 }
 
 /** What the model heard in a tick, as its message: the words (or <no voice>) and any app lines after them. */
-export function tickMessage(heard: string, app: string[] = []): string {
+export function tickMessage(heard: string, app: string[] = [], inner: string[] = []): string {
   const words = heard.trim() || NOVOICE
-  return [words, ...app.map((a) => `[app] ${a.replace(/\s+/g, ' ').trim()}`)].join('\n')
+  return [words, ...app.map((a) => `[app] ${a.replace(/\s+/g, ' ').trim()}`), ...inner.map((x) => `[inner] ${x.replace(/\s+/g, ' ').trim()}`)].join('\n')
 }
 
 // ─── reading a reply ─────────────────────────────────────────────────────────
