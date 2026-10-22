@@ -73,6 +73,7 @@ import {
   displayTracks,
   frameRound,
   neighbours,
+  onTimeline,
   rulerLabel,
   shortDuration,
   snapDelta,
@@ -674,7 +675,7 @@ export function TimelinePanel(): React.JSX.Element {
       e.preventDefault()
       e.dataTransfer.dropEffect = 'copy'
       const asset = dragState.asset
-      const kind: ClipKind | null = asset ? asset.kind : null
+      const kind: ClipKind | null = asset && onTimeline(asset) ? asset.kind : null
       const z = zoomRef.current
       const range = dragState.range
       const dur = dragState.assets?.length
@@ -748,7 +749,7 @@ export function TimelinePanel(): React.JSX.Element {
       if (!paths.length) return
       const imported = await importFiles(paths)
       let t = start
-      for (const a of imported) {
+      for (const a of imported.filter(onTimeline)) {
         const lane = g?.trackId ? tlRef.current.tracks.find((x) => x.id === g.trackId) : undefined
         placeAsset(a, { start: t, trackId: lane && trackAccepts(lane, a.kind) ? lane.id : undefined })
         t += a.kind === 'image' ? DEFAULT_STILL : (a.duration ?? DEFAULT_STILL)

@@ -1,0 +1,431 @@
+// End-to-end smoke test of the real app, without a GPU or any of the user's services: starts a stand-in ComfyUI
+// (scripts/mock-comfyui.mjs) and a scripted OpenAI-compatible text model, builds a development snapshot of Stitch,
+// launches it on a throwaway profile (every default connector off, no managed ComfyUI, no discovery) and drives it
+// through the window like a person would: an image through the job queue into the library, that picture animated (FastH3),
+// a 20 s long scene (two clips, the second on H3 Reference from the first's last frame, joined), a chat turn, a story
+// made, started and played, then every page visited — any page that shows its error card, any error in the window's console
+// and any ERROR in main's log fails the run.
+//   node scripts/e2e-smoke.mjs [--skip-build] [--keep] [--only image,video,scene,chat,story,ocr,pages] [--ocr <folder with det.onnx, rec.onnx, rec.yml>]
+// (without --ocr the text reader is only asked whether it's installed — nothing downloads)
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const require = createRequire(join(root, 'package.json'))
+const WebSocket = require('ws')
+const has = (f) => process.argv.includes(f)
+const only = has('--only') ? new Set(process.argv[process.argv.indexOf('--only') + 1].split(',')) : null
+const want = (step) => !only || only.has(step)
+const BUILD = join(root, 'node_modules', '.cache', 'stitch-e2e', 'build')
+const ocrModels = has('--ocr') ? resolve(process.argv[process.argv.indexOf('--ocr') + 1]) : ''
+const work = mkdtempSync(join(tmpdir(), 'stitch-e2e-'))
+const profile = join(work, 'profile')
+const children = []
+let failures = 0
+const t0 = Date.now()
+const log = (m) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1).padStart(5)}s] ${m}`)
+const check = (name, ok, detail = '') => {
+  console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${name}${ok || !detail ? '' : ` — ${String(detail).slice(0, 400)}`}`)
+  if (!ok) failures++
+}
+
+const freePort = () =>
+  new Promise((res) => {
+    const s = createServer()
+    s.listen(0, '127.0.0.1', () => {
+      const p = s.address().port
+      s.close(() => res(p))
+    })
+  })
+
+// ─── A scripted text model ───────────────────────────────────────────────────
+const PASSAGE = 'You draw your sword. Wind howls across the ridge, and far below the lanterns of the valley flicker as the storm rolls in.'
+const llmRequests = []
+function reply(body) {
+  const system = String(body.messages?.find((m) => m.role === 'system')?.content ?? '')
+  if (body.response_format?.type === 'json_object' || /json only|answer with json|reply with json/i.test(system)) return '{}'
+  if (/title/i.test(system) && (body.max_tokens ?? 999) < 200) return 'Smoke test'
+  // a chat agent's request offers its tools; the narrator's doesn't
+  if (!body.tools?.length && /narrat|story|adventure/i.test(system)) return PASSAGE
+  return 'Hello from the mock model — everything is working.'
+}
+const llm = createServer((req, res) => {
+  let raw = ''
+  req.on('data', (c) => (raw += c))
+  req.on('end', () => {
+    if (req.url?.endsWith('/models')) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      return res.end(JSON.stringify({ data: [{ id: 'mock', object: 'model' }] }))
+    }
+    let body = {}
+    try {
+      body = JSON.parse(raw || '{}')
+    } catch {}
+    const text = reply(body)
+    llmRequests.push({ system: String(body.messages?.[0]?.content ?? '').slice(0, 80), reply: text.slice(0, 40), laws: /## The Laws/.test(String(body.messages?.[0]?.content ?? '')), felt: (body.messages ?? []).some((m) => /\[Your inner sense right now/.test(String(m.content ?? ''))), temperature: body.temperature })
+    if (body.stream) {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      for (const piece of text.match(/.{1,24}/gs) ?? ['']) res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: piece } }] })}\n\n`)
+      res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 20, total_tokens: 70 } })}\n\n`)
+      res.end('data: [DONE]\n\n')
+    } else {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ id: 'x', object: 'chat.completion', choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 20 } }))
+    }
+  })
+})
+
+async function main() {
+  const llmPort = await freePort()
+  await new Promise((r) => llm.listen(llmPort, '127.0.0.1', r))
+  const comfyPort = await freePort()
+  const comfy = spawn(process.execPath, [join(root, 'scripts', 'mock-comfyui.mjs'), '--port', String(comfyPort), '--dir', join(work, 'comfy'), '--delay', '150'], { stdio: 'ignore', windowsHide: true })
+  children.push(comfy)
+  log(`mock text model on ${llmPort}, mock ComfyUI on ${comfyPort}`)
+
+  // The throwaway profile: forward slashes (Git Bash collapses backslashes), every default connector present and off.
+  const slash = (p) => p.replace(/\\/g, '/')
+  const now = Date.now()
+  mkdirSync(join(profile, 'data'), { recursive: true })
+  writeFileSync(
+    join(profile, 'data', 'settings.json'),
+    JSON.stringify({ libraryDir: slash(join(work, 'library')), onboardingDone: true, defaultLlm: { connectorId: 'mock-llm', model: 'mock' }, gpu: { enabled: [], managed: false }, agents: { dsh: { enabled: false, autoStart: false }, resume: false }, web: { enabled: false }, remote: null, cluster: null })
+  )
+  const off = (id, name, extra) => ({ id, name, ...extra, enabled: false, createdAt: now })
+  writeFileSync(
+    join(profile, 'data', 'connectors.json'),
+    JSON.stringify({
+      'comfy-local': off('comfy-local', 'ComfyUI', { category: 'comfy', url: 'http://127.0.0.1:8188', roles: [] }),
+      lmstudio: off('lmstudio', 'LM Studio', { category: 'llm', kind: 'lmstudio', baseUrl: 'http://127.0.0.1:1234/v1', hasKey: false }),
+      ollama: off('ollama', 'Ollama', { category: 'llm', kind: 'ollama', baseUrl: 'http://127.0.0.1:11434', hasKey: false }),
+      strata: off('strata', 'Strata', { category: 'llm', kind: 'strata', baseUrl: 'http://127.0.0.1:8080/v1', hasKey: false }),
+      'voice-local': off('voice-local', 'Stitch Voice (Qwen3-TTS)', { category: 'voice', kind: 'local-qwen', baseUrl: 'http://127.0.0.1:7862', hasKey: false }),
+      'voice-kokoro': off('voice-kokoro', 'Kokoro (local)', { category: 'voice', kind: 'local-kokoro', hasKey: false }),
+      'voice-pocket': off('voice-pocket', 'Pocket TTS (local)', { category: 'voice', kind: 'local-pocket', hasKey: false }),
+      'mock-llm': { id: 'mock-llm', name: 'Mock model', category: 'llm', kind: 'openai-compatible', baseUrl: `http://127.0.0.1:${llmPort}/v1`, hasKey: false, enabled: true, createdAt: now, models: [{ id: 'mock', name: 'mock', contextLength: 32768 }] },
+      'mock-comfy': { id: 'mock-comfy', name: 'Mock ComfyUI', category: 'comfy', url: `http://127.0.0.1:${comfyPort}`, roles: [], enabled: true, createdAt: now }
+    })
+  )
+
+  if (!has('--skip-build') || !existsSync(join(BUILD, 'main', 'index.js'))) {
+    log('building a development snapshot…')
+    const b = spawnSync(process.execPath, [join(root, 'node_modules', 'electron-vite', 'bin', 'electron-vite.js'), 'build', '--mode', 'development', '--outDir', BUILD], { cwd: root, env: { ...process.env, NODE_ENV: 'development' }, encoding: 'utf8', timeout: 600_000 })
+    if (b.status !== 0) throw new Error(`build failed: ${(b.stderr || b.stdout || '').slice(-800)}`)
+  }
+
+  const cdpPort = await freePort()
+  const electron = require('electron')
+  // (ELECTRON_RUN_AS_NODE must be absent, not empty: being set at all makes Electron plain Node)
+  // Nothing downloads by itself (llama.cpp), Stitch's own ComfyUI lives in the run's folder and keeps off 8190+.
+  const env = { ...process.env, STITCH_USERDATA: slash(profile), STITCH_DISCOVERY_OFF: '1', STITCH_STRATA_NO_DEFAULT_PORT: '1', STITCH_NO_NOTIFY: '1', STITCH_NO_WATCHDOG: '1', STITCH_LLAMA_NO_INSTALL: '1', STITCH_COMFY_ENGINE: slash(join(work, 'comfy-engine')), STITCH_COMFY_BASE_PORT: '18290', STITCH_OCR_DIR: slash(ocrModels || join(work, 'ocr')) }
+  delete env.ELECTRON_RUN_AS_NODE
+  const app = spawn(electron, [join(BUILD, 'main', 'index.js'), `--remote-debugging-port=${cdpPort}`, '--disable-features=CalculateNativeWinOcclusion'], {
+    cwd: root,
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true
+  })
+  children.push(app)
+  let appOut = ''
+  app.stdout.on('data', (d) => (appOut = (appOut + d).slice(-40000)))
+  app.stderr.on('data', (d) => (appOut = (appOut + d).slice(-40000)))
+  log('Stitch starting…')
+
+  // ─── The window over the DevTools protocol ─────────────────────────────────
+  let target
+  for (let i = 0; i < 120 && !target; i++) {
+    await new Promise((r) => setTimeout(r, 500))
+    try {
+      const list = await (await fetch(`http://127.0.0.1:${cdpPort}/json`)).json()
+      target = list.find((t) => t.type === 'page' && !/devtools/.test(t.url))
+    } catch {}
+  }
+  if (!target) throw new Error(`the window never came up: ${appOut.slice(-600)}`)
+  const ws = new WebSocket(target.webSocketDebuggerUrl, { perMessageDeflate: false })
+  await new Promise((r, j) => (ws.on('open', r), ws.on('error', j)))
+  let id = 0
+  const pending = new Map()
+  const consoleErrors = []
+  ws.on('message', (data) => {
+    const m = JSON.parse(data)
+    if (m.id && pending.has(m.id)) {
+      pending.get(m.id)(m)
+      pending.delete(m.id)
+    } else if (m.method === 'Runtime.exceptionThrown') consoleErrors.push(m.params.exceptionDetails?.exception?.description ?? m.params.exceptionDetails?.text ?? 'exception')
+    else if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') consoleErrors.push(m.params.args?.map((a) => a.value ?? a.description ?? '').join(' '))
+  })
+  const call = (method, params = {}) =>
+    new Promise((res) => {
+      const my = ++id
+      pending.set(my, res)
+      ws.send(JSON.stringify({ id: my, method, params }))
+    })
+  await call('Runtime.enable')
+  const run = async (expr, timeout = 120_000) => {
+    const r = await call('Runtime.evaluate', { expression: `(async () => { ${expr} })()`, awaitPromise: true, returnByValue: true, timeout })
+    if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description ?? JSON.stringify(r.result.exceptionDetails).slice(0, 400))
+    return r.result?.result?.value
+  }
+  const until = async (expr, what, ms = 60_000) => {
+    const end = Date.now() + ms
+    let last
+    while (Date.now() < end) {
+      last = await run(expr).catch((e) => ({ error: String(e) }))
+      if (last && !last.error && last !== false) return last
+      await new Promise((r) => setTimeout(r, 400))
+    }
+    throw new Error(`${what} — gave up; last: ${JSON.stringify(last).slice(0, 300)}`)
+  }
+
+  let picture
+  await until(`return !!window.__agentTools && !!window.__chat && !!window.__stores && document.readyState === 'complete'`, 'the app’s dev hooks', 90_000)
+  log('the window is up')
+
+  if (want('image')) {
+    console.log('\nan image through the queue')
+    try {
+      const ready = await until(
+        `const g = window.__stores.useGen.getState(); await g.refreshRecipes?.(); const r = g.recipes.find((x) => x.id === 'qwen21-t2i'); return r?.available ? r.name : false`,
+        'Qwen Image on the mock ComfyUI',
+        60_000
+      )
+      check('a recipe is available on the mock ComfyUI', !!ready, ready)
+      const jobId = await run(`const g = window.__stores.useGen.getState(); const jobs = await g.submit({ recipeId: 'qwen21-t2i', params: { prompt: 'e2e: a lighthouse at dusk', aspect: '1:1' }, origin: { type: 'generate', id: 'image' } }); return jobs[0]?.id`)
+      check('Generate queued a job', !!jobId, jobId)
+      const done = await until(`const g = window.__stores.useGen.getState(); const j = g.jobs['${jobId}']; return j && (j.status === 'done' || j.status === 'error' || j.status === 'canceled') ? { status: j.status, outputs: j.outputs, error: j.error } : false`, 'the job finishing', 60_000)
+      check('the job finished', done.status === 'done', JSON.stringify(done))
+      const file = await run(`const S = window.__stores; await S.loadCollection('assets', true); const a = S.db.get('assets', ${JSON.stringify(done.outputs?.[0] ?? '')}); if (!a) return { found: false }; const r = await fetch(S.fileUrl(a.path)); return { found: true, kind: a.kind, ok: r.ok, bytes: (await r.arrayBuffer()).byteLength }`)
+      check('the picture is in the library and loads', file.found && file.ok && file.bytes > 100 && file.kind === 'image', JSON.stringify(file))
+      const described = await run(`return window.__stores.db.get('assets', ${JSON.stringify(done.outputs?.[0] ?? '')})?.description ?? null`)
+      check('it carries a description for text models', typeof described === 'string' && /Picture/.test(described) && /lighthouse/.test(described), described)
+      picture = done.outputs?.[0]
+      // Regenerate: the same request with a new seed, back in Generate's feed
+      const again = JSON.parse(await run(`const r = await window.__agentTools.run('regenerate', { asset: ${JSON.stringify(picture ?? '')} }, {}); return r.text`, 60_000))
+      check('Regenerate queues it again', Array.isArray(again.queued) && again.queued.length === 1, JSON.stringify(again))
+      const redone = await until(`const g = window.__stores.useGen.getState(); const j = g.jobs['${again.queued?.[0] ?? ''}']; return j && (j.status === 'done' || j.status === 'error') ? { status: j.status, outputs: j.outputs, origin: j.origin, prompt: j.params.prompt, seed: j.params.seed } : false`, 'the regenerated job finishing', 60_000)
+      check('…with the same prompt and origin, a new seed, into the library', redone.status === 'done' && redone.outputs?.length === 1 && redone.outputs[0] !== picture && redone.prompt === 'e2e: a lighthouse at dusk' && redone.origin?.type === 'generate' && (redone.seed === undefined || redone.seed === -1), JSON.stringify(redone))
+    } catch (err) {
+      check('image flow', false, err.message)
+    }
+  }
+
+  if (want('video')) {
+    console.log('\na picture brought to life (FastH3)')
+    try {
+      const r = JSON.parse(await run(`const r = await window.__agentTools.run('animate_image', { asset_id: ${JSON.stringify(picture ?? '')}, prompt: 'the waves roll in; nobody speaks', duration: 3, wait: true }, {}); return r.text`, 180_000))
+      const clip = r.assets?.[0]?.id ?? r.assets?.[0] // renderResult lists them as { id, kind, … }
+      check('animate_image made a clip', !!clip && !r.error, JSON.stringify(r).slice(0, 300))
+      const a = await run(`const S = window.__stores; await S.loadCollection('assets', true); const a = S.db.get('assets', ${JSON.stringify(clip ?? '')}); return a ? { kind: a.kind, duration: a.duration } : null`)
+      check('the clip is in the library', a?.kind === 'video' && a.duration > 2, JSON.stringify(a))
+    } catch (err) {
+      check('video flow', false, err.message)
+    }
+  }
+
+  if (want('scene')) {
+    console.log('\na long scene (two clips, joined)')
+    try {
+      const r = JSON.parse(await run(`const r = await window.__agentTools.run('long_scene', { prompt: 'A lighthouse keeper climbs the stairs at dusk', seconds: 20, beats: ['The keeper starts up the spiral stairs, lantern in hand.', 'At the top the keeper lights the great lamp and looks out to sea.'], timeline: 'none' }, {}); return r.text`, 120_000))
+      check('long_scene started', !!r.started && r.clips?.length === 2, JSON.stringify(r).slice(0, 300))
+      const end = await until(`const r = JSON.parse((await window.__agentTools.run('long_scene', { action: 'status', scene: ${JSON.stringify(r.started ?? '')} }, {})).text); return r.status === 'done' || r.status === 'paused' || r.status === 'stopped' ? r : false`, 'the scene finishing', 120_000)
+      check('the scene finished and was joined', end.status === 'done' && !!end.joined_asset, JSON.stringify(end).slice(0, 300))
+      const joined = await run(`const S = window.__stores; await S.loadCollection('assets', true); const id = JSON.parse((await window.__agentTools.run('long_scene', { action: 'status', scene: ${JSON.stringify(r.started ?? '')} }, {})).text).joined_asset; const a = S.db.get('assets', id); return a ? { kind: a.kind, duration: a.duration } : null`)
+      check('the joined video is about 20 s', joined?.kind === 'video' && Math.abs((joined.duration ?? 0) - 20.2) < 1, JSON.stringify(joined))
+    } catch (err) {
+      check('long scene flow', false, err.message)
+    }
+  }
+
+  if (want('chat')) {
+    console.log('\na chat turn')
+    try {
+      const chatId = await run(`return await window.__chat.startChat('Say hello', [], { askBeforeGenerating: false })`)
+      check('a chat was started', !!chatId, chatId)
+      const answer = await until(`const S = window.__stores; await S.loadCollection('chats'); const c = S.db.get('chats', '${chatId}'); const running = window.__chat.useRuntime.getState().running['${chatId}']; const a = c?.messages.filter((m) => m.role === 'assistant' && m.content).pop(); return a && !running ? a.content : false`, 'the reply', 60_000)
+      check('the agent answered with the model’s words', /mock model/i.test(answer), answer)
+    } catch (err) {
+      const seen = await run(`const S = window.__stores; const c = S.db.all('chats').sort((a, b) => b.createdAt - a.createdAt)[0]; return c ? { agent: c.agent, llm: c.llm, running: window.__chat.useRuntime.getState().running[c.id], messages: c.messages.map((m) => m.role + ': ' + String(m.content ?? '').slice(0, 160)) } : null`).catch(() => null)
+      check('chat flow', false, `${err.message} — ${JSON.stringify(seen)}`)
+    }
+  }
+
+  if (want('mind')) {
+    console.log('\nStitch’s mind')
+    try {
+      const st = await run(`return await window.stitch.invoke('mind:enable', true)`)
+      check('it can be turned on', st?.enabled && st?.alive, JSON.stringify(st))
+      const before = llmRequests.length
+      const chatId = await run(`return await window.__chat.startChat('Hey, can you hear me?', [], { askBeforeGenerating: false })`)
+      await until(`const S = window.__stores; await S.loadCollection('chats'); const c = S.db.get('chats', '${chatId}'); const running = window.__chat.useRuntime.getState().running['${chatId}']; return c?.messages.some((m) => m.role === 'assistant' && m.content) && !running`, 'its reply', 60_000)
+      const sent = llmRequests.slice(before).filter((r) => r.laws || r.felt)
+      check('its core (the Laws) goes in the system prompt', sent.some((r) => r.laws), JSON.stringify(llmRequests.slice(before)).slice(0, 300))
+      check('its felt sense goes with the reply', sent.some((r) => r.felt))
+      const chat = await run(`return window.__stores.db.get('chats', '${chatId}')`)
+      check('the felt sense is never saved into the chat', !JSON.stringify(chat.messages).includes('inner sense'))
+      const inside = await run(`return await window.stitch.invoke('mind:inside')`)
+      check('the moment is in its memory and a bond formed', inside?.bond && (await run(`return (await window.stitch.invoke('mind:status')).memories`)) >= 1, JSON.stringify(inside?.bond ?? null).slice(0, 200))
+      const rec = await run(`return await window.stitch.invoke('mind:remember', 'can you hear me')`)
+      check('it can remember on purpose', rec && rec.found.length >= 1, JSON.stringify(rec))
+      await run(`location.hash = '#/mind'`)
+      await new Promise((r) => setTimeout(r, 1500))
+      const page = await run(`return document.body.innerText`)
+      check('the Mind page shows it', /Look inside/.test(page) && /Memories/.test(page) && !/ran into a problem/.test(page))
+      const look = await run(`const r = await window.__agentTools.run('look_at_screen', {}, {}); return r.text`)
+      check('an agent can’t see the Mind page', /private/i.test(look), look)
+      const t = await run(`return await window.stitch.invoke('mind:devShare', 'I keep thinking about the coffee game.')`)
+      check('a thought it shares lands in its own chat', !!t?.chatId && (await run(`const S = window.__stores; await S.loadCollection('chats'); return S.db.get('chats', '${t?.chatId}')?.messages.some((m) => m.role === 'assistant' && /coffee game/.test(m.content))`)), JSON.stringify(t))
+      const missed = await run(`return await window.stitch.invoke('mind:thoughts', 0)`)
+      check('a phone that was away can catch up on it', missed?.some((x) => x.id === t?.id), JSON.stringify(missed).slice(0, 200))
+      await run(`return await window.stitch.invoke('settings:update', { mind: { phone: { dream: true } } })`)
+      const snap = await run(`return await window.stitch.invoke('mind:snapshot')`)
+      check('the phone gets a copy of its mind to dream with (no embeddings)', snap?.memories?.length >= 1 && snap.memories.every((m) => !m.vec), JSON.stringify(snap?.memories?.length))
+      const merged = await run(`return await window.stitch.invoke('mind:merge', { dreams: [{ id: 'pd1', at: Date.now() - 60000, replayed: [], reading: { dream: 'On the phone I dreamt of a long dark hallway of coffee cups.', valence: 0.2, arousal: 0.5, softened: [], insights: [], self: '', links: [] } }] })`)
+      const mem = await run(`return (await window.stitch.invoke('mind:memories', { query: 'hallway of coffee cups' })).length`)
+      check('a dream it had on the phone joins its memory when the phone reconnects', merged?.merged === 1 && mem >= 1, JSON.stringify(merged))
+      const reset = await run(`return await window.stitch.invoke('mind:reset')`)
+      check('reset makes a new mind', reset?.alive && reset.memories === 0, JSON.stringify(reset))
+      const trash = await run(`const S = window.__stores; await S.loadCollection('trash'); return S.db.all('trash').some((e) => e.what === 'Mind')`)
+      check('the old mind went to the Trash', trash)
+      await run(`return await window.stitch.invoke('mind:enable', false)`)
+      await run(`location.hash = '#/'`)
+    } catch (err) {
+      check('mind flow', false, err.message)
+    }
+  }
+
+  if (want('story')) {
+    console.log('\na story made, started and played')
+    try {
+      const tool = (name, args) => run(`const r = await window.__agentTools.run(${JSON.stringify(name)}, ${JSON.stringify(args)}, {}); return r.text`, 120_000).then((t) => JSON.parse(t))
+      const made = await tool('create_story', { title: 'E2E ridge', description: 'A smoke test.', opening: 'You stand on a windswept ridge above a sleeping valley.', confirm: true })
+      const scenario = made.id ?? made.scenario?.id ?? made.scenario_id
+      check('create_story made a scenario', !!scenario, JSON.stringify(made))
+      const started = await tool('start_story', { scenario, play_as: 'yourself', begin: false, confirm: true })
+      const adventure = started.id ?? started.adventure?.id ?? started.adventure_id
+      check('start_story made an adventure', !!adventure, JSON.stringify(started))
+      const turn = await tool('story_turn', { adventure, mode: 'do', text: 'draw my sword' })
+      const passage = JSON.stringify(turn)
+      check('story_turn wrote the next passage', passage.includes('lanterns of the valley'), passage)
+    } catch (err) {
+      check('story flow', false, err.message)
+    }
+  }
+
+  if (want('comfyui')) {
+    console.log('\nStitch’s own ComfyUI')
+    const st = await run(`return await window.__stores.invoke('comfyEngine:status')`)
+    check('the engine reports its status', !!st && typeof st.root === 'string' && st.root.includes('comfy-engine'), JSON.stringify({ root: st?.root, bundled: st?.bundled, installed: !!st?.installed }))
+    if (existsSync(join(root, 'resources', 'comfyui', 'VERSION.json'))) check('the bundled ComfyUI is found', !!st.bundled, st.bundled)
+    const places = await run(`return await window.__stores.invoke('comfyEngine:places')`)
+    check('it offers drives to set up on', Array.isArray(places) && places.length > 0 && places.some((p) => p.suggested), JSON.stringify(places?.slice(0, 2)))
+    // Other apps: the proxy in front of the mock ComfyUI.
+    const port = await freePort()
+    await run(`await window.__stores.invoke('settings:update', { comfyEngine: { expose: { on: true, port: ${port}, target: 'mock-comfy' } } }); return true`)
+    const urls = await until(`const s = await window.__stores.invoke('comfyEngine:status'); return s.expose.urls.length ? s.expose : false`, 'the address for other apps', 15_000)
+    check('it listens for other apps', urls.urls[0] === `http://127.0.0.1:${port}` && urls.target?.id === 'mock-comfy', JSON.stringify(urls))
+    const base = `http://127.0.0.1:${port}`
+    const stats = await fetch(`${base}/system_stats`).then(async (r) => ({ status: r.status, json: await r.json().catch(() => null) }))
+    check('an app reaches ComfyUI through it', stats.status === 200 && !!stats.json?.system, JSON.stringify(stats).slice(0, 200))
+    const evil = await fetch(`${base}/system_stats`, { headers: { origin: 'http://evil.example' } })
+    check('a web page it doesn’t allow is turned away', evil.status === 403, evil.status)
+    await run(`await window.__stores.invoke('settings:update', { comfyEngine: { expose: { on: true, port: ${port}, target: 'mock-comfy', cors: 'http://good.example' } } }); return true`)
+    const good = await fetch(`${base}/system_stats`, { headers: { origin: 'http://good.example' } })
+    check('an allowed page gets CORS headers', good.status === 200 && good.headers.get('access-control-allow-origin') === 'http://good.example', `${good.status} ${good.headers.get('access-control-allow-origin')}`)
+    const pre = await fetch(`${base}/prompt`, { method: 'OPTIONS', headers: { origin: 'http://good.example', 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type' } })
+    check('its preflight is answered', pre.status === 204 && /POST/.test(pre.headers.get('access-control-allow-methods') ?? ''), pre.status)
+    const wsOk = await new Promise((res) => {
+      const s = new WebSocket(`ws://127.0.0.1:${port}/ws?clientId=e2e`)
+      const t = setTimeout(() => (s.close(), res('timeout')), 5000)
+      s.on('open', () => (clearTimeout(t), s.close(), res('open')))
+      s.on('error', (e) => (clearTimeout(t), res(String(e.message))))
+    })
+    check('its WebSocket passes through', wsOk === 'open', wsOk)
+    await run(`await window.__stores.invoke('settings:update', { comfyEngine: { expose: { on: false } } }); return true`)
+    const off = await until(`const s = await window.__stores.invoke('comfyEngine:status'); return s.expose.urls.length ? false : true`, 'the address closing', 10_000)
+    const gone = await fetch(`${base}/system_stats`).then((r) => r.status).catch(() => 'refused')
+    check('switching it off closes the address', off && gone === 'refused', gone)
+  }
+
+  if (want('ocr')) {
+    console.log('\nthe text reader and Edit picture')
+    try {
+      const st = await run(`return await window.__stores.invoke('ocr:status')`)
+      check('the text reader says whether it’s installed', typeof st?.installed === 'boolean' && (st.installed === !!ocrModels), JSON.stringify(st))
+      // A poster with words on it, imported like a user's picture.
+      const sharp = require('sharp')
+      const poster = join(work, 'poster.png')
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="600"><rect width="900" height="600" fill="#1b1430"/><text x="450" y="200" font-family="Arial" font-weight="bold" font-size="96" fill="#ffd27a" text-anchor="middle">NEON NIGHTS</text><text x="450" y="470" font-family="Arial" font-size="54" fill="#ffffff" text-anchor="middle">Opening Friday</text></svg>`
+      await sharp(Buffer.from(svg)).png().toFile(poster)
+      const id = await run(`const a = await window.__stores.invoke('assets:import', [${JSON.stringify(slash(poster))}]); await window.__stores.loadCollection('assets', true); return a[0]?.id`)
+      check('a picture imported to read', !!id, id)
+      if (ocrModels) {
+        const read = await run(`const r = await window.__stores.invoke('ocr:read', { assetId: '${id}' }); return r.lines.map((l) => l.text)`, 60_000)
+        check('it reads the words in the picture', read.join(' ').includes('NEON NIGHTS') && read.join(' ').includes('Opening Friday'), JSON.stringify(read))
+        const c = await run(`return await window.__stores.invoke('ocr:check', { assetId: '${id}' }, [{ id: 't', kind: 'text', x: 0.15, y: 0.18, w: 0.7, h: 0.2, desc: '', text: 'NEON NIGHTS' }, { id: 'c', kind: 'text', x: 0.2, y: 0.7, w: 0.6, h: 0.15, desc: '', text: 'Opening Saturday' }])`, 60_000)
+        check('and checks text boxes against it', c.checks.find((x) => x.id === 't')?.status === 'ok' && c.checks.find((x) => x.id === 'c')?.status === 'misspelled', c.summary)
+      }
+      // The lightbox's Edit picture: the dialog, its ways, Find text.
+      await run(`await window.__agentTools.run('open_asset', { asset_id: '${id}' }); return true`)
+      await until(`return [...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Edit picture')`, 'the lightbox', 15_000)
+      await run(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Edit picture').click(); return true`)
+      const dialog = await until(`const d = [...document.querySelectorAll('[role=dialog]')].find((x) => x.textContent.includes('Edit picture')); return d ? d.textContent.slice(0, 400) : false`, 'the Edit picture dialog', 15_000)
+      check('Edit picture opens from the lightbox', /Find text/.test(dialog) && /Change it|Make it again|No image editor/.test(dialog), dialog.slice(0, 160))
+      if (ocrModels) {
+        await run(`[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.trim() === 'Find text').click(); return true`)
+        const boxed = await until(`const d = [...document.querySelectorAll('[role=dialog]')].find((x) => x.textContent.includes('Edit picture')); const vals = [...(d?.querySelectorAll('input, textarea') ?? [])].map((i) => i.value); return vals.some((v) => v.includes('NEON NIGHTS')) ? vals.filter(Boolean) : false`, 'Find text boxing the words', 60_000)
+        check('Find text puts a box around each line with its words', boxed.some((v) => v.includes('Opening Friday')), JSON.stringify(boxed).slice(0, 200))
+      }
+      await run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true`)
+    } catch (e) {
+      check('the text reader and Edit picture', false, String(e).slice(0, 300))
+    }
+  }
+
+  if (want('pages')) {
+    console.log('\nevery page')
+    const pages = ['/', '/stories', '/stories/new', '/stories/compose', '/characters', '/characters/studio', '/comfyui', '/generate/image', '/generate/video', '/generate/audio', '/generate/voice', '/studio', '/studio/music', '/studio/music/library/songs', '/studio/music/radio', '/studio/3d', '/assets', '/projects', '/trash', '/mind', '/models', '/skills', '/skills/edit/new', '/connectors', '/connectors?tab=keys', '/agents', '/settings', '/settings?tab=appearance', '/settings?tab=images', '/settings?tab=gpus', '/settings?tab=computers', '/settings?tab=engine', '/settings?tab=agents', '/settings?tab=automations', '/settings?tab=storage', '/settings?tab=backups', '/settings?tab=phone', '/settings?tab=updates']
+    const broken = []
+    for (const p of pages) {
+      await run(`location.hash = ${JSON.stringify('#' + p)}`)
+      await new Promise((r) => setTimeout(r, 1300))
+      const bad = await run(`return document.body.innerText.includes('ran into a problem') || document.body.innerText.includes('needs a reload')`)
+      if (bad) broken.push(p)
+    }
+    check(`${pages.length} pages render without their error card`, !broken.length, broken.join(', '))
+  }
+
+  // ─── What went wrong along the way ──────────────────────────────────────────
+  console.log('\nlogs')
+  const benign = /THREE\.WebGLProgram|X4122|ResizeObserver loop|Download the React DevTools/i
+  const errs = consoleErrors.filter((e) => e && !benign.test(e))
+  check('no errors in the window’s console', !errs.length, errs.slice(0, 5).join(' | '))
+  const mainLog = existsSync(join(profile, 'logs', 'main.log')) ? readFileSync(join(profile, 'logs', 'main.log'), 'utf8') : ''
+  const mainErrs = mainLog.split(/\r?\n/).filter((l) => / ERROR /.test(l) && !benign.test(l))
+  check('no ERROR lines in main’s log', !mainErrs.length, mainErrs.slice(0, 5).join(' | '))
+  console.log(`  (${llmRequests.length} requests to the mock model)`)
+  ws.close()
+}
+
+try {
+  await main()
+} catch (err) {
+  check('the run', false, err?.stack ?? err)
+} finally {
+  for (const c of children) {
+    try {
+      if (process.platform === 'win32' && c.pid) spawnSync('taskkill', ['/PID', String(c.pid), '/T', '/F'], { stdio: 'ignore' })
+      else c.kill('SIGKILL')
+    } catch {}
+  }
+  llm.close()
+  await new Promise((r) => setTimeout(r, 800))
+  if (!has('--keep')) rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 })
+  else console.log(`\nkept ${work}`)
+  console.log(failures ? `\n${failures} failed` : '\nall passed')
+  process.exit(failures ? 1 : 0)
+}

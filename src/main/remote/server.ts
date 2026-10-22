@@ -23,12 +23,20 @@ import { db } from '../store'
 import { realtimeUpstream } from '../services/voice/realtime'
 import { decode, encode, hasUndefinedMarks, restoreUndefined, WIRE_CAPS } from './codec'
 import { addDevice, deviceForMediaKey, deviceForToken, pcId, removeDevice, rendezvous, touchDevice, type StoredDevice } from './devices'
+import { mindThoughtsSince } from '../services/mind'
 import { inExports, mayServe, notFound, phoneMayRead, receiveUpload, sendFile, sendWallpaperFile, thumbnail } from './files'
 
 /** Channels a phone may not call: PC-side dialogs, pairing management and files by PC path. */
 const BLOCKED = new Set<string>([
   // A folder on the PC.
   'backup:openFolder',
+  // Strata: installs (big downloads), folders and its web app are the PC's.
+  'strata:install',
+  'strata:update',
+  'strata:useFolder',
+  'strata:openApp',
+  'strata:openFolder',
+  'strata:guessFiles',
   // The ComfyUI page's canvas lives in the PC's window.
   'comfy:canvasRead',
   'comfy:canvasLoad',
@@ -37,10 +45,27 @@ const BLOCKED = new Set<string>([
   'comfy:canvasOpen',
   'sys:backdrop',
   'app:busy',
+  'app:openLogs',
+  // VoiceStudio's page runs in the PC's window; installing / removing it is done there.
+  'voicestudio:install',
+  'voicestudio:cancel',
+  'voicestudio:remove',
+  'voicestudio:openFolder',
+  'voicestudio:theme',
+  // Stitch's ComfyUI: setting it up, updating and removing it happen on the PC.
+  'comfyEngine:install',
+  'comfyEngine:cancel',
+  'comfyEngine:update',
+  'comfyEngine:rollback',
+  'comfyEngine:remove',
+  'comfyEngine:places',
+  'comfyEngine:openFolder',
+  'setup:folders',
   'agents:install',
   'agents:signIn',
   'sys:pickFiles',
   'sys:pickFolder',
+  'models:addDir',
   'sys:saveDialog',
   // Phones download onto themselves (answered on the phone); never a save dialog on the PC.
   'sys:download',
@@ -410,6 +435,17 @@ export class RemoteServer {
           return sendFile(req, res, thumb ?? path, thumb ? { 'Cache-Control': 'private, max-age=86400' } : {})
         }
         return sendFile(req, res, path)
+      }
+
+      // Stitch's mind: the thoughts it shared since a time — the phone's background check (Android / iOS) asks here
+      // when the app isn't running; a paired phone's token only.
+      if (url.pathname === '/api/mind/thoughts' && req.method === 'GET') {
+        const device = deviceForToken(req.headers['x-stitch-token'] as string | undefined)
+        if (!device) {
+          this.limiter.fail(clientIp(req))
+          return this.json(res, 401, { error: 'Not paired' })
+        }
+        return this.json(res, 200, { thoughts: mindThoughtsSince(Number(url.searchParams.get('since')) || 0) })
       }
 
       if (url.pathname === '/api/upload' && req.method === 'POST') {

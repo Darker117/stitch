@@ -10,6 +10,7 @@
 // a model that thinks anyway (Off ignored) is cut again at `OFF_BUDGET`.
 import type { LlmRequest, LlmResult, LlmUsage } from '@shared/ipc'
 import { baseUrl, ensureOk, sseEvents } from './common'
+import { fetchRetry } from '../../net'
 import { toOpenAiMessages } from './openai'
 import type { LlmConnector } from '@shared/types'
 
@@ -102,7 +103,7 @@ export async function llamaContinue(c: LlmConnector, key: string | undefined, re
   if (req.topK !== undefined) body.top_k = req.topK
   if (req.minP !== undefined) body.min_p = req.minP
   if (req.stop?.length) body.stop = req.stop
-  const res = await fetch(`${root}/completion`, { method: 'POST', headers, body: JSON.stringify(body), signal })
+  const res = await fetchRetry(`${root}/completion`, { method: 'POST', headers, body: JSON.stringify(body), signal }, { name: c.name, busyRetries: 0 })
   await ensureOk(res, 'llama.cpp continuation')
   let text = ''
   let usage: LlmUsage | undefined

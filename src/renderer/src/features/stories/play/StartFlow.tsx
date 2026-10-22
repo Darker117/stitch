@@ -21,6 +21,7 @@ import { CARD_ICON } from '../components/cards'
 import { CharacterTiles } from '../components/cast'
 import { castIds } from '../engine/cast'
 import { useCharacters } from '../hooks'
+import { PROFILE_CHARACTER_ID } from '@shared/profile'
 import { LogoMark } from '@/components/shell/logo'
 
 type Step = { kind: 'who' } | { kind: 'name' } | { kind: 'field'; field: CreatorField; options: StoryCard[] } | { kind: 'prompt'; key: string } | { kind: 'cast' }
@@ -116,12 +117,15 @@ function WhoStep({ scenario, who, onWho, onPick, hasCharacters }: { scenario: Sc
       {hasCharacters && (
         <>
           <div className="label-caps mt-7 mb-3 max-md:mt-6">Or one of your characters</div>
-          <CharacterTiles selected={who.as === 'character' && who.characterId ? [who.characterId] : []} onToggle={(id) => onWho({ as: 'character', characterId: id })} />
+          <CharacterTiles hide={HIDE_PROFILE} selected={who.as === 'character' && who.characterId ? [who.characterId] : []} onToggle={(id) => onWho({ as: 'character', characterId: id })} />
         </>
       )}
     </>
   )
 }
+
+const HIDE_PROFILE = [PROFILE_CHARACTER_ID]
+const NO_HIDE: string[] = []
 
 const slide = {
   initial: (d: number) => ({ opacity: 0, x: d * 28, filter: 'blur(4px)' }),
@@ -149,7 +153,8 @@ export function StartFlow({
   const [cast, setCast] = useState<ID[]>([])
   // Yourself by default; a character-creator story starts on its own hero.
   const [who, setWho] = useState<Who>(() => ({ as: root.openingType === 'characterCreator' ? 'story' : 'persona' }))
-  const hasCharacters = characters.length > 0
+  // "Yourself" is its own choice: the profile's character doesn't count as one of theirs here.
+  const hasCharacters = characters.some((c) => c.id !== PROFILE_CHARACTER_ID)
   const steps = useMemo(() => (resolved ? stepsFor(resolved, who, hasCharacters) : []), [resolved, who, hasCharacters])
   const self = who.as === 'character' ? who.characterId : undefined
   const picked = (): Character[] => cast.filter((id) => id !== self).map((id) => characters.find((c) => c.id === id)).filter((c): c is Character => !!c)
@@ -342,6 +347,7 @@ export function StartFlow({
                     className="mt-6 max-md:mt-5"
                     selected={cast}
                     inStory={inStory}
+                    hide={who.as === 'persona' ? HIDE_PROFILE : NO_HIDE}
                     onToggle={(id) => setCast((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]))}
                   />
                 </>

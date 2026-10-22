@@ -1,25 +1,28 @@
 // The voice chip at the top of voice mode: which voice the conversation speaks with, and a picker to change it — your
-// characters' voices and the presets of the installed local engines (only those stream in real time). Picking one
-// switches the call from its next clause on and is remembered for voice chat (`voice:chatVoice`).
+// characters' voices, the presets of the installed local engines and your ElevenLabs account's voices (with the model
+// they speak with: Eleven v4 Turbo performs audio tags in real time). Picking one switches the call from its next clause
+// on — the old voice's model is let go, the new one loads when you next start talking — and is remembered for voice
+// chat (`voice:chatVoice`).
 import { useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { AudioLines, Check, ChevronDown, RotateCcw } from 'lucide-react'
-import type { VoiceChatVoiceOption } from '@shared/voice-chat'
+import type { VoiceChatElevenModels, VoiceChatVoiceOption } from '@shared/voice-chat'
 import { errorText, invoke, fileUrl } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ease } from '@/lib/motion'
 import { useDoc } from '@/stores/db'
 import { toast } from '@/stores/toast'
 import { useVoiceChat } from '@/lib/voice-chat/conversation'
-import { Popover } from '@/components/ui/overlay'
+import { Popover, Select } from '@/components/ui/overlay'
 import { SearchField } from '@/components/ui/input'
 import { Avatar } from '@/components/ui/misc'
 import { Loader } from '@/components/ui/loader'
 import { useAssetIdNsfw } from '@/components/nsfw'
 
-const ENGINE_NAME = { kokoro: 'Kokoro', pocket: 'Pocket TTS', qwen3: 'Qwen3-TTS' } as const
+const ENGINE_NAME = { kokoro: 'Kokoro', pocket: 'Pocket TTS', qwen3: 'Qwen3-TTS', elevenlabs: 'ElevenLabs' } as const
 const GROUPS: { id: VoiceChatVoiceOption['group']; label: string }[] = [
   { id: 'yours', label: 'Your characters' },
+  { id: 'elevenlabs', label: 'ElevenLabs · uses your credits' },
   { id: 'kokoro', label: 'Kokoro · fastest' },
   { id: 'pocket', label: 'Pocket TTS' },
   { id: 'qwen3', label: 'Qwen3-TTS' }
@@ -35,7 +38,7 @@ export function VoiceChatVoicePicker(): React.JSX.Element | null {
   const voice = useVoiceChat((s) => s.voice)
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState('')
-  const [list, setList] = useState<{ options: VoiceChatVoiceOption[]; current?: string }>()
+  const [list, setList] = useState<{ options: VoiceChatVoiceOption[]; current?: string; eleven?: VoiceChatElevenModels }>()
   const [busy, setBusy] = useState<string>()
 
   useEffect(() => {
@@ -85,6 +88,7 @@ export function VoiceChatVoicePicker(): React.JSX.Element | null {
           </span>
           {voice.name}
           <span className="text-fg-3">· {ENGINE_NAME[voice.engine]}</span>
+          {voice.tags && <span className="text-fg-3">· tags</span>}
           <ChevronDown className={cn('size-3.5 text-fg-3 transition-transform duration-200', open && 'rotate-180')} />
         </motion.button>
       }
@@ -107,7 +111,7 @@ export function VoiceChatVoicePicker(): React.JSX.Element | null {
               <Loader className="size-5" />
             </div>
           ) : !groups.length ? (
-            <p className="px-3 py-6 text-center text-[12px] text-fg-3">{q ? `No voice matches “${q}”.` : 'No local voice is installed — add Kokoro, Pocket TTS or Qwen3-TTS in Generate → Voice.'}</p>
+            <p className="px-3 py-6 text-center text-[12px] text-fg-3">{q ? `No voice matches “${q}”.` : 'No voice can talk in real time yet — add Kokoro, Pocket TTS or Qwen3-TTS in Generate → Voice, or connect ElevenLabs.'}</p>
           ) : (
             groups.map((g) => (
               <div key={g.id} className="pb-1">
@@ -149,6 +153,26 @@ export function VoiceChatVoicePicker(): React.JSX.Element | null {
             ))
           )}
         </div>
+        {/* ElevenLabs voices speak with one model; v4 Turbo answers fastest and performs audio tags. */}
+        {list?.eleven && list.eleven.models.length > 0 && (
+          <div className="flex items-center gap-2 border-t border-line px-3.5 py-2.5">
+            <span className="label-caps shrink-0">ElevenLabs model</span>
+            <Select
+              size="sm"
+              align="end"
+              value={list.eleven.model}
+              onChange={(m) => {
+                setList((l) => (l?.eleven ? { ...l, eleven: { ...l.eleven, model: m } } : l))
+                void useVoiceChat
+                  .getState()
+                  .setElevenModel(m)
+                  .catch((err) => toast.error("Couldn't switch the model", errorText(err)))
+              }}
+              options={list.eleven.models.map((m) => ({ value: m.value, label: m.label, hint: m.hint }))}
+              className="min-w-0 flex-1"
+            />
+          </div>
+        )}
       </div>
     </Popover>
   )

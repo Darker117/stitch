@@ -31,9 +31,11 @@
 // lines at the times they're heard) say what each body is doing, what they hold and how they look.
 import { nanoid } from 'nanoid'
 import { REF_WORDING } from '@shared/ref-tags'
-import type { Adventure, Asset, Character, GenJob, GenRequest, ID, LoraRef, RecipeInfo, SheetSlot, ShotLine, ShotSubject, StoryAction, StoryShot, Timeline, TimelineClip, TimelineTrack } from '@shared/types'
+import { proseLayout, type LayoutBox } from '@shared/layout'
+import { BOX_PAINTERS, textSkill } from '@shared/text-layout'
+import type { Adventure, AdventureSettings, Asset, Character, GenJob, GenRequest, ID, LoraRef, RecipeInfo, SheetSlot, ShotLine, ShotSubject, StoryAction, StoryShot, Timeline, TimelineClip, TimelineTrack } from '@shared/types'
 import { errorText, invoke } from '@/lib/api'
-import { andList, animateScene, characterRefs, characterRefsFor, clipRecipe, clipsRunnable, facesPassRequest, loraFits, loraInfo, lorasFor, pickEditRecipe, resolveSceneRecipe, sceneImageRequest, takesImages, type LoraInfo, type SceneCast } from '@/lib/characters'
+import { andList, animateScene, characterRefs, characterRefsFor, clipRecipe, clipsRunnable, facesPassRequest, loraFits, loraInfo, lorasFor, pickEditRecipe, resolveSceneRecipe, sceneImageRequest, takesImages, withEditSettings, type LoraInfo, type SceneCast } from '@/lib/characters'
 import type { FlowRun } from '@/lib/flows'
 import { withImageSettings } from '@/lib/image-settings'
 import { storyEditLoras, storyEditStyle } from '@/lib/image-styles'
@@ -47,13 +49,24 @@ import { bubbleLayers, bubblesOn, COMIC_STYLE, storyLines } from './bubbles'
 import { resolveCharacter, voiceCharacter, voiceNotes } from './cast-voices'
 import { cardMatches } from './context'
 import { clampClip, estimateTimings, lineSpeaker, speakLines, storyPeople, type SpokenLines } from './dialogue'
-import { angleFor, cameraWords, castOverride, currentPlace, directorInput, keepShot, liveShot, momentOf, notePeople, planShot, POSITION_X, recentStory, rememberPlaceStill, strayNames, textSig, updateFresh } from './director'
+import { angleFor, cameraWords, castOverride, strangerIn, currentPlace, directorInput, keepShot, liveShot, momentOf, notePeople, planShot, POSITION_X, recentStory, rememberPlaceStill, strayNames, textSig, updateFresh } from './director'
 import { locationRefFor } from './location-sheets'
 import { characterById, playerCharacter } from './player'
 import { ingClause, poseShift, quietPose } from './poses'
+import { settingLead, settingNegative, settingTags } from './setting'
 import { isPlayerAction, playerLine } from './text'
 import { textOf, withStoryRun } from './story-characters'
-import { planNarration, speakNarration } from './narration'
+import { canCheckPanels, checkPanels, panelCheck, type PanelCheck } from './panel-checks'
+import { ANATOMY } from '@shared/inspect'
+import { performNarration, planNarration, speakNarration } from './narration'
+import { pageAspect, pageCaption, pageStyleFor, storyPage, type PagePanel, type PageStyle } from './page-layout'
+import { storyModel } from './llm'
+import { useOffline } from '@/lib/offline'
+import { writeStillPrompt } from './prompt-writer'
+import { planPage, planPanels, type PanelPlan } from './page-planner'
+import { balloonLead, balloonWords, mangaPage, pageBoxes, pageModeOf, pageSetting, panelCamera, panelCraft, panelRange, panelsFromLines, panelWho, type MangaPage } from './manga-page'
+import { energyWords, komaRenderSize, komaShape, MANHWA_CRAFT, panelEnergy, type PagePanelPlan } from '@shared/manga'
+import type { LlmChoice } from '@/lib/llm'
 
 /** Stitch characters whose cards are mentioned in `text` (an unlinked card naming one of the user's characters too). */
 export function charactersIn(adv: Adventure, text: string): Character[] {
@@ -138,9 +151,18 @@ function poseExtras(shot: StoryShot, s: ShotSubject, opts: { tags?: boolean; hel
   if (!opts.tags && held.length) add(`holding the ${held.join(' and the ')}`)
   if (opts.held) return out.map((t) => unyou(shot, t)!).join(', ')
   if (!opts.tags) add(s.hands)
-  if (!opts.tags && s.gaze) add(/^(?:looking|staring|glancing|gazing|glaring|peering|eyes|watching)\b/i.test(s.gaze) ? s.gaze : `looking ${s.gaze.replace(/^(?:at|towards?)\s+/i, (m) => m.toLowerCase())}`)
+  if (!opts.tags && s.gaze) add(gazeWords(s.gaze))
   if (s.state?.length) add(s.state.join(', '))
   return out.map((t) => unyou(shot, t)!).join(', ')
+}
+
+/** Where someone looks, as a phrase: "looking at the street" for a bare "street", "looking down", "staring at Kael". */
+export function gazeWords(gaze: string): string {
+  const g = gaze.trim()
+  if (/^(?:looking|staring|glancing|gazing|glaring|peering|eyes|watching)\b/i.test(g)) return g
+  if (/^(?:fixed|focused|locked|lost|glued|riveted)\b/i.test(g)) return `eyes ${g}`
+  if (/^(?:up|down|away|back|ahead|around|out|over|forward|straight|sideways|left|right|off|into|through|toward|towards|at|to|past|across)\b/i.test(g)) return `looking ${g.replace(/^(?:At|Towards?|Into)\b/, (m) => m.toLowerCase())}`
+  return `looking at ${/^(?:the|a|an|his|her|their|your|its|[\p{Lu}])/u.test(g) ? g : `the ${g}`}`
 }
 
 /** Pose, action and the rest for someone, as one phrase ("bent forward over the table, tracing the route, holding a quill"). */
@@ -216,14 +238,18 @@ function shotParts(shot: StoryShot, format: FormatInfo, opts: { refs: boolean; t
     action: unyou(shot, shot.moment),
     actionTags: shot.momentTags,
     props: shot.props,
+    where: settingLead(shot.setting, shot.location.name),
     setting: `${shot.location.name} — ${unyou(shot, shot.location.description)}`,
-    settingTags: shot.location.tags,
+    // Tag models: indoors / outdoors first (they know those tags well), then the place's own.
+    settingTags: shot.setting || shot.location.tags?.length ? [...settingTags(shot.setting), ...(shot.location.tags ?? []).filter((t) => !/^(?:indoors|outdoors)$/.test(t))] : undefined,
     camera: cameraWords(shot, opts.clip),
     lighting: lighting || undefined,
     mood: shot.mood,
     extra: opts.trigger?.trim() || undefined
   }
 }
+
+export { strangerIn } from './director'
 
 /** A prompt written as comma-separated tags rather than prose. */
 function looksLikeTags(p: string): boolean {
@@ -238,18 +264,19 @@ const STILL_WORDS = 170
 const CLIP_WORDS = 230
 
 // Bubbles are lettered by Stitch on top: ask for headroom in camera terms (asking for "empty space" makes some models paint a blank banner).
-const HEADROOM = 'Frame the people with generous headroom above them, their heads in the lower two-thirds of the picture. No text, letters, signs with writing or speech bubbles anywhere in the image.'
+const NO_TEXT = 'No text, letters, signs with writing or speech bubbles anywhere in the image.'
+const HEADROOM = `Frame the people with generous headroom above them, their heads in the lower two-thirds of the picture. ${NO_TEXT}`
 const BUBBLE_NEGATIVE = 'speech bubble, text, english text, letters, watermark'
 
 /** The still's prompt, in the image model's own format, with the camera and the place always spelled out. */
-function stillPrompt(shot: StoryShot, format: FormatInfo, opts: { refs: boolean; trigger?: string; bubbles: boolean; absent?: string[] }): string {
+function stillPrompt(shot: StoryShot, format: FormatInfo, opts: { refs: boolean; trigger?: string; bubbles: boolean; absent?: string[]; headroom?: boolean }): string {
   const parts = shotParts(shot, format, opts)
   let prompt: string
   const planned = shot.prompt?.trim()
   // Tag models get tags assembled from the plan; prose models the director's own prompt (when it is
   // prose), anchored so the camera and the place are always in it.
   // …unless it paints people who aren't in the moment, or parrots the format guide back.
-  const strays = (opts.absent ?? []).some((n) => n.length > 1 && new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(planned ?? ''))
+  const strays = (opts.absent ?? []).some((n) => n.length > 1 && new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(planned ?? '')) || strangerIn(planned ?? '', shot)
   const parroted = REF_WORDING.test(planned ?? '')
   if (TAG_FORMATS.has(format.format) || !planned || planned.split(/\s+/).length < 10 || looksLikeTags(planned) || /\[shot\s*\d/i.test(planned) || strays || parroted) {
     prompt = buildPrompt(format, parts)
@@ -266,6 +293,12 @@ function stillPrompt(shot: StoryShot, format: FormatInfo, opts: { refs: boolean;
     const low = prompt.toLowerCase()
     if (!new RegExp(`\\b${shot.camera.shot.split(' ')[0]}`, 'i').test(prompt) || (shot.camera.view !== 'third-person' && !/pov|point of view|shoulder/i.test(prompt))) prompt = `${cameraWords(shot)[0].toUpperCase()}${cameraWords(shot).slice(1)}. ${prompt}`
     if (!words(shot.location.name).some((w) => low.includes(w))) prompt = `${prompt.replace(/\s*$/, '')} Setting: ${shot.location.name} — ${shot.location.description}.`
+    // Inside or outside, said up front: a prose prompt that doesn't say it often paints the street outside the room.
+    const lead = settingLead(shot.setting, shot.location.name)
+    if (lead && !(shot.setting === 'interior' ? /\b(?:interior|inside|indoors)\b/i : /\b(?:exterior|outside|outdoors)\b/i).test(prompt.slice(0, 220))) {
+      const cam = cameraWords(shot)
+      prompt = prompt.toLowerCase().startsWith(cam.toLowerCase().slice(0, 12)) ? prompt.replace(/^([^.]*\.)/, `$1 ${lead}.`) : `${lead}. ${prompt}`
+    }
     // The moment itself: a prompt that only paints the place gets what happens in it, and the things the story puts there.
     const told = words(shot.moment ?? '')
     if (told.length && told.filter((w) => low.includes(w)).length < told.length / 3) prompt = `${prompt.trim().replace(/[,.]?$/, '.')} ${unyou(shot, shot.moment)!.replace(/[.]?$/, '.')}`
@@ -273,7 +306,7 @@ function stillPrompt(shot: StoryShot, format: FormatInfo, opts: { refs: boolean;
     if (unseen.length) prompt = `${prompt.trim().replace(/[,.]?$/, '.')} In the picture: ${unseen.join(', ')}.`
     if (opts.trigger?.trim()) prompt = `${prompt.trim().replace(/[,.]?$/, ',')} ${opts.trigger.trim()}`
   }
-  if (opts.bubbles && shot.lines.length) prompt = TAG_FORMATS.has(format.format) ? prompt : `${prompt.trim()} ${HEADROOM}`
+  if (opts.bubbles && shot.lines.length) prompt = TAG_FORMATS.has(format.format) ? prompt : `${prompt.trim()} ${opts.headroom === false ? NO_TEXT : HEADROOM}`
   return prompt
 }
 
@@ -385,13 +418,13 @@ const peopleAt = (shot: StoryShot): number[] => [...new Set(shot.subjects.map((x
 
 interface StillPlan {
   req: GenRequest
+  /** A page made panel by panel: every panel's render (`req` = the first); main puts the page together. */
+  reqs?: GenRequest[]
+  /** …and each panel's check (`panel-checks.ts`) when a model that can see is set up. */
+  checks?: PanelCheck[]
   shot: StoryShot
   adv: Adventure
   characters: Character[]
-  /** The moment's other pictures (requests), built once the first one is in. */
-  more?: (first: Asset) => GenRequest[]
-  /** The id its pictures share (`params.storyPanelOf`). */
-  panels?: string
 }
 
 /**
@@ -475,7 +508,7 @@ export interface PlacePicture {
  * established the place for a revisit — whose people are then left out by name. Only stills made for the words their
  * turns have now.
  */
-export function placePicture(adv: Adventure, shot: Pick<StoryShot, 'location' | 'change'> & Partial<Pick<StoryShot, 'camera' | 'time' | 'lighting'>>, target: StoryAction): PlacePicture | undefined {
+export function placePicture(adv: Adventure, shot: Pick<StoryShot, 'location' | 'change'> & Partial<Pick<StoryShot, 'camera' | 'time' | 'lighting' | 'setting'>>, target: StoryAction): PlacePicture | undefined {
   const sheet = locationRefFor(adv, shot)
   if (sheet) return { id: sheet, people: [], sheet: true }
   if (shot.change === 'new') return undefined
@@ -484,9 +517,11 @@ export function placePicture(adv: Adventure, shot: Pick<StoryShot, 'location' | 
   for (const a of [...(idx >= 0 ? adv.actions.slice(0, idx) : adv.actions)].reverse()) {
     const live = liveShot(a)
     if (live?.location.id !== shot.location.id) continue
+    // Only a picture of the same side of the place: an interior shot never takes the street outside as its place.
+    if (!sameSide(live.setting, shot.setting)) continue
     for (const m of wholeFirst(a.media)) {
       const asset = db.get('assets', m.assetId)
-      if (!madeFor(asset, a) || stills.some((x) => x.id === asset.id)) continue
+      if (!madeFor(asset, a) || stills.some((x) => x.id === asset.id) || !sameSide(stillSide(asset), shot.setting)) continue
       const people = peopleIn(asset, live)
       stills.push({ id: asset.id, people: people ?? [], known: !!people })
     }
@@ -494,11 +529,23 @@ export function placePicture(adv: Adventure, shot: Pick<StoryShot, 'location' | 
   const pick = (x: PlacePicture | undefined): PlacePicture | undefined => x && { id: x.id, people: x.people }
   const empty = stills.find((x) => x.known && !x.people.length)
   if (empty) return pick(empty)
-  // The still that established the place (kept for revisits), when its turn is gone or planned anew.
-  const est = adv.scene?.places.find((p) => p.id === shot.location.id)?.stillAssetId
+  // The still that established the place (kept for revisits) — on this side of it — when its turn is gone or planned anew.
+  const place = adv.scene?.places.find((p) => p.id === shot.location.id)
+  const side = shot.setting ? place?.stills?.[shot.setting] : undefined
+  const first = place?.stillAssetId && sameSide(stillSide(db.get('assets', place.stillAssetId)), shot.setting) ? place.stillAssetId : undefined
+  const est = side && db.get('assets', side) ? side : first
   const established = stills.find((x) => x.id === est) ?? (est && db.get('assets', est) ? { id: est, people: peopleIn(db.get('assets', est)!) ?? [] } : undefined)
   return pick(shot.change === 'same' ? (stills[0] ?? established) : (established ?? stills[0]))
 }
+
+/** Which side of its place a still shows (`params.storySetting`); unset for stills made before it was recorded. */
+function stillSide(asset: Asset | undefined): StoryShot['setting'] {
+  const v = asset?.params?.storySetting
+  return v === 'interior' || v === 'exterior' ? v : undefined
+}
+
+/** Two shots on the same side of a place: both inside, both outside, or one of them not known. */
+const sameSide = (a: StoryShot['setting'], b: StoryShot['setting']): boolean => !a || !b || a === b
 
 /**
  * The previous turn's still, when this shot carries on in the same place (and the still has this aspect): what a
@@ -512,8 +559,8 @@ function previousStill(adv: Adventure, target: StoryAction, shot: StoryShot, asp
   for (const a of before.slice(-6).reverse()) {
     const live = liveShot(a)
     if (!live) continue
-    // The story moved away and back since: no carrying on.
-    if (live.location.id !== shot.location.id) return undefined
+    // The story moved away and back since, or went inside / out: no carrying on.
+    if (live.location.id !== shot.location.id || !sameSide(live.setting, shot.setting)) return undefined
     const asset = wholeFirst(a.media)
       .map((m) => db.get('assets', m.assetId))
       .find((x): x is Asset => madeFor(x, a) && fitsAspect(x, aspect))
@@ -584,6 +631,17 @@ const ACROSS: ShotSubject['position'][][] = [[], ['center'], ['left', 'right'], 
  * A later picture of the same moment: closer on whoever says its lines (nobody on screen speaking = whoever the
  * picture before was on, listening), in the same place and light, straight on from the first.
  */
+/** A panel's shot with the storyboard's camera on it (its words then follow it into the panel's prompt). */
+function withPanelCamera(shot: StoryShot, plan: PanelPlan | undefined): StoryShot {
+  if (!plan) return shot
+  const view = /pov/.test(plan.angle) ? 'pov' : /over-the-shoulder/.test(plan.angle) ? 'over-the-shoulder' : shot.camera.view === 'pov' ? 'pov' : 'third-person'
+  return {
+    ...shot,
+    camera: { ...shot.camera, shot: plan.shot, angle: /pov|over-the-shoulder/.test(plan.angle) ? 'eye level' : plan.angle, ...(plan.lens ? { lens: plan.lens } : {}), view, ...(plan.movement ? { motion: plan.movement } : {}) },
+    ...(plan.action && plan.frames ? { moment: `${plan.frames}: ${plan.action}` } : {})
+  }
+}
+
 export function panelShot(shot: StoryShot, lines: ShotLine[], before: ShotSubject[]): StoryShot {
   const names = new Set(lines.filter((l) => l.x !== undefined && l.speaker).map((l) => l.speaker!.toLowerCase()))
   let on = shot.subjects.filter((x) => names.has(x.name.toLowerCase()))
@@ -613,14 +671,50 @@ export function panelShot(shot: StoryShot, lines: ShotLine[], before: ShotSubjec
 
 // ─── Stills ──────────────────────────────────────────────────────────────────
 
-/** Build a still's request from a plan. `after` = the first picture of this moment, which a later panel carries on from. */
-function stillRequest(
+/**
+ * How a still's bubbles are lettered: by the model in its layout boxes (MOSS-Image, Ideogram 4), by the model from the
+ * same boxes put in words (Qwen Image 2.1, Flux.2 Klein, Qwen Image Edit — they letter well), or by Stitch on top.
+ */
+function letterMode(adv: Adventure, recipeId: string | undefined): 'boxes' | 'prose' | 'none' {
+  if (adv.settings.imageGen?.lettering === 'stitch') return 'none'
+  if (recipeId && BOX_PAINTERS.includes(recipeId)) return 'boxes'
+  return textSkill(recipeId) === 'none' ? 'none' : 'prose'
+}
+
+/** A panel's own words: its plan as a prompt, kept short (the page's caption says who and what kind of page). */
+function panelWords(shot: StoryShot, format: FormatInfo, refs: boolean, absent: string[]): string {
+  const p = stillPrompt(shot, format, { refs, bubbles: false, absent }).replace(/\s+/g, ' ')
+  const words = p.split(' ')
+  return words.length > 70 ? `${words.slice(0, 70).join(' ').replace(/[,;:]$/, '')}…` : p
+}
+
+/**
+ * Build a still's request from a plan. `after` = the first picture of this moment, which a later panel carries on
+ * from. `page` = the moment's panels, for a page laid out with boxes (a lettering model); `write` = the story model
+ * rewrites the assembled prompt for the image model's format (a text step).
+ */
+async function stillRequest(
   adv: Adventure,
   target: StoryAction,
   d: Directed,
   loras: LoraInfo[],
-  opts: { aspect: string; origin?: GenRequest['origin']; flow?: FlowRun; lines: ShotLine[]; panel?: { id: string; i: number; n: number }; after?: Asset; editLoras?: LoraRef[] }
-): GenRequest {
+  opts: {
+    aspect: string
+    origin?: GenRequest['origin']
+    flow?: FlowRun
+    lines: ShotLine[]
+    panel?: { id: string; i: number; n: number }
+    after?: Asset
+    editLoras?: LoraRef[]
+    page?: StoryShot[]
+    /** The storyboard's camera, movement and effects per panel of the page. */
+    plans?: PanelPlan[]
+    keyframe?: boolean
+    write?: (draft: string, format: FormatInfo, lettering: boolean, absent: string[], comic: boolean) => Promise<string>
+    /** A panel of a page made panel by panel: framed anew (nothing carried from the turn before), its balloons left for Stitch to letter on the page. */
+    panelOfPage?: { width: number; height: number; craft?: string; editStyle?: string; lead?: string }
+  }
+): Promise<GenRequest> {
   const s = adv.settings
   // Who's really in frame and whether the place has a still.
   const pictured = d.characters.filter((c) => characterRefs(c, 1).length > 0)
@@ -629,22 +723,57 @@ function stillRequest(
   // A model that can't take their pictures paints; the edit model then repaints each of them from their references.
   const edit = run.refs ? undefined : (run.restage ?? (people && s.imageGen?.faces !== false && run.recipe && !run.recipe.id.startsWith('phone') ? editRecipeFor(opts.flow) : undefined))
   // What it grows from: the first picture of this moment for a later panel, else the previous turn's still.
-  const prev = opts.after ? { asset: opts.after, close: false, framed: false, shot: undefined, people: peopleIn(opts.after) ?? [] } : previousStill(d.adv, target, d.shot, opts.aspect)
+  const prev = opts.panelOfPage ? undefined : opts.after ? { asset: opts.after, close: false, framed: false, shot: undefined, people: peopleIn(opts.after) ?? [] } : previousStill(d.adv, target, d.shot, opts.aspect)
   // Who is in this moment: the picture it grows from must show all of them (else the editor invents who arrived), and
   // whoever it shows who isn't here now is left out by name.
   const names = d.shot.subjects.map((x) => x.name)
   const roster = rosterOf(d.shot)
   const format = promptFormat(run.recipe?.id, run.model, { refs: run.refs })
   const comic = comicStyle(d.adv, run.recipe, run.model, loras, s.imageGen?.trigger, format)
-  const bubbles = wantsBubbles(d.adv, comic)
+  // A panel of a page: Stitch letters its balloons on the page — headroom for them, no lettering by the model.
+  const bubbles = opts.panelOfPage ? true : wantsBubbles(d.adv, comic)
   // People the director's prose mustn't paint: everyone not in the shot (the player by name too, when they aren't).
   const absent = strayNames(d.adv, d.shot)
-  const prompt = stillPrompt(d.shot, format, { refs: run.refs, trigger: s.imageGen?.trigger, bubbles, absent })
-  const negative = [negativeFor(format), bubbles && opts.lines.length ? BUBBLE_NEGATIVE : ''].filter(Boolean).join(', ') || undefined
+  // A model that letters well draws the bubbles itself, in boxes by each speaker (a page of panels for a busy moment).
+  const letter = !opts.panelOfPage && bubbles && opts.lines.length && !opts.keyframe ? letterMode(d.adv, run.recipe?.id) : 'none'
+  let prompt = stillPrompt(d.shot, format, { refs: run.refs, trigger: s.imageGen?.trigger, bubbles: bubbles && letter === 'none', absent, headroom: !opts.panelOfPage })
+  // The storyboard's craft for the panel (composition, background, drawn effects).
+  if (opts.panelOfPage?.craft) prompt = TAG_FORMATS.has(format.format) ? `${prompt.trim().replace(/,$/, '')}, ${opts.panelOfPage.craft}` : `${prompt.trim().replace(/[.]?$/, '.')} ${opts.panelOfPage.craft}`
+  // the panel's exact camera and staging lead its prompt (models weigh the first words most)
+  if (opts.panelOfPage?.lead) prompt = TAG_FORMATS.has(format.format) ? `${opts.panelOfPage.lead}, ${prompt.trim()}` : `${opts.panelOfPage.lead.replace(/[.]?$/, '.')} ${prompt.trim()}`
+  // The story model writes it properly for this model's format (the facts kept; else the assembled one stands). A page
+  // of panels is described by its caption and each panel's own words instead.
+  const paged = letter !== 'none' && (opts.page?.length ?? 0) > 1
+  if (opts.write && !paged) prompt = await opts.write(prompt, format, letter !== 'none', absent, !!comic)
+  let lines = opts.lines
+  let aspect = opts.aspect
+  let boxes: LayoutBox[] | undefined
+  let pageOf: { style: PageStyle; panels: number } | undefined
+  if (letter !== 'none') {
+    const shots = opts.page?.length ? opts.page : [d.shot]
+    const style = pageStyleFor([run.recipe?.family, run.model, s.imageGen?.trigger, ...(d.adv.tags ?? [])].filter(Boolean).join(' '), s.imageGen?.pageStyle)
+    const panels: PagePanel[] = shots.map((shot, i) => ({ shot, lines: opts.page?.length ? shot.lines : opts.lines, desc: shots.length === 1 ? prompt : panelWords(shot, format, run.refs, absent), ...(opts.plans?.[i] ? { plan: opts.plans[i] } : {}) }))
+    const page = storyPage(panels, style)
+    lines = page.lines
+    if (shots.length > 1) {
+      aspect = pageAspect(style, shots.length, opts.aspect)
+      prompt = pageCaption(style, panels, s.imageGen?.trigger ?? '')
+      pageOf = { style, panels: shots.length }
+    }
+    if (letter === 'boxes') boxes = page.boxes
+    else prompt = proseLayout(prompt, page.boxes.filter((b) => b.kind !== 'character'))
+  }
+  const negative = [negativeFor(format), bubbles && opts.lines.length && letter === 'none' ? BUBBLE_NEGATIVE : '', settingNegative(d.shot.setting) ?? ''].filter(Boolean).join(', ') || undefined
   const meta = {
-    storyLines: opts.lines,
+    storyLines: lines,
+    // the model lettered the bubbles: main's text reader checks them (`services/ocr/lettering.ts`)
+    ...(letter !== 'none' ? { storyLettering: letter } : {}),
+    ...(pageOf ? { storyPage: pageOf.panels, storyPageStyle: pageOf.style } : {}),
     storyTextSig: d.shot.textSig,
     storyLocation: d.shot.location.id,
+    // its name, for the picture's description (`@shared/asset-describe`)
+    storyPlace: d.shot.location.name,
+    ...(d.shot.setting ? { storySetting: d.shot.setting } : {}),
     storyBubbles: comic,
     storyFormat: format.format,
     storyPeople: peopleAt(d.shot),
@@ -662,7 +791,7 @@ function stillRequest(
     placeMode: carry ? 'continue' : 'place',
     placePeople: carry ? prev!.people : d.place?.people,
     cast: roster,
-    aspect: opts.aspect,
+    aspect,
     origin: opts.origin,
     projectId: adv.projectId,
     recipeId: run.recipe?.id,
@@ -676,11 +805,15 @@ function stillRequest(
   })
   // The settings chosen for the stills' model (sampling, size, hires fix…; on Automatic the hires fix).
   Object.assign(req, withImageSettings(req, s.imageRecipeId, s.imageGen?.params))
+  // A panel of a page: its own shape, exactly (models that take a size), else the nearest aspect ratio.
+  if (opts.panelOfPage && run.recipe?.params.some((p) => p.key === 'width')) req.params = { ...req.params, width: opts.panelOfPage.width, height: opts.panelOfPage.height }
+  // The page's boxes: panels, the people where they stand, each bubble with its words.
+  if (boxes?.length) req.params = { ...req.params, boxes }
   // Image to image for a model that paints from words: the previous still when the moment carries on there with the same
   // people (a small step keeps more of it; someone who left would stay as a ghost, someone new be painted over another),
   // else — with no edit model to repaint them — one person's own picture for a close shot. A later panel is framed
   // anew, so it starts fresh.
-  if (!run.refs && takesInit(run.recipe) && !opts.after) {
+  if (!run.refs && takesInit(run.recipe) && !opts.after && !pageOf && !opts.panelOfPage) {
     const same = !!prev && among(names, prev.people) && among(prev.people, names)
     const init = prev && same && (prev.framed || d.shot.continuous) ? { id: prev.asset.id, denoise: carryDenoise(prev, d.shot) } : !edit ? ((id) => (id ? { id, denoise: 0.78 } : undefined))(portraitInit(d.shot, opts.aspect)) : undefined
     if (init) req.params = { ...req.params, initImage: init.id, denoise: init.denoise, resizeMode: 'crop' }
@@ -690,7 +823,13 @@ function stillRequest(
     // posed exactly so. The place's picture keeps the setting the same place (a later panel's: the moment's first).
     // The story's image style: its line for the editor ("keep it black-and-white…") and its edit LoRAs.
     const editLoras = [...lorasFor(edit, loras), ...(opts.editLoras ?? []).filter((l) => !loras.some((x) => x.ref.name === l.name))]
-    const follow = facesPassRequest({ characters: pictured, edit, aspect: opts.aspect, angles: d.angles, cast: roster, place: opts.after?.id ?? d.place?.id, origin: opts.origin, projectId: adv.projectId, loras: editLoras.length ? editLoras : undefined, meta, style: storyEditStyle(s) })
+    // A page: every panel's people, the borders and the lettering kept; lettered bubbles: their words kept.
+    const keep = pageOf
+      ? `This picture is a ${pageOf.style} page of ${pageOf.panels} panels: make every appearance of each person in every panel look exactly like their reference, keeping each panel's framing and pose, the panel borders, the speech bubbles and every word in them exactly as they are.`
+      : letter !== 'none'
+        ? 'Keep the speech bubbles and every word in them exactly as they are.'
+        : ''
+    const follow = facesPassRequest({ characters: pictured, edit, aspect, angles: d.angles, cast: pageOf ? undefined : roster, place: pageOf ? undefined : (opts.after?.id ?? d.place?.id), origin: opts.origin, projectId: adv.projectId, loras: editLoras.length ? editLoras : undefined, meta, style: [keep, storyEditStyle(s), opts.panelOfPage?.editStyle].filter(Boolean).join(' ') || undefined })
     // The painting's picture goes first; if the repaint fails the painting stands as the turn's still (a draft). Only
     // the repaint counts as the characters' picture.
     if (follow) {
@@ -704,103 +843,359 @@ function stillRequest(
   return req
 }
 
-/** The same plan, seen as one of its panels: who is in that picture and the references that show them. */
-function directedFor(d: Directed, shot: StoryShot): Directed {
-  const characters: Character[] = []
-  const angles: Record<ID, SheetSlot> = {}
-  for (const x of shot.subjects) {
-    const c = characterById(x.characterId)
-    if (!c || characters.some((y) => y.id === c.id)) continue
-    characters.push(c)
-    angles[c.id] = x.angle
-  }
-  return { ...d, shot, characters, angles }
-}
-
 /**
- * Plan a still for a turn and build its request (not submitted). A moment with more lines than one picture has
- * room for (with bubbles on) gets more pictures: `more` builds them once the first is in — each closer on the
- * speakers of its lines, carrying on from the first so the place and everyone in it stay the same.
+ * Plan a still for a turn and build its request (not submitted) — always one picture. A moment with more lines than
+ * one picture has room for (with bubbles on) is laid out as a page of up to three panels on a model that letters
+ * (`page-layout.ts`: panels, people and bubbles as boxes — each later panel closer on the speakers of its lines, the
+ * same place and people); on other models the first lines get bubbles. The story model writes the prompt for the
+ * image model's format (`prompt-writer.ts`) unless the story switched that off. `keyframe` = a clip's start frame (no
+ * bubbles lettered in it).
  */
 export async function planStill(
   adv: Adventure,
   target: StoryAction,
-  opts: { focus?: string; aspect: string; origin?: GenRequest['origin']; reuse?: boolean; flow?: FlowRun; directed?: Directed }
+  opts: { focus?: string; aspect: string; origin?: GenRequest['origin']; reuse?: boolean; flow?: FlowRun; directed?: Directed; keyframe?: boolean }
 ): Promise<StillPlan> {
   const s = adv.settings
   const loras = await loraInfo(s.imageGen?.loras)
   // Resolve Automatic before planning so the director writes for the model that will run (a clip's keyframe uses the clip's own plan).
   const d = opts.directed ?? (await direct(adv, target, { focus: opts.focus, format: expectedStillFormat(adv, target, loras, opts.focus, opts.flow), reuse: opts.reuse, run: opts.flow }))
-  // Lettered lines decide how many pictures: is this still drawn in a style that gets bubbles?
+  // A manga / manhwa / comic story: every See is a page (`manga-page.ts`) — never a clip's keyframe, never offline
+  // (the phone's own model draws one picture; a page put together needs the PC).
+  const pageMode = !opts.keyframe && !useOffline.getState().offline ? pageModeOf(d.adv, [s.imageGen?.trigger, s.imageGen?.style].filter(Boolean).join(' ')) : undefined
+  if (pageMode) return planPagePicture(adv, target, d, loras, pageMode, opts)
+  // Bubbles in this style, on a model that letters them? Then a busy moment is a page of panels in one picture.
   const guess = stillRecipe(adv, { refs: d.characters.some((c) => characterRefs(c, 1).length > 0) || !!d.placeRef, placeOnly: !d.characters.length, people: d.characters.length > 0, loras, flow: opts.flow })
-  const lettered = wantsBubbles(d.adv, comicStyle(d.adv, guess.recipe, guess.model, loras, s.imageGen?.trigger, promptFormat(guess.recipe?.id, guess.model, { refs: guess.refs })))
-  const groups = panelLines(d.shot.lines, lettered && s.imageGen?.panels !== false)
-  const panel = groups.length > 1 ? { id: nanoid(8), n: groups.length } : undefined
+  const lettered = !opts.keyframe && wantsBubbles(d.adv, comicStyle(d.adv, guess.recipe, guess.model, loras, s.imageGen?.trigger, promptFormat(guess.recipe?.id, guess.model, { refs: guess.refs })))
+  const paged = lettered && s.imageGen?.panels !== false && letterMode(d.adv, guess.recipe?.id) !== 'none'
+  const groups = panelLines(d.shot.lines, paged)
+  let page: StoryShot[] | undefined
+  if (groups.length > 1) {
+    page = [{ ...d.shot, lines: groups[0] }]
+    let before = d.shot.subjects
+    for (const lines of groups.slice(1)) {
+      const shot = panelShot(d.shot, lines, before)
+      before = shot.subjects
+      page.push(shot)
+    }
+  }
+  const writing = s.imageGen?.writePrompt !== false && !useOffline.getState().slowText
+  const llmFor = (): LlmChoice | undefined => (opts.flow ? textOf(opts.flow, d.adv) : undefined) ?? storyModel(d.adv)
+  // The page storyboarded: each panel's camera (shot, angle, lens), how its movement is drawn and its effects —
+  // planned by the story model like a manga / manhwa artist would, else the panels' own shots.
+  let plans: PanelPlan[] | undefined
+  const llm = writing && page ? llmFor() : undefined
+  if (page && llm) {
+    const style = pageStyleFor([guess.recipe?.family, guess.model, s.imageGen?.trigger, ...(d.adv.tags ?? [])].filter(Boolean).join(' '), s.imageGen?.pageStyle)
+    const board = (): Promise<PanelPlan[] | undefined> => planPanels({ passage: target.text, shot: d.shot, groups, style, llm })
+    plans = await (opts.flow ? opts.flow.step('text', board) : board())
+    if (plans) page = page.map((shot, i) => withPanelCamera(shot, plans![i]))
+  }
   const editLoras = await storyEditLoras(s)
-  const req = stillRequest(adv, target, d, loras, { ...opts, lines: groups[0], panel: panel ? { ...panel, i: 0 } : undefined, editLoras })
-  const more = panel
-    ? (first: Asset): GenRequest[] => {
-        const out: GenRequest[] = []
-        let before = d.shot.subjects
-        groups.slice(1).forEach((lines, k) => {
-          const shot = panelShot(d.shot, lines, before)
-          before = shot.subjects
-          out.push(stillRequest(adv, target, directedFor(d, shot), loras, { ...opts, lines: shot.lines, panel: { ...panel, i: k + 1 }, after: first, editLoras }))
-        })
-        return out
-      }
-    : undefined
-  return { req, shot: d.shot, adv: d.adv, characters: d.characters, more, panels: panel?.id }
+  // The prompt written for the image model by the story model, as a text step of the story's plan.
+  const write = !writing
+    ? undefined
+    : (draft: string, format: FormatInfo, lettering: boolean, absent: string[], comic: boolean): Promise<string> => {
+          const llm = llmFor()
+          if (!llm) return Promise.resolve(draft)
+          const ask = (): Promise<string> => writeStillPrompt({ turn: target, shot: d.shot, format, draft, llm, absent, lettering, comic })
+          return opts.flow ? opts.flow.step('text', ask) : ask()
+        }
+  const req = await stillRequest(adv, target, d, loras, { ...opts, lines: groups[0] ?? [], page, plans, editLoras, write })
+  return { req, shot: d.shot, adv: d.adv, characters: d.characters }
 }
 
-/** Put a moment's pictures in reading order on its turn (they're attached as they finish, which needn't be in order). */
-async function orderPanels(advId: ID, actionId: ID, group: string): Promise<void> {
-  const panelOf = (id: ID): number | undefined => {
-    const p = db.get('assets', id)?.params
-    return p?.storyPanelOf === group && typeof p.storyPanel === 'number' ? p.storyPanel : undefined
+// ─── Pages: a manga / manhwa / comic story's See ─────────────────────────────
+
+type PageColor = 'color' | 'bw'
+
+/** A page in colour or black and white: the story's choice, else by its kind (manga black and white, the rest colour). */
+export function pageColorOf(adv: Pick<Adventure, 'settings'>, style: PageStyle): PageColor {
+  return adv.settings.imageGen?.pageColor ?? (style === 'manga' ? 'bw' : 'color')
+}
+
+/** "black-and-white manga page read right to left" — what kind of page, in words. */
+function pageWords(style: PageStyle, color: PageColor): string {
+  const tone = color === 'bw' ? 'black-and-white' : 'full-colour'
+  return style === 'manga' ? `${tone} manga page read right to left` : style === 'manhwa' ? `${tone} manhwa / webtoon strip read top to bottom` : `${tone} comic book page read left to right`
+}
+
+/** How each kind of page is drawn (added to its prompt; the story's own look decides the rest). */
+function pageCraft(style: PageStyle, color: PageColor): string {
+  const shade = color === 'bw' ? 'crisp ink line art, screentone shading' : 'clean line art, rich colour with cel shading'
+  if (style === 'manhwa') return `Manhwa craft: ${MANHWA_CRAFT}${color === 'bw' ? ', but in black and white with screentone' : ''}`
+  if (style === 'manga') return `Manga craft: a different camera in every panel, ${shade}, concentration and speed lines where things move or hit`
+  return `Comic craft: a different camera in every panel, bold inks, ${color === 'bw' ? 'black and white with hatching' : 'flat bright colours'}, dynamic angles, motion lines and impact bursts`
+}
+
+/** The colour rule said outright (a page drew panels in colour on a black-and-white manga page). */
+function colorRule(color: PageColor): string {
+  return color === 'bw' ? 'Black and white only: ink and screentone shading, no colour anywhere' : 'Full colour: every panel coloured, the colours from the scene and its light'
+}
+
+/** How a page is drawn: from layout boxes (a model that reads them), the editor filling the coloured layout, or panel by panel. */
+function pageMethodFor(adv: Adventure, run: ReturnType<typeof stillRecipe>, flow?: FlowRun): { method: 'boxes' | 'layout' | 'panels'; editor?: RecipeInfo } {
+  const s = adv.settings
+  const chosen = s.imageGen?.pageMethod
+  const editor = run.recipe && takesImages(run.recipe) && run.recipe.mode === 'reference' && !run.recipe.id.startsWith('phone') ? run.recipe : editRecipeFor(flow)
+  if (chosen === 'panels') return { method: 'panels' }
+  if (chosen === 'layout') return editor ? { method: 'layout', editor } : { method: 'panels' }
+  if (chosen === 'boxes' && run.recipe && BOX_PAINTERS.includes(run.recipe.id)) return { method: 'boxes' }
+  // Automatic: panel by panel — the only way every panel keeps its exact shape, camera and staging. Measured on the
+  // 4080: Qwen Image 2.1 Edit filling the coloured layout lettered well but re-laid the page out in every try (split
+  // panels, painted gutters); MOSS-Image from boxes moved panels, repeated lines and added people.
+  return { method: 'panels' }
+}
+
+/** The page's caption: what kind of page, its craft, the look, who is in it (the same people throughout). */
+function pageCaptionOf(page: MangaPage, look: string, lettered: boolean, color: PageColor): string {
+  const seen = new Map<string, string | undefined>()
+  for (const s of page.panels.flatMap((p) => p.shot.subjects)) if (!seen.has(s.name) || (!seen.get(s.name) && s.look)) seen.set(s.name, s.look)
+  const people = [...seen].map(([name, l]) => (l ? `${name} (${l})` : name))
+  const n = page.panels.length
+  return [
+    n > 1 ? `A ${pageWords(page.style, color)} with ${n} panels, thin black borders and white gutters` : `A single-panel ${pageWords(page.style, color)}`,
+    pageCraft(page.style, color),
+    colorRule(color),
+    look.trim(),
+    people.length ? `The same ${people.length === 1 ? 'character' : 'characters'} throughout: ${people.join(', ')}, each looking exactly the same in every panel` : '',
+    lettered ? 'Every balloon holds exactly the words given, cleanly hand-lettered; sound effects only where given, drawn into the art; no other text anywhere' : 'No text, letters or speech balloons anywhere: the lettering is added afterwards'
+  ]
+    .filter(Boolean)
+    .join('. ')
+    .replace(/\.\./g, '.')
+}
+
+/** Where a balloon sits in its panel, in words ("at the top right, above Kael"). */
+function balloonWhere(l: ShotLine, koma: MangaPage['panels'][number]['koma']): string {
+  const b = l.box
+  if (!b) return ''
+  const inner = koma.inner
+  const cx = (b.x + b.w / 2 - inner.x) / Math.max(0.01, inner.w)
+  const cy = (b.y + b.h / 2 - inner.y) / Math.max(0.01, inner.h)
+  const v = cy < 0.34 ? 'top' : cy > 0.66 ? 'bottom' : 'middle'
+  const h = cx < 0.34 ? 'left' : cx > 0.66 ? 'right' : 'centre'
+  return `at the ${v === 'middle' && h === 'centre' ? 'centre' : `${v} ${h}`}${l.kind !== 'narration' && l.speaker && l.x !== undefined ? `, above ${l.speaker}` : ''}`
+}
+
+/**
+ * A See on a manga / manhwa / comic story: the story model storyboards the page (how many panels, each one's camera and
+ * craft, which line goes where, narration captions), the panels are laid out (`manga-page.ts`) and the page is drawn
+ * as `pageMethodFor` says — one render from boxes or from the coloured layout (that model letters every balloon; main
+ * reads them back and Stitch covers any it got wrong), or one render per panel put together by main and lettered by
+ * Stitch.
+ */
+async function planPagePicture(adv: Adventure, target: StoryAction, d: Directed, loras: LoraInfo[], style: PageStyle, opts: { aspect: string; origin?: GenRequest['origin']; flow?: FlowRun }): Promise<StillPlan> {
+  const s = adv.settings
+  const lines = d.shot.lines
+  const { min, max } = panelRange(style, lines.length, s.imageGen?.pagePanels)
+  const writing = s.imageGen?.writePrompt !== false && !useOffline.getState().slowText
+  const llm = writing ? ((opts.flow ? textOf(opts.flow, d.adv) : undefined) ?? storyModel(d.adv)) : undefined
+  const color = pageColorOf(adv, style)
+  let plans: PagePanelPlan[] | undefined
+  if (llm) {
+    const board = (): Promise<PagePanelPlan[] | undefined> => planPage({ passage: target.text, shot: d.shot, lines, style, min, max, llm, color })
+    plans = await (opts.flow ? opts.flow.step('text', board) : board())
   }
-  await updateFresh(advId, (cur) => ({
-    ...cur,
-    actions: cur.actions.map((a) => {
-      if (a.id !== actionId || !a.media) return a
-      const slots = a.media.map((m, i) => (m.kind === 'image' && panelOf(m.assetId) !== undefined ? i : -1)).filter((i) => i >= 0)
-      const sorted = slots.map((i) => a.media![i]).sort((x, y) => panelOf(x.assetId)! - panelOf(y.assetId)!)
-      const media = [...a.media]
-      slots.forEach((slot, k) => (media[slot] = sorted[k]))
-      return { ...a, media }
+  plans ??= panelsFromLines(d.shot, lines, style, s.imageGen?.pagePanels)
+  const page = mangaPage(d.shot, lines, plans, style, `${target.id}|${textSig(target.text)}`)
+  const pictured = d.characters.filter((c) => characterRefs(c, 1).length > 0)
+  const run = stillRecipe(adv, { refs: pictured.length > 0 || !!d.placeRef, placeOnly: !pictured.length, people: pictured.length > 0, loras, flow: opts.flow })
+  const { method, editor } = pageMethodFor(adv, run, opts.flow)
+  const lettered = s.imageGen?.lettering !== 'stitch' && method !== 'panels'
+  const look = [s.imageGen?.trigger].filter(Boolean).join(', ')
+  const format = promptFormat(run.recipe?.id, run.model, { refs: run.refs })
+  const absent = strayNames(d.adv, d.shot)
+  const pageId = nanoid(10)
+  const meta = {
+    storyLines: page.lines,
+    storyPage: page.panels.length,
+    storyPageStyle: style,
+    storyPageMode: true,
+    storyBubbles: true,
+    storyTextSig: d.shot.textSig,
+    storyLocation: d.shot.location.id,
+    storyPlace: d.shot.location.name,
+    ...(d.shot.setting ? { storySetting: d.shot.setting } : {}),
+    storyFormat: format.format,
+    storyPeopleNames: d.shot.subjects.map((x) => x.name),
+    ...(lettered ? { storyLettering: method === 'boxes' ? 'boxes' : 'prose' } : {})
+  }
+  const aspect = page.layout.aspect
+  const panelRequests = async (check = false): Promise<GenRequest[]> => (await panelRequestsOf({ adv, target, d, loras, page, pageId, style, color, flow: opts.flow }, check)).reqs
+  // A page drawn in one render carries its layout and the panel-by-panel requests: main checks the page kept the
+  // layout (a split or moved panel is drawn again once, then made panel by panel — exact by construction).
+  const checked = async (): Promise<Record<string, unknown>> => ({ storyKoma: page.layout, storyPageFallback: await panelRequests() })
+  if (method === 'boxes') {
+    // MOSS-Image / Ideogram 4: every panel, person and balloon as a box; the editor then puts the characters in.
+    const boxes = pageBoxes(page, (p) => `${panelWho(p)}.${p === page.panels[0] ? ` ${pageSetting(d.shot)}.` : ''}`).filter((b) => lettered || b.kind !== 'text')
+    const req = sceneImageRequest({ prompt: pageCaptionOf(page, look, lettered, color), characters: [], aspect, origin: opts.origin, projectId: adv.projectId, recipeId: run.recipe?.id, extraParams: run.model ? { model: run.model } : undefined, loras: lorasFor(run.recipe, loras), negative: negativeFor(format), formatted: true, meta, facesPass: false })
+    Object.assign(req, withImageSettings(req, s.imageRecipeId, s.imageGen?.params))
+    req.params = { ...req.params, boxes }
+    const edit = pictured.length && s.imageGen?.faces !== false ? editRecipeFor(opts.flow) : undefined
+    const follow = edit ? facesPassRequest({ characters: pictured, edit, aspect, angles: d.angles, origin: opts.origin, projectId: adv.projectId, meta, style: [`This picture is a ${style} page of ${page.panels.length} panels: make every appearance of each person in every panel look exactly like their reference, keeping each panel's framing and pose, the panel borders, the balloons and every word in them exactly as they are.`, `${colorRule(color)}.`, storyEditStyle(s)].filter(Boolean).join(' ') }) : undefined
+    const check = await checked()
+    if (follow) {
+      follow.params = { ...follow.params, ...check }
+      req.then = { request: follow, into: 'images', fallback: true, skip: true, free: true }
+      req.characterIds = undefined
+    } else req.params = { ...req.params, ...check }
+    return { req, shot: d.shot, adv: d.adv, characters: d.characters }
+  }
+  if (method === 'layout' && editor) {
+    // The editor fills in the coloured layout: one picture of each person (as the camera sees them) after it.
+    const cap = Math.max(0, (editor.params.find((p) => p.key === 'images')?.maxItems ?? 4) - 1)
+    const refs: { c: Character; id: ID }[] = []
+    for (const p of page.panels) {
+      for (const sub of p.shot.subjects) {
+        const c = characterById(sub.characterId)
+        if (!c || refs.some((r) => r.c.id === c.id) || refs.length >= cap) continue
+        const views = page.panels.flatMap((q) => q.shot.subjects.filter((x) => x.characterId === c.id).map((x) => x.angle))
+        const most = views.sort((a, b) => views.filter((v) => v === b).length - views.filter((v) => v === a).length)[0]
+        const id = characterRefsFor(c, most && views.filter((v) => v === most).length > views.length / 2 && most !== 'back' ? most : 'front', 1)[0]
+        if (id) refs.push({ c, id })
+      }
+    }
+    const named = new Set(refs.map((r) => r.c.name))
+    // One line a panel: its camera and craft, who is in it and how, its lettering (the setting is said once for the
+    // page — a panel described twice over was drawn as two).
+    const panelsText = page.panels.map((p, i) => {
+      const balloons = p.lines.map((l) => `${balloonLead(l)} "${l.text.replace(/[,;]\s*$/, '')}" in ${balloonWords(l)} ${balloonWhere(l, p.koma)}`.trim())
+      const talk = p.lines.filter((l) => l.kind !== 'sfx').length
+      return `Panel ${i + 1}, the ${p.koma.colorName} panel (${p.koma.where}): ${panelCraft(p, page.layout)}. ${panelWho(p)}.${balloons.length ? (lettered ? ` Lettering: ${balloons.join('; ')}.` : talk ? ` Leave room for ${talk} balloon${talk === 1 ? '' : 's'} near the top; draw no lettering.` : ' Draw no lettering.') : ''}`
     })
-  }))
+    const unpictured = [...new Map(page.panels.flatMap((p) => p.shot.subjects).filter((x) => !named.has(x.name) && x.look).map((x) => [x.name, x.look])).entries()].map(([n, l]) => `${n}: ${l}`)
+    const prompt = [
+      `Turn this page layout (@image1) into a finished ${pageWords(style, color)} with exactly ${page.panels.length} panel${page.panels.length === 1 ? '' : 's'}. Keep the layout exactly: every flat-coloured shape is one panel — keep each panel's shape, size and place, the thin black borders and the white gutters between them. Never split a panel into smaller ones, never add or merge panels.`,
+      // a colour left showing (a magenta glow where the magenta panel was) — said outright
+      `The flat colours only mark where each panel is: none of them may show in the finished page — paint over every colour completely; ${color === 'bw' ? 'the page is black and white, shaded with screentone only' : "the page is in full colour, its colours only from the scene and its light"}.`,
+      pageCraft(style, color) + '.',
+      look ? `Look: ${look}.` : '',
+      // the story's image style's own line for the editor ("keep it black-and-white with screentone…")
+      storyEditStyle(s) ?? '',
+      `Setting of every panel: ${pageSetting(d.shot)}.`,
+      ...panelsText,
+      refs.length ? `The characters: ${refs.map((r, k) => `@image${k + 2} is ${r.c.name}`).join(', ')} — draw each exactly like their picture (face, hair, body, outfit) in every panel they appear in, never mixing their looks.` : '',
+      unpictured.length ? `Without a picture: ${unpictured.join('; ')}.` : '',
+      lettered ? 'All lettering is clean black hand-lettered comic text inside its balloon or caption box, exactly the words given; the sound effects given are drawn into the art as big hand-drawn manga onomatopoeia where they are placed; no other text or captions anywhere.' : 'No text, letters or balloons anywhere.'
+    ]
+      .filter(Boolean)
+      .join('\n')
+    const req: GenRequest = {
+      recipeId: editor.id,
+      params: { prompt, images: refs.map((r) => r.id), komaLayout: page.layout, aspect, ...(editor.params.some((p) => p.key === 'sizeFrom') ? { sizeFrom: 'reference' } : {}), ...meta },
+      origin: opts.origin,
+      projectId: adv.projectId,
+      characterIds: refs.map((r) => r.c.id)
+    }
+    const editLoras = await storyEditLoras(s)
+    if (editLoras.length && editor.params.some((p) => p.type === 'loras')) req.params.loras = editLoras
+    Object.assign(req.params, await checked())
+    return { req: withEditSettings(req), shot: d.shot, adv: d.adv, characters: d.characters }
+  }
+  // Panel by panel: each painted alone in its panel's shape (its characters put in by the editor as usual); main puts the
+  // page together — after every panel passed its check, when a model that can see is set up.
+  const checking = s.imageGen?.panelChecks !== false && canCheckPanels()
+  const { reqs, checks } = await panelRequestsOf({ adv, target, d, loras, page, pageId, style, color, flow: opts.flow }, checking)
+  return { req: reqs[0], reqs, ...(checks.length ? { checks } : {}), shot: d.shot, adv: d.adv, characters: d.characters }
+}
+
+/** The pieces of a page plan the panel-by-panel requests need. */
+interface PanelJob {
+  adv: Adventure
+  target: StoryAction
+  d: Directed
+  loras: LoraInfo[]
+  page: MangaPage
+  pageId: string
+  style: PageStyle
+  color: PageColor
+  flow?: FlowRun
+}
+
+/** A page's panels as renders of their own: each panel's exact shape, camera and staging; main puts the page together. */
+/** What a disfigured panel looks like, for models that take a negative prompt. */
+const PANEL_NEGATIVE = 'deformed, disfigured, extra limbs, extra fingers, fused fingers, mutated hands, melted face, duplicate person, malformed body'
+
+async function panelRequestsOf({ adv, target, d, loras, page, pageId, style, color, flow }: PanelJob, check = false): Promise<{ reqs: GenRequest[]; checks: PanelCheck[] }> {
+  const editLoras = await storyEditLoras(adv.settings)
+  const reqs: GenRequest[] = []
+  const checks: PanelCheck[] = []
+  const compose = { pageId, count: page.panels.length, actionId: target.id, layout: page.layout, lines: page.lines }
+  const origin = { type: 'adventure' as const, id: adv.id, sub: `page:${target.id}` }
+  for (const [i, p] of page.panels.entries()) {
+    const size = komaRenderSize(p.koma, page.layout)
+    const chars = d.characters.filter((c) => p.shot.subjects.some((x) => x.characterId === c.id))
+    // each person's reference as they're turned in this panel (a profile panel gets their profile)
+    const dp: Directed = { ...d, shot: p.shot, characters: chars, angles: Object.fromEntries(chars.map((c) => [c.id, p.shot.subjects.find((x) => x.characterId === c.id)?.angle ?? d.angles[c.id]])) }
+    const craft = [colorRule(color), energyWords(panelEnergy(p.plan), style), ANATOMY, p.plan.composition ? `Composition: ${p.plan.composition}` : '', p.plan.background ? `Background: ${p.plan.background}` : '', p.plan.effects?.length ? `Drawn effects: ${p.plan.effects.join(', ')}` : '', `A panel of a ${pageWords(style, color)}`].filter(Boolean).join('. ')
+    const req = await stillRequest(adv, target, dp, loras, { aspect: size.aspect, flow, lines: p.lines, editLoras, panelOfPage: { width: size.width, height: size.height, craft, editStyle: `${colorRule(color)}. Keep the panel's camera exactly as painted — the same framing (how close it is), angle, crop and composition; change only how each person looks. Keep every person turned and placed exactly as painted: ${panelWho(p)}.${p.plan.angle === 'over-the-shoulder' ? ` The dark, out-of-focus shoulder in the near foreground stays exactly as it is — it's ${p.plan.over && p.plan.over !== 'player' ? `${p.plan.over}'s` : `the player's`}, seen from behind.` : ''}`, lead: `${komaShape(p.koma, page.layout)[0].toUpperCase()}${komaShape(p.koma, page.layout).slice(1)}: ${panelCamera(p)}. ${panelWho(p)}` } })
+    const stamp = (r: GenRequest): GenRequest => ({ ...r, origin, label: r.label, params: { ...r.params, storyPageCompose: { ...compose, index: i } } })
+    const out = stamp(req)
+    if (out.then) out.then = { ...out.then, request: stamp(out.then.request) }
+    // a painter that takes a negative prompt is also told what a disfigured panel looks like
+    const painter = useGen.getState().recipes.find((r) => r.id === out.recipeId)
+    if (painter?.params.some((x) => x.key === 'negative')) out.params = { ...out.params, negative: [typeof out.params.negative === 'string' ? out.params.negative : '', PANEL_NEGATIVE].filter(Boolean).join(', ') }
+    if (check) {
+      const c = panelCheck(i, out, {
+        brief: `${komaShape(p.koma, page.layout)}: ${panelCamera(p)}. ${panelWho(p)}. ${p.plan.action ?? ''}`.trim(),
+        camera: panelCamera(p),
+        people: p.shot.subjects.map((x) => ({ c: chars.find((c) => c.id === x.characterId), name: x.name, look: x.look, where: `on the ${x.position === 'center' ? 'middle' : x.position}, ${x.facing}`, angle: x.angle })),
+        style: [adv.settings.imageGen?.trigger, colorRule(color)].filter(Boolean).join('. '),
+        overShoulder: p.plan.angle === 'over-the-shoulder'
+      })
+      checks.push(c)
+      reqs.push(c.req)
+    } else reqs.push(out)
+  }
+  return { reqs, checks }
 }
 
 /** Render a still for a turn — more than one when its lines need the room. The images attach to the action as they finish. */
-export async function seeAction(adv: Adventure, target: StoryAction, focus?: string): Promise<GenJob[]> {
+export async function seeAction(adv: Adventure, target: StoryAction, focus?: string, opts: { replaces?: ID } = {}): Promise<GenJob[]> {
   return withStoryRun({ kind: 'adventures', id: adv.id }, true, async (flow) => {
     const origin = { type: 'adventure' as const, id: adv.id, sub: target.id }
     const plan = await planStill(adv, target, { focus, aspect: stillAspect(adv), origin, flow })
     const label = `See · ${adv.title}`.slice(0, 60)
+    // a regenerated picture takes the old one's place on the turn (main moves the old one to the Trash)
+    const stamp = (r: GenRequest): void => {
+      if (opts.replaces) r.params = { ...r.params, storyReplaces: opts.replaces }
+    }
     const named = (req: GenRequest): GenRequest => {
       req.label = label
-      if (req.then) req.then.request.label = label
+      stamp(req)
+      if (req.then) {
+        req.then.request.label = label
+        stamp(req.then.request)
+      }
       return req
     }
     // On the planned ComfyUI; the images' turn on a shared GPU lasts until every picture of the moment is in (repaints too).
+    // A page made panel by panel: every panel's render (main puts the page together and gives it to the turn).
+    const reqs = plan.reqs ?? [plan.req]
     const jobs = await flow.hold(
       'images',
-      () => useGen.getState().submit(flow.pin(named(plan.req))),
+      async () => {
+        const out: GenJob[] = []
+        for (const r of reqs) out.push(...(await useGen.getState().submit(flow.pin(named(r)))))
+        return out
+      },
       async (j) => {
         if (!j[0]) return
         // A repaint that failed leaves its draft as the still: the moment's other pictures and the place go on from it.
-        const done = await chainResult(j[0].id)
+        const results = await Promise.all(j.map((x) => chainResult(x.id)))
+        const done = results[0]
         noteDraft(adv, done)
+        // every panel looked at (and repaired / drawn again) before main puts the page together
+        if (plan.checks?.length) {
+          const checks = plan.checks
+          void withStoryRun({ kind: 'adventures', id: adv.id }, true, (run) => checkPanels(checks, j, run)).catch((err) => console.warn('[stories] panel checks stopped:', err))
+        }
+        if (plan.reqs) return
         const first = done.outputs[0] ? db.get('assets', done.outputs[0]) : undefined
         if (!first) return
-        // The first still in a place becomes its look for later visits.
-        void rememberPlaceStill(adv.id, plan.shot.location.id, first.id)
-        if (!plan.more) return
-        // The other pictures of the moment, side by side where there's a second GPU for them.
-        const rest = (await Promise.all(plan.more(first).map((req) => useGen.getState().submit(flow.pin(named(req)))))).flat()
-        await Promise.all(rest.map((job) => chainResult(job.id).then((r) => noteDraft(adv, r), () => undefined)))
-        if (plan.panels) await orderPanels(adv.id, target.id, plan.panels).catch(() => {})
+        // The first still in a place (on each side of it) becomes its look for later visits — not a page of panels.
+        if (!first.params?.storyPage) void rememberPlaceStill(adv.id, plan.shot.location.id, first.id, plan.shot.setting)
       }
     )
     return jobs
@@ -830,7 +1225,7 @@ export function previousClip(adv: Adventure, target: StoryAction, shot: StorySho
   for (const a of adv.actions.slice(Math.max(0, idx - 6), Math.max(0, idx)).reverse()) {
     const live = liveShot(a)
     if (!live) continue
-    if (live.location.id !== shot.location.id) return undefined
+    if (live.location.id !== shot.location.id || !sameSide(live.setting, shot.setting)) return undefined
     const media = (a.media ?? []).map((m) => ({ kind: m.kind, asset: db.get('assets', m.assetId) })).filter((m) => madeFor(m.asset, a))
     const clip = [...media].reverse().find((m) => m.kind === 'video')?.asset
     if (!clip || clip.params?.storyLocation !== shot.location.id || !fitsAspect(clip, aspect)) return undefined
@@ -949,7 +1344,7 @@ async function animateWith(flow: FlowRun, adv: Adventure, target: StoryAction, o
       else {
         // The clip's own plan: the keyframe and the clip's prompt are the same shot. It goes to the queue with the clip
         // as one chain (painted, the characters put in, then animated), so the clip comes even if this window closes.
-        keyframeRequest = (await planStill(adv, target, { aspect, reuse: true, flow, directed: d, origin: { type: 'adventure', id: adv.id, sub: target.id } })).req
+        keyframeRequest = (await planStill(adv, target, { aspect, reuse: true, flow, directed: d, keyframe: true, origin: { type: 'adventure', id: adv.id, sub: target.id } })).req
         const stage = (r: GenRequest): GenRequest => ({ ...r, params: { ...r.params, storyKeyframe: true }, ...(r.then ? { then: { ...r.then, request: stage(r.then.request) } } : {}) })
         keyframeRequest = stage(keyframeRequest)
       }
@@ -989,9 +1384,12 @@ async function animateWith(flow: FlowRun, adv: Adventure, target: StoryAction, o
       projectId: adv.projectId,
       onStage,
       videoRecipeId: s.videoRecipeId,
-      videoParams: { model: s.videoGen?.model },
+      // every setting of the chosen video model the story set (side panel → Clips → settings), only keys that model has
+      videoParams: { ...clipSettings(s), model: s.videoGen?.model },
+      // Auto unless the story says: the best the GPU that renders it holds (low quality is what smears and morphs).
+      quality: s.videoGen?.quality ?? 'auto',
       loras: lorasFor(video, vloras),
-      meta: { storyLines: lines, storyTextSig: shot.textSig, storyLocation: shot.location.id, storyBubbles: comic, storyPeople: peopleAt(shot), storyPeopleNames: shot.subjects.map((x) => x.name), ...(firstFrame && prev ? { chainedFrom: prev.id } : {}) },
+      meta: { storyLines: lines, storyTextSig: shot.textSig, storyLocation: shot.location.id, storyPlace: shot.location.name, ...(shot.setting ? { storySetting: shot.setting } : {}), storyBubbles: comic, storyPeople: peopleAt(shot), storyPeopleNames: shot.subjects.map((x) => x.name), ...(firstFrame && prev ? { chainedFrom: prev.id } : {}) },
       // The clip on the ComfyUI the plan picked, as its step.
       pin: flow.pin,
       step: flow.step
@@ -999,6 +1397,13 @@ async function animateWith(flow: FlowRun, adv: Adventure, target: StoryAction, o
   } finally {
     dropSpoken()
   }
+}
+
+/** The settings the story chose for its clips' video model (keys that model really has). */
+function clipSettings(s: AdventureSettings): Record<string, unknown> {
+  const recipe = useGen.getState().recipes.find((r) => r.id === s.videoRecipeId)
+  const keys = new Set(recipe?.params.map((p) => p.key))
+  return Object.fromEntries(Object.entries(s.videoGen?.params ?? {}).filter(([k, v]) => keys.has(k) && v !== undefined && v !== null))
 }
 
 /** The story just before a turn, for a helper that reads one passage (who speaks a line). */
@@ -1025,10 +1430,12 @@ export async function narrateAction(adv: Adventure, target: StoryAction): Promis
   const connectorId = voice.connectorId ?? settings?.defaultVoice?.connectorId
   const assets = await withStoryRun({ kind: 'adventures', id: adv.id }, true, async (flow) => {
     // Who reads what: from the text, and for lines it leaves open the story model (a text step of the plan).
-    const plan = await planNarration(adv, target, text, { ask: (fn) => flow.step('text', fn), llm: textOf(flow, adv), recent: before(adv, target) }).catch((err) => {
+    const cast = await planNarration(adv, target, text, { ask: (fn) => flow.step('text', fn), llm: textOf(flow, adv), recent: before(adv, target) }).catch((err) => {
       console.warn('[stories] could not cast the narration, narrating plainly', err)
       return null
     })
+    // Voices that perform audio tags (ElevenLabs v3 / v4) get the passage performed by the story model first.
+    const { plan, text: spoken } = await performNarration(adv, text, cast, { ask: (fn) => flow.step('text', fn), llm: textOf(flow, adv) })
     // A voice step of the story's plan: the engine where it planned it, its turn on a shared GPU.
     return flow.step('voice', async () => {
       // A character's voice that can't speak (engine off or failing) gives only their lines to the narrator, with a note.
@@ -1044,7 +1451,7 @@ export async function narrateAction(adv: Adventure, target: StoryAction): Promis
         voiced?.assets ?? [
           await invoke('voice:speak', {
             connectorId,
-            text,
+            text: spoken,
             voice,
             name: `${adv.title} · narration`,
             origin: { type: 'adventure', id: adv.id, sub: target.id },
@@ -1192,12 +1599,10 @@ async function dumpShot(advOrId: Adventure | ID, actionOrId: StoryAction | ID, o
   const told = directorInput(adv, target)
   const plan = await planStill(adv, target, { aspect: opts.aspect ?? stillAspect(adv), reuse: !opts.plan })
   const timed = plan.shot.lines.length ? estimateTimings(plan.shot.lines).lines : []
-  const first = { id: 'FIRST-PANEL', kind: 'image', path: '', name: 'first panel', width: 1344, height: 768 } as unknown as Asset
   return {
     told,
     shot: plan.shot,
     still: summarize(plan.req),
-    panels: plan.more?.(first).map(summarize),
     clip: {
       fast: clipPrompt(plan.shot, timed, { path: 'fast', tags: '', trigger: adv.settings.videoGen?.trigger }),
       reference: clipPrompt(plan.shot, timed, { path: 'reference', tags: '', trigger: adv.settings.videoGen?.trigger })
@@ -1206,6 +1611,14 @@ async function dumpShot(advOrId: Adventure | ID, actionOrId: StoryAction | ID, o
 }
 
 // Dev: plan a still for a turn that already has its shot (no director call) — `__storyMedia.planStill(adv, action, { aspect, reuse: true })`;
-// `__storyMedia.dumpShot(advId, actionId)` = the shot and every prompt built from it.
+// `__storyMedia.dumpShot(advId, actionId)` = the shot and every prompt built from it; `castNarration(advId, actionId)` = who
+// reads what and how it's performed for voices that take audio tags (no voice spoken).
 // (Also in `--mode development` test builds, like `__chat`.)
-if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__storyMedia = { planStill, seeAction, animateAction, dumpShot }
+async function castNarration(advId: ID, actionId: ID): Promise<unknown> {
+  const adv = (db.get('adventures', advId) ?? (await invoke('db:get', 'adventures', advId))) as Adventure
+  const target = adv.actions.find((a) => a.id === actionId)!
+  const text = isPlayerAction(target) ? playerLine(target.type, target.text) : target.text
+  const cast = await planNarration(adv, target, text, { recent: before(adv, target) })
+  return performNarration(adv, text, cast)
+}
+if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__storyMedia = { planStill, seeAction, animateAction, dumpShot, castNarration, bubbleLayers }

@@ -3,6 +3,7 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import ReactMarkdown, { type Components } from 'react-markdown'
+import { tagsAsNotes } from '@shared/audio-tags'
 import remarkGfm from 'remark-gfm'
 import { AnimatePresence, motion } from 'motion/react'
 import { AlertTriangle, AudioLines, BookOpen, Brain, Check, ChevronDown, Clapperboard, FileText, GitFork, Globe, ImageIcon, ListChecks, Mic2, Minimize2, PenLine, Puzzle, ScanFace, Users, Workflow, Wrench, X } from 'lucide-react'
@@ -522,6 +523,32 @@ function blocksOf(visible: ChatMessage[]): Block[] {
   return out
 }
 
+/** A reply that failed: what went wrong, Try again (the last reply), and the connectors when the model couldn't be reached. */
+function FailedReply({ text, chatId, messageId, last }: { text: string; chatId?: ID; messageId: ID; last: boolean }): React.JSX.Element {
+  const navigate = useNavigate()
+  const network = /isn’t answering|Couldn’t reach|Couldn’t find|closed the connection|didn’t answer|connector not found|is disabled|refused the connection/i.test(text)
+  return (
+    <div className="flex flex-col gap-2.5 rounded-2xl border border-[color-mix(in_oklab,var(--warning)_35%,transparent)] bg-[color-mix(in_oklab,var(--warning)_7%,transparent)] px-3.5 py-3">
+      <div className="flex items-start gap-2 text-[13px] leading-relaxed text-fg">
+        <AlertTriangle className="mt-[3px] size-3.5 shrink-0 text-warning" />
+        <span className="selectable min-w-0 break-words">{text}</span>
+      </div>
+      {chatId && last && (
+        <div className="flex flex-wrap gap-2 pl-5.5">
+          <Button size="xs" variant="secondary" onClick={() => void import('./runtime').then((m) => m.retryReply(chatId, messageId))}>
+            Try again
+          </Button>
+          {network && (
+            <Button size="xs" variant="ghost" onClick={() => navigate('/connectors')}>
+              Connectors
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function Messages({
   messages,
   running,
@@ -612,7 +639,7 @@ export function Messages({
           for (const m of ms) {
             if (m.reasoning) steps.push({ kind: 'thought', id: m.id, text: m.reasoning, ms: m.thinkingMs, live: live && m.id === last?.id && !m.content && !m.toolCalls?.length })
             // What it said along the way (a reply that went on to call tools); the last reply is the answer.
-            if (m.content && (m.toolCalls?.length || m !== end)) steps.push({ kind: 'say', id: m.id, text: m.content })
+            if (m.content && (m.toolCalls?.length || m !== end)) steps.push({ kind: 'say', id: m.id, text: m.voice ? tagsAsNotes(m.content) : m.content })
             for (const t of m.toolCalls ?? []) {
               steps.push({ kind: 'call', call: t })
               if (showsCard(t, approvalFor === t.id)) {
@@ -621,7 +648,8 @@ export function Messages({
               }
             }
           }
-          const answer = end.content && !end.toolCalls?.length ? end.content : ''
+          // Spoken replies: the audio tags the voice performed read as soft directions — “(laughs)”.
+          const answer = end.content && !end.toolCalls?.length ? (end.voice ? tagsAsNotes(end.content) : end.content) : ''
           // A lone render needs no list above its own card; anything more (or any thinking) gets one.
           const group = steps.some((x) => x.kind !== 'call' || !cards.includes(x.call))
           const nextUser = blocks.slice(bi + 1).find((x) => x.kind === 'user')
@@ -643,13 +671,13 @@ export function Messages({
                     <ToolCard key={t.id} call={t} pending={approvalFor === t.id} onApprove={onApprove} onOpen={setLightbox} chatId={chatId} />
                   )
                 )}
-                {answer && <Markdown text={answer} />}
+                {answer && (answer.startsWith('⚠ ') && !live ? <FailedReply text={answer.slice(2)} chatId={chatId} messageId={end.id} last={bi === blocks.length - 1} /> : <Markdown text={answer} />)}
                 {end.cutOff && !live && <CutOffNote cut={end.cutOff} chatId={chatId} voice={!!end.voice} actions={bi === blocks.length - 1} />}
                 {plans[end.id] && <PlanCard entries={plans[end.id]} live={live} />}
                 {live && !group && !cards.length && !answer && (
                   <div className="flex items-center gap-1.5 pt-1.5">
                     {[0, 1, 2].map((i) => (
-                      <motion.span key={i} className="size-1.5 rounded-full bg-fg-3" animate={{ opacity: [0.25, 1, 0.25], y: [0, -2, 0] }} transition={{ duration: 1.1, repeat: Infinity, delay: i * 0.15 }} />
+                      <span key={i} className="typing-dot size-1.5 rounded-full bg-fg-3" style={{ animationDelay: `${i * 0.15}s` }} />
                     ))}
                   </div>
                 )}

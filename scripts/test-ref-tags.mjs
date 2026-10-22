@@ -16,8 +16,23 @@ writeFileSync(entry, [`export * from ${JSON.stringify(join(root, 'src/shared/ref
 const out = join(dir, 'bundle.mjs')
 await build({ entryPoints: [entry], bundle: true, format: 'esm', platform: 'node', outfile: out, alias: { '@shared': join(root, 'src/shared') }, logLevel: 'error' })
 const m = await import(pathToFileURL(out).href)
+// who says each quoted line (renderer lib/voice-refs.ts; the store, IPC and audio helpers stubbed)
+const stub = join(dir, 'stub.ts')
+writeFileSync(stub, 'export const db = { get: () => undefined, all: () => [] }\nexport const invoke = async () => undefined\nexport const fileUrl = (p: string) => p\nexport const encodeWav = () => new Uint8Array()\n')
+const vout = join(dir, 'voice.mjs')
+await build({
+  entryPoints: [join(root, 'src/renderer/src/lib/voice-refs.ts')],
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  outfile: vout,
+  alias: { '@shared': join(root, 'src/shared') },
+  plugins: [{ name: 'stubs', setup: (b) => b.onResolve({ filter: /^(@\/stores\/db|@\/components\/audio|\.\/api)$/ }, () => ({ path: stub })) }],
+  logLevel: 'error'
+})
+const { quotedLines } = await import(pathToFileURL(vout).href)
 rmSync(dir, { recursive: true, force: true })
-const { parseRefTags, shiftRefTags, remapRefTags, translateRefTags, stripRefTags, canonicalRefTags, RECIPES } = m
+const { parseRefTags, shiftRefTags, remapRefTags, translateRefTags, stripRefTags, canonicalRefTags, parsePersonTags, resolvePersonTags, RECIPES } = m
 
 let failures = 0
 const check = (name, cond, detail = '') => {
@@ -56,6 +71,38 @@ check('a tag with no picture is left out and reported', um.text === '<image1> me
 eq('older wording passes untouched', translateRefTags('Mara is the person in <image2>', 'qwen', counts(2)).text, 'Mara is the person in <image2>')
 eq('stripRefTags', stripRefTags('@image1 at dawn (@audio1)'), 'at dawn')
 eq('older H3 wording reads back as tags', canonicalRefTags('<Picture 1> with <Audio 2> after <Audio 1>', { videoAudio: true }), '@image1 with @audio1 after @video1')
+
+console.log('people')
+const ren = { id: 'ren', name: 'Ren Kuroe', voice: { kind: 'qwen3' } }
+const hana = { id: 'hana', name: 'Hana Sakuma', voice: { kind: 'qwen3' } }
+const mira = { id: 'mira', name: 'Mira', voice: { kind: 'kokoro' } }
+const cast = [ren, hana, mira]
+const tagIds = (s) => parsePersonTags(s, cast).map((t) => `${t.id}:${t.raw}`).join(' ')
+eq('the full name', tagIds('@Ren Kuroe says hi'), 'ren:@Ren Kuroe')
+eq('any case', tagIds('@hana sakuma waves'), 'hana:@hana sakuma')
+eq('the first name alone', tagIds('@ren says'), 'ren:@ren')
+eq('a near spelling of the rest', tagIds('@ren kusoe says'), 'ren:@ren kusoe')
+eq('a possessive keeps its ’s', tagIds("@Hana's eyes"), 'hana:@Hana')
+eq('a one-word name', tagIds('@Mira laughs'), 'mira:@Mira')
+eq('never in an e-mail address, never someone unknown, never a picture tag', tagIds('me@ren.com, @Bob, @image1'), '')
+eq('resolved to full names', resolvePersonTags('@ren kusoe says "hey" and @hana says "oh"', cast).text, 'Ren Kuroe says "hey" and Hana Sakuma says "oh"')
+eq('who was tagged, once each', resolvePersonTags('@Hana and @ren and @Hana Sakuma', cast).ids.join(','), 'hana,ren')
+eq("possessive resolved", resolvePersonTags("@Hana's hand", cast).text, "Hana Sakuma's hand")
+
+console.log('who says each line')
+const said = (s, people = cast) => (quotedLines(s, people) ?? []).map((l) => `${l.speaker.id}${l.at !== undefined ? `@${l.at}` : ''}`).join(' ') || 'none'
+eq('tagged speakers (after resolving)', said(resolvePersonTags('@ren kusoe says "hey maybe we can stop here" and @hana sakuma says "oh yeah i was just thinking that"', cast).text), 'ren hana')
+eq(
+  'timed shots keep their times, and the one doing the saying speaks',
+  said('[Shot 1] At 00:00 a neon street at night, Hana Sakuma looks up at the rain and says "It\'s finally over." [Shot 2] At 00:02.5 the camera cuts to a medium two-shot, slow push-in; Ren Kuroe turns his head and looks at Hana, same street, same neon glow and crowd, and says "We did what we could with what we had." Soundscape: rain'),
+  'hana@0 ren@2.5'
+)
+eq('"looks at Hana and says" is not Hana’s line', said('Ren Kuroe turns and looks at Hana and says "Let’s go."'), 'ren')
+eq('"Hana quietly says"', said('Ren watches the door while Hana quietly says "They’re here."'), 'hana')
+eq('the name after the line', said('"We’re late," says Mira.'), 'mira')
+eq('the name in the sentence before', said('Hana smiles. "Thank you."'), 'hana')
+eq('a second line in the same shot follows on', said('[Shot 2] At 00:04 Ren says "Now?" and Hana answers "Now."'), 'ren@4 hana')
+eq('a line nobody says', said('A voice from nowhere: "Run."'), 'none')
 
 console.log('recipes')
 for (const r of RECIPES.filter((x) => x.kind === 'image' || x.kind === 'video')) {

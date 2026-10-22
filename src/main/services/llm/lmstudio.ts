@@ -10,6 +10,8 @@ import { pickLoad } from '@shared/llm-params'
 import type { LlmConnector, LlmModelInfo } from '@shared/types'
 import { emit } from '../../ipc'
 import { baseUrl, ensureOk, HttpError } from './common'
+import { fetchRetry } from '../../net'
+import { idleFor, modelUses, whenFree } from './inuse'
 
 interface V1Instance {
   id: string
@@ -63,7 +65,7 @@ export function toModelInfo(m: V1Model): LlmModelInfo {
     description: [m.params_string, m.quantization?.name, m.architecture].filter(Boolean).join(' · ') || undefined,
     vision: m.capabilities?.vision,
     toolUse: m.capabilities?.trained_for_tool_use,
-    reasoning: options.length ? { options, default: REASONING.has(r?.default as LlmReasoning) ? (r!.default as LlmReasoning) : undefined } : undefined,
+    reasoning: options.length ? { options, default: REASONING.has(r?.default as LlmReasoning) ? (r!.default as LlmReasoning) : undefined, ...((r?.allowed_options ?? []).includes('xhigh') ? { xhigh: true } : {}) } : undefined,
     sizeBytes: m.size_bytes,
     quant: m.quantization?.name,
     paramsString: m.params_string ?? undefined
@@ -172,7 +174,7 @@ export async function lmStudioLoadState(c: LlmConnector, key: string | undefined
 class LoadError extends Error {}
 
 async function post(c: LlmConnector, key: string | undefined, path: string, body: unknown, what: string): Promise<unknown> {
-  const res = await fetch(`${root(c)}${path}`, { method: 'POST', headers: headers(key), body: JSON.stringify(body) })
+  const res = await fetchRetry(`${root(c)}${path}`, { method: 'POST', headers: headers(key), body: JSON.stringify(body) }, { name: c.name, netRetries: 1, busyRetries: 0 })
   await ensureOk(res, what)
   return res.json()
 }
@@ -185,6 +187,14 @@ async function ensureLoaded(c: LlmConnector, key: string | undefined, model: str
   const first = find(await v1Models(c, key), model)
   if (!first) return { state: { connectorId: c.id, model, state: 'error', error: `LM Studio has no model called ${model}.` }, id: model }
   const k = slot(c, first.m.key)
+  // An instance that already serves this is used at once — not queued behind a reload another request is waiting on.
+  if (!exact && !locks.has(k)) {
+    const quick = (first.inst && fits(first.inst, target, false) ? first.inst : undefined) ?? (first.m.loaded_instances ?? []).find((i) => fits(i, target, false))
+    if (quick) {
+      if (quick.config?.context_length) instanceCtx.set(`${c.id}|${quick.id}`, quick.config.context_length)
+      return { state: loadedState(c, model, first.m, quick), id: quick.id }
+    }
+  }
   return exclusive(k, async () => {
     // Re-read inside the lock: a load that was running may already have done the job.
     const hit = find(await v1Models(c, key), model) ?? first
@@ -203,12 +213,17 @@ async function ensureLoaded(c: LlmConnector, key: string | undefined, model: str
     publish({ connectorId: c.id, model, state: 'loading', target: want, since, maxContextLength: m.max_context_length, contextLength: instances[0]?.config?.context_length })
     live.set(k, { connectorId: c.id, model, state: 'loading', target: want, since, maxContextLength: m.max_context_length })
     try {
-      // Replace this model's old instance(s) — they'd hold the VRAM the new one needs.
+      // Replace this model's old instance(s) — they'd hold the VRAM the new one needs. Never under a reply that's
+      // streaming from one: that one finishes first (it was cut off with "Model unloaded" before).
+      if (instances.length && !(await whenFree({ connectorId: c.id, model: m.key }, 10 * 60_000, { streaming: true }))) {
+        throw new Error(`${m.display_name ?? m.key} is still answering another request`)
+      }
       for (const i of instances) {
         await post(c, key, '/api/v1/models/unload', { instance_id: i.id }, 'LM Studio unload').catch((err) => {
           if (!(err instanceof HttpError && err.status === 404)) throw err
         })
       }
+      await roomFor(c, key, m)
       const body: Record<string, unknown> = { model: m.key, echo_load_config: true }
       if (want.contextLength !== undefined) body.context_length = want.contextLength
       if (want.flashAttention !== undefined) body.flash_attention = want.flashAttention
@@ -231,6 +246,89 @@ async function ensureLoaded(c: LlmConnector, key: string | undefined, model: str
       throw new LoadError(error)
     }
   })
+}
+
+/** This PC's GPUs (memory), handed in at startup (`setLmStudioGpuProbe`; tests run without). */
+let gpuProbe: () => Promise<{ memTotal: number; memUsed: number }[]> = async () => []
+export function setLmStudioGpuProbe(fn: typeof gpuProbe): void {
+  gpuProbe = fn
+}
+
+/**
+ * Before a load: when the GPUs don't have room for the model, idle models Stitch loaded into LM Studio itself go first
+ * (the one used longest ago first) — switching a chat to another model no longer stacks them in VRAM. The user's own
+ * loads and any model answering a request are never touched.
+ */
+/** Another engine that fills the GPUs while idle (Strata) — asked when LM Studio's own idle models weren't enough. */
+let otherRoom: ((why: string) => Promise<unknown>) | undefined
+export function setLmStudioOtherRoom(fn: typeof otherRoom): void {
+  otherRoom = fn
+}
+
+async function roomFor(c: LlmConnector, key: string | undefined, m: V1Model): Promise<void> {
+  const size = m.size_bytes ?? 0
+  if (!size) return
+  const gpus = await gpuProbe().catch(() => [])
+  if (!gpus.length) return
+  // The weights plus a margin for the context and the runtime.
+  const need = size * 1.1 + 768 * 2 ** 20
+  let free = gpus.reduce((n, g) => n + Math.max(0, g.memTotal - g.memUsed), 0)
+  if (free >= need) return
+  const models = await v1Models(c, key).catch(() => [] as V1Model[])
+  const idle = models
+    .filter((x) => x.key !== m.key && !modelUses({ connectorId: c.id, model: x.key }))
+    .flatMap((x) => (x.loaded_instances ?? []).filter((i) => ours.has(`${c.id}|${i.id}`)).map((i) => ({ x, i })))
+    .sort((a, b) => idleFor({ connectorId: c.id, model: b.x.key }) - idleFor({ connectorId: c.id, model: a.x.key }))
+  for (const { x, i } of idle) {
+    if (free >= need) break
+    try {
+      await post(c, key, '/api/v1/models/unload', { instance_id: i.id }, 'LM Studio unload')
+    } catch (err) {
+      if (!(err instanceof HttpError && err.status === 404)) continue
+    }
+    ours.delete(`${c.id}|${i.id}`)
+    free += x.size_bytes ?? 0
+    // Its next request loads it again the way it was.
+    if (i.config?.context_length) released.set(slot(c, x.key), { contextLength: i.config.context_length })
+    publish({ connectorId: c.id, model: x.key, state: 'unloaded', maxContextLength: x.max_context_length })
+    console.log(`[lmstudio] unloaded ${x.key} (idle, loaded by Stitch) to make room for ${m.key}`)
+  }
+  if (free < need && otherRoom) await otherRoom(`LM Studio loading ${m.key}`)
+}
+
+/**
+ * Another engine (Stitch's llama.cpp) is about to load `needBytes` onto this PC's GPUs: when they're short, LM Studio
+ * models Stitch loaded itself that have rested `minIdleMs` go, oldest used first — a chat switched from an LM Studio
+ * model to a llama.cpp one doesn't leave the old one holding the VRAM. The user's own loads are never touched.
+ */
+export async function releaseIdleLmStudio(cs: LlmConnector[], keyOf: (id: string) => string | undefined, needBytes: number, minIdleMs = 60_000): Promise<number> {
+  const gpus = await gpuProbe().catch(() => [])
+  if (!gpus.length) return 0
+  let free = gpus.reduce((n, g) => n + Math.max(0, g.memTotal - g.memUsed), 0)
+  const need = needBytes * 1.1 + 768 * 2 ** 20
+  if (free >= need) return 0
+  let n = 0
+  for (const c of cs) {
+    const key = keyOf(c.id)
+    const models = await v1Models(c, key, AbortSignal.timeout(4000)).catch(() => [] as V1Model[])
+    const idle = models
+      .filter((x) => !modelUses({ connectorId: c.id, model: x.key }) && idleFor({ connectorId: c.id, model: x.key }) >= minIdleMs)
+      .flatMap((x) => (x.loaded_instances ?? []).filter((i) => ours.has(`${c.id}|${i.id}`)).map((i) => ({ x, i })))
+      .sort((a, b) => idleFor({ connectorId: c.id, model: b.x.key }) - idleFor({ connectorId: c.id, model: a.x.key }))
+    for (const { x, i } of idle) {
+      if (free >= need) return n
+      await exclusive(slot(c, x.key), async () => {
+        await post(c, key, '/api/v1/models/unload', { instance_id: i.id }, 'LM Studio unload').catch(() => undefined)
+        ours.delete(`${c.id}|${i.id}`)
+        if (i.config?.context_length) released.set(slot(c, x.key), { contextLength: i.config.context_length })
+        publish({ connectorId: c.id, model: x.key, state: 'unloaded', maxContextLength: x.max_context_length })
+      })
+      free += x.size_bytes ?? 0
+      n++
+      console.log(`[lmstudio] unloaded ${x.key} (idle, loaded by Stitch) to make room for llama.cpp`)
+    }
+  }
+  return n
 }
 
 /** Explicit "apply now" from the UI: load with exactly this context/options. */

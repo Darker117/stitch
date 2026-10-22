@@ -17,7 +17,10 @@ import { Button } from '@/components/ui/button'
 import { Input, Textarea } from '@/components/ui/input'
 import { Avatar, Field, ProgressRing, SectionTitle, Surface } from '@/components/ui/misc'
 import { Popover } from '@/components/ui/overlay'
-import { useDoc } from '@/stores/db'
+import { db, useDoc } from '@/stores/db'
+import { SwitchRow } from '@/components/ui/controls'
+import { PROFILE_CHARACTER_ID } from '@shared/profile'
+import { useNavigate } from 'react-router'
 import { useGen, waitForJob } from '@/stores/gen'
 import { useAppSettings, useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
@@ -127,6 +130,8 @@ export function ProfileSettings(): React.JSX.Element {
   useEffect(() => setPersonality(settings.persona?.personality ?? ''), [settings.persona?.personality])
   useEffect(() => setAppearance(settings.persona?.appearance ?? ''), [settings.persona?.appearance])
   const avatar = useDoc('assets', settings.persona?.avatarAssetId)
+  const meChar = useDoc('characters', PROFILE_CHARACTER_ID)
+  const navigate = useNavigate()
   const avatarNsfw = useAssetNsfw(avatar)
   const { running, jobId } = useAvatarJob()
   const job = useGen((s) => (jobId ? s.jobs[jobId] : undefined))
@@ -203,6 +208,27 @@ export function ProfileSettings(): React.JSX.Element {
               />
             </Field>
           </div>
+        </div>
+        <div className="mt-5 border-t border-line pt-4">
+          <SwitchRow
+            label="You as a character"
+            help={
+              <>
+                You’re in every character picker — Generate, the Director, a story’s cast — and can have a reference sheet and a voice like your characters. Its name, personality, look and portrait stay the same as this profile.
+                {meChar && (
+                  <button type="button" onClick={() => navigate(`/characters/${PROFILE_CHARACTER_ID}`)} className="ml-1.5 font-semibold text-accent hover:underline">
+                    Open my character
+                  </button>
+                )}
+              </>
+            }
+            checked={settings.persona?.asCharacter !== false && !!meChar}
+            onChange={(on) => {
+              if (on) void update({ persona: { asCharacter: true } })
+              // Off: it goes to the Trash (with its sheet and voice), so switching it on brings it back.
+              else void db.remove('characters', PROFILE_CHARACTER_ID)
+            }}
+          />
         </div>
       </Surface>
     </div>

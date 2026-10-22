@@ -52,6 +52,7 @@ class StitchDevicePlugin : Plugin() {
     private lateinit var voice: VoiceEngine
     private lateinit var web: WebEngine
     private var insets: InsetsWatcher? = null
+    private var thermal: ThermalWatcher? = null
     private val main = Handler(Looper.getMainLooper())
 
     private val io: ExecutorService = Executors.newCachedThreadPool(named("stitch-io"))
@@ -77,7 +78,13 @@ class StitchDevicePlugin : Plugin() {
             // Posted so it runs after Capacitor's SystemBars plugin has installed (and styled) its own listener.
             main.post { watcher.attach() }
         }
+        thermal = ThermalWatcher(ctx) { s -> notifyListeners("thermal", s) }.also { it.start() }
         io.execute { try { probe.gpu() } catch (_: Throwable) {} }
+    }
+
+    override fun handleOnPause() {
+        super.handleOnPause()
+        thermal?.stop()
     }
 
     override fun handleOnConfigurationChanged(newConfig: Configuration?) {
@@ -88,6 +95,7 @@ class StitchDevicePlugin : Plugin() {
     override fun handleOnResume() {
         super.handleOnResume()
         insets?.let { w -> main.post { w.applyStyle() } }
+        thermal?.start()
     }
 
     override fun handleOnDestroy() {
@@ -106,6 +114,29 @@ class StitchDevicePlugin : Plugin() {
     @PluginMethod
     fun info(call: PluginCall) = work(io, call) {
         call.resolve(probe.info().toJs())
+    }
+
+    /** How warm the phone is: { status 0…6, headroom?, powerSave } (events "thermal" when it changes). */
+    @PluginMethod
+    fun thermal(call: PluginCall) {
+        val t = thermal ?: return call.resolve(JSObject().put("status", 0))
+        call.resolve(t.status())
+    }
+
+    /** { fps }: the refresh rate to ask the display for (60 to cool down, 0 = the system's own choice). */
+    @PluginMethod
+    fun frameRate(call: PluginCall) {
+        val act = activity
+        val t = thermal
+        if (act == null || t == null) return call.resolve()
+        val fps = (call.getDouble("fps") ?: 0.0).toFloat()
+        main.post {
+            try {
+                t.frameRate(act, fps)
+            } catch (_: Throwable) {
+            }
+            call.resolve()
+        }
     }
 
     @PluginMethod

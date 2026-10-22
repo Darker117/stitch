@@ -1,7 +1,7 @@
 // Thinking in stories, on the chat's effort scale (`@shared/llm-params`). The narrator thinks at its own level (Low
 // unless the story says otherwise — stories favour quick turns) and, on models Stitch budget-forces or that take a
 // budget, for about as many tokens as the story sets; the helpers that call the story model (the scene director, who
-// says what, summary and memories, story characters, covers and prompts) think at theirs (Off unless set). Main adds
+// says what, summary and memory, story characters, covers and prompts) think at theirs (Off unless set). Main adds
 // the thinking's room on top of the reply's cap; on servers that load the model with the story's context, that many
 // tokens of the context are kept free (`reserve`) so a long story never leaves the model no room to think. A script
 // that starts the reply for the model (Inner Self's thought block) wins over thinking where the model can stop
@@ -31,7 +31,7 @@ import { isAiAction } from './text'
 export const HELPERS: { id: StoryHelper; label: string; help: string }[] = [
   { id: 'director', label: 'Scene director', help: 'Plans each still and clip: the place, the camera, who stands where.' },
   { id: 'speakers', label: 'Who says what', help: 'Works out who speaks each line when a passage is narrated.' },
-  { id: 'upkeep', label: 'Summary & memories', help: 'Folds older passages into the summary and fills the memory bank.' },
+  { id: 'upkeep', label: 'Summary & memory', help: 'Writes the story’s memory (scenes, status, relationships, goal) and folds older passages into the summary.' },
   { id: 'characters', label: 'Story characters', help: 'Reads cards and passages for looks, personality and voice.' },
   { id: 'writing', label: 'Covers & prompts', help: 'Writes cover prompts.' }
 ]

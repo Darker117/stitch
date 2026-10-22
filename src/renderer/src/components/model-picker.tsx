@@ -2,9 +2,9 @@
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'motion/react'
-import { Brain, Check, ChevronDown, Cpu, Globe, RefreshCw, Search, Settings2, Smartphone, Star } from 'lucide-react'
+import { Brain, Check, ChevronDown, Cpu, Eye, Globe, RefreshCw, Search, Settings2, Smartphone, Star } from 'lucide-react'
 import { effortSupport } from '@shared/llm-params'
-import type { LlmConnector } from '@shared/types'
+import type { LlmConnector, LlmModelInfo } from '@shared/types'
 import { cn } from '@/lib/utils'
 import { springSoft } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
@@ -13,6 +13,16 @@ import { useSettings } from '@/stores/settings'
 import { Button } from './ui/button'
 import { Dialog, Popover } from './ui/overlay'
 import { Spinner } from './ui/misc'
+
+/** The tag on models that can look at pictures (picture checks, screenshots, attached images). */
+export function VisionTag({ className }: { className?: string }): React.JSX.Element {
+  return (
+    <span title="Can look at pictures" className={cn('relative inline-flex shrink-0 items-center gap-1 rounded-full bg-[color-mix(in_oklab,var(--accent-2)_14%,transparent)] px-1.5 py-px text-[10px] font-medium text-accent-2', className)}>
+      <Eye className="size-2.5" />
+      Sees
+    </span>
+  )
+}
 
 /** The tag on models that think before answering (their thinking effort can be set in chat). */
 export function ThinkingTag({ className }: { className?: string }): React.JSX.Element {
@@ -24,12 +34,12 @@ export function ThinkingTag({ className }: { className?: string }): React.JSX.El
   )
 }
 
-function ConnectorModels({ connector, value, onPick, query, touch }: { connector: LlmConnector; value?: LlmChoice; onPick: (c: LlmChoice) => void; query: string; touch?: boolean }): React.JSX.Element | null {
+function ConnectorModels({ connector, value, onPick, query, touch, only }: { connector: LlmConnector; value?: LlmChoice; onPick: (c: LlmChoice) => void; query: string; touch?: boolean; only?: (m: LlmModelInfo) => boolean }): React.JSX.Element | null {
   const { models, loading, error, refresh } = useModels(connector.id)
   const settings = useSettings((s) => s.settings)
   const update = useSettings((s) => s.update)
-  const list = models.filter((m) => !query || m.id.toLowerCase().includes(query) || m.name?.toLowerCase().includes(query)).slice(0, 80)
-  if (query && !list.length) return null
+  const list = models.filter((m) => (!only || only(m)) && (!query || m.id.toLowerCase().includes(query) || m.name?.toLowerCase().includes(query))).slice(0, 80)
+  if ((query || only) && !list.length && !loading) return null
   return (
     <div className="py-1">
       <div className="flex items-center gap-2 px-2.5 pt-1.5 pb-1">
@@ -59,6 +69,7 @@ function ConnectorModels({ connector, value, onPick, query, touch }: { connector
           >
             {active && <motion.span layoutId="model-active" className={cn('absolute inset-0 rounded-lg bg-white/[0.08]', touch && 'rounded-xl')} transition={springSoft} />}
             <span className="relative min-w-0 flex-1 truncate">{m.name ?? m.id}</span>
+            {m.vision && <VisionTag />}
             {effortSupport(connector.kind, m).levels.length > 0 && <ThinkingTag />}
             {m.contextLength && <span className="relative text-[10.5px] text-fg-3 tabular-nums">{Math.round(m.contextLength / 1000)}k</span>}
             <span
@@ -85,8 +96,11 @@ function ConnectorModels({ connector, value, onPick, query, touch }: { connector
   )
 }
 
-/** The text model picker. `variant` 'ghost' = flat until hovered (dense toolbars like the DAW agent's). */
-export function ModelPicker({ value, onChange, className, align = 'start', variant = 'clay' }: { value?: LlmChoice; onChange: (c: LlmChoice) => void; className?: string; align?: 'start' | 'end'; variant?: 'clay' | 'ghost' }): React.JSX.Element {
+/**
+ * The text model picker. `variant` 'ghost' = flat until hovered (dense toolbars like the DAW agent's); `only` lists just
+ * the models it passes (e.g. those that can see), `empty` = what to say when none does.
+ */
+export function ModelPicker({ value, onChange, className, align = 'start', variant = 'clay', only, empty }: { value?: LlmChoice; onChange: (c: LlmChoice) => void; className?: string; align?: 'start' | 'end'; variant?: 'clay' | 'ghost'; only?: (m: LlmModelInfo) => boolean; empty?: string }): React.JSX.Element {
   const connectors = useLlmConnectors()
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
@@ -139,6 +153,7 @@ export function ModelPicker({ value, onChange, className, align = 'start', varia
               <ConnectorModels
                 key={c.id}
                 touch
+                only={only}
                 connector={c}
                 value={value}
                 query={q.toLowerCase()}
@@ -178,6 +193,7 @@ export function ModelPicker({ value, onChange, className, align = 'start', varia
         {connectors.map((c) => (
           <ConnectorModels
             key={c.id}
+            only={only}
             connector={c}
             value={value}
             query={q.toLowerCase()}
@@ -188,6 +204,7 @@ export function ModelPicker({ value, onChange, className, align = 'start', varia
           />
         ))}
         {!connectors.length && <div className="px-3 py-6 text-center text-[12px] text-fg-3">No text model connectors yet.</div>}
+        {!!connectors.length && empty && <div className="px-3 pt-2 pb-2.5 text-[11px] leading-snug text-fg-3">{empty}</div>}
       </div>
       <button
         onClick={() => {

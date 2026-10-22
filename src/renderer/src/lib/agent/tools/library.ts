@@ -262,12 +262,12 @@ const deleteAssets: AppTool = {
     group: 'library',
     destructive: true,
     description:
-      'Delete library items and their files, like the Assets page. Items still in use (an avatar, a character’s sheet or voice, a cover…) only leave the library and keep working. keep_files: only remove them from the library.',
+      'Delete library items, like the Assets page: they move to the Trash (restorable with the trash tool; their files are deleted when the Trash lets them go). Items still in use (an avatar, a character’s sheet or voice, a cover…) keep working where they’re used. keep_files: only remove them from the library (the files stay on disk for good).',
     parameters: {
       type: 'object',
       properties: {
         asset_ids: { type: 'array', items: { type: 'string' } },
-        keep_files: { type: 'boolean', description: 'Leave the files on disk (default: delete them).' }
+        keep_files: { type: 'boolean', description: 'Leave the files on disk for good (default: deleted when the Trash lets them go).' }
       },
       required: ['asset_ids']
     }
@@ -283,8 +283,9 @@ const deleteAssets: AppTool = {
     const files = args.keep_files !== true
     const res = await invoke('assets:deleteMany', found, files)
     return ok({
-      [files ? 'deleted' : 'removedFromLibrary']: files ? res.deleted : res.deleted + res.kept,
-      ...(files && res.kept ? { keptInUse: Object.entries(uses).map(([id, u]) => ({ id, usedBy: u.map((x) => x.label) })) } : {}),
+      [files ? 'moved_to_trash' : 'removedFromLibrary']: res.deleted,
+      ...(res.kept ? { stillWorkingWhereUsed: Object.entries(uses).map(([id, u]) => ({ id, usedBy: u.map((x) => x.label) })) } : {}),
+      restore: 'trash { action: "restore", ids: [...] } puts them back',
       ...(unknown.length ? { notFound: unknown } : {})
     })
   }

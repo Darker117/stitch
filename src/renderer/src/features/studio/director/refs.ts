@@ -41,7 +41,7 @@ export const STYLE_VIEWS: { view: StyleView; label: string; edit?: string }[] = 
   { view: 'key', label: 'Key frame' },
   { view: 'light', label: 'Lighting', edit: 'as the same world at a different time of day, showing how light and shadow are rendered' },
   { view: 'palette', label: 'Palette', edit: 'reduced to its colour palette and shapes — the same colours and rendering, simplified' },
-  { view: 'texture', label: 'Texture', edit: 'in a close-up showing how surfaces, line work and texture are rendered' }
+  { view: 'texture', label: 'Texture', edit: 'in a close-up showing how surfaces and textures are rendered' }
 ]
 
 /** The views a kind of sheet has (characters: their character sheet). */
@@ -375,7 +375,8 @@ function painter(p: Production, run: FlowRun): { recipe?: RecipeInfo; model?: st
   return { recipe: pickTextImageRecipe(recipes), chosen: false }
 }
 
-async function firstRequest(p: Production, ref: RefSheet, run: FlowRun, at: number): Promise<GenRequest> {
+/** A sheet's first view, painted from words with the production's model (exported for the picture checks' redos). */
+export async function firstRequest(p: Production, ref: RefSheet, run: FlowRun, at: number): Promise<GenRequest> {
   const { recipe, model, chosen } = painter(p, run)
   if (!recipe) throw new Error('No image model is available. Start ComfyUI and check Models.')
   const fmt = promptFormat(recipe.id, model)
@@ -422,7 +423,7 @@ async function firstRequest(p: Production, ref: RefSheet, run: FlowRun, at: numb
 }
 
 /** `free`: the ComfyUI that painted `from`, unloaded before the editor runs. */
-function viewRequest(p: Production, ref: RefSheet, from: ID, view: { view: View; label: string; edit?: string }, at: number, free?: ID): GenRequest | undefined {
+export function viewRequest(p: Production, ref: RefSheet, from: ID, view: { view: View; label: string; edit?: string }, at: number, free?: ID): GenRequest | undefined {
   const edit = pickEditRecipe()
   if (!edit || !view.edit) return undefined
   const img = edit.id === 'flux2-klein' ? 'image 1' : '<image1>'
@@ -432,7 +433,7 @@ function viewRequest(p: Production, ref: RefSheet, from: ID, view: { view: View;
       ? `Show the place in ${img} ${view.edit}.${what} Keep it exactly the same place — the same architecture, layout, materials, colours, era and art style as ${img}. Nobody in it: no people, no text.`
       : ref.kind === 'prop'
         ? `Show the same ${ref.name} from ${img} ${view.edit}.${what} Keep it exactly the same object — the same shape, proportions, materials, colours, markings and art style as ${img}. Plain light grey background, nothing else, no people, no text.`
-        : `Show the world of ${img} ${view.edit}. Keep exactly the same art style, rendering, line work and colour handling as ${img}.`
+        : `Show the world of ${img} ${view.edit}. Keep exactly the same art style, rendering, finish and colour handling as ${img}.`
   const params: Record<string, unknown> = { prompt, images: [from], aspect: ref.kind === 'prop' ? '1:1' : p.aspect, productionRun: at }
   if (edit.params.some((x) => x.key === 'sizeFrom')) params.sizeFrom = 'reference'
   if (ref.kind !== 'style' && edit.params.some((x) => x.key === 'negative')) params.negative = NO_PEOPLE

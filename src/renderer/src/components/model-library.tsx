@@ -3,6 +3,7 @@
 // (one file from a ComfyUI folder) and `LoraStack` (any number of LoRAs with
 // strengths and activation keywords).
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { ARCHES, type ModelArch } from '@shared/model-arch'
 import { AnimatePresence, motion } from 'motion/react'
 import { Slider as RS } from 'radix-ui'
 import { Check, ChevronDown, Layers, Plus, TextCursorInput, Wand2, X } from 'lucide-react'
@@ -98,6 +99,11 @@ export function useLocalModels(folder?: string): { models: LocalModel[]; loading
   return { models: list, loading, refresh: () => void load(true) }
 }
 
+/** A whole model's family as read from its weights ("Flux.1 [dev]"), for files Civitai says nothing about. */
+export function archName(arch: ModelArch | undefined): string | undefined {
+  return arch && arch !== 'unknown' ? ARCHES[arch]?.label : undefined
+}
+
 // ─── Compatibility ───────────────────────────────────────────────────────────
 
 function compile(re?: string): RegExp | undefined {
@@ -117,7 +123,7 @@ function compatible(m: LocalModel | undefined, re: RegExp | undefined): boolean 
 
 function haystack(m: LocalModel): string {
   const meta = m.meta
-  return `${modelTitle(m)} ${m.name} ${meta?.versionName ?? ''} ${meta?.baseModel ?? ''} ${meta?.trainedWords.join(' ') ?? ''} ${meta?.tags.join(' ') ?? ''}`.toLowerCase()
+  return `${modelTitle(m)} ${m.name} ${meta?.versionName ?? ''} ${meta?.baseModel ?? ''} ${archName(m.arch) ?? ''} ${meta?.trainedWords.join(' ') ?? ''} ${meta?.tags.join(' ') ?? ''}`.toLowerCase()
 }
 
 // ─── Rich list (shared by both pickers) ──────────────────────────────────────
@@ -158,7 +164,7 @@ function ModelRow({
         </div>
         <div className="mt-1 flex min-w-0 items-center gap-1">
           {showKind && <KindTag kind={m.kind} />}
-          <BaseTag base={m.meta?.baseModel} />
+          <BaseTag base={m.meta?.baseModel ?? archName(m.arch)} />
           {incompatible && <span className="text-[10px] font-medium text-warning">Other base</span>}
           <span className="ml-auto shrink-0 pl-1 text-[10px] text-fg-3 tabular-nums">{formatBytes(m.size)}</span>
         </div>
@@ -298,18 +304,28 @@ function ModelList({
 
 export function ModelFilePicker({
   folder,
+  folders,
+  arch,
   value,
   onChange,
   baseModelMatch,
   placeholder = 'Automatic'
 }: {
   folder: string
+  /** More folders listed with it (a family that comes as diffusion models and as checkpoints). */
+  folders?: string[]
+  /** Only whole models of these families (read from each file). */
+  arch?: string[]
   value: string | undefined
   onChange: (name: string | undefined) => void
   baseModelMatch?: string
   placeholder?: string
 }): React.JSX.Element {
-  const { models, loading } = useLocalModels(folder)
+  const { models: all, loading } = useLocalModels()
+  const models = useMemo(() => {
+    const where = new Set((folders?.length ? folders : [folder]).flatMap((f) => (f === 'diffusion_models' ? [f, 'unet'] : [f])))
+    return all.filter((m) => where.has(m.folder) && (!arch?.length || (!!m.arch && arch.includes(m.arch))))
+  }, [all, folder, folders, arch])
   const [open, setOpen] = useState(false)
   // Phones pick from a bottom sheet instead of a popover.
   const compact = useCompact()
@@ -332,7 +348,7 @@ export function ModelFilePicker({
         <div className={cn('truncate text-[12.5px] font-medium', !value && 'text-fg-2')}>{current ? modelTitle(current) : (value ?? placeholder)}</div>
         <div className="truncate text-[10.5px] text-fg-3">
           {current
-            ? `${current.meta?.baseModel ?? 'Unknown base'} · ${formatBytes(current.size)}`
+            ? `${current.meta?.baseModel ?? archName(current.arch) ?? 'Unknown base'} · ${formatBytes(current.size)}`
             : value
               ? 'Not found in your models folders'
               : re
@@ -483,7 +499,7 @@ function LoraCard({
             {title}
           </div>
           <div className="mt-1.5 flex min-w-0 items-center gap-1">
-            <BaseTag base={model?.meta?.baseModel} className="min-w-0" />
+            <BaseTag base={model?.meta?.baseModel ?? archName(model?.arch)} className="min-w-0" />
             {!model && <Badge tone="warning">Missing</Badge>}
             {model && incompatible && <Badge tone="warning">Other base</Badge>}
           </div>

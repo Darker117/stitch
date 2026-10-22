@@ -152,12 +152,12 @@ export function scenarioTree(id: string): Scenario[] {
   return s ? [s, ...s.choices.flatMap((c) => scenarioTree(c))] : []
 }
 
-/** Delete a scenario together with its multiple-choice children. */
-export async function deleteScenarioTree(id: string): Promise<void> {
+/** Delete a scenario together with its multiple-choice children (one entry in the Trash, named by the scenario). */
+export async function deleteScenarioTree(id: string, group = `scenarios:${id}`): Promise<void> {
   const s = db.get('scenarios', id)
   if (!s) return
-  for (const c of s.choices) await deleteScenarioTree(c)
-  await db.remove('scenarios', id)
+  for (const c of s.choices) await deleteScenarioTree(c, group)
+  await db.remove('scenarios', id, { group })
 }
 
 /** Deep-copy a scenario tree with fresh ids. */

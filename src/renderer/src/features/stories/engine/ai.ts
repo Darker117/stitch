@@ -1,4 +1,4 @@
-// AI helpers: story cards, cover/scene prompts, summaries and memories.
+// AI helpers: story cards, cover/scene prompts and summaries (the story's memory: `memory.ts`).
 import type { ThinkingEffort } from '@shared/llm-params'
 import type { PlotComponents, StoryCard, StoryCardGenerator, StoryCardType } from '@shared/types'
 import type { LlmChoice } from '@/lib/llm'
@@ -160,22 +160,4 @@ export async function summarize(existing: string, passages: string, llm?: LlmCho
     ...run
   })
   return capSentences(text.replace(/^(updated )?summary:\s*/i, ''), 1800)
-}
-
-/**
- * Memory bank: 3–5 durable facts from recent passages (the newest 6000 characters of them). [] = the model found
- * nothing new; null = no usable answer.
- */
-export async function extractMemories(passages: string, existing: string[], llm?: LlmChoice, run: HelperRun = {}): Promise<string[] | null> {
-  const recent = passages.length > 6000 ? `…${passages.slice(-6000).trim()}` : passages
-  const res = await completeJson<{ memories?: unknown }>({
-    system: 'You extract durable facts from an interactive story for long-term memory: names, relationships, promises, discoveries, injuries, possessions, locations and goals. Each fact is one short standalone sentence.',
-    prompt: `${existing.length ? `Already remembered:\n- ${existing.slice(-20).join('\n- ')}\n\n` : ''}Passages:\n${recent}\n\nReturn JSON {"memories": ["3 to 5 NEW facts not already remembered"]}`,
-    temperature: 0.3,
-    maxTokens: 500,
-    llm,
-    ...run
-  })
-  if (!res || !Array.isArray(res.memories)) return null
-  return res.memories.map((m) => String(m).trim()).filter((m) => m.length > 8).slice(0, 5)
 }

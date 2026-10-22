@@ -3,6 +3,7 @@
 // Stitch's own folder and folders installed into), reads
 // Stability Matrix `.cm-info.json` sidecars and keeps small cached thumbnails.
 import { app, nativeImage } from 'electron'
+import { archOf, ARCH_FOLDERS } from './arch'
 import { createHash } from 'node:crypto'
 import { existsSync, statSync } from 'node:fs'
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
@@ -202,12 +203,23 @@ async function describe(f: Found, thumbs: Set<string>): Promise<LocalModel> {
   const stemName = basename(file, extname(file))
   const dir = dirname(f.path)
   let size = 0
+  let mtime = 0
   try {
-    size = (await stat(f.path)).size
+    const st = await stat(f.path)
+    size = st.size
+    mtime = st.mtimeMs
   } catch {
     /* vanished mid-scan */
   }
   const model: LocalModel = { folder: f.root.folder, name: f.name, path: f.path, size, kind: kindForFolder(f.root.folder) }
+  // what a whole model is, from its own weights (any model can be used, not only the families Stitch ships recipes for)
+  if (ARCH_FOLDERS.has(f.root.folder) && size) {
+    const facts = await archOf(f.path, f.name, size, mtime)
+    if (facts) {
+      model.arch = facts.arch
+      if (facts.bundles.length) model.bundles = facts.bundles
+    }
+  }
 
   let meta: ModelMeta | undefined
   const cm = f.siblings.get(`${stemName}.cm-info.json`.toLowerCase())

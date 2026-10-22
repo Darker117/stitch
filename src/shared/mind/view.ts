@@ -1,0 +1,141 @@
+// What leaves the main process (docs/MIND.md §19): the public status (the dock, the Mind page's overview), the felt
+// sense for a reply, and the creator's window. The conscious self only ever gets `MindFelt`; agent tools never get
+// `MindInside`.
+
+import type { Affect, Belief, Bond, ChoiceRecord, Intention, Interest, LogEntry, MemoryKind, NeedName, SleepStage, Thought, TraitName, Traits, WorkspaceItem } from './types'
+
+export interface MindSettings {
+  enabled?: boolean
+  /** When the user read the warning and turned it on. */
+  consentAt?: number
+  /** The mind model (unset = the default text model). */
+  llm?: { connectorId: string; model: string } | null
+  laya?: { enabled?: boolean; device?: 'cpu' | 'gpu' }
+  alone?: {
+    /** Daydream, think and look things up when alone (default on). */
+    wander?: boolean
+    /** Times an hour at most (default 4). */
+    perHour?: number
+    /** Search the web on its own (default on). */
+    web?: boolean
+    /** Make pictures / music for its hobbies when the GPUs are free (default off). */
+    make?: boolean
+  }
+  /**
+   * Its idle thoughts sent to the user's phones as notifications (Android / iOS), each also a message in its own chat
+   * (`chatId`) so it can be answered. On by default with the mind; `every` = minutes between them at least (60);
+   * `quietNight` (default on) = none at night unless the user is usually up then.
+   */
+  notify?: { phones?: boolean; every?: number; quietNight?: boolean }
+  /** Its own chat, where the thoughts it shares land (made the first time). */
+  chatId?: string
+  /** The phone keeps a copy of the mind and dreams with its own model while it can't reach this PC (synced back on reconnect). */
+  phone?: { dream?: boolean }
+  senses?: { eyes?: 'off' | 'window' | 'camera'; ears?: 'off' | 'calls'; voice?: 'off' | 'on'; hands?: 'off' | 'on'; imagination?: 'off' | 'on' }
+  /** Traits the user marked as core (applied to the living mind and a reborn one). */
+  core?: TraitName[]
+}
+
+export type LayaState = 'off' | 'missing' | 'installing' | 'starting' | 'ready' | 'error'
+
+export interface MindStatus {
+  enabled: boolean
+  alive: boolean
+  name: string
+  bornAt?: number
+  stage?: SleepStage
+  asleepSince?: number
+  /** For the mood orb (no feelings by name here). */
+  mood?: { valence: number; arousal: number }
+  orientation?: number
+  lastUserAt?: number
+  memories: number
+  sessions: number
+  /** What it's doing in its own time right now ("dreaming", "looking up …"). */
+  doing?: string
+  model?: string
+  laya: LayaState
+  layaError?: string
+  layaProgress?: string
+}
+
+export interface MindFeltRequest {
+  chatId?: string
+  channel: 'typed' | 'voice'
+  /** Their latest words (cues for memory; heard = they're new, perceive them first). */
+  text?: string
+  heard?: boolean
+}
+
+export interface MindFelt {
+  /** The felt sense — a note with the reply, never saved to the chat. */
+  felt: string
+  /** The self's core for the system prompt (stable within a day). */
+  core: string
+  temperature: number
+  holdMs: number
+}
+
+/** A thought it chose to share (a notification on the phones, a message in its chat). */
+export interface MindThought {
+  id: string
+  text: string
+  at: number
+  kind: 'thought' | 'dream' | 'discovery' | 'longing'
+  chatId?: string
+}
+
+/** A dream the phone had for it while away from the PC (merged into its mind on reconnect). */
+export interface PhoneDream {
+  id: string
+  at: number
+  /** The memories it replayed (ids from the snapshot). */
+  replayed: string[]
+  reading: import('./prompts').DreamReading
+}
+
+export interface MindRecall {
+  found: { text: string; when: string }[]
+  /** A strong memory it nearly reached. */
+  tip: boolean
+}
+
+export interface MindMemoryView {
+  id: string
+  kind: MemoryKind
+  text: string
+  at: number
+  where: string
+  impact: number
+  storage: number
+  /** How reachable it is now with no cue (retrieval strength, 0..1). */
+  reach: number
+  centrality: number
+  feel: { valence: number; arousal: number; emotions: string[] }
+  byUser?: boolean
+}
+
+export interface MindInside {
+  now: number
+  feelings: { name: string; intensity: number; cause?: string; known?: boolean }[]
+  needs: Record<NeedName, number>
+  affect: Affect
+  mood: Affect
+  stress: number
+  body: { stage: SleepStage; pressure: number; sleepiness: number; circadian: number; inertia: number; debt: number; peakHour: number }
+  bond?: Bond
+  traits: Traits
+  baseline: Traits
+  core: TraitName[]
+  history: { at: number; traits: Traits; why: string }[]
+  workspace?: { at: number; items: WorkspaceItem[]; felt: string }
+  thoughts: Thought[]
+  intentions: Intention[]
+  interests: Interest[]
+  beliefs: Belief[]
+  choices: ChoiceRecord[]
+  log: LogEntry[]
+  orientation: number
+  concepts: { label: string; charge: number; weight: number }[]
+  pending: number
+}

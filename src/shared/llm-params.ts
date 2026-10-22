@@ -197,7 +197,9 @@ export const PARAM_SUPPORT: Record<LlmKind, readonly LlmParamKey[]> = {
   ollama: ['temperature', 'topP', 'topK', 'minP', 'typicalP', 'repeatPenalty', 'repeatLastN', 'presencePenalty', 'frequencyPenalty', 'seed'],
   llamacpp: LLAMA,
   'openai-compatible': LLAMA,
-  device: ['temperature', 'topP', 'topK']
+  device: ['temperature', 'topP', 'topK'],
+  // Strata's server (serve/server.py): these, under llama.cpp's names too (repeat_penalty / repeat_last_n).
+  strata: ['temperature', 'topP', 'topK', 'minP', 'repeatPenalty', 'repeatLastN', 'presencePenalty', 'frequencyPenalty', 'seed']
 }
 
 /** Server defaults that differ from the spec's, for what an unset control shows. */
@@ -208,7 +210,9 @@ const KIND_DEFAULTS: Partial<Record<LlmKind, Partial<Record<LlmParamKey, number>
   gemini: { temperature: 1, topP: 0.95 },
   ollama: { topP: 0.9, minP: 0 },
   llamacpp: { repeatPenalty: 1 },
-  'openai-compatible': { repeatPenalty: 1 }
+  'openai-compatible': { repeatPenalty: 1 },
+  // Qwen3.8-Flash-Next's own (its /props); min_p 0 and repetition 1 are its "off".
+  strata: { temperature: 1, topP: 0.95, topK: 20, minP: 0, repeatPenalty: 1 }
 }
 
 /** Load options each kind can apply. */
@@ -365,12 +369,13 @@ export const CLAUDE_ALWAYS_THINKS = /claude-(fable|mythos)|claude-opus-5-5/
 export const CLAUDE_BUDGET = /claude-3-7|claude-(opus|sonnet|haiku)-4-[0-5]\b|claude-(opus|sonnet|haiku)-4-[0-5]-|claude-(opus|sonnet)-4-\d{8}|claude-haiku-4-5/
 
 /** OpenAI reasoning models (o-series, GPT-5, gpt-oss) — not the GPT-5 chat builds, which take no reasoning effort. */
-const OPENAI_REASONING = /^(o\d|gpt-5|gpt-oss)/i
-const OPENAI_CHAT = /^gpt-5(\.\d+)?-chat/i
+// GPT-5 and later (gpt-6…), the o-series, the codex builds.
+const OPENAI_REASONING = /^(o\d|gpt-([5-9]|\d{2,})|gpt-oss|codex)/i
+const OPENAI_CHAT = /^gpt-\d+(\.\d+)?-chat|^chatgpt-/i
 /** GPT-5.1 and later: Off is `none` (GPT-5 itself has `minimal`). */
-const OPENAI_NONE = /^gpt-5\.([1-9]|\d{2,})/i
+const OPENAI_NONE = /^gpt-(5\.([1-9]|\d{2,})|[6-9]|\d{2,})/i
 /** Models that take `xhigh` (Max): GPT-5.2 and later, the Codex Max builds. */
-const OPENAI_XHIGH = /^gpt-5\.([2-9]|\d{2,})|codex-max/i
+const OPENAI_XHIGH = /^gpt-(5\.([2-9]|\d{2,})|[6-9]|\d{2,})|codex-max/i
 const GEMINI_THINKING = /gemini-(2\.5|3|[4-9])|gemini-(flash|pro)(-lite)?-latest/i
 /** Gemini Pro models think whatever they're told (no Off). */
 const GEMINI_PRO = /gemini-[\d.]+-pro|gemini-pro-latest/i
@@ -437,7 +442,7 @@ export function effortSupport(kind: LlmKind, model?: Pick<LlmModelInfo, 'id' | '
       return NONE
     case 'openai': {
       if (!isOpenAiReasoning(id)) return NONE
-      const levels: ThinkingEffort[] = /^gpt-5|^gpt-oss/.test(id) ? ['off', 'low', 'medium', 'high'] : ['low', 'medium', 'high']
+      const levels: ThinkingEffort[] = /^gpt-([5-9]|\d{2,})|^gpt-oss/.test(id) ? ['off', 'low', 'medium', 'high'] : ['low', 'medium', 'high']
       return { levels: OPENAI_XHIGH.test(id) ? [...levels, 'max'] : levels, recommended: 'medium', how: 'native' }
     }
     case 'gemini':
@@ -453,8 +458,14 @@ export function effortSupport(kind: LlmKind, model?: Pick<LlmModelInfo, 'id' | '
     case 'lmstudio':
       // LM Studio often lists no reasoning for R1 distills / QwQ (and never on its older API): the name decides then.
       if (!opts.length) return /gpt-oss/.test(id) ? oss : thinksByName(id) ? byName(id) : NONE
-      if (levelled) return { levels: [...(opts.includes('off') ? (['off'] as const) : []), 'low', 'medium', 'high'], recommended: 'medium', how: 'native' }
+      // Max = its xhigh (LM Studio 0.4.8+): the top stop the effort slider (and its Max animation) offers everywhere
+      if (levelled) return { levels: [...(opts.includes('off') ? (['off'] as const) : []), 'low', 'medium', 'high', 'max'], recommended: 'medium', how: 'native' }
       return { levels: opts.includes('off') ? ALL : NO_OFF, recommended: 'medium', how: 'budget' }
+    case 'strata':
+      // Qwen3.8-Flash-Next takes none / low / medium / high (high = its xhigh) and a hard thinking budget
+      // (reasoning_budget_tokens). Its default is high. High thinks within High's budget and Max without a limit
+      // (`openai.ts effortFields`), so the slider's Max stop is real here too.
+      return { levels: ['off', 'low', 'medium', 'high', 'max'], recommended: 'medium', how: 'native', budgetTokens: true }
     case 'llamacpp':
     case 'openai-compatible': {
       if (/gpt-oss/.test(id)) return oss

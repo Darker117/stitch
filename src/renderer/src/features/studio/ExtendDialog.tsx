@@ -3,10 +3,11 @@
 // sounds, the clip itself as <Video 1>, and the H3 model / LoRAs / quality. The work is in `extend.ts`.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AlertTriangle, AudioLines, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Film, ImageIcon, MessageSquareQuote, Mic, Music, Plus, Sparkles, UserRound, UsersRound, X } from 'lucide-react'
+import { AlertTriangle, AudioLines, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Film, ImageIcon, MessageSquareQuote, Mic, Music, Plus, Sparkles, Undo2, UserRound, UsersRound, Wand2, X } from 'lucide-react'
 import type { Character, ID } from '@shared/types'
 import { errorText, fileUrl, invoke, thumbUrl } from '@/lib/api'
 import { isFlowCanceled } from '@/lib/flows'
+import { enhancePrompt, NoTextModelError } from '@/lib/enhance-prompt'
 import { characterRefs } from '@/lib/characters'
 import { cn, formatEta } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
@@ -19,7 +20,7 @@ import { LoraStack } from '@/components/model-library'
 import { Button, IconButton } from '@/components/ui/button'
 import { Input, Textarea } from '@/components/ui/input'
 import { Segmented, Slider, Switch } from '@/components/ui/controls'
-import { Badge, GlowRing, StatusDot } from '@/components/ui/misc'
+import { Badge, GlowRing, Spinner, StatusDot } from '@/components/ui/misc'
 import { Dialog, Menu, MenuItem, Select } from '@/components/ui/overlay'
 import { InstallMissingButton } from '../models/install'
 import { pickedFiles, RunWhere } from '@/components/run-where'
@@ -44,6 +45,8 @@ import {
   type ExtendSettings
 } from './extend'
 import { NsfwCharacterImg } from '@/components/nsfw'
+import { ImageSettingsButton } from '@/components/image-settings'
+import { mergeImageParams, type ImageParams } from '@/lib/image-settings'
 
 export function ExtendDialog(): React.JSX.Element | null {
   const target = useEditor((s) => s.extend)
@@ -95,6 +98,9 @@ function ExtendDialogBody({ target, open }: { target: ExtendTarget; open: boolea
   const [s, setS] = useState<ExtendSettings>(init)
   const set = (patch: Partial<ExtendSettings>): void => setS((cur) => ({ ...cur, ...patch }))
   const [busy, setBusy] = useState<string | null>(null)
+  const [enhancing, setEnhancing] = useState(false)
+  /** The words before the last Enhance (Undo), until the prompt is edited by hand. */
+  const [before, setBefore] = useState<string | null>(null)
   const [more, setMore] = useState(false)
   const [recorded, setRecorded] = useState(false)
 
@@ -238,6 +244,25 @@ function ExtendDialogBody({ target, open }: { target: ExtendTarget; open: boolea
     </div>
   )
 
+  // Enhance: the text model writes it out as an H3 prompt that carries the shot on (no cuts; the lines below stay its own)
+  const enhance = async (): Promise<void> => {
+    const original = s.prompt.trim()
+    if (!original || enhancing) return
+    setEnhancing(true)
+    try {
+      const who = people.map((c) => c.name).join(', ')
+      const text = await enhancePrompt({ text: original, kind: 'extend', recipeId: path === 'fast' ? 'h3-fast' : 'h3-reference', context: who ? `In the shot: ${who}.` : undefined, seconds: duration, onText: (full) => set({ prompt: full }) })
+      set({ prompt: text })
+      setBefore(original)
+    } catch (err) {
+      set({ prompt: original })
+      if (err instanceof NoTextModelError) toast.error('No text model', err.message)
+      else if (!isFlowCanceled(err)) toast.error('Enhance failed', errorText(err))
+    } finally {
+      setEnhancing(false)
+    }
+  }
+
   const form = (
     <div className="flex min-w-0 flex-col gap-3.5">
       <div>
@@ -245,19 +270,29 @@ function ExtendDialogBody({ target, open }: { target: ExtendTarget; open: boolea
           <span className="label-caps">What happens next</span>
           <div className="flex-1" />
           {init.droppedLines && <span className="text-[10.5px] text-fg-3">Its spoken lines were left out</span>}
+          {before !== null && !enhancing ? (
+            <button onClick={() => (set({ prompt: before }), setBefore(null))} className="flex items-center gap-1 text-[11.5px] font-semibold text-accent transition hover:brightness-125">
+              <Undo2 className="size-3" /> Undo
+            </button>
+          ) : (
+            <button onClick={() => void enhance()} disabled={enhancing || !s.prompt.trim()} className="flex items-center gap-1 text-[11.5px] font-semibold text-accent transition hover:brightness-125 disabled:opacity-40">
+              {enhancing ? <Spinner className="size-3" /> : <Wand2 className="size-3" />} Enhance
+            </button>
+          )}
         </div>
-        <div className="glow-border rounded-xl border border-line bg-white/[0.03] p-2.5 transition-colors focus-within:bg-white/[0.045]">
+        <div className="glow-border rounded-xl border border-line bg-white/[0.03] p-2.5 transition-colors focus-within:bg-white/[0.045]" data-active={enhancing || undefined}>
           <GlowRing />
           <Textarea
             bare
             minRows={compact ? 3 : 4}
             maxRows={9}
             value={s.prompt}
-            onChange={(e) => set({ prompt: e.target.value })}
+            readOnly={enhancing}
+            onChange={(e) => (set({ prompt: e.target.value }), setBefore(null))}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void go()
             }}
-            placeholder="[Shot 1] Slow push-in as she turns toward the door… Ambient sound: rain on the window."
+            placeholder="One continuous take: slow push-in as she turns toward the door… Ambient sound: rain on the window."
             className="text-[12.5px] leading-relaxed"
           />
           <div className="mt-1 text-[10.5px] text-fg-3">Camera, action and setting like a director; lines below are added word for word.</div>
@@ -282,6 +317,21 @@ function ExtendDialogBody({ target, open }: { target: ExtendTarget; open: boolea
         </div>
       </div>
       {need > s.duration && <div className="-mt-2 text-[11px] text-fg-3">The lines need about {Math.ceil(need)}s, so the clip runs {duration}s.</div>}
+      {recipe && (
+        // every other setting of the clip's model: steps, sampler, shift, guidance, seed…
+        <ImageSettingsButton
+          kind="video"
+          fixed
+          title="Clip settings"
+          recipeId={recipe.id}
+          onRecipe={() => undefined}
+          params={(s.settings ?? {}) as ImageParams}
+          onParams={(patch) => set({ settings: mergeImageParams(s.settings as ImageParams | undefined, patch) })}
+          automatic={false}
+          omit={['model', 'loras', 'quality', 'videoQuality', 'aspect', 'duration']}
+          className="-mt-1"
+        />
+      )}
 
       <Section
         icon={<UsersRound />}

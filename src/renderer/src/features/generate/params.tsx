@@ -18,6 +18,7 @@ import { Field } from '@/components/ui/misc'
 import { db, useCollection } from '@/stores/db'
 import { useGen } from '@/stores/gen'
 import { MaskField } from './mask'
+import { LayoutField } from '@/components/layout-editor'
 import { NsfwCharacterImg } from '@/components/nsfw'
 
 const RATIOS: Record<string, [number, number]> = {
@@ -100,8 +101,11 @@ export function ParamControl({
   onPatch,
   lastSeed,
   auto,
-  onRefRemoved
+  onRefRemoved,
+  action
 }: {
+  /** A control beside a text field's label (Generate's AI negative prompt). */
+  action?: React.ReactNode
   /** A picture / sound left the request (its kind, 1-based place): the prompt's tags move along. */
   onRefRemoved?: (kind: 'image' | 'audio', n: number) => void
   spec: ParamSpec
@@ -129,7 +133,7 @@ export function ParamControl({
     case 'text':
       if (spec.key === 'lyrics') return <LyricsField label={spec.label} help={spec.help} value={String(v ?? '')} onChange={onChange} />
       return (
-        <Field label={spec.label} help={spec.help}>
+        <Field label={spec.label} help={spec.help} action={action}>
           <Textarea value={String(v ?? '')} onChange={(e) => onChange(e.target.value)} minRows={spec.type === 'prompt' ? 4 : 2} maxRows={10} />
         </Field>
       )
@@ -172,6 +176,12 @@ export function ParamControl({
           <MaskField imageId={spec.source ? (values?.[spec.source] as string | undefined) : undefined} value={v as string | undefined} onChange={onChange} />
         </Field>
       )
+    case 'layout':
+      return (
+        <Field label={spec.label}>
+          <LayoutField value={v} onChange={onChange} mode={spec.layout ?? 'moss'} values={values} sourceKey={spec.source} label={spec.layout === 'edit' ? 'Change only parts of it' : 'Where things go'} help={spec.help} />
+        </Field>
+      )
     case 'select':
       return (
         <Field label={spec.label} help={spec.help}>
@@ -199,6 +209,8 @@ export function ParamControl({
         <Field label={spec.label} help={spec.help}>
           <ModelFilePicker
             folder={spec.folder ?? 'diffusion_models'}
+            folders={spec.folders}
+            arch={spec.arch}
             value={typeof v === 'string' ? v : undefined}
             onChange={onChange}
             // Family filters fit the main model; VAEs and upscalers aren't tagged with a base.

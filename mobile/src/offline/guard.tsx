@@ -17,8 +17,10 @@ const PC_ONLY: Record<string, string> = {
   '/connectors': 'Connectors',
   '/assets': 'The asset library',
   '/comfyui': 'ComfyUI',
+  '/strata': 'Strata',
   '/agents': 'Agents',
-  '/agents/workspace/:id': 'Workspaces'
+  '/agents/workspace/:id': 'Workspaces',
+  '/mind': 'Stitch’s mind'
 }
 
 function Blocked({ what }: { what: string }): React.JSX.Element {

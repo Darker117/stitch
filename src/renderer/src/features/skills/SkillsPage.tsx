@@ -55,6 +55,7 @@ import { ImportSkill } from './ImportSkill'
 import { AreaChips, skillIcon, SkillGlyph } from './meta'
 import { SkillDetail } from './SkillDetail'
 import { WebSearchSkill } from './WebSearchSkill'
+import { VoiceStudioSkills } from './VoiceStudioSkills'
 
 // ─── Quick starts (guided flows elsewhere in Stitch) ─────────────────────────
 
@@ -432,6 +433,7 @@ export function SkillsPage(): React.JSX.Element {
                   </motion.div>
                 </>
               )}
+              {(area === 'all' || area === 'studio') && <VoiceStudioSkills q={q} />}
               {!list.length && (q || area !== 'all') && <EmptyState icon={<Puzzle />} title="No skills match" body="Try another area or search, or create one for it." />}
               <div className="mt-6 flex items-center gap-2 text-[11.5px] text-fg-3">
                 {rescanning ? <Spinner className="size-3" /> : <RefreshCw className="size-3" />}

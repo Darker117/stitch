@@ -1,0 +1,122 @@
+// The mind's slow work on the mind model (docs/MIND.md §2 "Two speeds"): the deep appraisal after a reply, the
+// night's dream, a thought alone and what it looks up. Every call is small, JSON, thinking off, and never runs under
+// a reply streaming from the same model or while a different llama.cpp model would have to be swapped in mid-
+// conversation.
+
+import type { WebPage, WebSearchResult } from '@shared/ipc'
+import { db } from '../../store'
+import { getSettings } from '../../settings'
+import { invokeHandler } from '../../ipc'
+import { runLlm } from '../llm'
+import { modelUses } from '../llm/inuse'
+import { llamaState } from '../llama'
+
+/** A text model: connector + model id. */
+export interface LlmChoice {
+  connectorId: string
+  model: string
+}
+
+const MIN = 60_000
+
+/** The model the unconscious runs on: Settings → Mind, else the default text model. */
+export function mindModel(): LlmChoice | null {
+  const s = getSettings()
+  const pick = s.mind?.llm ?? s.defaultLlm
+  if (!pick?.connectorId || !pick.model) return null
+  const c = db('connectors').get(pick.connectorId)
+  return c && c.category === 'llm' && c.enabled ? { connectorId: pick.connectorId, model: pick.model } : null
+}
+
+export function modelName(llm: LlmChoice | null): string | undefined {
+  if (!llm) return undefined
+  const c = db('connectors').get(llm.connectorId)
+  return `${llm.model.replace(/\.gguf$/i, '')}${c ? ` · ${c.name}` : ''}`
+}
+
+const KINDS = ['llamacpp', 'lmstudio', 'ollama', 'openai', 'openai-compatible', 'anthropic', 'strata', 'gemini', 'openrouter']
+
+/** Any model streaming a reply right now (the PC is busy answering someone). */
+export const anyStreaming = (): boolean => KINDS.some((kind) => modelUses({ kind }, true) > 0)
+
+/**
+ * Whether the mind model may run now: not while it's answering, and — on llama.cpp, which holds one model at a time —
+ * not when another model is loaded and someone talked in the last 20 minutes (the swap would stall the conversation).
+ */
+export function mayRun(llm: LlmChoice, lastUserAt?: number): boolean {
+  if (modelUses({ connectorId: llm.connectorId, model: llm.model }, true) > 0) return false
+  const c = db('connectors').get(llm.connectorId)
+  if (c?.category === 'llm' && c.kind === 'llamacpp') {
+    const st = llamaState()
+    const loaded = st.modelId ?? st.model
+    const other = !!loaded && loaded.replace(/\.gguf$/i, '') !== llm.model.replace(/\.gguf$/i, '')
+    if (other && (modelUses({ kind: 'llamacpp' }) > 0 || (lastUserAt && Date.now() - lastUserAt < 20 * MIN))) return false
+  }
+  return true
+}
+
+/** The first JSON object in a reply (code fences, prose around it). */
+export function looseJson(text: string): unknown {
+  const t = text.replace(/```(?:json)?/gi, '').trim()
+  const a = t.indexOf('{')
+  const b = t.lastIndexOf('}')
+  if (a < 0 || b <= a) return null
+  try {
+    return JSON.parse(t.slice(a, b + 1))
+  } catch {
+    // Trailing commas, the commonest small-model slip.
+    try {
+      return JSON.parse(t.slice(a, b + 1).replace(/,\s*([}\]])/g, '$1'))
+    } catch {
+      return null
+    }
+  }
+}
+
+/** One small JSON question to the mind model. */
+export async function askJson(llm: LlmChoice, system: string, prompt: string, maxTokens: number): Promise<unknown> {
+  const ac = new AbortController()
+  const timer = setTimeout(() => ac.abort(), 3 * MIN)
+  try {
+    const r = await runLlm(
+      { connectorId: llm.connectorId, model: llm.model, system, messages: [{ role: 'user', content: prompt }], maxTokens, temperature: 0.55, json: true, effort: 'off' },
+      { text: () => {}, reasoning: () => {}, reset: () => {} },
+      ac.signal
+    )
+    return looseJson(r.text)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** A web search and the top page, for what it wonders about alone (Stitch's own SearXNG). */
+export async function lookUp(query: string): Promise<{ text: string; source?: string } | null> {
+  try {
+    const r = (await invokeHandler('web:search', [{ query }])) as WebSearchResult
+    const top = r.results.slice(0, 4)
+    if (!top.length) return null
+    let page = ''
+    let source = top[0].url
+    try {
+      const p = (await invokeHandler('web:page', [top[0].url, 3000])) as WebPage
+      page = p.text.slice(0, 2400)
+      source = p.title ? `${p.title} (${p.url})` : p.url
+    } catch {
+      /* the snippets will do */
+    }
+    const snippets = top.map((x) => `- ${x.title}: ${x.snippet.slice(0, 240)}`).join('\n')
+    return { text: `${snippets}${page ? `\n\nFrom the top page:\n${page}` : ''}`, source }
+  } catch {
+    return null
+  }
+}
+
+/** Renders queued or running (its time alone stays out of their way). */
+export async function rendering(): Promise<boolean> {
+  try {
+    const jobs = (await invokeHandler('gen:jobs', [])) as { status: string }[]
+    return jobs.some((j) => j.status === 'queued' || j.status === 'running')
+  } catch {
+    return false
+  }
+}

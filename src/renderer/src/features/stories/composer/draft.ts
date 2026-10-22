@@ -3,7 +3,7 @@
 import { nanoid } from 'nanoid'
 import type { CreatorField, ID, Scenario, StoryCardType } from '@shared/types'
 import { db } from '@/stores/db'
-import { CARD_TYPES, DEFAULT_INSTRUCTIONS, emptyPlot, LIMITS, newCard, newScenario } from '../engine/defaults'
+import { CARD_TYPES, emptyPlot, LIMITS, newCard, newScenario, ownInstructions } from '../engine/defaults'
 import { stripMarkdown } from './json'
 
 export type SectionId = 'premise' | 'world' | 'cards' | 'opening' | 'rules' | 'scripts'
@@ -202,14 +202,13 @@ export function draftDigest(d: ScenarioDraft, opts: { cards?: boolean; clip?: nu
 
 /** Build the Scenario document for a draft (not saved). */
 export function draftToScenario(d: ScenarioDraft, extra?: Partial<Scenario>): Scenario {
-  const extraRules = d.aiInstructions.trim()
-  const bullets = extraRules
+  // The scenario's own rules as bullets (the writing guide goes before them in every story).
+  const instructions = ownInstructions(d.aiInstructions)
     .split('\n')
     .map((l) => l.trim().replace(/^[-*•]\s*/, ''))
     .filter(Boolean)
     .map((l) => `- ${l}`)
     .join('\n')
-  const instructions = extraRules ? (extraRules.startsWith(DEFAULT_INSTRUCTIONS.slice(0, 40)) ? extraRules : `${DEFAULT_INSTRUCTIONS}\n${bullets}`) : ''
   const creator = d.openingType === 'characterCreator'
   const fields: CreatorField[] = creator ? creatorFieldsFor(d).map((f) => ({ ...f, id: nanoid(8) })) : []
   return newScenario({

@@ -344,6 +344,72 @@ function mentionsIn(text: string, actors: PoseActor[], seed: PoseActor[] = []): 
   return out
 }
 
+/** Body words after "his" / "her" that put the person in the scene ("her eyes narrow", "his hand on the hilt"). */
+const BODY_AFTER = /^\s+(?:[\p{L}-]+\s+)?(?:eyes?|face|hands?|lips|mouth|smile|grin|gaze|hair|fingers?|arms?|shoulders?|head|cheeks?|brow|jaw|chin|voice|breath|back|chest|knees?|legs?|feet|foot|grip|expression|fists?|nose|ears?|neck|hips?|body|frame|cloak|coat|sword|blade|staff|glass|tankard|cup)\b/iu
+
+export interface Referral {
+  /** Named, or meant by he / she / him / her. */
+  by: 'name' | 'pronoun'
+  /** Acts in it (a clause's subject) at least once. */
+  subject: boolean
+  /** Every mention by name is a possessive ("Kael's sword") — not evidence they are there. */
+  possessiveOnly: boolean
+}
+
+/**
+ * Who a passage's telling refers to (speech and thoughts left out), by actor name (lower case): by name, or by he / she /
+ * him / her — and "his" / "her" before a body part — resolved to who was named last and fits (names in `before` count for
+ * a pronoun at the passage's start). The player ("you") is left out.
+ */
+export function referredIn(passage: string, actors: PoseActor[], before?: string): Map<string, Referral> {
+  const text = narrationOnly(passage)
+  const out = new Map<string, Referral>()
+  const raw: { at: number; end: number; actor?: PoseActor; pron?: 'he' | 'she' }[] = []
+  for (const a of actors) {
+    if (a.player) continue
+    for (const k of a.keys.filter((x) => x.length > 1)) {
+      for (const m of text.matchAll(new RegExp(`(?<![\\p{L}\\p{N}_'’-])${esc(k)}(?![\\p{L}\\p{N}_-])`, 'giu'))) raw.push({ at: m.index ?? 0, end: (m.index ?? 0) + m[0].length, actor: a })
+    }
+  }
+  for (const m of text.matchAll(/(?<![\p{L}])(he|she|him|her|his)(?![\p{L}'’])/giu)) {
+    const w = m[1].toLowerCase()
+    const at = m.index ?? 0
+    const end = at + m[0].length
+    // "his" counts before a body part only ("his letter" may be far away); "her" is an object or a possessive — either.
+    if (w === 'his' && !BODY_AFTER.test(text.slice(end, end + 40))) continue
+    raw.push({ at, end, pron: w === 'she' || w === 'her' ? 'she' : 'he' })
+  }
+  raw.sort((a, b) => a.at - b.at || b.end - a.end)
+  // Who "she" at the start may be: the people named in the story just before (a few passages back — a scene can go on
+  // about someone by pronoun alone for a while).
+  const recent: PoseActor[] = before ? lastNamed(narrationOnly(before.slice(-5000)), actors) : []
+  let lastEnd = -1
+  for (const r of raw) {
+    if (r.at < lastEnd) continue
+    lastEnd = r.end
+    const actor = r.actor ?? [...recent].reverse().find((a) => !a.player && (!a.pronoun || a.pronoun === r.pron))
+    if (!actor) continue
+    if (r.actor) {
+      const i = recent.indexOf(actor)
+      if (i >= 0) recent.splice(i, 1)
+      recent.push(actor)
+    }
+    const back = text.slice(Math.max(0, r.at - 60), r.at)
+    const clause = back.slice(Math.max(back.lastIndexOf('.'), back.lastIndexOf('!'), back.lastIndexOf('?'), back.lastIndexOf('\n')) + 1)
+    const after = text.slice(r.end, r.end + 40)
+    const possessive = !!r.actor && /^['’]s?(?![\p{L}])/u.test(after)
+    const subject = !PREP.test(clause) && !possessive && (r.pron ? /^(?:he|she)$/i.test(text.slice(r.at, r.end)) : CLAUSE_START.test(clause) || VERBISH.test(after))
+    const k = actor.name.toLowerCase()
+    const was = out.get(k)
+    out.set(k, {
+      by: was?.by === 'name' || r.actor ? 'name' : 'pronoun',
+      subject: !!was?.subject || subject,
+      possessiveOnly: r.actor ? (was ? was.possessiveOnly && possessive : possessive) : (was?.possessiveOnly ?? false)
+    })
+  }
+  return out
+}
+
 interface RawHit {
   w: PoseWord
   at: number

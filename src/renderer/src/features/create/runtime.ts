@@ -8,6 +8,7 @@ import type { Chat, ChatToolCall, ID } from '@shared/types'
 import { errorText, invoke, on } from '@/lib/api'
 import { defaultLlm } from '@/lib/llm'
 import { isPhone } from '@/lib/platform'
+import { setBusy } from '@/lib/idle'
 import { beginRun, engineFor, ensureAgentsReady, failRun, isHarnessRunning, setRunTurn, useAgents, waitRunEnd } from '@/stores/agents'
 import { db } from '@/stores/db'
 import { toast } from '@/stores/toast'
@@ -26,6 +27,8 @@ interface RuntimeState {
 }
 
 export const useRuntime = create<RuntimeState>(() => ({ live: {}, running: {}, approvals: {} }))
+// A reply being written keeps the window busy (and a phone's link to the PC open in the background).
+useRuntime.subscribe((st) => setBusy('chat', Object.values(st.running).some(Boolean)))
 
 const handles = new Map<ID, { abort: () => void }>()
 /** Stop pressed before the turn had a handle (it was still picking its engine): it doesn't start. */
@@ -212,7 +215,23 @@ export async function startChat(
   return chat.id
 }
 
+/**
+ * A reply that failed ("⚠ …" — the model's server was down, the connection dropped, the provider was busy): it goes,
+ * and the turn runs again from where it stood (the user's message, the steps before it).
+ */
+export async function retryReply(chatId: ID, messageId: ID): Promise<void> {
+  if (isRunning(chatId)) return
+  await db.update('chats', chatId, (c) => {
+    const i = c.messages.findIndex((m) => m.id === messageId)
+    return i < 0 ? c : { ...c, messages: c.messages.slice(0, i), updatedAt: Date.now() }
+  })
+  start(chatId)
+}
+
 export async function send(chatId: ID, text: string, attachments: ID[]): Promise<void> {
+  // A voice call is on this chat: what they typed (and the pictures) goes through the call — the voice hears it.
+  const { voiceTyped } = await import('@/lib/voice-chat/conversation')
+  if (voiceTyped(chatId, text, attachments)) return
   if (isRunning(chatId)) return
   // A chat started empty (from Agents or a workspace) takes its title from the first message.
   const first = !db.get('chats', chatId)?.messages.some((m) => m.role === 'user')

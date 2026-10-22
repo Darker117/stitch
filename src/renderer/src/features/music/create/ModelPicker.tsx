@@ -24,7 +24,8 @@ export function ModelPicker({ draft, onChange }: { draft: MusicCreateInput; onCh
   const blockedOn = (m: MusicModelInfo): string | undefined => recipes.find((r) => r.id === m.recipeId)?.runs?.blocked?.nodeName
   const auto = resolveModel({ ...draft, model: 'auto' }, recipes)
   const sounds = draft.mode === 'sounds'
-  const pool = MUSIC_MODELS.filter((m) => (sounds ? m.caps.sounds : m.caps.songs))
+  // models the user brought only while installed (there's nothing to download for them)
+  const pool = MUSIC_MODELS.filter((m) => (sounds ? m.caps.sounds : m.caps.songs) && (!m.anyModel || recipes.some((r) => r.id === m.recipeId)))
   const chosen = draft.model !== 'auto' ? MUSIC_MODELS.find((m) => m.id === draft.model) : undefined
   const chosenState = chosen ? modelState(chosen, recipes) : auto.ready ? 'ready' : 'missing'
   return (
@@ -38,12 +39,13 @@ export function ModelPicker({ draft, onChange }: { draft: MusicCreateInput; onCh
           <motion.button
             whileTap={{ scale: 0.96 }}
             transition={spring}
-            className="clay-btn flex h-8.5 items-center gap-1.5 rounded-full pr-2.5 pl-3 text-[12.5px] font-semibold text-fg max-md:h-10"
+            aria-label={`Model: ${shortLabel(draft.model)}`}
+            className="clay-btn flex h-8.5 min-w-0 max-w-[11rem] shrink items-center gap-1.5 rounded-full pr-2.5 pl-3 text-[12.5px] font-semibold text-fg max-md:h-10"
           >
-            {draft.model === 'auto' && <Sparkles className="size-3.5 text-accent" />}
-            {shortLabel(draft.model)}
-            {chosenState !== 'ready' && <span className="size-1.5 rounded-full bg-warning" />}
-            <ChevronDown className="size-3.5 text-fg-3" />
+            {draft.model === 'auto' && <Sparkles className="size-3.5 shrink-0 text-accent" />}
+            <span className="min-w-0 truncate">{shortLabel(draft.model)}</span>
+            {chosenState !== 'ready' && <span className="size-1.5 shrink-0 rounded-full bg-warning" />}
+            <ChevronDown className="size-3.5 shrink-0 text-fg-3" />
           </motion.button>
         }
       >
@@ -178,7 +180,7 @@ function PutOnNodeButton({ model, node, className }: { model: MusicModelInfo; no
 const SMART_HELP = 'Plan which models run where and make room on your GPUs before each song. Off: songs go straight to the queue.'
 
 /** "Smart model management" for music (settings.automation.music), next to the model pill. */
-export function SmartSwitch(): React.JSX.Element {
+export function SmartSwitch({ className }: { className?: string }): React.JSX.Element {
   const [on, setOn] = useMusicAutomation()
   return (
     <Tooltip
@@ -191,7 +193,7 @@ export function SmartSwitch(): React.JSX.Element {
       }
     >
       <label
-        className="milled flex h-8.5 cursor-default items-center gap-1.5 rounded-full pr-1.5 pl-2.5 max-md:hidden"
+        className={cn('milled flex h-8.5 shrink-0 cursor-default items-center gap-1.5 rounded-full pr-1.5 pl-2.5 max-md:hidden', className)}
       >
         <Workflow className={cn('size-3.5 transition-colors', on ? 'text-accent drop-shadow-[0_0_4px_var(--glow-soft)]' : 'text-fg-3')} aria-hidden />
         <span className="sr-only">Smart model management</span>

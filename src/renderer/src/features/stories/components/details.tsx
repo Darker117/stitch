@@ -11,7 +11,7 @@ import { storyNsfw, useNsfwMode } from '@/components/nsfw'
 import { cn } from '@/lib/utils'
 import { useDoc } from '@/stores/db'
 import { ease, spring } from '@/lib/motion'
-import { DEFAULT_INSTRUCTIONS, LIMITS } from '../engine/defaults'
+import { LIMITS, ownInstructions } from '../engine/defaults'
 import type { StoryInfo } from '../engine/ai'
 import { cardsToJson, importCards, saveFile } from '../engine/io'
 import { tokens } from '../engine/text'
@@ -63,7 +63,8 @@ function TagsField({ tags, onChange }: { tags: string[]; onChange: (t: string[])
 
 export function TokenMeter({ plot, extra }: { plot: StoryDoc['plot']; extra?: { label: string; value: number }[] }): React.JSX.Element {
   const parts = [
-    { label: 'AI Instructions', value: tokens(plot.aiInstructions.trim() || DEFAULT_INSTRUCTIONS), color: 'var(--accent-2)' },
+    // The story's own instructions (the writing guide that goes before them is the app's, not part of this budget).
+    { label: 'AI Instructions', value: tokens(ownInstructions(plot.aiInstructions)), color: 'var(--accent-2)' },
     { label: 'Plot Essentials', value: tokens(plot.plotEssentials), color: 'color-mix(in oklab, var(--accent-2) 50%, var(--accent))' },
     { label: "Author's Note", value: tokens(plot.authorsNote), color: 'var(--accent)' },
     { label: 'Story Summary', value: tokens(plot.storySummary), color: 'color-mix(in oklab, var(--accent) 60%, #fff)' },

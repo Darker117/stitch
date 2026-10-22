@@ -14,7 +14,7 @@ import { spring } from '@/lib/motion'
 import { useDoc } from '@/stores/db'
 import { isActive, jobStatusText, useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
-import { AssetLightbox, AssetThumb } from '../media'
+import { AssetLightbox, AssetThumb, posterPath } from '../media'
 import { NsfwJobImg } from '../nsfw'
 import { Button, IconButton } from '../ui/button'
 import { ProgressBar, ProgressRing, Spinner } from '../ui/misc'
@@ -188,7 +188,8 @@ function savedMode(): TrayMode {
 /** The picture a card shows: the render, its live preview, else the recipe's name scrolling by. */
 function JobThumb({ job, name }: { job: GenJob; name: string }): React.JSX.Element {
   const output = useDoc('assets', job.outputs[0])
-  const src = output && output.kind !== 'audio' ? thumbUrl(output.kind === 'video' ? output.thumbPath : output.path, 120) : job.preview
+  const poster = output ? posterPath(output) : undefined
+  const src = poster ? thumbUrl(poster, 120) : output ? undefined : job.preview
   return (
     <>
       {src ? <NsfwJobImg job={job} src={src} className="size-full object-cover" pill={false} /> : <WordMarquee words={marqueeWords(name)} />}

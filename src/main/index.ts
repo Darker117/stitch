@@ -4,14 +4,20 @@ import { join } from 'node:path'
 import { emit, handle } from './ipc'
 import { setAppWindow } from './app-window'
 import { registerProtocolHandler, registerSchemePrivileges } from './protocol'
-import { getSettings, onSettingsChanged, updateSettings } from './settings'
+import { getSecret, getSettings, onSettingsChanged, updateSettings } from './settings'
 import { applyBackdrop, materialOf, registerBackdrop, WINDOW_COLOR } from './backdrop'
 import { db, EPOCH, flushAll } from './store'
 import { registerAssets } from './services/assets'
 import { autoLaunchComfy, registerComfy, shutdownComfy } from './services/comfy'
 import { registerConnectors, seedConnectors } from './services/connectors'
 import { registerEditor } from './services/editor'
+import { registerScenes } from './services/comfy/scene-jobs'
+import { registerOcr, shutdownOcr } from './services/ocr'
 import { registerLlm } from './services/llm'
+import { releaseIdleLmStudio, setLmStudioGpuProbe, setLmStudioOtherRoom } from './services/llm/lmstudio'
+import { setLlamaBeforeLoad } from './services/llama'
+import type { LlmConnector } from '@shared/types'
+import { gpuStats } from './cluster/hardware'
 import { registerModels } from './services/models'
 import { registerBackups } from './services/backups'
 import { registerExtensions } from './services/comfy/extensions'
@@ -22,20 +28,39 @@ import { registerScripts } from './services/scripts'
 import { registerSystem } from './services/system'
 import { registerUpdater } from './services/updater'
 import { registerVoice, shutdownVoice } from './services/voice'
+import { isVoiceStudioOrigin, registerVoiceStudio, shutdownVoiceStudio } from './services/voicestudio'
 import { registerWallpaper, restoreWallpaperRoot } from './services/wallpaper'
 import { registerWeb, shutdownWeb } from './services/web'
 import { registerRemote, shutdownRemote } from './remote'
 import { registerCluster, shutdownCluster } from './cluster'
 import { registerLlama, shutdownLlama } from './services/llama'
+import { isStrataOrigin, registerStrata, shutdownStrata, strataGiveWay } from './services/strata'
+import { setBeforeRender } from './services/comfy/jobs'
 import { registerGpuMemory } from './services/gpu-memory'
 import { registerFlows } from './services/flows'
 import { registerMusic, shutdownMusic } from './services/music'
+import { registerCraft, shutdownCraft } from './services/craft'
 import { registerChub } from './services/chub'
 import { registerWebRadio } from './services/webradio'
 import { registerAgents, shutdownAgents } from './services/agents'
+import { registerMind, shutdownMind } from './services/mind'
 import { cancelTurn } from './services/agents/runs'
 import { cancelWhere } from './services/comfy/jobs'
 import { registerLeases } from './services/leases'
+import { inTrash, registerTrash, trashDoc } from './services/trash'
+import { registerKeys } from './services/keys'
+import { registerProfileCharacter } from './services/profile-character'
+import { installConsoleLog, log, logDir, logTail } from './log'
+import { startWatchdog } from './watchdog'
+import { installHttpAgent } from './net'
+
+// Packaged builds have no console: warnings, errors, crashes and hangs go to <userData>/logs/main.log.
+installConsoleLog()
+// One HTTP agent for every request main makes: no 5-minute limit on a slow first answer, short keep-alive.
+installHttpAgent()
+// An exception nothing caught is logged and Stitch carries on (Electron's default was a modal error box).
+process.on('uncaughtException', (err) => log('error', 'crash', 'uncaught exception:', err))
+process.on('unhandledRejection', (reason) => log('error', 'crash', 'unhandled rejection:', reason))
 
 registerSchemePrivileges()
 // Dev runs are electron.exe: a separate taskbar identity keeps Windows from filing the installed
@@ -47,9 +72,10 @@ nativeTheme.themeSource = 'dark'
 // Dev: isolated profile for screenshot/test runs so they never touch real data.
 if (!app.isPackaged && process.env.STITCH_USERDATA) app.setPath('userData', process.env.STITCH_USERDATA)
 
-if (!process.env.STITCH_CAPTURE && !app.requestSingleInstanceLock()) {
-  app.quit()
-}
+// A second copy hands over to the first (`second-instance` shows its window) and starts nothing itself — it used to
+// run the whole start-up on its way out (every service, the phone server's port already taken).
+const primary = !!process.env.STITCH_CAPTURE || app.requestSingleInstanceLock()
+if (!primary) app.quit()
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -143,6 +169,8 @@ function createWindow(): void {
     }
   })
   for (const ev of ['minimize', 'restore', 'hide', 'show'] as const) mainWindow.on(ev as 'minimize', applyThrottle)
+  mainWindow.on('unresponsive', () => log('warn', 'window', 'the page stopped responding'))
+  mainWindow.on('responsive', () => log('info', 'window', 'the page responds again'))
   setAppWindow(mainWindow)
   mainWindow.on('closed', () => setAppWindow(null))
   applyBackdrop(mainWindow, getSettings().theme.background)
@@ -174,12 +202,12 @@ function createWindow(): void {
     return { action: 'deny' }
   })
 
-  // Frames inside the page (the ComfyUI page's ComfyUI, wallpapers) stay on what they were opened on: a link in them
+  // Frames inside the page (the ComfyUI page's ComfyUI, Strata's app, wallpapers) stay on what they were opened on: a link in them
   // that leads elsewhere opens in the browser instead.
   mainWindow.webContents.on('will-frame-navigate', (e) => {
     if (e.isMainFrame) return
     const url = e.url
-    if (/^(stitch:|about:blank|data:|blob:)/.test(url) || isComfyOrigin(url)) return
+    if (/^(stitch:|about:blank|data:|blob:)/.test(url) || isComfyOrigin(url) || isVoiceStudioOrigin(url) || isStrataOrigin(url)) return
     e.preventDefault()
     if (/^https?:\/\//.test(url)) void shell.openExternal(url)
   })
@@ -194,6 +222,9 @@ function createWindow(): void {
     if (d.resourceType === 'subFrame' && d.webContentsId === ownId && h['Sec-Fetch-Site'] === 'cross-site' && isComfyOrigin(d.url)) cb({ requestHeaders: { ...h, 'Sec-Fetch-Site': 'same-origin' } })
     else cb({})
   })
+  // VoiceStudio's analytics are opt-in and Stitch runs its backend with them off; its page inside the Voice studio
+  // never reaches them either.
+  session.defaultSession.webRequest.onBeforeRequest({ urls: ['https://*.posthog.com/*'] }, (_d, cb) => cb({ cancel: true }))
 
   mainWindow.webContents.on('will-navigate', (e, url) => {
     const current = mainWindow?.webContents.getURL() ?? ''
@@ -239,14 +270,37 @@ function createWindow(): void {
 
 app.on('second-instance', () => showWindow())
 
+/** Page crashes (out of memory, a GPU fault, a renderer bug) reload the window instead of leaving it blank — a few
+ *  times; one that keeps crashing stays as it is so it can't loop. */
+const crashes: number[] = []
+app.on('render-process-gone', (_e, wc, d) => {
+  log('error', 'crash', `a page went away: ${d.reason} (exit code ${d.exitCode}) — ${wc.getURL().slice(0, 120)}`)
+  if (d.reason === 'clean-exit' || quitting || !mainWindow || mainWindow.isDestroyed() || wc !== mainWindow.webContents) return
+  const now = Date.now()
+  while (crashes.length && now - crashes[0] > 120_000) crashes.shift()
+  crashes.push(now)
+  if (crashes.length > 3) return log('error', 'crash', 'the window crashed 4 times in 2 minutes — not reloading again')
+  setTimeout(() => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload()
+  }, 800)
+})
+app.on('child-process-gone', (_e, d) => {
+  if (d.reason !== 'clean-exit') log('warn', 'crash', `${d.type}${d.name ? ` (${d.name})` : ''} process went away: ${d.reason} (exit code ${d.exitCode})`)
+})
+
 void app.whenReady().then(() => {
+  if (!primary) return
+  log('info', 'app', `Stitch ${app.getVersion()} starting (Electron ${process.versions.electron})`)
+  startWatchdog()
   registerProtocolHandler()
 
   // Microphone for voice samples / dictation; everything else denied. Pages inside frames (the ComfyUI page runs
-  // ComfyUI's extensions there) never get the microphone — only clipboard writes and full screen.
+  // ComfyUI's extensions there) never get the microphone — only clipboard writes and full screen — except
+  // VoiceStudio in the Voice studio, which records voice samples and dictation: the microphone only, no camera.
   session.defaultSession.setPermissionRequestHandler((_wc, permission, cb, details) => {
     const framed = details && 'isMainFrame' in details && details.isMainFrame === false
-    cb((permission === 'media' && !framed) || permission === 'clipboard-sanitized-write' || permission === 'fullscreen')
+    const studio = framed && permission === 'media' && isVoiceStudioOrigin(details.requestingUrl ?? '') && !('mediaTypes' in details && (details.mediaTypes ?? []).includes('video'))
+    cb((permission === 'media' && !framed) || studio || permission === 'clipboard-sanitized-write' || permission === 'fullscreen')
   })
 
   const settings = getSettings()
@@ -255,6 +309,9 @@ void app.whenReady().then(() => {
   // The window first: its renderer starts up while the services below register (all in this same tick, so no call
   // from it can arrive before its handler).
   createWindow()
+  handle('app:log', (level, area, message) => log(level === 'error' || level === 'warn' ? level : 'info', String(area).slice(0, 40), String(message).slice(0, 6000)))
+  handle('app:openLogs', () => shell.openPath(logDir()).then(() => undefined))
+  handle('app:logTail', (lines, filter) => logTail(lines, filter))
   handle('app:busy', (busy) => {
     rendererBusy = !!busy
     applyThrottle()
@@ -267,32 +324,72 @@ void app.whenReady().then(() => {
   handle('db:get', (col, id) => db(col).get(id))
   handle('db:put', (col, doc) => db(col).put(doc as never))
   handle('db:patch', (col, id, patch) => db(col).patch(id, patch as never))
+  handle('chats:messages', (chatId, change) => {
+    const c = db('chats').get(chatId)
+    if (!c) return
+    const gone = new Set(change.remove ?? [])
+    const ups = new Map((change.upsert ?? []).filter((m) => m && typeof m.id === 'string' && !gone.has(m.id)).map((m) => [m.id, m]))
+    const messages = c.messages.filter((m) => !gone.has(m.id)).map((m) => {
+      const u = ups.get(m.id)
+      if (!u) return m
+      ups.delete(m.id)
+      return u
+    })
+    // New ones go in time order (after the last message made no later than they were).
+    for (const m of ups.values()) {
+      let at = messages.length
+      while (at > 0 && (messages[at - 1].createdAt ?? 0) > (m.createdAt ?? 0)) at--
+      messages.splice(at, 0, m)
+    }
+    db('chats').put({ ...c, messages, ...(change.title && !c.messages.length ? { title: change.title } : {}), updatedAt: Date.now() })
+  })
   registerLeases()
-  handle('db:delete', (col, id) => {
+  registerTrash()
+  registerKeys()
+  // The profile as a character (in every character picker), in step with Settings → Profile.
+  registerProfileCharacter()
+  handle('db:delete', (col, id, opts) => {
     // A deleted chat's harness turn stops with it (whoever deleted it: the PC, a phone, a skill).
     if (col === 'chats') cancelTurn(id)
     // A deleted character's / Character Studio workflow's renders stop too (nothing would keep what they make).
     if (col === 'characters') void cancelWhere({ type: 'character', id })
     if (col === 'flows') void cancelWhere({ type: 'flow', id })
-    db(col).delete(id)
+    if (col === 'longScenes') void cancelWhere({ type: 'scene', id })
+    // Into the Trash when it's something people keep (an adventure takes its memory bank along); else gone.
+    if (!trashDoc(col, id, opts ?? {})) db(col).delete(id)
   })
+  // Memory banks whose story is gone (deleted while Stitch was closed, or for good) — not those waiting in the Trash.
+  setTimeout(() => {
+    const ids = new Set(db('adventures').list().map((a) => a.id))
+    for (const m of db('storyMemory').list()) if (!ids.has(m.id) && !inTrash('adventures', m.id)) db('storyMemory').delete(m.id)
+    // Chats that never got a message (a voice call that ended with nothing said, a new session never used) stop
+    // piling up in Recents once they're half a day old.
+    const stale = Date.now() - 12 * 3600_000
+    for (const c of db('chats').list()) if (!c.messages?.length && !c.agent?.run && (c.updatedAt ?? c.createdAt ?? 0) < stale) db('chats').delete(c.id)
+  }, 90_000)
 
   // Dev: STITCH_BOOT_TRACE=1 prints how long each service took to register.
   const trace = !app.isPackaged && process.env.STITCH_BOOT_TRACE === '1'
   const step = (name: string, fn: () => void): void => {
     const t = performance.now()
-    fn()
+    // One service that can't start must not take the rest down with it: a throw here used to end the whole start-up,
+    // and every service registered after it answered "No handler registered" in the window.
+    try {
+      fn()
+    } catch (err) {
+      console.error(`[boot] ${name} failed — Stitch goes on without it`, err)
+    }
     if (trace) console.log(`[boot] ${name} ${(performance.now() - t).toFixed(1)} ms`)
   }
   if (trace) {
-    // …and when the main thread was blocked (> 80 ms) in the first 15 s.
+    // …and when the main thread was blocked (> 80 ms) in the first 15 s (STITCH_TRACE_SECONDS for longer).
     const t0 = performance.now()
     let last = t0
     const lag = setInterval(() => {
       const now = performance.now()
       if (now - last > 130) console.log(`[boot] main blocked ~${(now - last - 50).toFixed(0)} ms at +${(last - t0).toFixed(0)} ms`)
       last = now
-      if (now - t0 > 15000) clearInterval(lag)
+      if (now - t0 > Number(process.env.STITCH_TRACE_SECONDS ?? 15) * 1000) clearInterval(lag)
     }, 50)
   }
   step('registerSystem', () => registerSystem())
@@ -301,12 +398,35 @@ void app.whenReady().then(() => {
   step('registerAssets', () => registerAssets())
   step('registerConnectors', () => registerConnectors())
   step('registerLlm', () => registerLlm())
+  // LM Studio frees idle models Stitch loaded when the GPUs have no room for the next one…
+  setLmStudioGpuProbe(gpuStats)
+  // …and when Stitch's llama.cpp engine is about to load onto this PC's GPUs (not when it runs on linked PCs only).
+  setLlamaBeforeLoad(async (model) => {
+    const devices = getSettings().llama.devices ?? []
+    if (devices.length && !devices.some((d) => d.startsWith('local:'))) return
+    const lms = db('connectors')
+      .list()
+      .filter((c): c is LlmConnector => c.category === 'llm' && c.kind === 'lmstudio' && c.enabled)
+    if (lms.length) await releaseIdleLmStudio(lms, getSecret, model.size)
+    // Strata fills its GPUs: while it's idle it lets go (it loads again around llama.cpp on its next request).
+    await strataGiveWay('llama.cpp loading a model', devices.filter((d) => d.startsWith('local:')).map((d) => Number(d.slice(6))))
+  })
+  setLmStudioOtherRoom((why) => strataGiveWay(why))
+  // Renders on this PC: Strata gives way while idle (or once its reply is done).
+  setBeforeRender(async (inst, note) => {
+    const dev = inst.connector.managed?.cudaDevice
+    await strataGiveWay(`a render on ${inst.connector.name}`, dev !== undefined ? [dev] : undefined, undefined, note)
+  })
   step('registerComfy', () => registerComfy())
   step('registerVoice', () => registerVoice())
+  step('registerVoiceStudio', () => registerVoiceStudio())
   step('registerWallpaper', () => registerWallpaper())
   step('registerSkills', () => registerSkills())
   step('registerScripts', () => registerScripts())
   step('registerEditor', () => registerEditor())
+  step('registerScenes', () => registerScenes())
+  step('registerOcr', () => registerOcr())
+  step('registerCraft', () => registerCraft())
   step('registerModels', () => registerModels())
   step('registerBackups', () => registerBackups())
   step('registerExtensions', () => registerExtensions())
@@ -317,12 +437,14 @@ void app.whenReady().then(() => {
   step('registerRemote', () => registerRemote())
   step('registerCluster', () => registerCluster())
   step('registerLlama', () => registerLlama())
+  step('registerStrata', () => registerStrata())
   step('registerGpuMemory', () => registerGpuMemory())
   step('registerFlows', () => registerFlows())
   step('registerMusic', () => registerMusic())
   step('registerWebRadio', () => registerWebRadio())
   step('registerChub', () => registerChub())
   step('registerAgents', () => registerAgents())
+  step('registerMind', () => registerMind())
 
   autoLaunchComfy()
 
@@ -337,12 +459,17 @@ app.on('before-quit', () => {
   tray = null
   flushAll()
   shutdownComfy()
+  shutdownOcr()
   shutdownVoice()
+  shutdownVoiceStudio()
   shutdownWeb()
   shutdownLlama()
+  shutdownStrata()
   shutdownCluster()
   shutdownMusic()
+  shutdownCraft()
   shutdownAgents()
+  shutdownMind()
   void shutdownRemote()
 })
 

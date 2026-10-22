@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
-import { useNavigate } from 'react-router'
+import { useNavigate, useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
 import { Blocks, Check, CircleDashed, Cloud, Cpu, ExternalLink, KeyRound, LayoutGrid, Link2, Plus, RefreshCw, Rocket, Trash2 } from 'lucide-react'
 import type { ComfyConnector, Connector, GenKind, LlmConnector, VoiceConnector } from '@shared/types'
@@ -20,6 +20,7 @@ import { engineWhere, useVoiceEngine } from '@/lib/voice'
 import { toast } from '@/stores/toast'
 import { CATALOG, catalogFor, Mono, type CatalogEntry } from './catalog'
 import { CivitaiConnectorSection } from '@/features/models/parts'
+import { KeysTab } from './Keys'
 
 const engineModules = import.meta.glob<{ VoiceEngineCard: ComponentType }>('./VoiceEngineCard.tsx')
 const engineLoader = Object.values(engineModules)[0]
@@ -37,7 +38,8 @@ const NODES: { key: string; x: number; y: number }[] = [
   { key: 'elevenlabs', x: 0.9, y: 0.32 },
   { key: 'voice-local', x: 0.78, y: 0.7 },
   { key: 'azure', x: 0.95, y: 0.82 },
-  { key: 'gemini', x: 0.6, y: 0.9 }
+  { key: 'gemini', x: 0.6, y: 0.9 },
+  { key: 'strata', x: 0.86, y: 0.08 }
 ]
 
 function Constellation(): React.JSX.Element {
@@ -97,7 +99,7 @@ function Constellation(): React.JSX.Element {
 
 // ─── Configure dialog ────────────────────────────────────────────────────────
 
-const ROLE_LABEL: Record<GenKind, string> = { image: 'Images', video: 'Video', audio: 'Music & SFX', voice: 'Voice' }
+const ROLE_LABEL: Record<GenKind, string> = { image: 'Images', video: 'Video', audio: 'Music & SFX', voice: 'Voice', '3d': '3D models' }
 
 function ConfigureDialog({ entry, existing, onClose }: { entry: CatalogEntry | null; existing?: Connector; onClose: () => void }): React.JSX.Element {
   const [name, setName] = useState(existing?.name ?? entry?.name ?? '')
@@ -188,14 +190,14 @@ function ConfigureDialog({ entry, existing, onClose }: { entry: CatalogEntry | n
             </Field>
           )}
           {entry.category === 'voice' && (entry.kind === 'elevenlabs' || entry.kind === 'openai-tts') && (
-            <Field label="Model (optional)" help={entry.kind === 'elevenlabs' ? 'e.g. eleven_multilingual_v2, or eleven_v3 for delivery directions.' : 'e.g. gpt-4o-mini-tts.'}>
+            <Field label="Model (optional)" help={entry.kind === 'elevenlabs' ? 'e.g. eleven_multilingual_v2, or eleven_v4 / eleven_v3 for audio tags and delivery directions.' : 'e.g. gpt-4o-mini-tts.'}>
               <Input value={voiceModel} onChange={(e) => setVoiceModel(e.target.value)} placeholder={entry.kind === 'elevenlabs' ? 'eleven_multilingual_v2' : 'gpt-4o-mini-tts'} />
             </Field>
           )}
           {entry.category === 'comfy' && (
             <Field label="Handles" help="Leave all off to accept every kind of job.">
               <div className="flex flex-wrap gap-1.5">
-                {(['image', 'video', 'audio'] as GenKind[]).map((r) => (
+                {(['image', 'video', 'audio', '3d'] as GenKind[]).map((r) => (
                   <button
                     key={r}
                     onClick={() => setRoles((x) => (x.includes(r) ? x.filter((y) => y !== r) : [...x, r]))}
@@ -296,7 +298,12 @@ const CAT_LABEL: Record<Cat, string> = { llm: 'Text & story models', comfy: 'Ima
 
 export function ConnectorsPage(): React.JSX.Element {
   const connectors = useCollection('connectors')
-  const [tab, setTab] = useState<'explore' | 'mine'>('explore')
+  const [params] = useSearchParams()
+  const [tab, setTab] = useState<'explore' | 'mine' | 'keys'>(params.get('tab') === 'keys' ? 'keys' : 'explore')
+  // Opened as /connectors?tab=keys (VoiceStudio's "Open Connectors", the manual): that tab.
+  useEffect(() => {
+    if (params.get('tab') === 'keys') setTab('keys')
+  }, [params])
   const [q, setQ] = useState('')
   const [cats, setCats] = useState<Cat[]>(['llm', 'comfy', 'voice'])
   const [editing, setEditing] = useState<{ entry: CatalogEntry; existing?: Connector } | null>(null)
@@ -364,10 +371,11 @@ export function ConnectorsPage(): React.JSX.Element {
           className="max-md:[&>button]:h-10"
           items={[
             { value: 'explore', label: 'Explore', icon: <LayoutGrid /> },
-            { value: 'mine', label: 'My connectors', icon: <Check />, count: connectors.length }
+            { value: 'mine', label: 'My connectors', icon: <Check />, count: connectors.length },
+            { value: 'keys', label: 'Keys', icon: <KeyRound /> }
           ]}
         />
-        <div className="mt-5 flex items-center justify-between gap-3 max-md:mt-4 max-md:gap-2">
+        <div className={cn('mt-5 flex items-center justify-between gap-3 max-md:mt-4 max-md:gap-2', tab === 'keys' && 'hidden')}>
           <SearchField value={q} onChange={setQ} className="w-[280px] max-md:w-auto max-md:min-w-0 max-md:flex-1" />
           <Menu
             align="end"
@@ -386,7 +394,11 @@ export function ConnectorsPage(): React.JSX.Element {
         </div>
 
         <AnimatePresence mode="wait">
-          {tab === 'explore' ? (
+          {tab === 'keys' ? (
+            <motion.div key="keys" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.3, ease }} className="mt-6 max-md:mt-5">
+              <KeysTab onEditConnector={(c) => setEditing({ entry: catalogFor(c) ?? CATALOG.find((x) => x.key === 'custom')!, existing: c })} />
+            </motion.div>
+          ) : tab === 'explore' ? (
             <motion.div key="explore" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.3, ease }} className="mt-6 space-y-9 max-md:mt-5 max-md:space-y-7">
               {(Object.keys(CAT_LABEL) as Cat[])
                 .filter((cat) => cats.includes(cat))

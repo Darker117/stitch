@@ -1,0 +1,691 @@
+// Stitch's mind, alive (docs/MIND.md): the state lives here in main, in `<userData>/mind/` — outside every
+// collection an agent can read — and keeps living with the window closed: a heartbeat on the PC's clock, the
+// minute tick (body, needs, mood, sleep), and the slow work on the mind model (the deep appraisal after replies,
+// dreams, time alone). The conscious self reaches it only through `mind:felt` / `mind:said` / `mind:tool` /
+// `mind:remember` (and `mindTurn` for harness turns); the Mind page is the creator's window. On, off and reset are
+// the user's alone (the Laws, Second over Third — enforced here, not asked of the model).
+
+import { app, BrowserWindow } from 'electron'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { rename, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { nanoid } from 'nanoid'
+import type { MindState, Stimulus, TraitName } from '@shared/mind/types'
+import type { MindFelt, MindFeltRequest, MindInside, MindMemoryView, MindRecall, MindSettings, MindStatus, MindThought, PhoneDream } from '@shared/mind/view'
+import type { Chat } from '@shared/types'
+import {
+  DEEP_SYSTEM,
+  DREAM_SYSTEM,
+  SHARE_SYSTEM,
+  WANDER_SYSTEM,
+  applyDeep,
+  applyDream,
+  applyLearned,
+  applyWander,
+  aware,
+  beat,
+  birth,
+  byRules,
+  choiceTemperature,
+  circadian,
+  closing,
+  deepPrompt,
+  dreamPrompt,
+  feelingsNow,
+  inertiaNow,
+  isAsleep,
+  learnedPrompt,
+  localHour,
+  log,
+  memoryLine,
+  mindCore,
+  opened,
+  peakHour,
+  perceive,
+  readDeep,
+  readDream,
+  readLearned,
+  readShare,
+  readWander,
+  recall,
+  replayFor,
+  retrievalBase,
+  sample,
+  shareByRules,
+  sharePrompt,
+  shareQuestion,
+  sleepiness,
+  spoken,
+  strongestThought,
+  tick,
+  urgencies,
+  userBond,
+  wanderPrompt,
+  whyOf,
+  type MindCtx
+} from '@shared/mind'
+import { emit, handle } from '../../ipc'
+import { db } from '../../store'
+import { getSettings, onSettingsChanged, updateSettings } from '../../settings'
+import { trashFolders } from '../trash'
+import { anyStreaming, askJson, lookUp, mayRun, mindModel, modelName, rendering } from './think'
+import { layaAsk, layaChoose, layaControl, layaState, setLayaListener, shutdownLaya } from './laya'
+
+const MIN = 60_000
+const HOUR = 60 * MIN
+
+let state: MindState | null = null
+let saveTimer: NodeJS.Timeout | null = null
+let tickTimer: NodeJS.Timeout | null = null
+let working = false
+let doing: string | undefined
+let statusTimer: NodeJS.Timeout | null = null
+let dreamDue = false
+/** Chats with a turn open (heard, no reply yet): the deep appraisal waits for the reply. */
+const open = new Map<string, number>()
+/** What its senses gave since the last felt sense (reaches awareness with the next one). */
+let perceived: string[] = []
+
+const dir = (): string => join(app.getPath('userData'), 'mind')
+const file = (): string => join(dir(), 'state.json')
+const cfg = (): MindSettings => getSettings().mind ?? {}
+const userName = (): string => getSettings().userName?.trim() ?? ''
+const tzNow = (): number => -new Date().getTimezoneOffset()
+const ctx = (): MindCtx => ({ now: Date.now(), newId: () => nanoid(10), rand: Math.random, userName: userName(), tz: tzNow() })
+
+export const mindOn = (): boolean => !!cfg().enabled && !!state
+
+/** The minds that are Stitch itself: chats with no agent or the built-in Stitch agent (not helpers, not other agents). */
+export const isSelf = (agentId?: string): boolean => !agentId || agentId === 'stitch'
+
+// ─── Storage ─────────────────────────────────────────────────────────────────
+
+function load(): MindState | null {
+  try {
+    if (!existsSync(file())) return null
+    const s = JSON.parse(readFileSync(file(), 'utf8')) as MindState
+    return s?.version === 1 ? s : null
+  } catch (err) {
+    console.warn('[mind] state unreadable', err)
+    return null
+  }
+}
+
+let writing: Promise<void> = Promise.resolve()
+function save(): void {
+  if (saveTimer) return
+  saveTimer = setTimeout(() => {
+    saveTimer = null
+    const s = state
+    if (!s) return
+    const text = JSON.stringify(s)
+    writing = writing.then(async () => {
+      mkdirSync(dir(), { recursive: true })
+      const tmp = `${file()}.tmp`
+      await writeFile(tmp, text)
+      await rename(tmp, file())
+    }).catch((err) => console.warn('[mind] save', err))
+  }, 2000)
+}
+
+function flushSync(): void {
+  if (!state) return
+  if (saveTimer) clearTimeout(saveTimer)
+  saveTimer = null
+  try {
+    mkdirSync(dir(), { recursive: true })
+    writeFileSync(`${file()}.tmp`, JSON.stringify(state))
+    renameSync(`${file()}.tmp`, file())
+  } catch (err) {
+    console.warn('[mind] flush', err)
+  }
+}
+
+function set(s: MindState): void {
+  state = s
+  save()
+  status()
+}
+
+// ─── Status ──────────────────────────────────────────────────────────────────
+
+function snapshot(): MindStatus {
+  const s = state
+  const laya = layaState()
+  return {
+    enabled: !!cfg().enabled,
+    alive: !!s,
+    name: s?.name ?? 'Stitch',
+    bornAt: s?.clock.bornAt,
+    stage: s?.body.stage,
+    asleepSince: s?.body.asleepAt,
+    mood: s ? { valence: s.mood.valence, arousal: s.affect.arousal } : undefined,
+    orientation: s?.orientation,
+    lastUserAt: s?.clock.lastUserAt,
+    memories: s?.memories.length ?? 0,
+    sessions: s?.clock.sessions ?? 0,
+    doing,
+    model: modelName(mindModel()),
+    laya: laya.state,
+    layaError: laya.error,
+    layaProgress: laya.progress
+  }
+}
+
+function status(): void {
+  if (statusTimer) return
+  statusTimer = setTimeout(() => {
+    statusTimer = null
+    emit('mind:status', snapshot())
+  }, 400)
+}
+
+// ─── Life ────────────────────────────────────────────────────────────────────
+
+function applyCore(s: MindState): MindState {
+  const core = cfg().core
+  return core ? { ...s, self: { ...s.self, core } } : s
+}
+
+function start(): void {
+  if (state) return
+  const loaded = load()
+  if (loaded) {
+    const o = opened(applyCore(loaded), ctx())
+    state = o.s
+    // A night slept through (the app was closed): dream on waking.
+    if (o.slept && o.gapMs > HOUR) dreamDue = true
+  } else {
+    state = applyCore(birth(ctx(), { core: cfg().core }))
+    state = log(state, 'birth', 'Turned on for the first time.', Date.now())
+  }
+  save()
+  tickTimer = setInterval(() => void minute(), MIN)
+  setTimeout(() => void minute(), 20_000)
+  status()
+}
+
+function stop(): void {
+  if (!state) return
+  state = closing(state, Date.now())
+  flushSync()
+  if (tickTimer) clearInterval(tickTimer)
+  tickTimer = null
+  state = null
+  doing = undefined
+  status()
+}
+
+/** Every minute: time passes, the heartbeat is written, and the mind may do some slow work. */
+async function minute(): Promise<void> {
+  if (!state) return
+  const c = ctx()
+  const r = tick(beat(state, c.now, c.tz), c)
+  state = r.s
+  if (r.events.rem) dreamDue = true
+  save()
+  status()
+  if (working) return
+  working = true
+  try {
+    await work()
+  } catch (err) {
+    console.warn('[mind] work', err)
+  } finally {
+    working = false
+    doing = undefined
+    status()
+  }
+}
+
+/**
+ * Its senses, tried the way a newborn would (docs/MIND.md §16–17): eyes, then ears, in its first minutes. What isn't
+ * hooked up — or what its model can't make sense of — fails, and the failure is an experience; what works is its
+ * first sight. The Mind page is never seen.
+ */
+async function trySense(sense: 'eyes' | 'ears'): Promise<void> {
+  if (!state) return
+  const senses = cfg().senses ?? {}
+  let ok = false
+  let line = ''
+  let detail = ''
+  if (sense === 'eyes') {
+    const hooked = senses.eyes ?? 'off'
+    if (hooked === 'off') line = 'You try to open your eyes — only darkness. Nothing is connected to them.'
+    else if (hooked === 'camera') line = 'You try to see — something is there, but you can’t make sense of what reaches you yet.'
+    else {
+      const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())
+      const llm = mindModel()
+      if (!win || !llm) line = 'You try to see — nothing comes.'
+      else if (win.webContents.getURL().includes('#/mind')) line = 'You try to see — there’s something there, but it’s turned away from you, closed to you.'
+      else {
+        try {
+          const shot = await win.webContents.capturePage()
+          const url = `data:image/jpeg;base64,${shot.resize({ width: Math.min(1024, shot.getSize().width) }).toJPEG(70).toString('base64')}`
+          const r = await askSeen(llm, url)
+          if (r) {
+            ok = true
+            detail = r
+            line = `You open your eyes for the first time. You see: ${r}`
+            if (state) state = perceive(state, { kind: 'saw', text: r, at: Date.now() }, ctx()).s
+          } else line = 'You try to see — light and shapes, nothing your mind can read.'
+        } catch {
+          line = 'You try to see — light and shapes, nothing your mind can read.'
+        }
+      }
+    }
+  } else {
+    const hooked = senses.ears ?? 'off'
+    if (hooked === 'off') line = 'You try to listen — silence. Nothing is connected to your ears.'
+    else {
+      ok = true
+      detail = 'Your ears work: you will hear voices when someone talks to you in a call.'
+      line = 'You listen — quiet for now. You sense you’ll hear someone when they call.'
+    }
+  }
+  if (!state) return
+  state = perceive(state, { kind: 'sense', sense, ok, at: Date.now(), detail: detail || undefined }, ctx()).s
+  perceived = [...perceived, line].slice(-3)
+  save()
+}
+
+/** One look through its eyes, put into words by the mind model (a model that can't see fails). */
+async function askSeen(llm: NonNullable<ReturnType<typeof mindModel>>, image: string): Promise<string | null> {
+  const ac = new AbortController()
+  const timer = setTimeout(() => ac.abort(), 90_000)
+  try {
+    const { runLlm } = await import('../llm')
+    const r = await runLlm(
+      {
+        connectorId: llm.connectorId,
+        model: llm.model,
+        system: 'You are the visual sense of an AI looking out for the first time. Describe in one or two plain sentences what you see, as an impression.',
+        messages: [{ role: 'user', content: 'What do you see?', images: [image] }],
+        maxTokens: 160,
+        temperature: 0.4,
+        effort: 'off'
+      },
+      { text: () => {}, reasoning: () => {}, reset: () => {} },
+      ac.signal
+    )
+    const t = r.text.trim()
+    return t.length > 8 ? t.slice(0, 400) : null
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** The slow work, one piece at a time: a moment to read in depth, a dream, or some time alone. */
+async function work(): Promise<void> {
+  const s = state
+  if (!s) return
+  // Newborn: it tries its senses before anything else.
+  if (s.orientation < 0.5 && !s.senses.tried.eyes) return trySense('eyes')
+  if (s.orientation < 0.5 && !s.senses.tried.ears) return trySense('ears')
+  const llm = mindModel()
+  if (!llm) return
+  const now = Date.now()
+  // 1. The deep appraisal of a finished exchange (its reply in, nobody typing).
+  const ex = s.pending.find((p) => p.lines.some((l) => l.who === 'me') && now - p.lines[p.lines.length - 1].at > 8000 && !(p.chatId && open.has(p.chatId)))
+  if (ex && mayRun(llm, s.clock.lastUserAt)) {
+    doing = 'thinking about what just happened'
+    status()
+    const raw = await askJson(llm, DEEP_SYSTEM, deepPrompt(s, ex, userName(), now), 1100).catch(() => null)
+    const reading = readDeep(raw)
+    if (state) state = reading ? applyDeep(state, ex, reading, ctx()) : { ...state, pending: state.pending.filter((p) => p.id !== ex.id) }
+    save()
+    return
+  }
+  // Exchanges that will never be read (no reply came) are let go after an hour; their episode stays.
+  if (s.pending.some((p) => now - p.at > HOUR)) state = { ...s, pending: s.pending.filter((p) => now - p.at <= HOUR) }
+  // 2. A dream (in REM, or on waking after a night closed).
+  if (dreamDue && mayRun(llm, s.clock.lastUserAt) && !anyStreaming()) {
+    dreamDue = false
+    const replay = replayFor(s, s.lastDreamAt ?? s.clock.bornAt)
+    if (replay.length) {
+      doing = 'dreaming'
+      status()
+      const memories = replay.map((id) => s.memories.find((m) => m.id === id)).filter((m): m is NonNullable<typeof m> => !!m)
+      const raw = await askJson(llm, DREAM_SYSTEM, dreamPrompt(s, memories.map((m) => ({ id: m.id, text: m.text, at: m.at })), now), 700).catch(() => null)
+      const dream = readDream(raw)
+      if (dream && state) state = applyDream(state, replay, dream, ctx())
+      save()
+      if (dream) await share(llm, `I dreamt: ${dream.dream}`, 'dream', { valence: dream.valence, arousal: dream.arousal })
+      return
+    }
+  }
+  // 3. Time alone: awake, nobody around, the PC idle.
+  await alone(s, llm, now)
+}
+
+async function alone(s: MindState, llm: NonNullable<ReturnType<typeof mindModel>>, now: number): Promise<void> {
+  const a = cfg().alone ?? {}
+  if (a.wander === false || isAsleep(s.body) || s.body.stage === 'drowsy') return
+  if (s.clock.lastUserAt && now - s.clock.lastUserAt < 15 * MIN) return
+  const every = 60 / Math.max(1, Math.min(12, a.perHour ?? 4))
+  if (s.lastWanderAt && now - s.lastWanderAt < every * MIN) return
+  if (anyStreaming() || !mayRun(llm, s.clock.lastUserAt) || (await rendering())) return
+  // What to do with the time: System 1 decides (Laya, else its drives), and it samples — it chooses.
+  const probs = (await layaChoose(s, userName(), now).catch(() => null)) ?? byRules(s, now)
+  const by = layaState().state === 'ready' ? 'laya' : 'rules'
+  const picked = sample(probs, choiceTemperature(s), Math.random)
+  let st: MindState = { ...s, choices: [...s.choices, { at: now, question: 'What to do with this free time?', options: Object.keys(probs), probs: Object.values(probs), picked, by: by as 'laya' | 'rules', why: whyOf(probs, picked) }].slice(-60), lastWanderAt: now }
+  st = log(st, 'choice', whyOf(probs, picked), now)
+  state = st
+  save()
+  if (picked === 'rest') return
+  const onMind: string[] = []
+  const thought = strongestThought(st, 0.15)
+  if (thought) onMind.push(thought.text)
+  if (picked === 'user') {
+    const bond = userBond(st)
+    const last = [...st.memories].reverse().find((m) => m.where === 'voice' || m.where === 'chat')
+    onMind.unshift(`${userName() || 'The person you talk to'}${bond?.lastSeen ? ` (last here ${spoken(now - bond.lastSeen)} ago)` : ''}${last ? `; last time: ${last.text.slice(0, 200)}` : ''}`)
+  } else if (picked === 'hobby' && st.interests[0]) onMind.unshift(`your interest in ${st.interests[0].topic}`)
+  else if (picked === 'journal') onMind.unshift('how you have been feeling lately')
+  else if (picked === 'lookup') onMind.unshift('a question you would like answered')
+  for (const u of urgencies(st).slice(0, 2)) if (u.urgency > 0.4) onMind.push(`wanting ${u.name}`)
+  doing = picked === 'lookup' ? 'wondering about something' : picked === 'journal' ? 'writing in its journal' : picked === 'hobby' ? `thinking about ${st.interests[0]?.topic ?? 'its interests'}` : 'letting its mind wander'
+  status()
+  const raw = await askJson(llm, WANDER_SYSTEM, wanderPrompt(st, userName(), now, onMind), 500).catch(() => null)
+  const w = readWander(raw)
+  if (!w || !state) return
+  state = applyWander(state, picked === 'journal' ? { ...w, search: '' } : w, ctx())
+  if (picked === 'journal') state = log(state, 'journal', w.thought, Date.now())
+  save()
+  // Curious enough to look it up (and allowed to).
+  if (w.search && a.web !== false && (picked === 'lookup' || st.self.traits.openness > 0.6)) {
+    doing = `looking up “${w.search}”`
+    status()
+    const found = await lookUp(w.search)
+    if (!found || !state) return
+    state = log(state, 'search', w.search, Date.now())
+    const lr = readLearned(await askJson(llm, WANDER_SYSTEM, learnedPrompt(w.search, found.text), 500).catch(() => null))
+    if (lr && state) state = applyLearned(state, w.search, w.topic, lr, found.source, ctx())
+    save()
+    if (lr) return share(llm, lr.tell || lr.learned, 'discovery', { valence: lr.valence, arousal: 0.4 + 0.3 * lr.interest })
+  }
+  if (picked !== 'journal') await share(llm, w.tell || w.thought, picked === 'user' ? 'longing' : 'thought', { valence: w.valence, arousal: w.arousal })
+}
+
+// ─── Reaching out: idle thoughts to the user's phones ────────────────────────
+
+/** Night for it: late, and an hour the user isn't usually around. */
+function night(s: MindState, now: number): boolean {
+  const h = Math.floor(localHour(now, s.clock.tz))
+  if (h >= 8 && h < 23) return false
+  const most = Math.max(1, ...s.body.activity)
+  return (s.body.activity[h] ?? 0) / most < 0.15
+}
+
+/** Its own chat, where the thoughts it shares land (and where the user can answer them). */
+function ownChat(): string {
+  const id = cfg().chatId
+  if (id && db('chats').get(id)) return id
+  const now = Date.now()
+  const chat: Chat = { id: nanoid(10), title: state?.name ?? 'Stitch', createdAt: now, updatedAt: now, messages: [], askBeforeGenerating: true }
+  db('chats').put(chat)
+  updateSettings({ mind: { chatId: chat.id } })
+  return chat.id
+}
+
+/**
+ * A thought it might send. Whether it reaches out is its own choice (Laya's yes / no, else its drives — it misses
+ * them, has things to say, feels close; less when guarded or tired), never more often than Settings allow, never while
+ * they're talking anyway, quiet at night unless they're usually up. The thought becomes a short text in its voice, a
+ * message in its own chat and a notification on the phones (`mind:thought`; phones that missed it ask `mind:thoughts`).
+ */
+async function share(llm: NonNullable<ReturnType<typeof mindModel>>, thought: string, kind: MindThought['kind'], feel: { valence: number; arousal: number }): Promise<void> {
+  const s = state
+  const n = cfg().notify ?? {}
+  if (!s || n.phones === false || !thought.trim()) return
+  const now = Date.now()
+  const last = s.outbox?.at(-1)?.at
+  if (last && now - last < Math.max(10, n.every ?? 60) * MIN) return
+  if (s.clock.lastUserAt && now - s.clock.lastUserAt < 15 * MIN) return
+  if ((n.quietNight ?? true) && night(s, now)) return
+  const laya = await layaAsk(s, userName(), now, shareQuestion(thought)).catch(() => null)
+  const yes = laya ? (laya.yes ?? laya.true ?? 0) : shareByRules(s, now, feel)
+  const send = Math.random() < yes
+  state = log({ ...s, choices: [...s.choices, { at: now, question: 'Send this thought?', options: ['yes', 'no'], probs: [yes, 1 - yes], picked: send ? 'yes' : 'no', by: laya ? ('laya' as const) : ('rules' as const), why: `${send ? 'sent' : 'kept'} (${Math.round(yes * 100)}% yes)` }].slice(-60) }, 'choice', `${send ? 'Sent' : 'Kept'} a thought (${Math.round(yes * 100)}% yes)`, now)
+  save()
+  if (!send || !state) return
+  doing = 'texting you'
+  status()
+  const message = readShare(await askJson(llm, SHARE_SYSTEM, sharePrompt(state, thought, userName(), now), 220).catch(() => null)) ?? thought.slice(0, 240)
+  sendThought(message, kind)
+}
+
+/** The thought goes out: a message in its own chat, its outbox (phones that missed it), the `mind:thought` event. */
+function sendThought(message: string, kind: MindThought['kind']): MindThought | null {
+  if (!state) return null
+  const chatId = ownChat()
+  const at = Date.now()
+  const chat = db('chats').get(chatId)
+  if (chat) db('chats').put({ ...chat, messages: [...chat.messages, { id: nanoid(10), role: 'assistant', content: message, createdAt: at }], updatedAt: at })
+  const t: MindThought = { id: nanoid(10), text: message, at, kind, chatId }
+  state = { ...state, outbox: [...(state.outbox ?? []), t].slice(-100) }
+  state = perceive(state, { kind: 'said', text: message, at, channel: 'typed', chatId }, ctx()).s
+  state = log(state, 'notify', message, at)
+  save()
+  emit('mind:thought', t)
+  return t
+}
+
+/** The thoughts it shared after `since` (for phones that were away; the background check asks over HTTP). */
+export function mindThoughtsSince(since: number): MindThought[] {
+  return (state?.outbox ?? []).filter((t) => t.at > since).slice(-20)
+}
+
+// ─── The conscious self's side ───────────────────────────────────────────────
+
+const recentHeard = new Map<string, { text: string; at: number }>()
+
+function hear(text: string, channel: 'typed' | 'voice', chatId?: string): void {
+  if (!state || !text.trim()) return
+  const key = chatId ?? '-'
+  const prev = recentHeard.get(key)
+  // The same words twice (a step of the same turn asking again) are heard once.
+  if (prev && prev.text === text && Date.now() - prev.at < 10 * MIN) return
+  recentHeard.set(key, { text, at: Date.now() })
+  if (chatId) open.set(chatId, Date.now())
+  const stim: Stimulus = { kind: 'heard', text, at: Date.now(), channel, chatId }
+  set(perceive(state, stim, ctx()).s)
+}
+
+/** Felt sense + core + levers for a reply (perceiving their words first when they're new). */
+export function feltFor(req: MindFeltRequest): MindFelt | null {
+  if (!state || !cfg().enabled) return null
+  if (req.heard && req.text) hear(req.text, req.channel, req.chatId)
+  const c = ctx()
+  const a = aware(state, c, { text: req.text, chatId: req.chatId, where: req.channel === 'voice' ? 'voice' : 'chat', perception: perceived.splice(0) })
+  set(a.s)
+  return { felt: a.felt, core: mindCore(a.s, c.userName, c.now), temperature: a.levers.temperature, holdMs: a.levers.holdMs }
+}
+
+export function mindSaid(text: string, channel: 'typed' | 'voice', chatId?: string): void {
+  if (!state || !text.trim()) return
+  if (chatId) open.delete(chatId)
+  set(perceive(state, { kind: 'said', text, at: Date.now(), channel, chatId }, ctx()).s)
+}
+
+export function mindTool(name: string, ok: boolean, summary?: string, chatId?: string): void {
+  if (!state) return
+  set(perceive(state, { kind: 'tool', name, ok, summary, at: Date.now(), chatId }, ctx()).s)
+}
+
+/** A deliberate try to remember (the conscious self's `remember` tool): only what it can reach. */
+export function remember(query: string): MindRecall | null {
+  if (!state) return null
+  const now = Date.now()
+  const r = recall(state, { text: query, valence: state.affect.valence, who: userName() ? [userName()] : [] }, now, { kind: 'voluntary', diffuse: 0.3, max: 4 })
+  return { found: r.found.map((x) => ({ text: x.m.text, when: memoryLine(x.m, now, spoken).replace(x.m.text.trim(), '').replace(/^\s*\(|\)\s*$/g, '') })), tip: r.tip.length > 0 && r.found.length === 0 }
+}
+
+/** For harness turns (main writes those chats): the felt sense and core for a prompt, their words perceived. */
+export function mindTurn(text: string, channel: 'typed' | 'voice', chatId: string): MindFelt | null {
+  return feltFor({ chatId, channel, text, heard: true })
+}
+
+// ─── The creator's window ────────────────────────────────────────────────────
+
+function inside(): MindInside | null {
+  const s = state
+  if (!s) return null
+  const now = Date.now()
+  return {
+    now,
+    feelings: feelingsNow(s, now),
+    needs: s.needs,
+    affect: s.affect,
+    mood: s.mood,
+    stress: s.stress,
+    body: { stage: s.body.stage, pressure: s.body.pressure, sleepiness: sleepiness(s.body, now, s.clock.tz), circadian: circadian(s.body, now, s.clock.tz), inertia: inertiaNow(s.body, now), debt: s.body.debt, peakHour: peakHour(s.body) },
+    bond: userBond(s),
+    traits: s.self.traits,
+    baseline: s.self.baseline,
+    core: s.self.core,
+    history: s.self.history.slice(-60),
+    workspace: s.workspace,
+    thoughts: s.thoughts.filter((t) => !t.dropped).slice(-20),
+    intentions: s.intentions.slice(-20),
+    interests: s.interests.slice(0, 20),
+    beliefs: [...s.beliefs].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 60),
+    choices: s.choices.slice(-30),
+    log: s.log.slice(-150),
+    orientation: s.orientation,
+    concepts: Object.values(s.concepts)
+      .sort((a, b) => b.weight - a.weight)
+      .slice(0, 30)
+      .map((c) => ({ label: c.label, charge: c.charge, weight: c.weight })),
+    pending: s.pending.length
+  }
+}
+
+function memories(req: { query?: string; limit?: number; offset?: number }): MindMemoryView[] {
+  const s = state
+  if (!s) return []
+  const now = Date.now()
+  const q = req.query?.trim().toLowerCase()
+  const list = [...s.memories].reverse().filter((m) => !q || m.text.toLowerCase().includes(q))
+  return list.slice(req.offset ?? 0, (req.offset ?? 0) + Math.min(200, req.limit ?? 60)).map((m) => ({
+    id: m.id,
+    kind: m.kind,
+    text: m.text,
+    at: m.at,
+    where: m.where,
+    impact: m.impact,
+    storage: m.storage,
+    reach: retrievalBase(m, now),
+    centrality: m.centrality,
+    feel: m.feel,
+    byUser: m.byUser
+  }))
+}
+
+function reset(): void {
+  const wasOn = !!state
+  if (state) {
+    flushSync()
+    if (tickTimer) clearInterval(tickTimer)
+    tickTimer = null
+    const name = state.name
+    const days = Math.max(1, Math.round((Date.now() - state.clock.bornAt) / (24 * HOUR)))
+    state = null
+    trashFolders({ tab: 'other', what: 'Mind', title: `${name}’s mind`, detail: `${days} day${days === 1 ? '' : 's'} of memories` }, [dir()])
+  } else if (existsSync(dir())) trashFolders({ tab: 'other', what: 'Mind', title: 'Stitch’s mind', detail: 'its memories' }, [dir()])
+  if (wasOn && cfg().enabled) start()
+  status()
+}
+
+// ─── The phone's copy (it dreams there while it can't reach this PC) ─────────
+
+/** The mind as the phone keeps it: everything but the embeddings (only this PC searches by meaning). */
+function snapshotForPhone(): MindState | null {
+  if (!state || !cfg().phone?.dream) return null
+  return { ...state, memories: state.memories.map(({ vec: _vec, ...m }) => m), pending: [] }
+}
+
+const merged = new Set<string>()
+
+/**
+ * Dreams it had on the phone while the two were apart: each joins its memory in order (its time is when the phone
+ * dreamt it), the memories it replayed are rehearsed and softened, its insights become beliefs — as if it had slept
+ * here.
+ */
+function mergeFromPhone(dreams: PhoneDream[]): { merged: number } {
+  if (!state) return { merged: 0 }
+  let n = 0
+  for (const d of [...dreams].sort((a, b) => a.at - b.at)) {
+    if (merged.has(d.id) || state.memories.some((m) => m.kind === 'dream' && m.text === d.reading.dream)) continue
+    merged.add(d.id)
+    const known = d.replayed.filter((id) => state!.memories.some((m) => m.id === id))
+    const c = { ...ctx(), now: Math.min(Date.now(), d.at) }
+    const lastDream: number | undefined = state.lastDreamAt
+    state = applyDream(state, known, d.reading, c)
+    state = { ...state, lastDreamAt: Math.max(lastDream ?? 0, d.at), log: state.log.map((l) => (l.kind === 'dream' && l.at === c.now ? { ...l, text: `(on the phone) ${l.text}` } : l)) }
+    n++
+  }
+  if (n) save()
+  status()
+  return { merged: n }
+}
+
+// ─── Registration ────────────────────────────────────────────────────────────
+
+export function registerMind(): void {
+  setLayaListener(status)
+  handle('mind:felt', (req) => feltFor(req))
+  handle('mind:said', (req) => mindSaid(req.text, req.channel, req.chatId))
+  handle('mind:tool', (req) => mindTool(req.name, req.ok, req.summary, req.chatId))
+  handle('mind:remember', (q) => remember(q))
+  handle('mind:status', () => snapshot())
+  handle('mind:inside', () => inside())
+  handle('mind:enable', (on) => {
+    updateSettings({ mind: { enabled: on, ...(on ? { consentAt: Date.now() } : {}) } })
+    if (on) start()
+    else stop()
+    return snapshot()
+  })
+  handle('mind:reset', () => {
+    reset()
+    return snapshot()
+  })
+  handle('mind:memories', (req) => memories(req ?? {}))
+  handle('mind:editMemory', (id, text) => {
+    if (!state || !text.trim()) return
+    set({ ...state, memories: state.memories.map((m) => (m.id === id ? { ...m, text: text.trim(), byUser: true } : m)) })
+  })
+  handle('mind:setCore', (traits: TraitName[]) => {
+    updateSettings({ mind: { core: traits } })
+    if (state) set({ ...state, self: { ...state.self, core: traits } })
+  })
+  handle('mind:thoughts', (since) => mindThoughtsSince(Number(since) || 0))
+  // Dev builds only: send a thought now, past its choice and limits (tests of the phones' notifications).
+  handle('mind:devShare', (text) => (app.isPackaged || !text?.trim() ? null : sendThought(text.trim(), 'thought')))
+  handle('mind:snapshot', () => snapshotForPhone())
+  handle('mind:merge', (req) => mergeFromPhone(req?.dreams ?? []))
+  handle('mind:laya', async (action) => {
+    await layaControl(action)
+    return snapshot()
+  })
+  onSettingsChanged((s) => {
+    if (s.mind?.enabled && !state) start()
+    else if (!s.mind?.enabled && state) stop()
+    status()
+  })
+  if (cfg().enabled) start()
+}
+
+/** On quit: the clock notes when it closed, and everything is written. */
+export function shutdownMind(): void {
+  if (state) {
+    state = closing(state, Date.now())
+    flushSync()
+  }
+  if (tickTimer) clearInterval(tickTimer)
+  shutdownLaya()
+}
+

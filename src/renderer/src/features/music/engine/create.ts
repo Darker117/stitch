@@ -242,7 +242,7 @@ export async function createSongs(input: MusicCreateInput, opts: CreateOptions =
     run = await startMusicFlow({ kind: 'music-create', label: sounds ? 'Make sounds' : 'Make a song', prompt: [description, input.style].filter(Boolean).join('. ') || 'album cover art', needs }, { background: opts.background })
   } catch (err) {
     if (isFlowCanceled(err)) {
-      await Promise.all(songs.map((s) => db.remove('songs', s.id)))
+      await Promise.all(songs.map((s) => db.remove('songs', s.id, { forever: true })))
       return []
     }
     run = passthroughRun()
@@ -406,7 +406,12 @@ export async function createSongs(input: MusicCreateInput, opts: CreateOptions =
     }
     if (base.duration) base.duration = Math.min(caps.maxSeconds, base.duration)
     // + Voice isn't sent to the model: main converts the vocals to the voice after the render (`Song.voiceId` → `voiceStage`).
-    const params = songs.map(() => strip({ ...base, seed: randomSeed() }))
+    // a model picked by hand: its settings from More Options (keys it has) under what the song itself needs; a fixed
+    // seed counts up per variation so they still differ
+    const recipe = recipes.find((r) => r.id === model.recipeId)
+    const chosen = input.model === model.id ? Object.fromEntries(Object.entries(input.settings?.[model.id] ?? {}).filter(([k, v]) => v !== undefined && v !== null && recipe?.params.some((p) => p.key === k))) : {}
+    const fixedSeed = typeof chosen.seed === 'number' && chosen.seed >= 0 ? chosen.seed : undefined
+    const params = songs.map((_, i) => strip({ ...chosen, ...base, seed: fixedSeed !== undefined ? fixedSeed + i : randomSeed() }))
 
     // ── Render ──
     // Pinned to the ComfyUI the plan placed the music model on (`run.audio`).
@@ -563,7 +568,7 @@ export async function retrySong(songId: ID): Promise<void> {
   }
   if (!song.input) throw new Error('There’s nothing to make it from — try Reuse Prompt.')
   await createSongs({ mode: 'advanced', ...song.input, count: 1 } as MusicCreateInput, { op: song.op, parentIds: song.parentIds, coverAssetId: song.coverAssetId, background: true })
-  await db.remove('songs', song.id)
+  await db.remove('songs', song.id, { forever: true })
 }
 
 async function afterRender(songId: ID, jobId: ID, fn: (assetId: ID) => Promise<void>): Promise<void> {

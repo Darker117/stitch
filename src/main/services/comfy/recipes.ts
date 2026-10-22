@@ -2,10 +2,13 @@
 // ComfyUI API graph. Media params arrive already uploaded (ComfyUI input names).
 import type { GenKind, ParamSpec } from '@shared/types'
 import { dims, Graph, h3Frames, out, randomSeed } from './graph'
+import { anyModelRecipes } from './any-models'
 import { baseSize, hiresSize } from '@shared/gen-size'
 import { estimateSongSeconds } from '@shared/music'
 import { RECIPE_BASES } from '@shared/image-styles'
 import type { RefSyntax } from '@shared/ref-tags'
+import { colorInt, boxColor, editInstruction, ideogramCaption, MAX_EDIT_BOXES, mossLayoutPrompt, normalizeBoxes, proseLayout, usableBoxes, type LayoutBox, type LayoutMode } from '@shared/layout'
+import { H3_PRESETS, LIP_SYNC_RECIPE, lipSyncChunk, resolveQuality, VIDEO_QUALITIES, type H3Preset } from '@shared/video-quality'
 
 export interface Requirement {
   folder: string
@@ -19,6 +22,21 @@ export interface Requirement {
   optional?: boolean
   /** Also met by a file matching this elsewhere (e.g. an all-in-one checkpoint that bundles it). */
   or?: { folder: string; match: RegExp }
+  /** …or a whole model of one of these families (read from its weights — `@shared/model-arch`), in `folder` or `folders`. */
+  arch?: string[]
+  folders?: string[]
+  /** Not needed when a checkpoint of the recipe's family (its `arch` requirement) carries this part itself. */
+  unlessBundled?: 'clip' | 'vae'
+}
+
+/** A model file's family and what it bundles, as the library read it (`jobs.ts` hands the lookup over). */
+export type ArchLookup = (folder: string, name: string) => { arch: string; bundles?: string[] } | undefined
+let archLookup: ArchLookup = () => undefined
+export function setArchLookup(fn: ArchLookup): void {
+  archLookup = fn
+}
+export function fileArch(folder: string, name: string): { arch: string; bundles?: string[] } | undefined {
+  return archLookup(folder, name)
 }
 
 export type Models = Record<string, string[]>
@@ -38,15 +56,17 @@ export interface RecipeDef {
   estSeconds: number
   params: ParamSpec[]
   requires: Requirement[]
+  /** Runs any installed model of its family (`any-models.ts`): listed only while a file of it is installed. */
+  anyModel?: boolean
   build(p: Params, models: Models): Graph
 }
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
-const str = (v: unknown, d = ''): string => (typeof v === 'string' ? v : d)
-const num = (v: unknown, d: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() !== '' && !Number.isNaN(Number(v)) ? Number(v) : d)
-const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x) : typeof v === 'string' && v ? [v] : [])
-const seedOf = (v: unknown): number => {
+export const str = (v: unknown, d = ''): string => (typeof v === 'string' ? v : d)
+export const num = (v: unknown, d: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && v.trim() !== '' && !Number.isNaN(Number(v)) ? Number(v) : d)
+export const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x) : typeof v === 'string' && v ? [v] : [])
+export const seedOf = (v: unknown): number => {
   const n = num(v, -1)
   return n < 0 ? randomSeed() : Math.floor(n)
 }
@@ -69,8 +89,8 @@ export function isFlaggedModel(name: string): boolean {
  * default when it's installed, else the first pattern match — preferring
  * files that aren't flagged NSFW.
  */
-function pick(models: Models, folder: string, explicit: unknown, prefer: RegExp[], fallback: string): string {
-  const available = models[folder] ?? []
+export function pick(models: Models, folder: string, explicit: unknown, prefer: RegExp[], fallback: string): string {
+  const available = (models[folder] ?? []).filter((m) => !HELPER_FILES.test(m))
   const e = str(explicit)
   if (e && (available.includes(e) || !available.length)) return e
   if (fallback && available.includes(fallback)) return fallback
@@ -96,7 +116,7 @@ export function autoPickFlagged(r: RecipeDef, models: Models): boolean {
 }
 
 /** Checkpoints that aren't audio models (Stable Audio, YuE, ACE-Step all ship as "checkpoints" too). */
-const NOT_AUDIO_CKPT = /^(?!.*(stable_audio|yue|ace_?step|audio)).+$/i
+export const NOT_AUDIO_CKPT = /^(?!.*(stable_audio|yue|ace_?step|audio)).+$/i
 /** Krea 2 model files (not Flux.1 Krea finetunes, a different architecture): krea2_…, krea-2…, …_k2 / KREA2 finetunes. */
 const KREA2_FILE = /krea[-_ ]?2|(^|[^a-z0-9])k2([^a-z0-9]|$)/i
 /** Flux 2 Klein 4B files (the encoder Stitch loads is the 4B's; a 9B never loads with it). */
@@ -114,9 +134,9 @@ export function isQwenTurbo(file: string): boolean {
 }
 const QWEN_TURBO_STEPS = 8
 
-const ASPECT_OPTIONS = ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '21:9'].map((v) => ({ value: v, label: v }))
+export const ASPECT_OPTIONS = ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '21:9'].map((v) => ({ value: v, label: v }))
 
-const P = {
+export const P = {
   prompt: (help?: string): ParamSpec => ({ key: 'prompt', label: 'Prompt', type: 'prompt', required: true, help }),
   negative: (d = ''): ParamSpec => ({ key: 'negative', label: 'Negative prompt', type: 'text', default: d, advanced: true }),
   aspect: (d = '1:1'): ParamSpec => ({ key: 'aspect', label: 'Aspect ratio', type: 'aspect', default: d, options: ASPECT_OPTIONS }),
@@ -128,19 +148,19 @@ const P = {
   loras: (): ParamSpec => ({ key: 'loras', label: 'LoRAs', type: 'loras', folder: 'loras', default: [], help: 'Stack as many as you like; activation words can be added to the prompt.' })
 }
 
-const IMAGE_QUALITY = [
+export const IMAGE_QUALITY = [
   { value: '0.6', label: 'Draft · 0.6 MP' },
   { value: '1', label: 'Standard · 1 MP' },
   { value: '1.5', label: 'High · 1.5 MP' },
   { value: '2.2', label: 'Ultra · 2.2 MP' }
 ]
 
-function saveImage(g: Graph, image: [string, number], prefix: string): void {
+export function saveImage(g: Graph, image: [string, number], prefix: string): void {
   g.add('SaveImage', { images: image, filename_prefix: `stitch/${prefix}` })
 }
 
 /** The LoRA stack from params (`loras: LoraRef[]`, or the older single `lora`). */
-function loraStack(p: Params): { name: string; strength: number }[] {
+export function loraStack(p: Params): { name: string; strength: number }[] {
   const out: { name: string; strength: number }[] = []
   if (Array.isArray(p.loras)) {
     for (const l of p.loras as { name?: unknown; strength?: unknown; enabled?: unknown }[]) {
@@ -152,7 +172,7 @@ function loraStack(p: Params): { name: string; strength: number }[] {
 }
 
 /** Chain every LoRA in the stack onto a MODEL link. */
-function withLora(g: Graph, model: [string, number], p: Params): [string, number] {
+export function withLora(g: Graph, model: [string, number], p: Params): [string, number] {
   let m = model
   for (const l of loraStack(p)) {
     if (l.strength === 0) continue
@@ -233,8 +253,8 @@ const SCHEDULERS: [string, string][] = [
 ]
 
 const opt = ([value, label]: [string, string]): { value: string; label: string; hint: string } => ({ value, label, hint: value })
-const SAMPLER_OPTIONS = SAMPLERS.map(opt)
-const SCHEDULER_OPTIONS = SCHEDULERS.map(opt)
+export const SAMPLER_OPTIONS = SAMPLERS.map(opt)
+export const SCHEDULER_OPTIONS = SCHEDULERS.map(opt)
 /** Flux 2's own resolution-aware schedule. */
 const FLUX2_SCHEDULE = { value: 'flux2', label: 'Flux 2 (resolution-aware)', hint: 'Flux2Scheduler' }
 const SAME = { value: 'same', label: 'Same as first pass' }
@@ -259,10 +279,10 @@ function modelFactor(name: string): number {
   return m ? Number(m[1] ?? m[2]) : 4
 }
 
-const adv = (s: ParamSpec): ParamSpec => ({ advanced: true, ...s })
+export const adv = (s: ParamSpec): ParamSpec => ({ advanced: true, ...s })
 
 /** What differs between model families. */
-interface Family {
+export interface Family {
   /** Flow-matching model (CONST noise scaling): the variation seed takes the flow path. */
   flow: boolean
   /** Latent grid in pixels. */
@@ -285,7 +305,7 @@ interface Family {
 }
 
 /** Sampling section: sampler, schedule, steps, CFG, seed, variation seed + strength. */
-function samplingParams(f: Family, extra: ParamSpec[] = []): ParamSpec[] {
+export function samplingParams(f: Family, extra: ParamSpec[] = []): ParamSpec[] {
   return [
     adv({ key: 'sampler', label: 'Sampling method', type: 'select', default: f.sampler, options: SAMPLER_OPTIONS, group: 'sampling' }),
     adv({ key: 'scheduler', label: 'Schedule type', type: 'select', default: f.scheduler, options: f.flux2 ? [FLUX2_SCHEDULE, ...SCHEDULER_OPTIONS] : SCHEDULER_OPTIONS, group: 'sampling' }),
@@ -299,7 +319,7 @@ function samplingParams(f: Family, extra: ParamSpec[] = []): ParamSpec[] {
 }
 
 /** Size & batch section. `auto` = what "Auto" means when no exact size is set. */
-function sizeParams(f: Family, auto = 'Leave on Auto to follow the aspect ratio and quality.', show?: ParamSpec['showIf']): ParamSpec[] {
+export function sizeParams(f: Family, auto = 'Leave on Auto to follow the aspect ratio and quality.', show?: ParamSpec['showIf']): ParamSpec[] {
   return [
     adv({ key: 'size', label: 'Width × height', type: 'size', keys: ['width', 'height'], multiple: f.multiple, group: 'size', help: auto, showIf: show }),
     adv({ key: 'batchSize', label: 'Batch size', type: 'int', default: 1, min: 1, max: 8, group: 'size', help: 'Images per run — uses more VRAM. Batch count is the stepper next to Generate.' })
@@ -307,7 +327,7 @@ function sizeParams(f: Family, auto = 'Leave on Auto to follow the aspect ratio 
 }
 
 /** Hires. fix section — A1111's options. */
-function hiresParams(f: Family): ParamSpec[] {
+export function hiresParams(f: Family): ParamSpec[] {
   const negative = f.negative !== undefined
   return [
     adv({ key: 'hires', label: 'Hires. fix', type: 'bool', default: false, group: 'hires', groupToggle: true, showIf: { key: 'mask', truthy: false }, help: 'Render at the base size, upscale, then redraw the details in a second pass.' }),
@@ -325,7 +345,7 @@ function hiresParams(f: Family): ParamSpec[] {
 }
 
 /** Image to image section: init image, denoise, resize mode, inpaint mask. */
-function img2imgParams(): ParamSpec[] {
+export function img2imgParams(): ParamSpec[] {
   const withInit = { key: 'initImage', truthy: true }
   return [
     adv({ key: 'initImage', label: 'Init image', type: 'image', group: 'img2img', help: 'Start from this picture instead of noise.' }),
@@ -348,7 +368,7 @@ function img2imgParams(): ParamSpec[] {
   ]
 }
 
-function negativeParam(f: Family): ParamSpec[] {
+export function negativeParam(f: Family): ParamSpec[] {
   if (f.negative === undefined || f.negative === false) return []
   return [
     adv({
@@ -366,7 +386,7 @@ function negativeParam(f: Family): ParamSpec[] {
  * Recipe defaults under the caller's params (undefined values don't hide a default), with every random
  * seed (-1) picked once — the first pass, the hires pass and the variation noise must agree on it.
  */
-function withDefaults(specs: ParamSpec[], p: Params): Params {
+export function withDefaults(specs: ParamSpec[], p: Params): Params {
   const out: Params = {}
   for (const s of specs) if (s.default !== undefined) out[s.key] = s.default
   for (const [k, v] of Object.entries(p)) if (v !== undefined) out[k] = v
@@ -376,14 +396,14 @@ function withDefaults(specs: ParamSpec[], p: Params): Params {
 
 // ─── Image pipeline ──────────────────────────────────────────────────────────
 
-interface Cond {
+export interface Cond {
   positive: Link
   negative: Link
   /** Qwen Image 2.1's encoder also gives an empty latent the size of the first reference. */
   latent?: Link
 }
 
-interface Pipe {
+export interface Pipe {
   g: Graph
   p: Params
   f: Family
@@ -395,7 +415,7 @@ interface Pipe {
   prefix: string
 }
 
-interface Start {
+export interface Start {
   latent: Link
   /** Pixel size when known here; undefined when only ComfyUI knows it (a reference's or init image's own shape). */
   size?: { width: number; height: number }
@@ -512,7 +532,7 @@ function firstPass(pipe: Pipe, start: Start, overrides: Partial<PassOpts> = {}):
 }
 
 /** Empty latent at the params' size, or `shaped` (e.g. Flux 2's own empty latent). */
-function emptyStart(pipe: Pipe, shaped?: (width: number, height: number, batch: number) => Link): Start {
+export function emptyStart(pipe: Pipe, shaped?: (width: number, height: number, batch: number) => Link): Start {
   const { width, height } = baseSize(pipe.p, pipe.f.multiple)
   const batch = batchOf(pipe.p)
   const latent = shaped ? shaped(width, height, batch) : out(pipe.g.add('EmptyLatentImage', { width, height, batch_size: batch }))
@@ -524,7 +544,7 @@ function emptyStart(pipe: Pipe, shaped?: (width: number, height: number, batch: 
  * or stretch), VAE-encoded, repeated for the batch; an inpaint mask (white = redraw, blurred) limits
  * the redraw. Undefined when there's no init image.
  */
-function initStart(pipe: Pipe): Start | undefined {
+export function initStart(pipe: Pipe): Start | undefined {
   const { g, p, f, vae } = pipe
   const name = str(p.initImage)
   if (!name) return undefined
@@ -640,7 +660,7 @@ function finish(pipe: Pipe, samples: Link, start: Start): void {
 }
 
 /** Drop nodes nothing saved depends on (e.g. the empty latent a variation start replaced), so the graph reads cleanly. */
-function prune(g: Graph): void {
+export function prune(g: Graph): void {
   const keep = new Set<string>()
   const visit = (id: string): void => {
     if (keep.has(id) || !g.nodes[id]) return
@@ -652,7 +672,7 @@ function prune(g: Graph): void {
 }
 
 /** The whole image pipeline after the model and prompts are set up. */
-function render(pipe: Pipe, start: Start, pass?: Partial<PassOpts>): Graph {
+export function render(pipe: Pipe, start: Start, pass?: Partial<PassOpts>): Graph {
   const first = firstPass(pipe, start, pass)
   const sampled = samplePass(pipe, first)
   finish(pipe, hiresPass(pipe, sampled, start, first), start)
@@ -684,7 +704,7 @@ const SDXL: Family = {
 }
 
 /** Real negative conditioning above CFG 1 (else zeroed, which is free). */
-function negativeFor(g: Graph, pipe: { p: Params; f: Family }, encode: (text: string) => Link, positive: Link, text?: string): Link {
+export function negativeFor(g: Graph, pipe: { p: Params; f: Family }, encode: (text: string) => Link, positive: Link, text?: string): Link {
   const t = (text ?? str(pipe.p.negative)).trim()
   return cfgOf(pipe) !== 1 && t ? encode(t) : out(g.add('ConditioningZeroOut', { conditioning: positive }))
 }
@@ -745,9 +765,9 @@ function qwenModel(m: Models, p: Params, raw: Params): string {
 
 const QWEN_MODEL_HELP = 'Qwen Image 2.1, or Qwen Image 2.1 Turbo (runs in 8 steps while Sampling steps stays at its default).'
 
-/** Qwen Image 2.1's encoder takes the prompt, the negative and any references in one node. */
-function qwenEncoder(g: Graph, clip: string, vae: Link, images: string[]): (pos: string, neg: string) => Cond {
-  const loaded = images.slice(0, 10).map((name) => out(g.add('LoadImage', { image: name })))
+/** Qwen Image 2.1's encoder takes the prompt, the negative and any references in one node (file names, or pictures already in the graph). */
+function qwenEncoder(g: Graph, clip: string, vae: Link, images: (string | Link)[]): (pos: string, neg: string) => Cond {
+  const loaded = images.slice(0, 10).map((x) => (typeof x === 'string' ? out(g.add('LoadImage', { image: x })) : x))
   return (pos, neg) => {
     const inputs: Record<string, unknown> = { clip: out(clip), vae, prompt: pos, negative_prompt: neg, resolution: 1024 }
     loaded.forEach((img, i) => {
@@ -770,6 +790,8 @@ const qwenT2i: RecipeDef = {
   estSeconds: 45,
   params: [
     P.prompt(),
+    // It reads no layout, but letters well: boxes go into its prompt as sentences (where, what, the exact words).
+    layoutParam('prose', 'Where things and words go — put in words in the prompt (this model reads no boxes, but letters well).'),
     ...negativeParam(QWEN),
     P.aspect('1:1'),
     P.quality(1, IMAGE_QUALITY),
@@ -792,7 +814,7 @@ const qwenT2i: RecipeDef = {
     const clip = g.add('CLIPLoader', { clip_name: 'qwen3vl_8b_int8_convrot.safetensors', type: 'qwen_image', device: 'default' })
     const vae = out(g.add('VAELoader', { vae_name: 'qwen_image_2.1_vae_bf16.safetensors' }))
     const encode = qwenEncoder(g, clip, vae, [])
-    const pipe: Pipe = { g, p, f: QWEN, model: withLora(g, out(unet), p), vae, cond: encode(str(p.prompt), str(p.negative)), encode, prefix: 'qwen21' }
+    const pipe: Pipe = { g, p, f: QWEN, model: withLora(g, out(unet), p), vae, cond: encode(proseLayout(str(p.prompt), normalizeBoxes(p.boxes)), str(p.negative)), encode, prefix: 'qwen21' }
     return render(pipe, initStart(pipe) ?? emptyStart(pipe))
   }
 }
@@ -810,6 +832,7 @@ const qwenEdit: RecipeDef = {
   params: [
     P.prompt('Refer to references as @image1, @image2, … (type @ to pick one)'),
     { key: 'images', label: 'Reference images', type: 'images', maxItems: 10, required: true },
+    layoutParam('edit', 'Boxes on the first picture: say what changes in each — only those parts change.'),
     ...negativeParam(QWEN),
     { key: 'sizeFrom', label: 'Output size', type: 'select', default: 'aspect', options: [{ value: 'aspect', label: 'Use aspect ratio' }, { value: 'reference', label: 'Match first reference' }] },
     { ...P.aspect('3:4'), showIf: { key: 'sizeFrom', is: ['aspect'] } },
@@ -828,18 +851,68 @@ const qwenEdit: RecipeDef = {
     const cached = g.add('QwenImage21Cache', { model: withLora(g, out(unet), p), device: 'auto', dtype: 'default' })
     const clip = g.add('CLIPLoader', { clip_name: 'qwen3vl_8b_int8_convrot.safetensors', type: 'qwen_image', device: 'default' })
     const vae = out(g.add('VAELoader', { vae_name: 'qwen_image_2.1_vae_bf16.safetensors' }))
-    const encode = qwenEncoder(g, clip, vae, list(p.images))
-    const cond = encode(str(p.prompt), str(p.negative))
+    const images = list(p.images)
+    // Boxes: outlined on the first picture in their colours, the instruction naming each; only their insides are put back.
+    const boxes = usableBoxes(normalizeBoxes(p.boxes)).slice(0, MAX_EDIT_BOXES)
+    const firstSize = Array.isArray(p.imagesSizes) ? (p.imagesSizes[0] as [number, number] | null | undefined) : undefined
+    const marks = boxes.length && images[0] && firstSize ? markBoxes(g, out(g.add('LoadImage', { image: images[0] })), boxes, { width: firstSize[0], height: firstSize[1] }) : undefined
+    const encode = qwenEncoder(g, clip, vae, marks ? [marks.marked, ...images.slice(1)] : images)
+    const prompt = boxes.length ? editInstruction(str(p.prompt), boxes, 'The first picture (<image1>)') : str(p.prompt)
+    const cond = encode(prompt, str(p.negative))
     const pipe: Pipe = { g, p, f: QWEN, model: out(cached), vae, cond, encode, prefix: 'qwen21-edit' }
     let start: Start
-    if (str(p.sizeFrom) === 'reference' && cond.latent) {
+    if ((str(p.sizeFrom) === 'reference' || marks) && cond.latent) {
       const batch = batchOf(p)
       const latent = batch > 1 ? out(g.add('RepeatLatentBatch', { samples: cond.latent, amount: batch })) : cond.latent
       // The first reference at about 1 MP (the encoder's resolution 1024); ComfyUI knows the exact size.
       start = { latent, area: 1024 * 1024, shaped: true }
     } else start = emptyStart(pipe)
-    return render(pipe, start)
+    if (!marks) return render(pipe, start)
+    const first = firstPass(pipe, start)
+    finishOnto(pipe, hiresPass(pipe, samplePass(pipe, first), start, first), marks.original, marks.inside)
+    return g
   }
+}
+
+/**
+ * Boxes outlined on a picture for an editor, each in its colour — the outline sits just outside the box, so what's in it
+ * stays as it was — and a soft mask of the boxes' insides (what the result puts back onto the untouched picture).
+ * Core nodes only: rectangles are SolidMasks composited into place, the colour an EmptyImage through the ring's mask.
+ */
+function markBoxes(g: Graph, image: Link, boxes: LayoutBox[], size: { width: number; height: number }): { marked: Link; inside: Link; original: Link } {
+  const W = Math.max(1, Math.round(size.width))
+  const H = Math.max(1, Math.round(size.height))
+  const t = Math.max(3, Math.round(Math.min(W, H) / 170))
+  const rect = (x: number, y: number, w: number, h: number, onto: Link, op: 'add' | 'subtract'): Link =>
+    out(g.add('MaskComposite', { destination: onto, source: out(g.add('SolidMask', { value: 1, width: Math.max(1, w), height: Math.max(1, h) })), x: Math.max(0, x), y: Math.max(0, y), operation: op }))
+  const blank = (): Link => out(g.add('SolidMask', { value: 0, width: W, height: H }))
+  let marked = image
+  let inside = blank()
+  boxes.forEach((b, i) => {
+    const x = Math.floor(b.x * W)
+    const y = Math.floor(b.y * H)
+    const w = Math.ceil(b.w * W)
+    const h = Math.ceil(b.h * H)
+    const ring = rect(x, y, w, h, rect(x - t, y - t, w + 2 * t, h + 2 * t, blank(), 'add'), 'subtract')
+    const colour = out(g.add('EmptyImage', { width: W, height: H, batch_size: 1, color: colorInt(boxColor(i)) }))
+    marked = out(g.add('ImageCompositeMasked', { destination: marked, source: colour, x: 0, y: 0, resize_source: false, mask: ring }, `Outlining box ${i + 1}`))
+    inside = rect(x, y, w, h, inside, 'add')
+  })
+  // a soft edge just inside the boxes, so the edit blends into the picture around it
+  const soft = Math.min(31, Math.max(1, t * 2))
+  const shrunk = out(g.add('GrowMask', { mask: inside, expand: -Math.max(1, Math.round(t / 2)), tapered_corners: true }))
+  const blurred = out(g.add('ImageBlur', { image: out(g.add('MaskToImage', { mask: shrunk })), blur_radius: soft, sigma: Math.min(10, Math.max(0.1, soft / 2)) }))
+  return { marked, inside: out(g.add('ImageToMask', { image: blurred, channel: 'red' })), original: image }
+}
+
+/** Decode and put the result back onto the untouched picture inside `mask` only (boxed edits), then save. */
+function finishOnto(pipe: Pipe, samples: Link, original: Link, mask: Link): void {
+  const { g, p, vae } = pipe
+  const decoded = out(g.add('VAEDecode', { samples, vae }))
+  const batch = batchOf(p)
+  const dest = batch > 1 ? out(g.add('RepeatImageBatch', { image: original, amount: batch })) : original
+  saveImage(g, out(g.add('ImageCompositeMasked', { destination: dest, source: decoded, x: 0, y: 0, resize_source: true, mask }, 'Putting the boxes back')), pipe.prefix)
+  prune(g)
 }
 
 const klein: RecipeDef = {
@@ -854,6 +927,7 @@ const klein: RecipeDef = {
   estSeconds: 8,
   params: [
     P.prompt('With references: “put the character from @image1 in a rainy alley at night”'),
+    layoutParam('prose', 'Where things and words go — put in words in the prompt (this model reads no boxes, but letters well).'),
     { key: 'images', label: 'References (optional)', type: 'images', maxItems: 4 },
     ...negativeParam(KLEIN),
     P.aspect('3:4'),
@@ -890,7 +964,7 @@ const klein: RecipeDef = {
       const positive = text(pos)
       return { positive: withRefs(positive), negative: withRefs(negativeFor(g, { p, f: KLEIN }, text, positive, neg)) }
     }
-    const pipe: Pipe = { g, p, f: KLEIN, model, vae, cond: encode(str(p.prompt), str(p.negative)), encode, prefix: 'flux2-klein' }
+    const pipe: Pipe = { g, p, f: KLEIN, model, vae, cond: encode(proseLayout(str(p.prompt), normalizeBoxes(p.boxes)), str(p.negative)), encode, prefix: 'flux2-klein' }
     return render(pipe, initStart(pipe) ?? emptyStart(pipe, (width, height, batch) => out(g.add('EmptyFlux2LatentImage', { width, height, batch_size: batch }))))
   }
 }
@@ -1085,7 +1159,152 @@ const sdxl: RecipeDef = {
   }
 }
 
+// ─── Layout models (MOSS-Image, Ideogram 4) ──────────────────────────────────
+// Text-to-image models that read where things go: boxes drawn in Stitch (`@shared/layout`) become their own JSON
+// prompt — MOSS-Image's layout (pixels, centred), Ideogram 4's caption (0–1000) — at build time.
+
+/** Boxes drawn on the picture, each with what goes there (`@shared/layout LayoutBox[]`). */
+function layoutParam(mode: LayoutMode, help: string): ParamSpec {
+  return { key: 'boxes', label: 'Layout boxes', type: 'layout', layout: mode, default: [], ...(mode === 'edit' ? { source: 'images' } : {}), help }
+}
+
+const MOSS: Family = {
+  flow: true, multiple: 16, steps: 25, cfg: 2.5, sampler: 'er_sde', scheduler: 'simple', hiresDenoise: 0.45,
+  negative: 'worst quality, bad anatomy, watermark, jpeg artifact',
+  cfgHelp: 'The templates run 2.5 for speed; the official setting is 3 with 50 steps.'
+}
+const MOSS_FILE = /moss[_-]?image/i
+
+const mossImage: RecipeDef = {
+  id: 'moss-image',
+  name: 'MOSS-Image',
+  kind: 'image',
+  mode: 'text',
+  family: 'MOSS-Image',
+  baseModelMatch: RECIPE_BASES['moss-image'],
+  refs: { syntax: 'none' },
+  description: 'OpenMOSS’s 5B model: long prompts, Chinese and English text, and layout boxes — draw where things and words go.',
+  estSeconds: 40,
+  params: [
+    P.prompt('The whole picture; boxes say what goes where.'),
+    layoutParam('moss', 'Draw where things and text go, each with what it is.'),
+    ...negativeParam(MOSS),
+    P.aspect('1:1'),
+    P.quality(1, IMAGE_QUALITY),
+    P.model('diffusion_models', 'Model', 'MOSS-Image SFT (the one to use) or Base (for fine-tuning).'),
+    P.loras(),
+    adv({ key: 'slg', label: 'Skip layer guidance', type: 'bool', default: true, group: 'sampling', help: 'MOSS-Image’s own guidance trick (layer 22 on the negative side): cleaner structure.' }),
+    ...samplingParams(MOSS),
+    ...sizeParams(MOSS),
+    ...hiresParams(MOSS),
+    ...img2imgParams()
+  ],
+  requires: [
+    { folder: 'diffusion_models', label: 'MOSS-Image model', match: MOSS_FILE },
+    { folder: 'text_encoders', label: 'Qwen3.5 9B encoder', match: /qwen3\.5_9b/i },
+    { folder: 'vae', label: 'Flux 2 VAE', match: /flux2-vae/i },
+    { folder: '__nodes', label: 'MOSS-Image support (ComfyUI 0.42 or newer)', match: /^MOSSImageLayoutPrompt$/ }
+  ],
+  build(raw, m) {
+    const p = withDefaults(mossImage.params, raw)
+    const g = new Graph()
+    const unet = g.add('UNETLoader', { unet_name: pick(m, 'diffusion_models', p.model, [/moss[_-]?image.*sft.*int8/i, /moss[_-]?image.*sft/i, MOSS_FILE], 'moss_image_sft_int8_convrot.safetensors'), weight_dtype: 'default' })
+    let model = withLora(g, out(unet), p)
+    if (p.slg !== false) model = out(g.add('SkipLayerGuidanceDiTSimple', { model, double_layers: '', single_layers: '22', start_percent: 0, end_percent: 0.5 }))
+    const clip = g.add('CLIPLoader', { clip_name: pick(m, 'text_encoders', undefined, [/qwen3\.5_9b.*w4a8/i, /qwen3\.5_9b.*int8/i, /qwen3\.5_9b/i], 'qwen3.5_9b_w4a8_gptq.safetensors'), type: 'moss_image', device: 'default' })
+    const vae = out(g.add('VAELoader', { vae_name: pick(m, 'vae', undefined, [/flux2-vae_small/i, /flux2-vae/i], 'flux2-vae_small.safetensors') }))
+    const text = (t: string): Link => out(g.add('CLIPTextEncode', { clip: out(clip), text: t }))
+    const encode = (pos: string, neg: string): Cond => {
+      const positive = text(pos)
+      return { positive, negative: negativeFor(g, { p, f: MOSS }, text, positive, neg) }
+    }
+    const { width, height } = baseSize(p, MOSS.multiple)
+    const prompt = mossLayoutPrompt(str(p.prompt), normalizeBoxes(p.boxes), width, height)
+    const pipe: Pipe = { g, p, f: MOSS, model, vae, cond: encode(prompt, str(p.negative)), encode, prefix: 'moss-image' }
+    return render(pipe, initStart(pipe) ?? emptyStart(pipe, (w, h, batch) => out(g.add('EmptyFlux2LatentImage', { width: w, height: h, batch_size: batch }))))
+  }
+}
+
+/** Ideogram 4's sampler presets (its own: steps, mu, std). */
+const IDEOGRAM_PRESETS: Record<string, { steps: number; mu: number; std: number }> = {
+  turbo: { steps: 12, mu: 0.5, std: 1.75 },
+  default: { steps: 20, mu: 0, std: 1.75 },
+  quality: { steps: 48, mu: 0, std: 1.5 }
+}
+const IDEOGRAM_FILE = /ideogram[_-]?4(?!.*uncond)/i
+const IDEOGRAM_UNCOND = /ideogram[_-]?4.*uncond/i
+const IDEOGRAM_MEDIUMS = ['photograph', 'illustration', 'painting', '3d_render', 'graphic_design', 'anime', 'comic', 'pixel_art', 'watercolor', 'sketch']
+
+const ideogram4: RecipeDef = {
+  id: 'ideogram4',
+  name: 'Ideogram 4',
+  kind: 'image',
+  mode: 'text',
+  family: 'Ideogram 4',
+  baseModelMatch: RECIPE_BASES['ideogram4'],
+  refs: { syntax: 'none' },
+  description: 'Ideogram’s open 9.3B model (non-commercial licence): the best text and design of the open models, with layout boxes and colour palettes, up to 2K.',
+  estSeconds: 60,
+  params: [
+    P.prompt('What the picture is — or a full Ideogram 4 JSON caption.'),
+    layoutParam('ideogram', 'Draw where things and text go, each with what it is (and its colours).'),
+    P.aspect('1:1'),
+    P.quality(1, IMAGE_QUALITY),
+    { key: 'preset', label: 'Speed', type: 'select', default: 'default', options: [{ value: 'turbo', label: 'Turbo · 12 steps' }, { value: 'default', label: 'Default · 20 steps' }, { value: 'quality', label: 'Quality · 48 steps' }] },
+    { key: 'medium', label: 'Medium', type: 'select', default: '', options: [{ value: '', label: 'Let the prompt say' }, ...IDEOGRAM_MEDIUMS.map((v) => ({ value: v, label: v.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) }))], group: 'style', help: 'With a medium, the style block below is sent too.' },
+    { key: 'look', label: 'Camera / art style', type: 'text', default: '', group: 'style', showIf: { key: 'medium', truthy: true }, help: 'Photographs: lens and camera (“85mm, f/1.8, shallow depth of field”); else the art style.' },
+    { key: 'aesthetics', label: 'Aesthetics', type: 'text', default: '', group: 'style', showIf: { key: 'medium', truthy: true } },
+    { key: 'lighting', label: 'Lighting', type: 'text', default: '', group: 'style', showIf: { key: 'medium', truthy: true } },
+    { key: 'palette', label: 'Colour palette', type: 'text', default: '', group: 'style', help: 'Up to 16 hex colours (#1B1B2F, #E43F5A…) that steer the picture’s colours.' },
+    { key: 'background', label: 'Background', type: 'text', default: '', group: 'style', help: 'What’s behind everything (empty = the prompt).' },
+    P.model('diffusion_models', 'Model', 'int8 (any NVIDIA card), fp8, or nvfp4 for RTX 50-series cards.'),
+    adv({ key: 'cfg', label: 'Guidance', type: 'number', default: 7, min: 1, max: 20, step: 0.1, group: 'sampling', help: 'Ideogram 4 guides between its own two models; 7 is its default.' }),
+    adv({ key: 'steps', label: 'Sampling steps', type: 'int', default: 0, min: 0, max: 200, group: 'sampling', zeroLabel: 'From Speed' }),
+    adv({ key: 'seed', label: 'Seed', type: 'seed', default: -1, group: 'sampling' }),
+    adv({ key: 'batchSize', label: 'Batch size', type: 'int', default: 1, min: 1, max: 4, group: 'size' }),
+    adv({ key: 'size', label: 'Width × height', type: 'size', keys: ['width', 'height'], multiple: 16, group: 'size', help: '256 to 2048 on each side.' })
+  ],
+  requires: [
+    { folder: 'diffusion_models', label: 'Ideogram 4 model', match: IDEOGRAM_FILE },
+    { folder: 'diffusion_models', label: 'Ideogram 4 unconditional model', match: IDEOGRAM_UNCOND },
+    { folder: 'text_encoders', label: 'Qwen3-VL 8B encoder', match: /qwen3vl_8b/i },
+    { folder: 'vae', label: 'Flux 2 VAE', match: /^flux2-vae\.safetensors$|[\\/]flux2-vae\.safetensors$/i },
+    { folder: '__nodes', label: 'Ideogram 4 support (ComfyUI)', match: /^Ideogram4Scheduler$/ }
+  ],
+  build(raw, m) {
+    const p = withDefaults(ideogram4.params, raw)
+    const g = new Graph()
+    const size = baseSize(p, 16)
+    const width = Math.min(2048, Math.max(256, size.width))
+    const height = Math.min(2048, Math.max(256, size.height))
+    const preset = IDEOGRAM_PRESETS[str(p.preset, 'default')] ?? IDEOGRAM_PRESETS.default
+    const steps = Math.round(num(p.steps, 0)) > 0 ? Math.round(num(p.steps, 0)) : preset.steps
+    const nv = (name: string): boolean => /nvfp4/i.test(name)
+    const cond = pick(m, 'diffusion_models', p.model, [/ideogram[_-]?4.*int8/i, /ideogram[_-]?4.*fp8/i, IDEOGRAM_FILE], 'ideogram4_int8_convrot.safetensors')
+    // the unconditional model in the same format as the one chosen
+    const fmt = /int8/i.test(cond) ? /ideogram[_-]?4.*uncond.*int8/i : nv(cond) ? /ideogram[_-]?4.*uncond.*nvfp4/i : /ideogram[_-]?4.*uncond.*fp8/i
+    const uncond = pick(m, 'diffusion_models', undefined, [fmt, IDEOGRAM_UNCOND], cond.replace(/ideogram4_/i, 'ideogram4_unconditional_'))
+    const positiveModel = out(g.add('CFGOverride', { model: out(g.add('UNETLoader', { unet_name: cond, weight_dtype: 'default' })), cfg: 3, start_percent: 0.7, end_percent: 1 }))
+    const negativeModel = out(g.add('UNETLoader', { unet_name: uncond, weight_dtype: 'default' }))
+    // its encoder in the same format (nvfp4 with nvfp4), else whichever Qwen3-VL 8B build is there
+    // (measured: Qwen Image 2.1's int8 Qwen3-VL 8B reads Ideogram 4's captions as well — one file for both)
+    const encoder = nv(cond) && (m.text_encoders ?? []).some((f) => /qwen3vl_8b.*nvfp4/i.test(f)) ? 'qwen3vl_8b_nvfp4.safetensors' : (m.text_encoders ?? []).some((f) => /qwen3vl_8b.*fp8/i.test(f)) ? 'qwen3vl_8b_fp8_scaled.safetensors' : 'qwen3vl_8b_int8_convrot.safetensors'
+    const clip = g.add('CLIPLoader', { clip_name: pick(m, 'text_encoders', undefined, [nv(cond) ? /qwen3vl_8b.*nvfp4/i : /qwen3vl_8b.*fp8/i, /qwen3vl_8b.*int8/i, /qwen3vl_8b/i], encoder), type: 'ideogram4', device: 'default' })
+    const caption = ideogramCaption(str(p.prompt), normalizeBoxes(p.boxes), { medium: str(p.medium) || undefined, look: str(p.look), aesthetics: str(p.aesthetics), lighting: str(p.lighting), palette: str(p.palette).split(/[\s,]+/) }, str(p.background) || undefined)
+    const positive = out(g.add('CLIPTextEncode', { clip: out(clip), text: caption }))
+    const guider = g.add('DualModelGuider', { model: positiveModel, model_negative: negativeModel, positive, negative: out(g.add('ConditioningZeroOut', { conditioning: positive })), cfg: num(p.cfg, 7) })
+    const sigmas = g.add('Ideogram4Scheduler', { steps, width, height, mu: preset.mu, std: preset.std })
+    const latent = g.add('EmptyFlux2LatentImage', { width, height, batch_size: Math.max(1, Math.min(4, Math.round(num(p.batchSize, 1)))) })
+    const sampled = g.add('SamplerCustomAdvanced', { noise: out(g.add('RandomNoise', { noise_seed: seedOf(p.seed) })), guider: out(guider), sampler: out(g.add('KSamplerSelect', { sampler_name: 'euler' })), sigmas: out(sigmas), latent_image: out(latent) }, 'Painting')
+    const vae = out(g.add('VAELoader', { vae_name: pick(m, 'vae', undefined, [/^flux2-vae\.safetensors$/i, /flux2-vae(?!_small)/i], 'flux2-vae.safetensors') }))
+    saveImage(g, out(g.add('VAEDecode', { samples: out(sampled), vae })), 'ideogram4')
+    return g
+  }
+}
+
 // ─── Video recipes (MiniMax H3) ──────────────────────────────────────────────
+// A quality preset (`@shared/video-quality`: Auto by the rendering GPU's VRAM, Draft, Balanced, Best) sets the
+// resolution, block-sparse attention, the turbo LoRA and steps together; "Custom" keeps each setting as given.
 
 const H3_QUALITY = [
   { value: '0.3', label: '416p · fastest' },
@@ -1094,23 +1313,66 @@ const H3_QUALITY = [
   { value: '0.98', label: '768p · native' }
 ]
 
+/**
+ * An H3 video model for first/last-frame clips: FastH3, or the base fl2va model. Not "any file with h3 in its name" —
+ * a Krea 2 checkpoint called …H3Director… sat in the same folder — and not ref2va, which is H3 Reference's.
+ */
+const H3_I2V_FILE = /fasth3|minimax[_ -]?h3(?!.*ref2va)|(?:^|[\\/])h3[_ -](?!.*ref2va)/i
+
 const H3_COMMON_REQ: Requirement[] = [
   { folder: 'text_encoders', label: 'Qwen3-VL 32B H3 encoder', match: /qwen3vl_32b.*h3/i },
   { folder: 'vae', label: 'H3 video VAE', name: 'minimax_h3_video_vae_fp16.safetensors' },
   { folder: 'vae', label: 'H3 audio VAE', name: 'minimax_h3_audio_vae_fp32.safetensors' }
 ]
 
-const H3_PROMPT_HELP =
-  'Describe shots, camera motion and sound in one block. Dialogue in quotes is spoken with native audio. e.g. “[Shot 1] … She whispers, ‘We’re not alone.’ Ambient sound: rain on tin.”'
+/**
+ * The queue lent this clip the PC's other GPUs (`jobs.ts splitPartners`, dense attention only): Stitch's split node runs
+ * every block on all of them, each on its share of the sequence — or the fastest alone, whatever it measured fastest.
+ */
+function splitAcrossGpus(g: Graph, model: [string, number], p: Params): [string, number] {
+  return p.splitGpus === true ? out(g.add('StitchSplitGPUs', { model, gpus: 'all', share: -1 })) : model
+}
 
-function h3Size(g: Graph, p: Params, firstFrame?: [string, number]): { width: number | [string, number]; height: number | [string, number] } {
+const VIDEO_QUALITY_PARAM: ParamSpec = {
+  key: 'videoQuality',
+  label: 'Quality preset',
+  type: 'select',
+  // Auto, not Custom: Custom's own defaults (480p with 10% sparse attention) are what smears and morphs.
+  default: 'auto',
+  help: 'Auto = the best the GPU that renders it holds (Best on 16 GB+). Low resolution with sparse attention is what makes clips smear and morph.',
+  options: [{ value: 'custom', label: 'Custom (the settings below)' }, ...VIDEO_QUALITIES.map((q) => ({ value: q.value, label: `${q.label} · ${q.hint}` }))]
+}
+
+/**
+ * The preset a job asked for, resolved for the GPU it runs on (`gpuVramGb`, set at dispatch); undefined = Custom. A job
+ * that doesn't say is Auto, like the setting's default — unless it set the resolution, attention or steps itself.
+ */
+const presetOf = (p: Params): H3Preset | undefined => {
+  const own = ['quality', 'sparse', 'sparseKeep', 'turbo', 'steps', 'refSize'].some((k) => p[k] !== undefined)
+  const q = resolveQuality(p.videoQuality ?? (own ? 'custom' : 'auto'), typeof p.gpuVramGb === 'number' ? p.gpuVramGb : undefined)
+  return q ? H3_PRESETS[q] : undefined
+}
+
+const H3_PROMPT_HELP =
+  'Describe shots, camera motion and sound in one block. Dialogue in quotes is spoken with native audio. e.g. “One single continuous take — no cuts. Slow push-in… She whispers, ‘We’re not alone.’ Ambient sound: rain on tin.” Numbered shots ([Shot 1], [Shot 2]) only for a clip meant to cut.'
+
+/**
+ * The clip's canvas and the first frame made exactly its size: the frame Lanczos-scaled when the clip follows its shape,
+ * else cover-cropped to the aspect's canvas. ComfyUI's node stretches whatever it gets to the canvas — the frame used
+ * to go in unscaled (the scaled copy only gave the size), so a 1376 × 768 picture was squeezed onto 1344 × 768, and one
+ * of another shape was stretched.
+ */
+function h3Size(g: Graph, p: Params, firstFrame?: [string, number]): { width: number | [string, number]; height: number | [string, number]; frame?: [string, number] } {
   const mp = num(p.quality, 0.4)
   if (firstFrame && str(p.sizeFrom, 'image') === 'image') {
-    const scaled = g.add('ImageScaleToTotalPixels', { image: firstFrame, upscale_method: 'nearest-exact', megapixels: mp, resolution_steps: 32 })
+    // Lanczos, not nearest-exact: jagged edges on the first frame turn into shimmering and glitches once it moves.
+    const scaled = g.add('ImageScaleToTotalPixels', { image: firstFrame, upscale_method: 'lanczos', megapixels: mp, resolution_steps: 32 })
     const size = g.add('GetImageSize', { image: out(scaled) })
-    return { width: out(size, 0), height: out(size, 1) }
+    return { width: out(size, 0), height: out(size, 1), frame: out(scaled) }
   }
-  return dims(str(p.aspect, '16:9'), mp, 32)
+  const d = dims(str(p.aspect, '16:9'), mp, 32)
+  if (!firstFrame) return d
+  return { ...d, frame: out(g.add('ImageScale', { image: firstFrame, upscale_method: 'lanczos', width: d.width, height: d.height, crop: 'center' })) }
 }
 
 function h3Finish(g: Graph, sampled: [string, number], videoVae: string, audioVae: string, prefix: string): void {
@@ -1138,36 +1400,50 @@ const h3Fast: RecipeDef = {
     { key: 'duration', label: 'Duration (s)', type: 'number', default: 5, min: 2, max: 15, step: 0.5 },
     P.aspect('16:9'),
     { key: 'sizeFrom', label: 'Frame size', type: 'select', default: 'image', advanced: true, options: [{ value: 'image', label: 'Follow first frame' }, { value: 'aspect', label: 'Use aspect ratio' }] },
+    VIDEO_QUALITY_PARAM,
     P.quality(0.4, H3_QUALITY),
     P.model('diffusion_models', 'H3 model'),
     P.loras(),
     { key: 'sparse', label: 'Sparse attention (faster)', type: 'bool', default: true, advanced: true },
+    { key: 'sparseKeep', label: 'Sparse attention keeps (%)', type: 'number', default: 10, min: 5, max: 60, step: 5, advanced: true, help: 'More keeps faces and fine detail steadier; less is faster.' },
     P.steps(8, 50),
     P.seed()
   ],
-  requires: [{ folder: 'diffusion_models', label: 'FastH3 / H3 model', match: /h3/i }, ...H3_COMMON_REQ],
-  build(p, m) {
+  requires: [{ folder: 'diffusion_models', label: 'FastH3 / H3 model', match: H3_I2V_FILE }, ...H3_COMMON_REQ],
+  build(raw, m) {
+    // A quality preset sets resolution and attention together.
+    const preset = presetOf(raw)
+    const p: Params = preset ? { ...raw, quality: preset.quality, sparse: preset.sparse, sparseKeep: preset.keep } : raw
     const g = new Graph()
-    const unetName = pick(m, 'diffusion_models', p.model, [/fasth3/i, /h3(?!.*ref2va)/i], 'fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors')
+    const unetName = pick(m, 'diffusion_models', H3_I2V_FILE.test(str(p.model)) ? p.model : undefined, [/fasth3/i, H3_I2V_FILE], 'fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors')
     const unet = g.add('UNETLoader', { unet_name: unetName, weight_dtype: 'default' })
-    let model: [string, number] = withLora(g, out(unet), p)
-    model = out(g.add('MiniMaxH3SigmaShift', { model, shift_video: 10, shift_audio: 3 }))
-    model = out(g.add('ModelAttentionBackend', { model, attention: 'comfy kitchen attention' }))
-    if (p.sparse !== false && /fasth3/i.test(unetName)) {
+    // FastH3 is distilled to 8 steps; the base fl2va model needs its 8-step turbo LoRA for that, else its full 20 (at 8
+    // without either a clip comes out half-made — soft and smeared), and runs as ComfyUI's template does.
+    const distilled = /fasth3/i.test(unetName)
+    const turboLora = distilled ? undefined : (m.loras ?? []).find((l) => /h3_fl2v_turbo_8step/i.test(l))
+    let model: [string, number] = out(unet)
+    if (turboLora) model = out(g.add('LoraLoaderModelOnly', { model, lora_name: turboLora, strength_model: 1 }))
+    model = withLora(g, model, p)
+    if (distilled) {
+      model = out(g.add('MiniMaxH3SigmaShift', { model, shift_video: 10, shift_audio: 3 }))
+      model = out(g.add('ModelAttentionBackend', { model, attention: 'comfy kitchen attention' }))
+    }
+    const steps = distilled || turboLora ? num(p.steps, 8) : Math.max(num(p.steps, 8), 20)
+    if (p.sparse !== false && distilled) {
       model = out(g.add('BlockSparseAttention', {
-        model, selection: 'vsa', 'selection.keep_percent': 10, start_percent: 0.2, end_percent: 1,
+        model, selection: 'vsa', 'selection.keep_percent': Math.round(Math.min(60, Math.max(5, num(p.sparseKeep, 10)))), start_percent: 0.2, end_percent: 1,
         dense_blocks: '', min_tokens: 12288, extra_tokens: 256, sink_conditioning: 'exact_kv_and_rows', verbose: false
       }))
-    }
+    } else model = splitAcrossGpus(g, model, p)
     const clip = g.add('CLIPLoader', { clip_name: pick(m, 'text_encoders', undefined, [/qwen3vl_32b.*h3/i], 'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors'), type: 'minimax', device: 'default' })
     const vvae = g.add('VAELoader', { vae_name: 'minimax_h3_video_vae_fp16.safetensors' })
     const avae = g.add('VAELoader', { vae_name: 'minimax_h3_audio_vae_fp32.safetensors' })
     const first = str(p.firstFrame) ? out(g.add('LoadImage', { image: str(p.firstFrame) })) : undefined
     const last = str(p.lastFrame) ? out(g.add('LoadImage', { image: str(p.lastFrame) })) : undefined
-    const { width, height } = h3Size(g, p, first)
+    const { width, height, frame } = h3Size(g, p, first)
     const cond = g.add('MiniMaxH3ImageToVideo', {
       clip: out(clip), vae: out(vvae), prompt: str(p.prompt), width, height,
-      length: h3Frames(num(p.duration, 5)), first_frame: first, last_frame: last
+      length: h3Frames(num(p.duration, 5)), first_frame: frame ?? first, last_frame: last
     })
     let positive: [string, number] = out(cond, 0)
     if (str(p.voiceGuide)) {
@@ -1175,7 +1451,7 @@ const h3Fast: RecipeDef = {
       positive = out(g.add('MiniMaxH3AddGuide', { positive, latent: out(cond, 1), frame_idx: 0, audio_vae: out(avae), audio: out(audio) }))
     }
     const guider = g.add('BasicGuider', { model, conditioning: positive })
-    const sched = g.add('BasicScheduler', { model, scheduler: 'simple', steps: num(p.steps, 8), denoise: 1 })
+    const sched = g.add('BasicScheduler', { model, scheduler: 'simple', steps, denoise: 1 })
     const sampler = g.add('KSamplerSelect', { sampler_name: 'res_multistep' })
     const noise = g.add('RandomNoise', { noise_seed: seedOf(p.seed) })
     const s = g.add('SamplerCustomAdvanced', { noise: out(noise), guider: out(guider), sampler: out(sampler), sigmas: out(sched), latent_image: out(cond, 1) })
@@ -1203,25 +1479,31 @@ const h3Ref: RecipeDef = {
     { key: 'refVideo', label: 'Reference clip', type: 'video', advanced: true, help: '2–15 s clip referenced as @video1 (its sound comes along with it) — e.g. the previous shot for motion and continuity.' },
     { key: 'duration', label: 'Duration (s)', type: 'number', default: 5, min: 2, max: 15, step: 0.5 },
     P.aspect('16:9'),
+    VIDEO_QUALITY_PARAM,
     P.quality(0.4, H3_QUALITY),
     { key: 'refSize', label: 'Identity fidelity', type: 'select', default: 'match', advanced: true, options: [{ value: 'match', label: 'Fast (match output)' }, { value: 'max', label: 'Max (slower)' }] },
-    P.model('diffusion_models', 'H3 model', 'Needs the MiniMax H3 ref2va model for best results.'),
+    P.model('diffusion_models', 'H3 model', 'A MiniMax H3 ref2va model — FastH3 wasn’t trained on references.'),
     { key: 'turbo', label: 'Turbo LoRA (4 steps)', type: 'bool', default: true, advanced: true },
     P.loras(),
     P.steps(20, 60),
-    { key: 'scheduler', label: 'Scheduler', type: 'select', default: 'beta', advanced: true, options: ['beta', 'normal', 'simple'].map((v) => ({ value: v, label: v })) },
+    { key: 'scheduler', label: 'Scheduler', type: 'select', default: 'simple', advanced: true, options: ['simple', 'beta', 'normal'].map((v) => ({ value: v, label: v })) },
     P.seed()
   ],
-  requires: [{ folder: 'diffusion_models', label: 'H3 ref2va model (or FastH3)', match: /h3/i }, ...H3_COMMON_REQ],
-  build(p, m) {
+  // Only the ref2va model: FastH3 was distilled from the first/last-frame model and never learnt references — run with
+  // them (and the ref2va turbo LoRA, made for another model) its clips came out soft and smeared.
+  requires: [{ folder: 'diffusion_models', label: 'H3 ref2va model', match: /ref2va/i }, ...H3_COMMON_REQ],
+  build(raw, m) {
+    // A quality preset: resolution, how closely the references are matched, and the turbo LoRA (4 steps) or full steps.
+    const preset = presetOf(raw)
+    const p: Params = preset ? { ...raw, quality: preset.quality, refSize: preset.refSize, turbo: preset.turbo, steps: preset.refSteps } : raw
     const g = new Graph()
-    const unetName = pick(m, 'diffusion_models', p.model, [/ref2va/i, /h3/i], 'minimax_h3_ref2va_pruned_int8_convrot.safetensors')
+    const unetName = pick(m, 'diffusion_models', /ref2va/i.test(str(p.model)) ? p.model : undefined, [/ref2va/i], 'minimax_h3_ref2va_pruned_int8_convrot.safetensors')
     const unet = g.add('UNETLoader', { unet_name: unetName, weight_dtype: 'default' })
     let model: [string, number] = out(unet)
     const turboLora = (m.loras ?? []).find((l) => /h3_ref2v_turbo/i.test(l))
     const turbo = p.turbo !== false && !!turboLora
     if (turbo) model = out(g.add('LoraLoaderModelOnly', { model, lora_name: turboLora!, strength_model: 1 }))
-    model = withLora(g, model, p)
+    model = splitAcrossGpus(g, withLora(g, model, p), p)
     const clip = g.add('CLIPLoader', { clip_name: pick(m, 'text_encoders', undefined, [/qwen3vl_32b.*h3/i], 'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors'), type: 'minimax', device: 'default' })
     const vvae = g.add('VAELoader', { vae_name: 'minimax_h3_video_vae_fp16.safetensors' })
     const avae = g.add('VAELoader', { vae_name: 'minimax_h3_audio_vae_fp32.safetensors' })
@@ -1254,11 +1536,547 @@ const h3Ref: RecipeDef = {
       positive = out(g.add('MiniMaxH3AddGuide', { positive, latent: out(cond, 1), frame_idx: 0, audio_vae: out(avae), audio: out(audio) }))
     }
     const guider = g.add('BasicGuider', { model, conditioning: positive })
-    const sched = g.add('BasicScheduler', { model, scheduler: str(p.scheduler, 'beta'), steps: turbo ? 4 : num(p.steps, 20), denoise: 1 })
+    const sched = g.add('BasicScheduler', { model, scheduler: str(p.scheduler, 'simple'), steps: turbo ? 4 : num(p.steps, 20), denoise: 1 })
     const sampler = g.add('KSamplerSelect', { sampler_name: 'res_multistep' })
     const noise = g.add('RandomNoise', { noise_seed: seedOf(p.seed) })
     const s = g.add('SamplerCustomAdvanced', { noise: out(noise), guider: out(guider), sampler: out(sampler), sigmas: out(sched), latent_image: out(cond, 1) })
     h3Finish(g, out(s), vvae, avae, 'h3-ref')
+    return g
+  }
+}
+
+// ─── 3D models (image → 3D) ──────────────────────────────────────────────────
+// TRELLIS.2 (Microsoft) and Pixal3D (TencentARC, TRELLIS.2's architecture, pixel-aligned) run natively in ComfyUI 0.41+:
+// the picture's subject is cut out and cropped, DINOv3 encodes it, then four sampling stages — sparse structure,
+// shape at 512, the shape upsampled to the detail resolution, texture — decode to a mesh and its voxel colours. The
+// mesh is remeshed, decimated, UV-unwrapped and its PBR textures (base colour, metallic, roughness, normal, AO) baked,
+// as ComfyUI's own "Pixal3D / TRELLIS.2 image to model" template does, every setting exposed. Saved as a GLB.
+
+const DETAIL_OPTIONS = [
+  { value: '1024', label: '1024 · Standard', hint: '12–16 GB GPUs' },
+  { value: '1280', label: '1280', hint: '16 GB+' },
+  { value: '1536', label: '1536 · Detailed', hint: '20 GB+' },
+  { value: '1792', label: '1792', hint: '24 GB+' },
+  { value: '2048', label: '2048 · Max', hint: '32 GB+' }
+]
+const TEXTURE_SIZES = ['1024', '2048', '4096', '8192'].map((v) => ({ value: v, label: `${v} × ${v}` }))
+
+/** One sampling stage's settings (steps, guidance, sampler, schedule), as in ComfyUI's template. */
+function stageParams(prefix: string, group: string, d: { steps: number; cfg: number; scheduler: string; rescale?: number; until?: number; shift?: number }): ParamSpec[] {
+  return [
+    { key: `${prefix}Steps`, label: 'Steps', type: 'int', default: d.steps, min: 1, max: 100, group },
+    { key: `${prefix}Cfg`, label: 'Guidance (CFG)', type: 'number', default: d.cfg, min: 0, max: 20, step: 0.1, group, help: 'How closely it follows the picture. 1 = no guidance.' },
+    ...(d.until !== undefined ? [{ key: `${prefix}GuideUntil`, label: 'Guidance until', type: 'number' as const, default: d.until, min: 0, max: 1, step: 0.01, group, help: 'The share of the steps that use the guidance above; the rest run at 1 (ComfyUI’s CFG override).' }] : []),
+    ...(d.rescale !== undefined ? [{ key: `${prefix}Rescale`, label: 'Rescale guidance', type: 'number' as const, default: d.rescale, min: 0, max: 1, step: 0.01, group, help: 'Tames strong guidance (RescaleCFG). 0 = off.' }] : []),
+    ...(d.shift !== undefined ? [{ key: `${prefix}Shift`, label: 'Shift', type: 'number' as const, default: d.shift, min: 0, max: 20, step: 0.1, group, help: 'Spends more of the steps on the coarse shape.' }] : []),
+    { key: `${prefix}Sampler`, label: 'Sampling method', type: 'select', default: 'euler', options: SAMPLER_OPTIONS, group },
+    { key: `${prefix}Scheduler`, label: 'Schedule type', type: 'select', default: d.scheduler, options: SCHEDULER_OPTIONS, group }
+  ]
+}
+
+function meshParams(pixal: boolean, multi = false): ParamSpec[] {
+  const view = (key: string, label: string): ParamSpec => ({ key, label, type: 'image', help: `The subject seen from its ${label.toLowerCase()}, framed like the front.` })
+  return [
+    multi
+      ? { key: 'image', label: 'Front', type: 'image', required: true, help: 'The subject from the front; the views go front, left, back, right — the mesh faces the way the front does.' }
+      : { key: 'image', label: 'Picture', type: 'image', required: true, help: 'One subject, whole and centred, on a plain background works best.' },
+    ...(multi ? [view('left', 'Left side'), view('back', 'Back'), view('right', 'Right side')] : []),
+    { key: 'detail', label: 'Detail', type: 'select', default: '1024', options: DETAIL_OPTIONS, help: 'The shape’s voxel resolution: more detail, more GPU memory and time (1024 takes about 5 min on a 16 GB card).' },
+    { key: 'textures', label: 'PBR textures', type: 'bool', default: true, help: 'Off = colours painted on the vertices (faster, no UVs).' },
+    P.seed(),
+    // the picture
+    { key: 'removeBackground', label: 'Remove the background', type: 'bool', default: true, group: 'input', help: 'Cuts the subject out (BiRefNet). Off = the picture’s own transparency.' },
+    { key: 'bgModel', label: 'Background remover', type: 'model', folder: 'background_removal', group: 'input', showIf: { key: 'removeBackground', truthy: true }, placeholder: 'Automatic' },
+    { key: 'pad', label: 'Margin', type: 'number', default: 0, min: 0, max: 2, step: 0.01, group: 'input', zeroLabel: pixal ? 'Model default (1.1)' : 'Model default (1.0)', help: 'Space around the subject in the crop, as a multiple of its size.' },
+    { key: 'growMask', label: 'Grow the cut-out', type: 'int', default: 0, min: -32, max: 32, group: 'input', help: 'Pixels the subject’s mask grows (or shrinks, below 0) before the crop.' },
+    { key: 'inputSize', label: 'Crop size', type: 'int', default: 1024, min: 512, max: 2048, step: 64, group: 'input' },
+    ...(multi
+      ? [
+          {
+            key: 'camera', label: 'Camera', type: 'select' as const, default: 'rig',
+            options: [{ value: 'rig', label: 'Turnaround / rendered views (20°)' }, { value: 'moge', label: 'Estimate from the front (MoGe)' }, { value: 'manual', label: 'Set the field of view' }],
+            group: 'camera', help: 'How the views were framed: sheets, turnarounds and renders are near 20°; photos — estimate it.'
+          },
+          { key: 'fov', label: 'Field of view', type: 'number' as const, default: 20, min: 1, max: 170, step: 0.01, group: 'camera', showIf: { key: 'camera', is: ['manual'] }, help: 'Horizontal, in degrees, the same for every view.' },
+          { key: 'mogeDetail', label: 'Estimate detail', type: 'int' as const, default: 9, min: 0, max: 9, group: 'camera', showIf: { key: 'camera', is: ['moge'] } }
+        ]
+      : pixal
+        ? [
+            { key: 'camera', label: 'Camera', type: 'select' as const, default: 'moge', options: [{ value: 'moge', label: 'Estimate from the picture (MoGe)' }, { value: 'manual', label: 'Set the field of view' }], group: 'camera', help: 'Pixal3D places the shape as the picture’s camera saw it.' },
+            { key: 'fov', label: 'Field of view', type: 'number' as const, default: 49.13, min: 1, max: 170, step: 0.01, group: 'camera', showIf: { key: 'camera', is: ['manual'] }, help: 'Horizontal, in degrees: ~50 for a normal lens, ~20 for a long one.' },
+            { key: 'mogeDetail', label: 'Estimate detail', type: 'int' as const, default: 9, min: 0, max: 9, group: 'camera', showIf: { key: 'camera', is: ['moge'] } }
+          ]
+        : []),
+    { key: 'model', label: 'Weights', type: 'model', folder: 'diffusion_models', group: 'advanced', placeholder: 'Automatic (int8)', help: 'The bf16 file is a little more faithful and needs more memory.' },
+    { key: 'structureRes', label: 'Structure grid', type: 'select', default: '32', options: [{ value: '32', label: '32³' }, { value: '64', label: '64³ (finer, slower)' }], group: 'advanced' },
+    ...stageParams('struct', 'structure', { steps: 12, cfg: 7.5, scheduler: 'normal', until: 0.667, rescale: 0.7, shift: 5 }),
+    ...stageParams('shape', 'shape', { steps: 20, cfg: 7.5, scheduler: 'normal', until: 0.769, rescale: 0.5 }),
+    ...stageParams('detail', 'detailing', { steps: 12, cfg: 7.5, scheduler: 'simple' }),
+    ...stageParams('tex', 'texture', { steps: 12, cfg: 1, scheduler: 'normal' }),
+    // the mesh
+    { key: 'remesh', label: 'Remesh', type: 'bool', default: true, group: 'mesh', groupToggle: true, help: 'Rebuilds a clean, watertight surface before decimating.' },
+    { key: 'remeshRes', label: 'Remesh resolution', type: 'int', default: 768, min: 32, max: 2048, group: 'mesh', showIf: { key: 'remesh', truthy: true }, help: '256 ≈ 100k faces, 512 ≈ 1M.' },
+    { key: 'signMode', label: 'Surface', type: 'select', default: 'udf', options: [{ value: 'udf', label: 'UDF — robust to messy input' }, { value: 'sdf', label: 'SDF — one clean surface, sharp edges' }], group: 'mesh', showIf: { key: 'remesh', truthy: true } },
+    { key: 'sharpEdges', label: 'Sharp edges (QEF)', type: 'bool', default: false, group: 'mesh', showIf: { key: 'remesh', truthy: true } },
+    { key: 'smoothIters', label: 'Smoothing passes', type: 'int', default: 20, min: 0, max: 20, group: 'mesh', showIf: { key: 'remesh', truthy: true } },
+    { key: 'dropSmall', label: 'Drop small pieces', type: 'number', default: 0.01, min: 0, max: 0.5, step: 0.005, group: 'mesh', showIf: { key: 'remesh', truthy: true }, help: 'Pieces smaller than this share of the largest go.' },
+    { key: 'band', label: 'Band', type: 'number', default: 1, min: 0.5, max: 4, step: 0.1, group: 'mesh', showIf: { key: 'remesh', truthy: true }, advanced: true },
+    { key: 'projectBack', label: 'Snap to the original', type: 'number', default: 0, min: 0, max: 1, step: 0.05, group: 'mesh', showIf: { key: 'remesh', truthy: true }, advanced: true },
+    { key: 'fixPoles', label: 'Fix poles', type: 'bool', default: false, group: 'mesh', showIf: { key: 'remesh', truthy: true }, advanced: true },
+    { key: 'faces', label: 'Faces', type: 'int', default: 700000, min: 0, max: 5000000, step: 1000, group: 'mesh', zeroLabel: 'Keep every face', help: 'Decimates to at most this many triangles (games want 10k–100k).' },
+    { key: 'decimation', label: 'Decimation', type: 'select', default: 'midpoint', options: [{ value: 'midpoint', label: 'Midpoint (recommended)' }, { value: 'qem', label: 'QEM (keeps the shape best)' }], group: 'mesh' },
+    { key: 'creaseAngle', label: 'Smooth normals up to', type: 'number', default: 180, min: 0, max: 180, step: 1, group: 'mesh', help: 'Degrees: edges sharper than this stay hard. 180 = all smooth; 30–60 for hard surfaces.' },
+    // the textures
+    { key: 'textureSize', label: 'Texture size', type: 'select', default: '4096', options: TEXTURE_SIZES, group: 'bake', showIf: { key: 'textures', truthy: true } },
+    { key: 'uvSegmenter', label: 'UV charts', type: 'select', default: 'pec', options: [{ value: 'pec', label: 'Fast (GPU)' }, { value: 'adaptive', label: 'Adaptive (CPU, slower)' }], group: 'bake', showIf: { key: 'textures', truthy: true } },
+    { key: 'uvPadding', label: 'Chart padding', type: 'int', default: 1, min: 0, max: 16, group: 'bake', showIf: { key: 'textures', truthy: true } },
+    { key: 'weld', label: 'Weld distance', type: 'number', default: 0.0002, min: 0, max: 0.01, step: 0.0001, group: 'bake', showIf: { key: 'textures', truthy: true }, advanced: true },
+    { key: 'normalMap', label: 'Normal map', type: 'bool', default: true, group: 'bake', showIf: { key: 'textures', truthy: true }, help: 'Keeps the detail the decimation took out.' },
+    { key: 'normalRes', label: 'Normal map size', type: 'int', default: 2048, min: 64, max: 8192, step: 64, group: 'bake', showIf: { key: 'normalMap', truthy: true } },
+    { key: 'cage', label: 'Search band', type: 'number', default: 0.05, min: 0.001, max: 0.5, step: 0.001, group: 'bake', showIf: { key: 'normalMap', truthy: true }, advanced: true },
+    { key: 'aoMap', label: 'Ambient occlusion', type: 'bool', default: true, group: 'bake', showIf: { key: 'textures', truthy: true } },
+    { key: 'aoRes', label: 'AO map size', type: 'int', default: 1024, min: 64, max: 8192, step: 64, group: 'bake', showIf: { key: 'aoMap', truthy: true } },
+    { key: 'aoSamples', label: 'AO rays', type: 'int', default: 64, min: 4, max: 1024, step: 4, group: 'bake', showIf: { key: 'aoMap', truthy: true } },
+    { key: 'aoDistance', label: 'AO distance', type: 'number', default: 0.71, min: 0.01, max: 2, step: 0.01, group: 'bake', showIf: { key: 'aoMap', truthy: true } },
+    { key: 'aoStrength', label: 'AO strength', type: 'number', default: 1, min: 0, max: 2, step: 0.05, group: 'bake', showIf: { key: 'aoMap', truthy: true } },
+    { key: 'aoBias', label: 'AO bias', type: 'number', default: 0.01, min: 0.0001, max: 0.2, step: 0.0005, group: 'bake', showIf: { key: 'aoMap', truthy: true }, advanced: true }
+  ]
+}
+
+const DINO_NAF = /dino_?v3.*naf/i
+const DINO = /dino_?v3/i
+const SHAPE_VAE = /trellis[_-]?2.*shape.*vae/i
+const TEXTURE_VAE = /trellis[_-]?2.*texture.*vae/i
+const MOGE = /moge/i
+const TRELLIS2_FILE = /trellis[_-]?2(?!.*vae)/i
+const PIXAL3D_FILE = /pixal3d(?!.*multi)/i
+const PIXAL3D_MV_FILE = /pixal3d.*multi/i
+/** The views of the multi-view model, in its order, and their recipe params (the front is `image`). */
+const MV_VIEWS: [string, string][] = [['front', 'image'], ['left', 'left'], ['back', 'back'], ['right', 'right']]
+
+function meshGraph(p: Params, m: Models, pixal: boolean, multi = false): Graph {
+  const g = new Graph()
+  const seed = seedOf(p.seed)
+  const sampler = (prefix: string, model: Link, cond: string, latent: Link, s: number, d: { steps: number; cfg: number; scheduler: string }, title: string): string =>
+    g.add('KSampler', {
+      model, positive: out(cond, 0), negative: out(cond, 1), latent_image: latent, seed: s,
+      steps: num(p[`${prefix}Steps`], d.steps), cfg: num(p[`${prefix}Cfg`], d.cfg),
+      sampler_name: str(p[`${prefix}Sampler`], 'euler'), scheduler: str(p[`${prefix}Scheduler`], d.scheduler), denoise: 1
+    }, title)
+
+  // the picture(s): cut out, cropped square around the subject (every view alike)
+  const size = clamp(Math.round(num(p.inputSize, 1024) / 8) * 8, 512, 2048)
+  const pad = num(p.pad, 0) > 0 ? clamp(num(p.pad, 1), 1, 2) : pixal ? 1.1 : 1
+  let remover: string | undefined
+  const cutOut = (file: unknown, title: string): string => {
+    const img = g.add('LoadImage', { image: str(file) })
+    const loader = (): string => (remover ??= g.add('LoadBackgroundRemovalModel', { bg_removal_name: pick(m, 'background_removal', p.bgModel, [/birefnet/i], 'birefnet.safetensors') }))
+    const mask: Link = p.removeBackground !== false ? out(g.add('RemoveBackground', { bg_removal_model: out(loader()), image: out(img) }, title)) : out(img, 1)
+    return g.add('ImageCropToMask', { images: out(img), masks: mask, width: size, height: size, pad_factor: pad, grow_mask: clamp(Math.round(num(p.growMask, 0)), -32, 32), background: '#000000' })
+  }
+  const views = multi ? MV_VIEWS.filter(([, key]) => typeof p[key] === 'string' && p[key]) : [['front', 'image'] as [string, string]]
+  const crops = views.map(([view, key]) => [view, cutOut(p[key], views.length > 1 ? `Cutting out the ${view} view` : 'Removing the background')] as const)
+  const crop = crops[0][1]
+
+  // DINOv3 conditioning (Pixal3D also gets the picture's camera)
+  const dino = g.add('CLIPVisionLoader', { clip_name: pick(m, 'clip_vision', undefined, pixal ? [DINO_NAF] : [/dino_?v3_vit/i, DINO], pixal ? 'dino_v3_L_naf_fp32.safetensors' : 'dino_v3_vit_l.safetensors') })
+  const camera = str(p.camera, multi ? 'rig' : 'moge')
+  const estimated = (): unknown =>
+    out(g.add('MoGeGeometryToFOV', {
+      moge_geometry: out(g.add('MoGeInference', { moge_model: out(g.add('LoadMoGeModel', { model_name: pick(m, 'geometry_estimation', undefined, [/moge_2/i, MOGE], 'moge_2_vitl_normal_fp16.safetensors') })), image: out(crop), resolution_level: clamp(Math.round(num(p.mogeDetail, 9)), 0, 9), fov_x_degrees: 0, batch_size: 1, force_projection: true, apply_mask: true, refine_steps: 3 }, 'Estimating the camera')),
+      axis: 'horizontal', unit: 'degrees'
+    }))
+  let cond: string
+  if (multi) {
+    const fov: unknown = camera === 'moge' ? estimated() : camera === 'manual' ? clamp(num(p.fov, 20), 1, 170) : 20
+    cond = g.add('Pixal3DMultiViewConditioning', { clip_vision_model: out(dino), fov, ...Object.fromEntries(crops.map(([view, c]) => [view, out(c)])) })
+  } else if (pixal) {
+    const fov: unknown = camera === 'manual' ? clamp(num(p.fov, 49.13), 1, 170) : estimated()
+    cond = g.add('Pixal3DConditioning', { clip_vision_model: out(dino), image: out(crop), camera_angle_x: fov })
+  } else {
+    cond = g.add('Trellis2Conditioning', { clip_vision_model: out(dino), image: out(crop) })
+  }
+
+  const weights = multi
+    ? pick(m, 'diffusion_models', p.model, [/pixal3d.*multi.*int8/i, PIXAL3D_MV_FILE], 'pixal3d_multiview_int8_convrot.safetensors')
+    : pick(m, 'diffusion_models', p.model, pixal ? [/pixal3d.*int8/i, PIXAL3D_FILE] : [/trellis[_-]?2.*int8/i, TRELLIS2_FILE], pixal ? 'pixal3d_int8_convrot.safetensors' : 'trellis_2_int8_convrot.safetensors')
+  const unet = g.add('UNETLoader', { unet_name: weights, weight_dtype: 'default' })
+  /** The model with guidance dropping to 1 for the last part of the steps, rescaled. */
+  const guided = (until: number, rescale: number): Link => {
+    let model: Link = out(g.add('CFGOverride', { model: out(unet), cfg: 1, start_percent: unit(until, 0.7), end_percent: 1 }))
+    if (rescale > 0) model = out(g.add('RescaleCFG', { model, multiplier: unit(rescale, 0.7) }))
+    return model
+  }
+  const shapeVae = g.add('VAELoader', { vae_name: pick(m, 'vae', undefined, [SHAPE_VAE], 'trellis_2_shape_vae_bf16.safetensors') })
+
+  // 1. sparse structure
+  const structModel = out(g.add('ModelSamplingSD3', { model: guided(num(p.structGuideUntil, 0.667), num(p.structRescale, 0.7)), shift: num(p.structShift, 5) }))
+  const s1 = sampler('struct', structModel, cond, out(g.add('EmptyTrellis2LatentStructure', { batch_size: 1 })), seed, { steps: 12, cfg: 7.5, scheduler: 'normal' }, 'Structure')
+  const voxels = g.add('VaeDecodeStructureTrellis2', { samples: out(s1), vae: out(shapeVae), resolution: str(p.structureRes, '32') === '64' ? '64' : '32' })
+  // 2. shape at 512, 3. upsampled to the detail resolution
+  const shapeModel = guided(num(p.shapeGuideUntil, 0.769), num(p.shapeRescale, 0.5))
+  const shapeStage = g.add('Trellis2ShapeStage', { positive: out(cond, 0), negative: out(cond, 1), voxel: out(voxels) })
+  const s2 = sampler('shape', shapeModel, shapeStage, out(shapeStage, 2), seed + 1, { steps: 20, cfg: 7.5, scheduler: 'normal' }, 'Shape')
+  const detail = clamp(Math.round(num(p.detail, 1024) / 128) * 128, 1024, 2048)
+  const up = g.add('Trellis2UpsampleStage', { positive: out(shapeStage, 0), negative: out(shapeStage, 1), shape_latent: out(s2), vae: out(shapeVae), target_resolution: detail })
+  const s3 = sampler('detail', shapeModel, up, out(up, 2), seed + 1, { steps: 12, cfg: 7.5, scheduler: 'simple' }, 'Detail')
+  const shape = g.add('VaeDecodeShapeTrellis', { samples: out(s3), vae: out(shapeVae) }, 'Decoding the shape')
+  // 4. texture
+  const texStage = g.add('Trellis2TextureStage', { positive: out(up, 0), negative: out(up, 1), shape_latent: out(s3) })
+  const s4 = sampler('tex', out(unet), texStage, out(texStage, 2), seed + 2, { steps: 12, cfg: 1, scheduler: 'normal' }, 'Texture')
+  const colours = g.add('VaeDecodeTextureTrellis', { samples: out(s4), vae: out(g.add('VAELoader', { vae_name: pick(m, 'vae', undefined, [TEXTURE_VAE], 'trellis_2_texture_vae_bf16.safetensors') })), shape_subdivides: out(shape, 1) }, 'Decoding the colours')
+
+  // the mesh: remeshed, decimated, normals smoothed
+  let mesh: Link = out(shape)
+  if (p.remesh !== false) {
+    const udf = str(p.signMode, 'udf') !== 'sdf'
+    mesh = out(g.add('RemeshMesh', {
+      mesh, resolution: clamp(Math.round(num(p.remeshRes, 768)), 32, 2048),
+      sign_mode: udf ? 'udf' : 'sdf', 'sign_mode.qef': p.sharpEdges === true,
+      ...(udf ? { 'sign_mode.drop_inverted_components': false, 'sign_mode.drop_enclosed_components': false } : { 'sign_mode.manifold': false }),
+      band: clamp(num(p.band, 1), 0.5, 4), project_back: unit(p.projectBack, 0), fix_poles: p.fixPoles === true,
+      smooth_iters: clamp(Math.round(num(p.smoothIters, 20)), 0, 20), drop_small_components: clamp(num(p.dropSmall, 0.01), 0, 0.5), precluster_max_verts: 20000000
+    }, 'Cleaning up the mesh'))
+  }
+  const highPoly = mesh
+  const faces = Math.max(0, Math.round(num(p.faces, 700000)))
+  if (faces > 0) mesh = out(g.add('DecimateMesh', { mesh, target_face_count: faces, placement_mode: str(p.decimation, 'midpoint') === 'qem' ? 'qem' : 'midpoint', ...(str(p.decimation) === 'qem' ? { 'placement_mode.line_quadric_weight': 0, 'placement_mode.feature_edge_quadric_weight': 0, 'placement_mode.feature_edge_min_dihedral_deg': 30, 'placement_mode.clamp_v_to_edge': true } : {}) }, 'Decimating'))
+  const crease = clamp(num(p.creaseAngle, 180), 0, 180)
+  mesh = out(g.add('MeshSmoothNormals', { mesh, crease_angle: crease }))
+
+  let final: Link
+  if (p.textures !== false) {
+    const tex = Number(str(p.textureSize, '4096')) || 4096
+    const uv = g.add('UnwrapMesh', { mesh, segmenter: str(p.uvSegmenter, 'pec') === 'adaptive' ? 'adaptive' : 'pec', resolution: tex, padding: clamp(Math.round(num(p.uvPadding, 1)), 0, 16), weld_distance: clamp(num(p.weld, 0.0002), 0, 1) }, 'Unwrapping UVs')
+    const bake = g.add('BakeTextureFromVoxel', { mesh: out(uv), voxel_colors: out(colours), texture_size: tex, reference_mesh: out(shape) }, 'Baking textures')
+    const normal = p.normalMap !== false ? out(g.add('BakeNormalMapFromMesh', { low_poly: out(uv), high_poly: highPoly, resolution: clamp(Math.round(num(p.normalRes, 2048) / 64) * 64, 64, 8192), cage_distance: clamp(num(p.cage, 0.05), 0.001, 0.5), ignore_backfaces: true }, 'Baking the normal map')) : undefined
+    const ao = p.aoMap !== false
+      ? out(g.add('BakeAmbientOcclusion', { low_poly: out(uv), high_poly: highPoly, resolution: clamp(Math.round(num(p.aoRes, 1024) / 64) * 64, 64, 8192), samples: clamp(Math.round(num(p.aoSamples, 64) / 4) * 4, 4, 1024), max_distance: clamp(num(p.aoDistance, 0.71), 0.01, 2), strength: clamp(num(p.aoStrength, 1), 0, 2), bias: clamp(num(p.aoBias, 0.01), 0.0001, 0.2) }, 'Baking ambient occlusion'))
+      : undefined
+    const textured = g.add('ApplyTextureToMesh', { mesh: out(uv), base_color: out(bake, 0), metallic: out(bake, 1), roughness: out(bake, 2), occlusion: ao, normal_map: normal })
+    final = out(g.add('MeshSmoothNormals', { mesh: out(textured), crease_angle: crease }))
+  } else {
+    final = out(g.add('PaintMesh', { mesh, voxel_colors: out(colours) }, 'Painting the colours'))
+  }
+  g.add('SaveGLB', { mesh: final, filename_prefix: `stitch/3d/${multi ? 'pixal3d-mv' : pixal ? 'pixal3d' : 'trellis2'}` }, 'Saving the model')
+  return g
+}
+
+const trellis2: RecipeDef = {
+  id: 'trellis2-3d',
+  name: 'TRELLIS.2',
+  kind: '3d',
+  mode: 'image-to-3d',
+  family: 'TRELLIS.2',
+  refs: { syntax: 'none' },
+  description: 'Microsoft’s 4B image-to-3D model: a textured, game-ready mesh (PBR materials, UVs, normal and AO maps) from one picture.',
+  estSeconds: 300,
+  params: meshParams(false),
+  requires: [
+    { folder: 'diffusion_models', label: 'TRELLIS.2 model', match: TRELLIS2_FILE },
+    { folder: 'vae', label: 'TRELLIS.2 shape VAE', match: SHAPE_VAE },
+    { folder: 'vae', label: 'TRELLIS.2 texture VAE', match: TEXTURE_VAE },
+    { folder: 'clip_vision', label: 'DINOv3 image encoder', match: DINO },
+    { folder: 'background_removal', label: 'BiRefNet background remover', match: /birefnet|lucida/i }
+  ],
+  build: (p, m) => meshGraph(p, m, false)
+}
+
+const pixal3d: RecipeDef = {
+  id: 'pixal3d-3d',
+  name: 'Pixal3D',
+  kind: '3d',
+  mode: 'image-to-3d',
+  family: 'Pixal3D',
+  refs: { syntax: 'none' },
+  description: 'TencentARC’s pixel-aligned image-to-3D model on TRELLIS.2’s architecture: it keeps what the picture shows where it shows it, with the camera estimated from the photo.',
+  estSeconds: 320,
+  params: meshParams(true),
+  requires: [
+    { folder: 'diffusion_models', label: 'Pixal3D model', match: PIXAL3D_FILE },
+    { folder: 'vae', label: 'TRELLIS.2 shape VAE', match: SHAPE_VAE },
+    { folder: 'vae', label: 'TRELLIS.2 texture VAE', match: TEXTURE_VAE },
+    { folder: 'clip_vision', label: 'DINOv3 image encoder with NAF', match: DINO_NAF },
+    { folder: 'geometry_estimation', label: 'MoGe camera estimator', match: MOGE },
+    { folder: 'background_removal', label: 'BiRefNet background remover', match: /birefnet|lucida/i }
+  ],
+  build: (p, m) => meshGraph(p, m, true)
+}
+
+const pixal3dMv: RecipeDef = {
+  id: 'pixal3d-mv-3d',
+  name: 'Pixal3D multi-view',
+  kind: '3d',
+  mode: 'image-to-3d',
+  family: 'Pixal3D',
+  refs: { syntax: 'none' },
+  description: 'Pixal3D from up to four views of one subject (front, left, back, right — a character’s sheet, a turnaround, photos around a thing): every side comes from what it really looks like.',
+  estSeconds: 340,
+  params: meshParams(true, true),
+  requires: [
+    { folder: 'diffusion_models', label: 'Pixal3D multi-view model', match: PIXAL3D_MV_FILE },
+    { folder: 'vae', label: 'TRELLIS.2 shape VAE', match: SHAPE_VAE },
+    { folder: 'vae', label: 'TRELLIS.2 texture VAE', match: TEXTURE_VAE },
+    { folder: 'clip_vision', label: 'DINOv3 image encoder with NAF', match: DINO_NAF },
+    { folder: 'background_removal', label: 'BiRefNet background remover', match: /birefnet|lucida/i },
+    { folder: '__nodes', label: 'ComfyUI’s multi-view Pixal3D node (ComfyUI 0.41 or newer)', match: /^Pixal3DMultiViewConditioning$/ }
+  ],
+  build: (p, m) => meshGraph(p, m, true, true)
+}
+
+// ─── HY-Motion (text → human motion) ─────────────────────────────────────────
+// Tencent's HY-Motion 1.0 through the ComfyUI-HY-Motion1 extension: Qwen3-8B (4-bit) + CLIP-L encode the words, the
+// motion DiT generates SMPL-H motion, and its GLB export retargets that onto the rigged character Stitch hands it (a
+// copy of the 3D studio's rig with Mixamo bone names) — the GLB comes back with the motion as its animation. Stitch's
+// own file nodes resolve the upload and hand the result to the queue.
+
+const HY_MOTION_FILE = /tencent[\\/]HY-Motion-1\.0[\\/]latest\.ckpt$/i
+const HY_MOTION_LITE_FILE = /tencent[\\/]HY-Motion-1\.0-Lite[\\/]latest\.ckpt$/i
+const hyMotion: RecipeDef = {
+  id: 'hy-motion',
+  name: 'HY-Motion 1.0',
+  kind: '3d',
+  mode: 'text-to-motion',
+  family: 'HY-Motion',
+  refs: { syntax: 'none' },
+  description: 'Tencent’s text-to-motion model: realistic human motion from a description, retargeted onto your rigged character.',
+  estSeconds: 60,
+  params: [
+    { key: 'prompt', label: 'Motion', type: 'prompt', required: true, help: 'What the person does, in plain words (under ~30 words works best).' },
+    { key: 'character', label: 'Rigged character', type: 'file3d', required: true },
+    { key: 'model', label: 'Model', type: 'select', default: 'HY-Motion-1.0', options: [{ value: 'HY-Motion-1.0', label: 'HY-Motion 1.0', hint: '1B' }, { value: 'HY-Motion-1.0-Lite', label: 'HY-Motion 1.0 Lite', hint: '0.46B, lighter' }] },
+    { key: 'duration', label: 'Seconds', type: 'number', default: 4, min: 0.5, max: 12, step: 0.1 },
+    { key: 'cfg', label: 'Guidance', type: 'number', default: 5, min: 1, max: 15, step: 0.5, advanced: true },
+    { key: 'yaw', label: 'Turn', type: 'number', default: 0, min: -180, max: 180, step: 1, advanced: true, help: 'Degrees the motion turns about the vertical axis.' },
+    P.seed()
+  ],
+  requires: [
+    { folder: '__nodes', label: 'HY-Motion nodes (ComfyUI extension “ComfyUI-HY-Motion1”)', match: /^HYMotionGenerate$/ },
+    { folder: '__nodes', label: 'Stitch’s file nodes (in ComfyUIs Stitch runs)', match: /^StitchKeep3D$/ },
+    { folder: 'hymotion', label: 'HY-Motion 1.0 model', match: /tencent[\\/]HY-Motion-1\.0(-Lite)?[\\/]latest\.ckpt$/i },
+    { folder: 'hymotion', label: 'Qwen3-8B text encoder', match: /Qwen3-8B[^\\/]*[\\/]model[^\\/]*\.safetensors$/i },
+    { folder: 'hymotion', label: 'CLIP-L text encoder', match: /clip-vit-large-patch14[\\/]model\.safetensors$/i }
+  ],
+  build(p, m) {
+    const g = new Graph()
+    const files = m.hymotion ?? []
+    // the model asked for, else the one installed
+    const want = str(p.model, 'HY-Motion-1.0') === 'HY-Motion-1.0-Lite' ? 'HY-Motion-1.0-Lite' : 'HY-Motion-1.0'
+    const has = (re: RegExp): boolean => files.some((f) => re.test(f))
+    const model = want === 'HY-Motion-1.0' && !has(HY_MOTION_FILE) && has(HY_MOTION_LITE_FILE) ? 'HY-Motion-1.0-Lite' : want === 'HY-Motion-1.0-Lite' && !has(HY_MOTION_LITE_FILE) && has(HY_MOTION_FILE) ? 'HY-Motion-1.0' : want
+    const qwen = files.map((f) => /(?:^|[\\/])(Qwen3-8B[^\\/]*)[\\/]model[^\\/]*\.safetensors$/i.exec(f)?.[1]).find(Boolean) ?? 'Qwen3-8B-bnb-4bit'
+    const llm = g.add('HYMotionLoadLLM', { model_name: qwen, quantization: /bnb-4bit/i.test(qwen) ? 'bnb-4bit' : /awq/i.test(qwen) ? 'awq' : 'none', offload_to_cpu: false }, 'Loading the text encoder')
+    const cond = g.add('HYMotionEncodeText', { llm: out(llm), text: str(p.prompt) }, 'Reading the description')
+    const net = g.add('HYMotionLoadNetwork', { model_name: model })
+    const motion = g.add('HYMotionGenerate', { network: out(net), conditioning: out(cond), duration: clamp(num(p.duration, 4), 0.5, 12), seed: seedOf(p.seed) % 0x7fffffff, cfg_scale: clamp(num(p.cfg, 5), 1, 15), num_samples: 1 }, 'Generating the motion')
+    const target = g.add('StitchFilePath', { file: str(p.character) })
+    const glb = g.add('HYMotionExportGLB', { motion_data: out(motion), target_glb_path: out(target), output_dir: 'stitch_motion', filename_prefix: 'motion', yaw_offset: clamp(num(p.yaw, 0), -180, 180), scale: 0 }, 'Retargeting onto the character')
+    g.add('StitchKeep3D', { paths: out(glb), subfolder: 'stitch/3d' }, 'Saving the motion')
+    return g
+  }
+}
+
+// ─── MSFlow (text → human motion) ────────────────────────────────────────────
+// MotionSpaceFlow (LY Corporation) through Stitch's own ComfyUI node (resources/comfy-nodes/stitch_msflow, its
+// generation code vendored, CC0): a small model (DistilBERT reads the words) that writes the motion as joint positions —
+// HumanML3D's 22-joint body at 20 fps, 2–9.8 s — saved as a GLB of animated joints. The 3D studio turns the positions
+// into rotations on the rigged character (rig/msflow.ts). Light: about 1 GB of GPU memory for a few seconds.
+
+const msflow: RecipeDef = {
+  id: 'msflow-motion',
+  name: 'MSFlow',
+  kind: '3d',
+  mode: 'text-to-motion',
+  family: 'MSFlow',
+  refs: { syntax: 'none' },
+  description: 'MotionSpaceFlow (LY Corporation): human motion from a description, quick and light — the 3D studio puts it on your rigged character.',
+  estSeconds: 12,
+  params: [
+    { key: 'prompt', label: 'Motion', type: 'prompt', required: true, help: 'What the person does, in plain words — one or two actions works best.' },
+    { key: 'duration', label: 'Seconds', type: 'number', default: 4, min: 2, max: 9.8, step: 0.1, help: 'MSFlow makes 2 to 9.8 seconds (what it was trained on).' },
+    { key: 'cfg', label: 'Guidance', type: 'number', default: 3, min: 1, max: 10, step: 0.1, advanced: true, help: 'How closely it follows the words; higher can look stiffer.' },
+    { key: 'steps', label: 'Steps', type: 'number', default: 50, min: 10, max: 200, step: 1, advanced: true, help: 'Sampling steps: more is smoother and slower.' },
+    P.seed()
+  ],
+  requires: [
+    { folder: '__nodes', label: 'Stitch’s MSFlow node (in ComfyUIs Stitch runs)', match: /^StitchMSFlow$/ },
+    { folder: 'msflow', label: 'MSFlow model', match: /MMDiT_xyz_pretrained[\\/](?:model[\\/])?latest\.(?:tar|pt)$/i },
+    { folder: 'msflow', label: 'DistilBERT text encoder', match: /distilbert-base-uncased[\\/]model\.safetensors$/i }
+  ],
+  build(p) {
+    const g = new Graph()
+    g.add(
+      'StitchMSFlow',
+      { prompt: str(p.prompt), seconds: clamp(num(p.duration, 4), 2, 9.8), guidance: clamp(num(p.cfg, 3), 1, 10), steps: Math.round(clamp(num(p.steps, 50), 10, 200)), seed: seedOf(p.seed) % 0xffffffff, filename_prefix: 'stitch/3d/msflow' },
+      'Generating the motion'
+    )
+    return g
+  }
+}
+
+// ─── Rebuild a rough 3D model ────────────────────────────────────────────────
+// The 3D studio's Clean tab → "Rebuild the mesh": a finished model (any GLB / glTF / OBJ / STL in the library) read by
+// Stitch's own node, holes filled, an even watertight surface re-extracted (Dual Contouring + Taubin smoothing,
+// loose bits dropped), simplified, unwrapped, and its colours baked back from the original (Stitch's node: the
+// closest point on the original's surface per texel) with the normal / AO maps from the rebuilt surface — so the
+// bumps and noise smoothed away don't come back through the normal map.
+
+const meshClean: RecipeDef = {
+  id: 'mesh-cleanup',
+  name: 'Rebuild the mesh',
+  kind: '3d',
+  mode: 'mesh-cleanup',
+  family: 'Mesh clean-up',
+  refs: { syntax: 'none' },
+  description: 'Rebuilds a rough 3D model: holes filled, an even surface without bumps or loose bits, simplified, with its colours baked onto new UVs.',
+  estSeconds: 90,
+  params: [
+    { key: 'model', label: 'Model', type: 'file3d', required: true },
+    {
+      key: 'detail', label: 'Surface detail', type: 'select', default: '512',
+      options: [{ value: '256', label: '256 · Light', hint: 'smooths the most' }, { value: '384', label: '384' }, { value: '512', label: '512 · Standard' }, { value: '768', label: '768 · Fine' }, { value: '1024', label: '1024 · Finest', hint: 'more memory' }],
+      showIf: { key: 'remesh', truthy: true },
+      help: 'The grid the surface is rebuilt on: finer keeps small details, coarser evens out more.'
+    },
+    { key: 'smoothing', label: 'Smoothing', type: 'int', default: 4, min: 0, max: 20, showIf: { key: 'remesh', truthy: true }, help: 'Smoothing passes over the rebuilt surface: more evens out bumps and noise, too many round off sharp edges.' },
+    { key: 'faces', label: 'Faces', type: 'int', default: 200000, min: 0, max: 5000000, step: 1000, zeroLabel: 'Keep every face', help: 'Simplifies to at most this many triangles (games want 10k–100k).' },
+    { key: 'keepColours', label: 'Keep its colours', type: 'bool', default: true, help: 'Bakes the original’s textures (or vertex colours) onto the rebuilt mesh. Off = plain clay.' },
+    // holes
+    { key: 'fillHoles', label: 'Fill holes', type: 'bool', default: true, group: 'holes', groupToggle: true },
+    { key: 'holeSize', label: 'Largest hole', type: 'number', default: 0.03, min: 0, max: 1, step: 0.005, group: 'holes', showIf: { key: 'fillHoles', truthy: true }, help: 'Perimeter of the biggest hole to close, in the model’s units (it is about 1 across).' },
+    // the surface
+    { key: 'remesh', label: 'Rebuild the surface', type: 'bool', default: true, group: 'mesh', groupToggle: true, help: 'Re-extracts an even, watertight surface — fixes messy, doubled or self-crossing triangles.' },
+    { key: 'signMode', label: 'Surface', type: 'select', default: 'udf', options: [{ value: 'udf', label: 'UDF — robust to messy input' }, { value: 'sdf', label: 'SDF — one clean surface, sharp edges' }], group: 'mesh', showIf: { key: 'remesh', truthy: true } },
+    { key: 'sharpEdges', label: 'Sharp edges (QEF)', type: 'bool', default: false, group: 'mesh', showIf: { key: 'remesh', truthy: true }, help: 'Keeps hard edges crisp (props, armour); off is smoother for organic shapes.' },
+    { key: 'dropSmall', label: 'Drop small pieces', type: 'number', default: 0.02, min: 0, max: 0.5, step: 0.005, group: 'mesh', showIf: { key: 'remesh', truthy: true }, help: 'Loose bits smaller than this share of the largest piece go.' },
+    { key: 'projectBack', label: 'Snap to the original', type: 'number', default: 0, min: 0, max: 1, step: 0.05, group: 'mesh', showIf: { key: 'remesh', truthy: true }, help: '0 = the smoothed surface; 1 = pulled back onto the original (keeps its bumps).' },
+    { key: 'fixPoles', label: 'Fix poles', type: 'bool', default: true, group: 'mesh', showIf: { key: 'remesh', truthy: true }, advanced: true },
+    { key: 'band', label: 'Band', type: 'number', default: 1, min: 0.5, max: 4, step: 0.1, group: 'mesh', showIf: { key: 'remesh', truthy: true }, advanced: true },
+    { key: 'decimation', label: 'Simplifying', type: 'select', default: 'midpoint', options: [{ value: 'midpoint', label: 'Midpoint (recommended)' }, { value: 'qem', label: 'QEM (keeps the shape best)' }], group: 'mesh' },
+    { key: 'creaseAngle', label: 'Smooth normals up to', type: 'number', default: 180, min: 0, max: 180, step: 1, group: 'mesh', help: 'Degrees: edges sharper than this stay hard. 180 = all smooth; 30–60 for hard surfaces.' },
+    // the textures
+    { key: 'textureSize', label: 'Texture size', type: 'select', default: '2048', options: TEXTURE_SIZES, group: 'bake', showIf: { key: 'keepColours', truthy: true } },
+    { key: 'uvSegmenter', label: 'UV charts', type: 'select', default: 'pec', options: [{ value: 'pec', label: 'Fast (GPU)' }, { value: 'adaptive', label: 'Adaptive (CPU, slower)' }], group: 'bake', showIf: { key: 'keepColours', truthy: true } },
+    { key: 'uvPadding', label: 'Chart padding', type: 'int', default: 2, min: 0, max: 16, group: 'bake', showIf: { key: 'keepColours', truthy: true } },
+    { key: 'normalMap', label: 'Normal map', type: 'bool', default: true, group: 'bake', showIf: { key: 'keepColours', truthy: true }, help: 'The rebuilt surface’s detail that simplifying took out (not the original’s bumps).' },
+    { key: 'normalRes', label: 'Normal map size', type: 'int', default: 2048, min: 64, max: 8192, step: 64, group: 'bake', showIf: { key: 'normalMap', truthy: true } },
+    { key: 'aoMap', label: 'Ambient occlusion', type: 'bool', default: false, group: 'bake', showIf: { key: 'keepColours', truthy: true } },
+    { key: 'aoRes', label: 'AO map size', type: 'int', default: 1024, min: 64, max: 8192, step: 64, group: 'bake', showIf: { key: 'aoMap', truthy: true } },
+    { key: 'aoStrength', label: 'AO strength', type: 'number', default: 1, min: 0, max: 2, step: 0.05, group: 'bake', showIf: { key: 'aoMap', truthy: true } }
+  ],
+  requires: [
+    { folder: '__nodes', label: 'Stitch’s mesh nodes (in ComfyUIs Stitch runs)', match: /^StitchBakeFromMesh$/ },
+    { folder: '__nodes', label: 'ComfyUI’s mesh nodes (ComfyUI 0.41 or newer)', match: /^RemeshMesh$/ }
+  ],
+  build(p) {
+    const g = new Graph()
+    const original = g.add('StitchLoadMesh', { file: str(p.model) }, 'Reading the model')
+    let mesh: Link = out(g.add('WeldVertices', { mesh: out(original), epsilon_rel: 0.00001, epsilon_abs: 0 }))
+    if (p.fillHoles !== false) mesh = out(g.add('FillHoles', { mesh, max_perimeter: clamp(num(p.holeSize, 0.03), 0, 1), weld_epsilon_rel: 0.00001, max_vertices: 16, fill_chains: false }, 'Filling holes'))
+    if (p.remesh !== false) {
+      const udf = str(p.signMode, 'udf') !== 'sdf'
+      mesh = out(g.add('RemeshMesh', {
+        mesh, resolution: clamp(Math.round(num(p.detail, 512)), 32, 2048),
+        sign_mode: udf ? 'udf' : 'sdf', 'sign_mode.qef': p.sharpEdges === true,
+        ...(udf ? { 'sign_mode.drop_inverted_components': false, 'sign_mode.drop_enclosed_components': false } : { 'sign_mode.manifold': false }),
+        band: clamp(num(p.band, 1), 0.5, 4), project_back: unit(p.projectBack, 0), fix_poles: p.fixPoles !== false,
+        smooth_iters: clamp(Math.round(num(p.smoothing, 4)), 0, 20), drop_small_components: clamp(num(p.dropSmall, 0.02), 0, 0.5), precluster_max_verts: 20000000
+      }, 'Rebuilding the surface'))
+    }
+    // the normal / AO maps come from this (smoothed) surface, the colours from the original
+    const surface = mesh
+    const faces = Math.max(0, Math.round(num(p.faces, 200000)))
+    if (faces > 0) mesh = out(g.add('DecimateMesh', { mesh, target_face_count: faces, placement_mode: str(p.decimation, 'midpoint') === 'qem' ? 'qem' : 'midpoint', ...(str(p.decimation) === 'qem' ? { 'placement_mode.line_quadric_weight': 0, 'placement_mode.feature_edge_quadric_weight': 0, 'placement_mode.feature_edge_min_dihedral_deg': 30, 'placement_mode.clamp_v_to_edge': true } : {}) }, 'Simplifying'))
+    const crease = clamp(num(p.creaseAngle, 180), 0, 180)
+    mesh = out(g.add('MeshSmoothNormals', { mesh, crease_angle: crease }))
+    let final: Link = mesh
+    if (p.keepColours !== false) {
+      const tex = Number(str(p.textureSize, '2048')) || 2048
+      const uv = g.add('UnwrapMesh', { mesh, segmenter: str(p.uvSegmenter, 'pec') === 'adaptive' ? 'adaptive' : 'pec', resolution: tex, padding: clamp(Math.round(num(p.uvPadding, 2)), 0, 16), weld_distance: 0.0002 }, 'Unwrapping UVs')
+      const colours = g.add('StitchBakeFromMesh', { low_poly: out(uv), high_poly: out(original), resolution: tex }, 'Baking its colours')
+      const normal = p.normalMap !== false ? out(g.add('BakeNormalMapFromMesh', { low_poly: out(uv), high_poly: surface, resolution: clamp(Math.round(num(p.normalRes, 2048) / 64) * 64, 64, 8192), cage_distance: 0.05, ignore_backfaces: true }, 'Baking the normal map')) : undefined
+      const ao = p.aoMap === true
+        ? out(g.add('BakeAmbientOcclusion', { low_poly: out(uv), high_poly: surface, resolution: clamp(Math.round(num(p.aoRes, 1024) / 64) * 64, 64, 8192), samples: 64, max_distance: 0.71, strength: clamp(num(p.aoStrength, 1), 0, 2), bias: 0.01 }, 'Baking ambient occlusion'))
+        : undefined
+      const textured = g.add('ApplyTextureToMesh', { mesh: out(uv), base_color: out(colours, 0), metallic: out(colours, 1), roughness: out(colours, 2), occlusion: ao, normal_map: normal })
+      final = out(g.add('MeshSmoothNormals', { mesh: out(textured), crease_angle: crease }))
+    }
+    g.add('SaveGLB', { mesh: final, filename_prefix: 'stitch/3d/cleaned' }, 'Saving the model')
+    return g
+  }
+}
+
+// ─── Lip sync (any video model) ──────────────────────────────────────────────
+// A clip from a video model that can't take a voice line (a ComfyUI workflow of the user's, Wan, LTX…) gets its mouths
+// synced to the line or the song's vocals afterwards: ByteDance LatentSync 1.6 through the "ComfyUI LatentSync
+// Enhanced" node (no-face frames pass through untouched; it works in chunks sized for the GPU), or the AV-LatentSync
+// node when that's the one installed. The clip keeps its own frame rate and the full-quality audio.
+
+const LATENTSYNC_NODES = /^(?:LatentSyncEnhanced|AVLatentSync)$/
+/** Files a runtime keeps in a model folder that aren't models to pick (LatentSync's UNet, Whisper, VAE). */
+export const HELPER_FILES = /(?:^|[\\/])latentsync-[\d.]+[\\/]/i
+
+/** Node classes from ComfyUI extensions that recipes need: the queue asks each ComfyUI for them (`jobs.ts refreshModels`). */
+export const EXTENSION_CLASSES = ['LatentSyncEnhanced', 'AVLatentSync', 'StitchSplitGPUs', 'HYMotionGenerate', 'HYMotionExportGLB', 'StitchFilePath', 'StitchKeep3D', 'StitchMSFlow', 'StitchLoadMesh', 'StitchBakeFromMesh', 'RemeshMesh']
+
+/**
+ * Every node class the queue asks a ComfyUI about (the `__nodes` pseudo folder): the classes above plus each one a
+ * recipe's requirements name (`^Name$` / `^(A|B)$` matches) — a recipe that needs a node is never left unavailable
+ * because nobody asked for it.
+ */
+export function requiredNodeClasses(): string[] {
+  const out = new Set(EXTENSION_CLASSES)
+  for (const r of RECIPES) {
+    for (const q of r.requires) {
+      for (const x of [q, q.or]) {
+        if (!x || x.folder !== '__nodes') continue
+        if ('name' in x && x.name) out.add(x.name)
+        const m = /^\^\(?([A-Za-z0-9_|]+)\)?\$$/.exec(x.match?.source ?? '')
+        if (m) for (const c of m[1].split('|')) if (c) out.add(c)
+      }
+    }
+  }
+  return [...out]
+}
+const lipSync: RecipeDef = {
+  id: LIP_SYNC_RECIPE,
+  name: 'Lip sync (LatentSync)',
+  kind: 'video',
+  mode: 'video-edit',
+  family: 'LatentSync',
+  // No prompt: it reads no @image / @audio tags (the clip and the voice are its inputs).
+  refs: { syntax: 'none' },
+  description: 'Syncs the mouths in a clip to a voice line or a song’s vocals — for any video model. Faces it can’t find are left as they are.',
+  estSeconds: 120,
+  params: [
+    { key: 'video', label: 'Clip', type: 'video', required: true },
+    { key: 'audio', label: 'Voice or vocals', type: 'audio', required: true, help: 'The line, or the song’s vocals alone (lips follow the voice, not the beat).' },
+    { key: 'mix', label: 'Soundtrack', type: 'audio', advanced: true, help: 'What the finished clip plays (the whole song); unset = the voice above.' },
+    { key: 'lips', label: 'Lip movement', type: 'number', default: 1.5, min: 1, max: 3, step: 0.1 },
+    P.steps(20, 60),
+    { key: 'chunkFrames', label: 'Frames at a time', type: 'number', default: 0, min: 0, max: 512, step: 16, advanced: true, help: '0 = by the GPU (80 on 24 GB, 32 on 12 GB). Lower it if it runs out of memory.' },
+    P.seed()
+  ],
+  requires: [
+    { folder: '__nodes', label: 'LatentSync node (ComfyUI extension “ComfyUI LatentSync Enhanced”)', match: LATENTSYNC_NODES },
+    { folder: 'checkpoints', label: 'LatentSync 1.6 lip-sync model', match: /latentsync-1\.6[\\/]latentsync_unet\.pt$/i, or: { folder: '__nodes', match: /^AVLatentSync$/ } },
+    { folder: 'checkpoints', label: 'LatentSync 1.6 audio encoder (Whisper tiny)', match: /latentsync-1\.6[\\/]whisper[\\/]tiny\.pt$/i, or: { folder: '__nodes', match: /^AVLatentSync$/ } },
+    { folder: 'checkpoints', label: 'LatentSync 1.6 VAE', match: /latentsync-1\.6[\\/]vae[\\/]diffusion_pytorch_model\.safetensors$/i, or: { folder: '__nodes', match: /^AVLatentSync$/ } }
+  ],
+  build(p, m) {
+    const g = new Graph()
+    const enhanced = (m.__nodes ?? []).includes('LatentSyncEnhanced') || !(m.__nodes ?? []).includes('AVLatentSync')
+    const parts = g.add('GetVideoComponents', { video: out(g.add('LoadVideo', { file: str(p.video) })) })
+    const voice = g.add('LoadAudio', { audio: str(p.audio) })
+    const vram = typeof p.gpuVramGb === 'number' ? p.gpuVramGb : undefined
+    const chunk = num(p.chunkFrames, 0) > 0 ? Math.round(num(p.chunkFrames, 80) / 16) * 16 : lipSyncChunk(vram)
+    const synced = enhanced
+      ? g.add('LatentSyncEnhanced', { images: out(parts, 0), audio: out(voice), seed: seedOf(p.seed) % 2 ** 32, lips_expression: num(p.lips, 1.5), inference_steps: num(p.steps, 20), chunk_frames: Math.max(16, chunk), video_fps: out(parts, 2) }, 'Lip sync')
+      : g.add('AVLatentSync', { images: out(parts, 0), audio: out(voice), seed: seedOf(p.seed) % 2 ** 32, lips_expression: num(p.lips, 1.5), inference_steps: num(p.steps, 20) }, 'Lip sync')
+    // The finished clip plays the whole mix when one is given, else the voice (never LatentSync's 16 kHz copy).
+    const sound = str(p.mix) ? out(g.add('LoadAudio', { audio: str(p.mix) })) : out(voice)
+    const video = g.add('CreateVideo', { images: out(synced, 0), audio: sound, fps: out(parts, 2) })
+    g.add('SaveVideo', { video: out(video), filename_prefix: 'stitch/lipsync', format: 'auto', 'format.codec': 'auto' })
     return g
   }
 }
@@ -2003,7 +2821,9 @@ const minimaxMusic: RecipeDef = {
 /** Pure helpers for scripts that check the audio graphs. */
 export const audioTestHooks = { flowSigmas, keyOf, languageOf, guessBpm, styleWith, minimaxCaption }
 
-export const RECIPES: RecipeDef[] = [krea2, klein, qwenT2i, qwenEdit, kontext, anima, sdxl, h3Fast, h3Ref, aceStep, yue2, minimaxMusic, stableAudio]
+export const RECIPES: RecipeDef[] = [krea2, klein, qwenT2i, qwenEdit, kontext, anima, sdxl, mossImage, ideogram4, h3Fast, h3Ref, lipSync, aceStep, yue2, minimaxMusic, stableAudio, trellis2, pixal3d, pixal3dMv, hyMotion, msflow, meshClean]
+
+RECIPES.push(...anyModelRecipes())
 
 export function recipeById(id: string): RecipeDef | undefined {
   return RECIPES.find((r) => r.id === id)

@@ -4,12 +4,15 @@
 // and for lines that are still unclear the story model is asked once. Voices: `cast-voices.ts` (their own, else
 // a stand-in that stays theirs). The pieces are spoken several at a time and joined into one clip. A character's own
 // voice that can't be used (no engine makes it, or it fails while speaking) gives only their lines to the narrator —
-// the rest of the cast keeps their voices — and `notes` say why.
+// the rest of the cast keeps their voices — and `notes` say why. Voices that perform ElevenLabs audio tags (Eleven v3 /
+// v4) get the passage performed first (`performNarration`): the story model adds "[whispers]", "[laughs]", "[short
+// pause]"… where the delivery turns, without changing a word.
 import type { Adventure, Asset, ID, StoryAction } from '@shared/types'
 import { errorText, invoke, parseJsonLoose } from '@/lib/api'
 import type { LlmChoice } from '@/lib/llm'
 import { useOffline } from '@/lib/offline'
 import { joinAudio } from '@/lib/voice-refs'
+import { performPieces, performScript, tagVoice, type Complete } from '@/lib/perform'
 import { castVoice, namedCharacter, narratorOf, type VoiceChoice } from './cast-voices'
 import { extractQuotes, findPerson, storyPeople, type Person, type Quote } from './dialogue'
 import { complete, storyModel } from './llm'
@@ -180,6 +183,53 @@ export async function planNarration(
   // Nobody's own voice can be used: the narrator reads it all (as one piece), and the notes say why.
   if (!pieces.some((p) => p.choice && !p.choice.unusable) || pieces.length > MAX_PIECES) return notes.length ? { pieces: [], characterIds: [], notes } : null
   return { pieces, characterIds: [...new Set(pieces.map((p) => p.choice?.characterId).filter((x): x is ID => !!x))], notes }
+}
+
+/** The story model as a `Complete` for performing (its helper effort for "who says what"). */
+function storyComplete(adv: Adventure, llm: LlmChoice | undefined): Complete {
+  return (system, prompt, maxTokens) => complete({ system, prompt, maxTokens, temperature: 0.5, llm: llm ?? storyModel(adv), effort: helperEffort(adv.settings, 'speakers') })
+}
+
+/**
+ * Perform a passage for voices that take audio tags. With a cast plan: the pieces read by such a voice get tags (one
+ * call; the delivery read from a dialogue tag then rides inside the text). Plain narration (`plan` null): the whole text,
+ * when the narrator's voice takes them. Returns the plan with performed pieces, or the performed text; unchanged when
+ * no voice takes tags, offline, or the model's version changed the words.
+ */
+export async function performNarration(
+  adv: Adventure,
+  text: string,
+  plan: NarrationPlan | null,
+  opts: { ask?: <T>(fn: () => Promise<T>) => Promise<T>; llm?: LlmChoice } = {}
+): Promise<{ plan: NarrationPlan | null; text: string }> {
+  if (useOffline.getState().slowText) return { plan, text }
+  const narrator = narratorOf(adv)
+  const run = opts.ask ?? (<T,>(fn: () => Promise<T>): Promise<T> => fn())
+  const about = `a passage of the interactive story “${adv.title}”, read aloud`
+  try {
+    if (!plan?.pieces.length) {
+      if (!tagVoice(narrator.connectorId)) return { plan, text }
+      const done = await run(() => performScript(text, storyComplete(adv, opts.llm), about))
+      return { plan, text: done.text }
+    }
+    const tagged = plan.pieces.map((p, i) => ({ p, i, own: !!p.choice && !p.choice.unusable })).filter(({ p, own }) => tagVoice(own && p.choice ? p.choice.connectorId : narrator.connectorId))
+    if (!tagged.length) return { plan, text }
+    const performed = await run(() =>
+      performPieces(
+        tagged.map(({ p }) => ({ text: p.text, who: p.speaker ? `${p.speaker}${p.delivery ? `, ${p.delivery}` : ''}` : 'Narrator' })),
+        storyComplete(adv, opts.llm),
+        about
+      )
+    )
+    const pieces = plan.pieces.map((p) => ({ ...p }))
+    tagged.forEach(({ i }, k) => {
+      if (performed[k] && performed[k] !== pieces[i].text) pieces[i].text = performed[k]
+    })
+    return { plan: { ...plan, pieces }, text }
+  } catch (err) {
+    console.warn('[stories] performing the narration failed, reading it as written', err)
+    return { plan, text }
+  }
 }
 
 const MAX_PIECES = 80

@@ -1,14 +1,16 @@
 // Voice mode for a chat: the orb, live captions and the call controls over the conversation. Collapsed (the chevron,
 // or leaving the chat) it becomes the floating capsule (`components/shell/voice-float.tsx`) and the call goes on. The
 // conversation itself is `lib/voice-chat` — this only shows it, sets it up the first time (the listening models) and
-// starts / ends it.
+// starts / ends it. The header has the voice (picker), how much the model thinks (the chat's effort), the call's
+// settings (how long it waits through pauses, the conversation style), the context ring and the audio devices.
 import { useEffect, useState } from 'react'
 import { nanoid } from 'nanoid'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { ChevronDown, Mic, MicOff, X } from 'lucide-react'
-import type { Chat, ID } from '@shared/types'
-import type { VoiceChatStatus } from '@shared/voice-chat'
+import { ChevronDown, Hourglass, Mic, MicOff, X } from 'lucide-react'
+import type { Chat, ID, VoiceChatMode, VoicePatience } from '@shared/types'
+import type { ThinkingEffort } from '@shared/llm-params'
+import { PATIENCE_LABEL, type VoiceChatStatus } from '@shared/voice-chat'
 import { errorText, invoke, on } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ease, spring, springSoft } from '@/lib/motion'
@@ -18,13 +20,19 @@ import { endVoiceChat, tail, useVoiceView, VOICE_LABEL } from '@/lib/voice-chat/
 import { VoiceOrb } from '@/components/voice-orb'
 import { AudioDeviceButton } from '@/components/audio-devices'
 import { Button, IconButton } from '@/components/ui/button'
+import { Segmented } from '@/components/ui/controls'
+import { Popover } from '@/components/ui/overlay'
 import { Loader } from '@/components/ui/loader'
 import { compactChat } from '@/lib/agent/compact'
+import { effortOf } from '@/lib/agent/context'
 import { defaultLlm } from '@/lib/llm'
+import { db } from '@/stores/db'
+import { useSettings } from '@/stores/settings'
 import { engineFor, useAgent, usesChatModel } from '@/stores/agents'
 import { toast } from '@/stores/toast'
 import { VoiceChatVoicePicker } from './VoiceChatVoicePicker'
 import { ContextRing } from './ContextMeter'
+import { EffortPill } from './EffortControl'
 
 const gb = (bytes: number): string => (bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.round(bytes / 1024 ** 2)} MB`)
 
@@ -48,10 +56,16 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
   const [status, refresh] = useChatStatus()
   const [installErr, setInstallErr] = useState<string>()
   const phase = useVoiceChat((s) => (s.chatId === chat.id ? s.phase : 'off'))
-  const { muted, heard, said, voice, error, latency } = useVoiceChat()
+  const { muted, heard, said, voice, error, latency, working, tickMs, thinkingSince, lastTurn, mode } = useVoiceChat()
   const ready = !!status?.ready
   // A harness agent with a model of its own keeps its own limits.
   const ownModel = engineFor(chat) !== 'stitch' && !usesChatModel(useAgent(chat.agent?.agentId ?? 'stitch'))
+  const llm = ownModel ? undefined : (chat.llm ?? defaultLlm())
+  // How much it thinks before it answers: the chat's own effort (off unless set — voice answers fastest without it).
+  const setEffort = async (e: ThinkingEffort): Promise<void> => {
+    const { voicePatch } = await import('@/lib/voice-chat/conversation')
+    if (!voicePatch(chat.id, (c) => ({ ...c, effort: e }))) await db.patch('chats', chat.id, { effort: e })
+  }
   const compactNow = async (): Promise<void> => {
     const r = await compactChat(chat.id)
     if (!r.ok) toast.error('Couldn’t compact', r.error)
@@ -95,7 +109,10 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
   }
 
   const orbPhase: VoicePhase = ready ? phase : 'connecting'
-  const caption = phase === 'speaking' ? { who: 'ai', text: tail(said, 30) } : heard ? { who: 'you', text: tail(heard, 30) } : null
+  // Live words: theirs while they talk, the reply as it's heard (the latest lines — never a wall of text).
+  const caption = phase === 'speaking' && said ? { who: 'ai', text: tail(said, 26) } : heard ? { who: 'you', text: tail(heard, 26) } : null
+  // What they said last stays above the reply while it's being thought of and spoken.
+  const asked = mode === 'turns' && lastTurn && (phase === 'thinking' || phase === 'speaking') && caption?.who !== 'you' ? lastTurn : ''
   const statusLine = !status
     ? ''
     : !ready
@@ -119,8 +136,11 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
         {/* The voice it speaks with — click to pick another (switches mid-call). */}
         <AnimatePresence>{voice && <VoiceChatVoicePicker />}</AnimatePresence>
         <div className="flex items-center gap-1">
+          {/* How much the model thinks before it answers (models that think). */}
+          {llm && ready && <EffortPill value={chat.effort} support={effortOf(llm)} onChange={(e) => void setEffort(e)} llm={llm} voice className="h-9" />}
+          <CallSettings disabled={!ready} />
           {/* How full the conversation is, and the model's token limits (context length, longest reply). */}
-          <ContextRing usage={chat.usage} llm={ownModel ? undefined : (chat.llm ?? defaultLlm())} voice effort={chat.effort} harness={engineFor(chat) !== 'stitch'} onCompact={compactNow} className="size-9 rounded-xl" />
+          <ContextRing usage={chat.usage} llm={llm} voice effort={chat.effort} harness={engineFor(chat) !== 'stitch'} onCompact={compactNow} className="size-9 rounded-xl" />
           <AudioDeviceButton />
         </div>
       </div>
@@ -137,11 +157,43 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
               {statusLine}
             </motion.div>
           </AnimatePresence>
-          {latency !== undefined && phase !== 'error' && ready && <span className="text-[11px] text-fg-3 tabular-nums">· replied in {(latency / 1000).toFixed(2)} s</span>}
+          {thinkingSince && phase === 'thinking' && ready ? <ThinkingFor since={thinkingSince} /> : latency !== undefined && phase !== 'error' && ready && <span className="text-[11px] text-fg-3 tabular-nums">· replied in {(latency / 1000).toFixed(2)} s</span>}
         </div>
+        {/* Agent mode: what it's doing in the app for them while the call goes on (they can steer it by talking). */}
+        <AnimatePresence>
+          {working && ready && phase !== 'error' && (
+            <motion.div
+              key="working"
+              initial={{ opacity: 0, y: 4, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -4, scale: 0.96 }}
+              transition={spring}
+              className="milled mt-2 flex max-w-[420px] items-center gap-2 rounded-full px-3 py-1 text-[11.5px] text-fg-2"
+              title="Working in the app — talk to change or stop it"
+            >
+              <Loader className="size-3.5" />
+              <span className="truncate first-letter:uppercase">{working}</span>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {ready ? (
-          <div className="mt-5 flex min-h-[96px] w-full max-w-[560px] items-start justify-center">
+          <div className="mt-5 flex min-h-[118px] w-full max-w-[560px] flex-col items-center justify-start gap-2">
+            <AnimatePresence initial={false}>
+              {asked && (
+                <motion.p
+                  key={asked}
+                  initial={{ opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.25, ease }}
+                  className="line-clamp-1 max-w-full text-center text-[12.5px] text-fg-3"
+                  title={asked}
+                >
+                  “{tail(asked, 18)}”
+                </motion.p>
+              )}
+            </AnimatePresence>
             <AnimatePresence mode="wait" initial={false}>
               {phase === 'error' ? (
                 <motion.div key="err" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="flex flex-col items-center gap-3 text-center">
@@ -163,7 +215,7 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
                 </motion.p>
               ) : (
                 <motion.p key="hint" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="text-center text-[12.5px] text-fg-3">
-                  {phase === 'connecting' ? 'Warming up the voice…' : phase === 'speaking' || phase === 'thinking' ? 'Talk any time to interrupt' : muted ? 'Unmute to talk' : 'Just start talking'}
+                  {phase === 'connecting' ? 'Warming up the voice…' : phase === 'speaking' || phase === 'thinking' ? 'It hears you while it talks — just cut in' : muted ? 'Unmute to talk' : mode === 'turns' ? 'Just start talking — it waits until you’re done' : 'Just start talking'}
                 </motion.p>
               )}
             </AnimatePresence>
@@ -179,6 +231,12 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
           )}
         </AnimatePresence>
         {voice?.note && ready && <div className="mt-2 max-w-[440px] text-center text-[11.5px] text-fg-3">{voice.note}</div>}
+        {/* Duplex asks the model every 0.6 s: a model that takes much longer makes the call slow to react. */}
+        {mode === 'micro' && tickMs !== undefined && tickMs > 1500 && ready && phase !== 'error' && (
+          <div className="mt-2 max-w-[440px] text-center text-[11.5px] text-fg-3">
+            This model takes {(tickMs / 1000).toFixed(1)} s a moment, so it reacts slowly. A smaller or faster model — or one on a single GPU — makes the call much snappier.
+          </div>
+        )}
       </div>
 
       <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring, delay: 0.1 }} className="flex shrink-0 items-center gap-4 pt-4 pb-10 max-md:pb-8">
@@ -190,6 +248,63 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
         </IconButton>
       </motion.div>
     </motion.div>
+  )
+}
+
+/** "Thinking · 4 s" while the model thinks before it answers. */
+function ThinkingFor({ since }: { since: number }): React.JSX.Element {
+  const [, setNow] = useState(0)
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [])
+  const secs = Math.max(0, Math.round((Date.now() - since) / 1000))
+  return <span className="text-[11px] text-fg-3 tabular-nums">· {secs} s</span>
+}
+
+const PATIENCE_ITEMS = (Object.keys(PATIENCE_LABEL) as VoicePatience[]).map((value) => ({ value, label: PATIENCE_LABEL[value].label }))
+
+/** The call's settings: how long it waits through your pauses, and the conversation style. */
+function CallSettings({ disabled }: { disabled?: boolean }): React.JSX.Element {
+  const patience = useSettings((s) => s.settings?.voiceChat?.patience ?? 'normal')
+  const mode = useSettings((s) => s.settings?.voiceChat?.mode ?? 'turns')
+  return (
+    <Popover
+      align="end"
+      className="w-[300px] p-3.5"
+      onOpenAutoFocus={(e) => e.preventDefault()}
+      trigger={
+        <IconButton label="How long it waits — voice chat settings" size="lg" disabled={disabled} className="rounded-xl">
+          <Hourglass className="size-4" />
+        </IconButton>
+      }
+    >
+      <div className="flex flex-col gap-3.5">
+        <div className="flex flex-col gap-1.5">
+          <span className="label-caps">Wait for me</span>
+          <Segmented<VoicePatience> size="sm" value={patience} onChange={(p) => void useVoiceChat.getState().setPatience(p)} items={PATIENCE_ITEMS} className="w-full [&>button]:flex-1 [&>button]:justify-center" />
+          <span className="text-[11.5px] text-fg-3">{PATIENCE_LABEL[patience].hint}. It answers once it’s sure you’re done — talk over it any time to stop it.</span>
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <span className="label-caps">Conversation</span>
+          <Segmented<VoiceChatMode>
+            size="sm"
+            value={mode}
+            onChange={(m) => void useVoiceChat.getState().setMode(m)}
+            items={[
+              { value: 'turns', label: 'Natural turns' },
+              { value: 'micro', label: 'Micro-turns' }
+            ]}
+            className="w-full [&>button]:flex-1 [&>button]:justify-center"
+          />
+          <span className="text-[11.5px] text-fg-3">
+            {mode === 'turns'
+              ? 'It answers each turn in one reply, thinks first when its effort is on, and keeps the chat tidy: one message per turn.'
+              : 'Experimental: the model decides every moment whether to speak — it can say “mm-hm” and waits for your pause too, but it can’t think first.'}
+          </span>
+        </div>
+      </div>
+    </Popover>
   )
 }
 
@@ -220,7 +335,7 @@ function Setup({ status, error, onInstall, onVoices }: { status: VoiceChatStatus
         <>
           <p className="text-fg">Talk with the chat's model, out loud.</p>
           <p className="mt-1.5">
-            Voice chat listens on this PC: it hears when you speak, knows when you've finished and writes down what you said — then the reply is spoken as it's written, and you can cut in any time. The listening models download once ({gb(status.downloadBytes)}) and run on the processor.
+            Voice chat listens on this PC while it talks: every moment the model hears what you just said and decides whether to speak or listen — so it can go “mm-hm”, wait while you think, and stop when you cut in. Ask it to do things in the app and it gets on with them while you keep talking. The listening models download once ({gb(status.downloadBytes)}) and run on the processor.
           </p>
           {(error || status.error) && <p className="mt-2 text-danger">{error || status.error}</p>}
           <Button size="sm" variant="primary" className="mt-3" onClick={onInstall}>

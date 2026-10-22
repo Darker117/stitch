@@ -3,9 +3,7 @@
 // Ollama models — their GPU split estimated from what's otherwise unexplained on each GPU), the text
 // models there are (GGUF headers for context memory, LM Studio models matched to their files) and the
 // image / video / music recipes with the files they'd load and roughly the VRAM that takes. Read-only.
-import { existsSync, readdirSync, statSync } from 'node:fs'
 import { freemem, totalmem } from 'node:os'
-import { dirname, join } from 'node:path'
 import type { FlowRequest, LlmRef } from '@shared/flows'
 import type { ComfyConnector, GenKind, LlmConnector, LocalModel } from '@shared/types'
 import { getSecret, getSettings } from '../../settings'
@@ -15,8 +13,8 @@ import { knownModels, listJobs, listRecipes, recipeUnmet } from '../comfy/jobs'
 import { RECIPES, type Models, type RecipeDef } from '../comfy/recipes'
 import { listLocal, cachedLibrary } from '../models/library'
 import { gpuStats } from '../../cluster/hardware'
-import { LLAMA_CONNECTOR, listGguf, llamaDevices, llamaModelFiles, llamaModels, llamaState } from '../llama'
-import { computeBytes, ggufMeta, kvBytes } from '../llama/gguf'
+import { ggufFiles, LLAMA_CONNECTOR, llamaDevices, llamaModelFiles, llamaModels, llamaState, projectorBytes } from '../llama'
+import { computeBytes, ggufMetaAsync, kvBytes } from '../llama/gguf'
 import { installedLlama } from '../llama/install'
 import { baseUrl } from '../llm/common'
 import { lmStudioInventory, loadedByStitch } from '../llm/lmstudio'
@@ -25,6 +23,8 @@ import { nodeVoiceHolders, voiceTarget, voiceWhere } from '../../cluster/voice-r
 import { instanceModels, nodeNameOf } from '../../cluster/where'
 import { engineInstalled, engineStatus, engineUrl, isLocalUrl, voiceDeviceState } from '../voice/engine'
 import { needFor } from '../voice/needs'
+import { strataHolding, strataStatus } from '../strata'
+import { STRATA_CONNECTOR, strataArenaBytes } from '@shared/strata'
 import type { FlowSnapshot, SnapComfy, SnapDevice, SnapHolder, SnapRecipe, SnapText } from './plan'
 
 const GB = 2 ** 30
@@ -51,20 +51,9 @@ function paramsOf(label: string | undefined): number | undefined {
   return m ? Number(m[1]) : undefined
 }
 
-/** The vision projector llama.cpp loads next to a model (F16/BF16 first), if any. */
-function projectorBytes(model: string): number {
-  try {
-    const names = readdirSync(dirname(model)).filter((n) => /mmproj.*\.gguf$/i.test(n))
-    const pick = names.sort((a, b) => Number(!/f16/i.test(a)) - Number(!/f16/i.test(b)))[0]
-    return pick ? statSync(join(dirname(model), pick)).size : 0
-  } catch {
-    return 0
-  }
-}
-
-/** Context memory per token, compute buffer and size class from a GGUF header. */
-function ggufFacts(path: string): Pick<SnapText, 'kvPerToken' | 'compute' | 'params'> {
-  const meta = existsSync(path) ? ggufMeta(path) : null
+/** A local model's shape for the planner (its header read without blocking — model drives are often busy). */
+async function ggufFacts(path: string): Promise<Pick<SnapText, 'kvPerToken' | 'compute' | 'params'>> {
+  const meta = await ggufMetaAsync(path)
   if (!meta) return {}
   const ctx = 16384
   return { kvPerToken: kvBytes(meta, ctx) / ctx, compute: computeBytes(meta, true), params: paramsOf(meta.sizeLabel) }
@@ -196,7 +185,7 @@ function llmConnectors(): LlmConnector[] {
 function defaultLlm(conns: LlmConnector[]): LlmRef | undefined {
   const d = getSettings().defaultLlm
   if (d && conns.some((c) => c.id === d.connectorId)) return d
-  const local = (k: LlmConnector['kind']): boolean => k === 'ollama' || k === 'lmstudio' || k === 'openai-compatible' || k === 'llamacpp'
+  const local = (k: LlmConnector['kind']): boolean => k === 'ollama' || k === 'lmstudio' || k === 'openai-compatible' || k === 'llamacpp' || k === 'strata'
   const c = [...conns].filter((x) => x.models?.length).sort((a, b) => Number(local(b.kind)) - Number(local(a.kind)))[0]
   return c ? { connectorId: c.id, model: c.models![0].id } : undefined
 }
@@ -227,13 +216,26 @@ async function textModels(refs: (LlmRef | undefined)[]): Promise<TextScan> {
   const llama = llamaState()
   const llamaLoaded = (llama.state === 'running' || llama.state === 'starting') && llama.model ? llama.model : undefined
   const samePath = (a: string | undefined, b: string | undefined): boolean => !!a && !!b && a.replace(/\\/g, '/').toLowerCase() === b.replace(/\\/g, '/').toLowerCase()
-  const lmsFiles = listGguf().filter((f) => f.where === 'LM Studio')
+  const lmsFiles = (await ggufFiles()).filter((f) => f.where === 'LM Studio')
   await Promise.all(
     conns.map(async (c) => {
       if (c.kind === 'llamacpp') {
         for (const f of llamaModelFiles()) {
-          texts.push({ connectorId: c.id, connectorName: c.name, kind: c.kind, model: f.id, name: f.name, local: true, path: f.path, bytes: f.size + projectorBytes(f.path), ...ggufFacts(f.path), loaded: samePath(llamaLoaded, f.path) ? { holderId: 'llama' } : undefined })
+          texts.push({ connectorId: c.id, connectorName: c.name, kind: c.kind, model: f.id, name: f.name, local: true, path: f.path, bytes: f.size + projectorBytes(f.path), ...(await ggufFacts(f.path)), loaded: samePath(llamaLoaded, f.path) ? { holderId: 'llama' } : undefined })
         }
+        return
+      }
+      // Strata (Stitch-run): its installed models; loaded, it holds most of each of its GPUs.
+      if (c.kind === 'strata' && c.id === STRATA_CONNECTOR) {
+        const held = await strataHolding().catch(() => null)
+        const st = strataStatus()
+        for (const m of c.models ?? []) {
+          const sm = st.models.find((x) => x.name === m.id)
+          const keys = (sm?.gpus ?? []).map((i) => `local:${i}`)
+          // ~30 B parameters' worth of time per token (it writes 30–60 tokens/s on 12–16 GB cards).
+          texts.push({ connectorId: c.id, connectorName: c.name, kind: 'strata', model: m.id, name: m.name ?? m.id, local: true, params: 30, bytes: strataArenaBytes(sm?.id), ...(keys.length ? { devices: keys } : {}), loaded: held && st.modelName === m.id ? { holderId: 'strata' } : undefined })
+        }
+        if (held) holders.push({ id: 'strata', kind: 'strata', label: 'Strata', on: Object.fromEntries(held.gpus.map((g) => [`local:${g.index}`, g.bytes])), busy: held.busy, model: held.model, connectorId: c.id, user: held.user })
         return
       }
       if (c.kind === 'lmstudio' && isLocalBase(c)) {
@@ -241,7 +243,7 @@ async function textModels(refs: (LlmRef | undefined)[]): Promise<TextScan> {
         if (inv) {
           for (const m of inv) {
             const path = lmStudioFile(m, lmsFiles)
-            const facts = path ? ggufFacts(path) : {}
+            const facts = path ? await ggufFacts(path) : {}
             const holderId = `lmstudio:${c.id}|${m.key}`
             texts.push({ connectorId: c.id, connectorName: c.name, kind: c.kind, model: m.key, name: m.name, local: true, path, bytes: m.bytes, ...facts, params: paramsOf(m.params) ?? facts.params, loaded: m.loaded.length ? { holderId } : undefined })
             if (m.loaded.length) {

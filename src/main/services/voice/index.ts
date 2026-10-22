@@ -43,6 +43,8 @@ import { LOCAL_SPEAKERS, designVoice, localProvider } from './local'
 import { openaiProvider } from './openai'
 import { POCKET_VOICES, pocketProvider } from './pocket'
 import { registerVoiceChat } from './realtime'
+import { voicestudioProvider } from './voicestudio'
+import { installVoiceStudioNow, removeVoiceStudio, voiceStudioEngine } from '../voicestudio'
 
 /** "This phone" voices are synthesized by the phone app itself; the PC never sees them. */
 const onPhoneOnly: VoiceProvider = {
@@ -58,7 +60,8 @@ const PROVIDERS: Record<VoiceKind, VoiceProvider> = {
   elevenlabs: elevenlabsProvider,
   'openai-tts': openaiProvider,
   azure: azureProvider,
-  device: onPhoneOnly
+  device: onPhoneOnly,
+  voicestudio: voicestudioProvider
 }
 
 function voiceConnectors(): VoiceConnector[] {
@@ -198,7 +201,7 @@ export function listEngines(): VoiceEngineInfo[] {
       homepage: e.homepage
     }
   })
-  return [...local, ...cloud]
+  return [...local, voiceStudioEngine(), ...cloud]
 }
 
 function localId(id: VoiceEngineId): LocalEngineId {
@@ -329,8 +332,8 @@ export function registerVoice(): void {
   handle('voice:engineDownload', (id) => downloadVoiceModel(id))
 
   handle('voice:engines', () => listEngines())
-  handle('voice:installEngine', (id) => install(localId(id)))
-  handle('voice:removeEngine', (id) => removeEngine(localId(id)))
+  handle('voice:installEngine', (id) => (id === 'voicestudio' ? installVoiceStudioNow() : install(localId(id))))
+  handle('voice:removeEngine', (id) => (id === 'voicestudio' ? removeVoiceStudio() : removeEngine(localId(id))))
 
   handle('voice:library', async (q) => {
     const c = connectorById(q.connectorId)

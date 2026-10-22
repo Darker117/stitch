@@ -1,0 +1,7 @@
+{
+  "comment": "Strata (github.com/Niko1221/Strata, MIT): the release whose server, setup and MCP server ship inside Stitch (npm run strata). Its setup fetches the engine of this same version at install time. Bump repo / tag / commit together.",
+  "repo": "Niko1221/Strata",
+  "tag": "v0.1.45",
+  "version": "0.1.45",
+  "commit": "477ac13cbe8e582c20484871ce459d20d82df09d"
+}

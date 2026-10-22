@@ -483,5 +483,34 @@ console.log('A linked PC that lacks the files')
   check('unknown model list: no such note', !unknown.notes.some((n) => /isn't on/.test(n)), unknown)
 }
 
+// Strata fills the GPUs it runs on: a story on it and its pictures take turns — Strata is let go before the images and
+// loads again for the next turn; a Strata the user started themselves is only unloaded with their OK.
+console.log('Strata')
+{
+  const devices = [
+    { key: 'local:0', label: 'RTX 5060 Ti', pc: 'This PC', index: 0, total: 16 * GB, free: 1 * GB, online: true },
+    { key: 'local:1', label: 'RTX 4080', pc: 'This PC', index: 1, total: 16 * GB, free: 1 * GB, online: true }
+  ]
+  const strataText = (extra = {}) => ({ connectorId: 'strata', connectorName: 'Strata', kind: 'strata', model: 'swift-1.5-iq3_xxs', name: 'Swift 1.5 · IQ3_XXS', local: true, params: 30, bytes: 42.9e9, devices: ['local:0', 'local:1'], ...extra })
+  const holder = (user) => ({ id: 'strata', kind: 'strata', label: 'Strata', on: { 'local:0': 14.4 * GB, 'local:1': 14.4 * GB }, busy: false, model: 'swift-1.5-iq3_xxs', connectorId: 'strata', user })
+  const loaded = (user) => snap({ devices, holders: [holder(user)], texts: [strataText({ loaded: { holderId: 'strata' } })], defaultLlm: { connectorId: 'strata', model: 'swift-1.5-iq3_xxs' } })
+  const p = run(loaded(false), { kind: 't', needs: { text: { purpose: 'write', keep: true }, image: { intent: 'a lighthouse at night' } } })
+  check('the story model is Strata, already loaded', p.text?.engine === 'strata' && p.text?.loaded, p)
+  check('Strata and the pictures take turns', JSON.stringify(p.sequence) === '["text","images"]', p)
+  check('Strata is released before the images', p.actions.some((a) => a.kind === 'text-release' && a.phase === 'images' && a.target === 'strata'), p)
+  check('Stitch’s own Strata: no question', !p.actions.some((a) => a.ask), p)
+  const u = run(loaded(true), { kind: 't', needs: { text: { purpose: 'write', keep: true }, image: { intent: 'a lighthouse at night' } } })
+  check('a Strata the user started: releasing it asks first', u.actions.some((a) => a.kind === 'text-release' && a.ask), u)
+  const ok = run(loaded(true), { kind: 't', needs: { text: { purpose: 'write', keep: true }, image: { intent: 'a lighthouse at night' } } }, { unloadUserModels: true })
+  check('…unless Settings let flows unload the user’s models', ok.actions.some((a) => a.kind === 'text-release') && !ok.actions.some((a) => a.ask), ok)
+  // Not loaded yet, the GPUs free: it fills what's free when it loads, so the pictures still wait their turn.
+  const freeDevs = devices.map((d) => ({ ...d, free: 15 * GB }))
+  const n = run(snap({ devices: freeDevs, texts: [strataText()], defaultLlm: { connectorId: 'strata', model: 'swift-1.5-iq3_xxs' } }), { kind: 't', needs: { text: { purpose: 'write' }, image: { intent: 'a lighthouse at night' } } })
+  check('Strata not loaded: text first, released before the images', n.text?.engine === 'strata' && JSON.stringify(n.sequence) === '["text","images"]' && n.actions.some((a) => a.kind === 'text-release' && a.phase === 'images'), n)
+  // Only an image: an idle Strata holding the GPUs is unloaded to make room (it loads again on its next request).
+  const img = run(loaded(false), { kind: 't', needs: { image: { intent: 'a lighthouse at night' } } })
+  check('pictures alone: the idle Strata makes room', img.actions.some((a) => a.kind === 'strata-unload'), img)
+}
+
 console.log(failed ? `\n${failed} check(s) failed` : '\nAll checks passed')
 process.exit(failed ? 1 : 0)

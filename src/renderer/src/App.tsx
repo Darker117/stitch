@@ -28,6 +28,8 @@ import { DirectorHost } from '@/features/studio/director/LazyHost'
 import { SystemHost } from '@/features/system/SystemWindow'
 import { AgentPointer } from '@/components/agent-pointer'
 import { BusyReport } from '@/components/shell/busy-report'
+import { PageBoundary, QuietBoundary, RouteError } from '@/components/error-boundary'
+import { StrataLoadingFloat } from '@/components/shell/strata-loading'
 
 // Pages load on demand and are warmed in the background right after first paint — on a phone only the pages its tab
 // bar leads to (and the story player), since every page warmed there is code a phone parses and keeps in memory.
@@ -36,11 +38,14 @@ const loaders: { load: () => Promise<unknown>; phone: boolean }[] = [{ load: loa
 function lazyPage<M extends Record<string, unknown>>(loader: () => Promise<M>, name: keyof M, phone = false): ComponentType {
   loaders.push({ load: loader, phone })
   const C = lazy(() => loader().then((m) => ({ default: m[name] as ComponentType })))
+  // A page that throws (or whose code can't load) shows a card in its place; the shell around it keeps working.
   return function LazyPage() {
     return (
-      <Suspense fallback={null}>
-        <C />
-      </Suspense>
+      <PageBoundary>
+        <Suspense fallback={null}>
+          <C />
+        </Suspense>
+      </PageBoundary>
     )
   }
 }
@@ -53,13 +58,17 @@ const PlayScreen = lazyPage(() => import('@/features/stories/PlayScreen'), 'Play
 const CharactersPage = lazyPage(() => import('@/features/characters/CharactersPage'), 'CharactersPage', true)
 const CharacterDetail = lazyPage(() => import('@/features/characters/CharacterDetail'), 'CharacterDetail')
 const ComfyPage = lazyPage(() => import('@/features/comfyui/ComfyPage'), 'ComfyPage')
+const StrataPage = lazyPage(() => import('@/features/strata/StrataPage'), 'StrataPage')
 const GeneratePage = lazyPage(() => import('@/features/generate/GeneratePage'), 'GeneratePage', true)
 const StudioHome = lazyPage(() => import('@/features/studio/StudioHome'), 'StudioHome')
 const EditorPage = lazyPage(() => import('@/features/studio/EditorPage'), 'EditorPage')
 const MusicStudio = lazyPage(() => import('@/features/music/MusicStudio'), 'MusicStudio')
+const ThreeStudio = lazyPage(() => import('@/features/studio/three/ThreeStudio'), 'ThreeStudio')
 const DawPage = lazyPage(() => import('@/features/music/daw/DawPage'), 'DawPage')
 const AssetsPage = lazyPage(() => import('@/features/assets/AssetsPage'), 'AssetsPage')
 const ProjectsPage = lazyPage(() => import('@/features/projects/ProjectsPage'), 'ProjectsPage')
+const TrashPage = lazyPage(() => import('@/features/trash/TrashPage'), 'TrashPage')
+const MindPage = lazyPage(() => import('@/features/mind/MindPage'), 'MindPage')
 const ModelsPage = lazyPage(() => import('@/features/models/ModelsPage'), 'ModelsPage')
 const SkillsPage = lazyPage(() => import('@/features/skills/SkillsPage'), 'SkillsPage')
 const SkillEditorPage = lazyPage(() => import('@/features/skills/SkillEditor'), 'SkillEditorPage')
@@ -123,15 +132,34 @@ function Shell(): React.JSX.Element {
           <AnimatedOutlet />
         </div>
       </main>
-      <JobTray />
-      <NowPlayingPopout />
-      <VoiceFloat />
-      <DirectorHost />
-      <SystemHost />
-      <AgentPointer />
+      <QuietBoundary area="job tray">
+        <JobTray />
+      </QuietBoundary>
+      <QuietBoundary area="now playing">
+        <NowPlayingPopout />
+      </QuietBoundary>
+      <QuietBoundary area="voice capsule">
+        <VoiceFloat />
+      </QuietBoundary>
+      <QuietBoundary area="director">
+        <DirectorHost />
+      </QuietBoundary>
+      <QuietBoundary area="system director">
+        <SystemHost />
+      </QuietBoundary>
+      <QuietBoundary area="agent pointer">
+        <AgentPointer />
+      </QuietBoundary>
+      <QuietBoundary area="strata loading">
+        <StrataLoadingFloat />
+      </QuietBoundary>
       <BusyReport />
-      <UpdatePrompt left={gutter + 8} />
-      <CommandPalette open={palette} onClose={() => setPalette(false)} />
+      <QuietBoundary area="update prompt">
+        <UpdatePrompt left={gutter + 8} />
+      </QuietBoundary>
+      <QuietBoundary area="command palette">
+        <CommandPalette open={palette} onClose={() => setPalette(false)} />
+      </QuietBoundary>
     </div>
   )
 }
@@ -145,23 +173,46 @@ function Immersive(): React.JSX.Element {
       <div className="drag absolute inset-x-0 top-0 z-50 h-[var(--titlebar)]" style={{ right: 140 }} />
       <Outlet />
       {/* The story being played: its renders show in the tray too (NSFW blurring is for lists elsewhere). */}
-      <AdventureScope id={playing}>
-        <JobTray />
-      </AdventureScope>
-      <NowPlayingPopout />
-      <VoiceFloat />
-      <SystemHost />
-      <AgentPointer />
+      <QuietBoundary area="job tray">
+        <AdventureScope id={playing}>
+          <JobTray />
+        </AdventureScope>
+      </QuietBoundary>
+      <QuietBoundary area="now playing">
+        <NowPlayingPopout />
+      </QuietBoundary>
+      <QuietBoundary area="voice capsule">
+        <VoiceFloat />
+      </QuietBoundary>
+      <QuietBoundary area="system director">
+        <SystemHost />
+      </QuietBoundary>
+      <QuietBoundary area="agent pointer">
+        <AgentPointer />
+      </QuietBoundary>
+      <QuietBoundary area="strata loading">
+        <StrataLoadingFloat />
+      </QuietBoundary>
       <BusyReport />
-      <UpdatePrompt />
+      <QuietBoundary area="update prompt">
+        <UpdatePrompt />
+      </QuietBoundary>
     </div>
+  )
+}
+
+function ChatPage(): React.JSX.Element {
+  return (
+    <PageBoundary>
+      <CreatePage />
+    </PageBoundary>
   )
 }
 
 /** Pages inside the app chrome (the desktop sidebar, or the phone app's tab bar). */
 export const shellRoutes: RouteObject[] = [
-  { path: '/', element: <CreatePage /> },
-  { path: '/chat/:id', element: <CreatePage /> },
+  { path: '/', element: <ChatPage /> },
+  { path: '/chat/:id', element: <ChatPage /> },
   { path: '/stories', element: <StoriesHome /> },
   { path: '/stories/new', element: <TemplatesPage /> },
   { path: '/stories/chub', element: <ChubPage /> },
@@ -169,6 +220,7 @@ export const shellRoutes: RouteObject[] = [
   { path: '/stories/compose', element: <ComposerPage /> },
   { path: '/characters', element: <CharactersPage /> },
   { path: '/comfyui', element: <ComfyPage /> },
+  { path: '/strata', element: <StrataPage /> },
   // Character Studio's place is ComfyUI's now.
   { path: '/characters/studio', element: <ComfyPage /> },
   { path: '/characters/chub', element: <ChubPage /> },
@@ -177,9 +229,12 @@ export const shellRoutes: RouteObject[] = [
   { path: '/studio', element: <StudioHome /> },
   { path: '/studio/music/project/:id', element: <DawPage /> },
   { path: '/studio/music/*', element: <MusicStudio /> },
+  { path: '/studio/3d/*', element: <ThreeStudio /> },
   { path: '/studio/:id', element: <EditorPage /> },
   { path: '/assets', element: <AssetsPage /> },
   { path: '/projects', element: <ProjectsPage /> },
+  { path: '/trash', element: <TrashPage /> },
+  { path: '/mind', element: <MindPage /> },
   { path: '/projects/:id', element: <ProjectsPage /> },
   { path: '/models', element: <ModelsPage /> },
   { path: '/skills', element: <SkillsPage /> },
@@ -198,8 +253,8 @@ let desktopRouter: AppRouter | null = null
 
 function getDesktopRouter(): AppRouter {
   desktopRouter ??= createHashRouter([
-    { element: <Shell />, children: shellRoutes },
-    { element: <Immersive />, children: immersiveRoutes }
+    { element: <Shell />, errorElement: <RouteError />, children: shellRoutes },
+    { element: <Immersive />, errorElement: <RouteError />, children: immersiveRoutes }
   ])
   return desktopRouter
 }
@@ -265,7 +320,9 @@ export function App({ router }: { router?: AppRouter } = {}): React.JSX.Element 
           </motion.div>
         )}
       </AnimatePresence>
-      <Toaster />
+      <QuietBoundary area="toasts">
+        <Toaster />
+      </QuietBoundary>
     </TooltipProvider>
   )
 }

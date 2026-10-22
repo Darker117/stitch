@@ -158,7 +158,7 @@ export function ConnectScreen({ offline, onPaired, onStudio }: { offline?: boole
       <div className="flex min-h-full flex-col px-6 pt-10 pb-8">
         <motion.div variants={stagger(0.07, 0.1)} initial="initial" animate="animate" className="flex flex-col items-center text-center">
           <motion.div variants={rise} className="relative">
-            <motion.div className="absolute inset-0 rounded-full bg-grad blur-2xl" animate={{ opacity: [0.35, 0.6, 0.35], scale: [0.9, 1.08, 0.9] }} transition={{ duration: 4, repeat: Infinity, ease: 'easeInOut' }} />
+            <div className="glow-breathe absolute inset-0 rounded-full bg-grad blur-2xl" style={{ '--gb-lo': 0.35, '--gb-hi': 0.6, '--gb-s0': 0.9, '--gb-s1': 1.08, animationDuration: '4s' } as React.CSSProperties} />
             <LogoMark size={84} className="relative" />
           </motion.div>
           <motion.div variants={rise} className="mt-5">

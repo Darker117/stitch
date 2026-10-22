@@ -22,7 +22,7 @@ import { isPhone } from '@/lib/platform'
 import { db, loadCollection, useCollection, useCollectionLoaded } from '@/stores/db'
 import { toast, useToasts } from '@/stores/toast'
 import { clock, layout, SIZES } from './cinema'
-import { landShots, timelineFor } from './landing'
+import { cutCaptions, landShots, timelineFor } from './landing'
 import { beatFor, getProduction, loadProductions, songOf, updateProduction } from './production'
 import { addRef, castCharacter, haltPainting, paintRef, refPainted, refsSettled } from './refs'
 import { shootShots, vocalsOf, vocalsReady } from './shoot'
@@ -195,19 +195,21 @@ export async function deleteTimeline(timelineId: ID, pendingNow?: TimelinePendin
     for (const p of pending) dropTemp(p.temp)
   }
   const prod = db.all('productions').find((p) => p.timelineId === timelineId)
-  // The production first: a run assembling its cut right now would make the timeline again.
-  if (prod) await deleteProduction(prod.id)
-  await db.remove('timelines', timelineId)
+  // The production first: a run assembling its cut right now would make the timeline again. Both wait in the Trash
+  // as one entry (named by the timeline).
+  const group = `timelines:${timelineId}`
+  if (prod) await deleteProduction(prod.id, group)
+  await db.remove('timelines', timelineId, { group })
   return prod?.title
 }
 
 /** Delete a production: its run stops and its renders are canceled (pictures and clips already made stay in the library). */
-export async function deleteProduction(prodId: ID): Promise<void> {
+export async function deleteProduction(prodId: ID, group?: string): Promise<void> {
   ending.add(prodId)
   try {
     if (!over(prodId)) await setPilot(prodId, { stage: 'stopped' })
     await cancelProductionRenders(prodId)
-    await db.remove('productions', prodId)
+    await db.remove('productions', prodId, group ? { group } : undefined)
   } finally {
     ending.delete(prodId)
   }
@@ -256,6 +258,7 @@ async function runStage(p: Production, pilot: Autopilot): Promise<AutopilotStage
   switch (pilot.stage) {
     case 'references':
       await references(p)
+      await sheetChecks(p.id)
       return after(pilot, 'references', 'plan')
     case 'plan':
       await plan(p, pilot)
@@ -319,6 +322,25 @@ async function references(p0: Production): Promise<void> {
   const now = getProduction(p.id)!
   const failed = now.refs.filter((r) => r.error || !refPainted(r))
   await note(now, settled ? `reference sheets are ready${failed.length ? ` (still missing: ${failed.map((r) => `${r.name}${r.error ? ` — ${r.error}` : ''}`).join('; ')})` : ''}.` : 'reference sheets are still painting after 3 hours; carrying on with what is ready.')
+}
+
+/**
+ * Before any shot is made from the sheets: every generated sheet picture is checked by a model that can see (repaired
+ * or painted again when it fails), and each reference's approved pictures are written up word for word — the bible
+ * every keyframe, last frame and clip prompt quotes after.
+ */
+async function sheetChecks(prodId: ID): Promise<void> {
+  if (halted(prodId)) return
+  const { checkSheets, checksOn, writeBibles } = await import('./qa')
+  const p = getProduction(prodId)
+  if (!p || !checksOn(p)) return
+  await note(p, 'checking every reference sheet picture before the shots are made from them…')
+  const line = await checkSheets(prodId, () => halted(prodId)).catch((err) => `couldn’t check the sheets (${errorText(err)})`)
+  if (halted(prodId)) return
+  const n = await writeBibles(prodId, () => halted(prodId)).catch(() => 0)
+  if (halted(prodId)) return
+  const parts = [line, n ? `wrote the word-for-word look of ${n} reference${n === 1 ? '' : 's'} from their approved pictures (every prompt quotes it)` : ''].filter(Boolean)
+  if (parts.length) await note(getProduction(prodId) ?? p, `${parts.join(' — ')}.`)
 }
 
 // ─── Plan ────────────────────────────────────────────────────────────────────
@@ -567,7 +589,9 @@ async function clips(p: Production, pilot: Autopilot): Promise<void> {
 async function cut(prodId: ID): Promise<void> {
   const placed = await landShots(prodId, { all: true })
   const p = getProduction(prodId)!
-  await timelineFor(p)
+  const tl = await timelineFor(p)
+  // Every line as a caption in the cut (FilmCraft's track "Lines", burned in on export).
+  await cutCaptions(p, tl.id)
   const missing = p.shots.filter((s) => !s.clipAssetId).map((s) => `#${p.shots.indexOf(s) + 1}`)
   await note(p, `the cut is on its timeline — ${placed} of ${p.shots.length} shots, ${clock(layout(p.shots).total)}${missing.length ? `; not shot: ${missing.join(', ')}` : ''}. Open it from the Studio (or assemble_cut with open).`, missing.length ? 'info' : 'success')
 }

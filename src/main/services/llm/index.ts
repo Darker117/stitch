@@ -1,4 +1,5 @@
 import type { LlmRequest, LlmResult } from '@shared/ipc'
+import { embedModels, embedTexts } from './embed'
 import { chatWindow, estimateTokens, IMAGE_TOKENS, modelOutput } from '@shared/context'
 import { clampBudget, CONTEXT_LOADS, EFFORT_BUDGET, effectiveEffort, effortSupport, OFF_BUDGET, thinkingRoom } from '@shared/llm-params'
 import type { LlmConnector, LlmKind, LlmModelInfo } from '@shared/types'
@@ -12,9 +13,22 @@ import { lmStudioContext, lmStudioLoad, lmStudioLoadState, lmStudioUnloadModel, 
 import { ThinkSplitter, type ThinkSink } from './think'
 import { continuationRequest, fitNotes, llamaContinue, ThinkCounter } from './budget'
 import { learnedCap } from './common'
-import { llamaModelInfo, llamaModels, llamaReady, llamaState } from '../llama'
+import { holdModel, type ModelHold } from './inuse'
+import { ggufLoaded, llamaModelInfo, llamaModels, llamaReady, llamaState } from '../llama'
+import { STRATA_CONNECTOR } from '@shared/strata'
 
 const active = new Map<string, AbortController>()
+
+/** Strata (services/strata registers it): started on demand, its models, the end of each request (idle unload). */
+interface StrataEngine {
+  ready: (model: string | undefined, signal: AbortSignal, promptTokens: number) => Promise<{ context?: number }>
+  used: () => void
+  models: () => Promise<LlmModelInfo[]>
+}
+let strata: StrataEngine | undefined
+export function setStrataEngine(e: StrataEngine): void {
+  strata = e
+}
 
 function connector(id: string): LlmConnector {
   const c = db('connectors').get(id)
@@ -80,8 +94,27 @@ interface Pass {
   textCut: boolean
 }
 
+/**
+ * One request to a text model. The model counts as in use until it ends (`inuse.ts`), so nothing unloads or reloads it
+ * under the reply; failures other than Stop go to the log.
+ */
 export async function runLlm(req: LlmRequest, sink: ThinkSink, signal: AbortSignal): Promise<LlmResult> {
+  const c = connector(req.connectorId)
+  const hold = holdModel(c.id, c.kind, req.model)
+  try {
+    return await runLlmOnce(req, sink, signal, hold)
+  } catch (err) {
+    if (!signal.aborted) console.warn(`[llm] ${c.name} · ${req.model}: ${err instanceof Error ? err.message : String(err)}`)
+    throw err
+  } finally {
+    hold.release()
+    if (c.id === STRATA_CONNECTOR) strata?.used()
+  }
+}
+
+async function runLlmOnce(req: LlmRequest, sink: ThinkSink, signal: AbortSignal, hold: ModelHold): Promise<LlmResult> {
   let c = connector(req.connectorId)
+  if (c.kind === 'llamacpp') await ggufLoaded(req.model)
   const listed = c.kind === 'llamacpp' ? undefined : c.models?.find((m) => m.id === req.model)
   // The reply's own cap, before thinking gets room on top: a continuation gets this one.
   const replyCap = req.maxTokens
@@ -130,11 +163,19 @@ export async function runLlm(req: LlmRequest, sink: ThinkSink, signal: AbortSign
     await untilStopped(llamaReady({ model: req.model, contextLength: req.contextLength }), signal)
     c = connector(req.connectorId)
   }
+  // Strata (Stitch-run): started when it isn't running, with room made when its model loads with this request.
+  let strataCtx: number | undefined
+  if (c.id === STRATA_CONNECTOR && strata) {
+    strataCtx = (await strata.ready(req.model, signal, promptTokens(req))).context
+    c = connector(req.connectorId)
+  }
   const key = getSecret(c.id)
   // LM Studio: load the model with the requested context / load options first, then talk to that instance.
   if (c.kind === 'lmstudio') req = { ...req, model: await prepareLmStudio(c, key, req, signal) }
   if (signal.aborted) throw new Error('Stopped')
   const conn = c
+  // From here it streams from the loaded model: a reload for another request waits until it's done.
+  hold.streaming()
 
   // The reply has to fit what's really loaded (llama.cpp and LM Studio may hold more than asked) after the prompt — with
   // a margin, the estimate undercounts code and JSON. The thinking budget then leaves room for the answer.
@@ -142,6 +183,11 @@ export async function runLlm(req: LlmRequest, sink: ThinkSink, signal: AbortSign
   const ctx = c.kind === 'llamacpp' ? (st?.state === 'running' && st.ctx ? st.ctx : req.contextLength) : c.kind === 'lmstudio' ? (lmStudioContext(c.id, req.model) ?? req.contextLength) : req.contextLength
   if (loads && ctx && req.maxTokens) {
     const left = ctx - Math.ceil(prompt * 1.08) - 64
+    if (left < req.maxTokens) req = { ...req, maxTokens: Math.max(256, left) }
+  }
+  // Strata refuses a request whose prompt plus max tokens runs past its context: the cap fits what's left.
+  if (strataCtx && req.maxTokens) {
+    const left = strataCtx - Math.ceil(promptTokens(req) * 1.08) - 64
     if (left < req.maxTokens) req = { ...req, maxTokens: Math.max(256, left) }
   }
   if (budget !== undefined && req.maxTokens && replyCap) budget = Math.max(64, Math.min(budget, req.maxTokens - Math.min(1024, replyCap)))
@@ -332,6 +378,7 @@ export async function completeLlm(req: LlmRequest): Promise<LlmResult> {
 export async function listModels(id: string, refresh = false): Promise<LlmModelInfo[]> {
   const c = connector(id)
   if (c.kind === 'llamacpp') return llamaModels()
+  if (c.id === STRATA_CONNECTOR && strata) return strata.models()
   if (!refresh && c.models?.length) return c.models
   const key = getSecret(c.id)
   let models: LlmModelInfo[]
@@ -397,6 +444,8 @@ export function registerLlm(): void {
   handle('llm:complete', (req) => completeLlm(req))
 
   handle('llm:countTokens', (id, model, texts) => countTokens(id, model, texts))
+  handle('llm:embedModels', () => embedModels())
+  handle('llm:embed', (req) => embedTexts(req.connectorId, req.model, req.input))
 
   handle('llm:loadState', async (id, model) => {
     const c = connector(id)

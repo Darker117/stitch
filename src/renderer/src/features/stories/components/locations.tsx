@@ -17,7 +17,7 @@ import { ease, spring } from '@/lib/motion'
 import { useDoc } from '@/stores/db'
 import { isActive, useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
-import { clearLocationSheet, isLocationCard, LOCATION_VIEWS, locationSheetCandidates, locationSig, makeAllLocationSheets, makeLocationSheet, useLocationRuns } from '../engine/location-sheets'
+import { cardSetting, clearLocationSheet, isLocationCard, locationSheetCandidates, locationSig, makeAllLocationSheets, makeLocationSheet, useLocationRuns, viewsFor } from '../engine/location-sheets'
 import { storyCastOf, type StoryDoc, type StoryRef } from '../engine/story-characters'
 
 const CHIP = 'inline-flex h-6 min-w-0 items-center gap-1 rounded-full border px-2 text-[11px] font-semibold whitespace-nowrap transition-colors [&>svg]:size-3 [&>svg]:shrink-0 max-md:h-8 max-md:px-2.5'
@@ -161,10 +161,12 @@ export function LocationSheetEditor({ story, card }: { story: StoryRef; card: St
       <p className="mb-3 text-[11.5px] leading-snug text-fg-3">
         {st.outdated
           ? 'The card changed since these were painted. Paint again to match it.'
-          : 'Views of the place with nobody in it, painted from this card in the story’s style. Stills and clips set here use the view that fits the shot, so the place looks the same every time.'}
+          : cardSetting(card) === 'both'
+            ? 'Views of the place with nobody in it — outside and its main room inside — painted from this card in the story’s style. Stills and clips set here use the view of their own side that fits the shot, so the place looks the same every time.'
+            : 'Views of the place with nobody in it, painted from this card in the story’s style. Stills and clips set here use the view that fits the shot, so the place looks the same every time.'}
       </p>
       <div className="grid grid-cols-3 gap-2 max-md:grid-cols-2">
-        {LOCATION_VIEWS.map((v) => (
+        {viewsFor(cardSetting(card)).map((v) => (
           <ViewTile
             key={v.view}
             assetId={views[v.view]}

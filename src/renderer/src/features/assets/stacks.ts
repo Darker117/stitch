@@ -6,7 +6,7 @@
 // repeated renders of one prompt.
 import type { Asset, AssetKind, Character, CharacterFlow, ID } from '@shared/types'
 
-export type StackKind = 'character' | 'flow' | 'story' | 'music' | 'stems' | 'timeline' | 'daw' | 'chat' | 'production' | 'batch'
+export type StackKind = 'character' | 'flow' | 'story' | 'music' | 'stems' | 'timeline' | 'daw' | 'chat' | 'production' | 'scene' | 'batch'
 
 export interface StackStory {
   type: 'adventure' | 'scenario'
@@ -67,6 +67,8 @@ export interface StackOptions {
   chats?: Map<ID, string>
   /** DAW project names. */
   daw?: Map<ID, string>
+  /** Long scenes' titles (`@shared/long-scene`). */
+  scenes?: Map<ID, string>
   /** The Director's productions: title, timeline and reference sheet names. */
   productions?: Map<ID, { title: string; timelineId?: ID; refs: Map<ID, { name: string; kind: string }> }>
 }
@@ -118,6 +120,8 @@ function placeOf(a: Asset, chars: Map<ID, Character>, flowChar: Map<ID, ID>, ext
   const media = a.kind
   const character = (id: ID): Place => ({ key: `c:${id}:${media}`, kind: 'character', id, media })
   if (isStory(o)) return { key: `s:${o.type}:${o.id}:${media}`, kind: 'story', id: o.id, media, story: o.type }
+  // a long scene: its clips, the frames each started on and the joined video — one stack per scene
+  if (o?.type === 'scene') return { key: `sc:${o.id}`, kind: 'scene', id: o.id }
   if (o?.type === 'production') {
     const [part, refId] = (o.sub ?? '').split(':')
     const bucket = part === 'ref' && refId ? `ref:${refId}` : part === 'key' ? 'keyframes' : part === 'clip' ? 'clips' : part === 'voice' ? 'voice' : media === 'video' ? 'clips' : media === 'audio' ? 'voice' : 'keyframes'
@@ -160,6 +164,7 @@ function shortPrompt(p: string): string {
 /** What a stack's kind of media is called there: a story's stills and voices, a character's voice… */
 function mediaWord(kind: StackKind, media: AssetKind): string {
   if (media === 'video') return 'clips'
+  if (media === '3d') return '3D models'
   if (media === 'image') return kind === 'story' ? 'stills' : 'pictures'
   return kind === 'story' ? 'voices' : kind === 'character' || kind === 'chat' ? 'voice' : 'audio'
 }
@@ -178,6 +183,7 @@ export const STACK_KIND_NAME: Record<StackKind, string> = {
   daw: 'Music project',
   chat: 'Chat',
   production: 'Production',
+  scene: 'Long scene',
   batch: 'Same prompt'
 }
 
@@ -231,6 +237,10 @@ function describe(p: Place, members: Asset[], chars: Map<ID, Character>, flows: 
       const ref = p.bucket?.startsWith('ref:') ? prod?.refs.get(p.bucket.slice(4)) : undefined
       const name = ref ? `${ref.name} · ${ref.kind} sheet` : p.bucket === 'clips' ? `${title} · shots` : p.bucket === 'voice' ? `${title} · lip-sync lines` : `${title} · keyframes`
       return { ...base, bucket: p.bucket, sourceId: prod?.timelineId, gone: !prod, title, name }
+    }
+    case 'scene': {
+      const title = opts.scenes?.get(p.id)
+      return { ...base, gone: title === undefined, title: title || 'Long scene', name: `${title || 'Long scene'} · long scene` }
     }
     case 'batch': {
       const title = shortPrompt(members[0].prompt ?? '')

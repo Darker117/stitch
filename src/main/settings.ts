@@ -10,7 +10,7 @@ import { dataDir, renameRetry } from './store'
 function defaults(): AppSettings {
   return {
     libraryDir: join(app.getPath('documents'), 'Stitch'),
-    gpu: { enabled: [], assign: { image: 'auto', video: 'auto', audio: 'auto', voice: 'auto' }, managed: false },
+    gpu: { enabled: [], assign: { image: 'auto', video: 'auto', audio: 'auto', voice: 'auto', '3d': 'auto' }, managed: false },
     comfyAutoLaunch: false,
     theme: {
       background: { type: 'gradient', dim: 0.35, blur: 0 },
@@ -116,7 +116,11 @@ export function getSettings(): AppSettings {
       stored = {}
     }
   }
-  current = merge(defaults(), stored)
+  const base = defaults()
+  // A section stored as null (an older version, a restore, a hand-edited file) is its defaults, not null: code reads
+  // `settings.remote.enabled` and the like, and one null section stopped every service after it from starting.
+  if (isObject(stored)) for (const [k, v] of Object.entries(base)) if (isObject(v) && stored[k] === null) delete stored[k]
+  current = merge(base, stored)
   // Screenshot/test runs skip the first-run welcome unless asked for.
   if (!app.isPackaged && process.env.STITCH_CAPTURE && process.env.STITCH_ONBOARDING !== '1') current.onboardingDone = true
   mkdirSync(current.libraryDir, { recursive: true })
@@ -190,6 +194,12 @@ function readSecrets(): { all: SecretFile; kept: boolean } {
   }
 }
 
+/** Listeners for a key being saved or removed (VoiceStudio takes Stitch's keys, so it restarts for new ones). */
+const secretHooks: ((id: string) => void)[] = []
+export function onSecretChanged(fn: (id: string) => void): void {
+  secretHooks.push(fn)
+}
+
 export function setSecret(id: string, value: string | null): void {
   const { all, kept } = readSecrets()
   // Writing now would replace every other key with nothing.
@@ -201,6 +211,13 @@ export function setSecret(id: string, value: string | null): void {
       : 'raw:' + Buffer.from(value, 'utf8').toString('base64')
   }
   writeAtomic(secretsFile(), JSON.stringify(all))
+  for (const fn of secretHooks) {
+    try {
+      fn(id)
+    } catch (err) {
+      console.warn('[secrets] listener failed', err)
+    }
+  }
 }
 
 export function getSecret(id: string): string | undefined {

@@ -8,6 +8,8 @@ import type { Chat, ID, ImageChoice } from '@shared/types'
 import type { Song } from '@shared/music'
 import { characterRefs, hasRef2va, pickEditRecipe, pickTextImageRecipe } from '@/lib/characters'
 import { hasVoice } from '@/lib/voice-refs'
+import { lipSyncPass } from '@/lib/lip-sync'
+import { LIP_SYNC_RECIPE } from '@shared/video-quality'
 import { imageChoice } from '@/lib/image-settings'
 import { db, loadCollection } from '@/stores/db'
 import { useGen } from '@/stores/gen'
@@ -101,6 +103,9 @@ export function beatFor(p: Production): number | undefined {
 }
 
 export const sceneOf = (p: Production, id: ID | undefined): Scene | undefined => p.scenes.find((s) => s.id === id)
+
+/** Clips run first frame → last frame (on unless the production turned it off). */
+export const firstLastOn = (p: Pick<Production, 'qa'>): boolean => p.qa?.firstLast !== false
 export const refOf = (p: Production, id: ID | undefined): RefSheet | undefined => p.refs.find((r) => r.id === id)
 
 /** "#3" — a shot's number in the cut. */
@@ -119,7 +124,9 @@ export function placeSheet(p: Production, scene: Scene | undefined): RefSheet | 
  */
 export function replan(p: Production): Production {
   const recipes = useGen.getState().recipes
-  const models = recipes.filter((r) => r.kind === 'video').map(videoCaps)
+  // Every video model can take a lip-synced shot once the lip-sync pass is installed (it syncs their clips afterwards).
+  const pass = !!lipSyncPass()
+  const models = recipes.filter((r) => r.kind === 'video' && r.id !== LIP_SYNC_RECIPE).map((r) => videoCaps(r, pass))
   const beat = beatFor(p)
   const canPaint = !!(pickEditRecipe(recipes) || pickTextImageRecipe(recipes))
   const refModelReady = hasRef2va()
@@ -143,7 +150,7 @@ export function replan(p: Production): Production {
     const place = !!placeSheet(p, scene) || !!refOf(p, scene?.locationId)
     const lipSync = raw.lipSync ?? (!!p.lipSync && (raw.lines ?? []).some((l) => !l.thought))
     const shot: Shot = { ...raw, lipSync }
-    const model = pickModel(shot, { models, prefer: p.videoRecipeId, refs, place, prevClip: prevPlanned, refModelReady, canPaint, refVideo: !!(raw.refVideo && db.get('assets', raw.refVideo)) })
+    const model = pickModel(shot, { models, prefer: p.videoRecipeId, refs, place, prevClip: prevPlanned, refModelReady, canPaint, refVideo: !!(raw.refVideo && db.get('assets', raw.refVideo)), firstLast: firstLastOn(p) })
     const recipe = recipes.find((r) => r.id === model?.recipeId)
     const timing = timeShot(shot, { kind: p.kind, beat, limits: recipe ? limitsOf(recipe) : undefined, modelName: recipe?.name })
     const lines: DialogueLine[] | undefined = shot.lines?.map((l, i) => ({ ...l, at: timing.lineAt[i] ?? l.at }))

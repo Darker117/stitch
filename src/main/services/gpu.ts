@@ -3,7 +3,7 @@
 import type { GenKind, GpuTarget, GpuWorkload, NodeGpu } from '@shared/types'
 import { getSettings } from '../settings'
 
-export const COMFY_WORKLOADS: GenKind[] = ['image', 'video', 'audio']
+export const COMFY_WORKLOADS: GenKind[] = ['image', 'video', 'audio', '3d']
 
 export interface Device {
   /** Node PC id; unset = this PC. */

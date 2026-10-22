@@ -7,6 +7,7 @@ import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
 import { AlertTriangle, Check, ChevronDown, Globe, ImagePlus, Mic, RefreshCw, ScanFace, Sparkles, SquareArrowOutUpRight, Trash2, UserPlus, UsersRound, Volume2, WandSparkles } from 'lucide-react'
 import type { Character, ID, StoryCard, StoryCastSettings } from '@shared/types'
+import { profileFirst } from '@shared/profile'
 import { EqBars, playPreview, stopPreview, usePreviewKey } from '@/components/audio'
 import { AssetThumb } from '@/components/media'
 import { useCharacterNsfw } from '@/components/nsfw'
@@ -140,14 +141,18 @@ function CharacterTile({ c, selected, inStory, onToggle }: { c: Character; selec
 }
 
 /** Grid of the user's characters to pick from. */
-export function CharacterTiles({ selected, onToggle, inStory = [], query = '', className }: { selected: ID[]; onToggle: (id: ID) => void; inStory?: ID[]; query?: string; className?: string }): React.JSX.Element {
-  const characters = useCharacters()
+/** `hide`: characters not to offer here (the profile's own where "Yourself" is a choice of its own). */
+export function CharacterTiles({ selected, onToggle, inStory = [], hide = [], query = '', className }: { selected: ID[]; onToggle: (id: ID) => void; inStory?: ID[]; hide?: ID[]; query?: string; className?: string }): React.JSX.Element {
+  const all = useCharacters()
+  const characters = useMemo(() => (hide.length ? all.filter((c) => !hide.includes(c.id)) : all), [all, hide])
   const q = query.trim().toLowerCase()
   const list = useMemo(
     () =>
-      characters
-        .filter((c) => !q || c.name.toLowerCase().includes(q) || c.tags.some((t) => t.toLowerCase().includes(q)))
-        .sort((a, b) => Number(inStory.includes(a.id)) - Number(inStory.includes(b.id)) || b.updatedAt - a.updatedAt),
+      profileFirst(
+        characters
+          .filter((c) => !q || c.name.toLowerCase().includes(q) || c.tags.some((t) => t.toLowerCase().includes(q)))
+          .sort((a, b) => Number(inStory.includes(a.id)) - Number(inStory.includes(b.id)) || b.updatedAt - a.updatedAt)
+      ),
     [characters, q, inStory]
   )
   if (!list.length) return <div className="px-2 py-10 text-center text-[12.5px] text-fg-3">{characters.length ? 'No characters match.' : 'No characters yet.'}</div>

@@ -1,8 +1,9 @@
 // App tools: stories, the rest of the play screen and the scenario editor — editing / deleting / redoing turns and
 // switching retry versions, everything in a story's side panel (plot, details, the story model and samplers, scene
 // and narration settings, memories, cover), the cast and who the player is, story characters, deleting a story
-// card and turning a story's media into a video timeline. (stories.ts holds the core story tools.)
-import { BookMarked, ImagePlus, Map as MapIcon, PenLine, UserRoundCog, Users } from 'lucide-react'
+// card, turning a story's media into a video timeline and the story's memory (`story_memory`). (stories.ts holds the core story tools.)
+import { BookMarked, Brain, ImagePlus, Map as MapIcon, PenLine, UserRoundCog, Users } from 'lucide-react'
+import { nanoid } from 'nanoid'
 import { THINK_BUDGET, isEffort, type ThinkingEffort } from '@shared/llm-params'
 import type { Adventure, AdventureSettings, ID, LlmConnector, LocationView, Scenario, StoryAction, StoryCard, StoryHelper, StoryThinking } from '@shared/types'
 import { clearLocationSheet, isLocationCard, LOCATION_VIEWS, locationSheetCandidates, locationSig, makeLocationSheet } from '@/features/stories/engine/location-sheets'
@@ -12,6 +13,8 @@ import { buildTimeline } from '@/features/stories/engine/media'
 import { playerFields, withoutCastMember } from '@/features/stories/engine/player'
 import { makeAllStoryCharacters, makeStoryCharacter, storyCastOf, type StoryRef } from '@/features/stories/engine/story-characters'
 import { isAiAction } from '@/features/stories/engine/text'
+import { bankStats, entitiesIn, findEntity, modelTitle, recall, type MemEntity, type MemFact, type MemModel, type MemObservation } from '@shared/hindsight'
+import { askMemory, bankOf, editBank, loadBank, rebuildMemory, recallInput, refreshModel, rememberAll } from '@/features/stories/engine/hindsight-run'
 import { HELPERS, thinkingPatch } from '@/features/stories/engine/thinking'
 import { mergeImageParams } from '@/lib/image-settings'
 import { db } from '@/stores/db'
@@ -90,7 +93,7 @@ const SETTING: Record<string, { key: keyof AdventureSettings; kind: Kind; min?: 
   sticky_input: { key: 'stickyInput', kind: 'bool' },
   compact_buttons: { key: 'compactButtons', kind: 'bool' }
 }
-const STILLS = { aspect: 'str', trigger: 'str', continuity: 'bool', faces: 'bool', panels: 'bool' } as const
+const STILLS = { aspect: 'str', trigger: 'str', continuity: 'bool', faces: 'bool', panels: 'bool', lettering: 'str', page_style: 'str', write_prompt: 'bool', layout: 'str', page_panels: 'num', page_method: 'str', page_color: 'str', panel_checks: 'bool' } as const
 const CLIPS = { aspect: 'str', trigger: 'str', duration: 'num', continuity: 'bool', voices: 'bool', ref_clip: 'bool' } as const
 
 function coerce(kind: Kind, v: unknown, min?: number, max?: number): { value?: unknown; error?: string } {
@@ -196,6 +199,12 @@ function settingsPatch(raw: Record<string, unknown>, cur: AdventureSettings): { 
           out.loras = Array.isArray(sv) ? sv.map((x) => (x && typeof x === 'object' ? { name: str((x as Record<string, unknown>).name), strength: Number((x as Record<string, unknown>).strength ?? 0.8) } : { name: str(x), strength: 0.8 })).filter((l) => l.name) : []
           continue
         }
+        // The clips' model settings (steps, sampler, attention…), as the side panel's video settings set them.
+        if (k === 'clips' && sk === 'settings') {
+          if (sv && typeof sv === 'object' && !Array.isArray(sv)) out.params = mergeImageParams(cur.videoGen?.params, Object.fromEntries(Object.entries(sv as Record<string, unknown>).map(([pk, pv]) => [pk, pv === null ? undefined : pv])))
+          else errors.push('clips.settings must be an object of the video model’s settings')
+          continue
+        }
         if (k === 'stills' && sk === 'settings') {
           if (sv && typeof sv === 'object' && !Array.isArray(sv)) out.params = mergeImageParams(cur.imageGen?.params, Object.fromEntries(Object.entries(sv as Record<string, unknown>).map(([pk, pv]) => [pk, pv === null ? undefined : pv])))
           else errors.push('stills.settings must be an object of the model’s settings')
@@ -203,12 +212,24 @@ function settingsPatch(raw: Record<string, unknown>, cur: AdventureSettings): { 
         }
         const t = shape[sk]
         if (!t) {
-          errors.push(`${k}.${sk} isn’t a setting (${[...Object.keys(shape), ...(k === 'stills' ? ['checkpoint', 'loras', 'settings'] : [])].join(', ')})`)
+          errors.push(`${k}.${sk} isn’t a setting (${[...Object.keys(shape), ...(k === 'stills' ? ['checkpoint', 'loras', 'settings'] : ['settings'])].join(', ')})`)
           continue
         }
         const c = coerce(t, sv, 1, 60)
         if (c.error) errors.push(`${k}.${sk} ${c.error}`)
-        else out[sk === 'ref_clip' ? 'refClip' : sk] = c.value
+        else if (sk === 'lettering' && c.value !== 'model' && c.value !== 'stitch') errors.push('stills.lettering is "model" or "stitch"')
+        else if (sk === 'page_style' && !['manga', 'manhwa', 'comic', 'auto'].includes(String(c.value))) errors.push('stills.page_style is manga, manhwa, comic or auto')
+        else if (sk === 'page_style') out.pageStyle = c.value === 'auto' ? undefined : c.value
+        else if (sk === 'layout' && !['single', 'manga', 'manhwa', 'comic', 'auto'].includes(String(c.value))) errors.push('stills.layout is single, manga, manhwa, comic or auto')
+        else if (sk === 'layout') out.layout = c.value === 'auto' ? undefined : c.value
+        else if (sk === 'page_method' && !['layout', 'boxes', 'panels', 'auto'].includes(String(c.value))) errors.push('stills.page_method is layout, boxes, panels or auto')
+        else if (sk === 'page_color' && !['color', 'bw', 'auto'].includes(String(c.value))) errors.push('stills.page_color is color, bw or auto')
+        else if (sk === 'page_method') out.pageMethod = c.value === 'auto' ? undefined : c.value
+        else if (sk === 'page_color') out.pageColor = c.value === 'auto' ? undefined : c.value
+        else if (sk === 'panel_checks') out.panelChecks = c.value === true ? undefined : false
+        else if (sk === 'page_panels') out.pagePanels = Number(c.value) >= 1 ? Math.min(7, Math.round(Number(c.value))) : undefined
+        else if (sk === 'lettering') out.lettering = c.value === 'model' ? undefined : c.value
+        else out[sk === 'ref_clip' ? 'refClip' : sk === 'write_prompt' ? 'writePrompt' : sk] = c.value
       }
       if (k === 'stills') patch.imageGen = { ...(cur.imageGen ?? {}), ...out }
       else patch.videoGen = { ...(cur.videoGen ?? {}), ...out }
@@ -315,7 +336,7 @@ const updateStory: AppTool = {
     name: 'update_story',
     group: 'stories',
     description:
-      'Change a scenario or adventure the way its Details, Plot and settings panels do: title, description, tags, the opening (scenarios), plot (AI instructions, Plot Essentials, Author’s Note, Story Summary, third person), cover (an image asset id, or "" to remove), forget memories, and — for adventures — settings: model ("connectorId::model" or a model name), context_length, response_length, temperature, top_k, top_p, memory_bank, auto_summarize, safety, auto_see / auto_animate / auto_narrate, image_model / video_model (recipe ids), bubbles, cast_voices, stills { aspect, trigger, continuity, faces, panels, checkpoint, loras [{ name, strength }], settings { sampler, scheduler, steps, cfg, seed, quality, width, height, hires, hiresScale, hiresUpscaler, hiresDenoise… of the stills’ model — recipe_params lists them; on Automatic only the hires fix applies; null clears one } }, clips { aspect, trigger, duration, continuity, voices, ref_clip }, story_characters { auto, sheets, voices, sheet_detail, locations (paint location sheets on their own) }, thinking { effort (the narrator: off / low / medium / high / max — the model runs the nearest level it has; null = the default, Low), budget (about how many tokens it thinks, 256–32768, on models that take a budget; null = the level’s own), helpers (the scene director, who says what, summary & memories, story characters, covers: a level or "story" = like the narrator; default off), director / speakers / upkeep / characters / writing (one helper; "default" = helpers), show (collapsed / open / hidden), keep (last = the last few passages keep their thinking, all, none), scripts (format = a script’s reply format wins and that turn runs without thinking, or think) } — get_story says which levels the model has (none = it doesn’t think); "reasoning" / "effort" alone set the narrator’s level, theme, text_style and other display switches. Only what’s given changes.',
+      'Change a scenario or adventure the way its Details, Plot and settings panels do: title, description, tags, the opening (scenarios), plot (AI instructions, Plot Essentials, Author’s Note, Story Summary, third person), cover (an image asset id, or "" to remove), forget older memory-bank facts (the story’s memory itself: story_memory), and — for adventures — settings: model ("connectorId::model" or a model name), context_length, response_length, temperature, top_k, top_p, memory_bank (the story’s Memory switch), auto_summarize, safety, auto_see / auto_animate / auto_narrate, image_model / video_model (recipe ids), bubbles, cast_voices, stills { aspect, trigger, continuity, faces, panels (a busy moment as one page of panels), lettering (model | stitch), page_style (manga | manhwa | comic | auto), write_prompt (the story model writes the picture’s prompt), layout (single | manga | manhwa | comic | auto — every See as a manga / manhwa / comic page the story model storyboards, every line, thought and narration lettered; auto = a page when the story’s image style is Manga or its look says manhwa), page_panels (panels a page at most, 1–7; 0 = as the moment needs), page_method (layout = the image editor fills the page’s coloured layout in one render | boxes = a layout-box model (MOSS-Image, Ideogram 4) draws it from boxes, the editor puts the characters in | panels = each panel painted by the stills’ model, put together and lettered by Stitch | auto), page_color (color | bw = black and white with screentone | auto = manga black and white, the rest colour), panel_checks (look at every panel with a vision model and repair / redraw disfigured ones; default on while one is set up), checkpoint, loras [{ name, strength }], settings { sampler, scheduler, steps, cfg, seed, quality, width, height, hires, hiresScale, hiresUpscaler, hiresDenoise… of the stills’ model — recipe_params lists them; on Automatic only the hires fix applies; null clears one } }, clips { aspect, trigger, duration, continuity, voices, ref_clip, settings { steps, sampler, scheduler, cfg, shift, seed… of the clips’ video model — recipe_params lists them; null clears one } }, story_characters { auto, sheets, voices, sheet_detail, locations (paint location sheets on their own) }, thinking { effort (the narrator: off / low / medium / high / max — the model runs the nearest level it has; null = the default, Low), budget (about how many tokens it thinks, 256–32768, on models that take a budget; null = the level’s own), helpers (the scene director, who says what, summary & memories, story characters, covers: a level or "story" = like the narrator; default off), director / speakers / upkeep / characters / writing (one helper; "default" = helpers), show (collapsed / open / hidden), keep (last = the last few passages keep their thinking, all, none), scripts (format = a script’s reply format wins and that turn runs without thinking, or think) } — get_story says which levels the model has (none = it doesn’t think); "reasoning" / "effort" alone set the narrator’s level, theme, text_style and other display switches. Only what’s given changes.',
     parameters: {
       type: 'object',
       properties: {
@@ -329,8 +350,8 @@ const updateStory: AppTool = {
           properties: { ai_instructions: { type: 'string' }, plot_essentials: { type: 'string' }, authors_note: { type: 'string' }, story_summary: { type: 'string' }, third_person: { type: 'boolean' } }
         },
         cover: { type: 'string', description: 'Image asset id for the cover; "" removes it. (paint_story_cover paints a new one.)' },
-        forget_memories: { type: 'array', items: { type: 'string' }, description: 'Adventures: memory ids to forget (get_story / this tool’s memories list).' },
-        list_memories: { type: 'boolean', description: 'Adventures: also return the memories.' },
+        forget_memories: { type: 'array', items: { type: 'string' }, description: 'Adventures: older memory-bank fact ids to forget (list_memories lists them).' },
+        list_memories: { type: 'boolean', description: 'Adventures: also return the older memory-bank facts.' },
         settings: { type: 'object', description: 'Adventures: settings to change (see the description).' }
       },
       required: ['story']
@@ -607,4 +628,183 @@ const toTimeline: AppTool = {
   }
 }
 
-export const tools: AppTool[] = [editTurn, updateStory, storyCast, makeStoryCharacters, locationSheets, paintCover, deleteCard, toTimeline]
+const storyMemory: AppTool = {
+  spec: {
+    name: 'story_memory',
+    group: 'stories',
+    description:
+      'An adventure’s memory (side panel → Memory) — Hindsight’s system: facts read from the passages as it’s played (the world’s and the player’s own; when / where / who / why, the people, places and things they name, what caused them), observations the memory forms from them (beliefs with their evidence and history), the people, places and things it knows, and standing answers it keeps current (now = where things stand, goal, people, threads = open threads, world). The narrator reads the standing answers and what recall finds every turn. Actions: get (overview); recall { query } = what the narrator would remember for that (with which searches found it); ask { question } = an answer from all of it, with what it cites; facts { entity, type world|experience, limit }; observations { entity, limit }; entities; entity { name } = their observations and facts; add_fact { text, when, type }; edit_fact { id, text }; forget_facts { ids }; add_observation { text }; edit_observation { id, text }; forget_observations { ids }; set_answer { model: now|goal|people|threads|world, text } (the user’s from then on); auto_answer { model } (the memory keeps it current again); refresh { model } (rewrite it now); mission { text } (what the memory should care about); disposition { skepticism, literalism, empathy } (1–5, how ask reasons); remember_now (read every passage not read yet, in the background); rebuild (forget what the story model wrote and read the whole story again — the user’s own stays); on / off (the story’s Memory switch). What the user or you write or edit stays.',
+    parameters: {
+      type: 'object',
+      properties: {
+        adventure: { type: 'string' },
+        action: {
+          type: 'string',
+          enum: ['get', 'recall', 'ask', 'facts', 'observations', 'entities', 'entity', 'add_fact', 'edit_fact', 'forget_facts', 'add_observation', 'edit_observation', 'forget_observations', 'set_answer', 'auto_answer', 'refresh', 'mission', 'disposition', 'remember_now', 'rebuild', 'on', 'off']
+        },
+        query: { type: 'string', description: 'recall: what to look for.' },
+        question: { type: 'string', description: 'ask: the question.' },
+        id: { type: 'string' },
+        ids: { type: 'array', items: { type: 'string' } },
+        text: { type: 'string' },
+        when: { type: 'string', description: 'add_fact: when it happens in the story ("Day 2, evening").' },
+        type: { type: 'string', enum: ['world', 'experience'], description: 'experience = the player’s own; world = everything else.' },
+        entity: { type: 'string', description: 'facts / observations: only those about this person, place or thing.' },
+        name: { type: 'string', description: 'entity: a person, place or thing (any name it goes by).' },
+        model: { type: 'string', description: 'set_answer / auto_answer / refresh: now, goal, people, threads, world (or a model id).' },
+        skepticism: { type: 'number' },
+        literalism: { type: 'number' },
+        empathy: { type: 'number' },
+        limit: { type: 'number' },
+        confirm: { type: 'boolean', description: 'forget_facts / forget_observations / rebuild: only after the user said yes.' }
+      },
+      required: ['adventure', 'action']
+    }
+  },
+  ui: { running: 'Working on the story’s memory', done: 'The story’s memory', icon: Brain, detail: 'adventure' },
+  async run(args, ctx) {
+    await ensureStoryData()
+    const adv = adventureOf(args.adventure)
+    if (!adv) return notFound(args.adventure)
+    const action = str(args.action)
+    const now = Date.now()
+    if (action === 'on' || action === 'off') {
+      await db.update('adventures', adv.id, (cur) => ({ ...cur, settings: { ...cur.settings, memoryBank: action === 'on' } }))
+      return ok({ story: adv.title, on: action === 'on' })
+    }
+    const bank = await loadBank(adv)
+    const name = (id: string): string => bank.entities.find((e) => e.id === id)?.name ?? id
+    const factView = (f: MemFact): Record<string, unknown> => ({ id: f.id, text: f.text, ...(f.when ? { when: f.when } : {}), ...(f.where ? { where: f.where } : {}), type: f.type, kind: f.kind, about: f.entities.map(name), passage: f.turn + 1, ...(f.causes?.length ? { caused_by: f.causes } : {}), ...(f.byUser ? { by_user: true } : {}) })
+    const obsView = (o: MemObservation): Record<string, unknown> => ({ id: o.id, text: o.text, facts: o.proof, about: o.entities.map(name), ...(o.history.length ? { versions: o.history.length + 1 } : {}), ...(o.byUser ? { by_user: true } : {}) })
+    const modelOf = (key: string): MemModel | undefined => bank.models.find((m) => m.builtin === key || m.id === key || modelTitle(m).toLowerCase() === key.toLowerCase())
+    const entityOf = (n: string): MemEntity | undefined => findEntity(bank, n, adv.player.name) ?? bank.entities.find((e) => e.name.toLowerCase().includes(n.toLowerCase()))
+    const limit = Math.max(1, Math.min(200, typeof args.limit === "number" ? args.limit : 40))
+    if (action === 'get') {
+      const s = bankStats(bank)
+      return ok({
+        story: adv.title,
+        on: adv.settings.memoryBank,
+        ...s,
+        not_read_yet: adv.actions.filter((a, i) => a.type !== 'see' && a.text.trim() && i < adv.actions.length - 3 && !bank.retained[a.id]).length,
+        answers: bank.models.map((m) => ({ model: m.builtin ?? m.id, title: modelTitle(m), answer: m.answer || '(not written yet)', ...(m.byUser ? { by_user: true } : {}) })),
+        recent_observations: [...bank.observations].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 12).map(obsView),
+        entities: bank.entities.slice(0, 40).map((e) => ({ name: e.name, kind: e.kind, ...(e.aliases.length ? { also: e.aliases } : {}) })),
+        mission: bank.mission ?? '(default: everything the narrator needs)',
+        disposition: bank.disposition,
+        meaning_search: bank.embed ? bank.embed.model : 'off (keywords, the graph and story time)'
+      })
+    }
+    if (action === 'recall') {
+      const query = str(args.query ?? args.text).trim()
+      if (!query) return fail('recall needs a query.')
+      const { vector } = await recallInput(adv, query)
+      const found = recall(bank, { text: query, vector, now: adv.actions.length, budget: 1600, playerName: adv.player.name })
+      return ok({ story: adv.title, found: found.map((r) => ({ id: r.id, kind: r.kind, text: r.text, ...(r.when ? { when: r.when } : {}), found_by: Object.keys(r.ranks) })) })
+    }
+    if (action === 'ask') {
+      const question = str(args.question ?? args.query ?? args.text).trim()
+      if (!question) return fail('ask needs a question.')
+      const r = await askMemory(adv.id, question, ctx.signal)
+      return ok({ story: adv.title, answer: r.answer, cites: r.cites })
+    }
+    if (action === 'facts') {
+      const e = args.entity ? entityOf(str(args.entity)) : undefined
+      if (args.entity && !e) return fail('Nobody / nothing by that name in this memory.', { entities: bank.entities.slice(0, 40).map((x) => x.name) })
+      const t = str(args.type)
+      const list = bank.facts.filter((f) => (!e || f.entities.includes(e.id)) && (t !== 'world' && t !== 'experience' ? true : f.type === t))
+      return ok({ story: adv.title, total: list.length, facts: list.slice(-limit).map(factView) })
+    }
+    if (action === 'observations') {
+      const e = args.entity ? entityOf(str(args.entity)) : undefined
+      if (args.entity && !e) return fail('Nobody / nothing by that name in this memory.')
+      const list = bank.observations.filter((o) => !e || o.entities.includes(e.id)).sort((a, b) => b.updatedAt - a.updatedAt)
+      return ok({ story: adv.title, total: list.length, observations: list.slice(0, limit).map(obsView) })
+    }
+    if (action === 'entities') {
+      const count = (id: string): number => bank.facts.filter((f) => f.entities.includes(id)).length
+      return ok({ story: adv.title, entities: [...bank.entities].sort((a, b) => count(b.id) - count(a.id)).map((e) => ({ name: e.name, kind: e.kind, facts: count(e.id), ...(e.aliases.length ? { also: e.aliases } : {}) })) })
+    }
+    if (action === 'entity') {
+      const e = entityOf(str(args.name ?? args.entity))
+      if (!e) return fail('Nobody / nothing by that name in this memory.', { entities: bank.entities.slice(0, 40).map((x) => x.name) })
+      return ok({ story: adv.title, name: e.name, kind: e.kind, also: e.aliases, observations: bank.observations.filter((o) => o.entities.includes(e.id)).map(obsView), facts: bank.facts.filter((f) => f.entities.includes(e.id)).slice(-limit).map(factView) })
+    }
+    const text = str(args.text).trim()
+    if (action === 'add_fact') {
+      if (!text) return fail('add_fact needs text.')
+      const turn = Math.max(0, adv.actions.length - 1)
+      const id = nanoid(8)
+      await editBank(adv.id, (b) => ({ ...b, facts: [...b.facts, { id, text, ...(str(args.when).trim() ? { when: str(args.when).trim() } : {}), kind: 'state', type: str(args.type) === 'experience' ? 'experience' : 'world', entities: entitiesIn(b, text, adv.player.name), turn, actionId: adv.actions[turn]?.id ?? '', sig: '', at: now, byUser: true }], pending: [...b.pending, id] }))
+      return ok({ story: adv.title, added: id })
+    }
+    if (action === 'edit_fact') {
+      const id = str(args.id)
+      if (!bank.facts.some((f) => f.id === id) || !text) return fail('edit_fact needs the id of a fact (facts lists them) and text.')
+      await editBank(adv.id, (b) => ({ ...b, facts: b.facts.map((f) => (f.id === id ? { ...f, text, byUser: true, vec: undefined } : f)) }))
+      return ok({ story: adv.title, edited: id })
+    }
+    if (action === 'forget_facts' || action === 'forget_observations') {
+      const ids = Array.isArray(args.ids) ? args.ids.map(str) : [str(args.id)].filter(Boolean)
+      const facts = action === 'forget_facts'
+      const hits = facts ? bank.facts.filter((f) => ids.includes(f.id)) : bank.observations.filter((o) => ids.includes(o.id))
+      if (!hits.length) return fail(`No ${facts ? 'facts' : 'observations'} with those ids.`)
+      if (!confirmed(args, ctx, 'caution')) return ask(`Forget ${hits.length} ${facts ? 'fact' : 'observation'}${hits.length === 1 ? '' : 's'} from the memory of “${adv.title}”? Ask the user; call again with confirm: true after a yes.`)
+      await editBank(adv.id, (b) =>
+        facts
+          ? { ...b, facts: b.facts.filter((f) => !ids.includes(f.id)), pending: b.pending.filter((x) => !ids.includes(x)), observations: b.observations.map((o) => ({ ...o, facts: o.facts.filter((x) => !ids.includes(x)) })) }
+          : { ...b, observations: b.observations.filter((o) => !ids.includes(o.id)) }
+      )
+      return ok({ story: adv.title, forgot: hits.length })
+    }
+    if (action === 'add_observation') {
+      if (!text) return fail('add_observation needs text.')
+      const turn = Math.max(0, adv.actions.length - 1)
+      const id = nanoid(8)
+      await editBank(adv.id, (b) => ({ ...b, observations: [...b.observations, { id, text, entities: entitiesIn(b, text, adv.player.name), facts: [], proof: 0, history: [], from: turn, to: turn, at: now, updatedAt: now, byUser: true }] }))
+      return ok({ story: adv.title, added: id })
+    }
+    if (action === 'edit_observation') {
+      const id = str(args.id)
+      if (!bank.observations.some((o) => o.id === id) || !text) return fail('edit_observation needs the id of an observation (observations lists them) and text.')
+      await editBank(adv.id, (b) => ({ ...b, observations: b.observations.map((o) => (o.id === id ? { ...o, text, byUser: true, history: [...o.history, { text: o.text, at: o.updatedAt, facts: o.facts, reason: 'Edited' }], updatedAt: now, vec: undefined } : o)) }))
+      return ok({ story: adv.title, edited: id })
+    }
+    if (action === 'set_answer' || action === 'auto_answer' || action === 'refresh') {
+      const m = modelOf(str(args.model))
+      if (!m) return fail('Which answer? model: now, goal, people, threads or world.', { models: bank.models.map((x) => x.builtin ?? x.id) })
+      if (action === 'refresh') {
+        await refreshModel(adv.id, m.id)
+        return ok({ story: adv.title, model: modelTitle(m), answer: bankOf(adv.id)?.models.find((x) => x.id === m.id)?.answer ?? '' })
+      }
+      if (action === 'auto_answer') {
+        await editBank(adv.id, (b) => ({ ...b, models: b.models.map((x) => (x.id === m.id ? { ...x, byUser: false, seen: 0 } : x)) }))
+        return ok({ story: adv.title, model: modelTitle(m), note: 'The memory keeps it current again (it’s rewritten after the next turn).' })
+      }
+      if (!text) return fail('set_answer needs text.')
+      await editBank(adv.id, (b) => ({ ...b, models: b.models.map((x) => (x.id === m.id ? { ...x, answer: text, byUser: true, history: x.answer ? [...x.history, { answer: x.answer, at: x.refreshedAt }] : x.history, refreshedAt: now } : x)) }))
+      return ok({ story: adv.title, model: modelTitle(m), answer: text })
+    }
+    if (action === 'mission') {
+      await editBank(adv.id, (b) => ({ ...b, mission: text || undefined }))
+      return ok({ story: adv.title, mission: text || '(default)' })
+    }
+    if (action === 'disposition') {
+      const clamp = (v: unknown, cur: number): number => (typeof v === 'number' ? Math.max(1, Math.min(5, Math.round(v))) : cur)
+      await editBank(adv.id, (b) => ({ ...b, disposition: { skepticism: clamp(args.skepticism, b.disposition.skepticism), literalism: clamp(args.literalism, b.disposition.literalism), empathy: clamp(args.empathy, b.disposition.empathy) } }))
+      return ok({ story: adv.title, disposition: bankOf(adv.id)?.disposition })
+    }
+    if (action === 'remember_now') {
+      if (!adv.settings.memoryBank) return fail('Memory is off for this story (action on switches it on).')
+      void rememberAll(adv.id)
+      return ok({ story: adv.title, note: 'Reading every passage not read yet, in the background (facts, then observations and the standing answers); get shows it as it grows. A new turn stops it.' })
+    }
+    if (action === 'rebuild') {
+      if (!confirmed(args, ctx, 'caution')) return ask(`This forgets every fact, observation and standing answer the story model wrote for “${adv.title}” and reads the whole story again (the user’s own stay). Ask the user; call again with confirm: true after a yes.`)
+      void rebuildMemory(adv.id)
+      return ok({ story: adv.title, note: 'Reading the whole story again in the background.' })
+    }
+    return fail(`Unknown action ${action}.`)
+  }
+}
+
+export const tools: AppTool[] = [editTurn, updateStory, storyCast, makeStoryCharacters, locationSheets, paintCover, deleteCard, toTimeline, storyMemory]

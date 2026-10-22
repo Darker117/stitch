@@ -24,7 +24,9 @@ import {
   splitClips,
   textClip,
   timelineDuration,
-  trackKindFor
+  onTimeline,
+  trackKindFor,
+  type TimelineAsset
 } from '@/features/studio/model'
 import { navigateApp, useAppLocation } from '../app-nav'
 import { assetInfo, bool, confirmed, fail, findCharacters, list, num, ok, str } from '../helpers'
@@ -32,7 +34,7 @@ import type { AppTool } from '../types'
 
 const r1 = (n: number): number => Math.round(n * 100) / 100
 
-async function findTimeline(ref: unknown): Promise<Timeline | undefined> {
+export async function findTimeline(ref: unknown): Promise<Timeline | undefined> {
   await loadCollection('timelines')
   const r = str(ref).trim()
   if (!r) {
@@ -115,7 +117,7 @@ function describe(tl: Timeline, full: boolean): Record<string, unknown> {
 }
 
 /** Track for an asset kind: the named one if it takes it, else the first unlocked one of that kind (made if none). */
-function trackFor(tl: Timeline, asset: Asset, pref?: TimelineTrack, fresh?: boolean): { tl: Timeline; track: TimelineTrack } {
+function trackFor(tl: Timeline, asset: TimelineAsset, pref?: TimelineTrack, fresh?: boolean): { tl: Timeline; track: TimelineTrack } {
   const kind = trackKindFor(asset.kind)
   if (fresh) return addTrack(tl, kind)
   if (pref && pref.kind === kind && !pref.locked) return { tl, track: pref }
@@ -128,7 +130,8 @@ function placeAll(tl: Timeline, assets: Asset[], opts: { at?: number | 'end'; tr
   const ids: ID[] = []
   let t = -1
   let fresh: TimelineTrack | undefined
-  for (const asset of assets) {
+  // 3D models don't go on a timeline (the 3D studio has them)
+  for (const asset of assets.filter(onTimeline)) {
     const r = opts.newTrack && (!fresh || fresh.kind !== trackKindFor(asset.kind)) ? trackFor(next, asset, undefined, true) : trackFor(next, asset, fresh ?? opts.track)
     next = r.tl
     if (opts.newTrack) fresh = r.track

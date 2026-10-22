@@ -2,7 +2,7 @@
 // model folders (chosen folder, Stability Matrix, ComfyUI's own and extra
 // paths), Stitch's default download folder, folders installed into — plus
 // the local voice engines and the curated download catalog. Deletes go to
-// the Recycle Bin, after a confirmation.
+// for good (model files skip the Trash), after a confirmation.
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
@@ -364,7 +364,7 @@ export function ModelManager(): React.JSX.Element {
     setDeleting(true)
     try {
       await invoke('models:trash', confirm.path)
-      toast.success('Moved to the Recycle Bin', confirm.name)
+      toast.success('Deleted', confirm.name)
       setConfirm(null)
       refresh(true)
       void useGen.getState().refreshRecipes()
@@ -542,7 +542,7 @@ export function ModelManager(): React.JSX.Element {
                             </MenuItem>
                           )}
                           <MenuItem icon={<Trash2 />} danger onSelect={() => setConfirm(m)}>
-                            Move to Recycle Bin…
+                            Delete…
                           </MenuItem>
                         </Menu>
                       </>
@@ -624,14 +624,14 @@ export function ModelManager(): React.JSX.Element {
         open={!!confirm}
         onOpenChange={(o) => !o && setConfirm(null)}
         width={480}
-        title="Move to the Recycle Bin?"
+        title="Delete this model?"
         footer={
           <>
             <Button variant="ghost" onClick={() => setConfirm(null)}>
               Cancel
             </Button>
             <Button variant="danger" loading={deleting} icon={<Trash2 className="size-3.5" />} onClick={() => void trash()}>
-              Move to Recycle Bin
+              Delete
             </Button>
           </>
         }
@@ -643,7 +643,7 @@ export function ModelManager(): React.JSX.Element {
               <div className="mt-0.5 font-mono text-[11px] break-all text-fg-3">{confirm.path}</div>
             </div>
             <p>
-              {formatBytes(confirm.size)} plus its preview and metadata files go to the Recycle Bin — restore them from there if you change your mind.
+              {formatBytes(confirm.size)} plus its preview and metadata files are deleted for good — model files skip the Trash, so the space comes back at once.
             </p>
             {confirm.usedBy.some((u) => u.id !== 'loras') && (
               <p className="rounded-xl border border-warning/25 bg-warning/[0.07] p-3 text-[12px] text-fg-2">

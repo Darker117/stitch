@@ -1,41 +1,65 @@
 // Gen Space: a compact generator inside the editor. Jobs are tagged with the
 // timeline as origin; finished media lands in the Assets panel. MiniMax H3 video also takes characters (their sheets)
-// and a part of a song / recording the clip follows from its first frame, lips and all (`GenCastSound`).
+// and a part of a song / recording the clip follows from its first frame, lips and all (`GenCastSound`). Its prompt
+// tags characters (`@Ren Kuroe says “…”`: they join the clip and that line is spoken in their voice); video and image
+// models with LoRAs show them right under the prompt.
 import { useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AlertTriangle, AudioLines, Check, Film, ImageIcon, Plus, RotateCcw, Sparkles, X } from 'lucide-react'
-import type { Asset, GenJob, ParamSpec, RecipeInfo } from '@shared/types'
+import { AlertTriangle, AudioLines, Check, Film, ImageIcon, Plus, RotateCcw, Sparkles, Undo2, Wand2, X } from 'lucide-react'
+import type { Asset, Character, GenJob, LoraRef, ParamSpec, RecipeInfo } from '@shared/types'
+import { resolvePersonTags } from '@shared/ref-tags'
 import { errorText, fileUrl } from '@/lib/api'
+import { isFlowCanceled } from '@/lib/flows'
+import { enhancePrompt, NoTextModelError } from '@/lib/enhance-prompt'
 import { cn, formatEta } from '@/lib/utils'
 import { isTouch, useCompact } from '@/lib/platform'
 import { ease, spring } from '@/lib/motion'
-import { db, useDoc } from '@/stores/db'
+import { db, useCollection, useDoc } from '@/stores/db'
 import { isActive, retryJob, useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { MediaList, MediaSlot } from '@/components/media'
 import { NsfwJobImg, NsfwVeil, useAssetNsfw } from '@/components/nsfw'
 import { Button } from '@/components/ui/button'
-import { Textarea } from '@/components/ui/input'
+import { PromptField, type PromptPerson } from '@/components/ref-tags'
+import { LoraStack } from '@/components/model-library'
+import { LayoutField } from '@/components/layout-editor'
 import { Segmented, Slider } from '@/components/ui/controls'
 import { Select } from '@/components/ui/overlay'
-import { Badge, GlowRing, ProgressBar, StatusDot } from '@/components/ui/misc'
+import { Badge, GlowRing, ProgressBar, Spinner, StatusDot } from '@/components/ui/misc'
 import { InstallMissingButton } from '../models/install'
 import { ImageSettingsButton } from '@/components/image-settings'
 import { mergeImageParams } from '@/lib/image-settings'
 import { chosenFiles, runHint, RunWhere } from '@/components/run-where'
 import { animateScene, characterRefs } from '@/lib/characters'
 import { lipSyncAudio, lipSyncLine, sentences, spanSeconds, stemSplitter, vocalsStemOf } from '@/lib/lip-sync'
+import { hasVoice, quotedLines } from '@/lib/voice-refs'
 import { endAssetDrag, startAssetDrag } from './helpers'
 import { castActive, GenCastSound, NO_CAST, singersOf, type CastSound } from './GenCastSound'
 import { appendAsset } from './actions'
+import { Face } from './ExtendDialog'
+import { LongSceneForm, NO_SCENE, SceneCards, type LongSceneDraft } from './LongScene'
+import { startLongScene } from '@/lib/long-scene'
+import { clockOf, joinedSeconds, planSegments } from '@shared/long-scene'
 import { editor, useEditor } from './store'
 
 type GenKindUi = 'video' | 'image' | 'audio'
+
+const NO_REFS: [] = []
 
 function defaultsOf(r: RecipeInfo): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const p of r.params) if (p.default !== undefined) out[p.key] = p.default
   return out
+}
+
+/** A spoken line in quotes ("…" / “…”). */
+const QUOTE = /["“][^"“”\n]{2,}["”]/
+
+/** What the text model is told about the people in a clip, so Enhance tags them and gets them right ("his", "her"). */
+function castContext(people: Character[]): string {
+  if (!people.length) return ''
+  const who = people.map((c) => `@${c.name.trim()}${(c.appearance || c.description).trim() ? ` — ${(c.appearance || c.description).trim().replace(/\s+/g, ' ').slice(0, 180)}` : ''}`)
+  return `People in the clip (tag each one exactly like this wherever they act, and write their lines as @Name says "…"):\n${who.join('\n')}\n\nIdea:`
 }
 
 function aspectFor(w: number, h: number, options: string[]): string | undefined {
@@ -67,6 +91,14 @@ export function GenSpace(): React.JSX.Element {
   const [batch, setBatch] = useState(1)
   const [busy, setBusy] = useState(false)
   const [cast, setCast] = useState<CastSound>(NO_CAST)
+  const [enhancing, setEnhancing] = useState(false)
+  /** H3: one clip, or a long scene of up to 3 minutes (consecutive clips, joined). */
+  const [long, setLong] = useState(false)
+  const [scene, setScene] = useState<LongSceneDraft>(NO_SCENE)
+  /** What a long scene's start is doing (planning, voices). */
+  const [stage, setStage] = useState('')
+  /** The words before the last Enhance (Undo), until the prompt is edited by hand. */
+  const [before, setBefore] = useState<string | null>(null)
 
   const list = useMemo(() => recipes.filter((r) => r.kind === kind), [recipes, kind])
   const recipe = list.find((r) => r.id === recipeId[kind]) ?? list.find((r) => r.available !== false) ?? list[0]
@@ -87,8 +119,25 @@ export function GenSpace(): React.JSX.Element {
 
   // MiniMax H3 (FastH3, H3 Reference): characters and the audio the clip follows.
   const h3 = kind === 'video' && !!recipe?.params.some((p) => p.key === 'voiceGuide')
-  const castOn = h3 && castActive(cast)
-  const pictured = cast.characterIds.some((id) => {
+  // Characters the prompt can tag (`@Ren Kuroe`): the clip's first, then everyone else's of the user's.
+  const characters = useCollection('characters')
+  const taggable = useMemo<PromptPerson[]>(() => {
+    if (!h3) return []
+    const inClip = (c: Character): boolean => cast.characterIds.includes(c.id)
+    return characters
+      .filter((c) => !c.fromStory || inClip(c))
+      .sort((a, b) => Number(inClip(b)) - Number(inClip(a)) || b.updatedAt - a.updatedAt)
+      .map((c) => ({
+        id: c.id,
+        name: c.name,
+        face: (className: string) => <Face c={c} className={className} />,
+        hint: [inClip(c) ? 'in the clip' : '', hasVoice(c.voice) ? '' : 'no voice yet'].filter(Boolean).join(' · ') || undefined
+      }))
+  }, [h3, characters, cast.characterIds])
+  const tagged = useMemo(() => resolvePersonTags(prompt, taggable), [prompt, taggable])
+  const castIds = useMemo(() => [...new Set([...cast.characterIds, ...tagged.ids])], [cast.characterIds, tagged.ids])
+  const castOn = h3 && (castActive(cast) || tagged.ids.length > 0)
+  const pictured = castIds.some((id) => {
     const c = db.get('characters', id)
     return !!c && characterRefs(c, 1).length > 0
   })
@@ -124,7 +173,9 @@ export function GenSpace(): React.JSX.Element {
   const goCast = async (): Promise<void> => {
     if (!recipe) return
     const origin = { type: 'timeline' as const, id: tl.id }
-    const people = cast.characterIds.map((id) => db.get('characters', id)).filter((c) => !!c)
+    // Tagged characters join the clip (and stay in its list).
+    if (castIds.length > cast.characterIds.length) setCast({ ...cast, characterIds: castIds })
+    const people = castIds.map((id) => db.get('characters', id)).filter((c) => !!c)
     // Sung: the lips follow the song's vocals alone (split first), and the clip gets the whole mix back as its sound.
     const vocals = cast.mode === 'sung' && !!cast.span && (cast.vocals ?? (!!vocalsStemOf(cast.span.assetId) || (await stemSplitter()).ready))
     if (vocals && cast.span && !vocalsStemOf(cast.span.assetId)) toast.info('Splitting out the vocals first', 'The clip starts as soon as they’re ready.')
@@ -132,8 +183,16 @@ export function GenSpace(): React.JSX.Element {
     const guide = audio?.guide
     const soundtrack = audio?.soundtrack ? { soundtrack: audio.soundtrack } : {}
     const duration = cast.span ? spanSeconds(cast.span) : typeof params.duration === 'number' ? params.duration : 5
-    const line = cast.span ? lipSyncLine(cast.mode, singersOf(cast)) : ''
-    const body = prompt.trim()
+    const line = cast.span ? lipSyncLine(cast.mode, singersOf({ ...cast, characterIds: castIds })) : ''
+    // the model reads names, not tags
+    const body = tagged.text.trim()
+    // Their own voices: every quoted line needs a speaker, and the speaker a voice — else the clip makes voices up.
+    if (!guide && QUOTE.test(body) && people.some((c) => hasVoice(c.voice))) {
+      const lines = quotedLines(body, people)
+      const silent = [...new Set((lines ?? []).filter((l) => !hasVoice(l.speaker.voice)).map((l) => l.speaker.name))]
+      if (!lines) toast.info('Who says each line?', `Tag the speaker before each line — @${people[0].name.trim()} says “…” — so it’s spoken in their own voice.`)
+      else if (silent.length) toast.info(`${silent.join(' and ')} ${silent.length > 1 ? 'have' : 'has'} no voice yet`, 'The clip makes the voices up this time — give them a voice on the Characters page so every line is theirs.')
+    }
     const words = (tags = ''): string => sentences(tags, body, line)
     // The rest of the model's settings ride along (quality, model, LoRAs, steps, seed…); what the cast sets doesn't.
     const own = Object.fromEntries(Object.entries(params).filter(([k]) => !['prompt', 'images', 'audios', 'duration', 'firstFrame', 'voiceGuide', 'aspect'].includes(k)))
@@ -181,10 +240,34 @@ export function GenSpace(): React.JSX.Element {
     )
   }
 
+  /** A long scene: planned, written and started here; main carries it on and joins the clips. */
+  const goLong = async (): Promise<void> => {
+    if (!recipe) return
+    const people = castIds.map((id) => db.get('characters', id)).filter((c) => !!c)
+    if (castIds.length > cast.characterIds.length) setCast({ ...cast, characterIds: castIds })
+    const own = Object.fromEntries(Object.entries(params).filter(([k]) => !['prompt', 'images', 'audios', 'duration', 'firstFrame', 'voiceGuide', 'aspect'].includes(k)))
+    const s = await startLongScene({
+      prompt: tagged.text.trim(),
+      seconds: scene.seconds,
+      beats: scene.beats,
+      characters: people,
+      firstRecipeId: recipe.id,
+      aspect: typeof params.aspect === 'string' ? params.aspect : '16:9',
+      params: own,
+      images: Array.isArray(params.images) ? (params.images as string[]) : undefined,
+      firstFrame: typeof params.firstFrame === 'string' ? params.firstFrame : undefined,
+      timelineId: tl.id,
+      projectId: tl.projectId,
+      onStage: (what) => setStage(what)
+    }).finally(() => setStage(''))
+    toast.success('Scene started', `${s.segments.length} clips — ${clockOf(joinedSeconds(s.segments.map((x) => x.seconds)))}. They’re joined and put on the timeline when the last one is in; Stitch can be closed meanwhile.`)
+  }
+
   const go = async (): Promise<void> => {
     if (!recipe || !prompt.trim()) return
     setBusy(true)
     try {
+      if (h3 && long) return await goLong()
       if (castOn) return await goCast()
       const promptKey = recipe.params.find((p) => p.type === 'prompt')?.key ?? 'prompt'
       await submit({
@@ -227,6 +310,18 @@ export function GenSpace(): React.JSX.Element {
               options={list.map((r) => ({ value: r.id, label: r.name, hint: r.available === false ? (runHint(r) ?? `Missing ${r.missing?.length ?? ''} model file(s)`) : r.family }))}
             />
           </div>
+          {h3 && (
+            <Segmented
+              size="sm"
+              className="w-full [&>button]:flex-1 [&>button]:justify-center"
+              value={long ? 'long' : 'one'}
+              onChange={(v) => setLong(v === 'long')}
+              items={[
+                { value: 'one', label: 'One clip' },
+                { value: 'long', label: 'Long scene · up to 3 min' }
+              ]}
+            />
+          )}
         </div>
 
         {!online && (
@@ -244,48 +339,126 @@ export function GenSpace(): React.JSX.Element {
           </div>
         )}
 
-        <div className="glow-border mt-2.5 rounded-xl border border-line bg-white/[0.03] p-2.5 transition-colors focus-within:bg-white/[0.045]">
+        <div className="mt-2.5 flex items-center justify-end">
+          {before !== null && !enhancing ? (
+            <button onClick={() => (setPrompt(before), setBefore(null))} className="flex items-center gap-1 text-[11.5px] font-semibold text-accent transition hover:brightness-125">
+              <Undo2 className="size-3" /> Undo
+            </button>
+          ) : (
+            <button
+              disabled={enhancing || !prompt.trim()}
+              className="flex items-center gap-1 text-[11.5px] font-semibold text-accent transition hover:brightness-125 disabled:opacity-40"
+              onClick={async () => {
+                const original = prompt
+                setEnhancing(true)
+                try {
+                  const people = h3 ? castIds.map((id) => db.get('characters', id)).filter((c) => !!c) : []
+                  // a long scene's Enhance writes the whole scene (Plan the clips cuts it up); a clip's follows its length
+                  const longOne = h3 && long
+                  const seconds = longOne ? joinedSeconds(planSegments(scene.seconds)) : cast.span ? spanSeconds(cast.span) : typeof params.duration === 'number' ? params.duration : undefined
+                  const text = await enhancePrompt({ text: original, kind: longOne ? 'scene' : kind, recipeId: recipe?.id, context: castContext(people), seconds, clips: longOne ? planSegments(scene.seconds).length : undefined, onText: setPrompt })
+                  setPrompt(text)
+                  setBefore(original)
+                } catch (err) {
+                  setPrompt(original)
+                  if (err instanceof NoTextModelError) toast.error('No text model', err.message)
+                  else if (!isFlowCanceled(err)) toast.error('Enhance failed', errorText(err))
+                } finally {
+                  setEnhancing(false)
+                }
+              }}
+            >
+              {enhancing ? <Spinner className="size-3" /> : <Wand2 className="size-3" />} Enhance
+            </button>
+          )}
+        </div>
+        <div className="glow-border mt-1.5 rounded-xl border border-line bg-white/[0.03] p-2.5 transition-colors focus-within:bg-white/[0.045]" data-active={enhancing || undefined}>
           <GlowRing />
-          <Textarea
+          <PromptField
             bare
             minRows={3}
             maxRows={7}
             value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
+            refs={NO_REFS}
+            people={taggable}
+            onPerson={(id) => !cast.characterIds.includes(id) && setCast({ ...cast, characterIds: [...cast.characterIds, id] })}
+            readOnly={enhancing}
+            onChange={(v) => (setPrompt(v), setBefore(null))}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) void go()
             }}
-            placeholder={kind === 'video' ? 'A lantern-lit alley in the rain, the courier turns and says “we’re late”…' : kind === 'audio' ? 'Slow cinematic synth pads, distant thunder, 80 BPM' : 'Wide shot of a desert caravan at golden hour…'}
+            placeholder={
+              kind === 'video'
+                ? h3 && taggable.length
+                  ? `A lantern-lit alley in the rain, @${taggable[0].name.trim()} turns and says “we’re late”…`
+                  : 'A lantern-lit alley in the rain, the courier turns and says “we’re late”…'
+                : kind === 'audio'
+                  ? 'Slow cinematic synth pads, distant thunder, 80 BPM'
+                  : 'Wide shot of a desert caravan at golden hour…'
+            }
             className="text-[12.5px] leading-relaxed"
           />
           {recipe?.description && <div className="mt-1 line-clamp-1 text-[10.5px] text-fg-3">{recipe.description}</div>}
         </div>
 
-        {h3 && recipe && <GenCastSound value={cast} onChange={setCast} recipeId={recipe.id} hasFirstFrame={typeof params.firstFrame === 'string'} />}
+        {h3 && recipe && <GenCastSound value={cast} onChange={setCast} recipeId={recipe.id} hasFirstFrame={typeof params.firstFrame === 'string'} audio={!long} />}
+        {h3 && recipe && long && <LongSceneForm value={scene} onChange={setScene} recipe={recipe} prompt={tagged.text} people={castIds.map((id) => db.get('characters', id)).filter((c) => !!c)} quality={typeof params.videoQuality === 'string' ? params.videoQuality : undefined} />}
+
+        {recipe &&
+          recipe.params
+            .filter((p) => p.type === 'layout')
+            .map((p) => (
+              // Models that read where things go (MOSS-Image, Ideogram 4) and editors that change only boxed parts.
+              <div key={p.key} className="mt-2.5">
+                <LayoutField value={params[p.key]} onChange={(v) => setParams((s) => ({ ...s, [p.key]: v }))} mode={p.layout ?? 'moss'} values={params} sourceKey={p.source} label={p.layout === 'edit' ? 'Change only parts of it' : 'Where things go'} help={p.help} />
+              </div>
+            ))}
+
+        {recipe && kind !== 'audio' && recipe.params.some((p) => p.type === 'loras') && (
+          // LoRAs for the model that runs (only the ones made for it are offered first); their words go into the prompt.
+          <div className="mt-2.5">
+            <div className="mb-1 truncate text-[10.5px] font-semibold tracking-wide text-fg-3 uppercase">LoRAs</div>
+            <LoraStack
+              value={Array.isArray(params.loras) ? (params.loras as LoraRef[]) : []}
+              onChange={(v) => setParams((s) => ({ ...s, loras: v }))}
+              baseModelMatch={recipe.baseModelMatch}
+              onInsertWords={(words) =>
+                setPrompt((cur) => {
+                  const add = words.filter((w) => w && !cur.toLowerCase().includes(w.toLowerCase()))
+                  if (!add.length) return cur
+                  // a clip's prompt ends on its soundscape: its words go first
+                  return kind === 'video' ? [add.join(', '), cur.trim()].filter(Boolean).join('. ') : [cur.trim(), add.join(', ')].filter(Boolean).join(', ')
+                })
+              }
+            />
+          </div>
+        )}
 
         {keyParams.length > 0 && (
           <div className="mt-2.5 grid grid-cols-2 gap-2">
-            {keyParams.map((p) => (
+            {keyParams.filter((p) => !(long && h3 && p.key === 'duration')).map((p) => (
               <ParamControl key={p.key} spec={p} value={params[p.key]} onChange={(v) => setParams((s) => ({ ...s, [p.key]: v }))} />
             ))}
           </div>
         )}
-        {kind === 'image' && recipe && (
-          // Every other setting of the image model: checkpoint, LoRAs, sampling, size, hires fix…
+        {recipe && (
+          // Every other setting of the model: checkpoint, LoRAs, sampling, size, hires fix… (a clip's steps, shift,
+          // quality and seed; a sound's sampler and guidance)
           <ImageSettingsButton
             className="mt-2.5"
+            kind={kind}
             recipeId={recipe.id}
-            onRecipe={(id) => id && setRecipeId((r) => ({ ...r, image: id }))}
+            onRecipe={(id) => id && setRecipeId((r) => ({ ...r, [kind]: id }))}
             params={overrides}
             onParams={(patch) => setParams((s) => ({ ...defaultsOf(recipe), ...mergeImageParams(s, patch) }))}
             automatic={false}
-            omit={keyParams.map((p) => p.key)}
+            omit={[...keyParams.map((p) => p.key), 'loras']}
             context={params}
           />
         )}
 
         <div className="mt-3 flex items-center gap-2">
-          <div className="flex items-center rounded-lg border border-line bg-white/[0.03] p-0.5">
+          <div className={cn('flex items-center rounded-lg border border-line bg-white/[0.03] p-0.5', long && h3 && 'hidden')}>
             {[1, 2, 4].map((n) => (
               <button
                 key={n}
@@ -297,12 +470,14 @@ export function GenSpace(): React.JSX.Element {
               </button>
             ))}
           </div>
-          <div className="flex-1 text-[10.5px] text-fg-3">{recipe?.estSeconds ? `${formatEta(recipe.estSeconds * batch)}` : ''}</div>
-          <Button variant="primary" size="sm" className="max-md:h-9 max-md:px-3.5" icon={<Sparkles className="size-3.5" />} loading={busy} disabled={!recipe || !prompt.trim() || !!missingRequired} onClick={() => void go()}>
-            Generate
+          <div className="flex-1 text-[10.5px] text-fg-3">{long && h3 ? (stage ? `${stage}…` : '') : recipe?.estSeconds ? `${formatEta(recipe.estSeconds * batch)}` : ''}</div>
+          <Button variant="primary" size="sm" className="max-md:h-9 max-md:px-3.5" icon={<Sparkles className="size-3.5" />} loading={busy} disabled={!recipe || !prompt.trim() || (!!missingRequired && !(long && h3 && missingRequired.key === 'images' && (castIds.length > 0 || typeof params.firstFrame === 'string')))} onClick={() => void go()}>
+            {long && h3 ? `Make the scene · ${clockOf(joinedSeconds(planSegments(scene.seconds)))}` : 'Generate'}
           </Button>
         </div>
         {missingRequired && <div className="mt-1.5 text-right text-[10.5px] text-fg-3">Add {missingRequired.label.toLowerCase()} first</div>}
+
+        <SceneCards timelineId={tl.id} />
 
         <div className="mt-4 flex items-center justify-between">
           <span className="label-caps">From this timeline</span>

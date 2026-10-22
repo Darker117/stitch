@@ -1,5 +1,6 @@
-// One generation turn (streamed) plus background upkeep: auto summarization
-// of passages that fell out of the window and the memory bank. Story scripts'
+// One generation turn (streamed) plus background upkeep: the story's memory
+// (Hindsight's system, `hindsight-run.ts`) and auto summarization of passages that fell out of the
+// window. Story scripts'
 // Context hook runs between building the context and calling the model.
 // Thinking (`thinking.ts`): the narrator's level and budget go with the request,
 // and the context keeps room for them on servers that load the model with it.
@@ -11,14 +12,15 @@ import { withTextTurn } from '@/lib/flows'
 import { contextWindow, type LlmChoice } from '@/lib/llm'
 import { db } from '@/stores/db'
 import { toast } from '@/stores/toast'
-import { extractMemories, summarize } from './ai'
+import { summarize } from './ai'
 import { buildContext, type ContextResult, type ScriptedInput } from './context'
 import { NoModelError, storyModel } from './llm'
 import { applyPrefill, hideLeadingBlock, prefillSupported, type ReplyPrefill } from './scripts/format'
 import { hasScriptHook, runContextScripts, scriptMemory } from './scripts/play'
 import { cleanOutput, contextLine, isAiAction, streamingDisplay } from './text'
 import { helperEffort, inputThinking, narratorThink, ThinkTimer, type ThinkPlan } from './thinking'
-import { nanoid } from 'nanoid'
+import type { MemoryBank } from '@shared/hindsight'
+import { recallInput, stopRemembering, updateMemory } from './hindsight-run'
 
 export interface TurnResult {
   text: string
@@ -50,7 +52,7 @@ export function turnThinking(adv: Pick<Adventure, 'settings'>, llm: LlmChoice | 
   return narratorThink(adv.settings, kind, info, { contextLength: Math.min(adv.settings.contextLength, contextWindow(llm) ?? Infinity), prefill })
 }
 
-export function contextFor(adv: Adventure, history: StoryAction[], llm?: LlmChoice): ContextResult {
+export function contextFor(adv: Adventure, history: StoryAction[], llm?: LlmChoice, recalled: { bank?: MemoryBank; vector?: number[] } = {}): ContextResult {
   const choice = llm ?? storyModel(adv)
   // Scripts' state.memory takes precedence over the plot components (as in AID).
   const mem = scriptMemory(adv)
@@ -59,6 +61,10 @@ export function contextFor(adv: Adventure, history: StoryAction[], llm?: LlmChoi
     plot,
     cards: adv.cards,
     memories: adv.memories,
+    memory: adv.memory,
+    // The story's memory bank (as the store has it, unless the turn fetched it with the moment's embedding).
+    bank: recalled.bank ?? db.get('storyMemory', adv.id),
+    bankVector: recalled.vector,
     actions: history,
     settings: adv.settings,
     player: adv.player,
@@ -131,7 +137,15 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
   const done = withTextTurn(llm, async () => {
     // Stopped before it began: no scripts run, nothing is sent.
     if (aborted) throw new Error('Stopped')
-    const ctx = contextFor(adv, history, llm)
+    // The memory recalls for this moment (its meaning search embeds the latest passages first, when it can).
+    const moment = history
+      .filter((a) => a.type !== 'see' && a.text.trim())
+      .slice(-3)
+      .map((a) => a.text)
+      .join('\n')
+    const recalled = await recallInput(adv, moment).catch(() => ({}))
+    if (aborted) throw new Error('Stopped')
+    const ctx = contextFor(adv, history, llm, recalled)
     sent = ctx
     // Context hook: scripts may rewrite what the model sees.
     const scripted = await runContextScripts(adv.id, history, ctx)
@@ -190,21 +204,21 @@ const busy = new Set<string>()
 /** Each story's upkeep in progress: a new turn, or leaving the story, stops it. */
 const running = new Map<string, AbortController>()
 
-/** Stop the story's summary / memory upkeep in progress (a turn starts, or the story was left). */
+/** Stop the story's summary / memory upkeep in progress, and the Memory tab's Remember now (a turn starts, or the story was left). */
 export function stopUpkeep(advId: string): void {
   running.get(advId)?.abort()
+  stopRemembering(advId)
 }
 
 /**
  * Summaries / memories the model came back empty for (this session): after two misses in a row they're skipped
- * until `RETRY_AFTER` more passages are in, and the user hears about it once. `memChecked` = the last action a
- * memory pass read when it found nothing new.
+ * until `RETRY_AFTER` more passages are in, and the user hears about it once.
  */
 interface Miss {
   count: number
   until: number
 }
-const misses = new Map<string, { summary?: Miss; memories?: Miss; told?: boolean; memChecked?: number }>()
+const misses = new Map<string, { summary?: Miss; memories?: Miss; told?: boolean }>()
 const RETRY_AFTER = 6
 
 const skipped = (m: Miss | undefined, passages: number): boolean => !!m && m.count >= 2 && passages < m.until
@@ -218,7 +232,7 @@ function missed(advId: string, part: 'summary' | 'memories', passages: number): 
   misses.set(advId, memo)
   if (m.count === 2 && !memo.told) {
     memo.told = true
-    toast.info(part === 'summary' ? 'Couldn’t update the story summary' : 'Couldn’t update the story’s memories', 'The story model returned nothing — try a lower thinking level for helpers.')
+    toast.info(part === 'summary' ? 'Couldn’t update the story summary' : 'Couldn’t update the story’s memory', 'The story model returned nothing usable — try a lower thinking level for helpers, or a bigger model.')
   }
 }
 
@@ -249,6 +263,16 @@ export async function upkeep(advId: string, ctx: ContextResult): Promise<void> {
     const run = { effort: helperEffort(adv.settings, 'upkeep'), signal }
     const count = adv.actions.filter(isAiAction).length
 
+    // Memory (Hindsight's system, `hindsight-run.ts`): the passages played since become facts, observations form from
+    // them and the standing answers (where things stand, the goal, the people, open threads, the world) are kept current.
+    if (adv.settings.memoryBank && !skipped(misses.get(advId)?.memories, count)) {
+      const r = await updateMemory(advId, ctx.firstIncluded, llm, run)
+      if (signal.aborted) return
+      if (r === 'failed') missed(advId, 'memories', count)
+      else if (r === 'wrote') settled(advId, 'memories')
+      adv = db.get('adventures', advId) ?? adv
+    }
+
     // Auto summarization: fold everything before the context window into the summary.
     const upTo = adv.summaryUpTo ?? 0
     if (adv.settings.autoSummarize && ctx.firstIncluded > upTo && !skipped(misses.get(advId)?.summary, count)) {
@@ -269,39 +293,6 @@ export async function upkeep(advId: string, ctx: ContextResult): Promise<void> {
           if (signal.aborted) return
           console.warn('[stories] summary failed', err)
           missed(advId, 'summary', count)
-        }
-      }
-    }
-    if (signal.aborted) return
-
-    // Memory bank: every ~8 actions, remember a few durable facts (also when the summary didn't work out).
-    if (adv.settings.memoryBank && !skipped(misses.get(advId)?.memories, count)) {
-      const last = Math.max(
-        adv.memories.reduce((m, x) => Math.max(m, x.upTo), -1),
-        misses.get(advId)?.memChecked ?? -1
-      )
-      const end = adv.actions.length - 1
-      if (end - last >= 8) {
-        const memories = adv.memories.map((m) => m.text)
-        try {
-          const facts = await withTextTurn(llm, () => extractMemories(passages(adv!.actions.slice(last + 1)), memories, llm, run), signal)
-          if (!facts) missed(advId, 'memories', count)
-          else {
-            settled(advId, 'memories')
-            // Nothing new is an answer too: these passages are done.
-            misses.set(advId, { ...misses.get(advId), memChecked: end })
-            if (facts.length) {
-              const now = Date.now()
-              await db.update('adventures', advId, (cur) => ({
-                ...cur,
-                memories: [...cur.memories, ...facts.map((text) => ({ id: nanoid(8), text, upTo: end, createdAt: now }))]
-              }))
-            }
-          }
-        } catch (err) {
-          if (signal.aborted) return
-          console.warn('[stories] memories failed', err)
-          missed(advId, 'memories', count)
         }
       }
     }

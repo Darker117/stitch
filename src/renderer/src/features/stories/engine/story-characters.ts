@@ -42,7 +42,7 @@ import { LIMITS, newCard } from './defaults'
 import { completeJson, storyModel } from './llm'
 import { helperEffort } from './thinking'
 import { isAiAction } from './text'
-import { isLocationCard, makeLocationSheet, resumeLocationSheets } from './location-sheets'
+import { isLocationCard, makeLocationSheet, missingViews, resumeLocationSheets } from './location-sheets'
 
 /** Someone the scene director sees in a shot. */
 export interface StoryPerson {
@@ -94,6 +94,20 @@ async function linkCard(ref: StoryRef, cardId: ID, characterId: ID): Promise<voi
   const old = getStory(ref)?.cards.find((c) => c.id === cardId)?.characterId
   const dangling = !!old && old !== characterId && !db.get('characters', old) && !(await invoke('db:get', 'characters', old).catch(() => true))
   return editStory(ref, (cur) => ({ cards: cur.cards.map((c) => (c.id === cardId && (!c.characterId || (dangling && c.characterId === old)) ? { ...c, characterId } : c)) }))
+}
+
+/**
+ * Delete a character: into the Trash with the story cards it was linked to noted, then those cards become plain cards
+ * (a restore links them again).
+ */
+export async function deleteCharacter(characterId: ID): Promise<void> {
+  await Promise.all([loadCollection('adventures'), loadCollection('scenarios')]).catch(() => {})
+  const cardLinks = [
+    ...db.all('adventures').flatMap((d) => d.cards.filter((c) => c.characterId === characterId).map((c) => ({ kind: 'adventures' as const, id: d.id, cardId: c.id, cast: !!c.cast }))),
+    ...db.all('scenarios').flatMap((d) => d.cards.filter((c) => c.characterId === characterId).map((c) => ({ kind: 'scenarios' as const, id: d.id, cardId: c.id, cast: !!c.cast })))
+  ]
+  await db.remove('characters', characterId, { meta: { cardLinks } })
+  await unlinkCharacterCards(characterId)
 }
 
 /**
@@ -1265,7 +1279,10 @@ export function useStoryCharacters<T extends StoryDoc>(kind: StoryKind, doc: T |
   }, [ref, cards, s?.auto, s?.sheets, oursKey, lead])
 
   // Location sheets on their own: location cards with none get one (a card being written waits until it settles).
-  const unsheeted = useMemo(() => (cards ?? []).filter((c) => isLocationCard(c) && c.name.trim() && c.entry.trim() && !c.sheet).map((c) => c.id).join(','), [cards])
+  const unsheeted = useMemo(
+    () => (cards ?? []).filter((c) => isLocationCard(c) && c.name.trim() && c.entry.trim() && (!c.sheet || (!c.sheet.pending && !c.sheet.error && missingViews(c).some((v) => v.startsWith('inside'))))).map((c) => c.id).join(','),
+    [cards]
+  )
   useEffect(() => {
     if (!ref || !lead || !s?.locations || !unsheeted) return
     const t = setTimeout(() => {
@@ -1273,6 +1290,8 @@ export function useStoryCharacters<T extends StoryDoc>(kind: StoryKind, doc: T |
       if (!doc) return
       void (async () => {
         for (const c of doc.cards.filter((x) => isLocationCard(x) && x.name.trim() && x.entry.trim() && !x.sheet)) await makeLocationSheet(ref, c.id, { background: true }).catch((err) => console.warn('[location sheets]', errorText(err)))
+        // A building painted before sheets had an inside gets its main room (once: a failed run leaves its error and waits).
+        for (const c of doc.cards.filter((x) => isLocationCard(x) && x.sheet && !x.sheet.pending && !x.sheet.error && missingViews(x).some((v) => v.startsWith('inside')))) await makeLocationSheet(ref, c.id, { background: true, only: missingViews(c).filter((v) => v.startsWith('inside')) }).catch((err) => console.warn('[location sheets]', errorText(err)))
       })()
     }, 4000)
     return () => clearTimeout(t)

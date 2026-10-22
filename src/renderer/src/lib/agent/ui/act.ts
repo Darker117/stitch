@@ -157,6 +157,7 @@ export function guardStep(step: UiStep, t: Target, g: Guard): StepResult | null 
   const where = `${t.role} "${t.label}"${t.layer ? ` in ${t.layer}` : t.section ? ` (${t.section})` : ''}`
   const zone = t.el.closest('[data-agent-block]')?.getAttribute('data-agent-block')
   if (zone === 'approval') return refuse('That control answers a request the user decides on themselves (an approval or permission prompt). Ask them to choose.')
+  if (zone === 'mind') return refuse('That’s the Mind page — the user’s alone. Agents never read or change it.')
   if (zone && !(step.action === 'click' && SAFE_CLOSE.test(t.label)) && step.action !== 'scroll' && step.action !== 'hover')
     return refuse('That’s part of signing in, pairing or entering credentials — the user does that themselves. Tell them where it is (it’s on screen now).')
   if (t.role === 'file') return refuse('Agents don’t pick files from the user’s disk here. Ask the user to choose the file, or use a tool that imports by path (import_files).')

@@ -14,7 +14,7 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
 import { useIsPresent, useReducedMotion } from 'motion/react'
 import { cn } from '@/lib/utils'
-import { useIdle } from '@/lib/idle'
+import { useDecorRest } from '@/lib/idle'
 
 // ─── The sprite ──────────────────────────────────────────────────────────────
 
@@ -827,7 +827,7 @@ function runTrack(canvas: HTMLCanvasElement, right: number | undefined, rest0: b
 export function UnicornRun({ className, right }: { className?: string; right?: number }): React.JSX.Element {
   const ref = useRef<HTMLCanvasElement>(null)
   const track = useRef<Track | null>(null)
-  const idle = useIdle()
+  const idle = useDecorRest()
   const reduced = !!useReducedMotion()
   const present = useIsPresent()
   const rest = idle || reduced

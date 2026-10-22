@@ -8,7 +8,7 @@
 //                                              https on huggingface.co / civitai.com (+ their CDN redirects) only,
 //                                              the main's key goes to that host only and is never stored
 //   op models.cancel {id} · models.downloads → the downloads this main started
-//   op models.remove {folder,name}           → a model file to the Recycle Bin (never a permanent delete)
+//   op models.remove {folder,name}           → a model file deleted (at once, like this PC's own: models skip the Trash)
 //   PUT /api/node/model?folder&name&size&mtime&offset → a copy from the main, appended from `offset` on resume;
 //                                              never over an existing file
 //
@@ -26,7 +26,7 @@ import { civitaiOrigin } from '../services/models/civitai'
 import { HF_ORIGIN } from '../services/models/hf'
 import { destinationDir, inside, LAYOUT, MODEL_EXT, modelRoots } from '../services/models/home'
 import { invalidateLibrary } from '../services/models/library'
-import { invalidateInventory, trashModel } from '../services/models/manager'
+import { deleteModel, invalidateInventory } from '../services/models/manager'
 import { modelDrives, scanModelFiles } from './inventory'
 import { incoming, registerIncoming } from './node-incoming'
 import { listMains, type StoredMain } from './store'
@@ -415,7 +415,7 @@ export const MODEL_OPS: Record<string, Op> = {
     if (!p) throw new Error(`${String(a.name).split('/').pop()} isn't on ${hooks.nodeName()}`)
     const finished = partial ? p.replace(/\.part$/i, '') : p
     if (receiving.has(finished) || isDownloading(finished)) throw new Error('That file is still being copied or downloaded — cancel the transfer instead')
-    await trashModel(p)
+    await deleteModel(p)
     if (partial) setPart(finished, null)
     filesChanged()
     return null

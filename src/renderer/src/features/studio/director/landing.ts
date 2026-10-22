@@ -8,7 +8,8 @@
 import { useEffect } from 'react'
 import type { Production } from '@shared/production'
 import type { ID, Timeline } from '@shared/types'
-import { invoke } from '@/lib/api'
+import { errorText, invoke } from '@/lib/api'
+import { putCaptions, type CaptionLine } from '../film/captions'
 import { db, useCollection } from '@/stores/db'
 import { carve, clipEnd, clipForAsset, newTimeline, sourceLength } from '../model'
 import { editor, useEditor } from '../store'
@@ -96,6 +97,30 @@ export async function landShots(prodId: ID, opts: { all?: boolean; only?: ID[]; 
   })
   if (Object.keys(placed).length) await db.update('productions', prodId, (cur) => ({ ...cur, shots: cur.shots.map((s) => (placed[s.id] ? { ...s, placed: placed[s.id] } : s)), updatedAt: Date.now() }))
   return Object.keys(placed).length
+}
+
+/**
+ * The production's lines as the cut's captions (FilmCraft's caption track "Lines"): each from its time in its shot to
+ * the next line or the shot's end. Nothing happens where FilmCraft isn't (an older PC behind a phone).
+ */
+export async function cutCaptions(p: Production, timelineId: ID): Promise<string | undefined> {
+  const { starts } = layout(p.shots)
+  const lines: CaptionLine[] = []
+  p.shots.forEach((s, i) => {
+    const ls = (s.lines ?? []).filter((l) => l.text.trim())
+    ls.forEach((l, j) => {
+      const start = starts[i] + (l.at ?? (j * s.duration) / Math.max(1, ls.length))
+      const next = ls[j + 1]?.at !== undefined ? starts[i] + ls[j + 1].at! : starts[i] + s.duration
+      lines.push({ start, end: Math.min(next, starts[i] + s.duration), text: l.text, speaker: l.speaker })
+    })
+  })
+  if (!lines.length) return undefined
+  try {
+    const n = await putCaptions(timelineId, lines, { name: 'Lines' })
+    return `${n} lines as captions (track “Lines”)`
+  } catch (err) {
+    return `no captions: ${errorText(err)}`
+  }
 }
 
 let busy = false

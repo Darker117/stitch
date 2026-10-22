@@ -3,8 +3,9 @@
 // PCs), starting / stopping ComfyUI, the text engine and the voice engine, freeing GPU memory, installing what a
 // recipe needs, updates and Wallpaper Engine wallpapers. Anything that stops, unloads, downloads or restarts asks
 // for the user's yes first.
-import { Cpu, Download, Gauge, Power, RefreshCw, Server, Wallpaper } from 'lucide-react'
+import { Cpu, Download, Gauge, ScrollText, Power, RefreshCw, Server, Wallpaper } from 'lucide-react'
 import type { ThemeSettings, UpdateState } from '@shared/types'
+import { strataOf, type StrataInstallRequest, type StrataStatus } from '@shared/strata'
 import { invoke } from '@/lib/api'
 import { accentsForBackground } from '@/lib/theme'
 import { isPhone } from '@/lib/platform'
@@ -27,7 +28,7 @@ const CONFIRM = { confirm: { type: 'boolean', description: 'Only after the user 
 async function statusPart(part: string): Promise<Record<string, unknown>> {
   const want = (p: string): boolean => part === 'all' || part === p
   const out: Record<string, unknown> = {}
-  const [mem, comfy, llama, voice, harness, update, remote, cluster] = await Promise.all([
+  const [mem, comfy, llama, voice, harness, update, remote, cluster, strata] = await Promise.all([
     want('gpus') ? within(invoke('gpu:memory'), 6000) : undefined,
     want('comfyui') ? within(invoke('comfy:status')) : undefined,
     want('text_engine') ? within(invoke('llama:status')) : undefined,
@@ -35,7 +36,8 @@ async function statusPart(part: string): Promise<Record<string, unknown>> {
     want('agents') ? within(invoke('agents:status')) : undefined,
     want('updates') ? within(invoke('update:get')) : undefined,
     want('phone') ? within(invoke('remote:status')) : undefined,
-    want('computers') ? within(invoke('cluster:status')) : undefined
+    want('computers') ? within(invoke('cluster:status')) : undefined,
+    want('strata') || want('text_engine') ? within(invoke('strata:status')) : undefined
   ])
   if (want('gpus'))
     out.gpus = mem
@@ -66,6 +68,14 @@ async function statusPart(part: string): Promise<Record<string, unknown>> {
       ...(llama.devices?.length ? { on: llama.devices.map((d) => `${d.label} ${Math.round(d.split * 100)}%`) } : {}),
       ...(llama.step ? { doing: llama.step.label } : {}),
       ...(llama.error ? { error: llama.error } : {})
+    }
+  if ((want('strata') || want('text_engine')) && strata && strata.state !== 'missing')
+    out.strata = {
+      state: strata.state,
+      ...(strata.modelName ? { running: strata.modelName, loaded: strata.loaded !== false, ...(strata.busy ? { busy: true } : {}), ...(strata.external ? { started_outside_stitch: true } : {}) } : {}),
+      ...(strata.load ? { loading: strata.load.step } : {}),
+      installed: strata.models.map((m) => m.name),
+      ...(strata.install?.running ? { installing: `${strata.install.title}${strata.install.step ? ` · ${strata.install.step}` : ''}` } : {})
     }
   if (want('voice') && voice)
     out.voice_engine = {
@@ -106,11 +116,25 @@ export const tools: AppTool[] = [
       name: 'system_status',
       group: 'system',
       description:
-        'What runs underneath, in one read: every GPU (this PC’s and linked PCs’) with memory used and what holds it (holder ids for free_gpu_memory), ComfyUI instances, the llama.cpp text engine, the voice engine and its models, agent engines (DeepSeek Harness / Hermes), updates, the phone link and linked PCs. `part` reads only one of them.',
-      parameters: { type: 'object', properties: { part: { type: 'string', enum: ['all', 'gpus', 'comfyui', 'text_engine', 'voice', 'agents', 'updates', 'phone', 'computers'], description: 'Default all.' } } }
+        'What runs underneath, in one read: every GPU (this PC’s and linked PCs’) with memory used and what holds it (holder ids for free_gpu_memory), ComfyUI instances, the llama.cpp text engine, Strata (the big local model), the voice engine and its models, agent engines (DeepSeek Harness / Hermes), updates, the phone link and linked PCs. `part` reads only one of them.',
+      parameters: { type: 'object', properties: { part: { type: 'string', enum: ['all', 'gpus', 'comfyui', 'text_engine', 'strata', 'voice', 'agents', 'updates', 'phone', 'computers'], description: 'Default all.' } } }
     },
     ui: { running: 'Checking the system', done: 'Checked the system', icon: Gauge, detail: 'part' },
     run: async (args) => ok(await statusPart(str(args.part) || 'all'))
+  },
+  {
+    spec: {
+      name: 'app_log',
+      group: 'system',
+      description:
+        'The last lines of Stitch’s own log (logs/main.log on the PC): crashes, hangs (with what held the app up), errors talking to model servers (LM Studio, Ollama, llama.cpp, OpenAI…), failed renders and engine problems. `filter` keeps only lines containing it (e.g. "llm", "hang", "crash", "comfy"). Read it when something failed and the reason isn’t on screen.',
+      parameters: { type: 'object', properties: { lines: { type: 'number', description: 'How many (default 60, at most 400).' }, filter: { type: 'string' } } }
+    },
+    ui: { running: 'Reading the log', done: 'Read the log', icon: ScrollText, detail: 'filter' },
+    run: async (args) => {
+      const lines = await invoke('app:logTail', typeof args.lines === 'number' ? args.lines : 60, str(args.filter) || undefined)
+      return ok({ lines: lines.length ? lines : ['(nothing logged yet — or nothing matches)'] })
+    }
   },
   {
     spec: {
@@ -142,6 +166,92 @@ export const tools: AppTool[] = [
         await invoke('comfy:launch', c.connectorId)
       } else return fail('action is start, stop, restart or logs.')
       return ok({ instance: c.name, done: action, note: action === 'stop' ? 'Stopped.' : 'Starting — it takes a little while to come online (system_status part comfyui).' })
+    }
+  },
+  {
+    spec: {
+      name: 'comfyui_engine',
+      group: 'system',
+      description:
+        'Stitch’s own ComfyUI (Settings → GPUs → ComfyUI): status (version, where, in use, updates, the address for other apps); setup (downloads Python + PyTorch, ~7 GB — always the user’s yes); check_update; update (to the latest release or `version`: installed next to the one in use, checked against Stitch’s recipes, switched once renders are done — ask first); rollback (back to the version before); use ("bundled" = Stitch’s own, "external" = the user’s own ComfyUI folder / Stability Matrix); auto_start / auto_update (true/false); expose (other apps: on, host "local" | "lan", port, cors — opening it to the network always needs the user’s yes).',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['status', 'setup', 'check_update', 'update', 'rollback', 'use', 'auto_start', 'auto_update', 'expose'] },
+          version: { type: 'string', description: 'update: a release ("0.43.0"); default the latest.' },
+          dir: { type: 'string', description: 'setup: the folder (default the suggested drive).' },
+          which: { type: 'string', enum: ['bundled', 'external'], description: 'use: which ComfyUI Stitch runs.' },
+          on: { type: 'boolean', description: 'auto_start / auto_update / expose.' },
+          host: { type: 'string', enum: ['local', 'lan'], description: 'expose: this PC only, or the network.' },
+          port: { type: 'number', description: 'expose: default 8188.' },
+          cors: { type: 'string', description: 'expose: web pages allowed ("*" any, origins comma-separated, "" apps only).' },
+          ...CONFIRM
+        },
+        required: ['action']
+      }
+    },
+    ui: { running: 'Working on ComfyUI', done: 'Worked on ComfyUI', icon: Server, detail: 'action' },
+    run: async (args, ctx) => {
+      if (isPhone && str(args.action) !== 'status') return fail('Stitch’s ComfyUI is set up and changed on the PC.')
+      const st = await invoke('comfyEngine:status')
+      const action = str(args.action)
+      const view = (s: typeof st): Record<string, unknown> => ({
+        bundled: s.bundled,
+        installed: s.installed ? { version: s.installed.version, torch: s.installed.torch, cuda: s.installed.cuda, previous: s.installed.previous?.version } : null,
+        in_use: s.inUse,
+        folder: s.root,
+        your_comfyui: s.external,
+        busy: s.busy ? (s.activity?.label ?? s.busy) : undefined,
+        error: s.error,
+        update: s.update.latest ? { latest: s.update.latest, available: !!s.update.available, failed: s.update.failed } : undefined,
+        other_apps: s.expose.on ? { urls: s.expose.urls, answering: s.expose.target?.name, error: s.expose.error } : 'off'
+      })
+      if (action === 'status') return ok(view(st))
+      const e = useSettings.getState().settings?.comfyEngine ?? {}
+      if (action === 'setup') {
+        if (st.installed) return ok({ note: `ComfyUI ${st.installed.version} is already set up.`, ...view(st) })
+        if (args.confirm !== true) return askFirst('Setting up Stitch’s ComfyUI', `downloads Python and PyTorch for this PC (about ${st.gpu ? 7 : 2} GB) into ${str(args.dir) || 'the suggested folder'}`)
+        void invoke('comfyEngine:install', str(args.dir) ? { dir: str(args.dir) } : null).catch(() => {})
+        return ok({ started: true, note: 'Setting up — progress shows in Settings → GPUs → ComfyUI (comfyui_engine status).' })
+      }
+      if (action === 'check_update') return ok({ ...(await invoke('comfyEngine:checkUpdate')) })
+      if (action === 'update') {
+        if (!st.installed) return fail('Stitch’s ComfyUI isn’t set up yet (action setup).')
+        if (!confirmed(args, ctx, 'caution')) return askFirst(`Updating ComfyUI${str(args.version) ? ` to ${str(args.version)}` : ''}`, 'installs it next to the one in use and switches once its checks pass and renders are done')
+        void invoke('comfyEngine:update', str(args.version) || null).catch(() => {})
+        return ok({ started: true })
+      }
+      if (action === 'rollback') {
+        if (!st.installed?.previous) return fail('There is no earlier version to go back to.')
+        if (!confirmed(args, ctx, 'caution')) return askFirst(`Going back to ComfyUI ${st.installed.previous.version}`, 'Stitch’s ComfyUIs restart into it once their renders are done')
+        void invoke('comfyEngine:rollback').catch(() => {})
+        return ok({ started: true })
+      }
+      if (action === 'use') {
+        const which = str(args.which)
+        if (which !== 'bundled' && which !== 'external') return fail('which is "bundled" or "external".')
+        if (which === 'external' && !st.external) return fail('There’s no other ComfyUI on this PC (Settings → General → ComfyUI folder).')
+        if (which === 'bundled' && !st.installed) return fail('Stitch’s ComfyUI isn’t set up yet (action setup).')
+        await useSettings.getState().update({ comfyEngine: { use: which } })
+        await invoke('gpu:apply')
+        return ok({ using: which === 'bundled' ? 'Stitch’s own ComfyUI' : st.external })
+      }
+      if (action === 'auto_start' || action === 'auto_update') {
+        if (typeof args.on !== 'boolean') return fail('on is true or false.')
+        await useSettings.getState().update(action === 'auto_start' ? { comfyEngine: { autoStart: args.on }, comfyAutoLaunch: args.on } : { comfyEngine: { autoUpdate: args.on } })
+        return ok({ [action]: args.on })
+      }
+      if (action === 'expose') {
+        const host = args.host === 'lan' ? 'lan' : args.host === 'local' ? 'local' : (e.expose?.host ?? 'local')
+        const on = typeof args.on === 'boolean' ? args.on : true
+        // Its own sign-in-less API on the network: the user's yes every time, whatever the approval mode.
+        if (on && host === 'lan' && args.confirm !== true) return askFirst('Opening Stitch’s ComfyUI to your network', 'anyone on the network can run workflows and install custom nodes on it — it has no sign-in')
+        const port = typeof args.port === 'number' && args.port >= 1024 && args.port < 65536 ? Math.round(args.port) : e.expose?.port
+        await useSettings.getState().update({ comfyEngine: { expose: { ...e.expose, on, host, ...(port ? { port } : {}), ...(typeof args.cors === 'string' ? { cors: args.cors } : {}) } } })
+        await new Promise((r) => setTimeout(r, 600))
+        return ok(view(await invoke('comfyEngine:status')).other_apps as Record<string, unknown>)
+      }
+      return fail('action is status, setup, check_update, update, rollback, use, auto_start, auto_update or expose.')
     }
   },
   {
@@ -191,6 +301,103 @@ export const tools: AppTool[] = [
         return ok({ state: s.state, ...(s.model ? { model: s.model } : {}), ...(s.error ? { error: s.error } : {}), note: s.state === 'running' ? 'Loaded.' : 'Loading — check with text_engine status.' })
       }
       return fail('action is status, load, unload or logs.')
+    }
+  },
+  {
+    spec: {
+      name: 'strata',
+      group: 'system',
+      description:
+        'Strata — the big local text model (Qwen3.8-Flash-Next, 125B, on this PC’s GPU + RAM; Settings → Text engine → Strata). status: running / loading step by step / installed models / install progress. start (model = an installed model’s id or name; loading takes a minute or more), stop (a Strata the user runs themselves is only unloaded), unload / load (the server stays; it also loads by itself on the next request), models, catalog (what its setup offers and what fits this PC), plan (an install’s download / disk / RAM check — nothing runs), install (downloads 58–111 GB: ALWAYS ask the user first, confirm: true only after they agreed to that size), install_progress, cancel_install, logs, settings (start_on_use, give_way, idle_unload minutes, reserve_gb, keep_running). Its models are under connector "Strata" in the model pickers.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['status', 'start', 'stop', 'unload', 'load', 'models', 'catalog', 'plan', 'install', 'install_progress', 'cancel_install', 'logs', 'settings'] },
+          model: { type: 'string', description: 'start: installed model id ("swift-iq3_xxs") or name. plan / install: the size (Q2_0, IQ2_XS, IQ3_XXS, IQ3_S, IQ1_M, UD-IQ4_XS…).' },
+          family: { type: 'string', description: 'plan / install: qwen, swift, coder, unsloth.' },
+          context: { type: 'number', description: 'plan / install: context in tokens (from catalog contexts).' },
+          images: { type: 'string', enum: ['no', 'gpu', 'cpu'], description: 'plan / install: let it read pictures.' },
+          gpus: { type: 'array', items: { type: 'number' }, description: 'plan / install: GPUs sharing the model (nvidia-smi numbers).' },
+          gguf_dir: { type: 'string', description: 'plan / install: a folder with model files the user already has (nothing is downloaded).' },
+          which: { type: 'string', enum: ['server', 'engine', 'setup'], description: 'logs.' },
+          start_on_use: { type: 'boolean' },
+          give_way: { type: 'boolean' },
+          idle_unload: { type: 'number', description: 'Minutes (0 = never).' },
+          reserve_gb: { type: 'number', description: 'VRAM left free per GPU when Stitch starts it (0 = its default).' },
+          keep_running: { type: 'boolean' },
+          ...CONFIRM
+        },
+        required: ['action']
+      }
+    },
+    ui: { running: 'Working on Strata', done: 'Worked on Strata', icon: Cpu, detail: 'action' },
+    run: async (args, ctx) => {
+      const action = str(args.action)
+      const brief = (st: StrataStatus): Record<string, unknown> => ({
+        state: st.state,
+        ...(st.dir ? { folder: st.dir, own_copy: !!st.own } : { note: 'Not set up: install it (catalog → plan → install with the user’s yes) or the user points Stitch at their Strata folder in Settings → Text engine → Strata.' }),
+        ...(st.modelName ? { running: st.modelName, loaded: st.loaded !== false, busy: !!st.busy, ...(st.external ? { started_outside_stitch: true } : {}) } : {}),
+        ...(st.load ? { loading: { step: st.load.step, detail: st.load.detail, progress: st.load.progress, seconds: Math.round((Date.now() - st.load.startedAt) / 1000) } } : {}),
+        ...(st.error ? { error: st.error } : {}),
+        models: st.models.map((m) => ({ id: m.id, name: m.name, title: m.title, context: m.context, images: m.images, ready: m.ready })),
+        ...(st.install ? { install: { running: st.install.running, title: st.install.title, step: st.install.step, download: st.install.download, result: st.install.result, error: st.install.error } } : {})
+      })
+      const req = (): StrataInstallRequest => ({
+        family: str(args.family) || 'qwen',
+        model: str(args.model),
+        ...(typeof args.context === 'number' ? { context: Math.round(args.context) } : {}),
+        ...(args.images === 'gpu' || args.images === 'cpu' ? { images: args.images } : {}),
+        ...(Array.isArray(args.gpus) && args.gpus.length ? { gpus: args.gpus.map(Number).filter(Number.isFinite) } : {}),
+        ...(str(args.gguf_dir) ? { ggufDir: str(args.gguf_dir) } : {})
+      })
+      if (action === 'status' || action === 'install_progress') return ok(brief(await invoke('strata:status', true)))
+      if (action === 'models') return ok({ models: (await invoke('strata:status', true)).models })
+      if (action === 'catalog') {
+        const c = await invoke('strata:catalog')
+        return ok({ recommendation: c.recommendation, this_pc: c.pc, contexts: c.contexts, families: c.families.map((f) => ({ family: f.family, title: f.title, sizes: f.sizes.map((z) => ({ model: z.model, download_gb: z.downloadGb, ram_gb: z.ramGb, fit: z.fit, installed: z.installed })) })) })
+      }
+      if (action === 'plan') {
+        if (!str(args.model)) return fail('plan needs model (a size) and family — catalog lists them.')
+        return ok({ plan: await invoke('strata:plan', req()) })
+      }
+      if (action === 'install') {
+        if (isPhone) return fail('Installing Strata happens on the PC.')
+        if (!str(args.model)) return fail('install needs model (a size) and family — catalog lists them, plan shows the download.')
+        const p = await invoke('strata:plan', req())
+        if (p.diskShort) return fail(p.diskShort)
+        // Downloads ask every time, whatever the chat's approval mode (like download_model).
+        if (args.confirm !== true) return askFirst(`Installing ${p.title}`, p.downloadGb ? `downloads about ${Math.round(p.downloadGb)} GB from Hugging Face (and Strata’s engine for this PC’s GPU) — 20–90 minutes` : 'sets it up from the model files you have')
+        return ok(brief(await invoke('strata:install', req())))
+      }
+      if (action === 'cancel_install') return ok(brief(await invoke('strata:cancelInstall')))
+      if (action === 'start') {
+        void invoke('strata:start', str(args.model) || undefined).catch(() => {})
+        return ok({ note: 'Starting — loading takes a minute or more; strata status shows the step it’s at.' })
+      }
+      if (action === 'stop' || action === 'unload') {
+        const st = await invoke('strata:status')
+        if (!st.port) return ok({ note: 'Strata isn’t running.' })
+        if (!confirmed(args, ctx, 'caution')) return askFirst(action === 'stop' ? 'Stopping Strata' : 'Unloading Strata’s model', 'loading it again takes a minute or more, and a reply in progress is waited for')
+        const r = action === 'stop' ? await invoke('strata:stop') : await invoke('strata:unload')
+        return ok({ ...brief(r), ...('note' in r && r.note ? { note: r.note } : {}) })
+      }
+      if (action === 'load') {
+        void invoke('strata:load').catch(() => {})
+        return ok({ note: 'Loading — strata status shows the step it’s at.' })
+      }
+      if (action === 'logs') return ok({ log: (await invoke('strata:logs', (str(args.which) || 'server') as 'server' | 'engine' | 'setup')).slice(-40) })
+      if (action === 'settings') {
+        const patch: Record<string, unknown> = {}
+        if (typeof args.start_on_use === 'boolean') patch.startOnUse = args.start_on_use
+        if (typeof args.give_way === 'boolean') patch.giveWay = args.give_way
+        if (typeof args.keep_running === 'boolean') patch.keepRunning = args.keep_running
+        if (typeof args.idle_unload === 'number') patch.idleUnload = Math.max(0, Math.round(args.idle_unload))
+        if (typeof args.reserve_gb === 'number') patch.reserveGb = Math.max(0, Math.min(12, args.reserve_gb))
+        if (!Object.keys(patch).length) return ok({ settings: strataOf(useSettings.getState().settings ?? undefined) })
+        await useSettings.getState().update({ strata: patch })
+        return ok({ settings: strataOf(useSettings.getState().settings ?? undefined), note: 'reserve_gb applies from Strata’s next start.' })
+      }
+      return fail('action is status, start, stop, unload, load, models, catalog, plan, install, install_progress, cancel_install, logs or settings.')
     }
   },
   {

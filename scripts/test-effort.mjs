@@ -6,20 +6,22 @@
 // Run: node scripts/test-effort.mjs
 import { build } from 'esbuild'
 import { createServer } from 'node:http'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const dir = mkdtempSync(join(tmpdir(), 'effort-'))
+// Inside the repo so the bundle finds what stays external (undici) in node_modules.
+mkdirSync(join(root, 'node_modules', '.cache'), { recursive: true })
+const dir = mkdtempSync(join(root, 'node_modules', '.cache', 'effort-'))
 const out = join(dir, 'llm.mjs')
 const STUBS = {
   store: `export const db = (name) => ({ get: (id) => (globalThis.__db[name] ?? {})[id], list: () => Object.values(globalThis.__db[name] ?? {}), put: () => {}, patch: () => {} })`,
   settings: `export const getSecret = () => undefined; export const getSettings = () => globalThis.__settings ?? {}`,
   ipc: `export const emit = () => {}; export const handle = () => {}`,
   // `llamaModelInfo` = what the GGUF header says (`__llamaInfo[id]`); unset = not read, so the name decides.
-  llama: `export const llamaModels = () => []; export const llamaModelInfo = (id) => (globalThis.__llamaInfo ?? {})[id]; export const llamaReady = async () => {}; export const llamaState = () => globalThis.__llama ?? { state: 'stopped' }`,
+  llama: `export const ggufLoaded = async () => {}; export const llamaModels = () => []; export const llamaModelInfo = (id) => (globalThis.__llamaInfo ?? {})[id]; export const llamaReady = async () => {}; export const llamaState = () => globalThis.__llama ?? { state: 'stopped' }`,
   electron: `export const app = { getPath: () => globalThis.__tmp }`
 }
 await build({
@@ -39,6 +41,8 @@ await build({
   platform: 'node',
   outfile: out,
   alias: { '@shared': join(root, 'src/shared') },
+  // CommonJS that an ESM bundle can't inline (dynamic requires): Node loads it from node_modules.
+  external: ['undici'],
   logLevel: 'error',
   plugins: [
     {

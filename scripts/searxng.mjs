@@ -1,6 +1,7 @@
 // Builds the self-contained SearXNG bundle that ships inside the installer:
 //   resources/searxng/
-//     python/            portable CPython (python-build-standalone) + the pinned requirements
+//     python/            portable CPython (python-build-standalone) + the pinned requirements — the one Python Stitch
+//                        ships: Strata's .venv is made from a copy of it too, so venv + ensurepip stay
 //     searx/             SearXNG at the commit in searxng/pin.json
 //     stitch_searx.py    Stitch's wrapper (search / page / serve) — shared with the phone app
 //     VERSION.json       what was built (the incremental check reads it)
@@ -34,7 +35,7 @@ PY.url = `https://github.com/astral-sh/python-build-standalone/releases/download
 const TZDATA = '2026.4'
 
 /** Bump when the bundle layout or trimming changes, so existing bundles get rebuilt. */
-const FORMAT = 1
+const FORMAT = 2
 
 const want = {
   commit: pin.commit,
@@ -229,7 +230,8 @@ const py = join(STAGE, 'python')
 const lib = join(py, 'Lib')
 const site = join(lib, 'site-packages')
 for (const p of ['include', 'libs', 'Scripts', 'tcl', 'share']) rm(join(py, p))
-for (const p of ['test', 'idlelib', 'tkinter', 'turtledemo', 'turtle.py', 'ensurepip', 'venv', 'pydoc_data', 'lib2to3']) rm(join(lib, p))
+// venv + ensurepip stay: Strata's environment is made from this Python (scripts/strata.mjs, strata/install.ts)
+for (const p of ['test', 'idlelib', 'tkinter', 'turtledemo', 'turtle.py', 'pydoc_data', 'lib2to3']) rm(join(lib, p))
 for (const f of readdirSync(join(py, 'DLLs'))) {
   if (/^(_tkinter|tcl\d|tk\d|_test|_ctypes_test|xxlimited|xxsubtype)/i.test(f)) rm(join(py, 'DLLs', f))
 }

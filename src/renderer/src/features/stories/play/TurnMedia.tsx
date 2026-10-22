@@ -12,7 +12,7 @@ import { cn, formatDuration } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { useDoc } from '@/stores/db'
 import { isActive, jobsOf, useGen, useHasRecipeKind } from '@/stores/gen'
-import { bubblesOn, storyLines } from '../engine/bubbles'
+import { bubblesOn, overlayLines } from '../engine/bubbles'
 import { clipAspect, stillAspect } from '../engine/media'
 import { BubbleOverlay } from './Bubbles'
 import type { MediaPending } from './usePlay'
@@ -49,7 +49,7 @@ function Reveal({ children, className, style }: { children: React.ReactNode; cla
 
 function Still({ adv, id, onOpen, onAnimate, animating }: { adv: Adventure; id: ID; onOpen: (id: ID) => void; onAnimate?: () => void; animating?: boolean }): React.JSX.Element | null {
   const asset = useDoc('assets', id)
-  const lines = useMemo(() => (asset && bubblesOn(adv, asset) ? storyLines(asset) : []), [adv, asset])
+  const lines = useMemo(() => (asset && bubblesOn(adv, asset) ? overlayLines(asset) : []), [adv, asset])
   if (!asset) return null
   return (
     <Reveal className="group/m relative w-full overflow-hidden rounded-2xl ring-1 ring-line" style={frameStyle(ratioOf(asset))}>
@@ -74,7 +74,7 @@ function Clip({ adv, id, onOpen }: { adv: Adventure; id: ID; onOpen: (id: ID) =>
   const asset = useDoc('assets', id)
   const ref = useRef<HTMLVideoElement>(null)
   const [muted, setMuted] = useState(true)
-  const lines = useMemo(() => (asset && bubblesOn(adv, asset) ? storyLines(asset) : []), [adv, asset])
+  const lines = useMemo(() => (asset && bubblesOn(adv, asset) ? overlayLines(asset) : []), [adv, asset])
   if (!asset) return null
   return (
     <Reveal className="group/m relative w-full overflow-hidden rounded-2xl ring-1 ring-line" style={frameStyle(ratioOf(asset))}>
@@ -114,7 +114,7 @@ function JobCard({ job, label, ratio = 16 / 9 }: { job?: GenJob; label: string; 
       <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_60%,transparent,rgb(0_0_0/0.45))]" />
       <div className="absolute inset-x-0 bottom-0 flex flex-col gap-2 p-4">
         <div className="flex items-center gap-2 text-[12px] font-medium text-white/90">
-          <motion.span animate={{ opacity: [0.5, 1, 0.5] }} transition={{ duration: 1.6, repeat: Infinity }} className="size-1.5 rounded-full bg-accent" />
+          <span className="typing-dot size-1.5 rounded-full bg-accent" style={{ animationDuration: '1.6s', '--td-lo': 0.5, '--td-y': '0px' } as React.CSSProperties} />
           {label}
           {job?.status === 'queued' && <span className="text-white/60">· waiting in queue</span>}
           {pct !== undefined && <span className="ml-auto text-white/60 tabular-nums">{Math.round(pct * 100)}%</span>}

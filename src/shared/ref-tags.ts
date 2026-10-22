@@ -5,6 +5,7 @@
 // right, nothing for models that paint from words). Jobs and assets keep the canonical text, so chips always resolve
 // against `params.images` / `audios` / `refVideo`. A follow-up (`GenFollowUp` into 'images') counts the picture it's
 // handed as @image1. Older prompts (`<image1>`, `<Picture 1>`…) are left as they are and read back for display only.
+// People are tagged by name (`@Ren Kuroe`, `parsePersonTags` / `resolvePersonTags`, below).
 
 export type RefKind = 'image' | 'audio' | 'video'
 /** How a recipe's model names its inputs (`RecipeInfo.refSyntax`; 'none' = it never sees pictures — tags are dropped). */
@@ -123,6 +124,113 @@ export function canonicalRefTags(text: string, opts: { videoAudio?: boolean } = 
     },
     true
   )
+}
+
+// ─── People: @Ren Kuroe ──────────────────────────────────────────────────────
+// A character tagged by name ("@Ren Kuroe says “…”"): who is in the clip and who says which line, without guessing
+// from the words around it. The full name, the first name alone ("@ren"), or the first name with a near spelling of
+// the rest ("@ren kurue"); a possessive ("@Hana's") tags the name and leaves the "'s". Never a picture tag, never
+// inside a word or an e-mail address. The renderer puts the plain name back before anything reaches a model.
+
+export interface TagPerson {
+  id: string
+  name: string
+}
+
+export interface PersonTag {
+  id: string
+  start: number
+  end: number
+  raw: string
+}
+
+const WORD = /[\p{L}\p{N}'’-]+/uy
+const GAP = /[ \t]+/y
+
+/** Edit distance, capped (small words only). */
+function near(a: string, b: string): boolean {
+  if (a === b) return true
+  const max = b.length <= 3 ? 0 : b.length <= 5 ? 1 : 2
+  if (Math.abs(a.length - b.length) > max) return false
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i)
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i]
+    for (let j = 1; j <= b.length; j++) row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1))
+    prev = row
+  }
+  return prev[b.length] <= max
+}
+
+/** The words after `at`: each with where it starts and ends (up to `count`). */
+function wordsAt(text: string, at: number, count: number): { word: string; start: number; end: number }[] {
+  const out: { word: string; start: number; end: number }[] = []
+  let i = at
+  while (out.length < count) {
+    if (out.length) {
+      GAP.lastIndex = i
+      const g = GAP.exec(text)
+      if (!g) break
+      i += g[0].length
+    }
+    WORD.lastIndex = i
+    const w = WORD.exec(text)
+    if (!w) break
+    out.push({ word: w[0], start: i, end: i + w[0].length })
+    i += w[0].length
+  }
+  return out
+}
+
+const fold = (s: string): string => s.toLocaleLowerCase().replace(/’/g, "'")
+const possessive = (w: string): string => w.replace(/['’]s$/i, '')
+
+export function parsePersonTags(text: string, people: readonly TagPerson[]): PersonTag[] {
+  if (!people.length || !text.includes('@')) return []
+  const pictures = parseRefTags(text).map((t) => t.start)
+  const names = people.map((p) => ({ p, words: p.name.trim().split(/\s+/).filter(Boolean).map(fold) })).filter((n) => n.words.length)
+  const out: PersonTag[] = []
+  for (const m of text.matchAll(/(?<![\w@])@/g)) {
+    const at = m.index ?? 0
+    if (pictures.includes(at)) continue
+    const longest = Math.max(...names.map((n) => n.words.length))
+    const words = wordsAt(text, at + 1, longest)
+    if (!words.length) continue
+    let best: { id: string; end: number; exact: boolean } | undefined
+    for (const n of names) {
+      // the first name exactly; the rest exactly or nearly (only after an exact first name)
+      let end = -1
+      let exact = true
+      for (let k = 0; k < n.words.length && k < words.length; k++) {
+        const w = fold(words[k].word)
+        const base = possessive(w)
+        const want = n.words[k]
+        if (w === want) end = words[k].end
+        else if (base === want || (k > 0 && near(base, want))) {
+          end = words[k].start + base.length
+          if (base !== want) exact = false
+        } else break
+        // "@Hana's" ends the name
+        if (base !== w) break
+      }
+      if (end < 0) continue
+      if (!best || end > best.end || (end === best.end && exact && !best.exact)) best = { id: n.p.id, end, exact }
+    }
+    if (best) out.push({ id: best.id, start: at, end: best.end, raw: text.slice(at, best.end) })
+  }
+  return out
+}
+
+/** The prompt with every person tag as their full name, and who was tagged (in order, once each). */
+export function resolvePersonTags(text: string, people: readonly TagPerson[]): { text: string; ids: string[] } {
+  const tags = parsePersonTags(text, people)
+  if (!tags.length) return { text, ids: [] }
+  let out = ''
+  let at = 0
+  for (const t of tags) {
+    out += text.slice(at, t.start) + (people.find((p) => p.id === t.id)?.name.trim() ?? t.raw.slice(1))
+    at = t.end
+  }
+  return { text: out + text.slice(at), ids: [...new Set(tags.map((t) => t.id))] }
 }
 
 /** Matches any reference wording a planner model might parrot (canonical, legacy, "image 2", "Picture 3"). */

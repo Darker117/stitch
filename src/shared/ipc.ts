@@ -122,6 +122,21 @@ export interface LlmRequest extends LlmSamplers {
   load?: LlmLoadOptions
   /** Ask the model for a JSON object back. */
   json?: boolean
+  /**
+   * Report the first reply token's `firstProbs` most likely candidates (`LlmResult.firstTokens`) where the server gives
+   * log-probabilities: OpenAI, llama.cpp, LM Studio and other OpenAI-compatible servers (not Anthropic or Ollama).
+   */
+  firstProbs?: number
+  /** Tokens the reply may not use (ids from `firstTokens`, or their text where the server takes that): logit bias −100. */
+  banTokens?: (number | string)[]
+}
+
+/** One candidate for a reply's first token (`LlmRequest.firstProbs`). */
+export interface LlmTokenProb {
+  token: string
+  logprob: number
+  /** The token id, where the server reports it (llama.cpp). */
+  id?: number
 }
 
 export type LlmEvent =
@@ -146,6 +161,8 @@ export interface LlmResult {
   rateLimits?: LlmRateLimits
   /** Budget forcing closed the thinking at the effort level's budget and the reply carried on without it. */
   forced?: boolean
+  /** The first reply token's likeliest candidates (`LlmRequest.firstProbs`), when the server reported them. */
+  firstTokens?: LlmTokenProb[]
   /**
    * The reply stopped before it was done: 'length' = at its token limit (raise the limit or lower the effort),
    * 'context' = the context window was full (compact, don't retry bigger).
@@ -226,7 +243,7 @@ export interface VoiceLibraryQuery {
  * downloaded weights); removing the last local engine also removes the shared runtime. Ask the
  * user to confirm first. Cloud engines can't be installed/removed here (use Connectors).
  */
-export type VoiceEngineId = 'qwen3' | 'kokoro' | 'pocket' | 'elevenlabs' | 'openai' | 'azure' | 'device'
+export type VoiceEngineId = 'qwen3' | 'kokoro' | 'pocket' | 'elevenlabs' | 'openai' | 'azure' | 'device' | 'voicestudio'
 
 export interface VoiceEngineInfo {
   id: VoiceEngineId
@@ -307,7 +324,8 @@ export interface VoiceEngineStatus {
 
 /** Something that still shows an asset: deleting it from the library keeps it working there. */
 export interface AssetUse {
-  kind: 'avatar' | 'portrait' | 'sheet' | 'voice' | 'cover' | 'card' | 'music' | 'timeline'
+  /** `trash` = something waiting in the Trash points at it (a deleted character's portrait): kept so a restore finds it. */
+  kind: 'avatar' | 'portrait' | 'sheet' | 'voice' | 'cover' | 'card' | 'music' | 'timeline' | 'trash'
   /** e.g. "Your profile avatar", "Elara's sheet", "Cover of The Sunken City". */
   label: string
 }
@@ -620,9 +638,9 @@ export interface LlamaDevice {
 
 /** Something that holds GPU memory and can let go of it on request (Free GPU memory). */
 export interface GpuHolder {
-  /** 'llama' | 'voice' | 'comfy:<connectorId>' | 'lmstudio:<connectorId>' | 'ollama:<connectorId>' */
+  /** 'llama' | 'voice' | 'comfy:<connectorId>' | 'lmstudio:<connectorId>' | 'ollama:<connectorId>' | 'strata' */
   id: string
-  kind: 'llama' | 'voice' | 'comfy' | 'lmstudio' | 'ollama'
+  kind: 'llama' | 'voice' | 'comfy' | 'lmstudio' | 'ollama' | 'strata'
   label: string
   /** What is loaded (model names), or where it runs. */
   detail?: string
@@ -714,7 +732,15 @@ export interface IpcInvoke {
   'db:get': [[collection: CollectionName, id: ID], unknown | null]
   'db:put': [[collection: CollectionName, doc: unknown], unknown]
   'db:patch': [[collection: CollectionName, id: ID, patch: Record<string, unknown>], unknown]
-  'db:delete': [[collection: CollectionName, id: ID], void]
+  /**
+   * Change some of a chat's messages against main's own copy, in one step: `upsert` replaces the message with the same
+   * id (else adds it in time order), `remove` drops these, `title` names a chat that had no messages yet. For writers
+   * that share a chat with main's own writes — voice chat while a harness agent works in it — where putting the whole
+   * document from a copy could undo what main just wrote.
+   */
+  'chats:messages': [[chatId: ID, change: { upsert?: import('./types').ChatMessage[]; remove?: ID[]; title?: string }], void]
+  /** Into the Trash when it's something people keep (`@shared/trash trashLook`), else gone; `opts.forever` skips the Trash. */
+  'db:delete': [[collection: CollectionName, id: ID, opts?: import('./trash').DbDeleteOpts], void]
   /** Take (or renew) a short lease on `key` for `holder` (a device): true while it's this holder's. */
   'lease:take': [[key: string, holder: string], boolean]
   'lease:drop': [[key: string, holder: string], void]
@@ -736,6 +762,12 @@ export interface IpcInvoke {
   'sys:backdrop': [[], { supported: boolean; wallpaper?: string }]
   /** The window is doing something that must keep running at full speed while minimised / in the tray (PC-only). */
   'app:busy': [[busy: boolean], void]
+  /** A line for main's log (`<userData>/logs/main.log`): the renderer's errors and crashes. */
+  'app:log': [[level: 'info' | 'warn' | 'error', area: string, message: string], void]
+  /** Open the logs folder in Explorer (PC only). */
+  'app:openLogs': [[], void]
+  /** The log's last lines (`filter` = only lines containing it) — for the `app_log` app tool. */
+  'app:logTail': [[lines?: number, filter?: string], string[]]
   'sys:readText': [[path: string], string]
   'sys:writeText': [[path: string, content: string], void]
   /** Download a story script (or its JSON) from an http(s) URL. Size-capped. */
@@ -744,10 +776,19 @@ export interface IpcInvoke {
   // assets
   'assets:import': [[paths: string[], meta?: Partial<Asset>], Asset[]]
   'assets:saveBytes': [[bytes: Uint8Array, kind: AssetKind, ext: string, meta?: Partial<Asset>], Asset]
+  /** Bytes a render takes as an input file but the library shouldn't keep (the 3D studio's rigged character for HY-Motion) → its path; gone after a day. */
+  'assets:tempFile': [[bytes: Uint8Array, ext: string], string]
+  /** A 3D model's poster (a PNG the viewer rendered) → `Asset.thumbPath`. */
+  'assets:setPoster': [[id: ID, png: Uint8Array], Asset | undefined]
   /** Assets still in use (avatar, character, cover…) only leave the library — see `Asset.hidden`. */
   'assets:delete': [[id: ID, deleteFile: boolean], void]
   /** Bulk delete / remove from library (`deleteFiles: false` keeps the files on disk). */
   'assets:deleteMany': [[ids: ID[], deleteFiles: boolean], { deleted: number; kept: number }]
+  /**
+   * Rejected takes (picture checks): out of the library with their files moved to the Recycle Bin, never deleted for
+   * good; one still in use only leaves the library (like `assets:deleteMany`).
+   */
+  'assets:trash': [[ids: ID[]], { trashed: number; kept: number }]
   /** What still uses each asset, for ids that are in use. */
   'assets:usage': [[ids: ID[]], Record<ID, AssetUse[]>]
   'assets:probe': [[path: string], MediaProbe]
@@ -771,6 +812,28 @@ export interface IpcInvoke {
   'llm:countTokens': [[connectorId: ID, model: string, texts: string[]], number[] | null]
   /** Unload one model that something of Stitch's own loaded (subagents): LM Studio instances of it / Ollama keep_alive 0. */
   'llm:release': [[connectorId: ID, model: string], { unloaded: number }]
+  /** Embedding models the text connectors offer (story memory's meaning search, `services/llm/embed.ts`). */
+  'llm:embedModels': [[], { connectorId: ID; model: string; name: string; local: boolean }[]]
+  /** Texts → vectors with an embedding model. */
+  'llm:embed': [[req: { connectorId: ID; model: string; input: string[] }], { vectors: number[][]; dims: number }]
+  // Stitch's mind (docs/MIND.md, services/mind). felt / said / tool / remember feed and read the conscious self;
+  // the rest is the Mind page (the creator's window — never an agent tool).
+  'mind:felt': [[req: import('./mind/view').MindFeltRequest], import('./mind/view').MindFelt | null]
+  'mind:said': [[req: { chatId?: ID; channel: 'typed' | 'voice'; text: string }], void]
+  'mind:tool': [[req: { chatId?: ID; name: string; ok: boolean; summary?: string }], void]
+  'mind:remember': [[query: string], import('./mind/view').MindRecall | null]
+  'mind:status': [[], import('./mind/view').MindStatus]
+  'mind:inside': [[], import('./mind/view').MindInside | null]
+  'mind:enable': [[on: boolean], import('./mind/view').MindStatus]
+  'mind:reset': [[], import('./mind/view').MindStatus]
+  'mind:memories': [[req: { query?: string; limit?: number; offset?: number }], import('./mind/view').MindMemoryView[]]
+  'mind:editMemory': [[id: string, text: string], void]
+  'mind:setCore': [[traits: import('./mind/types').TraitName[]], void]
+  'mind:laya': [[action: 'install' | 'start' | 'stop' | 'remove'], import('./mind/view').MindStatus]
+  'mind:thoughts': [[since: number], import('./mind/view').MindThought[]]
+  'mind:devShare': [[text: string], import('./mind/view').MindThought | null]
+  'mind:snapshot': [[], import('./mind/types').MindState | null]
+  'mind:merge': [[req: { dreams: import('./mind/view').PhoneDream[] }], { merged: number }]
 
   // comfy
   'comfy:status': [[], ComfyStatus[]]
@@ -781,6 +844,8 @@ export interface IpcInvoke {
   /** Rebuild Stitch-managed ComfyUI instances from settings.gpu and (re)launch them. */
   'gpu:apply': [[], void]
   'gpu:list': [[], DetectResult['gpus']]
+  /** What the split across GPUs measured on this PC (Stitch's ComfyUI node, `GET /stitch/split` of the ComfyUI that renders video): per job size, each way's step time. Null = no such ComfyUI running. */
+  'gpu:splitStatus': [[], { measured: Record<string, Record<string, number>>; gpus: string[] } | null]
   /** What holds GPU memory (Stitch's engines, ComfyUI, LM Studio, Ollama) and which other programs use it. */
   'gpu:memory': [[], GpuMemory]
   /** Unload models to free GPU memory: the given holder ids, or all of them. */
@@ -813,6 +878,39 @@ export interface IpcInvoke {
   'gen:clearFinished': [[], void]
   /** Forget these finished jobs (a dismissed card stays gone; ones still running, or a chain's earlier steps, stay). */
   'gen:dismiss': [[ids: ID[]], void]
+  /** A request's ComfyUI graph as it would be sent (media uploaded), without queueing it — to open on the ComfyUI page. */
+  'gen:graph': [[req: GenRequest, connectorId?: ID], { graph: Record<string, { class_type: string; inputs: Record<string, unknown> }>; connectorId: ID }]
+  // ArtCraft's engines (`services/craft`, `@shared/craft`): FilmCraft behind the Studio's Edit tab.
+  'craft:status': [[], import('./craft').CraftStatus[]]
+  'craft:checkUpdates': [[], import('./craft').CraftStatus[]]
+  /** Open a timeline in FilmCraft (its project is built from the timeline the first time). */
+  'film:open': [[timelineId: ID], import('./craft').FilmDoc]
+  'film:doc': [[timelineId: ID], import('./craft').FilmDoc]
+  /** Engine commands in order (each undoable in FilmCraft); `media.importAssets { assets }` brings library items in. */
+  'film:run': [[timelineId: ID, steps: import('./craft').FilmStep[]], import('./craft').FilmRunResult]
+  /** Long scenes (`@shared/long-scene`): carry on a waiting scene (`first` = its first clip has to be made by the window), stop one, join its clips again. */
+  'scene:continue': [[id: ID], { first: boolean }]
+  'scene:stop': [[id: ID], void]
+  'scene:join': [[id: ID], void]
+  /** The program frame at a time, as PNG bytes (longest side `maxSide`, default 960). */
+  'film:frame': [[timelineId: ID, seconds: number, maxSide?: number], Uint8Array | null]
+  'film:keys': [[timelineId: ID, clipId: number], import('./craft').FilmKeys]
+  'film:commands': [[filter?: string], import('./craft').FilmCommand[]]
+  'film:effects': [[kind?: string], import('./craft').FilmEffectInfo[]]
+  'film:export': [[timelineId: ID, opts?: import('./craft').FilmExportOptions], { assetId: ID }]
+  'film:cancelExport': [[timelineId: ID], void]
+  'film:close': [[timelineId: ID], void]
+  // EffectCraft behind the Studio's Effects tab (`services/craft/effect.ts`): a motion project per timeline.
+  'motion:open': [[timelineId: ID], import('./craft').MotionDoc]
+  'motion:doc': [[timelineId: ID], import('./craft').MotionDoc]
+  /** Engine commands, or its MCP tools as `tool:<name>` steps (`tool:set_property`, `tool:add_keyframe`, `tool:run_script`…). */
+  'motion:run': [[timelineId: ID, steps: import('./craft').FilmStep[]], { results: unknown[]; errors: { id: string; error: string }[]; doc: import('./craft').MotionDoc }]
+  'motion:layer': [[timelineId: ID, layer: number, opts?: { comp?: number; time?: number }], import('./craft').MotionLayerTree]
+  'motion:frame': [[timelineId: ID, seconds: number, maxSide?: number, opts?: { comp?: number; transparent?: boolean }], Uint8Array | null]
+  'motion:effects': [[timelineId: ID], import('./craft').MotionEffectInfo[]]
+  /** Render a composition into the library (ProRes 4444 with alpha by default), optionally onto the Edit timeline. */
+  'motion:render': [[timelineId: ID, opts?: import('./craft').MotionRenderOptions], { assetId: ID }]
+  'motion:close': [[timelineId: ID], void]
   'gen:wait': [[jobId: ID], GenJob]
 
   // skills (plugins: SKILL.md folders in <userData>/skills — `@shared/skills`, services/skills/)
@@ -879,9 +977,53 @@ export interface IpcInvoke {
   'voice:chatInstall': [[], import('./voice-chat').VoiceChatStatus]
   'voice:chatStart': [[voice?: CharacterVoice], import('./voice-chat').VoiceChatSession]
   /** Voices voice chat can speak with (installed local engines' voices + your characters'), and the one in use. */
-  'voice:chatVoices': [[], { options: import('./voice-chat').VoiceChatVoiceOption[]; current?: string }]
+  'voice:chatVoices': [[], { options: import('./voice-chat').VoiceChatVoiceOption[]; current?: string; eleven?: import('./voice-chat').VoiceChatElevenModels }]
   /** Switch voice chat to this voice (null = back to the default voice) and remember it; → what to send the call. */
   'voice:chatVoice': [[pick: import('./types').VoiceChatPick | null], Pick<import('./voice-chat').VoiceChatSession, 'tts' | 'voice'>]
+  /** The ElevenLabs model voice chat speaks with (remembered); → what to send the call when its voice is an ElevenLabs one. */
+  'voice:chatElevenModel': [[model: string], Pick<import('./voice-chat').VoiceChatSession, 'tts' | 'voice'> | null]
+  // VoiceStudio packaged into the Voice studio (`@shared/voicestudio`, `services/voicestudio`): installed on demand, its
+  // backend on loopback, its UI served through Stitch's themed proxy. PC-only.
+  'voicestudio:status': [[], import('./voicestudio').VoiceStudioStatus]
+  /** Download + unpack + install its runtime (progress on the `voicestudio:status` event). */
+  'voicestudio:install': [[], void]
+  'voicestudio:cancel': [[], void]
+  /** Start the backend (installed only) and wait until it answers. */
+  'voicestudio:start': [[], import('./voicestudio').VoiceStudioStatus]
+  'voicestudio:stop': [[], void]
+  /** Move the engine files to the Recycle Bin (`data` too: this profile's VoiceStudio voices and projects). */
+  'voicestudio:remove': [[opts?: { data?: boolean }], void]
+  /** Stitch's theme as CSS for the VoiceStudio page (the renderer builds it from the live tokens). */
+  'voicestudio:theme': [[css: string], void]
+  /** Its voice profiles (starts it when needed: `start`). */
+  'voicestudio:voices': [[opts?: { start?: boolean }], import('./voicestudio').VoiceStudioVoice[]]
+  'voicestudio:openFolder': [[which: 'engine' | 'data'], void]
+  // ComfyUI built into Stitch (`@shared/comfy-engine`, `services/comfy/engine.ts`): set up on first start, updated by
+  // hand or by itself, reachable for other apps (`expose.ts`). Everything but status / checkUpdate is PC-only.
+  'comfyEngine:status': [[], import('./comfy-engine').ComfyEngineStatus]
+  /** Set it up (in `dir` when given and it isn't installed yet); progress on the `comfyEngine:status` event. */
+  'comfyEngine:install': [[opts?: { dir?: string } | null], void]
+  'comfyEngine:cancel': [[], void]
+  /** GitHub's latest ComfyUI release vs the one installed. */
+  'comfyEngine:checkUpdate': [[], import('./comfy-engine').ComfyUpdateInfo]
+  /** Install a newer release (`version`, else the latest) — switched to only once it passed its checks. */
+  'comfyEngine:update': [[version?: string | null], void]
+  /** Back to the version before the last update. */
+  'comfyEngine:rollback': [[], void]
+  /** Remove its code and Python (`data` = its custom nodes and workflows too, to the Recycle Bin). */
+  'comfyEngine:remove': [[opts?: { data?: boolean } | null], void]
+  /** Drives it can go on (the setup intro, Settings). */
+  'comfyEngine:places': [[], import('./comfy-engine').ComfyEnginePlace[]]
+  'comfyEngine:openFolder': [[], void]
+  // Reading the words in pictures (`@shared/text-layout`, `services/ocr`: PP-OCRv5 on the CPU; models fetched once).
+  'ocr:status': [[], import('./text-layout').OcrStatus]
+  'ocr:install': [[], void]
+  /** The lines of text in a library picture (or a PNG / JPEG data URL), with where each is. */
+  'ocr:read': [[src: { assetId?: string; dataUrl?: string }], import('./text-layout').OcrResult]
+  /** What was read checked against text boxes (ok / misspelled / moved / missing) and a one-line summary. */
+  'ocr:check': [[src: { assetId?: string; dataUrl?: string }, boxes: unknown[]], import('./text-layout').OcrResult & { checks: import('./text-layout').TextCheck[]; summary: string }]
+  /** The setup intro's folders on the drive it picked: made, then used for models / VoiceStudio. PC-only. */
+  'setup:folders': [[opts: { modelsDir?: string; voiceStudioDir?: string }], void]
   // Agents (`@shared/agents`, `services/agents`). App tools run in the desktop window; harness sessions reach them over MCP.
   /** The desktop window registers the app tool catalogue main offers to harnesses. */
   'agent:tools': [[specs: import('./agents').AppToolSpec[]], void]
@@ -969,6 +1111,12 @@ export interface IpcInvoke {
   'comfy:canvasOpen': [[connectorId: ID | null], void]
   /** Restore points (`@shared/backups`, `services/backups.ts`). */
   'backup:list': [[], import('./backups').RestorePoint[]]
+  /** The Trash (`services/trash.ts`): put entries back / delete them for good / empty a tab (or all of it). */
+  'trash:restore': [[ids: ID[]], { restored: number; skipped: number; notes: string[] }]
+  'trash:delete': [[ids: ID[]], { deleted: number; stillUsed: number }]
+  'trash:empty': [[tab?: import('./trash').TrashTab], { deleted: number; stillUsed: number }]
+  /** What's in an entry's saved copy (a peek before restoring): its documents, trimmed. */
+  'trash:peek': [[id: ID], { items: { col: CollectionName; id: ID; doc: unknown }[] } | null]
   'backup:create': [[o?: { label?: string }], import('./backups').RestorePoint]
   /** Before an agent's first change in a turn: one point per turn (`created` false = nothing changed since the last one). */
   'backup:auto': [[r: { chatId?: ID; turn: string; tool: string; reason?: string }], { id: string; created: boolean }]
@@ -1012,9 +1160,14 @@ export interface IpcInvoke {
   'models:trash': [[path: string], void]
   /** Forget a folder added through "Choose folder" (files stay on disk). */
   'models:forgetDir': [[path: string], void]
+  /** Add a models folder the user already has (PC-only): its base, the model folders found, already known, ComfyUI restarting to read it. */
+  'models:addDir': [[path: string], { dir: string; folders: string[]; known: boolean; restarting: boolean }]
   /** extra_model_paths.yaml snippet that points a ComfyUI you run yourself at Stitch's model folders. */
   'models:comfyYaml': [[], string]
   'hf:status': [[], { hasToken: boolean; username?: string }]
+  /** Keys for services that aren't connectors (`@shared/keys`; Connectors → Keys): which are saved, set / remove (and test) one. */
+  'keys:status': [[], import('./keys').ServiceKeyStatus[]]
+  'keys:set': [[id: import('./keys').ServiceKeyId, key: string | null, baseUrl?: string | null], { ok: boolean; message: string }]
   'hf:setToken': [[token: string | null], { ok: boolean; message: string }]
   // Hugging Face GGUF browser (Models → Text models, services/models/gguf-hub.ts)
   /** Search GGUF repos, or the live staff-picks feed when there's no query. */
@@ -1135,6 +1288,39 @@ export interface IpcInvoke {
   /** CPU, RAM and GPUs (this PC and linked PCs) with live usage, for the resource monitor. */
   'llama:hardware': [[], LlamaHardware]
 
+  // Strata: the big local model (@shared/strata, services/strata). The model loads with Start or the first request.
+  /** `fresh` = read the folder, the server and the GPUs again. */
+  'strata:status': [[fresh?: boolean], import('./strata').StrataStatus]
+  /** Start an installed model (config tag or model name; unset = the default). Resolves once it answers. */
+  'strata:start': [[model?: string], import('./strata').StrataStatus]
+  /** Stop the server Stitch started (a Strata the user runs is only unloaded: `note` says so). */
+  'strata:stop': [[opts?: { force?: boolean }], import('./strata').StrataStatus & { note?: string }]
+  /** Unload / load the model, the server staying up (it loads again by itself on the next request). */
+  'strata:unload': [[], import('./strata').StrataStatus]
+  'strata:load': [[], import('./strata').StrataStatus]
+  /** What Strata's setup offers and what fits this PC (its own tables, via its MCP server). */
+  'strata:catalog': [[refresh?: boolean], import('./strata').StrataCatalog]
+  /** Drives a new Strata could go on, the roomiest first. */
+  'strata:places': [[], import('./strata').StrataPlace[]]
+  /** An install's plan (download, disk, RAM check) — nothing runs. `place` = where a new Strata goes. */
+  'strata:plan': [[req: import('./strata').StrataInstallRequest & { place?: string }], import('./strata').StrataPlan]
+  /** Install a model (the user's yes: downloads 58–111 GB) — with no Strata yet, Stitch's own copy goes to `place`. PC-only. */
+  'strata:install': [[req: import('./strata').StrataInstallRequest & { place?: string }], import('./strata').StrataStatus]
+  'strata:cancelInstall': [[], import('./strata').StrataStatus]
+  /** Stitch's own copy → the Strata this Stitch ships (code, then Strata's own update of its engine and packages). PC-only. */
+  'strata:update': [[], import('./strata').StrataStatus]
+  /** Use a Strata folder the user already has. PC-only. */
+  'strata:useFolder': [[dir: string], import('./strata').StrataStatus]
+  /** Stop using the folder (nothing on disk is touched). */
+  'strata:forget': [[], import('./strata').StrataStatus]
+  /** The server's output (Stitch-started), the engine's log, or the install's. */
+  'strata:logs': [[which?: 'server' | 'engine' | 'setup'], string[]]
+  /** Strata's own web app (chat, live monitor) in the browser. PC-only. */
+  'strata:openApp': [[], void]
+  /** Which model a folder of model files holds (family + size from the file names), or null. */
+  'strata:guessFiles': [[dir: string], { family: string; model: string; files: number } | null]
+  'strata:openFolder': [[], void]
+
   // automated flows ("create with AI" buttons): model management (@shared/flows, services/flows)
   /** Plan which models run where for a flow (read-only; the plan is kept ~30 min for flow:prepare). */
   'flow:plan': [[req: FlowRequest], FlowPlan]
@@ -1221,6 +1407,12 @@ export interface IpcInvoke {
 
 export interface IpcEvents {
   'settings:changed': AppSettings
+  'craft:status': import('./craft').CraftStatus[]
+  /** A FilmCraft session's document changed (`rev`), or its engine closed. */
+  'film:changed': { timelineId: ID; rev?: number; closed?: boolean }
+  'film:export': import('./craft').FilmExportProgress
+  'motion:changed': { timelineId: ID; rev?: number; closed?: boolean }
+  'motion:render': import('./craft').MotionRenderProgress
   /** The desktop window became the active window (true) or another one did (false) — the see-through theme's frost pauses while inactive. */
   'app:windowActive': boolean
   'db:changed': DbChange
@@ -1235,6 +1427,9 @@ export interface IpcEvents {
   'gen:job': GenJob
   'voice:engine': VoiceEngineStatus
   'voice:chat': import('./voice-chat').VoiceChatStatus
+  'voicestudio:status': import('./voicestudio').VoiceStudioStatus
+  'comfyEngine:status': import('./comfy-engine').ComfyEngineStatus
+  'ocr:status': import('./text-layout').OcrStatus
   /** An app tool call from a harness session, for the desktop window to run (answered with `agent:toolResult`). */
   'agent:toolCall': import('./agents').AppToolCallRequest
   'agents:status': import('./agents').AgentsStatus
@@ -1250,6 +1445,8 @@ export interface IpcEvents {
   /** `{ looks: true }`: only model previews changed (thumbnails made, NSFW ratings) — the files and recipes didn't. */
   'models:changed': null | { looks: true }
   'backup:changed': import('./backups').RestorePoint[]
+  'mind:status': import('./mind/view').MindStatus
+  'mind:thought': import('./mind/view').MindThought
   'update:state': UpdateState
   'remote:changed': RemoteStatus
   /** A phone just paired (Settings → Phone celebrates, then closes the QR). */
@@ -1266,6 +1463,8 @@ export interface IpcEvents {
   'cluster:incoming': import('./cluster-models').IncomingTransfer[]
   'llama:status': LlamaStatus
   'llama:runtime': LlamaRuntime
+  /** Strata's state: running / loading (step by step) / installing. */
+  'strata:status': import('./strata').StrataStatus
   /** Stem separation / MIDI transcription progress. */
   'music:tool': import('./music').MusicToolRun
   /** Chub account / reachability / NSFW changed (sign-in finished in the browser, token expired, blocked…). */

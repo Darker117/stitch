@@ -43,6 +43,7 @@ const SETTING_TAB: Record<string, string> = {
   comfyManager: 'gpus',
   cluster: 'computers',
   llama: 'engine',
+  strata: 'engine',
   agents: 'agents',
   automation: 'automations',
   imageGen: 'images',

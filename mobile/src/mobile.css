@@ -88,6 +88,17 @@ html[data-bg='media'] .phone-wash {
   backdrop-filter: blur(14px) saturate(130%);
 }
 
+/* A hot phone (`src/device/thermal.ts`): blur is the GPU's heaviest job on every frame that moves under glass, so
+   the glass frosts far less until it cools (the panels stay as opaque as the theme makes them). */
+html[data-heat='hot'] {
+  /* over applyTheme's inline value */
+  --glass-blur: 6px !important;
+}
+html[data-heat='hot'][data-bg='media'] .phone-wash,
+html[data-heat='hot'][data-clay='glass'] :is(.phone-well, .phone-frost) {
+  backdrop-filter: blur(6px);
+}
+
 /* No scrollbars on a phone (unlayered, so it beats the desktop's unlayered scrollbar rules). */
 html[data-phone] * {
   scrollbar-width: none;

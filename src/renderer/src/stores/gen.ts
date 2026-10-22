@@ -171,6 +171,8 @@ export function jobStatusText(j: GenJob): string {
         const files = j.missing?.files ?? []
         return files.length === 1 ? `${files[0]} isn’t on ${pc}` : files.length ? `${files[0]} and ${files.length - 1} more aren’t on ${pc}` : `Waiting for models on ${pc}`
       }
+      // e.g. a clip waiting for the GPU it borrows to finish its job ("Waiting for the other GPU…")
+      if (j.waiting === 'busy' && j.phase) return j.phase
       return 'Queued'
     case 'running':
       // Phone renders report their own steps; before the first one the phone loads its model.
@@ -256,4 +258,13 @@ export async function chainResult(id: string): Promise<ChainResult> {
   const first = last.status === 'error' && last.prev ? await waitForJob(last.prev).catch(() => undefined) : undefined
   if (first?.status === 'done' && first.then?.fallback && first.outputs.length) return { job: first, outputs: first.outputs, stage: 'draft', failed: last }
   return { job: last, outputs: [] }
+}
+
+// Dev (and `--mode development` test builds — scripts/e2e-smoke.mjs drives the window with it): the stores without
+// importing source paths, which only the dev server can serve.
+// (`?.`: tests bundle this file for Node, where import.meta.env doesn't exist)
+if ((import.meta.env?.DEV || import.meta.env?.MODE === 'development') && typeof window !== 'undefined') {
+  void Promise.all([import('./db'), import('@/lib/api')]).then(([d, api]) => {
+    ;(window as unknown as Record<string, unknown>).__stores = { db: d.db, loadCollection: d.loadCollection, useGen, waitForJob, fileUrl: api.fileUrl, invoke: api.invoke }
+  })
 }

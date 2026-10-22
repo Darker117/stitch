@@ -31,18 +31,13 @@ export function LoadingScreen({ title }: { title?: string }): React.JSX.Element 
       className="absolute inset-0 z-[70] grid place-items-center overflow-hidden"
       style={{ background: 'radial-gradient(60% 55% at 50% 45%, color-mix(in oklab, var(--accent) 22%, transparent) 0%, color-mix(in oklab, var(--accent-2) 12%, transparent) 38%, transparent 70%), var(--st-bg, #07060b)' }}
     >
-      <motion.div
-        className="absolute size-[70vmin] rounded-full opacity-40 blur-[90px]"
-        style={{ background: 'radial-gradient(circle, var(--accent-2), transparent 65%)' }}
-        animate={{ scale: [1, 1.15, 1], x: ['-6%', '6%', '-6%'] }}
-        transition={{ duration: 9, repeat: Infinity, ease: 'easeInOut' }}
-      />
+      <div className="drift-glow absolute size-[70vmin] rounded-full opacity-40 blur-[90px]" style={{ background: 'radial-gradient(circle, var(--accent-2), transparent 65%)' }} />
       <div className="relative flex w-[520px] max-w-[86vw] flex-col items-center text-center">
         <motion.div initial={{ scale: 0.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ type: 'spring', stiffness: 200, damping: 16, delay: 0.05 }} className="relative">
-          <motion.div className="absolute inset-0 rounded-full blur-2xl" style={{ background: 'radial-gradient(circle, var(--accent), transparent 70%)' }} animate={{ opacity: [0.35, 0.7, 0.35], scale: [0.9, 1.2, 0.9] }} transition={{ duration: 2.4, repeat: Infinity, ease: 'easeInOut' }} />
-          <motion.div animate={{ y: [0, -4, 0] }} transition={{ duration: 2.4, repeat: Infinity, ease: 'easeInOut' }}>
+          <div className="glow-breathe absolute inset-0 rounded-full blur-2xl" style={{ background: 'radial-gradient(circle, var(--accent), transparent 70%)', '--gb-lo': 0.35, '--gb-hi': 0.7, '--gb-s0': 0.9, '--gb-s1': 1.2 } as React.CSSProperties} />
+          <div className="mark-bob" style={{ '--mb-y': '-4px', '--mb-s': 1 } as React.CSSProperties}>
             <LogoMark size={76} className="drop-shadow-[0_8px_28px_color-mix(in_oklab,var(--accent)_55%,transparent)]" />
-          </motion.div>
+          </div>
         </motion.div>
         <motion.h1 initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.6, ease, delay: 0.15 }} className="mt-7 font-serif text-[30px] font-semibold tracking-tight" style={{ color: 'var(--st-text, var(--fg))' }}>
           Loading the adventure

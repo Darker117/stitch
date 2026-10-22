@@ -2,7 +2,7 @@
 import { nanoid } from 'nanoid'
 import type { CreatorField, OpeningType, PlotComponents, Scenario, StoryCard, StoryCardType } from '@shared/types'
 import { db } from '@/stores/db'
-import { DEFAULT_INSTRUCTIONS, emptyPlot, newCard, newScenario } from './engine/defaults'
+import { emptyPlot, newCard, newScenario } from './engine/defaults'
 
 export type TemplateId = 'random' | 'empty' | 'fantasy' | 'mystery' | 'zombie' | 'cyberpunk' | 'apocalyptic'
 
@@ -27,7 +27,8 @@ export interface TemplateDef {
   seed?: ScenarioSeed
 }
 
-const style = (lines: string): string => `${DEFAULT_INSTRUCTIONS}\n${lines}`
+/** A template's own rules (the writing guide goes before them in every story). */
+const style = (lines: string): string => lines
 
 const FANTASY: ScenarioSeed = {
   title: 'The Ember Crown',

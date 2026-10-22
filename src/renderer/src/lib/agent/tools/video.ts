@@ -3,6 +3,8 @@
 // end of a clip brought to life. Renders run as automations (`lib/flows.ts`).
 import { Clapperboard, Film, Play } from 'lucide-react'
 import type { GenJob, ID } from '@shared/types'
+import { clockOf, joinedSeconds, planSegments, sceneStatusText, type LongScene } from '@shared/long-scene'
+import { continueScene, startLongScene } from '@/lib/long-scene'
 import { invoke } from '@/lib/api'
 import { animateScene, clipPath, hasRef2va } from '@/lib/characters'
 import { fitSpan, lipSyncAudio, lipSyncLine, sentences, spanSeconds, stemSplitter, vocalsStemOf, SPAN_MAX, type LipSyncMode } from '@/lib/lip-sync'
@@ -11,15 +13,17 @@ import { promptFormat } from '@/lib/prompt-format'
 import { hasVoice } from '@/lib/voice-refs'
 import type { FlowRun } from '@/lib/flows'
 import { useGen } from '@/stores/gen'
-import { asset, fail, findCharacters, num, ok, originOf, renderResult, shouldWait, str, toolFlow, WAIT_PARAM } from '../helpers'
+import { asset, fail, findCharacters, lookup, num, ok, originOf, renderResult, shouldWait, str, toolFlow, WAIT_PARAM } from '../helpers'
 import type { AppTool, AppToolContext } from '../types'
 import { need, notReady, recipesNow, renderInFlow } from './media-util'
+import { findTimeline } from './studio'
 
 const VIDEO_ASPECTS = ['16:9', '9:16', '1:1', '4:3', '3:4']
 
 export function guide(): string {
-  return `- Video prompts (MiniMax H3): ${promptFormat('h3-fast').guide} More shots can follow as "[Shot 2] At 00:02.5 the camera cuts to …". Durations 4–8 s work best.\n- To animate a picture you made, pass its asset id as first_frame_asset_id (or use animate_image).
+  return `- Video prompts (MiniMax H3): ${promptFormat('h3-fast').guide} Only a clip that is meant to cut numbers its shots ("[Shot 1] … [Shot 2] At 00:02.5 the camera cuts to …"); otherwise it is one continuous take. When nobody speaks, say every mouth stays closed (H3 makes up speech otherwise). Animating a picture of people, a last frame (last_frame_asset_id) made from it by the image editor keeps them on-model. Durations 4–8 s work best.\n- To animate a picture you made, pass its asset id as first_frame_asset_id (or use animate_image).
 - A song or recording the user gives (attached audio, or a song by title): pass it as audio with the part to use (audio_start / audio_end, up to 15 s) and the characters — the clip follows it from the first frame and their lips move with it (lip_sync sung / spoken), or music = it just plays under the shot. Sung clips lip-sync to the song's vocals alone (split out with the stem splitter, then cut at the same part) and get the whole song back as their sound.
+- Longer than 15 s (up to 3 minutes) in one go: long_scene — consecutive clips joined into one video, each later clip on H3 Reference carrying the one before on (its last frame + the clip as a reference, the characters' sheets and voices). Pass the whole scene as the prompt (or beats, one per 15 s) and the characters; it runs in the background.
 - A whole music video from a full song the user uploads: use the Director (production kind music-video with the song, then finish_production) — it splits the vocals out, cuts them per shot and renders each lip-synced shot on H3 Reference with the characters' sheets.`
 }
 
@@ -260,4 +264,99 @@ const listVideoModels: AppTool = {
   }
 }
 
-export const tools: AppTool[] = [generateVideo, animateImage, listVideoModels]
+const SCENE_ACTIONS = ['start', 'status', 'list', 'stop', 'continue'] as const
+
+/** A long scene by id or title, else the newest. */
+function sceneOf(ref: unknown): LongScene | undefined {
+  const all = db.all('longScenes').sort((a, b) => b.createdAt - a.createdAt)
+  return str(ref).trim() ? lookup(all, ref, (s) => s.title) : all[0]
+}
+
+function sceneReport(s: LongScene): Record<string, unknown> {
+  return {
+    id: s.id,
+    title: s.title,
+    status: s.status,
+    where: sceneStatusText(s),
+    ...(s.error ? { error: s.error } : {}),
+    length: clockOf(joinedSeconds(s.segments.map((x) => x.seconds))),
+    clips: s.segments.map((x) => ({ clip: x.index + 1, seconds: x.seconds, status: x.status, beat: x.beat.slice(0, 160), ...(x.jobId ? { job: x.jobId } : {}), ...(x.clipId ? { asset: x.clipId } : {}), ...(x.error ? { error: x.error } : {}) })),
+    ...(s.joinedId ? { joined_asset: s.joinedId } : {}),
+    ...(s.timelineId ? { timeline: s.timelineId, placed: !!s.placed } : {})
+  }
+}
+
+const longSceneTool: AppTool = {
+  spec: {
+    name: 'long_scene',
+    group: 'video',
+    generative: true,
+    description:
+      'A long video scene of up to 3 minutes, made as consecutive clips of up to 15 s and joined into one video: the first clip with FastH3 or H3 Reference, every later one with H3 Reference starting on the exact last frame of the clip before and taking it as a reference (<Video 1>), with the characters’ sheet pictures and voices — so people, place and voices carry on. The text model plans what happens in each clip unless beats are given. Runs in the background (Stitch can be closed); the joined video lands on a Studio timeline. Actions: start, status, list, stop, continue (a scene that waits after a clip failed twice).',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: [...SCENE_ACTIONS], description: 'Default start.' },
+        prompt: { type: 'string', description: 'start: the whole scene in order — what happens, the camera, spoken lines in double quotes right after who says them.' },
+        seconds: { type: 'number', minimum: 15, maximum: 180, description: 'start: how long (default 60; 15 s a clip).' },
+        characters: { type: 'array', items: { type: 'string' }, description: 'start: saved characters in it (names or ids).' },
+        first_model: { type: 'string', enum: ['h3-fast', 'h3-reference'], description: 'start: the first clip’s model (default h3-fast; every later clip is h3-reference).' },
+        beats: { type: 'array', items: { type: 'string' }, description: 'start: what happens in each clip, in order, one per clip (unset = planned by the text model).' },
+        aspect: { type: 'string', enum: VIDEO_ASPECTS, description: 'start: default 16:9.' },
+        images: { type: 'array', items: { type: 'string' }, description: 'start: your own pictures (asset ids) for the first clip and as references.' },
+        timeline: { type: 'string', description: 'start: the Studio timeline to put it on (id or name; default the one open in the editor; "none" = the library only).' },
+        scene: { type: 'string', description: 'status / stop / continue: the scene (id or title; default the newest).' }
+      }
+    }
+  },
+  generativeCall: (a) => /^(start|continue)$/.test(str(a.action).trim() || 'start'),
+  ui: { running: 'Working on the long scene', done: 'Long scene', icon: Clapperboard, detail: 'prompt' },
+  async run(args, ctx) {
+    await need('longScenes', 'characters', 'assets', 'timelines')
+    const action = (str(args.action).trim() || 'start') as (typeof SCENE_ACTIONS)[number]
+    if (!SCENE_ACTIONS.includes(action)) return fail(`Unknown action ${action} — ${SCENE_ACTIONS.join(', ')}.`)
+    if (action === 'list') return ok({ scenes: db.all('longScenes').sort((a, b) => b.createdAt - a.createdAt).slice(0, 20).map((s) => ({ id: s.id, title: s.title, where: sceneStatusText(s), clips: s.segments.length })) })
+    if (action !== 'start') {
+      const s = sceneOf(args.scene)
+      if (!s) return fail(str(args.scene) ? `No long scene ${str(args.scene)}.` : 'There’s no long scene yet.')
+      if (action === 'status') return ok(sceneReport(s))
+      if (action === 'stop') {
+        await invoke('scene:stop', s.id)
+        return ok({ stopped: s.id, ...sceneReport(db.get('longScenes', s.id) ?? s) })
+      }
+      if (s.status === 'done') return ok({ note: 'It’s done already.', ...sceneReport(s) })
+      await continueScene(s)
+      return ok({ continued: s.id, ...sceneReport(db.get('longScenes', s.id) ?? s) })
+    }
+    const prompt = str(args.prompt).trim()
+    if (!prompt) return fail('Say what happens in the scene.')
+    const people = findCharacters(Array.isArray(args.characters) ? args.characters : [])
+    const recipes = await recipesNow()
+    const firstId = str(args.first_model) === 'h3-reference' ? 'h3-reference' : 'h3-fast'
+    const first = recipes.find((r) => r.id === firstId)
+    if (!first?.available) return fail(first ? notReady(first) : `${firstId} isn’t a model here.`)
+    const seconds = num(args.seconds, 15, 180, 60)
+    const next = recipes.find((r) => r.id === 'h3-reference')
+    if (planSegments(seconds).length > 1 && !next?.available) return fail(next ? `Every clip after the first is made with H3 Reference — ${notReady(next)}` : 'Every clip after the first is made with H3 Reference (the ref2va model) — install it from the Models page.')
+    const tlRef = str(args.timeline).trim()
+    const none = /^none$/i.test(tlRef)
+    const tl = none ? undefined : await findTimeline(tlRef)
+    if (tlRef && !none && !tl) return fail(`No Studio timeline ${tlRef}.`)
+    const images = (Array.isArray(args.images) ? args.images : []).map((x) => str(x)).filter((id) => asset(id))
+    const s = await startLongScene({
+      prompt,
+      seconds,
+      beats: Array.isArray(args.beats) ? args.beats.map((b) => str(b)).filter(Boolean) : undefined,
+      characters: people,
+      firstRecipeId: firstId,
+      aspect: VIDEO_ASPECTS.includes(str(args.aspect)) ? str(args.aspect) : '16:9',
+      images: images.length ? images : undefined,
+      timelineId: tl?.id,
+      projectId: tl?.projectId ?? ctx.projectId,
+      llm: ctx.llm
+    })
+    return ok({ started: s.id, note: `It runs in the background — ${s.segments.length} clips; the joined video ${tl ? `goes on “${tl.name}”` : 'goes into the library'} when the last one is in. Check with status.`, ...sceneReport(s) })
+  }
+}
+
+export const tools: AppTool[] = [generateVideo, animateImage, listVideoModels, longSceneTool]

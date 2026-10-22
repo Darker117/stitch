@@ -156,6 +156,44 @@ export interface Shot {
   imageRefs?: ID[]
   refVideo?: ID
   audioRefs?: ID[]
+  /** The approved last frame the clip ends on (first frame → last frame takes, `director/qa.ts`). */
+  endFrameAssetId?: ID
+  /** How the take moves from its first frame to its last (the end frame's edit and the clip's beats). */
+  take?: import('./inspect').TakePlan
+  /** Picture checks: the verdicts on the keyframe, the last frame and the clip it has now, and what's going on. */
+  qa?: ShotQa
+}
+
+/** A shot's picture checks (`@shared/inspect`). */
+export interface ShotQa {
+  keyframe?: import('./inspect').InspectVerdict
+  end?: import('./inspect').InspectVerdict
+  clip?: import('./inspect').InspectVerdict
+  /** What the checks are doing right now ("checking the keyframe · take 2"). */
+  stage?: string
+  /** Takes tried per part, in the run that made what it has. */
+  tries?: { keyframe?: number; end?: number; clip?: number }
+  /** None of the takes passed: the best one stands and this says what's still wrong (for the user to look at). */
+  review?: string[]
+}
+
+/**
+ * Picture checks for a production (`director/qa.ts`): a model that can see checks every keyframe, last frame and clip
+ * before the next step is built on it, repairs or redoes what fails, and the clips run first frame → last frame.
+ */
+export interface ProductionQa {
+  /** Check every picture and clip (default on when a model that can see is set up). */
+  enabled?: boolean
+  /** Clips go from the approved keyframe to an approved last frame (models that take one; default on). */
+  firstLast?: boolean
+  /** Most takes per picture before the best one stands (default 4). */
+  attempts?: number
+  /** Most takes per clip (default 3). */
+  clipAttempts?: number
+  /** Candidates rendered for each last frame (default 2). */
+  endTakes?: number
+  /** Keep rejected takes in the library (default: they go to the Recycle Bin). */
+  keepRejects?: boolean
 }
 
 export interface Scene {
@@ -192,6 +230,13 @@ export interface RefSheet {
   views: Partial<Record<LocationView | PropView | StyleView, ID>>
   pending?: { jobs: Partial<Record<LocationView | PropView | StyleView, ID>>; at: number }
   error?: string
+  /**
+   * Its word-for-word description, written by a model that can see from its approved pictures — every outfit piece and
+   * which side it's on, what's not on them — and quoted in every keyframe, last frame and clip prompt and every check.
+   */
+  bible?: string
+  /** The pictures the bible was written from (it's written again when they change). */
+  bibleOf?: string
   createdAt: number
 }
 
@@ -219,8 +264,17 @@ export interface Production {
   image?: ImageChoice
   /** A video model to prefer for every shot (else picked per shot). */
   videoRecipeId?: string
+  /** Clip quality (`@shared/video-quality`); unset = Auto (the best the rendering GPU holds). */
+  quality?: import('./video-quality').VideoQuality
+  /** LoRAs on every clip's video model (motion, camera, style — `director/loras.ts`), and their trigger words. */
+  videoLoras?: import('./types').LoraRef[]
+  videoTrigger?: string
+  /** Every other setting of a video model (steps, sampler, shift, guidance, seed…), per model id — the Board's Clip settings. */
+  videoParams?: Record<string, Record<string, unknown>>
   /** Lip sync dialogue by default. */
   lipSync?: boolean
+  /** Picture checks (every keyframe, last frame and clip looked at before it's used) and first → last frame clips. */
+  qa?: ProductionQa
   notes?: string
   /** What the checks say about the whole cut (runtime against the target, pace). */
   checks?: string[]
@@ -277,5 +331,6 @@ export const DIRECTOR_INSTRUCTIONS = [
   'Use everything the user gives you: attached pictures (a character’s photo, a place, a prop, a look, a first frame), audio (the song, a voice to clone, sound effects) and video (footage to cut in, a clip whose motion a shot follows) — each tool takes them by the attachment’s id. Music videos and full episodes alike.',
   'Pick the video model and path per shot from what each model can do (video_models): keyframes painted from the sheets for exact framing and identity, references for big moves around a subject, carry-on from the last frame for one continuous take, lip sync where people speak or sing. Say why in a few words.',
   'Renders take minutes on the user’s GPUs: confirm the plan before shooting many shots, render what changed instead of everything, and tell the user what is rendering.',
+  'Every picture and clip is checked by a model that can see before the next step is built on it (production get → picture_checks): failures are repaired or remade by themselves, first frame → last frame. Write every prompt to the extreme — each person’s exact look, where they stand and face, their pose and hands, what moves and how — because the models fill every gap with guesses, and the guesses are where morphing comes from. When picture_checks is off for lack of a model that can see, tell the user the results are far better with one (Settings → Images → Picture checks).',
   'Anything else in the app is yours to use too: open pages, read the screen and operate it (ui_snapshot / ui_act, look_at_screen), make songs, voices and pictures, edit the timeline. Pictures the user attaches are references: describe what you take from them and use them (as a character’s portrait, a location or a style).'
 ].join('\n\n')

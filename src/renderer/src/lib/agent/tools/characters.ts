@@ -538,7 +538,7 @@ const deleteCharacter: AppTool = {
     name: 'delete_character',
     group: 'characters',
     destructive: true,
-    description: 'Delete a saved character (as Characters → Delete character does). Their pictures and voice samples stay in the library; story cards that named them stay as plain cards.',
+    description: 'Delete a saved character (as Characters → Delete character does): into the Trash (restorable with the trash tool). Their pictures and voice samples stay in the library; story cards that named them stay as plain cards until a restore.',
     parameters: { type: 'object', properties: { character: { type: 'string', description: 'Name or id.' } }, required: ['character'] }
   },
   ui: { running: 'Deleting a character', done: 'Deleted a character', icon: Trash2, detail: 'character' },
@@ -546,10 +546,9 @@ const deleteCharacter: AppTool = {
     await ensureCharacterData()
     const c = findCharacter(args.character)
     if (!c) return notFound(args.character)
-    await db.remove('characters', c.id)
-    const { unlinkCharacterCards } = await import('@/features/stories/engine/story-characters')
-    await unlinkCharacterCards(c.id)
-    return ok({ deleted: { id: c.id, name: c.name } })
+    const { deleteCharacter } = await import('@/features/stories/engine/story-characters')
+    await deleteCharacter(c.id)
+    return ok({ deleted: { id: c.id, name: c.name }, in_trash: true })
   }
 }
 

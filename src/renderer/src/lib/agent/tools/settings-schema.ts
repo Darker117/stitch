@@ -83,19 +83,32 @@ export const SCHEMA: Record<string, Field> = {
     Object.fromEntries(['chat', 'edits', 'portraits', 'sheets', 'locations', 'director', 'covers', 'artwork', 'avatar'].map((k) => [k, O('Model + settings.', { recipeId: { t: 'string', opt: true }, params: { t: 'object', values: { t: 'any' }, opt: true } })]))
   ),
   backups: O('Restore points (Settings → Backups; restore_points does the rest): auto = make one before agents change things (default on), keepDays = how long agent points stay (1–90, default 7), maxGb = the space they may use (0.2–50, default 2).', { auto: { t: 'boolean', opt: true }, keepDays: { t: 'number', min: 1, max: 90, opt: true }, maxGb: { t: 'number', min: 0.2, max: 50, opt: true } }),
+  trash: O('The Trash (/trash; the trash tool does the rest): keepDays = days deleted things wait before they go for good (0 = until the Trash is emptied; default 30). Model files never go there.', { keepDays: { t: 'number', min: 0, max: 365, opt: true } }),
   radio: O('Free radio (music studio → Radio): downloadDir = the folder downloaded tracks are saved in (an absolute path on this PC; empty = the library folder).', { downloadDir: { t: 'string', opt: true } }),
   automation: O(
     'Create-with-AI flows (models placed automatically): text / images / voice hardware ("auto", "cpu", or a device key such as "local:0" = GPU 0 of this PC), makeRoom (unload idle models when memory is short), unloadUserModels (also unload LM Studio / Ollama models without asking), preferLoaded, showPlan (show the plan and wait), music (plan music generation too).',
     { text: S(), images: S(), voice: S(), makeRoom: B, unloadUserModels: B, preferLoaded: B, showPlan: B, music: B }
   ),
-  gpu: O('GPU layout (Settings → GPUs): enabled (GPU indices Stitch may use), assign { image, video, audio, voice } → which GPU runs each, managed (Stitch runs its own ComfyUI per GPU), remote (linked PCs’ GPUs in the pool). Applied at once — ComfyUI may restart.', {
+  gpu: O('GPU layout (Settings → GPUs): enabled (GPU indices Stitch may use), assign { image, video, audio, voice, 3d } → which GPU runs each, managed (Stitch runs its own ComfyUI per GPU), remote (linked PCs’ GPUs in the pool), videoSplit ("auto" = a video clip borrows this PC’s other GPUs while they’re free and runs on whatever measured fastest here — the GPUs together or the fastest one alone; "off" = one GPU a clip). Applied at once — ComfyUI may restart.', {
     enabled: { t: 'array' },
-    assign: O('Which GPU runs each workload.', { image: WORKLOAD, video: WORKLOAD, audio: WORKLOAD, voice: WORKLOAD }),
+    assign: O('Which GPU runs each workload.', { image: WORKLOAD, video: WORKLOAD, audio: WORKLOAD, voice: WORKLOAD, '3d': WORKLOAD }),
     managed: B,
-    remote: { t: 'array', opt: true }
+    remote: { t: 'array', opt: true },
+    videoSplit: { t: ['auto', 'off'], opt: true }
   }),
   comfyAutoLaunch: { t: 'boolean', hint: 'Start Stitch-managed ComfyUI when Stitch opens.' },
+  voiceStudio: O('VoiceStudio in the Voice studio (voice_studio does the rest): dir = where its engine files go (unset = ~/.stitch/voicestudio; a change applies to the next install), stopAfter = idle minutes before its backend stops and frees the GPU (0 = never, default 20), skills = its AI features on / off by id (dub_translation, cinematic_translation, slot_fitting, glossary_extract, direction_parse, dictation_refinement; false = off, unset = on; they run on the text model Stitch uses — the Skills page shows them).', { dir: { t: 'string', opt: true }, stopAfter: { t: 'number', min: 0, max: 1440, opt: true }, skills: { t: 'object', values: { t: 'boolean' }, opt: true } }),
+  craft: O('The Studio’s editing engines (ArtCraft’s FilmCraft and EffectCraft, Settings → Updates → Studio engines): autoUpdate = keep them up to date from their GitHub releases (checksum-verified and smoke-tested first; default on).', { autoUpdate: { t: 'boolean', opt: true } }),
   comfyManager: { t: 'boolean', hint: 'ComfyUI Manager (custom nodes from ComfyUI’s own menu, extension installs) in the ComfyUIs Stitch starts; unset = as Stability Matrix launches it. Takes effect when ComfyUI restarts.' },
+  strata: O('Strata, the big local model (Settings → Text engine → Strata; the strata tool does the rest): dir = the Strata folder in use, model = the installed model to start (config tag), startOnUse (a chat that picks it starts it; default on), giveWay (unload while idle when renders / other text engines need its GPUs; default on), idleUnload (minutes, 0 = never), reserveGb (VRAM left free per GPU when Stitch starts it; from its next start), keepRunning (stays up when Stitch quits).', {
+    dir: { t: 'string', opt: true },
+    model: { t: 'string', opt: true },
+    startOnUse: B,
+    giveWay: B,
+    idleUnload: N(0, 1440),
+    reserveGb: N(0, 12),
+    keepRunning: B
+  }, { opt: true }),
   llama: O('Stitch’s llama.cpp text engine (Settings → Text engine): model (GGUF file name), ctx (tokens), autoStart, autoLoad (load other GGUFs on request), idleUnload (minutes, 0 = never), strategy, gpuLayers, kvType, flashAttn, kvOffload, guardrail, flavor, autoUpdate… Apply on the next model load.', {
     model: { t: 'string', opt: true },
     ctx: N(512, 1048576),
@@ -149,8 +162,8 @@ export const SCHEMA: Record<string, Field> = {
   sound: O('This device’s microphone and speaker (by name, or "default") — voice chat, recordings and everything that plays.', { microphone: S(), speaker: S() }, { virtual: true }),
   chub: O('Chub.ai: nsfw (show NSFW cards; the account’s own setting still applies).', { nsfw: B }, { virtual: true }),
   voiceChat: O(
-    'Voice chat: voice = the voice it speaks with ({ key, engine kokoro | pocket | qwen3, voice, name }; unset = the default voice). Change it with set_voice_chat_voice (a preset or one of the user’s characters), not here.',
-    { voice: { t: 'any', opt: true } },
+    'Voice chat: voice = the voice it speaks with ({ key, engine kokoro | pocket | qwen3 | elevenlabs, voice, name }; unset = the default voice), patience = how long it waits through pauses (quick | normal | patient), mode = turns (natural turns) | micro (experimental micro-turns), elevenModel = the ElevenLabs model its ElevenLabs voices speak with. Change them with set_voice_chat_voice, not here.',
+    { voice: { t: 'any', opt: true }, patience: { t: 'any', opt: true }, mode: { t: 'any', opt: true }, elevenModel: { t: 'any', opt: true } },
     { via: 'set_voice_chat_voice' }
   ),
   chatModels: {

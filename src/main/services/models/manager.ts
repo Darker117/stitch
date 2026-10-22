@@ -1,8 +1,9 @@
 // Model manager: every model file (and Stitch-run model folder) across every
 // location in use, with disk usage per location, which recipes use each
 // model, and Recycle-Bin-only deletes.
-import { app, shell } from 'electron'
-import { existsSync, statSync } from 'node:fs'
+import { app } from 'electron'
+import { existsSync, readdirSync, statSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { readdir, stat, statfs } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import type { LocalModel, ManagedModel, ModelInventory, ModelLocation, ModelLocationKind, ModelUse } from '@shared/types'
@@ -11,7 +12,7 @@ import { getSettings, updateSettings } from '../../settings'
 import { RECIPES, type Requirement } from '../comfy/recipes'
 import { catalogIdFor } from './catalog'
 import { isDownloading } from './downloads'
-import { comfySearches, comfyYamlFor, comfyYamlRoots, inside, insideRoots, MODEL_EXT, modelBases, modelRoots, modelsHome } from './home'
+import { comfySearches, comfyYamlFor, comfyYamlRoots, inside, insideRoots, knownBase, LAYOUT, MODEL_EXT, modelBases, modelRoots, modelsHome, normalizeBase } from './home'
 import { cachedLibrary, listLocal, stemOf } from './library'
 
 const SIDECARS = ['.cm-info.json', '.civitai.info', '.preview.jpeg', '.preview.jpg', '.preview.png', '.preview.webp', '.preview.gif', '.preview.mp4', '.preview.webm', '.sha256']
@@ -222,32 +223,50 @@ export function invalidateInventory(): void {
   last = null
 }
 
-// ─── Delete (Recycle Bin only) ───────────────────────────────────────────────
+// ─── Delete (at once — model files never wait in the Trash) ──────────────────
 
-async function toTrash(p: string): Promise<void> {
+async function removeFile(p: string): Promise<void> {
   try {
-    await shell.trashItem(p)
+    await rm(p, { force: true, maxRetries: 3, retryDelay: 300 })
   } catch (err) {
-    // Never fall back to a permanent delete.
-    throw new Error(`Couldn't move ${p} to the Recycle Bin (${err instanceof Error ? err.message : String(err)}). Nothing was deleted.`)
+    throw new Error(`Couldn't delete ${p} (${err instanceof Error ? err.message : String(err)}) — is something using it? Close ComfyUI or Stability Matrix and try again.`)
   }
 }
 
-/** Move a model file (plus its Stability Matrix / Civitai sidecars and previews) to the Recycle Bin. */
-export async function trashModel(path: string): Promise<void> {
+/** Delete a model file (plus its Stability Matrix / Civitai sidecars and previews) for good, freeing its space now. */
+export async function deleteModel(path: string): Promise<void> {
   const full = resolve(path)
   if (!existsSync(full)) throw new Error('That model is already gone.')
   if (statSync(full).isDirectory()) throw new Error('Stitch only deletes single model files here.')
   if (!(MODEL_EXT.test(full) || isPartial(full)) || !insideRoots(full)) throw new Error('Stitch only deletes model files inside your models folders.')
   if (isDownloading(full.replace(PART, ''))) throw new Error('That model is still downloading — cancel the download instead.')
-  await toTrash(full)
+  await removeFile(full)
   if (isPartial(full)) {
     invalidateInventory()
     return
   }
   const stem = stemOf(full)
-  for (const p of SIDECARS.map((s) => stem + s)) if (existsSync(p)) await toTrash(p).catch((err) => console.warn('[models] sidecar', err))
+  for (const p of SIDECARS.map((s) => stem + s)) if (existsSync(p)) await removeFile(p).catch((err) => console.warn('[models] sidecar', err))
   invalidateInventory()
+}
+
+/**
+ * Add a folder of models the user already has (subfolders in ComfyUI or Stability Matrix names: diffusion_models / vae /
+ * loras… or DiffusionModels / VAE / Lora…): Stitch lists its models and hands it to the ComfyUI it runs. A picked
+ * subfolder (…\vae) or a ComfyUI install means its models base. `known` = Stitch already read it.
+ */
+export function addDir(picked: string): { dir: string; folders: string[]; known: boolean } {
+  const dir = normalizeBase(picked)
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new Error('That folder doesn’t exist.')
+  const names = new Set(Object.values(LAYOUT).flat().map((n) => n.toLowerCase()))
+  const folders = readdirSync(dir, { withFileTypes: true })
+    .filter((e) => e.isDirectory() && names.has(e.name.toLowerCase()))
+    .map((e) => e.name)
+  if (!folders.length) throw new Error('There are no model folders in it — Stitch looks for folders like diffusion_models, vae, loras or checkpoints (or Stability Matrix’s DiffusionModels, VAE, Lora).')
+  const known = knownBase(dir)
+  if (!known) updateSettings({ extraModelDirs: [...(getSettings().extraModelDirs ?? []), dir] })
+  invalidateInventory()
+  return { dir, folders, known }
 }
 
 /** Forget a folder added through "Choose folder". Files stay where they are. */

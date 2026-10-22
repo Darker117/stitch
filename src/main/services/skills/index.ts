@@ -10,6 +10,7 @@ import type { SkillDoc } from '@shared/types'
 import { capabilityInfo, readSkillMd, SLUG_RE, TOOL_NAME_RE, writeSkillMd, type SkillDraft, type SkillInstallOpts, type SkillManifest, type SkillPreview, type SkillSource } from '@shared/skills'
 import { handle } from '../../ipc'
 import { db } from '../../store'
+import { trashDoc } from '../trash'
 import { analyzeWorkflow } from './analyze'
 import { BUILTINS } from './builtin'
 import { buildDoc, pruneFolder, readFolder, skillMdKey, skillsRoot, syncSkills, uniqueDir, uniqueId, writeFolder, type SkillFiles } from './disk'
@@ -158,7 +159,10 @@ async function save(d: SkillDraft): Promise<SkillDoc> {
 async function remove(id: string): Promise<void> {
   const s = skill(id)
   if (s.source === 'builtin') throw new Error('Built-in skills can’t be removed — switch it off instead')
-  if (s.dir) await trash(join(skillsRoot(), s.dir))
+  // Into Stitch's Trash with its folder (restore puts both back).
+  const dir = s.dir ? join(skillsRoot(), s.dir) : ''
+  if (trashDoc('skills', id, {}, { files: dir && existsSync(dir) ? [dir] : [] })) return
+  if (dir) await trash(dir)
   db('skills').delete(id)
 }
 

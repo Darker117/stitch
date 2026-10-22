@@ -11,6 +11,7 @@ export function useStackOptions(extended = false): StackOptions {
   const chats = useCollection('chats')
   const projects = useCollection('dawProjects')
   const productions = useCollection('productions')
+  const scenes = useCollection('longScenes')
   return useMemo(() => {
     const stories = new Map<string, { title: string; coverAssetId?: ID }>()
     for (const a of adventures) stories.set(`adventure:${a.id}`, { title: a.title, coverAssetId: a.coverAssetId })
@@ -21,7 +22,8 @@ export function useStackOptions(extended = false): StackOptions {
       timelines: new Map(timelines.map((t) => [t.id, t.name])),
       chats: new Map(chats.map((c) => [c.id, c.title])),
       daw: new Map(projects.map((p) => [p.id, p.name])),
-      productions: new Map(productions.map((p) => [p.id, { title: p.title, timelineId: p.timelineId, refs: new Map(p.refs.map((r) => [r.id, { name: r.name, kind: r.kind }])) }]))
+      productions: new Map(productions.map((p) => [p.id, { title: p.title, timelineId: p.timelineId, refs: new Map(p.refs.map((r) => [r.id, { name: r.name, kind: r.kind }])) }])),
+      scenes: new Map(scenes.map((s) => [s.id, s.title]))
     }
-  }, [extended, adventures, scenarios, timelines, chats, projects, productions])
+  }, [extended, adventures, scenarios, timelines, chats, projects, productions, scenes])
 }

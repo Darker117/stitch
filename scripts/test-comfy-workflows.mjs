@@ -162,6 +162,16 @@ check('unknown input is a warning', msg.includes('warning:7.weird'))
 const noOut = JSON.parse(JSON.stringify(t2i))
 delete noOut[9]
 check('no output node', validateWorkflow(noOut, info).issues.some((i) => /Nothing saves/.test(i.message)))
+// Auto-growing inputs numbered from a prefix (MiniMax H3 Reference's ref_images.ref_image_0…) are real inputs.
+{
+  const grow = (prefix, type, max) => ['COMFY_AUTOGROW_V3', { template: { input: { required: { x: [type, {}] } }, prefix, min: 0, max } }]
+  const refInfo = { ...info, RefNode: { input: { required: {}, optional: { ref_images: grow('ref_image_', 'IMAGE', 9) } }, output: ['LATENT'], output_node: true, category: 'test' } }
+  const g = { ...t2i, 90: { class_type: 'RefNode', inputs: { 'ref_images.ref_image_0': ['8', 0], 'ref_images.ref_image_1': ['8', 0] } } }
+  const issues = validateWorkflow(g, refInfo).issues.filter((i) => i.node === '90')
+  check('prefixed auto-growing inputs are known', !issues.some((i) => /has no input/.test(i.message)), JSON.stringify(issues))
+  const over = validateWorkflow({ ...t2i, 90: { class_type: 'RefNode', inputs: { 'ref_images.ref_image_9': ['8', 0] } } }, refInfo).issues
+  check('past the template’s max it is unknown', over.some((i) => i.node === '90' && /has no input/.test(i.message)))
+}
 check('not a graph', validateWorkflow({ nodes: [] }, info).issues[0]?.level === 'error' && !isApiGraph({ nodes: [] }))
 
 console.log('the node catalogue')

@@ -105,7 +105,7 @@ export const FORMATS: Record<PromptFormat, FormatInfo> = {
     label: 'Director shot + dialogue',
     maxWords: 140,
     guide:
-      'The video model is MiniMax H3 (video with native sound). Write one block like a director: start with "[Shot 1]" then the camera (shot size, angle, movement — e.g. slow push-in, handheld tracking, static wide), who is on screen and what they do, where, with concrete setting details, lighting and mood. Dialogue goes in double quotes EXACTLY as given, attributed to the speaker ("She says: "…""). End with "Ambient sound: …" describing the background sound. Up to 130 words.'
+      'The video model is MiniMax H3 (video with native sound). Write one block like a director describing ONE continuous take: start with "One single continuous take — no cuts." (numbered shots like "[Shot 1]" make it cut to shots it invents — use them only when the clip is meant to cut), then the camera (shot size, angle, movement — e.g. slow push-in, handheld tracking, static wide), who is on screen and what they do as the take unfolds, where, with concrete setting details, lighting and mood. Dialogue goes in double quotes EXACTLY as given, attributed to the speaker ("She says: "…""); when nobody speaks, say every mouth stays closed. End with "Ambient sound: …" describing the background sound. Up to 130 words.'
   }
 }
 
@@ -139,6 +139,8 @@ export interface PromptParts {
   actionTags?: string[]
   /** Things that must be in the picture. */
   props?: string[]
+  /** Inside or outside, leading the prompt right after the camera ("Interior, inside the Gilded Stag"). */
+  where?: string
   /** Setting in words, and optional tags for it. */
   setting?: string
   settingTags?: string[]
@@ -254,10 +256,12 @@ export function buildPrompt(info: FormatInfo, parts: PromptParts): string {
         .map((s) => [[s.name ?? 'A figure', s.look ? `(${s.look})` : ''].filter(Boolean).join(' '), s.pose ? (s.motion ? `starts ${s.pose}` : s.pose) : '', s.action, s.motion ? `then ${s.motion}` : '', s.expression].filter(Boolean).join(', '))
         .join('. ')
       // Lines in order, at the moment they're heard (the clip's spoken guide has them at exactly these times).
-      const when = (d: { at?: number }): string => (d.at !== undefined && d.at >= 0 ? `At ${clock(d.at)} ` : '')
+      const when = (d: { at?: number }): string => (d.at !== undefined && d.at >= 0 ? `At ${h3Clock(d.at)} ` : '')
       const lines = (parts.dialogue ?? []).map((d) => (d.thought ? `${when(d)}${d.speaker} thinks, in voice-over: "${d.text}"` : `${when(d)}${d.speaker}${d.doing ? `, ${d.doing},` : ''} says: "${d.text}"`))
+      // One continuous take: a "[Shot 1]" tag reads as a multi-shot script to H3, which then cuts to shots it invents.
       const body = [
-        `[Shot 1] ${sentence(parts.camera ?? 'Cinematic shot')}`,
+        `One single continuous take — no cuts, no new shots. ${sentence(parts.camera ?? 'Cinematic shot')}`,
+        parts.where && sentence(parts.where),
         parts.action && sentence(parts.action),
         who && sentence(who),
         parts.props?.length ? sentence(`In the shot: ${parts.props.join(', ')}`) : '',
@@ -281,6 +285,7 @@ export function buildPrompt(info: FormatInfo, parts: PromptParts): string {
         .join('; ')
       const body = [
         parts.camera && sentence(parts.camera),
+        parts.where && sentence(parts.where),
         parts.action && sentence(parts.action),
         who && sentence(who),
         parts.props?.length ? sentence(`In the picture: ${parts.props.join(', ')}`) : '',
@@ -305,7 +310,7 @@ function lookNoun(s: PromptSubject): string {
 }
 
 /** 2.5 → "00:02.5" (H3's timing notation). */
-function clock(s: number): string {
+export function h3Clock(s: number): string {
   const m = Math.floor(s / 60)
   const r = s - m * 60
   return `${String(m).padStart(2, '0')}:${r < 10 ? '0' : ''}${r.toFixed(1)}`

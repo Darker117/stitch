@@ -316,7 +316,9 @@ async function installCodexAdapter(changed: () => void): Promise<void> {
   if (!existsSync(join(dir, 'package.json'))) writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'stitch-codex-acp', private: true }, null, 2))
   installs.codex.phase = `Installing codex-acp ${CODEX_ACP_PIN}`
   changed()
-  await run(npm, ['install', `@agentclientprotocol/codex-acp@${CODEX_ACP_PIN}`, '--omit=dev', '--omit=optional', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: dir, shell: true, timeout: 10 * 60_000 })
+  // Through the shell (a .cmd can't be spawned without one), so the path is quoted: `C:\Program Files\nodejs\npm.cmd`
+  // unquoted ran "C:\Program" and the install never happened.
+  await run(`"${npm}"`, ['install', `@agentclientprotocol/codex-acp@${CODEX_ACP_PIN}`, '--omit=dev', '--omit=optional', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error'], { cwd: dir, shell: true, timeout: 10 * 60_000 })
   if (!adapterIn(join(dir, 'node_modules'))) throw new Error('codex-acp didn’t install as expected')
 }
 

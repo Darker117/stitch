@@ -8,7 +8,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type { ModelsHome } from '@shared/types'
 import { getSettings } from '../../settings'
-import { comfyDir } from '../comfy/process'
+import { comfyDir, comfyHome } from '../comfy/process'
 import { detectStabilityMatrix } from '../system'
 
 /** ComfyUI folder key → folder names on disk (Stability Matrix names first). */
@@ -23,7 +23,14 @@ export const LAYOUT: Record<string, string[]> = {
   upscale_models: ['ESRGAN', 'RealESRGAN', 'SwinIR', 'upscale_models'],
   clip_vision: ['ClipVision', 'clip_vision'],
   model_patches: ['ModelPatches', 'model_patches'],
-  audio_encoders: ['AudioEncoders', 'audio_encoders']
+  audio_encoders: ['AudioEncoders', 'audio_encoders'],
+  // the 3D studio: MoGe camera estimation and the background remover TRELLIS.2 / Pixal3D crop with
+  geometry_estimation: ['GeometryEstimation', 'geometry_estimation'],
+  background_removal: ['BackgroundRemoval', 'background_removal'],
+  // HY-Motion (text → human motion): the ComfyUI-HY-Motion1 extension reads `<this>/ckpts/…`
+  hymotion: ['HY-Motion'],
+  // MSFlow (text → human motion): Stitch's own node reads `<this>/MMDiT_xyz_pretrained` + `<this>/distilbert-base-uncased`
+  msflow: ['MSFlow']
 }
 
 /** ComfyUI's own names inside `<ComfyUI>/models` (and in a ComfyUI-style folder). */
@@ -38,7 +45,11 @@ export const COMFY_LAYOUT: Record<string, string[]> = {
   upscale_models: ['upscale_models'],
   clip_vision: ['clip_vision'],
   model_patches: ['model_patches'],
-  audio_encoders: ['audio_encoders']
+  audio_encoders: ['audio_encoders'],
+  geometry_estimation: ['geometry_estimation'],
+  background_removal: ['background_removal'],
+  hymotion: ['HY-Motion'],
+  msflow: ['MSFlow']
 }
 
 /** Folders whose presence marks a Stability Matrix-style layout. */
@@ -147,8 +158,8 @@ export function comfyYamlRoots(): Root[] {
 
 /** Does a ComfyUI the user runs themselves already search `base`? */
 export function comfySearches(base: string): boolean {
-  const cdir = comfyDir()
-  if (cdir && same(base, join(cdir, 'models'))) return true
+  const home = comfyHome()
+  if (home && same(base, join(home, 'models'))) return true
   // Covered when the ComfyUI yaml lists the diffusion/checkpoint folders under it.
   return comfyYamlRoots().some((r) => {
     const rel = relative(resolve(base), r.dir)
@@ -180,8 +191,8 @@ export function modelBases(): { dir: string; kind: 'settings' | 'stability-matri
   }
   add(getSettings().modelsDir || undefined, 'settings')
   add(detectStabilityMatrix()?.modelsDir, 'stability-matrix')
-  const cdir = comfyDir()
-  if (cdir) add(join(cdir, 'models'), 'comfyui')
+  const home = comfyHome()
+  if (home) add(join(home, 'models'), 'comfyui')
   add(appModelsDir(), 'app')
   for (const d of extraDirs()) add(d, 'extra')
   return out

@@ -1,7 +1,8 @@
 // Media building blocks: thumbnails, lightbox, asset picker, drop zones, slots.
-import { useCallback, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AudioLines, Check, Download, Film, FolderOpen, ImageIcon, ImagePlus, Music, Play, Plus, Share2, Trash2, Upload, X } from 'lucide-react'
+import { AudioLines, Box, Check, Download, Film, FolderOpen, ImageIcon, ImagePlus, Music, Pencil, Play, Plus, RefreshCw, Share2, SpellCheck, Trash2, Upload, X } from 'lucide-react'
+import { canRegenerate, regenerate } from '@/lib/regenerate'
 import type { DownloadFile } from '@shared/ipc'
 import type { Asset, AssetKind, ID } from '@shared/types'
 import { errorText, fileUrl, invoke, thumbUrl } from '@/lib/api'
@@ -18,11 +19,17 @@ import { EmptyState } from './ui/misc'
 import { NsfwBlur, NsfwReveal, useAssetNsfw } from './nsfw'
 import { PromptText, useRefs } from './ref-tags'
 import { useGen } from '@/stores/gen'
+import { MeshArt } from './art'
+
+/** A 3D model's live viewer (three.js arrives only when one is opened). */
+const ModelPreview = lazy(() => import('@/features/studio/three/ModelPreview'))
+const PictureEditor = lazy(() => import('./picture-editor'))
 
 export const ACCEPT: Record<AssetKind, string[]> = {
   image: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'],
   video: ['mp4', 'webm', 'mov', 'mkv', 'm4v'],
-  audio: ['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'opus']
+  audio: ['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'opus'],
+  '3d': ['glb', 'gltf', 'obj', 'fbx', 'stl', 'ply']
 }
 
 export async function importFiles(paths: string[], meta?: Partial<Asset>): Promise<Asset[]> {
@@ -76,9 +83,15 @@ export function downloadAssets(assets: Asset[]): Promise<void> {
   return downloadFiles(assets.map((a) => ({ path: a.path, name: a.name })))
 }
 
+/** The file a thumbnail of an asset shows: a picture itself, a clip's or 3D model's poster (none until made), nothing for sound. */
+export function posterPath(a: Asset): string | undefined {
+  return a.kind === 'image' ? a.path : a.kind === 'audio' ? undefined : a.thumbPath
+}
+
 export function kindIcon(kind: AssetKind, className = 'size-3.5'): React.JSX.Element {
   if (kind === 'video') return <Film className={className} />
   if (kind === 'audio') return <AudioLines className={className} />
+  if (kind === '3d') return <Box className={className} />
   return <ImageIcon className={className} />
 }
 
@@ -150,6 +163,20 @@ export function AssetThumb({
         </>
       )}
       <NsfwReveal state={nsfw} />
+      {asset.kind === '3d' &&
+        (asset.thumbPath ? (
+          <div className="relative size-full">
+            <div aria-hidden className="absolute inset-0 bg-[radial-gradient(ellipse_70%_60%_at_50%_60%,color-mix(in_oklab,var(--accent)_12%,transparent),transparent_70%)]" />
+            <img src={thumbUrl(asset.thumbPath)} alt={asset.name} loading="lazy" draggable={false} className="relative size-full object-contain p-2 transition-transform duration-700 ease-out group-hover:scale-[1.04]" />
+          </div>
+        ) : (
+          <MeshArt seed={asset.id} icon={<Box />} className="size-full" />
+        ))}
+      {asset.kind === '3d' && (
+        <div className="pointer-events-none absolute bottom-2 left-2 flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-0.5 text-[10.5px] font-medium text-white/90 backdrop-blur">
+          <Box className="size-2.5" /> 3D
+        </div>
+      )}
       {asset.kind === 'audio' && (
         <div className="flex size-full flex-col items-center justify-center gap-2 bg-grad-soft p-3">
           <AudioWaveGlyph />
@@ -217,7 +244,12 @@ export function AssetLightbox({ assetId, onClose, actions }: { assetId: ID | nul
         >
           <div className="flex min-h-0 min-w-0 flex-1 items-center justify-center p-10 pt-14 max-md:p-3 max-md:pt-[calc(var(--sat,0px)+12px)]" onClick={(e) => e.stopPropagation()}>
             <motion.div initial={{ scale: 0.96, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={spring} className="max-h-full max-w-full">
-              {asset.kind !== 'audio' && <LightboxMedia asset={asset} />}
+              {asset.kind === '3d' && (
+                <Suspense fallback={<div className="glass-strong grid size-[min(70vh,720px)] place-items-center rounded-2xl" />}>
+                  <ModelPreview asset={asset} className="glass-strong size-[min(70vh,720px)] overflow-hidden rounded-2xl max-md:size-[min(56vh,92vw)]" />
+                </Suspense>
+              )}
+              {asset.kind !== 'audio' && asset.kind !== '3d' && <LightboxMedia asset={asset} />}
               {asset.kind === 'audio' && (
                 <div className="glass-strong flex w-[520px] max-w-[calc(100vw-24px)] flex-col items-center gap-5 rounded-2xl p-8 max-md:p-6">
                   <AudioWaveGlyph />
@@ -255,7 +287,10 @@ export function AssetLightbox({ assetId, onClose, actions }: { assetId: ID | nul
                 </p>
               </div>
             )}
+            <LetteringNote asset={asset} />
             <div className="flex flex-wrap gap-2">
+              {canRegenerate(asset) && <RegenerateButton asset={asset} />}
+              {asset.kind === 'image' && <EditPictureButton asset={asset} />}
               <Button size="sm" icon={<Download className="size-3.5" />} onClick={() => void downloadAssets([asset])}>
                 Download
               </Button>
@@ -280,6 +315,92 @@ export function AssetLightbox({ assetId, onClose, actions }: { assetId: ID | nul
         </motion.div>
       )}
     </AnimatePresence>
+  )
+}
+
+/** Make it again with new seeds — it lands where this one did (its turn, its sheet slot, Generate's feed…). */
+function RegenerateButton({ asset }: { asset: Asset }): React.JSX.Element {
+  const [busy, setBusy] = useState(false)
+  return (
+    <Button
+      size="sm"
+      icon={<RefreshCw className="size-3.5" />}
+      loading={busy}
+      onClick={async () => {
+        setBusy(true)
+        try {
+          const jobs = await regenerate(asset)
+          toast.success(asset.kind === 'image' ? 'Painting it again' : 'Making it again', jobs.length > 1 ? `${jobs.length} renders queued — the new one lands where this one is.` : 'The new one lands where this one is.')
+        } catch (err) {
+          toast.error('Couldn’t make it again', errorText(err))
+        } finally {
+          setBusy(false)
+        }
+      }}
+    >
+      Regenerate
+    </Button>
+  )
+}
+
+/** The lightbox's Edit picture: boxes over the picture → the image editor (or the layout model it was made on). */
+function EditPictureButton({ asset }: { asset: Asset }): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <Button size="sm" icon={<Pencil className="size-3.5" />} onClick={() => setOpen(true)}>
+        Edit picture
+      </Button>
+      {open && (
+        <Suspense fallback={null}>
+          <PictureEditor assetId={asset.id} open={open} onOpenChange={setOpen} />
+        </Suspense>
+      )}
+    </>
+  )
+}
+
+interface LetteringNoteData {
+  summary: string
+  checks: { id: string; status: string }[]
+}
+
+/** How the words a lettering model was asked for came out (main `ocr/lettering.ts`), and a fix for what didn't. */
+function LetteringNote({ asset }: { asset: Asset }): React.JSX.Element | null {
+  const [busy, setBusy] = useState(false)
+  const l = asset.params?.lettering as LetteringNoteData | undefined
+  if (!l?.summary) return null
+  // Story pages letter what the model got wrong in Stitch's own bubbles — nothing to fix there.
+  const fixable = !asset.params?.storyLettering && l.checks.some((c) => c.status === 'misspelled' || c.status === 'missing')
+  const fix = async (): Promise<void> => {
+    setBusy(true)
+    try {
+      const [{ letteringBoxes, fixLetteringRequest }, { textToFix }] = await Promise.all([import('@/lib/lettering'), import('@shared/text-layout')])
+      const boxes = letteringBoxes(asset.params, asset.prompt)
+      const wrong = textToFix(boxes, l.checks as never).filter((b) => b.w < 0.99 || b.h < 0.99)
+      const req = wrong.length ? fixLetteringRequest(asset.id, wrong, { origin: asset.origin }) : undefined
+      if (!req) return void toast.info('Nothing Stitch can letter again', wrong.length ? 'No image editor is installed — Models → Image has Qwen Image 2.1 Edit.' : 'Words asked for without a box can be placed with Edit picture.')
+      await useGen.getState().submit(req)
+      toast.success('Lettering it again', 'The fixed picture goes into the library next to this one.')
+    } catch (err) {
+      toast.error('Couldn’t fix the lettering', errorText(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div>
+      <div className="label-caps mb-1.5">Lettering</div>
+      <div className="flex items-start gap-2 rounded-xl border border-line bg-white/[0.03] p-3 text-[12px] leading-relaxed text-fg-2">
+        <SpellCheck className="mt-0.5 size-3.5 shrink-0 text-fg-3" />
+        <span className="min-w-0 flex-1">{l.summary}</span>
+      </div>
+      {fixable && (
+        <Button size="sm" variant="ghost" className="mt-2" loading={busy} onClick={() => void fix()}>
+          Fix the lettering
+        </Button>
+      )}
+    </div>
   )
 }
 

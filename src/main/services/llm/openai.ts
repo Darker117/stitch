@@ -1,10 +1,12 @@
 // OpenAI Chat Completions — also used for OpenRouter, LM Studio, Gemini's
 // OpenAI endpoint and any other OpenAI-compatible server.
-import type { LlmMessage, LlmRateLimits, LlmRequest, LlmResult, LlmToolCall, LlmUsage } from '@shared/ipc'
-import { clampBudget, EFFORT_HEADROOM, isOpenAiReasoning, openAiEffort, SAMPLER_KEYS, supportsParam, type LlmParamKey, type LlmReasoning, type ThinkingEffort } from '@shared/llm-params'
+import type { LlmMessage, LlmRateLimits, LlmRequest, LlmResult, LlmTokenProb, LlmToolCall, LlmUsage } from '@shared/ipc'
+import { clampBudget, EFFORT_BUDGET, EFFORT_HEADROOM, isOpenAiReasoning, openAiEffort, SAMPLER_KEYS, supportsParam, type LlmParamKey, type LlmReasoning, type ThinkingEffort } from '@shared/llm-params'
 import type { LlmConnector, LlmKind, LlmModelInfo } from '@shared/types'
 import { baseUrl, capFromError, ensureOk, HttpError, imageData, isParamError, learnCap, roomFromError, sseEvents } from './common'
 import { listLmStudioModels } from './lmstudio'
+import { fetchRetry } from '../../net'
+import { ResponsesUnavailable, streamResponses, usesResponses } from './responses'
 
 function headers(c: LlmConnector, key?: string): Record<string, string> {
   const h: Record<string, string> = { 'Content-Type': 'application/json' }
@@ -99,6 +101,8 @@ export function reasoningFields(kind: LlmKind, r: LlmReasoning): Record<string, 
     // llama-server hands chat_template_kwargs to the model's Jinja template (Qwen3-style enable_thinking).
     case 'llamacpp':
       return { chat_template_kwargs: { enable_thinking: r !== 'off' }, ...(r === 'low' || r === 'medium' || r === 'high' ? { reasoning_effort: r } : {}) }
+    case 'strata':
+      return { reasoning_effort: r === 'off' ? 'none' : r === 'on' ? 'medium' : r }
     default:
       return {}
   }
@@ -109,7 +113,13 @@ export function reasoningFields(kind: LlmKind, r: LlmReasoning): Record<string, 
  * On / off models on local servers get enable_thinking (Qwen3-style templates) — their levels are budget-forced.
  * `budget` = an exact thinking budget (OpenRouter takes it as reasoning.max_tokens).
  */
-export function effortFields(kind: LlmKind, model: string, e: ThinkingEffort, budget?: number): Record<string, unknown> {
+/** LM Studio: does this model list xhigh (undefined = not known — an older LM Studio's list, a model not read yet)? */
+function lmXhigh(c: { models?: { id: string; reasoning?: { xhigh?: boolean; options?: unknown[] } }[] }, model: string): boolean | undefined {
+  const r = c.models?.find((m) => m.id === model)?.reasoning
+  return r ? !!r.xhigh : undefined
+}
+
+export function effortFields(kind: LlmKind, model: string, e: ThinkingEffort, budget?: number, xhigh?: boolean): Record<string, unknown> {
   const oss = /gpt-oss/i.test(model)
   switch (kind) {
     // o-series: low / medium / high; GPT-5: minimal for "off", GPT-5.1+: none; xhigh for Max where the model has it.
@@ -124,7 +134,14 @@ export function effortFields(kind: LlmKind, model: string, e: ThinkingEffort, bu
       return { reasoning: e === 'off' ? { effort: 'none' } : e === 'max' ? { max_tokens: 32000 } : { effort: e } }
     // LM Studio 0.4.8+: none | minimal | low | medium | high | xhigh (on / off models: none = off, the rest = on).
     case 'lmstudio':
-      return { reasoning_effort: e === 'off' ? 'none' : e === 'max' ? 'xhigh' : e }
+      // Max = xhigh where the model lists it (LM Studio's allowed_options), else its high — with Max's room to think.
+      return { reasoning_effort: e === 'off' ? 'none' : e === 'max' || e === 'ultra' ? (xhigh === false ? 'high' : 'xhigh') : e }
+    // Strata: none / low / medium / high (its high is the model's xhigh), and an exact budget it ends the thinking at:
+    // High stops at High's budget unless one was asked for, Max thinks as long as it needs.
+    case 'strata': {
+      const cap = budget ?? (e === 'high' ? EFFORT_BUDGET.high : undefined)
+      return { reasoning_effort: e === 'off' ? 'none' : e === 'max' || e === 'ultra' ? 'high' : e, ...(e !== 'off' && cap ? { reasoning_budget_tokens: clampBudget(cap) } : {}) }
+    }
     // llama-server hands chat_template_kwargs to the Jinja template: gpt-oss reads reasoning_effort, Qwen3-style
     // templates enable_thinking.
     case 'llamacpp':
@@ -135,8 +152,21 @@ export function effortFields(kind: LlmKind, model: string, e: ThinkingEffort, bu
   }
 }
 
+/** How far a server got reading a long prompt (llama.cpp's `prompt_progress`: Strata sends it when asked). */
+export interface PromptProgress {
+  total: number
+  cache: number
+  processed: number
+  time_ms: number
+}
+let promptProgress: ((connectorId: string, p: PromptProgress | null) => void) | undefined
+/** services/strata shows it while a long prompt is read (null = the reply has started, or it ended). */
+export function setPromptProgressHook(fn: typeof promptProgress): void {
+  promptProgress = fn
+}
+
 /** Servers that report usage in the stream when asked (`stream_options.include_usage`). */
-const USAGE_IN_STREAM = new Set<LlmKind>(['openai', 'gemini', 'lmstudio', 'llamacpp', 'openai-compatible'])
+const USAGE_IN_STREAM = new Set<LlmKind>(['openai', 'gemini', 'lmstudio', 'llamacpp', 'openai-compatible', 'strata'])
 
 /** x-ratelimit-* response headers (OpenAI and servers that copy them). */
 export function rateLimitsOf(h: Headers): LlmRateLimits | undefined {
@@ -164,6 +194,14 @@ export async function streamOpenAi(
   signal: AbortSignal,
   onReasoning?: (t: string) => void
 ): Promise<LlmResult> {
+  // OpenAI itself: the Responses API (its newer models need it); Chat Completions only when that's missing.
+  if (usesResponses(c, req)) {
+    try {
+      return await streamResponses(c, key, req, onDelta, signal, onReasoning)
+    } catch (err) {
+      if (!(err instanceof ResponsesUnavailable)) throw err
+    }
+  }
   const official = c.kind === 'openai'
   // OpenAI's reasoning models refuse temperature / top_p / penalties: they're never sent there.
   const samplers = official && isOpenAiReasoning(req.model) ? {} : samplerFields(c.kind, req)
@@ -171,18 +209,22 @@ export async function streamOpenAi(
   // messages, tools and cap only. `cap` = a max tokens a 400 said fits; `renamed` = the 400 wanted max_completion_tokens.
   let cap = req.maxTokens
   let renamed = official
+  // "Your organization must be verified to stream this model": the same request, answered in one piece.
+  let streamed = true
   const build = (level: 'full' | 'lean' | 'minimal'): Record<string, unknown> => {
     const minimal = level === 'minimal'
-    const body: Record<string, unknown> = { model: req.model, messages: toOpenAiMessages(req), stream: true }
+    const body: Record<string, unknown> = { model: req.model, messages: toOpenAiMessages(req), stream: streamed }
     // Thinking still happens on a model whose effort fields were dropped: give it a little room for that.
     const room = minimal && req.effort && req.effort !== 'off' && cap === req.maxTokens ? EFFORT_HEADROOM.low : 0
     if (cap) body[renamed ? 'max_completion_tokens' : 'max_tokens'] = cap + room
     if (!minimal) {
       if (level === 'full') Object.assign(body, samplers)
       if (req.stop?.length) body.stop = req.stop.slice(0, 4)
-      if (req.effort) Object.assign(body, effortFields(c.kind, req.model, req.effort, req.thinkingBudget))
+      if (req.effort) Object.assign(body, effortFields(c.kind, req.model, req.effort, req.thinkingBudget, c.kind === 'lmstudio' ? lmXhigh(c, req.model) : undefined))
       else if (req.reasoning) Object.assign(body, reasoningFields(c.kind, req.reasoning))
-      if (USAGE_IN_STREAM.has(c.kind)) body.stream_options = { include_usage: true }
+      if (USAGE_IN_STREAM.has(c.kind) && streamed) body.stream_options = { include_usage: true }
+      // Strata: how far it is reading a long prompt (a fresh chat's first turn reads tens of thousands of tokens).
+      if (c.kind === 'strata' && streamed) body.return_progress = true
     }
     if (req.tools?.length) {
       body.tools = req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }))
@@ -192,16 +234,14 @@ export async function streamOpenAi(
     if (req.json && !req.tools?.length && !minimal)
       body.response_format = c.kind === 'lmstudio' ? { type: 'json_schema', json_schema: { name: 'reply', schema: { type: 'object' } } } : { type: 'json_object' }
     if (c.kind === 'openrouter') body.usage = { include: true }
+    // The first token's candidates (voice chat's micro-turns read how sure the model is it should stay quiet).
+    if (req.firstProbs && !minimal) Object.assign(body, { logprobs: true, top_logprobs: Math.min(20, req.firstProbs) })
+    if (req.banTokens?.length && !minimal) body.logit_bias = Object.fromEntries(req.banTokens.map((t) => [String(t), -100]))
     return body
   }
 
   const send = async (level: 'full' | 'lean' | 'minimal'): Promise<Response> => {
-    const res = await fetch(`${baseUrl(c)}/chat/completions`, {
-      method: 'POST',
-      headers: headers(c, key),
-      body: JSON.stringify(build(level)),
-      signal
-    })
+    const res = await fetchRetry(`${baseUrl(c)}/chat/completions`, { method: 'POST', headers: headers(c, key), body: JSON.stringify(build(level)), signal }, { name: c.name })
     await ensureOk(res, `${c.name} request`)
     return res
   }
@@ -218,6 +258,10 @@ export async function streamOpenAi(
     } catch (err) {
       if (!(err instanceof HttpError) || err.status !== 400) throw err
       const msg = err.message
+      if (streamed && /verif/i.test(msg) && /stream/i.test(msg)) {
+        streamed = false
+        continue
+      }
       const fits = capped ? undefined : (capFromError(msg) ?? roomFromError(msg))
       if (fits && cap && fits < cap) {
         if (capFromError(msg)) learnCap(c.id, req.model, fits)
@@ -234,15 +278,33 @@ export async function streamOpenAi(
   let text = ''
   let stopReason: string | undefined
   let usage: LlmUsage | undefined
+  let firstTokens: LlmTokenProb[] | undefined
   const rateLimits = rateLimitsOf(res.headers)
   const calls = new Map<number, { id: string; name: string; args: string }>()
-  for await (const ev of sseEvents(res.body!)) {
+  let reading = c.kind === 'strata'
+  if (!streamed) {
+    const j = (await res.json()) as {
+      choices?: { message?: { content?: string | null; reasoning_content?: string; tool_calls?: { id?: string; function?: { name?: string; arguments?: string } }[] }; finish_reason?: string }[]
+      usage?: { prompt_tokens?: number; completion_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number } }
+    }
+    const ch = j.choices?.[0]
+    if (ch?.message?.reasoning_content) onReasoning?.(ch.message.reasoning_content)
+    if (ch?.message?.content) {
+      text = ch.message.content
+      onDelta(text)
+    }
+    ;(ch?.message?.tool_calls ?? []).forEach((t, i) => calls.set(i, { id: t.id ?? '', name: t.function?.name ?? '', args: t.function?.arguments ?? '' }))
+    stopReason = ch?.finish_reason
+    if (j.usage && typeof j.usage.prompt_tokens === 'number') usage = { input: j.usage.prompt_tokens, output: j.usage.completion_tokens ?? 0, ...(j.usage.completion_tokens_details?.reasoning_tokens ? { reasoning: j.usage.completion_tokens_details.reasoning_tokens } : {}), reported: true }
+  }
+  for await (const ev of streamed ? sseEvents(res.body!) : []) {
     if (ev.data === '[DONE]') break
     let j: {
       usage?: { prompt_tokens?: number; completion_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number }; prompt_tokens_details?: { cached_tokens?: number } } | null
       choices?: {
         delta?: { content?: string; reasoning?: string; reasoning_content?: string; tool_calls?: { index: number; id?: string; function?: { name?: string; arguments?: string } }[] }
         finish_reason?: string
+        logprobs?: { content?: { id?: number; token?: string; logprob?: number; top_logprobs?: { id?: number; token?: string; logprob?: number }[] }[] | null } | null
       }[]
       error?: { message?: string }
     }
@@ -252,6 +314,8 @@ export async function streamOpenAi(
       continue
     }
     if (j.error) throw new Error(j.error.message ?? 'Stream error')
+    const pp = (j as { prompt_progress?: PromptProgress }).prompt_progress
+    if (pp && typeof pp.total === 'number') promptProgress?.(c.id, pp)
     if (j.usage && typeof j.usage.prompt_tokens === 'number') {
       usage = {
         input: j.usage.prompt_tokens,
@@ -264,8 +328,18 @@ export async function streamOpenAi(
     const choice = j.choices?.[0]
     if (!choice) continue
     const d = choice.delta
+    if (reading && (d?.content || d?.reasoning_content || d?.reasoning || d?.tool_calls?.length)) {
+      reading = false
+      promptProgress?.(c.id, null)
+    }
     const thought = d?.reasoning_content ?? d?.reasoning
     if (thought) onReasoning?.(thought)
+    if (req.firstProbs && !firstTokens && d?.content) {
+      const tok = choice.logprobs?.content?.[0]
+      const top = tok?.top_logprobs?.length ? tok.top_logprobs : tok ? [tok] : []
+      const list = top.filter((t) => typeof t.token === 'string' && typeof t.logprob === 'number').map((t) => ({ token: t.token!, logprob: t.logprob!, ...(typeof t.id === 'number' ? { id: t.id } : {}) }))
+      if (list.length) firstTokens = list
+    }
     if (d?.content) {
       text += d.content
       onDelta(d.content)
@@ -293,7 +367,7 @@ export async function streamOpenAi(
     }
     return { id: t.id || `call_${i}`, name: t.name, args, ...(cut && broken ? { partial: true as const } : {}) }
   })
-  return { text, toolCalls: toolCalls.length ? toolCalls : undefined, stopReason, usage, rateLimits, ...(cut ? { cutOff: 'length' as const } : {}) }
+  return { text, toolCalls: toolCalls.length ? toolCalls : undefined, stopReason, usage, rateLimits, ...(cut ? { cutOff: 'length' as const } : {}), ...(firstTokens ? { firstTokens } : {}) }
 }
 
 /** OpenRouter lists the parameters, inputs and output cap of each model. */
@@ -331,7 +405,7 @@ export async function listOpenAiModels(c: LlmConnector, key?: string): Promise<L
     if (v1) return v1
     try {
       const root = baseUrl(c).replace(/\/v1$/, '')
-      const res = await fetch(`${root}/api/v0/models`, { headers: headers(c, key) })
+      const res = await fetch(`${root}/api/v0/models`, { headers: headers(c, key), signal: AbortSignal.timeout(10_000) })
       if (res.ok) {
         const j = (await res.json()) as { data: { id: string; type?: string; max_context_length?: number }[] }
         return j.data.filter((m) => m.type !== 'embeddings').map((m) => ({ id: m.id, contextLength: m.max_context_length }))
@@ -340,7 +414,7 @@ export async function listOpenAiModels(c: LlmConnector, key?: string): Promise<L
       /* fall through */
     }
   }
-  const res = await fetch(`${baseUrl(c)}/models`, { headers: headers(c, key) })
+  const res = await fetchRetry(`${baseUrl(c)}/models`, { headers: headers(c, key), signal: AbortSignal.timeout(20_000) }, { name: c.name, busyRetries: 1, refusedRetries: 0 })
   await ensureOk(res, `${c.name} model list`)
   const j = (await res.json()) as {
     data?: {
@@ -351,14 +425,18 @@ export async function listOpenAiModels(c: LlmConnector, key?: string): Promise<L
       supported_parameters?: string[]
       architecture?: { input_modalities?: string[] }
       top_provider?: { max_completion_tokens?: number | null }
+      /** Strata / llama.cpp router: the loaded context. */
+      meta?: { n_ctx?: number }
     }[]
   }
   let models: LlmModelInfo[] = (j.data ?? []).map((m) => ({
     id: c.kind === 'gemini' ? m.id.replace(/^models\//, '') : m.id,
     name: m.name,
-    contextLength: m.context_length,
+    contextLength: m.context_length ?? m.meta?.n_ctx,
     description: m.description?.slice(0, 200),
-    ...(c.kind === 'openrouter' ? openRouterCaps(m) : {})
+    ...(c.kind === 'openrouter' ? openRouterCaps(m) : {}),
+    // Strata elsewhere (another PC): it thinks, takes tools, and pictures when its encoder is on.
+    ...(c.kind === 'strata' ? { thinks: true, toolUse: true, vision: !!m.architecture?.input_modalities?.includes('image') } : {})
   }))
   if (c.kind === 'openai' || c.kind === 'gemini') models = models.filter((m) => !NON_CHAT.test(m.id))
   return models.sort((a, b) => a.id.localeCompare(b.id))

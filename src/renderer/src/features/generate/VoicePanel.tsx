@@ -43,6 +43,8 @@ import { Segmented } from '@/components/ui/controls'
 import { Avatar, EmptyState, GlowRing, Kbd, ProgressBar, StatusDot } from '@/components/ui/misc'
 import { Menu, MenuItem, MenuLabel, MenuSeparator, Popover, PopoverClose, Select } from '@/components/ui/overlay'
 import { LiveDot, Pane, PaneTabs } from './mobile'
+import { AudioTagBar } from './AudioTags'
+import { takesTags } from '@shared/audio-tags'
 import { useCharacterNsfw } from '@/components/nsfw'
 import { askToDelete } from '@/features/assets/ask-delete'
 
@@ -218,7 +220,7 @@ function deliveryHint(kind: VoiceKind | undefined, voice: CharacterVoice, model:
   if (kind === 'local-qwen' && voice.sampleAssetId) return 'Cloned voices take their delivery from the sample — delivery notes steer preset speakers and designed voices.'
   if (kind === 'local-kokoro') return 'Kokoro reads delivery notes only as pace — “slow” or “fast”.'
   if (kind === 'local-pocket') return 'Pocket TTS takes its delivery from the voice — clone a sample spoken the way you want.'
-  if (kind === 'elevenlabs' && !/v3/.test(model ?? '')) return 'ElevenLabs follows delivery notes with Eleven v3 (as audio tags).'
+  if (kind === 'elevenlabs' && !takesTags(kind, model)) return 'ElevenLabs follows delivery notes with Eleven v4 or v3 (as audio tags).'
   if (kind === 'openai-tts' && /^tts-1/.test(model ?? '')) return 'tts-1 ignores delivery notes — pick gpt-4o-mini-tts.'
   if (kind === 'azure') return 'Azure maps delivery notes to speaking styles the voice supports.'
   return undefined
@@ -229,6 +231,9 @@ function ScriptCard({ busy, onGenerate, character, kind, model, blocked }: { bus
   const instructions = useStudio((s) => s.instructions)
   const voice = useStudio((s) => s.voice)
   const secs = estimateSpeechSeconds(text)
+  const area = useRef<HTMLTextAreaElement>(null)
+  // Eleven v3 / v4 perform audio tags written in the script ("[whispers] …").
+  const tags = takesTags(kind, model)
   const hint = blocked ?? deliveryHint(kind, voice, model, instructions)
   return (
     <div className="glass hairline glow-border rounded-[20px]" data-active={busy}>
@@ -245,6 +250,7 @@ function ScriptCard({ busy, onGenerate, character, kind, model, blocked }: { bus
         </AnimatePresence>
       </div>
       <Textarea
+        ref={area}
         bare
         value={text}
         onChange={(e) => setStudio({ text: e.target.value })}
@@ -256,9 +262,10 @@ function ScriptCard({ busy, onGenerate, character, kind, model, blocked }: { bus
         }}
         minRows={6}
         maxRows={18}
-        placeholder="Write the lines to speak… Narration, dialogue, a whole chapter — blank lines become natural pauses."
+        placeholder={tags ? 'Write the lines to speak… Direct them with audio tags: “[whispers] Keep the lantern covered.” “[laughs] No way!”' : 'Write the lines to speak… Narration, dialogue, a whole chapter — blank lines become natural pauses.'}
         className="px-4 pt-2.5 pb-3 font-serif text-[15px] leading-[1.75] placeholder:font-serif"
       />
+      {tags && <AudioTagBar area={area} text={text} onChange={(t) => setStudio({ text: t })} />}
       <div className="flex flex-wrap items-center gap-1.5 border-t border-line px-3.5 pt-3 pb-2">
         <span className="label-caps mr-1 flex items-center gap-1.5">
           <Drama className="size-3" /> Delivery

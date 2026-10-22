@@ -8,7 +8,8 @@ import { Capacitor } from '@capacitor/core'
 import { Network } from '@capacitor/network'
 import { App, immersiveRoutes, shellRoutes } from '@/App'
 import { LogoMark } from '@/components/shell/logo'
-import { installIdle } from '@/lib/idle'
+import { installErrorReporting, RootBoundary, RouteError } from '@/components/error-boundary'
+import { busyParts, installIdle } from '@/lib/idle'
 import { installSlowLoops } from '@/lib/slow-loops'
 import { Toaster } from '@/components/shell/toaster'
 import { Loader } from '@/components/ui/loader'
@@ -23,9 +24,11 @@ import { toast } from '@/stores/toast'
 import { link, useLink } from './bridge/connection'
 import { installVoiceRelay } from './bridge/voice'
 import { loadPairing, type Pairing } from './bridge/pairing'
-import { installSystem } from './bridge/system'
+import { installSystem, useUploads } from './bridge/system'
 import { installDevice } from './device'
+import { installThermal } from './device/thermal'
 import { engage, installOffline, offlineCopyExists, useOfflineMode } from './offline'
+import { installMind } from './mind'
 import { guardRoutes } from './offline/guard'
 import { ConnectScreen, pairFromQr } from './pair/ConnectScreen'
 import { installBackButton } from './shell/back'
@@ -67,10 +70,10 @@ function Splash(): React.JSX.Element {
     <motion.div key="splash" className="grid h-full place-items-center" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, scale: 1.04, filter: 'blur(6px)' }} transition={{ duration: 0.45, ease }}>
       <div className="flex flex-col items-center gap-10">
         <div className="relative">
-          <motion.div className="absolute inset-0 rounded-full bg-grad blur-2xl" animate={{ opacity: [0.3, 0.65, 0.3], scale: [0.85, 1.1, 0.85] }} transition={{ duration: 2.4, repeat: Infinity, ease: 'easeInOut' }} />
-          <motion.div animate={{ scale: [1, 1.04, 1] }} transition={{ duration: 2.4, repeat: Infinity, ease: 'easeInOut' }}>
+          <div className="glow-breathe absolute inset-0 rounded-full bg-grad blur-2xl" />
+          <div className="mark-bob">
             <LogoMark size={72} className="relative" />
-          </motion.div>
+          </div>
         </div>
         {/* Connecting to the PC: the app's loader. */}
         <Loader size={40} label="Connecting to your PC" />
@@ -107,8 +110,8 @@ function Root({ initial }: { initial: Pairing | null }): React.JSX.Element {
   const router = useMemo(
     () =>
       createHashRouter([
-        { element: <MobileShell onPair={repair} />, children: [...guardRoutes(shellRoutes), { path: '/phone', element: <Suspense fallback={null}><DevicePage /></Suspense> }] },
-        { element: <MobileImmersive onPair={repair} />, children: immersiveRoutes }
+        { element: <MobileShell onPair={repair} />, errorElement: <RouteError />, children: [...guardRoutes(shellRoutes), { path: '/phone', element: <Suspense fallback={null}><DevicePage /></Suspense> }] },
+        { element: <MobileImmersive onPair={repair} />, errorElement: <RouteError />, children: immersiveRoutes }
       ]),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
@@ -212,10 +215,18 @@ export async function boot(): Promise<void> {
   installIdle()
   installSlowLoops()
   installDevice()
+  void installThermal()
   installStudioSync()
   installBackButton()
   await installInsets()
   await installOffline()
+  void installMind()
+
+  // The link rests in the background unless something needs the PC: a call, music or the radio, a reply being
+  // written, an upload / download, a render on this phone (`connection.ts rest`).
+  link.holdWhile(() => busyParts().some((p) => p === 'audio' || p === 'radio' || p === 'chat' || p === 'call'))
+  link.holdWhile(() => useUploads.getState().active.length > 0)
+  link.holdWhile(() => Object.values(useGen.getState().jobs).some((j) => j.id.startsWith('phone-') && (j.status === 'queued' || j.status === 'running')))
 
   if (Capacitor.isNativePlatform()) {
     void CapApp.addListener('appStateChange', ({ isActive }) => {
@@ -229,9 +240,12 @@ export async function boot(): Promise<void> {
   const pairing = await loadPairing()
   if (pairing) link.start(pairing)
 
+  installErrorReporting()
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      <Root initial={pairing} />
+      <RootBoundary>
+        <Root initial={pairing} />
+      </RootBoundary>
     </StrictMode>
   )
   launchGo()

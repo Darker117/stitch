@@ -127,7 +127,7 @@ function StreamingText({ s, animate, show }: { s: Streaming; animate: boolean; s
     return (
       <span className="inline-flex items-center gap-1.5 py-2 text-[0.85em] text-fg-3">
         {[0, 1, 2].map((i) => (
-          <motion.span key={i} className="size-1.5 rounded-full bg-accent" animate={{ opacity: [0.2, 1, 0.2], y: [0, -3, 0] }} transition={{ duration: 1, repeat: Infinity, delay: i * 0.15 }} />
+          <span key={i} className="typing-dot size-1.5 rounded-full bg-accent" style={{ animationDelay: `${i * 0.15}s`, animationDuration: '1s', '--td-lo': 0.2, '--td-y': '-3px' } as React.CSSProperties} />
         ))}
       </span>
     )

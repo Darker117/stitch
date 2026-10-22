@@ -3,6 +3,7 @@ import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import type { CollectionMap, CollectionName, ID } from '@shared/types'
+import type { DbDeleteOpts } from '@shared/trash'
 import { invoke, on } from '@/lib/api'
 
 type Records = Partial<Record<CollectionName, Record<ID, unknown>>>
@@ -227,8 +228,12 @@ export const db = {
     await invoke('db:put', name, next)
     return next
   },
-  async remove(name: CollectionName, id: ID): Promise<void> {
+  /**
+   * Delete a document: things people keep go to the Trash (`@shared/trash`) — `opts.group` ties deletes of one action
+   * into one entry, `opts.forever` skips the Trash (internal clean-ups), `opts.meta` = links to tie again on restore.
+   */
+  async remove(name: CollectionName, id: ID, opts?: DbDeleteOpts): Promise<void> {
     setLocal(name, id, null)
-    await invoke('db:delete', name, id)
+    await invoke('db:delete', name, id, opts)
   }
 }

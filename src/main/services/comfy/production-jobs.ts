@@ -5,6 +5,7 @@
 // never touches the production.
 import type { Production, RefSheet, Shot } from '@shared/production'
 import type { Asset, GenJob, ID } from '@shared/types'
+import { LIP_SYNC_RECIPE } from '@shared/video-quality'
 import { db } from '../../store'
 
 type Sub = { kind: 'key' | 'clip'; shotId: ID } | { kind: 'ref'; refId: ID; view: string }
@@ -18,6 +19,12 @@ function parse(sub: string | undefined): Sub | undefined {
 }
 
 const runOf = (job: GenJob): number | undefined => (typeof job.params.productionRun === 'number' ? job.params.productionRun : undefined)
+
+/**
+ * A picture-check take (`take:<id>:<part>`): the window's check run approves it onto its shot or sheet itself — this
+ * hook leaves it alone, and after a restart (the run is gone with the window) nothing waits for it any more.
+ */
+export const isTake = (job: GenJob): boolean => job.origin?.type === 'production' && !!job.origin.sub?.startsWith('take:')
 
 function patchShot(p: Production, id: ID, fn: (s: Shot) => Shot): Production {
   return { ...p, shots: p.shots.map((s) => (s.id === id ? fn(s) : s)), updatedAt: Date.now() }
@@ -41,6 +48,8 @@ function chainKeyframe(before: GenJob | undefined, shotId: ID): ID | undefined {
 export function productionJobChanged(job: GenJob, before?: GenJob): void {
   const o = job.origin
   if (o?.type !== 'production' || (job.status !== 'error' && job.status !== 'canceled')) return
+  // A lip-sync pass that failed leaves the clip it was given as the shot's (its `fallback` lands it): no error here.
+  if (job.status === 'error' && job.recipeId === LIP_SYNC_RECIPE) return
   const p = db('productions').get(o.id)
   const sub = parse(o.sub)
   if (!p || !sub) return
@@ -69,11 +78,12 @@ export function productionJobChanged(job: GenJob, before?: GenJob): void {
  * stop waiting, so a run never waits hours on them and they can be rendered again. `jobOf` = the job, if known.
  */
 export function releaseStuckShots(jobOf: (id: ID) => GenJob | undefined): number {
-  // A chain (keyframe → repaint → clip) is still going while any job in it is queued or running.
+  // A chain (keyframe → repaint → clip) is still going while any job in it is queued or running — a picture-check take
+  // never is: the run that would approve it didn't survive the restart.
   const going = (id: ID | undefined): boolean => {
     for (let i = 0; i < 8 && id; i++) {
       const j = jobOf(id)
-      if (!j) return false
+      if (!j || isTake(j)) return false
       if (j.status === 'queued' || j.status === 'running') return true
       if (j.status !== 'done') return false
       id = j.next

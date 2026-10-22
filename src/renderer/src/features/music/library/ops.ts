@@ -67,7 +67,7 @@ export async function trashSongs(ids: ID[]): Promise<void> {
   // What's still being made for them stops (the render, its artwork, + Voice).
   void invoke('music:stop', ids).catch(() => {})
   const one = ids.length === 1 ? db.get('songs', ids[0]) : undefined
-  toastUndo(one ? `Moved “${one.title}” to the trash` : `Moved ${ids.length} songs to the trash`, 'Library → Trash restores it.', () => void restoreSongs(ids))
+  toastUndo(one ? `Moved “${one.title}” to the Trash` : `Moved ${ids.length} songs to the Trash`, 'Restore from Library → Trash or the Trash on the dock.', () => void restoreSongs(ids))
 }
 
 export async function restoreSongs(ids: ID[]): Promise<void> {
@@ -83,7 +83,8 @@ export async function deleteSongsForever(ids: ID[], deleteFiles: boolean): Promi
   }
   // Nothing goes on rendering (or converting) for songs that are gone.
   await invoke('music:stop', ids).catch(() => {})
-  await Promise.all(ids.map((id) => db.remove('songs', id)))
+  // Deleted for good from music's trash: not into Stitch's Trash again.
+  await Promise.all(ids.map((id) => db.remove('songs', id, { forever: true })))
   if (deleteFiles) {
     const assets = new Set<ID>()
     for (const s of songs) {

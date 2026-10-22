@@ -30,7 +30,11 @@ interface EditorState {
   /** In/out marks per source asset. */
   marks: Record<ID, { in?: number; out?: number }>
   saveState: SaveState
-  tab: 'editor' | 'gen'
+  /**
+   * Gen Space, the Edit tab (FilmCraft) and the Effects tab (EffectCraft); `editor` = Stitch's classic editor, used
+   * where ArtCraft's engines aren't (an older PC behind a phone, a build without them) and on phones.
+   */
+  tab: 'editor' | 'gen' | 'edit' | 'effects'
   inspector: boolean
   /** Which monitor answers Space / J K L. */
   focus: 'program' | 'source'

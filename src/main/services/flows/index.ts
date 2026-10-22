@@ -17,7 +17,10 @@ import { baseUrl, ensureOk } from '../llm/common'
 import { lmStudioUnloadModel, releaseLmStudioModel } from '../llm/lmstudio'
 import { clearVoiceDevice, isInstalled, setVoiceDevice } from '../voice/engine'
 import { planFlow } from './plan'
+import { whenFree, type ModelQuery } from '../llm/inuse'
 import { takeSnapshot } from './snapshot'
+import { unloadStrataNow } from '../strata'
+import { STRATA_CONNECTOR } from '@shared/strata'
 
 interface Active {
   plan: FlowPlan
@@ -52,6 +55,14 @@ async function ollamaUnload(c: LlmConnector, model: string): Promise<void> {
   await res.text()
 }
 
+/** A text model a step would unload, still answering a chat / a story / an agent: let it finish first (up to 3 min). */
+const ANSWER_WAIT = 3 * 60_000
+const STILL_ANSWERING = 'left loaded — it was still answering'
+
+async function quiet(q: ModelQuery): Promise<boolean> {
+  return whenFree(q, ANSWER_WAIT)
+}
+
 /** One step of a plan. Returns a note for people, or throws. */
 async function perform(planId: string, a: FlowAction): Promise<string | undefined> {
   switch (a.kind) {
@@ -62,6 +73,7 @@ async function perform(planId: string, a: FlowAction): Promise<string | undefine
       return r.note
     }
     case 'llama-stop':
+      if (!(await quiet({ kind: 'llamacpp' }))) return STILL_ANSWERING
       stopLlama()
       return undefined
     case 'llama-pin':
@@ -70,13 +82,20 @@ async function perform(planId: string, a: FlowAction): Promise<string | undefine
     case 'lmstudio-unload': {
       const c = llmConnector(a.target)
       if (!c || !a.model) return 'LM Studio isn’t set up any more'
+      if (!(await quiet({ connectorId: c.id, model: a.model }))) return STILL_ANSWERING
       const n = await lmStudioUnloadModel(c, getSecret(c.id), a.model)
       return n ? undefined : 'it wasn’t loaded'
     }
     case 'ollama-unload': {
       const c = llmConnector(a.target)
       if (!c || !a.model) return 'Ollama isn’t set up any more'
+      if (!(await quiet({ connectorId: c.id, model: a.model }))) return STILL_ANSWERING
       await ollamaUnload(c, a.model)
+      return undefined
+    }
+    case 'strata-unload': {
+      if (!(await quiet({ connectorId: STRATA_CONNECTOR }))) return STILL_ANSWERING
+      await unloadStrataNow()
       return undefined
     }
     case 'voice-unload': {
@@ -94,14 +113,18 @@ async function perform(planId: string, a: FlowAction): Promise<string | undefine
       // Only the flow's own text model: the engine may have moved on to something else.
       if (a.target === 'llamacpp') {
         const s = llamaState()
-        if ((s.state === 'running' || s.state === 'starting') && samePath(s.model, a.model)) stopLlama()
+        if (!((s.state === 'running' || s.state === 'starting') && samePath(s.model, a.model))) return undefined
+        if (!(await quiet({ kind: 'llamacpp' }))) return STILL_ANSWERING
+        if (samePath(llamaState().model, a.model)) stopLlama()
         return undefined
       }
       const c = llmConnector(a.target)
       if (!c || !a.model) return undefined
+      if (!(await quiet({ connectorId: c.id, model: a.model }))) return STILL_ANSWERING
       // LM Studio: its next request loads it again with the context it had (a story's next turn).
       if (c.kind === 'lmstudio') await releaseLmStudioModel(c, getSecret(c.id), a.model)
       else if (c.kind === 'ollama') await ollamaUnload(c, a.model)
+      else if (c.id === STRATA_CONNECTOR) await unloadStrataNow()
       return undefined
     }
   }

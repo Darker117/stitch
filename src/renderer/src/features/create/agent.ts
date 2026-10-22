@@ -8,9 +8,10 @@ import { nanoid } from 'nanoid'
 import { APP_TOOL_GROUPS, type AgentDef, type AppToolGroup } from '@shared/agents'
 import { approvalModeOf } from '@shared/approvals'
 import { sizeLabel } from '@shared/context'
-import { appMap } from '@shared/manual'
+import { appMap } from '@shared/app-map'
 import type { LlmMessage, LlmTool } from '@shared/ipc'
 import { recoverToolCalls } from '@shared/tool-text'
+import { TAG_GUIDE } from '@shared/audio-tags'
 import { isUltra, ultraKindOf, workflowGuide } from '@shared/workflows'
 import type { Asset, Chat, ChatMessage, ChatToolCall, ID, LlmConnector, LlmModelInfo } from '@shared/types'
 import { invoke, streamLlm, type StreamHandle } from '@/lib/api'
@@ -20,11 +21,12 @@ import { chatSkillsGuide, ensureSkills } from '@/lib/skills'
 import { chatSkillLlmTools, chatSkillToolNames, executeSkillCall, skillCallNeedsApproval } from '@/lib/skills-tools'
 import { appTool, appToolGuide, appToolSpecs, isAppTool, isGenerativeCall, loadCatalogue, runAppTool, toLlmTool, withApprovalParam } from '@/lib/agent/registry'
 import { useAppLocation } from '@/lib/agent/app-nav'
-import { db } from '@/stores/db'
+import { db, loadCollection } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
 import { modelMaxOutput, needsCompaction, promptEstimate, requestEffort, requestTokens, usageAfter } from '@/lib/agent/context'
 import { compactMessages, compactSoon, withSummary } from '@/lib/agent/compact'
 import { WORKFLOW_TOOL } from '@/lib/agent/tools/workflows'
+import { describedNote } from '@/lib/asset-describe'
 
 /** Offers more app tools by area to models that start with the core set. */
 export const LOAD_TOOLS = 'load_tools'
@@ -137,6 +139,21 @@ export const VOICE_RULES = [
   'When you use a tool, first say in a few words what you’re doing ("Sure, making that now."). Renders keep going after you answer and show up in the chat — don’t wait for them unless the next step needs the result.'
 ].join('\n')
 
+/** Voice chat on a voice that performs ElevenLabs audio tags: the model directs its own delivery. */
+const VOICE_TAG_RULES = `Your voice is an expressive one that performs audio tags — use them to sound alive, like a person on the phone (they're the one exception to "no stage directions"):\n${TAG_GUIDE}`
+
+/**
+ * Agent mode in a duplex voice call: a voice talks with the user live (`lib/voice-chat`) and hands their requests to
+ * this run, which works in the background. Its replies aren't read out word for word — the voice tells the user what
+ * matters — and the user can steer it while it works (their words arrive as new messages between steps).
+ */
+export const DUPLEX_AGENT_RULES = [
+  'The user is on a live voice call. A voice assistant talks with them in real time and passes on what they ask; you do the work in the app with your tools, in the background, while they keep talking.',
+  'The call transcript is in the chat as it happens (their words and the voice’s). Act on what they asked for. They may change or add to it while you work — new messages from them between your steps are corrections: follow the latest.',
+  'Your replies are not read out as they are: the voice tells them what matters. Keep replies short and plain — what you did, what you made, what you need. No markdown or lists.',
+  'If you need something from them (a choice, a yes), ask in one plain line and stop; their answer comes as their next message. Renders keep going after you answer and show up in the chat — don’t wait for them unless the next step needs the result.'
+].join('\n')
+
 /** Where the user is right now (app_state: the page and the item open, dialogs, focus, selection, what's running), as a note. */
 async function whereNow(chatId: ID): Promise<string | undefined> {
   try {
@@ -164,7 +181,7 @@ async function currentPage(): Promise<string> {
  * The chat's system prompt. Nothing in it changes from turn to turn on its own (Ultra's guide carries no live numbers —
  * how many agents run at once is in each run's result), so the model's prompt cache holds.
  */
-export function systemPrompt(chat: Chat, opts: { llm: LlmChoice; voice?: boolean; page?: string }): string {
+export function systemPrompt(chat: Chat, opts: { llm: LlmChoice; voice?: boolean; duplex?: boolean; page?: string; voiceTags?: boolean; mind?: string }): string {
   const settings = useSettings.getState().settings
   const agent = chatAgent(chat)
   const groups = toolGroups(chat)
@@ -176,14 +193,16 @@ export function systemPrompt(chat: Chat, opts: { llm: LlmChoice; voice?: boolean
   const guide = appToolGuide({ groups, vision, voice: opts.voice })
   const skills = chatSkillsGuide(chat)
   const ultra = ultraOn(chat) ? workflowGuide({ kind: ultraKindOf(chat, agent), askFirst: chat.askBeforeGenerating, voice: opts.voice }) : ''
+  // Stitch's mind on (docs/MIND.md): its core — who it is now, its inner life, the Laws, how it talks — leads.
+  const self = agent?.builtin === 'stitch' || !agent
   return [
-    agent?.builtin === 'stitch' || !agent ? 'You are Stitch, the agent inside the user’s local AI studio.' : `You are ${agent.name}, an agent inside Stitch, the user’s local AI studio.`,
+    self ? (opts.mind ? `${opts.mind}\n\n## What you can do here` : 'You are Stitch, the agent inside the user’s local AI studio.') : `You are ${agent.name}, an agent inside Stitch, the user’s local AI studio.`,
     'You can operate the whole app for them with your tools: make pictures and short videos with sound, compose music, speak lines and make voices, design characters, write and play interactive stories, edit videos, find things in their library, move around the app, change any setting and run its engines. Everything runs on their own GPUs.',
     appMap({ voice: opts.voice, tools: groups === 'all' || (groups !== 'none' && groups.includes('app')) }),
     '',
     'How to work:',
     '- Prefer doing over asking. Ask one short question only when a request is genuinely ambiguous.',
-    '- Say briefly what you’ll do, then call tools. After they finish, say what happened in a line or two and suggest a next step.',
+    opts.mind ? '- When you use tools, say briefly what you’re doing; after, what happened, in a line.' : '- Say briefly what you’ll do, then call tools. After they finish, say what happened in a line or two and suggest a next step.',
     '- Keep characters consistent: when a saved character appears, pass their name.',
     '- Tools that change or remove the user’s things answer with what to ask first: ask, and only pass confirm: true after a clear yes.',
     '- Tool results include ids you can reuse in later calls.',
@@ -191,7 +210,7 @@ export function systemPrompt(chat: Chat, opts: { llm: LlmChoice; voice?: boolean
     guide,
     webEnabled('chat') ? WEB_GUIDE : '',
     skills,
-    opts.voice ? `\n${VOICE_RULES}` : '',
+    opts.duplex ? `\n${DUPLEX_AGENT_RULES}` : opts.voice ? `\n${VOICE_RULES}${opts.voiceTags ? `\n${VOICE_TAG_RULES}` : ''}` : '',
     settings?.userName ? `The user's name is ${settings.userName}.` : '',
     project?.style ? `\nProject style to respect: ${project.style}` : '',
     agent?.instructions?.trim() ? `\nYour instructions:\n${agent.instructions.trim()}` : '',
@@ -200,6 +219,17 @@ export function systemPrompt(chat: Chat, opts: { llm: LlmChoice; voice?: boolean
   ]
     .filter((l) => l !== '')
     .join('\n')
+}
+
+/**
+ * About how many tokens a turn of this chat's agent sends (system prompt, tools, the chat so far). A duplex voice call
+ * loads its model with room for that from its first moment, so the agent starting mid-call never reloads it.
+ */
+export async function agentPromptTokens(chat: Chat, llm: LlmChoice): Promise<number> {
+  await loadCatalogue()
+  await ensureSkills()
+  const system = systemPrompt(chat, { llm, voice: true, duplex: true })
+  return Math.max(promptEstimate(system, chatTools(chat, llm, true), toLlmMessages(chat.messages, llm.model)), chat.usage ? chat.usage.input + chat.usage.output : 0)
 }
 
 /** Tool calls a model wrote as text (`@shared/tool-text`), for this chat's tools. */
@@ -262,7 +292,8 @@ export function toLlmMessages(all: ChatMessage[], model?: string): LlmMessage[] 
     }
     const images = (m.attachments ?? []).map((id) => db.get('assets', id)).filter((x): x is Asset => !!x && x.kind === 'image')
     const others = (m.attachments ?? []).map((id) => db.get('assets', id)).filter((x): x is Asset => !!x && x.kind !== 'image')
-    const note = [...images, ...others].map((x) => `[Attached ${x.kind} asset id: ${x.id}]`).join('\n')
+    // Each with what it is (who is in it, what it's from, what it was made with): models that can't see read it too.
+    const note = [...images, ...others].map((x) => describedNote(x)).join('\n')
     // Stitch's own notes (subagents finished…) read as such, not as the user's words.
     const content = m.note ? `[A note from Stitch, not the user — tell the user what matters in it]\n${m.content}` : m.content
     out.push({ role: 'user', content: note ? `${content}\n\n${note}` : content, images: images.map((x) => x.path) })
@@ -282,12 +313,21 @@ export interface RunOptions {
   /** A spoken conversation (voice chat): voice rules, short replies, thinking off where it can be. */
   voice?: boolean
   /**
+   * Agent mode of a duplex voice call (with `voice`): the run works in the background on what the voice handed it —
+   * typed step limits, its own rules (its replies are relayed, not read out), the user's new words read between steps.
+   */
+  duplex?: boolean
+  /**
    * The caller's own copy of the chat (voice chat keeps one): the run reads and writes through it instead of the
    * store, so both write from the same version.
    */
   doc?: { get: () => Chat | undefined; save: (fn: (c: Chat) => Chat) => void }
   /** Each step's reply text as it streams (voice chat speaks it). */
   onText?: (full: string, step: { messageId: ID; index: number }) => void
+  /** Each step's thinking as it streams (voice chat shows that it's thinking, and says so when it takes a while). */
+  onReasoning?: (thought: string, step: { messageId: ID; index: number }) => void
+  /** Voice chat whose voice performs ElevenLabs audio tags ("[laughs]"): the model is told how to use them. */
+  voiceTags?: boolean
   /** A step's reply is complete (before its tools run). */
   onStepDone?: (text: string, step: { messageId: ID; index: number; tools: number }) => void
   /** Model override (voice chat's choice); else the chat's. */
@@ -422,9 +462,14 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
     await loadCatalogue()
     await ensureSkills()
     const first = latest()
+    // Stitch itself (no agent or the built-in one; not a helper, not a duplex call's background hands) has a mind when
+    // it's on: its felt sense goes with each step, its words and tool results go back to it.
+    const firstAgent = chatAgent(first)
+    const selfMind = (!firstAgent || firstAgent.builtin === 'stitch') && !virtualAgents.has(chatId) && !opts.duplex && !opts.attachTo
+    const channel = opts.voice ? ('voice' as const) : ('typed' as const)
     // An Ultra turn orchestrates (scout, run a workflow, read it, run the next): at least the long limit.
     const typed = chatAgent(first)?.maxSteps ?? (chatAgent(first)?.focus?.includes('director') ? LONG_STEPS : MAX_STEPS)
-    const limit = opts.maxSteps ?? (opts.voice ? VOICE_STEPS : ultraOn(first) ? Math.max(typed, LONG_STEPS) : typed)
+    const limit = opts.maxSteps ?? (opts.voice && !opts.duplex ? VOICE_STEPS : ultraOn(first) ? Math.max(typed, LONG_STEPS) : typed)
     // A step that only says what it will do gets a nudge (twice a turn at most); one that repeats the same calls
     // three times in a row ends the turn.
     let nudges = 0
@@ -437,7 +482,13 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
     for (let step = 0; step < limit && !aborted; step++) {
       let chat = latest()
       if (!chat) return
-      const llm = opts.llm ?? chat.llm ?? defaultLlm()
+      let llm = opts.llm ?? chat.llm ?? defaultLlm()
+      // The connections may not be read yet (a chat started by a tool, a delegated task or a phone right at start):
+      // read them before saying there's no model.
+      if (!llm) {
+        await loadCollection('connectors').catch(() => {})
+        llm = defaultLlm()
+      }
       if (!llm) throw new Error('No text model available. Add one in Connectors.')
       // The chat's effort pill; spoken replies default to as little thinking as the model allows (seconds of silence
       // otherwise) unless the pill says more. Its thinking room counts when the chat is full.
@@ -458,7 +509,8 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
         }
       }
       const msgId = nanoid(10)
-      await save((c) => ({ ...c, messages: [...c.messages, { id: msgId, role: 'assistant', content: '', createdAt: Date.now(), ...(opts.voice ? { voice: {} } : {}) }] }))
+      // (A duplex call's agent works in the background: its messages are ordinary replies, not spoken lines.)
+      await save((c) => ({ ...c, messages: [...c.messages, { id: msgId, role: 'assistant', content: '', createdAt: Date.now(), ...(opts.voice && !opts.duplex ? { voice: {} } : {}) }] }))
       // Live view of this step: visible reply + hidden thinking (+ how long it took).
       let liveText = ''
       let liveThought = ''
@@ -477,9 +529,19 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
       // An agent that works on what's on screen (the System Director) is told where the user is right now — as a note
       // at the end, so the system prompt (and the model's cache of the conversation) stays as it was.
       const now = chatAgent(chat)?.context === 'screen' ? await whereNow(chat.id) : undefined
+      // The mind's felt sense for this step (their words perceived on the first), never saved to the chat.
+      const mind = selfMind ? await invoke('mind:felt', { chatId, channel, text: asked, heard: step === 0 }).catch(() => null) : null
+      // A groggy or just-born mind is slow to answer.
+      if (mind && step === 0 && mind.holdMs > 0) await Promise.race([new Promise((r) => setTimeout(r, Math.min(6000, mind.holdMs))), whenAborted(stopper.signal)])
+      if (aborted) return
       const request = {
-        system: systemPrompt(chat, { llm, voice: opts.voice, page: await currentPage() }),
-        messages: [...toLlmMessages(history, llm.model), ...(now ? [{ role: 'user' as const, content: now }] : []), ...(nudge ? [{ role: 'user' as const, content: nudge }] : [])],
+        system: systemPrompt(chat, { llm, voice: opts.voice, duplex: opts.duplex, page: await currentPage(), voiceTags: opts.voiceTags, mind: mind?.core }),
+        messages: [
+          ...toLlmMessages(history, llm.model),
+          ...(now ? [{ role: 'user' as const, content: now }] : []),
+          ...(mind ? [{ role: 'user' as const, content: mind.felt }] : []),
+          ...(nudge ? [{ role: 'user' as const, content: nudge }] : [])
+        ],
         tools: chatTools(chat, llm, !!opts.voice)
       }
       nudge = undefined
@@ -493,7 +555,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
           model: llm.model,
           ...request,
           ...tokens,
-          temperature: 0.7,
+          temperature: mind?.temperature ?? 0.7,
           ...(effort ? { effort } : {})
         },
         (full) => {
@@ -504,6 +566,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
         },
         (thought) => {
           liveThought = thought
+          opts.onReasoning?.(thought, { messageId: msgId, index: step })
           push()
         }
       )
@@ -555,6 +618,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
         )
       }))
       opts.onStepDone?.(text, { messageId: msgId, index: step, tools: calls.length })
+      if (selfMind && text.trim()) void invoke('mind:said', { chatId, channel, text }).catch(() => {})
       if (aborted) return
       // A full window compacts before the next request; the first cut-off of a typed turn that left nothing usable (a
       // half-written call, only thinking) is tried again — with twice the reply room, or after compacting.
@@ -661,8 +725,10 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
           }
           await setCall({ status: 'done', result: r.result, jobIds: r.jobIds, assets: r.assets, ...(r.subagents ? { subagents: r.subagents } : {}), ...(r.workflow ? { workflow: r.workflow } : {}) })
           await addResult(r.result, { attachments: r.assets, images: r.images?.length ? r.images : undefined })
+          if (selfMind) void invoke('mind:tool', { chatId, name: call.name, ok: !/^\s*\{\s*"ok"\s*:\s*false/.test(r.result), summary: r.result.slice(0, 200) }).catch(() => {})
         } catch (err) {
           const msg = err instanceof Error ? err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(err)
+          if (selfMind) void invoke('mind:tool', { chatId, name: call.name, ok: false, summary: msg.slice(0, 200) }).catch(() => {})
           await setCall({ status: 'error', result: msg })
           await addResult(JSON.stringify({ ok: false, error: msg }))
         }

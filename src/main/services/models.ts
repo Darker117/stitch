@@ -7,7 +7,7 @@ import { resolve } from 'node:path'
 import type { ModelMeta } from '@shared/types'
 import { emit, handle } from '../ipc'
 import { getSecret, getSettings, setSecret } from '../settings'
-import { allInstances } from './comfy'
+import { allInstances, restartLocalComfyWhenIdle } from './comfy'
 import { refreshModels } from './comfy/jobs'
 import { CivitaiError, civitaiKey, getModel, listBaseModels, me, searchModels, versionByHash } from './models/civitai'
 import { cancelDownload, listDownloads, startDownload } from './models/downloads'
@@ -17,7 +17,7 @@ import { buildCmInfo, pickPreview, savePreview, writeCmInfo } from './models/sid
 import { CATALOG, install, installPlan } from './models/catalog'
 import { HfError, hfWhoami } from './models/hf'
 import { modelsHome } from './models/home'
-import { comfyYamlSnippet, forgetDir, invalidateInventory, modelInventory, trashModel } from './models/manager'
+import { addDir, comfyYamlSnippet, deleteModel, forgetDir, invalidateInventory, modelInventory } from './models/manager'
 import { installStyle, styleStatus } from './models/styles'
 
 /** Tell ComfyUI instances (and through them, recipes) to re-read their model lists. */
@@ -63,9 +63,9 @@ async function identify(path: string): Promise<ModelMeta | null> {
   return list.find((m) => m.path.toLowerCase() === full.toLowerCase())?.meta ?? metaFromCmInfo(info, stem)
 }
 
-/** Delete = move to the Recycle Bin (model + sidecars). Never a permanent delete. */
+/** Delete = gone at once (model + sidecars): model files never wait in the Trash — the space comes back now. */
 async function remove(path: string): Promise<void> {
-  await trashModel(path)
+  await deleteModel(path)
   changed()
 }
 
@@ -140,6 +140,13 @@ export function registerModels(): void {
   handle('models:forgetDir', (path) => {
     forgetDir(path)
     changed()
+  })
+  handle('models:addDir', (path) => {
+    const r = addDir(path)
+    changed()
+    // The ComfyUIs Stitch runs read their model folders when they start: restarted once their renders are done.
+    const restarting = !r.known && restartLocalComfyWhenIdle()
+    return { ...r, restarting }
   })
   handle('models:comfyYaml', () => comfyYamlSnippet())
 

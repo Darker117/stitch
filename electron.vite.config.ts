@@ -22,6 +22,9 @@ export default defineConfig({
         '@shared': shared
       }
     },
-    plugins: [react(), tailwindcss()]
+    plugins: [react(), tailwindcss()],
+    // electron-vite leaves the renderer unminified by default: the window parsed 3.7 MB of readable code at every
+    // start (1.9 MB minified; all renderer JS 14 → 8.4 MB). Main stays readable for the log's stack traces.
+    build: { minify: 'esbuild' }
   }
 })

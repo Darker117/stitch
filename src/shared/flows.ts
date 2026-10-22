@@ -149,7 +149,7 @@ export interface FlowTextPlan {
   connectorId: ID
   model: string
   name: string
-  engine: 'llamacpp' | 'lmstudio' | 'ollama' | 'cloud' | 'other'
+  engine: 'llamacpp' | 'lmstudio' | 'ollama' | 'strata' | 'cloud' | 'other'
   /** Where it runs, for people: "RTX 4080", "CPU (RAM)", "OpenAI". */
   where: string
   /** Device keys it occupies ('cpu' = RAM only). Unset = elsewhere (cloud, unknown server). */
@@ -195,6 +195,8 @@ export type FlowActionKind =
   | 'llama-pin'
   | 'lmstudio-unload'
   | 'ollama-unload'
+  /** Unload Strata's model (its server stays: the next request loads it again). */
+  | 'strata-unload'
   | 'voice-unload'
   /** Run the voice engine on this GPU (or the CPU) while the flow runs. */
   | 'voice-device'

@@ -6,21 +6,28 @@ import { nanoid } from 'nanoid'
 import type { Asset, Character, ComfyConnector, GenJob, GenRequest, RecipeInfo } from '@shared/types'
 import { emit } from '../../ipc'
 import { db } from '../../store'
-import { hasSoundtrack, kindForPath, saveBytes } from '../assets'
+import { hasSoundtrack, kindForPath, saveBytes, trashAssets } from '../assets'
 import type { ComfyClient, OutputFile } from './client'
-import { autoPickFlagged, recipeById, RECIPES, setFlaggedModels, type Models, type RecipeDef } from './recipes'
+import { autoPickFlagged, fileArch, recipeById, RECIPES, requiredNodeClasses, setArchLookup, setFlaggedModels, type Models, type RecipeDef } from './recipes'
 import { cachedLibrary, listLocal } from '../models/library'
 import { MODEL_EXT as MODEL_FILE } from '../models/home'
 import { scanModelsDir } from './process'
 import { notifyFinished, updateTaskbar } from '../native'
 import { workflowForRecipe, workflowRecipes } from '../skills/workflows'
 import { musicJobChanged, musicJobDone } from './music-jobs'
-import { productionJobChanged, productionJobDone, releaseStuckShots } from './production-jobs'
+import { isTake, productionJobChanged, productionJobDone, releaseStuckShots } from './production-jobs'
+import { sceneJobChanged, sceneJobDone, settleScenes } from './scene-jobs'
+import { komaFile, layoutPageDone, pageJobChanged, pageJobDone, setPageHooks, setPageResubmit, setPageSubmit } from './page-jobs'
+import type { KomaLayout } from '@shared/manga'
 import { copyRef, dropCopy, dropUpload, keepInApp, sha1Of } from './outputs'
 import { withSoundtrack } from './soundtrack'
 import { translateRefTags, type RefCounts } from '@shared/ref-tags'
 import { workflowGraph } from '@shared/comfy-workflows'
 import { savedWorkflow, savedWorkflowRecipes } from './saved-workflows'
+import { getSettings } from '../../settings'
+import { H3_PRESETS, resolveQuality } from '@shared/video-quality'
+import { describeRender } from '../describe'
+import { checkRenderLettering } from '../ocr/lettering'
 
 export interface Instance {
   connector: ComfyConnector
@@ -37,7 +44,7 @@ export interface Instance {
   argv?: string[]
 }
 
-const MODEL_FOLDERS = ['diffusion_models', 'text_encoders', 'vae', 'loras', 'checkpoints', 'upscale_models', 'audio_encoders']
+const MODEL_FOLDERS = ['diffusion_models', 'text_encoders', 'vae', 'loras', 'checkpoints', 'upscale_models', 'audio_encoders', 'clip_vision', 'geometry_estimation', 'background_removal', 'hymotion', 'msflow']
 const MAX_INFLIGHT = 2
 /** An accepted job whose ComfyUI stays offline this long can't finish any more (a restarted ComfyUI forgets its queue). */
 const OFFLINE_GRACE = 90_000
@@ -55,6 +62,14 @@ let getInstances: () => Instance[] = () => []
 
 export function initJobs(instances: () => Instance[]): void {
   getInstances = instances
+  // Story pages made panel by panel: put together here once every panel is in (`page-jobs.ts`).
+  setPageHooks({ attach: attachToTurn, jobs: () => [...jobs.values()] })
+  setPageResubmit((j) => {
+    submit({ recipeId: j.recipeId, params: j.params, label: j.label, projectId: j.projectId, origin: j.origin, characterIds: j.characterIds, then: j.then, ...(j.pin ? { connectorId: j.pin } : {}) })
+  })
+  setPageSubmit((req) => {
+    submit(req)
+  })
   // Jobs ComfyUI accepted before Stitch closed keep running there — reattach
   // to them. Jobs that never reached ComfyUI can't be recovered.
   const interrupted: GenJob[] = []
@@ -83,6 +98,12 @@ export function initJobs(instances: () => Instance[]): void {
   for (const j of interrupted) fallBack(j)
   // The Director's shots waiting on renders that didn't survive the restart wait no more.
   releaseStuckShots((id) => jobs.get(id) ?? db('jobs').get(id) ?? undefined)
+  // Long scenes a restart interrupted: on with the next clip when theirs came in meanwhile, else waiting for Continue.
+  settleScenes((id) => jobs.get(id) ?? db('jobs').get(id) ?? undefined)
+  // Picture-check takes still out belong to a check run that's gone with the restart: nothing would use them, so they
+  // stop once the ComfyUIs are reachable again (their shots were released above and are made again by the next run).
+  const takes = [...jobs.values()].filter((j) => isTake(j) && (j.status === 'queued' || j.status === 'running')).map((j) => j.id)
+  if (takes.length) setTimeout(() => takes.forEach((id) => void cancel(id).catch(() => {})), 15_000)
   setInterval(() => void reconcile(), 3000)
 }
 
@@ -180,8 +201,22 @@ export async function refreshModels(inst: Instance, force = false): Promise<void
       models[f] = []
     }
   }
+  // Node classes recipes need from ComfyUI extensions (the lip-sync pass), as the pseudo folder `__nodes`: asked one by
+  // one (`/object_info/<class>` is small), so a recipe is only available — and only sent — where its node is installed.
+  const nodes: string[] = []
+  for (const cls of requiredNodeClasses()) {
+    try {
+      const info = await inst.client.objectInfo(cls)
+      if (info && typeof info === 'object' && cls in info) nodes.push(cls)
+    } catch {
+      // an older ComfyUI or a hiccup: not listed this round
+    }
+  }
+  models.__nodes = nodes
   inst.models = models
   inst.modelsAt = Date.now()
+  // a ComfyUI that can borrow GPUs: what its split has measured so far (`borrowingWins`)
+  if (inst.connector.managed?.alsoGpus?.length && nodes.includes(SPLIT_NODE)) void readSplit(inst)
 }
 
 /**
@@ -193,13 +228,34 @@ export function knownModels(): Models {
   const localUp = online.some((i) => !i.connector.node)
   const out: Models = {}
   for (const f of MODEL_FOLDERS) out[f] = [...new Set([...online.flatMap((i) => i.models[f] ?? []), ...(localUp ? [] : scanModelsDir(f))])].sort()
+  out.__nodes = [...new Set(online.flatMap((i) => i.models.__nodes ?? []))].sort()
   return out
 }
 
+/** Which family each whole model is, as the library read it from the files (diffusion_models and unet are one folder to ComfyUI). */
+const archFolder = (f: string): string => (f === 'unet' ? 'diffusion_models' : f)
+let archIndex: { lib: unknown; map: Map<string, { arch: string; bundles?: string[] }> } = { lib: null, map: new Map() }
+setArchLookup((folder, name) => {
+  const lib = cachedLibrary()
+  if (!lib) return undefined
+  if (archIndex.lib !== lib) {
+    const map = new Map<string, { arch: string; bundles?: string[] }>()
+    for (const m of lib) if (m.arch) map.set(`${archFolder(m.folder)}|${fileBase(m.name)}`, { arch: m.arch, bundles: m.bundles })
+    archIndex = { lib, map }
+  }
+  return archIndex.map.get(`${archFolder(folder)}|${fileBase(name)}`)
+})
+
 /** A recipe's required files that `models` lacks. */
 export function recipeUnmet(r: RecipeDef, models: Models): RecipeDef['requires'] {
+  const family = r.requires.find((q) => q.arch)
+  const ofFamily = (folder: string, n: string): boolean => !!family?.arch?.includes(fileArch(folder, n)?.arch ?? '')
   return r.requires.filter((req) => {
     if (req.optional) return false
+    // a whole model of the family, read from the files
+    if (req.arch) return !(req.folders ?? [req.folder]).some((f) => (models[f] ?? []).some((n) => req.arch!.includes(fileArch(f, n)?.arch ?? '')))
+    // an encoder / VAE a checkpoint of the family carries itself
+    if (req.unlessBundled && (models.checkpoints ?? []).some((n) => ofFamily('checkpoints', n) && (fileArch('checkpoints', n)?.bundles ?? []).includes(req.unlessBundled!))) return false
     const files = models[req.folder] ?? []
     if (req.name ? files.some((f) => f === req.name || f.endsWith('/' + req.name)) : files.some((f) => req.match!.test(f))) return false
     // Also met by a bundle (e.g. ACE-Step's all-in-one checkpoint).
@@ -267,16 +323,19 @@ export function listRecipes(): RecipeInfo[] {
   if (library) setFlaggedModels(library.filter((m) => m.meta?.nsfw).map((m) => m.name))
   // First call: scan the library once so the flags are there next time.
   else libraryScan ??= listLocal().then(() => emit('models:changed', null)).catch(() => {})
-  const builtins: RecipeInfo[] = RECIPES.map((r) => {
+  const builtins: RecipeInfo[] = RECIPES.flatMap((r) => {
     const where = runInfo(r)
     const missing = where ? where.missing : checkRequirements(r, models)
-    return {
+    // an "any model" recipe only while a model of its family is installed (its first requirement)
+    if (r.anyModel && !where && missing.includes(r.requires[0]?.label)) return []
+    return [{
       id: r.id, name: r.name, kind: r.kind, mode: r.mode, family: r.family, description: r.description,
       params: r.params, requires: r.requires.map((q) => ({ folder: q.folder, name: q.name ?? q.label })),
       estSeconds: r.estSeconds, builtin: true, available: missing.length === 0, missing, baseModelMatch: r.baseModelMatch, refSyntax: r.refs?.syntax,
       autoNsfw: missing.length === 0 && autoPickFlagged(r, models),
+      ...(r.anyModel ? { anyModel: true } : {}),
       ...(where ? { runs: where.runs } : {})
-    }
+    }]
   })
   // ComfyUI workflows shipped in skills (services/skills/workflows.ts), and the ones saved from the ComfyUI page.
   return [...builtins, ...workflowRecipes(), ...savedWorkflowRecipes(models)]
@@ -333,6 +392,10 @@ function publish(job: GenJob, persist: boolean): void {
   if (job.origin?.type === 'music' && prev?.status !== job.status) musicJobChanged(job)
   // The Director's shots and reference sheets too (a clip that failed keeps the keyframe its chain painted first).
   if (job.origin?.type === 'production' && prev?.status !== job.status) productionJobChanged(job, job.prev ? (jobs.get(job.prev) ?? db('jobs').get(job.prev) ?? undefined) : undefined)
+  // Long scenes: a clip that failed is tried once more, else its scene waits (`scene-jobs.ts`).
+  if (job.origin?.type === 'scene' && prev?.status !== job.status) sceneJobChanged(job)
+  // A story page's panel: the same, else the page goes on without it (`page-jobs.ts`).
+  if (job.origin?.type === 'adventure' && job.origin.sub?.startsWith('page:') && prev?.status !== job.status) pageJobChanged(job)
   if (job.status === 'done' || job.status === 'error' || job.status === 'canceled') {
     releaseUploads(job.id)
     for (const w of waiters.get(job.id) ?? []) w(job)
@@ -371,6 +434,15 @@ function releaseUploads(jobId: string): void {
 
 /** Jobs held until a ComfyUI has unloaded its models. */
 const unloading = new Set<string>()
+
+/**
+ * Before a prompt goes to a ComfyUI on this PC: an engine that fills its GPU (Strata) lets go while it's idle — set by
+ * services/strata. `note` says what the job waits for meanwhile.
+ */
+let beforeRender: ((inst: Instance, note: (text: string | undefined) => void) => Promise<void>) | undefined
+export function setBeforeRender(fn: typeof beforeRender): void {
+  beforeRender = fn
+}
 /** One unload per ComfyUI at a time; jobs asking meanwhile wait for the same one. */
 const unloads = new Map<string, Promise<void>>()
 
@@ -438,7 +510,8 @@ function fallBack(job: GenJob): void {
 /** Start a job's follow-up on its picture (`GenRequest.then`). */
 function followUp(job: GenJob, assets: Asset[]): GenJob | undefined {
   const f = job.then
-  const pic = assets.find((a) => a.kind === 'image') ?? assets[0]
+  // A pass over the clip itself takes the video; everything else the picture (a keyframe's, a still's).
+  const pic = f?.into === 'video' ? assets.find((a) => a.kind === 'video') : (assets.find((a) => a.kind === 'image') ?? assets[0])
   if (!f || !pic) return undefined
   const params = { ...f.request.params }
   if (f.into === 'images') params.images = [pic.id, ...(Array.isArray(params.images) ? params.images : [])]
@@ -606,6 +679,110 @@ function eligible(inst: Instance, job: GenJob): boolean {
 
 function finishInflight(job: GenJob): void {
   if (job.connectorId) inflight.get(job.connectorId)?.delete(job.id)
+  // a clip that may have borrowed GPUs: what the split measured, for the next clip's choice (`borrowingWins`)
+  if (lending.has(job.id) && job.connectorId) {
+    const inst = getInstances().find((i) => i.connector.id === job.connectorId)
+    if (inst) void readSplit(inst)
+  }
+  releaseLent(job.id)
+}
+
+// ─── A clip on more than one GPU ────────────────────────────────────────────
+// With Settings → GPUs → "Use every GPU for a clip" (`gpu.videoSplit`, on unless switched off) the ComfyUI that renders
+// video also sees this PC's other GPUs (`managed.alsoGpus`), and a clip goes out with Stitch's split node
+// (resources/comfy-nodes/stitch_split) when those GPUs' own ComfyUIs are idle. They're lent to it: no other job goes
+// to them until it's over, and they let go of their models first. The node measures what's fastest on this PC — the
+// GPUs together, or the fastest one alone — and keeps to it.
+
+/** ComfyUI connector id → the job it's lent to. */
+const lent = new Map<string, string>()
+/** Job id → the ComfyUIs lent to it. */
+const lending = new Map<string, string[]>()
+
+const SPLIT_RECIPES = new Set(['h3-fast', 'h3-reference'])
+export const SPLIT_NODE = 'StitchSplitGPUs'
+
+/** Will this run use dense attention? The split node works on dense attention only (FastH3's sparse attention picks blocks over the whole sequence). */
+function denseRun(job: GenJob, inst: Instance): boolean {
+  if (job.recipeId === 'h3-reference') return true
+  const q = resolveQuality(job.params.videoQuality, inst.vramTotal ? inst.vramTotal / 1024 ** 3 : undefined)
+  return q ? !H3_PRESETS[q].sparse : job.params.sparse === false
+}
+
+/** Could this clip on `inst` borrow other GPUs at all (setting, recipe, dense attention, the node there)? Their ComfyUIs. */
+function splitCandidates(inst: Instance, job: GenJob): Instance[] | undefined {
+  if (getSettings().gpu.videoSplit === 'off' || inst.connector.node || !SPLIT_RECIPES.has(job.recipeId)) return undefined
+  const also = inst.connector.managed?.alsoGpus ?? []
+  if (!also.length || !(inst.models.__nodes ?? []).includes(SPLIT_NODE) || !denseRun(job, inst)) return undefined
+  return getInstances().filter((i) => !i.connector.node && i.connector.managed?.cudaDevice !== undefined && also.includes(i.connector.managed.cudaDevice))
+}
+
+const partnerBusy = (i: Instance): boolean => (inflight.get(i.connector.id)?.size ?? 0) > 0 || lent.has(i.connector.id) || i.queueRemaining > 0
+
+/** The other GPUs' ComfyUIs a clip about to go to `inst` can borrow — all of them idle — or undefined to run it on one GPU. */
+function splitPartners(inst: Instance, job: GenJob): Instance[] | undefined {
+  const partners = splitCandidates(inst, job)
+  if (!partners) return undefined
+  return partners.some((p) => partnerBusy(p) || (reserved.has(p.connector.id) && reserved.get(p.connector.id) !== job.id)) ? undefined : partners
+}
+
+// What the split measured on each ComfyUI that can borrow GPUs (`GET /stitch/split`, read after its clips): per job
+// size, each way → seconds a step. When the fastest way here always borrows another GPU, a clip waits for that GPU's
+// current job instead of starting alone on the slower card (`HOLD_MS` at most), and holds it (`reserved`).
+const splitSeen = new Map<string, { gpus: string[]; measured: Record<string, Record<string, number>> }>()
+/** ComfyUI connector id → the clip waiting to borrow it (no new job goes there meanwhile). */
+const reserved = new Map<string, string>()
+const holdSince = new Map<string, number>()
+const HOLD_MS = 20 * 60_000
+
+async function readSplit(inst: Instance): Promise<void> {
+  try {
+    const r = await fetch(`${inst.connector.url.replace(/\/+$/, '')}/stitch/split`, { signal: AbortSignal.timeout(3000) })
+    if (!r.ok) return
+    const j = (await r.json()) as { gpus?: string[]; measured?: Record<string, Record<string, number>> }
+    if (j.gpus?.length) splitSeen.set(inst.connector.id, { gpus: j.gpus, measured: j.measured ?? {} })
+  } catch {
+    // not answering: keep what it said before
+  }
+}
+
+/** On this ComfyUI, has the fastest way for every size measured used another GPU? */
+function borrowingWins(inst: Instance): boolean {
+  const st = splitSeen.get(inst.connector.id)
+  if (!st) return false
+  const bests = Object.values(st.measured).map((ways) => Object.entries(ways).sort((a, b) => a[1] - b[1])[0]?.[0])
+  return bests.length > 0 && bests.every((w) => !!w && w !== st.gpus[0])
+}
+
+/** Hold the clip for its partners' current jobs to finish (and reserve them), when borrowing them wins here. */
+function holdForPartners(inst: Instance, job: GenJob): boolean {
+  const partners = splitCandidates(inst, job)
+  if (!partners?.length || !borrowingWins(inst)) return false
+  // never behind another clip (that could take long), never for long
+  const since = holdSince.get(job.id) ?? Date.now()
+  if (Date.now() - since > HOLD_MS) return false
+  if (partners.some((p) => [...(inflight.get(p.connector.id) ?? [])].some((id) => jobs.get(id)?.kind === 'video'))) return false
+  holdSince.set(job.id, since)
+  for (const p of partners) if (!reserved.has(p.connector.id)) reserved.set(p.connector.id, job.id)
+  return true
+}
+
+function releaseHold(jobId: string): void {
+  holdSince.delete(jobId)
+  for (const [c, j] of reserved) if (j === jobId) reserved.delete(c)
+}
+
+function releaseLent(jobId: string): void {
+  releaseHold(jobId)
+  const ids = lending.get(jobId)
+  if (!ids) return
+  lending.delete(jobId)
+  for (const id of ids) if (lent.get(id) === jobId) lent.delete(id)
+}
+
+/** Is this ComfyUI lent to a clip right now? (Free GPU memory and the flows planner leave it alone meanwhile.) */
+export function lentTo(connectorId: string): string | undefined {
+  return lent.get(connectorId)
 }
 
 let pumping = false
@@ -625,9 +802,13 @@ export function pump(): void {
       const pool = job.pin && eligibleNow.some((i) => i.connector.id === job.pin) ? eligibleNow.filter((i) => i.connector.id === job.pin) : eligibleNow
       const withModels = pool.filter((i) => capable(i, job))
       const usable = withModels.length ? withModels : pool.filter((i) => !i.connector.node)
+      // a ComfyUI rendering a clip on borrowed GPUs takes no second clip meanwhile: the next one borrows them too
+      const splitting = (i: Instance): boolean => [...lending.keys()].some((id) => jobs.get(id)?.connectorId === i.connector.id)
       const candidates = usable
         .map((i) => ({ i, load: inflight.get(i.connector.id)?.size ?? 0 }))
-        .filter((c) => c.load < MAX_INFLIGHT)
+        // lent (or held for a clip about to borrow it) to a clip on another ComfyUI: its GPU is busy with that
+        .filter((c) => c.load < MAX_INFLIGHT && !lent.has(c.i.connector.id) && !(reserved.has(c.i.connector.id) && reserved.get(c.i.connector.id) !== job.id))
+        .filter((c) => !(splitCandidates(c.i, job) && splitting(c.i)))
         .sort((a, b) => a.load - b.load || (b.i.vramFree ?? 0) - (a.i.vramFree ?? 0))
       const target = candidates[0]?.i
       if (!target) {
@@ -645,7 +826,16 @@ export function pump(): void {
       const set = inflight.get(target.connector.id) ?? new Set()
       set.add(job.id)
       inflight.set(target.connector.id, set)
+      const partners = splitPartners(target, job)
+      if (!partners && holdForPartners(target, job)) {
+        if (job.waiting !== 'busy') update(job.id, { waiting: 'busy', phase: 'Waiting for the other GPU — it renders clips faster here' })
+        continue
+      }
       job.connectorId = target.connector.id
+      if (partners) {
+        lending.set(job.id, partners.map((p) => p.connector.id))
+        for (const p of partners) lent.set(p.connector.id, job.id)
+      }
       void dispatch(job, target)
     }
   } finally {
@@ -702,6 +892,21 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
   if (saved) return savedGraph(job, inst, saved)
   const recipe = recipeById(job.recipeId)!
   const params: Record<string, unknown> = { ...job.params }
+  // A story page's coloured layout (`@shared/manga`): drawn now and handed to the editor as its first picture.
+  if (params.komaLayout && recipe.params.some((p) => p.key === 'images')) {
+    const layout = params.komaLayout as KomaLayout
+    const rest = Array.isArray(params.images) ? (params.images as unknown[]) : []
+    params.images = [await komaFile(layout), ...rest]
+    params.imagesSizes = [[layout.width, layout.height], ...rest.map((x) => {
+      const a = typeof x === 'string' ? db('assets').get(x) : undefined
+      return a?.width && a?.height ? [a.width, a.height] : null
+    })]
+  }
+  delete params.komaLayout
+  // The GPU it renders on: quality presets ("Auto") and the lip-sync pass's chunks are sized for it.
+  if (inst.vramTotal && params.gpuVramGb === undefined) params.gpuVramGb = Math.round((inst.vramTotal / 1024 ** 3) * 10) / 10
+  // Other GPUs lent to it (splitPartners): the recipe adds Stitch's split node.
+  params.splitGpus = lending.has(job.id)
   // Image and music recipes: pick random seeds here and remember them, so a result can be reproduced ("reuse seed").
   if (recipe.kind === 'image' || recipe.kind === 'audio') {
     const seeds: Record<string, number> = {}
@@ -720,9 +925,16 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
       const seconds = db('assets').get(v)?.duration
       if (seconds) params[`${spec.key}Seconds`] = seconds
     }
-    if (spec.type === 'image' || spec.type === 'mask' || spec.type === 'audio' || spec.type === 'video') params[spec.key] = await resolveMedia(inst, v, job.id)
+    if (spec.type === 'image' || spec.type === 'mask' || spec.type === 'audio' || spec.type === 'video' || spec.type === 'file3d') params[spec.key] = await resolveMedia(inst, v, job.id)
     if (spec.type === 'images' || spec.type === 'audios') {
       const arr = Array.isArray(v) ? v : v ? [v] : []
+      // Pictures bring their pixel size (an editor's layout boxes are drawn on the first one).
+      if (spec.type === 'images' && params[`${spec.key}Sizes`] === undefined) {
+        params[`${spec.key}Sizes`] = arr.map((x) => {
+          const a = typeof x === 'string' ? db('assets').get(x) : undefined
+          return a?.width && a?.height ? [a.width, a.height] : null
+        })
+      }
       const outArr: string[] = []
       for (const x of arr) {
         const r = await resolveMedia(inst, x, job.id)
@@ -733,6 +945,15 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
   }
   // Picture / sound / clip tags (`@image1`…) in the words of the model that runs (`@shared/ref-tags`); legacy wording passes.
   if (recipe.refs && typeof params.prompt === 'string' && params.prompt) params.prompt = await promptForModel(recipe, job, params)
+  // Layout boxes' words carry tags too ("the jacket from @image2").
+  if (recipe.refs && Array.isArray(params.boxes)) {
+    params.boxes = await Promise.all(
+      (params.boxes as unknown[]).map(async (b) => {
+        const box = b as { desc?: unknown } | null
+        return box && typeof box.desc === 'string' && box.desc.includes('@') ? { ...box, desc: await promptForModel(recipe, job, { ...params, prompt: box.desc }) } : b
+      })
+    )
+  }
   await refreshModels(inst)
   localizeFiles(recipe, params, inst.models)
   return recipe.build(params, inst.models).nodes
@@ -813,6 +1034,22 @@ async function dispatch(job: GenJob, inst: Instance): Promise<void> {
     update(job.id, { connectorId: inst.connector.id, waiting: undefined, missing: undefined })
     const graph = await buildGraph(job, inst)
     if (canceled()) return giveUp()
+    const borrowed = lending.get(job.id)
+    if (borrowed?.length) {
+      // the GPUs it borrows let go of their models first (kept in their RAM cache for their next job)
+      update(job.id, { phase: borrowed.length > 1 ? 'Borrowing the other GPUs…' : 'Borrowing the other GPU…' })
+      await Promise.all(borrowed.map((id) => unloadModels(id)))
+      // an engine that fills a GPU (Strata) lets go of the borrowed ones too
+      for (const id of borrowed) {
+        const p = getInstances().find((i) => i.connector.id === id)
+        if (p && beforeRender) await beforeRender(p, (text) => update(job.id, { phase: text })).catch((err: unknown) => console.warn('[comfy] making room on the borrowed GPU:', err instanceof Error ? err.message : err))
+      }
+      if (canceled()) return giveUp()
+    }
+    if (beforeRender && !inst.connector.node) {
+      await beforeRender(inst, (text) => update(job.id, { phase: text })).catch((err: unknown) => console.warn('[comfy] making room before the render:', err instanceof Error ? err.message : err))
+      if (canceled()) return giveUp()
+    }
     // Pictures and sounds render into ComfyUI's temp folder, never its outputs: they stay only in Stitch.
     const temps = keepInApp(graph)
     const promptId = await inst.client.queuePrompt(graph)
@@ -831,6 +1068,19 @@ async function dispatch(job: GenJob, inst: Instance): Promise<void> {
   } finally {
     dispatching.delete(job.id)
   }
+}
+
+/**
+ * A request's ComfyUI graph as it would be sent, without queueing it (the Director's "Open in ComfyUI"): built for a
+ * ComfyUI that can run it — the one asked for, else this PC's that has its files — with its pictures and sounds uploaded
+ * so it runs from the canvas as it is. Outputs are left as Save nodes: canvas runs land in the library on their own.
+ */
+export async function graphFor(req: GenRequest, connectorId?: string): Promise<{ graph: Record<string, { class_type: string; inputs: Record<string, unknown> }>; connectorId: string }> {
+  const job: GenJob = { id: `canvas-${Date.now().toString(36)}`, recipeId: req.recipeId, kind: recipeById(req.recipeId)?.kind ?? 'image', params: { ...req.params }, status: 'queued', outputs: [], createdAt: Date.now() }
+  const online = getInstances().filter((i) => i.online)
+  const inst = (connectorId ? online.find((i) => i.connector.id === connectorId) : undefined) ?? online.filter((i) => !i.connector.node).find((i) => capable(i, job)) ?? online.find((i) => capable(i, job)) ?? online[0]
+  if (!inst) throw new Error('No ComfyUI is running — start one first.')
+  return { graph: await buildGraph(job, inst), connectorId: inst.connector.id }
 }
 
 function jobByPrompt(promptId: string | undefined | null): GenJob | undefined {
@@ -971,7 +1221,7 @@ async function finalize(job: GenJob, inst: Instance): Promise<void> {
     // Saved outputs, and the temp files of the saves pointed there (not previews a graph shows along the way).
     const temps = new Set(jobs.get(job.id)?.temps ?? job.temps ?? [])
     for (const [nodeId, nodeOut] of Object.entries(entry?.outputs ?? {})) {
-      for (const key of ['images', 'gifs', 'videos', 'audio', 'video']) {
+      for (const key of ['images', 'gifs', 'videos', 'audio', 'video', '3d']) {
         const arr = nodeOut[key]
         if (Array.isArray(arr)) for (const f of arr as OutputFile[]) if (f?.filename && (f.type === 'output' || (f.type === 'temp' && temps.has(nodeId)))) files.push(f)
       }
@@ -994,10 +1244,12 @@ async function finalize(job: GenJob, inst: Instance): Promise<void> {
         source: 'generated', prompt, recipeId: job.recipeId, params: cleanParams,
         projectId: job.projectId, origin: job.origin, characterIds: job.characterIds
       })
+      // What it is, in words — text models get it with the picture (`@shared/asset-describe`).
+      const description = describeRender({ ...saved, recipeName: recipe?.name ?? skill?.name ?? savedWorkflow(job.recipeId)?.name })
       // Renders stay only in Stitch: ComfyUI's copy (same bytes) goes now; one that can't yet goes with the asset.
       const ref = copyRef(f, bytes)
       const left = ref ? await dropCopy(ref, { node: inst.connector.node?.node, argv: inst.argv }).catch(() => undefined) : undefined
-      assets.push(left ? db('assets').put({ ...saved, comfyCopy: left }) : saved)
+      assets.push(left || description ? db('assets').put({ ...saved, ...(description ? { description } : {}), ...(left ? { comfyCopy: left } : {}) }) : saved)
     }
     finishInflight(job)
     if (!assets.length) throw new Error('ComfyUI finished but produced no files')
@@ -1019,6 +1271,8 @@ async function finalize(job: GenJob, inst: Instance): Promise<void> {
     const done = update(job.id, { status: 'done', outputs: assets.map((a) => a.id), finishedAt: Date.now(), preview: undefined, progress: undefined, phase: undefined, error: undefined, ...(next ? { next: next.id } : {}) }, true)
     // Only the last render of a chain goes to its origin (and only once).
     if (done && !next && !delivered) runHooks(done, assets)
+    // Words a lettering model drew, read back (in the background): story bubbles left to it when they're right.
+    if (done && !next) checkRenderLettering(done, assets)
   } catch (err) {
     finishInflight(job)
     update(job.id, { status: 'error', error: err instanceof Error ? err.message : String(err), finishedAt: Date.now(), preview: undefined, phase: undefined }, true)
@@ -1027,6 +1281,20 @@ async function finalize(job: GenJob, inst: Instance): Promise<void> {
     if (job.promptId) graphs.delete(job.promptId)
   }
   pump()
+}
+
+/** The picture the nearest render before this one in its chain made (a clip's keyframe), skipping renders that made a video. */
+function pictureBefore(job: GenJob): string | undefined {
+  let id = job.prev
+  for (let i = 0; i < 6 && id; i++) {
+    const prev = jobs.get(id) ?? db('jobs').get(id)
+    if (!prev) return undefined
+    const pic = prev.outputs.find((x) => db('assets').get(x)?.kind === 'image')
+    if (pic) return pic
+    if (prev.outputs.some((x) => db('assets').get(x)?.kind !== 'video')) return prev.outputs[0]
+    id = prev.prev
+  }
+  return undefined
 }
 
 /** Attach results to whatever asked for them, even if that screen is closed. */
@@ -1038,9 +1306,13 @@ function runHooks(job: GenJob, assets: Asset[]): void {
     return
   }
   if (o.type === 'production') {
-    // A clip's keyframe is the picture of the render before it in the chain.
-    const before = job.prev ? (jobs.get(job.prev) ?? db('jobs').get(job.prev))?.outputs[0] : undefined
-    productionJobDone(job, assets, before)
+    // A clip's keyframe is the picture of the render before it in the chain — past a pass over the clip itself (the lip
+    // sync: the job before it made a video).
+    productionJobDone(job, assets, pictureBefore(job))
+    return
+  }
+  if (o.type === 'scene') {
+    sceneJobDone(job, assets)
     return
   }
   if (o.type === 'character' && o.sub) {
@@ -1062,15 +1334,43 @@ function runHooks(job: GenJob, assets: Asset[]): void {
     }
     return
   }
-  if (o.type === 'adventure' && o.sub) {
-    const adv = db('adventures').get(o.id)
-    if (adv) {
-      const actions = adv.actions.map((a) =>
-        a.id === o.sub
-          ? { ...a, media: [...(a.media ?? []), ...assets.map((x) => ({ assetId: x.id, kind: x.kind, role: (x.kind === 'video' ? 'animate' : 'see') as 'animate' | 'see' }))] }
-          : a
-      )
-      db('adventures').put({ ...adv, actions, updatedAt: Date.now() })
-    }
+  // A panel of a story page made panel by panel: the page goes to the turn once every panel is in (`page-jobs.ts`).
+  if (o.type === 'adventure' && o.sub?.startsWith('page:')) {
+    pageJobDone(job, assets)
+    return
   }
+  // A page drawn in one render: checked against its layout first (`page-jobs.ts layoutPageDone`).
+  if (o.type === 'adventure' && o.sub && job.params.storyKoma) {
+    void layoutPageDone(job, assets)
+    return
+  }
+  if (o.type === 'adventure' && o.sub) attachToTurn(o.id, o.sub, assets)
+}
+
+/**
+ * Story media onto its turn (a still / page as a See, a clip as an Animate). A regenerated one (`params.storyReplaces`)
+ * takes the place of the picture it was made again from, and that one goes to the Trash.
+ */
+function attachToTurn(advId: string, actionId: string, assets: Asset[]): void {
+  const adv = db('adventures').get(advId)
+  if (!adv) return
+  const replaced: string[] = []
+  const actions = adv.actions.map((a) => {
+    if (a.id !== actionId) return a
+    const media = [...(a.media ?? [])]
+    for (const x of assets) {
+      const entry = { assetId: x.id, kind: x.kind, role: (x.kind === 'video' ? 'animate' : 'see') as 'animate' | 'see' }
+      if (media.some((m) => m.assetId === x.id)) continue
+      const old = typeof x.params?.storyReplaces === 'string' ? x.params.storyReplaces : undefined
+      const at = old ? media.findIndex((m) => m.assetId === old) : -1
+      if (at >= 0) {
+        media[at] = entry
+        if (!replaced.includes(old!)) replaced.push(old!)
+      } else media.push(entry)
+    }
+    return { ...a, media }
+  })
+  db('adventures').put({ ...adv, actions, updatedAt: Date.now() })
+  // once nothing on the turn points at it (anything else that still uses it keeps it, hidden, until it doesn't)
+  if (replaced.length) trashAssets(replaced, { by: 'user', reason: 'Regenerated' })
 }

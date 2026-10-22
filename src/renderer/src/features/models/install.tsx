@@ -4,7 +4,7 @@
 // the optional Hugging Face token dialog for gated repos.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AlertTriangle, Check, CircleAlert, Copy, Download, ExternalLink, FolderOpen, FolderPlus, HardDriveDownload, KeyRound, Link2, Monitor, RotateCcw, Server, Unplug, X } from 'lucide-react'
+import { AlertTriangle, Check, CircleAlert, Copy, Download, ExternalLink, FolderOpen, FolderPlus, HardDriveDownload, KeyRound, Link2, Monitor, Puzzle, RotateCcw, Server, Unplug, X } from 'lucide-react'
 import type { CatalogEntry, DownloadState, InstallPlan, InstallPlanFile, RecipeInfo } from '@shared/types'
 import { folderLabel } from '@shared/civitai'
 import { errorText, invoke, on } from '@/lib/api'
@@ -19,6 +19,7 @@ import { useOnlineNodes, useTransfers } from '@/stores/cluster'
 import { useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { installOnNode, PlanFiles, planSummary, useNodePlan } from '../settings/computers/NodeModels'
+import { ComfyTooOld } from '../settings/ComfyEngine'
 import { useCivitai } from './store'
 
 // ─── Plans & progress ────────────────────────────────────────────────────────
@@ -230,6 +231,8 @@ export function InstallDialog({
 
   const entry = catalog.find((e) => e.id === (plan?.entryId ?? entryId))
   const missing = plan?.files.filter((f) => f.status === 'missing') ?? []
+  // ComfyUI extensions the recipe's nodes come from: installed with ComfyUI Manager alongside the downloads.
+  const extMissing = plan?.extensions?.filter((x) => x.status === 'missing') ?? []
   const external = comfy.some((c) => !c.managed)
   const managed = comfy.some((c) => c.managed)
   const byPath = useMemo(() => new Map(Object.values(downloads).filter(pendingStatus).map((d) => [d.path?.toLowerCase(), d])), [downloads])
@@ -258,9 +261,17 @@ export function InstallDialog({
     if (where === 'custom' && !custom) return void pick()
     setBusy(true)
     try {
-      const started = await invoke('models:install', { recipeId: recipeId || undefined, entryId: plan.entryId ?? entryId, dest: where === 'custom' ? custom : undefined })
+      for (const x of extMissing) {
+        try {
+          await invoke('comfy:installExtension', x.id)
+          toast.info(`Installing ${x.name}`, 'ComfyUI Manager installs it, then Stitch restarts its ComfyUI to load it (renders in progress finish first).')
+        } catch (err) {
+          toast.error(`Couldn’t install ${x.name}`, errorText(err))
+        }
+      }
+      const started = missing.length ? await invoke('models:install', { recipeId: recipeId || undefined, entryId: plan.entryId ?? entryId, dest: where === 'custom' ? custom : undefined }) : []
       if (started.length) toast.info(`Downloading ${pluralize(started.length, 'file')}`, `${formatBytes(started.reduce((n, d) => n + d.total, 0))} from Hugging Face`)
-      else toast.info('Nothing to download', 'Everything is already on disk.')
+      else if (!extMissing.length) toast.info('Nothing to download', 'Everything is already on disk.')
       onOpenChange(false)
     } catch (err) {
       toast.error('Could not start the download', errorText(err))
@@ -309,8 +320,8 @@ export function InstallDialog({
                 {!nodePlan ? 'Checking…' : nodePlan.ready ? `Already on ${node.name}` : nodeInstallable ? `Install on ${node.name} · ${formatBytes(nodePlan.copyBytes + nodePlan.downloadBytes)}` : 'On its way'}
               </Button>
             ) : (
-              <Button variant="primary" loading={busy} disabled={!plan || !missing.length} icon={<Download className="size-3.5" />} onClick={() => void start()}>
-                {missing.length ? `Download · ${formatBytes(plan?.bytes)}` : 'Nothing to download'}
+              <Button variant="primary" loading={busy} disabled={!plan || (!missing.length && !extMissing.length)} icon={<Download className="size-3.5" />} onClick={() => void start()}>
+                {missing.length ? `${extMissing.length ? 'Install · ' : 'Download · '}${formatBytes(plan?.bytes)}` : extMissing.length ? `Install ${pluralize(extMissing.length, 'extension')}` : 'Nothing to download'}
               </Button>
             )}
           </>
@@ -386,6 +397,28 @@ export function InstallDialog({
                 Files this PC has are copied over your network; {node.name} downloads the rest from Hugging Face itself (checked and resumable). They go to its models folder
                 {nodePlan?.free !== undefined ? ` · ${formatBytes(nodePlan.free)} free there` : ''}.
               </p>
+            </section>
+          )}
+
+          {plan && !node && !!plan.extensions?.length && (
+            <section className="space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="label-caps">ComfyUI extension</span>
+                <span className="text-[11px] text-fg-3">{extMissing.length ? 'Installed with ComfyUI Manager' : 'Installed'}</span>
+              </div>
+              <div className="divide-y divide-line rounded-xl border border-line px-3">
+                {plan.extensions.map((x) => (
+                  <div key={x.id} className="flex items-center gap-3 py-2.5">
+                    <Puzzle className="size-4 shrink-0 text-fg-3" />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[12.5px] font-medium text-fg">{x.name}</div>
+                      <div className="truncate text-[11px] text-fg-3">{x.classes.join(', ')} · from the Comfy Registry</div>
+                    </div>
+                    <Badge tone={x.status === 'installed' ? 'success' : 'default'}>{x.status === 'installed' ? 'Installed' : 'To install'}</Badge>
+                  </div>
+                ))}
+              </div>
+              {extMissing.length > 0 && <p className="pt-1 text-[11.5px] leading-relaxed text-fg-3">Its Python requirements install into ComfyUI’s own environment; a ComfyUI Stitch runs restarts to load it once the renders in progress are done.</p>}
             </section>
           )}
 
@@ -611,6 +644,9 @@ export function InstallModelsCard({ recipe }: { recipe: RecipeInfo }): React.JSX
               </div>
             ) : hidden.length ? (
               <HiddenHelp />
+            ) : plan && recipe.missing?.some((m) => /ComfyUI \d/.test(m)) ? (
+              // the files are there; the ComfyUI is older than the model
+              <ComfyTooOld needs={recipe.missing.filter((m) => /ComfyUI \d/.test(m))} />
             ) : plan ? (
               <p className="text-[11.5px] leading-relaxed text-fg-3">Stitch has no download source for these files. Put them in your models folder (Settings → Models & storage) or grab them from Civitai.</p>
             ) : null}
@@ -662,6 +698,7 @@ export function InstallMissingButton({ recipe, className, size = 'xs' }: { recip
   // A linked PC runs this kind of job: <RunWhere> next to the picker says what it lacks and how to get it there.
   if (!recipe.builtin || recipe.available || recipe.runs || !plan) return null
   const missing = plan.files.filter((f) => f.status === 'missing')
+  const extMissing = plan.extensions?.filter((x) => x.status === 'missing') ?? []
   if (group.pending.length) {
     return (
       <span className={cn('inline-flex items-center gap-1.5 text-[11px] font-medium text-accent', className)}>
@@ -669,11 +706,11 @@ export function InstallMissingButton({ recipe, className, size = 'xs' }: { recip
       </span>
     )
   }
-  if (!missing.length) return null
+  if (!missing.length && !extMissing.length) return null
   return (
     <>
       <Button size={size} variant="secondary" className={className} icon={<Download className="size-3" />} onClick={() => setOpen(true)}>
-        Install missing models · {formatBytes(plan.bytes)}
+        {missing.length ? `Install missing models · ${formatBytes(plan.bytes)}` : `Install ${extMissing.map((x) => x.name).join(', ')}`}
       </Button>
       <InstallDialog open={open} onOpenChange={setOpen} recipeId={recipe.id} entryId={plan.entryId} title={recipe.name} />
     </>

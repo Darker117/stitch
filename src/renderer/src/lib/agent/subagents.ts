@@ -104,6 +104,11 @@ async function describe(llm: LlmChoice, mem: { ollama: string[] }): Promise<Plan
     return { key, label, place: 'lmstudio', loaded, slots: st?.options?.parallel ?? (loaded ? 1 : undefined), needBytes: need }
   }
   if (conn.kind === 'ollama') return { key, label, place: 'ollama', loaded: mem.ollama.some((n) => n === llm.model || n.startsWith(`${llm.model}:`)), slots: 1, needBytes: need }
+  // Strata answers one request at a time unless it runs batch slots: helpers on it share those (it loads by itself).
+  if (conn.kind === 'strata') {
+    const st = await invoke('strata:status').catch(() => null)
+    return { key, label, place: 'local', loaded: true, slots: st?.slots ?? 1 }
+  }
   // Another local server (a custom OpenAI-compatible one): Stitch can't see its memory — it answers what it has loaded.
   return { key, label, place: 'local', loaded: true, slots: 2 }
 }

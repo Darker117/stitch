@@ -28,7 +28,8 @@ JSON in, WAV bytes out. Everything binds to 127.0.0.1 by default.
   POST /download           {model}  download weights without loading them
   POST /unload             free all VRAM
   POST /shutdown           stop the server
-  POST /realtime/start     start the voice chat WebSocket (realtime.py) → {port, token}
+  POST /realtime/start     start the voice chat WebSocket (realtime.py) → {port, token}; body {tts?, secrets?: {id: key}}
+  POST /realtime/secret    a cloud voice's API key for voice chat {id, key} (kept in memory, never returned)
 
     python server.py --download realtime         # fetch the voice chat listening models (VAD, turn, speech recognition)
 
@@ -982,8 +983,9 @@ def realtime_status() -> Dict[str, Any]:
     return out
 
 
-def start_realtime(tts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Start the voice chat server (once) and begin loading the listening models + `tts`'s voice."""
+def start_realtime(tts: Optional[Dict[str, Any]] = None, secrets: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """Start the voice chat server (once) and begin loading the listening models + `tts`'s voice. `secrets`: API keys
+    of cloud voices (ElevenLabs) the conversations may speak with, by Stitch's connector id."""
     global REALTIME
     with REALTIME_LOCK:
         if REALTIME is None:
@@ -996,6 +998,7 @@ def start_realtime(tts: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
             server = rt.Realtime(ENGINE, sys.modules[__name__])
             server.start()
             REALTIME = server
+        REALTIME.set_secrets(secrets)
         REALTIME.prepare(tts)
         return {"port": REALTIME.port, "token": REALTIME.token, "sampleRate": 16000}
 
@@ -1032,6 +1035,26 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(data, dict):
             raise BadRequest("expected a JSON object")
         return data
+
+    def _form(self) -> Dict[str, Tuple[bytes, Optional[str]]]:
+        """A multipart/form-data body (OpenAI's transcription uploads): field → (bytes, filename)."""
+        from email.parser import BytesParser
+        from email.policy import HTTP
+
+        ctype = self.headers.get("Content-Type") or ""
+        if "multipart/form-data" not in ctype:
+            raise BadRequest("send the audio as multipart/form-data with a 'file' field")
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0 or n > 1024 * 1024 * 1024:
+            raise BadRequest("the upload is empty or larger than 1 GB")
+        raw = self.rfile.read(n)
+        msg = BytesParser(policy=HTTP).parsebytes(b"Content-Type: " + ctype.encode("latin-1") + b"\r\n\r\n" + raw)
+        out: Dict[str, Tuple[bytes, Optional[str]]] = {}
+        for part in msg.iter_parts():
+            name = part.get_param("name", header="content-disposition")
+            if name:
+                out[str(name)] = (part.get_payload(decode=True) or b"", part.get_filename())
+        return out
 
     def _audio(self, audio: Any, sr: int, info: Dict[str, str], fmt: str = "wav") -> None:
         headers = {"X-Sample-Rate": str(sr)}
@@ -1110,6 +1133,21 @@ class Handler(BaseHTTPRequestHandler):
             fmt = str(body.get("response_format") or "wav").lower()
             self._audio(audio, sr, info, fmt if fmt in ("wav", "pcm", "flac") else "wav")
 
+        def openai_transcribe() -> None:
+            # Stitch's Parakeet for whole files (realtime.py transcribe_file): OpenAI's /v1/audio/transcriptions.
+            import realtime as rt
+
+            form = self._form()
+            if "file" not in form or not form["file"][0]:
+                raise BadRequest("send the audio in a 'file' field")
+            field = lambda k: (form.get(k, (b"", None))[0] or b"").decode("utf-8", "replace").strip()  # noqa: E731
+            try:
+                result = rt.transcribe_file(form["file"][0])
+            except RuntimeError as err:
+                raise BadRequest(str(err))
+            body, ctype = rt.transcription_response(result, field("response_format") or "json", field("language") or None)
+            self._send(200, body, ctype)
+
         def dl() -> None:
             body = self._body()
             key = str(body.get("model") or "")
@@ -1130,7 +1168,15 @@ class Handler(BaseHTTPRequestHandler):
         def realtime_start() -> None:
             body = self._body()
             tts = body.get("tts")
-            self._json(200, start_realtime(tts if isinstance(tts, dict) else None))
+            secrets = body.get("secrets")
+            self._json(200, start_realtime(tts if isinstance(tts, dict) else None, secrets if isinstance(secrets, dict) else None))
+
+        def realtime_secret() -> None:
+            body = self._body()
+            if REALTIME is None:
+                raise BadRequest("voice chat isn't running")
+            REALTIME.set_secrets({str(body.get("id") or ""): str(body.get("key") or "")})
+            self._json(200, {"ok": True})
 
         def shutdown() -> None:
             self._json(200, {"ok": True})
@@ -1142,9 +1188,12 @@ class Handler(BaseHTTPRequestHandler):
             "/design": design,
             "/v1/audio/speech": openai_speech,
             "/audio/speech": openai_speech,
+            "/v1/audio/transcriptions": openai_transcribe,
+            "/audio/transcriptions": openai_transcribe,
             "/download": dl,
             "/unload": unload,
             "/realtime/start": realtime_start,
+            "/realtime/secret": realtime_secret,
             "/shutdown": shutdown,
         }
         fn = routes.get(path)

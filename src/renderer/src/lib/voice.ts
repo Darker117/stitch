@@ -14,7 +14,8 @@ export const VOICE_KIND_LABEL: Record<VoiceKind, string> = {
   elevenlabs: 'ElevenLabs',
   'openai-tts': 'OpenAI',
   azure: 'Azure',
-  device: 'This phone'
+  device: 'This phone',
+  voicestudio: 'VoiceStudio'
 }
 
 export const VOICE_KIND_TAGLINE: Record<VoiceKind, string> = {
@@ -24,7 +25,8 @@ export const VOICE_KIND_TAGLINE: Record<VoiceKind, string> = {
   elevenlabs: 'Cloud · voice library & instant cloning',
   'openai-tts': 'Cloud · steerable gpt-4o-mini-tts',
   azure: 'Cloud · 400+ neural voices & styles',
-  device: 'On-device · runs on your phone'
+  device: 'On-device · runs on your phone',
+  voicestudio: 'Local · VoiceStudio · its voices and engines'
 }
 
 /** "707 MB" / "1.2 GB" for engine sizes. */
@@ -47,7 +49,8 @@ export const ENGINE_OF_KIND: Record<VoiceKind, VoiceEngineId> = {
   elevenlabs: 'elevenlabs',
   'openai-tts': 'openai',
   azure: 'azure',
-  device: 'device'
+  device: 'device',
+  voicestudio: 'voicestudio'
 }
 
 export const isLocalKind = (kind: VoiceKind | undefined): boolean => !!kind && kind.startsWith('local-')
@@ -65,9 +68,11 @@ export const VOICE_MODELS: Record<VoiceKind, { value: string; label: string; hin
   'local-pocket': [{ value: 'pocket-tts', label: 'Pocket TTS 100M' }],
   elevenlabs: [
     { value: 'eleven_multilingual_v2', label: 'Multilingual v2', hint: 'Stable, lifelike' },
-    { value: 'eleven_v3', label: 'Eleven v3', hint: 'Most expressive · audio tags' },
-    { value: 'eleven_flash_v2_5', label: 'Flash v2.5', hint: 'Fast & cheap' },
-    { value: 'eleven_turbo_v2_5', label: 'Turbo v2.5', hint: 'Low latency, good quality' }
+    { value: 'eleven_v4', label: 'Eleven v4', hint: 'Most expressive · audio tags' },
+    { value: 'eleven_v4_turbo', label: 'Eleven v4 Turbo', hint: 'Real time · audio tags' },
+    { value: 'eleven_v3', label: 'Eleven v3', hint: 'Expressive · audio tags' },
+    { value: 'eleven_flash_v2_5', label: 'Flash v2.5', hint: 'Fastest & cheapest' },
+    { value: 'eleven_turbo_v2_5', label: 'Turbo v2.5', hint: 'Older — Flash is faster' }
   ],
   'openai-tts': [
     { value: 'gpt-4o-mini-tts', label: 'gpt-4o-mini-tts', hint: 'Follows delivery notes' },
@@ -75,7 +80,8 @@ export const VOICE_MODELS: Record<VoiceKind, { value: string; label: string; hin
   ],
   azure: [{ value: 'neural', label: 'Neural', hint: 'Styles from delivery notes' }],
   // Filled at runtime from the phone's downloaded models (voice:models).
-  device: []
+  device: [],
+  voicestudio: [{ value: 'omnivoice', label: 'Active engine', hint: 'The engine chosen in VoiceStudio' }]
 }
 
 export const VOICE_LANGUAGES = ['Auto', 'English', 'Chinese', 'Japanese', 'Korean', 'German', 'French', 'Russian', 'Portuguese', 'Spanish', 'Italian']

@@ -100,9 +100,10 @@ export interface JoinedAudio {
 
 /**
  * Decode clips and lay them end to end as one mono WAV: `lead` seconds of silence first, `gap` between pieces,
- * `tail` after the last; an entry that is a number is a silent beat of that many seconds.
+ * `tail` after the last; an entry that is a number is a silent beat of that many seconds. `at[i]` = the earliest second
+ * piece i may start (a line timed to its shot) — it waits in silence until then, or follows on when the one before ran long.
  */
-export async function joinAudio(pieces: (Pick<Asset, 'path' | 'name'> | number)[], o: { lead?: number; gap?: number; tail?: number; max?: number } = {}): Promise<JoinedAudio> {
+export async function joinAudio(pieces: (Pick<Asset, 'path' | 'name'> | number)[], o: { lead?: number; gap?: number; tail?: number; max?: number; at?: (number | undefined)[] } = {}): Promise<JoinedAudio> {
   const lead = o.lead ?? 0
   const gap = o.gap ?? 0.16
   const tail = o.tail ?? 0
@@ -121,8 +122,10 @@ export async function joinAudio(pieces: (Pick<Asset, 'path' | 'name'> | number)[
   const rate = Math.min(44100, Math.max(16000, ...real.map((b) => b.sampleRate)))
   const spans: JoinedAudio['spans'] = []
   let t = lead
-  for (const b of buffers) {
+  for (const [i, b] of buffers.entries()) {
     const d = typeof b === 'number' ? b : b.duration
+    const from = o.at?.[i]
+    if (from !== undefined && from > t) t = from
     if (o.max && spans.length && t + d + tail > o.max) break
     spans.push({ start: t, end: t + d })
     t += d + gap
@@ -145,28 +148,65 @@ export async function joinAudio(pieces: (Pick<Asset, 'path' | 'name'> | number)[
 
 const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
-/** Who says each quoted line of a prompt, when every line clearly belongs to someone in `cast` (else undefined). */
-export function quotedLines(prompt: string, cast: Character[]): { text: string; speaker: Character }[] | undefined {
-  // Shots with their own timings ("[Shot 2] At 00:04 …") place lines themselves: a guide from frame 0 would fight them.
-  if (/\[Shot\s*[2-9]\]|\bat\s+\d{1,2}:\d{2}/i.test(prompt)) return undefined
+export interface QuotedLine {
+  text: string
+  speaker: Character
+  /** When the line starts in the clip, seconds — from the shot's own timing ("[Shot 2] At 00:02.5 …"); unset = right after the line before. */
+  at?: number
+}
+
+const SPEECH = 'says|said|asks|asked|replies|replied|answers|answered|whispers|whispered|shouts|shouted|yells|yelled|adds|added|tells|told|murmurs|murmured|mutters|muttered|calls|called|cries|cried|sings|sang|exclaims|exclaimed|continues|continued|responds|responded|snaps|snapped|sighs|sighed|laughs|laughed|begins|starts|speaks|spoke|talks|explains|admits|insists|pleads|warns|announces|declares|jokes|teases|growls|hisses|screams|sobs|breathes|agrees|protests|interrupts|cuts in|chimes in'
+/** "At 00:02.5" / "at 0:04" — a shot's own start time. */
+const TIMING = /\bat\s+(\d{1,2}):(\d{2}(?:\.\d+)?)\b/gi
+
+/**
+ * Who says each quoted line of a prompt (and when, in a prompt with timed shots), when every line clearly belongs to
+ * someone in `cast` (else undefined). The speaker is the one doing the saying, not merely the nearest name: "Ren turns
+ * and looks at Hana, and says “…”" is Ren's line — a name right before the speech verb ("Hana says"), else the first
+ * name of the clause the line ends, else a name right after it ("“…” says Mira"), else the nearest name before it.
+ */
+export function quotedLines(prompt: string, cast: Character[]): QuotedLine[] | undefined {
   const names = cast.flatMap((c) => {
     const full = c.name.trim()
     const first = full.split(/\s+/)[0]
-    return [...new Set([full, first])].filter((n) => n.length > 1).map((n) => ({ c, re: new RegExp(`(?<![\\p{L}\\p{N}_])${esc(n)}(?![\\p{L}\\p{N}_])`, 'giu') }))
+    return [...new Set([full, first])].filter((n) => n.length > 1).map((n) => ({ c, src: esc(n), re: new RegExp(`(?<![\\p{L}\\p{N}_])${esc(n)}(?![\\p{L}\\p{N}_])`, 'giu') }))
   })
-  const out: { text: string; speaker: Character }[] = []
+  const timings = [...prompt.matchAll(TIMING)].map((m) => ({ index: m.index ?? 0, seconds: Number(m[1]) * 60 + Number(m[2]) }))
+  const out: QuotedLine[] = []
   let prevEnd = 0
   for (const m of prompt.matchAll(/["“]([^"“”\n]{2,400})["”]/g)) {
     const at = m.index ?? 0
     const end = at + m[0].length
-    // The name closest before the line since the previous one ("Mira says: “…”"), else right after it ("“…” says Mira").
-    const before = prompt.slice(Math.max(prevEnd, at - 120), at)
+    const before = prompt.slice(Math.max(prevEnd, at - 240), at)
+    // the clause the line ends: after the last sentence end, shot marker or semicolon (not a decimal point in "00:02.5")
+    const cut = Math.max(...[...before.matchAll(/[.!?]["”]?\s+(?=["“\p{Lu}[])|\]\s*|;\s*/gu)].map((b) => (b.index ?? 0) + b[0].length), 0)
+    const clause = before.slice(cut)
     const after = prompt.slice(end, end + 48).split(/["“.!?\n]/)[0] ?? ''
-    let best: { c: Character; at: number } | undefined
-    for (const n of names) for (const hit of before.matchAll(n.re)) if (!best || (hit.index ?? 0) > best.at) best = { c: n.c, at: hit.index ?? 0 }
-    if (!best) for (const n of names) if (after.search(n.re) >= 0) best = { c: n.c, at: 0 }
-    if (!best) return undefined
-    out.push({ text: m[1].trim(), speaker: best.c })
+    let speaker: Character | undefined
+    // 1. "Hana says", "Hana quietly says" — the one closest to the line ("looks at Hana and says" is not Hana's)
+    let said = -1
+    for (const n of names) {
+      const hit = new RegExp(`(?<![\\p{L}\\p{N}_])${n.src}(?:\\s+(?:\\p{L}+ly|then|now|finally|also|just|again))*\\s+(?:${SPEECH})\\b[^"“]*$`, 'iu').exec(clause)
+      if (hit && hit.index > said) (said = hit.index), (speaker = n.c)
+    }
+    // 2. the clause's subject: its first name
+    if (!speaker) {
+      let first: { c: Character; at: number } | undefined
+      for (const n of names) for (const hit of clause.matchAll(n.re)) if (!first || (hit.index ?? 0) < first.at) first = { c: n.c, at: hit.index ?? 0 }
+      speaker = first?.c
+    }
+    // 3. "“…” says Mira" / "“…,” Mira says"
+    if (!speaker) for (const n of names) if (after.search(n.re) >= 0) speaker = n.c
+    // 4. the nearest name before it since the line before
+    if (!speaker) {
+      let best: { c: Character; at: number } | undefined
+      for (const n of names) for (const hit of before.matchAll(n.re)) if (!best || (hit.index ?? 0) > best.at) best = { c: n.c, at: hit.index ?? 0 }
+      speaker = best?.c
+    }
+    if (!speaker) return undefined
+    // the shot it's in starts at the last timing since the line before
+    const timing = timings.filter((t) => t.index >= prevEnd && t.index < at).pop()
+    out.push({ text: m[1].trim(), speaker, ...(timing ? { at: timing.seconds } : {}) })
     prevEnd = end
   }
   return out.length ? out : undefined
@@ -192,7 +232,8 @@ export async function spokenGuide(prompt: string, cast: Character[], o: { projec
       const v = l.speaker.voice!
       made.push(await invoke('voice:speak', { connectorId: v.connectorId, text: l.text, voice: v, name: `${l.speaker.name} · line`, projectId: o.projectId, characterIds: [l.speaker.id] }))
     }
-    const joined = await joinAudio(made, { lead: 0.35, gap: 0.3, tail: 0.7, max: o.max ?? 15 })
+    // a line timed to its shot starts just after the cut ("[Shot 2] At 00:02.5 … says “…”")
+    const joined = await joinAudio(made, { lead: 0.35, gap: 0.3, tail: 0.7, max: o.max ?? 15, at: lines.map((l) => (l.at !== undefined ? l.at + 0.25 : undefined)) })
     const asset = await invoke('assets:saveBytes', joined.bytes, 'audio', 'wav', {
       source: 'voice',
       name: 'Clip dialogue',

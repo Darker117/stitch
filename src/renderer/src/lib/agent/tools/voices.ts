@@ -2,7 +2,7 @@
 // a preset: an audio asset tagged 'voice-preset'), a character's voice (`Character.voice`), or an engine's own speaker
 // (Kokoro, Qwen3-TTS, Pocket TTS, ElevenLabs / OpenAI / Azure voices), addressed as "<engine>:<voice id>". Lines are
 // spoken through `voice:speak` inside a flow plan (the voice engine goes where it fits next to the chat's model).
-import { AudioLines, Library, Mic, PencilLine, Trash2, UserRound, Wand2 } from 'lucide-react'
+import { AudioLines, AudioWaveform, Library, Mic, PencilLine, Trash2, UserRound, Wand2 } from 'lucide-react'
 import type { AppToolResult } from '@shared/agents'
 import type { VoiceEngineInfo, VoiceInfo } from '@shared/ipc'
 import type { Asset, Character, CharacterVoice, ID } from '@shared/types'
@@ -10,7 +10,10 @@ import { invoke } from '@/lib/api'
 import { describeVoice, presetMeta, previewLine, saveVoicePreset, voiceFromPreset } from '@/lib/voice'
 import { db } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
-import { asset, assetInfo, fail, findCharacter, ok, originOf, str, toolFlow } from '../helpers'
+import { asset, assetInfo, confirmed, fail, findCharacter, ok, originOf, str, toolFlow } from '../helpers'
+import { navigateApp } from '../app-nav'
+import { isPhone } from '@/lib/platform'
+import { useVoiceStudio } from '@/features/voicestudio/store'
 import type { AppTool, AppToolContext } from '../types'
 import { clip, need } from './media-util'
 
@@ -99,7 +102,7 @@ const listVoices: AppTool = {
     parameters: {
       type: 'object',
       properties: {
-        engine: { type: 'string', enum: ['qwen3', 'kokoro', 'pocket', 'elevenlabs', 'openai', 'azure'], description: 'List this engine’s voices.' },
+        engine: { type: 'string', enum: ['qwen3', 'kokoro', 'pocket', 'voicestudio', 'elevenlabs', 'openai', 'azure'], description: 'List this engine’s voices (voicestudio = the voice profiles made in VoiceStudio).' },
         query: { type: 'string', description: 'Filter by name, language or description.' }
       }
     }
@@ -393,18 +396,41 @@ const setVoiceChatVoice: AppTool = {
     name: 'set_voice_chat_voice',
     group: 'voices',
     description:
-      'Change the voice voice chat speaks with (like the voice chip in the voice chat window): a local engine preset ("Heart", "kokoro:af_heart", "pocket:alba", "qwen3:Ryan"), one of the user’s characters (their own voice — cloned or designed on a local engine), "default" for the default voice, or "list" to see the choices. A call in progress switches from its next sentence on; it’s remembered for later calls. Only local voices (Kokoro, Pocket TTS, Qwen3-TTS) can talk in real time.',
-    parameters: { type: 'object', properties: { voice: { type: 'string', description: 'Voice name / "<engine>:<id>" / character name / "default" / "list".' } }, required: ['voice'] }
+      'Voice chat’s voice and how it talks (like the voice chip and the settings in the voice chat window). voice: a local engine preset ("Heart", "kokoro:af_heart", "pocket:alba", "qwen3:Ryan"), one of the user’s ElevenLabs voices (by name), one of the user’s characters (their own voice), "default" for the default voice, or "list" to see the choices. eleven_model: the ElevenLabs model its ElevenLabs voices speak with (eleven_v4_turbo = real time with audio tags, the default; eleven_flash_v2_5 = fastest, no tags; eleven_v4 / eleven_v3 = slower to start). patience: how long it waits through the user’s pauses before answering (quick | normal | patient). mode: turns (natural turns, the default) | micro (experimental micro-turns; a call in progress starts over). A call in progress switches the voice from its next sentence on (the old voice’s model is unloaded, the new one loads when the user next talks); everything is remembered for later calls.',
+    parameters: {
+      type: 'object',
+      properties: {
+        voice: { type: 'string', description: 'Voice name / "<engine>:<id>" / character name / "default" / "list".' },
+        eleven_model: { type: 'string', description: 'ElevenLabs model id (eleven_v4_turbo, eleven_flash_v2_5, eleven_v4, eleven_v3…).' },
+        patience: { type: 'string', enum: ['quick', 'normal', 'patient'] },
+        mode: { type: 'string', enum: ['turns', 'micro'] }
+      }
+    }
   },
   ui: { running: 'Changing the voice', done: 'Changed the voice', icon: AudioLines, detail: 'voice' },
   async run(args) {
     const want = str(args.voice).trim()
     // Loaded on use: voice chat itself imports the agent (and so this catalogue).
     const { useVoiceChat } = await import('@/lib/voice-chat/conversation')
-    const { options, current } = await invoke('voice:chatVoices')
+    const vc = useVoiceChat.getState()
+    const changed: Record<string, unknown> = {}
+    if (args.patience && ['quick', 'normal', 'patient'].includes(str(args.patience))) {
+      await vc.setPatience(str(args.patience) as 'quick' | 'normal' | 'patient')
+      changed.patience = args.patience
+    }
+    if (args.eleven_model) {
+      await vc.setElevenModel(str(args.eleven_model))
+      changed.eleven_model = args.eleven_model
+    }
+    if (args.mode && ['turns', 'micro'].includes(str(args.mode))) {
+      await vc.setMode(str(args.mode) as 'turns' | 'micro')
+      changed.mode = args.mode
+    }
+    if (!want) return Object.keys(changed).length ? ok(changed) : fail('Say what to change: voice, eleven_model, patience or mode.')
+    const { options, current, eleven } = await invoke('voice:chatVoices')
     if (/^(list|options|\?)$/i.test(want)) {
       const by = (g: string): string[] => options.filter((o) => o.group === g).map((o) => o.name)
-      return ok({ current: options.find((o) => o.key === current)?.name ?? 'default voice', yourCharacters: by('yours'), kokoro: by('kokoro'), pocketTts: by('pocket'), qwen3Tts: by('qwen3') })
+      return ok({ current: options.find((o) => o.key === current)?.name ?? 'default voice', yourCharacters: by('yours'), kokoro: by('kokoro'), pocketTts: by('pocket'), qwen3Tts: by('qwen3'), elevenLabs: by('elevenlabs'), ...(eleven ? { elevenModel: eleven.model, elevenModels: eleven.models.map((m) => m.value) } : {}) })
     }
     if (/^(default|reset|none)$/i.test(want)) {
       await useVoiceChat.getState().setVoice(null)
@@ -418,7 +444,7 @@ const setVoiceChatVoice: AppTool = {
       options.find((o) => o.name.toLowerCase().includes(w))
     if (!hit) return fail(`No voice voice chat can use matches “${want}” — call with "list" to see them.`)
     await useVoiceChat.getState().setVoice(hit.pick)
-    return ok({ voice: hit.name, detail: hit.detail, speaking: useVoiceChat.getState().phase !== 'off' ? 'switches from the next sentence' : 'used for the next call' })
+    return ok({ ...changed, voice: hit.name, detail: hit.detail, speaking: useVoiceChat.getState().phase !== 'off' ? 'switches from the next sentence' : 'used for the next call' })
   }
 }
 
@@ -426,4 +452,74 @@ export function guide(): string {
   return '- speak takes a character’s name, a saved voice, an engine voice ("kokoro:af_heart") or a short voice description; list_voices shows what there is.'
 }
 
-export const tools: AppTool[] = [listVoices, speak, designVoice, cloneVoice, renameVoice, deleteVoice, setCharacterVoice, setVoiceChatVoice]
+const askYes = (what: string, why: string): AppToolResult => ({ text: JSON.stringify({ ok: false, needsConfirmation: true, error: `${what} ${why}. Tell the user and ask; only if they say yes, call again with confirm: true.` }) })
+
+const voiceStudio: AppTool = {
+  spec: {
+    name: 'voice_studio',
+    group: 'voices',
+    description:
+      'VoiceStudio — the full voice app packaged into the Voice studio (Generate → Voice → VoiceStudio): cloning, voice design, dubbing, audiobooks, transcription with its own engines. status / install (downloads ≈ 205 MB + a ≈ 9 GB runtime: always asks first) / start / stop (frees its GPU) / voices (its voice profiles; speak them with speak voice "voicestudio:<id>") / open (shows it) / remove (to the Recycle Bin; asks first). Its own screens are a separate page: ui_snapshot / ui_act don’t reach inside it (look_at_screen sees it).',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['status', 'install', 'start', 'stop', 'voices', 'open', 'remove'] },
+        with_voices: { type: 'boolean', description: 'remove: also its voices and projects (this profile’s VoiceStudio data).' },
+        confirm: { type: 'boolean', description: 'Only after the user clearly said yes to exactly this.' }
+      },
+      required: ['action']
+    }
+  },
+  ui: { running: 'Working on VoiceStudio', done: 'Worked on VoiceStudio', icon: AudioWaveform, detail: 'action' },
+  async run(args, ctx) {
+    if (isPhone) return fail('VoiceStudio runs on the PC — open Generate → Voice there.')
+    const action = str(args.action)
+    const st = await invoke('voicestudio:status')
+    const brief = (s = st): Record<string, unknown> => ({
+      stage: s.stage,
+      installed: s.installed,
+      ...(s.version ? { version: s.version } : {}),
+      ...(s.device ? { device: s.device } : {}),
+      ...(s.install ? { installing: `${s.install.phase}${s.install.label ? ` · ${s.install.label}` : ''}` } : {}),
+      ...(s.error ? { error: s.error } : {}),
+      folder: s.dir,
+      ...(s.freeBytes !== undefined ? { free_gb: Math.round(s.freeBytes / 1e8) / 10 } : {})
+    })
+    if (action === 'status') return ok({ ...brief(), ...(useVoiceStudio.getState().where ? { open_page: useVoiceStudio.getState().where } : {}) })
+    if (action === 'install') {
+      if (st.installed) return ok({ note: 'VoiceStudio is already installed.', ...brief() })
+      // A download of gigabytes: the user's yes every time, whatever the approval mode.
+      if (args.confirm !== true) return askYes('Installing VoiceStudio', `downloads its release (≈ 205 MB) from GitHub and its Python runtime (≈ 9 GB) into ${st.dir}`)
+      await invoke('voicestudio:install')
+      return ok({ note: 'Installing — it takes a while (the runtime is the long step); voice_studio status shows progress.' })
+    }
+    if (action === 'start') {
+      if (!st.installed) return fail('VoiceStudio isn’t installed — voice_studio install (asks the user first).')
+      return ok(brief(await invoke('voicestudio:start')))
+    }
+    if (action === 'stop') {
+      if (!confirmed(args, ctx, 'caution')) return askYes('Stopping VoiceStudio', 'ends what it is doing right now (a dub, an audiobook, a generation)')
+      await invoke('voicestudio:stop')
+      return ok({ note: 'Stopped — its GPU memory is free; it starts again when it’s used.' })
+    }
+    if (action === 'voices') {
+      if (!st.installed) return fail('VoiceStudio isn’t installed.')
+      const list = await invoke('voicestudio:voices', { start: true })
+      return ok({ voices: list.slice(0, ctx.voice ? 12 : 80).map((v) => ({ id: `voicestudio:${v.id}`, name: v.name, ...(v.language ? { language: v.language } : {}), ...(v.kind ? { kind: v.kind } : {}) })), ...(list.length ? {} : { note: 'No voices yet — make one in VoiceStudio (clone or design).' }) })
+    }
+    if (action === 'open') {
+      useVoiceStudio.getState().setView('studio')
+      if (!navigateApp('/generate/voice')) return fail('No Stitch window is showing pages right now.')
+      return ok({ note: st.installed ? 'Opened VoiceStudio.' : 'Opened the Voice studio — VoiceStudio isn’t installed yet (its Install button is there).' })
+    }
+    if (action === 'remove') {
+      if (!st.installed) return ok({ note: 'VoiceStudio isn’t installed.' })
+      if (!confirmed(args, ctx, 'unsafe')) return askYes('Removing VoiceStudio', `moves its app and runtime${args.with_voices === true ? ' and the voices made in it' : ''} to the Recycle Bin`)
+      await invoke('voicestudio:remove', { data: args.with_voices === true })
+      return ok({ note: 'Removed (in the Recycle Bin).' })
+    }
+    return fail('action is status, install, start, stop, voices, open or remove.')
+  }
+}
+
+export const tools: AppTool[] = [listVoices, speak, designVoice, cloneVoice, renameVoice, deleteVoice, setCharacterVoice, setVoiceChatVoice, voiceStudio]

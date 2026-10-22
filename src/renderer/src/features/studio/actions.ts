@@ -14,6 +14,7 @@ import {
   rippleDelete,
   rippleInsert,
   splitClips,
+  onTimeline,
   textClip,
   trackKindFor,
   type ClipKind
@@ -89,7 +90,7 @@ export function ensureTrack(tl: Timeline, kind: ClipKind, preferred?: ID): { tl:
 /** Place an asset on the timeline (overwrite at `start`, or ripple-insert). */
 export function placeAsset(asset: Asset, opts: { start?: number; trackId?: ID; range?: { in?: number; out?: number }; insert?: boolean; newTrack?: boolean } = {}): ID {
   const tl = editor.get().tl
-  if (!tl) return ''
+  if (!tl || !onTimeline(asset)) return ''
   const start = Math.max(0, opts.start ?? clock.time)
   let id = ''
   editor.commit((cur) => {
@@ -106,7 +107,7 @@ export function placeAsset(asset: Asset, opts: { start?: number; trackId?: ID; r
 /** Append after the last clip on the first matching track. */
 export function appendAsset(asset: Asset): void {
   const tl = editor.get().tl
-  if (!tl) return
+  if (!tl || !onTimeline(asset)) return
   const { track } = ensureTrack(tl, asset.kind)
   const end = tl.clips.filter((c) => c.trackId === track.id).reduce((m, c) => Math.max(m, clipEnd(c)), 0)
   placeAsset(asset, { start: end, trackId: track.id })
@@ -125,7 +126,7 @@ export function placeAssets(assets: Asset[], opts: { start?: number; trackId?: I
     let next = cur
     let t = -1
     let newTrackId: ID | undefined
-    for (const asset of assets) {
+    for (const asset of assets.filter(onTimeline)) {
       const kind = trackKindFor(asset.kind)
       let track: TimelineTrack
       if (opts.newTrack && (!newTrackId || next.tracks.find((x) => x.id === newTrackId)?.kind !== kind)) {

@@ -1,9 +1,12 @@
 // Character consistency: sheet slots, reference selection and scene requests
 // that keep characters on-model across images and video.
 import type { Character, GenFollowUp, GenJob, GenRequest, ID, ImageChoice, LoraRef, RecipeInfo, SheetSlot } from '@shared/types'
+import { faceHidden } from '@shared/face'
 import { invoke } from '@/lib/api'
 import { imageChoice, withImageSettings } from '@/lib/image-settings'
 import { buildPrompt, promptFormat } from '@/lib/prompt-format'
+import type { VideoQuality } from '@shared/video-quality'
+import { lipSyncPass, needsLipSyncPass, withLipSync } from './lip-sync'
 import { hasVoice, quotedLines, spokenGuide, voiceReferences } from '@/lib/voice-refs'
 import { db } from '@/stores/db'
 import { chainResult, useGen, waitForChain } from '@/stores/gen'
@@ -20,7 +23,18 @@ export interface SlotDef {
   aspect: string
 }
 
-const KEEP = 'Keep the exact same person from <image1>: identical face, hairstyle, hair colour, skin tone, body shape, outfit, accessories and markings. Plain light-grey studio background, soft even light, sharp focus, character reference photo.'
+/**
+ * What a sheet panel keeps from the character's reference (`label`): the same person — or, when their face is always
+ * hidden (a mask, a helmet), the same mask with the face kept hidden ("identical face" made editors draw one) — in the
+ * reference's own art style and finish, so steep angles don't drift into 3D renders. Never the words drawing, line
+ * work, redraw or reference sheet: Qwen Image 2.1 Edit read them as a concept-art sketch and turned panels into one.
+ */
+export function keepWords(c: Pick<Character, 'appearance'>, label = '<image1>'): string {
+  const who = faceHidden(c.appearance)
+    ? `Keep the exact same character from ${label}: the same mask covering their whole face — the face stays completely hidden exactly as in ${label}, never a human face, skin, nose or mouth where the mask is — and the same hair or hood, body shape, outfit, accessories and markings.`
+    : `Keep the exact same person from ${label}: identical face, hairstyle, hair colour, eye colour, skin tone, body shape, outfit, accessories and markings.`
+  return `${who} Rendered exactly like ${label}: the same art style, colours, shading and finish, fully coloured and as polished as ${label} (a photograph stays a photograph), never turned into a 3D render. Plain light-grey studio background, soft even light, sharp focus.`
+}
 
 export const SHEET_SLOTS: SlotDef[] = [
   { slot: 'front', label: 'Front', group: 'angles', aspect: '3:4', tags: 'upper body, portrait, looking at viewer, facing viewer, expressionless', prompt: 'Head-and-shoulders portrait facing the camera straight on, neutral expression.' },
@@ -150,7 +164,7 @@ export function takesImages(recipe: RecipeInfo | undefined): boolean {
 export function sheetSlotRequest(c: Character, slot: SlotDef, recipe: RecipeInfo, extra?: Record<string, unknown>): GenRequest {
   const ref = c.referenceAssetId ?? c.sheet.front
   if (!ref) throw new Error('Upload a reference image first')
-  const prompt = recipe.id === 'flux2-klein' ? `${slot.prompt} ${KEEP.replace(/<image1>/g, 'image 1')}` : `${slot.prompt} ${KEEP}`
+  const prompt = `${slot.prompt} ${keepWords(c, recipe.id === 'flux2-klein' ? 'image 1' : '<image1>')}`
   const words = Array.isArray(extra?.words) && extra.words.length ? ` ${(extra.words as string[]).join(', ')}` : ''
   const params = Object.fromEntries(Object.entries(extra ?? {}).filter(([k, v]) => k !== 'words' && v !== undefined && v !== '' && !(Array.isArray(v) && !v.length)))
   return {
@@ -203,7 +217,7 @@ export function paintedSheetRequest(c: Character, slot: SlotDef, paint: RecipeIn
   const klein = edit.id === 'flux2-klein'
   const label = (n: number): string => (klein ? `image ${n}` : `<image${n}>`)
   const match: Record<string, unknown> = {
-    prompt: `Redraw ${label(1)} as the same picture — keep its art style, pose, camera angle, framing, expression, lighting and background exactly — but make the person in it exactly the person in ${label(2)}: identical face, hairstyle, hair colour, eye colour, skin tone, body shape, outfit, accessories and markings, drawn in the art style of ${label(1)}. Exactly one person. Change nothing else and add no text.`,
+    prompt: `Edit ${label(1)} — keep its art style, finish, pose, camera angle, framing, expression, lighting and background exactly — but make the person in it exactly the person in ${label(2)}: ${faceHidden(c.appearance) ? `the same mask hiding their whole face (no human face visible), the same hair or hood` : 'identical face, hairstyle, hair colour, eye colour, skin tone'}, body shape, outfit, accessories and markings, rendered in the art style of ${label(1)}. Exactly one person. Change nothing else and add no text.`,
     images: [ref],
     aspect: slot.aspect,
     quality: params.quality
@@ -661,8 +675,8 @@ export function facesPassRequest(opts: {
   const thingsLine = things.length ? ` In it, ${things.join('; ')}.` : ''
   const styleLine = opts.style?.trim() ? ` ${opts.style.trim().replace(/[.]?$/, '.')}` : ''
   const prompt = n
-    ? `Redraw ${label(1)} as the same picture — keep ${keep} — with ${count} in the foreground${opts.cast ? ', left to right' : ''}: ${names.join('; ')}. Give everyone with a picture the face, hair, skin tone, build and outfit in it, drawn in the art style of ${label(1)}, and never mix one person's look with another's. ${poses}${place}${thingsLine}${styleLine} Anyone else in the foreground of ${label(1)} becomes one of them or is removed; people far in the background stay. Change nothing else and add no text.`
-    : `Redraw ${label(1)} as the same picture — keep ${keep}, and everyone in it exactly as painted.${place}${thingsLine}${styleLine} Draw it all in the art style of ${label(1)}. Change nothing else and add no text.`
+    ? `Edit ${label(1)} into the same picture — keep ${keep} — with ${count} in the foreground${opts.cast ? ', left to right' : ''}: ${names.join('; ')}. Give everyone with a picture the face, hair, skin tone, build and outfit in it, rendered in the art style of ${label(1)}, and never mix one person's look with another's. ${poses}${place}${thingsLine}${styleLine} Anyone else in the foreground of ${label(1)} becomes one of them or is removed; people far in the background stay.${n > 1 ? ` If ${label(1)} shows fewer than ${['', '', 'two', 'three', 'four', 'five', 'six'][n] ?? n} people in the foreground, add whoever is missing where they are described, posed as described.` : ''} Change nothing else and add no text.`
+    : `Edit ${label(1)} into the same picture — keep ${keep}, and everyone in it exactly as painted.${place}${thingsLine}${styleLine} Keep it all in the art style and finish of ${label(1)}. Change nothing else and add no text.`
   const params: Record<string, unknown> = { prompt, images, aspect: opts.aspect, quality: '1', storyStage: 'faces', ...(opts.meta ?? {}) }
   if (edit.params.some((p) => p.key === 'sizeFrom')) params.sizeFrom = 'reference'
   if (opts.loras?.length && edit.params.some((p) => p.type === 'loras')) params.loras = opts.loras
@@ -752,6 +766,8 @@ export async function animateScene(opts: {
   refVideo?: ID
   /** LoRAs applied to whichever H3 recipe runs. */
   loras?: LoraRef[]
+  /** Clip quality for models that take a preset (H3); unset = as the recipe defaults. */
+  quality?: VideoQuality
   /** Builds the final prompt for the path taken; `tags` are the <Picture i>/<Audio j> bindings (reference path). */
   promptFor?: (path: 'reference' | 'fast', tags: string) => string
   /** Extra job params that ride along to the clip's asset (dialogue lines, chain source). */
@@ -776,6 +792,7 @@ export async function animateScene(opts: {
   const extras = (id: string): Record<string, unknown> =>
     opts.videoParams && opts.videoRecipeId === id ? Object.fromEntries(Object.entries(opts.videoParams).filter(([, v]) => v !== undefined && !(Array.isArray(v) && !v.length))) : {}
   const common = (id: string): Record<string, unknown> => ({
+    ...(opts.quality && id.startsWith('h3-') ? { videoQuality: opts.quality } : {}),
     ...(opts.loras?.length ? { loras: opts.loras } : {}),
     ...extras(id),
     ...(opts.voiceGuide ? { voiceGuide: opts.voiceGuide } : {}),
@@ -938,13 +955,16 @@ async function animateCustom(
     ...Object.fromEntries(Object.entries(extra).filter(([k]) => k !== 'voiceGuide' || has('voiceGuide'))),
     ...(extra.loras && !recipe.params.some((p) => p.type === 'loras') ? { loras: undefined } : {})
   }
+  // A model that can't take the spoken lines itself: the lip-sync pass after it syncs the mouths to them (when installed).
+  const voice = opts.voiceGuide && !has('voiceGuide') && needsLipSyncPass(recipe) && lipSyncPass() ? opts.voiceGuide : undefined
+  const synced = (r: GenRequest): GenRequest => (voice ? withLipSync(r, voice) : r)
   let first = opts.firstFrame ?? opts.keyframeAssetId
   if (imageKey && !first) {
     const req = opts.keyframeRequest ?? sceneImageRequest({ prompt: opts.prompt, characters: opts.characters, aspect: opts.aspect ?? '16:9', projectId: opts.projectId, recipeId: opts.imageRecipeId, extraParams: opts.imageParams, angles: opts.angles })
     if (imageKey === 'firstFrame' && opts.chain) {
       await opts.between?.('images')
       return io.step('video', async () => {
-        const [kf] = await io.submit(chainAfter({ ...req, origin: req.origin ?? opts.origin }, { recipeId: recipe.id, params, label: 'Animated scene', origin: opts.origin, characterIds: opts.characters.map((c) => c.id), projectId: opts.projectId }, 'firstFrame', opts.keepKeyframe))
+        const [kf] = await io.submit(synced(chainAfter({ ...req, origin: req.origin ?? opts.origin }, { recipeId: recipe.id, params, label: 'Animated scene', origin: opts.origin, characterIds: opts.characters.map((c) => c.id), projectId: opts.projectId }, 'firstFrame', opts.keepKeyframe)))
         opts.onStage?.('keyframe', kf)
         return waitForChain(kf.id)
       })
@@ -958,7 +978,7 @@ async function animateCustom(
     first = done.outputs[0]
   }
   return io.step('video', async () => {
-    const [job] = await io.submit({ recipeId: recipe.id, params: { ...params, ...(imageKey && first ? { [imageKey]: first } : {}) }, label: 'Animated scene', origin: opts.origin, characterIds: opts.characters.map((c) => c.id), projectId: opts.projectId })
+    const [job] = await io.submit(synced({ recipeId: recipe.id, params: { ...params, ...(imageKey && first ? { [imageKey]: first } : {}) }, label: 'Animated scene', origin: opts.origin, characterIds: opts.characters.map((c) => c.id), projectId: opts.projectId }))
     opts.onStage?.('video', job)
     return waitForChain(job.id)
   })

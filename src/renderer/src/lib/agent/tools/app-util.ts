@@ -19,6 +19,7 @@ export const ROUTES = [
   '/stories/compose',
   '/characters',
   '/comfyui',
+  '/strata',
   '/characters/chub',
   '/characters/:id',
   '/generate/:kind',
@@ -29,6 +30,8 @@ export const ROUTES = [
   '/assets',
   '/projects',
   '/projects/:id',
+  '/trash',
+  '/mind',
   '/models',
   '/skills',
   '/skills/edit/:id',
@@ -178,6 +181,8 @@ export async function describePage(path: string, search = ''): Promise<PageInfo>
       return b ? itemPage('project', b) : { page: 'Projects' }
     case 'comfyui':
       return { page: 'ComfyUI (canvas, Workflow Builder, saved workflows)' }
+    case 'strata':
+      return { page: 'Strata’s own app (its chat and live monitor, inside Stitch)' }
     case 'models':
       return { page: `Models → ${MODELS_TABS[q.get('tab') ?? 'local'] ?? 'Installed models'}` }
     case 'skills':

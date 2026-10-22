@@ -9,6 +9,7 @@
 // context overflow is retried once with a max_tokens that fits.
 import type { LlmRateLimits, LlmRequest, LlmResult, LlmThinkingBlock, LlmToolCall, LlmUsage } from '@shared/ipc'
 import { knownOutput } from '@shared/context'
+import { fetchRetry } from '../../net'
 import { ANTHROPIC_BUDGET, ANTHROPIC_HEADROOM, CLAUDE_ADAPTIVE, CLAUDE_ALWAYS_THINKS, CLAUDE_BUDGET, clampBudget, type ThinkingEffort } from '@shared/llm-params'
 import type { LlmConnector, LlmModelInfo } from '@shared/types'
 import { baseUrl, capFromError, ensureOk, HttpError, imageData, isParamError, learnCap, learnedCap, roomFromError, sseEvents } from './common'
@@ -161,7 +162,7 @@ export async function streamAnthropic(
   const send = async (drop: Parameters<typeof anthropicBody>[1]): Promise<Response> => {
     const body = anthropicBody(req, drop, maxOutput)
     sent = typeof body.max_tokens === 'number' ? body.max_tokens : 0
-    const res = await fetch(`${baseUrl(c)}/v1/messages`, { method: 'POST', headers: headers(key), body: JSON.stringify(body), signal })
+    const res = await fetchRetry(`${baseUrl(c)}/v1/messages`, { method: 'POST', headers: headers(key), body: JSON.stringify(body), signal }, { name: c.name })
     await ensureOk(res, 'Anthropic request')
     return res
   }
@@ -282,7 +283,7 @@ export async function streamAnthropic(
 
 /** Models with their context window, output cap and inputs (the Models API reports them). */
 export async function listAnthropicModels(c: LlmConnector, key?: string): Promise<LlmModelInfo[]> {
-  const res = await fetch(`${baseUrl(c)}/v1/models?limit=100`, { headers: headers(key) })
+  const res = await fetchRetry(`${baseUrl(c)}/v1/models?limit=100`, { headers: headers(key), signal: AbortSignal.timeout(20_000) }, { name: c.name, busyRetries: 1, refusedRetries: 0 })
   await ensureOk(res, 'Anthropic model list')
   const j = (await res.json()) as { data: { id: string; display_name?: string; max_input_tokens?: number; max_tokens?: number; capabilities?: { image_input?: { supported?: boolean } } }[] }
   return j.data.map((m) => ({

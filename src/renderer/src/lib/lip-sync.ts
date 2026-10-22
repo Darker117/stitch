@@ -1,7 +1,9 @@
 // A clip that follows a piece of audio (the Studio's Gen Space, `generate_video`): the part of a song or recording the
 // clip covers becomes its own audio asset, anchored on MiniMax H3 from frame 0 (`voiceGuide`) — the clip is as long
 // as that part and the characters' lips follow it (sung or spoken), or it just plays under the shot.
-import type { Asset, GenRequest, ID } from '@shared/types'
+import type { Asset, GenRequest, ID, RecipeInfo } from '@shared/types'
+import { LIP_SYNC_RECIPE, nativeLipSync } from '@shared/video-quality'
+import { useGen } from '@/stores/gen'
 import { invoke } from '@/lib/api'
 import { db, loadCollection } from '@/stores/db'
 
@@ -180,4 +182,41 @@ export function guessMode(asset: Asset | undefined): LipSyncMode {
   const songish = asset.origin?.type === 'music' || !!db.all('songs').some((s) => s.assetId === asset.id || s.originalAssetId === asset.id)
   if (songish) return 'sung'
   return (asset.duration ?? 0) > 30 ? 'sung' : 'spoken'
+}
+
+// ─── The lip-sync pass (any video model) ─────────────────────────────────────
+
+/** The lip-sync pass (LatentSync), when it's installed where it runs. */
+export function lipSyncPass(): RecipeInfo | undefined {
+  return useGen.getState().recipes.find((r) => r.id === LIP_SYNC_RECIPE && r.available)
+}
+
+/** Does a clip from this model need the pass for its lips to follow a voice (it can't take one itself)? */
+export function needsLipSyncPass(recipe: Pick<RecipeInfo, 'id' | 'params'> | undefined): boolean {
+  return !!recipe && recipe.id !== LIP_SYNC_RECIPE && !nativeLipSync(recipe)
+}
+
+/**
+ * `req` (and its own follow-ups), then the lip-sync pass over the clip it ends on: mouths synced to `voice` (the spoken
+ * lines, or a song's vocals alone), playing `mix` when given (the whole song). If the pass fails, the clip stands.
+ */
+export function withLipSync(req: GenRequest, voice: ID, opts: { mix?: ID; label?: string } = {}): GenRequest {
+  // The pass goes after the chain's last render (the clip), with what rides along on that clip.
+  const pass = (clip: GenRequest): GenRequest => ({
+    recipeId: LIP_SYNC_RECIPE,
+    params: { audio: voice, ...(opts.mix ? { mix: opts.mix } : {}), ...pick(clip) },
+    label: opts.label ?? clip.label,
+    origin: clip.origin,
+    characterIds: clip.characterIds,
+    projectId: clip.projectId
+  })
+  const last = (r: GenRequest): GenRequest => (r.then ? { ...r, then: { ...r.then, request: last(r.then.request) } } : { ...r, then: { request: pass(r), into: 'video', fallback: true, free: true } })
+  return last(req)
+}
+
+/** What rides along from the clip to its synced copy (the shot's lines, the story turn, the production run…). */
+function pick(req: GenRequest): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(req.params)) if (/^(?:story|production|shot|chainedFrom|storyLines)/.test(k)) out[k] = v
+  return out
 }

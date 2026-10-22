@@ -1,6 +1,7 @@
 // Domain types shared by the main process and the renderer.
 import type { LlmLoadOptions, LlmParamKey, LlmReasoning, LlmSamplers, ThinkingEffort } from './llm-params'
 import type { AutomationSettings } from './flows'
+import type { StrataSettings } from './strata'
 
 export type ID = string
 
@@ -47,7 +48,7 @@ export interface ThemeSettings {
 }
 
 /** A workload that can be pinned to a GPU. */
-export type GpuWorkload = 'image' | 'video' | 'audio' | 'voice'
+export type GpuWorkload = 'image' | 'video' | 'audio' | 'voice' | '3d'
 
 /** A GPU on a linked node PC (Settings → Computers). */
 export interface NodeGpu {
@@ -69,6 +70,12 @@ export interface GpuSettings {
   managed: boolean
   /** GPUs on linked PCs that join the pool (auto-balancing and pinning). */
   remote?: NodeGpu[]
+  /**
+   * A video clip may use this PC's other GPUs while they're free (default 'auto'; 'off' = one GPU a clip): the
+   * ComfyUI that renders it sees them and Stitch's split node gives each GPU the share that finishes soonest — the
+   * fastest GPU alone when the others would only slow it down (a slower card, a narrow PCIe slot).
+   */
+  videoSplit?: 'auto' | 'off'
 }
 
 export interface AppSettings {
@@ -83,21 +90,44 @@ export interface AppSettings {
   comfyDir?: string
   /** Launch managed ComfyUI instances when Stitch starts. */
   comfyAutoLaunch: boolean
-  /** ComfyUI Manager (custom nodes from ComfyUI's own menu) in the ComfyUIs Stitch starts: unset = as Stability Matrix launches it. */
+  /** ComfyUI Manager (custom nodes from ComfyUI's own menu) in the ComfyUIs Stitch starts: unset = on for Stitch's own ComfyUI, as Stability Matrix launches it for theirs. */
   comfyManager?: boolean
+  /** ComfyUI built into Stitch (`@shared/comfy-engine`): where it lives, which ComfyUI runs, start / update / other apps. */
+  comfyEngine?: import('./comfy-engine').ComfyEngineSettings
+  /** ArtCraft's engines (FilmCraft, EffectCraft) behind the Studio: keep them up to date from their releases (default on). */
+  craft?: { autoUpdate?: boolean }
+  /**
+   * VoiceStudio in the Voice studio (`@shared/voicestudio`): `dir` = where its engine files go (unset = `~/.stitch/
+   * voicestudio`, shared by every Stitch profile on this PC), `stopAfter` = minutes without use before its backend
+   * stops and frees the GPU (default 20, 0 = never).
+   */
+  /** VoiceStudio: its engine folder, the idle stop (minutes), and its AI features on / off (`@shared/voicestudio VOICESTUDIO_SKILLS`, Skills page; unset = on). */
+  voiceStudio?: { dir?: string; stopAfter?: number; skills?: Record<string, boolean> }
+  /**
+   * Picture checks (`@shared/inspect`, `lib/inspect.ts`): the model that looks at every picture and clip before it's
+   * used (one that can see; unset = the Director's own model when it can, else the first model that can), and how
+   * hard it thinks.
+   */
+  inspect?: { llm?: { connectorId: ID; model: string } | null; effort?: import('./llm-params').ThinkingEffort }
   ffmpegPath?: string
   theme: ThemeSettings
   /** Default text model used across the app (story, agent, card generation). */
   defaultLlm?: { connectorId: ID; model: string }
   defaultVoice?: { connectorId: ID }
-  /** Voice chat: the voice it speaks with (picked in the voice chat window); unset = the default voice. */
-  voiceChat?: { voice?: VoiceChatPick }
+  /**
+   * Voice chat: `voice` = the voice it speaks with (picked in the voice chat window; unset = the default voice);
+   * `patience` = how long it waits through your pauses before answering (unset = normal); `mode` = natural turns (unset)
+   * or the experimental micro-turn loop; `elevenModel` = the ElevenLabs model it speaks with (unset = Eleven v4 Turbo
+   * when the account has it, else Flash v2.5).
+   */
+  voiceChat?: { voice?: VoiceChatPick; patience?: VoicePatience; mode?: VoiceChatMode; elevenModel?: string }
   /** Chat + voice chat token limits per text model (`<connectorId>::<model>`, `@shared/context`); unset = automatic. */
   chatModels?: Record<string, import('./context').ChatModelTokens>
   userName: string
   /** The player's persona: used as the default player in stories and shown in the sidebar. */
   /** `appearance`: how the user looks in words, for image models that can't take the avatar as a reference (and tag models). */
-  persona?: { personality?: string; avatarAssetId?: ID; appearance?: string }
+  /** `asCharacter: false` = the user removed their profile character (`PROFILE_CHARACTER_ID`); unset = it's there. */
+  persona?: { personality?: string; avatarAssetId?: ID; appearance?: string; asCharacter?: boolean }
   onboardingDone: boolean
   /** Civitai browsing preferences (the API key itself lives in encrypted secrets under id "civitai"). */
   civitai: { hideNsfw: boolean }
@@ -105,7 +135,12 @@ export interface AppSettings {
    * Stories: `nsfwThumbs` = how pictures of stories tagged NSFW look in lists and grids (unset = 'blur'; inside the story
    * they always show); `thinking` = how stories think when a story has no thinking settings of its own.
    */
-  stories?: { nsfwThumbs?: 'blur' | 'show'; thinking?: StoryThinking }
+  /**
+   * `memoryEmbed`: the embedding model story memory's meaning search uses (`@shared/hindsight` recall) — unset =
+   * automatic (the first local one the text connectors offer, e.g. LM Studio's nomic-embed-text), null = off (recall
+   * then runs on keywords, the graph and story time).
+   */
+  stories?: { nsfwThumbs?: 'blur' | 'show'; thinking?: StoryThinking; memoryEmbed?: { connectorId: ID; model: string } | null }
   /** App updates from GitHub Releases. */
   updates: { autoDownload: boolean }
   /** Phone remote: the Stitch Android app connects over the LAN (or Tailscale) on this port. */
@@ -143,15 +178,25 @@ export interface AppSettings {
   }
   /** Automated flows ("create with AI" buttons): hardware per role and how room is made (`@shared/flows`, read with `automationOf`). */
   automation?: Partial<AutomationSettings>
+  /** Strata, the big local text model (`@shared/strata`, read with `strataOf`): its folder, the model, when it starts / unloads / gives way. */
+  strata?: StrataSettings
   /** Free radio (music studio → Radio): where downloaded tracks are saved (unset = the library folder). */
   radio?: { downloadDir?: string }
   /** Restore points (`@shared/backups`): made before agents change things (`auto`, default on), kept `keepDays` (7), at most `maxGb` (2). */
   backups?: { auto?: boolean; keepDays?: number; maxGb?: number }
+  /** The Trash (`@shared/trash`): deleted things go for good after `keepDays` (30; 0 = only when the trash is emptied). */
+  trash?: { keepDays?: number }
+  /** Generate's saved prompts: blurred until hovered / tapped (prompts with adult words are whenever NSFW pictures blur). */
+  savedPrompts?: { blur?: boolean }
+  /** Keys for services that aren't connectors (`@shared/keys`): their optional endpoints; the keys are secrets of the same id. */
+  serviceKeys?: Partial<Record<import('./keys').ServiceKeyId, { baseUrl?: string }>>
   /**
    * The image model and its settings for each kind of picture Stitch makes for you (Settings → Images, `lib/image-settings.ts`).
    * Unset = Automatic. Stories keep their own (`AdventureSettings.imageGen`). Cleared params are stored as null.
    */
   imageGen?: Partial<Record<ImageUse, ImageChoice>>
+  /** Stitch's mind (docs/MIND.md, `services/mind`): on / off, its model, time alone, senses. Never writable by agents. */
+  mind?: import('./mind/view').MindSettings
   /** Agent engines (Settings → Agents, `services/agents`). */
   agents?: {
     /** DeepSeek Harness (bundled). `enabled` false = it never runs and agents use Stitch's own engine; `autoStart` (default on) starts it with Stitch so the first reply is quick. */
@@ -262,9 +307,11 @@ export type LlmKind =
   | 'device'
   /** Stitch's own llama.cpp server (OpenAI-compatible on 127.0.0.1, layers may span linked PCs). */
   | 'llamacpp'
+  /** Strata (`@shared/strata`): Qwen3.8-Flash-Next on this PC's GPU + RAM, OpenAI-compatible; the `strata` connector is Stitch-run. */
+  | 'strata'
 
 /** 'device' = on-device speech in the Stitch phone app (answered on the phone, never by the PC). */
-export type VoiceKind = 'local-qwen' | 'local-kokoro' | 'local-pocket' | 'elevenlabs' | 'openai-tts' | 'azure' | 'device'
+export type VoiceKind = 'local-qwen' | 'local-kokoro' | 'local-pocket' | 'elevenlabs' | 'openai-tts' | 'azure' | 'device' | 'voicestudio'
 
 export type ConnectorCategory = 'llm' | 'comfy' | 'voice'
 
@@ -291,7 +338,8 @@ export interface ComfyConnector extends ConnectorBase {
   /** Which job kinds this instance accepts. Empty = everything. */
   roles: GenKind[]
   /** When set, Stitch launches and owns this ComfyUI process. */
-  managed?: { cudaDevice?: number; port: number }
+  /** `alsoGpus`: this PC's other GPUs it can see and borrow for a clip (`GpuSettings.videoSplit`). */
+  managed?: { cudaDevice?: number; port: number; alsoGpus?: number[] }
   /** ComfyUI run by the Stitch on a linked node PC, reached through the authenticated link (`url` is the local tunnel). */
   node?: NodeGpu
 }
@@ -318,7 +366,8 @@ export interface LlmModelInfo {
   vision?: boolean
   toolUse?: boolean
   /** Thinking modes the model accepts (e.g. ['off', 'on']) and its default. */
-  reasoning?: { options: LlmReasoning[]; default?: LlmReasoning }
+  /** `xhigh`: LM Studio lists an extra-high level for it (the effort slider's Max). */
+  reasoning?: { options: LlmReasoning[]; default?: LlmReasoning; xhigh?: boolean }
   /** Does it think before answering (llama.cpp: from the GGUF's chat template)? Unset = not known. */
   thinks?: boolean
   /** Samplers this model accepts, when the server lists them per model (OpenRouter); unset = the kind's table in `llm-params.ts`. */
@@ -333,7 +382,8 @@ export interface LlmModelInfo {
 
 // ─── Assets ──────────────────────────────────────────────────────────────────
 
-export type AssetKind = 'image' | 'video' | 'audio'
+/** `3d` = a 3D model (GLB, also glTF / OBJ / FBX / STL / PLY): the 3D studio's (`@shared/three-d`). */
+export type AssetKind = 'image' | 'video' | 'audio' | '3d'
 
 export interface Asset {
   id: ID
@@ -348,9 +398,14 @@ export interface Asset {
   height?: number
   /** Seconds. */
   duration?: number
-  /** Poster/thumbnail for video. */
+  /** Poster/thumbnail for video, and a 3D model's render (made by the viewer the first time it shows it). */
   thumbPath?: string
   prompt?: string
+  /**
+   * What it is in words (`@shared/asset-describe`: who is in it, what it's from, the model, what it was asked for) —
+   * written when a render is saved, and given to text models along with the picture.
+   */
+  description?: string
   recipeId?: string
   params?: Record<string, unknown>
   characterIds?: ID[]
@@ -360,14 +415,20 @@ export interface Asset {
    * Where it was made from, e.g. an adventure turn. `sub: 'cover'` on a scenario/adventure sets its cover.
    * `generate` = the Generate page (id = its tab kind): only those jobs show in its feed.
    * `music` = a song (id = Song id; `sub: 'cover-art'` = its cover art); `daw` = a DAW project (id = DawProject id).
+   * `three` = the 3D studio (id = 'studio'; `sub`: 'picture' = a picture to make a model from, 'model' = a 3D model,
+   * 'motion' = an animation, 'export' = a model exported with its rig / animations).
    */
-  origin?: { type: 'adventure' | 'scenario' | 'character' | 'chat' | 'studio' | 'timeline' | 'flow' | 'generate' | 'music' | 'daw' | 'production' | 'comfyui'; id: ID; sub?: ID }
+  origin?: { type: 'adventure' | 'scenario' | 'character' | 'chat' | 'studio' | 'timeline' | 'flow' | 'generate' | 'music' | 'daw' | 'production' | 'comfyui' | 'three' | 'scene'; id: ID; sub?: ID }
   /**
    * Deleted from the library while still in use (profile avatar, a character, a cover…): left out of
    * `useCollection('assets')` lists but still found by id, so what uses it keeps working. Main drops it
    * once nothing uses it any more (`services/assets.ts`).
    */
   hidden?: boolean
+  /** In the Trash since then (`services/trash.ts`): hidden like above, its file kept until it's deleted for good. */
+  trashedAt?: number
+  /** Deleted for good while still in use: it goes (file and all) once nothing uses it. */
+  purged?: boolean
   /** ComfyUI's own copy of this render (its output folder — Stability Matrix's Images): deleted along with the asset's file. */
   comfyCopy?: ComfyCopy
 }
@@ -386,7 +447,22 @@ export interface ComfyCopy {
 
 // ─── Generation ──────────────────────────────────────────────────────────────
 
-export type GenKind = 'image' | 'video' | 'audio' | 'voice'
+export type GenKind = 'image' | 'video' | 'audio' | 'voice' | '3d'
+
+/** A prompt saved from Generate to use again (`features/generate/SavedPrompts.tsx`, app tool `saved_prompts`). */
+export interface SavedPrompt {
+  id: ID
+  /** Generate's tab it was saved from (it can be used on any model of that kind). */
+  kind: GenKind
+  name?: string
+  prompt: string
+  negative?: string
+  /** The model it was written for (a hint). */
+  recipeId?: string
+  createdAt: number
+  updatedAt: number
+  usedAt?: number
+}
 
 export type ParamType =
   | 'prompt'
@@ -412,6 +488,10 @@ export type ParamType =
   | 'upscaler'
   /** Inpaint mask painted over the image param named in `source` (an image asset id; white = repaint). */
   | 'mask'
+  /** Boxes on the picture, each saying what goes there (`@shared/layout LayoutBox[]`); `layout` = how the model reads them, `source` = the image param they're drawn over (edits). */
+  | 'layout'
+  /** A 3D file (a 3D asset id or an absolute path), uploaded to ComfyUI's input like a picture (HY-Motion's character). */
+  | 'file3d'
 
 /**
  * Collapsible sections of the Generate page. Params without a group stay visible (`advanced` ones go to
@@ -430,6 +510,10 @@ export interface ParamSpec {
   options?: { value: string; label: string; hint?: string }[]
   /** For model/lora pickers: the ComfyUI model folder to list. */
   folder?: string
+  /** Model pickers: more folders listed with it (a family that comes as diffusion models and as checkpoints). */
+  folders?: string[]
+  /** Model pickers: only whole models of these families (`@shared/model-arch`, read from each file). */
+  arch?: string[]
   /** Max items for images/audios. */
   maxItems?: number
   help?: string
@@ -449,8 +533,10 @@ export interface ParamSpec {
   multiple?: number
   /** 'size': automatic size = the base size × this param (e.g. the hires scale); without it, aspect × quality. */
   scaleKey?: string
-  /** 'mask': the image param it's painted over. */
+  /** 'mask': the image param it's painted over; 'layout': the images param whose first picture the boxes are drawn on. */
   source?: string
+  /** 'layout': how the model reads the boxes (MOSS-Image's layout, Ideogram 4's caption, an editor's outlined boxes). */
+  layout?: import('./layout').LayoutMode
   /** Pickers: what the empty choice reads as ("Automatic" by default). */
   placeholder?: string
 }
@@ -468,6 +554,8 @@ export interface RecipeInfo {
   requires: { folder: string; name: string }[]
   /** Filled in at runtime: are all required files visible to ComfyUI or on disk? */
   available?: boolean
+  /** Runs any installed model of its family (read from each file), not only the files Stitch ships it for. */
+  anyModel?: boolean
   missing?: string[]
   /** Rough seconds per run, shown on cards. */
   estSeconds?: number
@@ -540,8 +628,12 @@ export interface GenJob {
  */
 export interface GenFollowUp {
   request: GenRequest
-  /** Where the picture goes: in front of `images`, or as `initImage` / `firstFrame` (a keyframe a video starts on). */
-  into: 'images' | 'initImage' | 'firstFrame'
+  /**
+   * Where the result goes: the picture in front of `images`, or as `initImage` / `firstFrame` (a keyframe a video starts
+   * on) / `image` (the picture a 3D model is made from); `video` = the clip itself, for a pass over it (the lip sync after
+   * a video model that can't take a voice).
+   */
+  into: 'images' | 'initImage' | 'firstFrame' | 'image' | 'video'
   /** When the follow-up fails, this job's own result goes to the origin instead (a still keeps its draft). */
   fallback?: boolean
   /** Unload the first render's models from its ComfyUI before this one runs (paint → unload → the image editor loads). */
@@ -604,10 +696,16 @@ export type SheetSlot =
  */
 export interface VoiceChatPick {
   key: string
-  engine: 'kokoro' | 'pocket' | 'qwen3'
+  engine: 'kokoro' | 'pocket' | 'qwen3' | 'elevenlabs'
   voice: CharacterVoice
   name?: string
 }
+
+/** How long voice chat waits through a pause before it takes the turn: quick, normal (the default), patient. */
+export type VoicePatience = 'quick' | 'normal' | 'patient'
+
+/** Voice chat's conversation style: natural turns (the default) or the experimental duplex micro-turn loop. */
+export type VoiceChatMode = 'turns' | 'micro'
 
 export interface CharacterVoice {
   connectorId?: ID
@@ -643,6 +741,11 @@ export interface Character {
   fromStory?: StoryCharacterOrigin
   /** Imported from Chub or a Tavern card file (`services/chub`): the card is kept for a faithful export / upload. */
   chub?: import('./chub').ChubLink
+  /**
+   * The user's own profile as a character (id `@shared/profile PROFILE_CHARACTER_ID`): name, personality, look and portrait follow
+   * Settings → Profile both ways (`services/profile-character.ts`); `sig` = what both sides last agreed on.
+   */
+  profile?: { sig: string }
 }
 
 /** A character a story introduced, and its background run (persisted so renders resume after a restart). */
@@ -744,11 +847,23 @@ export interface StoryCard {
 }
 
 /** The views of a location sheet (`features/stories/engine/location-sheets.ts`). */
-export type LocationView = 'wide' | 'reverse' | 'side' | 'high' | 'close' | 'night'
+/**
+ * Views of a place. Outdoors (or the outside of a building): wide, reverse, side, high, close, night. A room is all
+ * inside, in the same six. A building seen from both sides adds its main room: inside, inside-reverse, inside-side,
+ * inside-close.
+ */
+export type LocationView = 'wide' | 'reverse' | 'side' | 'high' | 'close' | 'night' | 'inside' | 'inside-reverse' | 'inside-side' | 'inside-close'
+
+/** Where a camera can be in a place: inside a room / building / vehicle / cave, or out in the open. */
+export type SceneSetting = 'interior' | 'exterior'
+/** What a place is: a room (interior), somewhere outdoors (exterior), or a building seen from outside and in (both). */
+export type PlaceSetting = SceneSetting | 'both'
 
 /** A location card's sheet: views of the place with nobody in them — references for stills and clips set there. */
 export interface LocationSheet {
   views: Partial<Record<LocationView, ID>>
+  /** What the views show: a room (all inside), outdoors, or a building (outside views + its main room). Unset = painted before this was known. */
+  setting?: PlaceSetting
   /** Renders in progress (picked up again when the story opens): the job per view, and when the run started. */
   pending?: { jobs: Partial<Record<LocationView, ID>>; at: number }
   /** The card's words the views were painted from (a changed card can be painted again). */
@@ -774,6 +889,8 @@ export interface PlotComponents {
   thirdPerson: boolean
   /** Optional components the user added. */
   enabled: { storySummary: boolean; thirdPerson: boolean }
+  /** Stitch's writing guide goes before the AI instructions (`engine/defaults.ts WRITING_GUIDE`). Unset = on. */
+  writingGuide?: boolean
 }
 
 export interface Scenario {
@@ -874,7 +991,12 @@ export type ShotAngle = 'front' | 'three-quarter-left' | 'three-quarter-right' |
 /** A line in a shot, verbatim from the passage. `x`/`start`/`end` place its bubble in frame and time. */
 export interface ShotLine {
   text: string
-  kind: 'speech' | 'thought'
+  /** `narration` = a caption box in the narrator's words (story pages only). */
+  /** 'sfx' = onomatopoeia drawn into a page's art (no balloon, no speaker). */
+  kind: 'speech' | 'thought' | 'narration' | 'sfx'
+  /** How the balloon is drawn: a spiky burst for shouting, a dashed outline for whispering (story pages). */
+  /** 'memory' = narration that recounts the past (a dark flashback caption). */
+  tone?: 'shout' | 'whisper' | 'memory'
   /** Name as the story says it; undefined = someone the story doesn't name. */
   speaker?: string
   characterId?: ID
@@ -885,6 +1007,23 @@ export interface ShotLine {
   /** Seconds into a clip where it is heard (clips only). */
   start?: number
   end?: number
+  /**
+   * Stills on a lettering model (`stories/engine/page-layout.ts`): the bubble it was asked to letter this line in
+   * (fractions of the picture), and how that went — `native` = the text reader found the words right there (Stitch
+   * draws nothing over it), `fallback` = not right: Stitch's own bubble covers that spot. Unset = not checked yet
+   * (Stitch's bubble covers it).
+   */
+  box?: { x: number; y: number; w: number; h: number }
+  lettered?: 'native' | 'fallback'
+  /**
+   * Lettered wrong inside the model's own balloon: where its wrong words are — Stitch whites out just them and letters
+   * the right words there, the model's balloon left as it drew it.
+   */
+  patch?: { x: number; y: number; w: number; h: number }
+  /** A page's balloon: the panel it belongs to (fractions of the page) — where it may move off a face it landed on. */
+  panel?: { x: number; y: number; w: number; h: number }
+  /** Its box was drawn by the storyboard (kept as drawn unless a face turns up under it). */
+  planned?: boolean
 }
 
 /**
@@ -937,6 +1076,8 @@ export interface ScenePerson extends Pick<ShotPose, 'pose' | 'posture' | 'holdin
 
 export interface StoryShot {
   location: { id: string; name: string; description: string; tags?: string[] }
+  /** Inside or outside: the passage's own words first ("steps inside", "out into the rain"), then the director's, then the scene so far. */
+  setting?: SceneSetting
   /** Where this shot is compared with the story's previous one. */
   change: 'same' | 'new' | 'revisit'
   /** Follows straight on from the previous shot (no cut in time). */
@@ -974,19 +1115,28 @@ export interface StoryPlace {
   name: string
   description: string
   tags?: string[]
+  /** The first still made there (any side). */
   stillAssetId?: ID
+  /** What the place is (a room, outdoors, a building with an inside). */
+  setting?: PlaceSetting
+  /** The still that established each side of it: an interior shot never takes the outside's look, nor the other way round. */
+  stills?: Partial<Record<SceneSetting, ID>>
   seenAt: number
 }
 
 /** Where the story is now (the scene director keeps it up to date). */
 export interface StoryScene {
   locationId?: string
+  /** Inside or outside, at the last shot. */
+  setting?: SceneSetting
   time?: string
   lighting?: string
   weather?: string
   places: StoryPlace[]
   /** Each person's last pose, what they hold and their condition, by name (lower case) — carried into the next shot. */
   people?: Record<string, ScenePerson>
+  /** How people without a picture look, by name (lower case): the first look given, so they look the same every time. */
+  looks?: Record<string, string>
 }
 
 export type SafetyLevel = 'safe' | 'moderate' | 'mature'
@@ -1044,8 +1194,37 @@ export interface AdventureSettings {
     continuity?: boolean
     /** Default on: a model that can't take reference pictures paints first, then the edit model repaints each character (and you, from your avatar) from their references. */
     faces?: boolean
-    /** Default on: a moment with more lines than fit in one picture's bubbles gets up to three pictures, each closer on who speaks. */
+    /**
+     * Default on: a moment with more lines than fit in one picture's bubbles is laid out as one page of up to three
+     * panels (layout boxes — a lettering model only; others get one picture with the first lines). Never more pictures.
+     */
     panels?: boolean
+    /** Who letters the bubbles: unset = the model when it letters well (MOSS-Image, Ideogram 4, Qwen Image, Klein), 'stitch' = Stitch on top. */
+    lettering?: 'model' | 'stitch'
+    /** A page's layout: manga (right to left), manhwa (a strip top to bottom), comic (left to right); unset = from the story's look. */
+    pageStyle?: 'manga' | 'manhwa' | 'comic'
+    /**
+     * Every See as a page (`engine/manga-page.ts`): 'manga' / 'manhwa' / 'comic' = always a page of that kind, the story
+     * model storyboarding how many panels and what each shows, with every line of dialogue, thought and narration
+     * lettered; 'single' = one picture; unset = a page when the story's look is manga / manhwa (its image style or
+     * words), else one picture.
+     */
+    layout?: 'single' | 'manga' | 'manhwa' | 'comic'
+    /** Panels on a page at most (unset = the storyboard decides, up to the kind's own limit). */
+    pagePanels?: number
+    /**
+     * How a page is drawn: 'layout' = one render — the image editor fills in the page's coloured layout; 'panels' = each
+     * panel painted on its own by the stills' model and put together by Stitch; unset = automatic (a model that reads
+     * layout boxes draws the page from them, else the editor fills the layout when the stills' model letters well or is
+     * an editor, else panel by panel).
+     */
+    pageMethod?: 'layout' | 'panels' | 'boxes'
+    /** A page in full colour or black and white (ink and screentone); unset = by its kind (manga black and white, manhwa / comic colour). */
+    pageColor?: 'color' | 'bw'
+      /** Look at every panel of a page made panel by panel (vision model) and fix or redraw a disfigured one; default on while one is set up. */
+      panelChecks?: boolean
+    /** Default on: the story model writes each still's prompt in the image model's own format (`engine/prompt-writer.ts`). */
+    writePrompt?: boolean
     /** The image style applied (`@shared/image-styles` id) — its editor line and edit LoRAs go to the faces pass. */
     style?: string
     /** That style's optional files switched on. */
@@ -1056,7 +1235,20 @@ export interface AdventureSettings {
    * the same place from the previous clip's last frame; `voices` (default on) speaks the shot's lines in the characters'
    * voices as an audio guide; `refClip` passes the previous clip to the H3 reference model as <Video 1>.
    */
-  videoGen?: { model?: string; loras?: LoraRef[]; trigger?: string; duration?: number; aspect?: string; continuity?: boolean; voices?: boolean; refClip?: boolean }
+  videoGen?: {
+    model?: string
+    loras?: LoraRef[]
+    trigger?: string
+    duration?: number
+    aspect?: string
+    continuity?: boolean
+    voices?: boolean
+    refClip?: boolean
+    /** Clip quality (`@shared/video-quality`); unset = Auto (the best the rendering GPU holds). */
+    quality?: import('./video-quality').VideoQuality
+    /** The chosen video model's other settings (steps, sampler, attention, shift…; `components/image-settings.tsx` for video). */
+    params?: Record<string, unknown>
+  }
   /** Speech / thought bubbles drawn over stills and clips with the story's exact words (default auto = anime / comic styles). */
   bubbles?: 'off' | 'auto' | 'always'
   /** Voice used by Narrate / Auto Narrate. */
@@ -1117,12 +1309,58 @@ export interface StoryCastSettings {
   locations?: boolean
 }
 
+/** A remembered fact of the older memory bank (stories before the scene memory; still read, no longer written). */
 export interface MemoryEntry {
   id: ID
   text: string
   /** Index of the last action the memory covers. */
   upTo: number
   createdAt: number
+}
+
+/** One remembered scene of a story (`features/stories/engine/memory.ts`). */
+export interface StoryMemoryScene {
+  id: ID
+  /** A few words: "Room Setup", "The Track". */
+  title: string
+  /** When it happens in the story, when the story says ("Sun 11:49", "Day 3 · evening"). */
+  when?: string
+  /** What happened: plain facts, present tense, the player by name. */
+  text: string
+  /** The first and last action (index into `Adventure.actions`) it covers. */
+  from: number
+  upTo: number
+  /** Those actions as they were remembered: a retry, edit or undo there makes the scene stale (`memory.ts actionsSig`). */
+  sig: string
+  /** short = the latest scenes (with the status); long = everything before them. */
+  tier: 'short' | 'long'
+  createdAt: number
+  updatedAt: number
+  /** Added by the user (covers no passages). */
+  manual?: boolean
+  /** Its words are the user's (added or edited): never rewritten, never dropped as stale. */
+  byUser?: boolean
+}
+
+/** Someone who matters to the player: "Emma (Girlfriend)". */
+export interface StoryRelationship {
+  id: ID
+  name: string
+  /** What they are to the player, in a word or three. */
+  role: string
+  text: string
+  updatedAt: number
+  byUser?: boolean
+}
+
+/** A story's memory: its scenes, where things stand, the people in it and the player's goal. */
+export interface StoryMemory {
+  scenes: StoryMemoryScene[]
+  /** Where things stand as of the passages it was written from (`from`..`upTo`, `sig` as on a scene: stale after a retry or undo there). */
+  status?: { text: string; from: number; upTo: number; sig: string; updatedAt: number; byUser?: boolean }
+  relationships: StoryRelationship[]
+  /** What the player is working towards. */
+  goal?: { text: string; updatedAt: number; byUser?: boolean }
 }
 
 export interface Adventure {
@@ -1141,6 +1379,8 @@ export interface Adventure {
   actions: StoryAction[]
   redo: StoryAction[]
   memories: MemoryEntry[]
+  /** The story's memory (scenes, status, relationships, goal), written as it's played while `settings.memoryBank` is on. */
+  memory?: StoryMemory
   /** Actions before this index are folded into plot.storySummary by auto summarization. */
   summaryUpTo?: number
   /**
@@ -1224,8 +1464,11 @@ export interface ChatMessage {
   reasoning?: string
   /** How long the model thought, ms. */
   thinkingMs?: number
-  /** Said in voice chat (`lib/voice-chat`); `interrupted`: the reply was cut off there by the user talking. */
-  voice?: { interrupted?: boolean }
+  /**
+   * Said in voice chat (`lib/voice-chat`); `interrupted`: the reply was cut off there by the user talking; `request`:
+   * the voice handed these words to the agent (duplex agent mode).
+   */
+  voice?: { interrupted?: boolean; request?: boolean }
   /** A note from Stitch itself, not the user (subagents finished…): shown as a small card; the model reads it as context. */
   note?: true
   /** A background batch's subagents (on its note), with their conversations. */
@@ -1422,6 +1665,11 @@ export interface Timeline {
   updatedAt: number
   /** Generations that land on the timeline when they finish (Studio → Extend); drawn as placeholders meanwhile. */
   pending?: TimelinePending[]
+  /**
+   * Edited in FilmCraft (the Studio's Edit tab, `services/craft/film.ts`): its project is the truth and this document a
+   * mirror of it (tracks, clips, titles) for the rest of Stitch; `clips` = this doc's clip id → the engine's.
+   */
+  craft?: { project: string; rev: number; at: number; clips?: Record<ID, number> }
 }
 
 /** A clip extension on its way: it lands right after the clip it continues, and later clips on that track ripple along. */
@@ -1510,6 +1758,10 @@ export interface LocalModel {
   size: number
   kind: ModelKind
   meta?: ModelMeta
+  /** A whole model's family, read from its own weights (`@shared/model-arch`; checkpoints / diffusion models only). */
+  arch?: import('./model-arch').ModelArch
+  /** What a checkpoint carries besides its diffusion model. */
+  bundles?: ('clip' | 'vae')[]
 }
 
 /** One LoRA in a stack. */
@@ -1624,6 +1876,8 @@ export interface CatalogFile {
   revision?: string
   size: number
   sha256?: string
+  /** What the file is for, shown in install plans when it isn't one of the recipe's requirements ("VAE config"). */
+  role?: string
   /** Needs a Hugging Face token whose account accepted the licence. */
   gated?: boolean
 }
@@ -1635,8 +1889,19 @@ export interface CatalogEntry {
   /** Recipes this download makes runnable. */
   recipes: string[]
   files: CatalogFile[]
+  /** ComfyUI extensions (Comfy Registry packs) the recipe's nodes come from, installed through ComfyUI Manager. */
+  extensions?: CatalogExtension[]
   license?: string
   /** Model page. */
+  url?: string
+}
+
+export interface CatalogExtension {
+  /** Comfy Registry id. */
+  id: string
+  name: string
+  /** Node classes it adds (any one is enough). */
+  classes: string[]
   url?: string
 }
 
@@ -1670,6 +1935,8 @@ export interface InstallPlan {
   bytes: number
   /** Missing requirements the catalog has no source for. */
   unknown: string[]
+  /** ComfyUI extensions the recipe needs: installed (a ComfyUI lists its nodes) or not yet. */
+  extensions?: (CatalogExtension & { status: 'installed' | 'missing' })[]
   gated: boolean
   hasHfToken: boolean
   home: ModelsHome
@@ -1755,9 +2022,13 @@ export type CollectionName =
   | 'agents'
   | 'workspaces'
   | 'productions'
+  | 'longScenes'
   | 'radioStations'
   | 'imageStyles'
   | 'comfyWorkflows'
+  | 'storyMemory'
+  | 'savedPrompts'
+  | 'trash'
 
 export interface CollectionMap {
   connectors: Connector
@@ -1788,12 +2059,20 @@ export interface CollectionMap {
   workspaces: import('./agents').Workspace
   /** The video Studio Director's productions (`@shared/production`). */
   productions: import('./production').Production
+  /** Long scenes: up to 3 minutes of video as consecutive H3 clips, joined (`@shared/long-scene`). */
+  longScenes: import('./long-scene').LongScene
   /** Live radio stations the user saved (music studio → Radio, `@shared/webradio`). */
   radioStations: import('./webradio').SavedStation
   /** Image style presets people and agents saved (`@shared/image-styles`; the built-in ones live in code). */
   imageStyles: import('./image-styles').ImageStylePreset
   /** ComfyUI workflows saved from the ComfyUI page (`@shared/comfy-workflows`; recipes `workflow:<id>`). */
   comfyWorkflows: import('./comfy-workflows').ComfyWorkflowDoc
+  /** Each story's memory bank — Hindsight's system (`@shared/hindsight`), one per adventure (id = the adventure's). */
+  storyMemory: import('./hindsight').MemoryBank
+  /** Prompts saved from Generate to use again (`features/generate/SavedPrompts.tsx`). */
+  savedPrompts: SavedPrompt
+  /** The Trash: what was deleted, waiting to be restored or to go for good (`@shared/trash`, `services/trash.ts`). */
+  trash: import('./trash').TrashEntry
 }
 
 export interface DbChange {

@@ -75,6 +75,15 @@ check('lip sync without ref2va → keyframe', c.pickModel(shot('m', { lipSync: t
 check('continue → carry on from the last frame', c.pickModel(shot('m', { continuity: 'continue' }), ctx)?.path === 'continue')
 check('a locked pick wins', c.pickModel(shot('m', { model: { recipeId: 'h3-reference', path: 'reference', reason: 'x', locked: true } }), ctx)?.recipeId === 'h3-reference')
 check('nothing installed → none', c.pickModel(shot('m'), { ...ctx, models: [] }) === undefined)
+// First frame → last frame (the production's checks): a model that ends on a last frame holds both ends of the take.
+const fastFl = c.videoCaps(recipe('h3-fast', [{ key: 'firstFrame', type: 'image' }, { key: 'lastFrame', type: 'image' }, { key: 'voiceGuide', type: 'audio' }, { key: 'duration', type: 'number', min: 2, max: 15, step: 0.5 }]))
+check('a last frame param is read', fastFl.lastFrame && !fast.lastFrame && !ref.lastFrame)
+const fl = { ...ctx, models: [fastFl, ref], firstLast: true }
+check('first → last: an orbit stays on the keyframe model', c.pickModel(shot('m', { camera: cam('ms', 'orbit-right') }), fl)?.path === 'keyframe' && c.pickModel(shot('m', { camera: cam('ms', 'orbit-right') }), fl)?.recipeId === 'h3-fast')
+check('first → last: lip sync with characters stays on the keyframe model', c.pickModel(shot('m', { lipSync: true }), fl)?.path === 'keyframe')
+check('first → last off: the orbit goes to references again', c.pickModel(shot('m', { camera: cam('ms', 'orbit-right') }), { ...fl, firstLast: false })?.path === 'reference')
+check('first → last: a production that prefers H3 Reference keeps it', c.pickModel(shot('m', { camera: cam('ms', 'orbit-right') }), { ...fl, prefer: 'h3-reference' })?.recipeId === 'h3-reference')
+check('first → last: continue still carries on', c.pickModel(shot('m', { continuity: 'continue' }), fl)?.path === 'continue')
 
 console.log('continuity checks')
 const prod = (shots, extra = {}) => ({ id: 'p', title: 'T', kind: 'movie', logline: '', look: '', aspect: '16:9', target: 0, refs: [], scenes: [{ id: 's1', title: 'Diner', time: 'night', lighting: '' }], shots, createdAt: 0, updatedAt: 0, ...extra })

@@ -1,17 +1,24 @@
 // Voice chat — realtime, full-duplex conversations (`voice:chat*`, types `@shared/voice-chat`). The listening half runs
 // inside Stitch Voice's server (`resources/voice-server/realtime.py`): a WebSocket on this PC's loopback that takes
-// the microphone, decides when a turn ends and speaks reply clauses with the engine's own voices. It needs the voice
+// the microphone, streams what it hears in 0.6 s micro-turns (duplex: the text model decides when to talk — see
+// `@shared/duplex`) and speaks reply phrases with the engine's own voices. It needs the voice
 // engine's env plus `websockets` + `onnx-asr` (installed as an env extra) and three small models in
 // `<voice-engine>/realtime-models` (Silero VAD, Smart Turn v3, Parakeet TDT 0.6B v3 int8 ≈ 680 MB), downloaded by
 // `server.py --download realtime`. The renderer (`lib/voice-chat`) connects to the URL `voice:chatStart` returns.
+//
+// Replies speak with a local engine's voice or an ElevenLabs one (the account's voices; Eleven v4 Turbo by default, which
+// performs audio tags). The ElevenLabs key never goes to the renderer: main hands it to the voice server
+// (`/realtime/start` secrets, `/realtime/secret`) and the call's tts request only names the connector.
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Character, CharacterVoice, VoiceChatPick, VoiceConnector } from '@shared/types'
-import type { VoiceChatSession, VoiceChatStatus, VoiceChatVoiceOption } from '@shared/voice-chat'
+import type { VoiceChatElevenModels, VoiceChatSession, VoiceChatStatus, VoiceChatVoiceOption } from '@shared/voice-chat'
+import { tagModel } from '@shared/audio-tags'
 import { emit, handle } from '../../ipc'
-import { getSettings, updateSettings } from '../../settings'
+import { getSecret, getSettings, updateSettings } from '../../settings'
 import { db } from '../../store'
+import { elevenBase, elevenModels, elevenVoices } from './elevenlabs'
 import { engineDir, engineInstalled, engineUrl, ensureEngine, envProcessEnv, envPython, installEnvExtra, isLocalUrl, serverScript, setEnvExtras } from './engine'
 import { KOKORO_VOICES, kokoroRequest } from './kokoro'
 import { LOCAL_SPEAKERS, qwenRequest, sizeFor } from './local'
@@ -136,12 +143,68 @@ function downloadModels(progress: (line: string) => void): Promise<void> {
   })
 }
 
-/** The voice to speak with: the one asked for, else the default voice — on a local engine that can stream. */
-async function resolveVoice(voice?: CharacterVoice): Promise<VoiceChatSession['voice'] & { tts: Record<string, unknown> }> {
+type Resolved = VoiceChatSession['voice'] & { tts: Record<string, unknown> }
+
+// ─── ElevenLabs ──────────────────────────────────────────────────────────────
+
+/** An ElevenLabs connector voice chat can speak with (switched on, with a key). */
+function elevenConnector(id: string | undefined): VoiceConnector | undefined {
+  const c = id ? (db('connectors').get(id) as VoiceConnector | undefined) : undefined
+  return c?.category === 'voice' && c.kind === 'elevenlabs' && c.enabled && getSecret(c.id) ? c : undefined
+}
+
+const elevenConnectors = (): VoiceConnector[] =>
+  (db('connectors').list() as VoiceConnector[]).filter((c) => c.category === 'voice' && c.kind === 'elevenlabs' && c.enabled && !!getSecret(c.id))
+
+/** Real time first: what voice chat recommends from an account's models. */
+const REALTIME_ORDER = ['eleven_v4_turbo', 'eleven_flash_v2_5', 'eleven_v3_conversational', 'eleven_turbo_v2_5', 'eleven_flash_v2']
+
+const LIVE_HINT: Record<string, string> = {
+  eleven_v4_turbo: 'Real time · audio tags — recommended',
+  eleven_flash_v2_5: 'Fastest · no audio tags',
+  eleven_v3_conversational: 'Real time · audio tags',
+  eleven_v4: 'Slower to start · audio tags',
+  eleven_v3: 'Slower to start · audio tags',
+  eleven_multilingual_v2: 'Slower to start'
+}
+
+/** The account's models for voice chat, and the one it speaks with (the user's pick when the account has it). */
+async function elevenChoice(c: VoiceConnector): Promise<VoiceChatElevenModels> {
+  const list = await elevenModels(c, getSecret(c.id)).catch(() => [])
+  const models = list.map((m) => ({ ...m, hint: LIVE_HINT[m.value] ?? m.hint }))
+  const has = (id: string): boolean => models.some((m) => m.value === id)
+  const want = getSettings().voiceChat?.elevenModel
+  const model = (want && has(want) ? want : REALTIME_ORDER.find(has)) ?? want ?? 'eleven_flash_v2_5'
+  return { models, model }
+}
+
+/** Give the voice server this connector's key (voice chat speaks with it); quiet when voice chat isn't running yet. */
+async function shareKey(c: VoiceConnector): Promise<void> {
+  const key = getSecret(c.id)
+  if (!key || !upstream) return
+  const res = await fetch(`${engineUrl()}/realtime/secret`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: c.id, key }), signal: AbortSignal.timeout(10_000) }).catch(() => null)
+  if (!res?.ok) throw new Error('The voice engine is older than this Stitch — stop it once (Generate → Voice) so voice chat can use ElevenLabs.')
+}
+
+async function elevenVoice(c: VoiceConnector, voiceId: string, name: string): Promise<Resolved> {
+  const { model } = await elevenChoice(c)
+  return {
+    engine: 'elevenlabs',
+    name,
+    model,
+    tags: tagModel(model),
+    tts: { engine: 'elevenlabs', key: c.id, voice: voiceId, model, base: elevenBase(c) }
+  }
+}
+
+/** The voice to speak with: the one asked for, else the default voice — on a local engine that can stream, or ElevenLabs. */
+async function resolveVoice(voice?: CharacterVoice): Promise<Resolved> {
   const settings = getSettings()
   const want = voice ?? (settings.defaultVoice as CharacterVoice | undefined) ?? {}
   const conn = want.connectorId ? (db('connectors').get(want.connectorId) as VoiceConnector | undefined) : undefined
   const kind = conn?.category === 'voice' ? conn.kind : undefined
+  const eleven = kind === 'elevenlabs' && want.voiceId && !want.voiceId.startsWith('clone:') ? elevenConnector(conn?.id) : undefined
+  if (eleven && want.voiceId) return elevenVoice(eleven, want.voiceId, 'ElevenLabs voice')
   const note = kind && !['local-kokoro', 'local-pocket', 'local-qwen'].includes(kind) ? `${conn!.name} can't speak in real time here — using a local voice.` : undefined
   const use = (k: 'kokoro' | 'pocket' | 'qwen3'): boolean => engineInstalled(k) && (kind === undefined || note !== undefined || kind === `local-${k === 'qwen3' ? 'qwen' : k}`)
   if (kind === 'local-pocket' && engineInstalled('pocket')) {
@@ -172,34 +235,37 @@ async function resolveVoice(voice?: CharacterVoice): Promise<VoiceChatSession['v
 
 // ─── Picking the voice in the voice chat window ──────────────────────────────
 
-const ENGINE_LABEL: Record<VoiceChatPick['engine'], string> = { kokoro: 'Kokoro', pocket: 'Pocket TTS', qwen3: 'Qwen3-TTS' }
-const ENGINE_KIND: Record<VoiceChatPick['engine'], VoiceConnector['kind']> = { kokoro: 'local-kokoro', pocket: 'local-pocket', qwen3: 'local-qwen' }
+type LocalEngine = Exclude<VoiceChatPick['engine'], 'elevenlabs'>
+const ENGINE_LABEL: Record<VoiceChatPick['engine'], string> = { kokoro: 'Kokoro', pocket: 'Pocket TTS', qwen3: 'Qwen3-TTS', elevenlabs: 'ElevenLabs' }
+const ENGINE_KIND: Record<LocalEngine, VoiceConnector['kind']> = { kokoro: 'local-kokoro', pocket: 'local-pocket', qwen3: 'local-qwen' }
 
 const presetDetail = (labels: Record<string, string> | undefined): string | undefined =>
   [labels?.language, labels?.gender].filter(Boolean).join(' · ') || undefined
 
 /**
- * How one of your characters' voices can speak in real time: their own preset on a local engine, a clone of their
- * sample (Pocket TTS, else Qwen3-TTS), or their design (Qwen3-TTS). Provider voices (ElevenLabs…) can't stream here.
+ * How one of your characters' voices can speak in real time: their ElevenLabs voice, their own preset on a local
+ * engine, a clone of their sample (Pocket TTS, else Qwen3-TTS), or their design (Qwen3-TTS). OpenAI / Azure voices
+ * can't stream here.
  */
 function characterPick(c: Character): VoiceChatPick | null {
   const v = c.voice
   if (!v) return null
   const conn = v.connectorId ? (db('connectors').get(v.connectorId) as VoiceConnector | undefined) : undefined
-  const own = (Object.keys(ENGINE_KIND) as VoiceChatPick['engine'][]).find((e) => ENGINE_KIND[e] === conn?.kind)
+  if (conn?.kind === 'elevenlabs' && v.voiceId && !v.voiceId.startsWith('clone:') && elevenConnector(conn.id)) return { key: `char:${c.id}`, engine: 'elevenlabs', voice: { connectorId: conn.id, voiceId: v.voiceId }, name: c.name }
+  const own = (Object.keys(ENGINE_KIND) as LocalEngine[]).find((e) => ENGINE_KIND[e] === conn?.kind)
   if (own && engineInstalled(own) && (v.voiceId || v.sampleAssetId || v.design)) return { key: `char:${c.id}`, engine: own, voice: v, name: c.name }
   if (v.sampleAssetId && engineInstalled('pocket')) return { key: `char:${c.id}`, engine: 'pocket', voice: { sampleAssetId: v.sampleAssetId, sampleText: v.sampleText, language: v.language }, name: c.name }
   if ((v.sampleAssetId || v.design) && engineInstalled('qwen3')) return { key: `char:${c.id}`, engine: 'qwen3', voice: v, name: c.name }
   return null
 }
 
-function chatVoiceOptions(): { options: VoiceChatVoiceOption[]; current?: string } {
+async function chatVoiceOptions(): Promise<{ options: VoiceChatVoiceOption[]; current?: string; eleven?: VoiceChatElevenModels }> {
   const options: VoiceChatVoiceOption[] = []
   for (const c of db('characters').list() as Character[]) {
     if (c.fromStory) continue
     const pick = characterPick(c)
     if (!pick) continue
-    const how = pick.voice.sampleAssetId && pick.engine !== 'kokoro' ? 'Clone' : pick.voice.design && !pick.voice.voiceId ? 'Designed' : 'Preset'
+    const how = pick.engine === 'elevenlabs' ? 'Voice' : pick.voice.sampleAssetId && pick.engine !== 'kokoro' ? 'Clone' : pick.voice.design && !pick.voice.voiceId ? 'Designed' : 'Preset'
     options.push({ key: pick.key, name: c.name, detail: `${how} · ${ENGINE_LABEL[pick.engine]}`, group: 'yours', pick, avatarAssetId: c.referenceAssetId })
   }
   if (engineInstalled('kokoro'))
@@ -208,7 +274,18 @@ function chatVoiceOptions(): { options: VoiceChatVoiceOption[]; current?: string
     for (const v of POCKET_VOICES) options.push({ key: `pocket:${v.id}`, name: v.name, detail: presetDetail(v.labels), group: 'pocket', pick: { key: `pocket:${v.id}`, engine: 'pocket', voice: { voiceId: v.id }, name: v.name } })
   if (engineInstalled('qwen3'))
     for (const v of LOCAL_SPEAKERS) options.push({ key: `qwen3:${v.id}`, name: v.name, detail: presetDetail(v.labels), group: 'qwen3', pick: { key: `qwen3:${v.id}`, engine: 'qwen3', voice: { voiceId: v.id }, name: v.name } })
-  return { options, current: getSettings().voiceChat?.voice?.key ?? undefined }
+  // The ElevenLabs account's voices (its own, cloned and added from the library).
+  let eleven: VoiceChatElevenModels | undefined
+  for (const c of elevenConnectors()) {
+    const voices = await elevenVoices(c, getSecret(c.id)!).catch(() => [])
+    for (const v of voices) {
+      const key = `eleven:${c.id}:${v.id}`
+      const detail = [v.labels?.accent, v.labels?.gender, v.cloned ? 'clone' : undefined].filter(Boolean).join(' · ') || v.description
+      options.push({ key, name: v.name, detail, group: 'elevenlabs', pick: { key, engine: 'elevenlabs', voice: { connectorId: c.id, voiceId: v.id }, name: v.name } })
+    }
+    eleven ??= await elevenChoice(c)
+  }
+  return { options, current: getSettings().voiceChat?.voice?.key ?? undefined, eleven }
 }
 
 /** A picked voice → the voice server request it speaks with (a character's pick is re-read, so edits to them count). */
@@ -220,8 +297,14 @@ async function resolvePick(pick: VoiceChatPick): Promise<VoiceChatSession['voice
     if (!fresh) throw new Error(`${pick.name ?? 'That character'} has no voice voice chat can use any more.`)
     p = fresh
   }
-  if (!engineInstalled(p.engine)) throw new Error(`${ENGINE_LABEL[p.engine]} isn't installed on this PC.`)
   const name = p.name ?? 'Voice'
+  if (p.engine === 'elevenlabs') {
+    const c = elevenConnector(p.voice.connectorId)
+    if (!c || !p.voice.voiceId) throw new Error('That ElevenLabs voice can’t be used — check the ElevenLabs connector and its key.')
+    await shareKey(c)
+    return elevenVoice(c, p.voice.voiceId, name)
+  }
+  if (!engineInstalled(p.engine)) throw new Error(`${ENGINE_LABEL[p.engine]} isn't installed on this PC.`)
   if (p.engine === 'kokoro') {
     const r = kokoroRequest(p.voice)
     return { engine: 'kokoro', name, note: r.notes[0], tts: r.body }
@@ -238,7 +321,21 @@ async function resolvePick(pick: VoiceChatPick): Promise<VoiceChatSession['voice
 /** Switch (and remember) voice chat's voice; null = back to the default voice. */
 async function chooseVoice(pick: VoiceChatPick | null): Promise<Pick<VoiceChatSession, 'tts' | 'voice'>> {
   const v = pick ? await resolvePick(pick) : await resolveVoice(undefined)
+  if (!pick && v.engine === 'elevenlabs') {
+    const c = elevenConnector(String(v.tts.key))
+    if (c) await shareKey(c)
+  }
   updateSettings({ voiceChat: { voice: pick ?? (null as unknown as undefined) } })
+  const { tts, ...voice } = v
+  return { tts, voice }
+}
+
+/** The ElevenLabs model voice chat speaks with; → the voice again when the one in use is an ElevenLabs voice. */
+async function chooseElevenModel(model: string): Promise<Pick<VoiceChatSession, 'tts' | 'voice'> | null> {
+  updateSettings({ voiceChat: { elevenModel: model } })
+  const pick = getSettings().voiceChat?.voice
+  const v = pick ? await resolvePick(pick).catch(() => null) : await resolveVoice(undefined).catch(() => null)
+  if (!v || v.engine !== 'elevenlabs') return null
   const { tts, ...voice } = v
   return { tts, voice }
 }
@@ -253,8 +350,10 @@ async function start(voice?: CharacterVoice): Promise<VoiceChatSession> {
   const saved = !voice ? getSettings().voiceChat?.voice : undefined
   const v = saved ? await resolvePick(saved).catch(() => resolveVoice(undefined)) : await resolveVoice(voice)
   await ensureEngine()
+  // Cloud voices' keys go to the voice server itself (every ElevenLabs account, so a voice picked mid-call works too).
+  const secrets = Object.fromEntries(elevenConnectors().map((c) => [c.id, getSecret(c.id)!]))
   // The server starts loading the listening models and this voice right away, while the renderer connects.
-  const res = await fetch(`${engineUrl()}/realtime/start`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tts: v.tts }), signal: AbortSignal.timeout(30_000) })
+  const res = await fetch(`${engineUrl()}/realtime/start`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tts: v.tts, secrets }), signal: AbortSignal.timeout(30_000) })
   const body = (await res.json().catch(() => ({}))) as { port?: number; token?: string; error?: string }
   if (!res.ok || !body.port || !body.token) throw new Error(body.error ?? `The voice engine couldn't start voice chat (${res.status})`)
   const { tts, ...info } = v
@@ -273,4 +372,5 @@ export function registerVoiceChat(): void {
   handle('voice:chatStart', (voice) => start(voice))
   handle('voice:chatVoices', () => chatVoiceOptions())
   handle('voice:chatVoice', (pick) => chooseVoice(pick ?? null))
+  handle('voice:chatElevenModel', (model) => chooseElevenModel(model))
 }

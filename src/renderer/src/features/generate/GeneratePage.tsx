@@ -24,13 +24,16 @@ import {
   Wand2,
   X
 } from 'lucide-react'
-import type { Asset, Character, GenJob, GenKind, ParamSpec, RecipeInfo } from '@shared/types'
+import type { Asset, Character, GenJob, ParamSpec, RecipeInfo } from '@shared/types'
 import { errorText, invoke, streamLlm } from '@/lib/api'
 import { sceneImageRequest } from '@/lib/characters'
 import { voiceReferences } from '@/lib/voice-refs'
 import { isFlowCanceled, startFlow, type FlowRun } from '@/lib/flows'
 import { defaultLlm } from '@/lib/llm'
-import { useCompact } from '@/lib/platform'
+import { cleanNegative, negativeAsk, negativeSystem } from '@/lib/negative-prompt'
+import { SavedPromptsButton } from './SavedPrompts'
+import { isPhone, useCompact } from '@/lib/platform'
+import { useVoiceStudio } from '@/features/voicestudio/store'
 import { cn, formatBytes, formatEta } from '@/lib/utils'
 import { ease, spring, springSoft } from '@/lib/motion'
 import { Page } from '@/components/shell/page'
@@ -44,6 +47,7 @@ import { Dialog, Menu, MenuItem, MenuSeparator, Popover, Tooltip } from '@/compo
 import { db, useCollection, useCollectionLoaded } from '@/stores/db'
 import { askToDelete } from '@/features/assets/ask-delete'
 import { isActive, isGenerateJob, jobStatusText, retryJob, useGen } from '@/stores/gen'
+import { regenerate } from '@/lib/regenerate'
 import { toast } from '@/stores/toast'
 import { JobModelsFix } from '@/components/shell/job-tray'
 import { chosenFiles, RunMissingContext, runHint, runMissing, RunWhere, useRunAvailability, useRunHereArmed } from '@/components/run-where'
@@ -55,12 +59,17 @@ import { autoSize, changed, groupOf, keptOnReset, resolved, visible } from './sp
 import { useGenerateForm } from './form'
 import { StyleButton } from '@/components/image-styles'
 import { applyStyleToGenerate, styleNow } from '@/lib/image-styles'
-import { PromptField, useRefs } from '@/components/ref-tags'
+import { PromptField, refContext, useRefs } from '@/components/ref-tags'
 import { remapRefTags, shiftRefTags } from '@shared/ref-tags'
+import { enhanceSpec } from '@shared/enhance'
 
 // Voice panel is built separately; load it only if present.
 const voiceModules = import.meta.glob<{ VoicePanel: ComponentType }>('./VoicePanel.tsx')
 const VoicePanel = voiceModules['./VoicePanel.tsx'] ? lazy(() => voiceModules['./VoicePanel.tsx']().then((m) => ({ default: m.VoicePanel }))) : null
+// VoiceStudio (packaged, `@shared/voicestudio`) is the Voice studio's main view on the PC; Stitch's own text to speech
+// stays one switch away (and is all a phone gets: VoiceStudio's page only runs on the PC).
+const VoiceStudioPane = lazy(() => import('@/features/voicestudio/VoiceStudioPane').then((m) => ({ default: m.VoiceStudioPane })))
+const VoiceStudioMenu = lazy(() => import('@/features/voicestudio/VoiceStudioPane').then((m) => ({ default: m.VoiceStudioMenu })))
 
 type Tab = 'image' | 'video' | 'audio' | 'voice'
 
@@ -77,16 +86,7 @@ const TAB_META: Record<Tab, { label: string; icon: React.ReactNode }> = {
   voice: { label: 'Voice', icon: <Mic2 /> }
 }
 
-const ENHANCE: Record<string, string> = {
-  image:
-    'Rewrite the user idea as a single rich image-generation prompt: subject, action, setting, composition/camera, lighting, colour palette and style. 60–110 words, no preamble, no quotes.',
-  video:
-    'Rewrite the user idea as a MiniMax H3 video prompt. Use 1–3 shots like "[Shot 1] … [Shot 2] At 00:02.5 the camera cuts to …" with camera moves and action, keep people and places consistent across shots, then end with "Soundscape:" describing ambience, sound effects and music, and put any spoken lines in quotes with the speaker. 90–160 words, no preamble.',
-  audio:
-    'Rewrite the user idea as a concise music/sound generation prompt: genre, mood, instruments, tempo (BPM), production style — or for a sound effect, a vivid physical description. Under 50 words, no preamble.'
-}
-
-function RecipePicker({ kind, recipes, value, onChange }: { kind: GenKind; recipes: RecipeInfo[]; value?: RecipeInfo; onChange: (id: string) => void }): React.JSX.Element {
+function RecipePicker({ kind, recipes, value, onChange }: { kind: Tab; recipes: RecipeInfo[]; value?: RecipeInfo; onChange: (id: string) => void }): React.JSX.Element {
   const [open, setOpen] = useState(false)
   // Phones get a bottom sheet instead of a popover.
   const compact = useCompact()
@@ -161,6 +161,15 @@ function RecipePicker({ kind, recipes, value, onChange }: { kind: GenKind; recip
 }
 
 /** Phone: the hover actions of a result live in a "⋯" menu that's always visible. */
+/** The same render again with a new seed (it joins the feed like this one). */
+async function again(a: Asset): Promise<void> {
+  try {
+    await regenerate(a)
+  } catch (err) {
+    toast.error('Couldn’t make it again', errorText(err))
+  }
+}
+
 function JobMenu({ asset, onReuse, onAnimate }: { asset: Asset; onReuse: () => void; onAnimate: () => void }): React.JSX.Element {
   return (
     <div className="absolute top-1.5 right-1.5" onClick={(e) => e.stopPropagation()}>
@@ -177,6 +186,9 @@ function JobMenu({ asset, onReuse, onAnimate }: { asset: Asset; onReuse: () => v
             Animate with H3
           </MenuItem>
         )}
+        <MenuItem icon={<RefreshCw />} onSelect={() => void again(asset)}>
+          Regenerate
+        </MenuItem>
         <MenuItem icon={<RotateCcw />} onSelect={onReuse}>
           Reuse settings
         </MenuItem>
@@ -228,6 +240,11 @@ function JobCard({ job, onOpen, onReuse, onAnimate }: { job: GenJob; onOpen: (id
                     </IconButton>
                   </Tooltip>
                 )}
+                <Tooltip content="Regenerate (new seed)">
+                  <IconButton label="Regenerate" size="sm" variant="glass" onClick={() => void again(a)}>
+                    <RefreshCw className="size-3.5" />
+                  </IconButton>
+                </Tooltip>
                 <Tooltip content="Reuse settings">
                   <IconButton label="Reuse" size="sm" variant="glass" onClick={() => onReuse(job)}>
                     <RotateCcw className="size-3.5" />
@@ -314,7 +331,7 @@ function JobCard({ job, onOpen, onReuse, onAnimate }: { job: GenJob; onOpen: (id
   )
 }
 
-function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
+function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
   const navigate = useNavigate()
   const location = useLocation()
   const recipes = useGen((s) => s.recipes)
@@ -323,6 +340,9 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
   const form = useForm()
   const [busy, setBusy] = useState(false)
   const [enhancing, setEnhancing] = useState(false)
+  // The negative prompt written / improved by a text model, and what it was before (Undo).
+  const [negBusy, setNegBusy] = useState(false)
+  const [negUndo, setNegUndo] = useState<string | null>(null)
   const [lightbox, setLightbox] = useState<string | null>(null)
   // Phone: the two columns become Create / Results panes.
   const compact = useCompact()
@@ -384,7 +404,16 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
   }, [kind, incoming, kindRecipes, form])
 
   // Only what was started here: stories, chats, characters, the Studio and other background work live in the job tray.
-  const feed = useMemo(() => Object.values(jobs).filter((j) => j.kind === kind && isGenerateJob(j)).sort((a, b) => b.createdAt - a.createdAt).slice(0, 60), [jobs, kind])
+  // One card per render: a chain's earlier steps (the base picture the image editor then puts the cast into) showed as a
+  // second result. The step before stays only when the one after it failed — it's what the render left.
+  const feed = useMemo(
+    () =>
+      Object.values(jobs)
+        .filter((j) => j.kind === kind && isGenerateJob(j) && !(j.next && jobs[j.next] && jobs[j.next].status !== 'error' && jobs[j.next].status !== 'canceled'))
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, 60),
+    [jobs, kind]
+  )
   const running = feed.filter(isActive).length
   const failed = feed.filter((j) => j.status === 'error' || j.status === 'canceled')
   const dismiss = (ids: string[]): void => {
@@ -414,10 +443,12 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
       // An automation (lib/flows.ts): the text model goes where it fits next to the model that renders next,
       // so rewriting the prompt doesn't push the image / video model out. Generate itself stays as it is.
       const next = recipe?.kind === 'image' ? { image: { intent: original, recipeId: recipe.id } } : recipe?.kind === 'video' ? { video: { recipeId: recipe.id } } : {}
-      run = await startFlow({ kind: 'generate-enhance', label: 'Enhance', prompt: original, needs: { text: { purpose: 'creative', context: 2048 }, ...next } })
+      // as much as the idea needs: every shot it names, its lines word for word, the clip's length (`@shared/enhance`)
+      const spec = enhanceSpec(kind === 'video' || kind === 'audio' ? kind : 'image', original, { seconds: kind === 'video' && typeof values.duration === 'number' ? values.duration : undefined })
+      run = await startFlow({ kind: 'generate-enhance', label: 'Enhance', prompt: original, needs: { text: { purpose: 'creative', context: Math.max(2048, spec.maxTokens + 1536) }, ...next } })
       const llm = run.llm ?? defaultLlm()!
       const r = await run.step('text', () =>
-        streamLlm({ connectorId: llm.connectorId, model: llm.model, system: ENHANCE[kind] ?? ENHANCE.image, messages: [{ role: 'user', content: original }], maxTokens: 400, temperature: 0.8 }, (full) =>
+        streamLlm({ connectorId: llm.connectorId, model: llm.model, system: spec.system, messages: [{ role: 'user', content: [refContext(promptRefs), original].filter(Boolean).join('\n\n') }], maxTokens: spec.maxTokens, temperature: 0.8, effort: 'low' }, (full) =>
           form.set((s) => ({ prompt: { ...s.prompt, [kind]: full } }))
         ).done
       )
@@ -428,6 +459,33 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
     } finally {
       run?.done()
       setEnhancing(false)
+    }
+  }
+
+  /** The negative prompt for this model, written from the prompt — or the one there improved (`lib/negative-prompt.ts`). */
+  const writeNegative = async (): Promise<void> => {
+    if (!defaultLlm()) return toast.error('No text model', 'Add one in Connectors to write negative prompts.')
+    if (!prompt.trim()) return toast.info('Write the prompt first', 'The negative prompt is written for it.')
+    const before = String(params.negative ?? '')
+    setNegBusy(true)
+    let run: FlowRun | undefined
+    try {
+      // Like Enhance: the text model goes where it fits next to the model that renders next.
+      const next = recipe?.kind === 'image' ? { image: { intent: prompt, recipeId: recipe.id } } : recipe?.kind === 'video' ? { video: { recipeId: recipe.id } } : {}
+      run = await startFlow({ kind: 'generate-enhance', label: 'Negative prompt', prompt, needs: { text: { purpose: 'creative', context: 4096 }, ...next } })
+      const llm = run.llm ?? defaultLlm()!
+      const r = await run.step('text', () =>
+        streamLlm({ connectorId: llm.connectorId, model: llm.model, system: negativeSystem(recipe, kind, !!before.trim()), messages: [{ role: 'user', content: negativeAsk(prompt, before) }], maxTokens: 700, temperature: 0.4, effort: 'off' }, (full) => setParam('negative', cleanNegative(full, prompt))).done
+      )
+      const clean = cleanNegative(r.text, prompt)
+      setParam('negative', clean || before)
+      setNegUndo(clean && clean !== before ? before : null)
+    } catch (err) {
+      setParam('negative', before)
+      if (!isFlowCanceled(err)) toast.error('Couldn’t write the negative prompt', errorText(err))
+    } finally {
+      run?.done()
+      setNegBusy(false)
     }
   }
 
@@ -553,6 +611,20 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
       lastSeed={lastSeeds[spec.key]}
       auto={spec.type === 'size' ? autoSize(recipe, spec, values) : undefined}
       onRefRemoved={(k, n) => form.set((s) => ({ prompt: { ...s.prompt, [kind]: remapRefTags(s.prompt[kind] ?? '', k, (x) => (x < n ? x : x === n ? undefined : x - 1)) } }))}
+      action={
+        spec.key === 'negative' ? (
+          <div className="flex items-center gap-3">
+            {negUndo !== null && !negBusy && (
+              <button onClick={() => (setParam('negative', negUndo), setNegUndo(null))} className="flex items-center gap-1 text-[11.5px] font-semibold text-fg-2 transition hover:text-fg">
+                <RotateCcw className="size-3" /> Undo
+              </button>
+            )}
+            <button onClick={() => void writeNegative()} disabled={negBusy || !prompt.trim()} className="flex items-center gap-1 text-[11.5px] font-semibold text-accent transition hover:brightness-125 disabled:opacity-40" title={String(params.negative ?? '').trim() ? 'Improve the negative prompt for this model with AI' : 'Write a negative prompt for this prompt and model with AI'}>
+              {negBusy ? <Spinner className="size-3" /> : <Wand2 className="size-3" />} {String(params.negative ?? '').trim() ? 'Improve' : 'Write with AI'}
+            </button>
+          </div>
+        ) : undefined
+      }
     />
   )
 
@@ -577,9 +649,21 @@ function GeneratorPanel({ kind }: { kind: GenKind }): React.JSX.Element {
             label={promptSpec.label || 'Prompt'}
             help={promptSpec.help}
             action={
-              <button onClick={() => void enhance()} disabled={enhancing || !prompt.trim()} className="flex items-center gap-1 text-[11.5px] font-semibold text-accent transition hover:brightness-125 disabled:opacity-40">
-                {enhancing ? <Spinner className="size-3" /> : <Wand2 className="size-3" />} Enhance
-              </button>
+              <div className="flex items-center gap-3">
+                <SavedPromptsButton
+                  kind={kind}
+                  prompt={prompt}
+                  negative={recipe?.params.some((p) => p.key === 'negative') ? String(params.negative ?? '') : undefined}
+                  recipeId={recipe?.id}
+                  onUse={(p) => {
+                    form.set((s) => ({ prompt: { ...s.prompt, [kind]: p.prompt } }))
+                    if (p.negative !== undefined && recipe?.params.some((x) => x.key === 'negative')) setParam('negative', p.negative)
+                  }}
+                />
+                <button onClick={() => void enhance()} disabled={enhancing || !prompt.trim()} className="flex items-center gap-1 text-[11.5px] font-semibold text-accent transition hover:brightness-125 disabled:opacity-40">
+                  {enhancing ? <Spinner className="size-3" /> : <Wand2 className="size-3" />} Enhance
+                </button>
+              </div>
             }
           >
             <PromptField
@@ -748,6 +832,8 @@ export function GeneratePage(): React.JSX.Element {
   const { kind = 'image' } = useParams()
   const navigate = useNavigate()
   const tab = (['image', 'video', 'audio', 'voice'].includes(kind) ? kind : 'image') as Tab
+  const voiceView = useVoiceStudio((s) => (isPhone ? 'tts' : s.view))
+  const setVoiceView = useVoiceStudio((s) => s.setView)
   useCollection('characters')
   useCollection('assets')
 
@@ -760,12 +846,35 @@ export function GeneratePage(): React.JSX.Element {
           items={(Object.keys(TAB_META) as Tab[]).map((t) => ({ value: t, label: TAB_META[t].label, icon: TAB_META[t].icon }))}
           className="max-md:flex max-md:w-full max-md:[&>button]:h-9 max-md:[&>button]:flex-1 max-md:[&>button]:justify-center max-md:[&>button]:px-1"
         />
-        <div className="text-[12px] text-fg-3 max-md:hidden">Ctrl+Enter to generate</div>
+        {tab === 'voice' && !isPhone ? (
+          <div className="flex items-center gap-2 max-md:hidden">
+            <Segmented
+              size="sm"
+              value={voiceView}
+              onChange={setVoiceView}
+              items={[
+                { value: 'studio', label: 'VoiceStudio' },
+                { value: 'tts', label: 'Text to speech' }
+              ]}
+            />
+            {voiceView === 'studio' && (
+              <Suspense fallback={null}>
+                <VoiceStudioMenu />
+              </Suspense>
+            )}
+          </div>
+        ) : (
+          <div className="text-[12px] text-fg-3 max-md:hidden">Ctrl+Enter to generate</div>
+        )}
       </div>
       <div className="relative min-h-0 flex-1">
         <AnimatePresence mode="wait" initial={false}>
           <motion.div key={tab} className="absolute inset-0" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.28, ease }}>
-            {tab === 'voice' ? (
+            {tab === 'voice' && voiceView === 'studio' ? (
+              <Suspense fallback={<div className="grid h-full place-items-center"><Spinner className="size-12" label="Loading" /></div>}>
+                <VoiceStudioPane onTts={() => setVoiceView('tts')} />
+              </Suspense>
+            ) : tab === 'voice' ? (
               VoicePanel ? (
                 <Suspense fallback={<div className="grid h-full place-items-center"><Spinner className="size-12" label="Loading" /></div>}>
                   <VoicePanel />

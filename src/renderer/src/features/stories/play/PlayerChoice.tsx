@@ -18,6 +18,7 @@ import { faceAssetId, useCharacterFace, useCharacters } from '../hooks'
 import { initialsName } from '../components/cast'
 import { playerFields, playerLabel, playerMode, profileName, withoutCastMember, type PlayerMode } from '../engine/player'
 import { useCharacterNsfw } from '@/components/nsfw'
+import { PROFILE_CHARACTER_ID } from '@shared/profile'
 
 type PlayerPatch = Partial<Adventure['player']>
 
@@ -76,7 +77,7 @@ export function PlayerChoice({
   const shown = mode === 'persona' ? persona.name : mode === 'character' ? character?.name || adv.player.name : adv.player.name?.trim() || 'You'
   const face = mode === 'persona' ? persona.src : mode === 'character' ? src : undefined
   // Your own characters first, then the ones stories made.
-  const list = [...characters].sort((a, b) => Number(!!a.fromStory) - Number(!!b.fromStory) || b.updatedAt - a.updatedAt)
+  const list = characters.filter((c) => c.id !== PROFILE_CHARACTER_ID).sort((a, b) => Number(!!a.fromStory) - Number(!!b.fromStory) || b.updatedAt - a.updatedAt)
 
   const pick = (as: PlayerMode, c?: Character): void => {
     const same = as === mode && (as !== 'character' || c?.id === adv.player.characterId)

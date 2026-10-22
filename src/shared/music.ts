@@ -5,7 +5,7 @@ import type { ID } from './types'
 // ─── Models ──────────────────────────────────────────────────────────────────
 
 /** A music model the Create page offers ('auto' = the best available for what's asked). */
-export type MusicModelId = 'auto' | 'ace-step' | 'yue2' | 'minimax-music' | 'stable-audio'
+export type MusicModelId = 'auto' | 'ace-step' | 'yue2' | 'minimax-music' | 'stable-audio' | 'ace-step-1' | 'stable-audio-open'
 
 export interface MusicModelInfo {
   id: Exclude<MusicModelId, 'auto'>
@@ -14,6 +14,8 @@ export interface MusicModelInfo {
   label: string
   /** One line for the picker. */
   blurb: string
+  /** A model the user brought (`comfy/any-models.ts`): offered only while it's installed (nothing to download from here). */
+  anyModel?: boolean
   /** What it can do — the Create page hides/greys options a model can't honour. */
   caps: {
     songs: boolean
@@ -75,6 +77,22 @@ export const MUSIC_MODELS: MusicModelInfo[] = [
     label: 'Stable Audio 3',
     blurb: 'Sounds: effects, loops, one-shots and instrumental beds.',
     caps: { songs: false, sounds: true, lyrics: false, vocals: false, reference: false, audioToAudio: false, melodyCover: false, repaint: false, bpm: true, key: true, timeSignature: false, language: false, negative: true, maxSeconds: 190 }
+  },
+  {
+    id: 'ace-step-1',
+    recipeId: 'any-ace-step',
+    label: 'ACE-Step 1.0',
+    blurb: 'Your ACE-Step 1.0 model: whole songs with vocals and lyrics.',
+    anyModel: true,
+    caps: { songs: true, sounds: false, lyrics: true, vocals: true, reference: false, audioToAudio: false, melodyCover: false, repaint: false, bpm: false, key: false, timeSignature: false, language: false, negative: false, maxSeconds: 240 }
+  },
+  {
+    id: 'stable-audio-open',
+    recipeId: 'any-stable-audio',
+    label: 'Stable Audio Open',
+    blurb: 'Your Stable Audio Open model: effects, ambiences and loops up to 47 s.',
+    anyModel: true,
+    caps: { songs: false, sounds: true, lyrics: false, vocals: false, reference: false, audioToAudio: false, melodyCover: false, repaint: false, bpm: false, key: false, timeSignature: false, language: false, negative: true, maxSeconds: 47 }
   }
 ]
 
@@ -349,6 +367,8 @@ export interface MusicCreateInput {
   count?: number
   /** Also paint cover art (default on). */
   coverArt?: boolean
+  /** Every other setting of a model picked by hand (steps, guidance, sampler, shift, seed…), per model. */
+  settings?: Partial<Record<Exclude<MusicModelId, 'auto'>, Record<string, unknown>>>
 }
 
 // ─── Audio tools (main: services/music) ──────────────────────────────────────

@@ -615,8 +615,8 @@ export function StoryModelSettings({ adv, set, model, onModel }: { adv: Adventur
 
       <Accordion title="Memory system" icon={<Brain />} defaultOpen>
         <ContextSettings choice={model} kind={kind} model={info} value={s.contextLength} onChange={(v) => set({ contextLength: v })} load={s.load} onLoad={(load) => set({ load })} />
-        <SwitchRow label="Memory bank" help="Save durable facts every few turns and recall them when relevant." checked={s.memoryBank} onChange={(v) => set({ memoryBank: v })} />
-        <SwitchRow label="Auto summarization" help="Fold older passages into the Story Summary as they leave the context." checked={s.autoSummarize} onChange={(v) => set({ autoSummarize: v })} />
+        <SwitchRow label="Memory" help="Every few turns, remember the scenes played, where things stand, the people in them and the goal (side panel → Memory). The AI reads them every turn." checked={s.memoryBank} onChange={(v) => set({ memoryBank: v })} />
+        <SwitchRow label="Auto summarization" help="Also fold older passages into the Story Summary as they leave the context." checked={s.autoSummarize} onChange={(v) => set({ autoSummarize: v })} />
       </Accordion>
 
       <Accordion title="Model settings" icon={<SlidersHorizontal />} aside={kind ? <Badge>{LLM_KIND_LABEL[kind]}</Badge> : undefined}>

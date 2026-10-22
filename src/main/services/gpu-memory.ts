@@ -19,6 +19,11 @@ import { lmStudioLoaded, lmStudioUnloadAll } from './llm/lmstudio'
 import { ollamaLoaded, ollamaUnloadAll } from './llm/ollama'
 import { nodeVoiceHolders, unloadNodeVoice } from '../cluster/voice-remote'
 import { engineStatus, engineUrl, isLocalUrl, localEngineRunning } from './voice/engine'
+import { modelUses } from './llm/inuse'
+import { lmStudioUnloadModel } from './llm/lmstudio'
+import { ollamaUnloadModel } from './llm/ollama'
+import { strataHolding, strataStatus, unloadStrataNow } from './strata'
+import { STRATA_CONNECTOR } from '@shared/strata'
 
 const run = promisify(execFile)
 const short = (name: string): string => name.replace(/NVIDIA GeForce /i, '').replace(/NVIDIA /i, '')
@@ -122,7 +127,23 @@ function llamaHolder(): GpuHolder | null {
     label: 'llama.cpp text engine',
     detail: [s.modelId, nodes ? `also on ${nodes} GPU${nodes > 1 ? 's' : ''} of linked PCs` : ''].filter(Boolean).join(' · ') || undefined,
     bytes: onGpu || undefined,
-    busy: s.state === 'starting'
+    busy: s.state === 'starting' || modelUses({ kind: 'llamacpp' }, true) > 0
+  }
+}
+
+/** Strata with its model in: most of each of its cards (its expert cache takes what's free when it loads). */
+async function strataHolder(): Promise<GpuHolder | null> {
+  const h = await strataHolding().catch(() => null)
+  if (!h) return null
+  const st = strataStatus()
+  const bytes = h.gpus.reduce((n, g) => n + g.bytes, 0)
+  return {
+    id: 'strata',
+    kind: 'strata',
+    label: 'Strata',
+    detail: [h.model, h.gpus.length > 1 ? `GPUs ${h.gpus.map((g) => g.index).join(' + ')}` : h.gpus.length ? `GPU ${h.gpus[0].index}` : '', st.external ? 'started outside Stitch' : ''].filter(Boolean).join(' · ') || undefined,
+    bytes: bytes || undefined,
+    busy: h.busy
   }
 }
 
@@ -159,8 +180,8 @@ async function queryOtherPrograms(): Promise<GpuMemory['others']> {
     const list = Array.isArray(raw) ? raw : [raw]
     const self = new Set([process.pid, ...app.getAppMetrics().map((m) => m.pid)])
     return list
-      // Model servers (Stitch's and LM Studio's llama-server, Ollama's runners) are the holders above.
-      .filter((p) => p && p.pid && !/^(llama-server|ollama|ollama_llama_server|ollama app)$/i.test(p.exe ?? ''))
+      // Model servers (Stitch's and LM Studio's llama-server, Ollama's runners, Strata's engine) are the holders above.
+      .filter((p) => p && p.pid && !/^(llama-server|ollama|ollama_llama_server|ollama app|strata|strata-vision)$/i.test(p.exe ?? ''))
       .map((p) => ({ pid: p.pid, name: p.name || p.exe || `Process ${p.pid}`, bytes: Number(p.bytes) || 0, ...(self.has(p.pid) ? { self: true } : {}) }))
       .sort((a, b) => b.bytes - a.bytes)
       .slice(0, 12)
@@ -170,13 +191,13 @@ async function queryOtherPrograms(): Promise<GpuMemory['others']> {
 }
 
 export async function gpuMemory(): Promise<GpuMemory> {
-  const [local, comfy, lms, oll, voice, others] = await Promise.all([gpuStats(), comfyHolders(), lmStudioHolders(), ollamaHolders(), voiceHolder(), otherPrograms()])
+  const [local, comfy, lms, oll, voice, others, strata] = await Promise.all([gpuStats(), comfyHolders(), lmStudioHolders(), ollamaHolders(), voiceHolder(), otherPrograms(), strataHolder()])
   const gpus: GpuMemory['gpus'] = local.map((g) => ({ key: `local:${g.index}`, label: short(g.name), pc: 'This PC', used: g.memUsed, total: g.memTotal }))
   for (const l of linkedNodes()) {
     if (!l.online) continue
     for (const g of l.hw?.gpus ?? []) gpus.push({ key: `${l.id}:${g.index}`, label: short(g.name), pc: l.rec.name, used: g.memUsed, total: g.memTotal })
   }
-  const holders = [llamaHolder(), voice, ...nodeVoice(), ...comfy, ...lms, ...oll].filter((h): h is GpuHolder => !!h)
+  const holders = [strata, llamaHolder(), voice, ...nodeVoice(), ...comfy, ...lms, ...oll].filter((h): h is GpuHolder => !!h)
   return { gpus, holders, others }
 }
 
@@ -186,7 +207,15 @@ export async function gpuMemory(): Promise<GpuMemory> {
 export async function freeOne(h: GpuHolder): Promise<{ ok: boolean; error?: string; note?: string }> {
   const [, id] = h.id.split(/:(.*)/s)
   switch (h.kind) {
+    case 'strata': {
+      // Unloaded, not ended: the server stays and loads the model again on the next request.
+      if (modelUses({ connectorId: STRATA_CONNECTOR }, true)) return { ok: false, error: 'it’s answering right now — free it when the reply is done' }
+      await unloadStrataNow()
+      return { ok: true, note: 'It loads again on its next request (that takes a minute or so).' }
+    }
     case 'llama':
+      // Never under a reply: it would be cut off mid-sentence.
+      if (modelUses({ kind: 'llamacpp' })) return { ok: false, error: 'it’s answering right now — free it when the reply is done' }
       stopLlama()
       return { ok: true, note: 'It loads again on your next chat.' }
     case 'voice': {
@@ -213,14 +242,33 @@ export async function freeOne(h: GpuHolder): Promise<{ ok: boolean; error?: stri
     case 'lmstudio': {
       const c = db('connectors').get(id)
       if (c?.category !== 'llm') throw new Error('that LM Studio connector is gone')
-      const n = await lmStudioUnloadAll(c, getSecret(c.id))
-      return { ok: true, note: `${n} model${n === 1 ? '' : 's'} unloaded` }
+      // Models answering a request stay (unloading them cuts the reply off); the rest go.
+      if (!modelUses({ connectorId: c.id })) {
+        const n = await lmStudioUnloadAll(c, getSecret(c.id))
+        return { ok: true, note: `${n} model${n === 1 ? '' : 's'} unloaded` }
+      }
+      let n = 0
+      let kept = 0
+      for (const m of await lmStudioLoaded(c, getSecret(c.id))) {
+        if (modelUses({ connectorId: c.id, model: m.key })) kept++
+        else n += await lmStudioUnloadModel(c, getSecret(c.id), m.key)
+      }
+      return { ok: true, note: `${n} model${n === 1 ? '' : 's'} unloaded${kept ? ` · ${kept} still answering, left loaded` : ''}` }
     }
     case 'ollama': {
       const c = db('connectors').get(id)
       if (c?.category !== 'llm') throw new Error('that Ollama connector is gone')
-      const n = await ollamaUnloadAll(c)
-      return { ok: true, note: `${n} model${n === 1 ? '' : 's'} unloaded` }
+      if (!modelUses({ connectorId: c.id })) {
+        const n = await ollamaUnloadAll(c)
+        return { ok: true, note: `${n} model${n === 1 ? '' : 's'} unloaded` }
+      }
+      let n = 0
+      let kept = 0
+      for (const m of await ollamaLoaded(c)) {
+        if (modelUses({ connectorId: c.id, model: m.name }) || modelUses({ connectorId: c.id, model: m.name.replace(/:latest$/, '') })) kept++
+        else n += await ollamaUnloadModel(c, m.name)
+      }
+      return { ok: true, note: `${n} model${n === 1 ? '' : 's'} unloaded${kept ? ` · ${kept} still answering, left loaded` : ''}` }
     }
   }
 }

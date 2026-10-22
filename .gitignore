@@ -13,3 +13,10 @@ resources/dsh/
 resources/dsh.build/
 resources/codex-acp/
 resources/codex-acp.build/
+resources/craft/
+resources/craft.build/
+resources/strata/
+resources/strata.build/
+resources/comfyui/
+resources/comfyui.build/
+__pycache__/

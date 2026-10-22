@@ -85,11 +85,11 @@ function softNeeds(input: MusicCreateInput): CapKey[] {
 
 /** The best model for a request among `pool` (preference order per kind of request). */
 function preferred(input: MusicCreateInput, need: CapKey[]): Exclude<MusicModelId, 'auto'>[] {
-  if (input.mode === 'sounds') return ['stable-audio']
+  if (input.mode === 'sounds') return ['stable-audio', 'stable-audio-open']
   if (need.includes('melodyCover')) return ['yue2']
   if (need.includes('audioToAudio') || need.includes('repaint')) return ['ace-step']
-  if (need.includes('vocals')) return input.maxMode ? ['minimax-music', 'yue2', 'ace-step'] : ['minimax-music', 'ace-step', 'yue2']
-  return ['ace-step', 'minimax-music', 'yue2', 'stable-audio']
+  if (need.includes('vocals')) return input.maxMode ? ['minimax-music', 'yue2', 'ace-step', 'ace-step-1'] : ['minimax-music', 'ace-step', 'yue2', 'ace-step-1']
+  return ['ace-step', 'minimax-music', 'yue2', 'ace-step-1', 'stable-audio', 'stable-audio-open']
 }
 
 export interface Resolved {

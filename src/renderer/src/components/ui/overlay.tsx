@@ -198,6 +198,31 @@ export function Menu({
   )
 }
 
+/** The same menu opened at a point (right-click menus): `at` = where, null = closed. */
+export function PointMenu({ at, onClose, children, className }: { at: { x: number; y: number } | null; onClose: () => void; children: ReactNode; className?: string }): React.JSX.Element {
+  const ignore = useAgentIgnore()
+  return (
+    <M.Root open={!!at} onOpenChange={(o) => !o && onClose()} modal={false}>
+      <M.Trigger asChild>
+        <span aria-hidden className="pointer-events-none fixed size-0" style={{ left: at?.x ?? 0, top: at?.y ?? 0 }} />
+      </M.Trigger>
+      <M.Portal>
+        <M.Content align="start" side="bottom" sideOffset={2} collisionPadding={12} className="z-50 outline-none" {...ignore}>
+          <motion.div
+            initial={{ opacity: 0, scale: 0.96, y: -4 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            transition={springSoft}
+            className={cn('glass-strong max-h-[min(70vh,560px)] max-w-[calc(100vw-24px)] min-w-[220px] overflow-y-auto rounded-xl p-1 shadow-[var(--shadow-pop),inset_0_1px_0.5px_rgb(255_255_255/0.07)]', className)}
+            style={{ transformOrigin: 'var(--radix-dropdown-menu-content-transform-origin)' }}
+          >
+            {children}
+          </motion.div>
+        </M.Content>
+      </M.Portal>
+    </M.Root>
+  )
+}
+
 export function MenuItem({
   icon,
   children,

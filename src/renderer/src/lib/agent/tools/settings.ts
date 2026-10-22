@@ -6,7 +6,7 @@ import { Blocks, BrainCircuit, Palette, Plug, Settings2, SlidersHorizontal, Togg
 import { HARNESS_NAME } from '@shared/agents'
 import { automationOf } from '@shared/flows'
 import { capabilityInfo } from '@shared/skills'
-import { SUNSET, tintFrom } from '@shared/theme'
+import { SUNSET, THEME_MODES, themeModePatch, tintFrom, type ThemeMode } from '@shared/theme'
 import type { DeepPartial } from '@shared/ipc'
 import type { AppSettings, Connector, LlmConnector, SkillArea, SkillDoc, ThemeSettings } from '@shared/types'
 import { errorText, invoke } from '@/lib/api'
@@ -381,6 +381,7 @@ export const tools: AppTool[] = [
           accent: { type: 'string', description: 'Primary accent, e.g. "#ff8800" or "teal".' },
           accent2: { type: 'string', description: 'Secondary accent (gradients).' },
           accent_from_background: { type: 'boolean', description: 'true: accents follow the background / wallpaper again.' },
+          mode: { type: 'string', enum: ['light-classic', 'dark-classic'], description: 'A classic look in one go (Settings → Appearance → Mode): light-classic = the Sunset glow behind airy glass (the default), dark-classic = a plain dusk background behind denser glass.' },
           background: { type: 'string', enum: ['sunset', 'plain', 'desktop'], description: 'The built-in Sunset gradient, a plain background, or see-through to the desktop.' },
           material: { type: 'string', enum: ['frosted', 'tinted'], description: 'See-through only: frosted = whatever is behind Stitch, blurred (acrylic); tinted = only the wallpaper\'s colours (mica).' },
           dim: { type: 'number', description: 'Darken the background, 0–90 (%).' },
@@ -406,7 +407,11 @@ export const tools: AppTool[] = [
         if (!hex) return fail(`"${str(args.accent2)}" isn’t a colour.`)
         Object.assign(t, { accentMode: 'manual', accent2: hex })
       }
-      let bg = theme.background
+      // A classic mode first; the other arguments adjust it.
+      const mode = str(args.mode) as ThemeMode
+      if (args.mode !== undefined && !THEME_MODES[mode]) return fail('mode is "light-classic" or "dark-classic".')
+      if (THEME_MODES[mode]) Object.assign(t, themeModePatch(mode, theme.accentMode))
+      let bg = (t.background as ThemeSettings['background'] | undefined) ?? theme.background
       const which = str(args.background)
       const material = str(args.material) === 'tinted' || str(args.material) === 'mica' ? 'mica' : str(args.material) ? 'acrylic' : undefined
       if (which === 'sunset') bg = { type: 'gradient', dim: 0.35, blur: 0 }

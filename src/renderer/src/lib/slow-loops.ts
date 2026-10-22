@@ -12,7 +12,7 @@
 // screen, and it rests while the window is idle (`lib/idle`): the loops stay where they are, as the CSS rule for idle
 // windows did. Reduced motion: nothing is taken over (the loops' own reduced-motion rules apply).
 import { useEffect, useRef, type RefObject } from 'react'
-import { isIdle, onIdleChange } from './idle'
+import { decorResting, onIdleChange } from './idle'
 
 /** CSS animation names this clock drives, and the frame rate each needs to look exactly as before. */
 const SLOW: Record<string, number> = {
@@ -27,8 +27,22 @@ const SLOW: Record<string, number> = {
   'st-glow': 15,
   // the switches' foil (.holo-foil): its sheen crosses a switch in a second or so
   'holo-foil': 30,
+  // the focused box's turning light (.glow-turn: a turn in 5 s) — the home page's message box is focused from the
+  // start, and at the display's rate (165 Hz here) it kept the GPU re-blurring the glass above it all the time. Its
+  // light sweeps a wide box's edge at ~250 px a second, so 60 (30 stepped visibly)
+  'glow-turn': 60,
   // the phone's status LEDs (mobile.css .phone-led)
-  'phone-breathe': 15
+  'phone-breathe': 15,
+  // status dots (Tailwind's animate-ping / animate-pulse: an online dot, Recording…, a working row): at a 120 Hz
+  // phone's rate they kept the whole screen redrawing; a ring growing over 1–2 s needs no more than these
+  ping: 30,
+  pulse: 20,
+  // waiting loops (styles.css): a glow breathing behind a logo while something loads or connects, the logo bobbing,
+  // a drifting glow on a loading screen, the typing dots while a reply is written
+  'glow-breathe': 20,
+  'mark-bob': 20,
+  'drift-glow': 15,
+  'typing-dot': 30
 }
 
 interface Css {
@@ -61,7 +75,7 @@ let timer: ReturnType<typeof setTimeout> | null = null
 let io: IntersectionObserver | null = null
 
 const reduced = (): boolean => typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches
-const resting = (): boolean => isIdle() || document.hidden
+const resting = (): boolean => decorResting() || document.hidden
 
 function observe(el: Element, entry: Css | Js): void {
   let set = byEl.get(el)

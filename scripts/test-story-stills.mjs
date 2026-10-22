@@ -7,6 +7,8 @@
 //   2. Clips — one plan for the keyframe and the clip, off-screen speakers, who is on screen, thoughts.
 //   3. Requests — how stills' requests are built: the roster and who to leave out, picture budgets, the place's picture,
 //      carrying on (stale stills, same people), the editor for several pictures, failed repaints, clip continuity.
+//   4. Inside and outside, who is there, how they look — the passage's moves in and out (setting.ts), places it enters
+//      without a proper name, location sheets' sides, pronouns and people the director left out, looks from the story.
 import { build } from 'esbuild'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -44,6 +46,7 @@ const STUBS = {
   '@/lib/llm': `
     export function defaultLlm() { return { connectorId: 'mock', model: 'mock-model' } }
     export function contextWindow() { return undefined }
+    export function isLocalKind() { return true }
     export function useLlmConnectors() { return [] }
     export function useModels() { return [] }`,
   '@/stores/gen': `
@@ -116,7 +119,11 @@ await build({
       `export * as cast from '${engine('cast')}'`,
       `export * as castVoices from '${engine('cast-voices')}'`,
       `export * as player from '${engine('player')}'`,
-      `export * as locations from '${engine('location-sheets')}'`
+      `export * as locations from '${engine('location-sheets')}'`,
+      `export * as setting from '${engine('setting')}'`,
+      `export * as looks from '${engine('looks')}'`,
+      `export * as poses from '${engine('poses')}'`,
+      `export * as writer from '${engine('prompt-writer')}'`
     ].join('\n'),
     resolveDir: renderer,
     loader: 'ts'
@@ -175,7 +182,7 @@ const raw = (subjects, extra = {}) => ({ place: { name: 'The Gilded Stag', same_
 
 const m = await import(pathToFileURL(out).href)
 rmSync(dir, { recursive: true, force: true })
-const { dialogue, director, media, cast, castVoices, player, locations } = m
+const { dialogue, director, media, cast, castVoices, player, locations, setting, looks, poses, writer } = m
 
 /** The director's reply for `target`, normalized the way planShot does it (no model call). */
 function plan(adv, target, reply) {
@@ -384,11 +391,17 @@ console.log('Animate plans the shot once')
   g.__gen.models = { diffusion_models: ['fastvideo_fasth3_8step_v2.safetensors'] }
   g.__gen.submitted = []
   let calls = 0
+  let writes = 0
   const plans = [
     { camera: { shot: 'wide', angle: 'high angle', view: 'third-person', motion: 'slow crane down' }, subjects: [{ name: 'Mira', position: 'left', facing: 'right', pose: 'crouching by the fire' }, { name: 'Kael', position: 'right', facing: 'left', pose: 'standing at the treeline' }] },
     { camera: { shot: 'close-up', angle: 'eye level', view: 'third-person', motion: 'static' }, subjects: [{ name: 'Mira', position: 'center', facing: 'camera', pose: 'crouching' }] }
   ]
-  g.__llm = () => {
+  g.__llm = (req) => {
+    // The keyframe's prompt written from the turn (prompt-writer.ts) — not the scene director.
+    if (/You write the prompt for an image model/.test(req.system ?? '')) {
+      writes++
+      return { text: 'Wide high-angle shot of a forest camp at night in firelight: Mira crouches by the fire on the left while Kael stands at the treeline on the right, calling to her.' }
+    }
     const p = plans[Math.min(calls++, plans.length - 1)]
     return { text: JSON.stringify({ place: { name: 'Forest camp', description: 'a clearing with a campfire', same_as_previous: false }, continuous: false, time: 'night', lighting: 'firelight', moment: 'Mira pokes the embers while Kael calls from the trees', props: [], lines: [{ n: 1, speaker: 'Kael', kind: 'speech', in_shot: true }, { n: 2, speaker: 'Mira', kind: 'thought', in_shot: true }], sound: 'crackling fire', mood: 'tense', prompt: '', ...p }) }
   }
@@ -415,6 +428,23 @@ console.log('Animate plans the shot once')
   check('keyframe → clip go to the queue as one chain', sub.length === 1 && clipReq?.recipeId === 'h3-fast' && link(sub[0])?.into === 'firstFrame' && link(sub[0])?.fallback === true, `submitted ${sub.length}: ${sub.map((r) => r.recipeId).join(', ')}`)
   check('the keyframe is the turn’s (origin) and marked as a keyframe', sub[0]?.origin?.id === 'adv1' && sub[0]?.origin?.sub === 't1' && sub[0]?.params?.storyKeyframe === true)
   check('the keyframe and the clip show the same shot', /wide/i.test(kf) && /wide/i.test(clip) && /Kael/.test(kf) && /Exactly two people on screen/.test(clip), `\n    keyframe: ${kf}\n    clip: ${clip}`)
+  check('the keyframe’s prompt is written from the turn by the story model', writes === 1 && kf.startsWith('Wide high-angle shot of a forest camp'), `writes=${writes}`)
+}
+
+console.log('\nthe picture’s prompt from the turn')
+{
+  const shot = { camera: { shot: 'wide' }, location: { name: 'Forest camp', description: '' }, subjects: [{ name: 'Mira', position: 'left', facing: 'right' }, { name: 'Kael', position: 'right', facing: 'left' }] }
+  const draft = 'wide shot, Forest camp, night, firelight, Mira crouching by the fire on the left, Kael at the treeline on the right'
+  const opts = { absent: ['Bren'], tags: false, draft }
+  const keeps = (t, o = opts) => writer.keepsFacts(t, shot, o)
+  const ok = (cond, name) => check(name, cond)
+  ok(keeps('A wide shot of a forest camp at night: Mira crouches by the fire on the left while Kael waits at the treeline on the right.') === undefined, 'a prose rewrite that keeps everyone stands')
+  ok(/left out Kael/.test(keeps('A wide shot of a forest camp at night: Mira crouches by the fire on the left, alone with the embers and the dark.') ?? ''), 'one that loses someone is dropped')
+  ok(/brought in Bren/.test(keeps('A wide shot of a forest camp at night: Mira crouches by the fire while Kael and Bren talk at the treeline.') ?? ''), 'one that brings in someone who isn’t there is dropped')
+  ok(/you/.test(keeps('A wide shot of a forest camp: Mira and Kael look at you across the fire, the night pressing in from the trees.') ?? ''), 'one that says “you” is dropped')
+  ok(/JSON/.test(keeps('{"place": "Forest camp", "subjects": ["Mira", "Kael"], "camera": "wide", "time": "night"}') ?? ''), 'JSON isn’t a prompt')
+  ok(/not tags/.test(keeps('A wide shot of Mira and Kael at the forest camp at night, the fire burning low between them.', { ...opts, tags: true }) ?? ''), 'prose where the model reads tags is dropped')
+  ok(keeps('1girl, 1boy, Mira, Kael, forest camp, night, campfire, firelight, wide shot, crouching, standing, treeline', { ...opts, tags: true }) === undefined, 'tags for a tag model stand')
 }
 
 // ═══ 3. Requests ═════════════════════════════════════════════════════════════════════════════════════════════════════
@@ -610,6 +640,158 @@ console.log('a failed repaint leaves its draft')
   check('a repaint that worked is the result', ok.stage === undefined && ok.outputs[0] === 'final-2')
   const none = await gen.chainResult('paint3')
   check('no fallback: nothing', none.outputs.length === 0 && none.job.id === 'faces3')
+}
+
+// ═══ 4. Inside and outside, who is there, how they look ══════════════════════════════════════════════════════════════
+
+console.log('inside or outside: the passage’s own moves')
+{
+  const cue = (t, self = ['dee']) => setting.settingCue(t, self)?.setting
+  check('“you step inside” → inside', cue('You step inside and shake the rain from your coat.') === 'interior')
+  check('“push into the bakery” → inside, the bakery', cue('You push into the bakery, the bell jangling.') === 'interior' && setting.settingCue('You push into the bakery, the bell jangling.').place === 'bakery')
+  check('“follow Kael out into the rain” → outside', cue('You follow Kael out into the rain.') === 'exterior')
+  check('“you leave the inn” → outside it', cue('You leave the inn and walk down Lantern Row.') === 'exterior' && setting.settingCue('You leave the inn and walk down Lantern Row.').leaving === true)
+  check('“Kael storms out” moves him, not the camera', cue('Kael storms out, slamming the door.') === undefined)
+  check('“looks outside the window” says nothing', cue('You look outside the window at the storm.') === undefined)
+  check('“inside your bag” says nothing', cue('You reach inside your bag for the letter.') === undefined)
+  check('“run out of time” says nothing', cue('You run out of time.') === undefined)
+  check('“you and Mira head into the forest” → outside', cue('You and Mira head into the forest.') === 'exterior')
+  check('“head to the inn” stops at its door (nothing said)', cue('You head to the inn.') === undefined)
+  check('speech doesn’t count (“Let’s go inside,” she says)', cue('"Let\'s go inside," Mira says.') === undefined)
+  check('the last move wins (in, then out again)', cue('You step inside the shop, buy a loaf, and step back out into the cold.') === 'exterior')
+  check('third person: the protagonist’s moves move the camera', cue('Rook steps into the warehouse.', ['rook']) === 'interior' && cue('Rook steps into the warehouse.', []) === undefined)
+  const kind = setting.placeSetting
+  check('places: a tavern is a building, a street outdoors, a throne room inside', kind('The Gilded Stag', 'A smoky tavern by the river.') === 'both' && kind('Lantern Row', 'A narrow street of paper lanterns.') === 'exterior' && kind('Throne Room') === 'interior')
+  check('…the head of the name decides (“Lou’s Pawn on Dock Street” is a building; “the inn’s common room” a room)', kind("Lou's Pawn on Dock Street") === 'both' && kind("the inn's common room") === 'interior')
+  check('…a ship’s bridge is a room, “town hall” a building, “the great hall” a room', kind("the ship's bridge") === 'interior' && kind('Town Hall') === 'both' && kind('the great hall') === 'interior')
+}
+
+console.log('inside or outside: the plan')
+{
+  // The tavern is a building (its description says so); the scene was outside it at the last shot.
+  const outside = { ...prevShot([subj('Mira', 'mira', 'left')]), setting: 'exterior', textSig: director.textSig('Mira waits outside.') }
+  const a0 = turn('s0', 'Mira waits outside.', { shot: outside })
+  const a1 = turn('s1', 'You push the door open and step inside, out of the rain. Mira follows you in.')
+  const wrong = plan(adv5([a0, a1]), a1, raw([{ name: 'Mira', position: 'left' }], { place: { name: 'The Gilded Stag', same_as_previous: true, setting: 'exterior' }, prompt: 'Medium shot of Mira outside the tavern in the rain, wet cobblestones.' }))
+  check('the passage’s “step inside” beats the director’s “exterior”', wrong.setting === 'interior', wrong.setting)
+  check('…and its prose for the outside is dropped (built again from the plan)', wrong.prompt === undefined, wrong.prompt)
+  check('…the same place, another side of it', wrong.location.id === tavern.id && wrong.change === 'same', `${wrong.location.id} ${wrong.change}`)
+  const a2 = turn('s2', 'You and Mira drink by the fire.')
+  const carried = plan(adv5([a0, { ...a1, shot: { ...wrong, textSig: director.textSig(a1.text) } }, a2]), a2, raw([{ name: 'Mira' }], { place: { name: 'The Gilded Stag', same_as_previous: true } }))
+  check('nothing said: the side carries on from the shot before', carried.setting === 'interior', carried.setting)
+  const a3 = turn('s3', 'You step back out into the rain with Mira.')
+  const out = plan(adv5([a0, a3]), a3, raw([{ name: 'Mira' }], { place: { name: 'The Gilded Stag', same_as_previous: true, setting: 'interior' } }))
+  check('“step back out into the rain” → outside the same tavern', out.setting === 'exterior' && out.location.id === tavern.id, `${out.setting} ${out.location.id}`)
+  const a4 = turn('s4', 'You leave the tavern and duck into the bakery across the lane.')
+  const bakery = plan(adv5([a0, a4]), a4, raw([], { place: { name: 'The Gilded Stag', same_as_previous: true } }))
+  check('a place entered without a proper name (“the bakery”) is a new place, inside', bakery.change === 'new' && /bakery/i.test(bakery.location.name) && bakery.setting === 'interior', `${bakery.change} ${bakery.location.name} ${bakery.setting}`)
+  const a5 = turn('s5', 'You slip into the back room.')
+  const room = plan(adv5([a0, a5]), a5, raw([], { place: { name: 'The Gilded Stag', same_as_previous: true } }))
+  check('“the back room” of the tavern is a room of its own, named after it, inside', room.location.name === 'The Gilded Stag — back room' && room.change === 'new' && room.setting === 'interior', `${room.location.name} ${room.change} ${room.setting}`)
+  const theirs = plan(adv5([a0, a5]), a5, raw([], { place: { name: 'Back Room', same_as_previous: false } }))
+  check('…also when the director calls it just “Back Room”', theirs.location.name === 'The Gilded Stag — back room', theirs.location.name)
+  const a5b = turn('s5b', 'You head into the common room.')
+  const main = plan(adv5([a0, a5b]), a5b, raw([], { place: { name: 'The Gilded Stag', same_as_previous: true } }))
+  check('“the common room” is the tavern itself, inside', main.location.id === tavern.id && main.setting === 'interior', `${main.location.name} ${main.setting}`)
+  const street = { id: 'row-1', name: 'Lantern Row', description: 'A narrow street of paper lanterns.' }
+  const onRow = adv5([turn('s6', 'You stand on Lantern Row.', { shot: { ...prevShot([]), location: street, textSig: director.textSig('You stand on Lantern Row.') } }), turn('s7', 'Paper lanterns sway overhead.')], { scene: { locationId: street.id, places: [{ ...street, seenAt: 0 }] } })
+  const row = director.normalizeShot(raw([], { place: { name: 'Lantern Row', same_as_previous: true, setting: 'interior' } }), { adv: onRow, target: onRow.actions[1], quotes: [], people: dialogue.storyPeople(onRow), passage: onRow.actions[1].text, here: onRow.scene.places[0], prev: director.previousShot(onRow, onRow.actions[1]), third: false, pname: 'Dee' })
+  check('a street is outdoors whatever the director says', row.setting === 'exterior', row.setting)
+  const sc = director.sceneAfter(adv5([]).scene, wrong)
+  check('the scene keeps the side, and the place what it is', sc.setting === 'interior' && sc.places.find((p) => p.id === tavern.id)?.setting === 'both', JSON.stringify(sc.places))
+}
+
+console.log('inside or outside: pictures of the place')
+{
+  const card = (views, extra = {}) => ({ id: 'loc-stag', type: 'location', name: 'The Gilded Stag', entry: 'A smoky tavern by the river.', triggers: 'Gilded Stag', createdAt: 0, updatedAt: 0, sheet: { views, ...extra } })
+  data.assets['stag-wide'] = asset('stag-wide', 1344, 768)
+  data.assets['stag-inside'] = asset('stag-inside', 1344, 768)
+  data.assets['stag-inside-close'] = asset('stag-inside-close', 1344, 768)
+  const target = turn('v1', 'Mira waits.')
+  const pic = (cards, shot) => media.placePicture(adv5([target], { cards }), { location: tavern, change: 'same', ...shot }, target)?.id
+  check('an old sheet of a building (all outside): an interior shot gets none of it', pic([card({ wide: 'stag-wide' })], { setting: 'interior' }) === undefined)
+  check('…an exterior shot gets its establishing view', pic([card({ wide: 'stag-wide' })], { setting: 'exterior' }) === 'stag-wide')
+  check('a building’s sheet with its inside: an interior shot gets the inside', pic([card({ wide: 'stag-wide', inside: 'stag-inside' }, { setting: 'both' })], { setting: 'interior' }) === 'stag-inside')
+  check('…a close interior shot the closer inside view', pic([card({ wide: 'stag-wide', inside: 'stag-inside', 'inside-close': 'stag-inside-close' }, { setting: 'both' })], { setting: 'interior', camera: { shot: 'close-up', angle: 'eye level', view: 'third-person' } }) === 'stag-inside-close')
+  check('…and the outside for an exterior shot', pic([card({ wide: 'stag-wide', inside: 'stag-inside' }, { setting: 'both' })], { setting: 'exterior' }) === 'stag-wide')
+  const room = { id: 'loc-room', type: 'location', name: 'Throne Room', entry: 'Marble pillars and a golden throne.', triggers: 'Throne Room', createdAt: 0, updatedAt: 0, sheet: { views: { wide: 'stag-wide' } } }
+  const throne = { id: 'throne', name: 'Throne Room', description: 'marble pillars' }
+  check('a room has no outside to show', media.placePicture(adv5([target], { cards: [room] }), { location: throne, change: 'same', setting: 'exterior' }, target) === undefined)
+  check('views a building’s sheet has: outside and its main room', locations.viewsFor('both').map((v) => v.view).join(',') === 'wide,reverse,high,night,inside,inside-reverse,inside-side,inside-close')
+  check('…an old building sheet misses its inside views', locations.missingViews(card({ wide: 'stag-wide', reverse: 'stag-wide', high: 'stag-wide', night: 'stag-wide' })).join(',') === 'inside,inside-reverse,inside-side,inside-close')
+  // Stills of the place: only the same side.
+  const t1 = 'Mira at the bar.'
+  const a1 = planned('v0', t1, [], { setting: 'exterior' }, [still('out-still', t1, [], { params: { storyTextSig: director.textSig(t1), storyPeopleNames: [], storyLocation: tavern.id, storySetting: 'exterior' } })])
+  check('a still of the outside is no place picture for an interior shot', media.placePicture(adv5([a1, target]), { location: tavern, change: 'same', setting: 'interior' }, target) === undefined)
+  check('…it is for an exterior one', media.placePicture(adv5([a1, target]), { location: tavern, change: 'same', setting: 'exterior' }, target)?.id === 'out-still')
+  setup([krea])
+  const inside = planned('v2', 'Mira steps inside.', [subj('Mira', 'mira', 'left', { pose: 'standing' })], { setting: 'interior' })
+  const outStill = planned('v0', t1, [subj('Mira', 'mira', 'left', { pose: 'standing' })], { setting: 'exterior' }, [still('out-still2', t1, ['Mira'])])
+  const r = await stillOf(adv5([outStill, inside], kreaStory), inside)
+  check('image to image never carries an outside still into an interior one', r.params.initImage !== 'out-still2', r.params.initImage)
+  check('…the prompt leads with the interior, and the negative keeps the sky out', /Interior, inside The Gilded Stag/.test(String(r.params.prompt)) && /outdoors, sky/.test(String(r.params.negative)), `${r.params.prompt} | ${r.params.negative}`)
+  check('…the still records its side', r.params.storySetting === 'interior')
+}
+
+console.log('who is there: pronouns, people the director left out, card-less names')
+{
+  const people = dialogue.storyPeople(adv5([]))
+  const refs = poses.referredIn('She slides the map across the bar. Her eyes narrow.', director.poseActors(adv5([]), people), 'Mira sets down two mugs.')
+  check('“she” at a passage’s start is whoever was named last', refs.get('mira')?.by === 'pronoun', JSON.stringify([...refs]))
+  const b0 = turn('w0', 'Mira sets down two mugs and pulls up a stool.')
+  const b1 = turn('w1', 'She slides the map across the bar towards you.')
+  const kept = plan(adv5([b0, b1]), b1, raw([{ name: 'Mira', position: 'left' }]))
+  check('…so she is in the picture', names(kept) === 'Mira', names(kept))
+  const c0 = turn('x0', 'Kael leans against the wall by the hearth, arms crossed.')
+  const c1 = turn('x1', 'The fire pops. Somewhere a door creaks.')
+  const c2 = turn('x2', '"We leave at dawn," Mira says, tapping the map.')
+  const lately = plan(adv5([c0, c1, c2]), c2, raw([{ name: 'Mira', position: 'left' }, { name: 'Kael', position: 'right' }]))
+  check('someone named in the last few passages here stays when the director keeps them', names(lately) === 'Mira, Kael', names(lately))
+  const moved = adv5([c0, turn('x1b', 'You push through the doors of the Silver Hall.'), c2], { cards: [...adv5([]).cards, { id: 'loc-hall', type: 'location', name: 'Silver Hall', entry: 'A great hall of silver.', triggers: 'Silver Hall', createdAt: 0, updatedAt: 0 }] })
+  check('…not after the story went somewhere else', !names(plan(moved, moved.actions[2], raw([{ name: 'Mira' }, { name: 'Kael' }]))).includes('Kael'))
+  const d1 = turn('y1', 'Mira and Kael sit down across from you, still arguing.')
+  const added = plan(adv5([d1]), d1, raw([{ name: 'Mira', position: 'left' }]))
+  check('someone the telling names doing something here, whom the director left out, is put in', names(added) === 'Mira, Kael', names(added))
+  const close = plan(adv5([d1]), d1, raw([{ name: 'Mira', position: 'center' }], { camera: { shot: 'close-up', angle: 'eye level', view: 'third-person' } }))
+  check('…not into a close-up of someone else', names(close) === 'Mira', names(close))
+  const absentK = plan(adv5([d1]), d1, raw([{ name: 'Mira' }], { absent: ['Kael'] }))
+  check('…nor when the director says they aren’t here', names(absentK) === 'Mira', names(absentK))
+  const f0 = turn('f0', 'Mira counts the coins at the corner table.', { shot: prevShot([subj('Mira', 'mira', 'left')]) })
+  const f1 = turn('f1', 'You step outside for a breath of air. The rain has stopped.')
+  const f2 = turn('f2', 'You head back in. The taproom has emptied. She is still at the corner table, stacking the crowns Kael paid her, and looks up when you sit down across from her.')
+  const told = plan(adv5([f0, f1, f2]), f2, raw([{ name: 'Kael', position: 'right' }], { place: { name: 'The Gilded Stag', same_as_previous: true } }))
+  check('“she” acting here for someone last here (Mira) is put in, even when the director forgot her', names(told).includes('Mira'), names(told))
+  check('…and “the crowns Kael paid her” doesn’t put Kael here', !names(told).includes('Kael'), names(told))
+  const stray = plan(adv5([f0, f1, f2]), f2, raw([{ name: 'Mira', position: 'right' }], { moment: 'You sit down across from the girl, who counts her coins.', place: { name: 'The Gilded Stag', same_as_previous: true } }))
+  check('a moment that brings in someone who isn’t here (“the girl”) gives way to the passage, “she” named', /Mira is still at the corner table/.test(stray.moment ?? '') && !/girl/i.test(stray.moment ?? '') && !/Kael/.test(stray.moment ?? ''), stray.moment)
+  check('…but “Kael paid her the crowns” would (he acts here)', director.namedInNarration('Kael paid her the crowns and left.', ['kael']) && !director.namedInNarration('She stacks the crowns Kael paid her.', ['kael']))
+  check('a prose prompt that paints someone the plan doesn’t have is set aside', media.strangerIn('Kael counts coins. The girl looks up toward Dee.', { subjects: [subj('Kael', 'kael', 'right')], moment: 'Kael counts coins' }) && !media.strangerIn('Lou, a heavyset man, polishes a tankard.', { subjects: [subj('Lou', undefined, 'center', { look: 'a heavyset man with a moustache' })] }))
+  const g0 = turn('g0', 'You wait in the taproom.', { shot: prevShot([]) })
+  const g1 = turn('g1', 'You follow Lou into the cellar to fetch the coin. Barrels line the damp stone walls.')
+  const cellar = plan(adv5([g0, g1]), g1, raw([], { place: { name: 'Storeroom', same_as_previous: false } }))
+  check('a room inside the building the director names plainly (“Storeroom”) is named after the building', cellar.location.name === 'The Gilded Stag — storeroom' || cellar.location.name === 'The Gilded Stag — cellar', cellar.location.name)
+  const e1 = turn('z1', 'Lou wipes down the counter and watches you.')
+  const lou = plan(adv5([e1]), e1, raw([{ name: 'Lou Petrakis', position: 'center', look: 'a heavyset pawnbroker' }]))
+  check('someone with no card is found by either name (“Lou” for Lou Petrakis)', names(lou) === 'Lou Petrakis', names(lou))
+}
+
+console.log('how people look: from the story')
+{
+  const story = { cards: [], memory: { scenes: [], relationships: [{ name: 'Emma', role: 'Girlfriend', text: 'Emma has short silver hair and always wears her red bomber jacket.' }] }, plot: { plotEssentials: '' }, actions: [{ id: 'l0', type: 'continue', text: 'A woman named Vera steps out of the crowd. She wears a long green coat, a scar across her left cheek. "Looking for someone?"' }] }
+  const vera = looks.storyLook(story, 'Vera')
+  check('a passage’s introduction gives the look (the sentence after the name too)', /green coat/.test(vera ?? '') && /scar/.test(vera ?? '') && !/Looking for/.test(vera ?? ''), vera)
+  const emma = looks.storyLook(story, 'Emma')
+  check('the story’s memory gives it (the relationship note)', /silver hair/.test(emma ?? '') && /red bomber jacket/.test(emma ?? ''), emma)
+  check('what they do stays out (“wipes down the bar”)', JSON.stringify(looks.lookPhrases('Mira, a red-haired innkeeper with a scar across her cheek, wipes down the bar.', ['mira'])) === '["a red-haired innkeeper with a scar across her cheek"]', JSON.stringify(looks.lookPhrases('Mira, a red-haired innkeeper with a scar across her cheek, wipes down the bar.', ['mira'])))
+  check('nobody described: nothing', looks.storyLook(story, 'Kael') === undefined)
+  const v1 = turn('lv', 'A woman named Vera steps out of the crowd. She wears a long green coat, a scar across her left cheek.')
+  const v2 = turn('lv2', 'Vera leans on the railing.')
+  const shot = plan(adv5([v1, v2]), v2, raw([{ name: 'Vera', position: 'center', look: 'a blonde woman in a white dress' }]))
+  check('a card-less person is painted as the story described them, not as this plan guessed', /green coat/.test(shot.subjects[0]?.look ?? ''), shot.subjects[0]?.look)
+  const sc = director.sceneAfter(undefined, { ...shot, subjects: [{ ...shot.subjects[0], look: 'a tall woman, short grey hair' }, { name: 'Dee', player: true, position: 'left', facing: 'camera', angle: 'front', look: 'x' }] })
+  check('the first look shown is kept for later shots (not the player’s)', sc.looks?.vera === 'a tall woman, short grey hair' && !sc.looks?.dee, JSON.stringify(sc.looks))
+  const later = director.sceneAfter(sc, { ...shot, subjects: [{ ...shot.subjects[0], look: 'someone else entirely' }] })
+  check('…and not replaced by a later one', later.looks?.vera === 'a tall woman, short grey hair')
 }
 
 function errorOf(e) {

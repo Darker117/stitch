@@ -14,11 +14,13 @@
 // moves the lips to it. Results reach the production through main's hook; `landing.ts` puts clips on the timeline.
 import type { Production, Scene, Shot, ShotPerson } from '@shared/production'
 import type { Character, GenJob, GenRequest, ID, RecipeInfo, SheetSlot } from '@shared/types'
+import { ANATOMY, CONTINUOUS_TAKE, ENDS_ON_LAST, faceHidden, SILENT, STEADY, styleGuard, timedBeats, type TakePlan } from '@shared/inspect'
 import { errorText, fileUrl, invoke } from '@/lib/api'
 import { characterRefs, pickEditRecipe, pickTextImageRecipe, sceneImageRequest, takesImages, withChoice, withEditSettings } from '@/lib/characters'
-import { isFlowCanceled, startFlow, type FlowRun } from '@/lib/flows'
-import { buildPrompt, cameraTags, negativeFor, promptFormat, type PromptSubject } from '@/lib/prompt-format'
+import { isFlowCanceled, passthroughRun, startFlow, type FlowRun } from '@/lib/flows'
+import { buildPrompt, cameraTags, h3Clock, negativeFor, promptFormat, type PromptSubject } from '@/lib/prompt-format'
 import { hasVoice, voiceReferences } from '@/lib/voice-refs'
+import { lipSyncPass, needsLipSyncPass, withLipSync } from '@/lib/lip-sync'
 import { encodeWav } from '@/components/audio'
 import { db } from '@/stores/db'
 import { useGen, waitForChain } from '@/stores/gen'
@@ -31,12 +33,39 @@ export const CARRY_TRIM = 1 / 24
 
 const live = (id: ID | undefined): ID | undefined => (id && db.get('assets', id) ? id : undefined)
 
-function peopleOf(p: Production, shot: Shot): { person: ShotPerson; c?: Character }[] {
+export function peopleOf(p: Production, shot: Shot): { person: ShotPerson; c?: Character }[] {
   return shot.people.map((person) => ({ person, c: (person.characterId && db.get('characters', person.characterId)) || castCharacter(p, person.name) }))
 }
 
-const SIDE: Record<string, string> = { left: 'on the left of the frame', center: 'in the centre of the frame', right: 'on the right of the frame' }
-const FACING: Record<string, string> = {
+/**
+ * How a character looks, word for word: the production's bible for them (written from their approved sheet by a model
+ * that can see), else their own appearance.
+ */
+export function lookOf(p: Production, c: Character | undefined, name?: string): string | undefined {
+  const sheet = p.refs.find((r) => r.kind === 'character' && ((c && r.characterId === c.id) || (!!name && r.name.toLowerCase() === name.toLowerCase())))
+  return sheet?.bible?.trim() || c?.appearance?.trim() || sheet?.description?.trim() || undefined
+}
+
+/** The lines that keep each person on-model in a prompt: their look word for word, a hidden face kept hidden. */
+function lookLines(p: Production, people: { person: ShotPerson; c?: Character }[]): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const { person, c } of people) {
+    const key = c?.id ?? person.name.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    const look = lookOf(p, c, person.name)
+    if (look) out.push(`${person.name} looks exactly like this: ${look.replace(/[.\s]+$/, '')}.`)
+    if (faceHidden(look)) out.push(`${person.name}'s face is ALWAYS completely hidden behind their mask — never draw a human face, skin, nose, mouth or hair where the mask is.`)
+  }
+  return out
+}
+
+/** Words that say people are in a shot though nobody is named (a crowd, soldiers, a figure in the doorway). */
+export const UNNAMED_PEOPLE = /\b(crowd|people|person|someone|somebody|figure|figures|man|men|woman|women|child|children|kids?|students?|soldiers?|guards?|villagers?|passers?-?by|pedestrians?|dancers?|audience|army|team|band|strangers?|silhouettes?)\b/i
+
+export const SIDE: Record<string, string> = { left: 'on the left of the frame', center: 'in the centre of the frame', right: 'on the right of the frame' }
+export const FACING: Record<string, string> = {
   camera: 'facing the camera',
   'three-quarter-left': 'turned three-quarters toward screen-left',
   'three-quarter-right': 'turned three-quarters toward screen-right',
@@ -46,7 +75,7 @@ const FACING: Record<string, string> = {
 }
 
 /** The scene's place and light in words. */
-function settingWords(p: Production, scene: Scene | undefined): { place: string; light: string } {
+export function settingWords(p: Production, scene: Scene | undefined): { place: string; light: string } {
   const loc = refOf(p, scene?.locationId)
   const place = (loc ? `${loc.name}${loc.description ? ` — ${loc.description.slice(0, 220)}` : ''}` : (scene?.title ?? '')).replace(/[.\s]+$/, '')
   const light = [scene?.time, scene?.lighting, scene?.weather, scene?.palette ? `palette: ${scene.palette}` : ''].filter(Boolean).join(', ')
@@ -63,8 +92,21 @@ export function stillPrompt(p: Production, shot: Shot, scene: Scene | undefined,
     .join(' ')
 }
 
-/** The clip in the video model's own words (H3: a director's shot with timed lines and a sound line). */
-export function clipPrompt(p: Production, shot: Shot, scene: Scene | undefined, recipeId: string, opts: { looks?: boolean; tags?: string; people?: { person: ShotPerson; c?: Character }[] } = {}): string {
+/**
+ * The clip in the video model's own words. H3 (a director's block): ONE continuous take — a "[Shot 1]" tag with timed
+ * beats reads as a multi-shot script there and the model cuts to invented shots — the framing held, the place, exactly
+ * the people in the first frame with their looks word for word, how the take unfolds (the take plan's three beats when
+ * there is one, starting on what the first frame really shows), the light, that it ends on the last frame, steady
+ * anatomy, and silent mouths unless someone speaks or sings (FastH3 makes up speech by itself). Other models: the
+ * format's own words.
+ */
+export function clipPrompt(
+  p: Production,
+  shot: Shot,
+  scene: Scene | undefined,
+  recipeId: string,
+  opts: { looks?: boolean; tags?: string; people?: { person: ShotPerson; c?: Character }[]; take?: TakePlan; last?: boolean; seconds?: number; notes?: string } = {}
+): string {
   const fmt = promptFormat(recipeId)
   const { place, light } = settingWords(p, scene)
   // A performance that lip-syncs to the song's vocals: whoever faces the camera most sings it (the guide drives their
@@ -72,6 +114,7 @@ export function clipPrompt(p: Production, shot: Shot, scene: Scene | undefined, 
   const spoken = (shot.lines ?? []).filter((l) => !l.thought && l.text.trim())
   const sungGuide = !!shot.lipSync && !!songOf(p) && (spoken.some((l) => l.sung) || (p.kind === 'music-video' && !spoken.length))
   const singer = sungGuide ? singerOf(p, shot) : undefined
+  if (fmt.format === 'h3') return takeClipPrompt(p, shot, scene, { place, light, spoken, singer, sungGuide, ...opts })
   const subjects: PromptSubject[] = (opts.people ?? peopleOf(p, shot)).map(({ person, c }) => ({
     name: person.name,
     look: opts.looks ? (c?.appearance || undefined) : undefined,
@@ -87,11 +130,79 @@ export function clipPrompt(p: Production, shot: Shot, scene: Scene | undefined, 
     setting: place || undefined,
     lighting: light || undefined,
     mood: scene?.mood,
-    style: p.look || undefined,
+    style: [p.look, p.videoTrigger].filter(Boolean).join(', ') || undefined,
     dialogue: (shot.lines ?? []).map((l) => ({ speaker: l.speaker, text: l.text, thought: l.thought || undefined, at: l.at })),
     sound: shot.sound || (p.kind === 'music-video' ? 'the music of the song' : [scene?.weather, refOf(p, scene?.locationId) ? `the ambience of ${refOf(p, scene?.locationId)!.name}` : ''].filter(Boolean).join(', ') || undefined)
   })
   return opts.tags ? `${opts.tags}. ${body}` : body
+}
+
+/** An H3 clip as one continuous take (`clipPrompt`). */
+function takeClipPrompt(
+  p: Production,
+  shot: Shot,
+  scene: Scene | undefined,
+  o: {
+    place: string
+    light: string
+    spoken: NonNullable<Shot['lines']>
+    singer?: ShotPerson
+    sungGuide: boolean
+    tags?: string
+    people?: { person: ShotPerson; c?: Character }[]
+    take?: TakePlan
+    last?: boolean
+    seconds?: number
+    notes?: string
+  }
+): string {
+  const people = o.people ?? peopleOf(p, shot)
+  const seconds = o.seconds ?? shot.duration
+  const doing = people.map(({ person }) => {
+    const where = [SIDE[person.side], person.depth ? `in the ${person.depth}` : '', FACING[person.facing]].filter(Boolean).join(', ')
+    const act = person === o.singer ? [person.action, 'sings the song with feeling, lips moving exactly with the vocals'].filter(Boolean).join(', ') : person.action
+    return [`${person.name} — ${where}`, person.pose ? `starts ${person.pose}` : '', act, person.motion && person.motion !== person.action ? `then ${person.motion}` : '', person.expression ? `${person.expression} expression` : ''].filter(Boolean).join(', ')
+  })
+  const crowd = UNNAMED_PEOPLE.test(shot.action ?? '')
+  const nobody = !people.length && !crowd
+  const silent = !o.spoken.length && !o.sungGuide && !shot.lipSync
+  // Every line in order at its time — thoughts as voice-over, with the lips still.
+  const lines = (shot.lines ?? [])
+    .filter((l) => l.text.trim())
+    .map((l) => {
+      const when = l.at !== undefined && l.at >= 0 ? `At ${h3Clock(l.at)} ` : ''
+      return l.thought ? `${when}${l.speaker} thinks, in voice-over (lips still): "${l.text}"` : `${when}${l.speaker} says${l.sung ? ', singing' : ''}: "${l.text}"`
+    })
+  // Nobody speaks: silent mouths (only a voice-over, when there are thoughts).
+  const voice = silent ? (lines.length ? `${lines.join(' ')} Every mouth stays closed and still for the whole shot — the only voice is the voice-over.` : SILENT) : lines.join(' ')
+  const sound = shot.sound || (p.kind === 'music-video' ? 'the music of the song' : [scene?.weather, refOf(p, scene?.locationId) ? `the ambience of ${refOf(p, scene?.locationId)!.name}` : ''].filter(Boolean).join(', ') || 'natural room tone')
+  const beats = o.take?.beats
+  return [
+    [p.videoTrigger, o.tags].filter(Boolean).join('. '),
+    CONTINUOUS_TAKE,
+    `FRAMING (held for the whole take): ${cameraWords(shot.camera)}`,
+    o.place ? `PLACE: ${o.place}.` : '',
+    nobody
+      ? 'There are NO people, NO human characters, NO human figures, NO hands and NO human faces anywhere in this shot at any time — only the place and what the shot describes.'
+      : doing.length
+        ? `CHARACTERS (exactly these, exactly as in the first frame, in every frame; nobody else appears): ${doing.join('. ')}.`
+        : '',
+    ...lookLines(p, people),
+    shot.action?.trim() ? `WHAT HAPPENS: ${shot.action.trim().replace(/[.\s]+$/, '')}.` : '',
+    beats ? timedBeats(beats, seconds) : '',
+    o.light ? `LIGHT: ${o.light}.` : '',
+    scene?.mood ? `MOOD: ${scene.mood}.` : '',
+    o.last ? ENDS_ON_LAST : '',
+    STEADY,
+    people.length || crowd ? ANATOMY : '',
+    voice,
+    o.singer && !o.spoken.length ? `${o.singer.name} sings the song, lips moving exactly with the vocals.` : '',
+    p.look || styleGuard(p.look) ? `Style: ${[p.look?.trim().replace(/[.\s]+$/, ''), styleGuard(p.look)].filter(Boolean).join('. ')}` : '',
+    o.notes ?? '',
+    `Ambient sound: ${sound}.`
+  ]
+    .filter(Boolean)
+    .join('\n')
 }
 
 /** Who sings a lip-synced shot: the person a sung line names, else the one who faces the camera most. */
@@ -111,7 +222,7 @@ function singerOf(p: Production, shot: Shot): ShotPerson | undefined {
 // view that fits the camera, the props it uses and the user's own pictures for it. Never another character's pictures,
 // another place, a style frame or a painting of strangers: an edit model mixes whatever it is given.
 
-interface Refs {
+export interface Refs {
   /** Everyone in the shot: the shot list's people, plus cast members its action names that the list left out (`added`). */
   people: { person: ShotPerson; c?: Character; added?: boolean }[]
   /** Those of them who are Stitch characters. */
@@ -127,7 +238,7 @@ interface Refs {
   things: { name: string; ref: ID; user?: boolean }[]
 }
 
-function refsFor(p: Production, shot: Shot, scene: Scene | undefined): Refs {
+export function refsFor(p: Production, shot: Shot, scene: Scene | undefined): Refs {
   const people: Refs['people'] = peopleOf(p, shot)
   const castSheets = p.refs.filter((r) => r.kind === 'character' && r.characterId)
   const castNames = castSheets.map((r) => r.name)
@@ -168,13 +279,13 @@ function refsFor(p: Production, shot: Shot, scene: Scene | undefined): Refs {
 }
 
 /** The scene as the references see it: set in the place whose picture goes in, when that's not the scene's own sheet. */
-function sceneWithPlace(scene: Scene | undefined, refs: Refs): Scene | undefined {
+export function sceneWithPlace(scene: Scene | undefined, refs: Refs): Scene | undefined {
   if (!refs.placeId || scene?.locationId === refs.placeId) return scene
   return { ...(scene ?? { id: '', title: '', time: '', lighting: '' }), locationId: refs.placeId }
 }
 
 /** One picture a render is given, and what it stands for. */
-interface Picture {
+export interface Picture {
   id: ID
   who?: Character
   place?: boolean
@@ -251,7 +362,7 @@ function panelsFor(c: Character, person: ShotPerson, shot: Shot): { primary?: Pi
  * back. In order: each person's pictures together, then things, then the place — the place first in wide shots, where
  * the setting leads the frame.
  */
-function picturesFor(refs: Refs, shot: Shot, cap: number): Picture[] {
+export function picturesFor(refs: Refs, shot: Shot, cap: number): Picture[] {
   const rank: Record<string, number> = { camera: 0, 'three-quarter-left': 1, 'three-quarter-right': 1, left: 2, right: 2, away: 3 }
   const cast = refs.people
     .filter((x): x is { person: ShotPerson; c: Character } => !!x.c)
@@ -285,7 +396,7 @@ function picturesUsed(pics: Picture[]): string[] {
  * The keyframe made by the image editor from the shot's own references (Qwen Image 2.1 Edit unless Settings says
  * otherwise): who is the person in which picture, the place, the props — and that nothing else gets in.
  */
-function keyframeFromRefs(p: Production, shot: Shot, scene: Scene | undefined, refs: Refs, editor: RecipeInfo, opts: { origin: GenRequest['origin']; label: string; meta: Record<string, unknown>; extra?: Record<string, unknown> }): GenRequest {
+function keyframeFromRefs(p: Production, shot: Shot, scene: Scene | undefined, refs: Refs, editor: RecipeInfo, opts: { origin: GenRequest['origin']; label: string; meta: Record<string, unknown>; extra?: Record<string, unknown>; notes?: string }): GenRequest {
   const klein = editor.id === 'flux2-klein'
   const most = klein ? 4 : 6
   const cap = Math.min(editor.params.find((x) => x.key === 'images')?.maxItems ?? most, most)
@@ -306,7 +417,11 @@ function keyframeFromRefs(p: Production, shot: Shot, scene: Scene | undefined, r
   const n = inFront.length
   const count = n ? ` Exactly ${n === 1 ? 'one person' : `${['', '', 'two', 'three', 'four', 'five', 'six'][n] ?? n} people`} ${all ? 'in the frame' : 'in the foreground'}: ${inFront.map((x) => x.person.name).join(', ')}.` : refs.people.length ? '' : ' Nobody in frame unless described.'
   const rules = `${count} Use each picture only for what it is said to show. Keep each character's face, hair, skin tone, build and outfit exactly as in their own pictures — never mix one person's look with another's — but pose them as described here, not as they stand in their pictures, and leave out their pictures' plain backgrounds.${unseen.length ? ` ${unseen.join(', ')} ${unseen.length === 1 ? 'has' : 'have'} no picture: draw them as described.` : ''} Add no text.`
-  const prompt = `${stillPrompt(p, shot, sceneWithPlace(scene, refs), refs.people.map((x) => x.person))}${p.look ? ` Style: ${p.look}.` : ''}${lines.length ? ` References: ${lines.join('; ')}.` : ''}${rules}`
+  // Word for word, every time: each person's look (the production's bible for them) and a hidden face kept hidden,
+  // correct anatomy, the medium (a drawn production never drifts into 3D), and what the last take got wrong.
+  const looks = lookLines(p, refs.people)
+  const guard = [refs.people.length ? ANATOMY : '', styleGuard(p.look)].filter(Boolean).join(' ')
+  const prompt = `${stillPrompt(p, shot, sceneWithPlace(scene, refs), refs.people.map((x) => x.person))}${p.look ? ` Style: ${p.look}.` : ''}${lines.length ? ` References: ${lines.join('; ')}.` : ''}${looks.length ? ` ${looks.join(' ')}` : ''}${rules}${guard ? ` ${guard}` : ''}${opts.notes ? ` ${opts.notes}` : ''}`
   let req: GenRequest = {
     recipeId: editor.id,
     params: { prompt, images, aspect: p.aspect, quality: '1', ...opts.meta, shotRefs: picturesUsed(pics) },
@@ -328,7 +443,7 @@ function keyframeFromRefs(p: Production, shot: Shot, scene: Scene | undefined, r
  * user's picture) → the image editor makes it straight from those references, never from a painting of strangers.
  * A shot with nothing to reference is painted from words in the production's look.
  */
-export async function keyframeRequest(p: Production, shot: Shot, at: number, run?: FlowRun): Promise<GenRequest> {
+export async function keyframeRequest(p: Production, shot: Shot, at: number, run?: FlowRun, take?: { notes?: string }): Promise<GenRequest> {
   const scene = sceneOf(p, shot.sceneId)
   const refs = refsFor(p, shot, scene)
   const recipes = useGen.getState().recipes
@@ -338,10 +453,11 @@ export async function keyframeRequest(p: Production, shot: Shot, at: number, run
   const painter = chosen && !takesImages(chosen) ? chosen : undefined
   const editor = chosen && takesImages(chosen) ? chosen : pickEditRecipe(recipes)
   const pictured = refs.characters.some((c) => characterRefs(c, 1).length) || !!refs.place || refs.things.length > 0
-  const origin = { type: 'production' as const, id: p.id, sub: `key:${shot.id}` }
+  // A take for the picture checks lands nowhere by itself (`take:` — the checks decide); a plain keyframe lands on the shot.
+  const origin = { type: 'production' as const, id: p.id, sub: take ? `take:${shot.id}:key` : `key:${shot.id}` }
   const label = `${p.title} · #${shotNo(p, shot.id)} keyframe`
   const meta = { productionRun: at }
-  if (pictured && editor) return keyframeFromRefs(p, shot, scene, refs, editor, { origin, label, meta, extra: chosen && chosen.id === editor.id ? img?.params : undefined })
+  if (pictured && editor) return keyframeFromRefs(p, shot, scene, refs, editor, { origin, label, meta, extra: chosen && chosen.id === editor.id ? img?.params : undefined, notes: take?.notes })
   // Painted from words in the production's look (its painting model, the plan's pick, or the best installed).
   const planned = run?.image ? recipes.find((r) => r.id === run.image!.recipeId && r.available && !takesImages(r)) : undefined
   const recipe: RecipeInfo | undefined = painter ?? planned ?? pickTextImageRecipe(recipes)
@@ -353,11 +469,12 @@ export async function keyframeRequest(p: Production, shot: Shot, at: number, run
     camera: cameraWords(shot.camera),
     cameraTags: cameraTags(`${shot.camera.size} ${shot.camera.angle}`),
     action: shot.action,
-    subjects: refs.people.map(({ person, c }) => ({ name: person.name, look: c?.appearance || undefined, tags: c?.appearanceTags, pose: person.pose, action: person.action, expression: person.expression, view: refs.angles[c?.id ?? ''] })),
+    subjects: refs.people.map(({ person, c }) => ({ name: person.name, look: lookOf(p, c, person.name), tags: c?.appearanceTags, pose: person.pose, action: person.action, expression: person.expression, view: refs.angles[c?.id ?? ''] })),
     setting: place || undefined,
     lighting: light || undefined,
     mood: scene?.mood,
-    style: p.look || undefined
+    style: p.look || undefined,
+    extra: take?.notes || undefined
   })
   let req = sceneImageRequest({ prompt, characters: [], aspect: p.aspect, origin, recipeId: recipe.id, formatted: true, negative: negativeFor(fmt), meta, extraParams: model ? { model } : undefined, facesPass: false })
   req = { ...req, label, characterIds: refs.characters.length ? refs.characters.map((c) => c.id) : undefined }
@@ -497,13 +614,25 @@ export function renderSeconds(shot: Shot, recipe: RecipeInfo | undefined): numbe
   return Math.min(lim.max, Math.max(lim.min, Math.ceil(want / lim.step - 1e-6) * lim.step))
 }
 
-async function clipRequest(p: Production, shot: Shot, recipe: RecipeInfo, at: number, opts: { firstFrame?: string; guide?: ID }): Promise<GenRequest> {
+/**
+ * A shot's clip. `lastFrame` = the approved last frame it ends on (models that take one); `take` = it's a take for the
+ * picture checks (lands nowhere by itself), with what the last take got wrong (`notes`) and the take's plan.
+ */
+export async function clipRequest(p: Production, shot: Shot, recipe: RecipeInfo, at: number, opts: { firstFrame?: string; guide?: ID; lastFrame?: ID; take?: { notes?: string; plan?: TakePlan } }): Promise<GenRequest> {
   const scene = sceneOf(p, shot.sceneId)
   const path = shot.model?.path ?? 'keyframe'
-  const params: Record<string, unknown> = { duration: renderSeconds(shot, recipe), aspect: p.aspect, productionRun: at }
+  // the settings the production chose for this video model first (keys it has); what the shot needs goes over them
+  const chosen = Object.fromEntries(Object.entries(p.videoParams?.[recipe.id] ?? {}).filter(([k, v]) => v !== undefined && v !== null && recipe.params.some((x) => x.key === k)))
+  const params: Record<string, unknown> = { ...chosen, duration: renderSeconds(shot, recipe), aspect: p.aspect, productionRun: at }
   if (opts.firstFrame && recipe.params.some((x) => x.key === 'firstFrame')) params.firstFrame = opts.firstFrame
+  const last = opts.lastFrame && params.firstFrame && recipe.params.some((x) => x.key === 'lastFrame') ? opts.lastFrame : undefined
+  if (last) params.lastFrame = last
   if (recipe.params.some((x) => x.key === 'sizeFrom')) params.sizeFrom = opts.firstFrame || path === 'keyframe' ? 'image' : 'aspect'
   if (opts.guide && recipe.params.some((x) => x.key === 'voiceGuide')) params.voiceGuide = opts.guide
+  // The production's quality (Auto = the best the GPU that renders it holds), for models that take a preset.
+  if (recipe.params.some((x) => x.key === 'videoQuality')) params.videoQuality = p.quality ?? 'auto'
+  // Its LoRAs for the video model (motion, camera, style), on models that take them.
+  if (p.videoLoras?.length && recipe.params.some((x) => x.type === 'loras')) params.loras = p.videoLoras
   const refs = refsFor(p, shot, scene)
   let tags = ''
   if (path === 'reference' && recipe.params.some((x) => x.key === 'images')) {
@@ -555,12 +684,12 @@ async function clipRequest(p: Production, shot: Shot, recipe: RecipeInfo, at: nu
     }
     tags = lines.join('. ')
   }
-  params.prompt = clipPrompt(p, shot, sceneWithPlace(scene, refs), recipe.id, { looks: path === 'text', tags, people: refs.people })
+  params.prompt = clipPrompt(p, shot, sceneWithPlace(scene, refs), recipe.id, { looks: path === 'text', tags, people: refs.people, take: opts.take?.plan ?? shot.take, last: !!last, seconds: params.duration as number, notes: opts.take?.notes })
   return {
     recipeId: recipe.id,
     params,
     label: `${p.title} · #${shotNo(p, shot.id)}`,
-    origin: { type: 'production', id: p.id, sub: `clip:${shot.id}` },
+    origin: { type: 'production', id: p.id, sub: opts.take ? `take:${shot.id}:clip` : `clip:${shot.id}` },
     characterIds: refs.characters.length ? refs.characters.map((c) => c.id) : undefined
   }
 }
@@ -596,6 +725,10 @@ async function settle(prodId: ID, shotId: ID, ms: number): Promise<Shot | undefi
 export async function shootShots(prodId: ID, which: ID[] | 'all' | 'missing', what: ShootWhat, onQueued?: (r: ShootReport) => void, stop?: () => boolean): Promise<ShootReport> {
   let p = getProduction(prodId)
   if (!p) throw new Error('That production was deleted')
+  // Every picture checked before anything is built on it (the production's picture checks: on whenever a model that
+  // can see is set up) — keyframes, first → last frame takes and clips round by round (`qa.ts`).
+  const qa = await import('./qa')
+  if (qa.checksOn(p)) return qa.shootChecked(prodId, which, what, onQueued, stop)
   p = await updateProduction(prodId, (cur) => replan(cur))
   const report: ShootReport = { queued: [], skipped: [], notes: [] }
   // The user's own footage is never rendered.
@@ -672,7 +805,13 @@ export async function shootShots(prodId: ID, which: ID[] | 'all' | 'missing', wh
             guide = g.id
             report.notes.push(...g.notes.map((n) => `${no}: ${n}`))
           }
-          const clip = await clipRequest(p, shot, recipe, at, { firstFrame, guide })
+          // A clip on the keyframe it already has ends on that keyframe's approved last frame (a fresh keyframe has none yet).
+          let clip = await clipRequest(p, shot, recipe, at, { firstFrame, guide, lastFrame: !key && firstFrame && firstFrame === shot.keyframeAssetId ? live(shot.endFrameAssetId) : undefined })
+          // A model that can't take the voice itself: the lip-sync pass over its clip syncs the mouths to the guide.
+          if (guide && needsLipSyncPass(recipe)) {
+            if (lipSyncPass()) clip = withLipSync(clip, guide)
+            else report.notes.push(`${no}: ${recipe.name} can’t follow a voice by itself and the lip-sync pass (LatentSync) isn’t installed — the lips won’t match the line. Install it from Models (Lip sync), or use MiniMax H3.`)
+          }
           req = key ? chainTo(key, clip, 'firstFrame') : clip
           used = used ?? (clip.params.shotRefs as string[] | undefined)
         }
@@ -697,6 +836,30 @@ export async function shootShots(prodId: ID, which: ID[] | 'all' | 'missing', wh
     run.done()
   }
   return report
+}
+
+/**
+ * The request a shot's keyframe or clip renders with, as the Director would send it (its references, prompt, quality,
+ * LoRAs, the lip-sync pass) — to open as a workflow on the ComfyUI page. The clip starts on the shot's keyframe, or the
+ * last frame of the clip before for a carried-on take.
+ */
+export async function shotRequest(prodId: ID, shotId: ID, which: 'keyframe' | 'clip'): Promise<GenRequest> {
+  const p = getProduction(prodId)
+  const shot = p?.shots.find((s) => s.id === shotId)
+  if (!p || !shot) throw new Error('That shot is gone.')
+  const at = Date.now()
+  if (which === 'keyframe') return keyframeRequest(p, shot, at, passthroughRun())
+  const recipe = useGen.getState().recipes.find((r) => r.id === shot.model?.recipeId)
+  if (!recipe) throw new Error('No video model is picked for this shot yet — plan it first.')
+  let firstFrame = live(shot.keyframeAssetId) ? shot.keyframeAssetId : undefined
+  if (shot.model?.path === 'continue') {
+    const i = p.shots.findIndex((s) => s.id === shot.id)
+    const prevClip = live(p.shots[i - 1]?.clipAssetId)
+    if (prevClip) firstFrame = await invoke('editor:lastFrame', prevClip)
+  }
+  const guide = live(shot.guideAssetId) ? shot.guideAssetId : undefined
+  const clip = await clipRequest(p, shot, recipe, at, { firstFrame, guide, lastFrame: live(shot.endFrameAssetId) })
+  return guide && needsLipSyncPass(recipe) && lipSyncPass() ? withLipSync(clip, guide) : clip
 }
 
 /** Cancel a shot's render in progress. */

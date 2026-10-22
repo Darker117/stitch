@@ -32,7 +32,7 @@ import type { DownloadState } from '@shared/types'
 import { llamaStrategy } from '@shared/llama'
 import { handle } from '../../ipc'
 import { getSettings } from '../../settings'
-import { listGguf, llamaDevices } from '../llama'
+import { listGguf, llamaDevices, llmDir } from '../llama'
 import { startHubFile } from './downloads'
 import { HF_ORIGIN, hfToken } from './hf'
 
@@ -652,7 +652,7 @@ function destinations(repo: string): GgufDestination[] {
       available: lm.installed,
       note: !lm.installed ? 'LM Studio isn’t installed on this PC.' : !lm.scanned ? 'LM Studio uses a custom models folder; “Use in Stitch” points the text engine straight at the file.' : undefined
     },
-    { id: 'stitch', label: 'Stitch', dir: join(app.getPath('userData'), 'models', 'llm', `${author}__${name}`), available: true }
+    { id: 'stitch', label: 'Stitch', dir: join(llmDir(), `${author}__${name}`), available: true }
   ]
 }
 

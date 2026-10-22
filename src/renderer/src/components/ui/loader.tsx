@@ -8,6 +8,7 @@
 // window is hidden.
 import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { cn } from '@/lib/utils'
+import { decorResting } from '@/lib/idle'
 
 interface Tier {
   /** Columns / rows of the pen's 10×10 grid that are drawn. */
@@ -59,9 +60,23 @@ const byEl = new WeakMap<Element, Driver>()
 /** Seconds on the pen's timeline. It starts at 50 (`tl.play(50)`) so every column is mid-wave. */
 const now = (ms = performance.now()): number => 50 + (ms - clock0) / 1000
 
+/**
+ * Frames a second the wave is drawn at: its columns bob over 1.5 s, so 30 looks the same as the display's rate — which
+ * on a 120 Hz phone redrew every dot (and the glass over it) 120 times a second while anything loaded. 15 while the
+ * page is asked to stay calm (a hot phone).
+ */
+const FPS = 30
+const CALM_FPS = 15
+let lastDraw = 0
+
 function tick(ms: number): void {
   raf = 0
   if (document.hidden) return
+  if (ms - lastDraw < 1000 / (decorResting() ? CALM_FPS : FPS) - 2) {
+    raf = requestAnimationFrame(tick)
+    return
+  }
+  lastDraw = ms
   const t = now(ms)
   let any = false
   for (const d of drivers) {
