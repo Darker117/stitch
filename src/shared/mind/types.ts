@@ -271,7 +271,7 @@ export interface ChoiceRecord {
   why?: string
 }
 
-export type LogKind = 'wake' | 'sleep' | 'dream' | 'search' | 'read' | 'look' | 'journal' | 'make' | 'choice' | 'wander' | 'birth' | 'sense' | 'appraise' | 'error'
+export type LogKind = 'wake' | 'sleep' | 'dream' | 'search' | 'read' | 'look' | 'journal' | 'make' | 'choice' | 'wander' | 'birth' | 'sense' | 'appraise' | 'error' | 'notify'
 
 export interface LogEntry {
   at: number
@@ -313,6 +313,8 @@ export interface MindState {
   lastTickAt: number
   lastDreamAt?: number
   lastWanderAt?: number
+  /** Thoughts it shared with the user (notifications on the phones), newest last. */
+  outbox?: { id: string; text: string; at: number; kind: 'thought' | 'dream' | 'discovery' | 'longing'; chatId?: string }[]
 }
 
 /** A stretch of conversation the mind model hasn't read yet. */

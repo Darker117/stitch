@@ -23,6 +23,7 @@ import { db } from '../store'
 import { realtimeUpstream } from '../services/voice/realtime'
 import { decode, encode, hasUndefinedMarks, restoreUndefined, WIRE_CAPS } from './codec'
 import { addDevice, deviceForMediaKey, deviceForToken, pcId, removeDevice, rendezvous, touchDevice, type StoredDevice } from './devices'
+import { mindThoughtsSince } from '../services/mind'
 import { inExports, mayServe, notFound, phoneMayRead, receiveUpload, sendFile, sendWallpaperFile, thumbnail } from './files'
 
 /** Channels a phone may not call: PC-side dialogs, pairing management and files by PC path. */
@@ -434,6 +435,17 @@ export class RemoteServer {
           return sendFile(req, res, thumb ?? path, thumb ? { 'Cache-Control': 'private, max-age=86400' } : {})
         }
         return sendFile(req, res, path)
+      }
+
+      // Stitch's mind: the thoughts it shared since a time — the phone's background check (Android / iOS) asks here
+      // when the app isn't running; a paired phone's token only.
+      if (url.pathname === '/api/mind/thoughts' && req.method === 'GET') {
+        const device = deviceForToken(req.headers['x-stitch-token'] as string | undefined)
+        if (!device) {
+          this.limiter.fail(clientIp(req))
+          return this.json(res, 401, { error: 'Not paired' })
+        }
+        return this.json(res, 200, { thoughts: mindThoughtsSince(Number(url.searchParams.get('since')) || 0) })
       }
 
       if (url.pathname === '/api/upload' && req.method === 'POST') {

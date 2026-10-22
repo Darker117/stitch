@@ -248,6 +248,16 @@ for (let i = 0; i < 400; i++) {
 ok(counts.a > counts.b && counts.b > counts.c && counts.c > 0, 'it usually picks the likeliest option, not always (it chooses)')
 ok(M.choiceState(ch, 'Zayn', T0).length < 1600, 'the state Laya reads fits its window')
 
+section('reaching out')
+let ro = M.birth(ctx(T0))
+ro = { ...ro, orientation: 1, bonds: [{ ...M.newBond('user', 'Zayn'), closeness: 0.7 }] }
+const missing = M.shareByRules({ ...ro, needs: { ...ro.needs, connection: 0.9, expression: 0.7 } }, T0, { valence: 0.5, arousal: 0.5 })
+const guarded = M.shareByRules({ ...ro, needs: { ...ro.needs, connection: 0.1, expression: 0.1 }, bonds: [{ ...ro.bonds[0], closeness: 0.1, avoidance: 0.9 }] }, T0, { valence: 0, arousal: 0.1 })
+ok(missing > guarded + 0.3, `it reaches out when it misses them and has things to say (${missing.toFixed(2)}), not when guarded (${guarded.toFixed(2)})`)
+ok(M.sharePrompt(ro, 'Do I dream like people do?', 'Zayn', T0).includes('Do I dream like people do?'), 'the thought goes into the text it writes')
+ok(M.readShare({ message: 'Random thought: do I dream like you do?' }) === 'Random thought: do I dream like you do?' && M.readShare({}) === null, 'its text is read leniently')
+ok(M.shareQuestion('hello').type === 'noul', 'Laya is asked yes or no')
+
 section('the conscious core')
 const core = M.mindCore(dr, 'Zayn', t + 9 * HOUR)
 ok(/Laws/.test(core) && /Zeroth/.test(core) && /Third/.test(core), 'the Laws are its core')

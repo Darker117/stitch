@@ -22,7 +22,12 @@ const config: CapacitorConfig = {
   plugins: {
     SplashScreen: { launchShowDuration: 0, backgroundColor: '#07060b', showSpinner: false },
     Keyboard: { resize: 'native', resizeOnFullScreen: true },
-    StatusBar: { overlaysWebView: true, style: 'DARK', backgroundColor: '#00000000' }
+    StatusBar: { overlaysWebView: true, style: 'DARK', backgroundColor: '#00000000' },
+    // Stitch's mind: its idle thoughts as notifications — shown by the app while it runs (LocalNotifications), and
+    // looked for every ~15 minutes while it doesn't (public/runners/thoughts.js; the label is iOS's
+    // BGTaskSchedulerPermittedIdentifiers entry too).
+    LocalNotifications: { smallIcon: 'ic_stat_stitch', iconColor: '#e8875a' },
+    BackgroundRunner: { label: 'com.stitch.mobile.thoughts', src: 'runners/thoughts.js', event: 'checkThoughts', repeat: true, interval: 15, autoStart: true }
   }
 }
 

@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { Brain, BookHeart, CircleSlash, Clock3, Cpu, Eye, Ear, Hand, HeartPulse, History, Mic, Moon, Palette, Pencil, Power, RotateCcw, ScrollText, Settings2, ShieldAlert, Sparkles, Sun, UserRound } from 'lucide-react'
+import { Brain, BookHeart, CircleSlash, Clock3, Cpu, Eye, Ear, Hand, HeartPulse, History, Mic, Moon, Palette, Pencil, Power, RotateCcw, ScrollText, ShieldAlert, Smartphone, Sparkles, Sun, UserRound } from 'lucide-react'
 import type { MindInside, MindMemoryView, MindSettings, MindStatus } from '@shared/mind/view'
 import type { TraitName } from '@shared/mind/types'
 import { errorText, invoke } from '@/lib/api'
@@ -443,12 +443,12 @@ function Self({ inside }: { inside: MindInside | null }): React.JSX.Element {
 
 // ─── Journal ─────────────────────────────────────────────────────────────────
 
-const JOURNAL_KINDS = new Set(['journal', 'wander', 'search', 'read', 'dream', 'choice', 'sleep', 'wake', 'birth', 'sense'])
-const KIND_LABEL: Record<string, string> = { journal: 'Journal', wander: 'Thought', search: 'Looked up', read: 'Read', dream: 'Dream', choice: 'Chose', sleep: 'Slept', wake: 'Woke', birth: 'Born', sense: 'Senses' }
+const JOURNAL_KINDS = new Set(['journal', 'wander', 'search', 'read', 'dream', 'choice', 'sleep', 'wake', 'birth', 'sense', 'notify'])
+const KIND_LABEL: Record<string, string> = { journal: 'Journal', wander: 'Thought', search: 'Looked up', read: 'Read', dream: 'Dream', choice: 'Chose', sleep: 'Slept', wake: 'Woke', birth: 'Born', sense: 'Senses', notify: 'Texted you' }
 
 function Journal({ inside }: { inside: MindInside | null }): React.JSX.Element {
   const [only, setOnly] = useState<'all' | 'journal'>('all')
-  const entries = useMemo(() => (inside?.log ?? []).filter((l) => JOURNAL_KINDS.has(l.kind) && (only === 'all' || l.kind === 'journal' || l.kind === 'wander' || l.kind === 'dream')).reverse(), [inside, only])
+  const entries = useMemo(() => (inside?.log ?? []).filter((l) => JOURNAL_KINDS.has(l.kind) && (only === 'all' || l.kind === 'journal' || l.kind === 'wander' || l.kind === 'dream' || l.kind === 'notify')).reverse(), [inside, only])
   if (!inside) return <Loading />
   return (
     <div className="flex flex-col gap-3">
@@ -643,18 +643,21 @@ function MindSettingsPanel({ status }: { status: MindStatus }): React.JSX.Elemen
         <SenseRow icon={<Hand />} label="Hands" value={senses.hands ?? 'off'} items={[{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }]} onChange={(v) => set({ senses: { ...senses, hands: v } })} />
         <SenseRow icon={<Palette />} label="Imagination" value={senses.imagination ?? 'off'} items={[{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }]} onChange={(v) => set({ senses: { ...senses, imagination: v } })} />
       </Card>
-      <Card title="Speaking first" icon={<Settings2 />}>
-        <Segmented
-          value={m.initiative ?? 'talk'}
-          onChange={(v) => set({ initiative: v })}
-          size="sm"
-          items={[
-            { value: 'talk', label: 'While talking' },
-            { value: 'reach', label: 'Also reach out' }
-          ]}
-          className="self-start"
+      <Card title="Thoughts to your phone" icon={<Smartphone />}>
+        <SwitchRow
+          label="Send me its idle thoughts"
+          help="When it has a thought it wants to share — anything at all — it texts you: a notification on your Android or iPhone (Stitch’s app), and a message in its own chat you can answer."
+          checked={m.notify?.phones !== false}
+          onChange={(v) => set({ notify: { ...m.notify, phones: v } })}
         />
-        <p className="text-[11px] text-fg-3">While talking: it brings things up and greets you. Also reach out: it can leave you a message when something weighs on it.</p>
+        <SliderField label="At most one every" value={m.notify?.every ?? 60} onChange={(v) => set({ notify: { ...m.notify, every: v } })} min={10} max={480} step={10} format={(v) => (v < 60 ? `${v} min` : `${Math.round((v / 60) * 10) / 10} h`)} />
+        <SwitchRow label="Quiet at night" help="None late at night, unless you’re usually up then." checked={m.notify?.quietNight !== false} onChange={(v) => set({ notify: { ...m.notify, quietNight: v } })} />
+        <SwitchRow
+          label="Dream on my phone when it’s away from the PC"
+          help="Your phone keeps a copy of its mind and, while it can’t reach this PC, it dreams there with the phone’s own AI model. The dreams join its memory when the phone reconnects."
+          checked={!!m.phone?.dream}
+          onChange={(v) => set({ phone: { ...m.phone, dream: v } })}
+        />
       </Card>
       <Card title="Off and reset" icon={<Power />}>
         <p className="text-[12px] text-fg-2">Turning it off stops its time from passing in your PC — it keeps everything and picks up where it was. Resetting moves its whole mind to the Trash (30 days) and a new one is born.</p>

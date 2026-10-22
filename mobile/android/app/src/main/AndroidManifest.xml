@@ -79,6 +79,8 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <!-- Microphone for voice chat, voice memos and voice samples (asked the first time the WebView wants it); audio settings for WebRTC echo cancellation / routing. -->
+    <!-- Stitch's mind: its idle thoughts and dreams as notifications (Android 13+ asks at runtime). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- "Download" saves into the phone's Pictures / Movies / Music / Download (StitchMedia): MediaStore needs no permission from Android 10; Android 7–9 asks for this the first time. -->

@@ -830,6 +830,10 @@ export interface IpcInvoke {
   'mind:editMemory': [[id: string, text: string], void]
   'mind:setCore': [[traits: import('./mind/types').TraitName[]], void]
   'mind:laya': [[action: 'install' | 'start' | 'stop' | 'remove'], import('./mind/view').MindStatus]
+  'mind:thoughts': [[since: number], import('./mind/view').MindThought[]]
+  'mind:devShare': [[text: string], import('./mind/view').MindThought | null]
+  'mind:snapshot': [[], import('./mind/types').MindState | null]
+  'mind:merge': [[req: { dreams: import('./mind/view').PhoneDream[] }], { merged: number }]
 
   // comfy
   'comfy:status': [[], ComfyStatus[]]
@@ -1442,6 +1446,7 @@ export interface IpcEvents {
   'models:changed': null | { looks: true }
   'backup:changed': import('./backups').RestorePoint[]
   'mind:status': import('./mind/view').MindStatus
+  'mind:thought': import('./mind/view').MindThought
   'update:state': UpdateState
   'remote:changed': RemoteStatus
   /** A phone just paired (Settings → Phone celebrates, then closes the QR). */

@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import type { MindState } from '@shared/mind/types'
 import type { LayaState } from '@shared/mind/view'
-import { choiceState, idleQuestion } from '@shared/mind'
+import { choiceState, idleQuestion, type ChoiceQuestion } from '@shared/mind'
 import { getSettings } from '../../settings'
 import { fetchUv } from '../voice/engine'
 
@@ -173,8 +173,8 @@ function idle(): void {
   }, 30 * MIN)
 }
 
-/** What it wants to do with free time, as probabilities per option — or null (not installed / switched off / failed). */
-export async function layaChoose(s: MindState, userName: string, now: number): Promise<Record<string, number> | null> {
+/** Laya's answer to one question about how it is now: a probability per option (yes / no for a noul) — or null. */
+export async function layaAsk(s: MindState, userName: string, now: number, q: ChoiceQuestion): Promise<Record<string, number> | null> {
   if (!wanted() || !existsSync(marker())) return null
   if (!(await start())) return null
   idle()
@@ -182,17 +182,20 @@ export async function layaChoose(s: MindState, userName: string, now: number): P
     const r = await fetch(`http://127.0.0.1:${port}/decide`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ state: choiceState(s, userName, now), questions: { [idleQuestion.name]: { type: idleQuestion.type, instructions: idleQuestion.instructions, criteria: idleQuestion.criteria } } }),
+      body: JSON.stringify({ state: choiceState(s, userName, now), questions: { [q.name]: { type: q.type, instructions: q.instructions, ...(q.criteria ? { criteria: q.criteria } : {}) } } }),
       signal: AbortSignal.timeout(60_000)
     })
     if (!r.ok) return null
     const out = (await r.json()) as { probs?: Record<string, Record<string, number>> }
-    const probs = out.probs?.[idleQuestion.name]
+    const probs = out.probs?.[q.name]
     return probs && Object.keys(probs).length ? probs : null
   } catch {
     return null
   }
 }
+
+/** What it wants to do with free time, as probabilities per option — or null (not installed / switched off / failed). */
+export const layaChoose = (s: MindState, userName: string, now: number): Promise<Record<string, number> | null> => layaAsk(s, userName, now, idleQuestion)
 
 export async function layaControl(action: 'install' | 'start' | 'stop' | 'remove'): Promise<void> {
   if (action === 'install') void install()

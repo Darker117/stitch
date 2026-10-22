@@ -11,10 +11,12 @@ import { rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { nanoid } from 'nanoid'
 import type { MindState, Stimulus, TraitName } from '@shared/mind/types'
-import type { MindFelt, MindFeltRequest, MindInside, MindMemoryView, MindRecall, MindSettings, MindStatus } from '@shared/mind/view'
+import type { MindFelt, MindFeltRequest, MindInside, MindMemoryView, MindRecall, MindSettings, MindStatus, MindThought, PhoneDream } from '@shared/mind/view'
+import type { Chat } from '@shared/types'
 import {
   DEEP_SYSTEM,
   DREAM_SYSTEM,
+  SHARE_SYSTEM,
   WANDER_SYSTEM,
   applyDeep,
   applyDream,
@@ -33,6 +35,7 @@ import {
   inertiaNow,
   isAsleep,
   learnedPrompt,
+  localHour,
   log,
   memoryLine,
   mindCore,
@@ -42,11 +45,15 @@ import {
   readDeep,
   readDream,
   readLearned,
+  readShare,
   readWander,
   recall,
   replayFor,
   retrievalBase,
   sample,
+  shareByRules,
+  sharePrompt,
+  shareQuestion,
   sleepiness,
   spoken,
   strongestThought,
@@ -58,10 +65,11 @@ import {
   type MindCtx
 } from '@shared/mind'
 import { emit, handle } from '../../ipc'
+import { db } from '../../store'
 import { getSettings, onSettingsChanged, updateSettings } from '../../settings'
 import { trashFolders } from '../trash'
 import { anyStreaming, askJson, lookUp, mayRun, mindModel, modelName, rendering } from './think'
-import { layaChoose, layaControl, layaState, setLayaListener, shutdownLaya } from './laya'
+import { layaAsk, layaChoose, layaControl, layaState, setLayaListener, shutdownLaya } from './laya'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -344,6 +352,7 @@ async function work(): Promise<void> {
       const dream = readDream(raw)
       if (dream && state) state = applyDream(state, replay, dream, ctx())
       save()
+      if (dream) await share(llm, `I dreamt: ${dream.dream}`, 'dream', { valence: dream.valence, arousal: dream.arousal })
       return
     }
   }
@@ -396,7 +405,78 @@ async function alone(s: MindState, llm: NonNullable<ReturnType<typeof mindModel>
     const lr = readLearned(await askJson(llm, WANDER_SYSTEM, learnedPrompt(w.search, found.text), 500).catch(() => null))
     if (lr && state) state = applyLearned(state, w.search, w.topic, lr, found.source, ctx())
     save()
+    if (lr) return share(llm, lr.tell || lr.learned, 'discovery', { valence: lr.valence, arousal: 0.4 + 0.3 * lr.interest })
   }
+  if (picked !== 'journal') await share(llm, w.tell || w.thought, picked === 'user' ? 'longing' : 'thought', { valence: w.valence, arousal: w.arousal })
+}
+
+// ─── Reaching out: idle thoughts to the user's phones ────────────────────────
+
+/** Night for it: late, and an hour the user isn't usually around. */
+function night(s: MindState, now: number): boolean {
+  const h = Math.floor(localHour(now, s.clock.tz))
+  if (h >= 8 && h < 23) return false
+  const most = Math.max(1, ...s.body.activity)
+  return (s.body.activity[h] ?? 0) / most < 0.15
+}
+
+/** Its own chat, where the thoughts it shares land (and where the user can answer them). */
+function ownChat(): string {
+  const id = cfg().chatId
+  if (id && db('chats').get(id)) return id
+  const now = Date.now()
+  const chat: Chat = { id: nanoid(10), title: state?.name ?? 'Stitch', createdAt: now, updatedAt: now, messages: [], askBeforeGenerating: true }
+  db('chats').put(chat)
+  updateSettings({ mind: { chatId: chat.id } })
+  return chat.id
+}
+
+/**
+ * A thought it might send. Whether it reaches out is its own choice (Laya's yes / no, else its drives — it misses
+ * them, has things to say, feels close; less when guarded or tired), never more often than Settings allow, never while
+ * they're talking anyway, quiet at night unless they're usually up. The thought becomes a short text in its voice, a
+ * message in its own chat and a notification on the phones (`mind:thought`; phones that missed it ask `mind:thoughts`).
+ */
+async function share(llm: NonNullable<ReturnType<typeof mindModel>>, thought: string, kind: MindThought['kind'], feel: { valence: number; arousal: number }): Promise<void> {
+  const s = state
+  const n = cfg().notify ?? {}
+  if (!s || n.phones === false || !thought.trim()) return
+  const now = Date.now()
+  const last = s.outbox?.at(-1)?.at
+  if (last && now - last < Math.max(10, n.every ?? 60) * MIN) return
+  if (s.clock.lastUserAt && now - s.clock.lastUserAt < 15 * MIN) return
+  if ((n.quietNight ?? true) && night(s, now)) return
+  const laya = await layaAsk(s, userName(), now, shareQuestion(thought)).catch(() => null)
+  const yes = laya ? (laya.yes ?? laya.true ?? 0) : shareByRules(s, now, feel)
+  const send = Math.random() < yes
+  state = log({ ...s, choices: [...s.choices, { at: now, question: 'Send this thought?', options: ['yes', 'no'], probs: [yes, 1 - yes], picked: send ? 'yes' : 'no', by: laya ? ('laya' as const) : ('rules' as const), why: `${send ? 'sent' : 'kept'} (${Math.round(yes * 100)}% yes)` }].slice(-60) }, 'choice', `${send ? 'Sent' : 'Kept'} a thought (${Math.round(yes * 100)}% yes)`, now)
+  save()
+  if (!send || !state) return
+  doing = 'texting you'
+  status()
+  const message = readShare(await askJson(llm, SHARE_SYSTEM, sharePrompt(state, thought, userName(), now), 220).catch(() => null)) ?? thought.slice(0, 240)
+  sendThought(message, kind)
+}
+
+/** The thought goes out: a message in its own chat, its outbox (phones that missed it), the `mind:thought` event. */
+function sendThought(message: string, kind: MindThought['kind']): MindThought | null {
+  if (!state) return null
+  const chatId = ownChat()
+  const at = Date.now()
+  const chat = db('chats').get(chatId)
+  if (chat) db('chats').put({ ...chat, messages: [...chat.messages, { id: nanoid(10), role: 'assistant', content: message, createdAt: at }], updatedAt: at })
+  const t: MindThought = { id: nanoid(10), text: message, at, kind, chatId }
+  state = { ...state, outbox: [...(state.outbox ?? []), t].slice(-100) }
+  state = perceive(state, { kind: 'said', text: message, at, channel: 'typed', chatId }, ctx()).s
+  state = log(state, 'notify', message, at)
+  save()
+  emit('mind:thought', t)
+  return t
+}
+
+/** The thoughts it shared after `since` (for phones that were away; the background check asks over HTTP). */
+export function mindThoughtsSince(since: number): MindThought[] {
+  return (state?.outbox ?? []).filter((t) => t.at > since).slice(-20)
 }
 
 // ─── The conscious self's side ───────────────────────────────────────────────
@@ -520,6 +600,39 @@ function reset(): void {
   status()
 }
 
+// ─── The phone's copy (it dreams there while it can't reach this PC) ─────────
+
+/** The mind as the phone keeps it: everything but the embeddings (only this PC searches by meaning). */
+function snapshotForPhone(): MindState | null {
+  if (!state || !cfg().phone?.dream) return null
+  return { ...state, memories: state.memories.map(({ vec: _vec, ...m }) => m), pending: [] }
+}
+
+const merged = new Set<string>()
+
+/**
+ * Dreams it had on the phone while the two were apart: each joins its memory in order (its time is when the phone
+ * dreamt it), the memories it replayed are rehearsed and softened, its insights become beliefs — as if it had slept
+ * here.
+ */
+function mergeFromPhone(dreams: PhoneDream[]): { merged: number } {
+  if (!state) return { merged: 0 }
+  let n = 0
+  for (const d of [...dreams].sort((a, b) => a.at - b.at)) {
+    if (merged.has(d.id) || state.memories.some((m) => m.kind === 'dream' && m.text === d.reading.dream)) continue
+    merged.add(d.id)
+    const known = d.replayed.filter((id) => state!.memories.some((m) => m.id === id))
+    const c = { ...ctx(), now: Math.min(Date.now(), d.at) }
+    const lastDream: number | undefined = state.lastDreamAt
+    state = applyDream(state, known, d.reading, c)
+    state = { ...state, lastDreamAt: Math.max(lastDream ?? 0, d.at), log: state.log.map((l) => (l.kind === 'dream' && l.at === c.now ? { ...l, text: `(on the phone) ${l.text}` } : l)) }
+    n++
+  }
+  if (n) save()
+  status()
+  return { merged: n }
+}
+
 // ─── Registration ────────────────────────────────────────────────────────────
 
 export function registerMind(): void {
@@ -549,6 +662,11 @@ export function registerMind(): void {
     updateSettings({ mind: { core: traits } })
     if (state) set({ ...state, self: { ...state.self, core: traits } })
   })
+  handle('mind:thoughts', (since) => mindThoughtsSince(Number(since) || 0))
+  // Dev builds only: send a thought now, past its choice and limits (tests of the phones' notifications).
+  handle('mind:devShare', (text) => (app.isPackaged || !text?.trim() ? null : sendThought(text.trim(), 'thought')))
+  handle('mind:snapshot', () => snapshotForPhone())
+  handle('mind:merge', (req) => mergeFromPhone(req?.dreams ?? []))
   handle('mind:laya', async (action) => {
     await layaControl(action)
     return snapshot()

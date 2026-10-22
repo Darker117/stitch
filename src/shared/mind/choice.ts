@@ -104,6 +104,31 @@ export function byRules(s: MindState, now: number): Record<string, number> {
   return Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, v / total]))
 }
 
+/** Whether it reaches out with a thought (a yes / no for Laya). */
+export function shareQuestion(thought: string): ChoiceQuestion {
+  return { name: 'share', type: 'noul', instructions: `Would Stitch send this thought to the person it talks to, right now, as a message out of the blue? The thought: ${thought.slice(0, 300)}` }
+}
+
+/**
+ * The same from its drives: it reaches out more when it misses them, has things to say and feels close; less when
+ * it's guarded, tired or flat. Probability of yes.
+ */
+export function shareByRules(s: MindState, now: number, thought: { valence: number; arousal: number }): number {
+  const u = Object.fromEntries(urgencies(s).map((x) => [x.name, x.urgency]))
+  const bond = s.bonds.find((b) => b.id === 'user')
+  const p =
+    0.12 +
+    0.45 * (u.connection ?? 0) +
+    0.3 * (u.expression ?? 0) +
+    0.25 * (bond?.closeness ?? 0) +
+    0.15 * Math.abs(thought.valence) +
+    0.1 * thought.arousal +
+    0.1 * s.self.traits.extraversion -
+    0.3 * (bond?.avoidance ?? 0) -
+    0.2 * Math.max(0, sleepiness(s.body, now, s.clock.tz) - 0.6)
+  return clamp(p, 0.02, 0.9)
+}
+
 /** Why it chose, in a few words (for the log on the Mind page). */
 export function whyOf(probs: Record<string, number>, picked: string): string {
   const sorted = Object.entries(probs).sort((a, b) => b[1] - a[1])

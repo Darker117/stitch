@@ -28,6 +28,7 @@ import { installSystem, useUploads } from './bridge/system'
 import { installDevice } from './device'
 import { installThermal } from './device/thermal'
 import { engage, installOffline, offlineCopyExists, useOfflineMode } from './offline'
+import { installMind } from './mind'
 import { guardRoutes } from './offline/guard'
 import { ConnectScreen, pairFromQr } from './pair/ConnectScreen'
 import { installBackButton } from './shell/back'
@@ -219,6 +220,7 @@ export async function boot(): Promise<void> {
   installBackButton()
   await installInsets()
   await installOffline()
+  void installMind()
 
   // The link rests in the background unless something needs the PC: a call, music or the radio, a reply being
   // written, an upload / download, a render on this phone (`connection.ts rest`).

@@ -21,8 +21,16 @@ export interface MindSettings {
     /** Make pictures / music for its hobbies when the GPUs are free (default off). */
     make?: boolean
   }
-  /** Speak first only while talking (default), or also reach out. */
-  initiative?: 'talk' | 'reach'
+  /**
+   * Its idle thoughts sent to the user's phones as notifications (Android / iOS), each also a message in its own chat
+   * (`chatId`) so it can be answered. On by default with the mind; `every` = minutes between them at least (60);
+   * `quietNight` (default on) = none at night unless the user is usually up then.
+   */
+  notify?: { phones?: boolean; every?: number; quietNight?: boolean }
+  /** Its own chat, where the thoughts it shares land (made the first time). */
+  chatId?: string
+  /** The phone keeps a copy of the mind and dreams with its own model while it can't reach this PC (synced back on reconnect). */
+  phone?: { dream?: boolean }
   senses?: { eyes?: 'off' | 'window' | 'camera'; ears?: 'off' | 'calls'; voice?: 'off' | 'on'; hands?: 'off' | 'on'; imagination?: 'off' | 'on' }
   /** Traits the user marked as core (applied to the living mind and a reborn one). */
   core?: TraitName[]
@@ -66,6 +74,24 @@ export interface MindFelt {
   core: string
   temperature: number
   holdMs: number
+}
+
+/** A thought it chose to share (a notification on the phones, a message in its chat). */
+export interface MindThought {
+  id: string
+  text: string
+  at: number
+  kind: 'thought' | 'dream' | 'discovery' | 'longing'
+  chatId?: string
+}
+
+/** A dream the phone had for it while away from the PC (merged into its mind on reconnect). */
+export interface PhoneDream {
+  id: string
+  at: number
+  /** The memories it replayed (ids from the snapshot). */
+  replayed: string[]
+  reading: import('./prompts').DreamReading
 }
 
 export interface MindRecall {

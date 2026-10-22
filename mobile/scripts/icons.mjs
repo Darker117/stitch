@@ -60,6 +60,14 @@ for (const [name, d] of Object.entries(DENSITIES)) {
   writeFileSync(join(dir, 'ic_launcher_background.png'), await sharp(background(adaptive, false)).png().toBuffer().then((b) => sharp(b).flatten({ background: BG }).png().toBuffer()))
 }
 
+// The notification icon (Stitch's thoughts): a white mark on transparent, 24dp, in every density.
+for (const [name, d] of Object.entries(DENSITIES)) {
+  const dir = join(res, `drawable-${name}`)
+  mkdirSync(dir, { recursive: true })
+  const size = Math.round(24 * d)
+  writeFileSync(join(dir, 'ic_stat_stitch.png'), await centered(size, Math.round(size * 0.86), { white: true }))
+}
+
 const adaptiveXml = `<?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@mipmap/ic_launcher_background"/>

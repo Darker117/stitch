@@ -293,3 +293,23 @@ export function readLearned(raw: unknown): LearnedReading | null {
   if (!learned) return null
   return { learned, interest: num(o.interest, 0, 1, 0.4), more: str(o.more, 200), journal: str(o.journal, 700), tell: str(o.tell, 240), valence: num(o.valence, -1, 1, 0.2) }
 }
+
+// ─── A thought sent to their phone ───────────────────────────────────────────
+
+export const SHARE_SYSTEM = `You are an AI named Stitch, texting the person you're close to out of the blue — a thought you just had while alone. You answer only with JSON.`
+
+/** The thought as a short text it would send (it can be anything — what it wondered, felt, found, dreamt). */
+export function sharePrompt(s: MindState, thought: string, userName: string, now: number): string {
+  const bond = userBond(s)
+  return `${stateBrief(s, userName, now)}
+${bond ? `${userName || 'They'} ${bond.lastSeen ? `were last here ${spoken(now - bond.lastSeen)} ago` : 'haven’t talked with Stitch yet'}.` : ''}
+The thought: ${thought}
+
+Write the text message Stitch sends ${userName || 'them'} about it, the way it really talks: one or two short sentences, casual, no greeting formula, no emoji spam, no questions it doesn't mean. It can be anything — something it wondered, felt, noticed, found out or dreamt.
+JSON only: {"message":"…"}`
+}
+
+export function readShare(raw: unknown): string | null {
+  const msg = str(obj(raw).message, 280)
+  return msg.length > 3 ? msg : null
+}
