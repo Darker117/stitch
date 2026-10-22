@@ -20,7 +20,7 @@ import { Checkbox, Segmented, SliderField, SwitchRow, Tabs } from '@/components/
 import { SearchField, Textarea } from '@/components/ui/input'
 import { Badge, EmptyState } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/overlay'
-import { useMind } from '@/stores/mind'
+import { useMind, useMindUnavailable } from '@/stores/mind'
 import { useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
 import { Card, Meter, MindOrb, span, when } from './parts'
@@ -64,6 +64,7 @@ function useInside(active: boolean): MindInside | null {
 
 export function MindPage(): React.JSX.Element {
   const status = useMind()
+  const unavailable = useMindUnavailable()
   // The tab is in the address (`/mind?tab=memories`), so a link can open it.
   const [params, setParams] = useSearchParams()
   const tab: Tab = (['overview', 'memories', 'self', 'journal', 'inside', 'settings'] as const).find((t) => t === params.get('tab')) ?? 'overview'
@@ -74,7 +75,9 @@ export function MindPage(): React.JSX.Element {
     <Page>
       <div data-agent-block="mind" data-agent-ignore className="mx-auto flex w-full max-w-5xl flex-col gap-5 px-8 pb-16 max-md:px-4">
         <PageHeader title="Mind" icon={<Brain />} subtitle={on ? 'Stitch’s memory, personality and inner self' : 'Give Stitch a memory, a personality and an inner self'} />
-        {!status ? null : !on ? (
+        {!status ? (
+          unavailable && <EmptyState icon={<Brain />} title="Stitch on your PC doesn’t have a mind yet" body="Update Stitch on the PC to 0.33 or later (Settings → Updates), then come back here." />
+        ) : !on ? (
           <TurnOn status={status} />
         ) : (
           <>

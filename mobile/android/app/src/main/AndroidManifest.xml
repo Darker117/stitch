@@ -35,6 +35,12 @@
                 <data android:scheme="stitch" android:host="pair" />
             </intent-filter>
 
+            <!-- A tap on a notification the background runner showed (Stitch's thoughts, `public/runners/thoughts.js`). -->
+            <intent-filter>
+                <action android:name=".NOTIFICATION_CLICKED" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+
         </activity>
 
         <provider

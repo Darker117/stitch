@@ -71,10 +71,11 @@ async function shown(at: number): Promise<void> {
   if (native) void BackgroundRunner.dispatchEvent({ label: RUNNER, event: 'seen', details: { lastAt: at } }).catch(() => {})
 }
 
+/** Shown now — never an exact alarm (Android would first open its "Alarms & reminders" settings for one). */
 async function notify(items: { id: number; body: string; chatId?: string }[]): Promise<void> {
   if (!items.length || !(await canNotify())) return
   await LocalNotifications.schedule({
-    notifications: items.map((x) => ({ id: x.id, title: 'Stitch', body: x.body, largeBody: x.body, extra: { chatId: x.chatId ?? '' }, smallIcon: 'ic_stat_stitch', autoCancel: true }))
+    notifications: items.map((x) => ({ id: x.id, title: 'Stitch', body: x.body, largeBody: x.body, extra: { chatId: x.chatId ?? '' }, smallIcon: 'ic_stat_stitch', autoCancel: true, isExactNotification: false }))
   }).catch(() => {})
 }
 
@@ -116,53 +117,61 @@ async function syncDreams(): Promise<void> {
 let dreaming = false
 let lastNotifiedDream = 0
 
+/** The mind's context on this phone. */
+function ctxNow(now: number): MindCtx {
+  return { now, newId: () => nanoid(10), rand: Math.random, userName: useSettings.getState().settings?.userName ?? '', tz: -new Date().getTimezoneOffset() }
+}
+
 /**
- * Offline: let time pass on its copy and dream when its body wants to (asleep, or sleepy, or hours since the last
- * dream) — with the phone's own model.
+ * Time passes on a copy of the mind and, when its body wants to (asleep or sleepy and 3 h since the last dream, or
+ * 8 h whatever its state; `force` = now), it dreams with the phone's model. The copy comes back either way.
  */
+export async function dreamOnce(start: MindState, model: { id: string }, force = false): Promise<{ s: MindState; dream?: PhoneDream }> {
+  const now = Date.now()
+  const ctx = ctxNow(now)
+  let s = tick({ ...start, lastTickAt: Math.max(start.lastTickAt, now - 6 * HOUR) }, ctx).s
+  const since = now - (s.lastDreamAt ?? s.clock.bornAt)
+  const due = force || ((isAsleep(s.body) || sleepiness(s.body, now, s.clock.tz) > 0.55) && since > 3 * HOUR) || since > 8 * HOUR
+  if (!due) return { s }
+  const replay = replayFor(s, s.lastDreamAt ?? s.clock.bornAt)
+  if (!replay.length) return { s }
+  const memories = replay.map((id) => s.memories.find((m) => m.id === id)).filter((m): m is NonNullable<typeof m> => !!m)
+  const r = await invoke('llm:complete', {
+    connectorId: PHONE_LLM_ID,
+    model: model.id,
+    system: DREAM_SYSTEM,
+    messages: [{ role: 'user', content: dreamPrompt(s, memories.map((m) => ({ id: m.id, text: m.text, at: m.at })), now) }],
+    maxTokens: 450,
+    temperature: 0.85
+  })
+  const reading = readDream(parseJsonLoose(r.text))
+  if (!reading) return { s }
+  s = applyDream(s, replay, reading, ctx)
+  return { s, dream: { id: nanoid(10), at: now, replayed: replay, reading } }
+}
+
+/** Offline: let time pass on its copy and dream when its body wants to — with the phone's own model. */
 async function dreamAway(): Promise<void> {
   if (dreaming || !dreamOn() || !useOfflineMode.getState().engaged) return
   const model = phoneTextModel()
   if (!model) return
   dreaming = true
   try {
-    let s = await readJson<MindState>(SNAPSHOT)
-    if (!s) return
-    const now = Date.now()
-    const ctx: MindCtx = { now, newId: () => nanoid(10), rand: Math.random, userName: useSettings.getState().settings?.userName ?? '', tz: -new Date().getTimezoneOffset() }
-    s = tick({ ...s, lastTickAt: Math.max(s.lastTickAt, now - 6 * HOUR) }, ctx).s
-    const sleepy = sleepiness(s.body, now, s.clock.tz)
-    const since = now - (s.lastDreamAt ?? s.clock.bornAt)
-    const due = (isAsleep(s.body) || sleepy > 0.55) && since > 3 * HOUR ? true : since > 8 * HOUR
-    if (!due) {
-      await writeJson(SNAPSHOT, s)
-      return
-    }
-    const replay = replayFor(s, s.lastDreamAt ?? s.clock.bornAt)
-    if (!replay.length) return
-    const memories = replay.map((id) => s!.memories.find((m) => m.id === id)).filter((m): m is NonNullable<typeof m> => !!m)
-    const r = await invoke('llm:complete', {
-      connectorId: PHONE_LLM_ID,
-      model: model.id,
-      system: DREAM_SYSTEM,
-      messages: [{ role: 'user', content: dreamPrompt(s, memories.map((m) => ({ id: m.id, text: m.text, at: m.at })), now) }],
-      maxTokens: 450,
-      temperature: 0.85
-    })
-    const dream = readDream(parseJsonLoose(r.text))
-    if (!dream) return
-    s = applyDream(s, replay, dream, ctx)
+    const start = await readJson<MindState>(SNAPSHOT)
+    if (!start) return
+    const { s, dream } = await dreamOnce(start, model)
     await writeJson(SNAPSHOT, s)
+    if (!dream) return
     const kept = (await readJson<PhoneDream[]>(DREAMS).catch(() => null)) ?? []
-    await writeJson(DREAMS, [...kept, { id: nanoid(10), at: now, replayed: replay, reading: dream }].slice(-30))
+    await writeJson(DREAMS, [...kept, dream].slice(-30))
     // It may tell you about it (the same limits as on the PC: how often, quiet at night).
+    const now = dream.at
     const every = Math.max(10, mind()?.notify?.every ?? 60) * 60_000
     const h = Math.floor(localHour(now, s.clock.tz))
     const night = (mind()?.notify?.quietNight ?? true) && (h >= 23 || h < 8)
     if (notifyOn() && !night && now - lastNotifiedDream > every) {
       lastNotifiedDream = now
-      const text = dream.dream.length > 220 ? `${dream.dream.slice(0, 217)}…` : dream.dream
-      await notify([{ id: now % 2_000_000_000, body: `I dreamt… ${text}`, chatId: mind()?.chatId }])
+      await notify([{ id: now % 2_000_000_000, body: dreamLine(dream.reading.dream), chatId: mind()?.chatId }])
     }
   } catch {
     /* the phone model was busy or missing; the next round tries again */
@@ -171,7 +180,33 @@ async function dreamAway(): Promise<void> {
   }
 }
 
+export const dreamLine = (dream: string): string => `I dreamt… ${dream.length > 220 ? `${dream.slice(0, 217)}…` : dream}`
+
+/** For the on-device test hook (`dev/phone-test.ts`): the pieces, against a test PC. */
+export const mindTestParts = {
+  notify,
+  canNotify,
+  askPermission: () => LocalNotifications.requestPermissions(),
+  /** Points the background check at a test PC (or back at the paired one with no arguments). */
+  runner(endpoints?: string[], token?: string, enabled = true, at = 0): Promise<unknown> {
+    if (!endpoints) {
+      configureRunner()
+      return Promise.resolve('paired')
+    }
+    return BackgroundRunner.dispatchEvent({ label: RUNNER, event: 'config', details: { endpoints, token, enabled, lastAt: at } })
+  },
+  /** One background check now, the way the scheduled one runs. */
+  check: () => BackgroundRunner.dispatchEvent({ label: RUNNER, event: 'checkThoughts', details: {} }),
+  checkPermissions: () => BackgroundRunner.checkPermissions().catch((e) => String(e))
+}
+
 // ─── Wiring ──────────────────────────────────────────────────────────────────
+
+/** A tapped notification can start the app before its shell can navigate: keep trying for a while. */
+function openSoon(path: string, tries = 50): void {
+  if (navigateApp(path) || tries <= 0) return
+  setTimeout(() => openSoon(path, tries - 1), 300)
+}
 
 export async function installMind(): Promise<void> {
   lastAt = Number((await Preferences.get({ key: LAST_KEY }).catch(() => ({ value: null }))).value ?? 0) || 0
@@ -179,7 +214,13 @@ export async function installMind(): Promise<void> {
   if (native) {
     void LocalNotifications.addListener('localNotificationActionPerformed', (e) => {
       const chatId = (e.notification.extra as { chatId?: string } | undefined)?.chatId
-      navigateApp(chatId ? `/chat/${chatId}` : '/mind')
+      openSoon(chatId ? `/chat/${chatId}` : '/mind')
+    }).catch(() => {})
+    // A tap on one the background check showed (Android: only while the app is still in memory; else it just opens).
+    void BackgroundRunner.addListener('backgroundRunnerNotificationReceived', (e) => {
+      if (e?.actionTypeId !== 'mind-thought') return
+      const chatId = mind()?.chatId
+      openSoon(chatId ? `/chat/${chatId}` : '/mind')
     }).catch(() => {})
   }
   // Each time the PC comes back: thoughts missed meanwhile, dreams had here, a fresh copy, the background check's setup.

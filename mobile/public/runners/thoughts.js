@@ -34,7 +34,18 @@ addEventListener('seen', (resolve, reject, args) => {
   }
 })
 
-const within = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('timeout')), ms))])
+// A request that takes too long gives up — and the timer is cleared either way (a pending one kept every run going).
+const within = (p, ms) => {
+  let timer
+  const late = new Promise((_, no) => (timer = setTimeout(() => no(new Error('timeout')), ms)))
+  return Promise.race([p, late]).then(
+    (v) => (clearTimeout(timer), v),
+    (e) => {
+      clearTimeout(timer)
+      throw e
+    }
+  )
+}
 
 addEventListener('checkThoughts', async (resolve, reject) => {
   try {
@@ -61,6 +72,9 @@ addEventListener('checkThoughts', async (resolve, reject) => {
               title: 'Stitch',
               body: t.text,
               extra: { chatId: t.chatId || '' },
+              // (Android) Stitch's status-bar icon; the action id makes a tap reach the app (`mind/index.ts`)
+              smallIcon: 'ic_stat_stitch',
+              actionTypeId: 'mind-thought',
               autoCancel: true
             }))
           )
