@@ -27,11 +27,19 @@ export function effortOf(llm: LlmChoice | undefined): EffortSupport {
 }
 
 /** The effort a request runs at: the chat's choice, else (voice) as little thinking as the model allows, else recommended. */
-export function requestEffort(chat: Pick<Chat, 'effort'> | undefined, llm: LlmChoice | undefined, voice?: boolean): ThinkingEffort | undefined {
+export function requestEffort(chat: Pick<Chat, 'effort'> | undefined, llm: LlmChoice | undefined, voice?: boolean, care?: ThinkingEffort): ThinkingEffort | undefined {
   const sup = effortOf(llm)
   if (!sup.levels.length) return undefined
-  return effectiveEffort(sup, chat?.effort ?? (voice ? 'off' : undefined))
+  const plain = effectiveEffort(sup, chat?.effort ?? (voice ? 'off' : undefined))
+  if (!care || chat?.effort) return plain
+  // The mind's care for a weighty moment (`@shared/mind/deliberate replyCare`): the more careful of the two, a spoken
+  // reply at most Low (its filler covers the wait).
+  const cared = effectiveEffort(sup, voice && care !== 'off' ? 'low' : care)
+  const rank = (e: ThinkingEffort | undefined): number => (e ? CARE_ORDER.indexOf(e) : -1)
+  return rank(cared) > rank(plain) ? cared : plain
 }
+
+const CARE_ORDER: ThinkingEffort[] = ['off', 'low', 'medium', 'high', 'max', 'ultra']
 
 /** Servers that load a model with the context a request asks for (chats size it: `@shared/context loadContext`). */
 const LOADS = new Set<string>(['llamacpp', 'lmstudio', 'ollama'])

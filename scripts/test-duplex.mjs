@@ -150,5 +150,29 @@ check('quick answers a question at once', vc.speakAfter('quick', 'What time is i
 check('what it learned adds on', vc.speakAfter('normal', 'Hello there.', { learned: 900 }) === vc.speakAfter('normal', 'Hello there.') + 900)
 check('an unsure end waits a little more', vc.speakAfter('normal', 'Hello there.', { prob: 0.6 }) > vc.speakAfter('normal', 'Hello there.', { prob: 0.9 }))
 
+console.log('\nwhose turn (gateReply — measured on Gemma 4 E4B: 0 eager / 0 missed / 0 echoes with it)')
+const say = (text) => ({ kind: 'say', text, act: false })
+const listen = { kind: 'listen' }
+const mid = { turnDone: false, speaking: false, recent: 'so I was thinking about going to the beach', theirs: 'so I was thinking about going to the beach', answered: false }
+check('mid-thought, an answer is dropped', d.gateReply(say('That sounds great!'), mid) === 'drop')
+check('mid-thought, "mm-hm" goes through', d.gateReply(say('mm-hm'), mid) === 'say')
+check('an echo of their words is never said ("to the beach?")', d.gateReply(say('to the beach?'), mid) === 'drop')
+check('their turn over and it listens: an answer is due (force)', d.gateReply(listen, { ...mid, turnDone: true }) === 'force')
+check('…but not after "okay" alone', d.gateReply(listen, { ...mid, turnDone: true, theirs: 'okay' }) === 'listen')
+check('…nor once it already answered', d.gateReply(listen, { ...mid, turnDone: true, answered: true }) === 'listen')
+check('their turn over, an echo makes it ask again', d.gateReply(say('the beach?'), { ...mid, turnDone: true }) === 'force')
+check('its own sentence carrying on is said even when it repeats their words ("in Tokyo")', d.gateReply(say('in Tokyo'), { ...mid, speaking: true, recent: 'what time is it in Tokyo' }) === 'say')
+check('a hand-off (<do>) always goes', d.gateReply({ kind: 'say', text: '', act: true }, mid) === 'say')
+check('echo: "to the beach?" after "…to the beach"', d.echoesUser('to the beach?', 'about maybe going to the beach'))
+check('echo: a real answer is not one', !d.echoesUser('Sounds like a lovely plan, which beach?', 'about maybe going to the beach'))
+const shape = { short: 680, long: 2200 }
+check('without Smart Turn: a question after a short pause is done', d.turnLooksDone('what time is it in Tokyo?', 800, shape))
+check('…a thought ending on "and" is not', !d.turnLooksDone('I went to the store and', 1500, shape))
+check('…anything is, after the longest pause', d.turnLooksDone('I went to the store and', 2300, shape))
+check('…nothing is, before the short pause', !d.turnLooksDone('what time is it?', 300, shape))
+check('small models by name: Gemma 4 E4B / E2B', d.smallModel('Huihui-gemma-4-E4B-it-qat-q4_0-unquantized-abliterated-Q4_K.gguf') && d.smallModel('gemma-4-e2b-it'))
+check('…an 8B is small, a 27B / 26B-A4B is not', d.smallModel('qwen3-8b-instruct') && !d.smallModel('Huihui-Qwen3.8-27B-abliterated') && !d.smallModel('gemma-4-26B-A4B-it'))
+check('the small guide is shorter and says not to echo', d.duplexSystem({ small: true }).length < d.duplexSystem({}).length && /Never repeat or echo/.test(d.duplexSystem({ small: true })))
+
 console.log(failed ? `\n${failed} FAILED` : '\nall passed')
 process.exit(failed ? 1 : 0)

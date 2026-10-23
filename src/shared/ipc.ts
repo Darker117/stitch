@@ -123,6 +123,12 @@ export interface LlmRequest extends LlmSamplers {
   /** Ask the model for a JSON object back. */
   json?: boolean
   /**
+   * The JSON shape the reply must have (JSON Schema): constrained decoding where the server does it — llama.cpp, LM
+   * Studio and other OpenAI-compatible servers (`response_format: json_schema`), OpenAI (`text.format`), Ollama
+   * (`format`); elsewhere it's plain JSON mode. Implies `json`.
+   */
+  jsonSchema?: Record<string, unknown>
+  /**
    * Report the first reply token's `firstProbs` most likely candidates (`LlmResult.firstTokens`) where the server gives
    * log-probabilities: OpenAI, llama.cpp, LM Studio and other OpenAI-compatible servers (not Anthropic or Ollama).
    */

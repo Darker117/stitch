@@ -86,7 +86,8 @@ export async function streamOllama(
     // Thinking models take `think` (gpt-oss: low / medium / high); others refuse it.
     if (req.effort && level === 0) body.think = ollamaThink(req.model, req.effort)
     else if (req.reasoning && level === 0) body.think = req.reasoning === 'off' ? false : req.reasoning === 'on' ? true : req.reasoning
-    if (req.json) body.format = 'json'
+    if (req.jsonSchema) body.format = req.jsonSchema
+    else if (req.json) body.format = 'json'
     if (req.tools?.length) body.tools = req.tools.map((t) => ({ type: 'function', function: t }))
     return body
   }

@@ -49,9 +49,11 @@ the model's own `<listen>` does (the renderer cancels the reply then).
                                              together, and the reply to the first part should be dropped
     {"type":"interrupt", "text"}             the user is talking over the reply: stop it now (the server stops speaking
                                              every reply it has been given so far at once — it doesn't wait for cancel)
-    {"type":"tick", "n", "text", "voice", "final"?}  duplex: what was heard in this moment ('' = no words; `voice`: the
+    {"type":"tick", "n", "text", "voice", "final"?, "done"?}  duplex: what was heard in this moment ('' = no words; `voice`: the
                                              microphone heard speech in it; `final`: the speaker paused, every word so
-                                             far is in) — sent every TICK seconds, and at once when the speaker pauses
+                                             far is in; `done`: Smart Turn's probability they finished, on a final tick
+                                             when they stayed quiet) — sent every TICK seconds, and at once when the
+                                             speaker pauses
     {"type":"audio_start", "id", "seq", "sampleRate"} · binary [u8 2][u32 LE seq][u8 n][n bytes: the reply's id][PCM16 LE…]
                                              · {"type":"audio_end", "id", "seq", "samples"}
                                              every clause gets its audio_end (samples 0 when it had nothing to say or
@@ -450,6 +452,10 @@ class Conversation:
         self.d_out: List[str] = []  # committed, not yet sent in a tick
         self.d_said: List[str] = []  # committed words of the open utterance (the caption)
         self.d_voice = False  # speech heard during this tick
+        # The open stretch's last 8 s, kept whole (d_frames is trimmed as words are committed): Smart Turn reads it at a
+        # pause, and the tick that closes the stretch carries how sure it is they're done (`done`).
+        self.d_tail: Deque[Any] = collections.deque(maxlen=int(8000 / FRAME_MS))
+        self.d_done: Optional[float] = None
         self.d_busy = False  # a decode is running (its result sends the tick)
         self.d_flush = False  # the speaker paused: send everything now
         self.d_last_tick = 0.0
@@ -829,6 +835,8 @@ class Conversation:
             if self.d_run >= (4 if guarded else 2):
                 self.d_active = True
                 self.d_frames = list(self.pre)
+                self.d_tail.clear()
+                self.d_tail.extend(self.d_frames)
                 self.pre.clear()
                 self.d_t0 = self.d_time - sum(f.size for f in self.d_frames) / SR
                 self.d_boundary = self.d_t0
@@ -840,6 +848,7 @@ class Conversation:
                     self.warm()
             return
         self.d_frames.append(frame)
+        self.d_tail.append(frame)
         if prob >= 0.5:
             self.d_silence = 0
         elif prob < 0.35:
@@ -863,7 +872,22 @@ class Conversation:
             x = self.np.concatenate(self.d_frames)
             final = self.d_flush or self.d_silence * FRAME_MS >= PAUSE_FLUSH_MS
             self.d_busy = True
-            self.later(self.rt.stt_pool.submit(self.rt.ears.transcribe_words, x), self.duplex_words, self.d_t0, x.size, final, len(self.d_frames))
+            ears = self.rt.ears
+            if final:
+                # A pause: the words, and Smart Turn on the stretch's audio — are they done, or just taking a breath?
+                tail = self.np.concatenate(list(self.d_tail)) if self.d_tail else x
+
+                def both() -> Tuple[Any, Optional[float]]:
+                    words_ = ears.transcribe_words(x)
+                    try:
+                        return words_, ears.turn_prob(tail)
+                    except Exception:  # noqa: BLE001 — the tick still goes out without it
+                        return words_, None
+
+                job = self.rt.stt_pool.submit(both)
+            else:
+                job = self.rt.stt_pool.submit(lambda: (ears.transcribe_words(x), None))
+            self.later(job, self.duplex_words, self.d_t0, x.size, final, len(self.d_frames))
         else:
             self.send_tick(False)
 
@@ -875,6 +899,9 @@ class Conversation:
             self.send_soon({"type": "error", "message": f"Listening failed: {result}"})
             self.send_tick(final)
             return
+        result, done = result
+        if final and done is not None:
+            self.d_done = done
         end_t = t0 + n / SR
         norm = lambda w: re.sub(r"[^\w']", "", w.lower())  # noqa: E731
         # Only words after the last committed one (the run-up repeats its tail).
@@ -955,6 +982,10 @@ class Conversation:
         msg: Dict[str, Any] = {"type": "tick", "n": self.tick_n, "text": text, "voice": bool(self.d_voice), "open": self.d_active}
         if final:
             msg["final"] = True
+            # Smart Turn's verdict on the pause (only when they really stopped — not when they picked up again).
+            if self.d_done is not None and not self.d_active:
+                msg["done"] = round(self.d_done, 3)
+        self.d_done = None
         self.d_voice = False
         self.d_flush = False
         self.d_last_tick = time.time()

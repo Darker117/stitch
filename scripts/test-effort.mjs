@@ -253,6 +253,18 @@ for (const [e, want] of [['off', 'minimal'], ['low', 'low'], ['medium', 'medium'
   const lo = await run('lms', 'qwen3-4b', 'low')
   check('…budget-forced low → max_tokens 1000 + its 1024 budget', firstBody(lo, '/chat/completions').max_tokens === 2024, String(firstBody(lo, '/chat/completions').max_tokens))
 }
+{
+  // A JSON schema constrains the reply where the server does it (the mind's slow work on small models).
+  const schema = { type: 'object', properties: { feeling: { type: 'string' } }, required: ['feeling'] }
+  const lm = await run('lms', 'qwen3-4b', 'low', { jsonSchema: schema })
+  check('json schema → LM Studio response_format json_schema with it', JSON.stringify(firstBody(lm, '/chat/completions').response_format) === JSON.stringify({ type: 'json_schema', json_schema: { name: 'reply', schema } }), JSON.stringify(firstBody(lm, '/chat/completions').response_format))
+  const gen = await run('gen', 'local-model', undefined, { jsonSchema: schema })
+  check('…an OpenAI-compatible server too', firstBody(gen, '/chat/completions').response_format?.json_schema?.schema?.required?.[0] === 'feeling')
+  const plain = await run('gen', 'local-model', undefined, { json: true })
+  check('…plain JSON mode stays json_object', firstBody(plain, '/chat/completions').response_format?.type === 'json_object')
+  const ol = await run('ol', 'qwen3:8b', 'off', { jsonSchema: schema })
+  check('…Ollama gets it as format', JSON.stringify(firstBody(ol, '/api/chat').format) === JSON.stringify(schema), JSON.stringify(firstBody(ol, '/api/chat').format))
+}
 for (const [e, want] of [['off', { effort: 'none' }], ['low', { effort: 'low' }], ['high', { effort: 'high' }], ['max', { max_tokens: 32000 }]]) {
   const r = await run('or', 'anthropic/claude-sonnet-4.5', e)
   check(`OpenRouter ${e} → reasoning ${JSON.stringify(want)}`, JSON.stringify(firstBody(r, '/chat/completions').reasoning) === JSON.stringify(want), JSON.stringify(firstBody(r, '/chat/completions').reasoning))

@@ -534,6 +534,8 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
       // A groggy or just-born mind is slow to answer.
       if (mind && step === 0 && mind.holdMs > 0) await Promise.race([new Promise((r) => setTimeout(r, Math.min(6000, mind.holdMs))), whenAborted(stopper.signal)])
       if (aborted) return
+      // A weighty moment asks for more thought than the chat's default (only when the chat hasn't chosen an effort).
+      const stepEffort = chat.effort || opts.duplex || !mind?.care ? effort : requestEffort(chat, llm, opts.voice, mind.care)
       const request = {
         system: systemPrompt(chat, { llm, voice: opts.voice, duplex: opts.duplex, page: await currentPage(), voiceTags: opts.voiceTags, mind: mind?.core }),
         messages: [
@@ -547,7 +549,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
       nudge = undefined
       // The reply cap and the context a local server loads the model with (the chat's token limits, else Auto: as much
       // context as this request needs, its thinking included — a fixed small default overflowed with the agent's tools).
-      const { thinking, ...tokens } = requestTokens(llm, Math.max(promptEstimate(request.system, request.tools, request.messages), chat.usage ? chat.usage.input + chat.usage.output : 0), opts.voice, effort, boost)
+      const { thinking, ...tokens } = requestTokens(llm, Math.max(promptEstimate(request.system, request.tools, request.messages), chat.usage ? chat.usage.input + chat.usage.output : 0), opts.voice, stepEffort, boost)
       boost = undefined
       current = streamLlm(
         {
@@ -556,7 +558,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
           ...request,
           ...tokens,
           temperature: mind?.temperature ?? 0.7,
-          ...(effort ? { effort } : {})
+          ...(stepEffort ? { effort: stepEffort } : {})
         },
         (full) => {
           liveText = full

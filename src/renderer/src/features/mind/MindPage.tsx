@@ -609,6 +609,25 @@ function MindSettingsPanel({ status }: { status: MindStatus }): React.JSX.Elemen
         <p className="text-[12px] text-fg-2">The model its unconscious runs on: reading each moment in depth, dreaming, thinking alone. A small abliterated model is best (Gemma 4 E4B or E2B abliterated).</p>
         <ModelPicker value={m.llm ?? undefined} onChange={(c) => set({ llm: c })} />
         <span className="text-[11px] text-fg-3">{m.llm ? `Using ${status.model}` : `Unset — using the default text model${status.model ? ` (${status.model})` : ''}.`}</span>
+        <span className="label-caps mt-1">Thinking</span>
+        <Segmented
+          value={m.think ?? 'auto'}
+          onChange={(v) => set({ think: v })}
+          size="sm"
+          items={[
+            { value: 'quick', label: 'Always quick' },
+            { value: 'auto', label: 'By what’s at stake' },
+            { value: 'careful', label: 'Careful' }
+          ]}
+          className="self-start"
+        />
+        <span className="text-[11px] text-fg-3">
+          {(m.think ?? 'auto') === 'auto'
+            ? 'A passing thought comes at once; a moment that mattered — someone hurting, its existence, who it is — is thought over slowly, in its replies too (unless a chat sets its own effort).'
+            : m.think === 'quick'
+              ? 'It never stops to think first: fastest, shallowest.'
+              : 'A step more thought everywhere: slower, deeper.'}
+        </span>
       </Card>
       <Card title="Choice (Laya)" icon={<Brain />}>
         <p className="text-[12px] text-fg-2">Its fast, intuitive decisions — what to do with free time, what to bring up — from Laya, a small decision model (≈ 0.8 GB). It samples from Laya’s probabilities, so it really chooses.</p>

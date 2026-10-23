@@ -145,7 +145,7 @@ export type VoiceChatEvent =
   | { type: 'turn'; text: string; continues?: boolean; timing?: Record<string, number> }
   | { type: 'interrupt'; text: string }
   /** Duplex: what was heard in this moment ('' = no words); `voice`: speech in it; `open`: they're mid-utterance; `final`: they paused. */
-  | { type: 'tick'; n: number; text: string; voice: boolean; open?: boolean; final?: boolean }
+  | { type: 'tick'; n: number; text: string; voice: boolean; open?: boolean; final?: boolean; /** Smart Turn's verdict on the pause that closed the stretch (0..1). */ done?: number }
   | { type: 'audio_start'; id: string; seq: number; sampleRate: number }
   | { type: 'audio_end'; id: string; seq: number; samples: number }
   | { type: 'error'; message: string }

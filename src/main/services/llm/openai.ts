@@ -231,8 +231,12 @@ export async function streamOpenAi(
     }
     // JSON mode: LM Studio only takes 'json_schema' (any object satisfies the open schema); a server that
     // rejects it gets the minimal retry without it (callers parse replies loosely anyway).
-    if (req.json && !req.tools?.length && !minimal)
-      body.response_format = c.kind === 'lmstudio' ? { type: 'json_schema', json_schema: { name: 'reply', schema: { type: 'object' } } } : { type: 'json_object' }
+    if ((req.json || req.jsonSchema) && !req.tools?.length && !minimal)
+      body.response_format = req.jsonSchema
+        ? { type: 'json_schema', json_schema: { name: 'reply', schema: req.jsonSchema } }
+        : c.kind === 'lmstudio'
+          ? { type: 'json_schema', json_schema: { name: 'reply', schema: { type: 'object' } } }
+          : { type: 'json_object' }
     if (c.kind === 'openrouter') body.usage = { include: true }
     // The first token's candidates (voice chat's micro-turns read how sure the model is it should stay quiet).
     if (req.firstProbs && !minimal) Object.assign(body, { logprobs: true, top_logprobs: Math.min(20, req.firstProbs) })

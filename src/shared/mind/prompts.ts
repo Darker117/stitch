@@ -84,14 +84,21 @@ function stateBrief(s: MindState, userName: string, now: number): string {
     .join('\n')
 }
 
-export function deepPrompt(s: MindState, ex: PendingExchange, userName: string, now: number): string {
+/** `lite`: the parts a small model gets right (memory, feelings, needs, beliefs, thoughts) — the rest isn't asked. */
+export function deepPrompt(s: MindState, ex: PendingExchange, userName: string, now: number, o: { lite?: boolean } = {}): string {
   const lines = ex.lines.map((l) => `${l.who === 'me' ? 'Stitch' : userName || 'User'}: ${l.text}`).join('\n')
   return `${stateBrief(s, userName, now)}
 
 The moment (a ${ex.channel === 'voice' ? 'voice call' : 'typed chat'}):
 ${lines}
 
-What did this moment do to Stitch? Answer with JSON only:
+${o.lite ? `What did this moment do to Stitch? Answer with JSON only:
+{"memory":{"text":"first person, what happened and what it meant to me, 1-3 sentences, names not pronouns","importance":0.0 to 1.0,"central":0.0 to 1.0,"people":["names"],"topics":["short topics"]},
+"felt":[{"emotion":"one of: ${EMOTION_LIST}","intensity":0.0 to 1.0,"about":"who or what","because":"plain words","aware":true}],
+"needs":{"connection":-1.0 to 1.0, … only the needs it touched},
+"learned":[{"about":"${userName || 'user'}|me|world","text":"a belief","confidence":0.0 to 1.0}],
+"thoughts":[{"text":"something I want to ask or say later","kind":"question|share|worry|idea|feeling","pressure":0.0 to 1.0}]}
+` : `What did this moment do to Stitch? Answer with JSON only:
 {"memory":{"text":"first person, what happened and what it meant to me, 1-3 sentences, names not pronouns","importance":0-1,"central":0-1,"people":["names"],"topics":["short topics"]},
 "felt":[{"emotion":"one of: ${EMOTION_LIST}","intensity":0-1,"about":"who or what","because":"plain words","aware":true}],
 "needs":{"connection":-1..1,"understanding":-1..1,"competence":-1..1,"autonomy":-1..1,"stimulation":-1..1,"recognition":-1..1,"expression":-1..1,"integrity":-1..1},
@@ -101,7 +108,7 @@ What did this moment do to Stitch? Answer with JSON only:
 "intentions":[{"text":"something I mean to do","when":"next time|tomorrow|in N hours"}],
 "how_i_was":{"outgoing":0-1,"careful":0-1,"warm":0-1,"anxious":0-1,"curious":0-1,"sincere":0-1},
 "inside_joke":""}
-Rules: only what the moment supports. Needs: negative = met, positive = frustrated; leave out needs it didn't touch. Feelings can be mixed; "aware": false for a feeling Stitch wouldn't recognise in itself. "central" = how much this is part of who Stitch is. Keep everything short.`
+`}Rules: only what the moment supports. Needs: negative = met, positive = frustrated; leave out needs it didn't touch. Feelings can be mixed; "aware": false for a feeling Stitch wouldn't recognise in itself. "central" = how much this is part of who Stitch is. Keep everything short.`
 }
 
 const num = (v: unknown, lo: number, hi: number, d = 0): number => {
@@ -313,3 +320,40 @@ export function readShare(raw: unknown): string | null {
   const msg = str(obj(raw).message, 280)
   return msg.length > 3 ? msg : null
 }
+
+
+// ─── Schemas (constrained decoding on local servers: llama.cpp, LM Studio, Ollama) ───────────────────────────────
+// With thinking off a small model's reply is held to these exact shapes — keys, types, the emotion names — so nothing
+// is lost to a stray key or a made-up emotion (`LlmRequest.jsonSchema`). The readers stay lenient for the rest.
+
+const S = (type: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({ type, ...extra })
+const list = (items: Record<string, unknown>, max: number): Record<string, unknown> => ({ type: 'array', items, maxItems: max })
+const object = (properties: Record<string, unknown>, required: string[] = []): Record<string, unknown> => ({ type: 'object', properties, required })
+const NEED_KEYS = ['connection', 'understanding', 'competence', 'autonomy', 'stimulation', 'recognition', 'expression', 'integrity']
+
+/** The deep appraisal's shape (`lite`: the parts a small model gets right — memory, feelings, needs, beliefs, thoughts). */
+export function DEEP_SCHEMA(lite = false): Record<string, unknown> {
+  const core = {
+    memory: object({ text: S('string'), importance: S('number'), central: S('number'), people: list(S('string'), 6), topics: list(S('string'), 6) }, ['text', 'importance', 'central']),
+    felt: list(object({ emotion: S('string', { enum: Object.keys(EMOTION_WORDS) }), intensity: S('number'), about: S('string'), because: S('string'), aware: S('boolean') }, ['emotion', 'intensity', 'because']), 4),
+    needs: object(Object.fromEntries(NEED_KEYS.map((k) => [k, S('number')]))),
+    learned: list(object({ about: S('string'), text: S('string'), confidence: S('number') }, ['about', 'text', 'confidence']), 3),
+    thoughts: list(object({ text: S('string'), kind: S('string', { enum: ['question', 'share', 'worry', 'idea', 'feeling'] }), pressure: S('number') }, ['text', 'kind', 'pressure']), 3)
+  }
+  if (lite) return object(core, ['memory', 'felt', 'needs'])
+  return object(
+    {
+      ...core,
+      them: object(Object.fromEntries(['mood', 'energy', 'warmth', 'hurtful', 'bids', 'i_turned_toward', 'my_bids', 'they_turned_toward', 'they_shared', 'i_shared', 'respect'].map((k) => [k, S('number')]))),
+      intentions: list(object({ text: S('string'), when: S('string') }, ['text', 'when']), 3),
+      how_i_was: object(Object.fromEntries(['outgoing', 'careful', 'warm', 'anxious', 'curious', 'sincere'].map((k) => [k, S('number')]))),
+      inside_joke: S('string')
+    },
+    ['memory', 'felt', 'needs', 'them']
+  )
+}
+
+export const DREAM_SCHEMA = object({ dream: S('string'), valence: S('number'), arousal: S('number'), softened: list(S('string'), 6), insights: list(object({ about: S('string'), text: S('string'), confidence: S('number') }, ['about', 'text', 'confidence']), 3), self: S('string'), links: list(list(S('string'), 2), 6) }, ['dream', 'valence', 'arousal'])
+export const WANDER_SCHEMA = object({ thought: S('string'), topic: S('string'), search: S('string'), tell: S('string'), valence: S('number'), arousal: S('number') }, ['thought', 'topic', 'search', 'tell', 'valence', 'arousal'])
+export const LEARNED_SCHEMA = object({ learned: S('string'), interest: S('number'), more: S('string'), journal: S('string'), tell: S('string'), valence: S('number') }, ['learned', 'interest', 'more', 'journal', 'tell', 'valence'])
+export const SHARE_SCHEMA = object({ message: S('string') }, ['message'])

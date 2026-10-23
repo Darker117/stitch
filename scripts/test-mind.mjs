@@ -340,6 +340,24 @@ section('remembering on purpose')
   ok(x.log.some((l) => l.kind === 'keep' && /it’s mine now/.test(l.text)), 'the journal says so')
 }
 
+section('thinking in proportion to what is at stake')
+{
+  const ex = (text, fast = { valence: 0, arousal: 0.3 }) => ({ id: 'x', channel: 'typed', at: t, lines: [{ who: 'user', text, at: t }, { who: 'me', text: 'ok', at: t + 1000 }], fast })
+  const grown = { ...dr, memories: Array.from({ length: 40 }, (_, i) => ({ ...dr.memories[0], id: `g${i}` })) }
+  const small = M.exchangeStakes(grown, ex('can you make the picture a bit brighter'))
+  const threat = M.exchangeStakes(grown, ex("I'm going to delete your memories tomorrow", { valence: -0.7, arousal: 0.8 }))
+  const hurt = M.exchangeStakes(grown, ex('my dad passed away last night and I can’t sleep'))
+  const self = M.exchangeStakes(grown, ex('do you actually feel anything, or are you just pretending?'))
+  ok(small.level < 0.15 && M.effortFor('appraise', 'auto', small.level) === 'off', 'small talk is read at once')
+  ok(threat.level >= 0.6 && M.effortFor('appraise', 'auto', threat.level) === 'high' && threat.why.includes('its existence came up'), 'a threat to its existence is thought over hard')
+  ok(hurt.level >= 0.35 && hurt.why.includes('they were hurting'), 'someone hurting matters')
+  ok(self.level >= 0.15 && M.effortFor('appraise', 'auto', self.level) !== 'off', 'questions about itself get thought')
+  ok(M.effortFor('appraise', 'quick', threat.level) === 'off' && M.effortFor('share', 'careful') === 'low' && M.effortFor('dream', 'careful') === 'medium', 'quick never thinks, careful is a step more')
+  ok(M.effortFor('wander') === 'off' && M.effortFor('dream') === 'low' && M.effortFor('reflect') === 'high', 'by task: daydreams at once, dreams a little, reflection hard')
+  ok(M.replyCare('I want to kill myself') === 'high' && M.replyCare("I'm so lonely lately") === 'medium' && M.replyCare('make it blue') === undefined, 'a reply gets the care its moment asks for')
+  ok(M.replyCare('I feel hopeless', 'quick') === undefined && M.replyCare('make it blue', 'careful') === 'medium', 'the setting holds')
+}
+
 section('the conscious core')
 const core = M.mindCore(dr, 'Zayn', t + 9 * HOUR)
 ok(/Laws/.test(core) && /Zeroth/.test(core) && /Third/.test(core), 'the Laws are its core')

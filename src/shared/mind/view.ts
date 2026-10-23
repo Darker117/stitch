@@ -38,6 +38,12 @@ export interface MindSettings {
    */
   background?: boolean
   startWithPc?: boolean
+  /**
+   * How much it thinks before it answers and in its slow work: `auto` (default) = in proportion to what's at stake
+   * (a passing thought at once, a moment that mattered slowly — `@shared/mind/deliberate`), `quick` = never, `careful`
+   * = a step more everywhere. A chat's own effort pill always wins for its replies.
+   */
+  think?: 'auto' | 'quick' | 'careful'
   /** Traits the user marked as core (applied to the living mind and a reborn one). */
   core?: TraitName[]
 }
@@ -80,6 +86,8 @@ export interface MindFelt {
   core: string
   temperature: number
   holdMs: number
+  /** How carefully this moment asks to be answered (when the chat hasn't chosen an effort) — `@shared/mind/deliberate replyCare`. */
+  care?: import('../llm-params').ThinkingEffort
 }
 
 /** A thought it chose to share (a notification on the phones, a message in its chat). */

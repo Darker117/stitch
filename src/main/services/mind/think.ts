@@ -1,9 +1,11 @@
 // The mind's slow work on the mind model (docs/MIND.md §2 "Two speeds"): the deep appraisal after a reply, the
-// night's dream, a thought alone and what it looks up. Every call is small, JSON, thinking off, and never runs under
-// a reply streaming from the same model or while a different llama.cpp model would have to be swapped in mid-
-// conversation.
+// night's dream, a thought alone and what it looks up. Every call is small JSON in the shape its schema gives
+// (constrained where the server can — small models then never break it), thinks as much as the task and what's at
+// stake call for (`@shared/mind/deliberate`), and never runs under a reply streaming from the same model or while a
+// different llama.cpp model would have to be swapped in mid-conversation.
 
 import type { WebPage, WebSearchResult } from '@shared/ipc'
+import type { ThinkingEffort } from '@shared/llm-params'
 import { db } from '../../store'
 import { getSettings } from '../../settings'
 import { invokeHandler } from '../../ipc'
@@ -73,20 +75,45 @@ export function looseJson(text: string): unknown {
   }
 }
 
-/** One small JSON question to the mind model. */
-export async function askJson(llm: LlmChoice, system: string, prompt: string, maxTokens: number): Promise<unknown> {
-  const ac = new AbortController()
-  const timer = setTimeout(() => ac.abort(), 3 * MIN)
-  try {
-    const r = await runLlm(
-      { connectorId: llm.connectorId, model: llm.model, system, messages: [{ role: 'user', content: prompt }], maxTokens, temperature: 0.55, json: true, effort: 'off' },
-      { text: () => {}, reasoning: () => {}, reset: () => {} },
-      ac.signal
-    )
-    return looseJson(r.text)
-  } finally {
-    clearTimeout(timer)
+export interface AskOpts {
+  /** The reply's JSON shape (constrained decoding where the server does it). */
+  schema?: Record<string, unknown>
+  /** How much to think first (the model's nearest level; off when it doesn't think). */
+  effort?: ThinkingEffort
+}
+
+/**
+ * One small JSON question to the mind model. A reply it can't read after thinking is asked once more without
+ * thinking (a thinking model sometimes spends its room before it answers).
+ */
+export async function askJson(llm: LlmChoice, system: string, prompt: string, maxTokens: number, opts: AskOpts = {}): Promise<unknown> {
+  const once = async (effort: ThinkingEffort): Promise<unknown> => {
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), (effort === 'off' ? 3 : 6) * MIN)
+    try {
+      const r = await runLlm(
+        {
+          connectorId: llm.connectorId,
+          model: llm.model,
+          system,
+          messages: [{ role: 'user', content: prompt }],
+          maxTokens,
+          temperature: 0.55,
+          json: true,
+          ...(opts.schema ? { jsonSchema: opts.schema } : {}),
+          effort
+        },
+        { text: () => {}, reasoning: () => {}, reset: () => {} },
+        ac.signal
+      )
+      return looseJson(r.text)
+    } finally {
+      clearTimeout(timer)
+    }
   }
+  const effort = opts.effort ?? 'off'
+  const first = await once(effort)
+  return first ?? (effort !== 'off' ? once('off') : null)
 }
 
 /** A web search and the top page, for what it wonders about alone (Stitch's own SearXNG). */

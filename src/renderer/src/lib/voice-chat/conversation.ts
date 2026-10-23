@@ -29,7 +29,7 @@ import type { AgentLiveEvent, HarnessId } from '@shared/agents'
 import type { Chat, ChatMessage, CharacterVoice, ID, VoiceChatMode, VoiceChatPick, VoicePatience } from '@shared/types'
 import type { LlmRequest } from '@shared/ipc'
 import { LEARN_EASE, LEARN_MAX, LEARN_STEP, speakAfter, VOICE_PATIENCE, type VoiceChatEvent, type VoiceChatSession } from '@shared/voice-chat'
-import { cutsIn, DO, DuplexHistory, duplexSystem, isBackchannel, LISTEN, looksLikeRequest, phraseCut, readReply, shouldResample, tagProbability, tagTokens, TICK, tickMessage, type DuplexReply } from '@shared/duplex'
+import { cutsIn, DO, DuplexHistory, duplexSystem, echoesUser, gateReply, isBackchannel, LISTEN, looksLikeRequest, phraseCut, readReply, smallModel, tagProbability, tagTokens, TICK, tickMessage, turnLooksDone, type DuplexReply } from '@shared/duplex'
 import { errorText, invoke, on, streamLlm, type StreamHandle } from '@/lib/api'
 import { setBusy } from '@/lib/idle'
 import { defaultLlm, type LlmChoice } from '@/lib/llm'
@@ -322,10 +322,33 @@ function callLlm(): LlmChoice | undefined {
 /** Servers that report the first token's probabilities (the speak-or-listen rule). */
 const PROBS = new Set(['llamacpp', 'lmstudio', 'openai', 'openai-compatible', 'openrouter'])
 
-function onTick(ev: { text: string; voice?: boolean; final?: boolean }): void {
+/**
+ * Whose turn it is (`gateReply`): Smart Turn's verdict on their last pause (`tick.done`, from the voice server), the
+ * words they said since it last spoke, and what it heard lately (an echo of those isn't an answer).
+ */
+let turnP: number | undefined
+let theirs = ''
+let recentHeard = ''
+
+/** Their turn is over: Smart Turn says so (or they've been quiet the patience's longest pause), else their words' shape. */
+function turnDone(heard: string): boolean {
+  if (heard || userTalking) return false
+  const pat = VOICE_PATIENCE[voicePatience()]
+  const quiet = performance.now() - voiceAt
+  if (!voiceAt) return false
+  if (turnP !== undefined) return quiet >= pat.maxPauseMs || (turnP >= pat.threshold && quiet >= 250)
+  return turnLooksDone(theirs, quiet, { short: pat.pauseMs, long: pat.maxPauseMs })
+}
+
+function onTick(ev: { text: string; voice?: boolean; final?: boolean; done?: number }): void {
   lastTickAt = performance.now()
   const heard = ev.text.trim()
+  // Smart Turn's verdict comes with the tick that closes their stretch; new words make it stale.
+  if (heard || ev.voice) turnP = undefined
+  if (ev.final && typeof ev.done === 'number') turnP = ev.done
   if (heard) {
+    theirs = `${theirs} ${heard}`.trim().slice(-600)
+    recentHeard = `${recentHeard} ${heard}`.trim().split(/\s+/).slice(-24).join(' ')
     lastWordsAt = performance.now()
     spokeSince = false
     userWords(heard)
@@ -356,8 +379,8 @@ async function nextTick(): Promise<void> {
   if (quiet) {
     idle++
     // It spoke and they haven't answered: nothing to add until they do (a plain model fills silences otherwise).
-    // They spoke last: a few moments to answer. At the start of the call: a moment to say hello.
-    const limit = spokeSince ? 0 : lastWordsAt ? 6 : 2
+    // They spoke last: long enough for their longest pause to pass (an answer is due then). At the start: a hello.
+    const limit = spokeSince ? 0 : lastWordsAt ? Math.ceil((VOICE_PATIENCE[voicePatience()].maxPauseMs + 1200) / (TICK * 1000)) : 2
     if (idle > limit) return
   } else idle = 0
   const llm = callLlm()
@@ -389,18 +412,19 @@ async function nextTick(): Promise<void> {
     const res = await busy.done
     loaded = true
     reply = readReply(res.text)
-    // Plain greedy decoding stops mid-sentence: a <listen> it wasn't sure of is taken off the table.
     const p = tagProbability(res.firstTokens, res.text)
-    if (shouldResample(reply, p)) {
+    // Whose turn it is decides, not the model (`gateReply`): mid-thought, only "mm-hm" goes through; an echo of their
+    // words is never said; their turn over and it still listens → asked again with <listen> taken off the table.
+    const speakingNow = !!utter && !utter.canceled && !finished(utter)
+    const gate = gateReply(reply, { turnDone: turnDone(heard), speaking: speakingNow, recent: recentHeard, theirs, answered: spokeSince })
+    if (gate === 'force') {
       const ban = tagTokens(res.firstTokens)
-      if (ban.length) {
-        busy = streamLlm({ ...req, firstProbs: undefined, banTokens: ban })
-        const again = readReply((await busy.done).text)
-        if (again.kind === 'say' && (again.text || again.act)) reply = again
-      }
-    }
+      busy = streamLlm({ ...req, firstProbs: undefined, banTokens: ban.length ? ban : ['<'] })
+      const again = readReply((await busy.done).text)
+      reply = again.kind === 'say' && (again.text || again.act) && !(again.text && echoesUser(again.text, recentHeard)) ? again : { kind: 'listen' }
+    } else if (gate === 'drop') reply = { kind: 'listen' }
     failures = 0
-    debug('tick', Math.round(performance.now() - started), 'ms', JSON.stringify(user), '→', reply.kind === 'listen' ? LISTEN : `${reply.act ? `${DO} ` : ''}${reply.text}`, p === undefined ? '' : `P(<) ${p.toFixed(2)}`)
+    debug('tick', Math.round(performance.now() - started), 'ms', JSON.stringify(user), '→', reply.kind === 'listen' ? LISTEN : `${reply.act ? `${DO} ` : ''}${reply.text}`, gate === 'say' || gate === 'listen' ? '' : `(${gate})`, p === undefined ? '' : `P(<) ${p.toFixed(2)}`)
   } catch (err) {
     busy = null
     if (gen !== callGen) return
@@ -449,6 +473,7 @@ function act(reply: DuplexReply, heard: string, seen: number): void {
   if (reply.act) handOff(seen)
   if (reply.text) speak(reply.text)
   spokeSince = true
+  theirs = ''
 }
 
 // ─── speaking ────────────────────────────────────────────────────────────────
@@ -1069,7 +1094,9 @@ async function callSystem(chat: Chat): Promise<string> {
   const mind = self ? await invoke('mind:felt', { chatId: chat.id, channel: 'voice' }).catch(() => null) : null
   mindCall = !!mind
   innerLines = mind ? feltLines(mind.felt) : []
+  const llm = chat.llm ?? llmChoice ?? defaultLlm()
   return duplexSystem({
+    small: !!llm && smallModel(llm.model),
     name: self ? 'Stitch' : agent.name,
     userName: useSettings.getState().settings?.userName || undefined,
     agent: true,

@@ -38,11 +38,16 @@ export interface DuplexPromptOpts {
   before?: string
   /** Stitch's mind (docs/MIND.md): its core — who it is, its inner life, the Laws, how it talks. */
   mind?: string
+  /**
+   * A small model (Gemma 4 E2B / E4B, ≤ ~9B): a shorter, firmer guide. Measured on Gemma 4 E4B: with the full guide it
+   * echoed the user's words back as questions ("to the beach?") and answered at breaths in the middle of a story.
+   */
+  small?: boolean
 }
 
 /** The guide a plain chat model needs on top of the trained prompt: when to talk, when to listen, how to sound. */
 export function duplexSystem(o: DuplexPromptOpts = {}): string {
-  const lines = [
+  const lines = o.small ? smallGuide(o) : [
     BASE_SYSTEM,
     '',
     `How this call works${o.name ? ` (you are ${o.name})` : ''}:`,
@@ -79,6 +84,40 @@ export function duplexSystem(o: DuplexPromptOpts = {}): string {
   if (o.page) lines.push(`They are looking at ${o.page} in Stitch.`)
   if (o.before?.trim()) lines.push('', 'Earlier in this chat (typed, before the call):', o.before.trim())
   return lines.join('\n')
+}
+
+/** A small model by its name (Gemma 4 E2B / E4B, "…-4B…", "…:8b"; ≤ 9B): it gets the shorter guide. */
+export function smallModel(name: string): boolean {
+  const n = name.toLowerCase()
+  if (/(?:^|[-_. :/])e[24]b(?:$|[-_. ])/.test(n)) return true
+  const m = /(?:^|[-_. :/])(\d+(?:\.\d+)?)b(?:$|[-_. ])/.exec(n)
+  return !!m && Number(m[1]) <= 9 && !/a\d+b/.test(n.slice(m.index, m.index + 12))
+}
+
+/** The firmer, shorter guide for small models (same trained first line). */
+function smallGuide(o: DuplexPromptOpts): string[] {
+  return [
+    BASE_SYSTEM,
+    '',
+    `How this call works${o.name ? ` (you are ${o.name})` : ''}:`,
+    `- Each moment, write the next few words you say out loud, or ${LISTEN}.`,
+    `- They are still talking until their thought is complete. A pause in the middle — after "and", "so", "but", "the", or before they've made their point — is not your turn: write ${LISTEN}.`,
+    `- Only when what they said is a complete question, request or point and you get ${NOVOICE}: answer, a few words each moment, one or two short spoken sentences.`,
+    `- Never repeat or echo their words back to them. No brackets, asterisks, lists or emoji.`,
+    `- If they speak while you are talking (anything but "mm-hm", "yeah", "okay"), write ${LISTEN} at once.`
+  ]
+}
+
+/**
+ * The reply only repeats what they just said ("to the beach?" after "…to the beach"): a small model's echo, not an
+ * answer — it's treated as listening.
+ */
+export function echoesUser(reply: string, recent: string): boolean {
+  const r = wordsOf(reply)
+  if (!r.length || r.length > 8) return false
+  const heard = new Set(wordsOf(recent).slice(-16))
+  if (!heard.size) return false
+  return r.filter((w) => heard.has(w)).length / r.length >= 0.75
 }
 
 // ─── the history ─────────────────────────────────────────────────────────────
@@ -236,6 +275,45 @@ export function tagTokens(first: { token: string; id?: number }[] | undefined): 
  */
 export function shouldResample(reply: DuplexReply, pTag: number | undefined): boolean {
   return reply.kind === 'listen' && pTag !== undefined && pTag < LISTEN_P
+}
+
+// ─── whose turn ──────────────────────────────────────────────────────────────
+
+/**
+ * What the call does with a reply, given whose turn it is — the model decides *what* to say, not *when*. Measured on
+ * Gemma 4 E4B: left to itself it answered at breaths in the middle of a story ("Oh really?", "Where to?") and echoed
+ * their words back ("to the beach?"); a firmer prompt only moved the mistakes around. So:
+ * - `turnDone` comes from outside the text model (the voice server's Smart Turn on each pause, `tick.done`, else the
+ *   words' own shape and a long enough silence — `turnLooksDone`).
+ * - While their turn isn't done, only a backchannel ("mm-hm") goes through; any other words are dropped (the history
+ *   says it listened) — 'drop'.
+ * - Their turn is done and it still listens: an answer is due — ask again with <listen> banned ('force').
+ * - An echo of their own words is never said.
+ */
+export function gateReply(reply: DuplexReply, o: { turnDone: boolean; speaking: boolean; recent: string; theirs: string; answered: boolean }): 'say' | 'drop' | 'force' | 'listen' {
+  if (reply.kind === 'listen') return o.turnDone && !o.speaking && !o.answered && cutsIn(o.theirs) ? 'force' : 'listen'
+  if (reply.act) return 'say'
+  // Carrying its own sentence on ("It's 10:30" … "in Tokyo") is never an echo, even when it repeats their words.
+  if (o.speaking) return 'say'
+  if (echoesUser(reply.text, o.recent)) return o.turnDone && !o.answered ? 'force' : 'drop'
+  if (!o.turnDone && !isBackchannel(reply.text)) return 'drop'
+  return 'say'
+}
+
+/**
+ * Without Smart Turn (an older voice server): their words look finished — a question or request, or a sentence that
+ * doesn't trail off — after a short silence, or any words after a long one.
+ */
+export function turnLooksDone(theirs: string, quietMs: number, o: { short: number; long: number }): boolean {
+  const t = theirs.trim()
+  if (!t || !cutsIn(t)) return false
+  if (quietMs >= o.long) return true
+  if (quietMs < o.short) return false
+  const w = wordsOf(t)
+  const last = w[w.length - 1] ?? ''
+  if (/\?\s*$/.test(t)) return true
+  if (/^(and|but|or|because|cause|plus|um|uh|er|erm|so|like|the|a|an|to|of|with|if|then|my|your|our|their|his|her|for|in|on|at|about|which)$/.test(last)) return false
+  return w.length >= 3
 }
 
 // ─── listening ───────────────────────────────────────────────────────────────

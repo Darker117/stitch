@@ -71,7 +71,7 @@ function build(req: LlmRequest, opts: { stream: boolean; cap?: number; lean: boo
     if (typeof req.temperature === 'number') body.temperature = req.temperature
     if (typeof req.topP === 'number') body.top_p = req.topP
   }
-  if (req.json && !req.tools?.length && !opts.lean) body.text = { format: { type: 'json_object' } }
+  if ((req.json || req.jsonSchema) && !req.tools?.length && !opts.lean) body.text = { format: req.jsonSchema ? { type: 'json_schema', name: 'reply', schema: req.jsonSchema, strict: false } : { type: 'json_object' } }
   return { body, summary }
 }
 

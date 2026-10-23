@@ -103,6 +103,9 @@ export async function llamaContinue(c: LlmConnector, key: string | undefined, re
   if (req.topK !== undefined) body.top_k = req.topK
   if (req.minP !== undefined) body.min_p = req.minP
   if (req.stop?.length) body.stop = req.stop
+  // The reply's shape still holds after the thinking (llama-server's /completion takes a JSON schema as a grammar).
+  if (req.jsonSchema) body.json_schema = req.jsonSchema
+  else if (req.json) body.json_schema = { type: 'object' }
   const res = await fetchRetry(`${root}/completion`, { method: 'POST', headers, body: JSON.stringify(body), signal }, { name: c.name, busyRetries: 0 })
   await ensureOk(res, 'llama.cpp continuation')
   let text = ''

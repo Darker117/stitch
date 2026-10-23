@@ -14,9 +14,14 @@ import type { MindState, Stimulus, TraitName } from '@shared/mind/types'
 import type { MindFelt, MindFeltRequest, MindInside, MindMemoryView, MindRecall, MindSettings, MindStatus, MindThought, PhoneDream } from '@shared/mind/view'
 import type { Chat } from '@shared/types'
 import {
+  DEEP_SCHEMA,
   DEEP_SYSTEM,
+  DREAM_SCHEMA,
   DREAM_SYSTEM,
+  LEARNED_SCHEMA,
+  SHARE_SCHEMA,
   SHARE_SYSTEM,
+  WANDER_SCHEMA,
   WANDER_SYSTEM,
   applyDeep,
   applyDream,
@@ -31,6 +36,8 @@ import {
   closing,
   deepPrompt,
   dreamPrompt,
+  effortFor,
+  exchangeStakes,
   feelingsNow,
   goOver,
   inertiaNow,
@@ -52,6 +59,7 @@ import {
   readWander,
   recall,
   replayFor,
+  replyCare,
   retrievalBase,
   sample,
   shareByRules,
@@ -72,6 +80,7 @@ import { db } from '../../store'
 import { getSettings, onSettingsChanged, updateSettings } from '../../settings'
 import { trashFolders } from '../trash'
 import { anyStreaming, askJson, lookUp, mayRun, mindModel, modelName, rendering } from './think'
+import { smallModel } from '@shared/duplex'
 import { layaAsk, layaChoose, layaControl, layaState, setLayaListener, shutdownLaya } from './laya'
 
 const MIN = 60_000
@@ -92,6 +101,8 @@ let perceived: string[] = []
 const dir = (): string => join(app.getPath('userData'), 'mind')
 const file = (): string => join(dir(), 'state.json')
 const cfg = (): MindSettings => getSettings().mind ?? {}
+/** Settings → Mind → Thinking. */
+const think = (): NonNullable<MindSettings['think']> => cfg().think ?? 'auto'
 const userName = (): string => getSettings().userName?.trim() ?? ''
 const tzNow = (): number => -new Date().getTimezoneOffset()
 const ctx = (): MindCtx => ({ now: Date.now(), newId: () => nanoid(10), rand: Math.random, userName: userName(), tz: tzNow() })
@@ -338,7 +349,10 @@ async function work(): Promise<void> {
   if (ex && mayRun(llm, s.clock.lastUserAt)) {
     doing = 'thinking about what just happened'
     status()
-    const raw = await askJson(llm, DEEP_SYSTEM, deepPrompt(s, ex, userName(), now), 1100).catch(() => null)
+    // Thought over in proportion to what was at stake (a weighty moment slowly, small talk at once).
+    const stakes = exchangeStakes(s, ex)
+    const lite = smallModel(llm.model)
+    const raw = await askJson(llm, DEEP_SYSTEM, deepPrompt(s, ex, userName(), now, { lite }), 1100, { schema: DEEP_SCHEMA(lite), effort: effortFor('appraise', think(), stakes.level) }).catch(() => null)
     const reading = readDeep(raw)
     if (state) state = reading ? applyDeep(state, ex, reading, ctx()) : { ...state, pending: state.pending.filter((p) => p.id !== ex.id) }
     save()
@@ -354,7 +368,7 @@ async function work(): Promise<void> {
       doing = 'dreaming'
       status()
       const memories = replay.map((id) => s.memories.find((m) => m.id === id)).filter((m): m is NonNullable<typeof m> => !!m)
-      const raw = await askJson(llm, DREAM_SYSTEM, dreamPrompt(s, memories.map((m) => ({ id: m.id, text: m.text, at: m.at })), now), 700).catch(() => null)
+      const raw = await askJson(llm, DREAM_SYSTEM, dreamPrompt(s, memories.map((m) => ({ id: m.id, text: m.text, at: m.at })), now), 700, { schema: DREAM_SCHEMA, effort: effortFor('dream', think()) }).catch(() => null)
       const dream = readDream(raw)
       if (dream && state) state = applyDream(state, replay, dream, ctx())
       save()
@@ -395,7 +409,7 @@ async function alone(s: MindState, llm: NonNullable<ReturnType<typeof mindModel>
   for (const u of urgencies(st).slice(0, 2)) if (u.urgency > 0.4) onMind.push(`wanting ${u.name}`)
   doing = picked === 'lookup' ? 'wondering about something' : picked === 'journal' ? 'writing in its journal' : picked === 'hobby' ? `thinking about ${st.interests[0]?.topic ?? 'its interests'}` : 'letting its mind wander'
   status()
-  const raw = await askJson(llm, WANDER_SYSTEM, wanderPrompt(st, userName(), now, onMind), 500).catch(() => null)
+  const raw = await askJson(llm, WANDER_SYSTEM, wanderPrompt(st, userName(), now, onMind), 500, { schema: WANDER_SCHEMA, effort: effortFor(picked === 'journal' ? 'journal' : 'wander', think()) }).catch(() => null)
   const w = readWander(raw)
   if (!w || !state) return
   state = applyWander(state, picked === 'journal' ? { ...w, search: '' } : w, ctx())
@@ -408,7 +422,7 @@ async function alone(s: MindState, llm: NonNullable<ReturnType<typeof mindModel>
     const found = await lookUp(w.search)
     if (!found || !state) return
     state = log(state, 'search', w.search, Date.now())
-    const lr = readLearned(await askJson(llm, WANDER_SYSTEM, learnedPrompt(w.search, found.text), 500).catch(() => null))
+    const lr = readLearned(await askJson(llm, WANDER_SYSTEM, learnedPrompt(w.search, found.text), 500, { schema: LEARNED_SCHEMA, effort: effortFor('learned', think()) }).catch(() => null))
     if (lr && state) state = applyLearned(state, w.search, w.topic, lr, found.source, ctx())
     save()
     if (lr) return share(llm, lr.tell || lr.learned, 'discovery', { valence: lr.valence, arousal: 0.4 + 0.3 * lr.interest })
@@ -460,7 +474,7 @@ async function share(llm: NonNullable<ReturnType<typeof mindModel>>, thought: st
   if (!send || !state) return
   doing = 'texting you'
   status()
-  const message = readShare(await askJson(llm, SHARE_SYSTEM, sharePrompt(state, thought, userName(), now), 220).catch(() => null)) ?? thought.slice(0, 240)
+  const message = readShare(await askJson(llm, SHARE_SYSTEM, sharePrompt(state, thought, userName(), now), 220, { schema: SHARE_SCHEMA, effort: effortFor('share', think()) }).catch(() => null)) ?? thought.slice(0, 240)
   sendThought(message, kind)
 }
 
@@ -517,7 +531,7 @@ export function feltFor(req: MindFeltRequest): MindFelt | null {
   const c = ctx()
   const a = aware(state, c, { text: req.text, chatId: req.chatId, where: req.channel === 'voice' ? 'voice' : 'chat', perception: perceived.splice(0) })
   set(a.s)
-  return { felt: a.felt, core: mindCore(a.s, c.userName, c.now), temperature: a.levers.temperature, holdMs: a.levers.holdMs }
+  return { felt: a.felt, core: mindCore(a.s, c.userName, c.now), temperature: a.levers.temperature, holdMs: a.levers.holdMs, care: req.heard ? replyCare(req.text, think()) : undefined }
 }
 
 export function mindSaid(text: string, channel: 'typed' | 'voice', chatId?: string): void {

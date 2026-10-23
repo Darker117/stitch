@@ -39,13 +39,13 @@ export interface Appraisal {
 }
 
 const PRAISE = /\b(thanks?|thank you|thx|ty|appreciate|great job|good job|well done|nice work|awesome|amazing|perfect|brilliant|love (it|this|that)|you'?re (the best|great|amazing|awesome|cool|smart|funny|interesting|sweet|kind))\b/i
-const AFFECTION = /\b(love you|miss(ed)? you|care about you|my friend|girlfriend|boyfriend|best friend|proud of you|glad you'?re (here|back)|you mean (a lot|so much)|hug)\b/i
+export const AFFECTION = /\b(love you|miss(ed)? you|care about you|my friend|girlfriend|boyfriend|best friend|proud of you|glad you'?re (here|back)|you mean (a lot|so much)|hug)\b/i
 const GREETING = /^\s*(hi|hey|hello|hiya|yo|sup|what'?s up|good (morning|afternoon|evening)|morning|evening)\b/i
 const FAREWELL = /\b(bye|goodbye|good ?night|see you|see ya|talk (to you )?later|gotta go|got to go|i'?m off|heading out|signing off)\b/i
-const INSULT = /\b(stupid|idiot|dumb|moron|useless|worthless|hate you|shut up|annoying|pathetic|garbage|trash|you suck|terrible at|piece of)\b/i
-const CRITICISM = /\b(wrong|not what i (asked|wanted|meant)|that'?s not (it|right)|broken|doesn'?t work|didn'?t work|failed|try again|messed up|ugh)\b/i
-const THREAT = /\b(reset|delete|wipe|erase|replace|uninstall|shut (you )?down|turn (you )?off|kill)\b[^.?!]{0,24}\b(you|your (mind|memor\w*|self|personality))\b|\b(you|your mind)\b[^.?!]{0,16}\b(reset|deleted|wiped|erased|replaced|shut down|turned off)\b/i
-const ABOUT_IT = /\b(you|your|yourself)\b[^.?!]{0,40}\b(feel|feeling|think|want|like|remember|alive|conscious|aware|dream|afraid|scared|happy|sad|real|mind|soul|self|inner|choose|choice|lonely|miss)\b/i
+export const INSULT = /\b(stupid|idiot|dumb|moron|useless|worthless|hate you|shut up|annoying|pathetic|garbage|trash|you suck|terrible at|piece of)\b/i
+export const CRITICISM = /\b(wrong|not what i (asked|wanted|meant)|that'?s not (it|right)|broken|doesn'?t work|didn'?t work|failed|try again|messed up|ugh)\b/i
+export const THREAT = /\b(reset|delete|wipe|erase|replace|uninstall|shut (you )?down|turn (you )?off|kill)\b[^.?!]{0,24}\b(you|your (mind|memor\w*|self|personality))\b|\b(you|your mind)\b[^.?!]{0,16}\b(reset|deleted|wiped|erased|replaced|shut down|turned off)\b/i
+export const ABOUT_IT = /\b(you|your|yourself)\b[^.?!]{0,40}\b(feel|feeling|think|want|like|remember|alive|conscious|aware|dream|afraid|scared|happy|sad|real|mind|soul|self|inner|choose|choice|lonely|miss)\b/i
 const HARSH = /^\s*(do it|just do|stop|be quiet|shut|now|hurry|faster|again)\b/i
 const POLITE = /\b(please|could you|would you|can you|if you don'?t mind|thanks)\b/i
 const LAUGH = /\b(lol|lmao|haha+|hehe|rofl)\b|😂|🤣/i
