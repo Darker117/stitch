@@ -2,10 +2,12 @@
 // it — it dreams here with the phone's own model while the phone can't reach the PC, the dreams going back into its
 // mind when the link returns.
 //
-// - Thoughts: the PC's `mind:thought` event while the link is up (a notification when the app isn't on screen, a toast
-//   when it is); `mind:thoughts` catches up on reconnect; the background runner (`public/runners/thoughts.js`) asks
-//   the PC every ~15 minutes while the app isn't running — this module hands it the addresses, the token and what
-//   was already shown. A tap opens its chat.
+// - Thoughts: the PC's `mind:thought` event while the link is up (a toast when the app is on screen); with the app in
+//   the background or closed, Android's connection service (`native.ts`, `StitchMindService.kt`: one request held
+//   open to the PC, answered the moment a thought is shared) shows them as notifications — Android ran the scheduled
+//   15-minute check hours late, so they only came when the app was opened. The background runner
+//   (`public/runners/thoughts.js`) stays for iOS and for an Android that refused the service. `mind:thoughts`
+//   catches up on reconnect. A tap opens its chat.
 // - Dreams away: a copy of the mind (`mind:snapshot`, no embeddings) kept in `offline/mind.json` while connected;
 //   offline, the pure engine (`@shared/mind`) lets time pass on it and, when it's sleepy or hasn't dreamt in hours,
 //   it dreams with `phoneTextModel()` (`DREAM_SYSTEM` / `dreamPrompt` → `readDream` → `applyDream`); each dream is kept
@@ -26,6 +28,10 @@ import { useLink } from '@mobile/bridge/connection'
 import { useOfflineMode } from '@mobile/offline/state'
 import { readJson, writeJson } from '@mobile/offline/fsio'
 import { PHONE_LLM_ID, phoneTextModel } from '@mobile/device/llm'
+import { create } from 'zustand'
+import { createElement, lazy, Suspense } from 'react'
+import { phoneSlots } from '@/lib/offline'
+import { StitchMind, mindLinkHere, type MindLinkStatus } from './native'
 
 const RUNNER = 'com.stitch.mobile.thoughts'
 const LAST_KEY = 'stitch.mind.lastThought'
@@ -69,6 +75,42 @@ async function shown(at: number): Promise<void> {
   lastAt = at
   await Preferences.set({ key: LAST_KEY, value: String(at) }).catch(() => {})
   if (native) void BackgroundRunner.dispatchEvent({ label: RUNNER, event: 'seen', details: { lastAt: at } }).catch(() => {})
+  if (mindLinkHere) void StitchMind.seen({ at }).catch(() => {})
+}
+
+/** The connection service's state, for Mind → Settings on the phone. */
+export const useMindLink = create<{ status: MindLinkStatus | null }>(() => ({ status: null }))
+
+/** The service brings thoughts while the app is hidden: it's switched on and Android accepted it. */
+const linkCarries = (): boolean => {
+  const s = useMindLink.getState().status
+  return mindLinkHere && !!s?.enabled && (s.started === true || s.state === 'connected' || s.state === 'waiting')
+}
+
+/** Starts / stops the connection service with the paired PC's addresses and token (Android). */
+let linkPinned = false
+
+async function configureLink(): Promise<void> {
+  if (!mindLinkHere || linkPinned) return
+  const p = useLink.getState().pairing
+  const on = notifyOn() && !!p
+  const endpoints = p ? [...new Set([p.lastEndpoint, ...p.endpoints].filter((e): e is string => !!e))] : []
+  const name = on ? ((await invoke('mind:status').catch(() => null))?.name ?? 'Stitch') : undefined
+  const status = await StitchMind.configure({ enabled: on, endpoints, token: p?.token, lastAt, name }).catch(() => null)
+  if (status) useMindLink.setState({ status })
+}
+
+export async function refreshMindLink(): Promise<MindLinkStatus | null> {
+  if (!mindLinkHere) return null
+  const status = await StitchMind.status().catch(() => null)
+  if (status) useMindLink.setState({ status: { ...useMindLink.getState().status, ...status } })
+  return status
+}
+
+/** Android's own dialog: let Stitch run unrestricted so a deep sleep doesn't cut the connection. */
+export async function allowMindLinkAlways(): Promise<void> {
+  if (!mindLinkHere) return
+  await StitchMind.allowAlways().catch(() => null)
 }
 
 /** Shown now — never an exact alarm (Android would first open its "Alarms & reminders" settings for one). */
@@ -83,6 +125,8 @@ async function notify(items: { id: number; body: string; chatId?: string }[]): P
 async function deliver(list: MindThought[]): Promise<void> {
   const fresh = list.filter((t) => t.at > lastAt).sort((a, b) => a.at - b.at)
   if (!fresh.length || !notifyOn()) return
+  // Hidden with the connection service on: it shows them (and counts them seen) — showing them here too would race it.
+  if (document.hidden && linkCarries()) return
   if (document.hidden) await notify(fresh.slice(-3).map((t) => ({ id: t.at % 2_000_000_000, body: t.text, chatId: t.chatId })))
   else for (const t of fresh.slice(-2)) toast.info('Stitch', t.text)
   await shown(fresh[fresh.length - 1].at)
@@ -93,7 +137,14 @@ function configureRunner(): void {
   const p = useLink.getState().pairing
   if (!native || !p) return
   const endpoints = [...new Set([p.lastEndpoint, ...p.endpoints].filter((e): e is string => !!e))]
-  void BackgroundRunner.dispatchEvent({ label: RUNNER, event: 'config', details: { endpoints, token: p.token, enabled: notifyOn(), lastAt } }).catch(() => {})
+  // Android's connection service does it better; the scheduled check only stands in when it isn't running.
+  const enabled = notifyOn() && !linkCarries()
+  void BackgroundRunner.dispatchEvent({ label: RUNNER, event: 'config', details: { endpoints, token: p.token, enabled, lastAt } }).catch(() => {})
+}
+
+/** The link service first (whether it runs decides the runner), then the runner. */
+function configureAll(): void {
+  void configureLink().finally(configureRunner)
 }
 
 // ─── Dreams while away from the PC ───────────────────────────────────────────
@@ -197,7 +248,21 @@ export const mindTestParts = {
   },
   /** One background check now, the way the scheduled one runs. */
   check: () => BackgroundRunner.dispatchEvent({ label: RUNNER, event: 'checkThoughts', details: {} }),
-  checkPermissions: () => BackgroundRunner.checkPermissions().catch((e) => String(e))
+  checkPermissions: () => BackgroundRunner.checkPermissions().catch((e) => String(e)),
+  /** The connection service on a test PC (pinned: the app leaves it alone), or back to the paired PC with no arguments. */
+  async link(endpoints?: string[], token?: string): Promise<unknown> {
+    if (!endpoints) {
+      linkPinned = false
+      await configureLink()
+      configureRunner()
+      return useMindLink.getState().status
+    }
+    linkPinned = true
+    const status = await StitchMind.configure({ enabled: true, endpoints, token, lastAt: 0, name: 'Stitch' })
+    useMindLink.setState({ status })
+    return status
+  },
+  linkStatus: () => refreshMindLink()
 }
 
 // ─── Wiring ──────────────────────────────────────────────────────────────────
@@ -208,9 +273,19 @@ function openSoon(path: string, tries = 50): void {
   setTimeout(() => openSoon(path, tries - 1), 300)
 }
 
+const PhoneMindLink = lazy(() => import('./PhoneStatus').then((m) => ({ default: m.PhoneMindLink })))
+
 export async function installMind(): Promise<void> {
+  if (mindLinkHere) phoneSlots.mind = () => createElement(Suspense, { fallback: null }, createElement(PhoneMindLink))
   lastAt = Number((await Preferences.get({ key: LAST_KEY }).catch(() => ({ value: null }))).value ?? 0) || 0
   on('mind:thought', (t) => void deliver([t]))
+  if (mindLinkHere) {
+    // What the service showed while the app was away counts as seen here too.
+    const st = await refreshMindLink()
+    if (st && st.lastAt > lastAt) lastAt = st.lastAt
+    void StitchMind.addListener('state', (e) => useMindLink.setState((s) => ({ status: s.status ? { ...s.status, state: e.state, base: e.base } : s.status }))).catch(() => {})
+    void StitchMind.addListener('open', (e) => openSoon(e.path)).catch(() => {})
+  }
   if (native) {
     void LocalNotifications.addListener('localNotificationActionPerformed', (e) => {
       const chatId = (e.notification.extra as { chatId?: string } | undefined)?.chatId
@@ -228,7 +303,11 @@ export async function installMind(): Promise<void> {
     void (async () => {
       await useSettings.getState().load().catch(() => {})
       void askToNotify()
-      configureRunner()
+      if (mindLinkHere) {
+        const st = await refreshMindLink()
+        if (st && st.lastAt > lastAt) lastAt = st.lastAt
+      }
+      configureAll()
       if (mind()?.enabled) {
         const missed = await invoke('mind:thoughts', lastAt).catch(() => [] as MindThought[])
         await deliver(missed)
@@ -239,10 +318,10 @@ export async function installMind(): Promise<void> {
   }
   useLink.subscribe((s, prev) => {
     if (s.state === 'ready' && prev.state !== 'ready') onReady()
-    if (s.pairing !== prev.pairing) configureRunner()
+    if (s.pairing !== prev.pairing) configureAll()
   })
   useSettings.subscribe((s, prev) => {
-    if (s.settings?.mind !== prev.settings?.mind) configureRunner()
+    if (s.settings?.mind !== prev.settings?.mind) configureAll()
   })
   if (useLink.getState().state === 'ready') onReady()
   // While connected: refresh the copy now and then. While away: maybe dream.

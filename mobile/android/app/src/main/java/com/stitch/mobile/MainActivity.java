@@ -4,6 +4,7 @@ import android.os.Bundle;
 import com.getcapacitor.BridgeActivity;
 import com.stitch.mobile.device.StitchDevicePlugin;
 import com.stitch.mobile.media.StitchMediaPlugin;
+import com.stitch.mobile.mind.StitchMindPlugin;
 import com.stitch.mobile.net.StitchNetPlugin;
 
 public class MainActivity extends BridgeActivity {
@@ -14,6 +15,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(StitchDevicePlugin.class);
         registerPlugin(StitchNetPlugin.class);
         registerPlugin(StitchMediaPlugin.class);
+        registerPlugin(StitchMindPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

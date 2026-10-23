@@ -23,7 +23,7 @@ import { db } from '../store'
 import { realtimeUpstream } from '../services/voice/realtime'
 import { decode, encode, hasUndefinedMarks, restoreUndefined, WIRE_CAPS } from './codec'
 import { addDevice, deviceForMediaKey, deviceForToken, pcId, removeDevice, rendezvous, touchDevice, type StoredDevice } from './devices'
-import { mindThoughtsSince } from '../services/mind'
+import { mindThoughtsSince, onMindThought } from '../services/mind'
 import { inExports, mayServe, notFound, phoneMayRead, receiveUpload, sendFile, sendWallpaperFile, thumbnail } from './files'
 
 /** Channels a phone may not call: PC-side dialogs, pairing management and files by PC path. */
@@ -446,6 +446,39 @@ export class RemoteServer {
           return this.json(res, 401, { error: 'Not paired' })
         }
         return this.json(res, 200, { thoughts: mindThoughtsSince(Number(url.searchParams.get('since')) || 0) })
+      }
+
+      // The same, held open (the phone's connection service, `StitchMindService.kt`): answers at once when there are
+      // thoughts after `since`, else as soon as one is shared, else empty after `wait` seconds (≤ 280) — so a phone
+      // hears a thought the moment it's sent without polling.
+      if (url.pathname === '/api/mind/wait' && req.method === 'GET') {
+        const device = deviceForToken(req.headers['x-stitch-token'] as string | undefined)
+        if (!device) {
+          this.limiter.fail(clientIp(req))
+          return this.json(res, 401, { error: 'Not paired' })
+        }
+        const since = Number(url.searchParams.get('since')) || 0
+        const ready = mindThoughtsSince(since)
+        if (ready.length) return this.json(res, 200, { thoughts: ready })
+        const wait = Math.min(280, Math.max(5, Number(url.searchParams.get('wait')) || 240)) * 1000
+        req.socket.setTimeout(0)
+        // Headers now, so the phone knows it's connected while it waits; the body when there's something to say.
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+        res.flushHeaders()
+        await new Promise<void>((resolve) => {
+          const done = (): void => {
+            clearTimeout(timer)
+            off()
+            res.off('close', done)
+            resolve()
+          }
+          const off = onMindThought(() => done())
+          const timer = setTimeout(done, wait)
+          res.on('close', done)
+        })
+        if (res.destroyed || res.writableEnded) return
+        res.end(JSON.stringify({ thoughts: mindThoughtsSince(since) }))
+        return
       }
 
       if (url.pathname === '/api/upload' && req.method === 'POST') {

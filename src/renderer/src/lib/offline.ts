@@ -28,6 +28,7 @@ export const NEEDS_PC = 'Needs your PC — reconnect to use this.'
 
 /**
  * UI the phone app plugs into shared pages (unset on desktop): Settings → Phone shows the phone's own
- * settings (where models run, offline copy, web search) there.
+ * settings (where models run, offline copy, web search) there; Mind → Settings shows how this phone gets its
+ * thoughts (the connection service's state).
  */
-export const phoneSlots: { settings?: ComponentType } = {}
+export const phoneSlots: { settings?: ComponentType; mind?: ComponentType } = {}

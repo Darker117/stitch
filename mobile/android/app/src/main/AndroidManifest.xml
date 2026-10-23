@@ -58,6 +58,22 @@
             android:name="com.google.mlkit.vision.DEPENDENCIES"
             android:value="barcode_ui" />
 
+        <!-- Stitch's mind: one held request to the PC that brings its thoughts as notifications with the app closed
+             (StitchMindService); started from the app, again after a reboot / update while it's switched on. -->
+        <service
+            android:name=".mind.StitchMindService"
+            android:exported="false"
+            android:foregroundServiceType="remoteMessaging" />
+        <receiver
+            android:name=".mind.StitchMindBoot"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <!-- ONNX Runtime's Android telemetry initializer: its native side is a no-op stub in this build, and it would
              load the 24 MB runtime at app start. Stitch is local-first, so drop it. -->
         <provider
@@ -87,6 +103,11 @@
     <!-- Microphone for voice chat, voice memos and voice samples (asked the first time the WebView wants it); audio settings for WebRTC echo cancellation / routing. -->
     <!-- Stitch's mind: its idle thoughts and dreams as notifications (Android 13+ asks at runtime). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- …and the connection that brings them at once: a foreground service (its own quiet notification), back after a reboot; the user may let it run unrestricted (Android's own dialog). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- "Download" saves into the phone's Pictures / Movies / Music / Download (StitchMedia): MediaStore needs no permission from Android 10; Android 7–9 asks for this the first time. -->

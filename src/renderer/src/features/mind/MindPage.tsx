@@ -21,6 +21,7 @@ import { SearchField, Textarea } from '@/components/ui/input'
 import { Badge, EmptyState } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/overlay'
 import { useMind, useMindUnavailable } from '@/stores/mind'
+import { phoneSlots } from '@/lib/offline'
 import { useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
 import { Card, Meter, MindOrb, span, when } from './parts'
@@ -583,6 +584,7 @@ function Inside({ inside }: { inside: MindInside | null }): React.JSX.Element {
 // ─── Settings ────────────────────────────────────────────────────────────────
 
 function MindSettingsPanel({ status }: { status: MindStatus }): React.JSX.Element {
+  const PhoneMind = phoneSlots.mind
   const settings = useSettings((s) => s.settings)
   const m: MindSettings = settings?.mind ?? {}
   const set = (patch: Partial<MindSettings>): void => void useSettings.getState().update({ mind: patch })
@@ -653,6 +655,7 @@ function MindSettingsPanel({ status }: { status: MindStatus }): React.JSX.Elemen
           checked={m.notify?.phones !== false}
           onChange={(v) => set({ notify: { ...m.notify, phones: v } })}
         />
+        {PhoneMind && m.notify?.phones !== false && <PhoneMind />}
         <SliderField label="At most one every" value={m.notify?.every ?? 60} onChange={(v) => set({ notify: { ...m.notify, every: v } })} min={10} max={480} step={10} format={(v) => (v < 60 ? `${v} min` : `${Math.round((v / 60) * 10) / 10} h`)} />
         <SwitchRow label="Quiet at night" help="None late at night, unless you’re usually up then." checked={m.notify?.quietNight !== false} onChange={(v) => set({ notify: { ...m.notify, quietNight: v } })} />
         <SwitchRow

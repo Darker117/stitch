@@ -471,12 +471,21 @@ function sendThought(message: string, kind: MindThought['kind']): MindThought | 
   state = log(state, 'notify', message, at)
   save()
   emit('mind:thought', t)
+  for (const fn of thoughtWaiters) fn(t)
   return t
 }
 
 /** The thoughts it shared after `since` (for phones that were away; the background check asks over HTTP). */
 export function mindThoughtsSince(since: number): MindThought[] {
   return (state?.outbox ?? []).filter((t) => t.at > since).slice(-20)
+}
+
+const thoughtWaiters = new Set<(t: MindThought) => void>()
+
+/** Each thought as it's shared (the phones' held connection, `GET /api/mind/wait`). */
+export function onMindThought(fn: (t: MindThought) => void): () => void {
+  thoughtWaiters.add(fn)
+  return () => thoughtWaiters.delete(fn)
 }
 
 // ─── The conscious self's side ───────────────────────────────────────────────
