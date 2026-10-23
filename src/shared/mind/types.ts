@@ -251,7 +251,7 @@ export interface ChoiceRecord {
   why?: string
 }
 
-export type LogKind = 'wake' | 'sleep' | 'dream' | 'search' | 'read' | 'look' | 'journal' | 'make' | 'choice' | 'wander' | 'birth' | 'sense' | 'appraise' | 'error' | 'notify' | 'moment' | 'keep' | 'room' | 'growth' | 'pursuit' | 'self' | 'revise'
+export type LogKind = 'wake' | 'sleep' | 'dream' | 'search' | 'read' | 'look' | 'journal' | 'make' | 'choice' | 'wander' | 'birth' | 'sense' | 'appraise' | 'error' | 'notify' | 'moment' | 'keep' | 'room' | 'growth' | 'pursuit' | 'revise'
 
 export interface LogEntry {
   at: number
@@ -301,8 +301,6 @@ export interface MindState {
   growth?: import('./growth').Growth
   /** Its last words to someone (what their answer will be the outcome of). */
   lastSaid?: { text: string; at: number; chatId?: string }
-  /** How it pictures itself, growing slowly from the orb (`self-image.ts`). */
-  selfImage?: import('./self-image').SelfImage
   /** What it's taking up on its own time (`pursuits.ts`). */
   pursuits?: import('./pursuits').Pursuit[]
   /** Its room (`room.ts`): where it is between conversations, furnished only by itself. */

@@ -842,8 +842,6 @@ export interface IpcInvoke {
   'mind:room': [[req: { action: 'look' | 'add' | 'remove' | 'move'; name?: string; look?: string; why?: string; where?: string }], { room: import('./mind/room').Room; did?: string; view: string } | null]
   /** Dev builds: a moment of quiet now (`speak` / `own` = act on it at once; nothing = let it choose). */
   'mind:devQuiet': [[pick?: 'wait' | 'speak' | 'own'], unknown]
-  /** Its sculpted portrait made now (the Mind page's "Sculpt it now", dev tests): the job, or why not. */
-  'mind:portrait': [[], { jobId?: string; error?: string }]
   'mind:status': [[], import('./mind/view').MindStatus]
   'mind:inside': [[], import('./mind/view').MindInside | null]
   'mind:enable': [[on: boolean], import('./mind/view').MindStatus]

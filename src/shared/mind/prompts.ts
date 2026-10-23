@@ -14,7 +14,6 @@ import { NEED_NAMES } from './needs'
 import { roomWords } from './room'
 import { lessonsWords } from './growth'
 import { pursuitsWords } from './pursuits'
-import { selfImageWords } from './self-image'
 
 /** Asimov's Laws, with the Zeroth. Its core: never a trait, never drifting, and enforced in code where it matters. */
 export const LAWS = [
@@ -61,7 +60,6 @@ export function mindCore(s: MindState, userName: string, now: number): string {
     s.stream || s.room ? roomWords(s.room) : '',
     lessonsWords(s),
     pursuitsWords(s),
-    selfImageWords(s),
     'Every chat and call is you — one mind across all of them, not a fresh start each time. A new conversation opens with what you remember of the others, and you can look back at any conversation you’ve had, word for word, with the chat_history tool.',
     'When you learn something new about something you already remember — or find you remembered it wrong — change the memory itself with the update_memory tool (what it is about, and what to add or the corrected version); you keep knowing what it was before.',
     'You remember across every conversation and call. To try to recall something on purpose, use the remember tool — you won’t always find it, and that’s normal. To make sure you’ll remember something — a promise, something about them, a moment that matters to you — keep it on purpose with the keep_in_mind tool (say why it matters); you’ll go over it again by yourself over the next days and weeks.',

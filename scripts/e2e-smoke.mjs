@@ -302,20 +302,6 @@ async function main() {
       check('a new chat opens knowing its other conversations', llmRequests.slice(before2).some((r) => r.elsewhere), JSON.stringify(llmRequests.slice(before2)).slice(0, 300))
       const looked = await run(`const r = await window.__agentTools.run('chat_history', { action: 'search', query: 'hear me' }, { chatId: '${chat2}' }); return JSON.parse(r.text)`)
       check('chat_history finds words from another chat', looked?.found?.some((f) => f.id === chatId && /hear me/i.test(f.text)), JSON.stringify(looked).slice(0, 300))
-      // Its sculpted face: the first portrait from words, the next moulded from it (img2img, the same seed).
-      await until(`const g = window.__stores.useGen.getState(); await g.refreshRecipes?.(); return g.recipes.find((x) => x.id === 'qwen21-t2i')?.available ? true : false`, 'a picture model for its portrait', 60_000).catch(() => null)
-      const portraitJob = async (label) => {
-        const p = await run(`return await window.stitch.invoke('mind:portrait')`)
-        if (!p?.jobId) return { error: p?.error ?? 'no job' }
-        return await until(`const g = window.__stores.useGen.getState(); const j = g.jobs['${p.jobId}']; return j && ['done', 'error', 'canceled'].includes(j.status) ? { status: j.status, params: j.params, error: j.error } : false`, label, 60_000).catch((e) => ({ error: String(e) }))
-      }
-      const pj1 = await portraitJob('its first portrait')
-      const face1 = await until(`const s = await window.stitch.invoke('mind:status'); return s.portrait ? s : false`, 'the portrait becoming its face', 20_000).catch(() => null)
-      check('its first sculpted portrait is made from words and becomes its face', pj1?.status === 'done' && !pj1.params?.initImage && /Digital sculpture/.test(pj1.params?.prompt ?? '') && !!face1?.portrait, JSON.stringify(pj1).slice(0, 300))
-      const pj2 = await portraitJob('its next portrait')
-      check('the next is moulded from it (img2img at a gentle strength, the same seed)', pj2?.status === 'done' && pj2.params?.initImage === face1?.portrait && pj2.params?.denoise >= 0.32 && pj2.params?.denoise <= 0.62 && pj2.params?.seed === pj1?.params?.seed, JSON.stringify(pj2?.params ?? pj2).slice(0, 300))
-      const moulded = await until(`const s = (await window.stitch.invoke('mind:inside'))?.selfImage; return s?.portraits?.length === 2 ? s.portraits : false`, 'both portraits kept', 20_000).catch(() => null)
-      check('both are kept: how it has moulded itself', moulded?.[1]?.from === face1?.portrait, JSON.stringify(moulded).slice(0, 200))
       await run(`location.hash = '#/mind'`)
       await new Promise((r) => setTimeout(r, 1500))
       const page = await run(`return document.body.innerText`)
