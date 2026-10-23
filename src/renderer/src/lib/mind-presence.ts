@@ -7,6 +7,7 @@ import type { MindPresence } from '@shared/mind/view'
 import type { SilenceAct } from '@shared/mind/silence'
 import { invoke, on } from './api'
 import { useSettings } from '@/stores/settings'
+import { isPhone } from './platform'
 
 let viewing: string | null = null
 let calling: string | null = null
@@ -73,7 +74,9 @@ export function noteTyping(): void {
 export function installMindPresence(): void {
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', report)
   on('mind:urge', (u) => {
-    const mine = u.chatId === calling || (u.chatId === viewing && seen())
+    // Something it decided to do for them runs in its own chat on the PC's window, seen or not (never on a phone);
+    // everything else only where the chat is on screen (or has a call).
+    const mine = u.background ? !isPhone : u.chatId === calling || (u.chatId === viewing && seen())
     if (!mine) return
     void (async () => {
       let did: SilenceAct = 'waited'

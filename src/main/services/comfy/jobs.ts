@@ -1298,9 +1298,24 @@ function pictureBefore(job: GenJob): string | undefined {
 }
 
 /** Attach results to whatever asked for them, even if that screen is closed. */
+/** Hooks other services register for their origin (`onOriginDone`: the mind's own pictures). */
+const originHooks = new Map<string, (job: GenJob, assets: Asset[]) => void>()
+export function onOriginDone(type: string, fn: (job: GenJob, assets: Asset[]) => void): void {
+  originHooks.set(type, fn)
+}
+
 function runHooks(job: GenJob, assets: Asset[]): void {
   const o = job.origin
   if (!o || !assets.length) return
+  const hook = originHooks.get(o.type)
+  if (hook) {
+    try {
+      hook(job, assets)
+    } catch (err) {
+      console.warn('[jobs] origin hook', o.type, err)
+    }
+    return
+  }
   if (o.type === 'music') {
     musicJobDone(job, assets)
     return

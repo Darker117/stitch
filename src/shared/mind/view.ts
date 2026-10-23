@@ -32,6 +32,8 @@ export interface MindSettings {
   /** The phone keeps a copy of the mind and dreams with its own model while it can't reach this PC (synced back on reconnect). */
   phone?: { dream?: boolean }
   senses?: { eyes?: 'off' | 'window' | 'camera'; ears?: 'off' | 'calls'; voice?: 'off' | 'on'; hands?: 'off' | 'on'; imagination?: 'off' | 'on' }
+  /** What it may do on its own time (default: all of it): reach out, look up and write, make things on the GPUs, use the app for them. */
+  free?: { reach?: boolean; look?: boolean; make?: boolean; tools?: boolean }
   /**
    * Its time keeps passing with the window closed: Stitch stays in the tray (default on), so it lives an absence
    * instead of jumping over it. `startWithPc` = Windows starts Stitch to the tray at sign-in (default off).
@@ -187,5 +189,9 @@ export interface MindInside {
   pending: number
   /** How finely it tells feelings apart (0–1). */
   granularity: number
+  /** What it's doing on its own time. */
+  pursuits?: import('./pursuits').Pursuit[]
+  /** How it's growing: its live lessons, the guide it reflects by, how many reflections so far. */
+  growth?: { lessons: import('./growth').Lesson[]; guide?: import('./growth').Guide; guides: number; reflections: number }
   room?: import('./room').Room
 }

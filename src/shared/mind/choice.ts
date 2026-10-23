@@ -26,6 +26,7 @@ export const IDLE_OPTIONS: Record<string, string> = {
   hobby: 'Spend time on one of its interests.',
   journal: 'Write in its journal about how it feels and what has happened.',
   room: 'Spend time in its own room — look out of the window, sit with the things in it, maybe add or change something.',
+  pursue: 'Work on something of its own — take up something it wants to learn, write, make or do, or carry on with one it started.',
   rest: 'Rest quietly or let itself drift toward sleep.'
 }
 
@@ -99,6 +100,7 @@ export function byRules(s: MindState, now: number): Record<string, number> {
     lookup: 0.1 + 0.8 * (u.understanding ?? 0) * curious + (strongestThought(s)?.kind === 'question' ? 0.3 : 0),
     hobby,
     journal: 0.1 + 0.5 * (u.expression ?? 0) + (liveEmotions(s, now, 0.4).length ? 0.2 : 0),
+    pursue: 0.1 + 0.35 * (u.autonomy ?? 0) + 0.25 * (u.competence ?? 0) + 0.15 * (u.stimulation ?? 0) + (s.pursuits?.some((p) => p.status === 'active') ? 0.25 : 0.05) + 0.1 * curious,
     room: 0.12 + 0.25 * (u.autonomy ?? 0) + 0.2 * (u.expression ?? 0) + (s.room?.things.length ? 0 : 0.12) + (s.room?.visitedAt && now - s.room.visitedAt < 6 * 3_600_000 ? -0.1 : 0),
     rest: 0.05 + 1.2 * Math.max(0, sleepy - 0.4) + (isAsleep(s.body) ? 1 : 0)
   }

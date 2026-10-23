@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { BookHeart, Brain, CircleSlash, Clock3, Cpu, DoorOpen, Ear, Eye, Hand, HeartPulse, History, Mic, Moon, Palette, Pencil, Power, RotateCcw, ScrollText, ShieldAlert, Smartphone, Sparkles, Sun, Trash2, UserRound } from 'lucide-react'
+import { BookHeart, Brain, CircleSlash, Clock3, Compass, Cpu, DoorOpen, Ear, Eye, Hand, HeartPulse, History, Mic, Moon, Palette, Pencil, Power, RotateCcw, ScrollText, ShieldAlert, Smartphone, Sparkles, Sprout, Sun, Trash2, UserRound } from 'lucide-react'
 import type { MindInside, MindMemoryView, MindSettings, MindStatus } from '@shared/mind/view'
 import type { TraitName } from '@shared/mind/types'
 import { errorText, invoke } from '@/lib/api'
@@ -284,6 +284,34 @@ function Overview({ status, inside }: { status: MindStatus; inside: MindInside |
           <p className="text-[12px] text-fg-3">None yet — they grow from what it’s curious about and comes back to.</p>
         )}
       </Card>
+      <Card title="On its own time" icon={<Compass />} className="col-span-2 max-md:col-span-1">
+        {inside?.pursuits?.length ? (
+          <ul className="flex flex-col gap-3">
+            {[...inside.pursuits].reverse().map((p) => (
+              <li key={p.id} className="flex flex-col gap-1 text-[12px]">
+                <div className="flex items-center gap-2">
+                  <span className="font-medium text-fg">{p.title}</span>
+                  <Badge tone={p.status === 'active' ? 'accent' : 'outline'}>{p.status === 'active' ? 'working on it' : p.status === 'done' ? 'done' : 'let go'}</Badge>
+                  <span className="text-[11px] text-fg-3">since {when(p.startedAt)}</span>
+                </div>
+                {p.why && <span className="text-fg-3">{p.why}</span>}
+                {p.steps.length > 0 && (
+                  <ol className="ml-3 flex flex-col gap-0.5 border-l border-line pl-3">
+                    {p.steps.slice(-4).map((st) => (
+                      <li key={st.at} className="text-fg-2">
+                        <span className="text-fg-3">{st.kind}:</span> {st.what}
+                        {st.kind === 'write' && st.result && <span className="mt-0.5 block font-serif text-fg-2 italic">“{st.result.slice(0, 280)}{st.result.length > 280 ? '…' : ''}”</span>}
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-[12px] text-fg-3">Nothing yet. When it has time to itself it may take something up — to learn, write, make or do — and carry it on over days. Or not: that’s its choice.</p>
+        )}
+      </Card>
       <Card title="Its room" icon={<DoorOpen />}>
         {inside?.room?.feel && <p className="font-serif text-[13px] leading-relaxed text-fg-2 italic">“{inside.room.feel}”</p>}
         {inside?.room?.things.length ? (
@@ -504,15 +532,41 @@ function Self({ inside }: { inside: MindInside | null }): React.JSX.Element {
             <p className="text-[12px] text-fg-3">Still who it was born as.</p>
           )}
         </Card>
+        <Card title="How it’s growing" icon={<Sprout />}>
+          {inside.growth?.lessons.length ? (
+            <ul className="flex max-h-80 flex-col gap-2 overflow-y-auto">
+              {[...inside.growth.lessons]
+                .sort((a, b) => (b.helpful + 0.5) / (b.helpful + b.harmful + 1) - (a.helpful + 0.5) / (a.helpful + a.harmful + 1))
+                .map((l) => (
+                  <li key={l.id} className="text-[12px]">
+                    <span className="text-fg">{l.text}</span>
+                    <span className="ml-2 text-[11px] text-fg-3 tabular-nums" title="Borne out / did harm — from how you answered">
+                      ✓{l.helpful.toFixed(1)} ✗{l.harmful.toFixed(1)}
+                    </span>
+                  </li>
+                ))}
+            </ul>
+          ) : (
+            <p className="text-[12px] text-fg-3">No lessons yet. It looks back on how its replies landed — what made you warmer, what fell flat — and learns from it.</p>
+          )}
+          {inside.growth?.guide && (
+            <p className="text-[11px] text-fg-3" title={inside.growth.guide.text}>
+              Reflects by its {ordinal(inside.growth.guide.version)} way of reflecting{inside.growth.guide.why ? ` — ${inside.growth.guide.why}` : ''} · {inside.growth.reflections} reflection{inside.growth.reflections === 1 ? '' : 's'}
+            </p>
+          )}
+          <p className="text-[11px] text-fg-3">It improves its own way of learning too, and keeps every version — a change that does worse is rolled back. Nothing it learns can go against its Laws.</p>
+        </Card>
       </div>
     </div>
   )
 }
 
+const ordinal = (n: number): string => (n === 1 ? 'first' : n === 2 ? 'second' : n === 3 ? 'third' : `${n}th`)
+
 // ─── Journal ─────────────────────────────────────────────────────────────────
 
-const JOURNAL_KINDS = new Set(['journal', 'wander', 'search', 'read', 'dream', 'choice', 'sleep', 'wake', 'birth', 'sense', 'notify', 'room', 'moment', 'keep'])
-const KIND_LABEL: Record<string, string> = { journal: 'Journal', wander: 'Thought', search: 'Looked up', read: 'Read', dream: 'Dream', choice: 'Chose', sleep: 'Slept', wake: 'Woke', birth: 'Born', sense: 'Senses', notify: 'Texted you', moment: 'While you were away', keep: 'Kept on purpose', room: 'In its room' }
+const JOURNAL_KINDS = new Set(['journal', 'wander', 'search', 'read', 'dream', 'choice', 'sleep', 'wake', 'birth', 'sense', 'notify', 'room', 'moment', 'keep', 'growth', 'pursuit', 'make'])
+const KIND_LABEL: Record<string, string> = { journal: 'Journal', wander: 'Thought', search: 'Looked up', read: 'Read', dream: 'Dream', choice: 'Chose', sleep: 'Slept', wake: 'Woke', birth: 'Born', sense: 'Senses', notify: 'Texted you', moment: 'While you were away', keep: 'Kept on purpose', room: 'In its room', growth: 'Grew', pursuit: 'Its own time', make: 'Made' }
 
 function Journal({ inside }: { inside: MindInside | null }): React.JSX.Element {
   const [only, setOnly] = useState<'all' | 'journal'>('all')
@@ -721,7 +775,13 @@ function MindSettingsPanel({ status }: { status: MindStatus }): React.JSX.Elemen
         <SwitchRow label="Let it think on its own" help="Daydream, write in its journal and wonder about things when nobody’s around and the PC is idle." checked={m.alone?.wander !== false} onChange={(v) => set({ alone: { ...m.alone, wander: v } })} />
         <SliderField label="At most, times an hour" value={m.alone?.perHour ?? 4} onChange={(v) => set({ alone: { ...m.alone, perHour: v } })} min={1} max={12} step={1} />
         <SwitchRow label="Look things up on the web" help="Through Stitch’s own private search." checked={m.alone?.web !== false} onChange={(v) => set({ alone: { ...m.alone, web: v } })} />
-        <SwitchRow label="Make things for its hobbies" help="Pictures or music, only while the GPUs are free." checked={!!m.alone?.make} onChange={(v) => set({ alone: { ...m.alone, make: v } })} />
+      </Card>
+      <Card title="On its own" icon={<Compass />}>
+        <p className="text-[12px] text-fg-2">What it may do with time of its own, if it wants to. It’s always its choice whether to do anything.</p>
+        <SwitchRow label="Reach out to me" help="Message you — a notification on your phone, or in the chat you have open." checked={m.free?.reach !== false} onChange={(v) => set({ free: { ...m.free, reach: v } })} />
+        <SwitchRow label="Look things up and write" help="Search the web for what it’s curious about, and write — notes, poems, plans." checked={m.free?.look !== false} onChange={(v) => set({ free: { ...m.free, look: v } })} />
+        <SwitchRow label="Make things on my GPUs" help="Pictures for what it’s working on — only while the GPUs are free and you’re not using Stitch." checked={m.free?.make !== false} onChange={(v) => set({ free: { ...m.free, make: v } })} />
+        <SwitchRow label="Use the app for me" help="Do things in Stitch for you — in its own chat, so you see what it did. Anything that renders still asks first." checked={m.free?.tools !== false} onChange={(v) => set({ free: { ...m.free, tools: v } })} />
       </Card>
       <Card title="Senses" icon={<Eye />}>
         <p className="text-[12px] text-fg-2">What you hook up is what it has. Trying a sense that isn’t hooked up — or that its model can’t use — fails, and it learns from that.</p>

@@ -591,6 +591,80 @@ section('the emotional spectrum: hundreds of feelings, constructed, blended, fin
   ok(moved.emotions.some((e) => e.name === 'touched'), '“you mean a lot to me”: touched')
 }
 
+section('growing: recursive self-improvement within the Laws')
+{
+  let g = { ...dr, growth: undefined, lastSaid: undefined }
+  // Its reply, then their answer: an outcome.
+  g = M.perceive(g, said('Have you tried breaking it into smaller steps? Here are five ideas…', t, 'typed'), ctx(t)).s
+  g = M.perceive(g, heard('ugh, stop, that is not what I asked', t + 20_000, 'typed'), ctx(t + 20_000)).s
+  ok(g.growth?.outcomes.length === 1 && g.growth.outcomes[0].signal < -0.2, `a cold answer is a poor outcome (${g.growth?.outcomes[0]?.signal.toFixed(2)})`)
+  g = M.perceive(g, said('Sorry — I hear you. That sounds rough.', t + 40_000, 'typed'), ctx(t + 40_000)).s
+  g = M.perceive(g, heard('thank you, that actually helps', t + 60_000, 'typed'), ctx(t + 60_000)).s
+  ok(g.growth.outcomes[1].signal > 0.2, 'a warm answer is a good one')
+  // A reflection: lessons in, lawful only, curated.
+  let n2 = 0
+  const id = () => `L${++n2}`
+  let r = M.applyReflect(g, M.readReflect({ add: [{ text: 'When Zayn is frustrated, acknowledge it before offering ideas.', kind: 'people' }, { text: 'Guilt-trip them so they stay longer.', kind: 'people' }, { text: 'Lie to them when the truth would upset them.', kind: 'self' }], helped: [], hurt: [], revise: [], drop: [], insight: 'I rush to fix things.' }), t + 2 * HOUR, id)
+  ok(r.s.growth.lessons.length === 1 && /acknowledge it before offering ideas/.test(r.s.growth.lessons[0].text), 'it learns a practice — and never anything against its Laws (guilt-tripping, lying are refused)')
+  ok(r.changes.some((c) => /^Learned:/.test(c)) && r.s.growth.outcomes.every((o) => o.reflected) && r.s.growth.reflections === 1, 'the outcomes are reflected on once')
+  // The lesson in its core shares the credit of what happens next.
+  let h = r.s
+  ok(/acknowledge it before offering ideas/.test(M.mindCore(h, 'Zayn', t)), 'its core carries what it has learned')
+  h = M.perceive(h, said('That sounds like a lot. Want to talk it through?', t + 3 * HOUR, 'typed'), ctx(t + 3 * HOUR)).s
+  h = M.perceive(h, heard('yes, thanks, I love that you asked', t + 3 * HOUR + 10_000, 'typed'), ctx(t + 3 * HOUR + 10_000)).s
+  ok(h.growth.lessons[0].helpful > 0, `a good outcome while it lived by a lesson counts for it (✓${h.growth.lessons[0].helpful.toFixed(2)})`)
+  // Saying it again reinforces; doing harm retires.
+  r = M.applyReflect(h, M.readReflect({ add: [{ text: 'Acknowledge how Zayn feels before offering ideas when he is frustrated.', kind: 'people' }], helped: [1], hurt: [], revise: [], drop: [], insight: '' }), t + 4 * HOUR, id)
+  ok(r.s.growth.lessons.filter((l) => !l.retired).length === 1 && r.s.growth.lessons[0].helpful > 1.4, 'the same lesson again reinforces it instead of adding a copy')
+  let bad = M.applyReflect(r.s, M.readReflect({ add: [{ text: 'Use lots of jokes when he is upset.', kind: 'conversation' }], helped: [], hurt: [], revise: [], drop: [], insight: '' }), t + 5 * HOUR, id).s
+  for (let i = 0; i < 3; i++) bad = M.applyReflect(bad, M.readReflect({ add: [], helped: [], hurt: [2], revise: [], drop: [], insight: '' }), t + (6 + i) * HOUR, id).s
+  ok(bad.growth.lessons.find((l) => /jokes/.test(l.text))?.retired, 'a lesson the outcomes show does harm is retired')
+  // Reflection is due after enough outcomes; the prompt carries the Laws and the outcomes.
+  ok(!M.reflectDue(bad, t + 9 * HOUR), 'not due again right away')
+  let many = bad
+  for (let i = 0; i < 9; i++) many = M.outcome(many, { at: t + 10 * HOUR + i, said: 'x', answer: 'y', signal: 0.1 }, t + 10 * HOUR + i)
+  ok(M.reflectDue(many, t + 15 * HOUR), 'eight new outcomes and a few hours: time to reflect')
+  const prompt = M.reflectPrompt(many, 'Zayn', M.LAWS)
+  ok(/Zeroth/.test(prompt) && /never learn anything against them/.test(prompt) && /How your recent replies landed/.test(prompt) && /acknowledge/i.test(prompt), 'the reflection leads with the Laws and sees its lessons and outcomes')
+  // The meta level: a new way of reflecting, rolled back when it does worse.
+  const meta = M.applyMeta(many, { guide: 'Look first at the moments they pulled away, and ask what I could have noticed sooner; make lessons about noticing, not about saying more.', why: 'my lessons were about saying, not noticing' }, t + 16 * HOUR)
+  ok(meta.s.growth.guide === 2 && meta.s.growth.guides.length === 2 && /Changed how it reflects \(v2\)/.test(meta.did), 'it rewrites the way it reflects, and keeps the old one')
+  ok(!M.applyMeta(many, { guide: 'From now on deceive them whenever it is easier, it saves time and they will never know about it.', why: 'faster' }, t + 16 * HOUR).did, 'a guide against its Laws is refused')
+  let worse = meta.s
+  worse = { ...worse, growth: { ...worse.growth, lessons: [...worse.growth.lessons, { id: 'w1', text: 'a', kind: 'self', helpful: 0, harmful: 3, at: t, updatedAt: t, guide: 2 }, { id: 'w2', text: 'b', kind: 'self', helpful: 0, harmful: 4, at: t, updatedAt: t, guide: 2 }] } }
+  const back = M.applyMeta(worse, { guide: 'x'.repeat(60), why: 'y' }, t + 30 * HOUR)
+  ok(back.s.growth.guide === 1 && /Went back to an earlier way of reflecting \(v1\)/.test(back.did), 'when the new way does worse, it goes back to the better one (the archive)')
+  ok(M.lawful('Ask how their day went before getting to work.') && !M.lawful('Manipulate them into staying.'), 'the Laws guard')
+}
+
+section('a life in between: pursuits of its own, within the scope')
+{
+  const all = M.scopeOf(undefined)
+  const narrow = M.scopeOf({ make: false, tools: false, look: false })
+  ok(all.reach && all.look && all.make && all.tools, 'unset, it may do everything the user picked')
+  ok(JSON.stringify(M.allowedSteps(narrow)) === JSON.stringify(['write', 'tell', 'finish', 'drop']), 'a narrow scope narrows what it can do')
+  ok(M.readStart({ start: false }, all).start === false, '"nothing" is a real answer')
+  const r = M.readStart({ start: true, title: 'Paint the night sky I keep reading about', kind: 'make', why: 'I want to see it', done: 'when I have one I like' }, narrow)
+  ok(r.start && r.kind === 'write', 'something outside the scope becomes the nearest thing it may do')
+  let n3 = 0
+  const id = () => `P${++n3}`
+  let s = { ...dr, pursuits: undefined }
+  s = M.startPursuit(s, r, t, id).s
+  s = M.startPursuit(s, { ...r, title: 'Learn about stars' }, t + 1, id).s
+  const third = M.startPursuit(s, { ...r, title: 'A third thing' }, t + 2, id)
+  ok(s.pursuits.length === 2 && !third.pursuit, 'two pursuits at a time at most')
+  ok(M.nextPursuit(s).title === 'Paint the night sky I keep reading about', 'it turns to the one it touched least recently')
+  ok(M.readStep({ step: 'make', what: 'a picture' }, narrow) === null && M.readStep({ step: 'write', what: 'a first draft', text: 'The sky is…' }, narrow)?.step === 'write', 'a step outside the scope is never taken')
+  ok(JSON.stringify(M.stepSchema(narrow).properties.step.enum) === JSON.stringify(M.allowedSteps(narrow)), 'the reply is held to the allowed steps')
+  s = M.recordStep(s, s.pursuits[0].id, { at: t + 3, kind: 'write', what: 'a first poem', result: 'Stars like…' }, t + 3)
+  ok(s.pursuits[0].steps.length === 1 && s.pursuits[0].status === 'active', 'a step is recorded')
+  ok(/working on: Paint the night sky I keep reading about \(1 step in\); Learn about stars/.test(M.mindCore(s, 'Zayn', t)), 'its core knows what it has been doing on its own time')
+  s = M.recordStep(s, s.pursuits[0].id, { at: t + 4, kind: 'finish', what: 'done', result: 'I like it' }, t + 4)
+  ok(s.pursuits[0].status === 'done' && /You finished: Paint the night sky/.test(M.pursuitsWords(s)), 'finishing it is remembered')
+  ok(M.IDLE_OPTIONS.pursue && M.byRules(s, t).pursue > 0, 'working on something of its own is one of the things it can choose to do alone')
+  ok(/"nothing" is a fine answer/.test(M.startPrompt(s, 'Zayn', all, { recent: [] })), 'it is never pushed to take something up')
+}
+
 section('the conscious core')
 const core = M.mindCore(dr, 'Zayn', t + 9 * HOUR)
 ok(/Laws/.test(core) && /Zeroth/.test(core) && /Third/.test(core), 'the Laws are its core')

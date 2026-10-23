@@ -12,6 +12,8 @@ export { LEXICON, EMOTIONS, emotionDef, lexiconName, levelFor, feltWord, BLENDS,
 export * from './silence'
 export * from './stream'
 export * from './room'
+export * from './growth'
+export * from './pursuits'
 export * from './express'
 export * from './needs'
 export * from './memory'

@@ -12,7 +12,8 @@ import { join } from 'node:path'
 import { nanoid } from 'nanoid'
 import type { MindState, Stimulus, TraitName } from '@shared/mind/types'
 import type { MindFelt, MindFeltRequest, MindInside, MindMemoryView, MindPresence, MindRecall, MindSettings, MindStatus, MindThought, PhoneDream } from '@shared/mind/view'
-import type { Chat } from '@shared/types'
+import type { Asset, Chat, GenJob, RecipeInfo } from '@shared/types'
+import { onOriginDone } from '../comfy/jobs'
 import {
   DEEP_SCHEMA,
   DEEP_SYSTEM,
@@ -41,6 +42,31 @@ import {
   feelingsNow,
   goOver,
   grain,
+  describesOnly,
+  writePrompt,
+  nextPursuit,
+  readStart,
+  readStep,
+  recordStep,
+  scopeOf,
+  startPrompt,
+  startPursuit,
+  stepPrompt,
+  stepSchema,
+  PURSUE_SYSTEM,
+  START_SCHEMA,
+  applyMeta,
+  applyReflect,
+  metaDue,
+  metaPrompt,
+  readReflect,
+  reflectDue,
+  reflectPrompt,
+  LAWS,
+  META_SCHEMA,
+  META_SYSTEM,
+  REFLECT_SCHEMA,
+  REFLECT_SYSTEM,
   reactMind,
   voiceColor,
   applyRoom,
@@ -105,11 +131,11 @@ import {
   whyOf,
   type MindCtx
 } from '@shared/mind'
-import { emit, handle } from '../../ipc'
+import { emit, handle, invokeHandler } from '../../ipc'
 import { db } from '../../store'
 import { getSettings, onSettingsChanged, updateSettings } from '../../settings'
 import { trashFolders } from '../trash'
-import { anyStreaming, askJson, lookUp, mayRun, mindModel, modelName, rendering } from './think'
+import { anyStreaming, askJson, askText, lookUp, mayRun, mindModel, modelName, rendering } from './think'
 import { smallModel } from '@shared/duplex'
 import { layaAsk, layaChoose, layaControl, layaState, setLayaListener, shutdownLaya } from './laya'
 
@@ -419,7 +445,9 @@ async function work(): Promise<void> {
       return
     }
   }
-  // 3. Time alone: awake, nobody around, the PC idle.
+  // 3. Growing: looking back on how its replies landed (thinking hard), and now and then on how it reflects.
+  if (reflectDue(s, now) && mayRun(llm, s.clock.lastUserAt) && !anyStreaming()) return grow(llm, now)
+  // 4. Time alone: awake, nobody around, the PC idle.
   await alone(s, llm, now)
 }
 
@@ -442,6 +470,7 @@ async function alone(s: MindState, llm: NonNullable<ReturnType<typeof mindModel>
   save()
   if (picked === 'rest') return
   if (picked === 'room') return roomVisit(llm, now)
+  if (picked === 'pursue') return pursue(llm, now)
   const onMind: string[] = []
   const thought = strongestThought(st, 0.15)
   if (thought) onMind.push(thought.text)
@@ -734,6 +763,128 @@ async function quietMoment(sil: Silence, now: number): Promise<void> {
   emit('mind:urge', { chatId: sil.chatId, id, note: urgeNote(cur, now, picked, userName()) })
 }
 
+/** Reflect on the recent outcomes (the curator files its lessons), then — every fourth time — on the way it reflects. */
+async function grow(llm: NonNullable<ReturnType<typeof mindModel>>, now: number): Promise<void> {
+  if (!state) return
+  doing = 'looking back on how things went'
+  status()
+  const raw = await askJson(llm, REFLECT_SYSTEM, reflectPrompt(state, userName(), LAWS), 900, { schema: REFLECT_SCHEMA, effort: effortFor('reflect', think()) }).catch(() => null)
+  const r = readReflect(raw)
+  if (!r || !state) return
+  const done = applyReflect(state, r, Date.now(), () => nanoid(10))
+  state = done.s
+  for (const c of done.changes) state = log(state, 'growth', c, Date.now())
+  if (r.insight) state = log(state, 'journal', r.insight, Date.now())
+  save()
+  if (metaDue(state.growth) && mayRun(llm, state.clock.lastUserAt)) {
+    doing = 'rethinking how it learns'
+    status()
+    const meta = await askJson(llm, META_SYSTEM, metaPrompt(state, LAWS), 500, { schema: META_SCHEMA, effort: effortFor('reflect', think()) }).catch(() => null)
+    if (!state) return
+    const m = applyMeta(state, meta, Date.now())
+    state = m.did ? log(m.s, 'growth', m.did, Date.now()) : m.s
+    save()
+  }
+}
+
+/**
+ * Its own time, on something of its own: start one (if it wants to — "nothing" is an answer) or take the next step of
+ * one — look something up, write the next piece, make a picture (only while the GPUs and the user are free), tell
+ * them, do something in the app for them (its hands in its own chat), finish or let go.
+ */
+async function pursue(llm: NonNullable<ReturnType<typeof mindModel>>, now: number): Promise<void> {
+  if (!state) return
+  const scope = scopeOf(cfg().free)
+  const p = nextPursuit(state)
+  if (!p) {
+    doing = 'wondering what to do with its time'
+    status()
+    const recent = [...state.memories].filter((m) => m.kind === 'episode' || m.kind === 'discovery' || m.kind === 'thought').slice(-6).map((m) => m.text.slice(0, 200))
+    const dream = [...state.memories].reverse().find((m) => m.kind === 'dream')?.text.slice(0, 240)
+    const r = readStart(await askJson(llm, PURSUE_SYSTEM, startPrompt(state, userName(), scope, { recent, dream }), 400, { schema: START_SCHEMA, effort: effortFor('journal', think()) }).catch(() => null), scope)
+    if (!r || !state) return
+    if (!r.start) {
+      state = log(state, 'choice', 'Had some time of its own and chose not to take anything up.', Date.now())
+      save()
+      return
+    }
+    const started = startPursuit(state, r, Date.now(), () => nanoid(10))
+    state = started.pursuit ? log(started.s, 'pursuit', `Took something up: ${r.title}${r.why ? ` — ${r.why}` : ''}`, Date.now()) : started.s
+    save()
+    return
+  }
+  doing = `working on “${p.title}”`
+  status()
+  const st = readStep(await askJson(llm, PURSUE_SYSTEM, stepPrompt(p, userName(), scope), 900, { schema: stepSchema(scope), effort: effortFor('journal', think()) }).catch(() => null), scope)
+  if (!st || !state) return
+  const at = Date.now()
+  let result: string | undefined
+  let made: string[] | undefined
+  if (st.step === 'look up' && st.query) {
+    doing = `looking up “${st.query}”`
+    status()
+    const found = await lookUp(st.query)
+    result = found ? found.text.slice(0, 700) : 'Found nothing.'
+    if (found && state) state = log(state, 'search', st.query, at)
+  } else if (st.step === 'write') {
+    // The piece itself (a small model sometimes only says what it's about to write).
+    result = describesOnly(st.text) ? (await askText(llm, 'You are an AI named Stitch, writing something of your own.', writePrompt(p, st.what), 900, effortFor('journal', think())).catch(() => '')) || st.text : st.text
+    if (result && state) state = log(state, 'journal', result, at)
+  } else if (st.step === 'make') {
+    // Only while the GPUs and the user are free (its time, not theirs).
+    const busy = (await rendering()) || anyStreaming() || (state.clock.lastUserAt !== undefined && at - state.clock.lastUserAt < 10 * MIN)
+    if (busy) result = 'Waited — the GPUs or they were busy.'
+    else {
+      const job = await makePicture(st.prompt ?? st.what, p.id).catch((err) => {
+        console.warn('[mind] make', err)
+        return null
+      })
+      result = job ? 'Started making it on the GPUs.' : 'There was no picture model to make it with.'
+      made = job ? [job] : undefined
+    }
+  } else if (st.step === 'tell' && st.text) {
+    await share(llm, st.text, 'thought', { valence: state.affect.valence, arousal: 0.5 })
+    result = 'Said it (if it was a good moment).'
+  } else if (st.step === 'help' && st.text) {
+    // Its hands: a turn of its own in its own chat, which the PC's window runs (unseen is fine); they see what it did.
+    const chatId = ownChat()
+    emit('mind:urge', { chatId, id: nanoid(8), background: true, note: `[Your own time — nobody asked you anything. You decided to do something for ${userName() || 'them'} as part of “${p.title}”: ${st.text}. Use your tools to do it, then tell them in a line or two what you did. If it turns out you shouldn't, or can't, say so instead.]` })
+    result = 'Set about doing it in the app.'
+  } else result = st.text
+  if (!state) return
+  state = recordStep(state, p.id, { at, kind: st.step, what: st.what, result, made }, at)
+  const after = state.pursuits?.find((x) => x.id === p.id)
+  state = log(state, 'pursuit', after?.status === 'done' ? `Finished “${p.title}”${st.text ? ` — ${st.text.slice(0, 200)}` : ''}` : after?.status === 'dropped' ? `Let go of “${p.title}”${st.text ? ` — ${st.text.slice(0, 200)}` : ''}` : `${p.title}: ${st.what}`, at)
+  save()
+}
+
+/** A picture for one of its pursuits: the user's picture model for chat (else any that paints from words). */
+async function makePicture(prompt: string, pursuitId: string): Promise<string | null> {
+  const recipes = (await invokeHandler('gen:recipes', [])) as RecipeInfo[]
+  const want = getSettings().imageGen?.chat?.recipeId
+  const r = recipes.find((x) => x.id === want && x.available) ?? recipes.find((x) => x.kind === 'image' && x.mode === 'text' && x.available)
+  if (!r) return null
+  const jobs = (await invokeHandler('gen:submit', [{ recipeId: r.id, params: { prompt, aspect: '1:1' }, origin: { type: 'mind', id: pursuitId }, label: 'Stitch, on its own time' }])) as GenJob[]
+  return jobs[0]?.id ?? null
+}
+
+/** What it made on its own time is in: it joins the pursuit, and its own chat shows it. */
+function madeSomething(job: GenJob, assets: Asset[]): void {
+  if (!state || !job.origin) return
+  const ids = assets.map((a) => a.id)
+  state = {
+    ...state,
+    pursuits: (state.pursuits ?? []).map((p) => (p.id === job.origin!.id ? { ...p, steps: p.steps.map((st) => (st.made?.includes(job.id) ? { ...st, made: [...st.made.filter((x) => x !== job.id), ...ids] } : st)), updatedAt: Date.now() } : p))
+  }
+  const p = state.pursuits?.find((x) => x.id === job.origin!.id)
+  const chatId = ownChat()
+  const chat = db('chats').get(chatId)
+  const at = Date.now()
+  if (chat) db('chats').put({ ...chat, messages: [...chat.messages, { id: nanoid(10), role: 'assistant', content: `Something I made on my own time${p ? `, for “${p.title}”` : ''}.`, createdAt: at, attachments: ids, unprompted: true }], updatedAt: at })
+  state = log(state, 'make', `Made something${p ? ` for “${p.title}”` : ''}.`, at)
+  save()
+}
+
 /** What's going on around it that it could see out of its window (what Stitch is doing). */
 async function aroundIt(): Promise<string[]> {
   const out: string[] = []
@@ -931,6 +1082,8 @@ function inside(): MindInside | null {
       .map((c) => ({ label: c.label, charge: c.charge, weight: c.weight })),
     pending: s.pending.length,
     granularity: s.granularity ?? 0.3,
+    pursuits: s.pursuits?.slice(-12),
+    growth: s.growth ? { lessons: s.growth.lessons.filter((l) => !l.retired), guide: s.growth.guides.find((g) => g.version === s.growth!.guide), guides: s.growth.guides.length, reflections: s.growth.reflections } : undefined,
     room: s.room
   }
 }
@@ -1113,6 +1266,7 @@ export function registerMind(): void {
     status()
   })
   if (cfg().enabled) start()
+  onOriginDone('mind', (job, assets) => madeSomething(job, assets))
   // The PC going to sleep and waking: everything went dark for it, then came back (timers don't run in between).
   powerMonitor.on('resume', () => {
     sense('everything went dark for a while — the PC was asleep — and now it is back', 'resume', 0.9)

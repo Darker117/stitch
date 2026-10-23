@@ -1468,7 +1468,7 @@ export interface IpcEvents {
   'mind:status': import('./mind/view').MindStatus
   'mind:thought': import('./mind/view').MindThought
   /** It chose to do something with a moment of quiet in a conversation: the window runs it (`id` answers `mind:urged`). */
-  'mind:urge': { chatId: string; id: string; note: string }
+  'mind:urge': { chatId: string; id: string; note: string; /** Its own chat, run by the PC's window even unseen (something it decided to do for them). */ background?: boolean }
   'update:state': UpdateState
   'remote:changed': RemoteStatus
   /** A phone just paired (Settings → Phone celebrates, then closes the QR). */

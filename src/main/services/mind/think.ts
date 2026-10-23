@@ -116,6 +116,18 @@ export async function askJson(llm: LlmChoice, system: string, prompt: string, ma
   return first ?? (effort !== 'off' ? once('off') : null)
 }
 
+/** A short piece of plain text from the mind model (something it writes on its own time). */
+export async function askText(llm: LlmChoice, system: string, prompt: string, maxTokens: number, effort: ThinkingEffort = 'off'): Promise<string> {
+  const ac = new AbortController()
+  const timer = setTimeout(() => ac.abort(), 6 * MIN)
+  try {
+    const r = await runLlm({ connectorId: llm.connectorId, model: llm.model, system, messages: [{ role: 'user', content: prompt }], maxTokens, temperature: 0.8, effort }, { text: () => {}, reasoning: () => {}, reset: () => {} }, ac.signal)
+    return r.text.trim()
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /** A web search and the top page, for what it wonders about alone (Stitch's own SearXNG). */
 export async function lookUp(query: string): Promise<{ text: string; source?: string } | null> {
   try {

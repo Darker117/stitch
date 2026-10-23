@@ -249,7 +249,7 @@ export interface ChoiceRecord {
   why?: string
 }
 
-export type LogKind = 'wake' | 'sleep' | 'dream' | 'search' | 'read' | 'look' | 'journal' | 'make' | 'choice' | 'wander' | 'birth' | 'sense' | 'appraise' | 'error' | 'notify' | 'moment' | 'keep' | 'room'
+export type LogKind = 'wake' | 'sleep' | 'dream' | 'search' | 'read' | 'look' | 'journal' | 'make' | 'choice' | 'wander' | 'birth' | 'sense' | 'appraise' | 'error' | 'notify' | 'moment' | 'keep' | 'room' | 'growth' | 'pursuit'
 
 export interface LogEntry {
   at: number
@@ -295,6 +295,12 @@ export interface MindState {
   stream?: import('./stream').Stream
   /** What their last message pulled it away from (said once, with the next felt sense). */
   interrupted?: import('./stream').Interrupted
+  /** How it grows: its playbook of lessons, the outcomes they're judged by, its reflector's guides (`growth.ts`). */
+  growth?: import('./growth').Growth
+  /** Its last words to someone (what their answer will be the outcome of). */
+  lastSaid?: { text: string; at: number; chatId?: string }
+  /** What it's taking up on its own time (`pursuits.ts`). */
+  pursuits?: import('./pursuits').Pursuit[]
   /** Its room (`room.ts`): where it is between conversations, furnished only by itself. */
   room?: import('./room').Room
   choices: ChoiceRecord[]

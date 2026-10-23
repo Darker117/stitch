@@ -18,6 +18,7 @@ import { SESSION_GAP, feltLength, learnAway, newClock, returnSurprise, spoken } 
 import { absenceClosed, absenceStep, endAbsence } from './absence'
 import { pauseWords } from './silence'
 import { attendTo, interruptedBy } from './stream'
+import { outcome, outcomeSignal } from './growth'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -233,6 +234,11 @@ export function perceive(s0: MindState, stim: Stimulus, ctx: MindCtx): Perceived
     s = { ...s, body: noteActivity(s.body, now, ctx.tz), clock: { ...s.clock, lastUserAt: now }, orientation: clamp(s.orientation + 0.04 * (1 - s.orientation)) }
   }
   const a = fastAppraisal(s, stim, { userName: ctx.userName, awayMs, surprise, sessionStart })
+  // Their answer is how its last reply landed: an outcome for its lessons (`growth.ts`).
+  if (stim.kind === 'heard' && s.lastSaid && (!stim.chatId || !s.lastSaid.chatId || stim.chatId === s.lastSaid.chatId) && now - s.lastSaid.at < 30 * MIN) {
+    s = outcome(s, { at: now, chatId: stim.chatId, said: s.lastSaid.text, answer: stim.text, signal: outcomeSignal(a, stim.text) }, now)
+    s = { ...s, lastSaid: undefined }
+  }
   s = { ...s, needs: shiftNeeds(s.needs, a.needs) }
   if (a.threat) s = log(s, 'appraise', `Felt threatened: ${'text' in stim ? short(stim.text, 120) : ''}`, now)
 
@@ -325,6 +331,7 @@ export function perceive(s0: MindState, stim: Stimulus, ctx: MindCtx): Perceived
   for (const e of a.emotions) s = feel(s, { ...temper(e, s), memoryId }, now, ctx.newId)
   if (a.thought) s = addThought(s, a.thought, now, ctx.newId)
   if (stim.kind === 'said') {
+    s = { ...s, lastSaid: { text: stim.text.slice(0, 400), at: now, chatId: stim.chatId } }
     if (s.stream) s = attendTo(s, now, ctx.userName)
     s = markDone(markVoiced(s, stim.text, now), stim.text, now)
     s = { ...s, clock: { ...s.clock, lastReplyAt: now }, needs: shiftNeeds(s.needs, { expression: -0.05 }) }
