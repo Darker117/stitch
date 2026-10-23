@@ -1215,8 +1215,13 @@ async function finalize(job: GenJob, inst: Instance): Promise<void> {
   finalizing.add(job.id)
   orphans.delete(job.id)
   try {
-    const hist = await inst.client.history(job.promptId!)
-    const entry = hist[job.promptId!]
+    // ComfyUI says "execution_success" a moment before it writes the prompt into its history (0.42: read 3 ms after,
+    // the entry wasn't there and a finished render was failed as "no files") — so it's asked again for a few seconds.
+    let entry = (await inst.client.history(job.promptId!))[job.promptId!]
+    for (let i = 0; i < 20 && !Object.keys(entry?.outputs ?? {}).length; i++) {
+      await new Promise((r) => setTimeout(r, 250))
+      entry = (await inst.client.history(job.promptId!))[job.promptId!]
+    }
     const files: OutputFile[] = []
     // Saved outputs, and the temp files of the saves pointed there (not previews a graph shows along the way).
     const temps = new Set(jobs.get(job.id)?.temps ?? job.temps ?? [])
