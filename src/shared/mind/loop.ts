@@ -19,6 +19,7 @@ import { absenceClosed, absenceStep, endAbsence } from './absence'
 import { pauseWords } from './silence'
 import { attendTo, interruptedBy } from './stream'
 import { outcome, outcomeSignal } from './growth'
+import { growForm, noteLooks } from './self-image'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -234,6 +235,8 @@ export function perceive(s0: MindState, stim: Stimulus, ctx: MindCtx): Perceived
     s = { ...s, body: noteActivity(s.body, now, ctx.tz), clock: { ...s.clock, lastUserAt: now }, orientation: clamp(s.orientation + 0.04 * (1 - s.orientation)) }
   }
   const a = fastAppraisal(s, stim, { userName: ctx.userName, awayMs, surprise, sessionStart })
+  // Something said about how it looks: kept for when it next pictures itself (outside words shape it a little).
+  if (stim.kind === 'heard') s = { ...s, selfImage: noteLooks(s.selfImage, stim.text, now) }
   // Their answer is how its last reply landed: an outcome for its lessons (`growth.ts`).
   if (stim.kind === 'heard' && s.lastSaid && (!stim.chatId || !s.lastSaid.chatId || stim.chatId === s.lastSaid.chatId) && now - s.lastSaid.at < 30 * MIN) {
     s = outcome(s, { at: now, chatId: stim.chatId, said: s.lastSaid.text, answer: stim.text, signal: outcomeSignal(a, stim.text) }, now)

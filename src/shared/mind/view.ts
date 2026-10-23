@@ -80,6 +80,8 @@ export interface MindStatus {
   doing?: string
   /** What holds its attention (the stream of consciousness), its last pulse and how many so far. */
   focus?: string
+  /** Its form, as it has grown into it (`self-image.ts`); unset = the newborn orb. */
+  form?: import('./self-image').Form
   pulseAt?: number
   beats?: number
   model?: string
@@ -189,6 +191,8 @@ export interface MindInside {
   pending: number
   /** How finely it tells feelings apart (0–1). */
   granularity: number
+  /** How it pictures itself, and the form it's growing toward. */
+  selfImage?: { form: import('./self-image').Form; target: import('./self-image').Form; words: string; motifs: string[]; history: { at: number; words: string; why: string }[] }
   /** What it's doing on its own time. */
   pursuits?: import('./pursuits').Pursuit[]
   /** How it's growing: its live lessons, the guide it reflects by, how many reflections so far. */

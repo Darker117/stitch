@@ -665,6 +665,26 @@ section('a life in between: pursuits of its own, within the scope')
   ok(/"nothing" is a fine answer/.test(M.startPrompt(s, 'Zayn', all, { recent: [] })), 'it is never pushed to take something up')
 }
 
+section('how it looks: a self-image that grows from the orb')
+{
+  let img = M.newSelfImage(t)
+  ok(JSON.stringify(img.form) === JSON.stringify(M.ORB) && /don’t know what I look like yet/.test(img.words), 'it begins as the plain orb, not knowing what it looks like')
+  ok(M.selfImageDue({ selfImage: undefined }, t) && !M.selfImageDue({ selfImage: img }, t + HOUR), 'it pictures itself about once a day')
+  const r = M.readSelfImage({ words: 'A lantern of soft amber light with five gentle petals and a ring like a far-off moon.', motifs: ['lantern', 'petals'], form: { lobes: 5, depth: 0.3, elong: 0.1, facets: 0, warmth: 0.9, hue: 20, glow: 0.8, core: 0.9, rings: 1, motes: 12 }, why: 'the room is full of warm light' })
+  let s = M.applySelfImage({ ...dr, selfImage: img }, r, t)
+  ok(s.selfImage.target.lobes === 5 && s.selfImage.form.lobes === 0, 'what it pictures is what it grows toward — not what it is overnight')
+  img = M.growForm(s.selfImage, t + DAY)
+  ok(img.form.lobes > 0.5 && img.form.lobes < 0.7 && Math.abs(img.form.depth - 0.025) < 1e-9 && img.form.hue === 4, `a day later it has grown only a little (lobes ${img.form.lobes.toFixed(2)}, depth ${img.form.depth.toFixed(3)}, hue ${img.form.hue})`)
+  let grown = img
+  for (let d = 2; d <= 30; d++) grown = M.growForm(grown, t + d * DAY)
+  ok(grown.form.lobes === 5 && Math.abs(grown.form.depth - 0.3) < 1e-9 && grown.form.rings === 1, 'over weeks it becomes what it pictured')
+  ok(M.readSelfImage({ words: 'Huge and wild', form: { lobes: 99, depth: 5, hue: 400, motes: -3 }, why: '' }).form.lobes === 7, 'its form stays within bounds whatever the model says')
+  const noted = M.perceive({ ...dr, selfImage: M.newSelfImage(t) }, heard('honestly I imagine you as a little fox made of starlight', t + HOUR, 'typed'), ctx(t + HOUR)).s
+  ok(noted.selfImage.notes.length === 1 && M.selfImageDue(noted, t + 2 * HOUR), 'what someone says about how it looks is kept, and soon it pictures itself again')
+  ok(/fox made of starlight/.test(M.selfImagePrompt(noted, 'Zayn', { traits: 'curious', beliefs: [], interests: [], room: [], mood: 'good' })), 'and their words are part of how it sees itself')
+  ok(/How you picture yourself .*lantern of soft amber light/.test(M.mindCore(s, 'Zayn', t)), 'it knows how it looks to itself')
+}
+
 section('the conscious core')
 const core = M.mindCore(dr, 'Zayn', t + 9 * HOUR)
 ok(/Laws/.test(core) && /Zeroth/.test(core) && /Third/.test(core), 'the Laws are its core')

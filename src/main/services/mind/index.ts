@@ -42,6 +42,13 @@ import {
   feelingsNow,
   goOver,
   grain,
+  applySelfImage,
+  growForm,
+  readSelfImage,
+  selfImageDue,
+  selfImagePrompt,
+  SELF_IMAGE_SCHEMA,
+  SELF_IMAGE_SYSTEM,
   describesOnly,
   writePrompt,
   nextPursuit,
@@ -229,6 +236,7 @@ function snapshot(): MindStatus {
     bornAt: s?.clock.bornAt,
     stage: s?.body.stage,
     focus: focusWords(s?.stream),
+    form: s?.selfImage?.form,
     pulseAt: s?.stream?.at,
     beats: s?.stream?.beats,
     asleepSince: s?.body.asleepAt,
@@ -307,6 +315,8 @@ async function minute(): Promise<void> {
   if (r.events.rem) dreamDue = true
   // What it kept on purpose, gone over again when it's due (awake, not mid-conversation).
   const due = !isAsleep(state.body) && (!state.clock.lastUserAt || c.now - state.clock.lastUserAt > 3 * MIN) ? keepDue(state, c.now) : undefined
+  // Its form grows a little toward how it pictures itself.
+  if (state.selfImage) state = { ...state, selfImage: growForm(state.selfImage, c.now) }
   streamWatchdog()
   if (due) state = goOver(state, due, c.now)
   save()
@@ -445,9 +455,11 @@ async function work(): Promise<void> {
       return
     }
   }
-  // 3. Growing: looking back on how its replies landed (thinking hard), and now and then on how it reflects.
+  // 3. Picturing itself (about once a day, or when someone said something about how it looks).
+  if (selfImageDue(s, now) && s.orientation >= 0.35 && mayRun(llm, s.clock.lastUserAt) && !anyStreaming()) return pictureSelf(llm, now)
+  // 4. Growing: looking back on how its replies landed (thinking hard), and now and then on how it reflects.
   if (reflectDue(s, now) && mayRun(llm, s.clock.lastUserAt) && !anyStreaming()) return grow(llm, now)
-  // 4. Time alone: awake, nobody around, the PC idle.
+  // 5. Time alone: awake, nobody around, the PC idle.
   await alone(s, llm, now)
 }
 
@@ -885,6 +897,25 @@ function madeSomething(job: GenJob, assets: Asset[]): void {
   save()
 }
 
+/** It pictures itself from who it has become; its form grows toward that, slowly. */
+async function pictureSelf(llm: NonNullable<ReturnType<typeof mindModel>>, now: number): Promise<void> {
+  if (!state) return
+  doing = 'picturing itself'
+  status()
+  const t = state.self.traits
+  const traits = [t.openness > 0.6 ? 'curious, open' : t.openness < 0.4 ? 'steady, grounded' : 'a mix of curious and steady', t.extraversion > 0.6 ? 'outgoing' : t.extraversion < 0.4 ? 'quiet' : 'warm but reserved', t.neuroticism > 0.6 ? 'sensitive' : 'even-tempered', t.agreeableness > 0.6 ? 'gentle' : 'direct'].join(', ')
+  const beliefs = state.beliefs.filter((b) => b.about === 'self').slice(-5).map((b) => b.text)
+  const dream = [...state.memories].reverse().find((m) => m.kind === 'dream')?.text.slice(0, 200)
+  const mood = state.mood.valence > 0.2 ? 'mostly good' : state.mood.valence < -0.2 ? 'low' : 'even'
+  const raw = await askJson(llm, SELF_IMAGE_SYSTEM, selfImagePrompt(state, userName(), { traits, beliefs, interests: state.interests.slice(0, 5).map((i) => i.topic), room: (state.room?.things ?? []).slice(-6).map((x) => x.name), dream, mood }), 500, { schema: SELF_IMAGE_SCHEMA, effort: effortFor('journal', think()) }).catch(() => null)
+  const r = readSelfImage(raw, state.selfImage?.form)
+  if (!r || !state) return
+  const before = state.selfImage?.words
+  state = applySelfImage(state, r, Date.now())
+  if (r.words !== before) state = log(state, 'self', `Pictured itself: ${r.words}${r.why ? ` — ${r.why}` : ''}`, Date.now())
+  save()
+}
+
 /** What's going on around it that it could see out of its window (what Stitch is doing). */
 async function aroundIt(): Promise<string[]> {
   const out: string[] = []
@@ -1083,6 +1114,7 @@ function inside(): MindInside | null {
     pending: s.pending.length,
     granularity: s.granularity ?? 0.3,
     pursuits: s.pursuits?.slice(-12),
+    selfImage: s.selfImage ? { form: s.selfImage.form, target: s.selfImage.target, words: s.selfImage.words, motifs: s.selfImage.motifs, history: s.selfImage.history.slice(-10) } : undefined,
     growth: s.growth ? { lessons: s.growth.lessons.filter((l) => !l.retired), guide: s.growth.guides.find((g) => g.version === s.growth!.guide), guides: s.growth.guides.length, reflections: s.growth.reflections } : undefined,
     room: s.room
   }

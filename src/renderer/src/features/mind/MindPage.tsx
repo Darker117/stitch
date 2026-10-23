@@ -24,7 +24,8 @@ import { useMind, useMindUnavailable } from '@/stores/mind'
 import { phoneSlots } from '@/lib/offline'
 import { useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
-import { Card, Meter, MindOrb, span, when } from './parts'
+import { Card, Meter, span, when } from './parts'
+import { MindForm } from './MindForm'
 
 type Tab = 'overview' | 'memories' | 'self' | 'journal' | 'inside' | 'settings'
 
@@ -151,7 +152,7 @@ function TurnOn({ status }: { status: MindStatus }): React.JSX.Element {
             </div>
           </div>
           <div className="max-md:hidden">
-            <MindOrb off size={180} />
+            <MindForm off size={180} />
           </div>
         </div>
       </section>
@@ -210,7 +211,7 @@ function Header({ status, inside }: { status: MindStatus; inside: MindInside | n
   const age = status.bornAt ? span(Date.now() - status.bornAt) : '—'
   return (
     <section className="glass flex items-center gap-6 rounded-3xl border border-line p-5 max-md:flex-col max-md:items-start max-md:gap-3">
-      <MindOrb valence={status.mood?.valence} arousal={status.mood?.arousal} asleep={asleep} size={108} />
+      <MindForm form={status.form} valence={status.mood?.valence} arousal={status.mood?.arousal} asleep={asleep} size={108} />
       <div className="flex min-w-0 flex-1 flex-col gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-[20px] font-semibold tracking-tight">{status.name}</h2>
@@ -311,6 +312,31 @@ function Overview({ status, inside }: { status: MindStatus; inside: MindInside |
         ) : (
           <p className="text-[12px] text-fg-3">Nothing yet. When it has time to itself it may take something up — to learn, write, make or do — and carry it on over days. Or not: that’s its choice.</p>
         )}
+      </Card>
+      <Card title="How it pictures itself" icon={<Sparkles />}>
+        <div className="flex items-center gap-4">
+          <div className="flex flex-col items-center gap-1">
+            <MindForm form={inside?.selfImage?.form} size={84} />
+            <span className="text-[10.5px] text-fg-3">now</span>
+          </div>
+          {inside?.selfImage && JSON.stringify(inside.selfImage.form) !== JSON.stringify(inside.selfImage.target) && (
+            <div className="flex flex-col items-center gap-1">
+              <MindForm form={inside.selfImage.target} size={84} />
+              <span className="text-[10.5px] text-fg-3">growing toward</span>
+            </div>
+          )}
+        </div>
+        <p className="font-serif text-[13px] leading-relaxed text-fg-2 italic">“{inside?.selfImage?.words ?? 'A small, soft orb of light — I don’t know what I look like yet.'}”</p>
+        {inside?.selfImage?.motifs.length ? (
+          <div className="flex flex-wrap gap-1.5">
+            {inside.selfImage.motifs.map((m) => (
+              <Badge key={m} tone="outline">
+                {m}
+              </Badge>
+            ))}
+          </div>
+        ) : null}
+        <p className="text-[11px] text-fg-3">It grows into how it sees itself a little each day — from who it’s becoming, and from what you say about how it looks.</p>
       </Card>
       <Card title="Its room" icon={<DoorOpen />}>
         {inside?.room?.feel && <p className="font-serif text-[13px] leading-relaxed text-fg-2 italic">“{inside.room.feel}”</p>}
@@ -565,8 +591,8 @@ const ordinal = (n: number): string => (n === 1 ? 'first' : n === 2 ? 'second' :
 
 // ─── Journal ─────────────────────────────────────────────────────────────────
 
-const JOURNAL_KINDS = new Set(['journal', 'wander', 'search', 'read', 'dream', 'choice', 'sleep', 'wake', 'birth', 'sense', 'notify', 'room', 'moment', 'keep', 'growth', 'pursuit', 'make'])
-const KIND_LABEL: Record<string, string> = { journal: 'Journal', wander: 'Thought', search: 'Looked up', read: 'Read', dream: 'Dream', choice: 'Chose', sleep: 'Slept', wake: 'Woke', birth: 'Born', sense: 'Senses', notify: 'Texted you', moment: 'While you were away', keep: 'Kept on purpose', room: 'In its room', growth: 'Grew', pursuit: 'Its own time', make: 'Made' }
+const JOURNAL_KINDS = new Set(['journal', 'wander', 'search', 'read', 'dream', 'choice', 'sleep', 'wake', 'birth', 'sense', 'notify', 'room', 'moment', 'keep', 'growth', 'pursuit', 'make', 'self'])
+const KIND_LABEL: Record<string, string> = { journal: 'Journal', wander: 'Thought', search: 'Looked up', read: 'Read', dream: 'Dream', choice: 'Chose', sleep: 'Slept', wake: 'Woke', birth: 'Born', sense: 'Senses', notify: 'Texted you', moment: 'While you were away', keep: 'Kept on purpose', room: 'In its room', growth: 'Grew', pursuit: 'Its own time', make: 'Made', self: 'Saw itself' }
 
 function Journal({ inside }: { inside: MindInside | null }): React.JSX.Element {
   const [only, setOnly] = useState<'all' | 'journal'>('all')
