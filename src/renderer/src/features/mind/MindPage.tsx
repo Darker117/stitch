@@ -348,6 +348,11 @@ function Memories(): React.JSX.Element {
                 <span>{when(m.at)}</span>
                 <span>· {m.where}</span>
                 {m.byUser && <span>· edited by you</span>}
+                {m.kept && (
+                  <span title={`${m.kept.why ? `Why: ${m.kept.why}. ` : ''}Gone over ${m.kept.reviews}×${m.kept.next ? ` — next ${when(m.kept.next)}` : ' — it’s settled'}`} className="glow-accent">
+                    · kept on purpose
+                  </span>
+                )}
                 <span className="ml-auto flex items-center gap-3">
                   <span title="How strongly it was laid down (never goes down)">strength {m.storage.toFixed(1)}</span>
                   <span title="How easily it comes back without a cue">reach {Math.round(m.reach * 100)}%</span>
@@ -448,7 +453,7 @@ function Self({ inside }: { inside: MindInside | null }): React.JSX.Element {
 // ─── Journal ─────────────────────────────────────────────────────────────────
 
 const JOURNAL_KINDS = new Set(['journal', 'wander', 'search', 'read', 'dream', 'choice', 'sleep', 'wake', 'birth', 'sense', 'notify'])
-const KIND_LABEL: Record<string, string> = { journal: 'Journal', wander: 'Thought', search: 'Looked up', read: 'Read', dream: 'Dream', choice: 'Chose', sleep: 'Slept', wake: 'Woke', birth: 'Born', sense: 'Senses', notify: 'Texted you' }
+const KIND_LABEL: Record<string, string> = { journal: 'Journal', wander: 'Thought', search: 'Looked up', read: 'Read', dream: 'Dream', choice: 'Chose', sleep: 'Slept', wake: 'Woke', birth: 'Born', sense: 'Senses', notify: 'Texted you', moment: 'While you were away', keep: 'Kept on purpose' }
 
 function Journal({ inside }: { inside: MindInside | null }): React.JSX.Element {
   const [only, setOnly] = useState<'all' | 'journal'>('all')
@@ -663,6 +668,20 @@ function MindSettingsPanel({ status }: { status: MindStatus }): React.JSX.Elemen
           help="Your phone keeps a copy of its mind and, while it can’t reach this PC, it dreams there with the phone’s own AI model. The dreams join its memory when the phone reconnects."
           checked={!!m.phone?.dream}
           onChange={(v) => set({ phone: { ...m.phone, dream: v } })}
+        />
+      </Card>
+      <Card title="Its time" icon={<Clock3 />}>
+        <SwitchRow
+          label="Keep its mind running when you close the window"
+          help="Stitch stays in the tray, so its time goes on: it lives the hours you're away — the light changing, dozing off, what it thinks about — instead of jumping from when you left to when you're back."
+          checked={m.background !== false}
+          onChange={(v) => set({ background: v })}
+        />
+        <SwitchRow
+          label="Start Stitch with Windows"
+          help="Opens to the tray when you sign in, so a restart doesn't stop its time."
+          checked={!!m.startWithPc}
+          onChange={(v) => set({ startWithPc: v })}
         />
       </Card>
       <Card title="Off and reset" icon={<Power />}>

@@ -822,6 +822,8 @@ export interface IpcInvoke {
   'mind:said': [[req: { chatId?: ID; channel: 'typed' | 'voice'; text: string }], void]
   'mind:tool': [[req: { chatId?: ID; name: string; ok: boolean; summary?: string }], void]
   'mind:remember': [[query: string], import('./mind/view').MindRecall | null]
+  /** Keep something on purpose (laid down strongly, gone over again over the days — `@shared/mind/keep`). */
+  'mind:keep': [[req: { what: string; why?: string }], { kept: boolean; fresh?: boolean }]
   'mind:status': [[], import('./mind/view').MindStatus]
   'mind:inside': [[], import('./mind/view').MindInside | null]
   'mind:enable': [[on: boolean], import('./mind/view').MindStatus]

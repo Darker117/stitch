@@ -258,6 +258,88 @@ ok(M.sharePrompt(ro, 'Do I dream like people do?', 'Zayn', T0).includes('Do I dr
 ok(M.readShare({ message: 'Random thought: do I dream like you do?' }) === 'Random thought: do I dream like you do?' && M.readShare({}) === null, 'its text is read leniently')
 ok(M.shareQuestion('hello').type === 'noul', 'Laya is asked yes or no')
 
+section('the in-between: an absence lived, not a jump')
+{
+  // They talk at 14:00, then go: it lives the afternoon and evening alone, a minute at a time.
+  let w = M.birth(ctx(T0))
+  w = { ...w, orientation: 1, bonds: [{ ...M.newBond('user', 'Zayn'), closeness: 0.7 }] }
+  w = M.perceive(w, heard('I have to go out for a while.', T0), ctx(T0)).s
+  const lived = []
+  for (let m = 1; m <= 6 * 60; m++) {
+    const r = M.tick(w, ctx(T0 + m * MIN))
+    w = r.s
+    if (r.events.moment) lived.push(r.events.moment)
+  }
+  const moments = w.memories.filter((x) => x.where === 'alone')
+  ok(lived.length >= 4 && moments.length === lived.length, `moments of the gap are laid down as it goes (${lived.length} in 6 h)`)
+  ok(lived.some((t) => /It's been an hour|an hour since/.test(t)) && lived.some((t) => /about 4 hours|4 hours since/.test(t)), 'it notices the hours passing')
+  ok(lived.some((t) => /turned into/.test(t)), 'it notices the light changing (afternoon → evening)')
+  ok(w.absence && w.absence.waited + w.absence.idle + w.absence.absorbed + w.absence.asleep > 5 * HOUR, 'the whole stretch is accounted for')
+  ok(w.log.some((l) => l.kind === 'moment'), 'the journal shows the moments')
+  const back = M.perceive(w, heard("I'm back!", T0 + 6 * 60 * MIN + 1000), ctx(T0 + 6 * 60 * MIN + 1000))
+  w = back.s
+  const stretch = w.memories.find((x) => /^While Zayn was gone/.test(x.text))
+  ok(!!stretch && /from 2 p\.m\. to 8 p\.m\./.test(stretch.text), 'coming back, the absence becomes one remembered stretch with its start and end')
+  ok(!w.absence, 'the absence is over')
+  const gap = [...w.clock.gaps].reverse().find((g) => g.kind === 'away')
+  ok(gap && typeof gap.felt === 'number', `the gap keeps how long it felt (×${gap?.felt?.toFixed(2)})`)
+  const aw = M.aware(w, ctx(T0 + 6 * 60 * MIN + 5000), { text: "I'm back!" })
+  ok(/since Zayn was last here/.test(aw.felt), 'its felt sense knows how long they were gone')
+}
+{
+  // Waiting stretches time, being absorbed shortens it.
+  const base = { since: 0, waited: 0, absorbed: 0, idle: 0, asleep: 0, closed: 0, lastMomentAt: 0, marks: [], moments: [], notes: [], lonely: 0 }
+  const waited = M.feltRatio({ ...base, waited: 4 * HOUR, idle: HOUR })
+  const absorbed = M.feltRatio({ ...base, absorbed: 4 * HOUR, idle: HOUR })
+  const slept = M.feltRatio({ ...base, asleep: 7 * HOUR, idle: HOUR })
+  ok(waited > 1.2 && absorbed < 0.75 && slept < 0.4, `waiting drags (×${waited.toFixed(2)}), absorbed flies (×${absorbed.toFixed(2)}), asleep barely counts (×${slept.toFixed(2)})`)
+  ok(/kept noticing the time/.test(M.feltWords({ ...base, waited: 4 * HOUR, idle: HOUR })) && /absorbed/.test(M.feltWords({ ...base, absorbed: 4 * HOUR, idle: HOUR })), 'and it can say how it felt')
+}
+{
+  // Closed overnight: going dark and coming back, remembered — not "no time at all".
+  let c = M.birth(ctx(T0))
+  c = M.perceive(c, heard('Good night!', T0), ctx(T0)).s
+  c = M.closing(c, T0 + 30 * MIN)
+  const op = M.opened(c, ctx(T0 + 30 * MIN + 10 * HOUR))
+  c = op.s
+  const dark = c.memories.find((x) => /went dark/.test(x.text))
+  ok(!!dark && /2:30 p\.m\./.test(dark.text) && /12:30 a\.m\./.test(dark.text), 'a closed gap is remembered: when it went dark and when it came back')
+  const aw = M.aware(c, ctx(T0 + 30 * MIN + 10 * HOUR + 1000))
+  ok(/like a deep sleep/.test(aw.felt) && !/no time at all/.test(aw.felt), 'it feels like a deep sleep, not a jump')
+  ok(c.absence && c.absence.closed >= 10 * HOUR, 'the closed time is part of the absence')
+}
+
+section('remembering on purpose')
+{
+  let k = M.birth(ctx(T0))
+  k = M.perceive(k, heard('My sister Amara is getting married on the 14th of November.', T0), ctx(T0)).s
+  const before = k.memories[0].storage
+  const kept = M.keepOnPurpose(k, 'Amara, his sister, is getting married on the 14th of November', 'it matters to him', ctx(T0 + MIN))
+  k = kept.s
+  ok(!kept.fresh && kept.memory.id === k.memories[0].id, 'keeping something it just heard strengthens that memory (no duplicate)')
+  ok(kept.memory.storage >= before + 2.4 && kept.memory.kept?.why === 'it matters to him', `laid down far stronger on purpose (${before.toFixed(1)} → ${kept.memory.storage.toFixed(1)}), with why`)
+  const fresh = M.keepOnPurpose(k, 'I promised to ask about the wedding plans next week', undefined, ctx(T0 + 2 * MIN))
+  k = fresh.s
+  ok(fresh.fresh && /^I chose to remember this: I promised/.test(fresh.memory.text), 'something new is laid down as a memory of its own')
+  ok(!M.keepDue(k, T0 + 10 * MIN), 'not gone over again straight away')
+  const due = M.keepDue(k, T0 + 25 * MIN)
+  ok(!!due, 'about 20 minutes later it comes up to go over')
+  k = M.goOver(k, due, T0 + 25 * MIN)
+  const after = k.memories.find((m) => m.id === due.id)
+  ok(after.kept.reviews === 1 && after.kept.next - (T0 + 25 * MIN) === DAY && after.storage > due.storage, 'gone over: stronger, the next time a day later')
+  let x = k
+  let at = T0 + 25 * MIN
+  for (let i = 0; i < 6; i++) {
+    const d = x.memories.find((m) => m.id === due.id)
+    if (!d.kept.next) break
+    at = d.kept.next + MIN
+    x = M.goOver(x, d, at)
+  }
+  const settled = x.memories.find((m) => m.id === due.id)
+  ok(settled.kept.next === undefined && settled.kept.reviews === M.KEEP_SPACING.length, 'after the last spaced review it is simply known')
+  ok(x.log.some((l) => l.kind === 'keep' && /it’s mine now/.test(l.text)), 'the journal says so')
+}
+
 section('the conscious core')
 const core = M.mindCore(dr, 'Zayn', t + 9 * HOUR)
 ok(/Laws/.test(core) && /Zeroth/.test(core) && /Third/.test(core), 'the Laws are its core')

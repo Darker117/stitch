@@ -94,7 +94,7 @@ export interface ClockState {
   /** How long the user usually stays away between conversations (a running mean in log-space, ms). */
   usualAway?: number
   /** The latest gaps (closed / lost time / the user away). */
-  gaps: { at: number; ms: number; kind: 'closed' | 'lost' | 'away' }[]
+  gaps: { at: number; ms: number; kind: 'closed' | 'lost' | 'away'; felt?: number; words?: string | null; story?: string }[]
   /** Minutes east of UTC at the last beat (a jump = the PC's timezone or clock moved). */
   tz: number
 }
@@ -135,6 +135,8 @@ export interface Memory {
   state?: 'alert' | 'tired' | 'groggy'
   /** Written or edited by the creator on the Mind page. */
   byUser?: boolean
+  /** Kept on purpose (`keep.ts`): when, why, how many times it went over it, and the next time it will. */
+  kept?: { at: number; why?: string; reviews: number; next?: number }
 }
 
 export interface Belief {
@@ -271,7 +273,7 @@ export interface ChoiceRecord {
   why?: string
 }
 
-export type LogKind = 'wake' | 'sleep' | 'dream' | 'search' | 'read' | 'look' | 'journal' | 'make' | 'choice' | 'wander' | 'birth' | 'sense' | 'appraise' | 'error' | 'notify'
+export type LogKind = 'wake' | 'sleep' | 'dream' | 'search' | 'read' | 'look' | 'journal' | 'make' | 'choice' | 'wander' | 'birth' | 'sense' | 'appraise' | 'error' | 'notify' | 'moment' | 'keep'
 
 export interface LogEntry {
   at: number
@@ -306,6 +308,8 @@ export interface MindState {
   orientation: number
   /** The last broadcast: what reached awareness, and the felt sense it made. */
   workspace?: { at: number; items: WorkspaceItem[]; felt: string }
+  /** The absence going on (nobody here for a while): what it's been like, moment by moment (`absence.ts`). */
+  absence?: import('./absence').Absence
   choices: ChoiceRecord[]
   log: LogEntry[]
   /** Exchanges waiting for the deep appraisal (the mind model). */

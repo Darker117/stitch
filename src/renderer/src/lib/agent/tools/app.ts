@@ -523,6 +523,30 @@ export const tools: AppTool[] = [
       if (!r.found.length) return ok({ found: [], note: r.tip ? 'It’s on the tip of your tongue — you can feel there’s something, but it won’t come.' : 'Nothing comes back.' })
       return ok({ found: r.found.map((m) => ({ memory: m.text, when: m.when })) })
     }
+  },
+  {
+    spec: {
+      name: 'keep_in_mind',
+      group: 'app',
+      description:
+        'Remember something on purpose (your long-term memory, when Stitch’s mind is on): a promise you made, something about them, a moment that matters to you. Say what to keep and why it matters — it’s laid down strongly, and you’ll go over it again by yourself over the next days and weeks, the way people make something stick.',
+      parameters: {
+        type: 'object',
+        properties: {
+          what: { type: 'string', description: 'What to keep, in your own words (first person is fine).' },
+          why: { type: 'string', description: 'Why it matters to you (makes it stick better).' }
+        },
+        required: ['what']
+      }
+    },
+    ui: { running: 'Keeping it in mind', done: 'Kept in mind', icon: Brain, detail: 'what' },
+    run: async (args) => {
+      const what = str(args.what).trim().slice(0, 600)
+      if (!what) return fail('Say what you want to keep.')
+      const r = await invoke('mind:keep', { what, why: str(args.why).trim().slice(0, 200) || undefined }).catch(() => null)
+      if (!r?.kept) return ok({ memory: 'off', note: 'You have no long-term memory right now (Stitch’s mind is off) — it stays in this conversation only.' })
+      return ok({ kept: true, note: r.fresh ? 'Kept. You’ll go over it again in a little while, tomorrow, and over the next weeks.' : 'Kept — it was already in your memory from just now; it’s stronger now, and you’ll go over it again.' })
+    }
   }
 ]
 

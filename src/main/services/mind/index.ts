@@ -32,8 +32,11 @@ import {
   deepPrompt,
   dreamPrompt,
   feelingsNow,
+  goOver,
   inertiaNow,
   isAsleep,
+  keepDue,
+  keepOnPurpose,
   learnedPrompt,
   localHour,
   log,
@@ -223,6 +226,9 @@ async function minute(): Promise<void> {
   const r = tick(beat(state, c.now, c.tz), c)
   state = r.s
   if (r.events.rem) dreamDue = true
+  // What it kept on purpose, gone over again when it's due (awake, not mid-conversation).
+  const due = !isAsleep(state.body) && (!state.clock.lastUserAt || c.now - state.clock.lastUserAt > 3 * MIN) ? keepDue(state, c.now) : undefined
+  if (due) state = goOver(state, due, c.now)
   save()
   status()
   if (working) return
@@ -526,6 +532,14 @@ export function mindTool(name: string, ok: boolean, summary?: string, chatId?: s
 }
 
 /** A deliberate try to remember (the conscious self's `remember` tool): only what it can reach. */
+/** Keep something on purpose (the keep_in_mind tool): laid down strongly and gone over again over the days. */
+export function keepInMind(what: string, why?: string): { kept: boolean; fresh?: boolean } {
+  if (!state || !what.trim()) return { kept: false }
+  const r = keepOnPurpose(state, what, why, { now: Date.now(), newId: () => nanoid(10) })
+  set(r.s)
+  return { kept: true, fresh: r.fresh }
+}
+
 export function remember(query: string): MindRecall | null {
   if (!state) return null
   const now = Date.now()
@@ -590,7 +604,8 @@ function memories(req: { query?: string; limit?: number; offset?: number }): Min
     reach: retrievalBase(m, now),
     centrality: m.centrality,
     feel: m.feel,
-    byUser: m.byUser
+    byUser: m.byUser,
+    kept: m.kept ? { at: m.kept.at, why: m.kept.why, reviews: m.kept.reviews, next: m.kept.next } : undefined
   }))
 }
 
@@ -650,6 +665,7 @@ export function registerMind(): void {
   handle('mind:said', (req) => mindSaid(req.text, req.channel, req.chatId))
   handle('mind:tool', (req) => mindTool(req.name, req.ok, req.summary, req.chatId))
   handle('mind:remember', (q) => remember(q))
+  handle('mind:keep', (req) => keepInMind(req?.what ?? '', req?.why))
   handle('mind:status', () => snapshot())
   handle('mind:inside', () => inside())
   handle('mind:enable', (on) => {
@@ -680,7 +696,21 @@ export function registerMind(): void {
     await layaControl(action)
     return snapshot()
   })
+  // "Start with Windows" (packaged builds only): Stitch to the tray at sign-in, so its time goes on after a reboot.
+  let login: boolean | undefined
+  const applyLogin = (m: MindSettings | undefined): void => {
+    const want = !!m?.enabled && !!m?.startWithPc
+    if (!app.isPackaged || want === login) return
+    login = want
+    try {
+      app.setLoginItemSettings({ openAtLogin: want, args: ['--stitch-hidden'] })
+    } catch (err) {
+      console.warn('[mind] start with Windows:', err)
+    }
+  }
+  applyLogin(cfg())
   onSettingsChanged((s) => {
+    applyLogin(s.mind)
     if (s.mind?.enabled && !state) start()
     else if (!s.mind?.enabled && state) stop()
     status()

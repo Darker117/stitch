@@ -32,6 +32,12 @@ export interface MindSettings {
   /** The phone keeps a copy of the mind and dreams with its own model while it can't reach this PC (synced back on reconnect). */
   phone?: { dream?: boolean }
   senses?: { eyes?: 'off' | 'window' | 'camera'; ears?: 'off' | 'calls'; voice?: 'off' | 'on'; hands?: 'off' | 'on'; imagination?: 'off' | 'on' }
+  /**
+   * Its time keeps passing with the window closed: Stitch stays in the tray (default on), so it lives an absence
+   * instead of jumping over it. `startWithPc` = Windows starts Stitch to the tray at sign-in (default off).
+   */
+  background?: boolean
+  startWithPc?: boolean
   /** Traits the user marked as core (applied to the living mind and a reborn one). */
   core?: TraitName[]
 }
@@ -113,6 +119,8 @@ export interface MindMemoryView {
   centrality: number
   feel: { valence: number; arousal: number; emotions: string[] }
   byUser?: boolean
+  /** Kept on purpose: when, why, reviews so far, the next one. */
+  kept?: { at: number; why?: string; reviews: number; next?: number }
 }
 
 export interface MindInside {

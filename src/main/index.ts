@@ -84,9 +84,15 @@ let quitting = false
 /** Phones need the PC app running: with the remote on, closing the window hides to the tray. */
 function stayInTray(): boolean {
   const r = getSettings().remote
-  // A node PC keeps offering its GPUs to its main with the window closed.
-  return (!!r.enabled && r.background !== false) || getSettings().cluster?.role === 'node'
+  // A node PC keeps offering its GPUs to its main with the window closed; Stitch's mind keeps living (its time
+  // passes, it lives the absence instead of jumping over it — `@shared/mind/absence`).
+  return (!!r.enabled && r.background !== false) || getSettings().cluster?.role === 'node' || mindStays()
 }
+
+const mindStays = (): boolean => !!getSettings().mind?.enabled && getSettings().mind?.background !== false
+
+/** Started by Windows at sign-in for Stitch's mind ("Start with Windows"): straight to the tray. */
+const startedHidden = process.argv.includes('--stitch-hidden')
 
 function showWindow(): void {
   if (!mainWindow) return createWindow()
@@ -100,7 +106,7 @@ function ensureTray(): void {
   const icon = iconPath()
   if (!icon) return
   tray = new Tray(icon)
-  tray.setToolTip('Stitch — ready for your phone')
+  tray.setToolTip(mindStays() ? 'Stitch — its mind keeps going' : 'Stitch — ready for your phone')
   tray.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Open Stitch', click: showWindow },
@@ -116,7 +122,7 @@ function ensureTray(): void {
   )
   tray.on('double-click', showWindow)
   tray.on('click', showWindow)
-  tray.displayBalloon?.({ title: 'Stitch is still running', content: 'Your phone can keep using it. Quit from the tray icon.', iconType: 'info' })
+  if (!startedHidden) tray.displayBalloon?.({ title: 'Stitch is still running', content: mindStays() ? 'Its mind keeps going while the window is closed. Quit from the tray icon.' : 'Your phone can keep using it. Quit from the tray icon.', iconType: 'info' })
 }
 
 function iconPath(): string | undefined {
@@ -194,6 +200,7 @@ function createWindow(): void {
 
   mainWindow.once('ready-to-show', () => {
     // Dev: STITCH_HIDDEN=1 runs headless (e.g. as the PC for the phone app's web build).
+    if (startedHidden && stayInTray()) return ensureTray()
     if (app.isPackaged || !process.env.STITCH_HIDDEN) mainWindow?.show()
   })
 

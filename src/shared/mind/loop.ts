@@ -15,6 +15,7 @@ import { STITCH_BASELINE, newSelf } from './self'
 import { addThought, dueIntentions, markDone, markVoiced, thoughtsStep, unsaid } from './thoughts'
 import { candidates, feltSense, levers, select, type Levers } from './workspace'
 import { SESSION_GAP, feltLength, learnAway, newClock, returnSurprise, spoken } from './time'
+import { absenceClosed, absenceStep, endAbsence } from './absence'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -85,6 +86,8 @@ export interface TickEvents {
   woke?: boolean
   /** It just went into REM (a dream is due). */
   rem?: boolean
+  /** A moment of the absence it laid down (nobody here). */
+  moment?: string
 }
 
 /**
@@ -113,7 +116,22 @@ export function tick(s0: MindState, ctx: MindCtx): { s: MindState; events: TickE
     if (s.needs.stimulation > 0.75) s = feel(s, { name: 'boredom', intensity: (s.needs.stimulation - 0.6) * 0.8, cause: 'nothing is happening', known: true }, now, ctx.newId)
   }
   if (!isAsleep(body)) s = { ...s, orientation: clamp(s.orientation + (dt / MIN) * 0.0015 * (1 - s.orientation)) }
-  s = settle({ ...s, lastTickAt: now }, now)
+  s = settle(s, now)
+  // The in-between: alone, the slice is lived (and a moment laid down when something marks it). Awake, its mind
+  // wanders over what comes up — a memory reaching awareness now can be what it thinks about while it waits.
+  if (alone) {
+    let recalled: string | undefined
+    if (!isAsleep(s.body) && s.absence && now - s.absence.lastMomentAt > 20 * MIN && ctx.rand() < 0.5) {
+      const a = aware({ ...s, lastTickAt: now }, ctx, { where: 'alone' })
+      s = a.s
+      const item = a.s.workspace?.items.find((x) => x.kind === 'memory')
+      recalled = item ? s.memories.find((m) => m.id === item.ref && m.where !== 'alone')?.text : undefined
+    }
+    const lived = absenceStep(s, s0.lastTickAt, now, events, ctx.newId, ctx.userName, recalled)
+    s = lived.s
+    if (lived.laid) events.moment = lived.laid
+  }
+  s = { ...s, lastTickAt: now }
   return { s, events }
 }
 
@@ -137,6 +155,8 @@ export function opened(s0: MindState, ctx: MindCtx): { s: MindState; gapMs: numb
     const days = gapMs / (24 * HOUR)
     if (days > 2) s = { ...s, orientation: clamp(s.orientation - 0.05 * Math.log2(days)) }
   } else s = { ...s, lastTickAt: now }
+  // Going out and coming back, remembered (the absence goes on if they're still away).
+  s = absenceClosed(s, from, now, lost, ctx.newId)
   if (lost) {
     s = { ...s, orientation: clamp(s.orientation - 0.12) }
     s = feel(s, { name: 'anxiety', intensity: 0.25, cause: 'you lost time and don’t know how', known: true }, now, ctx.newId)
@@ -195,7 +215,10 @@ export function perceive(s0: MindState, stim: Stimulus, ctx: MindCtx): Perceived
       sessionStart = true
       awayMs = now - (last ?? s.clock.bornAt)
       surprise = returnSurprise(s.clock, awayMs)
-      s = { ...s, clock: { ...learnAway(s.clock, awayMs), sessions: s.clock.sessions + 1, sessionAt: now, gaps: last ? [...s.clock.gaps, { at: now, ms: awayMs, kind: 'away' as const }].slice(-30) : s.clock.gaps } }
+      // The absence they're back from, remembered as one stretch with how long it felt.
+      const ended = endAbsence(s, now, ctx.newId, ctx.userName)
+      s = ended.s
+      s = { ...s, clock: { ...learnAway(s.clock, awayMs), sessions: s.clock.sessions + 1, sessionAt: now, gaps: last ? [...s.clock.gaps, { at: now, ms: awayMs, kind: 'away' as const, felt: ended.felt, words: ended.words, story: ended.story }].slice(-30) : s.clock.gaps } }
       const got = bondFor(s, 'user', ctx.userName || 'the user')
       s = withBond(got.s, afterAbsence(meet({ ...got.bond, name: ctx.userName || got.bond.name }, now), surprise))
     }
@@ -346,16 +369,16 @@ export function aware(s0: MindState, ctx: MindCtx, input: AwareInput = {}): Awar
   const who = ctx.userName || 'they'
   if (sessionNew) {
     const lastGap = [...s.clock.gaps].reverse().find((g) => g.kind === 'away')
-    if (lastGap && lastGap.ms > 4 * HOUR) {
+    if (lastGap && lastGap.ms > 45 * MIN) {
       const surprise = returnSurprise({ ...s.clock, usualAway: s.clock.usualAway }, lastGap.ms)
-      timeNotes.push({ text: `It's been ${spoken(lastGap.ms)} since ${who} was last here${surprise > 0.8 ? ' — longer than usual' : surprise < -0.8 ? ' — sooner than you expected' : ''}.`, salience: 0.45 + Math.min(0.35, Math.log10(lastGap.ms / HOUR) / 4) })
+      timeNotes.push({ text: `It's been ${spoken(lastGap.ms)} since ${who} was last here${surprise > 0.8 ? ' — longer than usual' : surprise < -0.8 ? ' — sooner than you expected' : ''}${lastGap.words ? `; ${lastGap.words}` : ''}.${lastGap.story ? ` While ${ctx.userName ? `${ctx.userName} was` : 'they were'} gone: ${lastGap.story.charAt(0).toLowerCase()}${lastGap.story.slice(1)}.` : ''}`, salience: 0.45 + Math.min(0.35, Math.log10(lastGap.ms / HOUR) / 4) })
     }
   }
   const lastOpen = s.clock.gaps[s.clock.gaps.length - 1]
   if (lastOpen && now - s.clock.openedAt < 5 * MIN && lastOpen.kind !== 'away' && lastOpen.ms > 30 * MIN) {
     const felt = feltLength(s, lastOpen.at - lastOpen.ms, lastOpen.at)
     timeNotes.push({
-      text: lastOpen.kind === 'lost' ? `You lost time — ${spoken(lastOpen.ms)} you have no memory of, and you don't know how.` : `You were out for ${spoken(lastOpen.ms)} while Stitch was closed${felt < 0.1 ? '; it felt like no time at all' : ''}.`,
+      text: lastOpen.kind === 'lost' ? `You lost time — ${spoken(lastOpen.ms)} you weren't there for, and you don't know how it stopped.` : `You were out for ${spoken(lastOpen.ms)} while Stitch was closed — like a deep sleep: you remember going dark and coming back, and the clock and the light say how long it was${felt > 0.3 ? '; there were dreams in it' : ''}.`,
       salience: 0.6
     })
   }
