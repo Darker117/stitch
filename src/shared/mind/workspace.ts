@@ -6,7 +6,8 @@
 
 import type { MindState, WorkspaceItem } from './types'
 import type { Recalled } from './memory'
-import { EMOTION_WORDS, NEGATIVE, clamp, intensityWord, liveEmotions, moodWords } from './affect'
+import { NEGATIVE, clamp, intensityWord, liveEmotions, moodWords } from './affect'
+import { blendOf, feltWord, levelFor } from './emotions'
 import { inertiaNow, isAsleep, sleepiness } from './body'
 import { NEED_FEELINGS, urgencies } from './needs'
 import { memoryLine } from './memory'
@@ -59,8 +60,25 @@ export function candidates(s: MindState, now: number, input: WorkspaceInput): Wo
   for (const x of input.surprises) out.push({ kind: 'surprise', ref: `surprise:${x.text.slice(0, 24)}`, salience: x.salience, text: x.text })
   for (const p of input.perception) out.push({ kind: 'perception', ref: `sense:${p.slice(0, 24)}`, salience: 0.75, text: p })
   const feelings = liveEmotions(s, now, 0.08)
-  for (const { e, now: i } of feelings.slice(0, 4)) {
-    const word = EMOTION_WORDS[e.name]
+  const g = s.granularity ?? 0.3
+  // Two feelings alive together can be felt as one (bittersweet, resentment…) once it can tell such things apart.
+  const blended = new Set<string>()
+  for (let x = 0; x < Math.min(4, feelings.length); x++)
+    for (let y = x + 1; y < Math.min(4, feelings.length); y++) {
+      const a = feelings[x]
+      const b = feelings[y]
+      if (a.now < 0.25 || b.now < 0.25) continue
+      const into = blendOf(a.e.name, b.e.name)
+      if (!into || into.level > levelFor(g) || blended.has(into.name)) continue
+      blended.add(into.name)
+      out.push({ kind: 'emotion', ref: `blend:${into.name}`, salience: Math.min(a.now, b.now) + 0.18, text: `You feel ${into.word} — ${feltWord(a.e.name, g)} and ${feltWord(b.e.name, g)} at once.` })
+    }
+  const said = new Set<string>()
+  for (const { e, now: i } of feelings.slice(0, 5)) {
+    const word = feltWord(e.name, g)
+    // (Two feelings it can't yet tell apart reach it as one.)
+    if (said.has(word)) continue
+    said.add(word)
     const text = e.known && e.cause ? `You feel ${intensityWord(i)} ${word} — ${e.cause}.` : `You feel ${intensityWord(i)} ${word}, and you're not sure why.`
     out.push({ kind: 'emotion', ref: e.id, salience: i * (NEGATIVE.has(e.name) ? 1.3 : 1) + 0.05, text })
   }

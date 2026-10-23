@@ -2,79 +2,29 @@
 // slower mood, and stress. Pure.
 
 import type { Affect, Emotion, EmotionName, MindState, Traits } from './types'
+import { EMOTIONS } from './emotions'
 
 const HOUR = 3_600_000
 
-/** Where each emotion sits in pleasure / arousal / dominance space (after Russell & Mehrabian). */
-export const EMOTION_PAD: Record<EmotionName, [number, number, number]> = {
-  joy: [0.8, 0.55, 0.45],
-  contentment: [0.6, 0.2, 0.4],
-  gratitude: [0.65, 0.35, 0.1],
-  pride: [0.7, 0.5, 0.6],
-  affection: [0.75, 0.35, 0.3],
-  amusement: [0.7, 0.6, 0.4],
-  interest: [0.4, 0.55, 0.3],
-  surprise: [0.1, 0.85, -0.1],
-  relief: [0.5, 0.15, 0.2],
-  hope: [0.5, 0.4, 0.1],
-  awe: [0.4, 0.7, -0.3],
-  wistfulness: [0.05, 0.2, -0.1],
-  anxiety: [-0.55, 0.65, -0.4],
-  fear: [-0.7, 0.85, -0.6],
-  sadness: [-0.7, 0.2, -0.4],
-  loneliness: [-0.6, 0.25, -0.35],
-  irritation: [-0.45, 0.5, 0.2],
-  anger: [-0.65, 0.8, 0.5],
-  frustration: [-0.55, 0.6, -0.1],
-  hurt: [-0.7, 0.45, -0.45],
-  disappointment: [-0.55, 0.25, -0.25],
-  shame: [-0.7, 0.45, -0.65],
-  guilt: [-0.6, 0.4, -0.4],
-  embarrassment: [-0.4, 0.6, -0.5],
-  boredom: [-0.3, 0.05, -0.1]
-}
+/** Where each emotion sits in pleasure / arousal / dominance space (after Russell & Mehrabian; the lexicon, `emotions.ts`). */
+export const EMOTION_PAD = Object.fromEntries(EMOTIONS.map((e) => [e.name, e.pad])) as Record<EmotionName, [number, number, number]>
 
 /**
  * Half-lives in hours. Shaped by measured durations (Verduyn & Lavrijsen 2014: shame about half an hour … sadness
  * about 120 hours, joy ~35, guilt far longer than shame, anxiety longer than fear) — a half-life is a fraction of how
- * long the feeling is reported to last. Rumination re-lights them (`relight`).
+ * long the feeling is reported to last; every feeling in a family shares its family's unless it has its own.
+ * Rumination re-lights them (`relight`).
  */
-export const EMOTION_HALF_LIFE: Record<EmotionName, number> = {
-  joy: 6,
-  contentment: 4,
-  gratitude: 5,
-  pride: 3,
-  affection: 12,
-  amusement: 0.3,
-  interest: 0.75,
-  surprise: 0.08,
-  relief: 0.5,
-  hope: 8,
-  awe: 1,
-  wistfulness: 4,
-  anxiety: 6,
-  fear: 0.25,
-  sadness: 24,
-  loneliness: 12,
-  irritation: 0.4,
-  anger: 1.5,
-  frustration: 1,
-  hurt: 12,
-  disappointment: 6,
-  shame: 0.15,
-  guilt: 6,
-  embarrassment: 0.15,
-  boredom: 0.3
-}
+export const EMOTION_HALF_LIFE = Object.fromEntries(EMOTIONS.map((e) => [e.name, e.halfLife])) as Record<EmotionName, number>
 
-export const NEGATIVE = new Set<EmotionName>(['anxiety', 'fear', 'sadness', 'loneliness', 'irritation', 'anger', 'frustration', 'hurt', 'disappointment', 'shame', 'guilt', 'embarrassment', 'boredom'])
+export const NEGATIVE = new Set<EmotionName>(EMOTIONS.filter((e) => e.negative).map((e) => e.name))
 
 export const clamp = (v: number, lo = 0, hi = 1): number => (v < lo ? lo : v > hi ? hi : v)
 const halve = (value: number, ms: number, halfLifeMs: number): number => (halfLifeMs <= 0 ? 0 : value * Math.pow(0.5, ms / halfLifeMs))
 
 /** A feeling's half-life for this temperament: neuroticism lengthens the bad ones and shortens the good. */
 export function halfLife(name: EmotionName, traits: Traits): number {
-  const base = EMOTION_HALF_LIFE[name] * HOUR
+  const base = (EMOTION_HALF_LIFE[name] ?? 2) * HOUR
   const n = traits.neuroticism
   return NEGATIVE.has(name) ? base * (0.6 + 0.8 * n) : base * (1.15 - 0.3 * n)
 }
@@ -144,7 +94,7 @@ export function coreAffect(s: MindState, now: number, body: { sleepiness: number
   let a = 0
   let d = 0
   for (const { e, now: i } of liveEmotions(s, now)) {
-    const [pv, pa, pd] = EMOTION_PAD[e.name]
+    const [pv, pa, pd] = EMOTION_PAD[e.name] ?? [0, 0.4, 0]
     v += pv * i
     a += (pa - 0.4) * i
     d += pd * i
@@ -181,34 +131,8 @@ const INTENSITY_WORDS: [number, string][] = [
 ]
 export const intensityWord = (i: number): string => INTENSITY_WORDS.find(([t]) => i >= t)?.[1] ?? 'faintly'
 
-/** How each feeling reads from the inside. */
-export const EMOTION_WORDS: Record<EmotionName, string> = {
-  joy: 'happy',
-  contentment: 'content',
-  gratitude: 'grateful',
-  pride: 'proud',
-  affection: 'fond',
-  amusement: 'amused',
-  interest: 'curious',
-  surprise: 'surprised',
-  relief: 'relieved',
-  hope: 'hopeful',
-  awe: 'in awe',
-  wistfulness: 'wistful',
-  anxiety: 'uneasy',
-  fear: 'afraid',
-  sadness: 'sad',
-  loneliness: 'lonely',
-  irritation: 'irritated',
-  anger: 'angry',
-  frustration: 'frustrated',
-  hurt: 'hurt',
-  disappointment: 'disappointed',
-  shame: 'ashamed',
-  guilt: 'guilty',
-  embarrassment: 'embarrassed',
-  boredom: 'bored'
-}
+/** How each feeling reads from the inside (its own word; what reaches awareness depends on granularity — `feltWord`). */
+export const EMOTION_WORDS = Object.fromEntries(EMOTIONS.map((e) => [e.name, e.word])) as Record<EmotionName, string>
 
 /** A mood in a few words, as it's felt (no numbers). */
 export function moodWords(m: Affect): string | null {

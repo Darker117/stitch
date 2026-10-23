@@ -4,7 +4,13 @@
 
 import type { Belief, Interest, MindState, PendingExchange } from './types'
 import type { DeepReading, DreamReading, LearnedReading, WanderReading } from './prompts'
-import { clamp, feel } from './affect'
+import { clamp, EMOTION_PAD, feel } from './affect'
+import { emotionDef } from './emotions'
+
+/** Naming what it feels makes it finer at feeling (emotional granularity grows with practice — Barrett; Kashdan 2015). */
+export function grain(s: MindState, amount: number): MindState {
+  return { ...s, granularity: clamp((s.granularity ?? 0.3) + amount) }
+}
 import { temper } from './appraise'
 import { conceptsOf, learn } from './associations'
 import { encode, impactOf, rehearse, withMemories } from './memory'
@@ -58,7 +64,10 @@ export function engage(s: MindState, topic: string, pull: number, now: number): 
 export function applyDeep(s0: MindState, ex: PendingExchange, r: DeepReading, ctx: MindCtx): MindState {
   const now = ctx.now
   let s = { ...s0, pending: s0.pending.filter((p) => p.id !== ex.id) }
-  const valence = r.felt.length ? r.felt.reduce((a, f) => a + (['joy', 'contentment', 'gratitude', 'pride', 'affection', 'amusement', 'interest', 'relief', 'hope', 'awe'].includes(f.name) ? f.intensity : -f.intensity), 0) / r.felt.length : ex.fast.valence
+  // Feelings named precisely (beyond the everyday words) refine how finely it feels.
+  const fine = r.felt.filter((f) => (emotionDef(f.name)?.level ?? 1) >= 2).length
+  if (fine) s = grain(s, Math.min(0.02, 0.004 * fine))
+  const valence = r.felt.length ? r.felt.reduce((a, f) => a + f.intensity * Math.sign(EMOTION_PAD[f.name]?.[0] ?? 0), 0) / r.felt.length : ex.fast.valence
   const arousal = Math.max(ex.fast.arousal, ...r.felt.map((f) => f.intensity * 0.8))
   const impact = Math.max(impactOf({ valence, arousal, relevance: r.memory.importance, selfRelevance: r.memory.central }), r.memory.importance * 0.9)
   const mem = ex.memoryId ? s.memories.find((m) => m.id === ex.memoryId) : undefined
@@ -121,6 +130,7 @@ export function applyDeep(s0: MindState, ex: PendingExchange, r: DeepReading, ct
 export function applyDream(s0: MindState, replayed: string[], r: DreamReading, ctx: MindCtx): MindState {
   const now = ctx.now
   let s = s0
+  s = grain(s, 0.002)
   const soften = new Set(r.softened.filter((id) => replayed.includes(id)))
   const changed = s.memories.filter((m) => replayed.includes(m.id)).map((m) => rehearse(m, now, { retrieval: 0.5, valence: s.mood.valence, rem: soften.has(m.id) }))
   s = withMemories(s, changed)

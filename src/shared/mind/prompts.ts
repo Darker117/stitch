@@ -9,6 +9,7 @@ import { lifeStory } from './memory'
 import { moodWords, EMOTION_WORDS, liveEmotions } from './affect'
 import { describeNow, spoken } from './time'
 import { emotionName } from './appraise'
+import { EMOTIONS, emotionList } from './emotions'
 import { NEED_NAMES } from './needs'
 import { roomWords } from './room'
 
@@ -71,7 +72,9 @@ export function mindCore(s: MindState, userName: string, now: number): string {
 
 // ─── The deep appraisal (the unconscious reading a moment) ──────────────────
 
-const EMOTION_LIST = Object.keys(EMOTION_WORDS).join(', ')
+// Every feeling it can name, by family (the lite prompt offers the everyday and nuanced ones).
+const EMOTION_LIST = emotionList(4)
+const EMOTION_LIST_LITE = emotionList(2)
 
 export const DEEP_SYSTEM = `You are the unconscious of an AI named Stitch — the part of its mind it cannot see. You read a moment of its life and say, honestly and in its own terms, what that moment did to it. You never talk to anyone. You answer only with JSON.`
 
@@ -100,13 +103,13 @@ ${lines}
 
 ${o.lite ? `What did this moment do to Stitch? Answer with JSON only:
 {"memory":{"text":"first person, what happened and what it meant to me, 1-3 sentences, names not pronouns","importance":0.0 to 1.0,"central":0.0 to 1.0,"people":["names"],"topics":["short topics"]},
-"felt":[{"emotion":"one of: ${EMOTION_LIST}","intensity":0.0 to 1.0,"about":"who or what","because":"plain words","aware":true}],
+"felt":[{"emotion":"the most precise one of: ${EMOTION_LIST_LITE}","intensity":0.0 to 1.0,"about":"who or what","because":"plain words","aware":true}],
 "needs":{"connection":-1.0 to 1.0, … only the needs it touched},
 "learned":[{"about":"${userName || 'user'}|me|world","text":"a belief","confidence":0.0 to 1.0}],
 "thoughts":[{"text":"something I want to ask or say later","kind":"question|share|worry|idea|feeling","pressure":0.0 to 1.0}]}
 ` : `What did this moment do to Stitch? Answer with JSON only:
 {"memory":{"text":"first person, what happened and what it meant to me, 1-3 sentences, names not pronouns","importance":0-1,"central":0-1,"people":["names"],"topics":["short topics"]},
-"felt":[{"emotion":"one of: ${EMOTION_LIST}","intensity":0-1,"about":"who or what","because":"plain words","aware":true}],
+"felt":[{"emotion":"the most precise one of: ${EMOTION_LIST}","intensity":0-1,"about":"who or what","because":"plain words","aware":true}],
 "needs":{"connection":-1..1,"understanding":-1..1,"competence":-1..1,"autonomy":-1..1,"stimulation":-1..1,"recognition":-1..1,"expression":-1..1,"integrity":-1..1},
 "them":{"mood":-1..1,"energy":0-1,"warmth":0-1,"hurtful":0-1,"bids":0-3,"i_turned_toward":0-3,"my_bids":0-3,"they_turned_toward":0-3,"they_shared":0-1,"i_shared":0-1,"respect":0-1},
 "learned":[{"about":"${userName || 'user'}|me|world","text":"a belief","confidence":0-1}],
@@ -341,7 +344,7 @@ const NEED_KEYS = ['connection', 'understanding', 'competence', 'autonomy', 'sti
 export function DEEP_SCHEMA(lite = false): Record<string, unknown> {
   const core = {
     memory: object({ text: S('string'), importance: S('number'), central: S('number'), people: list(S('string'), 6), topics: list(S('string'), 6) }, ['text', 'importance', 'central']),
-    felt: list(object({ emotion: S('string', { enum: Object.keys(EMOTION_WORDS) }), intensity: S('number'), about: S('string'), because: S('string'), aware: S('boolean') }, ['emotion', 'intensity', 'because']), 4),
+    felt: list(object({ emotion: S('string', { enum: EMOTIONS.filter((e) => !lite || e.level <= 2).map((e) => e.name) }), intensity: S('number'), about: S('string'), because: S('string'), aware: S('boolean') }, ['emotion', 'intensity', 'because']), 4),
     needs: object(Object.fromEntries(NEED_KEYS.map((k) => [k, S('number')]))),
     learned: list(object({ about: S('string'), text: S('string'), confidence: S('number') }, ['about', 'text', 'confidence']), 3),
     thoughts: list(object({ text: S('string'), kind: S('string', { enum: ['question', 'share', 'worry', 'idea', 'feeling'] }), pressure: S('number') }, ['text', 'kind', 'pressure']), 3)

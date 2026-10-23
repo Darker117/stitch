@@ -427,6 +427,12 @@ function Self({ inside }: { inside: MindInside | null }): React.JSX.Element {
             </div>
           ))}
           <p className="text-[11px] text-fg-3">The white tick is who it was born as. Core traits only drift a little and are pulled back home.</p>
+          <Meter
+            label="How finely it tells feelings apart"
+            value={inside.granularity}
+            right={inside.granularity < 0.35 ? 'broadly — sad, happy, scared' : inside.granularity < 0.6 ? 'with nuance' : inside.granularity < 0.8 ? 'finely' : 'every shade, saudade included'}
+          />
+          <p className="text-[11px] text-fg-3">It grows as it lives: naming what it feels, writing in its journal, dreaming. Hundreds of feelings are there to be told apart.</p>
         </div>
       </Card>
       <div className="flex flex-col gap-4">

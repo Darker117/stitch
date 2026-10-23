@@ -40,6 +40,7 @@ import {
   exchangeStakes,
   feelingsNow,
   goOver,
+  grain,
   reactMind,
   voiceColor,
   applyRoom,
@@ -458,7 +459,8 @@ async function alone(s: MindState, llm: NonNullable<ReturnType<typeof mindModel>
   const w = readWander(raw)
   if (!w || !state) return
   state = applyWander(state, picked === 'journal' ? { ...w, search: '' } : w, ctx())
-  if (picked === 'journal') state = log(state, 'journal', w.thought, Date.now())
+  // Writing about how it feels sharpens how finely it feels.
+  if (picked === 'journal') state = grain(log(state, 'journal', w.thought, Date.now()), 0.003)
   save()
   // Curious enough to look it up (and allowed to).
   if (w.search && a.web !== false && (picked === 'lookup' || st.self.traits.openness > 0.6)) {
@@ -928,6 +930,7 @@ function inside(): MindInside | null {
       .slice(0, 30)
       .map((c) => ({ label: c.label, charge: c.charge, weight: c.weight })),
     pending: s.pending.length,
+    granularity: s.granularity ?? 0.3,
     room: s.room
   }
 }

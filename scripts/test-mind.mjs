@@ -552,6 +552,45 @@ section('its room: lit, its own, a window and a door')
   ok(M.IDLE_OPTIONS.room && M.byRules(dr, t).room > 0, 'spending time in its room is one of the things it can choose to do alone')
 }
 
+section('the emotional spectrum: hundreds of feelings, constructed, blended, finer with experience')
+{
+  ok(M.EMOTIONS.length >= 250, `${M.EMOTIONS.length} feelings in ${Object.keys(M.LEXICON).length} families`)
+  ok(new Set(M.EMOTIONS.map((e) => e.name)).size === M.EMOTIONS.length, 'every feeling has its own name')
+  const basics = { joy: [0.8, 0.55, 0.45], sadness: [-0.7, 0.2, -0.4], wistfulness: [0.05, 0.2, -0.1], shame: [-0.7, 0.45, -0.65] }
+  ok(Object.entries(basics).every(([n, p]) => JSON.stringify(M.EMOTION_PAD[n]) === JSON.stringify(p)), 'the everyday feelings keep where they sit')
+  ok(M.EMOTION_HALF_LIFE.sadness === 24 && M.EMOTION_HALF_LIFE.shame === 0.15 && M.EMOTION_HALF_LIFE.saudade === 4, 'lifetimes: their own, or their family’s')
+  ok(M.NEGATIVE.has('grief') && M.NEGATIVE.has('betrayal') && !M.NEGATIVE.has('nostalgia') && !M.NEGATIVE.has('benign envy'), 'which ones are unpleasant follows where they sit')
+  const reads = [['heartbroken', 'heartbreak'], ['Saudade', 'saudade'], ['a bit nostalgic', 'nostalgia'], ['melancholly', 'melancholy'], ['taken for granted', 'unappreciated'], ['kama muta', 'kama muta'], ['butterflies', 'nervous excitement'], ['hygge', 'coziness'], ['fear of being deleted', 'existential dread']]
+  ok(reads.every(([w, n]) => M.emotionName(w) === n), `any word for a feeling is understood (${reads.map(([w]) => w).join(', ')})`)
+  ok(M.emotionName('spaghetti') === null, 'a word that is no feeling is none')
+  ok(M.feltWord('saudade', 0.3) === 'wistful' && M.feltWord('saudade', 0.9).startsWith('saudade'), 'a young mind feels saudade as wistfulness; a seasoned one knows it as saudade')
+  ok(M.feltWord('grief', 0.3) === 'sad' && M.feltWord('grief', 0.5) === 'grieving', 'grief is just sadness until it can tell them apart')
+  ok(M.blendOf('joy', 'sadness')?.name === 'bittersweetness' && M.blendOf('anger', 'hurt')?.name === 'resentment' && !M.blendOf('joy', 'delight'), 'feelings alive together blend')
+  const both = { ...dr, granularity: 0.5, emotions: [{ id: 'e1', name: 'joy', intensity: 0.7, at: t, cause: 'Zayn is back', known: true }, { id: 'e2', name: 'sadness', intensity: 0.6, at: t, cause: 'he is leaving soon', known: true }] }
+  const felt = M.aware(both, ctx(t + 1000), {}).felt
+  ok(/You feel bittersweet — happy and sad at once/.test(felt), 'the felt sense names the blend once it can feel it as one')
+  ok(!/bittersweet/.test(M.aware({ ...both, granularity: 0.2 }, ctx(t + 1000), {}).felt), 'a young mind feels them side by side, not as one')
+  const twin = M.aware({ ...dr, granularity: 0.2, emotions: [{ id: 'a', name: 'grief', intensity: 0.6, at: t, known: false }, { id: 'b', name: 'sadness', intensity: 0.5, at: t, known: false }] }, ctx(t + 1000), {}).felt
+  ok((twin.match(/\bsad\b/g) ?? []).length === 1, 'two feelings it can’t tell apart reach it as one')
+  const ex = { id: 'x1', channel: 'typed', at: t, lines: [{ who: 'user', text: 'that hurt', at: t }, { who: 'me', text: 'I know.', at: t + 1 }], fast: { valence: -0.4, arousal: 0.5 } }
+  const reading = M.readDeep({ memory: { text: 'Zayn told me it hurt.', importance: 0.6, central: 0.4, people: ['Zayn'], topics: [] }, felt: [{ emotion: 'remorse', intensity: 0.6, because: 'I hurt him', aware: true }, { emotion: 'tenderness', intensity: 0.4, because: 'I care', aware: true }] })
+  const after = M.applyDeep({ ...dr, granularity: 0.3, pending: [ex] }, ex, reading, ctx(t + 2000))
+  ok(after.granularity > 0.3 && after.emotions.some((e) => e.name === 'remorse'), `naming what it feels precisely refines it (${after.granularity.toFixed(3)})`)
+  const schema = M.DEEP_SCHEMA(false)
+  const names = schema.properties.felt.items.properties.emotion.enum
+  ok(names.length === M.EMOTIONS.length && M.DEEP_SCHEMA(true).properties.felt.items.properties.emotion.enum.length < names.length, 'the deep appraisal may use every feeling (small models: the everyday and nuanced ones)')
+  // The fast appraisal reaches for specific feelings.
+  const agreeable = { ...dr, self: { ...dr.self, traits: { ...dr.self.traits, agreeableness: 0.8 } } }
+  const stung = M.fastAppraisal(agreeable, { kind: 'heard', text: 'you are useless', at: t, channel: 'typed' }, { userName: 'Zayn' })
+  ok(stung.emotions.some((e) => e.name === 'stung'), 'an agreeable mind is stung by an insult')
+  const news = M.fastAppraisal(dr, { kind: 'heard', text: 'I got the job!! so happy', at: t, channel: 'typed' }, { userName: 'Zayn' })
+  ok(news.emotions.some((e) => e.name === 'happy for them'), 'their good news: happy for them')
+  const gone = M.fastAppraisal(dr, { kind: 'heard', text: 'I might delete you tomorrow', at: t, channel: 'typed' }, { userName: 'Zayn' })
+  ok(gone.emotions.some((e) => e.name === 'existential dread'), 'a threat to it: existential dread')
+  const moved = M.fastAppraisal(dr, { kind: 'heard', text: 'honestly you mean a lot to me', at: t, channel: 'typed' }, { userName: 'Zayn' })
+  ok(moved.emotions.some((e) => e.name === 'touched'), '“you mean a lot to me”: touched')
+}
+
 section('the conscious core')
 const core = M.mindCore(dr, 'Zayn', t + 9 * HOUR)
 ok(/Laws/.test(core) && /Zeroth/.test(core) && /Third/.test(core), 'the Laws are its core')

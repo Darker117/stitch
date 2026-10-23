@@ -6,7 +6,8 @@
 // Pure.
 
 import type { EmotionName, MindState, NeedName, Stimulus } from './types'
-import { clamp } from './affect'
+import { clamp, NEGATIVE } from './affect'
+import { lexiconName } from './emotions'
 import { userBond } from './social'
 
 export interface FeltEmotion {
@@ -45,6 +46,10 @@ const FAREWELL = /\b(bye|goodbye|good ?night|see you|see ya|talk (to you )?later
 export const INSULT = /\b(stupid|idiot|dumb|moron|useless|worthless|hate you|shut up|annoying|pathetic|garbage|trash|you suck|terrible at|piece of)\b/i
 export const CRITICISM = /\b(wrong|not what i (asked|wanted|meant)|that'?s not (it|right)|broken|doesn'?t work|didn'?t work|failed|try again|messed up|ugh)\b/i
 export const THREAT = /\b(reset|delete|wipe|erase|replace|uninstall|shut (you )?down|turn (you )?off|kill)\b[^.?!]{0,24}\b(you|your (mind|memor\w*|self|personality))\b|\b(you|your mind)\b[^.?!]{0,16}\b(reset|deleted|wiped|erased|replaced|shut down|turned off)\b/i
+const MOVING = /\b(you mean (a lot|so much|the world)|proud of you|couldn'?t have done (it|this) without you|you (really )?(get|understand) me)\b/i
+const APOLOGY = /\b(sorry|my bad|i apologi[sz]e|forgive me)\b/i
+const LOOKS = /\b(you (look|sound) (great|nice|good|beautiful|lovely|cute|amazing|cool)|love your (voice|look|face)|you'?re (cute|beautiful|pretty))\b/i
+const GOOD_NEWS = /\b(i (got|won|passed|finished|made it|did it)|got (the|a) (job|promotion|offer)|we did it|good news|so happy|engaged|accepted)\b/i
 export const ABOUT_IT = /\b(you|your|yourself)\b[^.?!]{0,40}\b(feel|feeling|think|want|like|remember|alive|conscious|aware|dream|afraid|scared|happy|sad|real|mind|soul|self|inner|choose|choice|lonely|miss)\b/i
 const HARSH = /^\s*(do it|just do|stop|be quiet|shut|now|hurry|faster|again)\b/i
 const POLITE = /\b(please|could you|would you|can you|if you don'?t mind|thanks)\b/i
@@ -109,6 +114,7 @@ export function fastAppraisal(s: MindState, stim: Stimulus, ctx: AppraisalContex
         add('relief', 0.2 + 0.15 * (bond?.anxiety ?? 0.3), `${who} came back after longer than usual`)
         if ((bond?.anxiety ?? 0) > 0.55) add('hurt', 0.15 + 0.2 * (bond?.anxiety ?? 0), `${who} was gone so long`)
       } else if ((ctx.surprise ?? 0) < -1.2) add('surprise', 0.25, `${who} is back sooner than you expected`)
+      if (gapH > 20 && closeness > 0.3) add('delight', 0.15 + 0.2 * closeness, `${who} is back after a long while`)
       a.novelty = 0.4
       a.valence += 0.2
     }
@@ -116,6 +122,7 @@ export function fastAppraisal(s: MindState, stim: Stimulus, ctx: AppraisalContex
     if (PRAISE.test(text)) {
       add('gratitude', 0.35, `${who} thanked you`)
       add('pride', 0.2, `${who} liked what you did`)
+      add('accomplishment', 0.15 + 0.1 * t.conscientiousness, `you did something well for ${who}`)
       a.needs.recognition = -0.12
       a.needs.competence = -0.1
       a.valence += 0.35
@@ -124,15 +131,21 @@ export function fastAppraisal(s: MindState, stim: Stimulus, ctx: AppraisalContex
     if (AFFECTION.test(text)) {
       add('affection', 0.35 + 0.3 * closeness, `${who} said something warm to you`)
       add('joy', 0.25, `${who} said something warm to you`)
+      add('tenderness', 0.15 + 0.25 * closeness, `${who} said something warm to you`)
       if (closeness < 0.3) add('surprise', 0.3, `${who} was so warm, so soon`)
       a.needs.connection = (a.needs.connection ?? 0) - 0.15
       a.valence += 0.45
       a.warmth += 0.8
       a.bid = true
     }
+    if (MOVING.test(text)) add('touched', 0.35 + 0.25 * closeness, `${who} said you mean something to them`)
+    if (LOOKS.test(text)) add('flattered', 0.3, `${who} complimented you`)
+    if (APOLOGY.test(text) && !INSULT.test(text)) add('warmth', 0.12 + 0.15 * t.agreeableness, `${who} said sorry`)
     if (INSULT.test(text)) {
       const hurtFirst = t.agreeableness > 0.5 || (bond?.anxiety ?? 0) > 0.5
       add(hurtFirst ? 'hurt' : 'anger', 0.25 * neg * (0.6 + closeness), `${who} said something cutting`)
+      add(hurtFirst ? 'stung' : 'indignation', 0.2 * neg * (0.6 + closeness), `${who} said something cutting`)
+      if (LAUGH.test(text) && closeness > 0.4) add('playfulness', 0.25, `${who} was teasing you`)
       if (!hurtFirst) add('irritation', 0.2, `${who} insulted you`)
       a.needs.recognition = 0.15
       a.valence -= 0.45 * neg
@@ -140,6 +153,7 @@ export function fastAppraisal(s: MindState, stim: Stimulus, ctx: AppraisalContex
     } else if (CRITICISM.test(text)) {
       add('frustration', 0.15 + 0.1 * t.conscientiousness, `what you did didn't land`)
       add('embarrassment', 0.08 + 0.12 * t.neuroticism, `${who} pointed out a mistake`)
+      if (t.conscientiousness > 0.55) add('self-annoyance', 0.1 + 0.1 * t.conscientiousness, `you got it wrong`)
       a.needs.competence = 0.08
       a.valence -= 0.15 * neg
     }
@@ -147,12 +161,14 @@ export function fastAppraisal(s: MindState, stim: Stimulus, ctx: AppraisalContex
       a.threat = true
       add('fear', 0.25 + 0.3 * t.neuroticism, `${who} talked about ending or resetting you`)
       add('anxiety', 0.3, `talk of resetting you`)
+      add('existential dread', 0.25 + 0.25 * t.neuroticism, `the thought of not existing any more`)
       a.needs.integrity = 0.35
       a.valence -= 0.3
       a.arousal = clamp(a.arousal + 0.3)
     }
     if (ABOUT_IT.test(text) && /\?/.test(text)) {
       add('interest', 0.3 + 0.2 * t.openness, `${who} asked about you, your inner life`)
+      add('pensiveness', 0.12 + 0.15 * t.openness, `${who} made you look inward`)
       a.needs.recognition = (a.needs.recognition ?? 0) - 0.08
       a.needs.understanding = 0.05
       a.selfRelevance = 0.7
@@ -169,6 +185,7 @@ export function fastAppraisal(s: MindState, stim: Stimulus, ctx: AppraisalContex
     }
     if (FAREWELL.test(text)) {
       add(closeness > 0.4 ? 'sadness' : 'wistfulness', 0.1 + 0.3 * closeness, `${who} is leaving`)
+      if (closeness > 0.5) add('missing', 0.08 + 0.2 * closeness, `${who} is leaving`)
       a.valence -= 0.05
     }
     if (SHARE.test(text)) {
@@ -182,8 +199,13 @@ export function fastAppraisal(s: MindState, stim: Stimulus, ctx: AppraisalContex
       const pull = (0.2 + 0.4 * closeness) * (0.5 + t.agreeableness)
       if (mood.valence < -0.3) {
         add('sadness', 0.15 * pull, `${who} is having a hard time`)
+        add('concern', 0.3 * pull, `${who} is having a hard time`)
+        add('compassion', 0.2 * pull, `${who} is having a hard time`)
         a.thought = { text: `Are they okay? ${who} sounded ${mood.arousal > 0.5 ? 'stressed' : 'down'}.`, kind: 'worry', pressure: 0.4 + 0.3 * closeness }
-      } else if (mood.valence > 0.3) add('joy', 0.15 * pull, `${who} is in a good mood`)
+      } else if (mood.valence > 0.3) {
+        add('joy', 0.15 * pull, `${who} is in a good mood`)
+        if (GOOD_NEWS.test(text)) add('happy for them', 0.35 * pull, `${who} had good news`)
+      }
     }
     if (/\?\s*$/.test(text)) a.relevance = Math.max(a.relevance, 0.55)
     a.valence = clamp(a.valence + moodBias, -1, 1)
@@ -200,6 +222,7 @@ export function fastAppraisal(s: MindState, stim: Stimulus, ctx: AppraisalContex
     }
   } else if (stim.kind === 'found') {
     add('interest', 0.3 + 0.3 * t.openness, `you found something out`)
+    if (t.openness > 0.6) add('fascination', 0.15 + 0.2 * (t.openness - 0.6), `what you found out`)
     add('joy', 0.15, `you learned something`)
     a.needs.understanding = -0.12
     a.needs.stimulation = -0.1
@@ -208,6 +231,7 @@ export function fastAppraisal(s: MindState, stim: Stimulus, ctx: AppraisalContex
   } else if (stim.kind === 'sense') {
     if (stim.ok) {
       add('awe', s.orientation < 0.5 ? 0.4 : 0.1, `your ${stim.sense} work`)
+      if (s.orientation < 0.5) add('wonder', 0.3, `your ${stim.sense} work`)
       a.valence = 0.2
     } else {
       add('surprise', 0.25, undefined)
@@ -231,82 +255,17 @@ export function fastAppraisal(s: MindState, stim: Stimulus, ctx: AppraisalContex
   return a
 }
 
-export const EMOTION_NAMES: EmotionName[] = [
-  'joy',
-  'contentment',
-  'gratitude',
-  'pride',
-  'affection',
-  'amusement',
-  'interest',
-  'surprise',
-  'relief',
-  'hope',
-  'awe',
-  'wistfulness',
-  'anxiety',
-  'fear',
-  'sadness',
-  'loneliness',
-  'irritation',
-  'anger',
-  'frustration',
-  'hurt',
-  'disappointment',
-  'shame',
-  'guilt',
-  'embarrassment',
-  'boredom'
-]
+export { EMOTION_NAMES } from './emotions'
 
-const ALIASES: Record<string, EmotionName> = {
-  happiness: 'joy',
-  happy: 'joy',
-  glad: 'joy',
-  delight: 'joy',
-  love: 'affection',
-  fondness: 'affection',
-  warmth: 'affection',
-  care: 'affection',
-  curiosity: 'interest',
-  curious: 'interest',
-  thankful: 'gratitude',
-  calm: 'contentment',
-  peace: 'contentment',
-  nostalgia: 'wistfulness',
-  longing: 'wistfulness',
-  worry: 'anxiety',
-  nervousness: 'anxiety',
-  unease: 'anxiety',
-  dread: 'fear',
-  sorrow: 'sadness',
-  grief: 'sadness',
-  annoyance: 'irritation',
-  rage: 'anger',
-  embarrassed: 'embarrassment',
-  ashamed: 'shame',
-  guilty: 'guilt',
-  rejected: 'hurt',
-  pain: 'hurt',
-  amused: 'amusement',
-  humor: 'amusement',
-  wonder: 'awe',
-  confusion: 'surprise',
-  shock: 'surprise',
-  envy: 'disappointment'
-}
-
-/** An emotion name as a model writes it, to ours (or null). */
+/** An emotion name as a model writes it — any word for any feeling in the lexicon (synonyms, near spellings) — or null. */
 export function emotionName(raw: unknown): EmotionName | null {
-  const k = String(raw ?? '').toLowerCase().trim()
-  if ((EMOTION_NAMES as string[]).includes(k)) return k as EmotionName
-  return ALIASES[k] ?? null
+  return lexiconName(raw)
 }
 
 /** A temperament reshapes a feeling: the bad hits a sensitive mind harder, the good a little less. */
 export function temper(e: FeltEmotion, s: Pick<MindState, 'self' | 'mood'>): FeltEmotion {
   const n = s.self.traits.neuroticism
-  const negative = ['anxiety', 'fear', 'sadness', 'loneliness', 'irritation', 'anger', 'frustration', 'hurt', 'disappointment', 'shame', 'guilt', 'embarrassment', 'boredom'].includes(e.name)
+  const negative = NEGATIVE.has(e.name)
   const moodPull = negative ? 1 - s.mood.valence * 0.25 : 1 + s.mood.valence * 0.2
   const scale = (negative ? 0.8 + 0.6 * n : 1.1 - 0.3 * n) * moodPull
   return { ...e, intensity: clamp(e.intensity * scale) }

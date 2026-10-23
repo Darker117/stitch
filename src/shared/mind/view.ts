@@ -185,5 +185,7 @@ export interface MindInside {
   orientation: number
   concepts: { label: string; charge: number; weight: number }[]
   pending: number
+  /** How finely it tells feelings apart (0–1). */
+  granularity: number
   room?: import('./room').Room
 }

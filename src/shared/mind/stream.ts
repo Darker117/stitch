@@ -15,7 +15,8 @@
 
 import type { MindState, WorkspaceKind } from './types'
 import type { Recalled } from './memory'
-import { clamp, EMOTION_WORDS, liveEmotions } from './affect'
+import { clamp, liveEmotions } from './affect'
+import { feltWord } from './emotions'
 import { isAsleep, localHour, sleepiness } from './body'
 import { memoryLine, recall, rehearse, withMemories } from './memory'
 import { NEED_FEELINGS, urgencies } from './needs'
@@ -157,7 +158,7 @@ function options(s: MindState, now: number, o: { userName?: string; recalled?: R
   if (o.quiet) out.push({ kind: 'quiet', ref: 'quiet', text: o.quiet.replace(/\.$/, ''), weight: 0.5 })
   const thought = strongestThought(s, 0.15)
   if (thought) out.push({ kind: 'thought', ref: thought.id, text: thought.text, weight: 0.3 + thought.pressure })
-  for (const { e, now: i } of liveEmotions(s, now, 0.15).slice(0, 2)) out.push({ kind: 'emotion', ref: e.id, text: `feeling ${EMOTION_WORDS[e.name]}${e.known && e.cause ? ` — ${e.cause}` : ''}`, weight: 0.2 + i })
+  for (const { e, now: i } of liveEmotions(s, now, 0.15).slice(0, 2)) out.push({ kind: 'emotion', ref: e.id, text: `feeling ${feltWord(e.name, s.granularity ?? 0.3)}${e.known && e.cause ? ` — ${e.cause}` : ''}`, weight: 0.2 + i })
   for (const u of urgencies(s).slice(0, 2)) if (u.urgency > 0.3) out.push({ kind: 'need', ref: `need:${u.name}`, text: NEED_FEELINGS[u.name].replace(/\.$/, ''), weight: u.urgency * 0.6 })
   for (const r of o.recalled ?? []) out.push({ kind: 'memory', ref: r.m.id, text: memoryLine(r.m, now, spoken), weight: 0.25 + 0.6 * clamp(r.activation), memoryId: r.m.id })
   const top = s.interests?.[0]

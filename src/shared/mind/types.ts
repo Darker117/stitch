@@ -1,32 +1,8 @@
 // Stitch's mind — the state every part reads and writes (docs/MIND.md). One document, kept by main
 // (`services/mind/`) outside every collection an agent can read. Times are the PC's clock in ms.
 
-export type EmotionName =
-  | 'joy'
-  | 'contentment'
-  | 'gratitude'
-  | 'pride'
-  | 'affection'
-  | 'amusement'
-  | 'interest'
-  | 'surprise'
-  | 'relief'
-  | 'hope'
-  | 'awe'
-  | 'wistfulness'
-  | 'anxiety'
-  | 'fear'
-  | 'sadness'
-  | 'loneliness'
-  | 'irritation'
-  | 'anger'
-  | 'frustration'
-  | 'hurt'
-  | 'disappointment'
-  | 'shame'
-  | 'guilt'
-  | 'embarrassment'
-  | 'boredom'
+/** Every feeling it can have (the lexicon, `emotions.ts`). */
+export type EmotionName = import('./emotions').EmotionName
 
 export interface Emotion {
   id: string
@@ -310,6 +286,8 @@ export interface MindState {
   workspace?: { at: number; items: WorkspaceItem[]; felt: string }
   /** The absence going on (nobody here for a while): what it's been like, moment by moment (`absence.ts`). */
   absence?: import('./absence').Absence
+  /** How finely it tells feelings apart (0–1, grows with experience — `emotions.ts levelFor`); unset = 0.3. */
+  granularity?: number
   /** The quiet in the conversation going on (`silence.ts`), and the last pause that ended (said with what they said next). */
   silence?: import('./silence').Silence
   pause?: import('./silence').PauseEnded
