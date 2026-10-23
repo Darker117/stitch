@@ -172,6 +172,8 @@ export function trashLook(col: CollectionName, doc: unknown): TrashLook | null {
       return d.source === 'builtin' ? null : { tab: 'other', what: 'Skill', title: nameOf(d, 'Untitled skill'), thumb: str(d.coverAssetId) || undefined }
     case 'comfyWorkflows':
       return { tab: 'other', what: 'ComfyUI workflow', title: nameOf(d, 'Untitled workflow') }
+    case 'userMemories':
+      return { tab: 'other', what: 'Memory', title: str(d.text).slice(0, 80) || 'A memory' }
     case 'savedPrompts':
       return { tab: 'other', what: 'Saved prompt', title: nameOf(d, '') || str(d.prompt).slice(0, 60) || 'Untitled prompt' }
     case 'imageStyles':

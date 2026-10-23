@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { Bot, BrainCircuit, Cpu, FolderCog, Globe, History, ImageIcon, Info, Network, Palette, SlidersHorizontal, Smartphone, Sparkles, Volume2, Workflow } from 'lucide-react'
+import { BookMarked, Bot, BrainCircuit, Cpu, FolderCog, Globe, History, ImageIcon, Info, Network, Palette, SlidersHorizontal, Smartphone, Sparkles, Volume2, Workflow } from 'lucide-react'
 import type { DetectResult } from '@shared/ipc'
 import { invoke } from '@/lib/api'
 import { LiquidGroup } from '@/components/ui/liquid'
@@ -35,12 +35,14 @@ import { AgentsSettings } from './AgentsSettings'
 import { ImagesSettings } from './ImagesSettings'
 import { BackupsSettings } from './BackupsSettings'
 import { SETTINGS_TAB_LIST, type SettingsTab } from './tabs'
+import { MemorySettings } from './MemorySettings'
 import { ChubAccountPanel } from '../chub/Account'
 
 type Tab = SettingsTab
 
 const ICONS: Record<Tab, React.ReactNode> = {
   general: <SlidersHorizontal />,
+  memory: <BookMarked />,
   appearance: <Palette />,
   sound: <Volume2 />,
   images: <ImageIcon />,
@@ -319,6 +321,7 @@ export function SettingsPage(): React.JSX.Element {
           <motion.div key={tab} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.28, ease }} className="mx-auto max-w-[860px] px-10 py-8 max-md:px-4 max-md:pt-5 max-md:pb-10">
             <OfflineNote className="mb-5 w-fit max-w-full">Offline — changes apply here and sync later</OfflineNote>
             {tab === 'general' && <General />}
+            {tab === 'memory' && <MemorySettings />}
             {tab === 'appearance' && <AppearanceSettings />}
             {tab === 'sound' && <Sound />}
             {tab === 'images' && <ImagesSettings />}

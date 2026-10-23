@@ -4,6 +4,7 @@
 // to the caller as it streams). Chats run by a harness agent (DeepSeek Harness / Hermes) go through
 // `services/agents` instead (see `runtime.ts`). A chat on Ultra / Ultracode (the effort slider's top stop) also gets
 // the `workflow` tool and its guide (`@shared/workflows`): the agent orchestrates helper agents through workflows.
+import { memoryBlock, pastChatsBlock } from '@shared/user-memory'
 import { nanoid } from 'nanoid'
 import { APP_TOOL_GROUPS, type AgentDef, type AppToolGroup } from '@shared/agents'
 import { approvalModeOf } from '@shared/approvals'
@@ -181,6 +182,26 @@ async function currentPage(): Promise<string> {
  * The chat's system prompt. Nothing in it changes from turn to turn on its own (Ultra's guide carries no live numbers —
  * how many agents run at once is in each run's result), so the model's prompt cache holds.
  */
+/** The other conversations lately (for a chat that's just starting). */
+function otherChats(chatId: ID): { title: string; updatedAt: number; lastUser?: string; lastReply?: string }[] {
+  return db
+    .all('chats')
+    .filter((c) => c.id !== chatId && !c.id.startsWith('sub_') && c.messages.some((m) => m.role === 'user' && !m.note && m.content.trim()))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, 3)
+    .map((c) => ({
+      title: c.title,
+      updatedAt: c.updatedAt,
+      lastUser: [...c.messages].reverse().find((m) => m.role === 'user' && !m.note && m.content.trim())?.content,
+      lastReply: [...c.messages].reverse().find((m) => m.role === 'assistant' && m.content.trim() && !m.content.startsWith('⚠'))?.content
+    }))
+}
+
+const agoWords = (ms: number): string => {
+  const m = ms / 60_000
+  return m < 2 ? 'a minute' : m < 60 ? `${Math.round(m)} minutes` : m < 36 * 60 ? `${Math.round(m / 60)} hours` : `${Math.round(m / 1440)} days`
+}
+
 export function systemPrompt(chat: Chat, opts: { llm: LlmChoice; voice?: boolean; duplex?: boolean; page?: string; voiceTags?: boolean; mind?: string }): string {
   const settings = useSettings.getState().settings
   const agent = chatAgent(chat)
@@ -212,6 +233,9 @@ export function systemPrompt(chat: Chat, opts: { llm: LlmChoice; voice?: boolean
     skills,
     opts.duplex ? `\n${DUPLEX_AGENT_RULES}` : opts.voice ? `\n${VOICE_RULES}${opts.voiceTags ? `\n${VOICE_TAG_RULES}` : ''}` : '',
     settings?.userName ? `The user's name is ${settings.userName}.` : '',
+    settings?.memory?.enabled !== false ? memoryBlock(db.all('userMemories'), settings?.userName) : '',
+    // A chat just starting knows the other recent ones (with the mind on, its felt sense says that instead).
+    settings?.memory?.pastChats !== false && !opts.mind && chat.messages.filter((m) => m.role === 'user' && !m.note).length <= 3 ? pastChatsBlock(otherChats(chat.id), Date.now(), agoWords) : '',
     project?.style ? `\nProject style to respect: ${project.style}` : '',
     agent?.instructions?.trim() ? `\nYour instructions:\n${agent.instructions.trim()}` : '',
     ultra ? `\n${ultra}` : '',
@@ -475,6 +499,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
     // The tools come in on first use (`registry.ts loadCatalogue`).
     await loadCatalogue()
     await ensureSkills()
+    await loadCollection('userMemories').catch(() => {})
     const first = latest()
     // Stitch itself (no agent or the built-in one; not a helper, not a duplex call's background hands) has a mind when
     // it's on: its felt sense goes with each step, its words and tool results go back to it.

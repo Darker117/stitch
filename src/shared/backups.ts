@@ -55,6 +55,7 @@ export const COLLECTION_AREA: Record<CollectionName, BackupArea | null> = {
   comfyWorkflows: 'skills',
   storyMemory: 'stories',
   savedPrompts: 'settings',
+  userMemories: 'chats',
   // The Trash keeps its own copies; a restore point never brings an emptied entry back.
   trash: null
 }

@@ -33,6 +33,7 @@ const WORKLOAD: Field = { t: 'any', hint: "'auto', a GPU index of this PC, or { 
 
 export const SCHEMA: Record<string, Field> = {
   userName: S('The user’s name (profile).'),
+  memory: O('Memory in every chat (Settings → Memory): enabled = saved memories go with every chat and the assistant may save new ones (the memory tool); pastChats = a new chat starts knowing the other recent conversations.', { enabled: B, pastChats: B }),
   persona: O('The user’s profile persona: personality, appearance (how they look, in words, for image models), avatarAssetId (an image asset id; "" clears).', {
     personality: S(),
     appearance: S(),
@@ -162,8 +163,8 @@ export const SCHEMA: Record<string, Field> = {
   sound: O('This device’s microphone and speaker (by name, or "default") — voice chat, recordings and everything that plays.', { microphone: S(), speaker: S() }, { virtual: true }),
   chub: O('Chub.ai: nsfw (show NSFW cards; the account’s own setting still applies).', { nsfw: B }, { virtual: true }),
   voiceChat: O(
-    'Voice chat: voice = the voice it speaks with ({ key, engine kokoro | pocket | qwen3 | elevenlabs, voice, name }; unset = the default voice), patience = how long it waits through pauses (quick | normal | patient), mode = turns (natural turns) | micro (experimental micro-turns), elevenModel = the ElevenLabs model its ElevenLabs voices speak with. Change them with set_voice_chat_voice, not here.',
-    { voice: { t: 'any', opt: true }, patience: { t: 'any', opt: true }, mode: { t: 'any', opt: true }, elevenModel: { t: 'any', opt: true } },
+    'Voice chat: voice = the voice it speaks with ({ key, engine kokoro | pocket | qwen3 | elevenlabs, voice, name }; unset = the default voice), patience = how long it waits through pauses (quick | normal | patient), mode = turns (natural turns) | micro (experimental micro-turns), elevenModel = the ElevenLabs model its ElevenLabs voices speak with, reactions = react while the user talks (mm-hm, laughs, a cut-in now and then). Change them with set_voice_chat_voice, not here.',
+    { voice: { t: 'any', opt: true }, patience: { t: 'any', opt: true }, mode: { t: 'any', opt: true }, elevenModel: { t: 'any', opt: true }, reactions: { t: 'any', opt: true } },
     { via: 'set_voice_chat_voice' }
   ),
   chatModels: {

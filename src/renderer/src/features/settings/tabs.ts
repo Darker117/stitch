@@ -1,11 +1,12 @@
 // The Settings page's tabs, in order — one list for the page (`SettingsPage.tsx`, which adds the icons) and for
 // agents (`lib/agent/tools/app-util.ts SETTINGS_TABS`: navigate, app_guide, the page in words), so neither misses one.
 
-export type SettingsTab = 'general' | 'appearance' | 'sound' | 'images' | 'gpus' | 'computers' | 'engine' | 'agents' | 'automations' | 'storage' | 'backups' | 'chub' | 'phone' | 'updates' | 'about'
+export type SettingsTab = 'general' | 'memory' | 'appearance' | 'sound' | 'images' | 'gpus' | 'computers' | 'engine' | 'agents' | 'automations' | 'storage' | 'backups' | 'chub' | 'phone' | 'updates' | 'about'
 
 /** `detail`: what's on it, for agents. `pc`: settings of the PC itself — hidden while the phone app runs without it (`lib/offline.ts`). */
 export const SETTINGS_TAB_LIST: readonly { value: SettingsTab; label: string; detail?: string; pc?: boolean }[] = [
   { value: 'general', label: 'General', detail: 'profile, default text model, voice provider' },
+  { value: 'memory', label: 'Memory', detail: 'what Stitch remembers about you in every chat: on / off, use other chats, the list (add, edit, delete)' },
   { value: 'appearance', label: 'Appearance', detail: 'background, wallpaper, accent colours' },
   { value: 'sound', label: 'Sound', detail: 'microphone and speaker' },
   { value: 'images', label: 'Images', detail: 'image model + settings per kind of picture: chat, edits, portraits, sheets, locations, director, covers, artwork, avatar' },

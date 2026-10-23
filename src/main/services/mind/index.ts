@@ -1035,6 +1035,25 @@ export function registerMind(): void {
     return snapshot()
   })
   handle('mind:memories', (req) => memories(req ?? {}))
+  handle('mind:forgetMemory', (id) => {
+    if (!state || !id) return
+    const gone = state.memories.find((m) => m.id === id)
+    if (!gone) return
+    // Gone for good, and everything that pointed at it lets go (its feelings stay, without their memory).
+    set(
+      log(
+        {
+          ...state,
+          memories: state.memories.filter((m) => m.id !== id),
+          emotions: state.emotions.map((e) => (e.memoryId === id ? { ...e, memoryId: undefined } : e)),
+          pending: state.pending.map((p) => (p.memoryId === id ? { ...p, memoryId: undefined } : p))
+        },
+        'moment',
+        'Let go of a memory — you asked it to forget.',
+        Date.now()
+      )
+    )
+  })
   handle('mind:editMemory', (id, text) => {
     if (!state || !text.trim()) return
     set({ ...state, memories: state.memories.map((m) => (m.id === id ? { ...m, text: text.trim(), byUser: true } : m)) })

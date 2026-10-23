@@ -846,6 +846,8 @@ export interface IpcInvoke {
   'mind:reset': [[], import('./mind/view').MindStatus]
   'mind:memories': [[req: { query?: string; limit?: number; offset?: number }], import('./mind/view').MindMemoryView[]]
   'mind:editMemory': [[id: string, text: string], void]
+  /** Forget one of its memories at the user's request (gone for good — the Mind page asks first). */
+  'mind:forgetMemory': [[id: string], void]
   'mind:setCore': [[traits: import('./mind/types').TraitName[]], void]
   'mind:laya': [[action: 'install' | 'start' | 'stop' | 'remove'], import('./mind/view').MindStatus]
   'mind:thoughts': [[since: number], import('./mind/view').MindThought[]]

@@ -1,16 +1,18 @@
 // App tools: app — what's open and running (`app_state`), moving around (`navigate`), the PC's navigation dock
 // (`dock`), searching everything by name (`find`), looking at the window (`look_at_screen`, vision models) and toasts
 // (`notify`).
+import { nanoid } from 'nanoid'
+import { alike, sameAs } from '@shared/user-memory'
 import { Bell, Brain, Compass, LayoutDashboard, PanelLeft, ScanEye, Search } from 'lucide-react'
 import { TRASH_TABS } from '@shared/trash'
-import type { AppSettings, LlmConnector } from '@shared/types'
+import type { AppSettings, LlmConnector, UserMemory } from '@shared/types'
 import { invoke } from '@/lib/api'
 import { pickEditRecipe, pickTextImageRecipe } from '@/lib/characters'
 import { defaultLlm, modelLabel, type LlmChoice } from '@/lib/llm'
 import { isOffline } from '@/lib/offline'
 import { isPhone } from '@/lib/platform'
 import { engineStateLabel, engineWhere } from '@/lib/voice'
-import { db } from '@/stores/db'
+import { db, loadCollection } from '@/stores/db'
 import { isActive, jobStatusText, useGen } from '@/stores/gen'
 import { useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
@@ -546,6 +548,56 @@ export const tools: AppTool[] = [
       const r = await invoke('mind:keep', { what, why: str(args.why).trim().slice(0, 200) || undefined }).catch(() => null)
       if (!r?.kept) return ok({ memory: 'off', note: 'You have no long-term memory right now (Stitch’s mind is off) — it stays in this conversation only.' })
       return ok({ kept: true, note: r.fresh ? 'Kept. You’ll go over it again in a little while, tomorrow, and over the next weeks.' : 'Kept — it was already in your memory from just now; it’s stronger now, and you’ll go over it again.' })
+    }
+  },
+  {
+    spec: {
+      name: 'memory',
+      group: 'app',
+      description:
+        'What you remember about the user in every chat (like ChatGPT’s memory; they see and manage it in Settings → Memory). save: a short lasting fact or preference they shared or asked you to remember ("Zayn’s sister is Mia", "likes answers short") — one fact per save, in plain words; saying the same again updates it. update: change one (`id` or words from it) to `text`. forget: remove one (`id` or words from it) — it goes to the Trash. list / search: what you have saved. Save only what will matter later, never secrets or passwords.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['save', 'update', 'forget', 'list', 'search'] },
+          text: { type: 'string', description: 'save / update: the fact. search: words to look for.' },
+          id: { type: 'string', description: 'update / forget: which memory (its id, or words from it).' }
+        },
+        required: ['action']
+      }
+    },
+    ui: { running: 'Remembering', done: 'Saved to memory', icon: Brain, detail: 'text' },
+    run: async (args, ctx) => {
+      await loadCollection('userMemories').catch(() => {})
+      const all = db.all('userMemories')
+      const action = str(args.action) || 'list'
+      const text = str(args.text).replace(/\s+/g, ' ').trim().slice(0, 400)
+      const pick = (ref: string): UserMemory | undefined => all.find((m) => m.id === ref) ?? (ref ? [...all].sort((a, b) => alike(b.text, ref) - alike(a.text, ref))[0] : undefined)
+      if (action === 'list' || action === 'search') {
+        const q = text.toLowerCase()
+        const found = all.filter((m) => !q || m.text.toLowerCase().includes(q) || alike(m.text, q) > 0.5).sort((a, b) => b.updatedAt - a.updatedAt)
+        return ok({ memories: found.slice(0, 60).map((m) => ({ id: m.id, text: m.text, by: m.by, saved: new Date(m.updatedAt).toISOString().slice(0, 10) })), ...(useSettings.getState().settings?.memory?.enabled === false ? { note: 'Memory is switched off in Settings → Memory: nothing is used or saved until they switch it on.' } : {}) })
+      }
+      if (useSettings.getState().settings?.memory?.enabled === false) return ok({ saved: false, note: 'Memory is switched off (Settings → Memory). Tell them if they want you to remember things.' })
+      if (action === 'save') {
+        if (!text) return fail('Say what to remember.')
+        const now = Date.now()
+        const same = sameAs(all, text)
+        if (same) await db.patch('userMemories', same.id, { text, updatedAt: now, usedAt: now })
+        else await db.put('userMemories', { id: nanoid(10), text, by: 'assistant', chatId: ctx.chatId, createdAt: now, updatedAt: now })
+        // With Stitch's mind on, it's also something the mind keeps on purpose.
+        void invoke('mind:keep', { what: text, why: 'they wanted me to remember it' }).catch(() => {})
+        return ok({ saved: true, ...(same ? { updated: same.text } : {}) })
+      }
+      const m = pick(str(args.id) || text)
+      if (!m) return fail('No memory like that — use memory list.')
+      if (action === 'update') {
+        if (!text) return fail('Say the new text.')
+        await db.patch('userMemories', m.id, { text, updatedAt: Date.now() })
+        return ok({ updated: true, was: m.text })
+      }
+      await db.remove('userMemories', m.id)
+      return ok({ forgot: m.text, note: 'It’s in the Trash for 30 days.' })
     }
   },
   {

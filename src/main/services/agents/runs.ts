@@ -14,10 +14,12 @@ import { approvalModeOf, autoApproves, harnessRequestRisk } from '@shared/approv
 import type { AgentDef, AgentLiveEvent, AgentPermissionRequest, AgentSendRequest, AgentToolKind, ChatAgent, HarnessId, HarnessToolInfo } from '@shared/agents'
 import type { Chat, ChatMessage, ChatToolCall, ID } from '@shared/types'
 import { QUIET } from '@shared/mind/silence'
+import { memoryBlock } from '@shared/user-memory'
 import { nearestHarnessValue, type ThinkingEffort } from '@shared/llm-params'
 import { isUltra, ultraKindOf, ultraTurnNote } from '@shared/workflows'
 import { emit } from '../../ipc'
 import { db } from '../../store'
+import { getSettings } from '../../settings'
 import { AcpError, type AcpContent, type AcpPermissionOutcome, type AcpPermissionRequest, type AcpToolCall, type AcpUpdate } from './acp'
 import { dshCompactRatio, presetFor, withPreset } from './dsh'
 import { Harness, scratchDir, type SessionInfo } from './harness'
@@ -238,6 +240,9 @@ function promptBlocks(turn: Turn, opts: { fresh: boolean; cwd: string; workspace
   if (opts.mind && opts.fresh) head.push(opts.mind.core, '')
   if (opts.fresh) {
     head.push(agentPreamble(turn.agent, opts.cwd, opts.workspace, turn.harness.id))
+    // What it remembers about the user (Settings → Memory), like every other chat.
+    const remembered = getSettings().memory?.enabled !== false ? memoryBlock(db('userMemories').list(), getSettings().userName) : ''
+    if (remembered) head.push('', remembered)
     const before = transcript(opts.earlier)
     if (before) head.push('', 'The conversation so far (for context):', before)
   } else {

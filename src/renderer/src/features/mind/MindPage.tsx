@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { Brain, BookHeart, CircleSlash, Clock3, Cpu, DoorOpen, Eye, Ear, Hand, HeartPulse, History, Mic, Moon, Palette, Pencil, Power, RotateCcw, ScrollText, ShieldAlert, Smartphone, Sparkles, Sun, UserRound } from 'lucide-react'
+import { BookHeart, Brain, CircleSlash, Clock3, Cpu, DoorOpen, Ear, Eye, Hand, HeartPulse, History, Mic, Moon, Palette, Pencil, Power, RotateCcw, ScrollText, ShieldAlert, Smartphone, Sparkles, Sun, Trash2, UserRound } from 'lucide-react'
 import type { MindInside, MindMemoryView, MindSettings, MindStatus } from '@shared/mind/view'
 import type { TraitName } from '@shared/mind/types'
 import { errorText, invoke } from '@/lib/api'
@@ -17,7 +17,7 @@ import { Page, PageHeader } from '@/components/shell/page'
 import { ModelPicker } from '@/components/model-picker'
 import { Button } from '@/components/ui/button'
 import { Checkbox, Segmented, SliderField, SwitchRow, Tabs } from '@/components/ui/controls'
-import { SearchField, Textarea } from '@/components/ui/input'
+import { Input, SearchField, Textarea } from '@/components/ui/input'
 import { Badge, EmptyState } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/overlay'
 import { useMind, useMindUnavailable } from '@/stores/mind'
@@ -346,11 +346,33 @@ function Memories(): React.JSX.Element {
     setEditing(null)
     load()
   }
+  const [forgetting, setForgetting] = useState<MindMemoryView | null>(null)
+  const [telling, setTelling] = useState('')
+  const forget = async (): Promise<void> => {
+    if (!forgetting) return
+    await invoke('mind:forgetMemory', forgetting.id)
+    setForgetting(null)
+    load()
+  }
+  const tell = async (): Promise<void> => {
+    const what = telling.trim()
+    if (!what) return
+    const r = await invoke('mind:keep', { what, why: 'you asked it to remember' }).catch(() => null)
+    setTelling('')
+    if (r?.kept) toast.success('It will remember that', 'Kept on purpose — it goes over it again over the next days.')
+    load()
+  }
   return (
     <div className="flex flex-col gap-3">
       <div className="flex items-center justify-between gap-3">
         <SearchField value={q} onChange={setQ} placeholder="Search its memories" className="max-w-sm flex-1" />
-        <span className="text-[11px] text-fg-3">Nothing is ever forgotten — “reach” is how easily it comes back without a cue.</span>
+        <span className="text-[11px] text-fg-3">Nothing fades by itself — “reach” is how easily it comes back without a cue.</span>
+      </div>
+      <div className="flex gap-2">
+        <Input value={telling} onChange={(e) => setTelling(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void tell()} placeholder="Tell it something to remember…" className="flex-1" />
+        <Button size="sm" variant="secondary" disabled={!telling.trim()} onClick={() => void tell()}>
+          Remember
+        </Button>
       </div>
       {!list ? (
         <Loading />
@@ -376,6 +398,9 @@ function Memories(): React.JSX.Element {
                   <button className="text-fg-3 transition hover:text-fg" aria-label="Edit memory" onClick={() => (setEditing(m.id), setDraft(m.text))}>
                     <Pencil className="size-3.5" />
                   </button>
+                  <button className="text-fg-3 transition hover:text-danger" aria-label="Forget this memory" onClick={() => setForgetting(m)}>
+                    <Trash2 className="size-3.5" />
+                  </button>
                 </span>
               </div>
               {editing === m.id ? (
@@ -400,6 +425,17 @@ function Memories(): React.JSX.Element {
           ))}
         </ul>
       )}
+      <Dialog open={!!forgetting} onOpenChange={(o) => !o && setForgetting(null)} title="Forget this memory?" description="It’s gone from its mind for good — it won’t come back, and it can’t be restored.">
+        <p className="font-serif text-[13px] text-fg-2 italic">“{forgetting?.text}”</p>
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={() => setForgetting(null)}>
+            Keep it
+          </Button>
+          <Button variant="danger" onClick={() => void forget()}>
+            Forget it
+          </Button>
+        </div>
+      </Dialog>
     </div>
   )
 }

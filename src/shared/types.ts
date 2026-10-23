@@ -189,6 +189,11 @@ export interface AppSettings {
   trash?: { keepDays?: number }
   /** Generate's saved prompts: blurred until hovered / tapped (prompts with adult words are whenever NSFW pictures blur). */
   savedPrompts?: { blur?: boolean }
+  /**
+   * Memory in every chat (Settings → Memory): `enabled` (default on) = saved memories go with every chat and the
+   * assistant may save new ones; `pastChats` (default on) = a new chat starts knowing the other recent conversations.
+   */
+  memory?: { enabled?: boolean; pastChats?: boolean }
   /** Keys for services that aren't connectors (`@shared/keys`): their optional endpoints; the keys are secrets of the same id. */
   serviceKeys?: Partial<Record<import('./keys').ServiceKeyId, { baseUrl?: string }>>
   /**
@@ -451,6 +456,21 @@ export interface ComfyCopy {
 export type GenKind = 'image' | 'video' | 'audio' | 'voice' | '3d'
 
 /** A prompt saved from Generate to use again (`features/generate/SavedPrompts.tsx`, app tool `saved_prompts`). */
+/** Something Stitch remembers about the user, in every chat (`@shared/user-memory`, Settings → Memory). */
+export interface UserMemory {
+  id: ID
+  /** The fact, in plain words ("Zayn's sister is called Mia", "prefers short answers"). */
+  text: string
+  /** Who saved it: the assistant from a conversation, or the user in Settings. */
+  by: 'assistant' | 'you'
+  /** The chat it was saved in. */
+  chatId?: ID
+  createdAt: number
+  updatedAt: number
+  /** When a conversation last drew on it (newest first in prompts). */
+  usedAt?: number
+}
+
 export interface SavedPrompt {
   id: ID
   /** Generate's tab it was saved from (it can be used on any model of that kind). */
@@ -2031,6 +2051,7 @@ export type CollectionName =
   | 'comfyWorkflows'
   | 'storyMemory'
   | 'savedPrompts'
+  | 'userMemories'
   | 'trash'
 
 export interface CollectionMap {
@@ -2074,6 +2095,8 @@ export interface CollectionMap {
   storyMemory: import('./hindsight').MemoryBank
   /** Prompts saved from Generate to use again (`features/generate/SavedPrompts.tsx`). */
   savedPrompts: SavedPrompt
+  /** What Stitch remembers about the user, in every chat (Settings → Memory). */
+  userMemories: UserMemory
   /** The Trash: what was deleted, waiting to be restored or to go for good (`@shared/trash`, `services/trash.ts`). */
   trash: import('./trash').TrashEntry
 }

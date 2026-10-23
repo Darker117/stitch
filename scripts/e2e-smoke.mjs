@@ -74,7 +74,7 @@ const llm = createServer((req, res) => {
       body = JSON.parse(raw || '{}')
     } catch {}
     const text = reply(body)
-    llmRequests.push({ system: String(body.messages?.[0]?.content ?? '').slice(0, 80), reply: text.slice(0, 40), laws: /## The Laws/.test(String(body.messages?.[0]?.content ?? '')), felt: (body.messages ?? []).some((m) => /\[Your inner sense right now/.test(String(m.content ?? ''))), elsewhere: (body.messages ?? []).some((m) => /your other conversations lately/.test(String(m.content ?? ''))), temperature: body.temperature })
+    llmRequests.push({ system: String(body.messages?.[0]?.content ?? '').slice(0, 80), reply: text.slice(0, 40), laws: /## The Laws/.test(String(body.messages?.[0]?.content ?? '')), felt: (body.messages ?? []).some((m) => /\[Your inner sense right now/.test(String(m.content ?? ''))), elsewhere: (body.messages ?? []).some((m) => /your other conversations lately/.test(String(m.content ?? ''))), remembered: /## What you remember about[\s\S]*sister is called Mia/.test(String(body.messages?.[0]?.content ?? '')), pastChats: /## Your other conversations lately/.test(String(body.messages?.[0]?.content ?? '')), temperature: body.temperature })
     if (body.stream) {
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       for (const piece of text.match(/.{1,24}/gs) ?? ['']) res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: piece } }] })}\n\n`)
@@ -326,6 +326,35 @@ async function main() {
       await run(`location.hash = '#/'`)
     } catch (err) {
       check('mind flow', false, err.message)
+    }
+  }
+
+  if (want('memory')) {
+    console.log('\nmemory in every chat')
+    try {
+      const saved = await run(`const r = await window.__agentTools.run('memory', { action: 'save', text: "The user's sister is called Mia" }, {}); return JSON.parse(r.text)`)
+      check('the memory tool saves a fact', saved?.saved === true, JSON.stringify(saved))
+      const again = await run(`const r = await window.__agentTools.run('memory', { action: 'save', text: "The user's sister is called Mia now" }, {}); return JSON.parse(r.text)`)
+      const count = await run(`await window.__stores.loadCollection('userMemories'); return window.__stores.db.all('userMemories').length`)
+      check('saying the same again updates it', !!again?.updated && count === 1, `${JSON.stringify(again)} · ${count}`)
+      // An earlier conversation, so the new one has something to know about.
+      const first = await run(`return await window.__chat.startChat('Let us plan a song about rain.', [], { askBeforeGenerating: false })`)
+      await until(`const S = window.__stores; await S.loadCollection('chats'); const c = S.db.get('chats', '${first}'); return c?.messages.some((m) => m.role === 'assistant' && m.content) && !window.__chat.useRuntime.getState().running['${first}']`, 'the first reply', 60_000)
+      const before = llmRequests.length
+      const chat = await run(`return await window.__chat.startChat('Hi again — what do you know about me?', [], { askBeforeGenerating: false })`)
+      await until(`const S = window.__stores; await S.loadCollection('chats'); const c = S.db.get('chats', '${chat}'); return c?.messages.some((m) => m.role === 'assistant' && m.content) && !window.__chat.useRuntime.getState().running['${chat}']`, 'the reply', 60_000)
+      const sent = llmRequests.slice(before)
+      check('every chat’s instructions carry what it remembers', sent.some((r) => r.remembered), JSON.stringify(sent).slice(0, 300))
+      check('a new chat knows the other recent conversations', sent.some((r) => r.pastChats))
+      await run(`location.hash = '#/settings?tab=memory'`)
+      const page = await until(`const t = document.body.innerText; return /remember things about me/i.test(t) && /sister is called Mia/.test(t) ? true : false`, 'Settings → Memory', 15_000).catch(() => false)
+      check('Settings → Memory lists it', !!page, page ? '' : await run(`const t = document.body.innerText; return location.hash + ' | ' + t.slice(Math.max(0, t.indexOf('About') + 5), t.indexOf('About') + 900)`))
+      const forgot = await run(`const r = await window.__agentTools.run('memory', { action: 'forget', id: 'sister Mia' }, {}); return JSON.parse(r.text)`)
+      const trashed = await run(`const S = window.__stores; await S.loadCollection('trash'); return S.db.all('trash').some((e) => e.what === 'Memory')`)
+      check('forgetting moves it to the Trash', !!forgot?.forgot && trashed, JSON.stringify(forgot))
+      await run(`location.hash = '#/'`)
+    } catch (err) {
+      check('memory flow', false, err.message)
     }
   }
 
