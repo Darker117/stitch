@@ -14,6 +14,8 @@ import { db } from '@/stores/db'
 import { toast } from '@/stores/toast'
 import { runAgent, systemPrompt, titleChat } from './agent'
 import { endTurnPoint } from '@/lib/agent/effects'
+import { setChatBusy } from '@/lib/mind-presence'
+import type { SilenceAct } from '@shared/mind/silence'
 
 interface Approval {
   call: ChatToolCall
@@ -29,6 +31,10 @@ interface RuntimeState {
 export const useRuntime = create<RuntimeState>(() => ({ live: {}, running: {}, approvals: {} }))
 // A reply being written keeps the window busy (and a phone's link to the PC open in the background).
 useRuntime.subscribe((st) => setBusy('chat', Object.values(st.running).some(Boolean)))
+// …and isn't quiet for Stitch's mind (`lib/mind-presence`).
+useRuntime.subscribe((st, prev) => {
+  for (const id of new Set([...Object.keys(st.running), ...Object.keys(prev.running)])) if (!!st.running[id] !== !!prev.running[id]) setChatBusy(id, !!st.running[id])
+})
 
 const handles = new Map<ID, { abort: () => void }>()
 /** Stop pressed before the turn had a handle (it was still picking its engine): it doesn't start. */
@@ -63,7 +69,7 @@ function finish(chatId: ID): void {
   })
 }
 
-function start(chatId: ID): void {
+function start(chatId: ID, urgeNote?: string): void {
   turnStarted.set(chatId, Date.now())
   stopEarly.delete(chatId)
   useRuntime.setState((s) => ({ running: { ...s.running, [chatId]: true } }))
@@ -72,31 +78,35 @@ function start(chatId: ID): void {
     await ensureAgentsReady()
     if (stopEarly.delete(chatId)) return finish(chatId)
     const chat = db.get('chats', chatId)
-    if (chat && engineFor(chat) !== 'stitch') startHarness(chat)
-    else startLoop(chatId)
+    if (chat && engineFor(chat) !== 'stitch') startHarness(chat, urgeNote)
+    else startLoop(chatId, urgeNote)
   })()
 }
 
-/** Stitch's own agent loop with the chat's text model. */
-function startLoop(chatId: ID): void {
+/** Stitch's own agent loop with the chat's text model (`urgeNote`: a turn of its own — its mind acting on a quiet). */
+function startLoop(chatId: ID, urgeNote?: string): void {
   const lastUser = [...(db.get('chats', chatId)?.messages ?? [])].reverse().find((m) => m.role === 'user')
   if (lastUser) turnKeys.set(chatId, lastUser.id)
-  const h = runAgent(chatId, {
-    onUpdate: (chat) => useRuntime.setState((s) => ({ live: { ...s.live, [chatId]: chat } })),
-    approve: (call) =>
-      new Promise<boolean>((resolve) => {
-        useRuntime.setState((s) => ({ approvals: { ...s.approvals, [chatId]: { call, resolve } } }))
-      })
-  })
+  const h = runAgent(
+    chatId,
+    {
+      onUpdate: (chat) => useRuntime.setState((s) => ({ live: { ...s.live, [chatId]: chat } })),
+      approve: (call) =>
+        new Promise<boolean>((resolve) => {
+          useRuntime.setState((s) => ({ approvals: { ...s.approvals, [chatId]: { call, resolve } } }))
+        })
+    },
+    urgeNote ? { urge: urgeNote } : {}
+  )
   handles.set(chatId, h)
   h.done.catch((err) => toast.error('The assistant stopped', errorText(err))).finally(() => finish(chatId))
 }
 
 /** A harness turn: main runs it and writes each step into the chat; the turn ends with `done` / `error`. */
-function startHarness(chat: Chat): void {
+function startHarness(chat: Chat, urgeNote?: string): void {
   const chatId = chat.id
   const user = [...chat.messages].reverse().find((m) => m.role === 'user')
-  if (!user) return finish(chatId)
+  if (!user && !urgeNote) return finish(chatId)
   beginRun(chatId)
   handles.set(chatId, { abort: () => void invoke('agents:cancel', chatId).catch(() => {}) })
   waitRunEnd(chatId)
@@ -104,7 +114,7 @@ function startHarness(chat: Chat): void {
       if (r.error) toast.error('The agent stopped', r.error)
     })
     .finally(() => finish(chatId))
-  invoke('agents:send', { chatId, messageId: user.id })
+  invoke('agents:send', urgeNote ? { chatId, urge: urgeNote } : { chatId, messageId: user!.id })
     .then((r) => {
       turnKeys.set(chatId, r.turn)
       setRunTurn(chatId, r.turn)
@@ -219,6 +229,37 @@ export async function startChat(
  * A reply that failed ("⚠ …" — the model's server was down, the connection dropped, the provider was busy): it goes,
  * and the turn runs again from where it stood (the user's message, the steps before it).
  */
+/**
+ * A turn of its own: Stitch's mind chose to act on a moment of quiet in this chat (`lib/mind-presence`). It runs on
+ * the chat's engine — or, in a voice call on this chat, out loud at the next pause — with the inner note; the model
+ * decides what it does. What came of it: spoke / did (tools, nothing said) / quiet (it chose nothing) / waited (it
+ * couldn't — something was already going on).
+ */
+export async function urge(chatId: ID, note: string): Promise<SilenceAct> {
+  const { voiceUrge } = await import('@/lib/voice-chat/conversation')
+  const spoken = voiceUrge(chatId, note)
+  if (spoken) return spoken
+  if (isRunning(chatId) || !db.get('chats', chatId)) return 'waited'
+  const since = Date.now()
+  start(chatId, note)
+  await new Promise<void>((resolve) => {
+    const off = useRuntime.subscribe((s) => {
+      if (s.running[chatId]) return
+      off()
+      resolve()
+    })
+  })
+  return outcomeSince(db.get('chats', chatId), since)
+}
+
+/** What a turn of its own left in the chat. */
+export function outcomeSince(chat: Chat | undefined, since: number): SilenceAct {
+  const mine = (chat?.messages ?? []).filter((m) => m.role === 'assistant' && m.createdAt >= since)
+  if (mine.some((m) => m.content.trim() && !m.content.startsWith('⚠'))) return 'spoke'
+  if (mine.some((m) => m.toolCalls?.length)) return 'did'
+  return 'quiet'
+}
+
 export async function retryReply(chatId: ID, messageId: ID): Promise<void> {
   if (isRunning(chatId)) return
   await db.update('chats', chatId, (c) => {

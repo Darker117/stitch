@@ -10,6 +10,7 @@ import { App, immersiveRoutes, shellRoutes } from '@/App'
 import { LogoMark } from '@/components/shell/logo'
 import { installErrorReporting, RootBoundary, RouteError } from '@/components/error-boundary'
 import { busyParts, installIdle } from '@/lib/idle'
+import { installMindPresence } from '@/lib/mind-presence'
 import { installSlowLoops } from '@/lib/slow-loops'
 import { Toaster } from '@/components/shell/toaster'
 import { Loader } from '@/components/ui/loader'
@@ -216,6 +217,7 @@ export async function boot(): Promise<void> {
   installAudioOutput()
   installIdle()
   installSlowLoops()
+  installMindPresence()
   installDevice()
   void installThermal()
   installStudioSync()

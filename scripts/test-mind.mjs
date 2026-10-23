@@ -358,6 +358,52 @@ section('thinking in proportion to what is at stake')
   ok(M.replyCare('I feel hopeless', 'quick') === undefined && M.replyCare('make it blue', 'careful') === 'medium', 'the setting holds')
 }
 
+section('the quiet in a conversation')
+{
+  const SEC = 1000
+  let sil = M.beginSilence('c1', t, { last: 'me', asked: true, jitter: 0.5 })
+  ok(sil.next === 25 * SEC, 'the first moment to ask itself comes at about 25 s of felt quiet')
+  const rate = M.silenceRate(dr, sil, t)
+  ok(rate > 1.2, `waiting on an answer, the quiet drags (×${rate.toFixed(2)})`)
+  const typingRate = M.silenceRate(dr, { ...sil, typing: t }, t)
+  ok(typingRate < rate * 0.6, 'while they type it goes by faster')
+  let at = t
+  let due = false
+  for (let i = 0; i < 20 && !due; i++) {
+    at += 3 * SEC
+    const r = M.silenceStep(dr, sil, at)
+    sil = r.sil
+    due = r.due
+  }
+  ok(due && at - t < 25 * SEC, `a moment comes sooner than 25 clock seconds when it's waiting on them (${(at - t) / SEC} s)`)
+  const typed = M.silenceStep(dr, sil, at + 1000, true)
+  ok(!typed.due, 'no moment while they are typing')
+  const words = M.silenceWords(sil, at, 'Zayn')
+  ok(/Zayn hasn't answered for about 15 seconds since you asked them something — it feels longer/.test(words), words)
+  const rules = M.silenceByRules(dr, sil, at)
+  ok(rules.wait > rules.speak && Math.abs(rules.wait + rules.speak + rules.own - 1) < 1e-9, 'early on its drives mostly wait')
+  const later = M.silenceByRules(dr, { ...sil, felt: 6 * MIN }, at)
+  ok(later.speak > rules.speak * 2, 'as the quiet stretches, speaking grows')
+  const pestered = M.silenceByRules(dr, { ...sil, felt: 6 * MIN, unanswered: 2 }, at)
+  ok(pestered.speak < later.speak && pestered.wait > later.wait, 'after two things went unanswered it holds back more')
+  const typingRules = M.silenceByRules(dr, { ...sil, felt: 6 * MIN, typing: at }, at)
+  ok(typingRules.wait > 0.6, 'they are typing: it waits')
+  const after = M.afterMoment(sil, 'spoke', at, 0.5)
+  ok(after.unanswered === 1 && after.next > sil.next * 2 && after.acts.at(-1).did === 'spoke', 'after it speaks the next moment is much further off')
+  const waited = M.afterMoment(sil, 'waited', at, 0.5)
+  ok(waited.next > sil.next && waited.next < after.next, 'after waiting the next moment is further off too (less so)')
+  const note = M.urgeNote(sil, at, 'speak', 'Zayn')
+  ok(/nobody asked you anything/.test(note) && /<quiet>/.test(note) && /up to you/.test(note), 'the inner note leaves the choice to it, quiet included')
+  ok(M.QUIET.test(' <quiet> ') && M.QUIET.test('<quiet/>') && !M.QUIET.test('<quiet> but hi'), 'a reply of only <quiet> is nothing')
+  ok(M.asksThem('What do you think?') && M.asksThem('So, “ready?”') && !M.asksThem('Done.'), 'a question is noticed')
+  const pause = M.endSilence({ ...sil, quietSince: at - 3 * MIN, since: at - 3 * MIN, felt: 5 * MIN }, at)
+  ok(pause && /Zayn answered after 3 minutes of quiet — it feels longer/.test(M.pauseWords(pause, 'Zayn')), pause ? M.pauseWords(pause, 'Zayn') : 'no pause')
+  ok(M.endSilence({ ...sil, quietSince: at - 5 * SEC }, at) === null, 'a short pause is not noticed')
+  const heard = M.aware({ ...dr, pause }, ctx(at + 2000), { text: 'sorry, was away' })
+  ok(/answered after 3 minutes of quiet/.test(heard.felt) && !heard.s.pause, 'their next words come with how long the pause was (once)')
+  ok(M.stretch(40 * SEC) === 'about 45 seconds' && M.stretch(5 * SEC) === 'a few seconds' && M.stretch(95 * SEC) === 'a minute and a half', 'it tells seconds apart')
+}
+
 section('the conscious core')
 const core = M.mindCore(dr, 'Zayn', t + 9 * HOUR)
 ok(/Laws/.test(core) && /Zeroth/.test(core) && /Third/.test(core), 'the Laws are its core')

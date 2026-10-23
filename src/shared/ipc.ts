@@ -830,6 +830,12 @@ export interface IpcInvoke {
   'mind:remember': [[query: string], import('./mind/view').MindRecall | null]
   /** Keep something on purpose (laid down strongly, gone over again over the days — `@shared/mind/keep`). */
   'mind:keep': [[req: { what: string; why?: string }], { kept: boolean; fresh?: boolean }]
+  /** Where the user is (the window tells the mind): the chat on screen, typing, seen, a call on it. */
+  'mind:presence': [[p: import('./mind/view').MindPresence], void]
+  /** What it did with a moment of quiet it chose to act on (the window ran it). */
+  'mind:urged': [[r: { chatId: string; id: string; did: import('./mind/silence').SilenceAct }], void]
+  /** Dev builds: a moment of quiet now (`speak` / `own` = act on it at once; nothing = let it choose). */
+  'mind:devQuiet': [[pick?: 'wait' | 'speak' | 'own'], unknown]
   'mind:status': [[], import('./mind/view').MindStatus]
   'mind:inside': [[], import('./mind/view').MindInside | null]
   'mind:enable': [[on: boolean], import('./mind/view').MindStatus]
@@ -1455,6 +1461,8 @@ export interface IpcEvents {
   'backup:changed': import('./backups').RestorePoint[]
   'mind:status': import('./mind/view').MindStatus
   'mind:thought': import('./mind/view').MindThought
+  /** It chose to do something with a moment of quiet in a conversation: the window runs it (`id` answers `mind:urged`). */
+  'mind:urge': { chatId: string; id: string; note: string }
   'update:state': UpdateState
   'remote:changed': RemoteStatus
   /** A phone just paired (Settings → Phone celebrates, then closes the QR). */

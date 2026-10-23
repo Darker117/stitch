@@ -516,8 +516,11 @@ function blocksOf(visible: ChatMessage[]): Block[] {
       lastUser = m
     } else {
       const prev = out[out.length - 1]
-      if (prev?.kind === 'turn') prev.messages.push(m)
-      else out.push({ kind: 'turn', id: m.id, messages: [m], since: lastUser?.createdAt ?? m.createdAt })
+      const tail = prev?.kind === 'turn' ? prev.messages[prev.messages.length - 1] : undefined
+      // Something it said on its own (its mind acting on a quiet) is a turn of its own, not more of the last reply.
+      const own = m.unprompted && (!tail?.unprompted || m.createdAt - tail.createdAt > 90_000)
+      if (prev?.kind === 'turn' && !own) prev.messages.push(m)
+      else out.push({ kind: 'turn', id: m.id, messages: [m], since: own ? m.createdAt : (lastUser?.createdAt ?? m.createdAt) })
     }
   }
   return out
@@ -659,6 +662,7 @@ export function Messages({
                 <Orb size={22} density={0.25} state={live ? 'thinking' : 'idle'} />
               </div>
               <div className="flex min-w-0 flex-1 flex-col gap-3 pt-0.5">
+                {b.messages[0].unprompted && <span className="label-caps -mb-1.5 text-fg-3">On its own</span>}
                 {group && <ActivityGroup steps={steps} running={live && !answer} since={b.since} until={end.createdAt} chatId={chatId} />}
                 {cards.map((t) =>
                   t.name === 'ask_user' && t.status === 'done' ? (

@@ -336,6 +336,20 @@ export interface RunOptions {
   attachTo?: ID
   /** Most steps before it stops (default 12). */
   maxSteps?: number
+  /**
+   * A turn of its own (Stitch's mind chose to act on a moment of quiet — `@shared/mind/silence urgeNote`): this inner
+   * note goes with every step instead of a user message, the replies are marked `unprompted`, and a reply of only
+   * `<quiet>` leaves nothing behind.
+   */
+  urge?: string
+}
+
+/** A turn of its own that chose to stay quiet (`@shared/mind/silence QUIET`). */
+const QUIET = /^\s*<\s*quiet\s*\/?\s*>\s*$/i
+/** Still on its way to `<quiet>` while it streams. */
+const mayBeQuiet = (t: string): boolean => {
+  const x = t.trim().toLowerCase()
+  return !!x && '<quiet>'.startsWith(x.replace(/\s+/g, ''))
 }
 
 // Spoken turns stay short. Typed turns can be long pieces of work (a production: sheets, scenes, a shot list, renders…),
@@ -454,7 +468,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
 
   // Wake the web search engine while the model thinks, so a first search doesn't wait for it to start — only when
   // the message sounds like it needs the web (it's a Python process that stays up 15 minutes once started).
-  const asked = [...(latest()?.messages ?? [])].reverse().find((m) => m.role === 'user')?.content ?? ''
+  const asked = opts.urge ? '' : ([...(latest()?.messages ?? [])].reverse().find((m) => m.role === 'user')?.content ?? '')
   if (webEnabled('chat') && !opts.voice && /https?:\/\/|www\.|\b(search|google|look (it |this )?up|find out|web|online|internet|news|latest|today|tonight|this week|current(ly)?|right now|price|weather|score|release(d)?|who is|what is|when (is|did|was)|where is|wiki)\b/i.test(asked)) void invoke('web:start').catch(() => {})
 
   const done = (async () => {
@@ -510,7 +524,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
       }
       const msgId = nanoid(10)
       // (A duplex call's agent works in the background: its messages are ordinary replies, not spoken lines.)
-      await save((c) => ({ ...c, messages: [...c.messages, { id: msgId, role: 'assistant', content: '', createdAt: Date.now(), ...(opts.voice && !opts.duplex ? { voice: {} } : {}) }] }))
+      await save((c) => ({ ...c, messages: [...c.messages, { id: msgId, role: 'assistant', content: '', createdAt: Date.now(), ...(opts.voice && !opts.duplex ? { voice: {} } : {}), ...(opts.urge ? { unprompted: true as const } : {}) }] }))
       // Live view of this step: visible reply + hidden thinking (+ how long it took).
       let liveText = ''
       let liveThought = ''
@@ -530,7 +544,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
       // at the end, so the system prompt (and the model's cache of the conversation) stays as it was.
       const now = chatAgent(chat)?.context === 'screen' ? await whereNow(chat.id) : undefined
       // The mind's felt sense for this step (their words perceived on the first), never saved to the chat.
-      const mind = selfMind ? await invoke('mind:felt', { chatId, channel, text: asked, heard: step === 0 }).catch(() => null) : null
+      const mind = selfMind ? await invoke('mind:felt', { chatId, channel, text: asked || undefined, heard: step === 0 && !opts.urge }).catch(() => null) : null
       // A groggy or just-born mind is slow to answer.
       if (mind && step === 0 && mind.holdMs > 0) await Promise.race([new Promise((r) => setTimeout(r, Math.min(6000, mind.holdMs))), whenAborted(stopper.signal)])
       if (aborted) return
@@ -542,6 +556,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
           ...toLlmMessages(history, llm.model),
           ...(now ? [{ role: 'user' as const, content: now }] : []),
           ...(mind ? [{ role: 'user' as const, content: mind.felt }] : []),
+          ...(opts.urge ? [{ role: 'user' as const, content: opts.urge }] : []),
           ...(nudge ? [{ role: 'user' as const, content: nudge }] : [])
         ],
         tools: chatTools(chat, llm, !!opts.voice)
@@ -561,6 +576,8 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
           ...(stepEffort ? { effort: stepEffort } : {})
         },
         (full) => {
+          // (A turn of its own that may be choosing to stay quiet shows and says nothing of it.)
+          if (opts.urge && mayBeQuiet(full)) return
           liveText = full
           if (full && liveThought && thinkingMs === undefined) thinkingMs = Date.now() - started
           opts.onText?.(full, { messageId: msgId, index: step })
@@ -596,6 +613,11 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
       }
       const reasoning = res.reasoning || liveThought || undefined
       if (reasoning && thinkingMs === undefined) thinkingMs = Date.now() - started
+      // A turn of its own that chose to stay quiet: nothing is left behind.
+      if (opts.urge && !calls.length && (QUIET.test(text) || !text.trim())) {
+        await save((c) => ({ ...c, messages: c.messages.filter((m) => m.id !== msgId) }))
+        return
+      }
       // Stopped at its limit (the chat shows why, with Continue / Raise limit): 'context' = the window was full.
       const cutOff: ChatMessage['cutOff'] = res.cutOff
         ? { limit: tokens.maxTokens, ...(thinking ? { thinking } : {}), ...(!text.trim() && !calls.length && reasoning ? { whileThinking: true } : {}), reason: res.cutOff }

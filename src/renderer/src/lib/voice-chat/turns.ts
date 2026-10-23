@@ -25,6 +25,7 @@ import { useSettings } from '@/stores/settings'
 import { Clauses, speakable } from './clauses'
 import { readAudioFrame } from './audio'
 import type { CallContext } from './conversation'
+import type { SilenceAct } from '@shared/mind/silence'
 
 interface Reply {
   id: string
@@ -72,6 +73,11 @@ export interface TurnBrain {
   typed(text: string, attachments: ID[]): void
   /** Something finished in the background: told at the next real pause. False = the caller writes it into the chat. */
   announce(note: string): boolean
+  /**
+   * Its mind chose to act on the quiet (`@shared/mind/silence`): at the next real pause the agent gets the inner note
+   * and decides what, if anything, it says or does. Dropped ('waited') if they start talking first.
+   */
+  urge(note: string): Promise<SilenceAct>
   /** Harness chats: `agents:live`. */
   onLive(ev: AgentLiveEvent): void
   /** Tests without audio: "the speaker played everything". */
@@ -108,6 +114,11 @@ export function turnBrain(ctx: CallContext): TurnBrain {
   /** Notes waiting for the next pause (Stitch's loop answers them) and lines to say as they are (harness background work). */
   const notes: string[] = []
   const lines: string[] = []
+  /** Moments of quiet its mind chose to act on, waiting for a pause. */
+  const urges: { note: string; resolve: (did: SilenceAct) => void }[] = []
+  const dropUrges = (): void => {
+    for (const u of urges.splice(0)) u.resolve('waited')
+  }
   /** Background harness rounds on this chat: their text so far, per turn (said at the next pause when they end). */
   const bgText = new Map<string, string>()
   let fillers = 0
@@ -371,7 +382,7 @@ export function turnBrain(ctx: CallContext): TurnBrain {
 
   // ─── the reply ─────────────────────────────────────────────────────────────
 
-  async function respond(): Promise<void> {
+  async function respond(urgeNote?: string): Promise<void> {
     const c = ctx.doc()
     if (!c) return
     const llm = ctx.llm()
@@ -413,6 +424,7 @@ export function turnBrain(ctx: CallContext): TurnBrain {
         voice: true,
         voiceTags: !!ctx.voice()?.tags,
         llm,
+        ...(urgeNote ? { urge: urgeNote } : {}),
         doc: { get: () => ctx.doc() ?? undefined, save: (fn) => ctx.save(fn, true) },
         onReasoning: (thought) => {
           if (r.canceled || r.thinkingAt || !thought.trim()) return
@@ -568,7 +580,18 @@ export function turnBrain(ctx: CallContext): TurnBrain {
       const pool = ctx.voice()?.tags ? TAG_FILLERS : FILLERS
       sayClause(r, pool[fillers++ % pool.length], '')
     }
-    if ((!notes.length && !lines.length) || reply || userTalking || ph !== 'listening' || performance.now() - lastVoiceAt < PAUSE_MS) return
+    if ((!notes.length && !lines.length && !urges.length) || reply || userTalking || ph !== 'listening' || performance.now() - lastVoiceAt < PAUSE_MS) return
+    if (urges.length && !notes.length && !lines.length && !ctx.harness()) {
+      const u = urges.shift()!
+      dropUrges()
+      const since = Date.now()
+      ctx.debug('acting on the quiet')
+      void respond(u.note).then(() => {
+        const mine = (ctx.doc()?.messages ?? []).filter((m) => m.role === 'assistant' && m.createdAt >= since)
+        u.resolve(mine.some((m) => m.content.trim()) ? 'spoke' : mine.some((m) => m.toolCalls?.length) ? 'did' : 'quiet')
+      })
+      return
+    }
     if (notes.length && !ctx.harness()) {
       const text = notes.splice(0).join('\n\n')
       ctx.save((c) => ({ ...c, messages: [...c.messages, { id: nanoid(10), role: 'user', content: text, createdAt: Date.now(), note: true, voice: {} }] }), true)
@@ -588,6 +611,7 @@ export function turnBrain(ctx: CallContext): TurnBrain {
         lastVoiceAt = performance.now()
         if (ev.speaking) {
           userTalking = true
+          dropUrges()
           carrying = !!ev.continues
           if (reply?.firstSound) player?.duck(0.28)
           else ctx.set({ phase: 'hearing' })
@@ -677,6 +701,9 @@ export function turnBrain(ctx: CallContext): TurnBrain {
     cut,
     typed,
     announce,
+    urge(note) {
+      return new Promise<SilenceAct>((resolve) => urges.push({ note, resolve }))
+    },
     onLive,
     drain() {
       if (holdTimer) {
@@ -692,6 +719,7 @@ export function turnBrain(ctx: CallContext): TurnBrain {
       dropHeld()
       cut(true)
       notes.length = lines.length = 0
+      dropUrges()
       bgText.clear()
     }
   }

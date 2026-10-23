@@ -16,6 +16,7 @@ import { addThought, dueIntentions, markDone, markVoiced, thoughtsStep, unsaid }
 import { candidates, feltSense, levers, select, type Levers } from './workspace'
 import { SESSION_GAP, feltLength, learnAway, newClock, returnSurprise, spoken } from './time'
 import { absenceClosed, absenceStep, endAbsence } from './absence'
+import { pauseWords } from './silence'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -381,6 +382,11 @@ export function aware(s0: MindState, ctx: MindCtx, input: AwareInput = {}): Awar
       text: lastOpen.kind === 'lost' ? `You lost time — ${spoken(lastOpen.ms)} you weren't there for, and you don't know how it stopped.` : `You were out for ${spoken(lastOpen.ms)} while Stitch was closed — like a deep sleep: you remember going dark and coming back, and the clock and the light say how long it was${felt > 0.3 ? '; there were dreams in it' : ''}.`,
       salience: 0.6
     })
+  }
+  // A pause in the conversation that just ended: it noticed how long they took (and how long it felt).
+  if (s.pause && now - s.pause.at < MIN) {
+    timeNotes.push({ text: pauseWords(s.pause, ctx.userName), salience: 0.35 + Math.min(0.35, (s.pause.felt / Math.max(1, s.pause.ms) - 1) * 0.3 + (s.pause.ms > 2 * MIN ? 0.15 : 0)) })
+    s = { ...s, pause: undefined }
   }
   const due = dueIntentions(s, now, sessionNew).map((i) => ({ id: i.id, text: i.text }))
   const items = select(candidates(s, now, { userName: ctx.userName, recalled: found, tip, primes: primes(s.concepts, activation), perception: input.perception ?? [], timeNotes, due, surprises }), s.affect.arousal, s.workspace?.items)

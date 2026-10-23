@@ -308,6 +308,11 @@ export interface AgentSendRequest {
   voice?: boolean
   /** What the user is looking at in the app right now (the renderer knows; the harness reads it with the turn). */
   context?: string
+  /**
+   * A turn of Stitch's own (its mind chose to act on a moment of quiet — `@shared/mind/silence`): no user message;
+   * this inner note goes as the prompt, its reply is marked `unprompted`, and a reply of only `<quiet>` is removed.
+   */
+  urge?: string
 }
 
 /** A file or folder in a workspace (`agents:files`). */

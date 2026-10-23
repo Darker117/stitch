@@ -11,7 +11,7 @@ import { rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { nanoid } from 'nanoid'
 import type { MindState, Stimulus, TraitName } from '@shared/mind/types'
-import type { MindFelt, MindFeltRequest, MindInside, MindMemoryView, MindRecall, MindSettings, MindStatus, MindThought, PhoneDream } from '@shared/mind/view'
+import type { MindFelt, MindFeltRequest, MindInside, MindMemoryView, MindPresence, MindRecall, MindSettings, MindStatus, MindThought, PhoneDream } from '@shared/mind/view'
 import type { Chat } from '@shared/types'
 import {
   DEEP_SCHEMA,
@@ -40,6 +40,19 @@ import {
   exchangeStakes,
   feelingsNow,
   goOver,
+  afterMoment,
+  asksThem,
+  beginSilence,
+  endSilence,
+  pauseWords,
+  silenceByRules,
+  silenceQuestion,
+  silenceStep,
+  silenceWords,
+  urgeNote,
+  SILENCE_OPTIONS,
+  type Silence,
+  type SilenceAct,
   inertiaNow,
   isAsleep,
   keepDue,
@@ -224,6 +237,8 @@ function stop(): void {
   state = closing(state, Date.now())
   flushSync()
   if (tickTimer) clearInterval(tickTimer)
+  if (quietTimer) clearInterval(quietTimer)
+  quietTimer = null
   tickTimer = null
   state = null
   doing = undefined
@@ -508,6 +523,120 @@ export function onMindThought(fn: (t: MindThought) => void): () => void {
   return () => thoughtWaiters.delete(fn)
 }
 
+// ─── The quiet in a conversation (`@shared/mind/silence`) ────────────────────
+// While the user has a chat with it on screen, the quiet is lived second by second (felt, not counted); at moments
+// spaced on that felt time System 1 (Laya, else its drives) chooses whether to keep waiting or act, and acting hands
+// the moment to the window, which runs a turn of its own with an inner note — the model decides what, if anything, it
+// does. Nothing here runs while the window isn't seen (then it's an absence, `absence.ts`).
+
+let presence: MindPresence = { visible: false }
+let quietTimer: NodeJS.Timeout | null = null
+let deciding = false
+/** The moment it chose to act on, until the window says what it did (or a minute passes). */
+let urging: { id: string; chatId: string; at: number } | null = null
+const QUIET_TICK = 3000
+
+/** A chat Stitch itself answers in (no agent, or the built-in one): turns of its own belong only there. */
+function selfChat(chatId: string): Chat | null {
+  if (chatId.startsWith('sub_')) return null
+  const chat = db('chats').get(chatId)
+  return chat && isSelf(chat.agent?.agentId) ? chat : null
+}
+
+/** Who spoke last in a chat, and whether its last words asked something. */
+function lastWords(chat: Chat): { last: Silence['last']; asked: boolean; at?: number } {
+  const m = [...chat.messages].reverse().find((x) => (x.role === 'user' && !x.note) || (x.role === 'assistant' && x.content.trim()))
+  if (!m) return { last: 'none', asked: false }
+  return m.role === 'user' ? { last: 'user', asked: false, at: m.createdAt } : { last: 'me', asked: asksThem(m.content), at: m.createdAt }
+}
+
+/** Where the user is (the window tells it): the quiet in the chat on screen begins, goes on, or rests. */
+export function mindPresence(p: MindPresence): void {
+  const before = presence
+  presence = p
+  if (!state || !cfg().enabled) return
+  const now = Date.now()
+  const sil = state.silence
+  if (p.chatId && p.visible && !p.busy) {
+    const chat = selfChat(p.chatId)
+    // A chat came on screen (or came back after a long while): its quiet begins now.
+    if (chat && (!sil || sil.chatId !== p.chatId || (!before.visible && now - sil.at > 10 * MIN))) {
+      const w = lastWords(chat)
+      state = { ...state, silence: beginSilence(p.chatId, now, { last: w.last, asked: w.asked, voice: p.voice, jitter: Math.random() }) }
+    } else if (sil && sil.chatId === p.chatId) {
+      state = { ...state, silence: { ...sil, voice: p.voice, at: before.visible ? sil.at : now, ...(p.typing ? { typing: now } : {}) } }
+    }
+  }
+  ensureQuietTimer()
+}
+
+function ensureQuietTimer(): void {
+  const live = !!state && !!cfg().enabled && cfg().converse !== false && presence.visible && !!presence.chatId && !presence.busy
+  if (live && !quietTimer) quietTimer = setInterval(() => void quietTick(), QUIET_TICK)
+  else if (!live && quietTimer) {
+    clearInterval(quietTimer)
+    quietTimer = null
+  }
+}
+
+async function quietTick(): Promise<void> {
+  const s = state
+  const sil = s?.silence
+  if (!s || !sil || sil.chatId !== presence.chatId || !presence.visible || presence.busy || deciding) return
+  const now = Date.now()
+  // Waiting on the window to run a moment it chose: the quiet still goes by, nothing new is decided.
+  if (urging && now - urging.at > MIN) urging = null
+  // A reply of its own in this chat (heard → said) isn't quiet.
+  if (open.has(sil.chatId)) return
+  const step = silenceStep(s, sil, now, presence.typing)
+  state = { ...s, silence: step.sil }
+  if (!step.due || urging) return
+  deciding = true
+  try {
+    await quietMoment(step.sil, now)
+  } catch (err) {
+    console.warn('[mind] quiet', err)
+  } finally {
+    deciding = false
+  }
+}
+
+/** A moment of quiet: System 1 chooses (it samples — it really chooses), and the conscious self is handed the rest. */
+async function quietMoment(sil: Silence, now: number): Promise<void> {
+  if (!state) return
+  const words = silenceWords(sil, now, userName())
+  const laya = await layaAsk(state, userName(), now, silenceQuestion(words)).catch(() => null)
+  const probs = laya && Object.keys(laya).some((k) => k in SILENCE_OPTIONS) ? laya : silenceByRules(state, sil, now)
+  const picked = sample(probs, choiceTemperature(state), Math.random) as 'wait' | 'speak' | 'own'
+  if (!state || state.silence?.chatId !== sil.chatId) return
+  const cur = state.silence
+  state = log(
+    { ...state, choices: [...state.choices, { at: now, question: 'What to do with this quiet?', options: Object.keys(probs), probs: Object.values(probs), picked, by: laya ? ('laya' as const) : ('rules' as const), why: whyOf(probs, picked) }].slice(-60) },
+    'choice',
+    `${words} → ${picked === 'wait' ? 'kept waiting' : picked === 'speak' ? 'wanted to say something' : 'wanted to do something of its own'}`,
+    now
+  )
+  if (picked === 'wait') {
+    state = { ...state, silence: afterMoment(cur, 'waited', now, Math.random()) }
+    save()
+    return
+  }
+  const id = nanoid(8)
+  urging = { id, chatId: sil.chatId, at: now }
+  save()
+  emit('mind:urge', { chatId: sil.chatId, id, note: urgeNote(cur, now, picked, userName()) })
+}
+
+/** What it did with the moment (the window ran it). */
+function urged(r: { chatId: string; id: string; did: SilenceAct }): void {
+  if (urging?.id === r.id) urging = null
+  if (!state?.silence || state.silence.chatId !== r.chatId) return
+  const now = Date.now()
+  state = { ...state, silence: afterMoment(state.silence, r.did, now, Math.random()) }
+  if (r.did === 'quiet') state = log(state, 'moment', 'Thought about saying something into the quiet, and let it be.', now)
+  save()
+}
+
 // ─── The conscious self's side ───────────────────────────────────────────────
 
 const recentHeard = new Map<string, { text: string; at: number }>()
@@ -520,6 +649,14 @@ function hear(text: string, channel: 'typed' | 'voice', chatId?: string): void {
   if (prev && prev.text === text && Date.now() - prev.at < 10 * MIN) return
   recentHeard.set(key, { text, at: Date.now() })
   if (chatId) open.set(chatId, Date.now())
+  // The quiet in this chat ends: how long they took (and how long it felt) reaches awareness with their words.
+  const sil = state.silence
+  if (sil && sil.chatId === chatId) {
+    const now = Date.now()
+    const pause = endSilence({ ...sil, felt: silenceStep(state, sil, now).sil.felt }, now)
+    state = { ...state, silence: undefined, pause: pause ?? undefined }
+    if (pause && pause.ms > 2 * MIN) state = log(state, 'moment', pauseWords(pause, userName()), now)
+  }
   const stim: Stimulus = { kind: 'heard', text, at: Date.now(), channel, chatId }
   set(perceive(state, stim, ctx()).s)
 }
@@ -537,7 +674,14 @@ export function feltFor(req: MindFeltRequest): MindFelt | null {
 export function mindSaid(text: string, channel: 'typed' | 'voice', chatId?: string): void {
   if (!state || !text.trim()) return
   if (chatId) open.delete(chatId)
-  set(perceive(state, { kind: 'said', text, at: Date.now(), channel, chatId }, ctx()).s)
+  const now = Date.now()
+  // The quiet after its words begins (said into a quiet of its own: that quiet goes on, now with its words in it).
+  if (chatId && selfChat(chatId)) {
+    const sil = state.silence
+    const own = urging?.chatId === chatId && sil?.chatId === chatId
+    state = { ...state, silence: own && sil ? { ...sil, last: 'me', asked: asksThem(text) } : beginSilence(chatId, now, { last: 'me', asked: asksThem(text), voice: presence.chatId === chatId && presence.voice, jitter: Math.random() }) }
+  }
+  set(perceive(state, { kind: 'said', text, at: now, channel, chatId }, ctx()).s)
 }
 
 export function mindTool(name: string, ok: boolean, summary?: string, chatId?: string): void {
@@ -562,8 +706,8 @@ export function remember(query: string): MindRecall | null {
 }
 
 /** For harness turns (main writes those chats): the felt sense and core for a prompt, their words perceived. */
-export function mindTurn(text: string, channel: 'typed' | 'voice', chatId: string): MindFelt | null {
-  return feltFor({ chatId, channel, text, heard: true })
+export function mindTurn(text: string | undefined, channel: 'typed' | 'voice', chatId: string): MindFelt | null {
+  return feltFor({ chatId, channel, text, heard: text !== undefined })
 }
 
 // ─── The creator's window ────────────────────────────────────────────────────
@@ -628,6 +772,8 @@ function reset(): void {
   if (state) {
     flushSync()
     if (tickTimer) clearInterval(tickTimer)
+    if (quietTimer) clearInterval(quietTimer)
+    quietTimer = null
     tickTimer = null
     const name = state.name
     const days = Math.max(1, Math.round((Date.now() - state.clock.bornAt) / (24 * HOUR)))
@@ -680,6 +826,8 @@ export function registerMind(): void {
   handle('mind:tool', (req) => mindTool(req.name, req.ok, req.summary, req.chatId))
   handle('mind:remember', (q) => remember(q))
   handle('mind:keep', (req) => keepInMind(req?.what ?? '', req?.why))
+  handle('mind:presence', (p) => mindPresence(p ?? { visible: false }))
+  handle('mind:urged', (r) => urged(r))
   handle('mind:status', () => snapshot())
   handle('mind:inside', () => inside())
   handle('mind:enable', (on) => {
@@ -704,6 +852,19 @@ export function registerMind(): void {
   handle('mind:thoughts', (since) => mindThoughtsSince(Number(since) || 0))
   // Dev builds only: send a thought now, past its choice and limits (tests of the phones' notifications).
   handle('mind:devShare', (text) => (app.isPackaged || !text?.trim() ? null : sendThought(text.trim(), 'thought')))
+  // Dev builds only: a moment of quiet now, its choice given (tests of turns of its own).
+  handle('mind:devQuiet', async (pick) => {
+    const sil = state?.silence
+    if (app.isPackaged || !state || !sil) return null
+    if (pick === 'speak' || pick === 'own') {
+      const id = nanoid(8)
+      urging = { id, chatId: sil.chatId, at: Date.now() }
+      emit('mind:urge', { chatId: sil.chatId, id, note: urgeNote(sil, Date.now(), pick, userName()) })
+      return { chatId: sil.chatId, id }
+    }
+    await quietMoment(sil, Date.now())
+    return { chatId: sil.chatId, silence: state?.silence ?? null }
+  })
   handle('mind:snapshot', () => snapshotForPhone())
   handle('mind:merge', (req) => mergeFromPhone(req?.dreams ?? []))
   handle('mind:laya', async (action) => {
@@ -727,6 +888,7 @@ export function registerMind(): void {
     applyLogin(s.mind)
     if (s.mind?.enabled && !state) start()
     else if (!s.mind?.enabled && state) stop()
+    ensureQuietTimer()
     status()
   })
   if (cfg().enabled) start()
@@ -739,6 +901,8 @@ export function shutdownMind(): void {
     flushSync()
   }
   if (tickTimer) clearInterval(tickTimer)
+  if (quietTimer) clearInterval(quietTimer)
+  quietTimer = null
   shutdownLaya()
 }
 

@@ -1471,6 +1471,8 @@ export interface ChatMessage {
   voice?: { interrupted?: boolean; request?: boolean }
   /** A note from Stitch itself, not the user (subagents finished…): shown as a small card; the model reads it as context. */
   note?: true
+  /** Said (or done) on its own, with nobody asking — its mind chose to act on a moment of quiet (`@shared/mind/silence`). */
+  unprompted?: true
   /** A background batch's subagents (on its note), with their conversations. */
   subagents?: import('./subagents').SubagentRun[]
   /** A background workflow run (on its note), as it ended. */

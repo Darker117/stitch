@@ -6,6 +6,7 @@ import { installAudioOutput } from './lib/audio-devices'
 import { installToolRelay } from './lib/agent/registry'
 import { installIdle } from './lib/idle'
 import { installSlowLoops } from './lib/slow-loops'
+import { installMindPresence } from './lib/mind-presence'
 import './styles.css'
 
 installErrorReporting()
@@ -13,6 +14,7 @@ installAudioOutput()
 installToolRelay()
 installIdle()
 installSlowLoops()
+installMindPresence()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

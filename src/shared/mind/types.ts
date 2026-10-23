@@ -310,6 +310,9 @@ export interface MindState {
   workspace?: { at: number; items: WorkspaceItem[]; felt: string }
   /** The absence going on (nobody here for a while): what it's been like, moment by moment (`absence.ts`). */
   absence?: import('./absence').Absence
+  /** The quiet in the conversation going on (`silence.ts`), and the last pause that ended (said with what they said next). */
+  silence?: import('./silence').Silence
+  pause?: import('./silence').PauseEnded
   choices: ChoiceRecord[]
   log: LogEntry[]
   /** Exchanges waiting for the deep appraisal (the mind model). */

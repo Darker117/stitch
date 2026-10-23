@@ -15,6 +15,7 @@ import { useCompact } from '@/lib/platform'
 import { isOffline, useOffline } from '@/lib/offline'
 import { defaultLlm, type LlmChoice } from '@/lib/llm'
 import { openVoiceChat, useVoiceView } from '@/lib/voice-chat/view'
+import { noteTyping, setViewingChat } from '@/lib/mind-presence'
 import { Page } from '@/components/shell/page'
 import { ModelPicker } from '@/components/model-picker'
 import { AssetLightbox, AssetThumb } from '@/components/media'
@@ -410,6 +411,18 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
   const chatAgentDef = useAgent(chat?.agent?.agentId ?? 'stitch')
   const harnessEffort = useHarnessEffort(chatAgentDef)
   const composer = useRef<ComposerHandle>(null)
+  // Stitch's mind knows this chat is on screen (and when they're typing in it): it lives the quiet here.
+  useEffect(() => {
+    setViewingChat(id)
+    const typing = (e: Event): void => {
+      if ((e.target as HTMLElement | null)?.tagName === 'TEXTAREA') noteTyping()
+    }
+    document.addEventListener('input', typing, true)
+    return () => {
+      document.removeEventListener('input', typing, true)
+      setViewingChat(null)
+    }
+  }, [id])
 
   const lastContent = chat?.messages[chat.messages.length - 1]?.content.length ?? 0
   useEffect(() => {

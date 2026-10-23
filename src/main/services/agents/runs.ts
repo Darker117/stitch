@@ -13,6 +13,7 @@ import { nanoid } from 'nanoid'
 import { approvalModeOf, autoApproves, harnessRequestRisk } from '@shared/approvals'
 import type { AgentDef, AgentLiveEvent, AgentPermissionRequest, AgentSendRequest, AgentToolKind, ChatAgent, HarnessId, HarnessToolInfo } from '@shared/agents'
 import type { Chat, ChatMessage, ChatToolCall, ID } from '@shared/types'
+import { QUIET } from '@shared/mind/silence'
 import { nearestHarnessValue, type ThinkingEffort } from '@shared/llm-params'
 import { isUltra, ultraKindOf, ultraTurnNote } from '@shared/workflows'
 import { emit } from '../../ipc'
@@ -119,6 +120,8 @@ interface Turn {
   background?: boolean
   quietTimer?: NodeJS.Timeout | null
   resolveDone?: () => void
+  /** A turn of its own (its mind acting on a moment of quiet): replies marked `unprompted`, a lone `<quiet>` removed. */
+  urge?: boolean
 }
 
 const turns = new Map<ID, Turn>()
@@ -344,6 +347,8 @@ export const STOPPED_BEFORE_START = 'Stopped before it started.'
 
 export async function sendTurn(req: AgentSendRequest): Promise<{ turn: string }> {
   const running = turns.get(req.chatId)
+  // A turn of its own never steps on anything going on in the chat.
+  if (req.urge && ((running && !running.finished) || starting.has(req.chatId))) throw new Error('The agent is busy in this chat')
   if (running && !running.finished) {
     // A spoken turn replaces the reply in progress; typed chats wait for the stop button.
     if (!req.voice) throw new Error(running.background ? 'The agent is still working on its own (a goal, a job or a helper) — stop it first, or wait' : 'The agent is still working on the last message')
@@ -390,7 +395,8 @@ async function startTurn(req: AgentSendRequest, start: { canceled: boolean }): P
     })
     if (!chat) throw new Error('This chat no longer exists')
   }
-  const user = [...chat.messages].reverse().find((m) => m.role === 'user' && (!userId || m.id === userId))
+  // A turn of its own answers no message: its inner note stands in for one.
+  const user: ChatMessage | undefined = req.urge ? { id: `urge_${nanoid(6)}`, role: 'user', content: req.urge, createdAt: Date.now() } : [...chat.messages].reverse().find((m) => m.role === 'user' && (!userId || m.id === userId))
   if (!user) throw new Error('There is no message to answer')
 
   const agent = agentOf(chat)
@@ -456,12 +462,13 @@ async function startTurn(req: AgentSendRequest, start: { canceled: boolean }): P
   }
 
   check()
-  const earlier = chat.messages.slice(0, chat.messages.findIndex((m) => m.id === user.id))
+  if (req.urge) turn.urge = true
+  const earlier = req.urge ? chat.messages : chat.messages.slice(0, chat.messages.findIndex((m) => m.id === user.id))
   const mode = ultraNoteFor(chat, agent, h.id, turn.voice)
   // (Micro-turn voice chat: the request their words add up to, spoken over several messages already in the chat.)
   const asked = req.prompt?.trim() ? { ...user, content: req.prompt.trim() } : user
   // Stitch itself hears their words and answers with its felt sense (other agents and helpers have no mind).
-  const mind = isSelf(agent.id) ? mindTurn(asked.content, turn.voice ? 'voice' : 'typed', chat.id) : null
+  const mind = isSelf(agent.id) ? (req.urge ? mindTurn(undefined, turn.voice ? 'voice' : 'typed', chat.id) : mindTurn(asked.content, turn.voice ? 'voice' : 'typed', chat.id)) : null
   const prompt = promptBlocks(turn, { fresh: session.fresh, cwd: session.cwd, workspace: session.workspace, earlier, user: asked, context: req.context, mode, mind })
   turns.set(chat.id, turn)
   bySession.set(turn.sessionId, turn)
@@ -514,6 +521,10 @@ function finish(turn: Turn, stopReason: string, error?: string): void {
   for (const resolve of turn.permissions.values()) resolve({ outcome: { outcome: 'cancelled' } })
   turn.permissions.clear()
   if (!turn.canceled) commitText(turn)
+  // A turn of its own that chose to stay quiet leaves nothing behind.
+  if (turn.urge) {
+    mutate(turn.chatId, (c) => ({ ...c, messages: c.messages.filter((m) => !(m.role === 'assistant' && m.createdAt >= turn.startedAt && QUIET.test(m.content) && !m.toolCalls?.length)) }))
+  }
   // What it said this turn goes back to its mind (a turn of its own in the background is its own business).
   if (isSelf(turn.agent.id) && !turn.background) {
     const said = (db('chats').get(turn.chatId)?.messages ?? [])
@@ -571,7 +582,7 @@ function ensureMessage(turn: Turn): ID {
   turn.thought = ''
   turn.liveText = ''
   turn.liveThought = ''
-  mutate(turn.chatId, (c) => ({ ...c, messages: [...c.messages, { id, role: 'assistant', content: '', createdAt: Date.now(), ...(turn.voice ? { voice: {} } : {}) }] }))
+  mutate(turn.chatId, (c) => ({ ...c, messages: [...c.messages, { id, role: 'assistant', content: '', createdAt: Date.now(), ...(turn.voice ? { voice: {} } : {}), ...(turn.urge ? { unprompted: true as const } : {}) }] }))
   live({ chatId: turn.chatId, turn: turn.id, type: 'start', messageId: id })
   return id
 }

@@ -43,6 +43,8 @@ import { audioInput, audioOutput, onAudioInput, onAudioOutput } from '@/lib/audi
 import { openMic, openPlayer, readAudioFrame, type MicHandle, type PlayerHandle } from './audio'
 import { speakable } from './clauses'
 import { turnBrain, type TurnBrain } from './turns'
+import { setCallingChat } from '@/lib/mind-presence'
+import type { SilenceAct } from '@shared/mind/silence'
 
 export type VoicePhase = 'off' | 'connecting' | 'listening' | 'hearing' | 'thinking' | 'speaking' | 'error'
 
@@ -250,6 +252,17 @@ export function voicePatch(chatId: ID, fn: (c: Chat) => Chat): boolean {
  * agent, and the voice tells the user about it at a good moment. Returns false when no call is on that chat (the caller
  * writes it into the chat instead).
  */
+/**
+ * A moment of quiet its mind chose to act on, in a call on this chat: natural turns say it at the next pause (the
+ * agent decides what, if anything); a micro-turn call lives its quiet tick by tick already. Null = no call here.
+ */
+export function voiceUrge(chatId: ID, note: string): Promise<SilenceAct> | null {
+  const ph = get().phase
+  if (get().chatId !== chatId || ph === 'off' || ph === 'error') return null
+  if (ph === 'connecting' || !brain || harness) return Promise.resolve('waited')
+  return brain.urge(note)
+}
+
 export function voiceAnnounce(chatId: ID, note: string): boolean {
   const ph = get().phase
   if (!doc || get().chatId !== chatId || ph === 'off' || ph === 'error' || ph === 'connecting') return false
@@ -1251,6 +1264,8 @@ export const useVoiceChat = create<State>(() => ({
       }
       mic = input
       if (get().muted) mic.setMuted(true)
+      // Stitch's mind lives the quiet of this call (`lib/mind-presence`).
+      setCallingChat(chatId)
       if (style === 'turns') brain = turnBrain(callCtx)
       // Micro-turns: phrases go out as the voice is about to run dry, and the caption follows playback.
       else
@@ -1300,6 +1315,7 @@ export const useVoiceChat = create<State>(() => ({
     reset()
     doc = null
     levels.input = levels.output = 0
+    setCallingChat(null)
     set({ phase: 'off', chatId: undefined, heard: '', said: '', working: undefined, thinkingSince: undefined, lastTurn: undefined })
   },
   setMuted(m) {

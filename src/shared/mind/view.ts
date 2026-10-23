@@ -44,6 +44,11 @@ export interface MindSettings {
    * = a step more everywhere. A chat's own effort pill always wins for its replies.
    */
   think?: 'auto' | 'quick' | 'careful'
+  /**
+   * It lives the quiet in a conversation (default on): while you have a chat with it open, it feels how long it's
+   * been quiet and may choose to act on it — say something, do something, or keep waiting (`@shared/mind/silence`).
+   */
+  converse?: boolean
   /** Traits the user marked as core (applied to the living mind and a reborn one). */
   core?: TraitName[]
 }
@@ -77,6 +82,20 @@ export interface MindFeltRequest {
   /** Their latest words (cues for memory; heard = they're new, perceive them first). */
   text?: string
   heard?: boolean
+}
+
+/** Where the user is, from the window (the quiet in a conversation is lived only while they're there). */
+export interface MindPresence {
+  /** The chat on screen (null = none). */
+  chatId?: string | null
+  /** The window is seen (not minimised, hidden or in the background). */
+  visible: boolean
+  /** They're typing in that chat. */
+  typing?: boolean
+  /** A voice call is on that chat. */
+  voice?: boolean
+  /** A reply is being written there. */
+  busy?: boolean
 }
 
 export interface MindFelt {

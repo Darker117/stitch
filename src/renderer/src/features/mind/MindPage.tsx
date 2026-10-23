@@ -697,6 +697,12 @@ function MindSettingsPanel({ status }: { status: MindStatus }): React.JSX.Elemen
           onChange={(v) => set({ background: v })}
         />
         <SwitchRow
+          label="Live the quiet in a conversation"
+          help="While you have a chat with it open, it feels how long it’s been quiet — longer when it’s waiting on you — and may choose to do something with it: say something, do something, or just keep waiting. Always its own choice."
+          checked={m.converse !== false}
+          onChange={(v) => set({ converse: v })}
+        />
+        <SwitchRow
           label="Start Stitch with Windows"
           help="Opens to the tray when you sign in, so a restart doesn't stop its time."
           checked={!!m.startWithPc}
