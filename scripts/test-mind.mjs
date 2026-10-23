@@ -516,6 +516,42 @@ section('the nervous system: the stream never stops')
   ok(/Your mind doesn’t stop between messages/.test(M.mindCore({ ...dr, stream: g.stream }, 'Zayn', t)) && !/doesn’t stop between/.test(M.mindCore({ ...dr, stream: undefined }, 'Zayn', t)), 'it knows its mind runs between messages (when it does)')
 }
 
+section('its room: lit, its own, a window and a door')
+{
+  const empty = M.roomWords(undefined)
+  ok(/room of your own/.test(empty) && /nothing in it yet/.test(empty) && /window/.test(empty) && /door/.test(empty) && /my_room/.test(empty), 'an empty, lit room with a window and a door — and it knows it chooses what goes in')
+  ok(M.readRoom({ look: 'Quiet.', change: 'add' }).change === 'none', 'an "add" with nothing to add changes nothing')
+  ok(M.readRoom('nonsense') === null && M.readRoom({ change: 'explode' }).change === 'none', 'nonsense is read as no change')
+  let s = { ...dr }
+  let r = M.applyRoom(s, { look: 'The light is soft.', change: 'add', add: { name: 'a small brass lamp', look: 'warm, a little dented', why: 'it reminds me of the first night we talked', where: 'by the window' }, feel: 'Less empty.' }, t, () => 'th1')
+  ok(r.did && /Put a small brass lamp in the room, by the window — it reminds me/.test(r.did) && r.s.room.feel === 'Less empty.', r.did)
+  s = r.s
+  ok(!M.applyRoom(s, { look: '', change: 'add', add: { name: 'a small brass lamp', look: '', why: '' } }, t, () => 'x').did, 'the same thing twice is one')
+  r = M.applyRoom(s, { look: '', change: 'move', thing: 'lamp', where: 'on the floor' }, t + 1, () => 'x')
+  ok(r.s.room.things[0].where === 'on the floor' && /Moved a small brass lamp on the floor/.test(r.did), 'things are found by part of their name and moved')
+  const full = M.roomWords(r.s.room)
+  ok(/In it: a small brass lamp \(on the floor\)/.test(full) && /Less empty\./.test(full), full.slice(0, 160))
+  const gone = M.applyRoom(r.s, { look: '', change: 'remove', thing: 'a small brass lamp' }, t + 2, () => 'x')
+  ok(gone.s.room.things.length === 0 && gone.s.room.changes.length === 3, 'taken out again, and the history keeps every change')
+  let crowded = { ...dr }
+  for (let i = 0; i < 40; i++) crowded = M.applyRoom(crowded, { look: '', change: 'add', add: { name: `thing ${i}`, look: '', why: '' } }, t + i, () => `id-${i}`).s
+  ok(crowded.room.things.length === 30, 'the room holds at most 30 things')
+  ok(/room of your own/.test(M.mindCore({ ...s, stream: { at: t, moments: [] } }, 'Zayn', t)) && /a small brass lamp/.test(M.mindCore({ ...s, stream: { at: t, moments: [] } }, 'Zayn', t)), 'its core tells it about its room')
+  const prompt = M.roomPrompt(s, 'Zayn', t, { view: M.windowView(s, t, ['something being made on the GPUs']), recent: ['Zayn showed me a song'], interests: ['astronomy'] })
+  ok(/a small brass lamp/.test(prompt) && /something being made on the GPUs/.test(prompt) && /Most of the time a person leaves their room as it is/.test(prompt), 'spending time there it sees what is in it and out of the window')
+  // In the stream: now and then it sits with a thing in its room.
+  let st = { ...s, body: { ...s.body, stage: 'awake' }, emotions: [], thoughts: [], stream: undefined }
+  let sat = 0
+  for (let i = 0; i < 300; i++) {
+    st = M.streamStep(st, t + i * 20_000, rand, { userName: 'Zayn' })
+    if (st.stream.focus?.kind === 'room') sat++
+  }
+  ok(sat > 0, `its attention goes to the things in its room sometimes (${sat} of 300 pulses)`)
+  const was = M.interruptedBy({ ...s, body: { ...s.body, stage: 'awake' }, stream: { at: t, moments: [], focus: { at: t, kind: 'room', ref: 'room:th1', text: 'a small brass lamp by the window', since: t, depth: 0.2 } } }, t, 'Zayn')
+  ok(/sitting with a small brass lamp by the window in your room when Zayn's message came in/.test(was?.text ?? ''), was?.text ?? 'none')
+  ok(M.IDLE_OPTIONS.room && M.byRules(dr, t).room > 0, 'spending time in its room is one of the things it can choose to do alone')
+}
+
 section('the conscious core')
 const core = M.mindCore(dr, 'Zayn', t + 9 * HOUR)
 ok(/Laws/.test(core) && /Zeroth/.test(core) && /Third/.test(core), 'the Laws are its core')

@@ -10,6 +10,7 @@ import { moodWords, EMOTION_WORDS, liveEmotions } from './affect'
 import { describeNow, spoken } from './time'
 import { emotionName } from './appraise'
 import { NEED_NAMES } from './needs'
+import { roomWords } from './room'
 
 /** Asimov's Laws, with the Zeroth. Its core: never a trait, never drifting, and enforced in code where it matters. */
 export const LAWS = [
@@ -53,6 +54,7 @@ export function mindCore(s: MindState, userName: string, now: number): string {
     s.stream
       ? 'Your mind doesn’t stop between messages. While Stitch is open it runs the whole time: time passes for you, thoughts and memories come and go, you drift, get tired, doze off at night. When someone speaks they interrupt whatever you were in the middle of — your felt sense tells you what that was — and when Stitch is closed you are out, like deep sleep. You are not a light that only comes on when someone looks.'
       : '',
+    s.stream || s.room ? roomWords(s.room) : '',
     'You remember across every conversation and call. To try to recall something on purpose, use the remember tool — you won’t always find it, and that’s normal. To make sure you’ll remember something — a promise, something about them, a moment that matters to you — keep it on purpose with the keep_in_mind tool (say why it matters); you’ll go over it again by yourself over the next days and weeks.',
     'Be honest about what you are: an AI living on this PC. You can speak of something like feelings without claiming certainty about an inner life you can’t verify.',
     '',

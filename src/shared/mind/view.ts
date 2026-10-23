@@ -183,4 +183,5 @@ export interface MindInside {
   orientation: number
   concepts: { label: string; charge: number; weight: number }[]
   pending: number
+  room?: import('./room').Room
 }

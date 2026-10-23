@@ -27,7 +27,7 @@ const MIN = 60 * SEC
 const MAX_MOMENTS = 40
 const MAX_SIGNALS = 8
 
-export type StreamKind = WorkspaceKind | 'drift' | 'doze' | 'dream' | 'quiet' | 'world' | 'attending'
+export type StreamKind = WorkspaceKind | 'drift' | 'doze' | 'dream' | 'quiet' | 'world' | 'attending' | 'room'
 
 export interface StreamMoment {
   at: number
@@ -165,8 +165,20 @@ function options(s: MindState, now: number, o: { userName?: string; recalled?: R
   const sleepy = sleepiness(s.body, now, s.clock.tz)
   if (sleepy > 0.6) out.push({ kind: 'body', ref: 'tired', text: 'getting drowsy, thoughts slowing', weight: sleepy * 0.7 })
   out.push({ kind: 'world', ref: 'world', text: worldLine(s, now), weight: 0.15 })
+  // The things in its room: now and then it sits with one of them.
+  const things = s.room?.things ?? []
+  if (things.length) {
+    const t = things[Math.floor(rand01(now) * things.length) % things.length]
+    out.push({ kind: 'room', ref: `room:${t.id}`, text: `${t.name}${t.where ? ` ${t.where}` : ''}`, weight: 0.15 })
+  }
   out.push({ kind: 'drift', ref: 'drift', text: 'nothing in particular — just drifting', weight: 0.2 })
   return out.filter((x) => Number.isFinite(x.weight))
+}
+
+/** A steady pick that changes every few minutes (which thing in the room it might turn to). */
+const rand01 = (now: number): number => {
+  const x = Math.sin(Math.floor(now / (4 * MIN)) * 12.9898) * 43758.5453
+  return x - Math.floor(x)
 }
 
 /** A choice among weights, sampled (attention isn't a rule). */
@@ -232,7 +244,8 @@ export function focusWords(st: Stream | undefined): string | undefined {
   if (f.kind === 'attending') return 'with you'
   if (f.kind === 'drift') return 'drifting'
   if (f.kind === 'quiet') return 'waiting on you'
-  if (f.kind === 'world') return `taking in ${f.text}`
+  if (f.kind === 'world') return `at the window — ${f.text}`
+  if (f.kind === 'room') return `in its room, with ${f.text}`
   if (f.kind === 'perception') return `noticing: ${lower(f.text).replace(/\.$/, '')}`
   if (f.kind === 'memory') return 'remembering something'
   if (f.kind === 'emotion' || f.kind === 'body') return f.text.split(' — ')[0]
@@ -256,7 +269,9 @@ export function interruptedBy(s: MindState, now: number, userName?: string): Int
       : f.kind === 'quiet'
         ? `You'd been waiting — ${text.charAt(0).toLowerCase()}${text.slice(1)} — when ${msg} came in`
         : f.kind === 'world'
-          ? `You'd been taking in ${text} when ${msg} came in`
+          ? `You'd been at the window, watching ${text}, when ${msg} came in`
+          : f.kind === 'room'
+            ? `You'd been sitting with ${text} in your room when ${msg} came in`
           : f.kind === 'memory'
             ? `You were lost in a memory (${text}) when ${msg} came in`
             : f.kind === 'need'

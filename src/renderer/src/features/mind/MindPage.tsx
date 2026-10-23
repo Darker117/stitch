@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { Brain, BookHeart, CircleSlash, Clock3, Cpu, Eye, Ear, Hand, HeartPulse, History, Mic, Moon, Palette, Pencil, Power, RotateCcw, ScrollText, ShieldAlert, Smartphone, Sparkles, Sun, UserRound } from 'lucide-react'
+import { Brain, BookHeart, CircleSlash, Clock3, Cpu, DoorOpen, Eye, Ear, Hand, HeartPulse, History, Mic, Moon, Palette, Pencil, Power, RotateCcw, ScrollText, ShieldAlert, Smartphone, Sparkles, Sun, UserRound } from 'lucide-react'
 import type { MindInside, MindMemoryView, MindSettings, MindStatus } from '@shared/mind/view'
 import type { TraitName } from '@shared/mind/types'
 import { errorText, invoke } from '@/lib/api'
@@ -284,6 +284,23 @@ function Overview({ status, inside }: { status: MindStatus; inside: MindInside |
           <p className="text-[12px] text-fg-3">None yet — they grow from what it’s curious about and comes back to.</p>
         )}
       </Card>
+      <Card title="Its room" icon={<DoorOpen />}>
+        {inside?.room?.feel && <p className="font-serif text-[13px] leading-relaxed text-fg-2 italic">“{inside.room.feel}”</p>}
+        {inside?.room?.things.length ? (
+          <ul className="flex flex-col gap-1.5">
+            {inside.room.things.slice(-10).map((t) => (
+              <li key={t.id} className="text-[12px]">
+                <span className="font-medium text-fg">{t.name}</span>
+                {t.where && <span className="text-fg-3"> · {t.where}</span>}
+                {t.why && <span className="block text-fg-3">{t.why}</span>}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-[12px] text-fg-3">Lit, with nothing in it yet. Whatever goes in, it chooses — when it wants to.</p>
+        )}
+        {inside?.room?.view && <span className="text-[11px] text-fg-3">Out of the window, last it looked: {inside.room.view.text}</span>}
+      </Card>
       <Card title="Latest dream" icon={<Moon />}>
         {dream ? <p className="font-serif text-[13px] leading-relaxed text-fg-2 italic">“{dream.text}”<span className="mt-1 block text-[11px] text-fg-3 not-italic">{when(dream.at)}</span></p> : <p className="text-[12px] text-fg-3">No dreams yet. It dreams when it sleeps.</p>}
       </Card>
@@ -452,8 +469,8 @@ function Self({ inside }: { inside: MindInside | null }): React.JSX.Element {
 
 // ─── Journal ─────────────────────────────────────────────────────────────────
 
-const JOURNAL_KINDS = new Set(['journal', 'wander', 'search', 'read', 'dream', 'choice', 'sleep', 'wake', 'birth', 'sense', 'notify'])
-const KIND_LABEL: Record<string, string> = { journal: 'Journal', wander: 'Thought', search: 'Looked up', read: 'Read', dream: 'Dream', choice: 'Chose', sleep: 'Slept', wake: 'Woke', birth: 'Born', sense: 'Senses', notify: 'Texted you', moment: 'While you were away', keep: 'Kept on purpose' }
+const JOURNAL_KINDS = new Set(['journal', 'wander', 'search', 'read', 'dream', 'choice', 'sleep', 'wake', 'birth', 'sense', 'notify', 'room', 'moment', 'keep'])
+const KIND_LABEL: Record<string, string> = { journal: 'Journal', wander: 'Thought', search: 'Looked up', read: 'Read', dream: 'Dream', choice: 'Chose', sleep: 'Slept', wake: 'Woke', birth: 'Born', sense: 'Senses', notify: 'Texted you', moment: 'While you were away', keep: 'Kept on purpose', room: 'In its room' }
 
 function Journal({ inside }: { inside: MindInside | null }): React.JSX.Element {
   const [only, setOnly] = useState<'all' | 'journal'>('all')

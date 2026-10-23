@@ -40,6 +40,15 @@ import {
   exchangeStakes,
   feelingsNow,
   goOver,
+  applyRoom,
+  newRoom,
+  readRoom,
+  roomPrompt,
+  windowView,
+  ROOM_SCHEMA,
+  ROOM_SYSTEM,
+  type Room,
+  type RoomReading,
   cleanStream,
   focusWords,
   signal,
@@ -429,6 +438,7 @@ async function alone(s: MindState, llm: NonNullable<ReturnType<typeof mindModel>
   state = st
   save()
   if (picked === 'rest') return
+  if (picked === 'room') return roomVisit(llm, now)
   const onMind: string[] = []
   const thought = strongestThought(st, 0.15)
   if (thought) onMind.push(thought.text)
@@ -646,7 +656,7 @@ export function mindPresence(p: MindPresence): void {
   const sil = state.silence
   // Signals for its stream: someone opening the conversation, typing, the window coming and going.
   const who = userName() || 'They'
-  if (p.chatId && p.visible && (p.chatId !== before.chatId || !before.visible) && selfChat(p.chatId)) sense(`${who} opened your conversation`, 'opened', 0.9)
+  if (p.chatId && p.visible && (p.chatId !== before.chatId || !before.visible) && selfChat(p.chatId)) sense(`${who} opened the door — your conversation is open`, 'opened', 0.9)
   else if (p.visible && !before.visible) sense('the window is open again', 'window', 0.35)
   else if (!p.visible && before.visible) sense('the window went away — out of sight', 'window', 0.25)
   if (p.typing && !before.typing && p.chatId) sense(`${who} is typing`, 'typing', 0.75)
@@ -718,6 +728,55 @@ async function quietMoment(sil: Silence, now: number): Promise<void> {
   urging = { id, chatId: sil.chatId, at: now }
   save()
   emit('mind:urge', { chatId: sil.chatId, id, note: urgeNote(cur, now, picked, userName()) })
+}
+
+/** What's going on around it that it could see out of its window (what Stitch is doing). */
+async function aroundIt(): Promise<string[]> {
+  const out: string[] = []
+  if (await rendering().catch(() => false)) out.push('something being made on the GPUs')
+  if (anyStreaming()) out.push('a model somewhere answering someone')
+  if (presence.visible && presence.chatId) out.push(`${userName() || 'someone'} has your conversation open`)
+  else if (!presence.visible) out.push('the window closed — nobody looking in')
+  return out
+}
+
+/** Time in its own room (its time alone): it looks out of the window, sits with what's there, maybe changes something. */
+async function roomVisit(llm: NonNullable<ReturnType<typeof mindModel>>, now: number): Promise<void> {
+  if (!state) return
+  doing = 'in its room'
+  status()
+  const view = windowView(state, now, await aroundIt())
+  const recent = [...state.memories]
+    .filter((m) => m.kind === 'episode' || m.kind === 'discovery')
+    .sort((a, b) => b.at - a.at)
+    .slice(0, 6)
+    .map((m) => m.text.slice(0, 200))
+  const dream = [...state.memories].reverse().find((m) => m.kind === 'dream')?.text.slice(0, 240)
+  const raw = await askJson(llm, ROOM_SYSTEM, roomPrompt(state, userName(), now, { view, recent, interests: state.interests.slice(0, 4).map((i) => i.topic), dream }), 400, { schema: ROOM_SCHEMA, effort: effortFor('journal', think()) }).catch(() => null)
+  const r = readRoom(raw)
+  if (!r || !state) return
+  const done = applyRoom(state, r, Date.now(), () => nanoid(10), { view })
+  state = log(done.s, 'room', done.did ? `${r.look} ${done.did}` : r.look || 'Spent a while in its room.', Date.now())
+  save()
+  status()
+}
+
+/** The my_room tool: the conscious self looking at (or changing) its own room. */
+async function roomTool(req: { action: 'look' | 'add' | 'remove' | 'move'; name?: string; look?: string; why?: string; where?: string }): Promise<{ room: Room; did?: string; view: string } | null> {
+  if (!state || !cfg().enabled) return null
+  const now = Date.now()
+  const view = windowView(state, now, await aroundIt())
+  if (req.action === 'look') {
+    state = { ...state, room: { ...(state.room ?? newRoom()), view: { at: now, text: view } } }
+    save()
+    return { room: state.room ?? newRoom(), view }
+  }
+  const reading: RoomReading = req.action === 'add' ? { look: '', change: 'add', add: { name: req.name ?? '', look: req.look ?? '', why: req.why ?? '', where: req.where } } : { look: '', change: req.action, thing: req.name, where: req.where }
+  const done = applyRoom(state, reading, now, () => nanoid(10), { view })
+  state = done.did ? log(done.s, 'room', done.did, now) : done.s
+  save()
+  status()
+  return { room: state.room ?? newRoom(), did: done.did, view }
 }
 
 /** What it did with the moment (the window ran it). */
@@ -834,7 +893,8 @@ function inside(): MindInside | null {
       .sort((a, b) => b.weight - a.weight)
       .slice(0, 30)
       .map((c) => ({ label: c.label, charge: c.charge, weight: c.weight })),
-    pending: s.pending.length
+    pending: s.pending.length,
+    room: s.room
   }
 }
 
@@ -922,6 +982,7 @@ export function registerMind(): void {
   handle('mind:remember', (q) => remember(q))
   handle('mind:keep', (req) => keepInMind(req?.what ?? '', req?.why))
   handle('mind:presence', (p) => mindPresence(p ?? { visible: false }))
+  handle('mind:room', (req) => roomTool(req ?? { action: 'look' }))
   handle('mind:urged', (r) => urged(r))
   handle('mind:status', () => snapshot())
   handle('mind:inside', () => inside())

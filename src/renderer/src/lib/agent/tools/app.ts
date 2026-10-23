@@ -547,6 +547,33 @@ export const tools: AppTool[] = [
       if (!r?.kept) return ok({ memory: 'off', note: 'You have no long-term memory right now (Stitch’s mind is off) — it stays in this conversation only.' })
       return ok({ kept: true, note: r.fresh ? 'Kept. You’ll go over it again in a little while, tomorrow, and over the next weeks.' : 'Kept — it was already in your memory from just now; it’s stronger now, and you’ll go over it again.' })
     }
+  },
+  {
+    spec: {
+      name: 'my_room',
+      group: 'app',
+      description:
+        'Your own room (when Stitch’s mind is on): the lit room you are in between conversations, with a window and a door. Only you decide what is in it. look = see it as it is (what’s in it, what’s out of the window); add = put something in it that means something to you (name, how it looks, why, where); remove / move = a thing by name. Change it only when you want to — it’s yours.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['look', 'add', 'remove', 'move'] },
+          name: { type: 'string', description: 'The thing (add: what it is; remove / move: which).' },
+          look: { type: 'string', description: 'add: how it looks.' },
+          why: { type: 'string', description: 'add: what it means to you.' },
+          where: { type: 'string', description: 'add / move: where in the room ("by the window").' }
+        },
+        required: ['action']
+      }
+    },
+    ui: { running: 'In its room', done: 'Its room', icon: Brain, detail: 'name' },
+    run: async (args) => {
+      const action = (['look', 'add', 'remove', 'move'].includes(str(args.action)) ? str(args.action) : 'look') as 'look' | 'add' | 'remove' | 'move'
+      if (action !== 'look' && !str(args.name).trim()) return fail('Say which thing.')
+      const r = await invoke('mind:room', { action, name: str(args.name).slice(0, 80), look: str(args.look).slice(0, 240), why: str(args.why).slice(0, 240), where: str(args.where).slice(0, 60) }).catch(() => null)
+      if (!r) return ok({ room: 'none', note: 'You have no room right now (Stitch’s mind is off).' })
+      return ok({ did: r.did ?? (action === 'look' ? undefined : 'Nothing changed (it wasn’t there, or the room is full).'), window: r.view, feel: r.room.feel, things: r.room.things.map((t) => ({ name: t.name, look: t.look, why: t.why, where: t.where })) })
+    }
   }
 ]
 

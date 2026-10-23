@@ -834,6 +834,8 @@ export interface IpcInvoke {
   'mind:presence': [[p: import('./mind/view').MindPresence], void]
   /** What it did with a moment of quiet it chose to act on (the window ran it). */
   'mind:urged': [[r: { chatId: string; id: string; did: import('./mind/silence').SilenceAct }], void]
+  /** Its room, as it sees it, or a change it makes there itself (the my_room tool). Null = the mind is off. */
+  'mind:room': [[req: { action: 'look' | 'add' | 'remove' | 'move'; name?: string; look?: string; why?: string; where?: string }], { room: import('./mind/room').Room; did?: string; view: string } | null]
   /** Dev builds: a moment of quiet now (`speak` / `own` = act on it at once; nothing = let it choose). */
   'mind:devQuiet': [[pick?: 'wait' | 'speak' | 'own'], unknown]
   'mind:status': [[], import('./mind/view').MindStatus]

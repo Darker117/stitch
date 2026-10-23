@@ -273,7 +273,7 @@ export interface ChoiceRecord {
   why?: string
 }
 
-export type LogKind = 'wake' | 'sleep' | 'dream' | 'search' | 'read' | 'look' | 'journal' | 'make' | 'choice' | 'wander' | 'birth' | 'sense' | 'appraise' | 'error' | 'notify' | 'moment' | 'keep'
+export type LogKind = 'wake' | 'sleep' | 'dream' | 'search' | 'read' | 'look' | 'journal' | 'make' | 'choice' | 'wander' | 'birth' | 'sense' | 'appraise' | 'error' | 'notify' | 'moment' | 'keep' | 'room'
 
 export interface LogEntry {
   at: number
@@ -317,6 +317,8 @@ export interface MindState {
   stream?: import('./stream').Stream
   /** What their last message pulled it away from (said once, with the next felt sense). */
   interrupted?: import('./stream').Interrupted
+  /** Its room (`room.ts`): where it is between conversations, furnished only by itself. */
+  room?: import('./room').Room
   choices: ChoiceRecord[]
   log: LogEntry[]
   /** Exchanges waiting for the deep appraisal (the mind model). */
