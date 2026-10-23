@@ -46,8 +46,15 @@ const freePort = () =>
 // ─── A scripted text model ───────────────────────────────────────────────────
 const PASSAGE = 'You draw your sword. Wind howls across the ridge, and far below the lanterns of the valley flicker as the storm rolls in.'
 const llmRequests = []
+/** The next turn of its own chooses to stay quiet (the mind step). */
+let quietNext = false
 function reply(body) {
   const system = String(body.messages?.find((m) => m.role === 'system')?.content ?? '')
+  const lastText = String(body.messages?.at(-1)?.content ?? '')
+  if (/Your own moment — nobody asked you anything/.test(lastText)) {
+    if (quietNext) return '<quiet>'
+    return 'Still here, by the way — no rush.'
+  }
   if (body.response_format?.type === 'json_object' || /json only|answer with json|reply with json/i.test(system)) return '{}'
   if (/title/i.test(system) && (body.max_tokens ?? 999) < 200) return 'Smoke test'
   // a chat agent's request offers its tools; the narrator's doesn't
@@ -271,6 +278,23 @@ async function main() {
       check('the moment is in its memory and a bond formed', inside?.bond && (await run(`return (await window.stitch.invoke('mind:status')).memories`)) >= 1, JSON.stringify(inside?.bond ?? null).slice(0, 200))
       const rec = await run(`return await window.stitch.invoke('mind:remember', 'can you hear me')`)
       check('it can remember on purpose', rec && rec.found.length >= 1, JSON.stringify(rec))
+      // The nervous system: its stream pulses while Stitch is open; the chat on screen is felt.
+      await run(`location.hash = '#/chat/${chatId}'`)
+      const pulsing = await until(`const s = await window.stitch.invoke('mind:status'); return s.beats >= 1 && s.focus ? s : false`, 'the stream pulsing', 30_000).catch(() => null)
+      check('its stream of consciousness pulses, something always holding its attention', !!pulsing, JSON.stringify(pulsing))
+      // A moment of quiet it acts on: a turn of its own, marked as such.
+      const urged = await until(`return await window.stitch.invoke('mind:devQuiet', 'speak')`, 'a quiet in the chat on screen', 20_000).catch((e) => ({ error: String(e) }))
+      const own = await until(`const S = window.__stores; await S.loadCollection('chats'); const c = S.db.get('chats', '${chatId}'); const m = c?.messages.find((x) => x.unprompted && /no rush/.test(x.content)); return m && !window.__chat.useRuntime.getState().running['${chatId}'] ? m : false`, 'its own words', 30_000).catch(() => null)
+      check('acting on the quiet, it says something on its own (marked so)', !!own, JSON.stringify(urged))
+      const shown = await until(`return /On its own/i.test(document.body.innerText) && /no rush/.test(document.body.innerText)`, 'the transcript', 10_000).catch(() => false)
+      check('the transcript shows it as said on its own', !!shown)
+      quietNext = true
+      const count = await run(`return window.__stores.db.get('chats', '${chatId}').messages.length`)
+      await run(`return await window.stitch.invoke('mind:devQuiet', 'speak')`)
+      const settled = await until(`const log = (await window.stitch.invoke('mind:inside'))?.log ?? []; return log.some((l) => /let it be/.test(l.text)) ? true : false`, 'it choosing quiet', 30_000).catch(() => false)
+      const after = await run(`return window.__stores.db.get('chats', '${chatId}').messages.length`)
+      check('choosing to stay quiet leaves nothing in the chat', settled && after === count, `${count} → ${after}`)
+      quietNext = false
       await run(`location.hash = '#/mind'`)
       await new Promise((r) => setTimeout(r, 1500))
       const page = await run(`return document.body.innerText`)

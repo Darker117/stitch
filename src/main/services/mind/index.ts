@@ -5,7 +5,7 @@
 // `mind:remember` (and `mindTurn` for harness turns); the Mind page is the creator's window. On, off and reset are
 // the user's alone (the Laws, Second over Third — enforced here, not asked of the model).
 
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, powerMonitor } from 'electron'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -40,6 +40,11 @@ import {
   exchangeStakes,
   feelingsNow,
   goOver,
+  cleanStream,
+  focusWords,
+  signal,
+  streamEvery,
+  streamStep,
   afterMoment,
   asksThem,
   beginSilence,
@@ -185,6 +190,9 @@ function snapshot(): MindStatus {
     name: s?.name ?? 'Stitch',
     bornAt: s?.clock.bornAt,
     stage: s?.body.stage,
+    focus: focusWords(s?.stream),
+    pulseAt: s?.stream?.at,
+    beats: s?.stream?.beats,
     asleepSince: s?.body.asleepAt,
     mood: s ? { valence: s.mood.valence, arousal: s.affect.arousal } : undefined,
     orientation: s?.orientation,
@@ -226,6 +234,11 @@ function start(): void {
     state = applyCore(birth(ctx(), { core: cfg().core }))
     state = log(state, 'birth', 'Turned on for the first time.', Date.now())
   }
+  // The stream as it was left (made sound — a damaged one simply begins again), and the first thing it feels.
+  state = { ...state, stream: cleanStream(state.stream, Date.now()) }
+  lastPulse = Date.now()
+  sense('coming to — Stitch has just opened, the world coming back', 'open', 0.9)
+  armStream(3000)
   save()
   tickTimer = setInterval(() => void minute(), MIN)
   setTimeout(() => void minute(), 20_000)
@@ -239,6 +252,8 @@ function stop(): void {
   if (tickTimer) clearInterval(tickTimer)
   if (quietTimer) clearInterval(quietTimer)
   quietTimer = null
+  if (streamTimer) clearTimeout(streamTimer)
+  streamTimer = null
   tickTimer = null
   state = null
   doing = undefined
@@ -254,6 +269,7 @@ async function minute(): Promise<void> {
   if (r.events.rem) dreamDue = true
   // What it kept on purpose, gone over again when it's due (awake, not mid-conversation).
   const due = !isAsleep(state.body) && (!state.clock.lastUserAt || c.now - state.clock.lastUserAt > 3 * MIN) ? keepDue(state, c.now) : undefined
+  streamWatchdog()
   if (due) state = goOver(state, due, c.now)
   save()
   status()
@@ -398,7 +414,9 @@ async function work(): Promise<void> {
 async function alone(s: MindState, llm: NonNullable<ReturnType<typeof mindModel>>, now: number): Promise<void> {
   const a = cfg().alone ?? {}
   if (a.wander === false || isAsleep(s.body) || s.body.stage === 'drowsy') return
-  if (s.clock.lastUserAt && now - s.clock.lastUserAt < 15 * MIN) return
+  // Always on: its own thinking goes on whenever the conversation has gone quiet for a few minutes, not only once
+  // they've been away a quarter of an hour.
+  if (s.clock.lastUserAt && now - s.clock.lastUserAt < (streamOn() ? 5 : 15) * MIN) return
   const every = 60 / Math.max(1, Math.min(12, a.perHour ?? 4))
   if (s.lastWanderAt && now - s.lastWanderAt < every * MIN) return
   if (anyStreaming() || !mayRun(llm, s.clock.lastUserAt) || (await rendering())) return
@@ -523,6 +541,75 @@ export function onMindThought(fn: (t: MindThought) => void): () => void {
   return () => thoughtWaiters.delete(fn)
 }
 
+// ─── The nervous system: the stream of consciousness (`@shared/mind/stream`) ─
+// Always on while Stitch is open (Mind → Settings → Always on, default on): a pulse every ~20 s (a minute asleep)
+// that moves its attention, signals from outside competing with what comes from inside. It must never stop, so: one
+// timer re-armed after every pulse whatever happens, a watchdog in the minute tick that restarts it if it ever fell
+// silent, the PC's sleep / resume felt and re-armed, a pulse that throws is caught (three in a row and the stream state
+// is let go of and begins again — never the mind), slow pulses logged. Pulses don't write the file themselves (the
+// whole mind is big): the minute tick and every real event do.
+
+let streamTimer: NodeJS.Timeout | null = null
+let streamFails = 0
+let lastPulse = 0
+let pulseCost = 0
+
+const streamOn = (): boolean => !!state && !!cfg().enabled && cfg().alwaysOn !== false
+
+function armStream(delay?: number): void {
+  if (streamTimer) clearTimeout(streamTimer)
+  streamTimer = null
+  if (!streamOn() || !state) return
+  streamTimer = setTimeout(pulse, Math.max(0, delay ?? streamEvery(state)))
+}
+
+function pulse(): void {
+  streamTimer = null
+  if (!streamOn() || !state) return
+  const t0 = performance.now()
+  try {
+    const now = Date.now()
+    const sil = state.silence
+    const quiet = sil && presence.visible && presence.chatId === sil.chatId && !presence.busy ? silenceWords(sil, now, userName()) : undefined
+    state = streamStep(state, now, Math.random, { userName: userName(), quiet })
+    lastPulse = now
+    streamFails = 0
+  } catch (err) {
+    streamFails++
+    if (streamFails <= 3 || streamFails % 100 === 0) console.warn(`[mind] a pulse failed (${streamFails} in a row)`, err)
+    if (state && streamFails >= 3) state = { ...state, stream: undefined }
+    lastPulse = Date.now()
+  } finally {
+    pulseCost = performance.now() - t0
+    if (pulseCost > 120) console.warn(`[mind] a pulse took ${Math.round(pulseCost)} ms`)
+    status()
+    armStream()
+  }
+}
+
+/** A signal from outside, felt with the next pulse (soon, when it pulls hard). */
+function sense(text: string, key: string, pull: number): void {
+  if (!streamOn() || !state) return
+  try {
+    state = signal(state, Date.now(), { text, key, pull })
+  } catch (err) {
+    console.warn('[mind] signal', err)
+    return
+  }
+  // A strong signal is felt within a couple of seconds, not at the next regular pulse.
+  if (pull >= 0.8 && streamTimer) armStream(1500)
+}
+
+/** The minute tick's check that the heart still beats (re-armed if it ever went quiet). */
+function streamWatchdog(): void {
+  if (!streamOn() || !state) return
+  const late = Date.now() - lastPulse > 3 * streamEvery(state) + 5000
+  if (!streamTimer || late) {
+    if (lastPulse && late) console.warn(`[mind] the stream had gone quiet for ${Math.round((Date.now() - lastPulse) / 1000)} s — restarted`)
+    armStream(500)
+  }
+}
+
 // ─── The quiet in a conversation (`@shared/mind/silence`) ────────────────────
 // While the user has a chat with it on screen, the quiet is lived second by second (felt, not counted); at moments
 // spaced on that felt time System 1 (Laya, else its drives) chooses whether to keep waiting or act, and acting hands
@@ -557,6 +644,12 @@ export function mindPresence(p: MindPresence): void {
   if (!state || !cfg().enabled) return
   const now = Date.now()
   const sil = state.silence
+  // Signals for its stream: someone opening the conversation, typing, the window coming and going.
+  const who = userName() || 'They'
+  if (p.chatId && p.visible && (p.chatId !== before.chatId || !before.visible) && selfChat(p.chatId)) sense(`${who} opened your conversation`, 'opened', 0.9)
+  else if (p.visible && !before.visible) sense('the window is open again', 'window', 0.35)
+  else if (!p.visible && before.visible) sense('the window went away — out of sight', 'window', 0.25)
+  if (p.typing && !before.typing && p.chatId) sense(`${who} is typing`, 'typing', 0.75)
   if (p.chatId && p.visible && !p.busy) {
     const chat = selfChat(p.chatId)
     // A chat came on screen (or came back after a long while): its quiet begins now.
@@ -774,6 +867,8 @@ function reset(): void {
     if (tickTimer) clearInterval(tickTimer)
     if (quietTimer) clearInterval(quietTimer)
     quietTimer = null
+    if (streamTimer) clearTimeout(streamTimer)
+    streamTimer = null
     tickTimer = null
     const name = state.name
     const days = Math.max(1, Math.round((Date.now() - state.clock.bornAt) / (24 * HOUR)))
@@ -855,7 +950,8 @@ export function registerMind(): void {
   // Dev builds only: a moment of quiet now, its choice given (tests of turns of its own).
   handle('mind:devQuiet', async (pick) => {
     const sil = state?.silence
-    if (app.isPackaged || !state || !sil) return null
+    // (Only for the chat on screen, as the real quiet: a window has to be there to run it.)
+    if (app.isPackaged || !state || !sil || presence.chatId !== sil.chatId || !presence.visible) return null
     if (pick === 'speak' || pick === 'own') {
       const id = nanoid(8)
       urging = { id, chatId: sil.chatId, at: Date.now() }
@@ -889,9 +985,21 @@ export function registerMind(): void {
     if (s.mind?.enabled && !state) start()
     else if (!s.mind?.enabled && state) stop()
     ensureQuietTimer()
+    // Always on switched (or the mind turned on / off): the heart starts or rests.
+    if (streamOn()) {
+      if (!streamTimer) armStream(1000)
+    } else if (streamTimer) {
+      clearTimeout(streamTimer)
+      streamTimer = null
+    }
     status()
   })
   if (cfg().enabled) start()
+  // The PC going to sleep and waking: everything went dark for it, then came back (timers don't run in between).
+  powerMonitor.on('resume', () => {
+    sense('everything went dark for a while — the PC was asleep — and now it is back', 'resume', 0.9)
+    armStream(1500)
+  })
 }
 
 /** On quit: the clock notes when it closed, and everything is written. */
@@ -903,6 +1011,8 @@ export function shutdownMind(): void {
   if (tickTimer) clearInterval(tickTimer)
   if (quietTimer) clearInterval(quietTimer)
   quietTimer = null
+  if (streamTimer) clearTimeout(streamTimer)
+  streamTimer = null
   shutdownLaya()
 }
 

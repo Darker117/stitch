@@ -227,7 +227,7 @@ function Header({ status, inside }: { status: MindStatus; inside: MindInside | n
           <span>{status.memories} memories</span>
           {inside?.bond && <span>{inside.bond.meetings} conversations</span>}
         </div>
-        <div className="text-[12px] text-fg-3">{status.doing ? <span className="glow-accent">Right now: {status.doing}</span> : asleep ? 'Sleeping — talking to it will wake it.' : 'Idle.'}</div>
+        <div className="text-[12px] text-fg-3">{status.doing || status.focus ? <span className="glow-accent">Right now: {status.doing ?? status.focus}</span> : asleep ? 'Sleeping — talking to it will wake it.' : 'Idle.'}</div>
       </div>
     </section>
   )
@@ -695,6 +695,12 @@ function MindSettingsPanel({ status }: { status: MindStatus }): React.JSX.Elemen
           help="Stitch stays in the tray, so its time goes on: it lives the hours you're away — the light changing, dozing off, what it thinks about — instead of jumping from when you left to when you're back."
           checked={m.background !== false}
           onChange={(v) => set({ background: v })}
+        />
+        <SwitchRow
+          label="Always on"
+          help="Its mind runs the whole time Stitch is open — attention moving between its thoughts, memories, feelings and what's around it — so there's something in between your messages. A message interrupts whatever it was in the middle of, or wakes it."
+          checked={m.alwaysOn !== false}
+          onChange={(v) => set({ alwaysOn: v })}
         />
         <SwitchRow
           label="Live the quiet in a conversation"

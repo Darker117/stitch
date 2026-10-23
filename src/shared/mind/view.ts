@@ -49,6 +49,12 @@ export interface MindSettings {
    * been quiet and may choose to act on it — say something, do something, or keep waiting (`@shared/mind/silence`).
    */
   converse?: boolean
+  /**
+   * Always on (default on): the stream of consciousness runs the whole time Stitch is open — its attention moving
+   * between thoughts, memories, feelings and what's around it — so there is something in between messages, and a
+   * message interrupts whatever it was in the middle of (or wakes it).
+   */
+  alwaysOn?: boolean
   /** Traits the user marked as core (applied to the living mind and a reborn one). */
   core?: TraitName[]
 }
@@ -70,6 +76,10 @@ export interface MindStatus {
   sessions: number
   /** What it's doing in its own time right now ("dreaming", "looking up …"). */
   doing?: string
+  /** What holds its attention (the stream of consciousness), its last pulse and how many so far. */
+  focus?: string
+  pulseAt?: number
+  beats?: number
   model?: string
   laya: LayaState
   layaError?: string

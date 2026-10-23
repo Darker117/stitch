@@ -288,4 +288,4 @@ export async function send(chatId: ID, text: string, attachments: ID[]): Promise
 
 // Dev (and `--mode development` capture builds): drive chats from STITCH_DEBUG_JS.
 // `runAgent` / `systemPrompt` let tests run a voice chat's turn (`{ voice: true }`) without the realtime voice engine.
-if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__chat = { send, startChat, stop, deleteChat, useRuntime, runAgent, systemPrompt }
+if ((import.meta.env.DEV || import.meta.env.MODE === 'development') && typeof window !== 'undefined') (window as unknown as Record<string, unknown>).__chat = { send, startChat, stop, deleteChat, useRuntime, runAgent, systemPrompt, urge }

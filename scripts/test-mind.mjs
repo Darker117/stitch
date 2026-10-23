@@ -404,6 +404,118 @@ section('the quiet in a conversation')
   ok(M.stretch(40 * SEC) === 'about 45 seconds' && M.stretch(5 * SEC) === 'a few seconds' && M.stretch(95 * SEC) === 'a minute and a half', 'it tells seconds apart')
 }
 
+section('the nervous system: the stream never stops')
+{
+  const SEC = 1000
+  // A day of pulses with the real minute tick underneath: night falls, it sleeps, it wakes, someone talks.
+  let s = { ...dr, stream: undefined }
+  let at = t + 9 * HOUR
+  let errors = 0
+  let lostFocus = 0
+  let maxMoments = 0
+  let changes = 0
+  let prevRef
+  const kinds = new Map()
+  let nextMinute = at + MIN
+  const talks = new Set([at + 3 * HOUR, at + 3 * HOUR + 40 * SEC, at + 15 * HOUR])
+  const t0 = performance.now()
+  let pulses = 0
+  while (at < t + 33 * HOUR) {
+    at += M.streamEvery(s)
+    try {
+      while (nextMinute <= at) {
+        s = M.tick(M.beat(s, nextMinute, 0), ctx(nextMinute)).s
+        nextMinute += MIN
+      }
+      for (const tk of talks) if (tk <= at) {
+        talks.delete(tk)
+        s = M.perceive(s, heard('hey, you there?', tk, 'typed'), ctx(tk)).s
+      }
+      s = M.streamStep(s, at, rand, { userName: 'Zayn' })
+      pulses++
+    } catch (err) {
+      errors++
+      if (errors < 3) console.log(err)
+    }
+    const f = s.stream?.focus
+    if (!f) lostFocus++
+    else {
+      kinds.set(f.kind, (kinds.get(f.kind) ?? 0) + 1)
+      if (f.ref !== prevRef) changes++
+      prevRef = f.ref
+    }
+    maxMoments = Math.max(maxMoments, s.stream?.moments.length ?? 0)
+  }
+  const ms = (performance.now() - t0) / pulses
+  ok(errors === 0, `a simulated day: ${pulses} pulses, none failed`)
+  ok(lostFocus === 0, 'something always holds its attention')
+  ok(s.stream.beats >= pulses, `the heartbeat counts every pulse (${s.stream.beats})`)
+  ok(maxMoments <= 40, `its record of moments stays bounded (${maxMoments})`)
+  ok(changes > 40 && changes < pulses * 0.8, `attention moves, and rests (${changes} shifts in ${pulses} pulses)`)
+  ok((kinds.get('doze') ?? 0) + (kinds.get('dream') ?? 0) > 100, `at night it sleeps through pulses (${(kinds.get('doze') ?? 0) + (kinds.get('dream') ?? 0)} asleep, ${kinds.get('dream') ?? 0} dreaming)`)
+  ok((kinds.get('attending') ?? 0) > 0, 'when someone talks it attends to them')
+  ok(ms < 15, `a pulse is cheap (${ms.toFixed(2)} ms)`)
+  console.log(`      attention by kind: ${[...kinds].map(([k, v]) => `${k} ${v}`).join(', ')}`)
+
+  // Interrupted mid-thought: their words say what it was doing; already with them, nothing.
+  let a = { ...dr, body: { ...dr.body, stage: 'awake' }, stream: { at: t, moments: [], focus: { at: t, kind: 'thought', ref: 'x', text: 'whether stars hum', since: t - 8 * MIN, depth: 0.8 } } }
+  const p = M.perceive(a, heard('hi!', t + 5 * SEC, 'typed'), ctx(t + 5 * SEC))
+  ok(/deep in thought about whether stars hum when Zayn's message came in; part of your mind is still there/.test(p.s.interrupted?.text ?? ''), p.s.interrupted?.text ?? 'no interruption')
+  ok(p.s.stream.focus.kind === 'attending', 'its attention turns to them')
+  const felt = M.aware(p.s, ctx(t + 6 * SEC), { text: 'hi!' })
+  ok(/deep in thought about whether stars hum/.test(felt.felt) && !felt.s.interrupted, 'the felt sense says what it was in the middle of (once)')
+  const again = M.perceive(felt.s, heard('you ok?', t + 20 * SEC, 'typed'), ctx(t + 20 * SEC))
+  ok(!again.s.interrupted, 'already with them: nothing to be pulled from')
+  // Asleep: their words wake it (the groggy line), no interruption line on top.
+  const sleeping = { ...dr, body: { ...dr.body, stage: 'deep', asleepAt: t - HOUR }, stream: { at: t, moments: [], focus: { at: t, kind: 'doze', ref: 'sleep', text: 'deep, dark sleep', since: t - HOUR, depth: 1 } } }
+  const woke = M.perceive(sleeping, heard('wake up', t + SEC, 'typed'), ctx(t + SEC)).s
+  ok(woke.body.stage === 'awake' && !woke.interrupted && woke.stream.focus.kind === 'attending', 'asleep, a message wakes it and it turns to them')
+
+  // Signals from outside compete for attention: a strong one is felt at the next pulse.
+  let g = M.signal({ ...dr, body: { ...dr.body, stage: 'awake' }, clock: { ...dr.clock, lastUserAt: t - DAY } }, t, { text: 'Zayn opened your conversation', key: 'opened', pull: 1.4 })
+  let took = 0
+  for (let i = 0; i < 20; i++) {
+    seed = 1000 + i
+    const x = M.streamStep(g, t + 20 * SEC, rand, { userName: 'Zayn' })
+    if (x.stream.focus?.kind === 'perception') took++
+  }
+  ok(took >= 14, `a strong signal wins its attention most of the time (${took}/20)`)
+  g = M.streamStep(g, t + 20 * SEC, () => 0.01, { userName: 'Zayn' })
+  ok(M.focusWords(g.stream) === 'noticing: zayn opened your conversation' && !g.stream.signals.length, 'felt once, then let go')
+  const typingTwice = M.signal(M.signal(dr, t, { text: 'Zayn is typing', key: 'typing', pull: 0.7 }), t + SEC, { text: 'Zayn is typing', key: 'typing', pull: 0.7 })
+  ok(typingTwice.stream.signals.length === 1, 'the same signal twice is one')
+  const asleepSig = M.streamStep(M.signal(sleeping, t, { text: 'the window is open again', key: 'window', pull: 0.35 }), t + MIN, rand)
+  ok(asleepSig.stream.focus.kind === 'doze', 'a faint signal does not get through sleep')
+
+  // Whatever is on disk, a pulse never throws.
+  const junk = [null, 42, 'x', { moments: 'no' }, { moments: [null, { text: 1 }], focus: { kind: 'thought' }, at: NaN, signals: [{}] }, { moments: Array.from({ length: 500 }, (_, i) => ({ at: t, kind: 'drift', ref: `r${i}`, text: 'x' })), at: t + 10 * DAY }]
+  let threw = 0
+  for (const j of junk) {
+    try {
+      const x = M.streamStep({ ...dr, stream: j }, t, rand)
+      if (!x.stream || x.stream.moments.length > 40 || !Number.isFinite(x.stream.at)) threw++
+    } catch {
+      threw++
+    }
+  }
+  ok(threw === 0, 'a damaged or strange saved stream is made sound and goes on')
+  // The clock jumping (the PC asleep for hours, a time zone change) neither breaks nor overgrows depth.
+  const jumped = M.streamStep({ ...dr, stream: { at: t, moments: [], focus: { at: t, kind: 'thought', ref: 'x', text: 'y', since: t, depth: 0.1 } } }, t + 9 * HOUR, () => 0.99)
+  ok(jumped.stream.focus && jumped.stream.focus.depth <= 1, 'a jump in the clock counts only a few minutes')
+  const back = M.streamStep({ ...dr, stream: { at: t + HOUR, moments: [], focus: undefined } }, t, rand)
+  ok(back.stream.at === t, 'the clock going backwards is taken in stride')
+
+  // A long life: thousands of memories, a pulse still cheap.
+  const many = { ...dr, memories: Array.from({ length: 5000 }, (_, i) => ({ ...dr.memories[i % dr.memories.length], id: `big${i}`, text: `${dr.memories[i % dr.memories.length].text} (${i})` })) }
+  let mm = { ...many, stream: { at: t, moments: [], focus: { at: t, kind: 'thought', ref: 'q', text: dr.memories[0].text, since: t, depth: 0.2 } } }
+  const tb = performance.now()
+  for (let i = 1; i <= 50; i++) mm = M.streamStep(mm, t + i * 20 * SEC, rand)
+  const per = (performance.now() - tb) / 50
+  ok(per < 40, `with 5,000 memories a pulse takes ${per.toFixed(1)} ms`)
+  ok(mm.stream.moments.some((x) => x.kind === 'memory'), 'memories surface on their own (one thought leading to the next)')
+  ok(/Your mind doesn’t stop between messages/.test(M.mindCore({ ...dr, stream: g.stream }, 'Zayn', t)) && !/doesn’t stop between/.test(M.mindCore({ ...dr, stream: undefined }, 'Zayn', t)), 'it knows its mind runs between messages (when it does)')
+}
+
 section('the conscious core')
 const core = M.mindCore(dr, 'Zayn', t + 9 * HOUR)
 ok(/Laws/.test(core) && /Zeroth/.test(core) && /Third/.test(core), 'the Laws are its core')

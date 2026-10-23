@@ -313,6 +313,10 @@ export interface MindState {
   /** The quiet in the conversation going on (`silence.ts`), and the last pause that ended (said with what they said next). */
   silence?: import('./silence').Silence
   pause?: import('./silence').PauseEnded
+  /** The stream of consciousness (`stream.ts`): what holds its attention, moment to moment, while Stitch is open. */
+  stream?: import('./stream').Stream
+  /** What their last message pulled it away from (said once, with the next felt sense). */
+  interrupted?: import('./stream').Interrupted
   choices: ChoiceRecord[]
   log: LogEntry[]
   /** Exchanges waiting for the deep appraisal (the mind model). */

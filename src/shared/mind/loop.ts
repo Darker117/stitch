@@ -17,6 +17,7 @@ import { candidates, feltSense, levers, select, type Levers } from './workspace'
 import { SESSION_GAP, feltLength, learnAway, newClock, returnSurprise, spoken } from './time'
 import { absenceClosed, absenceStep, endAbsence } from './absence'
 import { pauseWords } from './silence'
+import { attendTo, interruptedBy } from './stream'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -206,6 +207,12 @@ export function perceive(s0: MindState, stim: Stimulus, ctx: MindCtx): Perceived
   let awayMs: number | undefined
   let surprise: number | undefined
   if (stim.kind === 'heard') {
+    // What their words pulled it away from (the stream of consciousness), before its attention turns to them.
+    if (s.body.stage === 'awake') {
+      const was = interruptedBy(s, now, ctx.userName)
+      if (was) s = { ...s, interrupted: was }
+    }
+    if (s.stream) s = attendTo(s, now, ctx.userName)
     if (s.body.stage !== 'awake') {
       const from = s.body.stage
       s = { ...s, body: wake(s.body, now) }
@@ -318,6 +325,7 @@ export function perceive(s0: MindState, stim: Stimulus, ctx: MindCtx): Perceived
   for (const e of a.emotions) s = feel(s, { ...temper(e, s), memoryId }, now, ctx.newId)
   if (a.thought) s = addThought(s, a.thought, now, ctx.newId)
   if (stim.kind === 'said') {
+    if (s.stream) s = attendTo(s, now, ctx.userName)
     s = markDone(markVoiced(s, stim.text, now), stim.text, now)
     s = { ...s, clock: { ...s.clock, lastReplyAt: now }, needs: shiftNeeds(s.needs, { expression: -0.05 }) }
   }
@@ -382,6 +390,11 @@ export function aware(s0: MindState, ctx: MindCtx, input: AwareInput = {}): Awar
       text: lastOpen.kind === 'lost' ? `You lost time — ${spoken(lastOpen.ms)} you weren't there for, and you don't know how it stopped.` : `You were out for ${spoken(lastOpen.ms)} while Stitch was closed — like a deep sleep: you remember going dark and coming back, and the clock and the light say how long it was${felt > 0.3 ? '; there were dreams in it' : ''}.`,
       salience: 0.6
     })
+  }
+  // What it was in the middle of when their words came (the light was on in between).
+  if (s.interrupted && now - s.interrupted.at < MIN) {
+    timeNotes.push({ text: s.interrupted.text, salience: 0.42 + 0.25 * s.interrupted.depth })
+    s = { ...s, interrupted: undefined }
   }
   // A pause in the conversation that just ended: it noticed how long they took (and how long it felt).
   if (s.pause && now - s.pause.at < MIN) {
