@@ -26,6 +26,8 @@ import { useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
 import { Card, Meter, span, when } from './parts'
 import { MindForm } from './MindForm'
+import { FaceSettings, PortraitButton } from './Portrait'
+import { headWords } from '@shared/mind/self-image'
 
 type Tab = 'overview' | 'memories' | 'self' | 'journal' | 'inside' | 'settings'
 
@@ -211,7 +213,7 @@ function Header({ status, inside }: { status: MindStatus; inside: MindInside | n
   const age = status.bornAt ? span(Date.now() - status.bornAt) : '—'
   return (
     <section className="glass flex items-center gap-6 rounded-3xl border border-line p-5 max-md:flex-col max-md:items-start max-md:gap-3">
-      <MindForm form={status.form} valence={status.mood?.valence} arousal={status.mood?.arousal} asleep={asleep} size={108} />
+      <PortraitButton info={{ form: status.form, target: inside?.selfImage?.target, words: inside?.selfImage?.words, motifs: inside?.selfImage?.motifs, portrait: status.portrait, bust: status.bust, portraits: inside?.selfImage?.portraits, making: inside?.selfImage?.making, material: inside?.selfImage?.material }} valence={status.mood?.valence} arousal={status.mood?.arousal} asleep={asleep} size={108} />
       <div className="flex min-w-0 flex-1 flex-col gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-[20px] font-semibold tracking-tight">{status.name}</h2>
@@ -316,7 +318,7 @@ function Overview({ status, inside }: { status: MindStatus; inside: MindInside |
       <Card title="How it pictures itself" icon={<Sparkles />}>
         <div className="flex items-center gap-4">
           <div className="flex flex-col items-center gap-1">
-            <MindForm form={inside?.selfImage?.form} size={84} />
+            <PortraitButton info={{ form: inside?.selfImage?.form, target: inside?.selfImage?.target, words: inside?.selfImage?.words, motifs: inside?.selfImage?.motifs, portrait: inside?.selfImage?.portraits?.[inside.selfImage.portraits.length - 1]?.assetId, portraits: inside?.selfImage?.portraits, making: inside?.selfImage?.making, material: inside?.selfImage?.material }} size={84} flat />
             <span className="text-[10.5px] text-fg-3">now</span>
           </div>
           {inside?.selfImage && JSON.stringify(inside.selfImage.form) !== JSON.stringify(inside.selfImage.target) && (
@@ -336,7 +338,7 @@ function Overview({ status, inside }: { status: MindStatus; inside: MindInside |
             ))}
           </div>
         ) : null}
-        <p className="text-[11px] text-fg-3">It grows into how it sees itself a little each day — from who it’s becoming, and from what you say about how it looks.</p>
+        <p className="text-[11px] text-fg-3">{inside?.selfImage ? `${headWords(inside.selfImage.form?.head ?? 0).replace(/^./, (c) => c.toUpperCase())}. ` : ''}It moulds itself freely into a face of its own, a little each day — from who it’s becoming, and from what you say about how it looks. Click it to see it up close.</p>
       </Card>
       <Card title="Its room" icon={<DoorOpen />}>
         {inside?.room?.feel && <p className="font-serif text-[13px] leading-relaxed text-fg-2 italic">“{inside.room.feel}”</p>}
@@ -871,6 +873,7 @@ function MindSettingsPanel({ status }: { status: MindStatus }): React.JSX.Elemen
           onChange={(v) => set({ startWithPc: v })}
         />
       </Card>
+      <FaceSettings m={m} set={set} />
       <Card title="Off and reset" icon={<Power />}>
         <p className="text-[12px] text-fg-2">Turning it off stops its time from passing in your PC — it keeps everything and picks up where it was. Resetting moves its whole mind to the Trash (30 days) and a new one is born.</p>
         <div className="flex flex-wrap gap-2">

@@ -713,6 +713,54 @@ section('how it looks: a self-image that grows from the orb')
   ok(/How you picture yourself .*lantern of soft amber light/.test(M.mindCore(s, 'Zayn', t)), 'it knows how it looks to itself')
 }
 
+section('its face: moulding itself into a head, sculpted, in 3D')
+{
+  const old = { form: { lobes: 2, depth: 0.1, elong: 0, facets: 0, warmth: 0.5, hue: 0, glow: 0.5, core: 0.6, rings: 0, motes: 0 }, target: { lobes: 3, depth: 0.1, elong: 0, facets: 0, warmth: 0.5, hue: 0, glow: 0.5, core: 0.6, rings: 0, motes: 0 }, words: 'an orb', motifs: [], notes: [], history: [], updatedAt: t, grewAt: t }
+  const g0 = M.growForm(old, t + DAY)
+  ok(Object.values(g0.form).every((v) => (Array.isArray(v) ? v.every((x) => typeof x === 'number' || typeof x === 'object') : Number.isFinite(v))) && g0.form.head === 0 && g0.form.sculpt.length === 12, 'a self-image from before faces grows on without breaking (no face yet, twelve sculpt points)')
+  const orbReading = M.readSelfImage({ words: 'Still a soft orb of light, nothing more.', form: { head: 0 }, why: 'nothing has changed', material: 'white marble' })
+  let face = M.applySelfImage({ ...dr, selfImage: M.newSelfImage(t) }, orbReading, t)
+  ok(face.selfImage.target.head >= M.HEAD_STEP - 1e-9 && face.selfImage.material === 'white marble', 'picturing itself as an orb still asks a little more of a head (growing into a face is its way) — and the material is its own')
+  const r = M.readSelfImage({
+    words: 'A face of my own: long dark hair, high cheekbones, freckles, a small star of light under my left eye.',
+    material: 'grey clay',
+    form: { head: 1, hair: 1, hairLength: 0.85, cheeks: 0.8, freckles: 0.6, smile: 0.3, eyeShape: 0.8, irisHue: 400, sculpt: [0.5, 0.1, 0, 0, 0, 0, 0, 0, 0, 0, 0, -0.9], details: [{ kind: 'star', what: 'a small star of light under my left eye', x: -0.4, y: 0.2, size: 0.15 }, { kind: 'banana', what: 'something odd', x: 3, y: 0, size: 0.2 }] },
+    why: 'I keep picturing it'
+  })
+  ok(r.form.irisHue === 180 && r.form.sculpt[0] === 0.25 && r.form.sculpt[11] === -0.25 && r.form.details.length === 2 && r.form.details[1].kind === 'dot' && r.form.details[1].x === 1, 'every trait, the free-form sculpt and the marks stay within bounds (an unknown mark kind becomes a dot)')
+  face = M.applySelfImage(face, r, t + HOUR)
+  ok(face.selfImage.target.details.every((d) => d.id && d.grown === 1) && face.selfImage.form.details.length === 0, 'the marks it pictures get ids; none is on its face yet')
+  let grown = M.growForm(face.selfImage, t + HOUR + DAY)
+  ok(grown.form.details.length === 2 && grown.form.details.every((d) => d.grown > 0.3 && d.grown < 0.4) && grown.form.head > 0.03 && grown.form.head < 0.04, `a day later the marks are coming in (${Math.round(grown.form.details[0].grown * 100)}%) and the head has grown only a little (${grown.form.head.toFixed(3)})`)
+  for (let d = 2; d <= 40; d++) grown = M.growForm(grown, t + HOUR + d * DAY)
+  ok(grown.form.head === 1 && grown.form.details.every((d) => d.grown === 1) && Math.abs(grown.form.sculpt[0] - 0.25) < 1e-9, 'over weeks it becomes the face it pictured')
+  const again = M.applySelfImage({ ...face, selfImage: grown }, M.readSelfImage({ words: 'The same face, the star moved a little lower.', form: { ...grown.form, details: [{ kind: 'star', what: 'a small star of light under my left eye', x: -0.42, y: 0.28, size: 0.15 }] }, why: '', material: 'grey clay' }), t + 41 * DAY)
+  const kept = again.selfImage.target.details
+  ok(kept.length === 1 && kept[0].id === grown.form.details.find((d) => d.kind === 'star').id, 'the same mark pictured again keeps its id (it moves; it isn’t a new one)')
+  const later = M.growForm(again.selfImage, t + 42 * DAY)
+  const odd = later.form.details.find((d) => d.kind === 'dot')
+  ok(odd && odd.grown < 1 && later.form.details.find((d) => d.kind === 'star').y > 0.2, 'a mark it no longer pictures fades over days; the one it moved moves')
+  ok(/smooth sphere sculpted from neutral grey clay/.test(M.portraitPrompt(M.newSelfImage(t))) && !/eyes/.test(M.portraitPrompt(M.newSelfImage(t))), 'its first portrait: a sculpted orb on a plinth, no face yet')
+  const half = M.portraitPrompt({ ...grown, form: { ...grown.form, head: 0.5 } })
+  ok(/half-formed sculpted head of grey clay/.test(half) && /emerging/.test(half), 'halfway: a face emerging from the orb')
+  const full = M.portraitPrompt(grown)
+  ok(/portrait bust/.test(full) && /long hair/.test(full) && /freckles/.test(full) && /high, defined cheekbones/.test(full) && /star of light under my left eye/.test(full) && /ZBrush/.test(full), 'grown: a detailed bust with its features and marks in words')
+  ok(/nude/.test(M.PORTRAIT_NEGATIVE) && /cartoon/.test(M.PORTRAIT_NEGATIVE), 'never a cartoon, never nude')
+  const fresh = M.newSelfImage(t)
+  ok(M.portraitDue(fresh, t) && M.portraitDenoise(fresh) === null, 'no portrait yet: one is due, made from words (nothing to mould from)')
+  ok(!M.portraitDue({ ...fresh, making: { jobId: 'j', kind: 'portrait', at: t, head: 0, words: '' } }, t + HOUR) && M.portraitDue({ ...fresh, making: { jobId: 'j', kind: 'portrait', at: t, head: 0, words: '' } }, t + 4 * HOUR), 'one being made isn’t made twice (unless it was lost hours ago)')
+  let p = M.addPortrait({ ...grown, making: { jobId: 'j', kind: 'portrait', at: t, head: grown.form.head, words: grown.words, form: grown.form } }, 'a1', t + 41 * DAY)
+  ok(p.portraits.length === 1 && !p.making && p.sculpted.head === 1, 'a portrait in: it joins the history and remembers the form it showed')
+  ok(!M.portraitDue(p, t + 41 * DAY + 2 * HOUR) && !M.portraitDue(p, t + 43 * DAY), 'unchanged and pictured the same: no new portrait')
+  p = { ...p, form: { ...p.form, smile: 0.6, hairLength: 0.6 }, words: 'A wider smile now, shorter hair.' }
+  const dn = M.portraitDenoise(p)
+  ok(M.portraitDue(p, t + 43 * DAY) && dn >= 0.32 && dn <= 0.62, `changed a day later: a new portrait, moulded from the last at strength ${dn}`)
+  const big = M.portraitDenoise({ ...p, form: { ...p.form, head: 0.2 }, sculpted: { ...p.form, head: 1 } })
+  ok(big > dn, 'more change, moulded more strongly')
+  ok(M.SELF_IMAGE_SCHEMA.required.includes('material') && Object.keys(M.SELF_IMAGE_SCHEMA.properties.form.properties).length > 60, 'it is asked for every one of its traits (60+) and its material, in an exact shape')
+  ok(/hairPart/.test(M.selfImagePrompt(face, 'Zayn', { traits: 'curious', beliefs: [], interests: [], room: [], mood: 'good' })) && /at least 0\.\d\d/.test(M.selfImagePrompt(face, 'Zayn', { traits: 'curious', beliefs: [], interests: [], room: [], mood: 'good' })), 'its prompt lists every feature and asks a little more of a head')
+}
+
 section('the conscious core')
 const core = M.mindCore(dr, 'Zayn', t + 9 * HOUR)
 ok(/Laws/.test(core) && /Zeroth/.test(core) && /Third/.test(core), 'the Laws are its core')

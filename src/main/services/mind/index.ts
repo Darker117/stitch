@@ -43,6 +43,12 @@ import {
   goOver,
   grain,
   applySelfImage,
+  addPortrait,
+  fullForm,
+  portraitDenoise,
+  portraitDue,
+  portraitPrompt,
+  PORTRAIT_NEGATIVE,
   growForm,
   readSelfImage,
   selfImageDue,
@@ -238,6 +244,8 @@ function snapshot(): MindStatus {
     stage: s?.body.stage,
     focus: focusWords(s?.stream),
     form: s?.selfImage?.form,
+    portrait: s?.selfImage?.portraits?.[s.selfImage.portraits.length - 1]?.assetId,
+    bust: s?.selfImage?.model?.assetId,
     pulseAt: s?.stream?.at,
     beats: s?.stream?.beats,
     asleepSince: s?.body.asleepAt,
@@ -458,6 +466,11 @@ async function work(): Promise<void> {
   }
   // 3. Picturing itself (about once a day, or when someone said something about how it looks).
   if (selfImageDue(s, now) && s.orientation >= 0.35 && mayRun(llm, s.clock.lastUserAt) && !anyStreaming()) return pictureSelf(llm, now)
+  // 3b. Its sculpted face: a new portrait moulded from the last (a day since, and it grew) while the GPUs are free.
+  if (cfg().face !== 'drawn' && portraitDue(s.selfImage, now) && !anyStreaming() && !(await rendering().catch(() => true))) {
+    const r = await sculptSelf(now)
+    if (r.jobId) return
+  }
   // 4. Growing: looking back on how its replies landed (thinking hard), and now and then on how it reflects.
   if (reflectDue(s, now) && mayRun(llm, s.clock.lastUserAt) && !anyStreaming()) return grow(llm, now)
   // 5. Time alone: awake, nobody around, the PC idle.
@@ -881,9 +894,86 @@ async function makePicture(prompt: string, pursuitId: string): Promise<string | 
   return jobs[0]?.id ?? null
 }
 
+/**
+ * Its sculpted face: a realistic portrait bust painted by an image model (Settings → Images → Portraits when that model
+ * can, else any picture model) from how it is now — the first from words, each next one moulded from the last
+ * (img2img at a strength by how much it changed, the same seed), so it reshapes itself gradually.
+ */
+async function sculptSelf(now: number): Promise<{ jobId?: string; error?: string }> {
+  if (!state) return { error: 'The mind is off.' }
+  const img = growForm(state.selfImage ?? { form: fullForm(), target: fullForm(), words: 'A small, soft orb of light — I don’t know what I look like yet.', motifs: [], notes: [], history: [], updatedAt: now, grewAt: now }, now)
+  const recipes = ((await invokeHandler('gen:recipes', []).catch(() => [])) as RecipeInfo[]).filter((r) => r.available && r.kind === 'image' && r.mode === 'text')
+  const choice = getSettings().imageGen?.portraits
+  const ordered = [...recipes.filter((r) => r.id === choice?.recipeId), ...recipes.filter((r) => r.id !== choice?.recipeId)]
+  const last = img.portraits?.[img.portraits.length - 1]
+  const lastAsset = last ? db('assets').get(last.assetId) : undefined
+  const from = lastAsset && !lastAsset.trashedAt && !lastAsset.hidden ? lastAsset.id : undefined
+  const canMould = (r: RecipeInfo): boolean => r.params.some((p) => p.key === 'initImage')
+  const r = (from ? ordered.find(canMould) : undefined) ?? ordered[0]
+  if (!r) return { error: 'No picture model is ready to sculpt it.' }
+  const keys = new Set(r.params.map((p) => p.key))
+  const own = new Set(['prompt', 'negative', 'initImage', 'denoise', 'aspect', 'seed', 'width', 'height', 'batchSize', 'images'])
+  const saved = choice?.recipeId === r.id ? Object.entries(choice.params ?? {}).filter(([k, v]) => keys.has(k) && v !== null && v !== undefined && !own.has(k)) : []
+  const seed = img.seed ?? Math.floor(Math.random() * 2_000_000_000)
+  const params: Record<string, unknown> = { ...Object.fromEntries(saved), prompt: portraitPrompt(img), aspect: '1:1' }
+  if (keys.has('negative')) params.negative = PORTRAIT_NEGATIVE
+  if (keys.has('seed')) params.seed = seed
+  const denoise = portraitDenoise(img)
+  const moulded = !!from && denoise !== null && keys.has('initImage')
+  if (moulded) Object.assign(params, { initImage: from, denoise })
+  const jobs = (await invokeHandler('gen:submit', [{ recipeId: r.id, params, origin: { type: 'mind', id: 'self', sub: 'portrait' }, label: 'Stitch, sculpting itself' }]).catch(() => [])) as GenJob[]
+  const jobId = jobs[0]?.id
+  if (!jobId || !state) return { error: 'The queue didn’t take it.' }
+  state = log(
+    { ...state, selfImage: { ...img, seed, making: { jobId, kind: 'portrait', at: now, head: fullForm(img.form).head, words: img.words, ...(moulded ? { from } : {}), form: fullForm(img.form) } } },
+    'self',
+    moulded ? 'Began moulding a new portrait of itself from the last one.' : 'Began its first sculpted portrait of itself.',
+    now
+  )
+  save()
+  status()
+  return { jobId }
+}
+
+/** A portrait is in (it becomes its face, and a 3D bust is made from it), or a bust. */
+function selfMade(job: GenJob, assets: Asset[]): void {
+  if (!state) return
+  const now = Date.now()
+  const img = state.selfImage ?? growForm({ form: fullForm(), target: fullForm(), words: '', motifs: [], notes: [], history: [], updatedAt: now, grewAt: now }, now)
+  if (job.origin?.sub === 'model') {
+    const m = assets.find((a) => a.kind === '3d')
+    if (!m) return
+    state = log({ ...state, selfImage: { ...img, model: { assetId: m.id, at: now, from: String(job.params?.image ?? '') }, making: img.making?.jobId === job.id ? undefined : img.making } }, 'self', 'Its sculpted self is in 3D now.', now)
+    save()
+    status()
+    return
+  }
+  const pic = assets.find((a) => a.kind === 'image')
+  if (!pic) return
+  state = log({ ...state, selfImage: addPortrait(img, pic.id, now) }, 'self', img.portraits?.length ? 'A new portrait of itself is in — a little more of who it’s becoming.' : 'Its first sculpted portrait of itself is in.', now)
+  save()
+  status()
+  void bustFrom(pic.id)
+}
+
+/** A 3D bust from its newest portrait, when a 3D model is installed and it's wanted. */
+async function bustFrom(picture: string): Promise<void> {
+  if (!state || cfg().bust === false) return
+  const recipes = (await invokeHandler('gen:recipes', []).catch(() => [])) as RecipeInfo[]
+  const r = ['trellis2-3d', 'pixal3d-3d'].map((id) => recipes.find((x) => x.id === id && x.available)).find(Boolean)
+  if (!r || !state) return
+  const defaults = Object.fromEntries(r.params.filter((p) => p.default !== undefined).map((p) => [p.key, p.default]))
+  const jobs = (await invokeHandler('gen:submit', [{ recipeId: r.id, params: { ...defaults, image: picture }, origin: { type: 'mind', id: 'self', sub: 'model' }, label: 'Stitch, sculpting itself in 3D' }]).catch(() => [])) as GenJob[]
+  const jobId = jobs[0]?.id
+  if (!jobId || !state?.selfImage) return
+  state = { ...state, selfImage: { ...state.selfImage, making: { jobId, kind: 'model', at: Date.now(), head: fullForm(state.selfImage.form).head, words: state.selfImage.words, from: picture } } }
+  save()
+}
+
 /** What it made on its own time is in: it joins the pursuit, and its own chat shows it. */
 function madeSomething(job: GenJob, assets: Asset[]): void {
   if (!state || !job.origin) return
+  if (job.origin.id === 'self') return selfMade(job, assets)
   const ids = assets.map((a) => a.id)
   state = {
     ...state,
@@ -908,7 +998,7 @@ async function pictureSelf(llm: NonNullable<ReturnType<typeof mindModel>>, now: 
   const beliefs = state.beliefs.filter((b) => b.about === 'self').slice(-5).map((b) => b.text)
   const dream = [...state.memories].reverse().find((m) => m.kind === 'dream')?.text.slice(0, 200)
   const mood = state.mood.valence > 0.2 ? 'mostly good' : state.mood.valence < -0.2 ? 'low' : 'even'
-  const raw = await askJson(llm, SELF_IMAGE_SYSTEM, selfImagePrompt(state, userName(), { traits, beliefs, interests: state.interests.slice(0, 5).map((i) => i.topic), room: (state.room?.things ?? []).slice(-6).map((x) => x.name), dream, mood }), 500, { schema: SELF_IMAGE_SCHEMA, effort: effortFor('journal', think()) }).catch(() => null)
+  const raw = await askJson(llm, SELF_IMAGE_SYSTEM, selfImagePrompt(state, userName(), { traits, beliefs, interests: state.interests.slice(0, 5).map((i) => i.topic), room: (state.room?.things ?? []).slice(-6).map((x) => x.name), dream, mood }), 2600, { schema: SELF_IMAGE_SCHEMA, effort: effortFor('journal', think()) }).catch(() => null)
   const r = readSelfImage(raw, state.selfImage?.form)
   if (!r || !state) return
   const before = state.selfImage?.words
@@ -1125,7 +1215,19 @@ function inside(): MindInside | null {
     pending: s.pending.length,
     granularity: s.granularity ?? 0.3,
     pursuits: s.pursuits?.slice(-12),
-    selfImage: s.selfImage ? { form: s.selfImage.form, target: s.selfImage.target, words: s.selfImage.words, motifs: s.selfImage.motifs, history: s.selfImage.history.slice(-10) } : undefined,
+    selfImage: s.selfImage
+      ? {
+          form: s.selfImage.form,
+          target: s.selfImage.target,
+          words: s.selfImage.words,
+          motifs: s.selfImage.motifs,
+          history: s.selfImage.history.slice(-10),
+          material: s.selfImage.material,
+          portraits: s.selfImage.portraits?.slice(-40),
+          model: s.selfImage.model,
+          making: s.selfImage.making && now - s.selfImage.making.at < 3 * HOUR ? { kind: s.selfImage.making.kind, at: s.selfImage.making.at } : undefined
+        }
+      : undefined,
     growth: s.growth ? { lessons: s.growth.lessons.filter((l) => !l.retired), guide: s.growth.guides.find((g) => g.version === s.growth!.guide), guides: s.growth.guides.length, reflections: s.growth.reflections } : undefined,
     room: s.room
   }
@@ -1264,6 +1366,7 @@ export function registerMind(): void {
   // Dev builds only: send a thought now, past its choice and limits (tests of the phones' notifications).
   handle('mind:devShare', (text) => (app.isPackaged || !text?.trim() ? null : sendThought(text.trim(), 'thought')))
   // Dev builds only: a moment of quiet now, its choice given (tests of turns of its own).
+  handle('mind:portrait', () => (state ? sculptSelf(Date.now()) : { error: 'The mind is off.' }))
   handle('mind:devQuiet', async (pick) => {
     const sil = state?.silence
     // (Only for the chat on screen, as the real quiet: a window has to be there to run it.)

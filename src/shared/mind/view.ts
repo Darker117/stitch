@@ -57,6 +57,13 @@ export interface MindSettings {
    * message interrupts whatever it was in the middle of (or wakes it).
    */
   alwaysOn?: boolean
+  /**
+   * Its face (`@shared/mind/self-image`): `sculpted` (default) = a realistic sculpted bust painted by an image model while
+   * the GPUs are free, each portrait moulded from the last; `drawn` = only the drawn face. `bust` (default on) = a 3D
+   * bust is made from each new portrait when a 3D model (TRELLIS.2 / Pixal3D) is installed.
+   */
+  face?: 'sculpted' | 'drawn'
+  bust?: boolean
   /** Traits the user marked as core (applied to the living mind and a reborn one). */
   core?: TraitName[]
 }
@@ -82,6 +89,9 @@ export interface MindStatus {
   focus?: string
   /** Its form, as it has grown into it (`self-image.ts`); unset = the newborn orb. */
   form?: import('./self-image').Form
+  /** Its newest sculpted portrait (an image asset) and 3D bust (a 3D asset), when it has them. */
+  portrait?: string
+  bust?: string
   pulseAt?: number
   beats?: number
   model?: string
@@ -194,7 +204,17 @@ export interface MindInside {
   /** How finely it tells feelings apart (0–1). */
   granularity: number
   /** How it pictures itself, and the form it's growing toward. */
-  selfImage?: { form: import('./self-image').Form; target: import('./self-image').Form; words: string; motifs: string[]; history: { at: number; words: string; why: string }[] }
+  selfImage?: {
+    form: import('./self-image').Form
+    target: import('./self-image').Form
+    words: string
+    motifs: string[]
+    history: { at: number; words: string; why: string }[]
+    material?: string
+    portraits?: import('./self-image').Portrait[]
+    model?: { assetId: string; at: number; from: string }
+    making?: { kind: 'portrait' | 'model'; at: number }
+  }
   /** What it's doing on its own time. */
   pursuits?: import('./pursuits').Pursuit[]
   /** How it's growing: its live lessons, the guide it reflects by, how many reflections so far. */
