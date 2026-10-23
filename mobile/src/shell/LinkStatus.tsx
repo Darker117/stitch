@@ -199,9 +199,12 @@ export function LinkSheet({ open, onClose }: { open: boolean; onClose: () => voi
         <div className="grid grid-cols-2 gap-2 text-[12px]">
           <Info label="Stitch on PC" value={s.pcVersion ? `v${s.pcVersion}` : '—'} />
           <Info label="Paired" value={s.pairing?.pairedAt ? timeAgo(s.pairing.pairedAt) : '—'} />
+          {ready && s.rtt !== undefined && <Info label="Round trip" value={`${s.rtt} ms`} />}
+          {ready && <Info label="Session" value={s.resumed ? 'Picked up after a drop' : 'Fresh'} />}
           <Info label="Addresses" value={s.pairing?.endpoints.map((e) => e.replace(/^https?:\/\//, '')).join(', ') ?? '—'} wide />
         </div>
         <OfflineInfo onClose={onClose} />
+        <LinkLog />
         <p className="text-[12px] leading-relaxed text-fg-3">
           Everything you do here runs on the PC and stays in its library.{' '}
           {s.pairing?.endpoints.some((e) => routeOf(e) === 'Internet')
@@ -245,6 +248,28 @@ export function LinkSheet({ open, onClose }: { open: boolean; onClose: () => voi
         </div>
       </div>
     </Sheet>
+  )
+}
+
+/** What the link did lately (newest first): connects, drops, resumes, retries — for when it misbehaves. */
+function LinkLog(): React.JSX.Element | null {
+  const log = useLink((s) => s.log)
+  const [open, setOpen] = useState(false)
+  if (!log.length) return null
+  const shown = [...log].reverse().slice(0, open ? 40 : 3)
+  return (
+    <div className="milled flex flex-col gap-1 rounded-xl px-3 py-2.5 text-[12px]">
+      <button type="button" className="label-caps flex items-center justify-between text-left" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        Connection log
+        <span className="text-fg-3 normal-case">{open ? 'Less' : `All ${log.length}`}</span>
+      </button>
+      {shown.map((e) => (
+        <div key={`${e.at}-${e.text}`} className="flex gap-2">
+          <span className="shrink-0 font-mono text-[11px] text-fg-3 tabular-nums">{new Date(e.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
+          <span className={cn(e.tone === 'good' ? 'text-success' : e.tone === 'bad' ? 'text-warning' : 'text-fg-2')}>{e.text}</span>
+        </div>
+      ))}
+    </div>
   )
 }
 

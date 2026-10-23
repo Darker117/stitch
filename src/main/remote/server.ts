@@ -24,6 +24,7 @@ import { realtimeUpstream } from '../services/voice/realtime'
 import { decode, encode, hasUndefinedMarks, restoreUndefined, WIRE_CAPS } from './codec'
 import { addDevice, deviceForMediaKey, deviceForToken, pcId, removeDevice, rendezvous, touchDevice, type StoredDevice } from './devices'
 import { mindThoughtsSince, onMindThought } from '../services/mind'
+import { Session } from './sessions'
 import { inExports, mayServe, notFound, phoneMayRead, receiveUpload, sendFile, sendWallpaperFile, thumbnail } from './files'
 
 /** Channels a phone may not call: PC-side dialogs, pairing management and files by PC path. */
@@ -133,7 +134,12 @@ interface Client {
   ws: WebSocket
   device: StoredDevice
   alive: boolean
+  /** The phone's link session (phones that name one — `sessions.ts`). */
+  session?: Session<Client>
 }
+
+/** This run of Stitch: a phone whose calls were sent to another run can't count on them being answered once. */
+const EPOCH = randomBytes(6).toString('hex')
 
 export interface RemoteHooks {
   /** Pairing or connection state changed (Settings → Phone refreshes). */
@@ -219,6 +225,8 @@ export class RemoteServer {
   private server: Server | null = null
   private wss: WebSocketServer | null = null
   private clients = new Set<Client>()
+  /** Phones' link sessions by `<deviceId>:<session id>` — kept RESUME_MS after their socket drops. */
+  private sessions = new Map<string, Session<Client>>()
   /** Phone voice-chat relays (/api/voice), by device. */
   private voices = new Set<{ ws: WebSocket; deviceId: string }>()
   /** Every TCP connection of the server, upgraded ones included (stop() cuts what's left). */
@@ -303,6 +311,8 @@ export class RemoteServer {
     this.port = port
     this.offEmit = onEmit((event, payload) => this.broadcast(event, payload))
     this.heartbeat = setInterval(() => {
+      const now = Date.now()
+      for (const [key, s] of this.sessions) if (s.sweep(now)) this.sessions.delete(key)
       for (const c of this.clients) {
         if (!c.alive) {
           c.ws.terminate()
@@ -327,6 +337,7 @@ export class RemoteServer {
     this.throttled.clear()
     for (const c of this.clients) c.ws.close(1001, 'Stitch stopped the phone remote')
     this.clients.clear()
+    this.sessions.clear()
     this.closeVoices()
     this.wss?.close()
     this.wss = null
@@ -346,6 +357,7 @@ export class RemoteServer {
 
   /** Phones are switched off while the server stays up (this PC is a node): their sessions and calls end. */
   closePhones(code: number, reason: string): void {
+    this.sessions.clear()
     for (const c of this.clients) c.ws.close(code, reason)
     this.closeVoices()
   }
@@ -376,6 +388,7 @@ export class RemoteServer {
   /** Revoke a device and drop its live connection. */
   revoke(id: string): void {
     removeDevice(id)
+    for (const [key, s] of this.sessions) if (s.deviceId === id) this.sessions.delete(key)
     for (const c of this.clients) if (c.device.id === id) c.ws.close(4003, 'Unpaired from the PC')
     this.closeVoices(id)
   }
@@ -537,7 +550,7 @@ export class RemoteServer {
     }, 8000)
 
     ws.on('message', (data) => {
-      let msg: { t: string; id?: number; ch?: string; a?: unknown[]; token?: string; device?: { name?: string; appVersion?: string } }
+      let msg: { t: string; id?: number; rid?: string; ch?: string; a?: unknown[]; token?: string; device?: { name?: string; appVersion?: string }; session?: { id?: string; lastSeq?: number } }
       const text = data.toString()
       try {
         msg = decode(text)
@@ -557,13 +570,23 @@ export class RemoteServer {
         client = { ws, device, alive: true }
         this.clients.add(client)
         touchDevice(device.id, { lastAddress: address, appVersion: msg.device?.appVersion })
-        ws.send(encode({ t: 'ready', deviceId: device.id, mediaKey: device.mediaKey, pc: { id: pcId(), name: pcName(), version: app.getVersion() }, endpoints: this.endpoints(), rendezvous: rendezvous(), port: this.port, direct: this.hooks.direct(), caps: WIRE_CAPS }))
+        // The phone's session (`sessions.ts`): picked up where it left off when nothing it missed was dropped.
+        const { session, resumed, missed } = this.attach(client, msg.session)
+        ws.send(encode({ t: 'ready', deviceId: device.id, mediaKey: device.mediaKey, pc: { id: pcId(), name: pcName(), version: app.getVersion() }, endpoints: this.endpoints(), rendezvous: rendezvous(), port: this.port, direct: this.hooks.direct(), caps: WIRE_CAPS, epoch: EPOCH, session: session?.id, resumed, seq: session?.seq ?? 0 }))
+        for (const text of missed) ws.send(text)
         this.hooks.changed()
         return
       }
       if (msg.t === 'ping') return ws.send('{"t":"pong"}')
       // Arguments keep their undefined values (`codec.ts restoreUndefined`), as from the PC's own window.
-      if (msg.t === 'call' && typeof msg.id === 'number' && typeof msg.ch === 'string') void this.onCall(client, msg.id, msg.ch, Array.isArray(msg.a) ? (hasUndefinedMarks(text) ? restoreUndefined(msg.a) : msg.a) : [])
+      if (msg.t === 'call' && typeof msg.id === 'number' && typeof msg.ch === 'string') {
+        const args = Array.isArray(msg.a) ? (hasUndefinedMarks(text) ? restoreUndefined(msg.a) : msg.a) : []
+        const rid = typeof msg.rid === 'string' && msg.rid.length <= 80 ? msg.rid : undefined
+        const session = client.session
+        // A call the phone sends again after a reconnect: answered from its record, or joined while it still runs.
+        if (rid && session && !session.claim(rid, client, msg.id, (c, id, body) => this.reply(c, id, body))) return
+        void this.onCall(client, msg.id, msg.ch, args, rid)
+      }
     })
     ws.on('pong', () => {
       if (client) client.alive = true
@@ -572,11 +595,48 @@ export class RemoteServer {
       clearTimeout(authTimer)
       if (client) {
         this.clients.delete(client)
+        // The session waits for its phone (events keep being kept for it) — RESUME_MS.
+        const s = client.session
+        if (s && s.client === client) {
+          s.client = null
+          s.goneAt = Date.now()
+        }
         touchDevice(client.device.id, {})
         this.hooks.changed()
       }
     })
     ws.on('error', () => ws.terminate())
+  }
+
+  /** The session a signing-in phone names: resumed when it covers what the phone missed, else started over. */
+  private attach(client: Client, want: { id?: string; lastSeq?: number } | undefined): { session?: Session<Client>; resumed: boolean; missed: string[] } {
+    const id = typeof want?.id === 'string' && /^[\w-]{6,64}$/.test(want.id) ? want.id : null
+    if (!id) return { resumed: false, missed: [] }
+    const key = `${client.device.id}:${id}`
+    let session = this.sessions.get(key)
+    const last = Number(want?.lastSeq) || 0
+    let resumed = false
+    let missed: string[] = []
+    if (session && last > 0 && session.covers(last)) {
+      resumed = true
+      missed = session.missed(last)
+    } else if (session) session.restart()
+    else this.sessions.set(key, (session = new Session<Client>(id, client.device.id)))
+    // The same session signing in again while its old socket still looks open (half-open): the new one wins.
+    const old = session.client
+    if (old && old !== client) {
+      old.session = undefined
+      old.ws.close(4000, 'Replaced by a newer connection')
+    }
+    session.client = client
+    session.goneAt = 0
+    client.session = session
+    return { session, resumed, missed }
+  }
+
+  /** A call's answer to one socket (`body` = encode({ ok, v | e }) without the id). */
+  private reply(client: Client, id: number, body: string): void {
+    if (client.ws.readyState === client.ws.OPEN) client.ws.send(`{"t":"res","id":${id},${body.slice(1)}`)
   }
 
   /**
@@ -645,13 +705,13 @@ export class RemoteServer {
     ws.on('error', () => ws.terminate())
   }
 
-  private async onCall(client: Client, id: number, ch: string, raw: unknown[]): Promise<void> {
+  private async onCall(client: Client, id: number, ch: string, raw: unknown[], rid?: string): Promise<void> {
     // Phones were switched off after this one connected (the server stays up for a node).
     if (!this.hooks.phonesAllowed()) {
       client.ws.close(4003, 'Phones are switched off on this PC')
       return
     }
-    let reply: unknown
+    let answer: { ok: boolean; v?: unknown; e?: string }
     // JSON can't carry `undefined`: an argument the phone left out arrives as null, and a handler's default
     // (`meta = {}`) wouldn't apply — `assets:import(paths, null)` failed with "Cannot read properties of null
     // (reading 'name')". Top-level nulls from a phone mean "not given". (Undefined values inside arguments come
@@ -662,7 +722,7 @@ export class RemoteServer {
       if (ch === 'remote:forgetMe') {
         this.revoke(client.device.id)
         this.hooks.changed()
-        reply = { t: 'res', id, ok: true, v: null }
+        answer = { ok: true, v: null }
       } else {
         if (BLOCKED.has(ch) && !phonePathOk(ch, args)) throw new Error(`${ch} is only available on the PC`)
         // A skill's web access is what the user granted it on the PC, never what the phone says it was.
@@ -676,13 +736,18 @@ export class RemoteServer {
           const patch = args[0] as { remote?: { background?: boolean } }
           if (patch.remote) patch.remote = patch.remote.background === undefined ? undefined : { background: patch.remote.background }
         }
-        reply = { t: 'res', id, ok: true, v: (await invokeHandler(ch, args)) ?? null }
+        answer = { ok: true, v: (await invokeHandler(ch, args)) ?? null }
       }
     } catch (err) {
       if (ch === 'llm:stream') this.streams.delete(String(args[1]))
-      reply = { t: 'res', id, ok: false, e: err instanceof Error ? err.message : String(err) }
+      answer = { ok: false, e: err instanceof Error ? err.message : String(err) }
     }
-    if (client.ws.readyState === client.ws.OPEN) client.ws.send(encode(reply))
+    const body = encode(answer)
+    // A call with a request id answers everyone waiting on it (the socket that asked may have been replaced meanwhile)
+    // and keeps its answer for a re-send.
+    const session = client.session
+    if (rid && session) session.finish(rid, body, (c, i, b) => this.reply(c, i, b))
+    else this.reply(client, id, body)
   }
 
   private broadcast(event: EventChannel, payload: unknown): void {
@@ -726,11 +791,23 @@ export class RemoteServer {
     this.send(event, payload)
   }
 
-  /** To every phone, or only `deviceId`'s connections. */
+  /**
+   * To every phone, or only `deviceId`'s. A phone with a session gets each event numbered and kept for a resume —
+   * also while its socket is down (RESUME_MS), so a dropped connection loses nothing; older phones as before.
+   */
   private send(event: EventChannel, payload: unknown, deviceId?: string): void {
+    if (!this.clients.size && !this.sessions.size) return
+    let body: string | undefined
     let text: string | undefined
+    for (const s of this.sessions.values()) {
+      if (deviceId && s.deviceId !== deviceId) continue
+      body ??= encode({ ev: event, p: payload })
+      const out = s.push(body)
+      const ws = s.client?.ws
+      if (ws && ws.readyState === ws.OPEN) ws.send(out)
+    }
     for (const c of this.clients) {
-      if (c.ws.readyState !== c.ws.OPEN || (deviceId && c.device.id !== deviceId)) continue
+      if (c.session || c.ws.readyState !== c.ws.OPEN || (deviceId && c.device.id !== deviceId)) continue
       text ??= encode({ t: 'ev', ev: event, p: payload })
       c.ws.send(text)
     }

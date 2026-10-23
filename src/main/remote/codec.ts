@@ -10,7 +10,8 @@ const BYTES = '$b64'
  */
 const UNDEF = '$undef'
 /** What this PC's wire understands, told to phones in `ready` (older PCs send none: phones then don't mark). */
-export const WIRE_CAPS = ['undefined']
+/** `resume`: link sessions — numbered events replayed after a drop, calls answered once by request id (`sessions.ts`). */
+export const WIRE_CAPS = ['undefined', 'resume']
 
 export function encode(value: unknown): string {
   return JSON.stringify(value, (_key, v) => {

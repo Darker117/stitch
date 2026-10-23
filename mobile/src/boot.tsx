@@ -129,7 +129,7 @@ function Root({ initial }: { initial: Pairing | null }): React.JSX.Element {
   // Catch up after every reconnect (not the first connect — unless the app opened offline before it).
   useEffect(() => {
     let first = true
-    return link.onReady(() => {
+    return link.onReady(({ resumed }) => {
       if (first && !useOfflineMode.getState().coldStart) {
         first = false
         // Where the PC's recipes stand now (the list itself is being read at start).
@@ -137,6 +137,8 @@ function Root({ initial }: { initial: Pairing | null }): React.JSX.Element {
         return
       }
       first = false
+      // A resumed session got every event it missed replayed: nothing to catch up on.
+      if (resumed) return
       void resync().catch(() => {})
     })
   }, [])
