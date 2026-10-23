@@ -340,6 +340,34 @@ section('remembering on purpose')
   ok(x.log.some((l) => l.kind === 'keep' && /it’s mine now/.test(l.text)), 'the journal says so')
 }
 
+section('changing what it remembers about something')
+{
+  let k = M.birth(ctx(T0))
+  k = M.perceive(k, heard('My sister Amara is getting married on the 14th of November.', T0), ctx(T0)).s
+  k = M.perceive(k, heard('I think I want to learn to paint this winter.', T0 + 3 * HOUR), ctx(T0 + 3 * HOUR)).s
+  const wedding = k.memories.find((m) => /Amara/.test(m.text))
+  const added = M.reviseMemory(k, { about: 'Amara’s wedding', add: 'it moved to the 21st, in Lisbon', why: 'he told me' }, ctx(T0 + 4 * HOUR))
+  ok(!added.fresh && added.memory.id === wedding.id, 'the memory it is about is the one that changes (no new memory)')
+  ok(/14th of November\.”? It moved to the 21st, in Lisbon\.$/.test(added.memory.text) && !/Amara.*paint/.test(added.memory.text), `what it learned is added to it: “${added.memory.text}”`)
+  ok(added.memory.revisions.length === 1 && added.memory.revisions[0].before === wedding.text && added.memory.revisions[0].why === 'he told me', 'it keeps what the memory said before, and why it changed')
+  ok(added.memory.storage > wedding.storage, 're-saving it makes it stronger')
+  ok(added.s.memories.length === k.memories.length && added.s.log.some((l) => l.kind === 'revise' && /Remembered more about it/.test(l.text)), 'nothing duplicated; the journal says so')
+  const fixed = M.reviseMemory(added.s, { about: 'Amara wedding', correct: 'Amara, his sister, is getting married on the 21st of November in Lisbon.' }, ctx(T0 + 5 * HOUR))
+  ok(fixed.memory.id === wedding.id && fixed.memory.text === 'Amara, his sister, is getting married on the 21st of November in Lisbon.' && fixed.memory.revisions.length === 2, 'a correction replaces it, and both earlier versions are known')
+  ok(fixed.s.memories.find((m) => /paint/.test(m.text)).text === k.memories.find((m) => /paint/.test(m.text)).text, 'other memories are untouched')
+  const none = M.reviseMemory(fixed.s, { about: 'his favourite football team', add: 'he supports Arsenal' }, ctx(T0 + 6 * HOUR))
+  ok(none.fresh && /Arsenal/.test(none.memory.text) && none.s.memories.length === fixed.s.memories.length + 1, 'nothing like it in memory: kept as a new memory instead')
+  const reading = M.readDeep({ memory: { text: 'We talked about the wedding again.', importance: 0.4 }, revise: [{ about: 'Amara wedding', add: 'he is giving a speech' }, { about: '', add: 'x' }, { about: 'y' }] })
+  ok(reading.revise.length === 1 && reading.revise[0].add === 'he is giving a speech', 'the deep appraisal can say what to change (empty ones dropped)')
+  let p = M.perceive(fixed.s, heard('I’m giving the speech at her wedding, by the way.', T0 + 9 * HOUR), ctx(T0 + 9 * HOUR)).s
+  p = M.perceive(p, said('That’s lovely — you’ll do it well.', T0 + 9 * HOUR + 2000), ctx(T0 + 9 * HOUR + 2000)).s
+  const ex = p.pending[p.pending.length - 1]
+  if (ex) {
+    const after = M.applyDeep(p, ex, reading, ctx(T0 + 9 * HOUR + MIN))
+    ok(/giving a speech/.test(after.memories.find((m) => m.id === wedding.id).text), 'after the exchange, the old memory itself holds what it learned')
+  } else ok(false, 'an exchange to appraise')
+}
+
 section('thinking in proportion to what is at stake')
 {
   const ex = (text, fast = { valence: 0, arousal: 0.3 }) => ({ id: 'x', channel: 'typed', at: t, lines: [{ who: 'user', text, at: t }, { who: 'me', text: 'ok', at: t + 1000 }], fast })

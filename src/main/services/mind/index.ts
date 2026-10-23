@@ -107,6 +107,7 @@ import {
   isAsleep,
   keepDue,
   keepOnPurpose,
+  reviseMemory,
   learnedPrompt,
   localHour,
   log,
@@ -1068,6 +1069,16 @@ export function keepInMind(what: string, why?: string): { kept: boolean; fresh?:
   return { kept: true, fresh: r.fresh }
 }
 
+/** It changes what it remembers about something (the update_memory tool, and the memory tool's updates). */
+export function reviseInMind(req: { about: string; add?: string; correct?: string; why?: string }): { revised: boolean; memory: string; before?: string } | null {
+  if (!state) return null
+  const about = (req?.about ?? '').trim()
+  if (!about || (!req.add?.trim() && !req.correct?.trim())) return { revised: false, memory: '' }
+  const r = reviseMemory(state, { about, add: req.add, correct: req.correct, why: req.why }, { now: Date.now(), newId: () => nanoid(10) })
+  set(r.s)
+  return { revised: !r.fresh, memory: r.memory.text, before: r.before }
+}
+
 export function remember(query: string): MindRecall | null {
   if (!state) return null
   const now = Date.now()
@@ -1138,7 +1149,8 @@ function memories(req: { query?: string; limit?: number; offset?: number }): Min
     centrality: m.centrality,
     feel: m.feel,
     byUser: m.byUser,
-    kept: m.kept ? { at: m.kept.at, why: m.kept.why, reviews: m.kept.reviews, next: m.kept.next } : undefined
+    kept: m.kept ? { at: m.kept.at, why: m.kept.why, reviews: m.kept.reviews, next: m.kept.next } : undefined,
+    revisions: m.revisions?.length ? m.revisions : undefined
   }))
 }
 
@@ -1203,6 +1215,7 @@ export function registerMind(): void {
   handle('mind:tool', (req) => mindTool(req.name, req.ok, req.summary, req.chatId))
   handle('mind:remember', (q) => remember(q))
   handle('mind:keep', (req) => keepInMind(req?.what ?? '', req?.why))
+  handle('mind:revise', (req) => reviseInMind(req ?? { about: '' }))
   handle('mind:presence', (p) => mindPresence(p ?? { visible: false }))
   handle('mind:room', (req) => roomTool(req ?? { action: 'look' }))
   handle('mind:react', () => (state && cfg().enabled ? reactMind(state) : null))

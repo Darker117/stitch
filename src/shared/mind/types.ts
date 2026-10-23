@@ -113,6 +113,8 @@ export interface Memory {
   byUser?: boolean
   /** Kept on purpose (`keep.ts`): when, why, how many times it went over it, and the next time it will. */
   kept?: { at: number; why?: string; reviews: number; next?: number }
+  /** Each time it changed what it remembers about this (`reviseMemory`): what it said before, and why. */
+  revisions?: { at: number; before: string; why?: string }[]
 }
 
 export interface Belief {
@@ -249,7 +251,7 @@ export interface ChoiceRecord {
   why?: string
 }
 
-export type LogKind = 'wake' | 'sleep' | 'dream' | 'search' | 'read' | 'look' | 'journal' | 'make' | 'choice' | 'wander' | 'birth' | 'sense' | 'appraise' | 'error' | 'notify' | 'moment' | 'keep' | 'room' | 'growth' | 'pursuit' | 'self'
+export type LogKind = 'wake' | 'sleep' | 'dream' | 'search' | 'read' | 'look' | 'journal' | 'make' | 'choice' | 'wander' | 'birth' | 'sense' | 'appraise' | 'error' | 'notify' | 'moment' | 'keep' | 'room' | 'growth' | 'pursuit' | 'self' | 'revise'
 
 export interface LogEntry {
   at: number

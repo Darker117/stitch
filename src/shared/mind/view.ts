@@ -164,6 +164,8 @@ export interface MindMemoryView {
   byUser?: boolean
   /** Kept on purpose: when, why, reviews so far, the next one. */
   kept?: { at: number; why?: string; reviews: number; next?: number }
+  /** Each time it changed this memory itself: what it said before, and why (newest last). */
+  revisions?: { at: number; before: string; why?: string }[]
 }
 
 export interface MindInside {

@@ -830,6 +830,8 @@ export interface IpcInvoke {
   'mind:remember': [[query: string], import('./mind/view').MindRecall | null]
   /** Keep something on purpose (laid down strongly, gone over again over the days — `@shared/mind/keep`). */
   'mind:keep': [[req: { what: string; why?: string }], { kept: boolean; fresh?: boolean }]
+  /** Change what it remembers about something: `add` to it, or `correct` it (`@shared/mind/keep reviseMemory`). Null = the mind is off. */
+  'mind:revise': [[req: { about: string; add?: string; correct?: string; why?: string }], { revised: boolean; memory: string; before?: string } | null]
   /** Where the user is (the window tells the mind): the chat on screen, typing, seen, a call on it. */
   'mind:presence': [[p: import('./mind/view').MindPresence], void]
   /** What it did with a moment of quiet it chose to act on (the window ran it). */

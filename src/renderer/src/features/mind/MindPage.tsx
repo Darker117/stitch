@@ -446,6 +446,17 @@ function Memories(): React.JSX.Element {
                     · kept on purpose
                   </span>
                 )}
+                {m.revisions && (
+                  <span
+                    title={m.revisions
+                      .slice(-3)
+                      .map((v) => `${when(v.at)}${v.why ? ` (${v.why})` : ''} — before: “${v.before.slice(0, 160)}”`)
+                      .join('\n')}
+                    className="glow-accent"
+                  >
+                    · it changed this {m.revisions.length > 1 ? `${m.revisions.length}×` : 'once'}
+                  </span>
+                )}
                 <span className="ml-auto flex items-center gap-3">
                   <span title="How strongly it was laid down (never goes down)">strength {m.storage.toFixed(1)}</span>
                   <span title="How easily it comes back without a cue">reach {Math.round(m.reach * 100)}%</span>

@@ -20,7 +20,9 @@ const DAY = 24 * HOUR
 /** When it goes over a kept memory again, by how many times it already has. */
 export const KEEP_SPACING = [20 * MIN, DAY, 3 * DAY, 7 * DAY, 21 * DAY, 60 * DAY]
 
-const words = (t: string): Set<string> => new Set(t.toLowerCase().match(/[\p{L}\p{N}']{3,}/gu) ?? [])
+/** Little words that say nothing about what a memory is about ("his" in "his football team" matched any memory of him). */
+const STOP = new Set('the and but for nor yet not are was were been being has have had his her hers him she they them their theirs you your yours our ours its it’s i’m that this these those with from into onto about over than then what when where who whom why how which said says say just very really all any some one ones out off can could will would should may might must also too only even still did does doing done get got goes went one'.split(' '))
+const words = (t: string): Set<string> => new Set((t.toLowerCase().match(/[\p{L}\p{N}'’]{3,}/gu) ?? []).map((w) => w.replace(/'/g, '’').replace(/’s$/, '')).filter((w) => w.length > 2 && !STOP.has(w)))
 
 /** How much of `what` a memory already holds (0..1). */
 function overlap(m: Memory, what: Set<string>): number {
@@ -75,6 +77,46 @@ export function keepOnPurpose(s0: MindState, what: string, why: string | undefin
   m.storage += 2.5
   m.centrality = clamp(m.centrality + (reason ? 0.2 : 0.1))
   return { s: { ...s0, memories: [...s0.memories, m], log: [...s0.log, { at: now, kind: 'keep' as const, text: `Chose to remember: ${text}${reason ? ` (${reason})` : ''}` }].slice(-600) }, memory: m, fresh: true }
+}
+
+/**
+ * Changing what it remembers about something (reconsolidation — Nader 2000: a memory brought back can be re-saved with
+ * what's been learned since). The memory that best matches `about` (a voluntary recall: what it can reach, recent
+ * ones favoured) gets `add` joined to it, or is replaced by `correct`; what it said before stays in its `revisions`
+ * (it knows its memory changed, and why). Re-saving strengthens it. Nothing matching: what it wants to remember is laid
+ * down on purpose instead (`keepOnPurpose`). The `update_memory` tool, and the deep appraisal's `revise`.
+ */
+export function reviseMemory(s0: MindState, r: { about: string; add?: string; correct?: string; why?: string }, ctx: { now: number; newId: () => string }): { s: MindState; memory: Memory; before?: string; fresh: boolean } {
+  const now = ctx.now
+  const about = r.about.replace(/\s+/g, ' ').trim().slice(0, 300)
+  const add = r.add?.replace(/\s+/g, ' ').trim().slice(0, 500)
+  const correct = r.correct?.replace(/\s+/g, ' ').trim().slice(0, 600)
+  const why = r.why?.replace(/\s+/g, ' ').trim().slice(0, 200) || undefined
+  const want = words(`${about} ${correct ?? ''}`)
+  const candidates = s0.memories
+    .filter((m) => m.kind !== 'dream' && m.kind !== 'birth')
+    .map((m) => ({ m, o: overlap(m, words(about)) + 0.5 * overlap(m, want) + (now - m.at < 7 * DAY ? 0.1 : 0) + 0.05 * Math.min(4, m.storage) / 4 }))
+    .sort((a, b) => b.o - a.o)
+  const best = candidates[0]
+  if (!best || best.o < 0.45 || (!add && !correct)) {
+    const k = keepOnPurpose(s0, correct ?? `${about}: ${add ?? ''}`, why, ctx)
+    return { s: k.s, memory: k.memory, fresh: true }
+  }
+  const before = best.m.text
+  const head = before.trimEnd()
+  const tail = add ? `${add.charAt(0).toUpperCase()}${add.slice(1).replace(/[.!?…]?$/, (p) => p || '.')}` : ''
+  const joined = correct ?? (/[.!?…"”'’)]$/.test(head) ? `${head} ${tail}` : `${head}. ${tail}`)
+  const m: Memory = {
+    ...best.m,
+    text: joined.slice(0, 1200),
+    storage: best.m.storage + 0.6,
+    lastAccess: now,
+    accesses: best.m.accesses + 1,
+    revisions: [...(best.m.revisions ?? []), { at: now, before, why }].slice(-12)
+  }
+  const s = withMemories(s0, [m])
+  const note = correct ? `Corrected what it remembered — ${correct.slice(0, 160)}` : `Remembered more about it — ${add!.slice(0, 160)}`
+  return { s: { ...s, log: [...s.log, { at: now, kind: 'revise' as const, text: `${note}${why ? ` (${why})` : ''}` }].slice(-600) }, memory: m, before, fresh: false }
 }
 
 /** The kept memory most overdue for going over (one at a time), if any. */

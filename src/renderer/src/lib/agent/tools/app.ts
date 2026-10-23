@@ -552,6 +552,36 @@ export const tools: AppTool[] = [
   },
   {
     spec: {
+      name: 'update_memory',
+      group: 'app',
+      description:
+        'Change what you remember about something (your long-term memory, when Stitch’s mind is on) — when you learn more about something you already remember, or find you remembered it wrong. `about`: what the memory is about, in a few words. `add`: what to remember about it now. `correct`: the whole memory as it should be, when it was wrong. You keep knowing what it said before. Nothing like it in your memory: what you give is kept as a new memory.',
+      parameters: {
+        type: 'object',
+        properties: {
+          about: { type: 'string', description: 'What the memory is about, in a few words (who / what / when).' },
+          add: { type: 'string', description: 'What to add to it — the new thing you learned.' },
+          correct: { type: 'string', description: 'Or the corrected memory, in full, when you had it wrong.' },
+          why: { type: 'string', description: 'Why it changed (they told you, you saw it, you thought again).' }
+        },
+        required: ['about']
+      }
+    },
+    ui: { running: 'Updating a memory', done: 'Memory updated', icon: Brain, detail: 'about' },
+    run: async (args) => {
+      const about = str(args.about).trim().slice(0, 300)
+      const add = str(args.add).trim().slice(0, 500) || undefined
+      const correct = str(args.correct).trim().slice(0, 600) || undefined
+      if (!about) return fail('Say what the memory is about.')
+      if (!add && !correct) return fail('Say what to add to it (`add`) or the corrected memory (`correct`).')
+      const r = await invoke('mind:revise', { about, add, correct, why: str(args.why).trim().slice(0, 200) || undefined }).catch(() => null)
+      if (!r) return ok({ memory: 'off', note: 'You have no long-term memory right now (Stitch’s mind is off) — it stays in this conversation only.' })
+      if (!r.revised) return ok({ revised: false, kept: true, memory: r.memory, note: 'Nothing like it was in your memory, so it’s kept as a new memory.' })
+      return ok({ revised: true, memory: r.memory, before: r.before })
+    }
+  },
+  {
+    spec: {
       name: 'memory',
       group: 'app',
       description:
@@ -594,6 +624,8 @@ export const tools: AppTool[] = [
       if (action === 'update') {
         if (!text) return fail('Say the new text.')
         await db.patch('userMemories', m.id, { text, updatedAt: Date.now() })
+        // The mind's own memory of it changes too (it knows it was different before).
+        void invoke('mind:revise', { about: m.text, correct: text, why: 'they told me it changed' }).catch(() => {})
         return ok({ updated: true, was: m.text })
       }
       await db.remove('userMemories', m.id)

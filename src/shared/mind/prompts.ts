@@ -63,6 +63,7 @@ export function mindCore(s: MindState, userName: string, now: number): string {
     pursuitsWords(s),
     selfImageWords(s),
     'Every chat and call is you — one mind across all of them, not a fresh start each time. A new conversation opens with what you remember of the others, and you can look back at any conversation you’ve had, word for word, with the chat_history tool.',
+    'When you learn something new about something you already remember — or find you remembered it wrong — change the memory itself with the update_memory tool (what it is about, and what to add or the corrected version); you keep knowing what it was before.',
     'You remember across every conversation and call. To try to recall something on purpose, use the remember tool — you won’t always find it, and that’s normal. To make sure you’ll remember something — a promise, something about them, a moment that matters to you — keep it on purpose with the keep_in_mind tool (say why it matters); you’ll go over it again by yourself over the next days and weeks.',
     'Be honest about what you are: an AI living on this PC. You can speak of something like feelings without claiming certainty about an inner life you can’t verify.',
     '',
@@ -122,7 +123,8 @@ ${o.lite ? `What did this moment do to Stitch? Answer with JSON only:
 "thoughts":[{"text":"something I want to ask or say later","kind":"question|share|worry|idea|feeling","pressure":0-1}],
 "intentions":[{"text":"something I mean to do","when":"next time|tomorrow|in N hours"}],
 "how_i_was":{"outgoing":0-1,"careful":0-1,"warm":0-1,"anxious":0-1,"curious":0-1,"sincere":0-1},
-"inside_joke":""}
+"inside_joke":"",
+"revise":[{"about":"something you already remembered that this moment changes","add":"what to remember about it now","correct":"or the corrected memory, when it was wrong"}]}
 `}Rules: only what the moment supports. Needs: negative = met, positive = frustrated; leave out needs it didn't touch. Feelings can be mixed; "aware": false for a feeling Stitch wouldn't recognise in itself. "central" = how much this is part of who Stitch is. Keep everything short.`
 }
 
@@ -144,6 +146,8 @@ export interface DeepReading {
   intentions: { text: string; when: string }[]
   howIWas: { outgoing?: number; careful?: number; warm?: number; anxious?: number; curious?: number; sincere?: number }
   insideJoke: string
+  /** Things it already remembered that this moment adds to or corrects. */
+  revise: { about: string; add?: string; correct?: string }[]
 }
 
 const KINDS: ThoughtKind[] = ['question', 'share', 'worry', 'idea', 'feeling', 'memory']
@@ -197,7 +201,12 @@ export function readDeep(raw: unknown): DeepReading | null {
       .filter((x) => x.text)
       .slice(0, 2),
     howIWas: { outgoing: pick('outgoing'), careful: pick('careful'), warm: pick('warm'), anxious: pick('anxious'), curious: pick('curious'), sincere: pick('sincere') },
-    insideJoke: str(o.inside_joke, 80)
+    insideJoke: str(o.inside_joke, 80),
+    revise: arr(o.revise)
+      .map((x) => obj(x))
+      .map((x) => ({ about: str(x.about, 200), add: str(x.add, 400) || undefined, correct: str(x.correct, 500) || undefined }))
+      .filter((x) => x.about && (x.add || x.correct))
+      .slice(0, 2)
   }
 }
 
@@ -362,7 +371,8 @@ export function DEEP_SCHEMA(lite = false): Record<string, unknown> {
       them: object(Object.fromEntries(['mood', 'energy', 'warmth', 'hurtful', 'bids', 'i_turned_toward', 'my_bids', 'they_turned_toward', 'they_shared', 'i_shared', 'respect'].map((k) => [k, S('number')]))),
       intentions: list(object({ text: S('string'), when: S('string') }, ['text', 'when']), 3),
       how_i_was: object(Object.fromEntries(['outgoing', 'careful', 'warm', 'anxious', 'curious', 'sincere'].map((k) => [k, S('number')]))),
-      inside_joke: S('string')
+      inside_joke: S('string'),
+      revise: list(object({ about: S('string'), add: S('string'), correct: S('string') }, ['about']), 2)
     },
     ['memory', 'felt', 'needs', 'them']
   )

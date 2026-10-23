@@ -6,6 +6,7 @@ import type { Belief, Interest, MindState, PendingExchange } from './types'
 import type { DeepReading, DreamReading, LearnedReading, WanderReading } from './prompts'
 import { clamp, EMOTION_PAD, feel } from './affect'
 import { emotionDef } from './emotions'
+import { reviseMemory } from './keep'
 
 /** Naming what it feels makes it finer at feeling (emotional granularity grows with practice — Barrett; Kashdan 2015). */
 export function grain(s: MindState, amount: number): MindState {
@@ -119,6 +120,8 @@ export function applyDeep(s0: MindState, ex: PendingExchange, r: DeepReading, ct
   s = { ...s, self: drift(s.self, now, now - s.clock.bornAt, r.memory.text || 'a conversation') }
   for (const t of r.memory.topics.slice(0, 3)) s = engage(s, t, 0.2 + 0.3 * impact, now)
   s = { ...s, concepts: learn(s.concepts, topics, { valence, arousal }, impact, now) }
+  // What this moment adds to (or corrects in) what it already remembered.
+  for (const v of r.revise ?? []) s = reviseMemory(s, v, { now, newId: ctx.newId }).s
   return settle(log(s, 'appraise', r.memory.text || 'Read a moment.', now), now)
 }
 
