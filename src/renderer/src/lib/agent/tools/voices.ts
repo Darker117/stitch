@@ -403,7 +403,8 @@ const setVoiceChatVoice: AppTool = {
         voice: { type: 'string', description: 'Voice name / "<engine>:<id>" / character name / "default" / "list".' },
         eleven_model: { type: 'string', description: 'ElevenLabs model id (eleven_v4_turbo, eleven_flash_v2_5, eleven_v4, eleven_v3…).' },
         patience: { type: 'string', enum: ['quick', 'normal', 'patient'] },
-        mode: { type: 'string', enum: ['turns', 'micro'] }
+        mode: { type: 'string', enum: ['turns', 'micro'] },
+        reactions: { type: 'boolean', description: 'Natural turns: react while the user talks — "mm-hm", a laugh, a real cut-in now and then (default on).' }
       }
     }
   },
@@ -426,7 +427,12 @@ const setVoiceChatVoice: AppTool = {
       await vc.setMode(str(args.mode) as 'turns' | 'micro')
       changed.mode = args.mode
     }
-    if (!want) return Object.keys(changed).length ? ok(changed) : fail('Say what to change: voice, eleven_model, patience or mode.')
+    if (typeof args.reactions === 'boolean') {
+      const { useSettings } = await import('@/stores/settings')
+      await useSettings.getState().update({ voiceChat: { reactions: args.reactions } })
+      changed.reactions = args.reactions
+    }
+    if (!want) return Object.keys(changed).length ? ok(changed) : fail('Say what to change: voice, eleven_model, patience, mode or reactions.')
     const { options, current, eleven } = await invoke('voice:chatVoices')
     if (/^(list|options|\?)$/i.test(want)) {
       const by = (g: string): string[] => options.filter((o) => o.group === g).map((o) => o.name)

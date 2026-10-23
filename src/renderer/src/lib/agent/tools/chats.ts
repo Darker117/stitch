@@ -5,7 +5,7 @@
 // with its budget (turning Ultra on and raising the budget need the user's yes). Switching "Ask before generating"
 // off — and answering approval cards — stays with the user.
 import { nanoid } from 'nanoid'
-import { Gauge, MessagesSquare } from 'lucide-react'
+import { Gauge, History, MessagesSquare } from 'lucide-react'
 import { contextLine, formatTokens, sizeLabel, untilCompact, usedTokens } from '@shared/context'
 import { EFFORT_LEVELS, effectiveEffort, effortLabel, isEffort, type ThinkingEffort } from '@shared/llm-params'
 import { autoCompactAt, chatReplyRoom, chatTokens, contextLimit, contextLoads, effortOf, modelMaxContext, modelMaxOutput, replyLine, replyTokens, requestEffort, setChatTokens } from '../context'
@@ -66,7 +66,100 @@ function raise(mode: 'auto' | 'full', where: string): ReturnType<typeof ok> {
   )
 }
 
+/** A chat's spoken / typed lines (no tool results, notes or failed replies), for looking back. */
+function linesOf(c: Chat): { at: number; who: 'you' | 'them'; text: string }[] {
+  return c.messages
+    .filter((m) => (m.role === 'user' && !m.note) || (m.role === 'assistant' && !m.content.startsWith('⚠')))
+    .filter((m) => m.content.trim())
+    .map((m) => ({ at: m.createdAt, who: m.role === 'user' ? ('them' as const) : ('you' as const), text: m.content.replace(/\s+/g, ' ').trim() }))
+}
+
+const clip = (t: string, n: number): string => (t.length > n ? `${t.slice(0, n - 1)}…` : t)
+
+/** The part of a line around the first word that matched. */
+function around(text: string, words: string[], n = 260): string {
+  const low = text.toLowerCase()
+  const i = Math.min(...words.map((w) => low.indexOf(w)).filter((x) => x >= 0))
+  if (!Number.isFinite(i) || text.length <= n) return clip(text, n)
+  const start = Math.max(0, i - Math.floor(n / 3))
+  return `${start > 0 ? '…' : ''}${clip(text.slice(start), n)}`
+}
+
 export const tools: AppTool[] = [
+  {
+    spec: {
+      name: 'chat_history',
+      group: 'app',
+      description:
+        'Look back at your conversations — every chat and call, not only this one (you are one mind across all of them). search: lines (yours and theirs) matching `query` across all chats, best matches first, with the chat and when; read: a chat word for word (`chat` = id or title; the last `limit` lines, or the ones around `query`); recent: your latest other conversations and how each left off.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['search', 'read', 'recent'] },
+          query: { type: 'string', description: 'search: words to find; read: the part to read around.' },
+          chat: { type: 'string', description: 'read: chat id or title ("this" = the current one).' },
+          limit: { type: 'number', description: 'How many lines / chats (default 12, read 20).' }
+        },
+        required: ['action']
+      }
+    },
+    ui: { running: 'Looking back', done: 'Looked back', icon: History, detail: 'query' },
+    async run(args, ctx) {
+      await loadCollection('chats')
+      const action = str(args.action) || 'search'
+      const mine = (c: Chat): boolean => !c.id.startsWith('sub_') && linesOf(c).length > 0
+      if (action === 'recent') {
+        const n = Math.round(num(args.limit, 1, 30, 8))
+        const list = db
+          .all('chats')
+          .filter((c) => c.id !== ctx.chatId && mine(c))
+          .sort((a, b) => b.updatedAt - a.updatedAt)
+          .slice(0, n)
+        return ok({
+          conversations: list.map((c) => {
+            const lines = linesOf(c)
+            return { id: c.id, title: c.title, when: ago(c.updatedAt), lines: lines.length, left_off: lines.slice(-2).map((l) => `${l.who}: ${clip(l.text, 220)}`) }
+          })
+        })
+      }
+      if (action === 'read') {
+        const c = findChat(args.chat || 'this', ctx.chatId)
+        if (!c) return fail(`No chat called “${str(args.chat)}”. Use chat_history recent or search to find it.`)
+        const lines = linesOf(c)
+        const n = Math.round(num(args.limit, 2, 80, 20))
+        const q = str(args.query).toLowerCase().trim()
+        let from = Math.max(0, lines.length - n)
+        if (q) {
+          const words = q.split(/\s+/).filter((w) => w.length > 2)
+          const hit = lines.findIndex((l) => words.some((w) => l.text.toLowerCase().includes(w)))
+          if (hit >= 0) from = Math.max(0, hit - Math.floor(n / 3))
+        }
+        return ok({ chat: c.title, id: c.id, lines_total: lines.length, from: from + 1, lines: lines.slice(from, from + n).map((l) => ({ when: ago(l.at), who: l.who, text: clip(l.text, 900) })) })
+      }
+      const q = str(args.query).toLowerCase().trim()
+      if (!q) return fail('Say what to look for (query).')
+      const words = q.split(/\s+/).filter((w) => w.length > 1)
+      const n = Math.round(num(args.limit, 1, 40, 12))
+      const hits: { score: number; at: number; chat: Chat; who: string; text: string }[] = []
+      for (const c of db.all('chats')) {
+        if (!mine(c)) continue
+        for (const l of linesOf(c)) {
+          const low = l.text.toLowerCase()
+          const matched = words.filter((w) => low.includes(w)).length
+          if (!matched) continue
+          // All the words beat some of them; a whole phrase beats scattered words; newer beats older.
+          const score = matched / words.length + (low.includes(q) ? 0.5 : 0) + Math.max(0, 0.2 - (Date.now() - l.at) / (30 * 86_400_000) * 0.2)
+          hits.push({ score, at: l.at, chat: c, who: l.who, text: l.text })
+        }
+      }
+      hits.sort((a, b) => b.score - a.score || b.at - a.at)
+      return ok({
+        found: hits.slice(0, n).map((h) => ({ chat: h.chat.title, id: h.chat.id, ...(h.chat.id === ctx.chatId ? { this_chat: true } : {}), when: ago(h.at), who: h.who, text: around(h.text, words) })),
+        ...(hits.length > n ? { more: hits.length - n } : {}),
+        ...(hits.length ? {} : { note: 'Nothing matched — try other words, or chat_history recent.' })
+      })
+    }
+  },
   {
     spec: {
       name: 'list_chats',

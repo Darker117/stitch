@@ -342,6 +342,8 @@ export interface AwareInput {
   vec?: Float32Array
   /** What its senses gave this moment. */
   perception?: string[]
+  /** What it knows of the moment beyond this conversation (its other conversations lately, on a new one). */
+  context?: { text: string; salience: number }[]
 }
 
 export interface Awareness {
@@ -391,6 +393,7 @@ export function aware(s0: MindState, ctx: MindCtx, input: AwareInput = {}): Awar
       salience: 0.6
     })
   }
+  for (const x of input.context ?? []) timeNotes.push(x)
   // What it was in the middle of when their words came (the light was on in between).
   if (s.interrupted && now - s.interrupted.at < MIN) {
     timeNotes.push({ text: s.interrupted.text, salience: 0.42 + 0.25 * s.interrupted.depth })

@@ -120,7 +120,8 @@ export interface AppSettings {
    * or the experimental micro-turn loop; `elevenModel` = the ElevenLabs model it speaks with (unset = Eleven v4 Turbo
    * when the account has it, else Flash v2.5).
    */
-  voiceChat?: { voice?: VoiceChatPick; patience?: VoicePatience; mode?: VoiceChatMode; elevenModel?: string }
+  /** `reactions` (default on): in natural-turns calls it reacts while you talk — "mm-hm", a laugh, a real cut-in now and then (`@shared/voice-react`). */
+  voiceChat?: { voice?: VoiceChatPick; patience?: VoicePatience; mode?: VoiceChatMode; elevenModel?: string; reactions?: boolean }
   /** Chat + voice chat token limits per text model (`<connectorId>::<model>`, `@shared/context`); unset = automatic. */
   chatModels?: Record<string, import('./context').ChatModelTokens>
   userName: string
@@ -1468,7 +1469,7 @@ export interface ChatMessage {
    * Said in voice chat (`lib/voice-chat`); `interrupted`: the reply was cut off there by the user talking; `request`:
    * the voice handed these words to the agent (duplex agent mode).
    */
-  voice?: { interrupted?: boolean; request?: boolean }
+  voice?: { interrupted?: boolean; request?: boolean; /** It cut in while they were talking ("Wait — what?"). */ interjected?: boolean }
   /** A note from Stitch itself, not the user (subagents finished…): shown as a small card; the model reads it as context. */
   note?: true
   /** Said (or done) on its own, with nobody asking — its mind chose to act on a moment of quiet (`@shared/mind/silence`). */

@@ -20,7 +20,7 @@ import { endVoiceChat, tail, useVoiceView, VOICE_LABEL } from '@/lib/voice-chat/
 import { VoiceOrb } from '@/components/voice-orb'
 import { AudioDeviceButton } from '@/components/audio-devices'
 import { Button, IconButton } from '@/components/ui/button'
-import { Segmented } from '@/components/ui/controls'
+import { Segmented, SwitchRow } from '@/components/ui/controls'
 import { Popover } from '@/components/ui/overlay'
 import { Loader } from '@/components/ui/loader'
 import { compactChat } from '@/lib/agent/compact'
@@ -268,6 +268,7 @@ const PATIENCE_ITEMS = (Object.keys(PATIENCE_LABEL) as VoicePatience[]).map((val
 function CallSettings({ disabled }: { disabled?: boolean }): React.JSX.Element {
   const patience = useSettings((s) => s.settings?.voiceChat?.patience ?? 'normal')
   const mode = useSettings((s) => s.settings?.voiceChat?.mode ?? 'turns')
+  const reactions = useSettings((s) => s.settings?.voiceChat?.reactions !== false)
   return (
     <Popover
       align="end"
@@ -303,6 +304,14 @@ function CallSettings({ disabled }: { disabled?: boolean }): React.JSX.Element {
               : 'Experimental: the model decides every moment whether to speak — it can say “mm-hm” and waits for your pause too, but it can’t think first.'}
           </span>
         </div>
+        {mode === 'turns' && (
+          <SwitchRow
+            label="React while I talk"
+            help="“Mm-hm” at a pause, a laugh when you laugh — and now and then it cuts in for real when something lands."
+            checked={reactions}
+            onChange={(v) => void useSettings.getState().update({ voiceChat: { reactions: v } })}
+          />
+        )}
       </div>
     </Popover>
   )

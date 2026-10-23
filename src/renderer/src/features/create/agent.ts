@@ -544,7 +544,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
       // at the end, so the system prompt (and the model's cache of the conversation) stays as it was.
       const now = chatAgent(chat)?.context === 'screen' ? await whereNow(chat.id) : undefined
       // The mind's felt sense for this step (their words perceived on the first), never saved to the chat.
-      const mind = selfMind ? await invoke('mind:felt', { chatId, channel, text: asked || undefined, heard: step === 0 && !opts.urge }).catch(() => null) : null
+      const mind = selfMind ? await invoke('mind:felt', { chatId, channel, text: asked || undefined, heard: step === 0 && !opts.urge, tags: !!(opts.voice && opts.voiceTags) }).catch(() => null) : null
       // A groggy or just-born mind is slow to answer.
       if (mind && step === 0 && mind.holdMs > 0) await Promise.race([new Promise((r) => setTimeout(r, Math.min(6000, mind.holdMs))), whenAborted(stopper.signal)])
       if (aborted) return

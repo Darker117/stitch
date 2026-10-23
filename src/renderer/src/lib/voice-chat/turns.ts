@@ -26,6 +26,7 @@ import { Clauses, speakable } from './clauses'
 import { readAudioFrame } from './audio'
 import type { CallContext } from './conversation'
 import type { SilenceAct } from '@shared/mind/silence'
+import { reaction, type ReactMind, type ReactState, type Reaction } from '@shared/voice-react'
 
 interface Reply {
   id: string
@@ -135,6 +136,14 @@ export function turnBrain(ctx: CallContext): TurnBrain {
   let learned = 0
   /** The last reply that was stopped: when, and whether it had been heard at all (a premature start, if they carry on). */
   let lastCut: { at: number; audible: boolean } | null = null
+  /**
+   * Reacting while they talk (`@shared/voice-react`): "mm-hm" at phrase breaks, a laugh, a real cut-in now and then —
+   * said over them (the server doesn't take their speech as cutting it off), on its own little reply.
+   */
+  let reactSt: ReactState = { startedAt: 0, seen: 0 }
+  let reactMind: ReactMind | undefined
+  let reacting: { id: string; rate: number } | null = null
+  const reactionsOn = (): boolean => useSettings.getState().settings?.voiceChat?.reactions !== false
   const timer = setInterval(tick, 300)
 
   /**
@@ -297,6 +306,23 @@ export function turnBrain(ctx: CallContext): TurnBrain {
     r.owner.set(seq, owner)
     ctx.send({ type: 'say', id: r.id, seq, text: t })
     ctx.debug('say', r.id, seq, t)
+  }
+
+  /**
+   * Say a reaction over them. A real cut-in ("Wait — what?") goes into the chat as something it said (the next reply
+   * knows it cut in); a "mm-hm" or a laugh doesn't.
+   */
+  function sayOver(x: Reaction): void {
+    const t = speakable(x.text)
+    if (!t) return
+    const id = nanoid(8)
+    reacting = { id, rate: 24000 }
+    ctx.send({ type: 'say', id, seq: 0, text: t, over: true })
+    ctx.debug('reacting', x.kind, t)
+    if (x.kind === 'interject') {
+      ctx.save((c) => ({ ...c, messages: [...c.messages, { id: nanoid(10), role: 'assistant', content: x.text, createdAt: Date.now(), voice: { interjected: true } }] }), true)
+      void invoke('mind:said', { chatId: ctx.doc()?.id, channel: 'voice', text: stripTags(x.text) }).catch(() => {})
+    }
   }
 
   /** The reply is complete: close its playback once heard (or right away when it said nothing). */
@@ -612,6 +638,9 @@ export function turnBrain(ctx: CallContext): TurnBrain {
         if (ev.speaking) {
           userTalking = true
           dropUrges()
+          if (!ev.continues) reactSt = { ...reactSt, startedAt: Date.now(), seen: 0 }
+          // How it feels right now (its mind, when on) for reacting while they talk.
+          if (reactionsOn()) void invoke('mind:react').then((m) => (reactMind = m ?? undefined)).catch(() => {})
           carrying = !!ev.continues
           if (reply?.firstSound) player?.duck(0.28)
           else ctx.set({ phase: 'hearing' })
@@ -631,6 +660,12 @@ export function turnBrain(ctx: CallContext): TurnBrain {
         lastVoiceAt = performance.now()
         // Late partials of a turn that already ended would put old words back up.
         if (userTalking) ctx.set({ heard: ev.text, ...(reply?.firstSound ? {} : { phase: 'hearing' as const }) })
+        // Reacting while they talk — never over a reply of its own that's playing (that's them interrupting it).
+        if (userTalking && reactionsOn() && !reply?.firstSound && !ctx.harness()) {
+          const r = reaction(ev.text, reactSt, Date.now(), { mind: reactMind, tags: !!ctx.voice()?.tags, rand: Math.random })
+          reactSt = r.st
+          if (r.react) sayOver(r.react)
+        }
         break
       case 'turn':
         ctx.debug('turn timing', JSON.stringify(ev.timing))
@@ -643,6 +678,7 @@ export function turnBrain(ctx: CallContext): TurnBrain {
         break
       case 'audio_start':
         if (reply && ev.id === reply.id) pending = { seq: ev.seq, rate: ev.sampleRate }
+        else if (reacting && ev.id === reacting.id) reacting.rate = ev.sampleRate
         break
       case 'audio_end':
         if (reply && ev.id === reply.id) {
@@ -656,6 +692,18 @@ export function turnBrain(ctx: CallContext): TurnBrain {
   }
 
   function onAudio(data: ArrayBuffer): void {
+    // A reaction said over them plays at once, at full volume (not held, not ducked).
+    if (reacting) {
+      const f = readAudioFrame(data)
+      if (f && f.id === reacting.id) {
+        const player = ctx.player()
+        if (player) {
+          player.push(9000 + f.seq, f.pcm, reacting.rate)
+          pushed += Math.floor(f.pcm.length / (reacting.rate / player.played().rate))
+        }
+        return
+      }
+    }
     const r = reply
     if (!r || r.canceled || data.byteLength < 6) return
     // Slices of a reply that was stopped can still be on their way: they never play as part of this one.

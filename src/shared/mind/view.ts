@@ -92,6 +92,8 @@ export interface MindFeltRequest {
   /** Their latest words (cues for memory; heard = they're new, perceive them first). */
   text?: string
   heard?: boolean
+  /** A spoken reply on a voice that performs audio tags: the felt sense says how its voice would sound (`express.ts`). */
+  tags?: boolean
 }
 
 /** Where the user is, from the window (the quiet in a conversation is lived only while they're there). */

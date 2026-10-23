@@ -74,7 +74,7 @@ const llm = createServer((req, res) => {
       body = JSON.parse(raw || '{}')
     } catch {}
     const text = reply(body)
-    llmRequests.push({ system: String(body.messages?.[0]?.content ?? '').slice(0, 80), reply: text.slice(0, 40), laws: /## The Laws/.test(String(body.messages?.[0]?.content ?? '')), felt: (body.messages ?? []).some((m) => /\[Your inner sense right now/.test(String(m.content ?? ''))), temperature: body.temperature })
+    llmRequests.push({ system: String(body.messages?.[0]?.content ?? '').slice(0, 80), reply: text.slice(0, 40), laws: /## The Laws/.test(String(body.messages?.[0]?.content ?? '')), felt: (body.messages ?? []).some((m) => /\[Your inner sense right now/.test(String(m.content ?? ''))), elsewhere: (body.messages ?? []).some((m) => /your other conversations lately/.test(String(m.content ?? ''))), temperature: body.temperature })
     if (body.stream) {
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       for (const piece of text.match(/.{1,24}/gs) ?? ['']) res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: piece } }] })}\n\n`)
@@ -295,6 +295,13 @@ async function main() {
       const after = await run(`return window.__stores.db.get('chats', '${chatId}').messages.length`)
       check('choosing to stay quiet leaves nothing in the chat', settled && after === count, `${count} → ${after}`)
       quietNext = false
+      // One mind across every chat: a new chat opens knowing the others, and it can look back at any of them.
+      const before2 = llmRequests.length
+      const chat2 = await run(`return await window.__chat.startChat('What were we talking about before?', [], { askBeforeGenerating: false })`)
+      await until(`const S = window.__stores; await S.loadCollection('chats'); const c = S.db.get('chats', '${chat2}'); return c?.messages.some((m) => m.role === 'assistant' && m.content) && !window.__chat.useRuntime.getState().running['${chat2}']`, 'the second chat’s reply', 60_000)
+      check('a new chat opens knowing its other conversations', llmRequests.slice(before2).some((r) => r.elsewhere), JSON.stringify(llmRequests.slice(before2)).slice(0, 300))
+      const looked = await run(`const r = await window.__agentTools.run('chat_history', { action: 'search', query: 'hear me' }, { chatId: '${chat2}' }); return JSON.parse(r.text)`)
+      check('chat_history finds words from another chat', looked?.found?.some((f) => f.id === chatId && /hear me/i.test(f.text)), JSON.stringify(looked).slice(0, 300))
       await run(`location.hash = '#/mind'`)
       await new Promise((r) => setTimeout(r, 1500))
       const page = await run(`return document.body.innerText`)

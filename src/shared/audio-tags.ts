@@ -126,7 +126,7 @@ export const hasTags = (text: string): boolean => /\[[\p{L}\s,'’-]{2,60}\]/u.t
 
 /** How a model writes tags (voice chat, "Add tags with AI", story narration). */
 export const TAG_GUIDE = [
-  'The voice performs audio tags: short directions in square brackets right before the words they colour, e.g. [whispers], [laughs], [sighs], [excited], [sarcastic], [nervous], [short pause], [long pause], [clears throat], or a short description like [low, gravelly voice].',
+  'The voice performs audio tags: short directions in square brackets right before the words they colour, e.g. [whispers], [laughs], [soft chuckle], [sighs], [gasps], [excited], [sarcastic], [nervous], [voice breaking], [tearfully], [short pause], [long pause], [clears throat] — or a free description of the delivery, which Eleven v4 follows: [lower, thoughtful], [gradually building energy], [trying not to laugh], [barely holding it together].',
   'Use them like an actor would — where the feeling really changes, at most one or two a sentence, never on every line. Reactions ([laughs], [sighs], [gasps]) replace writing "haha" or "*sighs*". Never describe actions that make no sound ([nods], [smiles], [walks over]).',
   'Ellipses (…) and dashes make natural hesitations; CAPITALS stress a word. No SSML, no markdown.'
 ].join('\n')

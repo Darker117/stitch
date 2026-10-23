@@ -38,7 +38,9 @@ the model's own `<listen>` does (the renderer cancels the reply then).
                                              unloaded when it's another model, and `lazy` loads the new one only when
                                              the user starts talking (or a clause needs it)
     {"type":"playback", "playing": bool}     the reply is (not) being heard — interruption rules apply while it is
-    {"type":"say", "id", "seq", "text"}      one clause of the reply, in order
+    {"type":"say", "id", "seq", "text"}      one clause of the reply, in order ("over": true = a reaction said over
+                                             the user — "mm-hm", a laugh, "Wait—"; the client doesn't report its
+                                             playback, so their speech is never taken as cutting it off)
     {"type":"cancel", "id"}                  drop the rest of that reply
   server → client
     {"type":"ready"}

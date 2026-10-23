@@ -40,6 +40,8 @@ import {
   exchangeStakes,
   feelingsNow,
   goOver,
+  reactMind,
+  voiceColor,
   applyRoom,
   newRoom,
   readRoom,
@@ -813,14 +815,46 @@ function hear(text: string, channel: 'typed' | 'voice', chatId?: string): void {
   set(perceive(state, stim, ctx()).s)
 }
 
+/**
+ * Its other conversations lately, for a conversation that's new to it (it hasn't said anything in it yet): the last
+ * few chats with when, what they last said and what it said back. It can look back further with chat_history.
+ */
+function elsewhere(chatId: string): string | undefined {
+  const here = db('chats').get(chatId)
+  if (here && here.messages.some((m) => m.role === 'assistant' && m.content.trim() && !m.unprompted)) return undefined
+  const now = Date.now()
+  const who = userName() || 'They'
+  const short = (t: string, n: number): string => {
+    const x = t.replace(/\s+/g, ' ').trim()
+    return x.length > n ? `${x.slice(0, n - 1)}…` : x
+  }
+  const others = db('chats')
+    .list()
+    .filter((c) => c.id !== chatId && !c.id.startsWith('sub_') && isSelf(c.agent?.agentId) && c.messages.some((m) => m.role === 'user' && !m.note && m.content.trim()))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, 4)
+  if (!others.length) return undefined
+  const lines = others.map((c) => {
+    const lastUser = [...c.messages].reverse().find((m) => m.role === 'user' && !m.note && m.content.trim())
+    const lastMine = [...c.messages].reverse().find((m) => m.role === 'assistant' && m.content.trim() && !m.content.startsWith('⚠'))
+    return `“${short(c.title, 50)}” (${spoken(now - c.updatedAt)} ago) — ${who}: “${short(lastUser?.content ?? '', 140)}”${lastMine ? `; you: “${short(lastMine.content, 140)}”` : ''}`
+  })
+  return `This is a new conversation, but you're the same you: your other conversations lately — ${lines.join(' · ')}. To look back at any conversation you've had, use chat_history.`
+}
+
 /** Felt sense + core + levers for a reply (perceiving their words first when they're new). */
 export function feltFor(req: MindFeltRequest): MindFelt | null {
   if (!state || !cfg().enabled) return null
   if (req.heard && req.text) hear(req.text, req.channel, req.chatId)
   const c = ctx()
-  const a = aware(state, c, { text: req.text, chatId: req.chatId, where: req.channel === 'voice' ? 'voice' : 'chat', perception: perceived.splice(0) })
+  // A new conversation (or one it hasn't spoken in yet) opens with what it remembers of the others lately — one mind
+  // across every chat, not a fresh start each time.
+  const lately = req.chatId ? elsewhere(req.chatId) : undefined
+  const a = aware(state, c, { text: req.text, chatId: req.chatId, where: req.channel === 'voice' ? 'voice' : 'chat', perception: perceived.splice(0), context: lately ? [{ text: lately, salience: 0.5 }] : undefined })
   set(a.s)
-  return { felt: a.felt, core: mindCore(a.s, c.userName, c.now), temperature: a.levers.temperature, holdMs: a.levers.holdMs, care: req.heard ? replyCare(req.text, think()) : undefined }
+  // A spoken reply on a voice that performs tags: how its voice would sound right now (laughing easily, a catch in it…).
+  const color = req.tags && req.channel === 'voice' ? voiceColor(a.s, c.now) : undefined
+  return { felt: color ? `${a.felt}\n${color}` : a.felt, core: mindCore(a.s, c.userName, c.now), temperature: a.levers.temperature, holdMs: a.levers.holdMs, care: req.heard ? replyCare(req.text, think()) : undefined }
 }
 
 export function mindSaid(text: string, channel: 'typed' | 'voice', chatId?: string): void {
@@ -983,6 +1017,7 @@ export function registerMind(): void {
   handle('mind:keep', (req) => keepInMind(req?.what ?? '', req?.why))
   handle('mind:presence', (p) => mindPresence(p ?? { visible: false }))
   handle('mind:room', (req) => roomTool(req ?? { action: 'look' }))
+  handle('mind:react', () => (state && cfg().enabled ? reactMind(state) : null))
   handle('mind:urged', (r) => urged(r))
   handle('mind:status', () => snapshot())
   handle('mind:inside', () => inside())
