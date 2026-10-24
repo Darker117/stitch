@@ -351,6 +351,8 @@ export interface AwareInput {
   perception?: string[]
   /** What it knows of the moment beyond this conversation (its other conversations lately, on a new one). */
   context?: { text: string; salience: number }[]
+  /** What it lived since they last spoke with it (`lived.ts livedSince`) — always in the felt sense. */
+  lived?: string
 }
 
 export interface Awareness {
@@ -422,7 +424,7 @@ export function aware(s0: MindState, ctx: MindCtx, input: AwareInput = {}): Awar
   const noticed = new Set(items.filter((x) => x.kind === 'emotion').map((x) => x.ref))
   if (noticed.size) s = { ...s, emotions: s.emotions.map((e) => (noticed.has(e.id) && e.cause ? { ...e, known: true } : e)) }
   s = settle(s, now)
-  const felt = feltSense(s, now, items)
+  const felt = feltSense(s, now, items, input.lived)
   s = { ...s, workspace: { at: now, items, felt } }
   return { s, felt, levers: levers(s, now) }
 }

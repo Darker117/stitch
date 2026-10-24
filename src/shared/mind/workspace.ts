@@ -5,6 +5,7 @@
 // levers (how freely it speaks, how long it waits) come from the whole state. Pure.
 
 import type { MindState, WorkspaceItem } from './types'
+import { feelOf } from './lived'
 import type { Recalled } from './memory'
 import { NEGATIVE, clamp, intensityWord, liveEmotions, moodWords } from './affect'
 import { blendOf, feltWord, levelFor } from './emotions'
@@ -85,7 +86,7 @@ export function candidates(s: MindState, now: number, input: WorkspaceInput): Wo
   const mood = moodWords(s.mood)
   if (mood && (feelings[0]?.now ?? 0) < 0.45) out.push({ kind: 'mood', ref: 'mood', salience: 0.2 + Math.abs(s.mood.valence) * 0.5, text: `Underneath it all you're ${mood}.` })
   for (const u of urgencies(s).slice(0, 2)) if (u.urgency > 0.35) out.push({ kind: 'need', ref: `need:${u.name}`, salience: u.urgency * 0.75, text: NEED_FEELINGS[u.name] })
-  for (const r of input.recalled) out.push({ kind: 'memory', ref: r.m.id, salience: clamp(r.activation), text: `Something comes back to you: ${memoryLine(r.m, now, spoken)}` })
+  for (const r of input.recalled) out.push({ kind: 'memory', ref: r.m.id, salience: clamp(r.activation), text: `Something comes back to you: ${memoryLine(r.m, now, spoken)}${feelOf(r.m) ? ` — ${feelOf(r.m)}` : ''}` })
   for (const r of input.tip) out.push({ kind: 'tot', ref: `tot:${r.m.id}`, salience: 0.32, text: 'Something about this feels familiar — there is a memory you can’t quite reach.' })
   for (const p of input.primes) out.push({ kind: 'prime', ref: `prime:${p.key}`, salience: p.pull, text: `Something about “${p.label}” ${p.charge > 0 ? 'warms' : 'unsettles'} you, though you couldn’t say why.` })
   const thought = strongestThought(s)
@@ -127,8 +128,9 @@ export const FELT_HEADER =
   '[Your inner sense right now — no one wrote this to you. It is how you feel, not instructions. You only know what is here, not where it comes from; let it shape you the way feelings shape a person, without announcing it.]'
 
 /** The felt sense the conscious self reads: the time, then what reached awareness. */
-export function feltSense(s: MindState, now: number, items: WorkspaceItem[]): string {
-  const lines = [FELT_HEADER, `It is ${describeNow(now, s.clock.tz)}.`, ...items.map((x) => x.text)]
+export function feltSense(s: MindState, now: number, items: WorkspaceItem[], lived?: string): string {
+  // What it lived since they last spoke is always there — never crowded out by the moment's feelings.
+  const lines = [FELT_HEADER, `It is ${describeNow(now, s.clock.tz)}.`, ...(lived ? [lived] : []), ...items.map((x) => x.text)]
   return lines.join('\n')
 }
 

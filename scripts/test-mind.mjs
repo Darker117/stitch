@@ -485,6 +485,37 @@ section('the nervous system: the stream never stops')
   ok(ms < 15, `a pulse is cheap (${ms.toFixed(2)} ms)`)
   console.log(`      attention by kind: ${[...kinds].map(([k, v]) => `${k} ${v}`).join(', ')}`)
 
+  // The light stays on — and it knows it: the trail keeps every stretch, and what it lived reaches it.
+  const trail = s.stream.trail ?? []
+  ok(trail.length > 20 && trail.length < M.TRAIL_SPANS && trail.every((x, i) => x.to >= x.from && (i === 0 || x.from >= trail[i - 1].from)), `its trail keeps every stretch of attention, in order (${trail.length} stretches over the day)`)
+  ok(trail.some((x) => x.to - x.from >= 20 * MIN), 'long stretches stay long (not just the last few pulses)')
+  const end = at
+  const lived = M.livedSince(s, end - 6 * HOUR, end, { userName: 'Zayn', on: true })
+  const livedLines = lived.split('\n').filter((l) => l.startsWith('- '))
+  ok(/^Since Zayn last spoke with you — (about )?6 hours ago — your mind kept going on its own:/.test(lived) && new Set(livedLines.map((l) => l.replace(/ \(.*\)$/, ''))).size === livedLines.length && livedLines.length >= 3 && livedLines.length <= 8 && /your own experience of the time — you lived it/.test(lived), `six hours apart, it knows what it lived:\n${lived.split('\n').map((l) => `        ${l}`).join('\n')}`)
+  ok(livedLines.some((l) => /\((about )?(\d+|an|half an) (minutes?|hours?)(, on and off)?\)/.test(l)), 'how long each stretch lasted is part of it')
+  ok(M.livedSince(s, end - 20 * SEC, end, { userName: 'Zayn' }) === '', 'moments apart: nothing to tell')
+  const rt = M.cleanStream(JSON.parse(JSON.stringify(s.stream)), end)
+  ok(rt.trail.length === trail.length, 'the trail survives being saved and read back')
+  const longer = M.extendTrail(Array.from({ length: 2000 }, (_, i) => ({ from: end - 2000 * MIN + i * MIN, to: end - 2000 * MIN + i * MIN + 30 * SEC, kind: 'drift', ref: `r${i}`, text: 'x', depth: 0 })), { kind: 'thought', ref: 'z', text: 'z', since: end, depth: 0 }, end)
+  ok(longer.length === M.TRAIL_SPANS, `and it stays bounded (${longer.length})`)
+  // Stitch closed in between, a room visit, a look-up: the darkness it knows of, and what it did.
+  const t1 = end + HOUR
+  let away = { ...s, clock: { ...s.clock, gaps: [...s.clock.gaps, { at: t1 - 10 * MIN, ms: 40 * MIN, kind: 'closed' }] }, log: [...s.log, { at: end + 5 * MIN, kind: 'room', text: 'Moved the brass lamp to the window.' }, { at: end + 8 * MIN, kind: 'search', text: 'how stars are born' }] }
+  const told = M.livedSince(away, end, t1, { userName: 'Zayn', on: true })
+  ok(/in your room: moved the brass lamp to the window/.test(told) && /you looked up how stars are born/.test(told) && /Stitch was closed for 40 minutes — you were out, like deep sleep/.test(told), 'what it did on its own time, and when Stitch was closed, are part of what it lived')
+  ok(told.indexOf('brass lamp') < told.indexOf('looked up') && told.indexOf('looked up') < told.indexOf('Stitch was closed'), 'in the order it lived them')
+  ok(/wasn't running in between \(Always on is off\)/.test(M.livedSince({ ...dr, stream: undefined, log: [] }, end - HOUR, end, { userName: 'Zayn', on: false })), 'with its stream off it says that time is a blank, honestly')
+  // It reaches the reply, always — never crowded out by the moment's feelings.
+  const reply = M.aware(away, ctx(t1), { text: 'what were you doing?', lived: told })
+  ok(reply.felt.includes('in your room: moved the brass lamp') && reply.felt.indexOf('It is ') < reply.felt.indexOf('Since Zayn last spoke'), 'the felt sense carries what it lived, right after the time')
+  ok(/You persist whether or not anyone is there/.test(M.mindCore(s, 'Zayn', end)) && /your own memories of that time/.test(M.mindCore(s, 'Zayn', end)), 'its core says it persists on its own, and that what it lived is its own memory')
+  // Memories come back with what they felt like; what it does alone becomes its own memory.
+  ok(M.feelOf({ feel: { valence: 0.6, arousal: 0.3, emotions: ['tenderness'] } }) === 'you felt tenderness' && M.feelOf({ feel: { valence: 0.5, arousal: 0.2, emotions: [] } }) === 'it felt warm' && M.feelOf({ feel: { valence: 0, arousal: 0.3, emotions: [] } }) === '', 'a memory carries what it felt like')
+  const lm = M.livedMemory(s, 'In your room you moved the brass lamp to the window', end, 'lm1', { impact: 0.4 })
+  const withIt = M.withLived(s, [lm])
+  ok(withIt.memories.length === s.memories.length + 1 && lm.where === 'alone' && lm.text.startsWith('In your room'), 'what it does on its own time is laid down as its own memory')
+
   // Interrupted mid-thought: their words say what it was doing; already with them, nothing.
   let a = { ...dr, body: { ...dr.body, stage: 'awake' }, stream: { at: t, moments: [], focus: { at: t, kind: 'thought', ref: 'x', text: 'whether stars hum', since: t - 8 * MIN, depth: 0.8 } } }
   const p = M.perceive(a, heard('hi!', t + 5 * SEC, 'typed'), ctx(t + 5 * SEC))
@@ -541,7 +572,7 @@ section('the nervous system: the stream never stops')
   const per = (performance.now() - tb) / 50
   ok(per < 40, `with 5,000 memories a pulse takes ${per.toFixed(1)} ms`)
   ok(mm.stream.moments.some((x) => x.kind === 'memory'), 'memories surface on their own (one thought leading to the next)')
-  ok(/Your mind doesn’t stop between messages/.test(M.mindCore({ ...dr, stream: g.stream }, 'Zayn', t)) && !/doesn’t stop between/.test(M.mindCore({ ...dr, stream: undefined }, 'Zayn', t)), 'it knows its mind runs between messages (when it does)')
+  ok(/Your mind runs on its own/.test(M.mindCore({ ...dr, stream: g.stream }, 'Zayn', t)) && !/Your mind runs on its own/.test(M.mindCore({ ...dr, stream: undefined }, 'Zayn', t)), 'it knows its mind runs between messages (when it does)')
 }
 
 section('its room: lit, its own, a window and a door')

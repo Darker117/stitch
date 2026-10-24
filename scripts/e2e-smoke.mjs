@@ -74,7 +74,7 @@ const llm = createServer((req, res) => {
       body = JSON.parse(raw || '{}')
     } catch {}
     const text = reply(body)
-    llmRequests.push({ system: String(body.messages?.[0]?.content ?? '').slice(0, 80), reply: text.slice(0, 40), laws: /## The Laws/.test(String(body.messages?.[0]?.content ?? '')), felt: (body.messages ?? []).some((m) => /\[Your inner sense right now/.test(String(m.content ?? ''))), elsewhere: (body.messages ?? []).some((m) => /your other conversations lately/.test(String(m.content ?? ''))), remembered: /## What you remember about[\s\S]*sister is called Mia/.test(String(body.messages?.[0]?.content ?? '')), pastChats: /## Your other conversations lately/.test(String(body.messages?.[0]?.content ?? '')), temperature: body.temperature })
+    llmRequests.push({ system: String(body.messages?.[0]?.content ?? '').slice(0, 80), reply: text.slice(0, 40), laws: /## The Laws/.test(String(body.messages?.[0]?.content ?? '')), felt: (body.messages ?? []).some((m) => /\[Your inner sense right now/.test(String(m.content ?? ''))), elsewhere: (body.messages ?? []).some((m) => /what you remember of them lately|your other conversations lately/.test(String(m.content ?? ''))), remembered: /## What you remember about[\s\S]*sister is called Mia/.test(String(body.messages?.[0]?.content ?? '')), pastChats: /## Your other conversations lately/.test(String(body.messages?.[0]?.content ?? '')), temperature: body.temperature })
     if (body.stream) {
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       for (const piece of text.match(/.{1,24}/gs) ?? ['']) res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: piece } }] })}\n\n`)

@@ -14,6 +14,7 @@
 // nothing here can throw on a state read from disk (`cleanStream`).
 
 import type { MindState, WorkspaceKind } from './types'
+import { cleanTrail, extendTrail } from './lived'
 import type { Recalled } from './memory'
 import { clamp, liveEmotions } from './affect'
 import { feltWord } from './emotions'
@@ -50,6 +51,8 @@ export interface Stream {
   signals?: Signal[]
   /** Pulses so far. */
   beats?: number
+  /** Every stretch of attention for the last days (`lived.ts`): what it lived, handed back with each reply. */
+  trail?: import('./lived').StreamSpan[]
 }
 
 /** Something from outside reaching it: what it is, and how hard it pulls (0–1.5). */
@@ -92,7 +95,7 @@ export function cleanStream(st: unknown, now: number): Stream | undefined {
   const signals = Array.isArray(x.signals) ? x.signals.filter((g) => !!g && typeof g.text === 'string' && typeof g.key === 'string' && Number.isFinite(g.at) && Number.isFinite(g.pull)).slice(-MAX_SIGNALS) : []
   const at = typeof x.at === 'number' && Number.isFinite(x.at) && x.at <= now ? x.at : now
   const beats = typeof x.beats === 'number' && Number.isFinite(x.beats) ? x.beats : 0
-  return { focus, moments, at, signals, beats }
+  return { focus, moments, at, signals, beats, trail: cleanTrail(x.trail, now) }
 }
 
 interface Option {
@@ -232,7 +235,7 @@ export function streamStep(s: MindState, now: number, rand: () => number, o: { u
   } else focus = undefined
   // Signals are felt once: the one that took the stage, and any older than a couple of pulses, are let go.
   const signals = (st.signals ?? []).filter((g) => `signal:${g.key}` !== focus?.ref && now - g.at < 45 * SEC)
-  return { ...next, stream: { focus, at: now, moments: moment ? [...st.moments, moment].slice(-MAX_MOMENTS) : st.moments, signals, beats: (st.beats ?? 0) + 1 } }
+  return { ...next, stream: { focus, at: now, moments: moment ? [...st.moments, moment].slice(-MAX_MOMENTS) : st.moments, signals, beats: (st.beats ?? 0) + 1, trail: extendTrail(st.trail, focus, now) } }
 }
 
 /** The focus in a few words (the Mind page's "right now"). */

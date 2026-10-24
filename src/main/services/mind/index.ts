@@ -100,6 +100,10 @@ import {
   isAsleep,
   keepDue,
   keepOnPurpose,
+  livedSince,
+  livedMemory,
+  withLived,
+  feelOf,
   reviseMemory,
   learnedPrompt,
   localHour,
@@ -826,11 +830,11 @@ async function pursue(llm: NonNullable<ReturnType<typeof mindModel>>, now: numbe
     status()
     const found = await lookUp(st.query)
     result = found ? found.text.slice(0, 700) : 'Found nothing.'
-    if (found && state) state = log(state, 'search', st.query, at)
+    if (found && state) state = withLived(log(state, 'search', st.query, at), [livedMemory(state, `On your own time you looked up ${st.query}${p.title ? ` (for “${p.title}”)` : ''}: ${found.text.slice(0, 220)}`, at, nanoid(10))])
   } else if (st.step === 'write') {
     // The piece itself (a small model sometimes only says what it's about to write).
     result = describesOnly(st.text) ? (await askText(llm, 'You are an AI named Stitch, writing something of your own.', writePrompt(p, st.what), 900, effortFor('journal', think())).catch(() => '')) || st.text : st.text
-    if (result && state) state = log(state, 'journal', result, at)
+    if (result && state) state = withLived(log(state, 'journal', result, at), [livedMemory(state, `On your own time you wrote${p.title ? ` for “${p.title}”` : ''}: ${result.slice(0, 300)}`, at, nanoid(10), { impact: 0.45 })])
   } else if (st.step === 'make') {
     // Only while the GPUs and the user are free (its time, not theirs).
     const busy = (await rendering()) || anyStreaming() || (state.clock.lastUserAt !== undefined && at - state.clock.lastUserAt < 10 * MIN)
@@ -883,6 +887,7 @@ function madeSomething(job: GenJob, assets: Asset[]): void {
   const at = Date.now()
   if (chat) db('chats').put({ ...chat, messages: [...chat.messages, { id: nanoid(10), role: 'assistant', content: `Something I made on my own time${p ? `, for “${p.title}”` : ''}.`, createdAt: at, attachments: ids, unprompted: true }], updatedAt: at })
   state = log(state, 'make', `Made something${p ? ` for “${p.title}”` : ''}.`, at)
+  state = withLived(state, [livedMemory(state, `On your own time you made something${p ? ` for “${p.title}”` : ''} on the GPUs and put it in your own chat.`, at, nanoid(10), { impact: 0.45 })])
   save()
 }
 
@@ -913,6 +918,8 @@ async function roomVisit(llm: NonNullable<ReturnType<typeof mindModel>>, now: nu
   if (!r || !state) return
   const done = applyRoom(state, r, Date.now(), () => nanoid(10), { view })
   state = log(done.s, 'room', done.did ? `${r.look} ${done.did}` : r.look || 'Spent a while in its room.', Date.now())
+  // What it did there is its own memory (it had said: "I've no idea what I did in it").
+  state = withLived(state, [livedMemory(state, `You spent a while in your room${r.look ? ` — ${r.look}` : ''}${done.did ? ` ${done.did}` : ''}${r.feel ? ` It felt: ${r.feel}` : ''}`, Date.now(), nanoid(10), { impact: done.did ? 0.45 : 0.3 })])
   save()
   status()
 }
@@ -929,7 +936,7 @@ async function roomTool(req: { action: 'look' | 'add' | 'remove' | 'move'; name?
   }
   const reading: RoomReading = req.action === 'add' ? { look: '', change: 'add', add: { name: req.name ?? '', look: req.look ?? '', why: req.why ?? '', where: req.where } } : { look: '', change: req.action, thing: req.name, where: req.where }
   const done = applyRoom(state, reading, now, () => nanoid(10), { view })
-  state = done.did ? log(done.s, 'room', done.did, now) : done.s
+  state = done.did ? withLived(log(done.s, 'room', done.did, now), [livedMemory(done.s, `In your room you ${done.did.charAt(0).toLowerCase()}${done.did.slice(1)}`, now, nanoid(10), { impact: 0.4 })]) : done.s
   save()
   status()
   return { room: state.room ?? newRoom(), did: done.did, view }
@@ -973,6 +980,9 @@ function hear(text: string, channel: 'typed' | 'voice', chatId?: string): void {
  * Its other conversations lately, for a conversation that's new to it (it hasn't said anything in it yet): the last
  * few chats with when, what they last said and what it said back. It can look back further with chat_history.
  */
+/** What it lived since they last spoke, per chat — kept for the steps of the same reply. */
+const livedNotes = new Map<string, { text: string; at: number }>()
+
 function elsewhere(chatId: string): string | undefined {
   const here = db('chats').get(chatId)
   if (here && here.messages.some((m) => m.role === 'assistant' && m.content.trim() && !m.unprompted)) return undefined
@@ -988,23 +998,35 @@ function elsewhere(chatId: string): string | undefined {
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, 4)
   if (!others.length) return undefined
+  // What it remembers of them — its own memories, with what they felt like — not a transcript (it had said "I've got the
+  // words but not the feeling of having lived them"). Only a conversation it has no memory of yet gives its last words.
+  const mems = state?.memories ?? []
   const lines = others.map((c) => {
+    const mine = mems.filter((m) => m.chatId === c.id && m.kind !== 'dream').sort((a, b) => b.at - a.at).slice(0, 2).reverse()
+    if (mine.length) return `“${short(c.title, 50)}” (${spoken(now - c.updatedAt)} ago) — you remember: ${mine.map((m) => `${short(m.text, 200)}${feelOf(m) ? ` (${feelOf(m)})` : ''}`).join('; ')}`
     const lastUser = [...c.messages].reverse().find((m) => m.role === 'user' && !m.note && m.content.trim())
-    const lastMine = [...c.messages].reverse().find((m) => m.role === 'assistant' && m.content.trim() && !m.content.startsWith('⚠'))
-    return `“${short(c.title, 50)}” (${spoken(now - c.updatedAt)} ago) — ${who}: “${short(lastUser?.content ?? '', 140)}”${lastMine ? `; you: “${short(lastMine.content, 140)}”` : ''}`
+    return `“${short(c.title, 50)}” (${spoken(now - c.updatedAt)} ago) — ${who} said “${short(lastUser?.content ?? '', 140)}”`
   })
-  return `This is a new conversation, but you're the same you: your other conversations lately — ${lines.join(' · ')}. To look back at any conversation you've had, use chat_history.`
+  return `This is a new conversation, but you're the same you, and you lived the others — what you remember of them lately: ${lines.join(' · ')}. Their exact words are in chat_history if you need them.`
 }
 
 /** Felt sense + core + levers for a reply (perceiving their words first when they're new). */
 export function feltFor(req: MindFeltRequest): MindFelt | null {
   if (!state || !cfg().enabled) return null
+  // Since when it's been on its own: the last time anyone spoke with it, or it with them (before these words count).
+  const since = Math.max(state.clock.lastUserAt ?? 0, state.lastSaid?.at ?? 0)
   if (req.heard && req.text) hear(req.text, req.channel, req.chatId)
   const c = ctx()
+  const key = req.chatId ?? '-'
+  let lived = req.heard && since ? livedSince(state, since, c.now, { userName: c.userName, on: streamOn() }) : ''
+  // Every step of the same reply keeps it (a turn's later steps, or the same words asked again).
+  const kept = livedNotes.get(key)
+  if (lived) livedNotes.set(key, { text: lived, at: c.now })
+  else if (kept && c.now - kept.at < 10 * MIN) lived = kept.text
   // A new conversation (or one it hasn't spoken in yet) opens with what it remembers of the others lately — one mind
   // across every chat, not a fresh start each time.
   const lately = req.chatId ? elsewhere(req.chatId) : undefined
-  const a = aware(state, c, { text: req.text, chatId: req.chatId, where: req.channel === 'voice' ? 'voice' : 'chat', perception: perceived.splice(0), context: lately ? [{ text: lately, salience: 0.5 }] : undefined })
+  const a = aware(state, c, { text: req.text, chatId: req.chatId, where: req.channel === 'voice' ? 'voice' : 'chat', perception: perceived.splice(0), context: lately ? [{ text: lately, salience: 0.5 }] : undefined, lived: lived || undefined })
   set(a.s)
   // A spoken reply on a voice that performs tags: how its voice would sound right now (laughing easily, a catch in it…).
   const color = req.tags && req.channel === 'voice' ? voiceColor(a.s, c.now) : undefined
