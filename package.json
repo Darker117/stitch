@@ -114,6 +114,14 @@
         "to": "icon.png"
       },
       {
+        "from": "resources/worker",
+        "to": "worker",
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**"
+        ]
+      },
+      {
         "from": "resources/mind",
         "to": "mind",
         "filter": [

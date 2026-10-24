@@ -24,6 +24,7 @@ import { emit, handle } from '../../ipc'
 import { getSecret, getSettings, setSecret } from '../../settings'
 import { db } from '../../store'
 import { linkedNodes, nodeLink, onClusterChange } from '../../cluster'
+import { onPoolChange, poolHost, poolHosts } from '../pool'
 import { gpuStats } from '../../cluster/hardware'
 import { HF_ORIGIN, hfToken } from '../models/hf'
 import { startHubFile } from '../models/downloads'
@@ -132,6 +133,17 @@ let lastActivity = 0
 let generation = 0
 let usedNodes: { node: string; gpu: number; tag: string }[] = []
 
+/** A linked PC or a device lending its memory (services/pool, ids `pool:<id>`): what loading a model needs of either. */
+interface Host {
+  online: boolean
+  rec: { name: string }
+  call(op: 'rpc.start' | 'rpc.stop', args: { gpu?: number; tag?: string }, timeout?: number): Promise<unknown>
+  service(kind: 'rpc', gpu: number): { state: string; progress?: number } | undefined
+  tunnel(kind: 'rpc', gpu: number): Promise<number>
+  closeTunnel(kind: 'rpc', gpu: number): void
+}
+const hostLink = (id: string): Host | undefined => (id.startsWith('pool:') ? poolHost(id) : nodeLink(id))
+
 function initialStatus(): LlamaStatus {
   const inst = installedLlama()
   return { state: inst ? 'stopped' : 'missing', installed: inst ? { tag: inst.tag, flavor: inst.flavor } : undefined, connectorId: LLAMA_CONNECTOR }
@@ -199,6 +211,13 @@ export async function llamaDevices(): Promise<LlamaDevice[]> {
       const key = `${l.id}:${g.index}`
       const back = l.hw && l.hw.at < freed.at ? (freed.bytes.get(key) ?? 0) : 0
       out.push({ key, label: short(g.name), pc: l.rec.name, memTotal: g.memTotal, memFree: Math.min(g.memTotal, Math.max(0, g.memTotal - g.memUsed - (nodeReserve.get(key) ?? 0)) + back), online: l.online, index: g.index, node: l.id })
+    }
+  }
+  // Devices lending their memory (a Pi, a Mac, a phone…): what they can spare, after their own limits.
+  for (const h of poolHosts()) {
+    for (const g of h.hw?.gpus ?? []) {
+      const key = `${h.id}:${g.index}`
+      out.push({ key, label: short(g.name), pc: h.rec.name, memTotal: g.memTotal, memFree: Math.max(0, g.memTotal - g.memUsed - (nodeReserve.get(key) ?? 0)), online: h.online, index: g.index, node: h.id, slow: h.slow })
     }
   }
   return out
@@ -812,9 +831,9 @@ async function loadWith(inst: LlamaInstall, want: Want, gen = generation): Promi
   const rpc: { key: string; port: number; node: string; gpu: number; label: string }[] = []
   const keep: typeof usedNodes = []
   for (const d of use.devices.filter((x) => x.node)) {
-    const link = nodeLink(d.node!)
-    if (!link) throw new LoadError('A linked PC the text engine planned to use is no longer linked.', true)
-    if (!link.online) throw new LoadError(`${link.rec.name} is offline — start Stitch there or turn its GPU off for the text engine.`, true)
+    const link = hostLink(d.node!)
+    if (!link) throw new LoadError('A computer or device the text engine planned to use is no longer linked.', true)
+    if (!link.online) throw new LoadError(d.node!.startsWith('pool:') ? `${link.rec.name} can’t lend its memory right now — see Settings → Computers → Devices.` : `${link.rec.name} is offline — start Stitch there or turn its GPU off for the text engine.`, true)
     set({ step: { label: `Getting ${link.rec.name} ready` } })
     const prev = usedNodes.find((u) => u.node === d.node && u.gpu === d.index)
     if (!prev || prev.tag !== inst.tag) await link.call('rpc.stop', { gpu: d.index }).catch(() => {})
@@ -840,7 +859,7 @@ async function loadWith(inst: LlamaInstall, want: Want, gen = generation): Promi
   // Node GPUs the new plan doesn't need go back to their PCs.
   for (const u of usedNodes) {
     if (keep.some((k) => k.node === u.node && k.gpu === u.gpu)) continue
-    const l = nodeLink(u.node)
+    const l = hostLink(u.node)
     l?.closeTunnel('rpc', u.gpu)
     if (l?.online) void l.call('rpc.stop', { gpu: u.gpu }).catch(() => {})
   }
@@ -868,7 +887,7 @@ async function loadWith(inst: LlamaInstall, want: Want, gen = generation): Promi
     if (d.node) {
       const r = rpc.find((x) => x.key === d.key)!
       const hit = rpcListed.find((x) => !taken.has(x.name) && (x.name.includes(`:${r.port}`) || x.desc.includes(`:${r.port}`))) ?? rpcListed.find((x) => !taken.has(x.name))
-      if (!hit) throw new Error(`llama.cpp couldn't reach the GPU on ${nodeLink(r.node)?.rec.name ?? 'a linked PC'} — see the log`)
+      if (!hit) throw new Error(`llama.cpp couldn't reach the GPU on ${hostLink(r.node)?.rec.name ?? 'a linked PC'} — see the log`)
       taken.add(hit.name)
       // The rpc-server reports what CUDA sees free there: calibrate that GPU for later plans.
       const f = /\((\d+) MiB, (\d+) MiB free\)\s*\)?\s*$/.exec(hit.desc)
@@ -1068,7 +1087,7 @@ function killProc(): void {
 
 function stopNodes(): void {
   for (const u of usedNodes) {
-    const l = nodeLink(u.node)
+    const l = hostLink(u.node)
     if (!l) continue
     l.closeTunnel('rpc', u.gpu)
     if (l.online) void l.call('rpc.stop', { gpu: u.gpu }).catch(() => {})
@@ -1302,12 +1321,12 @@ export function registerLlama(): void {
   // A node the engine uses went away: llama-server would block on the lost RPC peer, so stop it.
   // Planned placements reload right away without it; manual splits wait for the node to return.
   let resume: { spec: Want; node: string } | null = null
-  onClusterChange(() => {
+  const hostsChanged = (): void => {
     if (llamaRunning() && usedNodes.length && loaded) {
-      const lostUse = usedNodes.find((u) => !nodeLink(u.node)?.online)
+      const lostUse = usedNodes.find((u) => !hostLink(u.node)?.online)
       if (!lostUse) return
       const spec: Want = { entry: loaded.entry, ctx: loaded.ctx }
-      const name = nodeLink(lostUse.node)?.rec.name ?? 'A linked PC'
+      const name = hostLink(lostUse.node)?.rec.name ?? 'A linked PC'
       killProc()
       stopNodes()
       if (llamaStrategy(getSettings().llama) !== 'manual' && !op) {
@@ -1321,13 +1340,16 @@ export function registerLlama(): void {
       set({ state: 'error', step: undefined, error: `${name} went offline — the text engine restarts when it's back.` })
       return
     }
-    if (!resume || op || llamaRunning() || !nodeLink(resume.node)?.online) return
+    if (!resume || op || llamaRunning() || !hostLink(resume.node)?.online) return
     const { spec } = resume
     resume = null
     op = doLoad(spec)
       .catch((err) => console.warn('[llama] restart after a node came back failed:', err.message))
       .finally(() => (op = null))
-  })
+  }
+  onClusterChange(hostsChanged)
+  // A device lending its memory went offline or stepped back (on battery, too warm): the same.
+  onPoolChange(hostsChanged)
 
   setInterval(() => void idleTick(), 30_000).unref()
   startLlamaAutoUpdate()

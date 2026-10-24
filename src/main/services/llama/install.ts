@@ -245,6 +245,20 @@ async function gh<T>(path: string): Promise<T> {
   return (await res.json()) as T
 }
 
+const releaseFiles = new Map<string, Promise<Release>>()
+
+/** A release's files (name, url, SHA-256, size): devices lending to this PC fetch the same build for their platform (services/pool). */
+export async function llamaReleaseFiles(tag: string): Promise<{ name: string; url: string; sha256?: string; size: number }[]> {
+  let p = releaseFiles.get(tag)
+  if (!p) {
+    p = gh<Release>(`/releases/tags/${encodeURIComponent(tag)}`)
+    releaseFiles.set(tag, p)
+    p.catch(() => releaseFiles.delete(tag))
+  }
+  const r = await p
+  return r.assets.map((a) => ({ name: a.name, url: a.browser_download_url, sha256: a.digest?.startsWith('sha256:') ? a.digest.slice(7).toLowerCase() : undefined, size: a.size }))
+}
+
 /** The release to install: an exact tag, or the newest build that has this flavor. */
 async function findRelease(flavor: LlamaFlavor, tag?: string): Promise<{ release: Release; assets: Asset[]; flavor: LlamaFlavor }> {
   if (tag) {

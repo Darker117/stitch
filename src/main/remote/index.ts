@@ -25,6 +25,8 @@ const anywhere = new Anywhere(() => {
 })
 
 let nodeEndpoints: NodeEndpoints | null = null
+let workerEndpoints: NodeEndpoints | null = null
+let workersWanted: () => boolean = () => false
 
 // This PC's own Wi-Fi network for phones in the same place without a router or internet.
 const direct = new DirectWifi(
@@ -45,12 +47,19 @@ const server = new RemoteServer({
   publicUrl: () => anywhere.url,
   phonesAllowed: () => getSettings().remote.enabled,
   node: () => nodeEndpoints,
+  worker: () => workerEndpoints,
   direct: () => direct.credentials()
 })
 
 /** Settings → Computers: a node answers linked mains on this server (see src/main/cluster/node.ts). */
 export function setNodeEndpoints(e: NodeEndpoints): void {
   nodeEndpoints = e
+}
+
+/** Settings → Computers → Devices: devices lending their hardware link on this server (services/pool); `wanted` = it must run for them. */
+export function setWorkerEndpoints(e: NodeEndpoints, wanted: () => boolean): void {
+  workerEndpoints = e
+  workersWanted = wanted
 }
 
 const nodeRole = (): boolean => getSettings().cluster?.role === 'node'
@@ -97,13 +106,13 @@ export function applyRemote(): Promise<void> {
 
 async function apply(): Promise<void> {
   const s = getSettings().remote
-  if (s.enabled || nodeRole()) {
+  if (s.enabled || nodeRole() || workersWanted()) {
     try {
       if (!server.running || server.port !== s.port) await server.start(s.port)
     } catch (err) {
       console.error('[remote] could not start:', err instanceof Error ? err.message : err)
     }
-    // Up only because this PC is a node: phones already connected are switched off with the rest.
+    // Up only because this PC is a node or devices lend to it: phones already connected are switched off with the rest.
     if (!s.enabled && server.running) server.closePhones(4003, 'Phones are switched off on this PC')
   } else if (server.running) await server.stop()
   // The beacon and direct Wi-Fi follow it too.
@@ -233,7 +242,7 @@ export function registerRemote(): void {
   // Phones allowed (or a node): at once. Otherwise there's nothing to start — the status settles a little later,
   // out of the way of the window coming up.
   const r = getSettings().remote
-  if (r.enabled || nodeRole()) void apply()
+  if (r.enabled || nodeRole() || workersWanted()) void apply()
   else setTimeout(() => void apply(), 4000).unref()
 }
 

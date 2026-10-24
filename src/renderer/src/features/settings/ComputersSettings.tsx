@@ -16,23 +16,10 @@ import { Dialog } from '@/components/ui/overlay'
 import { useCluster, useClusterLive, useTransfers } from '@/stores/cluster'
 import { useAppSettings, useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
-import { PcCard, shortGpu } from './computers/hardware'
+import { Countdown, PcCard, shortGpu } from './computers/hardware'
+import { PoolDevices } from './computers/PoolDevices'
 import { isActiveTransfer, NodeModelsDialog } from './computers/NodeModels'
 import { TextEngineLink } from './computers/TextEngine'
-
-function Countdown({ until }: { until: number }): React.JSX.Element {
-  const [now, setNow] = useState(Date.now())
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(t)
-  }, [])
-  const left = Math.max(0, Math.round((until - now) / 1000))
-  return (
-    <span className="tabular-nums">
-      {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}
-    </span>
-  )
-}
 
 // ─── Main: link a node ───────────────────────────────────────────────────────
 
@@ -473,6 +460,7 @@ export function ComputersSettings(): React.JSX.Element {
           {role === 'main' ? (
             <>
               <MainView status={status} />
+              <PoolDevices />
               <TextEngineLink />
             </>
           ) : (

@@ -3,15 +3,17 @@
 // PCs), starting / stopping ComfyUI, the text engine and the voice engine, freeing GPU memory, installing what a
 // recipe needs, updates and Wallpaper Engine wallpapers. Anything that stops, unloads, downloads or restarts asks
 // for the user's yes first.
-import { Cpu, Download, Gauge, ScrollText, Power, RefreshCw, Server, Wallpaper } from 'lucide-react'
+import { Cpu, Download, Gauge, Microchip, ScrollText, Power, RefreshCw, Server, Wallpaper } from 'lucide-react'
 import type { ThemeSettings, UpdateState } from '@shared/types'
 import { strataOf, type StrataInstallRequest, type StrataStatus } from '@shared/strata'
+import { poolRam, poolSummary, type PoolDevice } from '@shared/pool'
 import { invoke } from '@/lib/api'
 import { accentsForBackground } from '@/lib/theme'
 import { isPhone } from '@/lib/platform'
 import { useGen } from '@/stores/gen'
 import { useSettings } from '@/stores/settings'
-import { confirmed, fail, num, ok, str } from '../helpers'
+import { navigateApp } from '../app-nav'
+import { confirmed, fail, lookup, num, ok, str } from '../helpers'
 import type { AppTool } from '../types'
 import { within } from './app-util'
 import { recipesNow } from './media-util'
@@ -558,6 +560,75 @@ export const tools: AppTool[] = [
       }
       await settings.update({ theme: patch })
       return ok({ applied: w.title, type: w.type })
+    }
+  },
+  {
+    spec: {
+      name: 'lending_devices',
+      group: 'system',
+      description:
+        'Devices lending their hardware to this PC (Settings → Computers → Devices): a Raspberry Pi, a Linux box, a Mac, a phone or tablet in Termux, a Windows PC without Stitch, each running the Stitch Worker. list = each one’s hardware, whether it may lend now (and why not: offline, on battery, too warm), whether it holds part of the text model, its own models. set = what it may do: lend_memory (layers of the text engine’s model — used only when this PC’s GPUs and RAM can’t hold a model), whole_jobs (its own GGUF models as a connector in the model pickers), only_charging, keep_gb (RAM it never lends), max_temp (°C it steps back above), name. add = opens the pairing dialog for the user (the code and the command to run on the device are theirs — tell them what to do; you never see the code). remove = it forgets this PC (ask first).',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['list', 'set', 'add', 'remove'] },
+          device: { type: 'string', description: 'set / remove: its name or id.' },
+          lend_memory: { type: 'boolean' },
+          whole_jobs: { type: 'boolean' },
+          only_charging: { type: 'boolean' },
+          keep_gb: { type: 'number' },
+          max_temp: { type: 'number' },
+          name: { type: 'string', description: 'set: a new name.' },
+          ...CONFIRM
+        },
+        required: ['action']
+      }
+    },
+    ui: { running: 'Checking the lending devices', done: 'Checked the lending devices', icon: Microchip, detail: 'action' },
+    run: async (args, ctx) => {
+      const action = str(args.action)
+      const all = await invoke('pool:list')
+      const brief = (d: PoolDevice): Record<string, unknown> => ({
+        id: d.id,
+        name: d.name,
+        kind: d.kind,
+        hardware: poolSummary(d.info),
+        online: d.online,
+        may_lend: d.available,
+        ...(d.why ? { why_not: d.why } : {}),
+        lends_up_to: gb(poolRam(d)),
+        holds_text_model_layers: !!d.lending,
+        ...(d.info?.battery ? { battery: `${Math.round(d.info.battery.level * 100)}%${d.info.battery.charging ? ' charging' : ''}` } : {}),
+        ...(d.info?.tempC !== undefined ? { temp_c: Math.round(d.info.tempC) } : {}),
+        models: (d.info?.models ?? []).map((m) => m.name),
+        ...(d.connectorId ? { connector: d.name } : {}),
+        limits: { lend_memory: d.policy.rpc, whole_jobs: d.policy.jobs, only_charging: d.policy.onlyCharging, keep_gb: d.policy.keepGb, max_temp: d.policy.maxTempC }
+      })
+      if (action === 'list') return ok({ devices: all.map(brief), ...(all.length ? {} : { note: 'None paired yet — action add opens the pairing dialog for the user.' }) })
+      if (action === 'add') {
+        if (isPhone) return fail('Devices are paired on the PC (Settings → Computers → Devices → Add a device).')
+        navigateApp('/settings?tab=computers')
+        return ok({ note: 'Opened Settings → Computers. Tell the user to press “Add a device” under “Devices lending their hardware”, then run the command it shows on the device (Raspberry Pi / Linux / Mac: a terminal; Android: Termux; Windows: PowerShell). It needs Python 3 there.' })
+      }
+      const d = lookup(all, args.device, (x) => x.name)
+      if (!d) return fail(`No device "${str(args.device)}" — list shows them.`)
+      if (action === 'remove') {
+        if (isPhone) return fail('Devices are removed on the PC.')
+        if (!confirmed(args, ctx, 'caution')) return askFirst(`Removing ${d.name}`, 'stops what it lends at once, and it forgets this PC — it would have to be paired again with a new code')
+        await invoke('pool:remove', d.id)
+        return ok({ removed: d.name })
+      }
+      if (action === 'set') {
+        const policy: Record<string, unknown> = {}
+        if (typeof args.lend_memory === 'boolean') policy.rpc = args.lend_memory
+        if (typeof args.whole_jobs === 'boolean') policy.jobs = args.whole_jobs
+        if (typeof args.only_charging === 'boolean') policy.onlyCharging = args.only_charging
+        if (args.keep_gb !== undefined) policy.keepGb = num(args.keep_gb, 0, 64, 1.5)
+        if (args.max_temp !== undefined) policy.maxTempC = num(args.max_temp, 40, 95, 75)
+        const next = await invoke('pool:set', d.id, { ...(str(args.name) ? { name: str(args.name) } : {}), ...(Object.keys(policy).length ? { policy } : {}) })
+        return ok({ device: brief(next) })
+      }
+      return fail('action is list, set, add or remove.')
     }
   }
 ]

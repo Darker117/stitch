@@ -62,7 +62,8 @@ async function ggufFacts(path: string): Promise<Pick<SnapText, 'kvPerToken' | 'c
 // ─── Devices ─────────────────────────────────────────────────────────────────
 
 async function devices(): Promise<SnapDevice[]> {
-  const list = await llamaDevices()
+  // Devices lending their memory to the text engine (services/pool) aren't places for a flow's models.
+  const list = (await llamaDevices()).filter((d) => !d.node?.startsWith('pool:'))
   return list.map((d) => ({ key: d.key, label: d.label, pc: d.pc, node: d.node, index: d.index ?? 0, total: d.memTotal, free: d.memFree, online: d.online }))
 }
 

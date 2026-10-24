@@ -566,7 +566,8 @@ async function budget(): Promise<GgufBudget> {
   const cfg = getSettings().llama
   let devices: Awaited<ReturnType<typeof llamaDevices>> = []
   try {
-    devices = await llamaDevices()
+    // What fits says what runs well: devices lending their CPU over the network (services/pool) don't count.
+    devices = (await llamaDevices()).filter((d) => !d.slow)
   } catch {
     devices = []
   }

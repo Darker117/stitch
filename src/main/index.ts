@@ -34,6 +34,7 @@ import { registerWeb, shutdownWeb } from './services/web'
 import { registerRemote, shutdownRemote } from './remote'
 import { registerCluster, shutdownCluster } from './cluster'
 import { registerLlama, shutdownLlama } from './services/llama'
+import { registerPool, shutdownPool } from './services/pool'
 import { isStrataOrigin, registerStrata, shutdownStrata, strataGiveWay } from './services/strata'
 import { setBeforeRender } from './services/comfy/jobs'
 import { registerGpuMemory } from './services/gpu-memory'
@@ -441,6 +442,8 @@ void app.whenReady().then(() => {
   step('registerGgufHub', () => registerGgufHub())
   step('registerUpdater', () => registerUpdater())
   step('registerWeb', () => registerWeb())
+  // Before the remote server decides whether to run: devices lending their hardware need it too.
+  step('registerPool', () => registerPool())
   step('registerRemote', () => registerRemote())
   step('registerCluster', () => registerCluster())
   step('registerLlama', () => registerLlama())
@@ -471,6 +474,7 @@ app.on('before-quit', () => {
   shutdownVoiceStudio()
   shutdownWeb()
   shutdownLlama()
+  shutdownPool()
   shutdownStrata()
   shutdownCluster()
   shutdownMusic()

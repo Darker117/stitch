@@ -73,6 +73,10 @@ const BLOCKED = new Set<string>([
   'remote:setEnabled',
   'remote:pairStart',
   'remote:pairCancel',
+  // Devices lending their hardware are paired and removed on the PC.
+  'pool:pair',
+  'pool:pairCancel',
+  'pool:remove',
   'remote:revoke',
   'update:install',
   'update:setChannel',
@@ -151,6 +155,8 @@ export interface RemoteHooks {
   phonesAllowed: () => boolean
   /** Linked-PC endpoints under /api/node/ (src/main/cluster/node.ts). They have their own tokens. */
   node: () => NodeEndpoints | null
+  /** Devices lending their hardware, under /api/worker/ (src/main/services/pool). Their own tokens too. */
+  worker: () => NodeEndpoints | null
   /** This PC's own Wi-Fi network for phones (`direct.ts`), when it hosts one: sent only to paired phones. */
   direct: () => { ssid: string; pass: string } | undefined
 }
@@ -283,6 +289,10 @@ export class RemoteServer {
       const node = this.hooks.node()
       if (req.url?.startsWith('/api/node/')) {
         if (!node?.upgrade(req, socket, head, { ip: clientIp(req), limiter: this.limiter })) socket.destroy()
+        return
+      }
+      if (req.url?.startsWith('/api/worker/')) {
+        if (!this.hooks.worker()?.upgrade(req, socket, head, { ip: clientIp(req), limiter: this.limiter })) socket.destroy()
         return
       }
       if (req.url?.startsWith('/api/voice')) {
@@ -426,6 +436,11 @@ export class RemoteServer {
       if (url.pathname.startsWith('/api/node/')) {
         const node = this.hooks.node()
         if (node && (await node.http(req, res, { ip: clientIp(req), limiter: this.limiter }))) return
+        return notFound(res)
+      }
+      if (url.pathname.startsWith('/api/worker/')) {
+        const worker = this.hooks.worker()
+        if (worker && (await worker.http(req, res, { ip: clientIp(req), limiter: this.limiter }))) return
         return notFound(res)
       }
       // Everything below is for phones.

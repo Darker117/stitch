@@ -30,6 +30,8 @@ export interface PlanInput {
   ram: { total: number; free: number }
   /** The build runs on CPU only (CPU flavor). */
   cpuOnly?: boolean
+  /** Internal: plan again with the slow devices (`LlamaDevice.slow`) taking what this PC can't hold. */
+  slowPass?: boolean
 }
 
 /** How llama-server is told to place the model. */
@@ -90,7 +92,15 @@ export function planLoad(input: PlanInput): PlanResult {
     for (const d of candidates) if (!keep.includes(d)) skipped.push({ key: d.key, label: d.label, pc: d.pc, reason: 'Not in your manual split' })
     candidates = keep
   }
-  const usable = (d: LlamaDevice): number => Math.max(0, d.memFree - margin)
+  // Devices lending their CPU over the network (services/pool) are far slower than this PC's own RAM: they wait
+  // until a plan without them is blocked (manual splits use them as the user set).
+  const held = strategy !== 'manual' && !input.slowPass ? candidates.filter((d) => d.slow) : []
+  if (held.length) candidates = candidates.filter((d) => !d.slow)
+  const usable = (d: LlamaDevice): number => Math.max(0, d.memFree - (d.slow ? 256 * MiB : margin))
+  const level = cfg.guardrail ?? 'balanced'
+  const ramBudget =
+    level === 'strict' ? ram.free * 0.8 - GiB : level === 'balanced' ? ram.free : level === 'relaxed' ? ram.free + 0.5 * Math.max(0, ram.total - ram.free) : Infinity
+  const embed = weights ? Math.min(weights * 0.06, 1.5 * GiB) : 0
 
   let chosen: LlamaDevice[] = []
   let ts: number[] | undefined
@@ -114,8 +124,38 @@ export function planLoad(input: PlanInput): PlanResult {
     })
   }
 
+  let exact = false
   if (!candidates.length || weights === 0) {
     chosen = []
+  } else if (input.slowPass) {
+    // This PC's GPUs full, then its RAM as far as the guardrail allows, then the slow devices take the rest.
+    const roomy = candidates.filter((d) => usable(d) >= GiB)
+    const fast = [...roomy.filter((d) => !d.slow && d.node), ...roomy.filter((d) => !d.slow && !d.node)]
+    const slow = roomy.filter((d) => d.slow).sort((a, b) => usable(b) - usable(a))
+    let left = needOn(fast.length + 1)
+    const fastTakes = fast.map((d) => {
+      const take = Math.min(usable(d) * 0.97, left)
+      left -= take
+      return take
+    })
+    let rest = Math.max(0, left - Math.max(0, (ramBudget - embed) * 0.92))
+    const slowTakes: number[] = []
+    const slowUsed: LlamaDevice[] = []
+    for (const d of slow) {
+      if (rest <= 0) break
+      const take = Math.min(usable(d) * 0.95, rest + computeOther)
+      slowUsed.push(d)
+      slowTakes.push(take)
+      rest -= take - computeOther
+    }
+    const fastUsed = fast.filter((_, i) => fastTakes[i] > 0)
+    chosen = [...slowUsed, ...fastUsed]
+    spread = [...slowTakes, ...fastTakes.filter((t) => t > 0)]
+    candidates = roomy
+    if (chosen.length) {
+      ts = spread.map((b) => Math.max(1, Math.round(b / MiB)))
+      exact = true
+    }
   } else if (strategy === 'auto') {
     // Most free memory first; GPUs within about a GB of each other keep the user's order.
     const byRoom = (list: LlamaDevice[]): LlamaDevice[] => [...list].sort((a, b) => Math.round(usable(b) / GiB) - Math.round(usable(a) / GiB))
@@ -190,13 +230,17 @@ export function planLoad(input: PlanInput): PlanResult {
 
   // ── GPU layers ──
   let ngl: PlanUse['ngl']
-  if (!dedicated && chosen.length) ngl = 'all'
+  if (exact) {
+    // Layers in proportion to what the devices hold; the first ones (the rest) run from this PC's RAM.
+    const share = Math.min(1, spread.reduce((a, b) => a + b, 0) / Math.max(1, needOn(chosen.length)))
+    ngl = meta?.layers ? Math.max(1, Math.min(meta.layers, Math.round(meta.layers * share))) : 'all'
+  } else if (!dedicated && chosen.length) ngl = 'all'
   else if (cfg.gpuLayers === 'all') ngl = 'all'
   else if (typeof cfg.gpuLayers === 'number') ngl = Math.max(0, Math.round(cfg.gpuLayers))
   const fit = dedicated && ngl === undefined && !!chosen.length && splitMode !== 'tensor'
 
   // Explicit layer counts: scale the plan to them.
-  if (typeof ngl === 'number' && meta?.layers) {
+  if (!exact && typeof ngl === 'number' && meta?.layers) {
     const share = Math.min(1, ngl / meta.layers)
     spread = spread.map((s) => s * share)
   }
@@ -214,7 +258,10 @@ export function planLoad(input: PlanInput): PlanResult {
   const spillShared = !dedicated && chosen.length > 0 && gpuTotalNeed > chosen.reduce((n, d) => n + usable(d), 0)
   const fitKind: LlamaPlan['fit'] = !chosen.length ? 'cpu' : cpu > 64 * MiB ? 'partial' : 'gpu'
 
-  if (!dedicated && chosen.some((d) => d.node)) warnings.push('Linked PCs’ GPUs can’t overflow into shared memory — keep “Limit to dedicated GPU memory” on when they hold layers.')
+  const slowOn = chosen.filter((d, i) => d.slow && (spread[i] ?? 0) > 0)
+  if (slowOn.length)
+    warnings.push(`This PC can’t hold ${model?.name ?? 'the model'} on its own — ~${gb(slowOn.reduce((n, d) => n + (spread[chosen.indexOf(d)] ?? 0), 0))} of it runs on ${slowOn.map((d) => d.pc).join(', ')} over the network, which is much slower.`)
+  if (!dedicated && chosen.some((d) => d.node && !d.slow)) warnings.push('Linked PCs’ GPUs can’t overflow into shared memory — keep “Limit to dedicated GPU memory” on when they hold layers.')
   if (spillShared) warnings.push('Part of the model overflows into shared GPU memory (system RAM through the driver) — much slower than VRAM.')
   if (kvType !== 'f16' && cfg.flashAttn === 'off') warnings.push('A quantised V cache needs flash attention — only the K cache is quantised.')
   if (cfg.gpuLayers === 'all' && dedicated && fitKind === 'partial') warnings.push('“All layers on GPU” won’t fit the free VRAM — loading will likely fail. Use Automatic GPU layers.')
@@ -222,11 +269,8 @@ export function planLoad(input: PlanInput): PlanResult {
   if (model && !meta) warnings.push('Couldn’t read this GGUF’s header — the memory estimate is rough.')
 
   // ── Guardrail ──
-  const level = cfg.guardrail ?? 'balanced'
   // What lands in RAM: spilled layers, the KV cache when it isn't offloaded, token embeddings.
-  const ramNeed = spillShared ? 0 : cpu + (weights ? Math.min(weights * 0.06, 1.5 * GiB) : 0)
-  const ramBudget =
-    level === 'strict' ? ram.free * 0.8 - GiB : level === 'balanced' ? ram.free : level === 'relaxed' ? ram.free + 0.5 * Math.max(0, ram.total - ram.free) : Infinity
+  const ramNeed = spillShared ? 0 : cpu + embed
   let blocked: string | undefined
   if (model && ramNeed > ramBudget) {
     const vram = chosen.reduce((n, d) => n + usable(d), 0)
@@ -251,6 +295,13 @@ export function planLoad(input: PlanInput): PlanResult {
     summary = parts.join(', ')
   }
   for (const d of candidates) if (!chosen.includes(d)) skipped.push({ key: d.key, label: d.label, pc: d.pc, reason: 'Not needed — the model fits without it' })
+
+  // Blocked without the slow devices: plan again with them taking what this PC can't hold.
+  if (blocked && held.length && strategy !== 'tensor') {
+    const again = planLoad({ ...input, slowPass: true })
+    if (!again.plan.blocked) return again
+  }
+  for (const d of held) skipped.push({ key: d.key, label: d.label, pc: d.pc, reason: blocked ? 'Even with it, the model doesn’t fit' : 'Used only when this PC can’t hold the model' })
 
   return {
     plan: {

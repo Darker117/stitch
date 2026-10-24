@@ -1,5 +1,5 @@
 // Hardware cards for Settings → Computers: a PC with its GPUs (live VRAM, load, temperature).
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { motion } from 'motion/react'
 import { Cpu, MemoryStick, Monitor, Server, Thermometer } from 'lucide-react'
 import type { GpuLive, NodeService, PcHardware } from '@shared/ipc'
@@ -8,6 +8,21 @@ import { ease, rise } from '@/lib/motion'
 import { Badge, StatusDot } from '@/components/ui/misc'
 
 export const shortGpu = (name: string): string => name.replace(/NVIDIA GeForce /i, '').replace(/NVIDIA /i, '')
+
+/** m:ss until a moment (a pairing window closing). */
+export function Countdown({ until }: { until: number }): React.JSX.Element {
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [])
+  const left = Math.max(0, Math.round((until - now) / 1000))
+  return (
+    <span className="tabular-nums">
+      {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}
+    </span>
+  )
+}
 
 /** A horizontal meter that animates with transform only. */
 export function Meter({ value, className, tone = 'grad' }: { value: number; className?: string; tone?: 'grad' | 'soft' }): React.JSX.Element {

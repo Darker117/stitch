@@ -638,8 +638,10 @@ export interface LlamaDevice {
   online: boolean
   /** nvidia-smi index on its PC. */
   index?: number
-  /** Linked PC id (unset = this PC). */
+  /** Linked PC id (unset = this PC); `pool:<id>` = a device lending its memory (services/pool). */
   node?: string
+  /** A device without a GPU (its CPU over the network): used only when this PC's GPUs and RAM can't hold the model. */
+  slow?: boolean
 }
 
 /** Something that holds GPU memory and can let go of it on request (Free GPU memory). */
@@ -1245,6 +1247,16 @@ export interface IpcInvoke {
   /** Phone app only (answered on the phone, never by the PC): run every generation on the phone's own hardware. */
   'phone:deviceOnly': [[value?: boolean], { deviceOnly: boolean; ready: { text: number; image: number; voice: number } }]
 
+  // devices lending their hardware (Settings → Computers → Devices, @shared/pool): a Pi, Linux, a Mac, a phone in Termux…
+  'pool:list': [[], import('./pool').PoolDevice[]]
+  /** Open the 10-minute window in which a device pairs with the shown code (+ the commands to run on it). PC-only. */
+  'pool:pair': [[], import('./pool').PoolPairing]
+  'pool:pairCancel': [[], void]
+  /** Rename a device or change what it may do and when. */
+  'pool:set': [[id: string, patch: { name?: string; policy?: Partial<import('./pool').PoolPolicy> }], import('./pool').PoolDevice]
+  /** Forget a device (told to forget this PC too when it's online). PC-only. */
+  'pool:remove': [[id: string], void]
+
   // computers (Settings → Computers): link other Stitch PCs and use their GPUs
   /** Also keeps live hardware sampling on for a minute (the page calls it periodically). */
   'cluster:status': [[], ClusterStatus]
@@ -1479,6 +1491,9 @@ export interface IpcEvents {
   /** A workshop subscription we're waiting on changed state (ready = on disk). */
   'wallpaper:download': WorkshopDownload
   'cluster:changed': ClusterStatus
+  'pool:devices': import('./pool').PoolDevice[]
+  /** A device just paired (the pairing dialog closes on it). */
+  'pool:paired': import('./pool').PoolDevice
   /** Copies / downloads onto linked PCs (throttled). */
   'cluster:transfers': import('./cluster-models').ModelTransfer[]
   /** A linked PC's model files changed (its Models view reloads). */
