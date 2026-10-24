@@ -2,8 +2,10 @@
 // input with Do / Say / Story / See modes and the narrator's thinking effort.
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ArrowUp, ChevronDown, Eraser, FastForward, PenLine, RotateCcw, Square, TriangleAlert, X } from 'lucide-react'
+import { ArrowUp, ChevronDown, Eraser, FastForward, PenLine, RotateCcw, Slash, Square, TriangleAlert, X } from 'lucide-react'
 import type { AdventureSettings } from '@shared/types'
+import { parseSlash, type StoryCommand } from '@shared/story-game'
+import { filterCommands, SlashMenu } from './SlashMenu'
 import { Menu, MenuItem, Popover, Tooltip } from '@/components/ui/overlay'
 import { LiquidGroup } from '@/components/ui/liquid'
 import type { LlmChoice } from '@/lib/llm'
@@ -68,7 +70,10 @@ export function CommandBar({
   setOpen,
   onDraft,
   model,
-  onSettings
+  onSettings,
+  commands = [],
+  storyCommandIds,
+  onManageCommands
 }: {
   ctl: PlayController
   settings: AdventureSettings
@@ -79,12 +84,20 @@ export function CommandBar({
   /** The story model and a settings setter: the narrator's thinking effort pill (models that think). */
   model?: LlmChoice
   onSettings?: (p: Partial<AdventureSettings>) => void
+  /** Slash commands this story offers (`@shared/story-game`), and which of them are its own. */
+  commands?: StoryCommand[]
+  storyCommandIds?: Set<string>
+  onManageCommands?: () => void
 }): React.JSX.Element {
   const t = useTheme()
   const phone = useCompact()
   const [mode, setMode] = useState<TurnMode>('do')
   const [text, setText] = useState('')
-  const hasDraft = text.trim().length > 0
+  // A slash command picked (a chip in the box), and the list above the box while "/" is typed.
+  const [cmd, setCmd] = useState<StoryCommand | null>(null)
+  const [slash, setSlash] = useState<{ query: string; active: number } | null>(null)
+  const matches = slash ? filterCommands(commands, slash.query) : []
+  const hasDraft = text.trim().length > 0 || !!cmd
   useEffect(() => onDraft?.(hasDraft), [hasDraft, onDraft])
   const area = useRef<HTMLTextAreaElement>(null)
   const compact = settings.compactButtons
@@ -105,9 +118,39 @@ export function CommandBar({
   const send = async (): Promise<void> => {
     if (ctl.busy) return
     const v = text
+    const picked = cmd ?? undefined
+    // "/recap" typed out in full counts as the command too.
+    const typed = picked ? undefined : parseSlash(v, commands)
     setText('')
+    setCmd(null)
+    setSlash(null)
     if (!settings.stickyInput) setOpen(false)
-    await ctl.submit(mode, v)
+    if (picked) await ctl.command(picked, v.trim())
+    else if (typed) await ctl.command(typed.command, typed.input)
+    else await ctl.submit(mode, v)
+  }
+
+  const pick = (c: StoryCommand): void => {
+    setCmd(c)
+    setSlash(null)
+    setText((v) => v.replace(/^\/[\p{L}\p{N}_-]*\s*/u, ''))
+    requestAnimationFrame(() => area.current?.focus())
+  }
+
+  const typing = (v: string): void => {
+    setText(v)
+    if (cmd || !commands.length) return
+    const m = v.match(/^\/([\p{L}\p{N}_-]*)(\s)?/u)
+    if (!m) return setSlash(null)
+    const exact = commands.find((c) => c.name === m[1].toLowerCase())
+    // "/inner " — a space after a whole name makes it the chip.
+    if (m[2] && exact) {
+      setCmd(exact)
+      setSlash(null)
+      setText(v.slice(m[0].length))
+      return
+    }
+    setSlash(m[2] ? null : { query: m[1], active: 0 })
   }
 
   const cycle = (dir: 1 | -1): void => {
@@ -153,6 +196,25 @@ export function CommandBar({
                 {effort}
               </div>
             )}
+            <div className="relative">
+              <AnimatePresence>
+                {slash && (
+                  <SlashMenu
+                    commands={matches}
+                    storyIds={storyCommandIds ?? new Set()}
+                    active={Math.min(slash.active, Math.max(0, matches.length - 1))}
+                    onActive={(i) => setSlash((s) => (s ? { ...s, active: i } : s))}
+                    onPick={pick}
+                    onManage={
+                      onManageCommands &&
+                      (() => {
+                        setSlash(null)
+                        onManageCommands()
+                      })
+                    }
+                  />
+                )}
+              </AnimatePresence>
             <div className="relative" style={{ borderRadius: t.id === 'cyber' ? 0 : 20, clipPath: t.button.clip }}>
               {/* The lit outline (`.glow-border`'s light) while the turn is typed. */}
               <GlowRing />
@@ -178,13 +240,65 @@ export function CommandBar({
                 </Menu>
               )}
               {!phone && effort}
+              {commands.length > 0 && !cmd && (
+                <Tooltip content="Slash commands">
+                  <button
+                    onMouseDown={keepFocus}
+                    onClick={() => setSlash((s) => (s ? null : { query: '', active: 0 }))}
+                    aria-label="Slash commands"
+                    aria-pressed={!!slash}
+                    className={cn('grid size-10 shrink-0 place-items-center rounded-xl text-fg-3 transition hover:bg-white/10 hover:text-fg', slash && 'bg-white/10 text-accent')}
+                  >
+                    <Slash className="size-4" />
+                  </button>
+                </Tooltip>
+              )}
+              {cmd && (
+                <button
+                  onMouseDown={keepFocus}
+                  onClick={() => {
+                    setCmd(null)
+                    area.current?.focus()
+                  }}
+                  aria-label={`Remove /${cmd.name}`}
+                  title={cmd.description}
+                  className="mb-1.5 flex h-7 shrink-0 items-center gap-1 self-end rounded-full bg-[color-mix(in_oklab,var(--accent)_16%,transparent)] pr-2 pl-2.5 text-[12.5px] font-semibold text-accent"
+                >
+                  /{cmd.name}
+                  <X className="size-3 opacity-70" />
+                </button>
+              )}
               <textarea
                 ref={area}
                 value={text}
                 rows={1}
                 enterKeyHint="send"
-                onChange={(e) => setText(e.target.value)}
+                onChange={(e) => typing(e.target.value)}
                 onKeyDown={(e) => {
+                  // The command list: arrows move, Enter / Tab pick, Escape closes it (not the bar).
+                  if (slash && matches.length) {
+                    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                      e.preventDefault()
+                      const d = e.key === 'ArrowDown' ? 1 : -1
+                      setSlash((s) => (s ? { ...s, active: (Math.min(s.active, matches.length - 1) + d + matches.length) % matches.length } : s))
+                      return
+                    }
+                    if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+                      e.preventDefault()
+                      pick(matches[Math.min(slash.active, matches.length - 1)])
+                      return
+                    }
+                  }
+                  if (slash && e.key === 'Escape') {
+                    e.stopPropagation()
+                    setSlash(null)
+                    return
+                  }
+                  if (e.key === 'Backspace' && cmd && !text && area.current?.selectionStart === 0) {
+                    e.preventDefault()
+                    setCmd(null)
+                    return
+                  }
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault()
                     void send()
@@ -196,7 +310,7 @@ export function CommandBar({
                     cycle(e.shiftKey ? -1 : 1)
                   }
                 }}
-                placeholder={phone && mode === 'see' ? 'See what? (empty = this moment)' : m.placeholder}
+                placeholder={cmd ? (/\{\{input/i.test(cmd.prompt) ? `${cmd.description} — who or what? (optional)` : `${cmd.description} — add a note (optional)`) : phone && mode === 'see' ? 'See what? (empty = this moment)' : m.placeholder}
                 className="max-h-[180px] min-h-10 flex-1 resize-none bg-transparent px-1 py-2.5 text-[15px] leading-snug text-fg outline-none placeholder:text-fg-3 max-md:max-h-[140px] max-md:min-w-0 max-md:px-2 max-md:text-[16px]"
               />
               <button onMouseDown={phone ? keepFocus : undefined} onClick={() => setOpen(false)} className="grid size-10 shrink-0 place-items-center rounded-xl text-fg-3 transition hover:bg-white/10 hover:text-fg" aria-label="Close">
@@ -214,6 +328,7 @@ export function CommandBar({
               </motion.button>
             </div>
             </div>
+            </div>
             <div className="mt-1.5 flex justify-center gap-3 text-[11px] text-fg-3 max-md:hidden">
               <span>
                 <b className="font-semibold text-fg-2">Enter</b> to send
@@ -221,6 +336,11 @@ export function CommandBar({
               <span>
                 <b className="font-semibold text-fg-2">Tab</b> to switch mode
               </span>
+              {commands.length > 0 && (
+                <span>
+                  <b className="font-semibold text-fg-2">/</b> for commands
+                </span>
+              )}
               <span>
                 <b className="font-semibold text-fg-2">Esc</b> to close
               </span>

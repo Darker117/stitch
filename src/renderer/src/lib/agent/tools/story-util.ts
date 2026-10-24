@@ -15,6 +15,8 @@ import { runInputScripts, runOutputScripts, ScriptStopError } from '@/features/s
 import { isAiAction } from '@/features/stories/engine/text'
 import { keepThinking, passageThinking, storyThinking } from '@/features/stories/engine/thinking'
 import { runTurn, upkeep } from '@/features/stories/engine/turn'
+import { trackPassage } from '@/features/stories/engine/game'
+import { commandInstruction, type ActionCommand } from '@shared/story-game'
 
 const warn = (what: string) => (err: unknown): void => console.warn(`[agent · stories] ${what}`, err)
 
@@ -211,7 +213,7 @@ export function awaitingSetup(adv: Adventure): boolean {
  * continuation (the adventure's model and samplers, Context scripts, a story plan's turn-taking), the Output
  * scripts, upkeep (summary, memories), and the adventure's automatic See / Animate / Narrate.
  */
-export async function playTurn(advId: ID, mode: TurnMode, raw: string, signal?: AbortSignal): Promise<TurnOutcome> {
+export async function playTurn(advId: ID, mode: TurnMode, raw: string, signal?: AbortSignal, command?: ActionCommand): Promise<TurnOutcome> {
   if (turning.has(advId)) throw new Error('A turn is already being written in this story — wait for it to finish.')
   turning.add(advId)
   try {
@@ -231,6 +233,11 @@ export async function playTurn(advId: ID, mode: TurnMode, raw: string, signal?: 
     if (mode === 'retry') {
       const last = adv.actions[adv.actions.length - 1]
       if (last && isAiAction(last) && last.type !== 'start') retryId = last.id
+    } else if (command) {
+      // A slash command the story turns into its next passage (`@shared/story-game`): no Input scripts on it.
+      const a = makeAction('story', text, { command: { ...command, ...(text ? { input: text } : {}) } })
+      added = a
+      await db.update('adventures', advId, (cur) => ({ ...cur, actions: [...cur.actions, a], redo: [], updatedAt: Date.now(), lastPlayedAt: Date.now() }))
     } else if (mode !== 'continue' && text) {
       // Input hook: scripts may rewrite the action, or stop the turn.
       let type: ActionType = mode
@@ -274,7 +281,9 @@ async function generate(advId: ID, retryId: ID | undefined, signal?: AbortSignal
   const idx = retryId ? adv.actions.findIndex((a) => a.id === retryId) : -1
   const history = idx >= 0 ? adv.actions.slice(0, idx) : adv.actions
   const targetId = retryId ?? nanoid(10)
-  const h = runTurn(adv, history, () => {})
+  // The player's last action ran a slash command: its instruction goes with this turn.
+  const lead = history[history.length - 1]
+  const h = runTurn(adv, history, () => {}, undefined, { command: lead?.command ? commandInstruction(lead.command.prompt, lead.command.input ?? '', false) : undefined })
   const onAbort = (): void => h.abort()
   signal?.addEventListener('abort', onAbort, { once: true })
   let res: Awaited<typeof h.done>
@@ -305,7 +314,7 @@ async function generate(advId: ID, retryId: ID | undefined, signal?: AbortSignal
           cur.actions.map((a) => {
             if (a.id !== retryId) return a
             const alts = a.alternates?.length ? a.alternates : [a.text]
-            return { ...a, text: final, alternates: [...alts.filter((x) => x !== final), final], model, ...thinking }
+            return { ...a, text: final, alternates: [...alts.filter((x) => x !== final), final], model, state: undefined, ...thinking }
           }),
           keep
         )
@@ -318,6 +327,8 @@ async function generate(advId: ID, retryId: ID | undefined, signal?: AbortSignal
       actions: keepThinking([...cur.actions, { id: targetId, type: 'continue', text: final, createdAt: Date.now(), alternates: [final], model, ...thinking }], keep)
     }
   })
+  // The story game reads what the passage changed (the next turn waits for it).
+  void trackPassage(advId, targetId)
   void upkeep(advId, res.context)
   return db.get('adventures', advId)?.actions.find((a) => a.id === targetId) ?? { id: targetId, type: 'continue', text: final, createdAt: Date.now() }
 }

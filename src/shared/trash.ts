@@ -178,6 +178,8 @@ export function trashLook(col: CollectionName, doc: unknown): TrashLook | null {
       return { tab: 'other', what: 'Saved prompt', title: nameOf(d, '') || str(d.prompt).slice(0, 60) || 'Untitled prompt' }
     case 'imageStyles':
       return { tab: 'other', what: 'Image style', title: nameOf(d, 'Untitled style') }
+    case 'storyCommands':
+      return { tab: 'other', what: 'Slash command', title: `/${nameOf(d, 'command')}` }
     default:
       // Jobs, connectors, leases, versions, memory banks… never on their own (a bank goes with its adventure).
       return null

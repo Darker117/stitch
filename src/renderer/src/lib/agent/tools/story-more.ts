@@ -2,7 +2,7 @@
 // switching retry versions, everything in a story's side panel (plot, details, the story model and samplers, scene
 // and narration settings, memories, cover), the cast and who the player is, story characters, deleting a story
 // card, turning a story's media into a video timeline and the story's memory (`story_memory`). (stories.ts holds the core story tools.)
-import { BookMarked, Brain, ImagePlus, Map as MapIcon, PenLine, UserRoundCog, Users } from 'lucide-react'
+import { BookMarked, Brain, Gamepad2, ImagePlus, Map as MapIcon, PenLine, UserRoundCog, Users } from 'lucide-react'
 import { nanoid } from 'nanoid'
 import { THINK_BUDGET, isEffort, type ThinkingEffort } from '@shared/llm-params'
 import type { Adventure, AdventureSettings, ID, LlmConnector, LocationView, Scenario, StoryAction, StoryCard, StoryHelper, StoryThinking } from '@shared/types'
@@ -13,6 +13,30 @@ import { buildTimeline } from '@/features/stories/engine/media'
 import { playerFields, withoutCastMember } from '@/features/stories/engine/player'
 import { makeAllStoryCharacters, makeStoryCharacter, storyCastOf, type StoryRef } from '@/features/stories/engine/story-characters'
 import { isAiAction } from '@/features/stories/engine/text'
+import { gameOf, saveAside, setEventState, setValues, storyCommands, suggestGame, trackLatest, trackPassage, untilTracked, withVersion } from '@/features/stories/engine/game'
+import { storyModel } from '@/features/stories/engine/llm'
+import { runTurn } from '@/features/stories/engine/turn'
+import {
+  coerce as coerceVar,
+  commandInstruction,
+  commandName,
+  DEFAULT_ENDING_EVERY,
+  DEFAULT_ENDING_TURN,
+  emptyGame,
+  EVENT_STATES,
+  eventsNow,
+  findVar,
+  formatValue,
+  stateBefore,
+  turnAt,
+  valuesOf,
+  type EventState,
+  type StoryEnding,
+  type StoryGame,
+  type StoryVar,
+  type VarKind,
+  type VarValue
+} from '@shared/story-game'
 import { bankStats, entitiesIn, findEntity, modelTitle, recall, type MemEntity, type MemFact, type MemModel, type MemObservation } from '@shared/hindsight'
 import { askMemory, bankOf, editBank, loadBank, rebuildMemory, recallInput, refreshModel, rememberAll } from '@/features/stories/engine/hindsight-run'
 import { HELPERS, thinkingPatch } from '@/features/stories/engine/thinking'
@@ -21,7 +45,7 @@ import { db } from '@/stores/db'
 import { navigateApp } from '../app-nav'
 import { bool, confirmed, fail, findCharacter, findCharacters, num, ok, str } from '../helpers'
 import type { AppTool } from '../types'
-import { clipText, ensureStoryData, findStory, type StoryHit } from './story-util'
+import { clipText, ensureStoryData, findStory, playTurn, type StoryHit } from './story-util'
 
 const ask = (error: string): ReturnType<typeof ok> => ({ text: JSON.stringify({ ok: false, needsConfirmation: true, error }) })
 const notFound = (ref: unknown): ReturnType<typeof fail> => fail(`No story “${str(ref)}”. list_stories shows them.`)
@@ -324,7 +348,9 @@ const editTurn: AppTool = {
       const at = Math.max(0, alts.indexOf(t.text))
       const v = str(args.version).toLowerCase()
       const i = v === 'next' ? (at + 1) % alts.length : v === 'previous' || v === 'prev' ? (at - 1 + alts.length) % alts.length : Math.round(num(v, 1, alts.length, at + 1)) - 1
-      await db.update('adventures', adv.id, (cur) => ({ ...cur, actions: cur.actions.map((a) => (a.id === t.id ? { ...a, text: alts[i] } : a)), updatedAt: Date.now() }))
+      // Each version keeps its own game state (read when it has none yet).
+      await db.update('adventures', adv.id, (cur) => ({ ...cur, actions: cur.actions.map((a) => (a.id === t.id ? withVersion(a, alts[i]) : a)), updatedAt: Date.now() }))
+      void trackPassage(adv.id, t.id)
       return ok({ turn: n + 1, version: `${i + 1} of ${alts.length}`, text: clipText(alts[i], 400) })
     }
     return fail('action is list, edit, delete, redo or version.')
@@ -807,4 +833,249 @@ const storyMemory: AppTool = {
   }
 }
 
-export const tools: AppTool[] = [editTurn, updateStory, storyCast, makeStoryCharacters, locationSheets, paintCover, deleteCard, toTimeline, storyMemory]
+// ─── The story's game ────────────────────────────────────────────────────────
+
+const gnorm = (s: unknown): string =>
+  str(s)
+    .toLowerCase()
+    .replace(/^\/+/, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+const named = <T extends { name: string }>(xs: T[], n: unknown): T | undefined => xs.find((x) => gnorm(x.name) === gnorm(n)) ?? xs.find((x) => gnorm(n).length > 2 && gnorm(x.name).includes(gnorm(n)))
+const KIND_OF: Record<string, VarKind> = { text: 'text', string: 'text', number: 'number', stat: 'number', int: 'number', flag: 'flag', bool: 'flag', boolean: 'flag', yesno: 'flag', list: 'list', inventory: 'list', array: 'list' }
+
+/** A variable from an agent's arguments (`base` = the one being edited). */
+function varFrom(args: Record<string, unknown>, base?: StoryVar): StoryVar | string {
+  const name = str(args.name ?? base?.name).trim()
+  if (!name) return 'A var needs a name.'
+  const kind = KIND_OF[gnorm(args.kind)] ?? base?.kind ?? 'text'
+  const v: StoryVar = { ...(base ?? { id: nanoid(8) }), name, kind }
+  if (args.hint !== undefined) v.hint = str(args.hint) || undefined
+  if (args.show !== undefined) v.show = bool(args.show)
+  if (kind === 'number') {
+    if (args.min !== undefined) v.min = num(args.min, -1e9, 1e9, 0)
+    if (args.max !== undefined) v.max = num(args.max, -1e9, 1e9, 100)
+    if (args.step !== undefined) v.step = num(args.step, 1, 1e9, 1)
+    v.min ??= 0
+    v.max ??= 100
+    if (Array.isArray(args.levels)) {
+      v.levels = (args.levels as Record<string, unknown>[])
+        .filter((l) => l && str(l.name))
+        .map((l) => ({ id: nanoid(8), name: str(l.name), min: num(l.min, -1e9, 1e9, v.min ?? 0), max: num(l.max, -1e9, 1e9, v.max ?? 100), prompt: str(l.prompt) }))
+    }
+  } else if (base?.kind === 'number') {
+    delete v.min
+    delete v.max
+    delete v.step
+    delete v.levels
+  }
+  if (args.start !== undefined) v.start = coerceVar(v, args.start)
+  return v
+}
+
+function gameSummary(game: StoryGame | undefined, adv?: Adventure): Record<string, unknown> {
+  if (!game) return { on: false, note: 'No game yet — setup proposes one from the story, or add vars / events / endings.' }
+  const out: Record<string, unknown> = {
+    on: game.enabled !== false,
+    title: game.title ?? 'INFO',
+    vars: game.vars.map((v) => ({ name: v.name, kind: v.kind, ...(v.hint ? { hint: v.hint } : {}), ...(v.start !== undefined ? { start: v.start } : {}), ...(v.kind === 'number' ? { min: v.min, max: v.max, ...(v.levels?.length ? { levels: v.levels.map((l) => `${l.name} ${l.min}–${l.max}: ${clipText(l.prompt, 80)}`) } : {}) } : {}), shown: v.show ?? v.kind !== 'list' })),
+    events: game.events.map((e) => ({ name: e.name, when: e.when, what: clipText(e.what, 160) })),
+    story_events: game.storyEvents !== false,
+    endings: game.endings.map((e) => ({ name: e.name, conditions: clipText(e.conditions, 160), min_turn: e.minTurn ?? DEFAULT_ENDING_TURN, ...(e.rarity ? { rarity: e.rarity } : {}), ...(adv ? { reached: !!adv.endings?.some((r) => r.id === e.id) } : {}) })),
+    ending_every: game.endingEvery ?? DEFAULT_ENDING_EVERY,
+    commands: game.commands.map((c) => ({ name: `/${c.name}`, description: c.description, aside: !!c.aside }))
+  }
+  if (adv) {
+    const state = stateBefore(adv.actions)
+    const turn = turnAt(adv.actions)
+    const values = valuesOf(game, state)
+    out.now = {
+      turn,
+      values: Object.fromEntries(game.vars.map((v) => [v.name, formatValue(v, values[v.id])])),
+      events: eventsNow(game, state, turn + 1).map((e) => ({ name: e.name, state: e.state, ...(e.when ? { when: e.when } : {}), ...(e.planned ? {} : { set_up_by_the_story: true }) })),
+      endings_reached: (adv.endings ?? []).map((r) => ({ name: r.name, turn: r.turn, ...(r.epilogue ? { epilogue: clipText(r.epilogue, 400) } : {}) }))
+    }
+  }
+  return out
+}
+
+const storyGame: AppTool = {
+  spec: {
+    name: 'story_game',
+    group: 'stories',
+    description:
+      'A story’s game (play side panel → Adventure → Game; the scenario editor’s Game tab) — the systems Stitch keeps after every passage, so a story plays like a game on any model: a box under each passage with its state (vars: text such as the date / time / location / weather, numbers with levels whose notes steer the narrator while the number is in range, yes / no flags, lists such as an inventory), events (planned ones with when + what, woven into the story once due, plus ones the story sets up itself; each upcoming / due / active / done / failed / missed), endings (conditions checked every few turns from their minimum turn → an ending card with an epilogue; the story can go on) and slash commands (built in: /recap /inner /diary /ooc /suggest answer out of the story, /timeskip /describe /twist play the next turn; plus the story’s own and the user’s). Actions: get (the game, and for an adventure where things stand now); setup (the story model proposes the game from the story — adds what’s missing); on / off; set { title, story_events, ending_every }; add_var / edit_var { name, kind text|number|flag|list, hint, start, min, max, step, show, levels [{ name, min, max, prompt }] }; remove_var { name }; add_event { name, when, what }; remove_event { name }; add_ending { name, conditions, min_turn, rarity common|rare|epic|legendary, hint, epilogue }; remove_ending { name }; add_command { name, description, prompt ({{input}}, {{input|what to use without it}}, {{user}}), aside }; remove_command { name }; for adventures only: values { values: { "<var name>": value } } (set where things stand now), event { name, state } (or state "remove" for one the story set up), track (read the latest passage again), command { name, input } (run a slash command: out-of-story ones answer apart, the others play the next turn).',
+    parameters: {
+      type: 'object',
+      properties: {
+        story: { type: 'string', description: 'The adventure or scenario (id or title).' },
+        action: {
+          type: 'string',
+          enum: ['get', 'setup', 'on', 'off', 'set', 'add_var', 'edit_var', 'remove_var', 'add_event', 'remove_event', 'add_ending', 'remove_ending', 'add_command', 'remove_command', 'values', 'event', 'track', 'command']
+        },
+        name: { type: 'string' },
+        kind: { type: 'string', enum: ['text', 'number', 'flag', 'list'] },
+        hint: { type: 'string' },
+        start: { description: 'The value at the start (a number, true / false, a list as an array or "a, b").' },
+        min: { type: 'number' },
+        max: { type: 'number' },
+        step: { type: 'number', description: 'Most a number moves in one turn.' },
+        show: { type: 'boolean', description: 'In the box under each passage.' },
+        levels: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, min: { type: 'number' }, max: { type: 'number' }, prompt: { type: 'string' } } } },
+        when: { type: 'string' },
+        what: { type: 'string' },
+        conditions: { type: 'string' },
+        min_turn: { type: 'number' },
+        rarity: { type: 'string' },
+        epilogue: { type: 'string' },
+        description: { type: 'string' },
+        prompt: { type: 'string' },
+        aside: { type: 'boolean', description: 'add_command: answered out of the story (true) or plays the next turn (false).' },
+        title: { type: 'string' },
+        story_events: { type: 'boolean' },
+        ending_every: { type: 'number' },
+        values: { type: 'object', description: 'values: var name → value.' },
+        state: { type: 'string', enum: [...EVENT_STATES, 'remove'] },
+        input: { type: 'string', description: 'command: what follows the command ("/inner Nina" → "Nina").' }
+      },
+      required: ['story', 'action']
+    }
+  },
+  generativeCall: (args) => str(args.action) === 'command',
+  ui: { running: 'Working on the story’s game', done: 'The story’s game', icon: Gamepad2, detail: 'story' },
+  async run(args, ctx) {
+    await ensureStoryData(['storyCommands'])
+    const hit = findStory(args.story ?? args.adventure ?? args.scenario)
+    if (!hit) return notFound(args.story)
+    const action = str(args.action)
+    const adv = hit.kind === 'adventure' ? hit.doc : undefined
+    const game: StoryGame = hit.doc.game ? structuredClone(hit.doc.game) : emptyGame()
+    const save = async (g: StoryGame): Promise<void> => writeStory(hit, () => ({ game: g }))
+    const fresh = (): Adventure | undefined => (adv ? db.get('adventures', adv.id) : undefined)
+    const report = (extra: Record<string, unknown> = {}): ReturnType<typeof ok> => ok({ ...extra, game: gameSummary(adv ? fresh()?.game : db.get('scenarios', hit.doc.id)?.game, adv ? fresh() : undefined) })
+
+    if (action === 'get') return report()
+    if (action === 'on' || action === 'off') {
+      await save({ ...game, enabled: action === 'on' })
+      if (action === 'on' && adv) trackLatest(db.get('adventures', adv.id) ?? adv)
+      return report()
+    }
+    if (action === 'set') {
+      if (args.title !== undefined) game.title = str(args.title) || undefined
+      if (args.story_events !== undefined) game.storyEvents = bool(args.story_events)
+      if (args.ending_every !== undefined) game.endingEvery = num(args.ending_every, 1, 100, DEFAULT_ENDING_EVERY)
+      await save(game)
+      return report()
+    }
+    if (action === 'setup') {
+      const doc = hit.doc
+      const info = { title: doc.title, description: doc.description, opening: adv ? (adv.actions[0]?.text ?? '') : (doc as Scenario).opening, plot: doc.plot, cards: doc.cards }
+      const got = await suggestGame(info, storyModel(adv), ctx.signal)
+      const merge = <T extends { name: string }>(have: T[], add: T[]): T[] => [...have, ...add.filter((x) => !named(have, x.name))]
+      await save({ ...game, enabled: true, title: game.title || got.title, vars: merge(game.vars, got.vars), events: merge(game.events, got.events), endings: merge(game.endings, got.endings) })
+      if (adv) trackLatest(db.get('adventures', adv.id) ?? adv)
+      return report({ note: 'Set up from the story. Change anything with the other actions.' })
+    }
+    if (action === 'add_var' || action === 'edit_var') {
+      const base = action === 'edit_var' ? named(game.vars, args.name) : undefined
+      if (action === 'edit_var' && !base) return fail(`No var “${str(args.name)}”.`)
+      const v = varFrom(args, base)
+      if (typeof v === 'string') return fail(v)
+      game.vars = base ? game.vars.map((x) => (x.id === base.id ? v : x)) : [...game.vars, v]
+      game.enabled ??= true
+      await save(game)
+      return report()
+    }
+    if (action === 'remove_var' || action === 'remove_event' || action === 'remove_ending' || action === 'remove_command') {
+      const key = action === 'remove_var' ? 'vars' : action === 'remove_event' ? 'events' : action === 'remove_ending' ? 'endings' : 'commands'
+      const list = game[key] as { id: string; name: string }[]
+      const x = named(list, args.name)
+      if (!x) return fail(`Nothing named “${str(args.name)}”.`)
+      ;(game[key] as { id: string }[]) = list.filter((y) => y.id !== x.id)
+      await save(game)
+      return report()
+    }
+    if (action === 'add_event') {
+      if (!str(args.name) || !str(args.what)) return fail('add_event needs name and what.')
+      game.events = [...game.events, { id: nanoid(8), name: str(args.name), when: str(args.when) || undefined, what: str(args.what) }]
+      game.enabled ??= true
+      await save(game)
+      return report()
+    }
+    if (action === 'add_ending') {
+      if (!str(args.name) || !str(args.conditions)) return fail('add_ending needs name and conditions.')
+      const rarity = ['common', 'rare', 'epic', 'legendary'].includes(str(args.rarity)) ? (str(args.rarity) as StoryEnding['rarity']) : undefined
+      game.endings = [...game.endings, { id: nanoid(8), name: str(args.name), conditions: str(args.conditions), ...(args.min_turn !== undefined ? { minTurn: num(args.min_turn, 1, 10000, DEFAULT_ENDING_TURN) } : {}), ...(rarity ? { rarity } : {}), ...(str(args.hint) ? { hint: str(args.hint) } : {}), ...(str(args.epilogue) ? { epilogue: str(args.epilogue) } : {}) }]
+      game.enabled ??= true
+      await save(game)
+      return report()
+    }
+    if (action === 'add_command') {
+      const name = commandName(str(args.name))
+      if (!name || !str(args.prompt)) return fail('add_command needs name and prompt.')
+      game.commands = [...game.commands.filter((c) => c.name !== name), { id: nanoid(8), name, description: str(args.description) || name, prompt: str(args.prompt), aside: args.aside === undefined ? true : bool(args.aside) }]
+      await save(game)
+      return report()
+    }
+
+    // Adventures only from here.
+    if (!adv) return fail(`${action} works on an adventure (one being played), not a scenario.`)
+    const g = gameOf(adv)
+    if (action === 'values') {
+      if (!g) return fail('The game is off or empty — add vars first.')
+      const vals = (args.values && typeof args.values === 'object' ? args.values : {}) as Record<string, unknown>
+      const set: Record<string, VarValue> = {}
+      const unknown: string[] = []
+      for (const [k, raw] of Object.entries(vals)) {
+        const v = findVar(g, k)
+        const val = v ? coerceVar(v, raw) : undefined
+        if (v && val !== undefined) set[v.id] = val
+        else unknown.push(k)
+      }
+      if (!Object.keys(set).length) return fail(`None of those are vars of this game (${g.vars.map((v) => v.name).join(', ')}).`)
+      await setValues(adv.id, set)
+      return report(unknown.length ? { not_set: unknown } : {})
+    }
+    if (action === 'event') {
+      if (!g) return fail('The game is off or empty.')
+      const state = str(args.state)
+      if (!(EVENT_STATES as string[]).includes(state) && state !== 'remove') return fail(`state is one of ${EVENT_STATES.join(', ')} or remove.`)
+      const all = eventsNow(g, stateBefore(adv.actions), turnAt(adv.actions) + 1)
+      const e = named(all, args.name)
+      if (!e) return fail(`No event “${str(args.name)}” (${all.map((x) => x.name).join(', ') || 'none yet'}).`)
+      await setEventState(adv.id, e.id, state as EventState | 'remove')
+      return report()
+    }
+    if (action === 'track') {
+      const last = [...adv.actions].reverse().find((a) => isAiAction(a) && a.text.trim())
+      if (!g || !last) return fail('Nothing to read yet (the game is off, or there’s no passage).')
+      await trackPassage(adv.id, last.id, { force: true })
+      return report()
+    }
+    if (action === 'command') {
+      const all = await storyCommands(adv)
+      const cmd = all.find((c) => c.name === commandName(str(args.name)))
+      if (!cmd) return fail(`No command “/${commandName(str(args.name))}” (${all.map((c) => `/${c.name}`).join(', ')}).`)
+      const input = str(args.input).trim()
+      if (!cmd.aside) {
+        const res = await playTurn(adv.id, 'story', input, ctx.signal, { id: cmd.id, name: cmd.name, prompt: cmd.prompt })
+        return ok({ command: `/${cmd.name}`, ...(res.passage ? { passage: clipText(res.passage.text, 1500) } : {}), ...(res.note ? { note: res.note } : {}) })
+      }
+      await untilTracked(adv.id)
+      const cur = db.get('adventures', adv.id) ?? adv
+      const h = runTurn(cur, cur.actions, () => {}, undefined, { command: commandInstruction(cmd.prompt, input, true), aside: true })
+      const stop = (): void => h.abort()
+      ctx.signal?.addEventListener('abort', stop, { once: true })
+      try {
+        const res = await h.done
+        const saved = await saveAside(adv.id, { id: nanoid(10), command: { id: cmd.id, name: cmd.name }, ...(input ? { input } : {}), text: res.text.trim(), at: Date.now(), model: res.llm.model })
+        return ok({ command: `/${cmd.name}`, out_of_the_story: true, text: saved.text })
+      } finally {
+        ctx.signal?.removeEventListener('abort', stop)
+      }
+    }
+    return fail('Unknown action — see the description.')
+  }
+}
+
+export const tools: AppTool[] = [editTurn, updateStory, storyCast, makeStoryCharacters, locationSheets, paintCover, deleteCard, toTimeline, storyMemory, storyGame]

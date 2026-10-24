@@ -5,7 +5,7 @@
 // a 20 s long scene (two clips, the second on H3 Reference from the first's last frame, joined), a chat turn, a story
 // made, started and played, then every page visited — any page that shows its error card, any error in the window's console
 // and any ERROR in main's log fails the run.
-//   node scripts/e2e-smoke.mjs [--skip-build] [--keep] [--only image,video,scene,chat,story,ocr,pages] [--ocr <folder with det.onnx, rec.onnx, rec.yml>]
+//   node scripts/e2e-smoke.mjs [--skip-build] [--keep] [--only image,video,scene,chat,story,game,ocr,pages] [--ocr <folder with det.onnx, rec.onnx, rec.yml>] [--shots <dir>]
 // (without --ocr the text reader is only asked whether it's installed — nothing downloads)
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -23,6 +23,8 @@ const only = has('--only') ? new Set(process.argv[process.argv.indexOf('--only')
 const want = (step) => !only || only.has(step)
 const BUILD = join(root, 'node_modules', '.cache', 'stitch-e2e', 'build')
 const ocrModels = has('--ocr') ? resolve(process.argv[process.argv.indexOf('--ocr') + 1]) : ''
+const shots = has('--shots') ? resolve(process.argv[process.argv.indexOf('--shots') + 1]) : ''
+if (shots) mkdirSync(shots, { recursive: true })
 const work = mkdtempSync(join(tmpdir(), 'stitch-e2e-'))
 const profile = join(work, 'profile')
 const children = []
@@ -48,17 +50,31 @@ const PASSAGE = 'You draw your sword. Wind howls across the ridge, and far below
 const llmRequests = []
 /** The next turn of its own chooses to stay quiet (the mind step). */
 let quietNext = false
+/** The story game's tracker (the game step): what the newest passage changed, by its turn. */
+function trackerReply(prompt) {
+  const n = Number(prompt.match(/## The newest passage \(turn (\d+)\)/)?.[1] ?? 0)
+  const ending = prompt.match(/## Endings to check\n- (\S+):/)?.[1]
+  return {
+    vars: { Date: `Day ${n}`, Location: 'the ridge', 'Trust (Mira)': { change: 25, why: 'she trusts you more' }, Inventory: { add: n === 1 ? ['torch'] : [], remove: [] }, 'Has the key': n >= 2 },
+    events: [{ name: 'Harvest festival', state: n >= 3 ? 'active' : 'upcoming' }, ...(n === 1 ? [{ name: 'Meeting at the inn', state: 'upcoming', when: 'tonight' }] : [])],
+    ...(ending ? { ending: n >= 2 ? ending : 'none' } : {})
+  }
+}
+let passageNo = 0
 function reply(body) {
   const system = String(body.messages?.find((m) => m.role === 'system')?.content ?? '')
   const lastText = String(body.messages?.at(-1)?.content ?? '')
+  if (/You keep the game state of an interactive story/.test(system)) return JSON.stringify(trackerReply(lastText))
+  if (/You write the epilogue/.test(system)) return 'Years later, the ridge still remembers the night the lanterns went out.'
+  if (/\[Out of the story/.test(lastText)) return 'RECAP: you climbed the ridge and drew your sword.'
   if (/Your own moment — nobody asked you anything/.test(lastText)) {
     if (quietNext) return '<quiet>'
     return 'Still here, by the way — no rush.'
   }
   if (body.response_format?.type === 'json_object' || /json only|answer with json|reply with json/i.test(system)) return '{}'
   if (/title/i.test(system) && (body.max_tokens ?? 999) < 200) return 'Smoke test'
-  // a chat agent's request offers its tools; the narrator's doesn't
-  if (!body.tools?.length && /narrat|story|adventure/i.test(system)) return PASSAGE
+  // a chat agent's request offers its tools; the narrator's doesn't (with a game, each passage its own: Retry makes a new version)
+  if (!body.tools?.length && /narrat|story|adventure/i.test(system)) return /## Game state/.test(system) ? `${PASSAGE.slice(0, -1)} (${++passageNo}).` : PASSAGE
   return 'Hello from the mock model — everything is working.'
 }
 const llm = createServer((req, res) => {
@@ -74,7 +90,7 @@ const llm = createServer((req, res) => {
       body = JSON.parse(raw || '{}')
     } catch {}
     const text = reply(body)
-    llmRequests.push({ system: String(body.messages?.[0]?.content ?? '').slice(0, 80), reply: text.slice(0, 40), laws: /## The Laws/.test(String(body.messages?.[0]?.content ?? '')), felt: (body.messages ?? []).some((m) => /\[Your inner sense right now/.test(String(m.content ?? ''))), elsewhere: (body.messages ?? []).some((m) => /what you remember of them lately|your other conversations lately/.test(String(m.content ?? ''))), remembered: /## What you remember about[\s\S]*sister is called Mia/.test(String(body.messages?.[0]?.content ?? '')), pastChats: /## Your other conversations lately/.test(String(body.messages?.[0]?.content ?? '')), temperature: body.temperature })
+    llmRequests.push({ full: String(body.messages?.[0]?.content ?? ''), last: String(body.messages?.at(-1)?.content ?? ''), system: String(body.messages?.[0]?.content ?? '').slice(0, 80), reply: text.slice(0, 40), laws: /## The Laws/.test(String(body.messages?.[0]?.content ?? '')), felt: (body.messages ?? []).some((m) => /\[Your inner sense right now/.test(String(m.content ?? ''))), elsewhere: (body.messages ?? []).some((m) => /what you remember of them lately|your other conversations lately/.test(String(m.content ?? ''))), remembered: /## What you remember about[\s\S]*sister is called Mia/.test(String(body.messages?.[0]?.content ?? '')), pastChats: /## Your other conversations lately/.test(String(body.messages?.[0]?.content ?? '')), temperature: body.temperature })
     if (body.stream) {
       res.writeHead(200, { 'content-type': 'text/event-stream' })
       for (const piece of text.match(/.{1,24}/gs) ?? ['']) res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: piece } }] })}\n\n`)
@@ -187,6 +203,12 @@ async function main() {
       await new Promise((r) => setTimeout(r, 400))
     }
     throw new Error(`${what} — gave up; last: ${JSON.stringify(last).slice(0, 300)}`)
+  }
+
+  // --shots <dir>: screenshots of what the steps show, for a look by eye.
+  const shot = async (name) => {
+    const r = await call('Page.captureScreenshot', { format: 'png' })
+    if (r.result?.data) writeFileSync(join(shots, `${name}.png`), Buffer.from(r.result.data, 'base64'))
   }
 
   let picture
@@ -373,6 +395,103 @@ async function main() {
       check('story_turn wrote the next passage', passage.includes('lanterns of the valley'), passage)
     } catch (err) {
       check('story flow', false, err.message)
+    }
+  }
+
+  if (want('game')) {
+    console.log('\na story game: the box, levels, events, an ending, slash commands')
+    try {
+      const tool = (name, args) => run(`const r = await window.__agentTools.run(${JSON.stringify(name)}, ${JSON.stringify(args)}, {}); return r.text`, 120_000).then((t) => JSON.parse(t))
+      const made = await tool('create_story', { title: 'E2E game', description: 'A smoke test of the story game.', opening: 'You stand on a windswept ridge above a sleeping valley. Mira waits by the cairn.', confirm: true })
+      const scenario = made.id ?? made.scenario?.id ?? made.scenario_id
+      await tool('story_game', { story: scenario, action: 'add_var', name: 'Date', kind: 'text', start: 'Day 0' })
+      await tool('story_game', { story: scenario, action: 'add_var', name: 'Location', kind: 'text' })
+      await tool('story_game', { story: scenario, action: 'add_var', name: 'Trust (Mira)', kind: 'number', min: 0, max: 100, start: 40, levels: [{ name: 'Wary', min: 0, max: 49, prompt: 'Mira keeps her distance.' }, { name: 'Warm', min: 50, max: 100, prompt: 'Mira teases the player and stays close.' }] })
+      await tool('story_game', { story: scenario, action: 'add_var', name: 'Inventory', kind: 'list', start: ['rope'], show: true })
+      await tool('story_game', { story: scenario, action: 'add_var', name: 'Has the key', kind: 'flag' })
+      await tool('story_game', { story: scenario, action: 'add_event', name: 'Harvest festival', when: 'turn 2', what: 'Lanterns rise over the valley for the harvest.' })
+      await tool('story_game', { story: scenario, action: 'add_ending', name: 'The ridge holds', conditions: 'The player has the key and Mira trusts them.', min_turn: 2, rarity: 'rare' })
+      const set = await tool('story_game', { story: scenario, action: 'set', ending_every: 1, title: 'INFO' })
+      check('story_game builds the game', set.game?.vars?.length === 5 && set.game.events.length === 1 && set.game.endings.length === 1, JSON.stringify(set).slice(0, 300))
+      const started = await tool('start_story', { scenario, play_as: 'yourself', begin: false, confirm: true })
+      const adventure = started.id ?? started.adventure?.id ?? started.adventure_id
+      check('the adventure takes the game', !!(await run(`return !!window.__stores.db.get('adventures', ${JSON.stringify(adventure)})?.game?.vars?.length`)), adventure)
+      const stateOf = (where) => `const a = window.__stores.db.get('adventures', ${JSON.stringify(adventure)}); const p = [...a.actions].reverse().find((x) => x.type === 'continue'); return p?.state && p.state.sig ? { ${where} } : false`
+      await tool('story_turn', { adventure, mode: 'do', text: 'draw my sword' })
+      const s1 = await until(stateOf(`vars: p.state.vars, events: p.state.events, changes: p.state.changes, game: a.game.vars.map((v) => [v.name, v.id])`), 'the first passage read into the game', 30_000)
+      const id = Object.fromEntries(s1.game)
+      check('a number moves by at most its step, with why', s1.vars[id['Trust (Mira)']] === 50 && s1.changes.some((c) => c.why === 'she trusts you more'), JSON.stringify(s1.vars))
+      check('text, lists and flags are read', s1.vars[id.Date] === 'Day 1' && s1.vars[id.Inventory].join() === 'rope,torch' && s1.vars[id['Has the key']] === false, JSON.stringify(s1.vars))
+      check('an event the story set up is kept', s1.events.some((e) => e.name === 'Meeting at the inn' && e.state === 'upcoming' && !e.planned), JSON.stringify(s1.events))
+      const before = llmRequests.length
+      await tool('story_turn', { adventure, mode: 'say', text: 'Mira, the festival — is it tonight?' })
+      const narr = llmRequests.slice(before).find((r) => /## Game state/.test(r.full))
+      check('the next turn is written with the state as it stands', !!narr && /Trust \(Mira\): 50 \/ 100 \(Warm\)/.test(narr.full) && /Mira teases the player/.test(narr.full), narr?.full.match(/## Game state[\s\S]{0,300}/)?.[0])
+      check('a due event is handed to the narrator', !!narr && /DUE NOW[^\n]*Harvest festival/.test(narr.full), narr?.full.match(/## Events[\s\S]{0,300}/)?.[0])
+      check('the narrator is told not to write the box', !!narr && /never write a status box/.test(narr.full))
+      const ended = await until(`const a = window.__stores.db.get('adventures', ${JSON.stringify(adventure)}); const e = a.endings?.[0]; return e?.epilogue ? { name: e.name, turn: e.turn, epilogue: e.epilogue, top: e.top } : false`, 'the ending and its epilogue', 30_000)
+      check('an ending is reached with its epilogue', ended.name === 'The ridge holds' && ended.turn === 2 && /lanterns went out/.test(ended.epilogue) && ended.top?.[0]?.name === 'Trust (Mira)', JSON.stringify(ended))
+      const recap = await tool('story_game', { story: adventure, action: 'command', name: 'recap' })
+      check('/recap answers out of the story', recap.out_of_the_story && /RECAP/.test(recap.text) && (await run(`return window.__stores.db.get('adventures', ${JSON.stringify(adventure)}).asides?.length`)) === 1, JSON.stringify(recap))
+      const before2 = llmRequests.length
+      const skip = await tool('story_game', { story: adventure, action: 'command', name: 'timeskip', input: 'a week' })
+      const asked = llmRequests.slice(before2).find((r) => /## Game state/.test(r.full) && !/You keep the game state/.test(r.full))
+      check('/timeskip plays the next turn with its instruction', !!skip.passage && !!asked && /\[The player asks for this next: Skip ahead a week\./.test(asked.last), asked?.last.slice(-300))
+      check('…and the aside never goes back into the story', !!asked && !/RECAP/.test(asked.full + asked.last))
+      const acts = await run(`const a = window.__stores.db.get('adventures', ${JSON.stringify(adventure)}); return a.actions.map((x) => x.command ? '/' + x.command.name + ':' + (x.command.input ?? '') : x.type)`)
+      check('the command is the player’s turn', acts.includes('/timeskip:a week'), JSON.stringify(acts))
+      await until(stateOf(`sig: p.state.sig`), 'the timeskip passage read', 30_000)
+      await tool('story_turn', { adventure, mode: 'retry' })
+      const again = await until(`const a = window.__stores.db.get('adventures', ${JSON.stringify(adventure)}); const p = [...a.actions].reverse().find((x) => x.type === 'continue'); return p.alternates?.length === 2 && p.state && Object.keys(p.altStates ?? {}).length === 2 ? { n: p.alternates.length } : false`, 'the retried version read into its own state', 30_000)
+      check('Retry: each version keeps its own state', again.n === 2)
+      await tool('edit_story_turn', { adventure, action: 'version', turn: 'last', version: 'previous' })
+      const back = await run(`const a = window.__stores.db.get('adventures', ${JSON.stringify(adventure)}); const p = [...a.actions].reverse().find((x) => x.type === 'continue'); const sig = (t) => { let h = 5381; t = t.trim(); for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) | 0; return t.length.toString(36) + '-' + (h >>> 0).toString(36) }; return p.state?.sig === sig(p.text)`)
+      check('…and switching back brings its state back', back === true)
+      const now = await tool('story_game', { story: adventure, action: 'values', values: { 'Trust (Mira)': 90, Location: 'the cairn' } })
+      check('values can be set by hand', now.game?.now?.values?.['Trust (Mira)'] === '90 / 100' && now.game.now.values.Location === 'the cairn', JSON.stringify(now.game?.now?.values))
+      // The play screen: the box under the newest passage, the aside, the slash menu.
+      await run(`location.hash = '#/play/${adventure}'`)
+      await until(`return !!document.querySelector('[data-game-box]') && !!document.querySelector('[data-aside]')`, 'the box and the aside on the play screen', 30_000)
+      const boxText = await run(`return [...document.querySelectorAll('[data-game-box]')].pop().innerText`)
+      check('the play screen shows the box', /INFO/i.test(boxText) && /Trust \(Mira\)/.test(boxText) && /the cairn/.test(boxText), boxText.slice(0, 200))
+      if (shots) await shot('game-box')
+      await run(`[...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Take a turn')?.click(); return true`)
+      await until(`return !!document.querySelector('textarea')`, 'the turn box', 10_000)
+      await run(`const t = document.querySelector('textarea'); const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; set.call(t, '/'); t.dispatchEvent(new Event('input', { bubbles: true })); return true`)
+      const menu = await until(`const m = document.querySelector('[aria-label="Slash commands"][role=listbox]'); return m ? m.innerText : false`, 'the slash menu', 10_000)
+      check('typing / opens the commands', /\/recap/.test(menu) && /\/timeskip/.test(menu) && /Out of the story/i.test(menu), menu.slice(0, 200))
+      if (shots) await shot('slash-menu')
+      await run(`document.querySelector('textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true`)
+      if (shots) {
+        // The ending card, the side panel's Game section (Now + the editor), the scenario editor's Game tab.
+        await run(`document.querySelector('[data-game-box] .font-serif')?.closest('[data-game-box]')?.scrollIntoView({ block: 'center' }); const c = [...document.querySelectorAll('[data-game-box]')].find((b) => /Ending reached/.test(b.innerText)); c?.scrollIntoView({ block: 'start' }); return true`)
+        await new Promise((r) => setTimeout(r, 900))
+        await shot('ending-card')
+        await run(`[...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Settings')?.click(); return true`)
+        await new Promise((r) => setTimeout(r, 900))
+        await run(`[...document.querySelectorAll('aside button')].find((b) => b.textContent.trim() === 'Game')?.click(); return true`)
+        await new Promise((r) => setTimeout(r, 1200))
+        await shot('game-panel')
+        await run(`location.hash = '#/stories/scenario/${scenario}'`)
+        await new Promise((r) => setTimeout(r, 1500))
+        await run(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Game')?.click(); return true`)
+        await new Promise((r) => setTimeout(r, 1200))
+        await run(`[...document.querySelectorAll('button[aria-expanded="false"]')].slice(0, 2).forEach((b) => b.click()); return true`)
+        await new Promise((r) => setTimeout(r, 900))
+        await shot('scenario-game')
+        // Phone width: the box under the newest passage.
+        await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true })
+        await run(`location.hash = '#/play/${adventure}'`)
+        await new Promise((r) => setTimeout(r, 2500))
+        await run(`[...document.querySelectorAll('[data-game-box]')].pop()?.scrollIntoView({ block: 'center' }); return true`)
+        await new Promise((r) => setTimeout(r, 900))
+        await shot('phone-box')
+        await call('Emulation.clearDeviceMetricsOverride')
+      }
+      await run(`location.hash = '#/'`)
+    } catch (err) {
+      const seen = await run(`const a = window.__stores.db.all('adventures').find((x) => x.title === 'E2E game'); const p = a && [...a.actions].reverse().find((x) => x.type === 'continue'); return p ? { alternates: p.alternates?.length, state: !!p.state, alt: Object.keys(p.altStates ?? {}), text: p.text.slice(-30) } : null`).catch(() => null)
+      check('story game flow', false, `${err.message} — ${JSON.stringify(seen)} — ${llmRequests.map((r) => r.system.slice(0, 40)).join(' | ')}`)
     }
   }
 

@@ -14,6 +14,7 @@
 // and may rewrite it; `fromAidContext` turns their text back into model input.
 import type { AdventureSettings, MemoryEntry, PlotComponents, StoryAction, StoryCard, StoryMemory } from '@shared/types'
 import { memoryContext, recallLine, type MemoryBank, type RecallItem } from '@shared/hindsight'
+import { gameContext, type GameMoment } from '@shared/story-game'
 import { fillUser } from '@shared/tavern'
 import { storySkillInstructions } from '@/lib/skills'
 import { CAST_NOTE, castRoster } from './cast'
@@ -41,6 +42,10 @@ export interface ContextInput {
   frontMemory?: string
   /** Tokens of the context kept free for the model's thinking (`engine/thinking.ts`; at most half of what's left). */
   reserve?: number
+  /** The story's game as it stands (`@shared/story-game`): its state, the numbers' levels and the events go to the narrator. */
+  game?: GameMoment
+  /** A slash command this turn runs: its instruction takes the place of the continue cue. */
+  command?: string
 }
 
 export interface ContextMessage {
@@ -67,7 +72,7 @@ export interface ContextResult {
   /** Writing guide + AI instructions + POV + safety: the system prompt without story sections. */
   instructions: string
   /** The pieces that made it in, for the AI Dungeon rendering (`memory` = the story's memory as the narrator reads it). */
-  parts: { plotEssentials: string; player: string; cast: string; summary: string; memory: string; authorsNote: string; frontMemory: string; history: StoryAction[] }
+  parts: { plotEssentials: string; player: string; cast: string; summary: string; memory: string; authorsNote: string; frontMemory: string; history: StoryAction[]; game?: string }
 }
 
 export const CONTINUE_CUE = '[Continue the story from exactly where it left off.]'
@@ -228,14 +233,19 @@ export function buildContext(input: ContextInput): ContextResult {
   const cast = castRoster(input.cards)
   core += section('Cast', cast && `${CAST_NOTE}\n${cast}`)
   core += section('Story so far', plot.storySummary)
+  // The story's game: where things stand, what its numbers' levels say, the events coming up or due.
+  const gameText = input.game ? gameContext(input.game).map((s) => section(s.title, s.body)).join('') : ''
+  core += gameText
 
   // ── History candidates ────────────────────────────────────────────────────
-  const story = input.actions.map((a, i) => ({ a, i })).filter(({ a }) => a.type !== 'see' && a.text.trim())
+  const story = input.actions.map((a, i) => ({ a, i })).filter(({ a }) => a.type !== 'see' && (a.text.trim() || a.command))
   const lastAi = story.length > 0 && isAiAction(story[story.length - 1].a)
   const authors = plot.authorsNote.trim() ? `[Author's note: ${plot.authorsNote.trim()}]` : ''
   const front = input.frontMemory?.trim() ?? ''
   const extras = [authors, front].filter(Boolean).join('\n')
-  const tail = lastAi ? `${CONTINUE_CUE}${extras ? `\n${extras}` : ''}` : extras ? `\n\n${extras}` : ''
+  // A slash command's instruction stands where the continue cue would (and after the player's own line).
+  const cue = input.command?.trim() || CONTINUE_CUE
+  const tail = lastAi ? `${cue}${extras ? `\n${extras}` : ''}` : input.command?.trim() ? `\n\n${[cue, extras].filter(Boolean).join('\n')}` : extras ? `\n\n${extras}` : ''
 
   // ── Triggered cards & memories ────────────────────────────────────────────
   const recent = story
@@ -373,7 +383,8 @@ export function buildContext(input: ContextInput): ContextResult {
       memory: memBlock.trim(),
       authorsNote: fillUser(plot.authorsNote.trim(), who),
       frontMemory: front,
-      history: chosen.map(({ a }) => a)
+      history: chosen.map(({ a }) => a),
+      game: gameText.trim()
     }
   }
 }
@@ -414,6 +425,7 @@ export function aidContext(res: ContextResult): AidContext {
   const lore = res.included.map((c) => c.entry.trim()).filter(Boolean)
   if (lore.length) blocks.push(`World Lore:\n${lore.join('\n\n')}`)
   if (p.summary) blocks.push(`Story Summary:\n${p.summary}`)
+  if (p.game) blocks.push(p.game.replace(/^## (.+)$/gm, '$1:'))
   if (p.memory) blocks.push(`Story Memory:\n${p.memory.replace(/^## (.+)$/gm, '$1:')}`)
   if (res.memoriesUsed.length) blocks.push(`Memories:\n${res.memoriesUsed.map((m) => m.text.trim()).join('\n')}`)
   const acts = p.history.map((a, i) => aidActionText(a, i === 0))

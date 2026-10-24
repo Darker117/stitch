@@ -36,10 +36,15 @@ export function playerLine(type: ActionType, text: string): string {
 }
 
 /** How a player action is written into the model's context (AI Dungeon style). */
-export function contextLine(a: Pick<StoryAction, 'type' | 'text'>): string {
+export function contextLine(a: Pick<StoryAction, 'type' | 'text' | 'command'>): string {
+  // A slash command (`@shared/story-game`): what the player asked for, by name.
+  if (a.command) return `[The player used /${a.command.name}${a.command.input?.trim() ? `: ${a.command.input.trim()}` : ''}]`
   if (a.type === 'do' || a.type === 'say') return `> ${playerLine(a.type, a.text)}`
   return a.text.trim()
 }
+
+/** Fenced blocks (``` … ```): a story's status box when its own instructions ask the narrator for one. */
+const FENCE = /```[^\n`]*\n[\s\S]*?\n?```/g
 
 /** Thinking blocks: <think>, <thinking> and Mistral's [THINK]. */
 const THINK_BLOCK = /<think>[\s\S]*?<\/think>|<thinking>[\s\S]*?<\/thinking>|\[THINK\][\s\S]*?\[\/THINK\]/gi
@@ -57,6 +62,9 @@ export function stripThinking(text: string): string {
 export function cleanOutput(raw: string, opts: { raw?: boolean } = {}): string {
   let t = stripThinking(raw)
   if (opts.raw) return t.replace(/^\s*\n/, '').trimEnd()
+  // Whole fenced blocks (a status box) are kept as written: set aside, then put back.
+  const blocks: string[] = []
+  t = t.replace(FENCE, (m) => `\u0000${blocks.push(m) - 1}\u0000`)
   t = t
     .split('\n')
     .filter((line) => !/^\s*>/.test(line))
@@ -65,11 +73,11 @@ export function cleanOutput(raw: string, opts: { raw?: boolean } = {}): string {
     .replace(/\[(author'?s note|continue)[^\]]*\]/gi, '')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
-  const re = /[.!?…]["”’')\]*_]*/g
+  const re = /[.!?…]["”’')\]*_]*|\u0000\d+\u0000/g
   let last = -1
   for (const m of t.matchAll(re)) last = (m.index ?? 0) + m[0].length
   if (last > 0 && last < t.length && t.length - last < 400) t = t.slice(0, last)
-  return t.trim()
+  return t.replace(/\u0000(\d+)\u0000/g, (_m, i: string) => blocks[+i] ?? '').trim()
 }
 
 /** Live-display version of a streaming response (hides think blocks and echoes). */
@@ -85,6 +93,6 @@ export function streamingDisplay(raw: string): string {
 export function storyText(actions: StoryAction[]): string {
   return actions
     .filter((a) => a.type !== 'see')
-    .map((a) => (isPlayerAction(a) ? `> ${playerLine(a.type, a.text)}` : a.text.trim()))
+    .map((a) => (a.command ? `> /${a.command.name}${a.command.input ? ` ${a.command.input}` : ''}` : isPlayerAction(a) ? `> ${playerLine(a.type, a.text)}` : a.text.trim()))
     .join('\n\n')
 }

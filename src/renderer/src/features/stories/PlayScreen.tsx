@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
 import { FastForward } from 'lucide-react'
@@ -23,6 +23,7 @@ import { finalizeAdventure, needsSetup } from './engine/adventure'
 import type { StartPlayer } from './engine/player'
 import { addToCast } from './engine/cast'
 import { storyModel } from './engine/llm'
+import { useStoryCommands } from './engine/game'
 import { buildTimeline } from './engine/media'
 import { useAutosave } from './hooks'
 import { storyFont, themeDef } from './themes'
@@ -108,6 +109,10 @@ function Play({ id }: { id: string | undefined }): React.JSX.Element {
   const [studioBusy, setStudioBusy] = useState(false)
   const [draft, setDraft] = useState(false)
   const [typing, setTyping] = useState(false)
+  // Slash commands for the turn bar; "Make your own commands…" opens the side panel's Game section.
+  const commands = useStoryCommands(adv)
+  const storyCommandIds = useMemo(() => new Set((adv?.game?.commands ?? []).map((c) => c.id)), [adv?.game?.commands])
+  const [gameTick, setGameTick] = useState(0)
   const scroller = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
   const width = useWidth()
@@ -340,6 +345,12 @@ function Play({ id }: { id: string | undefined }): React.JSX.Element {
                       onDraft={setDraft}
                       model={model}
                       onSettings={(p) => change((cur) => ({ settings: { ...cur.settings, ...p } }))}
+                      commands={commands}
+                      storyCommandIds={storyCommandIds}
+                      onManageCommands={() => {
+                        setPanel(true)
+                        setGameTick((t) => t + 1)
+                      }}
                     />
                   </motion.div>
                 </motion.div>
@@ -360,6 +371,7 @@ function Play({ id }: { id: string | undefined }): React.JSX.Element {
               studioBusy={studioBusy}
               dynamicVars={dynamicVars}
               cast={{ onAdd: addCast, busy: ctl.busy }}
+              openGame={gameTick}
             />
             <InspectDialog open={inspect} onClose={() => setInspect(false)} adv={adv} />
           </>

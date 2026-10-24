@@ -44,6 +44,8 @@ export async function complete(opts: {
   maxTokens?: number
   temperature?: number
   json?: boolean
+  /** The reply's JSON schema (constrained decoding where the server has it: llama.cpp, LM Studio, OpenAI, Ollama). */
+  jsonSchema?: Record<string, unknown>
   llm?: LlmChoice
   effort?: ThinkingEffort
   thinkingBudget?: number
@@ -60,6 +62,7 @@ export async function complete(opts: {
     maxTokens: opts.maxTokens ?? 600,
     temperature: opts.temperature ?? 0.8,
     json: opts.json && supportsJsonMode(llm.connectorId),
+    ...(opts.jsonSchema ? { jsonSchema: opts.jsonSchema } : {}),
     effort: opts.effort ?? 'off',
     thinkingBudget: opts.thinkingBudget
   }
@@ -89,8 +92,9 @@ export async function complete(opts: {
   try {
     return await run(req)
   } catch (err) {
-    if (!req.json || signal?.aborted) throw err
-    return run({ ...req, json: false })
+    if (!(req.json || req.jsonSchema) || signal?.aborted) throw err
+    // A server that refuses JSON mode / the schema: asked again in plain words.
+    return run({ ...req, json: false, jsonSchema: undefined })
   }
 }
 

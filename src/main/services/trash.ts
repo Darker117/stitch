@@ -470,7 +470,7 @@ function reconcile(): void {
 const WATCHED: CollectionName[] = [
   'chats', 'scenarios', 'adventures', 'scripts', 'storyPresets', 'characters', 'flows', 'assets', 'songs', 'playlists', 'musicSpaces',
   'musicVoices', 'musicSaved', 'radioStations', 'dawProjects', 'dawPlugins', 'timelines', 'productions', 'projects', 'agents',
-  'workspaces', 'skills', 'comfyWorkflows', 'imageStyles', 'savedPrompts', 'userMemories'
+  'workspaces', 'skills', 'comfyWorkflows', 'imageStyles', 'savedPrompts', 'userMemories', 'storyCommands'
 ]
 
 function watch(): void {

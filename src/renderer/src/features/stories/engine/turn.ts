@@ -21,6 +21,7 @@ import { cleanOutput, contextLine, isAiAction, streamingDisplay } from './text'
 import { helperEffort, inputThinking, narratorThink, ThinkTimer, type ThinkPlan } from './thinking'
 import type { MemoryBank } from '@shared/hindsight'
 import { recallInput, stopRemembering, updateMemory } from './hindsight-run'
+import { gameOf, momentFor, untilTracked } from './game'
 
 export interface TurnResult {
   text: string
@@ -52,7 +53,7 @@ export function turnThinking(adv: Pick<Adventure, 'settings'>, llm: LlmChoice | 
   return narratorThink(adv.settings, kind, info, { contextLength: Math.min(adv.settings.contextLength, contextWindow(llm) ?? Infinity), prefill })
 }
 
-export function contextFor(adv: Adventure, history: StoryAction[], llm?: LlmChoice, recalled: { bank?: MemoryBank; vector?: number[] } = {}): ContextResult {
+export function contextFor(adv: Adventure, history: StoryAction[], llm?: LlmChoice, recalled: { bank?: MemoryBank; vector?: number[] } = {}, opts: TurnOptions = {}): ContextResult {
   const choice = llm ?? storyModel(adv)
   // Scripts' state.memory takes precedence over the plot components (as in AID).
   const mem = scriptMemory(adv)
@@ -71,8 +72,18 @@ export function contextFor(adv: Adventure, history: StoryAction[], llm?: LlmChoi
     modelWindow: contextWindow(choice),
     frontMemory: mem?.frontMemory,
     // Room for the narrator's thinking without a script's prefill: the most a turn may need.
-    reserve: turnThinking(adv, choice).reserve
+    reserve: turnThinking(adv, choice).reserve,
+    // The story game: where things stand as of the latest passage, and the events due in the next.
+    game: momentFor(adv, history),
+    command: opts.command
   })
+}
+
+/** What a turn does beyond continuing: a slash command's instruction for this turn (`@shared/story-game`). */
+export interface TurnOptions {
+  command?: string
+  /** Answered out of the story (a recap, inner thoughts…): story scripts don't touch it. */
+  aside?: boolean
 }
 
 /** The reply stopped at its token limit (thinking used it up). */
@@ -84,7 +95,7 @@ function ranOut(r: LlmResult): boolean {
  * Stream a story continuation for `history`. `onText` gets display-ready text (and, once the model is done thinking,
  * how long it thought), `onReasoning` the model's hidden thinking.
  */
-export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: string, thinkingMs?: number) => void, onReasoning?: (thinking: string) => void): TurnHandle {
+export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: string, thinkingMs?: number) => void, onReasoning?: (thinking: string) => void, opts: TurnOptions = {}): TurnHandle {
   const llm = storyModel(adv)
   if (!llm) {
     return { done: Promise.reject(new NoModelError()), abort: () => {} }
@@ -137,6 +148,16 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
   const done = withTextTurn(llm, async () => {
     // Stopped before it began: no scripts run, nothing is sent.
     if (aborted) throw new Error('Stopped')
+    // The story game's read of the passage before this one finishes first, so this turn is written with the state
+    // as it now stands (the passages as the store has them now).
+    let now = adv
+    if (gameOf(adv)) {
+      await untilTracked(adv.id)
+      if (aborted) throw new Error('Stopped')
+      now = db.get('adventures', adv.id) ?? adv
+      const byId = new Map(now.actions.map((a) => [a.id, a]))
+      history = history.map((a) => byId.get(a.id) ?? a)
+    }
     // The memory recalls for this moment (its meaning search embeds the latest passages first, when it can).
     const moment = history
       .filter((a) => a.type !== 'see' && a.text.trim())
@@ -145,10 +166,10 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
       .join('\n')
     const recalled = await recallInput(adv, moment).catch(() => ({}))
     if (aborted) throw new Error('Stopped')
-    const ctx = contextFor(adv, history, llm, recalled)
+    const ctx = contextFor({ ...adv, game: now.game }, history, llm, recalled, opts)
     sent = ctx
-    // Context hook: scripts may rewrite what the model sees.
-    const scripted = await runContextScripts(adv.id, history, ctx)
+    // Context hook: scripts may rewrite what the model sees (not for an answer out of the story).
+    const scripted = opts.aside ? undefined : await runContextScripts(adv.id, history, ctx)
     if (scripted) sent = scripted
     if (aborted) throw new Error('Stopped')
     if (scripted?.prefill && prefillSupported(kind, false)) {

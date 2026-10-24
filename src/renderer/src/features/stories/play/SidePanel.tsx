@@ -49,6 +49,8 @@ import { CastList, StoryCharactersPanel } from '../components/cast'
 import { LocationSheetsPanel } from '../components/locations'
 import { PlotComponentsEditor, PlotCard } from '../components/plot'
 import { StoryDetails } from '../components/details'
+import { GameEditor } from '../components/game'
+import { gameOf, trackLatest } from '../engine/game'
 import { AdventureScripts } from '../components/scripts/AdventureScripts'
 import { StorySkillsPanel } from '@/features/skills/StorySkills'
 import type { StoryChange } from '../hooks'
@@ -77,7 +79,8 @@ function AdventureTab({
   info,
   onStudio,
   studioBusy,
-  cast
+  cast,
+  openGame
 }: {
   adv: Adventure
   change: Change
@@ -88,8 +91,13 @@ function AdventureTab({
   onStudio: () => void
   studioBusy: boolean
   cast?: CastProps
+  /** Bumped to show the Game section (the turn bar's "Make your own commands…"). */
+  openGame?: number
 }): React.JSX.Element {
-  const [sub, setSub] = useState<'plot' | 'cards' | 'scripts' | 'details'>('plot')
+  const [sub, setSub] = useState<'plot' | 'cards' | 'game' | 'scripts' | 'details'>(openGame ? 'game' : 'plot')
+  useEffect(() => {
+    if (openGame) setSub('game')
+  }, [openGame])
   const scripts = activeScriptIds(adv, scenario).length
   const mediaCount = adv.actions.reduce((n, a) => n + (a.media?.length ?? 0), 0)
   return (
@@ -102,7 +110,8 @@ function AdventureTab({
         onChange={setSub}
         items={[
           { value: 'plot', label: 'Plot' },
-          { value: 'cards', label: 'Story cards', count: adv.cards.length },
+          { value: 'cards', label: 'Cards', count: adv.cards.length },
+          { value: 'game', label: 'Game' },
           { value: 'scripts', label: 'Scripts', count: scripts || undefined },
           { value: 'details', label: 'Details' }
         ]}
@@ -115,6 +124,19 @@ function AdventureTab({
             </div>
           )}
           {sub === 'scripts' && <AdventureScripts adv={adv} scenario={scenario} change={change} />}
+          {sub === 'game' && (
+            <GameEditor
+              game={adv.game}
+              adv={adv}
+              info={info}
+              onChange={(game) => {
+                const had = !!gameOf(adv)
+                change({ game })
+                // A game just switched on reads the latest passage, so the box shows from now on.
+                if (!had && gameOf({ game })) setTimeout(() => void flush?.().then(() => trackLatest({ ...adv, game })), 0)
+              }}
+            />
+          )}
           {sub === 'cards' && (
             <div className="flex flex-col gap-5">
               <CastList cards={adv.cards} onChange={(fn) => change((cur) => ({ cards: fn(cur.cards) }))} onAdd={cast?.onAdd} join={cast ? { busy: cast.busy } : undefined} />
@@ -788,7 +810,8 @@ export function SidePanel({
   onStudio,
   studioBusy,
   dynamicVars,
-  cast
+  cast,
+  openGame
 }: {
   open: boolean
   onClose: () => void
@@ -803,8 +826,13 @@ export function SidePanel({
   studioBusy: boolean
   dynamicVars: CSSProperties
   cast?: CastProps
+  /** Bumped to show Adventure → Game. */
+  openGame?: number
 }): React.JSX.Element {
   const [tab, setTab] = useState<'adventure' | 'memory' | 'gameplay'>('adventure')
+  useEffect(() => {
+    if (openGame) setTab('adventure')
+  }, [openGame])
   const [sub, setSub] = useState<'models' | 'appearance'>('models')
   // Phones: a bottom sheet under the top bar — drag the grabber down (or tap the scrim) to close.
   const phone = useCompact()
@@ -877,7 +905,7 @@ export function SidePanel({
             <AnimatePresence mode="wait" initial={false}>
               <motion.div key={tab} initial={{ opacity: 0, x: tab === 'adventure' ? -12 : 12 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: tab === 'adventure' ? -12 : 12 }} transition={{ duration: 0.22, ease }}>
                 {tab === 'adventure' ? (
-                  <AdventureTab adv={adv} change={change} flush={flush} scenario={scenario} info={info} onStudio={onStudio} studioBusy={studioBusy} cast={cast} />
+                  <AdventureTab adv={adv} change={change} flush={flush} scenario={scenario} info={info} onStudio={onStudio} studioBusy={studioBusy} cast={cast} openGame={openGame} />
                 ) : tab === 'memory' ? (
                   <MemoryPanel adv={adv} onEnable={() => set({ memoryBank: true })} />
                 ) : (

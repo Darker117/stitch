@@ -2,6 +2,7 @@
 // branches, fill placeholders, and apply the character creator.
 import { nanoid } from 'nanoid'
 import type { Adventure, Scenario, StoryAction, StoryCard } from '@shared/types'
+import type { StoryGame } from '@shared/story-game'
 import { fillUser } from '@shared/tavern'
 import { db } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
@@ -38,8 +39,16 @@ export function mergeScenario(parent: Scenario, child: Scenario): Scenario {
         thirdPerson: parent.plot.enabled.thirdPerson || child.plot.enabled.thirdPerson
       }
     },
-    cards: [...byName.values()]
+    cards: [...byName.values()],
+    game: mergeGame(parent.game, child.game)
   }
+}
+
+/** A choice's game added to its parent's: the child's settings win, its state / events / endings / commands join. */
+function mergeGame(p: StoryGame | undefined, c: StoryGame | undefined): StoryGame | undefined {
+  if (!p || !c) return c ?? p
+  const byName = <T extends { name: string }>(xs: T[]): T[] => [...new Map(xs.map((x) => [x.name.trim().toLowerCase(), x])).values()]
+  return { ...p, ...c, vars: byName([...p.vars, ...c.vars]), events: byName([...p.events, ...c.events]), endings: byName([...p.endings, ...c.endings]), commands: byName([...p.commands, ...c.commands]) }
 }
 
 export function scenarioTexts(s: Pick<Scenario, 'opening' | 'plot' | 'cards'>): string[] {
@@ -80,6 +89,8 @@ export async function startAdventure(scenario: Scenario): Promise<Adventure> {
     lastPlayedAt: now,
     plot: structuredClone(scenario.plot),
     cards: structuredClone(scenario.cards),
+    // The story game (its box, state, events, endings, commands) — the adventure's own from here.
+    ...(scenario.game ? { game: structuredClone(scenario.game) } : {}),
     actions: [],
     redo: [],
     memories: [],
@@ -140,6 +151,8 @@ export function finalizeAdventure(adv: Adventure, resolved: Scenario, values: Re
     plot: { ...plot, aiInstructions: fillUser(plot.aiInstructions, who), plotEssentials: fillUser(plot.plotEssentials, who), authorsNote: fillUser(plot.authorsNote, who) },
     cards: joined.map((c) => (/\{\{user\}\}/i.test(c.entry + c.name + c.triggers) ? { ...c, name: fillUser(c.name, who), entry: fillUser(c.entry, who), triggers: fillUser(c.triggers, who) } : c)),
     actions: opening && !isMenuOnly ? [action('start', fillUser(opening, who))] : [],
+    // The chosen branch's game (a choice may add to its parent's).
+    ...(resolved.game ? { game: structuredClone(resolved.game) } : {}),
     player: next,
     updatedAt: Date.now(),
     lastPlayedAt: Date.now()

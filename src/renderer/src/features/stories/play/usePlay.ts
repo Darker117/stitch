@@ -3,7 +3,8 @@
 // before a player action is added, their Output hook before a reply is saved.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { nanoid } from 'nanoid'
-import type { ActionType, Adventure, GenJob, StoryAction } from '@shared/types'
+import type { ActionType, Adventure, GenJob, ID, StoryAction } from '@shared/types'
+import { commandInstruction, type StoryCommand } from '@shared/story-game'
 import { errorText } from '@/lib/api'
 import { db } from '@/stores/db'
 import { chainResult } from '@/stores/gen'
@@ -14,6 +15,7 @@ import type { ContextResult } from '../engine/context'
 import { animateAction, autoClips, narrateAction, seeAction } from '../engine/media'
 import { runTurn, stopUpkeep, upkeep, type TurnHandle } from '../engine/turn'
 import { cleanOutput, isAiAction } from '../engine/text'
+import { saveAside, trackLatest, trackPassage, withVersion } from '../engine/game'
 import { keepThinking, passageThinking, storyThinking } from '../engine/thinking'
 import { prepareScripts, runInputScripts, runOutputScripts, ScriptStopError } from '../engine/scripts/play'
 
@@ -39,6 +41,15 @@ export interface Thought {
   forced?: boolean
 }
 
+/** A slash command being answered out of the story. */
+export interface AsideStream {
+  id: ID
+  name: string
+  input: string
+  text: string
+  reasoning: string
+}
+
 export interface MediaPending {
   see?: 'prompt'
   animate?: 'prompt' | 'keyframe' | 'video'
@@ -55,7 +66,12 @@ export interface PlayController {
   /** Thinking behind passages generated this session. */
   thoughts: Record<string, Thought>
   autoplay: string | null
+  /** A slash command answered out of the story, while it's written. */
+  aside: AsideStream | null
   submit: (mode: TurnMode, text: string) => Promise<void>
+  /** Run a slash command: out of the story (an aside) or as the next turn. `retryId` = write that aside again. */
+  command: (command: StoryCommand, input: string, retryId?: ID) => Promise<void>
+  removeAside: (id: ID) => Promise<void>
   continueStory: () => Promise<void>
   retry: () => Promise<void>
   erase: () => Promise<void>
@@ -96,6 +112,7 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
   const [pending, setPending] = useState<Record<string, MediaPending>>({})
   const [autoplay, setAutoplay] = useState<string | null>(null)
   const [thoughts, setThoughts] = useState<Record<string, Thought>>({})
+  const [aside, setAside] = useState<AsideStream | null>(null)
   const handle = useRef<TurnHandle | null>(null)
   const stopped = useRef(false)
   const partial = useRef('')
@@ -104,9 +121,13 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
   const running = useRef(false)
   const [scripting, setScripting] = useState(false)
 
-  // Warm the script sandbox when the adventure has scripts.
+  // Warm the script sandbox when the adventure has scripts; the story game reads a latest passage it hasn't read yet
+  // (the opening of a new story, a game just switched on).
   useEffect(() => {
-    if (advId) prepareScripts(latest(advId))
+    if (!advId) return
+    prepareScripts(latest(advId))
+    const adv = latest(advId)
+    if (adv) trackLatest(adv)
   }, [advId])
 
   // Highlight the newest AI passage from the previous session too.
@@ -256,6 +277,9 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
       const idx = retryId ? adv.actions.findIndex((a) => a.id === retryId) : -1
       const history = idx >= 0 ? adv.actions.slice(0, idx) : adv.actions
       const targetId = retryId ?? nanoid(10)
+      // The player's last action ran a slash command: its instruction goes with this turn (a retry runs it again).
+      const lead = history[history.length - 1]
+      const command = lead?.command ? commandInstruction(lead.command.prompt, lead.command.input ?? '', false) : undefined
       stopped.current = false
       partial.current = ''
       const startedAt = Date.now()
@@ -275,7 +299,8 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
         (reasoning) => {
           if (!mounted.current) return
           setStreaming((s) => (s && s.targetId === targetId ? { ...s, reasoning } : s))
-        }
+        },
+        { command }
       )
       handle.current = h
       let text: string | null = null
@@ -324,7 +349,8 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
                 cur.actions.map((a) => {
                   if (a.id !== retryId) return a
                   const alts = a.alternates?.length ? a.alternates : [a.text]
-                  return { ...a, text: final, alternates: [...alts.filter((x) => x !== final), final], model, media: a.media, ...thinking }
+                  // The new version's game state is read afresh (the old one stays with its own version).
+                  return { ...a, text: final, alternates: [...alts.filter((x) => x !== final), final], model, media: a.media, state: undefined, ...thinking }
                 }),
                 keep
               )
@@ -338,6 +364,8 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
           }
         })
         if (mounted.current) setFreshId(targetId)
+        // The story game reads what the passage changed (the next turn waits for it).
+        void trackPassage(advId, targetId)
         if (ctx) {
           if (mounted.current) setLastCtx(ctx)
           void upkeep(advId, ctx)
@@ -406,6 +434,67 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
     [advId, append, generate, see, flush]
   )
 
+  /** A slash command: out of the story = an aside written apart; else the player's turn asking for it, then the passage. */
+  const command = useCallback(
+    async (cmd: StoryCommand, input: string, retryId?: ID) => {
+      if (!advId || running.current) return
+      if (!cmd.aside) {
+        await append(makeAction('story', input, { command: { id: cmd.id, name: cmd.name, prompt: cmd.prompt, ...(input ? { input } : {}) } }))
+        setFreshId(undefined)
+        await generate()
+        return
+      }
+      running.current = true
+      try {
+        await flush()
+        const adv = latest(advId)
+        if (!adv) return
+        const id = retryId ?? nanoid(10)
+        stopped.current = false
+        partial.current = ''
+        setAside({ id, name: cmd.name, input, text: '', reasoning: '' })
+        const h = runTurn(
+          adv,
+          adv.actions,
+          (t) => {
+            partial.current = t
+            if (mounted.current) setAside((s) => (s && s.id === id ? { ...s, text: t } : s))
+          },
+          (r) => {
+            if (mounted.current) setAside((s) => (s && s.id === id ? { ...s, reasoning: r } : s))
+          },
+          { command: commandInstruction(cmd.prompt, input, true), aside: true }
+        )
+        handle.current = h
+        let text = ''
+        let model: string | undefined
+        try {
+          const res = await h.done
+          text = res.text
+          model = res.llm.model
+        } catch (err) {
+          if (stopped.current && partial.current.trim()) text = cleanOutput(partial.current, { raw: adv.settings.rawOutput }) || partial.current.trim()
+          else if (!stopped.current && mounted.current) toast.error(`/${cmd.name} failed`, errorText(err))
+        } finally {
+          handle.current = null
+        }
+        if (text.trim()) await saveAside(advId, { id, command: { id: cmd.id, name: cmd.name }, ...(input ? { input } : {}), text: text.trim(), at: Date.now(), model })
+      } finally {
+        running.current = false
+        if (mounted.current) setAside(null)
+      }
+    },
+    [advId, append, generate, flush]
+  )
+
+  const removeAside = useCallback(
+    async (id: ID) => {
+      if (!advId) return
+      await db.update('adventures', advId, (cur) => ({ ...cur, asides: (cur.asides ?? []).filter((x) => x.id !== id) }))
+    },
+    [advId]
+  )
+
   const continueStory = useCallback(async () => {
     setFreshId(undefined)
     await generate()
@@ -453,7 +542,10 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
   const edit = useCallback(
     async (id: string, text: string) => {
       if (!advId) return
-      await db.update('adventures', advId, (cur) => ({ ...cur, actions: cur.actions.map((a) => (a.id === id ? { ...a, text } : a)), updatedAt: Date.now() }))
+      const next = await db.update('adventures', advId, (cur) => ({ ...cur, actions: cur.actions.map((a) => (a.id === id ? { ...a, text } : a)), updatedAt: Date.now() }))
+      // The latest passage edited: the story game reads it again (older ones keep what they had).
+      const last = next ? [...next.actions].reverse().find((a) => isAiAction(a)) : undefined
+      if (last?.id === id) void trackPassage(advId, id)
     },
     [advId]
   )
@@ -476,9 +568,11 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
           const i = a.alternates.indexOf(a.text)
           const n = a.alternates.length
           const next = a.alternates[(((i < 0 ? n - 1 : i) + dir) % n + n) % n]
-          return { ...a, text: next }
+          // Each version keeps its own game state.
+          return withVersion(a, next)
         })
       }))
+      void trackPassage(advId, id)
     },
     [advId]
   )
@@ -499,13 +593,16 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
 
   return {
     streaming,
-    busy: !!streaming || scripting,
+    busy: !!streaming || scripting || !!aside,
     freshId,
     lastCtx,
     pending,
     thoughts,
     autoplay,
+    aside,
     submit,
+    command,
+    removeAside,
     continueStory,
     retry,
     erase,

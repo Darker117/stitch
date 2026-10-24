@@ -946,6 +946,8 @@ export interface Scenario {
   storyCast?: StoryCastSettings
   /** Imported from Chub or a Tavern card file (`services/chub`). */
   chub?: import('./chub').ChubLink
+  /** The story's game: the box, its state, events, endings and slash commands (`@shared/story-game`); adventures copy it. */
+  game?: import('./story-game').StoryGame
 }
 
 // ─── Story scripts (AI Dungeon-compatible) ───────────────────────────────────
@@ -1002,6 +1004,12 @@ export interface StoryAction {
    * them in whatever the passage says.
    */
   cast?: { include?: ID[]; exclude?: ID[] }
+  /** The story game's state at the end of this passage (`@shared/story-game`, the tracker in `engine/game.ts`). */
+  state?: import('./story-game').TurnState
+  /** Each version's state, by its text's `textSig` (Retry keeps several versions of a passage). */
+  altStates?: Record<string, import('./story-game').TurnState>
+  /** A player action that ran a slash command (the story kind; out-of-story ones are `Adventure.asides`). */
+  command?: import('./story-game').ActionCommand
 }
 
 // ─── Scene director (story stills and clips) ─────────────────────────────────
@@ -1440,6 +1448,12 @@ export interface Adventure {
   voiceCast?: Record<string, CharacterVoice>
   /** Imported from a Chub chat (`services/chub`). */
   chub?: import('./chub').ChubLink
+  /** The story's game (copied from its scenario at the start, then its own — `@shared/story-game`). */
+  game?: import('./story-game').StoryGame
+  /** Endings this playthrough reached (kept after an Undo, like collected cards). */
+  endings?: import('./story-game').ReachedEnding[]
+  /** Slash commands answered out of the story (recaps, inner thoughts, diaries): shown, never read back into it. */
+  asides?: import('./story-game').StoryAside[]
 }
 
 // ─── Projects, chats, skills, timelines ──────────────────────────────────────
@@ -2052,6 +2066,7 @@ export type CollectionName =
   | 'storyMemory'
   | 'savedPrompts'
   | 'userMemories'
+  | 'storyCommands'
   | 'trash'
 
 export interface CollectionMap {
@@ -2097,6 +2112,8 @@ export interface CollectionMap {
   savedPrompts: SavedPrompt
   /** What Stitch remembers about the user, in every chat (Settings → Memory). */
   userMemories: UserMemory
+  /** The user's own story slash commands, in every story (`@shared/story-game`; a story's own live on it). */
+  storyCommands: import('./story-game').StoryCommand & { createdAt: number; updatedAt: number }
   /** The Trash: what was deleted, waiting to be restored or to go for good (`@shared/trash`, `services/trash.ts`). */
   trash: import('./trash').TrashEntry
 }

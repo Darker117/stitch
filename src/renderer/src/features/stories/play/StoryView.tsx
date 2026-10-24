@@ -1,7 +1,7 @@
 // The story column: AI passages, player actions, streaming text and media.
 import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ChevronLeft, ChevronRight, Clapperboard, Eye, Pencil, RefreshCw, Trash2, Volume2 } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Clapperboard, Eye, Pencil, RefreshCw, Slash, Trash2, Volume2 } from 'lucide-react'
 import type { Adventure, ID, StoryAction } from '@shared/types'
 import { Tooltip } from '@/components/ui/overlay'
 import { cn } from '@/lib/utils'
@@ -15,6 +15,9 @@ import { ActionIcon } from './bits'
 import { TurnMedia } from './TurnMedia'
 import type { PlayController, Streaming } from './usePlay'
 import { useRecent } from '@/lib/recent'
+import type { StoryAside } from '@shared/story-game'
+import { AsideCard, GameBox, PassageText } from './GameCards'
+import { useStoryCommands } from '../engine/game'
 
 function norm(text: string): string {
   return text.replace(/\n{3,}/g, '\n\n')
@@ -160,10 +163,15 @@ const Passage = memo(function Passage({
   onOpen,
   touch,
   selected,
-  onSelect
+  onSelect,
+  turn,
+  latestAi
 }: {
   adv: Adventure
   a: StoryAction
+  /** The story game's turn number at this passage, and whether it's the newest AI passage (its box opens). */
+  turn: number
+  latestAi: boolean
   isLast: boolean
   fresh: boolean
   streaming: Streaming | null
@@ -236,6 +244,14 @@ const Passage = memo(function Passage({
           <div className="min-w-0 flex-1 cursor-text" onClick={() => tap(() => a.type !== 'see' && setEditing(true))}>
             {editing ? (
               <Editor text={a.text} onDone={done} />
+            ) : a.command ? (
+              <p className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1 rounded-full bg-[color-mix(in_oklab,var(--accent)_14%,transparent)] px-2 py-0.5 font-sans text-[0.8em] font-semibold text-accent">
+                  <Slash className="size-[0.85em]" />
+                  {a.command.name}
+                </span>
+                {a.command.input && <span className="whitespace-pre-wrap">{a.command.input}</span>}
+              </p>
             ) : (
               <p className="whitespace-pre-wrap">{a.type === 'see' ? (a.text ? `You see ${a.text.replace(/^you see\s+/i, '')}` : 'You look around.') : playerLine(a.type, a.text)}</p>
             )}
@@ -266,7 +282,7 @@ const Passage = memo(function Passage({
           ) : editing ? (
             <Editor text={a.text} onDone={done} className="whitespace-pre-wrap" />
           ) : (
-            <span className={cn('whitespace-pre-wrap', fresh ? 'st-fresh-line' : 'st-stale-line')}>{norm(a.text)}</span>
+            <PassageText text={norm(a.text)} className={cn('whitespace-pre-wrap', fresh ? 'st-fresh-line' : 'st-stale-line')} />
           )}
         </div>
         {isLast && alts.length > 1 && !live && (
@@ -283,6 +299,7 @@ const Passage = memo(function Passage({
           </div>
         )}
         {toolRow}
+        {!live && <GameBox adv={adv} action={a} turn={turn} latest={latestAi} />}
       </div>
       <TurnMedia adv={adv} action={a} pending={pending} onOpen={onOpen} onAnimate={() => void ctl.animate(a.id)} autoplay={ctl.autoplay} />
     </motion.div>
@@ -306,11 +323,35 @@ export function StoryView({ adv, ctl, animateText, onOpen }: { adv: Adventure; c
   }, [sel])
   // A long story opens on its latest stretch; earlier passages come in as you scroll up (`lib/recent`).
   const { start, top } = useRecent(adv.actions.length, adv.id)
+  // The story game: each passage's turn number, the newest AI passage (its box opens), and the slash commands answered
+  // out of the story, each after the passage it followed (one whose passage is gone goes at the end).
+  const turns: number[] = []
+  let count = 0
+  let latestAi = -1
+  adv.actions.forEach((a, i) => {
+    if (a.type === 'continue') count++
+    turns.push(count)
+    if ((a.type === 'continue' || a.type === 'start') && a.text.trim()) latestAi = i
+  })
+  const commands = useStoryCommands(adv)
+  const ids = new Set(adv.actions.map((a) => a.id))
+  const asides = new Map<string, StoryAside[]>()
+  const loose: StoryAside[] = []
+  for (const x of adv.asides ?? []) {
+    if (ctl.aside?.id === x.id) continue
+    if (x.after && ids.has(x.after)) asides.set(x.after, [...(asides.get(x.after) ?? []), x])
+    else loose.push(x)
+  }
+  const retryAside = (x: StoryAside): void => {
+    const cmd = commands.find((c) => c.id === x.command.id) ?? commands.find((c) => c.name === x.command.name)
+    if (cmd) void ctl.command(cmd, x.input ?? '', x.id)
+  }
+  const asideCard = (x: StoryAside): React.JSX.Element => <AsideCard key={x.id} aside={x} onRemove={() => void ctl.removeAside(x.id)} onRetry={ctl.busy ? undefined : () => retryAside(x)} />
   return (
     <div>
       {start > 0 && <div ref={top} aria-hidden className="h-px" />}
       <AnimatePresence initial={false}>
-        {adv.actions.slice(start).map((a, i) => (
+        {adv.actions.slice(start).flatMap((a, i) => [
           <Passage
             key={a.id}
             adv={adv}
@@ -324,8 +365,13 @@ export function StoryView({ adv, ctl, animateText, onOpen }: { adv: Adventure; c
             touch={touch}
             selected={sel === a.id}
             onSelect={setSel}
-          />
-        ))}
+            turn={turns[start + i]}
+            latestAi={start + i === latestAi}
+          />,
+          ...(asides.get(a.id) ?? []).map(asideCard)
+        ])}
+        {loose.map(asideCard)}
+        {ctl.aside && <AsideCard key={ctl.aside.id} aside={ctl.aside} live />}
       </AnimatePresence>
       {newStream && s && (
         <motion.div key={s.targetId} layout="position" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: 0.3 }} className="my-3">
