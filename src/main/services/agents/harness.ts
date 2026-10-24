@@ -31,6 +31,8 @@ interface Launch {
   imported?: string
   /** Arguments to try once when these are refused (an older build's flag). */
   fallbackArgs?: string[]
+  /** It died on a module it couldn't find: put its home right (true = worth one more start). */
+  repair?: () => boolean
 }
 
 export const agentsHome = (): string => join(app.getPath('userData'), 'agents')
@@ -212,9 +214,19 @@ export class Harness {
       return conn
     } catch (err) {
       this.error = err instanceof Error ? err.message : String(err)
+      // The line that says what went wrong (Node puts it above the stack — the last lines alone only said "at
+      // ModuleJob.syncLink … ERR_MODULE_NOT_FOUND", never which module), then the end of what it wrote.
+      const why = this.log.find((l) => /^\s*(\w*Error\b|Error \[|Cannot find|SyntaxError|TypeError)/.test(l) && !/^\s*at /.test(l))
       const tail = this.log.slice(-4).join('\n')
+      if (why && !tail.includes(why)) this.error += `\n${why}`
       if (tail) this.error += `\n${tail}`
+      console.warn(`[agents] ${HARNESS_NAME[this.id]} start failed — its output:\n${this.log.slice(-40).join('\n')}`)
       this.stop()
+      // A module it couldn't find: its home is put right once and it starts again.
+      if (!retry && launch.repair && /ERR_MODULE_NOT_FOUND|Cannot find (module|package)/i.test(this.log.join('\n')) && launch.repair()) {
+        this.log = []
+        return this.start(true)
+      }
       // An older build that doesn't know the flag (Gemini CLI before --acp): once with the one it knows.
       if (!retry && launch.fallbackArgs && /unknown (argument|option)|unrecognized|not a valid|invalid option/i.test(this.log.slice(-8).join(' '))) return this.start(true)
       throw new Error(this.error)

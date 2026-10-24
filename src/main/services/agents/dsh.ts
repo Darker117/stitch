@@ -18,6 +18,7 @@ import { parseYaml } from '@shared/skills'
 import { getSettings } from '../../settings'
 import { agentsServer } from './mcp'
 import { bridgeModelId, bridgeModels } from './model-bridge'
+import { freshProfiles } from './dsh-home'
 
 export interface DshLaunch {
   command: string
@@ -30,7 +31,10 @@ export interface DshLaunch {
   home: string
   /** The user's own dsh home whose settings were imported. */
   imported?: string
+  /** Its home put right after it died on a missing module (`freshProfiles`). */
+  repair?: () => boolean
 }
+
 
 function pkgVersion(file: string): string | undefined {
   try {
@@ -333,6 +337,9 @@ export async function launchDsh(): Promise<DshLaunch | null> {
   const cwd = join(app.getPath('userData'), 'agents', 'launch')
   mkdirSync(cwd, { recursive: true })
   const runtime = runtimeFor(found.version)
+  // Only the bundle's own links belong in its home (a profile mixing another install's is made fresh).
+  const modules = found.bundled ? join(found.bin, '..', '..', '..', '..') : undefined
+  if (modules) freshProfiles(home, modules)
   return {
     command: runtime.command,
     args: [found.bin, '--profile', 'acp', '--patch', patch],
@@ -343,7 +350,8 @@ export async function launchDsh(): Promise<DshLaunch | null> {
     version: found.version,
     bundled: found.bundled,
     home,
-    imported: user && (Object.keys(user.providers).length || user.skills) ? user.home : undefined
+    imported: user && (Object.keys(user.providers).length || user.skills) ? user.home : undefined,
+    repair: () => (modules ? freshProfiles(home, modules, true) : false)
   }
 }
 
