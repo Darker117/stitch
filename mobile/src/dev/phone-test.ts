@@ -7,6 +7,7 @@ import { pickPhoneFiles, prepareUpload } from '../bridge/files'
 import type { MindState } from '@shared/mind/types'
 import { phoneTextModel } from '../device/llm'
 import { dreamLine, dreamOnce, mindTestParts } from '../mind'
+import { StitchLend } from '../lend/native'
 
 interface TestPc {
   base: string
@@ -114,6 +115,18 @@ export function installPhoneTest(): void {
         const merged = await rpc({ base, token }, 'mind:merge', [{ dreams: [dream] }])
         return { ms: Date.now() - t0, dream: dream.reading.dream, line: dreamLine(dream.reading.dream), merged }
       }
+    },
+    /**
+     * Lending this phone to a test PC (`lend/`): its lending token over the test PC's dev pairing, then the native
+     * service pinned to `base` (e.g. http://127.0.0.1:47901 behind `adb reverse`). `off()` switches it off again.
+     */
+    lend: {
+      async on(base: string, token: string): Promise<unknown> {
+        const r = (await rpc({ base, token }, 'pool:phoneJoin', [{ renew: true }])) as { id: string; token?: string; pcName: string }
+        return StitchLend.configure({ enabled: true, urls: [base], token: r.token, id: r.id, pcName: r.pcName })
+      },
+      off: () => StitchLend.configure({ enabled: false }),
+      status: () => StitchLend.status()
     },
     /** A test PC's file onto the phone with the native save Download uses (its media URL, like `mediaUrl`). */
     async saveFromPc(base: string, token: string, path: string, name: string, mime?: string): Promise<unknown> {

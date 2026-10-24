@@ -34,6 +34,7 @@ import { llamaHardware, setLlamaCpuFeatures } from './hardware'
 import {
   checkLlamaUpdates,
   ensureLlama,
+  ensureLlamaBuild,
   exe,
   failNext,
   installedLlama,
@@ -137,6 +138,8 @@ let usedNodes: { node: string; gpu: number; tag: string }[] = []
 interface Host {
   online: boolean
   rec: { name: string }
+  /** The only llama.cpp build it lends with (the phone app's): loads that use it run on that build. */
+  fixedBuild?: string
   call(op: 'rpc.start' | 'rpc.stop', args: { gpu?: number; tag?: string }, timeout?: number): Promise<unknown>
   service(kind: 'rpc', gpu: number): { state: string; progress?: number } | undefined
   tunnel(kind: 'rpc', gpu: number): Promise<number>
@@ -217,7 +220,7 @@ export async function llamaDevices(): Promise<LlamaDevice[]> {
   for (const h of poolHosts()) {
     for (const g of h.hw?.gpus ?? []) {
       const key = `${h.id}:${g.index}`
-      out.push({ key, label: short(g.name), pc: h.rec.name, memTotal: g.memTotal, memFree: Math.max(0, g.memTotal - g.memUsed - (nodeReserve.get(key) ?? 0)), online: h.online, index: g.index, node: h.id, slow: h.slow })
+      out.push({ key, label: short(g.name), pc: h.rec.name, memTotal: g.memTotal, memFree: Math.max(0, g.memTotal - g.memUsed - (nodeReserve.get(key) ?? 0)), online: h.online, index: g.index, node: h.id, slow: h.slow, ...(h.why ? { why: h.why } : {}) })
     }
   }
   return out
@@ -765,8 +768,8 @@ async function doLoad(want: Want): Promise<void> {
     const build = await buildForLoad(gen)
     alive()
     try {
-      await loadWith(build.inst, want, gen)
-      if (build.isNext) {
+      const used = await loadWith(build.inst, want, gen)
+      if (build.isNext && used.dir === build.inst.dir) {
         promoteNext(build.inst)
         log(`[stitch] llama.cpp ${build.inst.tag} works — it's now the build in use`)
       }
@@ -805,7 +808,7 @@ function explain(tail: string[], entry: ModelEntry, ctx: number, tag: string): s
   return line ? line.replace(/^[\d.]+\s+[EWI]\s+/, '').replace(/^.*?(error|failed)/i, '$1') : 'llama-server stopped while loading — see the log'
 }
 
-async function loadWith(inst: LlamaInstall, want: Want, gen = generation): Promise<void> {
+async function loadWith(inst: LlamaInstall, want: Want, gen = generation, switched = false): Promise<LlamaInstall> {
   const { entry, ctx } = want
   const alive = aliveCheck(gen)
   alive()
@@ -825,6 +828,18 @@ async function loadWith(inst: LlamaInstall, want: Want, gen = generation): Promi
   for (const w of plan.warnings) log(`[stitch] note: ${w}`)
   set({ plan })
   if (plan.blocked) throw new LoadError(plan.blocked, true)
+
+  // A device that lends with one build only (the Stitch phone app's): this load runs on that build, installed next to
+  // the one in use when needed (RPC only works between the same builds; linked PCs and workers follow the tag).
+  const fixed = !switched ? use.devices.map((d) => (d.node ? hostLink(d.node)?.fixedBuild : undefined)).find((t) => t && t !== inst.tag) : undefined
+  if (fixed) {
+    const who = use.devices.find((d) => d.node && hostLink(d.node)?.fixedBuild === fixed)?.pc ?? 'A device'
+    log(`[stitch] ${who} lends with llama.cpp ${fixed} — loading with that build`)
+    set({ step: { label: `Getting llama.cpp ${fixed} (what ${who} lends with)` } })
+    const other = await ensureLlamaBuild(fixed, inst.flavor, progressFor(gen))
+    alive()
+    return loadWith(other, want, gen, true)
+  }
 
   // Nodes: rpc-server on each chosen GPU (installing the same llama.cpp build there first). A GPU
   // still serving an older build from a previous load restarts on this one (RPC must match).
@@ -917,6 +932,9 @@ async function loadWith(inst: LlamaInstall, want: Want, gen = generation): Promi
   // Vision models: load the projector so chats can send images (never fetched from the internet).
   const proj = mmprojFor(entry.path)
   if (proj) args.push('--mmproj', proj)
+  // The projector goes to the first GPU-type device llama.cpp knows: with no GPU of this PC in the load, that's a device
+  // lending its CPU (an RPC device), which then held ~1 GB its plan never gave it. It stays on this PC's CPU then.
+  if (proj && use.devices.some((d) => d.slow) && !use.devices.some((d) => !d.node || !d.slow)) args.push('--no-mmproj-offload')
   // Level 4 logs the buffers each device gets, which the placement view reads.
   if (caps.verbosity) args.push('-lv', '4')
   if (order.length) {
@@ -1013,6 +1031,7 @@ async function loadWith(inst: LlamaInstall, want: Want, gen = generation): Promi
       if (Array.isArray(s) && status.port === port) set({ slots: s.length })
     })
     .catch(() => {})
+  return inst
 }
 
 /** Reads llama.cpp's load log: buffers per device, layers on GPU, CPU features. */

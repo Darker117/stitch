@@ -41,6 +41,8 @@ const SILENT_MS = 40_000
 interface StoredDevice {
   id: string
   name: string
+  /** A paired phone lending through the Stitch app (its remote device id): it joins with `pool:phoneJoin`, no code. */
+  phone?: string
   tokenHash: string
   pairedAt: number
   lastSeen?: number
@@ -255,12 +257,14 @@ function cleanInfo(v: unknown): PoolInfo | undefined {
   if (Array.isArray(i.models)) out.models = i.models.slice(0, 200).map((m: Record<string, unknown>) => ({ name: str(m.name, 200), size: num(m.size) })).filter((m) => m.name.toLowerCase().endsWith('.gguf'))
   if (Array.isArray(i.builds)) out.builds = i.builds.slice(0, 20).map((x) => str(x, 40))
   if (i.ownBuild) out.ownBuild = true
+  if (typeof i.fixedBuild === 'string' && /^b\d{1,8}$/.test(i.fixedBuild)) out.fixedBuild = i.fixedBuild
+  if (typeof i.thermal === 'string') out.thermal = str(i.thermal, 20)
   return out
 }
 
 /** What a report says that's worth keeping on disk. */
 function stableSig(i: PoolInfo): string {
-  return JSON.stringify([i.name, i.platform, i.arch, i.model, i.cpu, i.ram.total, i.gpus?.map((g) => [g.name, g.memTotal]), i.models, i.builds, i.ownBuild, !!i.battery])
+  return JSON.stringify([i.name, i.platform, i.arch, i.model, i.cpu, i.ram.total, i.gpus?.map((g) => [g.name, g.memTotal]), i.models, i.builds, i.ownBuild, i.fixedBuild, !!i.battery])
 }
 
 // ─── The build a device runs (this PC's exact llama.cpp, for its platform) ───
@@ -273,6 +277,7 @@ interface Build {
 async function buildFor(rec: StoredDevice, tag: string): Promise<Build> {
   const info = rec.info
   if (!info) throw new Error(`${rec.name} hasn’t said what it is yet`)
+  if (info.fixedBuild && info.fixedBuild !== tag) throw new Error(`${rec.name} lends with llama.cpp ${info.fixedBuild}, and this load uses ${tag}`)
   if (info.ownBuild || info.builds?.includes(tag)) return { tag, files: [] }
   const all = await llamaReleaseFiles(tag)
   const names = poolAssets(tag, info, all.map((f) => f.name))
@@ -417,7 +422,7 @@ function pairingView(): PoolPairing {
 function view(rec: StoredDevice): PoolDevice {
   const conn = conns.get(rec.id)
   const online = !!conn
-  const a = poolAvailable({ online, info: rec.info, policy: rec.policy })
+  const a = poolAvailable({ online, info: rec.info, policy: rec.policy }, lendingNow.has(rec.id))
   const llm = tunnels.get(`${rec.id}:llm`)
   return {
     id: rec.id,
@@ -521,6 +526,10 @@ export interface PoolHost {
   online: boolean
   /** No GPU: its layers run on its CPU over the network — last resort. */
   slow: boolean
+  /** The only llama.cpp build it lends with (the phone app's): the text engine loads with that build when it's used. */
+  fixedBuild?: string
+  /** Why it can't lend now. */
+  why?: string
   hw?: { at: number; gpus: { index: number; name: string; memTotal: number; memUsed: number; shared?: boolean }[] }
   call(op: 'rpc.start' | 'rpc.stop', args: { gpu?: number; tag?: string }, timeout?: number): Promise<unknown>
   service(kind: 'rpc', gpu: number): PoolService | undefined
@@ -538,6 +547,8 @@ function host(rec: StoredDevice): PoolHost {
     rec: { name: rec.name },
     online: v.online && v.available,
     slow: !g,
+    fixedBuild: rec.info?.fixedBuild,
+    why: v.why,
     hw: rec.info ? { at: rec.lastSeen ?? Date.now(), gpus: [{ index: 0, name: g ? g.name : 'CPU + RAM', memTotal: total, memUsed: Math.max(0, total - room), shared: true }] } : undefined,
     async call(op, args, timeout) {
       const conn = conns.get(rec.id)
@@ -547,7 +558,7 @@ function host(rec: StoredDevice): PoolHost {
         changed()
         return conn.request('rpc.stop', {}, timeout ?? 15_000)
       }
-      const a = poolAvailable({ online: true, info: rec.info, policy: rec.policy })
+      const a = poolAvailable({ online: true, info: rec.info, policy: rec.policy }, lendingNow.has(rec.id))
       if (!a.ok) throw new Error(`${rec.name}: ${a.why}`)
       const build = await buildFor(rec, args.tag ?? '')
       const res = await conn.request('rpc.start', { ...build }, timeout ?? 30 * 60_000)
@@ -739,9 +750,44 @@ async function removeDevice(id: string): Promise<void> {
   void applyRemote()
 }
 
+/** A phone unpaired from Settings → Phone: its lending goes with it. */
+function phoneGone(deviceId: string): void {
+  const rec = load().devices.find((d) => d.phone === deviceId)
+  if (rec) void removeDevice(rec.id)
+}
+
 export function registerPool(): void {
   // The server runs while a device is paired or one is pairing.
-  setWorkerEndpoints(endpoints, () => pairingOpen() || load().devices.length > 0)
+  setWorkerEndpoints(endpoints, () => pairingOpen() || load().devices.length > 0, phoneGone)
+
+  // A paired phone lends through the Stitch app: no code — its pairing already says who it is (the remote server
+  // passes the calling phone as `caller`; a call from the PC's own window has none). A fresh token when it switches
+  // lending on (`renew`; an older one stops working) or has none here yet; otherwise only this PC's addresses.
+  handle('pool:phoneJoin', async (req, caller) => {
+    if (!caller?.deviceId) throw new Error('Only the Stitch phone app lends this way — other devices pair with a code (Add a device).')
+    const s = load()
+    let rec = s.devices.find((d) => d.phone === caller.deviceId)
+    const info = cleanInfo(req?.info)
+    let token: string | undefined
+    if (!rec) {
+      token = randomBytes(32).toString('base64url')
+      rec = { id: randomBytes(6).toString('hex'), name: (req?.name || caller.name || 'Phone').slice(0, 60), phone: caller.deviceId, tokenHash: hashToken(token), pairedAt: Date.now(), policy: { ...DEFAULT_POLICY }, info }
+      s.devices.push(rec)
+      console.warn(`[pool] ${rec.name} lends through the Stitch app`)
+    } else {
+      if (info) rec.info = info
+      if (req?.renew) {
+        token = randomBytes(32).toString('base64url')
+        rec.tokenHash = hashToken(token)
+        conns.get(rec.id)?.close()
+      }
+    }
+    save(true)
+    changed()
+    await applyRemote()
+    const urls = localHosts().map((h) => `http://${h.address}:${remotePort()}`)
+    return { id: rec.id, token, pcId: pcId(), pcName: pcName(), urls }
+  })
 
   handle('pool:list', () => poolDevices())
   handle('pool:pair', async () => {

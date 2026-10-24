@@ -642,6 +642,8 @@ export interface LlamaDevice {
   node?: string
   /** A device without a GPU (its CPU over the network): used only when this PC's GPUs and RAM can't hold the model. */
   slow?: boolean
+  /** Why it can't be used now, when it says (a lent device on battery, too warm, short of memory). */
+  why?: string
 }
 
 /** Something that holds GPU memory and can let go of it on request (Free GPU memory). */
@@ -1256,6 +1258,8 @@ export interface IpcInvoke {
   'pool:set': [[id: string, patch: { name?: string; policy?: Partial<import('./pool').PoolPolicy> }], import('./pool').PoolDevice]
   /** Forget a device (told to forget this PC too when it's online). PC-only. */
   'pool:remove': [[id: string], void]
+  /** The Stitch phone app switching lending on: its lending token and this PC's LAN / Tailscale addresses (the remote server fills in `caller` from the phone's pairing). */
+  'pool:phoneJoin': [[req: { name?: string; info?: import('./pool').PoolInfo; renew?: boolean }, caller?: { deviceId: string; name: string }], { id: string; token?: string; pcId: string; pcName: string; urls: string[] }]
 
   // computers (Settings → Computers): link other Stitch PCs and use their GPUs
   /** Also keeps live hardware sampling on for a minute (the page calls it periodically). */

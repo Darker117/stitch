@@ -27,6 +27,7 @@ const anywhere = new Anywhere(() => {
 let nodeEndpoints: NodeEndpoints | null = null
 let workerEndpoints: NodeEndpoints | null = null
 let workersWanted: () => boolean = () => false
+let phoneRevoked: ((deviceId: string) => void) | undefined
 
 // This PC's own Wi-Fi network for phones in the same place without a router or internet.
 const direct = new DirectWifi(
@@ -48,6 +49,7 @@ const server = new RemoteServer({
   phonesAllowed: () => getSettings().remote.enabled,
   node: () => nodeEndpoints,
   worker: () => workerEndpoints,
+  revoked: (id) => phoneRevoked?.(id),
   direct: () => direct.credentials()
 })
 
@@ -57,9 +59,10 @@ export function setNodeEndpoints(e: NodeEndpoints): void {
 }
 
 /** Settings → Computers → Devices: devices lending their hardware link on this server (services/pool); `wanted` = it must run for them. */
-export function setWorkerEndpoints(e: NodeEndpoints, wanted: () => boolean): void {
+export function setWorkerEndpoints(e: NodeEndpoints, wanted: () => boolean, revoked?: (deviceId: string) => void): void {
   workerEndpoints = e
   workersWanted = wanted
+  phoneRevoked = revoked
 }
 
 const nodeRole = (): boolean => getSettings().cluster?.role === 'node'

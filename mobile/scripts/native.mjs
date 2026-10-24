@@ -5,6 +5,10 @@
 //                                 ggml-vulkan CMake is patched to take a prebuilt vulkan-shaders-gen (below).
 //   src/stable-diffusion.cpp      stable-diffusion.cpp at SDCPP, built against llama.cpp's ggml (one shared ggml for
 //                                 both runtimes); its 30 MB of non-CLIP tokenizer vocabularies are dropped.
+//   src/llama-rpc                 ggml at the PC's llama.cpp build (LLAMA_RPC): the phone's RPC server for lending its memory
+//                                 to the PC's text engine (android/stitch-rpc). RPC only works between the same builds —
+//                                 the phone's own runtime above is older — so it's a separate copy, in its own library
+//                                 and process.
 //   src/kleidiai                  Arm KleidiAI (ggml's optional ARM micro-kernels; ggml would fetch it at configure time)
 //   src/Vulkan-Headers, src/SPIRV-Headers     headers for ggml's Vulkan backend (the NDK's are too old)
 //   host/                         build-machine tools for the Vulkan shaders: Khronos' glslang release, a glslc shim
@@ -33,6 +37,9 @@ const SHIM = join(MOBILE, 'scripts', 'native', 'glslc-shim.cpp')
 // is compiled against llama.cpp's ggml in its upstream-ggml mode (SD_USE_UPSTREAM_GGML): bump the two together and
 // check that stable-diffusion.cpp still builds. KleidiAI must match what llama.cpp's ggml-cpu CMake asks for.
 const LLAMA = { tag: 'v0.5.0', commit: '7fe450e19305b828c199d602c23a8337aaa1f03b' }
+// The phone lends its memory over llama.cpp RPC, which needs the PC's exact build: keep this at the bNNNN tag Stitch on
+// the PC installs (Text engine → Runtime). A PC on another build loads with this one when the phone is in its plan.
+const LLAMA_RPC = { tag: 'b11826', commit: 'a08ab75ae74c36c15accc6c682a989a9e98dbfd2' }
 const SDCPP = { tag: 'master-920-2f88688', commit: '2f886889e6e8b78738d6b87f7191f6018557c551' }
 const KLEIDIAI = { version: 'v1.24.0', md5: '2f02ebe29573d45813e671eb304f2a00' }
 const VULKAN_SDK = { tag: 'vulkan-sdk-1.4.357.0', headers: 'e87dce08116151f6b6d7de6b6faf41498e87e6cf848ff16fa3bd5402190ad4a3', spirv: '4d703067a7e06331ccb37bdfed3f9b7879cc61969a2689ae95c95db34a47ff07' }
@@ -179,7 +186,7 @@ function hostCompiler() {
 
 const tools = sdkTools()
 const stamp = readJson(join(OUT, 'build.json'))
-const want = { format: FORMAT, llama: LLAMA.commit, sdcpp: SDCPP.commit, kleidiai: KLEIDIAI.version, vulkanSdk: VULKAN_SDK.tag, glslang: GLSLANG.version }
+const want = { format: FORMAT, llama: LLAMA.commit, llamaRpc: LLAMA_RPC.commit, sdcpp: SDCPP.commit, kleidiai: KLEIDIAI.version, vulkanSdk: VULKAN_SDK.tag, glslang: GLSLANG.version }
 const same = (k) => stamp?.[k] === want[k]
 if (force) rm(SRC)
 
@@ -190,6 +197,14 @@ if (!same('format') || !same('llama') || !existsSync(join(llamaDir, 'CMakeLists.
   log(`extracting llama.cpp ${LLAMA.tag}`)
   extractTree(tgz, `llama.cpp-${LLAMA.commit}`, llamaDir, ['CMakeLists.txt', 'LICENSE', 'cmake', 'common', 'ggml', 'include', 'licenses', 'src', 'vendor'])
   patchVulkanCmake(join(llamaDir, 'ggml', 'src', 'ggml-vulkan', 'CMakeLists.txt'))
+}
+
+// 1b. ggml at the PC's build, for the RPC server the phone lends its memory with (only ggml is needed).
+const rpcDir = join(SRC, 'llama-rpc')
+if (!same('format') || !same('llamaRpc') || !existsSync(join(rpcDir, 'ggml', 'CMakeLists.txt'))) {
+  const tgz = await download(`https://codeload.github.com/ggml-org/llama.cpp/tar.gz/${LLAMA_RPC.commit}`, join(CACHE, `llama.cpp-${LLAMA_RPC.commit}.tar.gz`))
+  log(`extracting ggml at llama.cpp ${LLAMA_RPC.tag} (lending)`)
+  extractTree(tgz, `llama.cpp-${LLAMA_RPC.commit}`, rpcDir, ['LICENSE', 'ggml'])
 }
 
 // 2. stable-diffusion.cpp (library sources only).
@@ -236,16 +251,18 @@ if (wantVulkan) {
 const build = {
   ...want,
   llamaTag: LLAMA.tag,
+  rpcTag: LLAMA_RPC.tag,
   sdcppTag: SDCPP.tag,
   ndkVersion: tools.ndkVersion,
   cmakeVersion: tools.cmakeVersion,
   llamaDir: slash(llamaDir),
+  rpcGgmlDir: slash(join(rpcDir, 'ggml')),
   sdcppDir: slash(sdDir),
   kleidiaiDir: slash(kaiDir),
   vulkan: vulkan ?? false
 }
 writeFileSync(join(OUT, 'build.json'), JSON.stringify(build, null, 2) + '\n')
-log(`ready: llama.cpp ${LLAMA.tag}, stable-diffusion.cpp ${SDCPP.tag}, NDK ${tools.ndkVersion}, CMake ${tools.cmakeVersion}, Vulkan ${vulkan ? 'on' : 'off'}`)
+log(`ready: llama.cpp ${LLAMA.tag} (lending: ${LLAMA_RPC.tag}), stable-diffusion.cpp ${SDCPP.tag}, NDK ${tools.ndkVersion}, CMake ${tools.cmakeVersion}, Vulkan ${vulkan ? 'on' : 'off'}`)
 
 // ─── Vulkan ───────────────────────────────────────────────────────────────────
 

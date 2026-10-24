@@ -157,6 +157,8 @@ export interface RemoteHooks {
   node: () => NodeEndpoints | null
   /** Devices lending their hardware, under /api/worker/ (src/main/services/pool). Their own tokens too. */
   worker: () => NodeEndpoints | null
+  /** A phone was unpaired (its lending goes too). */
+  revoked?: (deviceId: string) => void
   /** This PC's own Wi-Fi network for phones (`direct.ts`), when it hosts one: sent only to paired phones. */
   direct: () => { ssid: string; pass: string } | undefined
 }
@@ -398,6 +400,7 @@ export class RemoteServer {
   /** Revoke a device and drop its live connection. */
   revoke(id: string): void {
     removeDevice(id)
+    this.hooks.revoked?.(id)
     for (const [key, s] of this.sessions) if (s.deviceId === id) this.sessions.delete(key)
     for (const c of this.clients) if (c.device.id === id) c.ws.close(4003, 'Unpaired from the PC')
     this.closeVoices(id)
@@ -740,6 +743,8 @@ export class RemoteServer {
         answer = { ok: true, v: null }
       } else {
         if (BLOCKED.has(ch) && !phonePathOk(ch, args)) throw new Error(`${ch} is only available on the PC`)
+        // Lending this phone (services/pool): who's asking is its pairing, never what it says.
+        if (ch === 'pool:phoneJoin') args[1] = { deviceId: client.device.id, name: client.device.name }
         // A skill's web access is what the user granted it on the PC, never what the phone says it was.
         if (ch === 'skills:fetch' && args[0] && typeof args[0] === 'object') {
           const req = args[0] as SkillFetchRequest

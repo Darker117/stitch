@@ -63,6 +63,8 @@ ok(/battery/.test(P.poolAvailable({ ...base, info: { ...base.info, battery: { le
 ok(P.poolAvailable({ ...base, policy: { ...base.policy, onlyCharging: false }, info: { ...base.info, battery: { level: 0.8, charging: false } } }).ok, '…unless the user allows it')
 ok(/warm/.test(P.poolAvailable({ ...base, info: { ...base.info, tempC: 81 } }).why ?? ''), 'too warm: no')
 ok(Math.abs(P.poolRam(base) - 4.5 * GB) < 1e6, 'it lends its free RAM less what it keeps for itself (1.5 GB)')
+ok(/overheating/.test(P.poolAvailable({ ...base, info: { ...base.info, thermal: 'severe' } }).why ?? ''), 'Android says it’s overheating: no')
+ok(!P.poolAvailable({ ...base, info: { ...base.info, ram: { total: 8 * GB, free: 1.6 * GB } } }).ok && P.poolAvailable({ ...base, info: { ...base.info, ram: { total: 8 * GB, free: 1.6 * GB } } }, true).ok, 'its free memory went into what it lends: still available while lending')
 ok(P.poolKind({ platform: 'linux', arch: 'aarch64', model: 'Raspberry Pi 5 Model B Rev 1.0' }) === 'pi' && P.poolKind({ platform: 'android', arch: 'aarch64', model: 'Google Pixel Tablet (tablet)' }) === 'tablet' && P.poolKind({ platform: 'android', arch: 'aarch64', model: 'Google Pixel 8a' }) === 'phone', 'what kind of device it is')
 
 // ─── The planner ─────────────────────────────────────────────────────────────
@@ -91,6 +93,9 @@ const piShare = r.plan.devices.filter((d) => d.key.startsWith('pool:')).reduce((
 ok(piShare > 4 * GB && piShare < 20 * GB, `the devices take only the overflow (~${(piShare / GB).toFixed(1)} GB)`)
 ok(r.use.fit === false && Array.isArray(r.use.ts) && r.use.ts.length === r.use.devices.length && typeof r.use.ngl === 'number' && r.use.ngl < 48, 'an exact split: --tensor-split per device, the first layers in this PC’s RAM')
 ok(r.plan.warnings.some((w) => /over the network/.test(w)), 'and it warns that part runs over the network')
+r = L.planLoad({ cfg: { strategy: 'manual', devices: [], off: ['local:0'], guardrail: 'balanced' }, devices: [gpu, pi], model: model(10), ctx: 8192, ram: { total: 32 * GB, free: 20 * GB } })
+const onPi = r.plan.devices.find((d) => d.key === pi.key)?.bytes ?? 0
+ok(!r.plan.blocked && r.use.fit === false && onPi <= pi.memFree && onPi > 3 * GB && typeof r.use.ngl === 'number' && r.use.ngl < 48, `a manual split onto a CPU device: exact (~${(onPi / GB).toFixed(1)} GB of its 6 free), never llama.cpp's fit — its CPU reports all its RAM as free`)
 r = L.planLoad({ cfg, devices: [gpu, { ...pi, memFree: GB }], model: model(60), ctx: 8192, ram: { total: 32 * GB, free: 12 * GB } })
 ok(!!r.plan.blocked && r.plan.skipped.some((s) => /Even with it/.test(s.reason)), 'too big even with the device: blocked, and it says so')
 
@@ -120,7 +125,7 @@ if (!py || !llamaDir || !existsSync(llamaDir)) {
     'cluster/node': `export function lanRequest(req, ip) { return ip === '127.0.0.1' || ip === '::1' }`,
     'remote/devices': `import { createHash } from 'node:crypto'; export const hashToken = (t) => createHash('sha256').update(t).digest('hex'); export const pcId = () => 'pc-test'`,
     'remote/server': `export function localHosts() { return [{ address: '127.0.0.1', label: 'LAN' }] } export function pcName() { return 'Test PC' }`,
-    remote: `export function remotePort() { return ${g}.port } export async function applyRemote() {} export function setWorkerEndpoints(e, wanted) { ${g}.endpoints = e; ${g}.wanted = wanted }`,
+    remote: `export function remotePort() { return ${g}.port } export async function applyRemote() {} export function setWorkerEndpoints(e, wanted, revoked) { ${g}.endpoints = e; ${g}.wanted = wanted; ${g}.revoked = revoked }`,
     'llama/install': `export function installedLlama() { return { tag: 'b11826', flavor: 'cpu', dir: ${JSON.stringify(llamaDir)} } } export async function llamaReleaseFiles() { throw new Error('offline in the test') }`
   }
   const stubFor = (p) => {
@@ -293,6 +298,35 @@ if (!py || !llamaDir || !existsSync(llamaDir)) {
       q.end()
     })
     ok(refused === 401, 'its old token is refused')
+
+    // The Stitch phone app: no code — its pairing says who it is (the remote server passes `caller`).
+    const tryLink = (token) =>
+      new Promise((res) => {
+        const q = request(`${pc}/api/worker/link`, { headers: { Authorization: `Bearer ${token}`, Connection: 'Upgrade', Upgrade: 'stitch-worker' } })
+        q.on('upgrade', (_r, sock) => {
+          sock.destroy()
+          res(101)
+        })
+        q.on('response', (r) => res(r.statusCode))
+        q.on('error', () => res(0))
+        q.end()
+      })
+    const noCaller = await H['pool:phoneJoin']({ renew: true }).then(() => 'ok', (e) => e.message)
+    ok(/Only the Stitch phone app/.test(noCaller), 'joining without a paired phone behind it: refused')
+    const caller = { deviceId: 'phone-1', name: 'Pixel 8a' }
+    const j1 = await H['pool:phoneJoin']({ renew: true, info: { name: 'Pixel 8a', platform: 'android', arch: 'aarch64', cpu: { name: 'Google Tensor G3', cores: 9 }, ram: { total: 8 * GB, free: 4 * GB }, worker: 'app 0.35.0', fixedBuild: 'b11826', ownBuild: true, thermal: 'none' } }, caller)
+    ok(j1.token?.length > 30 && j1.urls[0] === `http://127.0.0.1:${port}` && j1.pcName === 'Test PC', 'a phone joins with its pairing: a token and this PC’s addresses')
+    const listed = (await H['pool:list']()).find((d) => d.id === j1.id)
+    ok(listed?.kind === 'phone' && listed.info?.fixedBuild === 'b11826', 'it shows as a phone that lends with llama.cpp b11826')
+    const j2 = await H['pool:phoneJoin']({}, caller)
+    ok(j2.id === j1.id && !j2.token && (await tryLink(j1.token)) === 101, 'joining again (a reconnect): same device, no new token — the one it has still works')
+    const j3 = await H['pool:phoneJoin']({ renew: true }, caller)
+    ok(j3.token && j3.token !== j1.token && (await tryLink(j1.token)) === 401 && (await tryLink(j3.token)) === 101, 'switched on again: a new token, the old one stops working')
+    const fixedHost = M.poolHost(`pool:${j1.id}`)
+    ok(fixedHost?.fixedBuild === 'b11826', 'the text engine sees the build it lends with')
+    S.revoked('phone-1')
+    await sleep(300)
+    ok(!(await H['pool:list']()).some((d) => d.id === j1.id), 'the phone unpaired from Settings → Phone: its lending goes too')
     if (failed) console.log(wlog.split('\n').slice(-30).join('\n'))
   } finally {
     // The worker and anything it started (rpc-server, llama-server) go.

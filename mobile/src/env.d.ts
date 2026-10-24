@@ -10,7 +10,15 @@ interface StitchBridgeShape {
   pathForFile: (file: File) => string
   platform: string
   mediaUrl?: (url: string, opts?: { thumb?: number }) => string
-  phone?: { openFile: (path: string) => Promise<void> }
+  phone?: {
+    openFile: (path: string) => Promise<void>
+    /** Lending this phone to the PC's text engine (src/lend). */
+    lend?: {
+      status: () => Promise<import('@shared/pool').PhoneLendStatus>
+      setEnabled: (on: boolean) => Promise<import('@shared/pool').PhoneLendStatus>
+      onChange: (fn: (s: import('@shared/pool').PhoneLendStatus) => void) => () => void
+    }
+  }
 }
 
 interface Window {

@@ -30,6 +30,7 @@ import { installDevice } from './device'
 import { installThermal } from './device/thermal'
 import { engage, installOffline, offlineCopyExists, useOfflineMode } from './offline'
 import { installMind } from './mind'
+import { installLend } from './lend'
 import { guardRoutes } from './offline/guard'
 import { ConnectScreen, pairFromQr } from './pair/ConnectScreen'
 import { installBackButton } from './shell/back'
@@ -225,6 +226,7 @@ export async function boot(): Promise<void> {
   await installInsets()
   await installOffline()
   void installMind()
+  installLend()
 
   // The link rests in the background unless something needs the PC: a call, music or the radio, a reply being
   // written, an upload / download, a render on this phone (`connection.ts rest`).

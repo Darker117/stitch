@@ -4,13 +4,13 @@
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Battery, BatteryCharging, Check, Copy, Cpu, Laptop, Layers, Microchip, Monitor, Plus, Server, SlidersHorizontal, Smartphone, Tablet, Thermometer, Trash2 } from 'lucide-react'
-import { poolRam, poolSummary, type PoolDevice, type PoolKind, type PoolPairing, type PoolPolicy } from '@shared/pool'
+import { poolRam, poolSummary, type PhoneLendStatus, type PoolDevice, type PoolKind, type PoolPairing, type PoolPolicy } from '@shared/pool'
 import { errorText, invoke, on } from '@/lib/api'
 import { cn, formatBytes, timeAgo } from '@/lib/utils'
 import { ease, spring, stagger, rise } from '@/lib/motion'
 import { isPhone, useCompact } from '@/lib/platform'
 import { Button, IconButton } from '@/components/ui/button'
-import { Segmented, SliderField, SwitchRow } from '@/components/ui/controls'
+import { Segmented, SliderField, Switch, SwitchRow } from '@/components/ui/controls'
 import { Badge, SectionTitle, Spinner, StatusDot } from '@/components/ui/misc'
 import { Dialog } from '@/components/ui/overlay'
 import { usePoolDevices } from '@/stores/pool'
@@ -261,11 +261,74 @@ function DeviceCard({ d }: { d: PoolDevice }): React.JSX.Element {
   )
 }
 
+// ─── This phone (the Stitch app on Android) ──────────────────────────────────
+
+function usePhoneLend(): PhoneLendStatus | null {
+  const lend = window.stitch.phone?.lend
+  const [s, setS] = useState<PhoneLendStatus | null>(null)
+  useEffect(() => {
+    if (!lend) return
+    void lend.status().then(setS).catch(() => {})
+    return lend.onChange(setS)
+  }, [lend])
+  return s
+}
+
+function ThisPhone({ device }: { device?: PoolDevice }): React.JSX.Element | null {
+  const lend = window.stitch.phone?.lend
+  const s = usePhoneLend()
+  const [busy, setBusy] = useState(false)
+  if (!lend || !s) return null
+  const pc = s.pcName ?? 'your PC'
+  const toggle = async (on: boolean): Promise<void> => {
+    setBusy(true)
+    try {
+      await lend.setEnabled(on)
+    } catch (err) {
+      toast.error('Lend this phone', errorText(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const line = !s.supported
+    ? 'This phone’s processor can’t run the lending build.'
+    : !s.enabled
+      ? s.state === 'unpaired'
+        ? 'Your PC no longer knew this phone — switch it on again to lend.'
+        : `Lend its memory to ${pc}’s text model — only when a model doesn’t fit the PC, and only while it’s charging. A notification shows while it’s on.`
+      : s.state === 'linked'
+        ? device?.lending
+          ? `Holding part of ${pc}’s text model`
+          : `Linked to ${pc} · ready to lend`
+        : s.state === 'waiting'
+          ? `Can’t reach ${pc} on this network yet — lending works over Wi-Fi or Tailscale. It keeps trying.`
+          : 'Starting…'
+  return (
+    <motion.div variants={rise} className="rounded-2xl border border-line glass p-4 max-md:p-3.5">
+      <div className="flex items-start gap-3">
+        <div className={cn('clay grid size-10 shrink-0 place-items-center rounded-xl', s.enabled && 'text-accent glow-accent')}>
+          <Smartphone className="size-[18px]" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="text-[13.5px] font-semibold">This phone</div>
+          <div className={cn('mt-0.5 text-[12px] leading-snug', s.enabled && s.state === 'waiting' ? 'text-warning' : 'text-fg-2')}>{line}</div>
+          {s.enabled && <div className="mt-1 text-[11px] text-fg-3">Lends with llama.cpp {s.build} · Limits are on its card below</div>}
+        </div>
+        <div className="flex shrink-0 items-center gap-2 pt-0.5">
+          {busy && <Spinner className="size-3.5" />}
+          <Switch checked={s.enabled} disabled={!s.supported || busy} onChange={(on) => void toggle(on)} />
+        </div>
+      </div>
+    </motion.div>
+  )
+}
+
 // ─── The section ─────────────────────────────────────────────────────────────
 
 export function PoolDevices(): React.JSX.Element {
   const devices = usePoolDevices()
   const [adding, setAdding] = useState(false)
+  const phoneLend = usePhoneLend()
   return (
     <div className="space-y-3">
       <SectionTitle
@@ -280,6 +343,7 @@ export function PoolDevices(): React.JSX.Element {
       >
         Devices lending their hardware
       </SectionTitle>
+      <ThisPhone device={devices?.find((d) => d.id === phoneLend?.id)} />
       {!devices?.length ? (
         <div className="rounded-xl border border-dashed border-line px-4 py-5 text-[12.5px] leading-relaxed text-fg-3">
           A Raspberry Pi, a Mac, an old laptop or a phone can lend its memory and cores — no Stitch needed on it, just Python. The text engine uses them when a model doesn’t fit this PC, and their own models run whole jobs.

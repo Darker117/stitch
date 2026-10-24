@@ -1,4 +1,6 @@
 include ':app'
+// The RPC server the phone lends its memory to the PC's text engine with (its own ggml at the PC's llama.cpp build).
+include ':stitch-rpc'
 include ':capacitor-cordova-android-plugins'
 project(':capacitor-cordova-android-plugins').projectDir = new File('./capacitor-cordova-android-plugins/')
 

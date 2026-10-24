@@ -74,6 +74,31 @@
             </intent-filter>
         </receiver>
 
+        <!-- Lending this phone's memory to the PC's text engine (lend/): the link + pipes as a foreground service of its
+             own (its notification has Stop lending), llama.cpp's RPC server in the `:rpc` process (what the PC puts on
+             the phone lives there; ending the process stops it), back after a reboot / update while it's on. -->
+        <service
+            android:name=".lend.StitchLendService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Lends this phone's memory and processor to the user's own PC for its local AI text model, only while the user has it switched on in Stitch" />
+        </service>
+        <service
+            android:name=".lend.RpcService"
+            android:exported="false"
+            android:process=":rpc" />
+        <receiver
+            android:name=".lend.StitchLendBoot"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <!-- ONNX Runtime's Android telemetry initializer: its native side is a no-op stub in this build, and it would
              load the 24 MB runtime at app start. Stitch is local-first, so drop it. -->
         <provider
@@ -107,6 +132,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Lending this phone to the PC's text engine: its own foreground service, and the CPU + Wi-Fi kept awake while it holds part of a model. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />

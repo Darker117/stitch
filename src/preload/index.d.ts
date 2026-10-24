@@ -1,4 +1,5 @@
 import type { StitchBridge } from './index'
+import type { PhoneLendStatus } from '../shared/pool'
 
 /**
  * The phone app (`mobile/`) provides the same bridge over its connection to the PC,
@@ -11,6 +12,12 @@ export interface StitchRemoteExtras {
   phone?: {
     /** Open a file that lives on the PC with the phone's viewer/share sheet. */
     openFile: (path: string) => Promise<void>
+    /** Lending this phone's memory to the PC's text engine (the Android app; Settings → Computers → Devices). */
+    lend?: {
+      status: () => Promise<PhoneLendStatus>
+      setEnabled: (on: boolean) => Promise<PhoneLendStatus>
+      onChange: (fn: (s: PhoneLendStatus) => void) => () => void
+    }
   }
 }
 

@@ -1,0 +1,31 @@
+// The phone's RPC server for lending its memory to the PC's text engine (llama.cpp RPC): libstitch_rpc.so, its own
+// copy of ggml at the PC's llama.cpp build (scripts/native.mjs LLAMA_RPC → android/.native/src/llama-rpc), CPU only,
+// linked statically with every ggml symbol hidden. A module of its own because the app's CMake project already has
+// ggml targets of another version; it's loaded only in the app's `:rpc` process (lend/RpcService.kt).
+apply plugin: 'com.android.library'
+
+def nativeStamp = new File(rootDir, '.native/build.json')
+def nativeBuild = nativeStamp.isFile() ? new groovy.json.JsonSlurper().parse(nativeStamp) : null
+
+android {
+    namespace = "com.stitch.mobile.rpc"
+    compileSdk = rootProject.ext.compileSdkVersion
+    ndkVersion = nativeBuild?.ndkVersion ?: '29.0.14206865'
+    defaultConfig {
+        minSdkVersion rootProject.ext.minSdkVersion
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+        externalNativeBuild {
+            cmake {
+                arguments '-DANDROID_STL=c++_shared', "-DSTITCH_RPC_GGML=${nativeBuild?.rpcGgmlDir ?: ''}"
+            }
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path = file('src/main/cpp/CMakeLists.txt')
+            version = nativeBuild?.cmakeVersion ?: '3.31.6'
+        }
+    }
+}

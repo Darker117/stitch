@@ -567,11 +567,12 @@ export const tools: AppTool[] = [
       name: 'lending_devices',
       group: 'system',
       description:
-        'Devices lending their hardware to this PC (Settings → Computers → Devices): a Raspberry Pi, a Linux box, a Mac, a phone or tablet in Termux, a Windows PC without Stitch, each running the Stitch Worker. list = each one’s hardware, whether it may lend now (and why not: offline, on battery, too warm), whether it holds part of the text model, its own models. set = what it may do: lend_memory (layers of the text engine’s model — used only when this PC’s GPUs and RAM can’t hold a model), whole_jobs (its own GGUF models as a connector in the model pickers), only_charging, keep_gb (RAM it never lends), max_temp (°C it steps back above), name. add = opens the pairing dialog for the user (the code and the command to run on the device are theirs — tell them what to do; you never see the code). remove = it forgets this PC (ask first).',
+        'Devices lending their hardware to this PC (Settings → Computers → Devices): a Raspberry Pi, a Linux box, a Mac, a phone or tablet in Termux, a Windows PC without Stitch, each running the Stitch Worker. list = each one’s hardware, whether it may lend now (and why not: offline, on battery, too warm), whether it holds part of the text model, its own models. set = what it may do: lend_memory (layers of the text engine’s model — used only when this PC’s GPUs and RAM can’t hold a model), whole_jobs (its own GGUF models as a connector in the model pickers), only_charging, keep_gb (RAM it never lends), max_temp (°C it steps back above), name. add = opens the pairing dialog for the user (the code and the command to run on the device are theirs — tell them what to do; you never see the code). remove = it forgets this PC (ask first). this_phone (in the Stitch phone app only) = this phone lending itself: on true / false (ask first), or its status without on.',
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['list', 'set', 'add', 'remove'] },
+          action: { type: 'string', enum: ['list', 'set', 'add', 'remove', 'this_phone'] },
+          on: { type: 'boolean', description: 'this_phone: lend this phone (true) or stop (false).' },
           device: { type: 'string', description: 'set / remove: its name or id.' },
           lend_memory: { type: 'boolean' },
           whole_jobs: { type: 'boolean' },
@@ -605,6 +606,15 @@ export const tools: AppTool[] = [
         limits: { lend_memory: d.policy.rpc, whole_jobs: d.policy.jobs, only_charging: d.policy.onlyCharging, keep_gb: d.policy.keepGb, max_temp: d.policy.maxTempC }
       })
       if (action === 'list') return ok({ devices: all.map(brief), ...(all.length ? {} : { note: 'None paired yet — action add opens the pairing dialog for the user.' }) })
+      if (action === 'this_phone') {
+        const lend = window.stitch.phone?.lend
+        if (!lend) return fail('Only the Stitch phone app on Android lends itself — other devices pair with action add.')
+        const s = await lend.status()
+        if (typeof args.on !== 'boolean') return ok({ supported: s.supported, lending: s.enabled, link: s.state, build: s.build, ...(s.pcName ? { pc: s.pcName } : {}) })
+        if (args.on && !confirmed(args, ctx, 'caution')) return askFirst('Lending this phone to the PC', 'keeps its CPU and Wi-Fi busy while the PC’s text model uses it (only while it’s charging), with a notification while it’s on')
+        const next = await lend.setEnabled(args.on)
+        return ok({ lending: next.enabled, link: next.state })
+      }
       if (action === 'add') {
         if (isPhone) return fail('Devices are paired on the PC (Settings → Computers → Devices → Add a device).')
         navigateApp('/settings?tab=computers')

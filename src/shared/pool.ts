@@ -34,6 +34,10 @@ export interface PoolInfo {
   builds?: string[]
   /** It runs a llama.cpp build of its own (`--llama-dir`): nothing is downloaded — it must be this PC's build. */
   ownBuild?: boolean
+  /** The one llama.cpp build it can lend with (the Stitch phone app's, built into it): the PC loads with that build. */
+  fixedBuild?: string
+  /** Android's thermal status (none / light / moderate / severe / critical / emergency / shutdown). */
+  thermal?: string
 }
 
 export type PoolServiceState = 'off' | 'installing' | 'starting' | 'running' | 'error'
@@ -83,6 +87,22 @@ export interface PoolDevice {
   connectorId?: string
   /** Where it connects from. */
   address?: string
+}
+
+/** The Stitch phone app lending itself (its native service; `window.stitch.phone.lend`). */
+export interface PhoneLendStatus {
+  /** Its processor can run the lending build (ARMv8.2 dot products). */
+  supported: boolean
+  enabled: boolean
+  /** The service's link to the PC. */
+  state: 'linked' | 'waiting' | 'unpaired' | 'stopped'
+  base?: string | null
+  /** Its device id on the PC. */
+  id?: string | null
+  pcName?: string | null
+  /** The llama.cpp build it lends with. */
+  build: string
+  started?: boolean
 }
 
 /** Pairing a new device: the code, how long it lasts, and the commands to run on it. */
@@ -151,14 +171,20 @@ export function poolAssets(tag: string, info: Pick<PoolInfo, 'platform' | 'arch'
   return null
 }
 
-/** Whether it may be used now, and why not (its policy against what it reports). */
-export function poolAvailable(d: Pick<PoolDevice, 'online' | 'info' | 'policy'>): { ok: boolean; why?: string } {
+const HOT = ['severe', 'critical', 'emergency', 'shutdown']
+
+/**
+ * Whether it may be used now, and why not (its policy against what it reports). `lending` = it holds part of a model
+ * already: its free memory went into that, so only its limits (battery, heat) count then.
+ */
+export function poolAvailable(d: Pick<PoolDevice, 'online' | 'info' | 'policy'>, lending = false): { ok: boolean; why?: string } {
   if (!d.online) return { ok: false, why: 'Offline' }
   const i = d.info
   if (!i) return { ok: false, why: 'Hasn’t said what it has yet' }
   if (d.policy.onlyCharging && i.battery && !i.battery.charging) return { ok: false, why: `On battery (${Math.round(i.battery.level * 100)}%) — it lends only while charging` }
+  if (i.thermal && HOT.includes(i.thermal)) return { ok: false, why: `Too warm (it says it’s overheating)` }
   if (i.tempC !== undefined && i.tempC >= d.policy.maxTempC) return { ok: false, why: `Too warm (${Math.round(i.tempC)} °C)` }
-  if (poolRam(d) < 0.5 * GB) return { ok: false, why: 'Almost no free memory' }
+  if (!lending && poolRam(d) < 0.5 * GB) return { ok: false, why: 'Almost no free memory' }
   return { ok: true }
 }
 

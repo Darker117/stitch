@@ -47,6 +47,8 @@ android {
         versionCode stitchVersionCode
         versionName stitchVersion
         buildConfigField "String", "SEARXNG_VERSION", "\"${searxng?.version ?: ''}\""
+        // The llama.cpp build of the phone's RPC server (stitch-rpc): the PC loads with this build when the phone lends.
+        buildConfigField "String", "LLAMA_RPC_TAG", "\"${nativeBuild?.rpcTag ?: ''}\""
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -162,6 +164,7 @@ dependencies {
     implementation "androidx.core:core-ktx:$androidxCoreVersion"
     implementation "androidx.activity:activity:$androidxActivityVersion"
     implementation project(':capacitor-android')
+    implementation project(':stitch-rpc')
 
     // On-device AI (StitchDevice plugin)
     implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:$coroutinesVersion"

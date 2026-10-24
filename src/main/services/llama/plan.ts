@@ -82,7 +82,7 @@ export function planLoad(input: PlanInput): PlanResult {
   const off = new Set(cfg.off ?? [])
   let candidates: LlamaDevice[] = []
   for (const d of llamaOrder(input.devices, cfg.order)) {
-    const why = off.has(d.key) ? 'Turned off' : !d.online ? 'Offline' : input.cpuOnly ? 'The CPU build doesn’t use GPUs' : strategy === 'tensor' && d.node ? 'Tensor parallelism uses this PC’s GPUs only' : ''
+    const why = off.has(d.key) ? 'Turned off' : !d.online ? (d.why ?? 'Offline') : input.cpuOnly ? 'The CPU build doesn’t use GPUs' : strategy === 'tensor' && d.node ? 'Tensor parallelism uses this PC’s GPUs only' : ''
     if (why) skipped.push({ key: d.key, label: d.label, pc: d.pc, reason: why })
     else candidates.push(d)
   }
@@ -222,10 +222,19 @@ export function planLoad(input: PlanInput): PlanResult {
     ts = w.map((v) => Math.round((v / sum) * 1000) / 1000)
     const total = needOn(chosen.length)
     spread = chosen.map((_, i) => (total * w[i]) / sum)
-    const over = chosen.filter((d, i) => spread[i] > usable(d))
+    // Devices lending their CPU take what they have and no more (below), so they never count as over.
+    const over = chosen.filter((d, i) => !d.slow && spread[i] > usable(d))
     if (over.length && cfg.gpuLayers !== 'auto' && cfg.gpuLayers !== undefined) warnings.push(`Your weights put more on ${over.map(devLabel).join(', ')} than it has free — loading may run out of memory.`)
     else if (over.length) warnings.push(`Your weights put more on ${over.map(devLabel).join(', ')} than it has free — lower its weight or switch to Automatic.`)
     spread = spread.map((s, i) => Math.min(s, usable(chosen[i])))
+  }
+
+  // Devices lending their CPU report all their RAM as free (ggml's CPU device on Linux / Android), so llama.cpp can't
+  // fit to them: their share is set exactly from what they really have (a manual split that includes one).
+  if (!exact && chosen.some((d) => d.slow)) {
+    spread = chosen.map((d, i) => Math.min(spread[i] ?? 0, usable(d) * (d.slow ? 0.95 : 0.97)))
+    ts = spread.map((b) => Math.max(1, Math.round(b / MiB)))
+    exact = true
   }
 
   // ── GPU layers ──
@@ -259,8 +268,10 @@ export function planLoad(input: PlanInput): PlanResult {
   const fitKind: LlamaPlan['fit'] = !chosen.length ? 'cpu' : cpu > 64 * MiB ? 'partial' : 'gpu'
 
   const slowOn = chosen.filter((d, i) => d.slow && (spread[i] ?? 0) > 0)
-  if (slowOn.length)
-    warnings.push(`This PC can’t hold ${model?.name ?? 'the model'} on its own — ~${gb(slowOn.reduce((n, d) => n + (spread[chosen.indexOf(d)] ?? 0), 0))} of it runs on ${slowOn.map((d) => d.pc).join(', ')} over the network, which is much slower.`)
+  if (slowOn.length) {
+    const share = `~${gb(slowOn.reduce((n, d) => n + (spread[chosen.indexOf(d)] ?? 0), 0))} of it runs on ${slowOn.map((d) => d.pc).join(', ')} over the network`
+    warnings.push(input.slowPass ? `This PC can’t hold ${model?.name ?? 'the model'} on its own — ${share}, which is much slower.` : `${share[0].toUpperCase()}${share.slice(1)} (your split), much slower than this PC’s own memory.`)
+  }
   if (!dedicated && chosen.some((d) => d.node && !d.slow)) warnings.push('Linked PCs’ GPUs can’t overflow into shared memory — keep “Limit to dedicated GPU memory” on when they hold layers.')
   if (spillShared) warnings.push('Part of the model overflows into shared GPU memory (system RAM through the driver) — much slower than VRAM.')
   if (kvType !== 'f16' && cfg.flashAttn === 'off') warnings.push('A quantised V cache needs flash attention — only the K cache is quantised.')

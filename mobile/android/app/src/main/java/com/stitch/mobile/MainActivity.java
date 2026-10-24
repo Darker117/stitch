@@ -3,6 +3,7 @@ package com.stitch.mobile;
 import android.os.Bundle;
 import com.getcapacitor.BridgeActivity;
 import com.stitch.mobile.device.StitchDevicePlugin;
+import com.stitch.mobile.lend.StitchLendPlugin;
 import com.stitch.mobile.media.StitchMediaPlugin;
 import com.stitch.mobile.mind.StitchMindPlugin;
 import com.stitch.mobile.net.StitchNetPlugin;
@@ -16,6 +17,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(StitchNetPlugin.class);
         registerPlugin(StitchMediaPlugin.class);
         registerPlugin(StitchMindPlugin.class);
+        registerPlugin(StitchLendPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }
