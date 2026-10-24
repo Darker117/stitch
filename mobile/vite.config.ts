@@ -51,7 +51,9 @@ export default defineConfig({
     dedupe: shared
   },
   plugins: [react(), tailwindcss()],
-  define: { __STITCH_VERSION__: JSON.stringify(version) },
+  // __STITCH_PHONE__: the shared pages' `isPhone` (lib/platform) — set at build time, because the bridge's own imports
+  // reach lib/platform before `window.stitch` exists (it read false in the whole phone app from 0.31).
+  define: { __STITCH_VERSION__: JSON.stringify(version), __STITCH_PHONE__: 'true' },
   server: {
     port: 5174,
     host: true,

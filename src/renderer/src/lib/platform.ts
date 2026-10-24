@@ -2,8 +2,11 @@
 // that reuses these same pages over its connection — see `mobile/` in this repo).
 import { useSyncExternalStore } from 'react'
 
-/** Running inside the Stitch phone app. */
-export const isPhone: boolean = typeof window !== 'undefined' && !!window.stitch?.phone
+/**
+ * Running inside the Stitch phone app. Its build says so (`__STITCH_PHONE__`): the phone bridge's own imports reach
+ * this module before `window.stitch` is set, so reading that alone made it false in the whole phone app.
+ */
+export const isPhone: boolean = (typeof __STITCH_PHONE__ !== 'undefined' && !!__STITCH_PHONE__) || (typeof window !== 'undefined' && !!window.stitch?.phone)
 
 let key: string | undefined
 /** This device's own id (the PC's window, a phone or tablet app), kept across restarts. */
