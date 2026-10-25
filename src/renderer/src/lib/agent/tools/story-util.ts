@@ -13,9 +13,8 @@ import { characterKey, findPrompts, isNamePrompt, promptLabel } from '@/features
 import { profileName, type PlayerMode, type StartPlayer } from '@/features/stories/engine/player'
 import { runInputScripts, runOutputScripts, ScriptStopError } from '@/features/stories/engine/scripts/play'
 import { isAiAction } from '@/features/stories/engine/text'
-import { keepThinking, passageThinking, storyThinking } from '@/features/stories/engine/thinking'
-import { runTurn, upkeep } from '@/features/stories/engine/turn'
-import { trackPassage } from '@/features/stories/engine/game'
+import { runTurn } from '@/features/stories/engine/turn'
+import { afterPassage, keepPassage, undoTurn } from '@/features/stories/engine/passage'
 import { commandInstruction, type ActionCommand } from '@shared/story-game'
 
 const warn = (what: string) => (err: unknown): void => console.warn(`[agent · stories] ${what}`, err)
@@ -222,9 +221,8 @@ export async function playTurn(advId: ID, mode: TurnMode, raw: string, signal?: 
     if (!adv) throw new Error('There is no adventure with that id (scenarios are started with start_story).')
     if (awaitingSetup(adv)) throw new Error('This adventure hasn’t been set up yet (who the player is / its questions). Start the scenario with start_story instead, or open it to finish the setup.')
     if (mode === 'undo') {
-      const last = adv.actions[adv.actions.length - 1]
-      if (!last || (last.type === 'start' && adv.actions.length === 1)) return { note: 'Nothing to undo.' }
-      await db.update('adventures', advId, (cur) => ({ ...cur, actions: cur.actions.slice(0, -1), redo: [...cur.redo, cur.actions[cur.actions.length - 1]], updatedAt: Date.now() }))
+      const last = await undoTurn(advId)
+      if (!last) return { note: 'Nothing to undo.' }
       return { note: `Took back the last ${isAiAction(last) ? 'passage' : 'action'} (it can be redone in the play screen).` }
     }
     let retryId: ID | undefined
@@ -301,35 +299,9 @@ async function generate(advId: ID, retryId: ID | undefined, signal?: AbortSignal
   const model = res.llm.model
   // Only the thinking itself is timed (not a wait behind a render, nor the prose).
   const thought = res.reasoning ? { text: res.reasoning, ms: res.thinkingMs, forced: res.forced } : undefined
-  await db.update('adventures', advId, (cur) => {
-    // Thinking is kept on the last few passages (or all, or none — the story's Keep thinking).
-    const { keep } = storyThinking(cur.settings)
-    const thinking = passageThinking(keep, thought)
-    if (retryId) {
-      return {
-        ...cur,
-        updatedAt: Date.now(),
-        lastPlayedAt: Date.now(),
-        actions: keepThinking(
-          cur.actions.map((a) => {
-            if (a.id !== retryId) return a
-            const alts = a.alternates?.length ? a.alternates : [a.text]
-            return { ...a, text: final, alternates: [...alts.filter((x) => x !== final), final], model, state: undefined, ...thinking }
-          }),
-          keep
-        )
-      }
-    }
-    return {
-      ...cur,
-      updatedAt: Date.now(),
-      lastPlayedAt: Date.now(),
-      actions: keepThinking([...cur.actions, { id: targetId, type: 'continue', text: final, createdAt: Date.now(), alternates: [final], model, ...thinking }], keep)
-    }
-  })
-  // The story game reads what the passage changed (the next turn waits for it).
-  void trackPassage(advId, targetId)
-  void upkeep(advId, res.context)
+  // Kept the way the play screen keeps it, and every system of the story follows it the same way.
+  await keepPassage(advId, { targetId, retryId, text: final, model, thought })
+  afterPassage(advId, targetId, res.context)
   return db.get('adventures', advId)?.actions.find((a) => a.id === targetId) ?? { id: targetId, type: 'continue', text: final, createdAt: Date.now() }
 }
 

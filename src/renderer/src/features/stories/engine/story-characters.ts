@@ -43,6 +43,7 @@ import { completeJson, storyModel } from './llm'
 import { helperEffort } from './thinking'
 import { isAiAction } from './text'
 import { isLocationCard, makeLocationSheet, missingViews, resumeLocationSheets } from './location-sheets'
+import { textSig } from '@shared/story-game'
 
 /** Someone the scene director sees in a shot. */
 export interface StoryPerson {
@@ -1297,24 +1298,25 @@ export function useStoryCharacters<T extends StoryDoc>(kind: StoryKind, doc: T |
     return () => clearTimeout(t)
   }, [ref, s?.locations, unsheeted, lead])
 
-  // New passages: story characters they describe anew (automatic mode).
+  // New passages — and a new version of the newest one (Retry): story characters they describe anew (automatic mode).
   const last = doc && isAdventureDoc(doc) ? doc.actions[doc.actions.length - 1] : undefined
   const lastId = last?.id
+  const lastKey = last ? `${last.id}:${textSig(last.text)}` : undefined
   const lastAi = !!last && isAiAction(last)
-  const seen = useRef<{ init: boolean; id?: string }>({ init: false })
+  const seen = useRef<{ init: boolean; key?: string }>({ init: false })
   useEffect(() => {
     if (!ref || !doc) return
     if (!seen.current.init) {
-      seen.current = { init: true, id: lastId }
+      seen.current = { init: true, key: lastKey }
       return
     }
-    if (seen.current.id === lastId) return
-    seen.current.id = lastId
+    if (seen.current.key === lastKey) return
+    seen.current.key = lastKey
     if (!lastId || !lastAi || !s?.auto || !lead) return
     const t = setTimeout(() => scanPassage(ref, lastId), 2500)
     return () => clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ref, lastId])
+  }, [ref, lastKey])
 }
 
 // ─── Status for the story card UI ────────────────────────────────────────────

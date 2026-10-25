@@ -3,6 +3,7 @@
 import { nanoid } from 'nanoid'
 import type { Adventure, Scenario, StoryAction, StoryCard } from '@shared/types'
 import type { StoryGame } from '@shared/story-game'
+import { storySamplingFor } from '@shared/llm-params'
 import { fillUser } from '@shared/tavern'
 import { db } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
@@ -76,6 +77,8 @@ export async function startAdventure(scenario: Scenario): Promise<Adventure> {
   const settings = useSettings.getState().settings
   // The start flow asks who to play when there's a choice (the user has characters) or it runs anyway.
   const ask = scenarioNeedsSetup(scenario) || (await wantsPlayerChoice())
+  // A story model whose makers say how it writes best starts with that sampling.
+  const sampling = storySamplingFor(settings?.defaultLlm?.model)
   const adv: Adventure = {
     id: nanoid(10),
     scenarioId: scenario.id,
@@ -99,6 +102,7 @@ export async function startAdventure(scenario: Scenario): Promise<Adventure> {
     settings: {
       ...defaultSettings(scenario.contentRating),
       ...(settings?.defaultLlm ? { llm: settings.defaultLlm } : {}),
+      ...(sampling ? { temperature: sampling.temperature, topP: sampling.topP, topK: sampling.topK, samplers: sampling.samplers } : {}),
       // Story characters settings carry over from the scenario (the adventure keeps its own record of handled cards).
       ...(scenario.storyCast ? { storyCast: { ...scenario.storyCast, seen: undefined } } : {})
     },

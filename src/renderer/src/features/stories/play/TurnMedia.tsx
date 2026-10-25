@@ -10,10 +10,10 @@ import { WavePlayer } from '@/components/audio'
 import { fileUrl } from '@/lib/api'
 import { cn, formatDuration } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
-import { useDoc } from '@/stores/db'
+import { useDoc, useDocs } from '@/stores/db'
 import { isActive, jobsOf, useGen, useHasRecipeKind } from '@/stores/gen'
 import { bubblesOn, overlayLines } from '../engine/bubbles'
-import { clipAspect, stillAspect } from '../engine/media'
+import { clipAspect, madeFor, stillAspect } from '../engine/media'
 import { BubbleOverlay } from './Bubbles'
 import type { MediaPending } from './usePlay'
 
@@ -149,7 +149,9 @@ export function TurnMedia({
     })
   )
   const clips = useHasRecipeKind('video')
-  const media = action.media ?? []
+  // Only what was made for the words the turn has now: another version's (Retry) or the old words' (an edit) wait with them.
+  const docs = useDocs('assets', (action.media ?? []).map((m) => m.assetId))
+  const media = (action.media ?? []).filter((_m, i) => !docs[i] || madeFor(docs[i], action))
   const visuals = media.filter((m) => m.kind !== 'audio')
   const audio = media.filter((m) => m.kind === 'audio')
   const writing = pending?.see === 'prompt' || pending?.animate === 'prompt'

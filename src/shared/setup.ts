@@ -89,12 +89,33 @@ export interface SetupTextModel {
   thinks?: boolean
   /** The pick for PCs with less (`low`) or more (`high`) to run it on. */
   recommended?: 'low' | 'high'
+  /** A licence that limits how it may be used (shown with it). */
+  licence?: string
 }
 
 const GB = 1e9
 
-/** 5–12B models that run well on a gaming PC, plus Gemma 4 26B A4B (only 4B active) for bigger ones. Sizes: Hugging Face, Q4_K_M. */
+/**
+ * The story writer for PCs that hold a 27B model (two cards, a 24 GB card, or 16 GB with RAM for the rest), then 5–12B
+ * models that run well on a gaming PC and Gemma 4 26B A4B (only 4B active). Sizes: Hugging Face, Q4_K_M.
+ */
 export const SETUP_TEXT_MODELS: SetupTextModel[] = [
+  {
+    // Hemmingway-1 (The Commons Lab; Qwen3.8-27B) with refusals taken out by Heretic — V3 stays that way while it thinks.
+    // EQ-Bench creative writing 1907 / long-form 74.2 (Claude Opus 4: 1578 / Opus 4.1: 70.5) for the original; V3's own
+    // blind test found its writing level with it. The vision build: the same weights with Qwen's picture encoder.
+    id: 'hemmingway-1-heretic',
+    name: 'Hemmingway-1 Heretic',
+    params: '27B',
+    repo: 'brainnxdomain/Hemmingway-1-Heretic-MTP-V3-VISION-Final-GGUF',
+    file: 'Hemmingway-1-Heretic-MTP-V3-Vision-Q4_K_M.gguf',
+    size: 16.55 * GB,
+    mmproj: { file: 'mmproj-Hemmingway-1-Heretic-MTP-V3-Vision-BF16.gguf', size: 0.93 * GB },
+    blurb: 'The best story prose you can run at home — above Claude Opus 4 on the creative-writing benchmarks — with nothing refused. Sees pictures. Best with ~19 GB of VRAM (two cards together count).',
+    thinks: true,
+    recommended: 'high',
+    licence: 'Non-commercial (CC BY-NC 4.0)'
+  },
   {
     id: 'gemma-4-e4b',
     name: 'Gemma 4 E4B',
@@ -115,9 +136,8 @@ export const SETUP_TEXT_MODELS: SetupTextModel[] = [
     file: 'gemma-4-26B-A4B-it-UD-Q4_K_M.gguf',
     size: 16.95 * GB,
     mmproj: { file: 'mmproj-F16.gguf', size: 1.19 * GB },
-    blurb: 'Much smarter, still fast: only 4B of its 26B work per word. Best with 16 GB+ of VRAM (the rest can sit in RAM).',
-    thinks: true,
-    recommended: 'high'
+    blurb: 'Much smarter, still fast: only 4B of its 26B work per word. Good with tools and agents; best with 16 GB+ of VRAM (the rest can sit in RAM).',
+    thinks: true
   },
   {
     id: 'qwen3.5-9b',
@@ -213,7 +233,7 @@ export const SETUP_TEXT_MODELS: SetupTextModel[] = [
 /** Room the model needs to run: its file, the vision projector, ~1.2 GB of context (8k) and buffers. */
 const needGb = (m: SetupTextModel): number => (m.size + (m.mmproj?.size ?? 0)) / GB + 1.2
 
-/** A bigger PC (VRAM to hold Gemma 4 26B A4B, or most of it with RAM for the rest) gets the bigger model. */
+/** A bigger PC (VRAM to hold the 27B story writer, or most of it with RAM for the rest) gets the bigger model. */
 export function recommendedTextModel(hw: SetupHardware): SetupTextModel {
   const high = hw.vramTotalGb >= 20 || (hw.vramMaxGb >= 16 && hw.ramGb >= 32)
   return SETUP_TEXT_MODELS.find((m) => m.recommended === (high ? 'high' : 'low'))!

@@ -1462,6 +1462,9 @@ export async function narrateAction(adv: Adventure, target: StoryAction): Promis
       )
     })
   })
+  // The words it reads: shown with this version of the passage only (another version, an edit, has none yet).
+  const sig = textSig(target.text)
+  for (const x of assets) void db.patch('assets', x.id, { params: { ...(x.params ?? {}), storyTextSig: sig } }).catch(() => {})
   // From main's copy: a still or clip landing meanwhile isn't dropped.
   await updateFresh(adv.id, (cur) => ({
     ...cur,
@@ -1525,7 +1528,11 @@ export async function buildTimeline(adv: Adventure): Promise<Timeline> {
   let cursor = 0
   let lastVisual: ID | undefined
   for (const a of adv.actions) {
-    const media = a.media ?? []
+    // What was made for the words the turn has now (not another version's, nor the old words' before an edit).
+    const media = (a.media ?? []).filter((m) => {
+      const asset = db.get('assets', m.assetId)
+      return !asset || madeFor(asset, a)
+    })
     if (!media.length) continue
     const turnStart = cursor
     let visualEnd = turnStart

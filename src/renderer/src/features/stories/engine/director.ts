@@ -34,6 +34,7 @@ import { characterById, PERSONA_ID, playerCharacter } from './player'
 import { applyCue, carriedPose, narrationOnly, poseCues, reconcilePose, referredIn, stripPostureTags, timeJump, type PoseActor, type PoseCue, type Referral } from './poses'
 import { storyLook } from './looks'
 import { pictureMemory, pictureMemoryText, type PictureMemory } from '@shared/hindsight'
+import { textSig as sharedTextSig } from '@shared/story-game'
 import { recallInput } from './hindsight-run'
 import { bareRoom, fixedSide, justOutside, mainRoom, placeSetting, settingCue } from './setting'
 import { noteStoryPeople } from './story-characters'
@@ -1360,7 +1361,35 @@ export function peopleAfter(people: StoryScene['people'], shot: StoryShot): NonN
   return out
 }
 
-/** Save the plan on its turn and move the story's scene along. */
+/**
+ * Where the story is after the turns it has now: the scene replayed from their shots (Undo, Retry, an edit or a removal
+ * leave it where the remaining turns put it). Places and looks stay as they were — places only passages since undone
+ * went to are still places the story knows. Undefined = no scene yet.
+ */
+export function sceneNow(adv: Pick<Adventure, 'scene' | 'actions'>): StoryScene | undefined {
+  if (!adv.scene) return undefined
+  let scene: StoryScene = { places: adv.scene.places }
+  for (const a of adv.actions) {
+    const shot = liveShot(a)
+    if (shot) scene = sceneAfter(scene, shot)
+  }
+  const { places: _p, looks: _l, ...where } = scene
+  return { ...where, places: adv.scene.places, ...(adv.scene.looks ? { looks: adv.scene.looks } : {}) }
+}
+
+/** Put the story's scene where its turns now put it (no change = nothing written). */
+export async function resyncScene(advId: ID): Promise<void> {
+  const adv = db.get('adventures', advId)
+  const next = adv && sceneNow(adv)
+  if (!adv?.scene || !next) return
+  const key = (s: StoryScene | undefined): string => JSON.stringify([s?.locationId, s?.setting, s?.time, s?.lighting, s?.weather, s?.people ?? {}])
+  if (key(next) === key(adv.scene)) return
+  await updateFresh(advId, (cur) => {
+    const now = sceneNow(cur)
+    return now ? { ...cur, scene: now } : cur
+  })
+}
+
 /**
  * Update the adventure from the main process's copy: renders attach to turns there (`jobs.ts` hooks), so a
  * write from a cached copy could drop a still or clip that just landed.
@@ -1373,10 +1402,8 @@ export async function updateFresh(advId: ID, fn: (cur: Adventure) => Adventure):
 
 /** A short signature of a passage: a shot or still made for other words isn't reused for these. */
 export function textSig(text: string): string {
-  let h = 5381
-  const t = text.trim()
-  for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) | 0
-  return `${t.length.toString(36)}-${(h >>> 0).toString(36)}`
+  // One signature for a passage's words everywhere (the story game, the living world, stills and clips).
+  return sharedTextSig(text)
 }
 
 export async function keepShot(advId: ID, actionId: ID, shot: StoryShot): Promise<Adventure | undefined> {

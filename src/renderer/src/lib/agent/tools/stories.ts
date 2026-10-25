@@ -29,6 +29,7 @@ import { playerLabel } from '@/features/stories/engine/player'
 import { isAiAction, playerLine } from '@/features/stories/engine/text'
 import { storyThinking } from '@/features/stories/engine/thinking'
 import { turnThinking } from '@/features/stories/engine/turn'
+import { textSig } from '@shared/story-game'
 import { storyNsfw } from '@/components/nsfw'
 import { navigateApp } from '../app-nav'
 import { assetInfo, bool, fail, failed, findCharacter, findCharacters, followJobs, list, num, ok, renderResult, shouldWait, str, WAIT_PARAM } from '../helpers'
@@ -58,6 +59,14 @@ function asksFirst(ctx: AppToolContext, args: Record<string, unknown>): boolean 
 }
 
 /** How an action reads in a result: the player's line as the story shows it, or the passage. */
+/** What the living world read of the latest passage: the others' wants and next moves, what happens if the player waits. */
+function latestDirection(a: Adventure): { cast: string[]; ifWaits?: string; place?: string } | undefined {
+  const last = [...a.actions].reverse().find((x) => isAiAction(x) && x.text.trim())
+  const d = last?.direction
+  if (!d || !last || d.sig !== textSig(last.text)) return undefined
+  return { cast: d.cast.map((c) => `${c.name}: wants ${c.wants}; next ${c.next}`), ifWaits: d.pressure, place: d.place }
+}
+
 function turnLine(a: StoryAction, max: number): { id: ID; who: 'player' | 'story'; type: StoryAction['type']; text: string; media?: string[] } {
   const ai = isAiAction(a)
   const text = a.type === 'see' ? `(See: ${a.text || 'this moment'})` : ai ? a.text : playerLine(a.type, a.text)
@@ -204,6 +213,8 @@ const getStory: AppTool = {
         lastPlayed: timeAgo(a.lastPlayedAt ?? a.updatedAt),
         setupPending: awaitingSetup(a) || undefined,
         auto: { see: a.settings.autoSee, animate: !!a.settings.autoAnimate, narrate: a.settings.autoNarrate },
+        // The living world (default on) and what it read of the latest passage.
+        livingWorld: a.settings.livingWorld !== false ? { on: true, others: latestDirection(a) } : { on: false },
         recent: n ? a.actions.slice(-n).map((x) => turnLine(x, ctx.voice ? 400 : 900)) : undefined
       },
       { assets: a.coverAssetId ? [a.coverAssetId] : undefined }

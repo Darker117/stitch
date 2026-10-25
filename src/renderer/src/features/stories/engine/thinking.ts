@@ -32,6 +32,7 @@ export const HELPERS: { id: StoryHelper; label: string; help: string }[] = [
   { id: 'director', label: 'Scene director', help: 'Plans each still and clip: the place, the camera, who stands where.' },
   { id: 'speakers', label: 'Who says what', help: 'Works out who speaks each line when a passage is narrated.' },
   { id: 'upkeep', label: 'Summary & memory', help: 'Writes the story’s memory (scenes, status, relationships, goal) and folds older passages into the summary.' },
+  { id: 'world', label: 'Living world', help: 'After each passage, notes what the other characters want and will do next, so they act on their own.' },
   { id: 'characters', label: 'Story characters', help: 'Reads cards and passages for looks, personality and voice.' },
   { id: 'writing', label: 'Covers & prompts', help: 'Writes cover prompts.' }
 ]

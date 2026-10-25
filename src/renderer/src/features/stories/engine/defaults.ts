@@ -1,6 +1,7 @@
 // Defaults, presets and factories for scenarios, adventures and story cards.
 import { nanoid } from 'nanoid'
 import type { AdventureSettings, CreatorField, PlotComponents, SafetyLevel, Scenario, StoryCard, StoryCardGenerator, StoryCardType } from '@shared/types'
+import { storySamplingFor, type StorySampling } from '@shared/llm-params'
 
 // ─── The narrator's instructions ─────────────────────────────────────────────
 
@@ -233,6 +234,25 @@ export function defaultSettings(rating?: Scenario['contentRating']): AdventureSe
     autoSee: false,
     autoAnimate: false
   }
+}
+
+const samplingOf = (s: Pick<AdventureSettings, 'temperature' | 'topP' | 'topK' | 'samplers'>): string =>
+  JSON.stringify([s.temperature, s.topP, s.topK, Object.entries(s.samplers ?? {}).filter(([, v]) => v !== undefined).sort()])
+
+/**
+ * A story switched to another model: sampling the user left as it was (Stitch's defaults, or the old model's own) follows
+ * the new model's recommended sampling (`@shared/llm-params storySamplingFor`), else Stitch's defaults; sampling the
+ * user set stays.
+ */
+export function settingsForModel(s: AdventureSettings, llm: { connectorId: string; model: string }): AdventureSettings {
+  const d = defaultSettings()
+  const stock: StorySampling = { temperature: d.temperature, topP: d.topP, topK: d.topK }
+  const was = storySamplingFor(s.llm?.model)
+  const now = samplingOf(s)
+  const untouched = now === samplingOf(stock) || (!!was && now === samplingOf(was))
+  if (!untouched) return { ...s, llm }
+  const next = storySamplingFor(llm.model) ?? stock
+  return { ...s, llm, temperature: next.temperature, topP: next.topP, topK: next.topK, samplers: next.samplers }
 }
 
 // ─── Labels ──────────────────────────────────────────────────────────────────

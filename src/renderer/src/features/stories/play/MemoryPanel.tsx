@@ -108,6 +108,11 @@ function ModelCard({ advId, m, busy }: { advId: string; m: MemModel; busy: boole
           {modelTitle(m)}
         </span>
         {m.byUser && <Badge tone="outline">yours</Badge>}
+        {m.stale && !m.byUser && (
+          <span title="Part of what it stood on was undone, retried or edited: the narrator doesn’t read it until it’s rewritten (after the next turn, or Rewrite now).">
+            <Badge tone="warning">being rewritten</Badge>
+          </span>
+        )}
         {(refreshing || busy) && <Loader size={14} />}
         <Menu
           align="end"
@@ -144,7 +149,7 @@ function ModelCard({ advId, m, busy }: { advId: string; m: MemModel; busy: boole
           onCancel={() => setEditing(false)}
           onSave={(answer) => {
             setEditing(false)
-            void editBank(advId, (b) => ({ ...b, models: b.models.map((x) => (x.id === m.id ? { ...x, answer, byUser: true, history: x.answer ? [...x.history, { answer: x.answer, at: x.refreshedAt }] : x.history, refreshedAt: Date.now() } : x)) }))
+            void editBank(advId, (b) => ({ ...b, models: b.models.map((x) => (x.id === m.id ? { ...x, answer, byUser: true, stale: undefined, history: x.answer ? [...x.history, { answer: x.answer, at: x.refreshedAt }] : x.history, refreshedAt: Date.now() } : x)) }))
           }}
         />
       ) : (

@@ -14,6 +14,8 @@ import { playerFields, withoutCastMember } from '@/features/stories/engine/playe
 import { makeAllStoryCharacters, makeStoryCharacter, storyCastOf, type StoryRef } from '@/features/stories/engine/story-characters'
 import { isAiAction } from '@/features/stories/engine/text'
 import { gameOf, saveAside, setEventState, setValues, storyCommands, suggestGame, trackLatest, trackPassage, untilTracked, withVersion } from '@/features/stories/engine/game'
+import { withDirection } from '@/features/stories/engine/direction'
+import { editPassage, passageChanged, redoTurn, removePassage } from '@/features/stories/engine/passage'
 import { storyModel } from '@/features/stories/engine/llm'
 import { runTurn } from '@/features/stories/engine/turn'
 import {
@@ -108,6 +110,7 @@ const SETTING: Record<string, { key: keyof AdventureSettings; kind: Kind; min?: 
   video_model: { key: 'videoRecipeId', kind: 'str' },
   bubbles: { key: 'bubbles', kind: ['off', 'auto', 'always'] },
   cast_voices: { key: 'castVoices', kind: 'bool' },
+  living_world: { key: 'livingWorld', kind: 'bool' },
   raw_output: { key: 'rawOutput', kind: 'bool' },
   context_warning: { key: 'contextWarning', kind: 'bool' },
   theme: { key: 'theme', kind: ['dynamic', 'orcish', 'atlantis', 'smores', 'cyber'] },
@@ -322,9 +325,8 @@ const editTurn: AppTool = {
       return ok({ story: adv.title, turns: adv.actions.slice(from - 1, from + 39).map((a, i) => turnLine(a, i + from - 1)), total: adv.actions.length, redo: adv.redo.length })
     }
     if (action === 'redo') {
-      if (!adv.redo.length) return ok({ note: 'Nothing to redo.' })
-      const back = adv.redo[adv.redo.length - 1]
-      await db.update('adventures', adv.id, (cur) => ({ ...cur, actions: [...cur.actions, cur.redo[cur.redo.length - 1]], redo: cur.redo.slice(0, -1), updatedAt: Date.now() }))
+      const back = await redoTurn(adv.id)
+      if (!back) return ok({ note: 'Nothing to redo.' })
       return ok({ redone: turnLine(back, adv.actions.length) })
     }
     const t = turnOf(adv, args.turn, action === 'version')
@@ -333,13 +335,13 @@ const editTurn: AppTool = {
     if (action === 'edit') {
       const text = str(args.text).trim()
       if (!text) return fail('edit needs text.')
-      await db.update('adventures', adv.id, (cur) => ({ ...cur, actions: cur.actions.map((a) => (a.id === t.id ? { ...a, text, ...(a.alternates?.length ? { alternates: a.alternates.map((x) => (x === a.text ? text : x)) } : {}) } : a)), updatedAt: Date.now() }))
+      await editPassage(adv.id, t.id, text)
       return ok({ edited: turnLine({ ...t, text }, n) })
     }
     if (action === 'delete') {
       if (t.type === 'start' && n === 0) return fail('The opening can’t be deleted (edit it instead).')
       if (!confirmed(args, ctx, 'unsafe')) return ask(`Deleting turn ${n + 1} (“${clipText(t.text, 80)}”) takes it out for good. Ask the user; call again with confirm: true after a yes.`)
-      await db.update('adventures', adv.id, (cur) => ({ ...cur, actions: cur.actions.filter((a) => a.id !== t.id), updatedAt: Date.now() }))
+      await removePassage(adv.id, t.id)
       return ok({ deleted: n + 1 })
     }
     if (action === 'version') {
@@ -348,9 +350,9 @@ const editTurn: AppTool = {
       const at = Math.max(0, alts.indexOf(t.text))
       const v = str(args.version).toLowerCase()
       const i = v === 'next' ? (at + 1) % alts.length : v === 'previous' || v === 'prev' ? (at - 1 + alts.length) % alts.length : Math.round(num(v, 1, alts.length, at + 1)) - 1
-      // Each version keeps its own game state (read when it has none yet).
-      await db.update('adventures', adv.id, (cur) => ({ ...cur, actions: cur.actions.map((a) => (a.id === t.id ? withVersion(a, alts[i]) : a)), updatedAt: Date.now() }))
-      void trackPassage(adv.id, t.id)
+      // Each version keeps its own game state and living-world read (read when it has none yet).
+      await db.update('adventures', adv.id, (cur) => ({ ...cur, actions: cur.actions.map((a) => (a.id === t.id ? { ...withVersion(a, alts[i]), ...withDirection(a, alts[i]) } : a)), updatedAt: Date.now() }))
+      passageChanged(adv.id, t.id)
       return ok({ turn: n + 1, version: `${i + 1} of ${alts.length}`, text: clipText(alts[i], 400) })
     }
     return fail('action is list, edit, delete, redo or version.')
@@ -362,7 +364,7 @@ const updateStory: AppTool = {
     name: 'update_story',
     group: 'stories',
     description:
-      'Change a scenario or adventure the way its Details, Plot and settings panels do: title, description, tags, the opening (scenarios), plot (AI instructions, Plot Essentials, Author’s Note, Story Summary, third person), cover (an image asset id, or "" to remove), forget older memory-bank facts (the story’s memory itself: story_memory), and — for adventures — settings: model ("connectorId::model" or a model name), context_length, response_length, temperature, top_k, top_p, memory_bank (the story’s Memory switch), auto_summarize, safety, auto_see / auto_animate / auto_narrate, image_model / video_model (recipe ids), bubbles, cast_voices, stills { aspect, trigger, continuity, faces, panels (a busy moment as one page of panels), lettering (model | stitch), page_style (manga | manhwa | comic | auto), write_prompt (the story model writes the picture’s prompt), layout (single | manga | manhwa | comic | auto — every See as a manga / manhwa / comic page the story model storyboards, every line, thought and narration lettered; auto = a page when the story’s image style is Manga or its look says manhwa), page_panels (panels a page at most, 1–7; 0 = as the moment needs), page_method (layout = the image editor fills the page’s coloured layout in one render | boxes = a layout-box model (MOSS-Image, Ideogram 4) draws it from boxes, the editor puts the characters in | panels = each panel painted by the stills’ model, put together and lettered by Stitch | auto), page_color (color | bw = black and white with screentone | auto = manga black and white, the rest colour), panel_checks (look at every panel with a vision model and repair / redraw disfigured ones; default on while one is set up), checkpoint, loras [{ name, strength }], settings { sampler, scheduler, steps, cfg, seed, quality, width, height, hires, hiresScale, hiresUpscaler, hiresDenoise… of the stills’ model — recipe_params lists them; on Automatic only the hires fix applies; null clears one } }, clips { aspect, trigger, duration, continuity, voices, ref_clip, settings { steps, sampler, scheduler, cfg, shift, seed… of the clips’ video model — recipe_params lists them; null clears one } }, story_characters { auto, sheets, voices, sheet_detail, locations (paint location sheets on their own) }, thinking { effort (the narrator: off / low / medium / high / max — the model runs the nearest level it has; null = the default, Low), budget (about how many tokens it thinks, 256–32768, on models that take a budget; null = the level’s own), helpers (the scene director, who says what, summary & memories, story characters, covers: a level or "story" = like the narrator; default off), director / speakers / upkeep / characters / writing (one helper; "default" = helpers), show (collapsed / open / hidden), keep (last = the last few passages keep their thinking, all, none), scripts (format = a script’s reply format wins and that turn runs without thinking, or think) } — get_story says which levels the model has (none = it doesn’t think); "reasoning" / "effort" alone set the narrator’s level, theme, text_style and other display switches. Only what’s given changes.',
+      'Change a scenario or adventure the way its Details, Plot and settings panels do: title, description, tags, the opening (scenarios), plot (AI instructions, Plot Essentials, Author’s Note, Story Summary, third person), cover (an image asset id, or "" to remove), forget older memory-bank facts (the story’s memory itself: story_memory), and — for adventures — settings: model ("connectorId::model" or a model name), context_length, response_length, temperature, top_k, top_p, memory_bank (the story’s Memory switch), auto_summarize, safety, auto_see / auto_animate / auto_narrate, image_model / video_model (recipe ids), bubbles, cast_voices, living_world (default on: after each passage the story model notes what the other characters want and will do next so they act on their own; new scenes open on the place, the story’s own rules are restated every turn, slips like a closing “What do you do?” are tidied out), stills { aspect, trigger, continuity, faces, panels (a busy moment as one page of panels), lettering (model | stitch), page_style (manga | manhwa | comic | auto), write_prompt (the story model writes the picture’s prompt), layout (single | manga | manhwa | comic | auto — every See as a manga / manhwa / comic page the story model storyboards, every line, thought and narration lettered; auto = a page when the story’s image style is Manga or its look says manhwa), page_panels (panels a page at most, 1–7; 0 = as the moment needs), page_method (layout = the image editor fills the page’s coloured layout in one render | boxes = a layout-box model (MOSS-Image, Ideogram 4) draws it from boxes, the editor puts the characters in | panels = each panel painted by the stills’ model, put together and lettered by Stitch | auto), page_color (color | bw = black and white with screentone | auto = manga black and white, the rest colour), panel_checks (look at every panel with a vision model and repair / redraw disfigured ones; default on while one is set up), checkpoint, loras [{ name, strength }], settings { sampler, scheduler, steps, cfg, seed, quality, width, height, hires, hiresScale, hiresUpscaler, hiresDenoise… of the stills’ model — recipe_params lists them; on Automatic only the hires fix applies; null clears one } }, clips { aspect, trigger, duration, continuity, voices, ref_clip, settings { steps, sampler, scheduler, cfg, shift, seed… of the clips’ video model — recipe_params lists them; null clears one } }, story_characters { auto, sheets, voices, sheet_detail, locations (paint location sheets on their own) }, thinking { effort (the narrator: off / low / medium / high / max — the model runs the nearest level it has; null = the default, Low), budget (about how many tokens it thinks, 256–32768, on models that take a budget; null = the level’s own), helpers (the scene director, who says what, summary & memories, story characters, covers: a level or "story" = like the narrator; default off), director / speakers / upkeep / characters / writing / world (one helper — world = the living world’s read; "default" = helpers), show (collapsed / open / hidden), keep (last = the last few passages keep their thinking, all, none), scripts (format = a script’s reply format wins and that turn runs without thinking, or think) } — get_story says which levels the model has (none = it doesn’t think); "reasoning" / "effort" alone set the narrator’s level, theme, text_style and other display switches. Only what’s given changes.',
     parameters: {
       type: 'object',
       properties: {

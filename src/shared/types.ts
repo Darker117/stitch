@@ -1010,6 +1010,10 @@ export interface StoryAction {
   altStates?: Record<string, import('./story-game').TurnState>
   /** A player action that ran a slash command (the story kind; out-of-story ones are `Adventure.asides`). */
   command?: import('./story-game').ActionCommand
+  /** The living world's read of this passage (`@shared/story-direction`, `engine/direction.ts`): what the others want and will do next. */
+  direction?: import('./story-direction').Direction
+  /** Each version's read, by its text's `textSig`. */
+  altDirections?: Record<string, import('./story-direction').Direction>
 }
 
 // ─── Scene director (story stills and clips) ─────────────────────────────────
@@ -1299,10 +1303,16 @@ export interface AdventureSettings {
   storyCast?: StoryCastSettings
   /** Story skills switched on (true) or off (false) for this story only; unset = the skill's own setting. */
   skills?: Record<ID, boolean>
+  /**
+   * The living world (`@shared/story-direction`; unset = on): after each passage the story model notes what the other
+   * characters want and will do next, and the next passage gets it as private notes with scene-first and the story's own
+   * rules restated; slips (a closing "What do you do?", options, leaked notes) are tidied out of passages.
+   */
+  livingWorld?: boolean
 }
 
 /** The story's helper calls to the story model, each with its own thinking level. */
-export type StoryHelper = 'director' | 'speakers' | 'upkeep' | 'characters' | 'writing'
+export type StoryHelper = 'director' | 'speakers' | 'upkeep' | 'characters' | 'writing' | 'world'
 
 /**
  * Thinking in a story, on the chat's effort scale (`@shared/llm-params`). `effort` = the narrator's level (unset = the
@@ -1412,6 +1422,13 @@ export interface Adventure {
   memory?: StoryMemory
   /** Actions before this index are folded into plot.storySummary by auto summarization. */
   summaryUpTo?: number
+  /**
+   * What auto summarization folded in (`engine/fold.ts foldSig` of the actions before `summaryUpTo`) and the summary it
+   * wrote (`textSig`): an undo, edit or removal there since makes the summary stale, and while the summary is still the
+   * one Stitch wrote it's written again from the story as it is now (one the user wrote is left alone).
+   */
+  summarySig?: string
+  summaryMine?: string
   /**
    * Who the player is (`features/stories/engine/player.ts`). `as`: 'persona' = the user's profile (name, avatar as the scene
    * reference, personality), 'character' = one of their characters (`characterId`; name, look, personality, sheet, voice),

@@ -67,10 +67,13 @@ check('assetNote carries the description', d.assetNote({ id: 'a1', kind: 'image'
 // ─── The setup intro ─────────────────────────────────────────────────────────
 const big = { vramMaxGb: 16, vramTotalGb: 32, ramGb: 64, gpus: 2 }
 const small = { vramMaxGb: 8, vramTotalGb: 8, ramGb: 16, gpus: 1 }
-check('a bigger PC gets Gemma 4 26B A4B', setup.recommendedTextModel(big).id === 'gemma-4-26b-a4b')
+check('a bigger PC gets the story writer (Hemmingway-1 Heretic)', setup.recommendedTextModel(big).id === 'hemmingway-1-heretic')
 check('a smaller PC gets Gemma 4 E4B', setup.recommendedTextModel(small).id === 'gemma-4-e4b')
-check('16 GB + 32 GB RAM counts as bigger', setup.recommendedTextModel({ vramMaxGb: 16, vramTotalGb: 16, ramGb: 32, gpus: 1 }).id === 'gemma-4-26b-a4b')
-check('every text model is 5–12B or the named MoE', setup.SETUP_TEXT_MODELS.every((m) => /\b([5-9]|1[0-2])B\b|26B · 4B active|7B · 1B active/.test(m.params)), setup.SETUP_TEXT_MODELS.map((m) => m.params).join(', '))
+check('16 GB + 32 GB RAM counts as bigger', setup.recommendedTextModel({ vramMaxGb: 16, vramTotalGb: 16, ramGb: 32, gpus: 1 }).id === 'hemmingway-1-heretic')
+check('every text model is 5–12B, the named MoE or the 27B story writer', setup.SETUP_TEXT_MODELS.every((m) => /\b([5-9]|1[0-2])B\b|26B · 4B active|7B · 1B active/.test(m.params) || (m.id === 'hemmingway-1-heretic' && m.params === '27B')), setup.SETUP_TEXT_MODELS.map((m) => m.params).join(', '))
+const hem = setup.SETUP_TEXT_MODELS.find((m) => m.id === 'hemmingway-1-heretic')
+check('the story writer says its licence, sees pictures and thinks', /non-commercial/i.test(hem.licence ?? '') && !!hem.mmproj && hem.thinks)
+check('… fits two 16 GB GPUs, partly in RAM on one', setup.textModelFit(hem, big) === 'gpu' && setup.textModelFit(hem, { vramMaxGb: 16, vramTotalGb: 16, ramGb: 32, gpus: 1 }) === 'split')
 check('every text model points at a Q4_K_M GGUF', setup.SETUP_TEXT_MODELS.every((m) => /Q4_K_M\.gguf$/.test(m.file) && m.size > 3e9))
 const e4b = setup.SETUP_TEXT_MODELS.find((m) => m.id === 'gemma-4-e4b')
 const moe = setup.SETUP_TEXT_MODELS.find((m) => m.id === 'gemma-4-26b-a4b')

@@ -20,6 +20,7 @@ import { LogoMark } from '@/components/shell/logo'
 import { useCastSync } from './components/cast'
 import { useStoryCharacters } from './engine/story-characters'
 import { finalizeAdventure, needsSetup } from './engine/adventure'
+import { settingsForModel } from './engine/defaults'
 import type { StartPlayer } from './engine/player'
 import { addToCast } from './engine/cast'
 import { storyModel } from './engine/llm'
@@ -271,7 +272,7 @@ function Play({ id }: { id: string | undefined }): React.JSX.Element {
               model={model}
               panelOpen={panel}
               onTogglePanel={() => setPanel((p) => !p)}
-              onModel={(llm) => change((cur) => ({ settings: { ...cur.settings, llm } }))}
+              onModel={(llm) => change((cur) => ({ settings: settingsForModel(cur.settings, llm) }))}
               onPlayer={(p) => change((cur) => ({ player: { ...cur.player, ...p } }))}
               onUndo={() => void ctl.undo()}
               onRedo={() => void ctl.redo()}
@@ -365,7 +366,7 @@ function Play({ id }: { id: string | undefined }): React.JSX.Element {
               flush={flush}
               scenario={scenario}
               model={model}
-              onModel={(llm) => change((cur) => ({ settings: { ...cur.settings, llm } }))}
+              onModel={(llm) => change((cur) => ({ settings: settingsForModel(cur.settings, llm) }))}
               onInspect={() => setInspect(true)}
               onStudio={() => void sendToStudio()}
               studioBusy={studioBusy}

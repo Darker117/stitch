@@ -46,6 +46,8 @@ export interface ContextInput {
   game?: GameMoment
   /** A slash command this turn runs: its instruction takes the place of the continue cue. */
   command?: string
+  /** The living world's private notes for this passage (`engine/direction.ts directionFor`): last, where the model reads them last. */
+  direction?: string
 }
 
 export interface ContextMessage {
@@ -72,7 +74,7 @@ export interface ContextResult {
   /** Writing guide + AI instructions + POV + safety: the system prompt without story sections. */
   instructions: string
   /** The pieces that made it in, for the AI Dungeon rendering (`memory` = the story's memory as the narrator reads it). */
-  parts: { plotEssentials: string; player: string; cast: string; summary: string; memory: string; authorsNote: string; frontMemory: string; history: StoryAction[]; game?: string }
+  parts: { plotEssentials: string; player: string; cast: string; summary: string; memory: string; authorsNote: string; frontMemory: string; history: StoryAction[]; game?: string; direction?: string }
 }
 
 export const CONTINUE_CUE = '[Continue the story from exactly where it left off.]'
@@ -242,7 +244,8 @@ export function buildContext(input: ContextInput): ContextResult {
   const lastAi = story.length > 0 && isAiAction(story[story.length - 1].a)
   const authors = plot.authorsNote.trim() ? `[Author's note: ${plot.authorsNote.trim()}]` : ''
   const front = input.frontMemory?.trim() ?? ''
-  const extras = [authors, front].filter(Boolean).join('\n')
+  const direction = input.direction?.trim() ?? ''
+  const extras = [authors, front, direction].filter(Boolean).join('\n')
   // A slash command's instruction stands where the continue cue would (and after the player's own line).
   const cue = input.command?.trim() || CONTINUE_CUE
   const tail = lastAi ? `${cue}${extras ? `\n${extras}` : ''}` : input.command?.trim() ? `\n\n${[cue, extras].filter(Boolean).join('\n')}` : extras ? `\n\n${extras}` : ''
@@ -384,7 +387,8 @@ export function buildContext(input: ContextInput): ContextResult {
       authorsNote: fillUser(plot.authorsNote.trim(), who),
       frontMemory: front,
       history: chosen.map(({ a }) => a),
-      game: gameText.trim()
+      game: gameText.trim(),
+      direction: fillUser(direction, who)
     }
   }
 }
@@ -432,6 +436,8 @@ export function aidContext(res: ContextResult): AidContext {
   const note = p.authorsNote ? `\n[Author's note: ${p.authorsNote}]\n` : ''
   let story = acts.length ? acts.slice(0, -1).join('') + note + acts[acts.length - 1] : note
   if (p.frontMemory) story = `${story.replace(/\s+$/, '')}\n${p.frontMemory}`
+  // The living world's notes stay at the very end, where the narrator reads them last.
+  if (p.direction) story = `${story.replace(/\s+$/, '')}\n${p.direction}`
   const recent = `Recent Story:\n${story.replace(/^\s+/, '').replace(/\n{3,}/g, '\n\n')}`
   const header = blocks.join('\n\n')
   return {

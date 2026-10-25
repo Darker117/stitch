@@ -423,6 +423,7 @@ export function Onboarding(): React.JSX.Element | null {
                                   <Brain className="size-3" /> thinks
                                 </span>
                               )}
+                              {m.licence && <span className="text-warning">{m.licence}</span>}
                             </span>
                           }
                         >

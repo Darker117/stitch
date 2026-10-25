@@ -66,6 +66,8 @@ function reply(body) {
   const lastText = String(body.messages?.at(-1)?.content ?? '')
   if (/You keep the game state of an interactive story/.test(system)) return JSON.stringify(trackerReply(lastText))
   if (/You write the epilogue/.test(system)) return 'Years later, the ridge still remembers the night the lanterns went out.'
+  // The living world's director: what the others want and will do next.
+  if (/You are the director behind an interactive story/.test(system)) return JSON.stringify({ cast: [{ name: 'Mira', wants: 'to reach the valley before the storm', feels: 'uneasy', next: 'tugs your sleeve toward the path' }], pressure: 'the storm reaches the ridge', place: 'the ridge', nextScene: false, threads: ['the storm'] })
   if (/\[Out of the story/.test(lastText)) return 'RECAP: you climbed the ridge and drew your sword.'
   if (/Your own moment — nobody asked you anything/.test(lastText)) {
     if (quietNext) return '<quiet>'
@@ -393,6 +395,14 @@ async function main() {
       const turn = await tool('story_turn', { adventure, mode: 'do', text: 'draw my sword' })
       const passage = JSON.stringify(turn)
       check('story_turn wrote the next passage', passage.includes('lanterns of the valley'), passage)
+      // The living world: the director reads the passage, and the next turn's narrator gets it as private notes.
+      const read = await until(`const a = window.__stores.db.get('adventures', ${JSON.stringify(adventure)}); const p = [...a.actions].reverse().find((x) => x.type === 'continue'); return p?.direction?.cast?.[0]?.name ?? false`, 'the living world’s read of the passage', 30_000)
+      check('the living world reads what the others will do', read === 'Mira', String(read))
+      const before = llmRequests.length
+      await tool('story_turn', { adventure, mode: 'do', text: 'head down the path to the valley' })
+      const narr = llmRequests.slice(before).find((r) => /narrat/i.test(r.full) && !/director behind/.test(r.full))
+      check('the next passage gets the others’ wants and moves as private notes', !!narr && /\[Private notes for this passage/.test(narr.last) && /Mira — wants to reach the valley before the storm/.test(narr.last), narr?.last.slice(-400))
+      check('…and opens the new scene on the place', !!narr && /opens a new scene: begin with the place/.test(narr.last))
     } catch (err) {
       check('story flow', false, err.message)
     }

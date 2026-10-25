@@ -105,6 +105,8 @@ export interface MemModel {
   /** The newest fact it has read (its `at`): newer facts in its scope make it due. */
   seen: number
   byUser?: boolean
+  /** Its answer stood on facts of a passage that was undone, retried or edited: left out of the context until it's rewritten. */
+  stale?: boolean
 }
 
 export interface Disposition {
@@ -360,13 +362,15 @@ export function dropStale(bank: MemoryBank, actions: { id: string; text: string 
   const retained = { ...bank.retained }
   for (const id of changed) delete retained[id]
   const facts = bank.facts.filter((f) => !gone.has(f.id)).map((f) => (f.causes?.some((c) => gone.has(c)) ? { ...f, causes: f.causes.filter((c) => !gone.has(c)) } : f))
+  // Standing answers that stood on those facts no longer hold: out of the context, due for a rewrite.
+  const models = bank.models.map((m) => (!m.byUser && m.sources.some((id) => gone.has(id)) ? { ...m, sources: m.sources.filter((id) => !gone.has(id)), seen: 0, stale: true } : m))
   const observations = bank.observations
     .map((o) => {
       const left = o.facts.filter((id) => !gone.has(id))
       return left.length === o.facts.length ? o : { ...o, facts: left, proof: Math.max(left.length, o.proof - (o.facts.length - left.length)) }
     })
     .filter((o) => o.byUser || o.facts.length > 0)
-  return { ...bank, facts, observations, retained, pending: bank.pending.filter((id) => !gone.has(id)), updatedAt: Date.now() }
+  return { ...bank, facts, observations, models, retained, pending: bank.pending.filter((id) => !gone.has(id)), updatedAt: Date.now() }
 }
 
 /** Passages of the story that count (text, not pictures). */
@@ -1046,8 +1050,8 @@ export function applyModel(bank: MemoryBank, id: string, answer: string | null, 
     ...bank,
     models: bank.models.map((m) => {
       if (m.id !== id) return m
-      if (answer === null || normName(answer) === normName(m.answer)) return { ...m, seen: newest, refreshedAt: now }
-      return { ...m, answer, sources, history: m.answer ? [...m.history, { answer: m.answer, at: m.refreshedAt }].slice(-20) : m.history, refreshedAt: now, seen: newest }
+      if (answer === null || normName(answer) === normName(m.answer)) return { ...m, seen: newest, refreshedAt: now, stale: undefined }
+      return { ...m, answer, sources, history: m.answer ? [...m.history, { answer: m.answer, at: m.refreshedAt }].slice(-20) : m.history, refreshedAt: now, seen: newest, stale: undefined }
     }),
     updatedAt: now
   }
@@ -1116,7 +1120,8 @@ export function memoryContext(bank: MemoryBank, q: Omit<RecallQuery, 'budget'>, 
   const models = [...bank.models].sort((a, b) => order.indexOf(a.builtin ?? 'world') - order.indexOf(b.builtin ?? 'world'))
   for (const m of models) {
     const body = m.answer.trim()
-    if (!body) continue
+    // An answer that stood on passages since undone or rewritten waits for its rewrite.
+    if (!body || (m.stale && !m.byUser)) continue
     const t = tokensOf(body) + 8
     // The standing answers get at most half; the world only when it fits easily.
     if (t > left * (m.builtin === 'world' ? 0.25 : 0.5)) continue

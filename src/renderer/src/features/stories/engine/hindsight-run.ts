@@ -188,7 +188,10 @@ async function embedMissing(advId: ID, signal?: AbortSignal): Promise<void> {
 /** What a turn's context recalls with: the bank, and the moment's embedding when there's an embedding model. */
 export async function recallInput(adv: Adventure, query: string): Promise<{ bank?: MemoryBank; vector?: number[] }> {
   if (!adv.settings.memoryBank) return {}
-  const bank = bankOf(adv.id) ?? (await loadBank(adv).catch(() => undefined))
+  const stored = bankOf(adv.id) ?? (await loadBank(adv).catch(() => undefined))
+  // Never what it read from passages since undone, retried or edited, and the player by the name they have now (the
+  // stored bank catches up at the next upkeep).
+  const bank = stored && syncPlayer(dropStale(stored, adv.actions), adv.player.name)
   if (!bank || (!bank.facts.length && !bank.models.some((m) => m.answer))) return { bank }
   try {
     const pick = await embedChoice()

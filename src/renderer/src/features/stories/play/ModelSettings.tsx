@@ -6,7 +6,7 @@
 // whose thinking lives in its own section (`StoryThinking.tsx`).
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Brain, ChevronDown, Dices, SlidersHorizontal } from 'lucide-react'
+import { Brain, ChevronDown, Dices, SlidersHorizontal, Users } from 'lucide-react'
 import {
   CONTEXT_LOADS,
   LOAD_SUPPORT,
@@ -617,6 +617,15 @@ export function StoryModelSettings({ adv, set, model, onModel }: { adv: Adventur
         <ContextSettings choice={model} kind={kind} model={info} value={s.contextLength} onChange={(v) => set({ contextLength: v })} load={s.load} onLoad={(load) => set({ load })} />
         <SwitchRow label="Memory" help="Every few turns, remember the scenes played, where things stand, the people in them and the goal (side panel → Memory). The AI reads them every turn." checked={s.memoryBank} onChange={(v) => set({ memoryBank: v })} />
         <SwitchRow label="Auto summarization" help="Also fold older passages into the Story Summary as they leave the context." checked={s.autoSummarize} onChange={(v) => set({ autoSummarize: v })} />
+      </Accordion>
+
+      <Accordion title="Storytelling" icon={<Users />} defaultOpen>
+        <SwitchRow
+          label="Living world"
+          help="After each passage the story model notes what the other characters want and will do next, so they act on their own instead of waiting on you. A new scene opens on the place, this story’s own rules are read again every turn, and slips (a closing “What do you do?”, lists of options, leaked notes) are taken out. One short call per passage, while you read."
+          checked={s.livingWorld !== false}
+          onChange={(v) => set({ livingWorld: v })}
+        />
       </Accordion>
 
       <Accordion title="Model settings" icon={<SlidersHorizontal />} aside={kind ? <Badge>{LLM_KIND_LABEL[kind]}</Badge> : undefined}>

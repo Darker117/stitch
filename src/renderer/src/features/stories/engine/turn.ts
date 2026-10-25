@@ -21,7 +21,10 @@ import { cleanOutput, contextLine, isAiAction, streamingDisplay } from './text'
 import { helperEffort, inputThinking, narratorThink, ThinkTimer, type ThinkPlan } from './thinking'
 import type { MemoryBank } from '@shared/hindsight'
 import { recallInput, stopRemembering, updateMemory } from './hindsight-run'
+import { textSig } from '@shared/story-game'
+import { foldPieces, foldSig, summaryStale } from './fold'
 import { gameOf, momentFor, untilTracked } from './game'
+import { directionFor, livingWorld, tidyFor, untilDirected } from './direction'
 
 export interface TurnResult {
   text: string
@@ -57,7 +60,9 @@ export function contextFor(adv: Adventure, history: StoryAction[], llm?: LlmChoi
   const choice = llm ?? storyModel(adv)
   // Scripts' state.memory takes precedence over the plot components (as in AID).
   const mem = scriptMemory(adv)
-  const plot = mem?.context || mem?.authorsNote ? { ...adv.plot, plotEssentials: mem.context ?? adv.plot.plotEssentials, authorsNote: mem.authorsNote ?? adv.plot.authorsNote } : adv.plot
+  // A summary Stitch wrote of passages since undone or rewritten isn't read (it's written again after this turn).
+  const base = summaryStale(adv) ? { ...adv.plot, storySummary: '' } : adv.plot
+  const plot = mem?.context || mem?.authorsNote ? { ...base, plotEssentials: mem.context ?? base.plotEssentials, authorsNote: mem.authorsNote ?? base.authorsNote } : base
   return buildContext({
     plot,
     cards: adv.cards,
@@ -75,7 +80,9 @@ export function contextFor(adv: Adventure, history: StoryAction[], llm?: LlmChoi
     reserve: turnThinking(adv, choice).reserve,
     // The story game: where things stand as of the latest passage, and the events due in the next.
     game: momentFor(adv, history),
-    command: opts.command
+    command: opts.command,
+    // The living world: what the others want and will do, scene-first, the story's own rules (not for an aside).
+    direction: opts.aside ? undefined : directionFor(adv, history)
   })
 }
 
@@ -149,10 +156,12 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
     // Stopped before it began: no scripts run, nothing is sent.
     if (aborted) throw new Error('Stopped')
     // The story game's read of the passage before this one finishes first, so this turn is written with the state
-    // as it now stands (the passages as the store has them now).
+    // as it now stands — and the living world's read of it, a little while at most (the passages as the store has them now).
     let now = adv
-    if (gameOf(adv)) {
-      await untilTracked(adv.id)
+    const game = !!gameOf(adv)
+    const world = !opts.aside && livingWorld(adv)
+    if (game || world) {
+      await Promise.all([game ? untilTracked(adv.id) : undefined, world ? untilDirected(adv.id) : undefined])
       if (aborted) throw new Error('Stopped')
       now = db.get('adventures', adv.id) ?? adv
       const byId = new Map(now.actions.map((a) => [a.id, a]))
@@ -205,7 +214,10 @@ export function runTurn(adv: Adventure, history: StoryAction[], onText: (text: s
     }
     timer.finish()
     const raw = applyPrefill(prefill, r.text)
-    const text = cleanOutput(raw, { raw: s.rawOutput })
+    // The living world's tidy pass takes out what slipped in (a closing "What do you do?", options, leaked notes) —
+    // not from an aside, nor where scripts shape the reply (a prefill, an Output hook).
+    const cleaned = cleanOutput(raw, { raw: s.rawOutput })
+    const text = opts.aside || prefill || hideBlock ? cleaned : tidyFor(adv, history, cleaned)
     if (!text) throw new Error('The model returned an empty reply. Try Retry, raise the response length, or lower the thinking.')
     return { text, raw, reasoning: r.reasoning, llm, context: ctx, thinkingMs: r.reasoning ? timer.ms() : undefined, forced: r.forced }
   }, stopper.signal)
@@ -294,27 +306,38 @@ export async function upkeep(advId: string, ctx: ContextResult): Promise<void> {
       adv = db.get('adventures', advId) ?? adv
     }
 
-    // Auto summarization: fold everything before the context window into the summary.
-    const upTo = adv.summaryUpTo ?? 0
-    if (adv.settings.autoSummarize && ctx.firstIncluded > upTo && !skipped(misses.get(advId)?.summary, count)) {
-      const text = passages(adv.actions.slice(upTo, ctx.firstIncluded))
-      if (text.length > 200) {
-        try {
-          const summary = await withTextTurn(llm, () => summarize(adv!.plot.storySummary, text, llm, run), signal)
-          if (summary) {
-            settled(advId, 'summary')
-            adv =
-              (await db.update('adventures', advId, (cur) => ({
-                ...cur,
-                plot: { ...cur.plot, storySummary: summary, enabled: { ...cur.plot.enabled, storySummary: true } },
-                summaryUpTo: ctx.firstIncluded
-              }))) ?? adv
-          } else missed(advId, 'summary', count)
-        } catch (err) {
+    // Auto summarization: fold everything before the context window into the summary. Passages folded in that were
+    // undone, edited or removed since: a summary Stitch wrote is written again from the story as it is now.
+    const stale = summaryStale(adv)
+    const upTo = stale ? 0 : Math.min(adv.summaryUpTo ?? 0, adv.actions.length)
+    const end = Math.min(ctx.firstIncluded, adv.actions.length)
+    if (adv.settings.autoSummarize && end > upTo && !skipped(misses.get(advId)?.summary, count) && passages(adv.actions.slice(upTo, end)).length > 200) {
+      try {
+        // In pieces the summarizer reads whole (a few a round; the rest folds in after the next turns).
+        let summary = stale ? '' : adv.plot.storySummary
+        let at = upTo
+        for (const piece of foldPieces(adv.actions, upTo, end).slice(0, 6)) {
+          const next = await withTextTurn(llm, () => summarize(summary, piece.text, llm, run), signal)
           if (signal.aborted) return
-          console.warn('[stories] summary failed', err)
-          missed(advId, 'summary', count)
+          if (!next) break
+          summary = next
+          at = piece.end
         }
+        if (at > upTo) {
+          settled(advId, 'summary')
+          adv =
+            (await db.update('adventures', advId, (cur) => ({
+              ...cur,
+              plot: { ...cur.plot, storySummary: summary, enabled: { ...cur.plot.enabled, storySummary: true } },
+              summaryUpTo: at,
+              summarySig: foldSig(cur.actions, at),
+              summaryMine: textSig(summary)
+            }))) ?? adv
+        } else missed(advId, 'summary', count)
+      } catch (err) {
+        if (signal.aborted) return
+        console.warn('[stories] summary failed', err)
+        missed(advId, 'summary', count)
       }
     }
   } catch (err) {

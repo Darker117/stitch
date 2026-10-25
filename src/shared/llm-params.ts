@@ -54,6 +54,26 @@ export const SAMPLER_KEYS = [
   'xtcThreshold'
 ] as const satisfies readonly (keyof LlmSamplers)[]
 
+/** Sampling a story starts with on a model whose makers say how it writes best. */
+export interface StorySampling {
+  temperature: number
+  topP: number
+  /** 0 = off. */
+  topK: number
+  samplers?: LlmSamplers
+}
+
+/** Models with their own recommended sampling (by model id / file name). */
+const MODEL_STORY_SAMPLING: { match: RegExp; sampling: StorySampling }[] = [
+  // Hemmingway-1 Heretic V3's card: temperature 0.7 with min-p 0.1 (top-p / top-k left to min-p).
+  { match: /hemmingway/i, sampling: { temperature: 0.7, topP: 1, topK: 0, samplers: { minP: 0.1 } } }
+]
+
+/** The sampling a story on `model` starts with; undefined = Stitch's own story defaults. */
+export function storySamplingFor(model: string | undefined): StorySampling | undefined {
+  return model ? MODEL_STORY_SAMPLING.find((m) => m.match.test(model))?.sampling : undefined
+}
+
 /** Thinking for models that can switch it. Unset = the model's default. */
 export type LlmReasoning = 'off' | 'on' | 'low' | 'medium' | 'high'
 

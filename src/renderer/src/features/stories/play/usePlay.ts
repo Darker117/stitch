@@ -6,17 +6,18 @@ import { nanoid } from 'nanoid'
 import type { ActionType, Adventure, GenJob, ID, StoryAction } from '@shared/types'
 import { commandInstruction, type StoryCommand } from '@shared/story-game'
 import { errorText } from '@/lib/api'
-import { db } from '@/stores/db'
+import { db, useDoc } from '@/stores/db'
 import { chainResult } from '@/stores/gen'
 import { toast } from '@/stores/toast'
 import { action as makeAction } from '../engine/adventure'
 import { joinAction, syncAdventureCast } from '../engine/cast'
 import type { ContextResult } from '../engine/context'
 import { animateAction, autoClips, narrateAction, seeAction } from '../engine/media'
-import { runTurn, stopUpkeep, upkeep, type TurnHandle } from '../engine/turn'
+import { runTurn, stopUpkeep, type TurnHandle } from '../engine/turn'
 import { cleanOutput, isAiAction } from '../engine/text'
-import { saveAside, trackLatest, trackPassage, withVersion } from '../engine/game'
-import { keepThinking, passageThinking, storyThinking } from '../engine/thinking'
+import { saveAside, trackLatest, withVersion } from '../engine/game'
+import { directLatest, withDirection } from '../engine/direction'
+import { afterPassage, editPassage, keepPassage, passageChanged, redoTurn, removePassage, storyChanged, undoTurn } from '../engine/passage'
 import { prepareScripts, runInputScripts, runOutputScripts, ScriptStopError } from '../engine/scripts/play'
 
 export type TurnMode = 'do' | 'say' | 'story' | 'see'
@@ -129,6 +130,13 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
     const adv = latest(advId)
     if (adv) trackLatest(adv)
   }, [advId])
+
+  // The living world reads the latest passage when the story opens or it's switched on.
+  const livingOn = useDoc('adventures', advId)?.settings.livingWorld !== false
+  useEffect(() => {
+    const adv = advId && livingOn ? latest(advId) : undefined
+    if (adv) directLatest(adv)
+  }, [advId, livingOn])
 
   // Highlight the newest AI passage from the previous session too.
   useEffect(() => {
@@ -335,41 +343,11 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
       // Output hook: scripts may rewrite (or swallow) the reply before it is kept.
       if (text) text = (await runOutputScripts(advId, history, text)).trim()
       if (text) {
-        const final = text
-        await db.update('adventures', advId, (cur) => {
-          // Thinking is kept on the last few passages (or all, or none — the story's Keep thinking).
-          const { keep } = storyThinking(cur.settings)
-          const thinking = passageThinking(keep, thought)
-          if (retryId) {
-            return {
-              ...cur,
-              updatedAt: Date.now(),
-              lastPlayedAt: Date.now(),
-              actions: keepThinking(
-                cur.actions.map((a) => {
-                  if (a.id !== retryId) return a
-                  const alts = a.alternates?.length ? a.alternates : [a.text]
-                  // The new version's game state is read afresh (the old one stays with its own version).
-                  return { ...a, text: final, alternates: [...alts.filter((x) => x !== final), final], model, media: a.media, state: undefined, ...thinking }
-                }),
-                keep
-              )
-            }
-          }
-          return {
-            ...cur,
-            updatedAt: Date.now(),
-            lastPlayedAt: Date.now(),
-            actions: keepThinking([...cur.actions, { id: targetId, type: 'continue', text: final, createdAt: Date.now(), alternates: [final], model, ...thinking }], keep)
-          }
-        })
+        await keepPassage(advId, { targetId, retryId, text, model, thought })
         if (mounted.current) setFreshId(targetId)
-        // The story game reads what the passage changed (the next turn waits for it).
-        void trackPassage(advId, targetId)
-        if (ctx) {
-          if (mounted.current) setLastCtx(ctx)
-          void upkeep(advId, ctx)
-        }
+        // The story game and the living world read the passage (the next turn waits for them), then memory upkeep.
+        afterPassage(advId, targetId, ctx ?? undefined)
+        if (ctx && mounted.current) setLastCtx(ctx)
         const fresh = latest(advId)
         if (fresh && !stopped.current) {
           const { autoSee, autoNarrate } = fresh.settings
@@ -519,33 +497,25 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
     if (!advId) return
     stop()
     await db.update('adventures', advId, (cur) => ({ ...cur, actions: cur.actions.slice(0, -1), updatedAt: Date.now() }))
+    storyChanged(advId)
   }, [advId, stop])
 
   const undo = useCallback(async () => {
     if (!advId || handle.current) return
-    await db.update('adventures', advId, (cur) => {
-      const last = cur.actions[cur.actions.length - 1]
-      if (!last || (last.type === 'start' && cur.actions.length === 1)) return cur
-      return { ...cur, actions: cur.actions.slice(0, -1), redo: [...cur.redo, last], updatedAt: Date.now() }
-    })
+    await undoTurn(advId)
   }, [advId])
 
   const redo = useCallback(async () => {
     if (!advId || handle.current) return
-    await db.update('adventures', advId, (cur) => {
-      const next = cur.redo[cur.redo.length - 1]
-      if (!next) return cur
-      return { ...cur, actions: [...cur.actions, next], redo: cur.redo.slice(0, -1), updatedAt: Date.now() }
-    })
+    await redoTurn(advId)
   }, [advId])
 
   const edit = useCallback(
     async (id: string, text: string) => {
       if (!advId) return
-      const next = await db.update('adventures', advId, (cur) => ({ ...cur, actions: cur.actions.map((a) => (a.id === id ? { ...a, text } : a)), updatedAt: Date.now() }))
-      // The latest passage edited: the story game reads it again (older ones keep what they had).
-      const last = next ? [...next.actions].reverse().find((a) => isAiAction(a)) : undefined
-      if (last?.id === id) void trackPassage(advId, id)
+      // The latest passage edited: the story game and the living world read it again (older ones keep what they had);
+      // the memory lets go of what it read from the old words.
+      await editPassage(advId, id, text)
     },
     [advId]
   )
@@ -553,7 +523,7 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
   const remove = useCallback(
     async (id: string) => {
       if (!advId) return
-      await db.update('adventures', advId, (cur) => ({ ...cur, actions: cur.actions.filter((a) => a.id !== id), updatedAt: Date.now() }))
+      await removePassage(advId, id)
     },
     [advId]
   )
@@ -568,11 +538,11 @@ export function usePlay(advId: string | undefined, flush: () => Promise<void>): 
           const i = a.alternates.indexOf(a.text)
           const n = a.alternates.length
           const next = a.alternates[(((i < 0 ? n - 1 : i) + dir) % n + n) % n]
-          // Each version keeps its own game state.
-          return withVersion(a, next)
+          // Each version keeps its own game state and living-world read.
+          return { ...withVersion(a, next), ...withDirection(a, next) }
         })
       }))
-      void trackPassage(advId, id)
+      passageChanged(advId, id)
     },
     [advId]
   )
