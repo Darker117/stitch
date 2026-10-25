@@ -8,7 +8,7 @@ import { estimateSongSeconds } from '@shared/music'
 import { RECIPE_BASES } from '@shared/image-styles'
 import type { RefSyntax } from '@shared/ref-tags'
 import { colorInt, boxColor, editInstruction, ideogramCaption, MAX_EDIT_BOXES, mossLayoutPrompt, normalizeBoxes, proseLayout, usableBoxes, type LayoutBox, type LayoutMode } from '@shared/layout'
-import { H3_PRESETS, LIP_SYNC_RECIPE, lipSyncChunk, resolveQuality, VIDEO_QUALITIES, type H3Preset } from '@shared/video-quality'
+import { H3_OMNI_FILE, H3_PRESETS, LIP_SYNC_RECIPE, lipSyncChunk, resolveQuality, VIDEO_QUALITIES, type H3Preset } from '@shared/video-quality'
 
 export interface Requirement {
   folder: string
@@ -1315,9 +1315,10 @@ const H3_QUALITY = [
 
 /**
  * An H3 video model for first/last-frame clips: FastH3, or the base fl2va model. Not "any file with h3 in its name" —
- * a Krea 2 checkpoint called …H3Director… sat in the same folder — and not ref2va, which is H3 Reference's.
+ * a Krea 2 checkpoint called …H3Director… sat in the same folder — and not a reference model (FastH3 Omni, MiniMax's
+ * older ref2va), which only the reference recipe runs.
  */
-const H3_I2V_FILE = /fasth3|minimax[_ -]?h3(?!.*ref2va)|(?:^|[\\/])h3[_ -](?!.*ref2va)/i
+const H3_I2V_FILE = /^(?!.*(?:ref2va|omni)).*(?:fasth3|minimax[_ -]?h3|(?:^|[\\/])h3[_ -])/i
 
 const H3_COMMON_REQ: Requirement[] = [
   { folder: 'text_encoders', label: 'Qwen3-VL 32B H3 encoder', match: /qwen3vl_32b.*h3/i },
@@ -1415,7 +1416,7 @@ const h3Fast: RecipeDef = {
     const preset = presetOf(raw)
     const p: Params = preset ? { ...raw, quality: preset.quality, sparse: preset.sparse, sparseKeep: preset.keep } : raw
     const g = new Graph()
-    const unetName = pick(m, 'diffusion_models', H3_I2V_FILE.test(str(p.model)) ? p.model : undefined, [/fasth3/i, H3_I2V_FILE], 'fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors')
+    const unetName = pick(m, 'diffusion_models', H3_I2V_FILE.test(str(p.model)) ? p.model : undefined, [/^(?!.*omni).*fasth3/i, H3_I2V_FILE], 'fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors')
     const unet = g.add('UNETLoader', { unet_name: unetName, weight_dtype: 'default' })
     // FastH3 is distilled to 8 steps; the base fl2va model needs its 8-step turbo LoRA for that, else its full 20 (at 8
     // without either a clip comes out half-made — soft and smeared), and runs as ComfyUI's template does.
@@ -1460,16 +1461,23 @@ const h3Fast: RecipeDef = {
   }
 }
 
+/**
+ * FastH3 Omni (FastVideo / Hao AI Lab, on MiniMax H3; ComfyUI's "FastH3 OmniRef" template): reference to video in 8
+ * steps — pictures, clips and voices as references, guidance 1, video shift 12 / audio shift 3, euler on the simple
+ * schedule, Comfy Kitchen attention (block-sparse VSA below Best). It replaced MiniMax's own ref2va model and its turbo
+ * LoRA (20 steps — about 1.5 h a 15 s clip on a 16 GB card); the id stays, so stories, productions and long scenes that
+ * chose it carry on.
+ */
 const h3Ref: RecipeDef = {
   id: 'h3-reference',
-  name: 'H3 Reference',
+  name: 'FastH3 Omni',
   kind: 'video',
   mode: 'reference',
   family: 'MiniMax H3',
   baseModelMatch: RECIPE_BASES['h3-reference'],
   refs: { syntax: 'h3' },
-  description: 'Lock identity and voice: up to 9 reference images and 3 voice clips, referenced in the prompt as @image1, @audio1…',
-  estSeconds: 240,
+  description: 'Lock identity and voice in 8 steps: up to 9 reference pictures, 3 clips and 3 voices, referenced in the prompt as @image1, @video1, @audio1…',
+  estSeconds: 150,
   params: [
     P.prompt('e.g. “@image1 walks into the tavern and says, in the voice of @audio1: ‘Evening.’” (type @ to pick one)'),
     { key: 'images', label: 'Reference images', type: 'images', maxItems: 9, required: true },
@@ -1482,28 +1490,32 @@ const h3Ref: RecipeDef = {
     VIDEO_QUALITY_PARAM,
     P.quality(0.4, H3_QUALITY),
     { key: 'refSize', label: 'Identity fidelity', type: 'select', default: 'match', advanced: true, options: [{ value: 'match', label: 'Fast (match output)' }, { value: 'max', label: 'Max (slower)' }] },
-    P.model('diffusion_models', 'H3 model', 'A MiniMax H3 ref2va model — FastH3 wasn’t trained on references.'),
-    { key: 'turbo', label: 'Turbo LoRA (4 steps)', type: 'bool', default: true, advanced: true },
+    P.model('diffusion_models', 'Omni model', 'A FastH3 Omni file (int8, bf16, fp8 or nvfp4 on Blackwell).'),
     P.loras(),
-    P.steps(20, 60),
+    { key: 'sparse', label: 'Sparse attention (faster)', type: 'bool', default: true, advanced: true },
+    { key: 'sparseKeep', label: 'Sparse attention keeps (%)', type: 'number', default: 10, min: 5, max: 60, step: 5, advanced: true, help: 'More keeps faces and fine detail steadier; less is faster.' },
+    P.steps(8, 20),
     { key: 'scheduler', label: 'Scheduler', type: 'select', default: 'simple', advanced: true, options: ['simple', 'beta', 'normal'].map((v) => ({ value: v, label: v })) },
     P.seed()
   ],
-  // Only the ref2va model: FastH3 was distilled from the first/last-frame model and never learnt references — run with
-  // them (and the ref2va turbo LoRA, made for another model) its clips came out soft and smeared.
-  requires: [{ folder: 'diffusion_models', label: 'H3 ref2va model', match: /ref2va/i }, ...H3_COMMON_REQ],
+  // Only an Omni model: FastH3 was distilled from the first/last-frame model and never learnt references.
+  requires: [{ folder: 'diffusion_models', label: 'FastH3 Omni model', match: H3_OMNI_FILE }, ...H3_COMMON_REQ],
   build(raw, m) {
-    // A quality preset: resolution, how closely the references are matched, and the turbo LoRA (4 steps) or full steps.
+    // A quality preset: resolution, attention and how closely the references are matched (always 8 steps).
     const preset = presetOf(raw)
-    const p: Params = preset ? { ...raw, quality: preset.quality, refSize: preset.refSize, turbo: preset.turbo, steps: preset.refSteps } : raw
+    const p: Params = preset ? { ...raw, quality: preset.quality, refSize: preset.refSize, sparse: preset.sparse, sparseKeep: preset.keep } : raw
     const g = new Graph()
-    const unetName = pick(m, 'diffusion_models', /ref2va/i.test(str(p.model)) ? p.model : undefined, [/ref2va/i], 'minimax_h3_ref2va_pruned_int8_convrot.safetensors')
+    const unetName = pick(m, 'diffusion_models', H3_OMNI_FILE.test(str(p.model)) ? p.model : undefined, [/omniref.*int8/i, H3_OMNI_FILE], 'fasth3_omniref_8step_pruned_int8_convrot.safetensors')
     const unet = g.add('UNETLoader', { unet_name: unetName, weight_dtype: 'default' })
-    let model: [string, number] = out(unet)
-    const turboLora = (m.loras ?? []).find((l) => /h3_ref2v_turbo/i.test(l))
-    const turbo = p.turbo !== false && !!turboLora
-    if (turbo) model = out(g.add('LoraLoaderModelOnly', { model, lora_name: turboLora!, strength_model: 1 }))
-    model = splitAcrossGpus(g, withLora(g, model, p), p)
+    let model: [string, number] = withLora(g, out(unet), p)
+    model = out(g.add('MiniMaxH3SigmaShift', { model, shift_video: 12, shift_audio: 3 }))
+    model = out(g.add('ModelAttentionBackend', { model, attention: 'comfy kitchen attention' }))
+    if (p.sparse !== false) {
+      model = out(g.add('BlockSparseAttention', {
+        model, selection: 'vsa', 'selection.keep_percent': Math.round(Math.min(60, Math.max(5, num(p.sparseKeep, 10)))), start_percent: 0, end_percent: 1,
+        dense_blocks: '', min_tokens: 12288, extra_tokens: 256, sink_conditioning: 'exact_kv_and_rows', verbose: false
+      }))
+    } else model = splitAcrossGpus(g, model, p)
     const clip = g.add('CLIPLoader', { clip_name: pick(m, 'text_encoders', undefined, [/qwen3vl_32b.*h3/i], 'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors'), type: 'minimax', device: 'default' })
     const vvae = g.add('VAELoader', { vae_name: 'minimax_h3_video_vae_fp16.safetensors' })
     const avae = g.add('VAELoader', { vae_name: 'minimax_h3_audio_vae_fp32.safetensors' })
@@ -1536,8 +1548,8 @@ const h3Ref: RecipeDef = {
       positive = out(g.add('MiniMaxH3AddGuide', { positive, latent: out(cond, 1), frame_idx: 0, audio_vae: out(avae), audio: out(audio) }))
     }
     const guider = g.add('BasicGuider', { model, conditioning: positive })
-    const sched = g.add('BasicScheduler', { model, scheduler: str(p.scheduler, 'simple'), steps: turbo ? 4 : num(p.steps, 20), denoise: 1 })
-    const sampler = g.add('KSamplerSelect', { sampler_name: 'res_multistep' })
+    const sched = g.add('BasicScheduler', { model, scheduler: str(p.scheduler, 'simple'), steps: Math.round(num(p.steps, 8)), denoise: 1 })
+    const sampler = g.add('KSamplerSelect', { sampler_name: 'euler' })
     const noise = g.add('RandomNoise', { noise_seed: seedOf(p.seed) })
     const s = g.add('SamplerCustomAdvanced', { noise: out(noise), guider: out(guider), sampler: out(sampler), sigmas: out(sched), latent_image: out(cond, 1) })
     h3Finish(g, out(s), vvae, avae, 'h3-ref')

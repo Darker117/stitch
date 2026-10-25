@@ -1160,6 +1160,8 @@ export interface IpcInvoke {
   /** Hash a local file and fetch its Civitai info; writes a Stability Matrix-style sidecar. */
   'models:identify': [[path: string], ModelMeta | null]
   'models:delete': [[path: string], void]
+  /** The encoders / CLIPs / VAEs / 3D helpers a model came with, each with what else installed still uses it (offered on Delete). */
+  'models:companions': [[path: string], import('./types').ModelCompanion[]]
   'civitai:status': [[], { hasKey: boolean; username?: string }]
   'civitai:setKey': [[key: string | null], { ok: boolean; message: string }]
   'civitai:search': [[q: CivitaiQuery], { items: CivitaiModel[]; nextCursor?: string }]

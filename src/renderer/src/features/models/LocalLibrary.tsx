@@ -1,11 +1,12 @@
 // "My models": every model file on disk with Stability Matrix / Civitai
 // metadata, coloured kind tags, base-model tags and activation keywords.
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { Copy, Download, ExternalLink, FolderOpen, HardDrive, RefreshCw, ScanSearch, Square, ThumbsUp, Trash2, User } from 'lucide-react'
 import { isPhone } from '@/lib/platform'
 import { usePaged } from '@/lib/paged'
-import type { LocalModel, ModelKind } from '@shared/types'
+import type { LocalModel, ModelCompanion, ModelKind } from '@shared/types'
+import { Checkbox } from '@/components/ui/controls'
 import { folderLabel } from '@shared/civitai'
 import { errorText, invoke } from '@/lib/api'
 import { cn, formatBytes, timeAgo } from '@/lib/utils'
@@ -360,12 +361,37 @@ export function LocalLibrary(): React.JSX.Element {
     toast.success('Identification finished', `${found} of ${todo.length} files matched Civitai.`)
   }
 
+  // What the model came with (its encoders, CLIPs, VAEs, a 3D model's helpers): offered with it — ticked when nothing
+  // else installed uses them.
+  const [extras, setExtras] = useState<ModelCompanion[] | null>(null)
+  const [picked, setPicked] = useState<Set<string>>(new Set())
+  useEffect(() => {
+    setExtras(null)
+    setPicked(new Set())
+    if (!confirm) return
+    let alive = true
+    void invoke('models:companions', confirm.path)
+      .then((list) => {
+        if (!alive) return
+        setExtras(list)
+        setPicked(new Set(list.filter((c) => !c.usedBy.length).map((c) => c.path)))
+      })
+      .catch(() => alive && setExtras([]))
+    return () => {
+      alive = false
+    }
+  }, [confirm])
+
   const doDelete = async (): Promise<void> => {
     if (!confirm) return
     setDeleting(true)
     try {
       await invoke('models:delete', confirm.path)
-      toast.info(`Deleted ${modelTitle(confirm)}`, 'Its preview and metadata went with it — the space is free now.')
+      const also = (extras ?? []).filter((c) => picked.has(c.path))
+      const failed: string[] = []
+      for (const c of also) await invoke('models:delete', c.path).catch(() => failed.push(c.name))
+      const freed = confirm.size + also.filter((c) => !failed.includes(c.name)).reduce((n, c) => n + c.size, 0)
+      toast.info(`Deleted ${modelTitle(confirm)}${also.length - failed.length ? ` and ${also.length - failed.length} file${also.length - failed.length === 1 ? '' : 's'} it came with` : ''}`, failed.length ? `Couldn’t delete ${failed.join(', ')} — is something using ${failed.length === 1 ? 'it' : 'them'}?` : `${formatBytes(freed)} free now.`)
       if (openPath === confirm.path) setOpenPath(null)
       setConfirm(null)
     } catch (err) {
@@ -374,6 +400,8 @@ export function LocalLibrary(): React.JSX.Element {
       setDeleting(false)
     }
   }
+  const alsoCount = (extras ?? []).filter((c) => picked.has(c.path)).length
+  const alsoBytes = (extras ?? []).filter((c) => picked.has(c.path)).reduce((n, c) => n + c.size, 0)
 
   return (
     <motion.div key="local" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.3, ease }}>
@@ -482,21 +510,58 @@ export function LocalLibrary(): React.JSX.Element {
               Cancel
             </Button>
             <Button variant="danger" loading={deleting} icon={<Trash2 className="size-3.5" />} onClick={() => void doDelete()}>
-              Delete
+              {alsoCount ? `Delete ${alsoCount + 1} files · ${formatBytes((confirm?.size ?? 0) + alsoBytes)}` : 'Delete'}
             </Button>
           </>
         }
       >
         {confirm && (
-          <div className="flex gap-3.5 p-5 max-md:[overflow-wrap:anywhere]">
-            <ModelThumb model={confirm} compact className="size-16 shrink-0 rounded-xl ring-1 ring-line" />
-            <div className="min-w-0 space-y-1 text-[12.5px] text-fg-2">
-              <div className="truncate font-semibold text-fg">{modelTitle(confirm)}</div>
-              <div className="truncate font-mono text-[11px] text-fg-3 max-md:line-clamp-2 max-md:whitespace-normal">{confirm.path}</div>
-              <p className="pt-1 leading-relaxed">
-                The file ({formatBytes(confirm.size)}) and its preview and metadata are deleted for good — model files skip the Trash, so the space comes back at once. Stability Matrix and ComfyUI will stop seeing it.
-              </p>
+          <div className="flex flex-col gap-4 p-5 max-md:[overflow-wrap:anywhere]">
+            <div className="flex gap-3.5">
+              <ModelThumb model={confirm} compact className="size-16 shrink-0 rounded-xl ring-1 ring-line" />
+              <div className="min-w-0 space-y-1 text-[12.5px] text-fg-2">
+                <div className="truncate font-semibold text-fg">{modelTitle(confirm)}</div>
+                <div className="truncate font-mono text-[11px] text-fg-3 max-md:line-clamp-2 max-md:whitespace-normal">{confirm.path}</div>
+                <p className="pt-1 leading-relaxed">
+                  The file ({formatBytes(confirm.size)}) and its preview and metadata are deleted for good — model files skip the Trash, so the space comes back at once. Stability Matrix and ComfyUI will stop seeing it.
+                </p>
+              </div>
             </div>
+            {extras === null ? (
+              <div className="flex items-center gap-2 text-[12px] text-fg-3">
+                <Spinner className="size-3.5" /> Looking for the files it came with…
+              </div>
+            ) : extras.length > 0 ? (
+              <div className="flex flex-col gap-1.5">
+                <div className="label-caps">Remove what it came with too?</div>
+                <p className="text-[11.5px] leading-snug text-fg-3">Its encoders, VAEs and helpers. Ticked ones nothing else here uses; ones another model still needs are left unticked.</p>
+                <div className="flex flex-col gap-1 rounded-xl border border-line p-1.5">
+                  {extras.map((c) => (
+                    <label key={c.path} className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 transition-colors hover:bg-white/[0.04]">
+                      <Checkbox
+                        checked={picked.has(c.path)}
+                        label={`Also delete ${c.name}`}
+                        onChange={(on) =>
+                          setPicked((s) => {
+                            const n = new Set(s)
+                            if (on) n.add(c.path)
+                            else n.delete(c.path)
+                            return n
+                          })
+                        }
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[12.5px] text-fg">{c.name}</span>
+                        <span className="block truncate text-[11px] text-fg-3">
+                          {c.role} · {formatBytes(c.size)}
+                          {c.usedBy.length ? <span className="text-warning"> · still used by {c.usedBy.slice(0, 2).join(', ')}{c.usedBy.length > 2 ? ` +${c.usedBy.length - 2}` : ''}</span> : null}
+                        </span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            ) : null}
           </div>
         )}
       </Dialog>

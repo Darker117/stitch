@@ -1,4 +1,4 @@
-// Character voices for video models. H3 Reference takes clips of a voice as <Audio> references, so a character
+// Character voices for video models. FastH3 Omni takes clips of a voice as <Audio> references, so a character
 // in a clip sounds like themselves: their own sample, or — for a voice that has none (a preset or provider
 // voice) — a short line spoken in it, made once and reused. FastH3 takes no references, so there the quoted
 // lines of a prompt are spoken in the cast's voices and anchored as the clip's audio guide.

@@ -28,25 +28,29 @@ export function resolveQuality(q: unknown, vramGb?: number): VideoPreset | undef
   return undefined
 }
 
-/** MiniMax H3 settings per preset: total megapixels, block-sparse attention (FastH3) and how much it keeps, the 4-step turbo LoRA and steps (H3 Reference), and how closely references are matched. */
+/**
+ * FastH3 Omni — FastVideo's 8-step reference-to-video H3 (pictures, clips and voices as references): the model the
+ * reference recipe (`h3-reference`) runs. It took the place of MiniMax's own ref2va model and its turbo LoRA.
+ */
+export const H3_OMNI_FILE = /fasth3[_ -]?omni|omniref/i
+
+/** MiniMax H3 settings per preset (FastH3 and FastH3 Omni, both 8 steps): total megapixels, block-sparse attention and how much it keeps, and how closely references are matched. */
 export interface H3Preset {
   quality: number
   sparse: boolean
   keep: number
-  turbo: boolean
-  refSteps: number
   refSize: 'match' | 'max'
 }
 
 export const H3_PRESETS: Record<VideoPreset, H3Preset> = {
-  draft: { quality: 0.4, sparse: true, keep: 10, turbo: true, refSteps: 4, refSize: 'match' },
-  balanced: { quality: 0.6, sparse: true, keep: 25, turbo: true, refSteps: 4, refSize: 'match' },
-  best: { quality: 0.98, sparse: false, keep: 100, turbo: false, refSteps: 20, refSize: 'max' }
+  draft: { quality: 0.4, sparse: true, keep: 10, refSize: 'match' },
+  balanced: { quality: 0.6, sparse: true, keep: 25, refSize: 'match' },
+  best: { quality: 0.98, sparse: false, keep: 100, refSize: 'max' }
 }
 
 /**
- * About how many times slower than Draft a preset renders (pixels × attention × steps, measured on FastH3 / H3 Reference
- * as rough factors): for time estimates until this PC has finished jobs of its own to go by.
+ * About how many times slower than Draft a preset renders (pixels × attention, measured on FastH3 as rough factors; FastH3
+ * Omni takes FastH3's 8 steps too): for time estimates until this PC has finished jobs of its own to go by.
  */
 export const PRESET_COST: Record<VideoPreset, number> = { draft: 1, balanced: 2.1, best: 4.5 }
 

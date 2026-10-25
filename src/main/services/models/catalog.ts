@@ -88,11 +88,12 @@ const F = {
   animaTurbo: f('loras', 'circlestone-labs/Anima-Official-LoRAs', 'anima-turbo-lora-v0.2.safetensors', 148902616, '1b55e40bdb1d0e5a78cb498f245fccfdaae97823265db957d2aabdcf4cd3caf1'),
   // MiniMax H3
   fastH3: f('diffusion_models', 'FastVideo/FastVideo-FastH3-Comfy', 'diffusion_models/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors', 22128378696, '0922785978dc9bfe1adf27d8b291b0ca763f9f165f882e6cb297c72fbb6deda8'),
-  h3Ref2va: f('diffusion_models', H3, 'diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors', 20970379616, '9255f52b6677845ad238f20dfaafa94727053694127ab7f255c048f0f9365779'),
+  // FastH3 Omni (FastVideo, 8-step reference to video; hub listing 2026-10-25) — took the place of MiniMax's ref2va model and its turbo LoRA
+  fastH3Omni: f('diffusion_models', 'FastVideo/FastH3-Omni-Comfy', 'diffusion_models/fasth3_omniref_8step_pruned_int8_convrot.safetensors', 22213723064, '851b2dc9670ed864b7f1e951ac9da047d83b1c04ded9bfcc1a9e5bba0ee33f80'),
+  fastH3OmniNvfp4: f('diffusion_models', 'FastVideo/FastH3-Omni-NVFP4-QAD-Comfy', 'fasth3_omniref_qad_nvfp4_comfy.safetensors', 13773998700, 'bf25ee58df65b4dfee349d612f7ac62a2fea0dddd1e68eb37e75c8ce8b166f5a'),
   h3Te: f('text_encoders', H3, 'text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors', 15687142551, '35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6'),
   h3VideoVae: f('vae', H3, 'vae/minimax_h3_video_vae_fp16.safetensors', 5207808496, '7c1f131492e7eddacaac9069a61b81bdd39de5cc96561e677c5eab1cdce5e522'),
   h3AudioVae: f('vae', H3, 'vae/minimax_h3_audio_vae_fp32.safetensors', 605254808, '8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48'),
-  h3RefTurbo: f('loras', H3, 'loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors', 1956193000, '5b9ab5ade15d0775676d01a907268a69a1468dc6033b3b0d3ded5502f3ebb84c'),
   // LatentSync 1.6 (ByteDance, openrail++) for the lip-sync pass: its UNet and Whisper tiny, and the SD VAE it encodes
   // with (stabilityai/sd-vae-ft-mse, MIT) — all under checkpoints/LatentSync-1.6/, where its node looks (hub API 2026-10-12)
   latentsyncUnet: f('checkpoints', 'ByteDance/LatentSync-1.6', 'latentsync_unet.pt', 5072222488, '0a478e89eb660f82da4c35dbdde8a5adfb27f99d1b4e50edd03729e1e98316d3', 'LatentSync-1.6/latentsync_unet.pt'),
@@ -406,13 +407,22 @@ export const CATALOG: CatalogEntry[] = [
     url: 'https://huggingface.co/FastVideo/FastVideo-FastH3-Comfy'
   },
   {
-    id: 'minimax-h3-ref2va',
-    name: 'MiniMax H3 Reference (ref2va)',
-    description: 'The H3 reference-to-video model, its 4-step turbo LoRA, encoder and VAEs.',
+    id: 'fasth3-omni',
+    name: 'FastH3 Omni (MiniMax H3)',
+    description: 'FastVideo’s 8-step reference-to-video H3 (int8): up to 9 pictures, 3 clips and 3 voices keep people, places and voices the same; with the H3 encoder and VAEs (shared with FastH3).',
     recipes: ['h3-reference'],
-    files: [F.h3Ref2va, F.h3Te, F.h3VideoVae, F.h3AudioVae, F.h3RefTurbo],
+    files: [F.fastH3Omni, F.h3Te, F.h3VideoVae, F.h3AudioVae],
     license: 'MiniMax H3 Community License',
-    url: `https://huggingface.co/${H3}`
+    url: 'https://huggingface.co/FastVideo/FastH3-Omni-Comfy'
+  },
+  {
+    id: 'fasth3-omni-nvfp4',
+    name: 'FastH3 Omni NVFP4 (Blackwell)',
+    description: 'The same model in NVFP4 (13.8 GB) for RTX 50-series / Blackwell GPUs — faster there; other GPUs use the int8 one.',
+    recipes: ['h3-reference'],
+    files: [F.fastH3OmniNvfp4, F.h3Te, F.h3VideoVae, F.h3AudioVae],
+    license: 'MiniMax H3 Community License',
+    url: 'https://huggingface.co/FastVideo/FastH3-Omni-NVFP4-QAD-Comfy'
   },
   {
     id: 'trellis-2',

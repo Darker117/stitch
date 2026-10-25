@@ -37,8 +37,8 @@ export const SETUP_PACKS: SetupPack[] = [
   {
     id: 'video',
     title: 'Video',
-    blurb: 'Clips with sound from a picture (FastH3), and shots of your characters that keep their faces (H3 Reference).',
-    entries: () => ['minimax-h3-fast', 'minimax-h3-ref2va'],
+    blurb: 'Clips with sound from a picture (FastH3), and shots of your characters that keep their faces and voices (FastH3 Omni).',
+    entries: () => ['minimax-h3-fast', 'fasth3-omni'],
     minVramGb: 12,
     defaultOn: true
   },

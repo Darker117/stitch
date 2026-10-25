@@ -1801,6 +1801,20 @@ export interface LocalModel {
   bundles?: ('clip' | 'vae')[]
 }
 
+/**
+ * A file a model came with (an encoder, CLIP, VAE, a 3D model's helpers): offered when the model is removed
+ * (`models:companions`). `cameWith` = the downloads / recipes it belongs to; `usedBy` = what installed still needs it.
+ */
+export interface ModelCompanion {
+  path: string
+  folder: string
+  name: string
+  size: number
+  role: string
+  cameWith: string[]
+  usedBy: string[]
+}
+
 /** One LoRA in a stack. */
 export interface LoraRef {
   name: string

@@ -2,7 +2,7 @@
 // painted from the card in the story's style (Settings → Images → Location sheets when chosen, else the story's stills
 // model), then the image editor (Qwen Image Edit) turns that picture into the reverse angle, a side view, the view
 // from above, a closer look and the place at night. They live on the card (`StoryCard.sheet`); stills of the place
-// use the view that fits the shot as the edit model's place reference and H3 Reference clips get it as a picture of
+// use the view that fits the shot as the edit model's place reference and FastH3 Omni clips get it as a picture of
 // the place (`media.ts placePicture`). Job ids stay on the card until the views are in, so a run carries on when
 // the story opens again (`resumeLocationSheets`).
 //

@@ -526,7 +526,7 @@ function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
           p.images = [...refs, ...((p.images as string[]) ?? [])]
           // The user's own picture tags move past the cast's pictures.
           if (promptSpec) p[promptSpec.key] = shiftRefTags(String(p[promptSpec.key] ?? ''), 'image', refs.length)
-          // A model that takes voice references (H3 Reference): the cast's voices go in too — their sample, or a line
+          // A model that takes voice references (FastH3 Omni): the cast's voices go in too — their sample, or a line
           // spoken in their voice — and the prompt says who is who, so they look and sound like themselves.
           const voiceSpec = recipe.params.find((x) => x.type === 'audios')
           if (voiceSpec) {

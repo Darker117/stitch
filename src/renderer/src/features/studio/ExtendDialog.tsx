@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { AlertTriangle, AudioLines, ChevronDown, ChevronLeft, ChevronRight, Crosshair, Film, ImageIcon, MessageSquareQuote, Mic, Music, Plus, Sparkles, Undo2, UserRound, UsersRound, Wand2, X } from 'lucide-react'
 import type { Character, ID } from '@shared/types'
+import { H3_OMNI_FILE } from '@shared/video-quality'
 import { errorText, fileUrl, invoke, thumbUrl } from '@/lib/api'
 import { isFlowCanceled } from '@/lib/flows'
 import { enhancePrompt, NoTextModelError } from '@/lib/enhance-prompt'
@@ -138,14 +139,14 @@ function ExtendDialogBody({ target, open }: { target: ExtendTarget; open: boolea
   const recipe = recipes.find((r) => r.id === (path === 'fast' ? 'h3-fast' : 'h3-reference'))
   const qualities = optionsOf(recipes, 'quality')
   const aspects = optionsOf(recipes, 'aspect')
-  const modelFiles = useMemo(() => (models.diffusion_models ?? []).filter((m) => /h3|minimax/i.test(m) && (path === 'reference' || !/ref2va/i.test(m))), [models, path])
+  const modelFiles = useMemo(() => (models.diffusion_models ?? []).filter((m) => /h3|minimax/i.test(m) && !/ref2va/i.test(m) && (path === 'reference') === H3_OMNI_FILE.test(m)), [models, path])
   const model = s.model && modelFiles.includes(s.model) ? s.model : undefined
   const need = linesSeconds(s.lines)
   const duration = clampSeconds(Math.max(s.duration, need))
   const voiced = characters.filter(hasVoice)
   const people = s.characterIds.map((id) => characters.find((c) => c.id === id)).filter((c): c is Character => !!c)
   const refClipOk = avail.reference && refClipFits(asset)
-  /** References can be used: ref2va is installed and FastH3 isn't forced. */
+  /** References can be used: FastH3 Omni is installed and FastH3 isn't forced. */
   const refsOn = avail.reference && s.engine !== 'fast'
   const refCount = path === 'reference' ? people.reduce((n, c) => n + Math.min(2, characterRefs(c, 2).length), 0) + s.images.length : 0
   const guided = s.lines.some((l) => l.text.trim() || l.assetId) || (!!s.music && s.musicMode === 'guide')
@@ -170,7 +171,7 @@ function ExtendDialogBody({ target, open }: { target: ExtendTarget; open: boolea
     }
   }
 
-  const summary = path === 'fast' ? `FastH3 · start frame${guided ? ' + audio guide' : ''}` : `H3 Reference · ${refCount ? `${refCount} picture${refCount === 1 ? '' : 's'} + ` : ''}start frame${s.refClip && refClipOk ? ' + this clip' : ''}${guided ? ' + guide' : ''}`
+  const summary = path === 'fast' ? `FastH3 · start frame${guided ? ' + audio guide' : ''}` : `FastH3 Omni · ${refCount ? `${refCount} picture${refCount === 1 ? '' : 's'} + ` : ''}start frame${s.refClip && refClipOk ? ' + this clip' : ''}${guided ? ' + guide' : ''}`
 
   const framePanel = (
     <div className="flex flex-col gap-2.5">
@@ -430,7 +431,7 @@ function ExtendDialogBody({ target, open }: { target: ExtendTarget; open: boolea
         title="References"
         hint={
           !avail.reference
-            ? 'Install the H3 ref2va model to reference pictures, voices and this clip — FastH3 animates the start frame.'
+            ? 'Install FastH3 Omni to reference pictures, voices and this clip — FastH3 animates the start frame.'
             : refsOn
               ? 'Pictures and sounds the new shot should follow.'
               : 'FastH3 animates the start frame — switch Model to Auto or Reference to add references.'
@@ -460,7 +461,7 @@ function ExtendDialogBody({ target, open }: { target: ExtendTarget; open: boolea
           <Sparkles className="size-3.5 text-fg-3" />
           <span className="label-caps">Model</span>
           <span className="min-w-0 flex-1 truncate text-[11.5px] text-fg-3">
-            {s.engine === 'auto' ? 'Automatic' : s.engine === 'fast' ? 'FastH3' : 'H3 Reference'}
+            {s.engine === 'auto' ? 'Automatic' : s.engine === 'fast' ? 'FastH3' : 'FastH3 Omni'}
             {model ? ` · ${model}` : ''}
             {s.loras.length ? ` · ${s.loras.length} LoRA${s.loras.length === 1 ? '' : 's'}` : ''}
           </span>
@@ -485,7 +486,7 @@ function ExtendDialogBody({ target, open }: { target: ExtendTarget; open: boolea
                   size="sm"
                   value={model ?? ''}
                   onChange={(v) => set({ model: v || undefined })}
-                  options={[{ value: '', label: 'Automatic', hint: path === 'fast' ? 'FastH3 8-step' : 'ref2va' }, ...modelFiles.map((m) => ({ value: m, label: m.split(/[\\/]/).pop() ?? m }))]}
+                  options={[{ value: '', label: 'Automatic', hint: path === 'fast' ? 'FastH3 8-step' : 'FastH3 Omni' }, ...modelFiles.map((m) => ({ value: m, label: m.split(/[\\/]/).pop() ?? m }))]}
                 />
                 <LoraStack value={s.loras} onChange={(v) => set({ loras: v })} baseModelMatch="h3|minimax" />
               </div>

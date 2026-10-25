@@ -117,7 +117,7 @@ export function GenSpace(): React.JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [recipe?.id])
 
-  // MiniMax H3 (FastH3, H3 Reference): characters and the audio the clip follows.
+  // MiniMax H3 (FastH3, FastH3 Omni): characters and the audio the clip follows.
   const h3 = kind === 'video' && !!recipe?.params.some((p) => p.key === 'voiceGuide')
   // Characters the prompt can tag (`@Ren Kuroe`): the clip's first, then everyone else's of the user's.
   const characters = useCollection('characters')
@@ -164,7 +164,7 @@ export function GenSpace(): React.JSX.Element {
     return Object.fromEntries(Object.entries(params).filter(([k, v]) => v !== undefined && JSON.stringify(v) !== JSON.stringify(d[k])))
   }, [recipe, params])
 
-  // H3 Reference's pictures can come from the characters' sheets.
+  // FastH3 Omni's pictures can come from the characters' sheets.
   const missingRequired = recipe?.params.find(
     (p) => p.required && p.type !== 'prompt' && !(castOn && pictured && p.key === 'images') && (params[p.key] === undefined || (Array.isArray(params[p.key]) && !(params[p.key] as unknown[]).length))
   )

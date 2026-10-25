@@ -1320,7 +1320,7 @@ async function animateWith(flow: FlowRun, adv: Adventure, target: StoryAction, o
             return null
           })
       : Promise.resolve(null)
-  // H3 Reference hears who speaks: each on-screen speaker's voice as an <Audio> reference (their sample, or a line in their
+  // FastH3 Omni hears who speaks: each on-screen speaker's voice as an <Audio> reference (their sample, or a line in their
   // voice). Someone heard off screen has no face in the clip to give it to.
   const onScreen = speakers.filter((id) => d.characters.some((c) => c.id === id))
   const voicing: Promise<Record<ID, ID>> =
@@ -1333,7 +1333,7 @@ async function animateWith(flow: FlowRun, adv: Adventure, target: StoryAction, o
 
   try {
     // FastH3 without continuity animates a keyframe: the turn's still when it fits the clip, else a fresh one from the plan.
-    // H3 Reference starts on the turn's still too, so the clip is the picture the reader saw coming to life.
+    // FastH3 Omni starts on the turn's still too, so the clip is the picture the reader saw coming to life.
     let keyframeAssetId: ID | undefined
     let keyframeRequest: GenRequest | undefined
     // A still made for other words (before a Retry or an Edit) isn't this passage's start frame.

@@ -43,7 +43,7 @@ export function LongSceneForm({ value, onChange, recipe, prompt, people, quality
   const [planning, setPlanning] = useState(false)
   const seconds = useMemo(() => planSegments(value.seconds), [value.seconds])
   const fresh = value.beats.length === seconds.length
-  // this PC's own render times at the quality chosen (H3 Reference at Best is the full 20-step render: ~1.5 h a 15 s clip on a 16 GB card)
+  // this PC's own render times at the quality chosen (FastH3 Omni, like FastH3, renders in 8 steps)
   const q = (quality ?? 'auto') as VideoQuality
   const preset = resolveQuality(q, vram)
   const est = useMemo(() => {
@@ -74,7 +74,7 @@ export function LongSceneForm({ value, onChange, recipe, prompt, people, quality
       <Slider value={value.seconds} min={SEGMENT_MAX} max={SCENE_MAX} step={SEGMENT_MAX} onChange={(v) => onChange({ seconds: v, beats: value.beats })} className="h-7" aria-label="Scene length" />
       <div className="text-[10.5px] leading-snug text-fg-3">
         Clip 1 with {recipe.name}
-        {seconds.length > 1 ? `; clips 2–${seconds.length} with H3 Reference, each starting on the clip before’s last frame with it as a reference — people, place and voices carry on.` : '.'} Then they’re joined into one video.
+        {seconds.length > 1 ? `; clips 2–${seconds.length} with FastH3 Omni, each starting on the clip before’s last frame with it as a reference — people, place and voices carry on.` : '.'} Then they’re joined into one video.
       </div>
       <div className="text-[10.5px] leading-snug text-fg-3">
         <span className="text-fg-2">
@@ -85,7 +85,7 @@ export function LongSceneForm({ value, onChange, recipe, prompt, people, quality
       {seconds.length > 1 && next && !next.available && (
         <div className="flex items-start gap-2 rounded-lg border border-warning/25 bg-warning/[0.06] px-2.5 py-1.5 text-[11px] text-fg-2">
           <AlertTriangle className="mt-0.5 size-3 shrink-0 text-warning" />
-          <span className="min-w-0 flex-1">The clips after the first need H3 Reference (the ref2va model).</span>
+          <span className="min-w-0 flex-1">The clips after the first need FastH3 Omni.</span>
           <InstallMissingButton recipe={next} className="-my-0.5 shrink-0" />
         </div>
       )}

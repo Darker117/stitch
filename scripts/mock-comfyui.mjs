@@ -33,7 +33,7 @@ const objectInfo = arg('object-info') ? JSON.parse(readFileSync(arg('object-info
 const MODELS = arg('models')
   ? JSON.parse(readFileSync(arg('models'), 'utf8'))
   : {
-      diffusion_models: ['fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors', 'minimax_h3_ref2va_pruned_int8_convrot.safetensors', 'flux-2-klein-4b.safetensors', 'qwen_image_2.1_int8_convrot.safetensors'],
+      diffusion_models: ['fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors', 'fasth3_omniref_8step_pruned_int8_convrot.safetensors', 'flux-2-klein-4b.safetensors', 'qwen_image_2.1_int8_convrot.safetensors'],
       text_encoders: ['qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors', 'qwen3vl_8b_int8_convrot.safetensors', 'qwen_3_4b.safetensors'],
       vae: ['minimax_h3_video_vae_fp16.safetensors', 'minimax_h3_audio_vae_fp32.safetensors', 'flux2-vae.safetensors', 'qwen_image_2.1_vae_bf16.safetensors'],
       loras: [],

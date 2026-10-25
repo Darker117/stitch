@@ -19,6 +19,8 @@ import { HfError, hfWhoami } from './models/hf'
 import { modelsHome } from './models/home'
 import { addDir, comfyYamlSnippet, deleteModel, forgetDir, invalidateInventory, modelInventory } from './models/manager'
 import { installStyle, styleStatus } from './models/styles'
+import { companionsOf } from './models/companions'
+import { RECIPES } from './comfy/recipes'
 
 /** Tell ComfyUI instances (and through them, recipes) to re-read their model lists. */
 function refreshComfy(): void {
@@ -83,6 +85,11 @@ export function registerModels(): void {
     return job
   })
   handle('models:delete', (path) => remove(path))
+  handle('models:companions', async (path) => {
+    const local = await listLocal()
+    const target = local.find((m) => m.path.toLowerCase() === resolve(path).toLowerCase())
+    return target ? companionsOf(target, local, CATALOG, RECIPES) : []
+  })
 
   handle('civitai:status', async () => {
     const key = civitaiKey()

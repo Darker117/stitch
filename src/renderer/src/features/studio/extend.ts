@@ -7,7 +7,7 @@
 import { nanoid } from 'nanoid'
 import type { Asset, Character, GenJob, GenRequest, ID, LoraRef, RecipeInfo, Timeline, TimelinePending } from '@shared/types'
 import { fileUrl, invoke } from '@/lib/api'
-import { characterRefs, characterRefsFor, hasRef2va } from '@/lib/characters'
+import { characterRefs, characterRefsFor, hasRefModel } from '@/lib/characters'
 import { startFlow, type FlowRun } from '@/lib/flows'
 import { voiceReferences } from '@/lib/voice-refs'
 import { encodeWav } from '@/components/audio'
@@ -221,7 +221,7 @@ export function defaultSettings(asset: Asset | undefined, recipes: RecipeInfo[])
 // ─── Path ────────────────────────────────────────────────────────────────────
 
 export function availablePaths(recipes: RecipeInfo[] = useGen.getState().recipes): Record<ExtendPath, boolean> {
-  return { fast: h3Recipe(recipes)?.available === true, reference: hasRef2va() }
+  return { fast: h3Recipe(recipes)?.available === true, reference: hasRefModel() }
 }
 
 /** H3 references a clip of 2–15 s as <Video 1>. */

@@ -1,6 +1,6 @@
 // Long scenes from the window (`@shared/long-scene`): the text model splits the scene into its clips' beats, every
-// clip's request is written up front — the first with the user's model (FastH3 or H3 Reference, its characters through
-// `animateScene`), every later one H3 Reference with the cast's sheet pictures, their voices and <Video 1> (the clip
+// clip's request is written up front — the first with the user's model (FastH3 or FastH3 Omni, its characters through
+// `animateScene`), every later one FastH3 Omni with the cast's sheet pictures, their voices and <Video 1> (the clip
 // before, which main adds with its last frame) — the scene is saved and its first clip started; main carries it on
 // (`services/comfy/scene-jobs.ts`) and joins the clips at the end.
 import { nanoid } from 'nanoid'
@@ -27,10 +27,10 @@ export interface LongSceneInput {
   /** What happens in each clip; unset (or a different count) = the text model writes them. */
   beats?: string[]
   characters: Character[]
-  /** The first clip's model: FastH3 or H3 Reference. */
+  /** The first clip's model: FastH3 or FastH3 Omni. */
   firstRecipeId: string
   aspect: string
-  /** The model's own settings (quality, model file, LoRAs…); later clips take the ones H3 Reference has. */
+  /** The model's own settings (quality, model file, LoRAs…); later clips take the ones FastH3 Omni has. */
   params?: Record<string, unknown>
   /** The user's own pictures for the first clip (and the scene's references). */
   images?: ID[]
@@ -73,7 +73,7 @@ function scenePictures(c: Character, n: number): ID[] {
   return out
 }
 
-/** H3 Reference's own keys among the user's settings (quality, model file, LoRAs, steps…). */
+/** FastH3 Omni's own keys among the user's settings (quality, model file, LoRAs, steps…). */
 function referenceParams(params: Record<string, unknown> = {}): Record<string, unknown> {
   const ref = useGen.getState().recipes.find((r) => r.id === NEXT_MODEL)
   const keys = new Set(ref?.params.map((p) => p.key) ?? [])
@@ -81,7 +81,7 @@ function referenceParams(params: Record<string, unknown> = {}): Record<string, u
 }
 
 /**
- * A clip after the first: H3 Reference carrying the scene on. <Video 1> (the clip before — its sound is <Audio 1>) and
+ * A clip after the first: FastH3 Omni carrying the scene on. <Video 1> (the clip before — its sound is <Audio 1>) and
  * the start frame are added by main; here the cast's sheet pictures (two each, nine in all), their voices and the beat.
  */
 export function continuationRequest(o: { beat: string; seconds: number; characters: Character[]; voiceRefs: Record<ID, ID>; images?: ID[]; aspect: string; params?: Record<string, unknown>; label: string; projectId?: ID }): GenRequest {
@@ -132,7 +132,7 @@ export async function startFirstClip(scene: LongScene, o: { characters: Characte
   const start = o.firstFrame && db.get('assets', o.firstFrame) ? o.firstFrame : undefined
   db.put('longScenes', { ...scene, status: 'rendering', error: undefined, segments: scene.segments.map((s) => (s.index === 0 ? { ...s, status: 'rendering', error: undefined, tries: (s.tries ?? 0) + 1 } : s)), updatedAt: Date.now() })
   if (o.characters.length && (scene.firstRecipeId === 'h3-fast' || pictured)) {
-    // keyframe → clip as one chain in the queue (FastH3), or the sheets as references (H3 Reference); the clip reports to main
+    // keyframe → clip as one chain in the queue (FastH3), or the sheets as references (FastH3 Omni); the clip reports to main
     void animateScene({
       prompt: seg.beat,
       characters: o.characters,
@@ -150,7 +150,7 @@ export async function startFirstClip(scene: LongScene, o: { characters: Characte
     return
   }
   const images = (o.images ?? []).filter((id) => db.get('assets', id))
-  if (scene.firstRecipeId === 'h3-reference' && !images.length && !start) throw new Error('H3 Reference needs a picture to start from — add a character with a portrait, or a reference picture.')
+  if (scene.firstRecipeId === 'h3-reference' && !images.length && !start) throw new Error('FastH3 Omni needs a picture to start from — add a character with a portrait, or a reference picture.')
   await useGen.getState().submit({
     recipeId: scene.firstRecipeId,
     params: { ...own, prompt: seg.beat, duration: seg.seconds, aspect: scene.aspect, ...(images.length ? { images } : {}), ...(start ? { firstFrame: start } : {}) },
@@ -174,10 +174,10 @@ export async function startLongScene(x: LongSceneInput): Promise<LongScene> {
   const recipes = useGen.getState().recipes
   const first = recipes.find((r) => r.id === x.firstRecipeId)
   const next = recipes.find((r) => r.id === NEXT_MODEL)
-  if (!FIRST_MODELS.includes(x.firstRecipeId as (typeof FIRST_MODELS)[number])) throw new Error('A long scene starts with FastH3 or H3 Reference.')
+  if (!FIRST_MODELS.includes(x.firstRecipeId as (typeof FIRST_MODELS)[number])) throw new Error('A long scene starts with FastH3 or FastH3 Omni.')
   if (!first?.available) throw new Error(`${first?.name ?? x.firstRecipeId} isn’t installed.`)
   const seconds = planSegments(x.seconds)
-  if (seconds.length > 1 && !next?.available) throw new Error('Every clip after the first is made with H3 Reference (the ref2va model) — install it from the Models page.')
+  if (seconds.length > 1 && !next?.available) throw new Error('Every clip after the first is made with FastH3 Omni — install it from the Models page.')
   x.onStage?.(seconds.length > 1 && x.beats?.length !== seconds.length ? 'Planning the clips' : 'Starting')
   const people = x.characters
   // @Ren Kuroe → Ren Kuroe: the clips' prompts name people (their pictures are tagged <Picture n> per clip)

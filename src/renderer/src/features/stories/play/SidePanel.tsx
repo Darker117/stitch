@@ -26,6 +26,7 @@ import { keptOnModelChange, mergeImageParams, type ImageParams } from '@/lib/ima
 import { Button, IconButton } from '@/components/ui/button'
 import { Segmented, SliderField, SwitchRow, Tabs } from '@/components/ui/controls'
 import { LipSyncNote, VideoQualityField } from '@/components/video-quality'
+import { H3_OMNI_FILE } from '@shared/video-quality'
 import { Input } from '@/components/ui/input'
 import { Badge, Field, StatusDot } from '@/components/ui/misc'
 import { Select } from '@/components/ui/overlay'
@@ -218,7 +219,7 @@ function SceneModel({ kind, recipeId, prefs, onRecipe, onPrefs }: { kind: GenKin
   const auto =
     kind === 'image'
       ? 'Best installed model. With characters (or a place seen before) it uses an edit model with their references for the angle each is seen from — your avatar for you. LoRAs made for another model paint the scene first, then the edit model puts the characters in.'
-      : 'H3 Reference when characters are locked and its weights are installed, otherwise FastH3 from a keyframe — or from the previous clip’s last frame. LoRAs apply to either.'
+      : 'FastH3 Omni when characters are locked and it’s installed, otherwise FastH3 from a keyframe — or from the previous clip’s last frame. LoRAs apply to either.'
   return (
     <div className="flex flex-col gap-4">
       <Field label={kind === 'image' ? 'Image model' : 'Video model'}>
@@ -542,7 +543,7 @@ function ScenesSection({ s, set }: { s: AdventureSettings; set: (p: Partial<Adve
   const tab = clips ? chosenTab : 'image'
   const recipes = useGen((st) => st.recipes)
   const models = useGen((st) => st.models.diffusion_models)
-  const ref2va = useMemo(() => recipes.some((r) => r.id === 'h3-reference' && r.available) && (models ?? []).some((m) => /ref2va/i.test(m)), [recipes, models])
+  const omni = useMemo(() => recipes.some((r) => r.id === 'h3-reference' && r.available) && (models ?? []).some((m) => H3_OMNI_FILE.test(m)), [recipes, models])
   const bubbles = s.bubbles ?? 'auto'
   // Every See a page: its balloons are part of it (the bubbles below are for single pictures and clips).
   const paged = !!pageModeOf({ settings: s }, [s.imageGen?.trigger, s.imageGen?.style].filter(Boolean).join(' '))
@@ -633,9 +634,9 @@ function ScenesSection({ s, set }: { s: AdventureSettings; set: (p: Partial<Adve
               <SwitchRow label="Continuous shots" help="In the same place, a clip starts on the last frame of the one before, so they play on without a jump. A new place starts fresh." checked={v.continuity !== false} onChange={(continuity) => video({ continuity })} />
               <SwitchRow
                 label="Previous clip as reference"
-                help={ref2va ? 'H3 Reference also watches the previous shot (<Video 1>) for motion and sound. Slower.' : 'Needs the H3 Reference (ref2va) model.'}
-                checked={!!v.refClip && ref2va}
-                disabled={!ref2va}
+                help={omni ? 'FastH3 Omni also watches the previous shot (<Video 1>) for motion and sound. Slower.' : 'Needs the FastH3 Omni model.'}
+                checked={!!v.refClip && omni}
+                disabled={!omni}
                 onChange={(refClip) => video({ refClip })}
               />
               <SliderField

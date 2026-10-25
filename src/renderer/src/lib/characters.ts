@@ -5,7 +5,7 @@ import { faceHidden } from '@shared/face'
 import { invoke } from '@/lib/api'
 import { imageChoice, withImageSettings } from '@/lib/image-settings'
 import { buildPrompt, promptFormat } from '@/lib/prompt-format'
-import type { VideoQuality } from '@shared/video-quality'
+import { H3_OMNI_FILE, type VideoQuality } from '@shared/video-quality'
 import { lipSyncPass, needsLipSyncPass, withLipSync } from './lip-sync'
 import { hasVoice, quotedLines, spokenGuide, voiceReferences } from '@/lib/voice-refs'
 import { db } from '@/stores/db'
@@ -685,15 +685,15 @@ export function facesPassRequest(opts: {
 
 // ─── Clips ───────────────────────────────────────────────────────────────────
 
-/** Is the H3 reference-to-video model (ref2va) installed, so characters can be referenced directly? */
-export function hasRef2va(): boolean {
+/** Is the H3 reference-to-video model (FastH3 Omni) installed, so characters can be referenced directly? */
+export function hasRefModel(): boolean {
   const ref = useGen.getState().recipes.find((r) => r.id === 'h3-reference' && r.available)
-  return !!ref && (ref.missing ?? []).length === 0 && hasModel(/ref2va/i)
+  return !!ref && (ref.missing ?? []).length === 0 && hasModel(H3_OMNI_FILE)
 }
 
-/** The H3 path a clip takes: 'reference' (ref2va with the characters' pictures and voices) or 'fast' (a keyframe animated by FastH3). */
+/** The H3 path a clip takes: 'reference' (FastH3 Omni with the characters' pictures and voices) or 'fast' (a keyframe animated by FastH3). */
 export function clipPath(opts: { videoRecipeId?: string; characters: Character[] }): 'reference' | 'fast' {
-  return hasRef2va() && (!opts.videoRecipeId || opts.videoRecipeId === 'h3-reference') && opts.characters.some((c) => characterRefs(c, 1).length) ? 'reference' : 'fast'
+  return hasRefModel() && (!opts.videoRecipeId || opts.videoRecipeId === 'h3-reference') && opts.characters.some((c) => characterRefs(c, 1).length) ? 'reference' : 'fast'
 }
 
 /** A video model the user picked that isn't one of the H3 pair (a ComfyUI workflow from a skill): it runs as itself. */
@@ -724,7 +724,7 @@ export function clipsRunnable(): boolean {
 }
 
 /**
- * Animate a scene with consistent characters. With the H3 ref2va model it
+ * Animate a scene with consistent characters. With FastH3 Omni it
  * references the characters (and their voices) directly; otherwise it first
  * renders a locked keyframe and animates it with FastH3.
  */

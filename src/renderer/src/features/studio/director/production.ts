@@ -6,7 +6,7 @@ import type { DialogueLine, Production, ProductionKind, RefSheet, Scene, Shot } 
 import { PRODUCTION_KINDS } from '@shared/production'
 import type { Chat, ID, ImageChoice } from '@shared/types'
 import type { Song } from '@shared/music'
-import { characterRefs, hasRef2va, pickEditRecipe, pickTextImageRecipe } from '@/lib/characters'
+import { characterRefs, hasRefModel, pickEditRecipe, pickTextImageRecipe } from '@/lib/characters'
 import { hasVoice } from '@/lib/voice-refs'
 import { lipSyncPass } from '@/lib/lip-sync'
 import { LIP_SYNC_RECIPE } from '@shared/video-quality'
@@ -129,7 +129,7 @@ export function replan(p: Production): Production {
   const models = recipes.filter((r) => r.kind === 'video' && r.id !== LIP_SYNC_RECIPE).map((r) => videoCaps(r, pass))
   const beat = beatFor(p)
   const canPaint = !!(pickEditRecipe(recipes) || pickTextImageRecipe(recipes))
-  const refModelReady = hasRef2va()
+  const refModelReady = hasRefModel()
   const shots: Shot[] = []
   let prevPlanned = false
   for (const raw of p.shots) {

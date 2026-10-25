@@ -1,5 +1,5 @@
 // Gen Space → Characters & audio (MiniMax H3 video): who is in the clip (their sheet pictures keep them on-model —
-// H3 Reference takes them directly, FastH3 starts on a keyframe the image editor paints from them) and the audio the
+// FastH3 Omni takes them directly, FastH3 starts on a keyframe the image editor paints from them) and the audio the
 // clip follows: a song or recording from the library, the part of it the clip covers (2–15 s; the clip is exactly
 // that long) and whether the characters sing it, say it or it just plays under the shot. Sung clips follow the
 // song's vocals alone (split once with the stem splitter) and get the whole song back as their sound. Generating is
@@ -73,7 +73,7 @@ export function GenCastSound({ value, onChange, recipeId, hasFirstFrame, audio: 
       ? pictured.length
         ? 'Their sheet pictures are referenced directly, so they stay on-model.'
         : people.length
-          ? 'Give them a portrait or sheet so H3 Reference can keep them on-model.'
+          ? 'Give them a portrait or sheet so FastH3 Omni can keep them on-model.'
           : ''
       : pictured.length && !hasFirstFrame
         ? 'A first frame is painted from their sheet (the image editor), then FastH3 animates it.'

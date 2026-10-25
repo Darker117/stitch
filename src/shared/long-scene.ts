@@ -1,5 +1,5 @@
 // Long scenes: up to 3 minutes of video made as consecutive clips of up to 15 s. The first clip renders with FastH3 or
-// H3 Reference (the user's choice, characters and all); every clip after it is H3 Reference carrying the scene on —
+// FastH3 Omni (the user's choice, characters and all); every clip after it is FastH3 Omni carrying the scene on —
 // it starts on the clip before's exact last frame and gets that clip as <Video 1> (its people, place, motion and the
 // voices in its soundtrack), plus the characters' sheet pictures and voice samples. The renderer writes every clip's
 // request when the scene starts (`lib/long-scene.ts`); main fills in the clip before and its last frame as each one is
@@ -14,7 +14,7 @@ export const SCENE_FPS = 24
 /** A continuation starts on the frame its clip before ended on: that one frame is left out when they're joined. */
 export const SCENE_TRIM = 1 / SCENE_FPS
 /**
- * <Video 1> of a continuation = the clip before's last seconds at a smaller size, not the whole clip: H3 Reference reads a
+ * <Video 1> of a continuation = the clip before's last seconds at a smaller size, not the whole clip: FastH3 Omni reads a
  * reference video at 2 fps and keeps it at its own size when that's under the canvas, and the whole 15 s clip at 768p more
  * than doubled what it attends over — on a 16 GB RTX 4080 its first step hadn't finished after 18 minutes (measured).
  */
@@ -31,7 +31,7 @@ export interface SceneSegment {
   seconds: number
   status: SegmentStatus
   /**
-   * Clips after the first: the H3 Reference request, written when the scene started; main adds the clip before
+   * Clips after the first: the FastH3 Omni request, written when the scene started; main adds the clip before
    * (`refVideo`) and its last frame (`firstFrame`, and as the first picture when there's no other) when it starts it.
    */
   request?: GenRequest
@@ -59,7 +59,7 @@ export interface LongScene {
   timelineId?: ID
   projectId?: ID
   aspect: string
-  /** The first clip's model: FastH3 (`h3-fast`) or H3 Reference; every clip after it is H3 Reference. */
+  /** The first clip's model: FastH3 (`h3-fast`) or FastH3 Omni; every clip after it is FastH3 Omni. */
   firstRecipeId: string
   /** The first clip as the user set it up (its model's settings, their pictures, a start frame) — Continue remakes it the same way. */
   first?: { params?: Record<string, unknown>; images?: ID[]; firstFrame?: ID }
