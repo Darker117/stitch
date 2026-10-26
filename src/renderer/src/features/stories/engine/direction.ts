@@ -138,7 +138,7 @@ export function directionFor(adv: Adventure, history: StoryAction[]): string {
   const player = lead && isPlayerAction(lead) && lead.type !== 'see' ? lead : undefined
   // The player goes somewhere / skips ahead, or the passage before ended on the way somewhere new.
   const newScene = (!!player?.command && /^timeskip$/i.test(player.command.name)) || movesScene(player?.command ? player.command.input : player?.text) || !!direction?.nextScene
-  return directionNote({ direction, newScene, rules: ownInstructions(adv.plot.aiInstructions), player: adv.player.name })
+  return directionNote({ direction, newScene, rules: ownInstructions(adv.plot.aiInstructions), player: adv.player.name, playOut: adv.plot.writingGuide !== false && adv.plot.playOut !== false })
 }
 
 /** The passage with what slipped in taken back out (the living world's tidy pass), against the passage before it. */

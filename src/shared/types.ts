@@ -912,6 +912,8 @@ export interface PlotComponents {
   enabled: { storySummary: boolean; thirdPerson: boolean }
   /** Stitch's writing guide goes before the AI instructions (`engine/defaults.ts WRITING_GUIDE`). Unset = on. */
   writingGuide?: boolean
+  /** The narrator plays out the player's turn (their words as dialogue, their action on the page) before moving on. Unset = on; false = only what the world does with it. */
+  playOut?: boolean
 }
 
 export interface Scenario {

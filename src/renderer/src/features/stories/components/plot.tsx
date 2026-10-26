@@ -10,7 +10,7 @@ import { Dialog, Menu, MenuItem, Select } from '@/components/ui/overlay'
 import { Switch } from '@/components/ui/controls'
 import { cn } from '@/lib/utils'
 import { ease, springSoft } from '@/lib/motion'
-import { INSTRUCTION_PRESETS, LIMITS, WRITING_GUIDE, lengthLine, ownInstructions } from '../engine/defaults'
+import { INSTRUCTION_PRESETS, LIMITS, lengthLine, ownInstructions, writingGuide } from '../engine/defaults'
 import { tokens } from '../engine/text'
 
 type Key = 'aiInstructions' | 'plotEssentials' | 'authorsNote' | 'storySummary' | 'thirdPerson'
@@ -201,13 +201,22 @@ export function PlotComponentsEditor({
                   <div className="min-w-0 flex-1">
                     <div className="text-[12.5px] font-medium text-fg">Writing guide</div>
                     <div className="text-[11.5px] leading-snug text-fg-3">
-                      Stitch’s rules for good prose: other characters with minds of their own, real dialogue, no clichés, never acting for you.{' '}
+                      Stitch’s rules for good prose: rich, cinematic detail, other characters with minds of their own, real dialogue, no stock phrases.{' '}
                       <button onClick={() => setGuide(true)} className="font-medium text-fg-2 underline decoration-line-strong underline-offset-2 hover:text-fg max-md:inline-block max-md:py-1">
                         Read it
                       </button>
                     </div>
                   </div>
                   <Switch checked={plot.writingGuide !== false} onChange={(v) => onChange({ ...plot, writingGuide: v ? undefined : false })} />
+                </div>
+              )}
+              {k === 'aiInstructions' && plot.writingGuide !== false && (
+                <div className="mt-2 flex items-center gap-3 border-t border-line pt-2.5">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[12.5px] font-medium text-fg">Play out my turn</div>
+                    <div className="text-[11.5px] leading-snug text-fg-3">Each passage opens with what you wrote happening on the page — your words as dialogue, typos fixed — then moves on. It never adds words or choices of its own for you. Off: only what the world does with your turn.</div>
+                  </div>
+                  <Switch checked={plot.playOut !== false} onChange={(v) => onChange({ ...plot, playOut: v ? undefined : false })} />
                 </div>
               )}
             </PlotCard>
@@ -242,7 +251,7 @@ export function PlotComponentsEditor({
 
       <Dialog open={guide} onOpenChange={setGuide} title="Stitch’s writing guide" description="What the AI reads before this story’s own instructions, every turn." width={600}>
         <pre className="px-5 py-4 font-sans text-[12.5px] leading-relaxed whitespace-pre-wrap text-fg-2">
-          {WRITING_GUIDE}
+          {writingGuide(plot.playOut !== false)}
           {responseLength ? `\n- ${lengthLine(responseLength)}` : ''}
         </pre>
       </Dialog>

@@ -172,7 +172,7 @@ const RULES_MAX = 700
  * threads, scene-first when a new scene opens, and the story's own rules restated (short ones word for word). Empty
  * when there's nothing to say.
  */
-export function directionNote(d: { direction?: Direction; newScene?: boolean; rules?: string; player?: string }): string {
+export function directionNote(d: { direction?: Direction; newScene?: boolean; rules?: string; player?: string; playOut?: boolean }): string {
   const lines: string[] = []
   const dir = d.direction
   if (dir?.cast.length) {
@@ -182,7 +182,7 @@ export function directionNote(d: { direction?: Direction; newScene?: boolean; ru
   if (dir?.pressure) lines.push(`If the player waits: ${dir.pressure}`)
   if (dir?.threads?.length) lines.push(`Open threads: ${dir.threads.join('; ')}.`)
   if (d.newScene) lines.push('This passage opens a new scene: begin with the place — what can be seen, heard and smelled, the light, who is there — before anyone speaks.')
-  if (dir?.cast.length) lines.push(`Let the others act on their own wants: at least one of them does or says something unprompted that moves things. Play out ${d.player?.trim() || 'the player'}'s turn as written, but never give them new words, choices or moves of their own.`)
+  if (dir?.cast.length) lines.push(`Let the others act on their own wants: at least one of them does or says something unprompted that moves things. ${d.playOut === false ? `Never act, speak, think or decide for ${d.player?.trim() || 'the player'}.` : `Play out ${d.player?.trim() || 'the player'}'s turn as written, but never give them new words, choices or moves of their own.`}`)
   const rules = d.rules?.trim()
   if (rules) lines.push(rules.length <= RULES_MAX ? `This story's own rules come first:\n${rules}` : "This story's own instructions (in the system prompt) come first: follow its format, tone and rules exactly.")
   if (!lines.length) return ''

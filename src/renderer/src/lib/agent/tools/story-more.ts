@@ -375,7 +375,15 @@ const updateStory: AppTool = {
         opening: { type: 'string', description: 'Scenarios: the opening.' },
         plot: {
           type: 'object',
-          properties: { ai_instructions: { type: 'string' }, plot_essentials: { type: 'string' }, authors_note: { type: 'string' }, story_summary: { type: 'string' }, third_person: { type: 'boolean' } }
+          properties: {
+            ai_instructions: { type: 'string' },
+            plot_essentials: { type: 'string' },
+            authors_note: { type: 'string' },
+            story_summary: { type: 'string' },
+            third_person: { type: 'boolean' },
+            writing_guide: { type: 'boolean', description: "Stitch's writing guide before the story's own instructions (default on)." },
+            play_out_turn: { type: 'boolean', description: "The narrator opens each passage by playing out the player's turn — their words as dialogue, typos fixed (default on). false = only what the world does with it." }
+          }
         },
         cover: { type: 'string', description: 'Image asset id for the cover; "" removes it. (paint_story_cover paints a new one.)' },
         forget_memories: { type: 'array', items: { type: 'string' }, description: 'Adventures: older memory-bank fact ids to forget (list_memories lists them).' },
@@ -412,7 +420,10 @@ const updateStory: AppTool = {
           ...(p.plot_essentials !== undefined ? { plotEssentials: str(p.plot_essentials) } : {}),
           ...(p.authors_note !== undefined ? { authorsNote: str(p.authors_note) } : {}),
           ...(p.story_summary !== undefined ? { storySummary: str(p.story_summary) } : {}),
-          ...(p.third_person !== undefined ? { thirdPerson: bool(p.third_person) } : {})
+          ...(p.third_person !== undefined ? { thirdPerson: bool(p.third_person) } : {}),
+          // Unset = on, as the plot editor's switches store them.
+          ...(p.writing_guide !== undefined ? { writingGuide: bool(p.writing_guide) ? undefined : false } : {}),
+          ...(p.play_out_turn !== undefined ? { playOut: bool(p.play_out_turn) ? undefined : false } : {})
         }
       : {}
     if (Object.keys(plotPatch).length) changed.push(...Object.keys(plotPatch).map((k) => `plot.${k}`))

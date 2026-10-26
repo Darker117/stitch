@@ -18,9 +18,9 @@ import { gameContext, type GameMoment } from '@shared/story-game'
 import { fillUser } from '@shared/tavern'
 import { storySkillInstructions } from '@/lib/skills'
 import { CAST_NOTE, castRoster } from './cast'
-import { SAFETY_TEXT, cardTypeLabel, narratorInstructions, povInstruction } from './defaults'
+import { SAFETY_TEXT, cardTypeLabel, narratorInstructions, povInstruction, turnCue } from './defaults'
 import { memoryPick, memorySections, type MemoryPick } from './memory'
-import { contextLine, isAiAction, playerLine, tokens } from './text'
+import { contextLine, isAiAction, isPlayerAction, playerLine, tokens } from './text'
 
 export interface ContextInput {
   plot: PlotComponents
@@ -245,7 +245,9 @@ export function buildContext(input: ContextInput): ContextResult {
   const authors = plot.authorsNote.trim() ? `[Author's note: ${plot.authorsNote.trim()}]` : ''
   const front = input.frontMemory?.trim() ?? ''
   const direction = input.direction?.trim() ?? ''
-  const extras = [authors, front, direction].filter(Boolean).join('\n')
+  // On the player's turn (not a slash command): the length and, by default, to open on their turn played out.
+  const ask = !input.command?.trim() && story.length > 0 && isPlayerAction(story[story.length - 1].a) ? turnCue(plot, settings.responseLength, player.name) : null
+  const extras = [ask, authors, front, direction].filter(Boolean).join('\n')
   // A slash command's instruction stands where the continue cue would (and after the player's own line).
   const cue = input.command?.trim() || CONTINUE_CUE
   const tail = lastAi ? `${cue}${extras ? `\n${extras}` : ''}` : input.command?.trim() ? `\n\n${[cue, extras].filter(Boolean).join('\n')}` : extras ? `\n\n${extras}` : ''

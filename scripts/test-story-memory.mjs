@@ -233,6 +233,23 @@ console.log('the narrator’s instructions')
   check('{{original}} places the guide', t.narratorInstructions({ aiInstructions: 'You are {{char}}.\n{{original}}\nStay in character.' }, 200).startsWith('You are {{char}}.\nYou are the narrator'))
   check('the guide switched off: the story’s own only', t.narratorInstructions({ aiInstructions: '- Mine.', writingGuide: false }, 200) === '- Mine.')
   check('…or a bare narrator', /^You are the narrator of an interactive story\./.test(t.narratorInstructions({ aiInstructions: '', writingGuide: false }, 200)))
+  check('the guide plays out the player’s turn', /Begin by playing out what the player wrote/.test(guide) && !/Never write their dialogue/.test(guide))
+  const leave = t.narratorInstructions({ aiInstructions: '', playOut: false }, 200)
+  check('Play out my turn off: the old rule instead', /Never write their dialogue, actions/.test(leave) && !/Begin by playing out/.test(leave) && /Everyone else/.test(leave))
+
+  // The ask at the end of the player's turn.
+  const settings = { ...t.defaultSettings(), contextLength: 8192, responseLength: 600 }
+  const third = { ...t.emptyPlot(), thirdPerson: true, enabled: { storySummary: false, thirdPerson: true } }
+  const turn = [{ id: 'a', type: 'start', text: 'The ballroom glitters.', createdAt: 1 }, { id: 'b', type: 'story', text: 'I whisper to Atlas. we need to talk', createdAt: 2 }]
+  const last = (plot, actions = turn, extra = {}) => t.buildContext({ plot, cards: [], memories: [], actions, settings, player: { name: 'Nyx Regulus', choices: {} }, ...extra }).messages.at(-1).content
+  const cue = last(third)
+  check('the player’s turn ends with the ask: length and their turn played out', /^I whisper to Atlas\. we need to talk\n\n\[Write the next passage: about 450 words \(a few paragraphs\)\. Open by playing out Nyx Regulus's turn/.test(cue), cue)
+  check('…before the living world’s notes', last(third, turn, { direction: '[Private notes]' }).endsWith("then move the scene on.]\n[Private notes]"))
+  check('second person: “the player’s turn”', /playing out the player's turn/.test(last(t.emptyPlot())))
+  check('Play out my turn off: only the length', /\[Write the next passage: about 450 words \(a few paragraphs\)\.\]$/.test(last({ ...third, playOut: false })))
+  check('no ask with the guide off', !/Write the next passage/.test(last({ ...third, writingGuide: false })))
+  check('no ask on Continue or a slash command', !/Write the next passage/.test(last(third, turn.slice(0, 1))) && !/Write the next passage/.test(last(third, turn, { command: '[Skip ahead.]' })))
+  check('no ask on the opening', !/Write the next passage/.test(last(third, [])))
 }
 
 if (failed) {
