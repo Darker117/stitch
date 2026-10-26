@@ -246,7 +246,8 @@ export function buildContext(input: ContextInput): ContextResult {
   const front = input.frontMemory?.trim() ?? ''
   const direction = input.direction?.trim() ?? ''
   // On the player's turn (not a slash command): the length and, by default, to open on their turn played out.
-  const ask = !input.command?.trim() && story.length > 0 && isPlayerAction(story[story.length - 1].a) ? turnCue(plot, settings.responseLength, player.name) : null
+  const turn = story.length > 0 ? story[story.length - 1].a : undefined
+  const ask = !input.command?.trim() && turn && isPlayerAction(turn) ? turnCue(plot, settings.responseLength, player.name, turn.text) : null
   const extras = [ask, authors, front, direction].filter(Boolean).join('\n')
   // A slash command's instruction stands where the continue cue would (and after the player's own line).
   const cue = input.command?.trim() || CONTINUE_CUE

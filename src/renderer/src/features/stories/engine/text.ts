@@ -10,6 +10,41 @@ export function isPlayerAction(a: Pick<StoryAction, 'type'>): boolean {
   return a.type === 'do' || a.type === 'say' || a.type === 'story' || a.type === 'see'
 }
 
+// "I think to myself", "you wonder silently", "Nyx thinks in his head"…: what marks a player's words as unspoken.
+const THINKER = String.raw`(?:i|you|he|she|they|[A-Z][\w'-]*(?:\s+[A-Z][\w'-]*)?)`
+const THINK_VERB = String.raw`(?:think|thinks|thought|wonder|wonders|wondered|tell|tells|told|remind|reminds|reminded|say|says|said|muse|muses|mused|note|notes|noted)`
+const INWARD = String.raw`(?:to\s+(?:myself|yourself|himself|herself|themselves|themself)|silently|inwardly|internally|in\s+(?:my|your|his|her|their)\s+(?:head|mind))`
+const MARK_ALONE = new RegExp(String.raw`^(?:and\s+|but\s+|then\s+)?${THINKER}\s+${THINK_VERB}\s+${INWARD}[\s.!?…]*$`, 'i')
+const MARK_LEADS = new RegExp(String.raw`^(?:and\s+|but\s+|then\s+)?${THINKER}\s+${THINK_VERB}\s+${INWARD}\s*[,:;—–-]\s*(.+)$`, 'i')
+const MARK_TRAILS = new RegExp(String.raw`^(.+?)[,;—–-]\s*${THINKER}\s+${THINK_VERB}\s+${INWARD}[\s.!?…]*$`, 'i')
+
+/**
+ * What the player's turn says they only think, not say: the sentences before a lone "I think to myself." (back to the
+ * last thing said aloud), the rest of "I think to myself: …", or "…, I think to myself." Unmarked turns give none —
+ * italics aren't read as thoughts (roleplayers use *…* for actions). Models read a turn like "I'll pretend to be weak.
+ * It'll be easier. I think to myself. But I'll fight" as speech when the scene is a talk among allies (measured).
+ */
+export function thoughtsIn(text: string): string[] {
+  const sentences = text.replace(/\s+/g, ' ').trim().split(/(?<=[.!?…])\s+(?=\S)/)
+  const out: string[] = []
+  let from = 0
+  sentences.forEach((s, i) => {
+    const said = /["“”]/.test(s)
+    if (MARK_ALONE.test(s)) {
+      const before = sentences.slice(from, i).filter((x) => !/["“”]/.test(x))
+      const thought = before.length ? before.join(' ') : sentences[i + 1] && !/["“”]/.test(sentences[i + 1]) ? sentences[i + 1] : ''
+      if (thought) out.push(thought)
+      from = i + 1
+      return
+    }
+    const marked = said ? null : (s.match(MARK_LEADS) ?? s.match(MARK_TRAILS))
+    const thought = marked?.[1]?.trim()
+    if (thought) out.push(thought)
+    if (marked || said) from = i + 1
+  })
+  return out.map((t) => t.replace(/[\s,;]+$/, '').slice(0, 300)).filter((t) => t.length > 2).slice(0, 3)
+}
+
 /** Rough token estimate (~4 characters per token for English prose). */
 export function tokens(text: string): number {
   return Math.ceil(text.length / 4)

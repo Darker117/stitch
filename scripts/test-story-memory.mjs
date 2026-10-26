@@ -33,7 +33,7 @@ function resolveTs(base) {
 
 await build({
   stdin: {
-    contents: `export * from './memory'\nexport { buildContext } from './context'\nexport { defaultSettings, emptyPlot, narratorInstructions, ownInstructions, WRITING_GUIDE, INSTRUCTION_PRESETS } from './defaults'`,
+    contents: `export * from './memory'\nexport { buildContext } from './context'\nexport { thoughtsIn } from './text'\nexport { defaultSettings, emptyPlot, narratorInstructions, ownInstructions, WRITING_GUIDE, INSTRUCTION_PRESETS } from './defaults'`,
     resolveDir: engine,
     loader: 'ts'
   },
@@ -244,6 +244,17 @@ console.log('the narrator’s instructions')
   const last = (plot, actions = turn, extra = {}) => t.buildContext({ plot, cards: [], memories: [], actions, settings, player: { name: 'Nyx Regulus', choices: {} }, ...extra }).messages.at(-1).content
   const cue = last(third)
   check('the player’s turn ends with the ask: length and their turn played out', /^I whisper to Atlas\. we need to talk\n\n\[Write the next passage: about 450 words \(a few paragraphs\)\. Open by playing out Nyx Regulus's turn/.test(cue), cue)
+  check('…what they say aloud as dialogue, what they only think unheard', /what they say aloud as dialogue in quotes/.test(cue) && /what they only think kept in their head, unheard/.test(cue))
+  check('the guide keeps thoughts out of speech', /What they only think, plan or feel .* stays in their head: show it as their thought, never as speech/.test(guide))
+  // Thoughts the turn marks, named in the ask.
+  const T = (s) => JSON.stringify(t.thoughtsIn(s))
+  check('a lone “I think to myself.” covers the sentences before it', T("I'll pretend to be a weak A Rank and let them take me. It'll be easier to figure out where their base is. I think to myself. But I'll pretend to put up a fight") === JSON.stringify(["I'll pretend to be a weak A Rank and let them take me. It'll be easier to figure out where their base is."]))
+  check('…“I think to myself: …” and “…, I think to myself.”', T('I think to myself: this is a trap. I step inside.') === JSON.stringify(['this is a trap.']) && T('She is lying, I think to myself.') === JSON.stringify(['She is lying']))
+  check('…other people, other words', T('You wonder silently whether he knows. You smile.') === '[]' && T('He knows. You wonder silently.') === JSON.stringify(['He knows.']) && T('Nyx thinks to himself, she knows.') === JSON.stringify(['she knows.']))
+  check('…never what is said aloud, never an unmarked turn', T('"Run!" I think to myself.') === '[]' && T('I walk up to Atlas and whisper. Buddy we need to talk.') === '[]' && T('I think the door is locked.') === '[]' && T('*I wave at her*') === '[]')
+  const thought = last(third, [...turn.slice(0, 1), { id: 'c', type: 'story', text: "I'll let them take me. I think to myself. Then I fight back", createdAt: 3 }])
+  check('the ask names the thought', /Thought, not said aloud — nobody hears it: “I'll let them take me\.”\]$/.test(thought), thought)
+  check('…also with Play out my turn off', /\)\. Thought, not said aloud — nobody hears it: “I'll let them take me\.”\]$/.test(last({ ...third, playOut: false }, [...turn.slice(0, 1), { id: 'c', type: 'story', text: "I'll let them take me. I think to myself.", createdAt: 3 }])))
   check('…before the living world’s notes', last(third, turn, { direction: '[Private notes]' }).endsWith("then move the scene on.]\n[Private notes]"))
   check('second person: “the player’s turn”', /playing out the player's turn/.test(last(t.emptyPlot())))
   check('Play out my turn off: only the length', /\[Write the next passage: about 450 words \(a few paragraphs\)\.\]$/.test(last({ ...third, playOut: false })))

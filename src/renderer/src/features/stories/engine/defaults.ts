@@ -2,13 +2,15 @@
 import { nanoid } from 'nanoid'
 import type { AdventureSettings, CreatorField, PlotComponents, SafetyLevel, Scenario, StoryCard, StoryCardGenerator, StoryCardType } from '@shared/types'
 import { storySamplingFor, type StorySampling } from '@shared/llm-params'
+import { thoughtsIn } from './text'
 
 // ─── The narrator's instructions ─────────────────────────────────────────────
 
 /** How the guide treats the player's turn: played out on the page first (`playOut`, the default), or left to them. */
 const PLAYER_TURN = {
   play: `The player's turn
-- Begin by playing out what the player wrote. Their spoken words go into the prose as dialogue, in quotes, as they wrote them (quietly fix obvious typos and misspelled names); what they set out to do happens on the page, in full, with how it looks and what it does right away.
+- Begin by playing out what the player wrote. What they say aloud goes into the prose as dialogue, in quotes, as they wrote it (quietly fix obvious typos and misspelled names); what they set out to do happens on the page, in full, with how it looks and what it does right away.
+- What they only think, plan or feel ("I think to myself…", "I'll pretend to…") stays in their head: show it as their thought, never as speech, and nobody else hears it or reacts to it.
 - Carry out what their turn says or plainly implies, and nothing more: never give them new lines, choices or feelings of your own, and never decide their next move.`,
   leave: `The player's character
 - Never write their dialogue, actions, thoughts, feelings or choices beyond what the player wrote. Show what their action does, then give the moment back.`
@@ -100,12 +102,15 @@ export function lengthLine(responseLength: number): string {
  * prompt, and copy the earlier passages' shape (measured on Hemmingway-1: with the guide alone, 1 of 4 passages played
  * the turn out and none grew longer). Null = no ask (the guide is off).
  */
-export function turnCue(plot: Pick<PlotComponents, 'writingGuide' | 'playOut' | 'thirdPerson' | 'enabled'>, responseLength: number, playerName: string): string | null {
+export function turnCue(plot: Pick<PlotComponents, 'writingGuide' | 'playOut' | 'thirdPerson' | 'enabled'>, responseLength: number, playerName: string, turn = ''): string | null {
   if (plot.writingGuide === false) return null
   const { words, shape } = replyWords(responseLength)
   const who = plot.enabled.thirdPerson && plot.thirdPerson && playerName.trim() ? `${playerName.trim()}'s` : 'the player\'s'
-  if (plot.playOut === false) return `[Write the next passage: about ${words} words (${shape}).]`
-  return `[Write the next passage: about ${words} words (${shape}). Open by playing out ${who} turn as it happens — their own words as dialogue in quotes, typos and names fixed, what they do and how it lands — then move the scene on.]`
+  // What the turn marks as thought ("…, I think to myself"), named: models otherwise voice it when allies are near.
+  const thoughts = thoughtsIn(turn)
+  const unsaid = thoughts.length ? ` Thought, not said aloud — nobody hears it: ${thoughts.map((t) => `“${t}”`).join(' ')}` : ''
+  if (plot.playOut === false) return `[Write the next passage: about ${words} words (${shape}).${unsaid}]`
+  return `[Write the next passage: about ${words} words (${shape}). Open by playing out ${who} turn as it happens — what they say aloud as dialogue in quotes (typos and names fixed), what they do and how it lands, what they only think kept in their head, unheard — then move the scene on.${unsaid}]`
 }
 
 /**
