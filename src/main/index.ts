@@ -53,7 +53,7 @@ import { inTrash, registerTrash, trashDoc } from './services/trash'
 import { registerKeys } from './services/keys'
 import { registerProfileCharacter } from './services/profile-character'
 import { installConsoleLog, log, logDir, logTail } from './log'
-import { startWatchdog } from './watchdog'
+import { armQuitDeadline, startWatchdog } from './watchdog'
 import { installHttpAgent } from './net'
 
 // Packaged builds have no console: warnings, errors, crashes and hangs go to <userData>/logs/main.log.
@@ -467,6 +467,8 @@ void app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   quitting = true
+  // Closing always ends: a shutdown step that hangs (or a held-up main thread) is cut off after 10 s.
+  armQuitDeadline()
   tray?.destroy()
   tray = null
   flushAll()

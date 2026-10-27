@@ -15,7 +15,7 @@
 // checked against (`validateWorkflow`) → only then the switch, once the renders in progress are done.
 import { app, shell } from 'electron'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { appendFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs'
+import { appendFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { cp, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
@@ -33,6 +33,7 @@ import {
 } from '@shared/comfy-engine'
 import { validateWorkflow } from '@shared/comfy-workflows'
 import { emit } from '../../ipc'
+import { drives, existsSoon } from '../../drives'
 import { getSettings, updateSettings } from '../../settings'
 import { detectGpus, detectStabilityMatrix } from '../system'
 import { fetchUv, TORCH_INDEX } from '../voice/engine'
@@ -497,25 +498,23 @@ export function removeEngine(opts: { data?: boolean } = {}): Promise<void> {
 
 // ─── Places ──────────────────────────────────────────────────────────────────
 
-/** Drives the engine can go on, most free space first; the default (~/.stitch/comfyui) suggested when its drive has room. */
-export function enginePlaces(): ComfyEnginePlace[] {
+/**
+ * Drives the engine can go on, most free space first; the default (~/.stitch/comfyui) suggested when its drive has room.
+ * Asked asynchronously with a short patience per drive (`drives.ts`): `statfsSync` on a drive streaming a model froze
+ * the app for minutes.
+ */
+export async function enginePlaces(): Promise<ComfyEnginePlace[]> {
   const def = defaultRoot()
   const defDrive = parsePath(def).root.toUpperCase()
-  const out: ComfyEnginePlace[] = []
-  const roots = process.platform === 'win32' ? [...'CDEFGHIJKLMNOPQRSTUVWXYZ'].map((l) => `${l}:\\`) : [parsePath(def).root]
-  for (const root of roots) {
-    try {
-      if (!existsSync(root)) continue
-      const s = statfsSync(root)
-      const freeGb = Math.round((s.bavail * s.bsize) / GB)
-      if (freeGb < 1) continue
-      const dir = root.toUpperCase() === defDrive ? def : join(root, 'Stitch', 'ComfyUI')
-      out.push({ dir, drive: root.replace(/\\$/, ''), freeGb, ...(existsSync(join(dir, 'current.json')) ? { exists: true } : {}) })
-    } catch {
-      /* not ready (a card reader) */
-    }
-  }
-  out.sort((a, b) => b.freeGb - a.freeGb)
+  const found = await drives(def)
+  const out: ComfyEnginePlace[] = await Promise.all(
+    found
+      .filter((d) => d.freeGb >= 1)
+      .map(async (d) => {
+        const dir = d.root.toUpperCase() === defDrive ? def : join(d.root, 'Stitch', 'ComfyUI')
+        return { dir, drive: d.drive, freeGb: d.freeGb, ...((await existsSoon(join(dir, 'current.json'))) ? { exists: true } : {}) }
+      })
+  )
   const home = out.find((p) => p.dir === def)
   const pick = out.find((p) => p.exists) ?? (home && home.freeGb >= 30 ? home : out[0])
   if (pick) pick.suggested = true

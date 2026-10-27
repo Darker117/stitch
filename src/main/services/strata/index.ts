@@ -970,7 +970,7 @@ async function startInstall(req: StrataInstallRequest & { place?: string }): Pro
   let dir = folder()
   // No Strata yet: Stitch's own copy in the place chosen (…\Strata).
   if (!dir) {
-    const place = req.place ?? places()[0]?.dir
+    const place = req.place ?? (await places())[0]?.dir
     if (!place) throw new Error('Choose where Strata goes.')
     if (!bundleDir()) throw new Error('Strata isn’t bundled with this build of Stitch.')
     patch({ state: 'stopped', step: 'Copying Strata…' })

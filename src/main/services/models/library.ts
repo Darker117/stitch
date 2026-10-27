@@ -5,7 +5,7 @@
 import { app, nativeImage } from 'electron'
 import { archOf, ARCH_FOLDERS } from './arch'
 import { createHash } from 'node:crypto'
-import { existsSync, statSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
 import type { LocalModel, ModelMeta } from '@shared/types'
@@ -147,7 +147,7 @@ async function drainThumbs(): Promise<void> {
 /** Thumbnail for a preview image, generating it synchronously (used right after downloads). */
 export async function ensureThumb(previewPath: string): Promise<string | undefined> {
   try {
-    const st = statSync(previewPath)
+    const st = await stat(previewPath)
     const dest = thumbPathFor(previewPath, st.size, st.mtimeMs)
     if (existsSync(dest) || (await makeThumb(previewPath, dest))) return dest
   } catch {
@@ -243,7 +243,8 @@ async function describe(f: Found, thumbs: Set<string>): Promise<LocalModel> {
     meta ??= { source: 'local', name: stemName, trainedWords: [], tags: [], nsfw: false }
     meta.previewPath = preview
     try {
-      const st = statSync(preview)
+      // Async: model folders are often on a drive that's busy (a sync stat there held the app up while a model streamed).
+      const st = await stat(preview)
       const t = thumbPathFor(preview, st.size, st.mtimeMs)
       if (thumbs.has(basename(t))) meta.thumbPath = t
       else thumbQueue.push({ src: preview, dest: t })
@@ -263,9 +264,8 @@ async function describe(f: Found, thumbs: Set<string>): Promise<LocalModel> {
 
 async function scan(): Promise<LocalModel[]> {
   const found: Found[] = []
-  for (const root of modelRoots()) {
-    if (existsSync(root.dir)) await walk(root, root.dir, '', 0, found)
-  }
+  // A root that isn't there is skipped by walk (no sync look first: the drive may be busy streaming a model).
+  for (const root of modelRoots()) await walk(root, root.dir, '', 0, found)
   // ComfyUI shows one entry per folder + name; the first root wins, like ComfyUI.
   const seen = new Set<string>()
   const unique = found.filter((f) => {

@@ -6,15 +6,15 @@
 // RAM checks and recommendations are always the ones its setup uses.
 import { app } from 'electron'
 import { execFile } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readFileSync, statfsSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, sep } from 'node:path'
 import { promisify } from 'node:util'
 import type { StrataCatalog, StrataCatalogFamily, StrataInstallRequest, StrataPlace, StrataPlan, StrataRecommendation } from '@shared/strata'
 import { McpClient, resultJson } from '../craft/mcp'
-import { isStrataFolder, stitchDir, venvPython } from './folder'
+import { isStrataFolder, isStrataFolderAsync, stitchDir, venvPython } from './folder'
+import { drives, freeGb } from '../../drives'
 
 const run = promisify(execFile)
-const GB = 1e9
 
 const PY_EXE = process.platform === 'win32' ? 'python.exe' : 'bin/python3'
 
@@ -168,32 +168,23 @@ export function setupArgs(p: StrataPlan, req: StrataInstallRequest): string[] {
   return args
 }
 
-/** Drives with room for a new Strata (the model alone is 58–111 GB), the roomiest first. */
-export function places(): StrataPlace[] {
+/**
+ * Drives with room for a new Strata (the model alone is 58–111 GB), the roomiest first. Asked asynchronously with a short
+ * patience per drive (`drives.ts`): `statfsSync` on a drive streaming a model froze the app for minutes.
+ */
+export async function places(): Promise<StrataPlace[]> {
   if (process.platform !== 'win32') {
     const home = app.getPath('home')
-    try {
-      const s = statfsSync(home)
-      return [{ dir: join(home, 'Strata'), drive: home, freeGb: Math.round((s.bavail * s.bsize) / GB), exists: isStrataFolder(join(home, 'Strata')) }]
-    } catch {
-      return []
-    }
+    const free = await freeGb(home)
+    return free === undefined ? [] : [{ dir: join(home, 'Strata'), drive: home, freeGb: free, exists: await isStrataFolderAsync(join(home, 'Strata')) }]
   }
-  const out: StrataPlace[] = []
-  for (const l of 'CDEFGHIJKLMNOPQRSTUVWXYZ') {
-    const root = `${l}:\\`
-    try {
-      if (!existsSync(root)) continue
-      const s = statfsSync(root)
-      const freeGb = Math.round((s.bavail * s.bsize) / GB)
-      if (freeGb < 1) continue
-      const dir = join(root, 'Strata')
-      out.push({ dir, drive: `${l}:`, freeGb, ...(isStrataFolder(dir) ? { exists: true } : {}) })
-    } catch {
-      /* not ready (a card reader) */
-    }
-  }
-  return out.sort((a, b) => b.freeGb - a.freeGb)
+  const found = (await drives(app.getPath('home'))).filter((d) => d.freeGb >= 1)
+  return Promise.all(
+    found.map(async (d) => {
+      const dir = join(d.root, 'Strata')
+      return { dir, drive: d.drive, freeGb: d.freeGb, ...((await isStrataFolderAsync(dir)) ? { exists: true } : {}) }
+    })
+  )
 }
 
 /**

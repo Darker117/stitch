@@ -12,6 +12,7 @@ import { getSettings, updateSettings } from '../../settings'
 import { RECIPES, type Requirement } from '../comfy/recipes'
 import { catalogIdFor } from './catalog'
 import { isDownloading } from './downloads'
+import { existsSoon } from '../../drives'
 import { comfySearches, comfyYamlFor, comfyYamlRoots, inside, insideRoots, knownBase, LAYOUT, MODEL_EXT, modelBases, modelRoots, modelsHome, normalizeBase } from './home'
 import { cachedLibrary, listLocal, stemOf } from './library'
 
@@ -118,13 +119,18 @@ async function walkFiles(dir: string, prefix: string, depth: number, out: { path
 
 async function driveSpace(p: string): Promise<{ free?: number; total?: number }> {
   let cur = resolve(p)
-  for (let i = 0; i < 12 && !existsSync(cur); i++) cur = dirname(cur)
-  try {
-    const s = await statfs(cur)
-    return { free: Number(s.bavail) * Number(s.bsize), total: Number(s.blocks) * Number(s.bsize) }
-  } catch {
-    return {}
+  // Async throughout, up to the nearest folder that exists: a model folder's drive may be busy streaming a model (sync
+  // looks there held the app up).
+  for (let i = 0; i < 12; i++) {
+    try {
+      const s = await statfs(cur)
+      return { free: Number(s.bavail) * Number(s.bsize), total: Number(s.blocks) * Number(s.bsize) }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT' || dirname(cur) === cur) return {}
+      cur = dirname(cur)
+    }
   }
+  return {}
 }
 
 let last: ModelInventory | null = null
@@ -140,7 +146,7 @@ async function scan(refresh: boolean): Promise<ModelInventory> {
 
   // Model files, every copy (the library shows one per ComfyUI name; the manager shows disk).
   for (const root of modelRoots()) {
-    if (!existsSync(root.dir)) continue
+    // A root that isn't there gives walkFiles nothing to read.
     const found: { path: string; name: string }[] = []
     await walkFiles(root.dir, '', 0, found)
     for (const f of found) {
@@ -174,12 +180,12 @@ async function scan(refresh: boolean): Promise<ModelInventory> {
 
   // Voice engine weights live in the voice engine's Hugging Face cache; the
   // Voice section manages them per engine (voice:engines / voice:removeEngine).
-  const voiceBytes = existsSync(voiceModelsDir()) ? await dirSize(voiceModelsDir()) : 0
+  const voiceBytes = (await existsSoon(voiceModelsDir(), 5000)) ? await dirSize(voiceModelsDir()) : 0
 
   const out: ModelLocation[] = []
   for (const l of locs) {
     const inLoc = models.filter((m) => m.locationId === l.id)
-    const exists = existsSync(l.path)
+    const exists = await existsSoon(l.path, 5000)
     if (l.kind === 'voice' && !exists) continue
     // Keep empty bases only when they matter (the default target, or the user's own).
     if (!inLoc.length && !exists && l.kind !== 'app' && l.kind !== 'settings') continue

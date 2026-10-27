@@ -13,6 +13,7 @@ const inspector = require('node:inspector')
 const { appendFileSync } = require('node:fs')
 const beat = new BigInt64Array(workerData.beat)
 const LATE = workerData.late
+const QUIT_DEADLINE = workerData.quitDeadline
 const write = (s) => { try { appendFileSync(workerData.file, new Date().toISOString() + ' WARN  [hang] ' + s + '\n') } catch {} }
 let session = null
 let reported = -1
@@ -36,6 +37,13 @@ function stack() {
 }
 setInterval(() => {
   const now = Date.now()
+  // Quitting that hasn't finished in time (a shutdown step stuck, or the main thread held up): end the process, so
+  // closing never leaves a frozen window behind. Everything was written to disk first (flushAll leads before-quit).
+  const quitAt = Number(Atomics.load(beat, 1))
+  if (quitAt && now - quitAt > QUIT_DEADLINE) {
+    write('quitting took longer than ' + QUIT_DEADLINE / 1000 + ' s — ending Stitch')
+    process.kill(process.pid, 'SIGKILL')
+  }
   // This thread slept too (the PC was asleep): not a hang.
   if (now - lastCheck > 5000) { lastCheck = now; reported = Number(Atomics.load(beat, 0)); return }
   lastCheck = now
@@ -52,14 +60,24 @@ setInterval(() => {
 `
 
 let started = false
+/** [0] the main thread's last tick, [1] when quitting began (0 = not quitting). */
+let shared: BigInt64Array | undefined
+
+/** Quitting has begun: the watchdog ends the process if it's still here `QUIT_DEADLINE_MS` later. */
+export function armQuitDeadline(): void {
+  if (shared) Atomics.store(shared, 1, BigInt(Date.now()))
+}
+
+const QUIT_DEADLINE_MS = 10_000
 
 export function startWatchdog(): void {
   if (started || process.env.STITCH_NO_WATCHDOG) return
   started = true
   try {
     mkdirSync(logDir(), { recursive: true })
-    const beat = new SharedArrayBuffer(8)
+    const beat = new SharedArrayBuffer(16)
     const view = new BigInt64Array(beat)
+    shared = view
     let blockedSince = 0
     const tick = (): void => {
       const now = Date.now()
@@ -74,7 +92,7 @@ export function startWatchdog(): void {
     }
     tick()
     setInterval(tick, 250).unref()
-    const worker = new Worker(SOURCE, { eval: true, workerData: { beat, late: 3000, file: logFile() } })
+    const worker = new Worker(SOURCE, { eval: true, workerData: { beat, late: 3000, quitDeadline: QUIT_DEADLINE_MS, file: logFile() } })
     worker.on('message', (m: { type: string; frames?: string[] }) => {
       if (m.type === 'stack' && m.frames?.length) log('warn', 'hang', `what held it up:\n${m.frames.join('\n')}`)
     })

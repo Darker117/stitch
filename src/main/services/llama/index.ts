@@ -397,7 +397,9 @@ function modelEntries(): ModelEntry[] {
     return { id, name: id, path: f.path, size: f.size, where: f.where }
   })
   const chosen = getSettings().llama.model
-  if (chosen && existsSync(chosen) && !out.some((e) => samePath(e.path, chosen))) out.unshift({ id: aliasOf(chosen), name: aliasOf(chosen), path: chosen, size: modelSize(chosen), where: 'Chosen file' })
+  // The list first: this runs on every model list and request, and the chosen file's drive may be streaming a model
+  // (a sync look at it there held the app up).
+  if (chosen && !out.some((e) => samePath(e.path, chosen)) && existsSync(chosen)) out.unshift({ id: aliasOf(chosen), name: aliasOf(chosen), path: chosen, size: modelSize(chosen), where: 'Chosen file' })
   return out
 }
 
@@ -759,7 +761,8 @@ async function doLoad(want: Want): Promise<void> {
   const { entry } = want
   const gen = generation
   const alive = aliveCheck(gen)
-  if (!existsSync(entry.path)) throw new LoadError(`${entry.path} is gone — pick another model.`, true)
+  // Async: the model's drive may be busy (another model streaming off it) — a sync look there held the whole app up.
+  if (!(await stat(entry.path).then(() => true, () => false))) throw new LoadError(`${entry.path} is gone — pick another model.`, true)
   await beforeLoad?.({ path: entry.path, size: entry.size }).catch((err) => console.warn('[llama] making room failed:', err instanceof Error ? err.message : err))
   alive()
   log(`[stitch] ── loading ${entry.id} (${want.ctx} tokens of context) ──`)
@@ -947,7 +950,8 @@ async function loadWith(inst: LlamaInstall, want: Want, gen = generation, switch
   else if (!caps.fit) args.push('-ngl', plan.fit === 'gpu' ? '999' : String(Math.max(0, Math.floor((plan.model?.layers ?? 0) * (1 - plan.cpu / Math.max(1, plan.need.total))))))
   if (caps.fit && order.length) {
     // The projector lands on the first GPU after the fit: keep room for it there.
-    const projMiB = proj ? Math.ceil(statSync(proj).size / 2 ** 20) + 128 : 0
+    const projSize = proj ? projectorBytes(entry.path) || (await stat(proj).then((s) => s.size, () => 0)) : 0
+    const projMiB = proj ? Math.ceil(projSize / 2 ** 20) + 128 : 0
     const target = projMiB && order.length > 1 ? [use.fitTarget + projMiB, ...order.slice(1).map(() => use.fitTarget)].join(',') : String(use.fitTarget + projMiB)
     if (use.fit) args.push('--fit', 'on', '--fit-target', target)
     else args.push('--fit', 'off')
