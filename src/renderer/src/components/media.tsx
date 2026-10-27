@@ -1,7 +1,7 @@
 // Media building blocks: thumbnails, lightbox, asset picker, drop zones, slots.
 import { lazy, Suspense, useCallback, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { AudioLines, Box, Check, Download, Film, FolderOpen, ImageIcon, ImagePlus, Music, Pencil, Play, Plus, RefreshCw, Share2, SpellCheck, Trash2, Upload, X } from 'lucide-react'
+import { AudioLines, Box, Check, Download, FastForward, Film, FolderOpen, ImageIcon, ImagePlus, Music, Pencil, Play, Plus, RefreshCw, Share2, SpellCheck, Trash2, Upload, X } from 'lucide-react'
 import { canRegenerate, regenerate } from '@/lib/regenerate'
 import type { DownloadFile } from '@shared/ipc'
 import type { Asset, AssetKind, ID } from '@shared/types'
@@ -291,6 +291,7 @@ export function AssetLightbox({ assetId, onClose, actions }: { assetId: ID | nul
             <div className="flex flex-wrap gap-2">
               {canRegenerate(asset) && <RegenerateButton asset={asset} />}
               {asset.kind === 'image' && <EditPictureButton asset={asset} />}
+              {asset.kind === 'video' && <ExtendButton asset={asset} onDone={onClose} />}
               <Button size="sm" icon={<Download className="size-3.5" />} onClick={() => void downloadAssets([asset])}>
                 Download
               </Button>
@@ -339,6 +340,33 @@ function RegenerateButton({ asset }: { asset: Asset }): React.JSX.Element {
       }}
     >
       Regenerate
+    </Button>
+  )
+}
+
+/** Extend a clip in Generate: the video form set up to carry it on (its last frame, its end as the reference clip, its cast), joined onto it when done. */
+function ExtendButton({ asset, onDone }: { asset: Asset; onDone: () => void }): React.JSX.Element {
+  const [busy, setBusy] = useState(false)
+  return (
+    <Button
+      size="sm"
+      icon={<FastForward className="size-3.5" />}
+      loading={busy}
+      onClick={async () => {
+        setBusy(true)
+        try {
+          const [{ extendInGenerate }, { navigateApp }] = await Promise.all([import('@/features/generate/extend'), import('@/lib/agent/app-nav')])
+          await extendInGenerate(asset)
+          onDone()
+          navigateApp('/generate/video')
+        } catch (err) {
+          toast.error('Couldn’t set up the extension', errorText(err))
+        } finally {
+          setBusy(false)
+        }
+      }}
+    >
+      Extend
     </Button>
   )
 }

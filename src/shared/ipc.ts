@@ -918,6 +918,8 @@ export interface IpcInvoke {
   'scene:continue': [[id: ID], { first: boolean }]
   'scene:stop': [[id: ID], void]
   'scene:join': [[id: ID], void]
+  /** Extending a clip from Generate: its last frame and its end (last 5 s, ≤ 480p, with sound) as the reference clip; `seconds` = how long that is (0 = too short to reference). */
+  'gen:extendPrep': [[assetId: ID], { frame: ID; ref?: ID; seconds: number }]
   /** The program frame at a time, as PNG bytes (longest side `maxSide`, default 960). */
   'film:frame': [[timelineId: ID, seconds: number, maxSide?: number], Uint8Array | null]
   'film:keys': [[timelineId: ID, clipId: number], import('./craft').FilmKeys]

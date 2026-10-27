@@ -8,6 +8,7 @@ import {
   Clapperboard,
   Copy,
   Download,
+  FastForward,
   Film,
   FolderOpen,
   ImageIcon,
@@ -44,7 +45,7 @@ import { Segmented } from '@/components/ui/controls'
 import { Textarea } from '@/components/ui/input'
 import { Badge, EmptyState, Field, GlowRing, ProgressBar, Spinner } from '@/components/ui/misc'
 import { Dialog, Menu, MenuItem, MenuSeparator, Popover, Tooltip } from '@/components/ui/overlay'
-import { db, useCollection, useCollectionLoaded } from '@/stores/db'
+import { db, useCollection, useCollectionLoaded, useDoc } from '@/stores/db'
 import { askToDelete } from '@/features/assets/ask-delete'
 import { isActive, isGenerateJob, jobStatusText, retryJob, useGen } from '@/stores/gen'
 import { regenerate } from '@/lib/regenerate'
@@ -57,6 +58,7 @@ import { CastPicker, ParamControl, StyleTags } from './params'
 import { ParamSections } from './sections'
 import { autoSize, changed, groupOf, keptOnReset, resolved, visible } from './spec'
 import { useGenerateForm } from './form'
+import { extendInGenerate } from './extend'
 import { StyleButton } from '@/components/image-styles'
 import { applyStyleToGenerate, styleNow } from '@/lib/image-styles'
 import { PromptField, refContext, useRefs } from '@/components/ref-tags'
@@ -160,6 +162,25 @@ function RecipePicker({ kind, recipes, value, onChange }: { kind: Tab; recipes: 
   )
 }
 
+/** The form is carrying a clip on: which one, and that the result is joined onto it — × stops (the settings stay). */
+function ExtendingChip({ clipId, onClear }: { clipId: string; onClear: () => void }): React.JSX.Element {
+  const clip = useDoc('assets', clipId)
+  return (
+    <div className="flex items-center gap-3 rounded-xl border border-[color-mix(in_oklab,var(--accent)_35%,transparent)] bg-[color-mix(in_oklab,var(--accent)_8%,transparent)] p-2 pr-2.5">
+      {clip ? <AssetThumb asset={clip} className="h-10 w-16 shrink-0 rounded-lg" fit="cover" /> : <div className="h-10 w-16 shrink-0 rounded-lg bg-white/[0.04]" />}
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-fg">
+          <FastForward className="size-3.5 text-accent" /> Extending
+        </div>
+        <div className="truncate text-[11.5px] text-fg-3">{clip ? `${clip.name} — joined onto it when it’s done` : 'That clip is gone from the library'}</div>
+      </div>
+      <IconButton label="Stop extending" size="sm" variant="ghost" onClick={onClear}>
+        <X className="size-3.5" />
+      </IconButton>
+    </div>
+  )
+}
+
 /** Phone: the hover actions of a result live in a "⋯" menu that's always visible. */
 /** The same render again with a new seed (it joins the feed like this one). */
 async function again(a: Asset): Promise<void> {
@@ -170,7 +191,7 @@ async function again(a: Asset): Promise<void> {
   }
 }
 
-function JobMenu({ asset, onReuse, onAnimate }: { asset: Asset; onReuse: () => void; onAnimate: () => void }): React.JSX.Element {
+function JobMenu({ asset, onReuse, onAnimate, onExtend }: { asset: Asset; onReuse: () => void; onAnimate: () => void; onExtend: () => void }): React.JSX.Element {
   return (
     <div className="absolute top-1.5 right-1.5" onClick={(e) => e.stopPropagation()}>
       <Menu
@@ -184,6 +205,11 @@ function JobMenu({ asset, onReuse, onAnimate }: { asset: Asset; onReuse: () => v
         {asset.kind === 'image' && (
           <MenuItem icon={<Film />} onSelect={onAnimate}>
             Animate with H3
+          </MenuItem>
+        )}
+        {asset.kind === 'video' && (
+          <MenuItem icon={<FastForward />} onSelect={onExtend}>
+            Extend
           </MenuItem>
         )}
         <MenuItem icon={<RefreshCw />} onSelect={() => void again(asset)}>
@@ -207,7 +233,7 @@ function JobMenu({ asset, onReuse, onAnimate }: { asset: Asset; onReuse: () => v
   )
 }
 
-function JobCard({ job, onOpen, onReuse, onAnimate }: { job: GenJob; onOpen: (id: string) => void; onReuse: (j: GenJob) => void; onAnimate: (assetId: string) => void }): React.JSX.Element {
+function JobCard({ job, onOpen, onReuse, onAnimate, onExtend }: { job: GenJob; onOpen: (id: string) => void; onReuse: (j: GenJob) => void; onAnimate: (assetId: string) => void; onExtend: (a: Asset) => void }): React.JSX.Element {
   const assets = useCollection('assets')
   const assetsIn = useCollectionLoaded('assets')
   const cancel = useGen((s) => s.cancel)
@@ -230,13 +256,20 @@ function JobCard({ job, onOpen, onReuse, onAnimate }: { job: GenJob; onOpen: (id
               <div className="line-clamp-2 text-[11.5px] text-white/85">{a.prompt}</div>
             </div>
             {compact ? (
-              <JobMenu asset={a} onReuse={() => onReuse(job)} onAnimate={() => onAnimate(a.id)} />
+              <JobMenu asset={a} onReuse={() => onReuse(job)} onAnimate={() => onAnimate(a.id)} onExtend={() => onExtend(a)} />
             ) : (
               <div className="absolute top-2 right-2 flex gap-1 opacity-0 transition-opacity duration-200 group-hover:opacity-100" onClick={(e) => e.stopPropagation()}>
                 {a.kind === 'image' && (
                   <Tooltip content="Animate with H3">
                     <IconButton label="Animate" size="sm" variant="glass" onClick={() => onAnimate(a.id)}>
                       <Film className="size-3.5" />
+                    </IconButton>
+                  </Tooltip>
+                )}
+                {a.kind === 'video' && (
+                  <Tooltip content="Extend — carry it on from its last frame, the clip as reference">
+                    <IconButton label="Extend" size="sm" variant="glass" onClick={() => onExtend(a)}>
+                      <FastForward className="size-3.5" />
                     </IconButton>
                   </Tooltip>
                 )}
@@ -588,6 +621,20 @@ function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
     }
   }
 
+  // Extend a clip: the video form set up to carry it on (its last frame, its end as @video1, its cast); the result is
+  // joined onto it by main.
+  const extend = async (a: Asset): Promise<void> => {
+    try {
+      await extendInGenerate(a)
+      if (kind !== 'video') navigate('/generate/video')
+      if (compact) setView('create')
+      controlsScroll.current?.scrollTo({ top: 0, behavior: 'smooth' })
+    } catch (err) {
+      toast.error('Couldn’t set up the extension', errorText(err))
+    }
+  }
+  const extendOf = kind === 'video' && typeof params.extendOf === 'string' ? params.extendOf : undefined
+
   // LoRA activation words go at the end of the prompt, without duplicates.
   const insertWords = (words: string[]): void => {
     const cur = form.prompt[kind] ?? ''
@@ -632,6 +679,7 @@ function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
     <RunMissingContext.Provider value={missingPicks}>
     <div className="flex w-[380px] shrink-0 flex-col border-r border-line max-md:h-full max-md:w-full max-md:border-r-0">
       <div ref={controlsScroll} className="min-h-0 flex-1 space-y-5 overflow-y-auto p-5 max-md:px-4 max-md:pt-4 max-md:pb-6">
+        {extendOf && <ExtendingChip clipId={extendOf} onClear={() => setParam('extendOf', undefined)} />}
         {kind === 'image' && (
           <StyleButton
             value={form.style && styleNow(form.style)?.recipeId === recipe?.id ? form.style : undefined}
@@ -778,7 +826,7 @@ function GeneratorPanel({ kind }: { kind: Tab }): React.JSX.Element {
         <div className={cn('grid gap-3 p-5 max-md:grid-cols-2 max-md:gap-2.5 max-md:p-3', kind === 'video' ? 'grid-cols-2' : kind === 'audio' ? 'grid-cols-3' : 'grid-cols-3 xl:grid-cols-4')}>
           <AnimatePresence initial={false} mode="popLayout">
             {feed.map((j) => (
-              <JobCard key={j.id} job={j} onOpen={setLightbox} onReuse={reuse} onAnimate={(id) => navigate('/generate/video', { state: { firstFrame: id } })} />
+              <JobCard key={j.id} job={j} onOpen={setLightbox} onReuse={reuse} onAnimate={(id) => navigate('/generate/video', { state: { firstFrame: id } })} onExtend={extend} />
             ))}
           </AnimatePresence>
         </div>

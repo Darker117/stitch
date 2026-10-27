@@ -2,18 +2,18 @@
 // (their reference pictures and voices; a keyframe first when the reference model isn't there), and a picture or the
 // end of a clip brought to life. Renders run as automations (`lib/flows.ts`).
 import { Clapperboard, Film, Play } from 'lucide-react'
-import type { GenJob, ID } from '@shared/types'
+import type { Character, GenJob, ID } from '@shared/types'
 import { clockOf, joinedSeconds, planSegments, sceneStatusText, type LongScene } from '@shared/long-scene'
-import { continueScene, startLongScene } from '@/lib/long-scene'
+import { continueScene, nextModel, startLongScene } from '@/lib/long-scene'
 import { invoke } from '@/lib/api'
-import { animateScene, clipPath, hasRefModel, isRefRecipe, refRecipeId } from '@/lib/characters'
-import { nextModel } from '@/lib/long-scene'
+import { animateScene, characterRefs, clipPath, hasRefModel, isRefRecipe, refRecipeId } from '@/lib/characters'
 import { fitSpan, lipSyncAudio, lipSyncLine, sentences, spanSeconds, stemSplitter, vocalsStemOf, SPAN_MAX, type LipSyncMode } from '@/lib/lip-sync'
 import { db } from '@/stores/db'
 import { promptFormat } from '@/lib/prompt-format'
 import { hasVoice } from '@/lib/voice-refs'
 import type { FlowRun } from '@/lib/flows'
 import { useGen } from '@/stores/gen'
+import { nearestAspect } from '@/features/generate/extend'
 import { asset, fail, findCharacters, lookup, num, ok, originOf, renderResult, shouldWait, str, toolFlow, WAIT_PARAM } from '../helpers'
 import type { AppTool, AppToolContext } from '../types'
 import { need, notReady, recipesNow, renderInFlow } from './media-util'
@@ -362,4 +362,78 @@ const longSceneTool: AppTool = {
   }
 }
 
-export const tools: AppTool[] = [generateVideo, animateImage, listVideoModels, longSceneTool]
+/**
+ * Generate's Extend as a tool: a clip carried on from its last frame with its end (the last 5 s at ≤ 480p, with its sound)
+ * as the reference clip, on a reference model (FastH3 Omni, else H3 Reference), with characters and pictures alongside;
+ * FastH3 alone starts on the last frame. Main joins the result onto the clip (`extendOf`).
+ */
+const extendVideo: AppTool = {
+  spec: {
+    name: 'extend_video',
+    group: 'video',
+    generative: true,
+    description: 'Extend a clip: the next shot starts on its last frame and takes its end (last 5 s, with sound) as a reference clip, so motion, people and voices carry on; characters and pictures can be added. The new clip is joined onto the original (a longer video) unless join is false.',
+    parameters: {
+      type: 'object',
+      properties: {
+        clip: { type: 'string', description: 'The clip to extend (a video asset id).' },
+        prompt: { type: 'string', description: 'What happens next: action, camera, sound, quoted lines.' },
+        duration: { type: 'number', minimum: 2, maximum: 15, description: 'Seconds to add (default 5).' },
+        characters: { type: 'array', items: { type: 'string' }, description: 'Saved characters in it (default: the clip’s own) — their pictures and voices as references.' },
+        images: { type: 'array', items: { type: 'string' }, description: 'More pictures to reference (asset ids).' },
+        model: { type: 'string', enum: ['h3-reference', 'h3-ref2va', 'h3-fast'], description: 'Default: FastH3 Omni, else H3 Reference, else FastH3 (last frame only, no reference clip).' },
+        join: { type: 'boolean', description: 'Join the new clip onto the original (default true).' },
+        ...WAIT_PARAM
+      },
+      required: ['clip', 'prompt']
+    }
+  },
+  ui: { running: 'Extending a clip', done: 'Extended a clip', icon: Play, detail: 'prompt' },
+  async run(args, ctx) {
+    await need('characters', 'assets')
+    const clip = asset(args.clip)
+    if (!clip || clip.kind !== 'video') return fail(clip ? 'That’s not a clip — extend_video takes a video.' : `No library item ${str(args.clip)}.`)
+    const prompt = str(args.prompt).trim()
+    if (!prompt) return fail('Say what happens next.')
+    const recipes = await recipesNow()
+    const asked = str(args.model)
+    const refId = isRefRecipe(asked) ? refRecipeId(asked) : asked === 'h3-fast' ? undefined : refRecipeId()
+    if (isRefRecipe(asked) && refId !== asked) return fail(`${recipes.find((r) => r.id === asked)?.name ?? asked} isn’t installed — leave model out to use what is.`)
+    const recipe = recipes.find((r) => r.id === (refId ?? 'h3-fast'))
+    if (!recipe?.available) return fail(recipe ? notReady(recipe) : 'Extending needs FastH3, FastH3 Omni or H3 Reference.')
+    const named = Array.isArray(args.characters) ? findCharacters(args.characters) : (clip.characterIds ?? []).map((id) => db.get('characters', id)).filter((c): c is Character => !!c)
+    const extra = (Array.isArray(args.images) ? args.images : []).map((x) => str(x)).filter((id) => asset(id)?.kind === 'image')
+    const prep = await invoke('gen:extendPrep', clip.id)
+    const duration = num(args.duration, 2, 15, 5)
+    const aspect = nearestAspect(clip.width, clip.height, recipe.params.find((x) => x.key === 'aspect')?.options?.map((o) => String(o.value)) ?? [])
+    const meta = args.join === false ? {} : { extendOf: clip.id }
+    const run = await toolFlow(ctx, { video: { dialogue: /"[^"]{2,}"/.test(prompt), recipeId: recipe.id, refs: !!refId } }, prompt)
+    const wait = shouldWait(args, ctx)
+    const extraOut = { from: clip.id, model: recipe.name, ...(prep.ref ? { reference_clip: `its last ${prep.seconds} s` } : {}), joined: args.join !== false }
+    if (refId && named.some((c) => characterRefs(c, 1).length)) {
+      const r = await animateInFlow(run, { prompt, characters: named, duration, aspect, firstFrame: prep.frame, refVideo: prep.ref, images: extra, videoRecipeId: refId, meta, origin: originOf(ctx), projectId: ctx.projectId ?? clip.projectId }, ctx, wait)
+      return renderResult(r, extraOut)
+    }
+    const tags = refId ? [...(prep.ref ? ['@video1 is the end of the previous shot: carry it on from there'] : []), '@image1 is its last frame, where this shot opens', ...extra.map((_, i) => `@image${i + 2} is a visual reference for the shot`)] : []
+    const r = await renderInFlow(
+      run,
+      'video',
+      () =>
+        useGen.getState().submit(
+          run.pin({
+            recipeId: recipe.id,
+            params: { prompt: tags.length ? `${tags.join('. ')}. ${prompt}` : prompt, firstFrame: prep.frame, duration, ...(aspect ? { aspect } : {}), ...(refId ? { images: [prep.frame, ...extra].slice(0, 9), ...(prep.ref ? { refVideo: prep.ref } : {}) } : { chainedFrom: clip.id }), ...meta },
+            label: 'Extended clip',
+            origin: originOf(ctx),
+            projectId: ctx.projectId ?? clip.projectId,
+            characterIds: clip.characterIds
+          })
+        ),
+      ctx,
+      wait
+    )
+    return renderResult(r, extraOut)
+  }
+}
+
+export const tools: AppTool[] = [generateVideo, animateImage, extendVideo, listVideoModels, longSceneTool]

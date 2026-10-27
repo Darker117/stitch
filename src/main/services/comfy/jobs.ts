@@ -17,6 +17,7 @@ import { workflowForRecipe, workflowRecipes } from '../skills/workflows'
 import { musicJobChanged, musicJobDone } from './music-jobs'
 import { isTake, productionJobChanged, productionJobDone, releaseStuckShots } from './production-jobs'
 import { sceneJobChanged, sceneJobDone, settleScenes } from './scene-jobs'
+import { extendJobDone } from './extend-jobs'
 import { komaFile, layoutPageDone, pageJobChanged, pageJobDone, setPageHooks, setPageResubmit, setPageSubmit } from './page-jobs'
 import type { KomaLayout } from '@shared/manga'
 import { copyRef, dropCopy, dropUpload, keepInApp, sha1Of } from './outputs'
@@ -1310,6 +1311,15 @@ export function onOriginDone(type: string, fn: (job: GenJob, assets: Asset[]) =>
 }
 
 function runHooks(job: GenJob, assets: Asset[]): void {
+  // A continuation of a clip (Generate's Extend): the two joined into the longer video, added to the job's results.
+  if (job.params.extendOf && assets.some((a) => a.kind === 'video')) {
+    void extendJobDone(job, assets)
+      .then((joined) => {
+        const cur = joined && jobs.get(job.id)
+        if (cur && joined) update(job.id, { outputs: [...cur.outputs, joined.id] }, true)
+      })
+      .catch((err) => console.warn('[jobs] joining an extended clip', err))
+  }
   const o = job.origin
   if (!o || !assets.length) return
   const hook = originHooks.get(o.type)

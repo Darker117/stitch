@@ -250,6 +250,12 @@ export function ParamControl({
           <MediaSlot kind="audio" value={v as string | undefined} onChange={onChange} label="Add audio" />
         </Field>
       )
+    case 'video':
+      return (
+        <Field label={spec.label} help={spec.help}>
+          <MediaSlot kind="video" value={v as string | undefined} onChange={onChange} label="Add a clip" />
+        </Field>
+      )
     case 'images':
     case 'audios':
       return (

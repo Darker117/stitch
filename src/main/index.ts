@@ -12,6 +12,7 @@ import { autoLaunchComfy, registerComfy, shutdownComfy } from './services/comfy'
 import { registerConnectors, seedConnectors } from './services/connectors'
 import { registerEditor } from './services/editor'
 import { registerScenes } from './services/comfy/scene-jobs'
+import { registerExtend } from './services/comfy/extend-jobs'
 import { registerOcr, shutdownOcr } from './services/ocr'
 import { registerLlm } from './services/llm'
 import { releaseIdleLmStudio, setLmStudioGpuProbe, setLmStudioOtherRoom } from './services/llm/lmstudio'
@@ -433,6 +434,7 @@ void app.whenReady().then(() => {
   step('registerScripts', () => registerScripts())
   step('registerEditor', () => registerEditor())
   step('registerScenes', () => registerScenes())
+  step('registerExtend', () => registerExtend())
   step('registerOcr', () => registerOcr())
   step('registerCraft', () => registerCraft())
   step('registerModels', () => registerModels())
