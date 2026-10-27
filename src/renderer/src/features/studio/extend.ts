@@ -6,8 +6,9 @@
 // its first frame trimmed, since that frame repeats the one it started from.
 import { nanoid } from 'nanoid'
 import type { Asset, Character, GenJob, GenRequest, ID, LoraRef, RecipeInfo, Timeline, TimelinePending } from '@shared/types'
+import { H3_OMNI_FILE, H3_REF2VA_FILE, H3_REF2VA_RECIPE } from '@shared/video-quality'
 import { fileUrl, invoke } from '@/lib/api'
-import { characterRefs, characterRefsFor, hasRefModel } from '@/lib/characters'
+import { characterRefs, characterRefsFor, hasRefModel, refRecipeId } from '@/lib/characters'
 import { startFlow, type FlowRun } from '@/lib/flows'
 import { voiceReferences } from '@/lib/voice-refs'
 import { encodeWav } from '@/components/audio'
@@ -224,6 +225,13 @@ export function availablePaths(recipes: RecipeInfo[] = useGen.getState().recipes
   return { fast: h3Recipe(recipes)?.available === true, reference: hasRefModel() }
 }
 
+/** The reference recipe an extension runs: H3 Reference when its ref2va file is picked, FastH3 Omni for an Omni file, else whichever is installed (Omni first). */
+export function extendRefRecipe(model?: string): string {
+  if (model && H3_REF2VA_FILE.test(model)) return H3_REF2VA_RECIPE
+  if (model && H3_OMNI_FILE.test(model)) return 'h3-reference'
+  return refRecipeId() ?? 'h3-reference'
+}
+
 /** H3 references a clip of 2–15 s as <Video 1>. */
 export function refClipFits(asset: Asset | undefined): boolean {
   const d = asset?.duration ?? 0
@@ -370,7 +378,7 @@ export function buildExtendRequest(x: ExtendInputs): GenRequest {
     tags.push('<Picture 1> is the opening frame of the shot')
   }
   const prompt = `${tags.join('. ')}. ${body}`
-  return req('h3-reference', { prompt, images, audios, ...(refVideo ? { refVideo: x.source.id } : {}), ...common })
+  return req(extendRefRecipe(s.model), { prompt, images, audios, ...(refVideo ? { refVideo: x.source.id } : {}), ...common })
 }
 
 // ─── Audio guide ─────────────────────────────────────────────────────────────
@@ -597,7 +605,7 @@ export async function submitExtend(opts: {
     kind: 'studio-extend',
     label: 'Extend clip',
     prompt: opts.settings.prompt,
-    needs: { video: { recipeId: path === 'reference' ? 'h3-reference' : 'h3-fast', model: opts.settings.model || undefined, dialogue: speaks, refs: path === 'reference' }, ...(speaks ? { voice: {} } : {}) }
+    needs: { video: { recipeId: path === 'reference' ? extendRefRecipe(opts.settings.model) : 'h3-fast', model: opts.settings.model || undefined, dialogue: speaks, refs: path === 'reference' }, ...(speaks ? { voice: {} } : {}) }
   })
   try {
     return await queueExtend(opts, run, { tl, source, clipNow, frame, cutOut, path, duration })

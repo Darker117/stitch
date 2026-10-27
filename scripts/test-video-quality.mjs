@@ -90,6 +90,20 @@ console.log('presets')
   check('…Draft: 8 steps with block-sparse attention, references matched to the output', node(refDraft, 'BasicScheduler').inputs.steps === 8 && node(refDraft, 'BlockSparseAttention')?.inputs['selection.keep_percent'] === 10 && node(refDraft, 'MiniMaxH3ReferenceToVideo').inputs.ref_image_size === 'match')
   const shift = node(refDraft, 'MiniMaxH3SigmaShift')
   check('…as ComfyUI’s template runs it: video shift 12, audio shift 3, Comfy Kitchen attention, euler, guidance 1 (BasicGuider), no LoRA', shift?.inputs.shift_video === 12 && shift.inputs.shift_audio === 3 && node(refDraft, 'ModelAttentionBackend')?.inputs.attention === 'comfy kitchen attention' && node(refDraft, 'KSamplerSelect').inputs.sampler_name === 'euler' && !!node(refDraft, 'BasicGuider') && !node(refDraft, 'LoraLoaderModelOnly'))
+
+  // H3 Reference: MiniMax's own ref2va model, next to FastH3 Omni.
+  const r2Models = { ...models, diffusion_models: [...models.diffusion_models, 'minimax_h3_ref2va_pruned_int8_convrot.safetensors'], loras: ['minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors'] }
+  const r2 = (p, m = r2Models) => recipe('h3-ref2va').build({ prompt: 'x', images: ['a.png'], ...p }, m)
+  const r2Draft = r2({ videoQuality: 'draft' })
+  check('H3 Reference is a recipe of its own, after FastH3 Omni (the Director takes the first reference model listed)', recipes.RECIPES.findIndex((r) => r.id === 'h3-ref2va') > recipes.RECIPES.findIndex((r) => r.id === 'h3-reference') && recipe('h3-ref2va').name === 'H3 Reference')
+  check('H3 Reference Draft: its turbo LoRA at 4 steps, res_multistep, no Omni shift or sparse attention', node(r2Draft, 'LoraLoaderModelOnly')?.inputs.lora_name.includes('ref2v_turbo_4step') && node(r2Draft, 'BasicScheduler').inputs.steps === 4 && node(r2Draft, 'KSamplerSelect').inputs.sampler_name === 'res_multistep' && !node(r2Draft, 'MiniMaxH3SigmaShift') && !node(r2Draft, 'BlockSparseAttention'))
+  const r2Best = r2({ videoQuality: 'best' })
+  check('…Best: the full 20 steps without the LoRA, references at full size', node(r2Best, 'BasicScheduler').inputs.steps === 20 && !node(r2Best, 'LoraLoaderModelOnly') && node(r2Best, 'MiniMaxH3ReferenceToVideo').inputs.ref_image_size === 'max')
+  check('…its ref2va model, never Omni or FastH3, even when one was picked', node(r2({ model: 'fasth3_omniref_8step_pruned_int8_convrot.safetensors', videoQuality: 'draft' }), 'UNETLoader').inputs.unet_name === 'minimax_h3_ref2va_pruned_int8_convrot.safetensors')
+  check('…without its turbo LoRA installed: 20 steps at Draft too', node(r2({ videoQuality: 'draft' }, { ...r2Models, loras: [] }), 'BasicScheduler').inputs.steps === 20)
+  const r2All = r2({ videoQuality: 'draft', firstFrame: 'kf.png', voiceGuide: 'v.flac', refVideo: 'prev.mp4', audios: ['voice.flac'] })
+  check('…the same references and anchors as FastH3 Omni: voices, the previous shot with its sound, first frame and voice guide', !!r2All.nodes && Object.values(r2All.nodes).filter((n) => n.class_type === 'MiniMaxH3AddGuide').length === 2 && !!node(r2All, 'MiniMaxH3ReferenceToVideo').inputs['ref_videos.ref_video_0'] && !!node(r2All, 'MiniMaxH3ReferenceToVideo').inputs['ref_audios.ref_audio_0'])
+  check('…it takes the same params the clips send (images, audios, refVideo, firstFrame, voiceGuide, duration, quality)', ['images', 'audios', 'refVideo', 'firstFrame', 'voiceGuide', 'duration', 'videoQuality'].every((k) => recipe('h3-ref2va').params.some((x) => x.key === k)))
 }
 
 console.log('what made clips smear')
@@ -97,7 +111,8 @@ console.log('what made clips smear')
   const onlyFast = { ...models, diffusion_models: ['darkBeastH3Director_darkBeastKREA2FP8_fp8.safetensors', 'fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors'], loras: [...models.loras] }
   const unmet = (id, m) => recipe(id).requires.filter((q) => !q.optional && !(m[q.folder] ?? []).some((f) => (q.name ? f === q.name : q.match.test(f))))
   check('FastH3 Omni needs its own model — FastH3 alone doesn’t make it available', unmet('h3-reference', onlyFast).length === 1 && unmet('h3-reference', models).length === 0)
-  check('…and MiniMax’s older ref2va model doesn’t either', unmet('h3-reference', { ...models, diffusion_models: ['minimax_h3_ref2va_pruned_int8_convrot.safetensors'] }).length === 1)
+  check('…and MiniMax’s ref2va model doesn’t either — it makes H3 Reference available instead', unmet('h3-reference', { ...models, diffusion_models: ['minimax_h3_ref2va_pruned_int8_convrot.safetensors'] }).length === 1 && unmet('h3-ref2va', { ...models, diffusion_models: ['minimax_h3_ref2va_pruned_int8_convrot.safetensors'] }).length === 0)
+  check('…and neither FastH3 nor Omni makes H3 Reference available', unmet('h3-ref2va', models).length === 1)
   const ref = recipe('h3-reference').build({ prompt: 'x', images: ['a.png'], model: 'fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors', videoQuality: 'draft' }, models)
   check('…and never runs FastH3 for references, even when it was picked', node(ref, 'UNETLoader').inputs.unet_name === 'fasth3_omniref_8step_pruned_int8_convrot.safetensors')
   check('FastH3 Omni samples on the simple schedule (ComfyUI’s template), not beta', node(ref, 'BasicScheduler').inputs.scheduler === 'simple')
@@ -128,6 +143,8 @@ console.log('one clip on every GPU')
   const ref = recipe('h3-reference').build({ prompt: 'x', images: ['a.png'], videoQuality: 'best', splitGpus: true }, models)
   check('FastH3 Omni (dense, Best) splits after its attention backend', node(ref, 'StitchSplitGPUs')?.inputs.model[0] === Object.entries(ref.nodes).find(([, n]) => n.class_type === 'ModelAttentionBackend')[0])
   check('…and stays on one GPU with sparse attention (Draft)', !node(recipe('h3-reference').build({ prompt: 'x', images: ['a.png'], videoQuality: 'draft', splitGpus: true }, models), 'StitchSplitGPUs'))
+  const r2 = recipe('h3-ref2va').build({ prompt: 'x', images: ['a.png'], videoQuality: 'draft', splitGpus: true }, { ...models, diffusion_models: ['minimax_h3_ref2va_pruned_int8_convrot.safetensors'] })
+  check('H3 Reference (always dense attention) splits at any quality', !!node(r2, 'StitchSplitGPUs'))
   check('the queue asks each ComfyUI for the split node', recipes.EXTENSION_CLASSES.includes('StitchSplitGPUs'))
 }
 

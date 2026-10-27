@@ -123,7 +123,8 @@ await build({
       `export * as setting from '${engine('setting')}'`,
       `export * as looks from '${engine('looks')}'`,
       `export * as poses from '${engine('poses')}'`,
-      `export * as writer from '${engine('prompt-writer')}'`
+      `export * as writer from '${engine('prompt-writer')}'`,
+      `export * as characters from '@/lib/characters'`
     ].join('\n'),
     resolveDir: renderer,
     loader: 'ts'
@@ -182,7 +183,7 @@ const raw = (subjects, extra = {}) => ({ place: { name: 'The Gilded Stag', same_
 
 const m = await import(pathToFileURL(out).href)
 rmSync(dir, { recursive: true, force: true })
-const { dialogue, director, media, cast, castVoices, player, locations, setting, looks, poses, writer } = m
+const { dialogue, director, media, cast, castVoices, player, locations, setting, looks, poses, writer, characters } = m
 
 /** The director's reply for `target`, normalized the way planShot does it (no model call). */
 function plan(adv, target, reply) {
@@ -792,6 +793,29 @@ console.log('how people look: from the story')
   check('the first look shown is kept for later shots (not the player’s)', sc.looks?.vera === 'a tall woman, short grey hair' && !sc.looks?.dee, JSON.stringify(sc.looks))
   const later = director.sceneAfter(sc, { ...shot, subjects: [{ ...shot.subjects[0], look: 'someone else entirely' }] })
   check('…and not replaced by a later one', later.looks?.vera === 'a tall woman, short grey hair')
+}
+
+console.log('\n5. The reference models: FastH3 Omni first, H3 Reference when it is the one there or the one asked for')
+{
+  const omniFile = 'fasth3_omniref_8step_pruned_int8_convrot.safetensors'
+  const r2File = 'minimax_h3_ref2va_pruned_int8_convrot.safetensors'
+  const rec = (id, available) => ({ id, name: id, kind: 'video', mode: 'reference', available, params: [{ key: 'images', type: 'images' }] })
+  const setUp = (omni, r2) => {
+    g.__gen.recipes = [rec('h3-fast', true), rec('h3-reference', omni), rec('h3-ref2va', r2)]
+    g.__gen.models = { diffusion_models: ['fastvideo_fasth3_8step_v2.safetensors', ...(omni ? [omniFile] : []), ...(r2 ? [r2File] : [])] }
+  }
+  setUp(true, true)
+  check('both installed: automatic clips take FastH3 Omni', characters.refRecipeId() === 'h3-reference' && characters.hasRefModel())
+  check('…a story or production that chose H3 Reference keeps it', characters.refRecipeId('h3-ref2va') === 'h3-ref2va' && characters.clipPath({ videoRecipeId: 'h3-ref2va', characters: [] }) === 'fast')
+  setUp(false, true)
+  check('only H3 Reference installed: references still work, on it', characters.refRecipeId() === 'h3-ref2va' && characters.refRecipeId('h3-reference') === 'h3-ref2va' && characters.hasRefModel())
+  setUp(true, false)
+  check('only FastH3 Omni: a story that chose H3 Reference carries on with Omni', characters.refRecipeId('h3-ref2va') === 'h3-reference')
+  setUp(false, false)
+  check('neither: no reference model, clips take FastH3', characters.refRecipeId() === undefined && !characters.hasRefModel())
+  check('both count as reference recipes, FastH3 does not', characters.isRefRecipe('h3-reference') && characters.isRefRecipe('h3-ref2va') && !characters.isRefRecipe('h3-fast') && !characters.isRefRecipe(undefined))
+  g.__gen.recipes = []
+  g.__gen.models = {}
 }
 
 function errorOf(e) {

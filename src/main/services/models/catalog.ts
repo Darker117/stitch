@@ -94,6 +94,9 @@ const F = {
   h3Te: f('text_encoders', H3, 'text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors', 15687142551, '35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6'),
   h3VideoVae: f('vae', H3, 'vae/minimax_h3_video_vae_fp16.safetensors', 5207808496, '7c1f131492e7eddacaac9069a61b81bdd39de5cc96561e677c5eab1cdce5e522'),
   h3AudioVae: f('vae', H3, 'vae/minimax_h3_audio_vae_fp32.safetensors', 605254808, '8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48'),
+  // MiniMax's own reference model (H3 Reference) and its 4-step turbo LoRA
+  h3Ref2va: f('diffusion_models', H3, 'diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors', 20970379616, '9255f52b6677845ad238f20dfaafa94727053694127ab7f255c048f0f9365779'),
+  h3RefTurbo: f('loras', H3, 'loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors', 1956193000, '5b9ab5ade15d0775676d01a907268a69a1468dc6033b3b0d3ded5502f3ebb84c'),
   // LatentSync 1.6 (ByteDance, openrail++) for the lip-sync pass: its UNet and Whisper tiny, and the SD VAE it encodes
   // with (stabilityai/sd-vae-ft-mse, MIT) — all under checkpoints/LatentSync-1.6/, where its node looks (hub API 2026-10-12)
   latentsyncUnet: f('checkpoints', 'ByteDance/LatentSync-1.6', 'latentsync_unet.pt', 5072222488, '0a478e89eb660f82da4c35dbdde8a5adfb27f99d1b4e50edd03729e1e98316d3', 'LatentSync-1.6/latentsync_unet.pt'),
@@ -423,6 +426,15 @@ export const CATALOG: CatalogEntry[] = [
     files: [F.fastH3OmniNvfp4, F.h3Te, F.h3VideoVae, F.h3AudioVae],
     license: 'MiniMax H3 Community License',
     url: 'https://huggingface.co/FastVideo/FastH3-Omni-NVFP4-QAD-Comfy'
+  },
+  {
+    id: 'minimax-h3-ref2va',
+    name: 'MiniMax H3 Reference (ref2va)',
+    description: 'MiniMax’s own reference-to-video model with its 4-step turbo LoRA (20 steps at Best), the H3 encoder and VAEs (shared with FastH3). Slower than FastH3 Omni.',
+    recipes: ['h3-ref2va'],
+    files: [F.h3Ref2va, F.h3Te, F.h3VideoVae, F.h3AudioVae, F.h3RefTurbo],
+    license: 'MiniMax H3 Community License',
+    url: `https://huggingface.co/${H3}`
   },
   {
     id: 'trellis-2',

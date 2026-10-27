@@ -552,7 +552,7 @@ export const tools: AppTool[] = [
           characters: { type: 'array', items: { type: 'string' }, description: 'Characters in it (names or ids): their sheets as references.' },
           lines: { type: 'array', items: { type: 'object', properties: { speaker: { type: 'string' }, text: { type: 'string' } } }, description: 'Lines spoken in the clip, each in its speaker’s voice.' },
           music: { type: 'string', description: 'An audio asset id to play under it.' },
-          engine: { type: 'string', enum: ['auto', 'fast', 'reference'], description: 'auto (default), fast = FastH3 from the frame, reference = FastH3 Omni.' },
+          engine: { type: 'string', enum: ['auto', 'fast', 'reference'], description: 'auto (default), fast = FastH3 from the frame, reference = a reference model (FastH3 Omni, else H3 Reference; a ref2va model file picks H3 Reference).' },
           pending: { type: 'string', description: 'retry / dismiss: the extension’s id.' }
         }
       }

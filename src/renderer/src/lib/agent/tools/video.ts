@@ -6,7 +6,8 @@ import type { GenJob, ID } from '@shared/types'
 import { clockOf, joinedSeconds, planSegments, sceneStatusText, type LongScene } from '@shared/long-scene'
 import { continueScene, startLongScene } from '@/lib/long-scene'
 import { invoke } from '@/lib/api'
-import { animateScene, clipPath, hasRefModel } from '@/lib/characters'
+import { animateScene, clipPath, hasRefModel, isRefRecipe, refRecipeId } from '@/lib/characters'
+import { nextModel } from '@/lib/long-scene'
 import { fitSpan, lipSyncAudio, lipSyncLine, sentences, spanSeconds, stemSplitter, vocalsStemOf, SPAN_MAX, type LipSyncMode } from '@/lib/lip-sync'
 import { db } from '@/stores/db'
 import { promptFormat } from '@/lib/prompt-format'
@@ -23,12 +24,12 @@ const VIDEO_ASPECTS = ['16:9', '9:16', '1:1', '4:3', '3:4']
 export function guide(): string {
   return `- Video prompts (MiniMax H3): ${promptFormat('h3-fast').guide} Only a clip that is meant to cut numbers its shots ("[Shot 1] … [Shot 2] At 00:02.5 the camera cuts to …"); otherwise it is one continuous take. When nobody speaks, say every mouth stays closed (H3 makes up speech otherwise). Animating a picture of people, a last frame (last_frame_asset_id) made from it by the image editor keeps them on-model. Durations 4–8 s work best.\n- To animate a picture you made, pass its asset id as first_frame_asset_id (or use animate_image).
 - A song or recording the user gives (attached audio, or a song by title): pass it as audio with the part to use (audio_start / audio_end, up to 15 s) and the characters — the clip follows it from the first frame and their lips move with it (lip_sync sung / spoken), or music = it just plays under the shot. Sung clips lip-sync to the song's vocals alone (split out with the stem splitter, then cut at the same part) and get the whole song back as their sound.
-- Longer than 15 s (up to 3 minutes) in one go: long_scene — consecutive clips joined into one video, each later clip on FastH3 Omni carrying the one before on (its last frame + the clip as a reference, the characters' sheets and voices). Pass the whole scene as the prompt (or beats, one per 15 s) and the characters; it runs in the background.
-- A whole music video from a full song the user uploads: use the Director (production kind music-video with the song, then finish_production) — it splits the vocals out, cuts them per shot and renders each lip-synced shot on FastH3 Omni with the characters' sheets.`
+- Longer than 15 s (up to 3 minutes) in one go: long_scene — consecutive clips joined into one video, each later clip on a reference model (FastH3 Omni, else H3 Reference) carrying the one before on (its last frame + the clip as a reference, the characters' sheets and voices). Pass the whole scene as the prompt (or beats, one per 15 s) and the characters; it runs in the background.
+- A whole music video from a full song the user uploads: use the Director (production kind music-video with the song, then finish_production) — it splits the vocals out, cuts them per shot and renders each lip-synced shot on a reference model (FastH3 Omni, else H3 Reference) with the characters' sheets.`
 }
 
 /**
- * A clip through `animateScene` (keyframe then FastH3, or FastH3 Omni with the characters): waits for it, or returns
+ * A clip through `animateScene` (keyframe then FastH3, or a reference model with the characters): waits for it, or returns
  * once its first render is queued and lets the rest run (the plan is released when it ends).
  */
 async function animateInFlow(run: FlowRun, opts: Omit<Parameters<typeof animateScene>[0], 'pin' | 'step' | 'onStage'>, ctx: AppToolContext, wait: boolean): Promise<{ jobIds: ID[]; assets: ID[]; errors: string[]; waiting: boolean }> {
@@ -86,7 +87,7 @@ const generateVideo: AppTool = {
         first_frame_asset_id: { type: 'string', description: 'A picture to start on.' },
         last_frame_asset_id: { type: 'string', description: 'A picture to end on (FastH3).' },
         characters: { type: 'array', items: { type: 'string' }, description: 'Saved characters in the clip.' },
-        model: { type: 'string', enum: ['h3-fast', 'h3-reference'], description: 'h3-reference = FastH3 Omni (references: the characters’ pictures and voices). Default: FastH3 Omni when characters have pictures and it is installed, else FastH3 from a keyframe.' },
+        model: { type: 'string', enum: ['h3-fast', 'h3-reference', 'h3-ref2va'], description: 'h3-reference = FastH3 Omni, h3-ref2va = H3 Reference (MiniMax’s own reference model, slower): both reference the characters’ pictures and voices. Default: a reference model (FastH3 Omni first) when characters have pictures and one is installed, else FastH3 from a keyframe.' },
         audio: { type: 'string', description: 'A song or recording the clip follows from its first frame (an audio file’s id — one attached in the chat works — or a song’s id / title). The clip is as long as the part used.' },
         audio_start: { type: 'number', description: 'Seconds into the audio where the clip starts (default 0).' },
         audio_end: { type: 'number', description: `Seconds into the audio where it ends (default start + duration; at most ${SPAN_MAX} s after the start).` },
@@ -117,16 +118,18 @@ const generateVideo: AppTool = {
     const duration = span ? spanSeconds(span) : num(args.duration, 2, 15, 5)
     const mode: LipSyncMode = ['sung', 'spoken', 'music'].includes(str(args.lip_sync)) ? (str(args.lip_sync) as LipSyncMode) : sound && (sound.duration ?? 0) <= 30 && sound.origin?.type !== 'music' ? 'spoken' : 'sung'
     const aspect = VIDEO_ASPECTS.includes(str(args.aspect)) ? str(args.aspect) : '16:9'
-    const model = str(args.model) === 'h3-reference' || str(args.model) === 'h3-fast' ? str(args.model) : undefined
+    const model = isRefRecipe(str(args.model)) || str(args.model) === 'h3-fast' ? str(args.model) : undefined
     const fast = recipes.find((r) => r.id === 'h3-fast')
-    const path = model === 'h3-reference' || (!model && chars.length && clipPath({ characters: chars }) === 'reference') ? 'reference' : 'fast'
+    const path = isRefRecipe(model) || (!model && chars.length && clipPath({ characters: chars }) === 'reference') ? 'reference' : 'fast'
+    // The reference model: the one asked for, else the one installed (FastH3 Omni, then H3 Reference).
+    const refId = (isRefRecipe(model) ? model : refRecipeId()) ?? 'h3-reference'
+    const ref = recipes.find((r) => r.id === refId)
     if (path === 'reference') {
-      const ref = recipes.find((r) => r.id === 'h3-reference')
-      if (!ref?.available || !hasRefModel()) return fail(ref && !ref.available ? notReady(ref) : 'FastH3 Omni (h3-reference) isn’t installed — use h3-fast, or install FastH3 Omni under Models.')
-      if (!chars.length) return fail('FastH3 Omni works from saved characters — name them in `characters`.')
+      if (!ref?.available || refRecipeId(refId) !== refId) return fail(ref && !ref.available ? notReady(ref) : `${ref?.name ?? refId} isn’t installed — use h3-fast, or install FastH3 Omni or H3 Reference under Models.`)
+      if (!chars.length) return fail(`${ref.name} works from saved characters — name them in \`characters\`.`)
     } else if (!fast?.available) return fail(fast ? notReady(fast) : 'No video model is available.')
     const dialogue = /"[^"]{2,}"/.test(prompt)
-    // Their voices: references on FastH3 Omni, the quoted lines spoken as FastH3's audio guide.
+    // Their voices: references on the reference model, the quoted lines spoken as FastH3's audio guide.
     const voiced = chars.some((c) => hasVoice(c.voice)) && (path === 'reference' || dialogue)
     const run = await toolFlow(ctx, { video: { dialogue, refs: path === 'reference', recipeId: model }, ...(chars.length && !firstAsset && path === 'fast' ? { image: {} } : {}), ...(voiced && !span ? { voice: {} } : {}) }, prompt)
     const wait = shouldWait(args, ctx)
@@ -148,7 +151,7 @@ const generateVideo: AppTool = {
     const line = span ? lipSyncLine(mode, singers.length ? singers : chars.slice(0, 1).map((c) => c.name)) : ''
     const words = (tags = ''): string => sentences(tags, prompt, line)
     const extra = {
-      model: path === 'reference' ? 'FastH3 Omni' : 'FastH3',
+      model: path === 'reference' ? (ref?.name ?? 'FastH3 Omni') : 'FastH3',
       ...(chars.length ? { characters: chars.map((c) => c.name) } : {}),
       ...(span && sound ? { audio: `${sound.name} ${span.start}–${span.end} s`, lip_sync: mode, duration, ...(audio?.vocals ? { lips_on: 'the vocals alone; the clip keeps the whole song as its sound' } : {}) } : {})
     }
@@ -181,7 +184,7 @@ const generateVideo: AppTool = {
         keyframeAssetId: firstAsset?.id,
         origin: originOf(ctx),
         projectId: ctx.projectId,
-        videoRecipeId: path === 'reference' ? 'h3-reference' : last?.kind === 'image' ? 'h3-fast' : model,
+        videoRecipeId: path === 'reference' ? refId : last?.kind === 'image' ? 'h3-fast' : model,
         videoParams: path === 'fast' && last?.kind === 'image' ? { lastFrame: last.id } : undefined,
         // The audio drives the lips: their own voices only when it's just music under the shot.
         ...(guide ? { voiceGuide: guide, autoVoices: false, voiceIds: mode === 'music' ? undefined : [], meta: soundtrack, promptFor: (_path: 'reference' | 'fast', tags: string) => words(tags) } : {})
@@ -248,17 +251,17 @@ const listVideoModels: AppTool = {
   spec: {
     name: 'list_video_models',
     group: 'video',
-    description: 'The video models (FastH3, FastH3 Omni…): installed or not, and which path clips with saved characters take.',
+    description: 'The video models (FastH3, FastH3 Omni, H3 Reference…): installed or not, and which path clips with saved characters take.',
     parameters: { type: 'object', properties: {} }
   },
   ui: { running: 'Checking video models', done: 'Checked video models', icon: Film },
   async run() {
     const recipes = (await recipesNow()).filter((r) => r.kind === 'video')
-    const ref = hasRefModel()
+    const ref = hasRefModel() ? recipes.find((r) => r.id === refRecipeId()) : undefined
     return ok({
       models: recipes.map((r) => ({ id: r.id, name: r.name, installed: !!r.available, ...(r.available ? {} : { missing: r.missing?.slice(0, 3) }), about: r.description })),
       characters: ref
-        ? 'Clips with saved characters use FastH3 Omni (their pictures and voice samples are referenced directly).'
+        ? `Clips with saved characters use ${ref.name} (their pictures and voice samples are referenced directly).`
         : 'Clips with saved characters render a keyframe with an image model first, then animate it with FastH3.'
     })
   }
@@ -292,7 +295,7 @@ const longSceneTool: AppTool = {
     group: 'video',
     generative: true,
     description:
-      'A long video scene of up to 3 minutes, made as consecutive clips of up to 15 s and joined into one video: the first clip with FastH3 or FastH3 Omni, every later one with FastH3 Omni starting on the exact last frame of the clip before and taking it as a reference (<Video 1>), with the characters’ sheet pictures and voices — so people, place and voices carry on. The text model plans what happens in each clip unless beats are given. Runs in the background (Stitch can be closed); the joined video lands on a Studio timeline. Actions: start, status, list, stop, continue (a scene that waits after a clip failed twice).',
+      'A long video scene of up to 3 minutes, made as consecutive clips of up to 15 s and joined into one video: the first clip with FastH3, FastH3 Omni or H3 Reference, every later one with a reference model starting on the exact last frame of the clip before and taking it as a reference (<Video 1>), with the characters’ sheet pictures and voices — so people, place and voices carry on. The text model plans what happens in each clip unless beats are given. Runs in the background (Stitch can be closed); the joined video lands on a Studio timeline. Actions: start, status, list, stop, continue (a scene that waits after a clip failed twice).',
     parameters: {
       type: 'object',
       properties: {
@@ -300,7 +303,7 @@ const longSceneTool: AppTool = {
         prompt: { type: 'string', description: 'start: the whole scene in order — what happens, the camera, spoken lines in double quotes right after who says them.' },
         seconds: { type: 'number', minimum: 15, maximum: 180, description: 'start: how long (default 60; 15 s a clip).' },
         characters: { type: 'array', items: { type: 'string' }, description: 'start: saved characters in it (names or ids).' },
-        first_model: { type: 'string', enum: ['h3-fast', 'h3-reference'], description: 'start: the first clip’s model (default h3-fast; every later clip is h3-reference).' },
+        first_model: { type: 'string', enum: ['h3-fast', 'h3-reference', 'h3-ref2va'], description: 'start: the first clip’s model (default h3-fast; every later clip is a reference model — the first one’s when it is one, else FastH3 Omni, else H3 Reference).' },
         beats: { type: 'array', items: { type: 'string' }, description: 'start: what happens in each clip, in order, one per clip (unset = planned by the text model).' },
         aspect: { type: 'string', enum: VIDEO_ASPECTS, description: 'start: default 16:9.' },
         images: { type: 'array', items: { type: 'string' }, description: 'start: your own pictures (asset ids) for the first clip and as references.' },
@@ -332,12 +335,12 @@ const longSceneTool: AppTool = {
     if (!prompt) return fail('Say what happens in the scene.')
     const people = findCharacters(Array.isArray(args.characters) ? args.characters : [])
     const recipes = await recipesNow()
-    const firstId = str(args.first_model) === 'h3-reference' ? 'h3-reference' : 'h3-fast'
+    const firstId = isRefRecipe(str(args.first_model)) ? str(args.first_model) : 'h3-fast'
     const first = recipes.find((r) => r.id === firstId)
     if (!first?.available) return fail(first ? notReady(first) : `${firstId} isn’t a model here.`)
     const seconds = num(args.seconds, 15, 180, 60)
-    const next = recipes.find((r) => r.id === 'h3-reference')
-    if (planSegments(seconds).length > 1 && !next?.available) return fail(next ? `Every clip after the first is made with FastH3 Omni — ${notReady(next)}` : 'Every clip after the first is made with FastH3 Omni — install it from the Models page.')
+    const next = recipes.find((r) => r.id === nextModel(firstId))
+    if (planSegments(seconds).length > 1 && !next?.available) return fail(next ? `Every clip after the first is made with ${next.name} — ${notReady(next)}` : 'Every clip after the first is made with a reference model — install FastH3 Omni (or H3 Reference) from the Models page.')
     const tlRef = str(args.timeline).trim()
     const none = /^none$/i.test(tlRef)
     const tl = none ? undefined : await findTimeline(tlRef)

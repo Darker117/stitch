@@ -8,7 +8,7 @@ import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { AudioLines, Mic, Plus, UsersRound, X } from 'lucide-react'
 import type { ID } from '@shared/types'
-import { characterRefs } from '@/lib/characters'
+import { characterRefs, isRefRecipe } from '@/lib/characters'
 import { clock, defaultSpan, fitSpan, guessMode, spanSeconds, stemSplitter, vocalsStemOf, SPAN_MAX, SPAN_MIN, type AudioSpan, type LipSyncMode, type StemSplitter } from '@/lib/lip-sync'
 import { cn } from '@/lib/utils'
 import { spring } from '@/lib/motion'
@@ -69,11 +69,11 @@ export function GenCastSound({ value, onChange, recipeId, hasFirstFrame, audio: 
   }
 
   const how =
-    recipeId === 'h3-reference'
+    isRefRecipe(recipeId)
       ? pictured.length
         ? 'Their sheet pictures are referenced directly, so they stay on-model.'
         : people.length
-          ? 'Give them a portrait or sheet so FastH3 Omni can keep them on-model.'
+          ? 'Give them a portrait or sheet so the reference model can keep them on-model.'
           : ''
       : pictured.length && !hasFirstFrame
         ? 'A first frame is painted from their sheet (the image editor), then FastH3 animates it.'

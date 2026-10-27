@@ -12,7 +12,7 @@ import { etaWords, finishWords, jobSeconds } from '@/lib/render-eta'
 import { resolveQuality, type VideoQuality } from '@shared/video-quality'
 import { useRenderVram } from '@/components/video-quality'
 import { ease, spring } from '@/lib/motion'
-import { continueScene, NEXT_MODEL, planBeats } from '@/lib/long-scene'
+import { continueScene, nextModel, planBeats } from '@/lib/long-scene'
 import { db, useCollection, useDoc } from '@/stores/db'
 import { useGen } from '@/stores/gen'
 import { toast } from '@/stores/toast'
@@ -39,7 +39,7 @@ export function LongSceneForm({ value, onChange, recipe, prompt, people, quality
   const recipes = useGen((s) => s.recipes)
   const jobs = useGen((s) => s.jobs)
   const vram = useRenderVram()
-  const next = recipes.find((r) => r.id === NEXT_MODEL)
+  const next = recipes.find((r) => r.id === nextModel(recipe.id))
   const [planning, setPlanning] = useState(false)
   const seconds = useMemo(() => planSegments(value.seconds), [value.seconds])
   const fresh = value.beats.length === seconds.length
@@ -74,7 +74,7 @@ export function LongSceneForm({ value, onChange, recipe, prompt, people, quality
       <Slider value={value.seconds} min={SEGMENT_MAX} max={SCENE_MAX} step={SEGMENT_MAX} onChange={(v) => onChange({ seconds: v, beats: value.beats })} className="h-7" aria-label="Scene length" />
       <div className="text-[10.5px] leading-snug text-fg-3">
         Clip 1 with {recipe.name}
-        {seconds.length > 1 ? `; clips 2–${seconds.length} with FastH3 Omni, each starting on the clip before’s last frame with it as a reference — people, place and voices carry on.` : '.'} Then they’re joined into one video.
+        {seconds.length > 1 ? `; clips 2–${seconds.length} with ${next?.name ?? 'FastH3 Omni'}, each starting on the clip before’s last frame with it as a reference — people, place and voices carry on.` : '.'} Then they’re joined into one video.
       </div>
       <div className="text-[10.5px] leading-snug text-fg-3">
         <span className="text-fg-2">
@@ -85,7 +85,7 @@ export function LongSceneForm({ value, onChange, recipe, prompt, people, quality
       {seconds.length > 1 && next && !next.available && (
         <div className="flex items-start gap-2 rounded-lg border border-warning/25 bg-warning/[0.06] px-2.5 py-1.5 text-[11px] text-fg-2">
           <AlertTriangle className="mt-0.5 size-3 shrink-0 text-warning" />
-          <span className="min-w-0 flex-1">The clips after the first need FastH3 Omni.</span>
+          <span className="min-w-0 flex-1">The clips after the first need FastH3 Omni (or H3 Reference).</span>
           <InstallMissingButton recipe={next} className="-my-0.5 shrink-0" />
         </div>
       )}

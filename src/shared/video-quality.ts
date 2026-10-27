@@ -30,9 +30,24 @@ export function resolveQuality(q: unknown, vramGb?: number): VideoPreset | undef
 
 /**
  * FastH3 Omni — FastVideo's 8-step reference-to-video H3 (pictures, clips and voices as references): the model the
- * reference recipe (`h3-reference`) runs. It took the place of MiniMax's own ref2va model and its turbo LoRA.
+ * reference recipe (`h3-reference`) runs, and the reference model automatic clips use first.
  */
 export const H3_OMNI_FILE = /fasth3[_ -]?omni|omniref/i
+
+/**
+ * H3 Reference — MiniMax's own ref2va reference-to-video model (`h3-ref2va`): real CFG, 20 steps, or 4 with its turbo
+ * LoRA. Slower than FastH3 Omni (measured on the 4080 at Best: 279 s a step × 20 ≈ 1.5 h a 15 s clip); automatic clips
+ * use it when FastH3 Omni isn't installed.
+ */
+export const H3_REF2VA_FILE = /ref2va/i
+export const H3_REF2VA_RECIPE = 'h3-ref2va'
+
+/** H3 Reference per preset: its 4-step turbo LoRA (Draft / Balanced) or not (Best), and the steps without it — also when the LoRA isn't installed (4 steps without it leave a clip half-made). */
+export const REF2VA_STEPS: Record<VideoPreset, { turbo: boolean; steps: number }> = {
+  draft: { turbo: true, steps: 20 },
+  balanced: { turbo: true, steps: 20 },
+  best: { turbo: false, steps: 20 }
+}
 
 /** MiniMax H3 settings per preset (FastH3 and FastH3 Omni, both 8 steps): total megapixels, block-sparse attention and how much it keeps, and how closely references are matched. */
 export interface H3Preset {

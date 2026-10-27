@@ -93,7 +93,7 @@ function videoModelOf(p: Production, recipes: RecipeInfo[]): RecipeInfo | undefi
   const count = new Map<string, number>()
   for (const s of p.shots) if (s.model?.recipeId) count.set(s.model.recipeId, (count.get(s.model.recipeId) ?? 0) + 1)
   const top = [...count].sort((a, b) => b[1] - a[1])[0]?.[0] ?? p.videoRecipeId
-  return recipes.find((r) => r.id === top && r.kind === 'video' && r.id !== LIP_SYNC_RECIPE) ?? recipes.find((r) => (r.id === 'h3-reference' || r.id === 'h3-fast') && r.available)
+  return recipes.find((r) => r.id === top && r.kind === 'video' && r.id !== LIP_SYNC_RECIPE) ?? recipes.find((r) => (r.id === 'h3-reference' || r.id === 'h3-ref2va' || r.id === 'h3-fast') && r.available)
 }
 
 /** The image model its keyframes paint with: the production's own, else the image editor. */

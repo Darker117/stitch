@@ -28,6 +28,7 @@ export const RECIPE_BASES: Record<string, string> = {
   ideogram4: '^ideogram ?4',
   'h3-fast': '^minimax h3$',
   'h3-reference': '^minimax h3$',
+  'h3-ref2va': '^minimax h3$',
   'ace-step-music': '^ace audio$',
   'stable-audio-sfx': '^stable audio',
   'yue2-music': '^yue',

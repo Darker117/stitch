@@ -5,7 +5,7 @@ import { faceHidden } from '@shared/face'
 import { invoke } from '@/lib/api'
 import { imageChoice, withImageSettings } from '@/lib/image-settings'
 import { buildPrompt, promptFormat } from '@/lib/prompt-format'
-import { H3_OMNI_FILE, type VideoQuality } from '@shared/video-quality'
+import { H3_OMNI_FILE, H3_REF2VA_FILE, H3_REF2VA_RECIPE, type VideoQuality } from '@shared/video-quality'
 import { lipSyncPass, needsLipSyncPass, withLipSync } from './lip-sync'
 import { hasVoice, quotedLines, spokenGuide, voiceReferences } from '@/lib/voice-refs'
 import { db } from '@/stores/db'
@@ -685,15 +685,29 @@ export function facesPassRequest(opts: {
 
 // ─── Clips ───────────────────────────────────────────────────────────────────
 
-/** Is the H3 reference-to-video model (FastH3 Omni) installed, so characters can be referenced directly? */
-export function hasRefModel(): boolean {
-  const ref = useGen.getState().recipes.find((r) => r.id === 'h3-reference' && r.available)
-  return !!ref && (ref.missing ?? []).length === 0 && hasModel(H3_OMNI_FILE)
+/** The H3 reference-to-video recipes, in the order automatic clips use them: FastH3 Omni (8 steps), then MiniMax's own ref2va (H3 Reference). */
+export const REF_RECIPES = ['h3-reference', H3_REF2VA_RECIPE] as const
+export const isRefRecipe = (id: string | undefined): boolean => !!id && (REF_RECIPES as readonly string[]).includes(id)
+
+function refReady(id: string): boolean {
+  const ref = useGen.getState().recipes.find((r) => r.id === id && r.available)
+  return !!ref && (ref.missing ?? []).length === 0 && hasModel(id === H3_REF2VA_RECIPE ? H3_REF2VA_FILE : H3_OMNI_FILE)
 }
 
-/** The H3 path a clip takes: 'reference' (FastH3 Omni with the characters' pictures and voices) or 'fast' (a keyframe animated by FastH3). */
+/** The reference recipe a clip runs on: the one asked for when it's installed, else FastH3 Omni, else H3 Reference; none = neither is. */
+export function refRecipeId(prefer?: string): string | undefined {
+  if (prefer && isRefRecipe(prefer) && refReady(prefer)) return prefer
+  return REF_RECIPES.find(refReady)
+}
+
+/** Is an H3 reference-to-video model (FastH3 Omni or H3 Reference) installed, so characters can be referenced directly? */
+export function hasRefModel(): boolean {
+  return !!refRecipeId()
+}
+
+/** The H3 path a clip takes: 'reference' (a reference model with the characters' pictures and voices) or 'fast' (a keyframe animated by FastH3). */
 export function clipPath(opts: { videoRecipeId?: string; characters: Character[] }): 'reference' | 'fast' {
-  return hasRefModel() && (!opts.videoRecipeId || opts.videoRecipeId === 'h3-reference') && opts.characters.some((c) => characterRefs(c, 1).length) ? 'reference' : 'fast'
+  return hasRefModel() && (!opts.videoRecipeId || isRefRecipe(opts.videoRecipeId)) && opts.characters.some((c) => characterRefs(c, 1).length) ? 'reference' : 'fast'
 }
 
 /** A video model the user picked that isn't one of the H3 pair (a ComfyUI workflow from a skill): it runs as itself. */
@@ -714,7 +728,7 @@ export function clipRecipe(opts: { videoRecipeId?: string; characters: Character
   if (custom) return custom.available ? { recipe: custom, path: 'custom' } : { path: 'custom', why: missing(custom, custom.name) }
   if (opts.videoRecipeId && !recipes.some((r) => r.id === opts.videoRecipeId)) return { path: 'fast', why: `The story’s video model (${opts.videoRecipeId}) isn’t installed any more — pick another in the side panel.` }
   const path = clipPath(opts)
-  const r = recipes.find((x) => x.id === (path === 'reference' ? 'h3-reference' : 'h3-fast'))
+  const r = recipes.find((x) => x.id === (path === 'reference' ? (refRecipeId(opts.videoRecipeId) ?? 'h3-reference') : 'h3-fast'))
   return r?.available ? { recipe: r, path } : { path, why: missing(r, 'MiniMax H3') }
 }
 
@@ -724,9 +738,9 @@ export function clipsRunnable(): boolean {
 }
 
 /**
- * Animate a scene with consistent characters. With FastH3 Omni it
- * references the characters (and their voices) directly; otherwise it first
- * renders a locked keyframe and animates it with FastH3.
+ * Animate a scene with consistent characters. With a reference model (FastH3 Omni, else H3 Reference — `refRecipeId`)
+ * it references the characters (and their voices) directly; otherwise it first renders a locked keyframe and animates
+ * it with FastH3.
  */
 export async function animateScene(opts: {
   prompt: string
@@ -737,7 +751,7 @@ export async function animateScene(opts: {
   origin?: GenRequest['origin']
   projectId?: ID
   onStage?: (stage: 'keyframe' | 'video', job: GenJob) => void
-  /** Preferred video recipe ('h3-fast' | 'h3-reference'); default picks the best available. */
+  /** Preferred video recipe ('h3-fast' | 'h3-reference' | 'h3-ref2va'); default picks the best available. */
   videoRecipeId?: string
   /** Model / LoRAs for the video recipe. */
   videoParams?: Record<string, unknown>
@@ -841,9 +855,10 @@ export async function animateScene(opts: {
     if (opts.refVideo) tags.push('<Video 1> is the previous shot: continue from it')
     const tagText = tags.join('. ')
     const prompt = opts.promptFor ? opts.promptFor('reference', tagText) : `${tagText}. ${opts.prompt}`
+    const refId = refRecipeId(opts.videoRecipeId) ?? 'h3-reference'
     return step('video', async () => {
       const [job] = await submit({
-        recipeId: 'h3-reference',
+        recipeId: refId,
         params: {
           prompt,
           images,
@@ -852,7 +867,7 @@ export async function animateScene(opts: {
           aspect: opts.aspect ?? '16:9',
           ...(opts.firstFrame ? { firstFrame: opts.firstFrame } : {}),
           ...(opts.refVideo ? { refVideo: opts.refVideo } : {}),
-          ...common('h3-reference')
+          ...common(refId)
         },
         label: 'Animated scene',
         origin: opts.origin,

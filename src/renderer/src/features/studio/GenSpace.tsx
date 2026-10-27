@@ -30,7 +30,7 @@ import { InstallMissingButton } from '../models/install'
 import { ImageSettingsButton } from '@/components/image-settings'
 import { mergeImageParams } from '@/lib/image-settings'
 import { chosenFiles, runHint, RunWhere } from '@/components/run-where'
-import { animateScene, characterRefs } from '@/lib/characters'
+import { animateScene, characterRefs, isRefRecipe } from '@/lib/characters'
 import { lipSyncAudio, lipSyncLine, sentences, spanSeconds, stemSplitter, vocalsStemOf } from '@/lib/lip-sync'
 import { hasVoice, quotedLines } from '@/lib/voice-refs'
 import { endAssetDrag, startAssetDrag } from './helpers'
@@ -201,7 +201,7 @@ export function GenSpace(): React.JSX.Element {
     const userImages = Array.isArray(params.images) ? (params.images as string[]) : []
     const label = body.slice(0, 48)
     for (let i = 0; i < batch; i++) {
-      if (!people.length || (recipe.id === 'h3-reference' && !pictured)) {
+      if (!people.length || (isRefRecipe(recipe.id) && !pictured)) {
         // Nobody to keep on-model: the clip straight from the words (and the user's own pictures), on the audio.
         await submit({
           recipeId: recipe.id,

@@ -26,12 +26,11 @@ import { keptOnModelChange, mergeImageParams, type ImageParams } from '@/lib/ima
 import { Button, IconButton } from '@/components/ui/button'
 import { Segmented, SliderField, SwitchRow, Tabs } from '@/components/ui/controls'
 import { LipSyncNote, VideoQualityField } from '@/components/video-quality'
-import { H3_OMNI_FILE } from '@shared/video-quality'
 import { Input } from '@/components/ui/input'
 import { Badge, Field, StatusDot } from '@/components/ui/misc'
 import { Select } from '@/components/ui/overlay'
 import { VoicePicker } from '@/components/voice-picker'
-import { pickEditRecipe, takesImages } from '@/lib/characters'
+import { pickEditRecipe, refRecipeId, takesImages } from '@/lib/characters'
 import { cn } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
@@ -219,7 +218,7 @@ function SceneModel({ kind, recipeId, prefs, onRecipe, onPrefs }: { kind: GenKin
   const auto =
     kind === 'image'
       ? 'Best installed model. With characters (or a place seen before) it uses an edit model with their references for the angle each is seen from — your avatar for you. LoRAs made for another model paint the scene first, then the edit model puts the characters in.'
-      : 'FastH3 Omni when characters are locked and it’s installed, otherwise FastH3 from a keyframe — or from the previous clip’s last frame. LoRAs apply to either.'
+      : 'FastH3 Omni (else H3 Reference) when characters are locked and one is installed, otherwise FastH3 from a keyframe — or from the previous clip’s last frame. LoRAs apply to either.'
   return (
     <div className="flex flex-col gap-4">
       <Field label={kind === 'image' ? 'Image model' : 'Video model'}>
@@ -543,7 +542,8 @@ function ScenesSection({ s, set }: { s: AdventureSettings; set: (p: Partial<Adve
   const tab = clips ? chosenTab : 'image'
   const recipes = useGen((st) => st.recipes)
   const models = useGen((st) => st.models.diffusion_models)
-  const omni = useMemo(() => recipes.some((r) => r.id === 'h3-reference' && r.available) && (models ?? []).some((m) => H3_OMNI_FILE.test(m)), [recipes, models])
+  // The reference model a clip would take (FastH3 Omni, else H3 Reference): it can watch the previous shot.
+  const refModel = useMemo(() => (models ? recipes.find((r) => r.id === refRecipeId(s.videoRecipeId)) : undefined), [recipes, models, s.videoRecipeId])
   const bubbles = s.bubbles ?? 'auto'
   // Every See a page: its balloons are part of it (the bubbles below are for single pictures and clips).
   const paged = !!pageModeOf({ settings: s }, [s.imageGen?.trigger, s.imageGen?.style].filter(Boolean).join(' '))
@@ -634,9 +634,9 @@ function ScenesSection({ s, set }: { s: AdventureSettings; set: (p: Partial<Adve
               <SwitchRow label="Continuous shots" help="In the same place, a clip starts on the last frame of the one before, so they play on without a jump. A new place starts fresh." checked={v.continuity !== false} onChange={(continuity) => video({ continuity })} />
               <SwitchRow
                 label="Previous clip as reference"
-                help={omni ? 'FastH3 Omni also watches the previous shot (<Video 1>) for motion and sound. Slower.' : 'Needs the FastH3 Omni model.'}
-                checked={!!v.refClip && omni}
-                disabled={!omni}
+                help={refModel ? `${refModel.name} also watches the previous shot (<Video 1>) for motion and sound. Slower.` : 'Needs a reference model (FastH3 Omni or H3 Reference).'}
+                checked={!!v.refClip && !!refModel}
+                disabled={!refModel}
                 onChange={(refClip) => video({ refClip })}
               />
               <SliderField

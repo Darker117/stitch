@@ -74,7 +74,7 @@ export function productionEta(p: Production, opts: { vramGb?: number } = {}): Pr
   if (!p.shots.length) {
     const song = songOf(p)
     const length = song?.duration ?? p.target
-    const video = byId(p.videoRecipeId) ?? recipes.find((r) => r.id === 'h3-reference' && r.available) ?? recipes.find((r) => r.id === 'h3-fast' && r.available)
+    const video = byId(p.videoRecipeId) ?? recipes.find((r) => r.id === 'h3-reference' && r.available) ?? recipes.find((r) => r.id === 'h3-ref2va' && r.available) ?? recipes.find((r) => r.id === 'h3-fast' && r.available)
     if (length > 0 && video) {
       const n = Math.max(1, Math.round(length / 4))
       runtime = length

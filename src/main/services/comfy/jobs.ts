@@ -25,7 +25,7 @@ import { translateRefTags, type RefCounts } from '@shared/ref-tags'
 import { workflowGraph } from '@shared/comfy-workflows'
 import { savedWorkflow, savedWorkflowRecipes } from './saved-workflows'
 import { getSettings } from '../../settings'
-import { H3_PRESETS, resolveQuality } from '@shared/video-quality'
+import { H3_PRESETS, H3_REF2VA_RECIPE, resolveQuality } from '@shared/video-quality'
 import { describeRender } from '../describe'
 import { checkRenderLettering } from '../ocr/lettering'
 
@@ -699,12 +699,12 @@ const lent = new Map<string, string>()
 /** Job id → the ComfyUIs lent to it. */
 const lending = new Map<string, string[]>()
 
-const SPLIT_RECIPES = new Set(['h3-fast', 'h3-reference'])
+const SPLIT_RECIPES = new Set(['h3-fast', 'h3-reference', H3_REF2VA_RECIPE])
 export const SPLIT_NODE = 'StitchSplitGPUs'
 
-/** Will this run use dense attention? The split node works on dense attention only (FastH3's sparse attention picks blocks over the whole sequence). */
+/** Will this run use dense attention? The split node works on dense attention only (FastH3's and FastH3 Omni's sparse attention picks blocks over the whole sequence; H3 Reference has none). */
 function denseRun(job: GenJob, inst: Instance): boolean {
-  if (job.recipeId === 'h3-reference') return true
+  if (job.recipeId === H3_REF2VA_RECIPE) return true
   const q = resolveQuality(job.params.videoQuality, inst.vramTotal ? inst.vramTotal / 1024 ** 3 : undefined)
   return q ? !H3_PRESETS[q].sparse : job.params.sparse === false
 }

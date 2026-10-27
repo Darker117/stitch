@@ -8,7 +8,7 @@ import { estimateSongSeconds } from '@shared/music'
 import { RECIPE_BASES } from '@shared/image-styles'
 import type { RefSyntax } from '@shared/ref-tags'
 import { colorInt, boxColor, editInstruction, ideogramCaption, MAX_EDIT_BOXES, mossLayoutPrompt, normalizeBoxes, proseLayout, usableBoxes, type LayoutBox, type LayoutMode } from '@shared/layout'
-import { H3_OMNI_FILE, H3_PRESETS, LIP_SYNC_RECIPE, lipSyncChunk, resolveQuality, VIDEO_QUALITIES, type H3Preset } from '@shared/video-quality'
+import { H3_OMNI_FILE, H3_PRESETS, H3_REF2VA_FILE, H3_REF2VA_RECIPE, LIP_SYNC_RECIPE, lipSyncChunk, REF2VA_STEPS, resolveQuality, VIDEO_QUALITIES, type H3Preset, type VideoPreset } from '@shared/video-quality'
 
 export interface Requirement {
   folder: string
@@ -1348,9 +1348,12 @@ const VIDEO_QUALITY_PARAM: ParamSpec = {
  * The preset a job asked for, resolved for the GPU it runs on (`gpuVramGb`, set at dispatch); undefined = Custom. A job
  * that doesn't say is Auto, like the setting's default — unless it set the resolution, attention or steps itself.
  */
-const presetOf = (p: Params): H3Preset | undefined => {
+const presetKey = (p: Params): VideoPreset | undefined => {
   const own = ['quality', 'sparse', 'sparseKeep', 'turbo', 'steps', 'refSize'].some((k) => p[k] !== undefined)
-  const q = resolveQuality(p.videoQuality ?? (own ? 'custom' : 'auto'), typeof p.gpuVramGb === 'number' ? p.gpuVramGb : undefined)
+  return resolveQuality(p.videoQuality ?? (own ? 'custom' : 'auto'), typeof p.gpuVramGb === 'number' ? p.gpuVramGb : undefined)
+}
+const presetOf = (p: Params): H3Preset | undefined => {
+  const q = presetKey(p)
   return q ? H3_PRESETS[q] : undefined
 }
 
@@ -1516,42 +1519,97 @@ const h3Ref: RecipeDef = {
         dense_blocks: '', min_tokens: 12288, extra_tokens: 256, sink_conditioning: 'exact_kv_and_rows', verbose: false
       }))
     } else model = splitAcrossGpus(g, model, p)
-    const clip = g.add('CLIPLoader', { clip_name: pick(m, 'text_encoders', undefined, [/qwen3vl_32b.*h3/i], 'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors'), type: 'minimax', device: 'default' })
-    const vvae = g.add('VAELoader', { vae_name: 'minimax_h3_video_vae_fp16.safetensors' })
-    const avae = g.add('VAELoader', { vae_name: 'minimax_h3_audio_vae_fp32.safetensors' })
-    const { width, height } = dims(str(p.aspect, '16:9'), num(p.quality, 0.4), 32)
-    const inputs: Record<string, unknown> = {
-      clip: out(clip), vae: out(vvae), audio_vae: out(avae), prompt: str(p.prompt), width, height,
-      length: h3Frames(num(p.duration, 5)), ref_image_size: str(p.refSize, 'match')
-    }
-    list(p.images).slice(0, 9).forEach((name, i) => {
-      inputs[`ref_images.ref_image_${i}`] = out(g.add('LoadImage', { image: name }))
-    })
-    list(p.audios).slice(0, 3).forEach((name, i) => {
-      inputs[`ref_audios.ref_audio_${i}`] = out(g.add('LoadAudio', { audio: name }))
-    })
-    // The previous shot as <Video 1>, with its soundtrack (labelled as the <Audio> right before it).
-    if (str(p.refVideo)) {
-      const parts = g.add('GetVideoComponents', { video: out(g.add('LoadVideo', { file: str(p.refVideo) })) })
-      inputs['ref_videos.ref_video_0'] = out(parts, 0)
-      if (p.refVideoAudio !== false) inputs['ref_video_audios.ref_video_audio_0'] = out(parts, 1)
-    }
-    const cond = g.add('MiniMaxH3ReferenceToVideo', inputs)
-    // Anchors on the reference latent: the exact first frame (continuity) and the spoken line from frame 0.
-    let positive: [string, number] = out(cond, 0)
-    if (str(p.firstFrame)) {
-      const img = g.add('LoadImage', { image: str(p.firstFrame) })
-      positive = out(g.add('MiniMaxH3AddGuide', { positive, vae: out(vvae), latent: out(cond, 1), frame_idx: 0, image: out(img) }))
-    }
-    if (str(p.voiceGuide)) {
-      const audio = g.add('LoadAudio', { audio: str(p.voiceGuide) })
-      positive = out(g.add('MiniMaxH3AddGuide', { positive, latent: out(cond, 1), frame_idx: 0, audio_vae: out(avae), audio: out(audio) }))
-    }
+    const { positive, latent, vvae, avae } = h3RefConditioning(g, p, m)
     const guider = g.add('BasicGuider', { model, conditioning: positive })
     const sched = g.add('BasicScheduler', { model, scheduler: str(p.scheduler, 'simple'), steps: Math.round(num(p.steps, 8)), denoise: 1 })
     const sampler = g.add('KSamplerSelect', { sampler_name: 'euler' })
     const noise = g.add('RandomNoise', { noise_seed: seedOf(p.seed) })
-    const s = g.add('SamplerCustomAdvanced', { noise: out(noise), guider: out(guider), sampler: out(sampler), sigmas: out(sched), latent_image: out(cond, 1) })
+    const s = g.add('SamplerCustomAdvanced', { noise: out(noise), guider: out(guider), sampler: out(sampler), sigmas: out(sched), latent_image: latent })
+    h3Finish(g, out(s), vvae, avae, 'h3-ref')
+    return g
+  }
+}
+
+/**
+ * The reference models' conditioning (FastH3 Omni and H3 Reference alike): the H3 encoder and VAEs, up to 9 pictures,
+ * 3 voices and the previous shot as <Video 1> with its sound, then the exact first frame and the spoken line anchored
+ * from frame 0.
+ */
+function h3RefConditioning(g: Graph, p: Params, m: Models): { positive: [string, number]; latent: [string, number]; vvae: string; avae: string } {
+  const clip = g.add('CLIPLoader', { clip_name: pick(m, 'text_encoders', undefined, [/qwen3vl_32b.*h3/i], 'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors'), type: 'minimax', device: 'default' })
+  const vvae = g.add('VAELoader', { vae_name: 'minimax_h3_video_vae_fp16.safetensors' })
+  const avae = g.add('VAELoader', { vae_name: 'minimax_h3_audio_vae_fp32.safetensors' })
+  const { width, height } = dims(str(p.aspect, '16:9'), num(p.quality, 0.4), 32)
+  const inputs: Record<string, unknown> = {
+    clip: out(clip), vae: out(vvae), audio_vae: out(avae), prompt: str(p.prompt), width, height,
+    length: h3Frames(num(p.duration, 5)), ref_image_size: str(p.refSize, 'match')
+  }
+  list(p.images).slice(0, 9).forEach((name, i) => {
+    inputs[`ref_images.ref_image_${i}`] = out(g.add('LoadImage', { image: name }))
+  })
+  list(p.audios).slice(0, 3).forEach((name, i) => {
+    inputs[`ref_audios.ref_audio_${i}`] = out(g.add('LoadAudio', { audio: name }))
+  })
+  // The previous shot as <Video 1>, with its soundtrack (labelled as the <Audio> right before it).
+  if (str(p.refVideo)) {
+    const parts = g.add('GetVideoComponents', { video: out(g.add('LoadVideo', { file: str(p.refVideo) })) })
+    inputs['ref_videos.ref_video_0'] = out(parts, 0)
+    if (p.refVideoAudio !== false) inputs['ref_video_audios.ref_video_audio_0'] = out(parts, 1)
+  }
+  const cond = g.add('MiniMaxH3ReferenceToVideo', inputs)
+  // Anchors on the reference latent: the exact first frame (continuity) and the spoken line from frame 0.
+  let positive: [string, number] = out(cond, 0)
+  if (str(p.firstFrame)) {
+    const img = g.add('LoadImage', { image: str(p.firstFrame) })
+    positive = out(g.add('MiniMaxH3AddGuide', { positive, vae: out(vvae), latent: out(cond, 1), frame_idx: 0, image: out(img) }))
+  }
+  if (str(p.voiceGuide)) {
+    const audio = g.add('LoadAudio', { audio: str(p.voiceGuide) })
+    positive = out(g.add('MiniMaxH3AddGuide', { positive, latent: out(cond, 1), frame_idx: 0, audio_vae: out(avae), audio: out(audio) }))
+  }
+  return { positive, latent: out(cond, 1), vvae, avae }
+}
+
+/**
+ * H3 Reference: MiniMax's own ref2va reference-to-video model — the same references as FastH3 Omni, with its 4-step
+ * turbo LoRA (Draft / Balanced) or the full 20 steps (Best; ≈ 1.5 h a 15 s clip on a 16 GB card). Automatic clips use
+ * FastH3 Omni first and this one when Omni isn't installed (`lib/characters.ts refRecipeId`).
+ */
+const h3Ref2va: RecipeDef = {
+  ...h3Ref,
+  id: H3_REF2VA_RECIPE,
+  name: 'H3 Reference',
+  baseModelMatch: RECIPE_BASES[H3_REF2VA_RECIPE],
+  description: 'MiniMax’s own reference model: up to 9 reference pictures, 3 clips and 3 voices (@image1, @video1, @audio1…), 4 steps with its turbo LoRA or 20 at Best. Slower than FastH3 Omni.',
+  estSeconds: 240,
+  params: [
+    ...h3Ref.params.filter((x) => !['model', 'sparse', 'sparseKeep', 'steps', 'scheduler', 'seed'].includes(x.key)),
+    P.model('diffusion_models', 'H3 model', 'A MiniMax H3 ref2va model — FastH3 wasn’t trained on references.'),
+    { key: 'turbo', label: 'Turbo LoRA (4 steps)', type: 'bool', default: true, advanced: true },
+    P.steps(20, 60),
+    { key: 'scheduler', label: 'Scheduler', type: 'select', default: 'simple', advanced: true, options: ['simple', 'beta', 'normal'].map((v) => ({ value: v, label: v })) },
+    P.seed()
+  ],
+  // Only the ref2va model (its turbo LoRA when it's there): FastH3 never learnt references.
+  requires: [{ folder: 'diffusion_models', label: 'H3 ref2va model', match: H3_REF2VA_FILE }, ...H3_COMMON_REQ],
+  build(raw, m) {
+    // A quality preset: resolution, how closely the references are matched, and the turbo LoRA (4 steps) or full steps.
+    const key = presetKey(raw)
+    const p: Params = key ? { ...raw, quality: H3_PRESETS[key].quality, refSize: H3_PRESETS[key].refSize, turbo: REF2VA_STEPS[key].turbo, steps: REF2VA_STEPS[key].steps } : raw
+    const g = new Graph()
+    const unetName = pick(m, 'diffusion_models', H3_REF2VA_FILE.test(str(p.model)) ? p.model : undefined, [H3_REF2VA_FILE], 'minimax_h3_ref2va_pruned_int8_convrot.safetensors')
+    const unet = g.add('UNETLoader', { unet_name: unetName, weight_dtype: 'default' })
+    let model: [string, number] = out(unet)
+    const turboLora = (m.loras ?? []).find((l) => /h3_ref2v_turbo/i.test(l))
+    const turbo = p.turbo !== false && !!turboLora
+    if (turbo) model = out(g.add('LoraLoaderModelOnly', { model, lora_name: turboLora!, strength_model: 1 }))
+    model = splitAcrossGpus(g, withLora(g, model, p), p)
+    const { positive, latent, vvae, avae } = h3RefConditioning(g, p, m)
+    const guider = g.add('BasicGuider', { model, conditioning: positive })
+    const sched = g.add('BasicScheduler', { model, scheduler: str(p.scheduler, 'simple'), steps: turbo ? 4 : Math.round(num(p.steps, 20)), denoise: 1 })
+    const sampler = g.add('KSamplerSelect', { sampler_name: 'res_multistep' })
+    const noise = g.add('RandomNoise', { noise_seed: seedOf(p.seed) })
+    const s = g.add('SamplerCustomAdvanced', { noise: out(noise), guider: out(guider), sampler: out(sampler), sigmas: out(sched), latent_image: latent })
     h3Finish(g, out(s), vvae, avae, 'h3-ref')
     return g
   }
@@ -2833,7 +2891,7 @@ const minimaxMusic: RecipeDef = {
 /** Pure helpers for scripts that check the audio graphs. */
 export const audioTestHooks = { flowSigmas, keyOf, languageOf, guessBpm, styleWith, minimaxCaption }
 
-export const RECIPES: RecipeDef[] = [krea2, klein, qwenT2i, qwenEdit, kontext, anima, sdxl, mossImage, ideogram4, h3Fast, h3Ref, lipSync, aceStep, yue2, minimaxMusic, stableAudio, trellis2, pixal3d, pixal3dMv, hyMotion, msflow, meshClean]
+export const RECIPES: RecipeDef[] = [krea2, klein, qwenT2i, qwenEdit, kontext, anima, sdxl, mossImage, ideogram4, h3Fast, h3Ref, h3Ref2va, lipSync, aceStep, yue2, minimaxMusic, stableAudio, trellis2, pixal3d, pixal3dMv, hyMotion, msflow, meshClean]
 
 RECIPES.push(...anyModelRecipes())
 

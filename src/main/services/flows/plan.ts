@@ -808,10 +808,11 @@ export function planFlow(snap: FlowSnapshot, req: FlowRequest, cfg: AutomationSe
     let r = nv.recipeId ? recipes.find((x) => x.id === nv.recipeId) : undefined
     let why = r ? 'your choice' : ''
     if (!r) {
-      const ref = recipes.find((x) => x.id === 'h3-reference' && x.available)
+      // The reference model: FastH3 Omni, else MiniMax's own (H3 Reference).
+      const ref = recipes.find((x) => x.id === 'h3-reference' && x.available) ?? recipes.find((x) => x.id === 'h3-ref2va' && x.available)
       const fast = recipes.find((x) => x.id === 'h3-fast' && x.available)
       r = (nv.refs && ref) || fast || ref || recipes.find((x) => x.kind === 'video' && x.available)
-      why = r ? (nv.refs && r.id === 'h3-reference' ? 'characters by picture and voice → MiniMax H3 reference' : nv.dialogue ? 'spoken lines → MiniMax H3 (native sound)' : r.family) : ''
+      why = r ? (nv.refs && r === ref ? 'characters by picture and voice → MiniMax H3 reference' : nv.dialogue ? 'spoken lines → MiniMax H3 (native sound)' : r.family) : ''
     }
     if (!r) notes.push('No video model is ready — install MiniMax H3 under Models.')
     else {
