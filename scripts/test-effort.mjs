@@ -31,7 +31,9 @@ await build({
       `export { continuedPrompt } from './src/main/services/llm/budget.ts'`,
       `export { ThinkSplitter } from './src/main/services/llm/think.ts'`,
       `export { capFromError, roomFromError } from './src/main/services/llm/common.ts'`,
-      `export { sized, bridgeModels } from './src/main/services/agents/model-bridge.ts'`
+      `export { sized, bridgeModels } from './src/main/services/agents/model-bridge.ts'`,
+      `export { listOpenAiModels } from './src/main/services/llm/openai.ts'`,
+      `export { effortSupport } from './src/shared/llm-params.ts'`
     ].join('\n'),
     resolveDir: root,
     loader: 'ts'
@@ -54,7 +56,7 @@ await build({
     }
   ]
 })
-const { runLlm, continuedPrompt, ThinkSplitter, capFromError, roomFromError, sized, bridgeModels } = await import(pathToFileURL(out).href)
+const { runLlm, continuedPrompt, ThinkSplitter, capFromError, roomFromError, sized, bridgeModels, listOpenAiModels, effortSupport } = await import(pathToFileURL(out).href)
 rmSync(dir, { recursive: true, force: true })
 globalThis.__tmp = tmpdir()
 
@@ -134,6 +136,33 @@ const fail = (res, message) => {
   res.end(JSON.stringify({ error: { message } }))
 }
 
+// Abliteration's Chat Completions schema (docs.abliteration.ai, `additionalProperties: false`): any other field is a
+// 422 with FastAPI's detail list. Its /v1/models carries context, output cap, inputs, samplers and access.
+const ABL_FIELDS = new Set(['model', 'messages', 'temperature', 'top_p', 'max_tokens', 'max_completion_tokens', 'stop', 'seed', 'n', 'frequency_penalty', 'presence_penalty', 'logit_bias', 'logprobs', 'top_logprobs', 'prompt_logprobs', 'stream', 'stream_options', 'tools', 'tool_choice', 'parallel_tool_calls', 'functions', 'function_call', 'response_format', 'reasoning_effort', 'reasoning', 'include_reasoning', 'thinking', 'prompt_cache_key', 'prompt_cache_retention', 'policy_ids', 'web_search_options', 'modalities', 'verbosity', 'audio', 'prediction', 'metadata', 'store', 'service_tier', 'cache_salt', 'safety_identifier', 'user', 'structuredOutputs'])
+const ABL_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode']
+const ablModel = (id, name, ctx, out, inputs, extra = {}) => ({ id, object: 'model', owned_by: 'abliteration.ai', name, display_name: name, access: { required_checks: [], available: true, locked: false, missing_requirements: [] }, created: 1, input_modalities: inputs, output_modalities: ['text'], pricing: { prompt: '0', completion: '0', image: '0', request: '0', input_cache_read: '0' }, supported_sampling_parameters: ['temperature', 'top_p', 'top_k', 'frequency_penalty', 'presence_penalty', 'seed'], supported_features: ['tools', 'reasoning'], is_ready: true, quantization: 'fp8', context_length: ctx, max_output_length: out, root: id, ...extra })
+function ablReply(url, body, res) {
+  const json = (status, obj) => (res.writeHead(status, { 'content-type': 'application/json' }), res.end(JSON.stringify(obj)))
+  if (url === '/abl-down/v1/models') return json(503, { error: { code: 'unavailable', message: 'Down for maintenance', type: 'provider_error', request_id: 'r1' } })
+  // What the real one answers without a key (checked against api.abliteration.ai).
+  if (url === '/abl-nokey/v1/models') return json(401, { error: { code: 'missing_api_key', doc_url: null, message: 'Provide an API key using Authorization: Bearer <API key> or x-api-key: <API key>.', param: null, type: 'auth_error' } })
+  if (url === '/abl/v1/models')
+    return json(200, {
+      object: 'list',
+      data: [
+        ablModel('abliterated-model-large-flash', 'Abliterated Large Flash', 1048576, 262144, ['text', 'image']),
+        ablModel('abliterated-model-large-v2', 'Abliterated Large v2', 1000000, 999990, ['text']),
+        ablModel('abliterated-model-preview', 'Abliterated Preview', 131072, 32768, ['text'], { access: { required_checks: ['tier'], available: false, locked: true, missing_requirements: ['Tier 2'] } })
+      ]
+    })
+  const extra = Object.keys(body).filter((k) => !ABL_FIELDS.has(k))
+  if (body.model === 'abl-no-seed' && 'seed' in body) extra.push('seed')
+  if (extra.length) return json(422, { detail: extra.map((k) => ({ type: 'extra_forbidden', loc: ['body', k], msg: 'Extra inputs are not permitted', input: body[k] })) })
+  if (body.reasoning_effort !== undefined && !ABL_EFFORTS.includes(body.reasoning_effort)) return json(422, { detail: [{ type: 'enum', loc: ['body', 'reasoning_effort'], msg: 'Input should be one of …' }] })
+  if (body.model === 'abliterated-model' && body.reasoning_effort === 'max') return json(400, { error: { code: 'invalid_effort', message: 'abliterated-model accepts reasoning effort up to xhigh', type: 'validation_error', request_id: 'r2' } })
+  return openAiReply(body, res)
+}
+
 const server = createServer((req, res) => {
   let raw = ''
   req.on('data', (c) => (raw += c))
@@ -144,6 +173,7 @@ const server = createServer((req, res) => {
     if (body.model === 'cap-test' && asked > 16384) return fail(res, `max_tokens is too large: ${asked}. This model supports at most 16384 completion tokens, whereas you provided ${asked}.`)
     if (body.model === 'picky' && 'temperature' in body) return fail(res, 'Unsupported parameter: temperature')
     if (body.model === 'claude-overflow' && body.max_tokens > 10000) return fail(res, 'input length and `max_tokens` exceed context limit: 188000 + 40000 > 200000, decrease input length or `max_tokens` and try again')
+    if (req.url.startsWith('/abl')) return ablReply(req.url, body, res)
     if (req.url.endsWith('/chat/completions')) return openAiReply(body, res)
     if (req.url === '/props') {
       res.writeHead(200, { 'content-type': 'application/json' })
@@ -203,6 +233,9 @@ globalThis.__db = {
       conn('oa', 'openai', [{ id: 'gpt-5' }, { id: 'o3' }, { id: 'gpt-4o' }, { id: 'gpt-5.1' }, { id: 'gpt-5.2' }, { id: 'gpt-5-chat-latest' }, { id: 'cap-test' }]),
       conn('or', 'openrouter', [{ id: 'anthropic/claude-sonnet-4.5', reasoning: { options: ['off', 'on'] } }, { id: 'deepseek/deepseek-r1', reasoning: { options: ['off', 'on'] }, maxOutput: 8000 }]),
       conn('gm', 'gemini', [{ id: 'gemini-2.5-flash' }, { id: 'gemini-2.5-pro' }]),
+      conn('abl', 'abliteration', [{ id: 'abliterated-model-large-flash', thinks: true, maxOutput: 262144 }, { id: 'abliterated-model', thinks: true }, { id: 'abliterated-model-large-v2', thinks: true }, { id: 'abl-no-seed', thinks: true }], `${base}/abl/v1`),
+      conn('abl-down', 'abliteration', [], `${base}/abl-down/v1`),
+      conn('abl-nokey', 'abliteration', [], `${base}/abl-nokey/v1`),
       conn('lms', 'lmstudio', [
         { id: 'qwen3-4b', reasoning: { options: ['off', 'on'] }, contextLength: 131072 },
         { id: 'openai/gpt-oss-20b', reasoning: { options: ['low', 'medium', 'high'] } },
@@ -518,6 +551,47 @@ check('…each within 10% of its budget (1024 / 4096 / 12288)', Math.abs(budgets
   for (const c of ['[THI', 'NK]x y', '[/THINK]', 'Done.']) sp.push(c)
   sp.end()
   check('ThinkSplitter: [THINK] split across chunks', out.text === 'Done.' && out.reasoning === 'x y', JSON.stringify(out))
+}
+
+// ─── Abliteration (a strict schema: anything it doesn't list is a 422) ───────
+{
+  const sup = effortSupport('abliteration', { id: 'abliterated-model-large-flash' })
+  check('Abliteration Large Flash: its own levels (off, low, high, max), default high', sup.levels.join() === 'off,low,high,max' && sup.recommended === 'high', JSON.stringify(sup))
+  check('…Large v2 can’t stop thinking (no Off)', !effortSupport('abliteration', { id: 'abliterated-model-large-v2' }).levels.includes('off'))
+  for (const [e, want] of [['off', 'none'], ['low', 'low'], ['medium', 'high'], ['high', 'high'], ['max', 'max'], ['ultra', 'max']]) {
+    const r = await run('abl', 'abliterated-model-large-flash', e)
+    check(`Abliteration Large Flash ${e} → reasoning_effort "${want}"`, firstBody(r, '/chat/completions').reasoning_effort === want, JSON.stringify(firstBody(r, '/chat/completions').reasoning_effort))
+  }
+  const bm = await run('abl', 'abliterated-model', 'max')
+  check('Abliteration base model Max → "xhigh" (it refuses max)', firstBody(bm, '/chat/completions').reasoning_effort === 'xhigh' && bm.reqs.length === 1, JSON.stringify(firstBody(bm, '/chat/completions').reasoning_effort))
+  const v2 = await run('abl', 'abliterated-model-large-v2', 'off')
+  check('…Large v2 Off → its lowest, "low"', firstBody(v2, '/chat/completions').reasoning_effort === 'low', JSON.stringify(firstBody(v2, '/chat/completions').reasoning_effort))
+
+  const s = await run('abl', 'abliterated-model-large-flash', 'off', { topK: 40, minP: 0.05, repeatPenalty: 1.1, seed: 7 })
+  const b = firstBody(s, '/chat/completions')
+  check('Abliteration gets only the samplers its schema lists (temperature, top_p, seed — no top_k / min_p / repetition penalty / chat_template_kwargs)', b.temperature === 0.7 && b.top_p === 0.9 && b.seed === 7 && !['top_k', 'min_p', 'repeat_penalty', 'repetition_penalty', 'chat_template_kwargs'].some((k) => k in b), JSON.stringify(b))
+  check('…one request, nothing refused', s.reqs.filter((x) => x.url.endsWith('/chat/completions')).length === 1, String(s.reqs.length))
+  check('…usage asked for in the stream and reported', b.stream_options?.include_usage === true && s.res.usage?.input === 1234, JSON.stringify(s.res.usage))
+  check('…and the reply came back', s.s.text === 'Answer.', s.s.text)
+
+  const schema = { type: 'object', properties: { feeling: { type: 'string' } }, required: ['feeling'] }
+  const js = await run('abl', 'abliterated-model-large-flash', 'off', { jsonSchema: schema })
+  check('Abliteration json schema → response_format json_schema (its schema takes it)', JSON.stringify(firstBody(js, '/chat/completions').response_format) === JSON.stringify({ type: 'json_schema', json_schema: { name: 'reply', schema } }), JSON.stringify(firstBody(js, '/chat/completions').response_format))
+
+  const strict = await run('abl', 'abl-no-seed', 'off', { seed: 7 })
+  const tries = strict.reqs.filter((x) => x.url.endsWith('/chat/completions'))
+  check('a 422 refusing a field ("Extra inputs are not permitted") → asked again without the samplers', tries.length === 2 && 'seed' in tries[0].body && !('seed' in tries[1].body) && strict.s.text === 'Answer.', JSON.stringify(tries.map((t) => Object.keys(t.body))))
+
+  const listed = await listOpenAiModels(globalThis.__db.connectors.abl)
+  const flash = listed.find((m) => m.id === 'abliterated-model-large-flash')
+  check('model list: Large Flash — 1,048,576 context, 262,144 out, pictures, thinks, tools, its name', flash?.contextLength === 1048576 && flash.maxOutput === 262144 && flash.vision === true && flash.thinks === true && flash.toolUse === true && flash.name === 'Abliterated Large Flash', JSON.stringify(flash))
+  check('…the samplers the model lists (top_k among them, never sent: the kind’s table leaves it out)', flash?.samplers?.join() === 'temperature,topP,topK,frequencyPenalty,presencePenalty,seed', JSON.stringify(flash?.samplers))
+  check('…Large v2 text only', listed.find((m) => m.id === 'abliterated-model-large-v2')?.vision === false)
+  check('…a model this key can’t use yet says what it needs', /Tier 2/.test(listed.find((m) => m.id === 'abliterated-model-preview')?.description ?? ''), JSON.stringify(listed.find((m) => m.id === 'abliterated-model-preview')))
+  const down = await listOpenAiModels(globalThis.__db.connectors['abl-down'])
+  check('model list down (503) → the known models still listed, Large Flash with its 1M context and pictures', down.some((m) => m.id === 'abliterated-model-large-flash' && m.contextLength === 1048576 && m.vision === true && m.thinks === true), JSON.stringify(down.map((m) => m.id)))
+  const nokey = await listOpenAiModels(globalThis.__db.connectors['abl-nokey']).then(() => 'listed', (e) => String(e?.message ?? e))
+  check('model list without a key it accepts (401) → the error, not the stand-in list', /401/.test(nokey) && /API key/.test(nokey), nokey)
 }
 
 // ─── the agents' model bridge ────────────────────────────────────────────────

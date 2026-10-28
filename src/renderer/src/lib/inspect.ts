@@ -176,7 +176,7 @@ const PICTURE_TOKENS = 1300
 
 function jsonMode(llm: LlmChoice): boolean {
   const c = db.get('connectors', llm.connectorId) as LlmConnector | undefined
-  return !!c && (c.kind === 'openai' || c.kind === 'ollama' || c.kind === 'openrouter')
+  return !!c && (c.kind === 'openai' || c.kind === 'ollama' || c.kind === 'openrouter' || c.kind === 'abliteration')
 }
 
 /** How hard the checker thinks (Settings → Images → Picture checks; default Low — careful, without minutes per picture). */

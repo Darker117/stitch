@@ -3,6 +3,7 @@
 import type { LlmMessage, LlmRateLimits, LlmRequest, LlmResult, LlmTokenProb, LlmToolCall, LlmUsage } from '@shared/ipc'
 import { clampBudget, EFFORT_BUDGET, EFFORT_HEADROOM, isOpenAiReasoning, openAiEffort, SAMPLER_KEYS, supportsParam, type LlmParamKey, type LlmReasoning, type ThinkingEffort } from '@shared/llm-params'
 import type { LlmConnector, LlmKind, LlmModelInfo } from '@shared/types'
+import { ABLITERATION_MODELS, abliterationEffort, abliterationModel } from '@shared/abliteration'
 import { baseUrl, capFromError, ensureOk, HttpError, imageData, isParamError, learnCap, roomFromError, sseEvents } from './common'
 import { listLmStudioModels } from './lmstudio'
 import { fetchRetry } from '../../net'
@@ -103,6 +104,9 @@ export function reasoningFields(kind: LlmKind, r: LlmReasoning): Record<string, 
       return { chat_template_kwargs: { enable_thinking: r !== 'off' }, ...(r === 'low' || r === 'medium' || r === 'high' ? { reasoning_effort: r } : {}) }
     case 'strata':
       return { reasoning_effort: r === 'off' ? 'none' : r === 'on' ? 'medium' : r }
+    // Abliteration: On = the model's own default depth (nothing sent).
+    case 'abliteration':
+      return r === 'on' ? {} : { reasoning_effort: r === 'off' ? 'none' : r }
     default:
       return {}
   }
@@ -142,6 +146,9 @@ export function effortFields(kind: LlmKind, model: string, e: ThinkingEffort, bu
       const cap = budget ?? (e === 'high' ? EFFORT_BUDGET.high : undefined)
       return { reasoning_effort: e === 'off' ? 'none' : e === 'max' || e === 'ultra' ? 'high' : e, ...(e !== 'off' && cap ? { reasoning_budget_tokens: clampBudget(cap) } : {}) }
     }
+    // Abliteration: none / low / medium / high / xhigh / max (each model maps them onto its own levels).
+    case 'abliteration':
+      return { reasoning_effort: abliterationEffort(model, e) }
     // llama-server hands chat_template_kwargs to the Jinja template: gpt-oss reads reasoning_effort, Qwen3-style
     // templates enable_thinking.
     case 'llamacpp':
@@ -166,7 +173,7 @@ export function setPromptProgressHook(fn: typeof promptProgress): void {
 }
 
 /** Servers that report usage in the stream when asked (`stream_options.include_usage`). */
-const USAGE_IN_STREAM = new Set<LlmKind>(['openai', 'gemini', 'lmstudio', 'llamacpp', 'openai-compatible', 'strata'])
+const USAGE_IN_STREAM = new Set<LlmKind>(['openai', 'gemini', 'lmstudio', 'llamacpp', 'openai-compatible', 'strata', 'abliteration'])
 
 /** x-ratelimit-* response headers (OpenAI and servers that copy them). */
 export function rateLimitsOf(h: Headers): LlmRateLimits | undefined {
@@ -260,7 +267,8 @@ export async function streamOpenAi(
       res = await send(level)
       break
     } catch (err) {
-      if (!(err instanceof HttpError) || err.status !== 400) throw err
+      // 422 = a schema that refuses a field (FastAPI-style servers — Abliteration's): handled like a 400 about it.
+      if (!(err instanceof HttpError) || (err.status !== 400 && err.status !== 422)) throw err
       const msg = err.message
       if (streamed && /verif/i.test(msg) && /stream/i.test(msg)) {
         streamed = false
@@ -374,31 +382,73 @@ export async function streamOpenAi(
   return { text, toolCalls: toolCalls.length ? toolCalls : undefined, stopReason, usage, rateLimits, ...(cut ? { cutOff: 'length' as const } : {}), ...(firstTokens ? { firstTokens } : {}) }
 }
 
+/** Sampler names in providers' model lists (OpenRouter, Abliteration) → Stitch's. */
+const LISTED_SAMPLERS: Record<string, LlmParamKey> = {
+  temperature: 'temperature',
+  top_p: 'topP',
+  top_k: 'topK',
+  min_p: 'minP',
+  top_a: 'topA',
+  repetition_penalty: 'repeatPenalty',
+  presence_penalty: 'presencePenalty',
+  frequency_penalty: 'frequencyPenalty',
+  seed: 'seed'
+}
+const listedSamplers = (sp: string[]): LlmParamKey[] => sp.map((p) => LISTED_SAMPLERS[p]).filter((k): k is LlmParamKey => !!k)
+
 /** OpenRouter lists the parameters, inputs and output cap of each model. */
 function openRouterCaps(m: { supported_parameters?: string[]; architecture?: { input_modalities?: string[] }; top_provider?: { max_completion_tokens?: number | null } }): Partial<LlmModelInfo> {
   const sp = m.supported_parameters
   const out = m.top_provider?.max_completion_tokens
   const maxOutput = typeof out === 'number' && out > 0 ? { maxOutput: out } : {}
   if (!sp?.length) return maxOutput
-  const names: Record<string, LlmParamKey> = {
-    temperature: 'temperature',
-    top_p: 'topP',
-    top_k: 'topK',
-    min_p: 'minP',
-    top_a: 'topA',
-    repetition_penalty: 'repeatPenalty',
-    presence_penalty: 'presencePenalty',
-    frequency_penalty: 'frequencyPenalty',
-    seed: 'seed'
-  }
   return {
-    samplers: sp.map((p) => names[p]).filter((k): k is LlmParamKey => !!k),
+    samplers: listedSamplers(sp),
     reasoning: sp.includes('reasoning') ? { options: ['off', 'on'] } : undefined,
     toolUse: sp.includes('tools'),
     vision: m.architecture?.input_modalities?.includes('image'),
     ...maxOutput
   }
 }
+
+interface AbliterationListed {
+  id: string
+  display_name?: string
+  context_length?: number
+  max_output_length?: number
+  input_modalities?: string[]
+  supported_sampling_parameters?: string[]
+  access?: { available?: boolean; missing_requirements?: string[] }
+}
+
+/**
+ * Abliteration's list says each model's context, reply cap, inputs and samplers; `@shared/abliteration` fills in what
+ * it leaves out. Every model there thinks and calls tools.
+ */
+function abliterationCaps(m: AbliterationListed): LlmModelInfo {
+  const known = abliterationModel(m.id)
+  const sp = m.supported_sampling_parameters
+  const locked = m.access?.available === false
+  const note = locked
+    ? `Not open to this key yet${m.access?.missing_requirements?.length ? ` — needs ${m.access.missing_requirements.join(', ')}` : ''}`
+    : known?.deprecated
+      ? 'Deprecated — kept for older setups'
+      : undefined
+  return {
+    id: m.id,
+    name: m.display_name || known?.name,
+    contextLength: m.context_length || known?.contextLength,
+    maxOutput: m.max_output_length || known?.maxOutput,
+    vision: m.input_modalities ? m.input_modalities.includes('image') : known?.vision,
+    toolUse: true,
+    thinks: true,
+    ...(sp?.length ? { samplers: listedSamplers(sp) } : {}),
+    ...(note ? { description: note } : {})
+  }
+}
+
+/** The models Abliteration has, when its list can't be read (offline, a hiccup): the picker still shows them. */
+const ABLITERATION_LIST: LlmModelInfo[] = ABLITERATION_MODELS.map((m) => abliterationCaps({ id: m.id })).sort((a, b) => a.id.localeCompare(b.id))
 
 const NON_CHAT = /embed|whisper|tts|dall-e|davinci|babbage|moderation|image|audio|transcribe|realtime|search|sora|computer-use/i
 
@@ -417,6 +467,20 @@ export async function listOpenAiModels(c: LlmConnector, key?: string): Promise<L
     } catch {
       /* fall through */
     }
+  }
+  if (c.kind === 'abliteration') {
+    try {
+      const res = await fetchRetry(`${baseUrl(c)}/models`, { headers: headers(c, key), signal: AbortSignal.timeout(20_000) }, { name: c.name, busyRetries: 1, refusedRetries: 0 })
+      await ensureOk(res, `${c.name} model list`)
+      const j = (await res.json()) as { data?: AbliterationListed[] }
+      const listed = (j.data ?? []).filter((m) => typeof m?.id === 'string').map(abliterationCaps)
+      if (listed.length) return listed.sort((a, b) => a.id.localeCompare(b.id))
+    } catch (err) {
+      // A key it refuses (or none) is the user's to fix: say so. An outage or a hiccup: the models it's known to have.
+      if (err instanceof HttpError && (err.status === 401 || err.status === 403)) throw err
+      console.warn(`[llm] ${c.name}: its model list couldn't be read — showing the models it's known to have.`, err instanceof Error ? err.message : err)
+    }
+    return ABLITERATION_LIST
   }
   const res = await fetchRetry(`${baseUrl(c)}/models`, { headers: headers(c, key), signal: AbortSignal.timeout(20_000) }, { name: c.name, busyRetries: 1, refusedRetries: 0 })
   await ensureOk(res, `${c.name} model list`)

@@ -15,7 +15,7 @@ export class NoTextModel extends Error {
 
 function supportsJsonMode(connectorId: string): boolean {
   const c = db.get('connectors', connectorId) as LlmConnector | undefined
-  return !!c && (c.kind === 'openai' || c.kind === 'ollama' || c.kind === 'anthropic' || c.kind === 'openrouter')
+  return !!c && (c.kind === 'openai' || c.kind === 'ollama' || c.kind === 'anthropic' || c.kind === 'openrouter' || c.kind === 'abliteration')
 }
 
 function clean(text: string): string {

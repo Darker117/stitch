@@ -25,7 +25,7 @@ export class NoModelError extends Error {
 
 function supportsJsonMode(connectorId: string): boolean {
   const c = db.get('connectors', connectorId) as LlmConnector | undefined
-  return !!c && (c.kind === 'openai' || c.kind === 'ollama' || c.kind === 'anthropic' || c.kind === 'openrouter')
+  return !!c && (c.kind === 'openai' || c.kind === 'ollama' || c.kind === 'anthropic' || c.kind === 'openrouter' || c.kind === 'abliteration')
 }
 
 /** Did the reply stop at its token limit (thinking used it up)? */

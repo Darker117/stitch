@@ -21,7 +21,8 @@ export const LLM_KIND_LABEL: Record<LlmConnector['kind'], string> = {
   'openai-compatible': 'OpenAI-compatible',
   device: 'This phone',
   llamacpp: 'llama.cpp',
-  strata: 'Strata'
+  strata: 'Strata',
+  abliteration: 'Abliteration'
 }
 
 export function isLocalKind(kind: LlmConnector['kind']): boolean {

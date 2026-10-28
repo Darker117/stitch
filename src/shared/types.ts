@@ -315,6 +315,8 @@ export type LlmKind =
   | 'llamacpp'
   /** Strata (`@shared/strata`): Qwen3.8-Flash-Next on this PC's GPU + RAM, OpenAI-compatible; the `strata` connector is Stitch-run. */
   | 'strata'
+  /** Abliteration (`@shared/abliteration`): hosted, OpenAI-compatible, a strict request schema (only the fields it lists). */
+  | 'abliteration'
 
 /** 'device' = on-device speech in the Stitch phone app (answered on the phone, never by the PC). */
 export type VoiceKind = 'local-qwen' | 'local-kokoro' | 'local-pocket' | 'elevenlabs' | 'openai-tts' | 'azure' | 'device' | 'voicestudio'

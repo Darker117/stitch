@@ -333,7 +333,7 @@ function callLlm(): LlmChoice | undefined {
 }
 
 /** Servers that report the first token's probabilities (the speak-or-listen rule). */
-const PROBS = new Set(['llamacpp', 'lmstudio', 'openai', 'openai-compatible', 'openrouter'])
+const PROBS = new Set(['llamacpp', 'lmstudio', 'openai', 'openai-compatible', 'openrouter', 'abliteration'])
 
 /**
  * Whose turn it is (`gateReply`): Smart Turn's verdict on their last pause (`tick.done`, from the voice server), the

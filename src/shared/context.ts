@@ -28,7 +28,11 @@ const WINDOWS: [RegExp, number][] = [
   [/gpt-oss/i, 131_072],
   [/gemini-(1\.5-pro|2|3)/i, 1_048_576],
   [/gemini/i, 1_048_576],
-  [/deepseek/i, 128_000]
+  [/deepseek/i, 128_000],
+  // Abliteration's (`@shared/abliteration`; its model list says them too).
+  [/^abliterated-model-large-flash/i, 1_048_576],
+  [/^abliterated-model-large/i, 1_000_000],
+  [/^abliterated-model/i, 262_144]
 ]
 
 /** A hosted model's id as the tables read it: OpenRouter's provider prefix dropped, its dotted Claude versions dashed. */
@@ -62,7 +66,10 @@ const OUTPUTS: [RegExp, number][] = [
   [/gemini-(1\.5|2\.0)|gemini-2-/, 8192],
   [/gemini/, 65_536],
   [/deepseek-reasoner|deepseek-r1/, 65_536],
-  [/deepseek/, 8192]
+  [/deepseek/, 8192],
+  [/^abliterated-model-large-flash/, 262_144],
+  [/^abliterated-model-large/, 999_990],
+  [/^abliterated-model/, 262_134]
 ]
 
 /**
@@ -75,7 +82,7 @@ export function knownOutput(model: string): number | undefined {
 }
 
 /** Kinds whose models run elsewhere (their names are the provider's own, so the tables above apply). */
-const HOSTED = new Set(['openai', 'anthropic', 'gemini', 'openrouter', 'openai-compatible'])
+const HOSTED = new Set(['openai', 'anthropic', 'gemini', 'openrouter', 'openai-compatible', 'abliteration'])
 
 /** A model's window: what its server lists, else Ollama's usual 32k, else a known hosted window. */
 export function modelWindow(kind: string, id: string, listed?: number): number | undefined {

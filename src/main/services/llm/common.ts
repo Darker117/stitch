@@ -12,7 +12,8 @@ export const DEFAULT_BASE: Record<LlmConnector['kind'], string> = {
   'openai-compatible': 'http://127.0.0.1:5000/v1',
   device: '',
   llamacpp: 'http://127.0.0.1:8480/v1',
-  strata: 'http://127.0.0.1:8080/v1'
+  strata: 'http://127.0.0.1:8080/v1',
+  abliteration: 'https://api.abliteration.ai/v1'
 }
 
 export function baseUrl(c: LlmConnector): string {
@@ -150,7 +151,7 @@ export function learnCap(connectorId: string, model: string, n: number): void {
 export function isParamError(err: unknown): boolean {
   return (
     err instanceof HttpError &&
-    err.status === 400 &&
+    (err.status === 400 || err.status === 422) &&
     /temperature|top_p|top_k|top_a|min_p|typical_p|top_n_sigma|penalty|repeat_last_n|seed|mirostat|dry_|xtc_|reasoning|chat_template_kwargs|max_tokens|unsupported|not supported|unrecognized|unknown (field|param)|extra inputs|additional properties|invalid_value|stop|response_format|json_schema|json_object|stream_options|include_usage|output_config|effort|thinking/i.test(err.message)
   )
 }

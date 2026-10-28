@@ -3,6 +3,7 @@
 // reads the metadata; the backends (main/services/llm/*) map the values to each
 // API's own names and send only what the kind supports.
 import type { LlmKind, LlmModelInfo } from './types'
+import { abliterationModel } from './abliteration'
 
 /** Samplers beyond temperature / top P / top K. Unset = the server's own default (nothing is sent). */
 export interface LlmSamplers {
@@ -219,7 +220,9 @@ export const PARAM_SUPPORT: Record<LlmKind, readonly LlmParamKey[]> = {
   'openai-compatible': LLAMA,
   device: ['temperature', 'topP', 'topK'],
   // Strata's server (serve/server.py): these, under llama.cpp's names too (repeat_penalty / repeat_last_n).
-  strata: ['temperature', 'topP', 'topK', 'minP', 'repeatPenalty', 'repeatLastN', 'presencePenalty', 'frequencyPenalty', 'seed']
+  strata: ['temperature', 'topP', 'topK', 'minP', 'repeatPenalty', 'repeatLastN', 'presencePenalty', 'frequencyPenalty', 'seed'],
+  // Abliteration's request schema lists only these (no top_k / min_p / repetition_penalty — anything else is refused).
+  abliteration: ['temperature', 'topP', 'presencePenalty', 'frequencyPenalty', 'seed']
 }
 
 /** Server defaults that differ from the spec's, for what an unset control shows. */
@@ -486,6 +489,12 @@ export function effortSupport(kind: LlmKind, model?: Pick<LlmModelInfo, 'id' | '
       // (reasoning_budget_tokens). Its default is high. High thinks within High's budget and Max without a limit
       // (`openai.ts effortFields`), so the slider's Max stop is real here too.
       return { levels: ['off', 'low', 'medium', 'high', 'max'], recommended: 'medium', how: 'native', budgetTokens: true }
+    case 'abliteration': {
+      // Each model's own levels (`@shared/abliteration`); one it adds later gets the whole ladder, which its API maps
+      // onto what the model has.
+      const known = abliterationModel(id)
+      return known ? { levels: known.levels, recommended: known.recommended, how: 'native' } : { levels: ALL, recommended: 'medium', how: 'native' }
+    }
     case 'llamacpp':
     case 'openai-compatible': {
       if (/gpt-oss/.test(id)) return oss

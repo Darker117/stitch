@@ -39,7 +39,7 @@ const SHIM = join(MOBILE, 'scripts', 'native', 'glslc-shim.cpp')
 const LLAMA = { tag: 'v0.5.0', commit: '7fe450e19305b828c199d602c23a8337aaa1f03b' }
 // The phone lends its memory over llama.cpp RPC, which needs the PC's exact build: keep this at the bNNNN tag Stitch on
 // the PC installs (Text engine → Runtime). A PC on another build loads with this one when the phone is in its plan.
-const LLAMA_RPC = { tag: 'b11887', commit: '6050b467c07a95c7b87debd4ddac2f8ba8d9b807' }
+const LLAMA_RPC = { tag: 'b11935', commit: '7ecb57f7adbea2928aa468ad2aecf05b10725ad4' }
 const SDCPP = { tag: 'master-920-2f88688', commit: '2f886889e6e8b78738d6b87f7191f6018557c551' }
 const KLEIDIAI = { version: 'v1.24.0', md5: '2f02ebe29573d45813e671eb304f2a00' }
 const VULKAN_SDK = { tag: 'vulkan-sdk-1.4.357.0', headers: 'e87dce08116151f6b6d7de6b6faf41498e87e6cf848ff16fa3bd5402190ad4a3', spirv: '4d703067a7e06331ccb37bdfed3f9b7879cc61969a2689ae95c95db34a47ff07' }
