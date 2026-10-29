@@ -1,0 +1,6 @@
+id=stitch_r1
+name=Stitch for the Rabbit R1
+version=v1
+versionCode=1
+author=Stitch
+description=The R1's side button (mtk-kpd scancode 116, the power key otherwise) becomes BUTTON_1 for Stitch's R1 mode, still waking the screen; rabbitOS's USB keyboard/mouse mode is off so ADB stays up. The wheel keeps its own keys (up / down).

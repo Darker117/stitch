@@ -15,6 +15,7 @@ import { toast } from '@/stores/toast'
 import { useAppSettings, useSettings } from '@/stores/settings'
 import { DirectWifi } from './DirectWifi'
 import { RemoteAccess } from './RemoteAccess'
+import { R1PairButton } from './R1Pair'
 import { isPhone } from '@/lib/platform'
 import { phoneSlots } from '@/lib/offline'
 
@@ -352,9 +353,12 @@ export function PhoneSettings(): React.JSX.Element {
                       To add another phone, open Settings → Phone on the PC and press “Pair a phone”.
                     </div>
                   ) : (
-                    <Button variant="primary" size="lg" className="max-md:w-full" icon={<QrCode className="size-4" />} loading={busy} onClick={() => void startPairing()}>
-                      Pair a phone
-                    </Button>
+                    <div className="flex flex-wrap gap-2">
+                      <Button variant="primary" size="lg" className="max-md:w-full" icon={<QrCode className="size-4" />} loading={busy} onClick={() => void startPairing()}>
+                        Pair a phone
+                      </Button>
+                      <R1PairButton status={status} />
+                    </div>
                   )}
                 </motion.div>
               )}

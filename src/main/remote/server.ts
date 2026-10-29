@@ -25,6 +25,7 @@ import { decode, encode, hasUndefinedMarks, restoreUndefined, WIRE_CAPS } from '
 import { addDevice, deviceForMediaKey, deviceForToken, pcId, removeDevice, rendezvous, touchDevice, type StoredDevice } from './devices'
 import { mindThoughtsSince, onMindThought } from '../services/mind'
 import { Session } from './sessions'
+import { serveR1 } from './r1'
 import { inExports, mayServe, notFound, phoneMayRead, receiveUpload, sendFile, sendWallpaperFile, thumbnail } from './files'
 
 /** Channels a phone may not call: PC-side dialogs, pairing management and files by PC path. */
@@ -73,6 +74,7 @@ const BLOCKED = new Set<string>([
   'remote:setEnabled',
   'remote:pairStart',
   'remote:pairCancel',
+  'remote:r1Pair',
   // Devices lending their hardware are paired and removed on the PC.
   'pool:pair',
   'pool:pairCancel',
@@ -140,6 +142,8 @@ interface Client {
   alive: boolean
   /** The phone's link session (phones that name one — `sessions.ts`). */
   session?: Session<Client>
+  /** Only these events (a Rabbit R1 names the few it uses — `@shared/r1 R1_EVENTS`); unset = every event. */
+  wants?: Set<string>
 }
 
 /** This run of Stitch: a phone whose calls were sent to another run can't count on them being answered once. */
@@ -393,6 +397,13 @@ export class RemoteServer {
     return qrSvg(url).then((svg) => ({ code, expiresAt, url, qrSvg: svg }))
   }
 
+  /** A pairing for a Rabbit R1: its creation's URL carries the secret (rabbitOS opens the page right after the scan). */
+  async startR1Pairing(base: string): Promise<{ url: string; expiresAt: number }> {
+    await this.startPairing(async () => '')
+    const p = this.pairing!
+    return { url: `${base.replace(/\/+$/, '')}/r1/?pair=${encodeURIComponent(p.secret)}`, expiresAt: p.expiresAt }
+  }
+
   cancelPairing(): void {
     this.pairing = null
   }
@@ -449,6 +460,13 @@ export class RemoteServer {
       // Everything below is for phones.
       if (!this.hooks.phonesAllowed()) return this.json(res, 403, { error: 'Phones are switched off on this PC (Settings → Phone).' })
       if (url.pathname === '/api/pair' && req.method === 'POST') return await this.onPair(req, res)
+      // Stitch for the Rabbit R1: its page (it pairs itself with the secret its creation URL carries).
+      if (url.pathname === '/r1') {
+        res.writeHead(301, { Location: `/r1/${url.search}` })
+        res.end()
+        return
+      }
+      if (parts[0] === 'r1') return await serveR1(req, res, parts.slice(1))
 
       if (parts[0] === 'api' && (parts[1] === 'f' || parts[1] === 't' || parts[1] === 'wp')) {
         const device = deviceForMediaKey(parts[2])
@@ -568,7 +586,7 @@ export class RemoteServer {
     }, 8000)
 
     ws.on('message', (data) => {
-      let msg: { t: string; id?: number; rid?: string; ch?: string; a?: unknown[]; token?: string; device?: { name?: string; appVersion?: string }; session?: { id?: string; lastSeq?: number } }
+      let msg: { t: string; id?: number; rid?: string; ch?: string; a?: unknown[]; token?: string; device?: { name?: string; appVersion?: string }; session?: { id?: string; lastSeq?: number }; wants?: unknown }
       const text = data.toString()
       try {
         msg = decode(text)
@@ -585,7 +603,7 @@ export class RemoteServer {
           return ws.close(4003, 'Not paired')
         }
         clearTimeout(authTimer)
-        client = { ws, device, alive: true }
+        client = { ws, device, alive: true, ...(Array.isArray(msg.wants) ? { wants: new Set(msg.wants.filter((w): w is string => typeof w === 'string').slice(0, 40)) } : {}) }
         this.clients.add(client)
         touchDevice(device.id, { lastAddress: address, appVersion: msg.device?.appVersion })
         // The phone's session (`sessions.ts`): picked up where it left off when nothing it missed was dropped.
@@ -745,6 +763,9 @@ export class RemoteServer {
         if (BLOCKED.has(ch) && !phonePathOk(ch, args)) throw new Error(`${ch} is only available on the PC`)
         // Lending this phone (services/pool): who's asking is its pairing, never what it says.
         if (ch === 'pool:phoneJoin') args[1] = { deviceId: client.device.id, name: client.device.name }
+        // A Rabbit R1's own conversation and tools (`r1.ts`): the same, from its pairing.
+        if (ch === 'r1:say' || ch === 'r1:chat') args[1] = { deviceId: client.device.id, name: client.device.name }
+        if (ch === 'r1:tool') args[2] = { deviceId: client.device.id, name: client.device.name }
         // A skill's web access is what the user granted it on the PC, never what the phone says it was.
         if (ch === 'skills:fetch' && args[0] && typeof args[0] === 'object') {
           const req = args[0] as SkillFetchRequest
@@ -827,7 +848,7 @@ export class RemoteServer {
       if (ws && ws.readyState === ws.OPEN) ws.send(out)
     }
     for (const c of this.clients) {
-      if (c.session || c.ws.readyState !== c.ws.OPEN || (deviceId && c.device.id !== deviceId)) continue
+      if (c.session || c.ws.readyState !== c.ws.OPEN || (deviceId && c.device.id !== deviceId) || (c.wants && !c.wants.has(event))) continue
       text ??= encode({ t: 'ev', ev: event, p: payload })
       c.ws.send(text)
     }

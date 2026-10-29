@@ -238,6 +238,15 @@ async function saveClip(bytes: Uint8Array, ext: 'mp3' | 'wav', kbps: number | un
   return asset
 }
 
+/** Say something in the default voice without keeping it (a Rabbit R1's spoken replies — `remote/r1.ts`). */
+export async function speakAudio(text: string, voice: CharacterVoice = {}): Promise<{ bytes: Uint8Array; mime: string }> {
+  const t = text.trim()
+  if (!t) throw new Error('Nothing to say — the text is empty')
+  const c = resolveVoiceConnector(voice.connectorId)
+  const out = await PROVIDERS[c.kind].speak({ c, key: getSecret(c.id), text: t, voice })
+  return { bytes: out.bytes, mime: out.ext === 'mp3' ? 'audio/mpeg' : 'audio/wav' }
+}
+
 async function speak(req: SpeakRequest): Promise<Asset> {
   const text = req.text?.trim()
   if (!text) throw new Error('Nothing to say — the text is empty')

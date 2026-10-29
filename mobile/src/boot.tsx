@@ -38,10 +38,13 @@ import { launchGo, useLaunch } from './shell/launch'
 import { installInsets } from './shell/insets'
 import { MobileImmersive, MobileShell } from './shell/MobileShell'
 import { installStudioSync } from './studio/sync'
+import { loadR1Mode, useR1Mode } from './r1/mode'
 import { useOffline } from '@/lib/offline'
 
 /** More → This phone, loaded when it's opened. */
 const DevicePage = lazy(() => import('./device/DevicePage').then((m) => ({ default: m.DevicePage })))
+// R1 mode (`src/r1`): the Rabbit R1's own screens instead of the phone's.
+const R1Native = lazy(() => import('./r1/R1Native'))
 
 /** The PC's recipe list as of the last look (`gen:recipesIf` signature): a reconnect re-reads the list (~100 KB) only when it changed. */
 let recipesSig: string | null = null
@@ -97,6 +100,12 @@ function Root({ initial }: { initial: Pairing | null }): React.JSX.Element {
   // On its own (no PC): the app runs from the phone; `pairing` = the connect screen asked for from inside it.
   const standalone = useOffline((s) => !!s.standalone)
   const [pairing, setPairing] = useState(false)
+  // On a Rabbit R1: its own screens; never paired = it runs on its own from the start (pairing from its Settings).
+  const r1 = useR1Mode((s) => s.on)
+  const r1Pairing = useR1Mode((s) => s.pairing)
+  useEffect(() => {
+    if (r1 && !paired && !standalone && !r1Pairing) void startStandalone()
+  }, [r1, paired, standalone, r1Pairing])
   // The launch animation (shell/launch.tsx) plays over everything first; the app mounts underneath once both are ready.
   const revealed = useLaunch((s) => s.revealed)
   const introDone = useLaunch((s) => s.done)
@@ -176,9 +185,11 @@ function Root({ initial }: { initial: Pairing | null }): React.JSX.Element {
     link.start(p)
     setPaired(true)
     setPairing(false)
+    useR1Mode.setState({ pairing: false })
   }
   const alone = (): void => {
     setPairing(false)
+    useR1Mode.setState({ pairing: false })
     void startStandalone()
   }
 
@@ -188,6 +199,8 @@ function Root({ initial }: { initial: Pairing | null }): React.JSX.Element {
   else if (everReady || engaged || appUp.current) view = 'app'
   else if (slow || failures >= 3) view = offlineCopyExists() ? 'splash' : 'offline'
   else view = 'splash'
+  // The R1's screens show how the PC link stands themselves; the connect screen only when its Settings asks.
+  if (r1) view = r1Pairing ? 'connect' : 'app'
 
   if (view === 'app') appUp.current = true
   const leave = revealed && view !== 'splash'
@@ -197,7 +210,13 @@ function Root({ initial }: { initial: Pairing | null }): React.JSX.Element {
     <AnimatePresence mode="wait">
       {!introDone && !leave ? null : view === 'app' ? (
         <motion.div key="app" className="h-full" initial={introDone ? { opacity: 0 } : false} animate={{ opacity: 1 }} transition={{ duration: 0.5, ease }}>
-          <App router={router} />
+          {r1 ? (
+            <Suspense fallback={null}>
+              <R1Native />
+            </Suspense>
+          ) : (
+            <App router={router} />
+          )}
         </motion.div>
       ) : view === 'splash' ? (
         <Splash />
@@ -226,6 +245,7 @@ export async function boot(): Promise<void> {
   installBackButton()
   await installInsets()
   await installOffline()
+  await loadR1Mode()
   void installMind()
   installLend()
 

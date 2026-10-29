@@ -1582,6 +1582,8 @@ export interface Chat {
   updatedAt: number
   messages: ChatMessage[]
   askBeforeGenerating: boolean
+  /** Its turns are heard and answered out loud on a device with a tiny screen (a Rabbit R1): voice rules, short spoken replies. */
+  spoken?: boolean
   llm?: { connectorId: ID; model: string }
   /** Run by an agent (unset = Stitch's own agent with `llm`). */
   agent?: import('./agents').ChatAgent

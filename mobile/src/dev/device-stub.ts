@@ -256,6 +256,8 @@ class DeviceStub extends WebPlugin implements StitchDevicePlugin {
     return { path, sampleRate: 16000, duration, backend: 'cpu' }
   }
 
+  async r1Keys(_o: { on: boolean }): Promise<void> {}
+
   /** A speaking text model: the same tone, streamed in 100 ms chunks when asked. */
   async textSpeak(o: TextSpeakOptions): Promise<SpeakResult & { stop: string }> {
     this.aborted.delete(o.requestId)

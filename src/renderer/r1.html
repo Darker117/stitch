@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Stitch</title>
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss: blob:"
+    />
+    <!-- The r1's screen is 240 × 282 (rabbit-hmi-oss/creations-sdk). -->
+    <meta name="viewport" content="width=240, initial-scale=1.0, user-scalable=no" />
+    <meta name="theme-color" content="#07060b" />
+  </head>
+  <body>
+    <div id="r1"></div>
+    <script type="module" src="/src/r1/main.tsx"></script>
+  </body>
+</html>

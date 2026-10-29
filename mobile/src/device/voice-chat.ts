@@ -320,32 +320,8 @@ class Call {
   }
 
   /** The words of this turn so far. */
-  private async hear(pcm: Int16Array): Promise<string> {
-    const m = hearingModel()
-    const st = m ? useDevice.getState().status[m.id] : undefined
-    if (!m || !st?.ready) return ''
-    const path = await phoneWav(pcm, RATE, `turn-${Date.now()}`)
-    try {
-      const lang = (useSettings.getState().settings?.voiceChat as { language?: string } | undefined)?.language ?? 'English'
-      const r = await inUse('text', () =>
-        StitchDevice.textGenerate({
-          requestId: `hear-${Math.random().toString(36).slice(2)}`,
-          modelId: m.id,
-          backend: resolveBackend('text', m),
-          dir: st.dir,
-          file: m.entry ?? m.files[0]?.path ?? '',
-          format: 'gguf',
-          system: `Perform ASR in ${lang}.`,
-          messages: [{ role: 'user', content: '', media: [path] }],
-          maxTokens: 220,
-          temperature: 0,
-          config: { ...m.config, lane: 'side', enableThinking: false }
-        })
-      )
-      return r.text.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/\s+/g, ' ').trim()
-    } finally {
-      void dropPhoneFile(path)
-    }
+  private hear(pcm: Int16Array): Promise<string> {
+    return hearOnPhone(pcm)
   }
 
   private async partial(): Promise<void> {
@@ -475,6 +451,52 @@ class Call {
     }
   }
 }
+
+/** What 16 kHz PCM says, heard by the phone's own model that hears (LFM3-Omni; '' without one). Also the R1 mode's ears. */
+export async function hearOnPhone(pcm: Int16Array): Promise<string> {
+  const m = hearingModel()
+  const st = m ? useDevice.getState().status[m.id] : undefined
+  if (!m || !st?.ready) return ''
+  const path = await phoneWav(pcm, RATE, `turn-${Date.now()}`)
+  try {
+    const lang = (useSettings.getState().settings?.voiceChat as { language?: string } | undefined)?.language ?? 'English'
+    const r = await inUse('text', () =>
+      StitchDevice.textGenerate({
+        requestId: `hear-${Math.random().toString(36).slice(2)}`,
+        modelId: m.id,
+        backend: resolveBackend('text', m),
+        dir: st.dir,
+        file: m.entry ?? m.files[0]?.path ?? '',
+        format: 'gguf',
+        system: `Perform ASR in ${lang}.`,
+        messages: [{ role: 'user', content: '', media: [path] }],
+        maxTokens: 220,
+        temperature: 0,
+        config: { ...m.config, lane: 'side', enableThinking: false }
+      })
+    )
+    return r.text.replace(/<think>[\s\S]*?<\/think>/g, '').replace(/\s+/g, ' ').trim()
+  } finally {
+    void dropPhoneFile(path)
+  }
+}
+
+/** `text` spoken by the phone (the voice a call would use: the hearing model's own, else a phone voice) as a WAV file's bytes. */
+export async function speakOnPhone(text: string): Promise<Uint8Array | null> {
+  const t = ttsFor(chosenKey())
+  const m = t ? modelById(t.tts.model) : undefined
+  const st = m ? useDevice.getState().status[m.id] : undefined
+  if (!t || !m || !st?.ready || !text.trim()) return null
+  const res = m.task === 'text' ? await speakWithModel(m, st.dir, text, t.tts.voice) : await inUse('voice', () => StitchDevice.speak({ modelId: m.id, backend: resolveBackend('voice', m), dir: st.dir, format: m.format, text, voice: t.tts.voice, config: m.config }))
+  try {
+    return await readBytes(res.path)
+  } finally {
+    void StitchDevice.deleteFile({ path: res.path }).catch(() => {})
+  }
+}
+
+/** The phone has a model that hears (voice input works with no PC). */
+export const phoneHears = (): boolean => !!hearingModel()
 
 // ─── Wiring ──────────────────────────────────────────────────────────────────
 

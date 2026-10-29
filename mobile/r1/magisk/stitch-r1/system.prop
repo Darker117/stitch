@@ -1,0 +1,3 @@
+# rabbitOS's vendor also offers the R1 to a computer as a USB keyboard, mouse and WebUSB device ("computer use"). On
+# LineageOS it never comes up and keeps fighting ADB for the USB mode: plain ADB only.
+ro.vendor.cua.enable=0

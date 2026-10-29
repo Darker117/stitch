@@ -25,6 +25,7 @@ export default defineConfig({
     plugins: [react(), tailwindcss()],
     // electron-vite leaves the renderer unminified by default: the window parsed 3.7 MB of readable code at every
     // start (1.9 MB minified; all renderer JS 14 → 8.4 MB). Main stays readable for the log's stack traces.
-    build: { minify: 'esbuild' }
+    // r1.html = Stitch for the Rabbit R1 (`src/renderer/src/r1`), served to it by the phone remote server (`main/remote/r1.ts`).
+    build: { minify: 'esbuild', rollupOptions: { input: { index: resolve(__dirname, 'src/renderer/index.html'), r1: resolve(__dirname, 'src/renderer/r1.html') } } }
   }
 })

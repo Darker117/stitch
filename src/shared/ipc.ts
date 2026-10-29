@@ -1227,6 +1227,25 @@ export interface IpcInvoke {
   /** Start (or restart) a 10-minute pairing window; returns the code and QR. */
   'remote:pairStart': [[], PairingInfo]
   'remote:pairCancel': [[], void]
+  /** Add a Rabbit R1 (`remote/r1.ts`): a QR in rabbitOS's creation format whose page pairs itself (PC-only). */
+  'remote:r1Pair': [[via?: 'lan' | 'anywhere'], import('./r1').R1Pairing]
+  /** A Rabbit R1 says something to Stitch: in its own conversation on the PC (made the first time), run by the PC's window. */
+  'r1:say': [[req: { text: string; chatId?: ID; fresh?: boolean }, caller?: import('./r1').R1Caller], { chatId: ID }]
+  /** The R1's conversation (`fresh` = a new one from now on). */
+  'r1:chat': [[fresh?: boolean, caller?: import('./r1').R1Caller], { chatId: ID }]
+  'r1:stop': [[chatId: ID], void]
+  /** The PC's window: how a turn an R1 asked for is going (sent on as `r1:reply`). */
+  'r1:live': [[live: import('./r1').R1Live], void]
+  /** A reply out loud in Stitch's default voice (never saved to the library). */
+  'r1:speak': [[text: string], { bytes: Uint8Array; mime: string }]
+  /** What a recording says (Stitch's own speech-to-text on the PC). */
+  'r1:transcribe': [[bytes: Uint8Array, mime?: string], { text: string }]
+  /** One of the app tools an R1 may use (`@shared/r1 R1_TOOLS`), run in the PC's window. */
+  'r1:tool': [[name: string, args: Record<string, unknown>, caller?: import('./r1').R1Caller], { text: string; isError?: boolean; jobIds?: ID[]; assets?: ID[] }]
+  'r1:stories': [[], import('./r1').R1Story[]]
+  'r1:story': [[id: ID], { id: ID; title: string; cover?: string; turns: { id: ID; type: string; text: string; still?: string }[] } | null]
+  'r1:recent': [[req: { kind: import('./r1').R1Item['kind']; limit?: number; before?: number }], import('./r1').R1Item[]]
+  'r1:songs': [[], import('./r1').R1Song[]]
   'remote:revoke': [[deviceId: ID], void]
   /** Access from anywhere: off, a Cloudflare tunnel, Tailscale Funnel or your own address. */
   'remote:setAnywhere': [[mode: AnywhereMode, customUrl?: string], RemoteStatus]
@@ -1496,6 +1515,10 @@ export interface IpcEvents {
   'remote:changed': RemoteStatus
   /** A phone just paired (Settings → Phone celebrates, then closes the QR). */
   'remote:paired': RemoteDevice
+  /** A turn a Rabbit R1 asked for: the PC's window runs it (`lib/r1-turns.ts`; `stop` = stop it). */
+  'r1:turn': { chatId: ID; text?: string; stop?: boolean }
+  /** How that turn is going, for the R1. */
+  'r1:reply': import('./r1').R1Live
   'web:status': WebStatus
   /** A workshop subscription we're waiting on changed state (ready = on disk). */
   'wallpaper:download': WorkshopDownload

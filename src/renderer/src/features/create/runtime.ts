@@ -96,7 +96,8 @@ function startLoop(chatId: ID, urgeNote?: string): void {
           useRuntime.setState((s) => ({ approvals: { ...s.approvals, [chatId]: { call, resolve } } }))
         })
     },
-    urgeNote ? { urge: urgeNote } : {}
+    // A chat heard and answered out loud on a Rabbit R1 (`lib/r1-turns.ts`) runs with the voice rules.
+    { ...(urgeNote ? { urge: urgeNote } : {}), ...(db.get('chats', chatId)?.spoken ? { voice: true } : {}) }
   )
   handles.set(chatId, h)
   h.done.catch((err) => toast.error('The assistant stopped', errorText(err))).finally(() => finish(chatId))

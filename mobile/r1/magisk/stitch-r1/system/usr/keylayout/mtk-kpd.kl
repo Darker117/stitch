@@ -1,0 +1,4 @@
+# Stitch for the Rabbit R1: the side button (mtk-kpd, scancode 116) is the power key as shipped. BUTTON_1 lets the
+# Stitch app hold-to-talk with it (MainActivity: tap / hold / release); WAKE keeps a press turning the screen on.
+# The PMIC's long-press power-off still works.
+key 116   BUTTON_1   WAKE

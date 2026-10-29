@@ -17,6 +17,8 @@ export interface StoredDevice {
   tokenHash: string
   /** Scoped key for media URLs (file/thumbnail GETs only). */
   mediaKey: string
+  /** A Rabbit R1's conversation with Stitch (`r1.ts`). */
+  chatId?: string
 }
 
 interface RemoteFile {
@@ -127,6 +129,17 @@ export function deviceForToken(token: string | undefined | null): StoredDevice |
 export function deviceForMediaKey(key: string | undefined | null): StoredDevice | undefined {
   if (!key || key.length < 16) return undefined
   return load().devices.find((d) => d.mediaKey === key)
+}
+
+export function deviceById(id: string): StoredDevice | undefined {
+  return load().devices.find((d) => d.id === id)
+}
+
+export function setDeviceChat(id: string, chatId: string): void {
+  const d = load().devices.find((x) => x.id === id)
+  if (!d) return
+  d.chatId = chatId
+  save()
 }
 
 export function touchDevice(id: string, patch: Partial<Pick<StoredDevice, 'lastAddress' | 'appVersion' | 'name'>>): void {

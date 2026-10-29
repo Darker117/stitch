@@ -7,6 +7,7 @@ import { installToolRelay } from './lib/agent/registry'
 import { installIdle } from './lib/idle'
 import { installSlowLoops } from './lib/slow-loops'
 import { installMindPresence } from './lib/mind-presence'
+import { installR1Turns } from './lib/r1-turns'
 import './styles.css'
 
 installErrorReporting()
@@ -15,6 +16,7 @@ installToolRelay()
 installIdle()
 installSlowLoops()
 installMindPresence()
+installR1Turns()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

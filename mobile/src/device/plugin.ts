@@ -246,6 +246,8 @@ export interface StitchDevicePlugin {
   textAbort(opts: { requestId: string }): Promise<void>
   /** A GGUF text model speaks (`speech` events when `stream`); abort with textAbort. */
   textSpeak(opts: TextSpeakOptions): Promise<SpeakResult & { stop: string }>
+  /** R1 mode: the Rabbit R1's side button and wheel go to the page as rabbitOS's creation events (`src/r1`). */
+  r1Keys(opts: { on: boolean }): Promise<void>
 
   imageGenerate(opts: ImageGenerateOptions): Promise<ImageResult>
   imageCancel(opts: { jobId: string }): Promise<void>

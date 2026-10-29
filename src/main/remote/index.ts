@@ -13,6 +13,8 @@ import { directCredentials, listDevices, pcId, publicDevice } from './devices'
 import { DirectWifi } from './direct'
 import { cleanUploads, exportsDir } from './files'
 import { localHosts, pcName, RemoteServer, type NodeEndpoints } from './server'
+import { R1_THEME, type R1Creation } from '@shared/r1'
+import { registerR1 } from './r1'
 
 let lastPublic: string | undefined
 const anywhere = new Anywhere(() => {
@@ -186,6 +188,7 @@ function savePath(name: string): string {
 }
 
 export function registerRemote(): void {
+  registerR1()
   handle('remote:status', () => status())
   handle('remote:setEnabled', async (enabled, port) => {
     const cur = getSettings().remote
@@ -202,6 +205,29 @@ export function registerRemote(): void {
     return server.startPairing(qrSvg)
   })
   handle('remote:pairCancel', () => server.cancelPairing())
+  // A Rabbit R1: the QR is rabbitOS's creation JSON, its URL the page here with the pairing secret.
+  handle('remote:r1Pair', async (via = 'lan') => {
+    if (!getSettings().remote.enabled || !server.running) {
+      updateSettings({ remote: { enabled: true } })
+      await apply()
+      if (!server.running) throw new Error(server.error ?? 'The phone remote could not start')
+    }
+    let base: string
+    if (via === 'anywhere') {
+      const mode = getSettings().remote.anywhere?.mode
+      if (mode === 'cloudflare') throw new Error('The Cloudflare address changes every time Stitch starts, and the R1 keeps the address it was set up with — use Tailscale Funnel, your own address, or your Wi-Fi.')
+      if (!anywhere.url) throw new Error('Access from anywhere isn’t on (Settings → Phone).')
+      base = anywhere.url
+    } else {
+      const lan = localHosts().find((h) => h.label === 'LAN')
+      if (!lan) throw new Error('This PC isn’t on a local network the R1 can reach.')
+      base = `http://${lan.address}:${server.port}`
+    }
+    const { url, expiresAt } = await server.startR1Pairing(base)
+    const creation: R1Creation = { title: 'Stitch', url, description: 'Talk with Stitch, play your stories, make pictures and hear your songs.', iconUrl: `${base.replace(/\/+$/, '')}/r1/icon.png`, themeColor: R1_THEME }
+    const qrSvg = await QRCode.toString(JSON.stringify(creation), { type: 'svg', margin: 2, errorCorrectionLevel: 'M', color: { dark: '#000000ff', light: '#ffffffff' } })
+    return { qrSvg, creation, expiresAt, via }
+  })
   handle('remote:revoke', (id) => {
     server.revoke(id)
     emit('remote:changed', status())

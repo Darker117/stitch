@@ -116,6 +116,13 @@ class StitchDevicePlugin : Plugin() {
         call.resolve(probe.info().toJs())
     }
 
+    /** R1 mode (`src/r1`): the Rabbit R1's side button and wheel go to the page (MainActivity, `R1Keys`). */
+    @PluginMethod
+    fun r1Keys(call: PluginCall) {
+        com.stitch.mobile.R1Keys.on = call.getBoolean("on", false) == true
+        call.resolve()
+    }
+
     /** How warm the phone is: { status 0…6, headroom?, powerSave } (events "thermal" when it changes). */
     @PluginMethod
     fun thermal(call: PluginCall) {
