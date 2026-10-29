@@ -8,6 +8,8 @@ import { installLlm, phoneLlmConnector, PHONE_LLM_ID } from './llm'
 import { installOutbox } from './outbox'
 import { deviceOnly, initDevice, onDeviceChange, readyModels, setPrefs, useDevice } from './store'
 import { installVoice, phoneVoiceConnector, PHONE_VOICE_ID } from './voice'
+import { installPhoneVoiceChat } from './voice-chat'
+import { installNetLlm } from './net-llm'
 import { installWeb } from './web'
 
 const PHONE_IDS = new Set([PHONE_LLM_ID, PHONE_VOICE_ID])
@@ -67,9 +69,11 @@ export function installDevice(): void {
     return route('gen:submit', [{ ...req, recipeId, params: { prompt: p.prompt, negative: p.negative, aspect: p.aspect ?? '1:1', seed: p.seed ?? -1, backend: 'auto', ...meta } }])
   })
 
+  installNetLlm()
   installLlm()
   installImage()
   installVoice()
+  installPhoneVoiceChat()
   installOutbox()
   installWeb()
 

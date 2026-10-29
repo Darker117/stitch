@@ -28,7 +28,7 @@ import { loadPairing, type Pairing } from './bridge/pairing'
 import { installSystem, useUploads } from './bridge/system'
 import { installDevice } from './device'
 import { installThermal } from './device/thermal'
-import { engage, installOffline, offlineCopyExists, useOfflineMode } from './offline'
+import { engage, installOffline, offlineCopyExists, startStandalone, useOfflineMode } from './offline'
 import { installMind } from './mind'
 import { installLend } from './lend'
 import { guardRoutes } from './offline/guard'
@@ -37,8 +37,8 @@ import { installBackButton } from './shell/back'
 import { launchGo, useLaunch } from './shell/launch'
 import { installInsets } from './shell/insets'
 import { MobileImmersive, MobileShell } from './shell/MobileShell'
-import { PhoneStudio } from './studio/PhoneStudio'
 import { installStudioSync } from './studio/sync'
+import { useOffline } from '@/lib/offline'
 
 /** More → This phone, loaded when it's opened. */
 const DevicePage = lazy(() => import('./device/DevicePage').then((m) => ({ default: m.DevicePage })))
@@ -94,7 +94,9 @@ function Root({ initial }: { initial: Pairing | null }): React.JSX.Element {
   // Once the app is up (online or from the offline copy) it stays up until the phone is re-paired.
   const appUp = useRef(false)
   const [slow, setSlow] = useState(false)
-  const [studio, setStudio] = useState(false)
+  // On its own (no PC): the app runs from the phone; `pairing` = the connect screen asked for from inside it.
+  const standalone = useOffline((s) => !!s.standalone)
+  const [pairing, setPairing] = useState(false)
   // The launch animation (shell/launch.tsx) plays over everything first; the app mounts underneath once both are ready.
   const revealed = useLaunch((s) => s.revealed)
   const introDone = useLaunch((s) => s.done)
@@ -107,6 +109,7 @@ function Root({ initial }: { initial: Pairing | null }): React.JSX.Element {
     link.stop()
     setPaired(false)
     setEverReady(false)
+    setPairing(true)
   }
 
   const router = useMemo(
@@ -172,10 +175,15 @@ function Root({ initial }: { initial: Pairing | null }): React.JSX.Element {
   const onPaired = (p: Pairing): void => {
     link.start(p)
     setPaired(true)
+    setPairing(false)
+  }
+  const alone = (): void => {
+    setPairing(false)
+    void startStandalone()
   }
 
-  let view: 'connect' | 'splash' | 'offline' | 'app' | 'studio'
-  if (studio) view = 'studio'
+  let view: 'connect' | 'splash' | 'offline' | 'app'
+  if (standalone && !pairing && (!paired || !everReady)) view = 'app'
   else if (!paired || (state === 'unpaired' && !everReady)) view = 'connect'
   else if (everReady || engaged || appUp.current) view = 'app'
   else if (slow || failures >= 3) view = offlineCopyExists() ? 'splash' : 'offline'
@@ -193,17 +201,10 @@ function Root({ initial }: { initial: Pairing | null }): React.JSX.Element {
         </motion.div>
       ) : view === 'splash' ? (
         <Splash />
-      ) : view === 'studio' ? (
-        <motion.div key="studio" className="h-full" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.4, ease }}>
-          <TooltipProvider>
-            <PhoneStudio onExit={() => setStudio(false)} onOpenApp={() => setStudio(false)} />
-            <Toaster />
-          </TooltipProvider>
-        </motion.div>
       ) : (
         <motion.div key={view} className="h-full" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.4, ease }}>
           <TooltipProvider>
-            <ConnectScreen offline={view === 'offline'} onPaired={onPaired} onStudio={() => setStudio(true)} />
+            <ConnectScreen offline={view === 'offline'} onPaired={onPaired} onStandalone={alone} standalone={standalone} />
             <Toaster />
           </TooltipProvider>
         </motion.div>

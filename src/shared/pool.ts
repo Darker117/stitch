@@ -28,8 +28,8 @@ export interface PoolInfo {
   tempC?: number
   /** The worker's version. */
   worker: string
-  /** GGUF models it has (for whole jobs). */
-  models?: { name: string; size: number }[]
+  /** GGUF models it has (for whole jobs): files, or `folder`s holding a model + its projector (`vision`: pictures). */
+  models?: { name: string; size: number; folder?: boolean; vision?: boolean }[]
   /** llama.cpp builds it has (tags). */
   builds?: string[]
   /** It runs a llama.cpp build of its own (`--llama-dir`): nothing is downloaded — it must be this PC's build. */

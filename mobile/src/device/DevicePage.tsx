@@ -72,6 +72,7 @@ import {
 } from './store'
 import { ModelTags, Tag } from './tags'
 import { PHONE_VOICE_ID, phoneVoices } from './voice'
+import { NetServers } from './NetServers'
 
 const TASKS: { value: DeviceTask; label: string; icon: React.ReactNode }[] = [
   { value: 'text', label: 'Chat', icon: <MessageSquare /> },
@@ -866,6 +867,7 @@ export function DevicePage(): React.JSX.Element {
                 onChange={(v) => void setPrefs({ enabled: { ...enabled, [task]: v } })}
               />
             )}
+            {task === 'text' && <NetServers />}
             <ModelBrowser task={task} />
           </motion.div>
         </AnimatePresence>

@@ -33,15 +33,16 @@ const CACHE = join(OUT, 'cache')
 const SHIM = join(MOBILE, 'scripts', 'native', 'glslc-shim.cpp')
 
 // ─── Pins ─────────────────────────────────────────────────────────────────────
-// llama.cpp release v0.5.0 (2026-09-23) and stable-diffusion.cpp master-920-2f88688 (2026-09-25). stable-diffusion.cpp
-// is compiled against llama.cpp's ggml in its upstream-ggml mode (SD_USE_UPSTREAM_GGML): bump the two together and
-// check that stable-diffusion.cpp still builds. KleidiAI must match what llama.cpp's ggml-cpu CMake asks for.
-const LLAMA = { tag: 'v0.5.0', commit: '7fe450e19305b828c199d602c23a8337aaa1f03b' }
+// llama.cpp release v0.8.0 (2026-10-28: LFM3, and libmtmd's speech output for LFM3-Omni / LFM3-Audio) and
+// stable-diffusion.cpp master-1024-77b72a2 (2026-10-28). stable-diffusion.cpp is compiled against llama.cpp's ggml in
+// its upstream-ggml mode (SD_USE_UPSTREAM_GGML): bump the two together and check that stable-diffusion.cpp still
+// builds. KleidiAI must match what llama.cpp's ggml-cpu CMake asks for.
+const LLAMA = { tag: 'v0.8.0', commit: '8642541b255bfb5dc39cd351a178be09013a55d6' }
 // The phone lends its memory over llama.cpp RPC, which needs the PC's exact build: keep this at the bNNNN tag Stitch on
 // the PC installs (Text engine → Runtime). A PC on another build loads with this one when the phone is in its plan.
 const LLAMA_RPC = { tag: 'b11935', commit: '7ecb57f7adbea2928aa468ad2aecf05b10725ad4' }
-const SDCPP = { tag: 'master-920-2f88688', commit: '2f886889e6e8b78738d6b87f7191f6018557c551' }
-const KLEIDIAI = { version: 'v1.24.0', md5: '2f02ebe29573d45813e671eb304f2a00' }
+const SDCPP = { tag: 'master-1024-77b72a2', commit: '77b72a2efed78f55de26892c7e909cee001e8b83' }
+const KLEIDIAI = { version: 'v1.32.0', md5: '05f1953428ffe8e8c7f585dc6d508887' }
 const VULKAN_SDK = { tag: 'vulkan-sdk-1.4.357.0', headers: 'e87dce08116151f6b6d7de6b6faf41498e87e6cf848ff16fa3bd5402190ad4a3', spirv: '4d703067a7e06331ccb37bdfed3f9b7879cc61969a2689ae95c95db34a47ff07' }
 const GLSLANG = {
   version: '16.6.0',
@@ -52,7 +53,7 @@ const GLSLANG = {
   }
 }
 /** Bump when the staged layout, trimming or patches change, so existing trees get redone. */
-const FORMAT = 1
+const FORMAT = 2
 
 const log = (msg) => console.log(`[native] ${msg}`)
 const force = process.argv.includes('--force')
@@ -190,12 +191,14 @@ const want = { format: FORMAT, llama: LLAMA.commit, llamaRpc: LLAMA_RPC.commit, 
 const same = (k) => stamp?.[k] === want[k]
 if (force) rm(SRC)
 
-// 1. llama.cpp (ggml, llama, common + vendored headers).
+// 1. llama.cpp (ggml, llama, common, libmtmd — pictures, sound and speech for multimodal GGUFs — + vendored headers).
 const llamaDir = join(SRC, 'llama.cpp')
-if (!same('format') || !same('llama') || !existsSync(join(llamaDir, 'CMakeLists.txt'))) {
+if (!same('format') || !same('llama') || !existsSync(join(llamaDir, 'tools', 'mtmd', 'mtmd.h'))) {
   const tgz = await download(`https://codeload.github.com/ggml-org/llama.cpp/tar.gz/${LLAMA.commit}`, join(CACHE, `llama.cpp-${LLAMA.commit}.tar.gz`))
   log(`extracting llama.cpp ${LLAMA.tag}`)
-  extractTree(tgz, `llama.cpp-${LLAMA.commit}`, llamaDir, ['CMakeLists.txt', 'LICENSE', 'cmake', 'common', 'ggml', 'include', 'licenses', 'src', 'vendor'])
+  extractTree(tgz, `llama.cpp-${LLAMA.commit}`, llamaDir, ['CMakeLists.txt', 'LICENSE', 'cmake', 'common', 'ggml', 'include', 'licenses', 'src', 'vendor', 'tools/mtmd'])
+  // libmtmd's sample media and tests aren't built.
+  for (const f of ['test-1.jpeg', 'test-2.mp3', 'test-3.mp4', 'tests', 'tests.sh']) rm(join(llamaDir, 'tools', 'mtmd', f))
   patchVulkanCmake(join(llamaDir, 'ggml', 'src', 'ggml-vulkan', 'CMakeLists.txt'))
 }
 

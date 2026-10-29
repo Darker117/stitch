@@ -859,7 +859,8 @@ export interface IpcInvoke {
   'mind:thoughts': [[since: number], import('./mind/view').MindThought[]]
   'mind:devShare': [[text: string], import('./mind/view').MindThought | null]
   'mind:snapshot': [[], import('./mind/types').MindState | null]
-  'mind:merge': [[req: { dreams: import('./mind/view').PhoneDream[] }], { merged: number }]
+  /** The phone's dreams and what it lived away from this PC (`lived`), replayed in order; `adopt` = a mind born on a phone (taken when this PC has none, else its life is replayed). */
+  'mind:merge': [[req: { dreams?: import('./mind/view').PhoneDream[]; lived?: import('./mind/view').PhoneLived[]; adopt?: import('./mind/types').MindState }], { merged: number; adopted?: boolean }]
 
   // comfy
   'comfy:status': [[], ComfyStatus[]]

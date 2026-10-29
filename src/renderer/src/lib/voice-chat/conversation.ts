@@ -33,7 +33,7 @@ import { cutsIn, DO, DuplexHistory, duplexSystem, echoesUser, gateReply, isBackc
 import { errorText, invoke, on, streamLlm, type StreamHandle } from '@/lib/api'
 import { setBusy } from '@/lib/idle'
 import { defaultLlm, type LlmChoice } from '@/lib/llm'
-import { isOffline } from '@/lib/offline'
+import { isOffline, useOffline } from '@/lib/offline'
 import { useAppLocation } from '@/lib/agent/app-nav'
 import { requestTokens } from '@/lib/agent/context'
 import { db } from '@/stores/db'
@@ -139,7 +139,8 @@ let callGen = 0
 let brain: TurnBrain | null = null
 
 const voicePatience = (): VoicePatience => useSettings.getState().settings?.voiceChat?.patience ?? 'normal'
-const voiceMode = (): VoiceChatMode => useSettings.getState().settings?.voiceChat?.mode ?? 'turns'
+// The phone's own voice chat (no PC) takes natural turns only: micro-turns need the PC's streaming recognizer.
+const voiceMode = (): VoiceChatMode => (useOffline.getState().phoneVoice ? 'turns' : (useSettings.getState().settings?.voiceChat?.mode ?? 'turns'))
 let pumpTimer: ReturnType<typeof setInterval> | null = null
 /**
  * This conversation's copy of the chat. Every write goes out from it: the store's copy can briefly hold an older

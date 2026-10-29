@@ -17,11 +17,18 @@ export interface OfflineState {
   slowText?: boolean
   /** Open the phone's own model manager for a task (get a text or image model). */
   openModels?: (task: 'text' | 'image' | 'voice') => void
+  /** Voice chat runs on the phone itself (no PC, or "Only this phone"): it takes natural turns only. */
+  phoneVoice?: boolean
+  /** The phone runs on its own — never paired with a PC (standalone), not just away from it. */
+  standalone?: boolean
 }
 
 export const useOffline = create<OfflineState>(() => ({ offline: false }))
 
 export const isOffline = (): boolean => useOffline.getState().offline
+
+/** Voice chat can't start now: the phone is away from its PC and can't hold the call itself. */
+export const voiceAway = (s: OfflineState): boolean => s.offline && !s.phoneVoice
 
 /** What a page that needs the PC says while the phone is offline. */
 export const NEEDS_PC = 'Needs your PC — reconnect to use this.'

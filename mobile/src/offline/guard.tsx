@@ -19,8 +19,8 @@ const PC_ONLY: Record<string, string> = {
   '/comfyui': 'ComfyUI',
   '/strata': 'Strata',
   '/agents': 'Agents',
-  '/agents/workspace/:id': 'Workspaces',
-  '/mind': 'Stitch’s mind'
+  '/agents/workspace/:id': 'Workspaces'
+  // Stitch's mind isn't here: it lives on the phone while the PC is away (mind/local.ts) and syncs when it's back.
 }
 
 function Blocked({ what }: { what: string }): React.JSX.Element {

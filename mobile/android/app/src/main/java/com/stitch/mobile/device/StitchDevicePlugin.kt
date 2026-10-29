@@ -266,7 +266,8 @@ class StitchDevicePlugin : Plugin() {
             val messages = call.getArray("messages")?.let { arr ->
                 (0 until arr.length()).map { i ->
                     val m = arr.getJSONObject(i)
-                    ChatTurn(m.optString("role", "user"), m.optString("content", ""))
+                    val media = m.optJSONArray("media")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList()
+                    ChatTurn(m.optString("role", "user"), m.optString("content", ""), media)
                 }
             } ?: throw bad("messages is required")
             val stop = call.getArray("stop")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList()
@@ -371,6 +372,54 @@ class StitchDevicePlugin : Plugin() {
     }
 
     // --- voice ----------------------------------------------------------------------------------------------------------
+
+    /**
+     * A text model that speaks with its own voice (format "gguf": LFM3-Omni / LFM3-Audio — the projector's speech
+     * decoder). Runs on the text executor with the chat model it is. `stream`: PCM16 chunks as `speech` events
+     * {requestId, pcm (base64), rate} while it's made; abort with textAbort(requestId).
+     */
+    @PluginMethod
+    fun textSpeak(call: PluginCall) {
+        val req = try {
+            val dir = call.getString("dir") ?: throw bad("dir is required")
+            val file = call.getString("file") ?: throw bad("file is required")
+            TextRequest(
+                requestId = call.getString("requestId") ?: throw bad("requestId is required"),
+                modelPath = ModelStore.resolveInside(File(dir), file).absolutePath,
+                backend = "cpu",
+                system = null,
+                messages = emptyList(),
+                maxTokens = null,
+                temperature = null,
+                topP = null,
+                topK = null,
+                stop = emptyList(),
+                contextLength = call.int("contextLength"),
+                config = call.getObject("config")?.let { toMap(it) } ?: emptyMap(),
+            )
+        } catch (t: Throwable) {
+            return reject(call, t)
+        }
+        val words = call.getString("text") ?: return reject(call, bad("text is required"))
+        val lang = call.getString("lang") ?: "en"
+        val voiceName = call.getString("voice") ?: ""
+        val stream = call.getBoolean("stream") == true
+        work(textExec, call) {
+            text.unload()
+            val out = File(voice.outDir(), "voice-${System.currentTimeMillis()}-${java.util.UUID.randomUUID().toString().take(8)}.wav")
+            val r = gguf.speak(req, words, lang, voiceName, out) { pcm, rate ->
+                if (stream) notifyListeners("speech", JSObject().put("requestId", req.requestId).put("pcm", android.util.Base64.encodeToString(pcm, android.util.Base64.NO_WRAP)).put("rate", rate))
+            }
+            call.resolve(
+                JSObject()
+                    .put("path", r.path)
+                    .put("sampleRate", r.sampleRate)
+                    .put("duration", Math.round(r.duration * 1000) / 1000.0)
+                    .put("backend", "cpu")
+                    .put("stop", r.stop),
+            )
+        }
+    }
 
     @PluginMethod
     fun speak(call: PluginCall) {

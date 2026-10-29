@@ -16,7 +16,8 @@ import type {
   SpeakResult,
   StitchDevicePlugin,
   SystemVoice,
-  TextGenerateOptions
+  TextGenerateOptions,
+  TextSpeakOptions
 } from '@mobile/device/plugin'
 import { writeBytes } from '@mobile/offline/fsio'
 
@@ -253,6 +254,25 @@ class DeviceStub extends WebPlugin implements StitchDevicePlugin {
     const duration = Math.min(6, 0.6 + o.text.split(/\s+/).length * 0.12)
     const path = await writeBytes(`stub/out/${Date.now().toString(36)}.wav`, tone(duration))
     return { path, sampleRate: 16000, duration, backend: 'cpu' }
+  }
+
+  /** A speaking text model: the same tone, streamed in 100 ms chunks when asked. */
+  async textSpeak(o: TextSpeakOptions): Promise<SpeakResult & { stop: string }> {
+    this.aborted.delete(o.requestId)
+    const duration = Math.min(6, 0.6 + o.text.split(/\s+/).length * 0.12)
+    const wav = tone(duration)
+    if (o.stream) {
+      const pcm = wav.subarray(44)
+      for (let i = 0; i < pcm.length; i += 3200) {
+        if (this.aborted.has(o.requestId)) return { path: '', sampleRate: 16000, duration: 0, backend: 'cpu', stop: 'abort' }
+        await sleep(60)
+        let s = ''
+        for (const b of pcm.subarray(i, i + 3200)) s += String.fromCharCode(b)
+        this.notifyListeners('speech', { requestId: o.requestId, pcm: btoa(s), rate: 16000 })
+      }
+    }
+    const path = await writeBytes(`stub/out/${Date.now().toString(36)}.wav`, wav)
+    return { path, sampleRate: 16000, duration, backend: 'cpu', stop: 'eog' }
   }
 
   async systemVoices(): Promise<{ voices: SystemVoice[] }> {

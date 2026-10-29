@@ -1,5 +1,5 @@
 # Native on-device runtimes of the StitchDevice plugin (built by Gradle's externalNativeBuild):
-#   libstitch_llama.so  llama.cpp: GGUF chat models (device/text/GgufEngine.kt)
+#   libstitch_llama.so  llama.cpp: GGUF chat models + libmtmd (pictures / sound in, speech out) (device/text/GgufEngine.kt)
 #   libstitch_sd.so     stable-diffusion.cpp: .safetensors / .ckpt / .gguf image checkpoints (device/image/SdCppEngine.kt)
 # Both share one ggml with dynamically loaded backends: libggml-cpu-android_*.so (one per ARM feature level; the best
 # one for the phone is picked at run time) and libggml-vulkan.so (GPU, when the build machine could stage it).
@@ -55,6 +55,10 @@ set(LLAMA_BUILD_APP        OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_UI         OFF CACHE BOOL "" FORCE)
 set(LLAMA_OPENSSL          OFF CACHE BOOL "" FORCE)
 set(LLAMA_SUBPROCESS       OFF CACHE BOOL "" FORCE)
+# libmtmd on its own (no tools): pictures and sound into multimodal GGUFs (a projector next to the model) and speech
+# out of LFM3-Omni / LFM3-Audio. No video (it would need ffmpeg as a subprocess).
+set(LLAMA_BUILD_MTMD       ON  CACHE BOOL "" FORCE)
+set(MTMD_VIDEO             OFF CACHE BOOL "" FORCE)
 add_subdirectory(${STITCH_LLAMA_DIR} llama.cpp)
 
 # --- stable-diffusion.cpp (static, against llama.cpp's ggml) --------------------------------------------------------
@@ -67,6 +71,7 @@ file(GLOB SD_SOURCES CONFIGURE_DEPENDS
     ${SD}/src/*.cpp
     ${SD}/src/conditioning/*.cpp
     ${SD}/src/core/*.cpp
+    ${SD}/src/core/probe/*.cpp
     ${SD}/src/extensions/*.cpp
     ${SD}/src/model/*/*.cpp
     ${SD}/src/pipeline/*.cpp
@@ -87,8 +92,8 @@ target_link_libraries(stable-diffusion PUBLIC ggml ggml-base PRIVATE onig sd-utf
 find_library(log-lib log)
 
 add_library(stitch_llama SHARED llama_jni.cpp stitch_backends.cpp)
-target_include_directories(stitch_llama PRIVATE ${STITCH_LLAMA_DIR}/common ${STITCH_LLAMA_DIR}/include ${STITCH_LLAMA_DIR}/ggml/include)
-target_link_libraries(stitch_llama PRIVATE llama llama-common ggml ggml-base ${log-lib})
+target_include_directories(stitch_llama PRIVATE ${STITCH_LLAMA_DIR}/common ${STITCH_LLAMA_DIR}/include ${STITCH_LLAMA_DIR}/ggml/include ${STITCH_LLAMA_DIR}/tools/mtmd)
+target_link_libraries(stitch_llama PRIVATE mtmd llama llama-common ggml ggml-base ${log-lib})
 set_target_properties(stitch_llama PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 
 add_library(stitch_sd SHARED sd_jni.cpp stitch_backends.cpp)

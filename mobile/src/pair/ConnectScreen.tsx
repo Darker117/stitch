@@ -98,7 +98,7 @@ function CodeInput({ value, onChange }: { value: string; onChange: (v: string) =
 
 type Mode = 'home' | 'code'
 
-export function ConnectScreen({ offline, onPaired, onStudio }: { offline?: boolean; onPaired: (p: Pairing) => void; onStudio?: () => void }): React.JSX.Element {
+export function ConnectScreen({ offline, onPaired, onStandalone, standalone }: { offline?: boolean; onPaired: (p: Pairing) => void; onStandalone?: () => void; standalone?: boolean }): React.JSX.Element {
   const link$ = useLink()
   const [mode, setMode] = useState<Mode>('home')
   const [busy, setBusy] = useState(false)
@@ -171,7 +171,9 @@ export function ConnectScreen({ offline, onPaired, onStudio }: { offline?: boole
               ? link$.pairing?.direct
                 ? 'Stitch keeps trying. Check that the PC is awake and Stitch is open. No Wi-Fi or internet in common? Connect straight to the PC’s own Wi-Fi.'
                 : 'Stitch keeps trying. Check that the PC is awake, Stitch is open, and the phone is on the same Wi-Fi (or Tailscale).'
-              : 'Pair with Stitch on your PC. Stories, characters and generations run on your GPUs — this phone is the remote.'}
+              : standalone
+                ? 'Pair with Stitch on your PC: what you made on this phone comes along, and your GPUs take over the heavy work.'
+                : 'Pair with Stitch on your PC — stories, characters and generations run on your GPUs. Or use Stitch on this phone alone, with models it runs itself.'}
           </motion.p>
         </motion.div>
 
@@ -226,9 +228,9 @@ export function ConnectScreen({ offline, onPaired, onStudio }: { offline?: boole
                 >
                   Pair with a different PC
                 </Button>
-                {onStudio && (
-                  <Button size="lg" variant="ghost" icon={<Cpu className="size-4" />} onClick={onStudio}>
-                    Use on-device models meanwhile
+                {onStandalone && (
+                  <Button size="lg" variant="ghost" icon={<Cpu className="size-4" />} onClick={onStandalone}>
+                    Use this phone on its own meanwhile
                   </Button>
                 )}
               </motion.div>
@@ -252,9 +254,9 @@ export function ConnectScreen({ offline, onPaired, onStudio }: { offline?: boole
                 >
                   Enter code instead
                 </Button>
-                {onStudio && (
-                  <Button size="lg" variant="ghost" icon={<Cpu className="size-4" />} onClick={onStudio}>
-                    Try on-device models first
+                {onStandalone && (
+                  <Button size="lg" variant="ghost" icon={<Cpu className="size-4" />} onClick={onStandalone}>
+                    {standalone ? 'Back to this phone' : 'Use Stitch on this phone'}
                   </Button>
                 )}
               </motion.div>

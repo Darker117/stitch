@@ -141,6 +141,16 @@ export interface PhoneDream {
   reading: import('./prompts').DreamReading
 }
 
+/**
+ * What the mind lived on a phone while no PC answered for it (offline, or a phone on its own): the exchanges, tool
+ * results and things kept / changed on purpose, in order. `mind:merge` replays them on the PC as they happened.
+ */
+export type PhoneLived =
+  | { id: string; kind: 'heard' | 'said'; at: number; text: string; channel: 'typed' | 'voice'; chatId?: string }
+  | { id: string; kind: 'tool'; at: number; name: string; ok: boolean; summary?: string; chatId?: string }
+  | { id: string; kind: 'keep'; at: number; what: string; why?: string }
+  | { id: string; kind: 'revise'; at: number; about: string; add?: string; correct?: string; why?: string }
+
 export interface MindRecall {
   found: { text: string; when: string }[]
   /** A strong memory it nearly reached. */

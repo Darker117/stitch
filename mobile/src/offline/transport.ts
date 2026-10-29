@@ -12,6 +12,7 @@ import { mirror } from './mirror'
 import { isDataLocal, isEngaged } from './state'
 import { pendingSettings, queueSettings } from './settings-queue'
 import { isMirrored, isWritable, type Doc } from './util'
+import { isStandalone, standaloneSettings } from './standalone'
 
 export class NeedsPcError extends Error {
   constructor(what?: string) {
@@ -32,10 +33,11 @@ export function mergeDeep<T>(base: T, patch: unknown): T {
 }
 
 /** Settings a phone can change without its PC (they apply here, and reach the PC on the next sync). */
-const PHONE_SETTINGS = new Set(['theme', 'userName', 'persona', 'defaultLlm', 'defaultVoice', 'web', 'onboardingDone', 'civitai', 'stories'])
+const PHONE_SETTINGS = new Set(['theme', 'userName', 'persona', 'defaultLlm', 'defaultVoice', 'web', 'onboardingDone', 'civitai', 'stories', 'mind'])
 
 export function offlineSettings(): AppSettings | null {
-  const base = mirror.settings
+  // A phone on its own starts from its own settings (there's no PC copy to start from).
+  const base = mirror.settings ?? (isStandalone() ? standaloneSettings() : null)
   if (!base) return null
   return mergeDeep(base, pendingSettings())
 }
@@ -90,7 +92,7 @@ async function deleteDoc(col: unknown, id: string): Promise<void> {
 // ─── The transport ───────────────────────────────────────────────────────────
 
 const EMPTY_LISTS = new Set(['gen:recipes', 'gen:jobs', 'comfy:status', 'comfy:models', 'models:local', 'voice:engines', 'civitai:downloads', 'llama:models'])
-const QUIET = new Set(['gen:cancel', 'gen:clearFinished', 'models:changed', 'gpu:apply', 'remote:pairCancel'])
+const QUIET = new Set(['gen:cancel', 'gen:clearFinished', 'models:changed', 'gpu:apply', 'remote:pairCancel', 'app:log', 'llm:countTokens', 'llm:abort'])
 
 /**
  * Document calls. While the PC is away every mirrored collection is answered here (the rest are empty). In the
@@ -130,6 +132,8 @@ async function answer(channel: string, args: unknown[]): Promise<unknown> {
   // Past this point only while the PC is away (documents may stay local a moment longer, for the sync).
   if (!isEngaged()) return PASS
   if (EMPTY_LISTS.has(channel)) return []
+  // No harness runs without the PC: every chat is on Stitch's own loop with the phone's model.
+  if (channel === 'agents:status') return { harnesses: [] }
   if (QUIET.has(channel)) return undefined
   switch (channel) {
     case 'settings:get': {

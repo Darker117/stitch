@@ -86,6 +86,8 @@ export interface ModelStatus {
 export interface ChatTurn {
   role: 'system' | 'user' | 'assistant'
   content: string
+  /** Phone files (pictures / sound) for GGUF models with a projector (`config.projector`); others ignore them. */
+  media?: string[]
 }
 
 export interface TextGenerateOptions {
@@ -107,8 +109,32 @@ export interface TextGenerateOptions {
   /** Stop sequences; generation ends when the output contains one (it is trimmed). */
   stop?: string[]
   contextLength?: number
-  /** Extra model facts from the catalog (enableThinking, speculativeDecoding, sampler: null for NPU builds …). */
+  /** Extra model facts from the catalog (enableThinking, speculativeDecoding, sampler: null for NPU builds, a GGUF's
+   *  `projector` file, `lane: 'side'` = a one-off on the side so the chat's cache stays …). */
   config?: Record<string, unknown>
+}
+
+/** A text model speaking with its own voice (GGUF with a speech decoder: LFM3-Omni / LFM3-Audio). */
+export interface TextSpeakOptions {
+  requestId: string
+  dir: string
+  file: string
+  text: string
+  /** Language code (default 'en'). */
+  lang?: string
+  /** 'female' | 'male' | '' (the model's default). */
+  voice?: string
+  /** `speech` events with PCM chunks while it's made. */
+  stream?: boolean
+  contextLength?: number
+  config?: Record<string, unknown>
+}
+
+/** A chunk of a text model's speech: base64 16-bit PCM, little-endian mono. */
+export interface SpeechEvent {
+  requestId: string
+  pcm: string
+  rate: number
 }
 
 export interface TextEvent {
@@ -218,6 +244,8 @@ export interface StitchDevicePlugin {
   /** Stream a chat reply; `text` events carry deltas. Resolves with the full reply. */
   textGenerate(opts: TextGenerateOptions): Promise<{ text: string; stopReason: string; backend: DeviceBackend; tokensPerSecond?: number }>
   textAbort(opts: { requestId: string }): Promise<void>
+  /** A GGUF text model speaks (`speech` events when `stream`); abort with textAbort. */
+  textSpeak(opts: TextSpeakOptions): Promise<SpeakResult & { stop: string }>
 
   imageGenerate(opts: ImageGenerateOptions): Promise<ImageResult>
   imageCancel(opts: { jobId: string }): Promise<void>
@@ -246,6 +274,7 @@ export interface StitchDevicePlugin {
 
   addListener(event: 'download', fn: (e: DownloadEvent) => void): Promise<PluginListenerHandle>
   addListener(event: 'text', fn: (e: TextEvent) => void): Promise<PluginListenerHandle>
+  addListener(event: 'speech', fn: (e: SpeechEvent) => void): Promise<PluginListenerHandle>
   addListener(event: 'image', fn: (e: ImageEvent) => void): Promise<PluginListenerHandle>
   addListener(event: 'insets', fn: (e: { top: number; bottom: number; left: number; right: number; ime: number }) => void): Promise<PluginListenerHandle>
   addListener(event: 'webStatus', fn: (e: PhoneWebStatus) => void): Promise<PluginListenerHandle>

@@ -27,7 +27,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.random.Random
 
-data class ChatTurn(val role: String, val content: String)
+/** `media` = phone files (pictures / sound) for models with a projector (GGUF); other runtimes ignore them. */
+data class ChatTurn(val role: String, val content: String, val media: List<String> = emptyList())
 
 data class TextRequest(
     val requestId: String,

@@ -12,7 +12,7 @@ import { invoke } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ease, page, rise, spring, stagger } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
-import { isOffline, useOffline } from '@/lib/offline'
+import { useOffline, voiceAway } from '@/lib/offline'
 import { defaultLlm, type LlmChoice } from '@/lib/llm'
 import { openVoiceChat, useVoiceView } from '@/lib/voice-chat/view'
 import { noteTyping, setViewingChat } from '@/lib/mind-presence'
@@ -242,8 +242,8 @@ function Hero(): React.JSX.Element {
     agent
   })
 
-  // Voice chat runs on the PC (a phone reaches it through the PC link), so not while the phone is offline.
-  const offline = useOffline((s) => s.offline)
+  // Voice chat runs on the PC (a phone reaches it through the PC link) — offline only when the phone holds the call itself.
+  const offline = useOffline(voiceAway)
   const voice = offline
     ? undefined
     : async (): Promise<void> => {
@@ -401,10 +401,10 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
   // the shell's capsule. `?voice=1` (the start page's voice button) opens it on a fresh chat.
   const voice = useVoiceView((s) => s.expanded && s.chatId === id)
   useEffect(() => {
-    if (params.get('voice') === '1' && !isOffline()) openVoiceChat(id)
+    if (params.get('voice') === '1' && !voiceAway(useOffline.getState())) openVoiceChat(id)
     if (params.has('voice')) setParams({}, { replace: true })
   }, [])
-  const offline = useOffline((s) => s.offline)
+  const offline = useOffline(voiceAway)
   // Keeps the model label current when the chat follows the default model and connectors load late.
   useCollection('connectors')
   useCollection('workspaces')

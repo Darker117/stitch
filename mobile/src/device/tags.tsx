@@ -13,6 +13,8 @@ const TONE: Record<string, string> = {
   abliterated: 'var(--danger)',
   uncensored: 'var(--warning)',
   vision: 'var(--sunset-1)',
+  hearing: 'var(--sunset-4)',
+  speech: 'var(--sunset-6)',
   thinking: 'var(--sunset-2)',
   tools: 'var(--sunset-4)',
   multilingual: 'var(--sunset-3)',

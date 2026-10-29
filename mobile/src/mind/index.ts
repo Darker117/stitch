@@ -32,11 +32,13 @@ import { create } from 'zustand'
 import { createElement, lazy, Suspense } from 'react'
 import { phoneSlots } from '@/lib/offline'
 import { StitchMind, mindLinkHere, type MindLinkStatus } from './native'
+import { flushMind, installLocalMind, mindState, pendingForPc, setMindState, settledWithPc, takeSnapshot } from './local'
+import { isStandalone } from '@mobile/offline/standalone'
+import { App as CapApp } from '@capacitor/app'
 
 const RUNNER = 'com.stitch.mobile.thoughts'
 const LAST_KEY = 'stitch.mind.lastThought'
 const ASKED_KEY = 'stitch.mind.askedNotify'
-const SNAPSHOT = 'offline/mind.json'
 const DREAMS = 'offline/mind-dreams.json'
 const HOUR = 3_600_000
 const native = Capacitor.isNativePlatform()
@@ -149,20 +151,25 @@ function configureAll(): void {
 
 // ─── Dreams while away from the PC ───────────────────────────────────────────
 
-const dreamOn = (): boolean => !!mind()?.enabled && !!mind()?.phone?.dream
+const dreamOn = (): boolean => !!mind()?.enabled && (!!mind()?.phone?.dream || isStandalone())
 
+/** A fresh copy of the mind from the PC (it lives on here while the two are apart — `local.ts`). */
 async function keepSnapshot(): Promise<void> {
-  if (!dreamOn()) return
+  if (!mind()?.enabled) return
   const s = await invoke('mind:snapshot').catch(() => null)
-  if (s) await writeJson(SNAPSHOT, s).catch(() => {})
+  if (s) await takeSnapshot(s)
 }
 
-/** Dreams it had here go back into its mind. */
+/** What it lived here — its dreams, its conversations, what it kept in mind — goes back into its mind on the PC. */
 async function syncDreams(): Promise<void> {
   const dreams = (await readJson<PhoneDream[]>(DREAMS).catch(() => null)) ?? []
-  if (!dreams.length) return
-  const r = await invoke('mind:merge', { dreams }).catch(() => null)
-  if (r) await writeJson(DREAMS, []).catch(() => {})
+  const away = await pendingForPc()
+  if (!dreams.length && !away.lived.length && !away.adopt) return
+  const r = await invoke('mind:merge', { dreams, ...away }).catch(() => null)
+  if (!r) return
+  await writeJson(DREAMS, []).catch(() => {})
+  // Kept when the PC couldn't take it (its mind is off there): it goes the next time.
+  if (r.merged > 0 || r.adopted || !away.lived.length) await settledWithPc(!!r.adopted)
 }
 
 let dreaming = false
@@ -208,10 +215,10 @@ async function dreamAway(): Promise<void> {
   if (!model) return
   dreaming = true
   try {
-    const start = await readJson<MindState>(SNAPSHOT)
+    const start = await mindState()
     if (!start) return
     const { s, dream } = await dreamOnce(start, model)
-    await writeJson(SNAPSHOT, s)
+    setMindState(s)
     if (!dream) return
     const kept = (await readJson<PhoneDream[]>(DREAMS).catch(() => null)) ?? []
     await writeJson(DREAMS, [...kept, dream].slice(-30))
@@ -276,6 +283,8 @@ function openSoon(path: string, tries = 50): void {
 const PhoneMindLink = lazy(() => import('./PhoneStatus').then((m) => ({ default: m.PhoneMindLink })))
 
 export async function installMind(): Promise<void> {
+  installLocalMind()
+  if (native) void CapApp.addListener('pause', () => void flushMind()).catch(() => {})
   if (mindLinkHere) phoneSlots.mind = () => createElement(Suspense, { fallback: null }, createElement(PhoneMindLink))
   lastAt = Number((await Preferences.get({ key: LAST_KEY }).catch(() => ({ value: null }))).value ?? 0) || 0
   on('mind:thought', (t) => void deliver([t]))
@@ -308,10 +317,11 @@ export async function installMind(): Promise<void> {
         if (st && st.lastAt > lastAt) lastAt = st.lastAt
       }
       configureAll()
+      // What it lived here goes first (also a mind born on this phone, before the PC has one); then a fresh copy.
+      await syncDreams()
       if (mind()?.enabled) {
         const missed = await invoke('mind:thoughts', lastAt).catch(() => [] as MindThought[])
         await deliver(missed)
-        await syncDreams()
         await keepSnapshot()
       }
     })()

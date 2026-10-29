@@ -20,6 +20,7 @@ import { clearSettingsQueue, loadSettingsQueue } from './settings-queue'
 import { useOfflineMode } from './state'
 import { applyChoices, choose, chooseAll, later, noteOutage, queuePictures, refresh, reopen, startSync, useSync } from './sync'
 import { offlineTransport } from './transport'
+import { isStandalone, loadStandalone, setStandalone } from './standalone'
 
 const OfflineSettings = lazy(() => import('./PhoneOfflineSettings').then((m) => ({ default: m.PhoneOfflineSettings })))
 
@@ -82,12 +83,22 @@ function disengage(): void {
 
 /** Does this phone have an offline copy to open (boot decides between the app and the connect screen)? */
 export function offlineCopyExists(): boolean {
-  return hasCopy || !!mirror.meta?.syncedAt
+  // Work made on this phone that the PC hasn't taken yet (a standalone phone that paired, its sheet unsettled) counts:
+  // the phone opens into it rather than the connect screen.
+  return hasCopy || !!mirror.meta?.syncedAt || isStandalone() || Object.values(useJournal.getState().entries).some((e) => e.col !== 'assets')
+}
+
+/** Run on this phone alone (no PC, or none in reach and no copy yet): offline mode from an empty copy. */
+export async function startStandalone(): Promise<void> {
+  await setStandalone(true)
+  await mirror.load()
+  useOfflineMode.setState({ ready: true })
+  engage(true)
 }
 
 export async function installOffline(): Promise<void> {
   setOfflineTransport(offlineTransport)
-  await Promise.all([loadJournal(), loadLocalAssets(), loadMediaCache(), loadSettingsQueue()])
+  await Promise.all([loadJournal(), loadLocalAssets(), loadMediaCache(), loadSettingsQueue(), loadStandalone()])
   hasCopy = await mirror.hasCopy()
   void mirror.load().then(() => useOfflineMode.setState({ ready: true }))
 
@@ -111,6 +122,8 @@ export async function installOffline(): Promise<void> {
   const onLink = (state: string, prev: string | null): void => {
     if (state === 'ready') {
       everReady = true
+      // Paired with a PC at last: a companion from now on (the sync brings over what was made here).
+      if (isStandalone()) void setStandalone(false)
       disengage()
       if (prev !== 'ready') {
         const pairing = useLink.getState().pairing
@@ -137,6 +150,8 @@ export async function installOffline(): Promise<void> {
     if (s.state !== prev.state) onLink(s.state, prev.state)
   })
   onLink(useLink.getState().state, null)
+  // On its own: the copy answers from the start.
+  if (isStandalone()) engage(true)
 
   // Save what's pending when the app goes to the background (Android may kill it there).
   if (Capacitor.isNativePlatform()) {

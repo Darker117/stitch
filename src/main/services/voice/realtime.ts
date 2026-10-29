@@ -235,8 +235,8 @@ async function resolveVoice(voice?: CharacterVoice): Promise<Resolved> {
 
 // ─── Picking the voice in the voice chat window ──────────────────────────────
 
-type LocalEngine = Exclude<VoiceChatPick['engine'], 'elevenlabs'>
-const ENGINE_LABEL: Record<VoiceChatPick['engine'], string> = { kokoro: 'Kokoro', pocket: 'Pocket TTS', qwen3: 'Qwen3-TTS', elevenlabs: 'ElevenLabs' }
+type LocalEngine = Exclude<VoiceChatPick['engine'], 'elevenlabs' | 'phone'>
+const ENGINE_LABEL: Record<VoiceChatPick['engine'], string> = { kokoro: 'Kokoro', pocket: 'Pocket TTS', qwen3: 'Qwen3-TTS', elevenlabs: 'ElevenLabs', phone: 'This phone' }
 const ENGINE_KIND: Record<LocalEngine, VoiceConnector['kind']> = { kokoro: 'local-kokoro', pocket: 'local-pocket', qwen3: 'local-qwen' }
 
 const presetDetail = (labels: Record<string, string> | undefined): string | undefined =>
@@ -304,6 +304,8 @@ async function resolvePick(pick: VoiceChatPick): Promise<VoiceChatSession['voice
     await shareKey(c)
     return elevenVoice(c, p.voice.voiceId, name)
   }
+  // A phone's own voice (its voice chat without a PC) never reaches the PC's voice server.
+  if (p.engine === 'phone') throw new Error('That voice lives on your phone: it speaks in the phone’s own voice chat. Pick one of this PC’s voices.')
   if (!engineInstalled(p.engine)) throw new Error(`${ENGINE_LABEL[p.engine]} isn't installed on this PC.`)
   if (p.engine === 'kokoro') {
     const r = kokoroRequest(p.voice)

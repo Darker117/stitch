@@ -297,6 +297,13 @@ def gguf_models():
             p = os.path.join(d, n)
             if n.lower().endswith('.gguf') and 'mmproj' not in n.lower() and os.path.isfile(p):
                 out.append({'name': n, 'size': os.path.getsize(p)})
+            elif os.path.isdir(p):
+                # A folder with a model and its projector (mmproj — pictures, sound) is one model for llama-server's
+                # router, named after the folder (e.g. models/LFM3-Omni-2B/{LFM3-Omni-2B-Q4_0, mmproj-…}.gguf).
+                files = [f for f in os.listdir(p) if f.lower().endswith('.gguf') and os.path.isfile(os.path.join(p, f))]
+                if any('mmproj' not in f.lower() for f in files):
+                    size = sum(os.path.getsize(os.path.join(p, f)) for f in files)
+                    out.append({'name': n, 'size': size, 'folder': True, 'vision': any('mmproj' in f.lower() for f in files)})
     except OSError:
         pass
     return out

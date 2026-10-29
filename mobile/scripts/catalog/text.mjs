@@ -4,7 +4,7 @@
 // GGUF quant choice: Q4_0 wherever the repo has it — llama.cpp repacks Q4_0 for ARM's dotprod/i8mm kernels at load
 // time, and on a Pixel 8a it measured 40% faster at reading prompts and 17% faster at generating than Q4_K_M
 // (Qwen3 1.7B: 87 / 21 tok/s vs 50 / 17 on 4 threads). Repos without Q4_0 get Q4_K_M. Vision projectors (mmproj) are
-// not listed: the phone runtime is text-only.
+// listed only for models the phone runs with them (`config.projector`: LFM3-Omni, LFM3-VL — libmtmd).
 // contextLength is what the phone allocates (KV cache), not the model's trained maximum: 8192 for ≤ 2B, else 4096.
 
 const gguf = (id, repo, file, m) => ({ id, task: 'text', format: 'gguf', repo, file, backends: ['gpu', 'cpu'], ...m })
@@ -20,6 +20,38 @@ const nothink = (sampling) => ({ enableThinking: false, sampling })
 const think = (sampling) => ({ enableThinking: true, sampling })
 
 export const TEXT = [
+  // ─── LFM3 (Liquid, 2026-10-27; tri-hybrid conv + sliding-window + global attention; llama.cpp v0.8.0+) ─────────────
+  // Omni = text, pictures and sound in (its projector), text and speech out: the phone's all-in-one when it's used
+  // without a PC (the phone's voice chat hears and speaks with it). Liquid recommends greedy text; a little warmth
+  // keeps stories from looping.
+  gguf('lfm3-omni-2b-gguf', 'LiquidAI/LFM3-Omni-2B-GGUF', 'LFM3-Omni-2B-Q4_0.gguf', {
+    files: [
+      { repo: 'LiquidAI/LFM3-Omni-2B-GGUF', path: 'LFM3-Omni-2B-Q4_0.gguf' },
+      { repo: 'LiquidAI/LFM3-Omni-2B-GGUF', path: 'mmproj-LFM3-Omni-2B-Q8_0.gguf' }
+    ],
+    entry: 'LFM3-Omni-2B-Q4_0.gguf',
+    name: 'LFM3-Omni 2B', family: 'LFM3', params: 2, variant: 'standard', license: 'lfm1.0', recommended: true,
+    description: "Liquid's omni model: chats, sees pictures, hears recordings and speaks with its own voice — everything Stitch needs on a phone without a PC.",
+    tags: ['vision', 'hearing', 'speech', 'tools', 'multilingual'],
+    config: { ...nothink({ temperature: 0.3, topP: 0.95, topK: 50, minP: 0.1, repeatPenalty: 1.05 }), projector: 'mmproj-LFM3-Omni-2B-Q8_0.gguf', hears: true, speaks: true, voices: ['female', 'male'] }
+  }),
+  gguf('lfm3-1.7b-gguf', 'LiquidAI/LFM3-1.7B-GGUF', 'LFM3-1.7B-QAD-Q4_0.gguf', {
+    name: 'LFM3 1.7B', family: 'LFM3', params: 1.7, variant: 'standard', license: 'lfm1.0',
+    description: "Liquid's newest text model (quantization-aware 4-bit, about 1 GB): beats the 2.6B LFM2.5 at chat and tool use.",
+    tags: ['fast', 'tools', 'multilingual'], config: nothink({ temperature: 0.1, topP: 0.95, topK: 50, minP: 0, repeatPenalty: 1.1 })
+  }),
+  gguf('lfm3-vl-2b-gguf', 'LiquidAI/LFM3-VL-2B-GGUF', 'LFM3-VL-2B-QAD-Q4_0.gguf', {
+    files: [
+      { repo: 'LiquidAI/LFM3-VL-2B-GGUF', path: 'LFM3-VL-2B-QAD-Q4_0.gguf' },
+      { repo: 'LiquidAI/LFM3-VL-2B-GGUF', path: 'mmproj-LFM3-VL-2B-Q8_0.gguf' }
+    ],
+    entry: 'LFM3-VL-2B-QAD-Q4_0.gguf',
+    name: 'LFM3-VL 2B', family: 'LFM3', params: 1.9, variant: 'standard', license: 'lfm1.0',
+    description: "Liquid's vision model: reads photos, screenshots and documents on the phone.",
+    tags: ['vision', 'tools', 'multilingual'],
+    config: { ...nothink({ temperature: 0.1, topP: 0.95, topK: 50, minP: 0, repeatPenalty: 1.05 }), projector: 'mmproj-LFM3-VL-2B-Q8_0.gguf' }
+  }),
+
   // ─── Qwen3.5 (hybrid Gated-DeltaNet; natively multimodal, used here for text) ────────────────────────────────────
   gguf('qwen3.5-0.8b-gguf', 'unsloth/Qwen3.5-0.8B-GGUF', 'Qwen3.5-0.8B-Q4_0.gguf', {
     name: 'Qwen3.5 0.8B', family: 'Qwen3.5', params: 0.8, variant: 'standard', license: 'apache-2.0',

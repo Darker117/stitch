@@ -719,7 +719,8 @@ export type SheetSlot =
  */
 export interface VoiceChatPick {
   key: string
-  engine: 'kokoro' | 'pocket' | 'qwen3' | 'elevenlabs'
+  /** `phone` = a voice the phone app speaks with itself (its voice chat without a PC). */
+  engine: 'kokoro' | 'pocket' | 'qwen3' | 'elevenlabs' | 'phone'
   voice: CharacterVoice
   name?: string
 }

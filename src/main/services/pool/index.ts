@@ -254,7 +254,12 @@ function cleanInfo(v: unknown): PoolInfo | undefined {
   const b = i.battery as Record<string, unknown> | undefined
   if (b && typeof b.level === 'number') out.battery = { level: Math.max(0, Math.min(1, b.level)), charging: !!b.charging }
   if (typeof i.tempC === 'number' && i.tempC > 0 && i.tempC < 150) out.tempC = i.tempC
-  if (Array.isArray(i.models)) out.models = i.models.slice(0, 200).map((m: Record<string, unknown>) => ({ name: str(m.name, 200), size: num(m.size) })).filter((m) => m.name.toLowerCase().endsWith('.gguf'))
+  if (Array.isArray(i.models)) {
+    out.models = i.models
+      .slice(0, 200)
+      .map((m: Record<string, unknown>) => ({ name: str(m.name, 200), size: num(m.size), ...(m.folder === true ? { folder: true } : {}), ...(m.vision === true ? { vision: true } : {}) }))
+      .filter((m) => m.name && (m.folder || m.name.toLowerCase().endsWith('.gguf')) && !/[\\/]/.test(m.name))
+  }
   if (Array.isArray(i.builds)) out.builds = i.builds.slice(0, 20).map((x) => str(x, 40))
   if (i.ownBuild) out.ownBuild = true
   if (typeof i.fixedBuild === 'string' && /^b\d{1,8}$/.test(i.fixedBuild)) out.fixedBuild = i.fixedBuild
@@ -497,7 +502,7 @@ function syncConnectors(): void {
       void t.listen().then(() => changed())
       continue
     }
-    const infos: LlmModelInfo[] = models.map((m) => ({ id: routerId(m.name), name: `${routerId(m.name)} (${rec.name})`, sizeBytes: m.size }))
+    const infos: LlmModelInfo[] = models.map((m) => ({ id: routerId(m.name), name: `${routerId(m.name)} (${rec.name})`, sizeBytes: m.size, ...(m.vision ? { vision: true } : {}) }))
     const next: LlmConnector = {
       id,
       name: rec.name,

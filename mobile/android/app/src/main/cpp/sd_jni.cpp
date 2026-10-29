@@ -215,13 +215,12 @@ JNIEXPORT jbyteArray JNICALL Java_com_stitch_mobile_device_image_SdNative_genera
     sd_set_progress_callback(progress_cb, nullptr);
     sd_set_preview_callback(previews ? preview_cb : nullptr, previews ? PREVIEW_PROJ : PREVIEW_NONE, 1, true, false, nullptr);
 
-    sd_image_t * images = nullptr;
-    int count = 0;
+    sd_image_generation_result_t * result = nullptr;
     bool ok = false;
     take_error("");
     try {
         sd_cancel_generation(ctx, SD_CANCEL_RESET);
-        ok = generate_image(ctx, &g, &images, &count);
+        ok = generate_image(ctx, &g, &result);
     } catch (const std::exception & e) {
         std::lock_guard<std::mutex> lock(g_err_mutex);
         g_last_error = e.what();
@@ -231,13 +230,13 @@ JNIEXPORT jbyteArray JNICALL Java_com_stitch_mobile_device_image_SdNative_genera
     sd_set_preview_callback(nullptr, PREVIEW_NONE, 1, true, false, nullptr);
     g_cb = Callbacks{};
 
-    if (!ok || count < 1 || !images || !images[0].data) {
-        if (images) free_sd_images(images, count);
+    if (!ok || !result || result->count < 1 || !result->items || !result->items[0].image.data) {
+        if (result) free_sd_image_generation_result(result);
         throw_java(env, take_error("Image generation failed"));
         return nullptr;
     }
     // [width u32 LE][height u32 LE][RGB bytes]
-    const sd_image_t & img = images[0];
+    const sd_image_t & img = result->items[0].image;
     uint32_t w = img.width, h = img.height;
     std::vector<uint8_t> out(8 + (size_t) w * h * 3);
     for (int b = 0; b < 4; b++) {
@@ -251,7 +250,7 @@ JNIEXPORT jbyteArray JNICALL Java_com_stitch_mobile_device_image_SdNative_genera
         o[1] = img.channel > 1 ? px[1] : px[0];
         o[2] = img.channel > 2 ? px[2] : px[0];
     }
-    free_sd_images(images, count);
+    free_sd_image_generation_result(result);
     jbyteArray arr = env->NewByteArray((jsize) out.size());
     env->SetByteArrayRegion(arr, 0, (jsize) out.size(), reinterpret_cast<const jbyte *>(out.data()));
     return arr;

@@ -15,6 +15,7 @@ import { errorText, invoke, on } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ease, spring, springSoft } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
+import { useOffline } from '@/lib/offline'
 import { useVoiceChat, voiceLevels, type VoicePhase } from '@/lib/voice-chat/conversation'
 import { endVoiceChat, tail, useVoiceView, VOICE_LABEL } from '@/lib/voice-chat/view'
 import { VoiceOrb } from '@/components/voice-orb'
@@ -323,6 +324,18 @@ function Setup({ status, error, onInstall, onVoices }: { status: VoiceChatStatus
     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={spring} className="glass hairline mt-6 w-full max-w-[440px] rounded-2xl p-4 text-[12.5px] text-fg-2">
       {status.remote ? (
         <p>Voice chat runs on this PC, but Stitch Voice is set to a server on another machine (Connectors → Stitch Voice).</p>
+      ) : status.phone ? (
+        <>
+          <p className="text-fg">Talk out loud with no PC.</p>
+          <p className="mt-1.5">
+            On its own, this phone listens and answers with a model that hears and speaks: LFM3-Omni (about 1.6 GB). Get it once and voice chat works anywhere — it waits until you’re done and stops when you cut in.
+          </p>
+          {useOffline.getState().openModels && (
+            <Button size="sm" variant="primary" className="mt-3" onClick={() => useOffline.getState().openModels?.('text')}>
+              Get LFM3-Omni
+            </Button>
+          )}
+        </>
       ) : !status.engine ? (
         <>
           <p>Voice chat speaks with a local voice. Install Kokoro (the fastest), Pocket TTS or Qwen3-TTS first.</p>

@@ -10,6 +10,7 @@ import { StitchDevice, type ChatTurn } from './plugin'
 import { inUse } from './idle-unload'
 import { deviceOnly, modelById, readyModels, resolveBackend, useDevice, BACKEND_LABEL } from './store'
 import { thinkSplitter } from './think'
+import { phoneMediaFile } from './media-files'
 
 export const PHONE_LLM_ID = 'phone-llm'
 
@@ -18,12 +19,13 @@ export const PHONE_STORY_CONTEXT = 4096
 
 /**
  * The on-device model that answers requests meant for PC models (while the PC is away, or with "Only this
- * phone"): the one picked in Settings → Phone, else a recommended one, else the first downloaded.
+ * phone"): the one picked in Settings → Phone, else the all-in-one (LFM3-Omni: sees, hears, speaks) when it's
+ * downloaded, else a recommended one, else the first downloaded.
  */
 export function phoneTextModel(): CatalogModel | undefined {
   const ready = readyModels('text')
   const want = useDevice.getState().prefs.textModel
-  return ready.find((m) => m.id === want) ?? ready.find((m) => m.recommended) ?? ready[0]
+  return ready.find((m) => m.id === want) ?? ready.find((m) => m.recommended && m.config?.speaks === true) ?? ready.find((m) => m.recommended) ?? ready[0]
 }
 
 /** Does this request run on the phone (its own connector, "Only this phone", or the PC is away)? */
@@ -46,10 +48,14 @@ export function phoneLlmConnector(): LlmConnector {
       id: m.id,
       name: m.name,
       contextLength: m.contextLength,
-      description: `${m.family} · ${BACKEND_LABEL[resolveBackend('text', m)]}`
+      description: `${m.family} · ${BACKEND_LABEL[resolveBackend('text', m)]}`,
+      ...(sees(m) ? { vision: true } : {})
     }))
   }
 }
+
+/** A GGUF with a projector (`config.projector`) takes pictures (and, with `config.hears`, sound). */
+export const sees = (m: CatalogModel): boolean => m.format === 'gguf' && typeof m.config?.projector === 'string'
 
 type Schema = { properties?: Record<string, { type?: string; enum?: string[] }>; required?: string[] }
 
@@ -74,12 +80,12 @@ Tools:
 ${lines.join('\n')}`
 }
 
-/** Flatten the app's messages into plain chat turns the on-device runtime understands. */
-function turns(req: LlmRequest): { system?: string; messages: ChatTurn[] } {
+/** Flatten the app's messages into plain chat turns the on-device runtime understands (pictures stay as sources). */
+function turns(req: LlmRequest): { system?: string; messages: (ChatTurn & { images?: string[] })[] } {
   let system = req.system ?? ''
   if (req.json) system += `${system ? '\n\n' : ''}Reply with a single JSON object only — no prose, no code fences.`
   if (req.tools?.length) system += `${system ? '\n\n' : ''}${toolGuide(req.tools)}`
-  const messages: ChatTurn[] = []
+  const messages: (ChatTurn & { images?: string[] })[] = []
   for (const m of req.messages as LlmMessage[]) {
     if (m.role === 'system') {
       system += `${system ? '\n\n' : ''}${m.content}`
@@ -87,17 +93,23 @@ function turns(req: LlmRequest): { system?: string; messages: ChatTurn[] } {
     }
     const role = m.role === 'assistant' ? 'assistant' : 'user'
     const content = m.role === 'tool' ? `(tool result) ${m.content}` : m.content
-    if (!content.trim()) continue
+    const images = role === 'user' ? (m.images ?? []) : []
+    if (!content.trim() && !images.length) continue
     // Merge consecutive same-role turns (templates expect alternation).
     const last = messages[messages.length - 1]
-    if (last && last.role === role) last.content += `\n\n${content}`
-    else messages.push({ role, content })
+    if (last && last.role === role) {
+      last.content += `\n\n${content}`
+      if (images.length) last.images = [...(last.images ?? []), ...images]
+    } else messages.push({ role, content, ...(images.length ? { images } : {}) })
   }
   if (!messages.length || messages[0].role !== 'user') messages.unshift({ role: 'user', content: 'Begin.' })
   return { system: system || undefined, messages }
 }
 
 const running = new Map<string, { off: Promise<PluginListenerHandle> }>()
+
+/** Pictures a phone model reads at most per request (the newest). */
+const MAX_PICTURES = 3
 
 async function generate(req: LlmRequest, requestId: string, onDelta: (t: string) => void, onReasoning: (t: string) => void): Promise<LlmResult> {
   const own = req.connectorId === PHONE_LLM_ID
@@ -112,7 +124,17 @@ async function generate(req: LlmRequest, requestId: string, onDelta: (t: string)
   })
   running.set(requestId, { off })
   try {
-    const { system, messages } = turns(req)
+    const { system, messages: shaped } = turns(req)
+    // Pictures go to models that see — the newest few (each costs hundreds of tokens on the phone); others get the words.
+    let budget = sees(m) ? MAX_PICTURES : 0
+    const messages: ChatTurn[] = []
+    for (let i = shaped.length - 1; i >= 0; i--) {
+      const { images, ...turn } = shaped[i]
+      const take = budget > 0 && images?.length ? images.slice(-budget) : []
+      budget -= take.length
+      const media = take.length ? await Promise.all(take.map((src) => phoneMediaFile(src))) : []
+      messages.unshift(media.length ? { ...turn, media } : turn)
+    }
     const res = await inUse('text', () => StitchDevice.textGenerate({
       requestId,
       modelId: m.id,

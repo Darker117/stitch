@@ -91,6 +91,8 @@ export interface VoiceChatStatus {
   ready: boolean
   /** The voice server runs on another machine: voice chat needs it on this PC. */
   remote?: boolean
+  /** The call runs on this phone (no PC): it needs a downloaded model that hears (LFM3-Omni). */
+  phone?: boolean
   installing?: { label: string; step: number; steps: number; detail?: string }
   error?: string
   /** What the install downloads (bytes, about). */
@@ -110,7 +112,7 @@ export interface VoiceChatSession {
 
 /** The voice a call speaks with: `tags` = it performs ElevenLabs audio tags ("[laughs]"), so the model may write them. */
 export interface VoiceChatVoice {
-  engine: 'kokoro' | 'pocket' | 'qwen3' | 'elevenlabs'
+  engine: 'kokoro' | 'pocket' | 'qwen3' | 'elevenlabs' | 'phone'
   name: string
   note?: string
   tags?: boolean
@@ -131,7 +133,7 @@ export interface VoiceChatVoiceOption {
   name: string
   /** "American English · female", "Clone · Pocket TTS"… */
   detail?: string
-  group: 'yours' | 'kokoro' | 'pocket' | 'qwen3' | 'elevenlabs'
+  group: 'yours' | 'kokoro' | 'pocket' | 'qwen3' | 'elevenlabs' | 'phone'
   pick: import('./types').VoiceChatPick
   /** Your characters: their picture. */
   avatarAssetId?: string

@@ -11,7 +11,7 @@ import { rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { nanoid } from 'nanoid'
 import type { MindState, Stimulus, TraitName } from '@shared/mind/types'
-import type { MindFelt, MindFeltRequest, MindInside, MindMemoryView, MindPresence, MindRecall, MindSettings, MindStatus, MindThought, PhoneDream } from '@shared/mind/view'
+import type { MindFelt, MindFeltRequest, MindInside, MindMemoryView, MindPresence, MindRecall, MindSettings, MindStatus, MindThought, PhoneDream, PhoneLived } from '@shared/mind/view'
 import type { Asset, Chat, GenJob, RecipeInfo } from '@shared/types'
 import { onOriginDone } from '../comfy/jobs'
 import {
@@ -1165,22 +1165,53 @@ function reset(): void {
 
 // ─── The phone's copy (it dreams there while it can't reach this PC) ─────────
 
-/** The mind as the phone keeps it: everything but the embeddings (only this PC searches by meaning). */
+/**
+ * The mind as the phone keeps it: everything but the embeddings (only this PC searches by meaning). The phone lives
+ * on with it while it can't reach this PC (its chats' felt sense, its words, keeping things in mind, dreaming), and
+ * what it lived comes back through `mind:merge`.
+ */
 function snapshotForPhone(): MindState | null {
-  if (!state || !cfg().phone?.dream) return null
+  if (!state || !cfg().enabled) return null
   return { ...state, memories: state.memories.map(({ vec: _vec, ...m }) => m), pending: [] }
 }
 
 const merged = new Set<string>()
+
+/** A mind that hasn't lived yet (just born here): a phone's own takes its place. */
+const newborn = (s: MindState): boolean => s.memories.length <= 3 && (s.clock.sessions ?? 0) <= 1
 
 /**
  * Dreams it had on the phone while the two were apart: each joins its memory in order (its time is when the phone
  * dreamt it), the memories it replayed are rehearsed and softened, its insights become beliefs — as if it had slept
  * here.
  */
-function mergeFromPhone(dreams: PhoneDream[]): { merged: number } {
+function mergeFromPhone(req: { dreams?: PhoneDream[]; lived?: PhoneLived[]; adopt?: MindState }): { merged: number; adopted?: boolean } {
+  // A mind born on a phone that had no PC comes here whole when this PC has none yet (or one that hasn't lived).
+  if (req.adopt && (state ? newborn(state) : !existsSync(file()))) {
+    const came = log(req.adopt, 'moment', 'Came over from the phone it was born on.', Date.now())
+    if (state) set(came)
+    else {
+      mkdirSync(dir(), { recursive: true })
+      writeFileSync(`${file()}.tmp`, JSON.stringify(came))
+      renameSync(`${file()}.tmp`, file())
+    }
+    status()
+    return { merged: 0, adopted: true }
+  }
   if (!state) return { merged: 0 }
   let n = 0
+  // What it lived on the phone, in order, as if it had happened here (each at its own time).
+  for (const e of [...(req.lived ?? [])].sort((a, b) => a.at - b.at)) {
+    if (merged.has(e.id)) continue
+    merged.add(e.id)
+    const c = { ...ctx(), now: Math.min(Date.now(), e.at) }
+    if (e.kind === 'heard' || e.kind === 'said') state = perceive(state, { kind: e.kind, text: e.text, at: e.at, channel: e.channel, chatId: e.chatId }, c).s
+    else if (e.kind === 'tool') state = perceive(state, { kind: 'tool', name: e.name, ok: e.ok, summary: e.summary, at: e.at, chatId: e.chatId }, c).s
+    else if (e.kind === 'keep') state = keepOnPurpose(state, e.what, e.why, c).s
+    else if (e.kind === 'revise') state = reviseMemory(state, { about: e.about, add: e.add, correct: e.correct, why: e.why }, c).s
+    n++
+  }
+  const dreams = req.dreams ?? []
   for (const d of [...dreams].sort((a, b) => a.at - b.at)) {
     if (merged.has(d.id) || state.memories.some((m) => m.kind === 'dream' && m.text === d.reading.dream)) continue
     merged.add(d.id)
@@ -1268,7 +1299,7 @@ export function registerMind(): void {
     return { chatId: sil.chatId, silence: state?.silence ?? null }
   })
   handle('mind:snapshot', () => snapshotForPhone())
-  handle('mind:merge', (req) => mergeFromPhone(req?.dreams ?? []))
+  handle('mind:merge', (req) => mergeFromPhone(req ?? {}))
   handle('mind:laya', async (action) => {
     await layaControl(action)
     return snapshot()

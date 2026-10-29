@@ -12,7 +12,7 @@ import type { ID } from '@shared/types'
 import { on } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
-import { useOffline } from '@/lib/offline'
+import { useOffline, voiceAway } from '@/lib/offline'
 import { useVoiceChat, voiceLevels } from '@/lib/voice-chat/conversation'
 import { chatPath, endVoiceChat, tail, useVoiceView, VOICE_LABEL } from '@/lib/voice-chat/view'
 import { VoiceOrb } from '@/components/voice-orb'
@@ -28,6 +28,7 @@ export function VoiceFloat(): React.JSX.Element {
   const expanded = useVoiceView((s) => s.expanded)
   const viewChat = useVoiceView((s) => s.chatId)
   const offline = useOffline((s) => s.offline)
+  const away = useOffline(voiceAway)
 
   // Leaving the chat folds its full view into the capsule (voice mode that never started a call just closes).
   useEffect(() => {
@@ -39,9 +40,10 @@ export function VoiceFloat(): React.JSX.Element {
     } else view.close()
   }, [pathname])
 
-  // A phone that lost its PC can't go on talking (the call runs through the PC).
+  // A phone that lost its PC can't go on talking through it (a call the phone holds itself goes on).
   useEffect(() => {
-    if (offline && (useVoiceChat.getState().phase !== 'off' || useVoiceView.getState().chatId)) endVoiceChat()
+    const vc = useVoiceChat.getState()
+    if (offline && vc.voice?.engine !== 'phone' && (vc.phase !== 'off' || useVoiceView.getState().chatId)) endVoiceChat()
   }, [offline])
 
   // The call's chat was deleted: hang up (its next turn would write the chat back).
@@ -55,7 +57,7 @@ export function VoiceFloat(): React.JSX.Element {
     []
   )
 
-  const full = expanded && !!viewChat && pathname === chatPath(viewChat) && !offline
+  const full = expanded && !!viewChat && pathname === chatPath(viewChat) && !away
   const show = phase !== 'off' && !!callChat && !full
   return <AnimatePresence>{show && callChat && <Capsule key="voice-capsule" chatId={callChat} pathname={pathname} />}</AnimatePresence>
 }
