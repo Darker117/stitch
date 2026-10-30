@@ -75,6 +75,8 @@ const BLOCKED = new Set<string>([
   'remote:pairStart',
   'remote:pairCancel',
   'remote:r1Pair',
+  'serve:newKey',
+  'serve:dropKey',
   // Devices lending their hardware are paired and removed on the PC.
   'pool:pair',
   'pool:pairCancel',

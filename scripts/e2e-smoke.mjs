@@ -5,7 +5,7 @@
 // a 20 s long scene (two clips, the second on H3 Reference from the first's last frame, joined), a chat turn, a story
 // made, started and played, then every page visited — any page that shows its error card, any error in the window's console
 // and any ERROR in main's log fails the run.
-//   node scripts/e2e-smoke.mjs [--skip-build] [--keep] [--only image,video,scene,chat,story,game,ocr,pages] [--ocr <folder with det.onnx, rec.onnx, rec.yml>] [--shots <dir>]
+//   node scripts/e2e-smoke.mjs [--skip-build] [--keep] [--only image,video,scene,chat,story,game,ocr,serve,pages] [--ocr <folder with det.onnx, rec.onnx, rec.yml>] [--shots <dir>]
 // (without --ocr the text reader is only asked whether it's installed — nothing downloads)
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -572,6 +572,68 @@ async function main() {
       await run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true`)
     } catch (e) {
       check('the text reader and Edit picture', false, String(e).slice(0, 300))
+    }
+  }
+
+  if (want('serve')) {
+    console.log('\nthe model server (other apps, OpenAI-compatible)')
+    try {
+      const port = await freePort()
+      await run(`await window.stitch.invoke('settings:update', { serve: { on: true, port: ${port}, unloadAfter: 0 } }); return true`)
+      const st = await until(`const s = await window.stitch.invoke('serve:status'); return s.urls.length ? s : false`, 'the server listening', 20_000)
+      check('it answers on 127.0.0.1', st.urls[0] === `http://127.0.0.1:${port}/v1`, JSON.stringify(st.urls))
+      const base = `http://127.0.0.1:${port}/v1`
+      const noKey = await fetch(`${base}/models`)
+      check('a call without a key is refused', noKey.status === 401, noKey.status)
+      const made = await run(`return await window.stitch.invoke('serve:newKey', 'e2e app')`)
+      const auth = { authorization: `Bearer ${made.secret}` }
+      check('a key is made (shown once, kept as a fingerprint)', /^sk-stitch-/.test(made.secret) && made.key.preview.endsWith(made.secret.slice(-4)), JSON.stringify(made.key))
+      const page = await fetch(`${base}/models`, { headers: { ...auth, origin: 'https://evil.example' } })
+      check('a web page is refused while CORS is off', page.status === 403, page.status)
+      const list = await (await fetch(`${base}/models`, { headers: auth })).json()
+      const ids = (list.data ?? []).map((m) => m.id)
+      check('it lists text, picture, edit and voice models', ['stitch', 'mock-llm::mock', 'stitch-image', 'stitch-edit', 'qwen21-t2i', 'stitch-voice'].every((x) => ids.includes(x)), ids.join(', '))
+      const chat = await (await fetch(`${base}/chat/completions`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'gpt-4o-mini', messages: [{ role: 'user', content: 'hi' }] }) })).json()
+      check('chat completions run on the default text model', /Hello from the mock model/.test(chat.choices?.[0]?.message?.content ?? ''), JSON.stringify(chat).slice(0, 300))
+      const sse = await (await fetch(`${base}/chat/completions`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'mock', stream: true, messages: [{ role: 'user', content: 'hi' }] }) })).text()
+      const streamed = sse.split('\n').filter((l) => l.startsWith('data: {')).map((l) => JSON.parse(l.slice(6)).choices?.[0]?.delta?.content ?? '').join('')
+      check('…streamed too, by the model’s own id', /Hello from the mock model/.test(streamed) && sse.includes('[DONE]'), sse.slice(0, 200))
+      const gen = await (await fetch(`${base}/images/generations`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'qwen21-t2i', prompt: 'e2e: a red kite over dunes', size: '1024x1536', n: 1 }) })).json()
+      const png = Buffer.from(gen.data?.[0]?.b64_json ?? '', 'base64')
+      check('images/generations paints a picture (b64_json)', png.length > 100 && png.subarray(1, 4).toString() === 'PNG', JSON.stringify(gen).slice(0, 300))
+      const kept = await run(`return (await window.stitch.invoke('db:list', 'assets')).filter((a) => a.origin?.type === 'apps' && !a.hidden).map((a) => ({ prompt: a.prompt ?? a.params?.prompt, aspect: a.params?.aspect }))`)
+      check('…saved to the library as made by an app', kept.some((k) => /red kite/.test(k.prompt ?? '') && k.aspect === '2:3'), JSON.stringify(kept))
+      const form = new FormData()
+      form.append('model', 'stitch-edit')
+      form.append('prompt', 'make the kite blue')
+      form.append('image[]', new Blob([png], { type: 'image/png' }), 'kite.png')
+      const edit = await fetch(`${base}/images/edits`, { method: 'POST', headers: auth, body: form })
+      const ej = await edit.json()
+      const out = Buffer.from(ej.data?.[0]?.b64_json ?? '', 'base64')
+      check('images/edits changes a picture sent as multipart', edit.status === 200 && out.subarray(1, 4).toString() === 'PNG', JSON.stringify(ej).slice(0, 300))
+      const viaJson = await (await fetch(`${base}/images/edits`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ prompt: 'add a moon', images: [{ image_url: `data:image/png;base64,${png.toString('base64')}` }], response_format: 'url' }) })).json()
+      const url = viaJson.data?.[0]?.url
+      const fetched = url ? await fetch(url) : null
+      check('…or as JSON with data: URLs, answered with a link', !!fetched?.ok && (await fetched.arrayBuffer()).byteLength > 100, JSON.stringify(viaJson).slice(0, 300))
+      const wrong = await fetch(`${base}/images/generations`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'not-a-model', prompt: 'x' }) })
+      check('an unknown picture model falls back to Stitch’s pick', wrong.status === 200, wrong.status)
+      const missing = await fetch(`${base}/responses`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: '{"input":"hi"}' })
+      check('an endpoint it doesn’t have says so', missing.status === 404 && /doesn't answer/.test((await missing.json()).error?.message ?? ''), missing.status)
+      const log = await run(`return (await window.stitch.invoke('serve:status')).calls.map((c) => ({ path: c.path, status: c.status, ran: c.ran, sent: c.sent }))`)
+      check('the server log shows the calls with what they sent', log.some((c) => c.path === '/v1/images/edits' && c.status === 200 && /multipart/.test(c.sent ?? '') && /image\[\]:file/.test(c.sent ?? '')), JSON.stringify(log.slice(0, 4)))
+      const switched = JSON.parse(await run(`const r = await window.__agentTools.run('model_server', { action: 'use', model: 'mock' }, {}); return r.text`))
+      const now = await run(`return (await window.stitch.invoke('settings:get')).defaultLlm`)
+      check('model_server use switches Stitch’s text model', switched.ask_for === 'mock-llm::mock' && now?.connectorId === 'mock-llm' && now?.model === 'mock', JSON.stringify({ switched, now }))
+      await run(`location.hash = '#/settings?tab=server&load=1'; return true`)
+      const picker = await until(`const d = document.querySelector('[role=dialog]'); return d && /Load model/.test(d.textContent) && /In use/.test(d.textContent) ? d.textContent.slice(0, 120) : false`, 'the Load model picker opening from ?load=1', 20_000)
+      check('Settings → Model server opens its picker, the text model in use marked', !!picker, picker)
+      await run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); location.hash = '#/'; return true`)
+      await run(`await window.stitch.invoke('settings:update', { serve: { on: false } }); return true`)
+      await until(`return !(await window.stitch.invoke('serve:status')).urls.length`, 'the server stopping', 10_000)
+      const gone = await fetch(`${base}/models`, { headers: auth }).then(() => 'answered').catch(() => 'closed')
+      check('turned off, it stops answering', gone === 'closed', gone)
+    } catch (err) {
+      check('model server', false, err.message)
     }
   }
 

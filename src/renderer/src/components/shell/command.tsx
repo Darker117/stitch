@@ -88,6 +88,17 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
         }
       },
       {
+        id: 'textmodel',
+        label: 'Switch text model',
+        hint: 'Load one and use it everywhere in Stitch (Model server)',
+        icon: <Bot />,
+        group: 'Actions',
+        run: () => {
+          onClose()
+          navigate('/settings?tab=server&load=1')
+        }
+      },
+      {
         id: 'freegpu',
         label: 'Free GPU memory',
         hint: 'Unload every model',

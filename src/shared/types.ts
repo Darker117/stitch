@@ -94,6 +94,8 @@ export interface AppSettings {
   comfyManager?: boolean
   /** ComfyUI built into Stitch (`@shared/comfy-engine`): where it lives, which ComfyUI runs, start / update / other apps. */
   comfyEngine?: import('./comfy-engine').ComfyEngineSettings
+  /** Stitch's model server for other apps (`@shared/serve`, Settings → Model server): off until turned on. */
+  serve?: import('./serve').ServeSettings
   /** ArtCraft's engines (FilmCraft, EffectCraft) behind the Studio: keep them up to date from their releases (default on). */
   craft?: { autoUpdate?: boolean }
   /**
@@ -426,7 +428,7 @@ export interface Asset {
    * `three` = the 3D studio (id = 'studio'; `sub`: 'picture' = a picture to make a model from, 'model' = a 3D model,
    * 'motion' = an animation, 'export' = a model exported with its rig / animations).
    */
-  origin?: { type: 'adventure' | 'scenario' | 'character' | 'chat' | 'studio' | 'timeline' | 'flow' | 'generate' | 'music' | 'daw' | 'production' | 'comfyui' | 'three' | 'scene' | 'mind'; id: ID; sub?: ID }
+  origin?: { type: 'adventure' | 'scenario' | 'character' | 'chat' | 'studio' | 'timeline' | 'flow' | 'generate' | 'music' | 'daw' | 'production' | 'comfyui' | 'three' | 'scene' | 'mind' | 'apps'; id: ID; sub?: ID }
   /**
    * Deleted from the library while still in use (profile avatar, a character, a cover…): left out of
    * `useCollection('assets')` lists but still found by id, so what uses it keeps working. Main drops it

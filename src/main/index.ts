@@ -39,6 +39,7 @@ import { registerPool, shutdownPool } from './services/pool'
 import { isStrataOrigin, registerStrata, shutdownStrata, strataGiveWay } from './services/strata'
 import { setBeforeRender } from './services/comfy/jobs'
 import { registerGpuMemory } from './services/gpu-memory'
+import { registerServe, shutdownServe } from './services/serve'
 import { registerFlows } from './services/flows'
 import { registerMusic, shutdownMusic } from './services/music'
 import { registerCraft, shutdownCraft } from './services/craft'
@@ -451,6 +452,7 @@ void app.whenReady().then(() => {
   step('registerLlama', () => registerLlama())
   step('registerStrata', () => registerStrata())
   step('registerGpuMemory', () => registerGpuMemory())
+  step('registerServe', () => registerServe())
   step('registerFlows', () => registerFlows())
   step('registerMusic', () => registerMusic())
   step('registerWebRadio', () => registerWebRadio())
@@ -475,6 +477,7 @@ app.on('before-quit', () => {
   shutdownComfy()
   shutdownOcr()
   shutdownVoice()
+  shutdownServe()
   shutdownVoiceStudio()
   shutdownWeb()
   shutdownLlama()

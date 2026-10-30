@@ -640,5 +640,83 @@ export const tools: AppTool[] = [
       }
       return fail('action is list, set, add or remove.')
     }
+  },
+  {
+    spec: {
+      name: 'model_server',
+      group: 'system',
+      description:
+        'Stitch’s model server for other apps (Settings → Model server): an OpenAI-compatible address like LM Studio’s — rabbit OS3’s Local model, chat apps, scripts — serving Stitch’s text models, pictures (painted and edited on its GPUs, saved to the library), voice and speech-to-text. status (on, addresses, keys by name, settings, the last calls); models (what it serves and the name an app asks for: stitch = the default text model, stitch-image, stitch-edit, stitch-voice, stitch-hear, every text model’s id, every image recipe’s id); use (model: a text model’s id, its own id or its name — Stitch’s text model everywhere from then on, the one Settings → General shows; it loads when it runs on this PC); log; set (on, host "local" | "lan", port, require_key, cors, unload_after minutes — turning it on, serving it on the network, dropping the key or allowing web pages always needs the user’s yes). Keys are made and revoked by the user on that page; their secret is never shown to agents.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['status', 'models', 'use', 'log', 'set'] },
+          model: { type: 'string', description: 'use: the text model (its id from models, its own id, or its name).' },
+          on: { type: 'boolean' },
+          host: { type: 'string', enum: ['local', 'lan'], description: 'set: this PC only, or this PC and the network (private / Tailscale peers).' },
+          port: { type: 'number', description: 'set: default 47850.' },
+          require_key: { type: 'boolean', description: 'set: every call needs one of its keys (default on).' },
+          cors: { type: 'boolean', description: 'set: web pages may call it.' },
+          unload_after: { type: 'number', description: 'set: minutes idle before what it loaded lets go (0 = never).' },
+          ...CONFIRM
+        },
+        required: ['action']
+      }
+    },
+    ui: { running: 'Working on the model server', done: 'Worked on the model server', icon: Server, detail: 'action' },
+    run: async (args, ctx) => {
+      const action = str(args.action)
+      const st = await invoke('serve:status')
+      const view = (s: typeof st): Record<string, unknown> => ({
+        on: s.on,
+        addresses: s.urls,
+        error: s.error,
+        reachable_from: s.host === 'lan' ? 'this PC and the network' : 'this PC',
+        port: s.port,
+        require_key: s.requireKey,
+        keys: s.keys.map((k) => ({ name: k.name, made: new Date(k.createdAt).toISOString(), last_used: k.lastUsedAt ? new Date(k.lastUsedAt).toISOString() : null })),
+        cors: s.cors,
+        unload_after_minutes: s.unloadAfter,
+        answering_now: s.busy
+      })
+      const calls = (s: typeof st, n: number): Record<string, unknown>[] =>
+        s.calls.slice(0, n).map((c) => ({ at: new Date(c.at).toISOString(), call: `${c.method} ${c.path}`, status: c.status, ms: c.ms, model: c.model, ran: c.ran, client: c.client, sent: c.sent, error: c.error }))
+      if (action === 'status') return ok({ ...view(st), last_calls: calls(st, 5) })
+      if (action === 'log') return ok({ calls: calls(st, 40) })
+      if (action === 'models') return ok({ models: (await invoke('serve:models')).map((m) => ({ ask_for: m.id, name: m.name, kind: m.type, ...(m.tags?.length ? { tags: m.tags } : {}), ...(m.auto ? { stitch_picks: true } : {}) })) })
+      if (action === 'use') {
+        const want = str(args.model).toLowerCase()
+        if (!want) return fail('Say which text model (model).')
+        const text = (await invoke('serve:models')).filter((m) => m.type === 'text' && !m.auto && m.connectorId && m.model)
+        const hit = text.find((m) => m.id.toLowerCase() === want) ?? text.find((m) => m.model!.toLowerCase() === want) ?? text.find((m) => m.name.toLowerCase() === want) ?? text.find((m) => m.name.toLowerCase().includes(want) || m.model!.toLowerCase().includes(want))
+        if (!hit) return fail(`No text model matches "${str(args.model)}" — model_server models lists them.`)
+        await useSettings.getState().update({ defaultLlm: { connectorId: hit.connectorId!, model: hit.model! } })
+        if (hit.connectorKind === 'llamacpp') void invoke('llama:load', { model: hit.model }).catch(() => {})
+        else if (hit.connectorKind === 'lmstudio') void invoke('llm:load', hit.connectorId!, hit.model!, {}).catch(() => {})
+        return ok({ text_model: hit.name, ask_for: hit.id, loading: hit.connectorKind === 'llamacpp' || hit.connectorKind === 'lmstudio' })
+      }
+      if (action !== 'set') return fail('action is status, models, use, log or set.')
+      if (isPhone) return fail('The model server is set on the PC.')
+      const cur = useSettings.getState().settings?.serve ?? {}
+      const patch: Record<string, unknown> = {}
+      if (typeof args.on === 'boolean') patch.on = args.on
+      if (args.host === 'local' || args.host === 'lan') patch.host = args.host
+      const port = typeof args.port === 'number' ? args.port : undefined
+      if (port !== undefined) {
+        if (!Number.isInteger(port) || port < 1024 || port > 65535) return fail('port is 1024–65535.')
+        patch.port = port
+      }
+      if (typeof args.require_key === 'boolean') patch.requireKey = args.require_key
+      if (typeof args.cors === 'boolean') patch.cors = args.cors
+      const idle = typeof args.unload_after === 'number' && Number.isFinite(args.unload_after) ? args.unload_after : undefined
+      if (idle !== undefined) patch.unloadAfter = Math.max(0, Math.round(idle))
+      if (!Object.keys(patch).length) return fail('Nothing to change: on, host, port, require_key, cors or unload_after.')
+      const opens = (patch.on === true && !cur.on) || (patch.host === 'lan' && cur.host !== 'lan') || (patch.requireKey === false && cur.requireKey !== false) || (patch.cors === true && !cur.cors)
+      if (opens && args.confirm !== true) return askFirst('Opening Stitch’s model server', `${patch.on === true ? 'lets other apps use your models and render on your GPUs' : ''}${patch.host === 'lan' ? '; devices on your network can reach it' : ''}${patch.requireKey === false ? '; calls no longer need a key' : ''}${patch.cors === true ? '; web pages can call it' : ''}`.replace(/^; /, ''))
+      if (!opens && !confirmed(args, ctx, 'caution') && patch.on === false) return askFirst('Turning the model server off', 'apps using it (rabbit OS3…) stop getting answers')
+      await useSettings.getState().update({ serve: { ...cur, ...patch } })
+      await new Promise((r) => setTimeout(r, 400))
+      return ok(view(await invoke('serve:status')))
+    }
   }
 ]

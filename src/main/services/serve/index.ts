@@ -1,0 +1,814 @@
+// Stitch's model server (Settings → Model server, `@shared/serve`): an OpenAI-compatible address other apps use like
+// LM Studio's — rabbit OS3's "Local model" (its helper on this PC calls it) or "Custom provider", any app that speaks
+// OpenAI's API. Text goes through the agents' model bridge (every Stitch text model, loaded the way Stitch loads it),
+// pictures through the render queue (painted or edited on Stitch's ComfyUI, saved to the library like any render,
+// origin `apps`), speech through Stitch's voice (or a character's), hearing through Parakeet, embeddings through any
+// embedding model Stitch reaches. Off until the user turns it on; 127.0.0.1 unless served on the network (private /
+// Tailscale peers only); every call needs one of its keys unless that's switched off (only their hashes are kept); a
+// web page is refused unless CORS is on, so a site can't start renders on the GPUs. Models it loaded let go after
+// `unloadAfter` idle minutes (ComfyUI's cache, Stitch's llama.cpp engine — LM Studio and Ollama keep their own TTLs).
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { networkInterfaces } from 'node:os'
+import { extname, join } from 'node:path'
+import { nanoid } from 'nanoid'
+import type { Asset, CharacterVoice, GenJob, GenRequest, ImageUse, RecipeInfo } from '@shared/types'
+import { isPrivateAddress } from '@shared/comfy-engine'
+import { ASPECTS } from '@shared/gen-size'
+import { isAutoName, nearestAspect, parseSize, SERVE_MODELS, SERVE_PORT, SERVE_UNLOAD_DEFAULT, type ServeCall, type ServeKey, type ServeModel, type ServeStatus } from '@shared/serve'
+import { emit, handle } from '../../ipc'
+import { db, dataDir } from '../../store'
+import { getSettings, onSettingsChanged } from '../../settings'
+import { bridgeModelId, bridgeModels, onBridgeRequest } from '../agents/model-bridge'
+import { cancel, listJobs, listRecipes, submit, waitFor } from '../comfy/jobs'
+import { saveBytes } from '../assets'
+import { speakAudio } from '../voice'
+import { canTranscribe, transcribeAudio } from '../voice/transcribe'
+import { embedModels, embedTexts } from '../llm/embed'
+import { idleFor, modelUses } from '../llm/inuse'
+import { freeOne } from '../gpu-memory'
+import { llamaState, stopLlama } from '../llama'
+
+// ─── Settings and keys ───────────────────────────────────────────────────────
+
+interface Config {
+  on: boolean
+  host: 'local' | 'lan'
+  port: number
+  requireKey: boolean
+  cors: boolean
+  unloadAfter: number
+}
+
+function config(): Config {
+  const s = getSettings().serve ?? {}
+  const port = Number(s.port)
+  const idle = Number(s.unloadAfter)
+  return {
+    on: !!s.on,
+    host: s.host === 'lan' ? 'lan' : 'local',
+    port: Number.isInteger(port) && port > 0 && port < 65536 ? port : SERVE_PORT,
+    requireKey: s.requireKey !== false,
+    cors: !!s.cors,
+    unloadAfter: Number.isFinite(idle) && idle >= 0 ? idle : SERVE_UNLOAD_DEFAULT
+  }
+}
+
+interface StoredKey extends ServeKey {
+  hash: string
+}
+
+const keysFile = (): string => join(dataDir(), 'serve.json')
+let keys: StoredKey[] | null = null
+
+function loadKeys(): StoredKey[] {
+  if (keys) return keys
+  try {
+    const j = existsSync(keysFile()) ? (JSON.parse(readFileSync(keysFile(), 'utf8')) as { keys?: StoredKey[] }) : {}
+    keys = Array.isArray(j.keys) ? j.keys.filter((k) => k && typeof k.hash === 'string') : []
+  } catch {
+    keys = []
+  }
+  return keys
+}
+
+let saveTimer: NodeJS.Timeout | null = null
+function saveKeys(now = false): void {
+  const write = (): void => {
+    saveTimer = null
+    try {
+      writeFileSync(keysFile(), JSON.stringify({ keys: loadKeys() }, null, 1))
+    } catch (err) {
+      console.warn('[serve] could not save its keys', err)
+    }
+  }
+  if (now) {
+    if (saveTimer) clearTimeout(saveTimer)
+    return write()
+  }
+  saveTimer ??= setTimeout(write, 5000)
+}
+
+const hashOf = (key: string): string => createHash('sha256').update(key).digest('hex')
+const publicKey = (k: StoredKey): ServeKey => ({ id: k.id, name: k.name, preview: k.preview, createdAt: k.createdAt, ...(k.lastUsedAt ? { lastUsedAt: k.lastUsedAt } : {}) })
+
+function newKey(name: string): { key: ServeKey; secret: string } {
+  const secret = `sk-stitch-${randomBytes(24).toString('base64url')}`
+  const k: StoredKey = { id: nanoid(8), name: name.trim().slice(0, 60) || 'An app', preview: `${secret.slice(0, 12)}…${secret.slice(-4)}`, createdAt: Date.now(), hash: hashOf(secret) }
+  loadKeys().push(k)
+  saveKeys(true)
+  changed()
+  return { key: publicKey(k), secret }
+}
+
+function dropKey(id: string): void {
+  keys = loadKeys().filter((k) => k.id !== id)
+  saveKeys(true)
+  changed()
+}
+
+/** The key a request carries (Bearer, x-api-key or api-key), matched against the hashes. */
+function keyOf(req: IncomingMessage): StoredKey | undefined {
+  const auth = String(req.headers.authorization ?? '')
+  const raw = /^Bearer\s+(.+)$/i.exec(auth)?.[1]?.trim() || String(req.headers['x-api-key'] ?? req.headers['api-key'] ?? '').trim()
+  if (!raw) return undefined
+  const h = Buffer.from(hashOf(raw), 'hex')
+  return loadKeys().find((k) => {
+    const mine = Buffer.from(k.hash, 'hex')
+    return mine.length === h.length && timingSafeEqual(mine, h)
+  })
+}
+
+// ─── Status ──────────────────────────────────────────────────────────────────
+
+let server: Server | null = null
+let running: { key: string; port: number; host: 'local' | 'lan' } | null = null
+let error: string | undefined
+let busy = 0
+const calls: ServeCall[] = []
+
+function lanAddresses(): string[] {
+  const out: string[] = []
+  for (const list of Object.values(networkInterfaces())) for (const a of list ?? []) if (a.family === 'IPv4' && !a.internal && isPrivateAddress(a.address)) out.push(a.address)
+  return out
+}
+
+export function serveStatus(): ServeStatus {
+  const c = config()
+  const urls = running ? [`http://127.0.0.1:${running.port}/v1`, ...(running.host === 'lan' ? lanAddresses().map((a) => `http://${a}:${running!.port}/v1`) : [])] : []
+  return { on: c.on, host: c.host, port: c.port, requireKey: c.requireKey, cors: c.cors, unloadAfter: c.unloadAfter, urls, ...(error ? { error } : {}), calls: calls.slice(0, 60), busy, keys: loadKeys().map(publicKey) }
+}
+
+let tellTimer: NodeJS.Timeout | null = null
+function changed(): void {
+  tellTimer ??= setTimeout(() => {
+    tellTimer = null
+    emit('serve:status', serveStatus())
+  }, 150)
+}
+
+/** A line about the server itself in its log. */
+function note(level: 'info' | 'warn' | 'error', text: string): void {
+  record({ at: Date.now(), event: { level, text }, method: '', path: '', status: 0, ms: 0 })
+}
+
+function record(call: ServeCall): void {
+  calls.unshift(call)
+  if (calls.length > 120) calls.length = 120
+  if (!call.event && (call.status >= 500 || (call.status >= 400 && call.status !== 401))) console.warn(`[serve] ${call.method} ${call.path} → ${call.status}${call.error ? `: ${call.error}` : ''}${call.sent ? ` (sent ${call.sent})` : ''}`)
+  changed()
+}
+
+// ─── HTTP helpers ────────────────────────────────────────────────────────────
+
+class HttpFail extends Error {
+  constructor(
+    public status: number,
+    message: string,
+    public type = status === 401 ? 'invalid_api_key' : status === 404 ? 'not_found' : status >= 500 ? 'server_error' : 'invalid_request_error'
+  ) {
+    super(message)
+  }
+}
+
+function json(res: ServerResponse, status: number, body: unknown): void {
+  const text = JSON.stringify(body)
+  if (!res.headersSent) res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) })
+  res.end(text)
+}
+
+function fail(res: ServerResponse, err: unknown, call: ServeCall): void {
+  const status = err instanceof HttpFail ? err.status : 500
+  const message = err instanceof Error ? err.message : String(err)
+  call.error = message.slice(0, 300)
+  if (res.headersSent) return void res.end()
+  json(res, status, { error: { message, type: err instanceof HttpFail ? err.type : 'server_error', code: status } })
+}
+
+const LIMIT = 80 * 1024 * 1024
+
+async function readBody(req: IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    size += chunk.length
+    if (size > LIMIT) throw new HttpFail(413, 'That request is larger than 80 MB.')
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks)
+}
+
+function parseJson(body: Buffer): Record<string, unknown> {
+  if (!body.length) return {}
+  try {
+    const j = JSON.parse(body.toString('utf8')) as unknown
+    if (j && typeof j === 'object' && !Array.isArray(j)) return j as Record<string, unknown>
+  } catch {
+    // below
+  }
+  throw new HttpFail(400, 'The body isn’t JSON.')
+}
+
+const bytes = (n: number): string => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`)
+/** Small settings are shown as they are (model, size, n…); text, pictures and messages only by their size. */
+const SHOWN = new Set(['model', 'n', 'size', 'quality', 'response_format', 'output_format', 'stream', 'voice', 'style', 'background', 'moderation', 'input_fidelity', 'language', 'temperature', 'max_tokens', 'max_completion_tokens', 'encoding_format', 'speed', 'seed', 'reasoning_effort', 'tool_choice'])
+
+function describeJson(j: Record<string, unknown>): string {
+  const parts: string[] = []
+  for (const [k, v] of Object.entries(j)) {
+    if (SHOWN.has(k) && (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')) parts.push(`${k}=${String(v).slice(0, 40)}`)
+    else if (Array.isArray(v)) parts.push(`${k}[${v.length}]`)
+    else if (typeof v === 'string') parts.push(`${k}(${bytes(Buffer.byteLength(v))})`)
+    else if (v && typeof v === 'object') parts.push(`${k}{${Object.keys(v).slice(0, 6).join(',')}}`)
+    else parts.push(k)
+  }
+  return parts.join(', ').slice(0, 400)
+}
+
+function describeForm(form: FormData): string {
+  const parts: string[] = []
+  for (const [k, v] of form.entries()) {
+    if (typeof v === 'string') parts.push(SHOWN.has(k) ? `${k}=${v.slice(0, 40)}` : `${k}(${bytes(Buffer.byteLength(v))})`)
+    else parts.push(`${k}:file(${v.type || 'unknown'}, ${bytes(v.size)})`)
+  }
+  return `multipart ${parts.join(', ')}`.slice(0, 400)
+}
+
+async function readForm(req: IncomingMessage, body: Buffer): Promise<FormData> {
+  const type = String(req.headers['content-type'] ?? '')
+  try {
+    return await new Response(new Uint8Array(body), { headers: { 'content-type': type } }).formData()
+  } catch {
+    throw new HttpFail(400, 'The multipart body couldn’t be read.')
+  }
+}
+
+const isMultipart = (req: IncomingMessage): boolean => /multipart\/form-data/i.test(String(req.headers['content-type'] ?? ''))
+
+/** Who's calling: the key's name, else the app's User-Agent. */
+function clientName(req: IncomingMessage, key: StoredKey | undefined): string {
+  if (key) return key.name
+  const ua = String(req.headers['user-agent'] ?? '').trim()
+  const first = ua.split(/[\s/]/)[0]
+  return first ? first.slice(0, 40) : 'An app'
+}
+
+// ─── Models ──────────────────────────────────────────────────────────────────
+
+const FORMATS: Record<string, string> = { llamacpp: 'GGUF · Stitch’s llama.cpp', lmstudio: 'LM Studio', ollama: 'Ollama', strata: 'Strata', openai: 'Hosted API', anthropic: 'Hosted API', gemini: 'Hosted API', openrouter: 'Hosted API', abliteration: 'Hosted API' }
+const isLocalUrl = (u: string | undefined): boolean => !!u && /^https?:\/\/(127\.|localhost|\[::1\])/i.test(u)
+
+/** The default text model: Settings → General, else the first text model Stitch has. */
+function defaultText(): { id: string; name: string } | undefined {
+  const all = bridgeModels()
+  const def = getSettings().defaultLlm
+  if (def) {
+    const id = bridgeModelId(def.connectorId, def.model)
+    const hit = all.find((m) => m.id === id)
+    const c = db('connectors').get(def.connectorId)
+    if (hit) return { id, name: hit.name }
+    if (c?.category === 'llm' && c.enabled) return { id, name: `${c.name} · ${def.model}` }
+  }
+  return all[0] ? { id: all[0].id, name: all[0].name } : undefined
+}
+
+/** A text model by what an app asks for: Stitch's own id, the model's id on its server, its name — else the default. */
+function textModel(asked: unknown): { id: string; name: string } | undefined {
+  const all = bridgeModels()
+  if (typeof asked === 'string' && asked && !isAutoName(asked, 'text')) {
+    const a = asked.trim()
+    const lower = a.toLowerCase()
+    const hit = all.find((m) => m.id === a) ?? all.find((m) => m.id.slice(m.id.indexOf('::') + 2) === a) ?? all.find((m) => m.id.slice(m.id.indexOf('::') + 2).toLowerCase() === lower || m.name.toLowerCase() === lower)
+    if (hit) return { id: hit.id, name: hit.name }
+  }
+  return defaultText()
+}
+
+const takesImages = (r: RecipeInfo): boolean => r.params.some((p) => p.key === 'images' && p.type === 'images')
+const needsImages = (r: RecipeInfo): boolean => r.params.some((p) => p.key === 'images' && p.type === 'images' && p.required)
+const paints = (r: RecipeInfo): boolean => r.kind === 'image' && !!r.available && !needsImages(r) && r.mode !== 'image-edit' && !r.params.some((p) => p.key === 'initImage' && p.required)
+const edits = (r: RecipeInfo): boolean => r.kind === 'image' && !!r.available && takesImages(r)
+
+/** The order Automatic paints in (as `lib/characters.ts pickTextImageRecipe`). */
+const PAINT_ORDER = ['krea2-t2i', 'flux2-klein', 'qwen21-t2i', 'anima-t2i', 'sdxl-checkpoint']
+const EDIT_ORDER = ['qwen21-edit', 'flux2-klein']
+
+/** The recipe a kind of picture uses: Settings → Images when it can run, else Automatic's. */
+function autoRecipe(use: 'chat' | 'edits', recipes: RecipeInfo[]): RecipeInfo | undefined {
+  const fits = use === 'edits' ? edits : paints
+  const chosen = getSettings().imageGen?.[use as ImageUse]?.recipeId
+  const mine = chosen ? recipes.find((r) => r.id === chosen && fits(r)) : undefined
+  if (mine) return mine
+  const order = use === 'edits' ? EDIT_ORDER : PAINT_ORDER
+  return (
+    order.map((id) => recipes.find((r) => r.id === id && fits(r) && !r.autoNsfw)).find(Boolean) ??
+    order.map((id) => recipes.find((r) => r.id === id && fits(r))).find(Boolean) ??
+    recipes.find((r) => fits(r) && (use === 'edits' ? r.mode === 'image-edit' || r.mode === 'reference' : r.mode === 'text'))
+  )
+}
+
+function imageRecipe(asked: unknown, use: 'chat' | 'edits'): RecipeInfo {
+  const recipes = listRecipes()
+  const fits = use === 'edits' ? edits : paints
+  if (typeof asked === 'string' && asked.trim() && !isAutoName(asked, use === 'edits' ? 'edit' : 'image')) {
+    const a = asked.trim().toLowerCase()
+    const hit = recipes.find((r) => r.kind === 'image' && (r.id.toLowerCase() === a || r.name.toLowerCase() === a))
+    if (hit) {
+      if (!hit.available) throw new HttpFail(404, `${hit.name} isn’t installed in Stitch — install it from Stitch's Models page, or ask for "${use === 'edits' ? SERVE_MODELS.edit : SERVE_MODELS.image}".`, 'model_not_found')
+      if (!fits(hit)) throw new HttpFail(400, use === 'edits' ? `${hit.name} paints from words and can't change a picture — use /v1/images/generations, or ask for "${SERVE_MODELS.edit}".` : `${hit.name} changes pictures — send them to /v1/images/edits, or ask for "${SERVE_MODELS.image}".`)
+      return hit
+    }
+  }
+  const r = autoRecipe(use, recipes)
+  if (!r) throw new HttpFail(503, use === 'edits' ? 'No image editor is installed in Stitch yet — install Qwen Image 2.1 Edit or Flux 2 Klein from its Models page.' : 'No image model is installed in Stitch yet — install one from its Models page.', 'model_not_found')
+  return r
+}
+
+/** Everything the server offers right now (`/v1/models`, the settings page). */
+export async function serveModels(): Promise<ServeModel[]> {
+  const out: ServeModel[] = []
+  const def = defaultText()
+  const llama = llamaState()
+  const text = bridgeModels().map((m): ServeModel => {
+    const c = m.connector
+    const model = m.id.slice(m.id.indexOf('::') + 2)
+    return {
+      id: m.id,
+      name: m.name,
+      type: 'text',
+      tags: [...(m.vision ? ['vision'] : []), ...(m.reasoning ? ['thinks'] : [])],
+      runsOn: c.name,
+      format: FORMATS[c.kind] ?? (isLocalUrl(c.baseUrl) ? 'Local server' : 'Hosted API'),
+      connectorId: c.id,
+      connectorKind: c.kind,
+      model,
+      ...(m.contextLength ? { contextLength: m.contextLength } : {}),
+      ...(c.kind === 'llamacpp' ? { loaded: llama.state === 'running' && llama.modelId === model } : {})
+    }
+  })
+  const deflt = def ? text.find((m) => m.id === def.id) : undefined
+  out.push({ ...(deflt ?? {}), id: SERVE_MODELS.text, name: def ? `Stitch's default — ${def.name}` : 'Stitch’s default text model (none set)', type: 'text', auto: true, ...(def ? { stands: def.id } : {}), loaded: deflt?.loaded })
+  out.push(...text)
+  const recipes = listRecipes()
+  const pictureOf = (r: RecipeInfo, type: 'image' | 'edit'): ServeModel => ({ id: r.id, name: r.name, type, runsOn: r.family, format: 'ComfyUI recipe', files: r.requires.map((f) => f.name).slice(0, 6), ...(type === 'image' && takesImages(r) ? { tags: ['references'] } : {}) })
+  const paint = autoRecipe('chat', recipes)
+  out.push({ ...(paint ? pictureOf(paint, 'image') : {}), id: SERVE_MODELS.image, name: paint ? `Stitch picks — ${paint.name}` : 'Stitch picks (no image model installed)', type: 'image', auto: true, ...(paint ? { stands: paint.id } : {}) })
+  for (const r of recipes.filter(paints)) out.push(pictureOf(r, 'image'))
+  const editor = autoRecipe('edits', recipes)
+  out.push({ ...(editor ? pictureOf(editor, 'edit') : {}), id: SERVE_MODELS.edit, name: editor ? `Stitch's image editor — ${editor.name}` : 'Stitch’s image editor (none installed)', type: 'edit', auto: true, ...(editor ? { stands: editor.id } : {}) })
+  for (const r of recipes.filter(edits)) out.push(pictureOf(r, 'edit'))
+  out.push({ id: SERVE_MODELS.voice, name: 'Stitch’s voice', type: 'voice', auto: true, runsOn: 'Stitch’s default voice', format: 'Voice engine' })
+  for (const c of db('characters').list()) if (c.voice && (c.voice.voiceId || c.voice.sampleAssetId || c.voice.design)) out.push({ id: `voice:${c.name}`, name: `${c.name}’s voice`, type: 'voice', runsOn: c.name, format: 'Voice engine' })
+  if (canTranscribe()) out.push({ id: SERVE_MODELS.hear, name: 'Stitch’s speech-to-text (Parakeet)', type: 'hear', auto: true, runsOn: 'Stitch Voice', format: 'Parakeet TDT 0.6B' })
+  for (const m of await embedModels().catch(() => [])) out.push({ id: bridgeModelId(m.connectorId, m.model), name: m.name, type: 'embedding', runsOn: db('connectors').get(m.connectorId)?.name, format: m.local ? 'Local server' : 'Hosted API', connectorId: m.connectorId, model: m.model })
+  return out
+}
+
+// ─── Text ────────────────────────────────────────────────────────────────────
+
+async function chat(req: IncomingMessage, res: ServerResponse, body: Buffer, call: ServeCall): Promise<void> {
+  const j = parseJson(body)
+  call.sent = describeJson(j)
+  call.model = typeof j.model === 'string' ? j.model : undefined
+  if (!Array.isArray(j.messages)) throw new HttpFail(400, '“messages” is missing.')
+  const m = textModel(j.model)
+  if (!m) throw new HttpFail(503, 'Stitch has no text model yet — add one in its Connectors (LM Studio, Ollama, its own llama.cpp…).', 'model_not_found')
+  call.ran = m.name
+  useText(m.id)
+  j.model = m.id
+  req.url = '/v1/chat/completions'
+  await onBridgeRequest(req, res, JSON.stringify(j))
+}
+
+async function embeddings(res: ServerResponse, body: Buffer, call: ServeCall): Promise<void> {
+  const j = parseJson(body)
+  call.sent = describeJson(j)
+  call.model = typeof j.model === 'string' ? j.model : undefined
+  const input = typeof j.input === 'string' ? [j.input] : Array.isArray(j.input) ? j.input.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))) : []
+  if (!input.length) throw new HttpFail(400, '“input” is missing.')
+  const all = await embedModels()
+  const asked = typeof j.model === 'string' ? j.model.trim() : ''
+  const m = all.find((x) => bridgeModelId(x.connectorId, x.model) === asked) ?? all.find((x) => x.model === asked || x.name === asked) ?? all.find((x) => x.local) ?? all[0]
+  if (!m) throw new HttpFail(503, 'Stitch reaches no embedding model — load one in LM Studio or Ollama.', 'model_not_found')
+  call.ran = m.name
+  const { vectors } = await embedTexts(m.connectorId, m.model, input)
+  const tokens = input.reduce((n, s) => n + Math.ceil(s.length / 4), 0)
+  json(res, 200, { object: 'list', data: vectors.map((embedding, index) => ({ object: 'embedding', index, embedding })), model: bridgeModelId(m.connectorId, m.model), usage: { prompt_tokens: tokens, total_tokens: tokens } })
+}
+
+// ─── Pictures ────────────────────────────────────────────────────────────────
+
+/** What the settings panel saves that isn't the picture's content (as the renderer's `lib/image-settings.ts isSetting`). */
+const CONTENT_TYPES = new Set(['prompt', 'image', 'images', 'mask', 'audio', 'audios', 'video', 'layout', 'file3d'])
+const CONTENT_KEYS = new Set(['sizeFrom', 'firstFrame', 'lastFrame', 'refVideo', 'voiceGuide', 'soundtrack', 'lyrics', 'sourceAudio', 'batchSize'])
+const AUTO_KEYS = ['hires', 'hiresUpscaler', 'hiresScale', 'hiresSteps']
+
+/** The user's Settings → Images settings for this kind of picture, as far as `r` has them. */
+function savedSettings(r: RecipeInfo, use: 'chat' | 'edits'): { params: Record<string, unknown>; trigger?: string } {
+  const choice = getSettings().imageGen?.[use as ImageUse]
+  const chosen = choice?.recipeId || undefined
+  if (!choice?.params || (chosen && chosen !== r.id)) return { params: {} }
+  const out: Record<string, unknown> = {}
+  for (const spec of r.params) {
+    if (CONTENT_TYPES.has(spec.type) || CONTENT_KEYS.has(spec.key) || spec.group === 'img2img') continue
+    if (!chosen && !AUTO_KEYS.includes(spec.key)) continue
+    const v = (choice.params as Record<string, unknown>)[spec.key]
+    if (v === undefined || v === null || v === '' || (Array.isArray(v) && !v.length)) continue
+    out[spec.key] = v
+  }
+  return { params: out, ...(chosen && choice.trigger ? { trigger: choice.trigger } : {}) }
+}
+
+function sizeParams(r: RecipeInfo, size: unknown, edit: boolean): Record<string, unknown> {
+  const has = new Set(r.params.map((p) => p.key))
+  const wh = parseSize(size)
+  if (!wh) return edit && has.has('sizeFrom') ? { sizeFrom: 'reference' } : {}
+  const out: Record<string, unknown> = {}
+  if (has.has('sizeFrom')) out.sizeFrom = 'aspect'
+  if (has.has('aspect')) out.aspect = nearestAspect(wh.width, wh.height, ASPECTS)
+  if (has.has('width') && has.has('height')) {
+    out.width = wh.width
+    out.height = wh.height
+  }
+  return out
+}
+
+/** A render's last step (a chain's follow-ups included). */
+async function finished(id: string): Promise<GenJob> {
+  let j = await waitFor(id)
+  for (let i = 0; i < 8 && j.status === 'done' && j.next; i++) j = await waitFor(j.next)
+  return j
+}
+
+/** Result files an app may fetch by URL for an hour (`response_format: url`). */
+const files = new Map<string, { path: string; until: number }>()
+
+function fileUrl(req: IncomingMessage, path: string): string {
+  const token = randomBytes(18).toString('base64url')
+  const now = Date.now()
+  for (const [k, f] of files) if (f.until < now) files.delete(k)
+  files.set(token, { path, until: now + 3600_000 })
+  return `http://${req.headers.host ?? `127.0.0.1:${running?.port ?? SERVE_PORT}`}/v1/files/${token}${extname(path).toLowerCase()}`
+}
+
+const FORMAT: Record<string, string> = { '.png': 'png', '.jpg': 'jpeg', '.jpeg': 'jpeg', '.webp': 'webp', '.gif': 'gif' }
+const IMAGE_TYPE: Record<string, string> = { png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' }
+
+/** Run the renders and answer the way OpenAI's Images API does. */
+async function render(req: IncomingMessage, res: ServerResponse, request: GenRequest, count: number, o: { format: string; prompt: string; call: ServeCall; recipe: RecipeInfo }): Promise<void> {
+  const jobs = submit({ ...request, batch: count })
+  o.call.ran = `${o.recipe.name} · ${jobs.length} render${jobs.length === 1 ? '' : 's'}`
+  // The app gave up: what hasn't started yet is called off; what's rendering still lands in the library.
+  res.once('close', () => {
+    if (res.writableFinished) return
+    const live = new Map(listJobs().map((j) => [j.id, j]))
+    for (const j of jobs) if (live.get(j.id)?.status === 'queued' && !live.get(j.id)?.promptId) void cancel(j.id)
+  })
+  const done = await Promise.all(jobs.map((j) => finished(j.id)))
+  for (const j of done) if (j.connectorId) usedComfy.set(j.connectorId, Date.now())
+  const bad = done.find((j) => j.status !== 'done')
+  const assets = done.flatMap((j) => j.outputs.map((id) => db('assets').get(id)).filter((a): a is Asset => !!a && a.kind === 'image'))
+  if (!assets.length) throw new HttpFail(bad?.status === 'canceled' ? 499 : 500, bad?.error ? `The render failed: ${bad.error}` : bad?.status === 'canceled' ? 'The render was canceled in Stitch.' : 'The render made no picture.')
+  const data: Record<string, unknown>[] = []
+  let outFormat = 'png'
+  for (const a of assets) {
+    outFormat = FORMAT[extname(a.path).toLowerCase()] ?? 'png'
+    if (o.format === 'url') data.push({ url: fileUrl(req, a.path), revised_prompt: o.prompt })
+    else data.push({ b64_json: (await readFile(a.path)).toString('base64'), revised_prompt: o.prompt })
+  }
+  const first = assets[0]
+  json(res, 200, { created: Math.floor(Date.now() / 1000), data, output_format: outFormat, ...(first.width && first.height ? { size: `${first.width}x${first.height}` } : {}), usage: { input_tokens: 0, output_tokens: 0, total_tokens: 0 } })
+}
+
+const count = (n: unknown): number => Math.max(1, Math.min(8, Math.floor(Number(n) || 1)))
+const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
+
+async function generations(req: IncomingMessage, res: ServerResponse, body: Buffer, call: ServeCall, client: string): Promise<void> {
+  const j = parseJson(body)
+  call.sent = describeJson(j)
+  call.model = typeof j.model === 'string' ? j.model : undefined
+  const prompt = text(j.prompt)
+  if (!prompt) throw new HttpFail(400, '“prompt” is missing.')
+  const r = imageRecipe(j.model, 'chat')
+  const saved = savedSettings(r, 'chat')
+  const negative = text(j.negative_prompt) || text(j.negative)
+  const seed = Number(j.seed)
+  const params: Record<string, unknown> = {
+    ...saved.params,
+    ...sizeParams(r, j.size, false),
+    prompt: saved.trigger ? `${prompt}, ${saved.trigger}` : prompt,
+    ...(negative ? { negative } : {}),
+    ...(Number.isInteger(seed) && seed >= 0 ? { seed } : {})
+  }
+  await render(req, res, { recipeId: r.id, params, label: `From ${client}`, origin: { type: 'apps', id: client } }, count(j.n), { format: text(j.response_format), prompt, call, recipe: r })
+}
+
+/** A picture an app sent: bytes, a data: URL or an https link (64 MB at most). */
+async function pictureFrom(v: unknown): Promise<{ bytes: Uint8Array; type: string } | undefined> {
+  if (v && typeof v === 'object' && !(v instanceof Blob)) {
+    const o = v as { image_url?: unknown; url?: unknown; b64_json?: unknown }
+    return pictureFrom(typeof o.image_url === 'object' && o.image_url ? (o.image_url as { url?: unknown }).url : (o.image_url ?? o.url ?? (typeof o.b64_json === 'string' ? `data:image/png;base64,${o.b64_json}` : undefined)))
+  }
+  if (v instanceof Blob) return { bytes: new Uint8Array(await v.arrayBuffer()), type: v.type || 'image/png' }
+  if (typeof v !== 'string' || !v) return undefined
+  const data = /^data:([^;,]*)?(;base64)?,(.*)$/s.exec(v)
+  if (data) return { bytes: new Uint8Array(data[2] ? Buffer.from(data[3], 'base64') : Buffer.from(decodeURIComponent(data[3]), 'utf8')), type: data[1] || 'image/png' }
+  if (/^https:\/\//i.test(v)) {
+    const r = await fetch(v, { signal: AbortSignal.timeout(60_000) })
+    if (!r.ok) throw new HttpFail(400, `That picture's link answered ${r.status}.`)
+    const buf = new Uint8Array(await r.arrayBuffer())
+    if (buf.length > 64 * 1024 * 1024) throw new HttpFail(413, 'That picture is larger than 64 MB.')
+    return { bytes: buf, type: r.headers.get('content-type') ?? 'image/png' }
+  }
+  if (/^[A-Za-z0-9+/=\s]{200,}$/.test(v)) return { bytes: new Uint8Array(Buffer.from(v, 'base64')), type: 'image/png' }
+  throw new HttpFail(400, 'Pictures go as files, data: URLs or https links.')
+}
+
+const extOfType = (type: string, bytes: Uint8Array): string => {
+  if (/jpe?g/.test(type) || (bytes[0] === 0xff && bytes[1] === 0xd8)) return 'jpg'
+  if (/webp/.test(type) || (bytes[8] === 0x57 && bytes[9] === 0x45)) return 'webp'
+  if (/gif/.test(type)) return 'gif'
+  return 'png'
+}
+
+async function imageEdits(req: IncomingMessage, res: ServerResponse, body: Buffer, call: ServeCall, client: string): Promise<void> {
+  let fields: Record<string, unknown>
+  const pictures: unknown[] = []
+  if (isMultipart(req)) {
+    const form = await readForm(req, body)
+    call.sent = describeForm(form)
+    fields = {}
+    for (const [k, v] of form.entries()) {
+      if (/^images?(\[\d*\])?$/.test(k)) pictures.push(v)
+      else if (typeof v === 'string') fields[k] = v
+    }
+  } else {
+    fields = parseJson(body)
+    call.sent = describeJson(fields)
+    for (const k of ['images', 'image']) {
+      const v = fields[k]
+      if (Array.isArray(v)) pictures.push(...v)
+      else if (v) pictures.push(v)
+    }
+  }
+  call.model = typeof fields.model === 'string' ? fields.model : undefined
+  const prompt = text(fields.prompt)
+  if (!prompt) throw new HttpFail(400, '“prompt” is missing.')
+  if (!pictures.length) throw new HttpFail(400, 'Send the picture to change as “image” (or several as “image[]”).')
+  const r = imageRecipe(fields.model, 'edits')
+  const max = r.params.find((p) => p.key === 'images')?.maxItems ?? 6
+  const ids: string[] = []
+  for (const p of pictures.slice(0, max)) {
+    const pic = await pictureFrom(p)
+    if (!pic) continue
+    const a = await saveBytes(pic.bytes, 'image', extOfType(pic.type, pic.bytes), { name: `From ${client}`, hidden: true, tags: ['from-app'], origin: { type: 'apps', id: client } })
+    ids.push(a.id)
+  }
+  if (!ids.length) throw new HttpFail(400, 'None of the pictures could be read.')
+  const saved = savedSettings(r, 'edits')
+  const seed = Number(fields.seed)
+  const params: Record<string, unknown> = {
+    ...saved.params,
+    ...sizeParams(r, fields.size, true),
+    images: ids,
+    prompt,
+    ...(Number.isInteger(seed) && seed >= 0 ? { seed } : {})
+  }
+  await render(req, res, { recipeId: r.id, params, label: `From ${client}`, origin: { type: 'apps', id: client } }, count(fields.n), { format: text(fields.response_format), prompt, call, recipe: r })
+}
+
+async function sendFile(res: ServerResponse, token: string): Promise<void> {
+  const f = files.get(token.replace(/\.[a-z0-9]+$/i, ''))
+  if (!f || f.until < Date.now()) throw new HttpFail(404, 'That picture’s link has run out.')
+  const buf = await readFile(f.path)
+  res.writeHead(200, { 'Content-Type': IMAGE_TYPE[FORMAT[extname(f.path).toLowerCase()] ?? 'png'] ?? 'application/octet-stream', 'Content-Length': buf.length })
+  res.end(buf)
+}
+
+// ─── Voice ───────────────────────────────────────────────────────────────────
+
+/** A character's voice by name ("voice:Ren", "Ren"), else Stitch's default voice (OpenAI's voice names included). */
+function voiceFor(asked: unknown, model: unknown): { voice: CharacterVoice; name: string } {
+  const wanted = [asked, model].map((v) => (typeof v === 'string' ? v.trim().replace(/^voice:/i, '') : '')).filter((v) => v && !isAutoName(v, 'voice'))
+  for (const w of wanted) {
+    const lower = w.toLowerCase()
+    const c = db('characters')
+      .list()
+      .find((x) => x.voice && (x.id === w || x.name.toLowerCase() === lower))
+    if (c?.voice) return { voice: c.voice, name: `${c.name}’s voice` }
+  }
+  return { voice: {}, name: 'Stitch’s voice' }
+}
+
+async function speech(res: ServerResponse, body: Buffer, call: ServeCall): Promise<void> {
+  const j = parseJson(body)
+  call.sent = describeJson(j)
+  call.model = typeof j.model === 'string' ? j.model : undefined
+  const input = text(j.input)
+  if (!input) throw new HttpFail(400, '“input” is missing.')
+  const v = voiceFor(j.voice, j.model)
+  call.ran = v.name
+  const out = await speakAudio(input.slice(0, 20000), v.voice)
+  res.writeHead(200, { 'Content-Type': out.mime || 'audio/wav', 'Content-Length': out.bytes.length })
+  res.end(Buffer.from(out.bytes))
+}
+
+async function transcriptions(req: IncomingMessage, res: ServerResponse, body: Buffer, call: ServeCall): Promise<void> {
+  if (!isMultipart(req)) throw new HttpFail(400, 'Send the recording as multipart form data (“file”).')
+  const form = await readForm(req, body)
+  call.sent = describeForm(form)
+  const file = form.get('file')
+  if (!(file instanceof Blob)) throw new HttpFail(400, '“file” is missing.')
+  if (!canTranscribe()) throw new HttpFail(503, 'Stitch’s speech-to-text isn’t set up yet — start a voice chat in Stitch once to download it.')
+  const format = String(form.get('response_format') ?? 'json')
+  const language = typeof form.get('language') === 'string' ? String(form.get('language')) : undefined
+  call.model = typeof form.get('model') === 'string' ? String(form.get('model')) : undefined
+  call.ran = 'Parakeet'
+  const out = await transcribeAudio(new Uint8Array(await file.arrayBuffer()), file.type || 'audio/wav', { format, language, name: file instanceof File ? file.name : undefined })
+  if (format === 'json') return json(res, 200, { text: out.text })
+  res.writeHead(200, { 'Content-Type': out.type ?? 'text/plain; charset=utf-8' })
+  res.end(out.raw ?? out.text)
+}
+
+// ─── Letting go of what it loaded ────────────────────────────────────────────
+
+/** ComfyUIs the server rendered on, and Stitch text models it used, with when. */
+const usedComfy = new Map<string, number>()
+const usedText = new Map<string, number>()
+
+function useText(bridgeId: string): void {
+  usedText.set(bridgeId, Date.now())
+}
+
+async function unloadIdle(): Promise<void> {
+  const ttl = config().unloadAfter * 60_000
+  if (!ttl) return
+  const now = Date.now()
+  const jobs = listJobs()
+  for (const [id, at] of [...usedComfy]) {
+    if (now - at < ttl) continue
+    // Only when nothing else used that ComfyUI since: Stitch's own renders keep their models warm.
+    const last = Math.max(0, ...jobs.filter((j) => j.connectorId === id).map((j) => j.finishedAt ?? j.startedAt ?? j.createdAt))
+    if (jobs.some((j) => j.connectorId === id && (j.status === 'queued' || j.status === 'running')) || now - last < ttl) continue
+    usedComfy.delete(id)
+    await freeOne({ id: `comfy:${id}`, kind: 'comfy', label: id }).catch(() => undefined)
+  }
+  for (const [id, at] of [...usedText]) {
+    if (now - at < ttl) continue
+    const connectorId = id.slice(0, id.indexOf('::'))
+    const c = db('connectors').get(connectorId)
+    usedText.delete(id)
+    // Stitch's own llama.cpp engine; LM Studio and Ollama unload by their own settings.
+    if (c?.category === 'llm' && c.kind === 'llamacpp' && !modelUses({ kind: 'llamacpp' }) && idleFor({ kind: 'llamacpp' }) >= ttl) stopLlama()
+  }
+}
+
+// ─── The server ──────────────────────────────────────────────────────────────
+
+function corsHeaders(req: IncomingMessage): Record<string, string> {
+  return {
+    'Access-Control-Allow-Origin': String(req.headers.origin),
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': String(req.headers['access-control-request-headers'] ?? 'Content-Type, Authorization, x-api-key'),
+    'Access-Control-Max-Age': '600',
+    Vary: 'Origin'
+  }
+}
+
+async function onRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const t0 = Date.now()
+  const path = (req.url ?? '/').split('?')[0].replace(/\/{2,}/g, '/')
+  const call: ServeCall = { at: t0, method: req.method ?? 'GET', path, status: 0, ms: 0 }
+  const c = config()
+  busy++
+  changed()
+  res.once('close', () => {
+    busy = Math.max(0, busy - 1)
+    call.status = res.statusCode
+    call.ms = Date.now() - t0
+    if (call.path !== '/v1/files') record(call)
+  })
+  try {
+    const peer = req.socket.remoteAddress ?? ''
+    if (running?.host === 'lan' && !isPrivateAddress(peer)) throw new HttpFail(403, 'Only devices on this network can use Stitch’s model server.')
+    if (req.headers.origin) {
+      if (!c.cors) throw new HttpFail(403, 'Web pages can’t use Stitch’s model server (Settings → Model server → Let web pages call it).')
+      for (const [k, v] of Object.entries(corsHeaders(req))) res.setHeader(k, v)
+    }
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204)
+      return void res.end()
+    }
+    // '/v1/x', '/x' (apps given the address without /v1) and '/api/v1/x'.
+    const route = path.replace(/\/+$/, '').replace(/^\/api(?=\/v1\/)/, '').replace(/^\/v1(?=\/|$)/, '') || '/'
+    if (route.startsWith('/files/')) {
+      call.path = '/v1/files'
+      return await sendFile(res, route.slice('/files/'.length))
+    }
+    const key = keyOf(req)
+    if (c.requireKey && !key) throw new HttpFail(401, loadKeys().length ? 'That key isn’t one of Stitch’s — make one in Stitch: Settings → Model server → Keys.' : 'Stitch’s model server needs a key — make one in Stitch: Settings → Model server → Keys.')
+    if (key) {
+      key.lastUsedAt = Date.now()
+      saveKeys()
+    }
+    const client = clientName(req, key)
+    call.client = client
+    if (req.method === 'GET') {
+      if (route === '/' || route === '/health') return json(res, 200, { status: 'ok', server: 'Stitch' })
+      if (route === '/models') {
+        const list = await serveModels()
+        return json(res, 200, { object: 'list', data: list.map((m) => ({ id: m.id, object: 'model', created: 0, owned_by: 'stitch', name: m.name, type: m.type })) })
+      }
+      const one = /^\/models\/(.+)$/.exec(route)
+      if (one) {
+        const id = decodeURIComponent(one[1])
+        const m = (await serveModels()).find((x) => x.id === id)
+        if (!m) throw new HttpFail(404, `Stitch doesn't serve a model called ${id}.`, 'model_not_found')
+        return json(res, 200, { id: m.id, object: 'model', created: 0, owned_by: 'stitch', name: m.name, type: m.type })
+      }
+      throw new HttpFail(404, `Stitch doesn't answer GET ${path}.`)
+    }
+    if (req.method !== 'POST') throw new HttpFail(405, `Stitch doesn't answer ${req.method} ${path}.`)
+    const body = await readBody(req)
+    switch (route) {
+      case '/chat/completions':
+        return await chat(req, res, body, call)
+      case '/images/generations':
+        return await generations(req, res, body, call, client)
+      case '/images/edits':
+        return await imageEdits(req, res, body, call, client)
+      case '/audio/speech':
+        return await speech(res, body, call)
+      case '/audio/transcriptions':
+        return await transcriptions(req, res, body, call)
+      case '/embeddings':
+        return await embeddings(res, body, call)
+      default:
+        call.sent = body.length ? (/json/i.test(String(req.headers['content-type'])) ? describeJson((() => { try { return parseJson(body) } catch { return {} } })()) : `${bytes(body.length)} of ${req.headers['content-type'] ?? 'data'}`) : undefined
+        throw new HttpFail(404, `Stitch doesn't answer POST ${path} yet — it serves chat completions, image generations and edits, speech, transcriptions and embeddings.`)
+    }
+  } catch (err) {
+    fail(res, err, call)
+  }
+}
+
+function stop(): void {
+  if (running) note('info', 'Stopped')
+  server?.close()
+  server?.closeAllConnections?.()
+  server = null
+  running = null
+}
+
+function apply(): void {
+  const c = config()
+  const key = c.on ? `${c.host}:${c.port}` : ''
+  if ((running?.key ?? '') === key && (key === '' || server)) return changed()
+  stop()
+  error = undefined
+  if (!c.on) return changed()
+  const s = createServer((req, res) => void onRequest(req, res))
+  // Renders take minutes: no idle cut-off while one is being waited for.
+  s.requestTimeout = 0
+  s.headersTimeout = 60_000
+  s.keepAliveTimeout = 5_000
+  s.on('error', (err: NodeJS.ErrnoException) => {
+    error = err.code === 'EADDRINUSE' ? `Port ${c.port} is in use — another app has it. Pick another port.` : err.message
+    note('error', error)
+    if (server === s) {
+      server = null
+      running = null
+    }
+    changed()
+  })
+  s.listen(c.port, c.host === 'lan' ? '0.0.0.0' : '127.0.0.1', () => {
+    running = { key, port: c.port, host: c.host }
+    note('info', `Listening on ${serveStatus().urls.join(', ')}${c.requireKey ? ' · calls need a key' : ' · no key needed'}${c.cors ? ' · web pages allowed' : ''}`)
+    changed()
+  })
+  server = s
+}
+
+export function registerServe(): void {
+  handle('serve:status', () => serveStatus())
+  handle('serve:models', () => serveModels())
+  handle('serve:newKey', (name) => newKey(name ?? ''))
+  handle('serve:dropKey', (id) => {
+    dropKey(id)
+    return serveStatus()
+  })
+  handle('serve:clearLog', () => {
+    calls.length = 0
+    changed()
+  })
+  apply()
+  onSettingsChanged(() => apply())
+  setInterval(() => void unloadIdle(), 60_000).unref()
+}
+
+export function shutdownServe(): void {
+  if (saveTimer) saveKeys(true)
+  stop()
+}

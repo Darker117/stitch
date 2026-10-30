@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { BookMarked, Bot, BrainCircuit, Cpu, FolderCog, Globe, History, ImageIcon, Info, Network, Palette, SlidersHorizontal, Smartphone, Sparkles, Volume2, Workflow } from 'lucide-react'
+import { BookMarked, Bot, BrainCircuit, Cpu, FolderCog, Globe, History, ImageIcon, Info, Network, Palette, Server, SlidersHorizontal, Smartphone, Sparkles, Volume2, Workflow } from 'lucide-react'
 import type { DetectResult } from '@shared/ipc'
 import { invoke } from '@/lib/api'
 import { LiquidGroup } from '@/components/ui/liquid'
@@ -36,6 +36,7 @@ import { ImagesSettings } from './ImagesSettings'
 import { BackupsSettings } from './BackupsSettings'
 import { SETTINGS_TAB_LIST, type SettingsTab } from './tabs'
 import { MemorySettings } from './MemorySettings'
+import { ModelServer } from './ModelServer'
 import { ChubAccountPanel } from '../chub/Account'
 
 type Tab = SettingsTab
@@ -50,6 +51,7 @@ const ICONS: Record<Tab, React.ReactNode> = {
   gpus: <Cpu />,
   computers: <Network />,
   engine: <BrainCircuit />,
+  server: <Server />,
   agents: <Bot />,
   automations: <Workflow />,
   storage: <FolderCog />,
@@ -78,19 +80,39 @@ function PathRow({ label, help, value, placeholder, onPick, onClear }: { label: 
   )
 }
 
+/** "LM Studio · Hemmingway 1" for the chosen text model. */
+function textModelName(llm: { connectorId: string; model: string } | undefined, connectors: ReturnType<typeof useCollection<'connectors'>>): string | undefined {
+  if (!llm) return undefined
+  const c = connectors.find((x) => x.id === llm.connectorId)
+  if (!c || c.category !== 'llm') return llm.model
+  return `${c.name} · ${c.models?.find((m) => m.id === llm.model)?.name ?? llm.model}`
+}
+
 function General(): React.JSX.Element {
   const settings = useAppSettings()
   const update = useSettings((s) => s.update)
   const connectors = useCollection('connectors')
   const voices = connectors.filter((c) => c.category === 'voice')
+  // The phone without its PC keeps the plain picker (the Model server belongs to the PC).
+  const offline = useOffline((s) => s.offline)
+  const [, setParams] = useSearchParams()
   return (
     <div className="space-y-6">
       <ProfileSettings />
       <SectionTitle>General</SectionTitle>
-      <Field label="Default text model" help="Used by chat, stories and prompt enhancement unless you pick another.">
-        <div>
-          <ModelPicker value={settings.defaultLlm} onChange={(defaultLlm) => void update({ defaultLlm })} />
-        </div>
+      <Field label="Text model" help="What chats, stories, the Director and prompt enhancement use unless you pick another. Switch it in the Model server — it loads there, and you see what's loaded and can eject it.">
+        {offline ? (
+          <div>
+            <ModelPicker value={settings.defaultLlm} onChange={(defaultLlm) => void update({ defaultLlm })} />
+          </div>
+        ) : (
+          <div className="flex items-center gap-2">
+            <span className="milled flex h-9 min-w-0 flex-1 items-center rounded-[10px] px-3 text-[13px]">
+              <span className="truncate">{textModelName(settings.defaultLlm, connectors) ?? 'None yet'}</span>
+            </span>
+            <Button onClick={() => setParams({ tab: 'server', load: '1' })}>Switch model</Button>
+          </div>
+        )}
       </Field>
       <Field label="Default voice provider">
         <Select
@@ -318,7 +340,7 @@ export function SettingsPage(): React.JSX.Element {
       </nav>
       <div className="min-w-0 flex-1 overflow-y-auto max-md:min-h-0">
         <AnimatePresence mode="wait">
-          <motion.div key={tab} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.28, ease }} className="mx-auto max-w-[860px] px-10 py-8 max-md:px-4 max-md:pt-5 max-md:pb-10">
+          <motion.div key={tab} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.28, ease }} className={cn('mx-auto px-10 py-8 max-md:px-4 max-md:pt-5 max-md:pb-10', tab === 'server' ? 'max-w-[1360px]' : 'max-w-[860px]')}>
             <OfflineNote className="mb-5 w-fit max-w-full">Offline — changes apply here and sync later</OfflineNote>
             {tab === 'general' && <General />}
             {tab === 'memory' && <MemorySettings />}
@@ -328,6 +350,7 @@ export function SettingsPage(): React.JSX.Element {
             {tab === 'gpus' && <GpuSettings />}
             {tab === 'computers' && <ComputersSettings />}
             {tab === 'engine' && <TextEngine />}
+            {tab === 'server' && <ModelServer />}
             {tab === 'agents' && <AgentsSettings />}
             {tab === 'automations' && <AutomationSettings />}
             {tab === 'storage' && <Storage />}

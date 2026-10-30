@@ -1030,6 +1030,14 @@ export interface IpcInvoke {
   // ComfyUI built into Stitch (`@shared/comfy-engine`, `services/comfy/engine.ts`): set up on first start, updated by
   // hand or by itself, reachable for other apps (`expose.ts`). Everything but status / checkUpdate is PC-only.
   'comfyEngine:status': [[], import('./comfy-engine').ComfyEngineStatus]
+  /** Stitch's model server for other apps (`services/serve`): where it answers, its keys (no secrets), the last calls. */
+  'serve:status': [[], import('./serve').ServeStatus]
+  /** Every model it serves right now (`/v1/models`). */
+  'serve:models': [[], import('./serve').ServeModel[]]
+  /** A new key for an app: the key itself comes back this once (PC-only). */
+  'serve:newKey': [[name?: string], { key: import('./serve').ServeKey; secret: string }]
+  'serve:dropKey': [[id: string], import('./serve').ServeStatus]
+  'serve:clearLog': [[], void]
   /** Set it up (in `dir` when given and it isn't installed yet); progress on the `comfyEngine:status` event. */
   'comfyEngine:install': [[opts?: { dir?: string } | null], void]
   'comfyEngine:cancel': [[], void]
@@ -1491,6 +1499,7 @@ export interface IpcEvents {
   'voice:chat': import('./voice-chat').VoiceChatStatus
   'voicestudio:status': import('./voicestudio').VoiceStudioStatus
   'comfyEngine:status': import('./comfy-engine').ComfyEngineStatus
+  'serve:status': import('./serve').ServeStatus
   'ocr:status': import('./text-layout').OcrStatus
   /** An app tool call from a harness session, for the desktop window to run (answered with `agent:toolResult`). */
   'agent:toolCall': import('./agents').AppToolCallRequest

@@ -16,9 +16,7 @@ import { getSettings } from '../settings'
 import { appWindow } from '../app-window'
 import { callAppTool } from '../services/agents/relay'
 import { speakAudio } from '../services/voice'
-import { voiceChatStatus } from '../services/voice/realtime'
-import { engineUrl, ensureEngine, isLocalUrl } from '../services/voice/engine'
-import { STITCH_STT_MODEL } from '../services/voicestudio/shared'
+import { transcribeAudio } from '../services/voice/transcribe'
 import { deviceById, setDeviceChat } from './devices'
 import { thumbnail } from './files'
 
@@ -112,20 +110,7 @@ function needCaller(caller: R1Caller | undefined): R1Caller {
 
 /** What a recording says, with Stitch's own speech-to-text (Parakeet, the voice chat's) on this PC. */
 async function transcribe(bytes: Uint8Array, mime: string): Promise<string> {
-  const s = voiceChatStatus()
-  if (!s.packages || !s.models) throw new Error('Stitch’s speech-to-text isn’t set up on the PC yet — start a voice chat there once to download it.')
-  const url = engineUrl()
-  if (!isLocalUrl(url)) throw new Error('Stitch Voice runs on another machine, so this PC can’t transcribe.')
-  await ensureEngine()
-  const ext = /webm/.test(mime) ? 'webm' : /ogg/.test(mime) ? 'ogg' : /mp4|aac|m4a/.test(mime) ? 'm4a' : /mpeg|mp3/.test(mime) ? 'mp3' : 'wav'
-  const form = new FormData()
-  form.append('file', new Blob([new Uint8Array(bytes)], { type: mime || 'audio/wav' }), `r1.${ext}`)
-  form.append('model', STITCH_STT_MODEL)
-  form.append('response_format', 'json')
-  const r = await fetch(`${url.replace(/\/+$/, '')}/v1/audio/transcriptions`, { method: 'POST', body: form, signal: AbortSignal.timeout(120_000) })
-  const j = (await r.json().catch(() => ({}))) as { text?: string; error?: unknown }
-  if (!r.ok) throw new Error(typeof j.error === 'string' ? j.error : `Speech-to-text failed (HTTP ${r.status})`)
-  return (j.text ?? '').trim()
+  return (await transcribeAudio(bytes, mime, { name: 'r1' })).text
 }
 
 // ─── What it shows ───────────────────────────────────────────────────────────
