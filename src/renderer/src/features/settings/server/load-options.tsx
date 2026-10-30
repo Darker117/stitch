@@ -6,7 +6,7 @@
 // (`settings.serve.models[id].inference`, main `services/serve withInference`).
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { ChevronDown, CircleHelp, RotateCcw, X } from 'lucide-react'
+import { Brain, ChevronDown, CircleHelp, Cpu, Layers, MessageSquareText, MoreVertical, Plus, SlidersHorizontal, Braces, Trash2, Settings2, X } from 'lucide-react'
 import type { LlamaPlan } from '@shared/llama'
 import type { ServeInference, ServeModel } from '@shared/serve'
 import type { LlamaModelLoad } from '@shared/types'
@@ -16,8 +16,9 @@ import { cn, formatBytes } from '@/lib/utils'
 import { Input, Textarea } from '@/components/ui/input'
 import { Checkbox, Slider, Switch } from '@/components/ui/controls'
 import { Badge } from '@/components/ui/misc'
-import { Select, Tooltip } from '@/components/ui/overlay'
-import { useAppSettings } from '@/stores/settings'
+import { Menu, MenuItem, Select, Tooltip } from '@/components/ui/overlay'
+import { Button, IconButton } from '@/components/ui/button'
+import { useAppSettings, useSettings } from '@/stores/settings'
 import { fromLmTarget, lmKey, type LoadEngine } from './load-keep'
 
 export { cleanLoad, keepLoad, keepServeModel, loadEngineOf, toLmTarget, type LoadEngine } from './load-keep'
@@ -62,7 +63,7 @@ export function NumberBox({ value, onChange, placeholder, min, max, step, classN
       disabled={disabled}
       inputMode="decimal"
       placeholder={placeholder}
-      className={cn('h-7.5 w-[96px] text-right font-mono text-[12px]', className)}
+      className={cn('h-7.5 w-[84px] text-right font-mono text-[12px]', className)}
       onChange={(e) => setText(e.target.value.replace(/[^\d.\-e]/gi, ''))}
       onBlur={commit}
       onKeyDown={(e) => {
@@ -85,7 +86,7 @@ function Reset({ on, onReset }: { on: boolean; onReset: () => void }): React.JSX
   return (
     <Tooltip content="Back to the default">
       <button className="grid size-6 place-items-center rounded-md text-fg-3 transition-colors hover:text-fg" onClick={onReset} aria-label="Back to the default">
-        <RotateCcw className="size-3.5" />
+        <Trash2 className="size-3.5" />
       </button>
     </Tooltip>
   )
@@ -94,12 +95,16 @@ function Reset({ on, onReset }: { on: boolean; onReset: () => void }): React.JSX
 /** One setting: label, help, a reset while it's set, the control on the right, an optional slider under it. */
 function Row({ label, help, tag, set, onReset, children, under, className }: { label: string; help: string; tag?: string; set?: boolean; onReset?: () => void; children?: React.ReactNode; under?: React.ReactNode; className?: string }): React.JSX.Element {
   return (
-    <div className={cn('space-y-1.5 py-2', className)}>
+    <div className={cn('relative space-y-1.5 py-2', className)}>
+      {/* A setting that differs from the default gets a lit bar on its left. */}
+      {set && <span className="absolute top-2 bottom-2 -left-2.5 w-[2px] rounded-full bg-accent shadow-[0_0_6px_var(--glow)]" />}
       <div className="flex min-h-7.5 items-center gap-2">
-        <span className="text-[12.5px]">{label}</span>
+        <span className="min-w-0 truncate text-[12.5px]" title={label}>
+          {label}
+        </span>
         {tag && <Badge tone="outline">{tag}</Badge>}
         <Help text={help} />
-        <span className="ml-auto flex items-center gap-1.5">
+        <span className="ml-auto flex shrink-0 items-center gap-1.5">
           {onReset && <Reset on={!!set} onReset={onReset} />}
           {children}
         </span>
@@ -109,11 +114,12 @@ function Row({ label, help, tag, set, onReset, children, under, className }: { l
   )
 }
 
-function Section({ title, children, open: start = true }: { title: string; children: React.ReactNode; open?: boolean }): React.JSX.Element {
+function Section({ title, icon, children, open: start = true }: { title: string; icon?: React.ReactNode; children: React.ReactNode; open?: boolean }): React.JSX.Element {
   const [open, setOpen] = useState(start)
   return (
     <div className="border-b border-line last:border-b-0">
       <button className="flex w-full items-center gap-2 py-2.5 text-left text-[13px] font-semibold" onClick={() => setOpen((o) => !o)}>
+        {icon && <span className="text-fg-2 [&>svg]:size-3.5">{icon}</span>}
         {title}
         <ChevronDown className={cn('ml-auto size-4 text-fg-3 transition-transform duration-300', !open && '-rotate-90')} />
       </button>
@@ -170,7 +176,7 @@ export function LoadForm({ engine, value, onChange, facts, maxCtx, advanced, sec
 
   const contextRows = (
     <>
-      <Row label="Context length" help="How many tokens the model holds at once — the prompt, the chat so far and the reply. More takes more memory. A call that needs more still reloads it bigger." set={value.ctx !== undefined} onReset={() => clear('ctx')} under={
+      <Row label="Context Length" help="How many tokens the model holds at once — the prompt, the chat so far and the reply. More takes more memory. A call that needs more still reloads it bigger." set={value.ctx !== undefined} onReset={() => clear('ctx')} under={
         <div className="space-y-1">
           <Slider value={Math.min(ctx ?? 4096, top)} min={512} max={Math.max(1024, top)} step={512} onChange={(v) => set('ctx', v)} />
           {top ? <div className="text-[11px] text-fg-3">Model supports up to <span className="milled rounded px-1 font-mono text-fg-2">{top.toLocaleString()}</span> tokens</div> : null}
@@ -179,7 +185,7 @@ export function LoadForm({ engine, value, onChange, facts, maxCtx, advanced, sec
         <NumberBox value={value.ctx} placeholder={ctx ? String(ctx) : 'Auto'} min={512} max={top} step={1} onChange={(v) => (v === undefined ? clear('ctx') : set('ctx', v))} />
       </Row>
       {isLlama && (
-        <Row label="GPU offload" help="Layers on the GPUs. Auto lets llama.cpp put as many as fit there and run the rest from RAM; fewer leaves room for other models." set={value.gpuLayers !== undefined} onReset={() => clear('gpuLayers')} under={layers ? <Slider value={ngl ?? layers} min={0} max={layers} step={1} onChange={(v) => set('gpuLayers', v >= layers ? 'all' : v)} /> : undefined}>
+        <Row label="GPU Offload" help="Layers on the GPUs. Auto lets llama.cpp put as many as fit there and run the rest from RAM; fewer leaves room for other models." set={value.gpuLayers !== undefined} onReset={() => clear('gpuLayers')} under={layers ? <Slider value={ngl ?? layers} min={0} max={layers} step={1} onChange={(v) => set('gpuLayers', v >= layers ? 'all' : v)} /> : undefined}>
           <NumberBox value={ngl} placeholder={value.gpuLayers === undefined ? 'Auto' : 'All'} min={0} max={layers || 999} step={1} onChange={(v) => (v === undefined ? clear('gpuLayers') : set('gpuLayers', layers && v >= layers ? 'all' : v))} />
           {layers ? <span className="font-mono text-[11px] text-fg-3">/ {layers}</span> : null}
         </Row>
@@ -190,49 +196,49 @@ export function LoadForm({ engine, value, onChange, facts, maxCtx, advanced, sec
   const advancedRows = (
     <>
       {isLlama && (
-        <Row label="CPU thread pool size" help="Threads llama.cpp uses for what runs on the CPU. Unset = llama.cpp decides." set={value.threads !== undefined} onReset={() => clear('threads')} under={<Slider value={value.threads ?? threads} min={1} max={threads} step={1} onChange={(v) => set('threads', v)} />}>
+        <Row label="CPU Thread Pool Size" help="Threads llama.cpp uses for what runs on the CPU. Unset = llama.cpp decides." set={value.threads !== undefined} onReset={() => clear('threads')} under={<Slider value={value.threads ?? threads} min={1} max={threads} step={1} onChange={(v) => set('threads', v)} />}>
           <NumberBox value={value.threads} placeholder="Auto" min={1} max={threads} step={1} onChange={(v) => (v === undefined ? clear('threads') : set('threads', v))} />
         </Row>
       )}
-      <Row label="Evaluation batch size" help="How many prompt tokens are read in one go. Bigger reads long prompts faster and takes more memory." set={value.batch !== undefined} onReset={() => clear('batch')}>
+      <Row label="Evaluation Batch Size" help="How many prompt tokens are read in one go. Bigger reads long prompts faster and takes more memory." set={value.batch !== undefined} onReset={() => clear('batch')}>
         <NumberBox value={value.batch} placeholder="2048" min={32} max={65536} step={1} onChange={(v) => (v === undefined ? clear('batch') : set('batch', v))} />
       </Row>
       {isLlama && (
         <>
-          <Row label="Physical batch size" help="The batch the GPU works on at once (llama.cpp's micro-batch)." set={value.ubatch !== undefined} onReset={() => clear('ubatch')}>
+          <Row label="Physical Batch Size" help="The batch the GPU works on at once (llama.cpp's micro-batch)." set={value.ubatch !== undefined} onReset={() => clear('ubatch')}>
             <NumberBox value={value.ubatch} placeholder="512" min={32} max={65536} step={1} onChange={(v) => (v === undefined ? clear('ubatch') : set('ubatch', v))} />
           </Row>
-          <Row label="Max concurrent predictions" tag="Experimental" help="Replies it writes at once (llama-server's slots). They share the context length." set={value.parallel !== undefined} onReset={() => clear('parallel')}>
+          <Row label="Max Concurrent Predictions" tag="Experimental" help="Replies it writes at once (llama-server's slots). They share the context length." set={value.parallel !== undefined} onReset={() => clear('parallel')}>
             <NumberBox value={value.parallel} placeholder="Auto" min={1} max={32} step={1} onChange={(v) => (v === undefined ? clear('parallel') : set('parallel', v))} />
           </Row>
-          <Row label="Unified KV cache" tag="Experimental" help="One cache shared by every slot instead of one each — the context goes where it's needed." set={value.kvUnified !== undefined} onReset={() => clear('kvUnified')}>
+          <Row label="Unified KV Cache" tag="Experimental" help="One cache shared by every slot instead of one each — the context goes where it's needed." set={value.kvUnified !== undefined} onReset={() => clear('kvUnified')}>
             <Switch size="sm" checked={value.kvUnified ?? true} onChange={(v) => set('kvUnified', v)} />
           </Row>
-          <Row label="Context checkpoints" help="Snapshots kept per slot so a long chat on a hybrid or sliding-window model doesn't reread everything after an edit." set={value.ctxCheckpoints !== undefined} onReset={() => clear('ctxCheckpoints')}>
+          <Row label="Context Checkpoints" help="Snapshots kept per slot so a long chat on a hybrid or sliding-window model doesn't reread everything after an edit." set={value.ctxCheckpoints !== undefined} onReset={() => clear('ctxCheckpoints')}>
             <NumberBox value={value.ctxCheckpoints} placeholder="32" min={0} max={256} step={1} onChange={(v) => (v === undefined ? clear('ctxCheckpoints') : set('ctxCheckpoints', v))} />
           </Row>
-          <Row label="RoPE frequency base" help="Positional scaling, read from the model. Change it only for a model made to run longer than it was trained." set={value.ropeBase !== undefined}>
+          <Row label="RoPE Frequency Base" help="Positional scaling, read from the model. Change it only for a model made to run longer than it was trained." set={value.ropeBase !== undefined}>
             <Checkbox checked={value.ropeBase === undefined} onChange={(v) => (v ? clear('ropeBase') : set('ropeBase', 10000))} label="Automatic" />
             {value.ropeBase === undefined ? <span className="w-[96px] text-right text-[12px] text-fg-3">Auto</span> : <NumberBox value={value.ropeBase} min={1} onChange={(v) => (v === undefined ? clear('ropeBase') : set('ropeBase', v))} />}
           </Row>
-          <Row label="RoPE frequency scale" help="Context scaling factor: 0.5 stretches the context to twice what it was trained on." set={value.ropeScale !== undefined}>
+          <Row label="RoPE Frequency Scale" help="Context scaling factor: 0.5 stretches the context to twice what it was trained on." set={value.ropeScale !== undefined}>
             <Checkbox checked={value.ropeScale === undefined} onChange={(v) => (v ? clear('ropeScale') : set('ropeScale', 1))} label="Automatic" />
             {value.ropeScale === undefined ? <span className="w-[96px] text-right text-[12px] text-fg-3">Auto</span> : <NumberBox value={value.ropeScale} min={0.01} max={8} onChange={(v) => (v === undefined ? clear('ropeScale') : set('ropeScale', v))} />}
           </Row>
         </>
       )}
-      <Row label="Offload KV cache to GPU memory" help="The context's cache on the GPU (fast). Off keeps it in RAM — slower, and it frees VRAM for more layers." set={value.kvOffload !== undefined} onReset={() => clear('kvOffload')}>
+      <Row label="Offload KV Cache to GPU Memory" help="The context's cache on the GPU (fast). Off keeps it in RAM — slower, and it frees VRAM for more layers." set={value.kvOffload !== undefined} onReset={() => clear('kvOffload')}>
         <Switch size="sm" checked={value.kvOffload ?? (isLlama ? llama?.kvOffload !== false : true)} onChange={(v) => set('kvOffload', v)} />
       </Row>
       {isLlama && (
         <>
-          <Row label="Keep model in memory" help="Lock the model in RAM so Windows never pages it out." set={value.mlock !== undefined} onReset={() => clear('mlock')}>
+          <Row label="Keep Model in Memory" help="Lock the model in RAM so Windows never pages it out." set={value.mlock !== undefined} onReset={() => clear('mlock')}>
             <Switch size="sm" checked={value.mlock ?? !!llama?.mlock} onChange={(v) => set('mlock', v)} />
           </Row>
           <Row label="Try mmap()" help="Map the file instead of reading it in: loads faster and shares pages with the system. Off reads it whole." set={value.mmap !== undefined} onReset={() => clear('mmap')}>
             <Switch size="sm" checked={value.mmap ?? true} onChange={(v) => set('mmap', v)} />
           </Row>
-          <Row label="On-demand tensor loading" help="Big per-layer tables read from the disk as they're needed instead of kept in memory (Auto = only ones over 4 GB)." set={value.lazy !== undefined} onReset={() => clear('lazy')}>
+          <Row label="On-Demand Tensor Loading" help="Big per-layer tables read from the disk as they're needed instead of kept in memory (Auto = only ones over 4 GB)." set={value.lazy !== undefined} onReset={() => clear('lazy')}>
             <Select size="sm" className="w-[110px]" value={value.lazy ?? 'auto'} onChange={(v) => set('lazy', v as LlamaModelLoad['lazy'])} options={TRISTATE} />
           </Row>
           <Row label="Seed" help="A fixed seed makes replies repeatable when a call doesn't send its own. Random = a new one each time." set={value.seed !== undefined}>
@@ -241,25 +247,25 @@ export function LoadForm({ engine, value, onChange, facts, maxCtx, advanced, sec
             {value.seed !== undefined && <NumberBox value={value.seed} min={0} step={1} onChange={(v) => (v === undefined ? clear('seed') : set('seed', v))} />}
           </Row>
           {facts?.experts ? (
-            <Row label="MoE weights in RAM" help="Mixture-of-experts layers whose experts stay in RAM (-1 = all of them): the GPU keeps the rest, so a big MoE model fits." set={value.moeCpu !== undefined} onReset={() => clear('moeCpu')}>
+            <Row label="MoE Weights in RAM" help="Mixture-of-experts layers whose experts stay in RAM (-1 = all of them): the GPU keeps the rest, so a big MoE model fits." set={value.moeCpu !== undefined} onReset={() => clear('moeCpu')}>
               <NumberBox value={value.moeCpu} placeholder="Auto" min={-1} max={layers || 999} step={1} onChange={(v) => (v === undefined ? clear('moeCpu') : set('moeCpu', v))} />
             </Row>
           ) : null}
           <Row
-            label="Speculative decoding"
+            label="Speculative Decoding"
             help="Write several tokens a step and keep the ones the model agrees with: faster replies, the same words. MTP uses the model's own prediction heads; n-gram looks back through the context."
             set={value.spec !== undefined}
             onReset={() => clear('spec', 'draftMax', 'draftMin', 'draftPMin')}
             under={
               value.spec && value.spec !== 'none' ? (
                 <div className="milled ml-3 space-y-1 rounded-lg px-3 py-1">
-                  <Row label="Max draft tokens" help="Most tokens drafted a step." set={value.draftMax !== undefined} onReset={() => clear('draftMax')}>
+                  <Row label="Max Draft Tokens" help="Most tokens drafted a step." set={value.draftMax !== undefined} onReset={() => clear('draftMax')}>
                     <NumberBox value={value.draftMax} placeholder="3" min={1} max={64} step={1} onChange={(v) => (v === undefined ? clear('draftMax') : set('draftMax', v))} />
                   </Row>
-                  <Row label="Min draft tokens" help="Fewest tokens drafted a step." set={value.draftMin !== undefined} onReset={() => clear('draftMin')}>
+                  <Row label="Min Draft Tokens" help="Fewest tokens drafted a step." set={value.draftMin !== undefined} onReset={() => clear('draftMin')}>
                     <NumberBox value={value.draftMin} placeholder="0" min={0} max={64} step={1} onChange={(v) => (v === undefined ? clear('draftMin') : set('draftMin', v))} />
                   </Row>
-                  <Row label="Draft probability" help="A drafted token is kept only when it's at least this likely." set={value.draftPMin !== undefined} onReset={() => clear('draftPMin')}>
+                  <Row label="Draft Probability" help="A drafted token is kept only when it's at least this likely." set={value.draftPMin !== undefined} onReset={() => clear('draftPMin')}>
                     <NumberBox value={value.draftPMin} placeholder="0" min={0} max={1} onChange={(v) => (v === undefined ? clear('draftPMin') : set('draftPMin', v))} />
                   </Row>
                 </div>
@@ -276,15 +282,15 @@ export function LoadForm({ engine, value, onChange, facts, maxCtx, advanced, sec
           </Row>
         </>
       )}
-      <Row label="Flash attention" help="A faster attention kernel that also uses less memory. A quantized cache needs it." set={value.flashAttn !== undefined} onReset={() => clear('flashAttn')}>
+      <Row label="Flash Attention" help="A faster attention kernel that also uses less memory. A quantized cache needs it." set={value.flashAttn !== undefined} onReset={() => clear('flashAttn')}>
         <Select size="sm" className="w-[110px]" value={value.flashAttn ?? (isLlama ? (llama?.flashAttn ?? 'auto') : 'auto')} onChange={(v) => set('flashAttn', v as LlamaModelLoad['flashAttn'])} options={TRISTATE} />
       </Row>
       {isLlama && (
         <>
-          <Row label="K cache quantization type" tag="Experimental" help="Store the context's keys at lower precision: about half (Q8) or a quarter (Q4) of the memory." set={value.kvType !== undefined} onReset={() => clear('kvType')}>
+          <Row label="K Cache Quantization Type" tag="Experimental" help="Store the context's keys at lower precision: about half (Q8) or a quarter (Q4) of the memory." set={value.kvType !== undefined} onReset={() => clear('kvType')}>
             <Select size="sm" className="w-[110px]" value={value.kvType ?? llama?.kvType ?? 'f16'} onChange={(v) => set('kvType', v as LlamaModelLoad['kvType'])} options={KV_TYPES} />
           </Row>
-          <Row label="V cache quantization type" tag="Experimental" help="The same for the context's values (needs flash attention)." set={value.kvTypeV !== undefined} onReset={() => clear('kvTypeV')}>
+          <Row label="V Cache Quantization Type" tag="Experimental" help="The same for the context's values (needs flash attention)." set={value.kvTypeV !== undefined} onReset={() => clear('kvTypeV')}>
             <Select size="sm" className="w-[110px]" value={value.kvTypeV ?? value.kvType ?? llama?.kvType ?? 'f16'} onChange={(v) => set('kvTypeV', v as LlamaModelLoad['kvTypeV'])} options={KV_TYPES} />
           </Row>
         </>
@@ -296,8 +302,12 @@ export function LoadForm({ engine, value, onChange, facts, maxCtx, advanced, sec
   if (sectioned)
     return (
       <div>
-        <Section title="Context and offload">{contextRows}</Section>
-        <Section title="Advanced">{advancedRows}</Section>
+        <Section title="Context and Offload" icon={<Settings2 />}>
+          {contextRows}
+        </Section>
+        <Section title="Advanced" icon={<Layers />}>
+          {advancedRows}
+        </Section>
       </div>
     )
   return (
@@ -312,7 +322,7 @@ export function LoadForm({ engine, value, onChange, facts, maxCtx, advanced, sec
 export function TtlRow({ value, onChange }: { value: LlamaModelLoad; onChange: (v: LlamaModelLoad) => void }): React.JSX.Element {
   const on = value.idleUnload !== undefined && value.idleUnload > 0
   return (
-    <Row label="Auto unload if idle (TTL)" help="If set, the model unloads after it's been idle this long, and the next call loads it again.">
+    <Row label="Auto Unload If Idle (TTL)" help="If set, the model will be automatically unloaded after being idle for the specified amount of time." under={<div className="text-[11.5px] text-fg-3">If set, the model will be automatically unloaded after being idle for the specified amount of time.</div>}>
       <Checkbox checked={on} onChange={(v) => onChange(v ? { ...value, idleUnload: 60 } : Object.fromEntries(Object.entries(value).filter(([k]) => k !== 'idleUnload')))} label="Auto unload if idle" />
       {on && (
         <>
@@ -350,13 +360,13 @@ export function EstimateBar({ plan }: { plan?: LlamaPlan }): React.JSX.Element |
   const gpu = Math.max(0, plan.need.total - plan.cpu)
   return (
     <div className="milled flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl px-3 py-2 text-[12px]">
-      <span className="font-semibold">Estimated memory usage</span>
+      <span className="font-semibold">Estimated Memory Usage</span>
       <Badge tone="outline">Beta</Badge>
-      <span className="ml-auto text-fg-3">
-        GPU <span className="font-mono text-fg">{formatBytes(gpu)}</span>
+      <span className="ml-auto flex items-center gap-1.5 text-fg-2">
+        GPU <span className="rounded-md border border-line px-1.5 py-0.5 font-mono text-[11.5px] text-fg">{formatBytes(gpu)}</span>
       </span>
-      <span className="text-fg-3">
-        Total <span className="font-mono text-fg">{formatBytes(plan.need.total)}</span>
+      <span className="flex items-center gap-1.5 text-fg-2">
+        Total <span className="rounded-md border border-line px-1.5 py-0.5 font-mono text-[11.5px] text-fg">{formatBytes(plan.need.total)}</span>
       </span>
       {plan.blocked ? <span className="w-full text-[11.5px] text-danger">{plan.blocked}</span> : plan.fit === 'partial' ? <span className="w-full text-[11.5px] text-warning">{plan.summary}</span> : null}
     </div>
@@ -407,6 +417,82 @@ function StopStrings({ value, onChange }: { value: string[]; onChange: (v: strin
   )
 }
 
+/** Inference presets (settings.serve.presets): pick one to apply it, save the current settings under a name. */
+function Presets({ value, onChange }: { value: ServeInference; onChange: (v: ServeInference) => void }): React.JSX.Element {
+  const all = useAppSettings().serve?.presets ?? {}
+  const names = Object.keys(all).filter((n) => all[n])
+  const [picked, setPicked] = useState<string>()
+  const [naming, setNaming] = useState(false)
+  const [name, setName] = useState('')
+  const save = async (): Promise<void> => {
+    const n = name.trim()
+    if (!n) return
+    const update = useSettings.getState().update
+    await update({ serve: { presets: { [n]: null } } } as never)
+    await update({ serve: { presets: { [n]: value } } } as never)
+    setPicked(n)
+    setNaming(false)
+    setName('')
+  }
+  const drop = async (n: string): Promise<void> => {
+    await useSettings.getState().update({ serve: { presets: { [n]: null } } } as never)
+    if (picked === n) setPicked(undefined)
+  }
+  return (
+    <Section title="Preset" icon={<Layers />}>
+      <div className="space-y-2 py-2">
+        <Select
+          size="sm"
+          value={picked}
+          placeholder="Select a Preset..."
+          onChange={(n) => {
+            setPicked(n)
+            const p = all[n]
+            if (p) onChange({ ...p })
+          }}
+          options={names.length ? names.map((n) => ({ value: n, label: n })) : [{ value: '__none', label: 'No presets yet', disabled: true }]}
+        />
+        <div className="flex items-center gap-2">
+          {naming ? (
+            <Input
+              autoFocus
+              value={name}
+              placeholder="Preset name"
+              className="h-7.5 flex-1 text-[12px]"
+              onChange={(e) => setName(e.target.value)}
+              onBlur={() => !name.trim() && setNaming(false)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void save()
+                if (e.key === 'Escape') setNaming(false)
+              }}
+            />
+          ) : (
+            <Button size="sm" className="flex-1" icon={<Plus className="size-3.5" />} onClick={() => setNaming(true)}>
+              Save Preset As...
+            </Button>
+          )}
+          <Menu
+            align="end"
+            trigger={
+              <IconButton label="Preset actions" size="sm">
+                <MoreVertical />
+              </IconButton>
+            }
+          >
+            {picked ? (
+              <MenuItem icon={<Trash2 />} onSelect={() => void drop(picked)}>
+                Delete “{picked}”
+              </MenuItem>
+            ) : (
+              <MenuItem disabled>Pick a preset first</MenuItem>
+            )}
+          </Menu>
+        </div>
+      </div>
+    </Section>
+  )
+}
+
 /** A text model's defaults for other apps' calls (LM Studio's Inference tab). */
 export function InferenceForm({ value, onChange, thinks }: { value: ServeInference; onChange: (v: ServeInference) => void; thinks?: boolean }): React.JSX.Element {
   const set = <K extends keyof ServeInference>(k: K, v: ServeInference[K] | undefined): void => {
@@ -420,58 +506,55 @@ export function InferenceForm({ value, onChange, thinks }: { value: ServeInferen
   useEffect(() => setSystem(value.system ?? ''), [value.system])
   return (
     <div>
-      <p className="pb-2 text-[11.5px] leading-relaxed text-fg-3">Defaults for calls other apps make to this model — used only where a call doesn’t set them itself.</p>
-      <Section title="System prompt">
+      <Presets value={value} onChange={onChange} />
+      <Section title="System Prompt" icon={<MessageSquareText />}>
+        <div className="pt-1 text-[12px] text-fg-2">System Prompt</div>
         <div className="space-y-1 py-2">
-          <Textarea value={system} onChange={(e) => setSystem(e.target.value)} onBlur={() => set('system', system.trim() ? system : undefined)} placeholder="Example: “Only answer in rhymes”" className="min-h-[96px] text-[12px]" />
+          <Textarea value={system} onChange={(e) => setSystem(e.target.value)} onBlur={() => set('system', system.trim() ? system : undefined)} placeholder="Example, “Only answer in rhymes”" className="min-h-[150px] text-[12px]" />
           <div className="text-right text-[11px] text-fg-3">Token count: {system.trim() ? `~${Math.ceil(system.length / 4)}` : 'N/A'}</div>
         </div>
       </Section>
       {thinks && (
-        <Section title="Reasoning">
-          <Row label="Enable thinking" help="Thinking for models whose chat template can switch it (enable_thinking)." set={value.thinking !== undefined} onReset={() => set('thinking', undefined)}>
-            <Select
-              size="sm"
-              className="w-[130px]"
-              value={value.thinking ?? 'default'}
-              onChange={(v) => set('thinking', v === 'default' ? undefined : (v as 'on' | 'off'))}
-              options={[
-                { value: 'default', label: 'Model default' },
-                { value: 'on', label: 'On' },
-                { value: 'off', label: 'Off' }
-              ]}
-            />
+        <Section title="Reasoning" icon={<Brain />}>
+          <Row
+            label="Enable Thinking"
+            help="Controls thinking for chat templates that support enable_thinking."
+            set={value.thinking !== undefined}
+            onReset={() => set('thinking', undefined)}
+            under={<div className="text-[11.5px] text-fg-3">Controls thinking for chat templates that support enable_thinking.</div>}
+          >
+            <Switch size="sm" checked={value.thinking !== 'off'} onChange={(v) => set('thinking', v ? 'on' : 'off')} />
           </Row>
         </Section>
       )}
-      <Section title="Settings">
+      <Section title="Settings" icon={<SlidersHorizontal />}>
         <Opt label="Temperature" help="Higher is more surprising, lower more focused." {...num('temperature', 0.8)}>
           <NumberBox value={value.temperature} placeholder="0.8" min={0} max={2} onChange={(v) => set('temperature', v)} />
         </Opt>
-        <Opt label="Limit response length" help="The longest reply, in tokens." {...num('maxTokens', 2048)}>
+        <Opt label="Limit Response Length" help="The longest reply, in tokens." {...num('maxTokens', 2048)}>
           <NumberBox value={value.maxTokens} placeholder="2048" min={16} max={262144} step={1} onChange={(v) => set('maxTokens', v)} />
         </Opt>
-        <Row label="Stop strings" help="The reply ends where one of these would come next." under={<StopStrings value={value.stop ?? []} onChange={(v) => set('stop', v.length ? v : undefined)} />} />
+        <Row label="Stop Strings" help="The reply ends where one of these would come next." under={<StopStrings value={value.stop ?? []} onChange={(v) => set('stop', v.length ? v : undefined)} />} />
       </Section>
-      <Section title="Sampling">
-        <Opt label="Top K sampling" help="Only sample from the K most likely tokens." {...num('topK', 40)}>
+      <Section title="Sampling" icon={<Cpu />}>
+        <Opt label="Top K Sampling" help="Only sample from the K most likely tokens." {...num('topK', 40)}>
           <NumberBox value={value.topK} placeholder="40" min={0} max={500} step={1} onChange={(v) => set('topK', v)} />
         </Opt>
-        <Opt label="Repeat penalty" help="Discourages reusing recent words (1 = off)." {...num('repeatPenalty', 1.1)}>
+        <Opt label="Repeat Penalty" help="Discourages reusing recent words (1 = off)." {...num('repeatPenalty', 1.1)}>
           <NumberBox value={value.repeatPenalty} placeholder="1.1" min={1} max={2} onChange={(v) => set('repeatPenalty', v)} />
         </Opt>
-        <Opt label="Presence penalty" help="Nudges the model toward new words once something has appeared at all." {...num('presencePenalty', 0)}>
+        <Opt label="Presence Penalty" help="Nudges the model toward new words once something has appeared at all." {...num('presencePenalty', 0)}>
           <NumberBox value={value.presencePenalty} placeholder="0" min={-2} max={2} onChange={(v) => set('presencePenalty', v)} />
         </Opt>
-        <Opt label="Top P sampling" help="Minimum cumulative probability for the possible next tokens. Acts like temperature." {...num('topP', 0.95)}>
+        <Opt label="Top P Sampling" help="Minimum cumulative probability for the possible next tokens. Acts like temperature." {...num('topP', 0.95)}>
           <NumberBox value={value.topP} placeholder="0.95" min={0.01} max={1} onChange={(v) => set('topP', v)} />
         </Opt>
-        <Opt label="Min P sampling" help="Drop tokens less likely than this share of the top one." {...num('minP', 0.05)}>
+        <Opt label="Min P Sampling" help="Drop tokens less likely than this share of the top one." {...num('minP', 0.05)}>
           <NumberBox value={value.minP} placeholder="0.05" min={0} max={1} onChange={(v) => set('minP', v)} />
         </Opt>
       </Section>
-      <Section title="Structured output">
-        <Row label="Structured output" help="Answer with a JSON object unless the call asks for something else." set={!!value.json} onReset={() => set('json', undefined)}>
+      <Section title="Structured Output" icon={<Braces />}>
+        <Row label="Structured Output" help="Answer with a JSON object unless the call asks for something else." set={!!value.json} onReset={() => set('json', undefined)}>
           <Switch size="sm" checked={!!value.json} onChange={(v) => set('json', v || undefined)} />
         </Row>
       </Section>

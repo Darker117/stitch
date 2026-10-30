@@ -1246,6 +1246,21 @@ export function llmDir(): string {
   return custom && existsSync(custom) ? join(resolve(custom), 'LLM') : appLlmDir()
 }
 
+let lmsFolder: { at: number; dir?: string } | null = null
+/** LM Studio's own models folder (its settings' `downloadsFolder`) when it was moved off ~/.lmstudio — read at most once a minute. */
+function lmStudioFolder(): string | undefined {
+  if (lmsFolder && Date.now() - lmsFolder.at < 60_000) return lmsFolder.dir
+  let dir: string | undefined
+  try {
+    const s = JSON.parse(readFileSync(join(homedir(), '.lmstudio', 'settings.json'), 'utf8')) as { downloadsFolder?: unknown }
+    if (typeof s.downloadsFolder === 'string' && s.downloadsFolder.trim()) dir = s.downloadsFolder.trim()
+  } catch {
+    /* LM Studio isn't here, or keeps the default folder */
+  }
+  lmsFolder = { at: Date.now(), dir }
+  return dir
+}
+
 function ggufDirs(): { dir: string; where: string }[] {
   const home = modelsHome().path
   const out: { dir: string; where: string }[] = [
@@ -1255,6 +1270,8 @@ function ggufDirs(): { dir: string; where: string }[] {
     { dir: join(homedir(), '.lmstudio', 'models'), where: 'LM Studio' },
     { dir: join(homedir(), '.cache', 'lm-studio', 'models'), where: 'LM Studio' }
   ]
+  const lms = lmStudioFolder()
+  if (lms) out.push({ dir: lms, where: 'LM Studio' })
   const m = getSettings().llama.model
   if (m) out.push({ dir: dirname(m), where: 'Chosen folder' })
   return out

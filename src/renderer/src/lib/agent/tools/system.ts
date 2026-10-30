@@ -647,12 +647,12 @@ export const tools: AppTool[] = [
       name: 'model_server',
       group: 'system',
       description:
-        'Stitch’s model server for other apps (Settings → Model server): an OpenAI-compatible address like LM Studio’s — rabbit OS3’s Local model, chat apps, scripts — serving Stitch’s text models, pictures (painted and edited on its GPUs, saved to the library), voice and speech-to-text. status (on, addresses, keys by name, settings, what’s loading now, the last calls); models (what it serves and the name an app asks for: stitch = the default text model, stitch-image, stitch-edit, stitch-voice, stitch-hear, every text model’s id or its API identifier, every image recipe’s id); use (model: a text model’s id, its own id or its name — Stitch’s text model everywhere from then on, the one Settings → General shows; it loads when it runs on this PC); load (model + options = its load options: ctx, gpuLayers ("auto" | "all" | n), threads, batch, ubatch, parallel, kvUnified, ctxCheckpoints, kvOffload, mlock, mmap, lazy, seed, ropeBase, ropeScale, flashAttn ("auto" | "on" | "off"), kvType / kvTypeV ("f16" | "q8_0" | "q4_0"), moeCpu, spec ("none" | "draft-mtp" | "ngram-mod"), draftMax, draftMin, draftPMin, idleUnload minutes — Stitch’s llama.cpp takes all, LM Studio ctx / batch / flashAttn / kvOffload; remember (default true) keeps them for that model; it also becomes Stitch’s text model); log; set (on, host "local" | "lan", port, require_key, cors, unload_after minutes — turning it on, serving it on the network, dropping a required key or allowing web pages always needs the user’s yes). A key is optional (off by default). Keys are made and revoked by the user on that page; their secret is never shown to agents.',
+        'Stitch’s model server for other apps (Settings → Model server): an OpenAI-compatible address like LM Studio’s — rabbit OS3’s Local model, chat apps, scripts — serving Stitch’s text models, pictures (painted and edited on its GPUs, saved to the library), voice and speech-to-text. status (on, addresses, keys by name, settings, what’s loading now, the last calls); eject (model: a loaded text model — lets go of it); models (what it serves, each text model installed here or not and loaded or not, and the name an app asks for: stitch = the default text model, stitch-image, stitch-edit, stitch-voice, stitch-hear, every text model’s id or its API identifier, every image recipe’s id); use (model: a text model’s id, its own id or its name — Stitch’s text model everywhere from then on, the one Settings → General shows; it loads when it runs on this PC); load (model + options = its load options: ctx, gpuLayers ("auto" | "all" | n), threads, batch, ubatch, parallel, kvUnified, ctxCheckpoints, kvOffload, mlock, mmap, lazy, seed, ropeBase, ropeScale, flashAttn ("auto" | "on" | "off"), kvType / kvTypeV ("f16" | "q8_0" | "q4_0"), moeCpu, spec ("none" | "draft-mtp" | "ngram-mod"), draftMax, draftMin, draftPMin, idleUnload minutes — Stitch’s llama.cpp takes all, LM Studio ctx / batch / flashAttn / kvOffload; remember (default true) keeps them for that model; it also becomes Stitch’s text model); log; set (on, host "local" | "lan", port, require_key, cors, unload_after minutes — turning it on, serving it on the network, dropping a required key or allowing web pages always needs the user’s yes). A key is optional (off by default). Keys are made and revoked by the user on that page; their secret is never shown to agents.',
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['status', 'models', 'use', 'load', 'log', 'set'] },
-          model: { type: 'string', description: 'use / load: the text model (its id from models, its own id, or its name).' },
+          action: { type: 'string', enum: ['status', 'models', 'use', 'load', 'eject', 'log', 'set'] },
+          model: { type: 'string', description: 'use / load / eject: the text model (its id from models, its own id, or its name).' },
           options: { type: 'object', description: 'load: its load options (see the description); unset = the engine’s settings.' },
           remember: { type: 'boolean', description: 'load: keep the options for that model (default true); false = this load only.' },
           on: { type: 'boolean' },
@@ -692,12 +692,20 @@ export const tools: AppTool[] = [
         s.calls.slice(0, n).map((c) => ({ at: new Date(c.at).toISOString(), call: `${c.method} ${c.path}`, status: c.status, ms: c.ms, model: c.model, ran: c.ran, client: c.client, sent: c.sent, error: c.error }))
       if (action === 'status') return ok({ ...view(st), loading: await loadingNow(), last_calls: calls(st, 5) })
       if (action === 'log') return ok({ calls: calls(st, 40) })
-      if (action === 'models') return ok({ models: (await invoke('serve:models')).map((m) => ({ ask_for: m.alias ?? m.id, ...(m.alias ? { stitch_id: m.id } : {}), name: m.name, kind: m.type, ...(m.tags?.length ? { tags: m.tags } : {}), ...(m.auto ? { stitch_picks: true } : {}) })) })
+      if (action === 'models') return ok({ models: (await invoke('serve:models')).map((m) => ({ ask_for: m.apiId ?? m.id, ...(m.apiId && m.apiId !== m.id ? { stitch_id: m.id } : {}), name: m.name, kind: m.type, ...(m.type === 'text' && !m.auto ? { installed_here: !!m.local, loaded: !!m.loaded } : {}), ...(m.tags?.length ? { tags: m.tags } : {}), ...(m.auto ? { stitch_picks: true } : {}) })) })
+      if (action === 'eject') {
+        const want = str(args.model).toLowerCase()
+        const all = (await invoke('serve:models')).filter((m) => m.type === 'text' && !m.auto && m.loaded)
+        const hit = all.find((m) => m.id.toLowerCase() === want || m.apiId?.toLowerCase() === want || m.model?.toLowerCase() === want) ?? all.find((m) => m.name.toLowerCase().includes(want))
+        if (!hit) return fail(want ? `No loaded model matches "${str(args.model)}".` : 'Say which loaded model (model).')
+        await invoke('serve:eject', hit.id)
+        return ok({ ejected: hit.name })
+      }
       if (action === 'use' || action === 'load') {
         const want = str(args.model).toLowerCase()
         if (!want) return fail('Say which text model (model).')
         const text = (await invoke('serve:models')).filter((m) => m.type === 'text' && !m.auto && m.connectorId && m.model)
-        const hit = text.find((m) => m.id.toLowerCase() === want || m.alias?.toLowerCase() === want) ?? text.find((m) => m.model!.toLowerCase() === want) ?? text.find((m) => m.name.toLowerCase() === want) ?? text.find((m) => m.name.toLowerCase().includes(want) || m.model!.toLowerCase().includes(want))
+        const hit = text.find((m) => m.id.toLowerCase() === want || m.apiId?.toLowerCase() === want) ?? text.find((m) => m.model!.toLowerCase() === want) ?? text.find((m) => m.name.toLowerCase() === want) ?? text.find((m) => m.name.toLowerCase().includes(want) || m.model!.toLowerCase().includes(want))
         if (!hit) return fail(`No text model matches "${str(args.model)}" — model_server models lists them.`)
         const raw = action === 'load' && args.options && typeof args.options === 'object' ? (args.options as LlamaModelLoad) : undefined
         const opts = raw ? cleanLoad(raw) : undefined
@@ -706,9 +714,9 @@ export const tools: AppTool[] = [
         await useSettings.getState().update({ defaultLlm: { connectorId: hit.connectorId!, model: hit.model! } })
         if (hit.connectorKind === 'llamacpp') void invoke('llama:load', { model: hit.model, ...(opts?.ctx ? { ctx: opts.ctx } : {}), ...(opts ? { load: opts, remember } : {}) }).catch(() => {})
         else if (hit.connectorKind === 'lmstudio') void (remember && opts ? keepLoad(hit, opts) : Promise.resolve()).then(() => invoke('llm:load', hit.connectorId!, hit.model!, opts ? toLmTarget(opts) : {})).catch(() => {})
-        return ok({ text_model: hit.name, ask_for: hit.alias ?? hit.id, loading: hit.connectorKind === 'llamacpp' || hit.connectorKind === 'lmstudio', ...(opts ? { load_options: opts, kept_for_it: remember } : {}), note: 'model_server status shows how far the load is.' })
+        return ok({ text_model: hit.name, ask_for: hit.apiId ?? hit.id, loading: hit.connectorKind === 'llamacpp' || hit.connectorKind === 'lmstudio', ...(opts ? { load_options: opts, kept_for_it: remember } : {}), note: 'model_server status shows how far the load is.' })
       }
-      if (action !== 'set') return fail('action is status, models, use, load, log or set.')
+      if (action !== 'set') return fail('action is status, models, use, load, eject, log or set.')
       if (isPhone) return fail('The model server is set on the PC.')
       const cur = useSettings.getState().settings?.serve ?? {}
       const patch: Record<string, unknown> = {}

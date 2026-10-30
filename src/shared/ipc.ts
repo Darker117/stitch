@@ -1038,6 +1038,8 @@ export interface IpcInvoke {
   'serve:newKey': [[name?: string], { key: import('./serve').ServeKey; secret: string }]
   'serve:dropKey': [[id: string], import('./serve').ServeStatus]
   'serve:clearLog': [[], void]
+  /** Let go of a loaded text model (`<connectorId>::<model>`): Stitch's llama.cpp engine, LM Studio, Ollama or Strata. */
+  'serve:eject': [[id: string], void]
   /** Set it up (in `dir` when given and it isn't installed yet); progress on the `comfyEngine:status` event. */
   'comfyEngine:install': [[opts?: { dir?: string } | null], void]
   'comfyEngine:cancel': [[], void]

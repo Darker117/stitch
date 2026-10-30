@@ -9,10 +9,10 @@
 // `unloadAfter` idle minutes (ComfyUI's cache, Stitch's llama.cpp engine — LM Studio and Ollama keep their own TTLs).
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { networkInterfaces } from 'node:os'
-import { extname, join } from 'node:path'
+import { basename, dirname, extname, join } from 'node:path'
 import { nanoid } from 'nanoid'
 import type { Asset, CharacterVoice, GenJob, GenRequest, ImageUse, RecipeInfo } from '@shared/types'
 import { isPrivateAddress } from '@shared/comfy-engine'
@@ -20,7 +20,11 @@ import { ASPECTS } from '@shared/gen-size'
 import { isAutoName, nearestAspect, parseSize, SERVE_MODELS, SERVE_PORT, SERVE_UNLOAD_DEFAULT, withInference, type ServeCall, type ServeKey, type ServeModel, type ServeModelSettings, type ServeStatus } from '@shared/serve'
 import { emit, handle } from '../../ipc'
 import { db, dataDir } from '../../store'
-import { getSettings, onSettingsChanged } from '../../settings'
+import { getSecret, getSettings, onSettingsChanged } from '../../settings'
+import { lmStudioLoaded, lmStudioUnloadModel } from '../llm/lmstudio'
+import { ollamaLoaded, ollamaUnloadModel } from '../llm/ollama'
+import { strataStatus, unloadStrataNow } from '../strata'
+import { peekGgufMeta } from '../llama/gguf'
 import { bridgeModelId, bridgeModels, onBridgeRequest } from '../agents/model-bridge'
 import { cancel, listJobs, listRecipes, submit, waitFor } from '../comfy/jobs'
 import { saveBytes } from '../assets'
@@ -29,7 +33,7 @@ import { canTranscribe, transcribeAudio } from '../voice/transcribe'
 import { embedModels, embedTexts } from '../llm/embed'
 import { idleFor, modelUses } from '../llm/inuse'
 import { freeOne } from '../gpu-memory'
-import { llamaModelFiles, llamaState, stopLlama } from '../llama'
+import { LLAMA_CONNECTOR, llamaModelFiles, llamaState, stopLlama } from '../llama'
 
 // ─── Settings and keys ───────────────────────────────────────────────────────
 
@@ -40,6 +44,8 @@ interface Config {
   requireKey: boolean
   cors: boolean
   unloadAfter: number
+  jit: boolean
+  onlyLast: boolean
 }
 
 function config(): Config {
@@ -52,7 +58,9 @@ function config(): Config {
     port: Number.isInteger(port) && port > 0 && port < 65536 ? port : SERVE_PORT,
     requireKey: s.requireKey === true,
     cors: !!s.cors,
-    unloadAfter: Number.isFinite(idle) && idle >= 0 ? idle : SERVE_UNLOAD_DEFAULT
+    unloadAfter: Number.isFinite(idle) && idle >= 0 ? idle : SERVE_UNLOAD_DEFAULT,
+    jit: s.jit !== false,
+    onlyLast: s.onlyLast !== false
   }
 }
 
@@ -138,7 +146,7 @@ function lanAddresses(): string[] {
 export function serveStatus(): ServeStatus {
   const c = config()
   const urls = running ? [`http://127.0.0.1:${running.port}/v1`, ...(running.host === 'lan' ? lanAddresses().map((a) => `http://${a}:${running!.port}/v1`) : [])] : []
-  return { on: c.on, host: c.host, port: c.port, requireKey: c.requireKey, cors: c.cors, unloadAfter: c.unloadAfter, urls, ...(error ? { error } : {}), calls: calls.slice(0, 60), busy, keys: loadKeys().map(publicKey) }
+  return { on: c.on, host: c.host, port: c.port, requireKey: c.requireKey, cors: c.cors, unloadAfter: c.unloadAfter, jit: c.jit, onlyLast: c.onlyLast, urls, ...(error ? { error } : {}), calls: calls.slice(0, 60), busy, keys: loadKeys().map(publicKey) }
 }
 
 let tellTimer: NodeJS.Timeout | null = null
@@ -331,32 +339,153 @@ function imageRecipe(asked: unknown, use: 'chat' | 'edits'): RecipeInfo {
 }
 
 /** Everything the server offers right now (`/v1/models`, the settings page). */
+// ─── Installed models: what's loaded, their files ─────────────────────────────
+
+/** Text model kinds whose models are installed on this PC. */
+const LOCAL_KINDS = new Set(['llamacpp', 'lmstudio', 'ollama', 'strata'])
+
+/** "Q4_K_M", "IQ3_XS", "F16"… from a GGUF's file name. */
+export const quantOf = (name: string): string | undefined => /(?:^|[-_. ])(I?Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32|MXFP4)(?=$|[-_. ])/i.exec(name)?.[1]?.toUpperCase()
+/** "27B", "26B-A4B", "8x7B"… from a file name. */
+export const paramsOf = (name: string): string | undefined => /(?:^|[-_. ])(\d+(?:\.\d+)?x?\d*(?:\.\d+)?[BM](?:-A\d+(?:\.\d+)?B)?)(?=$|[-_. ])/i.exec(name)?.[1]?.toUpperCase()
+/** Who published a GGUF: LM Studio's `<publisher>/<repo>/<file>`, Stitch's `<publisher>__<repo>/<file>`, else its folder. */
+export function publisherOf(path: string): string | undefined {
+  const repo = basename(dirname(path))
+  if (repo.includes('__')) return repo.slice(0, repo.indexOf('__'))
+  const up = basename(dirname(dirname(path)))
+  return /^(models|llm|lm studio|\.lmstudio)$/i.test(up) ? repo : up
+}
+const archOf = (description: string | undefined): string | undefined => description?.split(' · ').at(-1)
+
+const mtimes = new Map<string, number>()
+/** When a model file was downloaded (its time on disk), read once per run — asynchronously (a busy drive never holds the app). */
+async function modifiedOf(path: string): Promise<number | undefined> {
+  if (mtimes.has(path)) return mtimes.get(path)
+  const t = await Promise.race([stat(path).then((s) => s.mtimeMs, () => 0), new Promise<number>((r) => setTimeout(() => r(0), 1500))])
+  if (t) mtimes.set(path, t)
+  return t || undefined
+}
+
+let loadedCache: { at: number; ids: Promise<Set<string>> } | null = null
+/** Stitch's ids of the text models held in memory now (a few seconds' cache: every call asks). */
+function loadedNow(): Promise<Set<string>> {
+  if (loadedCache && Date.now() - loadedCache.at < 3000) return loadedCache.ids
+  const ids = (async () => {
+    const out = new Set<string>()
+    const l = llamaState()
+    if (l.state === 'running' && l.modelId) out.add(bridgeModelId(LLAMA_CONNECTOR, l.modelId))
+    const s = strataStatus()
+    if (s.loaded) for (const id of [s.modelId, s.modelName]) if (id) out.add(bridgeModelId('strata', id))
+    await Promise.all(
+      db('connectors')
+        .list()
+        .filter((c) => c.category === 'llm' && c.enabled && (c.kind === 'lmstudio' || c.kind === 'ollama'))
+        .map(async (c) => {
+          if (c.category !== 'llm') return
+          if (c.kind === 'lmstudio') for (const m of await lmStudioLoaded(c, getSecret(c.id)).catch(() => [])) out.add(bridgeModelId(c.id, m.key))
+          else for (const m of await ollamaLoaded(c).catch(() => [])) for (const n of [m.name, m.name.replace(/:latest$/, '')]) out.add(bridgeModelId(c.id, n))
+        })
+    )
+    return out
+  })()
+  loadedCache = { at: Date.now(), ids }
+  return ids
+}
+
+/** Let go of one loaded text model (Model server → Eject; a Just-in-Time model past its idle time). */
+async function ejectModel(id: string): Promise<void> {
+  const i = id.indexOf('::')
+  const c = db('connectors').get(id.slice(0, i))
+  const model = id.slice(i + 2)
+  if (c?.category !== 'llm') throw new Error(`Stitch has no text model ${id}.`)
+  if (c.kind === 'llamacpp') stopLlama()
+  else if (c.kind === 'lmstudio') await lmStudioUnloadModel(c, getSecret(c.id), model)
+  else if (c.kind === 'ollama') await ollamaUnloadModel(c, model)
+  else if (c.kind === 'strata') await unloadStrataNow()
+  else throw new Error(`${c.name} runs its models itself — there's nothing for Stitch to eject.`)
+}
+
+/** Models a call loaded (Just-in-Time), so "only keep the last" and the idle unload let go of those, never the user's own. */
+const jitLoaded = new Set<string>()
+
+/**
+ * Just-in-Time loading for a call's text model on this PC: on (default) = it loads, and with "only keep the last" the
+ * model a call loaded before lets go; off = a model that isn't loaded is refused when the call named it, else the call
+ * goes to the one that's loaded.
+ */
+async function justInTime(m: { id: string; name: string }, named: boolean): Promise<{ id: string; name: string }> {
+  const c = db('connectors').get(m.id.slice(0, m.id.indexOf('::')))
+  if (c?.category !== 'llm' || !(c.kind === 'llamacpp' || c.kind === 'lmstudio' || c.kind === 'ollama')) return m
+  const cfg = config()
+  const loaded = await loadedNow()
+  if (loaded.has(m.id)) return m
+  if (!cfg.jit) {
+    const other = [...loaded].find((id) => bridgeModels().some((b) => b.id === id))
+    if (named || !other) throw new HttpFail(400, `${m.name} isn't loaded — load it in Stitch (Settings → Model server → Load Model), or turn on Just-in-Time Model Loading.`, 'model_not_loaded')
+    return { id: other, name: bridgeModels().find((b) => b.id === other)?.name ?? other }
+  }
+  if (cfg.onlyLast)
+    for (const id of [...jitLoaded]) {
+      if (id === m.id || !loaded.has(id)) continue
+      jitLoaded.delete(id)
+      await ejectModel(id).catch(() => undefined)
+    }
+  jitLoaded.add(m.id)
+  loadedCache = null
+  return m
+}
+
 export async function serveModels(): Promise<ServeModel[]> {
   const out: ServeModel[] = []
   const def = defaultText()
-  const llama = llamaState()
   const ggufs = llamaModelFiles()
-  const text = bridgeModels().map((m): ServeModel => {
-    const c = m.connector
-    const model = m.id.slice(m.id.indexOf('::') + 2)
-    const alias = modelSettings(m.id)?.name?.trim()
-    return {
-      id: m.id,
-      ...(alias ? { alias } : {}),
-      name: m.name,
-      type: 'text',
-      tags: [...(m.vision ? ['vision'] : []), ...(m.reasoning ? ['thinks'] : [])],
-      runsOn: c.name,
-      format: FORMATS[c.kind] ?? (isLocalUrl(c.baseUrl) ? 'Local server' : 'Hosted API'),
-      connectorId: c.id,
-      connectorKind: c.kind,
-      model,
-      ...(m.contextLength ? { contextLength: m.contextLength } : {}),
-      ...(c.kind === 'llamacpp' ? { loaded: llama.state === 'running' && llama.modelId === model, size: ggufs.find((g) => g.id === model)?.size } : {})
-    }
-  })
+  const loaded = await loadedNow()
+  const bridged = bridgeModels()
+  const ownIds = new Map<string, number>()
+  for (const m of bridged) {
+    const own = m.id.slice(m.id.indexOf('::') + 2)
+    ownIds.set(own, (ownIds.get(own) ?? 0) + 1)
+  }
+  const text = await Promise.all(
+    bridged.map(async (m): Promise<ServeModel> => {
+      const c = m.connector
+      const model = m.id.slice(m.id.indexOf('::') + 2)
+      const alias = modelSettings(m.id)?.name?.trim()
+      const info = c.models?.find((x) => x.id === model)
+      const file = c.kind === 'llamacpp' ? ggufs.find((g) => g.id === model) : undefined
+      const meta = file ? peekGgufMeta(file.path) : undefined
+      const local = LOCAL_KINDS.has(c.kind) || isLocalUrl(c.baseUrl)
+      return {
+        id: m.id,
+        ...(alias ? { alias } : {}),
+        apiId: alias || (ownIds.get(model) === 1 ? model : m.id),
+        name: m.name,
+        type: 'text',
+        tags: [...(m.vision ? ['vision'] : []), ...(m.reasoning ? ['thinks'] : [])],
+        runsOn: c.name,
+        format: FORMATS[c.kind] ?? (local ? 'Local server' : 'Hosted API'),
+        connectorId: c.id,
+        connectorKind: c.kind,
+        model,
+        local,
+        loaded: loaded.has(m.id),
+        ...(m.contextLength ? { contextLength: m.contextLength } : {}),
+        ...(info?.toolUse ? { tools: true } : {}),
+        ...(file
+          ? { size: file.size, quant: quantOf(file.name), publisher: publisherOf(file.path), params: meta?.sizeLabel ?? paramsOf(file.name), arch: meta?.arch, ...(meta?.mtp || /(^|[^a-z])mtp([^a-z]|$)/i.test(file.name) ? { mtp: true } : {}), modified: await modifiedOf(file.path) }
+          : {
+              ...(info?.sizeBytes ? { size: info.sizeBytes } : {}),
+              ...(info?.quant ? { quant: info.quant } : {}),
+              ...(info?.paramsString ? { params: info.paramsString } : {}),
+              ...(c.kind === 'lmstudio' && model.includes('/') ? { publisher: model.slice(0, model.indexOf('/')) } : {}),
+              ...(c.kind === 'lmstudio' || c.kind === 'ollama' ? { arch: archOf(info?.description) } : {})
+            })
+      }
+    })
+  )
+  const llama = llamaState()
   const deflt = def ? text.find((m) => m.id === def.id) : undefined
-  out.push({ ...(deflt ?? {}), id: SERVE_MODELS.text, name: def ? `Stitch's default — ${def.name}` : 'Stitch’s default text model (none set)', type: 'text', auto: true, ...(def ? { stands: def.id } : {}), loaded: deflt?.loaded })
+  out.push({ ...(deflt ?? {}), id: SERVE_MODELS.text, apiId: SERVE_MODELS.text, alias: undefined, name: def ? `Stitch's default — ${def.name}` : 'Stitch’s default text model (none set)', type: 'text', auto: true, ...(def ? { stands: def.id } : {}), loaded: deflt?.loaded })
   out.push(...text)
   const recipes = listRecipes()
   const pictureOf = (r: RecipeInfo, type: 'image' | 'edit'): ServeModel => ({ id: r.id, name: r.name, type, runsOn: r.family, format: 'ComfyUI recipe', files: r.requires.map((f) => f.name).slice(0, 6), ...(type === 'image' && takesImages(r) ? { tags: ['references'] } : {}) })
@@ -380,8 +509,9 @@ async function chat(req: IncomingMessage, res: ServerResponse, body: Buffer, cal
   call.sent = describeJson(j)
   call.model = typeof j.model === 'string' ? j.model : undefined
   if (!Array.isArray(j.messages)) throw new HttpFail(400, '“messages” is missing.')
-  const m = textModel(j.model)
+  let m = textModel(j.model)
   if (!m) throw new HttpFail(503, 'Stitch has no text model yet — add one in its Connectors (LM Studio, Ollama, its own llama.cpp…).', 'model_not_found')
+  m = await justInTime(m, typeof j.model === 'string' && !!j.model && !isAutoName(j.model, 'text'))
   call.ran = m.name
   useText(m.id)
   // The model's own defaults (Model server → Inference) for what the call leaves open.
@@ -669,8 +799,13 @@ async function unloadIdle(): Promise<void> {
     const connectorId = id.slice(0, id.indexOf('::'))
     const c = db('connectors').get(connectorId)
     usedText.delete(id)
-    // Stitch's own llama.cpp engine; LM Studio and Ollama unload by their own settings.
-    if (c?.category === 'llm' && c.kind === 'llamacpp' && !modelUses({ kind: 'llamacpp' }) && idleFor({ kind: 'llamacpp' }) >= ttl) stopLlama()
+    if (c?.category !== 'llm') continue
+    // Stitch's own llama.cpp engine; LM Studio / Ollama models only when a call loaded them (Just-in-Time) — the user's own stay.
+    if (c.kind === 'llamacpp' && !modelUses({ kind: 'llamacpp' }) && idleFor({ kind: 'llamacpp' }) >= ttl) stopLlama()
+    else if (jitLoaded.has(id) && (c.kind === 'lmstudio' || c.kind === 'ollama') && !modelUses({ connectorId: c.id }) && idleFor({ connectorId: c.id }) >= ttl) {
+      jitLoaded.delete(id)
+      await ejectModel(id).catch(() => undefined)
+    }
   }
 }
 
@@ -728,14 +863,14 @@ async function onRequest(req: IncomingMessage, res: ServerResponse): Promise<voi
       if (route === '/' || route === '/health') return json(res, 200, { status: 'ok', server: 'Stitch' })
       if (route === '/models') {
         const list = await serveModels()
-        return json(res, 200, { object: 'list', data: list.map((m) => ({ id: m.alias ?? m.id, object: 'model', created: 0, owned_by: 'stitch', name: m.name, type: m.type })) })
+        return json(res, 200, { object: 'list', data: list.map((m) => ({ id: m.apiId ?? m.id, object: 'model', created: 0, owned_by: 'stitch', name: m.name, type: m.type, ...(m.type === 'text' && !m.auto ? { state: m.loaded ? 'loaded' : 'not-loaded' } : {}) })) })
       }
       const one = /^\/models\/(.+)$/.exec(route)
       if (one) {
         const id = decodeURIComponent(one[1])
-        const m = (await serveModels()).find((x) => x.id === id || x.alias === id)
+        const m = (await serveModels()).find((x) => x.id === id || x.apiId === id)
         if (!m) throw new HttpFail(404, `Stitch doesn't serve a model called ${id}.`, 'model_not_found')
-        return json(res, 200, { id: m.alias ?? m.id, object: 'model', created: 0, owned_by: 'stitch', name: m.name, type: m.type })
+        return json(res, 200, { id: m.apiId ?? m.id, object: 'model', created: 0, owned_by: 'stitch', name: m.name, type: m.type })
       }
       throw new HttpFail(404, `Stitch doesn't answer GET ${path}.`)
     }
@@ -807,6 +942,11 @@ export function registerServe(): void {
   handle('serve:dropKey', (id) => {
     dropKey(id)
     return serveStatus()
+  })
+  handle('serve:eject', async (id) => {
+    await ejectModel(id)
+    loadedCache = null
+    note('info', `Ejected ${id.slice(id.indexOf('::') + 2)}`)
   })
   handle('serve:clearLog', () => {
     calls.length = 0

@@ -338,9 +338,9 @@ export function SettingsPage(): React.JSX.Element {
         </LiquidGroup>
         {offline && <p className="mt-3 px-2.5 text-[11.5px] leading-snug text-fg-3 max-md:mt-2.5 max-md:px-4">GPUs, Computers, Text engine, Agents, Automations, Models & storage, Chub.ai and Updates belong to your PC — they’re back when it is.</p>}
       </nav>
-      <div className="min-w-0 flex-1 overflow-y-auto max-md:min-h-0">
+      <div className={cn('min-w-0 flex-1 max-md:min-h-0', tab === 'server' ? 'overflow-hidden max-md:overflow-y-auto' : 'overflow-y-auto')}>
         <AnimatePresence mode="wait">
-          <motion.div key={tab} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.28, ease }} className={cn('mx-auto px-10 py-8 max-md:px-4 max-md:pt-5 max-md:pb-10', tab === 'server' ? 'max-w-[1360px]' : 'max-w-[860px]')}>
+          <motion.div key={tab} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.28, ease }} className={cn(tab === 'server' ? 'h-full max-md:h-auto max-md:px-4 max-md:pt-5 max-md:pb-10' : 'mx-auto max-w-[860px] px-10 py-8 max-md:px-4 max-md:pt-5 max-md:pb-10')}>
             <OfflineNote className="mb-5 w-fit max-w-full">Offline — changes apply here and sync later</OfflineNote>
             {tab === 'general' && <General />}
             {tab === 'memory' && <MemorySettings />}

@@ -17,6 +17,12 @@ export interface ServeSettings {
   cors?: boolean
   /** Models the server loaded let go after this many idle minutes (0 = never; default 60). */
   unloadAfter?: number
+  /** Just-in-Time model loading (default on): a call for a model that isn't loaded loads it. Off = only loaded models answer. */
+  jit?: boolean
+  /** Only keep the last model a call loaded (default on): loading another lets go of the one before. */
+  onlyLast?: boolean
+  /** Inference presets by name (Model server → Inference → Preset). */
+  presets?: Record<string, ServeInference | null>
   /** Per text model (Stitch's id `<connectorId>::<model>`): the name apps ask for it by, and defaults for calls that leave them open. */
   models?: Record<string, ServeModelSettings | null>
 }
@@ -151,8 +157,21 @@ export interface ServeModel {
   size?: number
   /** Pictures: the model files it loads. */
   files?: string[]
-  /** Known to be loaded right now (Stitch's llama.cpp engine; the page matches the rest against what holds GPU memory). */
+  /** Loaded in memory right now (Stitch's llama.cpp engine, LM Studio, Ollama, Strata). */
   loaded?: boolean
+  /** Installed on this PC (llama.cpp, LM Studio, Ollama, Strata, a server on this PC) — else it runs in the cloud or on another computer. */
+  local?: boolean
+  /** The name apps ask for it by: its API identifier, else its own id when no other model has it, else Stitch's id. */
+  apiId?: string
+  /** Its file's details, when known: quantization, publisher, parameter count, architecture, when it was downloaded. */
+  quant?: string
+  publisher?: string
+  params?: string
+  arch?: string
+  /** Trained for tool use. */
+  tools?: boolean
+  mtp?: boolean
+  modified?: number
 }
 
 export interface ServeStatus {
@@ -160,6 +179,8 @@ export interface ServeStatus {
   host: 'local' | 'lan'
   port: number
   requireKey: boolean
+  jit: boolean
+  onlyLast: boolean
   cors: boolean
   unloadAfter: number
   /** Where it answers now (empty while off or failed). */

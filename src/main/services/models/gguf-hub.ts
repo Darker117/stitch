@@ -638,8 +638,8 @@ function lmStudioModels(): { dir: string; installed: boolean; scanned: boolean }
   } catch {
     /* default folder */
   }
-  const scanned = [join(homedir(), '.lmstudio', 'models'), join(legacy, 'models')].some((d) => resolve(d).toLowerCase() === resolve(dir).toLowerCase())
-  return { dir, installed: existsSync(home), scanned }
+  // Stitch's llama.cpp reads LM Studio's own folder too (`llama/index.ts lmStudioFolder`), wherever it is.
+  return { dir, installed: existsSync(home), scanned: !dev }
 }
 
 function destinations(repo: string): GgufDestination[] {
