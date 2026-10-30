@@ -11,6 +11,7 @@ import type { LlmConnector, LlmModelInfo } from '@shared/types'
 import { emit } from '../../ipc'
 import { baseUrl, ensureOk, HttpError } from './common'
 import { fetchRetry } from '../../net'
+import { getSettings } from '../../settings'
 import { idleFor, modelUses, whenFree } from './inuse'
 
 interface V1Instance {
@@ -199,7 +200,9 @@ async function ensureLoaded(c: LlmConnector, key: string | undefined, model: str
     // Re-read inside the lock: a load that was running may already have done the job.
     const hit = find(await v1Models(c, key), model) ?? first
     const m = hit.m
-    const want: LlmLoadTarget = { ...target }
+    // Load options the user kept for this model (Model server → Load model) fill what the request leaves open.
+    const kept = getSettings().lmstudioLoad?.[`${c.id}::${model}`] ?? undefined
+    const want: LlmLoadTarget = { ...(kept ?? {}), ...Object.fromEntries(Object.entries(target).filter(([, v]) => v !== undefined)) }
     if (want.contextLength !== undefined) want.contextLength = Math.max(512, Math.min(Math.round(want.contextLength), m.max_context_length ?? Infinity))
     const instances = m.loaded_instances ?? []
     const ok = (hit.inst && fits(hit.inst, want, exact) ? hit.inst : undefined) ?? instances.find((i) => fits(i, want, exact))

@@ -1,7 +1,7 @@
 // Text engine (Stitch-managed llama.cpp): placement plans, runtime builds and hardware for
 // Settings → Text engine. Main side: src/main/services/llama/.
 import type { GpuLive, PcHardware } from './ipc'
-import type { AppSettings, LlamaFlavorSetting, LlamaStrategy } from './types'
+import type { AppSettings, LlamaFlavorSetting, LlamaModelLoad, LlamaStrategy } from './types'
 
 /** A GPU in a plan, with the bytes the plan puts on it. */
 export interface LlamaPlanDevice {
@@ -17,7 +17,7 @@ export interface LlamaPlanDevice {
 
 /** Where a model goes (estimated from its GGUF header) with the current settings. */
 export interface LlamaPlan {
-  model?: { path: string; id: string; name: string; size: number; arch?: string; layers?: number; trainedCtx?: number; experts?: number; sizeLabel?: string }
+  model?: { path: string; id: string; name: string; size: number; arch?: string; layers?: number; trainedCtx?: number; experts?: number; sizeLabel?: string; mtp?: boolean }
   ctx: number
   strategy: LlamaStrategy
   /** Estimated memory need (bytes). */
@@ -100,10 +100,32 @@ export function llamaStrategy(cfg: AppSettings['llama']): LlamaStrategy {
  * The settings a load was made with. Load / Reload in Settings re-applies them when they changed;
  * chat requests never reload for them (only for another model or more context).
  */
-export function llamaLoadSig(cfg: AppSettings['llama']): string {
+export function llamaLoadSig(cfg: AppSettings['llama'], load?: LlamaModelLoad): string {
   const strategy = llamaStrategy(cfg)
   const { order, off, gpuLayers, dedicatedOnly, fitMargin, kvOffload, flashAttn, kvType, mlock, moeCpu, split, flavor } = cfg
-  return JSON.stringify([strategy, order ?? [], off ?? [], gpuLayers, dedicatedOnly, fitMargin, kvOffload, flashAttn, kvType, mlock, moeCpu, strategy === 'manual' ? (split ?? {}) : null, flavor])
+  // A model's own load options count too (its context only through the loaded context).
+  const own = load ? Object.entries(load).filter(([k, v]) => k !== 'ctx' && k !== 'idleUnload' && v !== undefined).sort(([a], [b]) => a.localeCompare(b)) : []
+  return JSON.stringify([strategy, order ?? [], off ?? [], gpuLayers, dedicatedOnly, fitMargin, kvOffload, flashAttn, kvType, mlock, moeCpu, strategy === 'manual' ? (split ?? {}) : null, flavor, ...(own.length ? [own] : [])])
+}
+
+/** llamaLoadSig() of `model` (a connector model id) loading with its own kept options — what a loaded model's `sig` is compared to. */
+export function llamaModelSig(cfg: AppSettings['llama'], model: string | undefined): string {
+  const own = (model && cfg.models?.[model]) || undefined
+  return llamaLoadSig(withModelLoad(cfg, own), own)
+}
+
+/** The engine's settings with one model's own load options over them (the fields both have). */
+export function withModelLoad(cfg: AppSettings['llama'], load: LlamaModelLoad | undefined): AppSettings['llama'] {
+  if (!load) return cfg
+  const pick = <K extends keyof LlamaModelLoad & keyof AppSettings['llama']>(k: K): Partial<AppSettings['llama']> => (load[k] === undefined ? {} : ({ [k]: load[k] } as Partial<AppSettings['llama']>))
+  return { ...cfg, ...pick('gpuLayers'), ...pick('kvOffload'), ...pick('flashAttn'), ...pick('kvType'), ...pick('mlock'), ...pick('moeCpu'), ...pick('idleUnload'), ...(load.ctx ? { ctx: load.ctx } : {}) }
+}
+
+/** Load options with only what's set (empty strings and NaN dropped), or undefined when nothing is. */
+export function cleanModelLoad(load: LlamaModelLoad | undefined): LlamaModelLoad | undefined {
+  if (!load) return undefined
+  const out = Object.fromEntries(Object.entries(load).filter(([, v]) => v !== undefined && v !== null && v !== '' && !(typeof v === 'number' && !Number.isFinite(v)))) as LlamaModelLoad
+  return Object.keys(out).length ? out : undefined
 }
 
 /** Device keys in priority order: `order` first, then this PC's GPUs, then linked PCs'. */

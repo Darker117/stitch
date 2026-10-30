@@ -1346,9 +1346,9 @@ export interface IpcInvoke {
   'llama:stop': [[], LlamaStatus]
   'llama:logs': [[], string[]]
   /** Where a model would go with the current settings (default model and context when unset). */
-  'llama:plan': [[opts?: { model?: string; ctx?: number }], LlamaPlan]
-  /** Load or switch to a model now (`model` = a GGUF path or connector model id). */
-  'llama:load': [[opts?: { model?: string; ctx?: number }], LlamaStatus]
+  'llama:plan': [[opts?: { model?: string; ctx?: number; load?: import('./types').LlamaModelLoad }], LlamaPlan]
+  /** Load or switch to a model now (`model` = a GGUF path or connector model id); `load` = its load options, kept for it with `remember`, else for this load only. */
+  'llama:load': [[opts?: { model?: string; ctx?: number; load?: import('./types').LlamaModelLoad; remember?: boolean }], LlamaStatus]
   /** Installed builds, the newest llama.cpp release and the flavors this PC can run (refresh = ask GitHub now). */
   'llama:runtime': [[refresh?: boolean], LlamaRuntime]
   /** Download the newest build for the chosen flavor; the engine switches to it on the next load. */

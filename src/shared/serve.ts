@@ -1,7 +1,7 @@
 // Stitch's models for other apps (Settings → Other apps; main `services/serve`): one OpenAI-compatible address — rabbit
 // OS3's "Local model" / "Custom provider", anything that speaks OpenAI's API — in front of Stitch's text models, its
 // render queue (pictures painted and edited, saved to the library like any other render), its voice and its
-// speech-to-text. Off until the user turns it on; every call needs the key.
+// speech-to-text. Off until the user turns it on; a key only when they ask for one.
 
 export const SERVE_PORT = 47850
 
@@ -11,12 +11,62 @@ export interface ServeSettings {
   /** 'local' = 127.0.0.1 only (apps on this PC, rabbit's helper included); 'lan' = this PC's network address too (private / Tailscale peers). */
   host?: 'local' | 'lan'
   port?: number
-  /** Every call needs one of the server's keys (default on). Off = apps on this PC (and the network, when served there) call it freely. */
+  /** Calls must send one of the server's keys (`Authorization: Bearer <key>`). Off (the default) = apps on this PC (and the network, when served there) call it freely. */
   requireKey?: boolean
   /** Web pages may call it (CORS for any origin). Off = a browser page is refused, so a site can't run renders on your GPUs. */
   cors?: boolean
   /** Models the server loaded let go after this many idle minutes (0 = never; default 60). */
   unloadAfter?: number
+  /** Per text model (Stitch's id `<connectorId>::<model>`): the name apps ask for it by, and defaults for calls that leave them open. */
+  models?: Record<string, ServeModelSettings | null>
+}
+
+/** One text model on the server (Model server → the model → Load / Inference). */
+export interface ServeModelSettings {
+  /** API identifier: the name it's listed under and asked for (unset = Stitch's own id). */
+  name?: string
+  inference?: ServeInference
+}
+
+/** Defaults a call gets for what it doesn't set itself (LM Studio's per-model inference settings). */
+export interface ServeInference {
+  /** Put first when the call brings no system prompt of its own. */
+  system?: string
+  /** Thinking for models that can switch it (unset = the model's default). */
+  thinking?: 'on' | 'off'
+  temperature?: number
+  /** Longest reply, in tokens. */
+  maxTokens?: number
+  stop?: string[]
+  topK?: number
+  repeatPenalty?: number
+  presencePenalty?: number
+  topP?: number
+  minP?: number
+  /** Answer with a JSON object unless the call asks for something else. */
+  json?: boolean
+}
+
+/** The OpenAI-style body with a model's inference defaults in the fields the call left out. */
+export function withInference(body: Record<string, unknown>, inf: ServeInference | undefined): Record<string, unknown> {
+  if (!inf) return body
+  const out = { ...body }
+  const fill = (key: string, v: unknown): void => {
+    if (v !== undefined && v !== null && out[key] === undefined) out[key] = v
+  }
+  fill('temperature', inf.temperature)
+  if (out.max_tokens === undefined) fill('max_completion_tokens', inf.maxTokens)
+  fill('top_p', inf.topP)
+  fill('top_k', inf.topK)
+  fill('min_p', inf.minP)
+  fill('repeat_penalty', inf.repeatPenalty)
+  fill('presence_penalty', inf.presencePenalty)
+  if (inf.stop?.length) fill('stop', inf.stop)
+  if (inf.thinking) fill('reasoning_effort', inf.thinking === 'off' ? 'none' : 'medium')
+  if (inf.json) fill('response_format', { type: 'json_object' })
+  const messages = Array.isArray(out.messages) ? (out.messages as { role?: string }[]) : []
+  if (inf.system?.trim() && !messages.some((m) => m?.role === 'system' || m?.role === 'developer')) out.messages = [{ role: 'system', content: inf.system.trim() }, ...messages]
+  return out
 }
 
 export const SERVE_UNLOAD_DEFAULT = 60
@@ -76,8 +126,10 @@ export interface ServeCall {
 
 /** A model the server offers, as `/v1/models` lists it. */
 export interface ServeModel {
-  /** What an app asks for. */
+  /** Stitch's id for it (what an app asks for unless it has an API identifier). */
   id: string
+  /** Its API identifier (Model server → Load model → the model's load options): what `/v1/models` lists and apps ask for. */
+  alias?: string
   name: string
   type: 'text' | 'image' | 'edit' | 'voice' | 'hear' | 'embedding'
   /** What it can do: vision, thinks, references… */
@@ -95,6 +147,8 @@ export interface ServeModel {
   connectorKind?: string
   model?: string
   contextLength?: number
+  /** A GGUF's size on disk (Stitch's llama.cpp engine). */
+  size?: number
   /** Pictures: the model files it loads. */
   files?: string[]
   /** Known to be loaded right now (Stitch's llama.cpp engine; the page matches the rest against what holds GPU memory). */

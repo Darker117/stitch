@@ -4,7 +4,7 @@
 // pictures through the render queue (painted or edited on Stitch's ComfyUI, saved to the library like any render,
 // origin `apps`), speech through Stitch's voice (or a character's), hearing through Parakeet, embeddings through any
 // embedding model Stitch reaches. Off until the user turns it on; 127.0.0.1 unless served on the network (private /
-// Tailscale peers only); every call needs one of its keys unless that's switched off (only their hashes are kept); a
+// Tailscale peers only); calls need one of its keys only when the user asks for that (only their hashes are kept); a
 // web page is refused unless CORS is on, so a site can't start renders on the GPUs. Models it loaded let go after
 // `unloadAfter` idle minutes (ComfyUI's cache, Stitch's llama.cpp engine — LM Studio and Ollama keep their own TTLs).
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
@@ -17,7 +17,7 @@ import { nanoid } from 'nanoid'
 import type { Asset, CharacterVoice, GenJob, GenRequest, ImageUse, RecipeInfo } from '@shared/types'
 import { isPrivateAddress } from '@shared/comfy-engine'
 import { ASPECTS } from '@shared/gen-size'
-import { isAutoName, nearestAspect, parseSize, SERVE_MODELS, SERVE_PORT, SERVE_UNLOAD_DEFAULT, type ServeCall, type ServeKey, type ServeModel, type ServeStatus } from '@shared/serve'
+import { isAutoName, nearestAspect, parseSize, SERVE_MODELS, SERVE_PORT, SERVE_UNLOAD_DEFAULT, withInference, type ServeCall, type ServeKey, type ServeModel, type ServeModelSettings, type ServeStatus } from '@shared/serve'
 import { emit, handle } from '../../ipc'
 import { db, dataDir } from '../../store'
 import { getSettings, onSettingsChanged } from '../../settings'
@@ -29,7 +29,7 @@ import { canTranscribe, transcribeAudio } from '../voice/transcribe'
 import { embedModels, embedTexts } from '../llm/embed'
 import { idleFor, modelUses } from '../llm/inuse'
 import { freeOne } from '../gpu-memory'
-import { llamaState, stopLlama } from '../llama'
+import { llamaModelFiles, llamaState, stopLlama } from '../llama'
 
 // ─── Settings and keys ───────────────────────────────────────────────────────
 
@@ -50,7 +50,7 @@ function config(): Config {
     on: !!s.on,
     host: s.host === 'lan' ? 'lan' : 'local',
     port: Number.isInteger(port) && port > 0 && port < 65536 ? port : SERVE_PORT,
-    requireKey: s.requireKey !== false,
+    requireKey: s.requireKey === true,
     cors: !!s.cors,
     unloadAfter: Number.isFinite(idle) && idle >= 0 ? idle : SERVE_UNLOAD_DEFAULT
   }
@@ -274,13 +274,17 @@ function defaultText(): { id: string; name: string } | undefined {
   return all[0] ? { id: all[0].id, name: all[0].name } : undefined
 }
 
-/** A text model by what an app asks for: Stitch's own id, the model's id on its server, its name — else the default. */
+/** A text model's own settings on the server (its API identifier, its inference defaults). */
+const modelSettings = (id: string): ServeModelSettings | undefined => getSettings().serve?.models?.[id] ?? undefined
+
+/** A text model by what an app asks for: its API identifier, Stitch's own id, the model's id on its server, its name — else the default. */
 function textModel(asked: unknown): { id: string; name: string } | undefined {
   const all = bridgeModels()
   if (typeof asked === 'string' && asked && !isAutoName(asked, 'text')) {
     const a = asked.trim()
     const lower = a.toLowerCase()
-    const hit = all.find((m) => m.id === a) ?? all.find((m) => m.id.slice(m.id.indexOf('::') + 2) === a) ?? all.find((m) => m.id.slice(m.id.indexOf('::') + 2).toLowerCase() === lower || m.name.toLowerCase() === lower)
+    const named = Object.entries(getSettings().serve?.models ?? {}).find(([, v]) => v?.name?.trim().toLowerCase() === lower)?.[0]
+    const hit = (named ? all.find((m) => m.id === named) : undefined) ?? all.find((m) => m.id === a) ?? all.find((m) => m.id.slice(m.id.indexOf('::') + 2) === a) ?? all.find((m) => m.id.slice(m.id.indexOf('::') + 2).toLowerCase() === lower || m.name.toLowerCase() === lower)
     if (hit) return { id: hit.id, name: hit.name }
   }
   return defaultText()
@@ -331,11 +335,14 @@ export async function serveModels(): Promise<ServeModel[]> {
   const out: ServeModel[] = []
   const def = defaultText()
   const llama = llamaState()
+  const ggufs = llamaModelFiles()
   const text = bridgeModels().map((m): ServeModel => {
     const c = m.connector
     const model = m.id.slice(m.id.indexOf('::') + 2)
+    const alias = modelSettings(m.id)?.name?.trim()
     return {
       id: m.id,
+      ...(alias ? { alias } : {}),
       name: m.name,
       type: 'text',
       tags: [...(m.vision ? ['vision'] : []), ...(m.reasoning ? ['thinks'] : [])],
@@ -345,7 +352,7 @@ export async function serveModels(): Promise<ServeModel[]> {
       connectorKind: c.kind,
       model,
       ...(m.contextLength ? { contextLength: m.contextLength } : {}),
-      ...(c.kind === 'llamacpp' ? { loaded: llama.state === 'running' && llama.modelId === model } : {})
+      ...(c.kind === 'llamacpp' ? { loaded: llama.state === 'running' && llama.modelId === model, size: ggufs.find((g) => g.id === model)?.size } : {})
     }
   })
   const deflt = def ? text.find((m) => m.id === def.id) : undefined
@@ -377,9 +384,11 @@ async function chat(req: IncomingMessage, res: ServerResponse, body: Buffer, cal
   if (!m) throw new HttpFail(503, 'Stitch has no text model yet — add one in its Connectors (LM Studio, Ollama, its own llama.cpp…).', 'model_not_found')
   call.ran = m.name
   useText(m.id)
-  j.model = m.id
+  // The model's own defaults (Model server → Inference) for what the call leaves open.
+  const sent = withInference(j, modelSettings(m.id)?.inference)
+  sent.model = m.id
   req.url = '/v1/chat/completions'
-  await onBridgeRequest(req, res, JSON.stringify(j))
+  await onBridgeRequest(req, res, JSON.stringify(sent))
 }
 
 async function embeddings(res: ServerResponse, body: Buffer, call: ServeCall): Promise<void> {
@@ -719,14 +728,14 @@ async function onRequest(req: IncomingMessage, res: ServerResponse): Promise<voi
       if (route === '/' || route === '/health') return json(res, 200, { status: 'ok', server: 'Stitch' })
       if (route === '/models') {
         const list = await serveModels()
-        return json(res, 200, { object: 'list', data: list.map((m) => ({ id: m.id, object: 'model', created: 0, owned_by: 'stitch', name: m.name, type: m.type })) })
+        return json(res, 200, { object: 'list', data: list.map((m) => ({ id: m.alias ?? m.id, object: 'model', created: 0, owned_by: 'stitch', name: m.name, type: m.type })) })
       }
       const one = /^\/models\/(.+)$/.exec(route)
       if (one) {
         const id = decodeURIComponent(one[1])
-        const m = (await serveModels()).find((x) => x.id === id)
+        const m = (await serveModels()).find((x) => x.id === id || x.alias === id)
         if (!m) throw new HttpFail(404, `Stitch doesn't serve a model called ${id}.`, 'model_not_found')
-        return json(res, 200, { id: m.id, object: 'model', created: 0, owned_by: 'stitch', name: m.name, type: m.type })
+        return json(res, 200, { id: m.alias ?? m.id, object: 'model', created: 0, owned_by: 'stitch', name: m.name, type: m.type })
       }
       throw new HttpFail(404, `Stitch doesn't answer GET ${path}.`)
     }

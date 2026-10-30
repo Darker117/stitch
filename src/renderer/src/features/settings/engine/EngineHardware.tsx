@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion, Reorder, useDragControls } from 'motion/react'
 import { Activity, Cpu, Eraser, GripVertical, Layers, MemoryStick, Monitor, RotateCcw, Server, SlidersHorizontal } from 'lucide-react'
 import type { LlamaDevice } from '@shared/ipc'
-import { LLAMA_STRATEGIES, llamaLoadSig, llamaOrder, llamaStrategy } from '@shared/llama'
+import { LLAMA_STRATEGIES, llamaModelSig, llamaOrder, llamaStrategy } from '@shared/llama'
 import type { AppSettings } from '@shared/types'
 import { errorText, invoke } from '@/lib/api'
 import { freeAllGpuMemory } from '@/lib/gpu-memory'
@@ -310,7 +310,7 @@ export function EngineHardware({ layers }: { layers?: number }): React.JSX.Eleme
           </OptionRow>
           <SwitchRow label="Keep model in RAM" help="Locks the model’s RAM so Windows never pages it out. Needs that RAM free up front." checked={!!cfg.mlock} onChange={(mlock) => void update({ llama: { mlock } })} />
           <AnimatePresence initial={false}>
-            {llama?.state === 'running' && llama.sig && llama.sig !== llamaLoadSig(cfg) && (
+            {llama?.state === 'running' && llama.sig && llama.sig !== llamaModelSig(cfg, llama.modelId) && (
               <motion.div key="reload" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 'auto' }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.3, ease }} className="overflow-hidden">
                 <div className="flex flex-wrap items-center gap-3 rounded-xl border border-line bg-white/[0.03] px-3 py-2.5">
                   <span className="min-w-0 flex-1 text-[12px] text-fg-2">{llama.modelId} is still loaded the old way — the new settings apply on its next load.</span>

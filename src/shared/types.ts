@@ -273,7 +273,52 @@ export interface AppSettings {
     flavor?: LlamaFlavorSetting
     /** Download new llama.cpp builds by itself (switches on the next load). */
     autoUpdate?: boolean
+    /** How each model loads, by connector model id (the GGUF's file name) — Model server → Load model's load options; unset fields follow the settings above. */
+    models?: Record<string, LlamaModelLoad | null>
   }
+  /** LM Studio models' load options kept from Model server → Load model (`<connectorId>::<model>`), used whenever Stitch loads them. */
+  lmstudioLoad?: Record<string, import('./llm-params').LlmLoadTarget | null>
+}
+
+/** One model's load options (llama-server's flags); unset = the engine's settings / llama.cpp's default. */
+export interface LlamaModelLoad {
+  /** Context length it loads with (a request that needs more still reloads it bigger). */
+  ctx?: number
+  /** Layers on the GPUs: 'auto' = llama.cpp fits what it can. */
+  gpuLayers?: 'auto' | 'all' | number
+  /** Unload after this many idle minutes (0 = keep it loaded); unset = the engine's setting. */
+  idleUnload?: number
+  /** -t: CPU threads. */
+  threads?: number
+  /** -b / -ub: logical and physical batch sizes. */
+  batch?: number
+  ubatch?: number
+  /** -np: replies it serves at once (they share the context). */
+  parallel?: number
+  /** -kvu: one KV buffer shared by every slot. */
+  kvUnified?: boolean
+  /** -ctxcp: context checkpoints per slot. */
+  ctxCheckpoints?: number
+  kvOffload?: boolean
+  mlock?: boolean
+  /** Memory-map the file (off = read it in: slower load). */
+  mmap?: boolean
+  /** --lazy-mode: read big per-layer tensors from disk as needed. */
+  lazy?: 'auto' | 'on' | 'off'
+  /** --seed (unset = random). */
+  seed?: number
+  ropeBase?: number
+  ropeScale?: number
+  flashAttn?: 'auto' | 'on' | 'off'
+  kvType?: 'f16' | 'q8_0' | 'q4_0'
+  /** V cache type when it differs from K's. */
+  kvTypeV?: 'f16' | 'q8_0' | 'q4_0'
+  moeCpu?: number
+  /** Speculative decoding: the model's own MTP heads, or n-gram lookups in the context. */
+  spec?: 'none' | 'draft-mtp' | 'ngram-mod'
+  draftMax?: number
+  draftMin?: number
+  draftPMin?: number
 }
 
 export type LlamaStrategy = 'auto' | 'priority' | 'even' | 'tensor' | 'manual'

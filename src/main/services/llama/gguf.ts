@@ -36,6 +36,8 @@ export interface GgufMeta {
   sizeLabel?: string
   /** How its chat template thinks (`@shared/llm-params templateThinking`); unset = it doesn't. */
   thinking?: 'levels' | 'toggle' | 'always'
+  /** It carries multi-token-prediction heads (`nextn_predict_layers`): llama.cpp's draft-mtp speculative decoding works. */
+  mtp?: boolean
 }
 
 const T = { U8: 0, I8: 1, U16: 2, I16: 3, U32: 4, I32: 5, F32: 6, BOOL: 7, STR: 8, ARR: 9, U64: 10, I64: 11, F64: 12 } as const
@@ -316,7 +318,8 @@ function parse(kv: Map<string, Value>): GgufMeta {
     mlaWidth: lora ? lora + (rot ?? 64) : undefined,
     fileType: num(kv.get('general.file_type')),
     sizeLabel: typeof kv.get('general.size_label') === 'string' ? (kv.get('general.size_label') as string) : undefined,
-    thinking: templateThinking(typeof tpl === 'string' ? tpl : '')
+    thinking: templateThinking(typeof tpl === 'string' ? tpl : ''),
+    mtp: (num(a('nextn_predict_layers')) ?? 0) > 0 || undefined
   }
 }
 

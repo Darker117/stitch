@@ -7,7 +7,7 @@ import { useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
 import { BrainCircuit, ChevronRight, Download, FolderOpen, Layers, Play, RefreshCw, RotateCcw, ScrollText, Search, ShieldCheck, Square, Timer, Zap } from 'lucide-react'
 import type { GgufFile } from '@shared/ipc'
-import { llamaLoadSig } from '@shared/llama'
+import { llamaModelSig } from '@shared/llama'
 import type { AppSettings } from '@shared/types'
 import { errorText, invoke, on } from '@/lib/api'
 import { cn, formatBytes } from '@/lib/utils'
@@ -115,7 +115,7 @@ function EngineTab({ onLayers }: { onLayers: (n: number | undefined) => void }):
   const working = llama?.state === 'starting' || llama?.state === 'installing'
   const loadedPath = running || working ? llama?.model : undefined
   // Placement settings changed since this model loaded.
-  const stale = running && !!llama?.sig && llama.sig !== llamaLoadSig(cfg)
+  const stale = running && !!llama?.sig && llama.sig !== llamaModelSig(cfg, llama.modelId)
 
   const load = async (model?: string, ctx?: number): Promise<void> => {
     setBusy(model ?? 'default')

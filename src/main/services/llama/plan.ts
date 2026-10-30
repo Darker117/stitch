@@ -316,7 +316,7 @@ export function planLoad(input: PlanInput): PlanResult {
 
   return {
     plan: {
-      model: model ? { path: model.path, id: model.id, name: model.name, size: model.size, arch: meta?.arch, layers: meta?.layers, trainedCtx: meta?.trainedCtx, experts: meta?.experts, sizeLabel: meta?.sizeLabel } : undefined,
+      model: model ? { path: model.path, id: model.id, name: model.name, size: model.size, arch: meta?.arch, layers: meta?.layers, trainedCtx: meta?.trainedCtx, experts: meta?.experts, sizeLabel: meta?.sizeLabel, mtp: meta?.mtp || /(^|[^a-z])mtp([^a-z]|$)/i.test(model.name) || undefined } : undefined,
       ctx,
       strategy,
       need,

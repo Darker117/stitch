@@ -1,28 +1,34 @@
 // Settings → Model server (`@shared/serve`, main `services/serve`): Stitch as a local inference server laid out like a
 // desktop model server — rabbit OS3 and anything that speaks OpenAI's API use its text models, pictures (painted and
 // edited), voice and hearing. The top bar holds the switch, the server settings, its keys and where it answers; under
-// it the models loaded now (Eject), the endpoints and the server log; beside them the model picked (Info · Load · Use);
-// Load model opens the list of everything it serves with what's loaded and the GPU memory in use — and it's how Stitch's
-// own text model is switched: a text model picked there becomes the one the whole app uses (`settings.defaultLlm`) and
-// loads at once when it runs on this PC (Settings → General, the command palette and `model_server use` come here).
+// it the models loaded now (Eject) and loading (with how far, Cancel), the endpoints and the server log; beside them the
+// model picked (Info · Load · Inference — `server/load-options.tsx`); Load model opens the list of everything it serves
+// with what's loaded and the GPU memory in use — and it's how Stitch's own text model is switched: a text model picked
+// there becomes the one the whole app uses (`settings.defaultLlm`) and loads at once when it runs on this PC (Settings →
+// General, the command palette and `model_server use` come here). Alt-click (or "Manually choose model load parameters")
+// opens the model's load options first. A key is optional: off until the user asks for one.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { AudioLines, Bot, Brain, Check, ChevronDown, ChevronRight, CircleHelp, Copy, Ear, Eye, ImageIcon, KeyRound, Link2, MoreHorizontal, Plus, Settings2, Trash2, Wand2, Waypoints } from 'lucide-react'
-import type { GpuHolder, GpuMemory } from '@shared/ipc'
+import { ArrowLeft, AudioLines, Bot, Brain, Check, ChevronDown, ChevronRight, CircleHelp, Copy, Ear, Eye, ImageIcon, KeyRound, Link2, MoreHorizontal, Plus, Settings2, Trash2, Wand2, Waypoints, X } from 'lucide-react'
+import type { GpuHolder, GpuMemory, LlamaStatus } from '@shared/ipc'
+import type { LlmLoadState } from '@shared/llm-params'
+import type { LlamaModelLoad } from '@shared/types'
 import { SERVE_ENDPOINTS, SERVE_MODELS, SERVE_PORT, SERVE_UNLOAD_DEFAULT, type ServeCall, type ServeModel, type ServeStatus } from '@shared/serve'
 import { invoke, on, errorText } from '@/lib/api'
 import { ease } from '@/lib/motion'
 import { cn, formatBytes } from '@/lib/utils'
 import { Button, IconButton } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Segmented, Switch } from '@/components/ui/controls'
-import { Badge } from '@/components/ui/misc'
+import { Checkbox, Segmented, Switch } from '@/components/ui/controls'
+import { Badge, Kbd, ProgressBar } from '@/components/ui/misc'
 import { Dialog, Menu, MenuItem, Popover, Tooltip } from '@/components/ui/overlay'
 import { Loader } from '@/components/ui/loader'
 import { ImageUseButton } from '@/components/image-settings'
 import { useAppSettings, useSettings } from '@/stores/settings'
+import { useLlama } from '@/stores/cluster'
 import { toast } from '@/stores/toast'
+import { EstimateBar, InferenceForm, keepLoad, keepServeModel, LoadForm, loadEngineOf, toLmTarget, TtlRow, useKeptLoad, useLoadEstimate, useServeModel } from './server/load-options'
 
 // ─── Data ────────────────────────────────────────────────────────────────────
 
@@ -56,6 +62,58 @@ function useMemory(): { mem: GpuMemory | null; read: () => void } {
     return () => clearInterval(t)
   }, [read])
   return { mem, read }
+}
+
+/** LM Studio loads in progress (from its `llm:loadState` events; LM Studio says nothing about how far it is). */
+function useLmLoads(): LlmLoadState[] {
+  const [loads, setLoads] = useState<Record<string, LlmLoadState>>({})
+  useEffect(
+    () =>
+      on('llm:loadState', (s) =>
+        setLoads((now) => {
+          const k = `${s.connectorId}::${s.model}`
+          const next = { ...now }
+          if (s.state === 'loading') next[k] = s
+          else delete next[k]
+          return next
+        })
+      ),
+    []
+  )
+  return useMemo(() => Object.values(loads), [loads])
+}
+
+/** A model on its way into memory: Stitch's llama.cpp engine (with how far it is) or LM Studio. */
+interface Loading {
+  key: string
+  model?: ServeModel
+  name: string
+  /** 0–1 when the engine says. */
+  progress?: number
+  step?: string
+  since?: number
+  size?: number
+  parallel?: number
+  /** Waiting for replies in flight before it switches. */
+  waiting?: boolean
+  cancel?: () => void
+}
+
+function loadingNow(llama: LlamaStatus | null, lm: LlmLoadState[], models: ServeModel[], own: Record<string, LlamaModelLoad | null> | undefined): Loading[] {
+  const out: Loading[] = []
+  const of = (kind: string, model: string | undefined, connectorId?: string): ServeModel | undefined => models.find((m) => !m.auto && m.connectorKind === kind && m.model === model && (!connectorId || m.connectorId === connectorId))
+  if (llama?.state === 'starting' && llama.modelId) {
+    const m = of('llamacpp', llama.modelId)
+    out.push({ key: 'llama', model: m, name: llama.modelId, progress: llama.step?.progress, step: llama.step?.label, size: m?.size, parallel: own?.[llama.modelId]?.parallel ?? undefined, cancel: () => void invoke('llama:stop') })
+  } else if (llama?.pending) {
+    const m = of('llamacpp', llama.pending.model)
+    out.push({ key: 'llama-next', model: m, name: llama.pending.model, waiting: true, step: 'Switching once the replies in flight are done', size: m?.size, cancel: () => void invoke('llama:stop') })
+  }
+  for (const s of lm) {
+    const m = of('lmstudio', s.model, s.connectorId)
+    out.push({ key: `lm:${s.connectorId}:${s.model}`, model: m, name: s.model, since: s.since, step: `LM Studio is loading it${s.target?.contextLength ? ` with ${s.target.contextLength.toLocaleString()} tokens of context` : ''}` })
+  }
+  return out
 }
 
 const copy = (text: string, what = 'Copied'): void => void navigator.clipboard.writeText(text).then(() => toast.success(what, text.length > 80 ? undefined : text))
@@ -176,7 +234,7 @@ function ServerSettings({ status, onKeys }: { status: ServeStatus; onKeys: () =>
           />
         </SettingRow>
         <div className="border-b border-line">
-          <SettingRow label="Require a key" help="Every call needs one of the server’s keys. Off = any app on this PC (and on your network, when it’s served there) can render on your GPUs.">
+          <SettingRow label="Require a key" help="When it’s on, only calls that send one of the server’s keys (Authorization: Bearer <key>) are answered. Off (the default) = apps on this PC — and on your network, when it’s served there — call it without one.">
             <Switch size="sm" checked={status.requireKey} onChange={(v) => set({ requireKey: v })} />
           </SettingRow>
           <div className="-mt-1 flex items-center gap-2 px-3 pb-2.5 text-[11.5px] text-fg-3">
@@ -297,7 +355,7 @@ function KeysDialog({ open, onOpenChange, status }: { open: boolean; onOpenChang
   )
 }
 
-function TopBar({ status, onLoad, onKeys, current }: { status: ServeStatus; onLoad: () => void; onKeys: () => void; current?: ServeModel }): React.JSX.Element {
+function TopBar({ status, onLoad, onKeys, current, loading }: { status: ServeStatus; onLoad: () => void; onKeys: () => void; current?: ServeModel; loading?: Loading }): React.JSX.Element {
   const update = useSettings((s) => s.update)
   const serve = useAppSettings().serve ?? {}
   const live = status.on && !!status.urls.length && !status.error
@@ -331,6 +389,12 @@ function TopBar({ status, onLoad, onKeys, current }: { status: ServeStatus; onLo
           <Bot className="size-3.5 shrink-0 text-fg-3" />
           <span className="text-fg-3">Text model:</span>
           <span className="truncate font-semibold text-fg">{current ? current.name.slice(current.name.indexOf('·') + 1).trim() || current.name : 'none yet'}</span>
+          {loading && (
+            <span className="flex shrink-0 items-center gap-1 font-mono text-[11px] text-accent">
+              <Loader size={12} />
+              {loading.progress !== undefined ? `${(loading.progress * 100).toFixed(0)}%` : 'loading'}
+            </span>
+          )}
           <ChevronDown className="size-3.5 shrink-0 text-fg-3" />
         </button>
         <Button size="sm" variant="primary" icon={<Plus className="size-3.5" />} onClick={onLoad}>
@@ -344,16 +408,105 @@ function TopBar({ status, onLoad, onKeys, current }: { status: ServeStatus; onLo
 
 // ─── Loaded models ───────────────────────────────────────────────────────────
 
-function LoadedModels({ holders, models, picked, onPick, onEject, ejecting, base, keyed, ready }: { holders: GpuHolder[]; models: ServeModel[]; picked?: string; onPick: (id: string) => void; onEject: (h: GpuHolder) => void; ejecting?: string; base: string; keyed: boolean; ready: boolean }): React.JSX.Element {
+/** Seconds since `since`, ticking. */
+function useElapsed(since: number | undefined): number | undefined {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!since) return
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [since])
+  return since ? Math.max(0, Math.round((now - since) / 1000)) : undefined
+}
+
+function LoadingCard({ l, on, onPick }: { l: Loading; on: boolean; onPick: (id: string) => void }): React.JSX.Element {
+  const secs = useElapsed(l.since)
+  const pct = l.progress !== undefined ? `${(l.progress * 100).toFixed(2)}%` : secs !== undefined ? `${secs} s` : ''
+  return (
+    <motion.div
+      layout
+      initial={{ opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, scale: 0.98 }}
+      transition={{ duration: 0.25, ease }}
+      onClick={() => l.model && onPick(l.model.id)}
+      className={cn('glass hairline space-y-2.5 rounded-2xl p-3', l.model && 'cursor-pointer', on && 'ring-1 ring-[color-mix(in_oklab,var(--accent)_55%,transparent)]')}
+    >
+      <div className="flex items-center gap-2">
+        <span className="milled flex h-6 items-center gap-1.5 rounded-md px-2 font-mono text-[11px] text-accent">
+          {l.waiting ? 'WAITING' : 'LOADING'} {pct}
+          <Loader size={12} />
+        </span>
+        {l.step && <span className="truncate text-[11.5px] text-fg-3">{l.step}</span>}
+        {l.model && <ChevronRight className="ml-auto size-4 shrink-0 text-fg-3" />}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="min-w-0 max-w-full space-y-1">
+          <span className="milled flex h-7 min-w-0 items-center gap-2 rounded-lg px-2.5">
+            <span className="font-mono text-[11px] text-fg-3">llm</span>
+            <span className="truncate font-mono text-[12px] text-accent">{l.model?.alias ?? l.name}</span>
+          </span>
+          <ProgressBar value={l.waiting ? undefined : l.progress} />
+        </div>
+        {l.model && <Caps m={l.model} />}
+        {l.model && (
+          <IconButton
+            label="Copy its model name"
+            size="sm"
+            onClick={(e) => {
+              e.stopPropagation()
+              copy(l.model!.alias ?? l.model!.id, 'Model name copied')
+            }}
+          >
+            <Copy />
+          </IconButton>
+        )}
+        <span className="ml-auto flex flex-wrap items-center gap-2">
+          {l.size ? (
+            <span className="milled flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] text-fg-3">
+              Size <span className="font-mono text-fg">{formatBytes(l.size)}</span>
+            </span>
+          ) : null}
+          {l.parallel ? (
+            <span className="milled flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] text-fg-3">
+              Parallel <span className="font-mono text-fg">{l.parallel}</span>
+            </span>
+          ) : null}
+          {l.cancel && (
+            <Button
+              size="sm"
+              icon={<X className="size-3.5" />}
+              onClick={(e) => {
+                e.stopPropagation()
+                l.cancel?.()
+              }}
+            >
+              Cancel
+            </Button>
+          )}
+        </span>
+      </div>
+    </motion.div>
+  )
+}
+
+function LoadedModels({ holders, loading, models, picked, onPick, onEject, ejecting, base, keyed, ready }: { holders: GpuHolder[]; loading: Loading[]; models: ServeModel[]; picked?: string; onPick: (id: string) => void; onEject: (h: GpuHolder) => void; ejecting?: string; base: string; keyed: boolean; ready: boolean }): React.JSX.Element {
+  // A model being loaded shows as its loading card, not as the engine holding memory.
+  const shown = loading.some((l) => l.key === 'llama') ? holders.filter((h) => h.kind !== 'llama') : holders
   return (
     <div className="space-y-2">
       <div className="text-[14px] font-semibold">Loaded models</div>
+      <AnimatePresence initial={false}>
+        {loading.map((l) => (
+          <LoadingCard key={l.key} l={l} on={!!l.model && l.model.id === picked} onPick={onPick} />
+        ))}
+      </AnimatePresence>
       {!ready ? (
         <div className="flex justify-center py-5">
           <Loader size={22} />
         </div>
-      ) : holders.length ? (
-        holders.map((h) => {
+      ) : shown.length ? (
+        shown.map((h) => {
           const m = modelOfHolder(h, models)
           const on = !!m && m.id === picked
           return (
@@ -429,8 +582,10 @@ function LoadedModels({ holders, models, picked, onPick, onEject, ejecting, base
             </div>
           )
         })
-      ) : (
-        <div className="milled rounded-2xl px-4 py-5 text-center text-[12px] text-fg-3">Nothing is loaded — a call loads what it needs, or pick one with Load model.</div>
+      ) : loading.length ? null : (
+        <div className="milled rounded-2xl px-4 py-5 text-center text-[12px] text-fg-3">
+          Nothing is loaded — a call loads what it needs, or pick one with Load model (<Kbd>Alt</Kbd>-click for its load options).
+        </div>
       )}
     </div>
   )
@@ -594,8 +749,117 @@ function CopyField({ label, value }: { label: string; value: string }): React.JS
   )
 }
 
-function ModelPanel({ m, models, holders, base, keyed, onEject, onLoad, onUse, inUse, busy }: { m?: ServeModel; models: ServeModel[]; holders: GpuHolder[]; base: string; keyed: boolean; onEject: (h: GpuHolder) => void; onLoad: (m: ServeModel) => void; onUse: (m: ServeModel) => void; inUse: (m: ServeModel) => boolean; busy?: string }): React.JSX.Element {
-  const [tab, setTab] = useState<'info' | 'load' | 'use'>('info')
+/** A model's load options and API identifier, edited in the side panel's Load tab (kept as they change). */
+function LoadTab({ target, holder, loading, inUse, onUse, onLoad, onEject, busy }: { target: ServeModel; holder?: GpuHolder; loading?: Loading; inUse: boolean; onUse: (m: ServeModel) => void; onLoad: (m: ServeModel, load?: LlamaModelLoad) => void; onEject: (h: GpuHolder) => void; busy?: string }): React.JSX.Element {
+  const engine = loadEngineOf(target)
+  const kept = useKeptLoad(target)
+  const [value, setValue] = useState<LlamaModelLoad>(kept ?? {})
+  const keptKey = JSON.stringify(kept ?? {})
+  useEffect(() => setValue(kept ?? {}), [target.id, keptKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  const { plan, facts } = useLoadEstimate(target, value)
+  const lm = useLmMax(target)
+  // Kept a moment after the last change (one settings write per pause).
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const change = (v: LlamaModelLoad): void => {
+    setValue(v)
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => void keepLoad(target, v), 500)
+  }
+  useEffect(() => () => clearTimeout(timer.current), [])
+  const note =
+    target.type === 'text'
+      ? target.connectorKind === 'llamacpp'
+        ? 'Stitch’s llama.cpp engine loads it with these when a call asks for it, one model at a time. Changes apply the next time it loads.'
+        : target.connectorKind === 'lmstudio'
+          ? 'LM Studio loads it with these when Stitch loads it — a call that needs more context still reloads it bigger.'
+          : target.connectorKind === 'ollama'
+            ? 'Ollama loads it when a call asks for it.'
+            : 'It runs on its provider’s servers — nothing to load here.'
+      : target.type === 'image' || target.type === 'edit'
+        ? 'It loads on Stitch’s ComfyUI with the first call and stays there for the next one; Eject frees ComfyUI’s models.'
+        : 'It loads with the first call.'
+  return (
+    <div className="space-y-3">
+      <p className="text-[12px] leading-relaxed text-fg-2">{note}</p>
+      <div className="flex flex-wrap gap-2">
+        {target.type === 'text' && target.connectorId && !inUse && (
+          <Button size="sm" variant="primary" icon={<Check className="size-3.5" />} onClick={() => onUse(target)}>
+            Use it everywhere
+          </Button>
+        )}
+        {engine && !holder && !loading && (
+          <Button size="sm" loading={busy === `load:${target.id}`} onClick={() => onLoad(target, value)}>
+            Load it now
+          </Button>
+        )}
+        {engine && holder && !loading && (
+          <Button size="sm" onClick={() => onLoad(target, value)}>
+            Reload with these
+          </Button>
+        )}
+        {holder && (
+          <Button size="sm" loading={busy === holder.id} onClick={() => onEject(holder)}>
+            Eject {holder.kind === 'comfy' ? 'ComfyUI’s models' : ''}
+          </Button>
+        )}
+        {loading?.cancel && (
+          <Button size="sm" icon={<X className="size-3.5" />} onClick={loading.cancel}>
+            Cancel loading
+          </Button>
+        )}
+      </div>
+      {holder?.busy ? <p className="text-[11.5px] text-warning">It’s working right now — Eject lets go once that’s done.</p> : null}
+      {engine && (
+        <>
+          {engine === 'llamacpp' && <EstimateBar plan={plan} />}
+          {engine === 'llamacpp' && <TtlRow value={value} onChange={change} />}
+          <LoadForm engine={engine} value={value} onChange={change} facts={facts} maxCtx={lm} advanced sectioned />
+        </>
+      )}
+    </div>
+  )
+}
+
+/** LM Studio's own most context for a model (read from its load state). */
+function useLmMax(m: ServeModel | undefined): number | undefined {
+  const [max, setMax] = useState<number>()
+  useEffect(() => {
+    setMax(undefined)
+    if (m?.connectorKind !== 'lmstudio' || !m.connectorId || !m.model) return
+    let live = true
+    void invoke('llm:loadState', m.connectorId, m.model)
+      .then((s) => live && setMax(s.maxContextLength))
+      .catch(() => undefined)
+    return () => {
+      live = false
+    }
+  }, [m?.connectorId, m?.connectorKind, m?.model])
+  return max ?? m?.contextLength
+}
+
+/** A text model's defaults for other apps' calls, kept as they change. */
+function InferenceTab({ target }: { target: ServeModel }): React.JSX.Element {
+  const own = useServeModel(target.id)
+  const [value, setValue] = useState(own.inference ?? {})
+  const ownKey = JSON.stringify(own.inference ?? {})
+  useEffect(() => setValue(own.inference ?? {}), [target.id, ownKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(timer.current), [])
+  return (
+    <InferenceForm
+      value={value}
+      thinks={target.tags?.includes('thinks')}
+      onChange={(v) => {
+        setValue(v)
+        clearTimeout(timer.current)
+        timer.current = setTimeout(() => void keepServeModel(target.id, { inference: v }), 500)
+      }}
+    />
+  )
+}
+
+function ModelPanel({ m, models, holders, loading, base, keyed, onEject, onLoad, onUse, inUse, busy }: { m?: ServeModel; models: ServeModel[]; holders: GpuHolder[]; loading: Loading[]; base: string; keyed: boolean; onEject: (h: GpuHolder) => void; onLoad: (m: ServeModel, load?: LlamaModelLoad) => void; onUse: (m: ServeModel) => void; inUse: (m: ServeModel) => boolean; busy?: string }): React.JSX.Element {
+  const [tab, setTab] = useState<'info' | 'load' | 'inference'>('info')
   if (!m)
     return (
       <div className="glass hairline rounded-2xl p-4 text-[12px] text-fg-3">
@@ -605,7 +869,15 @@ function ModelPanel({ m, models, holders, base, keyed, onEject, onLoad, onUse, i
   const runs = m.auto && m.stands ? models.find((x) => x.id === m.stands) : undefined
   const holder = holderOf(m, holders, models)
   const target = runs ?? m
-  const loadable = target.type === 'text' && (target.connectorKind === 'llamacpp' || target.connectorKind === 'lmstudio')
+  const load = loading.find((l) => l.model?.id === target.id)
+  const asked = target.alias ?? m.alias ?? m.id
+  const text = target.type === 'text' && !!target.connectorId
+  const tabs = [
+    { value: 'info' as const, label: 'Info' },
+    { value: 'load' as const, label: 'Load' },
+    ...(text ? [{ value: 'inference' as const, label: 'Inference' }] : [])
+  ]
+  const shownTab = tab === 'inference' && !text ? 'info' : tab
   return (
     <div className="glass hairline space-y-3 rounded-2xl p-4">
       <div className="flex items-center gap-2">
@@ -620,29 +892,20 @@ function ModelPanel({ m, models, holders, base, keyed, onEject, onLoad, onUse, i
             </IconButton>
           }
         >
-          <MenuItem icon={<Copy />} onSelect={() => copy(m.id, 'Model name copied')}>
+          <MenuItem icon={<Copy />} onSelect={() => copy(asked, 'Model name copied')}>
             Copy its model name
           </MenuItem>
-          <MenuItem icon={<Copy />} onSelect={() => copy(curlFor(m, base, keyed), 'curl copied')}>
+          <MenuItem icon={<Copy />} onSelect={() => copy(curlFor({ ...m, id: asked }, base, keyed), 'curl copied')}>
             Copy a curl that calls it
           </MenuItem>
         </Menu>
       </div>
-      <Segmented
-        size="sm"
-        value={tab}
-        onChange={setTab}
-        className="w-full"
-        items={[
-          { value: 'info', label: 'Info' },
-          { value: 'load', label: 'Load' },
-          { value: 'use', label: 'Use' }
-        ]}
-      />
+      <Segmented size="sm" value={shownTab} onChange={setTab} className="w-full" items={tabs} />
       <AnimatePresence mode="wait" initial={false}>
-        <motion.div key={`${m.id}-${tab}`} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.2, ease }} className="space-y-3">
-          {tab === 'info' && (
+        <motion.div key={`${m.id}-${shownTab}`} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.2, ease }} className="space-y-3">
+          {shownTab === 'info' && (
             <>
+              <div className="flex items-center gap-1.5 text-[13px] font-semibold">Model information</div>
               <div className="milled rounded-xl px-3 py-1.5">
                 <InfoRow label="Model">
                   <Pill>{target.model ?? target.id}</Pill>
@@ -675,6 +938,11 @@ function ModelPanel({ m, models, holders, base, keyed, onEject, onLoad, onUse, i
                     <Caps m={target} />
                   </InfoRow>
                 ) : null}
+                {target.size ? (
+                  <InfoRow label="Size on disk">
+                    <Pill>{formatBytes(target.size)}</Pill>
+                  </InfoRow>
+                ) : null}
                 {target.files?.length ? (
                   <InfoRow label="Files">
                     {target.files.map((f) => (
@@ -683,56 +951,14 @@ function ModelPanel({ m, models, holders, base, keyed, onEject, onLoad, onUse, i
                   </InfoRow>
                 ) : null}
                 <InfoRow label="Loaded">
-                  <Pill>{holder ? `Yes${holder.bytes ? ` · ${formatBytes(holder.bytes)}` : ''}` : 'Not now'}</Pill>
+                  <Pill>{load ? (load.progress !== undefined ? `Loading · ${(load.progress * 100).toFixed(0)}%` : 'Loading…') : holder ? `Yes${holder.bytes ? ` · ${formatBytes(holder.bytes)}` : ''}` : 'Not now'}</Pill>
                 </InfoRow>
               </div>
               <div className="flex items-center gap-1.5 pt-1 text-[13px] font-semibold">
                 <Link2 className="size-3.5 text-fg-3" /> API usage
               </div>
-              <CopyField label="Model name to ask for" value={m.id} />
+              {text && !m.auto ? <ApiName m={target} /> : <CopyField label="API model identifier" value={asked} />}
               <CopyField label="Reachable at" value={base} />
-            </>
-          )}
-          {tab === 'load' && (
-            <div className="space-y-3 text-[12px] leading-relaxed text-fg-2">
-              <p>
-                {target.type === 'text'
-                  ? target.connectorKind === 'llamacpp'
-                    ? 'Stitch’s llama.cpp engine loads it when a call asks for it, one model at a time. Load it now so the first call doesn’t wait.'
-                    : target.connectorKind === 'lmstudio'
-                      ? 'LM Studio loads it when a call asks for it, with the context the call needs. Load it now so the first call doesn’t wait.'
-                      : target.connectorKind === 'ollama'
-                        ? 'Ollama loads it when a call asks for it.'
-                        : 'It runs on its provider’s servers — nothing to load here.'
-                  : target.type === 'image' || target.type === 'edit'
-                    ? 'It loads on Stitch’s ComfyUI with the first call and stays there for the next one; Eject frees ComfyUI’s models.'
-                    : 'It loads with the first call.'}
-              </p>
-              {target.type === 'text' && target.connectorId && (
-                <p className="text-[12px] text-fg-3">{inUse(target) ? 'Stitch uses this model for chats, stories, the Director and everything else that doesn’t pick its own.' : 'Use it everywhere in Stitch: chats, stories, the Director and everything else that doesn’t pick its own.'}</p>
-              )}
-              <div className="flex flex-wrap gap-2">
-                {target.type === 'text' && target.connectorId && !inUse(target) && (
-                  <Button size="sm" variant="primary" icon={<Check className="size-3.5" />} onClick={() => onUse(target)}>
-                    Use it everywhere
-                  </Button>
-                )}
-                {loadable && !holder && (
-                  <Button size="sm" loading={busy === `load:${target.id}`} onClick={() => onLoad(target)}>
-                    Load it now
-                  </Button>
-                )}
-                {holder && (
-                  <Button size="sm" loading={busy === holder.id} onClick={() => onEject(holder)}>
-                    Eject {holder.kind === 'comfy' ? 'ComfyUI’s models' : ''}
-                  </Button>
-                )}
-              </div>
-              {status(holder)}
-            </div>
-          )}
-          {tab === 'use' && (
-            <div className="space-y-3">
               {(m.type === 'image' || m.type === 'edit') && (
                 <div className="space-y-1.5">
                   <div className="text-[12px] text-fg-3">{m.type === 'edit' ? 'The image editor and its settings' : 'The picture model and its settings'}</div>
@@ -742,31 +968,91 @@ function ModelPanel({ m, models, holders, base, keyed, onEject, onLoad, onUse, i
               <div className="space-y-1.5">
                 <div className="flex items-center text-[12px] text-fg-3">
                   Try it from a terminal
-                  <IconButton label="Copy the curl" size="xs" className="ml-auto" onClick={() => copy(curlFor(m, base, keyed), 'curl copied')}>
+                  <IconButton label="Copy the curl" size="xs" className="ml-auto" onClick={() => copy(curlFor({ ...m, id: asked }, base, keyed), 'curl copied')}>
                     <Copy />
                   </IconButton>
                 </div>
-                <pre className="selectable milled overflow-x-auto rounded-xl p-3 font-mono text-[11px] leading-relaxed text-fg-2">{curlFor(m, base, keyed)}</pre>
+                <pre className="selectable milled overflow-x-auto rounded-xl p-3 font-mono text-[11px] leading-relaxed text-fg-2">{curlFor({ ...m, id: asked }, base, keyed)}</pre>
               </div>
               <div className="milled space-y-1 rounded-xl p-3 text-[11.5px] leading-relaxed text-fg-2">
                 <div className="font-semibold text-fg">In rabbit OS3</div>
-                api keys → add a model → provider <b className="text-fg">Local model</b> → device: this PC · endpoint <span className="font-mono text-fg">{base}</span> · api key: {keyed ? 'one from Keys' : 'none'} · model: <span className="font-mono text-fg">{m.id}</span>
+                api keys → add a model → provider <b className="text-fg">Local model</b> → device: this PC · endpoint <span className="font-mono text-fg">{base}</span> · api key: {keyed ? 'one from Keys' : 'none needed'} · model: <span className="font-mono text-fg">{asked}</span>
               </div>
-            </div>
+            </>
           )}
+          {shownTab === 'load' && <LoadTab target={target} holder={holder} loading={load} inUse={target.type === 'text' && inUse(target)} onUse={onUse} onLoad={onLoad} onEject={onEject} busy={busy} />}
+          {shownTab === 'inference' && text && <InferenceTab target={target} />}
         </motion.div>
       </AnimatePresence>
     </div>
   )
 }
 
-const status = (h: GpuHolder | undefined): React.ReactNode => (h?.busy ? <p className="text-[11.5px] text-warning">It’s working right now — Eject lets go once that’s done.</p> : null)
+/** The name apps ask for a text model by (its API identifier), editable. */
+function ApiName({ m }: { m: ServeModel }): React.JSX.Element {
+  const own = useServeModel(m.id)
+  const [name, setName] = useState(own.name ?? '')
+  useEffect(() => setName(own.name ?? ''), [own.name, m.id])
+  const commit = (): void => {
+    if (name.trim() !== (own.name ?? '')) void keepServeModel(m.id, { name: name.trim() || undefined }).then(() => toast.success('API identifier', name.trim() || m.id))
+  }
+  return (
+    <div className="space-y-1">
+      <div className="text-[12px] text-fg-3">API model identifier</div>
+      <div className="milled flex items-center gap-1 rounded-lg py-0.5 pr-1 pl-0.5">
+        <Input value={name} placeholder={m.id} onChange={(e) => setName(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === 'Enter' && commit()} className="h-7 min-w-0 flex-1 border-0 bg-transparent font-mono text-[12px] shadow-none" />
+        <IconButton label="Copy the model name" size="xs" onClick={() => copy(name.trim() || m.id)}>
+          <Copy />
+        </IconButton>
+      </div>
+    </div>
+  )
+}
 
 // ─── Load model ──────────────────────────────────────────────────────────────
 
-function LoadModelDialog({ open, onOpenChange, models, mem, onPick, onEject, ejecting, inUse }: { open: boolean; onOpenChange: (o: boolean) => void; models: ServeModel[]; mem: GpuMemory | null; onPick: (m: ServeModel) => void; onEject: (h: GpuHolder) => void; ejecting?: string; inUse: (m: ServeModel) => boolean }): React.JSX.Element {
+const MANUAL_KEY = 'stitch.serve.manualLoad'
+const readManual = (): boolean => {
+  try {
+    return localStorage.getItem(MANUAL_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+/** A model's load options before it loads (Alt-click / manual): the same form as the side panel's Load tab. */
+function LoadParams({ m, value, onChange, advanced, plan, facts, maxCtx }: { m: ServeModel; value: LlamaModelLoad & { name?: string }; onChange: (v: LlamaModelLoad & { name?: string }) => void; advanced: boolean; plan?: import('@shared/llama').LlamaPlan; facts?: import('./server/load-options').ModelFacts; maxCtx?: number }): React.JSX.Element {
+  const engine = loadEngineOf(m)
+  return (
+    <div className="space-y-3 p-5">
+      {engine === 'llamacpp' && <EstimateBar plan={plan} />}
+      <div className="space-y-1">
+        <div className="text-[12.5px] font-semibold">API identifier</div>
+        <div className="text-[11.5px] text-fg-3">Optionally the name apps ask for this model by. Leave it blank to use the default one.</div>
+        <Input value={value.name ?? ''} placeholder={m.id} onChange={(e) => onChange({ ...value, name: e.target.value })} className="font-mono text-[12px]" />
+      </div>
+      {engine === 'llamacpp' && <TtlRow value={value} onChange={(v) => onChange({ ...v, name: value.name })} />}
+      {engine ? (
+        <LoadForm engine={engine} value={value} onChange={(v) => onChange({ ...v, name: value.name })} facts={facts} maxCtx={maxCtx} advanced={advanced} />
+      ) : (
+        <p className="text-[12px] text-fg-3">It runs on {m.runsOn ?? 'its provider'} — there’s nothing for Stitch to load.</p>
+      )}
+    </div>
+  )
+}
+
+function LoadModelDialog({ open, onOpenChange, models, mem, loading, onPick, onLoadWith, onEject, ejecting, inUse }: { open: boolean; onOpenChange: (o: boolean) => void; models: ServeModel[]; mem: GpuMemory | null; loading: Loading[]; onPick: (m: ServeModel) => void; onLoadWith: (m: ServeModel, load: LlamaModelLoad | undefined, remember: boolean) => void; onEject: (h: GpuHolder) => void; ejecting?: string; inUse: (m: ServeModel) => boolean }): React.JSX.Element {
   const [q, setQ] = useState('')
-  const [sort, setSort] = useState<'kind' | 'name'>('kind')
+  const [sort, setSort] = useState<'kind' | 'name' | 'size'>('kind')
+  const [manual, setManual] = useState(readManual)
+  const [params, setParams] = useState<ServeModel>()
+  const [advanced, setAdvanced] = useState(false)
+  const [remember, setRemember] = useState(true)
+  const [draft, setDraft] = useState<LlamaModelLoad & { name?: string }>({})
+  const kept = useKeptLoad(params)
+  const ownName = useServeModel(params?.id).name
+  const { plan, facts } = useLoadEstimate(params, draft)
+  const lmMax = useLmMax(params)
   const holders = mem?.holders ?? []
   const used = (mem?.gpus ?? []).reduce((n, g) => n + g.used, 0)
   const total = (mem?.gpus ?? []).reduce((n, g) => n + g.total, 0)
@@ -774,75 +1060,208 @@ function LoadModelDialog({ open, onOpenChange, models, mem, onPick, onEject, eje
   const match = (s: string): boolean => words.every((w) => s.toLowerCase().includes(w))
   const order: ServeModel['type'][] = ['text', 'image', 'edit', 'voice', 'hear', 'embedding']
   const list = models
-    .filter((m) => !m.auto && match(`${m.name} ${m.id} ${m.runsOn ?? ''} ${m.format ?? ''} ${TYPE_LABEL[m.type]}`))
-    .sort((a, b) => (sort === 'kind' ? order.indexOf(a.type) - order.indexOf(b.type) : 0) || a.name.localeCompare(b.name))
+    .filter((m) => !m.auto && match(`${m.name} ${m.id} ${m.alias ?? ''} ${m.runsOn ?? ''} ${m.format ?? ''} ${TYPE_LABEL[m.type]}`))
+    .sort((a, b) => (sort === 'kind' ? order.indexOf(a.type) - order.indexOf(b.type) : sort === 'size' ? (b.size ?? 0) - (a.size ?? 0) : 0) || a.name.localeCompare(b.name))
+
+  useEffect(() => {
+    if (!open) setParams(undefined)
+  }, [open])
+  const openParams = (m: ServeModel): void => {
+    setDraft({ ...(kept ?? {}), name: undefined })
+    setParams(m)
+  }
+  // The kept options and name arrive once the model is picked.
+  const keptKey = JSON.stringify(kept ?? {})
+  useEffect(() => {
+    if (params) setDraft({ ...(kept ?? {}), ...(ownName ? { name: ownName } : {}) })
+  }, [params?.id, keptKey, ownName]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const pick = (m: ServeModel, alt: boolean): void => {
+    if ((alt || manual) && m.type === 'text') openParams(m)
+    else onPick(m)
+  }
+  const go = (): void => {
+    if (!params) return
+    const { name, ...load } = draft
+    if ((name?.trim() ?? '') !== (ownName ?? '')) void keepServeModel(params.id, { name: name?.trim() || undefined })
+    onLoadWith(params, loadEngineOf(params) ? load : undefined, remember)
+    setParams(undefined)
+  }
+  useEffect(() => {
+    if (!open || !params) return
+    const key = (e: KeyboardEvent): void => {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault()
+        go()
+      }
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  })
+  const short = (m: ServeModel): string => m.name.slice(m.name.indexOf('·') + 1).trim() || m.name
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} width={820} hideClose title="Load model" description="Pick a text model to switch Stitch to it — everywhere in the app and for other apps — and it loads now when it runs on this PC. Pictures, voice and hearing open their details.">
-      <div className="space-y-3 p-5">
-        <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Type to filter models…" autoFocus />
-        <div className="flex items-center gap-2 text-[12px]">
-          <span className="font-semibold">Loaded now ({holders.length})</span>
-          {total > 0 && (
-            <span className="ml-auto text-fg-3">
-              GPU memory in use: <span className="font-mono text-accent">{formatBytes(used)}</span> / {formatBytes(total)}
-            </span>
-          )}
-        </div>
-        <div className="space-y-1">
-          {holders.length ? (
-            holders.map((h) => {
-              const m = modelOfHolder(h, models)
-              return (
-                <div key={h.id} className="flex items-center gap-2 rounded-xl bg-[color-mix(in_oklab,var(--accent)_16%,transparent)] px-3 py-2">
-                  <span className="min-w-0 flex-1 truncate font-mono text-[12px]">{m?.model ?? h.detail ?? h.label}</span>
-                  <TypeChip type={holderKind(h)} />
-                  {h.bytes ? <span className="font-mono text-[11px] text-fg-3">{formatBytes(h.bytes)}</span> : null}
-                  <Button size="xs" loading={ejecting === h.id} onClick={() => onEject(h)}>
-                    Eject
-                  </Button>
-                </div>
-              )
-            })
-          ) : (
-            <p className="px-1 text-[12px] text-fg-3">Nothing loaded.</p>
-          )}
-        </div>
-        <div className="flex items-center gap-2 pt-1 text-[12px]">
-          <span className="font-semibold">Models it serves</span>
-          <Segmented
-            size="sm"
-            className="ml-auto"
-            value={sort}
-            onChange={setSort}
-            items={[
-              { value: 'kind', label: 'Kind' },
-              { value: 'name', label: 'Name' }
-            ]}
-          />
-        </div>
-        <div className="milled max-h-[46vh] overflow-y-auto rounded-xl p-1">
-          {list.length ? (
-            list.map((m) => (
-              <button key={m.id} onClick={() => onPick(m)} className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-white/[0.05]">
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center gap-1.5">
-                    <span className="truncate text-[12.5px] font-semibold">{m.name.slice(m.name.indexOf('·') + 1).trim() || m.name}</span>
-                    {m.type === 'text' && inUse(m) && <Badge tone="accent">In use</Badge>}
-                    <Caps m={m} />
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      width={params ? 680 : 820}
+      hideClose
+      title={
+        params ? (
+          <span className="flex items-center gap-2">
+            <IconButton label="Back to the models" size="sm" onClick={() => setParams(undefined)}>
+              <ArrowLeft />
+            </IconButton>
+            <span className="truncate">{short(params)}</span>
+          </span>
+        ) : (
+          'Load model'
+        )
+      }
+      description={params ? `How ${params.runsOn ?? 'it'} loads it${params.connectorKind === 'llamacpp' ? ' — every llama.cpp option' : ''}. Loading it makes it Stitch’s text model too.` : 'Pick a text model to switch Stitch to it — everywhere in the app and for other apps — and it loads now when it runs on this PC. Pictures, voice and hearing open their details.'}
+      footer={
+        params ? (
+          <div className="flex w-full flex-wrap items-center gap-3">
+            <span className="flex min-w-0 flex-col gap-1.5">
+              {loadEngineOf(params) && (
+                <label className="flex items-center gap-2 text-[12px]">
+                  <Checkbox checked={remember} onChange={setRemember} label="Remember settings" />
+                  <span className="truncate">
+                    Remember settings for <span className="font-mono text-fg-2">{params.model}</span>
                   </span>
-                  <span className="block truncate font-mono text-[11px] text-fg-3">{m.id}</span>
+                </label>
+              )}
+              {loadEngineOf(params) && (
+                <label className="flex items-center gap-2 text-[12px]">
+                  <Switch size="sm" checked={advanced} onChange={setAdvanced} />
+                  Show advanced settings
+                </label>
+              )}
+            </span>
+            <span className="ml-auto flex items-center gap-2">
+              <Button variant="ghost" onClick={() => setParams(undefined)}>
+                Cancel
+              </Button>
+              <Button variant="primary" onClick={go}>
+                Load model <Kbd>Ctrl ⏎</Kbd>
+              </Button>
+            </span>
+          </div>
+        ) : (
+          <label className="mr-auto flex items-center gap-2 text-[12px] text-fg-2">
+            <Switch
+              size="sm"
+              checked={manual}
+              onChange={(v) => {
+                setManual(v)
+                try {
+                  localStorage.setItem(MANUAL_KEY, v ? '1' : '0')
+                } catch {
+                  /* not kept */
+                }
+              }}
+            />
+            Manually choose model load parameters (or hold <Kbd>Alt</Kbd>)
+          </label>
+        )
+      }
+    >
+      <AnimatePresence mode="wait" initial={false}>
+        {params ? (
+          <motion.div key="params" initial={{ opacity: 0, x: 12 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 12 }} transition={{ duration: 0.22, ease }}>
+            <LoadParams m={params} value={draft} onChange={setDraft} advanced={advanced} plan={plan} facts={facts} maxCtx={lmMax} />
+          </motion.div>
+        ) : (
+          <motion.div key="list" initial={{ opacity: 0, x: -12 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -12 }} transition={{ duration: 0.22, ease }} className="space-y-3 p-5">
+            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Type to filter models…" autoFocus />
+            <div className="flex items-center gap-2 text-[12px]">
+              <span className="font-semibold">Loaded now ({holders.length + loading.length})</span>
+              {total > 0 && (
+                <span className="ml-auto text-fg-3">
+                  GPU memory in use: <span className="font-mono text-accent">{formatBytes(used)}</span> / {formatBytes(total)}
                 </span>
-                {m.runsOn && <span className="hidden w-[150px] truncate text-[11.5px] text-fg-3 md:block">{m.runsOn}</span>}
-                <TypeChip type={m.type} />
-                {m.format && <Pill>{m.format}</Pill>}
-                <ChevronRight className="size-4 shrink-0 text-fg-3" />
-              </button>
-            ))
-          ) : (
-            <p className="px-3 py-6 text-center text-[12px] text-fg-3">No model matches.</p>
-          )}
-        </div>
-      </div>
+              )}
+            </div>
+            <div className="space-y-1">
+              {loading.map((l) => (
+                <div key={l.key} className="flex items-center gap-2 rounded-xl bg-[color-mix(in_oklab,var(--accent)_10%,transparent)] px-3 py-2">
+                  <span className="min-w-0 flex-1 space-y-1">
+                    <span className="block truncate font-mono text-[12px]">{l.name}</span>
+                    <ProgressBar value={l.waiting ? undefined : l.progress} />
+                  </span>
+                  <span className="flex items-center gap-1 font-mono text-[11px] text-accent">
+                    <Loader size={12} />
+                    {l.progress !== undefined ? `${(l.progress * 100).toFixed(0)}%` : l.waiting ? 'waiting' : 'loading'}
+                  </span>
+                  {l.cancel && (
+                    <Button size="xs" onClick={l.cancel}>
+                      Cancel
+                    </Button>
+                  )}
+                </div>
+              ))}
+              {holders
+                .filter((h) => !(h.kind === 'llama' && loading.some((l) => l.key === 'llama')))
+                .map((h) => {
+                  const m = modelOfHolder(h, models)
+                  return (
+                    <div key={h.id} className="flex items-center gap-2 rounded-xl bg-[color-mix(in_oklab,var(--accent)_16%,transparent)] px-3 py-2">
+                      <span className="min-w-0 flex-1 truncate font-mono text-[12px]">{m?.model ?? h.detail ?? h.label}</span>
+                      <TypeChip type={holderKind(h)} />
+                      {h.bytes ? <span className="font-mono text-[11px] text-fg-3">{formatBytes(h.bytes)}</span> : null}
+                      <Button size="xs" loading={ejecting === h.id} onClick={() => onEject(h)}>
+                        Eject
+                      </Button>
+                    </div>
+                  )
+                })}
+              {!holders.length && !loading.length && <p className="px-1 text-[12px] text-fg-3">Nothing loaded.</p>}
+            </div>
+            <div className="flex items-center gap-2 pt-1 text-[12px]">
+              <span className="font-semibold">Models it serves</span>
+              <Segmented
+                size="sm"
+                className="ml-auto"
+                value={sort}
+                onChange={setSort}
+                items={[
+                  { value: 'kind', label: 'Kind' },
+                  { value: 'name', label: 'Name' },
+                  { value: 'size', label: 'Size' }
+                ]}
+              />
+            </div>
+            <div className="milled max-h-[46vh] overflow-y-auto rounded-xl p-1">
+              {list.length ? (
+                list.map((m) => (
+                  <button
+                    key={m.id}
+                    onClick={(e) => pick(m, e.altKey)}
+                    title={m.type === 'text' && loadEngineOf(m) ? 'Alt-click for its load options' : undefined}
+                    className="group/row flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[color-mix(in_oklab,var(--accent)_22%,transparent)]"
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5">
+                        <span className="truncate text-[12.5px] font-semibold">{short(m)}</span>
+                        {m.type === 'text' && inUse(m) && <Badge tone="accent">In use</Badge>}
+                        <Caps m={m} />
+                      </span>
+                      <span className="block truncate font-mono text-[11px] text-fg-3">{m.alias ?? m.id}</span>
+                    </span>
+                    {m.runsOn && <span className="hidden w-[150px] truncate text-[11.5px] text-fg-3 md:block">{m.runsOn}</span>}
+                    <TypeChip type={m.type} />
+                    {m.format && <Pill>{m.format}</Pill>}
+                    {m.size ? <span className="hidden w-[70px] text-right font-mono text-[11px] text-fg-3 md:block">{formatBytes(m.size)}</span> : null}
+                    <ChevronRight className="size-4 shrink-0 text-fg-3" />
+                  </button>
+                ))
+              ) : (
+                <p className="px-3 py-6 text-center text-[12px] text-fg-3">No model matches.</p>
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </Dialog>
   )
 }
@@ -852,22 +1271,35 @@ function LoadModelDialog({ open, onOpenChange, models, mem, onPick, onEject, eje
 export function ModelServer(): React.JSX.Element {
   const status = useServe()
   const [params, setParams] = useSearchParams()
-  const def = useAppSettings().defaultLlm
+  const settings = useAppSettings()
+  const def = settings.defaultLlm
   const update = useSettings((s) => s.update)
   const { models, read } = useModels()
   const { mem, read: readMem } = useMemory()
+  const llama = useLlama()
+  const lmLoads = useLmLoads()
   const [picked, setPicked] = useState<string>()
   const [loadOpen, setLoadOpen] = useState(false)
   const [keysOpen, setKeysOpen] = useState(false)
   const [busy, setBusy] = useState<string>()
   const holders = mem?.holders ?? []
   const list = models ?? []
-  // The model shown beside: the one picked, else what's loaded, else the default text model.
-  const shown = list.find((m) => m.id === picked) ?? holders.map((h) => modelOfHolder(h, list)).find(Boolean) ?? list[0]
+  const loading = useMemo(() => loadingNow(llama, lmLoads, list, settings.llama?.models), [llama, lmLoads, list, settings.llama?.models])
+  // The model shown beside: the one picked, else what's loading or loaded, else the default text model.
+  const shown = list.find((m) => m.id === picked) ?? loading.map((l) => l.model).find(Boolean) ?? holders.map((h) => modelOfHolder(h, list)).find(Boolean) ?? list[0]
   const base = status?.urls[0] ?? `http://127.0.0.1:${status?.port ?? SERVE_PORT}/v1`
-  const keyed = status?.requireKey ?? true
+  const keyed = status?.requireKey ?? false
   const inUse = useCallback((m: ServeModel): boolean => !!def && m.connectorId === def.connectorId && m.model === def.model, [def])
   const current = list.find((m) => m.type === 'text' && !m.auto && inUse(m)) ?? list.find((m) => m.id === SERVE_MODELS.text)
+
+  // A load that finished or stopped: read what's loaded again.
+  const loadingKey = loading.map((l) => l.key).join()
+  useEffect(() => {
+    if (!loadingKey) {
+      readMem()
+      read()
+    }
+  }, [loadingKey, readMem, read])
 
   // `?load=1` (Settings → General's Switch, the command palette): open the picker.
   useEffect(() => {
@@ -893,28 +1325,36 @@ export function ModelServer(): React.JSX.Element {
         read()
       })
   }
-  const load = (m: ServeModel): void => {
+  /** Load a text model now (with load options: kept for it when `remember`, else for this load only). The loading card shows how far it is. */
+  const load = (m: ServeModel, opts?: LlamaModelLoad, remember = true): void => {
     if (!m.connectorId || !m.model) return
     setBusy(`load:${m.id}`)
-    const go = m.connectorKind === 'llamacpp' ? invoke('llama:load', { model: m.model }) : invoke('llm:load', m.connectorId, m.model, {})
+    const go =
+      m.connectorKind === 'llamacpp'
+        ? invoke('llama:load', { model: m.model, ...(opts?.ctx ? { ctx: opts.ctx } : {}), ...(opts ? { load: opts, remember } : {}) })
+        : (remember && opts ? keepLoad(m, opts) : Promise.resolve()).then(() => invoke('llm:load', m.connectorId!, m.model!, opts ? toLmTarget(opts) : {}))
+    // A load can take minutes: the button lets go at once and the card follows it.
+    setTimeout(() => setBusy((b) => (b === `load:${m.id}` ? undefined : b)), 800)
     void go
-      .then(() => toast.success('Loading', m.name))
-      .catch((err) => toast.error('Couldn’t load it', errorText(err)))
+      .then(() => toast.success('Loaded', m.name))
+      .catch((err) => {
+        const msg = errorText(err)
+        if (!/stopped/i.test(msg)) toast.error('Couldn’t load it', msg)
+      })
       .finally(() => {
-        setBusy(undefined)
         readMem()
         read()
       })
   }
 
   /** Make it Stitch's text model (and load it when it runs on this PC). */
-  const use = (m: ServeModel): void => {
+  const use = (m: ServeModel, opts?: LlamaModelLoad, remember = true): void => {
     if (!m.connectorId || !m.model) return
     void update({ defaultLlm: { connectorId: m.connectorId, model: m.model } }).then(() => {
       toast.success('Stitch’s text model', m.name)
       read()
     })
-    if (m.connectorKind === 'llamacpp' || m.connectorKind === 'lmstudio') load(m)
+    if (loadEngineOf(m)) load(m, opts, remember)
   }
 
   if (!status)
@@ -929,15 +1369,15 @@ export function ModelServer(): React.JSX.Element {
         <div className="display text-[20px]">Model server</div>
         <p className="mt-1 text-[12.5px] leading-relaxed text-fg-2">Other apps use Stitch’s models like any local model server — rabbit OS3, chat apps, scripts, anything that speaks OpenAI’s API: its text models, and its pictures, voice and speech-to-text too.</p>
       </div>
-      <TopBar status={status} onLoad={() => setLoadOpen(true)} onKeys={() => setKeysOpen(true)} current={current} />
-      <div className="grid grid-cols-[minmax(0,1fr)_320px] items-start gap-4 max-xl:grid-cols-1">
+      <TopBar status={status} onLoad={() => setLoadOpen(true)} onKeys={() => setKeysOpen(true)} current={current} loading={loading.find((l) => l.model && current && (l.model.id === current.id || l.model.id === current.stands))} />
+      <div className="grid grid-cols-[minmax(0,1fr)_340px] items-start gap-4 max-xl:grid-cols-1">
         <div className="min-w-0 space-y-4">
-          <LoadedModels holders={holders} models={list} picked={shown?.id} onPick={setPicked} onEject={eject} ejecting={busy} base={base} keyed={keyed} ready={!!mem && !!models} />
+          <LoadedModels holders={holders} loading={loading} models={list} picked={shown?.id} onPick={setPicked} onEject={eject} ejecting={busy} base={base} keyed={keyed} ready={!!mem && !!models} />
           <Endpoints />
           <ServerLog calls={status.calls} />
         </div>
         <div className="xl:sticky xl:top-0">
-          <ModelPanel m={shown} models={list} holders={holders} base={base} keyed={keyed} onEject={eject} onLoad={load} onUse={use} inUse={inUse} busy={busy} />
+          <ModelPanel m={shown} models={list} holders={holders} loading={loading} base={base} keyed={keyed} onEject={eject} onLoad={(m, o) => load(m, o)} onUse={(m) => use(m)} inUse={inUse} busy={busy} />
         </div>
       </div>
       <LoadModelDialog
@@ -945,6 +1385,7 @@ export function ModelServer(): React.JSX.Element {
         onOpenChange={setLoadOpen}
         models={list}
         mem={mem}
+        loading={loading}
         ejecting={busy}
         onEject={eject}
         inUse={inUse}
@@ -952,6 +1393,11 @@ export function ModelServer(): React.JSX.Element {
           setPicked(m.id)
           setLoadOpen(false)
           if (m.type === 'text') use(m)
+        }}
+        onLoadWith={(m, opts, remember) => {
+          setPicked(m.id)
+          setLoadOpen(false)
+          use(m, opts, remember)
         }}
       />
       <KeysDialog open={keysOpen} onOpenChange={setKeysOpen} status={status} />

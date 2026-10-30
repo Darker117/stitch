@@ -113,6 +113,14 @@ interface OaRequest {
   top_p?: number
   stop?: string | string[]
   reasoning_effort?: string
+  // llama.cpp / LM Studio-style samplers other apps send (the model server's per-model defaults too).
+  top_k?: number
+  min_p?: number
+  repeat_penalty?: number
+  presence_penalty?: number
+  frequency_penalty?: number
+  seed?: number
+  response_format?: { type?: string; json_schema?: { schema?: Record<string, unknown> } }
 }
 
 const textOf = (c: OaContent | undefined): string =>
@@ -145,6 +153,8 @@ function imagePaths(c: OaContent | undefined): string[] {
   }
   return out
 }
+
+const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
 
 function toLlmRequest(body: OaRequest): LlmRequest {
   const { connectorId, model } = parseModel(body.model)
@@ -186,6 +196,13 @@ function toLlmRequest(body: OaRequest): LlmRequest {
     temperature: body.temperature,
     topP: body.top_p,
     stop: typeof body.stop === 'string' ? [body.stop] : body.stop,
+    ...(num(body.top_k) !== undefined ? { topK: num(body.top_k) } : {}),
+    ...(num(body.min_p) !== undefined ? { minP: num(body.min_p) } : {}),
+    ...(num(body.repeat_penalty) !== undefined ? { repeatPenalty: num(body.repeat_penalty) } : {}),
+    ...(num(body.presence_penalty) !== undefined ? { presencePenalty: num(body.presence_penalty) } : {}),
+    ...(num(body.frequency_penalty) !== undefined ? { frequencyPenalty: num(body.frequency_penalty) } : {}),
+    ...(num(body.seed) !== undefined ? { seed: num(body.seed) } : {}),
+    ...(body.response_format?.type === 'json_schema' && body.response_format.json_schema?.schema ? { jsonSchema: body.response_format.json_schema.schema } : body.response_format?.type === 'json_object' ? { json: true } : {}),
     // dsh's effort for a Stitch model (`reasoningEfforts` in its patch) → Stitch's scale, mapped per backend by runLlm.
     ...(effort ? { effort: effort === 'none' || effort === 'minimal' || effort === 'off' ? ('off' as const) : effort === 'xhigh' || effort === 'max' ? ('max' as const) : effort === 'low' || effort === 'high' ? effort : ('medium' as const) } : {})
   })

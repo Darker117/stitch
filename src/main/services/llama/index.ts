@@ -16,12 +16,12 @@ import { createServer } from 'node:net'
 import { freemem, homedir, totalmem } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import type { GgufFile, GpuLive, LlamaDevice, LlamaStatus } from '@shared/ipc'
+import type { DeepPartial, GgufFile, GpuLive, LlamaDevice, LlamaStatus } from '@shared/ipc'
 import type { LlamaPlacement, LlamaPlan } from '@shared/llama'
-import { llamaLoadSig, llamaStrategy } from '@shared/llama'
-import type { AppSettings, LlmConnector, LlmModelInfo } from '@shared/types'
+import { cleanModelLoad, llamaLoadSig, llamaStrategy, withModelLoad } from '@shared/llama'
+import type { AppSettings, LlamaModelLoad, LlmConnector, LlmModelInfo } from '@shared/types'
 import { emit, handle } from '../../ipc'
-import { getSecret, getSettings, setSecret } from '../../settings'
+import { getSecret, getSettings, setSecret, updateSettings } from '../../settings'
 import { db } from '../../store'
 import { linkedNodes, nodeLink, onClusterChange } from '../../cluster'
 import { onPoolChange, poolHost, poolHosts } from '../pool'
@@ -102,9 +102,28 @@ function pinFor(path: string | undefined): Pin | null {
   return pin && path && samePath(pin.path, path) ? pin : null
 }
 
-/** The settings a load of `path` uses: a flow's pin turns every other device off and places automatically. */
+/** Load options for one load only (Model server → Load model without "Remember"): kept while that model stays the one loaded. */
+let once: { path: string; load: LlamaModelLoad } | null = null
+
+/** A model's own load options: a one-off load's, else the ones remembered for it. */
+function modelLoad(path: string | undefined): LlamaModelLoad | undefined {
+  if (!path) return undefined
+  if (once && samePath(once.path, path)) return once.load
+  const id = resolveModel(path)?.id
+  return (id && getSettings().llama.models?.[id]) || undefined
+}
+
+/** The engine's settings for `path` with its own load options over them (no flow pin). */
+function modelCfg(path: string | undefined): AppSettings['llama'] {
+  return withModelLoad(getSettings().llama, modelLoad(path))
+}
+
+/** llamaLoadSig() of what a load of `path` would use. */
+const sigFor = (path: string | undefined): string => llamaLoadSig(modelCfg(path), modelLoad(path))
+
+/** The settings a load of `path` uses: its own load options, and a flow's pin turns every other device off and places automatically. */
 function cfgFor(path: string | undefined, devices: LlamaDevice[]): AppSettings['llama'] {
-  const cfg = getSettings().llama
+  const cfg = modelCfg(path)
   const p = pinFor(path)
   if (!p) return cfg
   const keep = new Set(p.devices)
@@ -267,6 +286,14 @@ interface Caps {
   splitTensor: boolean
   verbosity: boolean
   noWebui: boolean
+  /** Flags the per-model load options use (read from builds since 0.41.2; older cached files are read again). */
+  kvUnified?: boolean
+  ctxCheckpoints?: boolean
+  lazyMode?: boolean
+  noMmap?: boolean
+  /** `--spec-type` with draft-mtp, and the `--spec-draft-n-*` names (else the older `--draft-*`). */
+  specMtp?: boolean
+  specNames?: boolean
 }
 
 const capsCache = new Map<string, Promise<Caps>>()
@@ -277,7 +304,8 @@ function buildCaps(inst: LlamaInstall): Promise<Caps> {
     p = (async () => {
       const file = join(inst.dir, 'stitch-caps.json')
       try {
-        return JSON.parse(readFileSync(file, 'utf8')) as Caps
+        const cached = JSON.parse(readFileSync(file, 'utf8')) as Caps
+        if (cached.kvUnified !== undefined) return cached
       } catch {
         /* first run of this build */
       }
@@ -295,7 +323,13 @@ function buildCaps(inst: LlamaInstall): Promise<Caps> {
         nglWords: /'auto', or 'all'/.test(help),
         splitTensor: /--split-mode \{[^}]*tensor/.test(help),
         verbosity: /--log-verbosity/.test(help),
-        noWebui: /--no-webui/.test(help)
+        noWebui: /--no-webui/.test(help),
+        kvUnified: /--kv-unified/.test(help),
+        ctxCheckpoints: /--ctx-checkpoints/.test(help),
+        lazyMode: /--lazy-mode/.test(help),
+        noMmap: /--no-mmap/.test(help),
+        specMtp: /--spec-type [^\n]*draft-mtp/.test(help),
+        specNames: /--spec-draft-n-max/.test(help)
       }
       if (help) writeFileSync(file, JSON.stringify(caps, null, 2))
       return caps
@@ -515,11 +549,13 @@ interface Want {
 const roundCtx = (n: number): number => Math.ceil(n / 1024) * 1024
 
 function wantFor(opts: { model?: string; contextLength?: number } | undefined, exact = false): Want {
-  const cfg = getSettings().llama
+  const base = getSettings().llama
   let entry = resolveModel(opts?.model)
   if (!entry && opts?.model) log(`[stitch] "${opts.model}" isn't a GGUF on this PC — using ${loaded?.entry.id ?? 'the default model'}`)
-  entry ??= (loaded ? resolveModel(loaded.entry.path) : undefined) ?? resolveModel(recent?.path) ?? resolveModel(cfg.model)
+  entry ??= (loaded ? resolveModel(loaded.entry.path) : undefined) ?? resolveModel(recent?.path) ?? resolveModel(base.model)
   if (!entry) throw new Error('The llama.cpp text engine has no model yet — pick one in Settings → Text engine.')
+  // The model's own context length counts as the default.
+  const cfg = modelCfg(entry.path)
   if (exact) return { entry, ctx: Math.max(512, roundCtx(opts?.contextLength ?? cfg.ctx)), exact }
   // A request's context counts up to what the model was trained for; the default applies at least.
   const trained = peekGgufMeta(entry.path)?.trainedCtx ?? ggufMeta(entry.path)?.trainedCtx
@@ -536,7 +572,7 @@ function satisfied(w: Want): boolean {
   const p = pinFor(w.entry.path)
   if (p && !matchesPin(p)) return false
   // A load from Settings also re-applies changed placement settings.
-  return w.exact ? loaded.ctx === w.ctx && loaded.sig === llamaLoadSig(getSettings().llama) : loaded.ctx >= w.ctx
+  return w.exact ? loaded.ctx === w.ctx && loaded.sig === sigFor(w.entry.path) : loaded.ctx >= w.ctx
 }
 
 function touch(): void {
@@ -586,12 +622,28 @@ export async function llamaReady(opts?: { model?: string; contextLength?: number
   throw new Error('The text engine is busy switching models — try again in a moment.')
 }
 
-/** Load (or switch to) a model now, from Settings. */
-export async function loadLlama(opts?: { model?: string; ctx?: number }): Promise<LlamaStatus> {
+/**
+ * Load (or switch to) a model now, from Settings / the Model server. `load` = its load options: kept for it (`remember`,
+ * Settings → `llama.models[id]`) or used for this load only (cleared when another model loads).
+ */
+export async function loadLlama(opts?: { model?: string; ctx?: number; load?: LlamaModelLoad; remember?: boolean }): Promise<LlamaStatus> {
   await ggufLoaded(opts?.model ?? getSettings().llama.model)
-  const cfg = getSettings().llama
+  const base = getSettings().llama
+  const path = opts?.model ?? (loaded ? loaded.entry.path : base.model)
+  if (opts?.load) {
+    const entry = resolveModel(path)
+    const load = cleanModelLoad(opts.load)
+    if (entry && opts.remember) {
+      // Settings merge deeply: clear the old options first so ones left out go.
+      updateSettings({ llama: { models: { [entry.id]: null } } } as unknown as DeepPartial<AppSettings>)
+      if (load) updateSettings({ llama: { models: { [entry.id]: load } } } as DeepPartial<AppSettings>)
+      once = null
+    } else if (entry) once = load ? { path: entry.path, load } : null
+  }
+  const cfg = modelCfg(path)
   for (let tries = 0; tries < 4; tries++) {
-    const want = wantFor({ model: opts?.model ?? (loaded ? loaded.entry.path : cfg.model), contextLength: opts?.ctx ?? (opts?.model || !loaded ? cfg.ctx : loaded.ctx) }, true)
+    const ownCtx = opts?.load?.ctx ?? (opts?.model || !loaded ? cfg.ctx : loaded.ctx)
+    const want = wantFor({ model: path, contextLength: opts?.ctx ?? ownCtx }, true)
     if (satisfied(want)) return status
     if (op) {
       await op.catch(() => {})
@@ -957,23 +1009,52 @@ async function loadWith(inst: LlamaInstall, want: Want, gen = generation, switch
     else args.push('--fit', 'off')
   }
   if (cfg.kvOffload === false) args.push('-nkvo')
+  // The model's own load options (Model server → Load model).
+  const own = modelLoad(entry.path) ?? {}
   const kv = cfg.kvType ?? 'f16'
   let fa = cfg.flashAttn ?? 'auto'
-  if (kv !== 'f16' && fa === 'auto') fa = 'on'
+  // A quantized cache needs flash attention.
+  if ((kv !== 'f16' || (own.kvTypeV ?? 'f16') !== 'f16') && fa === 'auto') fa = 'on'
   if (fa !== 'auto') args.push(...(caps.faValue ? ['-fa', fa] : fa === 'on' ? ['-fa'] : []))
   if (kv !== 'f16') {
     args.push('-ctk', kv)
     if (fa !== 'off') args.push('-ctv', kv)
   }
-  if (cfg.mlock) args.push(...(caps.loadMode ? ['-lm', 'mmap+mlock'] : ['--mlock']))
+  if (own.kvTypeV && own.kvTypeV !== kv && fa !== 'off') {
+    if (kv === 'f16') args.push('-ctv', own.kvTypeV)
+    else args[args.lastIndexOf('-ctv') + 1] = own.kvTypeV
+  }
+  const mmap = own.mmap !== false
+  if (caps.loadMode && (cfg.mlock || !mmap)) args.push('-lm', mmap ? 'mmap+mlock' : cfg.mlock ? 'mlock' : 'none')
+  else {
+    if (cfg.mlock) args.push('--mlock')
+    if (!mmap && caps.noMmap) args.push('--no-mmap')
+  }
   if ((cfg.moeCpu ?? 0) === -1) args.push('--cpu-moe')
   else if ((cfg.moeCpu ?? 0) > 0) args.push('--n-cpu-moe', String(cfg.moeCpu))
+  if (own.threads) args.push('-t', String(own.threads))
+  if (own.batch) args.push('-b', String(own.batch))
+  if (own.ubatch) args.push('-ub', String(own.ubatch))
+  if (own.parallel) args.push('-np', String(own.parallel))
+  if (own.kvUnified !== undefined && caps.kvUnified) args.push(own.kvUnified ? '-kvu' : '-no-kvu')
+  if (own.ctxCheckpoints !== undefined && caps.ctxCheckpoints) args.push('-ctxcp', String(own.ctxCheckpoints))
+  if (own.lazy && caps.lazyMode) args.push('-lzm', own.lazy)
+  if (own.seed !== undefined && own.seed >= 0) args.push('--seed', String(own.seed))
+  if (own.ropeBase) args.push('--rope-freq-base', String(own.ropeBase))
+  if (own.ropeScale) args.push('--rope-freq-scale', String(own.ropeScale))
+  if (own.spec && own.spec !== 'none' && (own.spec !== 'draft-mtp' || caps.specMtp)) {
+    args.push('--spec-type', own.spec)
+    if (own.draftMax) args.push(caps.specNames ? '--spec-draft-n-max' : '--draft-max', String(own.draftMax))
+    if (own.draftMin !== undefined) args.push(caps.specNames ? '--spec-draft-n-min' : '--draft-min', String(own.draftMin))
+    if (own.draftPMin !== undefined) args.push(caps.specNames ? '--spec-draft-p-min' : '--draft-p-min', String(own.draftPMin))
+  }
 
   set({ step: { label: `Loading ${entry.name}` }, devices: plan.devices.map((d) => ({ key: d.key, label: order.find((o) => o.key === d.key)?.label ?? d.label, split: d.bytes / Math.max(1, plan.devices.reduce((n, x) => n + x.bytes, 0)) })) })
   log(`[stitch] ${cudaBuild ? `CUDA_VISIBLE_DEVICES=${env.CUDA_VISIBLE_DEVICES} ` : ''}llama-server ${args.map((a) => (a === keyFile ? '<key file>' : /\s/.test(a) ? `"${a}"` : a)).join(' ')}`)
   const child = spawn(join(inst.dir, exe('llama-server')), args, { cwd: inst.dir, env, windowsHide: true })
   proc = child
-  const sig = llamaLoadSig(getSettings().llama)
+  const sig = sigFor(entry.path)
+  if (once && !samePath(once.path, entry.path)) once = null
   loaded = { entry, ctx, port, inst, sig }
   setLlamaRunningDir(inst.dir)
   const placement = placementParser(order)
@@ -1133,14 +1214,17 @@ export function stopLlama(): LlamaStatus {
 
 // ─── Idle unload ─────────────────────────────────────────────────────────────
 
+/** Idle minutes before the loaded model unloads: its own setting, else the engine's. */
+const idleMinutes = (): number => modelCfg(loaded?.entry.path).idleUnload ?? 0
+
 function scheduleIdle(): void {
-  const mins = getSettings().llama.idleUnload ?? 0
+  const mins = idleMinutes()
   const at = mins > 0 && llamaRunning() ? lastActivity + mins * 60_000 : undefined
   if (status.unloadAt !== at) set({ unloadAt: at })
 }
 
 async function idleTick(): Promise<void> {
-  const mins = getSettings().llama.idleUnload ?? 0
+  const mins = idleMinutes()
   if (!mins || !llamaRunning() || op) return scheduleIdle()
   // A request on its way (still loading, or streaming) or a reply being written counts as activity.
   if (modelUses({ kind: 'llamacpp' }) || (await slotsBusy())) {
@@ -1269,7 +1353,7 @@ async function hfFiles(repo: string): Promise<{ path: string; size: number; sha2
 
 // ─── Plans, hardware ─────────────────────────────────────────────────────────
 
-async function planFor(opts?: { model?: string; ctx?: number }, replacing = false): Promise<LlamaPlan> {
+async function planFor(opts?: { model?: string; ctx?: number; load?: LlamaModelLoad }, replacing = false): Promise<LlamaPlan> {
   await ggufLoaded(opts?.model ?? getSettings().llama.model)
   const entry = resolveModel(opts?.model) ?? resolveModel(getSettings().llama.model)
   const flavor = loaded?.inst.flavor ?? installedLlama()?.flavor ?? (await wantedFlavor())
@@ -1284,8 +1368,9 @@ async function planFor(opts?: { model?: string; ctx?: number }, replacing = fals
     })
   }
   const ramBack = replacing && loaded ? (status.plan?.cpu ?? 0) : 0
-  const cfg = cfgFor(entry?.path, devices)
-  return planLoad({ cfg, devices, model: entry ? planModel(entry) : undefined, ctx: opts?.ctx ?? cfg.ctx, ram: { total: totalmem(), free: Math.min(totalmem(), freemem() + ramBack) }, cpuOnly: flavor === 'cpu' }).plan
+  // Load options being tried (Model server → Load model) over the engine's settings.
+  const cfg = opts?.load ? withModelLoad(getSettings().llama, cleanModelLoad(opts.load)) : cfgFor(entry?.path, devices)
+  return planLoad({ cfg, devices, model: entry ? planModel(entry) : undefined, ctx: opts?.ctx ?? opts?.load?.ctx ?? cfg.ctx, ram: { total: totalmem(), free: Math.min(totalmem(), freemem() + ramBack) }, cpuOnly: flavor === 'cpu' }).plan
 }
 
 // ─── Registration ────────────────────────────────────────────────────────────

@@ -583,8 +583,11 @@ async function main() {
       const st = await until(`const s = await window.stitch.invoke('serve:status'); return s.urls.length ? s : false`, 'the server listening', 20_000)
       check('it answers on 127.0.0.1', st.urls[0] === `http://127.0.0.1:${port}/v1`, JSON.stringify(st.urls))
       const base = `http://127.0.0.1:${port}/v1`
+      const open = await fetch(`${base}/models`)
+      check('a key is optional: without one asked for, a call needs none', open.status === 200 && st.requireKey === false, `${open.status} ${st.requireKey}`)
+      await run(`await window.stitch.invoke('settings:update', { serve: { requireKey: true } }); return true`)
       const noKey = await fetch(`${base}/models`)
-      check('a call without a key is refused', noKey.status === 401, noKey.status)
+      check('once a key is required, a call without one is refused', noKey.status === 401, noKey.status)
       const made = await run(`return await window.stitch.invoke('serve:newKey', 'e2e app')`)
       const auth = { authorization: `Bearer ${made.secret}` }
       check('a key is made (shown once, kept as a fingerprint)', /^sk-stitch-/.test(made.secret) && made.key.preview.endsWith(made.secret.slice(-4)), JSON.stringify(made.key))
@@ -617,6 +620,19 @@ async function main() {
       check('…or as JSON with data: URLs, answered with a link', !!fetched?.ok && (await fetched.arrayBuffer()).byteLength > 100, JSON.stringify(viaJson).slice(0, 300))
       const wrong = await fetch(`${base}/images/generations`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'not-a-model', prompt: 'x' }) })
       check('an unknown picture model falls back to Stitch’s pick', wrong.status === 200, wrong.status)
+      // A model's own API identifier and inference defaults (Model server → the model → Load / Inference).
+      await run(`await window.stitch.invoke('settings:update', { serve: { models: { 'mock-llm::mock': { name: 'my-mock', inference: { system: 'E2E SERVE DEFAULT SYSTEM', temperature: 0.23 } } } } }); return true`)
+      const named = await (await fetch(`${base}/models`, { headers: auth })).json()
+      check('a model is listed under its API identifier', (named.data ?? []).some((m) => m.id === 'my-mock') && !(named.data ?? []).some((m) => m.id === 'mock-llm::mock'), (named.data ?? []).map((m) => m.id).join(', '))
+      const before = llmRequests.length
+      const byName = await (await fetch(`${base}/chat/completions`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'my-mock', messages: [{ role: 'user', content: 'hi by name' }] }) })).json()
+      const got = llmRequests.slice(before).find((r) => /hi by name/.test(r.last))
+      check('…asked for by it, with its defaults where the call left them open', /Hello from the mock model/.test(byName.choices?.[0]?.message?.content ?? '') && /E2E SERVE DEFAULT SYSTEM/.test(got?.system ?? '') && got?.temperature === 0.23, JSON.stringify(got))
+      const before2 = llmRequests.length
+      await fetch(`${base}/chat/completions`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'my-mock', temperature: 0.9, messages: [{ role: 'system', content: 'the call’s own system' }, { role: 'user', content: 'hi with my own' }] }) })
+      const own = llmRequests.slice(before2).find((r) => /hi with my own/.test(r.last))
+      check('…and what a call sets itself wins', own?.temperature === 0.9 && /call’s own system/.test(own?.system ?? '') && !/E2E SERVE DEFAULT/.test(own?.system ?? ''), JSON.stringify(own))
+      await run(`await window.stitch.invoke('settings:update', { serve: { models: { 'mock-llm::mock': null } } }); return true`)
       const missing = await fetch(`${base}/responses`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: '{"input":"hi"}' })
       check('an endpoint it doesn’t have says so', missing.status === 404 && /doesn't answer/.test((await missing.json()).error?.message ?? ''), missing.status)
       const log = await run(`return (await window.stitch.invoke('serve:status')).calls.map((c) => ({ path: c.path, status: c.status, ran: c.ran, sent: c.sent }))`)
@@ -632,6 +648,11 @@ async function main() {
       await run(`location.hash = '#/settings?tab=server&load=1'; return true`)
       const picker = await until(`const d = document.querySelector('[role=dialog]'); return d && /Load model/.test(d.textContent) && /In use/.test(d.textContent) ? d.textContent.slice(0, 120) : false`, 'the Load model picker opening from ?load=1', 20_000)
       check('Settings → Model server opens its picker, the text model in use marked', !!picker, picker)
+      // Alt-click on a text model opens its load options instead of loading it.
+      const params = await run(`const row = [...document.querySelectorAll('[role=dialog] button')].find((b) => /mock-llm::mock-2/.test(b.textContent)); if (!row) return 'no row'; row.dispatchEvent(new MouseEvent('click', { bubbles: true, altKey: true })); await new Promise((r) => setTimeout(r, 600)); const d = document.querySelector('[role=dialog]'); return d ? d.textContent : 'closed'`)
+      check('Alt-click opens a model’s load options (its API identifier, Load model; a server Stitch can’t load says so)', /API identifier/.test(params) && /Load model/.test(params) && (/Context length/.test(params) || /nothing for Stitch to load/.test(params)), String(params).slice(0, 200))
+      const loadingTool = JSON.parse(await run(`const r = await window.__agentTools.run('model_server', { action: 'status' }, {}); return r.text`))
+      check('model_server status says a key is required now', loadingTool.require_key === true, JSON.stringify(loadingTool).slice(0, 200))
       await run(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); location.hash = '#/'; return true`)
       await run(`await window.stitch.invoke('settings:update', { serve: { on: false } }); return true`)
       await until(`return !(await window.stitch.invoke('serve:status')).urls.length`, 'the server stopping', 10_000)

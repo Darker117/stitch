@@ -47,6 +47,7 @@ const STUBS = {
     export const useSettings = Object.assign(() => state, { getState: () => state, setState: () => {} })`,
   '@/lib/llm': `
     export function defaultLlm() { return { connectorId: 'mock', model: 'mock-model' } }
+    export function areaLlm() { return { connectorId: 'mock', model: 'mock-model' } }
     export function contextWindow() { return undefined }
     export function useLlmConnectors() { return [] }
     export function useModels() { return [] }`,
