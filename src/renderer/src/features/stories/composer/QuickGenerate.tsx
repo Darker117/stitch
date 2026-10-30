@@ -14,7 +14,7 @@ import { Segmented, SwitchRow } from '@/components/ui/controls'
 import { Field } from '@/components/ui/misc'
 import { errorText } from '@/lib/api'
 import { isFlowCanceled, startFlow, type FlowRun } from '@/lib/flows'
-import { useDefaultLlm, type LlmChoice } from '@/lib/llm'
+import { useAreaLlm, type LlmChoice } from '@/lib/llm'
 import { ease, rise, stagger } from '@/lib/motion'
 import { isTouch } from '@/lib/platform'
 import { toast, useToasts } from '@/stores/toast'
@@ -104,7 +104,7 @@ async function startRun(brief: string, opts: { llm?: LlmChoice; pref: OpeningPre
 
 export function QuickGenerate({ onCompose }: { onCompose: (brief: string) => void }): React.JSX.Element {
   const navigate = useNavigate()
-  const defLlm = useDefaultLlm()
+  const defLlm = useAreaLlm('composer')
   const canPaint = useCanPaint()
   const run = useRun()
   const [brief, setBrief] = useState(() => useRun.getState().brief)
@@ -200,7 +200,7 @@ export function QuickGenerate({ onCompose }: { onCompose: (brief: string) => voi
         <SwitchRow label="NSFW" help="Tag the story NSFW: its pictures blur in your lists (Settings → General → Stories). Change it any time in Details." checked={nsfw} disabled={running} onChange={setNsfw} />
         {/* Phones: model on its own row, then a full-width Generate, then “Compose instead”. */}
         <div className="mt-1 flex items-center gap-2 border-t border-line pt-4 max-md:flex-wrap">
-          <ModelPicker value={llm ?? defLlm} onChange={setLlm} className="max-md:h-9 max-md:w-full max-md:max-w-none max-md:[&>span:nth-child(2)]:flex-1 max-md:[&>span:nth-child(2)]:text-left" />
+          <ModelPicker value={llm ?? defLlm} onChange={setLlm} area="composer" className="max-md:h-9 max-md:w-full max-md:max-w-none max-md:[&>span:nth-child(2)]:flex-1 max-md:[&>span:nth-child(2)]:text-left" />
           <div className="flex-1 max-md:hidden" />
           <Button variant="ghost" icon={<MessagesSquare className="size-3.5" />} disabled={running} onClick={() => onCompose(brief)} className="max-md:order-last max-md:w-full">
             Compose instead

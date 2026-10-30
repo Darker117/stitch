@@ -6,7 +6,7 @@ import { nanoid } from 'nanoid'
 import type { ChatAgent } from '@shared/agents'
 import type { Chat, ChatToolCall, ID } from '@shared/types'
 import { errorText, invoke, on } from '@/lib/api'
-import { defaultLlm } from '@/lib/llm'
+import { areaLlm } from '@/lib/llm'
 import { isPhone } from '@/lib/platform'
 import { setBusy } from '@/lib/idle'
 import { beginRun, engineFor, ensureAgentsReady, failRun, isHarnessRunning, setRunTurn, useAgents, waitRunEnd } from '@/stores/agents'
@@ -213,7 +213,7 @@ export async function startChat(
     createdAt: now,
     updatedAt: now,
     askBeforeGenerating: opts.askBeforeGenerating,
-    llm: opts.llm ?? defaultLlm(),
+    llm: opts.llm ?? areaLlm('chat'),
     ...(opts.agent ? { agent: opts.agent } : {}),
     ...(opts.approvals ? { approvals: opts.approvals } : {}),
     ...(opts.effort ? { effort: opts.effort } : {}),

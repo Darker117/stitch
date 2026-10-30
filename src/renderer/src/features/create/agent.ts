@@ -16,7 +16,7 @@ import { TAG_GUIDE } from '@shared/audio-tags'
 import { isUltra, ultraKindOf, workflowGuide } from '@shared/workflows'
 import type { Asset, Chat, ChatMessage, ChatToolCall, ID, LlmConnector, LlmModelInfo } from '@shared/types'
 import { invoke, streamLlm, type StreamHandle } from '@/lib/api'
-import { defaultLlm, type LlmChoice } from '@/lib/llm'
+import { areaLlm, type LlmChoice } from '@/lib/llm'
 import { runWebTool, WEB_GUIDE, WEB_TOOL_NAMES, WEB_TOOLS, webEnabled } from '@/lib/web'
 import { chatSkillsGuide, ensureSkills } from '@/lib/skills'
 import { chatSkillLlmTools, chatSkillToolNames, executeSkillCall, skillCallNeedsApproval } from '@/lib/skills-tools'
@@ -521,12 +521,12 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
     for (let step = 0; step < limit && !aborted; step++) {
       let chat = latest()
       if (!chat) return
-      let llm = opts.llm ?? chat.llm ?? defaultLlm()
+      let llm = opts.llm ?? chat.llm ?? areaLlm('chat')
       // The connections may not be read yet (a chat started by a tool, a delegated task or a phone right at start):
       // read them before saying there's no model.
       if (!llm) {
         await loadCollection('connectors').catch(() => {})
-        llm = defaultLlm()
+        llm = areaLlm('chat')
       }
       if (!llm) throw new Error('No text model available. Add one in Connectors.')
       // The chat's effort pill; spoken replies default to as little thinking as the model allows (seconds of silence
@@ -798,7 +798,7 @@ export function runAgent(chatId: ID, cb: RunCallbacks, opts: RunOptions = {}): {
 /** Short title from the first message, generated in the background. */
 export async function titleChat(chatId: ID, firstMessage: string): Promise<void> {
   const fallback = firstMessage.replace(/\s+/g, ' ').slice(0, 48)
-  const llm = db.get('chats', chatId)?.llm ?? defaultLlm()
+  const llm = db.get('chats', chatId)?.llm ?? areaLlm('chat')
   if (!llm) return
   try {
     const r = await invoke('llm:complete', {

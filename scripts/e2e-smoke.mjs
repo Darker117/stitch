@@ -132,7 +132,7 @@ async function main() {
       'voice-local': off('voice-local', 'Stitch Voice (Qwen3-TTS)', { category: 'voice', kind: 'local-qwen', baseUrl: 'http://127.0.0.1:7862', hasKey: false }),
       'voice-kokoro': off('voice-kokoro', 'Kokoro (local)', { category: 'voice', kind: 'local-kokoro', hasKey: false }),
       'voice-pocket': off('voice-pocket', 'Pocket TTS (local)', { category: 'voice', kind: 'local-pocket', hasKey: false }),
-      'mock-llm': { id: 'mock-llm', name: 'Mock model', category: 'llm', kind: 'openai-compatible', baseUrl: `http://127.0.0.1:${llmPort}/v1`, hasKey: false, enabled: true, createdAt: now, models: [{ id: 'mock', name: 'mock', contextLength: 32768 }] },
+      'mock-llm': { id: 'mock-llm', name: 'Mock model', category: 'llm', kind: 'openai-compatible', baseUrl: `http://127.0.0.1:${llmPort}/v1`, hasKey: false, enabled: true, createdAt: now, models: [{ id: 'mock', name: 'mock', contextLength: 32768 }, { id: 'mock-2', name: 'mock 2', contextLength: 32768 }] },
       'mock-comfy': { id: 'mock-comfy', name: 'Mock ComfyUI', category: 'comfy', url: `http://127.0.0.1:${comfyPort}`, roles: [], enabled: true, createdAt: now }
     })
   )
@@ -624,6 +624,11 @@ async function main() {
       const switched = JSON.parse(await run(`const r = await window.__agentTools.run('model_server', { action: 'use', model: 'mock' }, {}); return r.text`))
       const now = await run(`return (await window.stitch.invoke('settings:get')).defaultLlm`)
       check('model_server use switches Stitch’s text model', switched.ask_for === 'mock-llm::mock' && now?.connectorId === 'mock-llm' && now?.model === 'mock', JSON.stringify({ switched, now }))
+      // A pick in one place stays that place's: a new chat starts on the chat screen's, a new story on the stories' one.
+      await run(`await window.stitch.invoke('settings:update', { areaLlm: { chat: { connectorId: 'mock-llm', model: 'mock-2' } } }); await window.__stores.loadCollection('connectors', true); return true`)
+      const areaChat = await run(`const id = await window.__chat.startChat('which model?', [], { askBeforeGenerating: false }); await new Promise((r) => setTimeout(r, 300)); return window.__stores.db.get('chats', id)?.llm`)
+      check('a new chat starts on the model picked on the chat screen, not the main one', areaChat?.model === 'mock-2', JSON.stringify(areaChat))
+      await run(`await window.stitch.invoke('settings:update', { areaLlm: { chat: null } }); return true`)
       await run(`location.hash = '#/settings?tab=server&load=1'; return true`)
       const picker = await until(`const d = document.querySelector('[role=dialog]'); return d && /Load model/.test(d.textContent) && /In use/.test(d.textContent) ? d.textContent.slice(0, 120) : false`, 'the Load model picker opening from ?load=1', 20_000)
       check('Settings → Model server opens its picker, the text model in use marked', !!picker, picker)

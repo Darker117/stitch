@@ -9,7 +9,7 @@ import { sizeLabel } from '@shared/context'
 import { effortLabel } from '@shared/llm-params'
 import type { ChatMessage, ID } from '@shared/types'
 import { ease } from '@/lib/motion'
-import { defaultLlm } from '@/lib/llm'
+import { areaLlm } from '@/lib/llm'
 import { effortOf, replyChoices, replyTokens, requestEffort, setChatTokens } from '@/lib/agent/context'
 import { Button } from '@/components/ui/button'
 import { db, useDoc } from '@/stores/db'
@@ -25,7 +25,7 @@ export function CutOffNote({ cut, chatId, voice, actions }: { cut: NonNullable<C
   // The reply limits (re-read when they change: Raise limit offers the next size up).
   useSettings((s) => s.settings?.chatModels)
   // A harness agent with a model of its own keeps its own limits; else the chat's model (also through the bridge).
-  const llm = chat && (engineFor(chat) === 'stitch' || usesChatModel(agentFor(chat))) ? (chat.llm ?? defaultLlm()) : undefined
+  const llm = chat && (engineFor(chat) === 'stitch' || usesChatModel(agentFor(chat))) ? (chat.llm ?? areaLlm('chat')) : undefined
   const now = llm ? replyTokens(llm, voice) : cut.limit
   const raise = llm ? replyChoices(llm).find((c) => c.value > Math.max(now, cut.limit)) : undefined
   const sup = llm ? effortOf(llm) : undefined

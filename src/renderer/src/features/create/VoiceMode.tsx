@@ -26,7 +26,7 @@ import { Popover } from '@/components/ui/overlay'
 import { Loader } from '@/components/ui/loader'
 import { compactChat } from '@/lib/agent/compact'
 import { effortOf } from '@/lib/agent/context'
-import { defaultLlm } from '@/lib/llm'
+import { areaLlm } from '@/lib/llm'
 import { db } from '@/stores/db'
 import { useSettings } from '@/stores/settings'
 import { engineFor, useAgent, usesChatModel } from '@/stores/agents'
@@ -61,7 +61,7 @@ export function VoiceMode({ chat }: { chat: Chat }): React.JSX.Element {
   const ready = !!status?.ready
   // A harness agent with a model of its own keeps its own limits.
   const ownModel = engineFor(chat) !== 'stitch' && !usesChatModel(useAgent(chat.agent?.agentId ?? 'stitch'))
-  const llm = ownModel ? undefined : (chat.llm ?? defaultLlm())
+  const llm = ownModel ? undefined : (chat.llm ?? areaLlm('chat'))
   // How much it thinks before it answers: the chat's own effort (off unless set — voice answers fastest without it).
   const setEffort = async (e: ThinkingEffort): Promise<void> => {
     const { voicePatch } = await import('@/lib/voice-chat/conversation')

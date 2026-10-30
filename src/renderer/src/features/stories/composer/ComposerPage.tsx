@@ -14,7 +14,7 @@ import { Dialog, Menu, MenuItem } from '@/components/ui/overlay'
 import { Segmented, SwitchRow } from '@/components/ui/controls'
 import { LiquidGroup } from '@/components/ui/liquid'
 import { errorText } from '@/lib/api'
-import { useDefaultLlm } from '@/lib/llm'
+import { useAreaLlm } from '@/lib/llm'
 import { cn, pluralize } from '@/lib/utils'
 import { ease, spring } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
@@ -177,7 +177,7 @@ export function ComposerPage(): React.JSX.Element {
   const [headerH, setHeaderH] = useState(150)
   const [stuck, setStuck] = useState(false)
   const [creating, setCreating] = useState(false)
-  const defLlm = useDefaultLlm()
+  const defLlm = useAreaLlm('composer')
   const llm = useComposer((s) => s.llm)
   const setLlm = useComposer((s) => s.setLlm)
   const d = useComposer((s) => s.draft)
@@ -285,7 +285,7 @@ export function ComposerPage(): React.JSX.Element {
               </AnimatePresence>
             </div>
             <div className="flex-1" />
-            <ModelPicker value={llm ?? defLlm} onChange={setLlm} align="end" />
+            <ModelPicker value={llm ?? defLlm} onChange={setLlm} area="composer" align="end" />
             <Menu
               align="end"
               trigger={

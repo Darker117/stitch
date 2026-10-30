@@ -3,18 +3,18 @@ import type { LlmMessage, LlmRequest, LlmResult } from '@shared/ipc'
 import type { ThinkingEffort } from '@shared/llm-params'
 import type { Adventure, LlmConnector } from '@shared/types'
 import { parseJsonLoose, streamLlm } from '@/lib/api'
-import { defaultLlm, type LlmChoice } from '@/lib/llm'
+import { areaLlm, type LlmChoice } from '@/lib/llm'
 import { db } from '@/stores/db'
 import { stripThinking } from './text'
 
-/** The adventure's story model, falling back to the app default. */
+/** The adventure's story model, falling back to the one last picked for stories (else Stitch's text model). */
 export function storyModel(adv?: Pick<Adventure, 'settings'>): LlmChoice | undefined {
   const s = adv?.settings.llm
   if (s) {
     const c = db.get('connectors', s.connectorId)
     if (c?.enabled) return s
   }
-  return defaultLlm()
+  return areaLlm('stories')
 }
 
 export class NoModelError extends Error {
@@ -51,7 +51,7 @@ export async function complete(opts: {
   thinkingBudget?: number
   signal?: AbortSignal
 }): Promise<string> {
-  const llm = opts.llm ?? defaultLlm()
+  const llm = opts.llm ?? areaLlm('stories')
   if (!llm) throw new NoModelError()
   const messages: LlmMessage[] = opts.messages ?? [{ role: 'user', content: opts.prompt ?? '' }]
   const req: LlmRequest = {

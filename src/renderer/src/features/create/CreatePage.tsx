@@ -13,7 +13,7 @@ import { cn } from '@/lib/utils'
 import { ease, page, rise, spring, stagger } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
 import { useOffline, voiceAway } from '@/lib/offline'
-import { defaultLlm, type LlmChoice } from '@/lib/llm'
+import { areaLlm, type LlmChoice } from '@/lib/llm'
 import { openVoiceChat, useVoiceView } from '@/lib/voice-chat/view'
 import { noteTyping, setViewingChat } from '@/lib/mind-presence'
 import { Page } from '@/components/shell/page'
@@ -178,7 +178,7 @@ function Hero(): React.JSX.Element {
   const composer = useRef<ComposerHandle>(null)
   const [askFirst, setAskFirst] = useState(false)
   const [projectId, setProjectId] = useState<string>()
-  const [llm, setLlm] = useState<LlmChoice | undefined>(() => defaultLlm())
+  const [llm, setLlm] = useState<LlmChoice | undefined>(() => areaLlm('chat'))
   const [agentId, setAgentId] = useState('stitch')
   // The chat-to-be's approvals (unset = the agent's own), workspace (the default for new chats) and skill switches.
   const [approvals, setApprovals] = useState<ApprovalMode>()
@@ -194,7 +194,7 @@ function Hero(): React.JSX.Element {
   useCollection('connectors')
   useCollection('workspaces')
   useEffect(() => {
-    if (!llm) setLlm(defaultLlm())
+    if (!llm) setLlm(areaLlm('chat'))
   })
   // "New session" in a workspace (the chats list, the Agents page): `/?workspace=<id>` picks that folder and its agent.
   const [params] = useSearchParams()
@@ -264,7 +264,7 @@ function Hero(): React.JSX.Element {
         <div className="flex h-13 shrink-0 items-center gap-1 pr-1.5 pl-1.5">
           <WorkspacesToggle />
           <AgentChip agentId={agentId} onChange={setAgentId} compact className="h-9 max-w-[64%]">
-            <ModelPicker value={llm} onChange={setLlm} className="ml-1 h-9 max-w-[60%]" />
+            <ModelPicker value={llm} onChange={setLlm} area="chat" className="ml-1 h-9 max-w-[60%]" />
           </AgentChip>
           <div className="flex-1" />
           <IconButton label="Configuration" className="size-10 rounded-xl" onClick={() => navigate('/connectors')}>
@@ -317,7 +317,7 @@ function Hero(): React.JSX.Element {
       <div className="absolute top-3 left-4 z-10 flex items-center gap-2 max-md:right-15 max-md:left-3">
         <WorkspacesToggle />
         <AgentChip agentId={agentId} onChange={setAgentId}>
-          <ModelPicker value={llm} onChange={setLlm} className="max-md:h-9 max-md:max-w-full" />
+          <ModelPicker value={llm} onChange={setLlm} area="chat" className="max-md:h-9 max-md:max-w-full" />
         </AgentChip>
       </div>
       <div className="absolute top-3 right-4 z-10 flex items-center gap-2 max-md:right-3">
@@ -468,7 +468,7 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line px-4 max-md:h-13 max-md:gap-1 max-md:pr-1.5 max-md:pl-1.5">
         <WorkspacesToggle variant="ghost" className={compact ? undefined : '-ml-1.5 size-8 rounded-lg'} />
         <ChatAgentBar chat={chat} compact={compact}>
-          <ModelPicker value={chat.llm ?? defaultLlm()} onChange={(llm) => void db.patch('chats', id, { llm })} className="max-md:h-9 max-md:max-w-[58%]" />
+          <ModelPicker value={chat.llm ?? areaLlm('chat')} onChange={(llm) => void db.patch('chats', id, { llm })} area="chat" className="max-md:h-9 max-md:max-w-[58%]" />
         </ChatAgentBar>
         <div className="min-w-0 flex-1 truncate text-center text-[13px] font-medium text-fg-2 max-md:px-1 max-md:text-right max-md:text-[12px] max-md:text-fg-3">{chat.title}</div>
         {compact ? (
@@ -530,11 +530,11 @@ function ChatView({ id }: { id: string }): React.JSX.Element {
               onProject: (pid) => void db.patch('chats', id, { projectId: pid }),
               skills: chat.skills,
               onSkills: (sk) => void db.patch('chats', id, { skills: sk }),
-              modelLabel: modelLabel(chat.llm ?? defaultLlm()),
+              modelLabel: modelLabel(chat.llm ?? areaLlm('chat')),
               // A harness agent with a model of its own has its own limits; else the chat's model (also through the bridge).
-              llm: engineFor(chat) !== 'stitch' && !usesChatModel(chatAgentDef) ? undefined : (chat.llm ?? defaultLlm()),
+              llm: engineFor(chat) !== 'stitch' && !usesChatModel(chatAgentDef) ? undefined : (chat.llm ?? areaLlm('chat')),
               effort: chat.effort,
-              effortSupport: engineFor(chat) !== 'stitch' && !usesChatModel(chatAgentDef) ? harnessEffort : effortOf(chat.llm ?? defaultLlm()),
+              effortSupport: engineFor(chat) !== 'stitch' && !usesChatModel(chatAgentDef) ? harnessEffort : effortOf(chat.llm ?? areaLlm('chat')),
               onEffort: (e) => void setChatField(id, { effort: e }),
               usage: chat.usage,
               onCompact: async () => {

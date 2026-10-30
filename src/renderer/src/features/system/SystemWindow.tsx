@@ -13,7 +13,7 @@ import type { ThinkingEffort } from '@shared/llm-params'
 import { compactChat } from '@/lib/agent/compact'
 import { effortOf } from '@/lib/agent/context'
 import { errorText, invoke } from '@/lib/api'
-import { defaultLlm, type LlmChoice } from '@/lib/llm'
+import { areaLlm, type LlmChoice } from '@/lib/llm'
 import { navigateApp, useAppLocation } from '@/lib/agent/app-nav'
 import { useOffline } from '@/lib/offline'
 import { MeshArt } from '@/components/art'
@@ -196,7 +196,7 @@ export function ChatPane({ chat, onChat, agentId = 'system', agentName = 'the Sy
   }, [id, running, shown?.messages.length])
 
   const begin = async (text: string, attachments: ID[]): Promise<void> => {
-    const chatId = await startChat(text, attachments, { askBeforeGenerating: askFirst, agent: { agentId }, llm: newLlm ?? defaultLlm(), ...(newEffort ? { effort: newEffort } : {}) })
+    const chatId = await startChat(text, attachments, { askBeforeGenerating: askFirst, agent: { agentId }, llm: newLlm ?? areaLlm('system'), ...(newEffort ? { effort: newEffort } : {}) })
     onChat(chatId)
   }
   const undo = async (): Promise<void> => {
@@ -286,7 +286,7 @@ export function ChatPane({ chat, onChat, agentId = 'system', agentName = 'the Sy
  * they set the new conversation's (Standard clears it: `onEffort(undefined)`).
  */
 function ModelStrip({ chat, llm: pending, onLlm, effort: pendingEffort, onEffort }: { chat?: Chat; llm?: LlmChoice; onLlm: (c: LlmChoice) => void; effort?: ThinkingEffort; onEffort: (e: ThinkingEffort | undefined) => void }): React.JSX.Element {
-  const llm = chat?.llm ?? pending ?? defaultLlm()
+  const llm = chat?.llm ?? pending ?? areaLlm('system')
   const effort = chat ? chat.effort : pendingEffort
   const chatUltra = useUltra(chat, 'ultra')
   const ultra = chatUltra.onStandard ? chatUltra : { ...chatUltra, onStandard: () => onEffort(undefined) }
@@ -297,7 +297,7 @@ function ModelStrip({ chat, llm: pending, onLlm, effort: pendingEffort, onEffort
   }
   return (
     <div className="flex items-center gap-1 px-2 pt-1 pb-1">
-      <ModelPicker value={llm} onChange={(c) => (chat ? void db.patch('chats', chat.id, { llm: c }) : onLlm(c))} variant="ghost" className="h-7 max-w-[220px] min-w-0 px-1.5 text-[11.5px]" />
+      <ModelPicker value={llm} onChange={(c) => (chat ? void db.patch('chats', chat.id, { llm: c }) : onLlm(c))} area="system" variant="ghost" className="h-7 max-w-[220px] min-w-0 px-1.5 text-[11.5px]" />
       <span className="min-w-2 flex-1" />
       {llm && <EffortPill value={effort} support={effortOf(llm)} onChange={(e) => void setEffort(e)} llm={llm} ultra={ultra} />}
       <ContextRing

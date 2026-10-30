@@ -115,6 +115,12 @@ export interface AppSettings {
   theme: ThemeSettings
   /** Default text model used across the app (story, agent, card generation). */
   defaultLlm?: { connectorId: ID; model: string }
+  /**
+   * The text model last picked in a place with a picker of its own (`lib/llm.ts TextArea`: chats, stories, the story
+   * composer, the System Director): new things there start on it, and the place's things without a model of their own
+   * follow it. null / unset = follow `defaultLlm` (Settings → Model server, the main one).
+   */
+  areaLlm?: Partial<Record<'chat' | 'stories' | 'composer' | 'system', { connectorId: ID; model: string } | null>>
   defaultVoice?: { connectorId: ID }
   /**
    * Voice chat: `voice` = the voice it speaks with (picked in the voice chat window; unset = the default voice);

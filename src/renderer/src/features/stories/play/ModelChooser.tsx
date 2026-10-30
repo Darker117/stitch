@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Badge, Spinner } from '@/components/ui/misc'
 import { cn } from '@/lib/utils'
 import { spring } from '@/lib/motion'
-import { isLocalKind, LLM_KIND_LABEL, modelLabel, useLlmConnectors, useModels, type LlmChoice } from '@/lib/llm'
+import { isLocalKind, LLM_KIND_LABEL, modelLabel, rememberAreaLlm, useLlmConnectors, useModels, type LlmChoice } from '@/lib/llm'
 import { useSettings } from '@/stores/settings'
 
 function ctxLabel(n?: number): string | undefined {
@@ -110,6 +110,8 @@ export function ModelChooser({ current, onUse, onDone }: { current?: LlmChoice; 
           className="w-full tracking-wide uppercase"
           onClick={() => {
             onUse(selected)
+            // New stories start on it too (picked, not loaded).
+            rememberAreaLlm('stories', selected)
             onDone?.()
           }}
         >

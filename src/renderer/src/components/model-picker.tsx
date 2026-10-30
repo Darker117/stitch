@@ -1,4 +1,6 @@
-// Text-model picker: connectors → models, with search and "set as default".
+// Text-model picker: connectors → models, with search and "set as default". With an `area` (chats, stories, the story
+// composer, the System Director) a pick is remembered for that place (`lib/llm.ts rememberAreaLlm`) and a first row
+// sends the place back to following Stitch's text model.
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { motion } from 'motion/react'
@@ -8,7 +10,7 @@ import type { LlmConnector, LlmModelInfo } from '@shared/types'
 import { cn } from '@/lib/utils'
 import { springSoft } from '@/lib/motion'
 import { useCompact } from '@/lib/platform'
-import { isLocalKind, LLM_KIND_LABEL, modelLabel, useLlmConnectors, useModels, type LlmChoice } from '@/lib/llm'
+import { areaOwnLlm, defaultLlm, isLocalKind, LLM_KIND_LABEL, modelLabel, rememberAreaLlm, useLlmConnectors, useModels, type LlmChoice, type TextArea } from '@/lib/llm'
 import { useSettings } from '@/stores/settings'
 import { Button } from './ui/button'
 import { Dialog, Popover } from './ui/overlay'
@@ -74,7 +76,7 @@ function ConnectorModels({ connector, value, onPick, query, touch, only }: { con
             {m.contextLength && <span className="relative text-[10.5px] text-fg-3 tabular-nums">{Math.round(m.contextLength / 1000)}k</span>}
             <span
               role="button"
-              title={isDefault ? 'Default model' : 'Set as default'}
+              title={isDefault ? 'Stitch’s text model (everywhere that doesn’t pick its own)' : 'Make it Stitch’s text model'}
               onClick={(e) => {
                 e.stopPropagation()
                 void update({ defaultLlm: { connectorId: connector.id, model: m.id } })
@@ -96,17 +98,46 @@ function ConnectorModels({ connector, value, onPick, query, touch, only }: { con
   )
 }
 
+/** A place's first row: follow Stitch's text model instead of a pick of its own. */
+function FollowMain({ area, onPick, touch }: { area: TextArea; onPick: (c: LlmChoice) => void; touch?: boolean }): React.JSX.Element | null {
+  useSettings((s) => s.settings?.areaLlm?.[area])
+  const main = defaultLlm()
+  if (!main) return null
+  const following = !areaOwnLlm(area)
+  return (
+    <button
+      onClick={() => {
+        rememberAreaLlm(area, null)
+        onPick(main)
+      }}
+      className={cn('flex h-9 w-full items-center gap-2 rounded-lg px-2.5 text-left text-[12.5px] transition-colors', following ? 'text-fg' : 'text-fg-2 hover:bg-white/[0.06] hover:text-fg', touch && 'h-12 rounded-xl text-[13px]')}
+    >
+      <Star className="size-3 shrink-0 fill-current text-accent" />
+      <span className="min-w-0 flex-1 truncate">
+        Follow Stitch’s text model <span className="text-fg-3">· {modelLabel(main)}</span>
+      </span>
+      {following && <Check className="size-3.5 shrink-0 text-accent" />}
+    </button>
+  )
+}
+
 /**
  * The text model picker. `variant` 'ghost' = flat until hovered (dense toolbars like the DAW agent's); `only` lists just
- * the models it passes (e.g. those that can see), `empty` = what to say when none does.
+ * the models it passes (e.g. those that can see), `empty` = what to say when none does. `area` = the place it picks
+ * for: the pick is remembered there (new chats, stories… start on it) and the list starts with following Stitch's model.
  */
-export function ModelPicker({ value, onChange, className, align = 'start', variant = 'clay', only, empty }: { value?: LlmChoice; onChange: (c: LlmChoice) => void; className?: string; align?: 'start' | 'end'; variant?: 'clay' | 'ghost'; only?: (m: LlmModelInfo) => boolean; empty?: string }): React.JSX.Element {
+export function ModelPicker({ value, onChange, className, align = 'start', variant = 'clay', only, empty, area }: { value?: LlmChoice; onChange: (c: LlmChoice) => void; className?: string; align?: 'start' | 'end'; variant?: 'clay' | 'ghost'; only?: (m: LlmModelInfo) => boolean; empty?: string; area?: TextArea }): React.JSX.Element {
   const connectors = useLlmConnectors()
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
   const [q, setQ] = useState('')
   const label = useMemo(() => modelLabel(value), [value])
   const compact = useCompact()
+  /** A model picked here: for this place from now on (picked, not loaded — it loads when it's used). */
+  const pick = (c: LlmChoice): void => {
+    onChange(c)
+    if (area) rememberAreaLlm(area, c)
+  }
 
   // Phone: the list opens as a bottom sheet with thumb-sized rows (no keyboard until you tap search).
   if (compact) {
@@ -149,6 +180,16 @@ export function ModelPicker({ value, onChange, className, align = 'start', varia
             </div>
           </div>
           <div className="px-2 pt-1 pb-2">
+            {area && !q && (
+              <FollowMain
+                area={area}
+                touch
+                onPick={(c) => {
+                  onChange(c)
+                  setOpen(false)
+                }}
+              />
+            )}
             {connectors.map((c) => (
               <ConnectorModels
                 key={c.id}
@@ -158,7 +199,7 @@ export function ModelPicker({ value, onChange, className, align = 'start', varia
                 value={value}
                 query={q.toLowerCase()}
                 onPick={(choice) => {
-                  onChange(choice)
+                  pick(choice)
                   setOpen(false)
                   setQ('')
                 }}
@@ -190,6 +231,15 @@ export function ModelPicker({ value, onChange, className, align = 'start', varia
         <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search models" className="h-8 flex-1 bg-transparent text-[12.5px] outline-none placeholder:text-fg-3" />
       </div>
       <div className="max-h-[380px] overflow-y-auto">
+        {area && !q && (
+          <FollowMain
+            area={area}
+            onPick={(c) => {
+              onChange(c)
+              setOpen(false)
+            }}
+          />
+        )}
         {connectors.map((c) => (
           <ConnectorModels
             key={c.id}
@@ -198,7 +248,7 @@ export function ModelPicker({ value, onChange, className, align = 'start', varia
             value={value}
             query={q.toLowerCase()}
             onPick={(choice) => {
-              onChange(choice)
+              pick(choice)
               setOpen(false)
             }}
           />

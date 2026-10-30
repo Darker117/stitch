@@ -10,7 +10,7 @@ import { Spinner } from '@/components/ui/misc'
 import { OfflineNote } from '@/components/offline'
 import { invoke } from '@/lib/api'
 import { LogoMark } from '@/components/shell/logo'
-import { useDefaultLlm } from '@/lib/llm'
+import { useAreaLlm } from '@/lib/llm'
 import { cn } from '@/lib/utils'
 import { ease, rise, spring, stagger } from '@/lib/motion'
 import { isTouch, useCompact } from '@/lib/platform'
@@ -187,7 +187,7 @@ function FocusMenu({ children }: { children: React.ReactNode }): React.JSX.Eleme
 
 export function ChatPanel({ initial, onOpenSection }: { initial?: string; onOpenSection?: (id: SectionId) => void }): React.JSX.Element {
   const compact = useCompact()
-  const defLlm = useDefaultLlm()
+  const defLlm = useAreaLlm('composer')
   const llm = useComposer((s) => s.llm)
   const setLlm = useComposer((s) => s.setLlm)
   const messages = useComposer((s) => s.messages)
@@ -339,7 +339,7 @@ export function ChatPanel({ initial, onOpenSection }: { initial?: string; onOpen
           <div className="mt-1.5 flex items-center gap-2">
             {/* Phones: the model picker lives here (no keyboard hint on touch). */}
             {compact ? (
-              <ModelPicker value={llm ?? defLlm} onChange={setLlm} className="h-8 min-w-0 max-w-[170px] shrink rounded-full" />
+              <ModelPicker value={llm ?? defLlm} onChange={setLlm} area="composer" className="h-8 min-w-0 max-w-[170px] shrink rounded-full" />
             ) : (
               <span className="text-[10.5px] text-fg-3">Enter to send · Shift+Enter for a new line</span>
             )}

@@ -4,7 +4,7 @@
 import type { LlmMessage } from '@shared/ipc'
 import type { LlmConnector } from '@shared/types'
 import { streamLlm } from '@/lib/api'
-import { defaultLlm, type LlmChoice } from '@/lib/llm'
+import { areaLlm, type LlmChoice } from '@/lib/llm'
 import { runWebTool, webEnabled } from '@/lib/web'
 import { ensureSkills, withSkillPrompts } from '@/lib/skills'
 import { db } from '@/stores/db'
@@ -48,7 +48,7 @@ interface RunReq {
 
 /** Stream one completion. Resolves with the visible text and any thinking. */
 export async function run(req: RunReq, opts: RunOpts = {}): Promise<{ text: string; reasoning?: string }> {
-  const llm = opts.llm ?? defaultLlm()
+  const llm = opts.llm ?? areaLlm('composer')
   if (!llm) throw new NoModelError()
   if (opts.signal?.aborted) throw new AbortedError()
   await ensureSkills()

@@ -83,6 +83,44 @@ export function useDefaultLlm(): LlmChoice | undefined {
   return defaultLlm()
 }
 
+/**
+ * The places with a text-model picker of their own. A model picked there is remembered for that place — new chats,
+ * stories… start on it (picked, not loaded: it loads when it's used) — while everywhere else follows Stitch's text
+ * model (`defaultLlm`, switched in Settings → Model server).
+ */
+export type TextArea = 'chat' | 'stories' | 'composer' | 'system'
+
+/** The model a place starts on: the one last picked there, else Stitch's text model. */
+export function areaLlm(area: TextArea): LlmChoice | undefined {
+  const mine = useSettings.getState().settings?.areaLlm?.[area]
+  if (mine) {
+    const c = db.get('connectors', mine.connectorId)
+    if (c?.enabled) return mine
+  }
+  return defaultLlm()
+}
+
+/** Whether the place has a model of its own (else it follows Stitch's text model). */
+export function areaOwnLlm(area: TextArea): LlmChoice | undefined {
+  const mine = useSettings.getState().settings?.areaLlm?.[area]
+  return mine && db.get('connectors', mine.connectorId)?.enabled ? mine : undefined
+}
+
+export function useAreaLlm(area: TextArea): LlmChoice | undefined {
+  useCollection('connectors')
+  const settings = useSettings((s) => s.settings)
+  void settings
+  return areaLlm(area)
+}
+
+/** Remember a pick for a place (null = follow Stitch's text model again). */
+export function rememberAreaLlm(area: TextArea, llm: LlmChoice | null): void {
+  const cur = useSettings.getState().settings?.areaLlm?.[area]
+  if (llm && cur && cur.connectorId === llm.connectorId && cur.model === llm.model) return
+  if (!llm && !cur) return
+  void useSettings.getState().update({ areaLlm: { [area]: llm ? { connectorId: llm.connectorId, model: llm.model } : null } })
+}
+
 export function modelLabel(choice: LlmChoice | undefined): string {
   if (!choice) return 'No model'
   const c = db.get('connectors', choice.connectorId) as LlmConnector | undefined
