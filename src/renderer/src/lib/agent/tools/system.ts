@@ -6,6 +6,8 @@
 import { Cpu, Download, Gauge, Microchip, ScrollText, Power, RefreshCw, Server, Wallpaper } from 'lucide-react'
 import type { LlamaModelLoad, ThemeSettings, UpdateState } from '@shared/types'
 import { strataOf, type StrataInstallRequest, type StrataStatus } from '@shared/strata'
+import { modelTips } from '@shared/model-tips'
+import { withModelLoad } from '@shared/llama'
 import { poolRam, poolSummary, type PoolDevice } from '@shared/pool'
 import { invoke } from '@/lib/api'
 import { accentsForBackground } from '@/lib/theme'
@@ -651,8 +653,8 @@ export const tools: AppTool[] = [
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['status', 'models', 'use', 'load', 'eject', 'log', 'set'] },
-          model: { type: 'string', description: 'use / load / eject: the text model (its id from models, its own id, or its name).' },
+          action: { type: 'string', enum: ['status', 'models', 'use', 'load', 'eject', 'log', 'tips', 'set'] },
+          model: { type: 'string', description: 'use / load / eject / tips: the text model (its id from models, its own id, or its name).' },
           options: { type: 'object', description: 'load: its load options (see the description); unset = the engine’s settings.' },
           remember: { type: 'boolean', description: 'load: keep the options for that model (default true); false = this load only.' },
           on: { type: 'boolean' },
@@ -660,6 +662,7 @@ export const tools: AppTool[] = [
           port: { type: 'number', description: 'set: default 47850.' },
           require_key: { type: 'boolean', description: 'set: calls must send one of its keys (default off — only when the user wants one).' },
           cors: { type: 'boolean', description: 'set: web pages may call it.' },
+          tips: { type: 'boolean', description: 'set: show suggestions for better loading and inference on the Model server page (default on).' },
           unload_after: { type: 'number', description: 'set: minutes idle before what it loaded lets go (0 = never).' },
           ...CONFIRM
         },
@@ -693,6 +696,16 @@ export const tools: AppTool[] = [
       if (action === 'status') return ok({ ...view(st), loading: await loadingNow(), last_calls: calls(st, 5) })
       if (action === 'log') return ok({ calls: calls(st, 40) })
       if (action === 'models') return ok({ models: (await invoke('serve:models')).map((m) => ({ ask_for: m.apiId ?? m.id, ...(m.apiId && m.apiId !== m.id ? { stitch_id: m.id } : {}), name: m.name, kind: m.type, ...(m.type === 'text' && !m.auto ? { installed_here: !!m.local, loaded: !!m.loaded } : {}), ...(m.tags?.length ? { tags: m.tags } : {}), ...(m.auto ? { stitch_picks: true } : {}) })) })
+      if (action === 'tips') {
+        const text = (await invoke('serve:text')).filter((m) => m.type === 'text' && !m.auto)
+        const want = str(args.model).toLowerCase()
+        const hit = (want ? text.find((m) => m.id.toLowerCase() === want || m.apiId?.toLowerCase() === want || m.model?.toLowerCase() === want || m.name.toLowerCase().includes(want)) : undefined) ?? text.find((m) => m.loaded)
+        if (!hit) return fail('Say which text model (model), or load one.')
+        const s = useSettings.getState().settings
+        const own = hit.connectorKind === 'llamacpp' ? (s?.llama?.models?.[hit.model ?? ''] ?? undefined) : undefined
+        const plan = hit.connectorKind === 'llamacpp' ? await invoke('llama:plan', { model: hit.model, ...(own ? { load: own } : {}) }).catch(() => undefined) : undefined
+        return ok({ model: hit.name, shown_in_the_app: s?.serve?.tips !== false, suggestions: modelTips({ name: hit.model ?? hit.name, kind: hit.connectorKind, thinks: hit.tags?.includes('thinks'), mtp: hit.mtp, plan, cfg: s?.llama ? withModelLoad(s.llama, own) : undefined, own, inference: s?.serve?.models?.[hit.id]?.inference }).map((t) => ({ about: t.about, text: t.text, ...(t.apply ? { would_save: t.apply.load ?? t.apply.inference } : {}) })) })
+      }
       if (action === 'eject') {
         const want = str(args.model).toLowerCase()
         const all = (await invoke('serve:models')).filter((m) => m.type === 'text' && !m.auto && m.loaded)
@@ -711,12 +724,25 @@ export const tools: AppTool[] = [
         const opts = raw ? cleanLoad(raw) : undefined
         const remember = args.remember !== false
         if (action === 'load' && hit.connectorKind !== 'llamacpp' && hit.connectorKind !== 'lmstudio') return fail(`${hit.name} runs on ${hit.runsOn ?? 'its provider'} — there’s nothing to load; use makes it Stitch’s text model.`)
-        await useSettings.getState().update({ defaultLlm: { connectorId: hit.connectorId!, model: hit.model! } })
-        if (hit.connectorKind === 'llamacpp') void invoke('llama:load', { model: hit.model, ...(opts?.ctx ? { ctx: opts.ctx } : {}), ...(opts ? { load: opts, remember } : {}) }).catch(() => {})
-        else if (hit.connectorKind === 'lmstudio') void (remember && opts ? keepLoad(hit, opts) : Promise.resolve()).then(() => invoke('llm:load', hit.connectorId!, hit.model!, opts ? toLmTarget(opts) : {})).catch(() => {})
-        return ok({ text_model: hit.name, ask_for: hit.apiId ?? hit.id, loading: hit.connectorKind === 'llamacpp' || hit.connectorKind === 'lmstudio', ...(opts ? { load_options: opts, kept_for_it: remember } : {}), note: 'model_server status shows how far the load is.' })
+        // It becomes Stitch's text model once it's in memory: one that can't load never replaces the one that works.
+        const main = (): Promise<unknown> => useSettings.getState().update({ defaultLlm: { connectorId: hit.connectorId!, model: hit.model! } })
+        if (hit.connectorKind === 'llamacpp')
+          void invoke('llama:load', { model: hit.model, ...(opts?.ctx ? { ctx: opts.ctx } : {}), ...(opts ? { load: opts, remember } : {}) })
+            .then((s) => {
+              if (s.state === 'running' && s.modelId === hit.model) return main()
+            })
+            .catch(() => {})
+        else if (hit.connectorKind === 'lmstudio')
+          void (remember && opts ? keepLoad(hit, opts) : Promise.resolve())
+            .then(() => invoke('llm:load', hit.connectorId!, hit.model!, opts ? toLmTarget(opts) : {}))
+            .then((s) => {
+              if (s.state !== 'error') return main()
+            })
+            .catch(() => {})
+        else await main()
+        return ok({ text_model: hit.name, ask_for: hit.apiId ?? hit.id, loading: hit.connectorKind === 'llamacpp' || hit.connectorKind === 'lmstudio', ...(opts ? { load_options: opts, kept_for_it: remember } : {}), note: 'It becomes Stitch’s text model once it has loaded. model_server status shows how far the load is, and log why one failed.' })
       }
-      if (action !== 'set') return fail('action is status, models, use, load, eject, log or set.')
+      if (action !== 'set') return fail('action is status, models, use, load, eject, log, tips or set.')
       if (isPhone) return fail('The model server is set on the PC.')
       const cur = useSettings.getState().settings?.serve ?? {}
       const patch: Record<string, unknown> = {}
@@ -729,9 +755,10 @@ export const tools: AppTool[] = [
       }
       if (typeof args.require_key === 'boolean') patch.requireKey = args.require_key
       if (typeof args.cors === 'boolean') patch.cors = args.cors
+      if (typeof args.tips === 'boolean') patch.tips = args.tips
       const idle = typeof args.unload_after === 'number' && Number.isFinite(args.unload_after) ? args.unload_after : undefined
       if (idle !== undefined) patch.unloadAfter = Math.max(0, Math.round(idle))
-      if (!Object.keys(patch).length) return fail('Nothing to change: on, host, port, require_key, cors or unload_after.')
+      if (!Object.keys(patch).length) return fail('Nothing to change: on, host, port, require_key, cors, tips or unload_after.')
       const opens = (patch.on === true && !cur.on) || (patch.host === 'lan' && cur.host !== 'lan') || (patch.requireKey === false && cur.requireKey === true) || (patch.cors === true && !cur.cors)
       if (opens && args.confirm !== true) return askFirst('Opening Stitch’s model server', `${patch.on === true ? 'lets other apps use your models and render on your GPUs' : ''}${patch.host === 'lan' ? '; devices on your network can reach it' : ''}${patch.requireKey === false ? '; calls no longer need a key' : ''}${patch.cors === true ? '; web pages can call it' : ''}`.replace(/^; /, ''))
       if (!opens && !confirmed(args, ctx, 'caution') && patch.on === false) return askFirst('Turning the model server off', 'apps using it (rabbit OS3…) stop getting answers')

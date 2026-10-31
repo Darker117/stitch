@@ -21,6 +21,8 @@ export interface ServeSettings {
   jit?: boolean
   /** Only keep the last model a call loaded (default on): loading another lets go of the one before. */
   onlyLast?: boolean
+  /** Suggestions for better loading and inference that take turns on the Model server's cards and panels (default on). */
+  tips?: boolean
   /** Inference presets by name (Model server → Inference → Preset). */
   presets?: Record<string, ServeInference | null>
   /** Per text model (Stitch's id `<connectorId>::<model>`): the name apps ask for it by, and defaults for calls that leave them open. */
@@ -115,7 +117,7 @@ export const SERVE_MODELS = {
 export interface ServeCall {
   at: number
   /** A line about the server itself (started, stopped, a port in use) instead of a call. */
-  event?: { level: 'info' | 'warn' | 'error'; text: string }
+  event?: { level: 'debug' | 'info' | 'warn' | 'error'; text: string }
   method: string
   path: string
   /** The model asked for, and what ran it. */
@@ -174,6 +176,23 @@ export interface ServeModel {
   modified?: number
 }
 
+/** One request a text model is working on (a chat, a story, an app): what the Model server's cards show, as LM Studio's. */
+export interface ServeActivity {
+  /** Its running number. */
+  n: number
+  /** Stitch's id of the model. */
+  model: string
+  phase: 'waiting' | 'loading' | 'prompt' | 'gen'
+  /** How much of the prompt it has read (0–1), when its server says. */
+  progress?: number
+  promptTokens?: number
+  /** Pieces of the reply so far. */
+  tokens: number
+}
+
+/** LM Studio's "24.05K". */
+export const shortTokens = (n: number): string => (n >= 1000 ? `${(n / 1000).toFixed(2)}K` : String(n))
+
 export interface ServeStatus {
   on: boolean
   host: 'local' | 'lan'
@@ -181,6 +200,7 @@ export interface ServeStatus {
   requireKey: boolean
   jit: boolean
   onlyLast: boolean
+  tips: boolean
   cors: boolean
   unloadAfter: number
   /** Where it answers now (empty while off or failed). */

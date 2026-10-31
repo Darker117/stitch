@@ -1034,6 +1034,10 @@ export interface IpcInvoke {
   'serve:status': [[], import('./serve').ServeStatus]
   /** Every model it serves right now (`/v1/models`). */
   'serve:models': [[], import('./serve').ServeModel[]]
+  /** Only the text models, with what's loaded: light enough for a page that keeps looking. */
+  'serve:text': [[], import('./serve').ServeModel[]]
+  /** What each text model is working on; asking keeps the `serve:activity` events coming for 15 s. */
+  'serve:activity': [[], import('./serve').ServeActivity[]]
   /** A new key for an app: the key itself comes back this once (PC-only). */
   'serve:newKey': [[name?: string], { key: import('./serve').ServeKey; secret: string }]
   'serve:dropKey': [[id: string], import('./serve').ServeStatus]
@@ -1502,6 +1506,7 @@ export interface IpcEvents {
   'voicestudio:status': import('./voicestudio').VoiceStudioStatus
   'comfyEngine:status': import('./comfy-engine').ComfyEngineStatus
   'serve:status': import('./serve').ServeStatus
+  'serve:activity': import('./serve').ServeActivity[]
   'ocr:status': import('./text-layout').OcrStatus
   /** An app tool call from a harness session, for the desktop window to run (answered with `agent:toolResult`). */
   'agent:toolCall': import('./agents').AppToolCallRequest

@@ -148,6 +148,11 @@ export function learnCap(connectorId: string, model: string, n: number): void {
 }
 
 /** Is this 4xx about a sampling parameter the model doesn't accept? */
+/** A local server saying a request doesn't fit its context, however it words it. */
+export function isOverflow(message: string): boolean {
+  return /(exceed|greater than|larger than|too (long|large|many)).{0,60}(context|n_ctx)|(context|n_ctx).{0,40}(exceed|overflow|is full)/i.test(message)
+}
+
 export function isParamError(err: unknown): boolean {
   return (
     err instanceof HttpError &&

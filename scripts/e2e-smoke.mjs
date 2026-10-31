@@ -637,6 +637,129 @@ async function main() {
       check('an endpoint it doesn’t have says so', missing.status === 404 && /doesn't answer/.test((await missing.json()).error?.message ?? ''), missing.status)
       const log = await run(`return (await window.stitch.invoke('serve:status')).calls.map((c) => ({ path: c.path, status: c.status, ran: c.ran, sent: c.sent }))`)
       check('the server log shows the calls with what they sent', log.some((c) => c.path === '/v1/images/edits' && c.status === 200 && /multipart/.test(c.sent ?? '') && /image\[\]:file/.test(c.sent ?? '')), JSON.stringify(log.slice(0, 4)))
+      // What apps made for LM Studio, Ollama and llama-server look for before they call (rabbit OS3's helper).
+      const looks = async (p, init) => {
+        const r = await fetch(`http://127.0.0.1:${port}${p}`, { ...init, headers: { ...auth, ...(init?.body ? { 'content-type': 'application/json' } : {}) } })
+        return { status: r.status, j: await r.json().catch(() => ({})) }
+      }
+      const v0 = await looks('/api/v0/models')
+      check('LM Studio\u2019s /api/v0/models lists text models with their state', v0.status === 200 && v0.j.data?.some((m) => m.id === 'mock' && m.state && m.type && m.object === 'model'), JSON.stringify(v0.j).slice(0, 200))
+      const v1 = await looks('/api/v1/models')
+      check('LM Studio\u2019s /api/v1/models too', v1.status === 200 && v1.j.models?.some((m) => m.key === 'mock' && Array.isArray(m.loaded_instances)), JSON.stringify(v1.j).slice(0, 200))
+      const ollama = await Promise.all(['/api/tags', '/api/ps', '/api/version', '/props'].map((p) => looks(p)))
+      check('Ollama\u2019s /api/tags, /api/ps, /api/version and llama-server\u2019s /props answer', ollama.every((r) => r.status === 200) && Array.isArray(ollama[0].j.models) && Array.isArray(ollama[1].j.models) && !!ollama[2].j.version && 'n_ctx' in ollama[3].j, JSON.stringify(ollama.map((r) => r.status)))
+      const show = await looks('/api/show', { method: 'POST', body: JSON.stringify({ name: 'mock' }) })
+      check('Ollama\u2019s /api/show says what a model can do', show.status === 200 && show.j.capabilities?.includes('completion') && !!show.j.details, JSON.stringify(show.j).slice(0, 200))
+      check('…and 404s for one it doesn\u2019t have', (await looks('/api/show', { method: 'POST', body: JSON.stringify({ name: 'nope' }) })).status === 404, 'not 404')
+      const echoed = await looks('/v1/chat/completions', { method: 'POST', body: JSON.stringify({ model: 'mock', messages: [{ role: 'user', content: 'hi' }] }) })
+      check('a reply carries the name the app asked for', echoed.j.model === 'mock', echoed.j.model)
+      const v0chat = await looks('/api/v0/chat/completions', { method: 'POST', body: JSON.stringify({ model: 'mock', messages: [{ role: 'user', content: 'hi' }] }) })
+      check('LM Studio\u2019s /api/v0/chat/completions runs too', v0chat.status === 200 && /Hello from the mock model/.test(v0chat.j.choices?.[0]?.message?.content ?? ''), JSON.stringify(v0chat.j).slice(0, 200))
+
+      // A server on this PC that doesn't have what was saved for it: LM Studio's list as it is now, loading, failing, ejecting.
+      const lm = { models: ['real/model-a', 'real/model-b'], loaded: new Set(), failNext: '', loadMs: 1200, unloads: 0 }
+      const lmsPort = await freePort()
+      const lms = createServer((req, res) => {
+        let body = ''
+        req.on('data', (d) => (body += d))
+        req.on('end', async () => {
+          const url = req.url.split('?')[0]
+          const send = (code, j) => {
+            res.writeHead(code, { 'content-type': 'application/json' })
+            res.end(JSON.stringify(j))
+          }
+          if (url === '/api/v1/models') return send(200, { models: lm.models.map((key) => ({ type: 'llm', key, display_name: key, publisher: 'real', architecture: 'gemma4', quantization: { name: 'Q4_K_M' }, size_bytes: 2 * 2 ** 30, params_string: '26B', max_context_length: 131072, loaded_instances: lm.loaded.has(key) ? [{ id: key, config: { context_length: 8192 } }] : [], capabilities: { trained_for_tool_use: true } })) })
+          if (url === '/api/v1/models/load') {
+            const j = JSON.parse(body)
+            await new Promise((r) => setTimeout(r, lm.loadMs))
+            if (lm.failNext) {
+              const m = lm.failNext
+              lm.failNext = ''
+              return send(500, { error: { message: m } })
+            }
+            lm.loaded.add(j.model)
+            return send(200, { instance_id: j.model, load_config: { context_length: j.context_length ?? 8192 } })
+          }
+          if (url === '/api/v1/models/unload') {
+            lm.loaded.delete(JSON.parse(body).instance_id)
+            lm.unloads++
+            return send(200, { instance_id: JSON.parse(body).instance_id })
+          }
+          if (url === '/v1/chat/completions') {
+            res.writeHead(200, { 'content-type': 'text/event-stream' })
+            for (let i = 0; i < 12; i++) {
+              res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: `w${i} ` } }] })}\n\n`)
+              await new Promise((r) => setTimeout(r, 120))
+            }
+            res.write('data: [DONE]\n\n')
+            return res.end()
+          }
+          send(404, { error: { message: 'no' } })
+        })
+      })
+      await new Promise((r) => lms.listen(lmsPort, '127.0.0.1', r))
+      try {
+        await run(`await window.__stores.db.put('connectors', { id: 'lms-e2e', name: 'LM Studio', category: 'llm', kind: 'lmstudio', baseUrl: 'http://127.0.0.1:${lmsPort}/v1', hasKey: false, enabled: true, createdAt: Date.now(), models: [{ id: 'ghost/left-behind' }, { id: 'real/model-a' }] }); await window.stitch.invoke('settings:update', { defaultLlm: { connectorId: 'lms-e2e', model: 'ghost/left-behind' }, serve: { requireKey: false } }); return true`)
+        const texts = await until(`const t = await window.stitch.invoke('serve:text'); return t.some((m) => m.id === 'lms-e2e::real/model-b') ? t.map((m) => m.id) : false`, 'LM Studio\u2019s list read again', 20_000)
+        check('models LM Studio doesn\u2019t have any more leave the list, and what it does have joins', !texts.includes('lms-e2e::ghost/left-behind') && texts.includes('lms-e2e::real/model-a'), texts.join(', '))
+        const fixed = await until(`const d = (await window.stitch.invoke('settings:get')).defaultLlm; return d?.model !== 'ghost/left-behind' ? d : false`, 'the default model repaired', 15_000)
+        check('Stitch\u2019s text model pointing at a gone model moves onto one that\u2019s there', !!fixed?.model, JSON.stringify(fixed))
+        const stored = await run(`return (await window.stitch.invoke('db:get', 'connectors', 'lms-e2e'))?.models?.map((m) => m.id)`)
+        check('…and every picker follows (the connector\u2019s list is updated)', stored?.length === 2 && !stored.includes('ghost/left-behind'), JSON.stringify(stored))
+        await run(`await window.stitch.invoke('settings:update', { defaultLlm: { connectorId: 'mock-llm', model: 'mock' } }); location.hash = '#/settings?tab=server'; return true`)
+        await until(`return /Loaded Models/.test(document.body.textContent)`, 'the page', 15_000)
+        // The Load Model palette, a row clicked: one card from LOADING to READY, the same element all the way.
+        const pickRow = (id) => run(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', ctrlKey: true, bubbles: true })); await new Promise((r) => setTimeout(r, 600)); const row = document.querySelector('[role=dialog] [data-row=${JSON.stringify(id)}]'); if (!row) return 'no row'; row.click(); return 'clicked'`)
+        await run(`window.__watch = { seen: [], gone: 0, empty: 0, el: null, swapped: 0, on: true }; (function tick(){ const w = window.__watch; if (!w.on) return; const el = document.querySelector('[data-model="lms-e2e::real/model-a"]'); if (el) { const s = el.dataset.state; if (w.seen.at(-1) !== s) w.seen.push(s); if (w.el && w.el !== el) w.swapped++; w.el = el } else if (w.el) w.gone++; if (/Press Ctrl/.test(document.body.textContent) && w.el) w.empty++; requestAnimationFrame(tick) })(); return true`)
+        check('the palette lists it', (await pickRow('lms-e2e::real/model-a')) === 'clicked', 'no row')
+        const asLoading = await run(`await new Promise((r) => setTimeout(r, 500)); return (await window.stitch.invoke('settings:get')).defaultLlm`)
+        check('while it loads, Stitch\u2019s text model stays what it was', asLoading?.model === 'mock', JSON.stringify(asLoading))
+        const ready = await until(`const el = document.querySelector('[data-model="lms-e2e::real/model-a"]'); return el?.dataset.state === 'ready' ? el.textContent : false`, 'the card ready', 20_000)
+        check('the card ends READY', /READY/.test(ready), ready)
+        const watched = await run(`await new Promise((r) => setTimeout(r, 1500)); const w = window.__watch; w.on = false; return { seen: w.seen, gone: w.gone, empty: w.empty, swapped: w.swapped }`)
+        check('one card from LOADING to READY: it never left the page or swapped', watched.seen.join() === 'loading,ready' && !watched.gone && !watched.swapped && !watched.empty, JSON.stringify(watched))
+        const main = await until(`const d = (await window.stitch.invoke('settings:get')).defaultLlm; return d?.model === 'real/model-a' ? d : false`, 'the model becoming the main one', 10_000)
+        check('…and only then it\u2019s Stitch\u2019s text model', main?.connectorId === 'lms-e2e', JSON.stringify(main))
+        check('LM Studio has it', lm.loaded.has('real/model-a'), [...lm.loaded].join())
+        // What it's working on, on its card.
+        const reply = fetch(`http://127.0.0.1:${port}/v1/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'real/model-a', stream: true, messages: [{ role: 'user', content: 'hi' }] }) }).then((r) => r.text())
+        const gen = await until(`const el = document.querySelector('[data-model="lms-e2e::real/model-a"]'); return /\\d+\\s*GEN \\d+ tok/.test(el?.textContent ?? '') ? el.textContent.slice(0, 60) : false`, 'the card saying what it\u2019s generating', 15_000)
+        check('the card shows the request and its tokens as they come ("7 GEN 3 tok")', !!gen, gen)
+        const body = await reply
+        check('…the reply arrives whole', /w0 .*w11/s.test(body.split('\n').filter((l) => l.startsWith('data: {')).map((l) => JSON.parse(l.slice(6)).choices?.[0]?.delta?.content ?? '').join('')), body.slice(0, 200))
+        await until(`const el = document.querySelector('[data-model="lms-e2e::real/model-a"]'); return /READY/.test(el?.textContent ?? '')`, 'the card back to READY', 10_000)
+        const lines = await run(`return (await window.stitch.invoke('serve:status')).calls.filter((c) => c.event).map((c) => c.event.text)`)
+        check('the log says what happened, as LM Studio\u2019s does', lines.some((l) => /Running chat completion on conversation with 1 messages/.test(l)) && lines.some((l) => /Streaming response/.test(l)) && lines.some((l) => /Finished streaming response/.test(l)) && lines.some((l) => /Model loaded/.test(l)), lines.slice(0, 6).join(' | '))
+        // Suggestions: on by default, off from Server Settings.
+        check('suggestions show on the picked model', await run(`return !!document.querySelector('[aria-label="Turn suggestions off"]')`), 'none shown')
+        await run(`await window.stitch.invoke('settings:update', { serve: { tips: false } }); await new Promise((r) => setTimeout(r, 600)); return true`)
+        check('…and go away when turned off', !(await run(`return !!document.querySelector('[aria-label="Turn suggestions off"]')`)), 'still shown')
+        const tipsTool = JSON.parse(await run(`const r = await window.__agentTools.run('model_server', { action: 'tips', model: 'real/model-a' }, {}); return r.text`))
+        check('model_server tips lists them for agents', tipsTool.shown_in_the_app === false && tipsTool.suggestions.length > 0, JSON.stringify(tipsTool).slice(0, 200))
+        await run(`await window.stitch.invoke('settings:update', { serve: { tips: true } }); return true`)
+        // A load that fails: says why, keeps the text model that works.
+        lm.failNext = 'insufficient system resources'
+        lm.loadMs = 300
+        check('another row picked', (await pickRow('lms-e2e::real/model-b')) === 'clicked', 'no row')
+        const failedCard = await until(`const el = document.querySelector('[data-model="lms-e2e::real/model-b"]'); return el?.dataset.state === 'failed' ? el.textContent : false`, 'the failed card', 15_000)
+        check('a load that fails stays on the page with the reason', /FAILED/.test(failedCard) && /insufficient system resources/.test(failedCard), failedCard)
+        const still = await run(`return (await window.stitch.invoke('settings:get')).defaultLlm`)
+        check('…and Stitch\u2019s text model stays the one that works', still?.model === 'real/model-a', JSON.stringify(still))
+        await run(`[...document.querySelectorAll('[data-model="lms-e2e::real/model-b"] button')].find((b) => /Dismiss/.test(b.textContent))?.click(); return true`)
+        await until(`return !document.querySelector('[data-model="lms-e2e::real/model-b"]')`, 'the failed card dismissed', 5000)
+        // Eject: the card goes, nothing's selected any more.
+        await run(`[...document.querySelectorAll('[data-model="lms-e2e::real/model-a"] button')].find((b) => /Eject/.test(b.textContent))?.click(); return true`)
+        const after = await until(`return !document.querySelector('[data-model="lms-e2e::real/model-a"]') && /No model selected/.test(document.body.textContent) ? 'ok' : false`, 'the card gone and nothing selected', 15_000)
+        check('Eject: the card goes and "No model selected" is back', after === 'ok', after)
+        check('…LM Studio let it go', !lm.loaded.has('real/model-a') && lm.unloads >= 1, `${[...lm.loaded].join()} ${lm.unloads}`)
+      } finally {
+        await new Promise((r) => {
+          lms.close(r)
+          lms.closeAllConnections?.()
+        })
+        await run(`await window.__stores.db.remove('connectors', 'lms-e2e'); await window.stitch.invoke('settings:update', { defaultLlm: { connectorId: 'mock-llm', model: 'mock' }, serve: { requireKey: true } }); location.hash = '#/'; return true`)
+      }
+
       const switched = JSON.parse(await run(`const r = await window.__agentTools.run('model_server', { action: 'use', model: 'mock' }, {}); return r.text`))
       const now = await run(`return (await window.stitch.invoke('settings:get')).defaultLlm`)
       check('model_server use switches Stitch’s text model', switched.ask_for === 'mock' && now?.connectorId === 'mock-llm' && now?.model === 'mock', JSON.stringify({ switched, now }))
@@ -685,7 +808,7 @@ async function main() {
 
   // ─── What went wrong along the way ──────────────────────────────────────────
   console.log('\nlogs')
-  const benign = /THREE\.WebGLProgram|X4122|ResizeObserver loop|Download the React DevTools/i
+  const benign = /THREE\.WebGLProgram|X4122|ResizeObserver loop|Download the React DevTools|insufficient system resources/i
   const errs = consoleErrors.filter((e) => e && !benign.test(e))
   check('no errors in the window’s console', !errs.length, errs.slice(0, 5).join(' | '))
   const mainLog = existsSync(join(profile, 'logs', 'main.log')) ? readFileSync(join(profile, 'logs', 'main.log'), 'utf8') : ''

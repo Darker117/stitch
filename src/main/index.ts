@@ -38,7 +38,7 @@ import { registerLlama, shutdownLlama } from './services/llama'
 import { registerPool, shutdownPool } from './services/pool'
 import { isStrataOrigin, registerStrata, shutdownStrata, strataGiveWay } from './services/strata'
 import { setBeforeRender } from './services/comfy/jobs'
-import { registerGpuMemory } from './services/gpu-memory'
+import { makeRoomForText, registerGpuMemory } from './services/gpu-memory'
 import { registerServe, shutdownServe } from './services/serve'
 import { registerFlows } from './services/flows'
 import { registerMusic, shutdownMusic } from './services/music'
@@ -417,9 +417,13 @@ void app.whenReady().then(() => {
     const lms = db('connectors')
       .list()
       .filter((c): c is LlmConnector => c.category === 'llm' && c.kind === 'lmstudio' && c.enabled)
-    if (lms.length) await releaseIdleLmStudio(lms, getSecret, model.size)
+    if (lms.length) await releaseIdleLmStudio(lms, getSecret, model.need)
     // Strata fills its GPUs: while it's idle it lets go (it loads again around llama.cpp on its next request).
     await strataGiveWay('llama.cpp loading a model', devices.filter((d) => d.startsWith('local:')).map((d) => Number(d.slice(6))))
+    // Idle picture caches and the idle voice engine, when no GPU has the room otherwise.
+    const off = new Set(getSettings().llama.off ?? [])
+    const freed = await makeRoomForText(model.need, (key) => !off.has(key))
+    if (freed.length) console.log(`[llama] let go of ${freed.join(', ')} to make room for a text model`)
   })
   setLmStudioOtherRoom((why) => strataGiveWay(why))
   // Renders on this PC: Strata gives way while idle (or once its reply is done).

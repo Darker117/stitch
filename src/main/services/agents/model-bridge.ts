@@ -19,6 +19,7 @@ import { recoverToolCalls, toolTextStart } from '@shared/tool-text'
 import { getSettings } from '../../settings'
 import { db } from '../../store'
 import { runLlm } from '../llm'
+import { isOverflow } from '../llm/common'
 
 const SEP = '::'
 
@@ -237,8 +238,15 @@ function json(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text) }).end(text)
 }
 
+/** For the model server (`services/serve`): `before` runs before any answer has started, `model` is the name replies carry, `onStream` hears the reply begin and end. */
+export interface BridgeOptions {
+  before?: (llm: LlmRequest, signal: AbortSignal) => Promise<void>
+  model?: string
+  onStream?: (what: 'first' | 'done' | 'error', detail?: string) => void
+}
+
 /** `/v1/*` requests (already authorized). */
-export async function onBridgeRequest(req: IncomingMessage, res: ServerResponse, body: string): Promise<void> {
+export async function onBridgeRequest(req: IncomingMessage, res: ServerResponse, body: string, opts?: BridgeOptions): Promise<void> {
   const path = (req.url ?? '').split('?')[0]
   if (req.method === 'GET' && path === '/v1/models') {
     return json(res, 200, { object: 'list', data: bridgeModels().map((m) => ({ id: m.id, object: 'model', created: 0, owned_by: 'stitch', name: m.name })) })
@@ -260,8 +268,25 @@ export async function onBridgeRequest(req: IncomingMessage, res: ServerResponse,
   const created = Math.floor(Date.now() / 1000)
   const names = new Set((llm.tools ?? []).map((t) => t.name))
   tellStream({ requestId: id, model: oa.model, type: 'start' })
+  const named = opts?.model ?? oa.model
+  let started = false
   const chunk = (delta: Record<string, unknown>, finish: string | null = null): void => {
-    res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model: oa.model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`)
+    if (!started && (delta.content || delta.reasoning_content || delta.tool_calls)) {
+      started = true
+      opts?.onStream?.('first')
+    }
+    res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model: named, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`)
+  }
+
+  // A model that can't load is an error the app can read, not a reply that stops.
+  if (opts?.before) {
+    try {
+      await opts.before(llm, ctrl.signal)
+    } catch (err) {
+      tellStream({ requestId: id, model: oa.model, type: 'end' })
+      if (ctrl.signal.aborted) return void res.end()
+      return json(res, 503, { error: { message: err instanceof Error ? err.message : String(err), type: 'model_load_failed', code: 503 } })
+    }
   }
 
   if (oa.stream) {
@@ -329,17 +354,19 @@ export async function onBridgeRequest(req: IncomingMessage, res: ServerResponse,
       chunk({}, finish)
       // Clients that asked for usage get a usage chunk, as OpenAI sends one.
       if ((oa as { stream_options?: { include_usage?: boolean } }).stream_options?.include_usage) {
-        res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model: oa.model, choices: [], usage })}\n\n`)
+        res.write(`data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model: named, choices: [], usage })}\n\n`)
       }
       res.write('data: [DONE]\n\n')
       res.end()
+      opts?.onStream?.('done')
       return
     }
+    opts?.onStream?.('done')
     json(res, 200, {
       id,
       object: 'chat.completion',
       created,
-      model: oa.model,
+      model: named,
       choices: [
         {
           index: 0,
@@ -354,7 +381,8 @@ export async function onBridgeRequest(req: IncomingMessage, res: ServerResponse,
     let message = err instanceof Error ? err.message : String(err)
     // Local servers word a full context their own way ("the request exceeds the available context size", "greater than
     // the context length"): say it the way harnesses recognise, so the harness compacts and retries.
-    if (/(exceed|greater than|larger than|too (long|large|many)).{0,60}(context|n_ctx)|(context|n_ctx).{0,40}(exceed|overflow|is full)/i.test(message)) message = `context_length_exceeded: ${message}`
+    if (isOverflow(message)) message = `context_length_exceeded: ${message}`
+    if (!ctrl.signal.aborted) opts?.onStream?.('error', message)
     if (oa.stream) {
       if (!res.writableEnded) {
         res.write(`data: ${JSON.stringify({ error: { message } })}\n\n`)

@@ -5,6 +5,7 @@ import { clampBudget, EFFORT_BUDGET, EFFORT_HEADROOM, isOpenAiReasoning, openAiE
 import type { LlmConnector, LlmKind, LlmModelInfo } from '@shared/types'
 import { ABLITERATION_MODELS, abliterationEffort, abliterationModel } from '@shared/abliteration'
 import { baseUrl, capFromError, ensureOk, HttpError, imageData, isParamError, learnCap, roomFromError, sseEvents } from './common'
+import { activityPrompt } from './activity'
 import { listLmStudioModels } from './lmstudio'
 import { fetchRetry } from '../../net'
 import { ResponsesUnavailable, streamResponses, usesResponses } from './responses'
@@ -230,8 +231,8 @@ export async function streamOpenAi(
       if (req.effort) Object.assign(body, effortFields(c.kind, req.model, req.effort, req.thinkingBudget, c.kind === 'lmstudio' ? lmXhigh(c, req.model) : undefined))
       else if (req.reasoning) Object.assign(body, reasoningFields(c.kind, req.reasoning))
       if (USAGE_IN_STREAM.has(c.kind) && streamed) body.stream_options = { include_usage: true }
-      // Strata: how far it is reading a long prompt (a fresh chat's first turn reads tens of thousands of tokens).
-      if (c.kind === 'strata' && streamed) body.return_progress = true
+      // Strata and llama.cpp: how far it is reading a long prompt (a fresh chat's first turn reads tens of thousands of tokens).
+      if ((c.kind === 'strata' || c.kind === 'llamacpp') && streamed) body.return_progress = true
     }
     if (req.tools?.length) {
       body.tools = req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }))
@@ -327,7 +328,10 @@ export async function streamOpenAi(
     }
     if (j.error) throw new Error(j.error.message ?? 'Stream error')
     const pp = (j as { prompt_progress?: PromptProgress }).prompt_progress
-    if (pp && typeof pp.total === 'number') promptProgress?.(c.id, pp)
+    if (pp && typeof pp.total === 'number') {
+      promptProgress?.(c.id, pp)
+      activityPrompt(pp)
+    }
     if (j.usage && typeof j.usage.prompt_tokens === 'number') {
       usage = {
         input: j.usage.prompt_tokens,

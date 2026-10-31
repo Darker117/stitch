@@ -97,6 +97,15 @@ export function planLoad(input: PlanInput): PlanResult {
   const held = strategy !== 'manual' && !input.slowPass ? candidates.filter((d) => d.slow) : []
   if (held.length) candidates = candidates.filter((d) => !d.slow)
   const usable = (d: LlamaDevice): number => Math.max(0, d.memFree - (d.slow ? 256 * MiB : margin))
+  // A GPU with next to nothing free only breaks a load: llama.cpp puts a compute buffer on every device it's given,
+  // and that allocation is what ran out ("Not enough memory" with the other GPU empty). A manual split is the user's.
+  if (strategy !== 'manual' && !input.slowPass) {
+    candidates = candidates.filter((d) => {
+      if (usable(d) >= GiB) return true
+      skipped.push({ key: d.key, label: d.label, pc: d.pc, reason: `Almost full (${gb(d.memFree)} free)` })
+      return false
+    })
+  }
   const level = cfg.guardrail ?? 'balanced'
   const ramBudget =
     level === 'strict' ? ram.free * 0.8 - GiB : level === 'balanced' ? ram.free : level === 'relaxed' ? ram.free + 0.5 * Math.max(0, ram.total - ram.free) : Infinity
@@ -159,13 +168,8 @@ export function planLoad(input: PlanInput): PlanResult {
   } else if (strategy === 'auto') {
     // Most free memory first; GPUs within about a GB of each other keep the user's order.
     const byRoom = (list: LlamaDevice[]): LlamaDevice[] => [...list].sort((a, b) => Math.round(usable(b) / GiB) - Math.round(usable(a) / GiB))
-    const roomy = candidates.filter((d) => {
-      if (usable(d) >= GiB) return true
-      skipped.push({ key: d.key, label: d.label, pc: d.pc, reason: `Almost full (${gb(d.memFree)} free)` })
-      return false
-    })
-    const local = byRoom(roomy.filter((d) => !d.node))
-    const nodes = byRoom(roomy.filter((d) => d.node))
+    const local = byRoom(candidates.filter((d) => !d.node))
+    const nodes = byRoom(candidates.filter((d) => d.node))
     // One GPU of this PC when it can hold everything (fastest, and the others stay free for
     // images and video); else this PC's GPUs together; linked PCs only when that isn't enough.
     const single = local.find((d) => fitsOn([d]))
@@ -177,7 +181,6 @@ export function planLoad(input: PlanInput): PlanResult {
         if (fitsOn(chosen)) break
       }
     }
-    candidates = roomy
     // Linked PCs first in llama.cpp's order, this PC last so it holds the output layer.
     chosen = [...chosen.filter((d) => d.node), ...chosen.filter((d) => !d.node)]
     spread = proportional(chosen)

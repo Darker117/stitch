@@ -143,6 +143,28 @@ export function llamaModelFiles(): { id: string; name: string; path: string; siz
 }
 /** The last model that ran, for requests that don't name one after an idle unload. */
 let recent: { path: string; ctx: number } | null = null
+/**
+ * The model the user loaded on purpose (Model server, Text engine): it stays until they eject it or something else takes
+ * its place — no idle unload unless it has its own (a model that came with a request lets go on the engine's timer).
+ */
+let held: string | null = null
+export const llamaHeld = (): boolean => !!held && !!loaded && samePath(held, loaded.entry.path)
+/** Contexts that ran out of memory for a model, for a while: the next request doesn't try them again. */
+const ctxCaps = new Map<string, { ctx: number; at: number }>()
+const CTX_CAP_MS = 10 * 60_000
+function ctxCap(path: string): number | undefined {
+  const c = ctxCaps.get(path.toLowerCase())
+  return c && Date.now() - c.at < CTX_CAP_MS ? c.ctx : undefined
+}
+/** Who wants to hear the engine change state, and what it writes while it works (`services/serve`'s log). */
+const statusHooks = new Set<(s: LlamaStatus) => void>()
+export function onLlamaStatus(fn: (s: LlamaStatus) => void): void {
+  statusHooks.add(fn)
+}
+let lineHook: ((line: string) => void) | undefined
+export function setLlamaLineHook(fn: typeof lineHook): void {
+  lineHook = fn
+}
 /** The load or switch in progress; concurrent requests wait on it instead of starting their own. */
 let op: Promise<void> | null = null
 let lastFail: { path: string; ctx: number; at: number; error: Error } | null = null
@@ -174,6 +196,7 @@ function initialStatus(): LlamaStatus {
 function set(patch: Partial<LlamaStatus>): void {
   status = { ...status, ...patch }
   emit('llama:status', status)
+  for (const fn of statusHooks) fn(status)
 }
 
 function log(line: string): void {
@@ -548,7 +571,7 @@ interface Want {
 
 const roundCtx = (n: number): number => Math.ceil(n / 1024) * 1024
 
-function wantFor(opts: { model?: string; contextLength?: number } | undefined, exact = false): Want {
+function wantFor(opts: { model?: string; contextLength?: number; need?: number } | undefined, exact = false): Want {
   const base = getSettings().llama
   let entry = resolveModel(opts?.model)
   if (!entry && opts?.model) log(`[stitch] "${opts.model}" isn't a GGUF on this PC — using ${loaded?.entry.id ?? 'the default model'}`)
@@ -561,8 +584,12 @@ function wantFor(opts: { model?: string; contextLength?: number } | undefined, e
   const trained = peekGgufMeta(entry.path)?.trainedCtx ?? ggufMeta(entry.path)?.trainedCtx
   const asked = opts?.contextLength ? roundCtx(opts.contextLength) : 0
   let ctx = Math.max(cfg.ctx, trained ? Math.min(asked, trained) : asked)
-  // Same model already loaded with more context: keep it.
-  if (loaded && samePath(loaded.entry.path, entry.path) && loaded.ctx >= ctx) ctx = loaded.ctx
+  // Too much for this PC a moment ago: not again (unless the request can't do with less).
+  const cap = ctxCap(entry.path)
+  if (cap) ctx = Math.min(ctx, Math.max(cap, opts?.need ?? 0))
+  // Same model already loaded and it holds what this request can't do without: keep it — a reload costs far more than
+  // a roomier context buys (it loses the prompt cache too).
+  if (loaded && samePath(loaded.entry.path, entry.path) && loaded.ctx >= Math.min(ctx, opts?.need ?? ctx)) ctx = loaded.ctx
   return { entry, ctx }
 }
 
@@ -584,7 +611,7 @@ function touch(): void {
  * Text requests to the llama.cpp connector call this first: it starts the engine, or switches to
  * `model` (a connector model id or GGUF path) and/or reloads with at least `contextLength`.
  */
-export async function llamaReady(opts?: { model?: string; contextLength?: number }): Promise<void> {
+export async function llamaReady(opts?: { model?: string; contextLength?: number; need?: number }): Promise<void> {
   await ggufLoaded(opts?.model)
   for (let tries = 0; tries < 8; tries++) {
     const cfg = getSettings().llama
@@ -612,7 +639,13 @@ export async function llamaReady(opts?: { model?: string; contextLength?: number
     }
     const mine = switchTo(want).finally(() => (op = null))
     op = mine
-    await mine
+    try {
+      await mine
+    } catch (err) {
+      // Out of memory at this context: a smaller one that still holds the request.
+      if (!tryLessContext(want, err, opts?.need)) throw err
+      continue
+    }
     // Our own load: this request goes first (other waiters resume a tick later).
     if (satisfied(want)) {
       touch()
@@ -630,6 +663,7 @@ export async function loadLlama(opts?: { model?: string; ctx?: number; load?: Ll
   await ggufLoaded(opts?.model ?? getSettings().llama.model)
   const base = getSettings().llama
   const path = opts?.model ?? (loaded ? loaded.entry.path : base.model)
+  supersede(path)
   if (opts?.load) {
     const entry = resolveModel(path)
     const load = cleanModelLoad(opts.load)
@@ -641,19 +675,71 @@ export async function loadLlama(opts?: { model?: string; ctx?: number; load?: Ll
     } else if (entry) once = load ? { path: entry.path, load } : null
   }
   const cfg = modelCfg(path)
-  for (let tries = 0; tries < 4; tries++) {
-    const ownCtx = opts?.load?.ctx ?? (opts?.model || !loaded ? cfg.ctx : loaded.ctx)
-    const want = wantFor({ model: path, contextLength: opts?.ctx ?? ownCtx }, true)
-    if (satisfied(want)) return status
+  const entry = resolveModel(path)
+  // A context the user named is what they get; otherwise the model comes in at the most this PC can hold of its default.
+  const named = opts?.ctx ?? opts?.load?.ctx ?? (entry ? base.models?.[entry.id]?.ctx : undefined)
+  let tried: number | undefined
+  for (let tries = 0; tries < 8; tries++) {
+    const same = !!loaded && !!entry && samePath(loaded.entry.path, entry.path)
+    // Asked to load what's already there, with nothing changed: it's loaded.
+    const ownCtx = named ?? tried ?? (same ? loaded!.ctx : Math.min(cfg.ctx, ctxCap(entry?.path ?? '') ?? cfg.ctx))
+    const want = wantFor({ model: path, contextLength: ownCtx }, true)
+    if (satisfied(want)) {
+      held = want.entry.path
+      scheduleIdle()
+      return status
+    }
     if (op) {
       await op.catch(() => {})
       continue
     }
-    op = switchTo(want).finally(() => (op = null))
-    await op
+    const mine = switchTo(want).finally(() => (op = null))
+    op = mine
+    try {
+      await mine
+    } catch (err) {
+      const less = named ? undefined : lessContext(want, err)
+      if (!less) throw err
+      tried = less
+      continue
+    }
+    held = want.entry.path
+    scheduleIdle()
     return status
   }
   return status
+}
+
+/** A load that ran out of memory: half the context, down to `need` (or 8k). Undefined when it failed for another reason, or that's the floor already. */
+function lessContext(want: Want, err: unknown, need = 8192): number | undefined {
+  if (!(err instanceof LoadError) || !err.memory) return undefined
+  const floor = Math.max(need, 2048)
+  const next = roundCtx(Math.max(floor, want.ctx / 2))
+  if (next >= want.ctx) return undefined
+  log(`[stitch] ${want.ctx} tokens of context don't fit — trying ${next}`)
+  console.warn(`[llama] ${want.entry.id}: ${want.ctx} tokens of context don't fit this PC right now, trying ${next}`)
+  ctxCaps.set(want.entry.path.toLowerCase(), { ctx: next, at: Date.now() })
+  lastFail = null
+  return next
+}
+
+const tryLessContext = (want: Want, err: unknown, need: number | undefined): boolean => !want.exact && !!lessContext(want, err, need)
+
+/**
+ * The user asked for this model now: a load of another one still in progress, or a switch still waiting for replies,
+ * makes way at once instead of finishing first. A model that's serving stays until its replies are done.
+ */
+function supersede(path: string | undefined): void {
+  const going = status.pending?.model ?? (status.state === 'starting' ? status.modelId : undefined)
+  const target = resolveModel(path)
+  if (!op || !going || !target || going === target.id) return
+  generation++
+  log(`[stitch] ${going} makes way for ${target.id}`)
+  if (status.state === 'starting') {
+    killProc()
+    stopNodes()
+  }
+  if (status.pending) set({ pending: undefined })
 }
 
 export function startLlama(): Promise<LlamaStatus> {
@@ -674,10 +760,10 @@ async function slotsBusy(): Promise<boolean> {
 }
 
 /** Let replies in flight finish before the model goes (up to 10 minutes). */
-async function drain(): Promise<void> {
+async function drain(gen: number): Promise<void> {
   const until = Date.now() + 10 * 60_000
   let said = false
-  while (proc && Date.now() < until) {
+  while (proc && gen === generation && Date.now() < until) {
     // Replies streaming from it (counted by runLlm), or slots the server says are working.
     const busy = Date.now() - lastGrant < 3000 || modelUses({ kind: 'llamacpp' }, true) > 0 || (await slotsBusy())
     if (!busy) return
@@ -705,9 +791,9 @@ async function switchTo(want: Want): Promise<void> {
   if (proc && loaded) {
     // A model the guardrail refuses never evicts the one that works (its memory counts as free).
     const pre = await planFor({ model: want.entry.path, ctx: want.ctx }, true)
-    if (pre.blocked) throw new LoadError(pre.blocked, true)
+    if (pre.blocked) throw new LoadError(pre.blocked, true, true)
     set({ pending: { model: want.entry.id, ctx: want.ctx } })
-    await drain()
+    await drain(gen)
     if (gen !== generation) {
       set({ pending: undefined })
       throw new Error('The text engine was stopped')
@@ -721,6 +807,7 @@ async function switchTo(want: Want): Promise<void> {
     // Let the driver hand the VRAM back before measuring free memory again.
     await sleep(1600)
   }
+  if (gen !== generation) throw new LoadError('The text engine was stopped', true)
   try {
     await doLoad(want)
     lastFail = null
@@ -766,9 +853,12 @@ function removeKeyFile(): void {
 class LoadError extends Error {
   /** Not the build's fault (memory, guardrail, missing file): don't blame an update. */
   readonly notBuild: boolean
-  constructor(message: string, notBuild = false) {
+  /** It didn't fit: a smaller context might. */
+  readonly memory: boolean
+  constructor(message: string, notBuild = false, memory = false) {
     super(message)
     this.notBuild = notBuild
+    this.memory = memory
   }
 }
 
@@ -804,7 +894,7 @@ async function buildForLoad(gen = generation): Promise<{ inst: LlamaInstall; isN
 }
 
 /** Before a load: make room on this PC's GPUs (main `index.ts`: idle LM Studio models Stitch loaded go when short). */
-let beforeLoad: ((model: { path: string; size: number }) => Promise<void>) | undefined
+let beforeLoad: ((model: { path: string; size: number; need: number }) => Promise<void>) | undefined
 export function setLlamaBeforeLoad(fn: typeof beforeLoad): void {
   beforeLoad = fn
 }
@@ -815,7 +905,9 @@ async function doLoad(want: Want): Promise<void> {
   const alive = aliveCheck(gen)
   // Async: the model's drive may be busy (another model streaming off it) — a sync look there held the whole app up.
   if (!(await stat(entry.path).then(() => true, () => false))) throw new LoadError(`${entry.path} is gone — pick another model.`, true)
-  await beforeLoad?.({ path: entry.path, size: entry.size }).catch((err) => console.warn('[llama] making room failed:', err instanceof Error ? err.message : err))
+  set({ state: 'starting', step: { label: 'Making room', progress: 0.005 }, error: undefined, modelId: entry.id, model: entry.path, ctx: want.ctx, pending: undefined })
+  const before = await planFor({ model: entry.path, ctx: want.ctx }).catch(() => undefined)
+  await beforeLoad?.({ path: entry.path, size: entry.size, need: before?.need.total ?? entry.size }).catch((err) => console.warn('[llama] making room failed:', err instanceof Error ? err.message : err))
   alive()
   log(`[stitch] ── loading ${entry.id} (${want.ctx} tokens of context) ──`)
   set({ state: 'starting', step: { label: 'Preparing llama.cpp' }, error: undefined, tokensPerSecond: undefined, promptPerSecond: undefined, modelId: entry.id, model: entry.path, ctx: want.ctx, plan: undefined, placement: undefined, unloadAt: undefined, pending: undefined })
@@ -842,6 +934,8 @@ async function doLoad(want: Want): Promise<void> {
     removeKeyFile()
     const message = err instanceof Error ? err.message : String(err)
     log(`[stitch] ${message}`)
+    // What the engine said goes to the log for good: its own lines only live in memory.
+    if (gen === generation) console.warn(`[llama] couldn't load ${entry.id} (${want.ctx} tokens of context): ${message}\n${logs.slice(-30).map((l) => `  ${l}`).join('\n')}`)
     killProc()
     stopNodes()
     loaded = null
@@ -860,14 +954,16 @@ function explain(tail: string[], entry: ModelEntry, ctx: number, tag: string): s
   if (/out of memory|failed to allocate|cudaMalloc|ErrorOutOfDeviceMemory|unable to allocate/i.test(text))
     return `Not enough memory for ${entry.name} with ${Math.round(ctx / 1024)}k context — use Automatic GPU layers, a smaller context, or turn another GPU on.`
   const line = [...tail].reverse().find((l) => /\berror\b|failed|abort/i.test(l))
-  return line ? line.replace(/^[\d.]+\s+[EWI]\s+/, '').replace(/^.*?(error|failed)/i, '$1') : 'llama-server stopped while loading — see the log'
+  return line ? line.replace(/^[\d.]+\s+[EWI]\s+/, '').replace(/^.*?(error|failed)/i, '$1') : `llama-server quit while loading ${entry.name} — Settings → Text engine has its log`
 }
+
+const NO_MEMORY = /^Not enough memory/
 
 async function loadWith(inst: LlamaInstall, want: Want, gen = generation, switched = false): Promise<LlamaInstall> {
   const { entry, ctx } = want
   const alive = aliveCheck(gen)
   alive()
-  set({ state: 'starting', installed: { tag: inst.tag, flavor: inst.flavor }, step: { label: 'Planning where the model goes' } })
+  set({ state: 'starting', installed: { tag: inst.tag, flavor: inst.flavor }, step: { label: 'Planning where the model goes', progress: 0.01 } })
   const caps = await buildCaps(inst)
   await ensureCalibrated(inst)
   const devices = await llamaDevices()
@@ -882,7 +978,7 @@ async function loadWith(inst: LlamaInstall, want: Want, gen = generation, switch
   log(`[stitch] plan (${plan.strategy}): ${plan.summary}`)
   for (const w of plan.warnings) log(`[stitch] note: ${w}`)
   set({ plan })
-  if (plan.blocked) throw new LoadError(plan.blocked, true)
+  if (plan.blocked) throw new LoadError(plan.blocked, true, true)
 
   // A device that lends with one build only (the Stitch phone app's): this load runs on that build, installed next to
   // the one in use when needed (RPC only works between the same builds; linked PCs and workers follow the tag).
@@ -945,7 +1041,7 @@ async function loadWith(inst: LlamaInstall, want: Want, gen = generation, switch
   const rpcArg = rpc.map((r) => `127.0.0.1:${r.port}`).join(',')
 
   // Name every device the way llama.cpp does, in the plan's order.
-  set({ step: { label: 'Checking devices' } })
+  set({ step: { label: 'Checking devices', progress: 0.02 } })
   const listed = use.devices.length || rpc.length ? await listDevices(inst, env, rpcArg) : []
   alive()
   if (cudaBuild) calibrate(listed, visible, gpus)
@@ -1049,7 +1145,7 @@ async function loadWith(inst: LlamaInstall, want: Want, gen = generation, switch
     if (own.draftPMin !== undefined) args.push(caps.specNames ? '--spec-draft-p-min' : '--draft-p-min', String(own.draftPMin))
   }
 
-  set({ step: { label: `Loading ${entry.name}` }, devices: plan.devices.map((d) => ({ key: d.key, label: order.find((o) => o.key === d.key)?.label ?? d.label, split: d.bytes / Math.max(1, plan.devices.reduce((n, x) => n + x.bytes, 0)) })) })
+  set({ step: { label: `Loading ${entry.name}`, progress: 0.03 }, devices: plan.devices.map((d) => ({ key: d.key, label: order.find((o) => o.key === d.key)?.label ?? d.label, split: d.bytes / Math.max(1, plan.devices.reduce((n, x) => n + x.bytes, 0)) })) })
   log(`[stitch] ${cudaBuild ? `CUDA_VISIBLE_DEVICES=${env.CUDA_VISIBLE_DEVICES} ` : ''}llama-server ${args.map((a) => (a === keyFile ? '<key file>' : /\s/.test(a) ? `"${a}"` : a)).join(' ')}`)
   const child = spawn(join(inst.dir, exe('llama-server')), args, { cwd: inst.dir, env, windowsHide: true })
   proc = child
@@ -1057,13 +1153,14 @@ async function loadWith(inst: LlamaInstall, want: Want, gen = generation, switch
   if (once && !samePath(once.path, entry.path)) once = null
   loaded = { entry, ctx, port, inst, sig }
   setLlamaRunningDir(inst.dir)
-  const placement = placementParser(order)
+  const placement = placementParser(order, { fit: use.fit && !!caps.fit, size: entry.size })
   const since = logs.length
   const onData = (b: Buffer): void => {
     for (const line of b.toString('utf8').split(/\r?\n/)) {
       if (!line.trim()) continue
       log(line)
       placement.feed(line)
+      lineHook?.(line)
       // "… | prompt eval time = … 637.21 tokens per second)" and "… |        eval time = … 112.14 tokens per second)"
       const pe = /prompt eval time =.*?([\d.]+) tokens per second/.exec(line)
       if (pe) set({ promptPerSecond: Number(pe[1]) })
@@ -1090,7 +1187,11 @@ async function loadWith(inst: LlamaInstall, want: Want, gen = generation, switch
   // Wait until the model is loaded (/health turns 200).
   const until = Date.now() + 15 * 60_000
   for (;;) {
-    if (proc !== child) throw new LoadError(status.state === 'error' && status.error ? status.error : explain(logs.slice(since).slice(-40), entry, ctx, inst.tag), /^Not enough memory/.test(status.error ?? ''))
+    alive()
+    if (proc !== child) {
+      const why = status.state === 'error' && status.error ? status.error : explain(logs.slice(since).slice(-40), entry, ctx, inst.tag)
+      throw new LoadError(why, NO_MEMORY.test(why), NO_MEMORY.test(why))
+    }
     if (Date.now() > until) throw new Error('The model took too long to load')
     const ok = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2000) })
       .then((r) => r.ok)
@@ -1120,11 +1221,49 @@ async function loadWith(inst: LlamaInstall, want: Want, gen = generation, switch
 }
 
 /** Reads llama.cpp's load log: buffers per device, layers on GPU, CPU features. */
-function placementParser(order: { key: string; name: string; label: string }[]): { feed: (line: string) => void; result: () => LlamaPlacement; progress: () => number | undefined } {
+function placementParser(order: { key: string; name: string; label: string }[], load: { fit: boolean; size: number }): { feed: (line: string) => void; result: () => LlamaPlacement; progress: () => number | undefined } {
   const devs = new Map<string, { model: number; context: number; compute: number }>()
+  // How far a load is, from what it writes (measured on a 26B model at 128k: the fit 7 s of 15, the weights 4 s, warming
+  // up and the vision projector 1.7 s). The fit runs the same stages without loading anything, so nothing counts until
+  // it's over; its own memory reports move the bar in the meantime. The weights write nothing while they read: the bar
+  // eases towards their end at about 1.5 GB/s.
+  let reached = 0.03
+  let fitting = load.fit
+  let reports = 0
+  let weightsAt = 0
+  const STAGES: [RegExp, number][] = [
+    [/print_info: /, 0.36],
+    [/load_tensors: /, 0.4],
+    [/llama_context: /, 0.85],
+    [/llama_kv_cache: /, 0.88],
+    [/sched_reserve: /, 0.9],
+    [/warming up/, 0.92],
+    [/clip_model_loader: /, 0.94],
+    [/reserve_compute_meta: /, 0.97],
+    [/model loaded/, 0.99]
+  ]
+  const stage = (line: string): void => {
+    if (fitting) {
+      if (/common_memory_breakdown_print/.test(line)) reports++
+      reached = Math.max(reached, 0.32 - 0.29 * Math.exp(-reports / 14))
+      if (/common_fit_params: .*(took|failed)|common_fit_a: .*(took|failed)/.test(line)) fitting = false
+      return
+    }
+    for (const [re, p] of STAGES) {
+      if (p > reached && re.test(line)) {
+        reached = p
+        if (p === 0.4) weightsAt = Date.now()
+      }
+    }
+  }
+  const eased = (): number => {
+    if (!weightsAt || reached > 0.4) return reached
+    const seconds = (Date.now() - weightsAt) / 1000
+    const tau = Math.max(1, load.size / (1.5 * 2 ** 30) / 2)
+    return 0.4 + 0.44 * (1 - Math.exp(-seconds / tau))
+  }
   let layers: LlamaPlacement['layers']
   let cpuFeatures: string[] | undefined
-  let stage = 0
   const MiB = 2 ** 20
   const labelOf = (name: string): string => {
     if (/^(CPU|Host|CUDA_Host|CPU_Mapped|CPU_REPACK|Vulkan_Host)/i.test(name)) return 'RAM'
@@ -1141,22 +1280,20 @@ function placementParser(order: { key: string; name: string; label: string }[]):
   }
   return {
     feed(line) {
+      stage(line)
       let m = /(\S+) model buffer size =\s*([\d.]+) MiB/.exec(line)
       if (m) {
         add(m[1], 'model', Number(m[2]))
-        stage = Math.max(stage, 1)
         return
       }
       m = /(\S+) (?:KV|RS) buffer size =\s*([\d.]+) MiB/.exec(line)
       if (m) {
         add(m[1], 'context', Number(m[2]))
-        stage = Math.max(stage, 2)
         return
       }
       m = /(\S+) compute buffer size =\s*([\d.]+) MiB/.exec(line)
       if (m) {
         add(m[1], 'compute', Number(m[2]))
-        stage = 3
         return
       }
       m = /offloaded (\d+)\/(\d+) layers to GPU/.exec(line)
@@ -1171,11 +1308,10 @@ function placementParser(order: { key: string; name: string; label: string }[]):
           .map((s) => /^\s*([A-Z0-9_]+)\s*=\s*1\s*$/.exec(s)?.[1])
           .filter((s): s is string => !!s && !/^(LLAMAFILE|OPENMP|REPACK|ACCELERATE|KLEIDIAI)$/.test(s))
           .map((s) => s.replace('_', '-'))
-        stage = Math.max(stage, 0)
       }
     },
     result: () => ({ devices: [...devs.entries()].map(([label, d]) => ({ name: label, label, ...d })), layers, cpuFeatures }),
-    progress: () => (stage ? [0.15, 0.55, 0.85, 0.95][stage] : undefined)
+    progress: eased
   }
 }
 
@@ -1206,6 +1342,7 @@ export function llamaState(): LlamaStatus {
 
 export function stopLlama(): LlamaStatus {
   generation++
+  held = null
   set({ state: installedLlama() ? 'stopped' : 'missing', step: undefined, unloadAt: undefined, pending: undefined, placement: undefined })
   killProc()
   stopNodes()
@@ -1214,8 +1351,8 @@ export function stopLlama(): LlamaStatus {
 
 // ─── Idle unload ─────────────────────────────────────────────────────────────
 
-/** Idle minutes before the loaded model unloads: its own setting, else the engine's. */
-const idleMinutes = (): number => modelCfg(loaded?.entry.path).idleUnload ?? 0
+/** Idle minutes before the loaded model unloads: its own setting, else the engine's — a model loaded by hand only its own. */
+const idleMinutes = (): number => (llamaHeld() ? modelLoad(loaded?.entry.path)?.idleUnload : modelCfg(loaded?.entry.path).idleUnload) ?? 0
 
 function scheduleIdle(): void {
   const mins = idleMinutes()
@@ -1420,7 +1557,13 @@ export function registerLlama(): void {
   handle('llama:stop', () => stopLlama())
   handle('llama:logs', () => [...logs])
   handle('llama:plan', (opts) => planFor(opts))
-  handle('llama:load', (opts) => loadLlama(opts))
+  // Cancelled, or another model took its place: that's what was asked for, so it isn't a failure.
+  handle('llama:load', (opts) =>
+    loadLlama(opts).catch((err: unknown) => {
+      if (/text engine was stopped/.test(err instanceof Error ? err.message : '')) return status
+      throw err
+    })
+  )
   handle('llama:runtime', async (refresh) => {
     // The first look this session asks GitHub in the background (the answer arrives as an event).
     if (refresh) await checkLlamaUpdates()

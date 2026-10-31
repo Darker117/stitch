@@ -1,11 +1,12 @@
 // Settings → Model server (`@shared/serve`, main `services/serve`): Stitch as a local model server laid out like LM
 // Studio's Model Server screen. One top row (Status, Server Settings, Keys, where it's reachable, Load Model), the text
-// models loaded in memory (or loading — how far, Cancel; Eject), Supported endpoints as a bar that opens, and the server
-// log filling the bottom; beside them, full height, the model picked (Info · Load · Inference — `server/load-options`)
-// or "No model selected". Load Model (Ctrl + L) lists the models installed on this PC — llama.cpp GGUFs, LM Studio,
-// Ollama, Strata, a server on this PC — and cloud models only when asked; picking one loads it and makes it Stitch's
-// text model (`settings.defaultLlm` — the app's main switch; Settings → General, the palette and `model_server use`
-// come here). Alt-click (or "Manually choose model load parameters") opens its load options first. A key is optional.
+// models loaded in memory (one card per model that lives through loading → ready: how far, what it's working on, Cancel,
+// Eject; a load that failed says why), Supported endpoints as a bar that opens, and the server log filling the bottom;
+// beside them, full height, the model picked (Info · Load · Inference — `server/load-options`) or "No model selected".
+// Load Model (Ctrl + L) lists the models installed on this PC — llama.cpp GGUFs, LM Studio, Ollama, Strata, a server on
+// this PC — and cloud models only when asked; picking one loads it, and once it's loaded it becomes Stitch's text model
+// (`settings.defaultLlm` — the app's main switch; Settings → General, the palette and `model_server use` come here).
+// Alt-click (or "Manually choose model load parameters") opens its load options first. A key is optional.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
@@ -13,7 +14,7 @@ import { Dialog as D } from 'radix-ui'
 import { ArrowLeft, Bot, Brain, ChevronDown, ChevronRight, CircleHelp, Copy, Download, Eye, FileText, Info, KeyRound, Link2, MoreHorizontal, Plus, Settings2, SlidersHorizontal, Trash2, Wrench, X } from 'lucide-react'
 import type { LlamaStatus } from '@shared/ipc'
 import type { LlmLoadState } from '@shared/llm-params'
-import { SERVE_ENDPOINTS, SERVE_MODELS, SERVE_PORT, SERVE_UNLOAD_DEFAULT, type ServeCall, type ServeModel, type ServeStatus } from '@shared/serve'
+import { SERVE_ENDPOINTS, SERVE_MODELS, SERVE_PORT, SERVE_UNLOAD_DEFAULT, shortTokens, type ServeActivity, type ServeCall, type ServeModel, type ServeStatus } from '@shared/serve'
 import type { LlamaModelLoad } from '@shared/types'
 import { invoke, on, errorText } from '@/lib/api'
 import { ease } from '@/lib/motion'
@@ -24,10 +25,13 @@ import { Checkbox, Segmented, Switch } from '@/components/ui/controls'
 import { Kbd } from '@/components/ui/misc'
 import { Dialog, Menu, MenuItem, Popover, Tooltip } from '@/components/ui/overlay'
 import { Loader } from '@/components/ui/loader'
+import { useIdle } from '@/lib/idle'
 import { useAppSettings, useSettings } from '@/stores/settings'
 import { useLlama } from '@/stores/cluster'
+import { useStrata } from '@/stores/strata'
 import { toast } from '@/stores/toast'
 import { EstimateBar, InferenceForm, keepLoad, keepServeModel, LoadForm, loadEngineOf, toLmTarget, TtlRow, useKeptLoad, useLoadEstimate, useServeModel } from './server/load-options'
+import { ModelTips } from './server/tips'
 
 // ─── Data ────────────────────────────────────────────────────────────────────
 
@@ -45,69 +49,107 @@ function useServe(): ServeStatus | null {
   return s
 }
 
-/** Every model the server knows, with what's loaded — read again every few seconds while the page shows. */
+/** The text models with what's loaded — read again every few seconds while the page is being looked at. */
 function useModels(): { models: ServeModel[] | null; read: () => void } {
   const [models, setModels] = useState<ServeModel[] | null>(null)
-  const read = useCallback(() => void invoke('serve:models').then(setModels).catch(() => setModels((m) => m ?? [])), [])
+  const idle = useIdle()
+  const read = useCallback(() => void invoke('serve:text').then(setModels).catch(() => setModels((m) => m ?? [])), [])
   useEffect(() => {
     read()
+    if (idle) return
     const t = setInterval(() => document.visibilityState === 'visible' && read(), 4000)
     return () => clearInterval(t)
-  }, [read])
+  }, [read, idle])
   return { models, read }
 }
 
-/** LM Studio loads in progress (its `llm:loadState` events; LM Studio says nothing about how far it is). */
-function useLmLoads(): LlmLoadState[] {
-  const [loads, setLoads] = useState<Record<string, LlmLoadState>>({})
-  useEffect(
-    () =>
-      on('llm:loadState', (s) =>
-        setLoads((now) => {
-          const k = `${s.connectorId}::${s.model}`
-          const next = { ...now }
-          if (s.state === 'loading') next[k] = s
-          else delete next[k]
-          return next
-        })
-      ),
-    []
-  )
-  return useMemo(() => Object.values(loads), [loads])
+/** What LM Studio's models did last (its `llm:loadState` events), by Stitch's id. */
+function useLmStates(): Record<string, LlmLoadState & { at: number }> {
+  const [states, setStates] = useState<Record<string, LlmLoadState & { at: number }>>({})
+  useEffect(() => on('llm:loadState', (s) => setStates((now) => ({ ...now, [`${s.connectorId}::${s.model}`]: { ...s, at: Date.now() } }))), [])
+  return states
 }
 
-/** A model on its way into memory: Stitch's llama.cpp engine (with how far it is) or LM Studio. */
-interface Loading {
-  key: string
+/** What each model is working on, as the server's cards show it; asking keeps its events coming. */
+function useActivity(): ServeActivity[] {
+  const [list, setList] = useState<ServeActivity[]>([])
+  useEffect(() => {
+    let live = true
+    const ask = (): void => void invoke('serve:activity').then((a) => live && setList(a)).catch(() => undefined)
+    ask()
+    const t = setInterval(ask, 10_000)
+    const off = on('serve:activity', setList)
+    return () => {
+      live = false
+      clearInterval(t)
+      off()
+    }
+  }, [])
+  return list
+}
+
+/** LM Studio's card line: "7 PROCESSING PROMPT 97.28%", "7 GEN 91 tok". */
+function activityWords(a: ServeActivity): string {
+  if (a.phase === 'gen') return `GEN ${a.tokens} tok`
+  if (a.phase === 'prompt') return `PROCESSING PROMPT${a.progress !== undefined ? ` ${(a.progress * 100).toFixed(2)}%` : a.promptTokens ? ` ${shortTokens(a.promptTokens)}` : ''}`
+  return a.phase === 'loading' ? 'LOADING' : 'WAITING'
+}
+
+/** A card under Loaded Models. One per model, from loading through ready, so nothing leaves the page and comes back. */
+interface Card {
   /** Stitch's id of the model (`<connectorId>::<model>`). */
   id: string
   model?: ServeModel
   name: string
+  state: 'ready' | 'loading' | 'waiting' | 'failed'
   /** 0–1 when the engine says. */
   progress?: number
   since?: number
   parallel?: number
-  /** Waiting for replies in flight before it switches. */
-  waiting?: boolean
+  error?: string
   cancel?: () => void
 }
 
-function loadingNow(llama: LlamaStatus | null, lm: LlmLoadState[], models: ServeModel[], own: Record<string, LlamaModelLoad | null> | undefined): Loading[] {
-  const out: Loading[] = []
+/** How long an LM Studio event outranks the last list (the next list has it by then). */
+const FRESH_MS = 6000
+
+function cardsNow(llama: LlamaStatus | null, lm: Record<string, LlmLoadState & { at: number }>, strata: ReturnType<typeof useStrata>, models: ServeModel[], own: Record<string, LlamaModelLoad | null> | undefined, failed: Record<string, { name: string; error: string }>): Card[] {
+  const out = new Map<string, Card>()
   const byId = (id: string): ServeModel | undefined => models.find((m) => m.id === id)
   const llamaId = (model: string): string => `${llama?.connectorId ?? 'llamacpp'}::${model}`
-  if (llama?.state === 'starting' && llama.modelId) {
+  // What the servers said lately comes first; the list fills in the rest.
+  const lmFresh = (id: string): (LlmLoadState & { at: number }) | undefined => {
+    const s = lm[id]
+    return s && (s.state === 'loading' || Date.now() - s.at < FRESH_MS) ? s : undefined
+  }
+  for (const m of models) {
+    if (m.type !== 'text' || m.auto || !m.loaded) continue
+    if (m.connectorKind === 'llamacpp' && llama) continue
+    const s = lmFresh(m.id)
+    if (s && s.state !== 'loaded') continue
+    out.set(m.id, { id: m.id, model: m, name: m.model ?? m.id, state: 'ready' })
+  }
+  if (llama?.state === 'running' && llama.modelId) {
     const id = llamaId(llama.modelId)
-    out.push({ key: 'llama', id, model: byId(id), name: llama.modelId, progress: llama.step?.progress, parallel: own?.[llama.modelId]?.parallel ?? undefined, cancel: () => void invoke('llama:stop') })
-  } else if (llama?.pending) {
+    out.set(id, { id, model: byId(id), name: llama.modelId, state: 'ready', parallel: llama.slots ?? undefined })
+  }
+  if (llama?.pending) {
     const id = llamaId(llama.pending.model)
-    out.push({ key: 'llama-next', id, model: byId(id), name: llama.pending.model, waiting: true, cancel: () => void invoke('llama:stop') })
+    out.set(id, { id, model: byId(id), name: llama.pending.model, state: 'waiting', cancel: () => void invoke('llama:stop') })
+  } else if (llama?.state === 'starting' && llama.modelId) {
+    const id = llamaId(llama.modelId)
+    out.set(id, { id, model: byId(id), name: llama.modelId, state: 'loading', progress: llama.step?.progress, parallel: own?.[llama.modelId]?.parallel ?? undefined, cancel: () => void invoke('llama:stop') })
   }
-  for (const s of lm) {
-    const id = `${s.connectorId}::${s.model}`
-    out.push({ key: `lm:${id}`, id, model: byId(id), name: s.model, since: s.since })
+  for (const [id, s] of Object.entries(lm)) {
+    if (s.state === 'loading') out.set(id, { id, model: byId(id), name: s.model, state: 'loading', since: s.since })
+    else if (s.state === 'loaded' && Date.now() - s.at < FRESH_MS) out.set(id, { id, model: byId(id), name: s.model, state: 'ready' })
   }
-  return out
+  if (strata?.load && strata.modelId) {
+    const id = `strata::${strata.modelId}`
+    out.set(id, { id, model: byId(id), name: strata.modelName ?? strata.modelId, state: 'loading', progress: strata.load.progress, since: strata.load.startedAt })
+  }
+  for (const [id, f] of Object.entries(failed)) if (!out.has(id)) out.set(id, { id, model: byId(id), name: f.name, state: 'failed', error: f.error })
+  return [...out.values()]
 }
 
 const copy = (text: string, what = 'Copied'): void => void navigator.clipboard.writeText(text).then(() => toast.success(what, text.length > 80 ? undefined : text))
@@ -275,6 +317,9 @@ function ServerSettings({ status, onKeys }: { status: ServeStatus; onKeys: () =>
         <SettingRow label="Only Keep Last JIT Loaded Model" help="When a call loads a model, the one the call before loaded lets go. Models you loaded yourself stay.">
           <Switch size="sm" checked={status.onlyLast} onChange={(v) => set({ onlyLast: v })} />
         </SettingRow>
+        <SettingRow label="Show Suggestions" help="Ideas for loading and running the model you picked better, taking turns on its card and in its Load and Inference tabs.">
+          <Switch size="sm" checked={status.tips} onChange={(v) => set({ tips: v })} />
+        </SettingRow>
       </div>
     </Popover>
   )
@@ -424,30 +469,48 @@ function useElapsed(since: number | undefined): number | undefined {
   return since ? Math.max(0, Math.round((now - since) / 1000)) : undefined
 }
 
-function ModelCard({ id, m, name, loading, parallel, selected, onSelect, onEject, ejecting, base, keyed }: { id: string; m?: ServeModel; name: string; loading?: Loading; parallel?: number; selected: boolean; onSelect: () => void; onEject: () => void; ejecting: boolean; base: string; keyed: boolean }): React.JSX.Element {
-  const secs = useElapsed(loading?.since)
+function ModelCard({ card, activity, selected, onSelect, onEject, ejecting, onRetry, onDismiss, onReload, base, keyed }: { card: Card; activity: ServeActivity[]; selected: boolean; onSelect: () => void; onEject: () => void; ejecting: boolean; onRetry: () => void; onDismiss: () => void; onReload: () => void; base: string; keyed: boolean }): React.JSX.Element {
+  const { id, model: m, name, state } = card
+  const secs = useElapsed(state === 'loading' ? card.since : undefined)
   const asked = m?.apiId ?? name
-  const pct = loading ? (loading.progress !== undefined ? `${(loading.progress * 100).toFixed(2)}%` : loading.waiting ? '' : secs !== undefined ? `${secs} s` : '') : ''
+  const busy = state === 'loading' || state === 'waiting'
+  const pct = state === 'loading' ? (card.progress !== undefined ? `${(card.progress * 100).toFixed(2)}%` : secs !== undefined ? `${secs} s` : '') : ''
   return (
     <motion.div
-      layout
+      layout="position"
       initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, scale: 0.98 }}
       transition={{ duration: 0.22, ease }}
       onClick={onSelect}
       data-model={id}
+      data-state={state}
       className={cn('relative cursor-pointer overflow-hidden rounded-xl border bg-[var(--panel)] transition-colors', selected ? 'border-[color-mix(in_oklab,var(--accent)_60%,transparent)]' : 'border-line hover:border-[color-mix(in_oklab,var(--accent)_30%,transparent)]')}
     >
       <div className="flex items-center gap-2 px-2.5 pt-2.5">
-        <span className={cn('flex h-6 items-center gap-1.5 rounded-md border border-line px-2 font-mono text-[11px]', loading ? 'text-accent' : 'text-success')}>
-          {loading ? (loading.waiting ? 'WAITING' : 'LOADING') : 'READY'}
+        <span className={cn('flex h-6 min-w-0 items-center gap-1.5 rounded-md border border-line px-2 font-mono text-[11px]', state === 'failed' ? 'text-danger' : busy || activity.length ? 'text-accent' : 'text-success')}>
+          {state === 'failed' ? (
+            'FAILED'
+          ) : state === 'waiting' ? (
+            'WAITING'
+          ) : state === 'loading' ? (
+            'LOADING'
+          ) : activity.length ? (
+            activity.map((a) => (
+              <span key={a.n} className="flex shrink-0 items-center gap-1.5">
+                <span className="text-fg-3">{a.n}</span>
+                {activityWords(a)}
+              </span>
+            ))
+          ) : (
+            'READY'
+          )}
           {pct && <span className="text-fg">{pct}</span>}
-          {loading && <Loader size={12} />}
+          {(busy || activity.length > 0) && <Loader size={12} />}
         </span>
         <ChevronRight className="ml-auto size-4 text-fg-3" />
       </div>
-      <div className="flex flex-wrap items-center gap-2 px-2.5 pt-2 pb-3">
+      <div className="flex flex-wrap items-center gap-2 px-2.5 pt-2 pb-3 md:flex-nowrap">
         <span className="flex h-7 min-w-0 items-center gap-2 rounded-md border border-line px-2 font-mono text-[12px]">
           <span className="text-fg-3">llm</span>
           <span className="truncate text-accent">{asked}</span>
@@ -455,11 +518,11 @@ function ModelCard({ id, m, name, loading, parallel, selected, onSelect, onEject
         {m?.mtp && <span className="font-mono text-[10.5px] text-fg-3">MTP</span>}
         {m && <Caps m={m} />}
         <CopyBtn text={asked} label="Copy the model identifier" what="Model identifier copied" />
-        {!loading && (
-          <span onClick={(e) => e.stopPropagation()}>
+        {state === 'ready' && (
+          <span className="shrink-0" onClick={(e) => e.stopPropagation()}>
             <Menu
               trigger={
-                <button className="flex h-6 items-center gap-1 rounded-md px-1.5 font-mono text-[11px] text-fg-3 hover:text-fg">
+                <button className="flex h-6 items-center gap-1 rounded-md px-1.5 font-mono text-[11px] whitespace-nowrap text-fg-3 hover:text-fg">
                   {'</>'} curl
                   <ChevronDown className="size-3" />
                 </button>
@@ -471,17 +534,40 @@ function ModelCard({ id, m, name, loading, parallel, selected, onSelect, onEject
             </Menu>
           </span>
         )}
-        <span className="ml-auto flex flex-wrap items-center gap-2">
+        <span className="ml-auto flex shrink-0 flex-wrap items-center gap-2 md:flex-nowrap">
           {m?.size ? <Stat label="Size" value={formatBytes(m.size)} /> : null}
-          {parallel ? <Stat label="Parallel" value={String(parallel)} /> : null}
-          {loading ? (
-            loading.cancel && (
+          {card.parallel ? <Stat label="Parallel" value={String(card.parallel)} /> : null}
+          {state === 'failed' ? (
+            <>
+              {m && (
+                <Button
+                  size="sm"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onRetry()
+                  }}
+                >
+                  Try again
+                </Button>
+              )}
+              <Button
+                size="sm"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onDismiss()
+                }}
+              >
+                Dismiss
+              </Button>
+            </>
+          ) : busy ? (
+            card.cancel && (
               <Button
                 size="sm"
                 icon={<X className="size-3.5" />}
                 onClick={(e) => {
                   e.stopPropagation()
-                  loading.cancel?.()
+                  card.cancel?.()
                 }}
               >
                 Cancel
@@ -501,10 +587,12 @@ function ModelCard({ id, m, name, loading, parallel, selected, onSelect, onEject
           )}
         </span>
       </div>
-      {loading && (
+      {state === 'failed' && card.error && <p className="selectable px-2.5 pb-3 text-[12px] leading-relaxed text-danger">{card.error}</p>}
+      {m && state !== 'failed' && (state === 'loading' || selected) && <ModelTips m={m} loaded={state === 'ready'} onReload={onReload} about={state === 'ready' ? undefined : 'load'} className="border-t border-line/60 px-2.5 py-1" />}
+      {busy && (
         <div className="absolute inset-x-0 bottom-0 h-[3px] overflow-hidden bg-white/[0.06]">
-          {loading.progress !== undefined ? (
-            <motion.div className="h-full bg-accent shadow-[0_0_8px_var(--glow)]" initial={false} animate={{ width: `${Math.max(1, loading.progress * 100)}%` }} transition={{ duration: 0.4, ease }} />
+          {card.progress !== undefined ? (
+            <motion.div className="h-full bg-accent shadow-[0_0_8px_var(--glow)]" initial={false} animate={{ width: `${Math.max(1, card.progress * 100)}%` }} transition={{ duration: 0.4, ease }} />
           ) : (
             <motion.div className="absolute inset-y-0 w-1/4 bg-accent shadow-[0_0_8px_var(--glow)]" animate={{ left: ['-25%', '100%'] }} transition={{ duration: 1.4, repeat: Infinity, ease: 'easeInOut' }} />
           )}
@@ -594,7 +682,7 @@ function lineText(c: ServeCall): string {
 
 function LogLine({ c }: { c: ServeCall }): React.JSX.Element {
   const level = c.event?.level ?? (c.status >= 500 ? 'error' : c.status >= 400 ? 'warn' : 'info')
-  const tone = level === 'error' ? 'text-danger' : level === 'warn' ? 'text-warning' : 'text-success'
+  const tone = level === 'error' ? 'text-danger' : level === 'warn' ? 'text-warning' : level === 'debug' ? 'text-accent' : 'text-success'
   const [first, ...rest] = lineText(c).split('\n')
   return (
     <div className="grid grid-cols-[auto_1fr] gap-x-2 py-px">
@@ -863,8 +951,18 @@ function SidePanel({ m, loaded, status, base, onEject, onLoad, onReload }: { m?:
             )}
           </div>
         )}
-        {tab === 'load' && <LoadTab m={m} loaded={loaded} onReload={(load) => onReload(m, load)} />}
-        {tab === 'inference' && <InferenceTab m={m} />}
+        {tab === 'load' && (
+          <>
+            {loadEngineOf(m) && <ModelTips m={m} about="load" loaded={loaded} onReload={() => onReload(m, {})} className="mx-3 mb-1 rounded-lg border border-line/60 px-2 py-1" />}
+            <LoadTab m={m} loaded={loaded} onReload={(load) => onReload(m, load)} />
+          </>
+        )}
+        {tab === 'inference' && (
+          <>
+            <ModelTips m={m} about="inference" className="mx-3 mb-1 rounded-lg border border-line/60 px-2 py-1" />
+            <InferenceTab m={m} />
+          </>
+        )}
       </div>
     </div>
   )
@@ -921,6 +1019,7 @@ function ModelRow({ m, active, onPick, onHover }: { m: ServeModel; active: boole
         {m.quant && <Tag>{m.quant}</Tag>}
         {m.mtp && <Tag>MTP</Tag>}
         <Caps m={m} />
+        {m.loaded && <Tag className="border-[color-mix(in_oklab,var(--success)_50%,transparent)] text-success">Loaded</Tag>}
       </span>
       <span className="hidden w-[104px] shrink-0 truncate text-[11.5px] md:block">{m.publisher ?? ''}</span>
       <span className="hidden w-[64px] shrink-0 truncate font-mono text-[11px] md:block">{m.params ?? ''}</span>
@@ -942,6 +1041,7 @@ function LoadParams({ m, defaultId, draft, onDraft, advanced }: { m: ServeModel;
   return (
     <div className="space-y-2 px-5 pb-3">
       {engine === 'llamacpp' && <EstimateBar plan={plan} />}
+      {engine && <ModelTips m={m} about="load" className="rounded-lg border border-line/60 px-2 py-1" />}
       <div className="space-y-1 pt-1">
         <div className="text-[12.5px] font-medium">API Identifier</div>
         <div className="text-[11.5px] text-fg-3">Optionally provide an identifier for this model. This will be used in API requests. Leave blank to use the default identifier.</div>
@@ -1157,21 +1257,34 @@ export function ModelServer(): React.JSX.Element {
   const update = useSettings((s) => s.update)
   const { models, read } = useModels()
   const llama = useLlama()
-  const lmLoads = useLmLoads()
+  const lmStates = useLmStates()
+  const strata = useStrata()
+  const activity = useActivity()
   const [picked, setPicked] = useState<string>()
   const [loadOpen, setLoadOpen] = useState(false)
   const [keysOpen, setKeysOpen] = useState(false)
   const [ejecting, setEjecting] = useState<string>()
+  // Loads that failed, until they're tried again or dismissed: also ones the engine reports (a request's load).
+  const [failed, setFailed] = useState<Record<string, { name: string; error: string }>>({})
   const list = useMemo(() => models ?? [], [models])
-  const loading = useMemo(() => loadingNow(llama, lmLoads, list, settings.llama?.models), [llama, lmLoads, list, settings.llama?.models])
-  // Loaded Models: the text models in memory, and the ones on their way in.
-  const loadedModels = list.filter((m) => m.type === 'text' && !m.auto && m.loaded && !loading.some((l) => l.id === m.id))
+  useEffect(() => {
+    if (llama?.state === 'error' && llama.error && llama.modelId) {
+      const id = `${llama.connectorId ?? 'llamacpp'}::${llama.modelId}`
+      setFailed((f) => (f[id]?.error === llama.error ? f : { ...f, [id]: { name: llama.modelId!, error: llama.error! } }))
+    }
+  }, [llama?.state, llama?.error, llama?.modelId, llama?.connectorId])
+  useEffect(() => {
+    for (const [id, s] of Object.entries(lmStates)) if (s.state === 'error' && s.error && Date.now() - s.at < FRESH_MS) setFailed((f) => (f[id]?.error === s.error ? f : { ...f, [id]: { name: s.model, error: s.error! } }))
+  }, [lmStates])
+  const cards = useMemo(() => cardsNow(llama, lmStates, strata, list, settings.llama?.models, failed), [llama, lmStates, strata, list, settings.llama?.models, failed])
   const base = status?.urls[0] ?? `http://127.0.0.1:${status?.port ?? SERVE_PORT}/v1`
   const keyed = status?.requireKey ?? false
-  const selected = list.find((m) => m.id === picked && m.type === 'text') ?? loading.map((l) => l.model).find(Boolean) ?? loadedModels[0]
+  // The model picked; with nothing picked, what's loading or loaded.
+  const inMemory = cards.find((c) => c.state !== 'failed' && c.model)?.model
+  const selected = list.find((m) => m.id === picked && m.type === 'text') ?? inMemory
 
   // A load that finished or stopped, or the engine changing: read what's loaded again.
-  const loadingKey = loading.map((l) => l.key).join()
+  const loadingKey = cards.map((c) => `${c.id}:${c.state}`).join()
   useEffect(read, [loadingKey, llama?.state, llama?.modelId, read])
 
   // `?load=1` (Settings → General's Switch, the command palette) and Ctrl + L open Load Model.
@@ -1196,6 +1309,7 @@ export function ModelServer(): React.JSX.Element {
   const eject = (id: string): void => {
     setEjecting(id)
     void invoke('serve:eject', id)
+      .then(() => setPicked((p) => (p === id ? undefined : p)))
       .catch((err) => toast.error('Couldn’t eject it', errorText(err)))
       .finally(() => {
         setEjecting(undefined)
@@ -1203,13 +1317,26 @@ export function ModelServer(): React.JSX.Element {
       })
   }
 
-  /** Load a text model (with load options: kept for it when `remember`, else for this load only) and make it Stitch's text model. */
+  const forgetFailed = (id: string): void =>
+    setFailed((f) => {
+      const next = { ...f }
+      delete next[id]
+      return next
+    })
+
+  /**
+   * Load a text model (with load options: kept for it when `remember`, else for this load only). Once it's in memory it
+   * becomes Stitch's text model — one that couldn't load never takes the place of the one that works.
+   */
   const load = (m: ServeModel, opts?: LlamaModelLoad, remember = true): void => {
     if (!m.connectorId || !m.model) return
     noteRecent(m.id)
     setPicked(m.id)
     setLoadOpen(false)
-    void update({ defaultLlm: { connectorId: m.connectorId, model: m.model } }).then(() => read())
+    forgetFailed(m.id)
+    const makeMain = (): void => void update({ defaultLlm: { connectorId: m.connectorId!, model: m.model! } })
+    // Already in memory and nothing asked to change: it's just the one to use now.
+    if (!opts && cards.some((c) => c.id === m.id && c.state === 'ready')) return makeMain()
     const go =
       m.connectorKind === 'llamacpp'
         ? invoke('llama:load', { model: m.model, ...(opts?.ctx ? { ctx: opts.ctx } : {}), ...(opts ? { load: opts, remember } : {}) })
@@ -1219,13 +1346,24 @@ export function ModelServer(): React.JSX.Element {
             ? invoke('strata:start', m.model)
             : null
     if (!go) {
+      makeMain()
       toast.success('Stitch’s text model', `${displayName(m)} — it loads with the first call.`)
       return
     }
     void go
+      .then((r) => {
+        // LM Studio can answer that it has no such model without failing the call.
+        const s = r as LlmLoadState | undefined
+        if (m.connectorKind === 'lmstudio' && s?.state === 'error') throw new Error(s.error ?? 'LM Studio couldn’t load it')
+        // Cancelled, or another model took its place.
+        if (m.connectorKind === 'llamacpp' && (r as LlamaStatus).modelId !== m.model) return
+        if (m.connectorKind === 'llamacpp' && (r as LlamaStatus).state !== 'running') return
+        makeMain()
+      })
       .catch((err) => {
         const msg = errorText(err)
-        if (!/stopped/i.test(msg)) toast.error('Couldn’t load it', msg)
+        setFailed((f) => ({ ...f, [m.id]: { name: m.model!, error: msg } }))
+        toast.error(`Couldn’t load ${displayName(m)}`, msg)
       })
       .finally(read)
   }
@@ -1236,7 +1374,7 @@ export function ModelServer(): React.JSX.Element {
         <Loader size={28} />
       </div>
     )
-  const empty = !loading.length && !loadedModels.length
+  const empty = !cards.length
   return (
     <div className="flex h-full min-h-0 max-md:h-auto max-md:flex-col">
       <div className="flex min-w-0 flex-1 flex-col gap-3 px-4 pt-4 max-md:px-0 max-md:pt-0">
@@ -1253,20 +1391,21 @@ export function ModelServer(): React.JSX.Element {
           ) : (
             <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pb-2">
               <AnimatePresence initial={false}>
-                {loading.map((l) => (
-                  <ModelCard key={l.key} id={l.id} m={l.model} name={l.name} loading={l} parallel={l.parallel} selected={selected?.id === l.id} onSelect={() => setPicked(l.id)} onEject={() => eject(l.id)} ejecting={ejecting === l.id} base={base} keyed={keyed} />
-                ))}
-                {loadedModels.map((m) => (
+                {cards.map((c) => (
                   <ModelCard
-                    key={m.id}
-                    id={m.id}
-                    m={m}
-                    name={m.model ?? m.id}
-                    parallel={m.connectorKind === 'llamacpp' ? (llama?.slots ?? undefined) : undefined}
-                    selected={selected?.id === m.id}
-                    onSelect={() => setPicked(m.id)}
-                    onEject={() => eject(m.id)}
-                    ejecting={ejecting === m.id}
+                    key={c.id}
+                    card={c}
+                    activity={activity.filter((a) => a.model === c.id)}
+                    selected={selected?.id === c.id}
+                    onSelect={() => setPicked(c.id)}
+                    onEject={() => eject(c.id)}
+                    ejecting={ejecting === c.id}
+                    onRetry={() => c.model && load(c.model)}
+                    onDismiss={() => {
+                      forgetFailed(c.id)
+                      setPicked((p) => (p === c.id ? undefined : p))
+                    }}
+                    onReload={() => c.model && load(c.model, useSettings.getState().settings?.llama?.models?.[c.model.model ?? ''] ?? {})}
                     base={base}
                     keyed={keyed}
                   />
@@ -1281,7 +1420,7 @@ export function ModelServer(): React.JSX.Element {
       <aside className="w-[310px] shrink-0 border-l border-line max-md:w-full max-md:border-t max-md:border-l-0">
         <SidePanel
           m={selected}
-          loaded={!!selected && (!!selected.loaded || loading.some((l) => l.id === selected.id))}
+          loaded={!!selected && cards.some((c) => c.id === selected.id && c.state !== 'failed')}
           status={status}
           base={base}
           onEject={eject}

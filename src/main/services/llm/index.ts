@@ -12,7 +12,8 @@ import { listOpenAiModels, streamOpenAi } from './openai'
 import { lmStudioContext, lmStudioLoad, lmStudioLoadState, lmStudioUnloadModel, prepareLmStudio } from './lmstudio'
 import { ThinkSplitter, type ThinkSink } from './think'
 import { continuationRequest, fitNotes, llamaContinue, ThinkCounter } from './budget'
-import { learnedCap } from './common'
+import { isOverflow, learnedCap } from './common'
+import { activityPhase, activityToken, withActivity } from './activity'
 import { holdModel, type ModelHold } from './inuse'
 import { ggufLoaded, llamaModelInfo, llamaModels, llamaReady, llamaState } from '../llama'
 import { STRATA_CONNECTOR } from '@shared/strata'
@@ -101,15 +102,69 @@ interface Pass {
 export async function runLlm(req: LlmRequest, sink: ThinkSink, signal: AbortSignal): Promise<LlmResult> {
   const c = connector(req.connectorId)
   const hold = holdModel(c.id, c.kind, req.model)
-  try {
-    return await runLlmOnce(req, sink, signal, hold)
-  } catch (err) {
-    if (!signal.aborted) console.warn(`[llm] ${c.name} · ${req.model}: ${err instanceof Error ? err.message : String(err)}`)
-    throw err
-  } finally {
-    hold.release()
-    if (c.id === STRATA_CONNECTOR) strata?.used()
+  let wrote = false
+  const counted: ThinkSink = {
+    ...sink,
+    text: (t) => {
+      wrote = true
+      activityToken()
+      sink.text(t)
+    },
+    reasoning: (t) => {
+      wrote = true
+      activityToken()
+      sink.reasoning(t)
+    }
   }
+  return withActivity(`${c.id}::${req.model}`, async () => {
+    try {
+      try {
+        return await runLlmOnce(req, counted, signal, hold)
+      } catch (err) {
+        // The estimate was short and the prompt didn't fit what's loaded: once more with room for it, before anyone hears of it.
+        const more = !wrote && !signal.aborted && isOverflow(err instanceof Error ? err.message : String(err)) ? roomier(req, c) : undefined
+        if (!more) throw err
+        console.warn(`[llm] ${c.name} · ${req.model}: the prompt didn't fit — loading it again with ${more.contextLength} tokens of context`)
+        return await runLlmOnce(more, counted, signal, hold)
+      }
+    } catch (err) {
+      if (!signal.aborted) console.warn(`[llm] ${c.name} · ${req.model}: ${err instanceof Error ? err.message : String(err)}`)
+      throw err
+    } finally {
+      hold.release()
+      if (c.id === STRATA_CONNECTOR) strata?.used()
+    }
+  })
+}
+
+/** The same request with twice the context, when the length is Stitch's choice and the model's window has room. */
+function roomier(req: LlmRequest, c: LlmConnector): LlmRequest | undefined {
+  if (!req.contextAuto || !req.contextLength || (c.kind !== 'llamacpp' && c.kind !== 'lmstudio')) return undefined
+  const window = chatWindow(true, c.kind === 'llamacpp' ? llamaModelInfo(req.model)?.contextLength : c.models?.find((m) => m.id === req.model)?.contextLength, undefined)
+  const now = Math.max(req.contextLength, c.kind === 'llamacpp' ? (llamaState().ctx ?? 0) : 0)
+  const next = Math.min(now * 2, window ?? now * 2)
+  return next > now ? { ...req, contextLength: next, contextAuto: false } : undefined
+}
+
+/**
+ * The context a request can't do without, when the length is Stitch's choice: its prompt and a short reply (the reply
+ * gets what's left of what's loaded). A model already in memory that holds this answers as it is, without a reload.
+ */
+function contextNeed(req: LlmRequest): number | undefined {
+  return req.contextAuto ? Math.ceil(promptTokens(req) * 1.08) + Math.min(req.maxTokens ?? 2048, 2048) + 64 : undefined
+}
+
+/**
+ * Get the model of a request into memory now, so a server answering other apps can still say why it couldn't before its
+ * reply has started (`services/serve`); `runLlm` then finds it ready.
+ */
+export async function readyForRequest(req: LlmRequest, signal: AbortSignal): Promise<void> {
+  const c = connector(req.connectorId)
+  if (c.kind === 'llamacpp') {
+    await ggufLoaded(req.model)
+    await untilStopped(llamaReady({ model: req.model, contextLength: req.contextLength, need: contextNeed(req) }), signal)
+  } else if (c.kind === 'lmstudio') await prepareLmStudio(c, getSecret(c.id), req, signal)
+  else if (c.id === STRATA_CONNECTOR && strata) await strata.ready(req.model, signal, promptTokens(req))
 }
 
 async function runLlmOnce(req: LlmRequest, sink: ThinkSink, signal: AbortSignal, hold: ModelHold): Promise<LlmResult> {
@@ -156,11 +211,12 @@ async function runLlmOnce(req: LlmRequest, sink: ThinkSink, signal: AbortSignal,
     }
   }
 
+  activityPhase('loading')
   // Stitch's llama.cpp engine starts on demand (its port may change between runs)
   // with the requested model and at least the requested context.
   if (c.kind === 'llamacpp') {
     // Stop while it loads ends this request's wait only: the load itself is shared with other requests.
-    await untilStopped(llamaReady({ model: req.model, contextLength: req.contextLength }), signal)
+    await untilStopped(llamaReady({ model: req.model, contextLength: req.contextLength, need: contextNeed(req) }), signal)
     c = connector(req.connectorId)
   }
   // Strata (Stitch-run): started when it isn't running, with room made when its model loads with this request.
@@ -176,6 +232,7 @@ async function runLlmOnce(req: LlmRequest, sink: ThinkSink, signal: AbortSignal,
   const conn = c
   // From here it streams from the loaded model: a reload for another request waits until it's done.
   hold.streaming()
+  activityPhase('prompt', loads ? prompt : undefined)
 
   // The reply has to fit what's really loaded (llama.cpp and LM Studio may hold more than asked) after the prompt — with
   // a margin, the estimate undercounts code and JSON. The thinking budget then leaves room for the answer.
@@ -386,6 +443,19 @@ export async function listModels(id: string, refresh = false): Promise<LlmModelI
   else if (c.kind === 'ollama') models = await listOllamaModels(c)
   else models = await listOpenAiModels(c, key)
   db('connectors').put({ ...c, models })
+  return models
+}
+
+/**
+ * A local server's model list read again, the connector's document changed only when the list did (every picker follows
+ * it). Throws when the server doesn't answer — what's saved then says nothing about what it has.
+ */
+export async function refreshModels(id: string): Promise<LlmModelInfo[]> {
+  const c = connector(id)
+  const key = getSecret(c.id)
+  const models = c.kind === 'ollama' ? await listOllamaModels(c) : await listOpenAiModels(c, key)
+  const now = connector(id)
+  if (JSON.stringify(now.models ?? []) !== JSON.stringify(models)) db('connectors').put({ ...now, models })
   return models
 }
 

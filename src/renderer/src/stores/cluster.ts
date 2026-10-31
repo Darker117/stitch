@@ -17,6 +17,14 @@ interface ClusterState {
 }
 
 let subscribed = false
+/** One subscription to the engines' events, whichever part of the app reads them first. */
+function subscribe(set: (s: Partial<ClusterState>) => void): void {
+  if (subscribed) return
+  subscribed = true
+  on('cluster:changed', (status) => set({ status }))
+  on('llama:status', (llama) => set({ llama }))
+  void invoke('llama:status').then((llama) => set({ llama }))
+}
 
 export const useCluster = create<ClusterState>((set) => ({
   status: null,
@@ -25,12 +33,7 @@ export const useCluster = create<ClusterState>((set) => ({
   incoming: [],
   set: (status) => set({ status }),
   refresh: async () => {
-    if (!subscribed) {
-      subscribed = true
-      on('cluster:changed', (status) => set({ status }))
-      on('llama:status', (llama) => set({ llama }))
-      void invoke('llama:status').then((llama) => set({ llama }))
-    }
+    subscribe(set)
     set({ status: await invoke('cluster:status') })
   }
 }))
@@ -50,7 +53,9 @@ export function useClusterLive(): ClusterStatus | null {
   return status
 }
 
+/** The text engine's live status (a page that shows it needs no other subscription). */
 export function useLlama(): LlamaStatus | null {
+  useEffect(() => subscribe(useCluster.setState), [])
   return useCluster((s) => s.llama)
 }
 

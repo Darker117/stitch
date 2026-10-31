@@ -201,6 +201,28 @@ export async function gpuMemory(): Promise<GpuMemory> {
   return { gpus, holders, others }
 }
 
+/**
+ * Before a text model loads: when no GPU it may use has room for `need` bytes, idle picture caches and the idle voice
+ * engine on this PC let go (they load again when they're next used). Nothing that's working is touched, nor LM Studio's
+ * or Ollama's models. A load used to fail with "Not enough memory" with a ComfyUI cache sitting on the free GPU.
+ */
+export async function makeRoomForText(need: number, usable: (key: string) => boolean): Promise<string[]> {
+  const gpus = (await gpuStats()).filter((g) => usable(`local:${g.index}`))
+  if (!gpus.length) return []
+  const best = Math.max(...gpus.map((g) => Math.max(0, g.memTotal - g.memUsed)))
+  if (best >= need * 1.05 + 2 ** 30) return []
+  const [voice, comfy] = await Promise.all([voiceHolder(), comfyHolders()])
+  const idle = [voice, ...comfy].filter((h): h is GpuHolder => !!h && !h.pc && !h.busy && (h.bytes ?? 1) > 0)
+  const freed: string[] = []
+  for (const h of idle) {
+    const r = await freeOne(h).catch((err: Error) => ({ ok: false, error: err.message }))
+    if (r.ok) freed.push(h.label)
+  }
+  // The driver hands the memory back a moment later.
+  if (freed.length) await new Promise((r) => setTimeout(r, 1000))
+  return freed
+}
+
 // ─── Letting go ──────────────────────────────────────────────────────────────
 
 /** Let go of one holder (also used by automated flows, services/flows, to make room). */

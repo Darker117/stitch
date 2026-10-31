@@ -143,8 +143,15 @@ function exclusive<T>(k: string, fn: () => Promise<T>): Promise<T> {
   return run
 }
 
+const loadHooks = new Set<(s: LlmLoadState) => void>()
+/** Hear LM Studio models come and go (the model server's list and log). */
+export function onLmStudioLoadState(fn: (s: LlmLoadState) => void): void {
+  loadHooks.add(fn)
+}
+
 function publish(s: LlmLoadState): LlmLoadState {
   emit('llm:loadState', s)
+  for (const fn of loadHooks) fn(s)
   return s
 }
 
