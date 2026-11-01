@@ -19,9 +19,10 @@ import { loadModel, Viewer, type Lighting, type ViewMode } from './engine/viewer
 import { useThree } from './store'
 
 /** The viewer of the model on screen, for the inspector (stats, export, rig, animate). `rev` moves when the model does. */
-export const useViewer = create<{ viewer: Viewer | null; rev: number; assetId?: string; bump: () => void }>((set) => ({
+export const useViewer = create<{ viewer: Viewer | null; rev: number; assetId?: string; splat: boolean; bump: () => void }>((set) => ({
   viewer: null,
   rev: 0,
+  splat: false,
   bump: () => set((s) => ({ rev: s.rev + 1 }))
 }))
 
@@ -60,6 +61,8 @@ export function Viewport({ asset, children, className, onLoaded }: { asset: Asse
   const view = useThree((s) => s.view)
   const setView = useThree((s) => s.setView)
   const idle = useIdle()
+  // a splat is drawn as it was captured: no surface to shade, light, wire or shadow
+  const splat = useViewer((s) => s.splat && s.assetId === asset?.id)
 
   // one renderer for the viewport's life
   useEffect(() => {
@@ -82,7 +85,7 @@ export function Viewport({ asset, children, className, onLoaded }: { asset: Asse
     return () => {
       mo.disconnect()
       ro.disconnect()
-      if (useViewer.getState().viewer === v) useViewer.setState({ viewer: null, assetId: undefined })
+      if (useViewer.getState().viewer === v) useViewer.setState({ viewer: null, assetId: undefined, splat: false })
       v.dispose()
     }
   }, [])
@@ -96,7 +99,7 @@ export function Viewport({ asset, children, className, onLoaded }: { asset: Asse
     if (!viewer) return
     if (!path || !id) {
       viewer.setModel(null)
-      useViewer.setState({ assetId: undefined })
+      useViewer.setState({ assetId: undefined, splat: false })
       useViewer.getState().bump()
       return
     }
@@ -105,9 +108,12 @@ export function Viewport({ asset, children, className, onLoaded }: { asset: Asse
     setError(null)
     loadModel(fileUrl(path), extOf(path))
       .then(async (m) => {
-        if (!live) return
+        if (!live) {
+          m.splat?.dispose()
+          return
+        }
         viewer.setModel(m)
-        useViewer.setState({ assetId: id })
+        useViewer.setState({ assetId: id, splat: !!m.splat })
         useViewer.getState().bump()
         onLoaded?.(viewer)
         // the library's poster, the first time this model is shown
@@ -158,31 +164,39 @@ export function Viewport({ asset, children, className, onLoaded }: { asset: Asse
       {asset && (
         <div className="absolute top-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1.5 max-md:top-2 max-md:scale-[0.92]" data-agent-label="3D view">
           <div className="glass flex items-center gap-1 rounded-2xl p-1 shadow-[0_8px_24px_-10px_rgb(0_0_0/0.6)]">
-            <Segmented size="sm" value={view.mode} onChange={(mode) => setView({ mode })} items={MODES} />
-            <span className="mx-0.5 h-5 w-px bg-line" />
-            <Menu
-              trigger={
-                <IconButton label="Lighting" size="sm">
-                  <Lightbulb className="size-3.5" />
-                </IconButton>
-              }
-            >
-              <MenuLabel>Lighting</MenuLabel>
-              {LIGHTS.map((l) => (
-                <MenuItem key={l.value} onSelect={() => setView({ lighting: l.value })} description={l.hint} right={view.lighting === l.value ? <Check className="size-3.5 text-accent" /> : undefined}>
-                  {l.label}
-                </MenuItem>
-              ))}
-            </Menu>
+            {!splat && (
+              <>
+                <Segmented size="sm" value={view.mode} onChange={(mode) => setView({ mode })} items={MODES} />
+                <span className="mx-0.5 h-5 w-px bg-line" />
+                <Menu
+                  trigger={
+                    <IconButton label="Lighting" size="sm">
+                      <Lightbulb className="size-3.5" />
+                    </IconButton>
+                  }
+                >
+                  <MenuLabel>Lighting</MenuLabel>
+                  {LIGHTS.map((l) => (
+                    <MenuItem key={l.value} onSelect={() => setView({ lighting: l.value })} description={l.hint} right={view.lighting === l.value ? <Check className="size-3.5 text-accent" /> : undefined}>
+                      {l.label}
+                    </MenuItem>
+                  ))}
+                </Menu>
+              </>
+            )}
             <IconButton label="Grid" size="sm" active={view.grid} onClick={() => setView({ grid: !view.grid })}>
               <Grid3x3 className="size-3.5" />
             </IconButton>
-            <IconButton label="Shadow" size="sm" active={view.shadow} onClick={() => setView({ shadow: !view.shadow })}>
-              <SunDim className="size-3.5" />
-            </IconButton>
-            <IconButton label="Wireframe over the model" size="sm" active={view.wire} onClick={() => setView({ wire: !view.wire })}>
-              <Scan className="size-3.5" />
-            </IconButton>
+            {!splat && (
+              <>
+                <IconButton label="Shadow" size="sm" active={view.shadow} onClick={() => setView({ shadow: !view.shadow })}>
+                  <SunDim className="size-3.5" />
+                </IconButton>
+                <IconButton label="Wireframe over the model" size="sm" active={view.wire} onClick={() => setView({ wire: !view.wire })}>
+                  <Scan className="size-3.5" />
+                </IconButton>
+              </>
+            )}
             <IconButton label="Turntable" size="sm" active={view.turntable} onClick={() => setView({ turntable: !view.turntable })}>
               <RotateCw className="size-3.5" />
             </IconButton>

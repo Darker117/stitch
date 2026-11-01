@@ -9,6 +9,8 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js'
 import { PLYLoader } from 'three/addons/loaders/PLYLoader.js'
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
+import { SplatObject } from './splat'
+import { parseDotSplat, parseSplatPly } from './splat-data'
 
 export type ViewMode = 'textured' | 'clay' | 'normals' | 'wireframe'
 export type Lighting = 'studio' | 'soft' | 'dramatic' | 'night'
@@ -23,11 +25,15 @@ export interface ModelStats {
   size: [number, number, number]
   bones: number
   animations: number
+  /** Gaussians, when it's a splat (no vertices or triangles then). */
+  splats: number
 }
 
 export interface LoadedModel {
   root: THREE.Object3D
   clips: THREE.AnimationClip[]
+  /** Set when the file is a Gaussian splat: no surface to shade, clean or rig. */
+  splat?: SplatObject
 }
 
 /** A model file → three.js objects (GLB / glTF keep materials, rigs and animations). */
@@ -42,7 +48,18 @@ export async function loadModel(url: string, ext: string): Promise<LoadedModel> 
     return { root: g, clips: g.animations ?? [] }
   }
   if (e === 'obj') return { root: await new OBJLoader().loadAsync(url), clips: [] }
-  const geo = e === 'stl' ? await new STLLoader().loadAsync(url) : await new PLYLoader().loadAsync(url)
+  let geo: THREE.BufferGeometry
+  if (e === 'stl') geo = await new STLLoader().loadAsync(url)
+  else {
+    const bytes = await (await fetch(url)).arrayBuffer()
+    // a .ply is a Gaussian splat when it has their properties, else a mesh or point cloud
+    const data = e === 'splat' ? parseDotSplat(bytes) : parseSplatPly(bytes)
+    if (data) {
+      const splat = new SplatObject(data)
+      return { root: splat, clips: [], splat }
+    }
+    geo = new PLYLoader().parse(bytes)
+  }
   geo.computeVertexNormals()
   const hasColours = !!geo.getAttribute('color')
   return { root: new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: hasColours ? 0xffffff : 0xb8b4bf, vertexColors: hasColours, roughness: 0.7 })), clips: [] }
@@ -154,9 +171,15 @@ export class Viewer {
         o.castShadow = true
         o.receiveShadow = true
         // a model seen from inside or with flipped faces still shows
-        for (const mat of Array.isArray(o.material) ? o.material : [o.material]) if (mat) mat.side = THREE.DoubleSide
+        for (const mat of Array.isArray(o.material) ? o.material : [o.material]) {
+          if (!mat) continue
+          mat.side = THREE.DoubleSide
+          // unlit colours (a splat's mesh) are the colours to show, like the splat's: no exposure or tone curve on them
+          if ((mat as THREE.MeshBasicMaterial).isMeshBasicMaterial) mat.toneMapped = false
+        }
       }
     })
+    if (m.splat) m.splat.onSorted = () => this.requestRender()
     this.stage.add(root)
     this.model = root
     this.clips = m.clips
@@ -417,13 +440,21 @@ export class Viewer {
       textures: [...textures].map(([k, s]) => ({ name: NAMES[k.split(':')[0]] ?? k, size: s })),
       size: [size.x, size.y, size.z],
       bones,
-      animations: this.clips.length
+      animations: this.clips.length,
+      splats: this.splat?.count ?? 0
     }
+  }
+
+  /** The model when it's a Gaussian splat. */
+  get splat(): SplatObject | undefined {
+    return this.model instanceof SplatObject ? this.model : undefined
   }
 
   /** A square PNG of the model from three-quarter front (the library's poster). */
   async poster(px = 512): Promise<Uint8Array> {
-    const target = new THREE.WebGLRenderTarget(px, px, { samples: 4, colorSpace: THREE.SRGBColorSpace })
+    const splat = this.splat
+    // a splat's colours are display values already: an sRGB target would encode them a second time
+    const target = new THREE.WebGLRenderTarget(px, px, { samples: 4, colorSpace: splat ? THREE.NoColorSpace : THREE.SRGBColorSpace })
     const cam = this.camera.clone()
     cam.aspect = 1
     const box = this.bounds()
@@ -444,6 +475,8 @@ export class Viewer {
       this.wire = false
       this.applyMode()
     }
+    cam.updateMatrixWorld(true)
+    splat?.sortNow(cam)
     this.renderer.setRenderTarget(target)
     this.renderer.setClearColor(0x000000, 0)
     this.renderer.clear()
@@ -452,6 +485,15 @@ export class Viewer {
     this.renderer.readRenderTargetPixels(target, 0, 0, px, px, pixels)
     this.renderer.setRenderTarget(null)
     target.dispose()
+    if (splat) {
+      splat.sortNow(this.camera)
+      // the render is premultiplied; a PNG isn't — soft edges would come out dark
+      for (let i = 0; i < pixels.length; i += 4) {
+        const a = pixels[i + 3]
+        if (a === 0 || a === 255) continue
+        for (let c = 0; c < 3; c++) pixels[i + c] = Math.min(255, Math.round((pixels[i + c] * 255) / a))
+      }
+    }
     if (this.grid) this.grid.visible = !!grid
     if (mode !== 'textured' || wire) {
       this.mode = mode
@@ -533,7 +575,10 @@ export class Viewer {
       this.stage.remove(this.model)
       // put the materials back before letting go, so a kept model keeps its own
       for (const [mesh, mat] of this.originals) mesh.material = mat
-      if (free) disposeTree(this.model, this.originals)
+      if (free) {
+        disposeTree(this.model, this.originals)
+        if (this.model instanceof SplatObject) this.model.dispose()
+      }
     }
     this.originals = new Map()
     this.model = null

@@ -128,6 +128,13 @@ const F = {
   clipL14: f('hymotion', 'openai/clip-vit-large-patch14', 'model.safetensors', 1710540580, 'a2bf730a0c7debf160f7a6b50b3aaf3703e7e88ac73de7a314903141db026dcb', 'ckpts/clip-vit-large-patch14/model.safetensors'),
   // MSFlow (ly-corporation/MSFlow's MMDiT_xyz_pretrained, Apache-2.0, trained on HumanML3D) and the DistilBERT it reads
   // the words with (distilbert/distilbert-base-uncased, Apache-2.0) — laid out as on the hub under <models>/MSFlow/
+  // Idol (speridlabs/idol, Apache-2.0; its BiRefNet is the one TRELLIS.2 uses, so that file stays on the hub), and the
+  // DINOv3 ViT-H+ it reads pictures with: facebook/dinov3-vith16plus is gated with manual approval, TripoSplat's makers
+  // (VAST-AI, the network Idol is built on) publish the same encoder in ComfyUI's format under the DINOv3 License.
+  idolDenoiser: { ...f('diffusion_models', 'speridlabs/idol', 'denoiser.safetensors', 1482258308, 'ded2cacf671bf3978ebc62729087abdbd318ef4752e6805b4c9fc8ffa51fe716', 'idol_denoiser.safetensors'), revision: '2731c2291fc65a797c5cb627a5e5526fc1490902' },
+  idolDecoder: { ...f('idol', 'speridlabs/idol', 'decoder.safetensors', 203171696, '9da4d7676bfcadb1c3fdfbff796e6257dadf82d26ec05be7717c79b2b13a1c4e'), revision: '2731c2291fc65a797c5cb627a5e5526fc1490902' },
+  idolDecoderGs: { ...f('idol', 'speridlabs/idol', 'decoder_gs.safetensors', 949083036, '3087eb8ee5763206a53e4078acf2a1bf382dab5147d407ec13a2cf39c04cc544'), revision: '2731c2291fc65a797c5cb627a5e5526fc1490902' },
+  dinoV3H: { ...f('clip_vision', 'VAST-AI/TripoSplat', 'clip_vision/dino_v3_vit_h.safetensors', 1681247696, 'a29ef35101a16966972a0d50732a6f3a608ff7cfffb2afa9bbe9007cb842cc53'), revision: '56a96e603204ec410c4da60c13ea4fa09a2169a9' },
   msflowCkpt: { ...f('msflow', 'ly-corporation/MSFlow', 'checkpoints/t2m/MMDiT_xyz_pretrained/model/latest.tar', 548761266, '5e6da1dfc23cf20e45a40bc9a5f150caa0c88fa53052de62926b460c786f946c', 'MMDiT_xyz_pretrained/model/latest.tar'), revision: 'e272ad6d023a18af53d248ffdd7b36560d1cea4a' },
   msflowConfig: { ...f('msflow', 'ly-corporation/MSFlow', 'checkpoints/t2m/MMDiT_xyz_pretrained/config.yaml', 951, '18bd99f504ae86c68f2b3dc90d59054a5d726f51c3e09229a2832f9a09e60074', 'MMDiT_xyz_pretrained/config.yaml'), revision: 'e272ad6d023a18af53d248ffdd7b36560d1cea4a', role: 'config' },
   msflowLicense: { ...f('msflow', 'ly-corporation/MSFlow', 'LICENSE', 11356, '43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1', 'MMDiT_xyz_pretrained/LICENSE'), revision: 'e272ad6d023a18af53d248ffdd7b36560d1cea4a', role: 'license' },
@@ -489,6 +496,15 @@ export const CATALOG: CatalogEntry[] = [
     files: [F.pixal3dMvBf16, F.trellis2ShapeVae, F.trellis2TextureVae, F.dinoV3Naf, F.moge2, F.birefnet],
     license: 'MIT',
     url: 'https://huggingface.co/TencentARC/Pixal3D'
+  },
+  {
+    id: 'idol',
+    name: 'Idol (image to 3D splat)',
+    description: 'Speridlabs’ image-to-3D model for the 3D studio: a photoreal 3D Gaussian splat from one picture in under a minute, with the DINOv3 ViT-H+ image encoder, the Flux 2 VAE and BiRefNet. About 5.1 GB; about 5 GB of GPU memory. ComfyUI’s TripoSplat nodes and Stitch’s own node run it — nothing to install in ComfyUI.',
+    recipes: ['idol-3d'],
+    files: [F.idolDenoiser, F.idolDecoder, F.idolDecoderGs, F.dinoV3H, F.flux2Vae, F.birefnet],
+    license: 'Apache-2.0 (Idol, Flux 2 VAE) · DINOv3 License (image encoder) · MIT (BiRefNet)',
+    url: 'https://huggingface.co/speridlabs/idol'
   },
   {
     id: 'hy-motion-1',

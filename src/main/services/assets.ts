@@ -19,7 +19,7 @@ const KIND_BY_EXT: Record<string, AssetKind> = {
   '.png': 'image', '.jpg': 'image', '.jpeg': 'image', '.webp': 'image', '.gif': 'image', '.bmp': 'image', '.avif': 'image',
   '.mp4': 'video', '.webm': 'video', '.mov': 'video', '.mkv': 'video', '.m4v': 'video',
   '.mp3': 'audio', '.wav': 'audio', '.flac': 'audio', '.ogg': 'audio', '.m4a': 'audio', '.aac': 'audio', '.opus': 'audio',
-  '.glb': '3d', '.gltf': '3d', '.obj': '3d', '.fbx': '3d', '.stl': '3d', '.ply': '3d'
+  '.glb': '3d', '.gltf': '3d', '.obj': '3d', '.fbx': '3d', '.stl': '3d', '.ply': '3d', '.splat': '3d'
 }
 
 export function kindForPath(p: string): AssetKind | undefined {

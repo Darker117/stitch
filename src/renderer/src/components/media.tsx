@@ -29,7 +29,7 @@ export const ACCEPT: Record<AssetKind, string[]> = {
   image: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'],
   video: ['mp4', 'webm', 'mov', 'mkv', 'm4v'],
   audio: ['mp3', 'wav', 'flac', 'ogg', 'm4a', 'aac', 'opus'],
-  '3d': ['glb', 'gltf', 'obj', 'fbx', 'stl', 'ply']
+  '3d': ['glb', 'gltf', 'obj', 'fbx', 'stl', 'ply', 'splat']
 }
 
 export async function importFiles(paths: string[], meta?: Partial<Asset>): Promise<Asset[]> {

@@ -47,6 +47,8 @@ interface ThreeState {
   rigs: Record<ID, RigType>
   /** "Rebuild the mesh" settings (only what differs from the recipe's defaults). */
   cleanParams: Record<string, unknown>
+  /** "Make a mesh" settings (only what differs from the recipe's defaults). */
+  splatMeshParams: Record<string, unknown>
   setForm: (patch: Partial<CreateForm>) => void
   setMeshParams: (mesh: MeshModel, patch: Record<string, unknown>) => void
   resetMeshParams: (mesh: MeshModel) => void
@@ -55,17 +57,19 @@ interface ThreeState {
   setMotion: (patch: Partial<ThreeState['motion']>) => void
   setRig: (id: ID, rig: RigType) => void
   setCleanParams: (patch: Record<string, unknown> | null) => void
+  setSplatMeshParams: (patch: Record<string, unknown>) => void
 }
 
 const KEY = 'stitch.three.studio'
 
-const DEFAULTS: Pick<ThreeState, 'form' | 'view' | 'tab' | 'motion' | 'rigs' | 'cleanParams'> = {
+const DEFAULTS: Pick<ThreeState, 'form' | 'view' | 'tab' | 'motion' | 'rigs' | 'cleanParams' | 'splatMeshParams'> = {
   form: { source: 'text', prompt: '', variations: 1, mesh: 'trellis2', meshParams: {} },
   view: { mode: 'textured', lighting: 'studio', wire: false, grid: true, shadow: true, turntable: false },
   tab: 'model',
   motion: { model: 'library', speed: 1 },
   rigs: {},
-  cleanParams: {}
+  cleanParams: {},
+  splatMeshParams: {}
 }
 
 function load(): typeof DEFAULTS {
@@ -78,7 +82,8 @@ function load(): typeof DEFAULTS {
       tab: raw.tab ?? DEFAULTS.tab,
       motion: { ...DEFAULTS.motion, ...raw.motion },
       rigs: { ...raw.rigs },
-      cleanParams: { ...raw.cleanParams }
+      cleanParams: { ...raw.cleanParams },
+      splatMeshParams: { ...raw.splatMeshParams }
     }
   } catch {
     return DEFAULTS
@@ -87,7 +92,7 @@ function load(): typeof DEFAULTS {
 
 function save(s: ThreeState): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify({ form: s.form, view: s.view, tab: s.tab, motion: s.motion, rigs: s.rigs, cleanParams: s.cleanParams }))
+    localStorage.setItem(KEY, JSON.stringify({ form: s.form, view: s.view, tab: s.tab, motion: s.motion, rigs: s.rigs, cleanParams: s.cleanParams, splatMeshParams: s.splatMeshParams }))
   } catch {
     // private window / storage off: the form just isn't remembered
   }
@@ -121,6 +126,7 @@ export const useThree = create<ThreeState>((set, get) => {
       const cur = { ...get().cleanParams, ...patch }
       for (const [k, v] of Object.entries(patch)) if (v === undefined) delete cur[k]
       commit({ cleanParams: cur })
-    }
+    },
+    setSplatMeshParams: (patch) => commit({ splatMeshParams: { ...get().splatMeshParams, ...patch } })
   }
 })

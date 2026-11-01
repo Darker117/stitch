@@ -7,8 +7,12 @@
 #   texel of the new atlas takes the colour (and metallic / roughness) of the closest point on the original's surface.
 #   ComfyUI's own bakers do normal and ambient-occlusion maps from a high-poly mesh, not its colours; this reuses their
 #   UV rasteriser, closest-point BVH and gutter fill (ComfyUI 0.41+).
+# StitchPlainMesh + StitchSaveUnlit: for a splat's mesh (the "Make a mesh" recipe), whose baked colours hold their lighting.
 
+import copy
+import json
 import os
+import struct
 
 import numpy as np
 import torch
@@ -50,6 +54,70 @@ def _sample(img_bhwc, uv):
     uvw = torch.remainder(uv, 1.0)
     grid = (uvw * 2.0 - 1.0)[None, None]  # 1,1,K,2 (x = u, y = v; -1 = the top row)
     return torch.nn.functional.grid_sample(tex, grid, mode="bilinear", padding_mode="border", align_corners=False)[0, :, 0].T
+
+
+def _to_srgb(c):
+    return torch.where(c <= 0.0031308, c * 12.92, 1.055 * c.clamp_min(1e-8) ** (1 / 2.4) - 0.055)
+
+
+class StitchPlainMesh:
+    """A mesh without its vertex colours, before a baked texture goes on: glTF multiplies the two, which darkens it."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"mesh": ("MESH",)}}
+
+    RETURN_TYPES = ("MESH",)
+    RETURN_NAMES = ("mesh",)
+    FUNCTION = "plain"
+    CATEGORY = "Stitch"
+
+    def plain(self, mesh):
+        out = copy.copy(mesh)
+        out.vertex_colors = None
+        out.unlit = False
+        return (out,)
+
+
+def _mark_unlit(glb):
+    """A GLB's bytes with every material marked KHR_materials_unlit (its JSON chunk rewritten, its binary chunk as it was)."""
+    size = struct.unpack_from("<I", glb, 12)[0]
+    doc = json.loads(glb[20:20 + size])
+    for material in doc.get("materials", []):
+        material.setdefault("extensions", {})["KHR_materials_unlit"] = {}
+    used = doc.setdefault("extensionsUsed", [])
+    if "KHR_materials_unlit" not in used:
+        used.append("KHR_materials_unlit")
+    text = json.dumps(doc, separators=(",", ":")).encode("utf-8")
+    text += b" " * (-len(text) % 4)
+    rest = glb[20 + size:]
+    return b"".join([struct.pack("<4sII", b"glTF", 2, 20 + len(text) + len(rest)), struct.pack("<II", len(text), 0x4E4F534A), text, rest])
+
+
+class StitchSaveUnlit:
+    """Saves a textured mesh whose colours already hold their lighting (a splat's), marked unlit so nothing lights them
+    again and washes them out. ComfyUI's own Save 3D Model only marks vertex colours unlit, never a texture."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"mesh": ("MESH",), "filename_prefix": ("STRING", {"default": "stitch/3d/mesh"})}}
+
+    RETURN_TYPES = ()
+    FUNCTION = "save"
+    OUTPUT_NODE = True
+    CATEGORY = "Stitch"
+
+    def save(self, mesh, filename_prefix):
+        from comfy_extras.nodes_save_3d import mesh_item_to_glb_bytes
+
+        glb = mesh_item_to_glb_bytes(mesh, 0)
+        if glb is None:
+            raise ValueError("The mesh is empty")
+        out_dir, name, counter, subfolder, _ = folder_paths.get_save_image_path(filename_prefix, folder_paths.get_output_directory())
+        file = f"{name}_{counter:05}_.glb"
+        with open(os.path.join(out_dir, file), "wb") as f:
+            f.write(_mark_unlit(glb))
+        return {"ui": {"3d": [{"filename": file, "subfolder": subfolder, "type": "output"}]}}
 
 
 class StitchBakeFromMesh:
@@ -96,7 +164,9 @@ class StitchBakeFromMesh:
         orm = high_poly.metallic_roughness
         has_tex = texture is not None and huv is not None
         huv = huv.to(dev).float() if huv is not None else None
-        hcol = hcol.to(dev).float() if hcol is not None else None
+        # vertex colours are linear (glTF's COLOR_0), a base colour texture is sRGB; blended as sRGB between vertices,
+        # because a linear blend of a splat's fine light and dark comes out paler than the splat
+        hcol = _to_srgb(hcol.to(dev).float()[..., :3].clamp(0, 1)) if hcol is not None else None
 
         query = pos[mask]
         base = torch.empty((query.shape[0], 3), device=dev)
@@ -116,7 +186,7 @@ class StitchBakeFromMesh:
                     rough[s:s + QUERY_CHUNK] = o[:, 1:2]
                     metal[s:s + QUERY_CHUNK] = o[:, 2:3]
             elif hcol is not None:
-                base[s:s + QUERY_CHUNK] = (bc[:, :, None] * hcol[corners][..., :3]).sum(1).clamp(0, 1)
+                base[s:s + QUERY_CHUNK] = (bc[:, :, None] * hcol[corners]).sum(1).clamp(0, 1)
             else:
                 base[s:s + QUERY_CHUNK] = 0.8
         del tri, bvh, query
@@ -135,5 +205,5 @@ class StitchBakeFromMesh:
         return (image(base), image(metal), image(rough))
 
 
-NODE_CLASS_MAPPINGS = {"StitchLoadMesh": StitchLoadMesh, "StitchBakeFromMesh": StitchBakeFromMesh}
-NODE_DISPLAY_NAME_MAPPINGS = {"StitchLoadMesh": "Load Model as Mesh (Stitch)", "StitchBakeFromMesh": "Bake Colours from Mesh (Stitch)"}
+NODE_CLASS_MAPPINGS = {"StitchLoadMesh": StitchLoadMesh, "StitchPlainMesh": StitchPlainMesh, "StitchSaveUnlit": StitchSaveUnlit, "StitchBakeFromMesh": StitchBakeFromMesh}
+NODE_DISPLAY_NAME_MAPPINGS = {"StitchLoadMesh": "Load Model as Mesh (Stitch)", "StitchPlainMesh": "Drop Vertex Colours (Stitch)", "StitchSaveUnlit": "Save Unlit 3D Model (Stitch)", "StitchBakeFromMesh": "Bake Colours from Mesh (Stitch)"}

@@ -45,7 +45,7 @@ export interface Instance {
   argv?: string[]
 }
 
-const MODEL_FOLDERS = ['diffusion_models', 'text_encoders', 'vae', 'loras', 'checkpoints', 'upscale_models', 'audio_encoders', 'clip_vision', 'geometry_estimation', 'background_removal', 'hymotion', 'msflow']
+const MODEL_FOLDERS = ['diffusion_models', 'text_encoders', 'vae', 'loras', 'checkpoints', 'upscale_models', 'audio_encoders', 'clip_vision', 'geometry_estimation', 'background_removal', 'hymotion', 'msflow', 'idol']
 const MAX_INFLIGHT = 2
 /** An accepted job whose ComfyUI stays offline this long can't finish any more (a restarted ComfyUI forgets its queue). */
 const OFFLINE_GRACE = 90_000
@@ -908,8 +908,8 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
   if (inst.vramTotal && params.gpuVramGb === undefined) params.gpuVramGb = Math.round((inst.vramTotal / 1024 ** 3) * 10) / 10
   // Other GPUs lent to it (splitPartners): the recipe adds Stitch's split node.
   params.splitGpus = lending.has(job.id)
-  // Image and music recipes: pick random seeds here and remember them, so a result can be reproduced ("reuse seed").
-  if (recipe.kind === 'image' || recipe.kind === 'audio') {
+  // Image, music and 3D recipes: pick random seeds here and remember them, so a result can be reproduced ("reuse seed").
+  if (recipe.kind === 'image' || recipe.kind === 'audio' || recipe.kind === '3d') {
     const seeds: Record<string, number> = {}
     for (const spec of recipe.params) {
       if (spec.type !== 'seed') continue

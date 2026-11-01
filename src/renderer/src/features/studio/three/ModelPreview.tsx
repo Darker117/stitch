@@ -31,7 +31,10 @@ export default function ModelPreview({ asset, className }: { asset: Asset; class
     setState('loading')
     loadModel(fileUrl(asset.path), (asset.path.split('.').pop() ?? 'glb').toLowerCase())
       .then((m) => {
-        if (!live) return
+        if (!live) {
+          m.splat?.dispose()
+          return
+        }
         viewer.setModel(m)
         if (m.clips[0]) viewer.play(m.clips[0])
         setState('ready')

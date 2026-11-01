@@ -1714,7 +1714,8 @@ function meshParams(pixal: boolean, multi = false): ParamSpec[] {
 }
 
 const DINO_NAF = /dino_?v3.*naf/i
-const DINO = /dino_?v3/i
+/** The ViT-L TRELLIS.2 reads — Idol's ViT-H+ sits in the same folder and isn't one. */
+const DINO = /dino_?v3(?!.*vit_?h)/i
 const SHAPE_VAE = /trellis[_-]?2.*shape.*vae/i
 const TEXTURE_VAE = /trellis[_-]?2.*texture.*vae/i
 const MOGE = /moge/i
@@ -1749,7 +1750,7 @@ function meshGraph(p: Params, m: Models, pixal: boolean, multi = false): Graph {
   const crop = crops[0][1]
 
   // DINOv3 conditioning (Pixal3D also gets the picture's camera)
-  const dino = g.add('CLIPVisionLoader', { clip_name: pick(m, 'clip_vision', undefined, pixal ? [DINO_NAF] : [/dino_?v3_vit/i, DINO], pixal ? 'dino_v3_L_naf_fp32.safetensors' : 'dino_v3_vit_l.safetensors') })
+  const dino = g.add('CLIPVisionLoader', { clip_name: pick(m, 'clip_vision', undefined, pixal ? [DINO_NAF] : [/dino_?v3_vit_?l/i, DINO], pixal ? 'dino_v3_L_naf_fp32.safetensors' : 'dino_v3_vit_l.safetensors') })
   const camera = str(p.camera, multi ? 'rig' : 'moge')
   const estimated = (): unknown =>
     out(g.add('MoGeGeometryToFOV', {
@@ -1892,6 +1893,144 @@ const pixal3dMv: RecipeDef = {
     { folder: '__nodes', label: 'ComfyUI’s multi-view Pixal3D node (ComfyUI 0.41 or newer)', match: /^Pixal3DMultiViewConditioning$/ }
   ],
   build: (p, m) => meshGraph(p, m, true, true)
+}
+
+// ─── Idol (image → 3D Gaussian splat) ────────────────────────────────────────
+// Speridlabs' Idol is TripoSplat's network with its own weights, so it runs on ComfyUI 0.42's native TripoSplat nodes:
+// cut out → cropped → DINOv3 ViT-H+ and the Flux 2 VAE read it → KSampler → the decoder places the Gaussians. Its
+// `--cfg_strength` is (1 + w) v(cond) − w v(uncond), which is KSampler CFG w + 1; its `--rescale_t` is the flow shift.
+// Stitch's nodes load the denoiser at 16-bit and give "TripoSplat Decode" the decoder Idol ships as two files
+// (resources/comfy-nodes/stitch_splat).
+
+const IDOL_FILE = /idol[_-]?denoiser/i
+const DINO_H = /dino_?v3.*vit_?h/i
+/** How much room Idol's crop leaves around the object: crop side = its bounding box × this. */
+const IDOL_MARGIN = { synthetic: 1.2, real: 1.7 }
+const GAUSSIAN_COUNTS = [65536, 131072, 262144, 524288, 1048576]
+
+const idol: RecipeDef = {
+  id: 'idol-3d',
+  name: 'Idol',
+  kind: '3d',
+  mode: 'image-to-3d',
+  family: 'Idol',
+  refs: { syntax: 'none' },
+  description: 'Speridlabs’ image-to-3D model: a photoreal 3D Gaussian splat from one picture, sides it doesn’t show included, in under a minute.',
+  estSeconds: 45,
+  params: [
+    { key: 'image', label: 'Picture', type: 'image', required: true, help: 'One object, whole and centred. Its background is cut out.' },
+    {
+      key: 'mode', label: 'The picture is', type: 'select', default: 'synthetic',
+      options: [{ value: 'synthetic', label: 'A render or generated picture', hint: 'tight crop' }, { value: 'real', label: 'A photograph', hint: 'looser crop' }],
+      help: 'How much room the crop leaves around the object: what Idol was trained to expect from each.'
+    },
+    {
+      key: 'gaussians', label: 'Gaussians', type: 'select', default: '262144',
+      options: GAUSSIAN_COUNTS.map((n) => ({ value: String(n), label: n >= 1048576 ? '1 million' : `${Math.round(n / 1024)} k`, ...(n === 262144 ? { hint: 'recommended' } : {}) })),
+      help: 'More Gaussians look denser and make a bigger file: 262 k is about 18 MB, a million about 70 MB.'
+    },
+    P.seed(),
+    { key: 'removeBackground', label: 'Remove the background', type: 'bool', default: true, group: 'input', help: 'Cuts the object out (BiRefNet). Off = the picture’s own transparency.' },
+    { key: 'bgModel', label: 'Background remover', type: 'model', folder: 'background_removal', group: 'input', showIf: { key: 'removeBackground', truthy: true }, placeholder: 'Automatic' },
+    { key: 'steps', label: 'Sampling steps', type: 'int', default: 50, min: 8, max: 100, group: 'sampling', help: 'Fewer is faster and loses detail.' },
+    { key: 'guidance', label: 'Guidance', type: 'number', default: 3, min: 0, max: 10, step: 0.1, group: 'sampling', help: 'How closely it follows the picture.' },
+    { key: 'shift', label: 'Time shift', type: 'number', default: 3, min: 1, max: 10, step: 0.1, group: 'sampling', help: 'Higher favours the overall shape, lower the fine detail.' }
+  ],
+  requires: [
+    { folder: 'diffusion_models', label: 'Idol model', match: IDOL_FILE },
+    { folder: 'idol', label: 'Idol octree decoder', match: /(?:^|[\\/])decoder\.safetensors$/i },
+    { folder: 'idol', label: 'Idol Gaussian decoder', match: /(?:^|[\\/])decoder_gs\.safetensors$/i },
+    { folder: 'clip_vision', label: 'DINOv3 ViT-H+ image encoder', match: DINO_H },
+    { folder: 'vae', label: 'Flux 2 VAE', match: /^flux2-vae\.safetensors$|[\\/]flux2-vae\.safetensors$/i },
+    { folder: 'background_removal', label: 'BiRefNet background remover', match: /birefnet|lucida/i },
+    { folder: '__nodes', label: 'Stitch’s splat nodes (in ComfyUIs Stitch runs)', match: /^StitchIdolDecoder$/ },
+    { folder: '__nodes', label: 'ComfyUI’s TripoSplat nodes (ComfyUI 0.42 or newer)', match: /^VAEDecodeTripoSplat$/ }
+  ],
+  build(p, m) {
+    const g = new Graph()
+    const seed = seedOf(p.seed)
+    const img = g.add('LoadImage', { image: str(p.image) })
+    const mask: Link = p.removeBackground !== false
+      ? out(g.add('RemoveBackground', { bg_removal_model: out(g.add('LoadBackgroundRemovalModel', { bg_removal_name: pick(m, 'background_removal', p.bgModel, [/birefnet/i], 'birefnet.safetensors') })), image: out(img) }, 'Removing the background'))
+      : out(g.add('InvertMask', { mask: out(img, 1) }))
+    // erode 1 px, crop square around the object, composite on black. ComfyUI's Idol-shaped preprocess has the render margin built in.
+    const crop = str(p.mode, 'synthetic') === 'real'
+      ? g.add('ImageCropToMask', { images: out(img), masks: mask, width: 1024, height: 1024, pad_factor: IDOL_MARGIN.real, grow_mask: -1, background: '#000000' })
+      : g.add('TripoSplatPreprocessImage', { image: out(img), mask, erode_radius: 1, size: 1024 })
+    const cond = g.add('TripoSplatConditioning', {
+      clip_vision: out(g.add('CLIPVisionLoader', { clip_name: pick(m, 'clip_vision', undefined, [DINO_H], 'dino_v3_vit_h.safetensors') })),
+      vae: out(g.add('VAELoader', { vae_name: pick(m, 'vae', undefined, [/^flux2-vae\.safetensors$/i, /flux2-vae(?!_small)/i], 'flux2-vae.safetensors') })),
+      image: out(crop)
+    }, 'Reading the picture')
+    const unet = g.add('StitchIdolModel', { unet_name: pick(m, 'diffusion_models', undefined, [IDOL_FILE], 'idol_denoiser.safetensors') })
+    const samples = g.add('KSampler', {
+      model: out(g.add('ModelSamplingSD3', { model: out(unet), shift: clamp(num(p.shift, 3), 1, 10) })),
+      positive: out(cond, 0), negative: out(cond, 1), latent_image: out(cond, 2), seed,
+      steps: Math.round(clamp(num(p.steps, 50), 8, 100)), cfg: clamp(num(p.guidance, 3), 0, 10) + 1, sampler_name: 'euler', scheduler: 'simple', denoise: 1
+    }, 'Making the object')
+    const count = Number(str(p.gaussians, '262144'))
+    const splat = g.add('VAEDecodeTripoSplat', {
+      samples: out(samples), vae: out(g.add('StitchIdolDecoder', {})),
+      num_gaussians: GAUSSIAN_COUNTS.includes(count) ? count : 262144, seed
+    }, 'Placing the Gaussians')
+    g.add('StitchSaveSplat', { splat: out(splat), filename_prefix: 'stitch/3d/idol' }, 'Saving the splat')
+    return g
+  }
+}
+
+// A splat has no surface to rig, smooth or texture; this gives it one. ComfyUI's Extract Mesh from Splat: the Gaussians'
+// density on a grid → Surface Nets → loose bits off → Taubin smoothing → colours from the same grid, unlit like the splat.
+const splatMesh: RecipeDef = {
+  id: 'splat-mesh',
+  name: 'Make a mesh',
+  kind: '3d',
+  mode: 'splat-mesh',
+  family: 'Gaussian splat',
+  refs: { syntax: 'none' },
+  description: 'Turns a Gaussian splat into a textured mesh, so it can be cleaned up, rigged, animated and exported like any other model.',
+  estSeconds: 45,
+  params: [
+    { key: 'splat', label: 'Splat', type: 'file3d', required: true },
+    { key: 'resolution', label: 'Surface detail', type: 'select', default: '384', options: ['256', '384', '512', '768'].map((v) => ({ value: v, label: v, ...(v === '384' ? { hint: 'recommended' } : {}) })), help: 'The grid the surface is taken from. Higher is finer and needs more memory and time.' },
+    { key: 'smooth', label: 'Smoothing', type: 'int', default: 4, min: 0, max: 60, help: 'Passes that smooth the surface without shrinking it.' },
+    { key: 'faces', label: 'Faces', type: 'int', default: 300000, min: 0, max: 5000000, step: 1000, zeroLabel: 'Keep every face', help: 'Simplifies to at most this many triangles (games want 10k–100k). The texture keeps the detail. Keeping every face at 384 is 1.5 to 4 million triangles.' },
+    { key: 'textureSize', label: 'Texture', type: 'select', default: '2048', options: [...TEXTURE_SIZES.slice(0, 3), { value: 'none', label: 'None, colours on its vertices' }], help: 'The splat’s colours baked onto the mesh. Without a texture the colours are only as fine as the triangles, so keep every face.' },
+    { key: 'level', label: 'Tightness', type: 'number', default: 0.06, min: 0.01, max: 2, step: 0.01, group: 'mesh', help: 'Lower wraps fatter and joins more of it up, higher hugs the Gaussians tighter. Dark patches on shiny parts mean the surface fell inside: lower it. Under about 0.05 it starts to bulge.' },
+    { key: 'kernel', label: 'Gaussian reach', type: 'int', default: 8, min: 1, max: 8, group: 'mesh', help: 'How far a large Gaussian counts towards the surface. Lower it only for speed.' },
+    { key: 'minComponent', label: 'Drop pieces under', type: 'int', default: 500, min: 0, max: 100000, step: 50, group: 'mesh', help: 'Vertices. Removes floaters and the inner wall of the surface.' },
+    { key: 'minOpacity', label: 'Ignore Gaussians under', type: 'number', default: 0.02, min: 0, max: 1, step: 0.01, group: 'mesh', help: 'Opacity. Fainter ones don’t count towards the surface.' },
+    { key: 'colorSharpen', label: 'Colour sharpness', type: 'number', default: 2, min: 1, max: 8, step: 0.5, group: 'mesh', help: 'Higher takes each point’s colour from its strongest Gaussian instead of a blend.' }
+  ],
+  requires: [
+    { folder: '__nodes', label: 'Stitch’s splat nodes (in ComfyUIs Stitch runs)', match: /^StitchLoadSplat$/ },
+    { folder: '__nodes', label: 'Stitch’s mesh nodes (in ComfyUIs Stitch runs)', match: /^StitchPlainMesh$/ },
+    { folder: '__nodes', label: 'ComfyUI’s splat nodes (ComfyUI 0.42 or newer)', match: /^SplatToMesh$/ }
+  ],
+  build(p) {
+    const g = new Graph()
+    const splat = g.add('StitchLoadSplat', { file: str(p.splat) }, 'Reading the splat')
+    // every face, with the splat's colours: what the texture is baked from
+    const surface: Link = out(g.add('SplatToMesh', {
+      splat: out(splat), resolution: clamp(Math.round(num(p.resolution, 384) / 16) * 16, 64, 768), kernel: Math.round(clamp(num(p.kernel, 8), 1, 8)), smooth: Math.round(clamp(num(p.smooth, 4), 0, 60)),
+      level: clamp(num(p.level, 0.06), 0, 2), min_component: Math.round(clamp(num(p.minComponent, 500), 0, 100000)), min_opacity: clamp(num(p.minOpacity, 0.02), 0, 1), color_sharpen: clamp(num(p.colorSharpen, 2), 1, 8)
+    }, 'Extracting the surface'))
+    const faces = Math.max(0, Math.round(num(p.faces, 300000)))
+    const tex = str(p.textureSize, '2048') === 'none' ? 0 : Number(str(p.textureSize, '2048')) || 2048
+    let mesh = surface
+    if (faces > 0) mesh = out(g.add('DecimateMesh', { mesh, target_face_count: faces, placement_mode: 'midpoint' }, 'Simplifying'))
+    if (tex) mesh = out(g.add('StitchPlainMesh', { mesh }))
+    mesh = out(g.add('MeshSmoothNormals', { mesh, crease_angle: 180 }))
+    const prefix = 'stitch/3d/splat-mesh'
+    if (!tex) {
+      g.add('SaveGLB', { mesh, filename_prefix: prefix }, 'Saving the model')
+      return g
+    }
+    // the splat's colours hold its lighting: unlit, as ComfyUI's vertex colours are, or lights wash them out
+    const uv = g.add('UnwrapMesh', { mesh, segmenter: 'pec', resolution: tex, padding: 2, weld_distance: 0.0002 }, 'Unwrapping UVs')
+    const colours = g.add('StitchBakeFromMesh', { low_poly: out(uv), high_poly: surface, resolution: tex }, 'Baking its colours')
+    g.add('StitchSaveUnlit', { mesh: out(g.add('ApplyTextureToMesh', { mesh: out(uv), base_color: out(colours, 0) })), filename_prefix: prefix }, 'Saving the model')
+    return g
+  }
 }
 
 // ─── HY-Motion (text → human motion) ─────────────────────────────────────────
@@ -2087,7 +2226,7 @@ const LATENTSYNC_NODES = /^(?:LatentSyncEnhanced|AVLatentSync)$/
 export const HELPER_FILES = /(?:^|[\\/])latentsync-[\d.]+[\\/]/i
 
 /** Node classes from ComfyUI extensions that recipes need: the queue asks each ComfyUI for them (`jobs.ts refreshModels`). */
-export const EXTENSION_CLASSES = ['LatentSyncEnhanced', 'AVLatentSync', 'StitchSplitGPUs', 'HYMotionGenerate', 'HYMotionExportGLB', 'StitchFilePath', 'StitchKeep3D', 'StitchMSFlow', 'StitchLoadMesh', 'StitchBakeFromMesh', 'RemeshMesh']
+export const EXTENSION_CLASSES = ['LatentSyncEnhanced', 'AVLatentSync', 'StitchSplitGPUs', 'HYMotionGenerate', 'HYMotionExportGLB', 'StitchFilePath', 'StitchKeep3D', 'StitchMSFlow', 'StitchLoadMesh', 'StitchPlainMesh', 'StitchBakeFromMesh', 'RemeshMesh', 'StitchIdolModel', 'StitchIdolDecoder', 'StitchSaveSplat', 'StitchLoadSplat', 'VAEDecodeTripoSplat', 'SplatToMesh']
 
 /**
  * Every node class the queue asks a ComfyUI about (the `__nodes` pseudo folder): the classes above plus each one a
@@ -2891,7 +3030,7 @@ const minimaxMusic: RecipeDef = {
 /** Pure helpers for scripts that check the audio graphs. */
 export const audioTestHooks = { flowSigmas, keyOf, languageOf, guessBpm, styleWith, minimaxCaption }
 
-export const RECIPES: RecipeDef[] = [krea2, klein, qwenT2i, qwenEdit, kontext, anima, sdxl, mossImage, ideogram4, h3Fast, h3Ref, h3Ref2va, lipSync, aceStep, yue2, minimaxMusic, stableAudio, trellis2, pixal3d, pixal3dMv, hyMotion, msflow, meshClean]
+export const RECIPES: RecipeDef[] = [krea2, klein, qwenT2i, qwenEdit, kontext, anima, sdxl, mossImage, ideogram4, h3Fast, h3Ref, h3Ref2va, lipSync, aceStep, yue2, minimaxMusic, stableAudio, trellis2, pixal3d, pixal3dMv, idol, hyMotion, msflow, meshClean, splatMesh]
 
 RECIPES.push(...anyModelRecipes())
 

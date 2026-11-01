@@ -1,4 +1,4 @@
-// The 3D studio's Models window: every model it can use — the 3D models (TRELLIS.2, Pixal3D, Pixal3D multi-view), the
+// The 3D studio's Models window: every model it can use — the 3D models (TRELLIS.2, Pixal3D, Pixal3D multi-view, Idol), the
 // picture model that paints a description first, and the animation models (MSFlow, HY-Motion) — with what's installed,
 // what each download brings (its shared helpers too: the TRELLIS.2 VAEs, DINOv3, BiRefNet, MoGe), progress, and
 // "Download everything missing". Each download goes through the same install dialog as Generate's (version, folder,
@@ -38,7 +38,7 @@ interface Row {
 }
 
 const SECTIONS: { id: Section; title: string; icon: React.ReactNode; note: string }[] = [
-  { id: 'make', title: 'Make a 3D model', icon: <Box />, note: 'One of these turns a picture (or views) into a textured model.' },
+  { id: 'make', title: 'Make a 3D model', icon: <Box />, note: 'One of these turns a picture (or views) into a 3D model: a textured mesh, or Idol’s photoreal splat.' },
   { id: 'picture', title: 'Paint the picture', icon: <ImageIcon />, note: '“Describe it” paints a picture first with an image model.' },
   { id: 'animate', title: 'Animate', icon: <Footprints />, note: 'The motion library and keyframes by AI use your text model; these run on the GPU.' }
 ]
@@ -361,7 +361,7 @@ export function ModelsDialog({ open, onOpenChange }: { open: boolean; onOpenChan
               </span>
               <span className="label-caps">Clean, rig and export</span>
             </div>
-            <p className="mt-0.5 text-[11px] leading-snug text-fg-3">Nothing to download: Quick clean, rigging and export run in Stitch; Rebuild the mesh uses ComfyUI 0.41’s mesh nodes and Stitch’s own.</p>
+            <p className="mt-0.5 text-[11px] leading-snug text-fg-3">Nothing to download: Quick clean, rigging and export run in Stitch; Rebuild the mesh and Make a mesh use ComfyUI’s mesh nodes and Stitch’s own.</p>
           </section>
           {home && (
             <p className="text-[11px] leading-relaxed text-fg-3">

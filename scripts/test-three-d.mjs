@@ -19,7 +19,8 @@ await build({
       `export * as recipes from '${join(root, 'src/main/services/comfy/recipes.ts').replace(/\\/g, '/')}'`,
       `export * as three from '${join(root, 'src/shared/three-d.ts').replace(/\\/g, '/')}'`,
       `export * as wf from '${join(root, 'src/shared/comfy-workflows.ts').replace(/\\/g, '/')}'`,
-      `export * as clean from '${join(root, 'src/renderer/src/features/studio/three/engine/cleanup.ts').replace(/\\/g, '/')}'`
+      `export * as clean from '${join(root, 'src/renderer/src/features/studio/three/engine/cleanup.ts').replace(/\\/g, '/')}'`,
+      `export * as splats from '${join(root, 'src/renderer/src/features/studio/three/engine/splat-data.ts').replace(/\\/g, '/')}'`
     ].join('\n'),
     resolveDir: root,
     loader: 'ts'
@@ -31,7 +32,7 @@ await build({
   logLevel: 'error',
   plugins: [{ name: 'shared', setup: (b) => b.onResolve({ filter: /^@shared\// }, (a) => ({ path: join(root, 'src/shared', a.path.slice(8)) + '.ts' })) }]
 })
-const { recipes, three, wf, clean } = await import(pathToFileURL(join(dir, 'b.mjs')).href)
+const { recipes, three, wf, clean, splats } = await import(pathToFileURL(join(dir, 'b.mjs')).href)
 rmSync(dir, { recursive: true, force: true })
 
 let failed = 0
@@ -291,6 +292,115 @@ section('quick clean-up')
   ok(outward === base && unit === base, `normals are unit length and face outwards (${outward} outward, ${unit} unit of ${base})`)
   const none = clean.cleanMesh(P, I, topo, { minFaces: 0, smooth: 0 })
   ok(none.removedFaces === 0 && none.positions.every((v, i) => Math.abs(v - P[i]) < 1e-6), 'all off = the model as it was')
+}
+
+section('Idol (a Gaussian splat on ComfyUI’s TripoSplat nodes)')
+{
+  const r = recipes.recipeById('idol-3d')
+  const files = { ...MODELS, diffusion_models: [...MODELS.diffusion_models, 'idol_denoiser.safetensors'], clip_vision: [...MODELS.clip_vision, 'dino_v3_vit_h.safetensors'], vae: [...MODELS.vae, 'flux2-vae_small.safetensors', 'flux2-vae.safetensors'], idol: ['decoder.safetensors', 'decoder_gs.safetensors'] }
+  const g = r.build({ ...defaults(r), image: 'stitch/chair.png', seed: 7 }, files)
+  ok(one(g, 'StitchIdolModel').inputs.unet_name === 'idol_denoiser.safetensors' && !one(g, 'UNETLoader'), 'its own denoiser at 16-bit, not the first model in the folder')
+  ok(one(g, 'CLIPVisionLoader').inputs.clip_name === 'dino_v3_vit_h.safetensors', 'reads pictures with the ViT-H+')
+  ok(one(g, 'VAELoader').inputs.vae_name === 'flux2-vae.safetensors', 'the full Flux 2 VAE, not the small one')
+  const k = one(g, 'KSampler').inputs
+  ok(k.cfg === 4 && k.steps === 50 && k.sampler_name === 'euler', 'Idol’s guidance 3.0 is KSampler CFG 4; 50 Euler steps')
+  ok(one(g, 'ModelSamplingSD3').inputs.shift === 3, 'its time shift')
+  ok(one(g, 'VAEDecodeTripoSplat').inputs.num_gaussians === 262144 && one(g, 'VAEDecodeTripoSplat').inputs.seed === 7, '262 k Gaussians, seeded')
+  ok(one(g, 'TripoSplatPreprocessImage').inputs.erode_radius === 1 && !one(g, 'ImageCropToMask'), 'a render: Idol’s tight crop')
+  ok(one(g, 'StitchSaveSplat').inputs.filename_prefix.startsWith('stitch/3d/'), 'saved as a splat')
+  const photo = r.build({ ...defaults(r), image: 'stitch/chair.png', mode: 'real', gaussians: '1048576', removeBackground: false }, files)
+  ok(one(photo, 'ImageCropToMask').inputs.pad_factor === 1.7 && one(photo, 'ImageCropToMask').inputs.grow_mask === -1 && !one(photo, 'TripoSplatPreprocessImage'), 'a photo: the looser crop')
+  ok(one(photo, 'InvertMask') && !one(photo, 'RemoveBackground'), 'background off: the picture’s own alpha (LoadImage’s mask is inverted)')
+  ok(one(photo, 'VAEDecodeTripoSplat').inputs.num_gaussians === 1048576, 'a million Gaussians')
+  ok(three.meshModel('idol')?.splat && three.meshModel('idol-3d')?.name === 'Idol', 'listed as a model that makes splats')
+  ok(three.meshVramGb(defaults(r), 'idol') === 5, 'about 5 GB, as measured')
+  ok(three.meshVramGb({ gaussians: '1048576' }, 'idol') > three.meshVramGb({ gaussians: '65536' }, 'idol'), 'more Gaussians, a little more memory')
+  ok(three.meshFit(defaults(r), [{ name: 'RTX 3060', totalGb: 12 }], 'idol').verdict === 'fits', 'fits a 12 GB card')
+  ok(three.meshFit(defaults(r), [{ name: 'GTX 1650', totalGb: 4 }], 'idol').verdict === 'unlikely', 'too big for 4 GB')
+  ok(three.meshFit(defaults(r), [{ name: 'RTX 3060', totalGb: 8 }], 'idol').verdict === 'fits', 'fits an 8 GB card')
+  // the ViT-H+ next to the ViT-L mustn't confuse TRELLIS.2
+  const t = trellis.build({ ...defaults(trellis), image: 'a.png' }, { ...MODELS, clip_vision: ['dino_v3_vit_h.safetensors', 'dino_v3_vit_l.safetensors'] })
+  ok(one(t, 'CLIPVisionLoader').inputs.clip_name === 'dino_v3_vit_l.safetensors', 'TRELLIS.2 keeps its ViT-L with the ViT-H+ in the folder')
+  const need = trellis.requires.find((q) => q.folder === 'clip_vision')
+  ok(!need.match.test('dino_v3_vit_h.safetensors') && need.match.test('dino_v3_L_naf_fp32.safetensors'), 'the ViT-H+ alone doesn’t count as TRELLIS.2’s encoder')
+  if (info) {
+    const { issues, missingClasses } = wf.validateWorkflow(g.nodes, info)
+    const errors = issues.filter((i) => i.level === 'error' && !/isn’t one of|not one of|installed/i.test(i.message))
+    ok(!missingClasses.length, `Idol: every node class exists in this ComfyUI${missingClasses.length ? ` (missing ${missingClasses.join(', ')})` : ''}`)
+    ok(!errors.length, `Idol: ComfyUI would accept the graph${errors.length ? `: ${errors.map((e) => e.message).join('; ')}` : ''}`)
+  }
+}
+
+section('make a mesh from a splat')
+{
+  const r = recipes.recipeById('splat-mesh')
+  const g = r.build({ ...defaults(r), splat: 'stitch/chair.ply' }, MODELS)
+  ok(one(g, 'StitchLoadSplat').inputs.file === 'stitch/chair.ply', 'reads the uploaded splat')
+  const s = one(g, 'SplatToMesh').inputs
+  ok(s.resolution === 384 && s.smooth === 4 && s.min_component === 500, 'ComfyUI’s surface settings')
+  ok(s.level === 0.06 && s.kernel === 8, 'wraps low and reaches far: ComfyUI’s 0.4 / 5 drops into shiny surfaces, showing dark patches (measured on real Idol splats)')
+  ok(one(g, 'DecimateMesh').inputs.target_face_count === 300000 && one(g, 'MeshSmoothNormals'), 'simplified to 300 k by default (the raw surface is 1.5–4 million), with normals')
+  const id = (cls) => Object.keys(g.nodes).find((k) => g.nodes[k].class_type === cls)
+  const bake = one(g, 'StitchBakeFromMesh').inputs
+  ok(bake.high_poly[0] === id('SplatToMesh') && bake.low_poly[0] === id('UnwrapMesh') && bake.resolution === 2048, 'colours baked from the whole surface onto the simplified one (a 2K texture keeps what vertex colours lose at 300 k)')
+  ok(one(g, 'StitchPlainMesh').inputs.mesh[0] === id('DecimateMesh'), 'its vertex colours go first: glTF multiplies them with the texture')
+  ok(one(g, 'StitchSaveUnlit').inputs.mesh[0] === id('ApplyTextureToMesh') && !one(g, 'SaveGLB'), 'saved unlit: its colours hold their lighting')
+  const low = r.build({ ...defaults(r), splat: 'a.ply', faces: 50000, resolution: '512', textureSize: '4096' }, MODELS)
+  ok(one(low, 'DecimateMesh').inputs.target_face_count === 50000 && one(low, 'SplatToMesh').inputs.resolution === 512 && one(low, 'StitchBakeFromMesh').inputs.resolution === 4096 && one(low, 'UnwrapMesh').inputs.resolution === 4096, 'its settings reach the nodes')
+  ok(!one(r.build({ ...defaults(r), splat: 'a.ply', faces: 0 }, MODELS), 'DecimateMesh'), 'keeps every face when asked')
+  const plain = r.build({ ...defaults(r), splat: 'a.ply', textureSize: 'none' }, MODELS)
+  ok(one(plain, 'SaveGLB') && !one(plain, 'UnwrapMesh') && !one(plain, 'StitchPlainMesh'), 'no texture: the colours stay on its vertices')
+  if (info) {
+    const { issues, missingClasses } = wf.validateWorkflow(g.nodes, info)
+    const errors = issues.filter((i) => i.level === 'error' && !/isn’t one of|not one of|installed/i.test(i.message))
+    ok(!missingClasses.length, `Make a mesh: every node class exists in this ComfyUI${missingClasses.length ? ` (missing ${missingClasses.join(', ')})` : ''}`)
+    ok(!errors.length, `Make a mesh: ComfyUI would accept the graph${errors.length ? `: ${errors.map((e) => e.message).join('; ')}` : ''}`)
+  }
+}
+
+section('splat files')
+{
+  // three Gaussians in the file's Y-down frame: a plain one at y = -0.4 (the top), a stretched one turned 90° about Z, a faint one
+  const names = ['x', 'y', 'z', 'nx', 'ny', 'nz', 'f_dc_0', 'f_dc_1', 'f_dc_2', 'opacity', 'scale_0', 'scale_1', 'scale_2', 'rot_0', 'rot_1', 'rot_2', 'rot_3']
+  const s45 = Math.SQRT1_2
+  const rows = [
+    [0.1, -0.4, 0.2, 0, 0, 0, 1.77, 0, -1.77, 2, Math.log(0.01), Math.log(0.02), Math.log(0.03), 1, 0, 0, 0],
+    [0, 0.4, 0, 0, 0, 0, 0, 0, 0, 0, Math.log(0.05), Math.log(0.01), Math.log(0.01), s45, 0, 0, s45],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, -8, Math.log(0.01), Math.log(0.01), Math.log(0.01), 1, 0, 0, 0]
+  ]
+  const head = `ply\nformat binary_little_endian 1.0\nelement vertex ${rows.length}\n${names.map((n) => `property float ${n}\n`).join('')}end_header\n`
+  const bytes = new Uint8Array(head.length + rows.length * names.length * 4)
+  bytes.set(new TextEncoder().encode(head))
+  const view = new DataView(bytes.buffer)
+  rows.flat().forEach((v, i) => view.setFloat32(head.length + i * 4, v, true))
+  const d = splats.parseSplatPly(bytes.buffer)
+  const near = (a, b, e = 1e-5) => Math.abs(a - b) < e
+  ok(d?.count === 3, 'reads a standard 3DGS .ply')
+  ok(near(d.positions[0], 0.1) && near(d.positions[1], 0.4) && near(d.positions[2], -0.2), 'turned Y-up: the file’s −y is up here, z flips with it')
+  const t = (i, k) => d.texels[i * splats.SPLAT_STRIDE + k]
+  ok(near(t(0, 3), 1 / (1 + Math.exp(-2))) && t(2, 3) < 0.001, 'opacity through the sigmoid')
+  ok(near(t(0, 10), 0.5 + 0.28209479 * 1.77, 1e-4) && near(t(0, 12), 0.5 - 0.28209479 * 1.77, 1e-4) && near(t(1, 11), 0.5, 1e-5), 'colours from the spherical harmonic')
+  ok(near(t(0, 4), 1e-4) && near(t(0, 7), 4e-4) && near(t(0, 9), 9e-4) && near(t(0, 5), 0) && near(t(0, 6), 0) && near(t(0, 8), 0), 'an unrotated Gaussian’s covariance is its squared scales')
+  ok(near(t(1, 4), 1e-4) && near(t(1, 7), 25e-4), 'a turned one swaps its axes')
+  const swapped = splats.parseSplatPly(bytes.buffer)
+  const order = new Uint32Array(3)
+  new splats.SplatSorter(swapped.positions).sort(0, 1, 0, order)
+  ok(swapped.positions[order[0] * 3 + 1] <= swapped.positions[order[1] * 3 + 1] && swapped.positions[order[1] * 3 + 1] <= swapped.positions[order[2] * 3 + 1], 'sorted back to front: the most negative view depth first')
+  const dot = splats.plyToDotSplat(bytes.buffer)
+  ok(dot.length === 96, '.splat: 32 bytes a Gaussian')
+  const back = splats.parseDotSplat(dot.buffer)
+  ok(back.count === 3 && [...back.positions].some((v) => near(v, 0.4)) && back.texels[3] > 0.8, '.splat reads back: biggest, most opaque first')
+  // a mesh .ply isn't a splat (the viewer hands it to the mesh loader)
+  const mesh = new TextEncoder().encode('ply\nformat binary_little_endian 1.0\nelement vertex 1\nproperty float x\nproperty float y\nproperty float z\nend_header\n\0\0\0\0\0\0\0\0\0\0\0\0')
+  ok(splats.parseSplatPly(mesh.buffer) === null, 'a mesh .ply isn’t taken for a splat')
+  ok(splats.parseSplatPly(new TextEncoder().encode('ply\nformat ascii 1.0\nelement vertex 0\nend_header\n').buffer) === null, 'an ascii .ply isn’t either')
+  let cut = false
+  try {
+    splats.parseSplatPly(bytes.buffer.slice(0, bytes.length - 8))
+  } catch {
+    cut = true
+  }
+  ok(cut, 'a splat file cut short says so')
 }
 
 section('tables')

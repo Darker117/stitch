@@ -1,6 +1,6 @@
 // The 3D studio's Create panel: describe a thing (a picture is painted first — any image model, its settings) or
 // start from pictures — the front, and for Pixal3D multi-view the sides and back too, from the library, a character's
-// sheet or any stack (`ViewsDialog`) — pick TRELLIS.2, Pixal3D or Pixal3D multi-view (with a word on whether it fits
+// sheet or any stack (`ViewsDialog`) — pick TRELLIS.2, Pixal3D, Pixal3D multi-view or Idol (with a word on whether it fits
 // this PC's GPU, and an install button when its files are missing; every model's download in `ModelsDialog`), set
 // anything the model has, then make it. Text → picture → model runs as one queue chain (paint → unload → model), so it
 // finishes with the studio closed; several pictures wait for a pick.
@@ -176,7 +176,7 @@ export function CreatePanel({ onStarted }: { onStarted?: (jobs: ID[]) => void })
     else void start()
   }
 
-  const lower = values.detail !== '1024'
+  const lower = values.detail !== undefined && values.detail !== '1024'
 
   return (
     <div className="flex flex-col gap-5 p-4 pb-6">
@@ -371,7 +371,7 @@ export function CreatePanel({ onStarted }: { onStarted?: (jobs: ID[]) => void })
       >
         <div className="space-y-2 px-5 pb-2 text-[12.5px] leading-relaxed text-fg-2">
           <p>{warn?.note}</p>
-          <p className="text-fg-3">If it runs out of memory the job fails and nothing else is affected — you can lower the detail or the texture size and try again. With ComfyUI’s dynamic VRAM some of the model may also wait in RAM, which is slower.</p>
+          <p className="text-fg-3">If it runs out of memory the job fails and nothing else is affected, and you can lighten the settings and try again. With ComfyUI’s dynamic VRAM some of the model may also wait in RAM, which is slower.</p>
         </div>
       </Dialog>
     </div>

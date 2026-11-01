@@ -37,6 +37,7 @@ export const MIME: Record<string, string> = {
   '.obj': 'model/obj',
   '.stl': 'model/stl',
   '.ply': 'application/octet-stream',
+  '.splat': 'application/octet-stream',
   '.fbx': 'application/octet-stream',
   '.html': 'text/html; charset=utf-8',
   '.htm': 'text/html; charset=utf-8',

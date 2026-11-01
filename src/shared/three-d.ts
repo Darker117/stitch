@@ -1,10 +1,10 @@
 // The 3D studio's shared facts: the image → 3D models (TRELLIS.2, Pixal3D and Pixal3D multi-view — all run natively in
-// ComfyUI 0.41+), the views a multi-view model takes (and a character sheet's panels as views), what
+// ComfyUI 0.41+ — and Idol, which makes a Gaussian splat rather than a mesh, on ComfyUI 0.42's TripoSplat nodes), the views a multi-view model takes (and a character sheet's panels as views), what
 // they need from a GPU, the skeletons a model can be rigged with (Mesh2Motion's, MIT code / CC0 rigs and animations)
 // and the text → animation models. Pure: used by main (recipes, catalog), the renderer (studio, warnings) and app tools.
 
 /** The image → 3D models. */
-export type MeshModel = 'trellis2' | 'pixal3d' | 'pixal3d-mv' | 'hunyuan3d'
+export type MeshModel = 'trellis2' | 'pixal3d' | 'pixal3d-mv' | 'idol' | 'hunyuan3d'
 
 export interface MeshModelInfo {
   id: MeshModel
@@ -22,6 +22,8 @@ export interface MeshModelInfo {
   good: string
   /** Takes several views of the subject (front, left, back, right); the others use the front picture alone. */
   views?: boolean
+  /** Makes a Gaussian splat (.ply), not a mesh: it has no surface to clean or rig until "Make a mesh" gives it one. */
+  splat?: boolean
   /** A model the user brought (`comfy/any-models.ts`): shown only while it's installed, nothing to download. */
   anyModel?: boolean
 }
@@ -60,6 +62,18 @@ export const MESH_MODELS: MeshModelInfo[] = [
     blurb: 'Pixal3D from up to four views of the same subject — front, left, back and right — so its sides and back come out as they really look.',
     good: 'A character from their sheet, turnarounds, a thing photographed from around it',
     views: true
+  },
+  {
+    id: 'idol',
+    recipeId: 'idol-3d',
+    catalogId: 'idol',
+    name: 'Idol',
+    by: 'Speridlabs',
+    license: 'Apache-2.0',
+    url: 'https://huggingface.co/speridlabs/idol',
+    blurb: 'A photoreal 3D Gaussian splat from one picture, sides it doesn’t show included, in under a minute. A splat isn’t a mesh: make one from it to clean, rig or animate it.',
+    good: 'Fast, true-to-life objects to look at and share',
+    splat: true
   },
   {
     id: 'hunyuan3d',
@@ -107,6 +121,8 @@ export function sheetViews(sheet: Partial<Record<string, string>>, portrait?: st
 
 export const meshModel = (id: string | undefined): MeshModelInfo | undefined => MESH_MODELS.find((m) => m.id === id || m.recipeId === id)
 export const isMeshRecipe = (recipeId: string | undefined): boolean => !!recipeId && MESH_MODELS.some((m) => m.recipeId === recipeId)
+/** The recipe that gives a Gaussian splat a surface. */
+export const SPLAT_MESH_RECIPE = 'splat-mesh'
 
 // ─── What a run needs from a GPU ─────────────────────────────────────────────
 // Peak VRAM of one run (int8 weights, ComfyUI's dynamic VRAM streams what doesn't fit), by the detail stage's voxel
@@ -147,12 +163,20 @@ function lerp(table: [number, number][], x: number): number {
  * Pixal3D peaks lower than TRELLIS.2 at the same settings (measured at 1024 + 4K textures: 12.3 GB against 14.8); the
  * multi-view model is the same network conditioned on up to four views (not measured: a little more for the views).
  */
-const MODEL_OFFSET_GB: Record<MeshModel, number> = { trellis2: 0, pixal3d: -2.5, 'pixal3d-mv': -2, hunyuan3d: -4 }
+const MODEL_OFFSET_GB: Record<Exclude<MeshModel, 'idol'>, number> = { trellis2: 0, pixal3d: -2.5, 'pixal3d-mv': -2, hunyuan3d: -4 }
 
 const numParam = (params: Record<string, unknown>, k: string, d: number): number => (typeof params[k] === 'number' ? (params[k] as number) : Number(params[k]) || d)
 
+/**
+ * Idol's peak: measured on an RTX 4080 at 262 k Gaussians, about 5 GB (Speridlabs' own code: 7.2 GB, it keeps more on the
+ * GPU at once). It hardly moves with the count: only the decoder grows, ComfyUI reserves ~0.25 GB for it at 262 k and
+ * ~0.75 GB at a million.
+ */
+const idolVramGb = (params: Record<string, unknown>): number => Math.round((4.75 + (0.25 * numParam(params, 'gaussians', 262144)) / 262144) * 10) / 10
+
 /** The GB a run of a 3D recipe needs on one GPU (`params` = the recipe's: `detail`, `textureSize`, `textures`). */
 export function meshVramGb(params: Record<string, unknown>, model: MeshModel = 'trellis2'): number {
+  if (model === 'idol') return idolVramGb(params)
   const detail = numParam(params, 'detail', 1024)
   const textures = params.textures !== false
   const tex = textures ? lerp(BAKE_EXTRA, numParam(params, 'textureSize', 4096)) : 0
@@ -186,18 +210,20 @@ const RESERVED_GB = 0.8
 export function meshFit(params: Record<string, unknown>, gpus: MeshGpu[], model: MeshModel = 'trellis2'): MeshFit {
   const needGb = meshVramGb(params, model)
   const gpu = [...gpus].sort((a, b) => b.totalGb - a.totalGb)[0]
-  if (!gpu) return { verdict: 'unlikely', needGb, note: 'No NVIDIA GPU was found — TRELLIS.2 and Pixal3D need one (CUDA).' }
+  if (!gpu) return { verdict: 'unlikely', needGb, note: 'No NVIDIA GPU was found — the 3D models need one (CUDA).' }
   const have = gpu.totalGb - RESERVED_GB
   // what would make it lighter: less detail first, then smaller or no texture maps
   const textures = params.textures !== false
   const lower =
-    numParam(params, 'detail', 1024) > 1024
-      ? `Lower Detail (1024 needs about ${meshVramGb({ ...params, detail: 1024 }, model)} GB) or the texture size.`
-      : textures && numParam(params, 'textureSize', 4096) > 2048
-        ? `A 2K texture size needs about ${meshVramGb({ ...params, textureSize: 2048 }, model)} GB.`
-        : textures
-          ? `Without PBR textures it needs about ${meshVramGb({ ...params, textures: false }, model)} GB.`
-          : 'It’s already at the lightest settings.'
+    model === 'idol'
+      ? 'Fewer Gaussians lighten it a little.'
+      : numParam(params, 'detail', 1024) > 1024
+        ? `Lower Detail (1024 needs about ${meshVramGb({ ...params, detail: 1024 }, model)} GB) or the texture size.`
+        : textures && numParam(params, 'textureSize', 4096) > 2048
+          ? `A 2K texture size needs about ${meshVramGb({ ...params, textureSize: 2048 }, model)} GB.`
+          : textures
+            ? `Without PBR textures it needs about ${meshVramGb({ ...params, textures: false }, model)} GB.`
+            : 'It’s already at the lightest settings.'
   if (have >= needGb * 1.1) return { verdict: 'fits', needGb, gpu, note: `Fits on the ${gpu.name}.` }
   if (have >= needGb * 0.9) return { verdict: 'tight', needGb, gpu, note: `About ${needGb} GB — tight on the ${gpu.name} (${Math.round(gpu.totalGb)} GB). It may run slower or run out of memory. ${lower}` }
   return { verdict: 'unlikely', needGb, gpu, note: `About ${needGb} GB — more than the ${gpu.name} has (${Math.round(gpu.totalGb)} GB). It will more than likely run out of memory. ${lower}` }
@@ -296,3 +322,11 @@ export const EXPORT_FORMATS = [
 ] as const
 
 export type ExportFormat = (typeof EXPORT_FORMATS)[number]['id']
+
+/** What a Gaussian splat exports to: there's no surface for the mesh formats until "Make a mesh" gives it one. */
+export const SPLAT_EXPORT_FORMATS = [
+  { id: 'ply', label: 'PLY', hint: 'The standard 3D Gaussian splat file, every splat viewer and editor reads it' },
+  { id: 'splat', label: 'SPLAT', hint: 'About half the size, for web viewers (base colours only)' }
+] as const
+
+export type SplatExportFormat = (typeof SPLAT_EXPORT_FORMATS)[number]['id']

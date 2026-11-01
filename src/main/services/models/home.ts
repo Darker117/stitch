@@ -30,7 +30,9 @@ export const LAYOUT: Record<string, string[]> = {
   // HY-Motion (text → human motion): the ComfyUI-HY-Motion1 extension reads `<this>/ckpts/…`
   hymotion: ['HY-Motion'],
   // MSFlow (text → human motion): Stitch's own node reads `<this>/MMDiT_xyz_pretrained` + `<this>/distilbert-base-uncased`
-  msflow: ['MSFlow']
+  msflow: ['MSFlow'],
+  // Idol's decoder (two files): Stitch's own node reads `<this>/decoder.safetensors` + `<this>/decoder_gs.safetensors`
+  idol: ['Idol']
 }
 
 /** ComfyUI's own names inside `<ComfyUI>/models` (and in a ComfyUI-style folder). */
@@ -49,7 +51,8 @@ export const COMFY_LAYOUT: Record<string, string[]> = {
   geometry_estimation: ['geometry_estimation'],
   background_removal: ['background_removal'],
   hymotion: ['HY-Motion'],
-  msflow: ['MSFlow']
+  msflow: ['MSFlow'],
+  idol: ['Idol']
 }
 
 /** Folders whose presence marks a Stability Matrix-style layout. */

@@ -1,4 +1,4 @@
-// The 3D studio (route /studio/3d/*): text → picture → 3D model with TRELLIS.2 or Pixal3D, a viewport to look at it,
+// The 3D studio (route /studio/3d/*): text → picture → 3D model with TRELLIS.2, Pixal3D or Idol, a viewport to look at it,
 // and an inspector to rig, animate and export it. Sub-paths:
 //   /studio/3d                Create (the create panel, the viewport with the open model, the inspector)
 //   /studio/3d?model=<id>     the same with that model open
@@ -36,6 +36,8 @@ import { RigPanel } from './rig/RigPanel'
 import { AnimatePanel } from './rig/AnimatePanel'
 import { CleanPanel, applyQuick, useQuick } from './CleanPanel'
 import { ModelsDialog } from './ModelsDialog'
+import { MakeMesh, SplatExport } from './SplatPanels'
+import { isSplatAsset } from './requests'
 
 type View = 'create' | 'library'
 
@@ -118,6 +120,7 @@ function JobCard({ job, onCancel }: { job: GenJob; onCancel: () => void }): Reac
   const model = job.origin?.sub === 'model'
   const clean = job.origin?.sub === 'clean'
   const steps = job.progress?.max ? job.progress.value / job.progress.max : undefined
+  const maker = meshModel(job.recipeId)?.name
   return (
     <motion.div
       initial={{ opacity: 0, y: 14, scale: 0.98 }}
@@ -142,7 +145,7 @@ function JobCard({ job, onCancel }: { job: GenJob; onCancel: () => void }): Reac
         )}
       </div>
       <div className="min-w-0 flex-1">
-        <div className="truncate text-[12.5px] font-semibold">{clean ? 'Rebuilding the mesh' : model ? `Making the 3D model · ${meshModel(job.recipeId)?.name ?? ''}` : 'Painting the picture'}</div>
+        <div className="truncate text-[12.5px] font-semibold">{clean ? 'Rebuilding the mesh' : model ? (maker ? `Making the 3D model · ${maker}` : 'Making a mesh from the splat') : 'Painting the picture'}</div>
         <div className="mt-0.5 truncate text-[11.5px] text-fg-3">{jobStatusText(job)}</div>
         <ProgressBar value={steps} className="mt-2" />
       </div>
@@ -178,10 +181,16 @@ function ModelTab({ asset }: { asset: Asset }): React.JSX.Element {
       </div>
       {stats && (
         <div className="milled divide-y divide-line rounded-xl px-3 py-1">
-          {row('Triangles', fmt(stats.triangles))}
-          {row('Vertices', fmt(stats.vertices))}
+          {stats.splats > 0 ? (
+            row('Gaussians', fmt(stats.splats))
+          ) : (
+            <>
+              {row('Triangles', fmt(stats.triangles))}
+              {row('Vertices', fmt(stats.vertices))}
+            </>
+          )}
           {row('Size', stats.size.map((n) => n.toFixed(2)).join(' × '))}
-          {row('Materials', stats.materials)}
+          {stats.splats === 0 && row('Materials', stats.materials)}
           {stats.textures.length > 0 && row('Textures', stats.textures.map((t) => `${t.name} ${t.size.split(' × ')[0]}`).join(', '))}
           {stats.bones > 0 && row('Bones', stats.bones)}
           {stats.animations > 0 && row('Animations', stats.animations)}
@@ -196,6 +205,7 @@ function ModelTab({ asset }: { asset: Asset }): React.JSX.Element {
       {asset.params && made && (
         <div className="flex flex-wrap gap-1.5">
           {asset.params.detail != null && <Badge>Detail {String(asset.params.detail)}</Badge>}
+          {asset.params.mode === 'real' && <Badge>From a photo</Badge>}
           {asset.params.textures !== false && asset.params.textureSize != null && <Badge>{String(asset.params.textureSize)} textures</Badge>}
           {Number(asset.params.faces) > 0 && <Badge>≤ {fmt(Number(asset.params.faces))} faces</Badge>}
           {asset.params.seed != null && <Badge>Seed {String(asset.params.seed)}</Badge>}
@@ -252,6 +262,9 @@ export function ExportTab({ asset }: { asset: Asset }): React.JSX.Element {
 function Inspector({ asset, onStarted }: { asset: Asset; onStarted: (ids: string[]) => void }): React.JSX.Element {
   const tab = useThree((s) => s.tab)
   const setTab = useThree((s) => s.setTab)
+  // known from where it came from, or (an imported .ply) once it has opened
+  const opened = useViewer((s) => s.splat && s.assetId === asset.id)
+  const splat = opened || isSplatAsset(asset)
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="shrink-0 px-4 pt-3">
@@ -271,10 +284,10 @@ function Inspector({ asset, onStarted }: { asset: Asset; onStarted: (ids: string
         <AnimatePresence mode="wait" initial={false}>
           <motion.div key={tab} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} transition={{ duration: 0.2, ease }}>
             {tab === 'model' && <ModelTab asset={asset} />}
-            {tab === 'clean' && <CleanPanel asset={asset} onStarted={onStarted} />}
-            {tab === 'rig' && <RigPanel asset={asset} />}
-            {tab === 'animate' && <AnimatePanel asset={asset} />}
-            {tab === 'export' && <ExportTab asset={asset} />}
+            {tab === 'clean' && (splat ? <MakeMesh asset={asset} onStarted={onStarted} why="clean" /> : <CleanPanel asset={asset} onStarted={onStarted} />)}
+            {tab === 'rig' && (splat ? <MakeMesh asset={asset} onStarted={onStarted} why="rig" /> : <RigPanel asset={asset} />)}
+            {tab === 'animate' && (splat ? <MakeMesh asset={asset} onStarted={onStarted} why="animate" /> : <AnimatePanel asset={asset} />)}
+            {tab === 'export' && (splat ? <SplatExport asset={asset} onStarted={onStarted} /> : <ExportTab asset={asset} />)}
           </motion.div>
         </AnimatePresence>
       </div>
@@ -317,7 +330,7 @@ function CreateView(): React.JSX.Element {
       <Viewport asset={model} className="min-h-0">
         {!model && !live && (
           <div className="pointer-events-none absolute inset-0 grid place-items-center p-6">
-            <EmptyState icon={<Box />} title="Your 3D model appears here" body="Describe something or start from a picture. TRELLIS.2 and Pixal3D turn it into a textured mesh you can rig, animate and export." />
+            <EmptyState icon={<Box />} title="Your 3D model appears here" body="Describe something or start from a picture. TRELLIS.2 and Pixal3D turn it into a textured mesh you can rig, animate and export. Idol makes a photoreal splat in under a minute." />
           </div>
         )}
         <AnimatePresence>{live && <JobOverlay key={live} id={live} />}</AnimatePresence>
@@ -338,6 +351,7 @@ function CreateView(): React.JSX.Element {
 
 function ModelTile({ asset, onOpen }: { asset: Asset; onOpen: () => void }): React.JSX.Element {
   const rigged = !!asset.params?.rig
+  const splat = isSplatAsset(asset)
   return (
     <motion.button variants={rise} onClick={onOpen} className="group flex flex-col gap-2 text-left">
       <div className="relative aspect-square w-full overflow-hidden rounded-2xl ring-1 ring-line transition group-hover:ring-line-strong">
@@ -349,8 +363,9 @@ function ModelTile({ asset, onOpen }: { asset: Asset; onOpen: () => void }): Rea
         ) : (
           <MeshArt seed={asset.id} icon={<Box />} className="size-full" />
         )}
-        {(rigged || Number(asset.params?.animations) > 0) && (
+        {(rigged || splat || Number(asset.params?.animations) > 0) && (
           <div className="absolute top-2 left-2 flex gap-1">
+            {splat && <Badge>Splat</Badge>}
             {rigged && (
               <Badge>
                 <PersonStanding className="size-3" /> Rigged
@@ -390,7 +405,7 @@ function LibraryView(): React.JSX.Element {
         {assets.some((a) => a.kind === '3d') && <SearchField value={q} onChange={setQ} placeholder="Search models" className="w-56 max-md:w-40" />}
       </div>
       {list.length === 0 ? (
-        <EmptyState icon={<Box />} title="No 3D models yet" body="Make one in Create, or drop a GLB, OBJ, FBX, STL or PLY file on the Assets page." action={<Button variant="primary" icon={<Sparkles className="size-4" />} onClick={() => navigate('/studio/3d')}>Create a model</Button>} />
+        <EmptyState icon={<Box />} title="No 3D models yet" body="Make one in Create, or drop a GLB, OBJ, FBX, STL, PLY or SPLAT file on the Assets page." action={<Button variant="primary" icon={<Sparkles className="size-4" />} onClick={() => navigate('/studio/3d')}>Create a model</Button>} />
       ) : (
         <motion.div variants={stagger(0.03, 0.04)} initial="initial" animate="animate" className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-4 px-6 pb-10 max-md:grid-cols-2 max-md:gap-3 max-md:px-4">
           {list.map((a) => (
@@ -419,7 +434,7 @@ export function ThreeStudio(): React.JSX.Element {
   useEffect(() => void useGen.getState().loadModels(['diffusion_models', 'background_removal', 'geometry_estimation', 'clip_vision', 'vae']), [])
   // dev builds: drive the studio from STITCH_DEBUG_JS captures
   useEffect(() => {
-    if (import.meta.env.DEV || import.meta.env.MODE === 'development') (window as unknown as Record<string, unknown>).__three = { studio: useThree, rig: useRig, viewer: useViewer, clean: { state: useQuick, apply: applyQuick } }
+    if (import.meta.env.DEV || import.meta.env.MODE === 'development') (window as unknown as Record<string, unknown>).__three = { studio: useThree, rig: useRig, viewer: useViewer, clean: { state: useQuick, apply: applyQuick }, exportModel }
   }, [])
   return (
     <Page scroll={false} className="flex flex-col">

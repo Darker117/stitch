@@ -1,8 +1,8 @@
 // The 3D studio's renders as queue requests — shared by the Create panel and the app tools: the picture a model is made
-// from (any image model, painted as a whole subject on a plain background) and the model itself (TRELLIS.2 / Pixal3D).
+// from (any image model, painted as a whole subject on a plain background) and the model itself (TRELLIS.2 / Pixal3D / Idol).
 // Describe → picture → model goes as one chain (paint → unload → model), so it finishes with the studio closed.
 import type { Asset, GenRequest, ID, RecipeInfo } from '@shared/types'
-import { meshModel, objectPrompt, VIEW_PARAM, VIEW_SLOTS, type MeshModel, type Views } from '@shared/three-d'
+import { meshModel, objectPrompt, SPLAT_MESH_RECIPE, VIEW_PARAM, VIEW_SLOTS, type MeshModel, type Views } from '@shared/three-d'
 import { withImageSettings, type ImageParams } from '@/lib/image-settings'
 import { promptFormat } from '@/lib/prompt-format'
 import { resolved } from '@/features/generate/spec'
@@ -12,7 +12,20 @@ export const ORIGIN_MODEL = { type: 'three' as const, id: 'studio', sub: 'model'
 export const ORIGIN_CLEAN = { type: 'three' as const, id: 'studio', sub: 'clean' }
 
 /** The name of a model made from another: its own name with the step said once ("Helmet (cleaned)"). */
-export const madeName = (name: string, step: string): string => `${name.replace(/ \((cleaned|rebuilt|rigged|animated)\)$/, '')} (${step})`
+export const madeName = (name: string, step: string): string => `${name.replace(/ \((cleaned|rebuilt|rigged|animated|mesh)\)$/, '')} (${step})`
+
+/** Is this library model a Gaussian splat, as far as can be told without opening it? (An imported .ply says so when it opens.) */
+export const isSplatAsset = (asset: Asset): boolean => !!meshModel(asset.recipeId)?.splat || asset.path.toLowerCase().endsWith('.splat')
+
+/** "Make a mesh" for a splat in the library (the `splat-mesh` recipe); its words and picture ride along. */
+export function splatMeshRequest(asset: Asset, params: Record<string, unknown>): GenRequest {
+  return {
+    recipeId: SPLAT_MESH_RECIPE,
+    params: { ...params, splat: asset.path, madeFromSplat: asset.id, image: asset.params?.image, prompt: asset.prompt },
+    label: madeName(asset.name, 'mesh'),
+    origin: ORIGIN_MODEL
+  }
+}
 
 /** "Rebuild the mesh" for a model in the library (the `mesh-cleanup` recipe); its words and picture ride along. */
 export function cleanRequest(asset: Asset, params: Record<string, unknown>): GenRequest {

@@ -16,6 +16,7 @@ const ROLE: Record<string, string> = {
   clip_vision: 'Image encoder',
   background_removal: 'Background remover',
   geometry_estimation: 'Camera / depth estimator',
+  idol: 'Idol’s decoder',
   audio_encoders: 'Audio encoder',
   upscale_models: 'Upscaler',
   loras: 'LoRA it came with',

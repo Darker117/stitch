@@ -1,5 +1,5 @@
 // A model in the viewer → a file: GLB / glTF (textures, rig and animations kept), OBJ, STL (geometry), USDZ (Apple AR).
-import type * as THREE from 'three'
+import * as THREE from 'three'
 import type { ExportFormat } from '@shared/three-d'
 
 export async function exportModel(root: THREE.Object3D, format: ExportFormat, clips: THREE.AnimationClip[] = []): Promise<Uint8Array> {
@@ -21,5 +21,25 @@ export async function exportModel(root: THREE.Object3D, format: ExportFormat, cl
     return new Uint8Array(view.buffer, view.byteOffset, view.byteLength)
   }
   const { USDZExporter } = await import('three/addons/exporters/USDZExporter.js')
-  return new USDZExporter().parseAsync(root)
+  // USDZ materials are all lit, so an unlit model (a splat's mesh) goes out as a rough, non-metal one
+  const unlit: [THREE.Mesh, THREE.Material | THREE.Material[]][] = []
+  const lit = (m: THREE.Material): THREE.Material => {
+    if (!(m as THREE.MeshBasicMaterial).isMeshBasicMaterial) return m
+    const b = m as THREE.MeshBasicMaterial
+    return new THREE.MeshStandardMaterial({ map: b.map, color: b.color, vertexColors: b.vertexColors, side: b.side, roughness: 1, metalness: 0 })
+  }
+  root.traverse((o) => {
+    const mesh = o as THREE.Mesh
+    if (!mesh.isMesh) return
+    unlit.push([mesh, mesh.material])
+    mesh.material = Array.isArray(mesh.material) ? mesh.material.map(lit) : lit(mesh.material)
+  })
+  try {
+    return await new USDZExporter().parseAsync(root)
+  } finally {
+    for (const [mesh, material] of unlit) {
+      for (const m of [mesh.material].flat()) if (![material].flat().includes(m)) m.dispose()
+      mesh.material = material
+    }
+  }
 }
