@@ -93,6 +93,12 @@ export interface Root {
   dir: string
 }
 
+/** A base folder and the folder keys to hand a ComfyUI from it. */
+export interface ComfyBase {
+  dir: string
+  keys: string[]
+}
+
 let yamlCache: { file: string; mtime: number; roots: Root[] } | null = null
 
 /**
@@ -171,6 +177,22 @@ export function comfySearches(base: string): boolean {
 }
 
 /**
+ * The folder keys a ComfyUI doesn't read from `base` by itself. Its own yaml can name only some of a base's folders:
+ * Stability Matrix's lists what it knows (checkpoints, vae, loras…), never `Idol`, `MSFlow`, `HY-Motion` or `GeometryEstimation`.
+ */
+export function keysComfyMisses(base: string): string[] {
+  const home = comfyHome()
+  if (home && same(base, join(home, 'models'))) return []
+  const read = new Set(comfyYamlRoots().filter((r) => inside(base, r.dir)).map((r) => r.folder))
+  return Object.keys(LAYOUT).filter((k) => !read.has(k))
+}
+
+/** What a ComfyUI has to be told about these base folders. */
+export function basesForComfy(dirs: string[]): ComfyBase[] {
+  return dirs.map((dir) => ({ dir, keys: keysComfyMisses(dir) })).filter((b) => b.keys.length)
+}
+
+/**
  * Default base folder for new models: the folder chosen in Settings, else
  * Stability Matrix's shared Models folder, else <userData>/models (ComfyUI layout).
  */
@@ -230,7 +252,7 @@ export function normalizeBase(picked: string): string {
 
 /** Is `dir` one of the bases Stitch already knows (so it needn't be remembered)? */
 export function knownBase(dir: string): boolean {
-  return modelBases().some((b) => same(b.dir, dir)) || comfySearches(dir)
+  return modelBases().some((b) => same(b.dir, dir)) || !keysComfyMisses(dir).length
 }
 
 // ─── Roots ───────────────────────────────────────────────────────────────────
@@ -265,14 +287,15 @@ export function insideRoots(p: string): boolean {
 }
 
 /**
- * extra_model_paths.yaml entries that make a ComfyUI see every Stitch base
+ * extra_model_paths.yaml entries that make a ComfyUI see these folders of each base
  * (folders that don't exist yet are fine — ComfyUI picks them up once created).
  */
-export function comfyYamlFor(bases: string[]): string {
+export function comfyYamlFor(bases: ComfyBase[]): string {
   const lines: string[] = []
-  bases.forEach((dir, i) => {
+  bases.forEach(({ dir, keys }, i) => {
     lines.push(`stitch_models_${i + 1}:`, `  base_path: ${JSON.stringify(dir.replace(/\\/g, '/'))}`)
-    for (const [key, names] of Object.entries(LAYOUT)) {
+    for (const key of keys) {
+      const names = LAYOUT[key]
       // Windows paths ignore case: keep the first spelling of each name.
       const uniq = names.filter((n, i) => names.findIndex((x) => x.toLowerCase() === n.toLowerCase()) === i)
       lines.push(`  ${key}: |`, ...uniq.map((n) => `    ${n}`))

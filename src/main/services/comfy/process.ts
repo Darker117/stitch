@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import type { ComfyConnector } from '@shared/types'
 import { getSettings } from '../../settings'
 import { detectStabilityMatrix } from '../system'
-import { comfySearches, comfyYamlFor, MODEL_EXT, modelBases, modelRoots } from '../models/home'
+import { basesForComfy, comfyYamlFor, MODEL_EXT, modelBases, modelRoots } from '../models/home'
 import { bundledArgs, bundledComfy, externalComfyDir } from './engine'
 
 /** 'stopping' = asked to stop, the process hasn't exited yet (it still holds its port and GPU memory). */
@@ -58,13 +58,16 @@ function pythonFor(dir: string): string {
  * Write an extra_model_paths.yaml pointing ComfyUI at every models folder
  * Stitch knows beyond the ones ComfyUI already reads from its own yaml: the
  * chosen folder, Stitch's default download folder (<userData>/models) and any
- * folder the user installed into. Folders that don't exist yet are listed
- * too — ComfyUI notices them once a download creates them, no restart needed.
+ * folder the user installed into, and the folders of Stability Matrix's that
+ * its own yaml leaves out. Folders that don't exist yet are listed too —
+ * ComfyUI notices them once a download creates them, no restart needed.
  */
 export function extraModelPathsFile(): string | undefined {
-  const bases = modelBases()
-    .filter((b) => b.kind !== 'comfyui' && (b.kind === 'app' || existsSync(b.dir)) && !comfySearches(b.dir))
-    .map((b) => b.dir)
+  const bases = basesForComfy(
+    modelBases()
+      .filter((b) => b.kind !== 'comfyui' && (b.kind === 'app' || existsSync(b.dir)))
+      .map((b) => b.dir)
+  )
   const nodes = comfyNodesDir()
   if (!bases.length && !nodes) return undefined
   const file = join(app.getPath('userData'), 'comfy_extra_model_paths.yaml')

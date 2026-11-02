@@ -21,8 +21,7 @@ import comfy.sd
 import comfy.utils
 import folder_paths
 
-if "idol" not in folder_paths.folder_names_and_paths:
-    folder_paths.add_model_folder_path("idol", os.path.join(folder_paths.models_dir, "Idol"))
+folder_paths.add_model_folder_path("idol", os.path.join(folder_paths.models_dir, "Idol"))
 
 
 def _half(path, prefix=""):

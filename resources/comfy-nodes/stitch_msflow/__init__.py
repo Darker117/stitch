@@ -32,8 +32,7 @@ JOINTS = ["pelvis", "left_hip", "right_hip", "spine1", "left_knee", "right_knee"
           "left_foot", "right_foot", "neck", "left_collar", "right_collar", "head", "left_shoulder", "right_shoulder", "left_elbow",
           "right_elbow", "left_wrist", "right_wrist"]
 
-if "msflow" not in folder_paths.folder_names_and_paths:
-    folder_paths.add_model_folder_path("msflow", os.path.join(folder_paths.models_dir, "MSFlow"))
+folder_paths.add_model_folder_path("msflow", os.path.join(folder_paths.models_dir, "MSFlow"))
 
 
 def _find_files():

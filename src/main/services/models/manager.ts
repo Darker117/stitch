@@ -13,7 +13,7 @@ import { RECIPES, type Requirement } from '../comfy/recipes'
 import { catalogIdFor } from './catalog'
 import { isDownloading } from './downloads'
 import { existsSoon } from '../../drives'
-import { comfySearches, comfyYamlFor, comfyYamlRoots, inside, insideRoots, knownBase, LAYOUT, MODEL_EXT, modelBases, modelRoots, modelsHome, normalizeBase } from './home'
+import { basesForComfy, comfyYamlFor, comfyYamlRoots, inside, insideRoots, knownBase, LAYOUT, MODEL_EXT, modelBases, modelRoots, modelsHome, normalizeBase } from './home'
 import { cachedLibrary, listLocal, stemOf } from './library'
 
 const SIDECARS = ['.cm-info.json', '.civitai.info', '.preview.jpeg', '.preview.jpg', '.preview.png', '.preview.webp', '.preview.gif', '.preview.mp4', '.preview.webm', '.sha256']
@@ -286,9 +286,11 @@ export function forgetDir(path: string): void {
 /** extra_model_paths.yaml snippet for a ComfyUI the user runs themselves. */
 export function comfyYamlSnippet(): string {
   const home = modelsHome().path.toLowerCase()
-  const bases = modelBases()
-    .filter((b) => b.kind !== 'comfyui' && (existsSync(b.dir) || b.dir.toLowerCase() === home) && !comfySearches(b.dir))
-    .map((b) => b.dir)
+  const bases = basesForComfy(
+    modelBases()
+      .filter((b) => b.kind !== 'comfyui' && (existsSync(b.dir) || b.dir.toLowerCase() === home))
+      .map((b) => b.dir)
+  )
   const head = [
     '# Stitch model folders — add to ComfyUI/extra_model_paths.yaml, then restart ComfyUI.',
     '# (Stability Matrix: Packages → ComfyUI → ⋮ → Open in Explorer.)'
