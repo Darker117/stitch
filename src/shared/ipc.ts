@@ -1053,6 +1053,12 @@ export interface IpcInvoke {
   'comfyEngine:update': [[version?: string | null], void]
   /** Back to the version before the last update. */
   'comfyEngine:rollback': [[], void]
+  /** The newest PyTorch for this PC's GPU and driver. */
+  'comfyEngine:checkTorch': [[], import('./comfy-engine').ComfyTorchUpdate]
+  /** Install it: tried next to the one in use, swapped in once it passes and renders are done. */
+  'comfyEngine:updateTorch': [[], void]
+  /** Back to the PyTorch before the last update. */
+  'comfyEngine:rollbackTorch': [[], void]
   /** Remove its code and Python (`data` = its custom nodes and workflows too, to the Recycle Bin). */
   'comfyEngine:remove': [[opts?: { data?: boolean } | null], void]
   /** Drives it can go on (the setup intro, Settings). */

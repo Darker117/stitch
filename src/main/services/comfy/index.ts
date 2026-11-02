@@ -13,7 +13,7 @@ import { ComfyClient } from './client'
 import { attachInstance, cancel, cancelWhere, clearFinished, dismissJobs, graphFor, initJobs, instanceLost, knownModels, listJobs, listRecipes, pump, refreshModels, submit, waitFor, type Instance } from './jobs'
 import { extraModelPathsFile, launchComfy, processLogs, processState, stopAllComfy, stopComfy } from './process'
 import { HELPER_FILES, RECIPES } from './recipes'
-import { cancelEngineWork, checkEngineUpdate, engineChanged, enginePlaces, engineStatus, initEngine, installEngine, openEngineFolder, removeEngine, rollbackEngine, setEngineHooks, shutdownEngine, updateEngine, wantsAutoStart } from './engine'
+import { cancelEngineWork, checkEngineUpdate, checkTorchUpdate, engineChanged, enginePlaces, engineStatus, initEngine, installEngine, openEngineFolder, removeEngine, rollbackEngine, rollbackTorch, setEngineHooks, shutdownEngine, updateEngine, updateTorch, wantsAutoStart } from './engine'
 import { exposeStatus, initExpose, shutdownExpose } from './expose'
 import { copiesOf, deleteComfyCopies, sweepStitchOutputs } from './outputs'
 import { setCopyCleaner } from '../assets'
@@ -333,11 +333,18 @@ function registerEngine(): void {
     restartWhenIdle: () => void restartLocalComfyWhenIdle(),
     stopAll: async () => {
       const mine = comfyConnectors().filter((c) => c.managed && !c.node)
+      const running = mine.filter((c) => processState(c.id) === 'running' || processState(c.id) === 'starting').map((c) => c.id)
       for (const c of mine) stopComfy(c.id)
       const until = Date.now() + 30_000
       while (mine.some((c) => processState(c.id) !== 'stopped' && processState(c.id) !== 'crashed') && Date.now() < until) await new Promise((r) => setTimeout(r, 300))
       void poll()
+      return running
     },
+    startAgain: (ids) => {
+      for (const c of comfyConnectors()) if (ids.includes(c.id)) launchComfy(c, () => void poll())
+      void poll()
+    },
+    rendering: () => listJobs().some((j) => j.status === 'queued' || j.status === 'running'),
     models: () => knownModels(),
     recipes: () => {
       const info = new Map(listRecipes().map((r) => [r.id, r]))
@@ -368,6 +375,9 @@ function registerEngine(): void {
   handle('comfyEngine:checkUpdate', () => checkEngineUpdate())
   handle('comfyEngine:update', (version) => updateEngine(version ?? undefined))
   handle('comfyEngine:rollback', () => rollbackEngine())
+  handle('comfyEngine:checkTorch', () => checkTorchUpdate())
+  handle('comfyEngine:updateTorch', () => updateTorch())
+  handle('comfyEngine:rollbackTorch', () => rollbackTorch())
   handle('comfyEngine:remove', (opts) => removeEngine(opts ?? {}))
   handle('comfyEngine:places', () => enginePlaces())
   handle('comfyEngine:openFolder', () => openEngineFolder())

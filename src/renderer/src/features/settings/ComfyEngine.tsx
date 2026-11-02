@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { ArrowUpCircle, Check, Copy, ExternalLink, FolderOpen, HardDrive, MoreHorizontal, RotateCcw, ScrollText, Share2, Trash2, Workflow } from 'lucide-react'
-import { COMFY_ENGINE_GB, COMFY_EXPOSE_PORT, type ComfyEnginePlace, type ComfyEngineStatus } from '@shared/comfy-engine'
+import { COMFY_ENGINE_GB, COMFY_EXPOSE_PORT, hasFastKernels, torchLabel, type ComfyEnginePlace, type ComfyEngineStatus } from '@shared/comfy-engine'
 import { errorText, invoke } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ease } from '@/lib/motion'
@@ -180,6 +180,11 @@ export function ComfyEnginePanel(): React.JSX.Element | null {
                   Use the version before
                 </MenuItem>
               )}
+              {inst.torchBefore && (
+                <MenuItem icon={<RotateCcw />} disabled={busy} onSelect={() => run('Couldn’t go back', () => invoke('comfyEngine:rollbackTorch'))} description={`Back to ${torchLabel(inst.torchBefore.torch)}`}>
+                  Use the PyTorch before
+                </MenuItem>
+              )}
               <MenuSeparator />
               <MenuItem icon={<Trash2 />} danger disabled={busy} onSelect={() => setRemoveOpen(true)}>
                 Remove Stitch’s ComfyUI…
@@ -228,7 +233,7 @@ export function ComfyEnginePanel(): React.JSX.Element | null {
               <span className="text-[13.5px] font-semibold">ComfyUI {inst.version}</span>
               <Badge tone={status.inUse ? 'accent' : 'outline'}>{status.inUse ? 'In use' : 'Not in use'}</Badge>
               <span className="text-[11.5px] text-fg-3">
-                PyTorch {inst.torch?.replace(/\+.*/, '')} · {inst.variant === 'cu128' ? `CUDA ${inst.cuda ?? '12.8'}` : 'CPU'} · Python {inst.python}
+                {torchLabel(inst.torch)} · Python {inst.python}
               </span>
             </div>
             <div className="truncate text-[11.5px] text-fg-3" title={status.root}>
@@ -423,6 +428,41 @@ function UpdateCard({ status }: { status: ComfyEngineStatus }): React.JSX.Elemen
         <span className="text-[12.5px] text-fg-2">Update by itself when a new ComfyUI is out</span>
         <Switch checked={!!settings.comfyEngine?.autoUpdate} onChange={(v) => void update({ comfyEngine: { autoUpdate: v } })} />
       </label>
+      <TorchRow status={status} />
+    </div>
+  )
+}
+
+/** PyTorch and CUDA: kept at the newest for this PC by themselves; this says where they stand and does it now. */
+function TorchRow({ status }: { status: ComfyEngineStatus }): React.JSX.Element | null {
+  const inst = status.installed
+  const t = status.torch
+  const busy = !!status.busy
+  if (!inst) return null
+  const slow = inst.variant !== 'cpu' && !hasFastKernels(inst.cuda)
+  return (
+    <div className="flex flex-wrap items-center gap-3 border-t border-line pt-4">
+      <div className="min-w-0 flex-1">
+        <div className="text-[13px] font-semibold">{t.available && t.latest ? `${torchLabel(t.latest)} is out` : torchLabel(inst.torch)}</div>
+        <div className="mt-0.5 text-[12px] text-fg-3">
+          {t.available
+            ? 'Stitch downloads it (about 3 GB), tests ComfyUI on it and switches once your renders are done.'
+            : t.error
+              ? `Couldn’t check: ${t.error}`
+              : 'Stitch keeps PyTorch and CUDA at the newest for your GPU and driver.'}
+        </div>
+        {slow && <div className="mt-1 text-[12px] text-warning">This build leaves ComfyUI’s fast GPU kernels off, so int8 models run several times slower.</div>}
+        {t.failed && t.failed.version === t.latest && (
+          <div className="mt-1 text-[12px] text-warning">
+            {t.failed.version} didn’t pass: {t.failed.error}
+          </div>
+        )}
+      </div>
+      {t.available && (
+        <Button size="sm" variant="primary" disabled={busy} icon={<ArrowUpCircle className="size-3.5" />} onClick={() => run('Couldn’t update PyTorch', () => invoke('comfyEngine:updateTorch'))}>
+          Update now
+        </Button>
+      )}
     </div>
   )
 }

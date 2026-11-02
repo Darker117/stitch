@@ -44,10 +44,34 @@ export interface ComfyEngineInstalled {
   python?: string
   torch?: string
   cuda?: string | null
-  variant: 'cu128' | 'cpu'
+  variant: TorchVariant
   installedAt: number
   /** The version before the last update (Use previous version). */
   previous?: { version: string; dir: string }
+  /** The PyTorch before the last PyTorch update (Use the PyTorch before). */
+  torchBefore?: TorchBuild
+}
+
+/** Which PyTorch build: the CPU's, or the CUDA version of its index on download.pytorch.org. */
+export type TorchVariant = 'cpu' | `cu${number}`
+
+/** One set of PyTorch packages that belong together. */
+export interface TorchBuild {
+  torch: string
+  torchvision: string
+  torchaudio: string
+  variant: TorchVariant
+}
+
+/** The newest PyTorch for this PC, and whether it's newer than the one installed. */
+export interface ComfyTorchUpdate {
+  /** "2.15.0+cu134" */
+  latest?: string
+  available?: boolean
+  checkedAt?: number
+  error?: string
+  /** A build that failed to install or to pass its checks — not offered again by itself. */
+  failed?: { version: string; error: string }
 }
 
 export interface ComfyEngineActivity {
@@ -95,6 +119,7 @@ export interface ComfyEngineStatus {
   error?: string
   log: string[]
   update: ComfyUpdateInfo
+  torch: ComfyTorchUpdate
   expose: ComfyExposeStatus
   /** The PC has an NVIDIA GPU (CUDA PyTorch), else ComfyUI runs on the CPU. */
   gpu: boolean
@@ -120,6 +145,56 @@ export function compareVersions(a: string, b: string): number {
     if (d) return d
   }
   return 0
+}
+
+/**
+ * ComfyUI's fast GPU kernels (Comfy Kitchen: int8, FP8 and NVFP4 models, flash attention) are on only with PyTorch for
+ * CUDA 13 or newer — it refuses them on older builds and falls back to plain PyTorch. Measured on an RTX 4080: YuE2's
+ * tokens 23 → 193 a second, a Krea 2 Turbo step 2.56 → 0.67 s.
+ */
+export function hasFastKernels(cuda: string | null | undefined): boolean {
+  return Number(/^(\d+)\./.exec(cuda ?? '')?.[1] ?? 0) >= 13
+}
+
+/** The oldest GPUs CUDA 13 runs on: compute capability 7.5, the RTX 20 series. */
+const CUDA13_COMPUTE = 7.5
+
+/** The driver's CUDA version from `nvidia-smi`'s header ("CUDA Version: 13.4", newer drivers "CUDA UMD Version: 13.4"). */
+export function driverCudaOf(smiText: string): string | undefined {
+  return /CUDA(?:\s+UMD)?\s+Version:\s*(\d+\.\d+)/i.exec(smiText)?.[1]
+}
+
+/** PyTorch's CUDA indexes this PC can run, best first: a 13.4 driver → cu134 … cu130; an older driver or GPU → cu128. */
+export function torchVariantsFor(driverCuda: string | undefined, minCompute: number): TorchVariant[] {
+  const [major, minor] = (driverCuda ?? '').split('.').map((n) => parseInt(n, 10))
+  if (!(major >= 13) || minCompute < CUDA13_COMPUTE) return ['cu128']
+  const out: TorchVariant[] = []
+  for (let a = major; a >= 13; a--) for (let b = a === major ? Math.min(minor || 0, 9) : 9; b >= 0; b--) out.push(`cu${a}${b}` as TorchVariant)
+  return [...out, 'cu128']
+}
+
+/** What a PyTorch version string says about its build: "2.15.0+cu134" → cu134, no CUDA tag → the CPU's. */
+export function torchVariantOf(torch: string | undefined): TorchVariant {
+  return (/\+(cu\d+)/.exec(torch ?? '')?.[1] as TorchVariant | undefined) ?? 'cpu'
+}
+
+/** "2.15.0+cu134" → "PyTorch 2.15.0 · CUDA 13.4". */
+export function torchLabel(torch: string | undefined): string {
+  const v = torchVariantOf(torch)
+  const n = v.slice(2)
+  return `PyTorch ${(torch ?? '').replace(/\+.*/, '')} · ${v === 'cpu' ? 'CPU' : `CUDA ${n.slice(0, -1)}.${n.slice(-1)}`}`
+}
+
+/** "2.15.0+cu134" against "2.11.0+cu128": the version first, then the CUDA build; > 0 = `a` is newer. */
+export function compareTorch(a: string, b: string): number {
+  return compareVersions(a.replace(/\+.*/, ''), b.replace(/\+.*/, '')) || parseInt(torchVariantOf(a).slice(2), 10) - parseInt(torchVariantOf(b).slice(2), 10) || 0
+}
+
+/** What `uv pip install --dry-run` says it would install: " + torch==2.15.0+cu134" → that version per package. */
+export function uvPlanOf(output: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const m of output.matchAll(/^\s*\+\s*([A-Za-z0-9._-]+)==(\S+)\s*$/gm)) out[m[1].toLowerCase()] = m[2]
+  return out
 }
 
 /** Where the expose proxy may be reached from on the LAN: loopback, private ranges, link-local, Tailscale's CGNAT range. */

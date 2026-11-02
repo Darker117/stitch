@@ -9,13 +9,16 @@
 //     data/                   --base-directory: custom_nodes/, user/ (workflows, Manager), input/, models/ — survives updates
 //     current.json            the version in use (+ the one before it)
 //     install.log
-// PyTorch: CUDA 12.8 with an NVIDIA GPU (Blackwell too), else the CPU build. Updates (by hand, or by themselves with
-// `autoUpdate`): GitHub's latest ComfyUI release → its own app/<version> → its requirements into the venv (PyTorch held)
-// → ComfyUI's own start-up test → a test run on the CPU whose node list every built-in recipe Stitch can run here is
-// checked against (`validateWorkflow`) → only then the switch, once the renders in progress are done.
+// PyTorch: the newest build for the PC's GPU and driver (`resolveTorch`: CUDA 13+ where they allow it — ComfyUI's fast
+// kernels need that, `hasFastKernels` — else CUDA 12.8, else the CPU build), always kept current by `updateTorch`:
+// downloaded next to the one in use, ComfyUI tested on it, swapped into the venv once renders are done.
+// Updates (by hand, or by themselves with `autoUpdate`): GitHub's latest ComfyUI release → its own app/<version> → its
+// requirements into the venv (PyTorch held) → ComfyUI's own start-up test → a test run on the CPU whose node list every
+// built-in recipe Stitch can run here is checked against (`validateWorkflow`) → only then the switch, once the renders in
+// progress are done.
 import { app, shell } from 'electron'
-import { spawn, type ChildProcess } from 'node:child_process'
-import { appendFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { appendFileSync, closeSync, createWriteStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { cp, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
@@ -23,22 +26,31 @@ import { dirname, join, parse as parsePath, resolve } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import {
+  compareTorch,
   compareVersions,
+  driverCudaOf,
+  torchVariantOf,
+  torchVariantsFor,
+  uvPlanOf,
   type ComfyEngineActivity,
   type ComfyEngineInstalled,
   type ComfyEnginePlace,
   type ComfyEngineStatus,
   type ComfyExposeStatus,
-  type ComfyUpdateInfo
+  type ComfyTorchUpdate,
+  type ComfyUpdateInfo,
+  type TorchBuild,
+  type TorchVariant
 } from '@shared/comfy-engine'
 import { validateWorkflow } from '@shared/comfy-workflows'
 import { emit } from '../../ipc'
 import { drives, existsSoon } from '../../drives'
 import { getSettings, updateSettings } from '../../settings'
 import { detectGpus, detectStabilityMatrix } from '../system'
-import { fetchUv, TORCH_INDEX } from '../voice/engine'
+import { fetchUv } from '../voice/engine'
 
-const TORCH_CPU_INDEX = 'https://download.pytorch.org/whl/cpu'
+const TORCH_BASE = 'https://download.pytorch.org/whl'
+const TORCH_PACKAGES = ['torch', 'torchvision', 'torchaudio']
 const REPO = 'comfyanonymous/ComfyUI'
 const FORMAT = 1
 const MAX_LOG = 500
@@ -58,6 +70,9 @@ const venvPython = (): string => join(venvDir(), process.platform === 'win32' ? 
 const pythonDir = (): string => join(engineRoot(), 'python')
 const currentFile = (): string => join(engineRoot(), 'current.json')
 const updateFile = (): string => join(engineRoot(), 'update.json')
+const torchFile = (): string => join(engineRoot(), 'torch-update.json')
+/** A PyTorch being tried: ComfyUI runs on it through PYTHONPATH before it goes into the venv. */
+const torchStage = (): string => join(engineRoot(), 'torch-next')
 const constraintsFile = (): string => join(engineRoot(), 'constraints.txt')
 const logFile = (): string => join(engineRoot(), 'install.log')
 
@@ -148,8 +163,12 @@ interface EngineHooks {
   installed: () => Promise<void>
   /** Restart Stitch's running ComfyUIs once their renders are done (an update / a rollback switched the code). */
   restartWhenIdle: () => void
-  /** Stop every ComfyUI this PC runs and wait until they're gone (removing the engine). */
-  stopAll: () => Promise<void>
+  /** Stop every ComfyUI this PC runs and wait until they're gone (removing the engine, swapping PyTorch): the ones that were running. */
+  stopAll: () => Promise<string[]>
+  /** Start these again (`stopAll`'s answer). */
+  startAgain: (ids: string[]) => void
+  /** A render is queued or running. */
+  rendering: () => boolean
   /** Models the queue knows (folder → files), for the recipe check. */
   models: () => Record<string, string[]>
   /** Built-in recipes (id + builder + requirements) for the recipe check. */
@@ -196,6 +215,7 @@ export function engineStatus(): ComfyEngineStatus {
     error: lastError,
     log: log.slice(-200),
     update: cur && update.latest ? { ...update, available: compareVersions(update.latest, cur.version) > 0 } : update,
+    torch: torchStatus(),
     expose: hooks?.expose() ?? { on: false, urls: [] },
     gpu: hasGpu
   }
@@ -289,11 +309,11 @@ function killChild(): void {
 }
 
 /** A command, its output in the engine log; resolves with stdout. */
-function runLogged(cmd: string, args: string[], opts: { cwd?: string; quiet?: boolean; timeoutMs?: number } = {}): Promise<string> {
+function runLogged(cmd: string, args: string[], opts: { cwd?: string; quiet?: boolean; timeoutMs?: number; env?: NodeJS.ProcessEnv } = {}): Promise<string> {
   return new Promise((resolvePromise, reject) => {
     if (canceled) return reject(new Error('Canceled'))
     if (!opts.quiet) logLine(`$ ${parsePath(cmd).base} ${args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`)
-    const proc = spawn(cmd, args, { cwd: opts.cwd ?? engineRoot(), env: pyEnv(), windowsHide: true })
+    const proc = spawn(cmd, args, { cwd: opts.cwd ?? engineRoot(), env: opts.env ?? pyEnv(), windowsHide: true })
     child = proc
     let out = ''
     const tail: string[] = []
@@ -334,6 +354,8 @@ const VERIFY_TORCH = [
   'import json, sys, torch',
   'info = {"python": sys.version.split()[0], "torch": torch.__version__, "cuda": torch.version.cuda, "cuda_available": torch.cuda.is_available()}',
   'info["devices"] = [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())] if torch.cuda.is_available() else []',
+  // A build can list a GPU it can't really run on.
+  'info["cuda_available"] = info["cuda_available"] and (torch.ones(8, device="cuda") * 2).sum().item() == 16',
   'import torchvision, torchaudio',
   'info["torchvision"] = torchvision.__version__; info["torchaudio"] = torchaudio.__version__',
   'print("@@verify " + json.dumps(info))'
@@ -355,10 +377,90 @@ function parseVerify<T>(out: string): T {
   return JSON.parse(line.slice(9)) as T
 }
 
-async function wantedTorch(): Promise<'cu128' | 'cpu'> {
+/** This PC's NVIDIA driver and its oldest GPU, from nvidia-smi; undefined without one. */
+async function nvidiaFacts(): Promise<{ cuda?: string; compute: number } | undefined> {
+  const smi = (args: string[]): Promise<string> => new Promise((res, rej) => execFile('nvidia-smi', args, { windowsHide: true, timeout: 8000 }, (err, out) => (err ? rej(err) : res(out))))
+  try {
+    const [head, caps] = await Promise.all([smi([]), smi(['--query-gpu=compute_cap', '--format=csv,noheader'])])
+    const computes = caps.split(/\r?\n/).map(Number).filter((n) => n > 0)
+    return computes.length ? { cuda: driverCudaOf(head), compute: Math.min(...computes) } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** The PyTorch builds this PC can run, best first (STITCH_COMFY_TORCH = cpu | cuNNN picks one). */
+async function torchVariants(): Promise<TorchVariant[]> {
   const forced = process.env.STITCH_COMFY_TORCH?.trim().toLowerCase()
-  if (forced === 'cpu' || forced === 'cu128') return forced
-  return (await detectGpus().catch(() => [])).length ? 'cu128' : 'cpu'
+  if (forced === 'cpu' || /^cu\d+$/.test(forced ?? '')) return [forced as TorchVariant]
+  const gpu = await nvidiaFacts()
+  if (gpu) return torchVariantsFor(gpu.cuda, gpu.compute)
+  return (await detectGpus().catch(() => [])).length ? ['cu128'] : ['cpu']
+}
+
+/** A command that only answers: its output, nothing in the engine log, and not the operation Cancel stops. */
+function askQuietly(cmd: string, args: string[]): Promise<string> {
+  return new Promise((res, rej) => {
+    const proc = spawn(cmd, args, { cwd: engineRoot(), env: pyEnv(), windowsHide: true })
+    const timer = setTimeout(() => proc.kill(), 2 * 60_000)
+    let out = ''
+    proc.stdout?.on('data', (c: Buffer) => (out += c.toString('utf8')))
+    proc.stderr?.on('data', (c: Buffer) => (out += c.toString('utf8')))
+    proc.on('error', (err) => {
+      clearTimeout(timer)
+      rej(err)
+    })
+    proc.on('close', (code) => {
+      clearTimeout(timer)
+      if (code === 0) res(out)
+      else rej(new Error(out.trim().split(/\r?\n/).slice(-2).join(' · ') || `${parsePath(cmd).base} exited with code ${code}`))
+    })
+  })
+}
+
+/** The set PyTorch is held at (`constraints.txt`). */
+function heldTorch(): TorchBuild | undefined {
+  let text = ''
+  try {
+    text = readFileSync(constraintsFile(), 'utf8')
+  } catch {
+    return undefined
+  }
+  const of = (name: string): string | undefined => new RegExp(`^${name}==(\\S+)`, 'm').exec(text)?.[1]
+  const [torch, torchvision, torchaudio] = TORCH_PACKAGES.map(of)
+  return torch && torchvision && torchaudio ? { torch, torchvision, torchaudio, variant: torchVariantOf(torch) } : undefined
+}
+
+/**
+ * The newest PyTorch set this PC can run: the best index that has a set for the engine's Python, as uv resolves it there
+ * (torchvision and torchaudio that go with that torch). A dry run: nothing changes, nothing but the index pages is fetched.
+ */
+async function resolveTorch(uv: string): Promise<TorchBuild> {
+  let why = ''
+  for (const variant of await torchVariants()) {
+    // Most candidates (cu133…) don't exist: asking the index is quicker than asking uv.
+    const there = await fetch(`${TORCH_BASE}/${variant}/torch/`, { signal: AbortSignal.timeout(20_000) })
+      .then((r) => (r.ok ? r.text() : ''))
+      .catch(() => '')
+    if (!there.includes(`-cp312-cp312-${process.platform === 'win32' ? 'win_amd64' : 'manylinux'}`)) continue
+    try {
+      const out = await askQuietly(uv, ['pip', 'install', '--dry-run', '--python', venvPython(), '--index-url', `${TORCH_BASE}/${variant}`, ...TORCH_PACKAGES.flatMap((p) => ['--upgrade-package', p]), ...TORCH_PACKAGES])
+      const plan = uvPlanOf(out)
+      // What's already at its newest isn't in the plan.
+      const held = heldTorch()
+      const build = { torch: plan.torch ?? held?.torch, torchvision: plan.torchvision ?? held?.torchvision, torchaudio: plan.torchaudio ?? held?.torchaudio, variant }
+      if (build.torch && build.torchvision && build.torchaudio) return build as TorchBuild
+      why = 'uv named no set'
+    } catch (err) {
+      why = err instanceof Error ? err.message : String(err)
+    }
+  }
+  throw new Error(`Couldn't find a PyTorch for this PC${why ? ` — ${why}` : ' (is it online?)'}`)
+}
+
+/** A set into the venv (uv takes the old one out). */
+function installTorch(uv: string, b: TorchBuild): Promise<string> {
+  return runLogged(uv, ['pip', 'install', '--python', venvPython(), '--index-url', `${TORCH_BASE}/${b.variant}`, `torch==${b.torch}`, `torchvision==${b.torchvision}`, `torchaudio==${b.torchaudio}`])
 }
 
 /** PyTorch stays the build that was installed: a requirement asking for a newer one fails instead of swapping CUDA for PyPI's CPU build. */
@@ -366,8 +468,8 @@ function writeConstraints(t: TorchInfo): void {
   writeFileSync(constraintsFile(), [`torch==${t.torch}`, `torchvision==${t.torchvision}`, `torchaudio==${t.torchaudio}`].join('\n') + '\n')
 }
 
-async function torchInfo(): Promise<TorchInfo> {
-  return parseVerify<TorchInfo>(await runLogged(venvPython(), ['-c', VERIFY_TORCH], { quiet: true }))
+async function torchInfo(env?: NodeJS.ProcessEnv): Promise<TorchInfo> {
+  return parseVerify<TorchInfo>(await runLogged(venvPython(), ['-c', VERIFY_TORCH], { quiet: true, env }))
 }
 
 /** ComfyUI's requirements (+ ComfyUI Manager's) for the code in `dir`. */
@@ -378,12 +480,12 @@ async function installRequirements(uv: string, dir: string): Promise<void> {
 }
 
 /** ComfyUI's own start-up test: every node loads, then it exits (on the CPU — a busy GPU is left alone). */
-async function quickTest(dir: string): Promise<void> {
+async function quickTest(dir: string, env?: NodeJS.ProcessEnv): Promise<void> {
   ensureDataDirs()
   await runLogged(
     venvPython(),
     ['main.py', '--quick-test-for-ci', '--cpu', '--disable-auto-launch', '--base-directory', dataDir(), '--temp-directory', join(tmpdir(), `stitch-comfy-check-${process.pid}`), '--enable-manager'],
-    { cwd: dir, timeoutMs: 6 * 60_000 }
+    { cwd: dir, timeoutMs: 6 * 60_000, env }
   )
 }
 
@@ -437,17 +539,17 @@ export function installEngine(opts: { dir?: string } = {}): Promise<void> {
       await runLogged(uv, ['venv', '--python', '3.12', '--python-preference', 'only-managed', '--seed', '--no-project', venvDir()])
     }
 
-    const variant = await wantedTorch()
-    step(variant === 'cu128' ? 'Installing PyTorch for CUDA 12.8 (≈3 GB, first time only)' : 'Installing PyTorch for the CPU (no NVIDIA GPU found)')
     const have = await torchInfo().catch(() => undefined)
-    if (!have || (variant === 'cu128' && !/\+cu\d+/.test(have.torch))) {
-      const index = variant === 'cu128' ? TORCH_INDEX : TORCH_CPU_INDEX
-      await runLogged(uv, ['pip', 'install', '--python', venvPython(), ...(have ? ['--reinstall-package', 'torch', '--reinstall-package', 'torchvision', '--reinstall-package', 'torchaudio'] : []), 'torch', 'torchvision', 'torchaudio', '--index-url', index])
-    } else logLine(`PyTorch ${have.torch} is already there`)
+    // Already there and no internet: it carries on with what it has.
+    const want = have ? await resolveTorch(uv).catch(() => undefined) : await resolveTorch(uv)
+    step(want?.variant === 'cpu' ? 'Installing PyTorch for the CPU (no NVIDIA GPU found)' : `Installing PyTorch${want ? ` ${want.torch.replace(/\+.*/, '')}` : ''} for your GPU (≈3 GB, first time only)`)
+    if (want && (!have || compareTorch(want.torch, have.torch) > 0)) await installTorch(uv, want)
+    else logLine(`PyTorch ${have?.torch} is already there`)
     const t = await torchInfo()
+    const variant = torchVariantOf(t.torch)
     writeConstraints(t)
     logLine(`Python ${t.python} · torch ${t.torch} · CUDA ${t.cuda ?? 'n/a'}${t.devices.length ? ` · ${t.devices.join(', ')}` : ''}`)
-    if (variant === 'cu128' && !t.cuda_available) logLine('Warning: PyTorch sees no CUDA GPU — ComfyUI will run on the CPU (slow). Updating the NVIDIA driver usually fixes this.')
+    if (variant !== 'cpu' && !t.cuda_available) logLine('Warning: PyTorch sees no CUDA GPU — ComfyUI will run on the CPU (slow). Updating the NVIDIA driver usually fixes this.')
 
     step('Installing ComfyUI and ComfyUI Manager')
     await installRequirements(uv, code)
@@ -488,7 +590,7 @@ export function removeEngine(opts: { data?: boolean } = {}): Promise<void> {
   return queued('removing', async () => {
     await hooks?.stopAll()
     const root = engineRoot()
-    for (const p of [appsDir(), venvDir(), pythonDir(), join(root, 'downloads'), join(root, 'uv-cache'), currentFile(), constraintsFile()]) {
+    for (const p of [appsDir(), venvDir(), pythonDir(), torchStage(), join(root, 'downloads'), join(root, 'uv-cache'), currentFile(), constraintsFile(), torchFile()]) {
       if (existsSync(p)) await rm(p, { recursive: true, force: true, maxRetries: 3, retryDelay: 300 })
     }
     if (opts.data && existsSync(dataDir())) await shell.trashItem(dataDir())
@@ -580,7 +682,7 @@ function freePort(): Promise<number> {
  * The new version run once on the CPU (nothing queued) and every built-in recipe that runs here built against its node
  * list: a node gone, an input renamed or a link that no longer fits stops the update before anyone's renders break.
  */
-async function recipeCheck(dir: string): Promise<void> {
+async function recipeCheck(dir: string, env?: NodeJS.ProcessEnv): Promise<void> {
   if (!hooks) return
   ensureDataDirs()
   const port = await freePort()
@@ -589,7 +691,7 @@ async function recipeCheck(dir: string): Promise<void> {
   const extra = hooks.extraModelPaths()
   if (extra) args.push('--extra-model-paths-config', extra)
   logLine(`$ python ${args.join(' ')}`)
-  const proc = spawn(venvPython(), args, { cwd: dir, env: pyEnv(), windowsHide: true })
+  const proc = spawn(venvPython(), args, { cwd: dir, env: env ?? pyEnv(), windowsHide: true })
   child = proc
   const tail: string[] = []
   const keep = (c: Buffer): void => {
@@ -604,8 +706,8 @@ async function recipeCheck(dir: string): Promise<void> {
     let info: Record<string, unknown> | undefined
     while (!info) {
       if (canceled) throw new Error('Canceled')
-      if (proc.exitCode !== null) throw new Error(`The new ComfyUI stopped while starting — ${tail.slice(-3).join(' · ')}`)
-      if (Date.now() > until) throw new Error('The new ComfyUI took more than 5 minutes to start')
+      if (proc.exitCode !== null) throw new Error(`ComfyUI stopped while starting on this update — ${tail.slice(-3).join(' · ')}`)
+      if (Date.now() > until) throw new Error('ComfyUI took more than 5 minutes to start on this update')
       info = await fetch(`${base}/object_info`, { signal: AbortSignal.timeout(20_000) })
         .then((r) => (r.ok ? (r.json() as Promise<Record<string, unknown>>) : undefined))
         .catch(() => undefined)
@@ -642,7 +744,7 @@ async function recipeCheck(dir: string): Promise<void> {
       if (now.length) broken.push(`${r.id}: ${now[0]}`)
     }
     logLine(`Checked ${checked} recipe${checked === 1 ? '' : 's'} against the new node list${before ? '' : " (no ComfyUI running to compare with — every problem counts)"}`)
-    if (broken.length) throw new Error(`The new ComfyUI would break ${broken.length} of Stitch's recipes — ${broken.slice(0, 2).join(' · ')}`)
+    if (broken.length) throw new Error(`This update would break ${broken.length} of Stitch's recipes — ${broken.slice(0, 2).join(' · ')}`)
   } finally {
     if (proc.exitCode === null && proc.pid) spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true })
     if (child === proc) child = null
@@ -749,6 +851,170 @@ function autoUpdateTick(): void {
   })
 }
 
+// ─── PyTorch updates ─────────────────────────────────────────────────────────
+
+function torchStatus(): ComfyTorchUpdate {
+  const saved = readJson<ComfyTorchUpdate>(torchFile()) ?? {}
+  const cur = installedEngine()
+  return cur?.torch && saved.latest ? { ...saved, available: compareTorch(saved.latest, cur.torch) > 0 } : saved
+}
+
+function saveTorchStatus(patch: ComfyTorchUpdate): void {
+  try {
+    writeJson(torchFile(), { ...(readJson<ComfyTorchUpdate>(torchFile()) ?? {}), ...patch })
+  } catch {
+    /* no engine folder yet */
+  }
+  engineChanged()
+}
+
+/** The newest PyTorch for this PC's GPU and driver. */
+export async function checkTorchUpdate(): Promise<ComfyTorchUpdate> {
+  if (!installedEngine()) return {}
+  try {
+    const uv = await fetchUv({ log: () => {}, canceled: () => false })
+    const want = await resolveTorch(uv)
+    saveTorchStatus({ latest: want.torch, checkedAt: Date.now(), error: undefined })
+  } catch (err) {
+    saveTorchStatus({ checkedAt: Date.now(), error: err instanceof Error ? err.message : String(err) })
+  }
+  return torchStatus()
+}
+
+/** Not this set's fault (renders, another program): tried again at the next check, not remembered as failed. */
+class TorchNotNow extends Error {}
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+/** Renders in progress finish first. */
+async function untilRendersDone(): Promise<void> {
+  const until = Date.now() + 2 * 60 * 60_000
+  while (hooks?.rendering()) {
+    if (canceled) throw new Error('Canceled')
+    if (Date.now() > until) throw new TorchNotNow('Renders kept going for two hours — trying again at the next check')
+    await sleep(3000)
+  }
+}
+
+/** Windows keeps a loaded library locked: something still running on this Python (a ComfyUI of another profile, a linked PC's) would leave half a PyTorch behind. */
+async function untilPythonFree(): Promise<void> {
+  const lib = join(venvDir(), 'Lib', 'site-packages', 'torch', 'lib', 'torch_cpu.dll')
+  for (let i = 0; i < 20; i++) {
+    try {
+      closeSync(openSync(lib, 'r+'))
+      return
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return
+      await sleep(1500)
+    }
+  }
+  throw new TorchNotNow('Something else is still running on ComfyUI’s Python — trying again at the next check')
+}
+
+/** ComfyUIs stopped, this set into the venv, them started again; the set before goes back when it doesn't work. */
+async function switchTorch(uv: string, want: TorchBuild, cur: ComfyEngineInstalled): Promise<TorchInfo> {
+  const running = (await hooks?.stopAll()) ?? []
+  try {
+    await untilPythonFree()
+    const before = heldTorch()
+    try {
+      await installTorch(uv, want)
+      const t = await torchInfo()
+      if (t.torch !== want.torch) throw new Error(`Asked for PyTorch ${want.torch}, got ${t.torch}`)
+      if (want.variant !== 'cpu' && !t.cuda_available) throw new Error(`PyTorch ${t.torch} doesn't see your GPU`)
+      writeConstraints(t)
+      writeJson(currentFile(), { ...cur, format: FORMAT, torch: t.torch, cuda: t.cuda, variant: want.variant, ...(before ? { torchBefore: before } : {}) })
+      return t
+    } catch (err) {
+      if (before) {
+        const stopped = canceled
+        canceled = false
+        logLine(`Putting PyTorch ${before.torch} back`)
+        await installTorch(uv, before).catch((e: unknown) => logLine(`✗ ${e instanceof Error ? e.message : String(e)}`))
+        canceled = stopped
+      }
+      throw err
+    }
+  } finally {
+    hooks?.startAgain(running)
+  }
+}
+
+/** The newest PyTorch for this PC: downloaded next to the one in use, ComfyUI tested on it, then swapped in once renders are done. */
+export function updateTorch(): Promise<void> {
+  return queued('updating', async () => {
+    const cur = installedEngine()
+    if (!cur) throw new Error("Stitch's ComfyUI isn't installed")
+    const code = join(engineRoot(), cur.dir)
+    const step = stepper(['Find the newest', 'Download', 'Start-up test', 'Recipe check', 'Wait for renders', 'Switch'])
+    log.length = 0
+    step('Finding the newest PyTorch for your GPU')
+    const uv = await fetchUv({ log: logLine, canceled: () => canceled })
+    const want = await resolveTorch(uv)
+    saveTorchStatus({ latest: want.torch, checkedAt: Date.now(), error: undefined })
+    if (cur.torch && compareTorch(want.torch, cur.torch) <= 0) {
+      logLine(`PyTorch ${cur.torch} is the newest for this PC`)
+      return
+    }
+    logLine(`Updating PyTorch ${cur.torch ?? '?'} → ${want.torch}`)
+    const stage = torchStage()
+    try {
+      step(`Downloading PyTorch ${want.torch} (≈3 GB)`)
+      await rm(stage, { recursive: true, force: true })
+      await runLogged(uv, ['pip', 'install', '--python', venvPython(), '--target', stage, '--no-deps', '--index-url', `${TORCH_BASE}/${want.variant}`, `torch==${want.torch}`, `torchvision==${want.torchvision}`, `torchaudio==${want.torchaudio}`])
+
+      step('Checking that ComfyUI starts on it')
+      const env = { ...pyEnv(), PYTHONPATH: stage }
+      const t = await torchInfo(env)
+      if (t.torch !== want.torch) throw new Error(`The test ran on PyTorch ${t.torch}, not ${want.torch}`)
+      if (want.variant !== 'cpu' && !t.cuda_available) throw new Error(`PyTorch ${want.torch} doesn't see your GPU — updating the NVIDIA driver usually fixes this`)
+      await quickTest(code, env)
+
+      step("Checking Stitch's recipes on it")
+      await recipeCheck(code, env)
+
+      step('Waiting for renders to finish')
+      await untilRendersDone()
+
+      step('Switching to it')
+      await switchTorch(uv, want, cur)
+      saveTorchStatus({ failed: undefined })
+      logLine(`✓ ComfyUI runs on PyTorch ${want.torch}`)
+    } catch (err) {
+      if (!canceled && !(err instanceof TorchNotNow)) saveTorchStatus({ failed: { version: want.torch, error: err instanceof Error ? err.message : String(err) } })
+      throw err
+    } finally {
+      await rm(stage, { recursive: true, force: true, maxRetries: 3, retryDelay: 500 }).catch(() => {})
+    }
+  })
+}
+
+/** Back to the PyTorch before the last update, e.g. when a custom node doesn't take the new one. */
+export function rollbackTorch(): Promise<void> {
+  return queued('updating', async () => {
+    const cur = installedEngine()
+    const back = cur?.torchBefore
+    if (!cur || !back) throw new Error('There is no earlier PyTorch to go back to')
+    log.length = 0
+    logLine(`Going back to PyTorch ${back.torch}`)
+    const uv = await fetchUv({ log: logLine, canceled: () => canceled })
+    await untilRendersDone()
+    await switchTorch(uv, back, cur)
+    // Not offered again by itself.
+    if (cur.torch) saveTorchStatus({ failed: { version: cur.torch, error: 'You went back to the version before it' } })
+    logLine(`✓ Back on PyTorch ${back.torch}`)
+  })
+}
+
+/** A check 4 min after start and every 6 h; a newer build (not one that failed before) installs by itself. */
+function autoTorchTick(): void {
+  if (!installedEngine() || !bundledComfy()) return
+  if (busy) return void setTimeout(autoTorchTick, 10 * 60_000).unref()
+  void checkTorchUpdate().then((u) => {
+    if (u.available && u.latest && u.failed?.version !== u.latest) void updateTorch().catch(() => {})
+  })
+}
+
 export function initEngine(): void {
   // The setup intro asked for it and it isn't there yet (Stitch closed mid-way, or no internet then): carry on.
   setTimeout(() => {
@@ -762,6 +1028,8 @@ export function initEngine(): void {
     .catch(() => {})
   setTimeout(autoUpdateTick, 3 * 60_000).unref()
   setInterval(autoUpdateTick, 6 * 60 * 60_000).unref()
+  setTimeout(autoTorchTick, 4 * 60_000).unref()
+  setInterval(autoTorchTick, 6 * 60 * 60_000).unref()
 }
 
 /** Quit: no half-done step keeps running. */

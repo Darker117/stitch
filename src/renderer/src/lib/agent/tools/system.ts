@@ -178,11 +178,11 @@ export const tools: AppTool[] = [
       name: 'comfyui_engine',
       group: 'system',
       description:
-        'Stitch’s own ComfyUI (Settings → GPUs → ComfyUI): status (version, where, in use, updates, the address for other apps); setup (downloads Python + PyTorch, ~7 GB — always the user’s yes); check_update; update (to the latest release or `version`: installed next to the one in use, checked against Stitch’s recipes, switched once renders are done — ask first); rollback (back to the version before); use ("bundled" = Stitch’s own, "external" = the user’s own ComfyUI folder / Stability Matrix); auto_start / auto_update (true/false); expose (other apps: on, host "local" | "lan", port, cors — opening it to the network always needs the user’s yes).',
+        'Stitch’s own ComfyUI (Settings → GPUs → ComfyUI): status (version, where, in use, updates, the address for other apps); setup (downloads Python + PyTorch, ~7 GB — always the user’s yes); check_update; update (to the latest release or `version`: installed next to the one in use, checked against Stitch’s recipes, switched once renders are done — ask first); rollback (back to the version before); update_torch (the newest PyTorch / CUDA for this PC now — Stitch also does this by itself, tested first, about 3 GB) / rollback_torch (back to the PyTorch before); use ("bundled" = Stitch’s own, "external" = the user’s own ComfyUI folder / Stability Matrix); auto_start / auto_update (true/false); expose (other apps: on, host "local" | "lan", port, cors — opening it to the network always needs the user’s yes).',
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['status', 'setup', 'check_update', 'update', 'rollback', 'use', 'auto_start', 'auto_update', 'expose'] },
+          action: { type: 'string', enum: ['status', 'setup', 'check_update', 'update', 'rollback', 'update_torch', 'rollback_torch', 'use', 'auto_start', 'auto_update', 'expose'] },
           version: { type: 'string', description: 'update: a release ("0.43.0"); default the latest.' },
           dir: { type: 'string', description: 'setup: the folder (default the suggested drive).' },
           which: { type: 'string', enum: ['bundled', 'external'], description: 'use: which ComfyUI Stitch runs.' },
@@ -209,6 +209,7 @@ export const tools: AppTool[] = [
         busy: s.busy ? (s.activity?.label ?? s.busy) : undefined,
         error: s.error,
         update: s.update.latest ? { latest: s.update.latest, available: !!s.update.available, failed: s.update.failed } : undefined,
+        torch_update: s.torch.latest ? { latest: s.torch.latest, available: !!s.torch.available, failed: s.torch.failed } : undefined,
         other_apps: s.expose.on ? { urls: s.expose.urls, answering: s.expose.target?.name, error: s.expose.error } : 'off'
       })
       if (action === 'status') return ok(view(st))
@@ -230,6 +231,18 @@ export const tools: AppTool[] = [
         if (!st.installed?.previous) return fail('There is no earlier version to go back to.')
         if (!confirmed(args, ctx, 'caution')) return askFirst(`Going back to ComfyUI ${st.installed.previous.version}`, 'Stitch’s ComfyUIs restart into it once their renders are done')
         void invoke('comfyEngine:rollback').catch(() => {})
+        return ok({ started: true })
+      }
+      if (action === 'update_torch') {
+        if (!st.installed) return fail('Stitch’s ComfyUI isn’t set up yet (action setup).')
+        if (!confirmed(args, ctx, 'caution')) return askFirst('Updating PyTorch and CUDA', 'downloads the newest build for this GPU (about 3 GB), tests ComfyUI on it and switches once renders are done')
+        void invoke('comfyEngine:updateTorch').catch(() => {})
+        return ok({ started: true })
+      }
+      if (action === 'rollback_torch') {
+        if (!st.installed?.torchBefore) return fail('There is no earlier PyTorch to go back to.')
+        if (!confirmed(args, ctx, 'caution')) return askFirst(`Going back to PyTorch ${st.installed.torchBefore.torch}`, 'ComfyUI restarts on it once renders are done; int8 models may run slower')
+        void invoke('comfyEngine:rollbackTorch').catch(() => {})
         return ok({ started: true })
       }
       if (action === 'use') {
@@ -256,7 +269,7 @@ export const tools: AppTool[] = [
         await new Promise((r) => setTimeout(r, 600))
         return ok(view(await invoke('comfyEngine:status')).other_apps as Record<string, unknown>)
       }
-      return fail('action is status, setup, check_update, update, rollback, use, auto_start, auto_update or expose.')
+      return fail('action is status, setup, check_update, update, rollback, update_torch, rollback_torch, use, auto_start, auto_update or expose.')
     }
   },
   {

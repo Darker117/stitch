@@ -2907,7 +2907,7 @@ const yue2: RecipeDef = {
   family: 'YuE',
   baseModelMatch: RECIPE_BASES['yue2-music'],
   description: 'Complete songs with sung vocals from your lyrics and a style description, up to 6 minutes; melody-true covers of a song.',
-  estSeconds: 300,
+  estSeconds: 120,
   params: yue2Params,
   requires: [
     { folder: 'checkpoints', label: 'YuE2 checkpoint', match: /yue2/i },
@@ -2935,7 +2935,7 @@ const yue2: RecipeDef = {
       const encoder = out(g.add('AudioEncoderLoader', { audio_encoder_name: firstOf(m, 'audio_encoders', [/sheetsage/i], 'sheetsage2_bf16.safetensors') }))
       abc = out(g.add('SheetSage2AudioToABC', { audio_encoder: encoder, audio: out(g.add('LoadAudio', { audio: source })), mode }))
     } else if (p.plan !== false) {
-      abc = out(g.add('YuE2GenerateABC', { clip, style, lyrics, seed, mode, max_abc_tokens: 8192, temperature: r2(0.5 + 0.4 * w), top_p: 0.9, top_k: 30, repetition_penalty: 1.005, penalty_window: 100 }))
+      abc = out(g.add('YuE2GenerateABC', { clip, style, lyrics, seed, mode, max_abc_tokens: 8192, temperature: r2(0.5 + 0.4 * w), top_p: 0.9, top_k: 30, repetition_penalty: 1.005, penalty_window: 100 }, 'Writing the score'))
     }
     const maxDuration =
       num(p.duration, 0) > 0 ? clamp(num(p.duration, 0), 10, 360) : source && sourceSeconds ? Math.min(360, Math.round(sourceSeconds + 10)) : Math.min(360, Math.round(estimateSongSeconds(lyrics, bpm) * 1.3) + 10)
@@ -2943,7 +2943,7 @@ const yue2: RecipeDef = {
       clip, style, lyrics, abc, seed, mode, max_duration: maxDuration, temperature: r2(0.8 + 0.4 * w), top_p: r2(Math.min(1, 0.9 + 0.1 * vr)), top_k: Math.round(50 + 100 * vr), repetition_penalty: 1.2,
       // Guidance for style and lyrics: off at the default (as in the ABC workflow), mild above it.
       cfg_scale: s > 0.5 ? r2(1 + (s - 0.5) * 0.8) : undefined
-    })
+    }, 'Composing the song')
     const negative = out(g.add('ConditioningZeroOut', { conditioning: out(music, 0) }))
     const latent = out(g.add('EmptyYuE2LatentAudio', { seconds: out(music, 1), batch_size: 1 }))
     const steps = num(p.steps, 0) > 0 ? Math.round(num(p.steps, 0)) : max ? 50 : 32
