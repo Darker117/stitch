@@ -37,7 +37,7 @@ const batchStops = new Map<string, AbortController>()
 /** Models batches and workflow runs loaded (key → the batches / runs using it), let go when the last one ends. */
 const loadedBy = new Map<string, Set<string>>()
 
-const HOSTED_KINDS = new Set<LlmConnector['kind']>(['openai', 'anthropic', 'openrouter', 'gemini', 'abliteration'])
+const HOSTED_KINDS = new Set<LlmConnector['kind']>(['openai', 'anthropic', 'openrouter', 'gemini', 'abliteration', 'codex'])
 const GB = 2 ** 30
 
 function loopback(url: string): boolean {

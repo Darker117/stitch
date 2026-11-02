@@ -20,7 +20,7 @@ const STUBS = {
   settings: `export const getSecret = () => 'sk-test'; export const getSettings = () => ({})`,
   ipc: `export const emit = () => {}; export const handle = () => {}`,
   llama: `export const ggufLoaded = async () => {}; export const llamaModels = () => []; export const llamaModelInfo = () => undefined; export const llamaReady = async () => {}; export const llamaState = () => ({ state: 'stopped' })`,
-  electron: `export const app = { getPath: () => globalThis.__tmp }`
+  electron: `export const app = { getPath: () => globalThis.__tmp }; export const shell = {}`
 }
 await build({
   stdin: {

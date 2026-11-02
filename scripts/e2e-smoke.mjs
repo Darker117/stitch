@@ -5,7 +5,7 @@
 // a 20 s long scene (two clips, the second on H3 Reference from the first's last frame, joined), a chat turn, a story
 // made, started and played, then every page visited — any page that shows its error card, any error in the window's console
 // and any ERROR in main's log fails the run.
-//   node scripts/e2e-smoke.mjs [--skip-build] [--keep] [--only image,video,scene,chat,story,game,ocr,serve,pages] [--ocr <folder with det.onnx, rec.onnx, rec.yml>] [--shots <dir>]
+//   node scripts/e2e-smoke.mjs [--skip-build] [--keep] [--only image,video,scene,chat,plan,story,game,ocr,serve,pages] [--ocr <folder with det.onnx, rec.onnx, rec.yml>] [--shots <dir>]
 // (without --ocr the text reader is only asked whether it's installed — nothing downloads)
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -147,7 +147,9 @@ async function main() {
   const electron = require('electron')
   // (ELECTRON_RUN_AS_NODE must be absent, not empty: being set at all makes Electron plain Node)
   // Nothing downloads by itself (llama.cpp), Stitch's own ComfyUI lives in the run's folder and keeps off 8190+.
-  const env = { ...process.env, STITCH_USERDATA: slash(profile), STITCH_DISCOVERY_OFF: '1', STITCH_STRATA_NO_DEFAULT_PORT: '1', STITCH_NO_NOTIFY: '1', STITCH_NO_WATCHDOG: '1', STITCH_LLAMA_NO_INSTALL: '1', STITCH_COMFY_ENGINE: slash(join(work, 'comfy-engine')), STITCH_COMFY_BASE_PORT: '18290', STITCH_OCR_DIR: slash(ocrModels || join(work, 'ocr')) }
+  // The ChatGPT plan connector talks to a stand-in Codex, never the user's own or their account.
+  writeFileSync(join(work, 'codex.cmd'), `@echo off\r\n"${process.execPath}" "${join(root, 'scripts', 'mock-codex.mjs')}" %*\r\n`)
+  const env = { ...process.env, STITCH_CODEX_PATH: join(work, 'codex.cmd'), MOCK_CODEX_LOG: join(work, 'codex.log'), STITCH_USERDATA: slash(profile), STITCH_DISCOVERY_OFF: '1', STITCH_STRATA_NO_DEFAULT_PORT: '1', STITCH_NO_NOTIFY: '1', STITCH_NO_WATCHDOG: '1', STITCH_LLAMA_NO_INSTALL: '1', STITCH_COMFY_ENGINE: slash(join(work, 'comfy-engine')), STITCH_COMFY_BASE_PORT: '18290', STITCH_OCR_DIR: slash(ocrModels || join(work, 'ocr')) }
   delete env.ELECTRON_RUN_AS_NODE
   const app = spawn(electron, [join(BUILD, 'main', 'index.js'), `--remote-debugging-port=${cdpPort}`, '--disable-features=CalculateNativeWinOcclusion'], {
     cwd: root,
@@ -282,6 +284,32 @@ async function main() {
     } catch (err) {
       const seen = await run(`const S = window.__stores; const c = S.db.all('chats').sort((a, b) => b.createdAt - a.createdAt)[0]; return c ? { agent: c.agent, llm: c.llm, running: window.__chat.useRuntime.getState().running[c.id], messages: c.messages.map((m) => m.role + ': ' + String(m.content ?? '').slice(0, 160)) } : null`).catch(() => null)
       check('chat flow', false, `${err.message} — ${JSON.stringify(seen)}`)
+    }
+  }
+
+  if (want('plan')) {
+    console.log('\nOpenAI on a ChatGPT plan (a stand-in Codex)')
+    try {
+      const saved = await run(`return await window.stitch.invoke('connectors:save', { id: '', name: 'OpenAI · ChatGPT plan', enabled: true, createdAt: 0, category: 'llm', kind: 'codex', baseUrl: '', hasKey: false })`)
+      await run(`await window.__stores.loadCollection('connectors', true); return true`)
+      const tested = await run(`return await window.stitch.invoke('connectors:test', '${saved.id}')`)
+      check('Save & test says who it is and how much is left', tested.ok && /Pro Lite/.test(tested.message) && /2 models/.test(tested.message) && /used/.test(tested.message), JSON.stringify(tested))
+      const st = await run(`return await window.stitch.invoke('codex:status', true)`)
+      check('its status has the plan’s weekly window', st.signedIn && st.limits?.windows?.length === 1 && st.limits.windows[0].label === 'Weekly', JSON.stringify(st))
+      await run(`await window.stitch.invoke('settings:update', { defaultLlm: { connectorId: '${saved.id}', model: 'gpt-6-astra' } }); return true`)
+      const chatId = await run(`return await window.__chat.startChat('Say hello', [], { askBeforeGenerating: false })`)
+      const answer = await until(`const S = window.__stores; await S.loadCollection('chats'); const c = S.db.get('chats', '${chatId}'); const running = window.__chat.useRuntime.getState().running['${chatId}']; const a = c?.messages.filter((m) => m.role === 'assistant' && m.content).pop(); return a && !running ? a.content : false`, 'the plan’s reply', 60_000)
+      check('a chat runs on the plan', /^Hello/.test(answer), answer)
+      const chat = await run(`return window.__stores.db.get('chats', '${chatId}')`)
+      check('the chat keeps the plan’s limits for its popover', chat.usage?.rateLimits?.plan?.windows?.length === 1, JSON.stringify(chat.usage?.rateLimits ?? null))
+      const log = readFileSync(join(work, 'codex.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+      const started = log.filter((l) => l.method === 'thread/start').map((l) => l.params)
+      check('its threads hold Stitch’s tools and prompt, not Codex’s', started.some((t) => t.ephemeral && t.dynamicTools?.length > 5 && /Stitch/.test(t.baseInstructions ?? '')), JSON.stringify(started[0] ?? null).slice(0, 200))
+      const tool = await run(`return await window.__agentTools.run('chatgpt_plan', { action: 'status' }, {})`)
+      check('agents can read the limits', /Pro Lite/.test(JSON.stringify(tool)) && /used_percent/.test(JSON.stringify(tool)), JSON.stringify(tool).slice(0, 200))
+      await run(`await window.stitch.invoke('settings:update', { defaultLlm: { connectorId: 'mock-llm', model: 'mock' } }); return true`)
+    } catch (err) {
+      check('the plan flow', false, err.message)
     }
   }
 

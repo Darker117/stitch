@@ -222,7 +222,9 @@ export const PARAM_SUPPORT: Record<LlmKind, readonly LlmParamKey[]> = {
   // Strata's server (serve/server.py): these, under llama.cpp's names too (repeat_penalty / repeat_last_n).
   strata: ['temperature', 'topP', 'topK', 'minP', 'repeatPenalty', 'repeatLastN', 'presencePenalty', 'frequencyPenalty', 'seed'],
   // Abliteration's request schema lists only these (no top_k / min_p / repetition_penalty — anything else is refused).
-  abliteration: ['temperature', 'topP', 'presencePenalty', 'frequencyPenalty', 'seed']
+  abliteration: ['temperature', 'topP', 'presencePenalty', 'frequencyPenalty', 'seed'],
+  // Codex's app-server takes no samplers (`services/llm/codex.ts`).
+  codex: []
 }
 
 /** Server defaults that differ from the spec's, for what an unset control shows. */
@@ -495,6 +497,9 @@ export function effortSupport(kind: LlmKind, model?: Pick<LlmModelInfo, 'id' | '
       const known = abliterationModel(id)
       return known ? { levels: known.levels, recommended: known.recommended, how: 'native' } : { levels: ALL, recommended: 'medium', how: 'native' }
     }
+    case 'codex':
+      // What the plan's model lists; there's no way to switch thinking off, and Max is its top level (`codexEffort`).
+      return { levels: [...(opts.length ? (['low', 'medium', 'high'] as const).filter((o) => opts.includes(o)) : (['low', 'medium', 'high'] as const)), ...(!opts.length || model?.reasoning?.xhigh ? (['max'] as const) : [])], recommended: 'medium', how: 'native' }
     case 'llamacpp':
     case 'openai-compatible': {
       if (/gpt-oss/.test(id)) return oss

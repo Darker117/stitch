@@ -10,7 +10,7 @@ import { ease, rise, spring, stagger } from '@/lib/motion'
 import { Page } from '@/components/shell/page'
 import { LogoMark } from '@/components/shell/logo'
 import { Button, IconButton } from '@/components/ui/button'
-import { Switch, Tabs } from '@/components/ui/controls'
+import { Segmented, Switch, Tabs } from '@/components/ui/controls'
 import { Input, SearchField } from '@/components/ui/input'
 import { Badge, EmptyState, Field, Spinner, StatusDot } from '@/components/ui/misc'
 import { Dialog, Menu, MenuCheck, Tooltip } from '@/components/ui/overlay'
@@ -19,6 +19,7 @@ import { useGen } from '@/stores/gen'
 import { engineWhere, useVoiceEngine } from '@/lib/voice'
 import { toast } from '@/stores/toast'
 import { CATALOG, catalogFor, Mono, type CatalogEntry } from './catalog'
+import { CodexPlan, CodexPlanLine } from './CodexPlan'
 import { CivitaiConnectorSection } from '@/features/models/parts'
 import { KeysTab } from './Keys'
 
@@ -101,7 +102,14 @@ function Constellation(): React.JSX.Element {
 
 const ROLE_LABEL: Record<GenKind, string> = { image: 'Images', video: 'Video', audio: 'Music & SFX', voice: 'Voice', '3d': '3D models' }
 
-function ConfigureDialog({ entry, existing, onClose }: { entry: CatalogEntry | null; existing?: Connector; onClose: () => void }): React.JSX.Element {
+function ConfigureDialog({ entry: given, existing: givenExisting, onClose }: { entry: CatalogEntry | null; existing?: Connector; onClose: () => void }): React.JSX.Element {
+  // OpenAI has two ways in: an API key, or the user's ChatGPT plan through Codex. Each is a connector of its own.
+  const connectors = useCollection('connectors')
+  const openai = given?.key === 'openai' || given?.key === 'codex'
+  const [way, setWay] = useState<'key' | 'plan'>(given?.key === 'codex' ? 'plan' : 'key')
+  const entry = openai ? (CATALOG.find((e) => e.key === (way === 'plan' ? 'codex' : 'openai')) ?? given) : given
+  const existing = openai ? (givenExisting && catalogFor(givenExisting)?.key === entry?.key ? givenExisting : connectors.find((c) => catalogFor(c)?.key === entry?.key)) : givenExisting
+  const plan = entry?.kind === 'codex'
   const [name, setName] = useState(existing?.name ?? entry?.name ?? '')
   const [baseUrl, setBaseUrl] = useState((existing as LlmConnector | undefined)?.baseUrl ?? (existing as ComfyConnector | undefined)?.url ?? entry?.baseUrl ?? '')
   const [key, setKey] = useState('')
@@ -111,6 +119,14 @@ function ConfigureDialog({ entry, existing, onClose }: { entry: CatalogEntry | n
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null)
   const hasKey = existing && 'hasKey' in existing ? existing.hasKey : false
+  // The fields belong to the way shown.
+  useEffect(() => {
+    if (!openai) return
+    setName(existing?.name ?? entry?.name ?? '')
+    setBaseUrl((existing as LlmConnector | undefined)?.baseUrl ?? entry?.baseUrl ?? '')
+    setKey('')
+    setResult(null)
+  }, [way])
 
   const save = async (test: boolean): Promise<void> => {
     if (!entry) return
@@ -146,7 +162,7 @@ function ConfigureDialog({ entry, existing, onClose }: { entry: CatalogEntry | n
       title={
         entry && (
           <span className="flex items-center gap-3">
-            <Mono entry={entry} size={30} /> {existing ? `Configure ${existing.name}` : `Connect ${entry.name}`}
+            <Mono entry={entry} size={30} /> {openai ? (existing ? 'Configure OpenAI' : 'Connect OpenAI') : existing ? `Configure ${existing.name}` : `Connect ${entry.name}`}
           </span>
         )
       }
@@ -155,7 +171,7 @@ function ConfigureDialog({ entry, existing, onClose }: { entry: CatalogEntry | n
         <>
           {entry?.docs && (
             <Button variant="ghost" size="sm" icon={<ExternalLink className="size-3.5" />} onClick={() => invoke('sys:openExternal', entry.docs!)}>
-              {entry.needsKey || entry.optionalKey ? 'Get a key' : 'Learn more'}
+              {plan ? 'About Codex' : entry.needsKey || entry.optionalKey ? 'Get a key' : 'Learn more'}
             </Button>
           )}
           <div className="flex-1" />
@@ -170,10 +186,23 @@ function ConfigureDialog({ entry, existing, onClose }: { entry: CatalogEntry | n
     >
       {entry && (
         <div className="space-y-4 p-5">
+          {openai && (
+            <Segmented
+              value={way}
+              onChange={setWay}
+              items={[
+                { value: 'key', label: 'API key' },
+                { value: 'plan', label: 'ChatGPT plan (Codex)' }
+              ]}
+            />
+          )}
           <p className="text-[12.5px] text-fg-2">{entry.blurb}</p>
-          <Field label="Name">
-            <Input value={name} onChange={(e) => setName(e.target.value)} />
-          </Field>
+          {plan && <CodexPlan />}
+          {!plan && (
+            <Field label="Name">
+              <Input value={name} onChange={(e) => setName(e.target.value)} />
+            </Field>
+          )}
           {(entry.baseUrl !== undefined || entry.category === 'comfy') && (
             <Field label={entry.category === 'comfy' ? 'Server URL' : 'Base URL'} help={entry.local ? 'Runs on this PC.' : 'Change only if you use a proxy or compatible gateway.'}>
               <Input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder={entry.baseUrl} />
@@ -254,7 +283,7 @@ function ConnectorRow({ c, onEdit }: { c: Connector; onEdit: () => void }): Reac
             ? comfy?.online
               ? `${comfy.gpu ?? 'GPU'} · ComfyUI ${comfy.version ?? ''} · ${comfy.queueRemaining} queued`
               : `${(c as ComfyConnector).url} · offline`
-            : status?.message ?? voiceAt ?? ('baseUrl' in c && c.baseUrl ? c.baseUrl : entry.blurb)}
+            : status?.message ?? voiceAt ?? ('kind' in c && c.kind === 'codex' ? <CodexPlanLine /> : 'baseUrl' in c && c.baseUrl ? c.baseUrl : entry.blurb)}
         </div>
       </div>
       <StatusDot state={online ? 'online' : status && !status.ok ? 'warn' : 'offline'} />
@@ -315,7 +344,7 @@ export function ConnectorsPage(): React.JSX.Element {
   }, [compact, connectors.length])
   const addCustom = (): void => setEditing({ entry: CATALOG.find((c) => c.key === 'custom')! })
 
-  const catalog = useMemo(() => CATALOG.filter((e) => cats.includes(e.category as Cat) && (!q || `${e.name} ${e.blurb}`.toLowerCase().includes(q.toLowerCase()))), [cats, q])
+  const catalog = useMemo(() => CATALOG.filter((e) => !e.hidden && cats.includes(e.category as Cat) && (!q || `${e.name} ${e.blurb}`.toLowerCase().includes(q.toLowerCase()))), [cats, q])
   const mine = useMemo(() => connectors.filter((c) => cats.includes(c.category as Cat) && (!q || c.name.toLowerCase().includes(q.toLowerCase()))), [connectors, cats, q])
 
   return (
@@ -415,14 +444,15 @@ export function ConnectorsPage(): React.JSX.Element {
                       </div>
                       <motion.div variants={stagger(0.04)} initial="initial" animate="animate" className="grid grid-cols-3 gap-3 max-md:grid-cols-1 max-md:gap-2.5">
                         {list.map((e) => {
-                          const existing = connectors.filter((c) => catalogFor(c)?.key === e.key)
+                          // OpenAI's card stands for its ChatGPT plan too.
+                          const existing = connectors.filter((c) => catalogFor(c)?.key === e.key || (e.key === 'openai' && catalogFor(c)?.key === 'codex'))
                           return (
                             <motion.button
                               key={e.key}
                               variants={rise}
                               whileHover={{ y: -3 }}
                               transition={spring}
-                              onClick={() => setEditing({ entry: e, existing: existing[0] })}
+                              onClick={() => setEditing({ entry: (existing[0] && catalogFor(existing[0])) || e, existing: existing[0] })}
                               className="glass hairline group flex flex-col gap-3 rounded-2xl p-4 text-left max-md:gap-2 max-md:p-3.5"
                             >
                               <div className="flex items-center gap-3">

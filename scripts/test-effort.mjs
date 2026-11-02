@@ -22,7 +22,7 @@ const STUBS = {
   ipc: `export const emit = () => {}; export const handle = () => {}`,
   // `llamaModelInfo` = what the GGUF header says (`__llamaInfo[id]`); unset = not read, so the name decides.
   llama: `export const ggufLoaded = async () => {}; export const llamaModels = () => []; export const llamaModelInfo = (id) => (globalThis.__llamaInfo ?? {})[id]; export const llamaReady = async () => {}; export const llamaState = () => globalThis.__llama ?? { state: 'stopped' }`,
-  electron: `export const app = { getPath: () => globalThis.__tmp }`
+  electron: `export const app = { getPath: () => globalThis.__tmp }; export const shell = {}`
 }
 await build({
   stdin: {

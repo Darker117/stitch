@@ -36,7 +36,7 @@ export function modelName(llm: LlmChoice | null): string | undefined {
   return `${llm.model.replace(/\.gguf$/i, '')}${c ? ` · ${c.name}` : ''}`
 }
 
-const KINDS = ['llamacpp', 'lmstudio', 'ollama', 'openai', 'openai-compatible', 'anthropic', 'strata', 'gemini', 'openrouter', 'abliteration']
+const KINDS = ['llamacpp', 'lmstudio', 'ollama', 'openai', 'openai-compatible', 'anthropic', 'strata', 'gemini', 'openrouter', 'abliteration', 'codex']
 
 /** Any model streaming a reply right now (the PC is busy answering someone). */
 export const anyStreaming = (): boolean => KINDS.some((kind) => modelUses({ kind }, true) > 0)

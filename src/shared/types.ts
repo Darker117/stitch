@@ -370,6 +370,8 @@ export type LlmKind =
   | 'strata'
   /** Abliteration (`@shared/abliteration`): hosted, OpenAI-compatible, a strict request schema (only the fields it lists). */
   | 'abliteration'
+  /** A ChatGPT plan through the user's own Codex (`@shared/codex`): no key, replies count against the plan's limits. */
+  | 'codex'
 
 /** 'device' = on-device speech in the Stitch phone app (answered on the phone, never by the PC). */
 export type VoiceKind = 'local-qwen' | 'local-kokoro' | 'local-pocket' | 'elevenlabs' | 'openai-tts' | 'azure' | 'device' | 'voicestudio'

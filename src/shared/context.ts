@@ -82,7 +82,7 @@ export function knownOutput(model: string): number | undefined {
 }
 
 /** Kinds whose models run elsewhere (their names are the provider's own, so the tables above apply). */
-const HOSTED = new Set(['openai', 'anthropic', 'gemini', 'openrouter', 'openai-compatible', 'abliteration'])
+const HOSTED = new Set(['openai', 'anthropic', 'gemini', 'openrouter', 'openai-compatible', 'abliteration', 'codex'])
 
 /** A model's window: what its server lists, else Ollama's usual 32k, else a known hosted window. */
 export function modelWindow(kind: string, id: string, listed?: number): number | undefined {

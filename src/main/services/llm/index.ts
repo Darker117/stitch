@@ -17,6 +17,7 @@ import { activityPhase, activityToken, withActivity } from './activity'
 import { holdModel, type ModelHold } from './inuse'
 import { ggufLoaded, llamaModelInfo, llamaModels, llamaReady, llamaState } from '../llama'
 import { STRATA_CONNECTOR } from '@shared/strata'
+import { codexStatus, listCodexModels, refreshCodex, signInCodex, streamCodex } from './codex'
 
 const active = new Map<string, AbortController>()
 
@@ -250,7 +251,7 @@ async function runLlmOnce(req: LlmRequest, sink: ThinkSink, signal: AbortSignal,
   if (budget !== undefined && req.maxTokens && replyCap) budget = Math.max(64, Math.min(budget, req.maxTokens - Math.min(1024, replyCap)))
 
   const stream = (r: LlmRequest, onDelta: (t: string) => void, sig: AbortSignal, onReasoning: (t: string) => void): Promise<LlmResult> =>
-    conn.kind === 'anthropic' ? streamAnthropic(conn, key, r, onDelta, sig, onReasoning) : conn.kind === 'ollama' ? streamOllama(conn, r, onDelta, sig, onReasoning) : streamOpenAi(conn, key, r, onDelta, sig, onReasoning)
+    conn.kind === 'codex' ? streamCodex(r, onDelta, sig, onReasoning) : conn.kind === 'anthropic' ? streamAnthropic(conn, key, r, onDelta, sig, onReasoning) : conn.kind === 'ollama' ? streamOllama(conn, r, onDelta, sig, onReasoning) : streamOpenAi(conn, key, r, onDelta, sig, onReasoning)
 
   /**
    * One request, streamed: thinking is counted and past `thinkCap` the request stops (the turn carries on below); the
@@ -439,7 +440,8 @@ export async function listModels(id: string, refresh = false): Promise<LlmModelI
   if (!refresh && c.models?.length) return c.models
   const key = getSecret(c.id)
   let models: LlmModelInfo[]
-  if (c.kind === 'anthropic') models = await listAnthropicModels(c, key)
+  if (c.kind === 'codex') models = await listCodexModels()
+  else if (c.kind === 'anthropic') models = await listAnthropicModels(c, key)
   else if (c.kind === 'ollama') models = await listOllamaModels(c)
   else models = await listOpenAiModels(c, key)
   db('connectors').put({ ...c, models })
@@ -461,6 +463,8 @@ export async function refreshModels(id: string): Promise<LlmModelInfo[]> {
 
 export function registerLlm(): void {
   handle('llm:models', (id, refresh) => listModels(id, refresh))
+  handle('codex:status', (refresh) => (refresh ? refreshCodex() : codexStatus()))
+  handle('codex:signIn', () => signInCodex())
 
   handle('llm:stream', (req, requestId) => {
     const ctrl = new AbortController()

@@ -274,6 +274,40 @@ export const tools: AppTool[] = [
   },
   {
     spec: {
+      name: 'chatgpt_plan',
+      group: 'system',
+      description:
+        'OpenAI on the user’s ChatGPT plan, through their own Codex (Connectors → OpenAI → ChatGPT plan): status = signed in or not, the plan, how much of each limit window is used and when it resets, for when they ask how much they have left. Signing in is theirs, in their browser: send them to Connectors → OpenAI, or sign_in with their yes.',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['status', 'sign_in'] },
+          ...CONFIRM
+        },
+        required: ['action']
+      }
+    },
+    ui: { running: 'Checking your ChatGPT plan', done: 'Checked your ChatGPT plan', icon: Server, detail: 'action' },
+    run: async (args) => {
+      if (str(args.action) === 'sign_in') {
+        if (isPhone) return fail('Signing in to Codex is done on the PC.')
+        if (args.confirm !== true) return askFirst('Signing in to your ChatGPT account', 'opens the sign-in page in your browser; Codex keeps what comes back')
+        await invoke('codex:signIn')
+        return ok({ started: true, note: 'The sign-in page is open in their browser.' })
+      }
+      const st = await invoke('codex:status', true)
+      return ok({
+        codex_installed: st.installed,
+        signed_in: st.signedIn,
+        plan: st.plan,
+        limits: st.limits?.windows.map((w) => ({ window: w.label, used_percent: w.usedPercent, resets_at: w.resetsAt ? new Date(w.resetsAt * 1000).toISOString() : undefined })),
+        limit_reached: st.limits?.reached,
+        error: st.error
+      })
+    }
+  },
+  {
+    spec: {
       name: 'free_gpu_memory',
       group: 'system',
       destructive: true,

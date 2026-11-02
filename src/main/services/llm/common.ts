@@ -13,7 +13,9 @@ export const DEFAULT_BASE: Record<LlmConnector['kind'], string> = {
   device: '',
   llamacpp: 'http://127.0.0.1:8480/v1',
   strata: 'http://127.0.0.1:8080/v1',
-  abliteration: 'https://api.abliteration.ai/v1'
+  abliteration: 'https://api.abliteration.ai/v1',
+  // Reached through the user's own Codex, not over HTTP (`codex.ts`).
+  codex: ''
 }
 
 export function baseUrl(c: LlmConnector): string {

@@ -18,6 +18,7 @@ import { autoCompactAt, chatReplyRoom, chatTokens, contextLimit, contextLoads, m
 import { useSettings } from '@/stores/settings'
 import { Button } from '@/components/ui/button'
 import { Popover, Select, Tooltip } from '@/components/ui/overlay'
+import { PlanLimits } from '@/components/plan-limits'
 
 /** A colour per part (theme accents first, then the sunset palette). */
 export const PART_COLOR: Record<ContextPart, string> = {
@@ -274,6 +275,7 @@ export function ContextPanel({ usage, llm, voice, onCompact, harness, effort }: 
         )}
       </div>
       {llm && <TokenLimits llm={llm} voice={voice} used={used} effort={runs} usage={usage} />}
+      {limits?.plan && <PlanLimits limits={limits.plan} className="mt-2.5 border-t border-line pt-2.5" />}
       {limits && (limits.requests || limits.tokens) && (
         <div className="mt-2 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-fg-3">
           {limits.requests?.remaining !== undefined && (

@@ -15,6 +15,7 @@ import { registerScenes } from './services/comfy/scene-jobs'
 import { registerExtend } from './services/comfy/extend-jobs'
 import { registerOcr, shutdownOcr } from './services/ocr'
 import { registerLlm } from './services/llm'
+import { shutdownCodex } from './services/llm/codex'
 import { releaseIdleLmStudio, setLmStudioGpuProbe, setLmStudioOtherRoom } from './services/llm/lmstudio'
 import { setLlamaBeforeLoad } from './services/llama'
 import type { LlmConnector } from '@shared/types'
@@ -487,6 +488,7 @@ app.on('before-quit', () => {
   shutdownLlama()
   shutdownPool()
   shutdownStrata()
+  shutdownCodex()
   shutdownCluster()
   shutdownMusic()
   shutdownCraft()

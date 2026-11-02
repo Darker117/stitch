@@ -21,7 +21,7 @@ export function usesResponses(c: LlmConnector, req: LlmRequest): boolean {
   return c.kind === 'openai' && !noResponses.has(c.id) && !req.firstProbs && !req.banTokens?.length
 }
 
-function inputOf(messages: LlmMessage[]): unknown[] {
+export function inputOf(messages: LlmMessage[]): unknown[] {
   const out: unknown[] = []
   for (const m of messages) {
     if (m.role === 'tool') {
@@ -123,7 +123,7 @@ function parseArgs(raw: string, cut: boolean): Pick<LlmToolCall, 'args' | 'parti
 }
 
 /** A client-side stop (Responses has no `stop`): the text up to the first stop string. */
-function stopAt(text: string, stop: string[] | undefined): number {
+export function stopAt(text: string, stop: string[] | undefined): number {
   let at = -1
   for (const s of stop ?? []) {
     if (!s) continue

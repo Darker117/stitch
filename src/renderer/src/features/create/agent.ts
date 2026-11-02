@@ -33,7 +33,7 @@ import { describedNote } from '@/lib/asset-describe'
 export const LOAD_TOOLS = 'load_tools'
 
 // Hosted models read a long tool list without trouble; local ones start with the core tools and load the rest.
-const HOSTED = new Set<LlmConnector['kind']>(['openai', 'anthropic', 'openrouter', 'gemini', 'abliteration'])
+const HOSTED = new Set<LlmConnector['kind']>(['openai', 'anthropic', 'openrouter', 'gemini', 'abliteration', 'codex'])
 
 function modelOf(llm: LlmChoice | undefined): { conn?: LlmConnector; model?: LlmModelInfo } {
   if (!llm) return {}

@@ -1,6 +1,7 @@
 // Connector types Stitch knows how to talk to.
 import type { ConnectorCategory, LlmKind, VoiceKind } from '@shared/types'
 import { ABLITERATION_DOCS, ABLITERATION_URL } from '@shared/abliteration'
+import { CODEX_GET_URL } from '@shared/codex'
 import { themedHue } from '@/lib/theme'
 
 export interface CatalogEntry {
@@ -17,6 +18,8 @@ export interface CatalogEntry {
   mono: string
   hue: [string, string]
   docs?: string
+  /** Not a card of its own: reached from another one's dialog (the ChatGPT plan, from OpenAI's). */
+  hidden?: boolean
   /** A key field shown even though it isn't required (e.g. Pocket TTS's Hugging Face token). */
   optionalKey?: boolean
   keyLabel?: string
@@ -26,7 +29,8 @@ export const CATALOG: CatalogEntry[] = [
   { key: 'lmstudio', name: 'LM Studio', category: 'llm', kind: 'lmstudio', blurb: 'Run open models locally with an OpenAI-compatible server.', baseUrl: 'http://127.0.0.1:1234/v1', needsKey: false, local: true, mono: 'LM', hue: ['#6d65b8', '#8f78b2'] },
   { key: 'ollama', name: 'Ollama', category: 'llm', kind: 'ollama', blurb: 'Local models with full context-window control.', baseUrl: 'http://127.0.0.1:11434', needsKey: false, local: true, mono: 'Ol', hue: ['#8f78b2', '#ad849d'] },
   { key: 'anthropic', name: 'Anthropic', category: 'llm', kind: 'anthropic', blurb: 'Claude models for rich, reliable storytelling.', baseUrl: 'https://api.anthropic.com', needsKey: true, local: false, mono: 'An', hue: ['#cc7b62', '#c85d56'], docs: 'https://console.anthropic.com/settings/keys' },
-  { key: 'openai', name: 'OpenAI', category: 'llm', kind: 'openai', blurb: 'GPT models for chat, agents and story generation.', baseUrl: 'https://api.openai.com/v1', needsKey: true, local: false, mono: 'Oa', hue: ['#ad849d', '#8e3452'], docs: 'https://platform.openai.com/api-keys' },
+  { key: 'openai', name: 'OpenAI', category: 'llm', kind: 'openai', blurb: 'GPT models for chat, agents and story generation, with an API key or your ChatGPT plan (Codex).', baseUrl: 'https://api.openai.com/v1', needsKey: true, local: false, mono: 'Oa', hue: ['#ad849d', '#8e3452'], docs: 'https://platform.openai.com/api-keys' },
+  { key: 'codex', name: 'OpenAI · ChatGPT plan', category: 'llm', kind: 'codex', blurb: 'GPT models on your ChatGPT plan, through your own Codex: no API key, and replies count against your plan’s limits.', needsKey: false, local: false, mono: 'Oa', hue: ['#ad849d', '#8e3452'], docs: CODEX_GET_URL, hidden: true },
   { key: 'openrouter', name: 'OpenRouter', category: 'llm', kind: 'openrouter', blurb: 'Hundreds of models behind one key, including uncensored story models.', baseUrl: 'https://openrouter.ai/api/v1', needsKey: true, local: false, mono: 'OR', hue: ['#aa3b51', '#6d65b8'], docs: 'https://openrouter.ai/keys' },
   { key: 'gemini', name: 'Google Gemini', category: 'llm', kind: 'gemini', blurb: 'Gemini through its OpenAI-compatible endpoint.', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', needsKey: true, local: false, mono: 'Ge', hue: ['#6d65b8', '#cc7b62'], docs: 'https://aistudio.google.com/apikey' },
   { key: 'abliteration', name: 'Abliteration', category: 'llm', kind: 'abliteration', blurb: 'Hosted open-weight models with their refusals removed — Abliterated Large Flash: a 1M-token context, pictures and thinking.', baseUrl: ABLITERATION_URL, needsKey: true, local: false, mono: 'Ab', hue: ['#8e3452', '#8f78b2'], docs: ABLITERATION_DOCS },

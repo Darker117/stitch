@@ -82,6 +82,8 @@ export interface LlmUsage {
 export interface LlmRateLimits {
   requests?: { limit?: number; remaining?: number; reset?: string }
   tokens?: { limit?: number; remaining?: number; reset?: string }
+  /** A plan's limits instead of an API key's (`@shared/codex`). */
+  plan?: import('./codex').CodexLimits
 }
 
 export interface LlmTool {
@@ -1029,6 +1031,10 @@ export interface IpcInvoke {
   'voicestudio:openFolder': [[which: 'engine' | 'data'], void]
   // ComfyUI built into Stitch (`@shared/comfy-engine`, `services/comfy/engine.ts`): set up on first start, updated by
   // hand or by itself, reachable for other apps (`expose.ts`). Everything but status / checkUpdate is PC-only.
+  /** The ChatGPT plan connector: where Codex stands, as last heard (`refresh` asks Codex now, starting it). */
+  'codex:status': [[refresh?: boolean | null], import('./codex').CodexStatus]
+  /** The user's sign-in, in their browser (Codex hosts the callback and keeps what comes back). */
+  'codex:signIn': [[], import('./codex').CodexStatus]
   'comfyEngine:status': [[], import('./comfy-engine').ComfyEngineStatus]
   /** Stitch's model server for other apps (`services/serve`): where it answers, its keys (no secrets), the last calls. */
   'serve:status': [[], import('./serve').ServeStatus]
@@ -1510,6 +1516,7 @@ export interface IpcEvents {
   'voice:engine': VoiceEngineStatus
   'voice:chat': import('./voice-chat').VoiceChatStatus
   'voicestudio:status': import('./voicestudio').VoiceStudioStatus
+  'codex:status': import('./codex').CodexStatus
   'comfyEngine:status': import('./comfy-engine').ComfyEngineStatus
   'serve:status': import('./serve').ServeStatus
   'serve:activity': import('./serve').ServeActivity[]

@@ -3,12 +3,18 @@ import type { Connector, ConnectorCategory } from '@shared/types'
 import { handle } from '../ipc'
 import { getSecret, setSecret } from '../settings'
 import { db } from '../store'
+import { limitsLine } from '@shared/codex'
 import { listModels } from './llm'
+import { codexStatus } from './llm/codex'
 
 type Tester = (c: Connector) => Promise<{ ok: boolean; message: string }>
 const testers: Partial<Record<ConnectorCategory, Tester>> = {
   llm: async (c) => {
     const models = await listModels(c.id, true)
+    if ('kind' in c && c.kind === 'codex') {
+      const st = codexStatus()
+      return { ok: true, message: [`Signed in${st.plan ? ` · ChatGPT ${st.plan}` : ''}`, `${models.length} model${models.length === 1 ? '' : 's'}`, limitsLine(st.limits)].filter(Boolean).join(' · ') }
+    }
     return { ok: true, message: `Connected — ${models.length} model${models.length === 1 ? '' : 's'} available` }
   }
 }

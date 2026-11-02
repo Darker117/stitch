@@ -22,7 +22,8 @@ export const LLM_KIND_LABEL: Record<LlmConnector['kind'], string> = {
   device: 'This phone',
   llamacpp: 'llama.cpp',
   strata: 'Strata',
-  abliteration: 'Abliteration'
+  abliteration: 'Abliteration',
+  codex: 'ChatGPT plan'
 }
 
 export function isLocalKind(kind: LlmConnector['kind']): boolean {

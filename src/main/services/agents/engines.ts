@@ -122,12 +122,22 @@ export function findCodexAdapter(): { script: string; version?: string; bundled:
   return global ? { ...global, bundled: false } : null
 }
 
+/**
+ * How to run Codex: an npm shim (`.cmd`) goes through cmd.exe with its quoting spelled out, because Node deprecates `shell: true`
+ * with an argument list. The arguments here have no spaces or quotes.
+ */
+export function codexCommand(exe: string, args: string[]): { file: string; args: string[]; windowsVerbatimArguments: boolean } {
+  if (!exe.endsWith('.cmd')) return { file: exe, args, windowsVerbatimArguments: false }
+  return { file: process.env.ComSpec ?? 'cmd.exe', args: ['/d', '/s', '/c', `""${exe}" ${args.join(' ')}"`], windowsVerbatimArguments: true }
+}
+
 /** `codex --version`, once per binary. */
 const codexVersions = new Map<string, string | undefined>()
 function codexVersion(exe: string): string | undefined {
   if (codexVersions.has(exe)) return codexVersions.get(exe)
   codexVersions.set(exe, undefined)
-  execFile(exe, ['--version'], { windowsHide: true, timeout: 10_000, shell: exe.endsWith('.cmd') }, (err, out) => {
+  const run = codexCommand(exe, ['--version'])
+  execFile(run.file, run.args, { windowsHide: true, timeout: 10_000, windowsVerbatimArguments: run.windowsVerbatimArguments }, (err, out) => {
     if (!err) codexVersions.set(exe, /([\d.]+[\w.-]*)/.exec(String(out))?.[1])
   })
   return undefined
