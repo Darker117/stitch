@@ -17,11 +17,12 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { CODEX_CONTEXT, codexEffort, limitsOf, planName, type CodexLimits, type CodexStatus } from '@shared/codex'
+import { CODEX_CONTEXT, codexEffort, codexToolName, codexToolNames, codexToolSchema, limitsOf, planName, renameToolMentions, type CodexLimits, type CodexStatus } from '@shared/codex'
 import type { LlmMessage, LlmRequest, LlmResult, LlmToolCall, LlmUsage } from '@shared/ipc'
 import type { LlmModelInfo } from '@shared/types'
 import { emit } from '../../ipc'
-import { codexCommand, codexInfo, findCodex } from '../agents/engines'
+import { chooseCodex, codexCliStatus, codexCommand, onCodexCli } from '../agents/codex-cli'
+import { findCodex } from '../agents/engines'
 import { imageData } from './common'
 import { inputOf, stopAt } from './responses'
 
@@ -45,6 +46,10 @@ type Listener = ((m: Msg) => void) & { claims?: (m: Msg) => boolean }
 
 interface Server {
   child: ChildProcess
+  /** The Codex it runs: a newer one takes over at the next request nothing is answering. */
+  exe: string
+  /** The model in the user's Codex config, listed even if Codex doesn't list it. */
+  configModel?: string
   call: (method: string, params?: unknown) => Promise<unknown>
   answer: (id: number | string, result: unknown) => void
   refuse: (id: number | string, message: string) => void
@@ -54,6 +59,7 @@ interface Server {
 }
 
 let server: Promise<Server> | undefined
+let current: Server | undefined
 let live: Server | undefined
 let active = 0
 let idleTimer: NodeJS.Timeout | undefined
@@ -66,10 +72,11 @@ const efforts = new Map<string, string[]>()
 const windows = new Map<string, number>()
 
 export function codexStatus(): CodexStatus {
-  const info = codexInfo()
+  const cli = codexCliStatus()
   return {
-    installed: !!info,
-    ...(info?.version ? { version: info.version } : {}),
+    installed: !!findCodex(),
+    ...(cli?.version ? { version: cli.version } : {}),
+    ...(cli ? { cli } : {}),
     running: !!live,
     signedIn: !!account?.signedIn,
     ...(account?.email ? { email: account.email } : {}),
@@ -81,6 +88,7 @@ export function codexStatus(): CodexStatus {
 }
 
 const changed = (): void => emit('codex:status', codexStatus())
+onCodexCli(changed)
 
 /** The folder its threads say they run in: empty, so no project's instructions or files come along. */
 function emptyFolder(): string {
@@ -107,6 +115,7 @@ function start(): Promise<Server> {
   }
   const srv: Server = {
     child,
+    exe,
     listeners,
     mcpOff: {},
     call: (method, params) =>
@@ -130,8 +139,12 @@ function start(): Promise<Server> {
     waiting.clear()
     for (const l of [...listeners]) l({ method: 'stitch/gone', params: { why } })
     listeners.clear()
-    if (live === srv) live = undefined
-    server = undefined
+    // (One replaced by a newer Codex ends after its successor has started: that one stays.)
+    if (current === srv) {
+      current = undefined
+      live = undefined
+      server = undefined
+    }
     changed()
   }
   child.on('error', (err) => gone(`Couldn’t run Codex: ${err.message}`))
@@ -171,12 +184,14 @@ function start(): Promise<Server> {
     if (m.id !== undefined && ![...listeners].some((l) => l.claims?.(m))) srv.refuse(m.id, `Stitch doesn't allow ${m.method}`)
     for (const l of [...listeners]) l(m)
   })
+  current = srv
   const up = (async (): Promise<Server> => {
     await srv.call('initialize', { clientInfo: { name: 'stitch', title: 'Stitch', version: app.getVersion?.() ?? '0' }, capabilities: { experimentalApi: true } })
     send({ method: 'initialized', params: {} })
     // Only the names: the rest of the config (their env values) is dropped right here.
-    const cfg = (await srv.call('config/read', { includeLayers: false }).catch(() => undefined)) as { config?: { mcp_servers?: Record<string, unknown> } } | undefined
+    const cfg = (await srv.call('config/read', { includeLayers: false }).catch(() => undefined)) as { config?: { model?: string | null; mcp_servers?: Record<string, unknown> } } | undefined
     for (const name of Object.keys(cfg?.config?.mcp_servers ?? {})) srv.mcpOff[name] = { enabled: false }
+    if (cfg?.config?.model) srv.configModel = cfg.config.model
     await readAccount(srv).catch(() => {})
     await readLimits(srv).catch(() => {})
     live = srv
@@ -192,6 +207,9 @@ function start(): Promise<Server> {
 }
 
 async function ready(): Promise<Server> {
+  await chooseCodex().catch(() => undefined)
+  // A newer Codex is here (an update, the Codex app updating itself): the next request runs on it.
+  if (current && active === 0 && findCodex() && current.exe !== findCodex()) shutdownCodex()
   if (!server) {
     const p = start()
     server = p
@@ -235,16 +253,18 @@ function touch(): void {
 export function shutdownCodex(): void {
   if (idleTimer) clearTimeout(idleTimer)
   idleTimer = undefined
-  const pid = live?.child.pid
+  const pid = current?.child.pid
   // Behind an npm shim Codex is cmd.exe's child: the whole tree goes.
   if (pid && process.platform === 'win32') spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => {})
-  else live?.child.kill()
+  else current?.child.kill()
+  current = undefined
   live = undefined
   server = undefined
 }
 
 /** Status as Codex says it now (Connectors asks when it shows; it starts Codex for the answer). */
 export async function refreshCodex(): Promise<CodexStatus> {
+  await chooseCodex().catch(() => undefined)
   if (!findCodex()) return codexStatus()
   try {
     const s = await ready()
@@ -272,16 +292,23 @@ export async function signInCodex(): Promise<CodexStatus> {
   return codexStatus()
 }
 
-/** The models this plan has. */
+/** Every model this plan has, also the ones Codex's own picker hides (last), and the one the user's Codex config names. */
 export async function listCodexModels(): Promise<LlmModelInfo[]> {
   const s = await ready()
   touch()
   if (!account?.signedIn) await readAccount(s).catch(() => {})
   if (!account?.signedIn) throw new Error('Sign in to Codex with your ChatGPT account first.')
-  const r = (await s.call('model/list', { limit: 100, includeHidden: false })) as {
-    data?: { id: string; displayName?: string; description?: string; supportedReasoningEfforts?: { reasoningEffort: string }[]; defaultReasoningEffort?: string; inputModalities?: string[] }[]
-  }
-  return (r.data ?? []).map((m) => {
+  type Listed = { id: string; displayName?: string; description?: string; hidden?: boolean; supportedReasoningEfforts?: { reasoningEffort: string }[]; defaultReasoningEffort?: string; inputModalities?: string[] }
+  const data: Listed[] = []
+  let cursor: string | null | undefined
+  do {
+    const r = (await s.call('model/list', { limit: 100, includeHidden: true, ...(cursor ? { cursor } : {}) })) as { data?: Listed[]; nextCursor?: string | null }
+    data.push(...(r.data ?? []))
+    cursor = r.nextCursor
+  } while (cursor)
+  if (s.configModel && !data.some((m) => m.id === s.configModel)) data.push({ id: s.configModel, description: 'The model in your Codex config.' })
+  const listed = [...data.filter((m) => !m.hidden), ...data.filter((m) => m.hidden)]
+  return listed.map((m) => {
     const list = (m.supportedReasoningEfforts ?? []).map((e) => e.reasoningEffort)
     efforts.set(m.id, list)
     const stops = (['low', 'medium', 'high'] as const).filter((e) => list.includes(e))
@@ -338,11 +365,17 @@ async function oneTurn(s: Server, req: LlmRequest, onDelta: (t: string) => void,
   if (account && !account.signedIn) await readAccount(s).catch(() => {})
   if (account && !account.signedIn) throw new Error('Sign in to Codex with your ChatGPT account first (Connectors → OpenAI).')
   if (signal.aborted) throw new Error('Stopped')
-  const { history, input } = codexTurn(req.messages)
-  const dynamicTools = req.tools?.map((t) => ({ type: 'function', name: t.name, description: t.description, inputSchema: t.parameters }))
+  // Names Codex refuses (a harness's `mcp__stitch__x`) go by another name there, and come back as they were.
+  const names = codexToolNames((req.tools ?? []).map((t) => t.name))
+  const rename = (t: string): string => renameToolMentions(t, names.to)
+  const { history, input } = codexTurn(req.messages.map((m) => ({ ...m, content: rename(m.content), ...(m.toolCalls ? { toolCalls: m.toolCalls.map((c) => ({ ...c, name: names.to.get(c.name) ?? codexToolName(c.name) })) } : {}) })))
+  const seen = new Set<string>()
+  const dynamicTools = req.tools
+    ?.filter((t) => !seen.has(t.name) && !!seen.add(t.name))
+    .map((t) => ({ type: 'function', name: names.to.get(t.name) as string, description: rename(t.description ?? ''), inputSchema: codexToolSchema(t.parameters) }))
   const started = (await s.call('thread/start', {
     ephemeral: true,
-    baseInstructions: req.system || PLAIN_INSTRUCTIONS,
+    baseInstructions: rename(req.system || PLAIN_INSTRUCTIONS),
     model: req.model,
     sandbox: 'read-only',
     approvalPolicy: 'never',
@@ -443,8 +476,9 @@ async function oneTurn(s: Server, req: LlmRequest, onDelta: (t: string) => void,
       const p = (m.params ?? {}) as { threadId?: string; turnId?: string; callId?: string; tool?: string; arguments?: unknown }
       if (m.method !== 'item/tool/call' || p.threadId !== threadId) return false
       turnId = p.turnId ?? turnId
-      if (!req.tools?.some((t) => t.name === p.tool)) return false
-      calls.push({ id: p.callId ?? `call_${calls.length}`, name: String(p.tool), args: (p.arguments && typeof p.arguments === 'object' ? p.arguments : {}) as Record<string, unknown> })
+      const original = names.back.get(String(p.tool))
+      if (!original) return false
+      calls.push({ id: p.callId ?? `call_${calls.length}`, name: original, args: (p.arguments && typeof p.arguments === 'object' ? p.arguments : {}) as Record<string, unknown> })
       held.push(m.id as number | string)
       setTimeout(interrupt, CALLS_SETTLE_MS)
       return true

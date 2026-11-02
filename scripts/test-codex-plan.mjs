@@ -5,7 +5,10 @@
 // plan, a crash, signing in; plus the pure helpers in `@shared/codex` and the effort levels.
 // Run: node scripts/test-codex-plan.mjs
 import { build } from 'esbuild'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { createServer } from 'node:http'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -31,7 +34,7 @@ const STUBS = {
 }
 await build({
   stdin: {
-    contents: [`export { runLlm } from './src/main/services/llm/index.ts'`, `export * as codex from './src/main/services/llm/codex.ts'`, `export * as shared from './src/shared/codex.ts'`, `export { effortSupport, effectiveEffort } from './src/shared/llm-params.ts'`].join('\n'),
+    contents: [`export { runLlm } from './src/main/services/llm/index.ts'`, `export * as codex from './src/main/services/llm/codex.ts'`, `export * as cli from './src/main/services/agents/codex-cli.ts'`, `export * as shared from './src/shared/codex.ts'`, `export { effortSupport, effectiveEffort } from './src/shared/llm-params.ts'`].join('\n'),
     resolveDir: root,
     loader: 'ts'
   },
@@ -52,7 +55,7 @@ await build({
     }
   ]
 })
-const { runLlm, codex, shared, effortSupport, effectiveEffort } = await import(pathToFileURL(out).href)
+const { runLlm, codex, cli, shared, effortSupport, effectiveEffort } = await import(pathToFileURL(out).href)
 rmSync(dir, { recursive: true, force: true })
 globalThis.__tmp = box
 globalThis.__db = { connectors: { plan: { id: 'plan', name: 'OpenAI · ChatGPT plan', category: 'llm', kind: 'codex', baseUrl: '', hasKey: false, enabled: true, createdAt: 1, models: [{ id: 'gpt-6-astra', reasoning: { options: ['low', 'medium', 'high'], xhigh: true } }, { id: 'gpt-older', reasoning: { options: ['low', 'medium', 'high'], xhigh: true } }] } } }
@@ -75,7 +78,7 @@ const user = (content, extra = {}) => ({ role: 'user', content, ...extra })
 
 console.log('\nWhat Codex is told')
 const a = await ask({ system: 'You narrate a story.', messages: [user('earlier'), { role: 'assistant', content: 'an answer' }, user('hello there')], effort: 'high', maxTokens: 2000 })
-const first = lines()[0]
+const first = lines().find((l) => l.argv?.[0] === 'app-server') ?? lines()[0]
 check('it runs as an app-server', first.argv?.[0] === 'app-server', first)
 const args = first.argv.join(' ')
 for (const f of ['shell_tool', 'unified_exec', 'apps', 'computer_use', 'browser_use', 'plugins', 'memories']) check(`its ${f} is off`, args.includes(`features.${f}=false`), args)
@@ -144,6 +147,22 @@ const answered = lines().find((l) => l.id === 0 && l.error)
 check('anything else Codex asks for is refused', !!answered || lines().some((l) => l.error?.message?.includes('requestApproval')), lines().filter((l) => l.error))
 check('and the turn carries on', refused.text === 'carried on', refused.text)
 
+console.log('\nTool names Codex refuses (a harness’s mcp__stitch__x)')
+clear()
+const harnessTools = [{ name: 'mcp__stitch__animate_image', description: 'See also mcp__stitch__get_time.', parameters: { type: 'object', properties: { city: { type: 'string' } } } }, { name: 'mcp__stitch__get_time', description: 't', parameters: { type: 'object' } }, { name: 'stitch__get_time', description: 'a clash', parameters: { type: 'null' } }, { name: 'mcp__stitch__get_time', description: 'a repeat', parameters: { type: 'object' } }, { name: 'no.dots here', description: 'd' }]
+const h1 = await ask({ system: 'Use mcp__stitch__animate_image for clips.', messages: [user('use a tool please')], tools: harnessTools })
+const told = sent('thread/start')[0]
+check('Codex accepts them all', h1.res.toolCalls?.length === 1, h1.res)
+check('the names it’s told are its kind', told.dynamicTools.map((t) => t.name).join() === 'stitch__animate_image,stitch__get_time,stitch__get_time_2,no_dots_here', told.dynamicTools.map((t) => t.name))
+check('the call comes back under the real name', h1.res.toolCalls?.[0]?.name === 'mcp__stitch__animate_image', h1.res.toolCalls)
+check('the prompt names the tools as the model sees them', told.baseInstructions === 'Use stitch__animate_image for clips.' && told.dynamicTools[0].description === 'See also stitch__get_time.', told.baseInstructions)
+check('a missing or null schema goes as an empty object', told.dynamicTools[2].inputSchema.type === 'object' && told.dynamicTools[3].inputSchema.type === 'object', told.dynamicTools)
+clear()
+const h2 = await ask({ messages: [user('clip it'), { role: 'assistant', content: '', toolCalls: [{ id: 'exec-1', name: 'mcp__stitch__animate_image', args: { city: 'Oslo' } }] }, { role: 'tool', toolCallId: 'exec-1', content: 'Done with mcp__stitch__animate_image.' }], tools: harnessTools })
+const hist = sent('thread/inject_items')[0].items
+check('history uses the same names', hist.some((i) => i.type === 'function_call' && i.name === 'stitch__animate_image') && JSON.stringify(hist).includes('Done with stitch__animate_image.') && !JSON.stringify(hist).includes('mcp__'), hist)
+check('and the reply goes on', h2.text.startsWith('Hello'), h2.text)
+
 console.log('\nJSON')
 clear()
 const schema = { type: 'object', properties: { a: { type: 'integer' } } }
@@ -158,7 +177,7 @@ clear()
 await ask({ messages: [user('hello')], effort: 'max' })
 check('no model list read yet: Max = max', sent('turn/start')[0].effort === 'max', sent('turn/start')[0].effort)
 const models = await codex.listCodexModels()
-check('the plan’s models', models.map((m) => m.id).join() === 'gpt-6-astra,gpt-older' && models[0].name === 'GPT-6-Astra', models)
+check('every model of the plan: hidden ones last, the one in the user’s config too', models.map((m) => m.id).join() === 'gpt-6-astra,gpt-older,gpt-from-config,gpt-hidden' && models[0].name === 'GPT-6-Astra', models.map((m) => m.id))
 check('pictures where the model takes them', models[0].vision === true && models[1].vision === false)
 check('the window Codex reported', models[0].contextLength === 300000, models[0].contextLength)
 clear()
@@ -216,7 +235,52 @@ check('resets soon', shared.resetWords(now / 1000 + 600, now) === 'resets in 10 
 check('resets in hours', shared.resetWords(now / 1000 + 7200, now) === 'resets in 2 h')
 check('already reset', shared.resetWords(now / 1000 - 5, now) === 'resets now')
 check('one line', /^5-hour 5% used, resets .* · Weekly 40% used, resets /.test(shared.limitsLine(shared.limitsOf({ primary: { usedPercent: 5, windowDurationMins: 300, resetsAt: now / 1000 + 600 }, secondary: { usedPercent: 40, windowDurationMins: 10080, resetsAt: now / 1000 + 7200 } }), now)))
+check('a stable release beats its alpha', shared.compareCodexVersions('0.166.0', '0.166.0-alpha.5.1') > 0 && shared.compareCodexVersions('0.166.0-alpha.5.1', '0.166.0') < 0)
+check('an alpha beats the release before', shared.compareCodexVersions('0.166.0-alpha.5.1', '0.156.1') > 0)
+check('numbers compare as numbers', shared.compareCodexVersions('0.200.0', '0.99.0') > 0 && shared.compareCodexVersions('0.166.0-alpha.10', '0.166.0-alpha.9') > 0 && shared.compareCodexVersions('1.0.0', '1.0.0') === 0)
+check('tool names', shared.codexToolName('mcp__stitch__x') === 'stitch__x' && shared.codexToolName('mcp') === 'mcp_tool' && shared.codexToolName('mcp__') === 'tool' && shared.codexToolName('mcp_x') === 'mcp_x' && shared.codexToolName(' a.b ') === 'a_b' && shared.codexToolName('é') === '_')
+check('a name too long stays unique and fits', shared.codexToolName('a'.repeat(300)).length <= 128 && shared.codexToolName('a'.repeat(300)) !== shared.codexToolName('a'.repeat(301)))
+check('text without those names is left alone', shared.renameToolMentions('nothing here', new Map()) === 'nothing here')
 check('effort words', shared.codexEffort('max', ['low', 'high', 'max']) === 'max' && shared.codexEffort('ultra', ['low', 'high', 'xhigh']) === 'xhigh' && shared.codexEffort('off', ['low', 'high']) === 'low' && shared.codexEffort('off', ['none', 'low']) === 'none' && shared.codexEffort(undefined, []) === undefined)
+
+console.log('\nKeeping Codex current: a release that fails never takes over (a stand-in npm registry)')
+const cliDir = join(box, 'cli')
+process.env.STITCH_CODEX_CLI_DIR = cliDir
+const pkg = join(box, 'pkg', 'package', 'vendor', 'x', 'codex')
+mkdirSync(pkg, { recursive: true })
+writeFileSync(join(pkg, 'codex.exe'), 'not a program')
+const tgz = join(box, 'codex.tgz')
+execFileSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe'), ['-czf', tgz, '-C', join(box, 'pkg'), 'package'])
+const tarBytes = readFileSync(tgz)
+let integrity = `sha512-${createHash('sha512').update(tarBytes).digest('base64')}`
+const registry = createServer((q, s) => {
+  const base = `http://127.0.0.1:${registry.address().port}`
+  const json = (o) => (s.setHeader('content-type', 'application/json'), s.end(JSON.stringify(o)))
+  if (q.url.endsWith('/latest')) return json({ version: '9.9.9', optionalDependencies: { [`@openai/codex-${process.platform}-${process.arch}`]: 'npm:@openai/codex@9.9.9-plat' } })
+  if (q.url.includes('9.9.9-plat')) return json({ dist: { tarball: `${base}/codex.tgz`, integrity } })
+  if (q.url === '/codex.tgz') return s.end(tarBytes)
+  s.statusCode = 404
+  s.end()
+})
+await new Promise((r) => registry.listen(0, '127.0.0.1', r))
+process.env.STITCH_CODEX_REGISTRY = `http://127.0.0.1:${registry.address().port}`
+const wrong = integrity
+integrity = 'sha512-AAAA'
+let badSum = ''
+await cli.updateCodexCli().catch((e) => (badSum = e.message))
+check('a download that doesn’t match its checksum is refused', /checksum/.test(badSum), badSum)
+check('nothing became current', !existsSync(join(cliDir, 'current.json')))
+check('it’s remembered and the trial folder is gone', JSON.parse(readFileSync(join(cliDir, 'failed.json'), 'utf8')).version === '9.9.9' && !existsSync(join(cliDir, '.staging-9.9.9')))
+integrity = wrong
+let badExe = ''
+await cli.updateCodexCli().catch((e) => (badExe = e.message))
+check('a release that doesn’t run is refused', /says it is Codex \(no answer\)/.test(badExe), badExe)
+check('nothing became current this time either', !existsSync(join(cliDir, 'current.json')))
+check('the failure shows in the status', /Couldn’t update Codex/.test(codex.codexStatus().cli?.error ?? ''), codex.codexStatus().cli)
+check('the release is known', codex.codexStatus().cli?.latest === '9.9.9', codex.codexStatus().cli)
+registry.close()
+delete process.env.STITCH_CODEX_REGISTRY
+delete process.env.STITCH_CODEX_CLI_DIR
 
 codex.shutdownCodex()
 await new Promise((r) => setTimeout(r, 200))

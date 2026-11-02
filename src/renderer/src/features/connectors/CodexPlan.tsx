@@ -1,13 +1,13 @@
 // OpenAI on a ChatGPT plan: the user's own Codex answers, so there's no key and replies count against the plan's limits
 // (`services/llm/codex.ts`). Codex does the sign-in, in the browser; Stitch never holds the tokens.
 import { useEffect, useState } from 'react'
-import { ExternalLink, LogIn } from 'lucide-react'
-import { CODEX_GET_URL, limitsLine, type CodexStatus } from '@shared/codex'
+import { ArrowUpCircle, LogIn } from 'lucide-react'
+import { limitsLine, type CodexStatus } from '@shared/codex'
 import { PlanLimits } from '@/components/plan-limits'
 import { errorText, invoke, on } from '@/lib/api'
 import { isPhone } from '@/lib/platform'
 import { Button } from '@/components/ui/button'
-import { Spinner } from '@/components/ui/misc'
+import { ProgressBar, Spinner } from '@/components/ui/misc'
 import { toast } from '@/stores/toast'
 
 /** Where Codex stands; `refresh` asks it now (starting it), for what's on screen. */
@@ -38,13 +38,21 @@ export function CodexPlan(): React.JSX.Element {
       </div>
     )
   }
+  const updating = st.cli?.updating
   if (!st.installed) {
     return (
       <div className="space-y-3">
-        <p className="text-[12.5px] text-fg-2">This uses your own Codex, and it isn’t on this PC yet. Install the Codex app or its CLI, then come back here to sign in.</p>
-        <Button size="sm" variant="secondary" icon={<ExternalLink className="size-3.5" />} onClick={() => void invoke('sys:openExternal', CODEX_GET_URL)}>
-          Get Codex
-        </Button>
+        <p className="text-[12.5px] text-fg-2">This runs Codex, OpenAI’s own program, and it isn’t on this PC yet. Stitch can install its own copy (about 500 MB) and keep it up to date.</p>
+        {updating ? (
+          <CliProgress updating={updating} />
+        ) : isPhone ? (
+          <p className="text-[12px] text-fg-3">Install it on your PC.</p>
+        ) : (
+          <Button size="sm" variant="primary" icon={<ArrowUpCircle className="size-3.5" />} onClick={() => void invoke('codex:updateCli').catch((err: unknown) => toast.error('Couldn’t install Codex', errorText(err)))}>
+            Install Codex
+          </Button>
+        )}
+        {st.cli?.error && <p className="text-[12px] text-danger">{st.cli.error}</p>}
       </div>
     )
   }
@@ -79,7 +87,18 @@ export function CodexPlan(): React.JSX.Element {
         </div>
       )}
       {st.error && <p className="text-[12px] text-danger">{st.error}</p>}
+      {updating ? <CliProgress updating={updating} /> : st.cli?.version && <p className="text-[11.5px] text-fg-3">Codex {st.cli.version}, kept up to date by Stitch. New models show up here by themselves.</p>}
+      {st.cli?.error && <p className="text-[12px] text-warning">{st.cli.error}</p>}
       <p className="text-[11.5px] leading-relaxed text-fg-3">Replies count against your plan’s limits, shared with the Codex app, and OpenAI’s usage rules apply to everything sent, stories included. Samplers don’t apply here: only the thinking effort does.</p>
+    </div>
+  )
+}
+
+function CliProgress({ updating }: { updating: NonNullable<NonNullable<CodexStatus['cli']>['updating']> }): React.JSX.Element {
+  return (
+    <div className="space-y-1.5">
+      <p className="text-[11.5px] text-fg-2">{updating.phase}</p>
+      <ProgressBar value={updating.progress} />
     </div>
   )
 }

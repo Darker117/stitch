@@ -18,6 +18,7 @@ import { holdModel, type ModelHold } from './inuse'
 import { ggufLoaded, llamaModelInfo, llamaModels, llamaReady, llamaState } from '../llama'
 import { STRATA_CONNECTOR } from '@shared/strata'
 import { codexStatus, listCodexModels, refreshCodex, signInCodex, streamCodex } from './codex'
+import { chooseCodex, initCodexCli, onCodexCli, updateCodexCli } from '../agents/codex-cli'
 
 const active = new Map<string, AbortController>()
 
@@ -455,16 +456,49 @@ export async function listModels(id: string, refresh = false): Promise<LlmModelI
 export async function refreshModels(id: string): Promise<LlmModelInfo[]> {
   const c = connector(id)
   const key = getSecret(c.id)
-  const models = c.kind === 'ollama' ? await listOllamaModels(c) : await listOpenAiModels(c, key)
+  const models = c.kind === 'codex' ? await listCodexModels() : c.kind === 'anthropic' ? await listAnthropicModels(c, key) : c.kind === 'ollama' ? await listOllamaModels(c) : await listOpenAiModels(c, key)
   const now = connector(id)
   if (JSON.stringify(now.models ?? []) !== JSON.stringify(models)) db('connectors').put({ ...now, models })
   return models
+}
+
+/** Connectors whose models live with someone else: new ones appear there without Stitch hearing of it. */
+function isHosted(c: LlmConnector): boolean {
+  if (c.kind === 'openai-compatible') return !/\/\/(127\.|localhost|\[::1\])/.test(c.baseUrl)
+  return ['openai', 'anthropic', 'gemini', 'openrouter', 'abliteration', 'codex'].includes(c.kind)
+}
+
+/** Every hosted connector's list read again, so a model released today is in the pickers by itself. Only changes are written. */
+export async function refreshHostedLists(kind?: LlmConnector['kind']): Promise<void> {
+  const list = db('connectors').list().filter((c): c is LlmConnector => c.category === 'llm' && c.enabled && isHosted(c as LlmConnector) && (!kind || (c as LlmConnector).kind === kind))
+  for (const c of list) {
+    // No key yet, or offline: the list it has stands until the next look.
+    await refreshModels(c.id).catch(() => {})
+  }
 }
 
 export function registerLlm(): void {
   handle('llm:models', (id, refresh) => listModels(id, refresh))
   handle('codex:status', (refresh) => (refresh ? refreshCodex() : codexStatus()))
   handle('codex:signIn', () => signInCodex())
+  handle('codex:updateCli', async () => {
+    await updateCodexCli()
+    return codexStatus()
+  })
+  setTimeout(() => void refreshHostedLists(), 45_000).unref()
+  setInterval(() => void refreshHostedLists(), 6 * 60 * 60_000).unref()
+  // Codex is kept current while the plan connector is there; a newer one can list newer models.
+  const planOn = (): boolean => db('connectors').list().some((c) => c.category === 'llm' && c.kind === 'codex' && c.enabled)
+  initCodexCli(planOn)
+  let cliVersion: string | undefined
+  onCodexCli(() => {
+    void chooseCodex().then((c) => {
+      if (c?.version === cliVersion) return
+      const first = cliVersion === undefined
+      cliVersion = c?.version
+      if (!first && planOn()) void refreshHostedLists('codex')
+    })
+  })
 
   handle('llm:stream', (req, requestId) => {
     const ctrl = new AbortController()

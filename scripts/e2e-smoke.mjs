@@ -293,7 +293,7 @@ async function main() {
       const saved = await run(`return await window.stitch.invoke('connectors:save', { id: '', name: 'OpenAI · ChatGPT plan', enabled: true, createdAt: 0, category: 'llm', kind: 'codex', baseUrl: '', hasKey: false })`)
       await run(`await window.__stores.loadCollection('connectors', true); return true`)
       const tested = await run(`return await window.stitch.invoke('connectors:test', '${saved.id}')`)
-      check('Save & test says who it is and how much is left', tested.ok && /Pro Lite/.test(tested.message) && /2 models/.test(tested.message) && /used/.test(tested.message), JSON.stringify(tested))
+      check('Save & test says who it is and how much is left', tested.ok && /Pro Lite/.test(tested.message) && /4 models/.test(tested.message) && /used/.test(tested.message), JSON.stringify(tested))
       const st = await run(`return await window.stitch.invoke('codex:status', true)`)
       check('its status has the plan’s weekly window', st.signedIn && st.limits?.windows?.length === 1 && st.limits.windows[0].label === 'Weekly', JSON.stringify(st))
       await run(`await window.stitch.invoke('settings:update', { defaultLlm: { connectorId: '${saved.id}', model: 'gpt-6-astra' } }); return true`)

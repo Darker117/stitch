@@ -7,6 +7,10 @@ import { createInterface } from 'node:readline'
 const LOG = process.env.MOCK_CODEX_LOG
 const log = (o) => LOG && appendFileSync(LOG, JSON.stringify(o) + '\n')
 log({ argv: process.argv.slice(2) })
+if (process.argv[2] === '--version') {
+  console.log('codex-cli 0.166.0')
+  process.exit(0)
+}
 const send = (o) => process.stdout.write(JSON.stringify(o) + '\n')
 const note = (method, params) => send({ method, params })
 let serverId = 0
@@ -44,8 +48,8 @@ async function turnFor(threadId, turnId, words) {
       return id
     }
     say(threadId, turnId, 'Checking. ')
-    const a = await ask('get_weather', { city: 'Oslo' }, 'exec-1')
-    if (/two tools/.test(words)) await ask('get_time', {}, 'exec-2')
+    const a = await ask(t.tools[0] ?? 'get_weather', { city: 'Oslo' }, 'exec-1')
+    if (/two tools/.test(words)) await ask(t.tools[1] ?? 'get_time', {}, 'exec-2')
     await stoppedAfter(3000)
     log({ toolAnswered: answers.has(a) ? 'not yet' : 'yes' })
     await sleep(20)
@@ -104,7 +108,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     case 'initialized':
       return undefined
     case 'config/read':
-      return reply({ config: { mcp_servers: { node_repl: { command: 'node', env: { SECRET: 'never-kept' } }, 'comfy-mcp': { command: 'x' } } } })
+      return reply({ config: { model: 'gpt-from-config', mcp_servers: { node_repl: { command: 'node', env: { SECRET: 'never-kept' } }, 'comfy-mcp': { command: 'x' } } } })
     case 'account/read':
       return reply({ account, requiresOpenaiAuth: true })
     case 'account/rateLimits/read':
@@ -116,13 +120,27 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       return reply({
         data: [
           { id: 'gpt-6-astra', displayName: 'GPT-6-Astra', description: 'd', isDefault: true, hidden: false, supportedReasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].map((reasoningEffort) => ({ reasoningEffort })), defaultReasoningEffort: 'medium', inputModalities: ['text', 'image'] },
+          ...(p.includeHidden ? [{ id: 'gpt-hidden', displayName: 'Hidden', description: 'd', isDefault: false, hidden: true, supportedReasoningEfforts: [{ reasoningEffort: 'low' }], defaultReasoningEffort: 'low', inputModalities: ['text'] }] : []),
           { id: 'gpt-older', displayName: 'Older', description: 'd', isDefault: false, hidden: false, supportedReasoningEfforts: ['low', 'medium', 'high', 'xhigh'].map((reasoningEffort) => ({ reasoningEffort })), defaultReasoningEffort: 'medium', inputModalities: ['text'] }
         ],
         nextCursor: null
       })
     case 'thread/start': {
+      // The real one's rules for tools (0.156.1 and 0.166.0, measured).
+      const seenNames = new Set()
+      for (const t of p.dynamicTools ?? []) {
+        const no = (message) => send({ id: m.id, error: { code: -32600, message } })
+        if (t.name !== t.name.trim()) return no(`dynamic tool name has leading/trailing whitespace: ${t.name}`)
+        if (t.name === 'mcp' || t.name.startsWith('mcp__')) return no(`dynamic tool name is reserved: ${t.name}`)
+        if (!/^[a-zA-Z0-9_-]+$/.test(t.name)) return no(`dynamic tool name must match ^[a-zA-Z0-9_-]+$ to match Responses API: ${t.name}`)
+        if (t.name.length > 128) return no('dynamic tool name must be at most 128 characters to match Responses API')
+        if (seenNames.has(t.name)) return no(`duplicate dynamic tool name: ${t.name}`)
+        seenNames.add(t.name)
+        if (t.inputSchema === undefined) return no('Invalid request: missing field `inputSchema`')
+        if (t.inputSchema?.type === 'null') return no(`dynamic tool input schema is not supported for ${t.name}: tool input schema must not be a singleton null type`)
+      }
       const id = `t${threads.size + 1}`
-      threads.set(id, { interrupted: false })
+      threads.set(id, { interrupted: false, tools: (p.dynamicTools ?? []).map((t) => t.name) })
       for (const name of ['node_repl', 'comfy-mcp']) if (!p.config?.mcp_servers?.[name] || p.config.mcp_servers[name].enabled !== false) log({ mcpStarted: name })
       return reply({ thread: { id, ephemeral: !!p.ephemeral }, model: p.model })
     }

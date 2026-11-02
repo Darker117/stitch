@@ -277,11 +277,11 @@ export const tools: AppTool[] = [
       name: 'chatgpt_plan',
       group: 'system',
       description:
-        'OpenAI on the user’s ChatGPT plan, through their own Codex (Connectors → OpenAI → ChatGPT plan): status = signed in or not, the plan, how much of each limit window is used and when it resets, for when they ask how much they have left. Signing in is theirs, in their browser: send them to Connectors → OpenAI, or sign_in with their yes.',
+        'OpenAI on the user’s ChatGPT plan, through Codex (Connectors → OpenAI → ChatGPT plan): status = signed in or not, the plan, how much of each limit window is used and when it resets, which Codex runs and whether a newer one is out. update_codex installs the newest now (Stitch also keeps it current by itself; about 500 MB). Signing in is theirs, in their browser: send them to Connectors → OpenAI, or sign_in with their yes.',
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['status', 'sign_in'] },
+          action: { type: 'string', enum: ['status', 'sign_in', 'update_codex'] },
           ...CONFIRM
         },
         required: ['action']
@@ -295,6 +295,12 @@ export const tools: AppTool[] = [
         await invoke('codex:signIn')
         return ok({ started: true, note: 'The sign-in page is open in their browser.' })
       }
+      if (str(args.action) === 'update_codex') {
+        if (isPhone) return fail('Codex is updated on the PC.')
+        if (args.confirm !== true) return askFirst('Updating Codex', 'downloads the newest release from npm (about 500 MB unpacked), tests it and switches to it')
+        void invoke('codex:updateCli').catch(() => {})
+        return ok({ started: true })
+      }
       const st = await invoke('codex:status', true)
       return ok({
         codex_installed: st.installed,
@@ -302,6 +308,7 @@ export const tools: AppTool[] = [
         plan: st.plan,
         limits: st.limits?.windows.map((w) => ({ window: w.label, used_percent: w.usedPercent, resets_at: w.resetsAt ? new Date(w.resetsAt * 1000).toISOString() : undefined })),
         limit_reached: st.limits?.reached,
+        codex: st.cli ? { version: st.cli.version, runs: st.cli.source, latest: st.cli.latest, updating: st.cli.updating?.phase, error: st.cli.error } : undefined,
         error: st.error
       })
     }

@@ -56,6 +56,7 @@ const BLOCKED = new Set<string>([
   'voicestudio:theme',
   // Stitch's ComfyUI: setting it up, updating and removing it happen on the PC.
   'codex:signIn',
+  'codex:updateCli',
   'comfyEngine:install',
   'comfyEngine:cancel',
   'comfyEngine:update',

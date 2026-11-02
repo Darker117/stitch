@@ -283,10 +283,18 @@ export async function streamAnthropic(
 
 /** Models with their context window, output cap and inputs (the Models API reports them). */
 export async function listAnthropicModels(c: LlmConnector, key?: string): Promise<LlmModelInfo[]> {
-  const res = await fetchRetry(`${baseUrl(c)}/v1/models?limit=100`, { headers: headers(key), signal: AbortSignal.timeout(20_000) }, { name: c.name, busyRetries: 1, refusedRetries: 0 })
-  await ensureOk(res, 'Anthropic model list')
-  const j = (await res.json()) as { data: { id: string; display_name?: string; max_input_tokens?: number; max_tokens?: number; capabilities?: { image_input?: { supported?: boolean } } }[] }
-  return j.data.map((m) => ({
+  type Listed = { id: string; display_name?: string; max_input_tokens?: number; max_tokens?: number; capabilities?: { image_input?: { supported?: boolean } } }
+  const data: Listed[] = []
+  // A page holds 100 at most: a new model mustn't fall off the end.
+  for (let after: string | undefined, page = 0; page < 20; page++) {
+    const res = await fetchRetry(`${baseUrl(c)}/v1/models?limit=100${after ? `&after_id=${encodeURIComponent(after)}` : ''}`, { headers: headers(key), signal: AbortSignal.timeout(20_000) }, { name: c.name, busyRetries: 1, refusedRetries: 0 })
+    await ensureOk(res, 'Anthropic model list')
+    const j = (await res.json()) as { data: Listed[]; has_more?: boolean; last_id?: string | null }
+    data.push(...j.data)
+    if (!j.has_more || !j.last_id) break
+    after = j.last_id
+  }
+  return data.map((m) => ({
     id: m.id,
     name: m.display_name,
     ...(m.max_input_tokens ? { contextLength: m.max_input_tokens } : {}),

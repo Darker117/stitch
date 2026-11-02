@@ -454,7 +454,8 @@ function abliterationCaps(m: AbliterationListed): LlmModelInfo {
 /** The models Abliteration has, when its list can't be read (offline, a hiccup): the picker still shows them. */
 const ABLITERATION_LIST: LlmModelInfo[] = ABLITERATION_MODELS.map((m) => abliterationCaps({ id: m.id })).sort((a, b) => a.id.localeCompare(b.id))
 
-const NON_CHAT = /embed|whisper|tts|dall-e|davinci|babbage|moderation|image|audio|transcribe|realtime|search|sora|computer-use/i
+// Only what can't answer in text at all: search and computer-use models are listed like any other.
+const NON_CHAT = /embed|whisper|tts|dall-e|davinci|babbage|moderation|image|audio|transcribe|realtime|sora/i
 
 export async function listOpenAiModels(c: LlmConnector, key?: string): Promise<LlmModelInfo[]> {
   // LM Studio's v1 API: every downloaded model with its maximum context and capabilities.

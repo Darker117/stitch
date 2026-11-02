@@ -1035,6 +1035,8 @@ export interface IpcInvoke {
   'codex:status': [[refresh?: boolean | null], import('./codex').CodexStatus]
   /** The user's sign-in, in their browser (Codex hosts the callback and keeps what comes back). */
   'codex:signIn': [[], import('./codex').CodexStatus]
+  /** The newest Codex into Stitch's own copy, now (it also does this by itself while the plan connector is there). */
+  'codex:updateCli': [[], import('./codex').CodexStatus]
   'comfyEngine:status': [[], import('./comfy-engine').ComfyEngineStatus]
   /** Stitch's model server for other apps (`services/serve`): where it answers, its keys (no secrets), the last calls. */
   'serve:status': [[], import('./serve').ServeStatus]

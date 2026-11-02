@@ -23,10 +23,22 @@ export interface CodexLimits {
   at: number
 }
 
+/** Which Codex runs, and keeping it current (`services/agents/codex-cli.ts`). */
+export interface CodexCli {
+  version?: string
+  /** 'stitch' = the copy Stitch keeps current, 'app' = the one inside the Codex app, 'installed' = another on this PC. */
+  source?: 'stitch' | 'app' | 'installed'
+  /** The newest release there is. */
+  latest?: string
+  updating?: { phase: string; progress?: number }
+  error?: string
+}
+
 export interface CodexStatus {
-  /** Codex is on this PC (the Codex app's CLI, or one on PATH). */
+  /** Codex is on this PC. */
   installed: boolean
   version?: string
+  cli?: CodexCli
   /** Its app-server is running for Stitch right now. */
   running: boolean
   signedIn: boolean
@@ -96,6 +108,64 @@ export function limitsOf(raw: unknown, at = Date.now()): CodexLimits | undefined
     ...(r.rateLimitReachedType ? { reached: r.rateLimitReachedType } : {}),
     at
   }
+}
+
+/** "0.166.0" > "0.166.0-alpha.5.1" > "0.156.1"; > 0 = `a` is newer. */
+export function compareCodexVersions(a: string, b: string): number {
+  const parts = (v: string): { nums: number[]; pre: string } => {
+    const [main, ...rest] = v.replace(/^v/, '').split('-')
+    return { nums: main.split('.').map((n) => parseInt(n, 10) || 0), pre: rest.join('-') }
+  }
+  const x = parts(a)
+  const y = parts(b)
+  for (let i = 0; i < Math.max(x.nums.length, y.nums.length); i++) {
+    const d = (x.nums[i] ?? 0) - (y.nums[i] ?? 0)
+    if (d) return d
+  }
+  if (!x.pre || !y.pre) return x.pre ? -1 : y.pre ? 1 : 0
+  return x.pre.localeCompare(y.pre, undefined, { numeric: true })
+}
+
+/**
+ * A name Codex takes for a tool. It reserves `mcp` and `mcp__…` for its own tool servers (DeepSeek Harness names Stitch's
+ * tools `mcp__stitch__x`), and wants ^[a-zA-Z0-9_-]+$, at most 128 characters.
+ */
+export function codexToolName(name: string): string {
+  let s = name.trim().replace(/[^a-zA-Z0-9_-]/g, '_')
+  if (s === 'mcp') s = 'mcp_tool'
+  while (s.startsWith('mcp__')) s = s.slice(5)
+  if (!s) s = 'tool'
+  if (s.length > 128) {
+    let h = 0
+    for (const c of name) h = (Math.imul(h, 31) + c.charCodeAt(0)) | 0
+    s = `${s.slice(0, 119)}_${(h >>> 0).toString(36).slice(0, 8)}`
+  }
+  return s
+}
+
+/** A request's tools: each name to the one Codex is told, and back. Two that come out the same stay apart, a repeat counts once. */
+export function codexToolNames(names: string[]): { to: Map<string, string>; back: Map<string, string> } {
+  const to = new Map<string, string>()
+  const back = new Map<string, string>()
+  for (const name of names) {
+    if (to.has(name)) continue
+    const base = codexToolName(name)
+    let safe = base
+    for (let i = 2; back.has(safe); i++) safe = `${base.slice(0, 120)}_${i}`
+    to.set(name, safe)
+    back.set(safe, name)
+  }
+  return { to, back }
+}
+
+/** Instructions that name a renamed tool ("use mcp__stitch__x") name it as the model sees it. */
+export function renameToolMentions(text: string, to: Map<string, string>): string {
+  return text.includes('mcp__') ? text.replace(/\bmcp__[A-Za-z0-9_-]+/g, (m) => to.get(m) ?? codexToolName(m)) : text
+}
+
+/** A tool's input schema as Codex takes it: it must be there, and not a lone null type. */
+export function codexToolSchema(schema: Record<string, unknown> | undefined): Record<string, unknown> {
+  return !schema || schema.type === 'null' ? { type: 'object', properties: {} } : schema
 }
 
 /** "resets in 3 h" / "resets Wed 9:45 PM". */
