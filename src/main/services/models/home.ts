@@ -32,7 +32,15 @@ export const LAYOUT: Record<string, string[]> = {
   // MSFlow (text → human motion): Stitch's own node reads `<this>/MMDiT_xyz_pretrained` + `<this>/distilbert-base-uncased`
   msflow: ['MSFlow'],
   // Idol's decoder (two files): Stitch's own node reads `<this>/decoder.safetensors` + `<this>/decoder_gs.safetensors`
-  idol: ['Idol']
+  idol: ['Idol'],
+  // the studio apps' models (`@shared/studio-apps`): LTX-2.5's latent upscaler, live-preview decoders, the Impact
+  // Pack's SAM / YOLO folders, Video Depth Anything, SeedVR2's own folder
+  latent_upscale_models: ['LatentUpscaleModels', 'latent_upscale_models'],
+  vae_approx: ['ApproxVAE', 'vae_approx'],
+  sams: ['Sams', 'sams'],
+  ultralytics: ['Ultralytics', 'ultralytics'],
+  videodepthanything: ['VideoDepthAnything', 'videodepthanything'],
+  SEEDVR2: ['SEEDVR2']
 }
 
 /** ComfyUI's own names inside `<ComfyUI>/models` (and in a ComfyUI-style folder). */
@@ -52,7 +60,13 @@ export const COMFY_LAYOUT: Record<string, string[]> = {
   background_removal: ['background_removal'],
   hymotion: ['HY-Motion'],
   msflow: ['MSFlow'],
-  idol: ['Idol']
+  idol: ['Idol'],
+  latent_upscale_models: ['latent_upscale_models'],
+  vae_approx: ['vae_approx'],
+  sams: ['sams'],
+  ultralytics: ['ultralytics'],
+  videodepthanything: ['videodepthanything'],
+  SEEDVR2: ['SEEDVR2']
 }
 
 /** Folders whose presence marks a Stability Matrix-style layout. */

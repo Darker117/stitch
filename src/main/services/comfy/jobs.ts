@@ -25,6 +25,7 @@ import { withSoundtrack } from './soundtrack'
 import { translateRefTags, type RefCounts } from '@shared/ref-tags'
 import { workflowGraph } from '@shared/comfy-workflows'
 import { savedWorkflow, savedWorkflowRecipes } from './saved-workflows'
+import { freefieldApp, freefieldGraph, freefieldRecipes } from '../studio-apps/freefield'
 import { getSettings } from '../../settings'
 import { H3_PRESETS, H3_REF2VA_RECIPE, resolveQuality } from '@shared/video-quality'
 import { describeRender } from '../describe'
@@ -339,7 +340,8 @@ export function listRecipes(): RecipeInfo[] {
     }]
   })
   // ComfyUI workflows shipped in skills (services/skills/workflows.ts), and the ones saved from the ComfyUI page.
-  return [...builtins, ...workflowRecipes(), ...savedWorkflowRecipes(models)]
+  // …and Freefield's ~120 apps (the studio apps, `services/studio-apps/freefield.ts`).
+  return [...builtins, ...workflowRecipes(), ...savedWorkflowRecipes(models), ...freefieldRecipes(models)]
 }
 
 // ─── queue ───────────────────────────────────────────────────────────────────
@@ -536,9 +538,10 @@ function update(id: string, patch: Partial<GenJob>, persist = false): GenJob | u
 
 export function submit(req: GenRequest): GenJob[] {
   const saved = savedWorkflow(req.recipeId)
-  const known = req.recipeId.startsWith('skill:') || saved || recipeById(req.recipeId)
-  if (!known) throw new Error(req.recipeId.startsWith('workflow:') ? 'That ComfyUI workflow was deleted — pick another model.' : `Unknown recipe ${req.recipeId}`)
-  const kind = req.recipeId.startsWith('skill:') ? (workflowForRecipe(req.recipeId)?.wf.kind ?? 'image') : saved ? saved.kind : recipeById(req.recipeId)!.kind
+  const ff = freefieldApp(req.recipeId)
+  const known = req.recipeId.startsWith('skill:') || saved || ff || recipeById(req.recipeId)
+  if (!known) throw new Error(req.recipeId.startsWith('workflow:') ? 'That ComfyUI workflow was deleted — pick another model.' : req.recipeId.startsWith('freefield:') ? 'That Freefield app isn’t in this version of Freefield any more.' : `Unknown recipe ${req.recipeId}`)
+  const kind = req.recipeId.startsWith('skill:') ? (workflowForRecipe(req.recipeId)?.wf.kind ?? 'image') : saved ? saved.kind : ff ? (ff.section === 'video' ? 'video' : ff.section === 'audio' ? 'audio' : 'image') : recipeById(req.recipeId)!.kind
   const count = Math.max(1, Math.min(8, req.batch ?? 1))
   const created: GenJob[] = []
   // Batch count with fixed seeds: each run takes the next seed (and the next variation seed), like A1111.
@@ -891,6 +894,12 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
   }
   const saved = savedWorkflow(job.recipeId)
   if (saved) return savedGraph(job, inst, saved)
+  const ff = freefieldApp(job.recipeId)
+  if (ff) {
+    const { graph, seeds } = await freefieldGraph(ff, job.params, (v) => resolveMedia(inst, v, job.id))
+    if (Object.keys(seeds).length) update(job.id, { seeds }, true)
+    return graph
+  }
   const recipe = recipeById(job.recipeId)!
   const params: Record<string, unknown> = { ...job.params }
   // A story page's coloured layout (`@shared/manga`): drawn now and handed to the editor as its first picture.
@@ -1246,12 +1255,12 @@ async function finalize(job: GenJob, inst: Instance): Promise<void> {
       // A clip lip-synced to the vocals alone gets the whole song back as its sound (`params.soundtrack`).
       const data = kind === 'video' && job.params.soundtrack ? await withSoundtrack(bytes, extname(f.filename), job.params.soundtrack) : bytes
       const saved = await saveBytes(data, kind, extname(f.filename), {
-        name: job.label ?? recipe?.name ?? skill?.name ?? savedWorkflow(job.recipeId)?.name ?? 'generation',
+        name: job.label ?? recipe?.name ?? skill?.name ?? savedWorkflow(job.recipeId)?.name ?? freefieldApp(job.recipeId)?.name ?? 'generation',
         source: 'generated', prompt, recipeId: job.recipeId, params: cleanParams,
         projectId: job.projectId, origin: job.origin, characterIds: job.characterIds
       })
       // What it is, in words — text models get it with the picture (`@shared/asset-describe`).
-      const description = describeRender({ ...saved, recipeName: recipe?.name ?? skill?.name ?? savedWorkflow(job.recipeId)?.name })
+      const description = describeRender({ ...saved, recipeName: recipe?.name ?? skill?.name ?? savedWorkflow(job.recipeId)?.name ?? (freefieldApp(job.recipeId) ? `Freefield’s ${freefieldApp(job.recipeId)!.name}` : undefined) })
       // Renders stay only in Stitch: ComfyUI's copy (same bytes) goes now; one that can't yet goes with the asset.
       const ref = copyRef(f, bytes)
       const left = ref ? await dropCopy(ref, { node: inst.connector.node?.node, argv: inst.argv }).catch(() => undefined) : undefined

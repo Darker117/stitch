@@ -198,6 +198,22 @@ export function allInstances(): Instance[] {
 }
 
 /**
+ * A ComfyUI on this PC that answers (Stitch's own first) — starting Stitch's own when none does, for the studio apps
+ * that run on it. `starting`: one was started, ask again in a moment.
+ */
+export function ensureLocalComfy(): { inst?: Instance; starting: boolean } {
+  const local = [...instances.values()].filter((i) => !i.connector.node)
+  const up = local.filter((i) => i.online).sort((a, b) => Number(!!b.connector.managed) - Number(!!a.connector.managed))[0]
+  if (up) return { inst: up, starting: false }
+  const c = local.map((i) => i.connector).find((x) => x.managed && x.enabled !== false)
+  if (!c) return { starting: false }
+  const st = processState(c.id)
+  if (st === 'stopped' || st === 'crashed') launchComfy(c, () => void poll())
+  void poll()
+  return { starting: true }
+}
+
+/**
  * Jobs are waiting: start a linked node's ComfyUI that is stopped (at most every 30 s per instance) — only for
  * jobs it would take, and after the user stopped it by hand only for jobs queued since.
  */

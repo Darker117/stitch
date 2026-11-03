@@ -1,0 +1,256 @@
+{
+  "comment": "The open-source studio apps that ship inside Stitch (npm run studio-apps → resources/studio-apps) and the ComfyUI node packs they need. Each app follows its repo's releases when it publishes them, else its default branch; Stitch keeps them current by itself (services/studio-apps/updates.ts). Packs an app pins (Freefield, OpenField) stay at that commit; the rest follow their default branch. sha256 = the codeload tarball, filled in by the build when empty.",
+  "node": {
+    "version": "24.22.2",
+    "sha256": "ca1bff5d8ead13c9f2ea404a176db46bd430704d5b5113734049fa365e7799e2"
+  },
+  "proxy": {
+    "package": "comfy-api-proxy",
+    "version": "0.1.6"
+  },
+  "apps": {
+    "openjutsu": {
+      "repo": "D3voz/openjutsu",
+      "branch": "main",
+      "track": "branch",
+      "version": "2026.10.30-7fe118b",
+      "commit": "7fe118bb5a61fcfac0148e1bfea3dd29884dbf26",
+      "sha256": "af35cdf1471de4ae08afc8cf3ea555a0eadbb01f06a37f60f2e9b220caf92160"
+    },
+    "freefield": {
+      "repo": "neuregex/freefield",
+      "branch": "main",
+      "track": "release",
+      "version": "1.0",
+      "commit": "12012ec475eb7667d51a314eb085e5360e1bd77c",
+      "sha256": "f6f11ad541a0d5dcfe8c5607af48be69616bc1632e01b445dc5009b4e767e44b"
+    },
+    "reangle": {
+      "repo": "Tekholms-LW/ReAngle",
+      "branch": "main",
+      "track": "branch",
+      "version": "2026.10.16-d13a284",
+      "commit": "d13a284274d13f8d915b147c41e9c07196da2bb5",
+      "sha256": "7f61072624090a02720c0d86611cd7f85a1de37536ecf113b25e49eae4298b90"
+    },
+    "openfield": {
+      "repo": "wexloops/openfield",
+      "branch": "main",
+      "track": "branch",
+      "version": "2026.10.31-5bbd1c7",
+      "commit": "5bbd1c7e31bb03289f558e71e9412747c1c5b346",
+      "sha256": "3001bbb9661425db4abbf8eefd2592b9c9ed658b722f6467e52e55c368bdf9cf"
+    },
+    "backlot": {
+      "repo": "Arfolomew/backlot",
+      "branch": "main",
+      "track": "branch",
+      "version": "2026.10.28-c28a493",
+      "commit": "c28a493417aa884da1e1380fbae53883be041b6c",
+      "sha256": "3fb9f2590eee7b2c41c9d50737750ecb9ff9e5a5585401ef82e0d3702778b474"
+    },
+    "openkatana": {
+      "repo": "rk0neki/OpenKatana",
+      "branch": "main",
+      "track": "release",
+      "version": "0.1.2",
+      "commit": "e13c43d89e8cdcc0d48778e16df6b84790a4ee4b",
+      "sha256": "0a4f3f916f1c513e270d9e00f873d8c495791bfd5450b0ba0f60378b316f9f03"
+    },
+    "paintaplate": {
+      "repo": "AInVFX/ainvfx-paintaplate",
+      "branch": "main",
+      "track": "release",
+      "version": "1.0.5",
+      "commit": "ed4d1f07eebf9d8aa305414b04ab6b0b2995764e",
+      "sha256": "039c0d6c2b58535895882ceb9cc9e9505826a2bc69504fe7f3d324403760f893"
+    },
+    "oscanvas": {
+      "repo": "raph651/open-source-canvas",
+      "branch": "main",
+      "track": "branch",
+      "version": "2026.11.01-356ae28",
+      "commit": "356ae288fca03660b19ec230695c19cbcb1fb829",
+      "sha256": "d51f4ce1ff6c0edd4391cce124cb5e05c9c359c279f4f6fed1d121361c8d875a"
+    }
+  },
+  "packs": {
+    "ComfyUI-LTXVideo": {
+      "repo": "Lightricks/ComfyUI-LTXVideo",
+      "branch": "master",
+      "commit": "44c8a36b7c31ee00b4271daed11dc2a4aa481140",
+      "sha256": "9758d799958050376600bdd8afc852890af34a855fff96a18427de8b88ecd4fc",
+      "pinned": true,
+      "license": "NOASSERTION"
+    },
+    "ComfyUI-VideoHelperSuite": {
+      "repo": "Kosinkadink/ComfyUI-VideoHelperSuite",
+      "branch": "main",
+      "commit": "4d907bee61e92c2e65af3bd6383a4e4d356126d1",
+      "sha256": "29122f96ac6d43b14b1b15c758e1c4ac292fe226e6c156b71bd17fe272c4cc58",
+      "pinned": true,
+      "license": "GPL-3.0"
+    },
+    "ComfyUI-KJNodes": {
+      "repo": "kijai/ComfyUI-KJNodes",
+      "branch": "main",
+      "commit": "17195fcfa8a05f601b766a0f09c9733284f47416",
+      "sha256": "71a2489368fed769cc314e37751a734204e89aa69db8602eb11a371209814567",
+      "pinned": true,
+      "license": "GPL-3.0"
+    },
+    "comfyui_controlnet_aux": {
+      "repo": "Fannovel16/comfyui_controlnet_aux",
+      "branch": "main",
+      "commit": "a587a4c1594524c1d2de5cd1a86cd868ff448e1c",
+      "sha256": "a8a0e95ee92bafd60c9aa7f89a9cbf8b1a08c3c5da23caf1a7868f76d20406f3",
+      "pinned": true,
+      "license": "Apache-2.0"
+    },
+    "ComfyUI-CrossViewWarp": {
+      "repo": "cseti007/ComfyUI-CrossViewWarp",
+      "branch": "main",
+      "commit": "0c6a49d6c4d636c388d983a7770a4dca31e30c08",
+      "sha256": "3096f432a159e09b17f7c42c430f416da083d0777ee983af57bc098b6ad8767c",
+      "license": "Apache-2.0"
+    },
+    "ComfyUI-Frame-Interpolation": {
+      "repo": "Fannovel16/ComfyUI-Frame-Interpolation",
+      "branch": "main",
+      "commit": "26545cc2dd95bc3d27f056016300673bdeee78f5",
+      "sha256": "bef292700707930fcdcabaa063df6d81ed847740474069391bbbd25a0638c597",
+      "requirements": "requirements-no-cupy.txt",
+      "pinned": true,
+      "license": "MIT"
+    },
+    "ComfyUI-SeedVR2_VideoUpscaler": {
+      "repo": "numz/ComfyUI-SeedVR2_VideoUpscaler",
+      "branch": "main",
+      "commit": "4490bd1f482e026674543386bb2a4d176da245b9",
+      "sha256": "73ebee9da0bfa6876613e23a5f898ebd72ea938eb1d26d9322063172bfb788be",
+      "pinned": true,
+      "license": "Apache-2.0"
+    },
+    "ComfyUI-GGUF": {
+      "repo": "city96/ComfyUI-GGUF",
+      "branch": "main",
+      "commit": "6ea2651e7df66d7585f6ffee804b20e92fb38b8a",
+      "sha256": "688126d5c2b8c4ff061f56b23c3c6791ac01dc366e98d41ef1aaef374c36f283",
+      "license": "Apache-2.0"
+    },
+    "ComfyUI-Video-Depth-Anything": {
+      "repo": "yuvraj108c/ComfyUI-Video-Depth-Anything",
+      "branch": "main",
+      "commit": "a0db08e63d1ea571601c45cde4aaee0acdd0544d",
+      "sha256": "0dbdabc1f9c1067334e8c3adb4c7117a28730c8a45ee4ed22c3723cd138bb07f",
+      "license": "Apache-2.0"
+    },
+    "comfyui-reangle": {
+      "repo": "Tekholms-LW/ReAngle",
+      "sub": "comfyui-reshoot-nodes",
+      "app": "reangle"
+    },
+    "ComfyUI-MiniMaxH3-Context-Loop": {
+      "repo": "ethanfel/ComfyUI-MiniMaxH3-Context-Loop",
+      "branch": "main",
+      "commit": "43afeffcc570beb5f7382593e79e4b211c7e02f6",
+      "sha256": "a6cad7ba5fefd58c439227a39dcbdd77db6c0920d0c324208c04c41ca3eb112d",
+      "license": "GPL-3.0"
+    },
+    "ComfyUI-Fantastic-MiniMaxH3-PromptBuilder": {
+      "repo": "Adudeguyman/ComfyUI-Fantastic-MiniMaxH3-PromptBuilder",
+      "branch": "main",
+      "commit": "22e719fe89336c628383363182a4da3cb58d4f9b",
+      "sha256": "67a847d0dee6541dd7ab7a87955bd55a99fd42b767de9df5399bb700cfa48ac9",
+      "license": "MIT"
+    },
+    "comfyui-h3-oneclick-swap": {
+      "repo": "D3voz/comfyui-h3-oneclick-swap",
+      "branch": "main",
+      "commit": "e44a56e92920000e675d14be484aea0d7498d63e",
+      "sha256": "47f5e99a6eda4471ce9279998273167638d04be28986d8b9cbcbdcb19fa5f116",
+      "license": "MIT"
+    },
+    "ComfyUI-H3-FaceRefine": {
+      "repo": "Carasibana/ComfyUI-H3-FaceRefine",
+      "branch": "main",
+      "commit": "d8521d14fe0d721d80cd9417fff5a559cbc21aba",
+      "sha256": "f58b80247f911a0a9d88d36c732e918ed2fba47a600d970974a708c890f01755",
+      "license": "MIT"
+    },
+    "ComfyUI-Impact-Pack": {
+      "repo": "ltdrdata/ComfyUI-Impact-Pack",
+      "branch": "Main",
+      "commit": "eace4a9059908330936c6514f35f5e0c84935394",
+      "sha256": "d9455c25c6c4c2d9ed901e2e4bb92cd50e08a975c4cb748dfe3129fb4e66cb09",
+      "license": "GPL-3.0"
+    },
+    "comfyui-image-detail-contrast": {
+      "repo": "D3voz/comfyui-image-detail-contrast",
+      "branch": "main",
+      "commit": "485a5e246424ce012b998862b45f06d21e8d63b2",
+      "sha256": "6e320939a677b4cc305b23d95fe3bd0327aa7bd3669276dbd5fe2fa6290c0c52",
+      "license": "MIT"
+    },
+    "Orion4D_FXMax": {
+      "repo": "orion4d/Orion4D_FXMax",
+      "branch": "main",
+      "commit": "7048e8423ad7d1a6a52119d0d4870c2b7fc2885f",
+      "sha256": "e93e1b91e516b3a6c429ff6a95a7431a13f23efc9c0901f34b19e7963fefe7d2",
+      "license": "MIT"
+    },
+    "comfyui-websocket-reconnect-fix": {
+      "repo": "D3voz/comfyui-websocket-reconnect-fix",
+      "branch": "main",
+      "commit": "12b5fdf38e8bdbf8a560b9196561244bf65621f4",
+      "sha256": "a982a325b1cc815494d8f5bceb21e0b06041655379ef4a3677578f7e929ebd63",
+      "license": "MIT"
+    },
+    "SolarRenderer": {
+      "repo": "Enderfga/SolarRenderer",
+      "branch": "main",
+      "commit": "0ca4f5e45b062cc9e9aee506de46aabdc22e4c3d",
+      "sha256": "f8dadb176eea157ae978f4d996e999e1ff4f988bf4d02c2095799d9cff855bd8",
+      "sub": "comfyui",
+      "license": "Apache-2.0"
+    },
+    "ComfyUI-H3-Multishot": {
+      "repo": "Arfolomew/ComfyUI-H3-Multishot",
+      "branch": "master",
+      "commit": "9bd6936275565340bc6a961a291e5b3cf6bdb5d0",
+      "sha256": "46be0070f72e4e2cda453fe0db9c06f918dc11605e45d603e4055738301546b6",
+      "license": "MIT"
+    },
+    "ComfyUI-H3-Motion-Context": {
+      "repo": "NikoDemon80/ComfyUI-H3-Motion-Context",
+      "branch": "main",
+      "commit": "518c083d11d80fa5920222ad89889924ee4401c9",
+      "sha256": "f5556263a66e227155836038d3b1871493ace1f6bbcd829314e724ffdd9286d7",
+      "license": "GPL-3.0"
+    },
+    "comfyui-krea2edit": {
+      "repo": "lbouaraba/comfyui-krea2edit",
+      "branch": "main",
+      "commit": "13ef60f20828949becada815d3cbc371eb5ccaab",
+      "sha256": "b9d5df4fa3002c96663ad7f4d730f11939d4b6ecf4d16db18892d9cc99f645e3",
+      "license": "Apache-2.0"
+    },
+    "h3-relay": {
+      "repo": "akatz-ai/h3-relay",
+      "branch": "main",
+      "commit": "8c313cc6bd23298be3b475d95a3af4cde6e7f10b",
+      "sha256": "40dbf172db66a64d71db240b3fb06597a4eb81eedfde083694f0cb8babe95c17",
+      "pinned": true,
+      "license": "GPL-3.0"
+    },
+    "ainvfx-paintaplate": {
+      "repo": "AInVFX/ainvfx-paintaplate",
+      "app": "paintaplate"
+    },
+    "openkatana": {
+      "repo": "rk0neki/OpenKatana",
+      "sub": "comfy_nodes",
+      "app": "openkatana"
+    }
+  }
+}

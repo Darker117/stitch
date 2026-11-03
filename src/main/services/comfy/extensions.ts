@@ -283,12 +283,33 @@ export async function installPack(id: string, connectorId?: string): Promise<Ext
   return job
 }
 
-async function runInstall(job: ExtensionInstall, inst: LocalInstance, info: ExtensionPackInfo): Promise<void> {
+/**
+ * Update an installed pack to the Registry's newest version with ComfyUI Manager (the studio apps keep ComfyArt current
+ * this way): `{ kind: 'update', params: { node_name, node_ver } }`, then the same restart as an install. Null when it's
+ * already the newest (or not installed).
+ */
+export async function updatePack(id: string, connectorId?: string): Promise<ExtensionInstall | null> {
+  const inst = installTarget(connectorId)
+  const info = await packInfo(id)
+  if (!info.installed) return null
+  const here = (await installedExtensions()).items.find((x) => x.folder.toLowerCase() === info.installed!.toLowerCase())
+  if (!info.version || (here?.version && here.version === info.version)) return null
+  const job: ExtensionInstall = { id: `stitch-${nanoid(10)}`, pack: info.id, connectorId: inst.connector.id, state: 'queued', startedAt: Date.now(), log: [] }
+  installs.set(job.id, job)
+  publish(job, { log: [`Updating ${info.name}${here?.version ? ` ${here.version}` : ''} → ${info.version} with ComfyUI Manager…`] })
+  void runInstall(job, inst, info, here?.version).catch((err) => publish(job, { state: 'failed', finishedAt: Date.now(), error: err instanceof Error ? err.message : String(err) }))
+  return job
+}
+
+async function runInstall(job: ExtensionInstall, inst: LocalInstance, info: ExtensionPackInfo, updateFrom?: string): Promise<void> {
   const base = inst.connector.url.replace(/\/+$/, '')
   const before = new Set(Object.keys(await nodeCatalog(inst, true).catch(() => ({}))))
   // What ComfyUI's own Manager dialog sends: unclaimed packs install from their repo's latest commit.
   const version = info.publisher === 'Unclaimed' ? 'nightly' : (info.version ?? 'latest')
-  const body = { kind: 'install', params: { id: info.id, version, selected_version: version, repository: info.repo ?? '', channel: 'dev', mode: 'cache' }, ui_id: job.id, client_id: 'stitch' }
+  const body =
+    updateFrom !== undefined
+      ? { kind: 'update', params: { node_name: info.id, node_ver: updateFrom || null }, ui_id: job.id, client_id: 'stitch' }
+      : { kind: 'install', params: { id: info.id, version, selected_version: version, repository: info.repo ?? '', channel: 'dev', mode: 'cache' }, ui_id: job.id, client_id: 'stitch' }
   const q = await fetch(`${base}/api/v2/manager/queue/task`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) })
   if (!q.ok) throw new Error(q.status === 403 ? 'ComfyUI Manager refused it: its security level doesn’t allow installs from here.' : `ComfyUI Manager refused it (${q.status}): ${(await q.text()).slice(0, 300)}`)
   await fetch(`${base}/api/v2/manager/queue/start`, { method: 'POST', signal: AbortSignal.timeout(10_000) }).catch(() => undefined)

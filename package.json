@@ -13,7 +13,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "node scripts/test-all.mjs",
     "e2e": "node scripts/e2e-smoke.mjs",
-    "dist": "npm run searxng && npm run dsh && npm run craft && npm run strata && npm run comfyui && electron-vite build && electron-builder --win --x64",
+    "dist": "npm run searxng && npm run dsh && npm run craft && npm run strata && npm run comfyui && npm run studio-apps && electron-vite build && electron-builder --win --x64",
     "postinstall": "install-electron",
     "icons": "node scripts/make-icons.mjs",
     "searxng": "node scripts/searxng.mjs",
@@ -21,6 +21,7 @@
     "craft": "node scripts/craft.mjs",
     "strata": "node scripts/strata.mjs",
     "comfyui": "node scripts/comfyui.mjs",
+    "studio-apps": "node scripts/studio-apps.mjs",
     "codex-acp": "node scripts/codex-acp.mjs",
     "release": "npm version patch -m \"Release v%s\" && git push --follow-tags",
     "release:minor": "npm version minor -m \"Release v%s\" && git push --follow-tags",
@@ -181,6 +182,10 @@
           "**/*",
           "!**/__pycache__/**"
         ]
+      },
+      {
+        "from": "resources/studio-apps",
+        "to": "studio-apps"
       },
       {
         "from": "resources/dsh",

@@ -106,6 +106,11 @@ export interface AppSettings {
   /** VoiceStudio: its engine folder, the idle stop (minutes), and its AI features on / off (`@shared/voicestudio VOICESTUDIO_SKILLS`, Skills page; unset = on). */
   voiceStudio?: { dir?: string; stopAfter?: number; skills?: Record<string, boolean> }
   /**
+   * The open-source studio apps (`@shared/studio-apps`, Studio → Apps): their folder on this PC (default
+   * ~/.stitch/studio-apps), whether they keep themselves current (default on), the idle stop (minutes, default 20).
+   */
+  studioApps?: { dir?: string; autoUpdate?: boolean; stopAfter?: number }
+  /**
    * Picture checks (`@shared/inspect`, `lib/inspect.ts`): the model that looks at every picture and clip before it's
    * used (one that can see; unset = the Director's own model when it can, else the first model that can), and how
    * hard it thinks.
@@ -481,7 +486,7 @@ export interface Asset {
    * `three` = the 3D studio (id = 'studio'; `sub`: 'picture' = a picture to make a model from, 'model' = a 3D model,
    * 'motion' = an animation, 'export' = a model exported with its rig / animations).
    */
-  origin?: { type: 'adventure' | 'scenario' | 'character' | 'chat' | 'studio' | 'timeline' | 'flow' | 'generate' | 'music' | 'daw' | 'production' | 'comfyui' | 'three' | 'scene' | 'mind' | 'apps'; id: ID; sub?: ID }
+  origin?: { type: 'adventure' | 'scenario' | 'character' | 'chat' | 'studio' | 'timeline' | 'flow' | 'generate' | 'music' | 'daw' | 'production' | 'comfyui' | 'three' | 'scene' | 'mind' | 'apps' | 'studioapp'; id: ID; sub?: ID }
   /**
    * Deleted from the library while still in use (profile avatar, a character, a cover…): left out of
    * `useCollection('assets')` lists but still found by id, so what uses it keeps working. Main drops it

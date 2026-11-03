@@ -38,6 +38,7 @@ import { registerCluster, shutdownCluster } from './cluster'
 import { registerLlama, shutdownLlama } from './services/llama'
 import { registerPool, shutdownPool } from './services/pool'
 import { isStrataOrigin, registerStrata, shutdownStrata, strataGiveWay } from './services/strata'
+import { isStudioAppOrigin, registerStudioApps, shutdownStudioApps } from './services/studio-apps'
 import { setBeforeRender } from './services/comfy/jobs'
 import { makeRoomForText, registerGpuMemory } from './services/gpu-memory'
 import { registerServe, shutdownServe } from './services/serve'
@@ -218,7 +219,7 @@ function createWindow(): void {
   mainWindow.webContents.on('will-frame-navigate', (e) => {
     if (e.isMainFrame) return
     const url = e.url
-    if (/^(stitch:|about:blank|data:|blob:)/.test(url) || isComfyOrigin(url) || isVoiceStudioOrigin(url) || isStrataOrigin(url)) return
+    if (/^(stitch:|about:blank|data:|blob:)/.test(url) || isComfyOrigin(url) || isVoiceStudioOrigin(url) || isStrataOrigin(url) || isStudioAppOrigin(url)) return
     e.preventDefault()
     if (/^https?:\/\//.test(url)) void shell.openExternal(url)
   })
@@ -456,6 +457,7 @@ void app.whenReady().then(() => {
   step('registerCluster', () => registerCluster())
   step('registerLlama', () => registerLlama())
   step('registerStrata', () => registerStrata())
+  step('registerStudioApps', () => registerStudioApps())
   step('registerGpuMemory', () => registerGpuMemory())
   step('registerServe', () => registerServe())
   step('registerFlows', () => registerFlows())
@@ -488,6 +490,7 @@ app.on('before-quit', () => {
   shutdownLlama()
   shutdownPool()
   shutdownStrata()
+  shutdownStudioApps()
   shutdownCodex()
   shutdownCluster()
   shutdownMusic()

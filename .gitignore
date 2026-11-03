@@ -20,3 +20,8 @@ resources/strata.build/
 resources/comfyui/
 resources/comfyui.build/
 __pycache__/
+
+# studio apps bundle (npm run studio-apps)
+resources/studio-apps/
+resources/studio-apps.build/
+.studio-apps-work/

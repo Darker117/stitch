@@ -64,6 +64,8 @@ const StudioHome = lazyPage(() => import('@/features/studio/StudioHome'), 'Studi
 const EditorPage = lazyPage(() => import('@/features/studio/EditorPage'), 'EditorPage')
 const MusicStudio = lazyPage(() => import('@/features/music/MusicStudio'), 'MusicStudio')
 const ThreeStudio = lazyPage(() => import('@/features/studio/three/ThreeStudio'), 'ThreeStudio')
+const StudioAppsHome = lazyPage(() => import('@/features/studio/apps/AppsHome'), 'StudioAppsHome')
+const StudioAppView = lazyPage(() => import('@/features/studio/apps/AppView'), 'StudioAppView')
 const DawPage = lazyPage(() => import('@/features/music/daw/DawPage'), 'DawPage')
 const AssetsPage = lazyPage(() => import('@/features/assets/AssetsPage'), 'AssetsPage')
 const ProjectsPage = lazyPage(() => import('@/features/projects/ProjectsPage'), 'ProjectsPage')
@@ -230,6 +232,8 @@ export const shellRoutes: RouteObject[] = [
   { path: '/studio/music/project/:id', element: <DawPage /> },
   { path: '/studio/music/*', element: <MusicStudio /> },
   { path: '/studio/3d/*', element: <ThreeStudio /> },
+  { path: '/studio/apps', element: <StudioAppsHome /> },
+  { path: '/studio/apps/:id', element: <StudioAppView /> },
   { path: '/studio/:id', element: <EditorPage /> },
   { path: '/assets', element: <AssetsPage /> },
   { path: '/projects', element: <ProjectsPage /> },

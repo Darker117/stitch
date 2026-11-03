@@ -1031,6 +1031,31 @@ export interface IpcInvoke {
   /** Its voice profiles (starts it when needed: `start`). */
   'voicestudio:voices': [[opts?: { start?: boolean }], import('./voicestudio').VoiceStudioVoice[]]
   'voicestudio:openFolder': [[which: 'engine' | 'data'], void]
+  // The open-source studio apps (`@shared/studio-apps`, `services/studio-apps`, Studio → Apps): set up, run on Stitch's
+  // ComfyUI, models matched / downloaded, kept current by themselves. Everything but status / models is PC-only.
+  'studioApps:status': [[], import('./studio-apps').StudioAppsStatus]
+  /** Unpack its code, its Python environment, its node packs into ComfyUI (progress on `studioApps:status`). */
+  'studioApps:setup': [[id: string], import('./studio-apps').StudioAppStatus]
+  /** Set up if needed, start it (and Stitch's ComfyUI), wait until its page answers. */
+  'studioApps:start': [[id: string], import('./studio-apps').StudioAppStatus]
+  'studioApps:stop': [[id: string], void]
+  /** The page is on screen (or not): an app nobody looks at stops after `studioApps.stopAfter` minutes. */
+  'studioApps:viewing': [[id: string, on: boolean], void]
+  /** Stitch's look for its page (built by the renderer from the live tokens), served into every page it loads. */
+  'studioApps:theme': [[id: string, css: string], void]
+  /** Every model file it names, with what this PC already has. */
+  'studioApps:models': [[id: string], import('./studio-apps').StudioModelState[]]
+  /** Download these files (default: the recommended ones it doesn't have yet) through the downloads manager. */
+  'studioApps:download': [[id: string, files?: string[] | null], { started: number; skipped: string[] }]
+  /** Look for updates of every app and node pack now (and install them). */
+  'studioApps:checkUpdates': [[id?: string | null], import('./studio-apps').StudioAppsStatus]
+  /** Back to the version before the last update. */
+  'studioApps:rollback': [[id: string], import('./studio-apps').StudioAppStatus]
+  'studioApps:logs': [[id: string], string[]]
+  'studioApps:openFolder': [[id: string, which: 'code' | 'data'], void]
+  /** Its MCP tools (OpenKatana, OpenField) — and calling one, for Stitch's agents. */
+  'studioApps:tools': [[id: string], { name: string; description?: string; inputSchema?: unknown }[]]
+  'studioApps:callTool': [[id: string, tool: string, args: Record<string, unknown>], unknown]
   // ComfyUI built into Stitch (`@shared/comfy-engine`, `services/comfy/engine.ts`): set up on first start, updated by
   // hand or by itself, reachable for other apps (`expose.ts`). Everything but status / checkUpdate is PC-only.
   /** The ChatGPT plan connector: where Codex stands, as last heard (`refresh` asks Codex now, starting it). */
@@ -1520,6 +1545,9 @@ export interface IpcEvents {
   'voice:engine': VoiceEngineStatus
   'voice:chat': import('./voice-chat').VoiceChatStatus
   'voicestudio:status': import('./voicestudio').VoiceStudioStatus
+  'studioApps:status': import('./studio-apps').StudioAppsStatus
+  /** Files a studio app's job made, now in the library. */
+  'studioApps:output': import('./studio-apps').StudioAppOutput
   'codex:status': import('./codex').CodexStatus
   'comfyEngine:status': import('./comfy-engine').ComfyEngineStatus
   'serve:status': import('./serve').ServeStatus

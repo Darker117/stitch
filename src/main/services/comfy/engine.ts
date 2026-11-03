@@ -142,6 +142,15 @@ function ensureDataDirs(): void {
   for (const d of ['custom_nodes', 'models', 'input', 'output', 'user']) mkdirSync(join(dataDir(), d), { recursive: true })
 }
 
+/**
+ * Its Python, for other parts of Stitch that install into it (the studio apps' node packs): the venv, the constraints
+ * that hold PyTorch, the environment uv runs in. None while Stitch's own ComfyUI isn't the one in use.
+ */
+export function engineVenv(): { python: string; constraints: string; env: NodeJS.ProcessEnv } | undefined {
+  if (!bundledComfy() || !existsSync(constraintsFile())) return undefined
+  return { python: venvPython(), constraints: constraintsFile(), env: pyEnv() }
+}
+
 /** Launch arguments of Stitch's own ComfyUI (process.ts adds port, GPU and folders). */
 export function bundledArgs(): string[] {
   ensureDataDirs()

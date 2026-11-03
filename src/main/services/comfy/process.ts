@@ -69,13 +69,21 @@ export function extraModelPathsFile(): string | undefined {
       .map((b) => b.dir)
   )
   const nodes = comfyNodesDir()
-  if (!bases.length && !nodes) return undefined
+  const more = extraNodeDirs().filter((d) => existsSync(d))
+  if (!bases.length && !nodes && !more.length) return undefined
   const file = join(app.getPath('userData'), 'comfy_extra_model_paths.yaml')
   // Stitch's own ComfyUI nodes (resources/comfy-nodes: the split across GPUs) load from where Stitch keeps them —
-  // nothing is written into the user's ComfyUI folder.
-  const extra = nodes ? `stitch_nodes:\n  custom_nodes: ${JSON.stringify(nodes.replace(/\\/g, '/'))}\n` : ''
+  // nothing is written into the user's ComfyUI folder. So do the studio apps' node packs (~/.stitch/studio-apps/nodes).
+  let extra = nodes ? `stitch_nodes:\n  custom_nodes: ${JSON.stringify(nodes.replace(/\\/g, '/'))}\n` : ''
+  more.forEach((d, i) => (extra += `stitch_app_nodes_${i + 1}:\n  custom_nodes: ${JSON.stringify(d.replace(/\\/g, '/'))}\n`))
   writeFileSync(file, (bases.length ? comfyYamlFor(bases) : '') + extra)
   return file
+}
+
+let extraNodeDirs: () => string[] = () => []
+/** More custom_nodes folders the ComfyUIs Stitch runs load (the studio apps' node packs). */
+export function setExtraNodeDirs(fn: () => string[]): void {
+  extraNodeDirs = fn
 }
 
 /** Stitch's own ComfyUI nodes, shipped with it. */

@@ -5,7 +5,7 @@
 // a 20 s long scene (two clips, the second on H3 Reference from the first's last frame, joined), a chat turn, a story
 // made, started and played, then every page visited — any page that shows its error card, any error in the window's console
 // and any ERROR in main's log fails the run.
-//   node scripts/e2e-smoke.mjs [--skip-build] [--keep] [--only image,video,scene,chat,plan,story,game,ocr,serve,pages] [--ocr <folder with det.onnx, rec.onnx, rec.yml>] [--shots <dir>]
+//   node scripts/e2e-smoke.mjs [--skip-build] [--keep] [--only image,video,scene,chat,plan,story,game,ocr,serve,apps,pages] [--ocr <folder with det.onnx, rec.onnx, rec.yml>] [--shots <dir>]
 // (without --ocr the text reader is only asked whether it's installed — nothing downloads)
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -164,7 +164,7 @@ async function main() {
   // Nothing downloads by itself (llama.cpp), Stitch's own ComfyUI lives in the run's folder and keeps off 8190+.
   // The ChatGPT plan connector talks to a stand-in Codex, never the user's own or their account.
   writeFileSync(join(work, 'codex.cmd'), `@echo off\r\n"${process.execPath}" "${join(root, 'scripts', 'mock-codex.mjs')}" %*\r\n`)
-  const env = { ...process.env, STITCH_CODEX_PATH: join(work, 'codex.cmd'), MOCK_CODEX_LOG: join(work, 'codex.log'), STITCH_USERDATA: slash(profile), STITCH_DISCOVERY_OFF: '1', STITCH_STRATA_NO_DEFAULT_PORT: '1', STITCH_NO_NOTIFY: '1', STITCH_NO_WATCHDOG: '1', STITCH_LLAMA_NO_INSTALL: '1', STITCH_COMFY_ENGINE: slash(join(work, 'comfy-engine')), STITCH_COMFY_BASE_PORT: '18290', STITCH_OCR_DIR: slash(ocrModels || join(work, 'ocr')) }
+  const env = { ...process.env, STITCH_CODEX_PATH: join(work, 'codex.cmd'), MOCK_CODEX_LOG: join(work, 'codex.log'), STITCH_USERDATA: slash(profile), STITCH_DISCOVERY_OFF: '1', STITCH_STRATA_NO_DEFAULT_PORT: '1', STITCH_NO_NOTIFY: '1', STITCH_NO_WATCHDOG: '1', STITCH_LLAMA_NO_INSTALL: '1', STITCH_COMFY_ENGINE: slash(join(work, 'comfy-engine')), STITCH_COMFY_BASE_PORT: '18290', STITCH_STUDIO_APPS: slash(join(work, 'studio-apps')), STITCH_OCR_DIR: slash(ocrModels || join(work, 'ocr')) }
   delete env.ELECTRON_RUN_AS_NODE
   const app = spawn(electron, [join(BUILD, 'main', 'index.js'), `--remote-debugging-port=${cdpPort}`, '--disable-features=CalculateNativeWinOcclusion'], {
     cwd: root,
@@ -851,9 +851,92 @@ async function main() {
     }
   }
 
+  // The studio apps (Studio → Apps): set up from the bundle (npm run studio-apps), started on the mock ComfyUI, shown
+  // in their frame. Their Python environments come from PyPI on the first run (uv's cache after that); node packs land
+  // in the run's own folder and their Python packages are left out (no ComfyUI environment here). Paint a Plate and
+  // ComfyArt are pages of a real ComfyUI: only set up / not run.
+  /** The visible text of a frame that shows `prefix` (cross-site frames are targets of their own), '' if none draws in time. */
+  const frameEval = async (prefix, expression, ms, done) => {
+    const end = Date.now() + ms
+    let last
+    while (Date.now() < end) {
+      try {
+        const list = await (await fetch(`http://127.0.0.1:${cdpPort}/json`)).json()
+        const t = list.find((x) => x.type === 'iframe' && x.url.startsWith(prefix))
+        if (t?.webSocketDebuggerUrl) {
+          const fw = new WebSocket(t.webSocketDebuggerUrl, { perMessageDeflate: false })
+          await new Promise((r, j) => (fw.on('open', r), fw.on('error', j)))
+          last = await new Promise((r) => {
+            fw.on('message', (d) => {
+              const m = JSON.parse(d)
+              if (m.id === 1) r(m.result?.result?.value)
+            })
+            fw.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, returnByValue: true } }))
+            setTimeout(() => r(undefined), 5000)
+          })
+          fw.close()
+          if (done(last)) return last
+        }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 1000))
+    }
+    return last
+  }
+  const frameText = async (prefix, ms) => String((await frameEval(prefix, 'document.body ? document.body.innerText.trim() : ""', ms, (v) => String(v ?? '').length > 20)) ?? '')
+  /** What Stitch's skin tagged in the frame: { type: count }, and whether Stitch's kit CSS is in the page. */
+  const SKIN_COUNT = `(() => { const n = {}; document.querySelectorAll('[data-st]').forEach((e) => { const t = e.getAttribute('data-st'); if (t !== '-') n[t] = (n[t] || 0) + 1 }); const css = (document.getElementById('stitch-theme') || {}).textContent || ''; return { n, kit: css.includes('[data-st="btn"]') } })()`
+
+  if (want('apps') && existsSync(join(root, 'resources', 'studio-apps', 'manifest.json'))) {
+    console.log('\nthe studio apps')
+    try {
+      const st = await run(`return await window.stitch.invoke('studioApps:status')`)
+      check('nine apps, ComfyUI up', st.apps.length === 9 && st.comfy === 'ready', `${st.apps.length} ${st.comfy}`)
+      const recipes = await run(`return (await window.stitch.invoke('gen:recipes')).filter((r) => r.id.startsWith('freefield:')).map((r) => r.id)`)
+      check('Freefield’s apps are Generate models before it’s set up', recipes.length >= 100 && recipes.includes('freefield:create-image') && recipes.includes('freefield:cinema-video'), `${recipes.length}`)
+      for (const id of (process.env.STITCH_E2E_APPS ?? 'oscanvas,freefield,openjutsu,openfield,reangle,backlot,openkatana').split(',')) {
+        const t = Date.now()
+        const s = await run(`try { return await window.stitch.invoke('studioApps:start', ${JSON.stringify(id)}) } catch (e) { return { error: String(e) } }`, 30 * 60_000)
+        check(`${id} sets up and runs (${Math.round((Date.now() - t) / 1000)} s)`, s?.state === 'running' && !!s.url, JSON.stringify(s?.error ?? s).slice(0, 400) + ' · ' + (await run(`return (await window.stitch.invoke('studioApps:logs', ${JSON.stringify(id)})).slice(-6).join(' | ')`)))
+        if (s?.state !== 'running') continue
+        const page = await fetch(s.url).then(async (r) => `${r.status} ${(await r.text()).slice(0, 4000)}`).catch((e) => String(e))
+        check(`${id}: its page answers`, /^200 /.test(page) && /<html|<!doctype/i.test(page), page.slice(0, 200))
+        await run(`location.hash = '#/studio/apps/${id}'; return true`)
+        const framed = await until(`const f = document.querySelector('iframe[title]'); return f && f.src.startsWith(${JSON.stringify(s.url.replace(/\/$/, ''))}) ? f.src : false`, `${id} in its frame`, 20_000).catch((e) => e.message)
+        check(`${id}: opens inside Stitch`, typeof framed === 'string' && framed.startsWith('http://127.0.0.1'), framed)
+        // inside the frame (its own target over DevTools): the page drew something, nothing blocked it
+        const inside = await frameText(s.url.replace(/\/$/, ''), 30_000)
+        check(`${id}: its page draws inside the frame`, inside.length > 20, inside.slice(0, 160) || 'empty')
+        // Stitch's kit on it: its buttons and surfaces read and dressed as Stitch's (skin.js + theme.ts)
+        const skin = await frameEval(s.url.replace(/\/$/, ''), SKIN_COUNT, 20_000, (v) => v?.kit && ['primary', 'btn', 'ghost', 'seg'].some((k) => v.n[k] > 0))
+        const buttons = ['primary', 'btn', 'ghost', 'seg', 'danger'].reduce((a, k) => a + (skin?.n?.[k] ?? 0), 0)
+        check(`${id}: wears Stitch's kit (${buttons} buttons, ${(skin?.n?.card ?? 0) + (skin?.n?.card2 ?? 0)} cards, ${skin?.n?.field ?? 0} fields)`, !!skin?.kit && buttons > 0, JSON.stringify(skin))
+        // the frame shows once the page wears it
+        await new Promise((r) => setTimeout(r, 1500))
+        if (shots) await shot(`app-${id}`)
+        await run(`await window.stitch.invoke('studioApps:stop', ${JSON.stringify(id)}); return true`)
+      }
+      const pp = await run(`try { return await window.stitch.invoke('studioApps:setup', 'paintaplate') } catch (e) { return { error: String(e) } }`, 10 * 60_000)
+      check('Paint a Plate’s node packs set up', pp?.ready === true || (pp?.packsMissing ?? []).length === 0, JSON.stringify(pp?.error ?? pp?.packsMissing))
+      const models = await run(`return await window.stitch.invoke('studioApps:models', 'paintaplate')`)
+      check('its models are listed with their sources', models.length >= 12 && models.filter((m) => m.core).every((m) => m.repo), `${models.length}`)
+      const tool = JSON.parse(await run(`const r = await window.__agentTools.run('studio_apps', { action: 'list' }, {}); return r.text`))
+      check('studio_apps lists them', tool.apps?.length === 9, JSON.stringify(tool).slice(0, 200))
+      const ask = JSON.parse(await run(`const r = await window.__agentTools.run('studio_apps', { action: 'download_models', id: 'paintaplate' }, {}); return r.text`))
+      check('downloading models asks first', ask.needsConfirmation === true, JSON.stringify(ask).slice(0, 200))
+      await run(`location.hash = '#/studio/apps'; return true`)
+      await until(`return document.body.innerText.includes('OPENjutsu') && document.body.innerText.includes('Paint a Plate')`, 'the Apps page', 15_000)
+      // the cards rise in one after another
+      if (shots) await new Promise((r) => setTimeout(r, 1800))
+      if (shots) await shot('apps-home')
+      check('the Apps page shows them', true)
+    } catch (err) {
+      check('studio apps', false, err.message)
+    }
+  }
+
   if (want('pages')) {
     console.log('\nevery page')
-    const pages = ['/', '/stories', '/stories/new', '/stories/compose', '/characters', '/characters/studio', '/comfyui', '/generate/image', '/generate/video', '/generate/audio', '/generate/voice', '/studio', '/studio/music', '/studio/music/library/songs', '/studio/music/radio', '/studio/3d', '/assets', '/projects', '/trash', '/mind', '/models', '/skills', '/skills/edit/new', '/connectors', '/connectors?tab=keys', '/agents', '/settings', '/settings?tab=appearance', '/settings?tab=images', '/settings?tab=gpus', '/settings?tab=computers', '/settings?tab=engine', '/settings?tab=agents', '/settings?tab=automations', '/settings?tab=storage', '/settings?tab=backups', '/settings?tab=phone', '/settings?tab=updates']
+    const pages = ['/', '/stories', '/stories/new', '/stories/compose', '/characters', '/characters/studio', '/comfyui', '/generate/image', '/generate/video', '/generate/audio', '/generate/voice', '/studio', '/studio/music', '/studio/music/library/songs', '/studio/music/radio', '/studio/3d', '/studio/apps', '/studio/apps/openjutsu', '/assets', '/projects', '/trash', '/mind', '/models', '/skills', '/skills/edit/new', '/connectors', '/connectors?tab=keys', '/agents', '/settings', '/settings?tab=appearance', '/settings?tab=images', '/settings?tab=gpus', '/settings?tab=computers', '/settings?tab=engine', '/settings?tab=agents', '/settings?tab=automations', '/settings?tab=storage', '/settings?tab=backups', '/settings?tab=phone', '/settings?tab=updates']
     const broken = []
     for (const p of pages) {
       await run(`location.hash = ${JSON.stringify('#' + p)}`)

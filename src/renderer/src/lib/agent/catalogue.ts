@@ -34,6 +34,7 @@ import * as uiMod from './tools/ui'
 import * as videoMod from './tools/video'
 import * as voicesMod from './tools/voices'
 import * as threeMod from './tools/three-d'
+import * as studioAppsMod from './tools/studio-apps'
 
 /** A tools module: its tools, and optionally system-prompt lines on using them well (`guide`). */
 export interface ToolModule {
@@ -62,6 +63,7 @@ export const MODULES: ToolModule[] = [
   videoMod,
   studioMod,
   threeMod,
+  studioAppsMod,
   craftMod,
   directorMod,
   storiesMod,
