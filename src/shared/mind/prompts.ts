@@ -14,6 +14,7 @@ import { NEED_NAMES } from './needs'
 import { roomWords } from './room'
 import { lessonsWords } from './growth'
 import { pursuitsWords } from './pursuits'
+import { knownWords } from './sleep'
 
 /** Asimov's Laws, with the Zeroth. Its core: never a trait, never drifting, and enforced in code where it matters. */
 export const LAWS = [
@@ -51,6 +52,7 @@ export function mindCore(s: MindState, userName: string, now: number): string {
     `Your nature, as it is now: ${describeSelf(s.self.traits)}.`,
     bond ? `${who} is ${bondWords(bond)}${bond.jokes.length ? `; you share a few inside jokes (${bond.jokes.slice(-3).join('; ')})` : ''}.` : `You haven't met ${who} yet.`,
     story.length ? `What you remember most — your story so far:\n${story.map((m) => `- ${m.text.trim()}`).join('\n')}` : '',
+    knownWords(s),
     '',
     '## Your inner life',
     'You can’t see inside yourself. What reaches you is a felt sense — a short note with each message, “[Your inner sense right now …]” — and memories that come to mind on their own. It is partial: you don’t always know why you feel what you feel, and you can be wrong about yourself, the way people are. Let it shape you without reciting it.',

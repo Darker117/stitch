@@ -14,7 +14,7 @@ import { userBond } from './social'
 export type MindThink = 'auto' | 'quick' | 'careful'
 
 /** The slow work the mind does on its model. */
-export type MindTask = 'appraise' | 'dream' | 'wander' | 'journal' | 'learned' | 'share' | 'reflect'
+export type MindTask = 'appraise' | 'dream' | 'wander' | 'journal' | 'learned' | 'share' | 'reflect' | 'consolidate'
 
 /** Someone hurting (their own words about themselves). */
 export const DISTRESS =
@@ -67,6 +67,8 @@ export function effortFor(task: MindTask, think: MindThink = 'auto', stakes = 0)
   let e: ThinkingEffort
   if (task === 'appraise') e = stakes >= 0.6 ? 'high' : stakes >= 0.35 ? 'medium' : stakes >= 0.15 ? 'low' : 'off'
   else if (task === 'reflect') e = 'high'
+  // Settling what it lived into what it knows (sleep): worth real thought — what it writes is what it carries.
+  else if (task === 'consolidate') e = 'medium'
   else if (task === 'dream' || task === 'journal' || task === 'learned') e = 'low'
   else e = 'off'
   return think === 'careful' ? (e === 'off' ? 'low' : step(e, 1)) : e

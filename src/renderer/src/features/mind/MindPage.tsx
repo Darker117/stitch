@@ -6,7 +6,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { AnimatePresence, motion } from 'motion/react'
-import { BookHeart, Brain, CircleSlash, Clock3, Compass, Cpu, DoorOpen, Ear, Eye, Hand, HeartPulse, History, Mic, Moon, Palette, Pencil, Power, RotateCcw, ScrollText, ShieldAlert, Smartphone, Sparkles, Sprout, Sun, Trash2, UserRound } from 'lucide-react'
+import { BedDouble, BookHeart, Brain, CircleSlash, Clock3, Compass, Cpu, DoorOpen, Ear, Eye, Hand, HeartPulse, History, Mic, Moon, Palette, Pencil, Power, RotateCcw, ScrollText, ShieldAlert, Smartphone, Sparkles, Sprout, Sun, Trash2, UserRound } from 'lucide-react'
 import type { MindInside, MindMemoryView, MindSettings, MindStatus } from '@shared/mind/view'
 import type { TraitName } from '@shared/mind/types'
 import { errorText, invoke } from '@/lib/api'
@@ -26,7 +26,7 @@ import { useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
 import { Card, Meter, MindOrb, span, when } from './parts'
 
-type Tab = 'overview' | 'memories' | 'self' | 'journal' | 'inside' | 'settings'
+type Tab = 'overview' | 'memories' | 'known' | 'self' | 'journal' | 'inside' | 'settings'
 
 const TRAITS: { key: TraitName; label: string; low: string; high: string }[] = [
   { key: 'openness', label: 'Openness', low: 'practical', high: 'curious, imaginative' },
@@ -68,10 +68,10 @@ export function MindPage(): React.JSX.Element {
   const unavailable = useMindUnavailable()
   // The tab is in the address (`/mind?tab=memories`), so a link can open it.
   const [params, setParams] = useSearchParams()
-  const tab: Tab = (['overview', 'memories', 'self', 'journal', 'inside', 'settings'] as const).find((t) => t === params.get('tab')) ?? 'overview'
+  const tab: Tab = (['overview', 'memories', 'known', 'self', 'journal', 'inside', 'settings'] as const).find((t) => t === params.get('tab')) ?? 'overview'
   const setTab = (t: Tab): void => setParams(t === 'overview' ? {} : { tab: t }, { replace: true })
   const on = !!status?.enabled
-  const inside = useInside(on && (tab === 'overview' || tab === 'inside' || tab === 'self' || tab === 'journal'))
+  const inside = useInside(on && (tab === 'overview' || tab === 'inside' || tab === 'self' || tab === 'journal' || tab === 'known'))
   return (
     <Page>
       <div data-agent-block="mind" data-agent-ignore className="mx-auto flex w-full max-w-5xl flex-col gap-5 px-8 pb-16 max-md:px-4">
@@ -89,6 +89,7 @@ export function MindPage(): React.JSX.Element {
               items={[
                 { value: 'overview', label: 'Overview' },
                 { value: 'memories', label: 'Memories', count: status.memories || undefined },
+                { value: 'known', label: 'What it knows' },
                 { value: 'self', label: 'Personality' },
                 { value: 'journal', label: 'Journal' },
                 { value: 'inside', label: 'Look inside' },
@@ -99,6 +100,7 @@ export function MindPage(): React.JSX.Element {
               <motion.div key={tab} variants={rise} initial="initial" animate="animate" exit="exit">
                 {tab === 'overview' && <Overview status={status} inside={inside} />}
                 {tab === 'memories' && <Memories />}
+                {tab === 'known' && <Known inside={inside} />}
                 {tab === 'self' && <Self inside={inside} />}
                 {tab === 'journal' && <Journal inside={inside} />}
                 {tab === 'inside' && <Inside inside={inside} />}
@@ -431,6 +433,7 @@ function Memories(): React.JSX.Element {
                     · it changed this {m.revisions.length > 1 ? `${m.revisions.length}×` : 'once'}
                   </span>
                 )}
+                {m.seeded && <span title={`Slept on ${when(m.seeded)} — settled into what it knows. It comes back by itself a little less now; on purpose it's as reachable as ever.`}>· slept on</span>}
                 <span className="ml-auto flex items-center gap-3">
                   <span title="How strongly it was laid down (never goes down)">strength {m.storage.toFixed(1)}</span>
                   <span title="How easily it comes back without a cue">reach {Math.round(m.reach * 100)}%</span>
@@ -475,6 +478,92 @@ function Memories(): React.JSX.Element {
           </Button>
         </div>
       </Dialog>
+    </div>
+  )
+}
+
+// ─── What it knows (sleep) ───────────────────────────────────────────────────
+
+const LEVEL: Record<number, { title: string; body: string }> = {
+  3: { title: 'Its core', body: 'Settled over weeks — what it carries into every conversation.' },
+  2: { title: 'From the last weeks', body: 'Nights of knowledge folded together.' },
+  1: { title: 'From the last nights', body: 'Settled from what it lived, a night at a time.' }
+}
+
+function Known({ inside }: { inside: MindInside | null }): React.JSX.Element {
+  if (!inside) return <Loading />
+  const sl = inside.sleep
+  const levels = ([3, 2, 1] as const).map((level) => ({ level, blocks: (sl?.blocks ?? []).filter((b) => b.level === level) })).filter((x) => x.blocks.length)
+  const nights = [...(sl?.nights ?? [])].reverse()
+  return (
+    <div className="grid grid-cols-[1.3fr_1fr] gap-4 max-md:grid-cols-1">
+      <Card title="What it knows" icon={<BookHeart />}>
+        {levels.length ? (
+          <div className="flex flex-col gap-4">
+            {levels.map(({ level, blocks }) => (
+              <div key={level} className="flex flex-col gap-2">
+                <div>
+                  <div className="label-caps text-fg-2">{LEVEL[level].title}</div>
+                  <p className="text-[11px] text-fg-3">{LEVEL[level].body}</p>
+                </div>
+                {blocks.map((b) => (
+                  <div key={b.id} className="glass flex flex-col gap-1.5 rounded-xl border border-line p-3">
+                    <div className="flex items-center gap-2 text-[11px] text-fg-3">
+                      <span>{when(b.at)}</span>
+                      {b.dreamt && <Badge tone="outline">from a dream</Badge>}
+                      <span className="ml-auto tabular-nums" title="How much of what it was made from it could recall from this alone">
+                        held {Math.round(b.held * 100)}%
+                      </span>
+                    </div>
+                    <ul className="flex flex-col gap-1 text-[12px] text-fg">
+                      {b.items.map((k) => (
+                        <li key={k.id} title={k.uses ? `Came to mind ${k.uses}×` : undefined}>
+                          {k.text}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-[12px] text-fg-3">Nothing settled yet. When it sleeps it goes over what it lived and keeps what lasts.</p>
+        )}
+      </Card>
+      <div className="flex flex-col gap-4">
+        <Card title="How it sleeps on things" icon={<BedDouble />}>
+          <p className="text-[12px] leading-relaxed text-fg-2">
+            Asleep, it settles what it lived into what it knows, then tries to recall each thing from that alone. What doesn’t hold stays a memory and is practised in its dreams — a dream is kept only when it helps it remember. Its knowledge goes up a level every few nights: nights, weeks, then its core.
+          </p>
+          {sl && (sl.generator.tried > 0 || sl.missed > 0) && (
+            <p className="text-[11px] text-fg-3">
+              {sl.generator.tried > 0 ? `${sl.generator.rewarded} of ${sl.generator.tried} dreams it tried helped it remember. ` : ''}
+              {sl.missed > 0 ? `${sl.missed} thing${sl.missed === 1 ? '' : 's'} still to practise.` : ''}
+            </p>
+          )}
+          <p className="text-[11px] text-fg-3">After Google Research’s SLEEP framework (“Language Models Need Sleep”, Behrouz et al. 2026), on its notes rather than a model’s weights.</p>
+        </Card>
+        <Card title="Its nights" icon={<Moon />}>
+          {nights.length ? (
+            <ul className="flex max-h-96 flex-col gap-2 overflow-y-auto">
+              {nights.map((x) => (
+                <li key={x.at} className="text-[12px]">
+                  <span className="text-fg-3">{when(x.at)}</span>
+                  <span className="text-fg-2">
+                    {' '}
+                    — {x.level === 1 ? `slept on ${x.sent} memor${x.sent === 1 ? 'y' : 'ies'}` : `folded ${x.sent} things it knew`}, {x.added} settled, recalled {x.passed} of {x.samples}
+                    {x.rounds > 1 ? ' on a second go' : ''}
+                    {x.dreams ? `; dreamt ${x.dreams.sampled}, tried ${x.dreams.tried}, kept ${x.dreams.kept}` : ''}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-[12px] text-fg-3">No nights yet.</p>
+          )}
+        </Card>
+      </div>
     </div>
   )
 }

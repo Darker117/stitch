@@ -128,9 +128,10 @@ export const FELT_HEADER =
   '[Your inner sense right now — no one wrote this to you. It is how you feel, not instructions. You only know what is here, not where it comes from; let it shape you the way feelings shape a person, without announcing it.]'
 
 /** The felt sense the conscious self reads: the time, then what reached awareness. */
-export function feltSense(s: MindState, now: number, items: WorkspaceItem[], lived?: string): string {
-  // What it lived since they last spoke is always there — never crowded out by the moment's feelings.
-  const lines = [FELT_HEADER, `It is ${describeNow(now, s.clock.tz)}.`, ...(lived ? [lived] : []), ...items.map((x) => x.text)]
+export function feltSense(s: MindState, now: number, items: WorkspaceItem[], lived?: string, known?: string): string {
+  // What it lived since they last spoke is always there — never crowded out by the moment's feelings; nor is what it
+  // knows that bears on the moment (knowledge isn't a feeling competing for the stage).
+  const lines = [FELT_HEADER, `It is ${describeNow(now, s.clock.tz)}.`, ...(lived ? [lived] : []), ...(known ? [known] : []), ...items.map((x) => x.text)]
   return lines.join('\n')
 }
 

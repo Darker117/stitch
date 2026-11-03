@@ -522,8 +522,10 @@ export const tools: AppTool[] = [
       if (!what) return fail('Say what you’re trying to remember.')
       const r = await invoke('mind:remember', what).catch(() => null)
       if (!r) return ok({ memory: 'off', note: 'You have no long-term memory right now (Stitch’s mind is off): only this conversation.' })
-      if (!r.found.length) return ok({ found: [], note: r.tip ? 'It’s on the tip of your tongue — you can feel there’s something, but it won’t come.' : 'Nothing comes back.' })
-      return ok({ found: r.found.map((m) => ({ memory: m.text, when: m.when })) })
+      // What it knows about it (settled while it slept) comes with the memories it reached.
+      const known = r.known?.length ? { you_know: r.known } : {}
+      if (!r.found.length) return ok({ found: [], ...known, note: r.known?.length ? 'No particular moment comes back, but you know this.' : r.tip ? 'It’s on the tip of your tongue — you can feel there’s something, but it won’t come.' : 'Nothing comes back.' })
+      return ok({ found: r.found.map((m) => ({ memory: m.text, when: m.when })), ...known })
     }
   },
   {

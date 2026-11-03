@@ -115,6 +115,10 @@ export interface Memory {
   kept?: { at: number; why?: string; reviews: number; next?: number }
   /** Each time it changed what it remembers about this (`reviseMemory`): what it said before, and why. */
   revisions?: { at: number; before: string; why?: string }[]
+  /** Slept on (`sleep.ts`): when, and the block of knowledge it settled into — it then comes to mind by itself less. */
+  seeded?: { at: number; into: string }
+  /** Consolidations it didn't hold through (it stops being sent up after `MAX_TRIES`). */
+  seedTries?: number
 }
 
 export interface Belief {
@@ -305,6 +309,8 @@ export interface MindState {
   pursuits?: import('./pursuits').Pursuit[]
   /** Its room (`room.ts`): where it is between conversations, furnished only by itself. */
   room?: import('./room').Room
+  /** What it knows, settled in sleep, and how its nights and dreams went (`sleep.ts`, the SLEEP framework). */
+  sleep?: import('./sleep').SleepState
   choices: ChoiceRecord[]
   log: LogEntry[]
   /** Exchanges waiting for the deep appraisal (the mind model). */

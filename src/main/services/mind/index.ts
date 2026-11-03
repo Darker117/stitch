@@ -134,6 +134,16 @@ import {
   userBond,
   wanderPrompt,
   whyOf,
+  applyConsolidation,
+  applyDreaming,
+  consolidate,
+  consolidationDue,
+  dreamPractice,
+  dreamTask,
+  knownFor,
+  noteUses,
+  sleepView,
+  type SleepRun,
   type MindCtx
 } from '@shared/mind'
 import { emit, handle, invokeHandler } from '../../ipc'
@@ -154,6 +164,13 @@ let working = false
 let doing: string | undefined
 let statusTimer: NodeJS.Timeout | null = null
 let dreamDue = false
+/** Sleep (`@shared/mind/sleep`): consolidation is due (deep sleep, or a night it was closed), how many it did this
+ * sleep, dreaming that practises what it settled, and the waking window after a night closed (it has no body asleep
+ * then, so the night's work runs before anyone speaks). */
+let consolidateDue = false
+let practiceDue = false
+let passes = 0
+let nightWork: { until: number; userAt?: number } | null = null
 /** Chats with a turn open (heard, no reply yet): the deep appraisal waits for the reply. */
 const open = new Map<string, number>()
 /** What its senses gave since the last felt sense (reaches awareness with the next one). */
@@ -271,8 +288,13 @@ function start(): void {
   if (loaded) {
     const o = opened(applyCore(loaded), ctx())
     state = o.s
-    // A night slept through (the app was closed): dream on waking.
-    if (o.slept && o.gapMs > HOUR) dreamDue = true
+    // A night slept through (the app was closed): sleep on it and dream on waking, before anyone speaks.
+    if (o.slept && o.gapMs > HOUR) {
+      dreamDue = true
+      consolidateDue = true
+      passes = 0
+      nightWork = { until: Date.now() + 45 * MIN, userAt: state.clock.lastUserAt }
+    }
   } else {
     state = applyCore(birth(ctx(), { core: cfg().core }))
     state = log(state, 'birth', 'Turned on for the first time.', Date.now())
@@ -310,6 +332,8 @@ async function minute(): Promise<void> {
   const r = tick(beat(state, c.now, c.tz), c)
   state = r.s
   if (r.events.rem) dreamDue = true
+  if (r.events.fellAsleep) passes = 0
+  if (r.events.nrem) consolidateDue = true
   // What it kept on purpose, gone over again when it's due (awake, not mid-conversation).
   const due = !isAsleep(state.body) && (!state.clock.lastUserAt || c.now - state.clock.lastUserAt > 3 * MIN) ? keepDue(state, c.now) : undefined
   streamWatchdog()
@@ -434,7 +458,9 @@ async function work(): Promise<void> {
   }
   // Exchanges that will never be read (no reply came) are let go after an hour; their episode stays.
   if (s.pending.some((p) => now - p.at > HOUR)) state = { ...s, pending: s.pending.filter((p) => now - p.at <= HOUR) }
-  // 2. A dream (in REM, or on waking after a night closed).
+  // 2. Sleep, NREM: what it lived settles into what it knows (`@shared/mind/sleep`, the SLEEP framework).
+  if (await consolidationPiece(s, llm)) return
+  // 3. A dream (in REM, or on waking after a night closed).
   if (dreamDue && mayRun(llm, s.clock.lastUserAt) && !anyStreaming()) {
     dreamDue = false
     const replay = replayFor(s, s.lastDreamAt ?? s.clock.bornAt)
@@ -450,10 +476,112 @@ async function work(): Promise<void> {
       return
     }
   }
-  // 3. Growing: looking back on how its replies landed (thinking hard), and now and then on how it reflects.
+  // 4. Sleep, REM: dreaming that practises what it settled.
+  if (await practicePiece(s, llm)) return
+  // 5. Growing: looking back on how its replies landed (thinking hard), and now and then on how it reflects.
   if (reflectDue(s, now) && mayRun(llm, s.clock.lastUserAt) && !anyStreaming()) return grow(llm, now)
-  // 4. Time alone: awake, nobody around, the PC idle.
+  // 6. Time alone: awake, nobody around, the PC idle.
   await alone(s, llm, now)
+}
+
+/**
+ * Consolidation (NREM): Compute → Consolidate (Knowledge Seeding, tested by recall) → Update, one level transfer at
+ * a time. True when it ran.
+ */
+async function consolidationPiece(s: MindState, llm: NonNullable<ReturnType<typeof mindModel>>): Promise<boolean> {
+  if (!consolidateDue || !sleepWindow() || !mayRun(llm, s.clock.lastUserAt) || anyStreaming()) return false
+  const level = consolidationDue(s, passes)
+  if (!level) {
+    consolidateDue = false
+    return false
+  }
+  doing = 'sleeping on what it lived'
+  status()
+  const c = await consolidate(s, level, sleepRun(llm)).catch((err) => {
+    console.warn('[mind] consolidation', err)
+    return null
+  })
+  if (c && state) {
+    state = applyConsolidation(state, c, Date.now())
+    passes++
+    practiceDue = true
+    if (passes >= 4) consolidateDue = false
+  } else consolidateDue = false
+  save()
+  return true
+}
+
+/** Dreaming (REM) that practises what it settled: dreams tried on a copy of what it knows, the helpful ones kept. */
+async function practicePiece(s: MindState, llm: NonNullable<ReturnType<typeof mindModel>>): Promise<boolean> {
+  if (!practiceDue || !sleepWindow() || !mayRun(llm, s.clock.lastUserAt) || anyStreaming()) return false
+  practiceDue = false
+  if (!dreamTask(s)) return false
+  doing = 'practising in its sleep'
+  status()
+  const d = await dreamPractice(s, sleepRun(llm)).catch((err) => {
+    console.warn('[mind] dreaming', err)
+    return null
+  })
+  if (d && state) state = applyDreaming(state, d, Date.now(), () => nanoid(10))
+  save()
+  return true
+}
+
+/** Dev builds: a night's work now (consolidation passes, then dreaming), as if it had slept — for end-to-end tests. */
+async function devSleep(): Promise<MindInside['sleep'] | null> {
+  const llm = mindModel()
+  if (!state || !llm || working) return null
+  working = true
+  try {
+    consolidateDue = true
+    passes = 0
+    nightWork = { until: Date.now() + 10 * MIN, userAt: state.clock.lastUserAt }
+    for (let i = 0; i < 6 && state; i++) {
+      if (await consolidationPiece(state, llm)) continue
+      if (!(await practicePiece(state, llm))) break
+    }
+    return state ? sleepView(state) : null
+  } finally {
+    nightWork = null
+    working = false
+    doing = undefined
+    status()
+  }
+}
+
+/**
+ * When the night's work may run: asleep, or in the first minutes after a night it was closed while nobody has spoken
+ * (sleep takes no input — the paper's sleep phase).
+ */
+function sleepWindow(): boolean {
+  if (!state) return false
+  if (isAsleep(state.body)) return true
+  if (nightWork && Date.now() < nightWork.until && state.clock.lastUserAt === nightWork.userAt) return true
+  nightWork = null
+  return false
+}
+
+/** A sleep run on the mind model: its calls, and before each one whether it may go on (≤ 2 min for the model). */
+function sleepRun(llm: NonNullable<ReturnType<typeof mindModel>>): SleepRun {
+  const userAt = state?.clock.lastUserAt
+  return {
+    ask: (role, system, prompt, o) =>
+      askJson(llm, system, prompt, o.maxTokens, { schema: o.schema, temperature: o.temperature, effort: role === 'seed' ? effortFor('consolidate', think()) : role === 'dreams' ? effortFor('dream', think()) : 'off' }),
+    rand: Math.random,
+    newId: () => nanoid(10),
+    now: Date.now(),
+    userName: userName(),
+    lite: smallModel(llm.model),
+    ready: async () => {
+      for (let i = 0; i < 24; i++) {
+        // Woken (someone spoke, or the night's window closed): the run stops and nothing of it is applied.
+        if (!state || !sleepWindow() || state.clock.lastUserAt !== userAt) return false
+        if (mayRun(llm, state.clock.lastUserAt) && !anyStreaming()) return true
+        await new Promise((r) => setTimeout(r, 5000))
+      }
+      return false
+    }
+  }
 }
 
 async function alone(s: MindState, llm: NonNullable<ReturnType<typeof mindModel>>, now: number): Promise<void> {
@@ -1074,7 +1202,10 @@ export function remember(query: string): MindRecall | null {
   if (!state) return null
   const now = Date.now()
   const r = recall(state, { text: query, valence: state.affect.valence, who: userName() ? [userName()] : [] }, now, { kind: 'voluntary', diffuse: 0.3, max: 4 })
-  return { found: r.found.map((x) => ({ text: x.m.text, when: memoryLine(x.m, now, spoken).replace(x.m.text.trim(), '').replace(/^\s*\(|\)\s*$/g, '') })), tip: r.tip.length > 0 && r.found.length === 0 }
+  // What it knows about it (settled in sleep) comes back too — and that was a use of it.
+  const known = knownFor(state, { text: query, who: userName() ? [userName()] : [] }, { includeCore: true, min: 0.25, max: 4 })
+  if (known.length) set(noteUses(state, known.map((k) => k.id), now))
+  return { found: r.found.map((x) => ({ text: x.m.text, when: memoryLine(x.m, now, spoken).replace(x.m.text.trim(), '').replace(/^\s*\(|\)\s*$/g, '') })), tip: r.tip.length > 0 && r.found.length === 0 && !known.length, known: known.map((k) => k.text) }
 }
 
 /** For harness turns (main writes those chats): the felt sense and core for a prompt, their words perceived. */
@@ -1117,7 +1248,8 @@ function inside(): MindInside | null {
     granularity: s.granularity ?? 0.3,
     pursuits: s.pursuits?.slice(-12),
     growth: s.growth ? { lessons: s.growth.lessons.filter((l) => !l.retired), guide: s.growth.guides.find((g) => g.version === s.growth!.guide), guides: s.growth.guides.length, reflections: s.growth.reflections } : undefined,
-    room: s.room
+    room: s.room,
+    sleep: sleepView(s)
   }
 }
 
@@ -1140,7 +1272,8 @@ function memories(req: { query?: string; limit?: number; offset?: number }): Min
     feel: m.feel,
     byUser: m.byUser,
     kept: m.kept ? { at: m.kept.at, why: m.kept.why, reviews: m.kept.reviews, next: m.kept.next } : undefined,
-    revisions: m.revisions?.length ? m.revisions : undefined
+    revisions: m.revisions?.length ? m.revisions : undefined,
+    seeded: m.seeded?.at
   }))
 }
 
@@ -1284,6 +1417,7 @@ export function registerMind(): void {
   handle('mind:thoughts', (since) => mindThoughtsSince(Number(since) || 0))
   // Dev builds only: send a thought now, past its choice and limits (tests of the phones' notifications).
   handle('mind:devShare', (text) => (app.isPackaged || !text?.trim() ? null : sendThought(text.trim(), 'thought')))
+  handle('mind:devSleep', () => (app.isPackaged ? null : devSleep()))
   // Dev builds only: a moment of quiet now, its choice given (tests of turns of its own).
   handle('mind:devQuiet', async (pick) => {
     const sil = state?.silence

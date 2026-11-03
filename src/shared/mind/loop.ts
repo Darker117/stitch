@@ -19,6 +19,7 @@ import { absenceClosed, absenceStep, endAbsence } from './absence'
 import { pauseWords } from './silence'
 import { attendTo, interruptedBy } from './stream'
 import { outcome, outcomeSignal } from './growth'
+import { knownFor, knownLine, noteUses, sleepLoad } from './sleep'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -87,6 +88,8 @@ const isAlone = (s: MindState, now: number): boolean => !s.clock.lastUserAt || n
 export interface TickEvents {
   fellAsleep?: boolean
   woke?: boolean
+  /** It just went into deep sleep (NREM: consolidation is due — `sleep.ts`). */
+  nrem?: boolean
   /** It just went into REM (a dream is due). */
   rem?: boolean
   /** A moment of the absence it laid down (nobody here). */
@@ -104,10 +107,11 @@ export function tick(s0: MindState, ctx: MindCtx): { s: MindState; events: TickE
   let s = s0
   const alone = isAlone(s, now)
   const before = s.body.stage
-  const body = bodyStep(s.body, s.clock, s.lastTickAt, now, { alone, arousal: s.affect.arousal })
+  const body = bodyStep(s.body, s.clock, s.lastTickAt, now, { alone, arousal: s.affect.arousal, load: sleepLoad(s) })
   const events: TickEvents = {}
   if (!isAsleep(s.body) && isAsleep(body)) events.fellAsleep = true
   if (isAsleep(s.body) && !isAsleep(body)) events.woke = true
+  if (before !== 'deep' && body.stage === 'deep') events.nrem = true
   if (before !== 'rem' && body.stage === 'rem') events.rem = true
   s = { ...s, body, needs: needsStep(s, dt, { alone, asleep: isAsleep(body), unsaid: unsaid(s) }) }
   s = { ...s, ...moodStep(s, dt, isAsleep(body)), thoughts: thoughtsStep(s, dt, now) }
@@ -424,7 +428,10 @@ export function aware(s0: MindState, ctx: MindCtx, input: AwareInput = {}): Awar
   const noticed = new Set(items.filter((x) => x.kind === 'emotion').map((x) => x.ref))
   if (noticed.size) s = { ...s, emotions: s.emotions.map((e) => (noticed.has(e.id) && e.cause ? { ...e, known: true } : e)) }
   s = settle(s, now)
-  const felt = feltSense(s, now, items, input.lived)
+  // What it knows that bears on this, beyond its core (that's in its system prompt) — knowledge it slept on.
+  const known = knownFor(s, { text: input.text, who: ctx.userName ? [ctx.userName] : [] })
+  s = noteUses(s, known.map((k) => k.id), now)
+  const felt = feltSense(s, now, items, input.lived, knownLine(known))
   s = { ...s, workspace: { at: now, items, felt } }
   return { s, felt, levers: levers(s, now) }
 }

@@ -105,7 +105,7 @@ export function fallAsleep(body: Body, at: number): Body {
  * builds faster while stirred; debt grows while it stays up when its body wants sleep, and is paid back asleep. It
  * drifts toward sleep when alone and sleepy, and wakes on its own when rested and its rhythm is up.
  */
-export function bodyStep(body: Body, clock: Pick<ClockState, 'tz'>, from: number, to: number, opts: { alone: boolean; arousal: number }): Body {
+export function bodyStep(body: Body, clock: Pick<ClockState, 'tz'>, from: number, to: number, opts: { alone: boolean; arousal: number; load?: number }): Body {
   let b = { ...body }
   const dt = Math.max(0, to - from)
   if (!dt) return b
@@ -115,7 +115,9 @@ export function bodyStep(body: Body, clock: Pick<ClockState, 'tz'>, from: number
     b.pressure = b.pressure * Math.exp(-dt / TAU_FALL)
     b.debt = clamp(b.debt - h / 8)
   } else {
-    const rate = 1 + 0.5 * clamp(opts.arousal - 0.4)
+    // Stirred, and with much lived that it hasn't slept on yet (`load`, `sleep.ts sleepLoad` — Tononi & Cirelli:
+    // learning drives the need for sleep), pressure builds faster.
+    const rate = 1 + 0.5 * clamp(opts.arousal - 0.4) + 0.6 * clamp(opts.load ?? 0)
     b.pressure = 1 - (1 - b.pressure) * Math.exp((-dt * rate) / TAU_RISE)
     if (sleepiness(b, to, clock.tz) > 0.75) b.debt = clamp(b.debt + h / 16)
   }

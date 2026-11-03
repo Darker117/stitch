@@ -155,6 +155,8 @@ export interface MindRecall {
   found: { text: string; when: string }[]
   /** A strong memory it nearly reached. */
   tip: boolean
+  /** What it knows that bears on it (settled in sleep). */
+  known?: string[]
 }
 
 export interface MindMemoryView {
@@ -174,6 +176,8 @@ export interface MindMemoryView {
   kept?: { at: number; why?: string; reviews: number; next?: number }
   /** Each time it changed this memory itself: what it said before, and why (newest last). */
   revisions?: { at: number; before: string; why?: string }[]
+  /** When it was slept on (settled into what it knows). */
+  seeded?: number
 }
 
 export interface MindInside {
@@ -206,4 +210,6 @@ export interface MindInside {
   /** How it's growing: its live lessons, the guide it reflects by, how many reflections so far. */
   growth?: { lessons: import('./growth').Lesson[]; guide?: import('./growth').Guide; guides: number; reflections: number }
   room?: import('./room').Room
+  /** What it knows by level, how its nights and its dreaming went (`sleep.ts sleepView`). */
+  sleep?: ReturnType<typeof import('./sleep').sleepView>
 }

@@ -80,6 +80,8 @@ export interface AskOpts {
   schema?: Record<string, unknown>
   /** How much to think first (the model's nearest level; off when it doesn't think). */
   effort?: ThinkingEffort
+  /** Sampling temperature (0.55 when unset): the sleep's recall tests near 0, its dreams high. */
+  temperature?: number
 }
 
 /**
@@ -98,7 +100,7 @@ export async function askJson(llm: LlmChoice, system: string, prompt: string, ma
           system,
           messages: [{ role: 'user', content: prompt }],
           maxTokens,
-          temperature: 0.55,
+          temperature: opts.temperature ?? 0.55,
           json: true,
           ...(opts.schema ? { jsonSchema: opts.schema } : {}),
           effort

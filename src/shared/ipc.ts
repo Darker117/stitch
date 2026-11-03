@@ -860,6 +860,8 @@ export interface IpcInvoke {
   'mind:laya': [[action: 'install' | 'start' | 'stop' | 'remove'], import('./mind/view').MindStatus]
   'mind:thoughts': [[since: number], import('./mind/view').MindThought[]]
   'mind:devShare': [[text: string], import('./mind/view').MindThought | null]
+  /** Dev builds: a night's sleep work now (consolidation + dreaming that practises), for end-to-end tests. */
+  'mind:devSleep': [[], import('./mind/view').MindInside['sleep'] | null]
   'mind:snapshot': [[], import('./mind/types').MindState | null]
   /** The phone's dreams and what it lived away from this PC (`lived`), replayed in order; `adopt` = a mind born on a phone (taken when this PC has none, else its life is replayed). */
   'mind:merge': [[req: { dreams?: import('./mind/view').PhoneDream[]; lived?: import('./mind/view').PhoneLived[]; adopt?: import('./mind/types').MindState }], { merged: number; adopted?: boolean }]

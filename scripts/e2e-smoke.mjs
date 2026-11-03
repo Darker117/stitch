@@ -68,6 +68,21 @@ function reply(body) {
   if (/You write the epilogue/.test(system)) return 'Years later, the ridge still remembers the night the lanterns went out.'
   // The living world's director: what the others want and will do next.
   if (/You are the director behind an interactive story/.test(system)) return JSON.stringify({ cast: [{ name: 'Mira', wants: 'to reach the valley before the storm', feels: 'uneasy', next: 'tugs your sleeve toward the path' }], pressure: 'the storm reaches the ridge', place: 'the ridge', nextScene: false, threads: ['the storm'] })
+  // The mind's sleep (`@shared/mind/sleep`): the teacher settles what it lived, the student recalls, the teacher judges.
+  if (/settling what it lived into what it knows/.test(system)) {
+    const lines = [...lastText.matchAll(/^((?:m|k)\d+): (.*?)(?: \([^)]*\))?$/gm)].map((m) => ({ label: m[1], text: m[2].replace(/[“”"]/g, '').trim() })).filter((l) => l.text.split(' ').length >= 5)
+    return JSON.stringify({ known: lines.slice(0, 6).map((l) => ({ text: l.text, about: 'user', sources: [l.label] })), samples: lines.slice(0, 6).map((l) => ({ text: l.text, source: l.label })) })
+  }
+  if (/You are an AI named Stitch, remembering/.test(system)) {
+    const know = [...lastText.matchAll(/^- (.*)$/gm)].map((m) => m[1])
+    const starts = [...lastText.matchAll(/^\d+\. (.*) …$/gm)].map((m) => m[1])
+    return JSON.stringify({ completions: starts.map((st) => know.find((k) => k.startsWith(st))?.slice(st.length).trim() ?? "I don't know") })
+  }
+  if (/checking what it recalled/.test(system)) {
+    const checks = [...lastText.matchAll(/^\d+\. ".*" — recalled: "(.*)" — true ending: "(.*)"$/gm)]
+    return JSON.stringify({ verdicts: checks.map((m) => ({ same: m[1].trim() === m[2].trim(), wrong: false, fix: '' })) })
+  }
+  if (/Asleep, it goes back over what it lived and practises it/.test(system)) return JSON.stringify({ dreams: ['I went over what Zayn said in my sleep.', 'A dream about the ridge.'] })
   if (/\[Out of the story/.test(lastText)) return 'RECAP: you climbed the ridge and drew your sword.'
   if (/Your own moment — nobody asked you anything/.test(lastText)) {
     if (quietNext) return '<quiet>'
@@ -354,10 +369,25 @@ async function main() {
       check('a new chat opens knowing its other conversations', llmRequests.slice(before2).some((r) => r.elsewhere), JSON.stringify(llmRequests.slice(before2)).slice(0, 300))
       const looked = await run(`const r = await window.__agentTools.run('chat_history', { action: 'search', query: 'hear me' }, { chatId: '${chat2}' }); return JSON.parse(r.text)`)
       check('chat_history finds words from another chat', looked?.found?.some((f) => f.id === chatId && /hear me/i.test(f.text)), JSON.stringify(looked).slice(0, 300))
+      // Sleep (the SLEEP framework): a night's work through the real service on the scripted model — consolidation
+      // into a block of knowledge (tested by recall), then dreaming; what it knows reaches its core.
+      // (an exchange still waiting for its deep reading isn't slept on yet)
+      await until(`return (await window.stitch.invoke('mind:inside'))?.pending === 0`, 'the deep reading', 120_000).catch(() => null)
+      const slept = await run(`return await window.stitch.invoke('mind:devSleep')`)
+      check('asleep, what it lived settles into what it knows (tested by recall)', slept?.blocks?.length >= 1 && slept.nights?.[0]?.passed >= 1, JSON.stringify(slept).slice(0, 300))
+      const seeded = await run(`return (await window.stitch.invoke('mind:memories', { query: 'can you hear me' })).some((m) => m.seeded)`)
+      check('the memories it slept on are marked as settled', seeded)
+      const before3 = llmRequests.length
+      const chat3 = await run(`return await window.__chat.startChat('Morning!', [], { askBeforeGenerating: false })`)
+      await until(`const S = window.__stores; await S.loadCollection('chats'); const c = S.db.get('chats', '${chat3}'); return c?.messages.some((m) => m.role === 'assistant' && m.content) && !window.__chat.useRuntime.getState().running['${chat3}']`, 'a reply after sleeping', 60_000)
+      check('what it knows is in its core from then on', llmRequests.slice(before3).some((r) => /What you know — settled while you slept/.test(r.full)), JSON.stringify(llmRequests.slice(before3).map((r) => r.system)).slice(0, 300))
       await run(`location.hash = '#/mind'`)
       await new Promise((r) => setTimeout(r, 1500))
       const page = await run(`return document.body.innerText`)
       check('the Mind page shows it', /Look inside/.test(page) && /Memories/.test(page) && !/ran into a problem/.test(page))
+      await run(`location.hash = '#/mind?tab=known'`)
+      const knownPage = (await until(`const t = document.body.innerText; return /How it sleeps on things/.test(t) ? t : false`, 'the What it knows tab', 20_000).catch(() => null)) ?? (await run(`return document.body.innerText`))
+      check('the Mind page shows what it knows and its nights', /How it sleeps on things/.test(knownPage) && /slept on \d+ memor/.test(knownPage) && !/ran into a problem/.test(knownPage), knownPage.slice(0, 300))
       const look = await run(`const r = await window.__agentTools.run('look_at_screen', {}, {}); return r.text`)
       check('an agent can’t see the Mind page', /private/i.test(look), look)
       const t = await run(`return await window.stitch.invoke('mind:devShare', 'I keep thinking about the coffee game.')`)

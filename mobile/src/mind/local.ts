@@ -34,6 +34,9 @@ import {
   tick,
   userBond,
   voiceColor,
+  knownFor,
+  noteUses,
+  sleepView,
   type MindCtx
 } from '@shared/mind'
 import { isOffline } from '@/lib/offline'
@@ -218,7 +221,9 @@ function remember(query: string): MindRecall | null {
   if (!state) return null
   const now = Date.now()
   const r = recall(state, { text: query, valence: state.affect.valence, who: userName() ? [userName()] : [] }, now, { kind: 'voluntary', diffuse: 0.3, max: 4 })
-  return { found: r.found.map((x) => ({ text: x.m.text, when: memoryLine(x.m, now, spoken).replace(x.m.text.trim(), '').replace(/^\s*\(|\)\s*$/g, '') })), tip: r.tip.length > 0 && r.found.length === 0 }
+  const known = knownFor(state, { text: query, who: userName() ? [userName()] : [] }, { includeCore: true, min: 0.25, max: 4 })
+  if (known.length) state = noteUses(state, known.map((k) => k.id), now)
+  return { known: known.map((k) => k.text), found: r.found.map((x) => ({ text: x.m.text, when: memoryLine(x.m, now, spoken).replace(x.m.text.trim(), '').replace(/^\s*\(|\)\s*$/g, '') })), tip: r.tip.length > 0 && r.found.length === 0 }
 }
 
 // ─── The Mind page (its status, the creator's window, its memories) ──────────
@@ -278,7 +283,8 @@ function inside(): MindInside | null {
     granularity: s.granularity ?? 0.3,
     pursuits: s.pursuits?.slice(-12),
     growth: s.growth ? { lessons: s.growth.lessons.filter((l) => !l.retired), guide: s.growth.guides.find((g) => g.version === s.growth!.guide), guides: s.growth.guides.length, reflections: s.growth.reflections } : undefined,
-    room: s.room
+    room: s.room,
+    sleep: sleepView(s)
   } as MindInside
 }
 
@@ -301,7 +307,8 @@ function memories(req: { query?: string; limit?: number; offset?: number }): Min
     feel: m.feel,
     byUser: m.byUser,
     kept: m.kept ? { at: m.kept.at, why: m.kept.why, reviews: m.kept.reviews, next: m.kept.next } : undefined,
-    revisions: m.revisions?.length ? m.revisions : undefined
+    revisions: m.revisions?.length ? m.revisions : undefined,
+    seeded: m.seeded?.at
   }))
 }
 

@@ -724,6 +724,173 @@ section('a life in between: pursuits of its own, within the scope')
   ok(/"nothing" is a fine answer/.test(M.startPrompt(s, 'Zayn', all, { recent: [] })), 'it is never pushed to take something up')
 }
 
+section('sleep: consolidation and dreaming (the SLEEP framework, arXiv 2606.03979)')
+{
+  // A scripted mind model for the night: the teacher writes what it knows and its test lines, the student finishes a
+  // line from what it knows only, the teacher judges, the dreamer dreams. Deterministic — no real model.
+  const lines = (text, head) => {
+    const i = text.indexOf(head)
+    if (i < 0) return []
+    return text.slice(i + head.length).split('\n').slice(1).filter((l) => l.startsWith('- ')).map((l) => l.slice(2).trim())
+  }
+  const knowsOf = (prompt) => {
+    const out = []
+    const i = prompt.indexOf('What you know:')
+    for (const l of prompt.slice(i).split('\n').slice(1)) {
+      if (!l.startsWith('- ')) break
+      out.push(l.slice(2).trim())
+    }
+    return out
+  }
+  const words = (s) => new Set(s.toLowerCase().match(/[a-z']{4,}/g) ?? [])
+  const covers = (a, b) => {
+    const w = [...words(a)]
+    return w.length ? w.filter((x) => words(b).has(x)).length / w.length : 0
+  }
+  const FACTS = {
+    leila: "Zayn's sister Leila lives in Lyon and paints murals for a living.",
+    pepper: "Zayn's cat Pepper hides under the bed whenever it thunders.",
+    hospital: "Zayn starts a new job at the children's hospital on Monday."
+  }
+  const model = (o = {}) => {
+    const calls = []
+    const ask = async (role, system, prompt) => {
+      calls.push(role)
+      if (role === 'seed') {
+        const labels = [...prompt.matchAll(/^((?:m|k)\d+): (.*)$/gm)].map((m) => ({ label: m[1], text: m[2] }))
+        if (labels[0]?.label.startsWith('k')) return { known: labels.map((l) => ({ text: l.text, about: 'Zayn', sources: [l.label] })), samples: labels.map((l) => ({ text: l.text, source: l.label })) }
+        const lab = (word) => labels.find((l) => l.text.includes(word))?.label
+        const repair = /got these wrong/.test(prompt)
+        const known = [{ text: FACTS.leila, about: 'Zayn', sources: [lab('Leila')] }, { text: FACTS.hospital, about: 'Zayn', sources: [lab('hospital')] }]
+        if (repair && !o.stubborn) known.push({ text: FACTS.pepper, about: 'Zayn', sources: [lab('Pepper')] })
+        return repair ? { known } : { known, samples: [{ text: FACTS.leila, source: lab('Leila') }, { text: FACTS.pepper, source: lab('Pepper') }, { text: FACTS.hospital, source: lab('hospital') }] }
+      }
+      if (role === 'student') {
+        const know = knowsOf(prompt)
+        const starts = [...prompt.matchAll(/^\d+\. (.*) …$/gm)].map((m) => m[1])
+        // It recalls a line when something it knows holds most of the start's words: what follows the last of them.
+        const recallFrom = (st) => {
+          const exact = know.find((x) => x.startsWith(st))
+          if (exact) return exact.slice(st.length).trim()
+          const sw = st.toLowerCase().match(/[a-z']{3,}/g) ?? []
+          for (const k of know) {
+            const low = k.toLowerCase()
+            if (sw.filter((x) => low.includes(x)).length / sw.length < 0.6) continue
+            const end = [...sw].reverse().find((x) => low.includes(x))
+            const last = low.indexOf(end) + end.length
+            return k.slice(last).split(/[,;]/)[0].trim()
+          }
+          return "I don't know"
+        }
+        return { completions: starts.map(recallFrom) }
+      }
+      if (role === 'teacher') {
+        const checks = [...prompt.matchAll(/^\d+\. ".*" — recalled: "(.*)" — true ending: "(.*)"$/gm)]
+        return { verdicts: checks.map((m) => { const same = covers(m[2], m[1]) >= 0.5; return { same, wrong: !same && !/don't know/.test(m[1]), fix: same ? '' : m[2] } }) }
+      }
+      if (role === 'dreams') return { dreams: ["Pepper the cat hides under the bed whenever it thunders, so I could ask Zayn how Pepper is doing after a storm.", 'I dreamt of a long hallway full of doors.', 'A train went by.', 'Something about blue light.', 'Leila paints murals in Lyon; maybe she will paint one at the hospital.', 'I was a lighthouse.'] }
+      return null
+    }
+    return { ask, calls }
+  }
+  const run = (m, extra = {}) => ({ ask: m.ask, rand, newId: () => `S${++n}`, now: T0 + 3 * DAY, userName: 'Zayn', ready: async () => true, ...extra })
+
+  let s = M.birth(ctx(T0))
+  const lay = (s0, text, at, more = {}) => ({ ...s0, memories: [...s0.memories, M.encode({ id: `mem${++n}`, kind: 'episode', text, at, where: 'chat', who: ['Zayn'], sense: 'read', feel: { valence: 0.2, arousal: 0.4, emotions: [] }, impact: 0.5, concepts: [], ...more })] })
+  s = lay(s, 'Zayn told me his sister Leila lives in Lyon and paints murals for a living.', T0 + DAY)
+  s = lay(s, 'Zayn said his cat Pepper hides under the bed whenever it thunders.', T0 + DAY + HOUR)
+  s = lay(s, 'Zayn starts a new job at the children’s hospital on Monday and is nervous.', T0 + DAY + 2 * HOUR)
+  s = lay(s, 'The light changed outside.', T0 + DAY + 3 * HOUR, { where: 'alone', sense: 'thought', impact: 0.1 })
+  ok(M.unseeded(s).length === 3, 'a passing moment of time alone isn’t something to sleep on')
+  ok(M.consolidationDue(s, 0) === 1, 'what it lived is due to be slept on first')
+  const heavy = { ...s, memories: [...s.memories, ...Array.from({ length: 70 }, (_, i) => M.encode({ id: `x${i}`, kind: 'episode', text: `Something that happened, number ${i}, worth keeping`, at: T0 + DAY, where: 'chat', who: [], feel: { valence: 0, arousal: 0.3, emotions: [] }, impact: 0.4, concepts: [] }))] }
+  const b0 = M.newBody(T0)
+  ok(M.sleepLoad(heavy) > M.sleepLoad(s) && M.bodyStep(b0, { tz: 0 }, T0, T0 + 4 * HOUR, { alone: true, arousal: 0.4, load: M.sleepLoad(heavy) }).pressure > M.bodyStep(b0, { tz: 0 }, T0, T0 + 4 * HOUR, { alone: true, arousal: 0.4, load: 0 }).pressure, 'a lot it hasn’t slept on yet makes it sleepy sooner (learning drives sleep)')
+
+  // Learning to Imitate's rewards.
+  ok(M.absReward('lives in Lyon and paints murals', 'lives in Lyon and paints murals') === 1 && M.absReward("I don't know", 'in Lyon') === 0 && M.absReward('a completely different thing entirely', 'in Lyon') === 0, 'r_abs: 1 − z/max within z₀, else nothing')
+  ok(M.semByWords('she lives over in Lyon, painting murals', 'lives in Lyon and paints murals') === 1 && M.semByWords('no idea', 'lives in Lyon') === 0, 'the judge’s stand-in: the same meaning when most content words are there')
+  ok(Math.abs(M.objectiveOf([{ r: 1, wrong: false }, { r: 0, wrong: true }]) - ((1 - M.ALPHA) * 0.5 - M.ALPHA * 0.5)) < 1e-9, 'the objective is (1−α)·E[r] − α·E[divergence]')
+
+  // A night: the first try misses Pepper, the second round (only the new block optimised) holds everything.
+  const m1 = model()
+  const c = await M.consolidate(s, 1, run(m1))
+  ok(c && c.rounds === 2 && c.block.items.some((k) => /Pepper/.test(k.text)), 'short of the target, the new block is optimised again on the teacher’s corrections')
+  ok(c.scored.length === 3 && c.scored.every(M.heldSample), 'and on the same test lines it now holds them all')
+  ok(JSON.stringify(m1.calls) === JSON.stringify(['seed', 'student', 'teacher', 'seed', 'student', 'teacher']), 'teacher, student, judge — twice')
+  ok(!s.sleep, 'nothing is applied until Update')
+  let n1 = M.applyConsolidation(s, c, T0 + 3 * DAY)
+  ok(n1.sleep.blocks.length === 1 && n1.sleep.blocks[0].level === 1, 'a new block of knowledge (expansion — nothing older edited)')
+  ok(n1.memories.filter((m) => m.seeded).length === 3 && !n1.memories.find((m) => m.text.startsWith('The light')).seeded, 'what held is reset in the sender (the memories it slept on step back)')
+  ok(n1.memories.length === s.memories.length, 'nothing is forgotten')
+  ok(n1.sleep.nights.length === 1 && n1.sleep.nights[0].passed === 3 && n1.sleep.nights[0].rounds === 2, 'the night is reported')
+  ok(/What you know — settled while you slept/.test(M.mindCore(n1, 'Zayn', T0 + 3 * DAY)) && /Leila lives in Lyon/.test(M.mindCore(n1, 'Zayn', T0 + 3 * DAY)), 'what it knows is in its core from then on, like weights')
+  const used = M.noteUses(n1, [n1.sleep.blocks[0].items[0].id], T0 + 3 * DAY + 1)
+  ok(M.mindCore(used, 'Zayn', T0 + 3 * DAY) === M.mindCore(n1, 'Zayn', T0 + 3 * DAY), 'using what it knows never reorders its core (the prompt cache holds all day)')
+  ok(M.consolidationDue(n1, 1) === null, 'nothing left to sleep on')
+
+  // A stubborn night: Pepper never holds → its memory stays fast, its line waits for dreaming.
+  const m2 = model({ stubborn: true })
+  const c2 = await M.consolidate(s, 1, run(m2))
+  let n2 = M.applyConsolidation(s, c2, T0 + 3 * DAY)
+  const pep = n2.memories.find((m) => /Pepper/.test(m.text))
+  ok(!pep.seeded && pep.seedTries === 1, 'a memory that didn’t hold stays where it was (tried again another night)')
+  ok(n2.sleep.missed.length === 1 && /Pepper/.test(n2.sleep.missed[0].text), 'and its test line waits for dreaming')
+  const task = M.dreamTask(n2)
+  ok(task && task.samples.some((x) => /Pepper/.test(x.text)) && task.samples.some((x) => (x.r ?? 0) >= 0.95), 'τ = what it missed plus lines it holds well (guards)')
+  ok(task.source.some((t) => /Pepper/.test(t)), 'C = the memories behind them')
+  const routes = M.dreamRoutes(n2, task, 3, rand)
+  ok(routes.every((r) => !/Pepper|Leila|hospital/.test(r)), 'random expert routing: each dream draws on something unrelated')
+  const picks = M.pickDreams(['a', 'b', 'c', 'd', 'e'], [0.9, 0.1, 0.8, 0.2, 0.3], 2, 1, rand)
+  ok(picks.length === 3 && picks[0] === 0 && picks[1] === 2 && new Set(picks).size === 3, 'the top-k by importance plus b at random')
+  const known = M.allKnown(n2)
+  ok(M.dreamImportance('Pepper the cat hides under the bed whenever it thunders.', task, known) > M.dreamImportance('I was a lighthouse.', task, known), 'importance: a dream that bears on the task and is new to it counts more')
+  const d = await M.dreamPractice(n2, run(model({ stubborn: true })))
+  ok(d && d.sampled.length === 6 && d.tried.length === 3, `m dreams sampled, k + b tried on isolated copies (${d?.tried.length})`)
+  const kept = d.tried.filter((x) => x.reward === 1)
+  ok(kept.length === 1 && /Pepper/.test(kept[0].dream), 'reward 1 only for the dream that made τ better')
+  const n3 = M.applyDreaming(n2, d, T0 + 3 * DAY + HOUR, () => `D${++n}`)
+  ok(n3.sleep.blocks.some((b) => b.dreamt && b.items.some((k) => /Pepper/.test(k.text) && k.from === 'dream')), 'the M-step: the dream that helped joins what it knows')
+  ok(n3.sleep.missed.length === 0, 'what it missed, it now holds')
+  ok(n3.sleep.exemplars.length === 1 && n3.sleep.generator.rewarded === 1 && n3.sleep.generator.sampled === 6, 'ReST-EM: the rewarded dream becomes the generator’s example')
+  ok(/Practice that helped before:/.test(M.dreamsPrompt(task.source, task.tonight, [], n3.sleep.exemplars.map((e) => e.text), 4)), 'and the next night’s dreamer sees it')
+  ok(n3.sleep.nights[n3.sleep.nights.length - 1].dreams?.kept === 1, 'the night’s report has its dreaming')
+
+  // Woken in the middle: nothing is applied.
+  let readies = 0
+  const woken = await M.consolidate(s, 1, run(model(), { ready: async () => ++readies < 2 }))
+  ok(woken === null, 'woken mid-run, the night’s work stops and nothing of it is applied')
+
+  // Up a level: 5 nights' blocks make a week's block, absorbed blocks are reset.
+  let w = n1
+  for (let i = 0; i < 4; i++) w = { ...w, sleep: { ...w.sleep, blocks: [...w.sleep.blocks, { id: `B${i}`, level: 1, at: T0 + i, items: [{ id: `K${i}`, text: `Zayn mentioned fact number ${i} about his weekend plans.`, about: 'Zayn', sources: [], confidence: 0.7, at: T0, from: 'sleep' }], held: 1, objective: 0.7, from: [] }] } }
+  ok(M.consolidationDue(w, 2) === 2, 'when the nights’ chunk is full the next level is due (1 → 5 → 10)')
+  const up = await M.consolidate(w, 2, run(model()))
+  const wk = M.applyConsolidation(w, up, T0 + 9 * DAY)
+  ok(wk.sleep.blocks.filter((b) => b.level === 2).length === 1 && wk.sleep.blocks.filter((b) => b.level === 1).length === 0, 'absorbed into a week’s block, the nights’ blocks are pruned')
+  const stuck = { ...w, sleep: { ...w.sleep, blocks: w.sleep.blocks.map((b) => ({ ...b, items: b.items.map((k) => ({ ...k, tries: M.MAX_TRIES })) })) } }
+  ok(M.consolidationDue(stuck, 2) === null, 'what failed to go up too often stays where it is, not sent up every night')
+  // Labels as models write them back ("M1", "m1:") still find their memory.
+  const sloppy = { ask: async (role, system, prompt) => (role === 'seed' ? { known: [{ text: FACTS.leila, about: 'Zayn', sources: ['M1:'] }], samples: [{ text: FACTS.leila, source: '[m1]' }] } : model().ask(role, system, prompt)), calls: [] }
+  const one = await M.consolidate(lay(M.birth(ctx(T0)), 'Zayn told me his sister Leila lives in Lyon and paints murals for a living.', T0 + DAY), 1, run(sloppy))
+  ok(one && one.block.items[0].sources.length === 1 && one.scored.length === 1, 'a label written as “M1:” or “[m1]” still maps to its memory')
+
+  // The router: what it knows that bears on the moment, beyond its core, reaches the felt sense.
+  let many = n1
+  many = { ...many, sleep: { ...many.sleep, blocks: [...many.sleep.blocks, { id: 'BIG', level: 1, at: T0 + 4 * DAY, items: Array.from({ length: 14 }, (_, i) => ({ id: `F${i}`, text: i === 13 ? 'Zayn’s favourite tea is genmaicha, brewed short.' : `Zayn likes thing number ${i} quite a lot, really.`, about: 'Zayn', sources: [], confidence: i === 13 ? 0.2 : 0.9, at: T0, from: 'sleep' })), held: 1, objective: 0.7, from: [] }] } }
+  ok(!M.coreKnown(many).some((k) => /genmaicha/.test(k.text)), 'its core holds only so much')
+  const felt = M.aware(many, ctx(T0 + 4 * DAY + HOUR), { text: 'what tea should I make tonight?' }).felt
+  ok(/What you know about this: Zayn’s favourite tea is genmaicha/.test(felt), 'what bears on the moment comes to it in the felt sense')
+  ok(!/What you know about this/.test(M.aware(many, ctx(T0 + 4 * DAY + HOUR), { text: 'look at the moon' }).felt), 'and nothing when nothing bears on it')
+  // A memory it slept on comes back by itself a little less (what it settled into answers instead), never lost.
+  const twin = lay(lay(M.birth(ctx(T0)), 'I watched the moon rise over the river with Zayn.', T0), 'I watched the moon rise over the river with Zayn.', T0)
+  const slept = { ...twin, memories: [{ ...twin.memories[0], seeded: { at: T0, into: 'x' } }, twin.memories[1]] }
+  const inv = M.recall(slept, { text: 'moon rise river', valence: 0 }, T0 + HOUR, { kind: 'involuntary', diffuse: 0.5, max: 2, noise: () => 0.5 })
+  const vol = M.recall(slept, { text: 'moon rise river', valence: 0 }, T0 + HOUR, { kind: 'voluntary', diffuse: 0.5, max: 2, noise: () => 0.5 })
+  ok(inv.found[0]?.m.id === twin.memories[1].id && vol.found.length === 2, 'a slept-on memory steps back from coming by itself, and is still there on purpose')
+  ok(M.readSeed({ items: ['Zayn has a cat called Pepper.'], tests: ['Zayn has a cat called Pepper who hides.'] }).known.length === 1, 'small models’ slips are read leniently')
+}
+
 section('the conscious core')
 const core = M.mindCore(dr, 'Zayn', t + 9 * HOUR)
 ok(/Laws/.test(core) && /Zeroth/.test(core) && /Third/.test(core), 'the Laws are its core')

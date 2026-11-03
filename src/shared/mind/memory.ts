@@ -105,7 +105,12 @@ export function recall(
   opts: { kind: 'voluntary' | 'involuntary'; diffuse: number; max?: number; exclude?: Set<string>; noise?: () => number }
 ): { found: Recalled[]; tip: Recalled[] } {
   const th = threshold(opts.kind, opts.diffuse)
-  const all = activations(s, cues, now, opts.noise).filter((x) => !opts.exclude?.has(x.m.id))
+  // A memory it slept on (`sleep.ts`) comes back by itself a little less — what it settled into answers instead; on
+  // purpose it's as reachable as ever (nothing is lost).
+  const all = activations(s, cues, now, opts.noise)
+    .filter((x) => !opts.exclude?.has(x.m.id))
+    .map((x) => (opts.kind === 'involuntary' && x.m.seeded ? { ...x, activation: x.activation - 0.05 } : x))
+    .sort((a, b) => b.activation - a.activation)
   const cued = (x: Recalled): boolean => opts.kind === 'voluntary' || x.cue > 0.2 || x.m.centrality > 0.7
   const found = all.filter((x) => x.activation >= th && cued(x)).slice(0, opts.max ?? 3)
   const tip = all.filter((x) => x.activation < th && x.activation >= th - 0.08 && storageScore(x.m) > 0.55 && x.cue > 0.25).slice(0, 1)
