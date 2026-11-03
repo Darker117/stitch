@@ -8,17 +8,17 @@
 // current (`updates.ts`). Apps nobody looks at stop after `studioApps.stopAfter` minutes (default 20).
 import { shell } from 'electron'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
 import { compareVersions } from '@shared/comfy-engine'
-import { STUDIO_APPS, studioApp, type StudioAppDef, type StudioAppId, type StudioAppStatus, type StudioAppsStatus, type StudioStep } from '@shared/studio-apps'
+import { gitFreeRequirements, STUDIO_APPS, studioApp, type StudioAppDef, type StudioAppId, type StudioAppStatus, type StudioAppsStatus, type StudioStep } from '@shared/studio-apps'
 import { emit, handle } from '../../ipc'
 import { getSecret, getSettings } from '../../settings'
 import { detectFfmpeg } from '../system'
 import { fetchUv } from '../voice/engine'
 import { allInstances, ensureLocalComfy, restartLocalComfyWhenIdle } from '../comfy'
-import { engineVenv } from '../comfy/engine'
+import { engineVenv, FILE_IN_USE, withComfyStopped } from '../comfy/engine'
 import { comfyHome, processLogs, setExtraNodeDirs } from '../comfy/process'
 import { installPack, searchPacks } from '../comfy/extensions'
 import { McpClient } from '../craft/mcp'
@@ -28,6 +28,8 @@ import { appModels, downloadModels } from './models'
 import { checkUpdates, rollbackApp, startUpdates, updateState, withoutPrevious } from './updates'
 import { startOutputs } from './outputs'
 import { setAppTheme, startView, stopView } from './view-proxy'
+import { gateFor, setWantedModels, stopGates } from './model-gate'
+import { freefieldApps } from './freefield'
 
 type Instance = import('../comfy/jobs').Instance
 
@@ -183,8 +185,22 @@ async function ensurePacks(id: StudioAppId, cur: InstalledApp, signal: AbortSign
         rec[folder] = { ...rec[folder], reqs: true }
       } else {
         uv ??= await fetchUv({ log: (s) => logLine(id, s), canceled: () => signal.aborted })
+        const tool = uv
+        // `git+` dependencies need the Git program, which many PCs don't have: the same source as GitHub's archive
+        const text = readFileSync(reqFile, 'utf8')
+        const free = gitFreeRequirements(text)
+        const reqs = free === text ? reqFile : join(dirname(reqFile), '.stitch-requirements.txt')
+        if (reqs !== reqFile) writeFileSync(reqs, free)
+        const install = (): Promise<unknown> => run(tool, ['pip', 'install', '--python', venv.python, '--constraint', venv.constraints, '-r', reqs], { env: venv.env, log: (s) => !/^\s*[+-~] /.test(s) && logLine(id, s), signal, timeoutMs: 30 * 60_000 })
         try {
-          await run(uv, ['pip', 'install', '--python', venv.python, '--constraint', venv.constraints, '-r', reqFile], { env: venv.env, log: (s) => !/^\s*[+-~] /.test(s) && logLine(id, s), signal, timeoutMs: 30 * 60_000 })
+          await install().catch(async (err: unknown) => {
+            // a package the running ComfyUI has loaded (opencv's cv2.pyd, which another pack brought in) can't be
+            // replaced under it on Windows: once more with Stitch's ComfyUIs stopped (after their renders)
+            if (!FILE_IN_USE.test(err instanceof Error ? err.message : String(err))) throw err
+            logLine(id, `${folder}: ComfyUI has one of these packages open — installing them with ComfyUI stopped for a moment`)
+            setStep(id, 'packs', `ComfyUI node packs (${i + 1}/${list.length}): ${folder} — ComfyUI stopped for a moment`, i / list.length)
+            await withComfyStopped(install, signal)
+          })
           rec[folder] = { ...rec[folder], reqs: true, error: undefined }
           anyChanged = true
         } catch (err) {
@@ -353,10 +369,12 @@ async function setupRegistry(def: StudioAppDef): Promise<void> {
   const inst = await comfyUp(def.id)
   const found = (await searchPacks('ComfyArt', 10)).find((p) => p.repo?.toLowerCase().includes(def.repo.toLowerCase()) || p.id.toLowerCase() === def.registry)
   if (!found) throw new Error('ComfyArt isn’t in the Comfy Registry right now.')
+  setStep(def.id, 'packs', `Installing ComfyArt ${found.version ?? ''} with ComfyUI Manager`.replace(/\s+with/, ' with'))
   const job = await installPack(found.id, inst.connector.id)
   for (let i = 0; i < 1800; i++) {
     const j = job
     if (j.state === 'done') return
+    if (i % 15 === 0 && j.log.length) setStep(def.id, 'packs', j.state === 'restarting' ? 'Restarting ComfyUI to load ComfyArt' : `Installing ComfyArt with ComfyUI Manager · ${j.state}`)
     if (j.state === 'failed') throw new Error(j.error || 'ComfyUI Manager couldn’t install it.')
     await new Promise((r) => setTimeout(r, 1000))
   }
@@ -533,11 +551,13 @@ export function startApp(id: StudioAppId): Promise<StudioAppStatus> {
       const inst = await comfyUp(id)
       const comfy = inst.connector.url.replace(/\/+$/, '')
       l.comfy = comfy
+      // the app reaches it through the model gate: the models this PC has in another precision count as there
+      const gate = await gateFor(comfy)
       if (def.runtime === 'comfy') {
         // its page is ComfyUI's own (a node pack serves it); it needs a ComfyUI that loaded the pack
         const deadline = Date.now() + 6 * 60_000
         while (Date.now() < deadline && !(await pageThere(`${comfy}${def.page}`))) await new Promise((r) => setTimeout(r, 2000))
-        const view = await startView(id, comfy, await portFor(`${id}:view`, BASE_PORT[id] + 2))
+        const view = await startView(id, gate, await portFor(`${id}:view`, BASE_PORT[id] + 2))
         l.viewPort = view
         l.url = `http://127.0.0.1:${view}${def.page}`
         l.state = 'running'
@@ -553,7 +573,7 @@ export function startApp(id: StudioAppId): Promise<StudioAppStatus> {
         const bin = venvBin('proxy', 'comfy-api-proxy')
         const state = join(dataDir(id), 'proxy')
         mkdirSync(state, { recursive: true })
-        const args = ['run', '--comfyui', comfy, '--port', String(port), '--state-dir', state, '--max-upload-mb', '1024', ...(comfyHome() ? ['--comfyui-base-dir', comfyHome()!] : [])]
+        const args = ['run', '--comfyui', gate, '--port', String(port), '--state-dir', state, '--max-upload-mb', '1024', ...(comfyHome() ? ['--comfyui-base-dir', comfyHome()!] : [])]
         const child = spawnLogged(id, 'proxy', bin, args, { cwd: state, env: { ...(await baseEnv()), PYTHONUTF8: '1' } })
         l.proxy = { child, port }
         proxyUrl = `http://127.0.0.1:${port}`
@@ -562,7 +582,7 @@ export function startApp(id: StudioAppId): Promise<StudioAppStatus> {
         })
       }
       const port = await portFor(id, BASE_PORT[id] ?? 3800)
-      const spec = await command(id, code, port, comfy, proxyUrl)
+      const spec = await command(id, code, port, gate, proxyUrl)
       setStep(id, 'starting', `Starting ${def.name}`)
       const child = spawnLogged(id, id, spec.cmd, spec.args, { cwd: code, env: spec.env })
       l.child = child
@@ -758,6 +778,16 @@ const idOf = (id: string): StudioAppId => {
 
 export function registerStudioApps(): void {
   setExtraNodeDirs(() => [nodesDir()])
+  // what the apps' own code asks for: the names the model gate may list as stand-ins (`model-gate.ts`)
+  let wanted: { at: number; names: string[] } | undefined
+  setWantedModels(() => {
+    if (wanted && Date.now() - wanted.at < 60_000) return wanted.names
+    const names = new Set<string>()
+    for (const a of STUDIO_APPS) for (const m of installedApp(a.id)?.models ?? bundleManifest()?.m.apps[a.id]?.models ?? []) names.add(m.file.split('/').pop() ?? m.file)
+    for (const a of freefieldApps()) for (const m of a.models) names.add(m.file.split('/').pop() ?? m.file)
+    wanted = { at: Date.now(), names: [...names] }
+    return wanted.names
+  })
   handle('studioApps:status', () => status())
   handle('studioApps:setup', (id) => setupApp(idOf(id)))
   handle('studioApps:start', (id) => startApp(idOf(id)))
@@ -797,4 +827,5 @@ export function registerStudioApps(): void {
 
 export function shutdownStudioApps(): void {
   for (const id of live.keys()) stopApp(id)
+  stopGates()
 }

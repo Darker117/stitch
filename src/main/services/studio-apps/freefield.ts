@@ -9,6 +9,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ParamSpec, RecipeInfo } from '@shared/types'
+import { variantFor } from '@shared/model-variants'
 import { appCode, bundleRoot, installedApp, nodesDir } from './paths'
 
 type Bind = { node: string; field: string; template?: string }
@@ -162,17 +163,23 @@ function packsHere(): boolean {
   return ['ComfyUI-LTXVideo', 'ComfyUI-CrossViewWarp'].every((p) => existsSync(join(nodesDir(), p)))
 }
 
-const base = (n: string): string => (n.split(/[\\/]/).pop() ?? n).toLowerCase()
+const folderOf = (dir: string): string => (dir === 'unet' ? 'diffusion_models' : dir === 'clip' ? 'text_encoders' : dir)
+const fileName = (n: string): string => n.split(/[\\/]/).pop() ?? n
 
 export function freefieldRecipes(models: Record<string, string[]>): RecipeInfo[] {
   const packs = packsHere()
   return freefieldApps().map((a) => {
     const missing: string[] = []
+    // a file it names is there, or the same model in another precision is (`@shared/model-variants`)
+    const has: Record<string, string> = {}
     for (const m of a.models) {
       if (m.optional) continue
-      const folder = m.dir === 'unet' ? 'diffusion_models' : m.dir === 'clip' ? 'text_encoders' : m.dir
-      const list = models[folder]
-      if (list && !list.some((f) => base(f) === base(m.file))) missing.push(m.file.split('/').pop()!)
+      const want = fileName(m.file)
+      const list = models[folderOf(m.dir)]
+      if (!list) continue
+      const got = variantFor(want, list)
+      if (got) has[want] = fileName(got)
+      else missing.push(want)
     }
     if (!packs && (a.pack === 'video-ltx25' || a.pack === 'video-h3')) missing.push('Freefield’s node packs (Studio → Apps → Freefield → Set up)')
     return {
@@ -183,7 +190,7 @@ export function freefieldRecipes(models: Record<string, string[]>): RecipeInfo[]
       family: 'Freefield',
       description: `${a.summary ?? a.name}${a.higgsfield_feature ? ` (rebuilds Higgsfield’s ${a.higgsfield_feature})` : ''} — a Freefield app by neuregex${a.vram?.peak_gb ? `, peak ${a.vram.peak_gb} GB measured` : ''}`,
       params: freefieldParams(a),
-      requires: a.models.filter((m) => !m.optional).map((m) => ({ folder: m.dir, name: m.file.split('/').pop()! })),
+      requires: a.models.filter((m) => !m.optional).map((m) => ({ folder: m.dir, name: has[fileName(m.file)] ?? fileName(m.file) })),
       estSeconds: a.section === 'video' ? 300 : 40,
       builtin: false,
       available: missing.length === 0,
@@ -206,12 +213,27 @@ function renderTemplate(template: string, values: Record<string, unknown>): stri
 }
 const setValue = (value: unknown, values: Record<string, unknown>): unknown => (typeof value === 'string' && /\{[a-z][a-z0-9_]*\}/.test(value) ? renderTemplate(value, values) : value)
 
+/** The model files a graph names, each as the ComfyUI has it — or that model's other build there. */
+export function withModelsHere(graph: Graph, models: Record<string, string[]>): Graph {
+  const all = Object.values(models).flat()
+  if (!all.length) return graph
+  for (const node of Object.values(graph)) {
+    for (const [k, v] of Object.entries(node.inputs ?? {})) {
+      if (typeof v !== 'string' || !/\.(safetensors|sft|gguf|ckpt|pt|pth|bin)$/i.test(v)) continue
+      const got = variantFor(v, all)
+      if (got && got !== v) node.inputs[k] = got
+    }
+  }
+  return graph
+}
+
 /**
  * The workflow with a job's values in it. `media` turns an image / video / audio param into the ComfyUI input file
- * name (the queue uploads it). Returns the seeds it chose.
+ * name (the queue uploads it); `models` = the ComfyUI's model lists, so a file it has in another precision is used.
+ * Returns the seeds it chose.
  */
-export async function freefieldGraph(a: FfApp, params: Record<string, unknown>, media: (v: unknown) => Promise<string | undefined>): Promise<{ graph: Graph; seeds: Record<string, number> }> {
-  const graph = JSON.parse(JSON.stringify(a.graph)) as Graph
+export async function freefieldGraph(a: FfApp, params: Record<string, unknown>, media: (v: unknown) => Promise<string | undefined>, models: Record<string, string[]> = {}): Promise<{ graph: Graph; seeds: Record<string, number> }> {
+  const graph = withModelsHere(JSON.parse(JSON.stringify(a.graph)) as Graph, models)
   const seeds: Record<string, number> = {}
   const set = (node: string, field: string, v: unknown): void => {
     if (graph[node]) graph[node].inputs[field] = v

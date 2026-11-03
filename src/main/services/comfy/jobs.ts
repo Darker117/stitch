@@ -896,7 +896,7 @@ async function buildGraph(job: GenJob, inst: Instance): Promise<Record<string, {
   if (saved) return savedGraph(job, inst, saved)
   const ff = freefieldApp(job.recipeId)
   if (ff) {
-    const { graph, seeds } = await freefieldGraph(ff, job.params, (v) => resolveMedia(inst, v, job.id))
+    const { graph, seeds } = await freefieldGraph(ff, job.params, (v) => resolveMedia(inst, v, job.id), inst.models)
     if (Object.keys(seeds).length) update(job.id, { seeds }, true)
     return graph
   }

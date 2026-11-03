@@ -23,12 +23,23 @@ const stub = {
     }))
   }
 }
+// `@shared/x` → src/shared/x.ts (the app's own alias)
+const shared = {
+  name: 'shared-alias',
+  setup(b) {
+    b.onResolve({ filter: /^@shared\// }, (a) => ({ path: join(ROOT, 'src', 'shared', `${a.path.slice('@shared/'.length)}.ts`) }))
+  }
+}
 await build({ entryPoints: [join(ROOT, 'src/shared/studio-apps.ts')], bundle: true, format: 'esm', platform: 'node', outfile: join(OUT, 'catalogue.mjs'), logLevel: 'error' })
-await build({ entryPoints: [join(ROOT, 'src/main/services/studio-apps/freefield.ts')], bundle: true, format: 'esm', platform: 'node', outfile: join(OUT, 'freefield.mjs'), logLevel: 'error', plugins: [stub] })
+await build({ entryPoints: [join(ROOT, 'src/main/services/studio-apps/freefield.ts')], bundle: true, format: 'esm', platform: 'node', outfile: join(OUT, 'freefield.mjs'), logLevel: 'error', plugins: [stub, shared] })
 await build({ entryPoints: [join(ROOT, 'src/main/services/studio-apps/restyle.ts')], bundle: true, format: 'esm', platform: 'node', outfile: join(OUT, 'restyle.mjs'), logLevel: 'error' })
+await build({ entryPoints: [join(ROOT, 'src/shared/model-variants.ts')], bundle: true, format: 'esm', platform: 'node', outfile: join(OUT, 'variants.mjs'), logLevel: 'error' })
+await build({ entryPoints: [join(ROOT, 'src/main/services/studio-apps/model-gate.ts')], bundle: true, format: 'esm', platform: 'node', outfile: join(OUT, 'gate.mjs'), logLevel: 'error', plugins: [shared] })
 const cat = await import(pathToFileURL(join(OUT, 'catalogue.mjs')).href + `?t=${Date.now()}`)
 const rs = await import(pathToFileURL(join(OUT, 'restyle.mjs')).href + `?t=${Date.now()}`)
 const ff = await import(pathToFileURL(join(OUT, 'freefield.mjs')).href + `?t=${Date.now()}`)
+const mv = await import(pathToFileURL(join(OUT, 'variants.mjs')).href + `?t=${Date.now()}`)
+const gate = await import(pathToFileURL(join(OUT, 'gate.mjs')).href + `?t=${Date.now()}`)
 
 let failed = 0
 let passed = 0
@@ -133,6 +144,79 @@ section('card pictures')
   check('github.com blob links → raw files', pics.some((p) => p.url === 'https://raw.githubusercontent.com/o/r/main/shots/hero.png'))
   check('no badges, SVGs, data: URLs or commented-out pictures', !pics.some((p) => /shields|badge|\.svg|^data:|old\.png/.test(p.url)) && pics.length === 4, pics.map((p) => p.url).join(' '))
   check('a README with none → nothing (the card keeps Stitch’s art)', cat.readmeImages('# OpenField\nAll-in-one studio.', 'o/r', 'x').length === 0)
+}
+
+// ─── Pack requirements without Git (`gitFreeRequirements`) ───────────────────
+section('requirements without Git')
+{
+  const g = cat.gitFreeRequirements
+  check('Impact-Pack’s sam2 → GitHub’s archive', g('git+https://github.com/facebookresearch/sam2') === 'https://github.com/facebookresearch/sam2/archive/HEAD.tar.gz', g('git+https://github.com/facebookresearch/sam2'))
+  check('a ref, .git and #egg= kept as name @ archive', g('git+https://github.com/o/r.git@v1.2#egg=thing') === 'thing @ https://github.com/o/r/archive/v1.2.tar.gz')
+  check('name @ git+… with a marker and a subdirectory', g('pkg[extra] @ git+https://github.com/o/r@abc123#subdirectory=py ; sys_platform == "win32"') === 'pkg[extra] @ https://github.com/o/r/archive/abc123.tar.gz#subdirectory=py ; sys_platform == "win32"', g('pkg[extra] @ git+https://github.com/o/r@abc123#subdirectory=py ; sys_platform == "win32"'))
+  const plain = 'numpy>=1.26\n# git+https://github.com/o/r in a comment\ngit+https://gitlab.com/o/r\nopencv-python'
+  check('everything else stays as it was', g(plain) === plain)
+}
+
+// ─── The same model in another precision (`@shared/model-variants`) ──────────
+section('models in another precision')
+{
+  const here = ['minimax_h3_video_vae_fp16.safetensors', 'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors', 'fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors', 'krea2_turbo_int8_convrot.safetensors', 'flux2-vae.safetensors', 'flux2-vae_small.safetensors', 'sub/qwen3vl_4b_fp8_scaled.safetensors', 'wan2.1-q4_k_m.gguf']
+  check('a file that is there is itself', mv.variantFor('flux2-vae.safetensors', here) === 'flux2-vae.safetensors')
+  check('…in any subfolder, by its name', mv.variantFor('qwen3vl_4b_fp8_scaled.safetensors', here) === 'sub/qwen3vl_4b_fp8_scaled.safetensors')
+  check('H3’s VAE asked for as int8 → the fp16 here', mv.variantFor('minimax_h3_video_vae_int8_convrot.safetensors', here) === 'minimax_h3_video_vae_fp16.safetensors')
+  check('H3’s 32B encoder asked for as int8 → the NVFP4 build here', mv.variantFor('qwen3vl_32b_minimax_h3_int8_convrot.safetensors', here) === 'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors')
+  check('Krea 2 Turbo asked for as bf16 → the int8 here', mv.variantFor('krea2_turbo_bf16.safetensors', here) === 'krea2_turbo_int8_convrot.safetensors')
+  check('never another model: the base H3 isn’t FastH3', mv.variantFor('minimax_h3_fl2va_pruned_int8_convrot.safetensors', here) === undefined)
+  check('…nor a smaller one (the small VAE isn’t the VAE)', mv.variantFor('flux2-vae_bf16.safetensors', ['flux2-vae_small.safetensors']) === undefined)
+  check('…nor another format (a GGUF needs its own loader)', mv.variantFor('wan2.1_fp8_scaled.safetensors', here) === undefined)
+  check('the closest build wins (int8 asked: int8 over bf16)', mv.variantFor('x_int8_convrot.safetensors', ['x_bf16.safetensors', 'x_int8.safetensors']) === 'x_int8.safetensors' && mv.variantFor('x_fp8_scaled.safetensors', ['x_int8.safetensors', 'x_bf16.safetensors']) === 'x_bf16.safetensors')
+  // the gate in front of a ComfyUI: lists what apps ask for when the PC has it in another precision, swaps it in prompts
+  const { createServer } = await import('node:http')
+  const got = []
+  const fake = createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      got.push({ method: req.method, url: req.url, host: req.headers.host, site: req.headers['sec-fetch-site'], body })
+      res.setHeader('content-type', 'application/json')
+      if (req.url === '/object_info') return res.end(JSON.stringify({ VAELoader: { input: { required: { vae_name: [['minimax_h3_video_vae_fp16.safetensors', 'flux2-vae.safetensors']] } } }, CLIPLoader: { input: { required: { clip_name: ['COMBO', { options: ['qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors'] }] } } } }))
+      if (req.url === '/models/vae') return res.end(JSON.stringify(['minimax_h3_video_vae_fp16.safetensors', 'flux2-vae.safetensors']))
+      if (req.url === '/prompt') return res.end(JSON.stringify({ prompt_id: 'p1' }))
+      res.end('{}')
+    })
+  })
+  fake.on('upgrade', (req, socket, head) => {
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
+    if (head.length) socket.write(head)
+    socket.on('data', (d) => socket.write(d))
+  })
+  await new Promise((r) => fake.listen(0, '127.0.0.1', r))
+  const comfy = `http://127.0.0.1:${fake.address().port}`
+  gate.setWantedModels(() => ['minimax_h3_video_vae_int8_convrot.safetensors', 'qwen3vl_32b_minimax_h3_int8_convrot.safetensors', 'minimax_h3_fl2va_pruned_int8_convrot.safetensors'])
+  const url = await gate.gateFor(comfy)
+  check('one gate per ComfyUI', (await gate.gateFor(comfy + '/')) === url)
+  const info = await (await fetch(`${url}/object_info`)).json()
+  check('/object_info lists a file an app asks for when the same model is here in another precision', info.VAELoader.input.required.vae_name[0].includes('minimax_h3_video_vae_int8_convrot.safetensors') && info.CLIPLoader.input.required.clip_name[1].options.includes('qwen3vl_32b_minimax_h3_int8_convrot.safetensors'), JSON.stringify(info))
+  check('…never one this PC doesn’t have in any build', !JSON.stringify(info).includes('fl2va'))
+  const vae = await (await fetch(`${url}/models/vae`)).json()
+  check('/models/<folder> too', vae.includes('minimax_h3_video_vae_int8_convrot.safetensors') && vae.length === 3, JSON.stringify(vae))
+  await fetch(`${url}/prompt`, { method: 'POST', headers: { 'content-type': 'application/json', 'sec-fetch-site': 'cross-site' }, body: JSON.stringify({ client_id: 'c', prompt: { 1: { class_type: 'VAELoader', inputs: { vae_name: 'minimax_h3_video_vae_int8_convrot.safetensors' } }, 2: { class_type: 'CLIPLoader', inputs: { clip_name: 'qwen3vl_32b_minimax_h3_int8_convrot.safetensors', type: 'minimax_h3' } } } }) })
+  const queued = JSON.parse(got.find((g) => g.url === '/prompt')?.body ?? '{}')
+  check('a queued prompt gets the files this PC has', queued.prompt?.[1]?.inputs?.vae_name === 'minimax_h3_video_vae_fp16.safetensors' && queued.prompt?.[2]?.inputs?.clip_name === 'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors' && queued.client_id === 'c', JSON.stringify(queued))
+  check('ComfyUI sees its own host and a same-origin load (its checks pass)', got.every((g) => g.host === new URL(comfy).host) && got.find((g) => g.url === '/prompt')?.site === 'same-origin')
+  const { connect } = await import('node:net')
+  const echoed = await new Promise((r) => {
+    const s = connect(Number(new URL(url).port), '127.0.0.1', () => s.write('GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nping'))
+    let all = ''
+    s.on('data', (d) => {
+      all += d
+      if (all.includes('ping')) (s.destroy(), r(all))
+    })
+    setTimeout(() => (s.destroy(), r(all)), 3000)
+  })
+  check('WebSockets go through both ways', /101 Switching Protocols/.test(echoed) && /ping/.test(echoed), echoed.slice(0, 120))
+  gate.stopGates()
+  fake.close()
 }
 
 // ─── The bundle ──────────────────────────────────────────────────────────────

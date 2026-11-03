@@ -302,7 +302,10 @@ function pyEnv(): NodeJS.ProcessEnv {
     CUDA_DEVICE_ORDER: 'PCI_BUS_ID',
     UV_PYTHON_INSTALL_DIR: pythonDir(),
     UV_NO_PROGRESS: '1',
-    NO_COLOR: '1'
+    NO_COLOR: '1',
+    // A PC without Git: GitPython raises at import ("Bad git executable … GIT_PYTHON_REFRESH: quiet|q|…") and took
+    // ComfyUI Manager — and the start-up test — down with it; quiet, ComfyUI Manager moves to pygit2 (installed with it)
+    GIT_PYTHON_REFRESH: 'quiet'
   }
   const cache = uvCacheDir()
   if (cache) env.UV_CACHE_DIR = cache
@@ -481,10 +484,14 @@ async function torchInfo(env?: NodeJS.ProcessEnv): Promise<TorchInfo> {
   return parseVerify<TorchInfo>(await runLogged(venvPython(), ['-c', VERIFY_TORCH], { quiet: true, env }))
 }
 
-/** ComfyUI's requirements (+ ComfyUI Manager's) for the code in `dir`. */
+/**
+ * ComfyUI's requirements (+ ComfyUI Manager's) for the code in `dir`. ComfyUI Manager works with the git program
+ * (GitPython) or, where there's none, libgit2 (pygit2 — what ComfyUI's own desktop app runs it on), but lists only
+ * GitPython: on a PC without Git it failed to load, and the start-up test with it.
+ */
 async function installRequirements(uv: string, dir: string): Promise<void> {
   const reqs = ['-r', join(dir, 'requirements.txt')]
-  if (existsSync(join(dir, 'manager_requirements.txt'))) reqs.push('-r', join(dir, 'manager_requirements.txt'))
+  if (existsSync(join(dir, 'manager_requirements.txt'))) reqs.push('-r', join(dir, 'manager_requirements.txt'), 'pygit2')
   await runLogged(uv, ['pip', 'install', '--python', venvPython(), '--constraint', constraintsFile(), ...reqs])
 }
 
@@ -919,6 +926,27 @@ async function untilPythonFree(): Promise<void> {
   }
   throw new TorchNotNow('Something else is still running on ComfyUI’s Python — trying again at the next check')
 }
+
+/**
+ * `fn` with the ComfyUIs this PC runs stopped (renders in progress finish first, ≤ 15 min), started again after —
+ * for writing into ComfyUI's Python: Windows keeps a loaded library locked, so a package ComfyUI has imported (an
+ * extension's opencv `cv2.pyd`) can't be replaced while it runs ("Access is denied", os error 5).
+ */
+export async function withComfyStopped<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  for (const until = Date.now() + 15 * 60_000; hooks?.rendering() && Date.now() < until; ) {
+    if (signal?.aborted) throw new Error('Canceled')
+    await sleep(3000)
+  }
+  const running = (await hooks?.stopAll()) ?? []
+  try {
+    return await fn()
+  } finally {
+    hooks?.startAgain(running)
+  }
+}
+
+/** A file in use on Windows (a library a running Python has loaded): what uv / pip say then. */
+export const FILE_IN_USE = /os error (5|32)\b|Access is denied|being used by another process|WinError (5|32)\b/i
 
 /** ComfyUIs stopped, this set into the venv, them started again; the set before goes back when it doesn't work. */
 async function switchTorch(uv: string, want: TorchBuild, cur: ComfyEngineInstalled): Promise<TorchInfo> {

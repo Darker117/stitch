@@ -5,6 +5,7 @@
 // from the repo's file list; gated repos need the user's Hugging Face token and the licence accepted on the model's page).
 import { join } from 'node:path'
 import { studioApp, type StudioAppId, type StudioModel, type StudioModelState } from '@shared/studio-apps'
+import { variantFor } from '@shared/model-variants'
 import { destinationDir } from '../models/home'
 import { invalidateLibrary, listLocal } from '../models/library'
 import { listDownloads, startHubFile } from '../models/downloads'
@@ -29,11 +30,14 @@ async function haveIndex(): Promise<Map<string, string>> {
 
 export async function appModels(id: StudioAppId): Promise<StudioModelState[]> {
   const have = await haveIndex()
+  const names = [...have.keys()]
   const dls = listDownloads().filter((d) => d.status === 'queued' || d.status === 'downloading')
   return listOf(id).map((m) => {
-    const path = have.get(m.file.toLowerCase())
+    // the file itself, else the same model in another precision (the model gate and Freefield's recipes use it)
+    const as = have.has(m.file.toLowerCase()) ? undefined : variantFor(m.file, names)
+    const path = have.get(m.file.toLowerCase()) ?? (as ? have.get(as) : undefined)
     const dl = dls.find((d) => (d.path ?? '').toLowerCase().replace(/\\/g, '/').endsWith(`/${m.file.toLowerCase()}`))
-    return { ...m, ...(path ? { have: path } : {}), ...(dl ? { progress: dl.total ? dl.received / dl.total : 0 } : {}), ...(!m.repo ? { noSource: true } : {}), core: !m.optional }
+    return { ...m, ...(path ? { have: path } : {}), ...(as && path ? { haveAs: path.split(/[\\/]/).pop() } : {}), ...(dl ? { progress: dl.total ? dl.received / dl.total : 0 } : {}), ...(!m.repo ? { noSource: true } : {}), core: !m.optional }
   })
 }
 
@@ -79,6 +83,15 @@ function destFor(m: StudioModel): { dest: string; folder: string } {
 }
 
 /** Download what's missing: these files, else the recommended ones. */
+/** A gated file this PC can fetch: a Hugging Face token, and its account accepted the licence (a HEAD, no bytes). */
+async function gateCheck(repo: string, path: string, revision = 'main'): Promise<void> {
+  const token = hfToken()
+  if (!token) throw new Error(`gated — accept its licence on huggingface.co/${repo} and add your Hugging Face token (Connectors → Keys)`)
+  const url = `https://huggingface.co/${repo}/resolve/${encodeURIComponent(revision)}/${path.split('/').map(encodeURIComponent).join('/')}`
+  const res = await fetch(url, { method: 'HEAD', redirect: 'manual', headers: { 'user-agent': 'Stitch', authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20_000) }).catch(() => undefined)
+  if (res && (res.status === 401 || res.status === 403)) throw new Error(`gated — your Hugging Face account hasn’t accepted its licence yet: accept it on huggingface.co/${repo}, then try again`)
+}
+
 export async function downloadModels(id: StudioAppId, files?: string[]): Promise<{ started: number; skipped: string[] }> {
   const def = studioApp(id)!
   const state = await appModels(id)
@@ -93,6 +106,9 @@ export async function downloadModels(id: StudioAppId, files?: string[]): Promise
     }
     try {
       const where = await locate(m)
+      // A gated repo lists its files to anyone but hands them only to a token whose account accepted the licence:
+      // say so now, not later as a failed download
+      if (m.gated) await gateCheck(m.repo, where.path, where.revision)
       const { dest, folder } = destFor(m)
       startHubFile({ repo: m.repo, path: where.path, revision: where.revision, size: where.size || undefined, sha256: where.sha256, dest, folder, label: `${def.name}: ${m.file}`, group: `studioapp:${id}` }, () => {
         invalidateLibrary()

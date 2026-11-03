@@ -167,6 +167,7 @@ function Group({ title, list, picked, setPicked }: { title: string; list: Studio
                 {m.file}
               </div>
               <div className="truncate text-[11px] text-fg-3">
+                {m.haveAs ? <span className="text-success">You have it as {m.haveAs} · </span> : null}
                 {m.folder}
                 {m.repo ? ` · ${m.repo}` : ''}
                 {m.for?.length ? ` · for ${m.for.slice(0, 3).join(', ')}` : ''}

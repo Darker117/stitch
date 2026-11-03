@@ -321,11 +321,26 @@ async function runInstall(job: ExtensionInstall, inst: LocalInstance, info: Exte
     await sleep(2500)
     const h = await fetch(`${base}/api/v2/manager/queue/history?ui_id=${encodeURIComponent(job.id)}`, { signal: AbortSignal.timeout(8000) }).catch(() => undefined)
     if (!h?.ok) continue
-    const item = (await h.json().catch(() => ({}))) as { result?: string; status?: { status_str?: string; completed?: boolean; messages?: string[] } }
+    type Task = { result?: string; status?: { status_str?: string; completed?: boolean; messages?: string[] } }
+    // ComfyUI Manager answers { history: <the task> } when asked by ui_id and { history: { <ui_id>: task } } without;
+    // older builds the task itself (read only the top level, a finished install looked unfinished for 25 minutes)
+    const raw = (await h.json().catch(() => ({}))) as Task & { history?: Task & Record<string, Task> }
+    const item: Task | undefined = raw?.history?.status ? raw.history : (raw?.history?.[job.id] ?? (raw?.status ? raw : undefined))
     if (item?.status?.completed || item?.status?.status_str) {
       result = item.status
       text = String(item.result ?? '')
       break
+    }
+    // The Manager keeps its history in memory: a ComfyUI restart (another pack's, the moment it went idle) wipes the
+    // record — the pack's folder in place with nothing left in the Manager's queue is the install done.
+    if (!updateFrom && installedFolders().has(info.id.toLowerCase())) {
+      const st = (await fetch(`${base}/api/v2/manager/queue/status`, { signal: AbortSignal.timeout(6000) })
+        .then((r) => r.json())
+        .catch(() => undefined)) as { is_processing?: boolean; pending_count?: number } | undefined
+      if (st && !st.is_processing && !st.pending_count) {
+        result = { status_str: 'success', completed: true, messages: [`${info.name} is in custom_nodes (the Manager's record went with a restart).`] }
+        break
+      }
     }
   }
   if (!result) throw new Error('ComfyUI Manager is still on it after 25 minutes — check the Manager on the ComfyUI page.')
@@ -342,9 +357,12 @@ async function runInstall(job: ExtensionInstall, inst: LocalInstance, info: Exte
   restartLocalComfy()
   const back = Date.now() + 6 * 60_000
   await sleep(4000)
-  while (Date.now() < back && !(inst.online && processState(inst.connector.id) === 'running')) await sleep(1500)
-  if (!inst.online) throw new Error('Installed, but ComfyUI didn’t come back — its log says why (comfyui logs).')
-  const after = Object.keys(await nodeCatalog(inst, true).catch(() => ({})))
+  // the instance as it is now: a restarted ComfyUI is a fresh Instance (the one held from before stays offline)
+  const now = (): LocalInstance | undefined => allInstances().find((i) => i.connector.id === inst.connector.id)
+  while (Date.now() < back && !(now()?.online && processState(inst.connector.id) === 'running')) await sleep(1500)
+  const up = now()
+  if (!up?.online) throw new Error('Installed, but ComfyUI didn’t come back — its log says why (comfyui logs).')
+  const after = Object.keys(await nodeCatalog(up, true).catch(() => ({})))
   const added = after.filter((c) => !before.has(c)).sort()
   const failed = processLogs(inst.connector.id).some((l) => /IMPORT FAILED/i.test(l) && l.toLowerCase().includes(info.id.toLowerCase()))
   publish(job, { state: failed ? 'failed' : 'done', finishedAt: Date.now(), newClasses: added, ...(failed ? { error: `${info.name} installed but failed to load — its log line says why (comfyui logs).` } : {}) })

@@ -7,8 +7,16 @@
 // and any ERROR in main's log fails the run.
 //   node scripts/e2e-smoke.mjs [--skip-build] [--keep] [--only image,video,scene,chat,plan,story,game,ocr,serve,apps,pages] [--ocr <folder with det.onnx, rec.onnx, rec.yml>] [--shots <dir>]
 // (without --ocr the text reader is only asked whether it's installed — nothing downloads)
+//   --real-comfy [--models <folder>] [--gpu <n>] [--video]  — on this PC's GPU instead of the stand-in: Stitch sets up
+//   its own ComfyUI in the run's folder (step `engine`: uv, Python, PyTorch for this GPU — from uv's cache when it has
+//   them) and runs it on GPU n (default 1), with <folder> (a models home: diffusion_models/, vae/…) read as the user's
+//   models; the `apps` step then sets every studio app up against it (their node packs' Python packages into that
+//   ComfyUI), opens Paint a Plate's and ComfyArt's pages (ComfyArt installed from the Comfy Registry through ComfyUI
+//   Manager), renders one of Freefield's apps through Stitch's queue and one through Freefield's own server, and
+//   checks both land in the library (`--download`: FLUX.3 Klein, the model 60+ of Freefield's apps need, fetched
+//   through Stitch's Models download into <folder> first). Use with --only engine,apps.
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -24,6 +32,10 @@ const want = (step) => !only || only.has(step)
 const BUILD = join(root, 'node_modules', '.cache', 'stitch-e2e', 'build')
 const ocrModels = has('--ocr') ? resolve(process.argv[process.argv.indexOf('--ocr') + 1]) : ''
 const shots = has('--shots') ? resolve(process.argv[process.argv.indexOf('--shots') + 1]) : ''
+const arg = (f) => (has(f) ? process.argv[process.argv.indexOf(f) + 1] : undefined)
+const real = has('--real-comfy')
+const userModels = arg('--models') ? resolve(arg('--models')) : ''
+const realGpu = Number(arg('--gpu') ?? 1)
 if (shots) mkdirSync(shots, { recursive: true })
 const work = mkdtempSync(join(tmpdir(), 'stitch-e2e-'))
 const profile = join(work, 'profile')
@@ -124,9 +136,11 @@ async function main() {
   const llmPort = await freePort()
   await new Promise((r) => llm.listen(llmPort, '127.0.0.1', r))
   const comfyPort = await freePort()
-  const comfy = spawn(process.execPath, [join(root, 'scripts', 'mock-comfyui.mjs'), '--port', String(comfyPort), '--dir', join(work, 'comfy'), '--delay', '150'], { stdio: 'ignore', windowsHide: true })
-  children.push(comfy)
-  log(`mock text model on ${llmPort}, mock ComfyUI on ${comfyPort}`)
+  if (!real) {
+    const comfy = spawn(process.execPath, [join(root, 'scripts', 'mock-comfyui.mjs'), '--port', String(comfyPort), '--dir', join(work, 'comfy'), '--delay', '150'], { stdio: 'ignore', windowsHide: true })
+    children.push(comfy)
+  }
+  log(real ? `mock text model on ${llmPort}; Stitch's own ComfyUI on GPU ${realGpu}${userModels ? `, models from ${userModels}` : ''}` : `mock text model on ${llmPort}, mock ComfyUI on ${comfyPort}`)
 
   // The throwaway profile: forward slashes (Git Bash collapses backslashes), every default connector present and off.
   const slash = (p) => p.replace(/\\/g, '/')
@@ -134,7 +148,20 @@ async function main() {
   mkdirSync(join(profile, 'data'), { recursive: true })
   writeFileSync(
     join(profile, 'data', 'settings.json'),
-    JSON.stringify({ libraryDir: slash(join(work, 'library')), onboardingDone: true, defaultLlm: { connectorId: 'mock-llm', model: 'mock' }, gpu: { enabled: [], managed: false }, agents: { dsh: { enabled: false, autoStart: false }, resume: false }, web: { enabled: false }, remote: null, cluster: null })
+    JSON.stringify({
+      libraryDir: slash(join(work, 'library')),
+      onboardingDone: true,
+      defaultLlm: { connectorId: 'mock-llm', model: 'mock' },
+      gpu: real ? { enabled: [realGpu], managed: true, videoSplit: 'off' } : { enabled: [], managed: false },
+      // the user's models home is this run's (a download with --download lands there and stays the user's)
+      ...(real ? { comfyEngine: { autoUpdate: false }, ...(userModels ? { modelsDir: slash(userModels) } : {}) } : {}),
+      // the background updater stays out of the timings (an update by hand is its own check)
+      studioApps: { autoUpdate: false },
+      agents: { dsh: { enabled: false, autoStart: false }, resume: false },
+      web: { enabled: false },
+      remote: null,
+      cluster: null
+    })
   )
   const off = (id, name, extra) => ({ id, name, ...extra, enabled: false, createdAt: now })
   writeFileSync(
@@ -148,7 +175,7 @@ async function main() {
       'voice-kokoro': off('voice-kokoro', 'Kokoro (local)', { category: 'voice', kind: 'local-kokoro', hasKey: false }),
       'voice-pocket': off('voice-pocket', 'Pocket TTS (local)', { category: 'voice', kind: 'local-pocket', hasKey: false }),
       'mock-llm': { id: 'mock-llm', name: 'Mock model', category: 'llm', kind: 'openai-compatible', baseUrl: `http://127.0.0.1:${llmPort}/v1`, hasKey: false, enabled: true, createdAt: now, models: [{ id: 'mock', name: 'mock', contextLength: 32768 }, { id: 'mock-2', name: 'mock 2', contextLength: 32768 }] },
-      'mock-comfy': { id: 'mock-comfy', name: 'Mock ComfyUI', category: 'comfy', url: `http://127.0.0.1:${comfyPort}`, roles: [], enabled: true, createdAt: now }
+      ...(real ? {} : { 'mock-comfy': { id: 'mock-comfy', name: 'Mock ComfyUI', category: 'comfy', url: `http://127.0.0.1:${comfyPort}`, roles: [], enabled: true, createdAt: now } })
     })
   )
 
@@ -166,6 +193,12 @@ async function main() {
   writeFileSync(join(work, 'codex.cmd'), `@echo off\r\n"${process.execPath}" "${join(root, 'scripts', 'mock-codex.mjs')}" %*\r\n`)
   const env = { ...process.env, STITCH_CODEX_PATH: join(work, 'codex.cmd'), MOCK_CODEX_LOG: join(work, 'codex.log'), STITCH_USERDATA: slash(profile), STITCH_DISCOVERY_OFF: '1', STITCH_STRATA_NO_DEFAULT_PORT: '1', STITCH_NO_NOTIFY: '1', STITCH_NO_WATCHDOG: '1', STITCH_LLAMA_NO_INSTALL: '1', STITCH_COMFY_ENGINE: slash(join(work, 'comfy-engine')), STITCH_COMFY_BASE_PORT: '18290', STITCH_STUDIO_APPS: slash(join(work, 'studio-apps')), STITCH_OCR_DIR: slash(ocrModels || join(work, 'ocr')) }
   delete env.ELECTRON_RUN_AS_NODE
+  // --no-git: a PC without Git (ComfyUI Manager failed to load there, and Stitch's ComfyUI setup with it)
+  if (has('--no-git')) {
+    const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH'
+    env[key] = (env[key] ?? '').split(';').filter((d) => d && !existsSync(join(d, 'git.exe'))).join(';')
+    delete env.GIT_PYTHON_GIT_EXECUTABLE
+  }
   const app = spawn(electron, [join(BUILD, 'main', 'index.js'), `--remote-debugging-port=${cdpPort}`, '--disable-features=CalculateNativeWinOcclusion'], {
     cwd: root,
     env,
@@ -233,6 +266,32 @@ async function main() {
   let picture
   await until(`return !!window.__agentTools && !!window.__chat && !!window.__stores && document.readyState === 'complete'`, 'the app’s dev hooks', 90_000)
   log('the window is up')
+
+  if (real && want('engine')) {
+    console.log("\nStitch's own ComfyUI, set up on this PC")
+    try {
+      const t = Date.now()
+      await run(`window.__engineErr = undefined; window.stitch.invoke('comfyEngine:install').catch((e) => (window.__engineErr = String(e))); return true`)
+      let last = ''
+      const st = await until(
+        `const s = await window.stitch.invoke('comfyEngine:status'); const line = s.activity ? (s.activity.label ?? '') + ' ' + Math.round((s.activity.progress ?? 0) * 100) + '%' : ''; window.__engineLine = line; return !s.busy && (s.installed || s.error || window.__engineErr) ? { installed: s.installed, error: s.error ?? window.__engineErr, log: s.log.slice(-6), gpu: s.gpu } : false`,
+        'the ComfyUI engine set up',
+        90 * 60_000
+      ).catch(async (e) => ({ error: e.message, log: (await run(`return (await window.stitch.invoke('comfyEngine:status')).log.slice(-8)`)) ?? [] }))
+      last = st.installed ? `ComfyUI ${st.installed.version}, PyTorch ${st.installed.torch}` : ''
+      check(`ComfyUI set up from scratch in ${Math.round((Date.now() - t) / 60_000)} min (${last})`, !!st.installed && !st.error, `${st.error ?? ''} · ${(st.log ?? []).join(' | ')}`)
+      const up = await until(`const s = await window.stitch.invoke('studioApps:status'); return s.comfy === 'ready' ? s.comfy : false`, 'that ComfyUI running', 10 * 60_000).catch((e) => e.message)
+      check(`it runs on GPU ${realGpu}`, up === 'ready', up)
+      if (has('--no-git')) {
+        const said = await run(`const c = (await window.stitch.invoke('comfy:status')).find((x) => x.managed); return c ? (await window.stitch.invoke('comfy:logs', c.connectorId)).join('\\n') : ''`)
+        check('without Git, ComfyUI Manager runs on pygit2', /Using pygit2 backend/.test(said) && !/Bad git executable/.test(said), (said.match(/.*(Manager|git).*/gi) ?? []).slice(-4).join(' | '))
+      }
+      const sys = await run(`const c = window.__stores.useGen.getState().comfy ?? {}; return JSON.stringify(c).slice(0, 300)`).catch(() => '')
+      if (sys) log(`ComfyUI: ${sys}`)
+    } catch (err) {
+      check('engine', false, err.message)
+    }
+  }
 
   if (want('image')) {
     console.log('\nan image through the queue')
@@ -883,6 +942,129 @@ async function main() {
     return last
   }
   const frameText = async (prefix, ms) => String((await frameEval(prefix, 'document.body ? document.body.innerText.trim() : ""', ms, (v) => String(v ?? '').length > 20)) ?? '')
+  /**
+   * A long call into the app, watched: what the studio app it's about is doing is printed every 2 minutes, and when
+   * nothing has moved for `stallMin` minutes (its step, progress and log as they were) the wait ends as a failure.
+   */
+  const watched = async (label, expr, appId, totalMin = 45, stallMin = 6) => {
+    const call = run(expr, totalMin * 60_000).then((v) => ({ v }), (e) => ({ e }))
+    const sig = async () => run(`const s = (await window.stitch.invoke('studioApps:status')).apps.find((a) => a.id === ${JSON.stringify(appId)}); return s ? JSON.stringify([s.state, s.stepLabel ?? '', Math.round((s.progress ?? 0) * 100), s.update?.state ?? '', s.log.at(-1) ?? '']) : ''`).catch(() => '')
+    let last = await sig()
+    let movedAt = Date.now()
+    let saidAt = Date.now()
+    for (;;) {
+      const r = await Promise.race([call, new Promise((res) => setTimeout(() => res(undefined), 15_000))])
+      if (r) {
+        if (r.e) throw r.e
+        return r.v
+      }
+      const now = await sig()
+      if (now !== last) (last = now), (movedAt = Date.now())
+      if (Date.now() - saidAt > 120_000) {
+        saidAt = Date.now()
+        log(`${label}: still on it — ${last.slice(0, 220)}`)
+      }
+      if (Date.now() - movedAt > stallMin * 60_000) return { error: `no progress for ${stallMin} min — ${last.slice(0, 300)}` }
+    }
+  }
+  /** A render through Stitch's queue, followed to the library: { status, asset, seconds, error }. */
+  const renderOnce = async (recipeId, params, minutes) => {
+    const t = Date.now()
+    const jobId = await run(`const g = window.__stores.useGen.getState(); const jobs = await g.submit({ recipeId: ${JSON.stringify(recipeId)}, params: ${JSON.stringify(params)}, origin: { type: 'generate', id: 'image' } }); return jobs[0]?.id`)
+    const done = await until(`const g = window.__stores.useGen.getState(); const j = g.jobs[${JSON.stringify(jobId ?? '')}]; return j && ['done', 'error', 'canceled'].includes(j.status) ? { status: j.status, outputs: j.outputs, error: j.error } : false`, `${recipeId} rendering`, minutes * 60_000).catch(async (e) => ({ status: 'timeout', error: `${e.message} · ${await run(`const j = window.__stores.useGen.getState().jobs[${JSON.stringify(jobId ?? '')}]; return j ? j.status + ' ' + (j.phase ?? '') + ' ' + Math.round((j.progress ?? 0) * 100) + '%' : 'no job'`)}` }))
+    const asset = done.outputs?.[0] ? await run(`const S = window.__stores; await S.loadCollection('assets', true); const a = S.db.get('assets', ${JSON.stringify(done.outputs[0])}); if (!a) return null; const r = await fetch(S.fileUrl(a.path)); return { id: a.id, kind: a.kind, width: a.width, height: a.height, duration: a.duration, bytes: (await r.arrayBuffer()).byteLength }`) : null
+    return { ...done, asset, seconds: Math.round((Date.now() - t) / 1000) }
+  }
+  /** On this PC's ComfyUI: Freefield's apps render — through Stitch's queue and through Freefield's own server. */
+  const realRenders = async () => {
+    console.log('\nrendering on this PC')
+    // what the renders work on: a picture with something to cut out, a short clip
+    const png = join(work, 'e2e-subject.png')
+    await require('sharp')(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="768" height="768"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2b5876"/><stop offset="1" stop-color="#4e4376"/></linearGradient></defs><rect width="768" height="768" fill="url(#g)"/><circle cx="384" cy="300" r="140" fill="#f2c14e"/><rect x="274" y="420" width="220" height="280" rx="50" fill="#e85d75"/></svg>')).png().toFile(png)
+    const mp4 = join(work, 'e2e-clip.mp4')
+    spawnSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=24', '-t', '2', '-pix_fmt', 'yuv420p', mp4], { stdio: 'ignore', windowsHide: true })
+    const imported = await run(`return (await window.stitch.invoke('assets:import', ${JSON.stringify([slash(png), slash(mp4)])})).map((a) => ({ id: a.id, kind: a.kind }))`)
+    const pic = imported?.find((a) => a.kind === 'image')
+    const clip = imported?.find((a) => a.kind === 'video')
+    check('a test picture and clip in the library', !!pic && !!clip, JSON.stringify(imported))
+    const recipes = async () => until(`const g = window.__stores.useGen.getState(); await g.refreshRecipes?.(); const ff = g.recipes.filter((r) => r.id.startsWith('freefield:')); return ff.length ? ff.map((r) => ({ id: r.id, kind: r.kind, mode: r.mode, available: !!r.available })) : false`, 'Freefield’s recipes', 120_000)
+    let list = await recipes()
+    let ok = list.filter((r) => r.available)
+    log(`Freefield apps the models here run: ${ok.length} of ${list.length} — ${ok.map((r) => `${r.id.slice(10)} (${r.kind})`).join(', ')}`)
+    check('some of Freefield’s apps run on the models here', ok.length > 0, `${list.length} listed`)
+    // 1. a picture app through Stitch's queue
+    if (pic && ok.some((r) => r.id === 'freefield:remove-bg')) {
+      const r = await renderOnce('freefield:remove-bg', { image: pic.id }, 15)
+      check(`Freefield's Remove background renders through Stitch's queue into the library (${r.seconds} s)`, r.status === 'done' && r.asset?.kind === 'image' && r.asset.bytes > 5_000, JSON.stringify(r).slice(0, 500))
+    }
+    // 2. a video app
+    if (clip && ok.some((r) => r.id === 'freefield:video-remove-bg')) {
+      const r = await renderOnce('freefield:video-remove-bg', { clip: clip.id, seconds: 2 }, 25)
+      check(`Freefield's Video remove background renders a clip into the library (${r.seconds} s)`, r.status === 'done' && r.asset?.kind === 'video' && r.asset.bytes > 5_000, JSON.stringify(r).slice(0, 500))
+    }
+    // 3. the recommended model fetched through Stitch's own Models download, then a text-to-image app on it
+    if (has('--download')) {
+      const want = 'flux3-image-klein-int8-convrot.safetensors'
+      const t = Date.now()
+      const started = await run(`try { return await window.stitch.invoke('studioApps:download', 'freefield', [${JSON.stringify(want)}]) } catch (e) { return { error: String(e) } }`, 120_000)
+      check(`Models → Download starts FLUX.3 Klein (${want})`, (started?.started ?? 0) > 0 || (started?.skipped ?? []).includes(want), JSON.stringify(started).slice(0, 300))
+      const have = await until(`const m = await window.stitch.invoke('studioApps:models', 'freefield'); const f = m.find((x) => x.file === ${JSON.stringify(want)}); return f?.have ? f.have : false`, 'FLUX.3 Klein downloaded', 60 * 60_000).catch((e) => e.message)
+      check(`…it downloads and counts as installed (${Math.round((Date.now() - t) / 60_000)} min)`, typeof have === 'string' && /klein/i.test(have), have)
+      list = await recipes()
+      ok = list.filter((r) => r.available)
+      log(`with FLUX.3 Klein: ${ok.length} of ${list.length} Freefield apps run here`)
+      check('…and Freefield’s FLUX.3 Klein apps become available', ok.filter((r) => r.kind === 'image').length >= 20, `${ok.length}`)
+    } else {
+      // FLUX.3 Klein is gated (its licence accepted on Hugging Face, the user's token): without them Stitch says so
+      const refused = await run(`try { const r = await window.stitch.invoke('studioApps:download', 'freefield', ['flux3-image-klein-int8-convrot.safetensors']); return JSON.stringify(r) } catch (e) { return String(e) }`, 120_000)
+      check('a gated model without a Hugging Face token: Stitch says to accept its licence and add the token', /gated|licen[cs]e|token/i.test(refused), refused.slice(0, 300))
+    }
+    const text = ok.find((r) => r.kind === 'image' && r.mode === 'text')
+    if (text) {
+      const r = await renderOnce(text.id, { prompt: 'e2e: a red fox in fresh snow, morning light, photo' }, 25)
+      check(`${text.id} (text to picture) renders through Stitch's queue (${r.seconds} s)`, r.status === 'done' && r.asset?.kind === 'image' && r.asset.bytes > 10_000, JSON.stringify(r).slice(0, 500))
+    } else log('no text-to-picture Freefield app runs on the models here (FLUX.3 Klein isn’t installed: --download fetches it)')
+    if (shots) {
+      await run(`location.hash = '#/assets'; return true`)
+      await new Promise((res) => setTimeout(res, 3000))
+      await shot('render-library')
+    }
+    // 4. through Freefield's own server (its page's Create): comfy-api-proxy → the model gate → ComfyUI → the library
+    const s = await run(`try { return await window.stitch.invoke('studioApps:start', 'freefield') } catch (e) { return { error: String(e) } }`, 10 * 60_000)
+    if (s?.state !== 'running') return check('Freefield runs again', false, JSON.stringify(s).slice(0, 300))
+    const base = s.url.replace(/\/$/, '')
+    const serverRun = async (appId, fill) => {
+      const before = await run(`return (await window.stitch.invoke('db:list', 'assets')).filter((a) => a.origin?.type === 'studioapp').length`)
+      const form = new FormData()
+      fill(form)
+      const res = await fetch(`${base}/api/apps/${appId}/run`, { method: 'POST', body: form })
+      const view = await res.json().catch(() => ({}))
+      check(`Freefield's own server queues ${appId}`, res.status === 202 && !!view.id, `${res.status} ${JSON.stringify(view).slice(0, 300)}`)
+      if (!view.id) return
+      const t = Date.now()
+      let entry = view
+      while (Date.now() - t < 25 * 60_000 && !['succeeded', 'failed', 'canceled', 'expired', 'lost'].includes(entry.status)) {
+        await new Promise((r) => setTimeout(r, 3000))
+        entry = await (await fetch(`${base}/api/history/${view.id}`)).json().catch(() => entry)
+      }
+      check(`…and renders there (${Math.round((Date.now() - t) / 1000)} s)`, entry.status === 'succeeded', JSON.stringify(entry).slice(0, 400))
+      const adopted = await until(`const mine = (await window.stitch.invoke('db:list', 'assets')).filter((a) => a.origin?.type === 'studioapp' && a.origin?.id === 'freefield'); return mine.length > ${Number(before) || 0} ? mine.map((a) => ({ kind: a.kind, name: a.name })) : false`, 'its result in the library', 120_000).catch((e) => e.message)
+      check('…and what it made lands in Stitch’s library (origin: Freefield)', Array.isArray(adopted) && adopted.length > 0, JSON.stringify(adopted).slice(0, 300))
+    }
+    await serverRun('remove-bg', (form) => form.set('image', new Blob([readFileSync(png)], { type: 'image/png' }), 'e2e-subject.png'))
+    if (text) await serverRun(text.id.slice('freefield:'.length), (form) => form.set('prompt', 'e2e: a paper lantern floating on a dark lake, photo'))
+    if (shots) {
+      await run(`location.hash = '#/studio/apps/freefield'; return true`)
+      await new Promise((res) => setTimeout(res, 4000))
+      await shot('app-freefield-after-runs')
+    }
+    await run(`await window.stitch.invoke('studioApps:stop', 'freefield'); return true`)
+    // 5. the apps' own tools for agents (MCP)
+    for (const id of ['openkatana', 'openfield']) {
+      const tools = await run(`try { return (await window.stitch.invoke('studioApps:tools', ${JSON.stringify(id)})).map((t) => t.name) } catch (e) { return { error: String(e) } }`, 5 * 60_000)
+      check(`${id}'s own tools reach Stitch's agents (${Array.isArray(tools) ? tools.length : 0})`, Array.isArray(tools) && tools.length > 0, JSON.stringify(tools).slice(0, 300))
+    }
+  }
   /** What Stitch's skin tagged in the frame: { type: count }, and whether Stitch's kit CSS is in the page. */
   const SKIN_COUNT = `(() => { const n = {}; document.querySelectorAll('[data-st]').forEach((e) => { const t = e.getAttribute('data-st'); if (t !== '-') n[t] = (n[t] || 0) + 1 }); const css = (document.getElementById('stitch-theme') || {}).textContent || ''; return { n, kit: css.includes('[data-st="btn"]') } })()`
 
@@ -893,11 +1075,23 @@ async function main() {
       check('nine apps, ComfyUI up', st.apps.length === 9 && st.comfy === 'ready', `${st.apps.length} ${st.comfy}`)
       const recipes = await run(`return (await window.stitch.invoke('gen:recipes')).filter((r) => r.id.startsWith('freefield:')).map((r) => r.id)`)
       check('Freefield’s apps are Generate models before it’s set up', recipes.length >= 100 && recipes.includes('freefield:create-image') && recipes.includes('freefield:cinema-video'), `${recipes.length}`)
-      for (const id of (process.env.STITCH_E2E_APPS ?? 'oscanvas,freefield,openjutsu,openfield,reangle,backlot,openkatana').split(',')) {
+      // on a real ComfyUI the two apps that are pages of ComfyUI itself open too (ComfyArt from the Comfy Registry)
+      for (const id of (process.env.STITCH_E2E_APPS ?? `oscanvas,freefield,openjutsu,openfield,reangle,backlot,openkatana${real ? ',paintaplate,comfyart' : ''}`).split(',')) {
         const t = Date.now()
-        const s = await run(`try { return await window.stitch.invoke('studioApps:start', ${JSON.stringify(id)}) } catch (e) { return { error: String(e) } }`, 30 * 60_000)
+        const s = await watched(`${id} setting up`, `try { return await window.stitch.invoke('studioApps:start', ${JSON.stringify(id)}) } catch (e) { return { error: String(e) } }`, id)
         check(`${id} sets up and runs (${Math.round((Date.now() - t) / 1000)} s)`, s?.state === 'running' && !!s.url, JSON.stringify(s?.error ?? s).slice(0, 400) + ' · ' + (await run(`return (await window.stitch.invoke('studioApps:logs', ${JSON.stringify(id)})).slice(-6).join(' | ')`)))
         if (s?.state !== 'running') continue
+        // an app whose node pack needed dependencies has ComfyUI Manager restart ComfyUI by itself: Stitch must still
+        // hold the process (it went on unwatched on Stitch's port before, and the setup waited out its 6 minutes)
+        if (real) {
+          // optional packs may fail quietly — not their Python packages for a reason Stitch can fix (no Git: `git+`)
+          const recs = existsSync(join(work, 'studio-apps', 'nodes', '.stitch.json')) ? JSON.parse(readFileSync(join(work, 'studio-apps', 'nodes', '.stitch.json'), 'utf8')) : {}
+          const broke = Object.entries(recs).filter(([, r]) => r.error).map(([k, r]) => `${k}: ${r.error.slice(0, 160)}`)
+          check(`${id}: every node pack's Python packages installed`, broke.length === 0, broke.join(' | '))
+          const held = await run(`return (await window.stitch.invoke('comfy:status')).filter((c) => c.managed).map((c) => c.connectorId + ' ' + c.processState)`)
+          // starting = its setup restarts it to load new packs; stopped / crashed while one answers on its port = lost
+          check(`${id}: Stitch still runs its ComfyUI`, held.length > 0 && held.every((h) => / (running|starting)$/.test(h)), held.join(', '))
+        }
         const page = await fetch(s.url).then(async (r) => `${r.status} ${(await r.text()).slice(0, 4000)}`).catch((e) => String(e))
         check(`${id}: its page answers`, /^200 /.test(page) && /<html|<!doctype/i.test(page), page.slice(0, 200))
         await run(`location.hash = '#/studio/apps/${id}'; return true`)
@@ -914,6 +1108,49 @@ async function main() {
         await new Promise((r) => setTimeout(r, 1500))
         if (shots) await shot(`app-${id}`)
         await run(`await window.stitch.invoke('studioApps:stop', ${JSON.stringify(id)}); return true`)
+      }
+      // --no-renders: just the apps (a quicker look after a fix)
+      if (real && !has('--no-renders')) await realRenders()
+      if (real && !has('--no-renders')) {
+        // An update by hand while a setup is asked for: the setup isn't kept waiting behind the build, and the update
+        // goes through (both once deadlocked — the update's own re-setup waited for the queue the update held).
+        await run(`window.__upd = window.stitch.invoke('studioApps:checkUpdates', 'openfield').then(() => 'done', (e) => String(e)); return true`)
+        await new Promise((r) => setTimeout(r, 20_000))
+        const t = Date.now()
+        const again = await watched('a setup during an update', `try { return await window.stitch.invoke('studioApps:setup', 'reangle') } catch (e) { return { error: String(e) } }`, 'reangle', 10, 4)
+        check(`a setup during an update isn't held up (${Math.round((Date.now() - t) / 1000)} s)`, again?.ready === true && Date.now() - t < 180_000, JSON.stringify(again).slice(0, 300))
+        const upd = await watched('openfield updating', `return await window.__upd`, 'openfield', 30, 6)
+        const of = await run(`return (await window.stitch.invoke('studioApps:status')).apps.find((a) => a.id === 'openfield')`)
+        check(`an update by hand goes through (${of?.version}, ${of?.update?.state})`, upd === 'done' && ['ready', 'idle'].includes(of?.update?.state) && !of?.update?.error, JSON.stringify({ upd, update: of?.update }).slice(0, 300))
+        const s = await watched('openfield after its update', `try { return await window.stitch.invoke('studioApps:start', 'openfield') } catch (e) { return { error: String(e) } }`, 'openfield', 15, 5)
+        check('…and the updated app runs', s?.state === 'running', JSON.stringify(s?.error ?? s?.state).slice(0, 300))
+        await run(`await window.stitch.invoke('studioApps:stop', 'openfield'); return true`)
+      }
+      if (real) {
+        // A package the running ComfyUI has loaded can't be replaced on Windows (VideoHelperSuite's opencv over the
+        // cv2.pyd another pack had imported: "Access is denied"), so a pack's install goes again with ComfyUI stopped
+        // for a moment. Made to happen for sure: VideoHelperSuite is loaded (cv2.pyd open) and asks for another opencv.
+        const site = join(work, 'comfy-engine', 'venv', 'Lib', 'site-packages')
+        const vhs = join(work, 'studio-apps', 'nodes', 'ComfyUI-VideoHelperSuite')
+        const recFile = join(work, 'studio-apps', 'nodes', '.stitch.json')
+        let held = false
+        try {
+          closeSync(openSync(join(site, 'cv2', 'cv2.pyd'), 'r+'))
+        } catch (e) {
+          held = e.code !== 'ENOENT'
+        }
+        if (held && existsSync(join(vhs, 'requirements.txt')) && existsSync(recFile)) {
+          writeFileSync(join(vhs, 'requirements.txt'), 'opencv-python==4.12.0.88\n')
+          const rec = JSON.parse(readFileSync(recFile, 'utf8'))
+          rec['ComfyUI-VideoHelperSuite'] = { ...rec['ComfyUI-VideoHelperSuite'], reqs: false }
+          writeFileSync(recFile, JSON.stringify(rec, null, 2))
+          const t2 = Date.now()
+          const r = await watched('a package ComfyUI has open', `try { return await window.stitch.invoke('studioApps:setup', 'openfield') } catch (e) { return { error: String(e) } }`, 'openfield', 15, 6)
+          const said = await run(`return (await window.stitch.invoke('studioApps:logs', 'openfield')).join('\\n')`)
+          check(`a package ComfyUI has open installs with ComfyUI stopped for a moment (${Math.round((Date.now() - t2) / 1000)} s)`, r?.ready === true && /stopped for a moment/.test(said) && readdirSync(site).some((n) => /^opencv_python-4\.12/.test(n)), JSON.stringify(r?.error ?? r).slice(0, 300))
+          const back = await until(`return (await window.stitch.invoke('comfy:status')).some((c) => c.managed && c.online && c.processState === 'running') || false`, 'ComfyUI back', 180_000).catch((e) => e.message)
+          check('…and ComfyUI is back, Stitch holding it', back === true, String(back))
+        } else log('cv2 isn’t open in ComfyUI here — the install with ComfyUI stopped isn’t tested')
       }
       const pp = await run(`try { return await window.stitch.invoke('studioApps:setup', 'paintaplate') } catch (e) { return { error: String(e) } }`, 10 * 60_000)
       check('Paint a Plate’s node packs set up', pp?.ready === true || (pp?.packsMissing ?? []).length === 0, JSON.stringify(pp?.error ?? pp?.packsMissing))

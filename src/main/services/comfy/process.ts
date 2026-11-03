@@ -1,7 +1,7 @@
 // Launch and supervise ComfyUI processes that Stitch owns (e.g. one per GPU).
 import { app } from 'electron'
 import { spawn, type ChildProcess, execFile } from 'node:child_process'
-import { existsSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ComfyConnector } from '@shared/types'
 import { getSettings } from '../../settings'
@@ -147,10 +147,18 @@ export function launchComfy(c: ComfyConnector, onState: () => void): void {
   const extra = extraModelPathsFile()
   if (extra) args.push('--extra-model-paths-config', extra)
 
+  // ComfyUI Manager restarts ComfyUI by itself (an extension's dependencies installed at start, its Restart button)
+  // with os.execv — on Windows a new process while the one Stitch holds exits 0, so Stitch counted it stopped and the
+  // new one ran on its port unwatched (and outlived Stitch). As under comfy-cli, `__COMFY_CLI_SESSION__` makes it
+  // leave `<session>.reboot` and exit instead, and Stitch starts it again.
+  const session = join(app.getPath('userData'), 'comfy-temp', `${c.id.replace(/[^\w.-]+/g, '_')}.session`)
+  mkdirSync(join(session, '..'), { recursive: true })
+  rmSync(`${session}.reboot`, { force: true })
+
   const child = spawn(pythonFor(dir), args, {
     cwd: dir,
     // STITCH_SPLIT_DATA: what the split across GPUs measured on this PC, in Stitch's folder (not the ComfyUI install's)
-    env: { ...process.env, PYTHONUNBUFFERED: '1', CUDA_DEVICE_ORDER: 'PCI_BUS_ID', STITCH_SPLIT_DATA: join(app.getPath('userData'), 'data', 'comfy-split.json') },
+    env: { ...process.env, PYTHONUNBUFFERED: '1', CUDA_DEVICE_ORDER: 'PCI_BUS_ID', STITCH_SPLIT_DATA: join(app.getPath('userData'), 'data', 'comfy-split.json'), __COMFY_CLI_SESSION__: session, GIT_PYTHON_REFRESH: 'quiet' },
     windowsHide: true
   })
   const proc: Proc = { child, state: 'starting', logs: [], onState }
@@ -177,6 +185,18 @@ export function launchComfy(c: ComfyConnector, onState: () => void): void {
     }
   })
   child.on('exit', (code) => {
+    if (code === 0 && proc.state !== 'stopping' && procs.get(c.id) === proc && existsSync(`${session}.reboot`)) {
+      proc.state = 'stopped'
+      proc.logs.push('[stitch] ComfyUI Manager asked for a restart — starting ComfyUI again')
+      try {
+        launchComfy(c, onState)
+        procs.get(c.id)?.logs.unshift(...proc.logs.slice(-200))
+      } catch (err) {
+        proc.logs.push(`[stitch] ${err instanceof Error ? err.message : String(err)}`)
+        onState()
+      }
+      return
+    }
     proc.state = code === 0 || proc.state === 'stopped' || proc.state === 'stopping' ? 'stopped' : 'crashed'
     proc.logs.push(`[stitch] ComfyUI exited with code ${code}`)
     onState()

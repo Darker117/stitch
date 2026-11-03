@@ -343,8 +343,10 @@ export interface StudioModel {
 
 /** A model file as this PC has it. */
 export interface StudioModelState extends StudioModel {
-  /** Where it already is (any folder Stitch's ComfyUI reads). */
+  /** Where it already is (any folder Stitch's ComfyUI reads) — maybe as the same model in another precision. */
   have?: string
+  /** It's there as this file: the same model in another precision (`@shared/model-variants`), used in its place. */
+  haveAs?: string
   /** Downloading now: 0–1. */
   progress?: number
   /** No known source: the app names it, but its code says nowhere where to get it. */
@@ -650,6 +652,27 @@ export function compareStudioVersions(a: string | undefined, b: string | undefin
 
 const BADGE = /shields\.io|badgen\.net|badge\.fury\.io|\/badges?[/.?]|badge\.svg|\/actions\/workflows\/|codecov\.io|travis-ci|circleci\.com|star-history|visitor-badge|komarev|hits\.|producthunt\.com|discord(app)?\.com\/api|buymeacoffee|ko-fi\.com\/img|\.svg([?#]|$)/i
 const LOGO = /logo|wordmark|icon|favicon|brand|title|avatar|mark[-_.]/i
+
+/**
+ * A pack's requirements with its GitHub `git+` dependencies as GitHub's source archives of the same commit / branch:
+ * uv needs the Git program for `git+` (Impact-Pack's `git+https://github.com/facebookresearch/sam2`), and plenty of
+ * PCs have none. A name (`x @ git+…` or `#egg=x`) and environment markers stay, `subdirectory=` too; other hosts as
+ * they were.
+ */
+export function gitFreeRequirements(text: string): string {
+  return text
+    .split(/\r?\n/)
+    .map((line) => {
+      const m = /^(\s*)(?:([A-Za-z0-9][\w.-]*(?:\[[^\]]*\])?)\s*@\s*)?git\+https?:\/\/github\.com\/([^/\s]+)\/([^@#\s;]+?)(?:\.git)?(?:@([^#\s;]+))?(?:#([^\s;]*))?(\s*;.*)?\s*$/i.exec(line)
+      if (!m) return line
+      const [, indent, name, owner, repo, ref, frag, marker] = m
+      const opts = new URLSearchParams(frag ?? '')
+      const who = name ?? opts.get('egg') ?? undefined
+      const sub = opts.get('subdirectory')
+      return `${indent}${who ? `${who} @ ` : ''}https://github.com/${owner}/${repo}/archive/${ref ?? 'HEAD'}.tar.gz${sub ? `#subdirectory=${sub}` : ''}${marker ?? ''}`
+    })
+    .join('\n')
+}
 
 /** A README picture's address as a file GitHub serves (relative paths against the repo at `ref`). */
 function rawUrl(u: string, repo: string, ref: string): string {

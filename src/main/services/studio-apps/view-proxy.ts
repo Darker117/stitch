@@ -1,6 +1,7 @@
 // What Studio → Apps' frame really loads: a loopback proxy Stitch runs in front of each app (its own server, or the
 // ComfyUI that serves its page), so the app looks like part of Stitch. Every request goes through to the app as it
-// came (Host / Origin rewritten to the app's, so ComfyUI's same-origin check passes; nothing compressed on loopback);
+// came (Host / Origin rewritten to the app's and Sec-Fetch-Site same-origin, so ComfyUI's checks pass — it refuses
+// cross-site loads with an empty 403; nothing compressed on loopback);
 // WebSockets are piped both ways. HTML pages get Stitch's theme for that app — the renderer builds it from the live
 // tokens (`features/studio/apps/theme.ts`) and sends it here (`studioApps:theme`) — inline at the end of <head>, and
 // `/__stitch/bridge.js`, which keeps that style last, takes theme updates and Stitch's idle state by postMessage from
@@ -92,6 +93,9 @@ function forward(id: StudioAppId, v: View, req: IncomingMessage, res: ServerResp
   }
   const headers: Record<string, string | string[] | undefined> = { ...req.headers, host: v.target.host, 'accept-encoding': 'identity' }
   if (headers.origin) headers.origin = v.target.origin
+  // the frame is always cross-site to Stitch's window: through this proxy it's the app's own site. ComfyUI (Paint a
+  // Plate's and ComfyArt's pages) answers a load marked cross-site with an empty 403 — the frame stayed blank.
+  if (headers['sec-fetch-site'] && headers['sec-fetch-site'] !== 'none') headers['sec-fetch-site'] = 'same-origin'
   if (typeof headers.referer === 'string') headers.referer = headers.referer.replace(/^http:\/\/[^/]+/, v.target.origin)
   const up = httpRequest({ host: v.target.hostname, port: v.target.port, method: req.method, path: url, headers }, (r) => {
     const out: Record<string, string | string[]> = {}
@@ -156,6 +160,7 @@ function upgrade(v: View, req: IncomingMessage, socket: import('node:stream').Du
       let val = req.rawHeaders[i + 1]
       if (/^host$/i.test(k)) val = v.target.host
       else if (/^origin$/i.test(k)) val = v.target.origin
+      else if (/^sec-fetch-site$/i.test(k) && val !== 'none') val = 'same-origin'
       lines.push(`${k}: ${val}`)
     }
     up.write(lines.join('\r\n') + '\r\n\r\n')

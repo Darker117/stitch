@@ -18,7 +18,7 @@ import { processLogs } from '../comfy/process'
 import { searchPacks, updatePack } from '../comfy/extensions'
 import { buildApp, fetchSource, fetchThumb, freefieldNodePins, packTgz, prune, readModels } from './build'
 import { appRoot, bundleManifest, cacheDir, currentFile, home, installedApp, nodesDir, readJson, writeJson, type InstalledApp } from './paths'
-import { appStatus, changed, ensureNode, logLine, queued, restartWhenIdle, savePacks, setupApp, setupDone } from './index'
+import { appStatus, changed, ensureNode, logLine, restartWhenIdle, savePacks, setupApp, setupDone } from './index'
 
 const EVERY = 6 * 3600_000
 const updates = new Map<StudioAppId, StudioAppUpdate>()
@@ -262,15 +262,16 @@ export async function checkUpdates(id?: StudioAppId, byHand = false): Promise<vo
   if (running) return
   running = true
   try {
-    await queued(async () => {
-      for (const a of id ? [studioApp(id)!] : STUDIO_APPS) {
-        try {
-          await updateApp(a.id, byHand)
-        } catch (err) {
-          set(a.id, { state: 'error', error: err instanceof Error ? err.message : String(err), checkedAt: Date.now() })
-        }
+    // Not in the setup queue: an update builds and tests in its own folder, and only setting the app up again
+    // (setupApp, queued by itself) takes a turn there. A pass held in the queue made every setup — opening an app —
+    // wait behind every app's build, and the update's own setupApp waited for the pass it was in: nothing ever ran again.
+    for (const a of id ? [studioApp(id)!] : STUDIO_APPS) {
+      try {
+        await updateApp(a.id, byHand)
+      } catch (err) {
+        set(a.id, { state: 'error', error: err instanceof Error ? err.message : String(err), checkedAt: Date.now() })
       }
-    })
+    }
     if (!id) await updatePacks()
   } finally {
     running = false
