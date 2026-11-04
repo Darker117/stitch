@@ -6,7 +6,9 @@ import type { NodeGpu } from '@shared/types'
 import { emit, handle } from '../ipc'
 import { getSettings, updateSettings } from '../settings'
 import { pcId } from '../remote/devices'
-import { applyRemote, remotePort, remoteRunning, remoteError, setNodeEndpoints } from '../remote'
+import { applyRemote, directForLinked, onDirectShare, remotePort, remoteRunning, remoteError, setDirectAudience, setNodeEndpoints } from '../remote'
+import { addMirrorAudience, addMirrorRefresher, forgetNode as forgetNodeBuild, knowsNeed, mirrorTags, nodeReadiness, noteNodeNeed, scheduleMirror } from '../services/llama/mirror'
+import type { LlamaNeed } from '../services/llama/install'
 import { applyGpuLayout, refreshRemoteComfy } from '../services/comfy'
 import { Finder, rankAddress, Responder, type Announce } from './discovery'
 import { localHardware } from './hardware'
@@ -102,7 +104,7 @@ export function status(): ClusterStatus {
       services: nodeServices()
     },
     found: found(),
-    nodes: [...links.values()].map((l) => l.view())
+    nodes: [...links.values()].map((l) => ({ ...l.view(), offline: nodeReadiness(l.id), wifi: wifiNotes.get(l.id) }))
   }
 }
 
@@ -154,6 +156,7 @@ export function setWantedRemoteComfy(list: NodeGpu[], startNow: boolean): void {
 function onLinkOnline(l: NodeLink): void {
   modelsOnline(l)
   voiceOnline(l)
+  void offlineReady(l)
   if (getSettings().comfyAutoLaunch) autoStart = true
   if (!autoStart) return
   for (const w of wantedComfy) if (w.node === l.id) void l.call('comfy.start', { gpu: w.gpu }).catch(() => {})
@@ -164,6 +167,8 @@ function addLink(rec: ReturnType<typeof getNode> & object): NodeLink {
   const l = new NodeLink(rec, { changed, online: onLinkOnline, push: (link, msg) => (msg.t === 'voice' ? voicePush(link, msg) : modelsPush(link, msg)) })
   links.set(rec.id, l)
   l.connect()
+  // This PC's own Wi-Fi is hosted for linked PCs too (when there's no internet).
+  void applyRemote()
   return l
 }
 
@@ -248,14 +253,52 @@ async function probe(address: string): Promise<FoundPc> {
   return pc
 }
 
+/**
+ * What lets a linked PC keep working with this one without internet: this PC learns which llama.cpp files it would
+ * need (fetched now, while there's internet — services/llama/mirror.ts), and it learns this PC's own Wi-Fi network
+ * (remote/direct.ts) so it joins it by itself when there's no router.
+ */
+async function offlineReady(l: NodeLink): Promise<void> {
+  for (const tag of mirrorTags()) {
+    const need = (await l.call<LlamaNeed>('llama.need', { tag }, 30_000).catch(() => null)) as LlamaNeed | null
+    noteNodeNeed(l.id, tag, need)
+  }
+  scheduleMirror()
+  await shareWifi(l)
+}
+
+async function shareWifi(l: NodeLink): Promise<void> {
+  if (!l.online) return
+  const w = directForLinked()
+  const done = w ? l.call('wifi.remember', { ssid: w.ssid, pass: w.pass }, 60_000) : l.call('wifi.forget', { ssid: lastShared.get(l.id) ?? '' }, 30_000)
+  await done.then(
+    (r) => {
+      if (w) lastShared.set(l.id, w.ssid)
+      else lastShared.delete(l.id)
+      const note = (r as { note?: string } | null)?.note
+      if (w && note) wifiNotes.set(l.id, note)
+      else wifiNotes.delete(l.id)
+      changed()
+    },
+    // An older Stitch there doesn't know these: it simply doesn't join by itself.
+    (err: Error) => {
+      if (!/Unknown request/.test(err.message)) console.warn(`[cluster] ${l.rec.name}: own Wi-Fi: ${err.message}`)
+    }
+  )
+}
+const lastShared = new Map<string, string>()
+const wifiNotes = new Map<string, string>()
+
 async function unlink(id: string): Promise<void> {
   const l = links.get(id)
   if (l?.online) await l.call('unlink', {}, 5000).catch(() => {})
+  forgetNodeBuild(id)
   modelsForget(id)
   voiceForget(id)
   l?.close()
   links.delete(id)
   forgetNode(id)
+  void applyRemote()
   // Drop the node from the GPU layout and the text engine.
   const s = getSettings()
   const assign = Object.fromEntries(Object.entries(s.gpu.assign).map(([k, v]) => [k, typeof v === 'object' && v && v.node === id ? 'auto' : v]))
@@ -307,6 +350,22 @@ export function registerCluster(): void {
   handle('cluster:unlink', (id) => unlink(id))
   handle('cluster:revokeMain', (id) => revokeMain(id))
   registerClusterModels((id) => links.get(id))
+  // Linked PCs: their builds kept here, this PC's own Wi-Fi hosted for them too when there's no internet.
+  addMirrorAudience(() => links.size > 0)
+  // A new build here: linked PCs say what they'd need for it before the mirror looks.
+  addMirrorRefresher(async (tags) => {
+    for (const l of links.values()) {
+      if (!l.online) continue
+      for (const tag of tags) {
+        if (knowsNeed(l.id, tag)) continue
+        noteNodeNeed(l.id, tag, (await l.call<LlamaNeed>('llama.need', { tag }, 30_000).catch(() => null)) as LlamaNeed | null)
+      }
+    }
+  })
+  setDirectAudience(() => role() === 'main' && links.size > 0)
+  onDirectShare(() => {
+    for (const l of links.values()) void shareWifi(l)
+  })
   registerVoiceRemote((id) => links.get(id), () => [...links.values()])
   handle('cluster:nodeLogs', async (id, kind, gpu) => {
     const l = links.get(id)

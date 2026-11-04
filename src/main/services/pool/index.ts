@@ -8,19 +8,23 @@
 //   GET  /api/worker/link  (Bearer, Upgrade: stitch-worker)              JSON lines: hello / info / svc / res / pipe-failed
 //                                                                         ⇄ req / config / open / ping
 //   GET  /api/worker/pipe?id=  (Bearer, Upgrade: stitch-pipe)            a connection the worker opened back to this PC
+//   GET  /api/worker/build/<tag>/<name>  (Bearer)                         this PC's copy of the llama.cpp build it needs
+//                                                                         (services/llama/mirror.ts) — so it joins with no internet
+// The config it gets lists every address of this PC (it finds a changed one by broadcast, like phones — remote/beacon.ts)
+// and this PC's own Wi-Fi network (remote/direct.ts), which it remembers to join when there's no router.
 // Nothing on the device listens on the network: its rpc-server / llama-server bind its loopback. When llama.cpp here
 // connects to the local port that stands for one of them, this PC asks the worker (`open`) to connect back and splices
 // the two (`BackTunnel`). What a device lends: memory for this PC's text model (llama.cpp RPC at this PC's exact build —
 // `poolHosts` feeds the text engine's devices, slow CPU devices last) and whole jobs on its own models (a connector
 // `pool-<id>` over its llama-server's router).
-import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createServer, type Server, type Socket } from 'node:net'
 import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { app } from 'electron'
-import { DEFAULT_POLICY, poolAssets, poolAvailable, poolKind, poolRam, type PoolDevice, type PoolInfo, type PoolPairing, type PoolPolicy, type PoolService } from '@shared/pool'
+import { DEFAULT_POLICY, poolAssets, poolAvailable, poolKind, poolRam, type OfflineReadiness, type PoolDevice, type PoolInfo, type PoolPairing, type PoolPolicy, type PoolService } from '@shared/pool'
 import type { LlmConnector, LlmModelInfo } from '@shared/types'
 import { emit, handle } from '../../ipc'
 import { db } from '../../store'
@@ -28,8 +32,9 @@ import { lanRequest } from '../../cluster/node'
 import { pipeBoth } from '../../cluster/tunnel'
 import { hashToken, pcId } from '../../remote/devices'
 import { localHosts, pcName, type Limiter, type NodeEndpoints } from '../../remote/server'
-import { applyRemote, remotePort, setWorkerEndpoints } from '../../remote'
-import { installedLlama, llamaReleaseFiles } from '../llama/install'
+import { applyRemote, directForLinked, localUrls, remotePort, setWorkerEndpoints } from '../../remote'
+import { installedLlama, listLlamaBuilds, llamaReleaseFiles, savedRelease } from '../llama/install'
+import { addMirrorAudience, addMirrorProvider, mirrorFile, mirrorHas, mirrorStream, scheduleMirror, setFixedBuildTags, type MirrorNeed } from '../llama/mirror'
 
 const PAIR_MS = 10 * 60_000
 const PIPE_WAIT = 20_000
@@ -172,6 +177,7 @@ class WorkerConn {
           rec.lastSeen = Date.now()
           save()
         }
+        if (lasting) scheduleMirror()
       }
       if (m.t === 'hello') {
         const s = m.services as WorkerConn['services'] | undefined
@@ -264,6 +270,7 @@ function cleanInfo(v: unknown): PoolInfo | undefined {
   if (i.ownBuild) out.ownBuild = true
   if (typeof i.fixedBuild === 'string' && /^b\d{1,8}$/.test(i.fixedBuild)) out.fixedBuild = i.fixedBuild
   if (typeof i.thermal === 'string') out.thermal = str(i.thermal, 20)
+  if (typeof i.wifi === 'string') out.wifi = str(i.wifi, 140)
   return out
 }
 
@@ -276,7 +283,8 @@ function stableSig(i: PoolInfo): string {
 
 interface Build {
   tag: string
-  files: { name: string; url: string; sha256?: string; size: number }[]
+  /** `pc` = this PC has it (GET /api/worker/build/<tag>/<name>): the device fetches it here first. */
+  files: { name: string; url: string; sha256?: string; size: number; pc?: boolean }[]
 }
 
 async function buildFor(rec: StoredDevice, tag: string): Promise<Build> {
@@ -287,8 +295,34 @@ async function buildFor(rec: StoredDevice, tag: string): Promise<Build> {
   const all = await llamaReleaseFiles(tag)
   const names = poolAssets(tag, info, all.map((f) => f.name))
   if (!names) throw new Error(`llama.cpp has no build for ${rec.name} (${info.platform} ${info.arch})`)
-  return { tag, files: names.map((n) => all.find((f) => f.name === n)!) }
+  return { tag, files: names.map((n) => ({ ...all.find((f) => f.name === n)!, ...(mirrorFile(tag, n) ? { pc: true } : {}) })) }
 }
+
+/** The files a device needs for `tag`, or null when that's not known (no release list here yet). */
+async function needsOf(rec: StoredDevice, tag: string): Promise<string[] | null> {
+  const info = rec.info
+  if (!info || info.ownBuild || info.fixedBuild || info.builds?.includes(tag)) return []
+  const all = await llamaReleaseFiles(tag).catch(() => null)
+  return all ? (poolAssets(tag, info, all.map((f) => f.name)) ?? []) : null
+}
+
+/** What reaches every device in its config besides the build: this PC's addresses, its own Wi-Fi, and the worker
+ *  version this Stitch ships (an installed older one updates itself from here — no internet needed). */
+function linkConfig(): { urls: string[]; wifi: { ssid: string; pass: string } | null; worker?: { version: string; sha256: string } } {
+  return { urls: localUrls(), wifi: directForLinked() ?? null, worker: shippedWorker() }
+}
+
+let shipped: { version: string; sha256: string } | undefined | null = null
+function shippedWorker(): { version: string; sha256: string } | undefined {
+  if (shipped === null) {
+    const p = workerFile('stitch_worker.py')
+    const text = p ? readFileSync(p) : undefined
+    const version = text && /^VERSION = '([\d.]+)'/m.exec(text.toString('utf8'))?.[1]
+    shipped = text && version ? { version, sha256: createHash('sha256').update(text).digest('hex') } : undefined
+  }
+  return shipped
+}
+let lastLinkSig = ''
 
 /** The build and limits a device works under, sent when it links and when they change. */
 async function pushConfig(conn: WorkerConn): Promise<void> {
@@ -301,7 +335,7 @@ async function pushConfig(conn: WorkerConn): Promise<void> {
       console.warn(`[pool] ${rec.name}: ${err.message}`)
       return undefined
     })
-  conn.send({ t: 'config', build, policy: rec.policy })
+  conn.send({ t: 'config', build, policy: rec.policy, ...linkConfig() })
 }
 
 // ─── Pipes back from a device ────────────────────────────────────────────────
@@ -444,8 +478,49 @@ function view(rec: StoredDevice): PoolDevice {
     why: a.why,
     lending: lendingNow.has(rec.id),
     connectorId: llm ? `pool-${rec.id}` : undefined,
-    address: conn?.ip ?? rec.address
+    address: conn?.ip ?? rec.address,
+    offline: readiness(rec),
+    update: updateFor(rec)
   }
+}
+
+const older = (a: string, b: string): boolean => {
+  const x = a.split('.').map(Number)
+  const y = b.split('.').map(Number)
+  if (x.some(Number.isNaN) || y.some(Number.isNaN)) return false
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) < (y[i] ?? 0)
+  return false
+}
+
+/** Workers from 1.1.0 on update themselves from this PC; older ones need the install command once more. */
+function updateFor(rec: StoredDevice): PoolDevice['update'] {
+  const v = rec.info?.worker
+  const sw = shippedWorker()
+  if (rec.phone || !v || !sw || !older(v, sw.version) || !older(v, '1.1.0')) return undefined
+  const url = localUrls()[0] ?? `http://127.0.0.1:${remotePort()}`
+  return { from: v, to: sw.version, command: `curl -fsSL ${url}/api/worker/install.sh | sh -s -- update`, windows: `& ([scriptblock]::Create((irm ${url}/api/worker/install.ps1))) update` }
+}
+
+const readyCache = new Map<string, { at: number; v: OfflineReadiness | undefined }>()
+
+/** Can it lend with no internet (its build is on it, or kept here for it)? Looked at no more than every 15 s. */
+function readiness(rec: StoredDevice): OfflineReadiness | undefined {
+  const tag = installedLlama()?.tag
+  const info = rec.info
+  if (!tag || !info) return undefined
+  const key = `${rec.id}:${tag}:${info.builds?.join()}:${info.fixedBuild ?? ''}`
+  const hit = readyCache.get(key)
+  if (hit && Date.now() - hit.at < 15_000) return hit.v
+  let v: OfflineReadiness | undefined
+  if (info.ownBuild || info.builds?.includes(tag)) v = 'ready'
+  else if (info.fixedBuild) v = listLlamaBuilds().some((b) => b.tag === info.fixedBuild) ? 'ready' : 'needs-internet'
+  else {
+    const r = savedRelease(tag)
+    const names = r ? poolAssets(tag, info, r.assets.map((a) => a.name)) : null
+    v = !r ? 'needs-internet' : names ? (mirrorHas(tag, names) ? 'ready' : 'needs-internet') : undefined
+  }
+  readyCache.set(key, { at: Date.now(), v })
+  return v
 }
 
 export function poolDevices(): PoolDevice[] {
@@ -691,6 +766,28 @@ async function http(req: IncomingMessage, res: ServerResponse, ctx: { ip: string
     void applyRemote()
     return true
   }
+  const built = /^build\/(b\d{1,8})\/([\w.+-]{1,120})$/.exec(name)
+  if (req.method === 'GET' && built) {
+    if (ctx.limiter.blocked(ctx.ip)) {
+      json(res, 429, { error: 'Too many attempts' })
+      return true
+    }
+    if (!deviceForToken(bearer(req))) {
+      ctx.limiter.fail(ctx.ip)
+      json(res, 401, { error: 'Unauthorized' })
+      return true
+    }
+    const f = mirrorStream(built[1], built[2])
+    if (!f) {
+      json(res, 404, { error: `This PC doesn’t have ${built[2]}` })
+      return true
+    }
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': String(f.size), 'Cache-Control': 'no-store' })
+    const s = f.stream()
+    s.on('error', () => res.destroy())
+    s.pipe(res)
+    return true
+  }
   json(res, 404, { error: 'Not found' })
   return true
 }
@@ -834,13 +931,34 @@ export function registerPool(): void {
   })
   handle('pool:remove', (id) => removeDevice(id))
 
-  // Heartbeat: a ping every 15 s; a device silent for 40 s is offline.
+  // Heartbeat: a ping every 15 s; a device silent for 40 s is offline. This PC's addresses or its own Wi-Fi changed
+  // (it went offline and hosts one now): every device hears it.
   setInterval(() => {
+    const sig = JSON.stringify(linkConfig())
+    const fresh = sig !== lastLinkSig
+    lastLinkSig = sig
     for (const c of conns.values()) {
       if (Date.now() - c.lastHeard > SILENT_MS) c.close()
-      else c.send({ t: 'ping' })
+      else {
+        c.send({ t: 'ping' })
+        if (fresh) void pushConfig(c)
+      }
     }
   }, 15_000).unref()
+
+  // Builds for the devices, kept here while there's internet (services/llama/mirror.ts).
+  addMirrorAudience(() => load().devices.length > 0)
+  addMirrorProvider(async (tags) => {
+    const out: MirrorNeed[] = []
+    for (const rec of load().devices) for (const tag of tags) {
+      const names = await needsOf(rec, tag)
+      out.push(names ? { tag, names } : null)
+    }
+    return out
+  })
+  // The phone app lends with the one build in its APK: this PC keeps that build installed too.
+  setFixedBuildTags(() => [...new Set(load().devices.filter((d) => d.policy.rpc && d.info?.fixedBuild).map((d) => d.info!.fixedBuild!))])
+  scheduleMirror(90_000)
 
   if (load().devices.length) {
     // Connectors for whole jobs exist from the start (their ports change per run).

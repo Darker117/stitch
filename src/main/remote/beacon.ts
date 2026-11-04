@@ -3,8 +3,10 @@
 // can connect to the address the answer came from. Only senders on private, Tailscale or link-local addresses are
 // answered, and nothing secret is sent — connecting still needs the phone's token.
 import { createSocket, type RemoteInfo, type Socket } from 'node:dgram'
+import { app } from 'electron'
 
-export const BEACON_PORT = 47846
+/** Dev tests move it (STITCH_BEACON_PORT) so they never answer for, or to, the Stitch in real use. */
+export const BEACON_PORT = (!app.isPackaged && Number(process.env.STITCH_BEACON_PORT)) || 47846
 
 function nearby(ip: string): boolean {
   const [a, b] = ip.replace(/^::ffff:/, '').split('.').map(Number)

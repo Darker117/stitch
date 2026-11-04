@@ -1,6 +1,7 @@
 // Settings → Phone → Direct connection: when the phone and this PC are in the same place with no router or internet
 // between them, the PC hosts a small Wi-Fi network of its own and the phone app joins it (`src/main/remote/direct.ts`,
 // `mobile/src/bridge/net.ts`). Same Wi-Fi without internet needs nothing: the phone keeps to the Wi-Fi and finds the PC.
+// Linked PCs and lending devices learn the network too (`shareDirect`) and join it by themselves when there's no router.
 import { useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { AlertTriangle, RadioTower, Wifi } from 'lucide-react'
@@ -8,7 +9,7 @@ import type { DirectWifiMode, RemoteStatus } from '@shared/ipc'
 import { errorText, invoke } from '@/lib/api'
 import { ease } from '@/lib/motion'
 import { Button } from '@/components/ui/button'
-import { Segmented } from '@/components/ui/controls'
+import { Segmented, SwitchRow } from '@/components/ui/controls'
 import { Badge, SectionTitle, StatusDot } from '@/components/ui/misc'
 import { toast } from '@/stores/toast'
 
@@ -109,6 +110,20 @@ export function DirectWifi({ status, onStatus }: { status: RemoteStatus; onStatu
                 <AlertTriangle className="mt-px size-3.5 shrink-0 text-warning" /> The PC doesn’t need to join a Wi-Fi network — its Wi-Fi only has to be on. It stays wired to your router as before.
               </p>
             )}
+            <div className="mt-3">
+              <SwitchRow
+                label="Linked PCs and lending devices join it too"
+                help="They remember this network and switch to it by themselves only when they have no other — so a Raspberry Pi or another PC keeps lending with no router around. Phones always can."
+                checked={status.shareDirect !== false}
+                onChange={async (on) => {
+                  try {
+                    onStatus(await invoke('remote:setShareDirect', on))
+                  } catch (err) {
+                    toast.error('Direct connection', errorText(err))
+                  }
+                }}
+              />
+            </div>
           </motion.div>
         )}
       </AnimatePresence>

@@ -10,16 +10,21 @@ Windows PC without Stitch. Nothing but the standard library.
     python3 stitch_worker.py status | unpair
 
 What it lends, only while Stitch asks and this device's limits allow (charging, not too warm — the PC sets them):
-- memory for the PC's text model: llama.cpp's rpc-server at the PC's exact llama.cpp build (downloaded from
-  github.com/ggml-org/llama.cpp, SHA-256 checked) holds some of the model's layers;
+- memory for the PC's text model: llama.cpp's rpc-server at the PC's exact llama.cpp build (from the PC itself, else
+  github.com/ggml-org/llama.cpp — SHA-256 checked either way) holds some of the model's layers;
 - whole jobs: llama-server over the GGUF models in its models folder (~/.stitch-worker/models), loaded on demand.
 
 Nothing here listens on the network: rpc-server and llama-server bind 127.0.0.1, and the PC reaches them only through
 connections this worker opens to it, each with its token (one per device, revocable from either side).
 
+No internet needed once paired: the PC hands over the llama.cpp build it runs, a changed PC address is found again
+(every address the PC has, then a broadcast it answers — UDP 47846), and the PC's own Wi-Fi network (the one it hosts
+when there's no router) is remembered as a last-resort network where this device lets it (NetworkManager, Windows).
+
 Options (before the command): --dir DIR (STITCH_WORKER_DIR, default ~/.stitch-worker), --llama-dir DIR
 (STITCH_WORKER_LLAMA: a llama.cpp build of your own instead of the download — it must be the PC's exact build),
---models DIR (more GGUF models), --name NAME, --threads N.
+--models DIR (more GGUF models), --name NAME, --threads N. STITCH_WORKER_WIFI_DRYRUN=1: describe the Wi-Fi it would
+remember instead of changing anything (tests).
 """
 
 import argparse
@@ -40,9 +45,10 @@ import urllib.request
 import zipfile
 from urllib.parse import quote, urlparse
 
-VERSION = '1.0.0'
+VERSION = '1.1.0'
 RELEASES = 'https://github.com/ggml-org/llama.cpp/releases/download/'
 GB = 1024 ** 3
+BEACON_PORT = 47846
 
 ARGS = None
 
@@ -342,6 +348,8 @@ def device_info():
         info['tempC'] = round(t, 1)
     if ARGS.llama_dir or os.environ.get('STITCH_WORKER_LLAMA'):
         info['ownBuild'] = True
+    if WIFI['state']:
+        info['wifi'] = WIFI['state']
     return info
 
 
@@ -484,11 +492,9 @@ def extract(archive, dest):
                 t.extractall(dest)
 
 
-def download(url, dest, sha256, size, progress):
-    if not url.startswith(RELEASES):
-        raise ValueError('builds come from github.com/ggml-org/llama.cpp only')
+def download(url, dest, sha256, size, progress, headers=None):
     part = dest + '.part'
-    req = urllib.request.Request(url, headers={'User-Agent': f'Stitch-Worker/{VERSION}'})
+    req = urllib.request.Request(url, headers={'User-Agent': f'Stitch-Worker/{VERSION}', **(headers or {})})
     h = hashlib.sha256()
     got = 0
     with urllib.request.urlopen(req, timeout=60) as r, open(part, 'wb') as f:
@@ -510,7 +516,31 @@ def download(url, dest, sha256, size, progress):
     os.replace(part, dest)
 
 
-def ensure_build(build, progress):
+def fetch_build_file(f, tag, dest, progress, source):
+    """One file of the build: from the PC (it keeps a copy for devices — no internet needed), else from GitHub."""
+    name = os.path.basename(f['name'])
+    tries = []
+    if f.get('pc') and source:
+        pc, token = source
+        tries.append((f'{pc.rstrip("/")}/api/worker/build/{quote(tag)}/{quote(name)}', {'Authorization': f'Bearer {token}'}, 'the PC'))
+    url = f.get('url') or ''
+    if url.startswith(RELEASES):
+        tries.append((url, None, 'github.com'))
+    if not tries:
+        raise ValueError('builds come from the PC or github.com/ggml-org/llama.cpp only')
+    err = None
+    for u, h, where in tries:
+        try:
+            log(f'getting {name} from {where}')
+            download(u, dest, f.get('sha256'), f.get('size', 0), progress, h)
+            return
+        except Exception as e:  # the next source, then give up
+            err = e
+            log(f'{name} from {where}: {e}')
+    raise err
+
+
+def ensure_build(build, progress, source=None):
     """The directory with rpc-server + llama-server for the PC's exact llama.cpp build."""
     own = ARGS.llama_dir or os.environ.get('STITCH_WORKER_LLAMA')
     if own:
@@ -535,8 +565,10 @@ def ensure_build(build, progress):
     for f in files:
         name = os.path.basename(f['name'])
         dest = os.path.join(work, name)
-        log(f'downloading {name}')
-        download(f['url'], dest, f.get('sha256'), f.get('size', 0), lambda p, base=done, n=f.get('size', 0): progress((base + p * n) / total))
+        try:
+            fetch_build_file(f, tag, dest, lambda p, base=done, n=f.get('size', 0): progress((base + p * n) / total), source)
+        except Exception as e:
+            raise RuntimeError(f'Couldn’t get llama.cpp {tag}: {e}')
         done += f.get('size', 0)
         extract(dest, tmp)
     rpc = find_bin(tmp, ['ggml-rpc-server', 'rpc-server'])
@@ -626,6 +658,7 @@ class Worker:
         self.build = None
         self.policy = {}
         self.closing = False
+        self.updating = False
 
     # ── wire ──
 
@@ -692,7 +725,7 @@ class Worker:
             s.state = 'installing'
             self.svc(s)
             try:
-                bindir = ensure_build(args, lambda p: (setattr(s, 'progress', round(p, 3)), self.svc(s)))
+                bindir = ensure_build(args, lambda p: (setattr(s, 'progress', round(p, 3)), self.svc(s)), (self.cfg['pc'], self.cfg['token']))
             except Exception as e:
                 s.state = 'error'
                 s.error = str(e)
@@ -740,7 +773,7 @@ class Worker:
             s.state = 'installing'
             self.svc(s)
             try:
-                bindir = ensure_build(self.build or {}, lambda p: (setattr(s, 'progress', round(p, 3)), self.svc(s)))
+                bindir = ensure_build(self.build or {}, lambda p: (setattr(s, 'progress', round(p, 3)), self.svc(s)), (self.cfg['pc'], self.cfg['token']))
             except Exception as e:
                 s.state = 'error'
                 s.error = str(e)
@@ -785,6 +818,16 @@ class Worker:
         elif t == 'config':
             self.build = msg.get('build') or self.build
             self.policy = msg.get('policy') or self.policy
+            urls = [u for u in (msg.get('urls') or []) if isinstance(u, str) and u.startswith('http://')][:12]
+            if urls and urls != self.cfg.get('urls'):
+                self.cfg['urls'] = urls
+                write_json(config_path(), self.cfg, private=True)
+            if 'wifi' in msg:
+                threading.Thread(target=remember_wifi, args=(self.cfg, msg.get('wifi')), daemon=True).start()
+            w = msg.get('worker')
+            if isinstance(w, dict) and newer(str(w.get('version', '')), VERSION) and not self.updating:
+                self.updating = True
+                threading.Thread(target=self.self_update, args=(w,), daemon=True).start()
             if self.llm.running() and not self.policy.get('jobs', True):
                 self.llm.stop()
                 self.svc(self.llm)
@@ -847,8 +890,38 @@ class Worker:
             local.sendall(rest)
         splice(local, remote)
 
+    def self_update(self, w):
+        """A newer worker ships with Stitch on the PC: take it from there (SHA-256 checked) and start again on it.
+        Only an installed copy (the one in this device's Stitch Worker folder) replaces itself."""
+        me = os.path.abspath(__file__)
+        if os.path.dirname(me) != home() or os.environ.get('STITCH_WORKER_NO_UPDATE') == '1':
+            return
+        try:
+            req = urllib.request.Request(self.cfg['pc'].rstrip('/') + '/api/worker/stitch_worker.py', headers={'User-Agent': f'Stitch-Worker/{VERSION}'})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                data = r.read(4 * 1024 * 1024)
+            if hashlib.sha256(data).hexdigest() != str(w.get('sha256', '')).lower():
+                raise ValueError('it didn’t match its SHA-256')
+            tmp = me + '.new'
+            with open(tmp, 'wb') as f:
+                f.write(data)
+            os.replace(tmp, me)
+        except Exception as e:
+            log(f'couldn’t update to {w.get("version")}: {e}')
+            return
+        log(f'updated to Stitch Worker {w.get("version")} from the PC — starting again')
+        for s in (self.rpc, self.llm):
+            s.stop()
+        try:
+            if self.sock:
+                self.sock.close()
+        except OSError:
+            pass
+        os.execv(sys.executable, [sys.executable, me] + sys.argv[1:])
+
     def forget(self):
         self.closing = True
+        forget_wifi(self.cfg)
         stops = [threading.Thread(target=s.stop) for s in (self.rpc, self.llm)]
         for t in stops:
             t.start()
@@ -862,8 +935,29 @@ class Worker:
 
     # ── staying linked ──
 
+    def connect(self):
+        """The link, at the PC's last address, any other it has, or the one it answers a broadcast from."""
+        tried = []
+        first_err = None
+        for pc in [self.cfg['pc']] + [u for u in (self.cfg.get('urls') or []) if u != self.cfg['pc']]:
+            tried.append(pc)
+            try:
+                return pc, upgrade(pc, '/api/worker/link', self.cfg['token'], 'stitch-worker', timeout=6)
+            except Refused:
+                raise
+            except (OSError, ConnectionError) as e:
+                first_err = first_err or e
+        found = find_pc(self.cfg.get('pcId'), self.cfg['pc'])
+        if found and found not in tried:
+            log(f'found the PC at {found}')
+            return found, upgrade(found, '/api/worker/link', self.cfg['token'], 'stitch-worker')
+        raise first_err or ConnectionError('the PC isn’t reachable')
+
     def session(self):
-        s, rest = upgrade(self.cfg['pc'], '/api/worker/link', self.cfg['token'], 'stitch-worker')
+        pc, (s, rest) = self.connect()
+        if pc != self.cfg['pc']:
+            self.cfg['pc'] = pc
+            write_json(config_path(), self.cfg, private=True)
         s.settimeout(45)
         self.sock = s
         log(f'linked to {self.cfg.get("pcName") or self.cfg["pc"]}')
@@ -916,6 +1010,154 @@ class Worker:
 
 
 # ─── Commands ────────────────────────────────────────────────────────────────
+
+
+def newer(a, b):
+    """Is version a newer than b? ('1.10.0' > '1.9.2')"""
+    try:
+        return tuple(int(x) for x in a.split('.')) > tuple(int(x) for x in b.split('.'))
+    except ValueError:
+        return False
+
+
+def find_pc(pc_id, last):
+    """Ask the network where the PC is (its address changed, or it hosts its own Wi-Fi now): it answers its id."""
+    if not pc_id:
+        return None
+    port = int(os.environ.get('STITCH_BEACON_PORT') or BEACON_PORT)
+    msg = json.dumps({'app': 'stitch', 't': 'where', 'id': pc_id}).encode()
+    targets = {'255.255.255.255'}
+    host = urlparse(last).hostname or ''
+    parts = host.split('.')
+    if len(parts) == 4 and all(x.isdigit() for x in parts):
+        targets.add('.'.join(parts[:3] + ['255']))
+    if os.environ.get('STITCH_BEACON_PORT'):
+        targets.add('127.0.0.1')
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        s.settimeout(1.5)
+        for _ in range(2):
+            for t in targets:
+                try:
+                    s.sendto(msg, (t, port))
+                except OSError:
+                    pass
+            end = time.time() + 1.5
+            while time.time() < end:
+                try:
+                    data, (ip, _p) = s.recvfrom(2048)
+                except socket.timeout:
+                    break
+                except OSError:
+                    return None
+                try:
+                    a = json.loads(data)
+                except ValueError:
+                    continue
+                if a.get('app') == 'stitch' and a.get('t') == 'pc' and a.get('id') == pc_id and isinstance(a.get('port'), int):
+                    return f'http://{ip}:{a["port"]}'
+    finally:
+        s.close()
+    return None
+
+
+# ─── The PC's own Wi-Fi ──────────────────────────────────────────────────────
+
+WIFI = {'state': None, 'key': None}
+
+
+def wifi_dry():
+    return os.environ.get('STITCH_WORKER_WIFI_DRYRUN') == '1'
+
+
+def remember_wifi(cfg, wifi):
+    """Remember the network the PC hosts when there's no router, as a last resort: joined only when nothing else is."""
+    try:
+        if not wifi:
+            forget_wifi(cfg)
+            return
+        ssid, pw = str(wifi.get('ssid', '')), str(wifi.get('pass', ''))
+        if not ssid.startswith('Stitch-') or len(ssid) > 48 or not all(c.isalnum() or c == '-' for c in ssid) or not (8 <= len(pw) <= 63 and pw.isalnum()):
+            return
+        key = hashlib.sha256(f'{ssid}\n{pw}'.encode()).hexdigest()
+        if cfg.get('wifi') == key:
+            WIFI['state'] = WIFI['state'] or 'known'
+            return
+        name = f'stitch-{cfg.get("pcId") or "pc"}'[:32]
+        if wifi_dry():
+            log(f'(dry run) would remember {ssid} as a last-resort network')
+            WIFI['state'] = 'known'
+        elif is_android():
+            WIFI['state'] = 'unsupported'
+        elif sys.platform.startswith('linux') and shutil.which('nmcli'):
+            exists = subprocess.run(['nmcli', '-t', '-f', 'NAME', 'connection', 'show'], capture_output=True, text=True, timeout=20).stdout.split('\n')
+            args = ['ssid', ssid, 'wifi-sec.key-mgmt', 'wpa-psk', 'wifi-sec.psk', pw, 'connection.autoconnect', 'yes', 'connection.autoconnect-priority', '-50']
+            cmd = ['nmcli', 'connection', 'modify', name] + args if name in exists else ['nmcli', 'connection', 'add', 'type', 'wifi', 'con-name', name, 'ifname', '*'] + args
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            WIFI['state'] = 'known' if r.returncode == 0 else f'not allowed: {(r.stderr or r.stdout).strip()[:120]}'
+        elif os.name == 'nt':
+            WIFI['state'] = windows_wifi(ssid, pw)
+        elif sys.platform == 'darwin':
+            dev = None
+            out = subprocess.run(['networksetup', '-listallhardwareports'], capture_output=True, text=True, timeout=20).stdout.split('\n')
+            for i, line in enumerate(out):
+                if line.strip() in ('Hardware Port: Wi-Fi', 'Hardware Port: AirPort') and i + 1 < len(out):
+                    dev = out[i + 1].split(':', 1)[-1].strip()
+            if not dev:
+                WIFI['state'] = 'no Wi-Fi'
+            else:
+                r = subprocess.run(['networksetup', '-addpreferredwirelessnetworkatindex', dev, ssid, '999', 'WPA2', pw], capture_output=True, text=True, timeout=30)
+                WIFI['state'] = 'known' if r.returncode == 0 else 'needs an administrator — join it by hand when there’s no router'
+        else:
+            WIFI['state'] = 'unsupported'
+        if WIFI['state'] == 'known':
+            cfg['wifi'] = key
+            cfg['wifiSsid'] = ssid
+            write_json(config_path(), cfg, private=True)
+            log(f'remembered {ssid} — joined only when there’s no other network')
+    except Exception as e:
+        WIFI['state'] = f'failed: {str(e)[:120]}'
+
+
+def windows_wifi(ssid, pw):
+    xml = ('<?xml version="1.0"?>\n<WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1">'
+           f'<name>{ssid}</name><SSIDConfig><SSID><name>{ssid}</name></SSID></SSIDConfig><connectionType>ESS</connectionType>'
+           '<connectionMode>auto</connectionMode><autoSwitch>false</autoSwitch><MSM><security><authEncryption>'
+           '<authentication>WPA2PSK</authentication><encryption>AES</encryption><useOneX>false</useOneX></authEncryption>'
+           f'<sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>{pw}</keyMaterial></sharedKey>'
+           '</security></MSM></WLANProfile>')
+    path = os.path.join(home(), f'wifi-{os.getpid()}.xml')
+    try:
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(xml)
+        r = subprocess.run(['netsh', 'wlan', 'add', 'profile', f'filename={path}', 'user=current'], capture_output=True, text=True, timeout=30)
+        return 'known' if r.returncode == 0 else 'no Wi-Fi'
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def forget_wifi(cfg):
+    ssid = cfg.get('wifiSsid')
+    if not ssid:
+        return
+    name = f'stitch-{cfg.get("pcId") or "pc"}'[:32]
+    if not wifi_dry():
+        try:
+            if sys.platform.startswith('linux') and shutil.which('nmcli'):
+                subprocess.run(['nmcli', 'connection', 'delete', name], capture_output=True, timeout=20)
+            elif os.name == 'nt':
+                subprocess.run(['netsh', 'wlan', 'delete', 'profile', f'name={ssid}'], capture_output=True, timeout=20)
+        except Exception:
+            pass
+    cfg.pop('wifi', None)
+    cfg.pop('wifiSsid', None)
+    WIFI['state'] = None
+    write_json(config_path(), cfg, private=True)
+    log(f'forgot {ssid}')
 
 
 def cmd_pair(a):
@@ -996,7 +1238,9 @@ def cmd_service(_a):
             f.write('[Unit]\nDescription=Stitch Worker\nAfter=network-online.target\n\n[Service]\n'
                     f'ExecStart={" ".join(argv)}\nRestart=always\nRestartSec=5\nNice=5\n\n[Install]\nWantedBy=default.target\n')
         subprocess.run(['systemctl', '--user', 'daemon-reload'])
-        r = subprocess.run(['systemctl', '--user', 'enable', '--now', 'stitch-worker'])
+        r = subprocess.run(['systemctl', '--user', 'enable', 'stitch-worker'])
+        # restart, not start: run again (an update), it moves on to the new script.
+        r = subprocess.run(['systemctl', '--user', 'restart', 'stitch-worker']) if r.returncode == 0 else r
         if r.returncode == 0:
             print('Started, and it starts with this device. To keep it running without anyone signed in: sudo loginctl enable-linger $USER')
             return

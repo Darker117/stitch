@@ -400,6 +400,8 @@ export interface AnywhereStatus {
 }
 
 export interface RemoteStatus {
+  /** Linked PCs and lending devices learn the direct network too (settings.remote.shareDirect, default on). */
+  shareDirect?: boolean
   enabled: boolean
   running: boolean
   port: number
@@ -588,6 +590,11 @@ export interface LinkedNode {
   hardware?: PcHardware
   services: NodeService[]
   lastSeenAt?: number
+  /** Can it lend its GPUs to the text engine with no internet (services/llama/mirror.ts)? Unset = not known yet. */
+  offline?: 'ready' | 'needs-internet'
+  /** This PC's own Wi-Fi network as it remembers it: 'Remembered' / 'Already known' = it joins by itself when there's no
+   *  router; else why not. */
+  wifi?: string
 }
 
 /** A main that linked this node. */
@@ -1306,6 +1313,8 @@ export interface IpcInvoke {
   'remote:setAnywhere': [[mode: AnywhereMode, customUrl?: string], RemoteStatus]
   /** Direct Wi-Fi for phones (off / auto / on). */
   'remote:setDirect': [[mode: DirectWifiMode], RemoteStatus]
+  /** Linked PCs and lending devices remember this PC's own Wi-Fi and join it when there's no router (settings.remote.shareDirect). */
+  'remote:setShareDirect': [[on: boolean], RemoteStatus]
   /** Switch this PC's Wi-Fi radio on (for direct Wi-Fi; asks Windows, which may refuse). */
   'remote:wifiOn': [[], RemoteStatus]
   /** Phones: browse PC folders (no path = drives / home). */

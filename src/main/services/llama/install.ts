@@ -19,6 +19,7 @@ import { promisify } from 'node:util'
 import type { LlamaBuild, LlamaRuntime } from '@shared/llama'
 import type { LlamaFlavorSetting } from '@shared/types'
 import { emit } from '../../ipc'
+import { pretendOffline } from '../../online'
 import { getSettings } from '../../settings'
 
 const run = promisify(execFile)
@@ -48,14 +49,14 @@ interface BuildInfo {
   cudart?: { name: string; digest?: string; files: string[] }
 }
 
-interface Asset {
+export interface Asset {
   name: string
   size: number
   digest?: string
   browser_download_url: string
 }
 
-interface Release {
+export interface Release {
   tag_name: string
   draft: boolean
   prerelease: boolean
@@ -107,6 +108,11 @@ export function failNext(error: string): void {
   if (!n) return
   writeFileSync(nextMarker(), JSON.stringify({ ...n, failed: error.slice(0, 300) }, null, 2))
   changed()
+}
+
+/** Every complete build on disk, newest first. */
+export function listLlamaBuilds(): LlamaInstall[] {
+  return listBuilds()
 }
 
 function listBuilds(): LlamaInstall[] {
@@ -223,9 +229,8 @@ async function flavorOptions(): Promise<LlamaRuntime['flavors']> {
 
 // ─── GitHub releases ─────────────────────────────────────────────────────────
 
-function assetsFor(r: Release, flavor: LlamaFlavor): Asset[] | null {
+function assetsFor(r: Release, flavor: LlamaFlavor, a: 'x64' | 'arm64' = arch()): Asset[] | null {
   const tag = r.tag_name
-  const a = arch()
   if (flavor === 'cpu' || flavor === 'vulkan') {
     const x = r.assets.find((y) => y.name === `llama-${tag}-bin-win-${flavor}-${a}.zip`)
     return x ? [x] : null
@@ -238,36 +243,149 @@ function assetsFor(r: Release, flavor: LlamaFlavor): Asset[] | null {
   return rt ? [main.x, rt] : null
 }
 
+/** Dev builds can act as if the internet were gone (STITCH_OFFLINE=1): GitHub is never asked then. */
+function offlineCheck(): void {
+  if (pretendOffline()) throw new Error('No internet (STITCH_OFFLINE)')
+}
+
 async function gh<T>(path: string): Promise<T> {
+  offlineCheck()
   const res = await fetch(`${API}${path}`, { headers: { 'User-Agent': UA, Accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(20_000) })
   if (res.status === 403 || res.status === 429) throw new Error('GitHub is rate-limiting requests — try again in a few minutes.')
   if (!res.ok) throw new Error(`GitHub answered ${res.status} for llama.cpp releases`)
   return (await res.json()) as T
 }
 
-const releaseFiles = new Map<string, Promise<Release>>()
+// ─── Releases, remembered (so the files a build needs are known without internet) ───
+
+const releasesDir = (): string => join(llamaRoot(), 'releases')
+const releaseFile = (tag: string): string => join(releasesDir(), `${tag}.json`)
+const TAG_RE = /^b\d{1,8}$/
+
+/** Only what installing needs: the files, their sizes and digests. */
+function trimRelease(r: Release): Release {
+  return {
+    tag_name: r.tag_name,
+    draft: !!r.draft,
+    prerelease: !!r.prerelease,
+    published_at: r.published_at,
+    html_url: r.html_url,
+    assets: (r.assets ?? []).map((a) => ({ name: a.name, size: a.size, digest: a.digest, browser_download_url: a.browser_download_url }))
+  }
+}
+
+/** A release as remembered here (undefined = never seen). */
+export function savedRelease(tag: string): Release | undefined {
+  return TAG_RE.test(tag) ? readJson<Release>(releaseFile(tag)) : undefined
+}
+
+/**
+ * Remember a release another Stitch sent (a linked PC gets its main's, so it installs the same build with no
+ * internet). Checked: the tag, file names that look like llama.cpp's, sizes, SHA-256 digests.
+ */
+export function saveRelease(tag: string, r: unknown): void {
+  const x = r as Partial<Release> | null
+  if (!TAG_RE.test(tag) || !x || x.tag_name !== tag || !Array.isArray(x.assets) || x.assets.length > 200) throw new Error('Bad llama.cpp release')
+  const assets = x.assets.map((a) => {
+    if (!a || typeof a.name !== 'string' || !/^[\w.+-]{1,120}$/.test(a.name) || !Number.isSafeInteger(a.size) || a.size < 0) throw new Error('Bad llama.cpp release file')
+    if (a.digest !== undefined && !/^sha256:[0-9a-f]{64}$/i.test(String(a.digest))) throw new Error('Bad llama.cpp release digest')
+    const url = String(a.browser_download_url ?? '')
+    if (url && !url.startsWith(`${RELEASES}/download/`)) throw new Error('Bad llama.cpp release url')
+    return { name: a.name, size: a.size, digest: a.digest, browser_download_url: url }
+  })
+  mkdirSync(releasesDir(), { recursive: true })
+  writeFileSync(releaseFile(tag), JSON.stringify({ tag_name: tag, draft: false, prerelease: false, assets }))
+}
+
+const releaseFetches = new Map<string, Promise<Release>>()
+
+/** A release by tag: GitHub's answer when it's reachable (remembered), else the one remembered here. */
+export function releaseByTag(tag: string): Promise<Release> {
+  let p = releaseFetches.get(tag)
+  if (!p) {
+    p = gh<Release>(`/releases/tags/${encodeURIComponent(tag)}`).then(
+      (r) => {
+        const t = trimRelease(r)
+        try {
+          mkdirSync(releasesDir(), { recursive: true })
+          writeFileSync(releaseFile(tag), JSON.stringify(t))
+        } catch {
+          /* read-only: fine */
+        }
+        return t
+      },
+      (err: Error) => {
+        releaseFetches.delete(tag)
+        const saved = savedRelease(tag)
+        if (saved) return saved
+        throw new Error(`Couldn't get llama.cpp ${tag}'s file list (${err.message}) — it's fetched once, then works without internet`)
+      }
+    )
+    releaseFetches.set(tag, p)
+  }
+  return p
+}
+
+const sha256Of = (a: Asset): string | undefined => (a.digest?.startsWith('sha256:') ? a.digest.slice(7).toLowerCase() : undefined)
 
 /** A release's files (name, url, SHA-256, size): devices lending to this PC fetch the same build for their platform (services/pool). */
 export async function llamaReleaseFiles(tag: string): Promise<{ name: string; url: string; sha256?: string; size: number }[]> {
-  let p = releaseFiles.get(tag)
-  if (!p) {
-    p = gh<Release>(`/releases/tags/${encodeURIComponent(tag)}`)
-    releaseFiles.set(tag, p)
-    p.catch(() => releaseFiles.delete(tag))
+  const r = await releaseByTag(tag)
+  return r.assets.map((a) => ({ name: a.name, url: a.browser_download_url, sha256: sha256Of(a), size: a.size }))
+}
+
+/** The Windows files a build of `flavor` takes (CUDA 13 falls back to 12 on older tags), as in findRelease. */
+export function windowsAssets(r: Release, flavor: LlamaFlavor, a: 'x64' | 'arm64' = arch()): { assets: Asset[]; flavor: LlamaFlavor } | null {
+  for (const f of flavor === 'cuda13' ? (['cuda13', 'cuda12'] as LlamaFlavor[]) : [flavor]) {
+    const assets = assetsFor(r, f, a)
+    if (assets) return { assets, flavor: f }
   }
-  const r = await p
-  return r.assets.map((a) => ({ name: a.name, url: a.browser_download_url, sha256: a.digest?.startsWith('sha256:') ? a.digest.slice(7).toLowerCase() : undefined, size: a.size }))
+  return null
+}
+
+/** What a linked PC needs to run a main's build: whether it has it, its flavor and the CUDA runtimes it can reuse. */
+export interface LlamaNeed {
+  have: boolean
+  flavor: LlamaFlavor
+  arch: 'x64' | 'arm64'
+  cudart: { name: string; digest?: string }[]
+  online: boolean
+}
+
+export async function llamaNeed(tag: string, online: boolean): Promise<LlamaNeed> {
+  const cudart: LlamaNeed['cudart'] = []
+  for (const b of listBuilds()) {
+    const c = readJson<BuildInfo>(join(b.dir, 'stitch-build.json'))?.cudart
+    if (c && c.files.length && c.files.every((f) => existsSync(join(b.dir, f))) && !cudart.some((x) => x.name === c.name)) cudart.push({ name: c.name, digest: c.digest })
+  }
+  return { have: !!installedLlama(tag), flavor: await wantedFlavor(), arch: arch(), cudart, online }
+}
+
+/** Where a file pushed by the main lands: the folder install() takes its zips from. */
+export function pushedBuildFile(name: string): string {
+  if (!/^[\w.+-]{1,120}\.zip$/.test(name)) throw new Error('Bad file name')
+  return join(llamaRoot(), 'download', name)
+}
+
+/** Builds kept beside the one in use for devices that lend with one build only (services/llama/mirror.ts). */
+let keepTags: () => string[] = () => []
+export function setLlamaKeepTags(fn: () => string[]): void {
+  keepTags = fn
+}
+
+/** The zips of a build this PC installed: kept for linked PCs with the same flavor when they may need them. */
+let zipKeeper: ((tag: string, file: string) => boolean) | undefined
+export function setLlamaZipKeeper(fn: (tag: string, file: string) => boolean): void {
+  zipKeeper = fn
 }
 
 /** The release to install: an exact tag, or the newest build that has this flavor. */
 async function findRelease(flavor: LlamaFlavor, tag?: string): Promise<{ release: Release; assets: Asset[]; flavor: LlamaFlavor }> {
   if (tag) {
-    const r = await gh<Release>(`/releases/tags/${encodeURIComponent(tag)}`)
+    const r = await releaseByTag(tag)
     // Older tags may lack a flavor: CUDA 13 → CUDA 12 → CPU keeps a node able to join.
-    for (const f of flavor === 'cuda13' ? (['cuda13', 'cuda12'] as LlamaFlavor[]) : [flavor]) {
-      const assets = assetsFor(r, f)
-      if (assets) return { release: r, assets, flavor: f }
-    }
+    const hit = windowsAssets(r, flavor)
+    if (hit) return { release: r, assets: hit.assets, flavor: hit.flavor }
     throw new Error(`llama.cpp ${tag} has no Windows ${flavor} build`)
   }
   // "latest" is a source-only release; the binaries live on the bNNNNN build tags.
@@ -540,7 +658,8 @@ async function install(onProgress: InstallProgress, flavor: LlamaFlavor, tag?: s
   if (!complete(binDir)) throw new Error('The llama.cpp download did not contain rpc-server')
   const info: BuildInfo = { tag: release.tag_name, flavor: realFlavor, installedAt: Date.now(), cudart }
   writeFileSync(join(binDir, 'stitch-build.json'), JSON.stringify(info, null, 2))
-  for (const z of zips) rmSync(z.file, { force: true })
+  // A linked PC with the same flavor installs from these same zips — kept for it, else gone.
+  for (const z of zips) if (!zipKeeper?.(release.tag_name, z.file)) rmSync(z.file, { force: true })
   sizes.delete(`${release.tag_name}-${realFlavor}`)
   return result
 }
@@ -556,9 +675,16 @@ function reusableCudart(rt: Asset): { dir: string; files: string[] } | undefined
   return undefined
 }
 
+/** One release file into `file`, SHA-256 checked (used as it is when it's already there and checks out). */
+export function downloadAsset(a: Asset, file: string, onBytes: (n: number) => void): Promise<void> {
+  return download(a, file, onBytes)
+}
+
 async function download(a: Asset, file: string, onBytes: (n: number) => void): Promise<void> {
-  const want = a.digest?.startsWith('sha256:') ? a.digest.slice(7).toLowerCase() : undefined
-  if (existsSync(file) && statSync(file).size === a.size && want && (await sha256(file)) === want) return
+  const want = sha256Of(a)
+  // Already here (an interrupted install, or the main PC copied it over the network): checked, then used.
+  if (existsSync(file) && statSync(file).size === a.size && (!want || (await sha256(file)) === want)) return
+  offlineCheck()
   const res = await fetch(a.browser_download_url, { headers: { 'User-Agent': UA }, redirect: 'follow' })
   if (!res.ok || !res.body) throw new Error(`Couldn't download ${a.name} (${res.status})`)
   const hash = createHash('sha256')
@@ -654,8 +780,10 @@ export function setLlamaRunningDir(dir: string | undefined): void {
 function prune(keep: string): void {
   try {
     const nx = readJson<Next>(nextMarker())
+    // Builds devices lend with (the Stitch phone app's fixed one) stay: without internet they couldn't come back.
+    const held = new Set(keepTags())
     const dirs = readdirSync(llamaRoot(), { withFileTypes: true })
-      .filter((e) => e.isDirectory() && BUILD_RE.test(e.name))
+      .filter((e) => e.isDirectory() && BUILD_RE.test(e.name) && !held.has(BUILD_RE.exec(e.name)![1]))
       .map((e) => join(llamaRoot(), e.name))
       .filter((p) => !keep.startsWith(p) && !(nx && !nx.failed && nx.dir.startsWith(p)) && !(runningDir && runningDir.startsWith(p)))
       .map((p) => ({ p, t: statSync(p).mtimeMs }))

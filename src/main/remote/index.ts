@@ -41,8 +41,35 @@ const direct = new DirectWifi(
   }
 )
 
-// Phones on a network without internet find this PC by broadcast.
-const beacon = new Beacon(() => (server.running && getSettings().remote.enabled ? { id: pcId(), name: pcName(), port: server.port } : null))
+// Phones and lending devices on a network without internet find this PC by broadcast.
+const beacon = new Beacon(() => (server.running && (getSettings().remote.enabled || workersWanted()) ? { id: pcId(), name: pcName(), port: server.port } : null))
+
+/** Linked PCs (this PC as their main): its own Wi-Fi is hosted for them too (cluster/index.ts). */
+let directAudience: () => boolean = () => false
+export function setDirectAudience(fn: () => boolean): void {
+  directAudience = fn
+}
+
+/**
+ * The direct network for linked PCs and lending devices to remember (they join it by themselves when nothing else is
+ * there), unless the user keeps it to phones — Settings → Phone → Direct Wi-Fi.
+ */
+export function directForLinked(): { ssid: string; pass: string } | undefined {
+  return getSettings().remote.shareDirect === false ? undefined : direct.credentials()
+}
+
+const shareListeners: (() => void)[] = []
+let lastShare = ''
+/** Linked PCs hear when the network to remember changes (turned off: they forget it). */
+export function onDirectShare(fn: () => void): void {
+  shareListeners.push(fn)
+}
+
+/** This PC's addresses for lending devices: the local network, Tailscale and its own Wi-Fi network (never the public one). */
+export function localUrls(): string[] {
+  const port = server.running ? server.port : getSettings().remote.port
+  return localHosts().map((h) => `http://${h.address}:${port}`)
+}
 
 const server = new RemoteServer({
   changed: () => emit('remote:changed', status()),
@@ -94,6 +121,7 @@ function status(): RemoteStatus {
     error: server.error,
     anywhere: anywhere.status,
     direct: direct.status,
+    shareDirect: s.shareDirect !== false,
     endpoints: server.running ? server.endpoints() : [],
     devices: listDevices()
       .map((d) => publicDevice(d, online.has(d.id)))
@@ -120,14 +148,23 @@ async function apply(): Promise<void> {
     // Up only because this PC is a node or devices lend to it: phones already connected are switched off with the rest.
     if (!s.enabled && server.running) server.closePhones(4003, 'Phones are switched off on this PC')
   } else if (server.running) await server.stop()
-  // The beacon and direct Wi-Fi follow it too.
+  // The beacon and direct Wi-Fi follow it too: for phones, lending devices, and linked PCs (direct Wi-Fi only — the
+  // main reaches them; they don't look for it).
   const phones = s.enabled && server.running
-  if (phones) beacon.start()
+  const workers = server.running && workersWanted()
+  if (phones || workers) beacon.start()
   else beacon.stop()
-  const directKey = `${phones}|${s.direct ?? 'auto'}`
+  const hosting = phones || workers || directAudience()
+  const directKey = `${hosting}|${s.direct ?? 'auto'}`
   if (directKey !== lastDirect) {
     lastDirect = directKey
-    direct.apply(s.direct ?? 'auto', phones)
+    direct.apply(s.direct ?? 'auto', hosting)
+  }
+  const share = `${getSettings().remote.shareDirect !== false}|${direct.credentials()?.ssid ?? ''}`
+  if (share !== lastShare) {
+    const first = !lastShare
+    lastShare = share
+    if (!first) for (const fn of shareListeners) fn()
   }
   // The public address follows the server: only while phones are allowed.
   const mode = s.enabled && server.running ? (s.anywhere?.mode ?? 'off') : 'off'
@@ -241,6 +278,11 @@ export function registerRemote(): void {
   })
   handle('remote:setDirect', async (mode) => {
     updateSettings({ remote: { direct: mode === 'off' || mode === 'on' ? mode : 'auto' } })
+    await apply()
+    return status()
+  })
+  handle('remote:setShareDirect', async (on) => {
+    updateSettings({ remote: { shareDirect: !!on } })
     await apply()
     return status()
   })

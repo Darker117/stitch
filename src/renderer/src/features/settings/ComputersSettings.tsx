@@ -17,7 +17,7 @@ import { useCluster, useClusterLive, useTransfers } from '@/stores/cluster'
 import { useAppSettings, useSettings } from '@/stores/settings'
 import { toast } from '@/stores/toast'
 import { Countdown, PcCard, shortGpu } from './computers/hardware'
-import { PoolDevices } from './computers/PoolDevices'
+import { OfflineBadges, PoolDevices } from './computers/PoolDevices'
 import { isActiveTransfer, NodeModelsDialog } from './computers/NodeModels'
 import { TextEngineLink } from './computers/TextEngine'
 
@@ -251,7 +251,13 @@ function MainView({ status }: { status: ClusterStatus }): React.JSX.Element {
                     </Button>
                   </>
                 }
-              />
+              >
+                {(n.offline || n.wifi) && (
+                  <div className="relative mt-3 flex flex-wrap gap-1.5">
+                    <OfflineBadges offline={n.offline} wifi={n.wifi} />
+                  </div>
+                )}
+              </PcCard>
             ))}
           </motion.div>
         )}

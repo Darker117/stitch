@@ -38,7 +38,16 @@ export interface PoolInfo {
   fixedBuild?: string
   /** Android's thermal status (none / light / moderate / severe / critical / emergency / shutdown). */
   thermal?: string
+  /** This PC's own Wi-Fi network (remote/direct.ts) as the device remembers it: 'known' = it joins it by itself when
+   *  there's no other network; otherwise why not ('unsupported', 'needs an administrator…'). */
+  wifi?: string
 }
+
+/**
+ * Whether a device or linked PC can take part without internet: 'ready' = it has this PC's llama.cpp build, or this PC
+ * keeps a copy for it (services/llama/mirror.ts); 'needs-internet' = it would have to download it first.
+ */
+export type OfflineReadiness = 'ready' | 'needs-internet'
 
 export type PoolServiceState = 'off' | 'installing' | 'starting' | 'running' | 'error'
 
@@ -87,6 +96,10 @@ export interface PoolDevice {
   connectorId?: string
   /** Where it connects from. */
   address?: string
+  /** Can it lend with no internet? (Unset = nothing to tell: no build in use here, or none for its platform.) */
+  offline?: OfflineReadiness
+  /** Its worker is older than the one this Stitch ships and can't update itself (before 1.1.0): run this once on it. */
+  update?: { from: string; to: string; command: string; windows: string }
 }
 
 /** The Stitch phone app lending itself (its native service; `window.stitch.phone.lend`). */

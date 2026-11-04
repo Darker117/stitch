@@ -1,6 +1,7 @@
 #!/bin/sh
 # Stitch Worker — lends this device (a Raspberry Pi, Linux, a Mac, Termux on Android) to Stitch on __PCNAME__.
 # Served by that PC. Run:  curl -fsSL __PC__/api/worker/install.sh | sh -s -- <pairing code>
+# To update a worker that's already paired:  curl -fsSL __PC__/api/worker/install.sh | sh -s -- update
 set -e
 PC="__PC__"
 CODE="$1"
@@ -20,6 +21,9 @@ if [ -z "$PY" ]; then
   fi
 fi
 mkdir -p "$DIR"
-curl -fsSL "$PC/api/worker/stitch_worker.py" -o "$DIR/stitch_worker.py"
-"$PY" "$DIR/stitch_worker.py" pair "$PC" "$CODE"
+curl -fsSL "$PC/api/worker/stitch_worker.py" -o "$DIR/stitch_worker.py.new"
+mv "$DIR/stitch_worker.py.new" "$DIR/stitch_worker.py"
+if [ "$CODE" != "update" ]; then
+  "$PY" "$DIR/stitch_worker.py" pair "$PC" "$CODE"
+fi
 "$PY" "$DIR/stitch_worker.py" service

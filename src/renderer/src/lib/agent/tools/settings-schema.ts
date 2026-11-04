@@ -147,11 +147,12 @@ export const SCHEMA: Record<string, Field> = {
     autoDownload: B,
     channel: { t: ['stable', 'dev'], virtual: true }
   }),
-  remote: O('Phone remote (Settings → Phone): enabled, port, background (keep running in the tray while phones are allowed), direct (this PC’s own Wi-Fi for phones: off | auto = while the PC has no internet | on), anywhere { mode off | cloudflare | tailscale | custom, customUrl }.', {
+  remote: O('Phone remote (Settings → Phone): enabled, port, background (keep running in the tray while phones are allowed), direct (this PC’s own Wi-Fi for phones, linked PCs and lending devices: off | auto = while the PC has no internet | on), shareDirect (linked PCs and lending devices remember it and join it when they have no other network; default on), anywhere { mode off | cloudflare | tailscale | custom, customUrl }.', {
     enabled: B,
     port: N(1024, 65535),
     background: B,
     direct: E(['off', 'auto', 'on']),
+    shareDirect: B,
     anywhere: O('Access from anywhere.', { mode: E(['off', 'cloudflare', 'tailscale', 'custom']), customUrl: { t: 'string', opt: true } })
   }),
   cluster: O('Multi-PC compute (Settings → Computers): role main (uses linked PCs) | node (lends this PC’s GPUs), name, share (GPU indices a main may use).', {

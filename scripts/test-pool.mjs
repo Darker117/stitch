@@ -125,12 +125,19 @@ if (!py || !llamaDir || !existsSync(llamaDir)) {
     'cluster/node': `export function lanRequest(req, ip) { return ip === '127.0.0.1' || ip === '::1' }`,
     'remote/devices': `import { createHash } from 'node:crypto'; export const hashToken = (t) => createHash('sha256').update(t).digest('hex'); export const pcId = () => 'pc-test'`,
     'remote/server': `export function localHosts() { return [{ address: '127.0.0.1', label: 'LAN' }] } export function pcName() { return 'Test PC' }`,
-    remote: `export function remotePort() { return ${g}.port } export async function applyRemote() {} export function setWorkerEndpoints(e, wanted, revoked) { ${g}.endpoints = e; ${g}.wanted = wanted; ${g}.revoked = revoked }`,
-    'llama/install': `export function installedLlama() { return { tag: 'b11826', flavor: 'cpu', dir: ${JSON.stringify(llamaDir)} } } export async function llamaReleaseFiles() { throw new Error('offline in the test') }`
+    remote: `export function remotePort() { return ${g}.port } export async function applyRemote() {} export function setWorkerEndpoints(e, wanted, revoked) { ${g}.endpoints = e; ${g}.wanted = wanted; ${g}.revoked = revoked }
+      export function localUrls() { return ['http://127.0.0.1:' + ${g}.port] } export function directForLinked() { return ${g}.direct }`,
+    'llama/install': `export function installedLlama() { return { tag: 'b11826', flavor: 'cpu', dir: ${JSON.stringify(llamaDir)} } } export async function llamaReleaseFiles() { throw new Error('offline in the test') }
+      export function listLlamaBuilds() { return [] } export function savedRelease() { return undefined }`,
+    // This PC's copy of builds for devices (services/llama/mirror.ts): one file, served by the real route.
+    'llama/mirror': `import { createReadStream, statSync } from 'node:fs'
+      export function addMirrorAudience() {} export function addMirrorProvider() {} export function scheduleMirror() {} export function setFixedBuildTags() {}
+      export function mirrorFile(tag, name) { return ${g}.mirror?.[tag + '/' + name] } export function mirrorHas() { return false }
+      export function mirrorStream(tag, name) { const p = ${g}.mirror?.[tag + '/' + name]; return p ? { path: p, size: statSync(p).size, stream: () => createReadStream(p) } : undefined }`
   }
   const stubFor = (p) => {
     if (p === 'electron') return 'electron'
-    const m = /(?:\.\.\/)+(ipc|store|cluster\/node|remote\/devices|remote\/server|remote|llama\/install)$/.exec(p)
+    const m = /(?:\.\.\/)+(ipc|store|cluster\/node|remote\/devices|remote\/server|remote|llama\/install|llama\/mirror)$/.exec(p)
     return m?.[1]
   }
   await build({
@@ -198,7 +205,12 @@ if (!py || !llamaDir || !existsSync(llamaDir)) {
   const H = S.handlers
   const wdir = join(dir, 'worker')
   const script = join(root, 'resources', 'worker', 'stitch_worker.py')
-  const env = { ...process.env, CUDA_VISIBLE_DEVICES: '-1', PYTHONUNBUFFERED: '1' }
+  // Wi-Fi dry run: the worker is told this PC's own Wi-Fi and must not add it to this PC's networks.
+  const env = { ...process.env, CUDA_VISIBLE_DEVICES: '-1', PYTHONUNBUFFERED: '1', STITCH_WORKER_WIFI_DRYRUN: '1' }
+  S.direct = { ssid: 'Stitch-TestPC-ab12', pass: 'abcdefghjkmn2345' }
+  const buildFile = join(dir, 'build.tar.gz')
+  writeFileSync(buildFile, 'a build this PC keeps for devices')
+  S.mirror = { 'b11826/llama-b11826-bin-ubuntu-arm64.tar.gz': buildFile }
   const workerArgs = ['--dir', wdir, '--llama-dir', llamaDir, '--name', 'Test Pi', '--threads', '2']
   let worker = null
   try {
@@ -235,6 +247,26 @@ if (!py || !llamaDir || !existsSync(llamaDir)) {
     for (let i = 0; i < 60 && !(dev = (await H['pool:list']())[0])?.online; i++) await sleep(250)
     ok(dev?.online && dev.info?.cpu.cores > 0 && dev.info.ram.total > GB && dev.info.worker, `it links and reports what it has (${dev?.info?.cpu.cores} cores, ${((dev?.info?.ram.total ?? 0) / GB).toFixed(0)} GB)`)
     ok(dev?.available, 'it may lend (on mains, not hot)')
+
+    // No internet needed: this PC's addresses, its own Wi-Fi, and the build from this PC.
+    let wcfg = {}
+    for (let i = 0; i < 40 && !(wcfg = JSON.parse(readFileSync(join(wdir, 'config.json'), 'utf8'))).wifiSsid; i++) await sleep(250)
+    ok(wcfg.urls?.[0] === pc, 'the worker keeps every address of this PC (to find it again)')
+    ok(wcfg.wifiSsid === 'Stitch-TestPC-ab12' && !JSON.stringify(wcfg).includes('abcdefghjkmn2345'), 'it remembers this PC’s own Wi-Fi (dry run here; only a hash of the password kept)')
+    for (let i = 0; i < 40 && (await H['pool:list']())[0]?.info?.wifi !== 'known'; i++) await sleep(250)
+    ok((await H['pool:list']())[0]?.info?.wifi === 'known', 'and this PC hears it does')
+    const buildPath = `/api/worker/build/b11826/llama-b11826-bin-ubuntu-arm64.tar.gz`
+    ok((await get(buildPath)).status === 401, 'this PC’s copy of a build: not without a device’s token')
+    const fetched = await new Promise((res) => {
+      const q = request(`${pc}${buildPath}`, { headers: { Authorization: `Bearer ${cfgFile.token}` } }, (r) => {
+        let b = ''
+        r.on('data', (c) => (b += c))
+        r.on('end', () => res({ status: r.statusCode, body: b }))
+      })
+      q.end()
+    })
+    ok(fetched.status === 200 && fetched.body === 'a build this PC keeps for devices', 'with it: the file')
+    ok((await get('/api/worker/build/b11826/nothing.zip')).status === 401, 'one it doesn’t have, without a token: still 401')
     const host = M.poolHost(`pool:${dev.id}`)
     ok(host && host.slow === !dev.info.gpus?.length && host.hw.gpus[0].memTotal > 0, 'the text engine sees it as a device with memory to lend')
     const started = await host.call('rpc.start', { gpu: 0, tag: 'b11826' }, 120_000).then(

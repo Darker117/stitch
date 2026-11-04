@@ -168,9 +168,14 @@ export interface AppSettings {
     /**
      * Direct Wi-Fi: this PC hosts its own Wi-Fi network for phones in the same place when there's no router or
      * internet between them (`remote/direct.ts`). 'auto' (default) = while this PC has no internet; 'on' = always
-     * while phones are allowed; 'off'.
+     * while phones are allowed; 'off'. It also hosts for linked PCs and lending devices.
      */
     direct?: 'off' | 'auto' | 'on'
+    /**
+     * Linked PCs and lending devices learn the direct network too and join it by themselves when they have no other
+     * network (a Wi-Fi profile that never takes over a network they're on). Unset = on.
+     */
+    shareDirect?: boolean
   }
   /** Web search for text models: the bundled SearXNG behind the web_search / open_page tools. */
   web: {

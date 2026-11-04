@@ -3,7 +3,7 @@
 // model) and runs whole jobs on its own models. Pairing = a 6-digit code + one command on the device (services/pool).
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
-import { Battery, BatteryCharging, Check, Copy, Cpu, Laptop, Layers, Microchip, Monitor, Plus, Server, SlidersHorizontal, Smartphone, Tablet, Thermometer, Trash2 } from 'lucide-react'
+import { Battery, BatteryCharging, Check, Cloud, CloudOff, Copy, Cpu, Laptop, Layers, Microchip, Monitor, Plus, Server, SlidersHorizontal, Smartphone, Tablet, Thermometer, Trash2, Wifi } from 'lucide-react'
 import { poolRam, poolSummary, type PhoneLendStatus, type PoolDevice, type PoolKind, type PoolPairing, type PoolPolicy } from '@shared/pool'
 import { errorText, invoke, on } from '@/lib/api'
 import { cn, formatBytes, timeAgo } from '@/lib/utils'
@@ -12,7 +12,7 @@ import { isPhone, useCompact } from '@/lib/platform'
 import { Button, IconButton } from '@/components/ui/button'
 import { Segmented, SliderField, Switch, SwitchRow } from '@/components/ui/controls'
 import { Badge, SectionTitle, Spinner, StatusDot } from '@/components/ui/misc'
-import { Dialog } from '@/components/ui/overlay'
+import { Dialog, Tooltip } from '@/components/ui/overlay'
 import { usePoolDevices } from '@/stores/pool'
 import { toast } from '@/stores/toast'
 import { Countdown } from './hardware'
@@ -129,6 +129,64 @@ function AddDevice({ open, onClose }: { open: boolean; onClose: () => void }): R
 
 // ─── A device ────────────────────────────────────────────────────────────────
 
+/** An old worker (before it could update itself): the one command that brings it up to date. */
+function WorkerUpdate({ u, windows }: { u: NonNullable<PoolDevice['update']>; windows: boolean }): React.JSX.Element {
+  const [copied, setCopied] = useState(false)
+  const command = windows ? u.windows : u.command
+  return (
+    <div className="mt-3 space-y-1.5 rounded-xl border border-line bg-white/[0.02] p-3">
+      <div className="text-[12px] text-fg-2">
+        Its Stitch Worker is {u.from}. Run this on it once to get {u.to} — it works without internet and keeps itself up to date from then on:
+      </div>
+      <div className="milled flex items-start gap-2 rounded-xl px-3 py-2">
+        <code className="min-w-0 flex-1 font-mono text-[11.5px] leading-relaxed [overflow-wrap:anywhere] text-fg select-all">{command}</code>
+        <IconButton
+          label={copied ? 'Copied' : 'Copy the command'}
+          size="sm"
+          onClick={async () => {
+            await navigator.clipboard.writeText(command)
+            setCopied(true)
+            setTimeout(() => setCopied(false), 1600)
+          }}
+        >
+          {copied ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
+        </IconButton>
+      </div>
+    </div>
+  )
+}
+
+/** Whether it keeps working with no internet (its llama.cpp build is on it or kept on this PC) and with no router (it
+ *  remembers this PC's own Wi-Fi). Shared with the linked PCs' rows. */
+export function OfflineBadges({ offline, wifi }: { offline?: 'ready' | 'needs-internet'; wifi?: string }): React.JSX.Element | null {
+  const joins = wifi === 'known' || wifi === 'Remembered' || wifi === 'Already known'
+  if (!offline && !wifi) return null
+  return (
+    <>
+      {offline && (
+        <Tooltip content={offline === 'ready' ? 'Its llama.cpp build is ready — it keeps lending when the internet is down.' : 'It needs the internet once to get this PC’s llama.cpp build. This PC fetches it for it while it can.'}>
+          <span>
+            <Badge tone={offline === 'ready' ? 'outline' : 'warning'}>
+              {offline === 'ready' ? <CloudOff className="mr-1 inline size-3" /> : <Cloud className="mr-1 inline size-3" />}
+              {offline === 'ready' ? 'Works without internet' : 'Needs internet once'}
+            </Badge>
+          </span>
+        </Tooltip>
+      )}
+      {wifi && (
+        <Tooltip content={joins ? 'It remembers this PC’s own Wi-Fi and joins it by itself when there’s no router.' : `It can’t join this PC’s own Wi-Fi by itself: ${wifi}`}>
+          <span>
+            <Badge tone="outline">
+              <Wifi className="mr-1 inline size-3" />
+              {joins ? 'Joins this PC’s Wi-Fi' : 'Own Wi-Fi: join by hand'}
+            </Badge>
+          </span>
+        </Tooltip>
+      )}
+    </>
+  )
+}
+
 function statusLine(d: PoolDevice): { text: string; tone: 'fg' | 'warn' | 'accent' } {
   if (!d.online) return { text: `Offline${d.lastSeen ? ` · seen ${timeAgo(d.lastSeen)}` : ''}`, tone: 'fg' }
   if (d.rpc?.state === 'installing') return { text: `Getting llama.cpp ${d.rpc.tag ?? ''} ready${d.rpc.progress !== undefined ? ` · ${Math.round(d.rpc.progress * 100)}%` : ''}`, tone: 'accent' }
@@ -210,7 +268,9 @@ function DeviceCard({ d }: { d: PoolDevice }): React.JSX.Element {
             {i.models.length} model{i.models.length === 1 ? '' : 's'}
           </Badge>
         )}
+        <OfflineBadges offline={d.offline} wifi={i?.wifi} />
       </div>
+      {d.update && <WorkerUpdate u={d.update} windows={i?.platform === 'win32'} />}
 
       <div className="mt-3.5 grid gap-3.5 md:grid-cols-2">
         <SwitchRow

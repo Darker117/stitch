@@ -13,13 +13,12 @@
 import { app } from 'electron'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { promises as dns } from 'node:dns'
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { connect } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { DirectWifiMode, DirectWifiStatus } from '@shared/ipc'
+import { hasInternet } from '../online'
 
 const run = promisify(execFile)
 
@@ -66,28 +65,7 @@ function directAddress(known: Set<string>): string | undefined {
   return undefined
 }
 
-/** Can this PC reach the internet? A name lookup and a TCP connection to well-known hosts, a few seconds at most. */
-export async function hasInternet(): Promise<boolean> {
-  // Dev: pretend the internet is gone (tests 'auto' without pulling a cable).
-  if (!app.isPackaged && process.env.STITCH_DIRECT_NO_INTERNET === '1') return false
-  const tcp = (host: string, port: number): Promise<boolean> =>
-    new Promise((resolve) => {
-      const s = connect({ host, port, timeout: 3000 })
-      const done = (ok: boolean): void => {
-        s.destroy()
-        resolve(ok)
-      }
-      s.once('connect', () => done(true))
-      s.once('timeout', () => done(false))
-      s.once('error', () => done(false))
-    })
-  const lookup = dns
-    .resolve4('ntfy.sh')
-    .then((a) => a.length > 0)
-    .catch(() => false)
-  const results = await Promise.all([lookup, tcp('1.1.1.1', 443), tcp('8.8.8.8', 443)])
-  return results[0] || results[1] || results[2]
-}
+export { hasInternet }
 
 const CHECK_EVERY = 30_000
 /** Hosting started for a lost internet keeps going this long after it's back (and never while a phone is on it). */

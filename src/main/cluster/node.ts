@@ -6,6 +6,7 @@
 //   WS   /api/node/tcp?to=comfy|rpc|voice&gpu=N  (Bearer) → one TCP stream to this PC's ComfyUI / rpc-server / voice gate
 //   PUT  /api/node/model?folder=&name=&size=&mtime=&offset=  (Bearer) → a model file copied from the main (resumable)
 //   PUT  /api/node/voice-file?repo=&file=&size=&offset=     (Bearer) → a voice weights file from the main (node-voice.ts)
+//   PUT  /api/node/llama-file?tag=&name=&size=&sha256=      (Bearer) → the main's llama.cpp build, for no internet here (node-llama.ts)
 //
 // A main gets exactly these rights: run ComfyUI workflows, llama.cpp layers and Stitch Voice (node-voice.ts)
 // on the GPUs this PC shares, and manage the model files in its models folders (list them, add copies or downloads from
@@ -27,6 +28,8 @@ import { scanModelsDir } from '../services/comfy/process'
 import { nodeDeleteCopies } from '../services/comfy/outputs'
 import { LAYOUT } from '../services/models/home'
 import { ensureLlama, llamaRoot, rpcServer } from '../services/llama/install'
+import { LLAMA_OPS, receiveBuildFile } from './node-llama'
+import { WIFI_OPS } from './node-wifi'
 import { pcId } from '../remote/devices'
 import { addMain, listMains, mainForToken, removeMain, touchMain, type StoredMain } from './store'
 import { localHardware } from './hardware'
@@ -307,6 +310,8 @@ const OPS: Record<string, Op> = {
   models: () => nodeModels(),
   ...MODEL_OPS,
   ...VOICE_OPS,
+  ...LLAMA_OPS,
+  ...WIFI_OPS,
   unlink: (m) => {
     revokeMain(m.id)
     return null
@@ -458,6 +463,16 @@ export async function nodeHttp(req: IncomingMessage, res: ServerResponse, ctx: N
       return true
     }
     await receiveModel(req, res, url, main.name)
+    return true
+  }
+  if (url.pathname === '/api/node/llama-file' && req.method === 'PUT') {
+    const main = mainForToken(bearer(req))
+    if (!main) {
+      ctx.limiter.fail(ctx.ip)
+      json(res, 401, { error: 'Not linked' })
+      return true
+    }
+    await receiveBuildFile(req, res, url)
     return true
   }
   if (url.pathname === '/api/node/voice-file' && req.method === 'PUT') {

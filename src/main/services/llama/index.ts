@@ -54,6 +54,7 @@ import {
   type LlamaInstall
 } from './install'
 import { planLoad, type PlanModel } from './plan'
+import { prepareNode } from './mirror'
 import { modelUses } from '../llm/inuse'
 
 const run = promisify(execFile)
@@ -959,15 +960,27 @@ function explain(tail: string[], entry: ModelEntry, ctx: number, tag: string): s
 
 const NO_MEMORY = /^Not enough memory/
 
-async function loadWith(inst: LlamaInstall, want: Want, gen = generation, switched = false): Promise<LlamaInstall> {
+/**
+ * A device whose llama.cpp build can't reach it right now (no internet, and this PC has no copy to give): it sits this
+ * load out — planned like an offline device, with the reason — instead of failing it (services/llama/mirror.ts).
+ */
+class BuildUnavailable extends Error {}
+const isBuildError = (err: unknown): boolean => err instanceof BuildUnavailable || /^Couldn[’']t get llama\.cpp|neither PC can reach the internet/.test(err instanceof Error ? err.message : String(err))
+
+async function loadWith(inst: LlamaInstall, want: Want, gen = generation, switched = false, skip = new Map<string, string>()): Promise<LlamaInstall> {
   const { entry, ctx } = want
   const alive = aliveCheck(gen)
   alive()
   set({ state: 'starting', installed: { tag: inst.tag, flavor: inst.flavor }, step: { label: 'Planning where the model goes', progress: 0.01 } })
   const caps = await buildCaps(inst)
   await ensureCalibrated(inst)
-  const devices = await llamaDevices()
+  const devices = (await llamaDevices()).map((d) => (d.node && skip.has(d.node) ? { ...d, online: false, why: skip.get(d.node) } : d))
   alive()
+  const leaveOut = (node: string, err: unknown): Promise<LlamaInstall> => {
+    const why = err instanceof Error ? err.message : String(err)
+    log(`[stitch] ${hostLink(node)?.rec.name ?? 'A device'} sits this load out: ${why}`)
+    return loadWith(inst, want, gen, switched, new Map(skip).set(node, why))
+  }
   // A flow's pin (services/flows) places this model on its devices only.
   const cfg = cfgFor(entry.path, devices)
   const pinned = pinFor(entry.path)
@@ -987,9 +1000,21 @@ async function loadWith(inst: LlamaInstall, want: Want, gen = generation, switch
     const who = use.devices.find((d) => d.node && hostLink(d.node)?.fixedBuild === fixed)?.pc ?? 'A device'
     log(`[stitch] ${who} lends with llama.cpp ${fixed} — loading with that build`)
     set({ step: { label: `Getting llama.cpp ${fixed} (what ${who} lends with)` } })
-    const other = await ensureLlamaBuild(fixed, inst.flavor, progressFor(gen))
+    let other: LlamaInstall
+    try {
+      other = await ensureLlamaBuild(fixed, inst.flavor, progressFor(gen))
+    } catch (err) {
+      // No internet and that build isn't here: the devices that need it sit this load out.
+      alive()
+      const why = new BuildUnavailable(`it lends with llama.cpp ${fixed}, which isn't on this PC and can't be fetched now (${err instanceof Error ? err.message : String(err)})`)
+      const nodes = use.devices.filter((d) => d.node && hostLink(d.node)?.fixedBuild === fixed).map((d) => d.node!)
+      let next = new Map(skip)
+      for (const n of nodes) next = next.set(n, why.message)
+      log(`[stitch] ${who} sits this load out: ${why.message}`)
+      return loadWith(inst, want, gen, switched, next)
+    }
     alive()
-    return loadWith(other, want, gen, true)
+    return loadWith(other, want, gen, true, skip)
   }
 
   // Nodes: rpc-server on each chosen GPU (installing the same llama.cpp build there first). A GPU
@@ -1001,15 +1026,31 @@ async function loadWith(inst: LlamaInstall, want: Want, gen = generation, switch
     if (!link) throw new LoadError('A computer or device the text engine planned to use is no longer linked.', true)
     if (!link.online) throw new LoadError(d.node!.startsWith('pool:') ? `${link.rec.name} can’t lend its memory right now — see Settings → Computers → Devices.` : `${link.rec.name} is offline — start Stitch there or turn its GPU off for the text engine.`, true)
     set({ step: { label: `Getting ${link.rec.name} ready` } })
+    // A linked PC without this build gets it from here (no internet needed there — services/llama/mirror.ts).
+    const node = !d.node!.startsWith('pool:') ? nodeLink(d.node!) : undefined
+    if (node) {
+      try {
+        await prepareNode(node, inst.tag, (label, progress) => set({ step: { label, progress } }))
+      } catch (err) {
+        alive()
+        return leaveOut(d.node!, err)
+      }
+      alive()
+    }
     const prev = usedNodes.find((u) => u.node === d.node && u.gpu === d.index)
     if (!prev || prev.tag !== inst.tag) await link.call('rpc.stop', { gpu: d.index }).catch(() => {})
     alive()
     const t = setInterval(() => {
       const svc = link.service('rpc', d.index!)
-      if (svc?.state === 'installing') set({ step: { label: `${link.rec.name}: downloading llama.cpp ${inst.tag}`, progress: svc.progress } })
+      if (svc?.state === 'installing') set({ step: { label: `${link.rec.name}: getting llama.cpp ${inst.tag}`, progress: svc.progress } })
     }, 700)
     try {
       await link.call('rpc.start', { gpu: d.index, tag: inst.tag }, 30 * 60_000)
+    } catch (err) {
+      alive()
+      // Its build couldn't reach it (no internet anywhere): the load goes on without it.
+      if (isBuildError(err)) return leaveOut(d.node!, err)
+      throw err
     } finally {
       clearInterval(t)
     }

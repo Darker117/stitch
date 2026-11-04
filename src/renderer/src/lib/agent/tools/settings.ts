@@ -120,6 +120,11 @@ async function apply(patch: Record<string, unknown>, cur: AppSettings): Promise<
     calls.push(() => invoke('remote:setDirect', mode))
     delete remote.direct
   }
+  if (remote && remote.shareDirect !== undefined) {
+    const on = !!remote.shareDirect
+    calls.push(() => invoke('remote:setShareDirect', on))
+    delete remote.shareDirect
+  }
   if (remote && isPlainObject(remote.anywhere)) {
     const a = remote.anywhere as { mode?: 'off' | 'cloudflare' | 'tailscale' | 'custom'; customUrl?: string }
     calls.push(() => invoke('remote:setAnywhere', a.mode ?? cur.remote.anywhere?.mode ?? 'off', a.customUrl ?? undefined))

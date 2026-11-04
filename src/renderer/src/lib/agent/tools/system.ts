@@ -660,6 +660,9 @@ export const tools: AppTool[] = [
         ...(d.info?.tempC !== undefined ? { temp_c: Math.round(d.info.tempC) } : {}),
         models: (d.info?.models ?? []).map((m) => m.name),
         ...(d.connectorId ? { connector: d.name } : {}),
+        ...(d.offline ? { without_internet: d.offline === 'ready' ? 'works (its llama.cpp build is ready)' : 'needs the internet once for this PC’s llama.cpp build' } : {}),
+        ...(d.info?.wifi ? { joins_this_pcs_wifi: d.info.wifi === 'known' ? 'yes, when there’s no router' : d.info.wifi } : {}),
+        ...(d.update ? { worker_update: `${d.update.from} → ${d.update.to}: the user runs “${d.info?.platform === 'win32' ? d.update.windows : d.update.command}” on it once` } : {}),
         limits: { lend_memory: d.policy.rpc, whole_jobs: d.policy.jobs, only_charging: d.policy.onlyCharging, keep_gb: d.policy.keepGb, max_temp: d.policy.maxTempC }
       })
       if (action === 'list') return ok({ devices: all.map(brief), ...(all.length ? {} : { note: 'None paired yet — action add opens the pairing dialog for the user.' }) })

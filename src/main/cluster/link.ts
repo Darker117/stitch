@@ -281,13 +281,23 @@ export class NodeLink {
    * the node appends to the part it kept). Resolves when the node has the whole file.
    */
   putModel(f: { path: string; folder: string; name: string; size: number; mtime: number; offset: number }, onSent: (bytes: number) => void): { done: Promise<void>; abort: () => void } {
-    if (!this.address) throw new Error(`${this.rec.name} is offline`)
     const q = new URLSearchParams({ folder: f.folder, name: f.name, size: String(f.size), mtime: String(f.mtime), offset: String(f.offset) })
+    return this.upload(`/api/node/model?${q}`, f, onSent)
+  }
+
+  /** A llama.cpp release file this PC has, to the node's install folder (it has no internet, or none to spare). */
+  putBuild(f: { path: string; tag: string; name: string; size: number; sha256?: string }, onSent: (bytes: number) => void): { done: Promise<void>; abort: () => void } {
+    const q = new URLSearchParams({ tag: f.tag, name: f.name, size: String(f.size), ...(f.sha256 ? { sha256: f.sha256 } : {}) })
+    return this.upload(`/api/node/llama-file?${q}`, { path: f.path, size: f.size, offset: 0 }, onSent)
+  }
+
+  private upload(path: string, f: { path: string; size: number; offset: number }, onSent: (bytes: number) => void): { done: Promise<void>; abort: () => void } {
+    if (!this.address) throw new Error(`${this.rec.name} is offline`)
     const req = request({
       host: host(this.address).replace(/^\[|\]$/g, ''),
       port: this.rec.port,
       method: 'PUT',
-      path: `/api/node/model?${q}`,
+      path,
       headers: { ...this.headers(), 'Content-Type': 'application/octet-stream', 'Content-Length': String(f.size - f.offset) }
     })
     const file = createReadStream(f.path, { start: f.offset, highWaterMark: 1024 * 1024 })
